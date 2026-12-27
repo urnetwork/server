@@ -186,9 +186,9 @@ type ProviderIntentCheckSettings struct {
 	// a connection starts a stopped check chain at most once per interval
 	MinScheduleInterval time.Duration
 	// set from ExchangeSettings.EnableNetworkPeers in NewConnectHandler (the
-	// single network-peers switch): an admitted connection of a network whose
-	// peers are off is counted toward its client limit only with registration
-	// on, like every other registration
+	// single network-peers switch): an admitted intent connection of a network
+	// whose peers are off is counted at its check only with registration on,
+	// like every other registration
 	EnableNetworkPeers bool
 }
 

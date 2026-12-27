@@ -36,7 +36,7 @@ package controller
 // settled first, and a create that panicked left it taken with no record.
 //
 // Agents are offered the Team month, data packs and, while a network that is
-// not made yet could spend it (x402ComputeSalesOpenForNew), compute credit,
+// not made yet could spend it (x402ComputeSalesRefusalForNew), compute credit,
 // never the Pro month (owner 2026-12-18: "agents don't buy UR pro. They buy
 // teams with x402"); a further seat needs a signed-in Team. A signed-in caller
 // is served as before. No OAuth client reaches these routes, so the
@@ -85,7 +85,7 @@ func x402IconUrl() string {
 
 // Whether an agent with no account may buy the sku: the Team month, a data
 // pack or compute credit, that one while sales are open for a network that is
-// not made yet (x402ComputeSalesOpenForNew).
+// not made yet (x402ComputeSalesRefusalForNew).
 func x402AgentPreAuthSku(sku *X402Sku) bool {
 	if sku == nil || sku.Pro {
 		return false
@@ -97,12 +97,12 @@ func x402AgentPreAuthSku(sku *X402Sku) bool {
 	return false
 }
 
-// Whether an agent with no account may be quoted, and may pay for, compute
-// credit now: asked once for every such agent, as of a network nobody has
-// (sidecar/controller's ComputeSalesOpenForNew), so it opens by itself once a
-// new network can spend credit.
-func x402ComputeSalesOpenForNew(ctx context.Context) bool {
-	return sidecarcontroller.ComputeSalesOpenForNew(x402ComputeCreditDepsOf(nil).Env(), ctx)
+// Why an agent with no account may neither be quoted nor pay for compute
+// credit now, nil where it may: asked once for every such agent, as of a
+// network nobody has, so it opens by itself once such a network can spend
+// credit on what takes no person.
+func x402ComputeSalesRefusalForNew(ctx context.Context) *X402PaymentError {
+	return x402ComputeSalesRefusal(x402ComputeCreditDepsOf(nil).Env(), ctx, server.Id(sidecarcontroller.ComputeSalesNewNetworkId))
 }
 
 // The skus offered to an agent with no account now, in catalog order, the Team
@@ -338,9 +338,11 @@ func x402UnauthenticatedPurchase(w http.ResponseWriter, r *http.Request, clientS
 		http.Error(w, fmt.Sprintf("Unknown x402 sku: %s.", purchase.SkuId), http.StatusBadRequest)
 		return
 	}
-	if sku.Kind == X402SkuKindComputeCredit && !x402ComputeSalesOpenForNew(r.Context()) {
-		writeX402PurchaseError(w, x402ComputeSalesClosed())
-		return
+	if sku.Kind == X402SkuKindComputeCredit {
+		if refusal := x402ComputeSalesRefusalForNew(r.Context()); refusal != nil {
+			writeX402PurchaseError(w, refusal)
+			return
+		}
 	}
 	if !x402AgentPreAuthSku(sku) {
 		http.Error(w, x402NotSoldMessage()+" A further seat is bought by its Team signed in.", http.StatusBadRequest)
@@ -528,9 +530,9 @@ func x402AgentPurchaseStep(networkId server.Id, step string, do func()) (failed 
 // names what does: a buyer that kept only the key would have a network nobody
 // can manage or recover.
 //
-// Once hosted proxies are a part of Pro, a pack or compute credit opens none, and
-// the answer says so again (x402HostedProxyNote): the buyer was told before it
-// paid.
+// Once a new network needs Pro for a hosted proxy, a pack or compute credit opens
+// none, and the answer says so again (x402HostedProxyNote): the buyer was told
+// before it paid.
 func x402AgentNextStep(sku *X402Sku) string {
 	opens := "The key opens clients and proxies, buys, and reads its own usage. "
 	if note := x402HostedProxyNote(sku, server.NowUtc()); note != "" {
@@ -637,7 +639,7 @@ func X402WellKnownHandler(w http.ResponseWriter, r *http.Request) {
 		"POST a resource with no account to be quoted its terms (402); pay them, and the answer makes an agent-only network and gives its agent key and its seedphrase once. The key uses the network and buys for it; only the seedphrase administers it.",
 		"Signed in (Authorization: Bearer <agent key>), the same routes buy for that network. GET /x402/skus lists every sku and price.",
 	}
-	if model.HostedProxiesPartOfPro(server.NowUtc()) && X402FetchProxyCapSkuId() != "" {
+	if model.HostedProxiesNeedProForNewNetworks(server.NowUtc()) && X402FetchProxyCapSkuId() != "" {
 		instructions = append(instructions, "Hosted proxies and the MCP fetch tool come with a Team month; a data pack or compute credit alone adds neither.")
 	}
 	wellKnown := &X402WellKnown{

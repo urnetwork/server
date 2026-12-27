@@ -245,7 +245,7 @@ func servedProviderEgressDestinationNames(ctx context.Context) (map[string]bool,
 	for _, destination := range pool.Destinations {
 		served[destination.Name] = true
 	}
-	for _, destinations := range pool.Countries {
+	for _, destinations := range pool.CountrySites() {
 		for _, destination := range destinations {
 			served[destination.Name] = true
 		}

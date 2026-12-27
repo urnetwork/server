@@ -130,7 +130,7 @@ func newAloneCertificate(t testing.TB, authority []byte, hosts map[string]bool) 
 		t.Fatal(err)
 	}
 	now := time.Now()
-	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(4 * time.Hour),
+	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(platformCertificateTime),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, DNSNames: slices.Sorted(maps.Keys(hosts))}
 	signed, err := x509.CreateCertificate(rand.Reader, leaf, root, &key.PublicKey, aloneAuthorityKey(t))
 	if err != nil {

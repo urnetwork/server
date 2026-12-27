@@ -1684,6 +1684,8 @@ func NewProxyDevice(
 
 	var dnsResolverSettings *connect.DnsResolverSettings
 	if initialDeviceState := proxyDeviceConfig.InitialDeviceState; initialDeviceState != nil {
+		// as stored, before the plan bounds it
+		model.CountProxyP2pOnlyMinimumOpened(initialDeviceState)
 		performanceProfile := initialDeviceState.PerformanceProfile
 		if freePlan {
 			// a fixed window carries every flow alone, so it holds at most

@@ -321,6 +321,9 @@
               },
               "duplicate": {
                 "type": "boolean"
+              },
+              "sent_time": {
+                "type": "string"
               }
             },
             "required": [
@@ -332,6 +335,10 @@
               "to"
             ],
             "additionalProperties": false
+          },
+          "done_before": {
+            "type": "string",
+            "description": "when this call's approved action was already done, before this call: it was not done again"
           },
           "marker_broken": {
             "type": "boolean"
@@ -443,6 +450,9 @@
               },
               "duplicate": {
                 "type": "boolean"
+              },
+              "sent_time": {
+                "type": "string"
               }
             },
             "required": [
@@ -1585,6 +1595,9 @@
               },
               "duplicate": {
                 "type": "boolean"
+              },
+              "sent_time": {
+                "type": "string"
               }
             },
             "required": [
@@ -1596,6 +1609,10 @@
               "to"
             ],
             "additionalProperties": false
+          },
+          "done_before": {
+            "type": "string",
+            "description": "when this call's approved action was already done, before this call: it was not done again"
           },
           "marker_broken": {
             "type": "boolean"
@@ -2152,6 +2169,10 @@
             ],
             "additionalProperties": false
           },
+          "done_before": {
+            "type": "string",
+            "description": "when this call's approved action was already done, before this call: it was not done again"
+          },
           "marker_broken": {
             "type": "boolean"
           },
@@ -2281,6 +2302,10 @@
               "status"
             ],
             "additionalProperties": false
+          },
+          "done_before": {
+            "type": "string",
+            "description": "when this call's approved action was already done, before this call: it was not done again"
           },
           "marker_broken": {
             "type": "boolean"
@@ -2856,6 +2881,10 @@
             ],
             "additionalProperties": false
           },
+          "done_before": {
+            "type": "string",
+            "description": "when this call's approved action was already done, before this call: it was not done again"
+          },
           "marker_broken": {
             "type": "boolean"
           },
@@ -3104,6 +3133,10 @@
               "events"
             ],
             "additionalProperties": false
+          },
+          "done_before": {
+            "type": "string",
+            "description": "when this call's approved action was already done, before this call: it was not done again"
           },
           "marker_broken": {
             "type": "boolean"
@@ -3554,6 +3587,10 @@
               "events"
             ],
             "additionalProperties": false
+          },
+          "done_before": {
+            "type": "string",
+            "description": "when this call's approved action was already done, before this call: it was not done again"
           },
           "marker_broken": {
             "type": "boolean"
@@ -5075,6 +5112,10 @@
             ],
             "additionalProperties": false
           },
+          "done_before": {
+            "type": "string",
+            "description": "when this call's approved action was already done, before this call: it was not done again"
+          },
           "marker_broken": {
             "type": "boolean"
           },
@@ -5470,6 +5511,10 @@
             ],
             "additionalProperties": false
           },
+          "done_before": {
+            "type": "string",
+            "description": "when this call's approved action was already done, before this call: it was not done again"
+          },
           "marker_broken": {
             "type": "boolean"
           },
@@ -5723,6 +5768,10 @@
             ],
             "additionalProperties": false
           },
+          "done_before": {
+            "type": "string",
+            "description": "when this call's approved action was already done, before this call: it was not done again"
+          },
           "marker_broken": {
             "type": "boolean"
           },
@@ -5844,6 +5893,10 @@
             ],
             "additionalProperties": false
           },
+          "done_before": {
+            "type": "string",
+            "description": "when this call's approved action was already done, before this call: it was not done again"
+          },
           "marker_broken": {
             "type": "boolean"
           },
@@ -5944,6 +5997,10 @@
               "requested"
             ],
             "additionalProperties": false
+          },
+          "done_before": {
+            "type": "string",
+            "description": "when this call's approved action was already done, before this call: it was not done again"
           },
           "marker_broken": {
             "type": "boolean"
@@ -6145,6 +6202,10 @@
                 }
               }
             ]
+          },
+          "done_before": {
+            "type": "string",
+            "description": "when this call's approved action was already done, before this call: it was not done again"
           },
           "marker_broken": {
             "type": "boolean"
@@ -6389,6 +6450,10 @@
               "requested"
             ],
             "additionalProperties": false
+          },
+          "done_before": {
+            "type": "string",
+            "description": "when this call's approved action was already done, before this call: it was not done again"
           },
           "marker_broken": {
             "type": "boolean"
@@ -6762,6 +6827,10 @@
               "status"
             ],
             "additionalProperties": false
+          },
+          "done_before": {
+            "type": "string",
+            "description": "when this call's approved action was already done, before this call: it was not done again"
           },
           "marker_broken": {
             "type": "boolean"
@@ -7777,6 +7846,12 @@
                   "queued": {
                     "type": "integer"
                   },
+                  "waiting_for": {
+                    "type": "string"
+                  },
+                  "unsaved": {
+                    "type": "integer"
+                  },
                   "full": {
                     "type": "boolean"
                   },
@@ -8057,6 +8132,10 @@
               "status"
             ],
             "additionalProperties": false
+          },
+          "done_before": {
+            "type": "string",
+            "description": "when this call's approved action was already done, before this call: it was not done again"
           },
           "marker_broken": {
             "type": "boolean"
@@ -8359,6 +8438,10 @@
             ],
             "additionalProperties": false
           },
+          "done_before": {
+            "type": "string",
+            "description": "when this call's approved action was already done, before this call: it was not done again"
+          },
           "marker_broken": {
             "type": "boolean"
           },
@@ -8468,6 +8551,10 @@
               "outcome"
             ],
             "additionalProperties": false
+          },
+          "done_before": {
+            "type": "string",
+            "description": "when this call's approved action was already done, before this call: it was not done again"
           },
           "marker_broken": {
             "type": "boolean"
@@ -9031,6 +9118,10 @@
             ],
             "additionalProperties": false
           },
+          "done_before": {
+            "type": "string",
+            "description": "when this call's approved action was already done, before this call: it was not done again"
+          },
           "marker_broken": {
             "type": "boolean"
           },
@@ -9131,6 +9222,10 @@
               "status"
             ],
             "additionalProperties": false
+          },
+          "done_before": {
+            "type": "string",
+            "description": "when this call's approved action was already done, before this call: it was not done again"
           },
           "marker_broken": {
             "type": "boolean"
@@ -9954,6 +10049,10 @@
               "sent_copy"
             ],
             "additionalProperties": false
+          },
+          "done_before": {
+            "type": "string",
+            "description": "when this call's approved action was already done, before this call: it was not done again"
           },
           "marker_broken": {
             "type": "boolean"
@@ -10839,6 +10938,12 @@
                   ],
                   "additionalProperties": false
                 }
+              },
+              "applied_before": {
+                "type": "boolean"
+              },
+              "applied_time": {
+                "type": "string"
               }
             },
             "required": [
@@ -10849,6 +10954,10 @@
               "conflicts"
             ],
             "additionalProperties": false
+          },
+          "done_before": {
+            "type": "string",
+            "description": "when this call's approved action was already done, before this call: it was not done again"
           },
           "marker_broken": {
             "type": "boolean"
@@ -12207,6 +12316,10 @@
             ],
             "additionalProperties": false
           },
+          "done_before": {
+            "type": "string",
+            "description": "when this call's approved action was already done, before this call: it was not done again"
+          },
           "marker_broken": {
             "type": "boolean"
           },
@@ -12535,6 +12648,10 @@
               "serving"
             ],
             "additionalProperties": false
+          },
+          "done_before": {
+            "type": "string",
+            "description": "when this call's approved action was already done, before this call: it was not done again"
           },
           "marker_broken": {
             "type": "boolean"
@@ -13284,6 +13401,10 @@
               "client_ref"
             ],
             "additionalProperties": false
+          },
+          "done_before": {
+            "type": "string",
+            "description": "when this call's approved action was already done, before this call: it was not done again"
           },
           "marker_broken": {
             "type": "boolean"
@@ -14069,6 +14190,10 @@
               "serving"
             ],
             "additionalProperties": false
+          },
+          "done_before": {
+            "type": "string",
+            "description": "when this call's approved action was already done, before this call: it was not done again"
           },
           "marker_broken": {
             "type": "boolean"

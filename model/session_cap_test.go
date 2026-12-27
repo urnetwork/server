@@ -57,8 +57,8 @@ func TestSessionCapFollowsTheEmbedAllowance(t *testing.T) {
 		{policy: capped, clientLimit: 100_000, override: true, live: 100_000},
 		// a pilot's allowance never lowers the cap
 		{policy: capped, clientLimit: 1_000, override: true, live: 5_000},
-		// without an Embed plan the default client limit is no allowance
-		{policy: capped, clientLimit: LimitTopLevelClientIdsPerNetwork, override: false, live: 5_000},
+		// without an Embed plan there is no allowance
+		{policy: capped, clientLimit: 0, override: false, live: 5_000},
 		{policy: uncapped, clientLimit: 100_000, override: true, live: 0},
 	}
 	for _, c := range cases {

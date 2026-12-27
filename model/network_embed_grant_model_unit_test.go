@@ -135,7 +135,7 @@ func testingEmbedStarterPlan(args NetworkEmbedStarterArgs, now time.Time, grant 
 		Time:          now,
 		Args:          args,
 		NetworkExists: true,
-		ClientLimit:   LimitTopLevelClientIdsPerNetwork,
+		ClientLimit:   0,
 		Grant:         grant,
 	}
 	decideNetworkEmbedStarterPlan(plan)

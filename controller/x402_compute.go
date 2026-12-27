@@ -104,8 +104,7 @@ func x402ComputeSkuForConfig(c *X402Config, quantity int64) *X402Sku {
 
 // The sku purchase names, a compute credits purchase's checked for networkId (x402ComputePurchaseSku); every other sku
 // is sold one at a time. An agent key buys compute credit as its own skus (x402_agent_skus.go), whose record its spend
-// caps count, and which are quoted and settled only while networkId has something to spend credit on, as every other
-// way to buy credit is (sidecar/controller's ComputeSalesOpen).
+// caps count, and which are quoted and settled only while x402 sells networkId credit (x402ComputeSalesRefusal).
 func x402PurchaseSku(ctx context.Context, networkId server.Id, purchase *X402PurchaseArgs) (*X402Sku, error) {
 	if purchase.SkuId == X402SkuComputeCredits {
 		if purchase.ApiKeyId != nil {
@@ -125,8 +124,10 @@ func x402PurchaseSku(ctx context.Context, networkId server.Id, purchase *X402Pur
 		}
 		return nil, &X402PaymentError{Status: http.StatusBadRequest, Message: message}
 	}
-	if sku.Kind == X402SkuKindComputeCredit && !sidecarcontroller.ComputeSalesOpen(x402ComputeCreditDepsOf(nil).Env(), ctx, networkId) {
-		return nil, x402ComputeSalesClosed()
+	if sku.Kind == X402SkuKindComputeCredit {
+		if refusal := x402ComputeSalesRefusal(x402ComputeCreditDepsOf(nil).Env(), ctx, networkId); refusal != nil {
+			return nil, refusal
+		}
 	}
 	if sku.Pro {
 		// before a quote and before a payment is verified, so nothing is taken
@@ -137,10 +138,17 @@ func x402PurchaseSku(ctx context.Context, networkId server.Id, purchase *X402Pur
 	return sku, nil
 }
 
-// The refusal while nothing networkId may use can spend compute credit, by either of x402's ways to buy it: it says no
-// reason and claims nothing of an earlier payment, which may be presented again.
-func x402ComputeSalesClosed() *X402PaymentError {
-	return &X402PaymentError{Status: http.StatusForbidden, Reason: CryptoComputeErrorCodeSalesClosed, Message: computeSalesClosedMessage}
+// Why networkId is sold no compute credit by x402 now, nil where it is (sidecar/controller's ComputeX402SalesRefusal). It
+// claims nothing of an earlier payment, which may be presented again.
+func x402ComputeSalesRefusal(env operator.Env, ctx context.Context, networkId server.Id) *X402PaymentError {
+	switch code := string(sidecarcontroller.ComputeX402SalesRefusal(env, ctx, networkId, sidecarcontroller.ComputeSalesPay)); code {
+	case "":
+		return nil
+	case CryptoComputeErrorCodeAgentSalesClosed:
+		return &X402PaymentError{Status: http.StatusForbidden, Reason: code, Message: computeAgentSalesClosedMessage}
+	default:
+		return &X402PaymentError{Status: http.StatusForbidden, Reason: code, Message: computeSalesClosedMessage}
+	}
 }
 
 // The compute credits sku for quantity steps to networkId, or the refusal (see the file header). A refusal is an
@@ -168,8 +176,8 @@ func x402ComputePurchaseSku(ctx context.Context, networkId server.Id, quantity i
 		)}
 	}
 	env := deps.Env()
-	if !sidecarcontroller.ComputeSalesOpen(env, ctx, networkId) {
-		return nil, x402ComputeSalesClosed()
+	if refusal := x402ComputeSalesRefusal(env, ctx, networkId); refusal != nil {
+		return nil, refusal
 	}
 	limits, err := sidecarcontroller.ComputePurchaseCheck(env, ctx, deps.Ledger, deps.Secrets(), &sidecarcontroller.ComputePurchaseRequest{
 		NetworkId:     networkId,

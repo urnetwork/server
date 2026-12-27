@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 
 	"github.com/urnetwork/server"
 )
@@ -15,8 +16,9 @@ import (
 // ValidateListen (D-TLS-16, D-SOCK-19; storage-community-tls): no limit while the limits ship dark; enforced, the
 // grant activation check's own reading, the lower of the tier's and what the standing allows, probation's one where
 // no standing read is installed; and a standing that cannot be read fails the facts, so the listen is unavailable and
-// never passed uncounted. Pro is unchanged: its endpoints are counted at grant activation, so its facts carry none and
-// never read the standing for it.
+// never passed uncounted. Pro without a compute plan keeps its own storage too, so its facts carry its own tier's count
+// beside its tier, which the sockets service holds its publishes' lifetime to. With a compute plan its log is at api and
+// its endpoints are counted at grant activation, so its facts carry none and never read the standing for it.
 func TestTlsCommunityListenFactsCarryTlsEndpoints(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -74,7 +76,8 @@ func TestTlsCommunityListenFactsCarryTlsEndpoints(t *testing.T) {
 			t.Fatalf("a standing read that fails: %v", err)
 		}
 
-		// the same network at Pro, its standing read still failing
+		// the same network at Pro, which keeps its own storage: its own tier's count, and its standing read still failing
+		t.Cleanup(Testing_SetSidecarLimits(NetworkTierPro, map[string]int64{sidecar.AclTlsEndpointsLimitKey: 20}))
 		now := server.NowUtc()
 		AddTransferBalance(ctx, &TransferBalance{
 			NetworkId:             networkId,
@@ -85,12 +88,27 @@ func TestTlsCommunityListenFactsCarryTlsEndpoints(t *testing.T) {
 			NetRevenue:            UsdToNanoCents(5),
 			Pro:                   true,
 		})
+		networkDowngradeGraceSnapshotLocal.forget(networkId)
 		if tier := NetworkTierOfFresh(ctx, networkId); tier != NetworkTierPro {
 			t.Fatalf("the network's tier is %s", tier)
 		}
+		if _, err := GetTlsListenFacts(ctx, networkId, now); !errors.Is(err, standingErr) {
+			t.Fatalf("at Pro a standing read that fails: %v", err)
+		}
+		standing, standingErr = -1, nil
+		testDnsScopeSourceUnread(t, ctx)
 		facts, err := GetTlsListenFacts(ctx, networkId, now)
-		if err != nil || facts.Tier != string(NetworkTierPro) || facts.TlsEndpoints != -1 {
-			t.Fatalf("at Pro the facts answered %+v, %v; want no limit and no standing read", facts, err)
+		if err != nil || facts.Tier != string(NetworkTierPro) || facts.TlsEndpoints != 20 || !facts.ScopeLabelsLocal {
+			t.Fatalf("at Pro with its own storage the facts answered %+v, %v; want Pro's 20 and labels kept elsewhere", facts, err)
+		}
+
+		// with a compute plan, its standing read failing again
+		testDnsScopeSource(t, networkId)
+		standingErr = errors.New("the standing could not be read")
+		Testing_SetNetworkComputePlan(ctx, networkId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, now.Add(-time.Hour))
+		facts, err = GetTlsListenFacts(ctx, networkId, now)
+		if err != nil || facts.Tier != string(NetworkTierPro) || facts.TlsEndpoints != -1 || facts.ScopeLabelsLocal {
+			t.Fatalf("with a compute plan the facts answered %+v, %v; want no limit and no standing read", facts, err)
 		}
 	})
 }
