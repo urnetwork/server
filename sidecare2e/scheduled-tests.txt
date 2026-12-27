@@ -10,6 +10,7 @@ nightly stack - sidecare2e TestE2eOutsidePartiesTeam TestE2eOutsidePartiesSuppor
 nightly stack - sidecare2e TestE2eWorldTakesBackAPlanWithADebitWaiting TestE2eCaseRedisFamiliesNameAPayersOverdueClose
 nightly stack - sidecare2e TestE2eWorldGitHost
 nightly stack - sidecare2e TestE2eWorldGitHostConnection tags=sidecar_testhooks
+nightly stack - sidecare2e TestSaveWorldBaseLooksAgainWhereTheHeadMoved
 nightly stack - sidecare2e TestE2eControlPlaneConcurrencyQuota
 nightly stack - sidecare2e TestE2eCaseCloseFindsEachPlantedFault TestE2eCaseCloseWitnessMostIsThePairs TestE2eCaseCloseSaysWhichHeadsAnAlarmHolds TestE2eCaseCloseNamesTheServiceARequestWasFor TestE2eCaseComputerSleepsAndWakes TestE2eCaseIngressAnswersWhileARequestIsStillSent
 nightly stack - sidecare2e TestE2eCaseCloseFindsWhatLeaksOverARelay tags=sidecar_testhooks
@@ -1044,6 +1045,7 @@ user stack default sidecare2e TestE2eUserInst16 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserInst17 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserInst17 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst18 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst19 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst21 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst22 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst22Team tags=sidecar_native_s5
@@ -1055,7 +1057,6 @@ user stack store sidecare2e TestE2eUserInst26 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserInst26 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst27 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst23Gateway
-# Not scheduled: TestE2eUserInst19, for the worker has no PowerShell and no stand-ins for what uninstall.ps1 calls.
 user stack node sidecare2e TestE2eUserInst20
 user stack headless sidecare2e TestE2eUserInst20
 
@@ -1299,7 +1300,9 @@ user stack default sidecare2e TestE2eUserOvr4
 user stack default sidecare2e TestE2eUserOvr4Community tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserOvr5 TestE2eUserOvr5Window
 user stack default sidecare2e TestE2eUserOvr6
-# Not scheduled: TestE2eUserOvr7, for its step 3 needs promtool 3.5.0, which the test image has not. The test below holds the rest.
+# Its step 3 needs URNETWORK_PROMTOOL, promtool 3.5.0 for the worker, which make-inputs.py --promtool hands over.
+user stack default sidecare2e TestE2eUserOvr7
+# It holds all but step 3, and needs no input.
 user stack default sidecare2e TestE2eUserOvr7Counters
 user stack default sidecare2e TestE2eUserOvr8
 user stack default sidecare2e TestE2eUserOvr9

@@ -307,16 +307,9 @@ func teamSeatPriceRefusal(ctx context.Context) *TeamSeatError {
 	return nil
 }
 
-// This process's Stripe API for a Team's seats, whose refusals hold nothing of the payer once they are printed. One of a
-// card can name its holder, so stripe-go's own log, which writes a refusal itself, is off here.
+// This process's Stripe API for a Team's seats, whose refusals hold nothing of the payer once they are printed.
 func teamSeatStripeBackend() stripe.Backend {
-	backend := stripe.GetBackend(stripe.APIBackend)
-	if shared, ok := backend.(*stripe.BackendImplementation); ok {
-		silent := *shared
-		silent.LeveledLogger = &stripe.LeveledLogger{Level: stripe.LevelNull}
-		backend = &silent
-	}
-	return &computeStripeBackend{Backend: backend}
+	return newPaymentStripeBackend(stripe.GetBackend(stripe.APIBackend))
 }
 
 // The Team's subscription at Stripe and its seats, or why neither can be read or changed now. refusal is start_failed

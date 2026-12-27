@@ -259,10 +259,20 @@ func (self *networkTeams) removeIdpInTx(
 	if routed && ssoRequired {
 		// Changes nothing but the rows' version: a removal or role change of an
 		// Owner that counted who is linked before tx fails and counts again, by
-		// the next IdP (LastNetworkOwnerInTx, GetLastOwnerTeam).
+		// the next IdP (LastNetworkOwnerInTx, GetLastOwnerTeam). It writes pending
+		// to itself, never role, which only a landed config log entry writes (§7.5,
+		// mirrorConfigMemberRolesInTx).
 		server.RaisePgResult(tx.Exec(
 			ctx,
-			`UPDATE network_member SET role = role WHERE network_id = $1 AND role = $2 AND NOT pending`,
+			`
+				WITH live_owner AS (
+					SELECT member_id FROM network_member
+					WHERE network_id = $1 AND role = $2 AND NOT pending
+				)
+				UPDATE network_member SET pending = network_member.pending
+				FROM live_owner
+				WHERE network_member.member_id = live_owner.member_id
+			`,
 			networkId,
 			string(NetworkMemberRoleOwner),
 		))

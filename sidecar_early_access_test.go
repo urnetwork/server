@@ -137,3 +137,28 @@ func TestEarlyAccessRefreshKeepsMembersWithoutKeepingDisabledGates(t *testing.T)
 		t.Error("member retained after leaving")
 	}
 }
+
+// A gate reads the settings at every request, so a read that still counts allocates nothing.
+func TestEarlyAccessFreshReadAllocatesNothing(t *testing.T) {
+	file, err := parseSidecarConfig([]byte("sidecar:\n  gkm: {enabled: true}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 17, 0, 0, 0, 0, time.UTC)
+	member := NewId()
+	reader := &sidecarAdmissionReader{
+		settings: DefaultSidecarConfigSettings(),
+		now:      func() time.Time { return now },
+		load:     func(context.Context) map[Id]bool { return map[Id]bool{member: true} },
+	}
+	if !reader.get(file, true).PreviewNetwork(member) {
+		t.Fatal("the member is not admitted")
+	}
+	var config *SidecarConfig
+	if allocations := testing.AllocsPerRun(200, func() { config = reader.get(file, false) }); 0 < allocations {
+		t.Errorf("%v allocations", allocations)
+	}
+	if !config.PreviewNetwork(member) {
+		t.Fatal("the read lost the member")
+	}
+}

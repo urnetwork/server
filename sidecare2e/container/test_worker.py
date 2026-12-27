@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -147,6 +148,23 @@ class DriverTest(unittest.TestCase):
             missing += [f"{name} {variable}" for variable in sorted(suite.asks(name) - everywhere - given)]
         self.assertEqual([], missing, "make-inputs.py has no part for these, and needs.tsv no row")
 
+    def test_the_released_programs_are_those_that_the_cases_and_the_server_pin(self):
+        """A pin that moved in one place alone would hand a case a program that it refuses, or hold it to another version."""
+        pins = {part: (worker.HOST_TABLES / part / "release.sha256").read_text(encoding="utf-8") for part in make_inputs.RELEASED}
+        suite, dashboard = SuiteSource(), (worker.SERVER / "monitort3/dashboard.go").read_text(encoding="utf-8")
+        self.assertIn('T3PromtoolVariable = "URNETWORK_PROMTOOL"', dashboard)
+        version = re.search(r'PromtoolVersion:\s*"([^"]+)"', dashboard)[1]
+        digest, archive = pins[make_inputs.PROMTOOL].split()[:2]
+        self.assertEqual(f"prometheus-{version}.linux-arm64.tar.gz", archive)
+        self.assertIn(f"platform=linux-arm64; archive_sha={digest} ", (worker.SERVER / "grafana/promtool.sh").read_text(encoding="utf-8"))
+        version = re.search(r'userFindRgReference = "ripgrep ([^"]+)"', "".join(suite.declarations["userFindRgReference"]))[1]
+        self.assertEqual(f"ripgrep-{version}-aarch64-unknown-linux-gnu.tar.gz", pins[make_inputs.RIPGREP].split()[1])
+        # and each reaches the tests that ask for it, but not the one that does without
+        self.assertIn("URNETWORK_PROMTOOL", suite.asks("TestE2eUserOvr7"))
+        self.assertNotIn("URNETWORK_PROMTOOL", suite.asks("TestE2eUserOvr7Counters"))
+        for test in ("TestE2eUserFind3", "TestE2eUserFind3Flags", "TestE2eUserFind4", "TestE2eUserFile8"):
+            self.assertIn("UR_E2E_RIPGREP", suite.asks(test), test)
+
     def test_a_test_that_asks_for_a_host_table_gets_the_store_worlds_without_a_row(self):
         """New store tests landed almost every hour without their row, and each then skipped in the next campaign."""
         plan = [phase(name) for name in ("TestE2eStore", "TestE2eHosted", "TestE2eOwnTable", "TestE2eNone")]
@@ -276,18 +294,24 @@ class MakeInputsTest(unittest.TestCase):
             (host.output / part).write_bytes(host.git_package.read_bytes())
             return {"UR_GIT": host.output / part}
 
-        asks = {"TestE2eA": {"UR_ONE", "UR_DIGEST"}, "TestE2eB": {"UR_OTHER", "UR_ELSEWHERE", "UR_GIT"}, "testHelper": {"UR_ONE"}}
+        def released(host, part):
+            (host.output / part).write_bytes(host.released[part].read_bytes())
+            return {"UR_RG": host.output / part}
+
+        asks = {"TestE2eA": {"UR_ONE", "UR_DIGEST"}, "TestE2eB": {"UR_OTHER", "UR_ELSEWHERE", "UR_GIT", "UR_RG"}, "testHelper": {"UR_ONE"}}
         suite = SimpleNamespace(declarations=asks, asks=asks.get)
         for target, name, value in ((make_inputs, "SuiteSource", lambda: suite), (worker, "SERVER", self.root / "server"),
                                     (worker, "revision", lambda path: ("c0ffee", "clean")), (make_inputs, "say", lambda words: None),
                                     (make_inputs, "PARTS", {"one": (one, "go", ("UR_ONE", "UR_DIGEST")), "other": (other, "node", ("UR_OTHER",)),
-                                                            make_inputs.OLDER_GIT: (given, "node", ("UR_GIT",))})):
+                                                            make_inputs.OLDER_GIT: (given, "node", ("UR_GIT",)),
+                                                            make_inputs.RIPGREP: (released, "node", ("UR_RG",))})):
             patch = mock.patch.object(target, name, value)
             patch.start()
             self.addCleanup(patch.stop)
 
-    def make(self, *parts, older_git=None):
-        return make_inputs.main(SimpleNamespace(output=self.output, part=list(parts), jobs=1, packages=None, older_git=older_git, debian=None))
+    def make(self, *parts, older_git=None, ripgrep=None):
+        return make_inputs.main(SimpleNamespace(output=self.output, part=list(parts), jobs=1, packages=None, older_git=older_git, debian=None,
+                                                powershell=None, promtool=None, ripgrep=ripgrep))
 
     def test_each_test_gets_a_row_for_what_its_source_asks_for(self):
         (self.root / "server/.git").mkdir()
@@ -306,6 +330,21 @@ class MakeInputsTest(unittest.TestCase):
         rows = worker.read_inputs(self.output / "inputs.tsv")
         self.assertEqual({"TestE2eA", "TestE2eB"}, set(rows))
         self.assertEqual((["one"], "abc1"), (self.built, rows["TestE2eA"]["UR_DIGEST"]))
+
+    def test_powershell_is_unpacked_from_the_archive_that_is_named(self):
+        self.output.mkdir()
+        with self.assertRaisesRegex(make_inputs.LeftOut, "no --powershell names"):
+            make_inputs.powershell(make_inputs.Host("go", self.output), "powershell")
+        archive = self.root / "powershell-7.0.0-linux-arm64.tar.gz"
+        with tarfile.open(archive, "w:gz") as packed:
+            for name, data in (("./pwsh", b"program"), ("./Modules/one.psd1", b"module")):
+                entry = tarfile.TarInfo(name)
+                entry.size, entry.mode = len(data), 0o644
+                packed.addfile(entry, io.BytesIO(data))
+        host = make_inputs.Host("go", self.output, powershell=archive)
+        self.assertEqual({"UR_E2E_PWSH": f"{self.output}/powershell/./pwsh"}, make_inputs.powershell(host, "powershell"))
+        self.assertTrue(os.access(self.output / "powershell/pwsh", os.X_OK))
+        self.assertEqual(b"module", (self.output / "powershell/Modules/one.psd1").read_bytes())
 
     def test_tmux_is_the_packages_that_debian_published(self):
         """A package of another version or a cut-off copy would let the case speak of a tmux that nobody runs."""
@@ -334,6 +373,44 @@ class MakeInputsTest(unittest.TestCase):
         self.assertEqual(0, self.make())
         given = worker.read_inputs(self.output / "inputs.tsv")["TestE2eB"]["UR_GIT"]
         self.assertEqual("an older git", Path(given).read_text(encoding="utf-8"))
+
+    def test_a_ripgrep_is_made_only_of_the_file_it_is_given_and_stays(self):
+        (self.root / "server/.git").mkdir()
+        self.assertEqual(0, self.make())
+        self.assertNotIn("UR_RG", worker.read_inputs(self.output / "inputs.tsv")["TestE2eB"])
+        program = self.root / "rg"
+        program.write_text("a newer ripgrep", encoding="utf-8")
+        self.assertEqual(0, self.make(ripgrep=program))
+        self.assertEqual(0, self.make("one"))
+        given = worker.read_inputs(self.output / "inputs.tsv")["TestE2eB"]["UR_RG"]
+        self.assertEqual("a newer ripgrep", Path(given).read_text(encoding="utf-8"))
+
+    def test_a_released_program_is_the_one_that_its_checksums_name(self):
+        """One of another version, or this host's own, would hold a case to what nobody pinned, or not start in the worker."""
+        recipes, archive, program = self.root / "recipes", self.root / "a.tar.gz", self.root / "program"
+        (recipes / "tool").mkdir(parents=True)
+        self.output.mkdir()
+        program.write_bytes(b"the pinned program")
+        with tarfile.open(archive, "w:gz") as packed:
+            for name, data in (("tool-1.0/README", b"words"), ("tool-1.0/tool", program.read_bytes())):
+                worker.add_bytes(packed, name, data)
+        (recipes / "tool/release.sha256").write_text(f"{worker.sha256(archive)}  tool-1.0.tar.gz\n{worker.sha256(program)}  tool-1.0/tool\n",
+                                                     encoding="utf-8")
+        with mock.patch.object(make_inputs, "RECIPES", recipes):
+            for given in (archive, program):
+                made = make_inputs.released_program(make_inputs.Host("go", self.output, released={"tool": given}), "tool")
+                self.assertEqual((self.output / "tool/tool", b"the pinned program"), (made, made.read_bytes()))
+                self.assertTrue(os.access(made, os.X_OK))
+                shutil.rmtree(self.output / "tool")
+            with self.assertRaisesRegex(make_inputs.LeftOut, "no --tool names tool-1.0.tar.gz, or the tool in it"):
+                make_inputs.released_program(make_inputs.Host("go", self.output), "tool")
+            self.assertFalse((self.output / "tool").exists())
+            for given in (archive, program):
+                given.write_bytes(given.read_bytes()[:-1])
+                with self.assertRaisesRegex(make_inputs.LeftOut, "is neither tool-1.0.tar.gz nor the tool in it"):
+                    make_inputs.released_program(make_inputs.Host("go", self.output, released={"tool": given}), "tool")
+                self.assertEqual([], list((self.output / "tool").iterdir()))
+                shutil.rmtree(self.output / "tool")
 
     def test_a_folder_that_holds_something_else_is_not_touched(self):
         self.output.mkdir()

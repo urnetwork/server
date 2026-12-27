@@ -110,23 +110,15 @@ func resetCryptoCoinbaseAccounts() {
 }
 
 // cryptoCoinbaseError is what Coinbase answered, when it refused: its status
-// and its errors' ids and messages, never a credential or the request.
+// and its errors' codes, never their messages, a credential or the request.
 type cryptoCoinbaseError struct {
 	Status int
-	Errors []cryptoCoinbaseErrorEntry
-}
-
-type cryptoCoinbaseErrorEntry struct {
-	Id      string `json:"id"`
-	Message string `json:"message"`
+	// its codes and ids (server.PaymentRefusalBodyText)
+	Refusal string
 }
 
 func (self *cryptoCoinbaseError) Error() string {
-	parts := []string{}
-	for _, entry := range self.Errors {
-		parts = append(parts, strings.TrimSpace(entry.Id+": "+entry.Message))
-	}
-	return fmt.Sprintf("coinbase http %d %s", self.Status, strings.Join(parts, "; "))
+	return fmt.Sprintf("coinbase http %d %s", self.Status, self.Refusal)
 }
 
 // do makes one App API request, signed with a fresh CDP JWT for exactly its
@@ -175,12 +167,15 @@ func (self *cryptoCoinbaseReceiver) do(ctx context.Context, method string, path 
 		return errors.New("coinbase: answer too large")
 	}
 	var envelope struct {
-		Data   json.RawMessage            `json:"data"`
-		Errors []cryptoCoinbaseErrorEntry `json:"errors"`
+		Data   json.RawMessage   `json:"data"`
+		Errors []json.RawMessage `json:"errors"`
 	}
 	decodeErr := json.Unmarshal(responseBody, &envelope)
 	if response.StatusCode < 200 || 300 <= response.StatusCode || 0 < len(envelope.Errors) {
-		return &cryptoCoinbaseError{Status: response.StatusCode, Errors: envelope.Errors}
+		return &cryptoCoinbaseError{
+			Status:  response.StatusCode,
+			Refusal: server.PaymentRefusalBodyText(responseBody, server.PaymentRequestId(response.Header)),
+		}
 	}
 	if decodeErr != nil || len(envelope.Data) == 0 {
 		return fmt.Errorf("coinbase %s %s: undecodable answer", method, cryptoCoinbasePathKind(path))

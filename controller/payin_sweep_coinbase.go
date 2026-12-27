@@ -66,8 +66,8 @@ var _ payinSweepExchange = (*payinCoinbaseClient)(nil)
 // errPayinCoinbaseNoKey: a call that needs the pay-ins key, without it.
 var errPayinCoinbaseNoKey = errors.New("coinbase: this read needs the pay-ins key")
 
-// payinCoinbaseHttpError is a refused request: its status and Coinbase's
-// reason, never what we sent.
+// payinCoinbaseHttpError is a refused request: its status and Coinbase's codes
+// and ids, never its message or what we sent.
 type payinCoinbaseHttpError struct {
 	Kind   string
 	Status int
@@ -130,7 +130,7 @@ func (self *payinCoinbaseClient) do(ctx context.Context, kind string, method str
 		return fmt.Errorf("coinbase %s: unreadable answer", kind)
 	}
 	if response.StatusCode < 200 || 300 <= response.StatusCode {
-		return &payinCoinbaseHttpError{Kind: kind, Status: response.StatusCode, Reason: payinCoinbaseReason(raw)}
+		return &payinCoinbaseHttpError{Kind: kind, Status: response.StatusCode, Reason: server.PaymentRefusalBodyText(raw, server.PaymentRequestId(response.Header))}
 	}
 	if out == nil {
 		return nil
@@ -139,30 +139,6 @@ func (self *payinCoinbaseClient) do(ctx context.Context, kind string, method str
 		return fmt.Errorf("coinbase %s: undecodable answer", kind)
 	}
 	return nil
-}
-
-// payinCoinbaseReason is the error id and message of a refusal, in either of
-// the APIs' shapes.
-func payinCoinbaseReason(raw []byte) string {
-	var answer struct {
-		Error   string `json:"error"`
-		Message string `json:"message"`
-		Errors  []struct {
-			Id      string `json:"id"`
-			Message string `json:"message"`
-		} `json:"errors"`
-	}
-	if json.Unmarshal(raw, &answer) != nil {
-		return ""
-	}
-	parts := []string{}
-	if answer.Error != "" || answer.Message != "" {
-		parts = append(parts, strings.TrimSpace(answer.Error+": "+answer.Message))
-	}
-	for _, entry := range answer.Errors {
-		parts = append(parts, strings.TrimSpace(entry.Id+": "+entry.Message))
-	}
-	return strings.Join(parts, "; ")
 }
 
 func (self *payinCoinbaseClient) Product(ctx context.Context, productId string) (*payinSweepProduct, error) {
@@ -451,7 +427,6 @@ func (self *payinCoinbaseClient) createOrder(ctx context.Context, clientOrderId 
 		} `json:"success_response"`
 		ErrorResponse *struct {
 			Error                 string `json:"error"`
-			Message               string `json:"message"`
 			PreviewFailureReason  string `json:"preview_failure_reason"`
 			NewOrderFailureReason string `json:"new_order_failure_reason"`
 		} `json:"error_response"`
@@ -465,11 +440,11 @@ func (self *payinCoinbaseClient) createOrder(ctx context.Context, clientOrderId 
 		return "", err
 	}
 	if !answer.Success {
-		reason := answer.FailureReason
+		reason := server.PaymentRefusalText(answer.FailureReason)
 		if answer.ErrorResponse != nil {
-			reason = strings.Join([]string{answer.ErrorResponse.Error, answer.ErrorResponse.NewOrderFailureReason, answer.ErrorResponse.PreviewFailureReason, answer.ErrorResponse.Message}, " ")
+			reason = server.PaymentRefusalText(answer.ErrorResponse.Error, answer.ErrorResponse.NewOrderFailureReason, answer.ErrorResponse.PreviewFailureReason)
 		}
-		return "", &errPayinSweepOrderRefused{Reason: strings.TrimSpace(reason)}
+		return "", &errPayinSweepOrderRefused{Reason: reason}
 	}
 	if answer.SuccessResponse.OrderId == "" {
 		return "", errors.New("coinbase create order: no order id")

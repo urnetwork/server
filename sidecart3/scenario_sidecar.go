@@ -389,7 +389,9 @@ func (self *t3ApiTransport) serve(request *http.Request) (*http.Response, error)
 			return nil, err
 		}
 		defer end()
-		served := httptest.NewRequestWithContext(request.Context(), request.Method, request.URL.RequestURI(), bytes.NewReader(body))
+		servedCtx, endServed := t3ServedContext(request.Context())
+		defer endServed()
+		served := httptest.NewRequestWithContext(servedCtx, request.Method, request.URL.RequestURI(), bytes.NewReader(body))
 		served.Header = request.Header.Clone()
 		served.RemoteAddr = settings.RemoteAddr
 		recorder := httptest.NewRecorder()

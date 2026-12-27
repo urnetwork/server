@@ -191,8 +191,8 @@ func (self *X402SettleResponse) pending() bool {
 // broadcast transaction: the money may move, so it must not be mistaken for a
 // failure to reach the facilitator (the reference facilitator client reads
 // any non-200 with an errorReason as the settle's outcome, x402-foundation/x402
-// go/http/facilitator_client.go settleHTTP). Anything else is an error quoting
-// the facilitator's answer, for the log and never for the agent.
+// go/http/facilitator_client.go settleHTTP). Anything else is an error naming
+// the codes of the facilitator's answer, for the log and never for the agent.
 func x402FacilitatorPost(ctx context.Context, path string, request any, answer x402FacilitatorAnswer) error {
 	status, body, err := x402FacilitatorDo(ctx, X402(), http.MethodPost, path, request, x402FacilitatorTimeout)
 	if err != nil {
@@ -204,7 +204,13 @@ func x402FacilitatorPost(ctx context.Context, path string, request any, answer x
 	if json.Unmarshal(body, answer) == nil && (answer.pending() || status == http.StatusBadRequest && answer.rejected()) {
 		return nil
 	}
-	return fmt.Errorf("facilitator %s: %d %s", path, status, string(body))
+	return x402FacilitatorRefusal(path, status, body)
+}
+
+// The error of an answer that is no verdict: its status, its codes and its ids.
+// The rest of it can name the payer, and is in no log (payment_refusal.go).
+func x402FacilitatorRefusal(path string, status int, body []byte) error {
+	return fmt.Errorf("facilitator %s: %d %s", path, status, server.PaymentRefusalBodyText(body, ""))
 }
 
 // x402FacilitatorRequest is what we send to /verify and /settle: the agent's
@@ -698,7 +704,7 @@ func x402FetchSupported(c *X402Config) (map[int]map[string]x402SupportedSvm, err
 		return nil, err
 	}
 	if status != http.StatusOK {
-		return nil, fmt.Errorf("facilitator /supported: %d %s", status, string(body))
+		return nil, x402FacilitatorRefusal("/supported", status, body)
 	}
 	supported := struct {
 		Kinds []x402SupportedKind `json:"kinds"`

@@ -63,7 +63,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -480,8 +479,7 @@ func computeApiFailureText(err error) string {
 			continue
 		}
 		if refusal, ok := next.(*stripe.Error); ok {
-			text = strings.ReplaceAll(text, refusal.Error(), fmt.Sprintf("stripe %d %s %s %s %s",
-				refusal.HTTPStatusCode, refusal.Type, refusal.Code, refusal.DeclineCode, refusal.RequestID))
+			text = strings.ReplaceAll(text, refusal.Error(), controller.PaymentStripeRefusalText(refusal))
 			continue
 		}
 		switch wrapped := next.(type) {

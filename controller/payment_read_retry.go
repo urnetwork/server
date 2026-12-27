@@ -253,7 +253,7 @@ func paymentHttpGetAttempt[R any](ctx context.Context, do func(*http.Request) (*
 	if len(body) > maximumPaymentReadBytes {
 		resultErr = fmt.Errorf("payment GET response exceeds %d bytes", maximumPaymentReadBytes)
 	} else if response.StatusCode != http.StatusOK {
-		resultErr = &paymentReadStatusError{cause: &server.HttpStatusError{StatusCode: response.StatusCode, Status: response.Status, ResponseBody: string(body)}, retryAfter: response.Header.Get("Retry-After")}
+		resultErr = &paymentReadStatusError{cause: &server.HttpStatusError{StatusCode: response.StatusCode, Status: response.Status, ResponseBody: string(body), RequestId: server.PaymentRequestId(response.Header)}, retryAfter: response.Header.Get("Retry-After")}
 	} else if readErr == nil && ctx.Err() == nil {
 		result, resultErr = decode(response, body)
 	}
