@@ -126,7 +126,7 @@ const PurchaseErrorCodeMayNotBuy = "may_not_buy"
 // Whether the network keeps its own storage, where api can't tell from a device's token whose device it is
 // (computeApiNetworkCommunity of api). Tests replace it.
 var cryptoComputeNetworkOwnStorage = func(ctx context.Context, networkId server.Id) bool {
-	return model.GetNetworkLogLocalSettings().CommunityLocal && model.ReadNetworkKeepsOwnStorage(ctx, networkId, nil)
+	return model.ReadNetworkKeepsOwnStorage(ctx, networkId, nil)
 }
 
 // Whether the caller is a device or a key of a network that keeps its own storage. Credit is bought there with the
