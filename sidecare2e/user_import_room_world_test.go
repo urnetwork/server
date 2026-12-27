@@ -439,14 +439,14 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 		},
 		deps: self.installEnclaveRoutes,
 	}
-	if self.settings.Shipped {
-		extension.sections = self.enclaveSections
-	}
 	self.widenRemoteModel(extension)
 	self.compute = newExtendedDirectComputeWorld(t, ctx, world, &directFixtureClock{}, extension)
 	self.enclaves.policy, self.enclaves.signed, self.enclaves.tickets = self.compute.fakePolicy, self.compute.policy, self.compute.tickets
 	self.enclaves.providers = self.compute.settings.Providers
 	self.enclaves.admitProvider()
+	if self.settings.Shipped {
+		self.sellComputers(ctx)
+	}
 	// the device hears only that a launch was not taken, so a failed test shows what the broker's log says of it
 	serviceLog := self.compute.serviceLog
 	t.Cleanup(func() {

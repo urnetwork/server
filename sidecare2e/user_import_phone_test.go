@@ -16,11 +16,10 @@ import (
 	"testing"
 	"time"
 
-	"google.golang.org/protobuf/proto"
-
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -43,15 +42,23 @@ func (self *userImportRoomWorld) pinImports(policy *sidecar.ComputePolicy) {
 	}
 }
 
-// The catalog's list of this world's machine, as the hourly job makes it of Cathedral's prices.
-func (self *userImportRoomWorld) enclaveSections() []*protocol.InferCatalogSection {
-	body, err := proto.MarshalOptions{Deterministic: true}.Marshal(&protocol.EnclaveCatalogSection{Shapes: []*protocol.EnclaveCatalogShape{{
-		Provider: sidecar.EnclaveProviderCathedral, ShapeId: self.enclaves.cathedral.Templates[0].ShapeId, HourNanoUsd: self.enclaves.hourNanoUsd(),
-	}}})
+// Puts this world's machines on api's price list, as the hourly job reads Cathedral's prices.
+func (self *userImportRoomWorld) sellComputers(ctx context.Context) {
+	t := self.enclaves.t
+	t.Helper()
+	db, err := self.enclaves.env.Db()
 	if err != nil {
-		self.enclaves.t.Fatal(err)
+		t.Fatal(err)
 	}
-	return []*protocol.InferCatalogSection{{Name: sidecar.EnclaveCatalogSectionName, Body: body}}
+	t.Cleanup(controller.Testing_EnableComputeTierPriceProvider(computeservice.ComputeProviderIdCathedral, "local"))
+	reads := []*computeservice.ComputeProviderPriceRead{}
+	for _, template := range self.enclaves.cathedral.Templates {
+		reads = append(reads, &computeservice.ComputeProviderPriceRead{Provider: computeservice.ComputeProviderIdCathedral, Item: computeservice.ComputeProviderPriceItemShape,
+			ItemId: template.ShapeId, ReadTime: time.Now(), GammaNanoUsd: 1_000_000_000, HourNanoGamma: template.HourNanoUsd})
+	}
+	if err := computeservice.NewComputeProviderStore(db, nil).WritePriceReads(ctx, reads); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // Gives Dana's phone what its own host gives it before it launches a room: its registered SSH key, and its overlay's dial
