@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -79,15 +80,18 @@ func TestE2eIndexerEnclaveReceivesAColleaguesFirstMail(t *testing.T) {
 		if err != nil {
 			t.Fatalf("plan with one place left: %v", err)
 		}
+		var reached atomic.Bool
 		whole.setBeforeCreate(func() {
+			reached.Store(true)
 			if err := model.SetNetworkTopLevelClientLimit(ctx, whole.team.NetworkId, 3); err != nil {
 				t.Errorf("take the last place: %v", err)
 			}
 		})
 		err = launcher.Launch(sidecar.WithEnclaveAsk(ctx, whole.yes), spec, *review, sidecar.SidecarActConfirmed)
 		whole.setBeforeCreate(nil)
-		if err == nil {
-			t.Fatal("a computer runs beyond the Team's devices")
+		limited = nil
+		if !reached.Load() || !errors.As(err, &limited) || limited.Limit != 3 || limited.Used != 3 {
+			t.Fatalf("our broker was asked: %t. A place that went during the start: %v", reached.Load(), err)
 		}
 		if asked := whole.sellerAsked(); asked != 0 {
 			t.Fatalf("our broker refused and asked the seller %d times", asked)
@@ -127,12 +131,6 @@ func TestE2eIndexerEnclaveReceivesAColleaguesFirstMail(t *testing.T) {
 		delivery := whole.deliver(ctx, first, cleo, cleoMail, cleoAddress, "The first one", "It is for Cleo alone.")
 		t.Log("the first mail is in Cleo's mailbox")
 
-		// what it holds by the designation, in the log and at the server
-		whole.checkLog("the named computer", firstId, true)
-		configId := whole.repos().config
-		whole.checkExchange(ctx, "the named computer", firstDevice, configId, true)
-		whole.checkKeys(ctx, firstDevice)
-
 		// a second computer that the Owner let in and named for nothing
 		unnamed, err := newWorldIndexerRoom(whole.team, sidecar.NewEnclaveId(), laptop.Sidecar().Identity().SidecarId)
 		if err != nil {
@@ -143,8 +141,15 @@ func TestE2eIndexerEnclaveReceivesAColleaguesFirstMail(t *testing.T) {
 		}
 		stopUnnamed := unnamed.boot(ctx, t)
 		defer stopUnnamed()
+		whole.unnamedId = unnamed.device.Sidecar().Identity().SidecarId
 		whole.sync(ctx)
-		whole.checkLog("a computer that nobody named", unnamed.device.Sidecar().Identity().SidecarId, false)
+
+		// what each holds, in the log and at the server
+		configId := whole.repos().config
+		whole.checkLog("the named computer", firstId, indexerWholeNamed)
+		whole.checkExchange(ctx, "the named computer", firstDevice, configId, true)
+		whole.checkKeys(ctx, firstDevice)
+		whole.checkLog("a computer that nobody named", whole.unnamedId, indexerWholeUnnamed)
 		whole.checkExchange(ctx, "a computer that nobody named", unnamed.device, configId, false)
 		t.Log("the named computer reads the mail settings alone, and one that nobody named reads nothing")
 
@@ -182,7 +187,7 @@ func TestE2eIndexerEnclaveReceivesAColleaguesFirstMail(t *testing.T) {
 		change(false)
 		whole.awaitEnd(ctx, first)
 		whole.sync(ctx)
-		whole.checkLog("the stopped computer", firstId, false)
+		whole.checkLog("the stopped computer", firstId, indexerWholeEnded)
 		requireOfflineMailTemporaryReply(t, ctx, world, delivery, whole.mailSettings)
 		t.Log("stopped, it takes no mail, and the sender tries again later")
 
@@ -207,15 +212,15 @@ func TestE2eIndexerEnclaveReceivesAColleaguesFirstMail(t *testing.T) {
 		}
 		whole.awaitReceiving(ctx, cleo, enclaveId, secondId)
 		delivery = whole.deliver(ctx, second, cleo, cleoMail, cleoAddress, "The second one", "It came after the restart.")
-		whole.checkLog("the computer after the restart", secondId, true)
-		whole.checkLog("the one before it", firstId, false)
+		whole.checkLog("the computer after the restart", secondId, indexerWholeNamed)
+		whole.checkLog("the one before it", firstId, indexerWholeEnded)
 		whole.checkExchange(ctx, "the computer after the restart", secondDevice, configId, true)
 		t.Log("started again, it goes on under the same yes")
 
 		change(true)
 		whole.awaitEnd(ctx, second)
 		whole.sync(ctx)
-		whole.checkLog("the computer that was taken away", secondId, false)
+		whole.checkLog("the computer that was taken away", secondId, indexerWholeEnded)
 		if notice, err := cleo.Sidecar().EnclaveIndexerNotice(ctx); err != nil || notice != nil {
 			t.Fatalf("Cleo is still told of a computer: %+v, %v", notice, err)
 		}

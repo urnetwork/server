@@ -51,6 +51,8 @@ import (
 type indexerWholeRoom struct {
 	// from 1, in the order the seller made them
 	number int
+	// the seller's own name of it
+	sellerId string
 	// Closed once it ended; err is set by then.
 	done chan struct{}
 	err  error
@@ -84,6 +86,8 @@ type indexerWhole struct {
 	gate   *sidecar.ApprovalGate
 	// how many requests the phone said yes to
 	answered atomic.Int64
+	// a computer that was let in and named for nothing, once there is one
+	unnamedId sidecar.Id
 
 	roomsCtx    context.Context
 	roomsCancel context.CancelFunc
@@ -291,7 +295,7 @@ func (self *indexerWhole) startRoom(id string, given map[string]string) {
 	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	room := &indexerWholeRoom{number: len(self.rooms) + 1, done: make(chan struct{})}
+	room := &indexerWholeRoom{number: len(self.rooms) + 1, sellerId: id, done: make(chan struct{})}
 	self.rooms = append(self.rooms, room)
 	go func() {
 		defer close(room.done)
@@ -608,7 +612,8 @@ func (self *indexerWhole) launch(ctx context.Context, launcher *sidecar.EnclaveL
 	return room
 }
 
-// Waits for a computer that was stopped or removed to end, and takes its device out of the Team's syncs.
+// Waits for a computer that was stopped or removed: until our broker told the seller to take it back, since the Team pays for
+// it that long, whatever the computer itself does, and until it ended. Takes its device out of the Team's syncs.
 func (self *indexerWhole) awaitEnd(ctx context.Context, room *indexerWholeRoom) {
 	self.t.Helper()
 	device, _ := room.enrolled()
@@ -618,6 +623,23 @@ func (self *indexerWhole) awaitEnd(ctx context.Context, room *indexerWholeRoom) 
 	case <-ctx.Done():
 		self.t.Fatalf("computer %d goes on: %v", room.number, ctx.Err())
 	}
+	awaitIndexerNotice(ctx, self.t, fmt.Sprintf("the seller takes computer %d back", room.number), func(ctx context.Context) (bool, error) {
+		held := self.sellerHolds()
+		return len(held) == 0, fmt.Errorf("the seller still runs %v, and computer %d is %s", held, room.number, room.sellerId)
+	})
+}
+
+// The computers that the seller made and that nobody told it to take back.
+func (self *indexerWhole) sellerHolds() []string {
+	self.computers.stateLock.Lock()
+	defer self.computers.stateLock.Unlock()
+	held := []string{}
+	for _, each := range self.computers.computers {
+		if !each.Deleted {
+			held = append(held, each.Id)
+		}
+	}
+	return held
 }
 
 // The network's own mail settings, each member's mailbox and vault, as the laptop's verified log has them.
@@ -657,68 +679,102 @@ func (self *indexerWhole) repos() *indexerWholeRepos {
 	return found
 }
 
-// What the Team's log gives the sidecar: as the named computer the listen for the network's mail, the read of its mail
-// settings and the deposit into each mailbox and vault, else none of it. Never more, in any repo
-// that not every device of the Team has.
-func (self *indexerWhole) checkLog(what string, sidecarId sidecar.Id, named bool) {
+// What a computer is to the Team.
+type indexerWholeStanding int
+
+const (
+	// It was let in, and stopped or taken away since.
+	indexerWholeEnded indexerWholeStanding = iota
+	// It was let in, and nobody named it.
+	indexerWholeUnnamed
+	// It is the one that receives the Team's mail.
+	indexerWholeNamed
+)
+
+// What the Team's log gives the computer, exactly, in every repo of the network. The named one may listen for the network's
+// mail, reads its mail settings and deposits into each mailbox and vault; elsewhere it holds what the unnamed one holds. The
+// unnamed one holds what every device holds that was let in, and administers nothing. One that ended holds nothing.
+func (self *indexerWhole) checkLog(what string, sidecarId sidecar.Id, standing indexerWholeStanding) {
 	t := self.t
 	t.Helper()
 	acl, err := self.laptop.Follower().VerifiedState().Acl()
 	if err != nil {
 		t.Fatal(err)
 	}
-	subject, now := sidecar.AclSidecarSubject(sidecarId), time.Now()
+	subject, unnamed, now := sidecar.AclSidecarSubject(sidecarId), sidecar.AclSidecarSubject(self.unnamedId), time.Now()
+	if standing != indexerWholeEnded && self.unnamedId == (sidecar.Id{}) {
+		t.Fatal("no unnamed computer stands beside it yet")
+	}
+	named := standing == indexerWholeNamed
 	if listens := acl.MayListen(subject, sidecar.AclSocketName{PublicName: "smtp/25/mx"}, now).Allowed; listens != named {
 		t.Fatalf("%s may listen for the network's mail: %t", what, listens)
 	}
 	for _, repoId := range acl.RepoIds() {
 		repo := acl.Repo(repoId)
-		kind := repo.GetKind()
-		if sidecar.AclRepoIsTeamInbox(repo) {
-			continue
-		}
-		wantRead, wantDeposit := false, false
-		switch kind {
-		case protocol.RepoKind_REPO_KIND_CONFIG, protocol.RepoKind_REPO_KIND_DIRECTORY, protocol.RepoKind_REPO_KIND_LISTENERS,
-			protocol.RepoKind_REPO_KIND_TEAM_RECORD:
-			// these, as the Team's inbox, are open to every device that was let in, whatever it is
-			continue
-		case protocol.RepoKind_REPO_KIND_MAILCFG:
-			wantRead = named
-		case protocol.RepoKind_REPO_KIND_MAILBOX, protocol.RepoKind_REPO_KIND_VAULT:
-			wantDeposit = named
-		}
-		rights := acl.EvsAccess(subject, repoId, sidecar.AclTokenAudienceEvs, now).Rights
-		if rights.Has(sidecar.AclEvsRead) != wantRead || rights.Has(sidecar.AclEvsDeposit) != wantDeposit || rights.Has(sidecar.AclEvsWrite) {
-			t.Fatalf("%s in a repo of %s: read %t, deposit %t, write %t", what, kind,
-				rights.Has(sidecar.AclEvsRead), rights.Has(sidecar.AclEvsDeposit), rights.Has(sidecar.AclEvsWrite))
+		for _, audience := range []sidecar.AclTokenAudience{sidecar.AclTokenAudienceEvs, sidecar.AclTokenAudienceGkm} {
+			rights := acl.EvsAccess(subject, repoId, audience, now).Rights
+			want := sidecar.AclEvsRights(0)
+			switch kind := repo.GetKind(); {
+			case standing == indexerWholeEnded:
+			case kind == protocol.RepoKind_REPO_KIND_MAILCFG:
+				if named {
+					want = sidecar.AclEvsRead
+				}
+			case kind == protocol.RepoKind_REPO_KIND_MAILBOX, kind == protocol.RepoKind_REPO_KIND_VAULT:
+				if named {
+					want = sidecar.AclEvsDeposit
+				}
+			case kind == protocol.RepoKind_REPO_KIND_CONFIG:
+				want = sidecar.AclEvsRead
+			case kind == protocol.RepoKind_REPO_KIND_DIRECTORY, kind == protocol.RepoKind_REPO_KIND_LISTENERS,
+				kind == protocol.RepoKind_REPO_KIND_TEAM_RECORD, sidecar.AclRepoIsTeamInbox(repo):
+				// open to every device that was let in, each kind by its own rule: the named one has no more of it
+				want = acl.EvsAccess(unnamed, repoId, audience, now).Rights
+				if want.Has(sidecar.AclEvsAdmin) {
+					t.Fatalf("a computer that nobody named administers a repo of %s", kind)
+				}
+			}
+			if rights != want {
+				t.Fatalf("%s in a repo of %s at audience %v: rights %b, not %b", what, repo.GetKind(), audience, rights, want)
+			}
 		}
 	}
 }
 
 // The same as the server's own exchange answers the device, which asks for the config repo of its own network beside them,
-// so that an answer without the others is still an answer.
+// so that an answer without the others is still an answer. It writes and administers nothing of the Team's.
 func (self *indexerWhole) checkExchange(ctx context.Context, what string, device *sidecart3.T3Device, ownConfigId sidecar.Id, named bool) {
 	t := self.t
 	t.Helper()
 	repos := self.repos()
-	own := controlPlaneRepoScope(ownConfigId, "r")
-	want := map[string]bool{own: true, controlPlaneRepoScope(repos.mailcfg, "r"): named, controlPlaneRepoScope(repos.mailcfg, "rw"): false}
+	want := map[string]bool{}
+	for _, repoId := range slices.Concat([]sidecar.Id{repos.config, repos.mailcfg}, repos.mailboxes, repos.vaults) {
+		for _, role := range []string{"r", "rw", "admin", "deposit"} {
+			want[controlPlaneRepoScope(repoId, role)] = false
+		}
+	}
+	want[controlPlaneRepoScope(repos.mailcfg, "r")] = named
 	for _, repoId := range slices.Concat(repos.mailboxes, repos.vaults) {
-		want[controlPlaneRepoScope(repoId, "r")], want[controlPlaneRepoScope(repoId, "rw")] = false, false
 		want[controlPlaneRepoScope(repoId, "deposit")] = named
 	}
+	want[controlPlaneRepoScope(ownConfigId, "r")] = true
 	asked := []string{}
 	for scope := range want {
 		asked = append(asked, scope)
 	}
+	slices.Sort(asked)
 	granted, err := controlPlaneGrantedScopes(ctx, self.world, device, WorldBlockEvs, asked)
 	if err != nil {
 		t.Fatalf("%s's scopes: %v", what, err)
 	}
-	for scope, wanted := range want {
-		if granted[scope] != wanted {
+	for _, scope := range asked {
+		if granted[scope] != want[scope] {
 			t.Fatalf("%s: the server granted %s: %t", what, scope, granted[scope])
+		}
+	}
+	for scope := range granted {
+		if !want[scope] {
+			t.Fatalf("%s: the server granted %s, which nobody asked for", what, scope)
 		}
 	}
 }
