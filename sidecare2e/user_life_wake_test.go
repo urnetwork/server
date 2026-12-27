@@ -24,6 +24,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/pushservice"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // Sam's two asleep apps lease the same hosted store and approval notices. The
@@ -542,6 +543,22 @@ func (self *userLifeWakePhone) lease(ctx context.Context, t testing.TB, repoId s
 	if _, err := evs.Repo(repoId).Subscribe(ctx, &sidecar.EvsSubscribeArgs{RefName: sidecar.EvsMainRefName, Paths: []string{path}}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// Waits for a message to the phone after the first before that matches: the sender takes the window before it asks the
+// vendor, so a notice can settle as part of a wake that is still on its way there.
+func (self *userLifeWakePhone) awaitSubmission(ctx context.Context, t testing.TB, what string, before int, match func(wake *sidecartest.FakeWakeSubmission) bool) *sidecartest.FakeWakeSubmission {
+	t.Helper()
+	var submission *sidecartest.FakeWakeSubmission
+	awaitPassiveVaultT3(t, ctx, what, func(context.Context) (bool, error) {
+		wakes := self.vendor.Submissions()[before:]
+		index := slices.IndexFunc(wakes, match)
+		if 0 <= index {
+			submission = wakes[index]
+		}
+		return 0 <= index, nil
+	})
+	return submission
 }
 
 func (self *userLifeWakePhone) sleep(ctx context.Context, t testing.TB) {

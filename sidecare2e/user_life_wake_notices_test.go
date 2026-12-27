@@ -152,12 +152,8 @@ func (self *life7Phone) awaitWake(ctx context.Context, t testing.TB, what string
 		// one wake a client a window (DESIGN 19.4): another notice of this phone's came within this one's window and was
 		// sent after this one was written, so its message is the one that wakes the phone for both. One sent before this
 		// notice stands for nothing: the phone may have read its news by then
-		wakes := self.vendor.Submissions()[self.before:]
-		index := slices.IndexFunc(wakes, func(wake *sidecartest.FakeWakeSubmission) bool { return queued.hintMs <= wake.At.UnixMilli() })
-		if index < 0 {
-			t.Fatalf("%s's wake for %s joined another's, and none of the %d messages since it slept was sent after the notice", self.name, what, len(wakes))
-		}
-		joined := wakes[index]
+		joined := self.awaitSubmission(ctx, t, "the message that "+self.name+"'s wake for "+what+" joined", self.before,
+			func(wake *sidecartest.FakeWakeSubmission) bool { return queued.hintMs <= wake.At.UnixMilli() })
 		t.Logf("%s was woken for %s by the message of class %s at %d, sent in the same window", self.name, what, joined.Payload.TopicClass, joined.Payload.Version)
 		return
 	}
