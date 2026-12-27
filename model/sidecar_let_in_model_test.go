@@ -176,10 +176,13 @@ func TestADeviceOfAStolenSignInEndsNobodysAccess(t *testing.T) {
 		first, second := self.device(memberSignIn), self.device(memberSignIn)
 		lapseTestTeam(self.ctx, self.networkId)
 
-		if refusal := self.post(first, &SidecarLetInArgs{Stands: true}, self.now); refusal != SidecarLetInWait {
+		if refusal := self.post(first, &SidecarLetInArgs{Stands: true, Began: true}, self.now); refusal != SidecarLetInWait {
 			t.Errorf("a member's device before the first: %q", refusal)
 		}
-		self.mustPost(laptop, &SidecarLetInArgs{Stands: true})
+		if refusal := self.post(phone, &SidecarLetInArgs{Stands: true}, self.now); refusal != SidecarLetInWait {
+			t.Errorf("the Owner's second device before the first: %q", refusal)
+		}
+		self.mustPost(laptop, &SidecarLetInArgs{Stands: true, Began: true})
 		// a repeat does nothing
 		self.mustPost(laptop, &SidecarLetInArgs{Stands: true, Browser: true})
 		letsPhone := self.admission(laptop, phone, owner, 0)
@@ -194,6 +197,7 @@ func TestADeviceOfAStolenSignInEndsNobodysAccess(t *testing.T) {
 				want SidecarLetInRefusal
 			}{
 				{"it stands", &SidecarLetInArgs{Stands: true, Browser: device == browser}, self.now, SidecarLetInWait},
+				{"it began the team", &SidecarLetInArgs{Stands: true, Began: true}, self.now, SidecarLetInWait},
 				{"it stands, weeks later", &SidecarLetInArgs{Stands: true, Browser: device == browser}, later, SidecarLetInWait},
 				{"it lets itself in", &SidecarLetInArgs{Signed: self.admission(device, device, owner, 0)}, self.now, SidecarLetInNotLetIn},
 				{"it lets its other in", &SidecarLetInArgs{Signed: self.admission(device, phone, owner, 0)}, self.now, SidecarLetInNotLetIn},
@@ -201,6 +205,7 @@ func TestADeviceOfAStolenSignInEndsNobodysAccess(t *testing.T) {
 				{"its passkey", &SidecarLetInArgs{Signed: self.registers(device, owner, passkey)}, self.now, SidecarLetInNotLetIn},
 				{"nothing", &SidecarLetInArgs{}, self.now, SidecarLetInInvalid},
 				{"both at once", &SidecarLetInArgs{Signed: letsPhone, Stands: true}, self.now, SidecarLetInInvalid},
+				{"it began the team and doesn't stand", &SidecarLetInArgs{Signed: letsPhone, Began: true}, self.now, SidecarLetInInvalid},
 			} {
 				if refusal := self.post(device, test.sent, test.at); refusal != test.want {
 					t.Errorf("%s: %q, want %q", test.name, refusal, test.want)
@@ -232,7 +237,7 @@ func TestADeviceCountsByItselfAWeekAfterThePersonsLastOther(t *testing.T) {
 		began, laptop, back := self.device(ownerSignIn), self.device(adminSignIn), self.device(adminSignIn)
 		first, second := self.device(memberSignIn), self.device(memberSignIn)
 		lapseTestTeam(self.ctx, self.networkId)
-		self.mustPost(began, &SidecarLetInArgs{Stands: true})
+		self.mustPost(began, &SidecarLetInArgs{Stands: true, Began: true})
 		self.mustPost(began, &SidecarLetInArgs{Signed: self.admission(began, laptop, admin, 0)})
 
 		stands := &SidecarLetInArgs{Stands: true}
@@ -279,7 +284,7 @@ func TestALetInDeviceConfirmsARemovalWithItsOwnKey(t *testing.T) {
 			theirs = append(theirs, self.device(memberSignIn))
 		}
 		lapseTestTeam(self.ctx, self.networkId)
-		self.mustPost(laptop, &SidecarLetInArgs{Stands: true})
+		self.mustPost(laptop, &SidecarLetInArgs{Stands: true, Began: true})
 		self.mustPost(laptop, &SidecarLetInArgs{Signed: self.admission(laptop, browser, owner, uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_BROWSER))})
 
 		self.wantEnds("a computer with no key", laptop, nil, member, theirs[0], "", "")
@@ -334,7 +339,7 @@ func TestWhoLetsADeviceIn(t *testing.T) {
 		itAdmins := self.device(itAdminSignIn)
 		members, membersNew, membersNext, third := self.device(memberSignIn), self.device(memberSignIn), self.device(memberSignIn), self.device(memberSignIn)
 		lapseTestTeam(self.ctx, self.networkId)
-		self.mustPost(began, &SidecarLetInArgs{Stands: true})
+		self.mustPost(began, &SidecarLetInArgs{Stands: true, Began: true})
 		for _, let := range []struct {
 			device *testRemoveSignedDevice
 			member *NetworkMember
@@ -430,7 +435,7 @@ func TestTheLogsDevicesCountWhenItMovesHome(t *testing.T) {
 		}
 		// a device that api has no row of is none
 		seed(&sidecarLetInSeed{sidecarId: stood.sidecarId, keys: []*bridge.KeyRow{row}}, &sidecarLetInSeed{sidecarId: browser.sidecarId, browser: true}, &sidecarLetInSeed{sidecarId: server.NewId()})
-		if refusal := self.post(thief, &SidecarLetInArgs{Stands: true}, self.now.Add(30*24*time.Hour)); refusal != SidecarLetInWait {
+		if refusal := self.post(thief, &SidecarLetInArgs{Stands: true, Began: true}, self.now.Add(30*24*time.Hour)); refusal != SidecarLetInWait {
 			t.Errorf("the thief says that they began the team: %q", refusal)
 		}
 		self.wantEnds("a thief's", thief, nil, member, theirs, NetworkMemberActCodeDevice, RemoveClientSignedCodeNotLetIn)

@@ -9,7 +9,7 @@ package model
 //	first    the first Owner's device to say that it began the network, before any other stood here. Nobody after it
 //	device   one that a device which stands here let in by a signed statement: a device of the same person, or of an Owner,
 //	         Admin or IT admin, and for an Owner's or Admin's device only one of theirs, as in the log
-//	waited   one that no device let in, for a person who lost all of theirs or came back by recovery words: it signed up
+//	waited   one that no device here let in, for a person who lost all of theirs or came back by recovery words: it signed up
 //	         SidecarLetInSettings.WaitAge ago, and the person has had no other that stands here for as long. Whoever has a
 //	         stolen sign-in could wait for it too, but only after ending the person's own devices, which the person sees
 //	log      api held the log, and it moved home: each device that stood in it at its end (seedSidecarLetInsInTx)
@@ -62,7 +62,7 @@ const (
 	SidecarLetInCallerRefused SidecarLetInRefusal = "caller_refused"
 	// The caller doesn't stand here yet.
 	SidecarLetInNotLetIn SidecarLetInRefusal = sidecar.SidecarLetInCodeNotLetIn
-	// The caller stands by itself, and it isn't time.
+	// No device that stands here let the caller in, and it isn't time.
 	SidecarLetInWait SidecarLetInRefusal = sidecar.SidecarLetInCodeWait
 	// The statement is malformed, isn't the caller's, or is about nothing that is kept here.
 	SidecarLetInInvalid SidecarLetInRefusal = "let_in_invalid"
@@ -74,18 +74,19 @@ const (
 	SidecarLetInForbidden SidecarLetInRefusal = "forbidden"
 )
 
-// POST /sidecar/let-in's body: one statement of the caller's, or its word that it stands by itself.
+// POST /sidecar/let-in's body: one statement of the caller's, or its word that it stands in the log, and whether it began it.
 type SidecarLetInArgs struct {
 	Signed   []byte `json:"signed,omitempty"`
 	Proposal []byte `json:"proposal,omitempty"`
 	Stands   bool   `json:"stands,omitempty"`
+	Began    bool   `json:"began,omitempty"`
 	Browser  bool   `json:"browser,omitempty"`
 }
 
 // Keeps what the caller says of who is let in (the file header). An error is api's own, and the device asks again.
 func PostSidecarLetIn(letIn *SidecarLetInArgs, clientSession *session.ClientSession, now time.Time) (refusal SidecarLetInRefusal, returnErr error) {
 	ctx, byJwt := clientSession.Ctx, clientSession.ByJwt
-	if (len(letIn.Signed) == 0) != letIn.Stands || len(letIn.Signed) == 0 && len(letIn.Proposal) != 0 {
+	if (len(letIn.Signed) == 0) != letIn.Stands || letIn.Began && !letIn.Stands || len(letIn.Signed) == 0 && len(letIn.Proposal) != 0 {
 		return SidecarLetInInvalid, nil
 	}
 	if byJwt.ClientId == nil || ClientCredentialRefusesAdmin(ctx, byJwt) {
@@ -114,7 +115,7 @@ func PostSidecarLetIn(letIn *SidecarLetInArgs, clientSession *session.ClientSess
 			return
 		}
 		if letIn.Stands {
-			refusal = standSidecarByItselfInTx(ctx, tx, byJwt.NetworkId, caller, role, letIn.Browser, now)
+			refusal = standSidecarByItselfInTx(ctx, tx, byJwt.NetworkId, caller, role, letIn, now)
 			return
 		}
 		device, userId := getSidecarLetInDeviceInTx(ctx, tx, byJwt.NetworkId, caller.sidecarId)
@@ -159,7 +160,7 @@ func sidecarLetInErrorRefusal(err error) SidecarLetInRefusal {
 }
 
 // Takes the caller as first or waited.
-func standSidecarByItselfInTx(ctx context.Context, tx server.PgTx, networkId server.Id, caller *removeClientSignedCaller, role NetworkMemberRole, browser bool, now time.Time) SidecarLetInRefusal {
+func standSidecarByItselfInTx(ctx context.Context, tx server.PgTx, networkId server.Id, caller *removeClientSignedCaller, role NetworkMemberRole, letIn *SidecarLetInArgs, now time.Time) SidecarLetInRefusal {
 	var stands, begun bool
 	server.Raise(tx.QueryRow(
 		ctx,
@@ -179,12 +180,12 @@ func standSidecarByItselfInTx(ctx context.Context, tx server.PgTx, networkId ser
 		return SidecarLetInNotLetIn
 	}
 	way := sidecarLetInWaited
-	if !begun && role == NetworkMemberRoleOwner {
+	if !begun && letIn.Began && role == NetworkMemberRoleOwner {
 		way = sidecarLetInFirst
 	} else if !sidecarWaitedInTx(ctx, tx, networkId, caller, now.Add(-DefaultSidecarLetInSettings().WaitAge)) {
 		return SidecarLetInWait
 	}
-	putSidecarLetInInTx(ctx, tx, networkId, caller.sidecarId, caller.ownerUserId, way, nil, browser, now)
+	putSidecarLetInInTx(ctx, tx, networkId, caller.sidecarId, caller.ownerUserId, way, nil, letIn.Browser, now)
 	return ""
 }
 
