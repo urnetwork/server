@@ -306,7 +306,7 @@ func TestNetworkPeersEnabledExcludesIsolatedClients(t *testing.T) {
 
 		network := newDataCapTestNetwork(ctx, "embed")
 		clientIds := []server.Id{}
-		for i := range LimitTopLevelClientIdsPerNetwork + 1 {
+		for i := range NetworkPeersMaxRecentClients + 1 {
 			clientIds = append(clientIds, network.provisionClient(t, "user:install:"+string(rune('a'+i%26)), nil))
 		}
 		connect.AssertEqual(t, NetworkPeersEnabled(ctx, network.networkId), false)

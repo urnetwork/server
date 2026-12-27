@@ -84,10 +84,10 @@ func TestEnrollAtTheDeviceLimitIsAQuotaRefusal(t *testing.T) {
 	})
 }
 
-// The create cap, the most clients a network may have made, refuses an enrollment by its own name,
-// and no plan lifts it. A computer that declares no egress is outside it, and counts while it is
-// connected alone.
-func TestEnrollAtTheCreateCapNamesTheCap(t *testing.T) {
+// An Embed row's create cap, the only one there is (owner decision 1530), refuses an enrollment and
+// names no limit of a plan. A computer that declares no egress is outside it, and counts while it
+// is connected alone.
+func TestEnrollAtAnEmbedRowsCreateCap(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		defer Testing_ClearNetworkClientLimitCache()
 		self := newSessionCapEnrollFixture(t, &CreateAuthKeyArgs{DurationSeconds: 3600, MaxUses: 10})
@@ -97,8 +97,20 @@ func TestEnrollAtTheCreateCapNamesTheCap(t *testing.T) {
 		// an allowance of one, which the device fills unconnected
 		connect.AssertEqual(t, SetNetworkTopLevelClientLimit(self.ctx, self.networkId, 1), nil)
 
-		self.requireQuotaRefused(t, false, http.StatusTooManyRequests, sidecar.QuotaRefusal{LimitKey: "top_level_client_limit", Limit: 1, Used: 1})
+		clients := countNetworkClients(self.clientOwnerFixture)
+		uses := self.authKeyUseCount()
+		result, err := self.enroll(t, false)
+		refusal := &NetworkEnrollRefusal{}
+		if result != nil || !errors.As(err, &refusal) || refusal.Status != http.StatusTooManyRequests {
+			t.Fatalf("enroll = %+v, %v, want the allowance's refusal", result, err)
+		}
+		connect.AssertEqual(t, countNetworkClients(self.clientOwnerFixture), clients)
+		connect.AssertEqual(t, self.authKeyUseCount(), uses)
 		self.requireEnrolled(t, true)
+
+		// without the row the same computer enrolls
+		ClearNetworkTopLevelClientLimit(self.ctx, self.networkId)
+		self.requireEnrolled(t, false)
 	})
 }
 

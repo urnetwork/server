@@ -1749,6 +1749,12 @@ func (self *Exchange) nominateLocalResident(
 						*resident.peerNetworkId,
 						clientId,
 					)
+				} else if resident.peerCategory == model.NetworkPeerCategoryUnlisted {
+					model.RemoveNetworkUnlistedPeer(
+						cleanupCtx,
+						*resident.peerNetworkId,
+						clientId,
+					)
 				} else {
 					model.RemoveNetworkPeer(
 						cleanupCtx,
@@ -1910,12 +1916,18 @@ func (self *Exchange) refreshResidentRegistration(resident *Resident) bool {
 				model.AddNetworkSidecarPeer(peerCtx, *resident.peerNetworkId, clientId, self.settings.ExchangeResidentTtl)
 				return
 			}
+			if resident.peerCategory == model.NetworkPeerCategoryUnlisted {
+				// a client of a network whose peers are off is counted but
+				// never a peer; the add doubles as the heartbeat
+				model.AddNetworkUnlistedPeer(peerCtx, *resident.peerNetworkId, clientId, self.settings.ExchangeResidentTtl)
+				return
+			}
 			if !model.RefreshNetworkPeer(peerCtx, *resident.peerNetworkId, clientId, residentId, self.settings.ExchangeResidentTtl) {
 				// the registration was lost (e.g. expired while the
 				// client was disconnected, or pruned at an expiry
 				// race); re-add with a fresh profile
-				// peersEnabled is not re-checked: peerNetworkId set means
-				// the network was enabled when the resident was created
+				// peersEnabled is not re-checked: a resident of this
+				// category was created while its network's peers were on
 				// only a client still in the default ACL group is re-listed:
 				// one that was isolated since is dropped here, and its
 				// retired resident record closes this resident on its poll
@@ -5509,13 +5521,13 @@ func newResidentDuringAdmission(
 		}
 	}()
 
-	// only top-level clients are network peers and get peer subscriptions.
-	// Networks over the top-level client limit (created before the limit)
-	// are excluded (`peersEnabled`): their peer replay and event fan-out
-	// would scale with the connected top-level client count. A provider
-	// install is registered either way: it is counted but never a peer, so it
-	// adds no fan-out, and without it a network with peers off would count
-	// none of its installs against its client limit.
+	// only top-level clients are network peers and get peer subscriptions. A
+	// network past the peer list's size (`peersEnabled` false) lists none:
+	// its peer replay and event fan-out would scale with the connected
+	// top-level client count. Its clients are registered all the same, but
+	// unlisted, since every connected client counts toward its plan's limit;
+	// on an Embed plan only its provider installs are
+	// (model.NetworkPeerRegistryCategory).
 	if beforeProfile := exchange.beforeResidentProfileForTest; beforeProfile != nil {
 		beforeProfile(resident)
 	}
@@ -5531,10 +5543,12 @@ func newResidentDuringAdmission(
 			resident.sidecarCountNetworkId = &networkId
 		}
 	}
-	if topLevel && peerProfile != nil && (peersEnabled || category == model.NetworkPeerCategoryProvider) {
-		resident.peerNetworkId = &networkId
-		resident.peerProfile = peerProfile
-		resident.peerCategory = category
+	if topLevel && peerProfile != nil {
+		if peerCategory, registered := model.NetworkPeerRegistryCategory(cancelCtx, networkId, category, peersEnabled); registered {
+			resident.peerNetworkId = &networkId
+			resident.peerProfile = peerProfile
+			resident.peerCategory = peerCategory
+		}
 	}
 	resident.startClientCallbackWorkers()
 

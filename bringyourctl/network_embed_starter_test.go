@@ -214,7 +214,7 @@ func TestNetworkEmbedStarterCommand(t *testing.T) {
 		}
 		for _, want := range []string{
 			"embed-starter: dry run (read only)",
-			"embed not enabled, client limit 100 (default)",
+			"embed not enabled, no client limit",
 			"monthly allowance: none",
 			"client limit 100000 (the top-level client limit and the concurrent connection limit)",
 			"monthly allowance 1099511627776 (1tib) a month, term the commit's time to ",

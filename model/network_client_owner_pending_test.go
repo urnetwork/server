@@ -338,12 +338,12 @@ func TestStrictExpMintAtAClientLimitCarriesNoCode(t *testing.T) {
 		defer Testing_SetConcurrentClientsLimit(1, 2)()
 		sidecarArgs := &AuthNetworkClientArgs{Description: "sidecar", DeviceSpec: "test", AdminRefused: true, StrictExp: true}
 
-		// the top-level cap: an allowance of one, which the device fills
+		// an Embed row's create cap: an allowance of one, which the device fills
 		// unconnected
 		connect.AssertEqual(t, SetNetworkTopLevelClientLimit(self.ctx, self.networkId, 1), nil)
 		result, err := AuthNetworkClient(sidecarArgs, self.root)
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, requireRefusalBodyBeforeCode(t, result), `{"error":{"client_limit_exceeded":true,"message":"Client limit exceeded.","limit_key":"top_level_client_limit","limit":1,"used":1}}`)
+		connect.AssertEqual(t, requireRefusalBodyBeforeCode(t, result), `{"error":{"client_limit_exceeded":true,"message":"Client limit exceeded."}}`)
 
 		// the plan's concurrent limit: the tier's one, which the device fills
 		// connected

@@ -20,9 +20,11 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// Fills the network's create cap with active devices.
+// Gives the network an Embed row's create cap and fills it with active devices.
 func testingFillTopLevelClientCap(ctx context.Context, networkId server.Id) {
-	for range LimitTopLevelClientIdsPerNetwork {
+	const createCap = 3
+	server.Raise(SetNetworkTopLevelClientLimit(ctx, networkId, createCap))
+	for range createCap {
 		Testing_CreateDevice(ctx, networkId, server.NewId(), server.NewId(), "synthetic", "synthetic")
 	}
 }
