@@ -16,7 +16,8 @@ import (
 )
 
 // An engine that makes an address for each search is closed until an operator records a facilitator, and again once it
-// is forgotten; the operator reads what was signed today and what stopped the signer, and clears that stop once.
+// is forgotten; the operator reads what was signed today and what stopped the signer, and clears that stop, by its name,
+// once settlement has read to it and while the platform's stop stands.
 func TestSearchSignerOperatorOnT3(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		world := newT3SearchSigner(t3)
@@ -67,17 +68,47 @@ func TestSearchSignerOperatorOnT3(t *testing.T) {
 		if state, err = operator.State(t3.ctx); err != nil || state.WatcherStop != searchsigner.SearchSignerAlarmPayerTransfer {
 			t.Fatalf("after the watcher's stop the operator reads %+v (%v)", state, err)
 		}
-		for _, stood := range []string{searchsigner.SearchSignerAlarmPayerTransfer, ""} {
-			if cleared, err := operator.ClearWatcherStop(t3.ctx); err != nil || cleared != stood {
-				t.Fatalf("clearing the stop answered %q (%v), want %q", cleared, err, stood)
+		clear := func(title string, block uint64, want bool) {
+			t.Helper()
+			if cleared, err := operator.ClearWatcherStop(t3.ctx, searchsigner.SearchSignerAlarmPayerTransfer, block); err != nil || cleared != want {
+				t.Fatalf("%s: clearing the stop answered %t (%v)", title, cleared, err)
 			}
 		}
-		// a running signer holds the stop until it starts again
+		if answer, err := world.signer.OperatorStop(t3.ctx, 1); err != nil || !answer.GetAutomaticStop() {
+			t.Fatalf("the platform's stop answered %v (%v)", answer, err)
+		}
+		clear("before settlement read to it", state.StopBlock, false)
+		if result := world.settle(); !result.Stopped {
+			t.Fatalf("settlement answered %+v", result)
+		}
+		if state, err = operator.State(t3.ctx); err != nil || state.FinalizedBlock < state.StopBlock || !state.ChainsStopped {
+			t.Fatalf("after settlement the operator reads %+v (%v)", state, err)
+		}
+		clear("another block's", state.StopBlock+1, false)
+		if cleared, err := operator.ClearWatcherStop(t3.ctx, searchsigner.SearchSignerAlarmNonceUnknown, state.StopBlock); err != nil || cleared {
+			t.Fatalf("another reason's: clearing the stop answered %t (%v)", cleared, err)
+		}
+		if _, err := world.signer.OperatorStop(t3.ctx, 2); err != nil {
+			t.Fatal(err)
+		}
+		clear("with the platform running", state.StopBlock, false)
+		if _, err := world.signer.OperatorStop(t3.ctx, 3); err != nil {
+			t.Fatal(err)
+		}
+		clear("the stop that stands", state.StopBlock, true)
+		clear("again", state.StopBlock, false)
+		// a running signer holds the stop until it starts again, and none signs until the platform runs
 		if response, _ := world.sign("running", "running", payTo); response.GetRefusal() != protocol.SearchSignRefusal_SEARCH_SIGN_REFUSAL_STOPPED {
 			t.Fatalf("a running signer answered %s", response.GetRefusal())
 		}
 		world.signer.Close()
 		world.start()
+		if response, _ := world.sign("restarted", "restarted", payTo); response.GetRefusal() != protocol.SearchSignRefusal_SEARCH_SIGN_REFUSAL_STOPPED {
+			t.Fatalf("a signer restarted under the platform's stop answered %s", response.GetRefusal())
+		}
+		if _, err := world.signer.OperatorStop(t3.ctx, 4); err != nil {
+			t.Fatal(err)
+		}
 		if response, signed := world.sign("resumed", "resumed", payTo); signed == nil {
 			t.Fatalf("a restarted signer answered %s", response.GetRefusal())
 		}
