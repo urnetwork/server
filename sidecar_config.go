@@ -513,6 +513,11 @@ func ReadSidecarConfigFile(path string) (*SidecarConfig, error) {
 	return parseSidecarConfig(data)
 }
 
+// ParseSidecarConfigText is ReadSidecarConfigFile for a text that is in no file.
+func ParseSidecarConfigText(data []byte) (*SidecarConfig, error) {
+	return parseSidecarConfig(data)
+}
+
 // Parses the text of a sidecar.yml as a read of the file does.
 func parseSidecarConfig(data []byte) (*SidecarConfig, error) {
 	y := &sidecarConfigYaml{}

@@ -658,12 +658,13 @@ func FuzzSidecarConfig(f *testing.F) {
 	})
 }
 
-// config/main, config/local and config/canary sidecar.yml parse and are dark: no
+// config/local and config/canary sidecar.yml, the test stacks' files, parse and are dark, so that a test opens what
+// it needs (config/main opens the release: releasegates): no
 // gate open, compute's written closed among them, no switch on, no network named. None carries the retired p0_enforce
 // (owner decision 510), which reads like a switch for P0's refusals and is not
 // one: they refuse in code since M1.
 func TestSidecarConfigFilesAreDark(t *testing.T) {
-	for _, env := range []string{"main", "local", "canary"} {
+	for _, env := range []string{"local", "canary"} {
 		path := "../config/" + env + "/sidecar.yml"
 		data, err := os.ReadFile(path)
 		if errors.Is(err, os.ErrNotExist) {
@@ -717,7 +718,7 @@ func TestSidecarConfigFilesAreDark(t *testing.T) {
 		if len(config.fileClusters) != 0 {
 			t.Errorf("%s records a settle pass", path)
 		}
-		// QD-639: the local stack runs one evs block; main's and canary's count is the
+		// QD-639: the local stack runs one evs block; canary's count is the
 		// operator's to set beside services.yml's, and unset it starts no enabled block
 		blocks, ok := config.EvsBlocks()
 		if env == "local" {
