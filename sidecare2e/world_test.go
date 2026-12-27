@@ -37,7 +37,7 @@
 //	          production
 //	clients   sidecart3's T3Network and T3Device: full sidecar.Sidecar cores on memory instances, enrolled through
 //	          T3Api from their owners' auth keys, Online on the exchange, their service origins at the blocks
-//	keys      each device's real key client at gkm's block, its network's KeyDelivery group client with no MLS, and its
+//	keys      each device's real key client at gkm's block, its network's KeyDelivery group client, and its
 //	          EvsClient over it, the config repo's heads on evs and each network bootstrapped by its first owner's
 //	          follower, as ur daemon composes them (sidecart3's world_keys.go, T3WorldSettings.FakeGkm off): each repo's
 //	          group forms at gkm, and a joining device takes the config repo's key by the late delivery gkm's hint by
@@ -274,7 +274,7 @@ type WorldSettings struct {
 	mailWakeDialReady chan *sidecar.SocketEdgeDialer
 	// Whether the world's keys are the T3World's FakeGkm, its deliveries reaching each device and the config repo's
 	// heads in memory, for a scenario built on it (the it bridge case forms its config group there): false, so each
-	// device's key client is its real KeyDelivery one at gkm's block, with no MLS, the config heads on evs and each
+	// device's key client is its real KeyDelivery one at gkm's block, the config heads on evs and each
 	// network bootstrapped by its first owner's follower, as ur daemon composes them. NewWorld sets
 	// T3WorldSettings.FakeGkm from this whatever T3 holds.
 	FakeGkm bool

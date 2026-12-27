@@ -108,7 +108,7 @@ func TestEveryAdminRouteStandsOnOneSideForALimitedSignIn(t *testing.T) {
 		key := routeAccessKey(route)
 		served[key] = true
 		switch access := routeAccessFor(route); access {
-		case routeAccessNetwork, routeAccessAppAdmin, routeAccessOwnClientPayout:
+		case routeAccessNetwork, routeAccessAppAdmin, routeAccessOwnClientPayout, routeAccessOwnDevice:
 			admin[key] = true
 			open, refused := limitedSignInRoutes[key], slices.Contains(limitedSignInRefusedAdminRoutes, key)
 			if open == refused {
@@ -142,7 +142,7 @@ func TestEveryAdminRouteStandsOnOneSideForALimitedSignIn(t *testing.T) {
 
 // A route nobody put on a side, or classified, is refused.
 func TestAnUnlistedAdminRouteIsRefusedToALimitedSignIn(t *testing.T) {
-	for _, access := range []routeAccess{routeAccessNetwork, routeAccessAppAdmin, routeAccessOwnClientPayout} {
+	for _, access := range []routeAccess{routeAccessNetwork, routeAccessAppAdmin, routeAccessOwnClientPayout, routeAccessOwnDevice} {
 		if !limitedSignInRefused("POST /network/written-tomorrow", access) {
 			t.Errorf("a new route of class %d is open to a limited sign-in", access)
 		}

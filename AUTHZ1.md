@@ -89,6 +89,7 @@ step 1).
    | Client | Any credential: acts for the caller's own client, reads what every installation shows, or buys or credits something the caller pays for | 44 |
    | Own client | A client token is accepted; the model limits it to its own client and the clients it created | 5 |
    | Own client payout | Its own client's provider payout: the subnet wallet mapping, the mapping's consent, the wallet read and the fleet binding. A client token is accepted and the model limits its writes to its own client, except a client token of an Embed network or of an adopted device (section 14), which is refused | 4 |
+   | Own device | What the caller's network has (`GET /sidecar/availability`, added 2026-12-27): it administers nothing, and a device's own client reads it, one minted `admin_refused` included, since Windows' and Linux's apps hold no other sign-in after a restart. Refused for a client token of an Embed network, of a client an agent key opened, of an adopted device (section 14) and of a child client | 1 |
    | App admin | Administration the URnetwork apps call with their client token today. Refused for a client token of an Embed network or of an adopted device (section 14) | 27 |
    | Network only | Administration: the network credential only | 38 |
 

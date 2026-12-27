@@ -624,7 +624,7 @@ var userLife3DesignRowsKVs = map[string][]string{
 	"push_history":     {"evs-4", "evs-12", "evs-14"},
 	"drops":            {"evs-28"},
 	"request_log":      {"evs-7"},
-	"group_membership": {"gkm-4", "gkm-5", "gkm-7", "gkm-10"},
+	"group_membership": {"gkm-4", "gkm-7"},
 	"edge_connections": {"tls-3"},
 	"mail_connections": {"mx-2"},
 	"sends":            {"smtp-3"},
