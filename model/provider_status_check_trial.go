@@ -9,6 +9,7 @@
 package model
 
 import (
+	"slices"
 	"time"
 )
 
@@ -52,4 +53,19 @@ func newProviderCheckTrial(state *ProviderIntentState, settings *ProviderIntentS
 // nobody away.
 func providerIntentTurnedAway(state *ProviderIntentState) bool {
 	return Pro().EnforceConcurrentClients && state != nil && state.Status == ProviderIntentStatusOverLimit
+}
+
+// Adds what the client's record tells at `now`. The connected fact is refreshed
+// a few times an hour, so for a while after a close it still says connected:
+// the hold a client limit close begins (ProviderIntentState.LimitHolds) tells
+// the close at once. Outside a hold the connected fact stands, since the client
+// may be connected without provide intent, which leaves its record as it was.
+func (self *providerStatusFacts) setIntentState(state *ProviderIntentState, now time.Time, settings *ProviderIntentSettings) {
+	self.checkTrial = newProviderCheckTrial(state, settings)
+	self.clientLimited = providerIntentTurnedAway(state)
+	if self.clientLimited && slices.ContainsFunc(state.LimitHolds, func(hold ProviderIntentLimitHold) bool {
+		return now.Before(hold.EndTime)
+	}) {
+		self.connected = false
+	}
 }

@@ -40,6 +40,43 @@ func TestProviderCheckTrial(t *testing.T) {
 	}
 }
 
+// A client limit close is told at once: while its hold lasts, a connected fact
+// from before the close doesn't count. Without a hold, or while the limit is
+// only counted, the connected fact stands.
+func TestProviderStatusClientLimitCloseIsToldAtOnce(t *testing.T) {
+	settings := DefaultProviderIntentSettings()
+	now := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+	holds := providerIntentLimitHoldsTurnedAway(nil, now)
+	for _, testCase := range []struct {
+		name          string
+		status        ProviderIntentStatus
+		now           time.Time
+		enforce       bool
+		connected     bool
+		clientLimited bool
+	}{
+		{name: "just closed", status: ProviderIntentStatusOverLimit, now: now, enforce: true, clientLimited: true},
+		{name: "at the end of the hold", status: ProviderIntentStatusOverLimit, now: now.Add(providerIntentLimitHoldTimeout - time.Second), enforce: true, clientLimited: true},
+		{name: "after the hold", status: ProviderIntentStatusOverLimit, now: now.Add(providerIntentLimitHoldTimeout), enforce: true, connected: true, clientLimited: true},
+		{name: "limit only counted", status: ProviderIntentStatusOverLimit, now: now, connected: true},
+		{name: "let in again", status: ProviderIntentStatusPending, now: now, enforce: true, connected: true},
+	} {
+		func() {
+			defer Testing_SetEnforceConcurrentClients(testCase.enforce)()
+			facts := &providerStatusFacts{hasRollup: true, connected: true}
+			facts.setIntentState(&ProviderIntentState{Status: testCase.status, AttemptTime: now, LimitHolds: holds}, testCase.now, settings)
+			if facts.connected != testCase.connected || facts.clientLimited != testCase.clientLimited {
+				t.Errorf("%s: connected %t, client limited %t", testCase.name, facts.connected, facts.clientLimited)
+			}
+		}()
+	}
+	facts := &providerStatusFacts{hasRollup: true, connected: true}
+	facts.setIntentState(nil, now, settings)
+	if !facts.connected || facts.clientLimited || facts.checkTrial != nil {
+		t.Errorf("a client without a record: %+v", facts)
+	}
+}
+
 // Both forms of the status carry the trial, and neither an absent one.
 func TestProviderCheckTrialInBothForms(t *testing.T) {
 	trial := &ProviderCheckTrial{Status: ProviderCheckTrialPassed}

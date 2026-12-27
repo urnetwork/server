@@ -1175,9 +1175,9 @@ func GetProviderStatuses(ctx context.Context, networkId server.Id, clientIds []s
 	}
 	intentStates := getProviderIntentStates(ctx, networkId, factClientIds)
 	intentSettings := DefaultProviderIntentSettings()
+	intentTime := server.NowUtc()
 	for _, facts := range allFacts {
-		facts.clientLimited = providerIntentTurnedAway(intentStates[facts.clientId])
-		facts.checkTrial = newProviderCheckTrial(intentStates[facts.clientId], intentSettings)
+		facts.setIntentState(intentStates[facts.clientId], intentTime, intentSettings)
 	}
 
 	egressSettings := egressIndexSettings()
