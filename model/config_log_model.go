@@ -109,10 +109,6 @@ type ConfigLogSettings struct {
 	// before it came to, and under other rules an honest one reads as forged and a false one passes. A test passes its
 	// own.
 	AclSpendCheck sidecar.AclSpendCheck
-	// The client-checked prefix rules' settings in each network's verifier (sidecar.ConfigLogSettings.AclPrefix),
-	// whose switch must be every reader's. nil is sidecar's defaults, the rules dark at launch (QD-1032), so api
-	// refuses every RepoPrefixRules as every reader does; a test passes the rules on to run them.
-	AclPrefix *sidecar.AclPrefixSettings
 	// Writes {acl_<networkId>}e and INCRs {acl_<networkId>}v after each entry this instance lands, with the
 	// newest base's position at it (§7.9's read cache, §8.9). nil writes nothing.
 	EntryCache func(ctx context.Context, networkId server.Id, n uint64, base uint64, entryBytes []byte) error
@@ -658,15 +654,12 @@ func configLogVerifierSettings() *sidecar.ConfigLogSettings {
 	return settings
 }
 
-// The settings of a network's verifier at this sequencer: a rows-only log's, with the spend check and the prefix
-// rules' settings of the sequencer's settings where they name them.
+// The settings of a network's verifier at this sequencer: a rows-only log's, with the spend check of
+// the sequencer's settings where they name one.
 func (self *ConfigLogSequencer) verifierSettings() *sidecar.ConfigLogSettings {
 	settings := configLogVerifierSettings()
 	if self.settings.AclSpendCheck != nil {
 		settings.AclSpendCheck = self.settings.AclSpendCheck
-	}
-	if self.settings.AclPrefix != nil {
-		settings.AclPrefix = self.settings.AclPrefix
 	}
 	return settings
 }
