@@ -163,11 +163,3 @@ func TestComputeApiCallerCommunity(t *testing.T) {
 		t.Fatalf("a Pro sidecar's token with no state: %+v, %+v, %d state reads", caller, refusal, stateReads)
 	}
 }
-
-// The mount's own Community read follows model's switch: off, no network is Community and nothing is read.
-func TestComputeApiNetworkCommunityFollowsTheSwitch(t *testing.T) {
-	t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: false}))
-	if computeApiNetworkCommunity(context.Background(), server.NewId()) {
-		t.Fatal("a network is Community with the switch off")
-	}
-}

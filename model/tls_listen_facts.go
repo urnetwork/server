@@ -123,14 +123,9 @@ func GetTlsListenFactsWithSettings(ctx context.Context, networkId server.Id, now
 	// §20.7's tls_endpoints, which the live tls/ names of a network that keeps its own storage are counted against
 	// at ValidateListen (D-TLS-16): the grant activation check's own limit after the network's standing, none while
 	// the limits ship dark. A hosted network, a compute plan's or a Team's, counts its at grant activation, which api
-	// sees, so its facts never wait on the standing read. While Community's rules do not hold at api, every network
-	// but Community's activates its grants there
+	// sees, so its facts never wait on the standing read
 	facts.TlsEndpoints = -1
-	uncounted := tier == NetworkTierFree
-	if GetNetworkLogLocalSettings().CommunityLocal {
-		uncounted = NetworkKeepsOwnStorage(ctx, networkId)
-	}
-	if uncounted && Pro().EnforceSidecarLimits {
+	if Pro().EnforceSidecarLimits && NetworkKeepsOwnStorage(ctx, networkId) {
 		_, limits := networkSidecarLimitsWithTier(ctx, nil, networkId)
 		limit, _, err := networkTlsEndpointsLimit(ctx, networkId, limits.Limit(sidecar.AclTlsEndpointsLimitKey))
 		if err != nil {

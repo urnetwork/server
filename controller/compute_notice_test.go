@@ -67,14 +67,10 @@ func TestComputeNoticeHintOverrunOnEveryPlan(t *testing.T) {
 					server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET tier = 'team' WHERE network_id = $1`, networkId))
 				})
 			}
-			for _, communityLocal := range []bool{false, true} {
-				restore := model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: communityLocal})
-				err := notifier.HintOverrun(nil, ctx, networkId, nil)
-				restore()
-				readsRoles := !communityLocal || plan.compute || plan.team
-				if readsRoles != errors.Is(err, handler.ErrComputeApiCallerUnknown) || !readsRoles && err != nil {
-					t.Errorf("%s, Community's rules %t: %v", plan.name, communityLocal, err)
-				}
+			err := notifier.HintOverrun(nil, ctx, networkId, nil)
+			readsRoles := plan.compute || plan.team
+			if readsRoles != errors.Is(err, handler.ErrComputeApiCallerUnknown) || !readsRoles && err != nil {
+				t.Errorf("%s: %v", plan.name, err)
 			}
 		}
 	})

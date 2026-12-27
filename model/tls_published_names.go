@@ -26,21 +26,20 @@ package model
 //
 // On Community (owner decision 816; D-TLS-16, D-ABUSE-9) no server holds the
 // publish grants, so a Community network's hosts are its live tls/
-// registrations as sockets sees them: while Community's rules hold at api
-// (NetworkLogLocalSettings.CommunityLocal), the walk takes, in the same id
-// order, each network with a live label or alias and no log, and a network
-// whose tier, read at the source of truth, is free lists each live
+// registrations as sockets sees them: the walk takes, in the same id order,
+// each network with a live label or alias and no log, and a network whose
+// tier, read at the source of truth, is free lists each live
 // tls/<port>/<host> its listing holds (TlsLiveNamesSource, sockets'
 // SocketStore.LiveTlsNames), the system publish's included, every one open:
 // audience public with open routes, under each name the network serves it
 // (TlsPublishedNamesOf). A free network with a log is in a downgrade's grace:
-// it lists its frozen projection's grants and its live registrations both,
-// so the check sees every name its gates may admit there whichever way they
-// read it (question storage-plan-gates-in-grace), a grant keeping its own
-// terms where a registration names the same host, port and name. A paid
-// network with no log, before its upgrade's adoption, lists nothing, as its
-// gates admit nothing. A process with no live-names source fails the page at
-// a Community network, as one with no grants source fails the list.
+// it lists its frozen projection's grants and its live registrations both, so
+// the check sees every name its gates may admit there whichever way they read
+// it (question storage-plan-gates-in-grace), a grant keeping its own terms
+// where a registration names the same host, port and name. A paid network
+// with no log, before its upgrade's adoption, lists nothing, as its gates
+// admit nothing. A process with no live-names source fails the page at a
+// Community network, as one with no grants source fails the list.
 
 import (
 	"cmp"
@@ -150,7 +149,7 @@ type TlsPublishedNamesSettings struct {
 	// The most names one page gives.
 	Limit int
 	// Networks read from network_acl_head at a time, and from dns_label's live
-	// labels and aliases where Community's rules hold.
+	// labels and aliases.
 	NetworkBatchCount int
 }
 
@@ -171,34 +170,6 @@ func tlsPublishedNameCompare(a *TlsPublishedName, b *TlsPublishedName) int {
 	)
 }
 
-// The networks with a log from afterNetworkId on in id order, itself too
-// when inclusive, at most limit.
-func tlsPublishedNamesNetworks(ctx context.Context, afterNetworkId server.Id, inclusive bool, limit int) (networkIds []server.Id) {
-	server.Db(ctx, func(conn server.PgConn) {
-		result, err := conn.Query(
-			ctx,
-			`
-				SELECT network_id
-				FROM network_acl_head
-				WHERE $1 < network_id OR ($2 AND network_id = $1)
-				ORDER BY network_id
-				LIMIT $3
-			`,
-			afterNetworkId,
-			inclusive,
-			limit,
-		)
-		server.WithPgResult(result, err, func() {
-			for result.Next() {
-				var networkId server.Id
-				server.Raise(result.Scan(&networkId))
-				networkIds = append(networkIds, networkId)
-			}
-		})
-	})
-	return
-}
-
 // One network the list pages: one with a log, whose grants the source gives,
 // or one with a live label or alias and no log, whose names only Community's
 // rule lists (the file header).
@@ -208,18 +179,11 @@ type tlsPublishedNamesNetwork struct {
 }
 
 // The networks the list pages from afterNetworkId on in id order, itself too
-// when inclusive, at most limit: those with a log, and where community, every
-// network with a live label or alias in dns_label and no log, the names
-// tlsedge routes. Each side reads at most limit networks in its own index's
-// order.
-func tlsPublishedNamesWalk(ctx context.Context, afterNetworkId server.Id, inclusive bool, limit int, community bool) []*tlsPublishedNamesNetwork {
+// when inclusive, at most limit: those with a log, and every network with a
+// live label or alias in dns_label and no log, the names tlsedge routes. Each
+// side reads at most limit networks in its own index's order.
+func tlsPublishedNamesWalk(ctx context.Context, afterNetworkId server.Id, inclusive bool, limit int) []*tlsPublishedNamesNetwork {
 	networks := []*tlsPublishedNamesNetwork{}
-	if !community {
-		for _, networkId := range tlsPublishedNamesNetworks(ctx, afterNetworkId, inclusive, limit) {
-			networks = append(networks, &tlsPublishedNamesNetwork{networkId: networkId, head: true})
-		}
-		return networks
-	}
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
 			ctx,
@@ -282,19 +246,17 @@ type tlsPublishedNameKey struct {
 }
 
 // One network's names at now (the file header): a network with a log, its
-// grants from source; and where community and the network keeps its own
-// storage, read at the source of truth, its live tls/ registrations beside
-// them from the live-names source, each name a grant active at now already
-// lists keeping the grant's terms. A hosted network with no log lists nothing. A
-// source that fails, or no live-names source where one is needed, fails the
-// network.
+// grants from source; and where the network keeps its own storage, read at
+// the source of truth, its live tls/ registrations beside them from the
+// live-names source, each name a grant active at now already lists keeping
+// the grant's terms. A hosted network with no log lists nothing. A source
+// that fails, or no live-names source where one is needed, fails the network.
 func tlsPublishedNamesOfNetwork(
 	ctx context.Context,
 	source TlsPublishedNamesSource,
 	liveSourcePointer *TlsLiveNamesSource,
 	network *tlsPublishedNamesNetwork,
 	now time.Time,
-	community bool,
 	includeProgramShares bool,
 ) ([]*TlsPublishedName, error) {
 	names := []*TlsPublishedName{}
@@ -306,11 +268,9 @@ func tlsPublishedNamesOfNetwork(
 		names = append(names, published...)
 	}
 	communityRules := false
-	if community {
-		server.Db(ctx, func(conn server.PgConn) {
-			communityRules = isNetworkUnderCommunityRulesWithQuery(ctx, conn, network.networkId)
-		})
-	}
+	server.Db(ctx, func(conn server.PgConn) {
+		communityRules = networkKeepsOwnStorageWithQuery(ctx, conn, network.networkId)
+	})
 	if !communityRules && !includeProgramShares {
 		return names, nil
 	}
@@ -375,7 +335,7 @@ func tlsLivePublishedNamesOf(ctx context.Context, networkId server.Id, liveNames
 }
 
 // One page of every network's active publish grants at now, after cursor, nil
-// for the first page, and where Community's rules hold, of every Community
+// for the first page, and of every Community
 // network's live tls/ registrations (the file header). The returned cursor
 // resumes after the page's last name, and is nil once the list is done.
 func ListTlsPublishedNames(ctx context.Context, cursor *TlsPublishedNamesCursor, now time.Time) ([]*TlsPublishedName, *TlsPublishedNamesCursor, error) {
@@ -393,7 +353,6 @@ func ListTlsPublishedNamesWithSettings(
 		return nil, nil, ErrTlsPublishedNamesUnavailable
 	}
 	source := *sourcePointer
-	community := GetNetworkLogLocalSettings().CommunityLocal
 	names := []*TlsPublishedName{}
 	afterNetworkId := server.Id{}
 	inclusive := false
@@ -402,13 +361,13 @@ func ListTlsPublishedNamesWithSettings(
 		inclusive = true
 	}
 	for {
-		networks := tlsPublishedNamesWalk(ctx, afterNetworkId, inclusive, settings.NetworkBatchCount, community)
+		networks := tlsPublishedNamesWalk(ctx, afterNetworkId, inclusive, settings.NetworkBatchCount)
 		if len(networks) == 0 {
 			return names, nil, nil
 		}
 		for _, network := range networks {
 			networkId := network.networkId
-			published, err := tlsPublishedNamesOfNetwork(ctx, source, tlsLiveNamesSource.Load(), network, now, community, settings.IncludeProgramShares)
+			published, err := tlsPublishedNamesOfNetwork(ctx, source, tlsLiveNamesSource.Load(), network, now, settings.IncludeProgramShares)
 			if err != nil {
 				return nil, nil, err
 			}

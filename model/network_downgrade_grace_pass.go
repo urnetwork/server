@@ -444,7 +444,7 @@ func clearPaidNetworkDowngradeGraceInTx(ctx context.Context, tx server.PgTx, net
 	if kind != nil && *kind == NetworkDowngradeGraceKindChange && !networkStorageOnCreditsOf(tierEntitlement.tier, hosting) {
 		return true, false
 	}
-	if graceEnd != nil && server.NowUtc().Before(*graceEnd) && GetNetworkLogLocalSettings().CommunityLocal && hosted &&
+	if graceEnd != nil && server.NowUtc().Before(*graceEnd) && hosted &&
 		networkLogMovedTimeInTx(ctx, tx, networkId) != nil {
 		recordConfigLogHandbackInTx(ctx, tx, networkId)
 	}

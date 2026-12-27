@@ -6,9 +6,8 @@ package model
 // change starts the days that end in its deletion, a grace an earlier build wrote is cleared and binds nobody meanwhile,
 // and with the clock run far past 90 days nothing is warned of, queued or due, in the mode that deletes. Once it is
 // moved, the days count from then. Meanwhile the rule for new networks reaches none of them: every gate reads the
-// hosted log as before, whichever plan the network is on, and a first base in flight as the rule goes on is either held
-// before it or refused after it. Under -tags sidecar_pending, since network_quota_state, network_log_hosted and
-// network_log_rule are MG2's.
+// hosted log as before, whichever plan the network is on. Under -tags sidecar_pending, since network_quota_state and
+// network_log_hosted are MG2's.
 
 import (
 	"context"
@@ -95,7 +94,7 @@ func TestHostedLogNotMovedHomeIsNeverDeleted(t *testing.T) {
 					if written {
 						name += ", a grace written before"
 					}
-					restore := Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true, MoveHome: moveHome})
+					restore := Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{MoveHome: moveHome})
 					networkId := network.make(t, ctx)
 					start := server.NowUtc()
 					if written {
@@ -228,7 +227,7 @@ func TestHostedLogsMoveIsRecordedOnlyWhereThereIsOne(t *testing.T) {
 
 		fallen, _ := testingFallenNetwork(t, ctx)
 		testingLogNotMoved(ctx, fallen)
-		restore := Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true})
+		restore := Testing_SetNetworkLogLocalSettings(DefaultNetworkLogLocalSettings())
 		refused("the move off", fallen)
 		restore()
 		moved, err := SetNetworkLogMoved(ctx, fallen, now)
@@ -254,7 +253,7 @@ func testingLogHeld(ctx context.Context, networkId server.Id) (held bool) {
 	return
 }
 
-// The rule for new networks goes on over a network of every plan whose log api holds: every gate still reads the hosted
+// The rule for new networks leaves a network of every plan whose log api holds as it is: every gate reads the hosted
 // log, api takes its appends and serves it, its store takes writes to its plan's own limit and its devices read hosted,
 // by the rule that says it stays where the plan alone would not keep it. A network that comes after keeps its own.
 func TestRuleForNewNetworksLeavesEveryHeldLogWithApi(t *testing.T) {
@@ -268,7 +267,7 @@ func TestRuleForNewNetworksLeavesEveryHeldLogWithApi(t *testing.T) {
 		now := server.NowUtc()
 		plans := testingOwnStoragePlans(t, ctx)
 		networkIds := []server.Id{}
-		for i, plan := range plans {
+		for _, plan := range plans {
 			networkId := server.NewId()
 			Testing_CreateNetwork(ctx, networkId, "log-stays-"+networkId.String(), server.NewId())
 			plan.begin(networkId, now.Add(-2*time.Hour))
@@ -277,24 +276,10 @@ func TestRuleForNewNetworksLeavesEveryHeldLogWithApi(t *testing.T) {
 				t.Fatalf("%s: tier %s, want %s", plan.name, tier, plan.tier)
 			}
 			testNetworkLogLocalSidecar(t, ctx, networkId, now.Add(-time.Hour))
-			if i%2 == 0 {
-				if _, err := AdvanceNetworkAclHead(ctx, networkId, 3, make([]byte, 32), false); err != nil {
-					t.Fatal(err)
-				}
-				connect.AssertEqual(t, testingLogHeld(ctx, networkId), true)
-			} else {
-				// a head from before anything marked it, which the rule's start marks
-				testDnsCommunityHead(ctx, networkId)
-				connect.AssertEqual(t, testingLogHeld(ctx, networkId), false)
+			if _, err := AdvanceNetworkAclHead(ctx, networkId, 3, make([]byte, 32), false); err != nil {
+				t.Fatal(err)
 			}
 			networkIds = append(networkIds, networkId)
-		}
-
-		for _, first := range []bool{true, false} {
-			started, err := StartNetworkOwnStorageRule(ctx, now)
-			connect.AssertEqual(t, err, nil)
-			connect.AssertEqual(t, started, first)
-			connect.AssertEqual(t, GetNetworkLogLocalSettings().CommunityLocal, true)
 		}
 
 		heads, err := GetNetworkAclHeads(ctx)
@@ -355,7 +340,7 @@ func TestRuleForNewNetworksLeavesEveryHeldLogWithApi(t *testing.T) {
 				if _, zone := dnsZoneVerificationWithQuery(ctx, conn, networkId, now); zone {
 					t.Errorf("%s: Community's rules reach its zone", plan.name)
 				}
-				if isNetworkUnderCommunityRulesWithQuery(ctx, conn, networkId) {
+				if networkKeepsOwnStorageWithQuery(ctx, conn, networkId) {
 					t.Errorf("%s: Community's rules reach its names", plan.name)
 				}
 			})
@@ -386,7 +371,7 @@ func TestRuleForNewNetworksLeavesEveryHeldLogWithApi(t *testing.T) {
 			}
 		}
 
-		// after the rule: a network that keeps its own storage is refused and leaves no mark, any other is held
+		// a new network that keeps its own storage is refused and leaves no mark, any other is held
 		for _, plan := range plans {
 			networkId := server.NewId()
 			Testing_CreateNetwork(ctx, networkId, "log-new-"+networkId.String(), server.NewId())
@@ -413,9 +398,6 @@ func TestMovedLogFollowsTheRuleForNewNetworks(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		testingGraceSettings(t)
-		if _, err := StartNetworkOwnStorageRule(ctx, server.NowUtc()); err != nil {
-			t.Fatal(err)
-		}
 		for _, network := range testLogHostedNetworks {
 			networkId := network.make(t, ctx)
 			testingLogNotMoved(ctx, networkId)
@@ -433,87 +415,5 @@ func TestMovedLogFollowsTheRuleForNewNetworks(t *testing.T) {
 				t.Errorf("%s: its devices read %+v", network.name, limits)
 			}
 		}
-	})
-}
-
-// Waits until a statement of the test's database waits for a lock.
-func testingAwaitLockWait(t testing.TB, ctx context.Context) {
-	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); ; {
-		waiting := false
-		server.Db(ctx, func(conn server.PgConn) {
-			server.Raise(conn.QueryRow(ctx, `
-				SELECT EXISTS (
-					SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'
-				)
-			`).Scan(&waiting))
-		})
-		if waiting {
-			return
-		}
-		if deadline.Before(time.Now()) {
-			t.Fatal("no statement waits for a lock")
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		case <-time.After(5 * time.Millisecond):
-		}
-	}
-}
-
-// A first base and the rule's start take turns at the rule's row. A base that marked its network first is held once the
-// rule is on, though the rule's start began before the mark was committed; one that comes while the rule goes on waits
-// for it and is refused.
-func TestFirstBaseAndTheRulesStartTakeTurns(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		ctx := t.Context()
-		defer Testing_SetNetworkLogLocalSettings(DefaultNetworkLogLocalSettings())()
-		now := server.NowUtc()
-		pro := func(name string) server.Id {
-			networkId := server.NewId()
-			Testing_CreateNetwork(ctx, networkId, name, server.NewId())
-			testingAddProSubscriptionBalance(ctx, networkId, now.Add(-time.Hour), now.AddDate(0, 1, 0))
-			return networkId
-		}
-		before, after := pro("base-before-the-rule"), pro("base-after-the-rule")
-
-		// ClaimNetworkLogHosted's transaction, held open once it has marked the network
-		started := make(chan error, 1)
-		server.Tx(ctx, func(tx server.PgTx) {
-			var ruleTime *time.Time
-			server.Raise(tx.QueryRow(ctx, `SELECT own_storage_time FROM network_log_rule WHERE rule_id = 1 FOR SHARE`).Scan(&ruleTime))
-			connect.AssertEqual(t, ruleTime == nil, true)
-			holdNetworkLogInTx(ctx, tx, before, now)
-			go func() {
-				_, err := StartNetworkOwnStorageRule(ctx, now)
-				started <- err
-			}()
-			testingAwaitLockWait(t, ctx)
-			connect.AssertEqual(t, len(started), 0)
-		}, server.TxReadCommitted)
-		if err := <-started; err != nil {
-			t.Fatal(err)
-		}
-		connect.AssertEqual(t, ClaimNetworkLogHosted(ctx, before), nil)
-		connect.AssertEqual(t, ConfigLogBaseOneLocalCheck(ctx, before), nil)
-		connect.AssertEqual(t, NetworkKeepsOwnStorageFresh(ctx, before), false)
-
-		// the rule's start, held open once it has turned the rule on; this process does not follow it yet
-		server.Tx(ctx, func(tx server.PgTx) {
-			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_log_rule SET own_storage_time = NULL WHERE rule_id = 1`))
-		})
-		defer Testing_SetNetworkLogLocalSettings(DefaultNetworkLogLocalSettings())()
-		claimed := make(chan error, 1)
-		server.Tx(ctx, func(tx server.PgTx) {
-			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_log_rule SET own_storage_time = $1 WHERE rule_id = 1`, now))
-			go func() {
-				claimed <- ClaimNetworkLogHosted(ctx, after)
-			}()
-			testingAwaitLockWait(t, ctx)
-			connect.AssertEqual(t, len(claimed), 0)
-		}, server.TxReadCommitted)
-		testingRefusedAsLocalStore(t, "a base that waited for the rule", <-claimed)
-		connect.AssertEqual(t, testingLogHeld(ctx, after), false)
 	})
 }

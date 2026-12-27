@@ -609,7 +609,6 @@ func TestAbuseProductionCommunityReachesOnlyWhatUrnetworkHolds(t *testing.T) {
 	requireLegalHoldTables(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true})()
 		world := newTestProductionWorld(t, ctx)
 		sockets := newTestAbuseProductionSockets(t, ctx, world)
 		defer Testing_SetAbuseProductionSocketStore(sockets.store)()
@@ -753,7 +752,7 @@ func TestAbuseProductionCommunityGraceAndItsHoldReadAsHosted(t *testing.T) {
 	requireLegalHoldTables(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true, MoveHome: true})()
+		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{MoveHome: true})()
 		world := newTestProductionWorld(t, ctx)
 		sockets := newTestAbuseProductionSockets(t, ctx, world)
 		defer Testing_SetAbuseProductionSocketStore(sockets.store)()
@@ -878,7 +877,6 @@ func TestAbuseProductionCommunityUnverifiedCustodyIsUnavailable(t *testing.T) {
 	requireLegalHoldTables(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true})()
 		world := newTestProductionWorld(t, ctx)
 		sockets := newTestAbuseProductionSockets(t, ctx, world)
 		defer Testing_SetAbuseProductionSocketStore(sockets.store)()
@@ -937,7 +935,6 @@ func TestAbuseProductionHostedPlansReadAsBefore(t *testing.T) {
 	requireLegalHoldTables(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true})()
 		world := newTestProductionWorld(t, ctx)
 		sockets := newTestAbuseProductionSockets(t, ctx, world)
 		defer Testing_SetAbuseProductionSocketStore(sockets.store)()

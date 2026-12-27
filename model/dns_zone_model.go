@@ -21,8 +21,7 @@ package model
 // first one, the label's draw, included, and the refresh that reconciles
 // _mta-sts reconciles them too, so they are written at the verification change
 // and taken away when it ends. The hourly pass mends a change no writer made
-// (dns_edge_grants_model.go). A network is Community here while Community's
-// rules hold at api (NetworkLogLocalSettings.CommunityLocal), it has no
+// (dns_edge_grants_model.go). A network is Community here while it has no
 // network_acl_head row and it keeps its own storage, read at the source of
 // truth, as Community does and Pro without a compute plan
 // (dnsZoneVerificationWithQuery; networkKeepsOwnStorageOf). A downgrade's
@@ -506,7 +505,7 @@ func getDnsMailPolicyZoneRootsInTx(ctx context.Context, query server.PgCanQuery,
 			}
 		}
 	})
-	if 0 < len(others) && GetNetworkLogLocalSettings().CommunityLocal {
+	if 0 < len(others) {
 		if _, community := dnsZoneVerificationWithQuery(ctx, query, networkId, server.NowUtc()); community {
 			roots = append(roots, others...)
 			slices.Sort(roots)
@@ -657,26 +656,13 @@ func reconcileDnsZoneMailPolicyInTx(ctx context.Context, tx server.PgTx, network
 	return nil
 }
 
-// Whether Community's rules reach the network (owner decision 816): they hold
-// at api (NetworkLogLocalSettings.CommunityLocal) and the network keeps its own
-// storage, read through query from the source of truth, never the cache, as
-// Community does and Pro without a compute plan. No cache is refreshed:
-// NetworkTierOfFresh's refresh runs UpdateNetworkVerified, whose reconcile
-// reads this, and the caller may hold the zone's locks.
-func isNetworkUnderCommunityRulesWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id) bool {
-	if !GetNetworkLogLocalSettings().CommunityLocal {
-		return false
-	}
-	return networkKeepsOwnStorageWithQuery(ctx, query, networkId)
-}
-
 // Reads network_verified and whether it controls the zone's edge addresses.
 // Community eligibility requires both no hosted head and that the network
 // keeps its own storage (networkKeepsOwnStorageOf). One statement and
 // timestamp keep the decision on a single snapshot when adoption, payment and
 // a change of plan happen concurrently.
 func dnsZoneVerificationWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time) (verified, community bool) {
-	if !GetNetworkLogLocalSettings().CommunityLocal || !server.SidecarMg2Linked() {
+	if !server.SidecarMg2Linked() {
 		return isNetworkVerifiedWithQuery(ctx, query, networkId, now), false
 	}
 	result, err := query.Query(ctx, `
