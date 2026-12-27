@@ -443,7 +443,7 @@ user stack hosted sidecare2e TestE2eUserMail5 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserMail5 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStore3 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStore3Drops tags=sidecar_native_s5
-user stack island sidecare2e TestE2eUserStore3FormatOff tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserStore3LargeFileAtHome tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStore3Page tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStore3LfsPrune tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserStore3LfsPrune tags=sidecar_native_s5
@@ -1275,21 +1275,6 @@ full stack - sidecare2e TestE2eHimp13ShipsNothingOfHarness2 tags=sidecar_testhoo
 user stack default sidecare2e TestE2eUserHimp14
 user stack default sidecare2e TestE2eUserHimp14Budget
 user stack default sidecare2e TestE2eUserHimp14Shell
-# Not scheduled: TestE2eUserGplan1, for no production type implements the session link of a managed Google plan (DESIGN-COMPUTE.md 46.7 to 46.9).
-# Not scheduled: TestE2eUserGplan2, for no production type implements the session link of a managed Google plan (DESIGN-COMPUTE.md 46.7 to 46.9).
-# Not scheduled: TestE2eUserGplan3, for no production type implements the session link of a managed Google plan (DESIGN-COMPUTE.md 46.7 to 46.9).
-# Not scheduled: TestE2eUserGplan4, for no production type implements the session link of a managed Google plan (DESIGN-COMPUTE.md 46.7 to 46.9).
-# Not scheduled: TestE2eUserGplan5, for no production type implements the session link of a managed Google plan (DESIGN-COMPUTE.md 46.7 to 46.9).
-# Not scheduled: TestE2eUserGplan6, for no production type implements the session link of a managed Google plan (DESIGN-COMPUTE.md 46.7 to 46.9).
-# Not scheduled: TestE2eUserGplan7, for no production type implements the session link of a managed Google plan (DESIGN-COMPUTE.md 46.7 to 46.9).
-# Not scheduled: TestE2eUserGplan8, for no production type implements the session link of a managed Google plan (DESIGN-COMPUTE.md 46.7 to 46.9).
-# Not scheduled: TestE2eUserGplan9, for no production type implements the session link of a managed Google plan (DESIGN-COMPUTE.md 46.7 to 46.9).
-# Not scheduled: TestE2eUserGplan10, for no production type implements the session link of a managed Google plan (DESIGN-COMPUTE.md 46.7 to 46.9).
-user stack default sidecare2e TestE2eUserGplan1Disclosure
-user stack default sidecare2e TestE2eUserGplan2Gateway
-user stack default sidecare2e TestE2eUserGplan7Egress
-user stack default sidecare2e TestE2eUserGplan8Program
-user stack default sidecare2e TestE2eUserGplan9Disclosure
 user stack default sidecare2e TestE2eUserOvr2 TestE2eUserOvr2Holds
 user stack default sidecare2e TestE2eUserOvr3 TestE2eUserOvr3Personal
 user stack default sidecare2e TestE2eUserOvr3Community tags=sidecar_native_s5

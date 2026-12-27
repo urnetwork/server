@@ -151,7 +151,6 @@ func (self *hstr17World) search(ctx context.Context, t testing.TB, path, text, q
 	t.Helper()
 	core := self.desk.core
 	writer := core.EvsClient()
-	awaitPassiveVaultT3(t, ctx, "the laptop's format-2 admission", func(context.Context) (bool, error) { return writer.Format2Admitted(), nil })
 	if err := core.BindSearchWrites(writer); err != nil {
 		t.Fatal(err)
 	}

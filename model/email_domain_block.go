@@ -225,6 +225,11 @@ func EmailDomainBlocked(normalUserAuth string) bool {
 	if host == "" {
 		return false
 	}
+	// an address under a network's own name: who loses the name would lose the
+	// account with it (DESIGN-NAMES.md S9)
+	if root := strings.TrimSuffix(DnsUserRoot(), "."); root != "" && (host == root || strings.HasSuffix(host, "."+root)) {
+		return true
+	}
 	names := []string{host}
 	if registrable, err := publicsuffix.EffectiveTLDPlusOne(host); err == nil && registrable != host {
 		names = append(names, registrable)

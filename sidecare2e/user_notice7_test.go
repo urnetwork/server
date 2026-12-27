@@ -446,7 +446,7 @@ func (self *notice7World) requireGivenNetwork(ctx context.Context, t testing.TB,
 // One way a Team's first Owner loses her membership by another's act.
 type notice7Removal struct {
 	how string
-	// Ben signs with a device of his own, and Ana is an ordinary member by then
+	// a device of Ben's signs it
 	signed bool
 	// asks once, and says whether the server did it
 	ask func(ctx context.Context, t testing.TB, world *notice7World, team *notice7Team) bool
@@ -455,7 +455,8 @@ type notice7Removal struct {
 // Every way a device's access to a network ends.
 func newNotice7Removals() []*notice7Removal {
 	return []*notice7Removal{{
-		how: "the Owner's removal",
+		how:    "the Owner's removal",
+		signed: true,
 		ask: func(ctx context.Context, t testing.TB, world *notice7World, team *notice7Team) bool {
 			return team.DenyMember(ctx, team.ben, team.ana) == nil
 		},
@@ -479,6 +480,7 @@ func newNotice7Removals() []*notice7Removal {
 			return status == http.StatusOK
 		},
 	}, {
+		// Ana is an ordinary member by then
 		how:    "the signed removal",
 		signed: true,
 		ask: func(ctx context.Context, t testing.TB, world *notice7World, team *notice7Team) bool {
@@ -534,7 +536,7 @@ func TestE2eUserNotice7(t *testing.T) {
 		defer session.Testing_SetSessionCreationEnabled(true)()
 
 		// 1. Cleo has a network of her own beside the Team, Ana's own network is the Team, and Uri knows none of them.
-		team := world.newTeam(ctx, t, "notice-fields", 0)
+		team := world.newTeam(ctx, t, "notice-fields", 1)
 		ana, ben := team.ana, team.ben
 		cleo := world.addMember(ctx, t, team, "notice-cleo", 0)
 		// step 2 removes Dov, who joins now: Ana's new password signs out the laptop she admits people on
@@ -707,8 +709,12 @@ func TestE2eUserNotice7(t *testing.T) {
 		}
 		// a member who has a network keeps it and is given none
 		dovNetworks := notice7Networks(ctx, dov.UserId)
+		dovRemoval, err := team.RemovalArgs(ctx, ben, dov)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if status, body, lost := qualification.loseAnswer(t, world.World, "/network/member-remove", func() (int, []byte, error) {
-			return world.api.Call(ctx, http.MethodPost, "/network/member-remove", ben.Root, &controller.RemoveNetworkMemberArgs{MemberId: server.Id(dov.MemberId)})
+			return world.api.Call(ctx, http.MethodPost, "/network/member-remove", ben.Root, dovRemoval)
 		}); lost {
 			// Ben asks again and hears that nobody is left to remove
 			again := &controller.RemoveNetworkMemberResult{}

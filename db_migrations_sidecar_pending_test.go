@@ -238,6 +238,34 @@ func TestSidecarGroupsEndTheMigrations(t *testing.T) {
 	if got := SidecarPlanEndMigrationVersion(); got != head+offset {
 		t.Fatalf("plan end marker at %d, want %d", got, head+offset)
 	}
+	for _, migration := range sidecarPlanEndNoticeMigrations() {
+		identity, err := migrationIdentity(migration)
+		if err != nil {
+			t.Fatal(err)
+		}
+		linked, err := MigrationIdentity(head + offset)
+		if err != nil || linked != identity {
+			t.Fatalf("migration %d does not match the plan end notice group: %v", head+offset, err)
+		}
+		offset++
+	}
+	if got := SidecarPlanEndNoticeMigrationVersion(); got != head+offset {
+		t.Fatalf("plan end notice marker at %d, want %d", got, head+offset)
+	}
+	for _, migration := range networkNamesMigrations() {
+		identity, err := migrationIdentity(migration)
+		if err != nil {
+			t.Fatal(err)
+		}
+		linked, err := MigrationIdentity(head + offset)
+		if err != nil || linked != identity {
+			t.Fatalf("migration %d does not match the network names group: %v", head+offset, err)
+		}
+		offset++
+	}
+	if got := NetworkNamesMigrationVersion(); got != head+offset {
+		t.Fatalf("network names marker at %d, want %d", got, head+offset)
+	}
 	// once a group is registered, the release's later migrations may follow it
 	if len(migrations) < head+offset || (sidecarRegisteredBase == 0 && offset != len(pending)) {
 		t.Fatalf("the groups hold %d migrations after version %d of %d and the pending tail %d", offset, head, len(migrations), len(pending))
@@ -250,6 +278,8 @@ func TestSidecarGroupsEndTheMigrations(t *testing.T) {
 		SidecarMailDnsLinked, SidecarMailPolicyLinked, SidecarMailObservationLinked,
 		SidecarMgF1Linked, SidecarWalletDoubleKeyLinked, SidecarInviteScimUserLinked,
 		SidecarTeamChargesLinked, ServicesInquiryLinked, SidecarMemberSuspensionLinked, SidecarPlanEndLinked,
+		SidecarPlanEndNoticeLinked,
+		NetworkNamesLinked,
 	} {
 		if !linked() {
 			t.Fatal("a build with the tag does not report every group linked")
@@ -310,6 +340,12 @@ func TestSidecarGroupsAreAdditive(t *testing.T) {
 		t.Error(finding)
 	}
 	for _, finding := range sidecarGroupFindings("plan end", sidecarPlanEndMigrations()) {
+		t.Error(finding)
+	}
+	for _, finding := range sidecarGroupFindings("plan end notice", sidecarPlanEndNoticeMigrations()) {
+		t.Error(finding)
+	}
+	for _, finding := range sidecarGroupFindings("network names", networkNamesMigrations()) {
 		t.Error(finding)
 	}
 }
@@ -758,6 +794,8 @@ var sidecarMg1ColumnRows = map[string][2]string{
 	"sidecar_identity_binding.client_public_key": {"api-5", "client public key"},
 	"sidecar_identity_binding.signatures":        {"api-5", "dual signatures"},
 	"sidecar_identity_binding.create_time":       {"api-5", "time"},
+	"sidecar_identity_binding.device_client_id":  {"api-5", "its app's own client"},
+	"sidecar_identity_binding.session_id":        {"api-5", "the session of the sign-in it lives on"},
 }
 
 // Each MG1 column maps to a row of §2.8's list whose store names its table and

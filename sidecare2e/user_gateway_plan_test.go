@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -59,13 +60,12 @@ func awaitUserGateTaken(t testing.TB, ctx context.Context, taken <-chan struct{}
 	}
 }
 
-// Runs a case like runDirectComputeCase, on a world whose networks take format-2 files: a plan's login is kept in one.
+// Runs a case like runDirectComputeCase, with five minutes for its steps.
 func runUserGatePlanCase(t *testing.T, run func(context.Context, *directComputeWorld)) {
 	t.Helper()
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
-		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		settings.CaseClose = caseCloseRunning.Load()
 		configureComputeLedgerWorld(settings, "")
 		settings.CaseClose = caseCloseRunning.Load()
@@ -90,7 +90,7 @@ func confirmUserGatePlan(t testing.TB, desk *userGateDesk, plan, state, question
 	}
 }
 
-// The phone sees which of the laptop's harnesses may use the plan, holds no switch of its own and is offered no plan.
+// The phone, where Dana signed in to no plan, is offered none, and shows and turns no switch of the laptop's.
 func checkUserGatePlanPhone(t testing.TB, desk *userGateDesk) {
 	t.Helper()
 	phone := desk.phone.device.Sidecar()
@@ -110,10 +110,10 @@ func checkUserGatePlanPhone(t testing.TB, desk *userGateDesk) {
 	if err := router.Router.Check(desk.ctx, request); err == nil {
 		t.Fatal("the phone's call to the plan's model was accepted")
 	}
-	// its app shows the laptop's switch, and turns none even with the warning read
+	// its app has no switch to turn, even with the warning read
 	app := net6SdkApp(t, desk.ctx, phone, userPlanMethods(desk.ctx))
-	reported := []sidecar.PlanGatewayReport{{DeviceId: desk.laptop.device.Sidecar().Identity().SidecarId, Harnesses: []string{"codex"}}}
-	awaitUserDec12Reports(t, desk.ctx, app, "the phone", sidecar.PlanIdChatGpt, reported)
+	apps := map[string]*sdk.Sidecar{"the phone": app}
+	requireUserDec12NoSwitch(t, apps)
 	if warning := app.Plans().GatewayWarning(sidecar.PlanIdChatGpt, "codex"); warning != userGatePlanWarning {
 		t.Fatalf("the phone's warning reads %q", warning)
 	}
@@ -122,11 +122,12 @@ func checkUserGatePlanPhone(t testing.TB, desk *userGateDesk) {
 			t.Fatalf("the phone set the laptop's switch to %t", on)
 		}
 	}
-	awaitUserDec12Reports(t, desk.ctx, app, "the phone", sidecar.PlanIdChatGpt, reported)
+	requireUserDec12NoSwitch(t, apps)
 }
 
-// The app shows the plan's reset time and which harness holds the switch.
-func checkUserGatePlanLimit(t testing.TB, desk *userGateDesk, reset time.Time) {
+// The app shows the plan at its limit with no reset time, which OpenAI doesn't name, when the device asks again, and which
+// harness holds the switch.
+func checkUserGatePlanLimit(t testing.TB, desk *userGateDesk) {
 	t.Helper()
 	answer, err := desk.app.Plans().List()
 	if err != nil {
@@ -143,7 +144,7 @@ func checkUserGatePlanLimit(t testing.TB, desk *userGateDesk, reset time.Time) {
 			}
 			continue
 		}
-		if view.Limit == nil || view.Limit.ResetAtMs != reset.UnixMilli() || !slices.Equal(view.Harnesses, []string{"codex"}) {
+		if view.Limit == nil || view.Limit.ResetAtMs != 0 || view.Limit.RetryAtMs == 0 || !slices.Equal(view.Harnesses, []string{"codex"}) {
 			t.Fatalf("the app shows the limited plan as %+v", view)
 		}
 		return

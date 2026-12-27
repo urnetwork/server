@@ -242,7 +242,13 @@ func networkLogMoveState(args *NetworkConfigAdoptArgs, clientSession *session.Cl
 	if head == nil && arrival == nil || head == nil && args.MoveId != nil && arrival.MoveId != *args.MoveId {
 		return &NetworkConfigAdoptResult{}, nil
 	}
-	if head == nil || arrival != nil && arrival.State == model.NetworkLogArrivalAdopted {
+	released := false
+	if head != nil {
+		if released, err = model.NetworkLogReleased(ctx, networkId); err != nil {
+			return nil, networkLogMoveUnavailable(err)
+		}
+	}
+	if head == nil || !released && arrival != nil && arrival.State == model.NetworkLogArrivalAdopted {
 		result := &NetworkConfigAdoptResult{State: arrival.State.String(), MoveId: &arrival.MoveId, GenesisSha256: arrival.GenesisSha256}
 		if arrival.Tip != nil {
 			result.Tip = configPinResult(arrival.Tip)
@@ -257,8 +263,13 @@ func networkLogMoveState(args *NetworkConfigAdoptArgs, clientSession *session.Cl
 	if err != nil {
 		return nil, networkLogMoveUnavailable(err)
 	}
+	state := model.NetworkLogArrivalAdopted.String()
+	if released {
+		// it stopped here, and a store of the network's own goes on with it
+		state = model.NetworkLogReleasedState
+	}
 	return &NetworkConfigAdoptResult{
-		State:         model.NetworkLogArrivalAdopted.String(),
+		State:         state,
 		Tip:           &NetworkConfigPinResult{N: head.Version, Chain: head.Chain},
 		GenesisSha256: genesisSha256,
 	}, nil
@@ -266,13 +277,15 @@ func networkLogMoveState(args *NetworkConfigAdoptArgs, clientSession *session.Cl
 
 // POST /network/storage/move: what the calling device tells of its own move, in place of what it told last.
 type NetworkStorageMoveReportArgs struct {
-	MigrationId    server.Id `json:"migration_id"`
-	State          string    `json:"state"`
-	WaitsFor       string    `json:"waits_for"`
-	RepoCount      int64     `json:"repo_count"`
-	MovedRepoCount int64     `json:"moved_repo_count"`
-	ByteCount      int64     `json:"byte_count"`
-	MovedByteCount int64     `json:"moved_byte_count"`
+	MigrationId server.Id `json:"migration_id"`
+	State       string    `json:"state"`
+	WaitsFor    string    `json:"waits_for"`
+	// from our servers to the device, else from the device to them
+	Home           bool  `json:"home,omitempty"`
+	RepoCount      int64 `json:"repo_count"`
+	MovedRepoCount int64 `json:"moved_repo_count"`
+	ByteCount      int64 `json:"byte_count"`
+	MovedByteCount int64 `json:"moved_byte_count"`
 }
 
 type NetworkStorageMoveReportResult struct {
@@ -289,6 +302,7 @@ func NetworkStorageMoveReport(args *NetworkStorageMoveReportArgs, clientSession 
 		MoveId:         args.MigrationId,
 		State:          args.State,
 		WaitsFor:       args.WaitsFor,
+		Home:           args.Home,
 		RepoCount:      args.RepoCount,
 		MovedRepoCount: args.MovedRepoCount,
 		ByteCount:      args.ByteCount,
@@ -336,25 +350,28 @@ type NetworkStorageMoveHeardDevice struct {
 	ClientId   server.Id `json:"client_id"`
 	DeviceName string    `json:"device_name"`
 	Phone      bool      `json:"phone"`
+	Browser    bool      `json:"browser,omitempty"`
 	HeardAt    int64     `json:"heard_at"`
 }
 
 type NetworkStorageMoveDevice struct {
 	// the device's sidecar id where it told of no move: its storage has still to come, and it's lost
-	MigrationId    server.Id `json:"migration_id"`
-	SidecarId      server.Id `json:"sidecar_id"`
-	ClientId       server.Id `json:"client_id"`
-	DeviceName     string    `json:"device_name"`
-	Phone          bool      `json:"phone"`
-	State          string    `json:"state"`
-	WaitsFor       string    `json:"waits_for"`
-	RepoCount      int64     `json:"repo_count"`
-	MovedRepoCount int64     `json:"moved_repo_count"`
-	ByteCount      int64     `json:"byte_count"`
-	MovedByteCount int64     `json:"moved_byte_count"`
-	HeardAt        int64     `json:"heard_at"`
-	Lost           bool      `json:"lost"`
-	LostChanges    bool      `json:"lost_changes"`
+	MigrationId server.Id `json:"migration_id"`
+	SidecarId   server.Id `json:"sidecar_id"`
+	ClientId    server.Id `json:"client_id"`
+	DeviceName  string    `json:"device_name"`
+	Phone       bool      `json:"phone"`
+	State       string    `json:"state"`
+	WaitsFor    string    `json:"waits_for"`
+	// from our servers to the device, else from the device to them
+	Home           bool  `json:"home,omitempty"`
+	RepoCount      int64 `json:"repo_count"`
+	MovedRepoCount int64 `json:"moved_repo_count"`
+	ByteCount      int64 `json:"byte_count"`
+	MovedByteCount int64 `json:"moved_byte_count"`
+	HeardAt        int64 `json:"heard_at"`
+	Lost           bool  `json:"lost"`
+	LostChanges    bool  `json:"lost_changes"`
 }
 
 // GET /network/storage/move, for a sign-in to the network and for each of its bound devices: another client, a third
@@ -372,6 +389,12 @@ func NetworkStorageMoveGet(clientSession *session.ClientSession) (*NetworkStorag
 	local, _, err := model.NetworkLogLocal(ctx, networkId)
 	if err != nil {
 		return nil, networkLogMoveUnavailable(err)
+	}
+	if !local {
+		// a log that went home stays there when the network pays again, until it comes back
+		if local, err = model.NetworkLogReleased(ctx, networkId); err != nil {
+			return nil, networkLogMoveUnavailable(err)
+		}
 	}
 	credit, err := model.ReadNetworkStorageCredit(ctx, networkId, 0, 0)
 	if err != nil {
@@ -420,10 +443,11 @@ func NetworkStorageMoveGet(clientSession *session.ClientSession) (*NetworkStorag
 			if gone && sourcesErr != nil {
 				return nil, networkLogMoveUnavailable(sourcesErr)
 			}
-			if gone && !slices.Contains(sources, move.SidecarId) {
+			if gone && (move.Home || !slices.Contains(sources, move.SidecarId)) {
 				continue
 			}
-			lost = gone || move.HeardTime.Before(lostTime)
+			// what comes home is still with us, so nothing of it is lost with a silent device
+			lost = !move.Home && (gone || move.HeardTime.Before(lostTime))
 		}
 		result.Moves = append(result.Moves, &NetworkStorageMoveDevice{
 			MigrationId:    move.MoveId,
@@ -433,6 +457,7 @@ func NetworkStorageMoveGet(clientSession *session.ClientSession) (*NetworkStorag
 			Phone:          networkStorageMovePhone(move.DeviceSpec),
 			State:          move.State,
 			WaitsFor:       move.WaitsFor,
+			Home:           move.Home,
 			RepoCount:      move.RepoCount,
 			MovedRepoCount: move.MovedRepoCount,
 			ByteCount:      move.ByteCount,

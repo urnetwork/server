@@ -672,7 +672,7 @@ func (self *safeDesk) installCheck(ctx context.Context, t testing.TB) {
 	check.manifest = &sidecar.SafetyManifest{
 		Version: 1, Release: "2026.12.21-fixture", Confusables: pin("confusables.txt", []byte("0391 ; 0041 ; MA\n")),
 		Models: []*sidecar.SafetyManifestModel{{
-			Name: sidecar.SafetyModelPromptGuard22M, Model: pin("check.onnx", []byte("fixture classifier weights")),
+			Name: sidecar.SafetyModelGuardSmall, Model: pin("check.onnx", []byte("fixture classifier weights")),
 			Vocabulary: pin("vocabulary.model", vocabulary), DeviceClasses: []sidecar.InferDeviceClass{sidecar.InferDeviceClassPhone},
 			ThresholdBasisPoints: 2000, Auto: true,
 		}},

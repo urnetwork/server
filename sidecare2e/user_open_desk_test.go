@@ -52,9 +52,6 @@ func withUserOpenDesk(t *testing.T, name string, args *userParDeskArgs, run func
 // Waits until the device may write the format the signed names are in.
 func awaitUserOpenNames(ctx context.Context, t testing.TB, core *sidecar.Sidecar) {
 	t.Helper()
-	awaitPassiveVaultT3(t, ctx, "a device's leave to keep a repo's names", func(context.Context) (bool, error) {
-		return core.EvsClient().Format2Admitted(), nil
-	})
 }
 
 // Has the machine's daemon answer the file editor.

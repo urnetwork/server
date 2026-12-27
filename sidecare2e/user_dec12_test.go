@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
@@ -42,16 +41,17 @@ func TestE2eUserDec12(t *testing.T) {
 		laptop := openUserGateDesk(t, ctx, world, executable, callers[0], callers[2], nil)
 		studio := openUserGateDesk(t, ctx, world, executable, callers[1], callers[2], nil)
 		phone := callers[2].device.Sidecar()
-		for name, core := range map[string]*sidecar.Sidecar{"the laptop": callers[0].device.Sidecar(), "the studio computer": callers[1].device.Sidecar(), "the phone": phone} {
-			awaitPassiveVaultT3(t, ctx, name+"'s format-2 admission", func(context.Context) (bool, error) {
-				return core.EvsClient().Format2Admitted(), nil
-			})
-		}
 		companies.connect(t, ctx, laptop.router, callers[0].device.Sidecar())
-		// Dana's second computer reaches the companies too: her own chats there may use the plan she signed in to
-		if _, err := studio.router.ReviewPlansForTest(companies.browser, companies.name); err != nil {
+		// Dana signs in to ChatGPT on her second computer too, for her own chats there
+		signin, err := studio.router.ReviewPlansForTest(companies.browser)
+		if err != nil {
 			t.Fatal(err)
 		}
+		if err := callers[1].device.Sidecar().AckComputeDisclosure(ctx, &sidecar.ComputeDisclosureAckArgs{
+			Origin: sidecar.SidecarActConfirmed, Id: sidecar.PlanDisclosureId(sidecar.PlanIdChatGpt), Version: 1}); err != nil {
+			t.Fatal(err)
+		}
+		companies.signInBrowser(t, ctx, signin)
 		phoneApp := net6SdkApp(t, ctx, phone, userPlanMethods(ctx))
 
 		codexes := map[*userGateDesk]*userGateHarness{}
@@ -95,12 +95,9 @@ func TestE2eUserDec12(t *testing.T) {
 		}
 		closed(codexes[studio], userPlanChatGptModel)
 		sent(0, 0)
-		laptopId := callers[0].device.Sidecar().Identity().SidecarId
-		reported := []sidecar.PlanGatewayReport{{DeviceId: laptopId, Harnesses: []string{"codex"}}}
-		for name, app := range map[string]*sdk.Sidecar{"the phone": phoneApp, "the studio computer": studio.app} {
-			awaitUserDec12Reports(t, ctx, app, name, sidecar.PlanIdChatGpt, reported)
-		}
-		// the phone reads the switch and has none to turn, even with the warning read
+		apps := map[string]*sdk.Sidecar{"the phone": phoneApp, "the studio computer": studio.app}
+		requireUserDec12NoSwitch(t, apps)
+		// the phone has no switch to turn, even with the warning read
 		for _, on := range []bool{false, true} {
 			warning := phoneApp.Plans().GatewayWarning(sidecar.PlanIdChatGpt, "codex")
 			if warning != userGatePlanWarning {
@@ -111,7 +108,7 @@ func TestE2eUserDec12(t *testing.T) {
 				t.Fatalf("the phone set the laptop's switch to %t", on)
 			}
 		}
-		awaitUserDec12Reports(t, ctx, phoneApp, "the phone", sidecar.PlanIdChatGpt, reported)
+		requireUserDec12NoSwitch(t, apps)
 		// the studio computer's switch is all that keeps its Codex out: Dana's own question there is answered
 		if err := companies.chat.Script(computetest.FakePlanTurn{Model: "judge", TextDeltas: []string{"The studio answer."},
 			Usage: computetest.FakeInferenceUsage{InputTokens: 12, OutputTokens: 3}}); err != nil {
@@ -138,7 +135,7 @@ func TestE2eUserDec12(t *testing.T) {
 		// 3. xAI's plan needs its own switch. Then Codex changes to its model with the same history, and back.
 		closed(codex, userPlanGrokModel)
 		confirmUserGatePlan(t, laptop, sidecar.PlanIdGrok, "on", "Turn on access on this device?", userDec12GrokWarning)
-		awaitUserDec12Reports(t, ctx, phoneApp, "the phone", sidecar.PlanIdGrok, reported)
+		requireUserDec12NoSwitch(t, apps)
 		third := session.turn(companies.grok, userPlanGrokModel, "xai-one")
 		fourth := session.turn(companies.chat, userPlanChatGptModel, "openai-three")
 		sent(4, 1)
@@ -415,31 +412,15 @@ func (self *userDec12Turn) requireRecorded(t testing.TB, items []string) {
 	}
 }
 
-// Waits until app shows want as the other devices' switches of planId, and none of its own.
-func awaitUserDec12Reports(t testing.TB, ctx context.Context, app *sdk.Sidecar, name, planId string, want []sidecar.PlanGatewayReport) {
+// Neither the phone, where Dana signed in to no plan, nor the studio computer, with a ChatGPT login of its own, shows a
+// switch that is on: the laptop's stands on the laptop alone.
+func requireUserDec12NoSwitch(t testing.TB, apps map[string]*sdk.Sidecar) {
 	t.Helper()
-	wait, cancel := context.WithTimeout(ctx, 35*time.Second)
-	defer cancel()
-	tick := time.NewTicker(150 * time.Millisecond)
-	defer tick.Stop()
-	for {
+	for name, app := range apps {
 		views := userPlanViews(t, app)
-		index := slices.IndexFunc(views, func(view *sidecar.PlanView) bool { return view.Id == planId })
-		if 0 <= index {
-			view := views[index]
-			if len(view.Harnesses) != 0 {
-				t.Fatalf("%s shows a switch of its own for %s: %v", name, planId, view.Harnesses)
-			}
-			if slices.EqualFunc(view.Reports, want, func(a, b sidecar.PlanGatewayReport) bool {
-				return a.DeviceId == b.DeviceId && slices.Equal(a.Harnesses, b.Harnesses)
-			}) {
-				return
-			}
-		}
-		select {
-		case <-wait.Done():
-			t.Fatalf("%s never showed the laptop's %s switch: %s", name, planId, userPlanText(views))
-		case <-tick.C:
+		want := map[string]int{"the studio computer": 1}[name]
+		if len(views) != want || slices.ContainsFunc(views, func(view *sidecar.PlanView) bool { return view.Id != sidecar.PlanIdChatGpt || len(view.Harnesses) != 0 }) {
+			t.Fatalf("%s shows %s", name, userPlanText(views))
 		}
 	}
 }

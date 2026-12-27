@@ -34,10 +34,10 @@ func TestE2eUserLife6(t *testing.T) {
 	if qualification == nil {
 		return
 	}
-	if !t.Run("stock-evs-format-one-rollback", TestE2eUserLife6HostedEvsProcessRollback) {
+	if !t.Run("stock-evs-rollback", TestE2eUserLife6HostedEvsProcessRollback) {
 		return
 	}
-	if !t.Run("stock-evs-format-transition", func(t *testing.T) { runLife6EvsFormatTransition(t, qualification) }) {
+	if !t.Run("stock-evs-versionless-rollback", func(t *testing.T) { runLife6EvsVersionlessRollback(t, qualification) }) {
 		return
 	}
 	qualification.completed = true
@@ -73,7 +73,7 @@ func readLife6Qualification(t *testing.T) *life6Qualification {
 			t.Fatalf("LIFE-6 stock scheduling requires the pinned artifact setting %s", name)
 		}
 	}
-	checkpoints := [...]string{life6AfterLegacyWrite, life6AfterFormatActivation, life6AfterFormatRollback}
+	checkpoints := [...]string{life6AfterOlderWrite, life6AfterNewerWrite, life6AfterRollback}
 	return &life6Qualification{seed: seedText, checkpoint: checkpoints[seed%uint64(len(checkpoints))], chaos: chaos == "1"}
 }
 

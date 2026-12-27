@@ -207,8 +207,9 @@ func TestMemberInviteAdmitsAPendingMember(t *testing.T) {
 
 		second := self.invite(t, inviteeEmail, NetworkMemberRoleMember)
 		again, err := self.invites.accept(&AcceptNetworkMemberInviteArgs{InviteBearer: second.InviteBearer}, invitee)
-		if err != nil || again.Error == nil || again.Error.Message != networkInviteAlreadyMemberMessage || again.MemberId != nil {
-			t.Fatalf("a member who is in already: %v %+v", err, again.Error)
+		if err != nil || again.Error == nil || again.Error.Code != NetworkInviteCodeAlreadyMember || again.Error.Message != networkInviteAlreadyMemberMessage ||
+			again.NetworkId == nil || *again.NetworkId != self.teamNetworkId || again.MemberId != nil || again.AuthKey != "" {
+			t.Fatalf("a member who is in already: %v, the team %v, the member %v, %+v", err, again.NetworkId, again.MemberId, again.Error)
 		}
 	})
 }
@@ -276,6 +277,10 @@ func TestMemberInviteRefusals(t *testing.T) {
 			}
 			if err != nil || result.Error == nil || result.Error.Message != message {
 				t.Fatalf("%s: %v %+v", name, err, result)
+			}
+			// only somebody who is in already is told which team it is
+			if named := result.NetworkId != nil; named != (message == networkInviteAlreadyMemberMessage) || named && *result.NetworkId != self.teamNetworkId {
+				t.Fatalf("%s: the refusal names the team %v", name, result.NetworkId)
 			}
 		}
 		created := self.invite(t, inviteeEmail, NetworkMemberRoleMember)

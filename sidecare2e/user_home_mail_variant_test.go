@@ -327,8 +327,6 @@ func (self *userHome9) receiveOn(t testing.TB, device *bwApp) {
 		device.becomeStore(self.ctx, t)
 		// a mailbox is searched through its index, whose files are of the store's second format, which a store on a device
 		// takes from the time Sam turns it on in that device's storage settings
-		turnOnUserIslandFormat2(self.ctx, t, device.app, false, false)
-		awaitUserFormat2(self.ctx, t, device.Name, device.app.Core())
 	}
 	self.standOwn(t, device)
 	device.enableMail(self.ctx, t)
@@ -1208,8 +1206,6 @@ func runUserHome9Island(t *testing.T, run *userVariantRun) {
 		// a mailbox is searched through its index, whose files are of the store's second format: Sam turned it on in the
 		// laptop's storage settings
 		home.awaitIsland(t, laptop)
-		turnOnUserIslandFormat2(ctx, t, laptop.app, false, false)
-		awaitUserFormat2(ctx, t, laptop.Name, laptop.app.Core())
 		home.receiveOn(t, laptop)
 		home.ageMail(t)
 		home.openRosa(t)

@@ -22,10 +22,8 @@ const parPlanModelAtEngy = "engy-judge-off"
 func withParSubscriptions(t *testing.T, closing *caseClose, run func(ctx context.Context, plans *userPlanWorld)) {
 	t.Helper()
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		// the network keeps a plan's login only in the newer format of its encrypted store
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
-		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		configureComputeLedgerWorld(settings, "")
 		closing.join(settings)
 		ledger := attachComputeLedgerWorld(t, NewWorld(t, settings))
@@ -80,7 +78,7 @@ func parPlanAlone(ctx context.Context, plans *userPlanWorld, executable string, 
 	app := laptop.app(t, ctx)
 	agent := newUserPlanChat(t, ctx, app, laptop, "one-provider", userPlanChatGptModel)
 	called := len(userPlanCalls(t, chat))
-	if err := chat.Script(computetest.FakePlanTurn{Model: "judge", Status: 429, ResetAt: time.Now().Add(time.Hour)}); err != nil {
+	if err := chat.Script(computetest.FakePlanTurn{Model: "judge", Status: 429}); err != nil {
 		t.Fatal(err)
 	}
 	prompt := "Count the boxes. " + plans.T3().Net().Capture().CanaryText("PAR-9 plan prompt")

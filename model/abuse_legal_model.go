@@ -523,6 +523,11 @@ func CloseLegalRequest(ctx context.Context, requestId server.Id, now time.Time) 
 // The requests past their due time at now and not closed, oldest due first, at most limit: counsel's clock, which
 // warns and does nothing else.
 func ListOverdueLegalRequests(ctx context.Context, now time.Time, limit int) (requests []*LegalRequest) {
+	return ListOverdueLegalRequestsSince(ctx, time.Time{}, now, limit)
+}
+
+// ListOverdueLegalRequests' that were due at or after since.
+func ListOverdueLegalRequestsSince(ctx context.Context, since time.Time, now time.Time, limit int) (requests []*LegalRequest) {
 	requests = []*LegalRequest{}
 	if !server.SidecarMg5Linked() || limit <= 0 {
 		return
@@ -533,18 +538,34 @@ func ListOverdueLegalRequests(ctx context.Context, now time.Time, limit int) (re
 			`
 				SELECT `+legalRequestColumns+`
 				FROM legal_request
-				WHERE legal_request.close_time IS NULL AND legal_request.due_time <= $1
+				WHERE legal_request.close_time IS NULL AND legal_request.due_time <= $1 AND $3 <= legal_request.due_time
 				ORDER BY legal_request.due_time, legal_request.request_id
 				LIMIT $2
 			`,
 			now.UTC(),
 			limit,
+			since.UTC(),
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
 				requests = append(requests, scanLegalRequest(result))
 			}
 		})
+	})
+	return
+}
+
+// How many requests ListOverdueLegalRequests would list with no limit.
+func CountOverdueLegalRequests(ctx context.Context, now time.Time) (count int64) {
+	if !server.SidecarMg5Linked() {
+		return 0
+	}
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(
+			ctx,
+			`SELECT COUNT(*) FROM legal_request WHERE legal_request.close_time IS NULL AND legal_request.due_time <= $1`,
+			now.UTC(),
+		).Scan(&count))
 	})
 	return
 }

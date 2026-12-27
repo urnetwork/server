@@ -402,7 +402,8 @@ func TestConfigLogSequencesApprovalDeliveryAsReadersJudgeIt(t *testing.T) {
 	}
 }
 
-// ACL-M2-18 (DESIGN-DETAILS 16.2.2, QD-212): api sequences a RepoPrefixRules through the shared rule table as every reader takes it, and refuses each row of the
+// ACL-M2-18 (DESIGN-DETAILS 16.2.2, QD-212): api sequences a RepoPrefixRules through the shared rule table as every reader
+// takes it, and refuses each row of the
 // id-level table as the readers do, 403 with the tip and the readers' refusal class: a signer that is neither a repo
 // admin nor a config writer, a record repo, a deleted repo, a body of 47, 48 and 303 B and one past the cap, and the
 // set past SetMaxCount in a repo, naming the limit. Each refused row's positive twin lands: the same device once the repo names it

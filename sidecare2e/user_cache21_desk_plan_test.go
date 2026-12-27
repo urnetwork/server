@@ -62,14 +62,16 @@ func newCache21DeskPlan(t testing.TB, world *directComputeWorld) *cache21DeskPla
 	policy.Disclosures = append(policy.Disclosures, disclosure)
 	policy.Plans, err = json.Marshal([]map[string]any{{
 		"id": id, "name": "ChatGPT", "on": true, "disclosure": sidecar.PlanDisclosureId(id),
-		"signin": map[string]any{"kind": "browser", "client_id": "synthetic-browser-registration", "name_hint": "Test Client",
-			"register_at_first_use": true, "pkce": "S256", "scopes": []string{"openid", "email", "offline_access", "fixture_plan"}},
+		"signin": map[string]any{"kind": "browser", "client_id": computetest.FakePlanDynamicClient, "name_hint": "URnetwork",
+			"register_at_first_use": true, "pkce": "S256", "scopes": []string{"openid", "email", "offline_access", "fixture_plan"},
+			"plan_scope": "fixture_plan", "resource": issuer.Resource()},
 		"renewal": map[string]any{"kind": "strict", "grace_seconds": 0, "access_token_seconds": 3600},
 		"hosts":   map[string]string{"issuer": "https://auth." + id + ".plan.example", "api": "https://api." + id + ".plan.example"},
 		"api": map[string]any{"responses": map[string]string{"method": "POST", "path": "/v1/responses"},
 			"models": map[string]string{"method": "GET", "path": "/v1/models"}, "store": false, "stream": true},
 		"errors":         map[string]any{"limit": []string{"plan_limit"}, "not_allowed": []string{"plan_not_allowed"}, "revoked": []string{"refresh_token_reused"}},
 		"model_families": []sidecar.PlanModelFamily{{ModelId: cache21DeskPlanModel, Family: "gpt"}},
+		"model_defaults": map[string]any{"context_window": cache21DeskPlanWindow, "max_output": 4096},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -87,10 +89,7 @@ func newCache21DeskPlan(t testing.TB, world *directComputeWorld) *cache21DeskPla
 func (self *cache21DeskPlan) connect(ctx context.Context, t testing.TB, caller *directComputeCaller) {
 	t.Helper()
 	core := caller.device.Sidecar()
-	awaitPassiveVaultT3(t, ctx, "the device's leave to keep a plan's login", func(context.Context) (bool, error) {
-		return core.EvsClient().Format2Admitted(), nil
-	})
-	signin, err := caller.ReviewPlansForTest(self.issuer, cache21DeskPlanPerson)
+	signin, err := caller.ReviewPlansForTest(self.issuer)
 	if err != nil {
 		t.Fatal(err)
 	}

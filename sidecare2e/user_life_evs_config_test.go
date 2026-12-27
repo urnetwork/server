@@ -29,6 +29,10 @@ import (
 	"github.com/urnetwork/sidecar"
 )
 
+// sidecar.yml's format 2 line for a stock EVS binary, which may be of the time when a gate still opened the format to its
+// networks. Today's reads purge and drop alone.
+const life6EvsFormat2Line = "  format2: {enabled: true, percent: 100, purge: on, drop: on}"
+
 type life6EvsProcessFixture struct {
 	home         string
 	env          []string
@@ -143,9 +147,9 @@ func newLife6EvsProcessFixture(ctx context.Context, t testing.TB, world *World, 
 	}
 	write(vault, server.InternalGateCredentialFileName(server.InternalGateCallerEvs), []byte("current: "+bearer+"\n"))
 
-	write(config, evshost.BlockConfigFileName, []byte(fmt.Sprintf("instance_format: %d\n", sidecar.EvsRepoFormat1)))
+	write(config, evshost.BlockConfigFileName, []byte(fmt.Sprintf("instance_format: %d\n", sidecar.EvsRepoFormat2)))
 	write(config, "sidecar.yml", []byte(worldSidecarYaml(
-		world.urnetworkEdge, world.Settings().Push, world.Settings().AclContractGate, world.Settings().SidecarYamlLines,
+		world.urnetworkEdge, world.Settings().Push, world.Settings().AclContractGate, append(slices.Clone(world.Settings().SidecarYamlLines), life6EvsFormat2Line),
 	)(nil)))
 	api, err := url.Parse(world.apiOrigin())
 	if err != nil || api.Scheme != "https" {

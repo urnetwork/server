@@ -56,13 +56,20 @@ type alonePlay struct {
 }
 
 type alonePlayPurchase struct {
-	Id          string `json:"id"`
+	Id string `json:"id"`
+	// the plan in force, also while another waits for the renewal: Google Play's answer to the app names that one only after it
 	ProductId   string `json:"product_id"`
 	Account     string `json:"account"`
 	Signed      string `json:"signed"`
 	PackageName string `json:"package_name"`
 	// the app told Google Play that it has it, and forgot it
 	finished bool
+	// the purchase that took its place
+	next *alonePlayPurchase
+	// the plan that waits for the renewal, "" for none
+	waits string
+	// the money went back, and the store account has it no more
+	ended bool
 }
 
 // The plan of Pro in Google Play that renews each month (controller/store_plan.go), and the name of any other product's plan.
@@ -82,20 +89,114 @@ func newAlonePlay(t testing.TB, stores *computetest.FakeStores) *alonePlay {
 // The person confirms Google Play's sheet for the network account. Answers the purchase by the digest that the app calls it by
 // (android ComputeStoreProvider.kt: proofId), since the token itself opens it.
 func (self *alonePlay) buy(productId string, account string) (id string, err error) {
+	purchase, err := self.take(productId, account, self.fake.Subscribe)
+	if err != nil {
+		return "", err
+	}
+	return purchase.Id, nil
+}
+
+// The same for a plan in the place of the account's plan replaces, as the app asks for it: SidecarComputeReplace* of the sdk,
+// which android ComputeStoreProvider.kt turns into Google Play's ReplacementMode.
+func (self *alonePlay) replace(productId string, account string, replaces string, mode string) (id string, err error) {
+	old := (*alonePlayPurchase)(nil)
+	for _, owned := range self.owned(account) {
+		if owned.ProductId == replaces {
+			old = owned
+		}
+	}
+	if old == nil {
+		return "", fmt.Errorf("%s has no %s to replace", account, replaces)
+	}
+	purchase, err := self.take(productId, account, func(bought *computetest.FakePlayPurchase) (string, error) {
+		switch mode {
+		case "full_price":
+			return self.fake.Replace(old.Signed, bought)
+		case "prorated", "keep_date":
+			bought.KeepsBillingDate = true
+			return self.fake.Replace(old.Signed, bought)
+		case "at_renewal":
+			return self.fake.ReplaceAtRenewal(old.Signed, bought)
+		}
+		return "", fmt.Errorf("Google Play replaces no plan by %q", mode)
+	})
+	if err != nil {
+		return "", err
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	old.next = purchase
+	if mode == "at_renewal" {
+		purchase.ProductId, purchase.waits = old.ProductId, productId
+	}
+	return purchase.Id, nil
+}
+
+// What the store account holds for the network account: no purchase that ended or that another took the place of.
+func (self *alonePlay) owned(account string) []*alonePlayPurchase {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	owned := []*alonePlayPurchase{}
+	for _, purchase := range self.bought {
+		if purchase.Account == account && purchase.next == nil && !purchase.ended {
+			owned = append(owned, purchase)
+		}
+	}
+	return owned
+}
+
+// The paid month of id's subscription is over: the next one is paid, of the plan that waited for it if one did.
+func (self *alonePlay) renew(id string) (orderId string, err error) {
+	purchase := self.last(id)
+	if orderId, err = self.fake.Renew(purchase.Signed); err != nil {
+		return "", err
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if purchase.waits != "" {
+		purchase.ProductId, purchase.waits = purchase.waits, ""
+	}
+	return orderId, nil
+}
+
+// The money of id goes back.
+func (self *alonePlay) refund(id string) error {
+	purchase := self.purchase(id)
+	if err := self.fake.Void(purchase.Signed); err != nil {
+		return err
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	purchase.ended = true
+	return nil
+}
+
+// The purchase that stands for id's subscription now, nil for a payment that another company took.
+func (self *alonePlay) last(id string) *alonePlayPurchase {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	purchase := self.bought[id]
+	for purchase != nil && purchase.next != nil {
+		purchase = purchase.next
+	}
+	return purchase
+}
+
+func (self *alonePlay) take(productId string, account string, pay func(*computetest.FakePlayPurchase) (string, error)) (*alonePlayPurchase, error) {
 	plan := alonePlayPlan
 	if productId == "supporter" {
 		plan = alonePlayProPlan
 	}
-	token, err := self.fake.Subscribe(&computetest.FakePlayPurchase{ProductId: productId, ObfuscatedAccountId: account, BasePlanId: plan})
+	token, err := pay(&computetest.FakePlayPurchase{ProductId: productId, ObfuscatedAccountId: account, BasePlanId: plan})
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	digest := sha256.Sum256([]byte(token))
 	purchase := &alonePlayPurchase{Id: hex.EncodeToString(digest[:16]), ProductId: productId, Account: account, Signed: token, PackageName: self.packageName}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.bought[purchase.Id] = purchase
-	return purchase.Id, nil
+	return purchase, nil
 }
 
 // nil for a payment that another company took.

@@ -97,6 +97,14 @@ func (self *userEncSource) ObserveEnclaveEgress(ctx context.Context, target side
 		ExitSidecarId: self.exits[choice], InputKnown: true, TookTainted: self.tookTainted}, nil
 }
 
+// See sidecar.EnclaveEgressHost: what the enclave's daemon took while its internet was off. It says nothing of the mode it
+// holds.
+func (self *userEncSource) AskEnclaveEgress(context.Context, sidecar.EnclaveLifecycleTarget) *sidecar.EnclaveEgressAnswer {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return &sidecar.EnclaveEgressAnswer{InputKnown: true, TookTainted: self.tookTainted}
+}
+
 // Counts the enclave as started where file says, or where the broker started it with a nil file.
 func (self *userEncSource) countMeasured(enclaveId sidecar.Id, file *sidecar.EnclaveSettingsFile) {
 	self.stateLock.Lock()

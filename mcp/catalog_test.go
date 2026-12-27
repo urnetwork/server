@@ -99,7 +99,7 @@ func TestCatalogEmbedded(t *testing.T) {
 		}
 	}
 	slices.Sort(controlPlane)
-	want := []string{"buy", "compute_balance", "enclave_create", "enclave_status", "enclave_stop", "providerLocations", "proxy_create", "proxy_release", "usage"}
+	want := []string{"buy", "enclave_create", "enclave_status", "enclave_stop", "providerLocations", "proxy_create", "proxy_release", "usage"}
 	if !reflect.DeepEqual(controlPlane, want) {
 		t.Errorf("control-plane rows %v, want %v", controlPlane, want)
 	}
@@ -230,7 +230,6 @@ var catalogTestEnclaveServedRows = map[string]bool{
 	"enclave_status": true,
 	"enclave_stop":   true,
 	"disclosure_ack": true,
-	"ur":             true,
 }
 
 // A call's catalog answer: the JSON-RPC error and its data.
@@ -257,22 +256,33 @@ func catalogAnswerOf(t *testing.T, clientSession *mcpsdk.ClientSession, name str
 	return data
 }
 
-// A content row answers needs_enclave, naming enclave_create and the
-// install; a control-plane row no package serves yet answers
-// not_available_yet with its milestone on server main. `ur` and
-// enclave_create are the enclave's tools' (enclave_test.go), usage the usage
-// tool's (usage_test.go).
+// No row of the catalog answers that it isn't available: each has a handler
+// here or answers with the person's own address (enclave_test.go). The
+// answer a row without either would give still names its milestone.
 func TestCatalogAnswers(t *testing.T) {
-	defer Testing_SetMcpCatalogListed(true)()
-	clientSession := connectInMemoryTestClient(t)
-	for _, name := range []string{"evs_read", "mail_send", "harness_run", "web_search"} {
-		data := catalogAnswerOf(t, clientSession, name, map[string]any{"path": "secret-argument"})
-		if data.Answer != CatalogNeedsEnclave || data.NextTool != "enclave_create" || data.Install == "" {
-			t.Errorf("%s answers %+v", name, data)
+	document := Catalog()
+	for _, entry := range document.Tools {
+		if entry.Hosted != CatalogControlPlane || catalogTestEnclaveServedRows[entry.Name] {
+			continue
+		}
+		if _, builtIn := builtInControlPlaneTools[entry.Name]; !builtIn && registeredControlPlaneHandler(entry.Name) == nil {
+			t.Errorf("%s is listed and nothing serves it", entry.Name)
 		}
 	}
-	for name, milestone := range map[string]string{"buy": "M4", "compute_balance": "M12a"} {
-		data := catalogAnswerOf(t, clientSession, name, map[string]any{})
+
+	defer Testing_SetMcpCatalogListed(true)()
+	controlPlaneHandlers.stateLock.Lock()
+	saved := controlPlaneHandlers.handlers
+	controlPlaneHandlers.handlers = nil
+	controlPlaneHandlers.stateLock.Unlock()
+	defer func() {
+		controlPlaneHandlers.stateLock.Lock()
+		controlPlaneHandlers.handlers = saved
+		controlPlaneHandlers.stateLock.Unlock()
+	}()
+	clientSession := connectInMemoryTestClient(t)
+	for name, milestone := range map[string]string{"buy": "M4", "usage": "M12a"} {
+		data := catalogAnswerOf(t, clientSession, name, map[string]any{"path": "secret-argument"})
 		if data.Answer != CatalogNotAvailableYet || data.Milestone != milestone {
 			t.Errorf("%s answers %+v", name, data)
 		}

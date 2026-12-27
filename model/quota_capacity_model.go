@@ -124,7 +124,7 @@ func NetworkQuotaLimitsCounted(ctx context.Context, networkId server.Id) (*sidec
 	case networkPlanKeepsOwnStorageOf(tier, hosting, storageRow):
 		quotaLimits.StorageRule = sidecar.QuotaStorageRuleStays
 	}
-	if !networkStorageOnCreditsOf(tier, hosting) {
+	if !networkStoragePlanHostsOf(tier, hosting) {
 		if grace := NetworkDowngradeGraceOf(ctx, networkId); grace != nil && (tier == NetworkTierFree ||
 			(tier == NetworkTierPro && grace.Kind == NetworkDowngradeGraceKindChange)) {
 			quotaLimits.GraceKind = grace.EffectiveKind()

@@ -139,12 +139,14 @@ func networkNameInReclaimCooldown(
 
 // Whether a new network may not take the name, as of the transaction's
 // snapshot: a network holds it (networkNameHeldInTx), it is in its reclaim
-// cooldown, or dns_label holds it as a label or an alias (§12.5). A release
+// cooldown, a claim or a decision keeps it (networkNameKeptInTx), or dns_label
+// holds it as a label or an alias (§12.5). A release
 // commits its cooldown with the rename that frees the name, so a snapshot sees
 // the name held either way.
 func networkNameUnavailableInTx(ctx context.Context, tx server.PgTx, networkName string) bool {
 	return networkNameHeldInTx(ctx, tx, networkName) ||
 		networkNameInReclaimCooldown(ctx, tx, networkName) ||
+		networkNameKeptInTx(ctx, tx, nil, networkName, server.NowUtc()) ||
 		defaultNetworkLabelHolder().HoldsNameInTx(ctx, tx, networkName)
 }
 

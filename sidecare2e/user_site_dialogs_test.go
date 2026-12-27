@@ -48,7 +48,6 @@ type sitePageRelease struct {
 	MlDsa87Key []byte `json:"ml_dsa_87_key"`
 	Policy     []byte `json:"policy"`
 	Signature  []byte `json:"signature"`
-	PlanSignIn bool   `json:"plan_sign_in"`
 	// How often the page asks for the policies the case publishes after this one (sitePage.PublishPolicy). Zero never asks.
 	FetchIntervalMs int64                                       `json:"fetch_interval_ms"`
 	Featured        []byte                                      `json:"featured"`
@@ -338,9 +337,6 @@ func (self *userSite3) connectNotes(ctx context.Context, t testing.TB) (*userToo
 	self.public.awaitPolicy(ctx, core)
 	services := startUserToolServices(t, self.public)
 	services.install(ctx, core)
-	awaitPassiveVaultT3(t, ctx, "the phone's format-2 admission", func(context.Context) (bool, error) {
-		return core.EvsClient().Format2Admitted(), nil
-	})
 	if err := services.microsoft.AddUser(&computetest.FakeOauthUserArgs{Name: "sam"}); err != nil {
 		t.Fatal(err)
 	}

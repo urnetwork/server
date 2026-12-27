@@ -414,16 +414,6 @@ UPD-10	TestE2eUserUpd10	P0	-	default	-
 UPD-11	TestE2eUserUpd11	P1	-	default	-
 UPD-12	TestE2eUserUpd12	P1	-	default	-
 UPD-13	TestE2eUserUpd13	P0	-	default	-
-GPLAN-1	TestE2eUserGplan1	P0	-	default	Antigravity, a test account
-GPLAN-2	TestE2eUserGplan2	P0	-	default	-
-GPLAN-3	TestE2eUserGplan3	P0	-	default	-
-GPLAN-4	TestE2eUserGplan4	P1	-	default	-
-GPLAN-5	TestE2eUserGplan5	P1	-	default	-
-GPLAN-6	TestE2eUserGplan6	P0	-	default	-
-GPLAN-7	TestE2eUserGplan7	P1	-	default	-
-GPLAN-8	TestE2eUserGplan8	P1	-	default	-
-GPLAN-9	TestE2eUserGplan9	P1	-	default	-
-GPLAN-10	TestE2eUserGplan10	P1	-	default	-
 BW-1	TestE2eUserBw1	P0	-	hosted,store	-
 BW-2	TestE2eUserBw2	P0	-	hosted,store	Gmail, Outlook test accounts
 BW-3	TestE2eUserBw3	P0	-	hosted,store	-

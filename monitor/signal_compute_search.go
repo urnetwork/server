@@ -13,6 +13,7 @@ package monitor
 //     doesn't name;
 //   - compute-search-engine-closed: the signer closed one engine, at its own daily cap or because a sanctions list
 //     names its address;
+//   - compute-search-volume-review: a network new to paying reached its search cap day after day;
 //   - compute-search-payer-transfer: compute_search_watch's alarm, a USDC transfer from the payer that settles no
 //     authorization the signer issued;
 //   - compute-search-nonce-unknown: the signer's alarm, a used nonce it did not issue;
@@ -127,6 +128,10 @@ func computeSearchFamily() *computeFamily {
 			computeAlarmWarnRule("compute-search-engine-closed", []string{"search_engine_day_cap", "search_engine_payee"},
 				"the signer closed one search engine: its daily cap is reached, or a sanctions list names its address",
 				"the other engine goes on; the cap opens again with the next UTC day, or by day_max_usd in searchsigner.yml; a listed address goes to counsel",
+			),
+			computeAlarmWarnRule("compute-search-volume-review", []string{"search_volume_review"},
+				"a network reached its search cap on each of its last days soon after its first card purchase",
+				"the shape of a stolen card spent on searches: `sidecarctl compute search-review <env>` names the networks; look at the card's payment, then lower the network's cap (sidecarctl compute search-cap) or suspend it",
 			),
 			computeAlarmRule("compute-search-payer-transfer", []string{"search_payer_transfer"},
 				"a USDC transfer from the payer settles no authorization the signer issued",

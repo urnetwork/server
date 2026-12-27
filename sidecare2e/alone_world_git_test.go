@@ -31,6 +31,9 @@ import (
 
 const aloneGitHost = "git.journeys.dev"
 
+// The host's second port (sdk cgo/alone/git_test.go names it too).
+const aloneGitCarriedPort = "2222"
+
 var aloneGitPath = regexp.MustCompile(`^[a-z0-9]+/[a-z0-9]+$`)
 
 type aloneGit struct {
@@ -59,32 +62,40 @@ func newAloneGit(t testing.TB) *aloneGit {
 		t.Fatal(err)
 	}
 	self := &aloneGit{root: t.TempDir(), hostKey: hostKey, paths: map[string][]string{}}
-	listener, err := net.Listen("tcp4", net.JoinHostPort(aloneServicesAddress, "22"))
-	if err != nil {
-		t.Fatalf("the container gives no port 22: %v", err)
-	}
-	connsLock, conns := sync.Mutex{}, []net.Conn{}
-	self.workers.Add(1)
-	go func() {
-		defer self.workers.Done()
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			connsLock.Lock()
-			conns = append(conns, conn)
-			connsLock.Unlock()
-			self.workers.Add(1)
-			go func() {
-				defer self.workers.Done()
-				defer conn.Close()
-				self.serve(conn)
-			}()
+	connsLock, conns, listeners := sync.Mutex{}, []net.Conn{}, []net.Listener{}
+	// 22 is a device's own connection's alone; every way out carries the other, so a cloud computer gets there too
+	for _, port := range []string{"22", aloneGitCarriedPort} {
+		listener, err := net.Listen("tcp4", net.JoinHostPort(aloneServicesAddress, port))
+		if err != nil {
+			t.Fatalf("the container gives no port %s: %v", port, err)
 		}
-	}()
+		listeners = append(listeners, listener)
+	}
+	for _, listener := range listeners {
+		self.workers.Add(1)
+		go func() {
+			defer self.workers.Done()
+			for {
+				conn, err := listener.Accept()
+				if err != nil {
+					return
+				}
+				connsLock.Lock()
+				conns = append(conns, conn)
+				connsLock.Unlock()
+				self.workers.Add(1)
+				go func() {
+					defer self.workers.Done()
+					defer conn.Close()
+					self.serve(conn)
+				}()
+			}
+		}()
+	}
 	t.Cleanup(func() {
-		listener.Close()
+		for _, listener := range listeners {
+			listener.Close()
+		}
 		connsLock.Lock()
 		for _, conn := range conns {
 			conn.Close()

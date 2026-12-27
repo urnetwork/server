@@ -19,6 +19,9 @@ package model
 //     90 days, outlasting senders' 5-day retries, under <root>'s CAA issue ";" at its apex, which refuses
 //     every new certificate for it, and every issued certificate naming it is marked for revocation (§13.8,
 //     TLS-M5-16's RequestTlsCertRevocation).
+//   - A name that an X claim or a person's decision gave to another network is that network's to claim once its
+//     alias tombstoned, for the web alone if another network received mail there; and a network may take its own
+//     retiring alias back while it has the name (network_name_alias_model.go; DESIGN-NAMES.md S6).
 //   - TombstoneRetiredDnsAliases, in taskworker's dns_maintenance: an alias retiring 90 days tombstones for
 //     good, and its rows and its CAA leave the root in one journal write. The CAA of an alias a network's
 //     deletion tombstoned at once (DnsWithdrawNetworkInTx) leaves too.
@@ -32,6 +35,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -248,6 +252,9 @@ func claimDnsAliasInTx(ctx context.Context, tx server.PgTx, root string, name st
 	case standing == sidecar.AbuseStandingProbation || standing == sidecar.AbuseStandingRestricted:
 		return nil, nil, dnsRecordsRefused("a network on probation claims no alias (§21.7)")
 	}
+	if networkNameFrozenInTx(ctx, tx, networkId, name) {
+		return nil, nil, dnsRecordsRefused("the name %s waits for a claim or a case about it", name)
+	}
 	verified, ok := abuse.Verified(connect.Id(networkId))
 	if !ok {
 		return nil, nil, dnsRecordsUnavailable("the network's verification is not loaded")
@@ -299,7 +306,11 @@ func claimDnsAliasInTx(ctx context.Context, tx server.PgTx, root string, name st
 		DnsLabelStateLive,
 		now,
 	))
-	if tag.RowsAffected() != 1 {
+	if tag.RowsAffected() != 1 && !rebindNetworkNameAliasInTx(ctx, tx, root, name, networkId, now) {
+		answer, err := reviveDnsAliasInTx(ctx, tx, root, name, request, now, settings)
+		if answer != nil || err != nil {
+			return answer, change, err
+		}
 		return nil, nil, dnsRecordsError(http.StatusConflict, sidecar.DnsApiCodeRefused, "the name %s is held, and never reassigned (§12.5)", name)
 	}
 	result, err := DnsWriteInTx(ctx, tx, &DnsWriteArgs{
@@ -329,6 +340,7 @@ func claimDnsAliasInTx(ctx context.Context, tx server.PgTx, root string, name st
 // goes retiring, starting D-DNS-10's 90 days, and <root>'s CAA issue ";" stands at its apex. The alias row
 // stays, so a certified alias keeps answering for senders' retries. Returns the root write.
 func retireDnsAliasInTx(ctx context.Context, tx server.PgTx, root string, networkId server.Id, alias string, now time.Time) (*DnsWriteResult, error) {
+	keepNetworkNameMailInTx(ctx, tx, networkId, now)
 	tag := server.RaisePgResult(tx.Exec(
 		ctx,
 		`
@@ -514,8 +526,13 @@ func DnsAliasCertifiedInTx(ctx context.Context, tx server.PgTx, root string, net
 	}
 	labelApex := label + "." + root
 	want := dnsAliasRecordSet(root, alias, labelApex)
+	if networkNameNoMailInTx(ctx, tx, root, alias, networkId) {
+		// another network received mail here first, so the alias answers its label's records without its mail
+		want.Rdata = append(want.Rdata, dnsservice.DnsAliasNoMail)
+	}
+	keepNetworkNameMailInTx(ctx, tx, networkId, server.NowUtc())
 	for _, row := range getDnsZoneRowsInTx(ctx, tx, root, networkId) {
-		if row.set.Key() == want.Key() && !row.withheld && len(row.set.Rdata) == 1 && row.set.Rdata[0] == labelApex {
+		if row.set.Key() == want.Key() && !row.withheld && slices.Equal(row.set.Rdata, want.Rdata) {
 			return nil, nil
 		}
 	}

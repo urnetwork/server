@@ -1,7 +1,7 @@
 package model
 
-// What each device last told of the move of its storage to our servers (network_storage_move; DESIGN.md §11.13.1's moves
-// row; owner decision 1322). The device pushes and we never ask it, so a phone tells it too. The row holds counts alone,
+// What each device last told of the move of its storage to our servers, or of our servers' storage to it
+// (network_storage_move; DESIGN.md §11.13.1's moves row; owner decision 1322). The device pushes and we never ask it, so a phone tells it too. The row holds counts alone,
 // no repo's name or id, and decides nothing: it is what the person's other devices and ur.io show.
 
 import (
@@ -41,11 +41,13 @@ func DefaultNetworkStorageMoveSettings() *NetworkStorageMoveSettings {
 }
 
 type NetworkStorageMove struct {
-	SidecarId      server.Id
-	ClientId       server.Id
-	MoveId         server.Id
-	State          string
-	WaitsFor       string
+	SidecarId server.Id
+	ClientId  server.Id
+	MoveId    server.Id
+	State     string
+	WaitsFor  string
+	// From our servers to the device, else from the device to them.
+	Home           bool
 	RepoCount      int64
 	MovedRepoCount int64
 	ByteCount      int64
@@ -86,16 +88,17 @@ func ReportNetworkStorageMove(ctx context.Context, networkId server.Id, move *Ne
 				ctx,
 				`
 					INSERT INTO network_storage_move (
-						network_id, sidecar_id, client_id, move_id, state, waits_for,
+						network_id, sidecar_id, client_id, move_id, state, waits_for, home,
 						repo_count, moved_repo_count, byte_count, moved_byte_count, heard_time, done_time
 					)
-					SELECT network_id, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+					SELECT network_id, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
 					FROM network
 					WHERE network_id = $1
 					FOR KEY SHARE
 					ON CONFLICT (network_id, sidecar_id) DO UPDATE
 					SET
 						client_id = EXCLUDED.client_id, move_id = EXCLUDED.move_id, state = EXCLUDED.state, waits_for = EXCLUDED.waits_for,
+						home = EXCLUDED.home,
 						repo_count = EXCLUDED.repo_count, moved_repo_count = EXCLUDED.moved_repo_count,
 						byte_count = EXCLUDED.byte_count, moved_byte_count = EXCLUDED.moved_byte_count,
 						heard_time = EXCLUDED.heard_time,
@@ -111,6 +114,7 @@ func ReportNetworkStorageMove(ctx context.Context, networkId server.Id, move *Ne
 				move.MoveId,
 				move.State,
 				move.WaitsFor,
+				move.Home,
 				move.RepoCount,
 				move.MovedRepoCount,
 				move.ByteCount,
@@ -138,7 +142,7 @@ func GetNetworkStorageMoves(ctx context.Context, networkId server.Id) (moves []*
 				`
 					SELECT
 						network_storage_move.sidecar_id, network_storage_move.client_id, network_storage_move.move_id,
-						network_storage_move.state, network_storage_move.waits_for,
+						network_storage_move.state, network_storage_move.waits_for, network_storage_move.home,
 						network_storage_move.repo_count, network_storage_move.moved_repo_count,
 						network_storage_move.byte_count, network_storage_move.moved_byte_count, network_storage_move.heard_time,
 						COALESCE(device.device_name, ''), COALESCE(device.device_spec, '')
@@ -161,6 +165,7 @@ func GetNetworkStorageMoves(ctx context.Context, networkId server.Id) (moves []*
 						&move.MoveId,
 						&move.State,
 						&move.WaitsFor,
+						&move.Home,
 						&move.RepoCount,
 						&move.MovedRepoCount,
 						&move.ByteCount,

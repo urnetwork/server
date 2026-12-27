@@ -31,15 +31,12 @@ import (
 const (
 	// The provider whose mailbox gets a changed message on the canary's second day.
 	maildns11Failing = "outlook"
-	// The site the canary's burner is for.
-	maildns11Site = "https://canary.example"
 )
 
 // The operators' network, its mailboxes and the monitor that asks after them.
 type maildns11Canary struct {
 	fix      *maildnsFix
 	network  *maildnsFixNetwork
-	burner   string
 	settings *monitor.DnsCanarySettings
 	signal   monitor.Signal
 	receiver *sidecartest.DmarcReceiver
@@ -51,12 +48,12 @@ type maildns11Canary struct {
 	senders   []string
 }
 
-// Opens the canary's network with its mail on and a burner that replies.
+// Opens the canary's network with its mail on.
 func openMaildns11Canary(ctx context.Context, t testing.TB, fix *maildnsFix) *maildns11Canary {
 	t.Helper()
 	if fix.run.Variant == "store" {
-		// the canary's network is URnetwork's own, on a plan whichever variant runs: it sends six messages a day, and
-		// Community sends five
+		// the canary's network is URnetwork's own, on a plan whichever variant runs: Community sends five
+		// messages a day
 		fix.prepare = func(ctx context.Context, t testing.TB, opened *maildnsFixNetwork) {
 			if err := worldNameHostedStore(ctx, opened.network.NetworkId, true); err != nil {
 				t.Fatal(err)
@@ -66,10 +63,6 @@ func openMaildns11Canary(ctx context.Context, t testing.TB, fix *maildnsFix) *ma
 		defer func() { fix.prepare = nil }()
 	}
 	network := fix.open(ctx, t, "canary", false, nil)
-	burner, err := network.client.CreateBurner(ctx, &sidecar.MailBurnerCreateArgs{Site: maildns11Site})
-	if err != nil || burner == nil || burner.Address == "" {
-		t.Fatalf("make the canary's burner: %+v, %v", burner, err)
-	}
 	// the socket's folder is the operator's alone, by the path the monitor resolves
 	folder, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -78,28 +71,27 @@ func openMaildns11Canary(ctx context.Context, t testing.TB, fix *maildnsFix) *ma
 	if err := os.Chmod(folder, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	_, burnerDomain, _ := strings.Cut(burner.Address, "@")
 	settings := monitor.DefaultDnsCanarySettings()
 	settings.Dns = fix.hosts.DnsSettings()
 	settings.Timeout = 30 * time.Second
 	settings.MailAuth = &monitor.MailAuthSettings{
-		Socket: filepath.Join(folder, "s"), NetworkDomain: network.domain, BurnerDomain: burnerDomain,
+		Socket: filepath.Join(folder, "s"), NetworkDomain: network.domain,
 		Gmail: "mx.gmail.example", Outlook: "mx.outlook.example", Yahoo: "mx.yahoo.example",
 	}
 	// Gmail, Outlook and Yahoo verify every signature that signs From, as RFC 6376 section 6.1.1 asks. A message carries
 	// two, and the one that outlives a masked report leaves Subject to the other.
 	receiver := fix.hosts.NewReceiver(sidecartest.DmarcRfc9989, func(settings *sidecartest.DmarcReceiverSettings) { settings.AnySignedFields = true })
 	return &maildns11Canary{
-		fix: fix, network: network, burner: burner.Address, settings: settings, signal: monitor.NewDnsCanarySignal(),
+		fix: fix, network: network, settings: settings, signal: monitor.NewDnsCanarySignal(),
 		receiver: receiver, mailboxes: map[string]string{}, fields: map[string]string{},
 	}
 }
 
-// Two days of the canary. On the first every provider passes both of its messages. On the second one provider's mailbox
+// Two days of the canary. On the first every provider passes its message. On the second one provider's mailbox
 // gets a message whose signature fails, which warns the rota of that provider and of nothing else.
 func (self *maildns11Canary) runDays(ctx context.Context, t testing.TB, sam *maildnsFixNetwork) {
 	t.Helper()
-	routeCount := 6 * len(self.settings.Dns.SendingAddresses)
+	routeCount := 3 * len(self.settings.Dns.SendingAddresses)
 	first := time.Now().UTC().Truncate(24 * time.Hour).Add(5 * time.Minute)
 	for index, changing := range []string{"", maildns11Failing} {
 		self.changing = changing
@@ -125,9 +117,6 @@ func (self *maildns11Canary) runDays(ctx context.Context, t testing.TB, sam *mai
 		failed := 0
 		for route, field := range self.fields {
 			domain := self.settings.MailAuth.NetworkDomain
-			if strings.Contains(route, "burner") {
-				domain = self.settings.MailAuth.BurnerDomain
-			}
 			if !strings.Contains(field, "; spf=pass ") {
 				t.Errorf("the message by %s has no passing SPF: %s", route, field)
 			}
@@ -151,7 +140,7 @@ func (self *maildns11Canary) runDays(ctx context.Context, t testing.TB, sam *mai
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, private := range []string{self.network.domain, self.burner, self.network.address, sam.domain, "header.d", self.settings.MailAuth.Socket} {
+		for _, private := range []string{self.network.domain, self.network.address, sam.domain, "header.d", self.settings.MailAuth.Socket} {
 			if strings.Contains(string(told), private) {
 				t.Errorf("the rota's warning holds %q: %s", private, told)
 			}
@@ -213,29 +202,19 @@ func (self *maildns11Canary) arrived(mailbox string) *sidecartest.MxTransaction 
 	return nil
 }
 
-// The route's provider, and whether its sender is a burner or the network.
+// The route's provider and the address it sends from.
 func maildns11Route(route monitor.MailAuthRoute) string {
-	from := "network"
-	if route.Burner {
-		from = "burner"
-	}
-	return route.Provider + " " + from
+	return route.Provider + " " + route.Address.String()
 }
 
 // See monitor.MailAuthSender: one message a day by each route, each to a mailbox that gets no other.
 func (self *maildns11Canary) SendOnce(ctx context.Context, day string, route monitor.MailAuthRoute) (monitor.MailAuthReceipt, error) {
-	key := day + " " + route.Address.String() + " " + maildns11Route(route)
+	key := day + " " + maildns11Route(route)
 	mailbox, sent := self.mailboxes[key]
 	if !sent {
-		mailbox = self.fix.world.dnssec.sender.Address(strings.ReplaceAll(maildns11Route(route)+" "+day, " ", "-"))
+		mailbox = self.fix.world.dnssec.sender.Address(strings.NewReplacer(" ", "-", ":", "-").Replace(maildns11Route(route) + " " + day))
 		const subject, text = "URnetwork's delivery test", "This is a test of URnetwork's own mail."
-		var err error
-		if route.Burner {
-			_, err = self.network.client.Reply(ctx, &sidecar.MailReplyArgs{From: self.burner, To: []string{mailbox}, Subject: subject, Text: text})
-		} else {
-			_, err = self.network.client.Send(ctx, &sidecar.MailSendArgs{From: self.network.address, To: []string{mailbox}, Subject: subject, Text: text})
-		}
-		if err != nil {
+		if _, err := self.network.client.Send(ctx, &sidecar.MailSendArgs{From: self.network.address, To: []string{mailbox}, Subject: subject, Text: text}); err != nil {
 			return nil, err
 		}
 		self.mailboxes[key] = mailbox
@@ -267,7 +246,7 @@ func (self *maildns11Receipt) AuthenticationResults(ctx context.Context) (string
 		return "", false, fmt.Errorf("the message came from %s, not by %s", transaction.Source, self.route.Address)
 	}
 	mail := sidecartest.DmarcMailOf(transaction)
-	if canary.changing == self.route.Provider && !self.route.Burner {
+	if canary.changing == self.route.Provider {
 		mail.Message = append(mail.Message, "A line the signature does not cover.\r\n"...)
 	}
 	verdict, err := canary.receiver.Judge(ctx, mail)
