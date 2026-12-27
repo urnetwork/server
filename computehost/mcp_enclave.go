@@ -97,12 +97,13 @@ func (self *McpEnclaveOrchestrator) answer(ctx context.Context, networkId server
 	if err != nil {
 		return nil, err
 	}
-	resource := "https://mcp." + label + "." + strings.TrimSuffix(self.args.Root, ".")
+	// the audience of the tokens the enclave issues is the address itself
+	address := "https://mcp." + label + "." + strings.TrimSuffix(self.args.Root, ".") + sidecar.AssistantMcpPath
 	return &mcp.McpEnclaveStatus{
 		State:         mcpEnclaveStateOf(status),
 		Provider:      mcp.McpEnclaveProviderCathedral,
-		Address:       resource + "/mcp",
-		Resource:      resource,
+		Address:       address,
+		Resource:      address,
 		EchConfigList: self.args.EchConfigList,
 	}, nil
 }
