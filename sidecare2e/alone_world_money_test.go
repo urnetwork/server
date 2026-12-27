@@ -40,6 +40,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/api/handlers"
 	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/model"
 )
 
 const (
@@ -122,6 +123,8 @@ compute:
     meter_id: mtr_test_compute_blocks
     event_name: compute_blocks
 `, aloneTeamSeatsPrice, aloneTeamSeatPrice, aloneProMonthPrice, aloneProYearPrice, aloneProProduct)))
+	// what ur says that Pro costs: a server without prices sells none
+	t.Cleanup(model.Testing_SetProPriceTiers(model.Testing_ProPriceTier(model.PriceTierStandard, aloneProMonthCents/100, 40)))
 	company := httptest.NewServer(self)
 	t.Cleanup(company.Close)
 	previous := stripe.GetBackend(stripe.APIBackend)
@@ -550,14 +553,24 @@ func (self *aloneMoney) control(of func(path string, do func(ctx context.Context
 		if err != nil {
 			return "", err
 		}
-		provider := computeservice.ComputeProviderIdChutes
-		if value("of") == "computers" {
-			provider = computeservice.ComputeProviderIdCathedral
+		// credit is sold while any of the first three can take it, and the plans while the last can
+		providers, known := map[string][]computeservice.ComputeProviderId{
+			"":          {computeservice.ComputeProviderIdChutes},
+			"models":    {aloneDirectProvider},
+			"search":    {computeservice.ComputeProviderId(sidecar.WebSearchEngineBrave), computeservice.ComputeProviderId(sidecar.WebSearchEngineParallel)},
+			"computers": {computeservice.ComputeProviderIdCathedral},
+		}[value("of")]
+		if !known {
+			return "", fmt.Errorf("nobody sells %q", value("of"))
 		}
-		gate, _ := computeservice.ComputeProviderGateOf(provider)
-		_, err = computeservice.NewComputeProviderStore(db, nil).RecordGate(ctx, provider,
-			&computeservice.ComputeProviderGateResult{Gate: gate, Passed: value("on") == "yes", By: "journeys"}, time.Now().UTC().Truncate(time.Millisecond))
-		return "", err
+		for _, provider := range providers {
+			gate, _ := computeservice.ComputeProviderGateOf(provider)
+			if _, err := computeservice.NewComputeProviderStore(db, nil).RecordGate(ctx, provider,
+				&computeservice.ComputeProviderGateResult{Gate: gate, Passed: value("on") == "yes", By: "journeys"}, time.Now().UTC().Truncate(time.Millisecond)); err != nil {
+				return "", err
+			}
+		}
+		return "", nil
 	})
 }
 
