@@ -34,6 +34,15 @@ const aloneTeamStoreGroup = "urnetwork_team"
 type aloneAppStore struct {
 	stores *computetest.FakeStores
 	play   *alonePlay
+	// whose payments share the stores, nil where there are none: a Team's purchase is none of what one of them holds back
+	money *aloneMoney
+}
+
+func (self *aloneAppStore) buys(do func() (string, error)) (string, error) {
+	if self.money == nil {
+		return do()
+	}
+	return self.money.happen(false, do)
 }
 
 // Google Play, and the purchases as Android's app keeps them.
@@ -183,24 +192,30 @@ func (self *aloneAppStore) control(of func(path string, do func(ctx context.Cont
 			return "", err
 		}
 		if value("store") == "google" {
-			id, err := self.play.buy(value("product_id"), networkId.String())
+			id, err := self.buys(func() (string, error) { return self.play.buy(value("product_id"), networkId.String()) })
 			if err != nil {
 				return "", err
 			}
 			return self.play.answer(id)
 		}
-		bought, err := self.stores.AppStore.Subscribe(&computetest.FakeApplePurchase{
-			ProductId: value("product_id"), SubscriptionGroupId: aloneTeamStoreGroup, AppAccountToken: networkId.String(),
-			Payer: networkId.String(), Price: milli,
+		transactionId, err := self.buys(func() (string, error) {
+			bought, err := self.stores.AppStore.Subscribe(&computetest.FakeApplePurchase{
+				ProductId: value("product_id"), SubscriptionGroupId: aloneTeamStoreGroup, AppAccountToken: networkId.String(),
+				Payer: networkId.String(), Price: milli,
+			})
+			if err != nil {
+				return "", err
+			}
+			return bought.TransactionId, nil
 		})
 		if err != nil {
 			return "", err
 		}
-		signed, err := self.stores.AppStore.SignedTransaction(bought.TransactionId)
+		signed, err := self.stores.AppStore.SignedTransaction(transactionId)
 		if err != nil {
 			return "", err
 		}
-		answer, err := json.Marshal(map[string]string{"id": bought.TransactionId, "product_id": value("product_id"), "account": networkId.String(), "signed": signed})
+		answer, err := json.Marshal(map[string]string{"id": transactionId, "product_id": value("product_id"), "account": networkId.String(), "signed": signed})
 		return string(answer), err
 	})
 }
