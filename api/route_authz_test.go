@@ -81,19 +81,19 @@ func TestAnUnclassifiedRouteFailsTheGuardAndRefusesClientTokens(t *testing.T) {
 }
 
 // routeAccessGated reports whether a class carries the client token gate: the
-// network-only routes refuse every client token, and the app admin and own
-// client payout routes refuse an Embed network's.
+// network-only routes refuse every client token, and the app admin, own client
+// payout and own device routes refuse an Embed network's.
 func routeAccessGated(access routeAccess) bool {
 	switch access {
-	case routeAccessNetwork, routeAccessAppAdmin, routeAccessOwnClientPayout:
+	case routeAccessNetwork, routeAccessAppAdmin, routeAccessOwnClientPayout, routeAccessOwnDevice:
 		return true
 	default:
 		return false
 	}
 }
 
-// Exactly the admin routes and the own client payout routes carry the client
-// token gate.
+// Exactly the admin routes, the own client payout routes and the own device
+// route carry the client token gate.
 func TestOnlyAdminRoutesCarryTheGate(t *testing.T) {
 	for _, route := range Routes() {
 		access := routeAccessFor(route)
@@ -303,7 +303,7 @@ func TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork(t *testing.T) {
 		w := serveRouteAccess(router.NewRouter(ctx, []*router.Route{stubbed}), route.Method(), routeAccessTestPath(route.Pattern()), "Bearer "+tokens.clientToken)
 		cancel()
 		switch access {
-		case routeAccessAppAdmin, routeAccessOwnClientPayout:
+		case routeAccessAppAdmin, routeAccessOwnClientPayout, routeAccessOwnDevice:
 			if !reached || w.Code != http.StatusOK {
 				t.Fatalf("%s: client token status = %d, handler ran = %t; want the handler", routeAccessKey(route), w.Code, reached)
 			}
@@ -475,10 +475,67 @@ func TestOwnClientPayoutRoutesRefuseOnlyAnEmbedNetworksClientToken(t *testing.T)
 	}
 }
 
+// Windows' and Linux's apps hold their device's client alone after a restart,
+// and mint it admin_refused: the question whether the network has Sidecar takes
+// it, as no route that administers does. A client that is no device of the
+// network's own people is refused before the handler.
+func TestTheOwnDeviceRouteTakesADesktopAppsClient(t *testing.T) {
+	useRouteAccessTestKey(t)
+	refusesClients, refusesAdmin := false, true
+	setNetworkRefusesClientAdmin(t, func(context.Context, server.Id) bool { return refusesClients })
+	setClientRefusesAdmin(t, func(context.Context, server.Id, server.Id) bool { return refusesAdmin })
+
+	network := session.NewByJwt(server.NewId(), server.NewId(), "route-access", false, false)
+	device := network.Client(server.NewId(), server.NewId())
+	device.AdminRefused, device.RootClientId = true, device.ClientId
+	child := network.Client(server.NewId(), server.NewId())
+	child.RootClientId = device.ClientId
+
+	keys := []string{}
+	for _, route := range Routes() {
+		if routeAccessFor(route) != routeAccessOwnDevice {
+			continue
+		}
+		keys = append(keys, routeAccessKey(route))
+		reached := false
+		stubbed := router.Testing_WithHandler(route, func(w http.ResponseWriter, r *http.Request) {
+			reached = true
+			w.WriteHeader(http.StatusOK)
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		routeRouter := router.NewRouter(ctx, []*router.Route{stubbed})
+		for _, c := range []struct {
+			what           string
+			byJwt          *session.ByJwt
+			refusesClients bool
+			reaches        bool
+		}{
+			{"the account's sign-in", network, false, true},
+			{"a device's client", device, false, true},
+			{"a child of that client", child, false, false},
+			{"the account's sign-in of an Embed network", network, true, true},
+			{"a client of an Embed network", device, true, false},
+		} {
+			reached, refusesClients = false, c.refusesClients
+			w := serveRouteAccess(routeRouter, route.Method(), routeAccessTestPath(route.Pattern()), "Bearer "+c.byJwt.Testing_Sign())
+			if reached != c.reaches {
+				t.Errorf("%s: %s: handler ran = %t, want %t (status %d)", routeAccessKey(route), c.what, reached, c.reaches, w.Code)
+			}
+			if !c.reaches && (w.Code != http.StatusForbidden || strings.TrimSpace(w.Body.String()) != router.ClientCredentialRefusedMessage) {
+				t.Errorf("%s: %s: status = %d body = %q, want 403 refused", routeAccessKey(route), c.what, w.Code, w.Body.String())
+			}
+		}
+		cancel()
+	}
+	if !slices.Equal(keys, []string{"GET /sidecar/availability"}) {
+		t.Errorf("own device routes = %v", keys)
+	}
+}
+
 // The spec (connect/api/bringyour.yml) documents the gate's 403 on exactly the
 // gated routes, with the shared response of the route's class:
 // ClientJwtRefused on the network-only routes, EmbedClientJwtRefused on the
-// app admin and own client payout routes, and SidecarProofRefused on the routes
+// app admin, own client payout and own device routes, and SidecarProofRefused on the routes
 // where a sidecar's token proves its key (§7.4). A route that changes class
 // fails here until its documented 403 changes with it. A route with refusals of
 // its own beside the gate's (POST /compute/paygo) describes them in place, the
@@ -519,7 +576,7 @@ func TestSpecDocumentsTheClientTokenRefusal(t *testing.T) {
 		switch access {
 		case routeAccessNetwork:
 			want = clientJwtRefused
-		case routeAccessAppAdmin, routeAccessOwnClientPayout:
+		case routeAccessAppAdmin, routeAccessOwnClientPayout, routeAccessOwnDevice:
 			want = embedClientJwtRefused
 		}
 		if strictExpProofRoutes[routeAccessKey(route)] {

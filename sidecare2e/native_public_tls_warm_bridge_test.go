@@ -753,6 +753,10 @@ func startS5PlatformProxyWithIngress(t testing.TB, world *World, settings *sidec
 			websocket.ServeHTTP(w, r)
 			return
 		}
+		if aloneShellAsked.loses(r) {
+			// the person's connection ends before the answer
+			panic(http.ErrAbortHandler)
+		}
 		aloneComputeAsked.saw(r, compute != "" && host == compute)
 		if compute != "" && host == compute {
 			// over loopback, since a tunnel changes its connection's protocol and api's transport is in memory

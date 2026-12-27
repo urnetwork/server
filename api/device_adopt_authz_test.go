@@ -24,9 +24,9 @@ func setClientCredentialRefusesAdmin(t *testing.T, refuses func(ctx context.Cont
 
 // Of every route the API serves, a client token refused for its own client (an
 // adopted device's, AUTHZ1.md §14) reaches the handlers of the public, client
-// and own client routes and of no other: each admin route and each own client
-// payout route answers it 403 before the handler, while another client of the
-// same ordinary network keeps the app admin and own client payout routes.
+// and own client routes and of no other: each admin route, each own client
+// payout route and the own device route answers it 403 before the handler, while
+// another client of the same ordinary network keeps all but the network's.
 func TestARefusedClientReachesOnlyTheRoutesThatAdministerNothing(t *testing.T) {
 	network := session.NewByJwt(server.NewId(), server.NewId(), "route-access", false, false)
 	refusedClientId := server.NewId()
@@ -65,7 +65,7 @@ func TestARefusedClientReachesOnlyTheRoutesThatAdministerNothing(t *testing.T) {
 			}
 		}
 	}
-	for _, access := range []routeAccess{routeAccessPublic, routeAccessClient, routeAccessOwnClient, routeAccessOwnClientPayout, routeAccessAppAdmin, routeAccessNetwork} {
+	for _, access := range []routeAccess{routeAccessPublic, routeAccessClient, routeAccessOwnClient, routeAccessOwnClientPayout, routeAccessOwnDevice, routeAccessAppAdmin, routeAccessNetwork} {
 		if counts[access] == 0 {
 			t.Errorf("no route of the access class %d", access)
 		}
