@@ -12,7 +12,8 @@ import (
 
 // §21.8's clock pass (ABUSE-M5-10; FS-49): each minute, counts the open cases
 // past their review clock into urnetwork_abuse_review_overdue, a
-// business-hours warning and never a page, and pages again every notice whose
+// business-hours warning and never a page, and the legal requests past their
+// due time into urnetwork_abuse_legal_requests_overdue, and pages again every notice whose
 // case is still open, under its case's key, so a page lost between a notice's
 // commit and the pager is sent within the minute
 // (controller.RunAbuseClockPass). The pass writes nothing: a clock never lifts
@@ -23,9 +24,10 @@ type AbuseClockPassArgs struct {
 }
 
 type AbuseClockPassResult struct {
-	OverdueCount     int64 `json:"overdue_count"`
-	NoticePagedCount int   `json:"notice_paged_count"`
-	NoticeOwedCount  int   `json:"notice_owed_count"`
+	OverdueCount      int64 `json:"overdue_count"`
+	LegalOverdueCount int64 `json:"legal_overdue_count"`
+	NoticePagedCount  int   `json:"notice_paged_count"`
+	NoticeOwedCount   int   `json:"notice_owed_count"`
 }
 
 // Schedules the next pass one ClockPassInterval from now, once. A binary that
@@ -58,9 +60,10 @@ func AbuseClockPass(
 		glog.Infof("[abuse]the clock pass left %d notices' pages owed\n", result.NoticeOwedCount)
 	}
 	return &AbuseClockPassResult{
-		OverdueCount:     result.OverdueCount,
-		NoticePagedCount: result.NoticePagedCount,
-		NoticeOwedCount:  result.NoticeOwedCount,
+		OverdueCount:      result.OverdueCount,
+		LegalOverdueCount: result.LegalOverdueCount,
+		NoticePagedCount:  result.NoticePagedCount,
+		NoticeOwedCount:   result.NoticeOwedCount,
 	}, nil
 }
 

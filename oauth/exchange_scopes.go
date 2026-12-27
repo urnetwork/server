@@ -180,6 +180,12 @@ func exchangeAclAudience(audience string) (sidecar.AclTokenAudience, bool) {
 	return 0, false
 }
 
+// Whether a public name is served with the audience's tokens: its registration
+// at sockets and its certificate at certs.
+func exchangePublishAudience(audience string) bool {
+	return audience == "sockets" || audience == "certs"
+}
+
 // Whether the audience is a hosted store's, evs's or gkm's, which a Community
 // network's local stores stand in for outside a downgrade's grace.
 func exchangeHostedAudience(audience string) bool {
@@ -419,10 +425,12 @@ func (self *ProjectionExchangeScopeSource) Grant(ctx context.Context, request *E
 	// whose zone read answers any admitted sidecar (§12.8): with no zone it knows no private name, so its exits, which
 	// must refuse those, open nothing (DESIGN-COMPUTE §11.8). The table below checks each scope and the tagged subject
 	// carries no member identity. While it stands it also requests compute, whose broker answers it its own row alone,
-	// by which it learns of its stop and signs its own revocation (DESIGN-COMPUTE §11.11, QD-1808).
+	// by which it learns of its stop and signs its own revocation (DESIGN-COMPUTE §11.11, QD-1808). While a publish grant
+	// of its own stands it may also ask the sockets' and the certificates' services, which hold it to that name.
 	if !exchangeSidecarStanding(state, snapshot.Acl, sidecarId, now) &&
 		!((aclAudience != 0 || request.Audience == "dns") && snapshot.Acl.HoldsSponsorVault(sidecarId, now)) &&
-		!(request.Audience == "compute" && snapshot.Acl.AgentsEnclaveStanding(sidecarId, now.UnixMilli())) {
+		!(request.Audience == "compute" && snapshot.Acl.AgentsEnclaveStanding(sidecarId, now.UnixMilli())) &&
+		!(exchangePublishAudience(request.Audience) && snapshot.Acl.EnclavePublishes(sidecarId, now)) {
 		return nil, fmt.Errorf("%w: the client's sidecar is not admitted", ErrInvalidGrant)
 	}
 

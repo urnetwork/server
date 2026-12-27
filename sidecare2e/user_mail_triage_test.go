@@ -39,7 +39,6 @@ func TestE2eMailInvitationReviewAndUndo(t *testing.T) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
 		settings.Dnssec.Sender = defaultWorldInternetSenderSettings()
-		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		world := NewWorld(t, settings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 5*time.Minute)

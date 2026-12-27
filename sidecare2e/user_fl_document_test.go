@@ -30,22 +30,15 @@ type userFlDocument struct {
 }
 
 // The laptop, which runs the relay, writes the file in a repo of its own, and
-// only this new repo is searched. On a hosted store the laptop indexes the
-// file's words. An index needs storage format 2, which a store a device holds
-// takes only once its owner turns it on (SidecarStorageSettings.Format2, and
-// no command does), so there ur finds the file by its name (DESIGN 11.14's
-// off row).
+// only this new repo is searched. The laptop indexes the file's words, on a
+// hosted store and on one that a device holds alike.
 func (self *userFlPlace) newDocument(t testing.TB, ctx context.Context, text string) *userFlDocument {
 	t.Helper()
 	laptop := self.member.devices[0]
 	repoId := self.share(t, ctx)
 	running := laptop.Sidecar()
 	writer := running.EvsClient()
-	indexed := laptop.t3 != nil
-	if indexed {
-		awaitPassiveVaultT3(t, ctx, "the signed index format", func(context.Context) (bool, error) {
-			return writer.Format2Admitted(), nil
-		})
+	if laptop.t3 != nil {
 		// an app binds both itself, as its replica opens
 		if err := running.BindSearchWrites(writer); err != nil {
 			t.Fatal(err)
@@ -66,27 +59,23 @@ func (self *userFlPlace) newDocument(t testing.TB, ctx context.Context, text str
 		info.SignerSidecarId != signerId || info.PushId != write.PushId {
 		t.Fatalf("verify the private document: %v", err)
 	}
-	query, source, state := "room", "content", sidecar.SearchExcludedUnbuilt
-	if indexed {
-		query, source, state = "harpsichord", "index", "searched"
-		running.SetSearchConditions(true, true, false)
-		running.SetSearchForeground(true)
-		window, cancel := context.WithTimeout(ctx, 10*time.Second)
-		defer cancel()
-		if err := running.RunSearchBackgroundSync(window); err != nil {
-			t.Fatal(err)
-		}
-		awaitPassiveVaultT3(t, ctx, "the private signed index", func(context.Context) (bool, error) {
-			status, err := running.GetSearchStatus(&repoId)
-			return status != nil && status.IndexOn && status.FormatSupported && status.Uncovered == 0 && len(status.Excluded) == 0, err
-		})
+	running.SetSearchConditions(true, true, false)
+	running.SetSearchForeground(true)
+	window, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := running.RunSearchBackgroundSync(window); err != nil {
+		t.Fatal(err)
 	}
+	awaitPassiveVaultT3(t, ctx, "the private signed index", func(context.Context) (bool, error) {
+		status, err := running.GetSearchStatus(&repoId)
+		return status != nil && status.IndexOn && status.FormatSupported && status.Uncovered == 0 && len(status.Excluded) == 0, err
+	})
 	return &userFlDocument{
-		source: source, state: state,
+		source: "index", state: "searched",
 		networkId: self.networkId, repoId: repoId, signerId: signerId, text: text, write: write,
 		read: &userFlToolCall{name: "evs_read", args: map[string]any{"repo": repoId.String(), "path": path}},
 		search: &userFlToolCall{name: "search", args: map[string]any{
-			"query": query, "scope": "repo", "repos": []string{repoId.String()}, "latest": true, "verify": "local", "wait_ms": 3000,
+			"query": "harpsichord", "scope": "repo", "repos": []string{repoId.String()}, "latest": true, "verify": "local", "wait_ms": 3000,
 		}},
 	}
 }

@@ -10,6 +10,7 @@ package controller
 //	produce               legal                the production for counsel, both sign-offs standing, its read logged
 //	                                           (model.AbuseReader.ProduceLegalRequest)
 //	close_legal_request   legal                ends a request, declined if never produced
+//	legal_requests_overdue legal               lists the open requests past their due time, oldest due first
 //	transparency_counts   legal                §21.11's totals over a window, the read logged
 //
 // The answer of produce is the file counsel keeps, which sidecarctl abuse production writes out; nothing here logs a
@@ -97,6 +98,19 @@ type AbuseStaffLegalRequestView struct {
 type AbuseStaffLegalRequestResult struct {
 	Request  *AbuseStaffLegalRequestView `json:"request"`
 	Inserted bool                        `json:"inserted,omitempty"`
+}
+
+// legal_requests_overdue's body: the kind alone.
+type abuseStaffLegalRequestsOverdueArgs struct {
+	Kind string `json:"kind"`
+}
+
+// The most requests legal_requests_overdue lists: closing one brings the next.
+const abuseStaffLegalRequestsMaxCount = 100
+
+// The open requests past their due time, oldest due first.
+type AbuseStaffLegalRequestsResult struct {
+	Requests []*AbuseStaffLegalRequestView `json:"requests"`
 }
 
 func abuseStaffLegalRequestView(request *model.LegalRequest) *AbuseStaffLegalRequestView {
@@ -219,6 +233,21 @@ func init() {
 				return nil, err
 			}
 			return &AbuseStaffLegalRequestResult{Request: abuseStaffLegalRequestView(request)}, nil
+		},
+	})
+
+	RegisterAbuseStaffKind(&AbuseStaffKind{
+		Name:  "legal_requests_overdue",
+		Roles: legalRoles,
+		Run: func(ctx context.Context, staff *AbuseStaff, body []byte) (any, error) {
+			if err := decodeAbuseStaffArgs(body, &abuseStaffLegalRequestsOverdueArgs{}); err != nil {
+				return nil, err
+			}
+			result := &AbuseStaffLegalRequestsResult{Requests: []*AbuseStaffLegalRequestView{}}
+			for _, request := range model.ListOverdueLegalRequests(ctx, abuseStaffDeps.now(), abuseStaffLegalRequestsMaxCount) {
+				result.Requests = append(result.Requests, abuseStaffLegalRequestView(request))
+			}
+			return result, nil
 		},
 	})
 

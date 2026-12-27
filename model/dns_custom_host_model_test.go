@@ -337,6 +337,7 @@ func TestDnsCustomHostInTheFirstDays(t *testing.T) {
 		testDnsScopeSource(t, world.networkId)
 		defer Testing_SetEnforceSidecarLimits(true)()
 		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{sidecar.AclTlsEndpointsLimitKey: 3})()
+		defer Testing_SetSidecarLimits(NetworkTierPro, map[string]int64{sidecar.AclTlsEndpointsLimitKey: 20})()
 		standing := int64(1)
 		defer Testing_SetTlsEndpointStandingLimit(func(context.Context, server.Id) (int64, error) { return standing, nil })()
 		available := true

@@ -17,7 +17,8 @@ package model
 //
 // The rule for a network that api holds no log of has no switch: our servers never keep the log or the files of a
 // network whose plan keeps its own storage (owner decision 1493). NetworkLogLocalSettings.MoveHome is the move of a log
-// api holds, which nothing turns on yet.
+// api holds, which is on. It goes out with the evs that lets a repo go only on the new holder's proof of it
+// (evsservice/move_proof.go), never before: what our servers delete after a move rests on that (network_storage_home.go).
 
 import (
 	"context"
@@ -36,15 +37,15 @@ const ConfigLogCodeLocalStore = "local_store"
 
 type NetworkLogLocalSettings struct {
 	// Whether a person's own app can move a log api holds home (network_log_hosted.go). Off, every such log stays, and
-	// no downgrade's grace starts, stands or comes due, since it would end in deleting what the person cannot take, nor
-	// does a suspension's deletion (network_storage_suspension.go). Whoever turns it on sets StorageMoveHomeTime in
-	// sidecar's ledger settings with it: a suspension's days count from there.
+	// no downgrade's grace starts, stands or comes due, since it would end in deleting what the person cannot take, and
+	// no day after a plan's end is fixed, told or kept (network_plan_end_notice.go). StorageMoveHomeTime in sidecar's
+	// ledger settings stays zero with it on: a suspension deletes nothing by itself (owner decision 1203).
 	MoveHome bool
 }
 
 func DefaultNetworkLogLocalSettings() *NetworkLogLocalSettings {
 	return &NetworkLogLocalSettings{
-		MoveHome: false,
+		MoveHome: true,
 	}
 }
 

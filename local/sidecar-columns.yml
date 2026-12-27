@@ -63,7 +63,9 @@ tables:
       client_id: api-5
       client_public_key: api-5
       create_time: api-5
+      device_client_id: api-5
       generation: api-5
+      session_id: api-5
       sidecar_id: api-5
       signatures: api-5
   network_auth_key:
@@ -177,6 +179,7 @@ tables:
       hosted_time: api-7
       moved_time: api-7
       network_id: api-7
+      owed_removals: api-7
   network_log_rule:
     group: MG2
     columns:
@@ -200,6 +203,7 @@ tables:
       client_id: api-7
       done_time: api-7
       heard_time: api-7
+      home: api-7
       move_id: api-7
       moved_byte_count: api-7
       moved_repo_count: api-7
@@ -215,6 +219,155 @@ tables:
       network_id: api-13
       outside_time: api-13
   # the day a network's plan ended (owner decision 1504), a group of its own
+  network_name_binding:
+    group: names
+    columns:
+      case_id: api-2
+      create_time: api-2
+      hold_time: api-2
+      kind: api-2
+      network_id: api-2
+      network_name: api-2
+      show_handle: api-2
+      x_account_time: api-2
+      x_check_time: api-2
+      x_handle: api-2
+      x_user_id: api-2
+  network_name_case:
+    group: names
+    columns:
+      act_id: api-14
+      answer_time: api-14
+      appeal_by: api-14
+      appeal_decision: api-14
+      appeal_decision_at: api-14
+      appeal_decision_by: api-14
+      appeal_reason: api-14
+      appeal_text: api-14
+      appeal_time: api-14
+      case_id: api-14
+      category: api-14
+      claim_id: api-14
+      claimant_name: api-14
+      claimant_network_id: api-14
+      claimant_user_id: api-14
+      close_time: api-14
+      contact_email: api-14
+      contact_locale: api-14
+      create_time: api-14
+      decide_time: api-14
+      decision: api-14
+      decision_at: api-14
+      decision_by: api-14
+      decision_reason: api-14
+      extended: api-14
+      ground: api-14
+      holder_network_id: api-14
+      key_time: api-14
+      kind: api-14
+      links: api-14
+      mark: api-14
+      mark_number: api-14
+      mark_office: api-14
+      move_time: api-14
+      moved_time: api-14
+      network_name: api-14
+      notice_time: api-14
+      profile_token: api-14
+      reason: api-14
+      represents: api-14
+      review_by: api-14
+      review_time: api-14
+      state: api-14
+  network_name_case_entry:
+    group: names
+    columns:
+      act_id: api-14
+      audience: api-14
+      author: api-14
+      author_id: api-14
+      case_id: api-14
+      create_time: api-14
+      entry_id: api-14
+      kind: api-14
+      links: api-14
+      text: api-14
+  network_name_claim:
+    group: names
+    columns:
+      case_id: api-14
+      check_time: api-14
+      claim_id: api-14
+      claimant_network_id: api-14
+      claimant_user_id: api-14
+      create_time: api-14
+      end_time: api-14
+      holder_network_id: api-14
+      move_time: api-14
+      network_name: api-14
+      next_check_time: api-14
+      next_name: api-14
+      objected: api-14
+      reason: api-14
+      remind_time: api-14
+      review_time: api-14
+      state: api-14
+      unread_time: api-14
+      x_account_time: api-14
+      x_handle: api-14
+      x_user_id: api-14
+  network_name_history:
+    group: names
+    columns:
+      case_id: api-2
+      cause: api-2
+      claim_id: api-2
+      create_time: api-2
+      from_network_id: api-2
+      history_id: api-2
+      network_name: api-2
+      to_network_id: api-2
+  network_name_mail:
+    group: names
+    columns:
+      alias: api-2
+      create_time: api-2
+      network_id: api-2
+      root: api-2
+  network_name_reclaim:
+    group: names
+    existing: true
+    columns:
+      network_id: api-2
+  network_name_report:
+    group: names
+    columns:
+      act_id: api-14
+      case_id: api-14
+      category: api-14
+      contact_email: api-14
+      contact_locale: api-14
+      create_time: api-14
+      links: api-14
+      place: api-14
+      report_id: api-14
+      text: api-14
+  network_name_reserved:
+    group: names
+    columns:
+      case_id: api-2
+      create_time: api-2
+      network_name: api-2
+  network_name_restriction:
+    group: names
+    columns:
+      case_id: api-14
+      create_time: api-14
+      expire_time: api-14
+      kind: api-14
+      network_name: api-14
+      set_by: api-14
+      set_by_id: api-14
   network_plan_end:
     group: plan-end
     columns:
@@ -222,6 +375,39 @@ tables:
       network_id: api-13
       plan_end_time: api-13
       unpaid_time: api-13
+  # the day its files with us are deleted after that end, and the mails that told it: a group of its own
+  network_plan_end_deletion:
+    group: plan-end-notice
+    columns:
+      byte_count: api-13
+      chosen: api-13
+      delete_time: api-13
+      deleted_time: api-13
+      held_reason: api-13
+      held_time: api-13
+      look_time: api-13
+      network_id: api-13
+      start_time: api-13
+      told_lead_days: api-13
+      told_time: api-13
+      unpaid_time: api-13
+  network_plan_end_notice:
+    group: plan-end-notice
+    columns:
+      fail_time: api-13
+      lead_days: api-13
+      message_key: api-13
+      network_id: api-13
+      queue_time: api-13
+      sent_time: api-13
+      unpaid_time: api-13
+  # the checkouts whose money is still to come
+  network_checkout_unpaid:
+    group: plan-end-notice
+    columns:
+      checkout_id: api-13
+      end_time: api-13
+      network_id: api-13
   network_acl_ack:
     group: MG2
     columns:
@@ -767,6 +953,16 @@ tables:
       idp_id: api-3
       issuer: api-3
       network_id: api-3
+  network_idp_key:
+    group: MG6
+    columns:
+      create_time: api-3
+      end_time: api-3
+      key_id: api-3
+      network_id: api-3
+      private_key_ciphertext: api-3
+      public_key: api-3
+      use_time: api-3
   network_idp_identity:
     group: MG6
     columns:
@@ -809,6 +1005,25 @@ tables:
       kind: api-3
       member_id: api-3
       network_id: api-3
+  network_directory_group:
+    group: MG6
+    columns:
+      create_time: api-3
+      external_id: api-3
+      group_id: api-3
+      idp_id: api-3
+      name: api-3
+      network_id: api-3
+      source: api-3
+  network_directory_group_member:
+    group: MG6
+    columns:
+      change_time: api-3
+      email: api-3
+      group_id: api-3
+      is_in: api-3
+      network_id: api-3
+      user_ref: api-3
   network_audit_webhook:
     group: MG6
     columns:
@@ -1376,6 +1591,8 @@ tables:
       mode: compute-6
       month_limit_nano_usd: compute-6
       monthly_credits: compute-6
+      # when the plan that the next renewal is for begins, where another one was chosen for it: an auto-renew setting
+      monthly_start_time: compute-6
       network_id: compute-6
       next_retry_time: compute-6
       off_reason: compute-6

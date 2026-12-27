@@ -10,6 +10,8 @@ package controller
 //
 //	caller   the removal's own, whose sign-in or one command it is and whom of
 //	         the team they may remove. Never oneself
+//	statement  the act signed by a device of the caller's that the team let in,
+//	         as the removal's (network_member_act_controller.go)
 //	suspend  refused for the team's last Owner, whom only the identity provider
 //	         suspends, and for a person not admitted yet, who reaches nothing. Of
 //	         a person suspended already it answers the same
@@ -29,6 +31,8 @@ import (
 	"fmt"
 	"net/http"
 	"time"
+
+	"github.com/urnetwork/sidecar/protocol"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -56,6 +60,8 @@ func init() {
 
 type SuspendNetworkMemberArgs struct {
 	MemberId server.Id `json:"member_id"`
+	// the act, signed by a device of the caller's (sidecar's MemberAct)
+	Statement []byte `json:"statement,omitempty"`
 }
 
 type SuspendNetworkMemberError struct {
@@ -91,6 +97,11 @@ func setNetworkMemberSuspended(args *SuspendNetworkMemberArgs, clientSession *se
 	networkId := clientSession.ByJwt.NetworkId
 	adminCommand := clientSession.AdminCommand
 	now := server.NowUtc().Truncate(time.Microsecond)
+	kind := protocol.MemberActKind_MEMBER_ACT_KIND_RESTORE
+	if suspended {
+		kind = protocol.MemberActKind_MEMBER_ACT_KIND_SUSPEND
+	}
+	act := checkNetworkMemberAct(clientSession, kind, args.MemberId, args.Statement, now)
 
 	var answer *SuspendNetworkMemberResult
 	var refusedErr error
@@ -111,6 +122,12 @@ func setNetworkMemberSuspended(args *SuspendNetworkMemberArgs, clientSession *se
 				return
 			}
 		}
+		refuse := func(code string, message string) {
+			answer = &SuspendNetworkMemberResult{Error: &SuspendNetworkMemberError{Code: code, Message: message}}
+		}
+		replayed := &SuspendNetworkMemberResult{}
+		taken, actRefusal, err := act.ClaimInTx(ctx, tx, caller, now, replayed)
+		server.Raise(err)
 		target := model.GetNetworkMemberInTx(ctx, tx, args.MemberId)
 		refusal := networkMemberTargetRefusal(networkId, caller, target)
 		// the live Owners, locked until the transaction ends, so neither two
@@ -121,10 +138,11 @@ func setNetworkMemberSuspended(args *SuspendNetworkMemberArgs, clientSession *se
 			target.Role == model.NetworkMemberRoleOwner && ownerCount == 0 && caller.Role == model.NetworkMemberRoleAdmin {
 			refusal = nil
 		}
-		refuse := func(code string, message string) {
-			answer = &SuspendNetworkMemberResult{Error: &SuspendNetworkMemberError{Code: code, Message: message}}
-		}
 		switch {
+		case actRefusal != nil:
+			refuse(actRefusal.Code, actRefusal.Message)
+		case !taken:
+			answer = replayed
 		case refusal != nil:
 			refuse(refusal.Code, refusal.Message)
 		case target.MemberId == caller.MemberId:
@@ -133,7 +151,6 @@ func setNetworkMemberSuspended(args *SuspendNetworkMemberArgs, clientSession *se
 			refuse(SuspendNetworkMemberLastOwnerCode, networkMemberSuspendLastOwnerMessage)
 		default:
 			memberId := target.MemberId
-			var err error
 			changed := false
 			if suspended {
 				var member *model.NetworkMember
@@ -161,6 +178,9 @@ func setNetworkMemberSuspended(args *SuspendNetworkMemberArgs, clientSession *se
 				}
 				answer = &SuspendNetworkMemberResult{MemberId: &memberId, Suspended: suspended}
 			}
+		}
+		if taken {
+			server.Raise(act.StoreAnswerInTx(ctx, tx, answer))
 		}
 		if adminCommand != nil {
 			resultJson, err := json.Marshal(answer)

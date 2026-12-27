@@ -384,9 +384,9 @@ func TestE2eUserHstr2(t *testing.T) {
 			}
 		}
 		world.publishPlans(t, ctx, func(line map[string]any) {
-			if line["id"] == sidecar.PlanIdChatGpt {
-				line["model_strengths"] = []sidecar.PlanModelStrength{{ModelId: userHstrAstraId, Frontier: true}}
-			}
+			line["model_strengths"] = map[any][]sidecar.PlanModelStrength{
+				sidecar.PlanIdChatGpt: {{ModelId: userHstrAstraId, Frontier: true}}, sidecar.PlanIdGrok: {{ModelId: "grok-4.7", Frontier: true}},
+			}[line["id"]]
 		})
 		dana := world.enrollAlone(t, ctx, "dana-strength", 3, nil)
 		phone := world.seat(t, ctx, closing, "dana's phone", dana.devices[0], userPickPhone)
@@ -396,13 +396,15 @@ func TestE2eUserHstr2(t *testing.T) {
 		if err := laptop.connectChatGpt(t, ctx); err != nil {
 			t.Fatalf("sign in to ChatGPT on the laptop: %v", err)
 		}
-		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, phone.device, laptop.device, tab.device)
+		world.signInEach(t, ctx, sidecar.PlanIdChatGpt, phone.device, laptop.device)
+		// OpenAI returns a sign-in only to an app on Dana's own device, so her page has her Grok plan
+		world.signInEach(t, ctx, sidecar.PlanIdGrok, tab.device)
 		for _, seat := range []*userPickSeat{phone, laptop} {
 			seat.awaitRows(t, ctx, userPickAstra, userPickQwen)
 		}
 		awaitUserHelp(t, ctx, "ur.io's models", func() bool {
 			view := tab.shown(t, ctx, sidecar.PickerChat, false)
-			return view.Entry(userPickAstra) != nil && view.Entry(userPickQwen) != nil
+			return view.Entry(userPickGrokBig) != nil && view.Entry(userPickQwen) != nil
 		})
 		qualification.at(t, ctx, world.userPlanWorld, userHstr2AfterModels, laptop.device)
 
@@ -525,19 +527,22 @@ func TestE2eUserHstr2(t *testing.T) {
 		qualification.at(t, ctx, world.userPlanWorld, userHstr2AfterRuns, laptop.device)
 
 		// Step 2, at ur.io: the page lists each of its runs with the strength it runs at.
-		if err := world.companies.chat.Script(computetest.FakePlanTurn{Model: userHstrAstraId, Usage: usage, TextDeltas: []string{userHstr2Answer}}); err != nil {
+		if err := world.companies.grok.Script(computetest.FakePlanTurn{Model: "grok-4.7", Usage: usage, TextDeltas: []string{userHstr2Answer}}); err != nil {
 			t.Fatal(err)
 		}
 		world.answer(t, userPickQwen, userHstr2Answer)
 		opened := map[string]sidecar.HarnessStrength{}
-		for _, id := range []string{userPickAstra, userPickQwen} {
+		for _, run := range []struct {
+			id   string
+			want sidecar.HarnessStrength
+		}{{id: userPickGrokBig, want: sidecar.HarnessStrengthWeak}, {id: userPickQwen, want: sidecar.HarnessStrengthStrong}} {
 			view := &sidecar.HarnessPageAgentView{}
-			tab.page.ask(ctx, t, view, sidecar.HarnessPageOpAgent, map[string]any{"name": "web-" + string(strengths[id]), "model": id})
-			if view.Model != id || view.Strength != strengths[id] {
-				t.Errorf("ur.io opens %s as %+v, want a %s harness", id, view, strengths[id])
+			tab.page.ask(ctx, t, view, sidecar.HarnessPageOpAgent, map[string]any{"name": "web-" + string(run.want), "model": run.id})
+			if view.Model != run.id || view.Strength != run.want {
+				t.Errorf("ur.io opens %s as %+v, want a %s harness", run.id, view, run.want)
 			}
 			tab.says(t, ctx, view, userHstr2Ask, userHstr2Answer)
-			opened[view.Agent] = strengths[id]
+			opened[view.Agent] = run.want
 		}
 		views := []*sidecar.HarnessPageAgentView{}
 		tab.page.ask(ctx, t, &views, sidecar.HarnessPageOpAgents, nil)
@@ -571,8 +576,8 @@ func TestE2eUserHstr2(t *testing.T) {
 		window.leave(ctx, t)
 
 		// Holds: nothing either seller's models were sent names a strength by another word.
-		for _, call := range userPlanCalls(t, world.companies.chat) {
-			checkUserHstrWords(t, "a request to "+userPickAstra, string(call.Body))
+		for _, call := range slices.Concat(userPlanCalls(t, world.companies.chat), userPlanCalls(t, world.companies.grok)) {
+			checkUserHstrWords(t, "a request to a plan's model", string(call.Body))
 		}
 		for _, call := range world.chutes.Calls() {
 			raw, err := json.Marshal(call.Request)
@@ -583,7 +588,7 @@ func TestE2eUserHstr2(t *testing.T) {
 		}
 
 		world.checkCalls(t, ctx, closing, phone.device, dana.vault, userPickAstra+" plan", userPickAstra+" plan", userPickQwen+" tee", userPickQwen+" tee",
-			userPickAstra+" plan", userPickQwen+" tee")
+			userPickGrokBig+" plan", userPickQwen+" tee")
 		unspent()
 		world.checkUnnamed(t)
 		world.checkTokens(t)

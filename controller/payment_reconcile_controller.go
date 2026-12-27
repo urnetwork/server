@@ -1483,6 +1483,7 @@ func runPaymentReconciliation(
 		}()
 	}
 	if !run.dryRun {
+		observePaidTwice(clientSession.Ctx, connOwner)
 		paymentReconcileRunTimestamp.Set(float64(server.NowUtc().Unix()))
 	}
 

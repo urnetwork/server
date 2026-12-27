@@ -73,7 +73,7 @@ func TestMemberRemoveAnswersAuthKeyAndApiKeyCounts(t *testing.T) {
 
 		admin := self.members[model.NetworkMemberRoleAdmin]
 		owner := self.members[model.NetworkMemberRoleOwner]
-		result, err := self.removals.remove(&RemoveNetworkMemberArgs{MemberId: admin.MemberId}, self.sessions[model.NetworkMemberRoleOwner])
+		result, err := self.removals.remove(signedRemoval(t, admin.MemberId, self.sessions[model.NetworkMemberRoleOwner]), self.sessions[model.NetworkMemberRoleOwner])
 		connect.AssertEqual(t, err, nil)
 		if result.Error != nil {
 			t.Fatalf("the removal: %+v", result.Error)
@@ -126,7 +126,7 @@ func TestMemberRemoveCountsEachKindOfKeyAlone(t *testing.T) {
 		apiKeyId := self.addApiKey(t, model.NetworkMemberRoleMember, "remove-api-keys-alone-ci")
 
 		member := self.members[model.NetworkMemberRoleMember]
-		result, err := self.removals.remove(&RemoveNetworkMemberArgs{MemberId: member.MemberId}, self.sessions[model.NetworkMemberRoleOwner])
+		result, err := self.removals.remove(signedRemoval(t, member.MemberId, self.sessions[model.NetworkMemberRoleOwner]), self.sessions[model.NetworkMemberRoleOwner])
 		connect.AssertEqual(t, err, nil)
 		if result.Error != nil {
 			t.Fatalf("the Member's removal: %+v", result.Error)
@@ -137,7 +137,7 @@ func TestMemberRemoveCountsEachKindOfKeyAlone(t *testing.T) {
 		connect.AssertEqual(t, self.apiKeyExists(t, apiKeyId), false)
 
 		auditor := self.members[model.NetworkMemberRoleAuditor]
-		result, err = self.removals.remove(&RemoveNetworkMemberArgs{MemberId: auditor.MemberId}, self.sessions[model.NetworkMemberRoleOwner])
+		result, err = self.removals.remove(signedRemoval(t, auditor.MemberId, self.sessions[model.NetworkMemberRoleOwner]), self.sessions[model.NetworkMemberRoleOwner])
 		connect.AssertEqual(t, err, nil)
 		if result.Error != nil {
 			t.Fatalf("the Auditor's removal: %+v", result.Error)
@@ -178,7 +178,7 @@ func TestMemberRemoveReplayAnswersTheApiKeyCount(t *testing.T) {
 			}
 			return clientSession
 		}
-		args := &RemoveNetworkMemberArgs{MemberId: target.MemberId}
+		args := signedRemoval(t, target.MemberId, tokenSession())
 		first, err := self.removals.remove(args, tokenSession())
 		connect.AssertEqual(t, err, nil)
 		if first.Error != nil {

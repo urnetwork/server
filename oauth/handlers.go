@@ -568,6 +568,9 @@ type ConsentResult struct {
 	TeamChargesOff      bool   `json:"team_charges_off,omitempty"`
 	EndpointName        string `json:"endpoint_name,omitempty"`
 	EndpointNetworkName string `json:"endpoint_network_name,omitempty"`
+	// when that network's name was another network's until, in unix
+	// milliseconds, for the 90 days after (sidecar DESIGN-NAMES.md S10)
+	NameChangedMs int64 `json:"name_changed_ms,omitempty"`
 }
 
 // Describes an authorization request to the consent page.
@@ -739,6 +742,11 @@ func AuthorizeHandler(w http.ResponseWriter, r *http.Request) {
 	if authorizationRequest.ClientId == UrcliClientId {
 		// ur-cli: the sign-in's own time, which must be fresh, and the receipt of
 		// the consent that showed this command and its code
+		teamIdp, idpErr := byJwt.AuthenticatedWithTeamIdp(clientSession.Ctx)
+		if idpErr != nil {
+			writeOauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "Please try again.")
+			return
+		}
 		code, err = authorizeUrcli(clientSession.Ctx, authorizationRequest, &AuthorizingUser{
 			UserId:         byJwt.UserId,
 			NetworkId:      byJwt.NetworkId,
@@ -748,6 +756,7 @@ func AuthorizeHandler(w http.ResponseWriter, r *http.Request) {
 			Roles:          byJwt.Roles,
 			AuthTime:       byJwt.CreateTime,
 			CredentialTime: byJwt.CreateTime,
+			TeamIdp:        teamIdp,
 		}, consentRequest.ConsentReceipt)
 	} else if origin, edge, resolveErr := resolveEdgeOrigin(clientSession.Ctx, authorizationRequest.ClientId); edge || resolveErr != nil {
 		if resolveErr != nil {
@@ -958,6 +967,11 @@ func DeviceApproveHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	byJwt := clientSession.ByJwt
+	teamIdp, err := byJwt.AuthenticatedWithTeamIdp(clientSession.Ctx)
+	if err != nil {
+		writeOauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "Please try again.")
+		return
+	}
 	if err := DecideDevice(clientSession.Ctx, consentRequest.UserCode, consentRequest.Approve, consentRequest.ConsentReceipt, &AuthorizingUser{
 		UserId:      byJwt.UserId,
 		NetworkId:   byJwt.NetworkId,
@@ -966,6 +980,7 @@ func DeviceApproveHandler(w http.ResponseWriter, r *http.Request) {
 		Principal:   byJwt.Principal,
 		Roles:       byJwt.Roles,
 		AuthTime:    byJwt.CreateTime,
+		TeamIdp:     teamIdp,
 	}); err != nil {
 		writeGrantError(w, err)
 		return

@@ -160,7 +160,6 @@ func runCache21DeskSellerCase(t *testing.T, models []*cache21DeskModel, device f
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		settings.CaseClose = caseCloseRunning.Load()
 		// a plan's login is kept in a versionless file, which only the second format holds
-		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		configureComputeLedgerWorld(settings, "")
 		ledgerWorld := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		defer ledgerWorld.Close()

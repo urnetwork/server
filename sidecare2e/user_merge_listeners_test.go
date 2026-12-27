@@ -135,7 +135,6 @@ func newMerge17World(t testing.TB, closing *caseClose) *ItBridgeWorld {
 	settings.World.NetworkCount = 0
 	closing.join(settings.World)
 	settings.World.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
-	settings.World.SidecarYamlLines = append(settings.World.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 	settings.World.T3 = sidecart3.DefaultT3WorldSettings()
 	settings.World.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 	settings.DeviceSettings = func(_ string, sidecarSettings *sidecar.SidecarSettings) {

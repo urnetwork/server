@@ -212,8 +212,7 @@ type WorldSettings struct {
 	// M, the networks AddNetworks makes, and N, the sidecars each enrolls.
 	NetworkCount      int
 	ClientsPerNetwork int
-	// The storage format evs's block runs as, which evs.yml names (QD-854): format 2, production's from M10's release;
-	// format 1 runs a rollback's block, its guard refusing format-2 pushes.
+	// The storage format evs's block runs as, which evs.yml names (QD-854): format 2, as every store.
 	EvsInstanceFormat uint32
 	// sidecar.yml's acl_contract_gate switch (ACL-M4-01): on, connect's CreateContract consults §8.10's contract gate,
 	// which the T3World installs over api's gate cache as api's process does when the switch is on at its start. false,
@@ -262,9 +261,6 @@ type WorldSettings struct {
 	// What gkm's reconciler runs with, which every world with gkm's block runs as the taskworker does
 	// (world_gkm_reconciler_test.go): nil takes production's.
 	GkmReconciler *gkmservice.GkmReconcilerSettings
-	// Wraps the store evs's block serves from, for a case that needs its purge to delete: the private MinIO names no
-	// build that passed the settle cases, which the purge waits for (§19.6). nil leaves the world's.
-	EvsStore func(store sidecar.BlobStore) sidecar.BlobStore
 	// TCP to a Team's own direct MX as the internet reaches it, for a case that stands in for the internet: mxedge's
 	// router then runs its prober (mxedgehost.RouterDeps.DirectMxStore), paced by DirectMx where a case names one. nil
 	// runs none, since no device of a world has a public address.
@@ -451,7 +447,7 @@ const (
 )
 
 // sidecar.yml as a world puts it: preview_networks, every service's gate open to every network, evs's with the env's
-// one block, urnetwork_edge the edges' clients' network, the push switch when push is on, the contract gate's when
+// one block, replaced and dropped content deleted as released unless a line of extraLines says otherwise, urnetwork_edge the edges' clients' network, the push switch when push is on, the contract gate's when
 // the world turns it on, and the scenario's extra lines.
 func worldSidecarYaml(urnetworkEdge server.Id, push bool, aclContractGate bool, extraLines []string) func(previewNetworkIds []string) string {
 	return func(previewNetworkIds []string) string {
@@ -466,6 +462,9 @@ func worldSidecarYaml(urnetworkEdge server.Id, push bool, aclContractGate bool, 
 			"  smtpedge: {enabled: true, percent: 100}",
 			"  dns: {enabled: true, percent: 100}",
 			"  urnetwork_edge: " + urnetworkEdge.String(),
+		}
+		if !slices.ContainsFunc(extraLines, func(line string) bool { return strings.HasPrefix(line, "  format2:") }) {
+			lines = append(lines, "  format2: {purge: on, drop: on}")
 		}
 		if push {
 			lines = append(lines, "  push: {enabled: true}")

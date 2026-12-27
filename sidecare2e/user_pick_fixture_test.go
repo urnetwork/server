@@ -141,7 +141,6 @@ func runUserPickOn(t *testing.T, store sidecart3.T3WorldStore, closing *caseClos
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		// a case saves several policies, and names its devices, within a minute
 		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 60
-		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		configureComputeLedgerWorld(settings, "")
 		settings.T3.NetworkStore = store
 		// a device whose clock a case moves on reads api's time from its answers, as from any http server's
@@ -280,16 +279,13 @@ func (self *userPickSeat) acceptPlan(name, id string) error {
 func (self *userPickSeat) connectChatGpt(t testing.TB, ctx context.Context) error {
 	t.Helper()
 	plans := self.world.userPlanWorld
-	if err := plans.companies.browser.SetVisitor(plans.companies.name); err != nil {
-		return err
-	}
 	if err := self.acceptPlan("ChatGPT", sidecar.PlanIdChatGpt); err != nil {
 		return err
 	}
 	self.app.SetConnectHost(&userPlanHost{open: func(page *sidecar.PlanPresentation) (string, error) {
 		return "", plans.approveBrowser(ctx, page.Url, plans.companies.name)
 	}})
-	return self.app.Plans().Connect(sidecar.PlanIdChatGpt, "")
+	return self.app.Plans().Connect(sidecar.PlanIdChatGpt)
 }
 
 // Signs the person in to Grok at this device's app: they take what xAI receives and whose page it is, and type the app's
@@ -304,7 +300,7 @@ func (self *userPickSeat) connectGrok(t testing.TB, ctx context.Context) error {
 	self.app.SetConnectHost(&userPlanHost{open: func(page *sidecar.PlanPresentation) (string, error) {
 		return "", plans.answerCode(ctx, page.Url, page.UserCode, plans.companies.name, "approve")
 	}})
-	return self.app.Plans().Connect(sidecar.PlanIdGrok, "")
+	return self.app.Plans().Connect(sidecar.PlanIdGrok)
 }
 
 // The person's saved picks as Settings › Models reads them.
@@ -333,9 +329,6 @@ func (self *userPickWorld) attach(t testing.TB, ctx context.Context, phone, desk
 	t.Helper()
 	devices := userFlDevicesOf(t, phone.device.T3Device, desktop.device.T3Device)
 	nameUserFlDevices(t, ctx, devices[0], []string{phoneName, desktopName}, devices...)
-	for _, device := range devices {
-		awaitUserHelp(t, ctx, device.Name+"'s signed file format", device.Sidecar().EvsClient().Format2Admitted)
-	}
 	agents, err := phone.device.Sidecar().AgentsClient()
 	if err != nil {
 		t.Fatalf("open the person's agents: %v", err)

@@ -32,13 +32,13 @@ import (
 )
 
 // Registers the tools with the mcp server, for a listing-safe client without
-// x402 or for every other: the whole catalog where its gate is on
+// x402 or for every other: the whole catalog unless its brake is on
 // (catalog.go), else providerLocations; and fetch, until the settings retire
 // it at the Bot launch. Fetch's description, input and output carry no payment for a
 // listing-safe client (listing_safe.go).
-func registerTools(mcpServer *mcpsdk.Server, settings *McpServerSettings, listingSafe bool) {
+func registerTools(mcpServer *mcpsdk.Server, settings *McpServerSettings, places AssistantPlaces, listingSafe bool) {
 	if McpCatalogListed() {
-		registerCatalogTools(mcpServer)
+		registerCatalogTools(mcpServer, places)
 	} else {
 		registerProviderLocations(mcpServer)
 	}

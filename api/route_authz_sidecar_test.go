@@ -271,6 +271,8 @@ var sidecarAllowlist = []string{
 	"GET /sidecar/label",
 	// §7.6's SCIM queue for the indexer ServiceSettings.scim_signer names (QD-829)
 	"GET /sidecar/scim-changes",
+	// §7.6's groups at the sign-in provider, for the devices that act on them
+	"GET /sidecar/directory-groups",
 	// §18.7's wake token (SDK-M8-09)
 	"POST /sidecar/push-token",
 	// §6.16's summons (PROTO-M8-02)
@@ -279,6 +281,8 @@ var sidecarAllowlist = []string{
 	"GET /sidecar/waiting",
 	// and refusing one that waits (D-UI-69)
 	"POST /sidecar/waiting-refuse",
+	// and what a removal would sign out (decision 1592)
+	"POST /sidecar/removal-preview",
 	// §6.8's Local stores: a store holder's hints (D-PROTO-24)
 	"POST /sidecar/hint",
 	// §18.8's unload beacon (TEAM-M1-10)
@@ -289,6 +293,7 @@ var sidecarAllowlist = []string{
 	"GET /network/bridge/share/([^/]+)",
 	"PUT /network/bridge/share/([^/]+)",
 	"DELETE /network/bridge/share/([^/]+)",
+	"PUT /network/bridge/share/([^/]+)/statement",
 	"GET /network/bridge/shares",
 	// §7.9's authorization log (TEAM-M2-13)
 	"POST /network/config/delta",

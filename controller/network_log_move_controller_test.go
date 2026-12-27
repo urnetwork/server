@@ -491,6 +491,44 @@ func TestNetworkLogMoveAcrossTheConversionToATeam(t *testing.T) {
 	})
 }
 
+// A log that went home from here is said to have, with the tip it stopped at, so that the store that took it writes on: its
+// head and its copy stay here and say nothing of who writes it. It can be looked at for its way back, and reserves
+// nothing. Once it came back it is here again.
+func TestNetworkLogMoveSaysThatALogWentHome(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		move := newLogMoveTest(t, ctx, "log-move-home")
+		move.designate()
+		move.must(move.run(NetworkLogMoveStepReserve))
+		tip := move.must(move.run(""))
+		here := move.state("adopted")
+
+		handback := func(statement string, values ...any) {
+			t.Helper()
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, statement, append([]any{move.networkId}, values...)...))
+			})
+		}
+		handback(`
+			INSERT INTO network_config_handback (network_id, handback_id, base_version, base_chain)
+			VALUES ($1, $2, $3, $4)
+		`, server.NewId(), int64(tip.N), tip.Chain)
+		if state := move.state(model.NetworkLogReleasedState); state.Tip.N != tip.N || !bytes.Equal(state.Tip.Chain, tip.Chain) ||
+			!bytes.Equal(state.GenesisSha256, here.GenesisSha256) || state.MoveId != nil {
+			t.Errorf("a log that went home: %+v", state)
+		}
+		move.must(&NetworkConfigAdoptArgs{Step: NetworkLogMoveStepCheck, ByteCount: 1 << 20})
+		move.must(move.run(NetworkLogMoveStepCheck))
+		again, againId := move.run(NetworkLogMoveStepReserve), server.NewId()
+		again.MoveId = &againId
+		move.refused("a reservation of a log that went home", again, http.StatusConflict, model.ConfigLogCodeAdopted)
+
+		handback(`UPDATE network_config_handback SET adopted_version = $2, adopted_chain = $3 WHERE network_id = $1`, int64(tip.N), tip.Chain)
+		move.state("adopted")
+		move.refused("a look at a log that is here", &NetworkConfigAdoptArgs{Step: NetworkLogMoveStepCheck}, http.StatusConflict, model.ConfigLogCodeAdopted)
+	})
+}
+
 // An adoption that names no move, a paid plan's own, meets no other log: refused while a move stands.
 func TestNetworkLogMoveKeepsAnotherAdoptionOut(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -590,6 +628,13 @@ func TestNetworkStorageMoveReports(t *testing.T) {
 				t.Errorf("%+v was taken", wrong)
 			}
 		}
+		// the page that moves the storage to another device asks when each was last heard; a sign-in with no device isn't told
+		if result, err := NetworkStorageMoveGetDevices(move.clientSession); err != nil || result.Now == 0 || len(result.Devices) != 1 || result.Devices[0].SidecarId != move.sidecarId || result.Devices[0].HeardAt <= 0 {
+			t.Errorf("the network's devices: %+v, %v", result, err)
+		}
+		if result, err := NetworkStorageMoveGetDevices(ownerSession); err != nil || len(result.Devices) != 0 {
+			t.Errorf("a sign-in is told of the devices: %+v, %v", result, err)
+		}
 		// a client that is no bound device, as a third party's, tells nothing and reads no device's name
 		unbound, _ := newSidecarBindTestClient(t, ctx, "log-move-unbound")
 		if _, err := NetworkStorageMoveReport(report, unbound); err == nil {
@@ -608,6 +653,24 @@ func TestNetworkStorageMoveReports(t *testing.T) {
 		}
 		if result := read(ownerSession); result.Moves[0].State != "done" || result.Moves[0].Lost {
 			t.Errorf("a finished move: %+v", result.Moves[0])
+		}
+		// home from our servers: a silent device loses nothing of it, and a removed one asks nobody anything
+		report.State, report.Home, report.MovedRepoCount, report.MovedByteCount = "moving", true, 1, 100
+		if _, err := NetworkStorageMoveReport(report, move.clientSession); err != nil {
+			t.Fatal(err)
+		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_storage_move SET heard_time = heard_time - interval '25 hours' WHERE network_id = $1`, move.networkId))
+		})
+		if result := read(ownerSession); !result.Moves[0].Home || result.Moves[0].Lost || result.Moves[0].MovedByteCount != 100 {
+			t.Errorf("a move home: %+v", result.Moves[0])
+		}
+		report.State, report.Home = "done", false
+		if _, err := NetworkStorageMoveReport(report, move.clientSession); err != nil {
+			t.Fatal(err)
+		}
+		if result := read(ownerSession); result.Moves[0].Home {
+			t.Errorf("the direction of the last report stayed: %+v", result.Moves[0])
 		}
 		retention := model.DefaultNetworkStorageMoveSettings().DoneRetention
 		model.RemoveOldNetworkStorageMoves(ctx, server.NowUtc().Add(-retention))

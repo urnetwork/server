@@ -28,8 +28,6 @@ import (
 	"github.com/urnetwork/sidecar/protocol/bridge"
 )
 
-const userStoreRetentionFormat = "  format2: {enabled: true, percent: 100, purge: observe, drop: on}"
-
 // Verifies the agent's read-only preview before the person signs the drop.
 func TestE2eUserStore4(t *testing.T) {
 	qualification := readUserStore4Qualification(t)
@@ -47,11 +45,6 @@ func runUserStoreRetention(t *testing.T, qualification *userStore4Qualification)
 		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
 		defer cancel()
 		world, space := newUserSdkWorld(t, closing.join, func(settings *WorldSettings) {
-			settings.SidecarYamlLines = slices.DeleteFunc(settings.SidecarYamlLines, func(line string) bool {
-				return strings.HasPrefix(line, "  format2:")
-			})
-			settings.SidecarYamlLines = append(settings.SidecarYamlLines, userStoreRetentionFormat,
-				"  file_clusters:", "    seg-1:", "      hdd_capacity_ops: 1000")
 		})
 		defer world.Close()
 		defer space.Close()
@@ -91,9 +84,6 @@ func runUserStoreRetention(t *testing.T, qualification *userStore4Qualification)
 			t.Fatal(err)
 		}
 		adminClient, peerClient := admin.app.Core().EvsClient(), peer.app.Core().EvsClient()
-		awaitPassiveVaultT3(t, ctx, "the retention devices' Format 2 admission", func(context.Context) (bool, error) {
-			return ownerClient.Format2Admitted() && adminClient.Format2Admitted() && peerClient.Format2Admitted(), nil
-		})
 		ownerRepo, adminRepo, peerRepo := ownerClient.Repo(repoId), adminClient.Repo(repoId), peerClient.Repo(repoId)
 		worker, err := newEvsConcurrencyWorker(world)
 		if err != nil {
@@ -539,32 +529,6 @@ func userStoreRetentionBudget(parent context.Context, t testing.TB, worker *evsC
 	return budget, budget.Close
 }
 
-// The private MinIO fixture has no hardware settle certification. Give the
-// worker that attestation while leaving its object operations on the real store.
-type userStoreRetentionBlobs struct{ sidecar.BlobStore }
-type userStoreRetentionCluster struct{ sidecar.BlobCluster }
-
-func (userStoreRetentionCluster) SettlePassed() bool { return true }
-
-func (self userStoreRetentionBlobs) Cluster(id string) (sidecar.BlobCluster, error) {
-	return userStoreRetentionAttested(self.BlobStore.Cluster(id))
-}
-
-func (self userStoreRetentionBlobs) FirstCluster() (sidecar.BlobCluster, error) {
-	return userStoreRetentionAttested(self.BlobStore.FirstCluster())
-}
-
-func (self userStoreRetentionBlobs) SegmentCluster() (sidecar.BlobCluster, error) {
-	return userStoreRetentionAttested(self.BlobStore.SegmentCluster())
-}
-
-func userStoreRetentionAttested(cluster sidecar.BlobCluster, err error) (sidecar.BlobCluster, error) {
-	if err != nil {
-		return nil, err
-	}
-	return userStoreRetentionCluster{cluster}, nil
-}
-
 // Dispatch the same independent verifier as taskworker.
 type userStoreRetentionVerifier struct{}
 
@@ -616,7 +580,6 @@ func userStoreRetentionCollect(parent context.Context, t testing.TB, world *Worl
 	host := *worker.host
 	host.Clock = userStoreRetentionClock{offset: 52 * time.Hour}
 	host.Budget = budget
-	host.Blobs = userStoreRetentionBlobs{host.Blobs}
 	format2 := evsservice.NewFormat2Gate(&host)
 	if format2.DropMode() != sidecar.Format2On {
 		t.Fatal("the private retention worker did not see the drop gate")
@@ -723,6 +686,7 @@ func userStoreRetentionCollect(parent context.Context, t testing.TB, world *Worl
 		t.Fatalf("the collection job did not defer to the hold: %+v", held)
 	}
 	current := userStoreRetentionSegments(ctx, t, &host, repoId)
+	beforeByteCount := userStoreRetentionByteCount(current)
 	for id, length := range archived {
 		if current[id] != length {
 			t.Fatal("the collection job removed archived bytes while the hold stood")
@@ -749,6 +713,22 @@ func userStoreRetentionCollect(parent context.Context, t testing.TB, world *Worl
 		t.Fatal("the collection changed the segments outside its preview")
 	}
 	t.Logf("drop %s held %d candidate segments and released exactly those after the hold ended", dropId, len(archived))
+	logUserStoreRetentionFreed(t, "the drop's job", beforeByteCount, userStoreRetentionByteCount(left))
+}
+
+// The bytes of segments, as the store lists them.
+func userStoreRetentionByteCount(segments map[string]int64) int64 {
+	byteCount := int64(0)
+	for _, length := range segments {
+		byteCount += length
+	}
+	return byteCount
+}
+
+// Says what a real deletion took out of the store: the repo's bytes there before and after it.
+func logUserStoreRetentionFreed(t testing.TB, what string, before int64, after int64) {
+	t.Helper()
+	t.Logf("real deletion: %s left %d of the repo's %d bytes in the segment cluster, %d are gone", what, after, before, before-after)
 }
 
 func userStoreRetentionSegments(ctx context.Context, t testing.TB, host *sidecar.ServiceHost, repoId sidecar.Id) map[string]int64 {

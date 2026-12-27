@@ -123,7 +123,7 @@ func withScope7Desk(t *testing.T, closing *caseClose, run func(context.Context, 
 		awaitWorldRepoKeys(t, ctx, world.World, &WorldNetwork{T3Network: home, Clients: added}, homeVaultId)
 		desk.home = newUserFlPhone(t, ctx, executable, opened[0])
 		run(ctx, t, desk)
-	}, userPar12Format2)
+	})
 }
 
 // The harness as BOT-6 has it.

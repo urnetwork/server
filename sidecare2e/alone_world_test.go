@@ -7,7 +7,7 @@ package sidecare2e
 // The apps are processes of their own and reach it as they reach the real one.
 //
 // Its control address stands for what comes to a person from outside their device and for nothing else: the mail with the
-// sign-up's code, the beta's draw among those who asked (alone_world_beta_test.go), a payment that has arrived, days that pass (alone_world_people_test.go), what our team does
+// sign-up's code, a payment that has arrived, days that pass (alone_world_people_test.go), what our team does
 // (alone_world_rest_test.go), a wake that has come for a phone (alone_world_wake_test.go), and the mail and the calendars outside
 // (alone_world_mail_test.go); and, with the internet's names
 // in its container, what a scripted model says (alone_world_compute_test.go), what a person does at a git host
@@ -34,6 +34,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 	sidecarmodel "github.com/urnetwork/sidecar/model"
 )
@@ -58,20 +59,27 @@ func TestAloneWorld(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), aloneWorldTimeout)
 		defer cancel()
 		settings := &userTerminalSettings{internet: os.Getenv(userTerminalProofCheckEnv) != "", rootKey: aloneRootKey(t),
-			// Sidecar is open for the networks that the beta admitted (alone_world_beta_test.go), and an earlier sign-in is a limited
-			// one, as at the release (session/AUTH.md, section 4). The services read the features that the apps' first record
-			// turns on, without which no network whose storage is with us starts
+			// Sidecar is open for everybody, and an earlier sign-in is a limited one, as at the release (session/AUTH.md,
+			// section 4). The services read the features that the apps' first record turns on, without which no network whose
+			// storage is with us starts. The storage format is the release's only one (owner decision 1583): with the earlier
+			// one no secret, calendar or provider key can be saved on our storage. What was replaced is deleted for real from
+			// the first day (owner decision 1585)
 			sidecarYamlLines: []string{worldAuthFeaturesForBuild(), "  availability: {enabled: true}", "  wake: {enabled: true}", "  escrow_draw_order: {enabled: true}",
+				"  format2: {purge: on, drop: on}",
 				"  full_sign_ins_since: " + server.NowUtc().Add(-time.Hour).Format(time.RFC3339)}}
 		// Teams are sold only while that order holds (DESIGN.md 20.9). On a server that runs for days it has held for
 		// longer than the 90 s that credit waits for; this one forgets the wait, and the world's own sidecar.yml says on
 		t.Cleanup(model.Testing_SetEscrowDrawOrder(true))
+		// Every sign-in begins a session, as at the release: by it the server tells the person's own devices, to which it shows
+		// what a network that keeps its own storage spent, from those that a key added. The test's vault says nothing of it
+		t.Cleanup(session.Testing_SetSessionCreationEnabled(true))
 		// A network that signs up gets the day's free data, as pro.yml's free.data gives it. The test's stack has no pro.yml,
 		// and without data no two devices of a network can reach each other
 		freeData := model.Pro().Free.Data
 		model.Pro().Free.Data = 30 * model.Gib
 		t.Cleanup(func() { model.Pro().Free.Data = freeData })
-		beta := newAloneBeta(t)
+		// api is built with stage 2's tag at the release: every network can set up a device
+		t.Cleanup(model.Testing_SetSidecarStage2Live(true))
 		settings.world = func(settings *WorldSettings) {
 			if settings.T3.Exchange == nil {
 				settings.T3.Exchange = sidecart3.DefaultExchangeSettings()
@@ -96,22 +104,23 @@ func TestAloneWorld(t *testing.T) {
 		web := newAloneWeb(ctx, world)
 		rest := newAloneRest(t, world)
 		people := newAlonePeople(t, world)
-		parts := []aloneControlled{people, rest, newAloneCompany(t, world), beta, newAloneWakes(t, ctx, world), newAloneIndexers(ctx, world), alonePlanEnd{}}
+		parts := []aloneControlled{people, rest, newAloneCompany(t, world), aloneAsked{}, newAloneWakes(t, ctx, world), newAloneIndexers(ctx, world), alonePlanEnd{}}
 		search, service := (*aloneSearch)(nil), (*aloneService)(nil)
 		if internet != nil {
 			edge := startAloneEdge(t, world)
 			defer edge.stop()
-			parts = append(parts, edge)
+			parts = append(parts, edge, newAloneAssistants(edge))
 			internet.services[aloneAuthorityHost] = edge.authority(t)
 			internet.services[aloneSupportHost] = rest.support.Handler()
+			serveAloneEngine(t, ctx, internet)
 			compute := newAloneCompute(t, ctx, world, internet)
 			search = compute.search
 			// what a person connects once (alone_world_service_test.go)
 			service = newAloneService(t, compute.model)
-			parts = append(parts, compute, compute.computers, &aloneStorage{compute: compute}, newAloneGit(t), search, service)
+			parts = append(parts, compute, compute.computers, &aloneStorage{compute: compute}, newAloneGit(t), search, service, newAloneX(t, internet))
 			// one App Store, since our server trusts one
 			money := newAloneMoney(t, world, compute, internet, people)
-			parts = append(parts, money, &aloneAppStore{stores: money.stores})
+			parts = append(parts, money, &aloneAppStore{stores: money.stores, play: money.play, money: money})
 		} else {
 			parts = append(parts, newAloneAppStore(t))
 		}

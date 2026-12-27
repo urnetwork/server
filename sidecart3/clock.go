@@ -158,6 +158,10 @@ type netClocks struct {
 	storeClock *StoreClock
 }
 
+// Each open T3 Net's file clusters, as server opened them, so a world finds from the Net what its sidecar.yml says of
+// them. A Net leaves at its close.
+var netFileClusters sync.Map
+
 // Each open T3 Net's clocks, so StoreTime and Advance find them from the Net. A Net leaves at its close.
 var netClockNets sync.Map
 

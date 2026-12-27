@@ -109,9 +109,6 @@ func initTaskSchedule(ctx context.Context) {
 		controller.ScheduleOnboardingCampaignSweep(clientSession, tx, server.NowUtc())
 		// the re-engagement scan (02:30 UTC; inert until reengagement.yml enables it)
 		controller.ScheduleReengagementScan(clientSession, tx, controller.NextReengagementScanAt(server.NowUtc()))
-		controller.ScheduleEarlyAccessAdmit(clientSession, tx, server.NowUtc())
-		// QD-2212 schedules only an explicitly retired beta's readout.
-		controller.ScheduleEarlyAccessRetention(clientSession, tx)
 		// the re-engagement results rollup (02:45 UTC, after the scan)
 		controller.ScheduleReengagementResultsRollup(clientSession, tx, controller.NextReengagementResultsRollupAt(server.NowUtc()))
 		// the service reminders (03:00 UTC; each kind off until reengagement.yml turns it on)
@@ -409,6 +406,9 @@ func initTaskSchedule(ctx context.Context) {
 		// started, its kind read, its warnings sent and its deletion queued as
 		// sidecar.yml's downgrade_grace mode allows; not scheduled without MG2
 		work.ScheduleDowngradeGracePass(clientSession, tx)
+		// the network names' claims and cases, every minute; not scheduled
+		// without their tables
+		work.ScheduleNetworkNamePass(clientSession, tx)
 		work.ScheduleRemoveOldAuditEvents(clientSession, tx)
 		work.ScheduleSweepProviderAuditEvents(clientSession, tx)
 		work.ScheduleRollupTransferAuditEvents(clientSession, tx)
@@ -1263,6 +1263,11 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			work.DowngradeGracePass,
 			work.DowngradeGracePassPost,
 		),
+		// the network names' pass (controller.RunNetworkNamePass)
+		task.NewTaskTargetWithPost(
+			work.NetworkNamePass,
+			work.NetworkNamePassPost,
+		),
 		task.NewTaskTargetWithPost(
 			work.RemoveOldAuditEvents,
 			work.RemoveOldAuditEventsPost,
@@ -1398,8 +1403,6 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		),
 		// the re-engagement program: the daily scan that opens episodes, and
 		// one task per network, episode and step
-		task.NewTaskTargetWithPost(controller.EarlyAccessAdmit, controller.EarlyAccessAdmitPost),
-		task.NewTaskTarget(controller.EarlyAccessRetention),
 		task.NewTaskTargetWithPost(
 			controller.ReengagementScan,
 			controller.ReengagementScanPost,

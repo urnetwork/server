@@ -377,7 +377,6 @@ func exportUserHomeBackup(t testing.TB, closing *caseClose, media string, conten
 	settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets}
 	settings.KeyResyncInterval = time.Second
-	settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 	world := NewWorld(t, settings)
 	defer world.Close()
 	if qualification != nil {

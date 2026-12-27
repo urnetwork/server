@@ -393,7 +393,7 @@ func installSafetyReviewClassifier(ctx context.Context, t testing.TB, device *si
 		Version: 1, Release: "2026.12.4-fixture",
 		Confusables: pin("confusables.txt", []byte("0391 ; 0041 ; MA\n")),
 		Models: []*sidecar.SafetyManifestModel{{
-			Name: sidecar.SafetyModelPromptGuard22M, Model: model, Vocabulary: pin("vocabulary.model", vocabulary),
+			Name: sidecar.SafetyModelGuardSmall, Model: model, Vocabulary: pin("vocabulary.model", vocabulary),
 			DeviceClasses: []sidecar.InferDeviceClass{sidecar.InferDeviceClassPhone}, ThresholdBasisPoints: 2000, Auto: true,
 		}},
 	}

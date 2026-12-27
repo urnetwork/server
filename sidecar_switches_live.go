@@ -161,6 +161,12 @@ func (self *SidecarConfig) withLiveSwitches(read *sidecarSwitchesRead) *SidecarC
 // The one live switch that closes by turning on.
 const sidecarSwitchRestoreHold = "restore_hold"
 
+// The two that delete for good, purge and drop as one: closed, they delete nothing, and only sidecar.yml turns them on.
+const (
+	sidecarSwitchDeletes        = "format2.deletes"
+	sidecarSwitchDowngradeGrace = "downgrade_grace"
+)
+
 // Sets one switch by its live name on a config whose maps are its own.
 func (self *SidecarConfig) setLiveSwitch(name string, open bool, percent *int) {
 	change := func(gate *SidecarServiceGate) *SidecarServiceGate {
@@ -181,13 +187,17 @@ func (self *SidecarConfig) setLiveSwitch(name string, open bool, percent *int) {
 	switch gateName := strings.TrimSuffix(name, sidecarSwitchWritesSuffix); gateName {
 	case sidecarSwitchRestoreHold:
 		self.restoreHold = !open
-	case SidecarGateFormat2:
-		format2 := SidecarFormat2Gate{}
-		if self.format2 != nil {
-			format2 = *self.format2
+	case sidecarSwitchDeletes:
+		// opened, sidecar.yml's own modes stand
+		if !open && self.format2 != nil {
+			format2 := *self.format2
+			format2.purge, format2.drop = SidecarFormat2Observe, SidecarFormat2Observe
+			self.format2 = &format2
 		}
-		format2.gate = change(format2.gate)
-		self.format2 = &format2
+	case sidecarSwitchDowngradeGrace:
+		if !open {
+			self.downgradeGraceMode = SidecarDowngradeGraceObserve
+		}
 	case SidecarGateEvs, SidecarGateGkm, SidecarGateSockets, SidecarGateDns, SidecarGateTlsedge, SidecarGateMxedge, SidecarGateSmtpedge, SidecarGateCompute:
 		self.serviceGates[gateName] = change(self.serviceGates[gateName])
 	case SidecarSwitchEscrowDrawOrder:

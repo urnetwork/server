@@ -1303,7 +1303,6 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		[]snMainnetMigrationContract{locationMergeMigrationContract()},
 		// the re-engagement results' outbound measures, versioned by its position
 		[]snMainnetMigrationContract{reengagementResultsOutboundMigrationContract()},
-		[]snMainnetMigrationContract{earlyAccessMigrationContract()},
 		[]snMainnetMigrationContract{reengagementResultsTeamAnswersMigrationContract()},
 		[]snMainnetMigrationContract{migrationCurrentSuffix(server.TeamLaunchNoticeMigrationVersion(), "Team launch notice consent",
 			snMainnetMigrationColumns("account_preferences",
@@ -1325,6 +1324,7 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		servicesInquiryMigrationContracts(),
 		memberSuspensionMigrationContracts(),
 		planEndMigrationContracts(),
+		planEndNoticeMigrationContracts(),
 		migrationGroupSchemaContracts(),
 	))
 })

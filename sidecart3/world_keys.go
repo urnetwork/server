@@ -393,7 +393,6 @@ func (self *t3WorldKeys) evsClient() (*sidecar.EvsClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	self.running.BindEvsFormat2(client)
 	client.EnablePrefixRules(self.running.EvsPrefixRulesArgs())
 	if _, err := self.running.AddComponent(sidecar.NewEvsComponent(client)); err != nil {
 		client.Close()

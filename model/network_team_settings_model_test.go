@@ -124,6 +124,10 @@ func requireTeamSettingsWire(t testing.TB, result *GetNetworkTeamSettingsResult,
 	if result.Idp.More {
 		wantIdp = []string{"access_days", "connected", "more", "providers", "sso_required"}
 	}
+	if result.Idp.KeyUrl != "" {
+		// where vault can seal a key; this team has made none
+		wantIdp = slices.Insert(wantIdp, 2, "key_url")
+	}
 	if keys := testTeamSettingsKeys(t, top["idp"]); !slices.Equal(keys, wantIdp) {
 		t.Fatalf("idp's keys are %v, want %v", keys, wantIdp)
 	}

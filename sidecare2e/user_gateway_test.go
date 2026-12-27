@@ -909,12 +909,6 @@ func TestE2eUserGate4(t *testing.T) {
 		publishUserGateCatalog(t, ctx, world)
 		desk := newUserGateDesk(t, ctx, world, executable, "dana-plan", nil)
 		laptop := desk.laptop.device.Sidecar()
-		// the login's file is versionless, which the laptop writes once core answered that its network takes them
-		for name, device := range map[string]*sidecar.Sidecar{"the laptop": laptop, "the phone": desk.phone.device.Sidecar()} {
-			awaitPassiveVaultT3(t, ctx, name+"'s format-2 admission", func(context.Context) (bool, error) {
-				return device.EvsClient().Format2Admitted(), nil
-			})
-		}
 		companies.connect(t, ctx, desk.router, laptop)
 
 		// no install turns the plan on, though the plan stands on this device
@@ -1050,17 +1044,16 @@ func TestE2eUserGate4(t *testing.T) {
 		answered(sendUserGatePasted(t, ctx, desk, token, ask("The pasted token alone.")))
 		sent(4)
 
-		// the plan's limit, which the device then keeps without asking OpenAI again
-		reset := time.Now().Add(2 * time.Hour).UTC().Truncate(time.Second)
-		script(computetest.FakePlanTurn{Model: "judge", Status: http.StatusTooManyRequests, ResetAt: reset})
-		for _, prompt := range []string{"Past the plan's limit.", "Again before its reset."} {
+		// the plan's limit, for which OpenAI names no reset: the device keeps it for a while without asking again
+		script(computetest.FakePlanTurn{Model: "judge", Status: http.StatusTooManyRequests})
+		for _, prompt := range []string{"Past the plan's limit.", "Again right after it."} {
 			limit := codex.call(ask(prompt)).refusal(t)
-			if limit.Status != http.StatusTooManyRequests || !strings.Contains(limit.Message, "Your chatgpt plan reached its limit. It resets at "+reset.Format(time.RFC3339)) {
+			if limit.Status != http.StatusTooManyRequests || !strings.Contains(limit.Message, "plan reached its limit. The company gives no reset time.") {
 				t.Fatalf("Codex was told %+v at the plan's limit", limit)
 			}
 		}
 		sent(5)
-		checkUserGatePlanLimit(t, desk, reset)
+		checkUserGatePlanLimit(t, desk)
 
 		// each answered call is one signed record entry under Codex's grant and run, and none is a charge
 		runs := map[string]bool{}

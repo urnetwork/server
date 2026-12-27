@@ -978,6 +978,7 @@ func getDnsZoneViewInTx(ctx context.Context, tx server.PgTx, root string, networ
 		if alias := getNetworkLiveDnsAliasInTx(ctx, tx, root, networkId); alias != nil {
 			zone.Alias = alias.name
 			zone.AliasCertified = alias.certifiedTime != nil
+			zone.AliasNoMail = networkNameNoMailInTx(ctx, tx, root, alias.name, networkId)
 		}
 	} else {
 		result, err := tx.Query(
@@ -1053,6 +1054,7 @@ func GetNetworkDns(ctx context.Context, root string, networkId server.Id) (*side
 			networkDns.CustomHosts, networkDns.CustomDomains = getNetworkDnsCustomInTx(ctx, tx, root, networkId)
 			// their selectors, looked up once the transaction has ended (QD-1130)
 			selectors = getNetworkDnsDkimSelectorsInTx(ctx, tx, root, networkId, networkDns.CustomDomains)
+			fillNetworkDnsMailZonesInTx(ctx, tx, root, networkId, networkDns.CustomDomains)
 			if limit, enforced := limits.LimitInTx(ctx, tx, networkId, DnsEntriesLimitKey); enforced {
 				networkDns.EntryLimit = limit
 			}

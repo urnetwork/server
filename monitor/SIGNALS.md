@@ -54931,8 +54931,20 @@ none with a network or repo label, in these partitions:
 - `turn_on`: the turn-on pass's DELETEs over the same 14 days,
   `urnetwork_evs_versionless_sweep_deletes_total{pass="turn_on"}`, either
   result, since a rerun finds what an earlier one deleted absent.
+- `purged` and `replaced`: what the committing processes' purge deleted over the
+  last day, `urnetwork_evs_versionless_purge_deletes_total`, and the content ids
+  that the versions replaced or removed over the last 3 days name,
+  `urnetwork_evs_versionless_replaced_total`, which evs counts as it records each
+  push, before it makes any list of candidates.
+- `drop_deleted_day`: drop jobs' DELETEs over the last day,
+  `urnetwork_evs_drop_deletes_total{result="deleted"}`.
+- `deletes_withheld`: `urnetwork_filecluster_deletes_withheld{cluster}`, the
+  largest fresh reading of any process: 1 while sidecar.yml's `format2` asks for
+  real deletion and that process finds no passed build, or on the segment cluster
+  no measured capacity, recorded for what the cluster runs
+  (`server/file_cluster_deletes.go`). It is a gauge, not counted over a window.
 
-Every partition is counted per process series: each process pushes its own (its
+Every other partition is counted per process series: each process pushes its own (its
 `instance` label), which never resets, so its count in the window is its largest
 value there less its last value before the window, or less zero for a series born
 inside it. `increase()` reads a series born at its total as flat, and these
@@ -54948,8 +54960,8 @@ format 2 runs. It runs under monitor.yml's `file_clusters` block, as §30.1 does
 
 The turn-on row also reads `config/<env>/sidecar.yml` through server's loader,
 as every service and `sidecarctl evs purge-turn-on` read it: purge counts as on
-while `format2` is enabled with `purge: on`, the state the command needs to
-schedule the pass. How long it has read on is this watcher's memory, dated from
+while `format2` reads `purge: on`, the state the command needs to schedule the
+pass. How long it has read on is this watcher's memory, dated from
 its first read of on and forgotten at a read of off, so a restarted watcher
 warns up to a day late; a read that fails leaves the memory and is blind for the
 row. The turn-on pass's DELETEs are counted over the same 14 days as observe's
@@ -54971,7 +54983,7 @@ Classes:
   after the horizon had passed its bound, or one whose object did not read, in
   the last 7 days: a broken fence, storage integrity (§19.8's drop_late_mark).
   The candidate is marked and stays. taskworker's log names the repo and job;
-  set format2's drop to observe (§19.11).
+  close the live switch format2.deletes (§19.11).
 - `evs-drop-index-corrupt` **PAGE**: a drop job's list file fails its trailer or
   layout (§19.8's drop_index_corrupt). evs answers 503 for the repo's older
   versions and the repo's drop jobs stop. The log of the process that met it
@@ -54991,6 +55003,22 @@ Classes:
   FILE-CLUSTERS.md's format 2 rollout, step 2); the pass is idempotent, and what
   observe kept costs storage, never content. The warn clears once a turn-on
   DELETE counts, or 14 days after observe's last keep.
+- `evs-deleted-more-than-replaced` **PAGE** (owner decision 1586): in a day the
+  purge and evacuation's sweep deleted more than 1.1 times what `replaced` holds
+  and 1,000 ids more, or drop jobs deleted although no drop moved into or out of
+  executing in 7 days. Turn real deletion off first: `warpctl switches close
+  <env> format2.deletes --why=...` (§19.11). Every host reads observe within a
+  minute, restarting nothing, and nothing more is deleted; sidecar.yml's own
+  `purge` and `drop` reach a block only as it restarts. Then find out whose
+  DELETEs they were. The hold-end and turn-on passes delete what
+  was replaced long before, and stay out. An evacuation that stood still for more
+  than 3 days and catches up can ring it with nothing wrong: compare with
+  `evacuate_stuck`.
+- `evs-delete-not-allowed` **WARN**, sustained 2 runs (owner decision 1585):
+  a cluster deletes nothing although sidecar.yml asks for it. `sidecarctl evs
+  delete-status <env>` names each cluster's reason; record the build that passed
+  filecluster-suite, or the measured capacity. Nothing is lost, and no room is
+  freed, meanwhile.
 - `evs-format2-unobservable` (visibility): Mimir did not read, or the env's
   sidecar.yml did not.
 
@@ -55519,6 +55547,9 @@ Classes:
 - `compute-search-engine-closed` **WARN**: the signer closed one engine, at
   its own daily cap or because a sanctions list names its address; the other
   goes on.
+- `compute-search-volume-review` **WARN**: a network new to paying reached its
+  search cap on each of its last days. `sidecarctl compute search-review <env>`
+  names the networks.
 - `compute-search-payer-transfer`, `compute-search-nonce-unknown`,
   `compute-search-sanctions-record`, `compute-search-base-disagree`,
   `compute-search-row-retained` **PAGE**: each its alarm within the window.
@@ -55637,35 +55668,55 @@ Each minute, for each root:
   minute judges silence and signers alone; `monitor check-burn`'s one-shot run
   reads no listing.
 
-The scheduled site copy can also check the operator's dark test network
-once per UTC day (QD-2238). Both the monitor and the operator bridge read
-the host DNS inventory, including every sending address in `smtpedge.yml`.
-Leave `dns_canary.mail_auth` absent until the operator supplies the dedicated
-network, its replying burner and the three test accounts. Outside monitors
-and one-shot checks never initiate delivery.
+The scheduled site copy also checks once per UTC day that Gmail, Outlook.com
+and Yahoo take and authenticate mail of the operator's own test network
+(QD-2238). `server/cli/mailcheck` runs beside the site's monitor, as the same
+user: it sends one message for each sending address in `smtpedge.yml` and
+each provider through the installed `ur`, reads the test mailboxes and
+answers on a private socket. Outside monitors and one-shot checks never
+initiate delivery.
 
-For an enabled site, `socket` names a dedicated absolute Unix socket in
-a private directory owned by the operator with mode 0700. Pin the expected
-DKIM signing domains in `network_domain` and `burner_domain`, and the trusted
-authentication service names in `gmail`, `outlook` and `yahoo`. Use lowercase
-ASCII names without a final dot. Keep provider credentials with the bridge.
-The site hands each accepted local connection to `ServeMailAuth` with its
-own UTC clock and a sender bound only to those test accounts. The bridge
-must deduplicate across restarts by day, address, test identity and provider.
-Its delivery handle can read only that test's provider-added, unfolded
-`Authentication-Results` field. It must never expose a mailbox search,
-raw message or a header supplied by the sender.
+Both read one file, config's `mail_auth.yml`: `socket`, an absolute Unix
+socket in a private directory of the operator's with mode 0700, and
+`network_domain`, the expected DKIM signing domain, in lowercase ASCII
+without a final dot; `program` holds what the program alone needs. smtpedge
+reads `network_domain` there too, and sends a message of that network by the
+sending address the program named for it in Redis, so each address is tested.
+`gmail`, `outlook` and `yahoo` pin the names the providers sign their results
+with, where they differ from `mx.google.com`, `mx.microsoft.com` and
+`yahoo.com`; a pin covers the names under it. The mailboxes and their
+passwords are in the vault's `mail_auth_mailboxes.yml`, which the program
+alone reads.
+
+With no `mail_auth.yml`, or no mailboxes in the vault, the check is off: the
+site says so once in its log and reports it configured off at each run,
+which is no incident and not a healthy check either.
+
+The messages come from the network's ordinary address. Mail from a category's
+address is not in this check, since `ur` sends it only when a person asks. It
+leaves by the same servers under the same envelope domain with as many passing
+signatures (`sidecare2e/user_mail_category_parity_test.go`); the operator sends
+one such message by hand before a release and after each change of the mail
+servers.
+
+The program sends once per day, sending address and provider, also across
+restarts. Its answer for a delivery holds only the provider's topmost,
+unfolded `Authentication-Results` field and whether the message lay in spam.
+It never exposes a mailbox search, a raw message or a header supplied by
+the sender.
 
 Classes:
 
 - `mail-dns-authentication` **WARN** from M9. A provider warns if any
-  test fails SPF, DKIM with the expected `header.d`, or DMARC. A pending
-  delivery warns after the first hour of the UTC day by default. The
-  minute tick retries pending or unavailable observations. An absent
-  sender inventory, invalid evidence or inaccessible bridge warns for
-  the canary and preserves existing failures. Check the pinned identities,
-  receipt scope and sender inventory before retrying. Keep the warning
-  free of addresses, domains, test content and transport errors.
+  test fails SPF, DKIM with the expected `header.d` (or `header.i`, where
+  the provider gives that alone), or DMARC, or if a message that passes
+  lies in its spam folder. A pending delivery warns after the first hour of
+  the UTC day by default. The minute tick retries pending or unavailable
+  observations. An absent sender inventory, a `mail_auth.yml` that does not
+  hold, invalid evidence or inaccessible bridge warns for the canary and
+  preserves existing failures. `mailcheck status` and the program's log say
+  which mailbox, sign-in or approval is missing. Keep the warning free of
+  addresses, domains, test content and transport errors.
 - `mail-dns-platform` **PAGE** from M9. Check shared mail DNS hourly.
   Page after two failures an hour apart past the record's cache lifetime.
   A confirmed bogus chain in a hosted zone pages immediately. The rota

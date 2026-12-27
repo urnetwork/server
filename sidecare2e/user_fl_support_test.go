@@ -149,7 +149,7 @@ func (self *userFlEagerClassifier) autoOk(_ context.Context, args *sidecar.Safet
 	self.asked.Add(1)
 	return &sidecar.SafetyVerdict{
 		Verdict: sidecar.SafetyVerdictAllow, Reason: sidecar.SafetyReasonClean, Rules: []sidecar.SafetyRule{}, AutoMode: true,
-		Score: 1, Threshold: 2000, WhereInput: -1, Model: sidecar.SafetyModelPromptGuard86M,
+		Score: 1, Threshold: 2000, WhereInput: -1, Model: sidecar.SafetyModelGuardBase,
 		ModelSha256: hex.EncodeToString(bytes.Repeat([]byte{0x61}, sha256.Size)), Release: "fixture",
 		Payload: &sidecar.SafetyInput{Index: -1, Sha256: sha256.Sum256([]byte(args.Payload)), ByteCount: len(args.Payload),
 			Held: sidecar.SafetyInputHeldWhole, Score: &sidecar.SafetyScore{BasisPoints: 1, WindowCount: 1}},

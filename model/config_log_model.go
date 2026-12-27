@@ -37,8 +37,10 @@ import (
 //	                Owner's signature where a statement makes or removes an
 //	                Owner or gives or takes billing, also while the network's
 //	                readers don't ask for it yet (CheckOwnerSigned, §7.5), and
-//	                config_admissions (AdmissionCap, §20.4)
-//	CheckTick       config_admissions for a tick's activations (ActivationCap)
+//	                config_admissions (AdmissionCap, §20.4); last, the
+//	                removal's effects as owed (OweRemoval, decision 1592)
+//	CheckTick       config_admissions for a tick's activations (ActivationCap),
+//	                and OweRemoval for a removal that a tick activates
 //	Limiter         §7.9's Redis append limits (config_log_limit.go), and before a base whose network's log api
 //	                holds (ClaimHosted, network_log_hosted.go)
 //	PutContext,     the write budget: every PUT carries P0, and each object
@@ -107,10 +109,6 @@ type ConfigLogSettings struct {
 	// before it came to, and under other rules an honest one reads as forged and a false one passes. A test passes its
 	// own.
 	AclSpendCheck sidecar.AclSpendCheck
-	// The client-checked prefix rules' settings in each network's verifier (sidecar.ConfigLogSettings.AclPrefix),
-	// whose switch must be every reader's. nil is sidecar's defaults, the rules dark at launch (QD-1032), so api
-	// refuses every RepoPrefixRules as every reader does; a test passes the rules on to run them.
-	AclPrefix *sidecar.AclPrefixSettings
 	// Writes {acl_<networkId>}e and INCRs {acl_<networkId>}v after each entry this instance lands, with the
 	// newest base's position at it (§7.9's read cache, §8.9). nil writes nothing.
 	EntryCache func(ctx context.Context, networkId server.Id, n uint64, base uint64, entryBytes []byte) error
@@ -129,6 +127,10 @@ type ConfigLogSettings struct {
 	// append's own outcome lands first, and without it after an entry lands, to run at once. Best effort: the
 	// task finds what to do from the log. nil schedules nothing.
 	Effects func(ctx context.Context, networkId server.Id, intent bool)
+	// Names a statement or a tick that may remove a device as one appended here, before its first PUT
+	// (network_log_removal.go): only the effects of an entry named so end a sign-in, so none does that is read again or
+	// came with a log from elsewhere. An error refuses the append. nil names nothing, so no removal ends a sign-in.
+	OweRemoval func(ctx context.Context, networkId server.Id, owed []byte) error
 	// Schedules the activation task of an open proposal a recovery window holds (§7.9's Recovery; QD-745), to run
 	// at runAt, the end of its window: called after each statement this instance lands, for each such proposal
 	// the entry signed. Best effort: the task judges the proposal at the tip when it runs. nil schedules nothing.
@@ -652,15 +654,12 @@ func configLogVerifierSettings() *sidecar.ConfigLogSettings {
 	return settings
 }
 
-// The settings of a network's verifier at this sequencer: a rows-only log's, with the spend check and the prefix
-// rules' settings of the sequencer's settings where they name them.
+// The settings of a network's verifier at this sequencer: a rows-only log's, with the spend check of
+// the sequencer's settings where they name one.
 func (self *ConfigLogSequencer) verifierSettings() *sidecar.ConfigLogSettings {
 	settings := configLogVerifierSettings()
 	if self.settings.AclSpendCheck != nil {
 		settings.AclSpendCheck = self.settings.AclSpendCheck
-	}
-	if self.settings.AclPrefix != nil {
-		settings.AclPrefix = self.settings.AclPrefix
 	}
 	return settings
 }
@@ -749,7 +748,13 @@ func (self *ConfigLogSequencer) coreHooks() *sidecar.ConfigSequencerHooks {
 				}
 			}
 			if fixture.CheckStatement != nil {
-				return fixture.CheckStatement(ctx, networkId, state, signed, verdict, timeMs)
+				if err := fixture.CheckStatement(ctx, networkId, state, signed, verdict, timeMs); err != nil {
+					return err
+				}
+			}
+			// last, so that only what is about to be written is named
+			if owed, removes := configLogOwedStatement(verdict); removes && self.settings.OweRemoval != nil {
+				return self.settings.OweRemoval(ctx, server.Id(networkId), owed)
 			}
 			return nil
 		},
@@ -758,7 +763,12 @@ func (self *ConfigLogSequencer) coreHooks() *sidecar.ConfigSequencerHooks {
 				return err
 			}
 			if fixture.CheckTick != nil {
-				return fixture.CheckTick(ctx, networkId, state, tick, timeMs)
+				if err := fixture.CheckTick(ctx, networkId, state, tick, timeMs); err != nil {
+					return err
+				}
+			}
+			if owed, removes := configLogOwedTick(tick); removes && self.settings.OweRemoval != nil {
+				return self.settings.OweRemoval(ctx, server.Id(networkId), owed)
 			}
 			return nil
 		},

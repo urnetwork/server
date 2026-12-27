@@ -148,22 +148,6 @@ func acknowledgeUserPlanDisclosure(t testing.TB, ctx context.Context, terminal *
 	}
 }
 
-// Dana's network cannot keep a plan's login: her terminal says so, and the company is asked for nothing.
-func requireUserModel9NoPlan(t testing.TB, ctx context.Context, plans *userPlanWorld, terminal *userGatewayCli) {
-	t.Helper()
-	asked := len(plans.companies.browser.Requests()) + len(plans.companies.chat.Requests())
-	transcript, err := terminal.planConverse(t, ctx, []userPlanStep{
-		{prompt: fmt.Sprintf("type %q to acknowledge it", sidecar.HarnessDisclosureAcknowledgment), answer: sidecar.HarnessDisclosureAcknowledgment},
-		{prompt: "Connect your chatgpt plan?", answer: "y"},
-	}, "plan", "connect", "chatgpt")
-	if err == nil || !strings.Contains(transcript, sidecar.ErrPlanSigninUnkept.Error()) {
-		t.Fatalf("ur plan connect on a store that cannot keep the login: %v\n%s", err, transcript)
-	}
-	if now := len(plans.companies.browser.Requests()) + len(plans.companies.chat.Requests()); now != asked {
-		t.Fatalf("%d requests reached the company for a login the network cannot keep", now-asked)
-	}
-}
-
 // Sets one choice in the phone's app, whose core runs inside it. An app that drives a daemon names its paired network.
 func setUserModel9OnPhone(t testing.TB, models *sdk.SidecarModels, provider string, choice sidecar.ModelEgress) {
 	t.Helper()

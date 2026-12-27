@@ -119,11 +119,13 @@ func TestNetworkNoticesUseTransactionalStreams(t *testing.T) {
 		"indexer_restarted":                  accountEmailClassSecurity,
 		"compute_notice":                     accountEmailClassBilling,
 		"storage_grace_warning":              accountEmailClassBilling,
+		"storage_plan_end":                   accountEmailClassBilling,
 		"team_seat_wait":                     accountEmailClassBilling,
 		"team_seat_ready":                    accountEmailClassBilling,
 		"team_store_renewal":                 accountEmailClassBilling,
 		"team_plan_ended":                    accountEmailClassBilling,
 		"abuse_action_notice":                accountEmailClassNotice,
+		"network_name_notice":                accountEmailClassSecurity,
 	}
 	for name, class := range want {
 		stream, err := accountEmailStreamOf(name)

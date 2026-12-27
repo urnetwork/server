@@ -7,7 +7,8 @@ package work
 // chain nor, should an older row run, touches anything.
 //
 // The run that ends a round also keeps the days on which plans ended (model.RunNetworkPlanEndPass; owner decision 1504),
-// where the binary links their table.
+// then fixes the day on which each such network's files go and writes the mails that tell it
+// (model.RunNetworkPlanEndNotices), where the binary links their tables.
 
 import (
 	"context"
@@ -122,7 +123,7 @@ func keepNetworkPlanEnds(ctx context.Context) {
 		return
 	}
 	server.HandleError(func() {
-		result, err := model.RunNetworkPlanEndPass(ctx, server.NowUtc(), nil, nil, controller.ReadNetworkFallEndReasonString)
+		result, err := model.RunNetworkPlanEndPass(ctx, server.NowUtc(), nil, nil, controller.ReadNetworkPlanEndReasonString)
 		if err != nil {
 			glog.Infof("[quota][plan end]pass did not run: %s\n", err)
 			return
@@ -131,6 +132,32 @@ func keepNetworkPlanEnds(ctx context.Context) {
 			glog.Infof("[quota][plan end]pass kept %d ends, removed %d, moved %d unpaid days, read %d reasons\n", result.EndedCount, result.RemovedCount, result.UnpaidCount, result.ReasonCount)
 		}
 	})
+	if !model.NetworkPlanEndNoticeLinked() {
+		return
+	}
+	server.HandleError(func() {
+		result, err := model.RunNetworkPlanEndNotices(ctx, server.NowUtc(), networkPlanEndNoticeDeps())
+		if err != nil {
+			glog.Infof("[quota][plan end]notices did not run: %s\n", err)
+			return
+		}
+		if 0 < result.WrittenCount+result.ToldCount+result.FailedCount || bool(glog.V(1)) {
+			glog.Infof("[quota][plan end]notices looked at %d: %d written, %d told, %d waiting, %d failed\n", result.LookedCount, result.WrittenCount, result.ToldCount, result.WaitingCount, result.FailedCount)
+		}
+	})
+}
+
+// The notices' dependencies in this process: the market and the mail through the controller, the count through what the
+// process set (model.SetNetworkPlanEndContent), the mode from sidecar.yml.
+func networkPlanEndNoticeDeps() *model.NetworkPlanEndNoticeDeps {
+	return &model.NetworkPlanEndNoticeDeps{
+		ReadEndReason: controller.ReadNetworkPlanEndReasonString,
+		ContentBytes:  model.NetworkPlanEndContentBytes,
+		Message:       controller.StoragePlanEndMessage,
+		Mode: func() server.SidecarDowngradeGraceMode {
+			return server.CurrentSidecarConfig().DowngradeGraceMode()
+		},
+	}
 }
 
 // Schedules the next run: at once from this run's cursor when it stopped short, else a pass interval from now.

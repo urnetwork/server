@@ -146,8 +146,8 @@ func TestNetworkPlanEndWithoutAReasonIsNotChosen(t *testing.T) {
 	})
 }
 
-// A compute plan that was set to end is the person's choice, one whose payment failed isn't, and the Pro that a compute
-// plan brought ends a day after it.
+// A compute plan that was set to end is the person's choice only where the market says so, one whose payment failed
+// isn't, and the Pro that a compute plan brought ends a day after it.
 func TestNetworkPlanEndOfAComputePlan(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -162,20 +162,25 @@ func TestNetworkPlanEndOfAComputePlan(t *testing.T) {
 		}
 		// its renewal is off, on again, and off
 		testingPlanEndTier(ctx, chosenId, sidecarmodel.ComputeTierStateEnding, now.Add(-3*time.Hour))
-		requirePlanEnd(t, testingPlanEndAfterPass(t, ctx, now.Add(-3*time.Hour), chosenId, ""), nil, "yes", nil)
+		requirePlanEnd(t, testingPlanEndAfterPass(t, ctx, now.Add(-3*time.Hour), chosenId, "customer_cancel"), nil, "unknown", nil)
 		testingPlanEndTier(ctx, chosenId, sidecarmodel.ComputeTierStateActive, now.Add(-2*time.Hour))
 		connect.AssertEqual(t, testingPlanEndAfterPass(t, ctx, now.Add(-2*time.Hour), chosenId, "") == nil, true)
 		testingPlanEndTier(ctx, chosenId, sidecarmodel.ComputeTierStateEnding, now.Add(-time.Hour))
 		testingPlanEndTier(ctx, failedId, sidecarmodel.ComputeTierStateRetry, now.Add(-time.Hour))
-		requirePlanEnd(t, testingPlanEndAfterPass(t, ctx, now.Add(-time.Hour), chosenId, ""), nil, "yes", nil)
+		requirePlanEnd(t, testingPlanEndAfterPass(t, ctx, now.Add(-time.Hour), chosenId, ""), nil, "unknown", nil)
 
 		// both plans end, and Pro runs one day more
 		testingPlanEndTier(ctx, chosenId, sidecarmodel.ComputeTierStateEnded, now)
 		testingPlanEndTier(ctx, failedId, sidecarmodel.ComputeTierStateEnded, now)
-		requirePlanEnd(t, testingPlanEndAfterPass(t, ctx, now.Add(time.Hour), chosenId, ""), nil, "yes", nil)
+		requirePlanEnd(t, testingPlanEndAfterPass(t, ctx, now.Add(time.Hour), chosenId, ""), nil, "unknown", nil)
 		connect.AssertEqual(t, testingPlanEndAfterPass(t, ctx, now.Add(time.Hour), failedId, "") == nil, true)
 
 		after := graceEndTime.Add(time.Hour)
+		reasons := map[server.Id]string{chosenId: "customer_cancel", failedId: "billing_retry_exhausted"}
+		_, err := RunNetworkPlanEndPass(ctx, after, nil, nil, func(ctx context.Context, networkId server.Id) (string, error) {
+			return reasons[networkId], nil
+		})
+		connect.AssertEqual(t, err, nil)
 		requirePlanEnd(t, testingPlanEndAfterPass(t, ctx, after, chosenId, "payment_failed"), &graceEndTime, "yes", &after)
 		requirePlanEnd(t, testingPlanEndAfterPass(t, ctx, after, failedId, "customer_cancel"), &graceEndTime, "no", &after)
 
@@ -183,6 +188,53 @@ func TestNetworkPlanEndOfAComputePlan(t *testing.T) {
 		testingPlanEndTier(ctx, chosenId, sidecarmodel.ComputeTierStateActive, after)
 		connect.AssertEqual(t, testingPlanEndAfterPass(t, ctx, after, chosenId, "") == nil, true)
 		requirePlanEnd(t, testingPlanEndAfterPass(t, ctx, after, failedId, ""), &graceEndTime, "no", &after)
+	})
+}
+
+// A market that hangs takes its own time alone, and the rest are asked by the next run.
+func TestNetworkPlanEndReasonsHaveATimeOfTheirOwn(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		now := server.NowUtc().Truncate(time.Microsecond)
+		networkIds := []server.Id{}
+		for index := range 3 {
+			networkId := testingSidecarLimitNetwork(t, ctx)
+			endTime := now.Add(-time.Duration(3-index) * time.Hour)
+			testingAddProSubscriptionBalance(ctx, networkId, endTime.AddDate(0, -1, 0), endTime)
+			testingStorageChargeStored(ctx, networkId, 4096)
+			networkIds = append(networkIds, networkId)
+		}
+		settings := DefaultNetworkPlanEndSettings()
+		settings.ReasonTimeout, settings.ReasonMaxTime = 50*time.Millisecond, 10*time.Second
+		asked := []server.Id{}
+		result, err := RunNetworkPlanEndPass(ctx, now, settings, nil, func(ctx context.Context, networkId server.Id) (string, error) {
+			asked = append(asked, networkId)
+			if networkId == networkIds[0] {
+				<-ctx.Done()
+				return "", ctx.Err()
+			}
+			return "customer_cancel", nil
+		})
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, asked, networkIds)
+		connect.AssertEqual(t, result.ReasonCount, 2)
+
+		// with no time for all of them, the first is asked and the others wait
+		settings.ReasonTimeout, settings.ReasonMaxTime = time.Minute, 50*time.Millisecond
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_plan_end SET chosen = NULL`))
+		})
+		asked = nil
+		result, err = RunNetworkPlanEndPass(ctx, now, settings, nil, func(ctx context.Context, networkId server.Id) (string, error) {
+			asked = append(asked, networkId)
+			<-ctx.Done()
+			return "", ctx.Err()
+		})
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, asked, networkIds[:1])
+		connect.AssertEqual(t, result.ReasonCount, 0)
 	})
 }
 
@@ -199,7 +251,7 @@ func TestNetworkPlanEndCountsFromWhenNothingPays(t *testing.T) {
 		testingStorageChargeAccount(ctx, networkId, sidecarmodel.ComputeAccountStateActive)
 		testingStorageChargeSettled(ctx, networkId, 1_000_000_000)
 
-		requirePlanEnd(t, testingPlanEndAfterPass(t, ctx, now, networkId, ""), &now, "no", nil)
+		requirePlanEnd(t, testingPlanEndAfterPass(t, ctx, now, networkId, ""), &now, "unknown", nil)
 		emptyTime := now.AddDate(0, 6, 0)
 		testingStorageChargeSettled(ctx, networkId, 0)
 		requirePlanEnd(t, testingPlanEndAfterPass(t, ctx, emptyTime, networkId, ""), &now, "no", &emptyTime)

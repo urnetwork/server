@@ -86,7 +86,7 @@ const (
 	pageRowLbMap            = "an interface map-stale, or a custom host pending past 20 min (W1)"
 	pageActionLbMap         = "that interface's lbmap and reload logs; else drain it (W1), naming its hosts"
 	pageRowDropIntegrity    = "a drop job refused {verify} or {mismatch}, or a late mark of a candidate whose bounds the horizon had passed (storage integrity)"
-	pageActionDropIntegrity = "19.10's drop rows: on {verify} or a late mark, format2's drop to observe (19.11)"
+	pageActionDropIntegrity = "19.10's drop rows: on {verify} or a late mark, `warpctl switches close <env> format2.deletes --why=...` (19.11)"
 )
 
 var pageClasses = []pageClass{
@@ -175,6 +175,12 @@ var pageClasses = []pageClass{
 		row:            pageRowDropIntegrity,
 		firstMilestone: "M10",
 		action:         pageActionDropIntegrity,
+	},
+	{
+		class:          "evs-deleted-more-than-replaced",
+		row:            "more stored content deleted than people replaced, removed or dropped (owner decision 1586)",
+		firstMilestone: "M10",
+		action:         "`warpctl switches close <env> format2.deletes --why=...` at once: every host reads observe within a minute (19.11)",
 	},
 	{
 		class:          "evs-drop-index-corrupt",

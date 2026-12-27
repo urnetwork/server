@@ -290,6 +290,7 @@ func runUserTeam1HostedInvitations(t *testing.T) {
 		}
 
 		oldIdentity := cleoCore.Identity()
+		ben.Signer = benPhone.app.Core()
 		removed, err := team.RemoveMember(ctx, ben, ana, cleo)
 		if err != nil {
 			t.Fatalf("remove Cleo through the Team API and signed log: %v", err)
@@ -899,7 +900,6 @@ func bindUserTeam1Directory(t testing.TB, core *sidecar.Sidecar, evs *sidecar.Ev
 		t.Fatal(err)
 	}
 	client.Bind(cards, func() sidecar.DirectoryAuthView { return sidecar.NewDirectoryAuthView(config.State()) })
-	client.BindFormat2Gate(evs.Format2Admitted)
 	return client
 }
 

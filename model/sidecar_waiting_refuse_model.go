@@ -6,8 +6,8 @@ package model
 //	who      whoever the device is asked about: its own member, on another device of theirs; an Owner, Admin or IT admin
 //	         of the team, who may let it in; and, where the server asked the network's log, the member who invited its
 //	         person, whose device alone may let it in (D-UI-83). The caller is an active, untagged, top-level client
-//	         bound to an active sidecar of the network, as a signed removal's is (network_client_remove_signed.go), and
-//	         its member's role is the server's row
+//	         bound to an active sidecar of the network, as a signed removal's is (network_client_remove_signed.go),
+//	         and none that came by an auth key; its member's role is the server's row
 //	effect   the active clients the waiting sidecar is bound to are deactivated with their descendants, as
 //	         POST /network/remove-client does, and with them goes the join its person's invite had it send. An admin
 //	         event names the two devices
@@ -118,7 +118,7 @@ func RefuseWaitingSidecar(ctx context.Context, networkId server.Id, callerClient
 	server.Db(ctx, func(conn server.PgConn) {
 		caller = readRemoveClientSignedCaller(ctx, conn, networkId, callerClientId, false)
 	})
-	if caller == nil {
+	if caller == nil || caller.authKey {
 		return SidecarWaitingRefusalCaller
 	}
 	removeCtx := withSessionFreePath(ctx, session.SessionFreePathRemoveClient)

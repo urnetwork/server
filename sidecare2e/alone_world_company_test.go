@@ -25,10 +25,20 @@ func newAloneCompany(t testing.TB, world *World) *aloneCompany {
 
 func (self *aloneCompany) control(of func(path string, do func(ctx context.Context, value func(name string) string) (string, error))) {
 	issuer := self.provider.issuer
-	// what the company's own admin reads on the provider's page, to type it into an app of ours: an entry for each Team
+	// what the company's own admin reads on the provider's page, to type it into an app of ours: an entry for each Team. One that
+	// signs in with a key has no secret: the admin gives the page the Team's public keys first
 	of("/company", func(ctx context.Context, value func(name string) string) (string, error) {
 		client := &computetest.FakeOauthClientArgs{Id: "team-" + server.NewId().String(), Platform: computetest.FakeOauthPlatformAny,
-			Secret: "synthetic-" + server.NewId().String(), RedirectUris: []string{self.provider.world.apiOrigin() + userTeamIdpCallbackPath}}
+			RedirectUris: []string{self.provider.world.apiOrigin() + userTeamIdpCallbackPath}}
+		if set := value("keys"); set == "" {
+			client.Secret = "synthetic-" + server.NewId().String()
+		} else {
+			keys, err := computetest.ParseFakeOauthKeys([]byte(set))
+			if err != nil {
+				return "", err
+			}
+			client.Keys = keys
+		}
 		if err := issuer.AddClient(client); err != nil {
 			return "", err
 		}
@@ -39,6 +49,14 @@ func (self *aloneCompany) control(of func(path string, do func(ctx context.Conte
 	of("/company/new-secret", func(ctx context.Context, value func(name string) string) (string, error) {
 		secret := "synthetic-" + server.NewId().String()
 		return secret, issuer.ChangeSecret(value("client_id"), secret)
+	})
+	// that admin gives the page other public keys, and those before end
+	of("/company/new-keys", func(ctx context.Context, value func(name string) string) (string, error) {
+		keys, err := computetest.ParseFakeOauthKeys([]byte(value("keys")))
+		if err != nil {
+			return "", err
+		}
+		return "", issuer.ChangeKeys(value("client_id"), keys)
 	})
 	// the company hires name, with an address there
 	of("/company/hire", func(ctx context.Context, value func(name string) string) (string, error) {

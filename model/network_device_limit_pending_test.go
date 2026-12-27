@@ -45,6 +45,16 @@ func (self *sessionCapEnrollFixture) requireQuotaRefused(t testing.TB, declaresN
 	connect.AssertEqual(t, self.authKeyUseCount(), uses)
 }
 
+// Enrolls a computer and returns its client. Its token may carry no session: this file asks for none.
+func (self *sessionCapEnrollFixture) enrolledClient(t testing.TB, declaresNoEgress bool) server.Id {
+	t.Helper()
+	result, err := self.enroll(t, declaresNoEgress)
+	if err != nil {
+		t.Fatal("enroll", err)
+	}
+	return result.ClientId
+}
+
 // At the limit a further computer with `ur` alone is refused at its enrollment, egress or not, with
 // the limit, its number and how many are connected, and by the connection's gate where it enrolled
 // while there was room; the connected one reconnects. An upgrade is offered, as 402, only where Pro
@@ -57,8 +67,8 @@ func TestEnrollAtTheDeviceLimitIsAQuotaRefusal(t *testing.T) {
 		ttl := time.Hour
 
 		// both enroll while none is connected: enrollment reserves nothing
-		connectedId, _ := self.requireEnrolled(t, true)
-		racedId, _ := self.requireEnrolled(t, true)
+		connectedId := self.enrolledClient(t, true)
+		racedId := self.enrolledClient(t, true)
 		admission := AdmitNetworkPeer(self.ctx, connectedId, false, ttl)
 		connect.AssertEqual(t, admission.Admitted && admission.Added, true)
 		connect.AssertEqual(t, AdmitNetworkPeer(self.ctx, racedId, false, ttl).Admitted, false)
@@ -79,7 +89,7 @@ func TestEnrollAtTheDeviceLimitIsAQuotaRefusal(t *testing.T) {
 		}()
 
 		RemoveNetworkPeerHold(self.ctx, self.networkId, connectedId, again.HoldExpiryMs)
-		nextId, _ := self.requireEnrolled(t, true)
+		nextId := self.enrolledClient(t, true)
 		connect.AssertEqual(t, AdmitNetworkPeer(self.ctx, nextId, false, ttl).Admitted, true)
 	})
 }
@@ -106,11 +116,11 @@ func TestEnrollAtAnEmbedRowsCreateCap(t *testing.T) {
 		}
 		connect.AssertEqual(t, countNetworkClients(self.clientOwnerFixture), clients)
 		connect.AssertEqual(t, self.authKeyUseCount(), uses)
-		self.requireEnrolled(t, true)
+		self.enrolledClient(t, true)
 
 		// without the row the same computer enrolls
 		ClearNetworkTopLevelClientLimit(self.ctx, self.networkId)
-		self.requireEnrolled(t, false)
+		self.enrolledClient(t, false)
 	})
 }
 

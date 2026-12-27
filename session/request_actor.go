@@ -123,3 +123,31 @@ func SessionMintKind(ctx context.Context, networkId server.Id, sessionId server.
 	})
 	return kind, err
 }
+
+// Whether a session began with a person's own sign-in, a sign-in code among them, and not with a key, an MCP identity, an
+// enrollment, a hosted proxy or a shared device. A lineage of before sessions is one only once a network credential
+// carried it: until then its clients may be an API key's. False for a session that the store does not hold.
+func SessionSignedIn(ctx context.Context, networkId server.Id, sessionId server.Id) (signedIn bool, returnErr error) {
+	err := server.RedisAuth(ctx, func(ctx context.Context, r server.RedisClient) error {
+		values, err := r.HMGet(ctx, SessionKey(networkId, "s:"+sessionId.String()), "kind", "network").Result()
+		if err != nil {
+			return err
+		}
+		if len(values) != 2 {
+			return nil
+		}
+		kind, _ := values[0].(string)
+		network, _ := values[1].(string)
+		signedIn = sessionSignedIn(kind, network == "1")
+		return nil
+	})
+	return signedIn, err
+}
+
+func sessionSignedIn(kind string, network bool) bool {
+	if kind == "" {
+		return false
+	}
+	class := sessionClass(kind, network)
+	return class == SessionKindSignin || class == SessionKindCode
+}

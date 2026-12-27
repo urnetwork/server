@@ -43,7 +43,6 @@ func runUserLife5HostedRepoReseed(t *testing.T, qualification *userLife5Qualific
 		defer cancel()
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
-		settings.EvsInstanceFormat = sidecar.EvsRepoFormat1
 		closing.join(settings)
 		world := NewWorld(t, settings)
 		defer world.Close()

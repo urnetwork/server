@@ -224,6 +224,39 @@ func T3WorldPreviewSidecarYaml(previewNetworkIds []string) string {
 	return fmt.Sprintf("sidecar:\n  preview_networks: [%s]\n%s\n", strings.Join(previewNetworkIds, ", "), T3WorldAuthFeaturesYaml())
 }
 
+// sidecar.yml's file_clusters of a world, as an operator records them once the settle suite passed (§19.6): the build
+// each of the Net's clusters reports, without which no replaced or dropped content is deleted there, and the capacity a
+// drop job paces itself by, which no disk of the local stack is measured for. Empty for a Net without clusters, or
+// where a cluster's hosts report no build or two.
+func T3WorldFileClustersYaml(net *sidecartest.Net) string {
+	opened, ok := netFileClusters.Load(net)
+	if !ok {
+		return ""
+	}
+	clusters := opened.(*server.FileClusters)
+	lines := []string{"  file_clusters:"}
+	for _, clusterId := range clusters.ClusterIds() {
+		cluster, err := clusters.Cluster(clusterId)
+		if err != nil {
+			return ""
+		}
+		info := cluster.(*server.FileCluster).LastAdminInfo()
+		if info == nil || len(info.Hosts) == 0 || info.Hosts[0].CommitId == "" {
+			return ""
+		}
+		for _, host := range info.Hosts {
+			if host.CommitId != info.Hosts[0].CommitId {
+				return ""
+			}
+		}
+		lines = append(lines, fmt.Sprintf("    %s: {settle_passed_build: %q, hdd_capacity_ops: %d}", clusterId, info.Hosts[0].CommitId, t3WorldHddCapacityOps))
+	}
+	return strings.Join(lines, "\n") + "\n"
+}
+
+// The drive operations a second a world's segment cluster is recorded at.
+const t3WorldHddCapacityOps = 1000
+
 // sidecar.yml's auth_features line for a world whose services are the same build as its devices: every log-reading
 // service names every feature the build implements, or api refuses the base a new device signs (DESIGN-COMPUTE §16.6).
 func T3WorldAuthFeaturesYaml() string {
@@ -419,7 +452,9 @@ type T3World struct {
 	// what Close undoes, newest first
 	closes    []func()
 	popConfig func()
-	closed    bool
+	// what the text says of the Net's file clusters, once read: their build is the same for the world's life
+	fileClustersYaml string
+	closed           bool
 }
 
 // A world on the private stores and the local stack's MinIO, inside a TestEnv that applies the migrations: see the
@@ -888,7 +923,14 @@ func (self *T3World) gateNetworksWithLock() {
 	}
 	// the new file stands before the old one goes, so no service reads a world with no networks between them
 	popConfig := self.popConfig
-	self.popConfig = server.Testing_PushSidecarConfig(sidecarYaml(networkIds))
+	text := sidecarYaml(networkIds)
+	if !strings.Contains(text, "\n  file_clusters:") {
+		if self.fileClustersYaml == "" {
+			self.fileClustersYaml = T3WorldFileClustersYaml(self.net)
+		}
+		text += self.fileClustersYaml
+	}
+	self.popConfig = server.Testing_PushSidecarConfig(text)
 	if popConfig != nil {
 		popConfig()
 	}

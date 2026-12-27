@@ -14,7 +14,8 @@ package mcp
 // network's Owner turns on, never this tool). Its device spec keeps it apart
 // from fetch's proxies, which fetch reuses and this tool never hands out.
 //
-// proxy_release removes a proxy proxy_create made for the same network.
+// proxy_release removes a proxy proxy_create made for the same network, in a team
+// for the same person.
 //
 // Both need the mcp:fetch scope, which already names opening a billed egress
 // client for the network. The network is the token's: a `network` argument
@@ -257,6 +258,12 @@ func proxyReleaseTool(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk
 	// another network's proxy, or one this tool didn't make, answers as one
 	// that does not exist
 	if networkClient == nil || networkClient.NetworkId != clientSession.ByJwt.NetworkId || networkClient.DeviceSpec != agentProxyDeviceSpec {
+		return fetchErrorResult(MsgProxyNotFound), nil
+	}
+	// so does another person's in a team: ending what isn't one's own takes a
+	// statement that a device signed (controller/network_member_act_controller.go),
+	// which no agent's token stands for
+	if !model.OwnNetworkClients(clientSession, []server.Id{proxyDeviceConfig.ClientId}) {
 		return fetchErrorResult(MsgProxyNotFound), nil
 	}
 	removeResult, err := model.RemoveNetworkClient(

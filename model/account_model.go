@@ -430,7 +430,8 @@ func removeNetworkWithAuthority(
 			`SELECT network_name FROM network WHERE network_id = $1`,
 			networkId,
 		).Scan(&networkName))
-		releaseNetworkNameInTx(ctx, tx, networkName, server.NowUtc().Add(DefaultNetworkRenameSettings().ReclaimCooldown))
+		letNetworkNameGoInTx(ctx, tx, networkId, networkName, NetworkNameCauseDelete, DefaultNetworkRenameSettings().ReclaimCooldown, server.NowUtc())
+		endNetworkNameClaimsOfNetworkInTx(ctx, tx, networkId, server.NowUtc())
 		// §5.15's identities are never reaped, so they go only here, with
 		// their network
 		if server.SidecarMg1Linked() {

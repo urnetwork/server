@@ -230,8 +230,20 @@ var abuseReviewOverdueGauge = prometheus.NewGauge(
 	},
 )
 
+// The legal requests past their due time and not closed, as the last clock pass counted them (§21.10): counsel's clock,
+// which warns beside the reviews' and does nothing else.
+var abuseLegalOverdueGauge = prometheus.NewGauge(
+	prometheus.GaugeOpts{
+		Namespace: "urnetwork",
+		Subsystem: "abuse",
+		Name:      "legal_requests_overdue",
+		Help:      "Open legal requests past their due time at the last clock pass",
+	},
+)
+
 // Registers the notices' metrics with the default registry.
 func init() {
+	prometheus.MustRegister(abuseLegalOverdueGauge)
 	prometheus.MustRegister(abuseNoticeCounter)
 	prometheus.MustRegister(abuseReviewOverdueGauge)
 }
@@ -240,6 +252,7 @@ func init() {
 var (
 	abuseNoticePageFailures  = newBoundedReport(abuseActionReportInterval)
 	abuseReviewOverdueReport = newBoundedReport(abuseActionReportInterval)
+	abuseLegalOverdueReport  = newBoundedReport(abuseActionReportInterval)
 )
 
 // One notice to file.
@@ -408,10 +421,15 @@ func pageAbuseNotice(
 	noticeTime time.Time,
 	settings *model.AbuseSettings,
 ) error {
+	// the classes are the pager's kinds, word for word
+	return pageAbuseCase(ctx, pager.NoticeKind(class), caseId, noticeTime, settings)
+}
+
+// pageAbuseNotice for a kind of the pager's.
+func pageAbuseCase(ctx context.Context, kind pager.NoticeKind, caseId server.Id, noticeTime time.Time, settings *model.AbuseSettings) error {
 	sink := currentAbuseNoticePager()
 	err := pager.PageNotice(ctx, sink, pager.Notice{
-		// the classes are the pager's kinds, word for word
-		Kind:        pager.NoticeKind(class),
+		Kind:        kind,
 		CaseId:      caseId,
 		Time:        noticeTime,
 		Environment: abuseNoticeDeps.environment(),
@@ -445,6 +463,10 @@ func reportAbuseNoticePageFailure(err error) {
 type AbuseClockPassResult struct {
 	// open cases past their review clock
 	OverdueCount int64
+	// legal requests past their due time and not closed
+	LegalOverdueCount int64
+	// those of them paged
+	LegalPagedCount int
 	// open notices paged again
 	NoticePagedCount int
 	// open notices whose page the pager did not take
@@ -452,7 +474,8 @@ type AbuseClockPassResult struct {
 }
 
 // One clock pass at now (see the file header): counts the open cases past
-// their review clock into urnetwork_abuse_review_overdue, then pages again
+// their review clock into urnetwork_abuse_review_overdue and the legal requests
+// past theirs into urnetwork_abuse_legal_requests_overdue, then pages again
 // each notice whose case is still open and was filed inside
 // NoticeRepageWindow, oldest first, up to NoticeRepageBatchSize. A pager that
 // is not installed ends the paging for the pass, since each further page
@@ -472,10 +495,18 @@ func RunAbuseClockPass(ctx context.Context, now time.Time, settings *model.Abuse
 			glog.Infof("[abuse]%d open cases are past their review clock\n", result.OverdueCount)
 		}
 	}
+	result.LegalOverdueCount = model.CountOverdueLegalRequests(ctx, now)
+	abuseLegalOverdueGauge.Set(float64(result.LegalOverdueCount))
+	if 0 < result.LegalOverdueCount {
+		if _, ok := abuseLegalOverdueReport.Allow(time.Now()); ok {
+			glog.Errorf("[abuse]%d legal requests are past their due time; `sidecarctl abuse legal_requests_overdue` lists them\n", result.LegalOverdueCount)
+		}
+	}
 
 	if settings.NoticeRepageWindow <= 0 {
 		return result
 	}
+	pageOverdueLegalRequests(ctx, now, settings, result)
 	cases := model.ListOpenAbuseNoticeCases(ctx, now.Add(-settings.NoticeRepageWindow), settings.NoticeRepageBatchSize)
 	for i, abuseCase := range cases {
 		if ctx.Err() != nil || settings.ClockPassMaxTime <= time.Since(startTime) {
@@ -504,6 +535,27 @@ func RunAbuseClockPass(ctx context.Context, now time.Time, settings *model.Abuse
 		}
 	}
 	return result
+}
+
+// Pages for the legal requests that passed their due time within NoticeRepageWindow, oldest due first, each under its
+// own key, until it closes. An older one stays in the gauge and the staff route's list.
+func pageOverdueLegalRequests(ctx context.Context, now time.Time, settings *model.AbuseSettings, result *AbuseClockPassResult) {
+	if result.LegalOverdueCount == 0 {
+		return
+	}
+	for _, request := range model.ListOverdueLegalRequestsSince(ctx, now.Add(-settings.NoticeRepageWindow), now, settings.NoticeRepageBatchSize) {
+		err := pageAbuseCase(ctx, pager.NoticeKindLegalRequestOverdue, request.CaseId, *request.DueTime, settings)
+		if err == nil {
+			abuseNoticeCounter.WithLabelValues(string(pager.NoticeKindLegalRequestOverdue), "paged").Inc()
+			result.LegalPagedCount += 1
+			continue
+		}
+		abuseNoticeCounter.WithLabelValues(string(pager.NoticeKindLegalRequestOverdue), "owed").Inc()
+		reportAbuseNoticePageFailure(err)
+		if ctx.Err() != nil || errors.Is(err, ErrAbuseNoticePagerUnavailable) {
+			return
+		}
+	}
 }
 
 // file_notice's body on the staff route.

@@ -109,6 +109,11 @@ type NetworkTeamIdpState struct {
 	// for how many days a sign-in through the IdP gives access, so for how long
 	// somebody whom it turned off may still have it
 	AccessDays int `json:"access_days"`
+	// the keys the team signs in to an IdP with (network_idp_key_model.go): the
+	// used one, the next one, then the past ones, the newest first
+	Keys []*NetworkTeamIdpKey `json:"keys,omitempty"`
+	// where an IdP reads their public halves
+	KeyUrl string `json:"key_url,omitempty"`
 }
 
 // The team's SCIM state.

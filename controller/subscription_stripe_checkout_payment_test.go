@@ -14,8 +14,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/urnetwork/connect"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -85,6 +89,31 @@ func newStripeCheckoutPaymentTestApi(t testing.TB, dataPack bool) *stripeCheckou
 	return api
 }
 
+// The payments on their way that the test's webhooks kept, by checkout: until
+// when, from the event's time.
+func stripeTestUnpaidCheckouts(t testing.TB) map[string]time.Duration {
+	t.Helper()
+	previousAdd, previousEnd := stripeAddUnpaidCheckout, stripeEndUnpaidCheckout
+	t.Cleanup(func() {
+		stripeAddUnpaidCheckout, stripeEndUnpaidCheckout = previousAdd, previousEnd
+	})
+	kept := map[string]time.Duration{}
+	stripeAddUnpaidCheckout = func(ctx context.Context, networkId server.Id, checkoutId string, now time.Time) error {
+		kept[checkoutId] = 14 * 24 * time.Hour
+		return nil
+	}
+	stripeEndUnpaidCheckout = func(ctx context.Context, networkId server.Id, checkoutId string, paid bool, now time.Time) error {
+		if _, ok := kept[checkoutId]; ok {
+			kept[checkoutId] = 0
+			if paid {
+				kept[checkoutId] = 24 * time.Hour
+			}
+		}
+		return nil
+	}
+	return kept
+}
+
 // How many times the line items were read: the first step of a fulfilment.
 func (self *stripeCheckoutPaymentTestApi) reads() int {
 	self.stateLock.Lock()
@@ -140,6 +169,7 @@ func stripeCheckoutPaymentTestSession(sessionId string, paymentStatus string, ne
 // retry it. Before, checkout.session.completed fulfilled every session.
 func TestStripeCheckoutNotPaidStartsNoFulfilment(t *testing.T) {
 	api := newStripeCheckoutPaymentTestApi(t, false)
+	unpaid := stripeTestUnpaidCheckouts(t)
 	clientSession := session.Testing_CreateClientSession(context.Background(), nil)
 	networkId := server.NewId()
 	for _, c := range []struct {
@@ -159,6 +189,10 @@ func TestStripeCheckoutNotPaidStartsNoFulfilment(t *testing.T) {
 		if reads := api.reads(); reads != 0 {
 			t.Fatalf("%s %q started a fulfilment (%d line item reads) before the payment cleared", c.eventType, c.paymentStatus, reads)
 		}
+		// the first says that money is on its way, and none of the others that it came
+		if len(unpaid) != 1 || unpaid["cs_synthetic_unpaid"] != 14*24*time.Hour {
+			t.Fatalf("%s %q left the payments on their way at %v", c.eventType, c.paymentStatus, unpaid)
+		}
 	}
 
 	// a paid session does start it
@@ -169,12 +203,65 @@ func TestStripeCheckoutNotPaidStartsNoFulfilment(t *testing.T) {
 	if reads := api.reads(); reads != 1 {
 		t.Fatalf("a paid session must be fulfilled, got %d line item reads", reads)
 	}
+	if len(unpaid) != 1 {
+		t.Fatalf("a payment that came at once counts as on its way: %v", unpaid)
+	}
+}
+
+// Whose payment is on its way: the network a checkout was made for, and the one
+// that compute's or a Team's metadata names, but nobody's for a gift. One that
+// can't be kept fails the delivery, and one whose end can't be kept does not.
+func TestStripeCheckoutPaymentOnItsWayIsKeptForItsNetwork(t *testing.T) {
+	ids := []server.Id{server.NewId(), server.NewId(), server.NewId()}
+	previousAdd, previousEnd := stripeAddUnpaidCheckout, stripeEndUnpaidCheckout
+	defer func() { stripeAddUnpaidCheckout, stripeEndUnpaidCheckout = previousAdd, previousEnd }()
+	var kept, ended []server.Id
+	var failure error
+	stripeAddUnpaidCheckout = func(ctx context.Context, networkId server.Id, checkoutId string, now time.Time) error {
+		kept = append(kept, networkId)
+		return failure
+	}
+	stripeEndUnpaidCheckout = func(ctx context.Context, networkId server.Id, checkoutId string, paid bool, now time.Time) error {
+		ended = append(ended, networkId)
+		return failure
+	}
+	send := func(eventType string, session map[string]any) error {
+		return stripeKeepCheckoutPayment(t.Context(), stripeWebhookEvent(t, eventType, session))
+	}
+	for _, c := range []struct {
+		reference string
+		metadata  map[string]string
+		want      []server.Id
+	}{
+		{reference: ids[0].String(), want: ids[:1]},
+		{metadata: map[string]string{computeStripeMetadataNetwork: ids[1].String()}, want: ids[1:2]},
+		{metadata: map[string]string{stripeMetadataNetworkId: ids[2].String()}, want: ids[2:]},
+		{reference: ids[0].String(), metadata: map[string]string{stripeMetadataNetworkId: ids[0].String()}, want: ids[:1]},
+		{reference: ids[0].String(), metadata: map[string]string{giftStripeMetadataOrderId: server.NewId().String()}},
+		{reference: "synthetic"},
+		{},
+	} {
+		checkout := map[string]any{"id": "cs_synthetic_on_its_way", "payment_status": "unpaid", "client_reference_id": c.reference, "metadata": c.metadata}
+		kept, ended, failure = nil, nil, nil
+		connect.AssertEqual(t, send("checkout.session.completed", checkout), nil)
+		connect.AssertEqual(t, send("checkout.session.async_payment_failed", checkout), nil)
+		if !slices.Equal(kept, c.want) || !slices.Equal(ended, c.want) {
+			t.Fatalf("%+v kept %v and ended %v", c, kept, ended)
+		}
+		failure = errors.New("synthetic")
+		connect.AssertEqual(t, errors.Is(send("checkout.session.completed", checkout), failure), 0 < len(c.want))
+		connect.AssertEqual(t, send("checkout.session.async_payment_failed", checkout), nil)
+	}
+	kept, ended, failure = nil, nil, nil
+	connect.AssertEqual(t, send("invoice.paid", map[string]any{"id": "in_synthetic", "client_reference_id": ids[0].String()}), nil)
+	connect.AssertEqual(t, len(kept)+len(ended), 0)
 }
 
 // checkout.session.async_payment_succeeded fulfils a delayed payment that
 // cleared, through the same code as an immediate one.
 func TestStripeCheckoutAsyncPaymentSucceededStartsTheFulfilment(t *testing.T) {
 	api := newStripeCheckoutPaymentTestApi(t, false)
+	stripeTestUnpaidCheckouts(t)
 	clientSession := session.Testing_CreateClientSession(context.Background(), nil)
 	result, err := StripeWebhook(stripeWebhookEvent(t, "checkout.session.async_payment_succeeded", stripeCheckoutPaymentTestSession("cs_synthetic_async_paid", "paid", server.NewId())), clientSession)
 	if err != nil || result == nil {
@@ -190,6 +277,7 @@ func TestStripeCheckoutAsyncPaymentSucceededStartsTheFulfilment(t *testing.T) {
 // cannot be written fails the delivery, so Stripe delivers it again.
 func TestStripeCheckoutAsyncPaymentFailedRecordsAndFulfilsNothing(t *testing.T) {
 	api := newStripeCheckoutPaymentTestApi(t, true)
+	stripeTestUnpaidCheckouts(t)
 	clientSession := session.Testing_CreateClientSession(context.Background(), nil)
 	networkId := server.NewId()
 

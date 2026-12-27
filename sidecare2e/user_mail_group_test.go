@@ -402,7 +402,6 @@ func bindUserMailTeamDirectory(t testing.TB, ctx context.Context, device *sideca
 	directory.Bind(cards, func() sidecar.DirectoryAuthView {
 		return sidecar.NewDirectoryAuthView(config.State())
 	})
-	directory.BindFormat2Gate(evs.Format2Admitted)
 	if current, live := directory.DirectoryId(); !live || current != directoryId {
 		t.Fatalf("%s's directory view did not open the verified Team directory %s", device.Name, directoryId)
 	}
