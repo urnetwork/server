@@ -22,9 +22,9 @@ GO=${GO:-go}
 MINIO_DIR=${MINIO_DIR:-$server/../minio}
 export FILECLUSTER_T3_DRIVE_TIMEOUT=${FILECLUSTER_T3_DRIVE_TIMEOUT:-5s}
 compose=(docker compose -f "$here/docker-compose.yml")
-health=(52101 52201 52301)
+health=(22101 22201 22301)
 # each cluster's drives, then its hosts' control ports
-hooks=("8 52111 52112 52113 52114" "16 52211 52212 52213 52214" "8 52311 52312 52313 52314")
+hooks=("8 22111 22112 22113 22114" "16 22211 22212 22213 22214" "8 22311 22312 22313 22314")
 polls=${FILECLUSTER_T3_UP_POLLS:-1200}
 
 build() {
