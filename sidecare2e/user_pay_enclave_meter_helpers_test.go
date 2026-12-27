@@ -91,7 +91,7 @@ func enablePay3Meter(ctx context.Context, world *computeLedgerStripeFixture, buy
 				State       string `json:"state"`
 			}
 			if err := json.NewDecoder(response.Body).Decode(&answer); err != nil || answer.State != "off" ||
-				!strings.HasPrefix(answer.CheckoutUrl, "https://checkout.example/cs") {
+				!strings.HasPrefix(answer.CheckoutUrl, world.checkoutUrlBase+"cs") {
 				t.Fatal("setup did not return a private checkout with the meter still off")
 			}
 		}
