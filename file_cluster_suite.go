@@ -57,7 +57,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/minio/minio-go/v7"
@@ -1641,36 +1640,25 @@ func (self *fileClusterSuiteDelayedTransport) RoundTrip(request *http.Request) (
 	return self.base.RoundTrip(request)
 }
 
-// A docker container as a host the suite stops and starts: T3's file-cluster containers (local/file-cluster-t3). One
-// value takes a host's Stop and the Start after it.
+// A docker container as a host the suite stops and starts: T3's file-cluster containers (local/file-cluster-t3).
 type FileClusterSuiteDockerHost struct {
 	Container string
 	// The docker binary, "docker" when empty.
 	Docker string
-	// The addresses the container publishes. Those on loopback stay bound by this process from Stop to Start, without
-	// listening: a caller is refused as by a lost host, and no outgoing connection of the machine is given a port that
-	// Docker needs again. The layouts' ports lie above 50000, the floor of localstack's addresses, and so among those
-	// that Linux and macOS hand out by themselves.
-	Addresses []string
-	// How long Stop waits for a port that Docker is still letting go, before it leaves it unheld.
-	HoldTimeout time.Duration
-	// How long Start goes on while another program holds one of the ports, which it can take between the release of
-	// the held ones and Docker's own binding.
+	// How long Start goes on while another program holds one of the container's ports. The layouts' ports lie above
+	// 50000, the floor of localstack's addresses, and so among those that Linux and macOS hand out by themselves: a
+	// host that is down has given its own back, and a test server on this machine can be listening there.
 	StartTimeout time.Duration
-	// The pause between two tries of either.
-	RetryInterval time.Duration
-
-	heldPorts []io.Closer
+	// The pause between two tries.
+	StartInterval time.Duration
 }
 
-func NewFileClusterSuiteDockerHost(container string, docker string, addresses ...string) *FileClusterSuiteDockerHost {
+func NewFileClusterSuiteDockerHost(container string, docker string) *FileClusterSuiteDockerHost {
 	return &FileClusterSuiteDockerHost{
 		Container:     container,
 		Docker:        docker,
-		Addresses:     addresses,
-		HoldTimeout:   2 * time.Second,
-		StartTimeout:  1 * time.Minute,
-		RetryInterval: 100 * time.Millisecond,
+		StartTimeout:  2 * time.Minute,
+		StartInterval: 250 * time.Millisecond,
 	}
 }
 
@@ -1687,45 +1675,23 @@ func (self *FileClusterSuiteDockerHost) docker(ctx context.Context, args ...stri
 	return nil
 }
 
-// Kills the container at once, as a host lost, and holds the ports it published.
+// Kills the container at once, as a host lost.
 func (self *FileClusterSuiteDockerHost) Stop(ctx context.Context) error {
-	if err := self.docker(ctx, "kill", self.Container); err != nil {
-		return err
-	}
-	for _, address := range self.Addresses {
-		self.retry(ctx, self.HoldTimeout, func() bool {
-			held, err := holdLoopbackPort(address)
-			if err == nil {
-				self.heldPorts = append(self.heldPorts, held)
-			}
-			return errors.Is(err, syscall.EADDRINUSE)
-		})
-	}
-	return nil
+	return self.docker(ctx, "kill", self.Container)
 }
 
 // Starts the container again with its drives, and again while Docker refuses for a port that another program holds.
 func (self *FileClusterSuiteDockerHost) Start(ctx context.Context) error {
-	for _, held := range self.heldPorts {
-		held.Close()
-	}
-	self.heldPorts = nil
-	var err error
-	self.retry(ctx, self.StartTimeout, func() bool {
-		err = self.docker(ctx, "start", self.Container)
-		return err != nil && strings.Contains(err.Error(), "address already in use")
-	})
-	return err
-}
-
-// Calls again until it wants no further try, timeout has passed or ctx is done.
-func (self *FileClusterSuiteDockerHost) retry(ctx context.Context, timeout time.Duration, again func() bool) {
-	end := time.Now().Add(timeout)
-	for again() && time.Now().Before(end) {
+	end := time.Now().Add(self.StartTimeout)
+	for {
+		err := self.docker(ctx, "start", self.Container)
+		if err == nil || !strings.Contains(err.Error(), "address already in use") || !time.Now().Before(end) {
+			return err
+		}
 		select {
 		case <-ctx.Done():
-			return
-		case <-time.After(self.RetryInterval):
+			return err
+		case <-time.After(self.StartInterval):
 		}
 	}
 }
@@ -1799,11 +1765,7 @@ func NewFileClusterSuiteTarget(config *FileClusterConfig, entry *FileClusterSuit
 			host.HookAddress = entry.Hooks[index]
 		}
 		if 0 < len(entry.Containers) {
-			addresses := []string{endpoint}
-			if host.HookAddress != "" {
-				addresses = append(addresses, host.HookAddress)
-			}
-			host.Control = NewFileClusterSuiteDockerHost(entry.Containers[index], "", addresses...)
+			host.Control = NewFileClusterSuiteDockerHost(entry.Containers[index], "")
 		}
 		target.Hosts = append(target.Hosts, host)
 	}

@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -22,7 +21,6 @@ import (
 	"runtime"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -270,80 +268,50 @@ func TestFileClusterSuiteReportNamesItsBuildOnlyWhenWhole(t *testing.T) {
 	}
 }
 
-// A stopped host's ports stay its own until it starts again: nobody else can listen or connect from them, a dial is
-// refused as by a lost host, and Docker finds them free. A port that another program takes in the moment between is
-// tried again, and any other refusal of Docker's ends the start at once.
-func TestFileClusterSuiteDockerHostKeepsItsPortsWhileItIsDown(t *testing.T) {
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
-		t.Skip("the layouts run on Linux and macOS")
+// A host that is down has given its ports back, and another program can listen there when it is to start: Docker's
+// refusal for that is tried again until the port is free or the time is up. Any other refusal ends the start at once.
+func TestFileClusterSuiteDockerHostStartsAgainOverATakenPort(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the docker of this test is a shell script")
 	}
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	address := listener.Addr().String()
 	directory := t.TempDir()
 	calls := filepath.Join(directory, "calls")
 	refusals := filepath.Join(directory, "refusals")
 	docker := filepath.Join(directory, "docker")
-	script := "#!/bin/sh\necho \"$*\" >> " + calls + "\nif [ \"$1\" = start ] && [ -s " + refusals + " ]; then head -n 1 " + refusals +
+	script := "#!/bin/sh\necho \"$*\" >> " + calls + "\nif [ -s " + refusals + " ]; then head -n 1 " + refusals +
 		"; sed 1d " + refusals + " > " + refusals + ".left; mv " + refusals + ".left " + refusals + "; exit 1; fi\n"
 	if err := os.WriteFile(docker, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	host := NewFileClusterSuiteDockerHost("sidecar-test-fc-a", docker, address, "store.example:9000")
-	host.RetryInterval = time.Millisecond
-	// the container's own listener goes with it
-	if err := listener.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := host.Stop(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if other, err := net.Listen("tcp4", address); err == nil {
-		other.Close()
-		t.Errorf("another program took %s while its host was down", address)
-	}
-	dialer := &net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: listener.Addr().(*net.TCPAddr).Port}}
-	target, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer target.Close()
-	if conn, err := dialer.DialContext(t.Context(), "tcp4", target.Addr().String()); err == nil {
-		conn.Close()
-		t.Errorf("a connection went out from %s while its host was down", address)
-	}
-	if conn, err := (&net.Dialer{}).DialContext(t.Context(), "tcp4", address); !errors.Is(err, syscall.ECONNREFUSED) {
-		if err == nil {
-			conn.Close()
+	host := NewFileClusterSuiteDockerHost("sidecar-test-fc-a", docker)
+	host.StartInterval = time.Millisecond
+	const taken = "Error response from daemon: ports are not available: listen tcp4 127.0.0.1:52103: bind: address already in use\n"
+	const gone = "Error response from daemon: No such container: sidecar-test-fc-a\n"
+	for _, test := range []struct {
+		refusals string
+		timeout  time.Duration
+		starts   int
+		want     string
+	}{
+		{refusals: taken + taken, timeout: time.Hour, starts: 3},
+		{refusals: taken + taken, timeout: 0, starts: 1, want: "address already in use"},
+		{refusals: gone + taken, timeout: time.Hour, starts: 1, want: "No such container"},
+	} {
+		if err := errors.Join(os.WriteFile(refusals, []byte(test.refusals), 0o600), os.WriteFile(calls, nil, 0o600)); err != nil {
+			t.Fatal(err)
 		}
-		t.Errorf("a dial of the host that is down: %v, want it refused", err)
-	}
-	taken := "Error response from daemon: ports are not available: listen tcp4 " + address + ": bind: address already in use\n"
-	if err := os.WriteFile(refusals, []byte(taken+taken), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := host.Start(t.Context()); err != nil {
-		t.Fatalf("a start that Docker refused twice for a taken port: %v", err)
-	}
-	again, err := net.Listen("tcp4", address)
-	if err != nil {
-		t.Fatalf("the started host finds its port taken: %v", err)
-	}
-	again.Close()
-	if err := os.WriteFile(refusals, []byte("Error response from daemon: No such container: sidecar-test-fc-a\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := host.Start(t.Context()); err == nil || !strings.Contains(err.Error(), "No such container") {
-		t.Errorf("a container that is gone: %v", err)
-	}
-	made, err := os.ReadFile(calls)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := "kill sidecar-test-fc-a\n" + strings.Repeat("start sidecar-test-fc-a\n", 4); string(made) != want {
-		t.Errorf("docker was asked:\n%swant:\n%s", made, want)
+		host.StartTimeout = test.timeout
+		err := host.Start(t.Context())
+		if (err == nil) != (test.want == "") || err != nil && !strings.Contains(err.Error(), test.want) {
+			t.Errorf("a start refused with %q: %v, want %q", test.refusals, err, test.want)
+		}
+		made, err := os.ReadFile(calls)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := strings.Repeat("start sidecar-test-fc-a\n", test.starts); string(made) != want {
+			t.Errorf("refused with %q docker was asked:\n%swant:\n%s", test.refusals, made, want)
+		}
 	}
 }
 
