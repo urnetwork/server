@@ -810,9 +810,15 @@ func TestPerfvarFeatureSelection(t *testing.T) {
 		config.Features[1] != perfvarFeatureFastPathSizeAware {
 		t.Fatalf("features=%v", config.Features)
 	}
-	values["CONNECT_PERFVAR_FEATURE"] = "defer-timeout-resend-typo"
-	if _, err := loadPerfvarConfig(func(name string) string { return values[name] }); err == nil {
-		t.Fatal("unknown feature was accepted")
+	// Connect has no lane rule any more: a run that asks for one must not
+	// measure the default instead.
+	for _, unknown := range []string{
+		"defer-timeout-resend-typo", "reliable-lane-proven-recovery", "no-reliable-lane-proven-recovery",
+	} {
+		values["CONNECT_PERFVAR_FEATURE"] = unknown
+		if _, err := loadPerfvarConfig(func(name string) string { return values[name] }); err == nil {
+			t.Fatalf("unknown feature %s was accepted", unknown)
+		}
 	}
 	values["CONNECT_PERFVAR_FEATURE"] = "defer-timeout-resend"
 	config, err = loadPerfvarConfig(func(name string) string { return values[name] })
@@ -880,14 +886,6 @@ func TestPerfvarFeatureSelection(t *testing.T) {
 			field:    "FastPathSizeAwareAdmission",
 			target: func(settings *clientconnect.ClientSettings) any {
 				return settings.StreamManagerSettings.StreamBufferSettings.P2pTransportSettings
-			},
-		},
-		{
-			positive: perfvarFeatureLaneRule,
-			negative: perfvarFeatureNoLaneRule,
-			field:    "ReliableLaneProvenRecovery",
-			target: func(settings *clientconnect.ClientSettings) any {
-				return settings.SendBufferSettings
 			},
 		},
 	} {

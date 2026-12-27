@@ -3543,9 +3543,6 @@ func fullTunClientSettingsWithFeatures(
 		case perfvarFeatureFastPathSizeAware, perfvarFeatureNoFastPathSizeAware:
 			target, field = p2pSettings, "FastPathSizeAwareAdmission"
 			value = feature == perfvarFeatureFastPathSizeAware
-		case perfvarFeatureLaneRule, perfvarFeatureNoLaneRule:
-			target, field = settings.SendBufferSettings, "ReliableLaneProvenRecovery"
-			value = feature == perfvarFeatureLaneRule
 		case perfvarFeatureUdpTransferAck, perfvarFeatureUdpTransferNoAck:
 			// Applied to the provider and MultiClient settings together below.
 			continue
