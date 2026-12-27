@@ -33,6 +33,7 @@ func TestProviderEgressCountsPolicyKeySeparatesCountRules(t *testing.T) {
 		"url ratio exemption": func(s *EgressIndexSettings) {
 			s.OnlineUrlRatioCountryExemption = !s.OnlineUrlRatioCountryExemption
 		},
+		"failed in a row": func(s *EgressIndexSettings) { s.OnlineMaxFailedInARow = ProviderOnlineMaxFailedInARow },
 	} {
 		t.Run(name, func(t *testing.T) {
 			changed := *settings

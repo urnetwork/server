@@ -594,7 +594,7 @@ func storeProviderEgressHealth(
 						WHEN (`+providerHasUrlSecurityRecheckSql("cycle.client_id")+`) THEN `+
 				providerUrlProbeSecurityPacedAttemptSql("cycle", "$5",
 					providerUrlProbePacedAttemptSql("cycle", "$5", "$3", "recent.run_count < $6"))+`
-						WHEN recent.run_count >= $6 THEN `+providerUrlProbeRenewalAtSql("recent.oldest_run_at", "$5::timestamp")+`
+						WHEN recent.run_count >= $6 THEN `+providerUrlProbeQuotaFullDueAtSql("cycle.client_id", "recent.oldest_run_at", "$5::timestamp", "$5::timestamp")+`
 						ELSE `+providerUrlProbePacedAttemptSql("cycle", "$5", "$3", "recent.run_count < $6")+` END
 				FROM recent WHERE cycle.client_id = recent.client_id`,
 				health.ClientId, cycleStartedAt, health.OKCount, measuredTotal-measuredOk,
@@ -702,6 +702,17 @@ type ProviderEgressHealthCounts struct {
 	// (§12.3), nil for none; the whole window only.
 	PostQuantumPositiveAt *time.Time
 	PostQuantumNegativeAt *time.Time
+	// The newest runs of the general catalog, one after another, that carried
+	// nothing (provider_egress_failed_in_a_row.go), counted up to
+	// ProviderOnlineMaxFailedInARow, the same on the whole tally and on its
+	// general half: zero when the newest run carried, and while the rule that
+	// asks for them is off (EgressIndexSettings.OnlineMaxFailedInARow).
+	FailedInARow int
+	// What that count starts from, on the whole tally of the process that read
+	// the window: whether the newest general run carried nothing, and the
+	// newest that did carry, zero for none in the window.
+	stoppedCarrying bool
+	carriedAt       time.Time
 }
 
 // Whether the newest post-quantum outcome in the window is positive
@@ -828,7 +839,8 @@ func providerEgressHealthCountsSql() string {
 	return `SELECT client_id, MAX(measured_at), MIN(measured_at), SUM(ok_count), SUM(total_count),
 			MAX(measured_at) FILTER (WHERE ` + general + `), MIN(measured_at) FILTER (WHERE ` + general + `),
 			COALESCE(SUM(ok_count) FILTER (WHERE ` + general + `), 0), COALESCE(SUM(total_count) FILTER (WHERE ` + general + `), 0),` + countSql + fmt.Sprintf(`
-			MAX(measured_at) FILTER (WHERE pq_outcome = %d), MAX(measured_at) FILTER (WHERE pq_outcome = %d)`, providerEgressPqOutcomeSqlPositive, providerEgressPqOutcomeSqlNegative) + `
+			MAX(measured_at) FILTER (WHERE pq_outcome = %d), MAX(measured_at) FILTER (WHERE pq_outcome = %d),
+			MAX(measured_at) FILTER (WHERE (ok_count = 1 OR failed_later_legs <> 0) AND %s)`, providerEgressPqOutcomeSqlPositive, providerEgressPqOutcomeSqlNegative, general) + `
 			FROM (` + providerEgressHealthWindowSql() + `) AS evidence`
 }
 
@@ -872,6 +884,7 @@ func getProviderEgressHealthCountsSnapshot(ctx context.Context, clientIds []serv
 				var counts ProviderEgressHealthCounts
 				var generalMeasuredAt, generalFirstMeasuredAt *time.Time
 				var generalOkCount, generalTotal int
+				var generalCarriedAt *time.Time
 				general := &ProviderEgressHealthCounts{}
 				server.Raise(result.Scan(
 					&clientId,
@@ -896,7 +909,12 @@ func getProviderEgressHealthCountsSnapshot(ctx context.Context, clientIds []serv
 					&general.NegativeUdp,
 					&counts.PostQuantumPositiveAt,
 					&counts.PostQuantumNegativeAt,
+					&generalCarriedAt,
 				))
+				if generalCarriedAt != nil {
+					counts.carriedAt = *generalCarriedAt
+				}
+				counts.stoppedCarrying = generalMeasuredAt != nil && counts.carriedAt.Before(*generalMeasuredAt)
 				if generalTotal != counts.Total {
 					general.OKCount, general.Total = generalOkCount, generalTotal
 					if generalMeasuredAt != nil && generalFirstMeasuredAt != nil {
@@ -907,6 +925,9 @@ func getProviderEgressHealthCountsSnapshot(ctx context.Context, clientIds []serv
 				healthCounts[clientId] = counts
 			}
 		})
+		if 0 < egressIndexSettings().OnlineMaxFailedInARow {
+			addProviderEgressFailedInARow(ctx, conn, healthCounts, now)
+		}
 	})
 
 	return healthCounts, now

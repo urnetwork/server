@@ -6064,16 +6064,16 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 	// population of the location counts and the dashboard, from the evidence
 	// just loaded, by country and network, its margin held against the guard
 	// the last export published, whichever process ran it.
+	clientIdOnlineCountryCodes := map[server.Id]string{}
 	onlineSuccessBaseline := func() *providerOnlineSuccessBaseline {
-		clientIdCountryCodes := map[server.Id]string{}
 		clientIdNetworkIds := map[server.Id]server.Id{}
 		for _, row := range pendingScores {
 			if !row.score.NetworkOnly {
-				clientIdCountryCodes[row.score.ClientId] = normalizeCountryCode(row.egress.publishedCountryCode)
+				clientIdOnlineCountryCodes[row.score.ClientId] = normalizeCountryCode(row.egress.publishedCountryCode)
 				clientIdNetworkIds[row.score.ClientId] = row.score.NetworkId
 			}
 		}
-		return newProviderOnlineSuccessBaseline(countFilter, clientIdCountryCodes, clientIdNetworkIds, egressSettings, readProviderOnlineSuccessPreviousBaseline(ctx, "the score export"))
+		return newProviderOnlineSuccessBaseline(countFilter, clientIdOnlineCountryCodes, clientIdNetworkIds, egressSettings, readProviderOnlineSuccessPreviousBaseline(ctx, "the score export"))
 	}()
 	countFilter.onlineSuccessBaseline = onlineSuccessBaseline
 
@@ -6571,6 +6571,9 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 			emptyTargetCount,
 			len(departedTargets),
 		)
+		// The providers whose newest URL runs carried nothing
+		// (provider_egress_failed_in_a_row.go), as metrics only.
+		runProviderFailedInARowCount(ctx, countFilter, clientIdOnlineCountryCodes, egressSettings)
 	} else {
 		glog.Infof("[nclm]update err = %s\n", returnErr)
 	}
