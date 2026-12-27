@@ -213,6 +213,14 @@ tables:
       inside_time: api-13
       network_id: api-13
       outside_time: api-13
+  # the day a network's plan ended (owner decision 1504), a group of its own
+  network_plan_end:
+    group: plan-end
+    columns:
+      chosen: api-13
+      network_id: api-13
+      plan_end_time: api-13
+      unpaid_time: api-13
   network_acl_ack:
     group: MG2
     columns:
@@ -718,10 +726,12 @@ tables:
       network_id: api-3
       pending: api-3
       reauth_deadline: api-3
+      removal_wait_time: api-3
       rights: api-3
       role: api-3
       seat_wait_pending: api-3
       seat_wait_time: api-3
+      suspend_time: api-3
       user_id: api-3
   network_invite:
     group: MG6

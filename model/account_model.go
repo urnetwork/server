@@ -446,6 +446,9 @@ func removeNetworkWithAuthority(
 			removeNetworkQuotaStateInTx(ctx, tx, networkId)
 			removeNetworkBilledRegionInTx(ctx, tx, networkId)
 		}
+		if server.SidecarPlanEndLinked() {
+			removeNetworkPlanEndInTx(ctx, tx, networkId)
+		}
 		// §17.16's shares go with either of their networks
 		if server.SidecarMg6Linked() {
 			removeNetworkBridgeSharesInTx(ctx, tx, networkId)
