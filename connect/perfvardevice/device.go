@@ -13,7 +13,8 @@
 //   - the control: the device's configuration, then the readings of each page;
 //   - the application's packets, in SendPacketBatch's framing, both ways;
 //   - each of the device's dials to the platform and its API, which the test's
-//     process makes from the device's emulated access interface.
+//     process makes from the device's emulated access interface;
+//   - for each of them over TCP, what of it has left that interface.
 //
 // The program opens no socket but these.
 package perfvardevice
@@ -22,6 +23,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -68,6 +70,74 @@ type dialConn struct {
 	net.Conn
 	localAddress  net.Addr
 	remoteAddress net.Addr
+	// nil for datagrams
+	room *dialRoom
+}
+
+// The room in a dial's emulated socket. An H1 connection takes a message only
+// once its socket holds little that it has not sent (connect.TcpSocketRoom), and
+// it can ask only a socket of the system. So a dial's write waits in its place,
+// by the same limit. All that was written and has not left the phone counts, also
+// what is on its way to the test's process, which says what has left.
+type dialRoom struct {
+	sent            net.Conn
+	unsentByteCount int32
+
+	// one write at a time, as a socket takes them
+	stateLock        sync.Mutex
+	writtenByteCount uint32
+	sentByteCount    uint32
+	read             [4096]byte
+}
+
+// Waits for room, at most until the write's deadline or the end of the dial.
+func (self *dialRoom) wait() error {
+	for self.unsentByteCount <= int32(self.writtenByteCount-self.sentByteCount) {
+		n, err := self.sent.Read(self.read[:])
+		if err != nil {
+			return err
+		}
+		if n%4 != 0 {
+			return fmt.Errorf("%d bytes do not say what a dial has sent", n)
+		}
+		// the newest is the last
+		self.sentByteCount = binary.BigEndian.Uint32(self.read[n-4 : n])
+	}
+	return nil
+}
+
+func (self *dialConn) Write(b []byte) (int, error) {
+	if self.room == nil {
+		return self.Conn.Write(b)
+	}
+	self.room.stateLock.Lock()
+	defer self.room.stateLock.Unlock()
+	if err := self.room.wait(); err != nil {
+		return 0, err
+	}
+	n, err := self.Conn.Write(b)
+	self.room.writtenByteCount += uint32(n)
+	return n, err
+}
+
+func (self *dialConn) SetDeadline(deadline time.Time) error {
+	return errors.Join(self.Conn.SetReadDeadline(deadline), self.SetWriteDeadline(deadline))
+}
+
+func (self *dialConn) SetWriteDeadline(deadline time.Time) error {
+	if self.room != nil {
+		if err := self.room.sent.SetReadDeadline(deadline); err != nil {
+			return err
+		}
+	}
+	return self.Conn.SetWriteDeadline(deadline)
+}
+
+func (self *dialConn) Close() error {
+	if self.room != nil {
+		self.room.sent.Close()
+	}
+	return self.Conn.Close()
 }
 
 func (self *dialConn) LocalAddr() net.Addr  { return self.localAddress }
@@ -110,11 +180,18 @@ func dialThroughTest(ctx context.Context, socketPath string, network string, add
 	if err == nil {
 		err = connection.(*net.UnixConn).SetWriteBuffer(DialBufferByteCount)
 	}
+	var room *dialRoom
+	if unsentByteCount := connect.DefaultPlatformTransportSettings().TcpSocketBuffer.UnsentByteCount; err == nil && 0 < unsentByteCount && strings.HasPrefix(network, "tcp") {
+		var sent net.Conn
+		if sent, err = openConn(ctx, socketPath, &Hello{Kind: KindSent, LocalAddress: result.LocalAddress, Address: result.RemoteAddress}); err == nil {
+			room = &dialRoom{sent: sent, unsentByteCount: int32(unsentByteCount)}
+		}
+	}
 	if err != nil {
 		connection.Close()
 		return nil, err
 	}
-	return &dialConn{Conn: connection, localAddress: net.TCPAddrFromAddrPort(local), remoteAddress: net.TCPAddrFromAddrPort(remote)}, nil
+	return &dialConn{Conn: connection, localAddress: net.TCPAddrFromAddrPort(local), remoteAddress: net.TCPAddrFromAddrPort(remote), room: room}, nil
 }
 
 // The device's log, and the lines that say it drops new flows for its memory

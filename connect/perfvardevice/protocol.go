@@ -27,12 +27,17 @@ type Hello struct {
 	// a dial's
 	Network string `json:"network,omitempty"`
 	Address string `json:"address,omitempty"`
+	// with KindSent: the dial's own address, beside the one it reached
+	LocalAddress string `json:"local_address,omitempty"`
 }
 
 const (
 	KindControl = "control"
 	KindPackets = "packets"
 	KindDial    = "dial"
+	// What of a dial's bytes has left the phone: a big-endian uint32 each time
+	// that more has, which wraps as the packets' numbers do.
+	KindSent = "sent"
 )
 
 type DialResult struct {
