@@ -2,8 +2,8 @@
 
 package controller
 
-// §22.5's "declared sidecars get no Public contract, only sidecar_clients" (DESIGN.md
-// 20.8, plan-QUOTA-small-readings #14): CreateContract refuses a declared no-egress source
+// §22.5's "declared sidecars get no Public contract" (DESIGN.md 20.8,
+// plan-QUOTA-small-readings #14): CreateContract refuses a declared no-egress source
 // a Public contract in any network, from the owner row GetProvideRelationshipDetails reads
 // in its one query, and never records the route as rejected. MG0 holds the owner row, so
 // this runs under -tags sidecar_pending, through .stack/server-test.sh.
