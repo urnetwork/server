@@ -201,7 +201,10 @@ func TestEgressCountrySitesDrawSplit(t *testing.T) {
 		general, country float64
 		split            bool
 	}{
-		{general: 900, country: 100, split: true},
+		// only scored sites are drawn, so fewer country draws than the share, or
+		// none at all, are as designed
+		{general: 900, country: 100},
+		{general: 1000, country: 0},
 		{general: 100, country: 900, split: true},
 		{general: 520, country: 480},
 		{general: 300, country: 0},
@@ -214,6 +217,36 @@ func TestEgressCountrySitesDrawSplit(t *testing.T) {
 		}
 		if c.split && !strings.Contains(requireAlertClass(t, alerts, "egress-country-draw-split").Observed, "deviation_sigma=25.3") {
 			t.Fatalf("split deviation lost: %+v", alerts)
+		}
+	}
+}
+
+// The counter carries no country, so a share up to the largest of the listed
+// countries' is as designed and one above it is not; a post-quantum turn is general by
+// rule, is counted apart and moves no share.
+func TestEgressCountrySitesDrawSplitFollowsTheTurnShares(t *testing.T) {
+	for _, c := range []struct {
+		general, country float64
+		split            bool
+	}{
+		{general: 800, country: 200},
+		{general: 650, country: 350},
+		{general: 500, country: 500},
+		{general: 950, country: 50},
+		{general: 200, country: 800, split: true},
+	} {
+		fixture := healthyEgressCountryFixture()
+		fixture.catalog.turnShares = map[string]float64{"de": 0.2}
+		fixture.sources["general"], fixture.sources["country"], fixture.sources["general_post_quantum"] = c.general, c.country, 5000
+		alerts := fixture.run(t, nil)
+		if count := requireAlertClassCount(alerts, "egress-country-draw-split"); (count == 1) != c.split {
+			t.Fatalf("%.0f/%.0f: alerts = %+v", c.general, c.country, alerts)
+		}
+		if c.split && !strings.Contains(requireAlertClass(t, alerts, "egress-country-draw-split").Observed, "largest_configured_share=50.0%") {
+			t.Fatalf("the configured shares are not named: %+v", alerts)
+		}
+		if requireAlertClassCount(alerts, "egress-country-sites-unobservable") != 0 {
+			t.Fatalf("the post-quantum source is unknown: %+v", alerts)
 		}
 	}
 }

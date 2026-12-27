@@ -263,6 +263,8 @@ func (self *proxyTrafficMetrics) Collect(metrics chan<- prometheus.Metric) {
 			{reason: "connect_timeout", value: stats.ConnectTimeouts},
 			{reason: "request_dial_error", value: stats.RequestDialErrors},
 			{reason: "request_not_replayed", value: stats.RequestsNotReplayed},
+			{reason: "request_timeout", value: stats.RequestTimeouts},
+			{reason: "request_unsendable", value: stats.RequestsUnsendable},
 			{reason: "response_aborted", value: stats.ResponsesAborted},
 			{reason: "body_too_large", value: stats.BodiesTooLarge},
 			{reason: "upgrade_error", value: stats.UpgradeErrors},

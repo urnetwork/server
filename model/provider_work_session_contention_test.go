@@ -44,6 +44,7 @@ func TestProviderWorkSessionDistinctClientWritesDoNotQueueBehindLegacyWriter(t *
 			if distinctKeys != len(clientIds) {
 				t.Fatal("synthetic clients contain an advisory-key collision")
 			}
+			journalConnectionWritesInTx(ctx, tx)
 			for i, clientId := range clientIds {
 				server.RaisePgResult(tx.Exec(ctx, insertSql, clientId, connectionIds[i], server.NowUtc(), make([]byte, 32), f.handlerId))
 			}
@@ -52,6 +53,7 @@ func TestProviderWorkSessionDistinctClientWritesDoNotQueueBehindLegacyWriter(t *
 			held, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 			server.Raise(err)
 			defer rollbackCloseReportTestTransaction(ctx, held)
+			journalConnectionWritesInTx(ctx, held)
 			server.RaisePgResult(held.Exec(ctx, `UPDATE network_client_connection SET connected=false,disconnect_time=$2 WHERE connection_id=$1`, connectionIds[clientCount], server.NowUtc()))
 
 			jobs := make(chan int, clientCount)
@@ -69,6 +71,7 @@ func TestProviderWorkSessionDistinctClientWritesDoNotQueueBehindLegacyWriter(t *
 								// A failure bound also makes the old global bridge
 								// fail promptly while the barrier remains held.
 								server.RaisePgResult(tx.Exec(ctx, `SET LOCAL lock_timeout='2s'`))
+								journalConnectionWritesInTx(ctx, tx)
 								switch i % 4 {
 								case 0:
 									server.RaisePgResult(tx.Exec(ctx, insertSql, clientIds[i], server.NewId(), server.NowUtc(), make([]byte, 32), f.handlerId))

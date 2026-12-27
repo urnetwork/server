@@ -2,7 +2,6 @@
 package model
 
 import (
-	"errors"
 	"math"
 	"math/big"
 	"strings"
@@ -38,7 +37,8 @@ func TestNetEscrowMeanRejectsNegativeReports(t *testing.T) {
 	}
 }
 
-func TestNetEscrowSettlementOverflowDoesNotReleaseCredit(t *testing.T) {
+// The largest reports neither overflow nor debit more than the contract's size.
+func TestNetEscrowSettlementOverflowDebitsTheContractsSize(t *testing.T) {
 	testEnv := server.DefaultTestEnv()
 	testEnv.RerunCount = 0
 	testEnv.Run(t, func(t testing.TB) {
@@ -50,13 +50,22 @@ func TestNetEscrowSettlementOverflowDoesNotReleaseCredit(t *testing.T) {
 				(contract_id,party,used_transfer_byte_count,close_time,checkpoint)
 				VALUES($1,'source',$2,$3,false),($1,'destination',$2,$3,false)`,
 				contract.ContractId, ByteCount(math.MaxInt64), server.NowUtc()))
-			posts, closed, err := settleEscrowInTx(ctx, tx, contract.ContractId, ContractOutcomeSettled)
-			if !errors.Is(err, errContractInsufficientEscrow) || closed || len(posts) != 0 {
-				t.Errorf("overflow released spent credit: closed=%t posts=%d error=%v", closed, len(posts), err)
+			_, closed, err := settleEscrowInTx(ctx, tx, contract.ContractId, ContractOutcomeSettled)
+			if err != nil || !closed {
+				t.Errorf("the largest reports did not settle: closed=%t error=%v", closed, err)
 			}
 		}, server.TxReadCommitted, server.OptNoRetry())
-		if reserved := openEscrowReservedForBalances(ctx, []server.Id{f.balanceId})[f.balanceId].reserved; reserved != 700 {
-			t.Fatalf("oversized reports released reservation: %d", reserved)
+		if reserved := openEscrowReservedForBalances(ctx, []server.Id{f.balanceId})[f.balanceId].reserved; reserved != 0 {
+			t.Fatalf("the settled contract still reserves %d", reserved)
+		}
+		var spent ByteCount
+		server.Db(ctx, func(conn server.PgConn) {
+			server.Raise(conn.QueryRow(ctx, `SELECT start_balance_byte_count-balance_byte_count+COALESCE((
+				SELECT sum(debit_byte_count) FROM transfer_debit_journal WHERE balance_id=$1 AND NOT applied),0)::bigint
+				FROM transfer_balance WHERE balance_id=$1`, f.balanceId).Scan(&spent))
+		})
+		if spent != 700 {
+			t.Fatalf("the payer spent %d, want the contract's 700", spent)
 		}
 	})
 }

@@ -1229,8 +1229,8 @@ FROM failures GROUP BY task;
   increasing task error count intact. Only after the entire bounded batch has
   completed, with every successful sibling independently terminal-verified and
   stream-cleaned and every failure exclusively either an underfunded dispute
-  freshly verified still nonfinal or an exact escrow rejection whose existing
-  no-payout quarantine this attempt successfully claimed, fully posted, and
+  freshly verified still nonfinal or an exact escrow rejection whose fallback
+  close this attempt successfully claimed, fully posted, and
   independently terminal-verified/stream-cleaned, may the owning target request an explicit
   retry delay on that same pending task. An acknowledged raw cursor or sweep
   continuation selects a 2–4 second retry so healthy due rows beyond the completed
@@ -1238,8 +1238,9 @@ FROM failures GROUP BY task;
   selects 2–4 seconds; fewer, including zero, retains the existing 1–5 minute idle
   cadence. A scan continuation is bounded remaining work, not a terminal close.
   Selected candidates and unresolved rejected rows do not count as terminal
-  progress. Verified no-payout quarantines do count as terminal progress
-  but have their own `quarantined_accounting` count; they are never reported as
+  progress. Verified fallback closes do count as terminal progress: a contract
+  with a reservation is charged as at its deadline, one without has nothing to
+  pay. They have their own `quarantined_accounting` count; they are never reported as
   successful financial settlements. A dispute created during checkpoint finalization gets only one
   additional fresh state read after the exact typed escrow guard; healthy
   settlement adds no read and no financial operation is retried. Missing,
@@ -8966,8 +8967,10 @@ declares one, so an insert past its last partition fails. The registry's
 runway task (`maintain_partition_runway`, every 10 minutes) creates each
 family's ranges ahead, apart from any archive work, and catches up at once
 after downtime. This probe watches every registered family whose declaration
-names no dedicated probe (`RunwaySignal`): today `client_reliability` and
-`provider_egress_health_history`. The contract tables name §2.4h and
+names no dedicated probe (`RunwaySignal`): today `client_reliability`,
+`provider_egress_health_history` and `provider_egress_country_trial_tally`,
+whose insert without a partition loses the pair of a country site's trial and
+never the turn. The contract tables name §2.4h and
 `network_ping` names §2.19c. A family added to the registry is watched here
 without a monitor change.
 
@@ -9027,8 +9030,9 @@ drops through that task. Size is bounded only by those drops. This probe
 watches every registered family that drops ranges and names no dedicated probe
 (`RetentionSignal`): today `client_reliability` (10 days,
 `ClientReliabilityRetention`, the same cutoff §2.4g's
-`partition-retention-stuck` judges) and `provider_egress_health_history` (7
-days). The contract tables name §2.4i and
+`partition-retention-stuck` judges), `provider_egress_health_history` (7
+days) and `provider_egress_country_trial_tally` (7 days). The contract tables
+name §2.4i and
 `network_ping` names §2.19c.
 
 Check, on the §2.4p catalog read: a partition of the registry's own naming
@@ -20274,9 +20278,28 @@ generation-linked draw evidence stay an explicit, alerted coverage defect
 (`egress-country-provenance-missing`), never healthy country coverage.
 
 The URL-only contract in `FP2FIX.md` supersedes the historical full-run 13/13
-batch: normal draws use equal general/country sampling when both compatible
-pools are available. A missing country list is **not** provider failure or a
-new FP2 admission gate; general URL measurements remain valid while the
+batch: normal draws take a scored site of the country's list with at most the
+country's turn share (half, or the `turn_share` of its `country_lists` entry, in
+proportion to the scored sites) and the general list otherwise when both
+compatible pools are available; a post-quantum turn always draws the
+general list and is counted apart (`general_post_quantum`). A country site on
+probation is never drawn in place of a general one: a provider judged by fewer
+scored checks falls under the Online bar, or passes it, more easily by chance. A
+turn of the ordinary schedule loads one beside its own general load instead, with
+the same share as the chance (`urnetwork_url_probe_country_checks_total`); that
+load is no outcome, no history row and no part of the rolling quota, and is paired
+with the turn's general outcome in `provider_egress_country_trial_tally`, in a
+transaction of its own after the outcome's. The daily judgement counts a
+network's providers on its busiest day, never more than the week's distinct ones,
+so a site near the twenty it needs can graduate later, and a scored one can be
+demoted as worse later; a collapse and a TLS fault do not wait for that number.
+Only while `settings.country_checks`
+of the catalog is true are sites on probation loaded; while it is false or absent,
+nobody loads them and no turn is marked, so a country whose sites are all on
+probation counts its normal draws as `general_country_unavailable`. A check that
+goes wrong on the server costs the check alone and counts in
+`urnetwork_egress_country_check_step_failures_total`, by step. A missing country
+list is **not** provider failure or a new FP2 admission gate; general URL measurements remain valid while the
 country coverage gap stays visible. While TLS failures remain, 50% of draws
 come from the failed-URL pool; the normal half retains the general/country
 split. Security rechecks must not be miscounted as country sampling failures.
@@ -20304,7 +20327,7 @@ Alert PAGE if a country with an advertised usable list and due URL work has
 in two distinct consecutive probe cadences (advancing attempt ids or counters,
 not the same retained skip observed twice), or if generation-linked receipt
 evidence proves the implemented normal draw rule cannot produce the configured
-equal split. Do not call finite random imbalance a deterministic violation. Keep
+split. Do not call finite random imbalance a deterministic violation. Keep
 `source-unavailable` distinct from `stale` and from `unobservable`: some
 territories may have no defensible country-ranked data, but that is an
 explicit coverage gap, never invented sites. An unreadable manifest,
@@ -20341,8 +20364,9 @@ Implementation (15-minute cadence; `signal_egress_country_sites.go` and
   read-only query (`location_type = 'country'`, at most 512 codes);
 - the aggregate URL-draw receipts:
   `sum by (source) (increase(urnetwork_url_probe_sources_total{job="taskworker"}[6h]))`
-  for `general`, `country`, `general_country_unavailable` and
-  `security_recheck`, through one loopback Mimir read evaluated two minutes
+  for `general`, `country`, `general_country_unavailable`,
+  `security_recheck` and, from a Taskworker that reports it,
+  `general_post_quantum`, through one loopback Mimir read evaluated two minutes
   behind now, with per-slot freshness of the counter on every desired
   Taskworker slot. A disabled URL workflow (`provider_egress_probe.yml`) has no
   receipts to read.
@@ -20365,7 +20389,11 @@ codes and counts are rendered):
   global part stays as a guard and repeats within a list are what remain;
 - `egress-country-draw-split`: at least 400 country-eligible normal draws
   (`general` plus `country`) whose country share is six or more standard
-  deviations from an even split. Finite random imbalance stays quiet;
+  deviations above the largest turn share of the listed countries (the counter
+  carries no country, and only scored sites are drawn, so any smaller share, none
+  included, is as designed). Finite random imbalance stays quiet. A share lowered
+  in `qualityprobe.yml` fires it until the window holds only draws under the new
+  one;
 - `egress-country-provenance-missing`: the standing producer gap, emitted
   whenever the catalog reads: no source identity, source period, curation or
   load-verification time per list, and no pool-generation or per-country draw
@@ -50297,6 +50325,7 @@ lapsed (§22.9a).
 
 ```promql
 min by (wallet) (urnetwork_st_close_runway_epochs{env="main"})
+min by (wallet) (urnetwork_st_close_runway_highest_fee_epochs{env="main"})
 min by (authority) (urnetwork_st_close_horizon_remaining_epochs{env="main"})
 ```
 
@@ -50304,7 +50333,9 @@ Measured 2026-12-20: the USDC close wallet 0.149 epochs (inside the page
 line, silenced); the deposit signer 4.04, the root signer 26.6 and the SOL
 wallet 28.7 epochs; the campaign deposit cap 50 epochs. Thresholds (the
 Grafana rules): runway WARN under 3 epochs for an hour, PAGE under 1.5 for 10
-minutes, WARN unread for 6 hours after a reading in the last 3 days; horizons
+minutes, both also when a signer covers less than one epoch at the highest
+fees its transactions could charge, WARN unread for 6 hours after a reading in
+the last 3 days; horizons
 WARN within 60 days of lapsing, at a quarter of the cap left or 8 or fewer
 epochs, PAGE within 14 days, a twentieth of the cap or 2 or fewer epochs;
 treasury approval WARN within 60 days, PAGE within 14; make-up WARN on any
@@ -50313,6 +50344,9 @@ more failures in 2 hours.
 
 False-positive qualifier: runway is "at the current burn", so a one-off large
 deposit lowers it until the next reading; compare with the deposit schedule.
+The USDC wallet is priced at the newest swap, so a new swap moves it without a
+payment. A signer whose receipts no endpoint returns counts them at their
+highest fee, which the taskworker logs as `count at their highest fee`.
 False-negative qualifier: a wallet that never reported has no series, and the
 unread rule needs a reading in the last 3 days. Funding decisions are the
 owner's; the alert reports and does not decide.
@@ -53783,14 +53817,16 @@ Each resolver is asked the way a client asks it (connect
 `net_extender_network.go` `resolveDnsTxt`, `net_http_doh.go`):
 
 - DoH first: an RFC 8484 GET of a question with id 0, recursion desired and
-  an EDNS(0) OPT record of 1232 bytes. A client reads 16 KiB of the body
+  an EDNS(0) OPT record of 1232 bytes. A client takes only a body that is a
+  response to its question, whole or marked truncated
+  (`net_http_doh_answer.go`). It reads 16 KiB of the body
   (`maxDohResponseBytes`, a `LimitReader`), keeps the TXT records it parsed
   before a record the cut broke (`parseDohWire`), and keeps nothing of an
   answer that carries a policy extended DNS error (every DoH server the sdk
   names is a built-in endpoint, so that guard applies). The probe reads the
   body on to 64 KiB to count what the cut cost. A test runs connect's own
   `DohQueryTxt` against the same server and requires the same records, under
-  16 KiB and over it.
+  16 KiB and over it, and of a body that is no answer.
 - Plain DNS only when the client would fall back: when no DoH server of the
   region yields a TXT value. UDP, then TCP when truncated.
 - A region's resolvers are asked with the resolver's own /24 as the EDNS
@@ -53846,7 +53882,8 @@ Each (country, resolver) is judged on its own:
   it, or one with a value that does not decode, is judged as any other;
 - unreachable from here: no answer (to the TXT question nor, from a plain
   resolver, to the A question asked after it), a refusal, a server failure,
-  an HTTP or TLS failure. Some regional resolvers refuse foreign questions
+  an HTTP or TLS failure, or a DoH body that is no answer to the question
+  (`malformed`). Some regional resolvers refuse foreign questions
   (Electro on 11-12), so this is visibility only, never a fault. The resolver's
   identities hold their state (a clear hold), it is listed as
   `path_unreachable` in its region's alerts, and a region none of whose

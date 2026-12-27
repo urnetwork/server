@@ -180,3 +180,44 @@ func TestTransferCloseByteChunksRunWithoutJit(t *testing.T) {
 		}
 	})
 }
+
+// The provider rollup's hour reads its chunks as the byte sum does. Every chunk
+// read, the first and the resumed ones, runs in a transaction that turned JIT
+// off before it.
+func TestProviderTransferHourChunksRunWithoutJit(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		hourStart := providerTransferHourStart(server.NowUtc()).Add(-3 * time.Hour)
+		contractCount := 2*providerTransferRollupChunkSize + 333
+		seedTransferCloseTieWindow(t, ctx, hourStart, hourStart.Add(time.Hour), contractCount)
+
+		capture := newTransferCloseChunkJitCapture("provider_transfer_rollup")
+		var sum *providerTransferHourSum
+		func() {
+			scope, err := server.NewTestPgQueryScope(ctx, capture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := scope.Close(); err != nil {
+					t.Error(err)
+				}
+			}()
+			sum = walkProviderTransferHour(ctx, hourStart)
+		}()
+		if sum.contractCount != int64(contractCount+1) {
+			t.Fatalf("the hour holds %d contracts, want %d", sum.contractCount, contractCount+1)
+		}
+		if len(capture.reads) < 2 {
+			t.Fatalf("captured %d chunk reads, want a first and a resumed one", len(capture.reads))
+		}
+		for index, read := range capture.reads {
+			jit, jitSetting := explainTransferCloseChunkJit(t, ctx, read.transferCloseChunkJitStatement, read.settings)
+			if jit != nil || jitSetting != "off" || !read.inTx {
+				t.Fatalf("chunk read %d (in a transaction %t) ran with jit=%s and compiled %v", index, read.inTx, jitSetting, jit)
+			}
+		}
+	})
+}

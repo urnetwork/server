@@ -841,6 +841,9 @@ type providerEgressProbePass struct {
 	// Judges each URL turn against the latest turns of the pass's other
 	// providers. Every URL pass owns a new one; nil holds no turn back.
 	urlCommonMode *providerUrlProbeCommonMode
+	// The observation of a longer DNS limit a URL turn makes, nil for most
+	// turns (provider_url_probe_dns_long_limit.go); nil observes none.
+	urlDnsLongLimit func(ingest.DueProvider, *egresshealth.Pool) *providertunnel.UrlDnsLongLimit
 	// When a URL pass claims again after its turns end. Every URL pass sets it.
 	urlClaimGroup *providerUrlProbeClaimGroupSettings
 	// recordTally records one submitted run in the site tally the pool
@@ -1540,6 +1543,10 @@ func (self *providerEgressProbePass) runFullBatchObserved(
 	}
 	options := self.fullOptions
 	options.UrlProbe = self.urlProbes
+	if self.urlDnsLongLimit != nil && len(due) == 1 {
+		// a URL turn is a batch of one provider
+		options.TunnelConfig.DnsLongLimit = self.urlDnsLongLimit(due[0], poolSource())
+	}
 	if timing != nil {
 		options.TunnelConfig.SetupObservations = timing.setup
 		observer := options.ObserveTiming
@@ -2168,6 +2175,8 @@ func newProviderUrlProbePass(
 		recordTally:  newProviderEgressTallyRecorder(),
 		runFull:      fleetprobe.RunUrlProbes,
 		refreshFleet: providerUrlProbeFleetHeartbeat(args),
+
+		urlDnsLongLimit: newProviderUrlProbeDnsLongLimit,
 	}
 }
 

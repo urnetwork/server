@@ -107,6 +107,18 @@ func providerEgressCountsPolicyKey(
 	if err != nil {
 		panic(err)
 	}
-	sum := sha256.Sum256(append(encoded, nativeMinRuns...))
+	encoded = append(encoded, nativeMinRuns...)
+	// Beside the policy for the same reason: the number of runs in a row that
+	// takes a provider out of Online (egress_index.go, OnlineMaxFailedInARow).
+	// Off, it leaves the key as it is without the rule, so workers that do not
+	// have the rule yet share their snapshot with those that do.
+	if 0 < settings.OnlineMaxFailedInARow {
+		inARow, err := json.Marshal(settings.OnlineMaxFailedInARow)
+		if err != nil {
+			panic(err)
+		}
+		encoded = append(encoded, inARow...)
+	}
+	sum := sha256.Sum256(encoded)
 	return hex.EncodeToString(sum[:])
 }

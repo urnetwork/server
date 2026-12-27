@@ -186,6 +186,8 @@ type AuthorizationLease struct {
 	// the horizon timer and the recheck ticker wait on it, outside the
 	// runtime's timer heaps; nil gives each a sweep of its own
 	timerSweep *timersweep.Sweep
+	// under stateLock; it ends with ctx, however that ends
+	oldToken oldTokenConnection
 }
 
 // A recheck whose revocation check Redis did not answer: the credential was
@@ -319,6 +321,7 @@ func startAuthorizationLeaseUntil(ctx context.Context, credential *ByJwt, termin
 	// unknown.
 	leaseCtx, cancel := context.WithCancel(WithStateQuerySource(ctx, StateQueryUnknown))
 	lease := &AuthorizationLease{ctx: leaseCtx, cancel: cancel, state: authorizationLeaseState{deadline: deadline, generation: 1}, wake: make(chan struct{}, 1), terminal: terminal, credential: credential, closeTransport: closeTransport, publish: publish, retire: retire, check: check, started: start, admittedUnverified: unchecked, timerSweep: timerSweep}
+	lease.observeOldToken(server.NowUtc())
 	go lease.runTimer()
 	go lease.runChecks()
 	return lease, nil
@@ -347,6 +350,23 @@ func (self *AuthorizationLease) stop() {
 	self.state.closed = true
 	self.state.generation++
 	self.stateLock.Unlock()
+}
+
+// Counts the open connection among those with an old token (old_tokens.go), at
+// admission and at each recheck, since its token can expire while it is open.
+func (self *AuthorizationLease) observeOldToken(now time.Time) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.ctx.Err() == nil {
+		self.oldToken.observe(self.credential, now)
+	}
+}
+
+// Only once ctx is done, after which nothing counts the connection again.
+func (self *AuthorizationLease) endOldToken() {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.oldToken.end()
 }
 
 // Only after stop. A publication already on its way when the lease stopped can
@@ -394,6 +414,11 @@ func (self *AuthorizationLease) closeWithCause(code int) {
 // the wait is on the sweep, so the retirement comes at most a sweep tick after
 // the horizon, never before it.
 func (self *AuthorizationLease) runTimer() {
+	// also for a lease whose context ends without a Close
+	defer func() {
+		<-self.ctx.Done()
+		self.endOldToken()
+	}()
 	if self.terminal.IsZero() {
 		<-self.ctx.Done()
 		return
@@ -438,6 +463,7 @@ func (self *AuthorizationLease) runChecks() {
 		case <-retry:
 		}
 		retry = nil
+		self.observeOldToken(server.NowUtc())
 		start := time.Now()
 		self.stateLock.Lock()
 		generation, closed, check := self.state.generation, self.state.closed, self.check

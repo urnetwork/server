@@ -49,15 +49,29 @@ var wgClientsBySecretGauge = prometheus.NewGaugeVec(
 	[]string{"secret"},
 )
 
-// A peer whose stored secret does not open is left out: it is never added
-// without its secret. Any increase wants a look at proxy.yml's secrets.
-var wgUnusableSecretsCounter = prometheus.NewCounter(
+// What a delivery or a full sync leaves out, by reason, as in the
+// `[wg]... clients` log line. A client that is left out gets no answer to its
+// handshake, so nothing else says why. not_in_plan is the reason that a plan
+// refusal has at the other protocols (proxyDialReasonNotInPlan). Any increase of
+// secret_unreadable wants a look at proxy.yml's secrets: a peer is never added
+// without its secret.
+var wgClientsLeftOutCounter = prometheus.NewCounterVec(
 	prometheus.CounterOpts{
 		Namespace: "urnetwork",
 		Subsystem: "proxy",
-		Name:      "wg_unusable_secrets_total",
-		Help:      "WireGuard peers left out of a delivery or full sync because their shared secret could not be read",
+		Name:      "wg_clients_left_out_total",
+		Help:      "WireGuard clients left out of a delivery or full sync, by reason (no_config, wrong_server_key, credential, not_in_plan, secret_unreadable, address_taken); a full sync counts every client it leaves out again",
 	},
+	[]string{"reason"},
+)
+
+const (
+	wgLeftOutNoConfig         = "no_config"
+	wgLeftOutWrongServerKey   = "wrong_server_key"
+	wgLeftOutCredential       = "credential"
+	wgLeftOutNotInPlan        = proxyDialReasonNotInPlan
+	wgLeftOutSecretUnreadable = "secret_unreadable"
+	wgLeftOutAddressTaken     = "address_taken"
 )
 
 const (
@@ -208,7 +222,7 @@ func init() {
 	prometheus.MustRegister(server.NewH1PlusCollector("proxy", connect.H1FramerXlProtocol, defaultDeviceRpcH1PlusStats))
 	prometheus.MustRegister(wgPeersGauge)
 	prometheus.MustRegister(wgClientsBySecretGauge)
-	prometheus.MustRegister(wgUnusableSecretsCounter)
+	prometheus.MustRegister(wgClientsLeftOutCounter)
 	prometheus.MustRegister(wgDevicePeersGauge)
 	prometheus.MustRegister(wgPeerEvictionsGauge)
 	prometheus.MustRegister(wgPeerMissGauge)
@@ -874,8 +888,11 @@ func (self *httpServer) newHttpProxy() *proxy.HttpProxy {
 			proxyId,
 		)
 		if err != nil {
-			if errors.Is(err, errProxyDeviceNotFound) {
-				return nil, newProxyDialError(proxyDialReasonUnknownProxy, proxy.NewConnectRefusal(proxy.ConnectRefusalUnknownProxy, err))
+			// a proxy whose configuration or client was removed is answered
+			// as one that does not exist: no retry brings it back
+			// (proxy_gone.go)
+			if proxyDeviceGone(err) {
+				return nil, newProxyDialError(proxyDialReasonUnknownProxy, proxy.NewConnectRefusal(proxy.ConnectRefusalUnknownProxy, errProxyDeviceNotFound))
 			}
 			// answered 502 at once, with the retry time in the body: a retry
 			// within the connect budget would come too soon to be admitted
@@ -1507,7 +1524,17 @@ func (self *wgServer) logClientCounts(op string, applied int, removed int, count
 	presharedCount := self.wgProxy.PresharedClientCount()
 	wgClientsBySecretGauge.WithLabelValues(wgSecretLabelYes).Set(float64(presharedCount))
 	wgClientsBySecretGauge.WithLabelValues(wgSecretLabelNo).Set(float64(max(0, peerCount-presharedCount)))
-	wgUnusableSecretsCounter.Add(float64(counts.secretUnreadable))
+	for reason, count := range map[string]int{
+		wgLeftOutNoConfig:         counts.noWgConfig,
+		wgLeftOutWrongServerKey:   counts.publicKeyMismatch,
+		wgLeftOutCredential:       counts.invalidAuthToken,
+		wgLeftOutNotInPlan:        counts.notEntitled,
+		wgLeftOutSecretUnreadable: counts.secretUnreadable,
+		wgLeftOutAddressTaken:     counts.aliasCollisions,
+	} {
+		// at zero too, so that every reason has a series from the first load on
+		wgClientsLeftOutCounter.WithLabelValues(reason).Add(float64(count))
+	}
 	devicePeerCount := self.wgProxy.PeerCount()
 	wgDevicePeersGauge.Set(float64(devicePeerCount))
 	glog.Infof(

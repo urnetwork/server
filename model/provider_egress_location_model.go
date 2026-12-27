@@ -37,6 +37,10 @@ type ProviderEgressRules struct {
 	// URL turns release their tunnel before waiting for these durable intervals.
 	UrlSuccessIntervalSeconds int `yaml:"url_success_interval_seconds" json:"url_success_interval_seconds"`
 	UrlFailureIntervalSeconds int `yaml:"url_failure_interval_seconds" json:"url_failure_interval_seconds"`
+	// When a quota-full provider with a good record is looked at again after a
+	// run that carried nothing (provider_url_probe_second_look.go). Zero, the
+	// default, is its ordinary renewal, and the way back.
+	UrlSecondLookSeconds int `yaml:"url_second_look_seconds" json:"url_second_look_seconds,omitempty"`
 	// Operator-attested retirement of old completion writers; zero keeps the
 	// old order. Exact rolling priority starts only after another four hours.
 	UrlCompletedRunPrioritySince time.Time `yaml:"url_completed_run_priority_since" json:"url_completed_run_priority_since,omitzero"`
@@ -111,6 +115,9 @@ func (self ProviderEgressRules) Validate() error {
 	}
 	if self.UrlFailureIntervalSeconds >= int(ProviderEgressProbeRefreshAge/time.Second) {
 		problems = append(problems, "URL failure retry must remain inside the four-hour cycle")
+	}
+	if self.UrlSecondLookSeconds < 0 || int(ProviderUrlProbeRenewalSpacing/time.Second) <= self.UrlSecondLookSeconds {
+		problems = append(problems, fmt.Sprintf("url_second_look_seconds %d must not be negative and must stay under the renewal spacing", self.UrlSecondLookSeconds))
 	}
 	if self.DarkConsecutiveFailures < 1 {
 		problems = append(problems, fmt.Sprintf("dark_consecutive_failures %d must be at least 1", self.DarkConsecutiveFailures))
@@ -731,12 +738,13 @@ func GetFreshProviderEgressLocationForConnection(
 	return e
 }
 
-// GetLocation returns the canonical location row, or nil, with the city,
+// GetLocation returns the canonical location row, the one it was merged into
+// for an id whose row was merged away, or nil, with the city,
 // region and country rows it is filed under: their ids, names and GeoNames ids
 // (connect/GEOMAP.md §4.2), and the row's own coordinates. The ids of a
 // granularity the row does not reach stay zero -- a country row has no city.
 func GetLocation(ctx context.Context, locationId server.Id) *Location {
-	return getLocationWhere(ctx, "location.location_id = $1", locationId)
+	return GetLocations(ctx, []server.Id{locationId})[locationId]
 }
 
 // The attempt backoff over the provider_egress_probe_attempt row named alias:

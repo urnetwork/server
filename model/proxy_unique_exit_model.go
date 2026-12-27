@@ -751,8 +751,9 @@ func UniqueExitProviderSpecs(location *sdk.ConnectLocation) ([]*ProviderSpec, er
 
 // UniqueExitLocationSpecs turns a proxy's exit_location_ids into the provider
 // specs its exits are drawn from: any of the named countries, regions or
-// cities, for example the states of a coast. Each id must name a location,
-// and at most MaxExitLocationIds may be given.
+// cities, for example the states of a coast. Each id must name a location, one
+// whose row was merged away the one it was merged into, and at most
+// MaxExitLocationIds may be given.
 func UniqueExitLocationSpecs(ctx context.Context, locationIds []server.Id, settings *UniqueExitSettings) ([]*ProviderSpec, error) {
 	if len(locationIds) == 0 {
 		return nil, errors.New("exit_location_ids names no location.")
@@ -760,22 +761,18 @@ func UniqueExitLocationSpecs(ctx context.Context, locationIds []server.Id, setti
 	if settings.MaxExitLocationIds < len(locationIds) {
 		return nil, fmt.Errorf("exit_location_ids may name at most %d locations.", settings.MaxExitLocationIds)
 	}
-	unique := []server.Id{}
+	locations := GetLocations(ctx, locationIds)
 	seen := map[server.Id]bool{}
+	specs := make([]*ProviderSpec, 0, len(locationIds))
 	for _, locationId := range locationIds {
-		if !seen[locationId] {
-			seen[locationId] = true
-			unique = append(unique, locationId)
-		}
-	}
-	locations := GetLocations(ctx, unique)
-	specs := make([]*ProviderSpec, 0, len(unique))
-	for _, locationId := range unique {
-		if location, ok := locations[locationId]; !ok || location == nil {
+		location, ok := locations[locationId]
+		if !ok || location == nil {
 			return nil, fmt.Errorf("exit_location_ids names an unknown location: %s.", locationId)
 		}
-		id := locationId
-		specs = append(specs, &ProviderSpec{LocationId: &id})
+		if !seen[location.LocationId] {
+			seen[location.LocationId] = true
+			specs = append(specs, &ProviderSpec{LocationId: &location.LocationId})
+		}
 	}
 	return specs, nil
 }
@@ -817,6 +814,18 @@ func drawUniqueExitCandidates(
 	now time.Time,
 	want int,
 ) ([]*uniqueExitCandidate, error) {
+	// A place kept by an id whose row was merged away since is drawn as the row
+	// it was merged into, by the table: the search follows its process's
+	// location directory, which can be older than the merge or not loaded yet,
+	// and a strict draw by the merged id then finds nothing. It is drawn by the
+	// merged id as well: until the next score export after the merge, the
+	// providers of the merged row are still listed under that id alone.
+	drawSpecs := getKeptLocationSpecs(ctx, specs)
+	for i, spec := range specs {
+		if drawSpecs[i] != spec {
+			drawSpecs = append(drawSpecs, spec)
+		}
+	}
 	excluded := map[server.Id]bool{}
 	excludeList := []server.Id{}
 	exclude := func(clientId server.Id) {
@@ -842,7 +851,7 @@ func drawUniqueExitCandidates(
 	seenKeys := map[string]bool{}
 	var drawErr error
 	for draw := 0; draw < settings.CandidateDraws && preferredCount < want; draw += 1 {
-		providers, err := source(clientSession, specs, excludeList, settings.CandidateCount, exitClass)
+		providers, err := source(clientSession, drawSpecs, excludeList, settings.CandidateCount, exitClass)
 		if err != nil {
 			drawErr = err
 			break

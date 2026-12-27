@@ -6,10 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/urnetwork/server/qualityprobe/download"
 )
 
 // The server's destination pool: its wire format, fetching it, and refusing
@@ -47,6 +51,17 @@ type Pool struct {
 	// Country targets are disjoint from the general catalog. Absence is a
 	// catalog coverage gap, not a provider failure or an additional FP2 gate.
 	Countries map[string][]Destination `json:"countries,omitempty"`
+	// Country lists that take another share of the turns than
+	// DefaultCountryTurnShare (qualityprobe.yml country_lists), for no country of
+	// Countries. They have a field of their own because a prober that predates
+	// shares ignores it, and so never draws half of the turns of a country with
+	// very many providers from such a list, which would load its sites too much.
+	CountryLists map[string]CountryList `json:"country_lists,omitempty"`
+	// The country sites that are not scored yet. They are never drawn in place
+	// of a destination: a turn the claim marked for it loads one beside its own
+	// load, with the list's turn share as the chance (url_country_check.go). A
+	// prober that predates the field loads none of them.
+	CountryChecks map[string]CountryList `json:"country_checks,omitempty"`
 	// What every request carries. An empty UserAgent means the
 	// default (see RequestProfile.orDefault).
 	Profile        RequestProfile  `json:"profile"`
@@ -56,6 +71,11 @@ type Pool struct {
 	// defaults is served, so a pool without any keeps its version; a prober
 	// that predates the field ignores it, as it does any unknown field.
 	CountrySettings map[string]CountrySettings `json:"country_settings,omitempty"`
+	// The files a marked turn's download loads a part of (package download),
+	// one drawn at random for each turn. They are no destinations: loading one
+	// never decides an outcome. Served only when the deployment names some, so
+	// a pool without any keeps its version, and a turn then makes no download.
+	Downloads []download.Target `json:"downloads,omitempty"`
 }
 
 // One country's probe settings. Every field's zero value is the default.
@@ -66,6 +86,51 @@ type CountrySettings struct {
 	// family, and its URLs are judged on their HTTPS legs alone; the legs not
 	// made are counted as country_disabled, never as failures.
 	UdpProbes *bool `json:"udp_probes,omitempty"`
+}
+
+// One country's list with the share of turns it takes.
+type CountryList struct {
+	// The share of the normal turns of the country's providers drawn from the
+	// list (CountryTurnShareValid).
+	TurnShare    float64       `json:"turn_share"`
+	Destinations []Destination `json:"destinations"`
+}
+
+// Whether share can be a country's turn share: some of the normal turns, and
+// at most the default half, since the general list, the one whose outcomes are
+// scored from the start, keeps at least the other half.
+func CountryTurnShareValid(share float64) bool {
+	return 0 < share && share <= DefaultCountryTurnShare
+}
+
+// The country's list and the share of its providers' normal turns drawn from
+// it, whichever field serves it; no list has the default share, which then
+// draws nothing.
+func (self *Pool) CountryList(country string) ([]Destination, float64) {
+	if self == nil {
+		return nil, DefaultCountryTurnShare
+	}
+	country = strings.ToLower(strings.TrimSpace(country))
+	if list, ok := self.CountryLists[country]; ok {
+		return list.Destinations, list.TurnShare
+	}
+	return self.Countries[country], DefaultCountryTurnShare
+}
+
+// Every country site the pool serves, by country, scored or not.
+func (self *Pool) CountrySites() map[string][]Destination {
+	sites := map[string][]Destination{}
+	if self == nil {
+		return sites
+	}
+	maps.Copy(sites, self.Countries)
+	for country, list := range self.CountryLists {
+		sites[country] = list.Destinations
+	}
+	for country, list := range self.CountryChecks {
+		sites[country] = slices.Concat(sites[country], list.Destinations)
+	}
+	return sites
 }
 
 // Whether the country disables UDP probes. An unknown or empty country
@@ -171,6 +236,16 @@ func ValidateDestinations(dests []Destination) error {
 	return nil
 }
 
+// The country's sites that are not scored yet, and the share of its providers'
+// marked turns that load one of them; no list draws nothing.
+func (self *Pool) CountryCheckList(country string) ([]Destination, float64) {
+	if self == nil {
+		return nil, 0
+	}
+	list := self.CountryChecks[strings.ToLower(strings.TrimSpace(country))]
+	return list.Destinations, list.TurnShare
+}
+
 // Whether a country key is one the prober matches a provider's country to: a
 // lower-case ISO 3166-1 alpha-2 code.
 func CountryCodeValid(country string) bool {
@@ -196,6 +271,9 @@ func ValidatePool(pool *Pool) error {
 			return fmt.Errorf("country settings key %q must be a lower-case two-letter code", country)
 		}
 	}
+	if err := download.ValidateTargets(pool.Downloads); err != nil {
+		return err
+	}
 	hosts := map[string]bool{}
 	names := map[string]bool{}
 	for _, destination := range pool.Destinations {
@@ -203,7 +281,26 @@ func ValidatePool(pool *Pool) error {
 		hosts[strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")] = true
 		names[destination.Name] = true
 	}
-	for country, destinations := range pool.Countries {
+	for country, list := range pool.CountryLists {
+		if _, twice := pool.Countries[country]; twice {
+			return fmt.Errorf("country %s has two lists", country)
+		}
+		if !CountryTurnShareValid(list.TurnShare) {
+			return fmt.Errorf("country %s: turn_share %v must be above 0 and at most %v", country, list.TurnShare, DefaultCountryTurnShare)
+		}
+	}
+	for country, list := range pool.CountryChecks {
+		if !CountryTurnShareValid(list.TurnShare) {
+			return fmt.Errorf("country %s: turn_share %v of its unscored sites must be above 0 and at most %v", country, list.TurnShare, DefaultCountryTurnShare)
+		}
+		scored, _ := pool.CountryList(country)
+		for _, destination := range list.Destinations {
+			if slices.ContainsFunc(scored, func(other Destination) bool { return other.Name == destination.Name }) {
+				return fmt.Errorf("country %s: %q is both scored and not", country, destination.Name)
+			}
+		}
+	}
+	for country, destinations := range pool.CountrySites() {
 		if len(country) != 2 || country[0] < 'a' || country[0] > 'z' || country[1] < 'a' || country[1] > 'z' {
 			return errors.New("country catalog key must be a lower-case two-letter code")
 		}

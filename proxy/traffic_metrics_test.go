@@ -38,13 +38,13 @@ func TestProxyIngressCollectorExportsCompleteBoundedLibrarySnapshots(t *testing.
 			active: 2,
 		},
 		proxyMetricsHttpSource{
-			stats:  proxylib.HttpStatsSnapshot{ConnectClientsGone: 7, ResponsesAborted: 11, ConnectTimeouts: 13, DialRefusedReset: 17, DialRefusedUnavailable: 19},
+			stats:  proxylib.HttpStatsSnapshot{ConnectClientsGone: 7, ResponsesAborted: 11, ConnectTimeouts: 13, DialRefusedReset: 17, DialRefusedUnavailable: 19, RequestTimeouts: 31, RequestsUnsendable: 37},
 			active: 4,
 		},
 	)
 	families := gatherProxyMetricFamilies(t, registry)
-	if got := len(families["urnetwork_proxy_ingress_events_total"].Metric); got != 28 {
-		t.Fatalf("bounded ingress event series = %d, want 28", got)
+	if got := len(families["urnetwork_proxy_ingress_events_total"].Metric); got != 30 {
+		t.Fatalf("bounded ingress event series = %d, want 30", got)
 	}
 	if got := proxyMetricValue(t, families, "urnetwork_proxy_ingress_events_total", map[string]string{"protocol": "socks", "reason": "connect_dial_error"}); got != 3 {
 		t.Fatalf("SOCKS connect dial errors = %v, want 3", got)
@@ -64,6 +64,12 @@ func TestProxyIngressCollectorExportsCompleteBoundedLibrarySnapshots(t *testing.
 	}
 	if got := proxyMetricValue(t, families, "urnetwork_proxy_ingress_events_total", map[string]string{"protocol": "http", "reason": "connect_timeout"}); got != 13 {
 		t.Fatalf("HTTP connect timeouts = %v, want 13", got)
+	}
+	if got := proxyMetricValue(t, families, "urnetwork_proxy_ingress_events_total", map[string]string{"protocol": "http", "reason": "request_timeout"}); got != 31 {
+		t.Fatalf("HTTP request timeouts = %v, want 31", got)
+	}
+	if got := proxyMetricValue(t, families, "urnetwork_proxy_ingress_events_total", map[string]string{"protocol": "http", "reason": "request_unsendable"}); got != 37 {
+		t.Fatalf("HTTP unsendable requests = %v, want 37", got)
 	}
 	if got := proxyMetricValue(t, families, "urnetwork_proxy_ingress_events_total", map[string]string{"protocol": "http", "reason": "dial_refused_reset"}); got != 17 {
 		t.Fatalf("HTTP reset refusals = %v, want 17", got)

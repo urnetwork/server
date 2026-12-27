@@ -311,8 +311,7 @@ func TestStripeCardFailuresCountForTheNetworkOfTheCustomer(t *testing.T) {
 	}
 }
 
-// A declined Link is a card check: its decline is its card's, and the trial
-// card check authorizes Link too (stripeTrialCheckAuthorizes). Before, the
+// A declined Link is a card check: its decline is its card's. Before, the
 // watch dropped every Link failure as if it were a bank debit, so a burst of
 // declined Links neither held the network nor closed its Checkout session.
 func TestStripeCardFailuresCountADeclinedLink(t *testing.T) {

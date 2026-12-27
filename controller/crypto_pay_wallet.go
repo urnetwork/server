@@ -323,9 +323,19 @@ type cryptoRpcError struct {
 	Method  string
 	Code    int
 	Message string
+	// the HTTP status it came with
+	StatusCode int
+	// how long the answer's Retry-After asks to wait, zero without one
+	RetryAfter time.Duration
+	// why the call was refused, for a 429 (cryptoRpcRefusalReason): our own
+	// words, which its text has in place of the message
+	reason string
 }
 
 func (self *cryptoRpcError) Error() string {
+	if self.StatusCode == http.StatusTooManyRequests {
+		return fmt.Sprintf("%s: rpc error %d (http status %d: %s)", self.Method, self.Code, self.StatusCode, self.reason)
+	}
 	return fmt.Sprintf("%s: rpc error %d: %s", self.Method, self.Code, self.Message)
 }
 
@@ -373,15 +383,24 @@ type cryptoRpcStatusError struct {
 	// the call's JSON-RPC method
 	Method     string
 	StatusCode int
+	// how long the answer's Retry-After asks to wait, zero without one
+	RetryAfter time.Duration
 	// the body was no JSON-RPC envelope at all
 	undecodable bool
+	// why the call was refused, for a 4xx (cryptoRpcRefusalReason): our own
+	// words, never the body's
+	reason string
 }
 
 func (self *cryptoRpcStatusError) Error() string {
-	if self.undecodable {
-		return fmt.Sprintf("%s: undecodable answer (http status %d)", self.Method, self.StatusCode)
+	status := fmt.Sprintf("http status %d", self.StatusCode)
+	if self.reason != "" {
+		status = fmt.Sprintf("%s: %s", status, self.reason)
 	}
-	return fmt.Sprintf("%s: http status %d", self.Method, self.StatusCode)
+	if self.undecodable {
+		return fmt.Sprintf("%s: undecodable answer (%s)", self.Method, status)
+	}
+	return fmt.Sprintf("%s: %s", self.Method, status)
 }
 
 // Whether err is a read (cryptoRpcReadMethods) that failed on the way rather
@@ -503,19 +522,41 @@ func (self *cryptoRpcClient) call(ctx context.Context, method string, params any
 	// or 500, and the same json envelope in the body. Anything that does not
 	// decode as an envelope (a 503 queue-full text, an html 404) is the status.
 	var rpcResponse cryptoRpcResponse
+	statusError := func(undecodable bool) *cryptoRpcStatusError {
+		statusErr := &cryptoRpcStatusError{
+			Method:      method,
+			StatusCode:  response.status,
+			RetryAfter:  response.retryAfter,
+			undecodable: undecodable,
+		}
+		if http.StatusBadRequest <= response.status && response.status < http.StatusInternalServerError {
+			statusErr.reason = cryptoRpcRefusalReason(response.body)
+		}
+		return statusErr
+	}
 	decoder := json.NewDecoder(bytes.NewReader(response.body))
 	decoder.UseNumber()
 	if err := decoder.Decode(&rpcResponse); err != nil {
 		if response.status != http.StatusOK {
-			return &cryptoRpcStatusError{Method: method, StatusCode: response.status, undecodable: true}
+			return statusError(true)
 		}
 		return fmt.Errorf("%s: undecodable answer (http status %d)", method, response.status)
 	}
 	if rpcResponse.Error != nil {
-		return &cryptoRpcError{Method: method, Code: rpcResponse.Error.Code, Message: rpcResponse.Error.Message}
+		rpcErr := &cryptoRpcError{
+			Method:     method,
+			Code:       rpcResponse.Error.Code,
+			Message:    rpcResponse.Error.Message,
+			StatusCode: response.status,
+			RetryAfter: response.retryAfter,
+		}
+		if response.status == http.StatusTooManyRequests {
+			rpcErr.reason = cryptoRpcRefusalReason(response.body)
+		}
+		return rpcErr
 	}
 	if response.status != http.StatusOK {
-		return &cryptoRpcStatusError{Method: method, StatusCode: response.status}
+		return statusError(false)
 	}
 	if result == nil {
 		return nil
@@ -532,6 +573,8 @@ func (self *cryptoRpcClient) call(ctx context.Context, method string, params any
 type cryptoRpcHttpResponse struct {
 	status int
 	body   []byte
+	// how long its Retry-After asks to wait, zero without one
+	retryAfter time.Duration
 }
 
 // Sends one call's request, answering a digest challenge when one comes back.
@@ -666,7 +709,11 @@ func (self *cryptoRpcClient) postOnce(ctx context.Context, method string, body [
 		}
 		return nil, challenge, nil
 	}
-	return &cryptoRpcHttpResponse{status: response.StatusCode, body: responseBody}, "", nil
+	return &cryptoRpcHttpResponse{
+		status:     response.StatusCode,
+		body:       responseBody,
+		retryAfter: cryptoRpcRetryAfter(response.Header.Get("Retry-After"), time.Now()),
+	}, "", nil
 }
 
 func basicAuthValue(user string, password string) string {

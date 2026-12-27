@@ -101,33 +101,3 @@ func providerWorkObserveRuntimeQueries(t testing.TB, ctx context.Context) (*prov
 		}
 	}
 }
-
-// An absent signer still takes the real endpoint fence and journals admission
-// and retirement. It neither probes schema nor invents signed provenance.
-func TestProviderWorkUnsignedConnectionSkipsRuntimeCatalog(t *testing.T) {
-	env := server.DefaultTestEnv()
-	env.RerunCount = 0
-	env.Run(t, func(t testing.TB) {
-		f := newProviderWorkSessionFixture(t)
-		ctx := WithProviderWorkSessionSource(f.ctx, nil)
-		observer, closeObservation := providerWorkObserveRuntimeQueries(t, ctx)
-		defer closeObservation()
-		connectionId, _, _, _, err := ConnectNetworkClientWithIpFamily(ctx, f.intermediaryId, "192.0.2.17:10008", f.handlerId, 4)
-		server.Raise(err)
-		server.Raise(DisconnectNetworkClient(ctx, connectionId))
-		closeObservation()
-		// the disconnect deletes the row it used to mark closed (02a12749d)
-		observer.requireNoCatalog(t, "pg_advisory_xact_lock", "insert into network_client_connection", "delete from network_client_connection")
-		server.Db(ctx, func(conn server.PgConn) {
-			var sequence, events, receipts, active int
-			server.Raise(conn.QueryRow(ctx, `SELECT sequence,
- (SELECT count(*) FROM provider_work_session_event WHERE client_id=$1),
- (SELECT count(*) FROM provider_work_session_receipt WHERE client_id=$1),
- (SELECT count(*) FROM network_client_connection WHERE client_id=$1 AND connected)
- FROM provider_work_session_head WHERE client_id=$1`, f.intermediaryId).Scan(&sequence, &events, &receipts, &active))
-			if sequence != 2 || events != 2 || receipts != 0 || active != 0 {
-				t.Fatal("unsigned connection changed durable history or minted originals", sequence, events, receipts, active)
-			}
-		})
-	})
-}

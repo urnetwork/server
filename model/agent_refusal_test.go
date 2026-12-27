@@ -47,7 +47,7 @@ func TestRefusalsOfferAnAgentNoUrPro(t *testing.T) {
 		},
 		"a plan without hosted proxies": {
 			refusal:      hostedProxyProRequiredRefusal(),
-			message:      "Hosted proxies, including the browser extension, are part of Pro. Get Pro at ur.io. Running many proxies? Ask about the Embed plan: ur.io/embed",
+			message:      "Hosted proxies and the browser extension come with UR Pro, together with 10 TiB a month. Get UR Pro at ur.io. Running many proxies? Ask about the Embed plan: ur.io/embed",
 			agentMessage: "Hosted proxies need a plan that this network doesn't have. A person can add a plan at https://ur.io. For many proxies, ask about the Embed plan at https://ur.io/embed.",
 		},
 	} {
