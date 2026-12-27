@@ -110,16 +110,13 @@ func finishBw6Cleanup(ctx context.Context, t testing.TB, phone *bwApp, before fu
 	}
 }
 
-// The entries of a network's log after version, by their kinds, but those that come on their own time whatever a Done
-// does, which the close takes wherever they stand (authorityRecord): the service's ticks, a device's listeners repo ten
-// seconds after it knows what it serves, the vault an app makes for its member, and a device's own seat as an admin of
-// the mailbox at mailboxId.
-func bw6FiledSince(entries []*caseHeardEntry, version uint64, mailboxId sidecar.Id) ([]string, error) {
+// The entries of a network's log, by their kinds, but those that come on their own time whatever a Done does, which the
+// close takes wherever they stand (authorityRecord): the service's ticks, a device's listeners repo ten seconds after it
+// knows what it serves, the vault an app makes for its member, and a device's own seat as an admin of the mailbox at
+// mailboxId.
+func bw6Filed(entries []*sidecar.BridgeConfigEntry, mailboxId sidecar.Id) ([]string, error) {
 	filed := []string{}
 	for _, each := range entries {
-		if each.N <= version {
-			continue
-		}
 		entry, signed := &bridge.AuthEntry{}, &bridge.Signed{}
 		if err := proto.Unmarshal(each.EntryBytes, entry); err != nil {
 			return nil, fmt.Errorf("entry %d: %w", each.N, err)
@@ -163,15 +160,15 @@ func bw6FiledSince(entries []*caseHeardEntry, version uint64, mailboxId sidecar.
 }
 
 // What comes on its own time beside a Done is told from what the Done files, whichever of them stands first.
-func TestBw6FiledSinceTellsADoneFromWhatComesOnItsOwnTime(t *testing.T) {
+func TestBw6FiledTellsADoneFromWhatComesOnItsOwnTime(t *testing.T) {
 	mailboxId, blockId, phoneId, laptopId := sidecar.NewId(), sidecar.NewId(), sidecar.NewId(), sidecar.NewId()
-	entries := []*caseHeardEntry{}
+	entries := []*sidecar.BridgeConfigEntry{}
 	add := func(kind uint32, body []byte) {
 		entry, err := proto.Marshal(&bridge.AuthEntry{N: uint64(len(entries) + 1), Kind: kind, Body: body})
 		if err != nil {
 			t.Fatal(err)
 		}
-		entries = append(entries, &caseHeardEntry{BridgeConfigEntry: &sidecar.BridgeConfigEntry{N: uint64(len(entries) + 1), EntryBytes: entry}})
+		entries = append(entries, &sidecar.BridgeConfigEntry{N: uint64(len(entries) + 1), EntryBytes: entry})
 	}
 	sign := func(signedType bridge.SignedType, statement proto.Message) {
 		body, err := proto.Marshal(statement)
@@ -190,15 +187,15 @@ func TestBw6FiledSinceTellsADoneFromWhatComesOnItsOwnTime(t *testing.T) {
 	create := func(kind protocol.RepoKind) {
 		sign(bridge.SignedType_SIGNED_REPO_CREATE, &protocol.RepoCreate{Kind: kind})
 	}
-	check := func(version uint64, want ...string) {
+	check := func(after int, want ...string) {
 		t.Helper()
-		if filed, err := bw6FiledSince(entries, version, mailboxId); err != nil || !slices.Equal(filed, want) {
-			t.Errorf("after entry %d of %d the log reads %v %v, not %v", version, len(entries), filed, err, want)
+		if filed, err := bw6Filed(entries[after:], mailboxId); err != nil || !slices.Equal(filed, want) {
+			t.Errorf("after entry %d of %d the log reads %v %v, not %v", after, len(entries), filed, err, want)
 		}
 	}
 
 	create(protocol.RepoKind_REPO_KIND_SECRET)
-	version := uint64(len(entries))
+	version := len(entries)
 	check(version)
 	create(protocol.RepoKind_REPO_KIND_LISTENERS)
 	create(protocol.RepoKind_REPO_KIND_VAULT)
@@ -261,7 +258,7 @@ func TestE2eUserBw6(t *testing.T) {
 		// the version the network's log is at, read from its service: the device's own follower may be a statement behind
 		logClient := phone.app.Core().ConfigFollower().Client()
 		readLogVersion := func() uint64 {
-			if err := bw.closing.hearLog(ctx, logClient); err != nil {
+			if err := logClient.CatchUp(ctx); err != nil {
 				t.Fatal(err)
 			}
 			return logClient.Pin().GetVersion()
@@ -282,9 +279,9 @@ func TestE2eUserBw6(t *testing.T) {
 			t.Errorf("Dana has the secret repos %v; her block set moved from version %d to %d", secrets, first.Version, last.Version)
 		}
 		version := readLogVersion()
-		if entries := bw.closing.heardEntries(logClient, version); uint64(len(entries)) != version {
-			t.Errorf("the phone kept the first %d entries of a log of %d", len(entries), version)
-		} else if filed, err := bw6FiledSince(entries, logVersion, mailboxId); err != nil || len(filed) != 0 {
+		if entries := logClient.BridgeEntries(logVersion+1, version); uint64(len(entries)) != version-logVersion {
+			t.Errorf("the phone holds %d of the log's entries after %d through %d", len(entries), logVersion, version)
+		} else if filed, err := bw6Filed(entries, mailboxId); err != nil || len(filed) != 0 {
 			t.Errorf("a Done with no new receiver filed %v %v", filed, err)
 		}
 		// bw/<shard>/<name>: eight records, each named by tokens alone, and the block key's and its receipt's family
