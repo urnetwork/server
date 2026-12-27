@@ -283,7 +283,8 @@ func addTeamX402PeriodInTx(ctx context.Context, tx server.PgTx, networkId server
 
 // Grants one Team month bought by x402 in tx, which holds the network's
 // payment lock and the settle transaction's: the month starts at now, or where
-// the live chain ends, and runs TeamX402PeriodDuration. It writes the Pro
+// the live chain ends, in a second no other x402 month has (X402MonthStartInTx),
+// and runs TeamX402PeriodDuration. It writes the Pro
 // renewal and Pro's data for the same window (see the file header), and adds the
 // paid Pro days that the month covers after everything the network has paid for.
 // Returns the window.
@@ -301,6 +302,7 @@ func GrantTeamX402MonthInTx(
 	if plan.Live && plan.EndTime != nil {
 		startTime = *plan.EndTime
 	}
+	startTime = X402MonthStartInTx(tx, ctx, networkId, startTime, TeamX402PeriodDuration)
 	endTime = startTime.Add(TeamX402PeriodDuration)
 	addTeamX402PeriodInTx(ctx, tx, networkId, &teamX402Period{
 		transactionId: transactionId,
