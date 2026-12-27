@@ -120,6 +120,9 @@ func TestTeamMemberConsentsToUrLoginsOwnKeyAlone(t *testing.T) {
 			}
 			return string(body)
 		}
+		// a terminal's sign-in, which every role may allow (oauth/urcli_sign_in.go)
+		signIn := &sidecar.AdminCommand{Method: "POST", Path: "/auth/terminal-sign-in", Body: []byte(`{"minutes":15}`)}
+		signInUserCode := userCodeOf(signIn, oauth.UrcliScopeSignIn)
 		ownKeyUserCode := userCodeOf(ownKey, oauth.UrcliScopeAuthKeys)
 		inviteUserCode := userCodeOf(invite, oauth.UrcliScopeAll)
 
@@ -148,6 +151,11 @@ func TestTeamMemberConsentsToUrLoginsOwnKeyAlone(t *testing.T) {
 			{"the Member's authorization of ur login", "POST /oauth/authorize", memberToken, consentBody(ownKey, oauth.UrcliScopeAuthKeys), true},
 			{"the Member's device consent to ur login", "POST /oauth/device_consent", memberToken, deviceBody(ownKeyUserCode), true},
 			{"the Member's device approval of ur login", "POST /oauth/device_approve", memberToken, deviceBody(ownKeyUserCode), true},
+			{"the Member's consent to a terminal's sign-in", "POST /oauth/consent", memberToken, consentBody(signIn, oauth.UrcliScopeSignIn), true},
+			{"the Member's authorization of a terminal's sign-in", "POST /oauth/authorize", memberToken, consentBody(signIn, oauth.UrcliScopeSignIn), true},
+			{"the Member's device consent to a terminal's sign-in", "POST /oauth/device_consent", memberToken, deviceBody(signInUserCode), true},
+			{"the Member's device approval of a terminal's sign-in", "POST /oauth/device_approve", memberToken, deviceBody(signInUserCode), true},
+			{"the Member's consent to a terminal's sign-in under all", "POST /oauth/consent", memberToken, consentBody(signIn, oauth.UrcliScopeAll), false},
 			{"the Member's consent to an invite", "POST /oauth/consent", memberToken, consentBody(invite, oauth.UrcliScopeAll), false},
 			{"the Member's authorization of an invite", "POST /oauth/authorize", memberToken, consentBody(invite, oauth.UrcliScopeAll), false},
 			{"the Member's consent to the key under all", "POST /oauth/consent", memberToken, consentBody(ownKey, oauth.UrcliScopeAll), false},

@@ -377,6 +377,7 @@ func routeAccessAdminRequests(self *routeAccessDbFixture, victimClientId server.
 		"POST /network/member-invite-revoke": {path: "/network/member-invite-revoke", body: map[string]any{"invite_id": server.NewId()}},
 		"GET /network/member-invite-joins":   {path: "/network/member-invite-joins"},
 		"POST /auth/network-switch":          {path: "/auth/network-switch", body: map[string]any{"network_id": self.networkId}},
+		"POST /auth/terminal-sign-in":        {path: "/auth/terminal-sign-in", body: map[string]any{"minutes": 15}},
 		"POST /network/team-create":          {path: "/network/team-create", body: map[string]any{"network_name": "attacker" + self.networkName}},
 		"POST /network/team-delete":          {path: "/network/team-delete", body: map[string]any{"network_id": self.networkId, "network_name": self.networkName, "member_id": server.NewId()}},
 		"GET /network/members":               {path: "/network/members"},
