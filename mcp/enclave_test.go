@@ -41,8 +41,8 @@ func newFakeMcpEnclaveOrchestrator(providers ...string) *fakeMcpEnclaveOrchestra
 	return &fakeMcpEnclaveOrchestrator{
 		providers:   providers,
 		statuses:    map[server.Id]*McpEnclaveStatus{},
-		address:     "https://mcp.netx.ur.network/mcp",
-		resource:    "https://mcp.netx.ur.network",
+		address:     "https://mcp.netx.ur.example/mcp",
+		resource:    "https://mcp.netx.ur.example",
 		personState: McpEnclaveStateAwaitingApproval,
 	}
 }
@@ -444,14 +444,14 @@ func TestHandoffWhileTheEnclaveRuns(t *testing.T) {
 	if response.StatusCode != http.StatusTemporaryRedirect {
 		t.Fatalf("status %d, want 307", response.StatusCode)
 	}
-	if location := response.Header.Get("Location"); location != "https://mcp.netx.ur.network/mcp" {
+	if location := response.Header.Get("Location"); location != "https://mcp.netx.ur.example/mcp" {
 		t.Fatalf("location %q", location)
 	}
-	if link := response.Header.Get("Link"); !strings.Contains(link, "https://mcp.netx.ur.network/.well-known/oauth-protected-resource") {
+	if link := response.Header.Get("Link"); !strings.Contains(link, "https://mcp.netx.ur.example/.well-known/oauth-protected-resource") {
 		t.Fatalf("link %q", link)
 	}
 	handoff := &EnclaveHandoff{}
-	if err := json.NewDecoder(response.Body).Decode(handoff); err != nil || handoff.Resource != "https://mcp.netx.ur.network" {
+	if err := json.NewDecoder(response.Body).Decode(handoff); err != nil || handoff.Resource != "https://mcp.netx.ur.example" {
 		t.Fatalf("handoff %+v, %v", handoff, err)
 	}
 
@@ -516,7 +516,7 @@ func readEnclaveTestRpcError(t *testing.T, response *http.Response) string {
 // code, and drops an answer carrying one (AGENT-7 step 3).
 func TestPlainFrontBehindItsGate(t *testing.T) {
 	stack := newEnclaveTestStack(t, McpEnclaveGates{Enclaves: true})
-	endpoint := startEnclaveTestEndpoint(t, "https://mcp.netx.ur.network", `{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}`)
+	endpoint := startEnclaveTestEndpoint(t, "https://mcp.netx.ur.example", `{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}`)
 	stack.orchestrator.address = endpoint.server.URL + "/mcp"
 	stack.deps.FrontClient = endpoint.server.Client()
 	token, networkId := mintEnclaveTestToken(t, McpResource, oauth.ScopeMcpRead)

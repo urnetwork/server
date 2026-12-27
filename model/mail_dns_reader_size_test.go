@@ -26,7 +26,7 @@ func TestMailDnsSelectorSizeIsTheWireSize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const domain = "k7q2m9abcd.ur.network"
+	const domain = "k7q2m9abcd.ur.example"
 	value := smtpDkimRecordValue(der)
 	limits := DefaultMailDnsSettings()
 	for _, want := range []struct {
