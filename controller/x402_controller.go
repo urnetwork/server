@@ -1040,7 +1040,16 @@ func writeX402PurchaseError(w http.ResponseWriter, err error) {
 		writeX402Settlement(w, paymentError.version, paymentError.settlement)
 	}
 	terms := paymentError.QuotedTerms()
-	if terms == nil {
+	switch {
+	case terms != nil:
+	case paymentError.Reason == CryptoComputeErrorCodeSalesClosed || paymentError.Reason == CryptoComputeErrorCodeAgentSalesClosed:
+		// with its code, which a device's gateway passes on to its agents
+		w.Header().Set("Cache-Control", x402TermsCacheControl)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(paymentError.Status)
+		json.NewEncoder(w).Encode(map[string]string{"error": paymentError.Message, "reason": paymentError.Reason})
+		return
+	default:
 		http.Error(w, paymentError.Message, paymentError.Status)
 		return
 	}
