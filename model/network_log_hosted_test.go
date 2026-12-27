@@ -358,7 +358,8 @@ func TestRuleForNewNetworksLeavesEveryHeldLogWithApi(t *testing.T) {
 				// no seat was sold to it
 				included = Pro().TeamTierFor(TeamSeatsFixed).Sidecar.Limit(quotaStorageLimitKey)
 			case "Community after a Team":
-				included = networkStorageIncludedSettings.NoPlanByteCount
+				// nothing pays: no new file
+				included = 0
 			}
 			if limits.StorageIncluded != included {
 				t.Errorf("%s: its devices read %d included, want %d", plan.name, limits.StorageIncluded, included)

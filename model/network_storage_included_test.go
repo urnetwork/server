@@ -141,6 +141,27 @@ func requireStorageIncluded(t testing.TB, ctx context.Context, name string, netw
 	requireStorageBundle(t, ctx, name, networkId, storedByteCount, included, read.sampled)
 }
 
+// Fails unless a network that neither a plan nor credit pays for, and that a plan's end or its move names, stores
+// storedByteCount and may add no file and no mail, however little that is: evs refuses it, its devices read no room, and
+// the hour charges what lies above NoPlanByteCount as ever.
+func requireStorageUnpaid(t testing.TB, ctx context.Context, name string, networkId server.Id, storedByteCount int64) {
+	t.Helper()
+	testingStorageChargeStored(ctx, networkId, storedByteCount)
+	_, err := RunNetworkPlanEndPass(ctx, server.NowUtc(), nil, nil, nil)
+	connect.AssertEqual(t, err, nil)
+	read := testingStorageIncludedRead(t, ctx, networkId)
+	if above := max(0, storedByteCount-testStorageIncludedNoPlan); read.refusal == nil || !read.refusal.Upgrade || read.included != 0 || read.sampled != above {
+		t.Errorf("%s, %d stored: %d included, %d charged, refusal %+v; want none, %d and refused",
+			name, storedByteCount, read.included, read.sampled, read.refusal, above)
+	}
+	if storedByteCount <= testStorageIncludedNoPlan && read.refusal != nil {
+		connect.AssertEqual(t, *read.refusal, *networkStorageSuspendedRefusal(storedByteCount))
+	}
+	if state := testingNetworkQuotaState(t, ctx, networkId); state.StoredByteCount != storedByteCount {
+		t.Errorf("%s: %d bytes are left of %d", name, state.StoredByteCount, storedByteCount)
+	}
+}
+
 // Fails unless the balance's bar begins with storedByteCount of included, and the hour charges the bytes above them, sampled,
 // and no other. A network whose included is 0 or has no end has no such part.
 func requireStorageBundle(t testing.TB, ctx context.Context, name string, networkId server.Id, storedByteCount int64, included int64, sampled int64) {
@@ -225,6 +246,12 @@ func TestStorageIncludedByPlanWithoutCredit(t *testing.T) {
 				if account {
 					testingStorageChargeAccount(ctx, plan.networkId, sidecarmodel.ComputeAccountStateActive)
 					name += ", a balance of zero"
+				}
+				if !plan.paid {
+					for _, storedByteCount := range []int64{1, plan.included - 1, plan.included, plan.included + 1} {
+						requireStorageUnpaid(t, ctx, name, plan.networkId, storedByteCount)
+					}
+					continue
 				}
 				requireStorageIncluded(t, ctx, name, plan.networkId, 0, plan.included, false)
 				requireStorageIncluded(t, ctx, name, plan.networkId, 1, plan.included, false)
@@ -420,8 +447,8 @@ func TestStorageIncludedFallsWithThePlan(t *testing.T) {
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET end_time = $2 WHERE network_id = $1 AND pro = true`, networkId, server.NowUtc().Add(-time.Minute)))
 		})
-		requireStorageIncluded(t, ctx, "Pro ended", networkId, stored, testStorageIncludedNoPlan, true)
-		requireStorageIncluded(t, ctx, "Pro ended, nearly nothing left", networkId, testStorageIncludedNoPlan, testStorageIncludedNoPlan, false)
+		requireStorageUnpaid(t, ctx, "Pro ended", networkId, stored)
+		requireStorageUnpaid(t, ctx, "Pro ended, nearly nothing left", networkId, 1)
 		testingStorageChargeAccount(ctx, networkId, sidecarmodel.ComputeAccountStateActive)
 		testingStorageChargeSettled(ctx, networkId, 5_000_000_000)
 		requireStorageIncluded(t, ctx, "Pro ended, with credit", networkId, stored, testStorageIncludedNoPlan, false)
@@ -439,6 +466,51 @@ func TestStorageIncludedFallsWithThePlan(t *testing.T) {
 				t.Errorf("%v was read", refused)
 			}
 		}
+	})
+}
+
+// After a plan's end a network adds no file and no mail with us until something pays: credit or a plan ends the refusal
+// at the next read, before the hourly pass runs again. A log that moved here before any payment is held to it from the
+// first byte. A network with an amount of its own, and one whose log was here before networks kept their own and that
+// never paid, are not.
+func TestStorageAfterAPlansEndTakesNothingNew(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		testingStorageIncluded(t)
+		ended := testingStorageIncludedNetwork(t, ctx)
+		testingStorageIncludedPro(ctx, ended, false)
+		requireStorageUnpaid(t, ctx, "Pro ended", ended, 4096)
+
+		testingStorageChargeAccount(ctx, ended, sidecarmodel.ComputeAccountStateActive)
+		requireStorageUnpaid(t, ctx, "a balance of zero", ended, 4096)
+		testingStorageChargeSettled(ctx, ended, 5_000_000_000)
+		requireStorageIncluded(t, ctx, "credit", ended, 4096, testStorageIncludedNoPlan, false)
+		testingStorageChargeAccount(ctx, ended, sidecarmodel.ComputeAccountStateSuspended)
+		requireStorageUnpaid(t, ctx, "a suspended account", ended, 4096)
+		testingStorageIncludedPro(ctx, ended, true)
+		requireStorageIncluded(t, ctx, "Pro again", ended, 4096, testStorageIncludedPro, false)
+
+		moved := testingStorageIncludedNetwork(t, ctx)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `
+				INSERT INTO network_log_arrival (network_id, move_id, state, state_time) VALUES ($1, $2, 3, $3)
+			`, moved, server.NewId(), server.NowUtc()))
+		})
+		requireStorageUnpaid(t, ctx, "a moved log and nothing stored", moved, 0)
+		testingStorageIncludedPro(ctx, moved, true)
+		requireStorageIncluded(t, ctx, "a moved log, then Pro", moved, 0, testStorageIncludedPro, false)
+
+		own := testingStorageIncludedNetwork(t, ctx)
+		testingStorageIncludedPro(ctx, own, false)
+		connect.AssertEqual(t, SetNetworkSidecarLimit(ctx, own, quotaStorageLimitKey, testStorageIncludedGb, "storage included test"), nil)
+		held := testingStorageIncludedNetwork(t, ctx)
+		for _, networkId := range []server.Id{own, held} {
+			testingStorageChargeStored(ctx, networkId, 4096)
+		}
+		_, err := RunNetworkPlanEndPass(ctx, server.NowUtc(), nil, nil, nil)
+		connect.AssertEqual(t, err, nil)
+		requireStorageIncluded(t, ctx, "an amount of its own", own, 4096, testStorageIncludedGb, false)
+		requireStorageIncluded(t, ctx, "a log held before", held, 4096, proSidecarLimitNone, false)
 	})
 }
 
