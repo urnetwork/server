@@ -3,10 +3,11 @@
 package model
 
 // Where a person's private tools run (assistant_addresses_model.go): their
-// own computers that hold their lease now and the network's enclave, never a
-// colleague's computer, a tagged device's or another network's.
+// own computers and cloud computers that hold their lease now and the network's
+// enclave, never a colleague's computer or another network's.
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/urnetwork/connect"
@@ -39,21 +40,23 @@ func TestAssistantAddressesAreThePersonsOwn(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		// a device of userId's in the network, and the host it serves at
+		// a device of userId's in the network, and the host it serves at; tagged
+		// is a cloud computer, which they sponsor
 		device := func(userId server.Id, tagged bool) (host string) {
 			sidecarId := server.NewId()
 			clientId := testSidecarHintBind(t, ctx, networkId, networkId, sidecarId, testSidecarKey(t), 1)
 			server.Tx(ctx, func(tx server.PgTx) {
 				server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_client_owner WHERE client_id = $1`, clientId))
 				server.RaisePgResult(tx.Exec(ctx,
-					`INSERT INTO network_client_owner (client_id, owner_user_id, tagged) VALUES ($1, $2, $3)`, clientId, userId, tagged))
+					`INSERT INTO network_client_owner (client_id, owner_user_id, sponsor_user_id, tagged)
+					VALUES ($1, CASE WHEN $3 THEN NULL ELSE $2::uuid END, CASE WHEN $3 THEN $2::uuid END, $3)`, clientId, userId, tagged))
 			})
 			return sidecar.AssistantHost(sidecar.Id(networkId), sidecar.Id(sidecarId), "")
 		}
 		own, second := device(personId, false), device(personId, false)
 		// one that is off, which holds no lease
 		device(personId, false)
-		colleagues, tagged := device(colleagueId, false), device(personId, true)
+		colleagues, colleaguesCloud, cloud := device(colleagueId, false), device(colleagueId, true), device(personId, true)
 
 		store := NewSocketStore(nil, nil)
 		serve := func(names ...string) {
@@ -63,19 +66,20 @@ func TestAssistantAddressesAreThePersonsOwn(t *testing.T) {
 			}
 			testSocketStoreApplyWhole(t, ctx, store, connect.Id(networkId), testSocketStoreId(), 1, registrations...)
 		}
-		serve(own, second+".crew", colleagues, tagged, "assistant-notahost", "www")
+		serve(own, second+".crew", colleagues, colleaguesCloud, cloud, "assistant-notahost", "www")
 
 		at := func(host string) string { return "https://" + host + "." + label + "." + root + "/mcp" }
 		person := addresses(personId)
-		if len(person.Computers) != 2 || person.Enclave != "" {
+		if len(person.Computers) != 3 || person.Enclave != "" {
 			t.Fatalf("the person's computers are at %+v", person)
 		}
-		for _, want := range []string{at(own), at(second + ".crew")} {
-			if person.Computers[0] != want && person.Computers[1] != want {
+		for _, want := range []string{at(own), at(second + ".crew"), at(cloud)} {
+			if !slices.Contains(person.Computers, want) {
 				t.Errorf("%s isn't among %q", want, person.Computers)
 			}
 		}
-		if colleague := addresses(colleagueId); len(colleague.Computers) != 1 || colleague.Computers[0] != at(colleagues) {
+		if colleague := addresses(colleagueId); len(colleague.Computers) != 2 || !slices.Contains(colleague.Computers, at(colleagues)) ||
+			!slices.Contains(colleague.Computers, at(colleaguesCloud)) {
 			t.Errorf("the colleague's computers are at %q", colleague.Computers)
 		}
 
