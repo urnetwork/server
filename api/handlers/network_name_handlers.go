@@ -1,7 +1,9 @@
 package handlers
 
 import (
+	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/router"
@@ -73,9 +75,13 @@ func ActInNetworkNameCase(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputOptionalAuth(controller.ActInNetworkNameCase, w, r)
 }
 
-// GET /names/addresses-moved?after=<name>: the addresses that came to another network, for programs that fill logins.
+// GET /names/addresses-moved?after=<name>: the addresses that came to another network, for programs that fill logins. The
+// answer is the same for everybody, so any cache may keep it as long as the server itself does.
 func GetMovedNetworkNameAddresses(w http.ResponseWriter, r *http.Request) {
 	router.WrapNoAuth(func(clientSession *session.ClientSession) (*controller.NetworkNameMovedAddressesResult, error) {
 		return controller.GetMovedNetworkNameAddresses(r.URL.Query().Get("after"), clientSession)
-	}, w, r)
+	}, w, r, func(clientSession *session.ClientSession, result *controller.NetworkNameMovedAddressesResult) bool {
+		w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", int(controller.NetworkNameMovedAddressesAge/time.Second)))
+		return false
+	})
 }
