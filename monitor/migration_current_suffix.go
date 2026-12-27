@@ -1325,6 +1325,7 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		servicesInquiryMigrationContracts(),
 		memberSuspensionMigrationContracts(),
 		planEndMigrationContracts(),
+		planEndNoticeMigrationContracts(),
 		migrationGroupSchemaContracts(),
 	))
 })

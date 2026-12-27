@@ -61,6 +61,7 @@ func sidecarPendingMigrations() []any {
 		servicesInquiryMigrations(),
 		sidecarMemberSuspensionMigrations(),
 		sidecarPlanEndMigrations(),
+		sidecarPlanEndNoticeMigrations(),
 	)
 }
 
@@ -2838,6 +2839,41 @@ func sidecarPlanEndMigrations() []any {
 			)
 		`),
 		newCodeMigration(sidecarPlanEndMigrationId, func(ctx context.Context) {}),
+	}
+}
+
+// Owner decision 1504, the rest of it. The day our copy of a network's files goes after its plan's end, what was told of
+// it and what holds it back, then each mail that told a day, by its key in the account message outbox
+// (model/network_plan_end_notice.go). Both belong to one count, network_plan_end's unpaid_time, and go with the network.
+func sidecarPlanEndNoticeMigrations() []any {
+	return []any{
+		newSqlMigration(`
+			CREATE TABLE network_plan_end_deletion (
+				network_id uuid PRIMARY KEY,
+				unpaid_time timestamp NOT NULL,
+				chosen boolean NOT NULL,
+				delete_time timestamp NOT NULL,
+				byte_count bigint NOT NULL,
+				look_time timestamp NULL,
+				told_lead_days integer NULL,
+				told_time timestamp NULL,
+				held_time timestamp NULL,
+				held_reason varchar(16) NULL,
+				start_time timestamp NULL,
+				deleted_time timestamp NULL
+			);
+			CREATE TABLE network_plan_end_notice (
+				network_id uuid NOT NULL,
+				message_key varchar(64) NOT NULL,
+				unpaid_time timestamp NOT NULL,
+				lead_days integer NOT NULL,
+				queue_time timestamp NOT NULL,
+				sent_time timestamp NULL,
+				fail_time timestamp NULL,
+				PRIMARY KEY (network_id, message_key)
+			)
+		`),
+		newCodeMigration(sidecarPlanEndNoticeMigrationId, func(ctx context.Context) {}),
 	}
 }
 

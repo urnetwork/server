@@ -55,6 +55,7 @@ const (
 	servicesInquiryMigrationId                = "services_inquiry"
 	sidecarMemberSuspensionMigrationId        = "sidecar_member_suspension"
 	sidecarPlanEndMigrationId                 = "sidecar_plan_end"
+	sidecarPlanEndNoticeMigrationId           = "sidecar_plan_end_notice"
 )
 
 // RegisteredMigrationCount counts the release migrations, including promoted
@@ -92,6 +93,7 @@ var (
 	servicesInquiryLinked                = sidecarGroupLinked(servicesInquiryMigrationId)
 	sidecarMemberSuspensionLinked        = sidecarGroupLinked(sidecarMemberSuspensionMigrationId)
 	sidecarPlanEndLinked                 = sidecarGroupLinked(sidecarPlanEndMigrationId)
+	sidecarPlanEndNoticeLinked           = sidecarGroupLinked(sidecarPlanEndNoticeMigrationId)
 )
 
 // Whether this binary links MG0, §7's P0: network_client_owner, and the altered
@@ -176,6 +178,18 @@ func SidecarPlanEndLinked() bool {
 // The marker follows the table, or is zero in an unlinked binary.
 func SidecarPlanEndMigrationVersion() int {
 	return CodeMigrationVersion(sidecarPlanEndMigrationId)
+}
+
+// Whether this binary links network_plan_end_deletion and network_plan_end_notice, the day a network's files with us are
+// deleted after its plan's end and the mails that told it (owner decision 1504). Nothing may read or write either, tell a
+// day or delete for a plan's end while it is false.
+func SidecarPlanEndNoticeLinked() bool {
+	return SidecarPlanEndLinked() && sidecarPlanEndNoticeLinked()
+}
+
+// The marker follows both tables, or is zero in an unlinked binary.
+func SidecarPlanEndNoticeMigrationVersion() int {
+	return CodeMigrationVersion(sidecarPlanEndNoticeMigrationId)
 }
 
 // The marker follows both columns, or is zero in an unlinked binary.

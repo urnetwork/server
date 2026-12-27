@@ -84,6 +84,8 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "network_quota_state", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarGone},
 	{table: "network_billed_region", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarGone},
 	{table: "network_plan_end", linked: server.SidecarPlanEndLinked, end: deletedNetworkSidecarGone},
+	{table: "network_plan_end_deletion", linked: server.SidecarPlanEndNoticeLinked, end: deletedNetworkSidecarGone},
+	{table: "network_plan_end_notice", linked: server.SidecarPlanEndNoticeLinked, end: deletedNetworkSidecarGone},
 	{table: "network_acl_share", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_bridge_share", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_team", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
