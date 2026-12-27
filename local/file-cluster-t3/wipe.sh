@@ -50,7 +50,7 @@ lose_drives() {
     done
     services+=("$service")
   done
-  "${compose[@]}" up -d --quiet-pull "${services[@]}"
+  "$here/t3.sh" start "${services[@]}"
   echo "$cluster: lost the drives of hosts $* (${services[*]}), started again empty"
 }
 

@@ -5,6 +5,7 @@
 #                                             image sidecar-test-fc-minio:local from them
 #        local/file-cluster-t3/t3.sh up       starts the clusters, waits for each to serve and for each host to reach
 #                                             every drive, and makes their buckets
+#        local/file-cluster-t3/t3.sh start    starts the clusters, or the named services alone, and waits for nothing
 #        local/file-cluster-t3/t3.sh suite    runs filecluster-suite on every cluster (-cluster <id> for one)
 #        local/file-cluster-t3/t3.sh down     stops and removes the containers and their drives
 #        local/file-cluster-t3/t3.sh status
@@ -59,9 +60,20 @@ reaches() {
   state=$(curl -sf --max-time 5 "http://127.0.0.1:$1/state") && [[ $state =~ \"online\":$2[,}] ]]
 }
 
+# The layouts' ports lie above 50000, the floor of localstack's addresses, and so among those the system hands out: a
+# connection of the machine can hold one for a moment, and Docker then starts the others and refuses that host.
+start() {
+  local refused=0
+  until "${compose[@]}" up -d --quiet-pull "$@"; do
+    refused=$((refused + 1))
+    [ $refused -lt 10 ] || return 1
+    sleep 2
+  done
+}
+
 up() {
   local port waited cluster drives ports
-  "${compose[@]}" up -d --quiet-pull
+  start
   for port in "${health[@]}"; do
     waited=0
     until serves "$port"; do
@@ -95,8 +107,9 @@ suite() {
 case "${1:-}" in
   build) build ;;
   up) up ;;
+  start) shift; start "$@" ;;
   suite) shift; suite "$@" ;;
   down) "${compose[@]}" down -v --remove-orphans ;;
   status) "${compose[@]}" ps ;;
-  *) echo "usage: $0 build|up|suite [-cluster <id>]|down|status" >&2; exit 64 ;;
+  *) echo "usage: $0 build|up|start [<service>...]|suite [-cluster <id>]|down|status" >&2; exit 64 ;;
 esac
