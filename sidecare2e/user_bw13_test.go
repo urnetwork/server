@@ -1,9 +1,10 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
 // BW-13 (§15.9.2, D-BW-12): sixty days of mail from everybody Block Wizard must never offer to block, and the spammer
-// who writes in her bank's name, whom it must. Each of the protected senders sends enough of what the wizard looks for,
-// a list's mail or spam, that only its protection keeps it from her cards; and beside each stands a sender like it with
-// no protection, which shows. The days pass for her devices' mail alone (moveBw13Mail).
+// who writes in her bank's name, whom it must, also where he writes of an invoice or an alert as her bank does. Each of
+// the protected senders sends enough of what the wizard looks for, a list's mail or spam, that only its protection keeps
+// it from her cards; and beside each stands a sender like it with no protection, which shows. The days pass for her
+// devices' mail alone (moveBw13Mail).
 //
 // The contacts are what an app hands the wizard (GetMail.SetContactAddresses). No app reads the phone's own contacts
 // yet, so the case hands them over itself.
@@ -85,7 +86,7 @@ func newUserBw13Inbox(t testing.TB, bw *bwCase) *userBw13Inbox {
 
 // The keys of everybody nobody protects.
 func (self *userBw13Inbox) keys() []string {
-	keys := []string{"list:" + self.tides.Id, "address:" + self.imitator.Address("service"), "domain:" + self.prizes.Name}
+	keys := []string{"list:" + self.tides.Id, "address:" + self.imitator.Address("service"), "address:" + self.imitator.Address("billing"), "domain:" + self.prizes.Name}
 	for _, localPart := range userBw13Promos() {
 		// the shop sent her receipts, so its other addresses are offered one at a time and the shop never whole
 		keys = append(keys, "address:"+self.receipts.Address(localPart))
@@ -138,6 +139,12 @@ func (self *userBw13Inbox) deliver(ctx context.Context, t testing.TB, month int,
 		forged := letter(self.imitator, "service", userBw13Bank, fmt.Sprintf("Your card was locked, note %d of month %d", index+1, month), "Open the page to unlock your card.")
 		// from a server its domain does not name, and not signed
 		forged.Source, forged.Message.Signer = self.bw.settings.Sender.ForgedAddress, nil
+		// the same forger with the words that keep a real bank off her cards: his mail fails the sender checks
+		billed := letter(self.imitator, "billing", userBw13Bank, fmt.Sprintf("Security alert about your invoice %d of month %d", index+1, month), "Open the page to see your statement.")
+		billed.Source, billed.Message.Signer = self.bw.settings.Sender.ForgedAddress, nil
+		// and once under the bank's own address, whose card would block the bank itself: it makes none
+		stolen := letter(self.statement.Domain, "statements", userBw13Bank, fmt.Sprintf("Unusual activity, note %d of month %d", index+1, month), "Open the page to unlock your card.")
+		stolen.Source, stolen.Message.Signer = self.bw.settings.Sender.ForgedAddress, nil
 		subject := fmt.Sprintf("You were picked, draw %d of month %d", index+1, month)
 		letter(self.prizes, fmt.Sprintf("draw%d", index+1), "Lucky draw", subject, "Claim it today.")
 		spam = append(spam, subject)
@@ -394,6 +401,9 @@ func TestE2eUserBw13(t *testing.T) {
 		cards := inbox.review(ctx, t, "in the first month", inbox.keys())
 		if card := cards["address:"+imitator]; card != nil && (card.Name != userBw13Bank || card.Kind != "spam" || int(card.Messages) != userBw13CardCount) {
 			t.Errorf("the imitator's card reads %+v", card)
+		}
+		if card := cards["address:"+inbox.imitator.Address("billing")]; card != nil && (card.Name != userBw13Bank || card.Kind != "spam" || int(card.Messages) != userBw13CardCount) {
+			t.Errorf("the card of the forger who writes of invoices reads %+v", card)
 		}
 		if card := cards["domain:"+inbox.prizes.Name]; card != nil && (card.Kind != "spam" || int(card.Messages) != userBw13CardCount) {
 			t.Errorf("the spam domain's card reads %+v", card)
