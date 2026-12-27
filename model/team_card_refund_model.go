@@ -127,9 +127,9 @@ func (self *TeamCardPayment) moveEndInTx(ctx context.Context, tx server.PgTx, en
 type TeamCardPaymentEnd struct {
 	SubscriptionRef string `json:"subscription"`
 	Added           bool   `json:"added,omitempty"`
-	// nothing of the subscription was left, so it is canceled at Stripe: a plan's, or that of the seats
-	// which Stripe sold beside a store's plan
-	PlanEnded bool `json:"plan_ended,omitempty"`
+	// the subscription is canceled at Stripe: the payment of its period went back, or nothing of it was
+	// left. Seats that a payment of their own bought stay to the period's end (teamStripePaidEndInTx)
+	Cancels bool `json:"cancels,omitempty"`
 	// the seats that ended; 0 in a Team made before seats were sold
 	SeatCount int64 `json:"seats,omitempty"`
 	// the payment's end before, and when it was cut
@@ -404,7 +404,7 @@ func EndTeamCardPaymentInTx(ctx context.Context, tx server.PgTx, payment *TeamCa
 	}
 	end.DataByteCount, end.LinesEnded = endTeamCardGrantsInTx(ctx, tx, seat, grants, lineIds, now)
 	held.moveEndInTx(ctx, tx, now)
-	end.PlanEnded = whole
+	end.Cancels = whole || !held.Added
 	if whole {
 		// the row keeps its last seats, as the row of a plan that ended does
 		seat.EndTime = &now
@@ -449,7 +449,7 @@ func endFixedTeamPeriodInTx(ctx context.Context, tx server.PgTx, payment *TeamCa
 	if payment.Added || len(grants) == 0 {
 		return nil
 	}
-	end.PlanEnded = true
+	end.Cancels = true
 	end.PeriodStartTime, end.MonthStartTime = payment.StartTime, payment.StartTime
 	for _, grant := range grants {
 		grant.takenSeatCount = grant.seatCount

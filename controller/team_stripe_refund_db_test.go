@@ -341,8 +341,9 @@ func TestTeamAddedSeatRefundInsideAYear(t *testing.T) {
 	})
 }
 
-// The period's payment goes back while that of a seat bought inside it stands: the seat stays with its data, and no
-// credit line does. The plan ends with the last payment.
+// The period's payment goes back while that of a seat bought inside it stands: the subscription is canceled, so that
+// Stripe charges no next period, and the seat stays with its data to the end of the period it was paid for. No credit line
+// does. The plan can be bought again meanwhile, and a refund of the seat ends it, too.
 func TestTeamPeriodRefundKeepsASeatPaidApart(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -365,7 +366,21 @@ func TestTeamPeriodRefundKeepsASeatPaidApart(t *testing.T) {
 		}
 		env.deliverSubscriptionUpdated(t, team.clientSession, team.subscriptionId)
 		requireTestPaidSeats(t, ctx, team, now, 1, 5*model.Tib)
-		connect.AssertEqual(t, len(refundCancelTestPending(ctx, team.networkId)), 0)
+		connect.AssertEqual(t, refundCancelTestRun(t, ctx, team.networkId), nil)
+		connect.AssertEqual(t, env.confirmedCancellations()[team.subscriptionId], 1)
+		for range 2 {
+			env.deliverSubscriptionDeleted(t, team.clientSession, team.subscriptionId)
+			for _, at := range []time.Time{now, team.end.Add(-time.Minute)} {
+				requireTestPaidSeats(t, ctx, team, at, 1, 5*model.Tib)
+			}
+			requireTestPaidSeats(t, ctx, team, team.end.AddDate(0, 0, 2), 0, 0)
+		}
+		billing, err := GetNetworkTeamBilling(team.clientSession)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, len(billing.Subscriptions), 1)
+		connect.AssertEqual(t, *billing.Subscriptions[0], NetworkTeamSubscription{
+			Market: "stripe", Term: "month", Seats: 1, NextSeats: 0, Renews: false, EndTime: team.end, Ended: true, Metered: true,
+		})
 
 		deliverTestTeamRefund(t, env, team, "charge.refunded", "in_refund_period_added", "re_refund_period_added", 500)
 		requireTestPaidSeats(t, ctx, team, now, 0, 0)

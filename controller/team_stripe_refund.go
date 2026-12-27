@@ -25,8 +25,9 @@ import (
 //	                             credit waits for a person's review, as every won compute dispute does
 //	before the invoice's credit  nothing is credited (stripeCreditTeamInvoicePaidInTx)
 //
-// Once nothing of the plan is left, its subscription is canceled at Stripe, as Pro's is
-// (stripe_refund_cancel.go). While it goes on, its next paid invoice starts a period with all its seats.
+// When the period's payment goes back, or nothing of the plan is left, its subscription is canceled at
+// Stripe, as Pro's is (stripe_refund_cancel.go): seats added by a payment of their own stay to the
+// period's end. While it goes on, its next paid invoice starts a period with all its seats.
 
 // The Team payment of the invoice, whose reversal is about to be handled, with its subscription and its
 // seats, nil for any other invoice. The seats are brought to what Stripe bills first, since added ones
@@ -92,7 +93,7 @@ func stripeEndTeamPaymentInTx(ctx context.Context, tx server.PgTx, invoiceId str
 		return true, nil
 	}
 	details["team"] = end
-	if end.PlanEnded {
+	if end.Cancels {
 		scheduleCancelRefundedStripeSubscriptionInTx(ctx, tx, payment.NetworkId, invoiceId, nil)
 	}
 	return true, []server.Id{payment.NetworkId}
