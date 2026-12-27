@@ -3,7 +3,7 @@
 package model
 
 // The Team routes `ur admin` runs by one-command admin tokens (TEAM-M6-08; §7.8's admin_token_use, D-TEAM-7), on
-// Postgres with MG1 and MG6: POST /network/idp, POST /network/domain-add|domain-verify|domain-remove, POST
+// Postgres with MG1 and MG6: POST /network/idp, POST /network/domain-add|domain-verify|domain-remove, GET /network/domains, POST
 // /network/audit-webhook and GET /network/admin-events. Each runs a token's command once, a replay answering the
 // first and running nothing; a refused caller spends no use; a token without the all scope runs nothing; no stored
 // answer holds a lasting credential; and no admin command carries an IdP's client secret.
@@ -313,6 +313,23 @@ func TestDomainRoutesByAdminTokenOnce(t *testing.T) {
 		connect.AssertEqual(t, testAdminEventCount(ctx, networkId, AdminEventActionDomainRemove), 1)
 		connect.AssertEqual(t, GetNetworkDomain(ctx, networkId, "corp.example") == nil, true)
 
+		// the list: one read, which a replay answers whatever moved since
+		listJti := server.NewId().String()
+		if listed, err := domains.list(token(listJti)); err != nil || len(listed.Domains) != 0 {
+			t.Fatalf("list %+v %v", listed, err)
+		}
+		if _, err := domains.add(&NetworkDomainArgs{Domain: "later.example"}, ownerSession); err != nil {
+			t.Fatal(err)
+		}
+		if replayed, err := domains.list(token(listJti)); err != nil || replayed.Domains == nil || len(replayed.Domains) != 0 {
+			t.Fatalf("a replayed list %+v %v", replayed, err)
+		}
+		if listed, err := domains.list(token(server.NewId().String())); err != nil || len(listed.Domains) != 1 || listed.Domains[0].TxtValue == "" {
+			t.Fatalf("the next list %+v %v", listed, err)
+		}
+		if _, err := domains.list(testAdminCommandSession(t, ctx, ownerSession, []string{"auth_keys"}, server.NewId().String())); err == nil {
+			t.Fatal("a token without all read the domains")
+		}
 		if _, err := domains.add(args, testAdminCommandSession(t, ctx, ownerSession, []string{"auth_keys"}, server.NewId().String())); err == nil {
 			t.Fatal("a token without all added a domain")
 		}
