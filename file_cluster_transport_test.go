@@ -44,6 +44,8 @@ type fakeS3 struct {
 	etagCount int
 	// answers every request but admin info with this status when set
 	failStatus int
+	// refuses this many LISTs as the fork does one it cannot be sure is whole, or every one when negative
+	refuseLists int
 	// hosts whose requests fail at the transport
 	downHosts map[string]bool
 	// the admin info answer
@@ -203,6 +205,10 @@ func (self *fakeS3) serve(host string, request *http.Request) (*http.Response, e
 		return fakeS3Response(request, http.StatusOK, http.Header{"Etag": {`"` + object.etag + `"`}}, nil), nil
 	case http.MethodGet:
 		if strings.Contains(request.URL.RawQuery, "list-type=2") {
+			if self.refuseLists != 0 {
+				self.refuseLists -= 1
+				return fakeS3Error(request, http.StatusServiceUnavailable, "SlowDownRead"), nil
+			}
 			return self.list(request), nil
 		}
 		object, exists := self.objects[key]
