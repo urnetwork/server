@@ -87,7 +87,8 @@ const (
 
 // The mount's settings (QD-702).
 type ComputeApiMountSettings struct {
-	// Only the signed-in setup page may open a metered subscription.
+	// The one site whose signed-in page may open a metered subscription. A
+	// browser names the page's site, and an app names none.
 	PaygoOrigin string
 	// Maximum age of the anonymous price list.
 	PriceMaxAge time.Duration
@@ -455,12 +456,24 @@ func (self *computeApiMount) planCaller(ctx context.Context, caller *handler.Com
 	return nil
 }
 
-// The setup POST also requires a network login. An Origin header alone
-// never promotes an API key, client or guest to the signed-in payer.
+// Whether the person's own sign-in reaches pay as you go's setup from here: from
+// ur.io's page, or from an app or ur, which send no Origin at all. A browser
+// sends one with each POST to another site, so any other site's page is refused,
+// and so is one that hides its site (null) or names none. Without an Origin the
+// sign-in must be a full one.
+func (self *computeApiMount) paygoOrigin(client *session.ClientSession, header http.Header) bool {
+	origins := header.Values("Origin")
+	if len(origins) == 0 {
+		return !client.LimitedSignIn()
+	}
+	return len(origins) == 1 && self.settings.PaygoOrigin != "" && origins[0] == self.settings.PaygoOrigin
+}
+
+// The setup POST also requires a network login. Where it came from alone never
+// promotes an API key, client or guest to the signed-in payer.
 func (self *computeApiMount) paygoWebCaller(client *session.ClientSession, caller *handler.ComputeApiCaller, header http.Header) {
 	byJwt := client.ByJwt
-	origins := header.Values("Origin")
-	if len(origins) != 1 || self.settings.PaygoOrigin == "" || origins[0] != self.settings.PaygoOrigin || byJwt == nil ||
+	if byJwt == nil || !self.paygoOrigin(client, header) ||
 		client.ApiKeyAuthenticated || client.UnsignedIdentity || byJwt.ApiKeyId != nil || byJwt.ClientId != nil || byJwt.StrictExp ||
 		byJwt.LagGuest || byJwt.GuestMode || byJwt.UserId == (server.Id{}) || caller.Credential != handler.ComputeApiCredentialNetwork {
 		return

@@ -381,27 +381,74 @@ func TestComputeApiRoutesServeTheNetworkCredential(t *testing.T) {
 	})
 }
 
-// An API key and a client cannot manufacture a signed-in setup. The web
-// payer comes from the verified credential even on a personal network.
+// The setup is a person's own: from ur.io's page, or from an app or ur, which send no Origin and need a full sign-in.
+// Another site's page, one that hides its site, and every other credential are refused wherever they call from.
 func TestComputeApiPaygoWebOrigin(t *testing.T) {
 	mount := &computeApiMount{settings: DefaultComputeApiMountSettings()}
-	jwt := session.NewByJwt(server.NewId(), server.NewId(), "paygo", false, false)
-	client := session.Testing_CreateClientSession(context.Background(), jwt)
-	defer client.Cancel()
+	page, none := []string{"https://ur.io"}, []string(nil)
+	signIn := func(origin []string, role bridge.MemberRole, change func(client *session.ClientSession)) *handler.ComputeApiCaller {
+		client := session.Testing_CreateClientSession(context.Background(), session.NewByJwt(server.NewId(), server.NewId(), "paygo", false, false))
+		defer client.Cancel()
+		if change != nil {
+			change(client)
+		}
+		header := http.Header{}
+		if origin != nil {
+			header["Origin"] = origin
+		}
+		caller := &handler.ComputeApiCaller{Credential: handler.ComputeApiCredentialNetwork, Role: role, NetworkId: client.ByJwt.NetworkId}
+		mount.paygoWebCaller(client, caller, header)
+		if caller.WebSignedIn && (caller.MemberId == nil || *caller.MemberId != client.ByJwt.UserId) {
+			t.Fatalf("the payer isn't who signed in: %+v", caller)
+		}
+		return caller
+	}
+	owner := bridge.MemberRole_MEMBER_ROLE_OWNER
 	for _, test := range []struct {
+		name   string
 		origin []string
-		apiKey bool
 		want   bool
 	}{
-		{nil, false, false}, {[]string{"https://example.org"}, false, false}, {[]string{"https://ur.io", "https://ur.io"}, false, false},
-		{[]string{"https://ur.io"}, true, false}, {[]string{"https://ur.io"}, false, true},
+		{"ur.io's page", page, true}, {"an app", none, true},
+		{"another site", []string{"https://example.org"}, false}, {"ur.io by http", []string{"http://ur.io"}, false},
+		{"a site under ur.io", []string{"https://a.ur.io"}, false}, {"an empty one", []string{""}, false}, {"a hidden one", []string{"null"}, false},
+		{"ur.io twice", []string{"https://ur.io", "https://ur.io"}, false}, {"ur.io and another", []string{"https://ur.io", "https://example.org"}, false},
 	} {
-		client.ApiKeyAuthenticated = test.apiKey
-		caller := &handler.ComputeApiCaller{Credential: handler.ComputeApiCredentialNetwork, Role: bridge.MemberRole_MEMBER_ROLE_OWNER, NetworkId: jwt.NetworkId}
-		mount.paygoWebCaller(client, caller, http.Header{"Origin": test.origin})
-		if caller.WebSignedIn != test.want || test.want && (caller.MemberId == nil || *caller.MemberId != jwt.UserId) {
-			t.Fatalf("setup rights %+v %+v", test, caller)
+		if caller := signIn(test.origin, owner, nil); caller.WebSignedIn != test.want {
+			t.Errorf("%s: %+v", test.name, caller)
 		}
+	}
+	id := server.NewId()
+	for name, change := range map[string]func(client *session.ClientSession){
+		"an API key":            func(client *session.ClientSession) { client.ApiKeyAuthenticated = true },
+		"an API key's sign-in":  func(client *session.ClientSession) { client.ByJwt.ApiKeyId = &id },
+		"a one-command token":   func(client *session.ClientSession) { client.UnsignedIdentity = true },
+		"a device's sign-in":    func(client *session.ClientSession) { client.ByJwt.ClientId = &id },
+		"a sidecar's":           func(client *session.ClientSession) { client.ByJwt.StrictExp = true },
+		"a guest":               func(client *session.ClientSession) { client.ByJwt.GuestMode = true },
+		"a guest beside others": func(client *session.ClientSession) { client.ByJwt.LagGuest = true },
+		"nobody":                func(client *session.ClientSession) { client.ByJwt.UserId = server.Id{} },
+	} {
+		for _, origin := range [][]string{page, none} {
+			if caller := signIn(origin, owner, change); caller.WebSignedIn {
+				t.Errorf("%s from %q: %+v", name, origin, caller)
+			}
+		}
+	}
+	// a limited sign-in: the route refuses it before this, from the page too
+	if signIn(none, owner, func(client *session.ClientSession) { client.ByJwt.Limited = true }).WebSignedIn {
+		t.Error("a limited sign-in without an Origin")
+	}
+	// one with no member is a personal network's, whose person is its Owner
+	for _, origin := range [][]string{page, none} {
+		for _, role := range []bridge.MemberRole{bridge.MemberRole_MEMBER_ROLE_MEMBER, bridge.MemberRole_MEMBER_ROLE_ADMIN, bridge.MemberRole_MEMBER_ROLE_UNSPECIFIED} {
+			if signIn(origin, role, nil).WebSignedIn {
+				t.Errorf("role %s from %q", role, origin)
+			}
+		}
+	}
+	if (&computeApiMount{settings: &ComputeApiMountSettings{}}).paygoOrigin(&session.ClientSession{ByJwt: &session.ByJwt{}}, http.Header{"Origin": {""}}) {
+		t.Error("no site is set, and an empty Origin matched it")
 	}
 }
 
