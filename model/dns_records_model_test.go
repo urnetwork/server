@@ -546,6 +546,8 @@ func TestDnsRecordsEntriesAtTheLimitUnderTwoWriters(t *testing.T) {
 type testDnsDecisionWorld struct {
 	*testDnsRecordsWorld
 	approval *testApprovalWorld
+	// the next writes say that their use may have been written before
+	again bool
 }
 
 func newTestDnsDecisionWorld(t testing.TB, ctx context.Context) *testDnsDecisionWorld {
@@ -602,7 +604,7 @@ func (self *testDnsDecisionWorld) decisionWrite(ctx context.Context, approvalId 
 	request := &sidecar.DnsRecordsRequest{
 		ExpectVersion: expect,
 		Upserts:       []sidecar.DnsRecordUpsert{{Name: use.Action.GetDnsName(), Type: "A", Ttl: 300, Values: []string{value}}},
-		Approval:      &sidecar.DnsRecordsApproval{Decisions: [][]byte{decision}, Action: use.Bytes},
+		Approval:      &sidecar.DnsRecordsApproval{Decisions: [][]byte{decision}, Action: use.Bytes, Again: self.again},
 	}
 	if template != nil {
 		request.Approval.Template = template.Bytes
@@ -648,6 +650,7 @@ func TestDnsRecordsDecisionRetryAnswersTheStoredBytes(t *testing.T) {
 			t.Fatalf("older gate's stored response %q differs from the client's %q", stored, first)
 		}
 		SetApprovalGateStates(nil)
+		world.again = true
 		retry, err := world.decisionWrite(ctx, approvalId, decision, use, nil, "11.22.33.30", &read, now.Add(2*time.Hour))
 		if err != nil || string(retry) != string(first) {
 			t.Fatalf("the retry: %q %v, want %q", retry, err, first)
@@ -662,8 +665,9 @@ func TestDnsRecordsDecisionRetryAnswersTheStoredBytes(t *testing.T) {
 }
 
 // On a network that keeps its own log the write of a use its device spent passes, as the device's plain write does, with
-// no state of the network here, and takes no use; it answers a retry again. What is no policy still refuses it. While
-// api holds the network's log and has not read it, the same write waits.
+// no state of the network here, and takes no use. What is no policy still refuses it. The same use said to be written
+// before writes nothing, over a later record or with none, since no row tells whether it was. While api holds the
+// network's log and has not read it, the write waits.
 func TestDnsRecordsDecisionWhereTheLogIsAtHome(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -682,6 +686,7 @@ func TestDnsRecordsDecisionWhereTheLogIsAtHome(t *testing.T) {
 		if _, err := write(); testDnsApiError(t, err).Status != http.StatusServiceUnavailable {
 			t.Fatalf("a hosted log not read yet: %v", err)
 		}
+		t.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{MoveHome: true}))
 		testingLogMoved(t, ctx, world.networkId)
 		world.abuse.Set(connect.Id(world.networkId), sidecar.AbuseStandingSuspended, true)
 		if _, err := write(); testDnsApiError(t, err).Status != http.StatusForbidden {
@@ -691,11 +696,30 @@ func TestDnsRecordsDecisionWhereTheLogIsAtHome(t *testing.T) {
 			t.Fatalf("a refused write took serial %d", after)
 		}
 		world.abuse.Set(connect.Id(world.networkId), sidecar.AbuseStandingStandard, true)
-		for _, attempt := range []string{"first", "retry"} {
-			if _, err := write(); err != nil {
-				t.Fatalf("%s: %v", attempt, err)
+		notAgain := func(when string) {
+			t.Helper()
+			serial := world.serial(t, ctx)
+			world.again = true
+			defer func() { world.again = false }()
+			// the approval's time runs out in between
+			for _, at := range []time.Time{now, now.Add(2 * time.Hour)} {
+				_, err := world.decisionWrite(ctx, approvalId, decision, use, nil, "11.22.33.30", nil, at)
+				if apiError := testDnsApiError(t, err); apiError.Status != http.StatusConflict || apiError.Code != sidecar.DnsApiCodeUseNotKept {
+					t.Fatalf("a use written before, %s: %v", when, err)
+				}
+			}
+			if after := world.serial(t, ctx); after != serial {
+				t.Fatalf("a use written before, %s, took serial %d", when, after)
 			}
 		}
+		notAgain("with no record")
+		if _, err := write(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := world.write(ctx, testDnsUpsert("shop."+world.apex, "A", "11.22.33.31")); err != nil {
+			t.Fatal(err)
+		}
+		notAgain("over a later record")
 		if rows := testApprovalRows(t, ctx, approvalId); len(rows) != 0 {
 			t.Fatalf("rows %v", rows)
 		}
