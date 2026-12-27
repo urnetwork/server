@@ -55519,6 +55519,9 @@ Classes:
 - `compute-search-engine-closed` **WARN**: the signer closed one engine, at
   its own daily cap or because a sanctions list names its address; the other
   goes on.
+- `compute-search-volume-review` **WARN**: a network new to paying reached its
+  search cap on each of its last days. `sidecarctl compute search-review <env>`
+  names the networks.
 - `compute-search-payer-transfer`, `compute-search-nonce-unknown`,
   `compute-search-sanctions-record`, `compute-search-base-disagree`,
   `compute-search-row-retained` **PAGE**: each its alarm within the window.

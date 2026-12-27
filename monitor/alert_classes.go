@@ -110,6 +110,7 @@ var alertClassKinds = map[string]alertClassKind{
 	"compute-search-failure-rate":          pageAlertClass,
 	"compute-search-payee-changed":         incidentAlertClass,
 	"compute-search-engine-closed":         incidentAlertClass,
+	"compute-search-volume-review":         incidentAlertClass,
 	"compute-search-payer-transfer":        pageAlertClass,
 	"compute-search-nonce-unknown":         pageAlertClass,
 	"compute-search-sanctions-record":      pageAlertClass,
