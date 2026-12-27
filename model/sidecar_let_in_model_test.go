@@ -1,0 +1,461 @@
+//go:build sidecar_pending
+
+package model
+
+// Who counts as let in where a store of the network's own holds the log (sidecar_let_in_model.go), on Postgres: a team
+// whose plan ended, its devices each with an identity of its own, judged on both ways to end somebody else's access, a
+// signed removal of a device and a member act.
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
+
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/session"
+)
+
+// A team whose log is at home, with people whose devices signed up while it was paid for.
+type testLetInTeam struct {
+	t         testing.TB
+	ctx       context.Context
+	networkId server.Id
+	now       time.Time
+	members   map[server.Id]*NetworkMember
+}
+
+func newTestLetInTeam(t testing.TB) *testLetInTeam {
+	t.Helper()
+	ctx := t.Context()
+	networkId, _ := newTestSignInTeam(t, ctx, false)
+	payTestTeam(t, ctx, networkId)
+	newTestRemoveSignedNetwork(t, ctx, networkId)
+	t.Cleanup(Testing_SetNetworkMemberActLog(func(ctx context.Context, networkId server.Id) (*sidecar.ConfigState, bool, error) {
+		return nil, true, nil
+	}))
+	return &testLetInTeam{t: t, ctx: ctx, networkId: networkId, now: server.NowUtc(), members: map[server.Id]*NetworkMember{}}
+}
+
+func (self *testLetInTeam) person(role NetworkMemberRole) (*NetworkMember, *session.ClientSession) {
+	self.t.Helper()
+	member, signIn := newTestTeamPerson(self.t, self.ctx, self.networkId, role)
+	self.members[member.UserId] = member
+	return member, signIn
+}
+
+func (self *testLetInTeam) device(signIn *session.ClientSession) *testRemoveSignedDevice {
+	self.t.Helper()
+	return newTestRemoveSignedDevice(self.t, self.ctx, signIn, false)
+}
+
+// What api answers of letIn, sent by device at now.
+func (self *testLetInTeam) post(device *testRemoveSignedDevice, letIn *SidecarLetInArgs, now time.Time) SidecarLetInRefusal {
+	self.t.Helper()
+	refusal, err := PostSidecarLetIn(letIn, device.session, now)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	return refusal
+}
+
+func (self *testLetInTeam) mustPost(device *testRemoveSignedDevice, letIn *SidecarLetInArgs) {
+	self.t.Helper()
+	if refusal := self.post(device, letIn, self.now); refusal != "" {
+		self.t.Fatalf("not taken: %s", refusal)
+	}
+}
+
+// signer's admission of device as the member's.
+func (self *testLetInTeam) admission(signer *testRemoveSignedDevice, device *testRemoveSignedDevice, member *NetworkMember, capabilities uint32) []byte {
+	self.t.Helper()
+	return testRemoveSignedSign(self.t, signer.sidecarId, signer.identityKey, bridge.SignedType_SIGNED_SIDECAR_ADMIT, self.admit(device, member, capabilities))
+}
+
+func (self *testLetInTeam) admit(device *testRemoveSignedDevice, member *NetworkMember, capabilities uint32) *protocol.SidecarAdmit {
+	return &protocol.SidecarAdmit{
+		Header: testRemoveSignedHeader(self.t, self.networkId), NetworkId: self.networkId.Bytes(), SidecarId: device.sidecarId.Bytes(),
+		IdentityPublicKey: device.identityKey.PublicKey(), IdentityAlg: SidecarIdentityAlgDouble, MemberId: member.MemberId.Bytes(), Capabilities: capabilities,
+	}
+}
+
+// device's registration of key for itself.
+func (self *testLetInTeam) registers(device *testRemoveSignedDevice, member *NetworkMember, key *sidecartest.FixturePresenceKey) []byte {
+	self.t.Helper()
+	body, err := key.RegisterBody(&protocol.KeyRegister{
+		Header: testRemoveSignedHeader(self.t, self.networkId), MemberId: member.MemberId.Bytes(), NotAfter: self.now.Add(30 * 24 * time.Hour).UnixMilli(),
+	})
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	return testRemoveSignedSignBody(self.t, device.sidecarId, device.identityKey, bridge.SignedType_SIGNED_KEY_REGISTER, body)
+}
+
+// signedBytes with key's confirmation, none for nil.
+func testConfirmedBy(t testing.TB, key *sidecartest.FixturePresenceKey, purpose string, signedBytes []byte) []byte {
+	t.Helper()
+	if key == nil {
+		return signedBytes
+	}
+	signed := &bridge.Signed{}
+	if err := proto.Unmarshal(signedBytes, signed); err != nil {
+		t.Fatal(err)
+	}
+	if err := key.Countersign(signed.GetSignerId(), []*sidecartest.FixturePresenceStatement{{Purpose: purpose, Signed: signed}}); err != nil {
+		t.Fatal(err)
+	}
+	confirmed, err := proto.Marshal(signed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return confirmed
+}
+
+// The refusals of both ways to end somebody else's access that device tries for its person, confirmed by key: a member act
+// about about, and a signed removal of subject, "" for one that is taken.
+func (self *testLetInTeam) ends(device *testRemoveSignedDevice, key *sidecartest.FixturePresenceKey, about *NetworkMember, subject *testRemoveSignedDevice) (act string, remove string) {
+	self.t.Helper()
+	body, err := proto.Marshal(&protocol.MemberAct{
+		NetworkId: self.networkId.Bytes(), SidecarId: device.sidecarId.Bytes(), Kind: protocol.MemberActKind_MEMBER_ACT_KIND_SUSPEND,
+		MemberId: about.MemberId.Bytes(), Nonce: server.NewId().Bytes(), NotAfterMs: self.now.Add(5 * time.Minute).UnixMilli(),
+	})
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	statement, err := proto.Marshal(&bridge.Signed{
+		Type: uint32(bridge.SignedType_SIGNED_MEMBER_ACT), Body: body, SignerId: device.sidecarId.Bytes(),
+		Signature: device.identityKey.Sign(sidecar.MemberActPurpose, bridge.SignedType_SIGNED_MEMBER_ACT, body),
+	})
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	checked := CheckNetworkMemberAct(self.ctx, self.members[device.byJwt.UserId], &sidecar.MemberActSubject{
+		Kind: protocol.MemberActKind_MEMBER_ACT_KIND_SUSPEND, MemberId: sidecar.Id(about.MemberId),
+	}, testConfirmedBy(self.t, key, sidecar.MemberActPurpose, statement), self.now)
+	if checked.refusal != nil {
+		act = checked.refusal.Code
+	}
+	revoke := device.sidecarRevoke(self.t, self.networkId, subject.sidecarId, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_REMOVED)
+	result, err := RemoveNetworkClient(&RemoveNetworkClientArgs{Signed: testConfirmedBy(self.t, key, bridge.SignedPurposeAuthority, revoke)}, device.session)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	if result.Error != nil {
+		remove = result.Error.Code
+	}
+	clientActive, identityActive := subject.standing(self.t, self.ctx)
+	if clientActive != (remove != "") || identityActive != (remove != "") {
+		self.t.Errorf("the removal answered %q, and the device's client is active %t, its identity %t", remove, clientActive, identityActive)
+	}
+	return act, remove
+}
+
+func (self *testLetInTeam) wantEnds(name string, device *testRemoveSignedDevice, key *sidecartest.FixturePresenceKey, about *NetworkMember, subject *testRemoveSignedDevice, wantAct string, wantRemove string) {
+	self.t.Helper()
+	if act, remove := self.ends(device, key, about, subject); act != wantAct || remove != wantRemove {
+		self.t.Errorf("%s: a member act %q, want %q; a removal %q, want %q", name, act, wantAct, remove, wantRemove)
+	}
+}
+
+// Whoever has the Owner's sign-in can sign a device or a browser up with it, with a passkey of its own, and none of them
+// ends anybody else's access: not at once, not after weeks, not by saying that it stands or that one let another in. The
+// Owner's own device, which began the team, does. So does the one that it let in.
+func TestADeviceOfAStolenSignInEndsNobodysAccess(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestLetInTeam(t)
+		owner, ownerSignIn := self.person(NetworkMemberRoleOwner)
+		member, memberSignIn := self.person(NetworkMemberRoleMember)
+		laptop, phone := self.device(ownerSignIn), self.device(ownerSignIn)
+		thief, browser := self.device(ownerSignIn), self.device(ownerSignIn)
+		first, second := self.device(memberSignIn), self.device(memberSignIn)
+		lapseTestTeam(self.ctx, self.networkId)
+
+		if refusal := self.post(first, &SidecarLetInArgs{Stands: true, Began: true}, self.now); refusal != SidecarLetInWait {
+			t.Errorf("a member's device before the first: %q", refusal)
+		}
+		if refusal := self.post(phone, &SidecarLetInArgs{Stands: true}, self.now); refusal != SidecarLetInWait {
+			t.Errorf("the Owner's second device before the first: %q", refusal)
+		}
+		self.mustPost(laptop, &SidecarLetInArgs{Stands: true, Began: true})
+		// a repeat does nothing
+		self.mustPost(laptop, &SidecarLetInArgs{Stands: true, Browser: true})
+		letsPhone := self.admission(laptop, phone, owner, 0)
+		later := self.now.Add(60 * 24 * time.Hour)
+		passkey := sidecartest.NewFixturePresenceKey("a thief's passkey", bridge.KeyAlg_KEY_ALG_WEBAUTHN_ES256)
+		passkey.Origin = sidecartest.FixturePresenceKeyOrigin
+		for _, device := range []*testRemoveSignedDevice{thief, browser} {
+			for _, test := range []struct {
+				name string
+				sent *SidecarLetInArgs
+				at   time.Time
+				want SidecarLetInRefusal
+			}{
+				{"it stands", &SidecarLetInArgs{Stands: true, Browser: device == browser}, self.now, SidecarLetInWait},
+				{"it began the team", &SidecarLetInArgs{Stands: true, Began: true}, self.now, SidecarLetInWait},
+				{"it stands, weeks later", &SidecarLetInArgs{Stands: true, Browser: device == browser}, later, SidecarLetInWait},
+				{"it lets itself in", &SidecarLetInArgs{Signed: self.admission(device, device, owner, 0)}, self.now, SidecarLetInNotLetIn},
+				{"it lets its other in", &SidecarLetInArgs{Signed: self.admission(device, phone, owner, 0)}, self.now, SidecarLetInNotLetIn},
+				{"what the laptop signed", &SidecarLetInArgs{Signed: letsPhone}, self.now, SidecarLetInNotLetIn},
+				{"its passkey", &SidecarLetInArgs{Signed: self.registers(device, owner, passkey)}, self.now, SidecarLetInNotLetIn},
+				{"nothing", &SidecarLetInArgs{}, self.now, SidecarLetInInvalid},
+				{"both at once", &SidecarLetInArgs{Signed: letsPhone, Stands: true}, self.now, SidecarLetInInvalid},
+				{"it began the team and doesn't stand", &SidecarLetInArgs{Signed: letsPhone, Began: true}, self.now, SidecarLetInInvalid},
+			} {
+				if refusal := self.post(device, test.sent, test.at); refusal != test.want {
+					t.Errorf("%s: %q, want %q", test.name, refusal, test.want)
+				}
+			}
+			self.wantEnds("a stolen sign-in's device", device, nil, member, first, NetworkMemberActCodeDevice, RemoveClientSignedCodeNotLetIn)
+			self.wantEnds("with its own passkey", device, passkey, member, first, NetworkMemberActCodeDevice, RemoveClientSignedCodeNotLetIn)
+			requireRemoveSignedRefused(t, "the whole member", &RemoveNetworkClientArgs{Signed: device.memberRevoke(t, self.networkId, member.MemberId)}, device.session, RemoveClientSignedCodeNotLetIn)
+		}
+		if refusal := self.post(laptop, &SidecarLetInArgs{Signed: self.admission(thief, phone, owner, 0)}, self.now); refusal != SidecarLetInInvalid {
+			t.Errorf("the thief's statement from the laptop: %q", refusal)
+		}
+
+		self.wantEnds("the Owner's device", laptop, nil, member, first, "", "")
+		self.wantEnds("one that nobody handed in yet", phone, nil, member, second, NetworkMemberActCodeDevice, RemoveClientSignedCodeNotLetIn)
+		self.mustPost(laptop, &SidecarLetInArgs{Signed: letsPhone})
+		self.wantEnds("the one that the laptop let in", phone, nil, member, second, "", "")
+	})
+}
+
+// A device counts by itself once its person has had no other that counts for 7 days, and it signed up as long ago: when all
+// of theirs are lost, and when recovery words let it in, which no other device can say. While one stands it never does.
+func TestADeviceCountsByItselfAWeekAfterThePersonsLastOther(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestLetInTeam(t)
+		_, ownerSignIn := self.person(NetworkMemberRoleOwner)
+		admin, adminSignIn := self.person(NetworkMemberRoleAdmin)
+		member, memberSignIn := self.person(NetworkMemberRoleMember)
+		began, laptop, back := self.device(ownerSignIn), self.device(adminSignIn), self.device(adminSignIn)
+		first, second := self.device(memberSignIn), self.device(memberSignIn)
+		lapseTestTeam(self.ctx, self.networkId)
+		self.mustPost(began, &SidecarLetInArgs{Stands: true, Began: true})
+		self.mustPost(began, &SidecarLetInArgs{Signed: self.admission(began, laptop, admin, 0)})
+
+		stands := &SidecarLetInArgs{Stands: true}
+		if refusal := self.post(back, stands, self.now.Add(30*24*time.Hour)); refusal != SidecarLetInWait {
+			t.Errorf("while their laptop stands: %q", refusal)
+		}
+		self.wantEnds("while their laptop stands", back, nil, member, first, NetworkMemberActCodeDevice, RemoveClientSignedCodeNotLetIn)
+
+		// they say that the laptop is lost, which one's own devices need nobody's word for
+		back.remove(t, back.sidecarRevoke(t, self.networkId, laptop.sidecarId, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST))
+		for _, at := range []time.Duration{0, 6 * 24 * time.Hour} {
+			if refusal := self.post(back, stands, self.now.Add(at)); refusal != SidecarLetInWait {
+				t.Errorf("%s after the laptop's end: %q", at, refusal)
+			}
+		}
+		if refusal := self.post(laptop, stands, self.now.Add(30*24*time.Hour)); refusal != SidecarLetInCallerRefused {
+			t.Errorf("the lost laptop: %q", refusal)
+		}
+		self.wantEnds("the days after", back, nil, member, first, NetworkMemberActCodeDevice, RemoveClientSignedCodeNotLetIn)
+		if refusal := self.post(back, stands, self.now.Add(8*24*time.Hour)); refusal != "" {
+			t.Fatalf("a week after the laptop's end: %q", refusal)
+		}
+		self.wantEnds("a week after", back, nil, member, first, "", "")
+
+		// a new device of a person who never had one that counts waits from its own sign-up, and one that somebody lets in doesn't
+		if refusal := self.post(second, stands, self.now.Add(6*24*time.Hour)); refusal != SidecarLetInWait {
+			t.Errorf("a new device: %q", refusal)
+		}
+		self.mustPost(began, &SidecarLetInArgs{Signed: self.admission(began, second, member, 0)})
+		self.mustPost(second, stands)
+	})
+}
+
+// The Owner removes somebody else's device as before: one touch where their device has a key, none where it has none, and in
+// a browser always the passkey that ur.io's key origin asked for. No other key does, nor one that was given back.
+func TestALetInDeviceConfirmsARemovalWithItsOwnKey(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestLetInTeam(t)
+		owner, ownerSignIn := self.person(NetworkMemberRoleOwner)
+		member, memberSignIn := self.person(NetworkMemberRoleMember)
+		laptop, browser, phone := self.device(ownerSignIn), self.device(ownerSignIn), self.device(ownerSignIn)
+		theirs := []*testRemoveSignedDevice{}
+		for range 4 {
+			theirs = append(theirs, self.device(memberSignIn))
+		}
+		lapseTestTeam(self.ctx, self.networkId)
+		self.mustPost(laptop, &SidecarLetInArgs{Stands: true, Began: true})
+		self.mustPost(laptop, &SidecarLetInArgs{Signed: self.admission(laptop, browser, owner, uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_BROWSER))})
+
+		self.wantEnds("a computer with no key", laptop, nil, member, theirs[0], "", "")
+		self.wantEnds("a browser with no passkey", browser, nil, member, theirs[1], NetworkMemberActCodePresence, RemoveClientSignedCodePresence)
+
+		chip := sidecartest.NewFixturePresenceKey("the laptop's key", bridge.KeyAlg_KEY_ALG_ECDSA_P256_SHA256)
+		passkey := sidecartest.NewFixturePresenceKey("the browser's passkey", bridge.KeyAlg_KEY_ALG_WEBAUTHN_ES256)
+		if refusal := self.post(browser, &SidecarLetInArgs{Signed: self.registers(browser, owner, passkey)}, self.now); refusal != SidecarLetInInvalid {
+			t.Errorf("a passkey that the page made: %q", refusal)
+		}
+		passkey.Origin = sidecartest.FixturePresenceKeyOrigin
+		self.mustPost(laptop, &SidecarLetInArgs{Signed: self.registers(laptop, owner, chip)})
+		self.mustPost(browser, &SidecarLetInArgs{Signed: self.registers(browser, owner, passkey)})
+		other := sidecartest.NewFixturePresenceKey("somebody's key", bridge.KeyAlg_KEY_ALG_ECDSA_P256_SHA256)
+		if refusal := self.post(laptop, &SidecarLetInArgs{Signed: self.registers(laptop, owner, other)}, self.now); refusal != SidecarLetInPresence {
+			t.Errorf("a second key with no confirmation by the first: %q", refusal)
+		}
+		if refusal := self.post(laptop, &SidecarLetInArgs{Signed: self.admission(laptop, phone, owner, 0)}, self.now); refusal != SidecarLetInPresence {
+			t.Errorf("a device let in with no confirmation: %q", refusal)
+		}
+
+		for _, key := range []*sidecartest.FixturePresenceKey{nil, other, passkey} {
+			self.wantEnds("the laptop with no key of its own", laptop, key, member, theirs[1], NetworkMemberActCodePresence, RemoveClientSignedCodePresence)
+		}
+		self.wantEnds("the laptop's own key", laptop, chip, member, theirs[1], "", "")
+		passkey.Origin = sidecartest.FixturePresenceOrigin
+		self.wantEnds("the passkey, asked for by the page", browser, passkey, member, theirs[2], NetworkMemberActCodePresence, RemoveClientSignedCodePresence)
+		passkey.Origin = sidecartest.FixturePresenceKeyOrigin
+		self.wantEnds("the passkey", browser, passkey, member, theirs[2], "", "")
+
+		revoke := testRemoveSignedSign(t, laptop.sidecarId, laptop.identityKey, bridge.SignedType_SIGNED_KEY_REVOKE, &protocol.KeyRevoke{Header: testRemoveSignedHeader(t, self.networkId), KeyId: passkey.KeyId})
+		self.mustPost(laptop, &SidecarLetInArgs{Signed: testConfirmedBy(t, chip, bridge.SignedPurposeAuthority, revoke)})
+		self.wantEnds("a passkey that was given back", browser, passkey, member, theirs[3], NetworkMemberActCodePresence, RemoveClientSignedCodePresence)
+		if refusal := self.post(browser, &SidecarLetInArgs{Signed: self.registers(browser, owner, passkey)}, self.now); refusal != "" {
+			t.Errorf("the same one again: %q", refusal)
+		}
+		self.wantEnds("and handed in again", browser, passkey, member, theirs[3], NetworkMemberActCodePresence, RemoveClientSignedCodePresence)
+	})
+}
+
+// People let their own devices in, Owners and Admins anybody's, and IT admins anybody's but an Owner's or Admin's, as in the
+// log. A device that isn't the person's whom the statement names is let in by nobody, nor one with another identity key.
+func TestWhoLetsADeviceIn(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestLetInTeam(t)
+		owner, ownerSignIn := self.person(NetworkMemberRoleOwner)
+		admin, adminSignIn := self.person(NetworkMemberRoleAdmin)
+		itAdmin, itAdminSignIn := self.person(NetworkMemberRoleItAdmin)
+		member, memberSignIn := self.person(NetworkMemberRoleMember)
+		began, ownersNew := self.device(ownerSignIn), self.device(ownerSignIn)
+		admins, adminsNew := self.device(adminSignIn), self.device(adminSignIn)
+		itAdmins := self.device(itAdminSignIn)
+		members, membersNew, membersNext, third := self.device(memberSignIn), self.device(memberSignIn), self.device(memberSignIn), self.device(memberSignIn)
+		lapseTestTeam(self.ctx, self.networkId)
+		self.mustPost(began, &SidecarLetInArgs{Stands: true, Began: true})
+		for _, let := range []struct {
+			device *testRemoveSignedDevice
+			member *NetworkMember
+		}{{admins, admin}, {itAdmins, itAdmin}, {members, member}} {
+			self.mustPost(began, &SidecarLetInArgs{Signed: self.admission(began, let.device, let.member, 0)})
+		}
+		otherKey := *membersNext
+		otherKey.identityKey = members.identityKey
+		for _, test := range []struct {
+			name   string
+			signer *testRemoveSignedDevice
+			device *testRemoveSignedDevice
+			member *NetworkMember
+			want   SidecarLetInRefusal
+		}{
+			{"a Member's of an Admin", members, adminsNew, admin, SidecarLetInForbidden},
+			{"an IT admin's of an Owner", itAdmins, ownersNew, owner, SidecarLetInForbidden},
+			{"an IT admin's of an Admin", itAdmins, adminsNew, admin, SidecarLetInForbidden},
+			{"a device in another person's name", began, membersNext, admin, SidecarLetInNoSubject},
+			{"another identity key", began, &otherKey, member, SidecarLetInNoSubject},
+			{"a Member's own", members, membersNew, member, ""},
+			{"an IT admin's of a Member", itAdmins, membersNext, member, ""},
+			{"an Admin's of an Owner", admins, ownersNew, owner, ""},
+			{"an Owner's of an Admin", began, adminsNew, admin, ""},
+		} {
+			if refusal := self.post(test.signer, &SidecarLetInArgs{Signed: self.admission(test.signer, test.device, test.member, 0)}, self.now); refusal != test.want {
+				t.Errorf("%s: %q, want %q", test.name, refusal, test.want)
+			}
+		}
+		// what the team agreed on counts from each who signed it
+		proposal := admins.proposal(t, self.networkId, bridge.SignedType_SIGNED_SIDECAR_ADMIT, self.admit(third, member, 0))
+		proposalId, err := sidecar.ProposalId(proposal)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cosign := testRemoveSignedSign(t, began.sidecarId, began.identityKey, bridge.SignedType_SIGNED_AUTHORITY_COSIGN, &protocol.AuthorityCosign{
+			Header: testRemoveSignedHeader(t, self.networkId), ProposalId: proposalId[:],
+		})
+		if refusal := self.post(began, &SidecarLetInArgs{Signed: cosign}, self.now); refusal != SidecarLetInInvalid {
+			t.Errorf("a cosign with no proposal: %q", refusal)
+		}
+		self.mustPost(began, &SidecarLetInArgs{Signed: cosign, Proposal: proposal})
+		self.mustPost(admins, &SidecarLetInArgs{Signed: proposal})
+		if device, userId := self.letIn(third); device == nil || userId != member.UserId {
+			t.Errorf("the device of a proposal: %+v of %s", device, userId)
+		}
+
+		// one that was removed says nothing more, and one that it let in goes on
+		began.remove(t, began.sidecarRevoke(t, self.networkId, members.sidecarId, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_REMOVED))
+		if device, _ := self.letIn(members); device != nil {
+			t.Error("a removed device counts")
+		}
+		if refusal := self.post(members, &SidecarLetInArgs{Signed: self.admission(members, membersNext, member, 0)}, self.now); refusal != SidecarLetInCallerRefused {
+			t.Errorf("a removed device's word: %q", refusal)
+		}
+		if device, _ := self.letIn(membersNew); device == nil {
+			t.Error("the device that a removed one let in counts no more")
+		}
+	})
+}
+
+func (self *testLetInTeam) letIn(device *testRemoveSignedDevice) (letIn *sidecar.LetInDevice, userId server.Id) {
+	server.Db(self.ctx, func(conn server.PgConn) {
+		letIn, userId = getSidecarLetInDeviceInTx(self.ctx, conn, self.networkId, device.sidecarId)
+	})
+	return
+}
+
+// Who stood in the log that api held counts from the moment it moves home, with the keys that it had there, and nobody else
+// does: also nobody who says then that they began the team. What is asked of api alone, while it holds the log, isn't kept.
+func TestTheLogsDevicesCountWhenItMovesHome(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestLetInTeam(t)
+		owner, ownerSignIn := self.person(NetworkMemberRoleOwner)
+		member, memberSignIn := self.person(NetworkMemberRoleMember)
+		stood, browser, thief, theirs := self.device(ownerSignIn), self.device(ownerSignIn), self.device(ownerSignIn), self.device(memberSignIn)
+		if _, err := AdvanceNetworkAclHead(self.ctx, self.networkId, 3, make([]byte, 32), false); err != nil {
+			t.Fatal(err)
+		}
+		if refusal := self.post(stood, &SidecarLetInArgs{Stands: true}, self.now); refusal != SidecarLetInNotLocal {
+			t.Errorf("while api holds the log: %q", refusal)
+		}
+
+		chip := sidecartest.NewFixturePresenceKey("moved key", bridge.KeyAlg_KEY_ALG_ECDSA_P256_SHA256)
+		row := chip.KeyRow(owner.MemberId.Bytes(), stood.sidecarId.Bytes(), 1)
+		row.NotAfter = self.now.Add(24 * time.Hour).UnixMilli()
+		lapseTestTeam(self.ctx, self.networkId)
+		testingLogMoved(t, self.ctx, self.networkId)
+		seed := func(seeds ...*sidecarLetInSeed) {
+			server.Tx(self.ctx, func(tx server.PgTx) {
+				seedSidecarLetInsInTx(self.ctx, tx, self.networkId, seeds, self.now)
+			})
+		}
+		// a device that api has no row of is none
+		seed(&sidecarLetInSeed{sidecarId: stood.sidecarId, keys: []*bridge.KeyRow{row}}, &sidecarLetInSeed{sidecarId: browser.sidecarId, browser: true}, &sidecarLetInSeed{sidecarId: server.NewId()})
+		if refusal := self.post(thief, &SidecarLetInArgs{Stands: true, Began: true}, self.now.Add(30*24*time.Hour)); refusal != SidecarLetInWait {
+			t.Errorf("the thief says that they began the team: %q", refusal)
+		}
+		self.wantEnds("a thief's", thief, nil, member, theirs, NetworkMemberActCodeDevice, RemoveClientSignedCodeNotLetIn)
+		self.wantEnds("a browser with no passkey", browser, nil, member, theirs, NetworkMemberActCodePresence, RemoveClientSignedCodePresence)
+		self.wantEnds("one with a key, unconfirmed", stood, nil, member, theirs, NetworkMemberActCodePresence, RemoveClientSignedCodePresence)
+		self.wantEnds("one that stood", stood, chip, member, theirs, "", "")
+
+		// it was api's again and the key was gone there when it came home
+		seed(&sidecarLetInSeed{sidecarId: stood.sidecarId})
+		if device, _ := self.letIn(stood); device == nil || len(device.Keys) != 0 {
+			t.Errorf("after the second move: %+v", device)
+		}
+
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			removeSidecarLetInsInTx(self.ctx, tx, self.networkId)
+			var rows, keys int
+			server.Raise(tx.QueryRow(self.ctx, `SELECT (SELECT COUNT(*) FROM sidecar_let_in WHERE network_id = $1), (SELECT COUNT(*) FROM sidecar_presence_key WHERE sidecar_id = $2)`, self.networkId, stood.sidecarId).Scan(&rows, &keys))
+			if rows != 0 || keys != 0 {
+				t.Errorf("after the network's end: %d devices, %d keys", rows, keys)
+			}
+		})
+	})
+}

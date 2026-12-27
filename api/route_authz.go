@@ -460,6 +460,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /sidecar/cloud-invite":                    routeAccessClient,   // a proved device of the same member (QD-2030)
 	"POST /sidecar/enclave-invite":                  routeAccessClient,   // an Owner's or Admin's proved device, for the indexer enclave it started (DESIGN-COMPUTE 11.10)
 	"POST /sidecar/bind":                            routeAccessClient,   // appends the bearer's own client generation (§5.15)
+	"POST /sidecar/let-in":                          routeAccessClient,   // what the bearer's own device signed of who is let in (§7.10)
 	"GET /sidecar/identity/([^/]+)":                 routeAccessClient,   // a sidecar of the caller's network (§5.15)
 	"GET /sidecar/identity":                         routeAccessClient,   // ?client_id=: the sidecar a client of the caller's network binds
 	"GET /sidecar/signing-key/([^/]+)":              routeAccessClient,   // a signing key the caller's network names, by its hash (§5.15)
@@ -711,6 +712,7 @@ var strictExpRoutes = map[string]bool{
 	"POST /connect/control":       true,
 	// §5.15's sidecar routes (CORE-M1-06)
 	"POST /sidecar/bind":               true,
+	"POST /sidecar/let-in":             true,
 	"POST /sidecar/cloud-invite":       true,
 	"POST /sidecar/enclave-invite":     true,
 	"GET /sidecar/identity/([^/]+)":    true,

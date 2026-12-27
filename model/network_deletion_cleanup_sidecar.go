@@ -73,6 +73,8 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	// shares, §7.5's Team rows, §20.9's subscriptions, §15.15's mail rows and §12.5's records
 	{table: "sidecar_identity", linked: server.SidecarMg1Linked, end: deletedNetworkSidecarGone},
 	{table: "sidecar_identity_binding", linked: server.SidecarMg1Linked, end: deletedNetworkSidecarGone},
+	{table: "sidecar_let_in", linked: server.SidecarMg1Linked, end: deletedNetworkSidecarGone},
+	{table: "sidecar_presence_key", linked: server.SidecarMg1Linked, end: deletedNetworkSidecarGone},
 	{table: "network_sidecar_limit", linked: server.SidecarMg1Linked, end: deletedNetworkSidecarGone},
 	// A support pause cascades with its network, after a live hold has copied it.
 	{table: "feedback_pause", linked: server.SidecarFeedbackTriageLinked, end: deletedNetworkSidecarGone},
