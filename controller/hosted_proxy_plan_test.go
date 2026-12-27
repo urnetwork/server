@@ -379,10 +379,12 @@ func TestX402NetworkQuoteFollowsTheNetworksOwnHostedProxies(t *testing.T) {
 		now := server.NowUtc()
 		newNetworksTime := now.Add(-time.Hour)
 		network := func(name string, createTime time.Time) server.Id {
-			networkId := server.NewId()
-			model.Testing_CreateNetwork(ctx, networkId, name, server.NewId())
+			networkId, userId := server.NewId(), server.NewId()
+			model.Testing_CreateNetwork(ctx, networkId, name, userId)
 			server.Tx(ctx, func(tx server.PgTx) {
 				server.RaisePgResult(tx.Exec(ctx, `UPDATE network SET create_time = $2 WHERE network_id = $1`, networkId, createTime))
+				// its address is as old: a sign-up writes both at once
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE network_user_auth_password SET create_time = $2 WHERE user_id = $1`, userId, createTime))
 			})
 			return networkId
 		}
