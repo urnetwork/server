@@ -176,6 +176,26 @@ func TestComputeNoticeRendersEachKind(t *testing.T) {
 	}
 }
 
+// A monthly plan's notice links Stripe's page of the unpaid invoice, where a payment that waits for the bank is
+// confirmed, and says nothing of it where Stripe named none.
+func TestComputeNoticeOfAnUnpaidPlanLinksItsInvoice(t *testing.T) {
+	for _, payUrl := range []string{"", "https://invoice.stripe.com/i/synthetic?s=1&t=2"} {
+		template := computeNoticeTemplateOf(&sidecarcontroller.ComputeNotice{
+			NetworkId: server.NewId(), Kind: sidecarcontroller.ComputeNoticeMonthlyFailed, Key: "k", AmountNanoUsd: 20_000_000_000, PayUrl: payUrl,
+		}, "")
+		template.nameNetwork("Synthetic")
+		_, bodyHtml, bodyText, err := RenderEmailTemplate(template)
+		if err != nil {
+			t.Fatal(err)
+		}
+		linked := payUrl != ""
+		if strings.Contains(bodyText, "Stripe's page") != linked || strings.Contains(bodyText, "https://invoice.stripe.com/") != linked ||
+			strings.Contains(bodyHtml, `href="https://invoice.stripe.com/i/synthetic`) != linked || linked && !strings.Contains(bodyText, payUrl) {
+			t.Fatalf("%q: %s", payUrl, bodyText)
+		}
+	}
+}
+
 // The outbox rows of a notice's key.
 func testComputeNoticeRows(ctx context.Context, networkId server.Id) int {
 	count := 0
