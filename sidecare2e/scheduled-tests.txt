@@ -15,6 +15,7 @@ nightly stack - sidecare2e TestE2eCaseCloseFindsEachPlantedFault TestE2eCaseClos
 nightly stack - sidecare2e TestE2eCaseCloseFindsWhatLeaksOverARelay tags=sidecar_testhooks
 nightly stack - sidecare2e TestE2eCaseDeviceSleepsWakesAndMoves TestE2eCasePersonDecidesOnTheirPhone TestE2eCasePersonAnswersAtATerminal tags=sidecar_testhooks
 nightly stack - sidecare2e TestE2eCaseClockRunsTheDevices TestE2eCaseClockSendsTheGraceNoticesOnTheirDays
+nightly stack - sidecare2e TestE2eCaseClockTellsThePlansEndOnItsDays tags=sidecar_testhooks
 
 # Package coverage for the API, controllers, worker, and block hosts.
 nightly stack - controller TestTlsCertsInstallFollowsSidecarYmlAndTheConfigMount TestSidecarSyncVersionsAndCore TestComputePlayReportAndNotificationCreditOnce

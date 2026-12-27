@@ -1,9 +1,9 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
-// HOME-8, the hosted copy a network keeps once Pro stores its data on its own devices: how long each end of a plan
-// leaves it, whom the warnings reach and when, what each device shows of it, and that nothing goes before its last
-// look. The world's clock runs the worker's passes and deletions over the 90 days. The devices and api stay on real
-// time, since api judges a device's proofs by it, and the App Store has a clock of its own.
+// HOME-8, what our servers do with a network's files once its plan ended and nothing pays: how long each end of a plan
+// leaves them, whom the notices reach and when, what each device shows of it, and that nothing goes before its last look.
+// The world's clock runs the worker's passes and deletions over the 90 days. The devices and api stay on real time, since
+// api judges a device's proofs by it, and the App Store has a clock of its own.
 
 package sidecare2e
 
@@ -41,21 +41,21 @@ import (
 
 const (
 	userHome8HostedToStore = "hosted-to-store"
-	// how long before each warning is due the worker looks and must send nothing, and how long after it has sent it. The
-	// last warning gives its whole day, so what it warns of goes at twice this past its end
+	// how long before each mail is due the worker looks and must send nothing, and how long after it has sent it. The
+	// last one gives its whole day, so what it tells of goes at twice this past its day
 	userHome8LookAround = 30 * time.Minute
 	// how often a device asks api for its limits here, for the 15 minutes of a person's
 	userHome8LimitsInterval = 2 * time.Second
-	// how long a device may take to show a grace that changed
+	// how long a device may take to show what changed
 	userHome8ShownLimit   = time.Minute
 	userHome8FilePath     = "planner.txt"
 	userHome8PlanDuration = 200 * 24 * time.Hour
 )
 
-// HOME-8: Sam cancels Pro, Dana's card fails, Acme's Pro ends for a reason no store gives, Lee's grace is found late,
-// and Ben and Kim keep Pro, which now stores on their devices. Each still has files in the hosted store that nothing
-// charges for. Sam's go after 30 days and Acme's after 90, Dana and Kim take a compute plan before theirs go, and Ben's
-// cancellation has a window of its own.
+// HOME-8: Sam cancels Pro, Dana's card fails, Acme's Pro ends for a reason no store gives, the end of Lee's is found late,
+// and Ben and Kim keep Pro. Each has files with our servers, which stay readable and take nothing new once nothing pays.
+// Sam's go after 30 days and Lee's after 90, both told on the way. Dana and Acme take a compute plan before theirs go,
+// Ben's cancellation has 30 days of its own, and Kim, who pays throughout, is told nothing and writes on.
 func TestE2eUserHome8(t *testing.T) {
 	requireUserSdkFixture(t)
 	binary := requireUserTierStorageCli(t)
@@ -75,7 +75,7 @@ func TestE2eUserHome8(t *testing.T) {
 
 		note := privacy.Canary("hosted note")
 		sam := journey.open(ctx, "sam", note)
-		dana := journey.open(ctx, "dana", "Dana's planting plan, kept from before Pro moved home.\n")
+		dana := journey.open(ctx, "dana", "Dana's planting plan, kept from before her plan ended.\n")
 		acme := journey.open(ctx, "acme", "Acme's price list.\n")
 		lee := journey.open(ctx, "lee", "Lee's recipes.\n")
 		ben := journey.open(ctx, "ben", "Ben's race times.\n")
@@ -89,7 +89,7 @@ func TestE2eUserHome8(t *testing.T) {
 			}
 		}
 
-		// api takes no entry of a fallen network's log, so nothing a device writes on its own starts a deleted one again
+		// a person's own app can bring the storage home, as the mails offer it, and without that nobody is told a day
 		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
 
 		// 1. How each plan ends. Sam cancels in the App Store, Dana's card fails and its billing grace runs out, and
@@ -102,61 +102,77 @@ func TestE2eUserHome8(t *testing.T) {
 		store.failCard(ctx, dana, server.NowUtc().Add(-time.Hour))
 		journey.endUnexplained(ctx, acme, server.NowUtc().Add(-time.Hour))
 		journey.endUnexplained(ctx, lee, server.NowUtc().AddDate(0, 0, -85))
-		journey.logsMovedHome(ctx)
 		for _, network := range journey.networks {
 			journey.count(ctx, network)
 		}
 
-		// 2. The worker's first look finds all six.
+		// 2. The worker's first look finds the four that nothing pays for. The days count from it, so Lee, whose plan ended
+		// 85 days ago, has the whole 90 too. Of Acme's end the store may still say why, for a day.
 		journey.pass(ctx)
-		looked := journey.looked
-		journey.requireGrace(ctx, sam, model.NetworkDowngradeGraceKindChosen, sam.fell.AddDate(0, 0, 30))
-		journey.requireGrace(ctx, dana, model.NetworkDowngradeGraceKindLapse, dana.fell.AddDate(0, 0, 90))
-		journey.requireGrace(ctx, acme, model.NetworkDowngradeGraceKindLapse, acme.fell.AddDate(0, 0, 90))
-		// five days were left when the worker found it, so its first warning gives its whole 30
-		journey.requireGrace(ctx, lee, model.NetworkDowngradeGraceKindLapse, looked.AddDate(0, 0, 30))
-		journey.requireGrace(ctx, ben, model.NetworkDowngradeGraceKindChange, looked.AddDate(0, 0, 90))
-		journey.requireGrace(ctx, kim, model.NetworkDowngradeGraceKindChange, looked.AddDate(0, 0, 90))
-		journey.requireWarnings(ctx)
+		found := journey.looked
+		journey.requirePlanEnd(ctx, sam, true, found)
+		journey.requirePlanEnd(ctx, dana, false, found)
+		journey.requirePlanEnd(ctx, lee, false, found)
+		journey.requirePlanEndUnexplained(ctx, acme)
+		journey.requireNoPlanEnd(ctx, ben, kim)
+		journey.requireMails(ctx)
 
-		// 3. Ben's Pro renews, which moves nothing. Then he cancels it, and his window starts with that end.
+		// 3. Ben's Pro renews, and nothing is due. Then he cancels it, and his 30 days start with that end. Kim's renews for
+		// every month that the case passes.
 		store.renew(ctx, ben)
 		journey.pass(ctx)
-		journey.requireGrace(ctx, ben, model.NetworkDowngradeGraceKindChange, ben.end)
+		journey.requireNoPlanEnd(ctx, ben)
 		store.cancel(ctx, ben, server.NowUtc().Add(-time.Second))
+		for range 3 {
+			store.renew(ctx, kim)
+		}
 		journey.pass(ctx)
-		journey.requireGrace(ctx, ben, model.NetworkDowngradeGraceKindChosen, ben.fell.AddDate(0, 0, 30))
-		journey.requireWarnings(ctx)
+		journey.requirePlanEnd(ctx, ben, true, journey.looked)
+		journey.requireMails(ctx)
+		// none of it is the time that a network has whose storage went home
+		journey.requireNoGrace(ctx, journey.networks...)
 
-		// 4. Every device shows the end the worker goes by and the next warning it will send.
+		// 4. Every device shows the day the worker goes by, and those that are paid for, or have no day yet, show none.
 		for _, network := range journey.networks {
 			journey.requireShown(ctx, network)
 		}
 		status := journey.awaitPhone(ctx, phone.app, sam)
-		closing.Screens().Showed("phone", "storage", fmt.Sprintf("%s until %s", status.GraceKind, time.UnixMilli(status.GraceEndMillis).UTC().Format("January 2, 2006")))
-		closing.Screens().Says("phone", "storage", sidecar.StorageGraceKindChosen, sam.end.UTC().Format("January 2, 2006"))
+		closing.Screens().Showed("phone", "storage", userHome8PlanEndWords(status))
+		closing.Screens().Says("phone", "storage", "ended by the owner, kept until "+sam.planEnd.day.Format("January 2, 2006"))
 		words, err := runUserCliWithoutTty(cli.command(ctx, cli.executable, "storage", "status"))
-		if line := "grace:      lapse, the payment didn't go through, the hosted copies deleted at " + dana.end.UTC().Format(time.RFC3339); err != nil || !strings.Contains(string(words), line+"\n") {
-			t.Fatalf("ur storage status does not say %q: %v\n%s", line, err, words)
+		if err != nil || !strings.Contains(string(words), "hosted") || strings.Contains(string(words), "grace:") {
+			t.Fatalf("ur storage status tells Dana of the time after a move home, or not where her files are: %v\n%s", err, words)
 		}
 		closing.Screens().Showed("laptop", "storage status", string(words))
-		closing.Screens().Says("laptop", "storage status", "grace:      lapse", "the payment didn't go through", "the hosted copies deleted at")
+		closing.Screens().Says("laptop", "storage status", "hosted")
 
-		// 5. The hosted copy takes no new file, and is still read and tidied.
+		// 5. Our servers take no new file of the five, however little they store, and still answer and tidy what is there. Kim
+		// writes.
 		if err := world.Restart(WorldBlockEvs); err != nil {
 			t.Fatal(err)
 		}
-		for _, network := range journey.networks {
+		for _, network := range []*userHome8Network{sam, dana, acme, lee, ben} {
 			journey.requireReadOnly(ctx, network)
 		}
+		const meanwhile = "Kim's plan pays."
+		requireUserHomeDowngradeWrite(ctx, t, kim.repo, "meanwhile.txt", meanwhile)
 		shown := string(userFindRead(ctx, t, phone.app.GetEvs(), userHome8SdkId(t, sam.repo.RepoId()), userHome8FilePath, 0).Data)
 		if shown != note {
 			t.Fatalf("Sam's phone reads %q from the hosted copy", shown)
 		}
 		closing.Screens().Showed("phone", userHome8FilePath, shown)
 
-		// 6. Each warning goes out on its day and once, until Sam's, Ben's and Lee's windows end.
-		journey.walk(ctx, sam.end.Add(-userHome8LookAround))
+		// 6. A day after Acme's plan ended nobody can say why any more, so it ran out: 90 days, from the worker's first look.
+		journey.walk(ctx, acme.fell.Add(24*time.Hour-userHome8LookAround))
+		journey.requirePlanEndUnexplained(ctx, acme)
+		journey.clock.advanceTo(acme.fell.Add(24*time.Hour + userHome8LookAround))
+		journey.pass(ctx)
+		journey.requirePlanEnd(ctx, acme, false, found)
+		journey.requireMails(ctx)
+		journey.requireShown(ctx, acme)
+
+		// 7. Each notice goes out on its day and once, until Sam's and Ben's 30 days end.
+		journey.walk(ctx, sam.planEnd.day.Add(-userHome8LookAround))
 		journey.requireKept(ctx, journey.networks...)
 		if run.Chaos {
 			// the shred of what goes next runs on a block that just came back
@@ -167,60 +183,74 @@ func TestE2eUserHome8(t *testing.T) {
 		}
 		// the site is lost as they end: the days ran on, and nothing goes while the devices restore it
 		journey.jobs.siteLost.Store(true)
-		journey.clock.advanceTo(slices.MaxFunc([]time.Time{sam.end, ben.end, lee.end}, time.Time.Compare).Add(2 * userHome8LookAround))
+		journey.clock.advanceTo(slices.MaxFunc([]time.Time{sam.planEnd.day, ben.planEnd.day}, time.Time.Compare).Add(2 * userHome8LookAround))
 		journey.pass(ctx)
+		journey.requirePlanEndDue(ctx, sam, ben)
 		journey.jobs.run(ctx)
 		journey.requireKept(ctx, journey.networks...)
 		journey.jobs.siteLost.Store(false)
-		journey.requireDeleted(ctx, sam, ben, lee)
-		journey.requireKept(ctx, dana, acme, kim)
+		journey.requireDeleted(ctx, sam, ben)
+		journey.requireKept(ctx, dana, acme, lee, kim)
+		journey.requireNoPlanEnd(ctx, kim)
 
-		// 7. Kim takes a compute plan a few days before hers would go, which ends the window and the last warning.
-		journey.walk(ctx, kim.end.AddDate(0, 0, -2))
-		journey.buyHosting(ctx, kim)
+		// 8. Acme takes a compute plan before its last notice, which ends its days and that notice with them.
+		journey.walk(ctx, acme.planEnd.day.AddDate(0, 0, -2).Add(-2*userHome8LookAround))
+		journey.buyHosting(ctx, acme)
 		journey.pass(ctx)
-		journey.requireNoGrace(ctx, kim)
+		journey.requireNoPlanEnd(ctx, acme)
 
-		// 8. Dana's and Acme's windows end. The worker has queued both when Dana pays again, and it looks once more
-		// before it deletes.
-		journey.walk(ctx, dana.end.Add(-userHome8LookAround))
-		journey.clock.advanceTo(slices.MaxFunc([]time.Time{dana.end, acme.end}, time.Time.Compare).Add(2 * userHome8LookAround))
+		// 9. Dana's and Lee's day comes. Both are due when Dana pays again, and the worker looks once more before it deletes.
+		journey.walk(ctx, dana.planEnd.day.Add(-userHome8LookAround))
+		journey.clock.advanceTo(slices.MaxFunc([]time.Time{dana.planEnd.day, lee.planEnd.day}, time.Time.Compare).Add(2 * userHome8LookAround))
 		journey.pass(ctx)
-		journey.requireKept(ctx, dana, acme, kim)
+		journey.requirePlanEndDue(ctx, dana, lee)
+		journey.requireKept(ctx, dana, acme, lee, kim)
 		journey.buyHosting(ctx, dana)
-		journey.requireDeleted(ctx, acme)
+		journey.requireDeleted(ctx, lee)
 		journey.pass(ctx)
-		journey.requireNoGrace(ctx, dana)
-		journey.requireKept(ctx, dana, kim)
-		journey.requireStaysDeleted(ctx, sam, ben, lee, acme)
-		journey.requireWarnings(ctx)
+		journey.requireNoPlanEnd(ctx, dana, acme, kim)
+		journey.requireKept(ctx, dana, acme, kim)
+		journey.requireStaysDeleted(ctx, sam, ben, lee)
+		journey.requireMails(ctx)
+		journey.requireNoGrace(ctx, journey.networks...)
 
-		// 9. Both write to the hosted store again.
+		// 10. The three that are paid for write again. What the others have left is the log of what they did, their settings
+		// and their devices.
 		if err := world.Restart(WorldBlockEvs); err != nil {
 			t.Fatal(err)
 		}
+		statements := []string{"repo_create by laptop", "repo_grant by laptop"}
 		expected := []*caseNetwork{}
-		for _, network := range []*userHome8Network{dana, kim} {
+		for _, network := range []*userHome8Network{dana, acme, kim} {
 			const again = "Hosted again."
 			requireUserHomeDowngradeWrite(ctx, t, network.repo, "again.txt", again)
+			files := []*caseRepoFile{
+				{repo: network.repo, path: userHome8FilePath, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(network.text)}}},
+				{repo: network.repo, path: "again.txt", versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(again)}}},
+			}
+			if network == kim {
+				files = append(files, &caseRepoFile{repo: network.repo, path: "meanwhile.txt", versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(meanwhile)}}})
+			}
 			expected = append(expected, &caseNetwork{
 				network: network.T3Network, client: network.Owner().Follower().Client(),
 				deviceNames: map[sidecar.Id]string{network.Owner().Sidecar().Identity().SidecarId: "laptop"},
-				files: []*caseRepoFile{
-					{repo: network.repo, path: userHome8FilePath, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(network.text)}}},
-					{repo: network.repo, path: "again.txt", versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(again)}}},
-				},
-				statements: []string{"repo_create by laptop", "repo_grant by laptop"},
+				files:       files, statements: statements,
 			})
 		}
-		for _, network := range []*userHome8Network{dana, kim} {
+		for _, network := range journey.networks {
 			journey.requireShown(ctx, network)
 		}
-		for _, network := range []*userHome8Network{sam, acme, lee, ben} {
-			expected = append(expected, &caseNetwork{
-				network: network.T3Network, gone: "its window ended, and the worker deleted its hosted log and files",
-				draws: map[string]int64{sidecar.QuotaMeterEvs: int64(len(network.text))},
-			})
+		for _, network := range []*userHome8Network{sam, lee, ben} {
+			deleted := &caseNetwork{
+				network: network.T3Network, client: network.Owner().Follower().Client(),
+				deviceNames: map[sidecar.Id]string{network.Owner().Sidecar().Identity().SidecarId: "laptop"},
+				draws:       map[string]int64{sidecar.QuotaMeterEvs: int64(len(network.text))}, statements: statements,
+			}
+			if network == sam {
+				deleted.deviceNames[phone.app.Core().Identity().SidecarId] = "phone"
+				deleted.statements = append(slices.Clone(statements), "sidecar_admit by laptop")
+			}
+			expected = append(expected, deleted)
 		}
 		privacy.Check(ctx, t)
 		closing.expect(expected...)
@@ -229,7 +259,7 @@ func TestE2eUserHome8(t *testing.T) {
 	})
 }
 
-// A world whose networks keep their store on their devices, with the grace's deletions on.
+// A world whose networks keep their store on their devices, with the notices and deletions after a plan on.
 func newUserHome8World(t testing.TB, configure ...func(*WorldSettings)) (*World, *sdk.NetworkSpace) {
 	t.Helper()
 	return newUserSdkWorld(t, append(configure, func(settings *WorldSettings) {
@@ -252,18 +282,27 @@ type userHome8Network struct {
 	// when its Pro ended, zero while it has it
 	fell time.Time
 
-	// the window it is in, "" for none, and when its hosted copy goes
+	// its files with our servers after its plan, nil while something pays for them
+	planEnd *userPlanEnd
+	// since its storage went home, the window until what is left of the old one goes, "" for none, and when that is
 	kind string
 	end  time.Time
-	// why it began, where its store said that a payment failed
+	// where its store said that a payment failed
 	reason string
-	// every warning its owner must have been sent by now, oldest first
-	warnings []*userHome8Warning
+	// every mail its owner must have been sent by now, oldest first
+	told []*userHome8Told
 	// it moved home, and evs freed what it had in the hosted store
 	freed bool
 }
 
-// One warning before a store's end, as the mail states it.
+// One mail its owner must have been sent: a notice of the day after a plan's end, or once the storage is home a warning
+// about what is left of the old one.
+type userHome8Told struct {
+	notice  *userPlanEndNotice
+	warning *userHome8Warning
+}
+
+// One warning before the rest of an old store goes, as the mail states it.
 type userHome8Warning struct {
 	kind     string
 	reason   string
@@ -296,7 +335,7 @@ func newUserHome8Journey(ctx context.Context, t testing.TB, world *World, closin
 	return self
 }
 
-// A network from before Pro moved home: its laptop wrote text to the hosted store, which nothing charges for.
+// A network whose laptop wrote text to the hosted store while a plan kept it there.
 func (self *userHome8Journey) open(ctx context.Context, name string, text string) *userHome8Network {
 	t := self.t
 	t.Helper()
@@ -316,11 +355,16 @@ func (self *userHome8Journey) open(ctx context.Context, name string, text string
 		opened.repo = userHomeDowngradeRepo(t, network.Owner(), repoId)
 		opened.ack = requireUserHomeDowngradeWrite(ctx, t, opened.repo, userHome8FilePath, text)
 	})
-	server.Db(ctx, func(conn server.PgConn) {
-		server.Raise(conn.QueryRow(ctx, `SELECT user_auth FROM network_user_auth_password WHERE user_id = $1`, network.OwnerUserId).Scan(&opened.address))
-	})
-	self.networks = append(self.networks, opened)
+	self.follow(ctx, opened)
 	return opened
+}
+
+// Has the journey hold the network, its owner's mail among it.
+func (self *userHome8Journey) follow(ctx context.Context, network *userHome8Network) {
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(ctx, `SELECT user_auth FROM network_user_auth_password WHERE user_id = $1`, network.OwnerUserId).Scan(&network.address))
+	})
+	self.networks = append(self.networks, network)
 }
 
 // Runs act while the network's store is still the hosted one.
@@ -412,7 +456,7 @@ func (self *userHome8Journey) pass(ctx context.Context) {
 	}
 }
 
-// The network is in the window the case says, which its warnings then follow.
+// The network, whose storage went home, is in the window the case says, which its warnings then follow.
 func (self *userHome8Journey) requireGrace(ctx context.Context, network *userHome8Network, kind string, end time.Time) {
 	self.t.Helper()
 	grace, err := model.GetNetworkDowngradeGrace(ctx, network.NetworkId)
@@ -425,13 +469,15 @@ func (self *userHome8Journey) requireGrace(ctx context.Context, network *userHom
 	network.kind, network.end = kind, grace.EndTime
 }
 
-// The network is in no window, and its hosted copy stands.
-func (self *userHome8Journey) requireNoGrace(ctx context.Context, network *userHome8Network) {
+// No network is in a window since a move home.
+func (self *userHome8Journey) requireNoGrace(ctx context.Context, networks ...*userHome8Network) {
 	self.t.Helper()
-	if grace, err := model.GetNetworkDowngradeGrace(ctx, network.NetworkId); err != nil || grace != nil {
-		self.t.Fatalf("%s's grace goes on as %+v, %v", network.Name, grace, err)
+	for _, network := range networks {
+		if grace, err := model.GetNetworkDowngradeGrace(ctx, network.NetworkId); err != nil || grace != nil {
+			self.t.Fatalf("%s's grace goes on as %+v, %v", network.Name, grace, err)
+		}
+		network.kind, network.end = "", time.Time{}
 	}
-	network.kind, network.reason, network.end = "", "", time.Time{}
 }
 
 // When the device's own rule warns of the network's end after at, with the days each gives.
@@ -447,75 +493,103 @@ func (self *userHome8Network) nextWarning(at time.Time) (due time.Time, leadDays
 	return time.Time{}, 0
 }
 
-// Delivers the account's mail and holds every owner's to the warnings his device's rule gave by the worker's last look:
-// each once, in order, naming the days left, the bytes and the day they go, and what ended the plan only where that is
-// known.
-func (self *userHome8Journey) requireWarnings(ctx context.Context) {
-	t := self.t
-	t.Helper()
-	now := self.looked
-	clientSession := session.Testing_CreateClientSession(ctx, nil)
-	defer clientSession.Cancel()
-	if delivered, err := controller.DeliverAccountMessages(&controller.DeliverAccountMessagesArgs{}, clientSession); err != nil || delivered.RetryCount+delivered.AbandonCount != 0 || delivered.More {
-		t.Fatalf("deliver the account mail: %+v, %v", delivered, err)
+// When the owner's next mail after at is due, zero for none.
+func (self *userHome8Network) nextMail(at time.Time) time.Time {
+	due, _ := self.nextWarning(at)
+	if notice := self.planEnd.nextNotice(at); due.IsZero() || !notice.IsZero() && notice.Before(due) {
+		return notice
 	}
-	for _, network := range self.networks {
-		if network.kind != "" {
-			for _, lead := range sidecar.StorageGraceWarningLeads(network.kind) {
-				days := int(lead / (24 * time.Hour))
-				sent := slices.ContainsFunc(network.warnings, func(warning *userHome8Warning) bool {
-					return warning.kind == network.kind && warning.leadDays == days
-				})
-				if !sent && !now.Before(network.end.Add(-lead)) {
-					network.warnings = append(network.warnings, &userHome8Warning{kind: network.kind, reason: network.reason, leadDays: days, end: network.end, freed: network.freed})
-				}
+	return due
+}
+
+// Adds what the owner is told by now.
+func (self *userHome8Network) tell(now time.Time) {
+	if self.kind != "" {
+		for _, lead := range sidecar.StorageGraceWarningLeads(self.kind) {
+			days := int(lead / (24 * time.Hour))
+			sent := slices.ContainsFunc(self.told, func(told *userHome8Told) bool {
+				return told.warning != nil && told.warning.kind == self.kind && told.warning.leadDays == days
+			})
+			if !sent && !now.Before(self.end.Add(-lead)) {
+				self.told = append(self.told, &userHome8Told{warning: &userHome8Warning{kind: self.kind, reason: self.reason, leadDays: days, end: self.end, freed: self.freed}})
 			}
 		}
-		mails := self.mailbox.mails[network.address]
-		if len(mails) != len(network.warnings) {
-			t.Fatalf("at %s %s has %d warnings, want %d: %+v", now, network.Name, len(mails), len(network.warnings), mails)
-		}
-		for index, want := range network.warnings {
-			mail := mails[index]
-			sent := mail.warning
-			if sent.Kind != want.kind || sent.LeadDays != want.leadDays || !sent.DeletionTime.Equal(want.end) ||
-				want.freed != (sent.HostedByteCount == 0) || !want.freed && sent.HostedByteCount < int64(len(network.text)) {
-				t.Fatalf("%s's warning %d is %+v, want %+v", network.Name, index+1, sent, want)
-			}
-			left := fmt.Sprintf("in %d days", want.leadDays)
-			if want.leadDays == 1 {
-				left = "tomorrow"
-			}
-			said := map[string]string{
-				model.NetworkDowngradeGraceKindChosen: "Your Pro plan was canceled",
-				model.NetworkDowngradeGraceKindLapse:  "Your Pro plan ended",
-				model.NetworkDowngradeGraceKindChange: "Pro now stores data on your devices. Use the migration wizard to move your hosted copies to your devices",
-			}[want.kind]
-			for _, part := range []string{said, "are deleted on " + want.end.UTC().Format("January 2, 2006"), "The copies on your own devices are not touched."} {
-				if !strings.Contains(mail.body, part) {
-					t.Fatalf("%s's warning does not say %q:\n%s", network.Name, part, mail.body)
-				}
-			}
-			if mail.subject != "Your hosted storage will be deleted "+left {
-				t.Fatalf("%s's warning is headed %q", network.Name, mail.subject)
-			}
-			// only where the store told the server that a payment failed
-			blames := strings.Contains(mail.body, "because the payment didn't go through")
-			if text := strings.ToLower(mail.body); blames != (want.reason != "") || !blames && (strings.Contains(text, "payment") || strings.Contains(text, "card")) {
-				t.Fatalf("%s's warning, whose reason is %q, says:\n%s", network.Name, want.reason, mail.body)
-			}
+	}
+	if self.planEnd == nil || self.planEnd.deleted {
+		return
+	}
+	for index, lead := range self.planEnd.leads() {
+		sent := slices.ContainsFunc(self.told, func(told *userHome8Told) bool {
+			return told.notice != nil && told.notice.unpaid.Equal(self.planEnd.unpaid) && told.notice.leadDays == lead
+		})
+		if !sent && !now.Before(self.planEnd.due(index)) {
+			self.told = append(self.told, &userHome8Told{notice: self.planEnd.notice(self.NetworkId, "", self.fell, index)})
 		}
 	}
 }
 
-// Steps from warning to warning until until, the worker's pass and its jobs just before each and just after it.
+// Delivers the account's mail and holds every owner's to what was due by the worker's last look: each mail once, in order,
+// naming the days left and the day.
+func (self *userHome8Journey) requireMails(ctx context.Context) {
+	t := self.t
+	t.Helper()
+	deliverUserAccountMail(ctx, t)
+	for _, network := range self.networks {
+		network.tell(self.looked)
+		mails := self.mailbox.mails[network.address]
+		if len(mails) != len(network.told) {
+			t.Fatalf("at %s %s has %d mails, want %d: %+v", self.looked, network.Name, len(mails), len(network.told), mails)
+		}
+		for index, want := range network.told {
+			if want.notice != nil {
+				// what these networks have is far less than 1 MiB
+				want.notice.check(t, mails[index].notice, int64(len(network.text)))
+				continue
+			}
+			self.requireWarning(network, index, mails[index], want.warning)
+		}
+	}
+}
+
+// Holds one mail to the warning its owner was due: the days left, the day, that the files are at home already, and what
+// ended the plan only where a store said that a payment failed.
+func (self *userHome8Journey) requireWarning(network *userHome8Network, index int, mail *userHome8Mail, want *userHome8Warning) {
+	t := self.t
+	t.Helper()
+	sent := mail.warning
+	if sent == nil || sent.Kind != want.kind || sent.LeadDays != want.leadDays || !sent.DeletionTime.Equal(want.end) || want.freed != (sent.HostedByteCount == 0) {
+		t.Fatalf("%s's mail %d is %+v, want the warning %+v", network.Name, index+1, sent, want)
+	}
+	left := fmt.Sprintf("in %d days", want.leadDays)
+	if want.leadDays == 1 {
+		left = "tomorrow"
+	}
+	for _, part := range []string{
+		"You brought your storage home. Your files are on your own device, and nothing changes there.",
+		"Our servers still have what is left of your old storage with us", "We delete it on " + want.end.UTC().Format("January 2, 2006") + ".",
+	} {
+		if !strings.Contains(mail.body, part) {
+			t.Fatalf("%s's warning does not say %q:\n%s", network.Name, part, mail.body)
+		}
+	}
+	if mail.subject != "The rest of your old storage is deleted "+left {
+		t.Fatalf("%s's warning is headed %q", network.Name, mail.subject)
+	}
+	// only where the store told the server that a payment failed
+	blames := strings.Contains(mail.body, "Your Pro plan ended because the payment didn't go through.")
+	if text := strings.ToLower(mail.body); blames != (want.reason != "") || !blames && (strings.Contains(text, "payment") || strings.Contains(text, "card")) {
+		t.Fatalf("%s's warning, whose reason is %q, says:\n%s", network.Name, want.reason, mail.body)
+	}
+}
+
+// Steps from mail to mail until until, the worker's pass and its jobs just before each and just after it.
 func (self *userHome8Journey) walk(ctx context.Context, until time.Time) {
 	self.t.Helper()
 	for {
 		now := self.clock.Now()
 		next := until
 		for _, network := range self.networks {
-			if due, _ := network.nextWarning(now); !due.IsZero() && due.Before(next) {
+			if due := network.nextMail(now); !due.IsZero() && due.Before(next) {
 				next = due
 			}
 		}
@@ -527,7 +601,7 @@ func (self *userHome8Journey) walk(ctx context.Context, until time.Time) {
 			self.clock.advanceTo(at)
 			self.pass(ctx)
 			self.jobs.run(ctx)
-			self.requireWarnings(ctx)
+			self.requireMails(ctx)
 		}
 		if next.Equal(until) {
 			return
@@ -535,23 +609,32 @@ func (self *userHome8Journey) walk(ctx context.Context, until time.Time) {
 	}
 }
 
-// The network's laptop shows its window as the worker goes by it: its kind, its end and the next warning.
+// The reason its devices show beside its window since a move home.
+func (self *userHome8Network) shownReason() string {
+	if self.kind == "" {
+		return ""
+	}
+	return self.reason
+}
+
+// The network's laptop shows what the worker goes by: the day after a plan's end, or since a move home the window with its
+// kind, its end and the next warning.
 func (self *userHome8Journey) requireShown(ctx context.Context, network *userHome8Network) {
 	self.t.Helper()
 	var state *sidecar.SidecarStorageState
 	shows := func() bool {
 		state = network.Owner().Sidecar().StorageStatus()
 		due, _ := network.nextWarning(time.Now())
-		return state.GraceKind == network.kind && state.GraceReason == network.reason && userHome8Millis(state.GraceEnd) == userHome8Millis(network.end) &&
-			userHome8Millis(state.GraceWarning) == userHome8Millis(due)
+		return state.GraceKind == network.kind && state.GraceReason == network.shownReason() && userHome8Millis(state.GraceEnd) == userHome8Millis(network.end) &&
+			userHome8Millis(state.GraceWarning) == userHome8Millis(due) && network.planEnd.shows(state.PlanEnd, network.fell)
 	}
 	if err := controlPlaneAwait(ctx, userHome8ShownLimit, time.Second, func() (bool, error) { return shows(), nil }); err != nil {
-		self.t.Fatalf("%s's laptop shows a grace of %q (%q) to %s, the next warning at %s, want %q (%q) to %s: %v",
-			network.Name, state.GraceKind, state.GraceReason, state.GraceEnd, state.GraceWarning, network.kind, network.reason, network.end, err)
+		self.t.Fatalf("%s's laptop shows a grace of %q (%q) to %s, the next warning at %s, and after the plan %+v; want %q (%q) to %s, and %+v: %v",
+			network.Name, state.GraceKind, state.GraceReason, state.GraceEnd, state.GraceWarning, state.PlanEnd, network.kind, network.shownReason(), network.end, network.planEnd, err)
 	}
 }
 
-// The same on his phone.
+// The same on the owner's phone.
 func (self *userHome8Journey) awaitPhone(ctx context.Context, app *sdk.Sidecar, network *userHome8Network) *sdk.SidecarStorageStatus {
 	self.t.Helper()
 	var status *sdk.SidecarStorageStatus
@@ -564,12 +647,13 @@ func (self *userHome8Journey) awaitPhone(ctx context.Context, app *sdk.Sidecar, 
 		}))
 		select {
 		case err := <-answer:
-			return err == nil && status.GraceKind == network.kind && status.GraceReason == network.reason && status.GraceEndMillis == userHome8Millis(network.end) && status.GraceWarningMillis == userHome8Millis(due), err
+			return err == nil && status.GraceKind == network.kind && status.GraceReason == network.shownReason() && status.GraceEndMillis == userHome8Millis(network.end) &&
+				status.GraceWarningMillis == userHome8Millis(due) && network.appShowsPlanEnd(status), err
 		case <-ctx.Done():
 			return false, ctx.Err()
 		}
 	}); err != nil {
-		self.t.Fatalf("%s's phone shows %+v, want %s to %s, the next warning at %s: %v", network.Name, status, network.kind, network.end, due, err)
+		self.t.Fatalf("%s's phone shows %+v, want %q to %s, the next warning at %s, and after the plan %+v: %v", network.Name, status, network.kind, network.end, due, network.planEnd, err)
 	}
 	return status
 }
@@ -582,8 +666,8 @@ func userHome8Millis(at time.Time) int64 {
 	return at.UnixMilli()
 }
 
-// The hosted store refuses the network a new file and says that a plan would take it, leaves nothing of it, and still
-// answers the file it holds.
+// The hosted store refuses the network a new file and says that a plan would take it, since what it stores is already all
+// it may, leaves nothing of the file, and still answers the one it holds.
 func (self *userHome8Journey) requireReadOnly(ctx context.Context, network *userHome8Network) {
 	t := self.t
 	t.Helper()
@@ -591,14 +675,15 @@ func (self *userHome8Journey) requireReadOnly(ctx context.Context, network *user
 	ack, err := network.repo.Write(ctx, &sidecar.EvsWriteArgs{Path: path, Content: strings.NewReader(text), Size: int64(len(text))})
 	refused, ok := sidecar.EvsErrorOf(err)
 	if ack != nil || !ok || refused.Status != http.StatusPaymentRequired || refused.Code != protocol.EvsRefusalCode_EVS_REFUSAL_QUOTA_PAYMENT ||
-		refused.Quota == nil || refused.Quota.GetLimitKey() != "storage" || refused.Quota.GetLimit() != 0 || !refused.Quota.GetUpgrade() || refused.Quota.GetRetryAfterMs() != 0 {
+		refused.Quota == nil || refused.Quota.GetLimitKey() != "storage" || refused.Quota.GetLimit() < int64(len(network.text)) ||
+		refused.Quota.GetUsed() != refused.Quota.GetLimit() || !refused.Quota.GetUpgrade() || refused.Quota.GetRetryAfterMs() != 0 {
 		t.Fatalf("the hosted store did not refuse %s a new file: %+v, %v", network.Name, ack, err)
 	}
 	assertUserHomeUpgradeAbsent(ctx, t, network.repo, path)
 	self.requireRead(ctx, network)
 }
 
-// Holds that the network still reads its file, which the grace leaves alone.
+// Holds that the network still reads its file, which nothing touches before its day.
 func (self *userHome8Journey) requireRead(ctx context.Context, network *userHome8Network) {
 	self.t.Helper()
 	requireUserHomeDowngradeRead(ctx, self.t, network.repo, userHome8FilePath, network.text, network.ack, network.Owner().Sidecar().Identity().SidecarId)
@@ -613,59 +698,6 @@ func (self *userHome8Journey) requireKept(ctx context.Context, networks ...*user
 			self.t.Fatalf("%s's hosted copy is gone early: its repo is %s and its log's head %+v, %v", network.Name, state, head, err)
 		}
 		self.requireRead(ctx, network)
-	}
-}
-
-// Lets the worker's jobs run at their own times until each network's repos are shredded and its hosted log is gone.
-func (self *userHome8Journey) requireDeleted(ctx context.Context, networks ...*userHome8Network) {
-	t := self.t
-	t.Helper()
-	left := func() []string {
-		names := []string{}
-		for _, network := range networks {
-			head, err := model.GetNetworkAclHead(ctx, network.NetworkId)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if state := self.jobs.repo(ctx, network).GetState(); head != nil || state != protocol.EvsRepoState_EVS_REPO_SHREDDED {
-				names = append(names, fmt.Sprintf("%s (repo %s, log %t)", network.Name, state, head != nil))
-			}
-		}
-		return names
-	}
-	started := self.clock.Now()
-	for names := left(); 0 < len(names); names = left() {
-		if 7*24*time.Hour < self.clock.Now().Sub(started) {
-			t.Fatalf("a week after their windows ended the worker had not deleted %v", names)
-		}
-		self.clock.advanceTo(self.jobs.nextRun())
-		self.jobs.run(ctx)
-	}
-	// a shred waits out the time evs keeps a repo's state, here on the worker's clock alone, which evs does not share
-	select {
-	case <-ctx.Done():
-	case <-time.After(evsservice.DefaultEvsSettings().RepoCacheTtl):
-	}
-	for _, network := range networks {
-		self.requireNoGrace(ctx, network)
-		if ended, err := model.DowngradeGraceDeleteEnded(ctx, network.NetworkId, network.fell); err != nil || !ended {
-			t.Fatalf("%s's deletion did not end as one of the fall at %s: %v", network.Name, network.fell, err)
-		}
-		if _, err := network.repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: userHome8FilePath, Fresh: true}, &strings.Builder{}); !sidecar.IsEvsRefusal(err, protocol.EvsRefusalCode_EVS_REFUSAL_SHREDDING) {
-			t.Fatalf("%s's laptop is not told that the hosted copy is deleted: %v", network.Name, err)
-		}
-	}
-	// what the last stage takes of a log it takes at once
-	self.jobs.run(ctx)
-}
-
-// No hosted log stands for a network whose copy went, however long its devices ran on since.
-func (self *userHome8Journey) requireStaysDeleted(ctx context.Context, networks ...*userHome8Network) {
-	self.t.Helper()
-	for _, network := range networks {
-		if head, err := model.GetNetworkAclHead(ctx, network.NetworkId); err != nil || head != nil {
-			self.t.Fatalf("%s's hosted log stands again after its deletion, at %+v: %v", network.Name, head, err)
-		}
 	}
 }
 
@@ -722,7 +754,8 @@ func openUserHome8Store(t testing.TB, world *World) *userHome8Store {
 	return &userHome8Store{t: t, world: world, clock: clock, apple: stores.AppStore, settings: app}
 }
 
-// The owner subscribes to Pro and his app reports it. His store is his devices', and the hosted copy is charged to nobody.
+// The owner subscribes to Pro and his app reports it. What our servers have of his storage stays with them, and where his
+// devices keep it themselves it stays there.
 func (self *userHome8Store) subscribe(ctx context.Context, network *userHome8Network) {
 	t := self.t
 	t.Helper()
@@ -742,8 +775,12 @@ func (self *userHome8Store) subscribe(ctx context.Context, network *userHome8Net
 	if err != nil || status != http.StatusOK || json.Unmarshal(body, report) != nil || report.Status != controller.VerifyPurchaseStatusCredited {
 		t.Fatalf("report %s's App Store purchase: HTTP %d, %q, %v", network.Name, status, report.Status, err)
 	}
-	if plan := model.GetNetworkStoragePlan(ctx, network.NetworkId); plan.Tier != model.NetworkTierPro || plan.Hosted || plan.OnCredits {
-		t.Fatalf("after the purchase %s's storage plan is %+v", network.Name, plan)
+	local, _, err := model.NetworkLogLocal(ctx, network.NetworkId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan := model.GetNetworkStoragePlan(ctx, network.NetworkId); plan.Tier != model.NetworkTierPro || plan.Hosted || plan.OnCredits == local {
+		t.Fatalf("after the purchase %s's storage plan is %+v, with its log on its own devices %t", network.Name, plan, local)
 	}
 	network.purchase = purchase
 }
@@ -799,9 +836,9 @@ func (self *userHome8Store) renew(ctx context.Context, network *userHome8Network
 	if err != nil {
 		self.t.Fatal(err)
 	}
-	before := userHome8ProEnd(ctx, network.NetworkId)
+	before := userProEnd(ctx, network.NetworkId)
 	self.notify(ctx, "DID_RENEW")
-	if after := userHome8ProEnd(ctx, network.NetworkId); !before.Before(after) {
+	if after := userProEnd(ctx, network.NetworkId); !before.Before(after) {
 		self.t.Fatalf("%s's renewal left Pro's end at %s", network.Name, after)
 	}
 	network.purchase = renewed
@@ -818,19 +855,11 @@ func (self *userHome8Store) reach(at time.Time) {
 func (self *userHome8Store) endPro(ctx context.Context, network *userHome8Network, fell time.Time) {
 	t := self.t
 	t.Helper()
-	if err := worldAgeProRows(ctx, network.NetworkId, userHome8ProEnd(ctx, network.NetworkId).Sub(fell)); err != nil {
+	if err := worldAgeProRows(ctx, network.NetworkId, userProEnd(ctx, network.NetworkId).Sub(fell)); err != nil {
 		t.Fatal(err)
 	}
 	requireUserHomeDowngradeTier(ctx, t, network.NetworkId, model.NetworkTierFree)
 	network.fell = requireUserHomeDowngradeExit(ctx, t, network.NetworkId, model.NetworkTierPro)
-}
-
-// When the last of the network's Pro ends.
-func userHome8ProEnd(ctx context.Context, networkId server.Id) (end time.Time) {
-	server.Db(ctx, func(conn server.PgConn) {
-		server.Raise(conn.QueryRow(ctx, `SELECT max(end_time) FROM transfer_balance WHERE network_id = $1 AND pro`, networkId).Scan(&end))
-	})
-	return end.UTC()
 }
 
 // The owners' account mail, as the mail provider was given it.
@@ -838,15 +867,24 @@ type userHome8Mailbox struct {
 	mails map[string][]*userHome8Mail
 }
 
-// One warning with its mail as it was sent.
+// One mail as it was sent: a notice of the day after a plan's end, or a warning about the rest of an old store.
 type userHome8Mail struct {
-	warning model.StorageGraceWarning
+	notice  *userPlanEndMail
+	warning *model.StorageGraceWarning
 	subject string
 	body    string
 }
 
-// See controller.MessageSender. The warnings are kept, and other account mail goes nowhere.
+// See controller.MessageSender. The notices and warnings are kept, and other account mail goes nowhere.
 func (self *userHome8Mailbox) SendAccountMessageTemplate(recipient string, template controller.Template, _ ...any) error {
+	notice, err := readUserPlanEndMail(recipient, template)
+	if err != nil {
+		return err
+	}
+	if notice != nil {
+		self.mails[recipient] = append(self.mails[recipient], &userHome8Mail{notice: notice, subject: notice.subject, body: notice.body})
+		return nil
+	}
 	warning, ok := template.(*controller.StorageGraceWarningTemplate)
 	if !ok {
 		return nil
@@ -856,13 +894,13 @@ func (self *userHome8Mailbox) SendAccountMessageTemplate(recipient string, templ
 		return err
 	}
 	self.mails[recipient] = append(self.mails[recipient], &userHome8Mail{
-		warning: warning.StorageGraceWarning, subject: strings.TrimSpace(subject), body: strings.Join(strings.Fields(body), " "),
+		warning: &warning.StorageGraceWarning, subject: strings.TrimSpace(subject), body: strings.Join(strings.Fields(body), " "),
 	})
 	return nil
 }
 
-// The worker's queue with the grace's deletion, evs's shred, its daily reconciler and its hourly evacuation of the shared
-// batches in it, on the world's clock.
+// The worker's queue with the deletion after a plan's end and after a move home, evs's shred, its daily reconciler and its
+// hourly evacuation of the shared batches in it, on the world's clock.
 type userHome8Jobs struct {
 	t      testing.TB
 	clock  *caseWorldClock
@@ -921,9 +959,12 @@ func newUserHome8Jobs(ctx context.Context, t testing.TB, world *World, clock *ca
 		return err
 	})
 	self.register(evsservice.EvsEvacuateTaskName, self.evacuate)
+	sequencer := model.NewConfigLogSequencer(first, nil, nil)
+	serveUserStorageReads(t, &self.host, sequencer)
 	deletion := &sidecarrestore.DowngradeGraceDeleteDeps{
-		Blobs: self.host.Blobs, Tasks: self.tasks, Budget: self.host.Budget, Clock: clock,
-		Sequencer: model.NewConfigLogSequencer(first, nil, nil),
+		PlanEnd: &sidecarrestore.PlanEndDeleteDeps{Host: &self.host, Evs: evsservice.DefaultEvsSettings()},
+		Blobs:   self.host.Blobs, Tasks: self.tasks, Budget: self.host.Budget, Clock: clock,
+		Sequencer: sequencer,
 		Mode:      func() server.SidecarDowngradeGraceMode { return server.CurrentSidecarConfig().DowngradeGraceMode() },
 		Paused:    self.siteLost.Load,
 	}
@@ -1011,11 +1052,17 @@ func (self *userHome8Jobs) nextRun() time.Time {
 // The object of the network's repo as its cluster holds it.
 func (self *userHome8Jobs) repo(ctx context.Context, network *userHome8Network) *protocol.EvsRepoObject {
 	self.t.Helper()
+	return self.placed(ctx, network, network.repo.RepoId())
+}
+
+// The same of any repo of the network.
+func (self *userHome8Jobs) placed(ctx context.Context, network *userHome8Network, repoId sidecar.Id) *protocol.EvsRepoObject {
+	self.t.Helper()
 	first, err := self.host.Blobs.FirstCluster()
 	if err != nil {
 		self.t.Fatal(err)
 	}
-	read, err := sidecarrestore.ReadPlacedRepo(ctx, self.host.Blobs, first, network.NetworkId, network.repo.RepoId())
+	read, err := sidecarrestore.ReadPlacedRepo(ctx, self.host.Blobs, first, network.NetworkId, repoId)
 	if err != nil || read.Object == nil {
 		self.t.Fatalf("read the object of %s's repo: %+v, %v", network.Name, read, err)
 	}

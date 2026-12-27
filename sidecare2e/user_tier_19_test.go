@@ -1,7 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // What TIER-19 reads of a hosted store's bill: the hours on the spend view and on its charges, the search index in the
-// count, the store after its balance ran out, and a Team's warnings by mail and on its devices.
+// count, the store after its balance ran out, and what a Team's people are shown of it.
 
 package sidecare2e
 
@@ -13,13 +13,11 @@ import (
 	"math/rand/v2"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
@@ -28,9 +26,6 @@ import (
 	"github.com/urnetwork/sidecar/work"
 
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/controller"
-	"github.com/urnetwork/server/model"
-	"github.com/urnetwork/server/session"
 )
 
 const (
@@ -166,15 +161,21 @@ func (self *userTierStorageOwner) tierCli(ctx context.Context) func(...string) s
 	}
 }
 
-// Lets one hour of a suspended store pass as taskworker runs it: the deletions due, the hour's charge from the reserve
-// with its warnings, and the state's review. Returns whether the hour was paid: a store whose reserve is spent, or that
-// the hour deleted, books nothing (sidecar's controller/compute_storage.go).
+// Lets one hour of a suspended store pass as taskworker runs it: the deletions due, the hour's charge from the reserve,
+// and the state's review. Returns whether the hour was paid: a store whose reserve is spent books nothing, nor does an
+// hour that ends more than 30 days into the suspension, which our servers carry (sidecar's
+// controller/compute_storage.go).
 func (self *userTierStorageWorld) tierSuspendedHour(ctx context.Context, networkId server.Id, jobs *userTierStorageJobs) (paid bool) {
 	self.t.Helper()
 	self.clock.AdvanceTo(self.clock.Now().Truncate(time.Hour).Add(time.Hour))
 	jobs.run(ctx)
+	if deletedAt := self.storageDeletedAt(ctx, networkId); deletedAt != nil {
+		self.t.Fatalf("the suspension deleted the store at %s", deletedAt)
+	}
+	carried := 0 < self.sum(ctx, `SELECT count(*) FROM compute_account WHERE network_id = $1 AND state = $2 AND state_time < $3`,
+		networkId, int16(computemodel.ComputeAccountStateSuspended), self.clock.Now().UTC().Add(-self.settings.StorageSuspendDeleteAfter))
 	reserve, booked := self.reserve(ctx, networkId), 0
-	if self.storageDeletedAt(ctx, networkId) == nil && reserve != nil && 0 < reserve.AmountNanoUsd {
+	if !carried && reserve != nil && 0 < reserve.AmountNanoUsd {
 		booked = 1
 	}
 	runPay3NativeWalletJob(ctx, self.t, work.ComputeJobStorage)
@@ -300,12 +301,11 @@ func (self *userTierStorageOwner) tierReadAll(ctx context.Context, repoId sideca
 	}
 }
 
-// One person of a Team at their own laptop: the app and ur there, and the hints pushed to it.
+// One person of a Team at their own laptop: the app and ur there.
 type tierStorageMember struct {
 	name   string
 	email  string
 	laptop *tierLaptop
-	hints  *pay3NoticeDevice
 	mayBuy bool
 }
 
@@ -316,10 +316,7 @@ func openTierStorageMember(ctx context.Context, t testing.TB, world *userTierSto
 	laptop := openTierLaptop(ctx, t, device)
 	// the app counts the days to a deletion by the ledger's days
 	sdk.SetSidecarComputeClockForTest(t, laptop.compute, world.clock)
-	return &tierStorageMember{
-		name: name, email: member.Email, laptop: laptop, mayBuy: mayBuy,
-		hints: &pay3NoticeDevice{id: connect.Id(device.Sidecar().Identity().ClientId), redis: model.NewSidecarPushRedis(nil)},
-	}
+	return &tierStorageMember{name: name, email: member.Email, laptop: laptop, mayBuy: mayBuy}
 }
 
 // The Owner and the Billing admin see the network's storage in the app and with ur. A Member's view holds what counts to
@@ -352,60 +349,18 @@ func (self *tierStorageMember) checkStorageSpend(ctx context.Context, t testing.
 	}
 }
 
-// The app of whoever may buy says the store is due for deletion in days and offers the wizard; no one else's does.
-func (self *tierStorageMember) checkWarning(t testing.TB, world *userTierStorageWorld, days int64) {
+// A suspension names nobody a day, whoever may buy: the app warns of no deletion, and ur says that the account is
+// suspended and no more. Returns what ur printed.
+func (self *tierStorageMember) checkNoWarning(ctx context.Context, t testing.TB, world *userTierStorageWorld) string {
 	t.Helper()
-	warning := world.appStorageWarning(self.laptop.app)
-	if !self.mayBuy {
-		if warning != nil {
-			t.Fatalf("%s, who may not buy, is asked about the store: %+v", self.name, warning)
-		}
-		return
+	if warning := world.appStorageWarning(self.laptop.app); warning != nil {
+		t.Fatalf("%s's app warns of a deletion: %+v", self.name, warning)
 	}
-	if warning == nil || !warning.MoveToIslands || warning.DaysLeft != days {
-		t.Fatalf("%s's app shows %+v, want %d days and the move to local islands", self.name, warning, days)
-	}
-}
-
-// ur says the same to whoever may buy. Returns what it printed.
-func (self *tierStorageMember) checkCliWarning(ctx context.Context, t testing.TB, deleteTime time.Time) string {
-	t.Helper()
 	text, err := self.laptop.ur(ctx, "compute", "status")
-	if err != nil {
-		t.Fatalf("%s's ur compute status: %v, %s", self.name, err, text)
-	}
-	due := "Hosted files are read-only and due for deletion on " + deleteTime.UTC().Format(time.RFC3339)
-	if strings.Contains(text, due) != self.mayBuy || strings.Contains(text, "ur storage migrate") != self.mayBuy {
-		t.Fatalf("%s's ur compute status, due %s:\n%s", self.name, deleteTime, text)
+	if err != nil || !strings.Contains(text, "suspended") || strings.Contains(text, "due for deletion") || strings.Contains(text, "ur storage migrate") {
+		t.Fatalf("%s's ur compute status: %v\n%s", self.name, err, text)
 	}
 	return text
-}
-
-// Delivers the account mail and returns who got a deletion warning of days, checking what each says.
-func tierDeliverWarnings(ctx context.Context, t testing.TB, mailbox *pay3BillingMailbox, days int64, deleteTime time.Time) []string {
-	t.Helper()
-	mailSession := session.Testing_CreateClientSession(ctx, nil)
-	defer mailSession.Cancel()
-	sent := len(mailbox.messages)
-	if _, err := controller.DeliverAccountMessages(&controller.DeliverAccountMessagesArgs{}, mailSession); err != nil {
-		t.Fatalf("deliver the account mail: %v", err)
-	}
-	recipients, lead := []string{}, fmt.Sprintf("in %d days", days)
-	if days == 1 {
-		lead = "tomorrow"
-	}
-	when := fmt.Sprintf("deleted %s, on %s", lead, deleteTime.UTC().Format("January 2, 2006"))
-	for _, message := range mailbox.messages[sent:] {
-		if message.kind != computeledger.ComputeNoticeStorageDelete {
-			continue
-		}
-		if !strings.Contains(message.body, "read-only") || !strings.Contains(message.body, "migration wizard") || !strings.Contains(message.body, when) {
-			t.Fatalf("the warning %d days ahead does not say %q: %q", days, when, message.body)
-		}
-		recipients = append(recipients, message.recipient)
-	}
-	slices.Sort(recipients)
-	return recipients
 }
 
 // The Team's first Owner as the storage cases' readers take one person.

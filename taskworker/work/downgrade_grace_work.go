@@ -112,18 +112,19 @@ func DowngradeGracePassAt(ctx context.Context, now time.Time, downgradeGracePass
 		glog.Infof("[quota][grace]pass looked at %d: %d started, %d warned, %d cleared, %d queued\n", result.LookedCount, result.StartedCount, result.WarnedCount, result.ClearedCount, result.QueuedCount)
 	}
 	if result.LastNetworkId == nil {
-		keepNetworkPlanEnds(ctx)
+		keepNetworkPlanEnds(ctx, now)
 	}
 	return &DowngradeGracePassResult{DowngradeGracePassResult: result}, nil
 }
 
-// Keeps the days on which plans ended. A failure is logged and changes nothing for the grace pass; the next round does it.
-func keepNetworkPlanEnds(ctx context.Context) {
+// Keeps the days on which plans ended, as of now. A failure is logged and changes nothing for the grace pass; the next
+// round does it.
+func keepNetworkPlanEnds(ctx context.Context, now time.Time) {
 	if !model.NetworkPlanEndLinked() {
 		return
 	}
 	server.HandleError(func() {
-		result, err := model.RunNetworkPlanEndPass(ctx, server.NowUtc(), nil, nil, controller.ReadNetworkPlanEndReasonString)
+		result, err := model.RunNetworkPlanEndPass(ctx, now, nil, nil, controller.ReadNetworkPlanEndReasonString)
 		if err != nil {
 			glog.Infof("[quota][plan end]pass did not run: %s\n", err)
 			return
@@ -136,7 +137,7 @@ func keepNetworkPlanEnds(ctx context.Context) {
 		return
 	}
 	server.HandleError(func() {
-		result, err := model.RunNetworkPlanEndNotices(ctx, server.NowUtc(), networkPlanEndNoticeDeps())
+		result, err := model.RunNetworkPlanEndNotices(ctx, now, networkPlanEndNoticeDeps())
 		if err != nil {
 			glog.Infof("[quota][plan end]notices did not run: %s\n", err)
 			return

@@ -1120,7 +1120,7 @@ func TestE2eUserTier20Page(t *testing.T) {
 // TIER-19. Dana's hosted store is charged by the hour on her balance. Compute Mini holds 120 GB of hers, her search
 // index included: a day of it is 0.197 credits, on the network's own line and from no budget, and 50 GB more cost more
 // from the next hour. When her balance runs out the store goes read-only: she reads, exports and erases, and may add
-// nothing. On day 20 she tops up, writes again and has lost nothing.
+// nothing. Her plan goes on, so no day is named for her files. On day 20 she tops up, writes again and has lost nothing.
 func TestE2eUserTier19(t *testing.T) {
 	requireUserSdkFixture(t)
 	binary := requireUserTierStorageCli(t)
@@ -1188,14 +1188,14 @@ func TestE2eUserTier19(t *testing.T) {
 		runPay3NativeWalletJob(ctx, t, work.ComputeJobSuspend)
 		suspendedAt := world.clock.Now()
 		shown := world.appBalance(dana.phone.app)
-		if shown.State != sidecar.ComputeAccountStateSuspended || shown.BalanceNanoUsd != 0 || shown.StorageDeleteTime == nil {
+		if shown.State != sidecar.ComputeAccountStateSuspended || shown.BalanceNanoUsd != 0 || shown.StorageDeleteTime != nil {
 			t.Fatalf("with nothing left to spend the app shows %+v", shown)
 		}
-		if warning := world.appStorageWarning(dana.phone.app); warning == nil || !warning.MoveToIslands || warning.DaysLeft != 30 {
-			t.Fatalf("the app does not offer the move to local islands: %+v", warning)
+		if warning := world.appStorageWarning(dana.phone.app); warning != nil {
+			t.Fatalf("the app warns of a deletion while the plan runs: %+v", warning)
 		}
-		if status := world.cliStatus(ctx, dana.cli, shown); !strings.Contains(status, "Hosted files are read-only") || !strings.Contains(status, "ur storage migrate") {
-			t.Fatalf("ur compute status does not say what happens to the store:\n%s", status)
+		if status := world.cliStatus(ctx, dana.cli, shown); !strings.Contains(status, "suspended") || strings.Contains(status, "due for deletion") {
+			t.Fatalf("ur compute status does not say what the suspension does:\n%s", status)
 		}
 		dana.checkReadOnly(ctx, dana.repoId, reels[0])
 		dana.tierAppRefused(ctx, dana.repoId)
@@ -1208,8 +1208,8 @@ func TestE2eUserTier19(t *testing.T) {
 				t.Fatalf("the hour to %s was not paid", world.clock.Now())
 			}
 		}
-		if warning := world.appStorageWarning(dana.phone.app); warning == nil || warning.DaysLeft != 10 {
-			t.Fatalf("on day 20 the app says %+v, want 10 days", warning)
+		if warning := world.appStorageWarning(dana.phone.app); warning != nil || world.appBalance(dana.phone.app).StorageDeleteTime != nil {
+			t.Fatalf("on day 20 the app names a day for her files: %+v", warning)
 		}
 		// Enough for the 30 days set aside anew and the days after.
 		const topUp = 20 * computeLedgerCredit
@@ -1227,7 +1227,7 @@ func TestE2eUserTier19(t *testing.T) {
 		}
 		reels = append(reels, world.write(ctx, dana.laptop, dana.repoId, "after-the-top-up", 3, 1)...)
 
-		// Past the day the store would have gone, everything is there.
+		// Past the 30 days that the first reserve would have paid, everything is there.
 		for world.clock.Now().Before(suspendedAt.Add(32 * 24 * time.Hour)) {
 			if !world.tierSuspendedHour(ctx, networkId, jobs) {
 				t.Fatalf("the hour to %s was not paid", world.clock.Now())
@@ -1273,9 +1273,10 @@ func TestE2eUserTier19(t *testing.T) {
 	qualification.report(t)
 }
 
-// TIER-19, the Team. acme holds 300 GB hosted and lets its balance run out for 31 days. Its Owner and Billing admin are
-// warned 14, 7 and 1 days ahead, by mail and on their laptops, and a member is not. The wizard is offered throughout,
-// every file reads until day 30, and on day 30 the store is deleted.
+// TIER-19, the Team. acme holds 300 GB hosted and lets its balance run out for 31 days. While its Team goes on nothing is
+// deleted and nobody is named a day. Then the Team ends too, and nothing pays for the files. Its Owner and Billing admin
+// are told by mail at once, and again 30, 14, 7 and 1 days ahead, and a member is not; every laptop of the Team shows the
+// day. Every file reads until then, and then the files are deleted.
 func TestE2eUserTier19Team(t *testing.T) {
 	requireUserSdkFixture(t)
 	requireUserTierStorageCli(t)
@@ -1287,13 +1288,19 @@ func TestE2eUserTier19Team(t *testing.T) {
 		controller.SetMessageSender(mailbox)
 		defer controller.SetMessageSender(sender)
 		storage := defaultUserTierStorageSettings()
-		storage.Configure = closing.join
+		storage.CaseTimeout = 8 * time.Minute
+		storage.Configure = func(settings *WorldSettings) {
+			closing.join(settings)
+			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  downgrade_grace: {mode: on}")
+		}
 		world := newUserTierStorageWorld(t, storage)
 		defer world.close()
 		ctx, cancel := world.StepContext(t.Context(), world.storage.CaseTimeout)
 		defer cancel()
 		settings := DefaultWorldTeamSettings()
 		settings.Name, settings.OwnerDeviceCount = "acme", 1
+		// longer than the 31 days, by the worker's clock too
+		settings.GrantPeriod = 60 * 24 * time.Hour
 		settings.SidecarLimits["config_bases_per_min"] = 6000
 		team, err := world.AddTeamNetwork(ctx, settings)
 		if err != nil {
@@ -1352,49 +1359,30 @@ func TestE2eUserTier19Team(t *testing.T) {
 		world.book(ctx, sidecar.Id(networkId), 1)
 		runPay3NativeWalletJob(ctx, t, work.ComputeJobSuspend)
 		suspendedAt := world.clock.Now()
-		spent := world.appBalance(people[0].laptop.app)
-		deleteTime := spent.StorageDeleteTime
-		if spent.State != sidecar.ComputeAccountStateSuspended || deleteTime == nil || deleteTime.Sub(suspendedAt).Round(time.Minute) != 30*24*time.Hour {
-			t.Fatalf("acme's store, suspended %s, is due for deletion %v: %+v with the reserve %+v", suspendedAt, deleteTime, spent, spent.StorageReserve)
+		if spent := world.appBalance(people[0].laptop.app); spent.State != sidecar.ComputeAccountStateSuspended || spent.StorageDeleteTime != nil {
+			t.Fatalf("acme's store, suspended %s, shows %+v with the reserve %+v", suspendedAt, spent, spent.StorageReserve)
 		}
 		ana.checkReadOnly(ctx, repoId, library[0])
-		if early := tierDeliverWarnings(ctx, t, mailbox, 30, *deleteTime); len(early) != 0 {
-			t.Fatalf("the suspension itself warned %v of a deletion", early)
-		}
 
-		// 4. The balance stays out for 31 days.
-		warned, deletedAt, unpaid := []int64{}, (*time.Time)(nil), false
+		// 4. The balance stays out for 31 days while the Team goes on. What was set aside pays for 30 of them, all but what the
+		// last of them held beyond it, and the hours after cost nothing. Nothing is deleted, and nobody is told of a day.
+		planEnd := newUserTierPlanEnd(world, ana, mailbox)
+		planEnd.recipients, planEnd.files = billing, map[sidecar.Id][]string{repoId: library}
+		planEnd.devices = []*sidecart3.T3Device{ana.laptop, dee.Devices()[0], ben.Devices()[0]}
+		server.Db(ctx, func(conn server.PgConn) {
+			server.Raise(conn.QueryRow(ctx, `SELECT network_name FROM network WHERE network_id = $1`, networkId).Scan(&planEnd.team))
+		})
+		paidUntil, unpaid := suspendedAt.Add(world.settings.StorageSuspendDeleteAfter), false
 		for hours := range int64(31 * 24) {
-			hints := []int{}
-			for _, person := range people {
-				hints = append(hints, person.hints.countHints(ctx, t))
+			paid, now := world.tierSuspendedHour(ctx, networkId, jobs), world.clock.Now()
+			if !paid && now.Before(paidUntil.Add(-24*time.Hour)) || paid && paidUntil.Before(now) {
+				t.Fatalf("the hour to %s was paid %t, and what was set aside pays until %s", now, paid, paidUntil)
 			}
-			paid := world.tierSuspendedHour(ctx, networkId, jobs)
-			now := world.clock.Now()
-			// What was set aside pays the 30 days, all but what the last of them held beyond it.
-			if !paid && now.Before(deleteTime.Add(-24*time.Hour)) {
-				t.Fatalf("the hour to %s was not paid, and the store is due on %s", now, deleteTime)
-			}
-			if deletedAt = world.storageDeletedAt(ctx, networkId); deletedAt != nil {
-				break
-			}
-			unpaid = unpaid || !paid
-			left := (int64(deleteTime.Sub(now)) + int64(24*time.Hour) - 1) / int64(24*time.Hour)
-			if recipients := tierDeliverWarnings(ctx, t, mailbox, left, *deleteTime); len(recipients) != 0 {
-				if !slices.Equal(recipients, billing) {
-					t.Fatalf("the warning %d days ahead went to %v, want %v", left, recipients, billing)
-				}
-				warned = append(warned, left)
-				for index, person := range people {
-					if person.hints.countHints(ctx, t) <= hints[index] {
-						t.Fatalf("%s's laptop got no hint of the warning %d days ahead", person.name, left)
-					}
-					closing.Screens().Showed(person.name+"'s laptop", "ur compute status", person.checkCliWarning(ctx, t, *deleteTime))
-				}
-			}
-			if hours%24 == 0 && now.Before(*deleteTime) {
+			unpaid = unpaid || !paid && !paidUntil.Before(now)
+			planEnd.pass(ctx)
+			if hours%24 == 0 {
 				for _, person := range people {
-					person.checkWarning(t, world, left)
+					person.checkNoWarning(ctx, t, world)
 				}
 				ana.tierReadAll(ctx, repoId, library[int(hours/24)%len(library)])
 			}
@@ -1402,11 +1390,23 @@ func TestE2eUserTier19Team(t *testing.T) {
 				qualification.outage(t, world)
 			}
 		}
-		if !slices.Equal(warned, []int64{14, 7, 1}) {
-			t.Fatalf("acme was warned %v days ahead, want 14, 7 and 1", warned)
+		if state := jobs.repo(ctx, networkId, repoId).GetState(); state != protocol.EvsRepoState_EVS_REPO_ACTIVE {
+			t.Fatalf("after 31 days without a balance, and with its Team, acme's repo is %s", state)
 		}
-		if deletedAt == nil || deletedAt.Before(*deleteTime) || deletedAt.Sub(*deleteTime) >= 24*time.Hour {
-			t.Fatalf("acme's store, due %s, was deleted %v", deleteTime, deletedAt)
+
+		// 5. The Team ends as well. Who may pay is told at once and before the day, and then the files go.
+		planEnd.endTeam(ctx)
+		planEnd.pass(ctx)
+		if !slices.Equal(planEnd.toldDays, []int{90}) {
+			t.Fatalf("at the Team's end the notices gave %v days", planEnd.toldDays)
+		}
+		ana.checkReadOnly(ctx, repoId, library[0])
+		for _, person := range people {
+			closing.Screens().Showed(person.name+"'s laptop", "ur compute status", person.checkNoWarning(ctx, t, world))
+		}
+		planEnd.runOut(ctx, jobs)
+		if !slices.Equal(planEnd.toldDays, []int{90, 30, 14, 7, 1}) || planEnd.rounds != 1 {
+			t.Fatalf("acme was told %v days ahead, in %d times of days", planEnd.toldDays, planEnd.rounds)
 		}
 		if object := jobs.repo(ctx, networkId, repoId); object.GetState() != protocol.EvsRepoState_EVS_REPO_SHREDDED {
 			t.Fatalf("the deleted store kept the repo as %s", object.GetState())
@@ -1437,10 +1437,9 @@ func TestE2eUserTier19Team(t *testing.T) {
 				"repo_create by laptop", "repo_grant by laptop", "repo_create by laptop", "repo_grant by laptop",
 			},
 		})
-		due := "Hosted files are read-only and due for deletion on " + deleteTime.UTC().Format(time.RFC3339)
-		closing.Screens().Says("Ana's laptop", "ur compute status", due, "ur storage migrate")
-		closing.Screens().Says("Dee's laptop", "ur compute status", due, "ur storage migrate")
-		closing.Screens().Says("Ben's laptop", "ur compute status", "suspended")
+		for _, person := range people {
+			closing.Screens().Says(person.name+"'s laptop", "ur compute status", "suspended")
+		}
 		closing.finish(ctx, t)
 	})
 	qualification.report(t)
@@ -1792,14 +1791,17 @@ func TestE2eUserTier24(t *testing.T) {
 
 // TIER-25. A network that deletes data and stops paying keeps its retention paid. acme holds 200 GB with 9.86 credits
 // set aside, deletes a 50 GB repo and spends the rest of its balance. The deleted bytes stay charged for the 7 days
-// they are kept. The store goes read-only at suspension, warns at 14, 7 and 1 days and is deleted 30 days on. Every
-// hour of it comes out of the reserve, the balance never falls below zero, and with every hour charged nothing is left.
+// they are kept. The store goes read-only at suspension, and its plan ends with a payment that failed. Every hour of the
+// 30 days that follow comes out of the reserve, the balance never falls below zero, and with every hour charged nothing is
+// left. The files stay all the same, at nobody's cost: our servers keep them 90 days from when neither the plan nor credit
+// paid, tell acme the day at once and again 30, 14, 7 and 1 days before it, and delete them then.
 func TestE2eUserTier25(t *testing.T) {
 	runUserTier25(t, 0)
 }
 
 // TIER-25 where the worker is down for three hours of the 30 days. An hour no run reached is not charged afterwards
-// (§48.11), so the reserve still holds those hours at the deletion, and what is left goes back to the balance.
+// (§48.11), so the reserve still holds those hours at the deletion, and what is left goes back to the balance with the
+// first hour after acme pays again.
 func TestE2eUserTier25MissedHours(t *testing.T) {
 	runUserTier25(t, 3)
 }
@@ -1817,7 +1819,12 @@ func runUserTier25(t *testing.T, missedHourCount int) {
 		defer controller.SetMessageSender(sender)
 		settings := defaultUserTierStorageSettings()
 		settings.GrantNanoUsd, settings.PurchaseNanoUsd = 5*computemodel.ComputeCreditNanoUsd, 10*computemodel.ComputeCreditNanoUsd
-		settings.Configure = closing.join
+		// an hour of the worker's for each of more than 37 days, and the days after them
+		settings.CaseTimeout = 8 * time.Minute
+		settings.Configure = func(worldSettings *WorldSettings) {
+			closing.join(worldSettings)
+			worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  downgrade_grace: {mode: on}")
+		}
 		world := newUserTierStorageWorld(t, settings)
 		defer world.close()
 		ctx, cancel := world.StepContext(t.Context(), world.storage.CaseTimeout)
@@ -1834,6 +1841,8 @@ func runUserTier25(t *testing.T, missedHourCount int) {
 
 		libraryId, campaignId := acme.createRepo(ctx, "Library"), acme.createLaptopRepo(ctx)
 		library := world.write(ctx, acme.laptop, libraryId, "library", 1, 15)
+		planEnd := newUserTierPlanEnd(world, acme, mailbox)
+		planEnd.files = map[sidecar.Id][]string{libraryId: library}
 		world.write(ctx, acme.laptop, campaignId, "campaign", 2, 5)
 		world.scale(world.count(ctx, networkId), 200)
 		balance := acme.balance()
@@ -1852,58 +1861,78 @@ func runUserTier25(t *testing.T, missedHourCount int) {
 		world.book(ctx, sidecar.Id(networkId), 1)
 		runPay3NativeWalletJob(ctx, t, work.ComputeJobSuspend)
 
-		// 2. The store is read-only: the app and ur offer the wizard, evs refuses a new file and still gives the old.
+		// 2. The store is read-only: evs refuses a new file and still gives the old. The plan still runs, so no day is set for
+		// the files, and neither the app nor ur names one.
 		shown := world.appBalance(acme.phone.app)
-		if shown.State != sidecar.ComputeAccountStateSuspended || shown.BalanceNanoUsd != 0 || shown.StorageDeleteTime == nil {
+		if shown.State != sidecar.ComputeAccountStateSuspended || shown.BalanceNanoUsd != 0 || shown.StorageDeleteTime != nil {
 			t.Fatalf("with nothing left to spend the app shows %+v", shown)
 		}
-		if warning := world.appStorageWarning(acme.phone.app); warning == nil || !warning.MoveToIslands || warning.DaysLeft < 29 || 31 < warning.DaysLeft {
-			t.Fatalf("the app does not offer the move to local islands: %+v", warning)
+		if warning := world.appStorageWarning(acme.phone.app); warning != nil {
+			t.Fatalf("the app warns of a deletion while the plan runs: %+v", warning)
 		}
-		status := world.cliStatus(ctx, acme.cli, shown)
-		if !strings.Contains(status, "Hosted files are read-only and due for deletion on "+shown.StorageDeleteTime.UTC().Format(time.RFC3339)) ||
-			!strings.Contains(status, "ur storage migrate") {
-			t.Fatalf("ur compute status does not say what happens to the store:\n%s", status)
+		if status := world.cliStatus(ctx, acme.cli, shown); !strings.Contains(status, "suspended") || strings.Contains(status, "due for deletion") {
+			t.Fatalf("ur compute status does not say what the suspension does:\n%s", status)
+		}
+		acme.checkReadOnly(ctx, libraryId, library[0])
+		planEnd.pass(ctx)
+
+		// 3. The plan's payment fails, and it ends. Nothing pays now, so the 90 days start, and acme is told the day at once.
+		planEnd.endPlans(ctx)
+		planEnd.pass(ctx)
+		if !slices.Equal(planEnd.toldDays, []int{90}) {
+			t.Fatalf("at the plan's end the notices gave %v days", planEnd.toldDays)
 		}
 		acme.checkReadOnly(ctx, libraryId, library[0])
 
-		// 3. Hour by hour until the store is deleted.
-		end := world.runDown(ctx, acme, jobs, mailbox, balance.reserveNanoUsd, deletedAt, missedHourCount)
+		// 4. Hour by hour through the 30 days that the reserve pays. The first hour past them costs nothing.
+		end := world.runDown(ctx, acme, jobs, planEnd, balance.reserveNanoUsd, deletedAt, missedHourCount)
 		qualification.outage(t, world)
-		for _, repoId := range []sidecar.Id{libraryId, campaignId} {
-			if object := jobs.repo(ctx, networkId, repoId); object.GetState() != protocol.EvsRepoState_EVS_REPO_SHREDDED {
-				t.Fatalf("the suspended store kept a repo as %s", object.GetState())
-			}
+		if (0 < end.leftNanoUsd) != (0 < missedHourCount) {
+			t.Fatalf("%d nano-USD were left of the reserve with %d of its hours missed", end.leftNanoUsd, missedHourCount)
 		}
-		if !slices.Equal(end.warnedDays, []int{14, 7, 1}) {
-			t.Fatalf("the warnings of the suspension that ended the store came %v days ahead", end.warnedDays)
+		if state := jobs.repo(ctx, networkId, campaignId).GetState(); state != protocol.EvsRepoState_EVS_REPO_SHREDDED {
+			t.Fatalf("the repo that acme deleted is %s", state)
 		}
 
-		// The next hour returns what the reserve still holds, and nothing of the storage was ever unpaid.
-		before := world.reserve(ctx, networkId).AmountNanoUsd + world.appBalance(acme.phone.app).BalanceNanoUsd
-		if missedHourCount == 0 {
-			// the reserve was 720 hours, all of them charged
-			if before != 0 {
-				t.Fatalf("%d nano-USD were left at deletion with every hour charged", before)
-			}
-			world.clock.AdvanceTo(world.clock.Now().Truncate(time.Hour).Add(time.Hour))
-			runPay3NativeWalletJob(ctx, t, work.ComputeJobStorage)
-			world.book(ctx, sidecar.Id(networkId), 0)
-		} else {
-			world.passHour(ctx, networkId)
+		// 5. The files stay for the rest of the 90 days and go on the day that every notice named. What the shred gave back
+		// had paid for a while, after which the days began anew.
+		goneAt := planEnd.runOut(ctx, jobs)
+		if !slices.Equal(planEnd.toldDays, []int{90, 30, 14, 7, 1}) || planEnd.planEnd.unpaid.Before(end.suspendedAt) {
+			t.Fatalf("the notices of the days since %s came %v days ahead, the last suspension %s", planEnd.planEnd.unpaid, planEnd.toldDays, end.suspendedAt)
 		}
-		left := world.stored(ctx, networkId)
+		for _, repoId := range []sidecar.Id{libraryId, campaignId} {
+			if object := jobs.repo(ctx, networkId, repoId); object.GetState() != protocol.EvsRepoState_EVS_REPO_SHREDDED {
+				t.Fatalf("the deletion kept a repo as %s", object.GetState())
+			}
+		}
+
+		// 6. Nothing of the storage was ever unpaid, and none of it cost anything past the reserve's days.
 		reserve, after := world.reserve(ctx, networkId), world.appBalance(acme.phone.app)
-		if charge := min(before, world.hourPrice(left)); reserve.AmountNanoUsd != min(before-charge, world.reservePrice(left)) ||
-			after.BalanceNanoUsd != before-charge-reserve.AmountNanoUsd || (0 < after.BalanceNanoUsd) != (0 < missedHourCount) {
-			t.Fatalf("at deletion %d nano-USD were left: the reserve holds %d and the balance %d for %d bytes", before, reserve.AmountNanoUsd, after.BalanceNanoUsd, left)
+		if reserve.AmountNanoUsd != end.leftNanoUsd || after.BalanceNanoUsd != 0 || after.State != sidecar.ComputeAccountStateSuspended {
+			t.Fatalf("at the deletion the reserve holds %d nano-USD of the %d left and the app shows %+v", reserve.AmountNanoUsd, end.leftNanoUsd, after)
 		}
 		amount, _, absorbed := world.charged(ctx, networkId)
 		if absorbed != 0 || amount != reserve.DrawnNanoUsd+balance.firstNanoUsd {
 			t.Fatalf("storage came to %d nano-USD with %d drawn from the reserve and %d absorbed", amount, reserve.DrawnNanoUsd, absorbed)
 		}
-		t.Logf("the store was suspended for %s in all, paid %d nano-USD from the reserve, and gave %d back",
-			end.deletedAt.Sub(end.suspendedAt), reserve.DrawnNanoUsd, after.BalanceNanoUsd)
+
+		// 7. acme adds credit. The next hour sets aside what the settings that stayed need, and gives the rest back.
+		const topUp = computeLedgerCredit
+		world.tierTopUp(ctx, networkId, "tier-25-after", topUp)
+		runPay3NativeWalletJob(ctx, t, work.ComputeJobSuspend)
+		world.passHour(ctx, networkId)
+		left := world.stored(ctx, networkId)
+		charge := world.hourPrice(left)
+		reserve, after = world.reserve(ctx, networkId), world.appBalance(acme.phone.app)
+		if reserve.AmountNanoUsd != world.reservePrice(left) || after.BalanceNanoUsd != topUp+end.leftNanoUsd-charge-reserve.AmountNanoUsd ||
+			after.State != sidecar.ComputeAccountStateActive {
+			t.Fatalf("with %d nano-USD added to the %d left, the reserve holds %d and the app shows %+v for %d bytes", topUp, end.leftNanoUsd, reserve.AmountNanoUsd, after, left)
+		}
+		if total, _, absorbed := world.charged(ctx, networkId); absorbed != 0 || total != amount+charge {
+			t.Fatalf("the hour after the top-up cost %d nano-USD with %d absorbed, want %d", total-amount, absorbed, charge)
+		}
+		t.Logf("the last suspension began %s, the files went %s, after %d times of days, and the reserve paid %d nano-USD with %d left over",
+			end.suspendedAt, goneAt, planEnd.rounds, amount-balance.firstNanoUsd, end.leftNanoUsd)
 		closing.finish(ctx, t)
 	})
 	qualification.report(t)
