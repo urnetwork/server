@@ -534,7 +534,32 @@ const (
 type ExchangeSettings struct {
 	ConnectHandlerSettings
 
+	// Depth in messages of the exchange's forward queues that
+	// `ForwardBufferSize` does not set, and of the resident client's own
+	// sequence buffers. Not the queues of one client connection: those are
+	// `ToClientBufferSize` and `FromClientBufferSize`. 0 makes each queue a
+	// handoff to a waiting receiver, for deadlock testing.
 	ExchangeBufferSize int
+
+	// Depth in messages of each queue that belongs to one connection of a
+	// client and leads to the client: the resident's route for the connection,
+	// the receive queue of the exchange connection between the resident and the
+	// edge, and the edge's queue in front of the client's writer. Every writer
+	// of one waits for room, within its own write timeout, and none refuses a
+	// message at once. The resident's writer then waits ahead of the choice of
+	// a connection, and takes whichever connection of the client has room
+	// first. A message in one of these queues is bound to its connection,
+	// however slowly that connection drains.
+	// 0 makes each queue a handoff to a waiting receiver, for deadlock testing.
+	ToClientBufferSize int
+	// Depth in messages of each queue that belongs to one connection of a
+	// client and leads from the client to its resident: the edge's queue behind
+	// the client's reader, the send queue of the exchange connection, and the
+	// resident's receive route. Kept separate from `ToClientBufferSize` because
+	// not every writer here can wait: the edge's queue refuses a message of an
+	// unreliable lane at once when it is full, so it must hold a burst.
+	// 0 makes each queue a handoff to a waiting receiver, for deadlock testing.
+	FromClientBufferSize int
 	// Optional fixed ledger shared by resident SDK clients. Captured once by
 	// the Exchange; nil leaves SDK lifecycle accounting disabled.
 	MemoryOwnerLedger  *connect.TransferMemoryOwnerLedger
@@ -598,7 +623,7 @@ type ExchangeSettings struct {
 	beforeExchangeConnectionRunForTest func(*ExchangeConnection)
 	// Nil in production. Tests count the ping timer arms of exchange writers.
 	afterPingTimerArmForTest func()
-	// Nil in production. A test whose ExchangeBufferSize is 0 takes the
+	// Nil in production. A test whose FromClientBufferSize is 0 takes the
 	// messages of an unreliable lane here, ahead of the transport's queue, and
 	// owns each from then on.
 	receiveUnreliableForTest func(*ResidentTransport, []byte) pooledMessageSendResult
@@ -801,13 +826,17 @@ func DefaultExchangeSettings() *ExchangeSettings {
 	return DefaultExchangeSettingsWithBufferSize(defaultExchangeBufferSize)
 }
 
+// Every exchange queue but the `ForwardBufferSize` one has the buffer size,
+// those of a client connection included. 0 is for deadlock testing.
 func DefaultExchangeSettingsWithBufferSize(bufferSize int) *ExchangeSettings {
 	connectionHandlerSettings := DefaultConnectHandlerSettings()
 	exchangeResidentWaitTimeout := 30 * time.Second
 	return &ExchangeSettings{
 		ConnectHandlerSettings: *connectionHandlerSettings,
 
-		ExchangeBufferSize: bufferSize,
+		ExchangeBufferSize:   bufferSize,
+		ToClientBufferSize:   bufferSize,
+		FromClientBufferSize: bufferSize,
 
 		ForwardBufferSize: defaultForwardBufferSize,
 		// non-blocking receive-forward delivery in production
@@ -3853,8 +3882,11 @@ func newExchangeConnectionFrom(
 	receiveBuffer := NewReceiveOnlyExchangeBuffer(settings)
 	receiveBuffer.setIOOp(header.Op)
 	receiveBuffer.setIOPeer(peer)
-	receiveQueueSize := settings.ExchangeBufferSize
+	// a transport connection belongs to one connection of the client
+	sendQueueSize := settings.FromClientBufferSize
+	receiveQueueSize := settings.ToClientBufferSize
 	if header.Op == ExchangeOpForward {
+		sendQueueSize = settings.ExchangeBufferSize
 		// Forward endpoints only read pings and discard unexpected payloads.
 		// Run closes receive without ever queueing a message, so it needs no
 		// payload ring. Keep one reader from header through close to preserve
@@ -3888,7 +3920,7 @@ func newExchangeConnectionFrom(
 		conn:              conn,
 		sendBuffer:        sendBuffer,
 		receiveBuffer:     receiveBuffer,
-		send:              newMessageQueue(settings.ExchangeBufferSize),
+		send:              newMessageQueue(sendQueueSize),
 		receive:           newMessageQueue(receiveQueueSize),
 		settings:          settings,
 		header:            header,
@@ -4501,8 +4533,8 @@ func newResidentTransport(
 		header:     header,
 		clientId:   clientId,
 		instanceId: instanceId,
-		send:       newMessageQueue(exchange.settings.ExchangeBufferSize),
-		receive:    newMessageQueue(exchange.settings.ExchangeBufferSize),
+		send:       newMessageQueue(exchange.settings.FromClientBufferSize),
+		receive:    newMessageQueue(exchange.settings.ToClientBufferSize),
 	}
 	return transport
 }
@@ -6241,10 +6273,11 @@ func (self *Resident) AddTransportWithProperties(
 // (the move version and carrier, MOVE.md D2). Closing the route wakes the
 // watcher of an outstanding move to re-read the resident record (§5.3).
 //
-// Both directions are queues of ExchangeBufferSize messages that allocate as
-// they fill (CPU21-LAZYCHAN), published to the client's route manager as
-// connect.RouteQueue routes: the same bound, order and backpressure as the
-// channels of that size they replace, which were 96 KiB each from the start.
+// The send route is a queue of ToClientBufferSize messages and the receive
+// route one of FromClientBufferSize. Both allocate as they fill
+// (CPU21-LAZYCHAN) and are published to the client's route manager as
+// connect.RouteQueue routes: the same bound, order and backpressure as a
+// channel of that size.
 func (self *Resident) addTransportWithEdge(
 	properties connect.TransferCarrierProperties,
 	edge ResidentTransportEdge,
@@ -6254,8 +6287,8 @@ func (self *Resident) addTransportWithEdge(
 	closeTransport func(),
 	returnErr error,
 ) {
-	send = newRouteSendQueue(self.exchange.settings.ExchangeBufferSize)
-	receive = newMessageQueue(self.exchange.settings.ExchangeBufferSize)
+	send = newRouteSendQueue(self.exchange.settings.ToClientBufferSize)
+	receive = newMessageQueue(self.exchange.settings.FromClientBufferSize)
 	self.observeTransportEdge(edge)
 
 	// in `connect` the transport is bidirectional

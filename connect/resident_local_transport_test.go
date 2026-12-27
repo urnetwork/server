@@ -542,7 +542,7 @@ func TestLocalTransportResidentPumpDeadline(t *testing.T) {
 	for _, bound := range []int{1, 3} {
 		settings := func() *ExchangeSettings {
 			settings := localTransportTestSettings()
-			settings.ExchangeBufferSize = bound
+			settings.ToClientBufferSize = bound
 			return settings
 		}
 
@@ -620,7 +620,7 @@ func TestLocalTransportResidentPumpRefusedByAClosedQueue(t *testing.T) {
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			settings := localTransportTestSettings()
-			settings.ExchangeBufferSize = c.bound
+			settings.ToClientBufferSize = c.bound
 			f := newLocalTransportPumpFixture(t, context.Background(), settings, 16)
 			defer f.close()
 			testLink := f.attach()
@@ -861,7 +861,7 @@ func TestLocalTransportBackpressure(t *testing.T) {
 	warmLocalTransportPool()
 	synctest.Test(t, func(t *testing.T) {
 		settings := localTransportTestSettings()
-		settings.ExchangeBufferSize = 4
+		settings.FromClientBufferSize = 4
 		settings.ExchangeWriteBatchCount = 2
 		f := newLocalTransportPumpFixture(t, context.Background(), settings, 2)
 		defer f.close()
@@ -1035,7 +1035,8 @@ func TestLocalTransportPoolOwnershipUnderTeardown(t *testing.T) {
 	for _, c := range cases {
 		synctest.Test(t, func(t *testing.T) {
 			settings := localTransportTestSettings()
-			settings.ExchangeBufferSize = c.bufferSize
+			settings.ToClientBufferSize = c.bufferSize
+			settings.FromClientBufferSize = c.bufferSize
 			f := newLocalTransportPumpFixture(t, context.Background(), settings, c.routeQueueSize)
 			testLink := f.attach()
 			witnesses := c.load(f, testLink)
@@ -1100,7 +1101,8 @@ func TestLocalTransportAttachRefusals(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	settings := localTransportTestSettings()
-	settings.ExchangeBufferSize = 4
+	settings.ToClientBufferSize = 4
+	settings.FromClientBufferSize = 4
 	resident := newResidentCallbackLifecycleFixture(t, ctx, settings)
 	defer resident.CloseAndWait(context.Background())
 	exchange := &Exchange{
@@ -1674,7 +1676,8 @@ func TestLocalTransportDetachRemovesRoutesBeforeTheDrain(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		settings := localTransportTestSettings()
-		settings.ExchangeBufferSize = 1
+		settings.ToClientBufferSize = 1
+		settings.FromClientBufferSize = 1
 		// the pump holds exactly one frame
 		settings.ExchangeWriteBatchCount = 1
 		exchange := &Exchange{
