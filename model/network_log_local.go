@@ -17,7 +17,8 @@ package model
 //
 // The rule for a network that api holds no log of has no switch: our servers never keep the log or the files of a
 // network whose plan keeps its own storage (owner decision 1493). NetworkLogLocalSettings.MoveHome is the move of a log
-// api holds, which nothing turns on yet.
+// api holds, which is on. It goes out with the evs that lets a repo go only on the new holder's proof of it
+// (evsservice/move_proof.go), never before: what our servers delete after a move rests on that (network_storage_home.go).
 
 import (
 	"context"
@@ -44,7 +45,7 @@ type NetworkLogLocalSettings struct {
 
 func DefaultNetworkLogLocalSettings() *NetworkLogLocalSettings {
 	return &NetworkLogLocalSettings{
-		MoveHome: false,
+		MoveHome: true,
 	}
 }
 
