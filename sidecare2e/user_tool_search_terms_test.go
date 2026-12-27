@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/netip"
 	"os"
@@ -42,14 +41,14 @@ import (
 // A TOOL-1 companion for the native desktop SDK's human terms action and its effect at the broker. The daemon uses
 // the ordinary confirm methods and the enrolled owner's core. No provider dispatch, disclosure or settlement runs.
 func TestE2eUserTool1TermsAdmission(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatalf("TOOL-1 Terms admission needs an isolated, up loopback interface: %v", err)
-	}
+	requireLoopbackOnly(t, "TOOL-1 Terms admission")
+	qualification := qualifyUserReview(t, "TOOL-1 terms admission", 2)
+	closing := newCaseClose(t, "TOOL-1", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		configureComputeLedgerWorld(settings, "")
+		closing.join(settings)
 		world := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), world.HostsSettings().CaseTimeout)
@@ -73,7 +72,7 @@ func TestE2eUserTool1TermsAdmission(t *testing.T) {
 			t.Fatalf("the Owner did not read the funded fixture ledger: %+v, %v", initialBalance, err)
 		}
 
-		app, closeApp := openTool1App(ctx, t, core)
+		app, directory, closeApp := openTool1App(ctx, t, core)
 		defer closeApp()
 		appCompute := app.Compute()
 
@@ -89,10 +88,12 @@ func TestE2eUserTool1TermsAdmission(t *testing.T) {
 		digest := sha256.Sum256([]byte(token))
 		authHash := base64.RawURLEncoding.EncodeToString(digest[:])
 		client := world.apiClient()
+		searches := []sidecar.Id{}
 		authorize := func(phase string, wantSigning bool) {
 			t.Helper()
 			before := broker.signCalls.Load()
 			requestID := sidecar.NewId()
+			searches = append(searches, requestID)
 			opKey, _, err := computeledger.ComputeOpKeyForSearch(world.settings, networkID, requestID, 1, world.clock.Now())
 			if err != nil {
 				t.Fatal(err)
@@ -151,6 +152,7 @@ func TestE2eUserTool1TermsAdmission(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the Owner's terms through the SDK: %v", err)
 			}
+			closing.Screens().Showed(userToolLaptop, "terms", body)
 			view := &sidecar.ComputeTerms{}
 			if err := json.Unmarshal([]byte(body), view); err != nil {
 				t.Fatalf("decode the native SDK's terms view: %v", err)
@@ -177,10 +179,14 @@ func TestE2eUserTool1TermsAdmission(t *testing.T) {
 			}
 			return view
 		}
-		accept := func(version int64) *sidecar.ComputeTermsAcceptance {
+		// kept is the receipt the services hold for this version already, nil for none
+		accept := func(version int64, kept *sidecar.ComputeTermsAcceptance) *sidecar.ComputeTermsAcceptance {
 			t.Helper()
-			want := &sidecar.ComputeTermsAcceptance{
-				Clause: sidecar.ComputeTermsClauseWebSearch, Version: version, MemberId: device.MemberId, AcceptTime: world.clock.Now(),
+			want := kept
+			if want == nil {
+				want = &sidecar.ComputeTermsAcceptance{
+					Clause: sidecar.ComputeTermsClauseWebSearch, Version: version, MemberId: device.MemberId, AcceptTime: world.clock.Now(),
+				}
 			}
 			if err := appCompute.AcceptTerms(strconv.FormatInt(version, 10)); err != nil {
 				t.Fatalf("accept the shown web search clause %d through the SDK: %v", version, err)
@@ -198,6 +204,7 @@ func TestE2eUserTool1TermsAdmission(t *testing.T) {
 			if err == nil || err.Error() != "compute refused: "+code {
 				t.Fatalf("the SDK should name refusal %s for clause version %d: %v", code, version, err)
 			}
+			closing.Screens().Showed(userToolLaptop, "a refused acceptance", err.Error())
 		}
 
 		// whatever text this build carries, the API starts with none
@@ -216,7 +223,24 @@ func TestE2eUserTool1TermsAdmission(t *testing.T) {
 		shown = read(second, nil).WebSearchClause.Version
 		authorize("after the refused stale first acceptance", false)
 
-		receipt := accept(shown)
+		// Under chaos the services keep the acceptance and she hears nothing. The one she gives next adds no receipt: the
+		// first stands, with its own time.
+		var kept *sidecar.ComputeTermsAcceptance
+		tries := func() error {
+			err := appCompute.AcceptTerms(strconv.FormatInt(shown, 10))
+			if err != nil {
+				closing.Screens().Showed(userToolLaptop, "a refused acceptance", err.Error())
+			}
+			return err
+		}
+		qualification.losesAcceptance(t, world.World, false, tries, func() {
+			kept = &sidecar.ComputeTermsAcceptance{
+				Clause: sidecar.ComputeTermsClauseWebSearch, Version: shown, MemberId: device.MemberId, AcceptTime: world.clock.Now(),
+			}
+			read(second, kept)
+			world.clock.Advance(time.Second)
+		})
+		receipt := accept(shown, kept)
 		read(second, receipt)
 		authorize("after acceptance of the shown revision", true)
 		third := publish(3, "Revised after the Owner has an acceptance receipt.")
@@ -226,8 +250,10 @@ func TestE2eUserTool1TermsAdmission(t *testing.T) {
 		// A stale submission does not create, upgrade or erase that receipt.
 		shown = read(third, receipt).WebSearchClause.Version
 		authorize("under the retained accepted revision", true)
+		// or they turn the new one away, and the one before it still stands
+		qualification.losesAcceptance(t, world.World, true, tries, func() { read(third, receipt) })
 		world.clock.Advance(time.Second)
-		read(third, accept(shown))
+		read(third, accept(shown, nil))
 		authorize("after acceptance of the new revision", true)
 
 		balance, err := owner.Balance(ctx)
@@ -239,12 +265,34 @@ func TestE2eUserTool1TermsAdmission(t *testing.T) {
 			t.Fatal("the broker attempted a provider call")
 		}
 		t.Log("native SDK Owner receipts verified, no usable authorization or provider dispatch, no balance debit")
+
+		// The clause is URnetwork's own text and the one device types nothing, so what must stay home is where its app
+		// and its daemon meet.
+		closing.Plant(world.T3().Net().Capture(), "a path on the device", directory)
+		closing.settings.Privacy.UnshownKindReasons["a path on the device"] = "no view of the app names its daemon's socket"
+		closing.Screens().Says(userToolLaptop, "terms", first.Text[:len("First synthetic web search clause.")], "Revised after the Owner has an acceptance receipt.")
+		closing.Screens().Says(userToolLaptop, "a refused acceptance", sidecar.ComputeRefusalTermsUnpublished, sidecar.ComputeRefusalTermsChanged)
+		name := network.Name
+		ledger := closing.Ledgers().Add("compute", "nanodollars", func(ctx context.Context) (*sidecartest.CaseLedgerState, error) {
+			return userToolComputeState(ctx, owner, name, 25*computeLedgerCredit)
+		})
+		for _, search := range searches {
+			ledger.MovesNothing(userToolChargeCause(sidecar.ComputeChargeKindWebSearch, search), name)
+		}
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: device.Follower().Client(), draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
+			deviceNames: map[sidecar.Id]string{identity.SidecarId: userToolLaptop},
+			unwritten:   "the Owner's one device accepts a clause, which the compute ledger keeps and no signed log",
+		})
+		qualification.finish(t)
+		closing.finish(ctx, t)
 	})
 }
 
 // The native desktop SDK over an already enrolled device's core, through a real daemon's control socket. The app holds no
-// credential, and its consent calls use the real terms methods. The func ends the app, the daemon and their directory.
-func openTool1App(ctx context.Context, t testing.TB, core *sidecar.Sidecar) (*sdk.Sidecar, func()) {
+// credential, and its consent calls use the real terms methods. With it their directory, and the func that ends the
+// app, the daemon and the directory.
+func openTool1App(ctx context.Context, t testing.TB, core *sidecar.Sidecar) (*sdk.Sidecar, string, func()) {
 	t.Helper()
 	identity := core.Identity()
 	closes := []func(){}
@@ -320,7 +368,7 @@ func openTool1App(ctx context.Context, t testing.TB, core *sidecar.Sidecar) (*sd
 		return id != nil && id.String() == identity.SidecarId.String(), nil
 	})
 	ready = true
-	return app, closeAll
+	return app, directory, closeAll
 }
 
 // Waits until the broker knows the device's network and its standing, then gives the network a fixture-only paid lot, so

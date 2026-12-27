@@ -21,23 +21,19 @@ import (
 	"github.com/urnetwork/server/sidecarhost"
 )
 
-// Installs the run and sets its gauges where this binary links the ledger's and the providers' tables, until ctx ends.
-// One that does not build leaves the job failing and waiting, as a job without its logic does.
-func installComputeReconcileRun(ctx context.Context, lifetime *sync.WaitGroup, settings *work.ComputeJobSettings, linked func(string) bool) {
+// Gives deps the run, and sets its gauges until ctx ends, where this binary links the ledger's and the providers'
+// tables. One that does not build leaves the job failing and waiting, as a job without its logic does.
+func installComputeReconcileRun(ctx context.Context, lifetime *sync.WaitGroup, deps *work.ComputeJobDeps, linked func(string) bool) {
 	if !linked(work.ComputeJobGroupLedger) || !linked(work.ComputeJobGroupProviders) {
 		return
 	}
-	run, err := newComputeReconcileRun(operator.GlobalEnv(), settings, sidecarhost.NewMetrics())
+	run, err := newComputeReconcileRun(operator.GlobalEnv(), deps.Settings, sidecarhost.NewMetrics())
 	if err != nil {
 		glog.Errorf("[computejobs]the providers' reconciliation did not build: %v\n", err)
 		return
 	}
-	remove := work.InstallComputeReconcile(run.Run)
+	deps.ReconcileRun = run.Run
 	lifetime.Go(func() { run.Watch(ctx) })
-	lifetime.Go(func() {
-		<-ctx.Done()
-		remove()
-	})
 }
 
 // The run over env, its day closing at the job's own time.

@@ -23,8 +23,8 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// FIND-2's hosted search opens a signed archived file through the member's own indexer.
-func TestE2eUserFind2(t *testing.T) {
+// FIND-2's hosted search opens a signed archived file through the member's own indexer, with a cut of EVS on the way.
+func TestE2eUserFind2Archive(t *testing.T) {
 	requireUserFindHosted(t)
 	const (
 		beforeIndexer = "before hosting the designated indexer"
@@ -70,10 +70,11 @@ func TestE2eUserFind2(t *testing.T) {
 				leg, variant, seedText, chaos, verifiedCuts)
 		})
 	}
+	closing := newCaseClose(t, "FIND-2", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 		defer cancel()
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		if scheduled {
@@ -84,6 +85,7 @@ func TestE2eUserFind2(t *testing.T) {
 		privacy := sidecartest.NewPrivacyCapture()
 		userFindCaptureEvs(t, world, privacy)
 		olderQuery := privacy.CanaryText("older file query")
+		closing.Plant(world.T3().Net().Capture(), "older file query", olderQuery)
 
 		network, err := world.AddNetwork(ctx, "sam", 1, func(_ string, settings *sidecar.SidecarSettings) {
 			settings.Search.RemoteServe = true
@@ -184,7 +186,7 @@ func TestE2eUserFind2(t *testing.T) {
 		}
 		cutEvsAt(beforeIndexer)
 
-		stopIndexer := hostUserFindIndexer(ctx, t, network, owner, repoId, recentPath)
+		stopIndexer := hostUserFindIndexer(ctx, t, sidecar.Id(network.NetworkId), owner, repoId, recentPath)
 		defer stopIndexer()
 		ownerFollower := owner.Follower()
 		if err := owner.Sidecar().DesignateIndexer(ctx, protocol.IndexerScope_INDEXER_SCOPE_NETWORK,
@@ -213,6 +215,8 @@ func TestE2eUserFind2(t *testing.T) {
 		}
 		cutEvsAt(beforeSearch)
 
+		// the phone's own start, as its leases and the first rounds of its indexes, is no part of typing
+		awaitUserFindStill(ctx, t, userFindStill, func() int { return len(privacy.RequestLog("")) })
 		beforeTyping := len(privacy.RequestLog(""))
 		typed := readUserFindResults(ctx, t, search, &sdk.SidecarSearchQuery{
 			Text: olderQuery, RepoIds: repos, Scope: sdk.SidecarSearchScopeLatest,
@@ -248,9 +252,21 @@ func TestE2eUserFind2(t *testing.T) {
 			file.SignerSidecarId == nil || file.SignerSidecarId.String() != ownerId.String() {
 			t.Fatal("the archived hit did not open the indexer's exact signed revision")
 		}
+		showUserFind1Hits(local[0], hit)
+		showUserFind1(userFind1Opened, string(file.Data))
 		for _, finding := range privacy.Scan() {
 			t.Errorf("EVS exposed %s as %s in %s", finding.Needle, finding.Form, finding.Class)
 		}
+		closing.Screens().Says(userVariantPhone, userFind1Hits, recentPath, oldPath)
+		closing.Screens().Says(userVariantPhone, userFind1Opened, "Winter orchard inventory")
+		expected := userFindPhoneNetwork(network, phone, []*caseRepoFile{
+			{repo: repo, path: oldPath, versions: []*caseFileWrite{{deviceName: userVariantLaptop, byteCount: len(oldTitle)}}},
+			{repo: repo, path: recentPath, versions: []*caseFileWrite{{deviceName: userVariantLaptop, byteCount: len(recentTitle)}}},
+		}, "repo_create by laptop", "repo_grant by laptop", "indexer_set by laptop")
+		// the phone asked the laptop's indexer over a stream
+		expected.reached = true
+		closing.expect(expected)
+		closing.finish(ctx, t)
 		completed = true
 	})
 }
@@ -307,7 +323,7 @@ func checkUserFindEvsAvailability(ctx context.Context, t testing.TB, world *Worl
 }
 
 // Opens the indexer's verified snapshots and registers the stock daemon search service.
-func hostUserFindIndexer(ctx context.Context, t testing.TB, network *WorldNetwork, device *sidecart3.T3Device,
+func hostUserFindIndexer(ctx context.Context, t testing.TB, networkId sidecar.Id, device *sidecart3.T3Device,
 	repoId sidecar.Id, recentPath string) func() {
 	t.Helper()
 	running := device.Sidecar()
@@ -354,7 +370,6 @@ func hostUserFindIndexer(ctx context.Context, t testing.TB, network *WorldNetwor
 		}
 	})
 	t.Cleanup(closeDaemon)
-	networkId := sidecar.Id(network.NetworkId)
 	if err := daemon.AddSidecar(networkId, running); err != nil {
 		t.Fatal(err)
 	}

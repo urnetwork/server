@@ -36,10 +36,10 @@ package model
 // it lists its frozen projection's grants and its live registrations both, so
 // the check sees every name its gates may admit there whichever way they read
 // it (question storage-plan-gates-in-grace), a grant keeping its own terms
-// where a registration names the same host, port and name. A paid network
-// with no log, before its upgrade's adoption, lists nothing, as its gates
-// admit nothing. A process with no live-names source fails the page at a
-// Community network, as one with no grants source fails the list.
+// where a registration names the same host, port and name. A hosted plan's
+// network before its base 1 lists nothing, as its gates admit nothing. A
+// process with no live-names source fails the page at a network that keeps its
+// own storage, as one with no grants source fails the list.
 
 import (
 	"cmp"

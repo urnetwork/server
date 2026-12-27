@@ -31,17 +31,21 @@ import (
 	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
 // Ana designates one network indexer. Cleo grants its exact identity access
 // to her retained mail, while Ben continues to read his own private mailbox.
-func TestE2eUserEnc4(t *testing.T) {
+func TestE2eUserEnc4IncarnationMail(t *testing.T) {
 	requireUserSdkFixture(t)
+	qualification := newUserVariantRun(t, "ENC-4", "default")
+	closing := newCaseClose(t, "ENC-4", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
 			settings.Blocks = append(settings.Blocks, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge)
 			settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
+			closing.join(settings)
 		})
 		defer world.Close()
 		defer space.Close()
@@ -123,9 +127,10 @@ func TestE2eUserEnc4(t *testing.T) {
 		}
 		const cleoSubject = "Cleo's archive booking"
 		const cleoBody = "Cleo can find the blue rehearsal folder in her archive."
+		const benSubject = "Ben's private booking"
 		const benBody = "Ben's private workshop ledger stays in his inbox."
 		cleoEntry := deliver(cleoLaptop, cleoMail, cleoAddress, "cleo-archived", cleoSubject, cleoBody)
-		benEntry := deliver(benLaptop, benMail, benAddress, "ben-private", "Ben's private booking", benBody)
+		benEntry := deliver(benLaptop, benMail, benAddress, "ben-private", benSubject, benBody)
 		cleoRepoId, benRepoId := cleoAddress.MailboxRepoId, benAddress.MailboxRepoId
 		cleoEvs, err := cleoLaptop.EvsClient()
 		if err != nil {
@@ -245,6 +250,7 @@ func TestE2eUserEnc4(t *testing.T) {
 			!bytes.Equal(drop.Commitment, after.Commitment()) {
 			t.Fatalf("the SMTP receiver could not verify Cleo's covering drop key: %v", err)
 		}
+		userEncRestartVaults(t, world, qualification)
 		const nextSubject = "Cleo's later private booking"
 		const nextBody = "The rehearsal moved after Cleo withdrew the share."
 		later := deliver(cleoLaptop, cleoMail, cleoAddress, "cleo-after-revoke", nextSubject, nextBody)
@@ -261,6 +267,38 @@ func TestE2eUserEnc4(t *testing.T) {
 		if key := indexer.Sidecar().GkmHeldKey(cleoRepoId, nextPush.GetGeneration()); userEnc4MailKeyMatches(key, nextPush) {
 			t.Fatal("the withdrawn indexer holds the later message's generation key")
 		}
+
+		// each letter stands once in its own inbox, whose device showed it
+		letters := []struct {
+			device, subject, body string
+		}{
+			{device: "Cleo's phone", subject: cleoSubject, body: cleoBody}, {device: "Cleo's phone", subject: nextSubject, body: nextBody},
+			{device: "Ben's laptop", subject: benSubject, body: benBody},
+		}
+		for _, letter := range letters {
+			userEncShowed(closing, letter.device, letter.subject, letter.subject+"\n"+letter.body, map[string]string{"subject": letter.subject, "letter": letter.body})
+			closing.Effects().Did("letter", letter.subject)
+		}
+		closing.Effects().Read("letter", func(ctx context.Context) ([]string, error) {
+			held := []string{}
+			for _, client := range []*sidecar.MailClient{cleoMail, benMail} {
+				page, err := client.List(ctx, &sidecar.MailListArgs{Folder: sidecar.MailFolderInbox, Limit: 10})
+				if err != nil {
+					return nil, err
+				}
+				if page.Next != nil || page.Unreadable != 0 {
+					return nil, fmt.Errorf("an inbox holds more than the case sent, or %d it cannot read", page.Unreadable)
+				}
+				for _, entry := range page.Entries {
+					held = append(held, entry.Entry.GetSubject())
+				}
+			}
+			return held, nil
+		})
+		closing.leaveOut(userEncLetterMoney, sidecartest.CaseCheckMoney)
+		closing.leaveOut("the case reads each designation, share and withdrawal in the log as it is signed", sidecartest.CaseCheckRecord)
+		closing.finish(ctx, t)
+		qualification.Complete()
 		t.Log("Cleo's phone opened a message sealed to the exact new mailbox generation; the withdrawn indexer had neither that key nor read scope")
 	})
 }
@@ -324,14 +362,19 @@ func awaitUserEnc4ReceiverAliases(ctx context.Context, t testing.TB, receiver *s
 // the hosted sequencer. A tagged subject cannot sign this designation itself.
 func designateUserEnc4Indexer(ctx context.Context, t testing.TB, world *World, team *WorldTeam, admin *sidecart3.T3Device, indexerId sidecar.Id) *bridge.AuthPin {
 	t.Helper()
-	follower := admin.Follower()
-	if err := follower.Client().CatchUp(ctx); err != nil {
+	if err := admin.Follower().Client().CatchUp(ctx); err != nil {
 		t.Fatal(err)
 	}
-	state := follower.VerifiedState()
-	if len(state.Indexers()) != 0 {
+	if len(admin.Follower().VerifiedState().Indexers()) != 0 {
 		t.Fatal("the fixture already has a network indexer")
 	}
+	return designateUserMailIndexer(ctx, t, world, team, admin, indexerId)
+}
+
+// Files admin's network-scoped IndexerSet of indexerId for mail and search, beside any the team has.
+func designateUserMailIndexer(ctx context.Context, t testing.TB, world *World, team *WorldTeam, admin *sidecart3.T3Device, indexerId sidecar.Id) *bridge.AuthPin {
+	t.Helper()
+	follower := admin.Follower()
 	key, err := follower.CurrentConfigKey(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -375,8 +418,9 @@ func designateUserEnc4Indexer(ctx context.Context, t testing.TB, world *World, t
 	return &bridge.AuthPin{Version: pin.N, Chain: pin.Chain}
 }
 
-// Checks the indexer's actual issuer-granted EVS scopes with the config repo
-// as a positive control even when both mailbox reads are refused.
+// Checks the EVS scopes the issuer grants the indexer, with the config repo as a positive control even where both
+// mailbox reads are refused. A tag:mail device puts mail into every mailbox (§8.5), and may read one only while its
+// member shares it.
 func checkUserEnc4Scopes(ctx context.Context, t testing.TB, world *World, team *WorldTeam, indexer *sidecart3.T3Device,
 	cleoRepoId, benRepoId sidecar.Id, wantCleo bool) {
 	t.Helper()
@@ -390,18 +434,18 @@ func checkUserEnc4Scopes(ctx context.Context, t testing.TB, world *World, team *
 	}
 	configRead := controlPlaneRepoScope(configRepoId, "r")
 	cleoRead, benRead := controlPlaneRepoScope(cleoRepoId, "r"), controlPlaneRepoScope(benRepoId, "r")
-	cleoReceipt, benReceipt := controlPlaneRepoScope(cleoRepoId, "deposit"), controlPlaneRepoScope(benRepoId, "deposit")
+	cleoDeposit, benDeposit := controlPlaneRepoScope(cleoRepoId, "deposit"), controlPlaneRepoScope(benRepoId, "deposit")
 	cleoWrite := controlPlaneRepoScope(cleoRepoId, "rw")
-	granted, err := controlPlaneGrantedScopes(ctx, world, indexer, WorldBlockEvs, []string{configRead, cleoRead, benRead, cleoWrite, cleoReceipt, benReceipt})
-	if err != nil || !granted[configRead] || granted[cleoRead] != wantCleo || granted[cleoReceipt] != wantCleo ||
-		granted[benRead] || granted[benReceipt] || granted[cleoWrite] {
-		t.Fatalf("the hosted exchange opened the wrong mailbox scope for the tagged fixture: %v", err)
+	granted, err := controlPlaneGrantedScopes(ctx, world, indexer, WorldBlockEvs, []string{configRead, cleoRead, benRead, cleoWrite, cleoDeposit, benDeposit})
+	if err != nil || !granted[configRead] || granted[cleoRead] != wantCleo || granted[benRead] || granted[cleoWrite] ||
+		!granted[cleoDeposit] || !granted[benDeposit] {
+		t.Fatalf("the hosted exchange gave the tagged fixture, which may read Cleo's mailbox %t, the scopes %v: %v", wantCleo, granted, err)
 	}
 	cleoRights := worldEvsAccess(indexer, cleoRepoId).Rights
 	benRights := worldEvsAccess(indexer, benRepoId).Rights
-	if cleoRights.Has(sidecar.AclEvsRead) != wantCleo || cleoRights.Has(sidecar.AclEvsDeposit) != wantCleo ||
-		cleoRights.Has(sidecar.AclEvsWrite) || benRights.Has(sidecar.AclEvsRead) || benRights.Has(sidecar.AclEvsDeposit) {
-		t.Fatal("the tag's verified ACL differs from the allowed mailbox scope")
+	if cleoRights.Has(sidecar.AclEvsRead) != wantCleo || !cleoRights.Has(sidecar.AclEvsDeposit) ||
+		cleoRights.Has(sidecar.AclEvsWrite) || benRights.Has(sidecar.AclEvsRead) || !benRights.Has(sidecar.AclEvsDeposit) {
+		t.Fatalf("the tag's verified ACL gives it %v on Cleo's mailbox, which it may read %t, and %v on Ben's", cleoRights, wantCleo, benRights)
 	}
 }
 

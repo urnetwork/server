@@ -135,7 +135,7 @@ type LegalRequestArgs struct {
 	Instrument LegalInstrument
 	// the issuing authority's country, ISO 3166-1 alpha-2, uppercase
 	Country string
-	// the accounts the request names, each a network that exists
+	// the accounts the request names, each a network that exists or one deleted under a hold that still keeps its rows
 	NetworkIds []server.Id
 	// a sealing or nondisclosure order bars every notice (18 U.S.C. §2705(b), §3123(d))
 	Sealed bool
@@ -338,7 +338,14 @@ func FileLegalRequest(ctx context.Context, args *LegalRequestArgs, now time.Time
 			var foundCount int
 			server.Raise(tx.QueryRow(
 				ctx,
-				`SELECT COUNT(*) FROM network WHERE network_id = ANY($1::uuid[])`,
+				// an account deleted under a hold is what the hold was placed for, so its order still names it
+				`
+					SELECT COUNT(*)
+					FROM unnest($1::uuid[]) AS named(network_id)
+					WHERE
+						EXISTS (SELECT 1 FROM network WHERE network.network_id = named.network_id) OR
+						EXISTS (SELECT 1 FROM abuse_legal_hold WHERE abuse_legal_hold.network_id = named.network_id AND abuse_legal_hold.part = 0)
+				`,
 				networkIds,
 			).Scan(&foundCount))
 			if foundCount != len(networkIds) {

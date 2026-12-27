@@ -55,6 +55,9 @@ type testOidcProvider struct {
 	grants    map[string]*testIdpGrant
 	// set to sign the next ID token with another nonce
 	forgeNonce bool
+	// how the provider checks its client in place of the secret, nil for the
+	// secret (network_idp_key_controller_test.go)
+	checksClient func(r *http.Request) error
 }
 
 func newTestOidcProvider(t testing.TB) *testOidcProvider {
@@ -77,7 +80,11 @@ func newTestOidcProvider(t testing.TB) *testOidcProvider {
 		json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "k1", Algorithm: "RS256", Use: "sig"}}})
 	})
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
-		if r.ParseForm() != nil || r.PostForm.Get("client_id") != self.clientId || r.PostForm.Get("client_secret") != self.clientSecret {
+		if r.ParseForm() != nil || r.PostForm.Get("client_id") != self.clientId {
+			http.Error(w, "bad client", http.StatusUnauthorized)
+			return
+		}
+		if self.checksClient != nil && self.checksClient(r) != nil || self.checksClient == nil && r.PostForm.Get("client_secret") != self.clientSecret {
 			http.Error(w, "bad client", http.StatusUnauthorized)
 			return
 		}
@@ -649,6 +656,50 @@ func TestSsoReturnsOnlyToOurApps(t *testing.T) {
 	} {
 		if app.valid() {
 			t.Errorf("%s is taken", what)
+		}
+	}
+}
+
+// The ID token's email_verified in the forms IdPs write it: true, and the text "true", verify the address; false, any
+// other value and none do not, and none of them refuses the sign-in itself.
+func TestNetworkOidcIdTokenEmailVerifiedForms(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keySet := &jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "k1", Algorithm: "RS256", Use: "sig"}}}
+	idp := &model.NetworkIdp{Issuer: "https://idp.example", ClientId: "synthetic-client"}
+	flow := &model.NetworkSsoFlow{Nonce: "synthetic-nonce"}
+	now := time.Date(2026, time.March, 2, 9, 0, 0, 0, time.UTC)
+	for _, form := range []struct {
+		emailVerified any
+		verified      bool
+	}{{true, true}, {"true", true}, {false, false}, {"false", false}, {1, false}, {"yes", false}, {nil, false}} {
+		claims := gojwt.MapClaims{
+			"iss": idp.Issuer, "aud": idp.ClientId, "sub": "employee-7", "email": "employee@team.example", "nonce": flow.Nonce,
+			"iat": now.Unix(), "exp": now.Add(5 * time.Minute).Unix(),
+		}
+		if form.emailVerified != nil {
+			claims["email_verified"] = form.emailVerified
+		}
+		token := gojwt.NewWithClaims(gojwt.SigningMethodRS256, claims)
+		token.Header["kid"] = "k1"
+		signed, err := token.SignedString(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		identity, err := VerifyNetworkOidcIdToken(signed, keySet, idp, flow, now)
+		if err != nil {
+			t.Errorf("email_verified %v refused the sign-in: %v", form.emailVerified, err)
+			continue
+		}
+		// an address the IdP itself says is not proven is none
+		email := "employee@team.example"
+		if form.emailVerified != nil && !form.verified {
+			email = ""
+		}
+		if identity.EmailVerified != form.verified || identity.Email != email || identity.Sub != "employee-7" {
+			t.Errorf("email_verified %v read as %+v", form.emailVerified, identity)
 		}
 	}
 }

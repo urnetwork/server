@@ -15,15 +15,37 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 )
 
+// The member's vault, made from the first device of their network.
 func createWorldMemberVault(ctx context.Context, network *WorldNetwork) (sidecar.Id, error) {
 	owner := network.Owner()
-	repo, err := owner.Sidecar().EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
-		Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &owner.MemberId, Confirmed: true,
+	return createDeviceMemberVault(ctx, owner.Sidecar(), owner.MemberId)
+}
+
+// A member's vault, made from core's device, which may be the app of their phone. The app they decide requests in makes
+// one by itself (RecordApprovals.AskVault), and of two the earlier stands (DESIGN 11.12): the later goes before anything
+// is written there, as a losing vault of the product's own does (RecordVault.Ensure), and the one that stands is the
+// answer. A device that did not make it waits for its key before it writes there.
+func createDeviceMemberVault(ctx context.Context, core *sidecar.Sidecar, memberId sidecar.Id) (sidecar.Id, error) {
+	repo, err := core.EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
+		Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true,
 	})
 	if err != nil {
 		return sidecar.Id{}, err
 	}
-	return repo.RepoId(), nil
+	follower := core.ConfigFollower()
+	if follower == nil {
+		// nothing else of theirs runs beside a device that follows nothing yet
+		return repo.RepoId(), nil
+	}
+	// the state that shows this vault shows every vault filed before it
+	vaultId, ok := sidecar.NewRecordAuthView(follower.Client().State()).Vault(memberId)
+	if !ok || vaultId == repo.RepoId() {
+		return repo.RepoId(), nil
+	}
+	if err := repo.FiledBy(core.ConfirmedStatements(nil)).Delete(ctx, true); err != nil {
+		return sidecar.Id{}, fmt.Errorf("delete the member's later vault: %w", err)
+	}
+	return vaultId, nil
 }
 
 type agentsHarness struct {
@@ -58,8 +80,15 @@ func newAgentsHarness(ctx context.Context, device *sidecart3.T3Device, workspace
 	if err != nil {
 		return nil, err
 	}
+	// A person's prompt takes its first write only once the agent wrote down what it understood (DESIGN-COMPUTE.md §33.6
+	// and §35.6), so the model plans its one step first, as every model is told to.
+	const plan = `{"goal":"Report the test result","done":"The reply is on the thread","deadline":"in an hour","first_pass":["reply"],` +
+		`"steps":[{"id":"reply","title":"Send the reply","state":"doing"}]}`
 	model, err := computetest.NewScriptedModel(&computetest.ScriptedModelArgs{Turns: []*computetest.ScriptedTurn{
 		{Match: &computetest.ScriptedMatch{UserText: "Report the test result"}, ToolCalls: []*computetest.ScriptedToolCall{
+			{Id: "plan", Name: sidecar.AgentToolWorkPlan, Arguments: plan},
+		}},
+		{Match: &computetest.ScriptedMatch{ToolCallId: "plan"}, ToolCalls: []*computetest.ScriptedToolCall{
 			{Id: "reply", Name: sidecar.AgentToolSend, Arguments: string(arguments)},
 		}},
 		{Match: &computetest.ScriptedMatch{ToolCallId: "reply"}, Text: []string{"Report sent."}},
@@ -95,7 +124,7 @@ func newAgentsHarness(ctx context.Context, device *sidecart3.T3Device, workspace
 	}
 	sources.Bind(harness)
 	agent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{
-		Name: "builder", Model: computetest.ScriptedModelDefaultName, Tools: []string{sidecar.AgentToolSend},
+		Name: "builder", Model: computetest.ScriptedModelDefaultName, Tools: []string{sidecar.AgentToolWorkPlan, sidecar.AgentToolSend},
 	})
 	if err != nil {
 		harness.Close()

@@ -261,8 +261,11 @@ func lockNetworkMemberSuspensionInTx(ctx context.Context, tx server.PgTx, networ
 
 // An end of a membership by the team's identity provider, in the caller's
 // transaction: the denial, its MemberRevoke queued for an admin's device
-// (network_scim_model.go), and the notice an admin's end owes.
-func RemoveProvidedNetworkMemberInTx(ctx context.Context, tx server.PgTx, networkId server.Id, memberId server.Id, event *AdminEvent, now time.Time) (*NetworkScimChange, error) {
+// (network_scim_model.go), and the notice an admin's end owes. The invitations
+// the person could still accept end with it, each with an event by event's
+// actor. deleted is that the provider deleted the person, and did not only
+// switch them off.
+func RemoveProvidedNetworkMemberInTx(ctx context.Context, tx server.PgTx, networkId server.Id, memberId server.Id, event *AdminEvent, deleted bool, now time.Time) (*NetworkScimChange, error) {
 	denied, err := DenyNetworkMemberInTx(ctx, tx, &NetworkMemberDenial{
 		NetworkId: networkId,
 		MemberId:  memberId,
@@ -273,12 +276,18 @@ func RemoveProvidedNetworkMemberInTx(ctx context.Context, tx server.PgTx, networ
 		return nil, err
 	}
 	change, err := AddNetworkScimChangeInTx(ctx, tx, networkId, &memberId, NetworkScimChangeKindMemberRevoke, &NetworkScimMemberRevokeDetail{
-		Email:  denied.Member.Email,
-		Role:   denied.Member.Role,
-		Rights: denied.Member.Access().RightNames(),
+		Email:   denied.Member.Email,
+		Role:    denied.Member.Role,
+		Rights:  denied.Member.Access().RightNames(),
+		Deleted: deleted,
 	}, now)
 	if err != nil {
 		return nil, err
+	}
+	for _, invite := range denied.EndedInvites {
+		withdrawn := *event
+		withdrawn.Action, withdrawn.TargetKind, withdrawn.TargetId = AdminEventActionScimUserWithdraw, AdminEventTargetMemberInvite, &invite.InviteId
+		AddAdminEventInTx(ctx, tx, &withdrawn)
 	}
 	OweNetworkMemberDeniedNoticeInTx(ctx, tx, networkId, denied.Member.Access(), now)
 	return change, nil
@@ -349,7 +358,7 @@ func EndWaitingNetworkMemberRemovals(
 				TargetKind: AdminEventTargetMember,
 				TargetId:   &memberId,
 				Result:     AdminEventResultOk,
-			}, now)
+			}, false, now)
 			if errors.Is(endErr, ErrNetworkMemberNotFound) {
 				endErr = nil
 				return

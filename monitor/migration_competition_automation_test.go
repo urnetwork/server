@@ -135,7 +135,7 @@ func TestMigrationsAutomationSchemaFaultsReachSignal(t *testing.T) {
 				if err != nil {
 					t.Fatalf("inspect %s: %v", fault.name, err)
 				}
-				artifact := migrationAutomationFaultOwner(t, fault.version, server.MigrationCount())
+				artifact := migrationAutomationFaultOwner(t, fault.version, server.RegisteredMigrationCount())
 				observed = append(observed, snMainnetMigrationAlertObservation{
 					alerts: alerts, want: fmt.Sprintf("%s@v%d", artifact.name, artifact.requiredVersion),
 				})

@@ -33,6 +33,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/api/handlers"
+	"github.com/urnetwork/server/computesign"
 	"github.com/urnetwork/server/controller"
 )
 
@@ -367,22 +368,32 @@ func TestInternalBearerKeygenKeepsOtherEntries(t *testing.T) {
 	}
 }
 
-// Every class internal_gate.go knows is drawn into one verify file, and api's verifier takes each class's bearer as
+// Every class internal_gate.go knows is drawn into its own block's verify file, whose verifier takes each class's bearer as
 // that class's.
 func TestInternalBearerKeygenDrawsEveryClass(t *testing.T) {
 	directory := t.TempDir()
-	verifyPath := filepath.Join(directory, server.InternalGateVerifyFileName)
 	classes := server.InternalGateCallers()
 	for _, class := range classes {
+		verifyPath := filepath.Join(directory, internalBearerKeygenVerifierOf(class).fileName)
 		outPath := filepath.Join(directory, server.InternalGateCredentialFileName(class))
 		if code, _, stderr := runInternalBearerKeygenTest(internalBearerKeygenTestArgs(class, outPath, verifyPath)...); code != 0 {
 			t.Fatalf("class %s: exit %d: %s", class, code, stderr)
 		}
 	}
-	if callerEntries := readInternalBearerKeygenTestVerify(t, verifyPath); len(callerEntries) != len(classes) {
-		t.Fatalf("the verify file holds %d entries for %d classes", len(callerEntries), len(classes))
+	// every class but taskworker is api's to check
+	for _, c := range []struct {
+		fileName   string
+		classCount int
+	}{
+		{fileName: server.InternalGateVerifyFileName, classCount: len(classes) - 1},
+		{fileName: computesign.VerifyFileName, classCount: 1},
+	} {
+		if callerEntries := readInternalBearerKeygenTestVerify(t, filepath.Join(directory, c.fileName)); len(callerEntries) != c.classCount {
+			t.Fatalf("%s holds %d entries for %d classes", c.fileName, len(callerEntries), c.classCount)
+		}
 	}
 	for _, class := range classes {
+		verifyPath := filepath.Join(directory, internalBearerKeygenVerifierOf(class).fileName)
 		bearer, verifier := loadInternalBearerKeygenTestFiles(t, class, filepath.Join(directory, server.InternalGateCredentialFileName(class)), verifyPath)
 		if caller, ok := authenticateInternalBearerKeygenTest(verifier, bearer); !ok || caller != class {
 			t.Errorf("api's verifier takes class %s's bearer as %q %t", class, caller, ok)
@@ -981,6 +992,53 @@ func TestInternalBearerKeygenDrawsThePlatformListenersClass(t *testing.T) {
 		c.handle(recorder, request)
 		if recorder.Code != c.want {
 			t.Errorf("%s: %d, want %d", c.name, recorder.Code, c.want)
+		}
+	}
+}
+
+// taskworker's bearer is the one class another block checks: its digest goes to compute's own verify file, which the
+// output names, and neither block's file is drawn for the other's class.
+func TestInternalBearerKeygenSendsTaskworkersDigestToCompute(t *testing.T) {
+	directory := t.TempDir()
+	outPath := filepath.Join(directory, server.InternalGateCredentialFileName(server.InternalGateCallerTaskworker))
+	verifyPath := filepath.Join(directory, computesign.VerifyFileName)
+	code, stdout, stderr := runInternalBearerKeygenTest(internalBearerKeygenTestArgs(server.InternalGateCallerTaskworker, outPath, verifyPath)...)
+	if code != 0 {
+		t.Fatalf("taskworker's class: exit %d: %s", code, stderr)
+	}
+	for _, want := range []string{
+		"wrote --verify=" + verifyPath + ", readable by its owner alone: compute's verify file, whose entry taskworker, of class taskworker",
+		"in vault as compute-internal-gate-verify.yml and deploy compute first",
+		"in vault as internal-gate-taskworker.yml",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("stdout lacks %q: %s", want, stdout)
+		}
+	}
+	if strings.Contains(stdout, "api") {
+		t.Errorf("stdout sends the class to api: %s", stdout)
+	}
+	bearer, verifier := loadInternalBearerKeygenTestFiles(t, server.InternalGateCallerTaskworker, outPath, verifyPath)
+	if caller, ok := authenticateInternalBearerKeygenTest(verifier, bearer); !ok || caller != server.InternalGateCallerTaskworker {
+		t.Fatalf("compute's verifier takes taskworker's bearer as %q %t", caller, ok)
+	}
+
+	// placed by the other block's name, either file would take every other caller's digest away
+	for _, c := range []struct {
+		class      server.InternalGateCaller
+		verifyName string
+		wantStderr string
+	}{
+		{class: server.InternalGateCallerTaskworker, verifyName: server.InternalGateVerifyFileName, wantStderr: "named as api's verify file is in vault, and class taskworker's bearer is checked by compute; name compute's verify file, compute-internal-gate-verify.yml"},
+		{class: server.InternalGateCallerEdge, verifyName: computesign.VerifyFileName, wantStderr: "named as compute's verify file is in vault, and class edge's bearer is checked by api; name api's verify file, internal-gate-verify.yml"},
+	} {
+		other := t.TempDir()
+		code, _, stderr := runInternalBearerKeygenTest(internalBearerKeygenTestArgs(c.class, filepath.Join(other, "out.yml"), filepath.Join(other, c.verifyName))...)
+		if code == 0 || !strings.Contains(stderr, c.wantStderr) {
+			t.Errorf("class %s into %s: exit %d: %s", c.class, c.verifyName, code, stderr)
+		}
+		if entries, err := os.ReadDir(other); err != nil || len(entries) != 0 {
+			t.Errorf("class %s into %s wrote %d files: %v", c.class, c.verifyName, len(entries), err)
 		}
 	}
 }

@@ -9,9 +9,11 @@ import "github.com/urnetwork/sidecar/computeservice"
 // Enables provider in environment for the price list, as the child enables it for its compute block. The caller restores
 // it after the last price read.
 func Testing_EnableComputeTierPriceProvider(provider computeservice.ComputeProviderId, environment string) func() {
-	previous := computeTierPriceSettings
-	computeTierPriceSettings = func(settings *computeservice.ComputeProviderSettings) {
+	previous := computeTierProviderSettings
+	computeTierProviderSettings = func() *computeservice.ComputeProviderSettings {
+		settings := previous()
 		settings.ProviderEnvironments[provider] = append(settings.ProviderEnvironments[provider], environment)
+		return settings
 	}
-	return func() { computeTierPriceSettings = previous }
+	return func() { computeTierProviderSettings = previous }
 }

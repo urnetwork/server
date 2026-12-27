@@ -47,7 +47,7 @@ func TestMigrationsContractPartitionFormsCoverOnlyTheContractTables(t *testing.T
 // A database migrated to the head by the test itself, so it stays plain until
 // the test partitions it.
 func migrationContractTestEnv() *server.TestEnv {
-	environment := snMainnetMigrationTestEnv()
+	environment := linkedMigrationTestEnv()
 	environment.ApplyDbMigrations = false
 	return environment
 }
@@ -79,7 +79,7 @@ func migrationContractTxDrift(ctx context.Context, tx server.PgTx) (string, erro
 func TestMigrationsContractPartitionedCatalog(t *testing.T) {
 	migrationContractTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		server.ApplyDbMigrations(ctx)
+		applyPublishedMigrations(ctx)
 		server.Testing_PartitionContracts(ctx)
 		if !server.IsContractPartitioned(ctx) {
 			t.Fatal("the cutover left the contract tables plain")
@@ -88,9 +88,9 @@ func TestMigrationsContractPartitionedCatalog(t *testing.T) {
 		if drift != "" {
 			t.Fatalf("partitioned contract tables report drift at the head: %s", drift)
 		}
-		head := server.MigrationCount()
+		head := server.RegisteredMigrationCount()
 		for _, artifact := range migrationArtifacts() {
-			if artifact.removedVersion != 0 && artifact.removedVersion <= head {
+			if head < artifact.requiredVersion || artifact.removedVersion != 0 && artifact.removedVersion <= head {
 				continue
 			}
 			if !migrationBool(row[artifact.rowColumn]) {
@@ -303,7 +303,7 @@ func TestMigrationsContractPartitionedLegacySettlementKeyClones(t *testing.T) {
 func TestMigrationsContractCloseReportKeyAbsentOnlyWhenPartitioned(t *testing.T) {
 	migrationContractTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		server.ApplyDbMigrations(ctx)
+		applyPublishedMigrations(ctx)
 		if server.IsContractPartitioned(ctx) {
 			t.Fatal("the migrated contract tables are partitioned")
 		}

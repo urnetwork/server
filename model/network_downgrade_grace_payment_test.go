@@ -169,7 +169,8 @@ func testingGraceNetworkToRepay(t testing.TB, ctx context.Context, payment *test
 	return networkId, deps
 }
 
-// A network in a grace re-pays, and GetNetworkAclHeads lists it again at the payment's commit, with no pass run: each
+// A network in a grace re-pays, and where its plan then hosts its store GetNetworkAclHeads lists it again at the
+// payment's commit, with no pass run; Pro with no compute plan stores at home, so its log stays out. Each
 // writer a payment path reaches clears the grace and its warnings in the payment's own transaction, and the pass's
 // next step finds nothing left to clear. A payment whose transaction rolls back after its write clears nothing.
 func TestDowngradeGracePaymentListsTheNetworkInTheGatesHeadsAtOnce(t *testing.T) {
@@ -209,9 +210,9 @@ func TestDowngradeGracePaymentListsTheNetworkInTheGatesHeadsAtOnce(t *testing.T)
 			if inPayment.kind != "" || inPayment.endTime != nil || inPayment.warnedLeadDays != nil || inPayment.warnedTime != nil {
 				t.Fatalf("%s: the grace stood in the payment's transaction: %+v", payment.name, inPayment)
 			}
-			// from the commit the gates' heads list the network, at its head, with no pass run
-			if !testingAclHeadListed(t, ctx, networkId) {
-				t.Fatalf("%s: GetNetworkAclHeads left the network out after its payment", payment.name)
+			// from the commit the gates' heads list a hosted network, at its head, with no pass run
+			if listed := testingAclHeadListed(t, ctx, networkId); listed != payment.team {
+				t.Fatalf("%s: GetNetworkAclHeads lists the network %t after its payment", payment.name, listed)
 			}
 			head, err := GetNetworkAclHead(ctx, networkId)
 			connect.AssertEqual(t, err, nil)
@@ -232,7 +233,7 @@ func TestDowngradeGracePaymentListsTheNetworkInTheGatesHeadsAtOnce(t *testing.T)
 	})
 }
 
-// A payment clears a grace and restores its gate head even after the pass queued deletion. The deletion skips
+// A payment clears a grace, and restores a hosted plan's gate head, even after the pass queued deletion. The deletion skips
 // repos it has yet to move and preserves the head, on Pro and Team alike.
 func TestDowngradeGracePaymentClearsGraceAfterDeletionWasQueued(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -275,7 +276,7 @@ func TestDowngradeGracePaymentClearsGraceAfterDeletionWasQueued(t *testing.T) {
 			if row.kind != "" || row.endTime != nil || row.warnedLeadDays != nil || row.warnedTime != nil {
 				t.Fatalf("%s: the payment left a grace after deletion was queued: %+v", payment.name, row)
 			}
-			connect.AssertEqual(t, testingAclHeadListed(t, ctx, networkId), true)
+			connect.AssertEqual(t, testingAclHeadListed(t, ctx, networkId), payment.team)
 			head, err := GetNetworkAclHead(ctx, networkId)
 			connect.AssertEqual(t, err, nil)
 			connect.AssertEqual(t, head.Version, uint64(testGraceHeadVersion))
@@ -297,6 +298,63 @@ func TestDowngradeGracePaymentClearsGraceAfterDeletionWasQueued(t *testing.T) {
 				connect.AssertEqual(t, testingAclHeadListed(t, ctx, networkId), false)
 			}
 			restore()
+		}
+	})
+}
+
+// A Pro balance written ahead of its window opens with no write at all, and the next pass ends the fall's grace as a
+// payment's own transaction would: the log stays with the network's own store, which went on with it, so api never takes
+// its copy up again, also where nothing hosted is left to move.
+func TestDowngradeGraceEndsWhenAWindowOpensWithNoWrite(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		testingGraceSettings(t)
+		t.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{MoveHome: true}))
+		t.Cleanup(Testing_SetNetworkLogHasGenesis(func(ctx context.Context, networkId server.Id) (bool, error) { return true, nil }))
+		for _, storedByteCount := range []int64{4096, 0} {
+			networkId, deps := testingGraceNetworkToRepay(t, ctx, testingGracePayments()[0])
+			connect.AssertEqual(t, SetNetworkStoredByteCount(ctx, networkId, storedByteCount), nil)
+			now := server.NowUtc()
+			ahead := &TransferBalance{
+				NetworkId:             networkId,
+				StartTime:             now.Add(testGraceDay),
+				EndTime:               now.Add(30 * testGraceDay),
+				StartBalanceByteCount: Gib,
+				BalanceByteCount:      Gib,
+				NetRevenue:            UsdToNanoCents(5),
+				Pro:                   true,
+			}
+			server.Tx(ctx, func(tx server.PgTx) {
+				AddTransferBalanceInTx(ctx, tx, ahead)
+			})
+			row := testingGraceRow(t, ctx, networkId)
+			connect.AssertEqual(t, row.kind, NetworkDowngradeGraceKindLapse)
+			connect.AssertEqual(t, NetworkTierOfFresh(ctx, networkId), NetworkTierFree)
+
+			// the day passes
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET start_time = $2 WHERE balance_id = $1`,
+					ahead.BalanceId, now.Add(-time.Minute)))
+			})
+			connect.AssertEqual(t, NetworkTierOfFresh(ctx, networkId), NetworkTierPro)
+			step := testingGraceStep(ctx, server.NowUtc(), networkId, deps)
+			connect.AssertEqual(t, step.cleared, 1)
+			row = testingGraceRow(t, ctx, networkId)
+			if 0 < storedByteCount {
+				// what is still hosted gets the plan change's own window, none of the fall's warnings counting for it
+				if row.kind != NetworkDowngradeGraceKindChange || row.endTime == nil || row.warnedLeadDays != nil {
+					t.Fatalf("Pro with hosted bytes: %s", testingGraceRowText(row))
+				}
+			} else if row.kind != "" || row.endTime != nil || row.warnedLeadDays != nil {
+				t.Fatalf("Pro with nothing hosted keeps the fall's grace: %s", testingGraceRowText(row))
+			}
+			local, inGrace, err := NetworkLogLocal(ctx, networkId)
+			if err != nil || !local || !inGrace {
+				t.Fatalf("its log is its own store's %t, api's copy served %t, %v, with %d hosted bytes", local, inGrace, err, storedByteCount)
+			}
+			if err := ConfigLogAppendLocalCheck(ctx, networkId); err == nil {
+				t.Fatalf("api takes an entry after its stale copy, with %d hosted bytes", storedByteCount)
+			}
 		}
 	})
 }

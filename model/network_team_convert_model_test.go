@@ -855,6 +855,7 @@ func TestTeamConvertSignInsMeetSsoRequired(t *testing.T) {
 			}
 		}
 		// a switch is refused as before, and the team's own IdP signs in
+		testSsoRequiredLink(ctx, testSsoRequiredIdp(ctx, network.networkId), network.userId)
 		if _, _, err := MintNetworkSignIn(ctx, network.userId, network.networkId, "switch", false); !errors.Is(err, ErrNetworkSsoRequired) {
 			t.Fatalf("a switch into an IdP-only team answered %v", err)
 		}

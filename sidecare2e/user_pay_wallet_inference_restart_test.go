@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"net"
 	"reflect"
 	"strconv"
 	"strings"
@@ -26,11 +25,10 @@ import (
 // provider transport, direct settlement handoff and wallet's running rate.
 // The wallet worker and signed Stripe webhook are real.
 func TestE2eUserPay3WalletInferenceAfterBrokerRestart(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&(net.FlagLoopback|net.FlagUp) != net.FlagLoopback|net.FlagUp {
-		t.Fatalf("the inference restart fixture requires a namespace with only loopback up: %v", err)
-	}
-	runComputeLedgerStripeTest(t, nil, func(ctx context.Context, world *computeLedgerStripeFixture) {
+	run := readUserPayRun(t, "PAY-3", 1)
+	closing := newPayStripeClose(t, "PAY-3")
+	requireLoopbackOnly(t, "the inference restart fixture")
+	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		// Keep signed provider and authorization timestamps on their own clock.
 		broker := newDirectComputeWorld(t, ctx, world.computeLedgerWorld)
@@ -40,6 +38,7 @@ func TestE2eUserPay3WalletInferenceAfterBrokerRestart(t *testing.T) {
 		})
 		device := network.Owner()
 		identity := device.Sidecar().Identity()
+		note := closing.tierNote(ctx, t, network)
 		networkId := identity.NetworkId
 		if _, err := device.EvsClient(); err != nil {
 			t.Fatal(err)
@@ -198,6 +197,7 @@ func TestE2eUserPay3WalletInferenceAfterBrokerRestart(t *testing.T) {
 		}
 
 		initialIntent, _ := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{Credits: initialCredits})
+		run.at(0, func() { world.restartBlock(WorldBlockEvs) })
 		// Synthetic metered spend leaves exactly enough for the model's worst-case hold.
 		world.settleInference(ctx, device, firstSpend)
 		world.book(ctx, networkId, 1)
@@ -294,5 +294,13 @@ func TestE2eUserPay3WalletInferenceAfterBrokerRestart(t *testing.T) {
 			t.Fatal("the recovered turn changed previously booked charges")
 		}
 		t.Logf("The open hold survived the low-balance restart. Fresh brokers refused model calls in grace and suspension. After capture and restart, one signed 70-input, 20-output-token turn booked %d nano-USD with zero held.", directFixtureCharge)
+		closing.expectWallets(ctx, t, &payWallet{
+			network: network, credited: initialCredits*computeLedgerCredit + recovery, files: []*caseRepoFile{note},
+			kindSpent:  map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: initialCredits*computeLedgerCredit + directFixtureCharge},
+			statements: []string{"repo_create", "repo_grant"},
+			says:       []string{"state      " + string(sidecar.ComputeAccountStateActive)},
+		})
+		closing.finish(ctx, t)
 	})
+	run.qualify(t, childOutput, ranChild)
 }

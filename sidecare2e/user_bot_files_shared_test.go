@@ -45,8 +45,6 @@ func newUserBotFileModel(t testing.TB, turns []*computetest.ScriptedTurn) *compu
 	return model
 }
 
-// Looks up the run opened through the phone SDK.
-
 // Supplies the terminal's temporary desktop workspace parent.
 type userBotFileWorkspace string
 
@@ -58,5 +56,3 @@ func (self userBotFileWorkspace) Mobile() bool { return false }
 
 // The user's terminal stays in the foreground for this run.
 func (self userBotFileWorkspace) Foreground() bool { return true }
-
-// Checks the run-owned directory exists while open and is removed on close.

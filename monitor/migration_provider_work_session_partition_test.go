@@ -140,7 +140,7 @@ func TestMigrationsProviderWorkSessionPartitionedCatalog(t *testing.T) {
 	faults := 0
 	migrationContractTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		server.ApplyDbMigrations(ctx)
+		applyPublishedMigrations(ctx)
 		contract := migrationProviderWorkSessionPartitionTestContract(t)
 		requireCoherent := func(layout string) {
 			t.Helper()

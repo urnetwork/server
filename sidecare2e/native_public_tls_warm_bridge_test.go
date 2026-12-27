@@ -5,6 +5,7 @@ package sidecare2e
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -44,8 +45,6 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 )
 
-const nativePublicTlsBinaryEnv = "UR_S5_NATIVE_BINARY"
-
 // S5's HTTP public audience after the native bridge's first use. A separate consented device approves through the
 // member vault. A visitor verifies the issued leaf through tlsedge and reaches the native publish's private origin.
 func TestE2eNativeCliPublicTlsWarmBridge(t *testing.T) {
@@ -62,10 +61,7 @@ func testE2eNativeCliPublicTls(t *testing.T, initializeBridge bool) {
 		t.Fatal(nativePublicTlsBinaryEnv + " must be an absolute path")
 	}
 	// The native daemon's CT watcher and the platform's datagram carriers can dial without the HTTPS proxy.
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatal("S5 requires a private network namespace with only loopback up")
-	}
+	requireLoopbackOnly(t, "S5")
 
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		table, err := sidecar.SidecarHostListV1()
@@ -88,7 +84,7 @@ func testE2eNativeCliPublicTls(t *testing.T, initializeBridge bool) {
 		worldSettings.T3.Sidecar.ApiOrigin = clientSettings.ApiUrl
 		worldSettings.T3.Sidecar.AuthOrigin = clientSettings.AuthUrl
 		worldSettings.T3.Sidecar.ServiceOriginFormat = "https://%s." + worldSettings.T3.Domain
-		// Keep the blocks needed for a paid Community network's DNS-01 certificates, approval vault and TLS socket.
+		// Keep the blocks needed for a verified network's DNS-01 certificates, approval vault and TLS socket.
 		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockTlsedge}
 		// Base 1 includes the devices' implemented features. The world's generated config admits MXedge too.
 		features := strings.Join(sidecar.AuthFeaturesImplemented().Names(), ", ")
@@ -117,8 +113,10 @@ func testE2eNativeCliPublicTls(t *testing.T, initializeBridge bool) {
 		if err := world.VerifyNetwork(ctx, network, false, settings.Tls); err != nil {
 			t.Fatal(err)
 		}
-		if tier := model.NetworkTierOf(ctx, network.NetworkId); tier != model.NetworkTierFree {
-			t.Fatalf("wanted verified Community, got %s", tier)
+		// The approval vault reads the network's log from the platform, which keeps the log of a network on a compute plan
+		// and never sees a Community network's (§48.11). The plan includes Pro.
+		if tier := model.NetworkTierOf(ctx, network.NetworkId); tier != model.NetworkTierPro {
+			t.Fatalf("wanted the Pro of the world's compute plan, got %s", tier)
 		}
 		owner := network.Owner()
 		const host = "web"
@@ -335,16 +333,29 @@ func testE2eNativeCliPublicTls(t *testing.T, initializeBridge bool) {
 }
 
 type s5NativeUr struct {
-	binary  string
-	dir     string
+	binary string
+	dir    string
+	// the platform's private way in, its CA file and ur's own options, "" and none where env has them
 	proxy   string
 	caPath  string
 	options []string
 	env     []string
-	process *os.Process
-	done    chan struct{}
-	stop    context.CancelFunc
-	err     error
+	// the release of its ur as the binary names it, which its daemon takes no hello without; "" for this tree's
+	version string
+	// where the daemon's output is kept, "" for nowhere
+	log string
+	// the addresses the daemon's local services listen on, none for 127.0.0.1
+	listen []string
+	// the first port of those services, 0 for ur's own
+	firstPort int
+	// the daemon may not ask the kernel for its clock's state (startUserVariantClockGuarded)
+	clockGuarded bool
+	// the daemon logs each collection of its memory (userVariantSettings.CollectorTraced)
+	collectorTraced bool
+	process         *os.Process
+	done            chan struct{}
+	stop            context.CancelFunc
+	err             error
 }
 
 func (self *s5NativeUr) close() {
@@ -383,7 +394,7 @@ func (self *s5NativeUr) status(ctx context.Context, pin uint64) error {
 	callCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	client, err := sidecar.DialDaemon(callCtx, filepath.Join(self.dir, "ur", "s5.sock"), &sidecar.DaemonHello{
-		UrLocal: 1, Version: sidecar.Version, Mode: sidecar.DaemonModeControl, Pid: int64(os.Getpid()), Cwd: self.dir,
+		UrLocal: 1, Version: cmp.Or(self.version, sidecar.Version), Mode: sidecar.DaemonModeControl, Pid: int64(os.Getpid()), Cwd: self.dir,
 	})
 	if err != nil {
 		return err
@@ -670,19 +681,6 @@ func visitS5Origin(ctx context.Context, world *World, settings *WorldTlsSettings
 	return nil
 }
 
-func s5Wait(ctx context.Context, check func() error) error {
-	tick := time.NewTicker(250 * time.Millisecond)
-	defer tick.Stop()
-	for last := check(); last != nil; last = check() {
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("%w: %w", context.Cause(ctx), last)
-		case <-tick.C:
-		}
-	}
-	return nil
-}
-
 // The only HTTPS_PROXY destinations the native process can reach are the world on loopback. TLS starts inside the
 // CONNECT tunnel and the native client verifies the private root through Connect's supported CA file setting.
 func startS5PlatformProxy(t testing.TB, world *World, settings *sidecar.SidecarSettings, dir string) (string, string) {
@@ -703,13 +701,16 @@ func startS5PlatformProxyWithIngress(t testing.TB, world *World, settings *sidec
 		}
 		ingressPort = strconv.Itoa(address.Port)
 	}
-	named := []string{settings.ApiUrl, settings.AuthUrl, settings.PlatformUrl, settings.EvsUrl, settings.GkmUrl, settings.DnsUrl, settings.SocketsUrl}
+	services := []string{settings.ApiUrl, settings.AuthUrl, settings.PlatformUrl, settings.EvsUrl, settings.GkmUrl, settings.DnsUrl, settings.SocketsUrl}
+	// compute's broker, where the fixture serves it
+	if settings.Infer != nil && settings.Infer.ComputeServiceUrl != "" {
+		services = append(services, settings.Infer.ComputeServiceUrl)
+	}
 	compute := ""
 	if world.Block(worldBlockComputeLedger) != nil {
-		named = append(named, settings.Infer.ComputeServiceUrl)
 		compute = strings.TrimSuffix(strings.TrimPrefix(settings.Infer.ComputeServiceUrl, "https://"), ":443")
 	}
-	for _, origin := range named {
+	for _, origin := range services {
 		parsed, err := url.Parse(origin)
 		if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "https" && parsed.Scheme != "wss") {
 			t.Fatalf("invalid native service TLS origin %q", origin)
@@ -758,8 +759,13 @@ func startS5PlatformProxyWithIngress(t testing.TB, world *World, settings *sidec
 			(&worldLb{block: world.Block(worldBlockComputeLedger)}).ServeHTTP(w, r)
 			return
 		}
-		request := r.Clone(r.Context())
-		request.URL.Scheme, request.URL.Host, request.RequestURI = "https", host, ""
+		request, err := caseIngressRequest(w, r)
+		if err != nil {
+			t.Errorf("answer while the request is read: %v", err)
+			http.Error(w, "local platform error", http.StatusInternalServerError)
+			return
+		}
+		request.URL.Scheme, request.URL.Host = "https", host
 		response, err := api.RoundTrip(request)
 		if err != nil {
 			http.Error(w, "local platform error", http.StatusBadGateway)

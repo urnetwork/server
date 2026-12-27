@@ -184,7 +184,10 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"mailDnsAdmin": {count: 1, class: adminUserIdMember, why: "only a personal network's owner may request repair without a live Owner or Admin membership. A converted team excludes its former personal owner"},
 	},
 	"model/network_client_owner_model.go": {
-		"readNetworkEnrollKey": {count: 1, class: adminUserIdOwner, why: "a team's tagged client is minted on the team's own account, its owner of record (QD-1194), while the mint runs on its sponsor's live membership; the state check takes that credential only as a tagged lineage's client credential"},
+		"readNetworkEnrollKeyWhere": {count: 1, class: adminUserIdOwner, why: "a team's tagged client is minted on the team's own account, its owner of record (QD-1194), while the mint runs on its sponsor's live membership; the state check takes that credential only as a tagged lineage's client credential"},
+	},
+	"model/network_grace_reason_model.go": {
+		"clientPersonPermits": {count: 1, class: adminUserIdMember, why: "a personal network's one person; a team's caller is read by its live membership's role, never as the owner of record"},
 	},
 	"model/network_client_remove_signed.go": {
 		"lockRemoveClientSignedNetworkInTx": {count: 1, class: adminUserIdMember, why: "a signed client removal's caller: a personal network's owner acts as its Owner, and a team answers no owner, its caller's role read from network_member"},
@@ -231,8 +234,8 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"planNetworkSignOutInTx": {count: 3, class: adminUserIdOwner, why: "the account's sign-out of every session"},
 	},
 	"model/network_team_model.go": {
-		"networkTeams.convert":           {count: 1, class: adminUserIdOwner, why: "the conversion's read of the network's owner under its lock (D-TEAM-2; owner decision 854)"},
-		"convertNetworkToTeamWritesInTx": {count: 1, class: adminUserIdOwner, why: "the conversion's one move of admin_user_id from the network's person to the team's synthetic owner of record (D-TEAM-2; owner decision 854)"},
+		"networkTeams.convert":           {count: 1, class: adminUserIdOwner, why: "the conversion's read of the personal network's owner under its lock (D-TEAM-2; owner decision 854); a network with a team row is refused before the owner is compared"},
+		"convertNetworkToTeamWritesInTx": {count: 1, class: adminUserIdOwner, why: "both conversions' one move of admin_user_id, from the person or agent it still names to the team's synthetic owner of record (D-TEAM-2; owner decision 854)"},
 		"networkTeams.createBeside":      {count: 1, class: adminUserIdOwner, why: "a fixture's team beside a personal network, made with its synthetic owner of record (D-TEAM-2)"},
 	},
 	"model/network_user_model.go": {
@@ -251,7 +254,7 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"paidGuestNetworkIdsInTx": {count: 2, class: adminUserIdMember, why: "whether anyone can sign in to a paid network again: a personal network's owner; in a team its live Owners by network_member, never its owner of record, which never signs in"},
 	},
 	"model/pro_tier_model.go": {
-		"ReadComputeNetworkBilling": {count: 1, class: adminUserIdOwner, why: "the payer of a personal Community network's compute; a team's synthetic owner of record is never a payer"},
+		"ReadComputeNetworkBilling": {count: 1, class: adminUserIdOwner, why: "the payer of the compute of a personal network whose log is its own devices'; a team's synthetic owner of record is never a payer"},
 	},
 	"model/prober_identity_model.go": {
 		"createProberNetwork":   {count: 1, class: adminUserIdOwner, why: "an internal prober network"},

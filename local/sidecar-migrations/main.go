@@ -13,7 +13,9 @@
 // still pending, and prints the versions the group now holds, which never change
 // again and which a test holds from then on. It edits text and compiles nothing:
 // build both legs and run the tests after it. list prints the pending groups in
-// their order.
+// their order. The monitor's artifact contracts, one for each version, count
+// their versions back from the group's marker (monitor/migration_group_schema.go)
+// and move with it.
 //
 // check-tables compares the tables the groups create, pending or registered,
 // with xops's sidecar-tables.conf, the one list behind D-OPS-18's dumps, and
@@ -89,6 +91,9 @@ func run(args []string, out io.Writer, errOut io.Writer) int {
 		}
 		for _, result := range results {
 			fmt.Fprintf(out, "%s is registered at versions %d-%d\n", result.groupName, result.firstVersion, result.lastVersion)
+			// one written by hand beside the group's row would be a second contract of its version
+			fmt.Fprintf(out, "The monitor's artifact contract of each of its %d versions moves with the group (monitor/migration_group_schema_rows.go), so write none. The monitor's tests name a version without one.\n",
+				result.lastVersion-result.firstVersion+1)
 		}
 		fmt.Fprintf(out, "Now build both legs and run the migration tests (local/sidecar-migrations/README.md).\n")
 		return 0

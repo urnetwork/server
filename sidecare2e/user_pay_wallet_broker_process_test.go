@@ -46,10 +46,8 @@ const pay3BrokerProcessParent = "SIDECAR_E2E_PAY3_BROKER_PROCESS_PARENT"
 // The wallet worker, Stripe and ledger fixture exercise the account edges in
 // the parent. Metered inference uses the existing synthetic ledger report.
 func TestE2eUserPay3WalletAcrossBrokerProcesses(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&(net.FlagLoopback|net.FlagUp) != net.FlagLoopback|net.FlagUp {
-		t.Fatalf("the broker process fixture requires a namespace with only loopback up: %v", err)
-	}
+	run := readUserPayRun(t, "PAY-3", 1)
+	requireLoopbackOnly(t, "the broker process fixture")
 	if parent := os.Getenv(pay3BrokerProcessParent); parent != "" {
 		if parent != strconv.Itoa(os.Getppid()) {
 			t.Fatal("the compute child's original supervisor has exited")
@@ -58,6 +56,7 @@ func TestE2eUserPay3WalletAcrossBrokerProcesses(t *testing.T) {
 		return
 	}
 
+	closing := newPayStripeClose(t, "PAY-3")
 	var process *pay3BrokerProcess
 	newWorld := func(t testing.TB) *computeLedgerWorld {
 		settings := DefaultWorldSettings()
@@ -66,6 +65,7 @@ func TestE2eUserPay3WalletAcrossBrokerProcesses(t *testing.T) {
 		var clusters []*server.FileClusterConfig
 		settings.T3.Net = sidecart3.DefaultSettings()
 		settings.T3.Net.ObserveFileClusters = func(configs []*server.FileClusterConfig) { clusters = configs }
+		settings.CaseClose = closing
 		world := attachComputeLedgerWorld(t, NewWorld(t, settings))
 		process = newPay3BrokerProcess(t, world.World, clusters)
 		world.Block(worldBlockComputeLedger).run = process.run
@@ -75,7 +75,7 @@ func TestE2eUserPay3WalletAcrossBrokerProcesses(t *testing.T) {
 		}
 		return world
 	}
-	runComputeLedgerStripeTestWithWorld(t, nil, newWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
+	childOutput, ranChild := runComputeLedgerStripeTestWithWorld(t, nil, newWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
 		t := world.t
 		network := world.addNetwork(ctx, "pay3-broker-processes", 1, func(name string, settings *sidecar.SidecarSettings) {
 			world.configureStripeBuyer(name, settings)
@@ -189,6 +189,7 @@ func TestE2eUserPay3WalletAcrossBrokerProcesses(t *testing.T) {
 		}
 
 		initialIntent, _ := world.purchase(ctx, client, &sidecar.ComputeCheckoutArgs{Credits: initialCredits})
+		run.at(0, func() { world.restartBlock(WorldBlockEvs) })
 		world.settleInference(ctx, device, firstSpend)
 		world.book(ctx, networkId, 1)
 		review()
@@ -252,7 +253,11 @@ func TestE2eUserPay3WalletAcrossBrokerProcesses(t *testing.T) {
 		if err := world.Stop(worldBlockComputeLedger); err != nil || process.pid.Load() != 0 {
 			t.Fatalf("drain and reap the final broker: %v", err)
 		}
+		closing.finishPayWallet(ctx, t, network, initialCredits*computeLedgerCredit+recovery, map[computemodel.ComputeChargeKind]int64{
+			computemodel.ComputeChargeKindInference: initialCredits * computeLedgerCredit,
+		})
 	})
+	run.qualify(t, childOutput, ranChild)
 }
 
 type pay3BrokerProcessConfig struct {
@@ -426,8 +431,7 @@ func runPay3BrokerChild(t *testing.T) {
 	if _, err := core.SetProcessEnv("compute", sidecarhost.NewServiceHost(ctx, &sidecarhost.ServiceHostOptions{Postgres: true})); err != nil {
 		fail("open the compute process environment")
 	}
-	settings := computehost.DefaultHostSettings()
-	settings.Run = defaultE2eHostsSettings().Run
+	settings := worldComputeHostSettings()
 	if err := computehost.RunHost(ctx, settings, &computehost.HostDeps{
 		Clusters: clusters, ServiceTokens: verifier, StatusListener: listener,
 	}, 0); err != nil {

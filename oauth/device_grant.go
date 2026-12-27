@@ -395,6 +395,8 @@ func decideDeviceAt(ctx context.Context, userCode string, approve bool, receipt 
 			decided.UserId = user.UserId
 			decided.NetworkId = user.NetworkId
 			decided.AuthTime = user.AuthTime
+			// after the receipt was held to the request as it was asked
+			decided.Scopes = urcliApprovedScopes(authorization.Scopes, user)
 		} else {
 			decided.Denied = true
 		}

@@ -4,12 +4,13 @@ package controller
 
 // POST /network/member-remove (network_member_remove_controller.go; TEAM-M6-11, §7.10), which needs MG6: the
 // server's denial at once, its member's untagged clients and rev/ object with it, its tagged agents left; every
-// refusal the route owes; and a one-command admin token spent once. The team tier is stubbed on, since QUOTA-M6-01's
-// tier is not in transfer_balance yet.
+// refusal the route owes; and a one-command admin token spent once. The teams here hold no plan, as a lapsed one: a
+// removal asks no tier.
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -24,7 +25,7 @@ import (
 	"github.com/urnetwork/server/task"
 )
 
-// A team with an Owner, an Admin, an Auditor and a Member, each with a credential, and the removals with the tier on.
+// A team with an Owner, an Admin, an Auditor and a Member, each with a credential, and the removals at a clock.
 type memberRemoveFixture struct {
 	ctx           context.Context
 	teamNetworkId server.Id
@@ -57,7 +58,7 @@ func newMemberRemoveFixture(t testing.TB, label string) *memberRemoveFixture {
 	}
 	self.removals = &networkMemberRemovals{
 		now:         func() time.Time { return self.now },
-		requireTier: func(ctx context.Context, networkId server.Id) error { return nil },
+		requireTeam: model.RequireTeam,
 		adminSignatures: func(ctx context.Context, networkId server.Id) (*model.NetworkAdminSignatures, error) {
 			return self.signatures, self.signaturesErr
 		},
@@ -199,6 +200,53 @@ func TestMemberRemoveDeniesAtOnce(t *testing.T) {
 	})
 }
 
+// A team that requires its IdP keeps the one Owner who has signed in through it, against its own leave and another
+// Owner's removal; an Owner who never did is removed, and the other too once a second one has signed in there.
+func TestMemberRemoveKeepsTheLastOwnerThroughTheRequiredIdp(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newMemberRemoveFixture(t, "remove-idp")
+		linked := self.members[model.NetworkMemberRoleOwner]
+		unlinked, second := self.addMember(t, model.NetworkMemberRoleOwner), self.addMember(t, model.NetworkMemberRoleOwner)
+		idpId := server.NewId()
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(
+				self.ctx,
+				`INSERT INTO network_idp (idp_id, network_id, issuer, client_id, client_auth) VALUES ($1, $2, $3, $4, $5)`,
+				idpId, self.teamNetworkId, "https://idp.example", "synthetic-client", model.NetworkIdpClientAuthPrivateKeyJwt,
+			))
+			server.Raise(model.LinkIdpIdentityInTx(self.ctx, tx, idpId, "synthetic-linked-subject", linked.UserId))
+			server.RaisePgResult(tx.Exec(self.ctx, `UPDATE network_team SET sso_required = true WHERE network_id = $1`, self.teamNetworkId))
+		})
+		secondMemberId := second.MemberId
+		secondSession := session.Testing_CreateClientSession(self.ctx, &session.ByJwt{
+			NetworkId: self.teamNetworkId, UserId: second.UserId, NetworkName: "remove-idp", MemberId: &secondMemberId,
+		})
+		remove := func(memberId server.Id, clientSession *session.ClientSession, want string) {
+			t.Helper()
+			answer, err := self.removals.remove(&RemoveNetworkMemberArgs{MemberId: memberId}, clientSession)
+			if err != nil {
+				t.Fatal(err)
+			}
+			message := ""
+			if answer.Error != nil {
+				message = answer.Error.Message
+			}
+			if message != want || (model.GetNetworkMember(self.ctx, memberId) != nil) != (want != "") {
+				t.Fatalf("the removal answered %q, want %q", message, want)
+			}
+		}
+
+		remove(linked.MemberId, self.sessions[model.NetworkMemberRoleOwner], networkMemberRemoveLastIdpMessage)
+		remove(linked.MemberId, secondSession, networkMemberRemoveLastIdpMessage)
+		remove(unlinked.MemberId, secondSession, "")
+		if err := model.LinkIdpIdentity(self.ctx, idpId, "synthetic-second-subject", second.UserId); err != nil {
+			t.Fatal(err)
+		}
+		remove(linked.MemberId, secondSession, "")
+		remove(second.MemberId, secondSession, networkMemberRemoveLastOwnerMessage)
+	})
+}
+
 // An AdminSet member is removed only by an Owner, its answer naming k of n; the team's last Owner never.
 func TestMemberRemoveOfTheAdminSet(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -306,7 +354,7 @@ func TestMemberRemoveOfOneWhoMayChangeTheTeam(t *testing.T) {
 	})
 }
 
-// Who may not remove: an Auditor, a client token, an API key, a network outside the team tier; and what is not
+// Who may not remove: an Auditor, a client token, an API key, a network that is no team; and what is not
 // removed: an unknown member, another team's member. None changes the team.
 func TestMemberRemoveRefusals(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -331,13 +379,13 @@ func TestMemberRemoveRefusals(t *testing.T) {
 		}
 		outside := &networkMemberRemovals{
 			now: func() time.Time { return self.now },
-			requireTier: func(ctx context.Context, networkId server.Id) error {
-				return model.RequireTeamTier(ctx, server.NewId())
+			requireTeam: func(ctx context.Context, networkId server.Id) error {
+				return model.RequireTeam(ctx, server.NewId())
 			},
 			adminSignatures: self.removals.adminSignatures,
 		}
 		if _, err := outside.remove(args, self.sessions[model.NetworkMemberRoleOwner]); err == nil {
-			t.Error("a network outside the team tier removed a member")
+			t.Error("a network that is no team removed a member")
 		}
 
 		unknown, err := self.removals.remove(&RemoveNetworkMemberArgs{MemberId: server.NewId()}, self.sessions[model.NetworkMemberRoleOwner])
@@ -353,6 +401,30 @@ func TestMemberRemoveRefusals(t *testing.T) {
 		connect.AssertEqual(t, model.GetNetworkMember(self.ctx, target.MemberId) != nil, true)
 		for _, action := range self.eventActions() {
 			connect.AssertEqual(t, action != model.AdminEventActionMemberRemove, true)
+		}
+	})
+}
+
+// A team whose plan lapsed keeps its members and their sign-ins, so its Admin still removes one who has to go, by the
+// route itself: the membership ends at once. The same team gives nobody access: it invites no one.
+func TestMemberRemoveOnALapsedTeam(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newMemberRemoveFixture(t, "remove-lapsed")
+		if tier := model.NetworkTierOf(self.ctx, self.teamNetworkId); tier == model.NetworkTierTeam {
+			t.Fatalf("the team holds a plan: %s", tier)
+		}
+		target := self.members[model.NetworkMemberRoleMember]
+		removed, err := RemoveNetworkMember(&RemoveNetworkMemberArgs{MemberId: target.MemberId}, self.sessions[model.NetworkMemberRoleAdmin])
+		if err != nil || removed.Error != nil || removed.MemberId == nil || *removed.MemberId != target.MemberId || !removed.SignatureOwed {
+			t.Fatalf("a lapsed team's removal: %v %+v", err, removed)
+		}
+		connect.AssertEqual(t, model.GetNetworkMember(self.ctx, target.MemberId) == nil, true)
+		invited, err := model.CreateNetworkMemberInvite(&model.CreateNetworkMemberInviteArgs{
+			Email: "newcomer@example.com", Role: model.NetworkMemberRoleMember, ExpireDays: 7,
+		}, self.sessions[model.NetworkMemberRoleOwner])
+		refusal := &model.QuotaRefusalError{}
+		if !errors.As(err, &refusal) || refusal.Refusal.LimitKey != model.TeamTierLimitKey {
+			t.Fatalf("a lapsed team's invite: %v %+v", err, invited)
 		}
 	})
 }

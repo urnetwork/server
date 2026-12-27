@@ -30,6 +30,7 @@ func TestPaymentReconcileStripeCreditsLatePaidInvoice(t *testing.T) {
 	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, 10*model.Tib)
 		defer disableAllReconcileStores(t)()
 		stripeEnv := newStripeReconcileTestEnv(t)
 		now := server.NowUtc().Truncate(time.Second)

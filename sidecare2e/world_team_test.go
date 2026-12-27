@@ -10,6 +10,8 @@
 //	          then the first Owner's devices, enrolled under the Owner's team credential (its member_id in it), the
 //	          first bootstrapping the team as a Team's first owner does (its draft names the Owner's member and runs
 //	          the team's first ACL files), the rest admitted by it
+//	repos     the bootstrapping Owner's device files the team directory and the team record by itself (§7.5; owner
+//	          decision 303; sidecar/team_repos.go), once its evs component runs; the world waits for both
 //	members   each joins as §7.5 says: an Owner's or Admin's POST /network/member-invite answers the bearer, the
 //	          inviting device makes the link of it (the genesis, its pin, its own id and key, a join secret) and keeps
 //	          the invite, the person accepts with their own sign-in (POST /network/member-invite-accept from their
@@ -89,8 +91,23 @@ type WorldTeamSettings struct {
 	// read meanwhile: the task worker polls its queue, and the effects run after it claims the task.
 	RoleMirrorTimeout      time.Duration
 	RoleMirrorPollInterval time.Duration
+	// How long the bootstrapping Owner's device may take to file the team's directory and team record and make both
+	// active at evs, and how often evs's word on each is read meanwhile, evs having no hook to wait on.
+	RepoFilingTimeout time.Duration
+	RepoPollInterval  time.Duration
 	// How long a tagged admission lives, its not_after from its filing: 30 days, inside §7.8's 90.
 	TaggedAdmissionLife time.Duration
+	// The team has no directory and no team record until the test calls awaitTeamRepos, before which no Owner's device
+	// runs evs, whose component files both: a team whose logs do not exist yet keeps recording, each member in their own
+	// vault (RECORD.md's D-RECORD-4).
+	LateDirectory bool
+
+	// The Owner's first device files both of the team's repos before the others are admitted, for a case that states the
+	// log's order while its devices' evs components run from their start.
+	ReposFirst bool
+	// Makes the team of the person's own network, on the team tier: a case whose person does both in the app. nil posts
+	// team-create and grants the tier (World.createTeam).
+	Create func(ctx context.Context, person *WorldPerson, networkName string) (*model.CreateNetworkTeamResult, error)
 }
 
 func DefaultWorldTeamSettings() *WorldTeamSettings {
@@ -105,6 +122,8 @@ func DefaultWorldTeamSettings() *WorldTeamSettings {
 		GrantDataByteCount:     10 * 1024 * 1024 * 1024 * 1024,
 		RoleMirrorTimeout:      60 * time.Second,
 		RoleMirrorPollInterval: 100 * time.Millisecond,
+		RepoFilingTimeout:      2 * time.Minute,
+		RepoPollInterval:       50 * time.Millisecond,
 		TaggedAdmissionLife:    30 * 24 * time.Hour,
 	}
 }
@@ -169,6 +188,8 @@ type WorldTeamMember struct {
 	Role bridge.MemberRole
 	// "Bearer <jwt>" for the team, naming the member, as POST /auth/network-switch mints one
 	Root string
+	// The join found every paid seat taken and waits, reaching nothing, until one is bought or freed (§20.9).
+	WaitingForSeat bool
 
 	stateLock sync.Mutex
 	devices   []*sidecart3.T3Device
@@ -199,6 +220,8 @@ type WorldTeamInvite struct {
 	Link string
 	// The device that made the fragment, which admits the invitee's first device.
 	Inviter *sidecart3.T3Device
+	// Every paid seat is taken, so the person will wait for one more (§20.9).
+	SeatsFull bool
 
 	invite *sidecar.MemberInvite
 }
@@ -221,8 +244,9 @@ type WorldTeam struct {
 	// each tag's atom id, by its name without the prefix, from the team's saved ACL document
 	tagIds map[string]sidecar.Id
 	tagged []*sidecart3.T3Device
-	// the team directory (fileDirectory)
+	// the team directory and the team record (awaitTeamRepos)
 	directoryId sidecar.Id
+	recordId    sidecar.Id
 }
 
 // The team's members, its first Owner first, removed ones included, in join order.
@@ -301,20 +325,17 @@ func (self *World) AddTeamNetwork(ctx context.Context, settings *WorldTeamSettin
 	if err != nil {
 		return nil, err
 	}
-	created := &model.CreateNetworkTeamResult{}
-	status, answer, err := self.t3.Api().Call(ctx, http.MethodPost, "/network/team-create", ownerPerson.PersonalRoot, &model.CreateNetworkTeamArgs{
-		NetworkName: worldTeamNetworkName(settings.Name),
-	})
+	create := settings.Create
+	if create == nil {
+		create = func(ctx context.Context, person *WorldPerson, networkName string) (*model.CreateNetworkTeamResult, error) {
+			return self.createTeam(ctx, person, networkName, settings.GrantPeriod)
+		}
+	}
+	created, err := create(ctx, ownerPerson, worldTeamNetworkName(settings.Name))
 	if err != nil {
 		return nil, err
 	}
-	if status != http.StatusOK || json.Unmarshal(answer, created) != nil || created.Error != nil || created.NetworkId == nil || created.MemberId == nil {
-		return nil, fmt.Errorf("POST /network/team-create: %d %s", status, strings.TrimSpace(string(answer)))
-	}
 	teamNetworkId := *created.NetworkId
-	if err := worldGrantTeamTier(ctx, teamNetworkId, settings.GrantPeriod); err != nil {
-		return nil, fmt.Errorf("the team tier: %w", err)
-	}
 	owner := &WorldTeamMember{
 		WorldPerson: ownerPerson,
 		MemberId:    sidecar.Id(*created.MemberId),
@@ -338,11 +359,6 @@ func (self *World) AddTeamNetwork(ctx context.Context, settings *WorldTeamSettin
 	if err := network.Bootstrap(ctx, clients[0]); err != nil {
 		return nil, err
 	}
-	if 1 < len(clients) {
-		if err := network.Admit(ctx, clients[1:]); err != nil {
-			return nil, err
-		}
-	}
 	owner.devices = slices.Clone(clients)
 	team := &WorldTeam{
 		WorldNetwork: &WorldNetwork{T3Network: network, Clients: clients},
@@ -352,6 +368,16 @@ func (self *World) AddTeamNetwork(ctx context.Context, settings *WorldTeamSettin
 		networkName:  created.NetworkName,
 		members:      []*WorldTeamMember{owner},
 		tagIds:       map[string]sidecar.Id{},
+	}
+	if settings.ReposFirst {
+		if err := team.awaitTeamRepos(ctx, clients[0]); err != nil {
+			return nil, err
+		}
+	}
+	if 1 < len(clients) {
+		if err := network.Admit(ctx, clients[1:]); err != nil {
+			return nil, err
+		}
 	}
 	kept := func() bool {
 		self.stateLock.Lock()
@@ -370,40 +396,117 @@ func (self *World) AddTeamNetwork(ctx context.Context, settings *WorldTeamSettin
 			return nil, fmt.Errorf("%s's first ACL document: %w", settings.Name, err)
 		}
 	}
-	if err := team.fileDirectory(ctx, clients[0]); err != nil {
-		return nil, err
+	if !settings.LateDirectory && !settings.ReposFirst {
+		if err := team.awaitTeamRepos(ctx, clients[0]); err != nil {
+			return nil, err
+		}
 	}
 	return team, nil
 }
 
-// The bootstrapping Owner's device files the team directory's RepoCreate past base 1 and creates the repo, as ur
-// daemon's team start does (§7.5, §16.11; sidecar.FileTeamDirectory), synced at the log's tip.
-func (self *WorldTeam) fileDirectory(ctx context.Context, device *sidecart3.T3Device) error {
-	client := device.Follower().Client()
-	evs, err := device.EvsClient()
-	if err != nil {
-		return err
-	}
-	result, err := sidecar.FileTeamDirectory(ctx, &sidecar.TeamDirectoryArgs{
-		SidecarId: device.Sidecar().Identity().SidecarId,
-		State:     client.State,
-		CatchUp:   client.CatchUp,
-		FileStatement: func(ctx context.Context, signedType bridge.SignedType, body proto.Message) error {
-			_, err := self.FileStatement(ctx, device, signedType, body)
-			return err
-		},
-		CreateRepo: evs.CreateRepo,
+// person's own network converted into a team through api's route, and granted the team tier for period.
+func (self *World) createTeam(ctx context.Context, person *WorldPerson, networkName string, period time.Duration) (*model.CreateNetworkTeamResult, error) {
+	created := &model.CreateNetworkTeamResult{}
+	status, answer, err := self.t3.Api().Call(ctx, http.MethodPost, "/network/team-create", person.PersonalRoot, &model.CreateNetworkTeamArgs{
+		NetworkName: networkName,
 	})
 	if err != nil {
-		return fmt.Errorf("%s's team directory: %w", self.Name, err)
+		return nil, err
 	}
-	self.stateLock.Lock()
-	self.directoryId = result.RepoId
-	self.stateLock.Unlock()
-	if err := client.CatchUp(ctx); err != nil {
+	if status != http.StatusOK || json.Unmarshal(answer, created) != nil || created.Error != nil || created.NetworkId == nil || created.MemberId == nil {
+		return nil, fmt.Errorf("POST /network/team-create: %d %s", status, strings.TrimSpace(string(answer)))
+	}
+	if err := worldGrantTeamTier(ctx, *created.NetworkId, period); err != nil {
+		return nil, fmt.Errorf("the team tier: %w", err)
+	}
+	return created, nil
+}
+
+// Waits until device, a config writer's, has filed the team's directory and team record by itself (§7.5; owner decision
+// 303; sidecar/team_repos.go), its evs component running as ur daemon runs it, and both take their first write; then syncs at
+// the log's tip. Nothing here files either.
+func (self *WorldTeam) awaitTeamRepos(ctx context.Context, device *sidecart3.T3Device) error {
+	client := device.Follower().Client()
+	if _, err := device.EvsClient(); err != nil {
 		return err
 	}
+	wait, cancel := context.WithTimeout(ctx, self.settings.RepoFilingTimeout)
+	defer cancel()
+	for kind, kept := range map[protocol.RepoKind]*sidecar.Id{
+		protocol.RepoKind_REPO_KIND_DIRECTORY:   &self.directoryId,
+		protocol.RepoKind_REPO_KIND_TEAM_RECORD: &self.recordId,
+	} {
+		repoId, err := worldAwaitTeamRepo(wait, self.world, client, kind, self.settings.RepoPollInterval)
+		if err != nil {
+			return fmt.Errorf("%s's %s, which %s files: %w", self.Name, kind, device.Name, err)
+		}
+		self.stateLock.Lock()
+		*kept = repoId
+		self.stateLock.Unlock()
+	}
 	return self.Sync(ctx, client.Pin().GetVersion())
+}
+
+// The network's one repo of kind, once client's verified config names it and evs holds it active.
+func worldAwaitTeamRepo(ctx context.Context, world *World, client *sidecar.ConfigClient, kind protocol.RepoKind, pollInterval time.Duration) (sidecar.Id, error) {
+	// the device that files it follows its own statement, so its state moves by itself; asking its client to wait for a
+	// position nobody filed yet would be a proof that api holds one back
+	for {
+		ids, err := worldTeamReposOf(client.State(), kind)
+		if err != nil {
+			return sidecar.Id{}, err
+		}
+		if 1 < len(ids) {
+			return sidecar.Id{}, fmt.Errorf("the log holds %d of them", len(ids))
+		}
+		waiting := fmt.Errorf("none is filed at position %d", client.State().Pin().GetVersion())
+		if len(ids) == 1 {
+			repoState, err := worldEvsRepoState(ctx, world, ids[0])
+			if err == nil && repoState == protocol.EvsRepoState_EVS_REPO_ACTIVE {
+				return ids[0], nil
+			}
+			waiting = fmt.Errorf("it is filed and %s at evs (%v)", repoState, err)
+		}
+		select {
+		case <-ctx.Done():
+			return sidecar.Id{}, fmt.Errorf("%w: %w", waiting, ctx.Err())
+		case <-time.After(pollInterval):
+		}
+	}
+}
+
+// The state evs's own object of the repo holds (§11.3), unspecified while it is not placed.
+func worldEvsRepoState(ctx context.Context, world *World, repoId sidecar.Id) (protocol.EvsRepoState, error) {
+	blobs := world.t3.Host().Blobs
+	first, err := blobs.FirstCluster()
+	if err != nil {
+		return 0, err
+	}
+	place, err := sidecar.ReadEvsRepoPlace(ctx, first, repoId)
+	if err != nil {
+		return 0, err
+	}
+	cluster, err := blobs.Cluster(place.ClusterId)
+	if err != nil {
+		return 0, err
+	}
+	object, _, err := sidecar.ReadEvsRepoObject(ctx, cluster, repoId)
+	return object.GetState(), err
+}
+
+// Every repo of kind the state's access log holds, deleted ones included.
+func worldTeamReposOf(state *sidecar.ConfigState, kind protocol.RepoKind) ([]sidecar.Id, error) {
+	acl, err := state.Acl()
+	if err != nil {
+		return nil, err
+	}
+	ids := []sidecar.Id{}
+	for _, repo := range acl.Rows().GetRepos() {
+		if repo.GetKind() == kind {
+			ids = append(ids, sidecar.Id(repo.GetRepoId()))
+		}
+	}
+	return ids, nil
 }
 
 // The team directory's repo, which the bootstrapping Owner's device filed.
@@ -411,6 +514,22 @@ func (self *WorldTeam) DirectoryId() sidecar.Id {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return self.directoryId
+}
+
+// The team record's repo, which the same device filed right after the directory.
+func (self *WorldTeam) RecordId() sidecar.Id {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.recordId
+}
+
+// The team record on device's EvsClient.
+func (self *WorldTeam) RecordRepo(device *sidecart3.T3Device) (*sidecar.EvsRepo, error) {
+	client, err := device.EvsClient()
+	if err != nil {
+		return nil, err
+	}
+	return client.Repo(self.RecordId()), nil
 }
 
 // A team network's name: the label and 8 random hex characters, so worlds never share one.
@@ -495,6 +614,8 @@ func (self *WorldTeam) Invite(ctx context.Context, inviter *WorldTeamMember, dev
 		Link:     link,
 		Inviter:  device,
 		invite:   invite,
+
+		SeatsFull: result.SeatsFull,
 	}, nil
 }
 
@@ -523,6 +644,8 @@ func (self *WorldTeam) Accept(ctx context.Context, person *WorldPerson, invite *
 		MemberId:    sidecar.Id(*result.MemberId),
 		Role:        invite.Role,
 		Root:        worldTeamCredential(self.NetworkId, self.networkName, person.UserId, *result.MemberId),
+
+		WaitingForSeat: result.WaitingForSeat,
 	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -544,6 +667,20 @@ func (self *WorldTeam) SetAdmins(ctx context.Context, signer *sidecart3.T3Device
 		Admins:    adminIds,
 		Threshold: 1,
 	})
+}
+
+// admin's person gives member role on their own device, as the app's Team screen and `ur admin members role` do
+// (sidecar.ChangeMemberRole): the entry it lands at, synced as FileStatement's. A change that more than one admin signs
+// is an error here.
+func (self *WorldTeam) ChangeRole(ctx context.Context, admin *sidecart3.T3Device, member *WorldTeamMember, role bridge.MemberRole) (*bridge.AuthPin, error) {
+	change, err := admin.Sidecar().ChangeMemberRole(ctx, &sidecar.MemberRoleArgs{MemberId: member.MemberId, Role: role, Origin: sidecar.SidecarActConfirmed})
+	if err != nil {
+		return nil, fmt.Errorf("%s makes %s %s: %w", admin.Name, member.Name, role, err)
+	}
+	if change.Entry == nil {
+		return nil, fmt.Errorf("%s makes %s %s: it waits for %d signatures", admin.Name, member.Name, role, change.Plan.Signatures)
+	}
+	return change.Entry, self.Sync(ctx, change.Entry.GetVersion())
 }
 
 // Waits until api's network_member row holds role for member, as the log's effects mirror it, within the team's

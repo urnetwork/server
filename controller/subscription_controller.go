@@ -1048,6 +1048,9 @@ type PlaySubscriptionPurchaseLineItem struct {
 	OfferDetails *PlayOfferDetails `json:"offerDetails,omitempty"`
 	// SignupPromotion is set when a Play promotion code was applied at signup
 	SignupPromotion *PlaySignupPromotion `json:"signupPromotion,omitempty"`
+	// DeferredItemReplacement names the product that takes the item's place at
+	// the renewal, where the customer changed plans from then on
+	DeferredItemReplacement *PlayDeferredItemReplacement `json:"deferredItemReplacement,omitempty"`
 	// OfferPhase is the phase of the offer the item is in now, when Play
 	// reports it; read by the sales notice only
 	OfferPhase *PlayOfferPhase `json:"offerPhase,omitempty"`

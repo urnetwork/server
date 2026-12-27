@@ -431,11 +431,34 @@ func (self *dnsSuspensionRows) planCopies(apexes []string) {
 	self.served = dnsservice.DnsRowsAfter(self.served, copyUpserts, copyDeletes)
 }
 
+// Stores a row of a suspended zone that no edge serves, for the zone's Restore to serve with the rest, in tx under the
+// zone's lock, with no journal row. A row the zone holds there already stays as it is.
+func insertWithheldDnsRowInTx(ctx context.Context, tx server.PgTx, root string, networkId server.Id, set *dnsservice.DnsRecordSet, now time.Time) {
+	rdata := set.Rdata
+	if rdata == nil {
+		rdata = []string{}
+	}
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			INSERT INTO network_dns_record (root, owner, rrtype, network_id, kind, ttl, rdata, create_time, withheld_time)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)
+			ON CONFLICT (root, owner, rrtype) DO NOTHING
+		`,
+		root, set.Owner, int32(set.Type), networkId, string(set.Kind), int64(set.Ttl), rdata, now,
+	))
+}
+
 // One zone's change, in its own transaction: the suspension it asks for, as
 // the visible rows it leaves and the copy rows they need, diffed against what
 // edges hold now.
 func changeDnsSuspensionInTx(ctx context.Context, tx server.PgTx, root string, networkId server.Id, cutoff *time.Time, change func(suspension *dnsSuspension)) (bool, error) {
 	lockDnsZoneInTx(ctx, tx, root, networkId)
+	if isDnsNetworkWithdrawnInTx(ctx, tx, root, networkId) {
+		// a deleted network's zone and records are gone, so there is nothing to withhold, and a zone row or a
+		// withheld owner written now would never go
+		return false, nil
+	}
 	if cutoff == nil {
 		server.RaisePgResult(tx.Exec(
 			ctx,

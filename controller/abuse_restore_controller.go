@@ -10,7 +10,7 @@ package controller
 //	                      abuse-mailbox.yml's key (QD-078); a record that does not open, parse or verify is refused
 //	                      and printed, and nothing is applied from it
 //	PlanAbuseRestore      keeps, in mail order, every action not past its until and every lift committed after the
-//	                      sidecar dump; mail order is the records' commit times, the mailbox's order breaking ties, so
+//	                      sidecar dump, but for the lift of an action left out here; mail order is the records' commit times, the mailbox's order breaking ties, so
 //	                      a lift always follows the action it lifts even when the action's mail was retried later
 //	ApplyAbuseRestorePlan prints the plan, ids and kinds only, and applies only when told to (reading 16): each item
 //	                      under its own id, idempotently, through ApplyAbuseAction's effects (barred, so no hint),
@@ -248,7 +248,7 @@ type AbuseRestorePlan struct {
 	Items []*AbuseRestoreRecord
 	// records committed at or before the dump, which the restored rows hold
 	BeforeDumpCount int
-	// actions committed after the dump whose until had passed
+	// actions committed after the dump whose until had passed, each left out with its lift
 	ExpiredCount int
 	// the export's refusals, printed and never applied
 	Refused []*AbuseRestoreRefusal
@@ -258,6 +258,7 @@ type AbuseRestorePlan struct {
 func PlanAbuseRestore(records *AbuseMailboxRecords, dumpTime time.Time, now time.Time) *AbuseRestorePlan {
 	plan := &AbuseRestorePlan{DumpTime: dumpTime, Now: now, Refused: slices.Clone(records.Refused)}
 	seen := map[server.Id]bool{}
+	expiredIds := map[string]bool{}
 	for _, entry := range records.Records {
 		record := entry.Record
 		if !record.Time.After(dumpTime) {
@@ -271,10 +272,16 @@ func PlanAbuseRestore(records *AbuseMailboxRecords, dumpTime time.Time, now time
 		seen[record.ActionId] = true
 		if record.Kind != model.AbuseActionKindLift && record.Until != nil && !now.Before(*record.Until) {
 			plan.ExpiredCount += 1
+			expiredIds[record.ActionId.String()] = true
 			continue
 		}
 		plan.Items = append(plan.Items, entry)
 	}
+	// An action's own end lifts it (LiftEndedAbuseActions), so each one left out above has a lift of its own, which
+	// would be refused with nothing to lift. The export can hold it before its action.
+	plan.Items = slices.DeleteFunc(plan.Items, func(entry *AbuseRestoreRecord) bool {
+		return entry.Record.Kind == model.AbuseActionKindLift && expiredIds[entry.Record.Target]
+	})
 	slices.SortStableFunc(plan.Items, func(a *AbuseRestoreRecord, b *AbuseRestoreRecord) int {
 		if c := a.Record.Time.Compare(b.Record.Time); c != 0 {
 			return c

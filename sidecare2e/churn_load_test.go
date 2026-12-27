@@ -8,7 +8,7 @@
 // The world is the dns and certificates case's stack (newDnsCertsStack): every block of the World on its real stores
 // and real keys, plus §13.8's certs worker as a block of its own, api's certs routes and an in-process Pebble. Beside
 // it run the other scenarios' harnesses, reused rather than copied: the gkm recorder at gkm's origin and §10.6's
-// reconciler (gkm_concurrency_harness_test.go), the write budget sampler and the stand-in for evs.nightly
+// reconciler (world_gkm_reconciler_test.go), the write budget sampler and the stand-in for evs.nightly
 // (evs_concurrency_harness_test.go), the recorder of sockets' registration calls (blogger_sockets_test.go).
 //
 // The networks (setup):
@@ -250,6 +250,12 @@ type churnLoadSettings struct {
 	ChaosDuringRoundCount  int
 	ChaosFreeRoundCount    int
 	ChaosMaxDelay          time.Duration
+	// What goes wrong before each round past the first in place of ChaosBetweenRoundCount restarts, nil for those.
+	BetweenRounds func(churn *churnLoadCase, round int)
+	// Configures the World before it is made, nil for as it is.
+	World func(settings *WorldSettings)
+	// The case's last step, once the end's checks have drained the blocks and closed the devices, nil for none.
+	AtEnd func(churn *churnLoadCase)
 	// How long a step refused for now (a block restarting, gkm's wait, a moved head) is tried again, and how often.
 	RetryTimeout  time.Duration
 	RetryInterval time.Duration
@@ -496,12 +502,16 @@ func (self *churnLoadDevice) use(use func() error) (bool, error) {
 // Watches the device's current Sidecar for the alarms the case refuses, replacing any watch of an earlier one.
 func (self *churnLoadDevice) watch() {
 	remove := self.device.Sidecar().AddEventCallback(self.event)
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	if self.removeAlarm != nil {
-		self.removeAlarm()
+	earlier := func() func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		earlier := self.removeAlarm
+		self.removeAlarm = remove
+		return earlier
+	}()
+	if earlier != nil {
+		earlier()
 	}
-	self.removeAlarm = remove
 }
 
 // Records an alarm the case refuses.
@@ -657,7 +667,6 @@ type churnLoadCase struct {
 	world    *World
 
 	origin      *gkmConcurrencyOrigin
-	reconciler  *gkmConcurrencyReconciler
 	sampler     *evsConcurrencyBudgetSampler
 	worker      *evsConcurrencyWorker
 	socketCalls *bloggerSocketCalls
@@ -728,7 +737,12 @@ func runChurnLoad(t testing.TB, settings *churnLoadSettings) {
 	dnsSettings.CaseTimeout = settings.CaseTimeout
 	dnsSettings.CertDeviceCount = settings.CertDeviceCount
 	settings.Dns = &dnsSettings
-	stack := newDnsCertsStack(t, settings.Dns)
+	worldSettings := DefaultWorldSettings()
+	worldSettings.GkmReconciler = settings.Gkm
+	if settings.World != nil {
+		settings.World(worldSettings)
+	}
+	stack := newDnsCertsStackForWorld(t, settings.Dns, worldSettings)
 	world := stack.World
 	defer world.Close()
 	churnLoadSetKeyResyncInterval(world, settings.KeyResyncInterval)
@@ -748,11 +762,6 @@ func runChurnLoad(t testing.TB, settings *churnLoadSettings) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reconciler, err := startGkmConcurrencyReconciler(world, settings.Gkm)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer reconciler.close()
 	sampler := startEvsConcurrencyBudgetSampler(world, settings.BudgetSampleInterval)
 	defer sampler.stop()
 	worker, err := newEvsConcurrencyWorker(world)
@@ -770,7 +779,6 @@ func runChurnLoad(t testing.TB, settings *churnLoadSettings) {
 		stack:            stack,
 		world:            world,
 		origin:           origin,
-		reconciler:       reconciler,
 		sampler:          sampler,
 		worker:           worker,
 		socketCalls:      socketCalls,
@@ -796,13 +804,20 @@ func runChurnLoad(t testing.TB, settings *churnLoadSettings) {
 	self.blogChaos = &bloggerChaos{completedReads: sidecar.NewMonitorValue(0)}
 	for round := range settings.RoundCount {
 		if 0 < round {
-			self.chaosBetween(round)
+			if settings.BetweenRounds != nil {
+				settings.BetweenRounds(self, round)
+			} else {
+				self.chaosBetween(round)
+			}
 		}
 		roundStartedAt := self.runRound(round)
 		self.checkRound(round, roundStartedAt)
 	}
 	self.finish()
 	self.logSummary()
+	if settings.AtEnd != nil {
+		settings.AtEnd(self)
+	}
 }
 
 // Ends what the case started on its devices: the bridges, the blog's webservers and subscriptions, and every alarm

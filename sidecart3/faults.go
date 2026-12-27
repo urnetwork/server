@@ -21,8 +21,8 @@ package sidecart3
 // the store's time, and the store clock, when on, sits beneath these wrappers, so what a plan lets through
 // is recorded on the schedule's clock (clock.go). Once the Net's clock has moved past
 // Settings.AdminInfoRereadAfter since the last reread, the clusters' admin info is read again once, before the
-// first request, and every request arriving meanwhile waits for that reread (clockCatchUp). Wrappers are safe for
-// concurrent use.
+// first request, and every request arriving meanwhile waits for that reread (clockCatchUp); with
+// Settings.ClockFollowsRealTime no request past the first rereads it. Wrappers are safe for concurrent use.
 
 import (
 	"context"

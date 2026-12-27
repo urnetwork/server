@@ -276,6 +276,11 @@ func (self *t3WorldKeys) groupClient() (*sidecar.GkmGroupClient, error) {
 			upkeep.Refresh()
 		}
 	}
+	groupArgs.CheckReaderKey = func() {
+		if upkeep := upkeep(); upkeep != nil {
+			upkeep.CheckReaderKey()
+		}
+	}
 	groupArgs.ReaderRepoIds = self.readerRepoIds
 	group, err = sidecar.NewGkmGroupClient(groupArgs)
 	if err != nil {
@@ -541,9 +546,10 @@ type t3WorldKeysGkm struct {
 }
 
 var (
-	_ sidecar.GkmClient       = (*t3WorldKeysGkm)(nil)
-	_ sidecar.GkmGroupDrafter = (*t3WorldKeysGkm)(nil)
-	_ sidecar.GkmConfigJoiner = (*t3WorldKeysGkm)(nil)
+	_ sidecar.GkmClient           = (*t3WorldKeysGkm)(nil)
+	_ sidecar.GkmGroupDrafter     = (*t3WorldKeysGkm)(nil)
+	_ sidecar.GkmConfigJoiner     = (*t3WorldKeysGkm)(nil)
+	_ sidecar.GkmGenerationReader = (*t3WorldKeysGkm)(nil)
 )
 
 // This host forms and follows groups through their signed generation and KeyDelivery wraps.
@@ -561,7 +567,8 @@ func (self *t3WorldKeysGkm) joiningState() (state sidecar.GkmAuthView, configRep
 }
 
 // The follower's rows-only state before it stands (QD-817), kept unless a verified or newer unconfirmed one was given,
-// and handed to the group client for the config group's join alone. Never blocks on I/O.
+// and handed to the group client for the config group's join alone. One past the verified state is handed on too, and not
+// kept. Never blocks on I/O.
 func (self *t3WorldKeysGkm) AuthUnconfirmed(state sidecar.GkmAuthView, configRepoId sidecar.Id) {
 	if state == nil {
 		return
@@ -569,7 +576,11 @@ func (self *t3WorldKeysGkm) AuthUnconfirmed(state sidecar.GkmAuthView, configRep
 	kept := func() bool {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
-		if self.newest != nil || self.unconfirmed != nil && state.Pin().GetVersion() <= self.unconfirmed.Pin().GetVersion() {
+		if self.newest != nil {
+			// a state past the one this device stands on is for the group client alone, which takes a newer config key at it
+			return self.newest.Pin().GetVersion() < state.Pin().GetVersion()
+		}
+		if self.unconfirmed != nil && state.Pin().GetVersion() <= self.unconfirmed.Pin().GetVersion() {
 			return false
 		}
 		self.unconfirmed, self.unconfirmedConfigRepoId = state, configRepoId
@@ -708,6 +719,15 @@ func (self *t3WorldKeysGkm) ForgetRepo(ctx context.Context, repoId sidecar.Id) e
 		return err
 	}
 	return group.ForgetRepo(ctx, repoId)
+}
+
+// The group client's read of the repo's generation listing to its end, as ur daemon's key client answers it.
+func (self *t3WorldKeysGkm) ReadGenerations(ctx context.Context, repoId sidecar.Id) *sidecar.BridgeGenerationRead {
+	group, err := self.group()
+	if err != nil {
+		return &sidecar.BridgeGenerationRead{Err: err}
+	}
+	return group.ReadGenerations(ctx, repoId)
 }
 
 // The config heads a device's follower reads: the EvsConfigHeadReader over its EvsClient (the file's header), and its

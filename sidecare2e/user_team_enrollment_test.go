@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/netip"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
@@ -79,15 +81,20 @@ func newUserTeam3Qualification(t *testing.T) *userTeam3Qualification {
 	return qualification
 }
 
+// The phone Ben answers on, as TEAM-3's close names it.
+const userTeam3BenPhone = "Ben's phone"
+
 // Ben's admissions join a member phone, two managed laptops, a server and a
-// guest enrolled under his membership. Losing the keys permission disables an
-// unused pre-approved key while preserving the previously admitted devices.
+// guest enrolled under his membership. A pre-approved key lets a server in by itself, until its creator loses the
+// keys permission: its next use is refused, while the devices admitted before stay.
 func TestE2eUserTeam3(t *testing.T) {
 	qualification := newUserTeam3Qualification(t)
 	requireUserSdkFixture(t)
+	closing := newCaseClose(t, "TEAM-3", nil)
+	closing.settings.Privacy.NoCanaryReason = "nobody writes anything: Ben lets devices in, and the case holds what his keys' list shows of a key itself"
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
-			settings.NetworkCount = 0
+			settings.NetworkCount, settings.CaseClose = 0, closing
 		})
 		defer world.Close()
 		defer space.Close()
@@ -111,6 +118,10 @@ func TestE2eUserTeam3(t *testing.T) {
 		ana := team.Owner.Devices()[0]
 		ben, benAdmin := userTeam3Admin(ctx, t, world, team, ana)
 		benAdminId := benAdmin.Sidecar().Identity().SidecarId
+		if err := closing.Surprises().Expect("Ben's laptop warns of the phone Ana lets in under his name, which none of his own signed (DESIGN.md 5.6)",
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventAdmissionAlarm)+`\b`, 1, 1); err != nil {
+			t.Fatal(err)
+		}
 		benPhone := openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(ben.Root, "Bearer "), sdk.SidecarComponentEvs)
 		defer benPhone.close(t)
 		benPhoneCore := benPhone.app.Core()
@@ -166,6 +177,12 @@ func TestE2eUserTeam3(t *testing.T) {
 		// Ana's admission named Ben's account. Ben's consented device still has to
 		// confirm the SDK phone before it can consent another device of his own.
 		observer := ana.Follower().Client()
+		// what the close reads of the log, before each saved policy lets go of it
+		hear := func() {
+			t.Helper()
+			hearUserNetLog(ctx, t, closing, observer)
+		}
+		hear()
 		request := userTeam3AdmissionItem(t, benPhoneCore, approvals, ben.MemberId, phone)
 		userTeam3ApprovalRefusal(ctx, t, approvals, request.ApprovalId)
 		if err := observer.CatchUp(ctx); err != nil || observer.State().SidecarRow(phone.Sidecar().Identity().SidecarId) != nil {
@@ -210,6 +227,7 @@ func TestE2eUserTeam3(t *testing.T) {
 		userTeam3ObserveAdmission(ctx, t, observer, guest, phoneIdentity.SidecarId, ben.MemberId, sidecar.Id{})
 		t.Log("Ana verified Ben's signed guest admission before the ACL preview")
 
+		hear()
 		// The saved policy expands the tag owners from the signed Admin set.
 		policy := `{"tagOwners":{"tag:managed":["autogroup:admin"],"tag:server":["autogroup:admin"]},"grants":[]}`
 		policyPin, err := team.SaveAclPolicy(ctx, ana, policy)
@@ -222,6 +240,7 @@ func TestE2eUserTeam3(t *testing.T) {
 		if writer == nil {
 			t.Fatal("Ana's device has no confirmed config writer")
 		}
+		hear()
 		foldPin, err := writer.PublishBase(ctx, true)
 		if err != nil {
 			t.Fatalf("publish the base that folds Ben's signed tag authority: %v", err)
@@ -237,7 +256,14 @@ func TestE2eUserTeam3(t *testing.T) {
 		serverTag := userTeam3Tag(t, team, tagState, benAdminId, "server")
 		profile := userTeam3IssueKey(ctx, t, world, ben.Root, managedTag, 2, false)
 		serverKey := userTeam3IssueKey(ctx, t, world, ben.Root, serverTag, 1, false)
-		preApproved := userTeam3IssueKey(ctx, t, world, ben.Root, serverTag, 1, true)
+		// Ben's phone makes the pre-approved key, whose Delegation it signs once it has read the tag's policy. His sign-in is
+		// what the Team routes take
+		space.GetApi().SetByJwt(strings.TrimPrefix(ben.Root, "Bearer "))
+		benPhone.app.Team().SetApi(space.GetApi())
+		if _, err := benConfig.WaitFor(ctx, foldPin.GetVersion()); err != nil {
+			t.Fatalf("Ben's phone did not apply the tag policy: %v", err)
+		}
+		preApproved, delegationId := userTeam3PreApprovedKeyInTheApp(t, benPhone.app, serverTag, 2)
 		serverDevice := userTeam3Enroll(ctx, t, world, team, "key-server", serverKey.AuthKey, enrollAnchor)
 		laptops := []*sidecart3.T3Sidecar{
 			userTeam3Enroll(ctx, t, world, team, "managed-laptop-one", profile.AuthKey, enrollAnchor),
@@ -274,28 +300,65 @@ func TestE2eUserTeam3(t *testing.T) {
 		userTeam3RefusedEnrollment(ctx, t, world, team, "server-key-reused", serverKey.AuthKey)
 		userTeam3AssertKeyView(ctx, t, world, ben, profile, 2, false)
 		userTeam3AssertKeyView(ctx, t, world, ben, serverKey, 1, false)
+		// while Ben is an Admin his pre-approved key admits its device by itself, and nobody is asked
 		userTeam3AssertKeyView(ctx, t, world, ben, preApproved, 0, true)
+		selfAdmitted := userTeam3Start(t, world, "preapproved-server")
+		if err := selfAdmitted.EnrollOnline(ctx, &sidecar.SidecarEnrollCredential{AuthKey: preApproved.AuthKey}); err != nil {
+			t.Fatalf("the pre-approved key does not admit its device: %v", err)
+		}
+		userTeam3ObserveSelfAdmission(ctx, t, observer, selfAdmitted, delegationId, serverTag)
+		userTeam3AssertKeyView(ctx, t, world, ben, preApproved, 1, true)
+		// the device that asked while Ben's phone was away
+		var late *sidecart3.T3Sidecar
 		if qualification != nil && qualification.chaos {
 			witnesses := [...]*sidecart3.T3Sidecar{phone, laptops[0], guest}
 			witness := witnesses[qualification.seed%uint64(len(witnesses))]
-			qualification.verifyApproverRestart(ctx, t, world, team, ben, benAdmin, benPhone, observer, enrollAnchor, witness)
+			late = qualification.verifyApproverRestart(ctx, t, world, team, ben, benAdmin, benPhone, observer, enrollAnchor, witness)
 		}
-		if _, err := team.SetAdmins(ctx, ana, nil); err != nil {
+		if _, err := team.ChangeRole(ctx, ana, ben, bridge.MemberRole_MEMBER_ROLE_MEMBER); err != nil {
 			t.Fatalf("remove Ben's Admin role: %v", err)
 		}
 		if err := team.AwaitServerRole(ctx, ben, model.NetworkMemberRoleMember); err != nil {
 			t.Fatalf("the server did not apply Ben's signed demotion: %v", err)
 		}
+		// the key has a use left, and its creator no longer holds the keys permission
 		userTeam3RefusedEnrollment(ctx, t, world, team, "preapproved-after-demotion", preApproved.AuthKey)
-		userTeam3AssertKeyView(ctx, t, world, ben, preApproved, 0, true)
+		userTeam3AssertKeyView(ctx, t, world, ben, preApproved, 1, true)
 		if err := observer.CatchUp(ctx); err != nil {
 			t.Fatalf("verify the signed role after the refused enrollment: %v", err)
 		}
-		serverRow := observer.State().SidecarRow(serverDevice.Sidecar().Identity().SidecarId)
-		if serverRow == nil || serverRow.GetRevokedAt() != 0 {
-			t.Fatal("Ben's demotion removed the admitted server")
+		for _, device := range []*sidecart3.T3Sidecar{serverDevice, selfAdmitted} {
+			if row := observer.State().SidecarRow(device.Sidecar().Identity().SidecarId); row == nil || row.GetRevokedAt() != 0 {
+				t.Fatalf("Ben's demotion removed the admitted %s", device.Name)
+			}
 		}
-		userTeam3Addresses(ctx, t, ana, phone, serverDevice, laptops[0], laptops[1], guest)
+		userTeam3Addresses(ctx, t, ana, phone, serverDevice, laptops[0], laptops[1], guest, selfAdmitted)
+		names := map[sidecar.Id]string{
+			ana.Sidecar().Identity().SidecarId: userTeam1Ana, benAdminId: "Ben's laptop", phoneIdentity.SidecarId: userTeam3BenPhone,
+		}
+		for _, device := range append([]*sidecart3.T3Sidecar{phone, serverDevice, guest, selfAdmitted}, laptops...) {
+			names[device.Sidecar().Identity().SidecarId] = device.Name
+		}
+		statements := []string{
+			"repo_create(directory) by Ana's laptop",
+			"member_admit by Ana's laptop", "admin_set by Ana's laptop", "sidecar_admit by Ana's laptop",
+			"sidecar_admit by Ana's laptop", "owner_confirm by Ben's laptop",
+			// the phone he scanned and his guest's
+			"sidecar_admit by Ben's phone", "sidecar_admit by Ben's phone",
+			// the pre-approved key's, then the server and the two laptops
+			"delegation by Ben's phone", "sidecar_admit by Ben's laptop", "sidecar_admit by Ben's laptop", "sidecar_admit by Ben's laptop",
+			"sidecar_admit by " + caseDelegationSigner,
+		}
+		if late != nil {
+			names[late.Sidecar().Identity().SidecarId] = late.Name
+			statements = append(statements, "sidecar_admit by Ben's laptop")
+		}
+		closing.expect(&caseNetwork{
+			network: team.T3Network, client: observer, deviceNames: names, draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
+			// Ben is a member again, and Ana's laptop gives each device its address
+			statements: append(append(statements, "member_admit by Ana's laptop"), slices.Repeat([]string{"bridge_address by Ana's laptop"}, 6)...),
+		})
+		closing.finish(ctx, t)
 		if qualification != nil {
 			if world.Block(WorldBlockEvs).RunCount() != 1 || world.Block(WorldBlockGkm).RunCount() != 1 {
 				t.Fatal("TEAM-3 unexpectedly restarted a shared hosted block")
@@ -310,7 +373,7 @@ func TestE2eUserTeam3(t *testing.T) {
 func (self *userTeam3Qualification) verifyApproverRestart(ctx context.Context, t testing.TB, world *World, team *WorldTeam,
 	ben *WorldTeamMember, backup *sidecart3.T3Device, primary *userSdkPhone, observer *sidecar.ConfigClient,
 	anchor *sidecar.SidecarEnrollAnchor, witness *sidecart3.T3Sidecar,
-) {
+) *sidecart3.T3Sidecar {
 	t.Helper()
 	witnessId := witness.Sidecar().Identity().SidecarId
 	witnessRow := observer.State().SidecarRow(witnessId)
@@ -409,6 +472,7 @@ func (self *userTeam3Qualification) verifyApproverRestart(ctx context.Context, t
 	userTeam3AssertKeyView(ctx, t, world, ben, key, 1, false)
 	self.verifiedCuts++
 	t.Logf("TEAM-3 approver recovery verified with stable admission for %s", witness.Name)
+	return device
 }
 
 // Confirms the saved tag's actual owner expansion on Ben's verified follower.
@@ -522,6 +586,50 @@ func userTeam3Start(t testing.TB, world *World, name string) *sidecart3.T3Sideca
 	return device
 }
 
+// A pre-approved key for tag that Ben makes on his phone's Team screen, and the Delegation in its bundle, which his phone
+// signed.
+func userTeam3PreApprovedKeyInTheApp(t testing.TB, app *sdk.Sidecar, tag sidecar.Id, uses int) (model.CreateAuthKeyResult, []byte) {
+	t.Helper()
+	answer, err := app.Team().CreateAuthKey(fmt.Sprintf(`{"duration_seconds":600,"max_uses":%d,"pre_approved":true,"tags":["%x"]}`, uses, tag.Bytes()))
+	made := userDecTeamAct(t, "Ben's new pre-approved key", answer, err)
+	keyId, idErr := server.ParseId(made.AuthKeyId)
+	if !made.Ok || idErr != nil {
+		t.Fatalf("the app made no pre-approved key: code %q, %s, %v", made.Code, made.Message, idErr)
+	}
+	authKey, err := sidecar.ParseAuthKey(made.AuthKey, nil)
+	if err != nil || authKey.Bundle() == nil {
+		t.Fatalf("the app's pre-approved key carries no bundle: %v", err)
+	}
+	defer authKey.Erase()
+	return model.CreateAuthKeyResult{AuthKeyId: &keyId, AuthKey: made.AuthKey}, bytes.Clone(authKey.Bundle().DelegationId)
+}
+
+// Reads on another device that device let itself in under the key's Delegation, with the key's tag and nothing else.
+func userTeam3ObserveSelfAdmission(ctx context.Context, t testing.TB, observer *sidecar.ConfigClient, device *sidecart3.T3Sidecar, delegationId []byte, tag sidecar.Id) {
+	t.Helper()
+	core := device.Sidecar()
+	sidecarId := core.Identity().SidecarId
+	var row *bridge.SidecarRow
+	userRecoveryWait(ctx, t, device.Name+"'s own admission in Ana's log", func() (bool, error) {
+		if err := observer.CatchUp(ctx); err != nil {
+			return false, err
+		}
+		row = observer.State().SidecarRow(sidecarId)
+		return row != nil && row.GetAdmittedAt() != 0, nil
+	})
+	// the device follows the log once its files are asked for, as the others do when they enroll
+	if replica, err := core.OpenMemberReplica(ctx); err != nil || replica == nil {
+		t.Fatalf("%s opens no files: %v", device.Name, err)
+	}
+	userRecoveryWait(ctx, t, device.Name+" to find itself admitted", func() (bool, error) {
+		return core.Admitted(), nil
+	})
+	if row.GetRevokedAt() != 0 || !bytes.Equal(row.GetDelegationId(), delegationId) ||
+		len(row.GetTagIds()) != 1 || !bytes.Equal(row.GetTagIds()[0], tag.Bytes()) || len(row.GetMemberId()) != 0 {
+		t.Fatalf("%s's admission under the pre-approved key: %+v", device.Name, row)
+	}
+}
+
 // Compares the actual device identity with the waiting request in the SDK.
 func userTeam3AdmissionItem(t testing.TB, core *sidecar.Sidecar, approvals *sdk.SidecarApprovals, memberId sidecar.Id, device *sidecart3.T3Sidecar) *sdk.SidecarApprovalItem {
 	t.Helper()
@@ -544,6 +652,9 @@ func userTeam3AdmissionItem(t testing.TB, core *sidecar.Sidecar, approvals *sdk.
 				if item.Kind != sdk.SidecarApprovalKindAdmission || item.SidecarId == nil || item.SidecarId.String() != identity.SidecarId.String() || item.SafetyNumber != number {
 					t.Fatalf("the SDK did not show %s's matching safety number", device.Name)
 				}
+				screens := caseCloseRunning.Load().Screens()
+				screens.Showed(userTeam3BenPhone, "the card of "+device.Name, item.Text+"\n"+item.SafetyNumber)
+				screens.Says(userTeam3BenPhone, "the card of "+device.Name, number)
 				return item
 			}
 		}
@@ -624,6 +735,16 @@ func userTeam3ObserveAdmission(ctx context.Context, t testing.TB, observer *side
 // Uses the shipped Bridge address allocator and signed assignment command on the admitted devices.
 func userTeam3Addresses(ctx context.Context, t testing.TB, admin *sidecart3.T3Device, devices ...*sidecart3.T3Sidecar) {
 	t.Helper()
+	ids := []sidecar.Id{}
+	for _, device := range devices {
+		ids = append(ids, device.Sidecar().Identity().SidecarId)
+	}
+	userTeam3AssignAddresses(ctx, t, admin, ids...)
+}
+
+// userTeam3Addresses by sidecar id, for a device that runs elsewhere.
+func userTeam3AssignAddresses(ctx context.Context, t testing.TB, admin *sidecart3.T3Device, ids ...sidecar.Id) {
+	t.Helper()
 	follower := admin.Follower()
 	state, head, _, err := follower.Client().ReadMemberView(ctx)
 	if err != nil || state == nil || head == nil {
@@ -643,14 +764,14 @@ func userTeam3Addresses(ctx context.Context, t testing.TB, admin *sidecart3.T3De
 		t.Fatal(err)
 	}
 	origin := &sidecar.BridgeFileOrigin{Act: sidecar.SidecarActConfirmed}
-	if _, err := filer.AssignAddress(ctx, origin, devices[0].Sidecar().Identity().SidecarId, netip.AddrFrom4(blockBytes)); !errors.Is(err, sidecar.ErrBridgeAddressInvalid) {
+	if _, err := filer.AssignAddress(ctx, origin, ids[0], netip.AddrFrom4(blockBytes)); !errors.Is(err, sidecar.ErrBridgeAddressInvalid) {
 		t.Fatalf("the Bridge allowed its services address to be assigned: %v", err)
 	}
 	assigned := map[netip.Addr]bool{}
-	for _, device := range devices {
-		if filed, err := filer.AssignAddress(ctx, origin, device.Sidecar().Identity().SidecarId, netip.Addr{}); err != nil || filed == nil ||
+	for _, id := range ids {
+		if filed, err := filer.AssignAddress(ctx, origin, id, netip.Addr{}); err != nil || filed == nil ||
 			!filed.AddressFiled || !blockPrefix.Contains(filed.Address) || services.Contains(filed.Address) || assigned[filed.Address] {
-			t.Fatalf("allocate a distinct device address outside services for %s: %v", device.Name, err)
+			t.Fatalf("allocate a distinct device address outside services for %s: %v", id, err)
 		} else {
 			assigned[filed.Address] = true
 		}

@@ -20,6 +20,13 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
+// The real one-use network invite and the anchor carried in the fixture's
+// startup data. Cloud credentials travel through a separate TLS connection.
+type cloudIndexerFixtureInvite struct {
+	AuthKey string                       `json:"invite"`
+	Anchor  *sidecar.SidecarEnrollAnchor `json:"anchor"`
+}
+
 // A small fixture protocol for the two cloud accounts. The setup credential
 // can create resources, and each device's kept credential is scoped to its
 // assigned stack. A separate guest interface represents startup metadata and
@@ -306,4 +313,21 @@ func (self *cloudIndexerFixture) stopWithLock(now time.Time, reason string) {
 	}
 	self.resource.State = "stopped"
 	self.resource.StopReason = reason
+}
+
+// Revokes the device through a confirmed act on the surviving member device.
+func revokeCloudIndexerFixtureDevice(ctx context.Context, t testing.TB, laptop *sidecar.Sidecar, config *sidecar.ConfigClient, deviceId sidecar.Id) {
+	t.Helper()
+	plan, err := laptop.PreviewDeviceRevoke(ctx, deviceId, "lost", time.Time{}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := laptop.RevokeDevicePlan(ctx, plan.PlanId, nil, sidecar.SidecarActConfirmed, nil)
+	if err != nil || result == nil || result.Entry == nil {
+		t.Fatalf("revoke %s: %+v, %v", deviceId, result, err)
+	}
+	state, err := config.WaitFor(ctx, result.Entry.GetVersion())
+	if err != nil || state == nil || state.Sidecar(deviceId) == nil || state.Sidecar(deviceId).Row.GetRevokedAt() == 0 {
+		t.Fatalf("the verified config did not revoke %s: %v", deviceId, err)
+	}
 }

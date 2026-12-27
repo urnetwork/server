@@ -267,6 +267,9 @@ func dnsCustomHostOwnerLabel(owner string, apex string) (string, error) {
 	if sidecar.ProgramShareLabelReserved(rest) {
 		return "", fmt.Errorf("the program share namespace is reserved")
 	}
+	if sidecar.AssistantLabelReserved(rest) {
+		return "", fmt.Errorf("the namespace of the computers that serve assistants is reserved")
+	}
 	if !isDnsCtLabel(rest) || sidecar.IsWordNumberDnsLabel(rest) {
 		return "", fmt.Errorf("the owner %s is no host a custom host maps to", owner)
 	}
@@ -325,6 +328,10 @@ func AddDnsCustomHost(ctx context.Context, request *DnsCustomHostRequest) (*side
 	})
 	if err != nil {
 		return nil, dnsRecordsApiError(err)
+	}
+	if (&DnsCustomHostRow{Owner: owner}).StrictMx() && mailRouteLinked() {
+		// the routers take mail for the host from here on
+		followMailChange(ctx, request.NetworkId, root, false, "the route of a custom MX host mapped just now waits for the pass")
 	}
 	return answer, nil
 }

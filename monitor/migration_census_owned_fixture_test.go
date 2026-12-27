@@ -245,7 +245,7 @@ func TestMigrationCensusOwnedFixturePgEveryObservationClosesPhysicalConnection(t
 		source := &migrationPingDatabaseSource{ownedCensusObserved: func(physical *pgx.Conn) { physicals = append(physicals, physical) }}
 		var first Row
 		for index := 0; index < 2; index++ {
-			alerts, err := NewMigrationsSignal().Run(ctx, syntheticSettings(source))
+			alerts, err := newPublishedMigrationsSignal().Run(ctx, syntheticSettings(source))
 			if err != nil || len(alerts) != 0 || len(physicals) != index+1 || len(source.artifactRow) == 0 {
 				t.Fatal("the real complete signal lost its ordinary owned physical session", index, alerts, err)
 			}

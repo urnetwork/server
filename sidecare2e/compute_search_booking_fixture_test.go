@@ -1,4 +1,4 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_ledger_diagnostics
+//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 package sidecare2e
 
@@ -145,12 +145,12 @@ func (self *computeWorld) runCompute(ctx context.Context, listeners *worldBlockL
 		return err
 	}
 	defer closeCache()
-	return computehost.RunHost(ctx, nil, &computehost.HostDeps{
+	return computehost.RunHost(ctx, worldComputeHostSettings(), &computehost.HostDeps{
 		AuthState: computeservice.NewComputeAuthState(cache, self.revocations(), sidecar.RealClock{}),
 		Clusters:  self.clusters(),
 		Env:       self.env,
 		SecretFile: func(name string) ([]byte, error) {
-			return nil, fmt.Errorf("compute world did not supply %s", name)
+			return nil, fmt.Errorf("%w: compute world did not supply %s", server.ErrResourceNotFound, name)
 		},
 		ServiceTokens:  self.t3.ServiceTokens(),
 		StatusListener: listeners.status,

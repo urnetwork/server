@@ -1,0 +1,4 @@
+# The planned cases of suite_test.go, as sidecare2e/user-tests.tsv writes them.
+ENC-1	TestE2eUserEnc1	P0	-	default	-
+ENC-2	TestE2eUserEnc2	P0	-	default	-
+DUE-1	TestE2eUserDue1	P0	-	default	-

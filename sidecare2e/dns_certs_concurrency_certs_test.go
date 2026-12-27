@@ -86,6 +86,8 @@ type dnsCertsStack struct {
 	// the internal bearers the dns API's verify file holds beside the edge's
 	certsBearer   string
 	monitorBearer string
+	// the map loader's beside each lb interface, for a case that loads the custom-host map there
+	lbmapBearer string
 	// what the edge's signatures verify under, once the dns blocks stand
 	Keys     *dnsCertsZoneKeys
 	Resolver *dnsCertsResolver
@@ -150,6 +152,10 @@ func startDnsCertsOnWorld(t testing.TB, settings *dnsCertsSettings, world *World
 	if self.monitorBearer, err = dnsCertsBearer(); err != nil {
 		t.Fatal(err)
 	}
+	if self.lbmapBearer, err = dnsCertsBearer(); err != nil {
+		t.Fatal(err)
+	}
+	world.credentials.dnsMonitorBearer = self.monitorBearer
 	verifyLines := []string{}
 	for _, caller := range []struct {
 		name   string
@@ -159,6 +165,7 @@ func startDnsCertsOnWorld(t testing.TB, settings *dnsCertsSettings, world *World
 		{name: "dnsedge-1", class: dnsservice.DnsCallerEdge, bearer: world.credentials.dnsBearer},
 		{name: "certs", class: dnsservice.DnsCallerCerts, bearer: self.certsBearer},
 		{name: "monitor", class: dnsservice.DnsCallerMonitor, bearer: self.monitorBearer},
+		{name: "lbmap", class: dnsservice.DnsCallerLbmap, bearer: self.lbmapBearer},
 	} {
 		digest := sha256.Sum256([]byte(caller.bearer))
 		verifyLines = append(verifyLines, fmt.Sprintf("%s: {class: %s, sha256: [%s]}", caller.name, caller.class, hex.EncodeToString(digest[:])))
@@ -556,6 +563,31 @@ func (self *dnsCertsResolver) forward(ctx context.Context, name string, qtype ui
 	}
 }
 
+// What a customer's zone at one of the world's DNS hosts (World.StartDnsHosts) answers to qtype at name, nil where none
+// of them holds the name.
+func (self *dnsCertsResolver) atHost(ctx context.Context, name string, qtype uint16) (*dns.Msg, error) {
+	internet := self.world.dnssec.attached.at(name)
+	if internet == nil {
+		return nil, nil
+	}
+	return internet.Resolver(worldDnsPublicResolver).Resolve(ctx, name, qtype)
+}
+
+// The target of the CNAME a customer keeps at name at its DNS host, "" for none. A name in the root is then asked of the
+// edge as any other, so a challenge's value is never an answer kept from before it was written.
+func (self *dnsCertsResolver) hostAlias(ctx context.Context, name string) string {
+	answer, err := self.atHost(ctx, name, dns.TypeCNAME)
+	if err != nil || answer == nil {
+		return ""
+	}
+	for _, record := range answer.Answer {
+		if cname, ok := record.(*dns.CNAME); ok && dns.CanonicalName(cname.Hdr.Name) == name {
+			return dns.CanonicalName(cname.Target)
+		}
+	}
+	return ""
+}
+
 func (self *dnsCertsResolver) serve(writer dns.ResponseWriter, request *dns.Msg) {
 	reply := new(dns.Msg)
 	reply.SetReply(request)
@@ -571,6 +603,10 @@ func (self *dnsCertsResolver) serve(writer dns.ResponseWriter, request *dns.Msg)
 			target, ok := self.delegations[name]
 			return target, ok
 		}()
+		if !delegated {
+			target = self.hostAlias(ctx, name)
+			delegated = target != ""
+		}
 		asked := name
 		if delegated {
 			reply.Answer = append(reply.Answer, &dns.CNAME{
@@ -582,21 +618,17 @@ func (self *dnsCertsResolver) serve(writer dns.ResponseWriter, request *dns.Msg)
 			}
 			asked = target
 		}
-		if asked != self.root && !strings.HasSuffix(asked, "."+self.root) {
-			answer := (*dns.Msg)(nil)
-			if self.outside != nil {
-				answer = self.outside(ctx, asked, question.Qtype)
-			}
-			if answer == nil {
-				reply.Rcode = dns.RcodeNameError
-				continue
-			}
-			reply.Rcode = answer.Rcode
-			reply.Answer = append(reply.Answer, answer.Answer...)
-			reply.Ns = append(reply.Ns, answer.Ns...)
+		var answer *dns.Msg
+		var err error
+		if asked == self.root || strings.HasSuffix(asked, "."+self.root) {
+			answer, err = self.forward(ctx, asked, question.Qtype)
+		} else if answer, err = self.atHost(ctx, asked, question.Qtype); err == nil && answer == nil && self.outside != nil {
+			answer = self.outside(ctx, asked, question.Qtype)
+		}
+		if err == nil && answer == nil {
+			reply.Rcode = dns.RcodeNameError
 			continue
 		}
-		answer, err := self.forward(ctx, asked, question.Qtype)
 		if err != nil {
 			reply.Rcode = dns.RcodeServerFailure
 			continue
@@ -969,12 +1001,16 @@ func dnsCertsAwaitVerifiedVisit(ctx context.Context, world *World, serverName st
 }
 
 // Serves every connection listener accepts until it closes, as worldServeTlsEcho does, but each handshake ended on
-// what device's TlsDeviceCertificate gives serverName then, as a desktop's front presents its newest issued chain: one
-// request line read and answer(line) written back.
-func dnsCertsServeTls(device *sidecart3.T3Device, listener *sidecar.SocketListener, serverName string, answer func(line []byte) []byte, settings *WorldTlsSettings) *worldTlsEcho {
+// what device's TlsDeviceCertificate then gives the one of serverNames the visitor asks for, or the first for any other
+// name, as a desktop's front presents its newest issued chain: one request line read and answer(line) written back.
+func dnsCertsServeTls(device *sidecart3.T3Device, listener *sidecar.SocketListener, serverNames []string, answer func(line []byte) []byte, settings *WorldTlsSettings) *worldTlsEcho {
 	config := &tls.Config{
 		MinVersion: tls.VersionTLS12,
-		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			serverName := serverNames[0]
+			if slices.Contains(serverNames, hello.ServerName) {
+				serverName = hello.ServerName
+			}
 			return device.Sidecar().TlsDeviceCertificate([]string{serverName})
 		},
 	}

@@ -32,13 +32,15 @@ package api
 //     - the network's own credential: its signed login, which names no client, or an API key whose scopes reach
 //     billing (a legacy key, or one scoped all), as the network's, its member the credential's membership and its
 //     role that membership's, an Owner for a personal network's own;
-//     - on Community (D-CACL-9; owner decision 816), a network that keeps its own log while model's Community switch
-//     is on, whatever plan it pays, as the compute block's broker judges it, api holds no projection: a bound client JWT is the network's
+//     - on Community (D-CACL-9; owner decision 816), and on Pro where the network keeps its own storage (§11.13.1;
+//     model.ReadNetworkKeepsOwnStorage), as the compute block's broker judges it, api holds no projection: a bound client JWT is the network's
 //     client with no member, role or consent. It reads the balance and its own overruns, and can send the provider
 //     choice authorized by the device's signed policy (§44.7). The owner's sign-in carries the Community mark, by which the frame lets it
 //     read the spend view when it is the personal owner's sign-in. The personal owner's id is also the member id
 //     used for billing. For the charges, the statement and the spend view a sidecar that this owner's own sign-in
 //     brought (model.ClientOfOwnSignIn) carries CommunityOwnerDevice, and reads there what the sign-in reads;
+//     - an admin token of one command, which `ur compute` presents for the owner of such a network: the owner's sign-in, for
+//     that read alone (compute_view_command.go) or that one act (compute_act_command.go);
 //     - any other credential, an API key scoped short of billing or an unsigned identity, as an agent's, which no
 //     right reaches (§9.10).
 //  4. The body, read to the frame's bound and one byte more, so a longer one is refused whole.
@@ -58,12 +60,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/stripe/stripe-go/v85"
 
 	"github.com/urnetwork/glog"
 	"github.com/urnetwork/sidecar"
@@ -181,6 +186,10 @@ type computeApiMountRefusal struct {
 	status     int
 	code       string
 	retryAfter time.Duration
+	// The network's log is on its own devices, and the routes that need its owner take the owner's own sign-in (D-CACL-9):
+	// told to a client of the network bound to no sidecar, such as an app's own, which cannot read the plan sheet's word
+	// of it.
+	ownerSignIn bool
 }
 
 // The mounted routes over one settings.
@@ -196,6 +205,7 @@ func computeApiRoutes() []*router.Route {
 	controller.InstallComputeAutoRenew()
 	controller.InstallComputeNotices()
 	installComputeTierPrices()
+	controller.InstallComputeCreditTerms()
 	controller.InstallComputeRefunds()
 	mount := &computeApiMount{settings: DefaultComputeApiMountSettings()}
 	return []*router.Route{
@@ -297,6 +307,14 @@ func (self *computeApiMount) handler(method string, path string) http.HandlerFun
 			}
 			return
 		}
+		if clientSession.AdminCommand != nil && session.AdminCommandRouteRegistered(method, path) {
+			if method == http.MethodPost {
+				self.serveActCommand(w, r, clientSession, route)
+			} else {
+				self.serveViewCommand(w, r, clientSession, route)
+			}
+			return
+		}
 		caller, refusal := self.callerOf(clientSession)
 		if refusal != nil {
 			self.writeRefusal(w, refusal)
@@ -339,6 +357,7 @@ func (self *computeApiMount) handler(method string, path string) http.HandlerFun
 			}
 		}
 		answer := route.Serve(clientSession.Ctx, caller, r.URL.Query(), body)
+		computeApiNoteFailure(clientSession.Ctx, route, caller, answer)
 		if path == "/compute/tiers" && answer != nil && answer.Status == http.StatusOK {
 			if refusal := self.planSaleRefusal(clientSession.Ctx, caller.NetworkId); refusal != nil {
 				if refusal.status != http.StatusConflict {
@@ -520,7 +539,7 @@ func (self *computeApiMount) callerOf(clientSession *session.ClientSession) (*ha
 	}
 	sidecarId, bound := computeApiClientSidecar(ctx, networkId, *byJwt.ClientId)
 	if !bound {
-		return nil, &computeApiMountRefusal{status: http.StatusForbidden, code: handler.ComputeApiRefusalCredentialRefused}
+		return nil, &computeApiMountRefusal{status: http.StatusForbidden, code: handler.ComputeApiRefusalCredentialRefused, ownerSignIn: computeApiNetworkCommunity(ctx, networkId)}
 	}
 	if computeApiNetworkCommunity(ctx, networkId) {
 		// Only the active binding is known here. Policy checks run locally on Community.
@@ -579,8 +598,9 @@ func (self *computeApiMount) ownerDevice(clientSession *session.ClientSession, c
 
 // The network's own credential as a caller: its membership and that membership's role and rights, an Owner for a personal
 // network's own credential, which names none; a role that cannot be read leaves none, which every right refuses. On
-// Community it carries the mark, and a personal network's own names the network's owner as its member (D-CACL-9),
-// none where the owner does not read, which the routes that need a payer refuse.
+// Community, and on any other network that keeps its own storage (the owner, 2026-12-22: "Same rules as Community"), it
+// carries Community's mark, and a personal network's own names the network's owner as its member (D-CACL-9), none
+// where the owner does not read, which the routes that need a payer refuse.
 func (self *computeApiMount) networkCaller(ctx context.Context, byJwt *session.ByJwt, signedIn bool) *handler.ComputeApiCaller {
 	caller := &handler.ComputeApiCaller{Credential: handler.ComputeApiCredentialNetwork, NetworkId: byJwt.NetworkId, ApiKey: !signedIn || byJwt.ApiKeyId != nil}
 	if byJwt.MemberId == nil {
@@ -602,6 +622,43 @@ func (self *computeApiMount) networkCaller(ctx context.Context, byJwt *session.B
 		caller.Role, caller.Rights = role, rights
 	}
 	return caller
+}
+
+// Where computeApiNoteFailure's lines go. Tests replace it.
+var computeApiFailureLog = glog.Warningf
+
+// Logs why route answered caller internal, where it did: the caller hears that code alone, so this line is where anyone
+// learns why.
+func computeApiNoteFailure(ctx context.Context, route *handler.ComputeApiRoute, caller *handler.ComputeApiCaller, answer *handler.ComputeApiAnswer) {
+	if answer.Err != nil && ctx.Err() == nil {
+		computeApiFailureLog("[compute-api][%s]%s %s failed: %s\n", caller.NetworkId, route.Method, route.Path, computeApiFailureText(answer.Err))
+	}
+}
+
+// err as the log may hold it. Stripe's own errors print whole, and one of a payment holds the payer's name, address and
+// card: of each only its kind and the id of the request are kept, by which Stripe's dashboard shows the rest.
+func computeApiFailureText(err error) string {
+	text := err.Error()
+	pending := []error{err}
+	for 0 < len(pending) {
+		next := pending[0]
+		pending = pending[1:]
+		if next == nil {
+			continue
+		}
+		if refusal, ok := next.(*stripe.Error); ok {
+			text = strings.ReplaceAll(text, refusal.Error(), fmt.Sprintf("stripe %d %s %s %s %s",
+				refusal.HTTPStatusCode, refusal.Type, refusal.Code, refusal.DeclineCode, refusal.RequestID))
+			continue
+		}
+		switch wrapped := next.(type) {
+		case interface{ Unwrap() error }:
+			pending = append(pending, wrapped.Unwrap())
+		case interface{ Unwrap() []error }:
+			pending = append(pending, wrapped.Unwrap()...)
+		}
+	}
+	return text
 }
 
 // Writes the frame's answer: its JSON, private to the caller, with Retry-After repeating a refusal's retry.
@@ -628,7 +685,11 @@ func (self *computeApiMount) writeRefusal(w http.ResponseWriter, refusal *comput
 	if 0 < refusal.retryAfter {
 		retryAfterMs = refusal.retryAfter.Milliseconds()
 	}
-	body, _ := json.Marshal(map[string]any{"code": refusal.code, "retry_after_ms": retryAfterMs})
+	fields := map[string]any{"code": refusal.code, "retry_after_ms": retryAfterMs}
+	if refusal.ownerSignIn {
+		fields["owner_sign_in"] = true
+	}
+	body, _ := json.Marshal(fields)
 	self.writeAnswer(w, &handler.ComputeApiAnswer{Status: refusal.status, Body: body})
 }
 

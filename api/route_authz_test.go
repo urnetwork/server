@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/sha512"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -17,7 +18,7 @@ import (
 )
 
 // The route table guard (route_authz.go, AUTHZ1.md). Pure: tokens are signed
-// with the local vault key, and no request reaches a handler that would read
+// with a key of the test's own, and no request reaches a handler that would read
 // the database or redis.
 
 // routeAccessProblems lists every route with no classification, every route
@@ -131,6 +132,15 @@ func routeAccessTestPath(pattern string) string {
 	return strings.ReplaceAll(path, `\.`, ".")
 }
 
+// Signs and verifies this test's tokens with a secret of its own rather than the
+// vault's key. The gates verify a token and never ask which key signed it, so
+// they are tested on a machine whose vault holds none.
+func useRouteAccessTestKey(t *testing.T) {
+	t.Helper()
+	secret := sha512.Sum512([]byte("urnetwork synthetic test secret: the api's route gates"))
+	t.Cleanup(session.Testing_UseByJwtSharedSecret(secret[:]))
+}
+
 type routeAccessTokens struct {
 	networkId    server.Id
 	networkToken string
@@ -192,6 +202,7 @@ func setClientRefusesAdmin(t *testing.T, refuses func(ctx context.Context, netwo
 // own client payout route for a network whose client tokens are refused (the
 // Embed plan).
 func TestAdminRoutesRefuseAClientTokenThroughTheRouter(t *testing.T) {
+	useRouteAccessTestKey(t)
 	tokens := newRouteAccessTokens()
 	refusedNetworks := map[server.Id]bool{}
 	setNetworkRefusesClientAdmin(t, func(ctx context.Context, networkId server.Id) bool {
@@ -272,6 +283,7 @@ func TestAdminRoutesServeTheNetworkCredential(t *testing.T) {
 // serving the provider apps', while the network-only routes refuse every
 // client token.
 func TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork(t *testing.T) {
+	useRouteAccessTestKey(t)
 	tokens := newRouteAccessTokens()
 	setNetworkRefusesClientAdmin(t, func(ctx context.Context, networkId server.Id) bool {
 		return false
@@ -306,6 +318,7 @@ func TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork(t *testing.T) {
 // Every other route serves a client token: the model limits the own-client
 // routes, and the rest act for the caller or need no credential.
 func TestNonAdminRoutesServeAClientToken(t *testing.T) {
+	useRouteAccessTestKey(t)
 	tokens := newRouteAccessTokens()
 	for _, route := range Routes() {
 		access := routeAccessFor(route)
@@ -341,7 +354,11 @@ func TestCredentialMintingRoutesAreAdminRoutes(t *testing.T) {
 		"POST /network/remove-clients": routeAccessNetwork,
 		"POST /network/auth-keys":      routeAccessNetwork,
 		// a team's SCIM bearer, with which its IdP denies members (§7.6; QD-828)
-		"POST /network/scim-token":         routeAccessNetwork,
+		"POST /network/scim-token": routeAccessNetwork,
+		// whether a team signs in only through its IdP (§7.6)
+		"POST /network/sso-required":       routeAccessNetwork,
+		"POST /network/idp":                routeAccessNetwork,
+		"POST /network/idp-remove":         routeAccessNetwork,
 		"POST /auth/code-create":           routeAccessNetwork,
 		"POST /auth/add-auth":              routeAccessNetwork,
 		"POST /auth/remove-auth":           routeAccessNetwork,
@@ -368,6 +385,7 @@ func TestCredentialMintingRoutesAreAdminRoutes(t *testing.T) {
 // on a device (apple BTEASY.md, Claim relay). The network-wide payout routes
 // stay network only, and the network credential reaches every one.
 func TestOwnClientPayoutRoutesRefuseOnlyAnEmbedNetworksClientToken(t *testing.T) {
+	useRouteAccessTestKey(t)
 	payoutRoutes := []string{
 		"POST /sn/wallet",
 		"POST /sn/wallet/consent",
@@ -712,25 +730,30 @@ func TestForwardOnlyTokenRoutes(t *testing.T) {
 // §21.16's routes take their classes (ABUSE-M5-11, ABUSE-M5-12), checked
 // through their gates with the handler stubbed: the report route is Public and
 // reads no credential; the cases and appeal routes refuse every client token,
-// the appeal one never taking one at all; status serves a client token and the
-// network's own credential, and is the one /abuse/ route a sidecar's
-// strict_exp token reaches, the rest refusing it; the staff route is Public,
+// the appeal one never taking one at all; status and a person's mail report
+// serve a client token and the network's own credential at this gate, and are
+// the two /abuse/ routes a sidecar's strict_exp token reaches, the rest
+// refusing it; the staff route is Public,
 // its own bearer checked by its handler alone.
 func TestAbuseRoutesTakeTheirClasses(t *testing.T) {
+	useRouteAccessTestKey(t)
 	want := map[string]routeAccess{
-		"POST /abuse/report": routeAccessPublic,
-		"GET /abuse/cases":   routeAccessNetwork,
-		"POST /abuse/appeal": routeAccessNetwork,
-		"GET /abuse/status":  routeAccessClient,
-		"POST /abuse/action": routeAccessPublic,
+		"POST /abuse/report":      routeAccessPublic,
+		"POST /abuse/mail-report": routeAccessClient,
+		"GET /abuse/cases":        routeAccessNetwork,
+		"POST /abuse/appeal":      routeAccessNetwork,
+		"GET /abuse/status":       routeAccessClient,
+		"POST /abuse/action":      routeAccessPublic,
 	}
 	for key, access := range want {
 		if routeAccessByRoute[key] != access {
 			t.Fatalf("%s is class %d, want %d", key, routeAccessByRoute[key], access)
 		}
 	}
-	if !strictExpRoutes["GET /abuse/status"] || forwardOnlyRoutes["GET /abuse/status"] {
-		t.Fatal("GET /abuse/status is off the strict_exp allowlist, or on the forwarding one")
+	for _, key := range []string{"GET /abuse/status", "POST /abuse/mail-report"} {
+		if !strictExpRoutes[key] || forwardOnlyRoutes[key] {
+			t.Fatalf("%s is off the strict_exp allowlist, or on the forwarding one", key)
+		}
 	}
 	if routePermissionFor("GET /abuse/cases") != model.RolePermissionRead || routePermissionFor("POST /abuse/appeal") != model.RolePermissionAdmin {
 		t.Fatal("the abuse routes ask the wrong permissions of a member's role")
@@ -756,7 +779,7 @@ func TestAbuseRoutesTakeTheirClasses(t *testing.T) {
 	for key := range want {
 		w, reached := serveStubbed(byKey(key), "Bearer "+strict.strictToken, nil)
 		switch key {
-		case "GET /abuse/status":
+		case "GET /abuse/status", "POST /abuse/mail-report":
 			if !reached || w.Code != http.StatusOK {
 				t.Errorf("%s: a strict_exp token got %d, handler ran = %t; want the handler", key, w.Code, reached)
 			}
@@ -789,6 +812,7 @@ func TestAbuseRoutesTakeTheirClasses(t *testing.T) {
 // the route was unclassified, so the router refused every client token with
 // 403 before the mint, and no validator could ever get its class.
 func TestValidatorClassRouteServesTheValidatorsClientToken(t *testing.T) {
+	useRouteAccessTestKey(t)
 	tokens := newRouteAccessTokens()
 	var route *router.Route
 	for _, candidate := range Routes() {

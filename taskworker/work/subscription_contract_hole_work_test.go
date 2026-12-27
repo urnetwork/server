@@ -70,7 +70,9 @@ func TestContractHoleRefreshRetiredHandlersHaveNoDependencies(t *testing.T) {
 		ctx := server.WithoutPostgres(t.Context())
 		guard := &retiredContractHoleRedisGuard{}
 		server.Redis(ctx, func(client server.RedisClient) { client.AddHook(guard) })
-		install, cancelInstall := context.WithTimeout(ctx, time.Second)
+		// the call asks for a deadline; the hook's connection may take seconds
+		// on a loaded machine, and no assertion is about it
+		install, cancelInstall := context.WithTimeout(ctx, time.Minute)
 		server.Raise(server.RedisWithDeadline(install, func(client server.RedisClient) error { client.AddHook(guard); return nil }))
 		cancelInstall()
 		guard.active.Store(true)
@@ -115,7 +117,7 @@ func TestContractHoleRefreshRetiredQueuedTaskDrainsWithoutSuccessor(t *testing.T
 		worker.AddTargets(target)
 		guard := &retiredContractHoleRedisGuard{}
 		server.Redis(ctx, func(client server.RedisClient) { client.AddHook(guard) })
-		install, cancelInstall := context.WithTimeout(ctx, time.Second)
+		install, cancelInstall := context.WithTimeout(ctx, time.Minute)
 		server.Raise(server.RedisWithDeadline(install, func(client server.RedisClient) error { client.AddHook(guard); return nil }))
 		cancelInstall()
 		guard.active.Store(true)

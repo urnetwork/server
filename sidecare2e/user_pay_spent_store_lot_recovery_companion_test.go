@@ -5,7 +5,6 @@ package sidecare2e
 import (
 	"context"
 	"fmt"
-	"net"
 	"net/http"
 	"reflect"
 	"strconv"
@@ -26,19 +25,19 @@ import (
 const pay2SpentStoreMarker = "PAY2_SPENT_STORE_LOT_RECOVERY_COMPANION "
 const pay2SpentStoreFacts = "store_refunded=1 self_serve_store_refused=true original_debits=1 original_draws=1 paid_backfills=1 promo_untouched=true stripe_captures=1 stripe_refunds=0"
 
-// TestPay2SignedSpentStoreLotRecoveryCompanion uses an enrolled Owner and a
+// TestE2eUserPay2SpentStoreLot uses an enrolled Owner and a
 // separate enrolled reader, the mounted signed App Store and Stripe handlers,
 // and an ordinary Core compute client. The initial inference accounting
 // outcome is synthetic and books through the real ledger. No model or enclave
 // is invoked, and this is not the exact PAY-2 selector.
-func TestPay2SignedSpentStoreLotRecoveryCompanion(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&(net.FlagLoopback|net.FlagUp) != net.FlagLoopback|net.FlagUp {
-		t.Fatalf("the spent-store-lot fixture needs a namespace with only loopback up: %v", err)
-	}
+func TestE2eUserPay2SpentStoreLot(t *testing.T) {
+	run := readUserPayRun(t, "PAY-2", 1)
+	closing := newPayStripeClose(t, "PAY-2")
+	requireLoopbackOnly(t, "the spent-store-lot fixture")
 	complete := false
 	child, parent := runComputeLedgerStripeTestWithWorld(t, nil, newComputeLedgerWorld, func(ctx context.Context, world *computeLedgerStripeFixture) {
-		checkPay2SignedSpentStoreLotRecovery(ctx, world)
+		checkPay2SignedSpentStoreLotRecovery(ctx, world, run, closing)
+		closing.finish(ctx, world.t)
 		complete = true
 	})
 	if !parent {
@@ -46,6 +45,7 @@ func TestPay2SignedSpentStoreLotRecoveryCompanion(t *testing.T) {
 			t.Fatal("the private child did not complete the spent-store-lot assertions")
 		}
 		fmt.Println(pay2SpentStoreMarker + pay2SpentStoreFacts)
+		run.qualify(t, nil, false)
 		return
 	}
 	count := 0
@@ -61,15 +61,18 @@ func TestPay2SignedSpentStoreLotRecoveryCompanion(t *testing.T) {
 		t.Fatalf("private child emitted %d spent-store-lot witnesses, want one", count)
 	}
 	t.Log(pay2SpentStoreMarker + pay2SpentStoreFacts)
+	run.qualify(t, child, true)
 }
 
-func checkPay2SignedSpentStoreLotRecovery(ctx context.Context, world *computeLedgerStripeFixture) {
+// Spends an App Store lot, has the store take it back, and lets the next card pack make the debt good. The promotion
+// pays for none of it, and the store's lot cannot be refunded from the wallet.
+func checkPay2SignedSpentStoreLotRecovery(ctx context.Context, world *computeLedgerStripeFixture, run *userPayRun, closing *caseClose) {
 	t := world.t
 	t.Helper()
 	const teamName = "pay2-spent-store-lot"
 	settings := DefaultWorldTeamSettings()
 	settings.Name = teamName
-	settings.OwnerDeviceCount = 2
+	settings.OwnerDeviceCount, settings.ReposFirst = 2, true
 	settings.OwnerDeviceSettings = world.configureStripeBuyer
 	settings.Tags = nil
 	settings.SidecarLimits["config_bases_per_min"] = 6000
@@ -77,6 +80,7 @@ func checkPay2SignedSpentStoreLotRecovery(ctx context.Context, world *computeLed
 	if err != nil {
 		t.Fatalf("enroll the private Team: %v", err)
 	}
+	note := closing.tierNote(ctx, t, team.WorldNetwork)
 	owner, witness := team.Owner.Devices()[0], team.Owner.Devices()[1]
 	ownerId, witnessId := owner.Sidecar().Identity(), witness.Sidecar().Identity()
 	networkId := sidecar.Id(team.NetworkId)
@@ -153,6 +157,7 @@ func checkPay2SignedSpentStoreLotRecovery(ctx context.Context, world *computeLed
 
 	promoAt := world.clock.Now()
 	promotion := world.promo(ctx, promoAmount)
+	run.at(0, func() { world.restartBlock(worldBlockComputeLedger) })
 	if promotion == nil || promotion.Code == "" {
 		t.Fatal("the operator did not issue the private campaign")
 	}
@@ -256,6 +261,13 @@ func checkPay2SignedSpentStoreLotRecovery(ctx context.Context, world *computeLed
 	readRetained()
 	checkPay2SpentStoreDraws(ctx, world, networkId, charge.ChargeId, spent, 0, appleLot.LotId, recoveryLot.LotId)
 	world.book(ctx, networkId, 0)
+	// the App Store took its lot back, so the promotion and the card's credit are what came in
+	closing.expectWallets(ctx, t, &payWallet{
+		network: team.WorldNetwork, credited: promoAmount + recoveredAmount, files: []*caseRepoFile{note},
+		kindSpent:  map[computemodel.ComputeChargeKind]int64{computemodel.ComputeChargeKindInference: spent},
+		statements: []string{"repo_create(directory)", "sidecar_admit", "repo_create", "repo_grant"},
+		says:       []string{"state      " + string(sidecar.ComputeAccountStateActive)},
+	})
 }
 
 func deliverPay2SpentStoreNotice(ctx context.Context, t testing.TB, notifications *computetest.FakeStoreNotifications, notice *computetest.FakeStoreNotification) {

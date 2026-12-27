@@ -48,6 +48,22 @@ func SetNetworkIdpSecret(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireAuth(impl, w, r)
 }
 
+// POST /network/idp-key: makes the team's first sign-in key, or its next one.
+func MakeNetworkIdpKey(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(model.MakeNetworkIdpKey, w, r)
+}
+
+// POST /network/idp-key-use: the team's next sign-in key takes over.
+func UseNetworkIdpKey(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(model.UseNetworkIdpKey, w, r)
+}
+
+// GET /auth/sso/keys/<network_id>: the team's public sign-in keys, for its IdP.
+// Public: it reads no credential.
+func NetworkIdpKeys(w http.ResponseWriter, r *http.Request) {
+	controller.NetworkIdpKeys(w, r)
+}
+
 // POST /network/idp-remove: removes a team's IdP.
 func RemoveNetworkIdp(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireAuth(model.RemoveNetworkIdp, w, r)

@@ -1,339 +1,254 @@
-// K_P's signer on the compute hosts (DESIGN-COMPUTE §10.5, GAMMA-M12-03, CO-97): computeservice.ComputeHotkeySigner over
-// this block's compute-gamma-signer.yml, read once as the block starts. That file is the only place the key is; it
-// reaches no log, error, metric or other process.
-//
-//	chutes:
-//	  scheme: sr25519      # or ed25519
-//	  seed: "0x…"          # the hotkey's 32-byte secret seed, in hex ("secretSeed" in a Bittensor hotkey file)
-//
-// A key is used only where compute_gamma.yml pays its provider in gamma and names that very hotkey as api_key_hotkey. It
-// signs btauth/1's eight lines and nothing else, from that hotkey to the provider's service_hotkey: a GET for free, and
-// a POST for one call whose reservation stands in the account's records at the amount named, once, and only within
-// compute_gamma.yml's call_max_usd and day_max_usd. A day is a UTC day, and its spend is what was settled in it plus
-// every reservation still open, across all hosts (model.ComputeUsdcSpend). With no limits configured no POST is signed.
-//
-// Safe for concurrent use.
 package computehost
 
+// K_P's keys on the compute block (DESIGN-COMPUTE §10.5, D-GAMMA-1; QD-1636): the block's vault file
+// compute-gamma-signer.yml, which no other service mounts, read once at start into the signer that holds the rate,
+// policy, nonce and message bounds (computeservice.GammaHotkeySigner), which gamma_signer_limits.go holds to
+// compute_gamma.yml's limits a call and a day. Its form, one provider a direct call is paid at:
+//
+//	providers:
+//	  engy: {scheme: sr25519, seed: "0x<64 hex>"}
+//
+// scheme is btauth/1's, sr25519 or ed25519, and seed the hotkey's 32-byte secret seed as subkey and btcli write it. Each
+// key must make the api_key_hotkey compute_gamma.yml gives that provider, else the provider counts as not readable: it
+// is left out, said once in the log, and its direct calls are refused capacity as with no key at all. A block whose
+// vault holds no file has no signer, which is every environment until an operator adds one.
+//
+// Both schemes are the providers' own protocol, classical, and rest under §2.6's row for outside providers' keys. No
+// error or log line here holds a seed, or quotes the file.
+
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/ChainSafe/go-schnorrkel"
-	"github.com/urnetwork/glog"
-	operator "github.com/urnetwork/operator-core"
-	"github.com/urnetwork/sidecar/computeservice"
-	sidecarmodel "github.com/urnetwork/sidecar/model"
 	"gopkg.in/yaml.v3"
+
+	"github.com/urnetwork/glog"
+	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
+
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/computesign"
+	"github.com/urnetwork/server/controller"
 )
 
-// The signer's tunables.
-type hostGammaSignerSettings struct {
-	// The longest key file read, in bytes.
-	fileMaxByteCount int
-	// How long a permitted call may take to be signed. Past it the limits are asked again.
-	permitLifetime time.Duration
+// Substrate's signing context, which every sr25519 signature of a hotkey is made under.
+const gammaSr25519Context = "substrate"
+
+type GammaSignerSettings struct {
+	// The most bytes the key file may hold: 16 KiB.
+	FileMaxByteCount int
+	// What each provider's key signs. nil: computeservice.DefaultGammaSignerSettings.
+	Signer *computeservice.GammaSignerSettings
+	// compute_gamma.yml's bounds. nil: computeservice.DefaultGammaTreasurySettings.
+	Treasury *computeservice.GammaTreasurySettings
 }
 
-// The defaults, the only place one is set.
-func defaultHostGammaSignerSettings() *hostGammaSignerSettings {
-	return &hostGammaSignerSettings{fileMaxByteCount: 16 * 1024, permitLifetime: time.Minute}
+func DefaultGammaSignerSettings() *GammaSignerSettings {
+	return &GammaSignerSettings{
+		FileMaxByteCount: 16 * 1024,
+		Signer:           computeservice.DefaultGammaSignerSettings(),
+		Treasury:         computeservice.DefaultGammaTreasurySettings(),
+	}
 }
 
-// Reads what a call's reservation holds and what its account has spent since an instant.
-type hostGammaSpendReader func(ctx context.Context, provider computeservice.ComputeProviderId, accountId string, requestId operator.Id, since time.Time) (heldNanoUsd int64, spentNanoUsd int64, err error)
-
-// One provider's key, with what compute_gamma.yml says of it.
-type hostGammaKey struct {
-	hotkey         *computeservice.ComputeHotkey
-	receiver       string
-	callMaxNanoUsd int64
-	dayMaxNanoUsd  int64
-	sign           func(message []byte) ([]byte, error)
+type GammaSignerArgs struct {
+	// The newest verified policy, read again at each signature.
+	Policy func() *sidecar.ComputePolicy
+	// The broker's DirectNonceMaxSkew, which the signer holds a nonce to again.
+	NonceMaxSkew time.Duration
+	// nil: real time.
+	Clock sidecar.Clock
+	// The block's vault files. nil: the block's own vault.
+	SecretFile func(name string) ([]byte, error)
+	// compute_gamma.yml. nil: this environment's.
+	Config func() (*computeservice.GammaTreasuryConfig, error)
+	// nil: DefaultGammaSignerSettings.
+	Settings *GammaSignerSettings
 }
 
-// See the file header.
-type hostGammaSigner struct {
-	settings *hostGammaSignerSettings
-	keys     map[computeservice.ComputeProviderId]*hostGammaKey
-	spent    hostGammaSpendReader
-	now      func() time.Time
-
-	stateLock sync.Mutex
-	// permitted calls not signed yet, by request, and when each lapses
-	permits map[operator.Id]hostGammaPermit
-	// calls signed, until their permit would have lapsed, so no reservation is signed for twice in it
-	signed map[operator.Id]time.Time
+type gammaSignerFile struct {
+	Providers map[string]*gammaSignerKey `yaml:"providers"`
 }
 
-// One call the limits let pass.
-type hostGammaPermit struct {
-	provider computeservice.ComputeProviderId
-	nanoUsd  int64
-	until    time.Time
-}
-
-var _ computeservice.ComputeHotkeySigner = (*hostGammaSigner)(nil)
-
-// What the signer refuses with. Its errors name a limit or what was wrong, never a key, a seed or a message.
-var errHostGammaSigner = errors.New("gamma signer")
-
-// One provider's entry in the key file.
-type hostGammaSignerEntry struct {
+type gammaSignerKey struct {
 	Scheme string `yaml:"scheme"`
 	Seed   string `yaml:"seed"`
 }
 
-// The signer over file for the providers config pays in gamma. It answers for every provider whose key it can use; the
-// others it logs, and they stay closed. A file that does not read whole gives no key.
-func newHostGammaSigner(file []byte, config *computeservice.GammaTreasuryConfig, spent hostGammaSpendReader, now func() time.Time, settings *hostGammaSignerSettings) (*hostGammaSigner, error) {
-	if settings.fileMaxByteCount < len(file) {
-		return nil, fmt.Errorf("%w: the key file is longer than %d bytes", errHostGammaSigner, settings.fileMaxByteCount)
+// What the key file or one of its keys is refused with. The text never quotes the file.
+var ErrGammaSignerKey = errors.New("gamma signer key refused")
+
+// The signer of every key that checks, nil where there is none, and why each other key, or the whole file, is refused.
+// A vault with no file is no error.
+func NewGammaSigner(args *GammaSignerArgs) (*computeservice.GammaHotkeySigner, error) {
+	settings := args.Settings
+	if settings == nil {
+		settings = DefaultGammaSignerSettings()
 	}
-	entries := map[computeservice.ComputeProviderId]*hostGammaSignerEntry{}
-	decoder := yaml.NewDecoder(bytes.NewReader(file))
+	signerSettings := settings.Signer
+	if signerSettings == nil {
+		signerSettings = computeservice.DefaultGammaSignerSettings()
+	}
+	if err := signerSettings.Validate(); err != nil {
+		return nil, err
+	}
+	secretFile := args.SecretFile
+	if secretFile == nil {
+		secretFile = vaultSecretFile
+	}
+	data, err := secretFile(HostGammaSignerFileName)
+	if errors.Is(err, server.ErrResourceNotFound) && !errors.Is(err, server.ErrResourceUnavailable) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s did not read", ErrGammaSignerKey, HostGammaSignerFileName)
+	}
+	if settings.FileMaxByteCount < len(data) {
+		return nil, fmt.Errorf("%w: %s is past %d bytes", ErrGammaSignerKey, HostGammaSignerFileName, settings.FileMaxByteCount)
+	}
+	file := &gammaSignerFile{}
+	decoder := yaml.NewDecoder(strings.NewReader(string(data)))
 	decoder.KnownFields(true)
-	if err := decoder.Decode(&entries); err != nil {
-		// never the decoder's own text, which quotes the file
-		return nil, fmt.Errorf("%w: the key file is not its form", errHostGammaSigner)
+	if err := decoder.Decode(file); err != nil {
+		// the decoder's own words may quote a seed
+		return nil, fmt.Errorf("%w: %s is not its form", ErrGammaSignerKey, HostGammaSignerFileName)
 	}
-	signer := &hostGammaSigner{settings: settings, keys: map[computeservice.ComputeProviderId]*hostGammaKey{}, spent: spent, now: now,
-		permits: map[operator.Id]hostGammaPermit{}, signed: map[operator.Id]time.Time{}}
-	for id, entry := range entries {
-		if _, known := computeservice.ComputeProviderCodeOf(id); !known {
-			// never the text, which a misplaced secret could be
-			glog.Errorf("[compute]%s names a provider this build does not know, whose key is not used\n", HostGammaSignerFileName)
+	readConfig := args.Config
+	if readConfig == nil {
+		readConfig = func() (*computeservice.GammaTreasuryConfig, error) {
+			config, err := controller.ReadComputeTreasuryConfig(settings.Treasury)
+			if config == nil && err == nil {
+				config = &computeservice.GammaTreasuryConfig{}
+			}
+			return config, err
+		}
+	}
+	config, err := readConfig()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s does not read, so no key is checked against it: %w", ErrGammaSignerKey, computeservice.GammaTreasuryConfigFileName, err)
+	}
+	clock := args.Clock
+	if clock == nil {
+		clock = sidecar.RealClock{}
+	}
+	newSigner := func(bindings map[computeservice.ComputeProviderId]computeservice.GammaBtauthBinding) (*computeservice.GammaHotkeySigner, error) {
+		return computeservice.NewGammaHotkeySigner(computeservice.GammaHotkeySignerArgs{
+			TreasuryConfig: config, Policy: args.Policy, Bindings: bindings, Clock: clock,
+			NonceMaxSkew: args.NonceMaxSkew, MessageMaxByteCount: signerSettings.MessageMaxByteCount,
+		})
+	}
+	bindings := map[computeservice.ComputeProviderId]computeservice.GammaBtauthBinding{}
+	errs := []error{}
+	for _, slug := range slices.Sorted(maps.Keys(file.Providers)) {
+		id := computeservice.ComputeProviderId(slug)
+		if _, known := computeservice.ComputeProviderKindOf(id); !known {
+			// not named: it is the file's text
+			errs = append(errs, fmt.Errorf("%w: a provider this build does not know", ErrGammaSignerKey))
 			continue
 		}
-		key, err := newHostGammaKey(entry, config.Provider(id))
+		publicKey, sign, err := file.Providers[slug].signing()
 		if err != nil {
-			glog.Errorf("[compute]%s's key for %s is not used, so its calls stay closed: %v\n", HostGammaSignerFileName, id, err)
+			errs = append(errs, fmt.Errorf("%w: %s's %w", ErrGammaSignerKey, id, err))
 			continue
 		}
-		if key.callMaxNanoUsd <= 0 || key.dayMaxNanoUsd <= 0 {
-			glog.Errorf("[compute]%s sets no call_max_usd and day_max_usd for %s, so its balance is read but no call is signed\n", computeservice.GammaTreasuryConfigFileName, id)
+		triple, err := config.Triple(id)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%w: %s gives %s no api_key_hotkey", ErrGammaSignerKey, computeservice.GammaTreasuryConfigFileName, id))
+			continue
 		}
-		signer.keys[id] = key
+		if triple.ApiKeyHotkey != publicKey {
+			errs = append(errs, fmt.Errorf("%w: %s's key is not the api_key_hotkey %s gives it", ErrGammaSignerKey, id, computeservice.GammaTreasuryConfigFileName))
+			continue
+		}
+		binding := computeservice.GammaBtauthBinding{
+			PublicKey: publicKey, Scheme: file.Providers[slug].Scheme, Sign: sign,
+			MaxSignatures: signerSettings.MaxSignatures, MaxReads: signerSettings.MaxReads, RateWindow: signerSettings.RateWindow,
+		}
+		if _, err := newSigner(map[computeservice.ComputeProviderId]computeservice.GammaBtauthBinding{id: binding}); err != nil {
+			errs = append(errs, fmt.Errorf("%w: %s: %w", ErrGammaSignerKey, id, err))
+			continue
+		}
+		bindings[id] = binding
 	}
-	return signer, nil
+	if len(bindings) == 0 {
+		return nil, errors.Join(errs...)
+	}
+	signer, err := newSigner(bindings)
+	if err != nil {
+		return nil, errors.Join(append(errs, err)...)
+	}
+	return signer, errors.Join(errs...)
 }
 
-// One entry's key: refused where provider is not paid in gamma, or the key is not the one its account is under.
-func newHostGammaKey(entry *hostGammaSignerEntry, provider *computeservice.GammaTreasuryProvider) (*hostGammaKey, error) {
-	if entry == nil || provider == nil || provider.Triple == nil {
-		return nil, fmt.Errorf("%w: %s does not pay it in gamma", errHostGammaSigner, computeservice.GammaTreasuryConfigFileName)
+// The key's public side and what signs with it.
+func (self *gammaSignerKey) signing() (computeservice.GammaAccountId, func(context.Context, []byte) ([]byte, error), error) {
+	refuse := func(why string) (computeservice.GammaAccountId, func(context.Context, []byte) ([]byte, error), error) {
+		return computeservice.GammaAccountId{}, nil, errors.New(why)
 	}
-	digits, prefixed := strings.CutPrefix(strings.TrimSpace(entry.Seed), "0x")
-	seed, err := hex.DecodeString(digits)
-	if err != nil || !prefixed || len(seed) != ed25519.SeedSize {
-		return nil, fmt.Errorf("%w: its seed is not 0x and 64 hex digits", errHostGammaSigner)
+	if self == nil {
+		return refuse("entry is empty")
 	}
-	key := &hostGammaKey{receiver: provider.Triple.ServiceHotkey.Ss58(), callMaxNanoUsd: provider.CallMaxNanoUsd, dayMaxNanoUsd: provider.DayMaxNanoUsd}
-	var account computeservice.GammaAccountId
-	switch entry.Scheme {
+	text, prefixed := strings.CutPrefix(self.Seed, "0x")
+	seed, err := hex.DecodeString(text)
+	if !prefixed || err != nil || len(seed) != ed25519.SeedSize {
+		return refuse("seed is not 0x and 32 bytes of hex")
+	}
+	switch self.Scheme {
 	case computeservice.ComputeBtauthSchemeEd25519:
-		private := ed25519.NewKeyFromSeed(seed)
-		copy(account[:], private.Public().(ed25519.PublicKey))
-		key.sign = func(message []byte) ([]byte, error) { return ed25519.Sign(private, message), nil }
+		key := ed25519.NewKeyFromSeed(seed)
+		return computeservice.GammaAccountId(key.Public().(ed25519.PublicKey)), func(_ context.Context, message []byte) ([]byte, error) {
+			return ed25519.Sign(key, message), nil
+		}, nil
 	case computeservice.ComputeBtauthSchemeSr25519:
 		mini, err := schnorrkel.NewMiniSecretKeyFromRaw([schnorrkel.MiniSecretKeySize]byte(seed))
 		if err != nil {
-			return nil, fmt.Errorf("%w: its seed makes no sr25519 key", errHostGammaSigner)
+			return refuse("seed makes no sr25519 key")
 		}
-		// as every Substrate tool expands a seed
-		private := mini.ExpandEd25519()
-		public, err := private.Public()
+		// subkey's and btcli's expansion, which the chain's accounts are made by
+		key := mini.ExpandEd25519()
+		publicKey, err := key.Public()
 		if err != nil {
-			return nil, fmt.Errorf("%w: its seed makes no sr25519 key", errHostGammaSigner)
+			return refuse("seed makes no sr25519 key")
 		}
-		account = public.Encode()
-		key.sign = func(message []byte) ([]byte, error) {
-			signature, err := private.Sign(schnorrkel.NewSigningContext([]byte("substrate"), message))
+		return computeservice.GammaAccountId(publicKey.Encode()), func(_ context.Context, message []byte) ([]byte, error) {
+			signature, err := key.Sign(schnorrkel.NewSigningContext([]byte(gammaSr25519Context), message))
 			if err != nil {
-				return nil, err
+				return nil, errors.New("sr25519 did not sign")
 			}
 			encoded := signature.Encode()
 			return encoded[:], nil
-		}
-	default:
-		return nil, fmt.Errorf("%w: its scheme is neither sr25519 nor ed25519", errHostGammaSigner)
+		}, nil
 	}
-	if account != provider.Triple.ApiKeyHotkey {
-		return nil, fmt.Errorf("%w: it is not the key of api_key_hotkey in %s", errHostGammaSigner, computeservice.GammaTreasuryConfigFileName)
-	}
-	key.hotkey = &computeservice.ComputeHotkey{Ss58: account.Ss58(), PublicKey: account[:], Scheme: entry.Scheme}
-	return key, nil
+	return refuse("scheme is neither sr25519 nor ed25519")
 }
 
-// So no log of the value, by any verb, shows what it holds.
-func (self *hostGammaSigner) String() string   { return "gamma signer" }
-func (self *hostGammaSigner) GoString() string { return "gamma signer" }
-func (self *hostGammaKey) String() string      { return "gamma key" }
-func (self *hostGammaKey) GoString() string    { return "gamma key" }
-
-// See computeservice.ComputeHotkeySigner.
-func (self *hostGammaSigner) Hotkey(provider computeservice.ComputeProviderId) (*computeservice.ComputeHotkey, error) {
-	key := self.keys[provider]
-	if key == nil {
-		return nil, fmt.Errorf("%w: no key for %s", errHostGammaSigner, provider)
-	}
-	copied := *key.hotkey
-	copied.PublicKey = bytes.Clone(key.hotkey.PublicKey)
-	return &copied, nil
-}
-
-// See computeservice.ComputeHotkeySigner: the limits asked once, and the answer kept for the signature.
-func (self *hostGammaSigner) Permit(ctx context.Context, provider computeservice.ComputeProviderId, spend computeservice.ComputeHotkeySpend) error {
-	if err := self.within(ctx, provider, spend); err != nil {
-		return err
-	}
-	now := self.now()
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	self.prune(now)
-	self.permits[spend.RequestId] = hostGammaPermit{provider: provider, nanoUsd: spend.NanoUsd, until: now.Add(self.settings.permitLifetime)}
-	return nil
-}
-
-// Whether spend is within provider's limits: at most call_max_usd, reserved at that amount, and with everything else
-// spent this UTC day at most day_max_usd.
-func (self *hostGammaSigner) within(ctx context.Context, provider computeservice.ComputeProviderId, spend computeservice.ComputeHotkeySpend) error {
-	key := self.keys[provider]
-	switch {
-	case key == nil:
-		return fmt.Errorf("%w: no key for %s", errHostGammaSigner, provider)
-	case key.callMaxNanoUsd <= 0 || key.dayMaxNanoUsd <= 0:
-		return fmt.Errorf("%w: %s has no call_max_usd and day_max_usd", errHostGammaSigner, provider)
-	case spend.NanoUsd <= 0 || spend.RequestId == (operator.Id{}):
-		return fmt.Errorf("%w: a call that names no cost", errHostGammaSigner)
-	case key.callMaxNanoUsd < spend.NanoUsd:
-		return fmt.Errorf("%w: a call that may cost %s passes %s's call_max_usd of %s", errHostGammaSigner, hostGammaUsd(spend.NanoUsd), provider, hostGammaUsd(key.callMaxNanoUsd))
-	}
-	held, spent, err := self.spent(ctx, provider, key.hotkey.Ss58, spend.RequestId, self.now().UTC().Truncate(24*time.Hour))
-	switch {
-	case err != nil:
-		return fmt.Errorf("%w: the call's reservation or the day's spend does not read: %w", errHostGammaSigner, err)
-	case held != spend.NanoUsd:
-		return fmt.Errorf("%w: the call's reservation is for another amount", errHostGammaSigner)
-	case key.dayMaxNanoUsd < spent:
-		return fmt.Errorf("%w: with this call the day's spend and open calls are %s, past %s's day_max_usd of %s", errHostGammaSigner, hostGammaUsd(spent), provider, hostGammaUsd(key.dayMaxNanoUsd))
-	}
-	return nil
-}
-
-// See computeservice.ComputeHotkeySigner.
-func (self *hostGammaSigner) SignBtauth(ctx context.Context, provider computeservice.ComputeProviderId, message []byte, spend *computeservice.ComputeHotkeySpend) ([]byte, error) {
-	key := self.keys[provider]
-	if key == nil {
-		return nil, fmt.Errorf("%w: no key for %s", errHostGammaSigner, provider)
-	}
-	lines := strings.Split(string(message), "\n")
-	if len(lines) != 8 || lines[0] != "btauth/1" || lines[1] != key.hotkey.Scheme || !strings.HasPrefix(lines[3], "/") ||
-		lines[6] != key.hotkey.Ss58 || lines[7] != key.receiver {
-		return nil, fmt.Errorf("%w: not a btauth/1 request from this key to %s's service hotkey", errHostGammaSigner, provider)
-	}
-	switch {
-	case lines[2] == "GET" && spend == nil:
-	case lines[2] == "POST" && spend != nil:
-		if err := self.claim(ctx, provider, *spend); err != nil {
-			return nil, err
-		}
-	default:
-		return nil, fmt.Errorf("%w: neither a read nor a call with its cost", errHostGammaSigner)
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	signature, err := key.sign(message)
+// The route taskworker has its lookups signed by (computesign), nil where the block's vault gives it no caller: the
+// block then serves no such route.
+func newGammaSignRoute(signer computesign.AccountReadSigner, secretFile func(name string) ([]byte, error)) *computesign.Handler {
+	data, err := secretFile(computesign.VerifyFileName)
 	if err != nil {
-		return nil, fmt.Errorf("%w: the message did not sign", errHostGammaSigner)
-	}
-	return signature, nil
-}
-
-// Takes spend's one signature: its standing permit, or the limits asked now where none stands.
-func (self *hostGammaSigner) claim(ctx context.Context, provider computeservice.ComputeProviderId, spend computeservice.ComputeHotkeySpend) error {
-	take := func(permitted bool) (bool, error) {
-		now := self.now()
-		self.stateLock.Lock()
-		defer self.stateLock.Unlock()
-		self.prune(now)
-		if _, signed := self.signed[spend.RequestId]; signed {
-			return false, fmt.Errorf("%w: a call that was signed already", errHostGammaSigner)
+		if !errors.Is(err, server.ErrResourceNotFound) || errors.Is(err, server.ErrResourceUnavailable) {
+			glog.Errorf("[compute]%s did not read, so no usage lookup is signed for taskworker\n", computesign.VerifyFileName)
 		}
-		permit, found := self.permits[spend.RequestId]
-		if !permitted && (!found || permit.provider != provider || permit.nanoUsd != spend.NanoUsd) {
-			return false, nil
-		}
-		delete(self.permits, spend.RequestId)
-		self.signed[spend.RequestId] = now.Add(self.settings.permitLifetime)
-		return true, nil
-	}
-	if taken, err := take(false); taken || err != nil {
-		return err
-	}
-	if err := self.within(ctx, provider, spend); err != nil {
-		return err
-	}
-	_, err := take(true)
-	return err
-}
-
-// Drops what lapsed by now. The caller holds stateLock.
-func (self *hostGammaSigner) prune(now time.Time) {
-	for id, permit := range self.permits {
-		if !now.Before(permit.until) {
-			delete(self.permits, id)
-		}
-	}
-	for id, until := range self.signed {
-		if !now.Before(until) {
-			delete(self.signed, id)
-		}
-	}
-}
-
-// Nano-USD as dollars, for the log.
-func hostGammaUsd(nanoUsd int64) string {
-	return fmt.Sprintf("$%.4f", float64(nanoUsd)/1e9)
-}
-
-// The reader over the account's records in env's database, in nano-USD (computeservice.ComputeChutesGammaUnit).
-func hostGammaSpend(env func() operator.Env) hostGammaSpendReader {
-	return func(ctx context.Context, provider computeservice.ComputeProviderId, accountId string, requestId operator.Id, since time.Time) (int64, int64, error) {
-		code, known := computeservice.ComputeProviderCodeOf(provider)
-		if !known {
-			return 0, 0, sidecarmodel.ErrComputeUsdcInput
-		}
-		return sidecarmodel.ComputeUsdcSpend(env(), ctx, sidecarmodel.ComputeUsdcAccountRef{
-			Provider: int16(code), AccountId: accountId, UnitId: computeservice.ComputeChutesGammaUnit,
-		}, requestId, since)
-	}
-}
-
-// The block's signer over its key file, or nil where compute_gamma.yml pays nobody in gamma or the file does not read,
-// which leaves every provider paid in gamma closed. The log says which.
-func newBlockGammaSigner(config *computeservice.GammaTreasuryConfig, secretFile func(name string) ([]byte, error), env func() operator.Env, now func() time.Time) computeservice.ComputeHotkeySigner {
-	if config == nil || !slices.ContainsFunc(config.Providers(), func(id computeservice.ComputeProviderId) bool { return config.Provider(id).Triple != nil }) {
 		return nil
 	}
-	file, err := secretFile(HostGammaSignerFileName)
+	verifier, err := server.NewInternalGateVerifier(data)
 	if err != nil {
-		glog.Errorf("[compute]%s did not read, so every provider paid in gamma stays closed\n", HostGammaSignerFileName)
+		glog.Errorf("[compute]%s was refused, so no usage lookup is signed for taskworker: %v\n", computesign.VerifyFileName, err)
 		return nil
 	}
-	signer, err := newHostGammaSigner(file, config, hostGammaSpend(env), now, defaultHostGammaSignerSettings())
+	handler, err := computesign.NewHandler(signer, verifier, nil)
 	if err != nil {
-		glog.Errorf("[compute]every provider paid in gamma stays closed: %v\n", err)
+		glog.Errorf("[compute]no usage lookup is signed for taskworker: %v\n", err)
 		return nil
 	}
-	return signer
+	return handler
 }

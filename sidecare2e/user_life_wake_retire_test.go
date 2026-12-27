@@ -20,12 +20,15 @@ import (
 
 // Queued wakes reach the live phone after another device is revoked and a
 // third signs itself out. The survivor's next EVS wake reaches the FCM cap,
-// and its app can fetch the newer signed report on ordinary reopen.
+// and its app can fetch the newer signed report on ordinary reopen. With chaos evs fails the first request of that reopen.
 func TestE2eUserLife7HostedRetiredPhones(t *testing.T) {
+	run := newUserVariantRun(t, "LIFE-7", "default")
+	closing := newCaseClose(t, "LIFE-7", nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
 			settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  wake: {enabled: true}")
+			closing.join(settings)
 			settings.T3 = sidecart3.DefaultT3WorldSettings()
 			settings.T3.Exchange = sidecart3.DefaultExchangeSettings()
 			exchange := settings.T3.Exchange.Exchange
@@ -48,6 +51,11 @@ func TestE2eUserLife7HostedRetiredPhones(t *testing.T) {
 			t.Fatal(err)
 		}
 		laptop := network.Owner()
+		// before the phones, whose apps make one where none stands
+		vault, err := createWorldMemberVault(ctx, network)
+		if err != nil {
+			t.Fatal(err)
+		}
 		installPhone := func(name string) *userSdkPhone {
 			t.Helper()
 			phase, cancel := context.WithTimeout(ctx, 45*time.Second)
@@ -70,10 +78,6 @@ func TestE2eUserLife7HostedRetiredPhones(t *testing.T) {
 		defer lostApp.close(t)
 		departingApp := installPhone("departing APNs")
 		defer departingApp.close(t)
-		vault, err := createWorldMemberVault(ctx, network)
-		if err != nil {
-			t.Fatal(err)
-		}
 		repoId, err := network.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
 		if err != nil {
 			t.Fatal(err)
@@ -92,6 +96,7 @@ func TestE2eUserLife7HostedRetiredPhones(t *testing.T) {
 		// The two APNs tokens share the vendor, while retaining independent queues.
 		departing.vendor = lost.vendor
 		sleeping := []*userLifeWakePhone{survivor, lost}
+		expectLife7Unanswered(t, closing, laptop, survivor, lost, departing)
 		for _, device := range sleeping {
 			awaitPassiveVaultT3(t, ctx, "the awake "+device.platform+" phone's resident marker", func(ctx context.Context) (bool, error) {
 				_, live, err := device.redis.Get(ctx, pushservice.HintLiveKey(device.clientId))
@@ -105,7 +110,7 @@ func TestE2eUserLife7HostedRetiredPhones(t *testing.T) {
 			}
 		}
 		for _, device := range sleeping {
-			awaitPassiveVaultT3(t, ctx, "the sleeping phone's resident marker to expire", func(ctx context.Context) (bool, error) {
+			awaitPassiveVaultWithinT3(t, ctx, life7ResidentLimit, "the sleeping phone's resident marker to expire", func(ctx context.Context) (bool, error) {
 				_, live, err := device.redis.Get(ctx, pushservice.HintLiveKey(device.clientId))
 				return !live, err
 			})
@@ -125,7 +130,8 @@ func TestE2eUserLife7HostedRetiredPhones(t *testing.T) {
 			}
 		}
 		const path = "reports/workshop.txt"
-		queuedFile := userLifeWakeWrite(ctx, t, repo, signer, path, "The workshop begins at nine.")
+		const begins = "The workshop begins at nine."
+		queuedFile := userLifeWakeWrite(ctx, t, repo, signer, path, begins)
 		liveWake := userLifeRetirementQueued(ctx, t, survivor, repoId, queuedFile)
 		lostWake := userLifeRetirementQueued(ctx, t, lost, repoId, queuedFile)
 		departingWake := userLifeRetirementQueued(ctx, t, departing, repoId, queuedFile)
@@ -211,13 +217,31 @@ func TestE2eUserLife7HostedRetiredPhones(t *testing.T) {
 		if count := userLifeRetirementVendorCount(survivor, capped.version, before); count != 0 {
 			t.Fatal("the capped wake reached the FCM vendor")
 		}
+		over := run.Disturb(t, world, 0, 1, sidecart3.T3ApiFault{Service: WorldBlockEvs, Status: run.faultStatus(1), Count: 1, Match: userAskedBy(sidecar.Id(survivor.clientId))})
 		survivor.open(ctx, t)
 		sdkRepoId, err := sdk.IdFromBytes(repoId.Bytes())
 		if err != nil {
 			t.Fatal(err)
 		}
 		survivor.read(ctx, t, sdkRepoId, signer, path, updated, latest)
+		over()
 		t.Log("the quiet DNS hint queued no wake, and the survivor verified the newer report after its second EVS wake hit the real FCM cap")
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: config, reached: true,
+			deviceNames: map[sidecar.Id]string{
+				signer: "laptop", survivor.sidecarId: "surviving phone", lost.sidecarId: "lost phone", departing.sidecarId: "signed-out phone",
+			},
+			files: []*caseRepoFile{{repo: repo, path: path, versions: []*caseFileWrite{
+				{deviceName: "laptop", byteCount: len(begins)}, {deviceName: "laptop", byteCount: len(updated)},
+			}}},
+			statements: []string{
+				"repo_create(vault) by laptop", "sidecar_admit by laptop", "sidecar_admit by laptop", "sidecar_admit by laptop",
+				"repo_create by laptop", "repo_grant by laptop", "sidecar_revoke by signed-out phone", "sidecar_revoke by signed-out phone",
+			},
+		})
+		lifePlant(world, "surviving phone", "the report", updated)
+		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 
@@ -228,6 +252,17 @@ func (self userLifeRevokePlanCallback) Result(plan *sdk.SidecarRevokePlan, err e
 }
 
 func userLifeRevokePhone(ctx context.Context, t testing.TB, app *sdk.Sidecar, lostSidecarId sidecar.Id) uint64 {
+	t.Helper()
+	result := askUserLifeRevocation(ctx, t, app, lostSidecarId)
+	position, err := strconv.ParseUint(result.Value, 10, 64)
+	if err != nil || position == 0 {
+		t.Fatalf("the SDK did not return the committed revocation position: %v", err)
+	}
+	return position
+}
+
+// userLifeRevokePhone's act with what the app says of it once it is decided.
+func askUserLifeRevocation(ctx context.Context, t testing.TB, app *sdk.Sidecar, lostSidecarId sidecar.Id) *sdk.SidecarResult {
 	t.Helper()
 	id, err := sdk.IdFromBytes(lostSidecarId.Bytes())
 	if err != nil {
@@ -269,14 +304,10 @@ func userLifeRevokePhone(ctx context.Context, t testing.TB, app *sdk.Sidecar, lo
 		if answer.err != nil || answer.result == nil || !answer.result.Ok {
 			t.Fatalf("the SDK did not sign and commit the displayed revocation: %+v, %v", answer.result, answer.err)
 		}
-		position, err := strconv.ParseUint(answer.result.Value, 10, 64)
-		if err != nil || position == 0 {
-			t.Fatalf("the SDK did not return the committed revocation position: %v", err)
-		}
-		return position
+		return answer.result
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
-		return 0
+		return nil
 	}
 }
 
@@ -285,14 +316,13 @@ type userLifeQueuedWake struct {
 	version  uint64
 	queueKey string
 	entryId  string
+	// when its notice was written, by the queue
+	hintMs int64
 }
 
 func userLifeRetirementQueued(ctx context.Context, t testing.TB, phone *userLifeWakePhone, repoId sidecar.Id, file *sidecar.EvsFileInfo) *userLifeQueuedWake {
 	t.Helper()
-	id, version := phone.awaitHint(ctx, t, repoId, "the actual report hint", func(changed *protocol.EvsHeadChanged) bool {
-		return bytes.Equal(changed.GetPushId(), file.PushId.Bytes()) && bytes.Equal(changed.GetRefId(), file.RefId.Bytes()) &&
-			changed.GetVersion() == file.CommitVersion
-	})
+	id, version := phone.awaitTimedHint(ctx, t, repoId, "the actual report hint", userWakeHintTells(file.RefId, file.CommitVersion, file.Time))
 	return userLifeRetirementQueueRow(ctx, t, phone, id, "evs", version)
 }
 
@@ -336,7 +366,7 @@ func userLifeRetirementQueueRow(ctx context.Context, t testing.TB, phone *userLi
 				return false, err
 			}
 			if wake.ClientId == phone.clientId && wake.StreamId == hintId && wake.Version == version && wake.TopicClass == topicClass {
-				queued.entryId = entry.Id
+				queued.entryId, queued.hintMs = entry.Id, wake.HintMs
 				return true, nil
 			}
 		}
@@ -355,7 +385,16 @@ func (self *userLifeQueuedWake) awaitSettlement(ctx context.Context, t testing.T
 			if settled.StreamKey == self.queueKey && settled.EntryId == self.entryId {
 				return settled
 			}
+			t.Logf("the %s's entry %s/%s of topic %s settled as %s", name, settled.StreamKey, settled.EntryId, settled.TopicClass, settled.Result)
 		case <-wakeCtx.Done():
+			userLifeRetirementTrace(ctx, t, phone, self.queueKey, 0)
+			server.Redis(ctx, func(redis server.RedisClient) {
+				group := pushservice.DefaultWakeSenderSettings().ConsumerGroup
+				pending, err := redis.Do(ctx, "XPENDING", self.queueKey, group, "-", "+", 16).Result()
+				t.Logf("the queue's entries read and not acknowledged, each with who read it: %v, %v", pending, err)
+				consumers, err := redis.Do(ctx, "XINFO", "CONSUMERS", self.queueKey, group).Result()
+				t.Logf("who reads the queue: %v, %v", consumers, err)
+			})
 			t.Fatalf("waiting for the %s's durable queue entry %s/%s: %v", name, self.queueKey, self.entryId, wakeCtx.Err())
 			return nil
 		}
@@ -418,11 +457,11 @@ func userLifeRetirementTrace(ctx context.Context, t testing.TB, phone *userLifeW
 	}
 	for _, entry := range entries {
 		if wake, err := pushservice.ParseWakeEntry(entry); err == nil && wake.ClientId == phone.clientId {
-			t.Logf("survivor queue row %s, topic %s version %d, hint time %d, due %d", entry.Id, wake.TopicClass, wake.Version, wake.HintMs, wake.DueMs)
+			t.Logf("queue row %s, topic %s version %d, hint time %d, due %d", entry.Id, wake.TopicClass, wake.Version, wake.HintMs, wake.DueMs)
 		}
 	}
 	for _, wake := range phone.vendor.Submissions()[before:] {
-		t.Logf("survivor vendor received topic %s version %d at %d", wake.Payload.TopicClass, wake.Payload.Version, wake.At.UnixMilli())
+		t.Logf("vendor received topic %s version %d at %d", wake.Payload.TopicClass, wake.Payload.Version, wake.At.UnixMilli())
 	}
 }
 

@@ -27,6 +27,8 @@ package controller
 //	                                       a chargeback: the lot reversed, the network's compute suspended and its
 //	                                       promotions lapsed (ComputeReverseLot); an inquiry takes no funds and
 //	                                       reverses nothing
+//	                                       of a pay-as-you-go invoice, which no lot is named for: the blocks it billed
+//	                                       reversed the same way (paygoReversed); a Team's goes on to its own handlers
 //	charge.dispute.closed                  a dispute won alarms for a person's review, who restores what it took
 //	refund.created, refund.updated, charge.refund.updated, charge.dispute.updated, charge.dispute.funds_reinstated
 //	                                       on a compute intent: acknowledged, charge.refunded and the dispute events
@@ -98,6 +100,12 @@ func ComputeStripeWebhook(event *StripeWebhookArgs, clientSession *session.Clien
 	return computeStripeProcess().Webhook(clientSession.Ctx, event)
 }
 
+// What the process's webhook asks once Pro's handler has credited a paid invoice, whose error has Stripe deliver the event
+// again (proPaid).
+func ComputeStripeProPaid(event *StripeWebhookArgs, clientSession *session.ClientSession) error {
+	return computeStripeProcess().proPaid(clientSession.Ctx, event)
+}
+
 // The branch over this instance (see the file header).
 func (self *ComputeServerStripe) Webhook(ctx context.Context, event *StripeWebhookArgs) (bool, *StripeWebhookResult, error) {
 	if event == nil || event.Data == nil || len(event.Data.Object) == 0 {
@@ -154,6 +162,9 @@ func (self *ComputeServerStripe) Webhook(ctx context.Context, event *StripeWebho
 			return answer(err)
 		}
 		if !compute {
+			if handled, err := self.paygoReversed(ctx, event.Type, object, intentId); handled || err != nil {
+				return answer(err)
+			}
 			return false, nil, nil
 		}
 		switch event.Type {
@@ -420,16 +431,7 @@ func (self *ComputeServerStripe) credit(ctx context.Context, client *stripe.Clie
 	})
 	if errors.Is(err, sidecarcontroller.ErrComputeAccountClosed) {
 		// a deleted network credits nothing; the card gets its money back (§9.5)
-		sidecarcontroller.ComputeRaiseAlarm(env, ComputeAlarmPurchaseClosedRefunded)
-		params := &stripe.RefundCreateParams{
-			PaymentIntent: stripe.String(intent.ID),
-			Metadata:      map[string]string{ComputeStripeMetadataRefund: "closed"},
-		}
-		params.SetIdempotencyKey("compute_refund_closed_" + intent.ID)
-		if _, err := client.V1Refunds.Create(ctx, params); err != nil {
-			return fmt.Errorf("compute stripe: the refund of %s: %w", intent.ID, err)
-		}
-		return nil
+		return self.refundClosed(ctx, client, intent.ID)
 	}
 	if err != nil {
 		return err
