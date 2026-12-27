@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -655,6 +656,15 @@ func TestE2eUserHome9IndexerAway(t *testing.T) {
 			desktop.Stop(ctx, t)
 			run.AddFaults(1)
 		}
+		// a computer looks for messages to send each second, and one it has sent waits no more, so the first to claim this
+		// message is held there, before it connects to anybody: the store is seen with the envelope still in it
+		const claiming = "mail.outbox.claim.before"
+		barriers := home.World.T3().Net().Barriers()
+		if err := barriers.Arm(claiming, "", 0); err != nil {
+			t.Fatal(err)
+		}
+		send := sync.OnceValue(func() error { return barriers.Release(claiming) })
+		defer send()
 		home.wake(t, laptop)
 		desktop.Start(ctx, t)
 		home.await(ctx, t, "the waiting message in the store", func() error {
@@ -672,6 +682,12 @@ func TestE2eUserHome9IndexerAway(t *testing.T) {
 			}
 			return nil
 		})
+		if err := barriers.AwaitHeld(ctx, claiming, ""); err != nil {
+			t.Fatalf("no computer takes the message that waits in the store: %v", err)
+		}
+		if err := send(); err != nil {
+			t.Fatal(err)
+		}
 		entry, found, err := evs().QueueEntry(entries[0].QueueId)
 		if err != nil || !found || entry.State != sidecar.EvsQueueConflict || entry.Code != "PATH_CONFLICT" {
 			t.Errorf("the change first queued ended as %+v, %t, %v", entry, found, err)
