@@ -523,7 +523,9 @@ func TestRemovedAddressMovesToAProvenOne(t *testing.T) {
 		heldAddress := test.address(AuthTypeGoogle)
 		test.add(account.userId, AuthTypeGoogle, heldAddress, true)
 		server.Tx(test.ctx, func(tx server.PgTx) {
-			server.RaisePgResult(tx.Exec(test.ctx, `INSERT INTO network_user (user_id, user_name, auth_type, user_auth) VALUES ($1, 'other', 'apple', $2)`, server.NewId(), heldAddress))
+			otherUserId := server.NewId()
+			server.RaisePgResult(tx.Exec(test.ctx, `INSERT INTO network (network_id, network_name, admin_user_id) VALUES ($1, $2, $3)`, server.NewId(), emailClaimTestName("other"), otherUserId))
+			server.RaisePgResult(tx.Exec(test.ctx, `INSERT INTO network_user (user_id, user_name, auth_type, user_auth) VALUES ($1, 'other', 'apple', $2)`, otherUserId, heldAddress))
 		})
 		test.remove(account.userId, "phone")
 		if address := test.accountAddress(account.userId); address != "" {
