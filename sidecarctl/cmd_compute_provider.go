@@ -51,7 +51,7 @@ func init() {
 	registerSidecarctlCommand(&sidecarctlCommand{
 		words:   "compute provider gate",
 		usage:   "<env> <provider> --gate=<G-PROV-provider|G-SRCH-provider|G-PROV-any> --result=pass|fail --by=<operator> [--evidence=<reference>] [--note=<text>]",
-		summary: "Record one gate's result for a compute provider: a pass of its own gate admits it, and a failed gate takes it out for new work (§4.7).",
+		summary: "Record one gate's result for a compute provider: a pass of its own gate admits it, and a failed gate takes it out for new work (§4.7). A pass needs two people in compute_chain_stop.yml, who can start payments again after a stop.",
 		run:     runComputeProviderGate,
 	})
 	registerSidecarctlCommand(&sidecarctlCommand{
@@ -63,7 +63,7 @@ func init() {
 	registerSidecarctlCommand(&sidecarctlCommand{
 		words:   "compute provider resume",
 		usage:   "<env> <provider> --by=<operator> [--note=<text>]",
-		summary: "Return a suspended compute provider to gated.",
+		summary: "Return a suspended compute provider to gated. It needs two people in compute_chain_stop.yml, as a pass of its gate does.",
 		run:     runComputeProviderResume,
 	})
 }
@@ -88,17 +88,31 @@ type computeProviderCommandSettings struct {
 	providers *computeservice.ComputeProviderSettings
 	// Opens env's store, refusing an env this process does not run as and a binary without MG-C2's tables.
 	openStore func(ctx context.Context, env string, providers *computeservice.ComputeProviderSettings) (computeProviderCommandStore, error)
+	// The people who may start payments again after a stop, of the env this process runs as. An error where the
+	// configuration names fewer than two, each with both keys: no provider opens for paid work before that.
+	restarters func() (*computeservice.ComputeChainOperators, error)
 }
 
 // The settings of a run. A caller changes its own copy.
 func defaultComputeProviderCommandSettings() *computeProviderCommandSettings {
 	return &computeProviderCommandSettings{
 		// a row's read and one transaction, well under a second on a healthy env, with room for a pool's first connect
-		timeout:   30 * time.Second,
-		now:       time.Now,
-		providers: computeservice.DefaultComputeProviderSettings(),
-		openStore: openServerComputeProviderStore,
+		timeout:    30 * time.Second,
+		now:        time.Now,
+		providers:  computeservice.DefaultComputeProviderSettings(),
+		openStore:  openServerComputeProviderStore,
+		restarters: readComputeChainOperators,
 	}
+}
+
+// Refuses to open a provider where nobody could start payments again after a stop (owner decision 1565): one payment that
+// the signer can't explain stops everything paid, and two people clear that together. Closing one asks for nobody.
+func (self *computeProviderCommandSettings) requireRestarters(env string) error {
+	if _, err := self.restarters(); err != nil {
+		return fmt.Errorf("nothing was opened: after a payment stop two people start payments again together, and "+
+			"config/%s/compute_chain_stop.yml has to name both first, each with an RSA-4096 key of ssh-keygen and a key of ur-sign: %w", env, err)
+	}
+	return nil
 }
 
 // The env as server reaches it, which is the one WARP_ENV names: any other env, no WARP_ENV, or a binary that does not
@@ -285,6 +299,11 @@ func runComputeProviderGateWithSettings(args []string, settings *computeProvider
 		Note:     *note,
 	}
 	return withComputeProviderStore(env, settings, func(ctx context.Context, store computeProviderCommandStore) error {
+		if gateResult.Passed {
+			if err := settings.requireRestarters(env); err != nil {
+				return err
+			}
+		}
 		row, err := store.RecordGate(ctx, id, gateResult, settings.now())
 		if err == nil && row == nil {
 			err = errors.New("the store answered no row")
@@ -330,6 +349,9 @@ func runComputeProviderChangeWithSettings(args []string, kind string, settings *
 		if kind == computeservice.ComputeProviderHistorySuspend {
 			row, err = store.Suspend(ctx, id, change, settings.now())
 		} else {
+			if err := settings.requireRestarters(env); err != nil {
+				return err
+			}
 			row, err = store.Resume(ctx, id, change, settings.now())
 		}
 		if err == nil && row == nil {
