@@ -199,6 +199,10 @@ func TestE2eUserNet2Offices(t *testing.T) {
 		if clients, err := worldNetworkActiveClientIds(ctx, networkId); err != nil || !clients[office1ClientId] {
 			t.Fatalf("the hosted office1 client is unavailable before the revoke: %v", err)
 		}
+		// an admin's device answers the revocation with a new base by itself, with which the log lets go of its first entries
+		if err := closing.hearLog(ctx, world.owner.t3.Follower().Client()); err != nil {
+			t.Fatal(err)
+		}
 		world.network.Retire(office1.device.t3)
 		revoked, err := world.network.FileStatement(ctx, world.owner.t3, bridge.SignedType_SIGNED_SIDECAR_REVOKE, &bridge.SidecarRevoke{
 			SidecarId: office1Id.Bytes(), Reason: bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_REMOVED,
