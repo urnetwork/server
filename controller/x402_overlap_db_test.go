@@ -67,11 +67,6 @@ func TestX402MonthOverPaidDaysAddsThem(t *testing.T) {
 				plan.add(networkId)
 				started := time.Duration(0)
 				for i := range 2 {
-					if i == 1 && name == "a Pro month" {
-						// the days added are known by the second their month starts in: of
-						// two months paid in the same one, the later's would be missing
-						time.Sleep(time.Until(now.Add(started).Truncate(time.Second).Add(time.Second)))
-					}
 					transaction := "0xoverlap-" + server.NewId().String()
 					before := server.NowUtc()
 					for range 2 {
@@ -82,7 +77,8 @@ func TestX402MonthOverPaidDaysAddsThem(t *testing.T) {
 						t.Fatalf("%s beside %s: the month is %+v", name, plan.name, term)
 					}
 					if i == 0 || name == "a Pro month" {
-						if term.StartTime.Before(before) || server.NowUtc().Before(term.StartTime) {
+						// a second month paid in the first's second starts in the one before
+						if term.StartTime.Before(before.Add(-time.Duration(i)*time.Second)) || server.NowUtc().Before(term.StartTime) {
 							t.Fatalf("%s beside %s starts %s, not at its payment", name, plan.name, term.StartTime)
 						}
 					}
@@ -99,6 +95,73 @@ func TestX402MonthOverPaidDaysAddsThem(t *testing.T) {
 				}
 				connect.AssertEqual(t, model.IsProNetworkFresh(ctx, networkId), true)
 			}
+		}
+	})
+}
+
+// A program can pay for several months at once. Each month's days are added, also when
+// the payments fall into one second, a Team month follows the one before it, and a
+// payment credited again adds none.
+func TestX402MonthsPaidInOneSecondAddAllTheirDays(t *testing.T) {
+	installSyntheticPro(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		month := 30 * runningPlanTestDay
+
+		pays := map[string]func(tx server.PgTx, networkId server.Id, transaction string, at time.Time) error{
+			"Pro": func(tx server.PgTx, networkId server.Id, transaction string, at time.Time) error {
+				sku := &X402Sku{SkuId: X402SkuProMonth, PriceUsd: 5, Pro: true, ByteCount: model.Pro().DataAmount(true)}
+				_, err := x402GrantProMonthInTx(tx, ctx, networkId, sku, model.UsdToNanoCents(sku.PriceUsd), &X402SettleResponse{Success: true, Transaction: transaction, Network: "base"}, nil, at, at.Add(x402ProMonthDuration+manualPaymentGracePeriod))
+				return err
+			},
+			"Team": func(tx server.PgTx, networkId server.Id, transaction string, at time.Time) error {
+				_, _, err := model.GrantTeamX402MonthInTx(ctx, tx, networkId, transaction, &model.TeamX402Prices{MonthUsd: 10, IncludedSeats: 3}, model.UsdToNanoCents(10), at)
+				return err
+			},
+		}
+		for _, kinds := range [][]string{{"Pro", "Pro", "Pro"}, {"Pro", "Team", "Team"}, {"Team", "Pro", "Team"}} {
+			networkId := secondSubscriptionTestNetwork(t, ctx)
+			second := server.NowUtc().Truncate(time.Second)
+			teamMonths := 0
+			for i, kind := range kinds {
+				// each month moves by less than the seconds paid for before it
+				slack := time.Duration(i+1) * time.Second
+				near := func(got time.Time, want time.Time) bool {
+					return !got.Before(want.Add(-slack)) && !want.Add(slack).Before(got)
+				}
+				transaction := "0xsecond-" + server.NewId().String()
+				at := second.Add(time.Duration(i+1) * 100 * time.Millisecond)
+				server.Tx(ctx, func(tx server.PgTx) {
+					server.Raise(pays[kind](tx, networkId, transaction, at))
+				}, server.TxReadCommitted)
+				if kind == "Pro" {
+					// the same payment again
+					server.Tx(ctx, func(tx server.PgTx) {
+						server.Raise(pays[kind](tx, networkId, transaction, at))
+					}, server.TxReadCommitted)
+				}
+
+				start := at
+				if kind == "Team" {
+					start = at.Add(time.Duration(teamMonths) * month)
+					teamMonths += 1
+				}
+				term := model.GetProTerm(ctx, networkId, model.SubscriptionMarketX402, transaction)
+				if term == nil || !term.PaidEndTime.Equal(term.StartTime.Add(month)) || !near(term.StartTime, start) || start.Before(term.StartTime) {
+					t.Fatalf("%v: month %d is %+v, paid at %s", kinds, i+1, term, at)
+				}
+				want := second.Add(time.Duration(i+1) * month)
+				if end := model.GetPaidProCoverEnd(ctx, networkId, at); end == nil || !near(*end, want) {
+					t.Fatalf("%v: after %d payments the paid days end %v, want %s", kinds, i+1, end, want)
+				}
+				if 0 < teamMonths {
+					want := second.Add(time.Duration(teamMonths) * month)
+					if plan := model.GetTeamPlan(ctx, networkId, at); !plan.Live || !near(*plan.EndTime, want) {
+						t.Fatalf("%v: after %d payments the Team plan is %+v, want it to %s", kinds, i+1, plan, want)
+					}
+				}
+			}
+			connect.AssertEqual(t, model.IsProNetworkFresh(ctx, networkId), true)
 		}
 	})
 }
