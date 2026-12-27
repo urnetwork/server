@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	// "errors"
@@ -569,6 +570,15 @@ type ExchangeSettings struct {
 	// unreliable lane at once when it is full, so it must hold a burst.
 	// 0 makes each queue a handoff to a waiting receiver, for deadlock testing.
 	FromClientBufferSize int
+	// The socket buffers of the exchange connections toward the end that dials,
+	// which is the edge of a client's connection: what the accepting end sends
+	// from and the dialing end receives into. What they hold is bound to that
+	// connection, like the messages of `ToClientBufferSize`. A size turns the
+	// system's automatic size off and bounds the speed to one buffer a round trip
+	// between the two hosts. 0 leaves it to the system, as the other direction
+	// always is.
+	AcceptSendSocketByteCount  ByteCount
+	DialReceiveSocketByteCount ByteCount
 	// Optional fixed ledger shared by resident SDK clients. Captured once by
 	// the Exchange; nil leaves SDK lifecycle accounting disabled.
 	MemoryOwnerLedger  *connect.TransferMemoryOwnerLedger
@@ -2029,6 +2039,10 @@ func (self *Exchange) handleExchangeConnection(conn net.Conn) {
 	})
 	defer stopContextClose()
 
+	// best effort, as the keepalive is, and only on a system TCP socket
+	if tcpConn, ok := conn.(*net.TCPConn); ok && 0 < self.settings.AcceptSendSocketByteCount {
+		tcpConn.SetWriteBuffer(int(min(self.settings.AcceptSendSocketByteCount, math.MaxInt32)))
+	}
 	receiveBuffer := NewReceiveOnlyExchangeBuffer(self.settings)
 
 	header, err := receiveBuffer.ReadHeader(handleCtx, conn)
@@ -3827,6 +3841,20 @@ func configureExchangeTcpConn(tcpConn *net.TCPConn, keepAlive net.KeepAliveConfi
 	tcpConn.SetKeepAliveConfig(keepAlive)
 }
 
+// Its sockets have their receive buffer before they connect. Set on an open one,
+// the other end would already send for the size before, and the connection would
+// crawl. Best effort, as the keepalive is.
+func exchangeDialer(settings *ExchangeSettings) *net.Dialer {
+	dialer := server.NewDialer(settings.ExchangeConnectTimeout)
+	if byteCount := settings.DialReceiveSocketByteCount; 0 < byteCount {
+		dialer.Control = func(_ string, _ string, raw syscall.RawConn) error {
+			_ = server.SetSocketReceiveBuffer(raw, int(min(byteCount, math.MaxInt32)))
+			return nil
+		}
+	}
+	return dialer
+}
+
 // Accepted exchange sockets carry the same keepalive as dialed ones.
 func exchangeListenConfig(keepAlive net.KeepAliveConfig) net.ListenConfig {
 	return net.ListenConfig{
@@ -3869,7 +3897,7 @@ func newExchangeConnectionFrom(
 
 	authority := fmt.Sprintf("%s:%d", hostRoute, port)
 
-	dialContext := server.NewDialer(settings.ExchangeConnectTimeout).DialContext
+	dialContext := exchangeDialer(settings).DialContext
 	if settings.DialContext != nil {
 		dialContext = settings.DialContext
 	}
