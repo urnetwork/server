@@ -1056,6 +1056,8 @@ type Exchange struct {
 	// Nil in production; constructor tests inject failure after child ownership
 	// exists but before the fallible peer-profile lookup publishes callbacks.
 	beforeResidentProfileForTest func(*Resident)
+	// Nil in production; a nomination test fails the count of its sidecar's client.
+	beforeSidecarCountForTest func(server.Id)
 	// Nil in production; composed nomination tests replace only the profile
 	// lookup while retaining resident construction and lifecycle ownership.
 	residentProfileForTest func(context.Context, server.Id) (server.Id, bool, model.NetworkPeerCategory, *model.NetworkPeer, bool)
@@ -1582,6 +1584,9 @@ func (self *Exchange) nominateLocalResident(
 	// here releases the entry this added (the defer above). A no-op, with no
 	// I/O, while enforce_sidecar_limits is false.
 	server.HandleError(func() {
+		if beforeCount := self.beforeSidecarCountForTest; beforeCount != nil {
+			beforeCount(clientId)
+		}
 		sidecarAdmission = model.AdmitSidecarClient(admissionCtx, clientId, self.settings.ExchangeResidentTtl)
 	})
 
@@ -1659,8 +1664,9 @@ func (self *Exchange) nominateLocalResident(
 	}
 	// The entry the gate wrote is the resident's from here: its poll keeps it and
 	// its close removes it. A resident that does not count, sidecar clients having
-	// gone dark since the gate, leaves the entry to lapse.
-	if resident.sidecarCountNetworkId != nil && sidecarAdmission.NetworkId != nil && *sidecarAdmission.NetworkId == *resident.sidecarCountNetworkId {
+	// gone dark since the gate, leaves the entry to lapse. A count that failed left
+	// no admission, and the resident's poll counts it.
+	if resident.sidecarCountNetworkId != nil && sidecarAdmission != nil && sidecarAdmission.NetworkId != nil && *sidecarAdmission.NetworkId == *resident.sidecarCountNetworkId {
 		resident.sidecarCountExpiryMs.Store(sidecarAdmission.ExpiryMs)
 	}
 	// Publish before any lifecycle worker can remove this generation. A worker

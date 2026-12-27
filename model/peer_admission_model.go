@@ -219,7 +219,9 @@ func AdmitNetworkPeer(ctx context.Context, clientId server.Id, provideIntent boo
 	if !topLevel {
 		return admission
 	}
-	if provideIntent {
+	// a sidecar's client declared no egress and never qualifies as a provider, so an intent it
+	// declares all the same takes a device's place like any other connection of it
+	if provideIntent && category != NetworkPeerCategorySidecar {
 		state := GetProviderIntentState(ctx, networkId, clientId)
 		admission.Admitted = state == nil || state.Status != ProviderIntentStatusOverLimit
 		return admission
