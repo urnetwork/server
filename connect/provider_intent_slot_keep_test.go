@@ -94,7 +94,7 @@ func TestConnectFailedProviderFindsItsKeptSlot(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 		}
 
-		otherWs := testServer.dialH1From(t, otherByJwt, "198.51.100.1:40000")
+		otherWs := testServer.dialH1From(t, otherByJwt, "192.0.2.9:40000")
 		testingReadClientLimitExceededControl(t, otherWs)
 		testingRequireClientLimitExceededCloseText(t, otherWs, clientLimitExceededProviderCloseText)
 

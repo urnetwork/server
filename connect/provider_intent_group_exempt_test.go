@@ -96,7 +96,9 @@ func TestConnectFailedProvidersOfOneSitePastTheGroupCapGetTheH1Close(t *testing.
 			wss = append(wss, testServer.dialH1From(t, byJwt, fmt.Sprintf("192.0.2.%d:%d", 1+i%6, 40000+i)))
 		}
 		_, otherByJwt := testServer.createFailedProvider()
-		otherWs := testServer.dialH1From(t, otherByJwt, "198.51.100.9:40000")
+		// another /29 of the one network the test environment has a location for:
+		// a served connection looks its address up
+		otherWs := testServer.dialH1From(t, otherByJwt, "192.0.2.9:40000")
 
 		// the served connections' first messages come with their heartbeats
 		closeds := make([]bool, len(wss))
