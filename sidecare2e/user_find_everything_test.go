@@ -279,13 +279,21 @@ func (self *userFind1Journey) searchBlind(ctx context.Context, t testing.TB) {
 		return requests
 	}
 	count := func() int { return len(calls()) }
+	listings := func() map[string]int { return map[string]int{userVariantPhone: userFindListings(calls())} }
+	own := &userFindPasses{}
 	for {
 		awaitUserFindStill(ctx, t, userFindStill, count)
-		expired := self.expiredCount
+		expired, listed := self.expiredCount, listings()
 		first, second := trace("harbor master"), trace("tide")
 		asked := count()
 		if awaitUserFindStill(ctx, t, userFindStill, count); count() != asked || self.expiredCount != expired {
 			// work that went on past the pair ran beside it, or moved what it searched
+			continue
+		}
+		if fell, err := own.between(listed, listings()); err != nil {
+			t.Fatalf("two searches: %v", err)
+		} else if len(fell) != 0 {
+			// the phone's own pass over the repos it follows began and ended beside the pair
 			continue
 		}
 		if !slices.Equal(first, second) {
