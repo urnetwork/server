@@ -611,6 +611,7 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/sidecar/availability", handlers.GetSidecarAvailability),
 		// §5.15's sidecar identities: the binding log and its lookups (CORE-M1-06)
 		router.NewRoute("POST", "/sidecar/bind", handlers.SidecarBind),
+		router.NewRoute("POST", "/sidecar/let-in", handlers.SidecarLetIn),
 		// QD-2030's single-use enrollment invite for an ordinary VM of this member.
 		router.NewRoute("POST", "/sidecar/cloud-invite", handlers.CreateCloudInvite),
 		// DESIGN-COMPUTE 11.10's single-use enrollment key of an indexer enclave that this device started.
