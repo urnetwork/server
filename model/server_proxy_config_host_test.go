@@ -120,6 +120,24 @@ func TestServerProxyConfigReadAgainThatFailsKeepsTheHosts(t *testing.T) {
 	})
 }
 
+// The error of a proxy.yml that does not decode holds nothing of the file.
+func TestServerProxyConfigThatDoesNotDecodeIsNotQuoted(t *testing.T) {
+	broken := "secrets: synthetic-signing-secret\nwg:\n  private_key: [synthetic-private-key]\nhosts: synthetic-host\n"
+	// the case is worth its name only while the decoder does quote the file
+	decodeErr := yaml.Unmarshal([]byte(broken), &ServerProxyConfig{})
+	if decodeErr == nil || !strings.Contains(decodeErr.Error(), "synthetic") {
+		t.Fatalf("the decoder's own error quotes nothing: %v", decodeErr)
+	}
+	defer server.Vault.PushSimpleResource("proxy.yml", []byte(broken))()
+	_, readErr := readServerProxyConfig()
+	_, startErr := decodeServerProxyConfig([]byte(broken))
+	for _, err := range []error{readErr, startErr} {
+		if err == nil || strings.Contains(err.Error(), "synthetic") {
+			t.Errorf("a proxy.yml that does not decode: %v", err)
+		}
+	}
+}
+
 // A WireGuard proxy on a host that joined after this process started: the list
 // shows its port, and a new config is made with the host's port. Once no
 // proxy.yml has the host, the list's port is 0, and a new config is refused.

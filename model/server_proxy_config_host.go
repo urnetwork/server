@@ -24,13 +24,15 @@ const serverProxyHostsReadInterval = time.Minute
 
 // Reads proxy.yml as it is now. A variable, so that a test can hold it still.
 var readServerProxyConfig = func() (ServerProxyConfig, error) {
-	var proxyConfig ServerProxyConfig
 	resource, err := server.Vault.SimpleResource("proxy.yml")
 	if err != nil {
-		return proxyConfig, err
+		return ServerProxyConfig{}, err
 	}
-	err = resource.UnmarshalYamlE(&proxyConfig)
-	return proxyConfig, err
+	proxyConfigBytes, err := resource.BytesE()
+	if err != nil {
+		return ServerProxyConfig{}, err
+	}
+	return decodeServerProxyConfig(proxyConfigBytes)
 }
 
 // The last proxy.yml an unknown host made the process read.

@@ -77,14 +77,22 @@ type ServerProxyConfigWg struct {
 }
 
 var LoadServerProxyConfig = sync.OnceValue(func() ServerProxyConfig {
-	proxyConfigBytes := server.Vault.RequireBytes("proxy.yml")
-	var proxyConfig ServerProxyConfig
-	err := yaml.Unmarshal(proxyConfigBytes, &proxyConfig)
+	proxyConfig, err := decodeServerProxyConfig(server.Vault.RequireBytes("proxy.yml"))
 	if err != nil {
 		panic(err)
 	}
 	return proxyConfig
 })
+
+// The error says only that the file does not decode: the decoder's own can quote
+// a value of proxy.yml, which holds secrets.
+func decodeServerProxyConfig(proxyConfigBytes []byte) (ServerProxyConfig, error) {
+	var proxyConfig ServerProxyConfig
+	if err := yaml.Unmarshal(proxyConfigBytes, &proxyConfig); err != nil {
+		return ServerProxyConfig{}, errors.New("proxy.yml does not decode")
+	}
+	return proxyConfig, nil
+}
 
 // the signed proxy id is intended to use in the proxy hostname,
 // to make it hard to guess a proxy id (160 bits of entropy),
