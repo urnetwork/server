@@ -40,7 +40,7 @@ siblings:
     ref: 342f0aa665469b97e4e3373ff80b167920c015ce
   - repository: urnetwork/warp
     path: warp
-    ref: 4e36f501a8f105a8dfe98c84ef50e7f457f5ba0f
+    ref: 80adad2f59fa136b74292ca151e634904e22a832
   - repository: urfoundation/sn
     path: sn
     ref: cc825971b1f644ef904df0b1c27fbd34af6c24d2
