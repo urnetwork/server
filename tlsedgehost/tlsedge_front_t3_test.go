@@ -612,6 +612,8 @@ func TestT3HostChargeGrantFollowsTheVisitorAndRevokes(t *testing.T) {
 			Policy:      sidecar.NewTlsFrontConfigPolicyWithLocal(identity.SidecarId, follower.VerifiedState, follower.AclLocal),
 			Certificate: func(string) (*tls.Certificate, error) { return &world.device.certificate, nil },
 			Secrets:     &t3FrontSecrets{values: map[string][]byte{}}, IssuerUrl: issuer, IssuerClient: issuerClient, Clock: world.clock,
+			// the service is in this process, so the visitors' key goes to no directory
+			VisitorTokenInProcess: true,
 			DialTarget: func(context.Context) (net.Conn, error) {
 				backend, front := net.Pipe()
 				go func() {
