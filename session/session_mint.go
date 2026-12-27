@@ -410,6 +410,9 @@ func renewSessionCredential(clientSession *ClientSession, networkName string, pr
 	if clientSession.ApiKeyAuthenticated || clientSession.UnsignedIdentity {
 		return "", sessionError("current_session_required")
 	}
+	if clientSession.ByJwt.Terminal {
+		return "", TerminalSignInRefused()
+	}
 	credential := clientSession.ByJwt.Renew()
 	credential.NetworkName = networkName
 	credential.Pro = pro

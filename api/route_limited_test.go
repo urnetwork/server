@@ -66,6 +66,7 @@ var limitedSignInRefusedAdminRoutes = []string{
 	"POST /network/team-charges",
 	"POST /network/team-delete",
 	"POST /network/team-seats",
+	"POST /auth/terminal-sign-in", // a limited sign-in can't allow it either: every command of ur asks for a recent one
 	"POST /oauth/device_approve",
 	"POST /pay/gamma/intent",
 	"POST /pay/gamma/settings",

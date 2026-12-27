@@ -263,6 +263,7 @@ func registry() []specEndpoint {
 		{"POST", "/network/member-suspend", rt(controller.SuspendNetworkMemberArgs{}), rt(controller.SuspendNetworkMemberResult{})},
 		{"POST", "/network/member-restore", rt(controller.SuspendNetworkMemberArgs{}), rt(controller.SuspendNetworkMemberResult{})},
 		{"POST", "/network/member-leave", rt(controller.LeaveNetworkTeamArgs{}), rt(controller.LeaveNetworkTeamResult{})},
+		{"POST", "/auth/terminal-sign-in", rt(controller.TerminalSignInArgs{}), rt(controller.TerminalSignInResult{})},
 		{"POST", "/network/member-invite-join", rt(model.NetworkMemberInviteJoinArgs{}), rt(model.NetworkMemberInviteJoinResult{})},
 		{"GET", "/network/member-invite-joins", nil, rt(model.GetNetworkMemberInviteJoinsResult{})},
 		{"GET", "/network/member-invites", nil, rt(model.GetNetworkMemberInvitesResult{})},

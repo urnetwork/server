@@ -68,6 +68,11 @@ func NetworkSwitch(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireAuth(controller.NetworkSwitch, w, r)
 }
 
+// POST /auth/terminal-sign-in: the person's own sign-in for one command of `ur`.
+func TerminalSignIn(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireAuth(controller.TerminalSignIn, w, r)
+}
+
 // POST /network/member-invite-join: the proof an invited person's first device
 // sends the device that invited them (§7.5), its body at most 1 KiB.
 func NetworkMemberInviteJoin(w http.ResponseWriter, r *http.Request) {

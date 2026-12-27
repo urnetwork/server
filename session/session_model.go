@@ -60,6 +60,7 @@ var sessionErrorMessages = map[string]string{
 	networkDeletedCode:                "This account or team was deleted.",
 	SignInAgainCode:                   "Sign in again to do this.",
 	OwnSignInCode:                     "Sign in to your own URnetwork account to do this.",
+	TerminalSignInCode:                "Do this in the app or on ur.io. A sign-in of ur can't.",
 }
 
 // The code of a sign-in refused because its team takes its IdP's alone
@@ -93,7 +94,7 @@ func sessionError(code string) error {
 		status = 401
 	case "session_quota_exceeded":
 		status = 429
-	case "network_credential_required", TeamSsoRequiredCode, "network_banned", SignInAgainCode, OwnSignInCode:
+	case "network_credential_required", TeamSsoRequiredCode, "network_banned", SignInAgainCode, OwnSignInCode, TerminalSignInCode:
 		status = 403
 	case "invalid_request":
 		status = 400

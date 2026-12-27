@@ -406,6 +406,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /network/member-invite-join":              routeAccessClient,  // the caller's own device's proof of its invite, for its own bound sidecar (§7.5)
 	"GET /network/member-invite-joins":              routeAccessClient,  // the proofs of the devices that ask to join a team, unverified (§7.5): the model asks for an Owner or Admin, and gives a device those of its own member's invites alone
 	"POST /auth/network-switch":                     routeAccessNetwork, // a person's credential for another network it signs in to (§7.5)
+	"POST /auth/terminal-sign-in":                   routeAccessNetwork, // the person's sign-in for a terminal of theirs: `ur`'s one-command admin token alone (escalation, oauth/urcli_sign_in.go)
 	"GET /account/removal-teams":                    routeAccessNetwork, // what the person's Teams still need of them before their account is deleted, the deletion's own sign-in only
 	"GET /account/networks":                         routeAccessNetwork, // the networks a person signs in to, for its switcher (AN-12), its own sign-in only
 	"GET /network/team-settings":                    routeAccessNetwork, // a team's IdP, SCIM, domains and seats (AN-12), Owners and Admins by the role gate
@@ -989,6 +990,9 @@ func applyRouteAccess(routes []*router.Route) []*router.Route {
 		}
 		if teamSignInRefused(routeKey) {
 			route = router.RefuseTeamSignIns(route)
+		}
+		if terminalSignInRefused(routeKey) {
+			route = router.RefuseTerminalSignIns(route)
 		}
 		if limitedSignInRefused(routeKey, access) {
 			// nearest the handler of the gates that read a credential but the

@@ -181,6 +181,13 @@ Every route has a class in `api/route_authz.go`: 241 routes as of 2026-10-13.
 - **Refused:** every route of `model.RolePermissionAccount`, and `POST /auth/network-switch`, `POST /network/team-create` and `POST /network/member-invite-accept` (`api/route_team_sign_in.go`): **403** with the code `own_sign_in`, before the handler. `GET /account/networks` answers that team alone, and at the TLS edge it signs in to the sites of that team alone (`oauth/edge_login.go`'s `refuseEdgeTeamSignIn`).
 - **Kept** by every renewal and by every credential made from it. `TestATeamsProviderSignsInToTheTeamAlone` walks every route.
 
+**A terminal's sign-in** (`terminal`, `session/terminal_sign_in.go`) is the person's own sign-in for one command of `ur`, whichever way they sign in: a terminal can't show Google's or Apple's page, nor ask a wallet.
+
+- **How it is given.** `POST /auth/terminal-sign-in {minutes}` takes `ur`'s one-command admin token of that command alone (scope `sign_in`, `oauth/urcli_sign_in.go`): allowed on the consent page by a person who signed in there minutes ago and compared the code of their terminal, bound to that terminal's key, spent once. Its answer is stored nowhere, so a replay gets none.
+- **It ends** at its `exp`, at most an hour later (`ur` asks for 15 minutes), with no grace: neither `reject_expired` nor the clock leeway extends it. `ur` ends its session with the command.
+- **Refused**, 403 with the code `terminal_sign_in`, before the handler (`api/route_terminal_sign_in.go`): its renewal, a sign-in code, a client, and the consent page's four routes, so one never opens the next.
+- **A team that takes its IdP alone** gives one only where the consent came through that IdP. The server stores that at the approval (scope `sign_in_team`); no request can ask for it.
+
 **An Owner whom the team's IdP keeps out** (`model/network_team_repair_model.go`; owner decision 1442). The team takes its IdP alone, or the seven days since their last sign-in through it ended, and the IdP may be what is broken. Their own sign-in, by password, code, provider, wallet or seed phrase, is refused as everybody's is, **403** `team_sso_required`, and the answer holds a `repair` beside the refusal; an Owner in another network of theirs gets it by `POST /auth/network-switch {repair}`, with a full sign-in.
 
 - **No credential.** A repair is a random word that `POST /auth/team-repair` reads in its body. It is no JWT and no session, so nothing else can take it: `TestATeamsRepairIsACredentialOnNoRoute` walks every route.

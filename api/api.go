@@ -548,6 +548,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("POST", "/network/member-invite-join", handlers.NetworkMemberInviteJoin),
 		router.NewRoute("GET", "/network/member-invite-joins", handlers.GetNetworkMemberInviteJoins),
 		router.NewRoute("POST", "/auth/network-switch", handlers.NetworkSwitch),
+		// the person's own sign-in for one command of `ur`, allowed on the consent page
+		router.NewRoute("POST", "/auth/terminal-sign-in", handlers.TerminalSignIn),
 		// AN-12's reads: the person's networks for the switcher, and a team's IdP,
 		// SCIM, domains and seats for its Owners and Admins
 		router.NewRoute("GET", "/account/networks", handlers.GetAccountNetworks),
