@@ -185,9 +185,10 @@ func startUserToolSearch(ctx context.Context, t testing.TB, world *computeLedger
 	}
 	payer := sidecar.WebSearchAddressOfKey(payerKey.PubKey())
 	self.line = &sidecar.WebSearchPolicyLine{
-		Host: computetest.FakeParallelHost, Network: self.base.Network(), ChainId: self.base.ChainId(),
+		Engines: []*sidecar.WebSearchPolicyEngine{{Engine: sidecar.WebSearchEngineParallel, Host: computetest.FakeParallelHost, CeilingAmount: settings.CeilingAmount}},
+		Network: self.base.Network(), ChainId: self.base.ChainId(),
 		Asset: sidecar.WebSearchAddress(self.base.Usdc()), AssetName: computetest.FakeBaseUsdcName, AssetVersion: computetest.FakeBaseUsdcVersion,
-		CeilingAmount: settings.CeilingAmount, Payer: payer, SignerKey: signerKey.PublicKey(),
+		Payer: payer, SignerKey: signerKey.PublicKey(),
 	}
 	self.base.Fund(computetest.FakeEvmAddress(payer), big.NewInt(settings.FloatAmount))
 	self.signPolicy()

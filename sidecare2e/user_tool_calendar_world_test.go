@@ -496,7 +496,7 @@ func (self *userToolWorld) approveEvents(ctx context.Context, item *sdk.SidecarA
 		selected.Add(index)
 	}
 	s12SdkResult(ctx, t, "approve the events left on", func(callback sdk.SidecarResultCallback) {
-		app.GetApprovals().DecideEvents(item.ApprovalId, selected, callback)
+		app.GetApprovals().DecideRequest(item.ApprovalId, item.RequestSha256, sdk.SidecarDecisionApprove, selected, callback)
 	})
 	if err := self.phoneRecord.Flush(ctx); err != nil {
 		t.Fatal(err)

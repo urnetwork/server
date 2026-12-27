@@ -625,7 +625,8 @@ func stripeSetTeamSeats(ctx context.Context, plan *teamSeatsPlan, change *model.
 	return err
 }
 
-// Writes what Stripe holds after a change, and ends it. An error leaves the change open.
+// Writes what Stripe holds after a change, and ends it. An error leaves the change open. The admin log
+// has it first: only an open change is finished again, and its event is recorded once.
 func stripeFinishTeamSeatChange(ctx context.Context, change *model.TeamSeatChange, settings *TeamSeatsSettings, now time.Time) error {
 	readCtx, cancel := context.WithTimeout(ctx, settings.StripeTimeout)
 	defer cancel()
@@ -633,8 +634,30 @@ func stripeFinishTeamSeatChange(ctx context.Context, change *model.TeamSeatChang
 	if err != nil {
 		return err
 	}
+	if stripeTeamSeatChangeMade(ctx, sub, change) {
+		model.AddBillingSeatsEvent(ctx, change)
+	}
 	_, err = stripeSyncTeamSeatsInConn(nil, ctx, change.NetworkId, sub, change, now)
 	return err
+}
+
+// Whether Stripe holds the seats that the change asked for. Seats alone whose last one is removed keep
+// their quantity, and end with the period.
+func stripeTeamSeatChangeMade(ctx context.Context, sub *stripeDunningSubscription, change *model.TeamSeatChange) bool {
+	if stripeSubscriptionTerminal(sub.Status) {
+		return false
+	}
+	var seat *model.TeamSeat
+	server.Tx(ctx, func(tx server.PgTx) {
+		seat = model.GetTeamSeatInTx(ctx, tx, model.SubscriptionMarketStripe, sub.Id)
+	}, server.TxReadCommitted)
+	if seat == nil || seat.NetworkId != change.NetworkId {
+		return false
+	}
+	if change.ToSeatCount == 0 {
+		return sub.CancelAtPeriodEnd
+	}
+	return stripeTeamSubscriptionSeats(sub, seat.BaseSeatCount) == change.ToSeatCount
 }
 
 // Brings the Team's seats to what the subscription bills at Stripe: more than were paid for are
@@ -684,9 +707,8 @@ func stripeSyncTeamSeatsInConn(connOwner server.PgConn, ctx context.Context, net
 			seat.Renews = renews
 			server.Raise(model.PutTeamSeatInTx(ctx, tx, seat))
 			server.Raise(model.GrantAddedTeamSeatsInTx(ctx, tx, seat, server.NewId().String(), added, now))
-			if 0 < added {
-				model.AdmitWaitingTeamMembersInTx(ctx, tx, networkId, now)
-			}
+			// also with nothing added: a removed seat that is kept takes a join again
+			model.AdmitWaitingTeamMembersInTx(ctx, tx, networkId, now)
 			changed = true
 		}, server.TxReadCommitted, server.OptNoRetry())
 	}); r != nil {

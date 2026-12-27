@@ -73,8 +73,9 @@ func TestStripeInvoiceTeamMark(t *testing.T) {
 }
 
 // The period a Team invoice buys is its base item's, though the first line is last period's
-// metered item; its further seats are the newest seat line's; overage lines are summed apart; an invoice with no base line buys no period, and
-// one whose lines were not all read is an error rather than a guess.
+// metered item; its further seats are the newest seat line's; overage lines are summed apart; an
+// invoice with no base line buys no period, and one whose lines were not all read is an error rather
+// than a guess.
 func TestStripeTeamInvoiceOf(t *testing.T) {
 	defer testSetStripeTeamPriceIds()()
 	lastStart := time.Date(2026, 10, 11, 0, 0, 0, 0, time.UTC)
@@ -111,6 +112,20 @@ func TestStripeTeamInvoiceOf(t *testing.T) {
 	)
 	connect.AssertEqual(t, stripeTeamInvoiceNetRevenue(&StripeEventInvoiceObject{Id: "in_cycle", Total: 100}, teamInvoice), model.NanoCents(0))
 
+	// a Team of before seats were sold: its metered seats are revenue, and no seats of the period
+	metered := &StripeInvoiceExpanded{Lines: &StripeLineItems{Data: []*StripeLineItem{
+		line("price_seats", 4000, period(lastStart, start)),
+		line("price_transfer", 293, period(lastStart, start)),
+		line("price_base", 10000, period(start, end)),
+	}}}
+	teamInvoice, err = stripeTeamInvoiceOf("in_metered", metered)
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, teamInvoice.hasBase, true)
+	connect.AssertEqual(t, teamInvoice.periodStart, start)
+	connect.AssertEqual(t, teamInvoice.overageAmount, int64(293))
+	connect.AssertEqual(t, teamInvoice.seats == nil, true)
+	connect.AssertEqual(t, stripeTeamInvoiceNetRevenue(&StripeEventInvoiceObject{Id: "in_metered", Total: 14293}, teamInvoice), model.UsdToNanoCents(0.7*140))
+
 	// a proration splits the base: the newest period is the one bought
 	prorated := &StripeInvoiceExpanded{Lines: &StripeLineItems{Data: []*StripeLineItem{
 		line("price_base", -500, period(lastStart, start)),
@@ -129,7 +144,7 @@ func TestStripeTeamInvoiceOf(t *testing.T) {
 	teamInvoice, err = stripeTeamInvoiceOf("in_added", added)
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, teamInvoice.hasBase, false)
-	// the checkout holds the count of the seats that were added, the invoice the rest of the period they are paid for
+	// how many there are is read from the subscription; the invoice says for how long they are paid
 	connect.AssertEqual(t, teamInvoice.seats == nil, true)
 	connect.AssertEqual(t, teamInvoice.addedSeatsStart, start.AddDate(0, 0, 15))
 	connect.AssertEqual(t, teamInvoice.addedSeatsEnd, end)
@@ -137,6 +152,7 @@ func TestStripeTeamInvoiceOf(t *testing.T) {
 
 	// the final invoice of metered usage: no period
 	final := &StripeInvoiceExpanded{Lines: &StripeLineItems{Data: []*StripeLineItem{
+		line("price_seats", 4000, period(lastStart, start)),
 		line("price_transfer", 293, period(lastStart, start)),
 	}}}
 	teamInvoice, err = stripeTeamInvoiceOf("in_final", final)

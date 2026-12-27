@@ -930,6 +930,31 @@ func (self *maildnsSetNetwork) wantScreen(ctx context.Context, t testing.TB, wha
 	}
 }
 
+// Turns mail off for the whole network on the person's phone, on the page of their mail records.
+func (self *maildnsSetNetwork) turnOffMail(ctx context.Context, t testing.TB) {
+	t.Helper()
+	page := self.phone.phone.app.OpenMailRecordsViewController(self.phone.space.GetApi())
+	defer page.Close()
+	page.Start()
+	await := func(what string, shows func(snapshot *sdk.SidecarMailRecordsSnapshot) bool) {
+		t.Helper()
+		userRecoveryWait(ctx, t, what+" on the phone of "+self.name, func() (bool, error) {
+			snapshot := page.GetSnapshot()
+			if shows(snapshot) {
+				return true, nil
+			}
+			words, err := json.Marshal(snapshot)
+			return false, errors.Join(err, fmt.Errorf("the page shows %s", words))
+		})
+	}
+	await("the button that turns mail off", func(snapshot *sdk.SidecarMailRecordsSnapshot) bool { return snapshot.CanTurnOff })
+	page.TurnOffMail()
+	await("mail off", func(snapshot *sdk.SidecarMailRecordsSnapshot) bool {
+		return snapshot.Act == sdk.SidecarMailRecordsActTurnOff && snapshot.Task != nil && snapshot.Task.State == sdk.SidecarMailTaskDone &&
+			snapshot.MailState == sdk.SidecarNetworkMailOff && snapshot.TurnedOff
+	})
+}
+
 // Every record of records that is there read ok, and nothing to say.
 func maildnsSetOk(records ...maildnsSetRecords) map[string]string {
 	states := map[string]string{}

@@ -79,8 +79,9 @@ func (self *userTierSheets) startSearch(ctx context.Context) *userTierSearch {
 	search := &userTierSearch{
 		world: self, parallel: parallel,
 		line: &sidecar.WebSearchPolicyLine{
-			Host: computetest.FakeParallelHost, Network: base.Network(), ChainId: base.ChainId(), Asset: sidecar.WebSearchAddress(base.Usdc()),
-			AssetName: computetest.FakeBaseUsdcName, AssetVersion: computetest.FakeBaseUsdcVersion, CeilingAmount: 15_000,
+			Engines: []*sidecar.WebSearchPolicyEngine{{Engine: sidecar.WebSearchEngineParallel, Host: computetest.FakeParallelHost, CeilingAmount: 15_000}},
+			Network: base.Network(), ChainId: base.ChainId(), Asset: sidecar.WebSearchAddress(base.Usdc()),
+			AssetName: computetest.FakeBaseUsdcName, AssetVersion: computetest.FakeBaseUsdcVersion,
 			Payer: sidecar.WebSearchAddress(computetest.NewFakeEvmKey(t.Name(), "search payer").Address()), SignerKey: signer.PublicKey(),
 		},
 		section: &protocol.InferCatalogSection{Name: computeservice.ComputeSearchCatalogSectionName, Body: body},
