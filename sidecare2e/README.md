@@ -172,7 +172,7 @@ Build the test from the current paired Server checkout and its normal paired Go 
 
 ```sh
 GOTOOLCHAIN=local GOPROXY=off GOSUMDB=off go test -p 1 -mod=readonly -vet=off \
-  -ldflags=-w -tags sidecar_e2e,sidecar_pending,sidecar_localstack,sidecar_testhooks \
+  -ldflags=-w -tags sidecar_e2e,sidecar_pending,sidecar_localstack,sidecar_testhooks,sidecar_native_s5 \
   -c -o "$test_binary" ./sidecare2e
 
 sidecare2e/life6-stock-private.sh run \
