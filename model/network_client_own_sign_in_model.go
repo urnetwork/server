@@ -25,16 +25,16 @@ import (
 //   - its session began with a person's sign-in (session.SessionSignedIn) and
 //     not with an API key, which may be an agent's and whose client's rows say
 //     nothing of it;
-//   - nobody ended either (decision 1584): the client is active, the session is
-//     not revoked, and no sidecar of the same app was removed. An app's own
-//     client outlives its sidecar's removal and can mint the next one, which no
-//     approval here holds back, so it reads again only after a new sign-in.
+//   - nobody ended either (decision 1584): the client is active and the session
+//     is not revoked. A removal that another device signed ends both for good,
+//     the app's own client with them (network_client_remove_signed.go), so
+//     nothing of a removed device's sign-in brings the next sidecar.
 //
 // What it cannot tell, it refuses: a token of no session, a session the store
-// does not hold, a client with no owner row, a binary that does not link MG0 and
-// MG1. An error is the caller's to refuse on.
+// does not hold, a client with no owner row, a binary that does not link MG0. An
+// error is the caller's to refuse on.
 func ClientOfOwnSignIn(ctx context.Context, byJwt *session.ByJwt, userId server.Id) (own bool, returnErr error) {
-	if !server.SidecarMg0Linked() || !server.SidecarMg1Linked() || byJwt == nil || byJwt.ClientId == nil || !byJwt.StrictExp ||
+	if !server.SidecarMg0Linked() || byJwt == nil || byJwt.ClientId == nil || !byJwt.StrictExp ||
 		byJwt.ApiKeyId != nil || byJwt.GuestMode || byJwt.LagGuest || byJwt.SessionId == nil {
 		return false, nil
 	}
@@ -61,23 +61,12 @@ func ClientOfOwnSignIn(ctx context.Context, byJwt *session.ByJwt, userId server.
 							network_client_owner.auth_key_id IS NULL AND
 							NOT network_client_owner.tagged AND
 							NOT network_client_owner.ephemeral AND
-							NOT COALESCE(parent_owner.strict_exp, false) AND
-							NOT EXISTS (
-								SELECT 1
-								FROM sidecar_identity
-								INNER JOIN sidecar_identity_binding ON sidecar_identity_binding.sidecar_id = sidecar_identity.sidecar_id
-								INNER JOIN network_client removed ON removed.client_id = sidecar_identity_binding.client_id
-								WHERE
-									sidecar_identity.network_id = $2 AND
-									sidecar_identity.status = $4 AND
-									removed.source_client_id = network_client.source_client_id
-							)
+							NOT COALESCE(parent_owner.strict_exp, false)
 					)
 				`,
 				*byJwt.ClientId,
 				byJwt.NetworkId,
 				userId,
-				SidecarIdentityStatusRevoked,
 			)
 			server.WithPgResult(result, err, func() {
 				if result.Next() {
