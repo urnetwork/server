@@ -1,0 +1,17 @@
+{{define "headline"}}YOUR INDEXER ENCLAVE WAS STARTED AGAIN{{end}}
+{{define "why"}}Sent to the sign-in email addresses of a network's owners and admins
+whenever a device starts its indexer enclave again by itself.{{end}}
+{{define "content"}}
+The enclave that receives your network's mail and answers its search had
+stopped, and one of your devices started it again without asking anyone.
+
+When: {{.When}}
+Device: {{.SidecarId}}
+Enclave: {{.EnclaveId}}
+
+A URnetwork app shows the name of the device with this ID.
+
+If none of your network's owners and admins knows the device, remove it from
+the network and stop the enclave, both in a URnetwork app. Then contact
+security@ur.io.
+{{end}}

@@ -278,13 +278,13 @@ var providerIntentShadowSampled = func() bool {
 
 // Reports whether a failed client's normal slot is decided now.
 func providerIntentDecideSlotNow() bool {
-	return Pro().EnforceConcurrentClients || providerIntentShadowSampled()
+	return ConcurrentClientsEnforced() || providerIntentShadowSampled()
 }
 
 // Shadow while enforce_concurrent_clients is false: decisions are computed and
 // counted, and nothing is refused or kicked.
 func providerIntentEnforcementMode() string {
-	if Pro().EnforceConcurrentClients {
+	if ConcurrentClientsEnforced() {
 		return "enforced"
 	}
 	return "shadow"
@@ -954,7 +954,7 @@ func applyProviderIntentState(
 	if decideSlot {
 		overLimitState := nextState
 		overLimitState.Status = ProviderIntentStatusOverLimit
-		if Pro().EnforceConcurrentClients {
+		if ConcurrentClientsEnforced() {
 			// the client's connections close with the client limit signal
 			overLimitState.LimitHolds = providerIntentLimitHoldsTurnedAway(next.LimitHolds, now)
 		}
@@ -1155,7 +1155,7 @@ func connectProviderIntent(
 			normal.Status = ProviderIntentStatusNormal
 			next = &normal
 		}
-		if next.Status != ProviderIntentStatusOverLimit || !Pro().EnforceConcurrentClients {
+		if next.Status != ProviderIntentStatusOverLimit || !ConcurrentClientsEnforced() {
 			// the connection is let in (a slot decision may still turn it
 			// away): the limit holds the client off no longer
 			admitted := *next

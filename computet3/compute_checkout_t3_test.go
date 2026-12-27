@@ -11,6 +11,7 @@ package computet3
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -26,12 +27,25 @@ import (
 type computeT3Spendable struct {
 	stateLock  sync.Mutex
 	networkIds map[operator.Id]bool
+	// the networks nobody can answer for
+	unreadNetworkIds map[operator.Id]bool
 }
 
 func (self *computeT3Spendable) Spendable(env operator.Env, ctx context.Context, networkId operator.Id) (bool, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
+	if self.unreadNetworkIds[networkId] {
+		return false, errors.New("unread")
+	}
 	return self.networkIds[networkId], nil
+}
+
+// What a test's next question about networkId finds: open, closed, or nobody to ask.
+func (self *computeT3Spendable) say(networkId server.Id, answer controller.ComputeSpendable) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.networkIds[networkId] = answer == controller.ComputeSpendableYes
+	self.unreadNetworkIds[networkId] = answer == controller.ComputeSpendableUnknown
 }
 
 func (self *computeT3Spendable) open(networkId server.Id) {
@@ -42,7 +56,7 @@ func (self *computeT3Spendable) open(networkId server.Id) {
 
 var (
 	computeT3SpendableOnce sync.Once
-	computeT3SpendableSale = &computeT3Spendable{networkIds: map[operator.Id]bool{}}
+	computeT3SpendableSale = &computeT3Spendable{networkIds: map[operator.Id]bool{}, unreadNetworkIds: map[operator.Id]bool{}}
 )
 
 // The host's Stripe, standing in: it records each session asked of it and answers one.

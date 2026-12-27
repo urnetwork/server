@@ -340,7 +340,7 @@ func TestApplyNetworkDowngradesRenewalInsideTheGraceCancels(t *testing.T) {
 
 // A lapsed Team that buys Pro after its 14 days is brought to Pro's limits: the oldest withheld RRsets are
 // served first up to Pro's dns_entries, one standing name fits Pro's tls_endpoints beside the one that expires,
-// and the web hosts stay withheld because the other records consume both quotas.
+// and the web hosts stay withheld because the other records take every DNS entry.
 func TestApplyNetworkDowngradesReleasesInOrderUnderALowerTier(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -593,8 +593,8 @@ func TestApplyNetworkDowngradesLeavesAnAbuseKill(t *testing.T) {
 	})
 }
 
-// A step down to Community keeps a custom domain within both quotas. Oldest wins even if the newer name
-// sorts first. Raising the smaller limit restores the other host without a tier change or a new CAA check.
+// A step down to Community keeps a custom domain within its DNS entries. Oldest wins even if the newer name
+// sorts first. Room for one more entry restores the other host without a tier change or a new CAA check.
 func TestApplyNetworkDowngradesCustomHostRoom(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -612,11 +612,13 @@ func TestApplyNetworkDowngradesCustomHostRoom(t *testing.T) {
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_dns_custom_host SET create_time = $1 WHERE host = $2`, now.Add(-time.Hour), "s."+world.domain))
 		})
 		world.teamGrantEnded(t, ctx, now.Add(-20*testDowngradeDay))
+		restore := Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"dns_entries": 1, "tls_endpoints": 1, "storage": 1024 * 1024 * 1024})
 		result := testDowngradePass(t, ctx, now)
 		connect.AssertEqual(t, testDowngradeEffects(result), ApplyNetworkDowngradesResult{CustomHostsWithheldCount: 1})
 		connect.AssertEqual(t, world.customHostStates(ctx), map[string]string{"a": DnsCustomHostStateWithheld, "s": sidecar.DnsCustomHostStateActive})
 		connect.AssertEqual(t, testDowngradeEffects(testDowngradePass(t, ctx, now)), ApplyNetworkDowngradesResult{})
-		defer Testing_SetSidecarLimits(NetworkTierFree, map[string]int64{"dns_entries": 2, "tls_endpoints": 2, "storage": 1024 * 1024 * 1024})()
+		// two DNS entries serve both, though the plan has one published name (owner decision 1509)
+		restore()
 		result = testDowngradePass(t, ctx, now)
 		connect.AssertEqual(t, testDowngradeEffects(result), ApplyNetworkDowngradesResult{CustomHostsReleasedCount: 1})
 		connect.AssertEqual(t, world.customHostStates(ctx), map[string]string{"a": sidecar.DnsCustomHostStateActive, "s": sidecar.DnsCustomHostStateActive})

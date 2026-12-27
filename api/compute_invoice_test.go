@@ -88,3 +88,56 @@ func TestComputeInvoiceDoesNotGrantGeneralPayments(t *testing.T) {
 		t.Fatal("a signed caller delegated another purchase")
 	}
 }
+
+// Where the network keeps its own storage the owner's own sign-in starts the invoice, in the same reply and with the
+// same checks, and nothing else does: no device, key, guest or member without the right.
+func TestComputeInvoiceTakesThePersonsSignInWhereTheNetworkKeepsItsStorage(t *testing.T) {
+	network, member, key := server.NewId(), server.NewId(), server.NewId()
+	expires := time.Date(2027, time.January, 15, 1, 0, 0, 0, time.UTC)
+	calls := 0
+	setComputeApiRead(t, &computeApiInvoice, func(args *controller.CreateCryptoPaymentIntentArgs, session *session.ClientSession) (*controller.CryptoPaymentIntentResult, error) {
+		calls++
+		return &controller.CryptoPaymentIntentResult{IntentId: "synthetic", StatusToken: "test-secret", RefundCode: "test-refund", Network: "Bitcoin", NetworkWarning: "Bitcoin only", ItemId: args.ItemId, Asset: args.Asset, Quantity: args.Quantity, Address: "example", Amount: "0.01", ExpiresAt: &expires}, nil
+	})
+	route := (&computeApiMount{settings: DefaultComputeApiMountSettings()}).route("POST", "/compute/credits/crypto")
+	for _, test := range []struct {
+		name   string
+		client func(client *session.ClientSession)
+		caller func(caller *handler.ComputeApiCaller)
+		status int
+	}{
+		{name: "the owner", status: 200},
+		{name: "an API key", client: func(client *session.ClientSession) { client.ApiKeyAuthenticated = true }, caller: func(caller *handler.ComputeApiCaller) { caller.ApiKey = true }, status: 403},
+		{name: "a key that the caller doesn't tell", client: func(client *session.ClientSession) { client.ApiKeyAuthenticated = true }, status: 503},
+		{name: "a sign-in that a key made", client: func(client *session.ClientSession) { client.ByJwt.ApiKeyId = &key }, caller: func(caller *handler.ComputeApiCaller) { caller.ApiKey = true }, status: 403},
+		{name: "a guest", client: func(client *session.ClientSession) { client.ByJwt.GuestMode = true }, status: 503},
+		{name: "an identity nobody signed", client: func(client *session.ClientSession) { client.UnsignedIdentity = true }, status: 503},
+		{name: "a member", caller: func(caller *handler.ComputeApiCaller) { caller.Role = bridge.MemberRole_MEMBER_ROLE_MEMBER }, status: 403},
+		{name: "another network's", caller: func(caller *handler.ComputeApiCaller) { caller.NetworkId = server.NewId() }, status: 503},
+		{name: "a device's token", client: func(client *session.ClientSession) {
+			client.ByJwt = client.ByJwt.Client(server.NewId(), server.NewId())
+		}, caller: func(caller *handler.ComputeApiCaller) {
+			device := server.NewId()
+			caller.Credential, caller.SidecarId, caller.MemberId = handler.ComputeApiCredentialSidecar, &device, nil
+		}, status: 403},
+		{name: "a device's token behind the owner's caller", client: func(client *session.ClientSession) {
+			client.ByJwt = client.ByJwt.Client(server.NewId(), server.NewId())
+		}, status: 503},
+		{name: "a network whose storage is with us", caller: func(caller *handler.ComputeApiCaller) { caller.Community = false }, status: 403},
+	} {
+		client := &session.ClientSession{ByJwt: session.NewByJwt(network, member, "invoice", false, false)}
+		caller := &handler.ComputeApiCaller{Credential: handler.ComputeApiCredentialNetwork, NetworkId: network, MemberId: &member, Role: bridge.MemberRole_MEMBER_ROLE_OWNER, Community: true, CommunityOwnerSignedIn: true}
+		if test.client != nil {
+			test.client(client)
+		}
+		if test.caller != nil {
+			test.caller(caller)
+		}
+		calls = 0
+		computeApiBindInvoice(client, caller)
+		answer := route.Serve(t.Context(), caller, nil, []byte(`{"asset":"btc","quantity":2}`))
+		if answer.Status != test.status || (calls == 1) != (test.status == 200) || strings.Contains(string(answer.Body), "test-") {
+			t.Errorf("%s: %d %s after %d calls", test.name, answer.Status, answer.Body, calls)
+		}
+	}
+}

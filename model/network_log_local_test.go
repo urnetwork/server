@@ -62,23 +62,16 @@ func TestNetworkLogLocal(t *testing.T) {
 		Testing_CreateNetwork(ctx, free, "log-local-free", server.NewId())
 		testNetworkLogLocalSidecar(t, ctx, free, now.Add(-time.Hour))
 
-		// off, every log is api's
+		// a free network: local from its first day, outside a grace until a head stands
 		local, inGrace, err := NetworkLogLocal(ctx, free)
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, local, false)
-		connect.AssertEqual(t, inGrace, false)
-		connect.AssertEqual(t, ConfigLogAppendLocalCheck(ctx, free), nil)
-		connect.AssertEqual(t, ConfigLogBaseOneLocalCheck(ctx, free), nil)
-
-		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true})()
-
-		// a free network: local, outside a grace until a head stands
-		local, inGrace, err = NetworkLogLocal(ctx, free)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, local, true)
 		connect.AssertEqual(t, inGrace, false)
 		if refusal := ConfigLogReadLocalCheck(ctx, free); refusal == nil || refusal.(*ConfigLogError).Code != ConfigLogCodeLocalStore {
 			t.Fatalf("a free network's read outside a grace: %v", refusal)
+		}
+		for what, refusal := range map[string]error{"an append": ConfigLogAppendLocalCheck(ctx, free), "base 1": ConfigLogBaseOneLocalCheck(ctx, free)} {
+			testingRefusedAsLocalStore(t, what, refusal)
 		}
 		chain := sha256.Sum256([]byte("head"))
 		if _, err := AdvanceNetworkAclHead(ctx, free, 3, chain[:], false); err != nil {
@@ -91,7 +84,7 @@ func TestNetworkLogLocal(t *testing.T) {
 		connect.AssertEqual(t, inGrace, false)
 		connect.AssertEqual(t, ConfigLogAppendLocalCheck(ctx, free), nil)
 		connect.AssertEqual(t, ConfigLogBaseOneLocalCheck(ctx, free), nil)
-		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true, MoveHome: true})()
+		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{MoveHome: true})()
 		testingLogMoved(t, ctx, free)
 		local, inGrace, err = NetworkLogLocal(ctx, free)
 		connect.AssertEqual(t, err, nil)

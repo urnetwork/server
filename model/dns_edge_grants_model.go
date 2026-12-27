@@ -39,7 +39,7 @@ package model
 //	          each one journal row a transition in a transaction of its own, since §7.9 commits by a conditional
 //	          PUT and has no transaction to join
 //	community D-DNS-13 (owner decision 816): a Community network, one with no network_acl_head row that keeps its own
-//	          storage, Pro without a compute plan among them, while Community's rules hold at api
+//	          storage, Pro without a compute plan among them
 //	          (dns_zone_model.go's dnsZoneVerificationWithQuery), has no projection, so no grant reaches dns: its * and @ carry A and AAAA while it holds network_verified, with
 //	          no grant or registration behind them, and no Team scope. Every write of its zone sets both from the
 //	          verification (ensureNetworkZoneInTx), the verification refresh reconciles them where it reconciles
@@ -457,7 +457,7 @@ func SetDnsEdgePublishedSource(source DnsEdgePublishedSource) (remove func()) {
 
 // Tunables of the hourly pass.
 type DnsEdgeRecordsReconcileSettings struct {
-	// Networks read from network_acl_head, and from the root's zones with no log where Community's rules hold, and
+	// Networks read from network_acl_head, and from the root's zones with no log, and
 	// their zones' flags, at a time. Non-positive reads one at a time.
 	NetworkBatchCount int
 	// The most networks one run reads; past it the run answers where it stopped and the next run resumes there.
@@ -517,17 +517,11 @@ type dnsEdgeRecordsNetwork struct {
 	head      bool
 }
 
-// The pass's networks after afterNetworkId in id order, at most limit: those with a log (network_acl_head), and where
-// community, every network with a zone in root and no log. Each side reads at most limit rows in its own key's order,
-// so a page reads at most twice limit however many networks there are.
-func dnsEdgeRecordsNetworks(ctx context.Context, root string, afterNetworkId server.Id, limit int, community bool) []*dnsEdgeRecordsNetwork {
+// The pass's networks after afterNetworkId in id order, at most limit: those with a log (network_acl_head), and every
+// network with a zone in root and no log. Each side reads at most limit rows in its own key's order, so a page reads
+// at most twice limit however many networks there are.
+func dnsEdgeRecordsNetworks(ctx context.Context, root string, afterNetworkId server.Id, limit int) []*dnsEdgeRecordsNetwork {
 	networks := []*dnsEdgeRecordsNetwork{}
-	if !community {
-		for _, networkId := range tlsPublishedNamesNetworks(ctx, afterNetworkId, false, limit) {
-			networks = append(networks, &dnsEdgeRecordsNetwork{networkId: networkId, head: true})
-		}
-		return networks
-	}
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
 			ctx,
@@ -601,10 +595,9 @@ func syncDnsCommunityEdgeZone(ctx context.Context, networkId server.Id, root str
 // for none, so the run stops there and is tried again. A zone's own write that fails is logged and counted, and the
 // run goes on. A binary that links no zones, or a process that serves no root, reads nothing.
 //
-// Where Community's rules hold at api (NetworkLogLocalSettings.CommunityLocal) the walk takes, in the same id order,
-// each zone in root of a network with no log, and writes its * and @ from the network's verification where they no
-// longer follow it (syncDnsCommunityEdgeZone; the file header's community row): such a zone needs no source, but it
-// is walked only by a run that has one, as one walk with one cursor.
+// The walk takes, in the same id order, each zone in root of a network with no log, and writes its * and @ from the
+// network's verification where they no longer follow it (syncDnsCommunityEdgeZone; the file header's community row):
+// such a zone needs no source, but it is walked only by a run that has one, as one walk with one cursor.
 func ReconcileDnsEdgeRecords(
 	ctx context.Context,
 	now time.Time,
@@ -622,7 +615,6 @@ func ReconcileDnsEdgeRecords(
 	}
 	source := *sourcePointer
 	root = dnsLabelRoot(root)
-	community := GetNetworkLogLocalSettings().CommunityLocal
 	after := server.Id{}
 	if afterNetworkId != nil {
 		after = *afterNetworkId
@@ -636,7 +628,7 @@ func ReconcileDnsEdgeRecords(
 			result.AfterNetworkId = &stopped
 			return result, nil
 		}
-		networks := dnsEdgeRecordsNetworks(ctx, root, after, limit, community)
+		networks := dnsEdgeRecordsNetworks(ctx, root, after, limit)
 		if len(networks) == 0 {
 			return result, nil
 		}

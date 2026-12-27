@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/stripe/stripe-go/v85"
+	"github.com/urnetwork/glog"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	sidecarcontroller "github.com/urnetwork/sidecar/controller"
@@ -40,6 +41,8 @@ const (
 	computeStripePaygoBillAt   = "compute_bill_at_nano_usd"
 	computeStripePaygoPrevious = "compute_previous_setup"
 	computeStripePaygoTeam     = "compute_team_subscription"
+	// on a personal subscription, the setup's session that it was made for
+	computeStripePaygoSetup = "compute_setup"
 )
 
 // A network which no longer has a Team subscription must never send usage
@@ -115,6 +118,13 @@ func (self *ComputeServerStripe) PaygoCheckout(ctx context.Context, change *side
 				return "", sidecarcontroller.ErrComputePaygoUnavailable
 			}
 			customerId = current.CustomerId
+			if unpaid, err := self.paygoEndedUnpaid(ctx, client, current); err != nil || unpaid {
+				if err == nil {
+					// a setup finished now could not be used (paygoSetup)
+					err = sidecarcontroller.ErrComputePaygoSuspended
+				}
+				return "", err
+			}
 		}
 	}
 	if account.SubscriptionId != "" {
@@ -138,6 +148,78 @@ func (self *ComputeServerStripe) PaygoCheckout(ctx context.Context, change *side
 		return "", ErrComputeStripeConfig
 	}
 	return session.URL, nil
+}
+
+// Whether current's personal subscription ended at Stripe with blocks that no
+// invoice has paid for.
+func (self *ComputeServerStripe) paygoEndedUnpaid(ctx context.Context, client *stripe.Client, current *sidecarmodel.ComputePaygoBilling) (bool, error) {
+	unpaid, err := sidecarcontroller.ComputePaygoUnpaid(self.deps.Env(), ctx, current.NetworkId)
+	if err != nil || unpaid <= 0 || current.StripeSub == "" {
+		return false, err
+	}
+	sub, err := client.V1Subscriptions.Retrieve(ctx, current.StripeSub, nil)
+	if err != nil {
+		return false, err
+	}
+	return stripeSubscriptionTerminal(string(sub.Status)), nil
+}
+
+// The customer's own pay as you go subscriptions for the network that Stripe
+// still bills, a Team's never among them.
+func (self *ComputeServerStripe) paygoSubscriptions(ctx context.Context, client *stripe.Client, customerId string, networkId server.Id) ([]*stripe.Subscription, error) {
+	subs := []*stripe.Subscription{}
+	for sub, err := range client.V1Subscriptions.List(ctx, &stripe.SubscriptionListParams{Customer: stripe.String(customerId)}).All(ctx) {
+		if err != nil {
+			return nil, err
+		}
+		if sub.Metadata[computeStripePaygo] == "1" && sub.Metadata[computeStripeMetadataNetwork] == networkId.String() &&
+			!stripeSubscriptionTerminal(string(sub.Status)) {
+			subs = append(subs, sub)
+		}
+	}
+	return subs, nil
+}
+
+// Ends the subscriptions that finished setups made and that can never be used:
+// session's own, once session is answered for good, and one older than the
+// subscription in use, whose setup a later one has outrun. Each would bill the
+// same usage a second time. One made after the subscription in use stays: its
+// setup may yet be applied.
+func (self *ComputeServerStripe) paygoEndUnused(ctx context.Context, networkId server.Id, session *stripe.CheckoutSession) error {
+	if session.ID == "" || session.Customer == nil || session.Customer.ID == "" {
+		return nil
+	}
+	client, err := self.client()
+	if err != nil {
+		return err
+	}
+	subs, err := self.paygoSubscriptions(ctx, client, session.Customer.ID, networkId)
+	if err != nil {
+		return err
+	}
+	applied, err := sidecarcontroller.ComputePaygoRead(self.deps.Env(), ctx, networkId)
+	if err != nil {
+		return err
+	}
+	used := func(sub *stripe.Subscription) bool {
+		return applied != nil && !applied.Team && applied.StripeSub == sub.ID
+	}
+	since := int64(0)
+	for _, sub := range subs {
+		if used(sub) {
+			since = sub.Created
+		}
+	}
+	for _, sub := range subs {
+		if used(sub) || sub.Metadata[computeStripePaygoSetup] != session.ID && since <= sub.Created {
+			continue
+		}
+		glog.Infof("[compute]stripe subscription %s of an unused setup is ended\n", sub.ID)
+		if err := self.CancelSubscription(ctx, sub.ID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Verify the configured price and billing mode. The item threshold is in
@@ -169,21 +251,69 @@ func computePaygoItem(sub *stripe.Subscription, priceId string) (string, error) 
 	return id, nil
 }
 
+// A finished setup's session names no network, payer or limits of ours, or
+// another customer than it was opened for.
+var errComputeStripePaygoSession = errors.New("compute stripe: no pay as you go setup of ours")
+
+// Answers a finished setup. One that no repeat of its event could apply is
+// done with: an alarm tells of it, and the network's pages say why it isn't
+// used. Any other error, as an unpaid invoice or a payer who may not buy now,
+// can pass, so it has Stripe deliver the event again. finished is the event's
+// time in Unix seconds, the same at every delivery, 0 for none.
+func (self *ComputeServerStripe) paygoSetupFinished(ctx context.Context, session *stripe.CheckoutSession, finished int64) error {
+	env := self.deps.Env()
+	err := self.paygoSetup(ctx, session)
+	refusal := sidecarmodel.ComputePaygoRefusalNone
+	switch {
+	case errors.Is(err, errComputeStripePaygoSession):
+	case errors.Is(err, sidecarcontroller.ErrComputePaygoChanged):
+		refusal = sidecarmodel.ComputePaygoRefusalChanged
+	case errors.Is(err, sidecarcontroller.ErrComputePaygoCard):
+		refusal = sidecarmodel.ComputePaygoRefusalCard
+	case err != nil:
+		return err
+	}
+	networkId, networkErr := server.ParseId(session.Metadata[computeStripeMetadataNetwork])
+	if networkErr == nil {
+		// before the event is answered for good: a failure has Stripe deliver it
+		// again
+		if endErr := self.paygoEndUnused(ctx, networkId, session); endErr != nil {
+			return endErr
+		}
+	}
+	if err != nil {
+		sidecarcontroller.ComputeRaiseAlarm(env, ComputeAlarmPaygoSetupUnused)
+		glog.Errorf("[compute]stripe setup %s isn't used: %s\n", session.ID, err)
+		if refusal == sidecarmodel.ComputePaygoRefusalNone {
+			return nil
+		}
+	}
+	if networkErr != nil {
+		return networkErr
+	}
+	finishTime := time.Unix(finished, 0)
+	if finished <= 0 {
+		clock, err := env.Clock()
+		if err != nil {
+			return err
+		}
+		finishTime = clock.Now()
+	}
+	return sidecarcontroller.ComputePaygoSetupEnded(env, ctx, self.deps.Ledger, networkId, refusal, finishTime)
+}
+
 // Complete the same setup idempotently. A Team receives only a new item or
 // a threshold edit on that item. A personal network gets its own subscription.
 func (self *ComputeServerStripe) paygoSetup(ctx context.Context, session *stripe.CheckoutSession) error {
 	if session.ID == "" || session.Mode != stripe.CheckoutSessionModeSetup || session.Status != stripe.CheckoutSessionStatusComplete ||
 		session.SetupIntent == nil || session.SetupIntent.ID == "" || session.Customer == nil || session.Customer.ID == "" {
-		return sidecarcontroller.ErrComputePaygoArgs
+		return errComputeStripePaygoSession
 	}
 	meta := session.Metadata
-	networkId, err := server.ParseId(meta[computeStripeMetadataNetwork])
-	if err != nil {
-		return err
-	}
-	memberId, err := server.ParseId(meta[computeStripeMetadataMember])
-	if err != nil {
-		return err
+	networkId, networkErr := server.ParseId(meta[computeStripeMetadataNetwork])
+	memberId, memberErr := server.ParseId(meta[computeStripeMetadataMember])
+	if networkErr != nil || memberErr != nil {
+		return errComputeStripePaygoSession
 	}
 	env := self.deps.Env()
 	settings := self.deps.Ledger
@@ -195,8 +325,11 @@ func (self *ComputeServerStripe) paygoSetup(ctx context.Context, session *stripe
 		return nil
 	}
 	previous := meta[computeStripePaygoPrevious]
-	if current.SetupBinding() != previous || current != nil && (current.InvoiceFailed || current.State == sidecarmodel.ComputePaygoStateSuspended) {
-		return sidecarcontroller.ErrComputePaygoArgs
+	if current.SetupBinding() != previous {
+		return sidecarcontroller.ErrComputePaygoChanged
+	}
+	if current != nil && (current.InvoiceFailed || current.State == sidecarmodel.ComputePaygoStateSuspended) {
+		return sidecarcontroller.ErrComputePaygoSuspended
 	}
 	account, err := self.paygoAccount(ctx, networkId, memberId)
 	if err != nil {
@@ -204,7 +337,8 @@ func (self *ComputeServerStripe) paygoSetup(ctx context.Context, session *stripe
 	}
 	team := account.SubscriptionId != ""
 	if meta[computeStripePaygoTeam] != account.SubscriptionId || team && account.CustomerId != session.Customer.ID {
-		return sidecarcontroller.ErrComputePaygoArgs
+		// the network became a Team, or has another Team subscription
+		return sidecarcontroller.ErrComputePaygoChanged
 	}
 	billing := &sidecarmodel.ComputePaygoBilling{
 		ComputePaygo: sidecarmodel.ComputePaygo{NetworkId: networkId, State: sidecarmodel.ComputePaygoStateOn},
@@ -213,7 +347,7 @@ func (self *ComputeServerStripe) paygoSetup(ctx context.Context, session *stripe
 	for key, amount := range map[string]*int64{computeStripeMetadataBelow: &billing.ThresholdNanoUsd, computeStripePaygoBillAt: &billing.BillAtNanoUsd, computeStripeMetadataMonthMax: &billing.CapNanoUsd} {
 		value, err := strconv.ParseInt(meta[key], 10, 64)
 		if err != nil || value <= 0 {
-			return sidecarcontroller.ErrComputePaygoArgs
+			return errComputeStripePaygoSession
 		}
 		*amount = value
 	}
@@ -234,16 +368,22 @@ func (self *ComputeServerStripe) paygoSetup(ctx context.Context, session *stripe
 	if err != nil {
 		return err
 	}
-	if intent.Status != stripe.SetupIntentStatusSucceeded || intent.Customer == nil || intent.Customer.ID != billing.CustomerId ||
-		intent.PaymentMethod == nil || intent.PaymentMethod.ID == "" {
+	switch {
+	case intent.Customer == nil || intent.Customer.ID != billing.CustomerId:
+		return errComputeStripePaygoSession
+	case intent.Status == stripe.SetupIntentStatusCanceled:
+		return sidecarcontroller.ErrComputePaygoCard
+	case intent.Status != stripe.SetupIntentStatusSucceeded:
 		return sidecarcontroller.ErrComputePaygoArgs
+	case intent.PaymentMethod == nil || intent.PaymentMethod.ID == "":
+		return sidecarcontroller.ErrComputePaygoCard
 	}
 	fingerprint, err := self.CardFingerprint(ctx, intent.PaymentMethod.ID)
 	if err != nil {
 		return err
 	}
 	if fingerprint == "" {
-		return sidecarcontroller.ErrComputePaygoArgs
+		return sidecarcontroller.ErrComputePaygoCard
 	}
 	billing.PayerHash, err = sidecarcontroller.ComputePayerHash(self.deps.Secrets(), sidecarcontroller.ComputePayerStripeCard, fingerprint)
 	if err != nil {
@@ -264,22 +404,51 @@ func (self *ComputeServerStripe) paygoSetup(ctx context.Context, session *stripe
 		return ErrComputeStripeConfig
 	}
 	threshold := billing.BillAtNanoUsd / block
+	var standing *stripe.Subscription
+	if subscriptionId != "" {
+		standing, err = client.V1Subscriptions.Retrieve(ctx, subscriptionId, nil)
+		if err != nil {
+			return err
+		}
+		if !team && stripeSubscriptionTerminal(string(standing.Status)) {
+			// an ended subscription never bills again: the setup starts another
+			// one, once the blocks of the ended one are paid
+			unpaid, err := sidecarcontroller.ComputePaygoUnpaid(env, ctx, networkId)
+			if err != nil {
+				return err
+			}
+			if 0 < unpaid {
+				return sidecarcontroller.ErrComputePaygoSuspended
+			}
+			subscriptionId = ""
+		}
+	}
 	var sub *stripe.Subscription
 	key := "compute_meter_" + session.ID
 	if subscriptionId == "" {
+		// one that an earlier delivery made stands: Stripe forgets an idempotency
+		// key before it stops to repeat an event
+		made, err := self.paygoSubscriptions(ctx, client, billing.CustomerId, networkId)
+		if err != nil {
+			return err
+		}
+		for _, one := range made {
+			if one.Metadata[computeStripePaygoSetup] == session.ID {
+				sub = one
+			}
+		}
+	}
+	if subscriptionId == "" && sub == nil {
 		params := &stripe.SubscriptionCreateParams{
 			Customer: stripe.String(billing.CustomerId), DefaultPaymentMethod: stripe.String(intent.PaymentMethod.ID),
-			Metadata: map[string]string{ComputeStripeMetadataCompute: computeStripeMetadataVersion, computeStripePaygo: "1", computeStripeMetadataNetwork: networkId.String()},
+			Metadata: map[string]string{ComputeStripeMetadataCompute: computeStripeMetadataVersion, computeStripePaygo: "1", computeStripeMetadataNetwork: networkId.String(),
+				computeStripePaygoSetup: session.ID},
 			Items: []*stripe.SubscriptionCreateItemParams{{Price: stripe.String(priceId),
 				BillingThresholds: &stripe.SubscriptionCreateItemBillingThresholdsParams{UsageGTE: stripe.Int64(threshold)}}},
 		}
 		params.SetIdempotencyKey(key)
 		sub, err = client.V1Subscriptions.Create(ctx, params)
-	} else {
-		standing, err := client.V1Subscriptions.Retrieve(ctx, subscriptionId, nil)
-		if err != nil {
-			return err
-		}
+	} else if subscriptionId != "" {
 		if standing.Customer == nil || standing.Customer.ID != billing.CustomerId || standing.Status != stripe.SubscriptionStatusActive ||
 			team && (!stripeTeamMarked(standing.Metadata) || standing.Metadata[stripeMetadataNetworkId] != networkId.String()) ||
 			!team && (standing.Metadata[computeStripePaygo] != "1" || standing.Metadata[computeStripeMetadataNetwork] != networkId.String()) {

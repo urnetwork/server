@@ -32,7 +32,6 @@ func TestSmtpRoutesOfANetworkThatKeepsItsOwnLog(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
 		self := newRouteAccessDbFixture(tb, ctx)
 		defer server.Testing_PushSidecarConfig(fmt.Sprintf(
 			"sidecar:\n  preview_networks: [%q]\n  smtpedge: {enabled: true, networks: [%q]}\n",

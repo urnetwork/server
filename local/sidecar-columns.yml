@@ -213,6 +213,14 @@ tables:
       inside_time: api-13
       network_id: api-13
       outside_time: api-13
+  # the day a network's plan ended (owner decision 1504), a group of its own
+  network_plan_end:
+    group: plan-end
+    columns:
+      chosen: api-13
+      network_id: api-13
+      plan_end_time: api-13
+      unpaid_time: api-13
   network_acl_ack:
     group: MG2
     columns:
@@ -718,10 +726,12 @@ tables:
       network_id: api-3
       pending: api-3
       reauth_deadline: api-3
+      removal_wait_time: api-3
       rights: api-3
       role: api-3
       seat_wait_pending: api-3
       seat_wait_time: api-3
+      suspend_time: api-3
       user_id: api-3
   network_invite:
     group: MG6
@@ -1541,6 +1551,15 @@ tables:
       resume_staff_id: compute-3
       resume_time: compute-3
       version: compute-3
+  # the times in which nothing could spend a network's credit (DESIGN-COMPUTE §48.7)
+  compute_credit_closed:
+    group: MG-C1
+    columns:
+      end_time: compute-3
+      extended_days: compute-3
+      network_id: compute-3
+      seen_time: compute-3
+      start_time: compute-3
   # DESIGN-COMPUTE §14.4's MG-C3, ENC's part (ENC-M14-04), registered from sidecar/model's
   # compute_enclave_migrations.go: each incarnation's lifecycle row and its transition events, under compute-4
   compute_enclave:

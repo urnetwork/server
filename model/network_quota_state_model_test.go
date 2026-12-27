@@ -152,6 +152,12 @@ func TestQuotaOverLimitDarkKeepsSpent(t *testing.T) {
 		connect.AssertEqual(t, len(overLimit.SpentNetworkIdRefusals), 2)
 		_, ok := overLimit.SpentNetworkIdRefusals[connect.Id(over)]
 		connect.AssertEqual(t, ok, false)
+
+		// a closed plan_limits lifts the storage refusals, and no spent network's, which is money
+		defer server.Testing_PushSidecarConfig("sidecar: {plan_limits: {enabled: false}}")()
+		overLimit = testingOverLimit(t, ctx)
+		connect.AssertEqual(t, len(overLimit.StorageNetworkIdRefusals), 0)
+		connect.AssertEqual(t, len(overLimit.SpentNetworkIdRefusals), 2)
 	})
 }
 

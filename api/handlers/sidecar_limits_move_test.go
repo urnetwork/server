@@ -40,7 +40,6 @@ func TestSidecarLimitsRouteSaysWhatAMoveWaitsFor(t *testing.T) {
 			t.Error("a move is open with storage_move off")
 		}
 		func() {
-			defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
 			defer server.Testing_PushSidecarConfig("sidecar:\n  storage_move: {enabled: true}\n")()
 			if !read().StorageMoveOpen {
 				t.Error("no move is open with storage_move on")

@@ -705,6 +705,14 @@ func stripeDunningProcessInvoice(
 	if outcome.CustomerId == "" {
 		outcome.CustomerId = stripeIdFromRaw(sub.Customer)
 	}
+	if computeStripeMarked(sub.Metadata) {
+		// a compute plan or pay as you go, whose own events tell of a failed
+		// invoice (compute_stripe_renew.go) and of a paid one: a failure
+		// recorded here would stay. One moved over from Pro keeps the checkout
+		// session that names its network
+		outcome.Skip = "a compute subscription"
+		return outcome, nil
+	}
 	outcome.Team = stripeTeamMarked(sub.Metadata)
 	if invoice.Status == "open" && stripeSubscriptionRetrying(sub.Status) {
 		// a payment waiting on the bank's check owes a notice before Stripe

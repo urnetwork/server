@@ -250,9 +250,6 @@ type ComputeNetworkBilling struct {
 // Team conversion replaces admin_user_id with a synthetic owner of record in
 // the transaction that adds network_team. It must never become a payer.
 func ReadComputeNetworkBilling(ctx context.Context, networkId server.Id) (billing ComputeNetworkBilling) {
-	if !GetNetworkLogLocalSettings().CommunityLocal {
-		return ComputeNetworkBilling{Tier: ReadNetworkTier(ctx, networkId, nil), Team: NetworkIsTeam(ctx, networkId)}
-	}
 	server.Tx(ctx, func(tx server.PgTx) {
 		billing = ComputeNetworkBilling{
 			Community: ReadNetworkKeepsOwnStorage(ctx, networkId, tx),

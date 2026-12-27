@@ -445,6 +445,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /network/audit-webhook":                   routeAccessNetwork,  // sends a team's admin events to a SIEM (§7.11), the Owner's by its role gate
 	"GET /sidecar/availability":                     routeAccessNetwork,  // the signed-in network's rollout (AN-2). The handler also refuses API keys.
 	"POST /sidecar/cloud-invite":                    routeAccessClient,   // a proved device of the same member (QD-2030)
+	"POST /sidecar/enclave-invite":                  routeAccessClient,   // an Owner's or Admin's proved device, for the indexer enclave it started (DESIGN-COMPUTE 11.10)
 	"POST /sidecar/bind":                            routeAccessClient,   // appends the bearer's own client generation (§5.15)
 	"GET /sidecar/identity/([^/]+)":                 routeAccessClient,   // a sidecar of the caller's network (§5.15)
 	"GET /sidecar/identity":                         routeAccessClient,   // ?client_id=: the sidecar a client of the caller's network binds
@@ -675,6 +676,7 @@ var strictExpRoutes = map[string]bool{
 	// §5.15's sidecar routes (CORE-M1-06)
 	"POST /sidecar/bind":               true,
 	"POST /sidecar/cloud-invite":       true,
+	"POST /sidecar/enclave-invite":     true,
 	"GET /sidecar/identity/([^/]+)":    true,
 	"GET /sidecar/identity":            true,
 	"GET /sidecar/signing-key/([^/]+)": true,
@@ -808,9 +810,10 @@ var forwardOnlyRoutes = map[string]bool{
 // POST /oauth/token's exchange checks its own proof of its subject
 // token (oauth/exchange.go).
 var strictExpProofRoutes = map[string]bool{
-	"POST /sidecar/cloud-invite": true,
-	"GET /auth/refresh":          true,
-	"POST /network/auth-client":  true,
+	"POST /sidecar/cloud-invite":   true,
+	"POST /sidecar/enclave-invite": true,
+	"GET /auth/refresh":            true,
+	"POST /network/auth-client":    true,
 }
 
 // The only routes an agent key authenticates on (session/agent_key_route.go).

@@ -116,6 +116,7 @@ func TestNetworkNoticesUseTransactionalStreams(t *testing.T) {
 		"security_auth_key_changed":          accountEmailClassSecurity,
 		"security_network_authority_changed": accountEmailClassSecurity,
 		"security_recovery_code_used":        accountEmailClassSecurity,
+		"indexer_restarted":                  accountEmailClassSecurity,
 		"compute_notice":                     accountEmailClassBilling,
 		"storage_grace_warning":              accountEmailClassBilling,
 		"team_seat_wait":                     accountEmailClassBilling,

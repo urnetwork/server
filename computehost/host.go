@@ -297,6 +297,7 @@ func NewHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSetti
 		ServiceLog:          serviceLog,
 		Log:                 hostLogger{},
 		DirectUsd:           deps.DirectUsd,
+		DeviceRoom:          networkDeviceRoom,
 
 		AdmissionsPersistence: deps.AdmissionsPersistence,
 	})
@@ -308,6 +309,16 @@ func NewHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSetti
 		glog.Errorf("[compute]not ready without %s\n", strings.Join(self.missing, "; "))
 	}
 	return self, nil
+}
+
+// The network's connected devices as the connection's own gate counts them, for the broker's check before it starts an
+// enclave. Nil where they aren't known, which refuses nobody.
+func networkDeviceRoom(ctx context.Context, networkId sidecar.Id, without []sidecar.Id) (*computeservice.ComputeDeviceRoom, error) {
+	room := model.NetworkDeviceRoom(ctx, networkId, without)
+	if !room.Known {
+		return nil, nil
+	}
+	return &computeservice.ComputeDeviceRoom{Limit: room.Limit, Connected: room.Connected, Upgrade: room.Upgrade}, nil
 }
 
 // Whether this binary links a compute group: server's markers.
@@ -592,18 +603,14 @@ func newHostAuthState(ctx context.Context, host *sidecar.ServiceHost, computeSet
 	return computeservice.NewComputeAuthStateWithOwners(cache, checker, owners, hostCheckComputeTier, host.Clock), closeAll, nil
 }
 
-// Whether a network keeps its log in a local store as the broker judges it (D-CACL-9; owner decision 816): only while
-// model's Community switch is on (NetworkLogLocalSettings.CommunityLocal), and then for a network that keeps its own
-// storage, Community's or Pro's without a compute plan (model.ReadNetworkKeepsOwnStorage; §11.13.1), a downgrade's
-// grace included, since the broker is a gate outside evs and gkm (question storage-plan-gates-in-grace).
-// A compute plan's network whose own devices still hold its log is local too, by what Postgres knows of it, so what
-// it pays for runs and counts to its owner until api adopts the log. A Team's is not: its callers are answered 503,
-// since no entry 0 stands at proj/, and none is sold to such a network (model.NetworkPlanSaleCheck). Each load reads
-// this at the source.
+// Whether a network keeps its log in a local store as the broker judges it (D-CACL-9; owner decision 816): a network
+// that keeps its own storage, Community's or Pro's without a compute plan (model.ReadNetworkKeepsOwnStorage;
+// §11.13.1), a downgrade's grace included, since the broker is a gate outside evs and gkm (question
+// storage-plan-gates-in-grace). A compute plan's network whose own devices still hold its log is local too, by what
+// Postgres knows of it, so what it pays for runs and counts to its owner until api adopts the log. A Team's is not:
+// its callers are answered 503, since no entry 0 stands at proj/, and none is sold to such a network
+// (model.NetworkPlanSaleCheck). Each load reads this at the source.
 func hostLocalStore(ctx context.Context, networkId sidecar.Id) (local bool, returnErr error) {
-	if !model.GetNetworkLogLocalSettings().CommunityLocal {
-		return false, nil
-	}
 	if r := server.HandleError(func() {
 		local = model.ReadNetworkKeepsOwnStorage(ctx, server.Id(networkId), nil)
 	}); r != nil {
@@ -621,9 +628,6 @@ func hostCheckComputeTier(ctx context.Context, networkId sidecar.Id, communityOw
 			return computeservice.ComputeAuthUnknown
 		}
 		return computeservice.ComputeAuthAllowed
-	}
-	if !model.GetNetworkLogLocalSettings().CommunityLocal {
-		return computeservice.ComputeAuthUnknown
 	}
 	var billing model.ComputeNetworkBilling
 	if r := server.HandleError(func() {

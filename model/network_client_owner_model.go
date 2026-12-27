@@ -899,12 +899,14 @@ func enrollNetworkClientWithSettings(
 			return nil, newNetworkEnrollRefusal(http.StatusForbidden, NetworkEnrollCodeNoGenesis, "The network has no genesis yet.")
 		}
 	}
-	// an early refusal once the network's connected sidecars fill its limit. It
+	// an early refusal once the network's connected devices fill its limit,
+	// before an admission is posted: what enrolls here is a device of its own, a
+	// computer with ur alone or one in the cloud (owner decision 1515). It
 	// reserves nothing: the cap holds at connect, whose gate counts and adds in
-	// one step (AdmitSidecarClient), so enrollments racing below the limit each
+	// one step (AdmitNetworkPeer), so enrollments racing below the limit each
 	// mint a client the gate then judges
-	if refusal := SidecarClientsExceeded(ctx, key.networkId); refusal != nil {
-		return nil, NewQuotaRefusalError(refusal)
+	if room := NetworkDeviceRoom(ctx, key.networkId, nil); !room.Fits(1) {
+		return nil, NewQuotaRefusalError(room.Refusal())
 	}
 	// the creator's sign-in, for every key, tagged and ephemeral ones included:
 	// the mint runs on it, and in a team it is the creator's live membership
@@ -985,6 +987,10 @@ func enrollNetworkClientWithSettings(
 	}
 	if result == nil || result.Error != nil {
 		switch {
+		case result != nil && result.Error.quotaRefusal() != nil:
+			// the limit filled since the check above, or the network made as many
+			// clients as it may
+			return nil, NewQuotaRefusalError(result.Error.quotaRefusal())
 		case result != nil && result.Error.ClientLimitExceeded:
 			return nil, &NetworkEnrollRefusal{Status: http.StatusTooManyRequests, Code: NetworkEnrollCodeRefused, Message: "The network is at its client limit."}
 		case result != nil && result.Error.Code == clientStrictExpNotPreviewCode:

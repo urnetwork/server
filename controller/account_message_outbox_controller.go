@@ -95,6 +95,12 @@ var accountMessageTemplates = map[string]func() Template{
 	(&SecurityNetworkAuthorityChangedTemplate{}).Name(): func() Template {
 		return &SecurityNetworkAuthorityChangedTemplate{}
 	},
+	// a start of the network's indexer enclave that no person asked for, written
+	// by the model with the start (model/compute_indexer_notice_model.go); email
+	// only
+	(&IndexerRestartedTemplate{}).Name(): func() Template {
+		return &IndexerRestartedTemplate{}
+	},
 	// the warning of a hosted proxy that sent to SMTP's port 25, written by
 	// the model with the warning (model/network_ban_warning_model.go); email
 	// only
