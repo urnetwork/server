@@ -399,10 +399,53 @@ func (self *paymentReconcileRun) reconcileStripeChargeReversal(
 		return true
 	}
 
-	if charge.Invoice == "" && charge.PaymentIntent != "" {
-		// the gate reads the Checkout session the charge was paid through
-		if !self.spend(store) {
-			return false
+	invoiceId := charge.Invoice
+	if invoiceId == "" && charge.PaymentIntent != "" {
+		// the gate reads the Checkout session the charge was paid through, and
+		// the invoice where there is none
+		for range 2 {
+			if !self.spend(store) {
+				return false
+			}
+		}
+		if !keepsPaidAmount && server.SidecarMg6Linked() {
+			// what it billed, read here too
+			if !self.spend(store) {
+				return false
+			}
+			invoiceId, err = paymentReconcileStoreCall(self, store, func() (string, error) {
+				return stripeInvoiceIdForPaymentIntent(ctx, charge.PaymentIntent)
+			})
+			if err != nil {
+				self.record(
+					store,
+					model.PaymentReconcileActionError,
+					nil,
+					reversalId,
+					map[string]any{"error": err.Error(), "leg": paymentReconcileLegRefunds, "charge": charge.Id},
+				)
+				return true
+			}
+		}
+	}
+	if !keepsPaidAmount && server.SidecarMg6Linked() {
+		if model.GetTeamCardPaymentInConn(self.connOwner, ctx, invoiceId) != nil {
+			// the gate reads a Team's invoice and its subscription
+			// (stripeReversedTeamPaymentInConn)
+			for range 2 {
+				if !self.spend(store) {
+					return false
+				}
+			}
+		}
+		if networkId, credited := model.GetStripeInvoiceNetworkIdInConn(self.connOwner, ctx, invoiceId); credited &&
+			stripeInvoiceBilledComputeInConn(self.connOwner, ctx, networkId, invoiceId) {
+			// it billed compute credit, whose ledger waits for the run's end
+			self.stripeCompute = append(self.stripeCompute, &stripeComputeReversal{
+				networkId: networkId, charge: charge, invoiceId: invoiceId,
+				reversalId: reversalId, action: action, amount: amount, details: details,
+			})
+			return true
 		}
 	}
 	// the gate reads before it writes, so a transient failure of its read is

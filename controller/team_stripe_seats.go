@@ -131,9 +131,13 @@ type TeamSeatsResult struct {
 // A change as the Team's rows and Stripe's subscription allow it.
 type teamSeatsPlan struct {
 	networkId server.Id
-	// the seats every market bills now and next
+	// the seats every market bills now and next, none of a plan that ends among the next
 	seats     int64
 	nextSeats int64
+	// the seats the next period has if every plan renews, and those that need no charge in this one: the
+	// paid ones, and those whose payment went back, which Stripe charges with the next period
+	billedSeats  int64
+	chargedSeats int64
 	// Stripe's own row, and the seats others bill
 	stripe      *model.TeamSeat
 	otherSeats  int64
@@ -156,12 +160,16 @@ func teamSeatsPlanInTx(ctx context.Context, tx server.PgTx, networkId server.Id,
 		plan.seats += seat.SeatCount
 		if seat.Market == model.SubscriptionMarketStripe && seat.EndTime == nil {
 			plan.stripe = seat
-			plan.nextSeats += seat.NextSeatCount
+			plan.nextSeats += seat.RenewedSeatCount()
+			plan.billedSeats += seat.NextSeatCount
+			plan.chargedSeats += seat.ChargedSeatCount()
 			continue
 		}
 		plan.otherSeats += seat.SeatCount
-		plan.nextSeats += seat.SeatCount
 	}
+	plan.nextSeats += plan.otherSeats
+	plan.billedSeats += plan.otherSeats
+	plan.chargedSeats += plan.otherSeats
 	teamSeats := model.TeamSeatsInTx(ctx, tx, networkId, now)
 	plan.usedSeats = teamSeats.Used
 	switch {
@@ -172,8 +180,7 @@ func teamSeatsPlanInTx(ctx context.Context, tx server.PgTx, networkId server.Id,
 	case model.TeamSeatMaxCount() < seats:
 		return nil, teamSeatsRefusal(TeamCheckoutErrorCodeSeatsTooMany, fmt.Sprintf("A team can buy up to %d seats here. Write to us for more.", model.TeamSeatMaxCount()))
 	}
-	// the first price's seats go only with the plan, also in one that ends with its period and has no
-	// next seats
+	// the first price's seats go only with the plan
 	if least := plan.otherSeats + plan.stripe.BaseSeatCount; seats < least {
 		return nil, &TeamCheckoutError{
 			Code:     TeamCheckoutErrorCodeSeatsTooFew,
@@ -181,8 +188,8 @@ func teamSeatsPlanInTx(ctx context.Context, tx server.PgTx, networkId server.Id,
 			MinSeats: least,
 		}
 	}
-	if seats < plan.nextSeats {
-		// a removal: no member loses a seat
+	if seats < plan.billedSeats {
+		// a removal: no member loses a seat, also not in a plan that ends, which can be renewed at Stripe
 		if seats < plan.usedSeats {
 			return nil, &TeamCheckoutError{
 				Code:     TeamSeatsErrorCodeInUse,
@@ -190,7 +197,7 @@ func teamSeatsPlanInTx(ctx context.Context, tx server.PgTx, networkId server.Id,
 				MinSeats: plan.usedSeats,
 			}
 		}
-	} else if periodEnded := !now.Before(plan.stripe.PeriodEndTime); plan.seats < seats || periodEnded && plan.nextSeats < seats {
+	} else if periodEnded := !now.Before(plan.stripe.PeriodEndTime); plan.chargedSeats < seats || periodEnded && plan.nextSeats < seats {
 		if model.HasOpenStripeInvoicePaymentFailureInTx(ctx, tx, networkId) {
 			return nil, teamSeatsRefusal(TeamSeatsErrorCodePaymentDue, "The last payment failed. Pay it first, then add seats.")
 		}
@@ -296,7 +303,7 @@ func quoteTeamSeats(args *TeamSeatsQuoteArgs, clientSession *session.ClientSessi
 	if plan.stripe.YearTerm {
 		quote.Term = TeamTermYear
 	}
-	if args.Seats <= plan.seats {
+	if args.Seats <= plan.chargedSeats {
 		return &TeamSeatsQuoteResult{Quote: quote}, nil
 	}
 	quote.ProrationTime = now.Unix()
@@ -358,12 +365,12 @@ func stripeTeamSeatsPreview(ctx context.Context, plan *teamSeatsPlan, prorationT
 	if err != nil {
 		return 0, "", err
 	}
-	paidQuantity := plan.stripe.SeatCount - plan.stripe.BaseSeatCount
+	paidQuantity := plan.stripe.ChargedSeatCount() - plan.stripe.BaseSeatCount
 	heldQuantity := stripeTeamSeatItemQuantity(item)
 	if heldQuantity < paidQuantity {
 		// Stripe's quantity already is the next period's, so its preview counts seats that are paid
 		// for: the share of the new ones is what the change will charge
-		added := plan.stripeSeats - plan.stripe.SeatCount
+		added := plan.stripeSeats - plan.stripe.ChargedSeatCount()
 		counted := plan.stripeSeats - plan.stripe.BaseSeatCount - heldQuantity
 		return (preview.Total*added + counted/2) / counted, string(preview.Currency), nil
 	}
@@ -427,14 +434,14 @@ func changeTeamSeats(args *TeamSeatsArgs, clientSession *session.ClientSession) 
 			refusal = teamSeatsRefusal(TeamSeatsErrorCodeChanged, "The seats have changed since you looked. Look again.")
 			return
 		}
-		if args.Seats == plan.nextSeats {
+		if args.Seats == plan.billedSeats {
 			return
 		}
 		change = &model.TeamSeatChange{
 			ChangeId:        server.NewId(),
 			NetworkId:       networkId,
 			SubscriptionRef: plan.stripe.SubscriptionRef,
-			FromSeatCount:   teamSeatChangeFrom(plan.stripe),
+			FromSeatCount:   plan.stripe.NextSeatCount,
 			ToSeatCount:     plan.stripeSeats,
 			UserId:          clientSession.ByJwt.UserId,
 			CreateTime:      now,
@@ -477,12 +484,12 @@ func changeTeamSeats(args *TeamSeatsArgs, clientSession *session.ClientSession) 
 		return refuse(teamSeatsRefusal(TeamSeatsErrorCodeChanged, "The seats have changed since you looked. Look again."))
 	}
 
-	if sub.CancelAtPeriodEnd && 0 < plan.stripe.BaseSeatCount {
-		// which seats were removed before the plan was ended, Stripe alone knows
+	if 0 < plan.stripe.BaseSeatCount {
+		// a change made at Stripe itself can be on its way here
 		change.FromSeatCount = stripeTeamSubscriptionSeats(sub, plan.stripe.BaseSeatCount)
 	}
 
-	if plan.seats < args.Seats {
+	if plan.chargedSeats < args.Seats {
 		// the person approved this amount, at this second
 		quotedAt := time.Unix(args.ProrationTime, 0)
 		if args.ProrationTime <= 0 || now.Before(quotedAt.Add(-time.Minute)) || quotedAt.Add(settings.QuoteTimeout).Before(now) || !plan.stripe.PeriodStartTime.Before(quotedAt.Add(time.Second)) {
@@ -519,24 +526,29 @@ func changeTeamSeats(args *TeamSeatsArgs, clientSession *session.ClientSession) 
 	}
 
 	result := &TeamSeatsResult{}
+	billedSeats, chargedSeats := int64(0), int64(0)
 	server.Tx(ctx, func(tx server.PgTx) {
 		result.Seats, result.NextSeats = 0, 0
+		billedSeats, chargedSeats = 0, 0
 		for _, seat := range model.LiveTeamSeatsWithQuery(ctx, tx, networkId, teamSeatsNow().UTC()) {
 			result.Seats += seat.SeatCount
+			chargedSeats += seat.ChargedSeatCount()
 			if seat.Market == model.SubscriptionMarketStripe && seat.EndTime == nil {
-				result.NextSeats += seat.NextSeatCount
+				result.NextSeats += seat.RenewedSeatCount()
+				billedSeats += seat.NextSeatCount
 			} else {
 				result.NextSeats += seat.SeatCount
+				billedSeats += seat.SeatCount
 			}
 		}
 		// also those whom Stripe's webhook let in before this change was written down
 		result.AdmittedCount = model.CountSeatedTeamMembersInTx(ctx, tx, networkId, waited)
 	}, server.TxReadCommitted)
-	if setErr != nil && result.NextSeats != args.Seats && (args.Seats <= plan.seats || result.Seats < args.Seats) {
-		// Stripe didn't make the change; an added seat of a plan that ends is none of the next period's
+	if setErr != nil && billedSeats != args.Seats {
+		// Stripe didn't make the change
 		return refuse(teamSeatsRefusal(TeamSeatsErrorCodeChanged, "The change didn't go through. Look at the seats again."))
 	}
-	if plan.seats < args.Seats && result.Seats < args.Seats {
+	if plan.chargedSeats < args.Seats && chargedSeats < args.Seats {
 		// Stripe answered with no error, and holds other seats than asked for
 		return refuse(teamSeatsRefusal(TeamSeatsErrorCodeChanged, "The seats have changed since you looked. Look again."))
 	}
@@ -605,7 +617,7 @@ func stripeSetTeamSeats(ctx context.Context, plan *teamSeatsPlan, change *model.
 		return nil
 	}
 
-	paid := plan.stripe.SeatCount - base
+	paid := plan.stripe.ChargedSeatCount() - base
 	wanted := plan.stripeSeats - base
 	if wanted <= paid {
 		return update("set", wanted, false)
@@ -646,15 +658,6 @@ func stripeFinishTeamSeatChange(ctx context.Context, change *model.TeamSeatChang
 	return err
 }
 
-// The seats a change starts from, as the Team's row has them: the next period's, or those paid for in a
-// plan that ends whole with this one and so has no next seats.
-func teamSeatChangeFrom(seat *model.TeamSeat) int64 {
-	if !seat.Renews && 0 < seat.BaseSeatCount {
-		return seat.SeatCount
-	}
-	return seat.NextSeatCount
-}
-
 // Whether Stripe holds the seats that the change asked for.
 func stripeTeamSeatChangeMade(ctx context.Context, sub *stripeDunningSubscription, change *model.TeamSeatChange) bool {
 	if stripeSubscriptionTerminal(sub.Status) {
@@ -674,9 +677,11 @@ func stripeTeamSeatChangeMade(ctx context.Context, sub *stripeDunningSubscriptio
 	return stripeTeamSubscriptionSeats(sub, seat.BaseSeatCount) == change.ToSeatCount
 }
 
-// Brings the Team's seats to what the subscription bills at Stripe: more than were paid for are
+// Brings the Team's seats to what the subscription bills at Stripe: more than were charged for are
 // paid now, since Stripe raises a quantity only once its charge went through, and add their share
-// of this month's data; fewer are the next period's. change, when there is one, ends with it. A
+// of this month's data; fewer are the next period's, also in a plan that is to end with this one,
+// which Stripe can still renew. Seats whose payment went back stay ended while Stripe bills them
+// (model.EndTeamCardPaymentInTx); once it doesn't, they can be bought again. change, when there is one, ends with it. A
 // subscription with no seats row, whose first invoice is not credited yet, changes nothing.
 // connOwner is the reconciliation run's session, which holds its lock; nil takes one of the pool.
 func stripeSyncTeamSeatsInConn(connOwner server.PgConn, ctx context.Context, networkId server.Id, sub *stripeDunningSubscription, change *model.TeamSeatChange, now time.Time) (changed bool, _ error) {
@@ -709,14 +714,17 @@ func stripeSyncTeamSeatsInConn(connOwner server.PgConn, ctx context.Context, net
 			seatCount := stripeTeamSubscriptionSeats(sub, seat.BaseSeatCount)
 			renews := !sub.CancelAtPeriodEnd
 			nextSeatCount := seatCount
-			if !renews {
+			if !renews && seat.BaseSeatCount == 0 {
+				// seats alone end by it: every one is removed
 				nextSeatCount = 0
 			}
-			if seatCount <= seat.SeatCount && seat.NextSeatCount == nextSeatCount && seat.Renews == renews {
+			added := max(0, seatCount-seat.ChargedSeatCount())
+			refunded := min(seat.RefundedSeatCount, max(0, seatCount-seat.SeatCount))
+			if added == 0 && refunded == seat.RefundedSeatCount && seat.NextSeatCount == nextSeatCount && seat.Renews == renews {
 				return
 			}
-			added := max(0, seatCount-seat.SeatCount)
 			seat.SeatCount += added
+			seat.RefundedSeatCount = refunded
 			seat.NextSeatCount = nextSeatCount
 			seat.Renews = renews
 			server.Raise(model.PutTeamSeatInTx(ctx, tx, seat))

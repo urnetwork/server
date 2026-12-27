@@ -47,12 +47,10 @@ func serveAloneEngine(t testing.TB, ctx context.Context, internet *aloneServices
 		t.Fatal(ctx.Err())
 	}
 	server.UseComputeModelConfigStoreForTest(t, store)
-	releases := http.NewServeMux()
-	releases.HandleFunc("GET "+aloneReleasePath+"{version}/{file}", func(w http.ResponseWriter, r *http.Request) {
+	internet.mux(aloneReleasesHost).HandleFunc("GET "+aloneReleasePath+"{version}/{file}", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "https://"+aloneReleaseAssetsHost+"/"+r.PathValue("file"), http.StatusFound)
 	})
-	internet.services[aloneReleasesHost] = releases
-	internet.services[aloneReleaseAssetsHost] = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	internet.mux(aloneReleaseAssetsHost).HandleFunc("GET /{file}", func(w http.ResponseWriter, r *http.Request) {
 		if path.Ext(r.URL.Path) != ".zip" {
 			http.NotFound(w, r)
 			return

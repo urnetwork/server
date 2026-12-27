@@ -665,6 +665,12 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 			controller.MoveStripeRenewal,
 			controller.MoveStripeRenewalPost,
 		),
+		// a card payment that went back whole: its subscription is canceled
+		// (stripe_refund_cancel.go)
+		task.NewTaskTargetWithPost(
+			controller.CancelRefundedStripeSubscription,
+			controller.CancelRefundedStripeSubscriptionPost,
+		),
 		task.NewTaskTargetWithPost(
 			controller.SweepStripeDunning,
 			controller.SweepStripeDunningPost,

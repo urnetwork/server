@@ -1,6 +1,13 @@
 // POST /sidecar/cloud-invite (QD-1539, QD-2030). The proof gate checks the current ClientKey and spends the
 // proof's jti. In the key's transaction the bound client must still belong to this same member.
-// The network's key administration routes and the authority for tagged indexer enclaves (enclave_invite_model.go) stay separate.
+// The network's key administration routes stay separate.
+//
+// The key is untagged and makes a device of the caller's own. With an enclave_id it is the one for the network's indexer
+// enclave in a person's own cloud account, which may hold the network's storage (owner decision 1628): it carries that
+// enclave's two tags and no others, and is made only for the own live device of an Owner or Admin. An id that the broker of
+// rented enclaves has any row for is refused, since those get theirs from enclave_invite_model.go alone. The network's
+// log isn't asked: it may lie on the very disk that the enclave is to open again. The key lets nothing in by itself. What
+// does is the admission in the log, or the opening of the disk, which a device signs.
 
 package model
 
@@ -17,29 +24,53 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
-// The VM's enrollment window, in whole seconds. The caller cannot supply key or owner fields.
+// The VM's enrollment window, in whole seconds, and the enclave where the VM is the network's indexer enclave. The caller
+// cannot supply key or owner fields.
 type CloudInviteArgs struct {
-	DurationSeconds int64 `json:"duration_seconds"`
+	DurationSeconds int64      `json:"duration_seconds"`
+	EnclaveId       *server.Id `json:"enclave_id,omitempty"`
 }
 
-// Accept exactly one duration_seconds. Unknown names, duplicate fields and case variants all fail.
+// Accept exactly one duration_seconds and at most one enclave_id. Unknown names, duplicate fields, case variants and an
+// id that isn't written the one way all fail.
 func (self *CloudInviteArgs) UnmarshalJSON(data []byte) error {
-	refused := errors.New("a cloud invite requires duration_seconds alone")
+	refused := errors.New("a cloud invite requires duration_seconds, and takes enclave_id for the network's indexer enclave alone")
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
 		return refused
 	}
-	if key, err := decoder.Token(); err != nil || key != "duration_seconds" {
+	var args CloudInviteArgs
+	seen := map[string]bool{}
+	for decoder.More() {
+		token, err := decoder.Token()
+		name, _ := token.(string)
+		if err != nil || seen[name] {
+			return refused
+		}
+		seen[name] = true
+		switch name {
+		case "duration_seconds":
+			if err := decoder.Decode(&args.DurationSeconds); err != nil {
+				return refused
+			}
+		case "enclave_id":
+			var text string
+			if err := decoder.Decode(&text); err != nil {
+				return refused
+			}
+			id, err := server.ParseId(text)
+			if err != nil || id.String() != text || id == (server.Id{}) {
+				return refused
+			}
+			args.EnclaveId = &id
+		default:
+			return refused
+		}
+	}
+	if token, err := decoder.Token(); err != nil || token != json.Delim('}') || args.DurationSeconds < 1 {
 		return refused
 	}
-	var seconds int64
-	if err := decoder.Decode(&seconds); err != nil || seconds < 1 || decoder.More() {
-		return refused
-	}
-	if token, err := decoder.Token(); err != nil || token != json.Delim('}') {
-		return refused
-	}
-	self.DurationSeconds = seconds
+	*self = args
 	return nil
 }
 
@@ -48,9 +79,14 @@ type CloudInviteResult struct {
 	AuthKey string `json:"auth_key"`
 }
 
-// Creates one short-lived, untagged, single-use key without preapproval. The API's proof gate precedes this call.
+// Creates one short-lived, single-use key without preapproval: untagged, or with the two tags of the enclave that args
+// name. The API's proof gate precedes this call.
 func CreateCloudInvite(args *CloudInviteArgs, clientSession *session.ClientSession) (*CloudInviteResult, error) {
 	refused := fmt.Errorf("%d %s", http.StatusForbidden, "A bound sidecar of your own membership is required.")
+	if args != nil && args.EnclaveId != nil {
+		// the same for every cause, so a caller learns nothing about which enclaves there are
+		refused = fmt.Errorf("%d %s", http.StatusForbidden, enclaveInviteRefusedMessage)
+	}
 	if ok, err := inviteSession(clientSession); err != nil {
 		return nil, err
 	} else if !ok {
@@ -62,19 +98,43 @@ func CreateCloudInvite(args *CloudInviteArgs, clientSession *session.ClientSessi
 		return nil, fmt.Errorf("%d %s", http.StatusBadRequest, "The cloud invite lifetime is outside the allowed range.")
 	}
 	create := &CreateAuthKeyArgs{DurationSeconds: args.DurationSeconds, MaxUses: 1}
+	permits := func(access NetworkMemberAccess) bool {
+		return AccessAndScopesPermit(access, clientSession.CredentialScopes(), RolePermissionOwnDevices)
+	}
+	if args.EnclaveId != nil {
+		if !server.SidecarMg1Linked() || !server.SidecarMgC3Linked() {
+			return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, authKeysUnavailableMessage)
+		}
+		// a role that reaches owned tags alone would have the log asked who owns them
+		if !mayInviteEnclave(clientSession) {
+			return nil, refused
+		}
+		create.Tags, permits = enclaveInviteTags(*args.EnclaveId), enclaveInviteAccess(clientSession)
+	}
 	key, err := createAuthKeyCheckedAt(create, clientSession, settings, authKeyNow(), func(ctx context.Context, tx server.PgTx, _ server.Id) bool {
-		_, ok := cloudInviteCallerInTx(ctx, tx, clientSession, func(access NetworkMemberAccess) bool {
-			return AccessAndScopesPermit(access, clientSession.CredentialScopes(), RolePermissionOwnDevices)
-		})
-		return ok
+		if _, ok := cloudInviteCallerInTx(ctx, tx, clientSession, permits); !ok {
+			return false
+		}
+		return args.EnclaveId == nil || !enclaveRentedInTx(ctx, tx, *args.EnclaveId)
 	})
 	if err != nil {
+		if args.EnclaveId != nil && clientSession.Ctx.Err() == nil {
+			// a role that ended meanwhile reads like every other refusal
+			return nil, refused
+		}
 		return nil, err
 	}
 	if key == nil || key.Error != nil || key.AuthKey == "" {
 		return nil, refused
 	}
 	return &CloudInviteResult{AuthKey: key.AuthKey}, nil
+}
+
+// Whether the broker of rented enclaves has a row for enclaveId, of any network, incarnation or state.
+func enclaveRentedInTx(ctx context.Context, tx server.PgTx, enclaveId server.Id) (rented bool) {
+	rows, err := tx.Query(ctx, "SELECT 1 FROM compute_enclave WHERE enclave_id = $1 LIMIT 1", enclaveId)
+	server.WithPgResult(rows, err, func() { rented = rows.Next() })
+	return
 }
 
 // Whether the session is a device's own, in a network with sidecars, as every invite needs. An error is a call that ended.

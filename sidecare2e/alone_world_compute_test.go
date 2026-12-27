@@ -101,6 +101,16 @@ type aloneServices struct {
 	trustPath string
 }
 
+// The handler of a name that several of the world's parts serve, each its own paths.
+func (self *aloneServices) mux(name string) *http.ServeMux {
+	mux, _ := self.services[name].(*http.ServeMux)
+	if mux == nil {
+		mux = http.NewServeMux()
+		self.services[name] = mux
+	}
+	return mux
+}
+
 // Serves the named services on port 443 and makes their authority one that this process trusts too. Called before
 // anything reads the platform's roots.
 func newAloneServices(t testing.TB, directory string) *aloneServices {
@@ -339,6 +349,7 @@ func (self *aloneCompute) signPolicy(t testing.TB, chip *computetest.FakeTeeEvid
 	document.Direct.Providers = []*sidecar.ComputePolicyDirect{self.direct.provider.PolicyDirect()}
 	document.Support = aloneSupportPolicy()
 	self.computers.policy(t, document, signer.Disclosure("enclave:"+sidecar.EnclaveProviderCathedral, 2, time.UnixMilli(document.Disclosures[0].SinceMs)))
+	aloneCloudPolicy(t, chip, signer, document)
 	alonePolicyRelease(t, document)
 	alonePlanPolicy(t, document)
 	self.search.policy(t, document)
@@ -354,6 +365,7 @@ func (self *aloneCompute) signPolicy(t testing.TB, chip *computetest.FakeTeeEvid
 func (self *aloneCompute) servePolicy(t testing.TB, chip *computetest.FakeTeeEvidence, internet *aloneServices) {
 	t.Helper()
 	signer, signed := self.signPolicy(t, chip, aloneServedPolicyVersion)
+	serveAloneCloudRelease(t, chip, internet)
 	verifier, err := signer.Verifier(false)
 	if err != nil {
 		t.Fatal(err)
