@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -24,10 +25,20 @@ func newAloneCompany(t testing.TB, world *World) *aloneCompany {
 
 func (self *aloneCompany) control(of func(path string, do func(ctx context.Context, value func(name string) string) (string, error))) {
 	issuer := self.provider.issuer
-	// what the company's own admin reads on the provider's page, to type it into an app of ours
+	// what the company's own admin reads on the provider's page, to type it into an app of ours: an entry for each Team
 	of("/company", func(ctx context.Context, value func(name string) string) (string, error) {
-		shown, err := json.Marshal(map[string]string{"issuer": issuer.Issuer(), "client_id": "synthetic-team-client", "secret": self.provider.secret})
+		client := &computetest.FakeOauthClientArgs{Id: "team-" + server.NewId().String(), Platform: computetest.FakeOauthPlatformAny,
+			Secret: "synthetic-" + server.NewId().String(), RedirectUris: []string{self.provider.world.apiOrigin() + userTeamIdpCallbackPath}}
+		if err := issuer.AddClient(client); err != nil {
+			return "", err
+		}
+		shown, err := json.Marshal(map[string]string{"issuer": issuer.Issuer(), "client_id": client.Id, "secret": client.Secret})
 		return string(shown), err
+	})
+	// that admin has the provider make another secret there, and the one before ends
+	of("/company/new-secret", func(ctx context.Context, value func(name string) string) (string, error) {
+		secret := "synthetic-" + server.NewId().String()
+		return secret, issuer.ChangeSecret(value("client_id"), secret)
 	})
 	// the company hires name, with an address there
 	of("/company/hire", func(ctx context.Context, value func(name string) string) (string, error) {

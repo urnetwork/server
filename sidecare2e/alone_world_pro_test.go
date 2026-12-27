@@ -355,8 +355,13 @@ func (self *alonePro) charge(invoice *aloneProInvoice) map[string]any {
 	if invoice.refunded {
 		refunded, refunds = aloneProMonthCents, []any{self.refunded(invoice)}
 	}
+	status := "pending"
+	if invoice.paid {
+		status = "succeeded"
+	}
 	return map[string]any{"id": invoice.chargeId, "object": "charge", "invoice": invoice.id, "payment_intent": "pi_" + invoice.id, "amount": aloneProMonthCents,
-		"amount_refunded": refunded, "captured": invoice.paid, "paid": invoice.paid, "currency": "usd", "refunds": aloneList(refunds)}
+		"amount_refunded": refunded, "captured": invoice.paid, "paid": invoice.paid, "status": status, "refunded": invoice.refunded, "disputed": false,
+		"currency": "usd", "refunds": aloneList(refunds)}
 }
 
 func (self *alonePro) refunded(invoice *aloneProInvoice) map[string]any {
