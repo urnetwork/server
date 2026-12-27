@@ -321,6 +321,8 @@ type TeamSeats struct {
 	// the seats paid for, 0 while no plan is live; a Team made before seats were sold has its base
 	// price's, and Fixed
 	Paid int64
+	// those of Paid that were removed: paid for to the period's end, and none of the next one's
+	Leaving int64
 	// the members who hold one, and those who wait
 	Used    int64
 	Waiting int64
@@ -331,7 +333,24 @@ type TeamSeats struct {
 // Whether one more member can join without waiting. The longest wait comes first, so a person who
 // joins while others wait, waits too.
 func (self *TeamSeats) Free() bool {
-	return self.Fixed || self.Waiting == 0 && self.Used < self.Paid
+	return self.Fixed || self.Waiting == 0 && 0 < self.open()
+}
+
+// The seats that a join can take: nobody is let in on one that was removed, since nobody pays for it
+// once the period ends.
+func (self *TeamSeats) open() int64 {
+	return self.Paid - self.Leaving - self.Used
+}
+
+// The seats of the Team's rows at now that stop with their period while the Team goes on. A plan that
+// ends whole takes its Team with it, so its seats are as good as any until then.
+func leavingTeamSeatCountWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time) (seatCount int64) {
+	for _, seat := range LiveTeamSeatsWithQuery(ctx, query, networkId, now) {
+		if seat.Market == SubscriptionMarketStripe && (seat.Renews || seat.BaseSeatCount == 0) {
+			seatCount += max(0, seat.SeatCount-seat.NextSeatCount)
+		}
+	}
+	return
 }
 
 // The Team's seats at now, by the source of truth.
@@ -363,6 +382,7 @@ func TeamSeatsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, now
 		}
 	default:
 		seats.Paid = paid
+		seats.Leaving = leavingTeamSeatCountWithQuery(ctx, tx, networkId, now)
 	}
 	return seats
 }
@@ -429,7 +449,7 @@ func AdmitWaitingTeamMembersInTx(ctx context.Context, tx server.PgTx, networkId 
 		return nil
 	}
 	seats := TeamSeatsInTx(ctx, tx, networkId, now)
-	free := seats.Paid - seats.Used
+	free := seats.open()
 	if seats.Fixed {
 		free = seats.Waiting
 	}

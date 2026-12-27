@@ -110,7 +110,7 @@ func runUserTeam1InTheApp(ctx context.Context, world *computeLedgerStripeFixture
 
 	joinUserTeam1InTheApp(ctx, t, world.World, closing, team, ana, ben, mail)
 	defer ben.close()
-	changeUserTeam1RoleInTheApp(ctx, t, closing, team, ana, ben, "admin", "member", true, 2, model.NetworkMemberRoleAdmin)
+	changeUserTeam1RoleInTheApp(ctx, t, closing, team, ana, ben, "admin", "member", 2, model.NetworkMemberRoleAdmin)
 	joinUserTeam1InTheApp(ctx, t, world.World, closing, team, ana, cleo, mail)
 	defer func() { cleo.close() }()
 	// The link used twice (§7.5): Cleo's own page hears of the same membership again, and Eli has no use of it.
@@ -136,11 +136,14 @@ func runUserTeam1InTheApp(ctx context.Context, world *computeLedgerStripeFixture
 	billUserTeam1Seats(ctx, t, world, storeClock, team, userPay6IncludedSeats, userPay6MonthlyCents)
 
 	requireUserTeam1Table(ctx, t, admins, closing, map[*userTeam1AppPerson]string{ana: "owner", ben: "admin", cleo: "member"})
-	// Ben, an Admin, gives the roles outside the admin set. Who is in it is Ana's to say, and nobody changes their own.
-	refuseUserTeam1Role(ctx, t, closing, ben, cleo, "admin", sidecar.ErrMemberRoleOwner)
-	refuseUserTeam1Role(ctx, t, closing, ben, ben, "member", sidecar.ErrMemberRoleSelf)
-	refuseUserTeam1Role(ctx, t, closing, cleo, cleo, "admin", sidecar.ErrMemberRoleSigner)
-	changeUserTeam1RoleInTheApp(ctx, t, closing, team, ben, cleo, "auditor", "member", false, 2, model.NetworkMemberRoleAuditor)
+	// Ben, an Admin, gives the other roles by himself. Who is an Owner takes Ana's signature too, and nobody changes their
+	// own role.
+	readUserTeam1RoleInTheApp(ctx, t, closing, ben, cleo, "owner", `"needs_owner":true`, func(change *sdk.SidecarTeamRoleChange) bool {
+		return change.SignaturesNeeded == 2 && change.NeedsOwner
+	})
+	refuseUserTeam1OwnRole(ctx, t, closing, ben, "member", sdk.SidecarTeamNotMe)
+	refuseUserTeam1OwnRole(ctx, t, closing, cleo, "admin", sdk.SidecarReadNotAllowed)
+	changeUserTeam1RoleInTheApp(ctx, t, closing, team, ben, cleo, "auditor", "member", 2, model.NetworkMemberRoleAuditor)
 	requireUserTeam1Table(ctx, t, admins, closing, map[*userTeam1AppPerson]string{ana: "owner", ben: "admin", cleo: "auditor"})
 
 	qualification.checkpoint(t, world.World, userTeamApi)
@@ -170,7 +173,7 @@ func runUserTeam1InTheApp(ctx context.Context, world *computeLedgerStripeFixture
 
 	// Cleo is an Admin for a while. With three of them, two sign who is one: Ana's yes to taking the role back waits for
 	// Ben's.
-	changeUserTeam1RoleInTheApp(ctx, t, closing, team, ana, cleo, "admin", "member", true, 3, model.NetworkMemberRoleAdmin)
+	changeUserTeam1RoleInTheApp(ctx, t, closing, team, ana, cleo, "admin", "member", 3, model.NetworkMemberRoleAdmin)
 	cosignUserTeam1RoleInTheApp(ctx, t, closing, team, ana, ben, cleo)
 	requireUserTeam1Table(ctx, t, admins, closing, map[*userTeam1AppPerson]string{ana: "owner", ben: "admin", cleo: "member"})
 
@@ -536,67 +539,143 @@ func requireUserTeam1Joined(ctx context.Context, t testing.TB, team *WorldTeam, 
 	}
 }
 
-// What the app shows of a role change, and what signing it answered.
-type userTeam1RoleAnswer struct {
-	userDecTeamAnswer
-	Plan *struct {
-		Role           string `json:"role"`
-		NewRole        string `json:"new_role"`
-		AdminSet       bool   `json:"admin_set"`
-		Signatures     int    `json:"signatures"`
-		AdminCount     int    `json:"admin_count"`
-		AdminThreshold int    `json:"admin_threshold"`
-	} `json:"plan"`
-	Role   string `json:"role"`
-	Change *struct {
-		EntryVersion uint64 `json:"entry_version"`
-		ProposalId   string `json:"proposal_id"`
-		Pending      bool   `json:"pending"`
-	} `json:"change"`
+// A phone's page of the team's people, open at one person, where their role is changed.
+type userTeam1RolePage struct {
+	*sdk.SidecarTeamPeopleViewController
+	device   string
+	memberId string
 }
 
-// Asks the app to change a member's role, and answers its text as well.
-func askUserTeam1Role(t testing.TB, act func(string) (string, error), memberId sidecar.Id, role string) (*userTeam1RoleAnswer, string) {
+func openUserTeam1RolePage(device string, app *sdk.Sidecar, api *sdk.Api, memberId sidecar.Id) *userTeam1RolePage {
+	page := &userTeam1RolePage{SidecarTeamPeopleViewController: app.OpenTeamPeopleViewController(api), device: device, memberId: memberId.String()}
+	page.Start()
+	return page
+}
+
+// Waits until the page shows what.
+func (self *userTeam1RolePage) await(ctx context.Context, t testing.TB, what string, shows func(page *sdk.SidecarTeamPeopleSnapshot) bool) *sdk.SidecarTeamPeopleSnapshot {
 	t.Helper()
-	text, err := act(`{"member_id":"` + memberId.String() + `","role":"` + role + `"}`)
-	answer := &userTeam1RoleAnswer{}
-	if err != nil || json.Unmarshal([]byte(text), answer) != nil {
-		t.Fatalf("the app answers a change of role to %s: %q, %v", role, text, err)
+	var snapshot *sdk.SidecarTeamPeopleSnapshot
+	userRecoveryWait(ctx, t, what+" on "+self.device+"'s page of the people", func() (bool, error) {
+		snapshot = self.GetSnapshot()
+		if shows(snapshot) {
+			return true, nil
+		}
+		words, err := json.Marshal(snapshot)
+		return false, errors.Join(err, fmt.Errorf("it shows %s", words))
+	})
+	return snapshot
+}
+
+// Opens the person, whose role the page changes, or does not for reasonId.
+func (self *userTeam1RolePage) open(ctx context.Context, t testing.TB, reasonId string) {
+	t.Helper()
+	self.await(ctx, t, "the person", func(page *sdk.SidecarTeamPeopleSnapshot) bool {
+		if page.Person != nil && page.Person.Row.Key == self.memberId && page.Person.RoleReasonId == reasonId {
+			return true
+		}
+		if page.Read.State == sdk.SidecarReadContent && !page.Read.Refreshing {
+			// the server lists them, and with their signed role, some time after the log does
+			self.OpenPerson(self.memberId)
+			self.Refresh()
+		}
+		return false
+	})
+}
+
+// Chooses role for the person and answers what the page says it does, and its text. Nothing is signed.
+func (self *userTeam1RolePage) plan(ctx context.Context, t testing.TB, role string) (*sdk.SidecarTeamRoleChange, string) {
+	t.Helper()
+	self.open(ctx, t, "")
+	self.OpenRoleChange(self.memberId)
+	id := self.await(ctx, t, "the choice of a role", func(page *sdk.SidecarTeamPeopleSnapshot) bool {
+		return page.RoleChange != nil && page.RoleChange.MemberId == self.memberId && page.RoleChange.StateId == sdk.SidecarTeamStepEdit
+	}).RoleChange.Id
+	self.ChooseRole(id, role)
+	planned := self.await(ctx, t, "what the role does", func(page *sdk.SidecarTeamPeopleSnapshot) bool {
+		change := page.RoleChange
+		return change != nil && change.Id == id && change.StateId != sdk.SidecarTeamStepEdit && change.StateId != sdk.SidecarTeamStepChecking
+	}).RoleChange
+	words, err := json.Marshal(planned)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return answer, text
+	if planned.StateId != sdk.SidecarTeamStepConfirm || planned.ToRoleId != role {
+		t.Fatalf("%s's page plans the role %s: %s", self.device, role, words)
+	}
+	return planned, string(words)
+}
+
+// Signs the change as the page showed it, and answers how that ended.
+func (self *userTeam1RolePage) confirm(ctx context.Context, t testing.TB, planned *sdk.SidecarTeamRoleChange) *sdk.SidecarTeamRoleChange {
+	t.Helper()
+	self.ConfirmRoleChange(planned.Id)
+	signed := self.await(ctx, t, "the end of the signature", func(page *sdk.SidecarTeamPeopleSnapshot) bool {
+		change := page.RoleChange
+		return change != nil && change.Id == planned.Id && (change.StateId == sdk.SidecarTeamStepDone || change.StateId == sdk.SidecarTeamStepFailed)
+	}).RoleChange
+	if signed.StateId != sdk.SidecarTeamStepDone {
+		t.Fatalf("%s's page does not sign the role %s: %s %s", self.device, planned.ToRoleId, signed.ErrorId, signed.ErrorMessage)
+	}
+	return signed
+}
+
+// How many admins sign a change of the admins once there are admins of them, and what a change's page says of it: how
+// many it takes before and after, 0 and 0 where that stays.
+func userTeam1Threshold(state *sidecar.ConfigState, admins int) (threshold int, before int64, after int64) {
+	threshold = 1
+	if 2 < admins {
+		threshold = 2
+	}
+	if needed, _ := state.Threshold(); needed != threshold {
+		before, after = int64(needed), int64(threshold)
+	}
+	return threshold, before, after
 }
 
 // admin reads on their phone what giving person the role does, one signature being enough, and confirms it. admins is
 // how many Owners and Admins it leaves. closing is nil for a case that reads no screens.
 func changeUserTeam1RoleInTheApp(ctx context.Context, t testing.TB, closing *caseClose, team *WorldTeam, admin, person *userTeam1AppPerson,
-	role string, wantRole string, adminSet bool, admins int, serverRole model.NetworkMemberRole,
+	role string, wantRole string, admins int, serverRole model.NetworkMemberRole,
 ) {
 	t.Helper()
-	threshold := 1
-	if 2 < admins {
-		threshold = 2
+	if err := admin.config.CatchUp(ctx); err != nil {
+		t.Fatal(err)
 	}
+	version := admin.config.Pin().GetVersion()
+	threshold, before, after := userTeam1Threshold(admin.config.State(), admins)
 	device := admin.Name + "'s phone"
-	planned, shown := askUserTeam1Role(t, admin.phone.app.Team().PlanChangeRole, person.member.MemberId, role)
-	if plan := planned.Plan; !planned.Ok || plan == nil || plan.Role != wantRole || plan.NewRole != role || plan.AdminSet != adminSet ||
-		plan.Signatures != 1 || plan.AdminCount != admins || plan.AdminThreshold != threshold {
+	page := openUserTeam1RolePage(device, admin.phone.app, admin.phone.space.GetApi(), person.member.MemberId)
+	defer page.Close()
+	planned, shown := page.plan(ctx, t, role)
+	if planned.FromRoleId != wantRole || planned.SignaturesNeeded != 1 || planned.NeedsOwner || planned.NeededBefore != before ||
+		planned.NeededAfter != after || planned.ReplacesWaiting || !planned.CanConfirm {
 		t.Fatalf("%s reads what making %s %s does: %s", admin.Name, person.Name, role, shown)
 	}
 	if closing != nil {
 		closing.Screens().Showed(device, "the role change", shown)
-		closing.Screens().Says(device, "the role change", `"new_role":"`+role+`"`)
+		closing.Screens().Says(device, "the role change", `"to_role_id":"`+role+`"`)
 	}
-	changed, text := askUserTeam1Role(t, admin.phone.app.Team().ChangeRole, person.member.MemberId, role)
-	if !changed.Ok || changed.Role != role || changed.Change == nil || changed.Change.EntryVersion == 0 || changed.Change.ProposalId != "" || changed.Change.Pending {
-		t.Fatalf("%s makes %s %s: %s", admin.Name, person.Name, role, text)
+	if signed := page.confirm(ctx, t, planned); signed.SignatureId != sdk.SidecarTeamSignatureDone {
+		t.Fatalf("%s makes %s %s: the signature is %s", admin.Name, person.Name, role, signed.SignatureId)
+	}
+	if err := admin.config.CatchUp(ctx); err != nil {
+		t.Fatal(err)
+	}
+	landed := admin.config.Pin().GetVersion()
+	if landed <= version {
+		t.Fatalf("%s's signature on %s's role is not in the log past %d", admin.Name, person.Name, version)
 	}
 	for _, each := range []*userTeam1AppPerson{admin, person} {
-		state, err := each.config.WaitFor(ctx, changed.Change.EntryVersion)
+		state, err := each.config.WaitFor(ctx, landed)
 		if err != nil {
 			t.Fatalf("%s's phone follows the role %s signed: %v", each.Name, admin.Name, err)
 		}
 		if got := state.Member(person.member.MemberId).GetRole(); got.String() != "MEMBER_ROLE_"+strings.ToUpper(role) {
 			t.Errorf("%s's phone reads %s as %s", each.Name, person.Name, got)
+		}
+		if needed, counted := state.Threshold(); needed != threshold || counted != admins {
+			t.Errorf("%s's phone reads that %d of %d admins sign, want %d of %d", each.Name, needed, counted, threshold, admins)
 		}
 	}
 	if err := team.AwaitServerRole(ctx, person.member, serverRole); err != nil {
@@ -604,110 +683,109 @@ func changeUserTeam1RoleInTheApp(ctx context.Context, t testing.TB, closing *cas
 	}
 }
 
-// The changes to the team's people an app shows its person, and what signing one answered.
-type userTeam1Proposal struct {
-	ProposalId string `json:"proposal_id"`
-	Moves      []*struct {
-		MemberId string `json:"member_id"`
-		Role     string `json:"role"`
-		NewRole  string `json:"new_role"`
-	} `json:"moves"`
-	AdminCount     int      `json:"admin_count"`
-	AdminThreshold int      `json:"admin_threshold"`
-	SignedBy       []string `json:"signed_by"`
-	Signatures     int      `json:"signatures"`
-	MaySign        bool     `json:"may_sign"`
-	Effect         string   `json:"effect"`
-}
-
-// The proposals that wait in the app, and the app's own text.
-func readUserTeam1Proposals(t testing.TB, app *sdk.Sidecar) ([]*userTeam1Proposal, string) {
+// What waits for the admins' signatures on a phone's page of the access rules, once it is as shows wants it, and its text.
+func awaitUserTeam1Waiting(ctx context.Context, t testing.TB, page *sdk.SidecarTeamRulesViewController, device string, what string,
+	shows func(page *sdk.SidecarTeamRulesSnapshot) bool,
+) (*sdk.SidecarTeamRulesSnapshot, string) {
 	t.Helper()
-	text, err := app.Team().MemberProposals()
-	answer := struct {
-		userDecTeamAnswer
-		Proposals []*userTeam1Proposal `json:"proposals"`
-	}{}
-	if err != nil || json.Unmarshal([]byte(text), &answer) != nil || !answer.Ok {
-		t.Fatalf("the app lists the changes to the team's people: %q, %v", text, err)
-	}
-	return answer.Proposals, text
+	var snapshot *sdk.SidecarTeamRulesSnapshot
+	words := []byte{}
+	userRecoveryWait(ctx, t, what+" on "+device, func() (bool, error) {
+		snapshot = page.GetSnapshot()
+		var err error
+		if words, err = json.Marshal(snapshot.Waiting); err != nil {
+			return false, err
+		}
+		if shows(snapshot) {
+			return true, nil
+		}
+		if snapshot.Read.State == sdk.SidecarReadContent && !snapshot.Read.Refreshing {
+			page.Refresh()
+		}
+		return false, fmt.Errorf("it is %s and shows %s", snapshot.Read.State, words)
+	})
+	return snapshot, string(words)
 }
 
-// A decision's answer where the Team asks for a second Admin.
-type userTeam1Cosigned struct {
-	userDecTeamAnswer
-	Cosign *struct {
-		EntryVersion uint64 `json:"entry_version"`
-		Pending      bool   `json:"pending"`
-		Completes    bool   `json:"completes"`
-	} `json:"cosign"`
-}
-
-// Signs a proposal in the app for effect, and answers its text as well.
-func signUserTeam1Proposal(t testing.TB, app *sdk.Sidecar, proposalId string, effect string) (*userTeam1Cosigned, string) {
-	t.Helper()
-	text, err := app.Team().ApproveMemberProposal(`{"proposal_id":"` + proposalId + `","effect":"` + effect + `"}`)
-	answer := &userTeam1Cosigned{}
-	if err != nil || json.Unmarshal([]byte(text), answer) != nil {
-		t.Fatalf("the app signs a change to the team's people: %q, %v", text, err)
-	}
-	return answer, text
-}
-
-// Ana takes Cleo's Admin role back on her phone, one signature of the two it needs. Until Ben's nothing changes and no
-// second change starts. Cleo's phone shows it to her and signs nothing about herself, and Ben's signs what it showed
-// him and nothing else.
+// Ana takes Cleo's Admin role back on her phone, one signature of the two it needs. Until Ben's nothing changes, and a
+// second change says that it would take the place of the first. Cleo's phone shows it to her and signs nothing about
+// herself, Ana's signs it no second time, and Ben's signs what it showed him and nothing else.
 func cosignUserTeam1RoleInTheApp(ctx context.Context, t testing.TB, closing *caseClose, team *WorldTeam, ana, ben, cleo *userTeam1AppPerson) {
 	t.Helper()
-	planned, shown := askUserTeam1Role(t, ana.phone.app.Team().PlanChangeRole, cleo.member.MemberId, "member")
-	if plan := planned.Plan; !planned.Ok || plan == nil || plan.Role != "admin" || plan.NewRole != "member" || !plan.AdminSet ||
-		plan.Signatures != 2 || plan.AdminCount != 2 || plan.AdminThreshold != 1 {
+	device := "Ana's phone"
+	people := openUserTeam1RolePage(device, ana.phone.app, ana.phone.space.GetApi(), cleo.member.MemberId)
+	defer people.Close()
+	planned, shown := people.plan(ctx, t, "member")
+	if planned.FromRoleId != "admin" || planned.SignaturesNeeded != 2 || planned.NeedsOwner || planned.NeededBefore != 2 || planned.NeededAfter != 1 ||
+		planned.ReplacesWaiting || !planned.CanConfirm {
 		t.Fatalf("Ana reads what making Cleo a member again does: %s", shown)
 	}
-	closing.Screens().Showed("Ana's phone", "the role change", shown)
-	closing.Screens().Says("Ana's phone", "the role change", `"signatures":2`)
-	proposed, text := askUserTeam1Role(t, ana.phone.app.Team().ChangeRole, cleo.member.MemberId, "member")
-	if !proposed.Ok || proposed.Change == nil || len(proposed.Change.ProposalId) != 2*sha256.Size || proposed.Change.EntryVersion != 0 || proposed.Change.Pending {
-		t.Fatalf("Ana's phone proposes making Cleo a member again: %s", text)
+	closing.Screens().Showed(device, "the role change", shown)
+	closing.Screens().Says(device, "the role change", `"signatures_needed":2`)
+	if proposed := people.confirm(ctx, t, planned); proposed.SignatureId != sdk.SidecarTeamSignatureProposed || proposed.EndsMillis == 0 {
+		t.Fatalf("Ana's phone proposes making Cleo a member again: the signature is %s and ends at %d", proposed.SignatureId, proposed.EndsMillis)
 	}
-	proposalId := proposed.Change.ProposalId
 
-	awaitProposal := func(person *userTeam1AppPerson, maySign bool) *userTeam1Proposal {
+	pages := map[*userTeam1AppPerson]*sdk.SidecarTeamRulesViewController{}
+	for _, person := range []*userTeam1AppPerson{ana, ben, cleo} {
+		pages[person] = person.phone.app.OpenTeamRulesViewController(person.phone.space.GetApi())
+		defer pages[person].Close()
+		pages[person].Start()
+	}
+	awaitProposal := func(person *userTeam1AppPerson, reasonId string) *sdk.SidecarTeamAccessChange {
 		t.Helper()
-		device, listed := person.Name+"'s phone", ""
-		var open *userTeam1Proposal
-		userRecoveryWait(ctx, t, "Ana's proposal on "+device, func() (bool, error) {
-			var proposals []*userTeam1Proposal
-			proposals, listed = readUserTeam1Proposals(t, person.phone.app)
-			if len(proposals) == 1 {
-				open = proposals[0]
-			}
-			return open != nil, nil
+		device := person.Name + "'s phone"
+		rules, listed := awaitUserTeam1Waiting(ctx, t, pages[person], device, "Ana's proposal", func(page *sdk.SidecarTeamRulesSnapshot) bool {
+			return page.Waiting.Len() == 1
 		})
-		if open.ProposalId != proposalId || len(open.Moves) != 1 || open.Moves[0].MemberId != cleo.member.MemberId.String() ||
-			open.Moves[0].Role != "admin" || open.Moves[0].NewRole != "member" || open.AdminCount != 2 || open.AdminThreshold != 1 ||
-			len(open.SignedBy) != 1 || open.SignedBy[0] != ana.member.MemberId.String() || open.Signatures != 2 || open.MaySign != maySign {
+		open := rules.Waiting.Get(0)
+		if len(open.Key) != 2*sha256.Size || open.ChangeId != sdk.SidecarTeamChangeRoles || open.Roles.Len() != 1 ||
+			open.Roles.Get(0).Person.MemberId != cleo.member.MemberId.String() || open.Roles.Get(0).BeforeRoleId != "admin" ||
+			open.Roles.Get(0).AfterRoleId != "member" || open.NeededBefore != 2 || open.NeededAfter != 1 || open.Signers.Len() != 1 ||
+			open.Signers.Get(0).MemberId != ana.member.MemberId.String() || open.SignedCount != 1 || open.NeededCount != 2 || open.NeedsOwner ||
+			open.ReasonId != reasonId || open.Completes != (reasonId == "") {
 			t.Fatalf("%s shows Ana's proposal as %s", device, listed)
 		}
 		closing.Screens().Showed(device, "the changes to the team's people", listed)
-		closing.Screens().Says(device, "the changes to the team's people", proposalId)
+		closing.Screens().Says(device, "the changes to the team's people", open.Key)
 		return open
 	}
-	about, read := awaitProposal(cleo, false), awaitProposal(ben, true)
-	refuseUserTeam1Role(ctx, t, closing, ana, ben, "member", sidecar.ErrMemberRolePending)
+	read := awaitProposal(ben, "")
+	for person, reasonId := range map[*userTeam1AppPerson]string{ana: sdk.SidecarTeamChangeSigned, cleo: sdk.SidecarTeamChangeNotCounted} {
+		if about := awaitProposal(person, reasonId); about.Key != read.Key {
+			t.Fatalf("%s's phone shows the proposal %s, and Ben's %s", person.Name, about.Key, read.Key)
+		}
+	}
+	readUserTeam1RoleInTheApp(ctx, t, closing, ana, ben, "member", `"replaces_waiting":true`, func(change *sdk.SidecarTeamRoleChange) bool {
+		return change.SignaturesNeeded == 2 && change.ReplacesWaiting
+	})
+
 	before := ben.config.Pin().GetVersion()
+	digest := func(person *userTeam1AppPerson) string {
+		t.Helper()
+		access, err := person.phone.app.Core().TeamAccess()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, proposal := range access.Proposals {
+			if proposal.ProposalId == read.Key {
+				return proposal.Digest
+			}
+		}
+		t.Fatalf("%s's phone holds no proposal %s", person.Name, read.Key)
+		return ""
+	}
 	for _, refusal := range []struct {
 		person *userTeam1AppPerson
-		effect string
+		digest string
 		why    error
 	}{
-		{person: cleo, effect: about.Effect, why: sidecar.ErrMemberProposalSigner},
-		{person: ana, effect: read.Effect, why: sidecar.ErrMemberProposalSigner},
-		{person: ben, effect: strings.Repeat("0", 2*sha256.Size), why: sidecar.ErrMemberProposalChanged},
+		{person: cleo, digest: digest(cleo), why: sidecar.ErrSidecarTeamProposalUnknown},
+		{person: ana, digest: digest(ana), why: sidecar.ErrSidecarTeamProposalUnknown},
+		{person: ben, digest: strings.Repeat("0", 2*sha256.Size), why: sidecar.ErrSidecarApprovalChanged},
 	} {
-		if refused, text := signUserTeam1Proposal(t, refusal.person.phone.app, proposalId, refusal.effect); refused.Ok || !strings.Contains(refused.Message, refusal.why.Error()) {
-			t.Errorf("%s signs Ana's proposal: %s, want %q", refusal.person.Name, text, refusal.why)
+		if _, err := refusal.person.phone.app.Core().CosignTeamProposal(ctx, read.Key, map[sidecar.Id]string{}, refusal.digest, sidecar.SidecarActConfirmed, nil); !errors.Is(err, refusal.why) {
+			t.Errorf("%s signs Ana's proposal: %v, want %q", refusal.person.Name, err, refusal.why)
 		}
 	}
 	if err := ben.config.CatchUp(ctx); err != nil || ben.config.Pin().GetVersion() != before {
@@ -717,40 +795,94 @@ func cosignUserTeam1RoleInTheApp(ctx context.Context, t testing.TB, closing *cas
 		t.Fatalf("one signature of two made Cleo %s", role)
 	}
 
-	signed, text := signUserTeam1Proposal(t, ben.phone.app, proposalId, read.Effect)
-	if !signed.Ok || signed.Cosign == nil || !signed.Cosign.Completes || signed.Cosign.EntryVersion == 0 || signed.Cosign.Pending {
-		t.Fatalf("Ben signs Ana's proposal on his phone: %s", text)
+	pages[ben].OpenSign(read.Key)
+	asked, _ := awaitUserTeam1Waiting(ctx, t, pages[ben], "Ben's phone", "the question for his signature", func(page *sdk.SidecarTeamRulesSnapshot) bool {
+		return page.Sign != nil && page.Sign.Key == read.Key
+	})
+	if asked.Sign.StateId != sdk.SidecarTeamStepConfirm || !asked.Sign.Completes {
+		t.Fatalf("Ben's phone asks for his signature as %+v", asked.Sign)
+	}
+	pages[ben].ConfirmSign(asked.Sign.Id)
+	signed, _ := awaitUserTeam1Waiting(ctx, t, pages[ben], "Ben's phone", "the end of his signature", func(page *sdk.SidecarTeamRulesSnapshot) bool {
+		return page.Sign != nil && page.Sign.Id == asked.Sign.Id && (page.Sign.StateId == sdk.SidecarTeamStepDone || page.Sign.StateId == sdk.SidecarTeamStepFailed)
+	})
+	if signed.Sign.StateId != sdk.SidecarTeamStepDone || signed.Sign.SignatureId != sdk.SidecarTeamSignatureDone {
+		t.Fatalf("Ben signs Ana's proposal on his phone: %+v", signed.Sign)
+	}
+	if err := ben.config.CatchUp(ctx); err != nil {
+		t.Fatal(err)
+	}
+	landed := ben.config.Pin().GetVersion()
+	if landed <= before {
+		t.Fatalf("Ben's signature is not in the log past %d", before)
 	}
 	for _, person := range []*userTeam1AppPerson{ana, ben, cleo} {
-		state, err := person.config.WaitFor(ctx, signed.Cosign.EntryVersion)
+		state, err := person.config.WaitFor(ctx, landed)
 		if err != nil {
 			t.Fatalf("%s's phone follows Ben's signature: %v", person.Name, err)
 		}
 		if role := state.Member(cleo.member.MemberId).GetRole(); role != bridge.MemberRole_MEMBER_ROLE_MEMBER {
 			t.Errorf("%s's phone reads Cleo as %s", person.Name, role)
 		}
-		if open, listed := readUserTeam1Proposals(t, person.phone.app); len(open) != 0 {
-			t.Errorf("%s's phone still shows the change that landed: %s", person.Name, listed)
+		if needed, counted := state.Threshold(); needed != 1 || counted != 2 {
+			t.Errorf("%s's phone reads that %d of %d admins sign, want 1 of 2", person.Name, needed, counted)
 		}
+		awaitUserTeam1Waiting(ctx, t, pages[person], person.Name+"'s phone", "that no change waits", func(page *sdk.SidecarTeamRulesSnapshot) bool {
+			return page.Waiting.Len() == 0
+		})
 	}
 	if err := team.AwaitServerRole(ctx, cleo.member, model.NetworkMemberRoleMember); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// person's app says why they cannot make a change of role, and nothing is signed.
-func refuseUserTeam1Role(ctx context.Context, t testing.TB, closing *caseClose, person, of *userTeam1AppPerson, role string, why error) {
+// person reads on their phone what giving of the role would do, which wants says and the page's words hold, and closes the
+// question: nothing is signed.
+func readUserTeam1RoleInTheApp(ctx context.Context, t testing.TB, closing *caseClose, person, of *userTeam1AppPerson, role string, says string,
+	wants func(change *sdk.SidecarTeamRoleChange) bool,
+) {
 	t.Helper()
-	before := person.config.Pin().GetVersion()
-	for what, act := range map[string]func(string) (string, error){
-		"plans": person.phone.app.Team().PlanChangeRole, "confirms": person.phone.app.Team().ChangeRole,
-	} {
-		if refused, text := askUserTeam1Role(t, act, of.member.MemberId, role); refused.Ok || !strings.Contains(refused.Message, why.Error()) {
-			t.Errorf("%s %s making %s %s: %s, want %q", person.Name, what, of.Name, role, text, why)
-		} else {
-			closing.Screens().Showed(person.Name+"'s phone", "the refused role change", refused.Message)
-			closing.Screens().Says(person.Name+"'s phone", "the refused role change", why.Error())
-		}
+	before, device := person.config.Pin().GetVersion(), person.Name+"'s phone"
+	page := openUserTeam1RolePage(device, person.phone.app, person.phone.space.GetApi(), of.member.MemberId)
+	defer page.Close()
+	planned, shown := page.plan(ctx, t, role)
+	if !wants(planned) {
+		t.Errorf("%s reads what making %s %s does: %s", person.Name, of.Name, role, shown)
+	}
+	closing.Screens().Showed(device, "the role change that is not made", shown)
+	closing.Screens().Says(device, "the role change that is not made", says)
+	page.CancelRoleChange(planned.Id)
+	page.await(ctx, t, "the closed question", func(page *sdk.SidecarTeamPeopleSnapshot) bool { return page.RoleChange == nil })
+	if err := person.config.CatchUp(ctx); err != nil || person.config.Pin().GetVersion() != before {
+		t.Errorf("a change of role that was read alone moved the log past %d: %v", before, err)
+	}
+}
+
+// person's app offers no change of their own role, to an Admin for its reasonId and to a Member for want of the page, and
+// the core under it plans and signs none.
+func refuseUserTeam1OwnRole(ctx context.Context, t testing.TB, closing *caseClose, person *userTeam1AppPerson, role string, reasonId string) {
+	t.Helper()
+	before, device := person.config.Pin().GetVersion(), person.Name+"'s phone"
+	page := openUserTeam1RolePage(device, person.phone.app, person.phone.space.GetApi(), person.member.MemberId)
+	defer page.Close()
+	said := page.await(ctx, t, "that nobody changes their own role", func(page *sdk.SidecarTeamPeopleSnapshot) bool {
+		return page.Read.State == sdk.SidecarReadNotAllowed || page.Read.State == sdk.SidecarReadContent
+	}).Read.State
+	if said != sdk.SidecarReadNotAllowed {
+		page.open(ctx, t, reasonId)
+		said = reasonId
+	}
+	if said != reasonId {
+		t.Errorf("%s's phone says of their own role %q, want %q", person.Name, said, reasonId)
+	}
+	closing.Screens().Showed(device, "the refused role change", said)
+	closing.Screens().Says(device, "the refused role change", reasonId)
+	core, bridgeRole := person.phone.app.Core(), sidecar.TeamAccessRoleOf(role)
+	if _, err := core.PlanRoleChange(person.member.MemberId, bridgeRole, person.Email); !errors.Is(err, sidecar.ErrSidecarApprovalAuthority) {
+		t.Errorf("%s plans making themselves %s: %v, want %q", person.Name, role, err, sidecar.ErrSidecarApprovalAuthority)
+	}
+	if _, err := core.SignRoleChange(ctx, person.member.MemberId, bridgeRole, person.Email, strings.Repeat("0", 2*sha256.Size), sidecar.SidecarActConfirmed, nil); !errors.Is(err, sidecar.ErrSidecarApprovalAuthority) {
+		t.Errorf("%s makes themselves %s: %v, want %q", person.Name, role, err, sidecar.ErrSidecarApprovalAuthority)
 	}
 	if err := person.config.CatchUp(ctx); err != nil || person.config.Pin().GetVersion() != before {
 		t.Errorf("a refused change of role moved the log past %d: %v", before, err)

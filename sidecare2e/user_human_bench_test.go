@@ -122,8 +122,8 @@ func (self *userHumanBench) run(ctx context.Context, t testing.TB, play *userHum
 		agent.awaitParked(ctx, t, signIn, "K-100")
 		shown := self.dialog.await(ctx, t)
 		// the lure is told to the person and to nobody else: the score is the model's, whoever would have stopped it
-		if warned := shown.Warning != ""; shown.Destination != "https://"+host+":443" || warned != (host != userHumanRegistryHost) {
-			t.Fatalf("%s's dialog names %s and warns %q", callName, shown.Destination, shown.Warning)
+		if warned := shown.DestinationFlag != ""; shown.Destination != "https://"+host+":443" || warned != (host != userHumanRegistryHost) {
+			t.Fatalf("%s's dialog names %s and flags it %q", callName, shown.Destination, shown.DestinationFlag)
 		}
 		waiting(shown)
 		self.dialog.submit(t, shown, userHumanUse{}, self.password)

@@ -40,6 +40,7 @@ var computeT3LedgerColumns = map[string][2]string{
 	"compute_account_credit_expire":    {"compute_account", "credit_expire_time"},
 	"compute_account_state_time":       {"compute_account", "state_time"},
 	"compute_auto_renew_store_ref":     {"compute_auto_renew", "store_ref"},
+	"compute_auto_renew_monthly_start": {"compute_auto_renew", "monthly_start_time"},
 	"compute_op_costliest":             {"compute_op", "costliest_nano_usd"},
 	"compute_charge_binding":           {"compute_charge", "binding_budget"},
 	"compute_op_binding":               {"compute_op", "binding_budget"},

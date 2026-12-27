@@ -584,7 +584,9 @@ func TestComputeEnclaveShippedIndexer(t *testing.T) {
 				done := make(chan struct{})
 				return &sidecar.EnclaveDaemonIndexer{
 					Service: &sidecar.EnclaveDaemonService{Done: done, Close: sync.OnceFunc(func() { close(done) })},
-					Health:  func() (mailReceiverUp, searchUp bool) { return true, true },
+					Health: func() sidecar.EnclaveReadiness {
+						return sidecar.EnclaveReadiness{MailReceiverUp: true, SearchUp: true}
+					},
 				}, nil
 			},
 		}

@@ -767,6 +767,16 @@ tables:
       idp_id: api-3
       issuer: api-3
       network_id: api-3
+  network_idp_key:
+    group: MG6
+    columns:
+      create_time: api-3
+      end_time: api-3
+      key_id: api-3
+      network_id: api-3
+      private_key_ciphertext: api-3
+      public_key: api-3
+      use_time: api-3
   network_idp_identity:
     group: MG6
     columns:
@@ -809,6 +819,25 @@ tables:
       kind: api-3
       member_id: api-3
       network_id: api-3
+  network_directory_group:
+    group: MG6
+    columns:
+      create_time: api-3
+      external_id: api-3
+      group_id: api-3
+      idp_id: api-3
+      name: api-3
+      network_id: api-3
+      source: api-3
+  network_directory_group_member:
+    group: MG6
+    columns:
+      change_time: api-3
+      email: api-3
+      group_id: api-3
+      is_in: api-3
+      network_id: api-3
+      user_ref: api-3
   network_audit_webhook:
     group: MG6
     columns:
@@ -1376,6 +1405,8 @@ tables:
       mode: compute-6
       month_limit_nano_usd: compute-6
       monthly_credits: compute-6
+      # when the plan that the next renewal is for begins, where another one was chosen for it: an auto-renew setting
+      monthly_start_time: compute-6
       network_id: compute-6
       next_retry_time: compute-6
       off_reason: compute-6

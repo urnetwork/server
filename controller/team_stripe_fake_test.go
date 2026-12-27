@@ -71,6 +71,8 @@ type teamStripeTestEnv struct {
 	balances map[string][]map[string]any
 	// Stripe lists no checkout sessions: each listing is answered 503
 	refuseCheckoutLists bool
+	// called under the lock with each session that is asked to be closed, before it is; a status it returns is the answer
+	onCheckoutExpire func(checkoutSession map[string]any) int
 
 	testServer *httptest.Server
 }
@@ -275,6 +277,12 @@ func newTeamStripeTestEnv(t testing.TB) *teamStripeTestEnv {
 		defer env.stateLock.Unlock()
 		for _, s := range env.checkouts {
 			if s["id"] == r.PathValue("sessionId") {
+				if env.onCheckoutExpire != nil {
+					if status := env.onCheckoutExpire(s); status != 0 {
+						writeJson(w, status, map[string]any{"error": map[string]any{"type": "api_error", "message": "synthetic lost answer"}})
+						return
+					}
+				}
 				if s["status"] != "open" {
 					writeJson(w, http.StatusBadRequest, map[string]any{"error": map[string]any{"type": "invalid_request_error", "message": "not open"}})
 					return

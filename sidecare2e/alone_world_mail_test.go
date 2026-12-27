@@ -239,7 +239,7 @@ func (self *aloneInternet) control(of func(path string, do func(ctx context.Cont
 	for path, do := range map[string]func(ctx context.Context, value func(name string) string) (any, error){
 		"/mail/send": self.send, "/mail/sent": self.sent, "/mail/arrived": self.arrived, "/mail/age": self.age, "/mail/paid": self.paid,
 		"/mail/left": self.leftCount, "/domain/serve": self.serveDomain, "/calendar/add": self.addCalendar,
-		"/calendar/event": self.addCalendarEvent, "/calendar/objects": self.calendarObjects,
+		"/calendar/event": self.addCalendarEvent, "/calendar/objects": self.calendarObjects, "/calendar/home": self.serveCalendarAtHome,
 	} {
 		of(path, func(ctx context.Context, value func(name string) string) (string, error) {
 			if self.missing != "" {

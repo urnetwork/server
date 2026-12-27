@@ -259,7 +259,7 @@ func TestE2eUserMaildns2(t *testing.T) {
 		}
 
 		// 4. Dana turns mail off on her phone.
-		s12SdkResult(ctx, t, "turns Dana's mail off", dana.phone.phone.app.GetMail().DisableNetworkMail)
+		dana.turnOffMail(ctx, t)
 		off := maildnsSetOff(dana.apex, dana.reports)
 		set.wantServed(ctx, t, "with mail off", off.with(maildnsSetGone(dana.apex)))
 		set.elapse(ctx, t, settings.Window)
@@ -548,7 +548,7 @@ func TestE2eUserMaildns4(t *testing.T) {
 				t.Errorf("%s %s answers Sam's laptop %+v", route[0], route[1], answer.Domains)
 			}
 		}
-		s12SdkResult(ctx, t, "turns Sam's mail off", sam.phone.phone.app.GetMail().DisableNetworkMail)
+		sam.turnOffMail(ctx, t)
 		off, aliasOff := maildnsSetOff(sam.apex, sam.reports), maildnsSetOff(aliasApex, sam.reports)
 		set.wantServed(ctx, t, "with mail off", off.with(maildnsSetGone(sam.apex)))
 		set.wantServed(ctx, t, "an alias with mail off", aliasOff.with(maildnsSetGone(aliasApex)))

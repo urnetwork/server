@@ -2042,6 +2042,9 @@ type RemoveNetworkClientArgs struct {
 	// carrying one, as its bytes were signed, in place of client_id
 	// (network_client_remove_signed.go)
 	Signed []byte `json:"signed,omitempty"`
+	// In a team, the removal of a client that isn't the caller's own, signed by
+	// a device of the caller's (network_member_act_model.go)
+	Statement []byte `json:"statement,omitempty"`
 }
 
 type RemoveNetworkClientResult struct {
@@ -2050,8 +2053,8 @@ type RemoveNetworkClientResult struct {
 
 type RemoveNetworkClientError struct {
 	Message string `json:"message"`
-	// a signed removal's refusal code (RemoveClientSignedCode*); none for
-	// client_id's
+	// a signed removal's refusal code (RemoveClientSignedCode*), or why a
+	// team's statement isn't taken (NetworkMemberActCode*); none for client_id's
 	Code string `json:"code,omitempty"`
 }
 
@@ -3065,6 +3068,8 @@ const MaxRemoveNetworkClientsCount = 1000000
 
 type RemoveNetworkClientsArgs struct {
 	ClientIds []server.Id `json:"client_ids"`
+	// as RemoveNetworkClientArgs's, about all of client_ids
+	Statement []byte `json:"statement,omitempty"`
 }
 
 type RemoveNetworkClientsResult struct {
@@ -3086,6 +3091,8 @@ type RemoveNetworkClientsResult struct {
 	// runs (MaxConcurrentBulkClientRemovalRuns) was already reached, so this
 	// request's ids were NOT scheduled; the caller should retry later
 	TooManyConcurrentRuns bool `json:"too_many_concurrent_runs,omitempty"`
+	// why a team's statement isn't taken: nothing was removed
+	Error *RemoveNetworkClientError `json:"error,omitempty"`
 }
 
 // MaxConcurrentBulkClientRemovalRuns caps how many networks may have a
@@ -3366,6 +3373,14 @@ type NetworkClientsResult struct {
 	// whole list
 	NextCursor *string `json:"next_cursor,omitempty"`
 
+	// on the first page of the devices list by order alone
+	// (network_client_list_recent.go)
+	Counts *NetworkClientCounts `json:"counts,omitempty"`
+	// beside the counts: the network has more devices that signed in lately than
+	// its devices are shown to each other live (NetworkPeersEnabled), so an app's
+	// list of them is empty
+	PeersOff bool `json:"peers_off,omitempty"`
+
 	// what the network's plan does with the Pro-only proxy features, in the
 	// proxies list only (GetNetworkProxies)
 	Plan *NetworkProxiesPlan `json:"plan,omitempty"`
@@ -3478,8 +3493,8 @@ func GetNetworkClients(clientSession *session.ClientSession) (*NetworkClientsRes
 	return getNetworkClientList(clientSession, networkClientListDevices, nil)
 }
 
-// A devices list request's query (GET /network/clients with `client_id`,
-// `limit` or `cursor`). Empty is absent.
+// A devices list request's query (GET /network/clients with one of these). Empty
+// is absent.
 type ListNetworkClientsArgs struct {
 	// one device of the network: the answer lists it alone, or none when the
 	// network has no such device. Not with `Cursor` or `Limit`.
@@ -3488,6 +3503,13 @@ type ListNetworkClientsArgs struct {
 	Cursor string
 	// the page size; empty for the default
 	Limit string
+	// NetworkClientsOrderRecent for the order that people read the list in
+	// (network_client_list_recent.go); empty for the client ids'
+	Order string
+	// with Order alone: a text to look for, and the devices that are shown, a
+	// NetworkClientsShow* value
+	Search string
+	Show   string
 }
 
 // The rows a list reads: one client, or a page in client id order, the order
@@ -3508,9 +3530,19 @@ type networkClientListFilter struct {
 
 // The devices list of GetNetworkClients one device or a page at a time, so an
 // answer is bounded however many devices the network has. A page's
-// `next_cursor` is absent on the last page. An invalid `client_id`, `limit` or
-// `cursor`, or a `client_id` with either of the others, is a 400.
+// `next_cursor` is absent on the last page. An invalid value, a `client_id` with
+// any other, and a `search` or `show` without an `order` are a 400.
 func ListNetworkClients(listNetworkClients *ListNetworkClientsArgs, clientSession *session.ClientSession) (*NetworkClientsResult, error) {
+	switch {
+	case listNetworkClients.Order == NetworkClientsOrderRecent && listNetworkClients.ClientId == "":
+		return listRecentNetworkClients(listNetworkClients, clientSession, DefaultNetworkClientListRecentSettings())
+	case listNetworkClients.Order != "" && listNetworkClients.Order != NetworkClientsOrderRecent:
+		return nil, fmt.Errorf("%d order must be recent.", http.StatusBadRequest)
+	case listNetworkClients.ClientId != "" && listNetworkClients.Order+listNetworkClients.Search+listNetworkClients.Show != "":
+		return nil, fmt.Errorf("%d client_id can't be combined with order, search or show.", http.StatusBadRequest)
+	case listNetworkClients.Search+listNetworkClients.Show != "":
+		return nil, fmt.Errorf("%d search and show need order.", http.StatusBadRequest)
+	}
 	filter := &networkClientListFilter{}
 	if listNetworkClients.ClientId != "" {
 		if listNetworkClients.Cursor != "" || listNetworkClients.Limit != "" {

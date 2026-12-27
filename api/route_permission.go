@@ -89,6 +89,8 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /network/team-delete":  model.RolePermissionOwner,
 	"POST /network/idp":          model.RolePermissionOwner,
 	"POST /network/idp-secret":   model.RolePermissionOwner,
+	"POST /network/idp-key":      model.RolePermissionOwner,
+	"POST /network/idp-key-use":  model.RolePermissionOwner,
 	"POST /network/idp-remove":   model.RolePermissionOwner,
 	"POST /network/sso-required": model.RolePermissionOwner,
 	// whom the caller may not invite stays out (ReadmitNetworkMembers)
@@ -120,6 +122,7 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /network/member-invite-accept": model.RolePermissionSelf,
 	"POST /network/member-leave":         model.RolePermissionSelf,
 	"POST /auth/network-switch":          model.RolePermissionSelf,
+	"POST /auth/terminal-sign-in":        model.RolePermissionSelf, // the consent's own member, whatever their role
 	// the networks the person may switch to, for the switcher (AN-12)
 	"GET /account/networks":      model.RolePermissionSelf,
 	"GET /account/removal-teams": model.RolePermissionAccount,
@@ -472,16 +475,17 @@ func refuseRolePermission(r *http.Request, routeKey string) bool {
 			}
 		}
 		// And `ur`'s one command that ends the person's own membership of this
-		// team, which every role may (oauth/urcli_own_leave.go).
+		// team (oauth/urcli_own_leave.go), and the one that signs the person in on
+		// a terminal of theirs (oauth/urcli_sign_in.go), which every role may.
 		if refused && ok && credential.signedInPerson &&
 			model.AccessAndScopesPermit(access, credential.scopes, model.RolePermissionSelf) {
 			switch routeKey {
 			case "POST /oauth/consent", "POST /oauth/authorize":
-				if oauth.IsUrcliOwnLeaveRequest(r, credential.networkId, *credential.memberId) {
+				if oauth.IsUrcliOwnLeaveRequest(r, credential.networkId, *credential.memberId) || oauth.IsUrcliSignInRequest(r) {
 					return false
 				}
 			case "POST /oauth/device_consent", "POST /oauth/device_approve":
-				if oauth.IsUrcliOwnLeaveDeviceRequest(r, credential.networkId, *credential.memberId) {
+				if oauth.IsUrcliOwnLeaveDeviceRequest(r, credential.networkId, *credential.memberId) || oauth.IsUrcliSignInDeviceRequest(r) {
 					return false
 				}
 			}

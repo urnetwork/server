@@ -55640,35 +55640,55 @@ Each minute, for each root:
   minute judges silence and signers alone; `monitor check-burn`'s one-shot run
   reads no listing.
 
-The scheduled site copy can also check the operator's dark test network
-once per UTC day (QD-2238). Both the monitor and the operator bridge read
-the host DNS inventory, including every sending address in `smtpedge.yml`.
-Leave `dns_canary.mail_auth` absent until the operator supplies the dedicated
-network, its replying burner and the three test accounts. Outside monitors
-and one-shot checks never initiate delivery.
+The scheduled site copy also checks once per UTC day that Gmail, Outlook.com
+and Yahoo take and authenticate mail of the operator's own test network
+(QD-2238). `server/cli/mailcheck` runs beside the site's monitor, as the same
+user: it sends one message for each sending address in `smtpedge.yml` and
+each provider through the installed `ur`, reads the test mailboxes and
+answers on a private socket. Outside monitors and one-shot checks never
+initiate delivery.
 
-For an enabled site, `socket` names a dedicated absolute Unix socket in
-a private directory owned by the operator with mode 0700. Pin the expected
-DKIM signing domains in `network_domain` and `burner_domain`, and the trusted
-authentication service names in `gmail`, `outlook` and `yahoo`. Use lowercase
-ASCII names without a final dot. Keep provider credentials with the bridge.
-The site hands each accepted local connection to `ServeMailAuth` with its
-own UTC clock and a sender bound only to those test accounts. The bridge
-must deduplicate across restarts by day, address, test identity and provider.
-Its delivery handle can read only that test's provider-added, unfolded
-`Authentication-Results` field. It must never expose a mailbox search,
-raw message or a header supplied by the sender.
+Both read one file, config's `mail_auth.yml`: `socket`, an absolute Unix
+socket in a private directory of the operator's with mode 0700, and
+`network_domain`, the expected DKIM signing domain, in lowercase ASCII
+without a final dot; `program` holds what the program alone needs. smtpedge
+reads `network_domain` there too, and sends a message of that network by the
+sending address the program named for it in Redis, so each address is tested.
+`gmail`, `outlook` and `yahoo` pin the names the providers sign their results
+with, where they differ from `mx.google.com`, `mx.microsoft.com` and
+`yahoo.com`; a pin covers the names under it. The mailboxes and their
+passwords are in the vault's `mail_auth_mailboxes.yml`, which the program
+alone reads.
+
+With no `mail_auth.yml`, or no mailboxes in the vault, the check is off: the
+site says so once in its log and reports it configured off at each run,
+which is no incident and not a healthy check either.
+
+The messages come from the network's ordinary address. Mail from a category's
+address is not in this check, since `ur` sends it only when a person asks. It
+leaves by the same servers under the same envelope domain with as many passing
+signatures (`sidecare2e/user_mail_category_parity_test.go`); the operator sends
+one such message by hand before a release and after each change of the mail
+servers.
+
+The program sends once per day, sending address and provider, also across
+restarts. Its answer for a delivery holds only the provider's topmost,
+unfolded `Authentication-Results` field and whether the message lay in spam.
+It never exposes a mailbox search, a raw message or a header supplied by
+the sender.
 
 Classes:
 
 - `mail-dns-authentication` **WARN** from M9. A provider warns if any
-  test fails SPF, DKIM with the expected `header.d`, or DMARC. A pending
-  delivery warns after the first hour of the UTC day by default. The
-  minute tick retries pending or unavailable observations. An absent
-  sender inventory, invalid evidence or inaccessible bridge warns for
-  the canary and preserves existing failures. Check the pinned identities,
-  receipt scope and sender inventory before retrying. Keep the warning
-  free of addresses, domains, test content and transport errors.
+  test fails SPF, DKIM with the expected `header.d` (or `header.i`, where
+  the provider gives that alone), or DMARC, or if a message that passes
+  lies in its spam folder. A pending delivery warns after the first hour of
+  the UTC day by default. The minute tick retries pending or unavailable
+  observations. An absent sender inventory, a `mail_auth.yml` that does not
+  hold, invalid evidence or inaccessible bridge warns for the canary and
+  preserves existing failures. `mailcheck status` and the program's log say
+  which mailbox, sign-in or approval is missing. Keep the warning free of
+  addresses, domains, test content and transport errors.
 - `mail-dns-platform` **PAGE** from M9. Check shared mail DNS hourly.
   Page after two failures an hour apart past the record's cache lifetime.
   A confirmed bogus chain in a hosted zone pages immediately. The rota

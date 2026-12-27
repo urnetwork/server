@@ -94,6 +94,33 @@ func (self *aloneEdge) browser(name string) http.CookieJar {
 	return jar
 }
 
+// A client over our edge, as any visitor's: the browser of that name, or for "" somebody's server, which keeps no cookie.
+func (self *aloneEdge) visitor(browser string) *http.Client {
+	settings, jar := self.stack.settings.Tls, http.CookieJar(nil)
+	if browser != "" {
+		jar = self.browser(browser)
+	}
+	return &http.Client{
+		Jar: jar,
+		Transport: &http.Transport{DisableKeepAlives: true, DialTLSContext: func(ctx context.Context, _ string, address string) (net.Conn, error) {
+			name, _, err := net.SplitHostPort(address)
+			if err != nil {
+				return nil, err
+			}
+			conn, err := newS5TlsVisitor(ctx, self.stack.World, settings, self.stack.Pebble.Roots, name)
+			if err != nil {
+				return nil, err
+			}
+			if err := conn.HandshakeContext(ctx); err != nil {
+				conn.Close()
+				return nil, err
+			}
+			return conn, nil
+		}},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
 func (self *aloneEdge) control(of func(path string, do func(ctx context.Context, value func(name string) string) (string, error))) {
 	// somebody opens url in the browser of that name: the status, where it sends them, and the page
 	of("/web/visit", func(ctx context.Context, value func(name string) string) (string, error) {
@@ -104,25 +131,7 @@ func (self *aloneEdge) control(of func(path string, do func(ctx context.Context,
 		settings := self.stack.settings.Tls
 		ctx, cancel := context.WithTimeout(ctx, settings.VisitTimeout)
 		defer cancel()
-		visitor := &http.Client{
-			Jar: self.browser(value("browser")),
-			Transport: &http.Transport{DisableKeepAlives: true, DialTLSContext: func(ctx context.Context, _ string, address string) (net.Conn, error) {
-				name, _, err := net.SplitHostPort(address)
-				if err != nil {
-					return nil, err
-				}
-				conn, err := newS5TlsVisitor(ctx, self.stack.World, settings, self.stack.Pebble.Roots, name)
-				if err != nil {
-					return nil, err
-				}
-				if err := conn.HandshakeContext(ctx); err != nil {
-					conn.Close()
-					return nil, err
-				}
-				return conn, nil
-			}},
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		}
+		visitor := self.visitor(value("browser"))
 		seen := struct {
 			Status   int    `json:"status"`
 			Location string `json:"location"`
