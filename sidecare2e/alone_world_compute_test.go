@@ -13,6 +13,7 @@ package sidecare2e
 //	*.trustedservices.intel.com, kdsintf.amd.com the chip makers' lists for its evidence
 //	cathedral.journeys.dev                       the seller of our cloud computers (alone_world_computers_test.go)
 //	inference.journeys.dev                       a company's service for a person's own key
+//	engy.journeys.dev                            a company whose model runs in no verified hardware (alone_world_direct_test.go)
 //	feedback.store-five.example                  our own support service (alone_world_rest_test.go)
 //	api.stripe.com                               the card company (alone_world_money_test.go)
 //
@@ -88,7 +89,8 @@ const aloneServicesAddress = "11.22.33.45"
 
 // Every outside name of the container's /etc/hosts.
 func aloneServiceNames() []string {
-	return append([]string{"apt.ur.io", aloneModelHost, aloneKeyHost, aloneSupportHost, aloneComputersHost, aloneCardHost, aloneAppStoreHost, aloneAppStoreSandboxHost},
+	return append([]string{"apt.ur.io", aloneModelHost, aloneKeyHost, aloneDirectHost, aloneSupportHost, aloneComputersHost, aloneCardHost, aloneAppStoreHost, aloneAppStoreSandboxHost, aloneAuthorityHost,
+		aloneReleasesHost, aloneReleaseAssetsHost},
 		aloneChipHosts...)
 }
 
@@ -120,7 +122,7 @@ func newAloneServices(t testing.TB, directory string) *aloneServices {
 	if err != nil {
 		t.Fatal(err)
 	}
-	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), NotBefore: root.NotBefore, NotAfter: root.NotAfter, DNSNames: aloneServiceNames(),
+	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), NotBefore: root.NotBefore, NotAfter: root.NotAfter, DNSNames: append(aloneServiceNames(), alonePlanHosts...),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	leafDer, err := x509.CreateCertificate(rand.Reader, leaf, root, leafKey.Public(), key)
 	if err != nil {
@@ -178,10 +180,12 @@ type aloneCompute struct {
 	model     *aloneModel
 	keys      *aloneKeyService
 	provider  *alonePrivateProvider
+	direct    *aloneDirect
 	computers *aloneComputers
 	search    *aloneSearch
 	policy    *sidecar.ComputePolicy
 	ledger    *computemodel.ComputeLedgerSettings
+	plan      *alonePlan
 }
 
 func aloneComputeSettings(settings *WorldSettings) {
@@ -194,10 +198,12 @@ func newAloneCompute(t testing.TB, ctx context.Context, world *World, internet *
 	self := &aloneCompute{world: world, model: newAloneModel(), computers: newAloneComputers(internet), search: newAloneSearch(t),
 		ledger: computemodel.DefaultComputeLedgerSettings()}
 	self.keys = &aloneKeyService{model: self.model, keys: map[string]string{}}
+	self.direct = newAloneDirect(t, self.model)
 	chip := self.addProvider(t, internet)
-	internet.services[aloneKeyHost] = self.keys
+	internet.services[aloneKeyHost], internet.services[aloneDirectHost] = self.keys, self.direct
 	self.servePolicy(t, chip, internet)
 	self.attach(t)
+	self.plan = newAlonePlan(t, self.model, self.policy, internet)
 	self.publish(t, ctx)
 	self.search.start(t, world, self.db(t), self.policy)
 	if err := world.Start(worldBlockComputeLedger); err != nil {
@@ -310,6 +316,7 @@ func TestAloneReleasePolicy(t *testing.T) {
 	}
 	internet := &aloneServices{services: map[string]http.Handler{}}
 	self := &aloneCompute{model: newAloneModel(), computers: newAloneComputers(internet), search: newAloneSearch(t)}
+	self.direct = newAloneDirect(t, self.model)
 	_, signed := self.signPolicy(t, self.addProvider(t, internet), aloneReleasePolicyVersion)
 	for name, body := range map[string][]byte{"compute-policy.json": signed.Document, "compute-policy.json.sig": signed.Signature} {
 		if err := os.WriteFile(filepath.Join(directory, name), body, 0o644); err != nil {
@@ -328,12 +335,14 @@ func (self *aloneCompute) signPolicy(t testing.TB, chip *computetest.FakeTeeEvid
 	document := signer.NewPolicy(version)
 	chip.ApplyPolicy(document)
 	self.provider.policy(document.Provider("chutes"))
-	// sold here: the private model alone
-	document.Direct.Providers = []*sidecar.ComputePolicyDirect{}
+	// the one company without verified hardware here
+	document.Direct.Providers = []*sidecar.ComputePolicyDirect{self.direct.provider.PolicyDirect()}
 	document.Support = aloneSupportPolicy()
 	self.computers.policy(t, document, signer.Disclosure("enclave:"+sidecar.EnclaveProviderCathedral, 2, time.UnixMilli(document.Disclosures[0].SinceMs)))
 	alonePolicyRelease(t, document)
+	alonePlanPolicy(t, document)
 	self.search.policy(t, document)
+	aloneServicePolicy(t, document, signer.Disclosure("connect:"+aloneServiceId, 1, time.UnixMilli(document.Disclosures[0].SinceMs)))
 	signed, err := signer.Sign(document, computetest.FakePolicySignerBuilder)
 	if err != nil {
 		t.Fatal(err)
@@ -407,6 +416,7 @@ func (self *aloneCompute) run(ctx context.Context, listeners *worldBlockListener
 	settings.Compute.Providers.Environment = "local"
 	settings.Compute.Providers.ProviderEnvironments[computeservice.ComputeProviderIdChutes] = []string{"local"}
 	settings.Compute.Providers.ProviderEnvironments[computeservice.ComputeProviderIdCathedral] = []string{"local"}
+	settings.Compute.Providers.ProviderEnvironments[aloneDirectProvider] = []string{"local"}
 	chutes := computeservice.DefaultComputeChutesProviderSettings()
 	chutes.UsdcFallback = true
 	chutes.Tee.Usage = computeservice.ComputeChutesUsageStream
@@ -421,9 +431,13 @@ func (self *aloneCompute) run(ctx context.Context, listeners *worldBlockListener
 		Tee: &computeservice.ComputeTeeInstallation{Account: account, Ledger: self.ledger,
 			Authority: &aloneChutesBill{bills: map[sidecar.Id]computeservice.ComputeTeeBill{}}},
 		RegionLookup: aloneRegion{},
+		HotkeySigner: self.direct.signer,
 		SecretFile: func(name string) ([]byte, error) {
 			if name == computeservice.ComputeProvidersSecretFileName {
-				return []byte("chutes:\n  api_key: " + aloneChutesKey + "\n" + self.computers.credentials()), nil
+				return []byte("chutes:\n  api_key: " + aloneChutesKey + "\n" + self.direct.credentials() + self.computers.credentials()), nil
+			}
+			if name == computeservice.ComputeSettlementKeySecretFileName {
+				return self.direct.settlementKeyFile(), nil
 			}
 			if name == computeservice.ComputeSearchSignerClientFileName {
 				return slices.Clone(self.search.clientFile), nil
@@ -464,11 +478,12 @@ func (self *aloneCompute) publish(t testing.TB, ctx context.Context) {
 	if err := computemodel.ComputeUsdcObserveBalance(self.env, ctx, account, computemodel.ComputeUsdcBalance{Units: 1_000_000_000_000_000, ReadTime: now}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := computeservice.NewComputeCatalogStore(db, nil).Publish(ctx, &computeservice.ComputeCatalogVersion{Version: 1, PublishedTime: now, ExposureTime: now,
+	direct, exposures := self.direct.publish(t, ctx, db, now)
+	if err := computeservice.NewComputeCatalogStore(db, nil).Publish(ctx, &computeservice.ComputeCatalogVersion{Version: 1, PublishedTime: now, ExposureTime: now, Exposures: exposures,
 		Answer: &protocol.InferCatalogAnswer{Version: 1, PublishedMs: now.UnixMilli(), Sections: self.search.publish(t, ctx, db, now, self.ledger), Models: []*protocol.InferCatalogModel{{
 			Provider: "chutes", Model: aloneModelName, ProviderModelId: aloneModelChuteId, Kind: protocol.InferCatalogModelKind_INFER_CATALOG_MODEL_KIND_TEE,
 			Label: "AP", ServingCodeUnmeasured: true, Efforts: []string{"low", "high"}, DefaultEffort: "low", Tools: true, StructuredOutput: true, Modalities: []string{"text"},
-			ContextWindow: 200_000, MaxOutput: 16_000, InputNanoUsdPerMillion: 100_000_000, CachedInputNanoUsdPerMillion: 50_000_000, OutputNanoUsdPerMillion: 400_000_000}}}}); err != nil {
+			ContextWindow: 200_000, MaxOutput: 16_000, InputNanoUsdPerMillion: 100_000_000, CachedInputNanoUsdPerMillion: 50_000_000, OutputNanoUsdPerMillion: 400_000_000}, direct}}}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -495,6 +510,7 @@ func (self aloneRegion) Region(netip.Addr) (*computeservice.ComputeRegion, error
 
 // The control's part about models and credit.
 func (self *aloneCompute) control(of func(path string, do func(ctx context.Context, value func(name string) string) (string, error))) {
+	self.direct.control(of)
 	of("/model/script", func(ctx context.Context, value func(name string) string) (string, error) {
 		turns := []*aloneModelTurn{}
 		if err := json.Unmarshal([]byte(value("turns")), &turns); err != nil {
@@ -532,4 +548,5 @@ func (self *aloneCompute) control(of func(path string, do func(ctx context.Conte
 		}
 		return "", self.credit(ctx, networkId, nanoUsd)
 	})
+	self.plan.control(of)
 }

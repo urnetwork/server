@@ -5,7 +5,6 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
-	"net"
 	"net/http"
 	"testing"
 	"time"
@@ -18,12 +17,10 @@ import (
 	"github.com/urnetwork/sidecar/protocol/bridge"
 )
 
+// Gil reads the signed checkpoint and the audit pages while the vault host is down and after it is back.
 func TestE2eUserTeam8HostedAuditRecovery(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatalf("the hosted audit recovery fixture needs an isolated, up loopback interface: %v", err)
-	}
-	runUserTeam8HostedAudit(t, true, true)
+	requireLoopbackOnly(t, "the hosted audit recovery fixture")
+	runUserTeam8HostedAudit(t, true, qualifyUserTeam(t, "TEAM-8", 1, ""))
 }
 
 // Finds Ana's filed checkpoint among the entries Gil has already opened and verified.

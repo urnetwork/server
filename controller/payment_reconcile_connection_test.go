@@ -20,7 +20,9 @@ type paymentReconcileConnectionState struct {
 	mutex                      sync.Mutex
 	owner                      *pgx.Conn
 	acquisitions, transactions int
-	cancel                     context.CancelCauseFunc
+	// the acquisitions counted when the run lock was released
+	runAcquisitions int
+	cancel          context.CancelCauseFunc
 }
 
 // Refuse a second acquisition at its entry, before a singleton pool can wait
@@ -80,6 +82,7 @@ func (*paymentReconcileConnectionTracer) TraceQueryEnd(ctx context.Context, conn
 	}
 	if query.release {
 		state.owner = nil
+		state.runAcquisitions = state.acquisitions
 	}
 }
 
@@ -105,6 +108,9 @@ func guardPaymentReconciliationConnections(t testing.TB) func() {
 // The x402 leg and the crypto rails' need no credentials, so they run in every
 // environment (TAO, Bitcoin and ETH since 2026-11-10); with nothing to check
 // they write no event.
+//
+// The compute sweeps follow the run on connections of their own, its lock and
+// session released before the first of them, and nothing else does.
 func TestPaymentReconciliationUsesOneSessionWithSingletonPools(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -148,10 +154,21 @@ func TestPaymentReconciliationUsesOneSessionWithSingletonPools(t *testing.T) {
 			}
 			state := owner.Ctx.Value(paymentReconcileConnectionKey{}).(*paymentReconcileConnectionState)
 			state.mutex.Lock()
-			acquisitions, transactions, retained := state.acquisitions, state.transactions, state.owner != nil
+			acquisitions, transactions, retained := state.runAcquisitions, state.transactions, state.owner != nil
+			allAcquisitions := state.acquisitions
 			state.mutex.Unlock()
 			if acquisitions != 1 || transactions != len(model.PaymentReconcileStores)+1 || retained {
 				t.Fatal(c.name, "run did not reuse and release its single session", acquisitions, transactions, retained)
+			}
+			sweeps := reconcileTestSession(t, t.Context())
+			CryptoComputeLotSweep(sweeps.Ctx)
+			X402ComputeLotSweep(sweeps.Ctx)
+			sweepState := sweeps.Ctx.Value(paymentReconcileConnectionKey{}).(*paymentReconcileConnectionState)
+			sweepState.mutex.Lock()
+			sweepAcquisitions := sweepState.acquisitions
+			sweepState.mutex.Unlock()
+			if allAcquisitions != acquisitions+sweepAcquisitions {
+				t.Fatal(c.name, "more than the compute sweeps followed the run", allAcquisitions, acquisitions, sweepAcquisitions)
 			}
 			events := model.GetPaymentReconciliationEvents(t.Context(), result.RunId)
 			if len(events) != len(c.skipped)+1 {

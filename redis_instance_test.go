@@ -1,7 +1,8 @@
 package server
 
 // A Redis of a service's own (redis_instance.go): what its vault file must hold, that a call is rerun only where that is
-// asked for, and what the server says it keeps. Every value is synthetic and nothing connects.
+// asked for, and what the server says it keeps. Every value is synthetic, and nothing connects but the last test, to the test's own
+// server.
 
 import (
 	"context"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -154,4 +156,50 @@ func TestRedisPersistence(t *testing.T) {
 			t.Errorf("%s: snapshots %t, append-only %t, %v", c.title, snapshots, appendOnly, err)
 		}
 	}
+}
+
+// An instance opened from its own vault file keeps its keys apart from the platform's, and one opened again after a
+// close finds them.
+func TestRedisInstanceIsApartFromThePlatform(t *testing.T) {
+	env := DefaultTestEnv()
+	env.RedisInstanceDbs = 1
+	env.Run(t, func(t testing.TB) {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		const fileName = "redis-instance-example.yml"
+		contents, release := Testing_LeaseRedisDb(ctx, t.Name())
+		defer release()
+		defer Vault.PushSimpleResource(fileName, contents)()
+		open := func() *RedisInstance {
+			instance, err := OpenRedisInstance(fileName, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return instance
+		}
+		instance := open()
+		defer func() { instance.Close() }()
+
+		write := func(client RedisClient, value string) error {
+			return client.Set(ctx, "{example}key", value, time.Minute).Err()
+		}
+		read := func(client RedisClient, want string) error {
+			value, err := client.Get(ctx, "{example}key").Result()
+			if err != nil && !errors.Is(err, redis.Nil) {
+				return err
+			}
+			if value != want {
+				t.Fatalf("read %q, want %q", value, want)
+			}
+			return nil
+		}
+		Raise(instance.Do(ctx, func(client RedisClient) error { return write(client, "instance") }))
+		Redis(ctx, func(client RedisClient) { Raise(read(client, "")) })
+		Redis(ctx, func(client RedisClient) { Raise(write(client, "platform")) })
+		Raise(instance.DoOnce(ctx, func(client RedisClient) error { return read(client, "instance") }))
+		instance.Close()
+		instance = open()
+		Raise(instance.Do(ctx, func(client RedisClient) error { return read(client, "instance") }))
+		Redis(ctx, func(client RedisClient) { Raise(read(client, "platform")) })
+	})
 }

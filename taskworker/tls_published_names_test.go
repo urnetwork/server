@@ -9,6 +9,8 @@ package taskworker
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"slices"
 	"strconv"
@@ -421,6 +423,98 @@ func TestTlsPublishedNamesSourceLoadsThroughTheRuntimesGateCache(t *testing.T) {
 	}
 	if names := snapshot.Acl.PublishedNames(net.Host().ClockOrReal().Now()); names == nil {
 		t.Fatal("the loaded state lists no names, not even an empty list")
+	}
+}
+
+// The implicit document's first requests rule (§8.5), a publish and listen of a name for the network's sidecars, after
+// its four grants: rule i takes the first 16 bytes of SHA-256("urnetwork-sidecar-v1/acl-implicit-rule" || 0x00 ||
+// u32be(i)).
+func tlsPublishedNamesTestPublishRule() []byte {
+	hash := sha256.Sum256(binary.BigEndian.AppendUint32([]byte("urnetwork-sidecar-v1/acl-implicit-rule\x00"), 4))
+	return hash[:16]
+}
+
+// A publish a person said yes to is a name the source lists: the runtime's gate cache runs §16.6's spend check on the
+// GrantActivate that spends the yes. A cache without it reads the grant as void, so §21's checks and §12.7's edge
+// records passed over every publish but a standing grant's.
+func TestTlsPublishedNamesSourceListsAnApprovedPublish(t *testing.T) {
+	net := sidecartest.NewNet(t.Context(), nil)
+	defer net.Close()
+	tier, err := net.AdmissionTier()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tier.AclCompile = sidecartest.AclAdmissionCompile
+	tier.AclSpendCheck = sidecar.NewSpendCheck(nil)
+	admission := sidecartest.NewAdmissionNet(t, tier)
+	defer admission.Close()
+
+	// the owner's laptop asks and spends, and the owner's phone says yes: a spender never decides its own spend
+	laptop := admission.Owner()
+	phone := admission.Device("the owner's phone", laptop.MemberId)
+	admission.AdmitDevice(laptop, phone, uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED))
+	now := net.Host().ClockOrReal().Now()
+	action, err := sidecar.NewCanonicalAction(&protocol.CanonicalAction{
+		Kind: uint32(sidecar.SidecarActionPublish), Host: "blog", Port: 443,
+		Audience: uint32(protocol.AclAudience_ACL_AUDIENCE_MEMBERS), AppMode: uint32(protocol.AclAppMode_ACL_APP_MODE_HTTP),
+		ExpiresMillis: now.Add(2 * time.Hour).UnixMilli(), RuleId: tlsPublishedNamesTestPublishRule(), Subject: laptop.SidecarId.Bytes(),
+		GrantDst: []string{"dns:blog", "sock:tls/443/blog"}, GrantAllow: []string{"publish", "listen"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approvalId := sidecar.NewId()
+	payloadSha256 := action.PayloadSha256()
+	requestSha256 := sha256.Sum256([]byte("the laptop's request"))
+	decisionBody, err := proto.MarshalOptions{Deterministic: true}.Marshal(&protocol.ApprovalDecision{
+		ApprovalId:         approvalId.Bytes(),
+		RequestSha256:      requestSha256[:],
+		PayloadSha256:      payloadSha256[:],
+		Decision:           uint32(protocol.ApprovalVerdict_APPROVAL_VERDICT_APPROVE),
+		Uses:               1,
+		NotAfterMillis:     now.Add(time.Hour).UnixMilli(),
+		ApproverMemberId:   phone.MemberId.Bytes(),
+		Channel:            uint32(protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE),
+		RequesterSidecarId: laptop.SidecarId.Bytes(),
+		AuthPin:            admission.Tip(),
+		Version:            1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decision := &bridge.Signed{
+		Body:      decisionBody,
+		SignerId:  phone.SidecarId.Bytes(),
+		Signature: sidecartest.SigningKeyOf(phone.Key).Sign(sidecar.ApprovalPurpose, bridge.SignedType_SIGNED_APPROVAL_DECISION, decisionBody),
+		Type:      uint32(bridge.SignedType_SIGNED_APPROVAL_DECISION),
+	}
+	grantId := sidecar.AclGrantId(approvalId, payloadSha256)
+	admission.MustLand(admission.Sign(laptop, bridge.SignedType_SIGNED_GRANT_ACTIVATE, &protocol.GrantActivate{
+		Header: admission.Header(), GrantId: grantId[:], CanonicalAction: action.Bytes, Decisions: []*bridge.Signed{decision},
+	}))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if _, err := gkmReconcilerStateFromHost(ctx, net.Host()); err != nil {
+		t.Fatal(err)
+	}
+	source := func() *tlsPublishedNamesSource {
+		tlsPublishedNamesInstall.stateLock.Lock()
+		defer tlsPublishedNamesInstall.stateLock.Unlock()
+		return tlsPublishedNamesInstall.current
+	}()
+	if source == nil {
+		t.Fatal("the runtime installed no published-names source")
+	}
+	snapshot, err := source.state(ctx, admission.NetworkId())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !proto.Equal(snapshot.Pin, admission.Tip()) {
+		t.Fatalf("loaded at %v, the log's tip is %v", snapshot.Pin, admission.Tip())
+	}
+	if names := snapshot.Acl.PublishedNames(net.Host().ClockOrReal().Now()); len(names) != 1 || names[0].Host != "blog" || names[0].Port != 443 {
+		t.Fatalf("the approved publish is not listed: %d names", len(names))
 	}
 }
 

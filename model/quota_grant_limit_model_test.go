@@ -180,7 +180,10 @@ func TestTlsListenEndpointsOfThePlanAndTheStanding(t *testing.T) {
 	}
 	defer Testing_SetTlsEndpointStandingLimit(func(context.Context, server.Id) (int64, error) { return -1, nil })()
 	// past the first days no host is read at all
-	if limit, hostNames, err := networkTlsListenEndpoints(t.Context(), server.NewId(), 20); limit != 20 || hostNames != nil || err != nil {
-		t.Errorf("past the first days: %d with %q, %v", limit, hostNames, err)
+	if room, err := networkTlsListenEndpoints(t.Context(), server.NewId(), 20); err != nil || room.limit != 20 || room.hostNames != nil {
+		t.Errorf("past the first days: %+v, %v", room, err)
+	}
+	if refusal := (&tlsListenRoom{limit: -1, tierLimit: -1, standing: -1}).refusal(t.Context(), server.NewId(), NetworkTierTeam); refusal != nil {
+		t.Errorf("no limit is refused with %+v", refusal)
 	}
 }

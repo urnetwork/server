@@ -1,0 +1,16 @@
+# The programs the suite runs beside its own binaries, from Debian's and nodejs.org's archives. Building this stage
+# needs the network. Every container made from the finished image runs with --network none.
+FROM postgres:18@sha256:06cad38a5d9f5d24b4d83d86def30795d5e4b757fedbf5281172b576dedcd941
+ARG NODE_VERSION=v24.19.0
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      ca-certificates curl xz-utils git git-lfs python3 python3-yaml iproute2 iputils-ping procps psmisc util-linux sudo \
+      ripgrep grep openssh-client openssh-server nginx-light redis-tools tini file jq strace lsof \
+      rpm dnf pacman-package-manager dpkg-dev createrepo-c libnss3-tools chromium-headless-shell fonts-dejavu-core \
+ && rm -rf /var/lib/apt/lists/*
+RUN set -eux; cd /tmp; f="node-${NODE_VERSION}-linux-arm64.tar.xz"; \
+    curl -fsSLO "https://nodejs.org/dist/${NODE_VERSION}/${f}"; \
+    curl -fsSLO "https://nodejs.org/dist/${NODE_VERSION}/SHASUMS256.txt"; \
+    grep " ${f}\$" SHASUMS256.txt | sha256sum -c -; \
+    tar -xJf "${f}" -C /usr/local --strip-components=1 --no-same-owner; rm -f "${f}" SHASUMS256.txt; node --version
+RUN useradd --create-home --uid 1000 --shell /bin/bash worker

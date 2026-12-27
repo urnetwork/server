@@ -10,7 +10,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -478,6 +480,38 @@ func runRetryTestEnv(t *testing.T, testEnv *TestEnv, callback func(testing.TB)) 
 	)
 }
 
+// What a fixture registers to end before the teardown runs once the callback is over, the newest first, while the
+// environment still stands, and one that ends its goroutine keeps none of the others from running.
+func TestRunEndsFixturesBeforeTheTeardown(t *testing.T) {
+	events := []string{}
+	record := func(event string) func() {
+		return func() { events = append(events, event) }
+	}
+	retryTestEnv(0).runWithSetup(t, func(tb testing.TB) {
+		environment := tb.(interface{ BeforeTeardown(end func()) })
+		environment.BeforeTeardown(record("world"))
+		environment.BeforeTeardown(record("device"))
+		events = append(events, "callback")
+	}, func() error { return nil }, func() func() { return record("teardown") })
+	if want := []string{"callback", "device", "world", "teardown"}; !slices.Equal(events, want) {
+		t.Fatalf("the run went %v, want %v", events, want)
+	}
+
+	events = nil
+	tb := &retryTB{TB: t}
+	tb.BeforeTeardown(record("world"))
+	tb.BeforeTeardown(runtime.Goexit)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tb.runBeforeTeardown()
+	}()
+	<-done
+	if !slices.Equal(events, []string{"world"}) {
+		t.Fatalf("after an end that ended its goroutine the rest ran %v", events)
+	}
+}
+
 // Retry-policy fixtures must consume their synthetic attempt records before
 // a suite's clean-output audit sees them.
 func TestRunRetryPolicyFixturesCaptureFailures(t *testing.T) {
@@ -611,6 +645,48 @@ func TestDefaultTestEnvReleaseFailFastRejectsRecoveredFailure(t *testing.T) {
 		var exitErr *exec.ExitError
 		if contextErr != nil || !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 || !strings.Contains(string(output), "release fail-fast attempt=1") || strings.Contains(string(output), "release fail-fast attempt=2") || !strings.Contains(string(output), "--- FAIL: TestDefaultTestEnvReleaseFailFastRejectsRecoveredFailure") {
 			t.Fatalf("%s did not fail exactly its first attempt: err=%v context=%v output=%s", mode, err, contextErr, output)
+		}
+	}
+}
+
+// The end-to-end runner quotes a failed test by the lines go test -json marks as
+// its errors. A wrapped assertion must be one, and what the fixtures log after
+// it must not.
+func TestDefaultTestEnvReleaseFailFastMarksTheAssertion(t *testing.T) {
+	if mode := os.Getenv("URNETWORK_RELEASE_MARK_CHILD"); mode != "" {
+		runRetryTestEnv(t, DefaultTestEnv(), func(tb testing.TB) {
+			defer tb.Log("fixture closed")
+			switch mode {
+			case "error":
+				tb.Error("fixture assertion failure")
+			case "errorf":
+				tb.Errorf("fixture %s failure", "assertion")
+			case "fatal":
+				tb.Fatal("fixture assertion failure")
+			case "fatalf":
+				tb.Fatalf("fixture %s failure", "assertion")
+			}
+		})
+		return
+	}
+	t.Setenv("WARP_TEST_ENV_FAIL_FAST", "1")
+	for _, mode := range []string{"error", "errorf", "fatal", "fatalf"} {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestDefaultTestEnvReleaseFailFastMarksTheAssertion$", "-test.v=test2json")
+		cmd.Env = append(os.Environ(), "URNETWORK_RELEASE_MARK_CHILD="+mode)
+		output, err := cmd.CombinedOutput()
+		cancel()
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 1 {
+			t.Fatalf("%s did not fail its test: err=%v output=%q", mode, err, output)
+		}
+		// The testing package opens an error's line with ^O and closes it with ^N.
+		if !regexp.MustCompile(`(?m)^\x0f    test_util_test\.go:\d+: fixture assertion failure\x0e$`).Match(output) {
+			t.Errorf("%s did not mark its own line as the error: %q", mode, output)
+		}
+		// A fatal assertion's goroutine is ending as its defers log, so Go names panic.go for their line.
+		if !regexp.MustCompile(`(?m)^    \w+\.go:\d+: fixture closed$`).Match(output) {
+			t.Errorf("%s marked a fixture's line, or lost it: %q", mode, output)
 		}
 	}
 }
@@ -1350,21 +1426,11 @@ func TestRedisLeaseConnectionOperationStopsAfterCancellation(t *testing.T) {
 }
 
 func TestRedisDatabaseLeaseRenewsWhileOwnerIsActive(t *testing.T) {
-	authority, password, reservedDb := testRedisLeaseConfig(t)
+	token := strconv.Itoa(os.Getpid()) + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	lease := leaseTestRedisDb(t, token, 180*time.Millisecond)
+	defer lease.release(context.Background())
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-
-	token := strconv.Itoa(os.Getpid()) + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
-	lease := acquireTestRedisDbLease(
-		ctx,
-		authority,
-		password,
-		reservedDb,
-		token,
-		0,
-		180*time.Millisecond,
-	)
-	defer lease.release(context.Background())
 
 	time.Sleep(550 * time.Millisecond)
 	value, err := lease.client.Get(ctx, lease.key).Result()
@@ -1407,24 +1473,31 @@ func testRedisLeaseToken() string {
 	return strconv.Itoa(os.Getpid()) + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 }
 
+// Leases one database for a test of the lease itself. The test stands in the
+// same line as every setup on the host, behind all that asked before it, so it
+// waits as long as a setup does, before its own time begins. A wait that ends
+// in vain fails this test alone: raised out of it, it ended the whole program.
+func leaseTestRedisDb(t *testing.T, token string, ttl time.Duration) *testRedisDbLease {
+	t.Helper()
+	authority, password, reservedDb := testRedisLeaseConfig(t)
+	ctx, cancel := context.WithTimeout(context.Background(), testRedisLeaseAcquireTimeout())
+	defer cancel()
+	defer func() {
+		if raised := recover(); raised != nil {
+			t.Fatalf("lease a redis test database: %v", raised)
+		}
+	}()
+	return acquireTestRedisDbLease(ctx, authority, password, reservedDb, token, 0, ttl)
+}
+
 // TestRedisDatabaseLeaseReleaseSurvivesRetriedRelease simulates the release
 // script executing server-side while its response is lost on a broken
 // connection: go-redis then retries the script, and the retry must read the
 // released marker as success instead of misreporting the lease as not owned.
 func TestRedisDatabaseLeaseReleaseSurvivesRetriedRelease(t *testing.T) {
-	authority, password, reservedDb := testRedisLeaseConfig(t)
+	lease := leaseTestRedisDb(t, testRedisLeaseToken(), time.Minute)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-
-	lease := acquireTestRedisDbLease(
-		ctx,
-		authority,
-		password,
-		reservedDb,
-		testRedisLeaseToken(),
-		0,
-		time.Minute,
-	)
 
 	first, err := lease.client.Eval(
 		ctx,
@@ -1450,80 +1523,38 @@ func TestRedisDatabaseLeaseReleaseSurvivesRetriedRelease(t *testing.T) {
 // token, and acquisition must claim the lease instead of skipping the db.
 func TestRedisDatabaseLeaseAcquireClaimsOwnTokenAfterLostSetResponse(t *testing.T) {
 	authority, password, reservedDb := testRedisLeaseConfig(t)
+	token := testRedisLeaseToken()
+
+	// a database under this token, as the answer that was lost left it
+	staged := leaseTestRedisDb(t, token, time.Minute)
+	defer staged.release(context.Background())
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	token := testRedisLeaseToken()
-
-	// Logical db 0 sends no SELECT; only the guard keeps a redial local.
-	options := &redis.Options{
-		Addr:     authority,
-		Password: password,
-		DB:       testRedisLeaseCoordinatorDb,
-	}
-	configureTestEnvRedisDial(currentTestEnvDialGuard(), options, NewDialer(5*time.Second).DialContext)
-	client := redis.NewClient(options)
-	defer client.Close()
-
-	config, err := client.ConfigGet(ctx, "databases").Result()
-	if err != nil {
-		t.Fatal(err)
-	}
-	databaseCount, err := strconv.Atoi(config["databases"])
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// write the lost-response state into the first free candidate db
-	preOwnedDb := -1
-	for _, db := range testRedisDbCandidates(databaseCount, reservedDb, 0) {
-		key := fmt.Sprintf("urnetwork:server-test:redis-db-lease:%d", db)
-		acquired, err := client.SetNX(ctx, key, token, time.Minute).Result()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if acquired {
-			preOwnedDb = db
-			break
-		}
-	}
-	if preOwnedDb < 0 {
-		t.Fatal("no free redis test db to stage the lost-response state")
-	}
-
-	// an offset of preOwnedDb-1 makes preOwnedDb the first candidate scanned
+	// an offset of staged.db-1 makes it the first candidate scanned
 	lease := acquireTestRedisDbLease(
 		ctx,
 		authority,
 		password,
 		reservedDb,
 		token,
-		preOwnedDb-1,
+		staged.db-1,
 		time.Minute,
 	)
 	defer lease.release(context.Background())
 
-	if lease.db != preOwnedDb {
-		t.Fatalf("acquire leased db %d; want it to claim its own token on db %d", lease.db, preOwnedDb)
+	if lease.db != staged.db {
+		t.Fatalf("acquire leased db %d; want it to claim its own token on db %d", lease.db, staged.db)
 	}
 }
 
 // TestRedisDatabaseLeaseReleaseDetectsForeignOwner: a lease key rewritten by
 // another owner must fail release with the foreign-owner diagnostic.
 func TestRedisDatabaseLeaseReleaseDetectsForeignOwner(t *testing.T) {
-	authority, password, reservedDb := testRedisLeaseConfig(t)
+	authority, password, _ := testRedisLeaseConfig(t)
+	lease := leaseTestRedisDb(t, testRedisLeaseToken(), time.Minute)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-
-	lease := acquireTestRedisDbLease(
-		ctx,
-		authority,
-		password,
-		reservedDb,
-		testRedisLeaseToken(),
-		0,
-		time.Minute,
-	)
 
 	err := lease.client.Set(ctx, lease.key, "foreign-token", time.Minute).Err()
 	if err != nil {
@@ -1557,19 +1588,9 @@ func TestRedisDatabaseLeaseReleaseDetectsForeignOwner(t *testing.T) {
 // entirely (flush, expiry) must still fail release with the not-owned
 // diagnostic.
 func TestRedisDatabaseLeaseReleaseDetectsMissingKey(t *testing.T) {
-	authority, password, reservedDb := testRedisLeaseConfig(t)
+	lease := leaseTestRedisDb(t, testRedisLeaseToken(), time.Minute)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-
-	lease := acquireTestRedisDbLease(
-		ctx,
-		authority,
-		password,
-		reservedDb,
-		testRedisLeaseToken(),
-		0,
-		time.Minute,
-	)
 
 	if err := lease.client.Del(ctx, lease.key).Err(); err != nil {
 		t.Fatal(err)
@@ -1755,6 +1776,25 @@ func TestReserveTestListenPortsProbeWildcardScope(t *testing.T) {
 				t.Fatalf("allocator returned wildcard-occupied port %d", occupiedPort)
 			}
 		})
+	}
+}
+
+// An attempt's context ends LastWordsTimeout before the test's deadline, so that a wait on it still says what it waited
+// for; without a setting, a deadline or the room for one it is the test's own.
+func TestRunEndsTheAttemptsContextBeforeTheDeadline(t *testing.T) {
+	testDeadline, limited := t.Deadline()
+	for _, lastWords := range []time.Duration{0, 5 * time.Second, 1000 * time.Hour} {
+		env := retryTestEnv(0)
+		env.LastWordsTimeout = lastWords
+		var deadline time.Time
+		var ok bool
+		runRetryTestEnv(t, env, func(tb testing.TB) {
+			deadline, ok = tb.Context().Deadline()
+		})
+		want := limited && lastWords == 5*time.Second
+		if ok != want || want && !deadline.Equal(testDeadline.Add(-lastWords)) {
+			t.Errorf("with %s kept for last words the attempt's context ends at %s, %t; the test's deadline is %s, %t", lastWords, deadline, ok, testDeadline, limited)
+		}
 	}
 }
 

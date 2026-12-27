@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/urnetwork/sidecar"
 
@@ -10,23 +11,46 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
+// GET /sidecar/limits's body: QuotaLimits, whose fields every device reads, when its stored bytes were counted, and what
+// only some devices may read.
+type sidecarLimitsResult struct {
+	*sidecar.QuotaLimits
+	// When stored_byte_count was counted (QD-1240); left out where api keeps no count.
+	StoredByteTime *time.Time `json:"stored_byte_time,omitempty"`
+	// payment_failed in a lapse a failed payment began, to a device of the network's Owner or of a Billing admin
+	// (model.NetworkGraceReasonForClient); left out for every other caller and reason.
+	GraceReason string `json:"grace_reason,omitempty"`
+	// Once the database was restored, since when it lacks what was written, in unix milliseconds; left out otherwise.
+	RestoredSinceMs int64 `json:"restored_since_ms,omitempty"`
+}
+
 // GET /sidecar/limits (DESIGN.md 20.7, 20.14): the caller's network's QuotaLimits, its
-// tier and every limit after its network_sidecar_limit rows, for local pre-checks.
+// tier and every limit after its network_sidecar_limit rows, for local pre-checks, and
+// the reason for a grace where the caller's person may see the network's billing.
 // Client class on §7.4's strict_exp allowlist (api/route_authz.go). Reads no Postgres
 // once the tier and the row snapshot are warm (R-QUOTA-5), but for where the network is
-// billed, one row by its key, and for a network whose log is with us: whether a device
+// billed, one row by its key, for a network in a lapse that a failed payment began, whose
+// caller's role it reads, and for a network whose log is with us: whether a device
 // moved it here, and if so whether its files are taken. With them how many devices the
 // network may have connected and has (NetworkDeviceLimits), one Redis read, and when its
 // first days with their lower limits end (NetworkFirstDaysLimits), one row by its key.
 // And, once the database was restored, since when it lacks what was written
 // (DatabaseRestoredSinceMs), from sidecar.yml.
 func GetSidecarLimits(w http.ResponseWriter, r *http.Request) {
-	impl := func(clientSession *session.ClientSession) (*sidecar.SidecarLimitsAnswer, error) {
+	impl := func(clientSession *session.ClientSession) (*sidecarLimitsResult, error) {
 		networkId := clientSession.ByJwt.NetworkId
-		limits := model.NetworkStorageLimits(clientSession.Ctx, networkId, model.NetworkQuotaLimits(clientSession.Ctx, networkId))
+		counted, storedByteTime := model.NetworkQuotaLimitsCounted(clientSession.Ctx, networkId)
+		graceReason := model.NetworkGraceReasonForClient(clientSession.Ctx, networkId, counted.GraceKind, clientSession.ByJwt.ClientId)
+		limits := model.NetworkStorageLimits(clientSession.Ctx, networkId, counted)
 		limits = model.NetworkDeviceLimits(clientSession.Ctx, networkId, model.NetworkBilledLimits(clientSession.Ctx, networkId, limits))
 		limits = model.NetworkFirstDaysLimits(clientSession.Ctx, networkId, limits)
-		return &sidecar.SidecarLimitsAnswer{QuotaLimits: model.NetworkLogMoveLimits(limits), RestoredSinceMs: model.DatabaseRestoredSinceMs()}, nil
+		return &sidecarLimitsResult{
+			QuotaLimits:    model.NetworkLogMoveLimits(limits),
+			StoredByteTime: storedByteTime,
+			GraceReason:    graceReason,
+
+			RestoredSinceMs: model.DatabaseRestoredSinceMs(),
+		}, nil
 	}
 	router.WrapRequireAuth(router.PrivateErrors(impl), w, r)
 }

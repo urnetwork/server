@@ -13,7 +13,8 @@ package sidecart3
 // What differs from production, and why:
 //
 //   - Out-of-band control reaches the controller in process, as server's own connect tests reach it, rather than over
-//     api's control route, which T3 does not host: the route's own auth and http faults are not on this path.
+//     api's control route, which T3 does not host: the route's own auth and http faults are not on this path. A
+//     client reads a peer's key from the model in process likewise, not from api's key route.
 //   - The handler listens on h1 alone. h3 and the dns carrier need fixed UDP ports and a TLS identity, and the
 //     environment's tls.yml is read only to construct the handler, through an empty override when there is none.
 //   - Clients gather loopback ICE candidates alone, with no STUN server, and dial no extender, so no T3 client
@@ -22,8 +23,8 @@ package sidecart3
 //
 // A platform is built at a Net's first client (sidecartest's NetSettings.Platform), so a T3 Net with no clients needs
 // no schema; one with clients needs server's migrations applied, which a TestEnv with ApplyDbMigrations gives. Its
-// frames pass no exchange of the Net's, so CC2 does not capture them (§22.7's capture on T3 is TEST-M2-09's). Safe
-// for concurrent use.
+// frames pass no exchange of the Net's, so CC2 captures them only where ExchangeSettings.WrapConnect does (§22.7).
+// Safe for concurrent use.
 
 import (
 	"bytes"
@@ -32,6 +33,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -55,6 +57,8 @@ type ExchangeSettings struct {
 	Exchange *connectserver.ExchangeSettings
 	// The handler's: server's defaults, with no h3 or dns listener and a burst for one loopback address.
 	Handler *connectserver.ConnectHandlerSettings
+	// Wraps the connect route, for a capture of what passes on it (sidecartest.PrivacyCapture.WrapExchange). nil: nothing.
+	WrapConnect func(handler http.Handler) http.Handler
 	// Each client's platform transport: connect's defaults with no dns carrier. Clients run h1 alone.
 	Transport *connect.PlatformTransportSettings
 	// The strategy every client of one platform dials with: connect's defaults with no extender, which is a host past
@@ -127,6 +131,8 @@ type exchangePlatform struct {
 	platformUrl    string
 	clientStrategy *connect.ClientStrategy
 	userSession    *session.ClientSession
+	// the control and the key reads of its clients that server's code serves in process, which Close waits for
+	calls t3Calls
 
 	// the handler and the http server serving it, which RestartHandler replaces
 	stateLock  sync.Mutex
@@ -189,7 +195,7 @@ func newExchangePlatform(ctx context.Context, t testing.TB, settings *ExchangeSe
 	if err != nil {
 		return nil, err
 	}
-	httpServer := newExchangeHttpServer(cancelCtx, httpListener, handler)
+	httpServer := newExchangeHttpServer(cancelCtx, httpListener, settings, handler)
 	closes = append(closes, func() {
 		closeCtx, closeCancel := context.WithTimeout(context.Background(), settings.CloseTimeout)
 		defer closeCancel()
@@ -255,12 +261,14 @@ func aliveHandlerId(ctx context.Context) server.Id {
 }
 
 // An http server serving handler's connect route on listener, which it takes.
-func newExchangeHttpServer(ctx context.Context, listener net.Listener, handler *connectserver.ConnectHandler) *server.TestHttpServer {
-	return server.NewTestHttpServer(ctx, listener, &http.Server{
-		Handler: router.NewRouter(ctx, []*router.Route{
-			router.NewRoute("GET", "/", handler.Connect),
-		}),
+func newExchangeHttpServer(ctx context.Context, listener net.Listener, settings *ExchangeSettings, handler *connectserver.ConnectHandler) *server.TestHttpServer {
+	var routes http.Handler = router.NewRouter(ctx, []*router.Route{
+		router.NewRoute("GET", "/", handler.Connect),
 	})
+	if settings.WrapConnect != nil {
+		routes = settings.WrapConnect(routes)
+	}
+	return server.NewTestHttpServer(ctx, listener, &http.Server{Handler: routes})
 }
 
 // Restarts server's connect handler, as a deploy restarts connect's handler: the http server closes, dropping every
@@ -303,7 +311,7 @@ func (self *exchangePlatform) restartHandler(ctx context.Context) error {
 		}
 	}
 	nextHandler := newExchangeHandler(self.ctx, self.settings, self.exchange)
-	nextHttpServer := newExchangeHttpServer(self.ctx, listener, nextHandler)
+	nextHttpServer := newExchangeHttpServer(self.ctx, listener, self.settings, nextHandler)
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.handler, self.httpServer = nextHandler, nextHttpServer
@@ -312,31 +320,40 @@ func (self *exchangePlatform) restartHandler(ctx context.Context) error {
 
 // Out-of-band control as api's control route answers it, in process: each pack goes to server's controller for the
 // client, on the platform's context and off the caller's goroutine. Once SendControl returns, the frames and the
-// callback are this control's (connect/CODESTYLE.md's out-of-band boundary).
+// callback are this control's (connect/CODESTYLE.md's out-of-band boundary): a client that closes ends its contracts with
+// controls it does not wait for, so the platform's calls count each one until its callback has run.
 type controllerOutOfBandControl struct {
 	ctx                     context.Context
 	clientId                server.Id
 	contractManagerSettings *connect.ContractManagerSettings
+	// the platform's, which refuses a control once it has closed
+	calls *t3Calls
 }
 
 func (self *controllerOutOfBandControl) SendControl(frames []*protocol.Frame, callback connect.OobResultFunction) {
+	end, refused := self.calls.begin(t3ControlCallName(self.clientId, frames))
 	go func() {
+		if refused == nil {
+			defer end()
+		}
 		defer func() {
 			for _, frame := range frames {
 				connect.MessagePoolReturn(frame.MessageBytes)
 			}
 		}()
 		var resultFrames []*protocol.Frame
-		var err error
+		err := refused
 		// a canceled platform raises out of the db layer at teardown, which HandleError takes: the callback then hears the
 		// raise as its error, as api's control route would answer one, since a client counts a control in flight until its
 		// callback runs and its close waits for every one (a raise that skipped it left a client that never closed)
-		server.HandleError(func() {
-			resultFrames, err = controller.ConnectControlFrames(self.ctx, self.clientId, frames, self.contractManagerSettings)
-		}, func(raised error) {
-			resultFrames = nil
-			err = raised
-		})
+		if refused == nil {
+			server.HandleError(func() {
+				resultFrames, err = controller.ConnectControlFrames(self.ctx, self.clientId, frames, self.contractManagerSettings)
+			}, func(raised error) {
+				resultFrames = nil
+				err = raised
+			})
+		}
 		defer func() {
 			for _, frame := range resultFrames {
 				connect.MessagePoolReturn(frame.MessageBytes)
@@ -348,6 +365,15 @@ func (self *controllerOutOfBandControl) SendControl(frames []*protocol.Frame, ca
 			})
 		}
 	}()
+}
+
+// What the platform's calls name a client's control: the client and what each frame asks.
+func t3ControlCallName(clientId server.Id, frames []*protocol.Frame) string {
+	asks := []string{}
+	for _, frame := range frames {
+		asks = append(asks, frame.MessageType.String())
+	}
+	return fmt.Sprintf("control of client %s [%s]", clientId, strings.Join(asks, " "))
 }
 
 // Opens a Required client in the platform's network: a client id and by-client jwt from model.AuthNetworkClient, the
@@ -488,6 +514,37 @@ func (self *exchangeClient) partition(ctx context.Context, partitioned bool) err
 	}
 }
 
+// The key server holds for a peer, which a device's client reads from api's /key route
+// (connect.NewOperatorClientSettings) and a T3 client in process. A session asks for it while no contract has carried
+// the peer's key, so a client that calls a peer before the peer has published its key verifies it once it has.
+func (self *exchangePlatform) peerClientPublicKeyFetcher(peerId connect.Id) func(ctx context.Context) ([]byte, error) {
+	return func(ctx context.Context) (publicKey []byte, err error) {
+		end, err := self.calls.begin(fmt.Sprintf("the key of client %s", peerId))
+		if err != nil {
+			return nil, err
+		}
+		defer end()
+		// the model raises a database failure
+		server.HandleError(func() {
+			publicKey, err = model.GetClientPublicKey(ctx, server.Id(peerId))
+		}, func(raised error) {
+			publicKey, err = nil, raised
+		})
+		return publicKey, err
+	}
+}
+
+// settings with the reader of a peer's key every client of the platform has, a sidecar's included, unless they name
+// their own.
+func (self *exchangePlatform) readingPeerKeys(settings *connect.EncryptionSettings) *connect.EncryptionSettings {
+	if settings == nil || settings.NewPeerClientPublicKeyFetcher != nil {
+		return settings
+	}
+	reading := *settings
+	reading.NewPeerClientPublicKeyFetcher = self.peerClientPublicKeyFetcher
+	return &reading
+}
+
 // Opens a Required client as clientId, whose by-client jwt is byClientJwt, until clientCtx ends: the controller as its
 // out-of-band control and an h1 platform transport to the handler, answering once the controller has taken its provide
 // modes and server holds its key, so a peer's contract to it can be signed and carries that key. ctx bounds only the
@@ -511,6 +568,7 @@ func (self *exchangePlatform) openClientAs(clientCtx context.Context, ctx contex
 	webRtcSettings.IceServerPoolUrls = nil
 	webRtcSettings.UseLoopbackOnlyIceInterfaces = true
 	clientSettings.WebRtcSettings = &webRtcSettings
+	clientSettings.EncryptionSettings = self.readingPeerKeys(settings.EncryptionSettings)
 
 	client := connect.NewClient(
 		clientCtx,
@@ -519,6 +577,7 @@ func (self *exchangePlatform) openClientAs(clientCtx context.Context, ctx contex
 			ctx:                     self.ctx,
 			clientId:                clientId,
 			contractManagerSettings: clientSettings.ContractManagerSettings,
+			calls:                   &self.calls,
 		},
 		&clientSettings,
 	)
@@ -564,8 +623,8 @@ func (self *exchangePlatform) openClientAs(clientCtx context.Context, ctx contex
 
 	// The controller seals into a contract the key server holds for its destination, and a client learns its peer's
 	// key from its own contract to that peer. A contract signed before the key arrives carries none, and the client's
-	// session to the peer then cannot verify the peer (no T3 client has an out-of-band key fetcher, as no sidecar
-	// has). So the client is open once server holds the key it publishes in band, which nothing acks.
+	// session to the peer then waits until its own read of the key finds it (peerClientPublicKeyFetcher). So the client
+	// is open once server holds the key it publishes in band, which nothing acks.
 	publicKey := client.ClientKeyManager().PublicKey()
 	keyRegistered := func() bool {
 		heldKey, err := model.GetClientPublicKey(self.ctx, clientId)
@@ -584,11 +643,14 @@ func (self *exchangePlatform) openClientAs(clientCtx context.Context, ctx contex
 	return opened, nil
 }
 
-// Closes the http server, the handler and the exchange, and fails the test with any that does not go idle within
-// CloseTimeout. The Net has closed every client first.
+// Waits for what the clients still asked of server as they closed, closes the http server, the handler and the exchange,
+// and fails the test with any that does not go idle within CloseTimeout. The Net has closed every client first.
 func (self *exchangePlatform) Close() {
 	closeCtx, closeCancel := context.WithTimeout(context.Background(), self.settings.CloseTimeout)
 	defer closeCancel()
+	if err := self.calls.close(closeCtx); err != nil {
+		self.t.Errorf("the exchange's clients left server at work past %s: %v", self.settings.CloseTimeout, err)
+	}
 	handler, httpServer := func() (*connectserver.ConnectHandler, *server.TestHttpServer) {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()

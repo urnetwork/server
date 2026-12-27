@@ -124,6 +124,7 @@ func computeNoticeTemplateOf(notice *sidecarcontroller.ComputeNotice, renewUrl s
 		BalanceNanoUsd:     notice.BalanceNanoUsd,
 		AtRiskEnclaveCount: len(notice.AtRiskEnclaveIds),
 		IndexerDaysLeft:    notice.IndexerDaysLeft,
+		Indexer:            notice.Indexer,
 		RefundedNanoUsd:    notice.RefundedNanoUsd,
 		ForfeitedNanoUsd:   notice.ForfeitedNanoUsd,
 		LeadDays:           notice.LeadDays,
@@ -380,6 +381,8 @@ type ComputeNoticeTemplate struct {
 	BalanceNanoUsd     int64
 	AtRiskEnclaveCount int
 	IndexerDaysLeft    *int64
+	// A month reserve's: whether the enclave it is for is the network's mail indexer.
+	Indexer bool
 	// A closure's: what went back to the card, and what was forfeited.
 	RefundedNanoUsd  int64
 	ForfeitedNanoUsd int64

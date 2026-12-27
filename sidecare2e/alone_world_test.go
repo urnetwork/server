@@ -10,9 +10,10 @@ package sidecare2e
 // sign-up's code, the beta's draw among those who asked (alone_world_beta_test.go), a payment that has arrived, days that pass (alone_world_people_test.go), what our team does
 // (alone_world_rest_test.go), a wake that has come for a phone (alone_world_wake_test.go), and the mail and the calendars outside
 // (alone_world_mail_test.go); and, with the internet's names
-// in its container, what a scripted model says (alone_world_compute_test.go) and what a person does at a git host
-// (alone_world_git_test.go). It approves nothing and lets no device in, but for the Owner of another person's Team, who lets the
-// invited person's in and sets the Team's mail up (alone_world_indexer_test.go).
+// in its container, what a scripted model says (alone_world_compute_test.go), what a person does at a git host
+// (alone_world_git_test.go) and what a service that they connect has heard (alone_world_service_test.go). It approves nothing and
+// lets no device in, but for the Owner of another person's Team, who lets the invited person's in and sets the Team's mail up
+// (alone_world_indexer_test.go).
 
 import (
 	"context"
@@ -60,8 +61,11 @@ func TestAloneWorld(t *testing.T) {
 		settings := &userTerminalSettings{internet: os.Getenv(userTerminalProofCheckEnv) != "", rootKey: aloneRootKey(t),
 			// Sidecar is open for the networks that the beta admitted (alone_world_beta_test.go), and an earlier sign-in is a limited
 			// one, as at the release (session/AUTH.md, section 4). The services read the features that the apps' first record
-			// turns on, without which no network whose storage is with us starts
+			// turns on, without which no network whose storage is with us starts. The storage format is the release's only one
+			// (owner decision 1583): with the earlier one no secret, calendar or provider key can be saved on our storage. What was
+			// replaced is deleted for real from the first day (owner decision 1585)
 			sidecarYamlLines: []string{worldAuthFeaturesForBuild(), "  availability: {enabled: true}", "  wake: {enabled: true}", "  escrow_draw_order: {enabled: true}",
+				"  format2: {enabled: true, percent: 100, purge: on, drop: on}",
 				"  full_sign_ins_since: " + server.NowUtc().Add(-time.Hour).Format(time.RFC3339)}}
 		// Teams are sold only while that order holds (DESIGN.md 20.9). On a server that runs for days it has held for
 		// longer than the 90 s that credit waits for; this one forgets the wait, and the world's own sidecar.yml says on
@@ -100,23 +104,27 @@ func TestAloneWorld(t *testing.T) {
 		rest := newAloneRest(t, world)
 		people := newAlonePeople(t, world)
 		parts := []aloneControlled{people, rest, newAloneCompany(t, world), beta, newAloneWakes(t, ctx, world), newAloneIndexers(ctx, world), alonePlanEnd{}}
-		search := (*aloneSearch)(nil)
+		search, service := (*aloneSearch)(nil), (*aloneService)(nil)
 		if internet != nil {
 			edge := startAloneEdge(t, world)
 			defer edge.stop()
 			parts = append(parts, edge)
+			internet.services[aloneAuthorityHost] = edge.authority(t)
 			internet.services[aloneSupportHost] = rest.support.Handler()
+			serveAloneEngine(t, ctx, internet)
 			compute := newAloneCompute(t, ctx, world, internet)
 			search = compute.search
-			parts = append(parts, compute, compute.computers, &aloneStorage{compute: compute}, newAloneGit(t), search)
+			// what a person connects once (alone_world_service_test.go)
+			service = newAloneService(t, compute.model)
+			parts = append(parts, compute, compute.computers, &aloneStorage{compute: compute}, newAloneGit(t), search, service)
 			// one App Store, since our server trusts one
 			money := newAloneMoney(t, world, compute, internet, people)
-			parts = append(parts, money, &aloneAppStore{stores: money.stores})
+			parts = append(parts, money, &aloneAppStore{stores: money.stores, play: money.play, money: money})
 		} else {
 			parts = append(parts, newAloneAppStore(t))
 		}
 		_, caPath := startS5PlatformProxyWithIngress(t, world, client, directory, listener)
-		parts = append(parts, newAloneInternet(t, ctx, world, caPath, web, search), web)
+		parts = append(parts, newAloneInternet(t, ctx, world, caPath, web, search, service), web)
 		trustPath := ""
 		if internet != nil {
 			internet.trust(t, caPath)

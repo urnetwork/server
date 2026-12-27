@@ -3015,9 +3015,14 @@ UUID-shaped or explicitly named customer/entity identifiers in both. Otherwise
 two unrelated failures in one window can render a correct top shape beside
 misleading or private evidence from another shape.
 
-For a Taskworker top shape reporting TLS `completeHandshake failed: context
-canceled`, the Taskworker stats pusher exposes a process counter in builds
-carrying the cancellation-source collector. Query the same UTC interval and
+A Taskworker top shape reporting TLS `completeHandshake failed: context
+canceled` names a handshake that failed: its control enqueue was rejected, its
+worker recovered, or its source is `unknown`. One that its own client, manager
+or session ended, or that a newer epoch replaced, is logged as information,
+`handshake ended before it was complete: <source>`; only builds older than that
+line report those ends in this shape too. The Taskworker stats pusher exposes a
+process counter of both kinds in builds carrying the cancellation-source
+collector. Query the same UTC interval and
 local role as the retained sample. For the server-role companion cohort:
 
 ```promql
@@ -30847,6 +30852,13 @@ health. The owning controls compare every dynamically emitted column against
 the unshared query at prepublication, publication, faults, restoration and the
 current compiled head; they do not freeze a migration count or row width.
 
+The query is read in bounded parts (MIGRATION-CENSUS.txt). A census over one of
+those bounds has no verdict: `monitor/visibility` tells `cannot-observe` for target
+`pg/migration-coherence`, with `error_class=observation-bound-exceeded` and
+`migration_census_bound=<name>`. It is neither a passed check nor a database fault:
+it clears no incident, it is told once (and again by each new watcher), and it
+stands until a monitor with a qualified larger bound is deployed.
+
 Owning-parent completion: an already-ended `Run` enters no source. If a parent
 ends before successful artifact/catalog reduction returns, late valid rows
 cannot certify schema health: a healthy-only result returns the parent's
@@ -54900,6 +54912,14 @@ none with a network or repo label, in these partitions:
   toward the share.
 - `drop_refused`, `drop_entered` and `drop_left`: drop jobs' moves between
   states over 7 days, `urnetwork_evs_drop_jobs{state}`.
+- `drop_late_mark`: candidates a version came to name after a round's mark,
+  over 7 days, `urnetwork_evs_drop_late_marks_total{bound}`, those whose bound
+  the round's horizon had passed (`passed`) or whose object did not read to show
+  it (`unread`). `open`, an honest adopter's inside its bound, stays out.
+- `drop_index_corrupt`: reads that met a drop job's list file failing its
+  trailer or layout, over the last day,
+  `urnetwork_evs_drop_index_corrupt_total`, by evs's reads of an older version
+  and by the jobs' mark.
 - `drop_scanned` and `drop_deleted`: the jobs' scan and delete progress over the
   last hour, `urnetwork_evs_drop_scan_bytes_total` and
   `urnetwork_evs_drop_deletes_total`.
@@ -54912,13 +54932,16 @@ none with a network or repo label, in these partitions:
   `urnetwork_evs_versionless_sweep_deletes_total{pass="turn_on"}`, either
   result, since a rerun finds what an earlier one deleted absent.
 
-The other partitions take `increase()` over their window. `observed` and
-`turn_on` are counted per process series instead: each process pushes its own
-(its `instance` label), which never resets, so its count in the window is its
-largest value there less its value at the window's start, or less zero for a
-series born inside it. `increase()` reads a series born at its total as flat,
-and a turn-on pass short enough for one 15 s push to carry whole is one, so it
-would read as never run.
+Every partition is counted per process series: each process pushes its own (its
+`instance` label), which never resets, so its count in the window is its largest
+value there less its last value before the window, or less zero for a series born
+inside it. `increase()` reads a series born at its total as flat, and these
+events are rare enough to be their series' first: a refused job, a late mark or
+a corrupt list would never page, and a turn-on pass short enough for one 15 s
+push to carry whole would read as never run. The last value before the window is
+looked for over a day (`CountedStartLookback`), so that an outage of Mimir or of
+the pushes across the window's start doesn't count, and page, all a process ever
+counted.
 
 A series no process has counted reads as zero, which is every series before
 format 2 runs. It runs under monitor.yml's `file_clusters` block, as §30.1 does.
@@ -54944,6 +54967,17 @@ Classes:
 
 - `evs-drop-refused` **PAGE**: a drop job ended refused {verify} or {mismatch},
   storage integrity, in the last 7 days; §19.10's drop rows.
+- `evs-drop-late-mark` **PAGE**: a version came to name a drop job's candidate
+  after the horizon had passed its bound, or one whose object did not read, in
+  the last 7 days: a broken fence, storage integrity (§19.8's drop_late_mark).
+  The candidate is marked and stays. taskworker's log names the repo and job;
+  set format2's drop to observe (§19.11).
+- `evs-drop-index-corrupt` **PAGE**: a drop job's list file fails its trailer or
+  layout (§19.8's drop_index_corrupt). evs answers 503 for the repo's older
+  versions and the repo's drop jobs stop. The log of the process that met it
+  names the repo and job: `sidecarctl evs drop-reindex <repo_id> <job_id>`
+  writes the job's list files again. It clears a day after the last read that
+  met it.
 - `evs-sweep-deleted-share` **WARN**, sustained 2 runs: evacuation's sweep
   `deleted` share of its DELETEs past 1% in a day.
 - `evs-drop-stalled` **WARN**, sustained 2 runs: more drops moved into executing
@@ -55056,15 +55090,27 @@ Probe: `sidecar-service-failures`
 
 Each minute, from Mimir, for each listed service: its requests and 5xx answers
 over the last 5 minutes from `urnetwork_<svc>_http_requests_total`, every route
-and block summed.
+and block summed. The push sender (`wake`) answers no requests, so its row
+reads `urnetwork_wake_settled_total` instead: of the wakes it owed a vendor,
+those refused, given up, expired, malformed or with no vendor to take them.
+A wake that needed no send (acknowledged, coalesced, capped, without a token,
+or with the switch off) counts for neither.
 
 Classes:
 
 - `sidecar-service-failure` **WARN**, sustained 2 runs: past 1% of the
-  service's requests answered 5xx, once the window holds 100.
+  service's requests answered 5xx, or of the push sender's wakes failed, once
+  the window holds 100.
 - `sidecar-service-failure-unobservable` (visibility): no current series, or
-  failures not published as http requests yet (the push sender, the edges,
-  dns and certs, until their owners publish theirs).
+  failures not published yet (the edges, dns and certs, until their owners
+  publish theirs).
+- `sidecar-service-alarm` **WARN**, from the §1.5 log tail at one line: evs,
+  gkm or one of their jobs in taskworker logged `[evs] alarm <kind>` or
+  `[gkm] alarm <kind>`, a fault §10 or §11 says alarms, such as a stored
+  object that breaks its form, a key holding other bytes than its writer's or
+  a batch evacuation cannot settle. The frame names the engine and the kind,
+  one alert for each. Read the line in the service's log for the repo, ref or
+  key, and delete nothing it names.
 
 ### 31.3 PostgreSQL primary serving
 
@@ -55194,7 +55240,10 @@ liveness series is not current reads its `compute-<family>-unobservable`
 visibility class, which holds its pages open, and a rule whose own series is
 absent reads unobservable too. A job's alarm, which `sidecar/work` cannot raise
 through the pager, reaches its page as `urnetwork_compute_alarms_total{kind}`,
-which the family reads over its alarm window (10 min). Every line below is a
+which the family counts over its alarm window (10 min) from zero for a series
+born inside it, as §30.8 does, since an alarm's series is born by its first
+alarm; a provider's disputes are counted so too, and the calls their share is
+of. Every line below is a
 field of `ComputeMonitorSettings`, §14.7's figure its default. Each page's
 first action is the compute runbook's (xops' `COMPUTE-OPERATIONS.md`, the
 pages), on the two-person out-of-hours rota at any hour, the realized margin's
@@ -55241,7 +55290,8 @@ The metrics:
 - `urnetwork_compute_search_unattributed_nano_usd`,
   `urnetwork_compute_search_settled_nano_usd` and
   `urnetwork_compute_search_day_unbalanced`: the day's value, and 1 where the
-  day before does not balance.
+  day before does not balance. Every broker instance reads the day at 04:00 UTC
+  and each hour after, until the next day's turn.
 - `urnetwork_compute_signer_unsettled_nano_usd` and
   `urnetwork_compute_signer_max_unsettled_nano_usd`;
   `urnetwork_compute_search_float_days`,
@@ -55251,11 +55301,20 @@ The metrics:
   `urnetwork_compute_canary_gap_ratio{provider}`,
   `urnetwork_compute_margin_ratio{provider}` and
   `urnetwork_compute_direct_worst_case_nano_usd{provider}`.
+- `urnetwork_compute_models_unavailable{provider}`: the provider's listed
+  models that take no new work, too few instances serving them.
 - `urnetwork_compute_cache_day_page{model}` is 1 for a model whose closed UTC day triggered a fleet cache alarm, otherwise 0.
 - `urnetwork_compute_alarms_total{kind}`: `rollup_day`, `rollup_total`,
   `compute_chain_stopped`, `compute_chain_watch_unreadable`, `compute_chain_stop_delivery`,
-  `gamma_unknown_spend`, `search_payer_transfer`, `search_nonce_unknown`,
-  `search_sanctions_record`, `search_base_disagree`, `search_row_retained`.
+  `gamma_unknown_spend`, `compute_provider_uncredited`, `direct_settle_unread`, `direct_zero_retention`,
+  `direct_receipts`, `direct_receipts_suspend`, `direct_mismatch_flag`, `settlement_key`, `direct_substitution`,
+  `direct_mismatch`, `search_payer_transfer`, `search_nonce_unknown`,
+  `search_sanctions_record`, `search_base_disagree`, `search_row_retained`,
+  and the kinds §33.1, §33.2 and §33.4 name beside their classes. Each kind
+  the code raises has a rule, or its reason to have none in
+  `signal_compute_alarm_kinds_test.go`: a gauge pages for it, or no process
+  installs what raises it (Partner P's dollar account, the search
+  reconciliation and volume review, the abuse hold's listener).
 
 The broker's own route metrics (`urnetwork_compute_requests_total`,
 `urnetwork_compute_refusals_total`, `urnetwork_compute_request_seconds`) and
@@ -55280,6 +55339,33 @@ Classes:
 - `compute-other-plan` **PAGE**: a store that has not turned another compute
   plan's renewal off, or moved the new plan's next bill past its paid days, in
   eight tries (`other_plan`; DESIGN-COMPUTE §48.6) within the alarm window.
+- `compute-suspend-missed` **PAGE** (`suspend_listener`): the ledger suspended
+  or resumed a network and its enclaves' side failed, as where the broker fails
+  to suspend a provider. A suspended network's enclaves may run on unpaid, or a
+  paying one's stay stopped. `compute_suspend`'s next pass tries a standing
+  suspension again; a resumption waits for the account's next change. Read the
+  log for the store that failed, and compare the network's enclave rows with
+  its account.
+- `compute-notice-unowed` **PAGE** (`notice_unowed`): a billing notice, of a low
+  balance, a suspension or a storage deletion, was owed in a process that
+  started without its notifier. Nobody was told. Roll the process back, then
+  read which accounts changed state since, and tell them before any deletion
+  date passes.
+- `compute-abuse-hold-unprojected` **WARN** (`abuse_hold_projection`): an abuse
+  hold is committed, and every broker reads it once the old projection expires.
+  Check Redis, and run the hold's command again to project it now.
+- `compute-purchase-review` **WARN** (`purchase_flagged`, `purchase_refused`,
+  `purchase_mismatch`, `purchase_refund_partial`, `purchase_dispute_won`,
+  `purchase_card_detached`, `purchase_closed_refunded`): a purchase of credit
+  waits for a person. api's log names the kind. Settle a partial refund or a
+  dispute won with an adjustment, review a flagged store purchase or a refused
+  payer, and find what made a payment no checkout of ours made. A detached card
+  or a closed network's refund needs nothing more.
+- `compute-broker-route-fault` **WARN** (`refusal_code`, `hijack_route`,
+  `stream_route`, `stream_deadline`): a broker route answered in a way its row
+  does not allow. The request was refused whole. It is a fault of the release,
+  never of a caller: the broker's log names the route. File it, and roll the
+  release back where §31's failure signals rise with it.
 - `compute-ledger-unobservable` (visibility).
 
 ### 33.2 Compute providers
@@ -55298,14 +55384,85 @@ Classes:
 - `compute-provider-balance-low` **PAGE** when a gamma balance covers under 3 days, a manual account covers under 5 days, the provider balance check exhausts its reads, or Chutes cannot cover a hold. Check `sidecarctl compute payout status`. Use `sidecarctl compute treasury topup` to reach 7 days for gamma. Fund a manual account to 14 days under the agreed terms and record each payment once with `sidecarctl compute payout record`. Chutes USDC requires the separate K-112 approval. A failed hold starts no transfer.
 - `compute-chain-stopped` **PAGE** when a payment stop stands, the isolated signer has not acknowledged the decision, or the hourly count check cannot read a wallet after its configured attempts. An unreadable chain alone leaves the operator decision unchanged. Read `sidecarctl compute chains status`, compare the finalized counts with recorded transactions, and investigate the signer's own stop independently. Two different operators must sign the same incident to resume payments.
 - `compute-gamma-unknown-spend` **PAGE** retains the legacy `gamma_unknown_spend` alarm for an unexplained finalized gamma wallet movement. Confirm the payment stop and signer acknowledgment. Reconcile finalized wallet counts against operator receipts and follow the two-operator clear procedure. The current hourly wallet check pages through `compute-chain-stopped`.
+- `compute-provider-uncredited` **PAGE** in each hour that a gamma payment
+  stands uncredited 48 hours after it was paid (DESIGN-COMPUTE §10.9). Its
+  provider is suspended: `sidecarctl compute payout status` lists the payment
+  first. Raise it with the provider. Mark the payment with `sidecarctl
+  compute payout record <env> <provider> --method=gamma --ref=<spend>
+  --credited`, at `--credited-usd=0` where it is written off, then resume the
+  provider with `sidecarctl compute provider resume`.
+- `compute-direct-settle-unread` **PAGE** in each minute that
+  `compute_direct_settle` cannot ask a direct provider about its calls
+  (DESIGN-COMPUTE §14.5, §6.6): `compute_gamma.yml` gives it no
+  `api_key_hotkey`, the compute policy pins no direct line for it, its
+  `compute_provider` row has no gate, or taskworker has no signer for its
+  K_P: the compute block's `compute-gamma-signer.yml` and
+  `compute-internal-gate-verify.yml`, and here `UR_COMPUTE_URL` and
+  `internal-gate-taskworker.yml` (§10.5). [What an operator puts in place](../docs/operator/compute-direct-providers.md)
+  before a direct provider is switched on names each one. The job's log names the provider and which. Nobody is charged meanwhile.
+  A call whose receipt is lost keeps its hold until its day ends, then gets it
+  back. Give what is missing, or take the provider out of the policy. A worker
+  that has not confirmed its policy yet fails its run without this page.
+- `compute-direct-zero-retention` **PAGE** on each settled direct call whose
+  provider did not show the zero retention the policy requires (DESIGN-COMPUTE
+  §6.6, QD-1475). A prompt may have been kept against the signed policy. The
+  broker's log names the provider. If the provider's own account of the call
+  confirms it, `sidecarctl compute provider suspend` it, raise it under its
+  agreement, and resume it only once it answers. A modified client can also
+  cause one alarm, so compare networks first.
+- `compute-direct-receipts` **PAGE** when a direct provider's receipts failed
+  past 0.5% of a UTC day's settled calls, from at least 3 networks, and the
+  broker took it out of the catalog until reviewed (§6.6). The log holds the
+  counts. Compare the receipts with the provider's usage records and raise the
+  fault. Resume it with `sidecarctl compute provider resume` once the review
+  explains them.
+- `compute-direct-receipts-suspend` **PAGE** when that provider could not be
+  suspended. It still takes calls, and the broker does not try again that UTC
+  day. Suspend it now with `sidecarctl compute provider suspend`, then review
+  it as for `compute-direct-receipts`.
+- `compute-direct-mismatch-flag` **PAGE** when a direct call's mismatch did not
+  reach `compute_direct_mismatch`, so §9.11's refusal does not count it. The
+  log names the Postgres fault: repair it. The call's `compute_charge` row
+  keeps the served model, so review the provider's calls of that minute there.
+- `compute-direct-settlement-key` **PAGE** when the broker cannot read its
+  settlement key, the compute block's `compute-settlement-tag.yml` (§6.6): it
+  refuses every direct call, and a device's settlement of one in flight.
+  Restore the file, the same key where calls are open. The block reads it again
+  by itself. `compute_direct_settle` needs no such key and goes on settling
+  meanwhile.
+- `compute-direct-substitution` **WARN** when a direct provider served a model
+  it listed only after the call was admitted, which is its own substitution
+  and never the network's (§9.7). Raise it with the provider. One that goes on
+  leaves the catalog.
+- `compute-direct-mismatch` **WARN** when a direct provider served another
+  model than the call declared, beyond its recorded aliases. A device's lie
+  makes one as well as a provider does, so one mismatch wakes nobody. Review
+  its `compute_direct_mismatch` row (§9.11): the network's own, which stands
+  against its direct calls, or the provider's or no fault, which is dismissed.
+  An amount past the call's reservation is §2.33's.
 - `compute-reconcile-gap` **PAGE**: a reconciliation gap over 1%.
 - `compute-dispute-rate` **PAGE**: disputes from at least 3 networks past
   0.5% of a provider's requests in a day.
+- `compute-dispute-day` **PAGE** (`dispute_page`): the same line by the
+  ledger's own count of the UTC day, which a broker's restart does not start
+  over. The broker's log names the provider and the counts. Review the charges
+  held in `compute_dispute` and the canary's results; a provider over-reporting
+  leaves the catalog by the policy's next line.
+- `compute-provider-balance-unpaged` **PAGE** (`compute_provider_balance`): the
+  broker could not record that a provider's balance is low, so
+  `compute-provider-balance-low` may stay silent. Treat the balance as low and
+  act as for that class.
 - `compute-canary-gap` **PAGE**: a canary gap over 2%.
 - `compute-margin-low` **PAGE**, business hours: a provider's realized margin
   under 5% for a week.
 - `compute-direct-worst-case-rise` **PAGE**: a direct provider's costliest
   worst case above its value an hour before.
+- `compute-model-instances-low` **PAGE** while a listed TEE model runs on fewer
+  than 2 of its provider's instances (DESIGN-COMPUTE §4.3's E7).
+  `compute_provider_prices`' log names the model. It stays listed, unavailable
+  with that reason, and takes no new work; the provider's other models do. Ask
+  the provider for more instances: the first hourly read that counts 2 lists it
+  again and closes the page.
 - `compute-providers-unobservable` (visibility).
 
 ### 33.3 Compute policy
@@ -55371,17 +55528,66 @@ Classes:
   or 1% of its settled value, or a day that does not balance.
 - `compute-search-unsettled-high` **PAGE**: the signer's value not yet final
   past 80% of `max_unsettled`.
+- `compute-search-admissions-persistent` **PAGE**
+  (`search_admissions_persistent`): the admissions' Redis keeps snapshots or an
+  append-only file. It may link a network to a search and must keep nothing, so
+  the broker refuses every search. Turn both settings off, delete the files it
+  wrote, and restart the brokers.
+- `compute-search-sanctions-unrecorded` **PAGE**
+  (`search_sanctions_record_write`, `search_out_of_band_unknown`): a sanctions
+  record was not written, or an authorization settled outside the facilitator
+  whose ticket, lost at the broker or at the signer, names no network. Keep the broker's and searchsigner's logs
+  of that hour and tell counsel. A record that was not written suspends nobody:
+  repair Postgres, and suspend the network's searches once the logs name it.
+- `compute-search-report-conflict` **PAGE** (`search_report_conflict`,
+  `search_signer_report`): the ledger and the signer disagree on what became of
+  a search, so a network may have paid for one that never settled. Compare the
+  day's kind-6 charges with the signer's day totals and refund what has no
+  settlement.
+- `compute-search-signer-store` **PAGE** (`search_signer_store`): the signer's
+  database did not take a stop. A stop held in memory ends with the process, so
+  do not restart `searchsigner` before its store answers.
+- `compute-search-signer-policy` **PAGE** (`search_signer_policy`): the policy's
+  search line does not read, or names another payer or key than the signer
+  holds, which signs nothing under it. Publish a policy that names them, or
+  restore the key it names.
+- `compute-search-float-refill` **WARN** (`search_float_refill`): the funder
+  refused or failed a refill, and its window is not asked again. Refill by hand
+  where the next window would come too late; `compute-search-float-low` pages
+  under one day of searches.
+- `compute-search-not-returned` **WARN** (`search_claim_drop`, `search_release`,
+  `search_rate_refund`, `search_signer_ticket`): a refused search's claim, hold or
+  place in the rate, or a refused or answered one's ticket at the signer, was not
+  given back at once. Each ends by itself: the claim and the ticket at their ttl,
+  the hold through `compute_search_tickets`, the rate with its day.
+- `compute-search-report-pull` **WARN** (`search_report_pull`): the broker could
+  not pull or answer the signer's reports, or read its totals of the day before,
+  and asks again every 10 seconds. A hold left open by it pages as
+  `compute-op-stale`.
+- `compute-search-outcomes-lost` **WARN** (`search_outcomes`,
+  `search_outcomes_lost`, `search_outcomes_dropped`): outcome counts are missing
+  from the failure rate. Nothing is charged by them. A dropped count is a
+  modified client's, larger than its searches.
 - `compute-search-unobservable` (visibility).
 
 ### 33.5 Compute enclaves
 
 Probe: `compute-enclaves`
 
-Liveness: `urnetwork_compute_enclaves`. §14.7 names no enclave page, so the
-family reports only whether the orchestrator publishes its states.
+Liveness: `urnetwork_compute_enclaves`, which the orchestrator publishes by
+state.
 
 Classes:
 
+- `compute-enclave-room-unknown` **PAGE** (`enclave_room_unknown`): a room at
+  the enclave provider that no enclave owns has stood for 10 minutes (§10.5).
+  The broker's log names it. A create whose answer was lost made it, or
+  somebody with the account's key did. It is on URnetwork's account and guest,
+  and is billed to it. Compare its creation time with the failed rows of
+  `compute_enclave` that have no `provider_vm_id`, and with who used the key.
+  Delete it at the provider once nobody claims it, and rotate the key if
+  nobody can say who made it. The broker never deletes it. An enclave whose
+  create was lost starts again by itself after that.
 - `compute-enclaves-unobservable` (visibility).
 
 ## 34. Sidecar DNS — §12.6's monitor
@@ -55431,42 +55637,78 @@ Each minute, for each root:
   minute judges silence and signers alone; `monitor check-burn`'s one-shot run
   reads no listing.
 
-The scheduled site copy can also check the operator's dark test network
-once per UTC day (QD-2238). Both the monitor and the operator bridge read
-the host DNS inventory, including every sending address in `smtpedge.yml`.
-Leave `dns_canary.mail_auth` absent until the operator supplies the dedicated
-network, its replying burner and the three test accounts. Outside monitors
-and one-shot checks never initiate delivery.
+The scheduled site copy also checks once per UTC day that Gmail, Outlook.com
+and Yahoo take and authenticate mail of the operator's own test network
+(QD-2238). `server/cli/mailcheck` runs beside the site's monitor, as the same
+user: it sends one message for each sending address in `smtpedge.yml` and
+each provider through the installed `ur`, reads the test mailboxes and
+answers on a private socket. Outside monitors and one-shot checks never
+initiate delivery.
 
-For an enabled site, `socket` names a dedicated absolute Unix socket in
-a private directory owned by the operator with mode 0700. Pin the expected
-DKIM signing domains in `network_domain` and `burner_domain`, and the trusted
-authentication service names in `gmail`, `outlook` and `yahoo`. Use lowercase
-ASCII names without a final dot. Keep provider credentials with the bridge.
-The site hands each accepted local connection to `ServeMailAuth` with its
-own UTC clock and a sender bound only to those test accounts. The bridge
-must deduplicate across restarts by day, address, test identity and provider.
-Its delivery handle can read only that test's provider-added, unfolded
-`Authentication-Results` field. It must never expose a mailbox search,
-raw message or a header supplied by the sender.
+Both read one file, config's `mail_auth.yml`: `socket`, an absolute Unix
+socket in a private directory of the operator's with mode 0700, and
+`network_domain`, the expected DKIM signing domain, in lowercase ASCII
+without a final dot; `program` holds what the program alone needs. smtpedge
+reads `network_domain` there too, and sends a message of that network by the
+sending address the program named for it in Redis, so each address is tested.
+`gmail`, `outlook` and `yahoo` pin the names the providers sign their results
+with, where they differ from `mx.google.com`, `mx.microsoft.com` and
+`yahoo.com`; a pin covers the names under it. The mailboxes and their
+passwords are in the vault's `mail_auth_mailboxes.yml`, which the program
+alone reads.
+
+With no `mail_auth.yml`, or no mailboxes in the vault, the check is off: the
+site says so once in its log and reports it configured off at each run,
+which is no incident and not a healthy check either.
+
+The messages come from the network's ordinary address. Mail from a category's
+address is not in this check, since `ur` sends it only when a person asks. It
+leaves by the same servers under the same envelope domain with as many passing
+signatures (`sidecare2e/user_mail_category_parity_test.go`); the operator sends
+one such message by hand before a release and after each change of the mail
+servers.
+
+The program sends once per day, sending address and provider, also across
+restarts. Its answer for a delivery holds only the provider's topmost,
+unfolded `Authentication-Results` field and whether the message lay in spam.
+It never exposes a mailbox search, a raw message or a header supplied by
+the sender.
 
 Classes:
 
 - `mail-dns-authentication` **WARN** from M9. A provider warns if any
-  test fails SPF, DKIM with the expected `header.d`, or DMARC. A pending
-  delivery warns after the first hour of the UTC day by default. The
-  minute tick retries pending or unavailable observations. An absent
-  sender inventory, invalid evidence or inaccessible bridge warns for
-  the canary and preserves existing failures. Check the pinned identities,
-  receipt scope and sender inventory before retrying. Keep the warning
-  free of addresses, domains, test content and transport errors.
+  test fails SPF, DKIM with the expected `header.d` (or `header.i`, where
+  the provider gives that alone), or DMARC, or if a message that passes
+  lies in its spam folder. A pending delivery warns after the first hour of
+  the UTC day by default. The minute tick retries pending or unavailable
+  observations. An absent sender inventory, a `mail_auth.yml` that does not
+  hold, invalid evidence or inaccessible bridge warns for the canary and
+  preserves existing failures. `mailcheck status` and the program's log say
+  which mailbox, sign-in or approval is missing. Keep the warning free of
+  addresses, domains, test content and transport errors.
 - `mail-dns-platform` **PAGE** from M9. Check shared mail DNS hourly.
   Page after two failures an hour apart past the record's cache lifetime.
   A confirmed bogus chain in a hosted zone pages immediately. The rota
   checks the shared records and writes the affected record again (§15.9.1).
+- `mail-dns-hosted-bogus` **PAGE** from M9. A mail record in a network's
+  own zone answers with a broken DNSSEC chain, an outage for its mail
+  (§15.9.1). The first taskworker line pages, and the line names no network.
+  Compare the signatures, keys and DS at each name server, as §12.6's
+  runbook has it.
 - `mail-dns-repair-breaker` **PAGE** from M9. A taskworker error reporting
-  the mail repair breaker pages in the first log window (§1.5).
-  Keep the blocked repairs on hold until the rota finds the fault.
+  the mail repair breaker pages in the first log window (§1.5), once for
+  each record. The sample names the record and how many networks need it.
+  Keep the blocked repairs on hold until the rota finds the fault. Then
+  `sidecarctl mail-records release <record> <networks>` lets the next pass
+  repair that record, for no more networks than the sample counted.
+- `mail-dns-repair-failing` **WARN** from M9. One network's records could
+  not be written twice in a row. The pass goes on with the other networks,
+  tries this one 4 times in all and leaves it to its next check, within the
+  hour; with more than 16 failing at once it waits for the fault to end. Read
+  the taskworker's error beside the line and repair what refuses the write.
+- `mail-dns-edge-unserved` **WARN** from M9. A name server did not serve a
+  record whose row stands in its zone. The records job writes nothing;
+  compare the edges' serials and answers, and reload the one that differs.
 - `dns-canary-signature` **PAGE**, sustained 2 minutes: an NS's canary does
   not validate against the KSK (bogus or insecure), or, once the DS is out, a
   public resolver refuses it as bogus. §19.8's rota at any hour from M5 (owner
@@ -55545,8 +55787,9 @@ Classes:
   end stays here: it errs toward warning. The pass's gauge says why,
   `urnetwork_downgrade_grace_overdue{reason}`: `warnings` (a lead unsent, or
   the last lead's day not yet over), `mode` (taskworker reads a
-  `downgrade_grace` other than `on`) or `queue` (the deletion did not queue);
-  with none the deletion is queued, waits its metadata cluster's turn or is
+  `downgrade_grace` other than `on`), `queue` (the deletion did not queue) or
+  `failed` (the network's own step raised, so the pass went on without it and
+  takes it again at its next run; its log line names why); with none the deletion is queued, waits its metadata cluster's turn or is
   shredding. Never delete by hand.
 - `downgrade-grace-warning-late` **WARN**, sustained 2 runs: a grace still owes
   a warning a day past its mark, `grace_end_time` less the longest lead below

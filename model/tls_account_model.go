@@ -19,7 +19,8 @@ package model
 // RevocationReason (QD-741, QD-742).
 //
 // The orderer rule is the controller's §8 read, passed in as TlsCustomCaller.PublishGranted, applied here to the
-// owners of the domain's active custom hosts as this transaction reads them. The account key is never here: only
+// owners of the domain's active custom hosts as this transaction reads them, and of its pending ones when the
+// account is made. The account key is never here: only
 // its public RFC 7638 thumbprint and the secret repo that holds it. Nothing here names a host in a log (I-13).
 //
 // The tables are MG5's: a binary that does not link what custom hosts read answers ErrDnsUnlinked.
@@ -436,15 +437,15 @@ func tlsCustomMoveInTx(ctx context.Context, tx server.PgTx, transition *certsser
 	return moved
 }
 
-// The owner labels of the domain's active custom hosts, each once.
-func tlsCustomDomainOwnersInTx(ctx context.Context, query server.PgCanQuery, networkId server.Id, domain string) map[string]string {
+// The owner labels of the domain's custom hosts in states, each once.
+func tlsCustomDomainOwnersInTx(ctx context.Context, query server.PgCanQuery, networkId server.Id, domain string, states ...string) map[string]string {
 	hostOwners := map[string]string{}
 	for _, row := range getDnsCustomHostRowsInTx(
 		ctx,
 		query,
-		`network_id = $1 AND state = $2 AND (host = $3 OR host LIKE '%.' || $3)`,
+		`network_id = $1 AND state = ANY($2) AND (host = $3 OR host LIKE '%.' || $3)`,
 		networkId,
-		sidecar.DnsCustomHostStateActive,
+		states,
 		domain,
 	) {
 		if row.StrictMx() {
@@ -459,10 +460,22 @@ func tlsCustomDomainOwnersInTx(ctx context.Context, query server.PgCanQuery, net
 // 17.2.6's orderer(caller, domain): a sidecar of the network holding an active approved publish grant on a tls/
 // name of the owner of an active custom host of the domain; an admin besides, when admin is asked.
 func (self *TlsCustomStore) ordererInTx(ctx context.Context, tx server.PgTx, caller *TlsCustomCaller, domain string, admin bool) bool {
+	return tlsCustomPublisherInTx(ctx, tx, caller, domain, admin, sidecar.DnsCustomHostStateActive)
+}
+
+// Who may make the domain's account (17.2.13): an admin's device as ordererInTx asks, a pending host counting too. A
+// strong-mode host waits, pending, for a CAA set that pins the account (§12.8), so its account is made first.
+func (self *TlsCustomStore) accountMakerInTx(ctx context.Context, tx server.PgTx, caller *TlsCustomCaller, domain string) bool {
+	return tlsCustomPublisherInTx(ctx, tx, caller, domain, true, sidecar.DnsCustomHostStateActive, sidecar.DnsCustomHostStatePending)
+}
+
+// Whether caller holds an active approved publish grant on a tls/ name of the owner of one of the domain's custom
+// hosts in states, and is an admin when admin is asked.
+func tlsCustomPublisherInTx(ctx context.Context, tx server.PgTx, caller *TlsCustomCaller, domain string, admin bool, states ...string) bool {
 	if caller == nil || caller.SidecarId == (server.Id{}) || caller.PublishGranted == nil || (admin && !caller.Admin) {
 		return false
 	}
-	for _, ownerLabel := range tlsCustomDomainOwnersInTx(ctx, tx, caller.NetworkId, domain) {
+	for _, ownerLabel := range tlsCustomDomainOwnersInTx(ctx, tx, caller.NetworkId, domain, states...) {
 		if ownerLabel != mailPolicyLabel && caller.PublishGranted(ownerLabel) {
 			return true
 		}
@@ -929,6 +942,11 @@ func (self *TlsCustomStore) progressInTx(ctx context.Context, tx server.PgTx, ca
 		return nil, nil
 	}
 	certId := server.Id(args.CertId)
+	if args.Event == sidecar.TlsCustomEventRelease && certId == (server.Id{}) && account.heldBy(caller, args.ClaimSeq, nil) {
+		// a key change that ended short of its end (17.2.13), whose claim names no row
+		freeTlsCustomLockInTx(ctx, tx, account.networkId, account.domain)
+		return nil, nil
+	}
 	if !account.heldBy(caller, args.ClaimSeq, &certId) {
 		return nil, tlsCustomRefusal(http.StatusConflict, sidecar.TlsCustomRefusalClaim)
 	}
@@ -1252,7 +1270,13 @@ func (self *TlsCustomStore) AccountOp(ctx context.Context, caller *TlsCustomCall
 
 func (self *TlsCustomStore) accountOpInTx(ctx context.Context, tx server.PgTx, caller *TlsCustomCaller, args *sidecar.TlsCustomAccountArgs) (*sidecar.TlsCustomAccount, error) {
 	now := self.nowInTx(ctx, tx)
-	if !self.ordererInTx(ctx, tx, caller, args.Domain, true) {
+	allowed := false
+	if args.Op == sidecar.TlsCustomAccountCreate {
+		allowed = self.accountMakerInTx(ctx, tx, caller, args.Domain)
+	} else {
+		allowed = self.ordererInTx(ctx, tx, caller, args.Domain, true)
+	}
+	if !allowed {
 		return nil, tlsCustomRefusal(http.StatusForbidden, sidecar.TlsCustomRefusalOrderer)
 	}
 	if args.Op == sidecar.TlsCustomAccountCreate {
@@ -1335,6 +1359,10 @@ func (self *TlsCustomStore) accountOpInTx(ctx context.Context, tx server.PgTx, c
 // GET /tls/certs?work=1 (17.2.5, 17.2.8): the caller's accounts, the domains it is an ordering desktop of, and the
 // work list in plan order, each row with its CSR, attestation and wait. The poll stamps the caller in each
 // account's orderer_seen when its stamp is older than OrdererSeenStamp.
+//
+// An admin's device that may make a domain's account (accountMakerInTx) sees the account too, with no work and no
+// stamp: while the domain's first host waits for the CAA set that names the account, that admin reads the account's
+// URI here, and a second creation learns that the account is its own.
 func (self *TlsCustomStore) Work(ctx context.Context, caller *TlsCustomCaller) (result *sidecar.TlsCertsResult, returnErr error) {
 	if !dnsCustomHostLinked() {
 		return nil, ErrDnsUnlinked
@@ -1353,16 +1381,21 @@ func (self *TlsCustomStore) Work(ctx context.Context, caller *TlsCustomCaller) (
 				}
 			})
 			for _, domain := range domains {
-				if !self.ordererInTx(ctx, tx, caller, domain, false) {
+				orderer := self.ordererInTx(ctx, tx, caller, domain, false)
+				if !orderer && !self.accountMakerInTx(ctx, tx, caller, domain) {
 					continue
 				}
-				account := getTlsCustomAccountInTx(ctx, tx, caller.NetworkId, domain, true)
+				account := getTlsCustomAccountInTx(ctx, tx, caller.NetworkId, domain, orderer)
 				if account == nil {
 					continue
 				}
-				self.stampOrdererInTx(ctx, tx, account, caller.SidecarId, now)
+				if orderer {
+					self.stampOrdererInTx(ctx, tx, account, caller.SidecarId, now)
+				}
 				result.Accounts = append(result.Accounts, self.accountView(ctx, tx, account, now))
-				result.QueuedCsrs = append(result.QueuedCsrs, self.workRowsInTx(ctx, tx, account, caller, now)...)
+				if orderer {
+					result.QueuedCsrs = append(result.QueuedCsrs, self.workRowsInTx(ctx, tx, account, caller, now)...)
+				}
 			}
 		})
 	})
@@ -1407,7 +1440,7 @@ func (self *TlsCustomStore) workRowsInTx(ctx context.Context, tx server.PgTx, ac
 		string(sidecar.TlsCertStateCustomOrdering),
 		string(sidecar.TlsCertStateCustomRevoking),
 	)
-	hostOwners := tlsCustomDomainOwnersInTx(ctx, tx, account.networkId, account.domain)
+	hostOwners := tlsCustomDomainOwnersInTx(ctx, tx, account.networkId, account.domain, sidecar.DnsCustomHostStateActive)
 	readyHosts := map[string]bool{}
 	for _, row := range getDnsCustomHostRowsInTx(ctx, tx, `network_id = $1 AND state = $2 AND ready_time IS NOT NULL`, account.networkId, sidecar.DnsCustomHostStateActive) {
 		readyHosts[row.Host] = true

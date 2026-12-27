@@ -66,8 +66,8 @@ func newScimChangesFixture(t testing.TB) *scimChangesFixture {
 	return self
 }
 
-// The Owner reads the queue, a page at a time; a Member, a client token and an API key are refused; and a network
-// outside the team tier reads nothing.
+// The Owner reads the queue, a page at a time, also once the team's plan lapsed, since a lapsed team still ends an
+// access (§7.5); a Member, a client token and an API key are refused; and a network that is no team is refused the tier.
 func TestScimChangesReadByOwnersAndAdmins(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newScimChangesFixture(t)
@@ -101,8 +101,15 @@ func TestScimChangesReadByOwnersAndAdmins(t *testing.T) {
 			t.Error("an API key read the queue")
 		}
 		self.changes.tierOf = func(ctx context.Context, networkId server.Id) NetworkTier { return NetworkTierFree }
-		if _, err := self.changes.get(&GetNetworkScimChangesArgs{}, self.owner); err == nil {
-			t.Error("a network outside the team tier read the queue")
+		lapsed, err := self.changes.get(&GetNetworkScimChangesArgs{}, self.owner)
+		if err != nil || len(lapsed.Changes) != 2 || lapsed.Changes[1].ChangeId != after || !lapsed.More {
+			t.Errorf("a lapsed team's queue: %v %+v", err, lapsed)
+		}
+		_, _, _, personal := testTeamPersonalNetwork(t, self.ctx, "scim-queue-personal")
+		refused, err := self.changes.get(&GetNetworkScimChangesArgs{}, personal)
+		refusal := &QuotaRefusalError{}
+		if refused != nil || !errors.As(err, &refusal) || refusal.Refusal.LimitKey != TeamTierLimitKey {
+			t.Errorf("a network outside the team tier read the queue: %+v %v", refused, err)
 		}
 	})
 }

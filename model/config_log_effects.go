@@ -53,6 +53,13 @@ package model
 //	            network_member's role and rights, mirrored together from the log
 //	            (TEAM-M6-03), and pending no longer where the role was set
 //	            (§7.6)
+//	            a subject a Suspend that took effect at the entry names, a
+//	            sidecar or a client (§8.6's one switch): its rev/ object, so
+//	            its 15-minute tokens end at once (§7.8), and its open
+//	            contracts closed
+//	            a sidecar the entry parked (a compromise revocation's cascade,
+//	            a leaked bundle's DelegationRevoke) or revoked: its open
+//	            contracts closed
 //	            a new Delegation, a change of the AdminSet's roles or threshold,
 //	            or of anybody's rights: the network authority notice to Owners
 //	            and Admins
@@ -63,7 +70,16 @@ package model
 //	            code notice to that Owner (security_notice_recovery_code.go)
 //	          and one admin event naming the entry (§7.11), beside the
 //	          auth_key.revoke and api_key.delete events of the keys a removal
-//	          ended
+//	          ended, and one more for each suspended subject it does not
+//	          target, as when a tick activates two Suspends
+//	contracts what an entry's subjects still hold open is closed
+//	          (CloseAclSubjectContracts) once its transaction commits, and
+//	          again ContractCloseAgainDelay later by a task the transaction
+//	          schedules (CloseConfigLogSubjectContractsTask): a gate that read
+//	          the log's head just before the entry may allow one contract more
+//	          until its next read, and a run killed after its commit closed
+//	          nothing. A subject the tip has back in use keeps its contracts
+//	          either time
 //	sponsors  each run that met a SponsorSet or a member's removal, and a
 //	          process's first run for a network, sets every tagged client's
 //	          network_client_owner.sponsor_user_id to its sidecar's sponsor at
@@ -72,6 +88,14 @@ package model
 //	          (§7.7, owner decision 83)
 //	joins     each run drops the joins of invited devices the tip admits
 //	          (network_invite_join_model.go), with no admin event
+//	windows   each run schedules the activation task (config_log_tick.go) of
+//	          every open proposal a recovery window holds that an entry it
+//	          walks signed, a process's first run for a network that of every
+//	          one: the append's own schedule is lost with its process or its
+//	          database, no other signature may ever come, and the person whom
+//	          the activation lets back in holds nothing but their recovery
+//	          code. Scheduled before the first effect moves the watermark, so
+//	          a run that fails later schedules them again
 //
 // Every effect is idempotent, and an entry's effects run once: its admin
 // event carries the entry's own id as its request id
@@ -82,9 +106,9 @@ package model
 // memory only: a fresh process walks the whole retained run again and finds
 // each applied entry's event.
 //
-// Not here, and listed by TEAM-M2-16's draft: Suspend's rev/ object, and an
-// entry whose states this process's verifier no longer holds (before its
-// previous base), which is logged and passed.
+// Not here, and listed by TEAM-M2-16's draft: an entry whose states this
+// process's verifier no longer holds (before its previous base), which is
+// logged and passed.
 //
 // A run holds the network's verifier lock only to read the log and its states,
 // never across a Postgres transaction.
@@ -125,6 +149,16 @@ type ConfigLogEffectsSettings struct {
 	// In a restore's walk alone, the backup's snapshot time (ReapplyRemovalEffects): an entry from then on is new to
 	// the restored rows, whatever they say is owed (network_log_removal.go). Zero anywhere else.
 	RestoredSince time.Time
+	// How long after an entry's effects its subjects' contracts are closed a
+	// second time: 10 s, past the 5 s between two reads of the heads at a
+	// contract gate (sidecar.AclContractGateSettings.HeadsInterval) and the
+	// 4 s the read may take, so the contract a gate allowed on the state before
+	// the entry is found too.
+	ContractCloseAgainDelay time.Duration
+	// The max time of that second close, and how long one that failed waits
+	// before it tries again.
+	ContractCloseMaxTime    time.Duration
+	ContractCloseRetryDelay time.Duration
 }
 
 func DefaultConfigLogEffectsSettings() *ConfigLogEffectsSettings {
@@ -133,6 +167,10 @@ func DefaultConfigLogEffectsSettings() *ConfigLogEffectsSettings {
 		MaxTime:       5 * time.Minute,
 		RetryDelay:    30 * time.Second,
 		EntryMaxCount: 1024,
+
+		ContractCloseAgainDelay: 10 * time.Second,
+		ContractCloseMaxTime:    2 * time.Minute,
+		ContractCloseRetryDelay: 5 * time.Second,
 	}
 }
 
@@ -154,6 +192,13 @@ type configLogEntryEffect struct {
 	// sidecars whose rows the entry revoked, and why their rev/ objects say
 	revokedSidecarIds []server.Id
 	reason            sidecar.RevocationReason
+	// sidecars whose rows the entry parked
+	parkedSidecarIds []server.Id
+	// the subjects of the Suspends that took effect at the entry
+	suspendedSubjects []configLogSuspendedSubject
+	// the subjects above, suspended, parked or revoked, whose open contracts
+	// end: those the tip still holds out of use (endContractsAt)
+	contractSubjectIds []server.Id
 	// members whose rows the entry removed
 	removedMemberIds []server.Id
 	// members whose role or rights the entry set, with both as they are then
@@ -189,10 +234,58 @@ type configMemberAccess struct {
 	roleSet bool
 }
 
+// A Suspend's subject: a sidecar, or a client no sidecar row names.
+type configLogSuspendedSubject struct {
+	kind      sidecar.RevocationKind
+	subjectId server.Id
+}
+
+// The subject as an admin event's target.
+func (self configLogSuspendedSubject) eventTarget() (targetKind string, targetId *server.Id) {
+	if self.kind == sidecar.RevocationKindSidecar {
+		return AdminEventTargetSidecar, &self.subjectId
+	}
+	return AdminEventTargetClient, &self.subjectId
+}
+
 // Whether the entry does anything here.
 func (self *configLogEntryEffect) empty() bool {
 	return len(self.revokedSidecarIds) == 0 && len(self.removedMemberIds) == 0 && len(self.memberAccesses) == 0 && !self.sponsorsMoved &&
-		!self.adminSetChanged && !self.rightsChanged && self.delegationCount == 0 && self.ownerRecovery == nil && len(self.signedOutSidecarIds) == 0
+		!self.adminSetChanged && !self.rightsChanged && self.delegationCount == 0 && self.ownerRecovery == nil && len(self.parkedSidecarIds) == 0 && len(self.suspendedSubjects) == 0 &&
+		len(self.signedOutSidecarIds) == 0
+}
+
+// Sets whose open contracts the entry ends: its subjects the tip still holds out
+// of use, so one suspended or parked here and in use again since then keeps the
+// contracts it made after that. A reap's sidecars are left out, their clients
+// having gone, with their contracts, before the tick that names them.
+func (self *configLogEntryEffect) endContractsAt(tip *sidecar.ConfigState) {
+	subjectIds := slices.Clone(self.parkedSidecarIds)
+	for _, subject := range self.suspendedSubjects {
+		subjectIds = append(subjectIds, subject.subjectId)
+	}
+	if self.reason != sidecar.RevocationReasonDeactivated {
+		subjectIds = append(subjectIds, self.revokedSidecarIds...)
+	}
+	slices.SortFunc(subjectIds, func(a server.Id, b server.Id) int {
+		return a.Cmp(b)
+	})
+	self.contractSubjectIds = configLogSubjectsOutOfUse(tip, slices.Compact(subjectIds))
+}
+
+// Those of subjectIds state holds out of use: suspended, parked or revoked.
+func configLogSubjectsOutOfUse(state *sidecar.ConfigState, subjectIds []server.Id) []server.Id {
+	outOfUse := []server.Id{}
+	acl, err := state.Acl()
+	for _, subjectId := range subjectIds {
+		id := sidecar.Id(subjectId)
+		row := state.SidecarRow(id)
+		// rows that build no acl, which no state holds, let nobody through
+		if err != nil || acl.Suspended(id) || row != nil && (row.GetRevokedAt() != 0 || row.GetParkedAt() != 0) {
+			outOfUse = append(outOfUse, subjectId)
+		}
+	}
+	return outOfUse
 }
 
 // The admin event's request id for an entry's effects: the first 16 bytes of
@@ -214,15 +307,19 @@ func configLogEffectRequestId(networkId server.Id, n uint64, chain [sha256.Size]
 }
 
 // The statement types whose landing can carry an effect here: a removal, a
-// role, an own role's rights, a sponsor, or a proposal that completes one.
+// Suspend, a park, a role, an own role's rights, a sponsor, or a proposal that
+// completes one.
 var configLogEffectTypes = map[bridge.SignedType]bool{
 	bridge.SignedType_SIGNED_SIDECAR_REVOKE:     true,
 	bridge.SignedType_SIGNED_MEMBER_REVOKE:      true,
 	bridge.SignedType_SIGNED_ADMIN_SET:          true,
 	bridge.SignedType_SIGNED_MEMBER_ADMIT:       true,
 	bridge.SignedType_SIGNED_ROLE_RIGHTS:        true,
+	bridge.SignedType_SIGNED_ROLE_LEAVE:         true,
 	bridge.SignedType_SIGNED_SPONSOR_SET:        true,
 	bridge.SignedType_SIGNED_DELEGATION:         true,
+	bridge.SignedType_SIGNED_DELEGATION_REVOKE:  true,
+	bridge.SignedType_SIGNED_SUSPEND:            true,
 	bridge.SignedType_SIGNED_AUTHORITY_PROPOSAL: true,
 	bridge.SignedType_SIGNED_AUTHORITY_COSIGN:   true,
 }
@@ -241,6 +338,10 @@ type configLogEffectsRead struct {
 	reconcileSponsors bool
 	// the sponsors' members, which the tip's rows name, for their users
 	sponsorMemberIds []server.Id
+	// the open proposals a recovery window holds at the tip that an entry past
+	// the watermark signed, and the end of each one's window
+	activationProposalIds [][]byte
+	activationRunAts      []time.Time
 }
 
 // The effects of the entries after this process's watermark, read under the
@@ -291,6 +392,11 @@ func (self *ConfigLogSequencer) readConfigLogEffectsAt(ctx context.Context, netw
 		}
 		read.through = entry.GetN()
 	}
+	for _, effect := range read.effects {
+		effect.endContractsAt(log.State())
+	}
+	// the tip's own proposals, those of entries a longer walk leaves to the next run among them
+	read.activationProposalIds, read.activationRunAts = configLogActivationsMoved(log.State(), self.recoveryWindow(), effectsThrough+1, log.Pin().GetVersion())
 	if read.reconcileSponsors {
 		state := log.State()
 		read.sponsors = map[server.Id]*server.Id{}
@@ -394,8 +500,36 @@ func (self *ConfigLogSequencer) entryEffect(ctx context.Context, networkId serve
 	}
 
 	for _, sidecarId := range after.SidecarIds() {
-		if row := after.SidecarRow(sidecarId); row != nil && row.GetRevokedAt() == entry.GetN() {
+		row := after.SidecarRow(sidecarId)
+		if row == nil {
+			continue
+		}
+		if row.GetRevokedAt() == entry.GetN() {
 			effect.revokedSidecarIds = append(effect.revokedSidecarIds, server.Id(sidecarId))
+		} else if row.GetParkedAt() == entry.GetN() {
+			effect.parkedSidecarIds = append(effect.parkedSidecarIds, server.Id(sidecarId))
+		}
+	}
+	// a Suspend's row carries the position it took effect at, its own, or the
+	// one a proposal of it completed or activated at
+	if acl, err := after.Acl(); err != nil {
+		glog.Warningf("[config]%s effects pass entry %d's suspensions: %v\n", networkId, entry.GetN(), err)
+	} else {
+		for _, suspension := range acl.Rows().GetSuspensions() {
+			if suspension.GetAt() != entry.GetN() {
+				continue
+			}
+			subjectId, err := server.IdFromBytes(suspension.GetSubject())
+			if err != nil {
+				continue
+			}
+			subject := configLogSuspendedSubject{kind: sidecar.RevocationKindClient, subjectId: subjectId}
+			if after.SidecarRow(sidecar.Id(subjectId)) != nil {
+				subject.kind = sidecar.RevocationKindSidecar
+			}
+			if !slices.Contains(effect.suspendedSubjects, subject) {
+				effect.suspendedSubjects = append(effect.suspendedSubjects, subject)
+			}
 		}
 	}
 	effect.memberAccesses = map[server.Id]configMemberAccess{}
@@ -590,20 +724,22 @@ func removeConfigSidecarInTx(ctx context.Context, tx server.PgTx, networkId serv
 // signer and request (endNetworkMemberAuthKeysInTx, QD-1211;
 // endNetworkMemberApiKeysInTx, QD-1214), every application it approved and
 // every charge it accepted for the network, §7.10's chain on the member at the
-// entry's time, and its network_member row where a team has one. Its devices
+// entry's time, and its network_member row where a team has one, with the
+// invitations its person could still accept. Its devices
 // are the entry's revoked sidecars, ended beside it. A membership the server
 // denied before has no row left, its keys having ended with the denial, and a
 // later membership of the same person has a member_id of its own, so its keys
 // stay.
 func removeConfigMemberInTx(ctx context.Context, tx server.PgTx, networkId server.Id, memberId server.Id, at time.Time, entryEvent *AdminEvent) error {
-	// the membership's user, nil where the server holds no such membership
+	// the membership's user and its email, nil where the server holds no such membership
 	var userId *server.Id
+	var email *string
 	if server.SidecarMg6Linked() {
 		// its row locked as a denial locks it, so an enrollment's spend or a
 		// key's creation, which reads the row first, waits for the removal
 		result, err := tx.Query(
 			ctx,
-			`SELECT user_id FROM network_member WHERE network_id = $1 AND member_id = $2 FOR UPDATE`,
+			`SELECT user_id, email FROM network_member WHERE network_id = $1 AND member_id = $2 FOR UPDATE`,
 			networkId,
 			memberId,
 		)
@@ -612,7 +748,7 @@ func removeConfigMemberInTx(ctx context.Context, tx server.PgTx, networkId serve
 		}
 		for result.Next() {
 			var rowUserId server.Id
-			if err := result.Scan(&rowUserId); err != nil {
+			if err := result.Scan(&rowUserId, &email); err != nil {
 				result.Close()
 				return err
 			}
@@ -631,6 +767,9 @@ func removeConfigMemberInTx(ctx context.Context, tx server.PgTx, networkId serve
 			endNetworkMemberApplicationsInTx(ctx, tx, networkId, *userId, server.NowUtc())
 			endNetworkMemberChargeGrantsInTx(ctx, tx, networkId, *userId, memberId)
 		}
+	}
+	if userId != nil {
+		EndNetworkInvitesOfUserInTx(ctx, tx, networkId, *userId, email)
 	}
 	if err := ApplyRemovalEffectsInTx(ctx, tx, &Removal{
 		Subjects: []*RemovalSubject{{NetworkId: networkId, Kind: sidecar.RevocationKindMember, SubjectId: memberId}},
@@ -654,6 +793,8 @@ func removeConfigMemberInTx(ctx context.Context, tx server.PgTx, networkId serve
 		// a person left with no network to sign in to is given one (QD-1722)
 		keepNetworkOfLeftUserInTx(ctx, tx, *userId, at)
 	}
+	// the seat it held goes to the join that waits longest (§20.9)
+	AdmitWaitingTeamMembersInTx(ctx, tx, networkId, server.NowUtc())
 	return nil
 }
 
@@ -730,6 +871,8 @@ func mirrorConfigMemberAccessesInTx(ctx context.Context, tx server.PgTx, network
 			return err
 		}
 	}
+	// a member made an Auditor or a Billing admin frees its seat
+	AdmitWaitingTeamMembersInTx(ctx, tx, networkId, server.NowUtc())
 	return nil
 }
 
@@ -778,6 +921,8 @@ func applyConfigLogEntryEffectInTx(ctx context.Context, tx server.PgTx, networkI
 	case 0 < len(effect.signedOutSidecarIds):
 		sidecarId := effect.signedOutSidecarIds[0]
 		event.TargetKind, event.TargetId = AdminEventTargetSidecar, &sidecarId
+	case 0 < len(effect.suspendedSubjects):
+		event.TargetKind, event.TargetId = effect.suspendedSubjects[0].eventTarget()
 	}
 	for _, sidecarId := range effect.revokedSidecarIds {
 		if err := removeConfigSidecarInTx(ctx, tx, networkId, sidecarId, effect.reason, at); err != nil {
@@ -790,6 +935,10 @@ func applyConfigLogEntryEffectInTx(ctx context.Context, tx server.PgTx, networkI
 			return false, nil, err
 		}
 	}
+	for _, subject := range effect.suspendedSubjects {
+		WriteAclSuspendRevocationInTx(ctx, tx, networkId, subject.kind, subject.subjectId, at)
+	}
+	scheduleConfigLogSubjectContractsInTx(ctx, tx, networkId, effect.contractSubjectIds)
 	if err := mirrorConfigMemberAccessesInTx(ctx, tx, networkId, effect.memberAccesses); err != nil {
 		return false, nil, err
 	}
@@ -804,6 +953,15 @@ func applyConfigLogEntryEffectInTx(ctx context.Context, tx server.PgTx, networkI
 	}
 	if effect.ownerRecovery != nil {
 		oweSecurityRecoveryCodeNoticeInTx(ctx, tx, networkId, effect.ownerRecovery)
+	}
+	for _, subject := range effect.suspendedSubjects {
+		// an event names one target, and a restore reads from the events whom a
+		// Suspend named (RecreateRecentRevocations)
+		if targetKind, targetId := subject.eventTarget(); *targetId != *event.TargetId {
+			suspended := *event
+			suspended.TargetKind, suspended.TargetId = targetKind, targetId
+			AddAdminEventInTx(ctx, tx, &suspended)
+		}
 	}
 	AddAdminEventInTx(ctx, tx, event)
 	return true, signIns, nil
@@ -943,8 +1101,9 @@ type ConfigLogEffectsResult struct {
 	More bool `json:"more,omitempty"`
 }
 
-// One run of the network's effects through sequencer, the process's: every
-// entry past what this process applied, then the sponsors where they may have
+// One run of the network's effects through sequencer, the process's: the
+// activations that the entries past what this process applied may owe
+// scheduled, then each entry's effects, then the sponsors where they may have
 // moved. An error leaves the watermark where it was, so the next run starts
 // again at the entry that failed.
 func ApplyConfigLogEffects(ctx context.Context, sequencer *ConfigLogSequencer, networkId server.Id, settings *ConfigLogEffectsSettings) (*ConfigLogEffectsResult, error) {
@@ -955,6 +1114,19 @@ func ApplyConfigLogEffects(ctx context.Context, sequencer *ConfigLogSequencer, n
 	read, err := sequencer.readConfigLogEffects(ctx, networkId, settings.EntryMaxCount)
 	if err != nil {
 		return nil, err
+	}
+	if 0 < len(read.activationProposalIds) {
+		if r := server.HandleError(func() {
+			server.Tx(ctx, func(tx server.PgTx) {
+				owner := session.NewLocalClientSession(ctx, "", nil)
+				defer owner.Cancel()
+				for i, proposalId := range read.activationProposalIds {
+					scheduleConfigLogActivationInTx(tx, owner, networkId, proposalId, read.activationRunAts[i], DefaultConfigLogTickSettings())
+				}
+			})
+		}); r != nil {
+			return nil, fmt.Errorf("activations: %v", r)
+		}
 	}
 	for _, effect := range read.effects {
 		effect.sinceBackup = networkLogRemovalSinceBackup(effect.timeMs, settings.RestoredSince)
@@ -976,6 +1148,10 @@ func ApplyConfigLogEffects(ctx context.Context, sequencer *ConfigLogSequencer, n
 				server.HandleError(func() {
 					releaseRemovedClientSlot(ctx, networkId, clientId)
 				})
+			}
+			if err := closeConfigLogSubjectContracts(ctx, networkId, effect.contractSubjectIds); err != nil {
+				// the task the transaction scheduled closes them
+				glog.Warningf("[config]%s contracts of entry %d's subjects not closed yet: %v\n", networkId, effect.n, err)
 			}
 		}
 		sequencer.configLogEffectsApplied(networkId, effect.n)
@@ -1001,6 +1177,78 @@ func ApplyConfigLogEffects(ctx context.Context, sequencer *ConfigLogSequencer, n
 	}
 	result.Through, result.More = read.through, read.more
 	return result, nil
+}
+
+// Closes every subject's open contracts (CloseAclSubjectContracts), each
+// whatever became of the others, and answers the first failure.
+func closeConfigLogSubjectContracts(ctx context.Context, networkId server.Id, subjectIds []server.Id) (returnErr error) {
+	for _, subjectId := range subjectIds {
+		if r := server.HandleError(func() {
+			_, err := CloseAclSubjectContracts(ctx, networkId, subjectId)
+			server.Raise(err)
+		}); r != nil && returnErr == nil {
+			returnErr = fmt.Errorf("contracts of %s: %v", subjectId, r)
+		}
+	}
+	return
+}
+
+type CloseConfigLogSubjectContractsArgs struct {
+	NetworkId  server.Id   `json:"network_id"`
+	SubjectIds []server.Id `json:"subject_ids"`
+}
+
+type CloseConfigLogSubjectContractsResult struct{}
+
+// Owes, in tx, the second close of the subjects' open contracts,
+// ContractCloseAgainDelay on (see the file header).
+func scheduleConfigLogSubjectContractsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, subjectIds []server.Id) {
+	if len(subjectIds) == 0 {
+		return
+	}
+	settings := DefaultConfigLogEffectsSettings()
+	owner := session.NewLocalClientSession(ctx, "", nil)
+	defer owner.Cancel()
+	task.ScheduleTaskInTx(
+		tx,
+		CloseConfigLogSubjectContractsTask,
+		&CloseConfigLogSubjectContractsArgs{NetworkId: networkId, SubjectIds: subjectIds},
+		owner,
+		task.Priority(task.TaskPriorityFastest),
+		task.RunAt(server.NowUtc().Add(settings.ContractCloseAgainDelay)),
+		task.MaxTime(settings.ContractCloseMaxTime),
+	)
+}
+
+// The second close of an entry's subjects' open contracts, of those the tip
+// through sequencer still holds out of use.
+func CloseConfigLogSubjectContracts(ctx context.Context, sequencer *ConfigLogSequencer, networkId server.Id, subjectIds []server.Id) error {
+	state, err := sequencer.Core().State(ctx, sidecar.Id(networkId))
+	if err != nil {
+		return configLogCoreReadError(err)
+	}
+	if state == nil {
+		// no log, so nothing it holds out of use
+		return nil
+	}
+	return closeConfigLogSubjectContracts(ctx, networkId, configLogSubjectsOutOfUse(state, subjectIds))
+}
+
+// One second close through this process's worker sequencer
+// (CloseConfigLogSubjectContracts), retried until every contract is closed.
+func CloseConfigLogSubjectContractsTask(
+	closeContracts *CloseConfigLogSubjectContractsArgs,
+	clientSession *session.ClientSession,
+) (*CloseConfigLogSubjectContractsResult, error) {
+	settings := DefaultConfigLogEffectsSettings()
+	sequencer, err := CurrentWorkerConfigLogSequencer()
+	if err != nil {
+		return nil, task.WithRetryDelay(err, settings.RetryDelay)
+	}
+	if err := CloseConfigLogSubjectContracts(clientSession.Ctx, sequencer, closeContracts.NetworkId, closeContracts.SubjectIds); err != nil {
+		return nil, task.WithRetryDelay(err, settings.ContractCloseRetryDelay)
+	}
+	return &CloseConfigLogSubjectContractsResult{}, nil
 }
 
 type ApplyConfigLogEffectsArgs struct {

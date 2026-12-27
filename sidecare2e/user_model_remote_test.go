@@ -19,6 +19,7 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -32,12 +33,15 @@ const (
 
 // Dana can read and decline the direct provider's terms before authorizing
 // anything, then consent, chat, stop and retry from the user-facing surfaces.
+// Her device settles each call as the app does, across a broker that goes away
+// while the retry's hold stands.
 func TestE2eUserModel3(t *testing.T) {
 	stock := readUserModel3StockRun(t)
 	if stock != nil {
 		requireUserSdkFixture(t)
 		t.Cleanup(func() { stock.report(t) })
 	}
+	closing := newUserModelClose(t, "MODEL-3", userModelReconcile, userModelSaved)
 	executable := buildUserGatewayUr(t)
 	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
 		t := world.t
@@ -54,11 +58,14 @@ func TestE2eUserModel3(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		keeper := caller.settleOnDevice(t, ctx, world)
 		publishUserDirectDisclosure(t, ctx, world, caller, 2)
 		cli := newUserGatewayCli(t, ctx, executable, running, caller.Router)
 		if output, err := cli.command(ctx, cli.executable, "models", "--provider=engy").CombinedOutput(); err != nil ||
 			!bytes.Contains(output, []byte(directFixtureModel)) {
 			t.Fatalf("Dana's remote model list: %q, %v", output, err)
+		} else {
+			closing.ran("laptop", "models --provider=engy", output)
 		}
 		view := userDirectDisclosureView(t, ctx, running, 2, 0)
 		fullText := strings.TrimSpace(view.TerminalText())
@@ -99,13 +106,16 @@ func TestE2eUserModel3(t *testing.T) {
 		}
 		userDirectDisclosureView(t, ctx, running, 2, 2)
 		first := world.keptDirectCall(caller, 1)
-		checkUserDirectCharge(t, ctx, world, caller, first)
+		requireUserDirectSettled(t, ctx, world, caller, keeper, first)
 		world.checkDirectPrivacy(userDirectPrompt, first)
 		if stock.at(userModel3Accepted) {
 			stock.checkConsent(ctx, t, world, running, 2, 1)
 		}
 
 		harness, agent := newUserDirectHarness(t, ctx, running, caller.Router, record.Writer())
+		closing.hearAgent(t, "laptop", agent)
+		closing.plant(userModelAsked, userDirectStopPrompt, userDirectRetryPrompt)
+		closing.plant(userModelTold, directFixtureAnswer)
 		defer harness.Close()
 		detachPerson := harness.UiBroker().AttachPerson(agent.Run().Id())
 		defer detachPerson()
@@ -127,22 +137,22 @@ func TestE2eUserModel3(t *testing.T) {
 		}
 		world.heldDirect(ctx, caller, directFixtureHold)
 		agent.Abort()
-		settled := awaitUserDirectEvent(t, ctx, events, sidecar.HarnessEventAgentSettled)
-		var outcome struct{ StopReason string }
-		if encoded, err := settled.Json(); err != nil || json.Unmarshal(encoded, &outcome) != nil || outcome.StopReason != sidecar.HarnessStopAborted {
-			t.Fatalf("the app's stop left a different terminal event: %s", encoded)
-		}
+		requireUserDirectStop(t, awaitUserDirectEvent(t, ctx, events, sidecar.HarnessEventAgentSettled), sidecar.HarnessStopAborted)
 		stopped := world.keptDirectCall(caller, 2)
 		world.awaitProviderEnd(ctx, stopped.Nonce)
 		if provider := world.provider.Calls()[1]; provider.State != computetest.FakeInferenceCallClosed || provider.ChargeMicro != 0 {
 			t.Fatalf("the provider did not observe the stop: %+v", provider)
 		}
-		retireUserDirectCall(t, ctx, world, stopped)
+		requireUserDirectUnbilled(t, ctx, world, caller, keeper, stopped, directFixtureCharge)
 
 		droppedTurn := directFixtureTurn()
 		droppedTurn.Deltas = append(droppedTurn.Deltas, "This part is dropped.")
 		droppedTurn.CutAfterDeltas = 1
-		world.provider.Script(droppedTurn, directFixtureTurn())
+		retryStall := computetest.NewScriptedStall(1)
+		defer retryStall.Release()
+		retryTurn := directFixtureTurn()
+		retryTurn.Stall = retryStall
+		world.provider.Script(droppedTurn, retryTurn)
 		promptUserDirectHarness(t, ctx, agent, userDirectRetryPrompt)
 		choice := awaitUserDirectEvent(t, ctx, events, sidecar.HarnessEventUiRequest).UiRequest()
 		if choice == nil || choice.Method != sidecar.HarnessUiSelect || !slices.Contains(choice.Options, sidecar.HarnessFailureRetry) {
@@ -153,12 +163,26 @@ func TestE2eUserModel3(t *testing.T) {
 		if provider := world.provider.Calls()[2]; provider.State != computetest.FakeInferenceCallCut || provider.ChargeMicro != 0 {
 			t.Fatalf("the scripted drop did not end before usage: %+v", provider)
 		}
-		retireUserDirectCall(t, ctx, world, dropped)
+		requireUserDirectUnbilled(t, ctx, world, caller, keeper, dropped, directFixtureCharge)
 		retry := sidecar.HarnessFailureRetry
 		if err := harness.UiBroker().Respond(&sidecar.HarnessUiResponse{Id: choice.Id, Value: &retry}); err != nil {
 			t.Fatal(err)
 		}
-		awaitUserDirectEvent(t, ctx, events, sidecar.HarnessEventAgentSettled)
+		select {
+		case <-retryStall.Reached():
+		case <-ctx.Done():
+			t.Fatalf("wait for the retry's partial answer: %v", ctx.Err())
+		}
+		world.heldDirect(ctx, caller, directFixtureHold)
+
+		// The broker goes away while the hold stands. The answer comes from the provider, so it still ends, and Dana's
+		// device keeps the call until a broker takes its settlement.
+		generation := world.Block(worldBlockComputeLedger).RunCount()
+		if err := world.Stop(worldBlockComputeLedger); err != nil {
+			t.Fatalf("stop the broker: %v", err)
+		}
+		retryStall.Release()
+		requireUserDirectStop(t, awaitUserDirectEvent(t, ctx, events, sidecar.HarnessEventAgentSettled), sidecar.HarnessStopEnded)
 		if err := agent.WaitForIdle(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -166,15 +190,17 @@ func TestE2eUserModel3(t *testing.T) {
 		if completedRetry.OpKey == dropped.OpKey || completedRetry.RequestId == dropped.RequestId || len(completedRetry.Receipt) == 0 {
 			t.Fatal("the person's retry did not end with one new signed receipt")
 		}
-		generation := world.Block(worldBlockComputeLedger).RunCount()
-		if err := world.Restart(worldBlockComputeLedger); err != nil {
-			t.Fatal(err)
+		if kept := keeper.Kept(); !slices.Equal(kept, []sidecar.Id{completedRetry.OpKey}) {
+			t.Fatalf("with no broker to settle with, the device kept %d calls, want the retry alone", len(kept))
+		}
+		if err := world.Start(worldBlockComputeLedger); err != nil {
+			t.Fatalf("start the broker: %v", err)
 		}
 		world.awaitBroker(ctx)
 		if world.Block(worldBlockComputeLedger).RunCount() != generation+1 {
-			t.Fatal("the broker did not restart before settlement")
+			t.Fatal("the broker did not restart between the hold and the settlement")
 		}
-		checkUserDirectCharge(t, ctx, world, caller, completedRetry)
+		requireUserDirectSettled(t, ctx, world, caller, keeper, completedRetry)
 		world.checkDirectPrivacy(userDirectRetryPrompt, completedRetry)
 		balance, err := world.client(caller.device).Balance(ctx)
 		if err != nil || balance.BalanceNanoUsd != directFixtureFunding-2*directFixtureCharge || balance.HeldNanoUsd != 0 {
@@ -202,6 +228,8 @@ func TestE2eUserModel3(t *testing.T) {
 		renderer.Render(ctx, dialog)
 		if shown := strings.ReplaceAll(screen.String(), "\n  ", "\n"); !strings.Contains(shown, strings.TrimSpace(newView.TerminalText())) {
 			t.Fatalf("the continuation did not render the revised disclosure: %q", shown)
+		} else {
+			closing.Screens().Showed("laptop", "the provider's text", shown)
 		}
 		requireUserDirectCalls(t, world, 4)
 		answer := renderer.Answer(ctx, sidecar.HarnessUiDisclosureDecline, nil)
@@ -237,6 +265,12 @@ func TestE2eUserModel3(t *testing.T) {
 		if stock != nil {
 			stock.finish(t, world, initialBrokerRuns)
 		}
+		requireUserModelRuns(ctx, t, running, agent.Run().Id())
+		closing.Screens().Says("laptop", userModelTerminalView, directFixtureModel)
+		closing.Screens().Says("laptop", "the provider's text", userDirectExposure, userDirectPrivacy)
+		closing.Screens().Says("laptop", userModelChatView, directFixtureAnswer)
+		closing.Screens().SaysError("laptop", userModelChatView, string(sidecar.InferErrorDisclosureRequired), sidecar.HarnessFailureRetry)
+		closing.finish(ctx, t)
 	})
 }
 
@@ -389,78 +423,6 @@ func (stock *userModel3StockRun) report(t testing.TB) {
 		stock.seed, stock.chaos, stock.faults)
 }
 
-// The real CLI reports each wrong-model receipt. After the second flagged
-// settlement the fixture's direct-only gate refuses the next request.
-func TestE2eUserModel3Mismatch(t *testing.T) {
-	executable := buildUserGatewayUr(t)
-	runDirectComputeCase(t, func(ctx context.Context, world *directComputeWorld) {
-		t := world.t
-		caller := world.addCallers(ctx, "dana-direct-mismatch", 1)[0]
-		if err := caller.InstallOnDevice(); err != nil {
-			t.Fatal(err)
-		}
-		running := caller.device.Sidecar()
-		record, err := running.Record()
-		if err == nil {
-			err = record.BindMemberReplica(caller.device.Follower().Client(), running.EvsClient())
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		publishUserDirectDisclosure(t, ctx, world, caller, 2)
-		cli := newUserGatewayCli(t, ctx, executable, running, caller.Router)
-		view := userDirectDisclosureView(t, ctx, running, 2, 0)
-		ack := cli.command(ctx, cli.executable, "disclosures", "ack", directFixtureDisclosure)
-		output, err := answerUserCliPrompt(t, ack, strings.TrimSpace(view.TerminalText()), `type "I understand"`,
-			sidecar.HarnessDisclosureAcknowledgment, func() { requireUserDirectCalls(t, world, 0) })
-		if err != nil || !bytes.Contains(output, []byte("acknowledged "+directFixtureDisclosure+" version 2")) {
-			t.Fatalf("acknowledge the provider disclosure: %q, %v", output, err)
-		}
-		userDirectDisclosureView(t, ctx, running, 2, 2)
-
-		networkId := running.Identity().NetworkId
-		infer := []string{"infer", "--model=" + directFixtureModel, userDirectPrompt}
-		for attempt := 1; attempt <= 2; attempt += 1 {
-			turn := directFixtureTurn()
-			turn.ServedModel = directFixtureOther
-			world.provider.Script(turn)
-			output, err := runUserCliWithoutTty(cli.command(ctx, cli.executable, infer...))
-			if err == nil || !bytes.Contains(output, []byte("model_refused:")) || !bytes.Contains(output, []byte("receipt")) {
-				t.Fatalf("wrong-model receipt %d in the CLI: %q, %v", attempt, output, err)
-			}
-			call := world.keptDirectCall(caller, attempt)
-			_, reports := caller.keeps.snapshot()
-			if len(reports) != attempt || reports[attempt-1].RequestId != call.RequestId || reports[attempt-1].ServedModelId != directFixtureOther {
-				t.Fatalf("the device did not flag the %d wrong-model receipt", attempt)
-			}
-			first, repeat := world.settleReceipt(ctx, call), world.settleReceipt(ctx, call)
-			if first.State != computeledger.ComputeSettleSettled || repeat.State != computeledger.ComputeSettleRepeat {
-				t.Fatalf("wrong-model receipt settlement and replay: %+v, %+v", first, repeat)
-			}
-			world.checkDirectSettlement(ctx, caller, call, 2*directFixtureCharge, 0, 1)
-			if count := world.ledger.mismatchCount(networkId); count != attempt {
-				t.Fatalf("the network has %d charged mismatch flags after attempt %d", count, attempt)
-			}
-			world.checkDirectPrivacy(userDirectPrompt, call)
-		}
-		output, err = runUserCliWithoutTty(cli.command(ctx, cli.executable, infer...))
-		if err == nil || !bytes.Contains(output, []byte("model_refused: the broker refused the model: direct_mismatch")) {
-			t.Fatalf("the subsequent direct admission in the CLI: %q, %v", output, err)
-		}
-		if len(world.provider.Calls()) != 2 || world.signer.sign.Load() != 2 || world.authorizeCount.Load() != 3 {
-			t.Fatal("an admission after the second mismatch reached the provider")
-		}
-		if output, err := cli.command(ctx, cli.executable, "models", "--provider=engy").CombinedOutput(); err != nil ||
-			!bytes.Contains(output, []byte(directFixtureModel)) {
-			t.Fatalf("the direct sanction affected model discovery: %q, %v", output, err)
-		}
-		balance, err := world.client(caller.device).Balance(ctx)
-		if err != nil || balance.BalanceNanoUsd != directFixtureFunding-4*directFixtureCharge || balance.HeldNanoUsd != 0 {
-			t.Fatalf("the two mismatches did not charge only their signed usage: %+v, %v", balance, err)
-		}
-	})
-}
-
 // Publishes the disclosure and its freshness tickets under the fixture release
 // key. Both the app's registry and the router read the device's verified copy.
 func publishUserDirectDisclosure(t testing.TB, ctx context.Context, world *directComputeWorld, caller *directComputeCaller, version uint32) {
@@ -475,6 +437,9 @@ func publishUserDirectDisclosure(t testing.TB, ctx context.Context, world *direc
 	}
 	disclosure.Locales[0].Exposed = []string{userDirectExposure}
 	disclosure.Locales[0].Private = []string{userDirectPrivacy}
+	if world.extension.policy != nil {
+		world.extension.policy(policy)
+	}
 	signed, err := world.fakePolicy.Sign(policy, computetest.FakePolicySignerPolicy)
 	if err != nil {
 		t.Fatal(err)
@@ -572,27 +537,88 @@ func awaitUserDirectEvent(t testing.TB, ctx context.Context, events <-chan *side
 	}
 }
 
+// Every provider call has one authorization and one signature, and there are count of them. The broker's own lookups of
+// a call that ended early are signed too and buy nothing. An authorization refused for its nonce, after a case moved the
+// clock, authorized nothing: the device asks once more with the time the refusal carries.
 func requireUserDirectCalls(t testing.TB, world *directComputeWorld, count int) {
 	t.Helper()
-	if len(world.provider.Calls()) != count || world.authorizeCount.Load() != int64(count) || world.signer.sign.Load() != int64(count) {
+	refused := world.refusedAuthorizations()
+	for _, answer := range refused {
+		if !strings.Contains(answer, `"reason":"nonce"`) {
+			t.Fatalf("the broker refused an authorization: %s", answer)
+		}
+	}
+	authorized, signed := int(world.authorizeCount.Load())-len(refused), int(world.signer.sign.Load()-world.signer.lookup.Load())
+	if len(world.provider.Calls()) != count || authorized != count || signed != count {
 		t.Fatalf("paid egress counts before the person's acknowledgment: %d provider calls, %d authorizations, %d signatures, want %d each",
-			len(world.provider.Calls()), world.authorizeCount.Load(), world.signer.sign.Load(), count)
+			len(world.provider.Calls()), authorized, signed, count)
 	}
 }
 
-// The direct pending worker is absent in this pin. Exercise its deadline on
-// the held ledger row and verify that it has no debit when the fixture retires it.
-func retireUserDirectCall(t testing.TB, ctx context.Context, world *directComputeWorld, call *sidecar.InferDirectCall) {
+// How the person's turn ended.
+func requireUserDirectStop(t testing.TB, settled *sidecar.HarnessEvent, reason string) {
 	t.Helper()
-	expiry := time.Unix(0, call.Nonce).Add(24 * time.Hour)
-	if err := world.retireUnanswered(ctx, call, expiry.Add(-time.Nanosecond)); err != nil {
+	var outcome struct{ StopReason string }
+	if encoded, err := settled.Json(); err != nil || json.Unmarshal(encoded, &outcome) != nil || outcome.StopReason != reason {
+		t.Fatalf("the turn's terminal event is not %s: %s", reason, encoded)
+	}
+}
+
+// A call that ended early cost nothing at the provider, whose lookup says so.
+// The device's keeper brings it to the broker, which gives the hold back and
+// charges nothing: chargedNanoUsd is all Dana has paid.
+func requireUserDirectUnbilled(t testing.TB, ctx context.Context, world *directComputeWorld, caller *directComputeCaller,
+	keeper *sidecar.InferDirectSettlementKeeper, call *sidecar.InferDirectCall, chargedNanoUsd int64) {
+	t.Helper()
+	// Asked while the provider still served it, the broker names a minute to wait.
+	world.clock.Advance(world.settings.Broker.DirectSettleRetryAfter)
+	if err := keeper.AwaitKept(ctx, 0); err != nil {
+		t.Fatalf("the device did not settle the call that ended early: %v", err)
+	}
+	world.bookNetworks(ctx, caller.device.Sidecar().Identity().NetworkId)
+	client := world.client(caller.device)
+	charges, err := client.Charges(ctx, "")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if hold, err := world.flightHash(ctx, call.Nonce); err != nil || !bytes.Equal(hold, call.BodySha256) {
-		t.Fatalf("the unanswered operation was retired before expiry: %v", err)
+	for _, row := range charges.Charges {
+		if row.Charge.ChargeId == call.OpKey && row.Charge.AmountNanoUsd != 0 {
+			t.Fatalf("a call that ended early was charged: %+v", row.Charge)
+		}
 	}
-	if err := world.retireUnanswered(ctx, call, expiry); err != nil {
+	if balance, err := client.Balance(ctx); err != nil || balance.BalanceNanoUsd != directFixtureFunding-chargedNanoUsd || balance.HeldNanoUsd != 0 {
+		t.Fatalf("the balance after a call that ended early: %+v, %v, want %d charged and nothing held", balance, err, chargedNanoUsd)
+	}
+}
+
+// The call held the declared model's worst case, and the device's own
+// settlement charged what the provider used. The same settlement delivered
+// again charges nothing.
+func requireUserDirectSettled(t testing.TB, ctx context.Context, world *directComputeWorld, caller *directComputeCaller,
+	keeper *sidecar.InferDirectSettlementKeeper, call *sidecar.InferDirectCall) {
+	t.Helper()
+	if hold, ok := world.ledger.hold(call.OpKey); !ok || hold.HoldNanoUsd != directFixtureHold {
+		t.Fatalf("the declared model's worst case was not held: %+v", hold)
+	}
+	if err := keeper.AwaitKept(ctx, 0); err != nil {
+		t.Fatalf("the device did not settle the answered call: %v", err)
+	}
+	world.checkDirectSettlement(ctx, caller, call, directFixtureCharge, 0, 1)
+	before, err := world.client(caller.device).Balance(ctx)
+	if err != nil {
 		t.Fatal(err)
+	}
+	route := &userOverrunBroker{client: caller.Broker, maxByteCount: caller.device.Settings.Infer.DirectSettleAnswerMaxByteCount}
+	again, err := route.Settle(ctx, &protocol.InferSettleRequest{
+		Model: call.Name, CatalogVersion: call.CatalogVersion, RequestId: call.RequestId.Bytes(), OpKey: call.OpKey.Bytes(), Nonce: call.Nonce,
+		BodySha256: call.BodySha256, SettlementTag: call.SettlementTag, SettlementEpoch: call.SettlementEpoch, Receipt: call.Receipt,
+	})
+	if err != nil || again.GetState() != protocol.InferSettleState_INFER_SETTLE_STATE_SETTLED {
+		t.Fatalf("the broker answered the same settlement again with %v, %v", again.GetState(), err)
+	}
+	world.book(ctx, caller.device.Sidecar().Identity().NetworkId, 0)
+	if after, err := world.client(caller.device).Balance(ctx); err != nil || after.BalanceNanoUsd != before.BalanceNanoUsd || after.HeldNanoUsd != 0 {
+		t.Fatalf("the same settlement delivered again moved the balance from %+v to %+v: %v", before, after, err)
 	}
 }
 

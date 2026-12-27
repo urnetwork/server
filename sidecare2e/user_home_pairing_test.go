@@ -38,19 +38,15 @@ import (
 	"github.com/urnetwork/sidecar"
 )
 
+// The daemon that Sam pairs through his desktop app, as HOME-2's close names it.
+const home2PairWorkshop = "the workshop's computer"
+
 // The Owner verifies the daemon's signed binding history and private socket reach
-// across credential replacement and a cold restart of the same Personal profile.
-func TestE2eUserHome2(t *testing.T) {
-	runUserHome2RemoteAppPairAndReconnect(t, true)
-}
-
-// The supplemental control checks the same pairing and reconnect with live note exchanges.
-func TestE2eUserHome2RemoteAppPairAndReconnect(t *testing.T) {
-	runUserHome2RemoteAppPairAndReconnect(t, false)
-}
-
-func runUserHome2RemoteAppPairAndReconnect(t *testing.T, verifyDurableBinding bool) {
-	t.Helper()
+// across credential replacement and a cold restart of the same Personal profile. With chaos api first fails the request
+// that takes the replaced child away, or the first one of the restarted daemon.
+func TestE2eUserHome2DaemonBinding(t *testing.T) {
+	run := newUserVariantRun(t, "HOME-2", userVariantHosted)
+	closing := newCaseClose(t, run.Case, nil)
 	binary := os.Getenv(nativePublicTlsBinaryEnv)
 	if binary == "" {
 		t.Skip("set " + nativePublicTlsBinaryEnv + " to the private fixture's ur binary")
@@ -58,10 +54,7 @@ func runUserHome2RemoteAppPairAndReconnect(t *testing.T, verifyDurableBinding bo
 	if !filepath.IsAbs(binary) {
 		t.Fatal(nativePublicTlsBinaryEnv + " must be an absolute path")
 	}
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatal("the native pairing fixture requires a namespace with only loopback up")
-	}
+	requireLoopbackOnly(t, "the native pairing fixture")
 	hostTable, err := sidecar.SidecarHostListV1()
 	if err != nil {
 		t.Fatal(err)
@@ -82,6 +75,7 @@ func runUserHome2RemoteAppPairAndReconnect(t *testing.T, verifyDurableBinding bo
 
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
+		closing.join(settings)
 		settings.Hosts.DnsRoot = clientSettings.UserRoot + "."
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.Domain = strings.TrimPrefix(apiOrigin.Host, "api.")
@@ -110,20 +104,13 @@ func runUserHome2RemoteAppPairAndReconnect(t *testing.T, verifyDurableBinding bo
 			t.Fatalf("open Sam's existing account session: %v", err)
 		}
 		const devicePass = "sam-fixture-device-pass"
-		var profile, native *s5NativeUr
-		if verifyDurableBinding {
-			profile = newUserStartSelectionProfile(t, binary, world, clientSettings, t.TempDir())
-			native = startUserStartSelectionDaemon(ctx, t, profile)
-		} else {
-			native = startS5NativeUr(t, ctx, binary, world, clientSettings)
-		}
+		profile := newUserStartSelectionProfile(t, binary, world, clientSettings, t.TempDir())
+		native := startUserStartSelectionDaemon(ctx, t, profile)
 		defer native.close()
 		if err := native.waitReady(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if profile != nil {
-			runUserStartSelectionTerminal(ctx, t, native, native.dir, "unlock", "pass: ", devicePass)
-		}
+		runUserStartSelectionTerminal(ctx, t, native, native.dir, "unlock", "pass: ", devicePass)
 
 		space := home2PairNetworkSpace(t, world, apiOrigin)
 		defer space.Close()
@@ -216,23 +203,14 @@ func runUserHome2RemoteAppPairAndReconnect(t *testing.T, verifyDurableBinding bo
 		if err := s5Wait(ctx, func() error { return native.status(ctx, pin) }); err != nil {
 			t.Fatal(err)
 		}
-		var firstEvidence *home2PairIdentityEvidence
-		var pairedSocket *home2PairSocketWitness
-		if verifyDurableBinding {
-			firstEvidence = home2PairReadIdentity(ctx, t, world, network, sidecar.Id(pairedSidecarId), sidecar.Id(pairedBinding.ClientId))
-			pairedSocket = &home2PairSocketWitness{
-				binding: firstEvidence.bindings[0], listenerId: network.Owner().Sidecar().Identity().ClientId, policyVersion: pin,
-			}
+		firstEvidence := home2PairReadIdentity(ctx, t, world, network, sidecar.Id(pairedSidecarId), sidecar.Id(pairedBinding.ClientId))
+		pairedSocket := &home2PairSocketWitness{
+			binding: firstEvidence.bindings[0], listenerId: network.Owner().Sidecar().Identity().ClientId, policyVersion: pin,
 		}
 		home2PairVisit(ctx, t, native, listener, "paired", pairedSocket)
 
-		var independent *sidecar.SidecarIdentityBinding
-		var observedReplacement []byte
-		if profile != nil {
-			independent, observedReplacement = home2PairReplaceOnDisk(ctx, t, native, world, network, "Bearer "+ownerSession)
-		} else {
-			independent = enrollS5NativeUrAs(t, ctx, native, world, network, "Bearer "+ownerSession)
-		}
+		over := run.Disturb(t, world, 0, 2, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/network/remove-client", Status: run.faultStatus(2), Count: 1})
+		independent, observedReplacement := home2PairReplaceOnDisk(ctx, t, native, world, network, "Bearer "+ownerSession)
 		if independent.SidecarId != sidecar.Id(pairedSidecarId) || independent.Generation != pairedBinding.Generation+1 ||
 			independent.ClientId == sidecar.Id(pairedBinding.ClientId) {
 			t.Fatal("native re-enrollment did not retain the Sidecar and advance its binding")
@@ -253,6 +231,7 @@ func runUserHome2RemoteAppPairAndReconnect(t *testing.T, verifyDurableBinding bo
 		}); err != nil {
 			t.Fatal(err)
 		}
+		over()
 		topLevel, err := session.ParseByJwt(ctx, world.T3().Api().ClientToken(independent.ClientId))
 		if err != nil || topLevel.ClientId == nil || topLevel.RootClientId == nil || *topLevel.RootClientId != *topLevel.ClientId ||
 			*topLevel.ClientId != server.Id(independent.ClientId) || topLevel.NetworkId != network.NetworkId ||
@@ -260,31 +239,24 @@ func runUserHome2RemoteAppPairAndReconnect(t *testing.T, verifyDurableBinding bo
 			t.Fatal("the daemon's replacement credential is not top-level on Sam's network")
 		}
 		t.Log("Native reconnect removed the paired child and kept the desktop app's parent.")
-		var reconnectedSocket *home2PairSocketWitness
-		var history *home2PairIdentityEvidence
-		if verifyDurableBinding {
-			history = home2PairReadIdentity(ctx, t, world, network, sidecar.Id(pairedSidecarId), independent.ClientId, sidecar.Id(pairedBinding.ClientId))
-			if history.admissionSha256 != firstEvidence.admissionSha256 ||
-				!bytes.Equal(history.signedBindings[1], firstEvidence.signedBindings[0]) ||
-				!bytes.Equal(history.signedBindings[0], observedReplacement) {
-				t.Fatal("the Owner's identity history must preserve the admission, child binding, and accepted signed replacement")
-			}
-			latest := history.bindings[0]
-			if latest.Generation != independent.Generation || !latest.IssuedAt.Equal(independent.IssuedAt) ||
-				!bytes.Equal(latest.IdentityPublicKey, independent.IdentityPublicKey) ||
-				!bytes.Equal(latest.ClientPublicKey, independent.ClientPublicKey) ||
-				bytes.Equal(latest.ClientPublicKey, firstEvidence.bindings[0].ClientPublicKey) {
-				t.Fatal("the persisted second binding differs from the native reconnect or reused the retired client key")
-			}
-			reconnectedSocket = &home2PairSocketWitness{
-				binding: latest, listenerId: network.Owner().Sidecar().Identity().ClientId, policyVersion: pin,
-			}
-			t.Log("The independent Owner verified both persisted client signatures and the same identity key and signed admission after retirement.")
+		history := home2PairReadIdentity(ctx, t, world, network, sidecar.Id(pairedSidecarId), independent.ClientId, sidecar.Id(pairedBinding.ClientId))
+		if history.admissionSha256 != firstEvidence.admissionSha256 ||
+			!bytes.Equal(history.signedBindings[1], firstEvidence.signedBindings[0]) ||
+			!bytes.Equal(history.signedBindings[0], observedReplacement) {
+			t.Fatal("the Owner's identity history must preserve the admission, child binding, and accepted signed replacement")
 		}
+		latest := history.bindings[0]
+		if latest.Generation != independent.Generation || !latest.IssuedAt.Equal(independent.IssuedAt) ||
+			!bytes.Equal(latest.IdentityPublicKey, independent.IdentityPublicKey) ||
+			!bytes.Equal(latest.ClientPublicKey, independent.ClientPublicKey) ||
+			bytes.Equal(latest.ClientPublicKey, firstEvidence.bindings[0].ClientPublicKey) {
+			t.Fatal("the persisted second binding differs from the native reconnect or reused the retired client key")
+		}
+		reconnectedSocket := &home2PairSocketWitness{
+			binding: latest, listenerId: network.Owner().Sidecar().Identity().ClientId, policyVersion: pin,
+		}
+		t.Log("The independent Owner verified both persisted client signatures and the same identity key and signed admission after retirement.")
 		home2PairVisit(ctx, t, native, listener, "independent", reconnectedSocket)
-		if profile == nil {
-			return
-		}
 
 		closeApp()
 		native.close()
@@ -302,6 +274,7 @@ func runUserHome2RemoteAppPairAndReconnect(t *testing.T, verifyDurableBinding bo
 			return serve()
 		})
 		defer apiHook.SetApiHook(nil)
+		over = run.Disturb(t, world, 1, 2, sidecart3.T3ApiFault{Status: run.faultStatus(2), Count: 1, Match: userAskedBy(independent.ClientId)})
 		restarted := startUserStartSelectionDaemon(ctx, t, profile)
 		defer restarted.close()
 		if err := restarted.waitReady(ctx); err != nil {
@@ -309,6 +282,7 @@ func runUserHome2RemoteAppPairAndReconnect(t *testing.T, verifyDurableBinding bo
 		}
 		runUserStartSelectionTerminal(ctx, t, restarted, restarted.dir, "unlock", "pass: ", devicePass)
 		awaitUserStartSelectionNetworks(ctx, t, restarted, independent)
+		over()
 		if err := s5Wait(ctx, func() error { return restarted.status(ctx, pin) }); err != nil {
 			t.Fatal(err)
 		}
@@ -324,6 +298,16 @@ func runUserHome2RemoteAppPairAndReconnect(t *testing.T, verifyDurableBinding bo
 			t.Fatalf("the restarted workshop client made %d enrollment or binding requests", count)
 		}
 		t.Log("A fresh process reopened Sam's Personal profile without enrolling. The Owner verified the unchanged signed admission and both binding byte strings.")
+		owner := network.Owner()
+		closing.expect(&caseNetwork{
+			network: network.T3Network, client: owner.Follower().Client(), reached: true,
+			deviceNames: map[sidecar.Id]string{owner.Sidecar().Identity().SidecarId: "Sam's laptop", sidecar.Id(pairedSidecarId): home2PairWorkshop},
+			draws:       map[string]int64{sidecar.QuotaMeterEvs: 1},
+			// one admission for both of its bindings
+			statements: []string{"sidecar_admit by Sam's laptop"},
+		})
+		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 
@@ -513,6 +497,10 @@ func home2PairVisit(ctx context.Context, t testing.TB, native *s5NativeUr, liste
 	defer cancel()
 	request := "Sam's " + phase + " note request"
 	response := "Sam's workshop notes"
+	closing := caseCloseRunning.Load()
+	closing.Plant(closing.currentCapture(), "notes on a socket", response)
+	closing.Plant(closing.currentCapture(), "a request on a socket", request)
+	closing.settings.Privacy.UnshownKindReasons["a request on a socket"] = "the terminal shows the answer to what Sam asked"
 	served := make(chan error, 1)
 	go func() {
 		served <- func() error {
@@ -559,6 +547,7 @@ func home2PairVisit(ctx context.Context, t testing.TB, native *s5NativeUr, liste
 	if err := <-served; err != nil || string(output) != response {
 		t.Fatalf("the %s daemon did not receive the complete workshop response: %v", phase, err)
 	}
+	showUserNet(closing, home2PairWorkshop, "ur socket dial", string(output), response)
 	t.Logf("The %s daemon exchanged the complete note through the private socket.", phase)
 	if witness != nil {
 		t.Logf("The %s socket's signed ticket named the client at verified binding generation %d.", phase, witness.binding.Generation)

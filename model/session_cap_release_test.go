@@ -21,12 +21,12 @@ func TestSessionCapReadsNoDeclarationWithoutMg0(t *testing.T) {
 		if server.SidecarMg0Linked() {
 			t.Fatal("a release build links MG0")
 		}
-		var declaresNoEgress bool
+		var exemptForLife bool
 		var err error
 		server.Tx(ctx, func(tx server.PgTx) {
-			declaresNoEgress, err = clientDeclaresNoEgressInTx(ctx, tx, server.NewId())
+			exemptForLife, err = clientCapExemptForLifeInTx(ctx, tx, server.NewId())
 		})
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, declaresNoEgress, false)
+		connect.AssertEqual(t, exemptForLife, false)
 	})
 }

@@ -195,6 +195,7 @@ func ClaimDnsAlias(ctx context.Context, request *DnsAliasRequest) (*sidecar.DnsA
 	if err := sidecar.ValidateDnsName(name); err != nil {
 		return nil, dnsRecordsInvalid("the alias %v", err)
 	}
+	awaitDnsStanding(ctx, request.NetworkId)
 	var answer *sidecar.DnsAliasAnswer
 	var change *dnsAliasChange
 	var returnErr error

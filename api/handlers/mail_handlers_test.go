@@ -170,6 +170,27 @@ func TestMailEnableAndStatusRoutes(t *testing.T) {
 		if status != http.StatusOK || body["spent"] != true || body["enabled"] != true {
 			t.Fatalf("status of a spent network: %d %v", status, body)
 		}
+
+		// off again, by the owner's own sign-in alone; the status and the route follow, and off twice is off
+		if status, _ := testMailCall(t, ctx, "POST", "/mail/disable", ""); status != http.StatusUnauthorized {
+			t.Errorf("disable with no bearer answered %d", status)
+		}
+		stranger := session.NewByJwt(networkId, server.NewId(), "mail", false, false).Client(deviceId, clientId)
+		if status, _ := testMailCall(t, ctx, "POST", "/mail/disable", "Bearer "+stranger.Testing_Sign()); status == http.StatusOK || model.GetMailNetwork(ctx, networkId) == nil {
+			t.Errorf("disable by another user's client answered %d", status)
+		}
+		for range 2 {
+			status, body = testMailCall(t, ctx, "POST", "/mail/disable", "Bearer "+byJwt.Testing_Sign())
+			if status != http.StatusOK || model.GetMailNetwork(ctx, networkId) != nil {
+				t.Fatalf("disable: %d %v", status, body)
+			}
+		}
+		if status, body = testMailCall(t, ctx, "GET", "/mail/status", clientBearer); status != http.StatusOK || body["enabled"] != false {
+			t.Fatalf("status after the disable: %d %v", status, body)
+		}
+		if route, err := model.GetMailRoute(ctx, label); err != nil || route != nil {
+			t.Fatalf("a route after the disable: %+v %v", route, err)
+		}
 	})
 }
 

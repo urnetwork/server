@@ -47,18 +47,17 @@ func TestContractGateRolloutWaitsForItsVerifiedHost(t *testing.T) {
 
 // The tier fact beside api's local_store marker (owner decision of 2026-12-08; storage-community-gates, D-ACL-26):
 // connect's source reads from Postgres whether the network keeps its own storage (model.AclGateCommunityTier), so api's
-// marker for a Community network, or a Pro one without a compute plan, loads it as a local store, where the marker failed
-// every load before. The marker for a compute plan's network, a misanswer, still fails the load; so does Pro's in a
-// binary that links no compute ledger, where Pro is hosted. A network whose log api holds loads through the same source
-// as before (TestConnectHostLoadsTheSignedProjectionFromTheInternalApi).
+// marker for a Community network, or a Pro one without a compute plan (owner, 2026-12-22), loads it as a local store,
+// where the marker failed every load before. The marker for a network whose log api holds, a compute plan's or a Pro one's
+// that our servers hold, a misanswer, still fails the load; so does Pro's in a binary that links no compute ledger, where
+// Pro is hosted. Such a network loads through the same source as before
+// (TestConnectHostLoadsTheSignedProjectionFromTheInternalApi).
 func TestConnectSourceReadsACommunityNetworkAsALocalStore(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := tb.Context()
-		communityId := server.NewId()
-		proId := server.NewId()
-		computeId := server.NewId()
+		communityId, proId, hostedId, computeId := server.NewId(), server.NewId(), server.NewId(), server.NewId()
 		now := server.NowUtc()
-		for _, networkId := range []server.Id{proId, computeId} {
+		for _, networkId := range []server.Id{proId, hostedId, computeId} {
 			model.AddTransferBalance(ctx, &model.TransferBalance{
 				NetworkId:             networkId,
 				StartTime:             now.Add(-time.Hour),
@@ -71,6 +70,11 @@ func TestConnectSourceReadsACommunityNetworkAsALocalStore(t *testing.T) {
 			})
 		}
 		model.Testing_SetNetworkComputePlan(ctx, computeId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, now.Add(-time.Hour))
+		if server.SidecarMg2Linked() {
+			if _, err := model.AdvanceNetworkAclHead(ctx, hostedId, 1, make([]byte, 32), false); err != nil {
+				t.Fatal(err)
+			}
+		}
 		bearer := "a test bearer"
 		// api's marker for every network, as it answers a Community network's
 		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -126,6 +130,9 @@ func TestConnectSourceReadsACommunityNetworkAsALocalStore(t *testing.T) {
 		}
 		if status, err := load(proId); (err == nil && status == sidecar.AclGateLocalStore) != server.SidecarMgC1Linked() {
 			t.Fatalf("the Pro network: %v, %v", status, err)
+		}
+		if status, err := load(hostedId); !errors.Is(err, sidecar.ErrAclGateApiReply) || status == sidecar.AclGateLocalStore {
+			t.Fatalf("the Pro network whose log api holds: %v, %v", status, err)
 		}
 		if status, err := load(computeId); !errors.Is(err, sidecar.ErrAclGateApiReply) || status == sidecar.AclGateLocalStore {
 			t.Fatalf("the compute plan's network: %v, %v", status, err)

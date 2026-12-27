@@ -124,6 +124,7 @@ func TestVerifyPlayPurchaseCreditsCancelledPaidThrough(t *testing.T) {
 	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		setProCycleTestData(t, 10*model.Tib)
 
 		env := newPlayWebhookTestEnv(t, verifyTestSupporterSkus)
 		clientSession, networkId := verifyTestSession(ctx, t, "verifyplaycancelled")

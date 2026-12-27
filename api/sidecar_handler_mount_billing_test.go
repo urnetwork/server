@@ -142,6 +142,10 @@ func TestComputeApiCommunityCheckoutPayer(t *testing.T) {
 			// the plan ends and Pro runs on
 			model.Testing_SetNetworkComputePlan(ctx, networkId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateEnded, now)
 			personal()
+			// an API key of it is never its owner's own sign-in
+			if apiKey := mount.networkCaller(ctx, login, false); !apiKey.Community || apiKey.CommunityOwnerSignedIn {
+				tb.Fatalf("a Pro network that keeps its own storage, by an API key: %+v", apiKey)
+			}
 		}
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, "UPDATE transfer_balance SET end_time = $2 WHERE balance_id = $1", balance.BalanceId, now.Add(-time.Minute)))

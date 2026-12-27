@@ -42,6 +42,11 @@ func validateSessionHorizon(byJwt *ByJwt, now time.Time) error {
 			return err
 		}
 	}
+	if byJwt.Terminal {
+		if err := validateTerminalSignIn(byJwt, now); err != nil {
+			return err
+		}
+	}
 	if byJwt.SessionId == nil && byJwt.RootClientId == nil {
 		return nil
 	}

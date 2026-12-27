@@ -323,6 +323,19 @@ func (self *tlsTestWorld) issued(device *tlsTestDevice) sidecar.Id {
 	return row.CertId
 }
 
+// A custom host's certificate of device, as its network's ordering desktop registered it, moved on to state.
+func (self *tlsTestWorld) custom(device *tlsTestDevice, state sidecar.TlsCertState) sidecar.Id {
+	self.t.Helper()
+	certId := self.issued(device)
+	moved, err := self.store.TransitionCert(self.ctx, &certsservice.CertsTransition{
+		CertId: certId, From: []sidecar.TlsCertState{sidecar.TlsCertStateIssued}, To: state, At: self.host.Clock.Now(),
+	})
+	if err != nil || !moved {
+		self.t.Fatalf("a custom row in state %s: %v, %v", state, moved, err)
+	}
+	return certId
+}
+
 func (self *tlsTestWorld) row(certId sidecar.Id) *sidecar.TlsCertRecord {
 	self.t.Helper()
 	row, err := self.store.GetCert(self.ctx, certId)
@@ -620,6 +633,57 @@ func TestTlsCertOrderStatusAnswersTheStoredChainAfterARestart(t *testing.T) {
 	}
 	SetTlsCerts(&TlsCertsDeps{Service: restarted, Store: world.store, Authenticator: previous.Authenticator, Subject: previous.Subject})
 	read()
+}
+
+// A custom host's certificate moves to custom_revoking, with its reason, for its network's ordering desktops: by the
+// device it is for, whose suspected key it is on, and by a network's admin. certs' own revocation chain, which takes
+// revoking rows to certs' CAs, never sees it.
+func TestTlsCertRevokeOfACustomHostsCertificate(t *testing.T) {
+	world := newTlsTestWorld(t)
+	networkId := sidecar.NewId()
+	device := world.device(networkId, "acme")
+	stranger := world.device(sidecar.NewId(), "other")
+	clientId := server.Id(device.clientId)
+	deviceSession := session.NewLocalClientSession(world.ctx, "", &session.ByJwt{NetworkId: server.Id(networkId), ClientId: &clientId})
+	defer deviceSession.Cancel()
+	networkSession := session.NewLocalClientSession(world.ctx, "", &session.ByJwt{NetworkId: server.Id(networkId)})
+	defer networkSession.Cancel()
+	revoke := func(clientSession *session.ClientSession, certId sidecar.Id, keyCompromise bool, reason sidecar.TlsCertRevocationReason) {
+		t.Helper()
+		result, err := TlsCertRevoke(&sidecar.TlsCertRevokeArgs{CertId: certId, KeyCompromise: keyCompromise}, nil, clientSession)
+		if err != nil || result.State != sidecar.TlsCertStateCustomRevoking {
+			t.Fatalf("the revocation: %+v, %v", result, err)
+		}
+		if row := world.row(certId); row.State != sidecar.TlsCertStateCustomRevoking || row.RevocationReason != reason || len(row.Chain) != 2 {
+			t.Fatalf("the revocation left %+v, want %s", row, reason)
+		}
+	}
+
+	suspected := world.custom(device, sidecar.TlsCertStateCustomIssued)
+	revoke(deviceSession, suspected, true, sidecar.TlsCertRevocationReasonKeyCompromise)
+	// asked again after a lost answer, and by a plain request, which does not take the compromise back
+	revoke(deviceSession, suspected, true, sidecar.TlsCertRevocationReasonKeyCompromise)
+	revoke(networkSession, suspected, false, sidecar.TlsCertRevocationReasonKeyCompromise)
+
+	// a word of compromise about one that its CA has not taken yet
+	plain := world.custom(device, sidecar.TlsCertStateCustomIssued)
+	revoke(networkSession, plain, false, sidecar.TlsCertRevocationReasonCessationOfOperation)
+	revoke(deviceSession, plain, true, sidecar.TlsCertRevocationReasonKeyCompromise)
+
+	// one with no certificate yet has nothing to revoke, and another network's is not found
+	for _, state := range []sidecar.TlsCertState{sidecar.TlsCertStateCustomQueued, sidecar.TlsCertStateCustomOrdering} {
+		open := world.custom(device, state)
+		if _, err := TlsCertRevoke(&sidecar.TlsCertRevokeArgs{CertId: open, KeyCompromise: true}, nil, deviceSession); !tlsTestStatus(err, "409") {
+			t.Errorf("a %s row answered %v", state, err)
+		}
+		if world.state(open) != state {
+			t.Errorf("a refused revocation moved a %s row", state)
+		}
+	}
+	strangers := world.custom(stranger, sidecar.TlsCertStateCustomIssued)
+	if _, err := TlsCertRevoke(&sidecar.TlsCertRevokeArgs{CertId: strangers}, nil, networkSession); !tlsTestStatus(err, "404") {
+		t.Errorf("another network's custom certificate answered %v", err)
+	}
 }
 
 // POST /tls/cert-revoke writes its reason into the row, where it waits for the revocation chain

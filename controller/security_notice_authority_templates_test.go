@@ -107,6 +107,8 @@ func TestSecurityNetworkAuthorityNoticeSaysWhatBecameOfAProvider(t *testing.T) {
 	for _, action := range []string{
 		model.SecurityNetworkAuthorityIdpSecret,
 		model.SecurityNetworkAuthorityIdpRemoved,
+		model.SecurityNetworkAuthorityIdpKeyMade,
+		model.SecurityNetworkAuthorityIdpKeyUsed,
 		model.SecurityNetworkAuthoritySsoRequired,
 		model.SecurityNetworkAuthoritySsoNotRequired,
 		model.SecurityNetworkAuthorityMemberReadmit,
@@ -121,5 +123,27 @@ func TestSecurityNetworkAuthorityNoticeSaysWhatBecameOfAProvider(t *testing.T) {
 			t.Errorf("%s reads %q", action, change)
 		}
 		seen[change] = true
+	}
+}
+
+// The sign-in rule (§7.6): each notice says what the network takes from now on, and neither is the default text.
+func TestSecurityNetworkAuthorityNoticeSaysTheSignInRuleChanged(t *testing.T) {
+	for action, want := range map[string]string{
+		model.SecurityNetworkAuthoritySsoRequired:    "The network now takes only its sign-in provider's sign-ins",
+		model.SecurityNetworkAuthoritySsoNotRequired: "The network no longer takes only its sign-in provider's sign-ins",
+		model.SecurityNetworkAuthoritySsoDomainFailing: "The DNS record that verifies the network's domain is missing. Unless it is put back within days, " +
+			"the domain is dropped and the network no longer takes only its sign-in provider's sign-ins",
+		model.SecurityNetworkAuthorityOwnerReauth: "Owners of the network can sign in without its sign-in provider again",
+		model.SecurityNetworkAuthorityIdpRemoved: "A sign-in provider was removed. People who signed in through it now use the network's next provider, " +
+			"or their own account if there is none. If that provider had ended somebody's access, remove them: the network's admin events name whose access stays open without it",
+	} {
+		notice := &SecurityNetworkAuthorityChangedTemplate{}
+		notice.Changes = []*model.SecurityNetworkAuthorityChange{
+			{ChangeTime: time.Date(2026, 12, 22, 9, 30, 0, 0, time.UTC), Action: action, Via: model.SecurityNoticeViaWeb},
+		}
+		_, bodyHtml, bodyText := securityNoticeText(t, notice)
+		if !strings.Contains(bodyText, "Change: "+want+"\n") || !strings.Contains(bodyHtml, html.EscapeString(want)) {
+			t.Fatalf("the notice does not say %q:\n%s", want, bodyText)
+		}
 	}
 }

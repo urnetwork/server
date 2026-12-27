@@ -6,6 +6,7 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/urnetwork/sidecar/dnsservice"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/session"
 )
 
 // Drive the real copy path with an active router and a provider refusing NS.
@@ -232,5 +234,143 @@ func TestMailDnsDepartureOwnership(t *testing.T) {
 		if _, ok := testDnsSnapshotRows(t, ctx, root)[key]; ok {
 			t.Fatal("failed to withdraw the expired target")
 		}
+	})
+}
+
+// Neither a former domain of a suspended network, whose zone takes no write, nor one whose removal the database fails
+// holds back another's: the first stays out of the page until its zone is restored, the second's error is answered once
+// the others are gone.
+func TestMailDnsDepartureGoesPastAFailingDomain(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		root := testDnsRoot(t, ctx)
+		now := server.NowUtc().Truncate(time.Microsecond)
+		settings := DefaultMailDnsSettings()
+		targets := map[server.Id]string{}
+		networkIds := []server.Id{}
+		for range 3 {
+			domain := "shop-" + server.NewId().String()[24:] + ".example"
+			networkId, _, _ := newTestVerifiedDomain(t, ctx, newTestDomains(), domain)
+			if _, err := EnsureNetworkLabel(ctx, networkId, root); err != nil {
+				t.Fatal(err)
+			}
+			server.Tx(ctx, func(tx server.PgTx) {
+				custom := mailDnsCustomInTx(ctx, tx, networkId, root, domain)
+				targets[networkId] = custom.managedOwner()
+				server.Raise(custom.writePolicy(ctx, tx, "v=DMARC1; p=quarantine; adkim=s"))
+				row := &mailDnsCheck{domain: domain, kind: "custom", lastCheck: now, departTime: &now, MailRecord: MailRecord{
+					Owner: "_dmarc." + domain + ".", Type: "CNAME", Want: targets[networkId], Reason: "remove_delegation", State: "ok", Have: "other.example.",
+				}}
+				row.store(ctx, tx, networkId)
+				server.RaisePgResult(tx.Exec(ctx, "UPDATE network_domain SET verify_time=NULL WHERE network_id=$1 AND domain=$2", networkId, domain))
+			}, server.TxReadCommitted)
+			networkIds = append(networkIds, networkId)
+		}
+		slices.SortFunc(networkIds, func(a server.Id, b server.Id) int { return strings.Compare(a.String(), b.String()) })
+		suspendedId, failingId, otherId := networkIds[0], networkIds[1], networkIds[2]
+		if err := SuspendZone(ctx, suspendedId, "case", nil); err != nil {
+			t.Fatal(err)
+		}
+		sql := func(statement string) {
+			t.Helper()
+			server.Tx(ctx, func(tx server.PgTx) { server.RaisePgResult(tx.Exec(ctx, statement)) })
+		}
+		sql(fmt.Sprintf(`CREATE FUNCTION test_refuse_departure() RETURNS trigger LANGUAGE plpgsql AS
+			$refuse$ BEGIN IF OLD.network_id = '%s' THEN RAISE EXCEPTION 'synthetic removal failure'; END IF; RETURN OLD; END $refuse$`, failingId))
+		sql(`CREATE TRIGGER test_refuse_departure BEFORE DELETE ON mail_dns_check FOR EACH ROW EXECUTE FUNCTION test_refuse_departure()`)
+		// the former domains whose removal is still owed
+		owed := func() (ids []server.Id) {
+			server.Db(ctx, func(conn server.PgConn) {
+				result, err := conn.Query(ctx, `SELECT network_id FROM mail_dns_check WHERE network_id = ANY($1) AND depart_time IS NOT NULL ORDER BY network_id`, networkIds)
+				server.WithPgResult(result, err, func() {
+					for result.Next() {
+						var id server.Id
+						server.Raise(result.Scan(&id))
+						ids = append(ids, id)
+					}
+				})
+			})
+			return ids
+		}
+		served := func(networkId server.Id) bool {
+			_, found := testDnsSnapshotRows(t, ctx, root)[dnsservice.DnsRecordKey{Owner: targets[networkId], Type: dns.TypeTXT}]
+			return found
+		}
+		end := now.AddDate(0, 0, settings.DepartureDays)
+		if err := removeDepartedMailDomains(ctx, root, end, settings.BatchSize); err == nil || !strings.Contains(err.Error(), "synthetic removal failure") {
+			t.Fatalf("a removal the database failed answered %v", err)
+		}
+		if !slices.Equal(owed(), []server.Id{suspendedId, failingId}) || served(otherId) || !served(failingId) {
+			t.Fatalf("owed %v of %v; the last one's policy served %t, the failing one's %t", owed(), networkIds, served(otherId), served(failingId))
+		}
+		sql(`DROP TRIGGER test_refuse_departure ON mail_dns_check`)
+		// a page of one is the failing one's: the suspended network before it takes no place in it
+		if err := removeDepartedMailDomains(ctx, root, end, 1); err != nil || !slices.Equal(owed(), []server.Id{suspendedId}) || served(failingId) {
+			t.Fatalf("after the fault: %v, owed %v, served %t", err, owed(), served(failingId))
+		}
+		if err := Restore(ctx, suspendedId, ""); err != nil || !served(suspendedId) {
+			t.Fatalf("the restored zone serves its policy %t: %v", served(suspendedId), err)
+		}
+		if err := removeDepartedMailDomains(ctx, root, end, settings.BatchSize); err != nil || len(owed()) != 0 || served(suspendedId) {
+			t.Fatalf("after the suspension: %v, owed %v, served %t", err, owed(), served(suspendedId))
+		}
+	})
+}
+
+// A domain that leaves keeps its managed policy for its own network, which may verify it again, and loses it once
+// another network has verified the domain: the policy and the reports are the new owner's from then on (DESIGN section
+// 15.9.1; MAILDNS-23).
+func TestMailDnsMovedDomainDropsManagedPolicy(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		root := testDnsRoot(t, ctx)
+		t.Cleanup(Testing_SetDnsUserRoot(root))
+		domain, kept := "shop-"+server.NewId().String()[:8]+".example", "kept-"+server.NewId().String()[:8]+".example"
+		domains := newTestDomains()
+		networkId, owner, _ := newTestVerifiedDomain(t, ctx, domains, domain)
+		if _, err := EnsureNetworkLabel(ctx, networkId, root); err != nil {
+			t.Fatal(err)
+		}
+		verify := func(name string, by *session.ClientSession) {
+			t.Helper()
+			added, err := domains.add(&NetworkDomainArgs{Domain: name}, by)
+			if err != nil || added.Error != nil {
+				t.Fatalf("add %s: %v %+v", name, err, added)
+			}
+			domains.resolver.set(NetworkDomainChallengeName(name), added.Domain.TxtValue)
+			verified, err := domains.verify(&NetworkDomainArgs{Domain: name}, by)
+			if err != nil || verified.Error != nil || !verified.Domain.Verified {
+				t.Fatalf("verify %s: %v %+v", name, err, verified)
+			}
+		}
+		verify(kept, owner)
+		policyKeys := map[string]dnsservice.DnsRecordKey{}
+		for _, name := range []string{domain, kept} {
+			server.Tx(ctx, func(tx server.PgTx) {
+				custom := mailDnsCustomInTx(ctx, tx, networkId, root, name)
+				policyKeys[name] = dnsservice.DnsRecordKey{Owner: custom.managedOwner(), Type: dns.TypeTXT}
+				server.Raise(custom.writePolicy(ctx, tx, "v=DMARC1; p=quarantine; adkim=s"))
+				row := &mailDnsCheck{domain: name, kind: "custom", lastCheck: domains.nowTime(), MailRecord: MailRecord{
+					Owner: "_dmarc." + name + ".", Type: "CNAME", State: "ok", Want: custom.managedOwner(),
+				}}
+				row.store(ctx, tx, networkId)
+			}, server.TxReadCommitted)
+			if removed, err := domains.remove(&NetworkDomainArgs{Domain: name}, owner); err != nil || !removed.Removed {
+				t.Fatalf("remove %s: %v %+v", name, err, removed)
+			}
+		}
+		answers := func(what string, name string, want bool) {
+			t.Helper()
+			if _, ok := testDnsSnapshotRows(t, ctx, root)[policyKeys[name]]; ok != want {
+				t.Fatalf("%s: the managed policy of %s is there: %v", what, name, ok)
+			}
+		}
+		answers("removed", domain, true)
+		// its own network's return is no move
+		verify(kept, owner)
+		answers("verified by its own network again", kept, true)
+		newTestVerifiedDomain(t, ctx, domains, domain)
+		answers("verified by another network", domain, false)
+		answers("another domain moved", kept, true)
 	})
 }

@@ -39,6 +39,11 @@ pending group, in order.
 - It writes nothing unless every check of every group passes and all files parse.
 - Migrations that come later go after the registered groups, in the last `[]any` of
   the slice, never into the first.
+- Each version it registers needs an artifact contract, from which the monitor tells
+  that a live schema holds the migration. It moves with the group, as below, so the
+  Gn-out writes none.
+  `TestMigrationsCatalogAuthorityRequiresContiguousExplicitContracts` names a version
+  without one.
 
 It compiles nothing. After it, build both legs (`go build .` and
 `go build -tags sidecar_pending .`) and run the migration tests on both. They ask
@@ -52,6 +57,13 @@ go test ./monitor -run Migration
 
 The marker moves with its group, so code gated on `SidecarMgNLinked` turns on in
 release builds with no other edit.
+
+So do the monitor's contracts, which the release's catalog test asks of every
+registered version: `monitor/migration_group_schema_rows.go` holds each one's by its
+place before the group's marker, and a pending build's tests already hold every
+version to one. A new group names its marker in `migrationSuffixWaitingGroups`
+(`monitor/migration_current_suffix_waiting_test.go`), and a group that grew has its
+rows made again, as `TestMigrationGroupSchemaRowsAreTheDatabases` says.
 
 ## check-tables
 

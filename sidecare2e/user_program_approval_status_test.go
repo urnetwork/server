@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,8 +22,11 @@ import (
 )
 
 // The same verified phone observes Working, Waiting for its exact approval,
-// and Idle for both a declined and an approved attempt at a real shared edit.
+// and Idle for both a declined and an approved attempt at a real shared edit. With chaos evs's answer is lost once: to the
+// first word of the declined approval in the vault, or to the approved edit.
 func TestE2eUserProg3HostedApprovalStatus(t *testing.T) {
+	run := newUserVariantRun(t, "PROG-3", userVariantHosted)
+	closing := newCaseClose(t, run.Case, nil)
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		const sharedPath = "AGENTS.md"
@@ -34,7 +38,7 @@ func TestE2eUserProg3HostedApprovalStatus(t *testing.T) {
 			t.Fatal(err)
 		}
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
-		world, space := newUserSdkWorld(t)
+		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
@@ -159,23 +163,27 @@ func TestE2eUserProg3HostedApprovalStatus(t *testing.T) {
 			return signed.Version
 		}
 
-		for _, decision := range []string{sdk.SidecarDecisionDeny, sdk.SidecarDecisionApprove} {
+		for index, decision := range []string{sdk.SidecarDecisionDeny, sdk.SidecarDecisionApprove} {
 			func() {
+				over := run.Disturb(t, world, uint64(index), 2, userLostPush(1, []sidecar.Id{vaultId, sharedRepo.RepoId()}[index]))
 				agentName := "migration-approval-" + decision
 				prompt := "Update the shared migration checklist for the " + decision + " attempt."
 				stall := computetest.NewScriptedStall(0)
 				defer stall.Release()
-				wantText := "written"
+				// the call answers at once that it waits, and what came of it reaches the agent as a message
+				wantText := "it was approved and ran"
 				wantVerdict := protocol.ApprovalVerdict_APPROVAL_VERDICT_APPROVE
 				if decision == sdk.SidecarDecisionDeny {
-					wantText = sidecar.ErrHarnessApprovalRefused.Error()
+					wantText = "the person " + string(sidecar.ApprovalStatusDenied) + " it, so it did not run"
 					wantVerdict = protocol.ApprovalVerdict_APPROVAL_VERDICT_DENY
 				}
 				if err := model.Script(&computetest.ScriptedTurn{
 					Match: &computetest.ScriptedMatch{UserText: prompt}, Stall: stall,
 					ToolCalls: []*computetest.ScriptedToolCall{{Id: agentName, Name: sidecar.HarnessToolEvsWrite, Arguments: string(payload)}},
 				}, &computetest.ScriptedTurn{
-					Match: &computetest.ScriptedMatch{ToolCallId: agentName, ToolResultText: wantText}, Text: []string{"The attempt is complete."},
+					Match: &computetest.ScriptedMatch{ToolCallId: agentName, ToolResultText: "hasn't happened yet"}, Text: []string{"The attempt waits for its answer."},
+				}, &computetest.ScriptedTurn{
+					Match: &computetest.ScriptedMatch{AfterUserText: wantText}, Text: []string{"The attempt is complete."},
 				}); err != nil {
 					t.Fatal(err)
 				}
@@ -219,6 +227,7 @@ func TestE2eUserProg3HostedApprovalStatus(t *testing.T) {
 				}
 				signedRequest := requireUserProg3ApprovalRequest(ctx, t, phoneRecord, approvalId, agent, sharedRepo.RepoId(),
 					sharedPath, seed.PathVersion, sha256.Sum256([]byte(after)))
+				showUserNet(closing, "phone", "the card of "+agentName, item.Text, sharedPath)
 				t.Logf("the phone opened the public SDK approval %s for the same native run and exact one-use shared edit", approvalId)
 				checkFile(before, seed.PathVersion)
 				waitingVersion := checkStatus(agent, sidecar.AgentStateWaiting, "waiting for approval", workingVersion)
@@ -260,11 +269,35 @@ func TestE2eUserProg3HostedApprovalStatus(t *testing.T) {
 				} else {
 					checkFile(after, seed.PathVersion+1)
 				}
+				over()
 			}()
 		}
-		if model.Remaining() != 0 || len(model.Calls()) != 4 {
+		if model.Remaining() != 0 || len(model.Calls()) != 6 {
 			t.Fatal("the native Harness did not consume both gated tool outcomes")
 		}
+		closing.Plant(closing.currentCapture(), "the approved edit", strings.TrimSpace(strings.TrimPrefix(after, before)))
+		closing.Screens().Reads("phone", sharedPath, func(ctx context.Context) (string, error) {
+			data, _, err := userProgramRead(ctx, phoneCore.EvsClient().Repo(sharedRepo.RepoId()), sharedPath)
+			return string(data), err
+		})
+		closing.Screens().Says("phone", sharedPath, "Review the staging checklist.")
+		deviceNames := map[sidecar.Id]string{laptopIdentity.SidecarId: "laptop", phoneIdentity.SidecarId: "phone"}
+		phoneConfig := phoneCore.ConfigFollower().Client()
+		closing.expect(&caseNetwork{
+			network: team.T3Network, client: phoneConfig, deviceNames: deviceNames,
+			// the declined edit wrote nothing
+			files: []*caseRepoFile{{repo: phoneCore.EvsClient().Repo(sharedRepo.RepoId()), path: sharedPath, versions: []*caseFileWrite{
+				{deviceName: "laptop", byteCount: len(before)}, {deviceName: "laptop", byteCount: len(after)}}}},
+			draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
+			statements: slices.Concat(
+				// the registry's repos and the first agent's, then the vault, which her phone may have filed first
+				[]string{"repo_create(directory) by laptop", "sidecar_admit by laptop", "repo_create(agents) by laptop", "repo_create(agent) by laptop"},
+				lostVaultStatements(ctx, t, phoneConfig, team.MemberId(), deviceNames),
+				// the shared repo, and an agent of each of the two entries
+				[]string{"repo_create by laptop", "repo_grant by laptop", "repo_create(agent) by laptop", "repo_create(agent) by laptop"}),
+		})
+		closing.finish(ctx, t)
+		run.Complete()
 	})
 }
 

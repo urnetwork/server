@@ -3,9 +3,10 @@
 package model
 
 // model.NetworkLogLocal (storage-log-adopt-server; owner decision 816; question storage-plan-upgrade-before-adoption):
-// off by its switch every log is api's; on, the log of a network that keeps its own storage is local, in a grace while
-// network_acl_head stands and the person moved it home, api's until they do, and a hosted network's is local while api holds no entry 0 and a sidecar enrolled while it
-// kept its own storage, as Community or on Pro without a compute plan.
+// the log of a network that keeps its own storage is local, in a grace while network_acl_head stands and the person
+// moved it home, api's until they do, and a hosted network's is local while api holds no entry 0 and a sidecar enrolled
+// while it kept its own storage, as Community or on Pro without a compute plan. No setting turns the rule off. By plan:
+// network_log_local_plan_test.go.
 
 import (
 	"context"
@@ -16,6 +17,7 @@ import (
 	"github.com/urnetwork/connect"
 	sidecarmodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
 )
@@ -148,5 +150,61 @@ func TestNetworkLogLocal(t *testing.T) {
 		connect.AssertEqual(t, local, false)
 		connect.AssertEqual(t, inGrace, false)
 		connect.AssertEqual(t, ConfigLogBaseOneLocalCheck(ctx, paid), nil)
+	})
+}
+
+// Nothing in sidecar.yml turns the rule off: a file that names a switch for it, one that names none and a broken one all
+// leave a Community network's log, and that of a network upgraded before its adoption, with its own devices, and a
+// hosted network's at api.
+func TestNetworkLogLocalFollowsNoSwitch(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		now := server.NowUtc()
+		free, upgraded, hosted := server.NewId(), server.NewId(), server.NewId()
+		defer Testing_SetNetworkLogHasGenesis(func(ctx context.Context, networkId server.Id) (bool, error) {
+			return networkId == hosted, nil
+		})()
+		Testing_CreateNetwork(ctx, free, "log-switch-free", server.NewId())
+		testNetworkLogLocalSidecar(t, ctx, free, now.Add(-time.Hour))
+		for name, networkId := range map[string]server.Id{"log-switch-upgraded": upgraded, "log-switch-hosted": hosted} {
+			Testing_CreateNetwork(ctx, networkId, name, server.NewId())
+			testNetworkLogLocalSidecar(t, ctx, networkId, now.Add(-2*time.Hour))
+			testNetworkLogLocalPro(ctx, networkId, now.Add(-time.Hour), now.Add(30*24*time.Hour))
+			Testing_SetNetworkComputePlan(ctx, networkId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, now.Add(-time.Hour))
+			UpdateProNetwork(ctx, networkId)
+		}
+		chain := sha256.Sum256([]byte("log switch hosted"))
+		if _, err := AdvanceNetworkAclHead(ctx, hosted, 1, chain[:], false); err != nil {
+			t.Fatal(err)
+		}
+
+		// what a hold on the Community network, which has nothing hosted, finds to copy
+		source := NewAbuseHoldSoftStateSource(sidecartest.NewFakeHost(ctx, sidecartest.NewFakeClock(now), nil, nil, nil).ServiceHost(), nil)
+		for when, yml := range map[string]string{
+			"a file that names no switch": "sidecar:\n  push: {enabled: true}\n",
+			"a switch that is on":         "sidecar:\n  community_local: {enabled: true}\n",
+			"a switch that is off":        "sidecar:\n  community_local: {enabled: false}\n",
+			"a broken first read":         "sidecar: [\n",
+		} {
+			restore := server.Testing_PushSidecarConfig(yml)
+			for networkId, want := range map[server.Id]bool{free: true, upgraded: true, hosted: false} {
+				local, _, err := NetworkLogLocal(ctx, networkId)
+				if local != want || err != nil {
+					t.Errorf("%s: local %t, %v, want %t", when, local, err, want)
+				}
+			}
+			for name, refusal := range map[string]error{
+				"append": ConfigLogAppendLocalCheck(ctx, free), "read": ConfigLogReadLocalCheck(ctx, free), "base 1": ConfigLogBaseOneLocalCheck(ctx, free),
+			} {
+				testingRefusedAsLocalStore(t, when+", a Community network's "+name, refusal)
+			}
+			connect.AssertEqual(t, ConfigLogAppendLocalCheck(ctx, hosted), nil)
+			server.Tx(ctx, func(tx server.PgTx) {
+				if repoIds, err := source.NetworkRepoIds(ctx, tx, free, now); len(repoIds) != 0 || err != nil {
+					t.Errorf("%s: a hold finds %v, %v", when, repoIds, err)
+				}
+			})
+			restore()
+		}
 	})
 }

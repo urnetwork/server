@@ -25,7 +25,7 @@ func TestEnsureNetworkZoneWritesItsSetOnce(t *testing.T) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
 		networkId := server.NewId()
-		Testing_CreateNetwork(ctx, networkId, "zone-"+server.NewId().String()[:8], server.NewId())
+		Testing_CreateNetwork(ctx, networkId, "zone-"+server.NewId().String()[28:], server.NewId())
 		result, err := EnsureNetworkZone(ctx, networkId, root)
 		if err != nil {
 			t.Fatal(err)
@@ -209,7 +209,7 @@ func TestDnsSetMailRecordsTransitions(t *testing.T) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
 		networkId := server.NewId()
-		Testing_CreateNetwork(ctx, networkId, "mail-"+server.NewId().String()[:8], server.NewId())
+		Testing_CreateNetwork(ctx, networkId, "mail-"+server.NewId().String()[28:], server.NewId())
 		on, err := DnsSetMailRecords(ctx, networkId, root, true)
 		if err != nil {
 			t.Fatal(err)

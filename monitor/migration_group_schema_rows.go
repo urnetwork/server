@@ -1112,14 +1112,14 @@ END `},
 	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg5", 0}, name: "no schema change", unchangedSince: 1, items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "legal_request", part: "legal_request_close_time", definition: "CREATE INDEX legal_request_close_time ON public.legal_request USING btree (close_time, request_id) WHERE (close_time IS NOT NULL)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 50}, name: "table network_team", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 60}, name: "table network_team", items: []migrationSchemaItem{
 		{kind: migrationSchemaTable, object: "network_team", definition: "r"},
 		{kind: migrationSchemaColumn, object: "network_team", part: "network_id", definition: "uuid NOT NULL"},
 		{kind: migrationSchemaColumn, object: "network_team", part: "sso_required", definition: "boolean NOT NULL DEFAULT false"},
 		{kind: migrationSchemaColumn, object: "network_team", part: "scim_token_sha256", definition: "bytea NULL"},
 		{kind: migrationSchemaConstraint, object: "network_team", part: "network_team_pkey", definition: "PRIMARY KEY (network_id)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 49}, name: "table network_member", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 59}, name: "table network_member", items: []migrationSchemaItem{
 		{kind: migrationSchemaTable, object: "network_member", definition: "r"},
 		{kind: migrationSchemaColumn, object: "network_member", part: "member_id", definition: "uuid NOT NULL"},
 		{kind: migrationSchemaColumn, object: "network_member", part: "network_id", definition: "uuid NOT NULL"},
@@ -1131,13 +1131,13 @@ END `},
 		{kind: migrationSchemaColumn, object: "network_member", part: "reauth_deadline", definition: "timestamp without time zone NULL"},
 		{kind: migrationSchemaConstraint, object: "network_member", part: "network_member_pkey", definition: "PRIMARY KEY (member_id)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 48}, name: "index network_member_network_id_user_id of network_member", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 58}, name: "index network_member_network_id_user_id of network_member", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "network_member", part: "network_member_network_id_user_id", definition: "CREATE UNIQUE INDEX network_member_network_id_user_id ON public.network_member USING btree (network_id, user_id)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 47}, name: "index network_member_user_id of network_member", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 57}, name: "index network_member_user_id of network_member", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "network_member", part: "network_member_user_id", definition: "CREATE INDEX network_member_user_id ON public.network_member USING btree (user_id, network_id)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 46}, name: "table network_invite", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 56}, name: "table network_invite", items: []migrationSchemaItem{
 		{kind: migrationSchemaTable, object: "network_invite", definition: "r"},
 		{kind: migrationSchemaColumn, object: "network_invite", part: "invite_id", definition: "uuid NOT NULL"},
 		{kind: migrationSchemaColumn, object: "network_invite", part: "network_id", definition: "uuid NOT NULL"},
@@ -1148,13 +1148,13 @@ END `},
 		{kind: migrationSchemaConstraint, object: "network_invite", part: "network_invite_pkey", definition: "PRIMARY KEY (invite_id)"},
 		{kind: migrationSchemaConstraint, object: "network_invite", part: "network_invite_token_sha256_key", definition: "UNIQUE (token_sha256)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 45}, name: "index network_invite_network_id of network_invite", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 55}, name: "index network_invite_network_id of network_invite", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "network_invite", part: "network_invite_network_id", definition: "CREATE INDEX network_invite_network_id ON public.network_invite USING btree (network_id, invite_id)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 44}, name: "index network_invite_expire_time of network_invite", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 54}, name: "index network_invite_expire_time of network_invite", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "network_invite", part: "network_invite_expire_time", definition: "CREATE INDEX network_invite_expire_time ON public.network_invite USING btree (expire_time, invite_id)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 43}, name: "table network_idp", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 53}, name: "table network_idp", items: []migrationSchemaItem{
 		{kind: migrationSchemaTable, object: "network_idp", definition: "r"},
 		{kind: migrationSchemaColumn, object: "network_idp", part: "idp_id", definition: "uuid NOT NULL"},
 		{kind: migrationSchemaColumn, object: "network_idp", part: "network_id", definition: "uuid NOT NULL"},
@@ -1164,20 +1164,20 @@ END `},
 		{kind: migrationSchemaColumn, object: "network_idp", part: "client_secret_ciphertext", definition: "bytea NULL"},
 		{kind: migrationSchemaConstraint, object: "network_idp", part: "network_idp_pkey", definition: "PRIMARY KEY (idp_id)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 42}, name: "index network_idp_network_id of network_idp", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 52}, name: "index network_idp_network_id of network_idp", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "network_idp", part: "network_idp_network_id", definition: "CREATE INDEX network_idp_network_id ON public.network_idp USING btree (network_id, idp_id)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 41}, name: "table network_idp_identity", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 51}, name: "table network_idp_identity", items: []migrationSchemaItem{
 		{kind: migrationSchemaTable, object: "network_idp_identity", definition: "r"},
 		{kind: migrationSchemaColumn, object: "network_idp_identity", part: "idp_id", definition: "uuid NOT NULL"},
 		{kind: migrationSchemaColumn, object: "network_idp_identity", part: "sub", definition: "character varying(255) NOT NULL"},
 		{kind: migrationSchemaColumn, object: "network_idp_identity", part: "user_id", definition: "uuid NOT NULL"},
 		{kind: migrationSchemaConstraint, object: "network_idp_identity", part: "network_idp_identity_pkey", definition: "PRIMARY KEY (idp_id, sub)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 40}, name: "index network_idp_identity_user_id of network_idp_identity", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 50}, name: "index network_idp_identity_user_id of network_idp_identity", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "network_idp_identity", part: "network_idp_identity_user_id", definition: "CREATE INDEX network_idp_identity_user_id ON public.network_idp_identity USING btree (user_id, idp_id)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 39}, name: "table network_domain", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 49}, name: "table network_domain", items: []migrationSchemaItem{
 		{kind: migrationSchemaTable, object: "network_domain", definition: "r"},
 		{kind: migrationSchemaColumn, object: "network_domain", part: "network_id", definition: "uuid NOT NULL"},
 		{kind: migrationSchemaColumn, object: "network_domain", part: "domain", definition: "character varying(253) NOT NULL"},
@@ -1187,10 +1187,10 @@ END `},
 		{kind: migrationSchemaColumn, object: "network_domain", part: "fail_time", definition: "timestamp without time zone NULL"},
 		{kind: migrationSchemaConstraint, object: "network_domain", part: "network_domain_pkey", definition: "PRIMARY KEY (network_id, domain)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 38}, name: "index network_domain_verified_domain of network_domain", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 48}, name: "index network_domain_verified_domain of network_domain", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "network_domain", part: "network_domain_verified_domain", definition: "CREATE UNIQUE INDEX network_domain_verified_domain ON public.network_domain USING btree (domain) WHERE (verify_time IS NOT NULL)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 37}, name: "table network_oauth_client", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 47}, name: "table network_oauth_client", items: []migrationSchemaItem{
 		{kind: migrationSchemaTable, object: "network_oauth_client", definition: "r"},
 		{kind: migrationSchemaColumn, object: "network_oauth_client", part: "oauth_client_id", definition: "uuid NOT NULL"},
 		{kind: migrationSchemaColumn, object: "network_oauth_client", part: "network_id", definition: "uuid NOT NULL"},
@@ -1199,10 +1199,10 @@ END `},
 		{kind: migrationSchemaColumn, object: "network_oauth_client", part: "creator_member_id", definition: "uuid NOT NULL"},
 		{kind: migrationSchemaConstraint, object: "network_oauth_client", part: "network_oauth_client_pkey", definition: "PRIMARY KEY (oauth_client_id)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 36}, name: "index network_oauth_client_network_id of network_oauth_client", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 46}, name: "index network_oauth_client_network_id of network_oauth_client", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "network_oauth_client", part: "network_oauth_client_network_id", definition: "CREATE INDEX network_oauth_client_network_id ON public.network_oauth_client USING btree (network_id, oauth_client_id)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 35}, name: "table network_scim_change", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 45}, name: "table network_scim_change", items: []migrationSchemaItem{
 		{kind: migrationSchemaTable, object: "network_scim_change", definition: "r"},
 		{kind: migrationSchemaColumn, object: "network_scim_change", part: "change_id", definition: "uuid NOT NULL"},
 		{kind: migrationSchemaColumn, object: "network_scim_change", part: "network_id", definition: "uuid NOT NULL"},
@@ -1212,13 +1212,13 @@ END `},
 		{kind: migrationSchemaColumn, object: "network_scim_change", part: "create_time", definition: "timestamp without time zone NOT NULL"},
 		{kind: migrationSchemaConstraint, object: "network_scim_change", part: "network_scim_change_pkey", definition: "PRIMARY KEY (change_id)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 34}, name: "index network_scim_change_network_id of network_scim_change", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 44}, name: "index network_scim_change_network_id of network_scim_change", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "network_scim_change", part: "network_scim_change_network_id", definition: "CREATE INDEX network_scim_change_network_id ON public.network_scim_change USING btree (network_id, change_id)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 33}, name: "index network_scim_change_create_time of network_scim_change", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 43}, name: "index network_scim_change_create_time of network_scim_change", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "network_scim_change", part: "network_scim_change_create_time", definition: "CREATE INDEX network_scim_change_create_time ON public.network_scim_change USING btree (create_time, change_id)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 32}, name: "table network_audit_webhook", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 42}, name: "table network_audit_webhook", items: []migrationSchemaItem{
 		{kind: migrationSchemaTable, object: "network_audit_webhook", definition: "r"},
 		{kind: migrationSchemaColumn, object: "network_audit_webhook", part: "webhook_id", definition: "uuid NOT NULL"},
 		{kind: migrationSchemaColumn, object: "network_audit_webhook", part: "network_id", definition: "uuid NOT NULL"},
@@ -1228,13 +1228,13 @@ END `},
 		{kind: migrationSchemaColumn, object: "network_audit_webhook", part: "fail_time", definition: "timestamp without time zone NULL"},
 		{kind: migrationSchemaConstraint, object: "network_audit_webhook", part: "network_audit_webhook_pkey", definition: "PRIMARY KEY (webhook_id)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 31}, name: "index network_audit_webhook_network_id of network_audit_webhook", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 41}, name: "index network_audit_webhook_network_id of network_audit_webhook", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "network_audit_webhook", part: "network_audit_webhook_network_id", definition: "CREATE INDEX network_audit_webhook_network_id ON public.network_audit_webhook USING btree (network_id, webhook_id)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 30}, name: "index network_audit_webhook_next_time of network_audit_webhook", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 40}, name: "index network_audit_webhook_next_time of network_audit_webhook", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "network_audit_webhook", part: "network_audit_webhook_next_time", definition: "CREATE INDEX network_audit_webhook_next_time ON public.network_audit_webhook USING btree (next_time, webhook_id) WHERE (next_time IS NOT NULL)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 29}, name: "table network_invite_join", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 39}, name: "table network_invite_join", items: []migrationSchemaItem{
 		{kind: migrationSchemaTable, object: "network_invite_join", definition: "r"},
 		{kind: migrationSchemaColumn, object: "network_invite_join", part: "sidecar_id", definition: "uuid NOT NULL"},
 		{kind: migrationSchemaColumn, object: "network_invite_join", part: "network_id", definition: "uuid NOT NULL"},
@@ -1245,20 +1245,20 @@ END `},
 		{kind: migrationSchemaConstraint, object: "network_invite_join", part: "network_invite_join_mac_check", definition: "CHECK ((octet_length(mac) = 32))"},
 		{kind: migrationSchemaConstraint, object: "network_invite_join", part: "network_invite_join_pkey", definition: "PRIMARY KEY (sidecar_id)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 28}, name: "index network_invite_join_network_id of network_invite_join", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 38}, name: "index network_invite_join_network_id of network_invite_join", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "network_invite_join", part: "network_invite_join_network_id", definition: "CREATE INDEX network_invite_join_network_id ON public.network_invite_join USING btree (network_id, sidecar_id)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 27}, name: "index network_invite_join_create_time of network_invite_join", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 37}, name: "index network_invite_join_create_time of network_invite_join", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "network_invite_join", part: "network_invite_join_create_time", definition: "CREATE INDEX network_invite_join_create_time ON public.network_invite_join USING btree (create_time, sidecar_id)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 26}, name: "5 columns of network_invite", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 36}, name: "5 columns of network_invite", items: []migrationSchemaItem{
 		{kind: migrationSchemaColumn, object: "network_invite", part: "inviter_member_id", definition: "uuid NULL"},
 		{kind: migrationSchemaColumn, object: "network_invite", part: "accept_user_id", definition: "uuid NULL"},
 		{kind: migrationSchemaColumn, object: "network_invite", part: "accept_member_id", definition: "uuid NULL"},
 		{kind: migrationSchemaColumn, object: "network_invite", part: "accept_time", definition: "timestamp without time zone NULL"},
 		{kind: migrationSchemaColumn, object: "network_invite", part: "accept_key_count", definition: "integer NOT NULL DEFAULT 0"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 25}, name: "table network_acl_share", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 35}, name: "table network_acl_share", items: []migrationSchemaItem{
 		{kind: migrationSchemaTable, object: "network_acl_share", definition: "r"},
 		{kind: migrationSchemaColumn, object: "network_acl_share", part: "code_hash", definition: "bytea NOT NULL"},
 		{kind: migrationSchemaColumn, object: "network_acl_share", part: "network_id", definition: "uuid NOT NULL"},
@@ -1269,28 +1269,28 @@ END `},
 		{kind: migrationSchemaConstraint, object: "network_acl_share", part: "network_acl_share_use_count_check", definition: "CHECK ((0 <= use_count))"},
 		{kind: migrationSchemaConstraint, object: "network_acl_share", part: "network_acl_share_pkey", definition: "PRIMARY KEY (code_hash)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 24}, name: "index network_acl_share_network_id of network_acl_share", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 34}, name: "index network_acl_share_network_id of network_acl_share", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "network_acl_share", part: "network_acl_share_network_id", definition: "CREATE INDEX network_acl_share_network_id ON public.network_acl_share USING btree (network_id, code_hash)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 23}, name: "index network_acl_share_expire_time of network_acl_share", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 33}, name: "index network_acl_share_expire_time of network_acl_share", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "network_acl_share", part: "network_acl_share_expire_time", definition: "CREATE INDEX network_acl_share_expire_time ON public.network_acl_share USING btree (expire_time, code_hash)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 22}, name: "column certified_time of dns_label", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 32}, name: "column certified_time of dns_label", items: []migrationSchemaItem{
 		{kind: migrationSchemaColumn, object: "dns_label", part: "certified_time", definition: "timestamp without time zone NULL"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 21}, name: "column acme_token of network_domain", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 31}, name: "column acme_token of network_domain", items: []migrationSchemaItem{
 		{kind: migrationSchemaColumn, object: "network_domain", part: "acme_token", definition: "character varying(26) NULL"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 20}, name: "index network_domain_acme_token of network_domain", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 30}, name: "index network_domain_acme_token of network_domain", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "network_domain", part: "network_domain_acme_token", definition: "CREATE UNIQUE INDEX network_domain_acme_token ON public.network_domain USING btree (acme_token) WHERE (acme_token IS NOT NULL)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 19}, name: "column report_token of network_dns_zone", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 29}, name: "column report_token of network_dns_zone", items: []migrationSchemaItem{
 		{kind: migrationSchemaColumn, object: "network_dns_zone", part: "report_token", definition: "character varying(26) NULL"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 18}, name: "index network_dns_zone_report_token of network_dns_zone", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 28}, name: "index network_dns_zone_report_token of network_dns_zone", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "network_dns_zone", part: "network_dns_zone_report_token", definition: "CREATE UNIQUE INDEX network_dns_zone_report_token ON public.network_dns_zone USING btree (report_token) WHERE (report_token IS NOT NULL)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 17}, name: "table network_bridge_share", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 27}, name: "table network_bridge_share", items: []migrationSchemaItem{
 		{kind: migrationSchemaTable, object: "network_bridge_share", definition: "r"},
 		{kind: migrationSchemaColumn, object: "network_bridge_share", part: "share_id", definition: "uuid NOT NULL"},
 		{kind: migrationSchemaColumn, object: "network_bridge_share", part: "network_id", definition: "uuid NOT NULL"},
@@ -1302,19 +1302,19 @@ END `},
 		{kind: migrationSchemaColumn, object: "network_bridge_share", part: "accept_status", definition: "character varying(32) NULL"},
 		{kind: migrationSchemaConstraint, object: "network_bridge_share", part: "network_bridge_share_pkey", definition: "PRIMARY KEY (share_id)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 16}, name: "index network_bridge_share_network_id of network_bridge_share", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 26}, name: "index network_bridge_share_network_id of network_bridge_share", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "network_bridge_share", part: "network_bridge_share_network_id", definition: "CREATE INDEX network_bridge_share_network_id ON public.network_bridge_share USING btree (network_id, share_id)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 15}, name: "index network_bridge_share_invited_network_id of network_bridge_share", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 25}, name: "index network_bridge_share_invited_network_id of network_bridge_share", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "network_bridge_share", part: "network_bridge_share_invited_network_id", definition: "CREATE INDEX network_bridge_share_invited_network_id ON public.network_bridge_share USING btree (invited_network_id, share_id) WHERE (invited_network_id IS NOT NULL)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 14}, name: "column tier of transfer_balance", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 24}, name: "column tier of transfer_balance", items: []migrationSchemaItem{
 		{kind: migrationSchemaColumn, object: "transfer_balance", part: "tier", definition: "character varying(16) NULL"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 13}, name: "index transfer_balance_active_network_credit_end_start_id of transfer_balance", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 23}, name: "index transfer_balance_active_network_credit_end_start_id of transfer_balance", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "transfer_balance", part: "transfer_balance_active_network_credit_end_start_id", definition: "CREATE INDEX transfer_balance_active_network_credit_end_start_id ON public.transfer_balance USING btree (network_id, ((NOT ((grant_kind)::text IS DISTINCT FROM 'team_credit'::text))), end_time, start_time, balance_id) WHERE active"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 12}, name: "table stripe_meter_report", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 22}, name: "table stripe_meter_report", items: []migrationSchemaItem{
 		{kind: migrationSchemaTable, object: "stripe_meter_report", definition: "r"},
 		{kind: migrationSchemaColumn, object: "stripe_meter_report", part: "network_id", definition: "uuid NOT NULL"},
 		{kind: migrationSchemaColumn, object: "stripe_meter_report", part: "meter", definition: "character varying(32) NOT NULL"},
@@ -1329,13 +1329,13 @@ END `},
 		{kind: migrationSchemaConstraint, object: "stripe_meter_report", part: "stripe_meter_report_value_check", definition: "CHECK ((value >= 0))"},
 		{kind: migrationSchemaConstraint, object: "stripe_meter_report", part: "stripe_meter_report_pkey", definition: "PRIMARY KEY (network_id, meter, usage_day, version)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 11}, name: "index stripe_meter_report_due of stripe_meter_report", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 21}, name: "index stripe_meter_report_due of stripe_meter_report", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "stripe_meter_report", part: "stripe_meter_report_due", definition: "CREATE INDEX stripe_meter_report_due ON public.stripe_meter_report USING btree (next_time, network_id, meter, usage_day, version) WHERE ((state)::text = ANY ((ARRAY['queued'::character varying, 'sending'::character varying, 'uncertain'::character varying])::text[]))"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 10}, name: "index stripe_meter_report_usage_day of stripe_meter_report", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 20}, name: "index stripe_meter_report_usage_day of stripe_meter_report", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "stripe_meter_report", part: "stripe_meter_report_usage_day", definition: "CREATE INDEX stripe_meter_report_usage_day ON public.stripe_meter_report USING btree (usage_day)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 9}, name: "table team_subscription", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 19}, name: "table team_subscription", items: []migrationSchemaItem{
 		{kind: migrationSchemaTable, object: "team_subscription", definition: "r"},
 		{kind: migrationSchemaColumn, object: "team_subscription", part: "network_id", definition: "uuid NOT NULL"},
 		{kind: migrationSchemaColumn, object: "team_subscription", part: "subscription_id", definition: "character varying(128) NOT NULL"},
@@ -1345,10 +1345,10 @@ END `},
 		{kind: migrationSchemaColumn, object: "team_subscription", part: "end_time", definition: "timestamp without time zone NULL"},
 		{kind: migrationSchemaConstraint, object: "team_subscription", part: "team_subscription_pkey", definition: "PRIMARY KEY (network_id, subscription_id)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 8}, name: "index team_subscription_live of team_subscription", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 18}, name: "index team_subscription_live of team_subscription", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "team_subscription", part: "team_subscription_live", definition: "CREATE UNIQUE INDEX team_subscription_live ON public.team_subscription USING btree (network_id) WHERE (end_time IS NULL)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 7}, name: "table team_seat", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 17}, name: "table team_seat", items: []migrationSchemaItem{
 		{kind: migrationSchemaTable, object: "team_seat", definition: "r"},
 		{kind: migrationSchemaColumn, object: "team_seat", part: "market", definition: "character varying(32) NOT NULL"},
 		{kind: migrationSchemaColumn, object: "team_seat", part: "subscription_ref", definition: "character varying(256) NOT NULL"},
@@ -1368,10 +1368,10 @@ END `},
 		{kind: migrationSchemaConstraint, object: "team_seat", part: "team_seat_next_seat_count_check", definition: "CHECK ((next_seat_count >= 0))"},
 		{kind: migrationSchemaConstraint, object: "team_seat", part: "team_seat_pkey", definition: "PRIMARY KEY (market, subscription_ref)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 6}, name: "index team_seat_network_id of team_seat", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 16}, name: "index team_seat_network_id of team_seat", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "team_seat", part: "team_seat_network_id", definition: "CREATE INDEX team_seat_network_id ON public.team_seat USING btree (network_id, start_time)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 5}, name: "table team_seat_grant", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 15}, name: "table team_seat_grant", items: []migrationSchemaItem{
 		{kind: migrationSchemaTable, object: "team_seat_grant", definition: "r"},
 		{kind: migrationSchemaColumn, object: "team_seat_grant", part: "network_id", definition: "uuid NOT NULL"},
 		{kind: migrationSchemaColumn, object: "team_seat_grant", part: "market", definition: "character varying(32) NOT NULL"},
@@ -1381,7 +1381,7 @@ END `},
 		{kind: migrationSchemaColumn, object: "team_seat_grant", part: "seat_count", definition: "integer NOT NULL"},
 		{kind: migrationSchemaConstraint, object: "team_seat_grant", part: "team_seat_grant_pkey", definition: "PRIMARY KEY (network_id, market, subscription_ref, grant_ref)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 4}, name: "table team_seat_change", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 14}, name: "table team_seat_change", items: []migrationSchemaItem{
 		{kind: migrationSchemaTable, object: "team_seat_change", definition: "r"},
 		{kind: migrationSchemaColumn, object: "team_seat_change", part: "change_id", definition: "uuid NOT NULL"},
 		{kind: migrationSchemaColumn, object: "team_seat_change", part: "network_id", definition: "uuid NOT NULL"},
@@ -1393,19 +1393,72 @@ END `},
 		{kind: migrationSchemaColumn, object: "team_seat_change", part: "finish_time", definition: "timestamp without time zone NULL"},
 		{kind: migrationSchemaConstraint, object: "team_seat_change", part: "team_seat_change_pkey", definition: "PRIMARY KEY (change_id)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 3}, name: "index team_seat_change_open of team_seat_change", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 13}, name: "index team_seat_change_open of team_seat_change", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "team_seat_change", part: "team_seat_change_open", definition: "CREATE UNIQUE INDEX team_seat_change_open ON public.team_seat_change USING btree (network_id) WHERE (finish_time IS NULL)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 2}, name: "3 columns of network_member", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 12}, name: "3 columns of network_member", items: []migrationSchemaItem{
 		{kind: migrationSchemaColumn, object: "network_member", part: "seat_wait_time", definition: "timestamp without time zone NULL"},
 		{kind: migrationSchemaColumn, object: "network_member", part: "seat_wait_pending", definition: "boolean NOT NULL DEFAULT false"},
 		{kind: migrationSchemaColumn, object: "network_member", part: "invited_role", definition: "character varying(32) NULL"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 1}, name: "index network_member_seat_wait_time of network_member", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 11}, name: "index network_member_seat_wait_time of network_member", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "network_member", part: "network_member_seat_wait_time", definition: "CREATE INDEX network_member_seat_wait_time ON public.network_member USING btree (network_id, seat_wait_time, member_id) WHERE (seat_wait_time IS NOT NULL)"},
 	}},
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 10}, name: "table network_directory_group", items: []migrationSchemaItem{
+		{kind: migrationSchemaTable, object: "network_directory_group", definition: "r"},
+		{kind: migrationSchemaColumn, object: "network_directory_group", part: "group_id", definition: "uuid NOT NULL"},
+		{kind: migrationSchemaColumn, object: "network_directory_group", part: "network_id", definition: "uuid NOT NULL"},
+		{kind: migrationSchemaColumn, object: "network_directory_group", part: "source", definition: "character varying(16) NOT NULL"},
+		{kind: migrationSchemaColumn, object: "network_directory_group", part: "idp_id", definition: "uuid NULL"},
+		{kind: migrationSchemaColumn, object: "network_directory_group", part: "external_id", definition: "character varying(256) NOT NULL"},
+		{kind: migrationSchemaColumn, object: "network_directory_group", part: "name", definition: "character varying(256) NOT NULL"},
+		{kind: migrationSchemaColumn, object: "network_directory_group", part: "create_time", definition: "timestamp without time zone NOT NULL"},
+		{kind: migrationSchemaConstraint, object: "network_directory_group", part: "network_directory_group_pkey", definition: "PRIMARY KEY (group_id)"},
+	}},
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 9}, name: "index network_directory_group_network_id of network_directory_group", items: []migrationSchemaItem{
+		{kind: migrationSchemaIndex, object: "network_directory_group", part: "network_directory_group_network_id", definition: "CREATE INDEX network_directory_group_network_id ON public.network_directory_group USING btree (network_id, group_id)"},
+	}},
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 8}, name: "index network_directory_group_idp_id of network_directory_group", items: []migrationSchemaItem{
+		{kind: migrationSchemaIndex, object: "network_directory_group", part: "network_directory_group_idp_id", definition: "CREATE UNIQUE INDEX network_directory_group_idp_id ON public.network_directory_group USING btree (idp_id, external_id) WHERE (idp_id IS NOT NULL)"},
+	}},
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 7}, name: "table network_directory_group_member", items: []migrationSchemaItem{
+		{kind: migrationSchemaTable, object: "network_directory_group_member", definition: "r"},
+		{kind: migrationSchemaColumn, object: "network_directory_group_member", part: "group_id", definition: "uuid NOT NULL"},
+		{kind: migrationSchemaColumn, object: "network_directory_group_member", part: "user_ref", definition: "uuid NOT NULL"},
+		{kind: migrationSchemaColumn, object: "network_directory_group_member", part: "network_id", definition: "uuid NOT NULL"},
+		{kind: migrationSchemaColumn, object: "network_directory_group_member", part: "email", definition: "character varying(256) NULL"},
+		{kind: migrationSchemaColumn, object: "network_directory_group_member", part: "is_in", definition: "boolean NOT NULL"},
+		{kind: migrationSchemaColumn, object: "network_directory_group_member", part: "change_time", definition: "timestamp without time zone NOT NULL"},
+		{kind: migrationSchemaConstraint, object: "network_directory_group_member", part: "network_directory_group_member_pkey", definition: "PRIMARY KEY (group_id, user_ref)"},
+	}},
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 6}, name: "index network_directory_group_member_network_id of network_directory_group_member", items: []migrationSchemaItem{
+		{kind: migrationSchemaIndex, object: "network_directory_group_member", part: "network_directory_group_member_network_id", definition: "CREATE INDEX network_directory_group_member_network_id ON public.network_directory_group_member USING btree (network_id, group_id)"},
+	}},
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 5}, name: "table network_idp_key", items: []migrationSchemaItem{
+		{kind: migrationSchemaTable, object: "network_idp_key", definition: "r"},
+		{kind: migrationSchemaColumn, object: "network_idp_key", part: "key_id", definition: "uuid NOT NULL"},
+		{kind: migrationSchemaColumn, object: "network_idp_key", part: "network_id", definition: "uuid NOT NULL"},
+		{kind: migrationSchemaColumn, object: "network_idp_key", part: "private_key_ciphertext", definition: "bytea NOT NULL"},
+		{kind: migrationSchemaColumn, object: "network_idp_key", part: "public_key", definition: "bytea NOT NULL"},
+		{kind: migrationSchemaColumn, object: "network_idp_key", part: "create_time", definition: "timestamp without time zone NOT NULL"},
+		{kind: migrationSchemaColumn, object: "network_idp_key", part: "use_time", definition: "timestamp without time zone NULL"},
+		{kind: migrationSchemaColumn, object: "network_idp_key", part: "end_time", definition: "timestamp without time zone NULL"},
+		{kind: migrationSchemaConstraint, object: "network_idp_key", part: "network_idp_key_pkey", definition: "PRIMARY KEY (network_id, key_id)"},
+	}},
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 4}, name: "index network_idp_key_used of network_idp_key", items: []migrationSchemaItem{
+		{kind: migrationSchemaIndex, object: "network_idp_key", part: "network_idp_key_used", definition: "CREATE UNIQUE INDEX network_idp_key_used ON public.network_idp_key USING btree (network_id) WHERE ((use_time IS NOT NULL) AND (end_time IS NULL))"},
+	}},
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 3}, name: "index network_idp_key_next of network_idp_key", items: []migrationSchemaItem{
+		{kind: migrationSchemaIndex, object: "network_idp_key", part: "network_idp_key_next", definition: "CREATE UNIQUE INDEX network_idp_key_next ON public.network_idp_key USING btree (network_id) WHERE (use_time IS NULL)"},
+	}},
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 2}, name: "index network_idp_key_end_time of network_idp_key", items: []migrationSchemaItem{
+		{kind: migrationSchemaIndex, object: "network_idp_key", part: "network_idp_key_end_time", definition: "CREATE INDEX network_idp_key_end_time ON public.network_idp_key USING btree (end_time, key_id) WHERE (end_time IS NOT NULL)"},
+	}},
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 1}, name: "index network_client_top_level_auth_time of network_client", items: []migrationSchemaItem{
+		{kind: migrationSchemaIndex, object: "network_client", part: "network_client_top_level_auth_time", definition: "CREATE INDEX network_client_top_level_auth_time ON public.network_client USING btree (network_id, auth_time, client_id) WHERE ((active = true) AND (source_client_id IS NULL))"},
+	}},
 	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg6", 0}, name: "no schema change", unchangedSince: 1, items: []migrationSchemaItem{
-		{kind: migrationSchemaIndex, object: "network_member", part: "network_member_seat_wait_time", definition: "CREATE INDEX network_member_seat_wait_time ON public.network_member USING btree (network_id, seat_wait_time, member_id) WHERE (seat_wait_time IS NOT NULL)"},
+		{kind: migrationSchemaIndex, object: "network_client", part: "network_client_top_level_auth_time", definition: "CREATE INDEX network_client_top_level_auth_time ON public.network_client USING btree (network_id, auth_time, client_id) WHERE ((active = true) AND (source_client_id IS NULL))"},
 	}},
 	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg7", 10}, name: "table mail_network", items: []migrationSchemaItem{
 		{kind: migrationSchemaTable, object: "mail_network", definition: "r"},

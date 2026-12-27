@@ -131,11 +131,11 @@ func TestComputeApiCallerCommunity(t *testing.T) {
 		caller.MayBuy() || !caller.BuysSignedIn() || caller.SeesNetwork() || stateReads != 0 {
 		t.Fatalf("a Community sidecar's token: %+v, %+v, %d state reads", caller, refusal, stateReads)
 	}
-	// a client bound to no sidecar is refused as before
+	// a client bound to no sidecar is refused, and told that the owner's sign-in is taken
 	other := network.Client(server.NewId(), server.NewId())
 	other.SetStrictExp(true)
 	if caller, refusal := callerOf(other, nil); caller != nil || refusal == nil || refusal.status != http.StatusForbidden ||
-		refusal.code != handler.ComputeApiRefusalCredentialRefused {
+		refusal.code != handler.ComputeApiRefusalCredentialRefused || !refusal.ownerSignIn {
 		t.Fatalf("an unbound client on Community: %+v, %+v", caller, refusal)
 	}
 	// an owner that does not read names no member, which a route needing a payer refuses
@@ -167,6 +167,44 @@ func TestComputeApiCallerCommunity(t *testing.T) {
 	}
 	if caller, refusal := callerOf(strict, nil); caller != nil || refusal == nil || refusal.status != http.StatusServiceUnavailable || stateReads != 1 {
 		t.Fatalf("a Pro sidecar's token with no state: %+v, %+v, %d state reads", caller, refusal, stateReads)
+	}
+}
+
+// TIER-19's plan sheet. A Pro network whose own devices hold its log has no state api could load, so its device is
+// answered as the network's client with no member or role, where it was held 503 for good. While api may hold the log
+// the device waits for the state as before.
+func TestComputeApiCallerOfAProNetworkWithItsOwnStorage(t *testing.T) {
+	networkId, clientId, sidecarId := server.NewId(), server.NewId(), server.NewId()
+	local := true
+	setComputeApiRead(t, &computeApiClientSidecar, func(ctx context.Context, callerNetworkId server.Id, callerClientId server.Id) (server.Id, bool) {
+		return sidecarId, callerNetworkId == networkId && callerClientId == clientId
+	})
+	setComputeApiRead(t, &computeApiVerifiedState, func(server.Id) (handler.ComputeApiVerifiedState, bool) { return nil, false })
+	setComputeApiRead(t, &computeApiNetworkCommunity, func(ctx context.Context, localNetworkId server.Id) bool {
+		return local && localNetworkId == networkId
+	})
+	mount := &computeApiMount{settings: DefaultComputeApiMountSettings()}
+	callerOf := func(callerClientId server.Id) (*handler.ComputeApiCaller, *computeApiMountRefusal) {
+		byJwt := session.NewByJwt(networkId, server.NewId(), "compute-api", false, false).Client(server.NewId(), callerClientId)
+		byJwt.SetStrictExp(true)
+		clientSession := session.Testing_CreateClientSession(t.Context(), byJwt)
+		defer clientSession.Cancel()
+		return mount.callerOf(clientSession)
+	}
+	caller, refusal := callerOf(clientId)
+	if refusal != nil || caller == nil || caller.Credential != handler.ComputeApiCredentialSidecar || caller.SidecarId == nil || *caller.SidecarId != sidecarId ||
+		!caller.Community || caller.MemberId != nil || caller.Role != bridge.MemberRole_MEMBER_ROLE_UNSPECIFIED || caller.Consented || caller.MayBuy() {
+		t.Fatalf("a local Pro network's device: %+v, %+v", caller, refusal)
+	}
+	if caller, refusal := callerOf(server.NewId()); caller != nil || refusal == nil || refusal.status != http.StatusForbidden || !refusal.ownerSignIn {
+		t.Fatalf("a client bound to no sidecar of a local Pro network: %+v, %+v", caller, refusal)
+	}
+	local = false
+	if caller, refusal := callerOf(server.NewId()); caller != nil || refusal == nil || refusal.status != http.StatusForbidden || refusal.ownerSignIn {
+		t.Fatalf("a client bound to no sidecar of a hosted network: %+v, %+v", caller, refusal)
+	}
+	if caller, refusal := callerOf(clientId); caller != nil || refusal == nil || refusal.status != http.StatusServiceUnavailable {
+		t.Fatalf("a hosted Pro network's device with no state yet: %+v, %+v", caller, refusal)
 	}
 }
 

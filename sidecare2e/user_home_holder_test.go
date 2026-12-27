@@ -29,7 +29,9 @@ import (
 	"github.com/urnetwork/sidecar/socketsservice"
 )
 
-const userHomeStoreSocket = "evs/store"
+// The fixture holder's own socket, one of the application's, so a policy may say who listens on it and who dials it. It
+// is not the product's store: that is `evs/store`, a namespace that no policy names (DESIGN 9.4, owner decision 816).
+const userHomeStoreSocket = "nas/segments"
 const userHomeStoreObjectPrefix = "segments/"
 
 // Resolve the NAS key on each client. SigningKeyHash also hashes empty
@@ -41,75 +43,54 @@ func userHomeHolderSafetyNumber(genesisSha256, identityKey []byte) (string, erro
 	return sidecar.SafetyNumber(genesisSha256, bridge.SigningKeyHash(identityKey))
 }
 
-// Sam's laptop and phone independently verify the NAS's signed identity.
-// The phone keeps one sealed object while the fixture holder is offline and
-// can read the other only once the same on-disk store reopens.
-func TestE2eUserHome3PrivateSocketDiskHolder(t *testing.T) {
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatal("the private socket fixture requires a namespace with only loopback up")
-	}
-	e2eTestEnv().Run(t, func(t testing.TB) {
-		settings := DefaultWorldSettings()
-		settings.T3 = sidecart3.DefaultT3WorldSettings()
-		settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
-		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets}
-		settings.KeyResyncInterval = time.Second
-		world := NewWorld(t, settings)
-		defer world.Close()
-		ctx, cancel := world.StepContext(t.Context(), 3*time.Minute)
-		defer cancel()
-
-		network, err := world.AddNetwork(ctx, "sam-home", 3, nil)
-		if err != nil {
-			world.FailProgress(t, "admit Sam's laptop, phone and NAS", err, nil)
-		}
-		laptop, phone, nas := network.Clients[0], network.Clients[1], network.Clients[2]
-		material := configureUserHomeStore(ctx, t, world, network, laptop, phone, nas)
-		uploader := newUserHomeStoreClient(laptop.Sidecar(), nas.Sidecar().Identity())
-		defer uploader.CloseIdleConnections()
-		reader := newUserHomeStoreClient(phone.Sidecar(), nas.Sidecar().Identity())
-		defer reader.CloseIdleConnections()
-		ticketKeys := userHomeStoreTicketKeys(ctx, t, world)
-
-		root := t.TempDir()
-		holder := startUserHomeStoreHolder(ctx, t, world, nas, laptop, phone, ticketKeys, material.repoId, root)
-		defer holder.close(t)
-		const warmBody = "Sam's private first segment canary\n"
-		const coldBody = "Sam's private uncached segment canary\n"
-		warmText := strings.Repeat(warmBody, 2500)
-		coldText := strings.Repeat(coldBody, 2200)
-		warm := sealUserHomeStoreObject(t, material.laptopKey, warmText)
-		cold := sealUserHomeStoreObject(t, material.laptopKey, coldText)
-		requireUserHomeStorePut(ctx, t, uploader, warm, http.StatusCreated)
-		requireUserHomeStorePut(ctx, t, uploader, cold, http.StatusCreated)
-		cached := requireUserHomeStoreGet(ctx, t, reader, warm)
-		requireUserHomeStoreContent(t, material.phoneKey, warm, cached, warmText)
-		requireUserHomeStoreDisk(ctx, t, holder.store, warm, cold)
-		t.Log("signed socket tickets carried two sealed EVS segments to the NAS, and the independent phone opened the first")
-
-		holder.close(t)
-		requireUserHomeStoreOffline(ctx, t, reader, cold)
-		requireUserHomeStoreContent(t, material.phoneKey, warm, cached, warmText)
-		t.Log("while the NAS listener was closed, the phone verified its fetched ciphertext and could not reach the uncached object")
-
-		reopened := startUserHomeStoreHolder(ctx, t, world, nas, laptop, phone, ticketKeys, material.repoId, root)
-		defer reopened.close(t)
-		requireUserHomeStoreContent(t, material.phoneKey, cold, requireUserHomeStoreGet(ctx, t, reader, cold), coldText)
-		// Repeating the same acknowledged upload must leave the same
-		// immutable object and byte count when the backing store reopens.
-		requireUserHomeStorePut(ctx, t, uploader, warm, http.StatusOK)
-		requireUserHomeStorePut(ctx, t, uploader, cold, http.StatusOK)
-		requireUserHomeStoreDisk(ctx, t, reopened.store, warm, cold)
-		t.Log("a fresh NAS holder reopened the same disk, served the previously uncached segment, and retained two objects after duplicate uploads")
-	})
-}
-
 // The repo's independently delivered GKM key on each authorized data device.
 type userHomeStoreMaterial struct {
 	repoId    sidecar.Id
 	laptopKey *sidecar.EvsRepoKey
 	phoneKey  *sidecar.EvsRepoKey
+}
+
+// The shared close of a case whose laptop wrote contents, a version each, to the repo configureUserHomeStore made: a phone,
+// or a tablet where one was admitted since, reads the last of them from the hosted store. more are the statements after the
+// fixture's own.
+func closeUserHomeFixture(ctx context.Context, t testing.TB, closing *caseClose, world *World, network *WorldNetwork, tablet *sidecart3.T3Device,
+	repoId sidecar.Id, contents []string, more ...string,
+) {
+	t.Helper()
+	names := map[sidecar.Id]string{}
+	for i, name := range []string{"laptop", "phone", "nas"} {
+		names[network.Clients[i].Sidecar().Identity().SidecarId] = name
+	}
+	reader := network.Clients[1]
+	if tablet != nil {
+		reader = tablet
+		names[tablet.Sidecar().Identity().SidecarId] = "tablet"
+	}
+	readerName := names[reader.Sidecar().Identity().SidecarId]
+	client, err := reader.EvsClient()
+	if err != nil {
+		t.Fatalf("open the %s's hosted store: %v", readerName, err)
+	}
+	repo, file := client.Repo(repoId), &caseRepoFile{path: userHomeBackupSignedPath, versions: featVersions("laptop", contents...)}
+	file.repo = repo
+	body := &strings.Builder{}
+	args := &sidecar.EvsReadArgs{Path: file.path, Version: uint64(len(contents)), Fresh: true}
+	if err := s5Wait(ctx, func() error {
+		body.Reset()
+		_, err := repo.ReadVersion(ctx, args, body)
+		return err
+	}); err != nil {
+		t.Fatalf("read the notebook on the %s: %v", readerName, err)
+	}
+	line, _, _ := strings.Cut(contents[len(contents)-1], "\n")
+	closing.Plant(closing.currentCapture(), "the notebook", line)
+	closing.Screens().Showed(readerName, "the notebook", body.String())
+	closing.Screens().Says(readerName, "the notebook", line)
+	closing.expect(&caseNetwork{
+		network: network.T3Network, client: reader.Follower().Client(), reached: true, deviceNames: names, files: []*caseRepoFile{file},
+		statements: append([]string{"sidecar_admit by laptop", "sidecar_admit by laptop", "repo_create by laptop", "repo_grant by laptop", "repo_grant by laptop"}, more...),
+	})
+	closing.finish(ctx, t)
 }
 
 // Commits the normal signed socket grants and the data repo's separate rights.

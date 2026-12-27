@@ -180,6 +180,9 @@ type AuthorizingUser struct {
 	// (session.ByJwt.CreateTime). A credential rotation after it (a password
 	// reset, a sign-out-all) retires the sign-in, so the approval is refused.
 	CredentialTime time.Time
+	// The approving sign-in came from the team's own IdP, which only a
+	// terminal's sign-in reads (urcli_sign_in.go)
+	TeamIdp bool
 	// The client whose credential approves, which an edge login's token names
 	// (ur_client_id); nil for a person's own sign-in, which holds none.
 	ClientId *server.Id

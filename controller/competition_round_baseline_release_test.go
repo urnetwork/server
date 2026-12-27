@@ -30,6 +30,10 @@ func TestRoundBaselineExplicitPrivateProbeV2ReleaseMatchesTrackedProducer(t *tes
 	if dependencies["evaluator-work-coverage.sh"] != actual {
 		t.Fatal("new release does not authenticate the actual tracked control producer")
 	}
+	// The twelve-repository release widened these after this one was sealed. The
+	// tree holds that release's bytes, and its own inventory pins them.
+	widened := map[string]bool{"build-submission.sh": true, "prepare-evaluation-source.sh": true, "Dockerfile.submission": true}
+	widenedDependencies := roundBaselineSidecarDependencyDigests()
 	for name, expected := range dependencies {
 		// The two compiled patch-helper files have separately sealed build
 		// identities; every textual dependency is checked against its source.
@@ -41,6 +45,12 @@ func TestRoundBaselineExplicitPrivateProbeV2ReleaseMatchesTrackedProducer(t *tes
 			t.Fatal(name, err)
 		}
 		hash := sha256.Sum256(asset)
+		if widened[name] {
+			if widenedDependencies[name] == expected {
+				t.Fatal("a widened helper kept the sealed release's bytes", name)
+			}
+			expected = widenedDependencies[name]
+		}
 		if hex.EncodeToString(hash[:]) != expected {
 			t.Fatal("new producer release dependency differs from tracked source", name)
 		}

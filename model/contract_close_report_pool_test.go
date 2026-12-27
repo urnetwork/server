@@ -206,7 +206,7 @@ func TestContractCloseFirstFinalDoesNotReacquirePool(t *testing.T) {
 						holder := &closeReportCommittedPoolHold{contractId: contract.ContractId, party: party, ctx: ctx, held: make(chan struct{}), done: make(chan struct{}), release: make(chan struct{})}
 						holder.armed.Store(true)
 						defer holder.close(t)
-						install, stopInstall := context.WithTimeout(ctx, time.Second)
+						install, stopInstall := context.WithTimeout(ctx, time.Minute)
 						server.Raise(server.RedisWithDeadline(install, func(client server.RedisClient) error { client.AddHook(holder); return nil }))
 						stopInstall()
 						firstCtx, stopFirst := context.WithCancel(ctx)

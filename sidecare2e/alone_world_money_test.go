@@ -3,7 +3,7 @@
 package sidecare2e
 
 // alone_world_money_test.go -- what a person pays for in the server of the journeys (alone_world_test.go): the card company
-// and the App Store, as far as they stand outside the person's device. Compute's plans and credits are sold by the fakes of
+// and the two stores, as far as they stand outside the person's device. Compute's plans and credits are sold by the fakes of
 // computetest (FakeStores), a Team by alone_world_people_test.go, and UR Pro by alone_world_pro_test.go. No real company is
 // asked for anything.
 //
@@ -66,6 +66,7 @@ type aloneMoney struct {
 	world   *World
 	compute *aloneCompute
 	stores  *computetest.FakeStores
+	play    *alonePlay
 	pro     *alonePro
 	// the company's part for a Team, and compute's
 	team, fake http.Handler
@@ -160,6 +161,8 @@ compute:
 
 	stores.Stripe.Events().SetEndpoint(world.apiOrigin()+"/pay/stripe", world.apiClient())
 	stores.AppStore.Notifications().SetEndpoint(world.apiOrigin()+"/apple/notification", world.apiClient())
+	self.play = newAlonePlay(t, stores)
+	stores.Play.Notifications().SetEndpoint(world.apiOrigin()+"/pay/play", world.apiClient())
 	ctx, cancel := context.WithCancel(world.T3().Context())
 	var sending sync.WaitGroup
 	sending.Go(func() { self.send(ctx) })
@@ -217,7 +220,7 @@ type aloneNotice struct {
 
 func (self *aloneMoney) notices() []*aloneNotice {
 	notices := self.pro.notices(self.world)
-	for _, sent := range []*computetest.FakeStoreNotifications{self.stores.Stripe.Events(), self.stores.AppStore.Notifications()} {
+	for _, sent := range []*computetest.FakeStoreNotifications{self.stores.Stripe.Events(), self.stores.AppStore.Notifications(), self.stores.Play.Notifications()} {
 		for _, notification := range sent.All() {
 			notices = append(notices, &aloneNotice{id: notification.Id, deliver: func(ctx context.Context) (int, error) { return sent.Deliver(ctx, notification.Id) }})
 		}
@@ -386,6 +389,7 @@ func (self *aloneMoney) charged(networkId string) (count int, cents int, refunde
 // The control's part about payments.
 func (self *aloneMoney) control(of func(path string, do func(ctx context.Context, value func(name string) string) (string, error))) {
 	self.controlPaygo(of)
+	self.controlChange(of)
 	// the person pays on the page, late=yes where the company's word comes later
 	of("/buy/page", func(_ context.Context, value func(name string) string) (string, error) {
 		return self.pay(value("page"), false, value("late") == "yes")
@@ -417,15 +421,32 @@ func (self *aloneMoney) control(of func(path string, do func(ctx context.Context
 		}
 		return self.transaction(payment)
 	})
-	// the store gives an app the transactions that no app has finished
+	// the same in Google Play's sheet, whose purchase token is what the app gets
+	of("/buy/google", func(_ context.Context, value func(name string) string) (string, error) {
+		id, err := self.happen(value("late") == "yes", func() (string, error) { return self.play.buy(value("product"), value("account")) })
+		if err != nil {
+			return "", err
+		}
+		return self.play.answer(id)
+	})
+	// the App Store gives an app the transactions that no app has finished, and Android's app keeps those of Google Play itself
 	of("/buy/unfinished", func(_ context.Context, value func(name string) string) (string, error) {
+		if self.play.purchase(value("payment")) != nil {
+			if self.play.isFinished(value("payment")) {
+				return "", nil
+			}
+			return self.play.answer(value("payment"))
+		}
 		unfinished := self.stores.AppStore.Unfinished()
 		if !slices.Contains(unfinished, value("payment")) {
 			return "", nil
 		}
 		return self.transaction(value("payment"))
 	})
-	of("/buy/finish", func(_ context.Context, value func(name string) string) (string, error) {
+	of("/buy/finish", func(ctx context.Context, value func(name string) string) (string, error) {
+		if self.play.purchase(value("payment")) != nil {
+			return "", self.play.finish(ctx, value("payment"))
+		}
 		return "", self.stores.AppStore.Finish(value("payment"))
 	})
 	// the company's late word arrives
@@ -439,6 +460,9 @@ func (self *aloneMoney) control(of func(path string, do func(ctx context.Context
 			if self.pro.owns(payment) {
 				return payment, self.pro.refund(payment)
 			}
+			if bought := self.play.purchase(payment); bought != nil {
+				return payment, self.stores.Play.Void(bought.Signed)
+			}
 			return payment, self.stores.AppStore.Refund(payment)
 		})
 	})
@@ -448,6 +472,9 @@ func (self *aloneMoney) control(of func(path string, do func(ctx context.Context
 			payment := alonePayment(value("payment"))
 			if self.pro.owns(payment) {
 				return payment, self.pro.renew(payment)
+			}
+			if bought := self.play.purchase(payment); bought != nil {
+				return self.stores.Play.Renew(bought.Signed)
 			}
 			if network := value("network_id"); network != "" {
 				bought, err := self.told("checkout.session.completed", network)

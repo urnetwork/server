@@ -55,6 +55,7 @@ func TestSolanaReferenceCandidatesLeaveOutSignersAndWritableKeys(t *testing.T) {
 // the route refused next, before this fix, for every one of these.
 func TestPayDataSolanaIntentRefusesRoleAccountReferences(t *testing.T) {
 	installSyntheticPro(t)
+	dataPackTestInstall(t, dataPackTestSkus()...)
 	clientSession := session.Testing_CreateClientSession(context.Background(), nil)
 	key := solanaSyntheticReference("refused-route")
 	refused := []string{
@@ -210,6 +211,7 @@ var solanaTestPaymentProgramReferences = []string{
 // these.
 func TestPayDataSolanaIntentRefusesPaymentProgramReferences(t *testing.T) {
 	installSyntheticPro(t)
+	dataPackTestInstall(t, dataPackTestSkus()...)
 	clientSession := session.Testing_CreateClientSession(context.Background(), nil)
 	for _, reference := range solanaTestPaymentProgramReferences {
 		result, err := PayDataSolanaIntent(&PayDataSolanaIntentArgs{

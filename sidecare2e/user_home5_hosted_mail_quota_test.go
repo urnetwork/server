@@ -22,8 +22,11 @@ import (
 )
 
 // TestE2eUserHome5HostedMailQuotaCustody follows sender custody across the
-// recipient network's hosted EVS storage quota and actual storage reclamation.
+// recipient network's hosted EVS storage quota and actual storage reclamation. With chaos evs takes the delayed message
+// and its answer to the receiver is lost.
 func TestE2eUserHome5HostedMailQuotaCustody(t *testing.T) {
+	run := newUserVariantRun(t, "HOME-5", userVariantHosted)
+	closing := newCaseClose(t, run.Case, nil)
 	requireUserHomeDowngradePrivateNetwork(t)
 	settings := defaultMailConcurrencySettings()
 	settings.NetworkCount, settings.ClientsPerNetwork = 2, 3
@@ -32,6 +35,7 @@ func TestE2eUserHome5HostedMailQuotaCustody(t *testing.T) {
 	settings.SenderTiming.RetryMaxTimeout = 8 * time.Second
 	settings.SenderTiming.RetryUnitsPerMessagePerDay = 24
 	settings.CaseTimeout = 8 * time.Minute
+	settings.World = closing.join
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		world := newMailWorld(t, settings)
 		defer world.Close()
@@ -158,6 +162,11 @@ func TestE2eUserHome5HostedMailQuotaCustody(t *testing.T) {
 		}
 		t.Logf("Send %s retained effect %x in the sender's signed outbox and was deferred for %s. The recipient still held only its earlier acknowledged mail.", send.SendId, send.EffectKey, deferred.RetryAfter)
 
+		mailboxId, ok := worldMemberMailboxId(target.Receiver)
+		if !ok {
+			t.Fatal("the recipient has no mailbox")
+		}
+		over := run.Disturb(t, world, 0, 1, userLostPush(1, mailboxId))
 		shredHome5HostedFill(ctx, t, world, fillRepo)
 		remaining, err := nightly.storedByteCount(ctx, target.NetworkId)
 		if err != nil || remaining <= 0 || remaining >= limit || fullStored-remaining < int64(len(fill)) {
@@ -180,6 +189,7 @@ func TestE2eUserHome5HostedMailQuotaCustody(t *testing.T) {
 			t.Fatal("the sent outcome did not advance the deferred record")
 		}
 		awaitHome5HostedMailbox(ctx, t, target.ReaderMail, 2, settings.Mail)
+		over()
 		select {
 		case <-ctx.Done():
 			t.Fatal(ctx.Err())
@@ -204,7 +214,64 @@ func TestE2eUserHome5HostedMailQuotaCustody(t *testing.T) {
 			t.Fatalf("expected a quota refusal before acknowledgement and one acknowledgement per send: refused %d, retry acknowledgements %d, earlier acknowledgements %d; retry transcript: %s", refused, acknowledged, seeded, from.DescribeSend(send.SendId))
 		}
 		t.Logf("The scheduled retry acknowledged send %s after %d quota refusals. The reader recovered both original DKIM-verified bodies exactly once.", send.SendId, refused)
+		closeUserHome5HostedMail(ctx, t, closing, settings, from, target, entries, int64(len(fill)), ledger.get(before), ledger.get(pending))
+		run.Complete()
 	})
+}
+
+// Ends the case while both networks' devices are open. The list is read once more, so a message the sender delivers late
+// or twice is found.
+func closeUserHome5HostedMail(ctx context.Context, t testing.TB, closing *caseClose, settings *mailConcurrencySettings, from, target *mailNetwork, entries []*sidecar.MailViewEntry,
+	filled int64, sent ...*mailExpected) {
+	t.Helper()
+	const delivery, shown = "a message in the mailbox", "the message in the mailbox"
+	for _, message := range sent {
+		closing.Effects().Did(delivery, message.Subject)
+		closing.Plant(closing.currentCapture(), "a mail's text", message.Body)
+	}
+	closing.Effects().Read(delivery, func(ctx context.Context) ([]string, error) {
+		listed, err := mailListAll(ctx, target.ReaderMail, settings.Mail.ListEntryCount)
+		subjects := []string{}
+		for _, entry := range listed {
+			subjects = append(subjects, entry.Entry.GetSubject())
+		}
+		return subjects, err
+	})
+	for _, entry := range entries {
+		read, err := mailReadEntry(ctx, target.ReaderMail, entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		index := slices.IndexFunc(sent, func(message *mailExpected) bool { return message.Subject == entry.Entry.GetSubject() })
+		closing.Screens().Showed(target.Reader.Name, shown, entry.Entry.GetSubject()+"\n"+read.Read.Text)
+		closing.Screens().Says(target.Reader.Name, shown, sent[index].Subject, sent[index].Body)
+	}
+	names := func(network *mailNetwork) map[sidecar.Id]string {
+		named := map[sidecar.Id]string{}
+		for _, device := range network.Clients {
+			named[device.Sidecar().Identity().SidecarId] = device.Name
+		}
+		return named
+	}
+	// the first of a network's three devices admits the others, and makes its mail's repos
+	signed := func(network *mailNetwork, more ...string) []string {
+		said := []string{}
+		for _, statement := range append([]string{"sidecar_admit", "sidecar_admit", "repo_create(mailcfg)", "repo_create(mailbox)"}, more...) {
+			said = append(said, statement+" by "+network.Owner().Name)
+		}
+		return said
+	}
+	closing.expect(&caseNetwork{
+		network: from.T3Network, client: from.Owner().Follower().Client(), deviceNames: names(from),
+		draws:      map[string]int64{sidecar.QuotaMeterEvs: 1, sidecar.QuotaMeterSmtp: 1},
+		statements: signed(from),
+	}, &caseNetwork{
+		network: target.T3Network, client: target.Owner().Follower().Client(), deviceNames: names(target),
+		draws: map[string]int64{sidecar.QuotaMeterEvs: filled, sidecar.QuotaMeterMx: 1},
+		// the repo that filled its storage, made and then shredded
+		statements: signed(target, "repo_create", "repo_delete"),
+	})
+	closing.finish(ctx, t)
 }
 
 func requireHome5HostedMailStatus(ctx context.Context, t testing.TB, api *sidecar.SidecarApi, full bool) {

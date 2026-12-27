@@ -17,6 +17,10 @@ package model
 // else, and a network at or under it is charged nothing, has its reserve returned, and is refused nothing, whatever its
 // credit or its account's state is.
 //
+// NoPlanByteCount is no room for files or mail: where neither a plan nor credit pays, evs refuses every new file and
+// mail however little is stored (getQuotaStorageWithoutPlan), and takes the network's settings, reads, deletes and
+// erasures. The amount then only keeps those settings from being charged, and QuotaLimits.StorageIncluded says 0.
+//
 // A network above it is refused new mail and files where its credit does not pay (getQuotaStorageUnpaid), read again at
 // every reread of the over-limit list, so it ends with room, with credit or with a plan. Reads, exports and deletes go
 // on, and nothing is deleted for it (owner decisions 1203 and 1236).
@@ -168,6 +172,28 @@ func networkLogOnCreditsSql(networkId string, now string) string {
 	)))`
 }
 
+// Whether nothing pays for what the network that the SQL expression networkId names stores with us at now, a
+// statement's argument, as SQL: no plan with storage runs, no `storage` row of its own sets an amount, and its compute
+// account is missing, suspended or without a balance. False where entry 23's plan rules are off.
+func networkStorageUnpaidSql(networkId string, now string) string {
+	if !networkStoragePlanRulesOn {
+		return `false`
+	}
+	own := ``
+	if server.SidecarMg1Linked() {
+		own = ` AND NOT EXISTS (
+			SELECT 1
+			FROM network_sidecar_limit own
+			WHERE own.network_id = ` + networkId + ` AND own.limit_key = '` + quotaStorageLimitKey + `'
+		)`
+	}
+	return fmt.Sprintf(`(NOT %s%s AND NOT EXISTS (
+		SELECT 1
+		FROM compute_account credit
+		WHERE credit.network_id = %s AND credit.state IN (%d, %d) AND 0 < credit.settled_nano_usd
+	))`, networkStoragePaidSql(networkId, now), own, networkId, sidecarmodel.ComputeAccountStateActive, sidecarmodel.ComputeAccountStateLow)
+}
+
 // Every network whose storage with us is on credits and holds more than the amount, as a statement that answers
 // network_id, stored_byte_count and included_byte_count, now its argument nowArg and cursor what continues its
 // condition on network_quota_state AS state. A network under the smallest amount any plan includes is passed over
@@ -205,10 +231,13 @@ func networkStorageAboveIncludedSql(nowArg int, cursor string) string {
 }
 
 // The amount as QuotaLimits.StorageIncluded says it, for a network whose storage is with us: limitByteCount, what its
-// store is held to, where no credit pays for more. -1 is no end.
+// store is held to, where no credit pays for more. 0 where nothing pays, since no file is taken then; -1 is no end.
 func networkStorageIncludedLimit(tier NetworkTier, hosting *networkStorageHosting, limitByteCount int64) int64 {
 	if !networkStorageOnCreditsOf(tier, hosting) {
 		return limitByteCount
+	}
+	if hosting.unpaid {
+		return 0
 	}
 	if hosting.includedByteCount == math.MaxInt64 {
 		return proSidecarLimitNone
@@ -495,5 +524,67 @@ func getQuotaStorageUnpaid(ctx context.Context) map[server.Id]*sidecar.QuotaRefu
 		}
 		last := page[len(page)-1].networkId
 		after = &last
+	}
+}
+
+// The networks whose storage with us nothing pays for, each with its refusal, however little they store: what is taken
+// after a plan's end is the network's settings, never a file or a mail (the owner's rule that a network that pays nothing
+// has no files with us). Only networks that a plan's end or a move of their log names are looked at, two small tables, so
+// evs can ask every few seconds: network_plan_end's row comes with the hourly pass, within an hour of the plan's end,
+// and stands only for a network that stores something. A plan or credit ends the refusal at the next read, whatever the
+// pass has written. A network whose log our servers held before networks kept their own, and that never paid, is not
+// among them (owner decision 1188).
+func getQuotaStorageWithoutPlan(ctx context.Context) map[server.Id]*sidecar.QuotaRefusal {
+	if !networkStoragePlanRulesLinked() {
+		return nil
+	}
+	ended := ``
+	if server.SidecarPlanEndLinked() {
+		ended = ` UNION SELECT network_id FROM network_plan_end`
+	}
+	settings := networkQuotaStateSettings
+	refusals := map[server.Id]*sidecar.QuotaRefusal{}
+	var after *server.Id
+	for {
+		pageCount := 0
+		server.Db(ctx, func(conn server.PgConn) {
+			result, err := conn.Query(
+				ctx,
+				`
+					SELECT state.network_id, state.stored_byte_count
+					FROM (
+						SELECT fallen.network_id, COALESCE(stored.stored_byte_count, 0) AS stored_byte_count
+						FROM (
+							SELECT network_id FROM network_log_arrival WHERE state = `+strconv.Itoa(networkLogArrivedState)+ended+`
+						) fallen
+						LEFT JOIN network_quota_state stored ON stored.network_id = fallen.network_id
+						WHERE $3::uuid IS NULL OR $3::uuid < fallen.network_id
+					) state
+					WHERE `+networkStorageOnCreditsSql(2)+` AND `+networkStorageUnpaidSql(`state.network_id`, `$2`)+`
+					ORDER BY state.network_id
+					LIMIT $1
+				`,
+				settings.OverLimitPageSize,
+				server.NowUtc(),
+				after,
+			)
+			server.WithPgResult(result, err, func() {
+				for result.Next() {
+					var networkId server.Id
+					var storedByteCount int64
+					server.Raise(result.Scan(&networkId, &storedByteCount))
+					refusals[networkId] = networkStorageSuspendedRefusal(storedByteCount)
+					after = &networkId
+					pageCount += 1
+				}
+			})
+		})
+		if pageCount < settings.OverLimitPageSize {
+			return refusals
+		}
+		if settings.OverLimitMaxNetworkCount <= len(refusals) {
+			quotaOverLimitTruncatedCounter.Inc()
+			return refusals
+		}
 	}
 }

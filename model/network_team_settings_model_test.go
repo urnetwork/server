@@ -124,6 +124,10 @@ func requireTeamSettingsWire(t testing.TB, result *GetNetworkTeamSettingsResult,
 	if result.Idp.More {
 		wantIdp = []string{"access_days", "connected", "more", "providers", "sso_required"}
 	}
+	if result.Idp.KeyUrl != "" {
+		// where vault can seal a key; this team has made none
+		wantIdp = slices.Insert(wantIdp, 2, "key_url")
+	}
 	if keys := testTeamSettingsKeys(t, top["idp"]); !slices.Equal(keys, wantIdp) {
 		t.Fatalf("idp's keys are %v, want %v", keys, wantIdp)
 	}
@@ -219,7 +223,7 @@ func TestGetNetworkTeamSettingsAnswersOwnersAndAdminsAlone(t *testing.T) {
 }
 
 // A team as team-create leaves it answers no IdP, SCIM off, no domain and no
-// seats. With an IdP that keeps a sealed client secret, sign-in required, a
+// seats paid, only those its members hold. With an IdP that keeps a sealed client secret, sign-in required, a
 // SCIM bearer, a verified domain and one waiting to verify, a live
 // subscription and members' devices, it answers each, never the secret, the
 // bearer's hash or anyone's id. An ended subscription pays no seats, and the
@@ -242,7 +246,7 @@ func TestGetNetworkTeamSettingsReadsATeamWithAndWithoutItsProvider(t *testing.T)
 		result, err := GetNetworkTeamSettings(ownerSession)
 		requireTeamSettingsRead(t, result, err, "a new team")
 		if result.Idp.Connected || result.Idp.SsoRequired || len(result.Idp.Providers) != 0 || result.Idp.More ||
-			result.Scim.Enabled || len(result.Domains) != 0 || result.MoreDomains || *result.Seats != (NetworkTeamSeats{}) {
+			result.Scim.Enabled || len(result.Domains) != 0 || result.MoreDomains || *result.Seats != (NetworkTeamSeats{Used: 3}) {
 			t.Fatalf("a new team answered %+v %+v %+v %+v", result.Idp, result.Scim, result.Domains, result.Seats)
 		}
 		requireTeamSettingsWire(t, result, people...)
@@ -382,7 +386,7 @@ func TestGetNetworkTeamSettingsReadsATeamWithAndWithoutItsProvider(t *testing.T)
 		})
 		result, err = GetNetworkTeamSettings(ownerSession)
 		requireTeamSettingsRead(t, result, err, "after the subscription ended")
-		if *result.Seats != (NetworkTeamSeats{Paid: 0, Used: 2}) {
+		if *result.Seats != (NetworkTeamSeats{Paid: 0, Used: 3}) {
 			t.Fatalf("the seats after the subscription ended are %+v", result.Seats)
 		}
 
@@ -427,9 +431,9 @@ func TestGetNetworkTeamSettingsReadsATeamWithAndWithoutItsProvider(t *testing.T)
 
 // A personal network is outside the team tier and refused 402, and its owner,
 // who holds no membership, is refused 403 even on the tier. Converted in
-// place, the network is still refused 402 until its checkout, and then its
-// first Owner reads it, under the sign-in from before the conversion as under
-// the one conversion mints.
+// place, the network is a team, which its first Owner reads before its checkout
+// as after it, under the sign-in from before the conversion as under the one
+// conversion mints.
 func TestGetNetworkTeamSettingsOfAConvertedNetwork(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -454,7 +458,7 @@ func TestGetNetworkTeamSettingsOfAConvertedNetwork(t *testing.T) {
 			t.Fatalf("convert the test network in place: %v %+v", err, converted)
 		}
 		result, err = GetNetworkTeamSettings(testAccountMembershipSession(t, ctx, converted.ByJwt))
-		requireTeamSettingsTierRefused(t, result, err, "a converted network before its checkout")
+		requireTeamSettingsRead(t, result, err, "a converted network before its checkout")
 
 		start, end := testingTeamPeriod()
 		testingAddTeamGrant(t, ctx, networkId, start, end)

@@ -351,6 +351,19 @@ func dnsCertsAnswerValues(answer *dns.Msg, set dnsCertsSetKey) []string {
 	return values
 }
 
+// The null SPF every label's zone holds at @ and * from its draw (§12.7's table; §15.9.1).
+const dnsCertsNullSpf = "v=spf1 -all"
+
+// What the edge answers for a set no commit holds, at a name of a network's zone: the zone's * covers a name with no
+// records, and its copy covers one that holds other types alone (§12.7, owner decision 714), so a TXT question reads
+// the null SPF. * holds no CNAME, so a CNAME question reads none.
+func dnsCertsUnwrittenValues(set dnsCertsSetKey) []string {
+	if set.Type == dns.TypeTXT {
+		return []string{dnsCertsNullSpf}
+	}
+	return []string{}
+}
+
 // The addresses answer holds at name, canonical, of rrType, A or AAAA, sorted; none for an empty answer.
 func dnsCertsAnswerAddresses(answer *dns.Msg, name string, rrType uint16) []netip.Addr {
 	addresses := []netip.Addr{}

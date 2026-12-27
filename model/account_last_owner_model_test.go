@@ -187,6 +187,46 @@ func waitForLastOwnerLockWaiter(ctx context.Context, blockerPid int32) (waiterPi
 	}
 }
 
+// A team that requires its IdP keeps the one Owner who has signed in through it: that Owner's deletion is refused, and
+// the other's, never linked, is not. The refusal goes once the rule does.
+func TestRemoveNetworkRefusesTheLastOwnerThroughTheRequiredIdp(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		_, restore := Testing_InMemoryNetworkNameSearch(ctx)
+		defer restore()
+		linked := newLastOwnerTestPerson(t, ctx, "idp-owner-linked")
+		unlinked := newLastOwnerTestPerson(t, ctx, "idp-owner-unlinked")
+		teamNetworkId, teamName := linked.createTeam(t, "idp-owner-team")
+		unlinked.join(t, ctx, teamNetworkId, NetworkMemberRoleOwner, false)
+		linked.linkIdp(t, ctx, teamNetworkId)
+		require := func(required bool) {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE network_team SET sso_required = $2 WHERE network_id = $1`, teamNetworkId, required))
+			})
+		}
+
+		if team := GetLastOwnerTeam(ctx, linked.userId, linked.networkId); team != nil {
+			t.Fatalf("a team that takes other sign-ins keeps one of its two Owners: %+v", team)
+		}
+		require(true)
+		if team := GetLastOwnerTeam(ctx, unlinked.userId, unlinked.networkId); team != nil {
+			t.Fatalf("the Owner who never signed in through the IdP is kept: %+v", team)
+		}
+		removal := RemoveNetworkWithStoreSnapshot(ctx, linked.networkId, &linked.userId, nil)
+		requireLastOwnerRefusal(t, removal, teamNetworkId, teamName)
+		if !removal.LastOwnerTeam.ThroughIdp {
+			t.Fatal("the refusal does not say that the IdP is why")
+		}
+		require(false)
+		if removal := RemoveNetworkWithStoreSnapshot(ctx, linked.networkId, &linked.userId, nil); removal.Outcome != RemoveNetworkRemoved {
+			t.Fatalf("the deletion once the rule is gone: %+v", removal)
+		}
+		if owners := lastOwnerTestOwners(ctx, teamNetworkId); !slices.Equal(owners, []server.Id{unlinked.userId}) {
+			t.Fatalf("the team's Owners are %v", owners)
+		}
+	})
+}
+
 // The last Owner's deletion is refused with the team it would leave ownerless, and nothing is deleted: its network,
 // user and sign-ins, its memberships in every team and its IdP identities stay. The read before the store steps
 // finds the same team.

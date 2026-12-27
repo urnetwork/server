@@ -124,8 +124,9 @@ type removeClientSignedCaller struct {
 
 // The caller's client as a signed removal takes it: an active, untagged and non-ephemeral client of the network that no
 // sidecar's client minted, with the current binding of an active sidecar. An app's sidecar is the child of its device's
-// client (sidecar_client_count_model.go), so a child signs too. The effect transaction holds the identity lock and
-// share-locks both client records until it commits.
+// client (sidecar_client_count_model.go), so a child signs too, and the binding tells it from a sidecar's window
+// clients, which have none. The effect transaction holds the identity lock and share-locks both client records until it
+// commits.
 func readRemoveClientSignedCaller(ctx context.Context, query server.PgCanQuery, networkId server.Id, clientId server.Id, lockClient bool) (caller *removeClientSignedCaller) {
 	lock := ""
 	if lockClient {

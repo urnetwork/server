@@ -10,6 +10,7 @@ package computehost
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -68,8 +69,17 @@ func communityTestProBalance(networkId server.Id) *model.TransferBalance {
 	}
 }
 
+// api holds networkId's log from now on, as after an adoption.
+func communityTestHosted(tb testing.TB, ctx context.Context, networkId server.Id) {
+	tb.Helper()
+	chain := sha256.Sum256([]byte("a hosted head"))
+	if _, err := model.AdvanceNetworkAclHead(ctx, networkId, 3, chain[:], false); err != nil {
+		tb.Fatal(err)
+	}
+}
+
 // A free network is local and a Pro network is, until it takes a compute plan, whose log is api's in every state but
-// ended. A personal network's owner is its admin_user_id; a network with no row names none, and so does a team where
+// ended, or our servers hold its log. A personal network's owner is its admin_user_id; a network with no row names none, and so does a team where
 // this binary links its table.
 func TestComputeHostCommunityLocalStoreAndOwner(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
@@ -80,12 +90,19 @@ func TestComputeHostCommunityLocalStoreAndOwner(t *testing.T) {
 		pro := server.NewId()
 		model.Testing_CreateNetwork(ctx, pro, "community-pro", server.NewId())
 		communityTestPro(ctx, pro)
+		hostedPro := server.NewId()
+		model.Testing_CreateNetwork(ctx, hostedPro, "community-hosted-pro", server.NewId())
+		communityTestPro(ctx, hostedPro)
+		communityTestHosted(tb, ctx, hostedPro)
 
 		if local, err := hostLocalStore(ctx, sidecar.Id(free)); !local || err != nil {
 			tb.Fatalf("a free network: %v, %v", local, err)
 		}
 		if local, err := hostLocalStore(ctx, sidecar.Id(pro)); local != server.SidecarMgC1Linked() || err != nil {
 			tb.Fatalf("a Pro network: %v, %v", local, err)
+		}
+		if local, err := hostLocalStore(ctx, sidecar.Id(hostedPro)); local || err != nil {
+			tb.Fatalf("a Pro network whose log our servers hold: %v, %v", local, err)
 		}
 		if server.SidecarMgC1Linked() {
 			for state := sidecarmodel.ComputeTierStateActive; state.Valid(); state += 1 {
@@ -133,8 +150,8 @@ func awaitCommunityLoad(tb testing.TB, loads chan sidecar.Id, networkId sidecar.
 
 // The block's own auth state at T3: a Community network's caller waits for the gate cache to mark it local and for
 // its owner's read, answering 503 meanwhile, then reaches the raise route's gate, which refuses it approval_refused
-// community; a free network with no row names no owner and is refused 403; and a Pro network, whose proj/ holds no log,
-// stays 503.
+// community, on Pro with a store of its own devices' as on Community; a free network with no row names no owner and is
+// refused 403; and a Pro network whose log api holds, and whose proj/ did not load, stays 503.
 func TestComputeBlockServesCommunityCallers(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx, cancel := context.WithCancel(tb.Context())
@@ -150,10 +167,14 @@ func TestComputeBlockServesCommunityCallers(t *testing.T) {
 		model.Testing_CreateNetwork(ctx, hosted, "community-block-hosted", server.NewId())
 		communityTestPro(ctx, hosted)
 		communityTestComputePlan(ctx, hosted, sidecarmodel.ComputeTierStateActive)
+		hostedPro := server.NewId()
+		model.Testing_CreateNetwork(ctx, hostedPro, "community-block-hosted-pro", server.NewId())
+		communityTestPro(ctx, hostedPro)
+		communityTestHosted(tb, ctx, hostedPro)
 		team := server.NewId()
 		model.Testing_CreateNetwork(ctx, team, "community-block-team", server.NewId())
 		unknown := server.NewId()
-		networks := []string{community.String(), pro.String(), hosted.String(), team.String(), unknown.String()}
+		networks := []string{community.String(), pro.String(), hosted.String(), hostedPro.String(), team.String(), unknown.String()}
 		tb.Cleanup(server.Testing_PushSidecarConfig("sidecar:\n  compute: {enabled: true, networks: [" + strings.Join(networks, ", ") + "], percent: 0}\n"))
 
 		gateLoads := make(chan sidecar.Id, 64)
@@ -289,6 +310,9 @@ func TestComputeBlockServesCommunityCallers(t *testing.T) {
 		requireAnswer("the hosted network before its load", hosted, http.StatusServiceUnavailable, "unavailable", "")
 		awaitCommunityLoad(tb, gateLoads, sidecar.Id(hosted), "the gate cache's load")
 		requireAnswer("the hosted network with no projection", hosted, http.StatusServiceUnavailable, "unavailable", "")
+		requireAnswer("the hosted Pro network before its load", hostedPro, http.StatusServiceUnavailable, "unavailable", "")
+		awaitCommunityLoad(tb, gateLoads, sidecar.Id(hostedPro), "the gate cache's load")
+		requireAnswer("the hosted Pro network with no projection", hostedPro, http.StatusServiceUnavailable, "unavailable", "")
 	})
 }
 

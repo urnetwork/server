@@ -23,6 +23,40 @@ func newTestSidecarConfigReader(load func(previous *SidecarConfig) *SidecarConfi
 	return reader, &now
 }
 
+// A read under way as a test pushes its file may hold the file before the push, so it answers its own caller and is
+// not kept: the next caller reads the pushed file, on a first read and on a reread alike.
+func TestSidecarConfigReaderKeepsNoReadThatForgetOvertook(t *testing.T) {
+	before, pushed := &SidecarConfig{parsed: true}, &SidecarConfig{parsed: true}
+	for _, first := range []bool{true, false} {
+		var reader *sidecarConfigReader
+		var now *time.Time
+		overtake, loadCount := first, 0
+		reader, now = newTestSidecarConfigReader(func(previous *SidecarConfig) *SidecarConfig {
+			loadCount += 1
+			if overtake {
+				overtake = false
+				reader.forget()
+				return before
+			}
+			return pushed
+		})
+		if !first {
+			reader.get()
+			*now = now.Add(reader.settings.RereadInterval)
+			overtake = true
+		}
+		if config := reader.get(); config != before {
+			t.Fatalf("first %t: the overtaken read did not answer its own caller", first)
+		}
+		wantLoadCount := loadCount + 1
+		for range 2 {
+			if config := reader.get(); config != pushed || loadCount != wantLoadCount {
+				t.Fatalf("first %t: the pushed file was not read once and kept: %d reads", first, loadCount)
+			}
+		}
+	}
+}
+
 // Points Config at a new, empty config home for the rest of the test.
 func newTestSidecarConfigHome(t *testing.T) string {
 	t.Helper()
@@ -585,25 +619,27 @@ func TestSidecarConfigReadsWhenSignInsAreFull(t *testing.T) {
 	}
 }
 
-// A file that still names own_storage, whose switch is gone, reads as one that does not, whatever its value: the rest of
-// it holds, nothing of it is listed to a client, and the log says once that the key is ignored.
+// A file that still names own_storage or community_local, whose switch is gone, reads as one that does not, whatever its
+// value: the rest of it holds, nothing of it is listed to a client, and the log says once that the key is ignored.
 func TestSidecarConfigIgnoresTheOwnStorageKey(t *testing.T) {
 	networkId := NewId()
-	for _, value := range []string{"{enabled: true}", "{enabled: false}", "{}", "on", "[1, 2]", ""} {
-		func() {
-			sidecarConfigOwnStorageSaid.Store(false)
-			defer Testing_PushSidecarConfig("sidecar:\n  own_storage: " + value + "\n  mail: {enabled: true}\n")()
-			config := CurrentSidecarConfig()
-			if !config.Switch("mail") {
-				t.Errorf("own_storage: %s: the rest of the file does not hold", value)
-			}
-			if config.Switch(sidecarConfigOwnStorageKey) || slices.Contains(config.GatesFor(networkId), sidecarConfigOwnStorageKey) {
-				t.Errorf("own_storage: %s: the key still means something", value)
-			}
-			if !sidecarConfigOwnStorageSaid.Load() {
-				t.Errorf("own_storage: %s: the log does not say that it is ignored", value)
-			}
-		}()
+	for _, key := range []string{sidecarConfigOwnStorageKey, sidecarConfigCommunityLocalKey} {
+		for _, value := range []string{"{enabled: true}", "{enabled: false}", "{}", "on", "[1, 2]", ""} {
+			func() {
+				sidecarConfigOwnStorageSaid.Store(false)
+				defer Testing_PushSidecarConfig("sidecar:\n  " + key + ": " + value + "\n  mail: {enabled: true}\n")()
+				config := CurrentSidecarConfig()
+				if !config.Switch("mail") {
+					t.Errorf("%s: %s: the rest of the file does not hold", key, value)
+				}
+				if config.Switch(key) || slices.Contains(config.GatesFor(networkId), key) {
+					t.Errorf("%s: %s: the key still means something", key, value)
+				}
+				if !sidecarConfigOwnStorageSaid.Load() {
+					t.Errorf("%s: %s: the log does not say that it is ignored", key, value)
+				}
+			}()
+		}
 	}
 	sidecarConfigOwnStorageSaid.Store(false)
 	defer Testing_PushSidecarConfig("sidecar:\n  mail: {enabled: true}\n")()
@@ -638,7 +674,8 @@ func TestSidecarConfigReadsThePlanLimitsSwitch(t *testing.T) {
 	}
 }
 
-// storage_move is on only where the file says enabled: true, and never listed to a client.
+// storage_move is on only where the file says enabled: true, moves with a reread, holds over a broken push, and is never
+// listed to a client.
 func TestSidecarConfigReadsTheStorageMoveSwitch(t *testing.T) {
 	networkId := NewId()
 	for yaml, want := range map[string]bool{
@@ -658,6 +695,18 @@ func TestSidecarConfigReadsTheStorageMoveSwitch(t *testing.T) {
 				t.Errorf("%q: storage_move is listed to a client", yaml)
 			}
 		}()
+	}
+	defer Testing_PushSidecarConfig("sidecar:\n  storage_move: {enabled: false}\n")()
+	if CurrentSidecarConfig().StorageMove() {
+		t.Fatal("off reads on")
+	}
+	defer Testing_RereadSidecarConfig("sidecar:\n  storage_move: {enabled: true}\n")()
+	if !CurrentSidecarConfig().StorageMove() {
+		t.Fatal("the push did not turn it on")
+	}
+	defer Testing_RereadSidecarConfig("sidecar: [\n")()
+	if config := CurrentSidecarConfig(); !config.StorageMove() || config.FailedFirstRead() {
+		t.Fatal("a broken push turned it off")
 	}
 }
 
@@ -686,5 +735,35 @@ func TestSidecarConfigReadsTheDowngradeGraceMode(t *testing.T) {
 	var config *SidecarConfig
 	if config.DowngradeGraceMode() != SidecarDowngradeGraceObserve {
 		t.Errorf("a nil config reads %s", config.DowngradeGraceMode())
+	}
+}
+
+// DESIGN-COMPUTE §48.7: the day the credit-expiry terms take effect, and no time for a file that names none or names
+// something else, which would otherwise lapse a person's credits on a date nobody published.
+func TestSidecarConfigReadsTheCreditTerms(t *testing.T) {
+	for _, file := range []struct {
+		line string
+		want *time.Time
+	}{
+		{line: "", want: nil},
+		{line: "  compute_credit_terms:", want: nil},
+		{line: "  compute_credit_terms: soon", want: nil},
+		{line: "  compute_credit_terms: 1", want: nil},
+		{line: "  compute_credit_terms: \"2027-01-01\"", want: nil},
+		{line: "  compute_credit_terms: [2027-01-01]", want: nil},
+		{line: "  compute_credit_terms: 2027-01-01", want: new(time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC))},
+		{line: "  compute_credit_terms: 2027-01-01T09:30:00+01:00", want: new(time.Date(2027, time.January, 1, 8, 30, 0, 0, time.UTC))},
+	} {
+		func() {
+			defer Testing_PushSidecarConfig("sidecar:\n  place_new: meta-1\n" + file.line + "\n")()
+			config := CurrentSidecarConfig()
+			terms := config.ComputeCreditTerms()
+			if (terms == nil) != (file.want == nil) || terms != nil && !terms.Equal(*file.want) {
+				t.Errorf("%q reads as %v, want %v", file.line, terms, file.want)
+			}
+			if config.PlaceNew() != "meta-1" {
+				t.Errorf("%q cost the file its other keys", file.line)
+			}
+		}()
 	}
 }

@@ -118,6 +118,10 @@ type NetworkTeamSettings struct {
 	// The most members one GET /network/members answers. Non-positive answers
 	// one.
 	MemberReadLimit int
+	// The most members one POST /network/idp-remove names. Its counts count
+	// them all, and the team's log names each one it frees. Non-positive names
+	// one.
+	IdpRemoveMemberReadLimit int
 	// The random bytes in a team's SCIM bearer: 32, which is 256 bits, as an
 	// invite's. Non-positive issues no bearer: POST /network/scim-token
 	// answers 503, and only removal works.
@@ -129,6 +133,7 @@ func DefaultNetworkTeamSettings() *NetworkTeamSettings {
 		CreateLimit:               5,
 		CreateWindow:              24 * time.Hour,
 		MemberReadLimit:           1000,
+		IdpRemoveMemberReadLimit:  100,
 		ScimBearerSecretByteCount: 32,
 	}
 }
@@ -191,6 +196,24 @@ func RequireTeamTierInTx(ctx context.Context, tx server.PgTx, networkId server.I
 
 func (self *networkTeams) requireTeamTier(ctx context.Context, networkId server.Id) error {
 	return requireTeamTierOf(self.tierOf(ctx, networkId))
+}
+
+// Nil for a team on any tier, else tierErr, what the tier check answered of the
+// network. A route that ends an access or reads what the team holds asks this
+// instead of the tier: a team whose plan lapsed keeps its members and their
+// sign-ins (§20.7's downgrade row), so its Owners and Admins still see them and
+// take them away. A route that gives access asks the tier alone.
+func allowTeamOffTier(ctx context.Context, networkId server.Id, tierErr error) error {
+	if tierErr != nil && NetworkIsTeam(ctx, networkId) {
+		return nil
+	}
+	return tierErr
+}
+
+// Nil for a team on any tier, else what RequireTeamTier answers of the network
+// (allowTeamOffTier).
+func RequireTeam(ctx context.Context, networkId server.Id) error {
+	return allowTeamOffTier(ctx, networkId, RequireTeamTier(ctx, networkId))
 }
 
 func requireTeamTierOf(tier NetworkTier) error {
@@ -705,7 +728,8 @@ func (self *networkTeams) nameTakenInTx(ctx context.Context, tx server.PgTx, nam
 }
 
 // A team network's Team rows go with it, in the caller's transaction: its
-// network_team row, members, invitations, IdPs with their identities, domains,
+// network_team row, members, invitations, IdPs with their identities and the
+// team's keys at them, domains,
 // OAuth clients, SCIM changes and webhooks. Each domain's custom hosts and ACME
 // account go before its row (QD-1621; removeDeletedNetworkDomainRowsInTx), so
 // the custom-host map's version moves in the deletion's commit. Its owner of
@@ -727,6 +751,7 @@ func removeNetworkTeamInTx(ctx context.Context, tx server.PgTx, networkId server
 		networkId,
 	))
 	removeDeletedNetworkDomainRowsInTx(ctx, tx, networkId)
+	removeNetworkDirectoryGroupsInTx(ctx, tx, networkId)
 	type removedMember struct {
 		memberId server.Id
 		userId   server.Id
@@ -756,6 +781,7 @@ func removeNetworkTeamInTx(ctx context.Context, tx server.PgTx, networkId server
 	}
 	for _, table := range []string{
 		"network_idp",
+		"network_idp_key",
 		"network_invite",
 		"network_invite_join",
 		"network_domain",
@@ -859,7 +885,8 @@ func (self *NetworkScimTokenResult) GoString() string {
 // Owner's: the route's role gate asks the Owner's permission, and the update's
 // transaction checks it again. A one-command admin token with the all scope
 // runs it once (`ur admin scim-token`), its use spent in the update's
-// transaction and a replay answering the first without the bearer.
+// transaction and a replay answering the first without the bearer. Turning SCIM
+// off needs no team tier.
 func SetNetworkScimToken(args *NetworkScimTokenArgs, clientSession *session.ClientSession) (*NetworkScimTokenResult, error) {
 	return newNetworkTeams().setScimToken(args, clientSession)
 }
@@ -898,8 +925,12 @@ func (self *networkTeams) setScimToken(args *NetworkScimTokenArgs, clientSession
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, networkScimTokenRefusedMessage)
 	}
 	networkId := byJwt.NetworkId
-	if err := self.requireTeamTier(ctx, networkId); err != nil {
-		return nil, err
+	tierErr := self.requireTeamTier(ctx, networkId)
+	if args.Remove {
+		tierErr = allowTeamOffTier(ctx, networkId, tierErr)
+	}
+	if tierErr != nil {
+		return nil, tierErr
 	}
 
 	bearer := ""

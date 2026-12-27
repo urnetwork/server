@@ -25,7 +25,7 @@ const (
 
 // The stock terminal can acknowledge only the version it displayed. The
 // public connector definitions here are signed metadata in a private fixture.
-func TestE2eUserSafe2TerminalStaleConnectorConsent(t *testing.T) {
+func TestE2eSafe2TerminalStaleConnectorConsent(t *testing.T) {
 	requireUserSdkFixture(t)
 	services, definitions, original := readSafetyPublicConnectorFixtures(t)
 	if len(original) != 2 || original[0].Id != safe2TerminalGoogleNotice || original[0].Version != 1 ||

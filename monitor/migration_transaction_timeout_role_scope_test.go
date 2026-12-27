@@ -63,7 +63,7 @@ func TestMigrationsTransactionTimeoutOtherRoleCannotMaskMissingDefault(t *testin
 	version := server.CodeMigrationVersion(server.ApplicationTransactionTimeoutMigrationId)
 	contract := migrationCurrentSuffixTestContract(t, version)
 	owner := fmt.Sprintf("%s@v%d", contract.artifact.name, version)
-	(&server.TestEnv{ApplyDbMigrations: true, RerunCount: 0}).Run(t, func(tb testing.TB) {
+	snMainnetMigrationTestEnv().Run(t, func(tb testing.TB) {
 		for _, fixture := range []struct {
 			superuser, sameDatabase  bool
 			ownDefault, otherDefault string

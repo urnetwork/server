@@ -368,6 +368,12 @@ func (self *SidecarConfig) EvsBlocks() (blocks int, ok bool) {
 	return self.evsBlocks, 1 <= self.evsBlocks
 }
 
+// DESIGN-COMPUTE §48.7: when the credit-expiry terms take effect, nil while the
+// file names no time and the rule is off.
+func (self *SidecarConfig) ComputeCreditTerms() *time.Time {
+	return self.computeCreditTerms
+}
+
 // plan-EVSB-settle-gate's entry for one cluster; an absent entry has passed
 // nothing.
 func (self *SidecarConfig) FileCluster(clusterId string) (SidecarFileCluster, bool) {
@@ -379,7 +385,8 @@ func (self *SidecarConfig) FileCluster(clusterId string) (SidecarFileCluster, bo
 // /sidecar/sync/core's gates (plan-CORE-core-hint-body #2): each per-network
 // gate that admits it, in §19.11's order, then dns while it is enabled and the
 // client-visible switches that are on. wake, escrow_draw_order,
-// acl_contract_gate and certs are the server's own and never listed.
+// acl_contract_gate, certs, dnsedge and community_local are the server's own and
+// never listed.
 func (self *SidecarConfig) GatesFor(networkId Id) []string {
 	gates := []string{}
 	for _, name := range []string{SidecarGateEvs, SidecarGateFormat2, SidecarGateGkm, SidecarGateSockets, SidecarGateTlsedge, SidecarGateMxedge, SidecarGateSmtpedge} {

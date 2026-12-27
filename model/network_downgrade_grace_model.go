@@ -21,7 +21,9 @@ import (
 //	grace_change_time  the first pass for Pro at the plan change (QD-1933), independent of later warning delays
 //	grace_kind      change for Pro, otherwise lapse or chosen, set once, within a day, from the market's reason
 //	                (SetNetworkDowngradeGraceKindInTx, only while it is NULL); NULL reads as a lapse
-//	cleared         both NULL once paying or upgrading lifts the network, or the deletion ran
+//	grace_reason    payment_failed where the market said a failed payment ended a lapse's plan, written with the kind;
+//	                NULL for every other reason and one not known (network_grace_reason_model.go)
+//	cleared         all NULL once paying or upgrading lifts the network, or the deletion ran
 //	                (ClearNetworkDowngradeGraceInTx): a payment's own transaction clears them
 //	                (endPaidNetworkDowngradeGraceInTx), the pass those it leaves
 //
@@ -98,6 +100,9 @@ type NetworkDowngradeGrace struct {
 	NetworkId server.Id
 	// lapse or chosen; "" while the market has not given the reason, read as a lapse.
 	Kind string
+	// NetworkDowngradeGraceReasonPaymentFailed where the market said so of a lapse, else "". Who may be told it is
+	// NetworkGraceReasonForClient's to answer.
+	Reason string
 	// When the hosted copies are deleted.
 	EndTime time.Time
 	// When the tier it fell from ended (NetworkDowngradeTime); zero where it reads none, as after a renewal that the
@@ -146,14 +151,14 @@ func GetNetworkDowngradeGrace(ctx context.Context, networkId server.Id) (grace *
 // The row's grace and hosted count, the grace nil outside one, and where the person has not moved the hosted
 // log home, whose grace the pass clears (network_log_hosted.go).
 func loadNetworkDowngradeGrace(ctx context.Context, networkId server.Id) (grace *NetworkDowngradeGrace, storedByteCount int64) {
-	var kind *string
+	var kind, reason *string
 	var endTime, changeTime *time.Time
 	moved := false
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
 			ctx,
 			`
-				SELECT stored_byte_count, grace_kind, grace_end_time, grace_change_time, `+networkLogMovedSql(`network_quota_state.network_id`)+`
+				SELECT stored_byte_count, grace_kind, grace_end_time, grace_change_time, grace_reason, `+networkLogMovedSql(`network_quota_state.network_id`)+`
 				FROM network_quota_state
 				WHERE network_id = $1
 			`,
@@ -161,7 +166,7 @@ func loadNetworkDowngradeGrace(ctx context.Context, networkId server.Id) (grace 
 		)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
-				server.Raise(result.Scan(&storedByteCount, &kind, &endTime, &changeTime, &moved))
+				server.Raise(result.Scan(&storedByteCount, &kind, &endTime, &changeTime, &reason, &moved))
 			}
 		})
 	})
@@ -175,6 +180,9 @@ func loadNetworkDowngradeGrace(ctx context.Context, networkId server.Id) (grace 
 	}
 	if kind != nil {
 		grace.Kind = *kind
+	}
+	if reason != nil {
+		grace.Reason = *reason
 	}
 	if grace.Kind == NetworkDowngradeGraceKindChange && changeTime != nil {
 		grace.DowngradeTime, grace.FromTier = changeTime.UTC(), NetworkTierPro
@@ -318,7 +326,7 @@ func StartNetworkDowngradeGraceInTx(ctx context.Context, tx server.PgTx, network
 			INSERT INTO network_quota_state (network_id, grace_end_time)
 			VALUES ($1, $2)
 			ON CONFLICT (network_id) DO UPDATE
-			SET grace_end_time = EXCLUDED.grace_end_time, grace_change_time = NULL
+			SET grace_end_time = EXCLUDED.grace_end_time, grace_change_time = NULL, grace_reason = NULL
 			WHERE network_quota_state.grace_end_time IS NULL
 		`,
 		networkId,
@@ -365,13 +373,13 @@ func MoveNetworkDowngradeGraceEndInTx(ctx context.Context, tx server.PgTx, netwo
 	return tag.RowsAffected() == 1
 }
 
-// Ends the network's grace: both columns NULL. Answers whether it had one.
+// Ends the network's grace: its columns NULL. Answers whether it had one.
 func ClearNetworkDowngradeGraceInTx(ctx context.Context, tx server.PgTx, networkId server.Id) bool {
 	tag := server.RaisePgResult(tx.Exec(
 		ctx,
 		`
 			UPDATE network_quota_state
-			SET grace_kind = NULL, grace_end_time = NULL, grace_change_time = NULL
+			SET grace_kind = NULL, grace_end_time = NULL, grace_change_time = NULL, grace_reason = NULL
 			WHERE network_id = $1 AND (grace_kind IS NOT NULL OR grace_end_time IS NOT NULL)
 		`,
 		networkId,

@@ -1,4 +1,4 @@
-//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_s12_archive
+//go:build sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 package sidecare2e
 
@@ -31,9 +31,8 @@ import (
 )
 
 // Run with the tags and private environment of
-// TestE2eSdkSearchMoreThroughDesignatedMember, plus sidecar_s12_archive and
-// a paired Sidecar with the EVS archive test hook. Each branch enrolls its own
-// app and two native member devices. Closing a peer preserves its designation.
+// TestE2eSdkSearchMoreThroughDesignatedMember. Each branch enrolls its own app
+// and two native member devices. Closing a peer preserves its designation.
 func TestE2eSdkSearchMorePeerLoss(t *testing.T) {
 	t.Run("alternate", func(t *testing.T) { runS12SdkPeerLoss(t, false) })
 	t.Run("archive", func(t *testing.T) { runS12SdkPeerLoss(t, true) })
@@ -43,10 +42,7 @@ func runS12SdkPeerLoss(t *testing.T, withArchive bool) {
 	if os.Getenv("UR_S12_PUBLIC_SDK") != "1" {
 		t.Skip("requires the opt-in private SDK fixture")
 	}
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatal("the SDK fixture requires a network namespace with only loopback")
-	}
+	requireLoopbackOnly(t, "the SDK fixture")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 65*time.Second)
 		defer cancel()
@@ -61,8 +57,12 @@ func runS12SdkPeerLoss(t *testing.T, withArchive bool) {
 				http.NotFound(w, r)
 				return
 			}
-			req := r.Clone(r.Context())
-			req.RequestURI = ""
+			req, err := caseIngressRequest(w, r)
+			if err != nil {
+				t.Errorf("answer while the request is read: %v", err)
+				http.Error(w, "fixture API request failed", http.StatusInternalServerError)
+				return
+			}
 			req.URL.Scheme, req.URL.Host = "https", r.Host
 			reply, err := api.RoundTrip(req)
 			if err != nil {

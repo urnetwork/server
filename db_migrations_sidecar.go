@@ -51,6 +51,8 @@ const (
 	sidecarMailPolicyMigrationId              = "sidecar_mail_dns_policy"
 	sidecarMailObservationMigrationId         = "sidecar_mail_dns_observation"
 	sidecarAbuseFlaggerAttributionMigrationId = "sidecar_abuse_flagger_attribution"
+	sidecarWalletDoubleKeyMigrationId         = "sidecar_wallet_double_key"
+	sidecarInviteScimUserMigrationId          = "sidecar_invite_scim_user"
 	sidecarTeamChargesMigrationId             = "sidecar_team_charges"
 	servicesInquiryMigrationId                = "services_inquiry"
 	sidecarMemberSuspensionMigrationId        = "sidecar_member_suspension"
@@ -88,6 +90,8 @@ var (
 	sidecarMailPolicyLinked              = sidecarGroupLinked(sidecarMailPolicyMigrationId)
 	sidecarMailObservationLinked         = sidecarGroupLinked(sidecarMailObservationMigrationId)
 	sidecarAbuseFlaggerAttributionLinked = sidecarGroupLinked(sidecarAbuseFlaggerAttributionMigrationId)
+	sidecarWalletDoubleKeyLinked         = sidecarGroupLinked(sidecarWalletDoubleKeyMigrationId)
+	sidecarInviteScimUserLinked          = sidecarGroupLinked(sidecarInviteScimUserMigrationId)
 	sidecarTeamChargesLinked             = sidecarGroupLinked(sidecarTeamChargesMigrationId)
 	servicesInquiryLinked                = sidecarGroupLinked(servicesInquiryMigrationId)
 	sidecarMemberSuspensionLinked        = sidecarGroupLinked(sidecarMemberSuspensionMigrationId)
@@ -290,4 +294,16 @@ func sidecarComputeMigrationValues(parts ...[]*operator.Migration) []any {
 // overrides refuse in the same way (localEvaluationCredential).
 func sidecarPendingAllowed(env string, testBinary bool) bool {
 	return testBinary || env == "local" || env == "canary"
+}
+
+// Whether a sign-in wallet's row can hold the double key its network registered (DESIGN-MCP §51.5). Nothing may read or
+// write the column while it is false, and api then refuses a sign-up that sends one, so none believes it holds one.
+func SidecarWalletDoubleKeyLinked() bool {
+	return sidecarWalletDoubleKeyLinked()
+}
+
+// Whether an invitation's row can hold the SCIM user id the team's IdP knows the invited person by (§7.6). Nothing may
+// read or write the column while it is false: only a provisioning still queued then gives a join its id.
+func SidecarInviteScimUserLinked() bool {
+	return SidecarMg6Linked() && sidecarInviteScimUserLinked()
 }

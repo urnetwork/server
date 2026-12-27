@@ -36,6 +36,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -176,7 +178,10 @@ func lockDnsLabelInTx(ctx context.Context, tx server.PgTx, networkId server.Id) 
 // write (§12.6). A zone a suspension holds takes no write until its Restore,
 // which moves the map's cursor for the network's names (§12.9), and the label
 // routes nothing meanwhile. Any other refusal of the zone's write returns its
-// error after the label's row went in, and the caller rolls back.
+// error after the label's row went in, and the caller rolls back. A deleted
+// network with no label in root draws none (ErrDnsZoneUnlabeled): its deletion
+// holds this lock too, so a draw either commits before it, and is withdrawn, or
+// finds the network gone.
 func EnsureNetworkLabelInTx(ctx context.Context, tx server.PgTx, networkId server.Id, root string) (string, error) {
 	return ensureNetworkLabelInTx(ctx, tx, networkId, root, true)
 }
@@ -202,6 +207,10 @@ func ensureNetworkLabelInTx(ctx context.Context, tx server.PgTx, networkId serve
 	lockDnsLabelInTx(ctx, tx, networkId)
 	if label := getNetworkLabelInTx(ctx, tx, networkId, root); label != "" {
 		return label, nil
+	}
+	if isDnsNetworkDeletedInTx(ctx, tx, networkId) {
+		// nothing would ever withdraw what a draw wrote now
+		return "", fmt.Errorf("%w: the network is deleted: %s", ErrDnsZoneUnlabeled, root)
 	}
 	// whether the draw writes the label's zone, judged before anything is written
 	placed := false
@@ -279,6 +288,19 @@ func EnsureNetworkLabel(ctx context.Context, networkId server.Id, root string) (
 		label = ""
 	}
 	return
+}
+
+// Whether the network's deletion committed, or is this transaction's (deleted_network, which keeps its row for good).
+// Under the network's label lock it stands to the end of the transaction, since DnsWithdrawNetworkInTx takes that lock.
+func isDnsNetworkDeletedInTx(ctx context.Context, query server.PgCanQuery, networkId server.Id) bool {
+	deleted := false
+	result, err := query.Query(ctx, `SELECT EXISTS (SELECT 1 FROM deleted_network WHERE network_id = $1)`, networkId)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&deleted))
+		}
+	})
+	return deleted
 }
 
 // The network's label in root, or "" while it has none. Any state: a deleted
@@ -396,6 +418,47 @@ func ResolveNetworkLabel(ctx context.Context, root string, text string, interact
 	return
 }
 
+// The network that held a tombstoned alias of root, for as long as that network
+// has a live label there. A tombstone routes nothing and resolves for no caller
+// that would, but the name is never given again, so what was recorded under it,
+// as an abuse action's host, stays that network's. found is false for any other
+// name and in a binary that does not link MG2.
+func TombstonedDnsAliasNetwork(ctx context.Context, root string, text string) (networkId server.Id, found bool) {
+	if !server.SidecarMg2Linked() {
+		return
+	}
+	root = dnsLabelRoot(root)
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+				SELECT alias.network_id
+				FROM dns_label AS alias
+				INNER JOIN dns_label AS live ON
+					live.network_id = alias.network_id AND
+					live.root = alias.root AND
+					live.kind = $4 AND
+					live.state = $6
+				WHERE alias.root = $1 AND alias.label = $2 AND alias.kind = $3 AND alias.state = $5
+				LIMIT 1
+			`,
+			root,
+			dnsLabelText(root, text),
+			DnsLabelKindAlias,
+			DnsLabelKindLabel,
+			DnsLabelStateTombstoned,
+			DnsLabelStateLive,
+		)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				server.Raise(result.Scan(&networkId))
+				found = true
+			}
+		})
+	})
+	return
+}
+
 // Whether any dns_label row holds name, as a label or an alias, live, retiring
 // or tombstoned, in any root (§12.5): what RenameNetwork, alias claims and a new
 // network's name refuse. False in a binary that does not link MG2, which holds
@@ -426,7 +489,7 @@ func (dnsLabelHolder) HoldsNameInTx(ctx context.Context, query server.PgCanQuery
 	return DnsNameHeldInTx(ctx, query, name)
 }
 
-// Every root the network has a zone or a name in.
+// Every root the network has a zone or a name in, in name order.
 func getNetworkDnsRootsInTx(ctx context.Context, query server.PgCanQuery, networkId server.Id) []string {
 	roots := map[string]bool{}
 	if server.SidecarMg2Linked() {
@@ -449,11 +512,9 @@ func getNetworkDnsRootsInTx(ctx context.Context, query server.PgCanQuery, networ
 			}
 		})
 	}
-	ordered := make([]string, 0, len(roots))
-	for root := range roots {
-		ordered = append(ordered, root)
-	}
-	return ordered
+	// one order for every caller, since each takes these zones' locks in it and holds them to its commit: two of
+	// one network, a deletion and a suspension say, would otherwise wait on each other
+	return slices.Sorted(maps.Keys(roots))
 }
 
 // Moves the label map's cursor for the network's names in root to serial, in
@@ -493,10 +554,15 @@ func stampUnplacedDnsLabelsInTx(ctx context.Context, tx server.PgTx, root string
 // A network's deletion in its own transaction (I-14, D-DNS-10): every record
 // of each of its zones withdrawn in one journal write a zone, its zone rows
 // gone, and its label and alias tombstoned, never freed. The dns lock is taken
-// last: call this after the deletion's other locks. A root that is restoring
-// refuses with dnsservice.ErrDnsRestoring, which fails the deletion for a
-// retry, since no write may take a serial then.
+// last: call this after the deletion's other locks. The label's lock comes
+// before the roots are read, so a label some first need is drawing in a root
+// the network had none in commits first and goes with the rest. A root that is
+// restoring refuses with dnsservice.ErrDnsRestoring, which fails the deletion
+// for a retry, since no write may take a serial then.
 func DnsWithdrawNetworkInTx(ctx context.Context, tx server.PgTx, networkId server.Id) error {
+	if server.SidecarMg2Linked() {
+		lockDnsLabelInTx(ctx, tx, networkId)
+	}
 	now := server.NowUtc()
 	for _, root := range getNetworkDnsRootsInTx(ctx, tx, networkId) {
 		var serial uint64

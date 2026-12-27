@@ -47,8 +47,9 @@
 //   - every acknowledged commit is present once: on every device, each repo's main lists exactly the paths written,
 //     each path's verified History lists exactly its acknowledged commits, newest first, at the push id, path version,
 //     ref version and signer its writer was answered, and the ref versions of all of them are main's versions from 1 to
-//     its head, each once, so nothing acknowledged was lost and nothing was applied twice, across both restarts; each
-//     push whose answer a restart lost was answered again at the version the block first committed it at;
+//     its head, each once, but for the versions a device turned main's names with after a removal, each known by its
+//     signed push (evs_ref_pushes_test.go), so nothing acknowledged was lost and nothing was applied twice, across both
+//     restarts; each push whose answer a restart lost was answered again at the version the block first committed it at;
 //   - no device raises a fork, tamper, regression or gap alarm, nor a drop it finds invalid;
 //   - every subscriber hears each change of each repo's main once: past the version setup left, every version once and
 //     none twice, with no gap;
@@ -279,6 +280,8 @@ type evsConcurrencyRepo struct {
 	duplicates []string
 	// how many commits are acknowledged, for the chaos trigger's wait
 	commitCount *sidecar.MonitorValue[int]
+	// what each version of main is, as the store holds it
+	pushLog evsRefPushLog
 }
 
 func newEvsConcurrencyRepo(name string, repoId sidecar.Id) *evsConcurrencyRepo {
@@ -1479,12 +1482,15 @@ func (self *evsConcurrencyCase) expectedListings(repo *evsConcurrencyRepo) map[s
 }
 
 // One device's verification of both repos: each directory's listing, each path's history against its acknowledged
-// commits, every version's content, or its dropped or erased read, and main's versions from 1 to its head each once.
+// commits, every version's content, or its dropped or erased read, and main's versions from 1 to its head each once
+// (accountVersions).
 func (self *evsConcurrencyCase) verifyDevice(ctx context.Context, device *evsConcurrencyDevice) []error {
 	errs := []error{}
 	name := device.device.Name
 	for _, repo := range self.repos {
 		head := repo.headVersion()
+		// the newest version this device was shown: main's names may turn after its last write
+		shown := head
 		for directory, want := range self.expectedListings(repo) {
 			listing, err := self.listFresh(ctx, device, repo, directory)
 			if err != nil {
@@ -1500,25 +1506,71 @@ func (self *evsConcurrencyCase) verifyDevice(ctx context.Context, device *evsCon
 			if !slices.Equal(names, sortedWant) {
 				errs = append(errs, fmt.Errorf("%s lists %q on %s as %v, not %v", name, directory, repo.name, names, sortedWant))
 			}
-			if listing.HeadVersion != head {
+			if listing.HeadVersion < head {
 				errs = append(errs, fmt.Errorf("%s lists %q on %s at main's version %d, its acknowledged commits reaching %d", name, directory, repo.name, listing.HeadVersion, head))
 			}
+			shown = max(shown, listing.HeadVersion)
 		}
 		commitVersions := map[uint64]string{}
 		for path, commits := range repo.pathCommits() {
 			pathErrs := self.verifyPath(ctx, device, repo, path, commits, commitVersions)
 			errs = append(errs, pathErrs...)
 		}
-		for version := uint64(1); version <= head; version += 1 {
-			if _, ok := commitVersions[version]; !ok {
-				errs = append(errs, fmt.Errorf("%s reads no file version of %s committed at main's version %d", name, repo.name, version))
-			}
-		}
-		if uint64(len(commitVersions)) != head {
-			errs = append(errs, fmt.Errorf("%s reads %d commits on %s's main, which stands at %d", name, len(commitVersions), repo.name, head))
+		if err := self.accountVersions(ctx, device, repo, shown, commitVersions); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	return errs
+}
+
+// Holds each of main's versions 1 through shown to what its push in the store is, and that log to the one device
+// verified: a PATH_EPOCH push, which turns the names, is no file's version, and every other one is the acknowledged
+// write of its version, read as one file's version there (commitVersions). So a write committed twice, one its writer
+// was answered and main lost, and a push nobody was answered are each reported, at their versions.
+func (self *evsConcurrencyCase) accountVersions(ctx context.Context, device *evsConcurrencyDevice, repo *evsConcurrencyRepo, shown uint64, commitVersions map[uint64]string) error {
+	name := device.device.Name
+	refId, err := device.client.Repo(repo.repoId).RefIdOf(ctx, sidecar.EvsMainRefName)
+	if err != nil {
+		return fmt.Errorf("%s's id of %s's main: %w", name, repo.name, err)
+	}
+	pin, pinned, err := device.client.Pins().Pin(repo.repoId, refId)
+	if err != nil {
+		return fmt.Errorf("%s's verified head of %s's main: %w", name, repo.name, err)
+	}
+	if !pinned || pin.Version < shown {
+		return fmt.Errorf("%s was shown %s's main at version %d and holds no verified head there", name, repo.name, shown)
+	}
+	pushes, err := repo.pushLog.through(ctx, self.world, repo.repoId, refId, pin.Version)
+	if err != nil {
+		return fmt.Errorf("the versions of %s's main: %w", repo.name, err)
+	}
+	errs := []error{}
+	if 0 < pin.Version && pushes[pin.Version-1].chain != pin.Chain {
+		errs = append(errs, fmt.Errorf("%s verified %s's main at version %d by another chain than the store's log has", name, repo.name, pin.Version))
+	}
+	commits := map[uint64]*evsConcurrencyCommit{}
+	for _, commit := range repo.commitList() {
+		commits[commit.version] = commit
+	}
+	for _, push := range pushes[:shown] {
+		commit, read := commits[push.version], commitVersions[push.version]
+		switch {
+		case push.turnsNames:
+			if commit != nil {
+				errs = append(errs, fmt.Errorf("%s's main version %d turned its names, and %s's %s was acknowledged there as push %s", repo.name, push.version, commit.writer.Name, commit.path, commit.pushId))
+			}
+			if read != "" {
+				errs = append(errs, fmt.Errorf("%s reads %s at %s's main version %d, which turned its names", name, read, repo.name, push.version))
+			}
+		case commit == nil:
+			errs = append(errs, fmt.Errorf("%s's main version %d is push %s of %s, no acknowledged write", repo.name, push.version, push.pushId, push.signerId))
+		case commit.pushId != push.pushId:
+			errs = append(errs, fmt.Errorf("%s's main version %d is push %s, where %s's %s was acknowledged as push %s", repo.name, push.version, push.pushId, commit.writer.Name, commit.path, commit.pushId))
+		case read == "":
+			errs = append(errs, fmt.Errorf("%s reads no file version of %s committed at main's version %d", name, repo.name, push.version))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // One path's history on device against its acknowledged commits, oldest first, each version's ref version kept in

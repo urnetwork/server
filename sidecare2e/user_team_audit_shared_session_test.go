@@ -5,12 +5,12 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
-	"net"
 	"net/http"
 	"slices"
 	"testing"
@@ -23,14 +23,19 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
+)
+
+const (
+	userTeam8BenSession = "Move the ferry times into the harbor's own table."
+	userTeam8AnaSession = "Draft the letter to the harbor master."
+	// the effect the close holds to one receipt for each object of an opened session
+	userTeam8ReceiptEffect = "receipt of Gil's"
 )
 
 func userTeam8RequirePrivateNamespace(t *testing.T) {
 	t.Helper()
-	interfaces, err := net.Interfaces()
-	if err != nil || len(interfaces) != 1 || interfaces[0].Flags&net.FlagLoopback == 0 || interfaces[0].Flags&net.FlagUp == 0 {
-		t.Fatalf("TEAM-8 needs an isolated, up loopback interface: %v", err)
-	}
+	requireLoopbackOnly(t, "TEAM-8")
 }
 
 func userTeam8CompanionWorld(ctx context.Context, t testing.TB, name string) (*World, *WorldTeam, *WorldTeamMember) {
@@ -38,6 +43,7 @@ func userTeam8CompanionWorld(ctx context.Context, t testing.TB, name string) (*W
 	settings := DefaultWorldSettings()
 	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 	settings.NetworkCount = 0
+	settings.CaseClose = caseCloseRunning.Load()
 	world := NewWorld(t, settings)
 	teamSettings := DefaultWorldTeamSettings()
 	teamSettings.Name = name
@@ -50,9 +56,7 @@ func userTeam8CompanionWorld(ctx context.Context, t testing.TB, name string) (*W
 	}
 	ana := team.Owner.Devices()[0]
 	gil := joinTeamAuditMember(ctx, t, world, team, ana, "gil", bridge.MemberRole_MEMBER_ROLE_MEMBER, 1)
-	if _, err := team.FileStatement(ctx, ana, bridge.SignedType_SIGNED_MEMBER_ADMIT, &protocol.MemberAdmit{
-		MemberId: gil.MemberId.Bytes(), Role: bridge.MemberRole_MEMBER_ROLE_AUDITOR,
-	}); err != nil {
+	if _, err := team.ChangeRole(ctx, ana, gil, bridge.MemberRole_MEMBER_ROLE_AUDITOR); err != nil {
 		t.Fatal(err)
 	}
 	if err := team.AwaitServerRole(ctx, gil, model.NetworkMemberRoleAuditor); err != nil {
@@ -61,11 +65,21 @@ func userTeam8CompanionWorld(ctx context.Context, t testing.TB, name string) (*W
 	return world, team, gil
 }
 
+// What userTeam8CompanionWorld signs: the Team's directory and team record, then Gil, his device and his Auditor role.
+func holdUserTeam8Gil(record *sidecartest.CaseRecord) {
+	for _, kind := range []string{"repo_create(directory)", "repo_create(team_record)", "member_admit", "sidecar_admit", "member_admit"} {
+		record.Holds(kind, "by ana's device")
+	}
+}
+
 // Gil's signed Auditor role grants no vault access. A separate author-signed,
 // device-bound EvsShare enables the normal session reader and requires a
 // signed receipt over each object before the hosted reader opens it.
 func TestE2eUserTeam8HostedSharedSessionReceipts(t *testing.T) {
 	userTeam8RequirePrivateNamespace(t)
+	qualification := qualifyUserTeam(t, "TEAM-8", 1, "")
+	closing := newCaseClose(t, "TEAM-8", nil)
+	closing.leaveOut("the case reads one short session and moves no metered file", sidecartest.CaseCheckMoney)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 		defer cancel()
@@ -76,9 +90,14 @@ func TestE2eUserTeam8HostedSharedSessionReceipts(t *testing.T) {
 		benDevice, gilDevice := ben.Devices()[0], gil.Devices()[0]
 		benId, gilId := benDevice.Sidecar().Identity().SidecarId, gilDevice.Sidecar().Identity().SidecarId
 		benConfig, gilConfig := benDevice.Follower().Client(), gilDevice.Follower().Client()
-		benVault := userTeam8WriteSession(ctx, t, benDevice, ben.MemberId, team.DirectoryId())
+		capture := world.T3().Net().Capture()
+		closing.Plant(capture, "Ben's session", userTeam8BenSession)
+		const unshared = "Ana's session"
+		closing.settings.Privacy.UnshownKindReasons[unshared] = "Ana shares her session with nobody, so no device may show it"
+		closing.Plant(capture, unshared, userTeam8AnaSession)
+		benVault := userTeam8WriteSession(ctx, t, benDevice, ben.MemberId, team.DirectoryId(), userTeam8BenSession)
 		// The control is a real, separately signed and landed private session.
-		anaVault := userTeam8WriteSession(ctx, t, ana, team.Owner.MemberId, team.DirectoryId())
+		anaVault := userTeam8WriteSession(ctx, t, ana, team.Owner.MemberId, team.DirectoryId(), userTeam8AnaSession)
 
 		gilRecord, err := gilDevice.Sidecar().Record()
 		if err != nil {
@@ -146,7 +165,11 @@ func TestE2eUserTeam8HostedSharedSessionReceipts(t *testing.T) {
 		}
 		headerReceipts := userTeam8ReadSessionReceipts(ctx, t, benConfig, benVault, gilId, share, benVault.headers)
 
+		// evs's answer to Gil's receipt for the body is lost: he deposits the same one again before he is shown it, and Ben's
+		// vault holds one for each object
+		receipting := qualification.disturb(t, world, userLostPush(1, vaultId))
 		opened, err := gilRecord.SessionReader().Open(ctx, vaultId, benVault.runId)
+		receipting()
 		if err != nil || opened == nil || opened.LogId != vaultId || opened.RunId != benVault.runId || len(opened.Nodes) != 1 || opened.Fetched != 1 {
 			t.Fatalf("read Ben's hosted session through the production session reader: %v", err)
 		}
@@ -159,6 +182,8 @@ func TestE2eUserTeam8HostedSharedSessionReceipts(t *testing.T) {
 			!haveEntry || verified.Leaf != benVault.node.Entry.Leaf || !bytes.Equal(verified.SignedBytes, benVault.signedHeader) {
 			t.Fatal("Gil did not verify Ben's original signed session node and item")
 		}
+		closing.Screens().Showed("gil's phone", "Ben's session", string(node.Body.GetItem()))
+		closing.Screens().Says("gil's phone", "Ben's session", userTeam8BenSession)
 		refuse(anaVault)
 		after := userTeam8ReadSessionReceipts(ctx, t, benConfig, benVault, gilId, share, benVault.allObjects)
 		for id, prior := range headerReceipts {
@@ -178,6 +203,32 @@ func TestE2eUserTeam8HostedSharedSessionReceipts(t *testing.T) {
 			t.Fatal("rereading the same physical body created or mutated its receipts")
 		}
 		t.Logf("Ben verified Gil's signed receipts for %d hosted objects, including the separate session body and key slot", len(after))
+
+		// Ben's vault holds one receipt of Gil's for each object of the session he opened, and Ana's holds none
+		for object := range benVault.allObjects {
+			closing.Effects().Did(userTeam8ReceiptEffect, hex.EncodeToString([]byte(object)))
+		}
+		closing.Effects().Read(userTeam8ReceiptEffect, func(ctx context.Context) ([]string, error) {
+			keys := []string{}
+			for object := range userTeam8ReadSessionReceipts(ctx, t, benConfig, benVault, gilId, share, benVault.allObjects) {
+				keys = append(keys, hex.EncodeToString([]byte(object)))
+			}
+			err := anaVault.vault.ReadDeposits(ctx, gilId, 0, func(deposit *sidecar.EvsDeposit, body io.Reader) error {
+				keys = append(keys, "in Ana's vault by push "+deposit.PushId.String())
+				return nil
+			})
+			return keys, err
+		})
+		record := closing.authorityRecord("audit-shared-session", benConfig, map[sidecar.Id]string{
+			ana.Sidecar().Identity().SidecarId: "ana's device", benId: "ben's device", gilId: "gil's device",
+		})
+		holdUserTeam8Gil(record)
+		// Ben and his device, then the one share he signs himself
+		record.Holds("member_admit", "by ana's device")
+		record.Holds("sidecar_admit", "by ana's device")
+		record.Holds("evs_share", "by ben's device")
+		closing.finish(ctx, t)
+		qualification.finish(t)
 	})
 }
 
@@ -194,7 +245,8 @@ type userTeam8SessionWitness struct {
 	allObjects   map[string]bool
 }
 
-func userTeam8WriteSession(ctx context.Context, t testing.TB, writer *sidecart3.T3Device, memberId, directoryId sidecar.Id) *userTeam8SessionWitness {
+// A session of one prompt, recorded in the writer's own vault.
+func userTeam8WriteSession(ctx context.Context, t testing.TB, writer *sidecart3.T3Device, memberId, directoryId sidecar.Id, prompt string) *userTeam8SessionWitness {
 	t.Helper()
 	evs := evsFileModeEvs(t, writer)
 	vault, err := evs.CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
@@ -241,7 +293,7 @@ func userTeam8WriteSession(ctx context.Context, t testing.TB, writer *sidecart3.
 	if err != nil {
 		t.Fatal(err)
 	}
-	item, err := json.Marshal(map[string]string{"fixture_session": runId.String()})
+	item, err := json.Marshal(map[string]string{"fixture_session": runId.String(), "prompt": prompt})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -417,6 +469,12 @@ func userTeam8ReadSessionReceipts(ctx context.Context, t testing.TB, config *sid
 // Auditor-to-Member change. An Owner can still see the same next event.
 func TestE2eUserTeam8HostedAuditCursorRoleRevocation(t *testing.T) {
 	userTeam8RequirePrivateNamespace(t)
+	qualification := qualifyUserTeam(t, "TEAM-8", 2, "")
+	closing := newCaseClose(t, "TEAM-8", nil)
+	closing.settings.Privacy.NoCanaryReason = "nobody writes anything: Gil reads the log of what Ana did to the Team"
+	closing.leaveOut("the case changes one role and moves no metered file", sidecartest.CaseCheckMoney)
+	closing.leaveOut("each page and the one role change are read where they land", sidecartest.CaseCheckOnce)
+	closing.leaveOut("the case reads what api answers Gil's exporter; TestE2eUserTeam8GilReadsEveryAct reads his phone", sidecartest.CaseCheckScreen)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 		defer cancel()
@@ -447,15 +505,29 @@ func TestE2eUserTeam8HostedAuditCursorRoleRevocation(t *testing.T) {
 			model.VerifyNetworkAdminEventResults(team.NetworkId, append(slices.Clone(first.Events), exported.Events...)) != nil {
 			t.Fatal("Gil's two export pages did not join along the verified chain")
 		}
-		pin, err := team.FileStatement(ctx, ana, bridge.SignedType_SIGNED_MEMBER_ADMIT, &protocol.MemberAdmit{
-			MemberId: gil.MemberId.Bytes(), Role: bridge.MemberRole_MEMBER_ROLE_MEMBER,
-		})
-		if err != nil {
+		// api's answer to the role Ana signs is lost: her laptop says that it is pending and posts it again, and Gil's role ends
+		// once, as the log and api both have it
+		if qualification.falls() {
+			lost := qualification.put(t, world, userLostStatement(ana.Sidecar().Identity().ClientId))
+			_, err := team.ChangeRole(ctx, ana, gil, bridge.MemberRole_MEMBER_ROLE_MEMBER)
+			lost()
+			if !errors.Is(err, sidecar.ErrSidecarActPending) {
+				t.Fatalf("Ana takes Gil's role back and no answer comes: %v", err)
+			}
+			userPostAgain(ctx, t, ana.Sidecar())
+			if err := team.Sync(ctx, userTeamTip(ctx, t, ana)); err != nil {
+				t.Fatal(err)
+			}
+		} else if _, err := team.ChangeRole(ctx, ana, gil, bridge.MemberRole_MEMBER_ROLE_MEMBER); err != nil {
 			t.Fatal(err)
 		}
+		pin := ana.Follower().Client().Pin()
 		if err := team.AwaitServerRole(ctx, gil, model.NetworkMemberRoleMember); err != nil {
 			t.Fatal(err)
 		}
+		// or the api that ended his role starts again. State: Gil's row at api and what his session may read, which the new
+		// process takes from the stores and must not give back to the bearer and the cursor he still holds
+		qualification.checkpoint(t, world, userTeamApi)
 		state, err := gil.Devices()[0].Follower().Client().WaitFor(ctx, pin.GetVersion())
 		if err != nil || !state.OnChain(pin) || state.Member(gil.MemberId).GetRole() != bridge.MemberRole_MEMBER_ROLE_MEMBER {
 			t.Fatalf("Gil's admitted replica did not verify the signed role downgrade: %v", err)
@@ -470,5 +542,13 @@ func TestE2eUserTeam8HostedAuditCursorRoleRevocation(t *testing.T) {
 			t.Fatal("the authorized Owner's same cursor did not retain the original audit event")
 		}
 		t.Log("Gil's still-held session and export cursor returned HTTP 403 after the signed role downgrade; Ana verified the original continuation")
+		record := closing.authorityRecord("audit-cursor-revocation", ana.Follower().Client(), map[sidecar.Id]string{
+			ana.Sidecar().Identity().SidecarId: "ana's device", gil.Devices()[0].Sidecar().Identity().SidecarId: "gil's device",
+		})
+		holdUserTeam8Gil(record)
+		// Gil is an ordinary member again
+		record.Holds("member_admit", "by ana's device")
+		closing.finish(ctx, t)
+		qualification.finish(t)
 	})
 }

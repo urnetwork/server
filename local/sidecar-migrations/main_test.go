@@ -618,3 +618,18 @@ func TestRunNamesItsUsage(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, errOut.String())
 	}
 }
+
+// Each registered version needs one contract with the monitor, which finds it by the group's marker wherever the group
+// stands, so the promotion says for how many it does and asks for none by hand.
+func TestPromoteSaysWhereTheMonitorsContractsComeFrom(t *testing.T) {
+	directory := writePromoteFixture(t, strings.Replace(fixturePending, "PENDING_SQL", "`CREATE TABLE t (id uuid)`", 1))
+	var out, errOut bytes.Buffer
+	if code := run([]string{"promote", "-server", directory, "MG1"}, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut.String())
+	}
+	if !strings.Contains(out.String(), "MG1 is registered at versions 2-3\n") ||
+		!strings.Contains(out.String(), "artifact contract of each of its 2 versions moves with the group (monitor/migration_group_schema_rows.go), so write none.") ||
+		strings.Contains(out.String(), "migration_current_suffix.go") {
+		t.Fatalf("the promotion says %q", out.String())
+	}
+}

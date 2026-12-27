@@ -16,6 +16,9 @@ package model
 //	            network's own data (§8.6, §21.7), and the sealed copies are the only content evidence an appeal may
 //	            volunteer (§14.8). Rows that name no such repo give no sidecar read, since no copy has an audience
 //	            then; a network the cache has not loaded answers unavailable
+//	Community   a network whose log is in a local store has no projection at api, a downgrade's grace included, whose
+//	            copy its devices no longer write: any client of the network has both checks on membership alone
+//	            (§14.14, owner decision 816), under the same standing. A local network's rows are never asked for
 //
 //	burn        POST /mail/burned (mail_burned_model.go), which takes a burn back too: AclGateView.MayBurnMailAddress,
 //	            with the standing and the unavailable answers of mail_send

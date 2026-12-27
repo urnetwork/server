@@ -29,6 +29,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -544,12 +545,16 @@ func GetSidecarIdentityByClient(ctx context.Context, callerNetworkId server.Id, 
 // or one its sidecar has since replaced by a newer generation.
 var ErrClientBindingKeyNotFound = errors.New("Client has no current binding.")
 
+// The store did not answer which key the client has. It refuses a proof as having none does, but says nothing of the
+// client, whose next try may pass.
+var ErrClientKeyUnread = errors.New("Client's key could not be read.")
+
 // The key §7.4's DPoP proof of a strict_exp bearer is checked against: the
 // ClientKey the client's binding names, only while that binding is its
 // sidecar's newest generation and the identity is not revoked, so an older
 // generation's key is refused rather than taken as a key of the client
 // (TEAM-M1-02). ErrClientBindingKeyNotFound otherwise, and always while MG1 is
-// not linked.
+// not linked; ErrClientKeyUnread where the store could not say.
 func GetClientBindingKey(ctx context.Context, clientId server.Id) ([]byte, error) {
 	if !server.SidecarMg1Linked() {
 		return nil, ErrClientBindingKeyNotFound
@@ -585,7 +590,10 @@ func GetClientBindingKey(ctx context.Context, clientId server.Id) ([]byte, error
 			})
 		})
 	})
-	if lookupErr != nil || !found {
+	if lookupErr != nil {
+		return nil, fmt.Errorf("%w: %v", ErrClientKeyUnread, lookupErr)
+	}
+	if !found {
 		return nil, ErrClientBindingKeyNotFound
 	}
 	return clientPublicKey, nil
@@ -658,8 +666,43 @@ func applySidecarIdentityRemovalEffectInTx(ctx context.Context, tx server.PgTx, 
 }
 
 // Removes every identity of networkId and its bindings, in the network's
-// deletion transaction: the one way these rows go (§5.15).
+// deletion transaction: the one way these rows go (§5.15). Each live client
+// they bind is owed its rev/ object here, since the deletion's cleanup
+// deactivates the clients once the bindings that tell which of them may hold a
+// service token are gone (applyRevocationEffectInTx).
 func removeSidecarIdentitiesInTx(ctx context.Context, tx server.PgTx, networkId server.Id) {
+	revocations := []*SidecarRevocation{}
+	notBefore := SidecarRevocationNotBefore(server.NowUtc(), DefaultSidecarRevSettings())
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT DISTINCT network_client.client_id
+			FROM sidecar_identity
+			INNER JOIN sidecar_identity_binding ON
+				sidecar_identity_binding.sidecar_id = sidecar_identity.sidecar_id
+			INNER JOIN network_client ON
+				network_client.client_id = sidecar_identity_binding.client_id
+			WHERE
+				sidecar_identity.network_id = $1 AND
+				network_client.active
+			ORDER BY network_client.client_id
+		`,
+		networkId,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			var clientId server.Id
+			server.Raise(result.Scan(&clientId))
+			revocations = append(revocations, &SidecarRevocation{
+				NetworkId: networkId,
+				Kind:      sidecar.RevocationKindClient,
+				SubjectId: clientId,
+				NotBefore: notBefore,
+				Reason:    sidecar.RevocationReasonRemoved,
+			})
+		}
+	})
+	WriteRevocations(ctx, tx, revocations)
 	server.RaisePgResult(tx.Exec(
 		ctx,
 		`

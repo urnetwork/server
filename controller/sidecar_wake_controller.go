@@ -4,8 +4,12 @@ package controller
 // PROTO-M8-02): one of a member's devices summons another of that member's, a silent app host, so it witnesses again
 // before witness_bound_hours stops shared writes. Client class, on §7.4's strict_exp allowlist: the caller is a
 // sidecar's own client, and the summoned sidecar is another admitted device of the caller's member, both standing in
-// the network's verified state, neither revoked, parked, tagged nor ephemeral. At most once a WakeInterval (1 h) a
-// summoned sidecar, whoever asks, by {wake_<sidecarId>}, answering 429 past it.
+// the network's verified state, neither revoked, parked, tagged nor ephemeral. Where a device of the network holds its
+// log, as on Community (§7.9), api holds no admission, and the summoned sidecar is any other whose active client signs
+// in for the caller's member, neither tagged nor ephemeral. At most once a WakeInterval (1 h) a summoned sidecar,
+// whoever asks and for whatever, by {wake_<sidecarId>}, answering 429 past it with the time left (SidecarWakeLimitError):
+// a HeadCheck and the notice that a first pass is ready share the hour, and the notice asks again as it ends
+// (sidecar's harness_first_pass_notice.go).
 //
 // The wake is a forced core hint to the summoned sidecar's current client, empty of content: core's version is api's
 // clock in microseconds, which the hint script raises past the stored value, and Forced makes §18.7's enqueue due at
@@ -20,6 +24,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"time"
 
@@ -65,6 +70,37 @@ type SidecarWakeArgs struct {
 type SidecarWakeResult struct {
 }
 
+// A device summoned within its hour: 429 with Retry-After and {"error", "code", "retry_after_ms"}, the time until it may
+// be summoned again.
+type SidecarWakeLimitError struct {
+	RetryAfterMs uint32
+}
+
+// The limit's wait as the refusal carries it, rounded up to a millisecond so that no caller asks before it ends.
+func newSidecarWakeLimitError(wait time.Duration) *SidecarWakeLimitError {
+	return &SidecarWakeLimitError{RetryAfterMs: uint32(min((wait+time.Millisecond-1)/time.Millisecond, math.MaxUint32))}
+}
+
+func (self *SidecarWakeLimitError) Error() string {
+	return fmt.Sprintf("%d %s", http.StatusTooManyRequests, sidecarWakeLimitText)
+}
+
+// Whole seconds, rounded up.
+func (self *SidecarWakeLimitError) RetryAfterSeconds() int {
+	return int((int64(self.RetryAfterMs) + 999) / 1000)
+}
+
+// The coded body with the wait, which the sidecar's client reads.
+func (self *SidecarWakeLimitError) HttpErrorResultBody() any {
+	return map[string]any{
+		"error":          sidecarWakeLimitText,
+		"code":           "rate_limited",
+		"retry_after_ms": self.RetryAfterMs,
+	}
+}
+
+const sidecarWakeLimitText = "The sidecar was summoned within the hour."
+
 // Whether the route is open: MG1, whose bindings name clients, in the binary, and sidecar.yml's wake switch on. The
 // handler asks before it reads the body.
 func SidecarWakeOpen() bool {
@@ -76,6 +112,31 @@ func SidecarWakeOpen() bool {
 func sidecarWakeMemberDevice(row *bridge.SidecarRow) bool {
 	return row != nil && row.GetRevokedAt() == 0 && row.GetParkedAt() == 0 && len(row.GetMemberId()) == len(sidecar.Id{}) &&
 		len(row.GetTagIds()) == 0 && !row.GetEphemeral()
+}
+
+// Whether both sidecars are devices of one member: as the network's verified state holds them, or as their clients sign
+// in where a device of the network holds its log and api reads none.
+func sidecarWakeOneMember(ctx context.Context, networkId server.Id, callerSidecarId server.Id, targetSidecarId server.Id) (bool, error) {
+	local, inGrace, err := model.NetworkLogLocal(ctx, networkId)
+	if err != nil {
+		return false, err
+	}
+	if local && !inGrace {
+		members, err := model.GetSidecarClientMembers(ctx, networkId, []server.Id{callerSidecarId, targetSidecarId})
+		if err != nil {
+			return false, err
+		}
+		callerMemberId, callerStands := members[callerSidecarId]
+		targetMemberId, targetStands := members[targetSidecarId]
+		return callerStands && targetStands && callerMemberId == targetMemberId, nil
+	}
+	callerId, targetId := sidecar.Id(callerSidecarId), sidecar.Id(targetSidecarId)
+	rows, err := sidecarWakeRows(ctx, networkId, []sidecar.Id{callerId, targetId})
+	if err != nil {
+		return false, err
+	}
+	callerRow, targetRow := rows[callerId], rows[targetId]
+	return sidecarWakeMemberDevice(callerRow) && sidecarWakeMemberDevice(targetRow) && string(callerRow.GetMemberId()) == string(targetRow.GetMemberId()), nil
 }
 
 // See the file header.
@@ -95,13 +156,11 @@ func SidecarWake(args *SidecarWakeArgs, clientSession *session.ClientSession) (*
 	if caller.SidecarId == args.SidecarId {
 		return nil, fmt.Errorf("%d A sidecar does not summon itself.", http.StatusBadRequest)
 	}
-	callerSidecarId, targetSidecarId := sidecar.Id(caller.SidecarId), sidecar.Id(args.SidecarId)
-	rows, err := sidecarWakeRows(ctx, byJwt.NetworkId, []sidecar.Id{callerSidecarId, targetSidecarId})
+	oneMember, err := sidecarWakeOneMember(ctx, byJwt.NetworkId, caller.SidecarId, args.SidecarId)
 	if err != nil {
 		return nil, fmt.Errorf("%d The network's state is not available.", http.StatusServiceUnavailable)
 	}
-	callerRow, targetRow := rows[callerSidecarId], rows[targetSidecarId]
-	if !sidecarWakeMemberDevice(callerRow) || !sidecarWakeMemberDevice(targetRow) || string(callerRow.GetMemberId()) != string(targetRow.GetMemberId()) {
+	if !oneMember {
 		// one answer for an unknown sidecar, another member's and one that does not stand, so nothing is told
 		return nil, fmt.Errorf("%d The sidecar is not another admitted device of the caller's member.", http.StatusForbidden)
 	}
@@ -109,12 +168,12 @@ func SidecarWake(args *SidecarWakeArgs, clientSession *session.ClientSession) (*
 	if !found {
 		return nil, fmt.Errorf("%d The sidecar is not another admitted device of the caller's member.", http.StatusForbidden)
 	}
-	taken, err := model.TakeSidecarWake(ctx, args.SidecarId, sidecarWakeSettings.Interval)
+	wait, err := model.TakeSidecarWake(ctx, args.SidecarId, sidecarWakeSettings.Interval)
 	if err != nil {
 		return nil, fmt.Errorf("%d The wake limit is not available.", http.StatusServiceUnavailable)
 	}
-	if !taken {
-		return nil, fmt.Errorf("%d The sidecar was summoned within the hour.", http.StatusTooManyRequests)
+	if 0 < wait {
+		return nil, newSidecarWakeLimitError(wait)
 	}
 	hint := &sidecar.ClientHint{
 		Topic:   sidecar.PushTopicCore,

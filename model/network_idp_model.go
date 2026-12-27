@@ -29,7 +29,8 @@ package model
 //	           which bounds access after the IdP disables the user where no
 //	           SCIM runs
 //
-// A new IdP owes Owners and Admins the network authority notice (§7.8).
+// A new IdP owes Owners and Admins the network authority notice (§7.8), and so
+// does one taken away (network_idp_remove_model.go).
 //
 // A sign-in's flow waits between its start and its callback in Redis, under
 // {sso_<state>} for FlowTtl, and is taken once (RedisNetworkSsoFlowStore;
@@ -146,16 +147,16 @@ func Testing_SetNetworkIdpSecretKey(key []byte) func() {
 	}
 }
 
-// Whether api can sign private_key_jwt client assertions: its assertion key is
-// TEAM-M6-05's review phase's, so none is, and such an IdP is refused.
+// Whether api can sign private_key_jwt client assertions (network_idp_key_model.go):
+// a team's keys are sealed under the key that seals client secrets.
 var networkIdpPrivateKeyJwtAvailable = func() bool {
-	return false
+	return networkIdpSecretKey() != nil
 }
 
-// The client secret sealed under key for idpId: a 12-byte nonce, then
-// AES-256-GCM over the secret, the idp_id its additional data, so a sealed
-// secret moved to another row does not open.
-func sealNetworkIdpSecret(key []byte, idpId server.Id, secret string) ([]byte, error) {
+// value sealed under key: a 12-byte nonce, then AES-256-GCM over value, boundTo
+// its additional data, so that what was sealed to one row does not open in
+// another.
+func sealNetworkIdpValue(key []byte, value []byte, boundTo []byte) ([]byte, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
@@ -168,7 +169,28 @@ func sealNetworkIdpSecret(key []byte, idpId server.Id, secret string) ([]byte, e
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return nil, err
 	}
-	return aead.Seal(nonce, nonce, []byte(secret), idpId.Bytes()), nil
+	return aead.Seal(nonce, nonce, value, boundTo), nil
+}
+
+// What sealNetworkIdpValue sealed under key to boundTo.
+func openNetworkIdpValue(key []byte, sealed []byte, boundTo []byte) ([]byte, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	if len(sealed) < aead.NonceSize() {
+		return nil, errors.New("a sealed value too short")
+	}
+	return aead.Open(nil, sealed[:aead.NonceSize()], sealed[aead.NonceSize():], boundTo)
+}
+
+// The client secret sealed under key for idpId.
+func sealNetworkIdpSecret(key []byte, idpId server.Id, secret string) ([]byte, error) {
+	return sealNetworkIdpValue(key, []byte(secret), idpId.Bytes())
 }
 
 // Seals secret for idpId under the current vault key, for a test that writes
@@ -190,19 +212,7 @@ func (self *NetworkIdp) ClientSecret() (string, error) {
 	if key == nil {
 		return "", errors.New("vault holds no IdP secret key")
 	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return "", err
-	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return "", err
-	}
-	if len(self.clientSecretCiphertext) < aead.NonceSize() {
-		return "", errors.New("a sealed secret too short")
-	}
-	nonce, sealed := self.clientSecretCiphertext[:aead.NonceSize()], self.clientSecretCiphertext[aead.NonceSize():]
-	secret, err := aead.Open(nil, nonce, sealed, self.IdpId.Bytes())
+	secret, err := openNetworkIdpValue(key, self.clientSecretCiphertext, self.IdpId.Bytes())
 	if err != nil {
 		return "", err
 	}
@@ -227,17 +237,10 @@ func ValidNetworkIdpIssuer(issuer string) error {
 	return nil
 }
 
-// Whether api may dial address for an IdP: a public unicast address, never a
-// loopback, private, link-local, shared, multicast or unspecified one.
+// Whether api may dial address for an IdP or an audit webhook
+// (PublicInternetAddress).
 func NetworkIdpPublicAddress(address netip.Addr) bool {
-	address = address.Unmap()
-	if !address.IsValid() || address.IsLoopback() || address.IsPrivate() || address.IsLinkLocalUnicast() ||
-		address.IsLinkLocalMulticast() || address.IsInterfaceLocalMulticast() || address.IsMulticast() || address.IsUnspecified() {
-		return false
-	}
-	// 100.64.0.0/10, carrier-grade NAT, which reaches inside networks too
-	sharedPrefix := netip.MustParsePrefix("100.64.0.0/10")
-	return !sharedPrefix.Contains(address)
+	return PublicInternetAddress(address)
 }
 
 // A dialer's Control that refuses every non-public address, so a name that
@@ -311,6 +314,8 @@ func networkIdpSecretOf(adminCommand *session.AdminCommandUse, bodySecret string
 }
 
 type CreateNetworkIdpError struct {
+	// a NetworkIdpError* value that an app words itself, or none
+	Code    string `json:"code,omitempty"`
 	Message string `json:"message"`
 }
 
@@ -389,7 +394,7 @@ func checkNetworkIdpAdminCommandBody(body []byte) error {
 // taken only where it is that one.
 func CreateNetworkIdp(createNetworkIdp *CreateNetworkIdpArgs, clientSession *session.ClientSession) (*CreateNetworkIdpResult, error) {
 	refuse := func(message string) (*CreateNetworkIdpResult, error) {
-		return &CreateNetworkIdpResult{Error: &CreateNetworkIdpError{Message: message}}, nil
+		return &CreateNetworkIdpResult{Error: &CreateNetworkIdpError{Code: networkIdpErrorCodes[message], Message: message}}, nil
 	}
 	if !server.SidecarMg6Linked() {
 		return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, networkTeamsUnavailableMessage)
@@ -423,7 +428,7 @@ func CreateNetworkIdp(createNetworkIdp *CreateNetworkIdpArgs, clientSession *ses
 			return refuse("A private_key_jwt IdP takes no client secret.")
 		}
 		if !networkIdpPrivateKeyJwtAvailable() {
-			return refuse("private_key_jwt is not available yet.")
+			return refuse(networkIdpKeyUnavailableMessage)
 		}
 	case NetworkIdpClientAuthClientSecret:
 		if clientSecret == "" {
@@ -459,6 +464,11 @@ func CreateNetworkIdp(createNetworkIdp *CreateNetworkIdpArgs, clientSession *ses
 				answer = replayed
 				return
 			}
+		}
+		if createNetworkIdp.ClientAuth == NetworkIdpClientAuthPrivateKeyJwt && !networkIdpSignsInTx(clientSession.Ctx, tx, networkId) {
+			// nothing changed, so nothing is spent
+			answer, _ = refuse(networkIdpKeyNoneMessage)
+			return
 		}
 		server.RaisePgResult(tx.Exec(
 			clientSession.Ctx,
@@ -575,6 +585,9 @@ type NetworkOidcIdentity struct {
 	Sub           string
 	Email         string
 	EmailVerified bool
+	// the groups that the IdP says the person is in (NetworkOidcGroupsOfClaim),
+	// nil where the token doesn't tell
+	Groups []string
 }
 
 // Refused: the IdP identity is linked to no user, and the flow carried no
@@ -622,7 +635,8 @@ type NetworkSsoLogin struct {
 // for an unlinked identity with no linking user, whatever email it asserts, and
 // ErrNetworkSsoOtherAddress for one whose address is not the team's, before
 // anybody is asked to link it. A linked identity is its sub alone, so a new
-// address changes nothing for it.
+// address changes nothing for it. ErrNetworkSsoProviderGone for an IdP the network no
+// longer has.
 func ResolveNetworkSsoLoginInTx(
 	ctx context.Context,
 	tx server.PgTx,
@@ -632,6 +646,9 @@ func ResolveNetworkSsoLoginInTx(
 	now time.Time,
 	settings *NetworkIdpSettings,
 ) (*NetworkSsoLogin, error) {
+	if !HoldNetworkIdpInTx(ctx, tx, idp.NetworkId, idp.IdpId) {
+		return nil, ErrNetworkSsoProviderGone
+	}
 	login := &NetworkSsoLogin{NetworkId: idp.NetworkId}
 	userId, linked := IdpIdentityUserInTx(ctx, tx, idp.IdpId, identity.Sub)
 	if !linked {
@@ -661,9 +678,16 @@ func ResolveNetworkSsoLoginInTx(
 			// recorded for that and never read as an identity
 			email = &identity.Email
 		}
+		var scimUserId *server.Id
+		if email != nil {
+			// the id the same IdP was answered when it provisioned the person,
+			// so that its active=false finds them
+			scimUserId = takeNetworkScimUserIdInTx(ctx, tx, idp.NetworkId, strings.TrimSpace(*email), now)
+		}
 		var waiting bool
 		var err error
 		member, waiting, err = addJoiningTeamMemberInTx(ctx, tx, &AddNetworkMemberArgs{
+			MemberId:  scimUserId,
 			NetworkId: idp.NetworkId,
 			UserId:    login.UserId,
 			Email:     email,
@@ -705,6 +729,7 @@ func ResolveNetworkSsoLoginInTx(
 		member.MemberId,
 		now.Add(settings.ReauthWindow),
 	))
+	setSignInNetworkDirectoryGroupsInTx(ctx, tx, idp, member.MemberId, identity.Groups, now)
 	return login, nil
 }
 
