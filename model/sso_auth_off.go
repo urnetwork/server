@@ -12,6 +12,10 @@ package model
 // apps and ur.io are told (GET /auth/sign-in-methods). Accounts keep their
 // sign-in with it, and people who are signed in stay signed in.
 //
+// One more place reads a provider's token and does not ask: a sign-up with X is
+// named after its handle first (network_name_x.go). It signs nobody in, and the
+// creation of the network is then refused.
+//
 // The list is read at each use and the resolver keeps an unchanged file, so a
 // service follows the config it runs with. No file, no list or an unreadable
 // one switches nothing off.
