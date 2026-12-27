@@ -60,6 +60,8 @@ type AdminCommandUse struct {
 	Cmd string
 	// the token's scopes
 	Scopes []string
+	// when the person who allowed the command signed in, zero where the token doesn't say
+	SignInTime time.Time
 	// the token's exp
 	ExpireTime time.Time
 }

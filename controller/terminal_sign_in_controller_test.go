@@ -23,7 +23,7 @@ func terminalSignInSession(t testing.TB, person *lastOwnerRoutePerson, networkId
 	t.Cleanup(clientSession.Cancel)
 	clientSession.AdminCommand = &session.AdminCommandUse{
 		NetworkId: networkId, MemberId: person.userId, Jti: server.NewId().String(), Cmd: "synthetic", Scopes: scopes,
-		ExpireTime: server.NowUtc().Add(5 * time.Minute),
+		SignInTime: clientSession.ByJwt.CreateTime, ExpireTime: server.NowUtc().Add(5 * time.Minute),
 	}
 	return clientSession
 }
@@ -71,6 +71,53 @@ func TestATerminalSignsInOnceAndForMinutes(t *testing.T) {
 		switched, err := session.ParseByJwt(t.Context(), signed)
 		if err != nil || switched.TerminalEnd() == nil || !switched.TerminalEnd().Equal(*end) {
 			t.Errorf("the other network's sign-in ends at %v, %v", switched.TerminalEnd(), err)
+		}
+	})
+}
+
+// Whoever resets their password after they allowed it, or signs out everywhere, is asked anew: the sign-in is as old as
+// the one that allowed it, and so is what it switches to.
+func TestATerminalsSignInIsAsOldAsTheOneThatAllowedIt(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		_, restore := model.Testing_InMemoryNetworkNameSearch(t.Context())
+		t.Cleanup(restore)
+		person := newLastOwnerRoutePerson(t, t.Context(), "terminal")
+		teamNetworkId, _ := person.createTeam(t, "terminal-age")
+		clientSession := terminalSignInSession(t, person, person.networkId, model.AdminTokenScopeSignIn)
+		allowed := clientSession.AdminCommand.SignInTime
+		result, err := TerminalSignIn(&TerminalSignInArgs{Minutes: 15}, clientSession)
+		if err != nil || result.Error != nil {
+			t.Fatalf("the sign-in answered %v %v", result, err)
+		}
+		byJwt, err := session.ParseByJwt(t.Context(), result.ByJwt)
+		if err != nil || !byJwt.CreateTime.Equal(allowed) {
+			t.Fatalf("it is from %v, allowed by one from %v: %v", byJwt.CreateTime, allowed, err)
+		}
+		signedIn := session.Testing_CreateClientSession(t.Context(), byJwt)
+		t.Cleanup(signedIn.Cancel)
+		signed, _, err := model.SwitchNetworkSignIn(signedIn, teamNetworkId, "network_switch")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if switched, err := session.ParseByJwt(t.Context(), signed); err != nil || !switched.CreateTime.Equal(allowed) {
+			t.Errorf("the other network's is from %v, %v", switched.CreateTime, err)
+		}
+
+		late := terminalSignInSession(t, person, person.networkId, model.AdminTokenScopeSignIn)
+		server.Tx(t.Context(), func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(t.Context(), `UPDATE network_user SET credential_change_time = $2 WHERE user_id = $1`,
+				person.userId, late.AdminCommand.SignInTime.Add(time.Millisecond)))
+		})
+		result, err = TerminalSignIn(&TerminalSignInArgs{Minutes: 15}, late)
+		if err != nil || result.Error == nil || result.Error.Code != TerminalSignInErrorSignedOut || result.ByJwt != "" {
+			t.Errorf("after a password reset it answered %v %v", result, err)
+		}
+
+		// a token that doesn't say when opens nothing
+		unsaid := terminalSignInSession(t, person, person.networkId, model.AdminTokenScopeSignIn)
+		unsaid.AdminCommand.SignInTime = time.Time{}
+		if result, err := TerminalSignIn(&TerminalSignInArgs{Minutes: 15}, unsaid); err == nil || !strings.HasPrefix(err.Error(), "403") {
+			t.Errorf("without the time it answered %v %v", result, err)
 		}
 	})
 }

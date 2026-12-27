@@ -503,12 +503,13 @@ func exchangeDeviceCodeAt(ctx context.Context, args *ExchangeDeviceCodeArgs, pro
 	}
 	urcliSettings := DefaultUrcliSettings()
 	token, expiry, err := MintAdminToken(&MintAdminTokenArgs{
-		NetworkId: taken.NetworkId,
-		MemberId:  memberId,
-		Scopes:    taken.Scopes,
-		Jkt:       taken.DpopJkt,
-		Cmd:       taken.Cmd,
-		Duration:  urcliSettings.tokenDuration(taken.Scopes),
+		NetworkId:  taken.NetworkId,
+		MemberId:   memberId,
+		Scopes:     taken.Scopes,
+		Jkt:        taken.DpopJkt,
+		Cmd:        taken.Cmd,
+		SignInTime: taken.AuthTime,
+		Duration:   urcliSettings.tokenDuration(taken.Scopes),
 	})
 	if err != nil {
 		return nil, err
