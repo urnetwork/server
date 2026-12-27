@@ -421,13 +421,24 @@ func (self *aloneMoney) control(of func(path string, do func(ctx context.Context
 		}
 		return self.transaction(payment)
 	})
-	// the same in Google Play's sheet, whose purchase token is what the app gets
+	// the same in Google Play's sheet, whose purchase token is what the app gets. replace names the plan that the new one takes
+	// the place of, and mode how
 	of("/buy/google", func(_ context.Context, value func(name string) string) (string, error) {
-		id, err := self.happen(value("late") == "yes", func() (string, error) { return self.play.buy(value("product"), value("account")) })
+		id, err := self.happen(value("late") == "yes", func() (string, error) {
+			if value("replace") != "" {
+				return self.play.replace(value("product"), value("account"), value("replace"), value("mode"))
+			}
+			return self.play.buy(value("product"), value("account"))
+		})
 		if err != nil {
 			return "", err
 		}
 		return self.play.answer(id)
+	})
+	// what Google Play says that its account holds for the network
+	of("/buy/google-owned", func(_ context.Context, value func(name string) string) (string, error) {
+		encoded, err := json.Marshal(self.play.owned(value("account")))
+		return string(encoded), err
 	})
 	// the App Store gives an app the transactions that no app has finished, and Android's app keeps those of Google Play itself
 	of("/buy/unfinished", func(_ context.Context, value func(name string) string) (string, error) {
@@ -473,7 +484,7 @@ func (self *aloneMoney) control(of func(path string, do func(ctx context.Context
 			if self.pro.owns(payment) {
 				return payment, self.pro.renew(payment)
 			}
-			if bought := self.play.purchase(payment); bought != nil {
+			if bought := self.play.last(payment); bought != nil {
 				return self.stores.Play.Renew(bought.Signed)
 			}
 			if network := value("network_id"); network != "" {
