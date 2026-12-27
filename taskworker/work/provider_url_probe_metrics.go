@@ -28,7 +28,7 @@ var urlProbePassSeconds = prometheus.NewHistogram(prometheus.HistogramOpts{
 
 var urlProbeSources = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Name: "urnetwork_url_probe_sources_total",
-	Help: "Measured URL turns by general, country, security recheck, or unavailable country coverage source",
+	Help: "Measured URL turns by general, country, security recheck, or unavailable country coverage source, or general_post_quantum: a post-quantum turn of a provider whose country has a list, which always draws from the general list",
 }, []string{"source"})
 
 var urlProbeOutcomes = prometheus.NewCounterVec(prometheus.CounterOpts{
@@ -466,7 +466,7 @@ func init() {
 	for _, transport := range []string{"tcp", "udp"} {
 		urlProbeIpv6CommonModeHeld.WithLabelValues(transport)
 	}
-	for _, source := range []string{"general", "country", "general_country_unavailable", "security_recheck"} {
+	for _, source := range []string{"general", "country", "general_country_unavailable", egresshealth.UrlSourceGeneralPostQuantum, egresshealth.UrlSourceSecurityRecheck} {
 		urlProbeSources.WithLabelValues(source)
 	}
 	prometheus.MustRegister(urlProbeTurns, urlProbePassSeconds, urlProbeSources, urlProbeOutcomes, urlProbeTransportOutcomes, urlProbeH3CommonModeHeld, urlProbeIpv6CommonModeHeld, urlProbeDnsCommonModeHeld, urlProbeIpv6DestinationLegs, urlProbeTurnSeconds,

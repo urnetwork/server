@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"math/rand/v2"
 	"sort"
 	"strings"
@@ -150,6 +151,9 @@ type ProviderEgressSites struct {
 	// Countries are the country lists, disjoint from every destination and
 	// candidate by name and by website (ProviderEgressSiteKey).
 	Countries map[string][]egresshealth.Destination
+	// CountryTurnShares are the shares of the lists that have one of their own
+	// (country_lists); every other list has egresshealth.DefaultCountryTurnShare.
+	CountryTurnShares map[string]float64
 	// Profile is the served request profile; the prober module's default when
 	// the file names none.
 	Profile        egresshealth.RequestProfile
@@ -217,6 +221,16 @@ type providerEgressCountrySettingsYaml struct {
 	UdpProbes *bool `yaml:"udp_probes"`
 }
 
+// One country's list with the share of turns it takes (country_lists).
+type providerEgressCountryListYaml struct {
+	// turn_share is the share of the normal turns of the country's providers
+	// drawn from the list, above 0 and at most 0.5. It is required: a list is
+	// here because half of the turns would load its sites too much. It is read
+	// as any value, so one that is no number refuses its list, not the file.
+	TurnShare any                                `yaml:"turn_share"`
+	Sites     []providerEgressSitesCandidateYaml `yaml:"sites"`
+}
+
 // The file's profile and candidates; the settings block is read apart.
 type providerEgressSitesYaml struct {
 	SchemaVersion  int                          `yaml:"schema_version"`
@@ -228,6 +242,10 @@ type providerEgressSitesYaml struct {
 	Candidates   []providerEgressSitesCandidateYaml            `yaml:"candidates"`
 	Destinations []providerEgressSitesCandidateYaml            `yaml:"destinations"`
 	Countries    map[string][]providerEgressSitesCandidateYaml `yaml:"countries"`
+	// Country lists that take another share of the turns than half, under a
+	// key of their own: a binary that predates shares ignores the key and has
+	// no such list, rather than draw half of a large country's turns from it.
+	CountryLists map[string]providerEgressCountryListYaml `yaml:"country_lists"`
 	// Per-country probe settings, keyed by alpha-2 country in either case
 	// (parseProviderEgressCountrySettings). A binary that predates the key
 	// ignores it: the file is not read strictly.
@@ -435,8 +453,11 @@ func ParseProviderEgressSites(unmarshal func(any) error) (*ProviderEgressSites, 
 	// candidate
 	sites.Countries = map[string][]egresshealth.Destination{}
 	sites.listedCountries = map[string][]egresshealth.Destination{}
-	for _, country := range providerEgressCountryCodes(document.Countries) {
-		entries := document.Countries[country]
+	listed, turnShares, listsRefused := providerEgressCountryLists(document.Countries, document.CountryLists)
+	sites.CountryTurnShares = turnShares
+	sites.Refused = append(sites.Refused, listsRefused...)
+	for _, country := range providerEgressCountryCodes(listed) {
+		entries := listed[country]
 		if !providerEgressCountryKeyValid(country) {
 			for _, entry := range entries {
 				sites.Refused = append(sites.Refused, ProviderEgressCatalogRefusal{
@@ -506,6 +527,54 @@ func ParseProviderEgressSites(unmarshal func(any) error) (*ProviderEgressSites, 
 		return nil, err
 	}
 	return sites, nil
+}
+
+// The country lists of both keys, by country, and the turn shares of those of
+// country_lists. A country_lists entry is refused whole (country_invalid) when
+// its turn_share is missing, no number, not above 0 or above 0.5, when its key
+// is no country code, or when countries lists its country already. Its
+// providers then draw the general list alone, not the list at the default
+// share: that is what the key exists to prevent.
+func providerEgressCountryLists(
+	countries map[string][]providerEgressSitesCandidateYaml,
+	lists map[string]providerEgressCountryListYaml,
+) (map[string][]providerEgressSitesCandidateYaml, map[string]float64, []ProviderEgressCatalogRefusal) {
+	listed := map[string][]providerEgressSitesCandidateYaml{}
+	maps.Copy(listed, countries)
+	turnShares := map[string]float64{}
+	refused := []ProviderEgressCatalogRefusal{}
+	for _, country := range providerEgressCountryCodes(lists) {
+		list := lists[country]
+		turnShare := 0.0
+		switch value := list.TurnShare.(type) {
+		case float64:
+			turnShare = value
+		case int:
+			turnShare = float64(value)
+		}
+		detail := ""
+		if _, twice := countries[country]; twice {
+			detail = "is listed under countries as well"
+		} else if !providerEgressCountryKeyValid(country) {
+			detail = "is not a lower-case two-letter country code"
+		} else if list.TurnShare == nil {
+			detail = "has no turn_share, so its list is not drawn"
+		} else if !egresshealth.CountryTurnShareValid(turnShare) {
+			detail = fmt.Sprintf("has turn_share %v, which must be a number above 0 and at most %v, so its list is not drawn", list.TurnShare, egresshealth.DefaultCountryTurnShare)
+		}
+		if detail != "" {
+			refused = append(refused, ProviderEgressCatalogRefusal{
+				Reason: ProviderEgressRefusalCountryInvalid,
+				List:   "country_lists",
+				Name:   country,
+				Detail: detail,
+			})
+			continue
+		}
+		listed[country] = list.Sites
+		turnShares[country] = turnShare
+	}
+	return listed, turnShares, refused
 }
 
 // Reads country_settings: the countries whose settings differ from the
@@ -678,6 +747,17 @@ func (self *ProviderEgressSites) servePool(stored []*model.ProviderEgressDestina
 	countries, dropped := self.servedCountries(pool.Destinations)
 	RecordProviderEgressCatalogRefusals(ProviderEgressRefusalStageServe, dropped)
 	pool.Countries = countries
+	for country, share := range self.CountryTurnShares {
+		// a list with a share is served apart, where a prober that predates
+		// shares does not look
+		if destinations := countries[country]; 0 < len(destinations) {
+			if pool.CountryLists == nil {
+				pool.CountryLists = map[string]egresshealth.CountryList{}
+			}
+			pool.CountryLists[country] = egresshealth.CountryList{TurnShare: share, Destinations: destinations}
+			delete(countries, country)
+		}
+	}
 	pool.UrlProbePolicy = &self.UrlProbePolicy
 	if 0 < len(self.CountrySettings) {
 		pool.CountrySettings = self.CountrySettings
@@ -686,14 +766,15 @@ func (self *ProviderEgressSites) servePool(stored []*model.ProviderEgressDestina
 		return nil, err
 	}
 	// Country publication is part of the same generation as global contracts,
-	// and so are the country settings; with none, the version is what it was
-	// before they existed.
+	// and so are the country settings and the lists with a share; with none,
+	// the version is what it was before they existed.
 	contents, err := json.Marshal(struct {
 		GeneralVersion  int                                     `json:"general_version"`
 		Countries       map[string][]egresshealth.Destination   `json:"countries"`
 		UrlProbePolicy  egresshealth.UrlProbePolicy             `json:"url_probe_policy"`
 		CountrySettings map[string]egresshealth.CountrySettings `json:"country_settings,omitempty"`
-	}{GeneralVersion: pool.Version, Countries: pool.Countries, UrlProbePolicy: self.UrlProbePolicy, CountrySettings: pool.CountrySettings})
+		CountryLists    map[string]egresshealth.CountryList     `json:"country_lists,omitempty"`
+	}{GeneralVersion: pool.Version, Countries: pool.Countries, UrlProbePolicy: self.UrlProbePolicy, CountrySettings: pool.CountrySettings, CountryLists: pool.CountryLists})
 	if err != nil {
 		return nil, err
 	}
