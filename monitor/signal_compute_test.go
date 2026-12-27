@@ -169,7 +169,7 @@ func TestComputeMetricNamesAreDocumented(t *testing.T) {
 	}
 }
 
-// No family's query keeps a label but a catalog provider or cache alert model, or matches on one that could name a network, member,
+// No family's query keeps a label but a catalog provider, a search engine or cache alert model, or matches on one that could name a network, member,
 // sidecar or request: its matchers are the environment and closed sets (I-13).
 func TestComputeQueriesHoldNoNetworkLabel(t *testing.T) {
 	for _, family := range computeTestFamilies() {
@@ -178,7 +178,8 @@ func TestComputeQueriesHoldNoNetworkLabel(t *testing.T) {
 			if group[1] == "model" && family.family == computeFamilyLedger && strings.Count(query, "by (model)") == 1 && strings.Contains(query, "max by (model) (("+computeMetricCacheDay) {
 				continue
 			}
-			if group[1] != "provider" {
+			// web search's engines are the build's own two names
+			if group[1] != "provider" && !(group[1] == "engine" && family.family == computeFamilySearch) {
 				t.Errorf("%s keeps %q", family.key, group[1])
 			}
 		}
@@ -198,6 +199,12 @@ func TestComputePageClassesHaveTheirRules(t *testing.T) {
 			t.Errorf("%s is not a visibility class", family.unobservableClass)
 		}
 		for _, rule := range family.rules {
+			if rule.warns {
+				if _, ok := pageClassOf(rule.class); ok || alertClassKinds[rule.class] != incidentAlertClass {
+					t.Errorf("%s warns and is no plain incident", rule.class)
+				}
+				continue
+			}
 			ruleClasses[rule.class] = true
 			if _, ok := pageClassOf(rule.class); !ok || alertClassKinds[rule.class] != pageAlertClass {
 				t.Errorf("%s has no page row", rule.class)
