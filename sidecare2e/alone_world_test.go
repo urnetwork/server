@@ -111,6 +111,7 @@ func TestAloneWorld(t *testing.T) {
 			parts = append(parts, edge)
 			internet.services[aloneAuthorityHost] = edge.authority(t)
 			internet.services[aloneSupportHost] = rest.support.Handler()
+			serveAloneEngine(t, ctx, internet)
 			compute := newAloneCompute(t, ctx, world, internet)
 			search = compute.search
 			// what a person connects once (alone_world_service_test.go)
