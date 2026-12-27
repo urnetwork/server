@@ -635,7 +635,7 @@ func TestIdentityNameEndsWithTheMembership(t *testing.T) {
 				t.Fatalf("within the Team: %q, %q", byMember, byOwner)
 			}
 		}
-		if result, err := self.removals.remove(&RemoveNetworkMemberArgs{MemberId: self.members[model.NetworkMemberRoleMember].MemberId}, owner); err != nil || result.Error != nil {
+		if result, err := self.removals.remove(signedRemoval(t, self.members[model.NetworkMemberRoleMember].MemberId, owner), owner); err != nil || result.Error != nil {
 			t.Fatalf("the removal: %v %+v", err, result)
 		}
 		if _, err := signedIn(); err == nil {
