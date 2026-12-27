@@ -424,7 +424,7 @@ func (self *tlsCertSubjectSource) customCaller(ctx context.Context, principal *s
 		if err != nil {
 			return nil, err
 		}
-		identityPublicKey := tlsCertIdentityKey(snapshot, sidecarId)
+		identityPublicKey := tlsCertIdentityKey(snapshot, sidecarId, now)
 		if identityPublicKey == nil {
 			return caller, nil
 		}
@@ -535,7 +535,7 @@ func (self *tlsCertSubjectSource) mailReceiverKey(networkId, receiver sidecar.Id
 	if status != sidecar.AclGateLoaded || checked == nil || checked.Acl != current.Acl || checked.Config != current.Config {
 		return nil
 	}
-	return tlsCertIdentityKey(checked, receiver)
+	return tlsCertIdentityKey(checked, receiver, server.NowUtc())
 }
 
 // TlsCertsDeps.Subject.
@@ -560,7 +560,7 @@ func (self *tlsCertSubjectSource) subject(ctx context.Context, principal *sideca
 	if err != nil {
 		return nil, err
 	}
-	identityPublicKey := tlsCertIdentityKey(snapshot, sidecarId)
+	identityPublicKey := tlsCertIdentityKey(snapshot, sidecarId, now)
 	if identityPublicKey == nil {
 		// no sidecar of the network the projection admits now: granted nothing
 		return &TlsCertSubject{}, nil
@@ -568,7 +568,8 @@ func (self *tlsCertSubjectSource) subject(ctx context.Context, principal *sideca
 	// TLS-M6-03: a Team scope's device holds only its scope's pair, and a member scope's set goes only to its member's
 	// consented devices (owner decisions 40, 58, 126); a scope device is granted nothing for the network's own set
 	scope, scoped := self.scopeOf(snapshot, sidecarId)
-	if scoped && (scope.Label == "" || scope.MemberId != (sidecar.Id{}) && !snapshot.Acl.ConsentedFor(sidecarId, scope.MemberId)) {
+	if scoped && (scope.Label == "" || scope.MemberId != (sidecar.Id{}) && !snapshot.Acl.ConsentedFor(sidecarId, scope.MemberId) &&
+		!snapshot.Acl.EnclavePublishesFor(sidecarId, scope.MemberId, now)) {
 		return &TlsCertSubject{IdentityPublicKey: identityPublicKey}, nil
 	}
 	granted, err := self.granted(snapshot, networkId, sidecarId, scope, scoped, now)
@@ -681,9 +682,10 @@ func (self *tlsCertSubjectSource) state(ctx context.Context, networkId sidecar.I
 
 // The identity key the state admits the sidecar under now, nil for a sidecar
 // it never admitted, has revoked or has parked: its SidecarAdmit's, or the
-// Genesis's for the network's first device.
-func tlsCertIdentityKey(snapshot *sidecar.AclGateSnapshot, sidecarId sidecar.Id) []byte {
-	if !snapshot.Acl.Admitted(sidecarId) {
+// Genesis's for the network's first device. An agents' enclave has it while a
+// publish grant of its own stands.
+func tlsCertIdentityKey(snapshot *sidecar.AclGateSnapshot, sidecarId sidecar.Id, now time.Time) []byte {
+	if !snapshot.Acl.Admitted(sidecarId) && !snapshot.Acl.EnclavePublishes(sidecarId, now) {
 		return nil
 	}
 	view := snapshot.Acl.View()

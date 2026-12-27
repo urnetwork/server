@@ -179,6 +179,12 @@ func exchangeAclAudience(audience string) (sidecar.AclTokenAudience, bool) {
 	return 0, false
 }
 
+// Whether a public name is served with the audience's tokens: its registration
+// at sockets and its certificate at certs.
+func exchangePublishAudience(audience string) bool {
+	return audience == "sockets" || audience == "certs"
+}
+
 // Whether the audience is a hosted store's, evs's or gkm's, which a Community
 // network's local stores stand in for outside a downgrade's grace.
 func exchangeHostedAudience(audience string) bool {
@@ -415,9 +421,11 @@ func (self *ProjectionExchangeScopeSource) Grant(ctx context.Context, request *E
 	}
 	sidecarId := sidecar.Id(*request.SidecarId)
 	// An agents' incarnation can request only evs and gkm scopes on its verified vault. The table below
-	// checks each scope and the tagged subject carries no member identity.
+	// checks each scope and the tagged subject carries no member identity. While a publish grant of its own stands it
+	// may also ask the sockets' and the certificates' services, which hold it to that name.
 	if !exchangeSidecarStanding(state, snapshot.Acl, sidecarId, now) &&
-		!(aclAudience != 0 && snapshot.Acl.HoldsSponsorVault(sidecarId, now)) {
+		!(aclAudience != 0 && snapshot.Acl.HoldsSponsorVault(sidecarId, now)) &&
+		!(exchangePublishAudience(request.Audience) && snapshot.Acl.EnclavePublishes(sidecarId, now)) {
 		return nil, fmt.Errorf("%w: the client's sidecar is not admitted", ErrInvalidGrant)
 	}
 
