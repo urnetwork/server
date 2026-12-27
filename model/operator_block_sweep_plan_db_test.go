@@ -96,6 +96,28 @@ func sweepPlanTestLeaderDays(t testing.TB, raw []byte, leaves []string) (leader 
 	return
 }
 
+// How often a run of a plan read each contract day of `leaves`, by the session's
+// own process and its workers together.
+func sweepPlanTestLoops(raw []byte, leaves []string) map[string]int64 {
+	var plans []map[string]any
+	server.Raise(json.Unmarshal(raw, &plans))
+	loops := map[string]int64{}
+	var inspect func(node map[string]any)
+	inspect = func(node map[string]any) {
+		if relation, _ := node["Relation Name"].(string); slices.Contains(leaves, relation) {
+			count, _ := node["Actual Loops"].(float64)
+			loops[relation] += int64(count)
+		}
+		if children, ok := node["Plans"].([]any); ok {
+			for _, child := range children {
+				inspect(child.(map[string]any))
+			}
+		}
+	}
+	inspect(plans[0]["Plan"].(map[string]any))
+	return loops
+}
+
 // The contract days of `leaves` that a plan reads by anything but one contract
 // id at a time.
 func sweepPlanTestWholeDays(t testing.TB, raw []byte, leaves []string) (whole []string) {
@@ -141,6 +163,10 @@ func sweepPlanTestWholeDays(t testing.TB, raw []byte, leaves []string) (whole []
 //
 // And the parallel workers make the lookups. In a subquery of its own a lookup
 // is left to the session's own process, one contract after the other.
+//
+// A lookup reads the one day that holds its contract. A plan names every day in
+// any case, so the statement is run here and the reads of each day are counted,
+// without workers and with them.
 func TestOperatorBlockSweepsLookUpTheirContracts(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -160,6 +186,7 @@ func TestOperatorBlockSweepsLookUpTheirContracts(t *testing.T) {
 			server.RaisePgResult(conn.Exec(ctx, `RESET random_page_cost`))
 			server.RaisePgResult(conn.Exec(ctx, `RESET effective_cache_size`))
 			server.RaisePgResult(conn.Exec(ctx, `
+				RESET enable_partition_pruning;
 				RESET parallel_setup_cost;
 				RESET parallel_tuple_cost;
 				RESET min_parallel_table_scan_size;
@@ -255,6 +282,41 @@ func TestOperatorBlockSweepsLookUpTheirContracts(t *testing.T) {
 			problems = append(problems, fmt.Sprintf("planned for any values it reads all of %v", whole))
 		}
 
+		// the reads of the days when the statement runs: one of the newest day
+		// for each sweep, and none of an older day
+		newest := server.ContractPartitionName("transfer_contract", newDay)
+		runLoops := func(sql string) map[string]int64 {
+			t.Helper()
+			var raw []byte
+			server.Raise(conn.QueryRow(ctx, `EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) `+sql, windowStart, windowEnd, oldDay).Scan(&raw))
+			loops := sweepPlanTestLoops(raw, leaves)
+			if len(loops) != len(leaves) {
+				t.Fatalf("the run names %d of %d contract days", len(loops), len(leaves))
+			}
+			return loops
+		}
+		oldLoops := func(loops map[string]int64) (count int64) {
+			for relation, relationLoops := range loops {
+				if relation != newest {
+					count += relationLoops
+				}
+			}
+			return
+		}
+		requireOneDay := func(workers string) {
+			t.Helper()
+			if loops := runLoops(operatorBlockPointsSweepSql); 0 < oldLoops(loops) || loops[newest] != sweepPlanTestSweeps {
+				problems = append(problems, fmt.Sprintf("%s it reads the contract days %v times for %d sweeps of %s", workers, loops, sweepPlanTestSweeps, newest))
+			}
+		}
+		server.RaisePgResult(conn.Exec(ctx, `SET max_parallel_workers_per_gather = 0`))
+		requireOneDay("without workers")
+		server.RaisePgResult(conn.Exec(ctx, `SET enable_partition_pruning = off`))
+		if loops := runLoops(operatorBlockPointsSweepSql); oldLoops(loops) == 0 {
+			t.Fatalf("without pruning a run still reads one day alone, %v, so this test shows nothing", loops)
+		}
+		server.RaisePgResult(conn.Exec(ctx, `RESET enable_partition_pruning`))
+
 		// workers cost nothing here, as for a window with far more sweeps
 		server.RaisePgResult(conn.Exec(ctx, `
 			SET parallel_setup_cost = 0;
@@ -275,6 +337,7 @@ func TestOperatorBlockSweepsLookUpTheirContracts(t *testing.T) {
 		if leader, parallel := explainLeader(operatorBlockPointsSweepSql); !parallel || 0 < len(leader) {
 			problems = append(problems, fmt.Sprintf("the session's own process alone looks up the contracts of %v (parallel %t)", leader, parallel))
 		}
+		requireOneDay("with workers")
 		if 0 < len(problems) {
 			t.Fatalf("the operator block sweeps do not look up their contracts: %s", strings.Join(problems, "; "))
 		}
