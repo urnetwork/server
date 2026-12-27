@@ -138,7 +138,8 @@ func GetSmtpStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 // GET /smtp/reports?since=<unix ms>[&cursor=<the last page's>]: model.SmtpReportsResult, to a sidecar of the
-// network that §8 grants read on the repo holding the network mail key.
+// network that §8 grants read on the repo holding the network mail key, and without the sealed copies to any sidecar of
+// a network that keeps its own log.
 func GetSmtpReports(w http.ResponseWriter, r *http.Request) {
 	if !server.SidecarMg5Linked() || !server.SidecarMg9Linked() {
 		server.WriteGateClosed(w, 0)
@@ -160,7 +161,7 @@ func GetSmtpReports(w http.ResponseWriter, r *http.Request) {
 		if gate == nil {
 			return nil, router.PrivateCause(http.StatusServiceUnavailable, "The reports cannot be read right now.", errors.New("no §8 check is installed"))
 		}
-		allowed, err := gate.MayReadReports(ctx, networkId, sidecarId, server.NowUtc())
+		allowed, sealed, err := gate.MayReadReports(ctx, networkId, sidecarId, server.NowUtc())
 		if err != nil {
 			return nil, router.PrivateCause(http.StatusServiceUnavailable, "The reports cannot be read right now.", err)
 		}
@@ -170,6 +171,11 @@ func GetSmtpReports(w http.ResponseWriter, r *http.Request) {
 		page, err := model.GetSmtpReportsPage(ctx, networkId, time.UnixMilli(sinceMs), query.Get("cursor"), model.DefaultSmtpApiSettings())
 		if err != nil {
 			return nil, smtpRouteError(err, "The reports cannot be read right now.")
+		}
+		if !sealed {
+			for _, complaint := range page.Complaints {
+				complaint.SealedReport = nil
+			}
 		}
 		return page, nil
 	}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	operator "github.com/urnetwork/operator-core"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	sidecarcontroller "github.com/urnetwork/sidecar/controller"
@@ -21,64 +22,253 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// A payer's network whose Stripe is the fake one: a personal network, or a Team with its seats paid.
+type testComputePaygoStand struct {
+	tb       testing.TB
+	ctx      context.Context
+	env      operator.Env
+	instance *ComputeServerStripe
+	rail     *computetest.FakeStripe
+	// Stripe's
+	clock *sidecartest.FakeClock
+	// the service's
+	envClock  *sidecartest.FakeClock
+	close     func()
+	networkId server.Id
+	payer     server.Id
+	account   *ComputeStripePaygoAccount
+	seats     int64
+	recipient string
+}
+
+func newTestComputePaygoStand(tb testing.TB, team bool) *testComputePaygoStand {
+	tb.Helper()
+	instance, _, env := newTestComputeRenew(tb)
+	ctx := context.Background()
+	serviceClock, err := env.Clock()
+	if err != nil {
+		tb.Fatal(err)
+	}
+	clock := sidecartest.NewFakeClock(serviceClock.Now().Add(-time.Hour))
+	stores, err := computetest.NewFakeStores(&computetest.FakeStoresArgs{Seed: "paygo", Clock: clock})
+	if err != nil {
+		tb.Fatal(err)
+	}
+	rail := stores.Stripe
+	instance.settings.ApiUrl = rail.Url()
+	instance.deps.ApiKey = func() (string, error) { return rail.ApiKey(), nil }
+	instance.deps.Config = func() (*ComputeStripeConfig, error) {
+		return &ComputeStripeConfig{ProductId: "prod_test_compute", SuccessUrl: "https://ur.example/success", CancelUrl: "https://ur.example/cancel",
+			Paygo: ComputeStripePaygoConfig{SuccessUrl: "https://ur.example/app/account/compute?checkout=complete", CancelUrl: "https://ur.example/app/account/compute?checkout=cancel", TestOnly: true, PriceId: "price_test_compute_block", TeamPriceId: "price_test_team_compute_block", MeterId: "mtr_test_compute_blocks", EventName: "compute_blocks"}}, nil
+	}
+	networkId, payer := server.NewId(), server.NewId()
+	InstallComputeNotices()
+	recipient := model.Testing_CreateNetwork(ctx, networkId, "meter-"+networkId.String()[24:], payer)
+	testComputeSpendableOnce.Do(func() {
+		sidecarcontroller.RegisterComputeSpendableService("controller_test_spendable", testComputeSpendableSale)
+	})
+	testComputeSpendableSale.open(networkId)
+	customer, err := instance.ComputeStripeCustomer(ctx, networkId, payer)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	account := &ComputeStripePaygoAccount{}
+	seats := int64(0)
+	if team {
+		seats = 7
+		account.CustomerId = customer
+		account.SubscriptionId = rail.OpenPaygo(customer, networkId.String(), seats)
+	} else {
+		rail.OpenPaygo(customer, "", 0)
+	}
+	instance.deps.PaygoAccount = func(ctx context.Context, network server.Id, member server.Id) (*ComputeStripePaygoAccount, error) {
+		if network != networkId || member != payer {
+			tb.Fatal("setup changed payer")
+		}
+		return account, nil
+	}
+	return &testComputePaygoStand{
+		tb: tb, ctx: ctx, env: env, instance: instance, rail: rail, clock: clock, envClock: serviceClock.(*sidecartest.FakeClock), close: stores.Close,
+		networkId: networkId, payer: payer, account: account, seats: seats, recipient: recipient,
+	}
+}
+
+// Pay as you go as its page reads it.
+func (self *testComputePaygoStand) read() *sidecarmodel.ComputePaygo {
+	self.tb.Helper()
+	state, err := sidecarcontroller.ComputePaygoOf(self.env, self.ctx, self.instance.deps.Ledger, self.networkId)
+	if err != nil {
+		self.tb.Fatal(err)
+	}
+	return state
+}
+
+// Opens the page of a setup up to cap, now, and finishes it after that time: the event as Stripe delivers it, the
+// same at every delivery.
+func (self *testComputePaygoStand) finishSetup(cap int64, after time.Duration) *StripeWebhookArgs {
+	self.tb.Helper()
+	change := &sidecarcontroller.ComputePaygoChange{NetworkId: self.networkId, MemberId: self.payer, On: true, CapNanoUsd: cap}
+	if url, err := sidecarcontroller.ComputePaygoSet(self.env, self.ctx, self.instance.deps.Ledger, change, self.instance); err != nil || url == "" {
+		self.tb.Fatalf("setup %q %v", url, err)
+	}
+	if err := self.rail.CompletePaygo(); err != nil {
+		self.tb.Fatal(err)
+	}
+	event := &StripeWebhookArgs{}
+	if err := json.Unmarshal(self.rail.Events().Last("checkout.session.completed").Body, event); err != nil {
+		self.tb.Fatal(err)
+	}
+	event.Created = self.envClock.Now().Add(after).Unix()
+	return event
+}
+
+// Two of Stripe's pages are open, and both are finished. The one that comes first counts. The other can never be
+// used, so every delivery of it is answered, changes nothing, and the network's page says why it isn't used, until
+// the person opens a new one.
+func TestComputePaygoSecondSetupIsAnsweredAndTold(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		stand := newTestComputePaygoStand(tb, false)
+		defer stand.close()
+		block := stand.instance.deps.Ledger.PaygoBlockNanoUsd
+		deliver := func(event *StripeWebhookArgs) {
+			tb.Helper()
+			for range 3 {
+				if handled, result, err := stand.instance.Webhook(stand.ctx, event); !handled || result == nil || err != nil {
+					tb.Fatalf("handled=%t %+v %v", handled, result, err)
+				}
+			}
+		}
+		check := func(name string, state sidecarmodel.ComputePaygoState, cap int64, refusal sidecarmodel.ComputePaygoRefusal) {
+			tb.Helper()
+			if row := stand.read(); row.State != state || row.CapNanoUsd != cap || row.SetupRefused != refusal {
+				tb.Fatalf("%s: %+v", name, row)
+			}
+		}
+
+		other := stand.finishSetup(4*block, 3*time.Minute)
+		first := stand.finishSetup(3*block, 2*time.Minute)
+		deliver(first)
+		check("the first", sidecarmodel.ComputePaygoStateOn, 3*block, sidecarmodel.ComputePaygoRefusalNone)
+		deliver(other)
+		check("the other one", sidecarmodel.ComputePaygoStateOn, 3*block, sidecarmodel.ComputePaygoRefusalChanged)
+		deliver(first)
+		check("the first again", sidecarmodel.ComputePaygoStateOn, 3*block, sidecarmodel.ComputePaygoRefusalChanged)
+
+		// a card that Stripe names no fingerprint of can't be counted to a payer
+		stand.envClock.Advance(10 * time.Minute)
+		third := stand.finishSetup(5*block, time.Minute)
+		check("a new page is open", sidecarmodel.ComputePaygoStateOn, 3*block, sidecarmodel.ComputePaygoRefusalNone)
+		stand.rail.LosePaygoFingerprint(true)
+		deliver(third)
+		check("no card to bill", sidecarmodel.ComputePaygoStateOn, 3*block, sidecarmodel.ComputePaygoRefusalCard)
+		stand.rail.LosePaygoFingerprint(false)
+
+		// turned off, it is told no longer, and a page from before never turns it on again
+		stand.envClock.Advance(10 * time.Minute)
+		stale := stand.finishSetup(6*block, 2*time.Minute)
+		stand.envClock.Advance(time.Minute)
+		off := &sidecarcontroller.ComputePaygoChange{NetworkId: stand.networkId, MemberId: stand.payer}
+		if _, err := sidecarcontroller.ComputePaygoSet(stand.env, stand.ctx, stand.instance.deps.Ledger, off, nil); err != nil {
+			tb.Fatal(err)
+		}
+		check("off", sidecarmodel.ComputePaygoStateOff, 3*block, sidecarmodel.ComputePaygoRefusalNone)
+		deliver(stale)
+		check("a page from before it was turned off", sidecarmodel.ComputePaygoStateOff, 3*block, sidecarmodel.ComputePaygoRefusalChanged)
+	})
+}
+
+// The network became a Team while the page was open, or the page isn't one of ours: answered, and nothing is set up.
+func TestComputePaygoSetupOfAnotherPlanIsAnswered(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		stand := newTestComputePaygoStand(tb, false)
+		defer stand.close()
+		block := stand.instance.deps.Ledger.PaygoBlockNanoUsd
+		event := stand.finishSetup(3*block, time.Minute)
+		personal := *stand.account
+		*stand.account = ComputeStripePaygoAccount{CustomerId: "cus_team", SubscriptionId: "sub_team"}
+		foreign := *event
+		foreign.Data = &StripeEventData{Object: bytes.Replace(event.Data.Object, []byte(stand.payer.String()), []byte("nobody"), 1)}
+		for _, test := range []struct {
+			event   *StripeWebhookArgs
+			refusal sidecarmodel.ComputePaygoRefusal
+		}{{&foreign, sidecarmodel.ComputePaygoRefusalNone}, {event, sidecarmodel.ComputePaygoRefusalChanged}} {
+			for range 2 {
+				if handled, _, err := stand.instance.Webhook(stand.ctx, test.event); !handled || err != nil {
+					tb.Fatalf("handled=%t %v", handled, err)
+				}
+			}
+			if row := stand.read(); row.State != sidecarmodel.ComputePaygoStateOff || row.SetupRefused != test.refusal {
+				tb.Fatalf("want %q: %+v", test.refusal, row)
+			}
+		}
+		if sub, _, _, _ := stand.rail.PaygoUsage(); sub != "" {
+			tb.Fatalf("a subscription %q was made", sub)
+		}
+
+		// a payer who may not buy now may again later: this one fails, and Stripe repeats it until it counts
+		*stand.account = personal
+		event = stand.finishSetup(3*block, 2*time.Minute)
+		account := stand.instance.deps.PaygoAccount
+		stand.instance.deps.PaygoAccount = func(context.Context, server.Id, server.Id) (*ComputeStripePaygoAccount, error) {
+			return nil, sidecarcontroller.ErrComputePaygoUnavailable
+		}
+		if handled, _, err := stand.instance.Webhook(stand.ctx, event); !handled || !errors.Is(err, sidecarcontroller.ErrComputePaygoUnavailable) {
+			tb.Fatalf("handled=%t %v", handled, err)
+		}
+		stand.instance.deps.PaygoAccount = account
+		if handled, _, err := stand.instance.Webhook(stand.ctx, event); !handled || err != nil || stand.read().State != sidecarmodel.ComputePaygoStateOn {
+			tb.Fatalf("handled=%t %v", handled, err)
+		}
+	})
+}
+
+// A person who ended the subscription on Stripe's own page can turn pay as you go on again: the ended one never bills
+// any more, so the next setup starts another.
+func TestComputePaygoAfterItsSubscriptionEnded(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		stand := newTestComputePaygoStand(tb, false)
+		defer stand.close()
+		block := stand.instance.deps.Ledger.PaygoBlockNanoUsd
+		deliver := func(event *StripeWebhookArgs, want sidecarmodel.ComputePaygoState) {
+			tb.Helper()
+			for range 2 {
+				if handled, _, err := stand.instance.Webhook(stand.ctx, event); !handled || err != nil {
+					tb.Fatalf("handled=%t %v", handled, err)
+				}
+			}
+			if row := stand.read(); row.State != want || row.SetupRefused != sidecarmodel.ComputePaygoRefusalNone {
+				tb.Fatalf("want %v: %+v", want, row)
+			}
+		}
+		deliver(stand.finishSetup(3*block, time.Minute), sidecarmodel.ComputePaygoStateOn)
+		first, _, _, _ := stand.rail.PaygoUsage()
+		if err := stand.rail.EndPaygo(); err != nil {
+			tb.Fatal(err)
+		}
+		ended := &StripeWebhookArgs{}
+		if err := json.Unmarshal(stand.rail.Events().Last("customer.subscription.deleted").Body, ended); err != nil {
+			tb.Fatal(err)
+		}
+		deliver(ended, sidecarmodel.ComputePaygoStateOff)
+		stand.envClock.Advance(10 * time.Minute)
+		deliver(stand.finishSetup(3*block, time.Minute), sidecarmodel.ComputePaygoStateOn)
+		if second, _, _, _ := stand.rail.PaygoUsage(); first == "" || second == "" || second == first {
+			tb.Fatalf("subscriptions %q and %q", first, second)
+		}
+		// the ended one's late event ends nothing
+		deliver(ended, sidecarmodel.ComputePaygoStateOn)
+	})
+}
+
 // Setup, a metered event, invoice retries and a final failure through Stripe's
 // actual HTTP adapter. Team seat invoices keep going through the Team branch.
 func testComputePaygoSubscription(t *testing.T, team bool, first string, terminal string) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
-		instance, _, env := newTestComputeRenew(tb)
-		ctx := context.Background()
-		serviceClock, err := env.Clock()
-		if err != nil {
-			tb.Fatal(err)
-		}
-		clock := sidecartest.NewFakeClock(serviceClock.Now().Add(-time.Hour))
-		stores, err := computetest.NewFakeStores(&computetest.FakeStoresArgs{Seed: "paygo", Clock: clock})
-		if err != nil {
-			tb.Fatal(err)
-		}
-		defer stores.Close()
-		rail := stores.Stripe
-		instance.settings.ApiUrl = rail.Url()
-		instance.deps.ApiKey = func() (string, error) { return rail.ApiKey(), nil }
-		instance.deps.Config = func() (*ComputeStripeConfig, error) {
-			return &ComputeStripeConfig{ProductId: "prod_test_compute", SuccessUrl: "https://ur.example/success", CancelUrl: "https://ur.example/cancel",
-				Paygo: ComputeStripePaygoConfig{SuccessUrl: "https://ur.example/app/account/compute?checkout=complete", CancelUrl: "https://ur.example/app/account/compute?checkout=cancel", TestOnly: true, PriceId: "price_test_compute_block", TeamPriceId: "price_test_team_compute_block", MeterId: "mtr_test_compute_blocks", EventName: "compute_blocks"}}, nil
-		}
-		networkId, payer := server.NewId(), server.NewId()
-		InstallComputeNotices()
-		recipient := model.Testing_CreateNetwork(ctx, networkId, "meter-"+networkId.String()[24:], payer)
-		testComputeSpendableOnce.Do(func() {
-			sidecarcontroller.RegisterComputeSpendableService("controller_test_spendable", testComputeSpendableSale)
-		})
-		testComputeSpendableSale.open(networkId)
-		customer, err := instance.ComputeStripeCustomer(ctx, networkId, payer)
-		if err != nil {
-			tb.Fatal(err)
-		}
-		account := &ComputeStripePaygoAccount{}
-		seats := int64(0)
-		if team {
-			seats = 7
-			account.CustomerId = customer
-			account.SubscriptionId = rail.OpenPaygo(customer, networkId.String(), seats)
-		} else {
-			rail.OpenPaygo(customer, "", 0)
-		}
-		instance.deps.PaygoAccount = func(ctx context.Context, network server.Id, member server.Id) (*ComputeStripePaygoAccount, error) {
-			if network != networkId || member != payer {
-				tb.Fatal("setup changed payer")
-			}
-			return account, nil
-		}
-		settings := instance.deps.Ledger
-		read := func() *sidecarmodel.ComputePaygo {
-			tb.Helper()
-			state, err := sidecarcontroller.ComputePaygoOf(env, ctx, settings, networkId)
-			if err != nil {
-				tb.Fatal(err)
-			}
-			return state
-		}
+		stand := newTestComputePaygoStand(tb, team)
+		defer stand.close()
+		ctx, env, instance, rail, clock, settings := stand.ctx, stand.env, stand.instance, stand.rail, stand.clock, stand.instance.deps.Ledger
+		networkId, payer, account, seats, recipient := stand.networkId, stand.payer, stand.account, stand.seats, stand.recipient
+		read := stand.read
 		change := &sidecarcontroller.ComputePaygoChange{NetworkId: networkId, MemberId: payer, On: true, CapNanoUsd: 3 * settings.PaygoBlockNanoUsd}
 		url, err := sidecarcontroller.ComputePaygoSet(env, ctx, settings, change, instance)
 		if err != nil || url == "" || read().State != sidecarmodel.ComputePaygoStateOff {
@@ -212,7 +402,7 @@ func testComputePaygoSubscription(t *testing.T, team bool, first string, termina
 			}
 		}
 		deliver(first, !team)
-		if first == "invoice.payment_failed" {
+		if first == "invoice.payment_failed" || first == "invoice.payment_action_required" {
 			if read().State != sidecarmodel.ComputePaygoStateSuspended {
 				tb.Fatal("failed invoice did not suspend the meter")
 			}
@@ -231,7 +421,7 @@ func testComputePaygoSubscription(t *testing.T, team bool, first string, termina
 		}
 		checkMail(0)
 		// Paid, voided and finally failed invoices cannot resume collection.
-		for _, kind := range []string{terminal, "invoice.payment_failed"} {
+		for _, kind := range []string{terminal, "invoice.payment_failed", "invoice.payment_action_required"} {
 			if err := rail.InvoicePaygo(invoiceId, kind, 1); err != nil {
 				tb.Fatal(err)
 			}
@@ -278,6 +468,11 @@ func TestComputePaygoInvoiceRetryPaid(t *testing.T) {
 // No retry notice after the meter has already been paid.
 func TestComputePaygoPaidBeforeFailure(t *testing.T) {
 	testComputePaygoSubscription(t, false, "invoice.paid", "invoice.paid")
+}
+
+// An invoice that waits for the payer to confirm it with their bank is unpaid, though no attempt of it failed.
+func TestComputePaygoInvoiceWaitingOnTheBank(t *testing.T) {
+	testComputePaygoSubscription(t, false, "invoice.payment_action_required", "invoice.paid")
 }
 
 // A final loss first reverses its block without promising a retry.

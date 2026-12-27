@@ -6,16 +6,19 @@ package sidecare2e
 // (alone_world_test.go): what taskworker does beside api, the company that takes a Team's payment, and days that pass.
 //
 // Nothing here approves, lets in or changes a role. A recovery counts because its 72 hours are over and taskworker looks at
-// it then, and a Team has its plan because somebody who bought it in an app has paid.
+// it then, and a Team has its plan because somebody who bought it in an app has paid, which our server hears from the company.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -26,6 +29,7 @@ import (
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/task"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
 // Lets days pass for this process, nil in a build without the tag sidecar_alone_days (alone_world_days_test.go).
@@ -41,17 +45,37 @@ const (
 type alonePeople struct {
 	stateLock sync.Mutex
 	// days that have passed since the server started
-	days int
-	// the networks for which somebody opened the payment page of a Team
-	bought map[server.Id]bool
+	days  int
+	world *World
+	// the last payment page of a Team that somebody opened for each network
+	plans map[server.Id]*aloneTeamPlan
+	// what the company signs its messages with
+	secret string
 	// where the company of a Team's payment stands
 	companyUrl string
 }
 
+// In every id that the company gives a Team's plan.
+const aloneTeamMark = "_aloneteam_"
+
+// A Team's plan at the company, from its payment page on.
+type aloneTeamPlan struct {
+	id         string
+	customerId string
+	metadata   map[string]string
+	// the seats beside the first ones, which are bought together
+	seats      int
+	start, end time.Time
+	status     string
+}
+
 func newAlonePeople(t testing.TB, world *World) *alonePeople {
 	t.Helper()
-	people := &alonePeople{bought: map[server.Id]bool{}}
+	people := &alonePeople{world: world, plans: map[server.Id]*aloneTeamPlan{}, secret: "whsec_alone"}
 	t.Cleanup(installSite1DeviceGrant(t))
+	// what a Team costs at the release, by the month (owner decision 911), and what each seat adds to
+	t.Cleanup(model.Testing_SetTeamPrices(model.Testing_TeamPrices{BaseUsd: aloneTeamCents / 100, SeatUsd: aloneTeamCents / 100, IncludedSeats: 3,
+		SeatQuotas: []string{"data", "storage", "smtp_connections_per_day", "dns_entries", "tls_endpoints"}}))
 	t.Cleanup(worldInstallTeamLimits(DefaultWorldTeamSidecarLimits()))
 	t.Cleanup(worldInstallTeamData(DefaultWorldTeamSettings().GrantDataByteCount))
 	people.sellTeams(t)
@@ -133,14 +157,48 @@ team_prices:
 			http.Error(w, "not a Team's payment page", http.StatusBadRequest)
 			return
 		}
+		seats, _ := strconv.Atoi(r.PostForm.Get("line_items[1][quantity]"))
+		start := server.NowUtc().Truncate(time.Second)
+		plan := &aloneTeamPlan{id: "sub" + aloneTeamMark + server.NewId().String(), customerId: r.PostForm.Get("customer"),
+			metadata: aloneMetadata(r.PostForm, "subscription_data["), seats: seats, start: start, end: start.AddDate(0, 1, 0), status: "incomplete"}
+		// the first period is a short one, up to the hour that the months begin at
+		if anchor, err := strconv.ParseInt(r.PostForm.Get("subscription_data[billing_cycle_anchor]"), 10, 64); err == nil {
+			plan.end = time.Unix(anchor, 0).UTC()
+		}
 		self.stateLock.Lock()
-		self.bought[networkId] = true
+		self.plans[networkId] = plan
 		self.stateLock.Unlock()
-		id := "cs_" + server.NewId().String()
+		id := "cs" + aloneTeamMark + server.NewId().String()
 		write(w, map[string]any{
 			"id": id, "object": "checkout.session", "status": "open", "mode": "subscription", "ui_mode": "hosted",
 			"url": "https://checkout.stripe.example/c/" + id, "metadata": map[string]string{"team": "1"}, "client_reference_id": networkId.String(),
 		})
+	})
+	of := func(id string) *aloneTeamPlan {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		for _, plan := range self.plans {
+			if plan.id == id || plan.invoiceId() == id {
+				return plan
+			}
+		}
+		return nil
+	}
+	mux.HandleFunc("GET /v1/subscriptions/{id}", func(w http.ResponseWriter, r *http.Request) {
+		plan := of(r.PathValue("id"))
+		if plan == nil {
+			http.NotFound(w, r)
+			return
+		}
+		write(w, plan.subscription())
+	})
+	mux.HandleFunc("GET /v1/invoices/{id}", func(w http.ResponseWriter, r *http.Request) {
+		plan := of(r.PathValue("id"))
+		if plan == nil || plan.status == "incomplete" {
+			http.NotFound(w, r)
+			return
+		}
+		write(w, plan.invoice())
 	})
 	company := httptest.NewServer(mux)
 	t.Cleanup(company.Close)
@@ -157,16 +215,78 @@ team_prices:
 	t.Cleanup(restore)
 }
 
-// The payment of a Team that its Owner opened the payment page for has arrived.
+func (self *aloneTeamPlan) invoiceId() string {
+	return "in" + strings.TrimPrefix(self.id, "sub")
+}
+
+func (self *aloneTeamPlan) subscription() map[string]any {
+	item := func(id string, priceId string, quantity int) any {
+		return map[string]any{"id": id + self.id, "object": "subscription_item", "quantity": quantity, "current_period_start": self.start.Unix(),
+			"current_period_end": self.end.Unix(), "price": map[string]any{"id": priceId, "object": "price", "unit_amount": aloneTeamCents, "currency": "usd"}}
+	}
+	items := []any{item("si_first_", aloneTeamSeatsPrice, 1)}
+	if 0 < self.seats {
+		items = append(items, item("si_further_", aloneTeamSeatPrice, self.seats))
+	}
+	return map[string]any{"id": self.id, "object": "subscription", "status": self.status, "customer": self.customerId, "metadata": self.metadata,
+		"current_period_start": self.start.Unix(), "current_period_end": self.end.Unix(), "latest_invoice": self.invoiceId(), "items": aloneList(items)}
+}
+
+// The first invoice, for the short first period at its share of a month's price.
+func (self *aloneTeamPlan) invoice() map[string]any {
+	share := func(cents int) int {
+		return max(1, int(time.Duration(cents)*self.end.Sub(self.start)/self.end.AddDate(0, 1, 0).Sub(self.end)))
+	}
+	line := func(id string, priceId string, quantity int) any {
+		return map[string]any{"id": id + self.id, "object": "line_item", "type": "subscription", "subscription": self.id, "amount": share(aloneTeamCents * quantity),
+			"quantity": quantity, "currency": "usd", "price": map[string]any{"id": priceId}, "period": map[string]int64{"start": self.start.Unix(), "end": self.end.Unix()}}
+	}
+	cents, lines := share(aloneTeamCents), []any{line("il_first_", aloneTeamSeatsPrice, 1)}
+	if 0 < self.seats {
+		cents, lines = cents+share(aloneTeamCents*self.seats), append(lines, line("il_further_", aloneTeamSeatPrice, self.seats))
+	}
+	return map[string]any{"id": self.invoiceId(), "object": "invoice", "status": "paid", "paid": true, "billing_reason": "subscription_create", "currency": "usd",
+		"amount_paid": cents, "total": cents, "created": self.start.Unix(), "customer": map[string]any{"id": self.customerId, "object": "customer"},
+		"subscription": self.subscription(), "lines": aloneList(lines)}
+}
+
+// The payment on the page that a Team's Owner opened has arrived: the company tells our server of it, signed, as it tells of
+// any other, and our server makes the plan of it.
 func (self *alonePeople) paid(ctx context.Context, networkId server.Id) error {
 	self.stateLock.Lock()
-	bought := self.bought[networkId]
-	delete(self.bought, networkId)
-	self.stateLock.Unlock()
-	if !bought {
+	plan, secret := self.plans[networkId], self.secret
+	if plan == nil || plan.status != "incomplete" {
+		self.stateLock.Unlock()
 		return errors.New("nobody opened the payment page for this Team")
 	}
-	return worldGrantTeamTier(ctx, networkId, DefaultWorldTeamSettings().GrantPeriod)
+	plan.status = "active"
+	self.stateLock.Unlock()
+	invoice := plan.invoice()
+	invoice["customer"], invoice["subscription"] = plan.customerId, plan.id
+	body, err := json.Marshal(map[string]any{"id": "evt" + aloneTeamMark + server.NewId().String(), "object": "event", "type": "invoice.paid",
+		"created": plan.start.Unix(), "data": map[string]any{"object": invoice}})
+	if err != nil {
+		return err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, self.world.apiOrigin()+"/pay/stripe", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Stripe-Signature", computetest.FakeStripeSignature(server.NowUtc(), body, secret))
+	response, err := self.world.apiClient().Do(request)
+	if err != nil {
+		return err
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		said, _ := io.ReadAll(io.LimitReader(response.Body, 1024))
+		return fmt.Errorf("our server doesn't take the word that the Team is paid: %d: %s", response.StatusCode, said)
+	}
+	if tier := model.NetworkTierOf(ctx, networkId); tier != model.NetworkTierTeam {
+		return fmt.Errorf("network %s is %s after its Team was paid", networkId, tier)
+	}
+	return nil
 }
 
 // The control's part about other people and devices.

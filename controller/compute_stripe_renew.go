@@ -40,6 +40,8 @@ package controller
 //	                                       (compute_plan_stores.go), acknowledged: it sold no month
 //	invoice.payment_failed of a plan       the billing contacts told and the tier in its retry
 //	                                       (ComputeMonthlyPaymentFailed); Stripe's billing retry follows
+//	invoice.payment_action_required        the same for a renewal that waits for the payer to confirm it with their bank
+//	                                       (monthlyUnconfirmed); that of a first month or a change acknowledged
 //	invoice.voided, .marked_uncollectible  acknowledged, so Pro's dunning never reads a compute invoice
 //	customer.subscription.deleted          monthly off and the tier ended (ComputeMonthlyEnded)
 //
@@ -596,7 +598,7 @@ func (self *ComputeServerStripe) renewWebhook(ctx context.Context, event *Stripe
 			return false, nil
 		}
 		return true, self.monthlySubscribed(ctx, event.Data.Object)
-	case "invoice.paid", "invoice.payment_failed", "invoice.voided", "invoice.marked_uncollectible":
+	case "invoice.paid", "invoice.payment_failed", "invoice.payment_action_required", "invoice.voided", "invoice.marked_uncollectible":
 		invoice := &computeStripeInvoiceObject{}
 		if err := json.Unmarshal(event.Data.Object, invoice); err != nil || invoice.Parent == nil || invoice.Parent.SubscriptionDetails == nil {
 			return false, nil
@@ -615,6 +617,8 @@ func (self *ComputeServerStripe) renewWebhook(ctx context.Context, event *Stripe
 			return true, self.monthlyPaid(ctx, invoice, subscriptionId)
 		case "invoice.payment_failed":
 			return true, sidecarcontroller.ComputeMonthlyPaymentFailed(self.deps.Env(), ctx, self.deps.Ledger, subscriptionId, invoice.Id)
+		case "invoice.payment_action_required":
+			return true, self.monthlyUnconfirmed(ctx, invoice, subscriptionId)
 		}
 		return true, nil
 	case "customer.subscription.deleted":
@@ -802,6 +806,27 @@ func computeStripeInvoicePeriod(invoice *computeStripeInvoiceObject) (time.Time,
 	return time.Unix(start, 0).UTC(), time.Unix(end, 0).UTC(), amount
 }
 
+// invoice.payment_action_required of a tier (see the file header). The payer confirms a first month or a change where
+// they bought it. A renewal they aren't there for, and it is unpaid until they confirm it: as a failed one, unless it
+// was paid since.
+func (self *ComputeServerStripe) monthlyUnconfirmed(ctx context.Context, invoice *computeStripeInvoiceObject, subscriptionId string) error {
+	if invoice.BillingReason != stripeBillingReasonSubscriptionCycle {
+		return nil
+	}
+	client, err := self.client()
+	if err != nil {
+		return err
+	}
+	current, err := client.V1Invoices.Retrieve(ctx, invoice.Id, nil)
+	if err != nil {
+		return fmt.Errorf("compute stripe: the unconfirmed invoice %s: %w", invoice.Id, err)
+	}
+	if current.Status != stripe.InvoiceStatusOpen {
+		return nil
+	}
+	return sidecarcontroller.ComputeMonthlyPaymentFailed(self.deps.Env(), ctx, self.deps.Ledger, subscriptionId, invoice.Id)
+}
+
 // invoice.paid of a tier (see the file header).
 func (self *ComputeServerStripe) monthlyPaid(ctx context.Context, invoice *computeStripeInvoiceObject, subscriptionId string) error {
 	env := self.deps.Env()
@@ -885,6 +910,8 @@ func (self *ComputeServerStripe) monthlyPaid(ctx context.Context, invoice *compu
 		if err != nil {
 			return err
 		}
+		// a renewal of Pro that failed before the move is owed no more, and nothing of Pro's reads this subscription again
+		stripeResolveSubscriptionPaymentFailuresFunc(ctx, subscriptionId, model.StripeInvoicePaymentFailureResolveSubscriptionEnded, stripeDunningNow())
 	}
 	_, _, err = sidecarcontroller.ComputeMonthlyGrant(env, ctx, self.deps.Ledger, &sidecarcontroller.ComputeMonthlyGrantRequest{
 		NetworkId: renewal.networkId, PaymentIntentId: paymentRef, Tier: renewal.tier, AmountNanoUsd: amount, PayerHash: payerHash,

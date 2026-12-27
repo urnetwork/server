@@ -29,27 +29,23 @@ func TestPlansSoldByWhoHoldsTheLog(t *testing.T) {
 		if _, err := AdvanceNetworkAclHead(ctx, withUs, 3, chain[:], false); err != nil {
 			t.Fatal(err)
 		}
-		for _, rule := range []bool{false, true} {
-			restore := Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: rule})
-			for _, sale := range []struct {
-				name      string
-				networkId server.Id
-				plan      NetworkPlanSale
-				refused   bool
-			}{
-				{name: "a compute plan, no device", networkId: noDevice, plan: NetworkPlanSaleCompute},
-				{name: "a Team, no device", networkId: noDevice, plan: NetworkPlanSaleTeam},
-				{name: "a compute plan, the log at home", networkId: atHome, plan: NetworkPlanSaleCompute, refused: !rule},
-				{name: "a Team, the log at home", networkId: atHome, plan: NetworkPlanSaleTeam, refused: true},
-				{name: "a compute plan, the log with us", networkId: withUs, plan: NetworkPlanSaleCompute},
-				{name: "a Team, the log with us", networkId: withUs, plan: NetworkPlanSaleTeam},
-			} {
-				err := NetworkPlanSaleCheck(ctx, sale.networkId, sale.plan)
-				if errors.Is(err, ErrNetworkPlanSaleOwnStorage) != sale.refused || !sale.refused && err != nil {
-					t.Errorf("%s, the rule %t: %v", sale.name, rule, err)
-				}
+		for _, sale := range []struct {
+			name      string
+			networkId server.Id
+			plan      NetworkPlanSale
+			refused   bool
+		}{
+			{name: "a compute plan, no device", networkId: noDevice, plan: NetworkPlanSaleCompute},
+			{name: "a Team, no device", networkId: noDevice, plan: NetworkPlanSaleTeam},
+			{name: "a compute plan, the log at home", networkId: atHome, plan: NetworkPlanSaleCompute},
+			{name: "a Team, the log at home", networkId: atHome, plan: NetworkPlanSaleTeam, refused: true},
+			{name: "a compute plan, the log with us", networkId: withUs, plan: NetworkPlanSaleCompute},
+			{name: "a Team, the log with us", networkId: withUs, plan: NetworkPlanSaleTeam},
+		} {
+			err := NetworkPlanSaleCheck(ctx, sale.networkId, sale.plan)
+			if errors.Is(err, ErrNetworkPlanSaleOwnStorage) != sale.refused || !sale.refused && err != nil {
+				t.Errorf("%s: %v", sale.name, err)
 			}
-			restore()
 		}
 	})
 }
@@ -60,7 +56,6 @@ func TestTeamStartsNoLogBeforeItIsPaid(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		now := server.NowUtc()
-		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true})()
 		defer testingSetTeamProConfig()()
 		unpaid, lapsed, paid, withUs, personal := server.NewId(), server.NewId(), server.NewId(), server.NewId(), server.NewId()
 		for _, networkId := range []server.Id{unpaid, lapsed, paid, withUs, personal} {
@@ -119,8 +114,7 @@ func TestTeamStartsNoLogBeforeItIsPaid(t *testing.T) {
 	})
 }
 
-// The buyer of a compute plan is told where the storage stays: with the network's own devices once they hold its log,
-// and nothing before the rule that lets them is on.
+// The buyer of a compute plan is told where the storage stays: with the network's own devices once they hold its log.
 func TestPlanStorageStaysHomeWithTheLog(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -130,14 +124,10 @@ func TestPlanStorageStaysHomeWithTheLog(t *testing.T) {
 			Testing_CreateNetwork(ctx, networkId, "plan-home-"+networkId.String(), server.NewId())
 		}
 		testNetworkLogLocalSidecar(t, ctx, atHome, now.Add(-time.Hour))
-		for _, rule := range []bool{false, true} {
-			restore := Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: rule})
-			for networkId, want := range map[server.Id]bool{noDevice: false, atHome: rule} {
-				if stays, err := NetworkPlanStorageStaysHome(ctx, networkId); err != nil || stays != want {
-					t.Errorf("the rule %t: stays %t, want %t, %v", rule, stays, want, err)
-				}
+		for networkId, want := range map[server.Id]bool{noDevice: false, atHome: true} {
+			if stays, err := NetworkPlanStorageStaysHome(ctx, networkId); err != nil || stays != want {
+				t.Errorf("stays %t, want %t, %v", stays, want, err)
 			}
-			restore()
 		}
 	})
 }

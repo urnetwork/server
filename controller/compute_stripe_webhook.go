@@ -73,6 +73,8 @@ const (
 	ComputeAlarmPurchaseDisputeWon = "purchase_dispute_won"
 	// A threshold checkout saved a card auto-renew could not take: detached.
 	ComputeAlarmPurchaseCardDetached = "purchase_card_detached"
+	// A finished pay as you go setup that can never be used; the network's pages say why (paygoSetupFinished).
+	ComputeAlarmPaygoSetupUnused = "paygo_setup_unused"
 	// A compute payment for a deleted network: refunded.
 	ComputeAlarmPurchaseClosedRefunded = "purchase_closed_refunded"
 )

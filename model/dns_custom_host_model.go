@@ -325,10 +325,9 @@ func AddDnsCustomHost(ctx context.Context, request *DnsCustomHostRequest) (*side
 	return answer, nil
 }
 
-// Read endpoint and scope facts before taking the transaction's locks.
+// Read endpoint facts before taking the transaction's locks.
 func readDnsCustomHostFacts(ctx context.Context, networkId server.Id) *dnsCustomHostFacts {
 	facts := &dnsCustomHostFacts{standing: proSidecarLimitNone}
-	facts.scopes, _ = dnsNetworkScopeLabels(ctx, networkId)
 	if Pro().EnforceSidecarLimits {
 		facts.standing, _, facts.err = networkTlsEndpointsLimit(ctx, networkId, proSidecarLimitNone)
 		if facts.err == nil {
@@ -341,7 +340,6 @@ func readDnsCustomHostFacts(ctx context.Context, networkId server.Id) *dnsCustom
 // Read once per add. The row and replay checks run before a failed read refuses a new mapping.
 type dnsCustomHostFacts struct {
 	strictPolicy bool
-	scopes       []string
 	published    int64
 	standing     int64
 	err          error
@@ -385,7 +383,7 @@ func dnsPublishedEndpointCount(ctx context.Context, networkId server.Id, now tim
 		live = *installed
 	}
 	// Only abuse scanning adds program-page leases to a hosted projection.
-	names, err := tlsPublishedNamesOfNetwork(ctx, source, &live, network, now, GetNetworkLogLocalSettings().CommunityLocal, false)
+	names, err := tlsPublishedNamesOfNetwork(ctx, source, &live, network, now, false)
 	if err != nil {
 		return 0, err
 	}
@@ -455,7 +453,11 @@ func addDnsCustomHostInTx(ctx context.Context, tx server.PgTx, root string, host
 	}
 	// a Team scope's @ is no host owner: its CAA would govern the scope's device certificates (DNS-M6-06)
 	storedRows := getDnsZoneRowsInTx(ctx, tx, root, networkId)
-	if slices.Contains(facts.scopes, hostLabel) || dnsScopeWritten(owner, storedRows) {
+	scopeLabels, err := dnsJudgingScopeLabelsInTx(ctx, tx, networkId)
+	if err != nil {
+		return nil, dnsRecordsUnavailable("the network's Team scopes are not loaded")
+	}
+	if slices.Contains(scopeLabels, hostLabel) || dnsScopeWritten(owner, storedRows) {
 		return nil, dnsRecordsInvalid("the owner %s is a Team scope's apex", owner)
 	}
 	// nor is a name whose MX is the system's: b, the MCP enclave's and a deleted address's

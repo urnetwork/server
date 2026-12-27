@@ -1576,25 +1576,14 @@ func (self *Exchange) nominateLocalResident(
 		}
 		return false, true, false
 	}
-	// The same gate for a sidecar client against its network's sidecar_clients
-	// (DESIGN.md 20.7, 20.8), which counts the network's connected sidecars and
-	// adds this one in one step, so nominations racing for the network's last
-	// slots cannot each pass: a refusal closes with the same 4001, a
-	// re-nomination of a connected client is no new connection, and connected
-	// clients stay. A nomination that fails from here releases the entry the
-	// gate added (the defer above). A no-op, with no I/O, while
-	// enforce_sidecar_limits is false.
-	sidecarAdmission = model.AdmitSidecarClient(admissionCtx, clientId, self.settings.ExchangeResidentTtl)
-	if !sidecarAdmission.Admitted {
-		nominationRefusedCounter.WithLabelValues("sidecar_client_limit").Inc()
-		if glog.V(1) {
-			glog.Infof(
-				"[exchange]nominate refused: client %s is over the network sidecar client limit\n",
-				clientId,
-			)
-		}
-		return false, true, false
-	}
+	// A sidecar's own client is counted in its network's connected sidecar set
+	// (DESIGN.md 20.8), for our own numbers alone: it refuses nobody (owner
+	// decision 1515), nor does a count that fails. A nomination that fails from
+	// here releases the entry this added (the defer above). A no-op, with no
+	// I/O, while enforce_sidecar_limits is false.
+	server.HandleError(func() {
+		sidecarAdmission = model.AdmitSidecarClient(admissionCtx, clientId, self.settings.ExchangeResidentTtl)
+	})
 
 	if admissionCtx.Err() != nil {
 		return false, false, false
@@ -1749,8 +1738,11 @@ func (self *Exchange) nominateLocalResident(
 						clientId,
 					)
 				} else if resident.peerCategory == model.NetworkPeerCategorySidecar {
-					// a declared no-egress sidecar registers in no {np_}
-					// zset: its connected entry is the sidecar set's, below
+					model.RemoveNetworkSidecarPeer(
+						cleanupCtx,
+						*resident.peerNetworkId,
+						clientId,
+					)
 				} else {
 					model.RemoveNetworkPeer(
 						cleanupCtx,
@@ -1907,8 +1899,9 @@ func (self *Exchange) refreshResidentRegistration(resident *Resident) bool {
 				return
 			}
 			if resident.peerCategory == model.NetworkPeerCategorySidecar {
-				// a declared no-egress sidecar is in no {np_} zset; the sidecar
-				// set below is its heartbeat
+				// a device whose client is a declared no-egress sidecar's is
+				// counted but never a peer; the add doubles as the heartbeat
+				model.AddNetworkSidecarPeer(peerCtx, *resident.peerNetworkId, clientId, self.settings.ExchangeResidentTtl)
 				return
 			}
 			if !model.RefreshNetworkPeer(peerCtx, *resident.peerNetworkId, clientId, residentId, self.settings.ExchangeResidentTtl) {
@@ -1929,33 +1922,21 @@ func (self *Exchange) refreshResidentRegistration(resident *Resident) bool {
 	// heartbeat a sidecar client's entry in its network's connected sidecar
 	// set (DESIGN.md 20.8), whatever its category and whether or not peers
 	// are on, while it holds a transport, as the peer registration above. An
-	// entry lost while this resident's last write was live is put back, so
-	// connected clients stay; one that lapsed, this resident having held no
-	// transport for a whole ttl, is a new connection, admitted again or
-	// refused, and a refused resident closes, its client's next nomination
-	// closing with 4001 as the gate's refusal does
+	// entry lost or lapsed is put back: the set only counts
 	if resident.sidecarCountNetworkId != nil && 0 < resident.TransportCount() {
 		sidecarCtx, sidecarCancel := context.WithTimeout(resident.ctx, self.settings.ExchangeResidentTtl/4)
 		defer sidecarCancel()
-		held := true
 		server.HandleError(func() {
 			refresh := model.RefreshNetworkSidecarClient(sidecarCtx, *resident.sidecarCountNetworkId, clientId, self.settings.ExchangeResidentTtl, resident.sidecarCountExpiryMs.Load())
 			if refresh.Held {
 				resident.sidecarCountExpiryMs.Store(refresh.ExpiryMs)
 			}
-			held = refresh.Held
 			if refresh.Restored || refresh.Lapsed {
 				if glog.V(1) {
 					glog.Infof("[r]sidecar client %s entry restored=%t lapsed=%t held=%t\n", clientId, refresh.Restored, refresh.Lapsed, refresh.Held)
 				}
 			}
 		})
-		if !held {
-			if glog.V(1) {
-				glog.Infof("[r]sidecar client %s lapsed past its network's sidecar_clients limit\n", clientId)
-			}
-			return false
-		}
 	}
 	return true
 }
@@ -5536,8 +5517,8 @@ func newResidentDuringAdmission(
 	resident.sidecarPushMarks = pushMarks
 	if networkId != (server.Id{}) {
 		resident.sessionNetworkId = &networkId
-		// a sidecar's own client counts toward sidecar_clients, child or
-		// top-level, whatever its category; its window and forwarding
+		// a sidecar's own client is counted in the connected sidecar set,
+		// child or top-level, whatever its category; its window and forwarding
 		// clients, strict_exp by inheritance, never do, so the sidecar
 		// counts once (DESIGN.md 20.8)
 		if pushMarks.StrictExp && model.CountsAsSidecarClient(cancelCtx, clientId) {

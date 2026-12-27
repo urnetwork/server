@@ -665,8 +665,14 @@ func applyDnsRecordsInTx(
 	// owner is judged in the zone it falls in, the network's or a Team scope's (dns_scope_model.go): the network's
 	// scope labels are no user owner there, and a scope's hosts sit one label below its apex, whose system set must
 	// already be written. A process with no scope source names no scope, so a name two labels below the apex is
-	// refused as no owner of §12.7's.
-	scopeLabels, _ := dnsNetworkScopeLabels(ctx, networkId)
+	// refused as no owner of §12.7's; one that has not read the labels yet judges no owner.
+	var scopeLabels []string
+	if 0 < len(parsed.upserts) {
+		var err error
+		if scopeLabels, err = dnsJudgingScopeLabelsInTx(ctx, tx, networkId); err != nil {
+			return nil, dnsRecordsUnavailable("the network's Team scopes are not loaded")
+		}
+	}
 	recordContext := &dnsservice.DnsUserRecordContext{
 		Root:        root,
 		Apex:        apex,

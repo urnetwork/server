@@ -266,7 +266,7 @@ func (self *ComputeServerNotifier) HintDevices(env operator.Env, ctx context.Con
 // charge view. A network that keeps its own storage, as Community does and Pro
 // without a compute plan, has no role projection here and receives only a wake.
 func (self *ComputeServerNotifier) HintOverrun(env operator.Env, ctx context.Context, networkId operator.Id, memberId *operator.Id) error {
-	if model.GetNetworkLogLocalSettings().CommunityLocal && model.ReadNetworkKeepsOwnStorage(ctx, networkId, nil) {
+	if model.ReadNetworkKeepsOwnStorage(ctx, networkId, nil) {
 		return self.HintDevices(env, ctx, networkId)
 	}
 	cache := self.projection

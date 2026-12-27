@@ -6,13 +6,20 @@ import (
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
+	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/sidecar"
 )
 
 // POST /network/idp (§7.6, TEAM-M6-05): Network class, the Owner's by the role
-// gate. The body's client secret is sealed at once and never logged: the
-// router logs a body's type, never its value.
+// gate. The client secret is sealed at once and never logged: the router logs a
+// body's type, never its value. ur-cli's command sends it in a header, since its
+// body is what the consent page shows.
 func CreateNetworkIdp(w http.ResponseWriter, r *http.Request) {
-	router.WrapWithInputRequireAuth(model.CreateNetworkIdp, w, r)
+	impl := func(args *model.CreateNetworkIdpArgs, clientSession *session.ClientSession) (*model.CreateNetworkIdpResult, error) {
+		args.HeaderSecret = r.Header.Get(sidecar.AdminCommandSecretHeader)
+		return model.CreateNetworkIdp(args, clientSession)
+	}
+	router.WrapWithInputRequireAuth(impl, w, r)
 }
 
 // GET /auth/sso/callback?state=&code=[&error=] (§7.6, TEAM-M6-05): Public,
@@ -31,9 +38,14 @@ func NetworkSsoSignIn(w http.ResponseWriter, r *http.Request) {
 	}, controller.NetworkSsoSignIn, w, r)
 }
 
-// POST /network/idp-secret: a new client secret for a team's IdP.
+// POST /network/idp-secret: a new client secret for a team's IdP. ur-cli's
+// command sends it in a header, as an added IdP's.
 func SetNetworkIdpSecret(w http.ResponseWriter, r *http.Request) {
-	router.WrapWithInputRequireAuth(model.SetNetworkIdpSecret, w, r)
+	impl := func(args *model.NetworkIdpSecretArgs, clientSession *session.ClientSession) (*model.NetworkIdpChangeResult, error) {
+		args.HeaderSecret = r.Header.Get(sidecar.AdminCommandSecretHeader)
+		return model.SetNetworkIdpSecret(args, clientSession)
+	}
+	router.WrapWithInputRequireAuth(impl, w, r)
 }
 
 // POST /network/idp-remove: removes a team's IdP.

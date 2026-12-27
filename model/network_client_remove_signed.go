@@ -618,9 +618,6 @@ func init() {
 // network with an ephemeral client and no head is one whose log its upgrade has not yet adopted (NetworkLogLocal's
 // hosted case). Without MG2 the first alone answers.
 func reapedNetworkLogLocalInTx(ctx context.Context, tx server.PgTx, networkId server.Id) bool {
-	if !GetNetworkLogLocalSettings().CommunityLocal {
-		return false
-	}
 	if networkKeepsOwnStorageWithQuery(ctx, tx, networkId) {
 		return true
 	}

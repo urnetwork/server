@@ -567,11 +567,9 @@ func networkLogArrivalWritingInTx(ctx context.Context, tx server.PgTx, networkId
 	return arrival != nil && arrival.State == NetworkLogArrivalWriting || arrival.Clearing()
 }
 
-// Whether a move of a log to our servers can be made now: sidecar.yml's storage_move is on, and the network's devices
-// may hold their log at all (NetworkLogLocalSettings.CommunityLocal).
+// Whether a move of a log to our servers can be made now: sidecar.yml's storage_move is on.
 func NetworkLogMoveOpen() bool {
-	return server.SidecarMg1Linked() && server.SidecarMg2Linked() && GetNetworkLogLocalSettings().CommunityLocal &&
-		server.CurrentSidecarConfig().StorageMove()
+	return server.SidecarMg1Linked() && server.SidecarMg2Linked() && server.CurrentSidecarConfig().StorageMove()
 }
 
 // The limits with whether a move here is open, as GET /sidecar/limits answers them.

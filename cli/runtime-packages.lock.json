@@ -1458,6 +1458,7 @@
     "dns": "certificates",
     "dnssigner": "certificates",
     "evs": "certificates",
+    "feedback": "certificates",
     "gkm": "certificates",
     "gossip": "certificates",
     "mcp": "certificates",
