@@ -228,7 +228,9 @@ var mcpCatalogListedConfig = sync.OnceValue(func() bool {
 
 var mcpCatalogListedOverride atomic.Pointer[bool]
 
-// Whether the server lists the whole catalog (mcp.yml's `catalog`).
+// Whether the server lists the whole catalog (mcp.yml's `catalog`). The scopes
+// in oauth.McpResourceScopes are those of the tools listed without it: they
+// change together with this answer.
 func McpCatalogListed() bool {
 	if listed := mcpCatalogListedOverride.Load(); listed != nil {
 		return *listed

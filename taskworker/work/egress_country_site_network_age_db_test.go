@@ -15,6 +15,8 @@ import (
 // A country list judged on the same evidence from networks of different ages:
 // four sites on probation and five scored.
 var egressCountrySiteNetworkAgeTestCatalog = []byte(`schema_version: 1
+settings:
+  country_sites_may_graduate: true
 destinations:
   - name: general-one
     class: site

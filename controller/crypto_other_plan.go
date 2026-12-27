@@ -545,15 +545,18 @@ func stripeSubscriptionRenews(sub *stripeCustomerSubscription) bool {
 		// canceled for the period's end or not, its open invoice is collected
 		return true
 	}
-	if !stripeSubscriptionBilling(sub.Status) || sub.CancelAtPeriodEnd {
-		return false
-	}
-	if end := sub.periodEnd(); sub.CancelAt != 0 && end != nil && sub.CancelAt <= end.Unix() {
-		// canceled for a date, within the period
+	if !stripeSubscriptionBilling(sub.Status) || sub.endsWithPeriod() {
 		return false
 	}
 	return sub.Metadata[stripeMetadataPaymentSheet] != stripePaymentSheetPending ||
 		stripeIdFromRaw(sub.DefaultPaymentMethod) != "" && !stripeCardCheckRefusedStamp(sub.Metadata[stripeMetadataCardCheck])
+}
+
+// Whether the subscription is canceled for the end of its period, or for a date
+// within it.
+func (self *stripeCustomerSubscription) endsWithPeriod() bool {
+	end := self.periodEnd()
+	return self.CancelAtPeriodEnd || self.CancelAt != 0 && end != nil && self.CancelAt <= end.Unix()
 }
 
 func stripeTurnOffRenewal(ctx context.Context, networkId server.Id, sub *stripeCustomerSubscription) error {

@@ -67,11 +67,11 @@ func TestProviderEgressStudentT95MatchesTheTables(t *testing.T) {
 // it has been on probation for the whole window, not before.
 func TestCountrySiteAsGoodAsGeneralGraduatesAfterTheWindow(t *testing.T) {
 	evidence := countrySiteTestEvidence(countrySiteTestDifferences(12, 0.01, -0.01, 0.02, -0.02, 0), 100, 3)
-	early := JudgeProviderEgressCountrySite(countrySiteTestState(false, countrySiteTestNow.Add(-6*24*time.Hour)), evidence, nil, countrySiteTestNow)
+	early := JudgeProviderEgressCountrySite(countrySiteTestState(false, countrySiteTestNow.Add(-6*24*time.Hour)), evidence, nil, true, countrySiteTestNow)
 	if early.Change != ProviderEgressCountrySiteUnchanged || early.State.Scored {
 		t.Fatalf("graduated after six days on probation: %+v", early)
 	}
-	judgement := JudgeProviderEgressCountrySite(countrySiteTestState(false, countrySiteTestNow.Add(-ProviderEgressCountrySiteWindow)), evidence, nil, countrySiteTestNow)
+	judgement := JudgeProviderEgressCountrySite(countrySiteTestState(false, countrySiteTestNow.Add(-ProviderEgressCountrySiteWindow)), evidence, nil, true, countrySiteTestNow)
 	if judgement.Change != ProviderEgressCountrySiteGraduated || judgement.Reason != ProviderEgressCountrySiteReasonPaired || !judgement.State.Scored ||
 		judgement.State.GraduatedTime == nil || judgement.State.NetworkCount != 12 || judgement.State.ProviderCount != 36 || judgement.State.PairedLoadCount != 1200 {
 		t.Fatalf("an equal site did not graduate: %+v %s", judgement, judgement.State.Judgement)
@@ -83,7 +83,7 @@ func TestCountrySiteAsGoodAsGeneralGraduatesAfterTheWindow(t *testing.T) {
 func TestCountrySiteWorseThanGeneralNeverGraduates(t *testing.T) {
 	probation := countrySiteTestState(false, countrySiteTestNow.Add(-30*24*time.Hour))
 	worse := countrySiteTestEvidence(countrySiteTestDifferences(20, -0.05, -0.04, -0.06), 100, 2)
-	if judgement := JudgeProviderEgressCountrySite(probation, worse, nil, countrySiteTestNow); judgement.State.Scored {
+	if judgement := JudgeProviderEgressCountrySite(probation, worse, nil, true, countrySiteTestNow); judgement.State.Scored {
 		t.Fatalf("a site five points worse per network graduated: %s", judgement.State.Judgement)
 	}
 	// thirty networks find it as good as general, which passes per network;
@@ -94,7 +94,7 @@ func TestCountrySiteWorseThanGeneralNeverGraduates(t *testing.T) {
 	if summary.Lower < -ProviderEgressCountrySiteGraduateMargin || -ProviderEgressCountrySiteGraduateMargin <= summary.LoadDifference {
 		t.Fatalf("the fixture does not isolate the load-weighted guard: %+v", summary)
 	}
-	judgement := JudgeProviderEgressCountrySite(probation, farm, nil, countrySiteTestNow)
+	judgement := JudgeProviderEgressCountrySite(probation, farm, nil, true, countrySiteTestNow)
 	if judgement.State.Scored || !strings.Contains(judgement.State.Judgement, "worse") {
 		t.Fatalf("a site the biggest operator cannot use graduated: %s", judgement.State.Judgement)
 	}
@@ -115,7 +115,7 @@ func TestCountrySiteWithTooFewSamplesDoesNotGraduate(t *testing.T) {
 		{"nineteen providers", append(countrySiteTestEvidence(countrySiteTestDifferences(9, 0), 100, 2), countrySiteTestEvidence([]float64{0}, 100, 1)...), false},
 		{"no evidence", nil, false},
 	} {
-		judgement := JudgeProviderEgressCountrySite(probation, c.evidence, nil, countrySiteTestNow)
+		judgement := JudgeProviderEgressCountrySite(probation, c.evidence, nil, true, countrySiteTestNow)
 		if judgement.State.Scored != c.scored {
 			t.Errorf("%s: scored %t, want %t (%s)", c.name, judgement.State.Scored, c.scored, judgement.State.Judgement)
 		}
@@ -141,7 +141,7 @@ func TestCountrySiteFailingTlsDoesNotGraduate(t *testing.T) {
 		{"the provider's own", ProviderEgressCountrySiteTlsFinding{ProviderEgressTlsVerdictProvider, countrySiteTestNow.Add(-time.Hour)}, true},
 		{"before the probation", ProviderEgressCountrySiteTlsFinding{ProviderEgressTlsVerdictSite, probationSince.Add(-time.Hour)}, true},
 	} {
-		judgement := JudgeProviderEgressCountrySite(probation, evidence, []ProviderEgressCountrySiteTlsFinding{c.finding}, countrySiteTestNow)
+		judgement := JudgeProviderEgressCountrySite(probation, evidence, []ProviderEgressCountrySiteTlsFinding{c.finding}, true, countrySiteTestNow)
 		if judgement.State.Scored != c.scored {
 			t.Errorf("%s: scored %t, want %t (%s)", c.name, judgement.State.Scored, c.scored, judgement.State.Judgement)
 		}
@@ -171,7 +171,7 @@ func TestGraduatedCountrySiteThatCollapsesIsDemoted(t *testing.T) {
 			collapsed(countrySiteTestEvidence(countrySiteTestDifferences(3, 0), 60, 1), 0),
 			countrySiteTestEvidence([]float64{0}, 4000, 100)...), true},
 	} {
-		judgement := JudgeProviderEgressCountrySite(scored, c.evidence, nil, countrySiteTestNow)
+		judgement := JudgeProviderEgressCountrySite(scored, c.evidence, nil, true, countrySiteTestNow)
 		demoted := judgement.Change == ProviderEgressCountrySiteDemoted
 		if demoted != c.demoted || judgement.State.Scored == c.demoted {
 			t.Errorf("%s: demoted %t, want %t (%s)", c.name, demoted, c.demoted, judgement.State.Judgement)
@@ -196,7 +196,7 @@ func TestGraduatedCountrySiteWithATlsSiteFaultIsDemoted(t *testing.T) {
 		ProviderEgressTlsVerdictPending:  false,
 	} {
 		judgement := JudgeProviderEgressCountrySite(scored, evidence,
-			[]ProviderEgressCountrySiteTlsFinding{{verdict, countrySiteTestNow.Add(-time.Hour)}}, countrySiteTestNow)
+			[]ProviderEgressCountrySiteTlsFinding{{verdict, countrySiteTestNow.Add(-time.Hour)}}, true, countrySiteTestNow)
 		if got := judgement.Change == ProviderEgressCountrySiteDemoted; got != demoted || (demoted && judgement.Reason != ProviderEgressCountrySiteReasonTls) {
 			t.Errorf("%s: demoted %t (%s), want %t", verdict, got, judgement.Reason, demoted)
 		}
@@ -223,7 +223,7 @@ func TestCountrySiteDoesNotFlapAtTheBoundary(t *testing.T) {
 	} {
 		now := countrySiteTestNow.Add(time.Duration(day) * 24 * time.Hour)
 		evidence := countrySiteTestEvidence(countrySiteTestDifferences(16, difference+0.005, difference-0.005), 100, 2)
-		judgement := JudgeProviderEgressCountrySite(state, evidence, nil, now)
+		judgement := JudgeProviderEgressCountrySite(state, evidence, nil, true, now)
 		state = judgement.State
 		if judgement.Change != ProviderEgressCountrySiteUnchanged {
 			changes = append(changes, string(judgement.Change))
@@ -238,5 +238,28 @@ func TestCountrySiteDoesNotFlapAtTheBoundary(t *testing.T) {
 	}
 	if state.DemoteCount != 1 || state.State() != "scored" {
 		t.Fatalf("final state %+v", state)
+	}
+}
+
+// A site that meets every rule stays on probation, held, until sites may
+// graduate, and says it is ready; the next judgement after that graduates it
+// on the same evidence. Before the switch, it graduated by itself.
+func TestCountrySiteReadyToGraduateIsHeldUntilAllowed(t *testing.T) {
+	evidence := countrySiteTestEvidence(countrySiteTestDifferences(12, 0.01, -0.01, 0.02, -0.02, 0), 100, 3)
+	probation := countrySiteTestState(false, countrySiteTestNow.Add(-ProviderEgressCountrySiteWindow))
+	held := JudgeProviderEgressCountrySite(probation, evidence, nil, false, countrySiteTestNow)
+	if held.Change != ProviderEgressCountrySiteUnchanged || held.State.Scored || !held.State.ProbationSince.Equal(probation.ProbationSince) ||
+		held.State.NetworkCount != 12 || !strings.HasPrefix(held.State.Judgement, "ready to graduate, held") {
+		t.Fatalf("a ready site was not held with its evidence: %+v %s", held, held.State.Judgement)
+	}
+	if allowed := JudgeProviderEgressCountrySite(held.State, evidence, nil, true, countrySiteTestNow.Add(24*time.Hour)); allowed.Change != ProviderEgressCountrySiteGraduated || !allowed.State.Scored {
+		t.Fatalf("a held site did not graduate once allowed: %s", allowed.State.Judgement)
+	}
+	// a site that is not ready does not say it is
+	if early := JudgeProviderEgressCountrySite(countrySiteTestState(false, countrySiteTestNow.Add(-24*time.Hour)), evidence, nil, false, countrySiteTestNow); strings.Contains(early.State.Judgement, "ready") {
+		t.Fatalf("a site one day on probation is called ready: %s", early.State.Judgement)
+	}
+	if DefaultProviderEgressSiteSettings().CountrySitesMayGraduate {
+		t.Fatal("country sites may graduate without the catalog saying so")
 	}
 }
