@@ -117,7 +117,6 @@ func DefaultWorldTeamSidecarLimits() map[string]int64 {
 	gib := 1024 * mib
 	return map[string]int64{
 		"storage":                     200 * gib,
-		"sidecar_clients":             2000,
 		"top_level_client_limit":      100,
 		"dns_entries":                 2000,
 		"tls_endpoints":               200,
