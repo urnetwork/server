@@ -2205,7 +2205,7 @@ END `},
 		{kind: migrationSchemaConstraint, object: "compute_search_outcome_hour", part: "compute_search_outcome_hour_count_check", definition: "CHECK ((0 <= count))"},
 		{kind: migrationSchemaConstraint, object: "compute_search_outcome_hour", part: "compute_search_outcome_hour_pkey", definition: "PRIMARY KEY (hour_time, outcome)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg_c3", 13}, name: "table compute_enclave", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg_c3", 14}, name: "table compute_enclave", items: []migrationSchemaItem{
 		{kind: migrationSchemaTable, object: "compute_enclave", definition: "r"},
 		{kind: migrationSchemaColumn, object: "compute_enclave", part: "enclave_id", definition: "uuid NOT NULL"},
 		{kind: migrationSchemaColumn, object: "compute_enclave", part: "incarnation", definition: "bigint NOT NULL"},
@@ -2248,22 +2248,22 @@ END `},
 		{kind: migrationSchemaConstraint, object: "compute_enclave", part: "compute_enclave_check1", definition: "CHECK (((approval_id IS NULL) = (effect_key IS NULL)))"},
 		{kind: migrationSchemaConstraint, object: "compute_enclave", part: "compute_enclave_pkey", definition: "PRIMARY KEY (enclave_id, incarnation)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg_c3", 12}, name: "index compute_enclave_effect_key of compute_enclave", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg_c3", 13}, name: "index compute_enclave_effect_key of compute_enclave", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "compute_enclave", part: "compute_enclave_effect_key", definition: "CREATE UNIQUE INDEX compute_enclave_effect_key ON public.compute_enclave USING btree (network_id, effect_key) WHERE (effect_key IS NOT NULL)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg_c3", 11}, name: "index compute_enclave_approval_use of compute_enclave", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg_c3", 12}, name: "index compute_enclave_approval_use of compute_enclave", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "compute_enclave", part: "compute_enclave_approval_use", definition: "CREATE UNIQUE INDEX compute_enclave_approval_use ON public.compute_enclave USING btree (approval_id, approval_use) WHERE (approval_id IS NOT NULL)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg_c3", 10}, name: "index compute_enclave_provider_vm of compute_enclave", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg_c3", 11}, name: "index compute_enclave_provider_vm of compute_enclave", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "compute_enclave", part: "compute_enclave_provider_vm", definition: "CREATE UNIQUE INDEX compute_enclave_provider_vm ON public.compute_enclave USING btree (provider, provider_vm_id) WHERE (provider_vm_id IS NOT NULL)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg_c3", 9}, name: "index compute_enclave_network_state of compute_enclave", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg_c3", 10}, name: "index compute_enclave_network_state of compute_enclave", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "compute_enclave", part: "compute_enclave_network_state", definition: "CREATE INDEX compute_enclave_network_state ON public.compute_enclave USING btree (network_id, state)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg_c3", 8}, name: "index compute_enclave_removed of compute_enclave", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg_c3", 9}, name: "index compute_enclave_removed of compute_enclave", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "compute_enclave", part: "compute_enclave_removed", definition: "CREATE INDEX compute_enclave_removed ON public.compute_enclave USING btree (removed_time, enclave_id, incarnation) WHERE (removed_time IS NOT NULL)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg_c3", 7}, name: "table compute_enclave_event", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg_c3", 8}, name: "table compute_enclave_event", items: []migrationSchemaItem{
 		{kind: migrationSchemaTable, object: "compute_enclave_event", definition: "r"},
 		{kind: migrationSchemaColumn, object: "compute_enclave_event", part: "enclave_id", definition: "uuid NOT NULL"},
 		{kind: migrationSchemaColumn, object: "compute_enclave_event", part: "incarnation", definition: "bigint NOT NULL"},
@@ -2277,10 +2277,10 @@ END `},
 		{kind: migrationSchemaConstraint, object: "compute_enclave_event", part: "compute_enclave_event_pkey", definition: "PRIMARY KEY (enclave_id, incarnation, state_sequence)"},
 		{kind: migrationSchemaConstraint, object: "compute_enclave_event", part: "compute_enclave_event_enclave_id_incarnation_fkey", definition: "FOREIGN KEY (enclave_id, incarnation) REFERENCES compute_enclave(enclave_id, incarnation) ON DELETE CASCADE"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg_c3", 6}, name: "index compute_enclave_event_time of compute_enclave_event", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg_c3", 7}, name: "index compute_enclave_event_time of compute_enclave_event", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "compute_enclave_event", part: "compute_enclave_event_time", definition: "CREATE INDEX compute_enclave_event_time ON public.compute_enclave_event USING btree (state, state_time)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg_c3", 5}, name: "table compute_mcp_enclave", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg_c3", 6}, name: "table compute_mcp_enclave", items: []migrationSchemaItem{
 		{kind: migrationSchemaTable, object: "compute_mcp_enclave", definition: "r"},
 		{kind: migrationSchemaColumn, object: "compute_mcp_enclave", part: "network_id", definition: "uuid NOT NULL"},
 		{kind: migrationSchemaColumn, object: "compute_mcp_enclave", part: "enclave_id", definition: "uuid NOT NULL"},
@@ -2298,10 +2298,10 @@ END `},
 		{kind: migrationSchemaConstraint, object: "compute_mcp_enclave", part: "compute_mcp_enclave_check", definition: "CHECK (((successor_enclave_id IS NULL) = (successor_sidecar_id IS NULL)))"},
 		{kind: migrationSchemaConstraint, object: "compute_mcp_enclave", part: "compute_mcp_enclave_pkey", definition: "PRIMARY KEY (network_id)"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg_c3", 4}, name: "index compute_mcp_enclave_idle of compute_mcp_enclave", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg_c3", 5}, name: "index compute_mcp_enclave_idle of compute_mcp_enclave", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "compute_mcp_enclave", part: "compute_mcp_enclave_idle", definition: "CREATE INDEX compute_mcp_enclave_idle ON public.compute_mcp_enclave USING btree (last_session_time) WHERE ((NOT agent_only) AND (NOT idle_stopped))"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg_c3", 3}, name: "table compute_mcp_enclave_count", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg_c3", 4}, name: "table compute_mcp_enclave_count", items: []migrationSchemaItem{
 		{kind: migrationSchemaTable, object: "compute_mcp_enclave_count", definition: "r"},
 		{kind: migrationSchemaColumn, object: "compute_mcp_enclave_count", part: "count_id", definition: "smallint NOT NULL"},
 		{kind: migrationSchemaColumn, object: "compute_mcp_enclave_count", part: "created_count", definition: "bigint NOT NULL"},
@@ -2310,11 +2310,9 @@ END `},
 		{kind: migrationSchemaConstraint, object: "compute_mcp_enclave_count", part: "compute_mcp_enclave_count_pkey", definition: "PRIMARY KEY (count_id)"},
 	}},
 	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg_c3", 0}, name: "no schema change", unchangedSince: 1, items: []migrationSchemaItem{
-		{kind: migrationSchemaColumn, object: "compute_enclave", part: "member_id", definition: "uuid NULL"},
-		{kind: migrationSchemaColumn, object: "compute_enclave", part: "catalog_version", definition: "bigint NULL"},
-		{kind: migrationSchemaColumn, object: "compute_enclave", part: "price_read", definition: "bigint NULL"},
-		{kind: migrationSchemaColumn, object: "compute_enclave", part: "cost_per_hour_nano_usd", definition: "bigint NULL"},
-		{kind: migrationSchemaColumn, object: "compute_enclave", part: "chip_id", definition: "text NULL"},
+		{kind: migrationSchemaColumn, object: "compute_enclave", part: "keeper_start", definition: "boolean NOT NULL DEFAULT false"},
+		{kind: migrationSchemaColumn, object: "compute_enclave", part: "stop_asked", definition: "boolean NOT NULL DEFAULT false"},
+		{kind: migrationSchemaColumn, object: "compute_enclave", part: "auth_key_id", definition: "uuid NULL"},
 	}},
 	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_abuse_flagger_attribution", 4}, name: "column projection_dropped of compute_op", items: []migrationSchemaItem{
 		{kind: migrationSchemaColumn, object: "compute_op", part: "projection_dropped", definition: "boolean NULL"},
