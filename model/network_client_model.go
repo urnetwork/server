@@ -2046,6 +2046,10 @@ type RemoveNetworkClientArgs struct {
 	// removal in it: a sign-in that one of them lives on stays
 	// (network_client_remove_sign_in.go). None of them, and it ends
 	Admitted []server.Id `json:"admitted,omitempty"`
+	// Beside signed, for a compromise: the devices that the signer's log parks
+	// with it, which count as let in no more, and those that stand on
+	// (sidecar_let_in_model.go)
+	Cascade *sidecar.LetInCascade `json:"cascade,omitempty"`
 	// In a team, the removal of a client that isn't the caller's own, signed by
 	// a device of the caller's (network_member_act_model.go)
 	Statement []byte `json:"statement,omitempty"`

@@ -401,6 +401,176 @@ func TestWhoLetsADeviceIn(t *testing.T) {
 	})
 }
 
+// signer's removal of device as compromised, signed at position at of the log.
+func (self *testLetInTeam) compromise(signer *testRemoveSignedDevice, device *testRemoveSignedDevice, at uint64) []byte {
+	self.t.Helper()
+	header := testRemoveSignedHeader(self.t, self.networkId)
+	header.At = &bridge.AuthPin{Version: at, Chain: make([]byte, 32)}
+	return testRemoveSignedSign(self.t, signer.sidecarId, signer.identityKey, bridge.SignedType_SIGNED_SIDECAR_REVOKE, &bridge.SidecarRevoke{
+		Header: header, SidecarId: device.sidecarId.Bytes(), Reason: bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_COMPROMISE, SinceN: 2,
+	})
+}
+
+// signer's confirmation of device, signed at position at of the log.
+func (self *testLetInTeam) confirm(signer *testRemoveSignedDevice, device *testRemoveSignedDevice, at uint64) []byte {
+	self.t.Helper()
+	header := testRemoveSignedHeader(self.t, self.networkId)
+	header.At = &bridge.AuthPin{Version: at, Chain: make([]byte, 32)}
+	return testRemoveSignedSign(self.t, signer.sidecarId, signer.identityKey, bridge.SignedType_SIGNED_ADMISSION_CONFIRM, &protocol.AdmissionConfirm{
+		Header: header, SidecarId: device.sidecarId.Bytes(),
+	})
+}
+
+// The devices of a cascade, none of them a browser.
+func testCascade(parks []*testRemoveSignedDevice, stands ...*testRemoveSignedDevice) *sidecar.LetInCascade {
+	cascade := &sidecar.LetInCascade{}
+	for _, device := range parks {
+		cascade.Parks = append(cascade.Parks, sidecar.LetInParked{SidecarId: sidecar.Id(device.sidecarId)})
+	}
+	for _, device := range stands {
+		cascade.Stands = append(cascade.Stands, sidecar.Id(device.sidecarId))
+	}
+	return cascade
+}
+
+func (self *testLetInTeam) wantLetIn(name string, want bool, devices ...*testRemoveSignedDevice) {
+	self.t.Helper()
+	for i, device := range devices {
+		if letIn, _ := self.letIn(device); (letIn != nil) != want {
+			self.t.Errorf("%s: device %d counts: %t", name, i, letIn != nil)
+		}
+	}
+}
+
+// An Admin's computer was open to a thief, who let a device of theirs in from it, which let in another that the team's log
+// never held. Once the Owner removes the computer as compromised none of these ends anybody's access or lets anybody in,
+// however long they wait, and what the Admin let in before goes on. A lift that was signed later brings one back, an older
+// one doesn't, and the removal handed in again changes nothing.
+func TestWhatACompromiseParksCountsNoMore(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestLetInTeam(t)
+		_, ownerSignIn := self.person(NetworkMemberRoleOwner)
+		admin, adminSignIn := self.person(NetworkMemberRoleAdmin)
+		member, memberSignIn := self.person(NetworkMemberRoleMember)
+		began := self.device(ownerSignIn)
+		computer, phone, thief, hidden, unheard, third := self.device(adminSignIn), self.device(adminSignIn), self.device(adminSignIn), self.device(adminSignIn), self.device(adminSignIn), self.device(adminSignIn)
+		theirs := []*testRemoveSignedDevice{}
+		for range 4 {
+			theirs = append(theirs, self.device(memberSignIn))
+		}
+		lapseTestTeam(self.ctx, self.networkId)
+		self.mustPost(began, &SidecarLetInArgs{Stands: true, Began: true})
+		for _, let := range []struct{ signer, device *testRemoveSignedDevice }{{began, computer}, {computer, phone}, {computer, thief}, {thief, hidden}} {
+			self.mustPost(let.signer, &SidecarLetInArgs{Signed: self.admission(let.signer, let.device, admin, 0)})
+		}
+		// it confirms the other at a position that the log doesn't have yet
+		self.mustPost(thief, &SidecarLetInArgs{Signed: self.confirm(thief, hidden, 1<<40)})
+		chip := sidecartest.NewFixturePresenceKey("the thief's key", bridge.KeyAlg_KEY_ALG_ECDSA_P256_SHA256)
+		self.mustPost(thief, &SidecarLetInArgs{Signed: self.registers(thief, admin, chip)})
+		self.wantEnds("the thief's before the removal", thief, chip, member, theirs[0], "", "")
+
+		removal, cascade := self.compromise(began, computer, 10), testCascade([]*testRemoveSignedDevice{thief, unheard}, phone)
+		result, err := RemoveNetworkClient(&RemoveNetworkClientArgs{Signed: removal, Cascade: cascade}, began.session)
+		if err != nil || result.Error != nil {
+			t.Fatalf("the removal: %+v %v", result, err)
+		}
+		self.wantLetIn("let in before", true, began, phone)
+		self.wantLetIn("parked", false, computer, thief, hidden, unheard)
+		later := self.now.Add(60 * 24 * time.Hour)
+		for _, device := range []*testRemoveSignedDevice{thief, hidden, unheard} {
+			self.wantEnds("a parked one", device, chip, member, theirs[1], NetworkMemberActCodeDevice, RemoveClientSignedCodeNotLetIn)
+			for _, sent := range []*SidecarLetInArgs{
+				{Stands: true}, {Stands: true, Began: true}, {Signed: self.admission(device, third, admin, 0)}, {Signed: self.confirm(device, thief, 1<<40)},
+			} {
+				if refusal := self.post(device, sent, later); refusal != SidecarLetInNotLetIn {
+					t.Errorf("a parked one says %+v: %q", sent, refusal)
+				}
+			}
+		}
+		// whoever let it in says so again
+		self.mustPost(began, &SidecarLetInArgs{Signed: self.admission(began, thief, admin, 0)})
+		self.mustPost(began, &SidecarLetInArgs{Signed: self.confirm(began, thief, 10)})
+		self.wantLetIn("a confirmation from before the removal", false, thief)
+
+		self.mustPost(began, &SidecarLetInArgs{Signed: self.confirm(began, thief, 11)})
+		self.mustPost(began, &SidecarLetInArgs{Signed: removal, Cascade: cascade})
+		self.wantLetIn("lifted, and the removal handed in again", true, thief, phone)
+		self.wantLetIn("not lifted", false, hidden, unheard)
+		if device, _ := self.letIn(thief); device == nil || len(device.Keys) != 0 {
+			t.Errorf("the keys of a park: %+v", device)
+		}
+		self.wantEnds("a lifted one", thief, nil, member, theirs[1], "", "")
+		self.mustPost(thief, &SidecarLetInArgs{Signed: self.registers(thief, admin, chip)})
+		self.wantEnds("with its key handed in again", thief, chip, member, theirs[2], "", "")
+
+		// the lift comes before the removal that it lifts
+		self.mustPost(began, &SidecarLetInArgs{Signed: self.confirm(began, phone, 21)})
+		self.mustPost(began, &SidecarLetInArgs{Signed: self.compromise(began, computer, 20), Cascade: testCascade([]*testRemoveSignedDevice{phone, thief})})
+		self.wantLetIn("lifted already", true, phone)
+		self.wantLetIn("parked again", false, thief)
+	})
+}
+
+// Only a device that counts, whose key confirmed, stops others from counting, and only those that its person has a say
+// over: whoever has a stolen sign-in can't make the person's devices count for nothing without the person seeing it.
+func TestWhoParksADevice(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestLetInTeam(t)
+		owner, ownerSignIn := self.person(NetworkMemberRoleOwner)
+		itAdmin, itAdminSignIn := self.person(NetworkMemberRoleItAdmin)
+		member, memberSignIn := self.person(NetworkMemberRoleMember)
+		laptop, phone, tablet, thief, thiefsOther := self.device(ownerSignIn), self.device(ownerSignIn), self.device(ownerSignIn), self.device(ownerSignIn), self.device(ownerSignIn)
+		itAdmins, itAdminsLost := self.device(itAdminSignIn), self.device(itAdminSignIn)
+		members, membersLost := self.device(memberSignIn), self.device(memberSignIn)
+		lapseTestTeam(self.ctx, self.networkId)
+		self.mustPost(laptop, &SidecarLetInArgs{Stands: true, Began: true})
+		for _, let := range []struct {
+			device *testRemoveSignedDevice
+			member *NetworkMember
+		}{{phone, owner}, {tablet, owner}, {itAdmins, itAdmin}, {itAdminsLost, itAdmin}, {members, member}, {membersLost, member}} {
+			self.mustPost(laptop, &SidecarLetInArgs{Signed: self.admission(laptop, let.device, let.member, 0)})
+		}
+		all := testCascade([]*testRemoveSignedDevice{laptop, phone, members})
+		remove := func(name string, device *testRemoveSignedDevice, signed []byte) {
+			t.Helper()
+			result, err := RemoveNetworkClient(&RemoveNetworkClientArgs{Signed: signed, Cascade: all}, device.session)
+			if err != nil || result.Error != nil {
+				t.Fatalf("%s: %+v %v", name, result, err)
+			}
+		}
+		remove("a stolen sign-in's own", thief, self.compromise(thief, thiefsOther, 10))
+		if refusal := self.post(thief, &SidecarLetInArgs{Signed: self.compromise(thief, tablet, 10), Cascade: all}, self.now); refusal != SidecarLetInNotLetIn {
+			t.Errorf("handed in by a stolen sign-in's: %q", refusal)
+		}
+		self.wantLetIn("named by a stolen sign-in's device", true, laptop, phone, members)
+		remove("a Member's own", members, self.compromise(members, membersLost, 10))
+		remove("an IT admin's own", itAdmins, self.compromise(itAdmins, itAdminsLost, 10))
+		self.wantLetIn("an Owner's, named by a Member and an IT admin", true, laptop, phone)
+		self.wantLetIn("a Member's, named by an IT admin", false, members)
+
+		chip := sidecartest.NewFixturePresenceKey("the laptop's key", bridge.KeyAlg_KEY_ALG_ECDSA_P256_SHA256)
+		self.mustPost(laptop, &SidecarLetInArgs{Signed: self.registers(laptop, owner, chip)})
+		unconfirmed := self.compromise(laptop, tablet, 12)
+		remove("the laptop's own, unconfirmed", laptop, unconfirmed)
+		self.wantLetIn("named without the laptop's key", true, phone)
+		if refusal := self.post(laptop, &SidecarLetInArgs{Signed: unconfirmed, Cascade: all}, self.now); refusal != SidecarLetInPresence {
+			t.Errorf("handed in without the laptop's key: %q", refusal)
+		}
+		self.mustPost(laptop, &SidecarLetInArgs{Signed: testConfirmedBy(t, chip, bridge.SignedPurposeAuthority, unconfirmed), Cascade: all})
+		self.wantLetIn("named with it", false, phone)
+		self.wantLetIn("the signer itself", true, laptop)
+		for name, sent := range map[string]*SidecarLetInArgs{
+			"a cascade alone":          {Cascade: all},
+			"beside that it stands":    {Stands: true, Cascade: all},
+			"beside a removal as lost": {Signed: testConfirmedBy(t, chip, bridge.SignedPurposeAuthority, laptop.sidecarRevoke(t, self.networkId, phone.sidecarId, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST)), Cascade: all},
+		} {
+			if refusal := self.post(laptop, sent, self.now); refusal != SidecarLetInInvalid {
+				t.Errorf("%s: %q", name, refusal)
+			}
+		}
+	})
+}
+
 func (self *testLetInTeam) letIn(device *testRemoveSignedDevice) (letIn *sidecar.LetInDevice, userId server.Id) {
 	server.Db(self.ctx, func(conn server.PgConn) {
 		letIn, userId = getSidecarLetInDeviceInTx(self.ctx, conn, self.networkId, device.sidecarId)
@@ -416,6 +586,7 @@ func TestTheLogsDevicesCountWhenItMovesHome(t *testing.T) {
 		owner, ownerSignIn := self.person(NetworkMemberRoleOwner)
 		member, memberSignIn := self.person(NetworkMemberRoleMember)
 		stood, browser, thief, theirs := self.device(ownerSignIn), self.device(ownerSignIn), self.device(ownerSignIn), self.device(memberSignIn)
+		parked, earlier := self.device(ownerSignIn), self.device(ownerSignIn)
 		if _, err := AdvanceNetworkAclHead(self.ctx, self.networkId, 3, make([]byte, 32), false); err != nil {
 			t.Fatal(err)
 		}
@@ -428,13 +599,15 @@ func TestTheLogsDevicesCountWhenItMovesHome(t *testing.T) {
 		row.NotAfter = self.now.Add(24 * time.Hour).UnixMilli()
 		lapseTestTeam(self.ctx, self.networkId)
 		testingLogMoved(t, self.ctx, self.networkId)
-		seed := func(seeds ...*sidecarLetInSeed) {
+		seed := func(at uint64, seeds ...*sidecarLetInSeed) {
 			server.Tx(self.ctx, func(tx server.PgTx) {
-				seedSidecarLetInsInTx(self.ctx, tx, self.networkId, seeds, self.now)
+				seedSidecarLetInsInTx(self.ctx, tx, self.networkId, seeds, at, self.now)
 			})
 		}
 		// a device that api has no row of is none
-		seed(&sidecarLetInSeed{sidecarId: stood.sidecarId, keys: []*bridge.KeyRow{row}}, &sidecarLetInSeed{sidecarId: browser.sidecarId, browser: true}, &sidecarLetInSeed{sidecarId: server.NewId()})
+		seed(5, &sidecarLetInSeed{sidecarId: stood.sidecarId, keys: []*bridge.KeyRow{row}}, &sidecarLetInSeed{sidecarId: browser.sidecarId, browser: true},
+			&sidecarLetInSeed{sidecarId: server.NewId()}, &sidecarLetInSeed{sidecarId: earlier.sidecarId})
+		self.wantLetIn("stood in the log", true, stood, browser, earlier)
 		if refusal := self.post(thief, &SidecarLetInArgs{Stands: true, Began: true}, self.now.Add(30*24*time.Hour)); refusal != SidecarLetInWait {
 			t.Errorf("the thief says that they began the team: %q", refusal)
 		}
@@ -444,10 +617,22 @@ func TestTheLogsDevicesCountWhenItMovesHome(t *testing.T) {
 		self.wantEnds("one that stood", stood, chip, member, theirs, "", "")
 
 		// it was api's again and the key was gone there when it came home
-		seed(&sidecarLetInSeed{sidecarId: stood.sidecarId})
+		seed(9, &sidecarLetInSeed{sidecarId: stood.sidecarId}, &sidecarLetInSeed{sidecarId: parked.sidecarId, parked: true}, &sidecarLetInSeed{sidecarId: browser.sidecarId, parked: true})
 		if device, _ := self.letIn(stood); device == nil || len(device.Keys) != 0 {
 			t.Errorf("after the second move: %+v", device)
 		}
+		// nobody goes on whom the log parked, or doesn't hold any more, until somebody confirms them at home
+		self.wantLetIn("parked, or not in the log", false, parked, browser, earlier)
+		if refusal := self.post(parked, &SidecarLetInArgs{Stands: true}, self.now.Add(30*24*time.Hour)); refusal != SidecarLetInNotLetIn {
+			t.Errorf("a parked one says that it stands: %q", refusal)
+		}
+		self.mustPost(stood, &SidecarLetInArgs{Signed: self.confirm(stood, parked, 8)})
+		self.wantLetIn("confirmed before the move", false, parked)
+		self.mustPost(stood, &SidecarLetInArgs{Signed: self.confirm(stood, parked, 9)})
+		self.wantLetIn("confirmed at home", true, parked)
+		// what was parked before the move and lifted in the log since isn't parked by the old removal
+		self.mustPost(stood, &SidecarLetInArgs{Signed: self.compromise(stood, thief, 7), Cascade: testCascade([]*testRemoveSignedDevice{parked})})
+		self.wantLetIn("an old removal", true, parked)
 
 		server.Tx(self.ctx, func(tx server.PgTx) {
 			removeSidecarLetInsInTx(self.ctx, tx, self.networkId)

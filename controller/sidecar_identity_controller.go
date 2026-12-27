@@ -150,7 +150,7 @@ var sidecarLetInRefusals = map[model.SidecarLetInRefusal]*sidecarIdentityRefusal
 	model.SidecarLetInNotLocal:      {status: http.StatusConflict, message: "The network's log is here, which says who is let in."},
 	model.SidecarLetInCallerRefused: {status: http.StatusForbidden, message: "Only a person's own device says who is let in."},
 	model.SidecarLetInNotLetIn:      {status: http.StatusForbidden, message: "The network hasn't let this device in yet."},
-	model.SidecarLetInWait:          {status: http.StatusConflict, message: "This device was let in by no other. It counts 7 days after the person's last other device."},
+	model.SidecarLetInWait:          {status: http.StatusConflict, message: "No other device has let this one in yet. By itself it counts 7 days after the person's last other device."},
 	model.SidecarLetInInvalid:       {status: http.StatusBadRequest, message: "The statement is invalid."},
 	model.SidecarLetInPresence:      {status: http.StatusForbidden, message: "The statement isn't confirmed by a presence key of its device."},
 	model.SidecarLetInNoSubject:     {status: http.StatusNotFound, message: "The network has no such device of that person."},
