@@ -10,9 +10,7 @@
 // The stack runs a stock MinIO until the fork has a build, so nothing here shows D-OPS-20's settle rules; what it
 // shows is gkm's conditional writes, If-None-Match, If-Match and its deletes, as the store answers them.
 //
-// v0 keeps the MLS wire dark (owner decision 610): at its defaults gkm's host serves no epoch, Welcome, KeyPackage,
-// GroupInfo or ack route, and a group's creation is its form and first generation alone. gkm's routes run here at
-// those defaults, and the draft MLS wire's, which stays on the branch, with DraftMls on, as gkmschedule's worlds keep it.
+// A group's creation is its owner marker, its form and its first generation, and its keys travel by deliveries alone.
 
 package gkm
 
@@ -21,8 +19,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -117,7 +115,7 @@ func gkmStackClusters(t *testing.T) *server.FileClusters {
 	return clusters
 }
 
-// gkm's store suite on server's clusters and Redis (sidecart3.Suites names this test).
+// gkm's store suite on server's clusters (sidecart3.Suites names this test).
 func TestGkmStoreSuiteOnTheLocalStack(t *testing.T) {
 	clusters := gkmStackClusters(t)
 	(&server.TestEnv{ApplyDbMigrations: false}).Run(t, func(tb testing.TB) {
@@ -126,16 +124,12 @@ func TestGkmStoreSuiteOnTheLocalStack(t *testing.T) {
 			tb.Fatal(err)
 		}
 		sidecartest.RunGkmStoreSuite(tb, &sidecartest.GkmStoreSuiteTarget{
-			Cluster:            cluster,
-			Redis:              sidecarhost.NewRedis(nil),
-			EpochKey:           gkmservice.GkmEpochKey,
-			GenerationKey:      gkmservice.GkmGenerationKey,
-			GenerationPrefix:   gkmservice.GkmGenerationPrefix,
-			GroupInfoKey:       gkmservice.GkmGroupInfoKey,
-			GroupPrefix:        gkmservice.GkmGroupPrefix,
-			KeyPackageKey:      gkmservice.GkmKeyPackageKey,
-			KeyPackageClaimKey: gkmservice.GkmKeyPackageClaimKey,
-			AckRedisKey:        gkmservice.GkmAckRedisKey,
+			Cluster:          cluster,
+			GenerationKey:    gkmservice.GkmGenerationKey,
+			GenerationPrefix: gkmservice.GkmGenerationPrefix,
+			GroupOwnerKey:    gkmservice.GkmGroupOwnerKey,
+			GroupPrefix:      gkmservice.GkmGroupPrefix,
+			ReaderKeyKey:     gkmservice.GkmReaderKeyKey,
 		})
 	})
 }
@@ -173,8 +167,8 @@ type gkmStackGroup struct {
 	genRotate1 *bridge.Signed
 }
 
-// A group on a gkm host whose engine runs on settings, nil for the host's defaults. The caller closes it.
-func newGkmStackGroup(tb testing.TB, clusters *server.FileClusters, settings *HostSettings) *gkmStackGroup {
+// A group on a gkm host at the host's default settings. The caller closes it.
+func newGkmStackGroup(tb testing.TB, clusters *server.FileClusters) *gkmStackGroup {
 	tb.Helper()
 	ctx := tb.Context()
 	clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
@@ -183,12 +177,10 @@ func newGkmStackGroup(tb testing.TB, clusters *server.FileClusters, settings *Ho
 	host.Blobs = clusters
 	host.Redis = sidecarhost.NewRedis(nil)
 	state := newHostTestAuthState()
+	settings := DefaultHostSettings()
 	gkmHost, err := NewHost(ctx, host, settings, &HostDeps{AuthState: state})
 	if err != nil {
 		tb.Fatal(err)
-	}
-	if settings == nil {
-		settings = DefaultHostSettings()
 	}
 	group := &gkmStackGroup{
 		ctx:          ctx,
@@ -275,16 +267,9 @@ func (self *gkmStackGroup) path(rest string) string {
 	return "/gkm/groups/" + sidecar.EvsKeyId(self.groupId) + rest
 }
 
-// KF1's creation: the form and GenRotate_1, and with epochZero the draft MLS wire's epoch/0, its GenWrap, sealed
-// GroupInfo and suite.
-func (self *gkmStackGroup) createBody(tb testing.TB, epochZero bool) []byte {
-	request := &protocol.GkmGroupCreateRequest{Form: self.form, GenRotate: self.genRotate1}
-	if epochZero {
-		request.GenWrap = bytes.Repeat([]byte{7}, 24+32+16)
-		request.SealedGroupInfo = []byte("a sealed GroupInfo of epoch 0")
-		request.CipherSuite = 0x0010
-	}
-	body, err := proto.Marshal(request)
+// KF1's creation: the form and GenRotate_1.
+func (self *gkmStackGroup) createBody(tb testing.TB) []byte {
+	body, err := proto.Marshal(&protocol.GkmGroupCreateRequest{Form: self.form, GenRotate: self.genRotate1})
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -327,50 +312,29 @@ func (self *gkmStackGroup) shred(tb testing.TB) {
 	}
 }
 
-// gkm's routes at v0's defaults on the real stores (owner decision 610): a creation carrying the draft MLS wire's
-// epoch/0 is refused, 400, writing nothing; KF1's creation writes the form and gen/1 on the repo's cluster and no
-// epoch/0, as its retry does again; the draft's epoch, Welcome and ack routes are not served; a REMOVE-free rotation
-// stages its delivery and claims gen/2, as a lost answer's retry does again; and ShredGroup leaves nothing of the group
-// behind.
+// gkm's routes on the real stores: KF1's creation writes the owner marker, the form and gen/1 on the repo's cluster and
+// nothing else, as its retry does again; a rotation stages its delivery and claims gen/2, as a lost answer's retry does
+// again; two rotations racing for gen/3 leave one, the loser answered 412 with the winner; a reader's token claims
+// nothing and reads its own delivery; and ShredGroup leaves nothing of the group behind.
 func TestGkmRoutesOnTheLocalStack(t *testing.T) {
 	clusters := gkmStackClusters(t)
 	(&server.TestEnv{ApplyDbMigrations: false}).Run(t, func(tb testing.TB) {
-		group := newGkmStackGroup(tb, clusters, nil)
+		group := newGkmStackGroup(tb, clusters)
 		defer group.close()
 		ctx := group.ctx
 
-		// the draft's epoch/0, refused before any write
-		if code, _ := hostTestServe(group.handler, http.MethodPost, "/gkm/groups", group.adminToken, group.createBody(tb, true)); code != http.StatusBadRequest {
-			tb.Fatalf("a creation carrying the draft's epoch/0: %d", code)
-		}
-		if _, err := group.repoCluster.Head(ctx, gkmservice.GkmGenerationKey(group.groupId, 1)); !errors.Is(err, sidecar.ErrBlobNotFound) {
-			tb.Fatalf("the refused creation left gen/1: %v", err)
-		}
 		// KF1: the form and gen/1, and the retry of a creation whose answer was lost
 		for range 2 {
-			if code, _ := hostTestServe(group.handler, http.MethodPost, "/gkm/groups", group.adminToken, group.createBody(tb, false)); code != http.StatusOK {
+			if code, _ := hostTestServe(group.handler, http.MethodPost, "/gkm/groups", group.adminToken, group.createBody(tb)); code != http.StatusOK {
 				tb.Fatalf("KF1's creation: %d", code)
 			}
 		}
 		group.onTheRepoCluster(tb, gkmservice.GkmFormKey(group.repoId, 1), gkmservice.GkmGenerationKey(group.groupId, 1))
-		if _, err := group.repoCluster.Head(ctx, gkmservice.GkmEpochKey(group.groupId, 0)); !errors.Is(err, sidecar.ErrBlobNotFound) {
-			tb.Fatalf("KF1's creation wrote epoch/0: %v", err)
+		created, _, err := group.repoCluster.List(ctx, gkmservice.GkmGroupPrefix(group.groupId), "", 10)
+		if err != nil || len(created) != 2 || created[0].Key != gkmservice.GkmGenerationKey(group.groupId, 1) || created[1].Key != gkmservice.GkmGroupOwnerKey(group.groupId) {
+			tb.Fatalf("KF1's creation left %d of the group's keys: %v", len(created), err)
 		}
 		group.activate(tb)
-
-		// the draft's routes, which v0 does not serve
-		for _, route := range []struct {
-			method string
-			path   string
-		}{
-			{method: http.MethodPost, path: group.path("/epochs/1")},
-			{method: http.MethodHead, path: group.path("/welcome/1")},
-			{method: http.MethodPost, path: group.path("/ack")},
-		} {
-			if code, _ := hostTestServe(group.handler, route.method, route.path, group.adminToken, nil); code != http.StatusNotFound {
-				tb.Fatalf("%s %s at v0's defaults: %d", route.method, route.path, code)
-			}
-		}
 
 		// a rotation stages its delivery, then claims gen/2
 		key2, rotate2, err := group.key1.NextGeneration(&sidecar.GkmGenerationArgs{
@@ -423,130 +387,52 @@ func TestGkmRoutesOnTheLocalStack(t *testing.T) {
 			tb.Fatalf("the claim's retry, a lost answer's: %d", code)
 		}
 
-		group.shred(tb)
-	})
-}
-
-// The draft MLS wire's routes on the real stores, with DraftMls on as gkmschedule's worlds keep it (owner decision 610
-// keeps it dark in v0): KF1's creation writes the form, epoch/0 and gen/1 on the repo's cluster; two commits racing for
-// epoch 1 leave one, the loser answered 409 with the winner; QD-747's HEAD of welcome/1 answers 404 before the
-// uploader's Welcome and 200 after it, as the store's HEAD does, and 403 to a reader's token; a leaf's ack lands in
-// {gka_}; and ShredGroup leaves nothing of the group, its Welcome or {gka_} behind.
-func TestGkmDraftMlsRoutesOnTheLocalStack(t *testing.T) {
-	clusters := gkmStackClusters(t)
-	(&server.TestEnv{ApplyDbMigrations: false}).Run(t, func(tb testing.TB) {
-		settings := DefaultHostSettings()
-		settings.Gkm.DraftMls = true
-		group := newGkmStackGroup(tb, clusters, settings)
-		defer group.close()
-		ctx := group.ctx
-
-		// KF1: the form, epoch/0 and gen/1
-		if code, _ := hostTestServe(group.handler, http.MethodPost, "/gkm/groups", group.adminToken, group.createBody(tb, true)); code != http.StatusOK {
-			tb.Fatalf("KF1's creation: %d", code)
-		}
-		group.onTheRepoCluster(tb, gkmservice.GkmFormKey(group.repoId, 1), gkmservice.GkmEpochKey(group.groupId, 0), gkmservice.GkmGenerationKey(group.groupId, 1))
-		group.activate(tb)
-
-		// two commits racing for epoch 1
-		admission := sha256.Sum256(group.admin.sidecarId.Bytes())
-		mls, err := sidecar.NewMlsEngine(&sidecar.MlsEngineArgs{
-			SidecarId:         group.admin.sidecarId,
-			IdentityPublicKey: group.admin.publicKey,
-			AdmissionSha256:   admission[:],
-			Sign:              group.admin.sign,
-			Store:             sidecartest.NewFakeStore().Root(),
-			CheckCredential:   func(credential *protocol.UrMlsCredential) error { return nil },
-			Clock:             group.clock,
-		})
-		if err != nil {
-			tb.Fatal(err)
-		}
-		mlsGroup, err := mls.CreateGroup(group.groupId, &sidecar.MlsUrGroup{NetworkId: sidecar.Id(group.networkId), RepoId: group.repoId, Kind: protocol.RepoKind_REPO_KIND_GENERAL})
-		if err != nil {
-			tb.Fatal(err)
-		}
-		header, _ := proto.Marshal(&protocol.GkmCommitHeader{Generation: 1, Auth: gkmStackPin(10)})
-		commits := [][]byte{}
+		// two rotations racing for gen/3
+		claims := [][]byte{}
 		for range 2 {
-			staged, err := mlsGroup.Commit(&sidecar.MlsCommitArgs{Path: true, AuthenticatedData: header})
+			_, rotate3, err := key2.NextGeneration(&sidecar.GkmGenerationArgs{
+				Cause:         sidecar.GkmCauseRequest,
+				Auth:          gkmStackPin(10),
+				Time:          group.clock.Now(),
+				HoldersSha256: bytes.Repeat([]byte{3}, 32),
+			})
 			if err != nil {
 				tb.Fatal(err)
 			}
-			commits = append(commits, staged.Message())
-			staged.Discard()
+			signed3, err := sidecar.SignGenRotate(rotate3, group.admin.sign)
+			if err != nil {
+				tb.Fatal(err)
+			}
+			claim3, _ := proto.Marshal(signed3)
+			claims = append(claims, claim3)
 		}
-		codes := make([]int, len(commits))
+		readerToken := hostTestToken(group.fakeHost, group.networkId, group.reader, "repo:"+group.repoId.String()+":r")
+		if code, _ := hostTestServe(group.handler, http.MethodPost, group.path("/gen/3"), readerToken, claims[0]); code != http.StatusForbidden {
+			tb.Fatalf("a claim under a reader's token: %d", code)
+		}
+		codes := make([]int, len(claims))
+		replies := make([][]byte, len(claims))
 		var waitGroup sync.WaitGroup
-		for i, commit := range commits {
+		for i, claim3 := range claims {
 			waitGroup.Add(1)
 			go func() {
 				defer waitGroup.Done()
-				body, _ := proto.Marshal(&protocol.GkmEpochRequest{Commit: commit, GenWrap: bytes.Repeat([]byte{9}, 24+32+16)})
-				codes[i], _ = hostTestServe(group.handler, http.MethodPost, group.path("/epochs/1"), group.adminToken, body)
+				codes[i], replies[i] = hostTestServe(group.handler, http.MethodPost, group.path("/gen/3"), group.adminToken, claim3)
 			}()
 		}
 		waitGroup.Wait()
-		if !(codes[0] == http.StatusOK && codes[1] == http.StatusConflict || codes[0] == http.StatusConflict && codes[1] == http.StatusOK) {
-			tb.Fatalf("two commits racing for epoch 1: %v", codes)
+		winner := slices.Index(codes, http.StatusCreated)
+		if winner < 0 || codes[1-winner] != http.StatusPreconditionFailed || !bytes.Equal(replies[1-winner], claims[winner]) {
+			tb.Fatalf("two claims racing for gen/3: %v", codes)
 		}
 
-		// QD-747: whether epoch 1's Welcome stands, as the store answers the HEAD of its object: 404 before the
-		// uploader wrote it and 200 after, with no body either way, and nothing to a token without rw
-		readerToken := hostTestToken(group.fakeHost, group.networkId, group.reader, "repo:"+group.repoId.String()+":r")
-		welcomeStands := func(token string, epoch string) int {
-			code, body := hostTestServe(group.handler, http.MethodHead, group.path("/welcome/"+epoch), token, nil)
-			if len(body) != 0 {
-				tb.Fatalf("HEAD welcome/%s answered %d with a body of %d bytes", epoch, code, len(body))
-			}
-			return code
-		}
-		if code := welcomeStands(group.adminToken, "1"); code != http.StatusNotFound {
-			tb.Fatalf("epoch 1's Welcome before its uploader wrote it: %d", code)
-		}
-		if code := welcomeStands(readerToken, "1"); code != http.StatusForbidden {
-			tb.Fatalf("a reader's token before the Welcome: %d", code)
-		}
-		welcomeBody, _ := proto.Marshal(&protocol.GkmWelcomeRequest{
-			Welcome:    []byte("a Welcome without the tree"),
-			Recipients: []*protocol.GkmWelcomeRecipient{{SidecarId: group.reader.sidecarId.Bytes(), KeyPackageRef: bytes.Repeat([]byte{0xab}, 32)}},
-		})
-		if code, _ := hostTestServe(group.handler, http.MethodPost, group.path("/welcome/1"), group.adminToken, welcomeBody); code != http.StatusOK {
-			tb.Fatalf("the uploader's Welcome: %d", code)
-		}
-		if _, err := group.repoCluster.Head(ctx, gkmservice.GkmWelcomeKey(group.groupId, 1)); err != nil {
-			tb.Fatalf("the Welcome is not on the repo's cluster: %v", err)
-		}
-		if _, err := group.first.Head(ctx, gkmservice.GkmWelcomePointerKey(group.reader.sidecarId, group.groupId, 1)); err != nil {
-			tb.Fatalf("the Welcome's pointer is not on the first cluster: %v", err)
-		}
-		if code := welcomeStands(group.adminToken, "1"); code != http.StatusOK {
-			tb.Fatalf("epoch 1's Welcome after its uploader wrote it: %d", code)
-		}
-		if code := welcomeStands(readerToken, "1"); code != http.StatusForbidden {
-			tb.Fatalf("a reader's token after the Welcome: %d", code)
-		}
-		if code := welcomeStands(group.adminToken, "2"); code != http.StatusNotFound {
-			tb.Fatalf("an epoch that does not stand: %d", code)
-		}
-
-		// the admin's leaf acks epoch 1
-		ack, _ := proto.Marshal(&protocol.GkmAckRequest{Epoch: 1})
-		if code, _ := hostTestServe(group.handler, http.MethodPost, group.path("/ack"), group.adminToken, ack); code != http.StatusOK {
-			tb.Fatalf("the ack: %d", code)
-		}
-		value, found, err := group.host.Redis.HashGet(ctx, gkmservice.GkmAckRedisKey(group.groupId), sidecar.EvsKeyId(group.admin.sidecarId))
-		if err != nil || !found || !bytes.HasPrefix(value, []byte("1:")) {
-			tb.Fatalf("the ack in {gka_}: %q %t %v", value, found, err)
+		// the reader's own delivery, as the rotation staged it
+		code, replyBytes = hostTestServe(group.handler, http.MethodGet, group.path("/wraps/2"), readerToken, nil)
+		wraps := &protocol.GkmWrapsReply{}
+		if code != http.StatusOK || proto.Unmarshal(replyBytes, wraps) != nil || len(wraps.GetWraps()) != 1 || !proto.Equal(wraps.GetWraps()[0], signedDelivery) {
+			tb.Fatalf("the reader's delivery: %d, %d deliveries", code, len(wraps.GetWraps()))
 		}
 
 		group.shred(tb)
-		if fieldValues, err := group.host.Redis.HashGetAll(ctx, gkmservice.GkmAckRedisKey(group.groupId)); err != nil || len(fieldValues) != 0 {
-			tb.Fatalf("the shred left {gka_}: %v", err)
-		}
-		// the shred took the Welcome with the group; its pointer goes with the test's buckets
-		if _, err := group.repoCluster.Head(ctx, gkmservice.GkmWelcomeKey(group.groupId, 1)); err == nil {
-			tb.Fatalf("the shred left the Welcome")
-		}
 	})
 }

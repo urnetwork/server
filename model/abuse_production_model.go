@@ -6,7 +6,7 @@ package model
 // AbuseProductionRows is the allowlist, by §2.8 row, and exactly §21.9's list: accounts and identities (api-1,
 // api-5), the projection's reach graph (api-7), abuse cases (api-14), connect-1's contract pairs while retained,
 // evs's push history (evs-4, evs-12, evs-14), its drops' state (evs-28) and request log (evs-7), gkm's membership as
-// sidecar ids (gkm-4, gkm-5, gkm-7, gkm-10, the rows §2.8 says it shows in), edge records (tls-3, mx-2), send
+// sidecar ids (gkm-4, gkm-7, the rows §2.8 says it shows in), edge records (tls-3, mx-2), send
 // records (smtp-3) and, for a Community network, sockets' live registrations (sock-1).
 // TestProductionAllowlistMatchesDesign holds the list to §21.9's text. Each entry's exporter takes
 // named columns, never a whole row, so a column added to a table reaches no production until an exporter names it:
@@ -132,7 +132,7 @@ func AbuseProductionRows() []*AbuseProductionRow {
 		{Name: "push_history", Rows: []string{"evs-4", "evs-12", "evs-14"}, Networks: AbuseProductionStoreNetwork, Reach: "push history: sidecar ids, times, path tokens, padded sizes, DROP statements included"},
 		{Name: "drops", Rows: []string{"evs-28"}, Networks: AbuseProductionStoreNetwork, Reach: "drops', drop jobs' and dry runs' state for 30 days after each ends"},
 		{Name: "request_log", Rows: []string{"evs-7"}, Networks: AbuseProductionStoreNetwork, Reach: "evs's 7-day request log"},
-		{Name: "group_membership", Rows: []string{"gkm-4", "gkm-5", "gkm-7", "gkm-10"}, Networks: AbuseProductionStoreNetwork, Reach: "gkm's membership as sidecar ids"},
+		{Name: "group_membership", Rows: []string{"gkm-4", "gkm-7"}, Networks: AbuseProductionStoreNetwork, Reach: "gkm's membership as sidecar ids"},
 		{Name: "edge_connections", Rows: []string{"tls-3"}, Networks: AbuseProductionEveryNetwork, Reach: "edge records for 24 h, with keyed visitor-address hashes"},
 		{Name: "mail_connections", Rows: []string{"mx-2"}, Networks: AbuseProductionEveryNetwork, Reach: "edge records for 24 h, with no sender address"},
 		{Name: "sends", Rows: []string{"smtp-3"}, Networks: AbuseProductionEveryNetwork, Reach: "send records for 30 days, from M9"},

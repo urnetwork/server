@@ -8,6 +8,7 @@
 package sidecart3
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"slices"
@@ -16,10 +17,8 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
-	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
@@ -156,56 +155,40 @@ func TestT3CaptureStoresReadsEveryObject(t *testing.T) {
 	})
 }
 
-// §22.7's first stored-state assert on T3's stores: a member's PrivateMessage commit and an external commit stored
-// as gkm stores them pass, and a handshake blob in the clear fails, naming its object.
-func TestT3StoredCommitsArePrivateMessages(t *testing.T) {
+// §22.7's first stored-state assert on T3's stores: a generation and its deliveries, a reader's, a Delegation's and a
+// recovery key's, stored as gkm stores them pass, and a key in the clear in a delivery's place fails, naming its object.
+func TestT3StoredKeysAreSealed(t *testing.T) {
 	captureTestEnv().Run(t, func(tb testing.TB) {
 		net, _, ctx := newCapturedNet(t, nil)
 		cluster, err := net.Host().Blobs.FirstCluster()
 		if err != nil {
 			t.Fatal(err)
 		}
-		world := sidecartest.NewFakeMlsWorld()
-		creatorEngine := world.Engine(sidecar.NewId(), []byte{1})
-		joiner := world.Engine(sidecar.NewId(), []byte{2})
-		group, err := creatorEngine.CreateGroup(sidecar.NewId(), &sidecar.MlsUrGroup{RepoId: sidecar.NewId(), Kind: protocol.RepoKind_REPO_KIND_GENERAL})
+		objects, err := sidecartest.NewStoredKeyObjects()
 		if err != nil {
 			t.Fatal(err)
 		}
-		staged, err := group.Commit(&sidecar.MlsCommitArgs{Path: true, AuthenticatedData: []byte{}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		groupInfo, err := group.GroupInfo()
-		if err != nil {
-			t.Fatal(err)
-		}
-		external, err := joiner.JoinExternal(groupInfo, &sidecar.MlsCommitArgs{Path: true, AuthenticatedData: []byte{}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		groupKey := "gkm/" + sidecar.EvsKeyId(group.GroupId()) + "/epoch/"
-		put := func(epoch int, commit []byte) string {
-			body, err := proto.Marshal(&protocol.GkmEpochObject{Commit: commit, Header: &protocol.GkmCommitHeader{Generation: 1}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			key := fmt.Sprintf("%s%020d", groupKey, epoch)
+		put := func(key string, body []byte) {
 			if _, err := cluster.PutIfNoneMatch(ctx, key, body, nil); err != nil {
 				t.Fatal(err)
 			}
-			return key
 		}
-		put(1, staged.Message())
-		put(2, external.Message())
-		findings, err := sidecartest.CheckStoredCommits(ctx, net.Host().Blobs, nil, true)
+		for _, object := range objects.All() {
+			put(object.Key, object.Body)
+		}
+		findings, err := sidecartest.CheckStoredKeys(ctx, net.Host().Blobs, nil)
 		if err != nil || len(findings) != 0 {
-			t.Fatalf("honest commits: %q, %v", findings, err)
+			t.Fatalf("honest objects: %q, %v", findings, err)
 		}
-		blob := put(3, []byte(`{"commit":"add","leaves":["a member in the clear"]}`))
-		findings, err = sidecartest.CheckStoredCommits(ctx, net.Host().Blobs, nil, true)
-		if err != nil || len(findings) != 1 || !strings.Contains(findings[0], blob) {
-			t.Errorf("a plaintext handshake blob: %q, %v", findings, err)
+		// another group's delivery to a recovery key, which gkm stores as its ciphertext alone
+		others, err := sidecartest.NewStoredKeyObjects()
+		if err != nil {
+			t.Fatal(err)
+		}
+		put(others.RecoveryWrap.Key, bytes.Repeat([]byte{0x5a}, 32))
+		findings, err = sidecartest.CheckStoredKeys(ctx, net.Host().Blobs, nil)
+		if err != nil || len(findings) != 1 || !strings.Contains(findings[0], others.RecoveryWrap.Key) {
+			t.Errorf("a key in the clear: %q, %v", findings, err)
 		}
 	})
 }

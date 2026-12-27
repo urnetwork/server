@@ -2,7 +2,7 @@
 
 // LIFE-5 for a whole site: every bucket is gone, Redis is empty and Postgres is yesterday's. The operator follows
 // §19.10's order on the real frame, and the people's devices bring back the log and the repos. TestE2eUserLife5 loses
-// one repo's objects; here a Team at work and a network in its grace lose everything the servers held, a Community
+// one repo's objects; here a Team at work and a network whose plan ended lose everything the servers held, a Community
 // network loses nothing, and an account closed since the dump stays closed.
 
 package sidecare2e
@@ -32,7 +32,6 @@ import (
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecarrestore"
 	"github.com/urnetwork/server/sidecart3"
-	"github.com/urnetwork/server/taskworker/work"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
@@ -592,22 +591,72 @@ func addLife5PaidNetwork(ctx context.Context, t testing.TB, world *World, name s
 	return network, openLife5Device(t, network.Owner())
 }
 
-// Ends the network's paid period a moment ago, and answers the grace that the hourly pass starts for its hosted copies.
-func startLife5Grace(ctx context.Context, t testing.TB, network *WorldNetwork) *model.NetworkDowngradeGrace {
+// The time after the plan of a network whose files stay with our servers.
+type life5PlanEnd struct {
+	*userPlanEnd
+	network *WorldNetwork
+	device  *life5Device
+	fell    time.Time
+}
+
+// Ends the network's plan a day and an hour ago, so that no store says why any more, and answers the time that the hourly
+// pass counts from its first look.
+func endLife5Plan(ctx context.Context, t testing.TB, world *World, network *WorldNetwork, device *life5Device) *life5PlanEnd {
 	t.Helper()
+	first, err := world.T3().Host().Blobs.FirstCluster()
+	if err != nil {
+		t.Fatal(err)
+	}
+	serveUserStorageReads(t, world.T3().Host(), model.NewConfigLogSequencer(first, nil, nil))
+	graceSettings := model.DefaultNetworkDowngradeGraceSettings()
+	graceSettings.SnapshotTtl = 0
+	t.Cleanup(model.Testing_SetNetworkDowngradeGraceSettings(graceSettings))
 	if err := worldNameHostedStore(ctx, network.NetworkId, false); err != nil {
 		t.Fatal(err)
 	}
-	fell := server.NowUtc().Add(-time.Minute)
+	self := &life5PlanEnd{network: network, device: device, fell: server.NowUtc().Add(-25 * time.Hour).Truncate(time.Millisecond)}
 	model.AddTransferBalance(ctx, &model.TransferBalance{
-		NetworkId: network.NetworkId, StartTime: fell.AddDate(0, -1, 0), EndTime: fell,
+		NetworkId: network.NetworkId, StartTime: self.fell.AddDate(0, -1, 0), EndTime: self.fell,
 		StartBalanceByteCount: 1024 * 1024, BalanceByteCount: 1024 * 1024, NetRevenue: 100_000_000, Pro: true,
 	})
 	model.Testing_ExpireNetworkTierCache(ctx, network.NetworkId)
 	if err := model.SetNetworkStoredByteCount(ctx, network.NetworkId, life5StoredBytes(ctx, t, network.NetworkId)); err != nil {
 		t.Fatal(err)
 	}
-	return passLife5Grace(ctx, t, network)
+	began := server.NowUtc()
+	passUserPlanEnds(ctx, t, began)
+	standing := userPlanEndStanding(ctx, t, server.NowUtc(), network.NetworkId)
+	if standing == nil || time.Millisecond < standing.UnpaidTime.Sub(began).Abs() {
+		t.Fatalf("%s's plan ended and the pass at %s left it as %+v", network.Name, began, standing)
+	}
+	self.userPlanEnd = newUserPlanEnd(false, standing.UnpaidTime)
+	self.requireDay(ctx, t, "as the plan's end was found")
+	self.requireLimits(ctx, t, world, device.T3Device, self.fell)
+	return self
+}
+
+// The hourly pass looks again, and the day stands as it was fixed, with nothing that holds it back.
+func (self *life5PlanEnd) requireDay(ctx context.Context, t testing.TB, when string) {
+	t.Helper()
+	passUserPlanEnds(ctx, t, server.NowUtc())
+	if standing := userPlanEndStanding(ctx, t, server.NowUtc(), self.network.NetworkId); !self.stands(standing, self.fell) || standing.ContentByteCount <= 0 {
+		t.Errorf("%s %s stands as %+v, want its files kept until %s", when, self.network.Name, standing, self.day)
+	}
+}
+
+// evs takes no new file of the network, says that a plan would take it, and keeps nothing of it.
+func (self *life5PlanEnd) requireRefused(ctx context.Context, t testing.TB, repoId sidecar.Id, path string, content string) {
+	t.Helper()
+	repo := self.device.evs.Repo(repoId)
+	ack, err := repo.Write(ctx, &sidecar.EvsWriteArgs{Path: path, Content: strings.NewReader(content), Size: int64(len(content))})
+	refused, ok := sidecar.EvsErrorOf(err)
+	if ack != nil || !ok || refused.Status != http.StatusPaymentRequired || refused.Code != protocol.EvsRefusalCode_EVS_REFUSAL_QUOTA_PAYMENT ||
+		refused.Quota.GetLimitKey() != "storage" || !refused.Quota.GetUpgrade() {
+		t.Errorf("evs did not refuse %s a new file: %+v, %v", self.network.Name, ack, err)
+	}
+	if _, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true}, &bytes.Buffer{}); !errors.Is(err, sidecar.ErrEvsPathAbsent) {
+		t.Errorf("%s has something of the file that evs refused: %v", self.network.Name, err)
+	}
 }
 
 // The bytes api's row holds for the network, one at least: a store its nightly count has not reached yet is still one.
@@ -618,19 +667,6 @@ func life5StoredBytes(ctx context.Context, t testing.TB, networkId server.Id) in
 		t.Fatal(err)
 	}
 	return max(stored, 1)
-}
-
-// The taskworker's hourly pass, and the grace it leaves the network.
-func passLife5Grace(ctx context.Context, t testing.TB, network *WorldNetwork) *model.NetworkDowngradeGrace {
-	t.Helper()
-	if _, err := work.DowngradeGracePassAt(ctx, server.NowUtc(), &work.DowngradeGracePassArgs{}); err != nil {
-		t.Fatal(err)
-	}
-	grace, err := model.GetNetworkDowngradeGrace(ctx, network.NetworkId)
-	if err != nil || grace == nil {
-		t.Fatalf("%s's plan ended and it has no grace: %+v, %v", network.Name, grace, err)
-	}
-	return grace
 }
 
 // What evs's nightly count finds stored for the network now.
@@ -648,7 +684,7 @@ func (self *life5Site) countedBytes(ctx context.Context, t testing.TB, networkId
 	return stored
 }
 
-// Three networks at work live through the loss of the data center: Sam's Team, an old network of Sam's in its grace,
+// Three networks at work live through the loss of the data center: Sam's Team, an old network of Sam's whose plan ended,
 // and a Community garden. A fourth was closed after the dump, which still names it. With chaos api refuses a request of the
 // re-seed that brings the Team back, or its answer is lost.
 func TestE2eUserLife5SiteLoss(t *testing.T) {
@@ -664,7 +700,7 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		database := newLife5Database(t)
 		defer database.close()
-		// Community's rules at api, off by default
+		// Community's rules at api
 		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
 		blocks := []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets}
 		world, space := newUserSdkWorld(t, func(settings *WorldSettings) {
@@ -771,7 +807,7 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 		}
 		photos := atticDevice.write(ctx, t, atticRepoId, "photos/index.txt", "1998: the house by the lake.\n")
 		atticDevice.mirror(ctx, t, atticRepoId, atticConfigRepoId)
-		grace := startLife5Grace(ctx, t, attic)
+		atticEnd := endLife5Plan(ctx, t, world, attic, atticDevice)
 		garden := openLife5Garden(ctx, t, world, space, closing)
 		for _, device := range []*life5Device{laptop, desktop, stolen, ben, atticDevice} {
 			device.screens = closing.Screens()
@@ -844,7 +880,7 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 		site.byHand(t, sidecarrestore.StepLabels, "no name in this story")
 
 		// While the others wait for their devices, the garden's phone is served as ever. Nobody else gets a token but to
-		// re-seed, the closed account's laptop included, and the attic's grace runs on.
+		// re-seed, the closed account's laptop included, and the attic's days run on.
 		if err := life5NewToken(ctx, garden.phone.app.Core(), site, "sockets"); err != nil {
 			t.Errorf("the garden's phone waits for the restore of others' stores: %v", err)
 		}
@@ -857,13 +893,7 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 		}
 		// The restored rows still list it as its network's admin, and no step learns of a closed account.
 		t.Logf("the closed account's laptop asks to re-seed: %v", closetDevice.newToken(ctx, site, "evs", "repo:"+closetRepoId.String()+":admin"))
-		checkGrace := func(when string) {
-			t.Helper()
-			if now := passLife5Grace(ctx, t, attic); !now.EndTime.Equal(grace.EndTime) || now.EffectiveKind() != grace.EffectiveKind() {
-				t.Errorf("%s the attic's grace is %+v, not %+v", when, now, grace)
-			}
-		}
-		checkGrace("during the restore")
+		atticEnd.requireDay(ctx, t, "during the restore")
 
 		// Sam's laptop has everything, and still waits for a second member's device.
 		alone, err := laptop.reseed(ctx, t, site)
@@ -937,16 +967,23 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 			t.Errorf("the Team's log is back and its laptop gets no token: %v", err)
 		}
 
-		// The attic's own device brings its copies back. Nothing is written to its log in the grace, the restore included.
+		// The attic's own device brings its copies back, which are nothing new, and its log goes on as any that our servers
+		// hold until somebody brings it home. The day its files go stands.
 		atticBefore := atticDevice.Follower().Client().Pin().GetVersion()
-		if result := atticDevice.reseedWhole(ctx, t, site); result.Resumed != nil {
-			t.Errorf("the attic's log went on to %d in its grace", result.Resumed.GetVersion())
+		atticResumed := atticDevice.reseedWhole(ctx, t, site).Resumed.GetVersion()
+		if atticResumed != atticBefore+1 {
+			t.Fatalf("the attic's log goes on at %d, want %d", atticResumed, atticBefore+1)
 		}
-		if now := atticDevice.Follower().Client().Pin().GetVersion(); now != atticBefore {
-			t.Errorf("the attic's log is at %d after the restore, not at %d", now, atticBefore)
-		}
+		func() {
+			followCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+			defer cancel()
+			if _, err := atticDevice.Follower().Client().WaitFor(followCtx, atticResumed); err != nil {
+				t.Fatalf("the attic's device follows the log that came back at %d: %v", atticResumed, err)
+			}
+		}()
 		atticDevice.reads(ctx, t, photos)
-		checkGrace("after its store came back")
+		atticEnd.requireDay(ctx, t, "after its store came back")
+		atticEnd.requireLimits(ctx, t, world, atticDevice.T3Device, atticEnd.fell)
 
 		for _, name := range []string{sidecarrestore.StepAuthority, sidecarrestore.StepRows} {
 			site.byHand(t, name, "the devices brought the logs back")
@@ -1026,6 +1063,10 @@ func TestE2eUserLife5SiteLoss(t *testing.T) {
 			device.reads(ctx, t, append(writes, after)...)
 		}
 		garden.reads(ctx, t)
+		// nothing pays for the attic still: what came back is read until its day, and nothing new is taken
+		atticEnd.requireRefused(ctx, t, atticRepoId, "photos/new.txt", "1999: the lake again.\n")
+		atticDevice.reads(ctx, t, photos)
+		atticEnd.requireDay(ctx, t, "once the restore is closed")
 		t.Logf("%s", site.out.String())
 
 		capture := closing.currentCapture()

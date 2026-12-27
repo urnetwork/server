@@ -209,7 +209,7 @@ var limitedSignInRefusedRoutes = map[string]bool{
 // Whether a limited sign-in is refused on the route.
 func limitedSignInRefused(routeKey string, access routeAccess) bool {
 	switch access {
-	case routeAccessNetwork, routeAccessAppAdmin, routeAccessOwnClientPayout:
+	case routeAccessNetwork, routeAccessAppAdmin, routeAccessOwnClientPayout, routeAccessOwnDevice:
 		return !limitedSignInRoutes[routeKey]
 	}
 	return limitedSignInRefusedRoutes[routeKey]

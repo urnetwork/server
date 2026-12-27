@@ -566,7 +566,7 @@ func TestGkmReconcilerAfterARestartReadsAQuietNetwork(t *testing.T) {
 		clock := world.net.Clock()
 		host := world.net.Host()
 		settings := gkmservice.DefaultGkmReconcilerSettings()
-		step := min(settings.PendingHintInterval, settings.DroppedLeafHintInterval)
+		step := settings.PendingHintInterval
 
 		// a forwarding Delegation of a member device, ended by its revocation
 		_, phone := admission.ConsentedMember("restart phone")
@@ -755,7 +755,7 @@ func TestGkmReconcilerAsksForAnEvictedNetworkAtItsNextWake(t *testing.T) {
 		}, nil)
 		recorder := newGkmListingRecorder(gkmservice.NewAclGkmReconcilerState(cache))
 		settings := gkmservice.DefaultGkmReconcilerSettings()
-		step := min(settings.PendingHintInterval, settings.DroppedLeafHintInterval)
+		step := settings.PendingHintInterval
 		settings.NetworkPageCount = 1
 		settings.NetworkPageInterval = 2 * step
 		// a network with no expiry is woken this long after its read
