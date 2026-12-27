@@ -1,11 +1,17 @@
 # sim-latency
 
-**The sim-latency competition has ended (2026-12-21).** It no longer accepts
-submissions, and no new round or epoch will open. The API serves only the
-published v2 round results, read-only
-(`GET /competition/v2/rounds/{roundId}/result` and its `/decisions` alias);
-its other competition routes, its alerts and its dashboards were removed. The
-rest of this document records the competition as it ran.
+**The sim-latency competition is over.** It ended on 2026-12-21. It takes no
+submissions, and no new round will open.
+
+- **Results:** the results of the three rounds stay public:
+  [epoch 1](https://api.bringyour.com/competition/v2/rounds/01a1855d-49bd-0250-90db-d0c0885f0e46/result),
+  [epoch 2](https://api.bringyour.com/competition/v2/rounds/01a1c110-585b-ce38-4f29-ca4860a1c058/result) and
+  [epoch 3](https://api.bringyour.com/competition/v2/rounds/01a1f4d0-47c9-ac2d-ce45-55ef159a9b41/result).
+- **Code:** the simulator, the evaluator, the competition's tools and their
+  tests are removed from `main`. They stay in the history of this repository.
+  The commit that added this note is the last one that has all of them.
+
+The rest of this document describes the competition as it ran.
 
 Epoch 1's operator-authorized official review is Astra max; it approved the
 elected submission on 2026-11-08. See the
