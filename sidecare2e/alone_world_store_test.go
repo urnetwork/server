@@ -56,7 +56,8 @@ type alonePlay struct {
 }
 
 type alonePlayPurchase struct {
-	Id          string `json:"id"`
+	Id string `json:"id"`
+	// the plan in force, also while another waits for the renewal: Google Play's answer to the app names that one only after it
 	ProductId   string `json:"product_id"`
 	Account     string `json:"account"`
 	Signed      string `json:"signed"`
@@ -65,6 +66,10 @@ type alonePlayPurchase struct {
 	finished bool
 	// the purchase that took its place
 	next *alonePlayPurchase
+	// the plan that waits for the renewal, "" for none
+	waits string
+	// the money went back, and the store account has it no more
+	ended bool
 }
 
 // The plan of Pro in Google Play that renews each month (controller/store_plan.go), and the name of any other product's plan.
@@ -121,20 +126,49 @@ func (self *alonePlay) replace(productId string, account string, replaces string
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	old.next = purchase
+	if mode == "at_renewal" {
+		purchase.ProductId, purchase.waits = old.ProductId, productId
+	}
 	return purchase.Id, nil
 }
 
-// What the store account holds for the network account: no purchase that another took the place of.
+// What the store account holds for the network account: no purchase that ended or that another took the place of.
 func (self *alonePlay) owned(account string) []*alonePlayPurchase {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	owned := []*alonePlayPurchase{}
 	for _, purchase := range self.bought {
-		if purchase.Account == account && purchase.next == nil {
+		if purchase.Account == account && purchase.next == nil && !purchase.ended {
 			owned = append(owned, purchase)
 		}
 	}
 	return owned
+}
+
+// The paid month of id's subscription is over: the next one is paid, of the plan that waited for it if one did.
+func (self *alonePlay) renew(id string) (orderId string, err error) {
+	purchase := self.last(id)
+	if orderId, err = self.fake.Renew(purchase.Signed); err != nil {
+		return "", err
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if purchase.waits != "" {
+		purchase.ProductId, purchase.waits = purchase.waits, ""
+	}
+	return orderId, nil
+}
+
+// The money of id goes back.
+func (self *alonePlay) refund(id string) error {
+	purchase := self.purchase(id)
+	if err := self.fake.Void(purchase.Signed); err != nil {
+		return err
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	purchase.ended = true
+	return nil
 }
 
 // The purchase that stands for id's subscription now, nil for a payment that another company took.

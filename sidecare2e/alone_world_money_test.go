@@ -471,8 +471,8 @@ func (self *aloneMoney) control(of func(path string, do func(ctx context.Context
 			if self.pro.owns(payment) {
 				return payment, self.pro.refund(payment)
 			}
-			if bought := self.play.purchase(payment); bought != nil {
-				return payment, self.stores.Play.Void(bought.Signed)
+			if self.play.purchase(payment) != nil {
+				return payment, self.play.refund(payment)
 			}
 			return payment, self.stores.AppStore.Refund(payment)
 		})
@@ -484,8 +484,8 @@ func (self *aloneMoney) control(of func(path string, do func(ctx context.Context
 			if self.pro.owns(payment) {
 				return payment, self.pro.renew(payment)
 			}
-			if bought := self.play.last(payment); bought != nil {
-				return self.stores.Play.Renew(bought.Signed)
+			if self.play.purchase(payment) != nil {
+				return self.play.renew(payment)
 			}
 			if network := value("network_id"); network != "" {
 				bought, err := self.told("checkout.session.completed", network)
