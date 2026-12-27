@@ -11,9 +11,7 @@ package controller
 //	          nothing written; one it has marked but not written lands, and its log stays
 //	reads     once it is moved, api answers the whole log, byte for byte, and appends nothing to it, until it is deleted
 //	whole     what it answers verifies from its Genesis and is continued by a device's own sequencer, with every entry
-//	          once: the handover's two ends. The run between them, a whole move, is not wired in the core yet
-//	          (storage_migrate_whole.go), so no device brings the log home by itself, and the move stays off
-//	          (NetworkLogLocalSettings.MoveHome)
+//	          once: the handover's two ends. The run between them is the core's (storage_home.go), begun by a person
 //	warned    with no device online for the 90 days its person is written to 30, 7 and 1 days ahead, and nothing is
 //	          queued for deletion before the last warning has had its day; with no address to write to, never
 
@@ -122,12 +120,12 @@ func (self *testKeptLog) requireRefused(t testing.TB, when string, signed []byte
 	}
 }
 
-// Api goes on with a Pro network's hosted log: its devices read hosted by the rule that says it stays, and with the
+// With no way home open, api goes on with a Pro network's hosted log: its devices read hosted by the rule that says it stays, and with the
 // clock run a year and more past the 90 days, in the mode that deletes, nobody is warned and nothing is queued.
 func TestHostedLogOfALocalProNetworkGoesOnWithApi(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		defer model.Testing_SetNetworkLogLocalSettings(model.DefaultNetworkLogLocalSettings())()
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: false})()
 		kept := newTestKeptLog(t, ctx, "kept-log-stays")
 		now := server.NowUtc()
 		kept.requireWhole(t, "at the start")
