@@ -117,6 +117,7 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "compute_auto_renew", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarGone},
 	{table: "compute_other_plan", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarGone},
 	{table: "compute_abuse_hold", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarGone},
+	{table: "compute_credit_closed", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarGone},
 	{table: "compute_overrun_question", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarGone},
 	{table: "compute_direct_mismatch", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarGone},
 	{table: "compute_mcp_enclave", linked: server.SidecarMgC3Linked, end: deletedNetworkSidecarGone},
