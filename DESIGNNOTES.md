@@ -161,7 +161,8 @@ deterministic. Production keeps 10ms.
 **zero/aggressive settings** so that any head-of-line blocking or ordering bug
 surfaces as a hang instead of being absorbed by a buffer:
 
-- `ExchangeBufferSize = 0`, `ForwardBufferSize = 0`
+- `ExchangeBufferSize = 0`, `ForwardBufferSize = 0`, `ToClientBufferSize = 0`,
+  `FromClientBufferSize = 0`
 - `SendBufferSettings.SequenceBufferSize = 0`, `AckBufferSize = 0`
 - `ReceiveBufferSettings.SequenceBufferSize = 0`
 - `ForwardBufferSettings.SequenceBufferSize = 0`
