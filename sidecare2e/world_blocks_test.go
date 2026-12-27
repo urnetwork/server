@@ -75,10 +75,16 @@ func (self *World) revocations() *sidecar.RevocationChecker {
 }
 
 // The authorization log's source a block with no Postgres reads through api's internal gate on caller's bearer
-// (sidecar.AclGateApiSource, QD-680), at api's origin in process.
-func (self *World) projectionSource(caller server.InternalGateCaller) (sidecar.AclGateSource, error) {
+// (sidecar.AclGateApiSource, QD-680), at api's origin in process, with the tier fact its main reads beside api's
+// local_store marker: without one no load of a network that keeps its own storage ends.
+func (self *World) projectionSource(caller server.InternalGateCaller, communityTier func(ctx context.Context, networkId sidecar.Id) (bool, error)) (sidecar.AclGateSource, error) {
 	bearer := self.bearer(caller)
-	return sidecar.NewAclGateApiSource(self.apiOrigin(), self.apiClient(), func() (string, error) { return bearer, nil }, nil)
+	source, err := sidecar.NewAclGateApiSource(self.apiOrigin(), self.apiClient(), func() (string, error) { return bearer, nil }, nil)
+	if err != nil {
+		return nil, err
+	}
+	source.CommunityTier = communityTier
+	return source, nil
 }
 
 // The block named name, its run composed for the world.
@@ -411,11 +417,6 @@ func (self *World) runSmtpedge(ctx context.Context, listeners *worldBlockListene
 		listeners.close()
 		return err
 	}
-	projection, err := self.projectionSource(server.InternalGateCallerSmtpedge)
-	if err != nil {
-		listeners.close()
-		return err
-	}
 	settings := smtpedgehost.DefaultHostSettings(config)
 	settings.Run = hostsSettings.Run
 	source, endSource, err := self.edgeClientSource("smtpedge", settings.Clients.ClientCount)
@@ -432,6 +433,13 @@ func (self *World) runSmtpedge(ctx context.Context, listeners *worldBlockListene
 		return err
 	}
 	defer endQuota()
+	projection, err := self.projectionSource(server.InternalGateCallerSmtpedge, func(ctx context.Context, networkId sidecar.Id) (bool, error) {
+		return model.AclGateCommunityTierOfQuota(ctx, quota, networkId)
+	})
+	if err != nil {
+		listeners.close()
+		return err
+	}
 	var verifier sidecar.SmtpProofVerifier = sidecartest.NewFakeSmtpProofVerifier(nil)
 	if self.settings.SmtpFixtureVerifier != nil {
 		verifier = self.settings.SmtpFixtureVerifier(ctx)
@@ -583,7 +591,7 @@ func (self *World) dnsApiRun() (func(ctx context.Context, listeners *worldBlockL
 	}
 	window := self.credentials.dnsWindow
 	return func(ctx context.Context, listeners *worldBlockListeners) error {
-		projection, err := self.projectionSource(server.InternalGateCallerDns)
+		projection, err := self.projectionSource(server.InternalGateCallerDns, model.AclGateCommunityTier)
 		if err != nil {
 			listeners.close()
 			return err
