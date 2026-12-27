@@ -50,6 +50,9 @@ type Route struct {
 	// route without it, an agent key's authentication fails
 	// (session.ErrAgentKeyRouteRefused)
 	agentKeysAllowed bool
+	// set by CountCredentials: the route's authenticated requests are counted
+	// by kind of credential
+	credentialsCounted bool
 	// set by Idempotent: the record of the route's idempotency keys runs in
 	// front of its handler (idempotency.go)
 	idempotency *IdempotencyPolicy
