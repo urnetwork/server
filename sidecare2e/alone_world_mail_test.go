@@ -199,6 +199,8 @@ type aloneInternet struct {
 	missing  string
 	calendar *computetest.FakeCalendarServer
 	web      *aloneWeb
+	// nil where no compute stands
+	search *aloneSearch
 	// what each name's A record is, but for the names of the mail's world
 	addresses map[string]net.IP
 
@@ -212,9 +214,9 @@ type aloneInternet struct {
 
 // The world's part with the addresses /mail/, /domain/ and /calendar/. caPath gets the root of the services outside, beside our
 // own.
-func newAloneInternet(t testing.TB, ctx context.Context, world *World, caPath string, web *aloneWeb) *aloneInternet {
+func newAloneInternet(t testing.TB, ctx context.Context, world *World, caPath string, web *aloneWeb, search *aloneSearch) *aloneInternet {
 	t.Helper()
-	self := &aloneInternet{t: t, ctx: ctx, world: world, web: web, sends: map[string]*aloneSend{}, left: map[string]int{}, texts: map[string][]string{}}
+	self := &aloneInternet{t: t, ctx: ctx, world: world, web: web, search: search, sends: map[string]*aloneSend{}, left: map[string]int{}, texts: map[string][]string{}}
 	calendar, err := computetest.NewFakeCalendarServer(&computetest.FakeCalendarServerArgs{Clock: sidecar.RealClock{}, Seed: "alone"})
 	if err != nil {
 		t.Fatal(err)
@@ -262,7 +264,7 @@ func (self *aloneInternet) listen(caPath string) error {
 		return errors.New("this computer has a network, and the services outside are answered for in a closed container alone")
 	}
 	hosts := map[string]bool{aloneListHost: true, aloneWebHost: true}
-	for _, host := range append([]string{computetest.FakeCalendarCaldavHost}, aloneDnsHosts...) {
+	for _, host := range slices.Concat([]string{computetest.FakeCalendarCaldavHost}, aloneSearchHosts, aloneDnsHosts) {
 		hosts[host] = true
 	}
 	own, err := os.ReadFile(aloneAuthorityPath)
@@ -304,6 +306,9 @@ func aloneAddresses() (map[string]net.IP, error) {
 		return nil, err
 	}
 	addresses := map[string]net.IP{aloneListHost: net.ParseIP(aloneSiteAddress), aloneWebHost: net.ParseIP(aloneSiteAddress), computetest.FakeCalendarCaldavHost: net.ParseIP(aloneSiteAddress)}
+	for _, host := range aloneSearchHosts {
+		addresses[host] = net.ParseIP(aloneSiteAddress)
+	}
 	for line := range strings.Lines(string(hosts)) {
 		line, _, _ = strings.Cut(line, "#")
 		if fields := strings.Fields(line); 1 < len(fields) && net.ParseIP(fields[0]).To4() != nil {
@@ -339,6 +344,8 @@ func (self *aloneInternet) site() http.Handler {
 			self.web.ServeHTTP(w, r)
 		case host == computetest.FakeCalendarCaldavHost:
 			calendar.ServeHTTP(w, r)
+		case self.search != nil && slices.Contains(aloneSearchHosts, host):
+			self.search.ServeHTTP(w, r)
 		default:
 			// an address stands for the name it is asked by
 			self.serveDns(w, r)
