@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/urnetwork/connect"
@@ -103,19 +104,37 @@ func (self *Client) SubmitEgressHealth(
 	if body == nil {
 		return nil
 	}
+	if self.fullTestEvidenceRefused.Load() {
+		body.UrlProbeEvidence = body.UrlProbeEvidence.WithoutFullTest()
+	}
 	if self.dnsEvidenceRefused.Load() {
 		body.UrlProbeEvidence = body.UrlProbeEvidence.WithoutDns()
 	}
 	undecoded, err := self.postEgressHealth(ctx, body)
-	if undecoded && body.UrlProbeEvidence.HasDns() {
-		// A server that predates the evidence's DNS phases refuses the whole
-		// body for a field it does not know, before it stores anything, so a
-		// prober deployed ahead of it would lose every outcome. The same run is
-		// sent once more without them, and once a server takes that, this
-		// client, the taskworker's for one pass, sends no more of them.
-		body.UrlProbeEvidence = body.UrlProbeEvidence.WithoutDns()
-		if _, err = self.postEgressHealth(ctx, body); err == nil {
-			self.dnsEvidenceRefused.Store(true)
+	// A server that predates the evidence's full test or its DNS phases
+	// refuses the whole body for a field it does not know, before it stores
+	// anything, so a prober deployed ahead of it would lose every outcome. The
+	// same run is sent once more without the newest of them, then without
+	// both, and once a server takes that, this client, the taskworker's for
+	// one pass, sends no more of what it dropped.
+	dropped := []*atomic.Bool{}
+	for _, newer := range []struct {
+		has     func(*egresshealth.UrlProbeEvidence) bool
+		without func(*egresshealth.UrlProbeEvidence) *egresshealth.UrlProbeEvidence
+		refused *atomic.Bool
+	}{
+		{(*egresshealth.UrlProbeEvidence).HasFullTest, (*egresshealth.UrlProbeEvidence).WithoutFullTest, &self.fullTestEvidenceRefused},
+		{(*egresshealth.UrlProbeEvidence).HasDns, (*egresshealth.UrlProbeEvidence).WithoutDns, &self.dnsEvidenceRefused},
+	} {
+		if !undecoded || !newer.has(body.UrlProbeEvidence) {
+			continue
+		}
+		body.UrlProbeEvidence = newer.without(body.UrlProbeEvidence)
+		dropped = append(dropped, newer.refused)
+		if undecoded, err = self.postEgressHealth(ctx, body); err == nil {
+			for _, refused := range dropped {
+				refused.Store(true)
+			}
 		}
 	}
 	return err

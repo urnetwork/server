@@ -122,7 +122,8 @@ const (
 // stop is latched or tripped, or while the setup help has no template (the
 // scan waits for the release to upload it, and its catch-up days take the
 // waiting networks in once it has), and each one without a registered
-// device.
+// device. The scan asks them before it asks whether the network ever
+// connected, so the counts take in networks that did.
 type neverActivatedGates struct {
 	stopped   bool
 	setupHelp bool

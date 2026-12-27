@@ -888,8 +888,11 @@ func (self *httpServer) newHttpProxy() *proxy.HttpProxy {
 			proxyId,
 		)
 		if err != nil {
-			if errors.Is(err, errProxyDeviceNotFound) {
-				return nil, newProxyDialError(proxyDialReasonUnknownProxy, proxy.NewConnectRefusal(proxy.ConnectRefusalUnknownProxy, err))
+			// a proxy whose configuration or client was removed is answered
+			// as one that does not exist: no retry brings it back
+			// (proxy_gone.go)
+			if proxyDeviceGone(err) {
+				return nil, newProxyDialError(proxyDialReasonUnknownProxy, proxy.NewConnectRefusal(proxy.ConnectRefusalUnknownProxy, errProxyDeviceNotFound))
 			}
 			// answered 502 at once, with the retry time in the body: a retry
 			// within the connect budget would come too soon to be admitted

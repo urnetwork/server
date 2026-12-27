@@ -12,9 +12,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/urnetwork/server/qualityprobe/download"
 	"github.com/urnetwork/server/qualityprobe/egresshealth"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -168,6 +172,9 @@ type ProviderEgressSites struct {
 	// defaults (country_settings), served with the pool: today, the countries
 	// that disable UDP probes.
 	CountrySettings map[string]egresshealth.CountrySettings
+	// Downloads are the files a full test's download loads a part of
+	// (downloads), served with the pool.
+	Downloads []download.Target
 	// listedCountries are the valid country sites under valid keys before the
 	// collision check: the refresh holds back a candidate that collides with
 	// any of them (PromotionConflict).
@@ -250,6 +257,18 @@ type providerEgressSitesYaml struct {
 	// (parseProviderEgressCountrySettings). A binary that predates the key
 	// ignores it: the file is not read strictly.
 	CountrySettings map[string]providerEgressCountrySettingsYaml `yaml:"country_settings"`
+	// The files a full test's download loads a part of
+	// (parseProviderEgressDownloads). A binary that predates the key ignores
+	// it.
+	Downloads []providerEgressDownloadYaml `yaml:"downloads"`
+}
+
+// One large public file, as the file spells it (downloads).
+type providerEgressDownloadYaml struct {
+	Name string `yaml:"name"`
+	Url  string `yaml:"url"`
+	// the file's size at least, in bytes: parts are drawn from within it
+	ByteCount int64 `yaml:"byte_count"`
 }
 
 // Reads one egress-sites.yml. Every destination and candidate must be one the
@@ -316,6 +335,9 @@ func ParseProviderEgressSites(unmarshal func(any) error) (*ProviderEgressSites, 
 	countrySettings, countrySettingsRefused := parseProviderEgressCountrySettings(document.CountrySettings)
 	sites.CountrySettings = countrySettings
 	sites.Refused = append(sites.Refused, countrySettingsRefused...)
+	downloads, downloadsRefused := parseProviderEgressDownloads(document.Downloads)
+	sites.Downloads = downloads
+	sites.Refused = append(sites.Refused, downloadsRefused...)
 
 	// one list's entries converted to rows, each validated as the prober
 	// would run it, with a category and a name unique in the list; a problem
@@ -626,6 +648,59 @@ func parseProviderEgressCountrySettings(document map[string]providerEgressCountr
 	return settings, refused
 }
 
+// Reads downloads: the files a full test's download loads a part of. An entry
+// the prober could not run, one named by an IP address
+// (providerEgressIpLiteralDetail), and one that repeats an earlier entry's name
+// or host are refused alone (download_invalid), and the rest of the file
+// stands: a missing file costs a download, never URL measurement.
+func parseProviderEgressDownloads(entries []providerEgressDownloadYaml) ([]download.Target, []ProviderEgressCatalogRefusal) {
+	var targets []download.Target
+	refused := []ProviderEgressCatalogRefusal{}
+	for _, entry := range entries {
+		target := download.Target{Name: strings.TrimSpace(entry.Name), Url: strings.TrimSpace(entry.Url), ByteCount: entry.ByteCount}
+		detail := providerEgressIpLiteralDetail(target.Url)
+		if detail == "" {
+			if err := download.ValidateTargets(append(append([]download.Target{}, targets...), target)); err != nil {
+				detail = "cannot be served: " + err.Error()
+			}
+		}
+		if detail != "" {
+			refused = append(refused, ProviderEgressCatalogRefusal{
+				Reason: ProviderEgressRefusalDownloadInvalid,
+				List:   "downloads",
+				Name:   entry.Name,
+				Detail: detail,
+			})
+			continue
+		}
+		targets = append(targets, target)
+	}
+	return targets, refused
+}
+
+// The files whose sites are not resting (model provider_download_sites.go).
+func downloadsNotAtRest(targets []download.Target, atRest map[string]bool) []download.Target {
+	var awake []download.Target
+	for _, target := range targets {
+		if atRest[target.Host()] {
+			providerDownloadSiteAtRest.WithLabelValues(target.Host()).Set(1)
+			continue
+		}
+		providerDownloadSiteAtRest.WithLabelValues(target.Host()).Set(0)
+		awake = append(awake, target)
+	}
+	return awake
+}
+
+var providerDownloadSiteAtRest = prometheus.NewGaugeVec(prometheus.GaugeOpts{
+	Name: "urnetwork_provider_download_site_at_rest",
+	Help: "Whether a site (host) of the full tests' downloads (qualityprobe.yml downloads) was left out of the pool this process built last (1) or served (0). A site rests for a day once it refuses or fails too many networks within four hours, and until the next UTC day once it carried its day's bytes",
+}, []string{"host"})
+
+func init() {
+	prometheus.MustRegister(providerDownloadSiteAtRest)
+}
+
 // Reads qualityprobe.yml; absent or unusable catalogs return an error. The
 // entries the parse refused are counted and logged under the parse stage.
 func LoadProviderEgressSites() (*ProviderEgressSites, error) {
@@ -716,6 +791,14 @@ func GetProviderEgressDestinationPool(ctx context.Context) (*egresshealth.Pool, 
 		return nil, err
 	}
 	model.SeedProviderEgressDestinations(ctx, sites.Destinations)
+	if 0 < len(sites.Downloads) {
+		// without an answer every site is served: a rest is a courtesy
+		atRest, err := model.GetProviderDownloadSitesAtRest(ctx, server.NowUtc())
+		if err != nil {
+			glog.Warningf("[egress]the download sites at rest were not read: %s\n", err)
+		}
+		sites.Downloads = downloadsNotAtRest(sites.Downloads, atRest)
+	}
 	return sites.servePool(model.GetProviderEgressDestinations(ctx), server.NowUtc(), nil)
 }
 
@@ -762,19 +845,21 @@ func (self *ProviderEgressSites) servePool(stored []*model.ProviderEgressDestina
 	if 0 < len(self.CountrySettings) {
 		pool.CountrySettings = self.CountrySettings
 	}
+	pool.Downloads = self.Downloads
 	if err := egresshealth.ValidatePool(pool); err != nil {
 		return nil, err
 	}
 	// Country publication is part of the same generation as global contracts,
-	// and so are the country settings and the lists with a share; with none,
-	// the version is what it was before they existed.
+	// and so are the country settings, the lists with a share and the downloads;
+	// with none, the version is what it was before they existed.
 	contents, err := json.Marshal(struct {
 		GeneralVersion  int                                     `json:"general_version"`
 		Countries       map[string][]egresshealth.Destination   `json:"countries"`
 		UrlProbePolicy  egresshealth.UrlProbePolicy             `json:"url_probe_policy"`
 		CountrySettings map[string]egresshealth.CountrySettings `json:"country_settings,omitempty"`
 		CountryLists    map[string]egresshealth.CountryList     `json:"country_lists,omitempty"`
-	}{GeneralVersion: pool.Version, Countries: pool.Countries, UrlProbePolicy: self.UrlProbePolicy, CountrySettings: pool.CountrySettings, CountryLists: pool.CountryLists})
+		Downloads       []download.Target                       `json:"downloads,omitempty"`
+	}{GeneralVersion: pool.Version, Countries: pool.Countries, UrlProbePolicy: self.UrlProbePolicy, CountrySettings: pool.CountrySettings, CountryLists: pool.CountryLists, Downloads: pool.Downloads})
 	if err != nil {
 		return nil, err
 	}

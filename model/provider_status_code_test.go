@@ -18,6 +18,7 @@ import (
 var testingProviderStatusToldCauses = map[string]providerStatusOutcome{
 	// the status's own rules
 	"not_providing":          {ProviderStatusReasonNotProviding, "not_providing"},
+	"client_limit":           {ProviderStatusReasonClientLimit, "not_connected"},
 	"not_connected":          {ProviderStatusReasonNotConnected, "not_connected"},
 	"location_invalid":       {ProviderStatusReasonLocationInvalid, "location_invalid"},
 	"network_only":           {ProviderStatusReasonNetworkOnly, "network_only"},

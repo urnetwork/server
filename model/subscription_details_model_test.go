@@ -76,5 +76,28 @@ func TestGetLastSubscriptionRenewal(t *testing.T) {
 		}
 		connect.AssertEqual(t, handles(GetActiveSubscriptionRenewals(ctx, networkId, SubscriptionTypeSupporter)), []string{"2000000555"})
 		connect.AssertEqual(t, handles(GetOpenSubscriptionRenewals(ctx, networkId, SubscriptionTypeSupporter, now)), []string{"2000000555", "in_waiting"})
+
+		// a failed renewal of the first card plan, paid after the waiting one was:
+		// its days come last, and the waiting plan still is the one that goes on
+		renewal(SubscriptionMarketStripe, 50, 80, "in_late")
+		connect.AssertEqual(t, GetLastSubscriptionRenewal(ctx, networkId, SubscriptionTypeSupporter, SubscriptionMarketStripe).TransactionId, "in_late")
+		server.Tx(ctx, func(tx server.PgTx) {
+			RecordStripeInvoicePaymentFailureInTx(ctx, tx, &StripeInvoicePaymentFailure{InvoiceId: "in_late", NetworkId: networkId, AttemptCount: 1}, now)
+			connect.AssertEqual(t, StripeInvoicePaymentFailedInTx(tx, ctx, "in_late"), true)
+			connect.AssertEqual(t, StripeInvoicePaymentFailedInTx(tx, ctx, "in_waiting"), false)
+		})
+		connect.AssertEqual(t, GetLastSubscriptionRenewal(ctx, networkId, SubscriptionTypeSupporter, SubscriptionMarketStripe).TransactionId, "in_waiting")
+		connect.AssertEqual(t, GetLastEndedSubscriptionRenewal(ctx, networkId, SubscriptionTypeSupporter, SubscriptionMarketStripe, now).TransactionId, "in_second_year")
+
+		// one that was refunded while it waited ended before its start
+		renewal(SubscriptionMarketStripe, 80, -1, "in_late_refunded")
+		server.Tx(ctx, func(tx server.PgTx) {
+			RecordStripeInvoicePaymentFailureInTx(ctx, tx, &StripeInvoicePaymentFailure{InvoiceId: "in_late_refunded", NetworkId: networkId, AttemptCount: 1}, now)
+			for besideTransactionId, transactionId := range map[string]string{"in_late": "in_waiting", "in_later": "in_waiting", "in_waiting": "in_late"} {
+				connect.AssertEqual(t, GetGoingOnTransactionInTx(tx, ctx, networkId, SubscriptionTypeSupporter, SubscriptionMarketStripe, besideTransactionId, now), transactionId)
+			}
+			connect.AssertEqual(t, GetGoingOnTransactionInTx(tx, ctx, networkId, SubscriptionTypeSupporter, SubscriptionMarketApple, "2000000555", now), "")
+		})
+		connect.AssertEqual(t, GetLastSubscriptionRenewal(ctx, networkId, SubscriptionTypeSupporter, SubscriptionMarketStripe).TransactionId, "in_waiting")
 	})
 }

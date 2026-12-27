@@ -68,13 +68,13 @@ func TestStripeInvoiceTrialCardGate(t *testing.T) {
 	ctx := context.Background()
 	now := server.NowUtc()
 	trialEnd := now.Add(StripeSubscriptionTrialDays * 24 * time.Hour)
-	networkId := server.NewId()
 	notCredited := func() bool { return false }
 
-	// a subscription of each kind, its card and its $0 trial invoice
+	// a subscription of each kind, its card and its $0 trial invoice. Each is of
+	// another account, because an account starts one free trial.
 	add := func(name string, status string, metadata map[string]string, cvcCheck string, total int) {
 		fake.addCard("pm_"+name, "cus_"+name, cvcCheck)
-		fake.addSubscription("sub_"+name, "cus_"+name, networkId, status, metadata, "pm_"+name, "in_"+name, now.Add(-time.Minute), trialEnd)
+		fake.addSubscription("sub_"+name, "cus_"+name, server.NewId(), status, metadata, "pm_"+name, "in_"+name, now.Add(-time.Minute), trialEnd)
 		fake.addInvoice("in_"+name, "sub_"+name, total, now.Add(-time.Minute), trialEnd)
 	}
 	// the trial's first invoice, or a later one with another billing reason
@@ -98,10 +98,12 @@ func TestStripeInvoiceTrialCardGate(t *testing.T) {
 			t.Fatalf("%s: decision = %d, err = %v, want %d", name, decision, err, want)
 		}
 	}
-	requireNoWrites := func(name string) {
+	// the only writes are the stamps of the trials let start
+	requireOnlyStarted := func(name string, started ...string) {
 		t.Helper()
-		if updates, detached, canceled := fake.writes(); len(updates) != 0 || len(detached) != 0 || len(canceled) != 0 {
-			t.Fatalf("%s: wrote updates %v, detached %v, canceled %v", name, updates, detached, canceled)
+		updates, detached, canceled := fake.writes()
+		if got, others := splitStripeFirstTrials(updates); !slices.Equal(got, started) || len(others) != 0 || len(detached) != 0 || len(canceled) != 0 {
+			t.Fatalf("%s: wrote updates %v, detached %v, canceled %v, want the stamps of %v", name, updates, detached, canceled, started)
 		}
 	}
 	checkout := map[string]string{"plan": "yearly"}
@@ -153,7 +155,7 @@ func TestStripeInvoiceTrialCardGate(t *testing.T) {
 	// a dry run decides and does nothing
 	add("dryrun", "trialing", checkout, "fail", 0)
 	requireDecision("dryrun", 0, true, notCredited, stripeTrialCardRefused)
-	requireNoWrites("before any refusal")
+	requireOnlyStarted("before any refusal", "sub_checkout_pass", "sub_checkout_unavailable", "sub_checkout_unchecked", "sub_checkout_nocheck")
 	if refusalsNow := refusals(); refusalsNow != refusalsBefore {
 		t.Fatalf("refusals counted %v before any refusal", refusalsNow-refusalsBefore)
 	}
@@ -163,6 +165,7 @@ func TestStripeInvoiceTrialCardGate(t *testing.T) {
 	add("refused", "trialing", checkout, "fail", 0)
 	requireDecision("refused", 0, false, notCredited, stripeTrialCardRefused)
 	updates, detached, canceled := fake.writes()
+	_, updates = splitStripeFirstTrials(updates)
 	if len(updates) != 1 || !strings.HasPrefix(updates[0], "sub_refused ") ||
 		!strings.Contains(updates[0], "metadata[card_check]=cvc_failed") ||
 		!strings.Contains(updates[0], "default_payment_method=") {
@@ -180,7 +183,8 @@ func TestStripeInvoiceTrialCardGate(t *testing.T) {
 
 	// read again: the stamp refuses with nothing more done or counted
 	requireDecision("refused", 0, false, notCredited, stripeTrialCardRefused)
-	if updates, detached, canceled := fake.writes(); len(updates) != 1 || len(detached) != 1 || len(canceled) != 1 {
+	updates, detached, canceled = fake.writes()
+	if _, updates := splitStripeFirstTrials(updates); len(updates) != 1 || len(detached) != 1 || len(canceled) != 1 {
 		t.Fatalf("a second pass wrote again: %v %v %v", updates, detached, canceled)
 	}
 	if refusals() != refusalsBefore+1 {
@@ -219,7 +223,7 @@ func TestStripeInvoiceTrialCardGate(t *testing.T) {
 	// that card is the one checked, and the one detached
 	fake.addCard("pm_customerbad", "cus_customerbad", "fail")
 	fake.addCustomer("cus_customerbad", "pm_customerbad")
-	fake.addSubscription("sub_customerbad", "cus_customerbad", networkId, "trialing", checkout, "", "in_customerbad", now.Add(-time.Minute), trialEnd)
+	fake.addSubscription("sub_customerbad", "cus_customerbad", server.NewId(), "trialing", checkout, "", "in_customerbad", now.Add(-time.Minute), trialEnd)
 	fake.addInvoice("in_customerbad", "sub_customerbad", 0, now.Add(-time.Minute), trialEnd)
 	requireDecision("customerbad", 0, false, notCredited, stripeTrialCardRefused)
 	if _, detachedNow, _ := fake.writes(); !slices.Contains(detachedNow, "pm_customerbad") || fake.status("sub_customerbad") != "canceled" {
@@ -227,11 +231,11 @@ func TestStripeInvoiceTrialCardGate(t *testing.T) {
 	}
 	fake.addCard("pm_customergood", "cus_customergood", "pass")
 	fake.addCustomer("cus_customergood", "pm_customergood")
-	fake.addSubscription("sub_customergood", "cus_customergood", networkId, "trialing", checkout, "", "in_customergood", now.Add(-time.Minute), trialEnd)
+	fake.addSubscription("sub_customergood", "cus_customergood", server.NewId(), "trialing", checkout, "", "in_customergood", now.Add(-time.Minute), trialEnd)
 	fake.addInvoice("in_customergood", "sub_customergood", 0, now.Add(-time.Minute), trialEnd)
 	requireDecision("customergood", 0, false, notCredited, stripeTrialCardCredit)
 	// no card anywhere (a customer Stripe no longer knows): nothing to check
-	fake.addSubscription("sub_nocard", "cus_gone", networkId, "trialing", checkout, "", "in_nocard", now.Add(-time.Minute), trialEnd)
+	fake.addSubscription("sub_nocard", "cus_gone", server.NewId(), "trialing", checkout, "", "in_nocard", now.Add(-time.Minute), trialEnd)
 	fake.addInvoice("in_nocard", "sub_nocard", 0, now.Add(-time.Minute), trialEnd)
 	requireDecision("nocard", 0, false, notCredited, stripeTrialCardCredit)
 	if fake.requestCount("GET /v1/customers/cus_gone") != 1 {
@@ -245,7 +249,7 @@ func TestStripeInvoiceTrialCardGate(t *testing.T) {
 		ID:                   "sub_unread",
 		Status:               stripe.SubscriptionStatusTrialing,
 		TrialEnd:             trialEnd.Unix(),
-		Metadata:             map[string]string{"plan": "yearly", "network_id": networkId.String()},
+		Metadata:             map[string]string{"plan": "yearly", "network_id": server.NewId().String()},
 		DefaultPaymentMethod: &stripe.PaymentMethod{ID: "pm_unread"},
 	}
 	firstInvoice := &StripeEventInvoiceObject{Id: "in_unread", BillingReason: stripeInvoiceBillingReasonSubscriptionCreate}
