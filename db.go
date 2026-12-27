@@ -354,6 +354,23 @@ func (self *safePgPool) resolveConfigResource() (configKeys *SimpleResource) {
 	return
 }
 
+// The pool a caller with ctx asks a session of. A caller that has stopped gets
+// its context's error, as Acquire answers it, before a pool that is not open
+// is opened for it: it runs nothing on a pool, and one opened for it after the
+// process's last use, or after a test environment closed its own, is a pool
+// that nobody closes.
+func (self *safePgPool) openFor(ctx context.Context) (*pgxpool.Pool, error) {
+	if err := ctx.Err(); err != nil {
+		self.mutex.Lock()
+		defer self.mutex.Unlock()
+		if self.pool == nil {
+			return nil, err
+		}
+		return self.pool, nil
+	}
+	return self.open(), nil
+}
+
 func (self *safePgPool) open() *pgxpool.Pool {
 	self.mutex.Lock()
 	defer self.mutex.Unlock()
@@ -814,7 +831,10 @@ func AcquireMaintenanceDbConn(ctx context.Context) (PgConn, error) {
 // says nothing of the other sessions and is answered at once.
 func acquirePgPoolConn(ctx context.Context, pool *safePgPool) (PgConn, error) {
 	checkPostgresAllowed(ctx)
-	pgPool := pool.open()
+	pgPool, err := pool.openFor(ctx)
+	if err != nil {
+		return nil, err
+	}
 	for spareCount := pgPool.Stat().MaxConns(); ; spareCount -= 1 {
 		conn, err := pgPool.Acquire(ctx)
 		if err != nil {
@@ -964,7 +984,13 @@ func dbWithPool(ctx context.Context, pool *safePgPool, callback func(PgConn), op
 		phase.enter(DbOperationAcquire)
 		acquireStarted := timing.start()
 		acquireObservation.begin(ctx)
-		pgPool := pool.open()
+		pgPool, openErr := pool.openFor(ctx)
+		if openErr != nil {
+			if retryOptions.rerunOnConnectionError {
+				panic(dbContextDoneCause(ctx, openErr))
+			}
+			panic(openErr)
+		}
 		acquireObservation.opened(ctx, pgPool)
 		readObservation.BeginAcquire()
 		acquireObservation.startAcquire()
