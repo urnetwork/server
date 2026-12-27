@@ -164,14 +164,14 @@ func TestExtenderDnsTrimmingResolversAreOnChinasPath(t *testing.T) {
 // dns error read only when every section before it parses.
 func TestParseExtenderDnsDohTxtReadsLikeAClient(t *testing.T) {
 	values := []string{strings.Repeat("A", 300), strings.Repeat("A", 300), "", "second"}
-	view := parseExtenderDnsDohTxt(extenderDnsCountryDohBody(t, values, nil))
+	view := parseExtenderDnsDohTxt(extenderDnsCountryDohBody(t, values, nil), "extender.bringyour.com", false)
 	if !view.answered || view.policyEde || view.truncatedFlag || !slices.Equal(view.values, []string{strings.Repeat("A", 300), "second"}) {
 		t.Fatalf("view = %+v", view)
 	}
 
 	nameError := parseExtenderDnsDohTxt(extenderDnsCountryDohBody(t, []string{"x"}, func(message *dnsmessage.Message) {
 		message.Header.RCode = dnsmessage.RCodeNameError
-	}))
+	}), "extender.bringyour.com", false)
 	if !nameError.answered || len(nameError.values) != 0 || nameError.responseCode != DNSResponseNameError {
 		t.Fatalf("name error = %+v", nameError)
 	}
@@ -180,12 +180,12 @@ func TestParseExtenderDnsDohTxtReadsLikeAClient(t *testing.T) {
 		dnsmessage.RCodeRefused:        "refused",
 		dnsmessage.RCodeNotImplemented: "rcode_other",
 	} {
-		view := parseExtenderDnsDohTxt(extenderDnsCountryDohBody(t, []string{"x"}, func(message *dnsmessage.Message) { message.Header.RCode = rcode }))
+		view := parseExtenderDnsDohTxt(extenderDnsCountryDohBody(t, []string{"x"}, func(message *dnsmessage.Message) { message.Header.RCode = rcode }), "extender.bringyour.com", false)
 		if view.answered || view.failure != failure {
 			t.Fatalf("rcode %v = %+v", rcode, view)
 		}
 	}
-	if view := parseExtenderDnsDohTxt([]byte{1, 2, 3}); view.answered || view.failure != "malformed" {
+	if view := parseExtenderDnsDohTxt([]byte{1, 2, 3}, "extender.bringyour.com", false); view.answered || view.failure != "malformed" {
 		t.Fatalf("malformed = %+v", view)
 	}
 
@@ -201,13 +201,13 @@ func TestParseExtenderDnsDohTxtReadsLikeAClient(t *testing.T) {
 			}})
 		}
 	}
-	if view := parseExtenderDnsDohTxt(extenderDnsCountryDohBody(t, []string{"x"}, withEde(17))); !view.policyEde {
+	if view := parseExtenderDnsDohTxt(extenderDnsCountryDohBody(t, []string{"x"}, withEde(17)), "extender.bringyour.com", false); !view.policyEde {
 		t.Fatalf("a Filtered extended error = %+v", view)
 	}
-	if view := parseExtenderDnsDohTxt(extenderDnsCountryDohBody(t, []string{"x"}, withEde(6))); view.policyEde {
+	if view := parseExtenderDnsDohTxt(extenderDnsCountryDohBody(t, []string{"x"}, withEde(6)), "extender.bringyour.com", false); view.policyEde {
 		t.Fatalf("a DNSSEC extended error = %+v", view)
 	}
-	filtered := extenderDnsDohAnswer(extenderDnsCountryDohBody(t, []string{"x"}, withEde(15)), 16*1024, 64*1024)
+	filtered := extenderDnsDohAnswer(extenderDnsCountryDohBody(t, []string{"x"}, withEde(15)), "extender.bringyour.com", 16*1024, 64*1024)
 	if !filtered.filtered || len(filtered.kept) != 0 || filtered.served != 1 {
 		t.Fatalf("a Blocked answer = %+v", filtered)
 	}
@@ -223,11 +223,11 @@ func TestParseExtenderDnsDohTxtReadsLikeAClient(t *testing.T) {
 			break
 		}
 	}
-	cut := extenderDnsDohAnswer(body, cutAt, 64*1024)
+	cut := extenderDnsDohAnswer(body, "extender.bringyour.com", cutAt, 64*1024)
 	if len(cut.kept) != 4 || cut.served != 8 || !slices.Equal(cut.kept, records[:4]) {
 		t.Fatalf("a cut answer kept %d of %d", len(cut.kept), cut.served)
 	}
-	whole := extenderDnsDohAnswer(body, 64*1024, 64*1024)
+	whole := extenderDnsDohAnswer(body, "extender.bringyour.com", 64*1024, 64*1024)
 	if len(whole.kept) != 8 || whole.served != 8 || whole.responseBytes != len(body) {
 		t.Fatalf("a whole answer = kept %d served %d bytes %d", len(whole.kept), whole.served, whole.responseBytes)
 	}
@@ -744,6 +744,32 @@ func extenderDnsFakeDohBody(t *testing.T, query dnsmessage.Message, values []str
 	return body
 }
 
+// Asks a fake DoH server as the monitor does and as a client does (connect's own
+// DohQueryTxt), and returns what the monitor makes of its answer, that answer's
+// size, and the records the client gets.
+func extenderDnsReadByBoth(t *testing.T, dohUrl string, certificate *x509.Certificate) (answer extenderDnsCountryAnswer, clientTxts []string) {
+	t.Helper()
+	pool := x509.NewCertPool()
+	pool.AddCert(certificate)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	monitorRunner := &runner{cfg: &monitorConfig{env: "main", commandTimeout: 5 * time.Second}, dohTLSConfig: &tls.Config{RootCAs: pool}}
+	status, body, err := monitorRunner.dnsDohTxt(ctx, dohUrl, "extender.bringyour.com", 64*1024, netip.Prefix{})
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("%d %v", status, err)
+	}
+	answer = extenderDnsDohAnswer(body, "extender.bringyour.com", ExtenderDnsClientDohResponseBytes, 64*1024)
+
+	settings := connect.DefaultDohSettings()
+	settings.Log = connect.NewNoopLogger()
+	settings.DnsResolverSettings = &connect.DnsResolverSettings{
+		EnableRemoteDoh:   true,
+		RemoteDohUrlsIpv4: []string{dohUrl},
+		TlsConfig:         &tls.Config{RootCAs: pool},
+	}
+	return answer, connect.DohQueryTxt(ctx, settings, "extender.bringyour.com")
+}
+
 // The monitor reads a DoH answer as a client reads it: against connect's own
 // DohQueryTxt on the same server, it keeps the same records of an answer
 // under 16 KiB and of one over it, where both keep only the records before
@@ -758,10 +784,6 @@ func TestExtenderDnsDohReadsAsTheClientDoes(t *testing.T) {
 		defer valuesLock.Unlock()
 		return http.StatusOK, extenderDnsFakeDohBody(t, query, values, nil)
 	})
-	pool := x509.NewCertPool()
-	pool.AddCert(certificate)
-	monitorRunner := &runner{cfg: &monitorConfig{env: "main", commandTimeout: 5 * time.Second}, dohTLSConfig: &tls.Config{RootCAs: pool}}
-
 	for _, test := range []struct {
 		name   string
 		values []string
@@ -770,32 +792,91 @@ func TestExtenderDnsDohReadsAsTheClientDoes(t *testing.T) {
 		valuesLock.Lock()
 		values = test.values
 		valuesLock.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		status, body, err := monitorRunner.dnsDohTxt(ctx, dohUrl, "extender.bringyour.com", 64*1024, netip.Prefix{})
-		if err != nil || status != http.StatusOK {
-			cancel()
-			t.Fatalf("%s: %d %v", test.name, status, err)
-		}
-		answer := extenderDnsDohAnswer(body, ExtenderDnsClientDohResponseBytes, 64*1024)
-
-		settings := connect.DefaultDohSettings()
-		settings.Log = connect.NewNoopLogger()
-		settings.DnsResolverSettings = &connect.DnsResolverSettings{
-			EnableRemoteDoh:   true,
-			RemoteDohUrlsIpv4: []string{dohUrl},
-			TlsConfig:         &tls.Config{RootCAs: pool},
-		}
-		clientTxts := connect.DohQueryTxt(ctx, settings, "extender.bringyour.com")
-		cancel()
-
+		answer, clientTxts := extenderDnsReadByBoth(t, dohUrl, certificate)
 		if !slices.Equal(answer.kept, clientTxts) {
 			t.Fatalf("%s: the monitor keeps %d records, the client %d", test.name, len(answer.kept), len(clientTxts))
 		}
 		if answer.served != len(test.values) || (len(answer.kept) < len(test.values)) != test.cut || len(answer.kept) == 0 {
-			t.Fatalf("%s: kept %d of %d served, %d bytes", test.name, len(answer.kept), answer.served, len(body))
+			t.Fatalf("%s: kept %d of %d served, %d bytes", test.name, len(answer.kept), answer.served, answer.responseBytes)
 		}
-		if test.cut && len(body) <= ExtenderDnsClientDohResponseBytes {
-			t.Fatalf("%s: the body is %d bytes", test.name, len(body))
+		if test.cut && answer.responseBytes <= ExtenderDnsClientDohResponseBytes {
+			t.Fatalf("%s: the body is %d bytes", test.name, answer.responseBytes)
+		}
+	}
+}
+
+// A body that is no answer to the question gives a client nothing, and the monitor
+// counts nothing of it, as of a server that failed: before, it kept another name's
+// records and took a body without any for an answer. What a client takes, also in a
+// form few servers send, the monitor takes.
+func TestExtenderDnsDohTakesForAnAnswerWhatAClientTakes(t *testing.T) {
+	values := extenderDnsCountryTestValues(t, 0, 3, extenderDnsTestNow)
+	edited := func(edit func(message *dnsmessage.Message)) func(query dnsmessage.Message) []byte {
+		return func(query dnsmessage.Message) []byte {
+			return extenderDnsFakeDohBody(t, query, values, edit)
+		}
+	}
+	question := func(edit func(question *dnsmessage.Question)) func(query dnsmessage.Message) []byte {
+		return edited(func(message *dnsmessage.Message) {
+			questions := slices.Clone(message.Questions)
+			edit(&questions[0])
+			message.Questions = questions
+		})
+	}
+	for _, test := range []struct {
+		name string
+		body func(query dnsmessage.Message) []byte
+		// the records a client gets, and why the monitor has none to judge
+		kept        int
+		unreachable string
+	}{
+		{name: "a page", unreachable: "malformed", body: func(dnsmessage.Message) []byte {
+			return []byte("<!DOCTYPE html><html><body>Sign in</body></html>")
+		}},
+		{name: "a text that reads as a header", unreachable: "malformed", body: func(dnsmessage.Message) []byte {
+			return []byte("This network asks you to sign in first")
+		}},
+		{name: "another name", unreachable: "malformed", body: question(func(question *dnsmessage.Question) {
+			question.Name = dnsmessage.MustNewName("other.example.")
+		})},
+		{name: "another type", unreachable: "malformed", body: question(func(question *dnsmessage.Question) {
+			question.Type = dnsmessage.TypeMX
+		})},
+		{name: "no question", unreachable: "malformed", body: edited(func(message *dnsmessage.Message) {
+			message.Questions = nil
+		})},
+		{name: "no response", unreachable: "malformed", body: edited(func(message *dnsmessage.Message) {
+			message.Header.Response = false
+		})},
+		{name: "a cut answer", unreachable: "malformed", body: func(query dnsmessage.Message) []byte {
+			body := extenderDnsFakeDohBody(t, query, values, nil)
+			return body[:len(body)-1]
+		}},
+		{name: "the whole answer", kept: 3, body: edited(nil)},
+		{name: "another id", kept: 3, body: edited(func(message *dnsmessage.Message) {
+			message.Header.ID ^= 0x5a5a
+		})},
+		{name: "the name in capitals", kept: 3, body: question(func(question *dnsmessage.Question) {
+			question.Name = dnsmessage.MustNewName("EXTENDER.bringyour.COM.")
+		})},
+		{name: "truncated with two records", kept: 2, body: edited(func(message *dnsmessage.Message) {
+			message.Header.Truncated = true
+			message.Answers = message.Answers[:2]
+		})},
+		{name: "truncated with none", body: edited(func(message *dnsmessage.Message) {
+			message.Header.Truncated = true
+			message.Answers = nil
+		})},
+	} {
+		dohUrl, certificate := newExtenderDnsFakeDoh(t, func(query dnsmessage.Message) (int, []byte) {
+			return http.StatusOK, test.body(query)
+		})
+		answer, clientTxts := extenderDnsReadByBoth(t, dohUrl, certificate)
+		if len(clientTxts) != test.kept || !slices.Equal(answer.kept, clientTxts) {
+			t.Errorf("%s: a client gets %d records and the monitor keeps %d, want %d", test.name, len(clientTxts), len(answer.kept), test.kept)
+		}
+		if answer.unreachable != test.unreachable {
+			t.Errorf("%s: the monitor has no answer to judge for %q, want %q", test.name, answer.unreachable, test.unreachable)
 		}
 	}
 }
