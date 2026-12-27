@@ -314,7 +314,7 @@ func TestE2eUserHome8MovesHomePastAnErasure(t *testing.T) {
 			if err := <-finished; err != nil {
 				t.Fatalf("run the store's dry runs: %v", err)
 			}
-			before := len(userStoreRetentionSegments(ctx, t, &retention.host, repoId))
+			before := userStoreRetentionSegments(ctx, t, &retention.host, repoId)
 			// each erasure is a drop, and a segment written within the last day is not collected before that day is over
 			for done := 0; done < 2; {
 				collected := retention.world.collectDrop(ctx, t, retention, repoId, jobClock.Now().Add(retention.settings.Drop.AdoptionBound))
@@ -322,9 +322,11 @@ func TestE2eUserHome8MovesHomePastAnErasure(t *testing.T) {
 					t.Fatalf("an erasure met a hold: %+v", collected)
 				}
 			}
-			if left := len(userStoreRetentionSegments(ctx, t, &retention.host, repoId)); left == 0 || before <= left {
-				t.Fatalf("the hosted store's job left %d of the repo's %d segments", left, before)
+			left := userStoreRetentionSegments(ctx, t, &retention.host, repoId)
+			if len(left) == 0 || len(before) <= len(left) {
+				t.Fatalf("the hosted store's job left %d of the repo's %d segments", len(left), len(before))
 			}
+			logUserStoreRetentionFreed(t, "the job of two erasures", userStoreRetentionByteCount(before), userStoreRetentionByteCount(left))
 			checkEraseMoveFiles(ctx, t, "in the hosted store", core.EvsClient(), repoId, erased, kept)
 		})
 

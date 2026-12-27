@@ -686,6 +686,7 @@ func userStoreRetentionCollect(parent context.Context, t testing.TB, world *Worl
 		t.Fatalf("the collection job did not defer to the hold: %+v", held)
 	}
 	current := userStoreRetentionSegments(ctx, t, &host, repoId)
+	beforeByteCount := userStoreRetentionByteCount(current)
 	for id, length := range archived {
 		if current[id] != length {
 			t.Fatal("the collection job removed archived bytes while the hold stood")
@@ -712,6 +713,22 @@ func userStoreRetentionCollect(parent context.Context, t testing.TB, world *Worl
 		t.Fatal("the collection changed the segments outside its preview")
 	}
 	t.Logf("drop %s held %d candidate segments and released exactly those after the hold ended", dropId, len(archived))
+	logUserStoreRetentionFreed(t, "the drop's job", beforeByteCount, userStoreRetentionByteCount(left))
+}
+
+// The bytes of segments, as the store lists them.
+func userStoreRetentionByteCount(segments map[string]int64) int64 {
+	byteCount := int64(0)
+	for _, length := range segments {
+		byteCount += length
+	}
+	return byteCount
+}
+
+// Says what a real deletion took out of the store: the repo's bytes there before and after it.
+func logUserStoreRetentionFreed(t testing.TB, what string, before int64, after int64) {
+	t.Helper()
+	t.Logf("real deletion: %s left %d of the repo's %d bytes in the segment cluster, %d are gone", what, after, before, before-after)
 }
 
 func userStoreRetentionSegments(ctx context.Context, t testing.TB, host *sidecar.ServiceHost, repoId sidecar.Id) map[string]int64 {
