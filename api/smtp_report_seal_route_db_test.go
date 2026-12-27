@@ -99,6 +99,7 @@ func TestReportSealedToTheNetworkMailKeyReadsBackThroughApisGate(t *testing.T) {
 		if err := states.Install(networkId, rows, view); err != nil {
 			tb.Fatal(err)
 		}
+		testNetworkLogHosted(ctx, self.networkId)
 		defer model.SetSmtpApiGate(model.SmtpApiGateOf(states))()
 
 		// the inbox keyed at FakeGkm, gkm's drop-key route over it taking only api's own deposit token for the inbox

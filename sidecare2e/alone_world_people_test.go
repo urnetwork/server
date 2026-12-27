@@ -52,6 +52,9 @@ func newAlonePeople(t testing.TB, world *World) *alonePeople {
 	t.Helper()
 	people := &alonePeople{bought: map[server.Id]bool{}}
 	t.Cleanup(installSite1DeviceGrant(t))
+	// what a Team costs at the release, by the month (owner decision 911), and what each seat adds to
+	t.Cleanup(model.Testing_SetTeamPrices(model.Testing_TeamPrices{BaseUsd: aloneTeamCents / 100, SeatUsd: aloneTeamCents / 100, IncludedSeats: 3,
+		SeatQuotas: []string{"data", "storage", "smtp_connections_per_day", "dns_entries", "tls_endpoints"}}))
 	t.Cleanup(worldInstallTeamLimits(DefaultWorldTeamSidecarLimits()))
 	t.Cleanup(worldInstallTeamData(DefaultWorldTeamSettings().GrantDataByteCount))
 	people.sellTeams(t)

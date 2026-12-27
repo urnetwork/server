@@ -57,8 +57,11 @@ func TestAloneWorld(t *testing.T) {
 		settings := &userTerminalSettings{internet: os.Getenv(userTerminalProofCheckEnv) != "", rootKey: aloneRootKey(t),
 			// Sidecar is open for the networks that the beta admitted (alone_world_beta_test.go), and an earlier sign-in is a limited
 			// one, as at the release (session/AUTH.md, section 4)
-			sidecarYamlLines: []string{"  availability: {enabled: true}", "  wake: {enabled: true}",
+			sidecarYamlLines: []string{"  availability: {enabled: true}", "  wake: {enabled: true}", "  escrow_draw_order: {enabled: true}",
 				"  full_sign_ins_since: " + server.NowUtc().Add(-time.Hour).Format(time.RFC3339)}}
+		// Teams are sold only while that order holds (DESIGN.md 20.9). On a server that runs for days it has held for
+		// longer than the 90 s that credit waits for; this one forgets the wait, and the world's own sidecar.yml says on
+		t.Cleanup(model.Testing_SetEscrowDrawOrder(true))
 		beta := newAloneBeta(t)
 		settings.world = func(settings *WorldSettings) {
 			if settings.T3.Exchange == nil {
@@ -85,7 +88,9 @@ func TestAloneWorld(t *testing.T) {
 		people := newAlonePeople(t, world)
 		parts := []aloneControlled{people, rest, newAloneCompany(t, world), beta, newAloneWakes(t, ctx, world)}
 		if internet != nil {
-			parts = append(parts, startAloneEdge(t, world))
+			edge := startAloneEdge(t, world)
+			defer edge.stop()
+			parts = append(parts, edge)
 			internet.services[aloneSupportHost] = rest.support.Handler()
 			compute := newAloneCompute(t, ctx, world, internet)
 			parts = append(parts, compute, compute.computers, &aloneStorage{compute: compute}, newAloneGit(t))
@@ -163,6 +168,20 @@ func (self *aloneMailbox) SendAccountMessageTemplate(address string, template co
 	}
 }
 
+// A payment names the country it came from, as the stores' and the cards' do (controller/network_billed_region.go), and
+// everybody here lives in the United States. Without it a network counts as one of the EEA, where no model runs on a machine
+// whose holder isn't named.
+func alonePaidFromHome(ctx context.Context, networkId server.Id) error {
+	if failure := server.HandleError(func() {
+		server.Tx(ctx, func(tx server.PgTx) {
+			model.SetNetworkBilledRegionInTx(tx, ctx, networkId, server.NowUtc(), "US")
+		})
+	}); failure != nil {
+		return fmt.Errorf("where the payment came from isn't kept: %v", failure)
+	}
+	return nil
+}
+
 // A part of the world with addresses of its own.
 type aloneControlled interface {
 	control(of func(path string, do func(ctx context.Context, value func(name string) string) (string, error)))
@@ -198,7 +217,10 @@ func aloneControl(mailbox *aloneMailbox, stop func(), parts ...aloneControlled) 
 		if value("plan") != "pro" {
 			return "", fmt.Errorf("no payment for %q here yet", value("plan"))
 		}
-		return "", worldVerifyNetwork(ctx, networkId, true, 1024*1024*1024, 100_000_000, 30*24*time.Hour)
+		if err := worldVerifyNetwork(ctx, networkId, true, 1024*1024*1024, 100_000_000, 30*24*time.Hour); err != nil {
+			return "", err
+		}
+		return "", alonePaidFromHome(ctx, networkId)
 	})
 	of("/age", func(ctx context.Context, value func(name string) string) (string, error) {
 		networkId, err := server.ParseId(value("network_id"))

@@ -84,6 +84,13 @@ func testSmtpGateRouteRepo(kind sidecarprotocol.RepoKind, inbox sidecarprotocol.
 	}
 }
 
+// Marks that api holds the network's log, as its first base does.
+func testNetworkLogHosted(ctx context.Context, networkId server.Id) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_log_hosted (network_id, hosted_time) VALUES ($1, $2)`, networkId, server.NowUtc()))
+	})
+}
+
 func TestSmtpRoutesPublishAndReadThroughApisChecks(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -109,6 +116,7 @@ func TestSmtpRoutesPublishAndReadThroughApisChecks(t *testing.T) {
 		})
 		domain := label + "." + strings.TrimSuffix(root, ".")
 
+		testNetworkLogHosted(ctx, self.networkId)
 		// the network's verified state as api's gate cache holds it: a Team, its admin inbox read by one sidecar, and
 		// mail_send for another
 		view := sidecartest.NewFakeAclView()
