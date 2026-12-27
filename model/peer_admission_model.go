@@ -7,6 +7,10 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"github.com/urnetwork/connect"
+	"github.com/urnetwork/glog"
+	"github.com/urnetwork/sidecar"
+
 	"github.com/urnetwork/server"
 )
 
@@ -63,8 +67,22 @@ import (
 // off (EnableNetworkPeers), nothing would take a hold over or keep it: the gate only checks there,
 // and writes nothing.
 //
+// The device that holds the network's own storage gets in at the limit too (decision 1560): without it
+// nobody of the network reaches its log or its files, and a device that took its place while it
+// restarted would keep it out. Asked only once the count refused a client, the sockets registry says
+// whether that client serves the network's storage now (networkStoreServedBy). It is then added past the
+// limit while the network's count without it is no more than the limit, and above that, as after a
+// smaller plan, while no other client that was let in so ({np_<network_id>}store_place) is live. It
+// counts as one like any device, so nobody else gets in until the count is under the limit.
+//
+// That a client serves the storage is its own word: it signs the registration itself, and api can't
+// read a log that the network keeps on its own devices. What a cheat wins by it is one connected device
+// more than its network could have without, never a second, and no data: whom a device lets read is
+// decided by the network's log, on the devices.
+//
 // What the gate costs does not grow with the network: the counts are three ZCOUNTs and the exempt
-// index (provider_intent_exempt_index.go), O(log n) each, and an admission writes one entry.
+// index (provider_intent_exempt_index.go), O(log n) each, and an admission writes one entry. Only a
+// client at the limit costs the registry's read, and only the storage's device a second count.
 //
 // What stays soft: when Redis loses the hosted proxy registry, the clients between their gate
 // and their registration go uncounted until they register. While a binary without this code
@@ -87,17 +105,30 @@ func DefaultNetworkPeerAdmissionSettings() *NetworkPeerAdmissionSettings {
 
 var networkPeerAdmissionSettings = DefaultNetworkPeerAdmissionSettings()
 
+// How long the client last let in past the limit as the storage's device is known, from the network's
+// last gate on: far longer than a network with a connection goes without one.
+const networkPeerStorePlaceTtl = 30 * 24 * time.Hour
+
+// string: the client id bytes of the client that the gate last let in past the limit, as the device
+// that holds the network's storage.
+func networkPeerStorePlaceKey(networkId server.Id) string {
+	return fmt.Sprintf("{np_%s}store_place", networkId)
+}
+
 // The gate's one step, under the network's peer hash tag. KEYS are providerIntentKeys': the
 // intent records, presences and record expiries, the connected, hosted proxy and provider
-// registries and the exempt index. ARGV[1] is the client's member; ARGV[2] now and ARGV[3] the
+// registries and the exempt index, and KEYS[8] networkPeerStorePlaceKey's. ARGV[1] is the client's member; ARGV[2] now and ARGV[3] the
 // first live expiry, now + 1, in unix ms; ARGV[4] the network's limit, 0 or less for none;
 // ARGV[5] the hold's expiry in unix ms, 0 for a gate that only checks and writes nothing;
-// ARGV[6] the key's ttl in seconds; ARGV[7] the exempt index's build limit; and ARGV[8] the
-// prune bound. A client live in the connected or provider registry passes, its leftover hold
+// ARGV[6] the key's ttl in seconds; ARGV[7] the exempt index's build limit; ARGV[8] the
+// prune bound; ARGV[9] 1 for the device that holds the network's storage, else 0; and ARGV[10] the
+// ttl of KEYS[8] in seconds. A client live in the connected or provider registry passes, its leftover hold
 // removed. One live in the hosted proxy registry, a hold or a hosted proxy's or isolated client's
 // registration, passes, its entry kept at the later of its expiry and ARGV[5], or a millisecond
 // past ARGV[5] when they are equal. Otherwise count_clients counts the network's normal clients
-// without it, and it is added while they are fewer than the limit; a refusal writes nothing.
+// without it, and it is added while they are fewer than the limit. The storage's device is added at
+// the limit too, and past it while no other client that KEYS[8] names is live, and KEYS[8] then names
+// it. A refusal writes nothing.
 // Returns {admitted, added, the hold's expiry or 0, the normal count or -1 when none was made,
 // count_clients' path or 0}. A run repeated after a lost reply finds its own hold and reports it
 // kept, not added, so a nomination failing after it releases nothing, and the hold lapses at its
@@ -110,6 +141,7 @@ local connected_key = KEYS[4]
 local proxy_key = KEYS[5]
 local provider_key = KEYS[6]
 local index_key = KEYS[7]
+local place_key = KEYS[8]
 
 local member = ARGV[1]
 local now = ARGV[2]
@@ -119,8 +151,14 @@ local expiry_ms = tonumber(ARGV[5])
 local key_ttl_seconds = ARGV[6]
 local build_limit = ARGV[7]
 local prune_limit = tonumber(ARGV[8])
+local serves_store = ARGV[9] == '1'
+local place_ttl_seconds = ARGV[10]
 local live_min_ms = tonumber(live_min)
 local hold = 0 < expiry_ms
+
+if hold then
+	redis.call('EXPIRE', place_key, place_ttl_seconds)
+end
 
 if hold and 0 < prune_limit then
 	local expired = redis.call('ZRANGEBYSCORE', proxy_key, '-inf', now, 'LIMIT', 0, prune_limit)
@@ -162,7 +200,21 @@ if limit <= 0 then
 end
 local normal_count, exempt_count, count_path = count_clients(pi_key, present_key, expire_key, connected_key, proxy_key, provider_key, index_key, live_min, member, build_limit, key_ttl_seconds)
 if limit <= normal_count then
-	return {0, 0, 0, normal_count, count_path}
+	if not (hold and serves_store) then
+		return {0, 0, 0, normal_count, count_path}
+	end
+	if limit < normal_count then
+		local placed = redis.call('GET', place_key)
+		if placed and placed ~= member then
+			for _, registry_key in ipairs({connected_key, proxy_key, provider_key}) do
+				local placed_until = redis.call('ZSCORE', registry_key, placed)
+				if placed_until and live_min_ms <= tonumber(placed_until) then
+					return {0, 0, 0, normal_count, count_path}
+				end
+			end
+		end
+	end
+	redis.call('SET', place_key, member, 'EX', place_ttl_seconds)
 end
 if not hold then
 	return {1, 0, 0, normal_count, count_path}
@@ -171,6 +223,11 @@ redis.call('ZADD', proxy_key, ARGV[5], member)
 redis.call('EXPIRE', proxy_key, key_ttl_seconds)
 return {1, 1, expiry_ms, normal_count, count_path}
 `)
+
+// networkPeerAdmitScript's KEYS.
+func networkPeerAdmitKeys(networkId server.Id) []string {
+	return append(providerIntentKeys(networkId), networkPeerStorePlaceKey(networkId))
+}
 
 // KEYS[1] is the network's hosted proxy registry. Removes the member ARGV[1] while its expiry
 // is still ARGV[2], the one its connection last wrote, so a newer connection's hold, and a
@@ -268,10 +325,48 @@ func edgeNetworkExempt(networkId server.Id) bool {
 	return ok && networkId == edgeNetworkId
 }
 
-// The gate's script for a counted top-level client of networkId, holding nothing for a
-// non-positive holdTtl.
+// The gate for a counted top-level client of networkId, holding nothing for a non-positive holdTtl. A
+// client that the count refuses is asked for once more where it serves the network's storage (the header).
 func admitNetworkPeerInNetwork(ctx context.Context, networkId server.Id, clientId server.Id, holdTtl time.Duration) *NetworkPeerAdmission {
 	limit := networkConcurrentClientLimit(ctx, networkId)
+	admission := runNetworkPeerAdmission(ctx, networkId, clientId, limit, holdTtl, false)
+	if admission.Admitted || holdTtl <= 0 || !networkStoreServedBy(ctx, networkId, clientId) {
+		return admission
+	}
+	return runNetworkPeerAdmission(ctx, networkId, clientId, limit, holdTtl, true)
+}
+
+// Whether clientId is registered now as the device that serves networkId's own storage: a live lease of
+// its own on evs/store, marked network. A device keeps the lease over HTTPS, so it has one while its
+// connection is refused. False where the registry can't be read: the device asks again
+// (sidecar_device_limit.go).
+func networkStoreServedBy(ctx context.Context, networkId server.Id, clientId server.Id) bool {
+	listeners, err := NewSocketStore(nil, nil).ListListeners(ctx, connect.Id(networkId), []byte(sidecar.SocketStoreName))
+	if err != nil {
+		glog.Infof("[npeer]who serves a network's storage was not read: %s\n", err)
+		return false
+	}
+	for _, listener := range listeners {
+		if listener.Candidate.ListenerClientId == connect.Id(clientId) {
+			return listener.Registration.AppMode == sidecar.SocketStoreAppModeNetwork
+		}
+	}
+	return false
+}
+
+// The gate's script. servesStore says that the client is the device that holds the network's storage.
+func runNetworkPeerAdmission(
+	ctx context.Context,
+	networkId server.Id,
+	clientId server.Id,
+	limit int,
+	holdTtl time.Duration,
+	servesStore bool,
+) *NetworkPeerAdmission {
+	servesStoreArg := 0
+	if servesStore {
+		servesStoreArg = 1
+	}
 	now := server.NowUtc()
 	holdExpiryMs := int64(0)
 	if 0 < holdTtl {
@@ -284,7 +379,7 @@ func admitNetworkPeerInNetwork(ctx context.Context, networkId server.Id, clientI
 		values, err = networkPeerAdmitScript.Run(
 			ctx,
 			r,
-			providerIntentKeys(networkId),
+			networkPeerAdmitKeys(networkId),
 			string(clientId.Bytes()),
 			now.UnixMilli(),
 			// count only entries whose expiry is still in the future
@@ -294,6 +389,8 @@ func admitNetworkPeerInNetwork(ctx context.Context, networkId server.Id, clientI
 			int64(networkPeerKeyTtl/time.Second),
 			providerIntentExemptBuildLimit,
 			settings.PruneLimit,
+			servesStoreArg,
+			int64(networkPeerStorePlaceTtl/time.Second),
 		).Int64Slice()
 		if err != nil {
 			panic(err)
