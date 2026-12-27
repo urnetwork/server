@@ -49,6 +49,11 @@ package controller
 // stamped card_check=declined, and one no authorization could judge (a
 // processing error on every attempt) is stamped card_check=unverified; the
 // report answers card_declined for both. A dry run authorizes nothing.
+// A card or an account that already had a free trial starts none, and nor does a
+// payment method that is not a card (subscription_stripe_trial_rule.go): stamped
+// card_check=trial_used, account_trial_used or no_card, the trial is canceled, and the card stays with the customer for the answer to the question
+// whether to subscribe now (subscription_stripe_trial_question.go).
+//
 // Nothing is refused, stamped, detached or canceled before the subscription
 // is known to be ours (network_id) and its trial known not to be credited: an
 // unstamped invoice already in the stripe_invoice ledger, and the window it
@@ -146,6 +151,21 @@ var stripeInvoiceLedgerNetworkIdFunc = model.GetStripeInvoiceNetworkId
 // no attempt could judge, else incorrect_cvc.
 func stripeCardCheckRefusalError(reason string) *OnboardingError {
 	switch reason {
+	case stripeCardCheckTrialUsed:
+		return &OnboardingError{
+			Code:    PurchaseErrorCodeTrialUsed,
+			Message: purchaseCardTrialUsedMessage,
+		}
+	case stripeCardCheckAccountTrialUsed:
+		return &OnboardingError{
+			Code:    PurchaseErrorCodeTrialUsed,
+			Message: purchaseAccountTrialUsedMessage,
+		}
+	case stripeCardCheckNoCard:
+		return &OnboardingError{
+			Code:    PurchaseErrorCodeTrialNeedsCard,
+			Message: purchaseTrialNeedsCardMessage,
+		}
 	case stripeCardCheckDeclined:
 		return &OnboardingError{
 			Code:    PurchaseErrorCodeCardDeclined,
@@ -182,7 +202,7 @@ func stripeCardCheckRefused(sub *stripe.Subscription) bool {
 // Whether a card_check value is the stamp of a refusal.
 func stripeCardCheckRefusedStamp(value string) bool {
 	switch value {
-	case stripeCardCheckCvcFailed, stripeCardCheckDeclined, stripeCardCheckUnverified:
+	case stripeCardCheckCvcFailed, stripeCardCheckDeclined, stripeCardCheckUnverified, stripeCardCheckTrialUsed, stripeCardCheckAccountTrialUsed, stripeCardCheckNoCard:
 		return true
 	}
 	return false
@@ -316,10 +336,11 @@ func stripeCardCheckRefusalCause(reason string) string {
 const stripeIdempotentReplayedHeader = "Idempotent-Replayed"
 
 // stripeRefuseTrialCard refuses the card a trial was to start on, for reason
-// (stripeCardCheckCvcFailed or stripeCardCheckDeclined). One update stamps the
-// subscription card_check=<reason> and unsets the card as its default; once
-// the stamp is on, nothing credits the trial, so it is written first and a
-// later step that fails is finished by the next pass. Then the card is
+// (a card_check stamp; one that asks the customer goes to
+// stripeRefuseTrialAndAsk). One update stamps the subscription
+// card_check=<reason> and unsets the card as its default; once the stamp is
+// on, nothing credits the trial, so it is written first and a later step that
+// fails is finished by the next pass. Then the card is
 // detached from the customer, and a Checkout trial is canceled. sub carries
 // the stamp afterwards, for the caller's answer.
 //
@@ -329,6 +350,9 @@ const stripeIdempotentReplayedHeader = "Idempotent-Replayed"
 // on, and the others get Stripe's replay, or its conflict while the first is
 // in flight, and stop there.
 func stripeRefuseTrialCard(sub *stripe.Subscription, card *stripe.PaymentMethod, reason string) error {
+	if stripeTrialRefusalAsks(reason) {
+		return stripeRefuseTrialAndAsk(sub, card, reason)
+	}
 	flow := stripeCardCheckFlow(sub)
 	if sub.Metadata == nil {
 		sub.Metadata = map[string]string{}
@@ -471,7 +495,9 @@ const stripeInvoiceBillingReasonSubscriptionUpdate = "subscription_update"
 //	                                                         the caller ends
 //	                                                         the window
 //	  a payment sheet still pending                     -> refused (waiting on
-//	                                                         a new card)
+//	                                                         a new card, unless
+//	                                                         the refusal asks:
+//	                                                         then canceled)
 //	  else                                              -> refused (the trial
 //	                                                         is canceled)
 //	a payment sheet still pending                       -> held
@@ -521,7 +547,8 @@ func stripeInvoiceTrialCardGate(
 			}
 			return stripeTrialCardRevoked, stripeCancelRefusedTrial(sub)
 		}
-		if sub.Metadata[stripeMetadataPaymentSheet] == stripePaymentSheetPending || dryRun {
+		waits := sub.Metadata[stripeMetadataPaymentSheet] == stripePaymentSheetPending && !stripeTrialRefusalAsks(sub.Metadata[stripeMetadataCardCheck])
+		if waits || dryRun {
 			return stripeTrialCardRefused, nil
 		}
 		return stripeTrialCardRefused, stripeCancelRefusedTrial(sub)

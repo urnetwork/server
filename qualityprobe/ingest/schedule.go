@@ -164,6 +164,10 @@ type DueProvider struct {
 	// end-to-end session and its evidence carries e2e (egresshealth
 	// url_e2e.go). False from a server that predates it: no session.
 	PostQuantum bool `json:"post_quantum,omitempty"`
+	// The turn makes the full test once its URL's result is fixed, a real
+	// download and the app's speed test, and its evidence carries full_test
+	// (egresshealth url_fulltest.go). False from a server that predates it.
+	FullTest bool `json:"full_test,omitempty"`
 }
 
 // Mirrors the server's due results. A server that knows where its

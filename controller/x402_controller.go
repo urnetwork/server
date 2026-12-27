@@ -2068,6 +2068,9 @@ func x402GrantProMonthInTx(
 	if returnErr != nil {
 		return false, returnErr
 	}
+	// the month starts now also while the network has paid for these days in another
+	// way: those are added at the end
+	model.GiveBackStoreOverlapInTx(tx, ctx, networkId, model.SubscriptionMarketX402, startTime, paidEndTime, startTime)
 	// the purchase by its settle transaction, with the key it was made with
 	x402RecordPurchaseInTx(ctx, tx, networkId, sku, settleResponse, startTime)
 	addX402ReceiptInTx(ctx, tx, networkId, receipt, sku, settleResponse)
@@ -2386,7 +2389,7 @@ func x402AuthenticatedPurchase(w http.ResponseWriter, r *http.Request, clientSes
 		terms, err := X402TermsFor(
 			resource,
 			purchase.SkuId,
-			x402WithHostedProxyNote(fmt.Sprintf("payment required for %s", purchase.SkuId), X402SkuById(purchase.SkuId)),
+			x402NetworkQuoteText(clientSession.Ctx, clientSession.ByJwt.NetworkId, purchase.SkuId, server.NowUtc()),
 		)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)

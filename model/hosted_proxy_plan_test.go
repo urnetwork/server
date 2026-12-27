@@ -11,8 +11,9 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// Pure: the rule at each edge. A network created one second before the launch
-// has the grace and one created at the launch has none; the grace holds in its
+// Pure: the rule at each edge. A network that was created one second before the
+// launch and had an address has the grace, one without an address has none, nor
+// has one that got its address at the launch or was created then; the grace holds in its
 // last instant and is over 30 days after the launch to the instant; Pro or an
 // Embed allowance is included at any time; and nothing is said before the
 // launch, or without one, whatever the network has.
@@ -25,33 +26,43 @@ func TestHostedProxiesPlanAt(t *testing.T) {
 		launchTime        time.Time
 		included          bool
 		networkCreateTime time.Time
+		addressTime       time.Time
 		now               time.Time
 		state             string
 		endTime           time.Time
 	}{
-		{"no launch time", time.Time{}, false, old, launch, "", time.Time{}},
-		{"no launch time, included", time.Time{}, true, old, launch, "", time.Time{}},
-		{"the instant before the launch", launch, false, old, launch.Add(-time.Nanosecond), "", time.Time{}},
-		{"before the launch, included", launch, true, old, launch.Add(-time.Second), "", time.Time{}},
+		{"no launch time", time.Time{}, false, old, old, launch, "", time.Time{}},
+		{"no launch time, included", time.Time{}, true, old, old, launch, "", time.Time{}},
+		{"the instant before the launch", launch, false, old, old, launch.Add(-time.Nanosecond), "", time.Time{}},
+		{"before the launch, included", launch, true, old, old, launch.Add(-time.Second), "", time.Time{}},
 
-		{"at the launch, an old network", launch, false, old, launch, HostedProxiesGrace, end},
-		{"at the launch, created one second before", launch, false, launch.Add(-time.Second), launch, HostedProxiesGrace, end},
-		{"at the launch, created then", launch, false, launch, launch, HostedProxiesProRequired, time.Time{}},
-		{"at the launch, included", launch, true, launch, launch, HostedProxiesIncluded, time.Time{}},
+		{"at the launch, an old network", launch, false, old, old, launch, HostedProxiesGrace, end},
+		{"at the launch, created one second before", launch, false, launch.Add(-time.Second), launch.Add(-time.Second), launch, HostedProxiesGrace, end},
+		{"at the launch, created then", launch, false, launch, launch, launch, HostedProxiesProRequired, time.Time{}},
+		{"at the launch, included", launch, true, launch, launch, launch, HostedProxiesIncluded, time.Time{}},
 
-		{"in the grace, created after the launch", launch, false, launch.Add(time.Hour), launch.Add(48 * time.Hour), HostedProxiesProRequired, time.Time{}},
-		{"the last second of day 30", launch, false, old, end.Add(-time.Second), HostedProxiesGrace, end},
-		{"the last instant of day 30", launch, false, old, end.Add(-time.Nanosecond), HostedProxiesGrace, end},
-		{"30 days after the launch", launch, false, old, end, HostedProxiesProRequired, time.Time{}},
-		{"30 days after the launch, included", launch, true, old, end, HostedProxiesIncluded, time.Time{}},
-		{"a year later, included", launch, true, launch.Add(time.Hour), end.Add(365 * 24 * time.Hour), HostedProxiesIncluded, time.Time{}},
+		{"in the grace, created after the launch", launch, false, launch.Add(time.Hour), launch.Add(time.Hour), launch.Add(48 * time.Hour), HostedProxiesProRequired, time.Time{}},
+		{"the last second of day 30", launch, false, old, old, end.Add(-time.Second), HostedProxiesGrace, end},
+		{"the last instant of day 30", launch, false, old, old, end.Add(-time.Nanosecond), HostedProxiesGrace, end},
+		{"30 days after the launch", launch, false, old, old, end, HostedProxiesProRequired, time.Time{}},
+		{"30 days after the launch, included", launch, true, old, old, end, HostedProxiesIncluded, time.Time{}},
+		{"a year later, included", launch, true, launch.Add(time.Hour), time.Time{}, end.Add(365 * 24 * time.Hour), HostedProxiesIncluded, time.Time{}},
 
-		// a create time that could not be read is not held against the network
+		{"no launch time, no address", time.Time{}, false, old, time.Time{}, launch, "", time.Time{}},
+		{"the instant before the launch, no address", launch, false, old, time.Time{}, launch.Add(-time.Nanosecond), "", time.Time{}},
+		{"at the launch, no address", launch, false, old, time.Time{}, launch, HostedProxiesProRequired, time.Time{}},
+		{"at the launch, no address, included", launch, true, old, time.Time{}, launch, HostedProxiesIncluded, time.Time{}},
+		{"an address one second before the launch", launch, false, old, launch.Add(-time.Second), launch, HostedProxiesGrace, end},
+		{"an address at the launch", launch, false, old, launch, launch, HostedProxiesProRequired, time.Time{}},
+		{"an address after the launch", launch, false, old, launch.Add(time.Hour), launch.Add(2 * time.Hour), HostedProxiesProRequired, time.Time{}},
+		{"no address after day 30", launch, false, old, time.Time{}, end, HostedProxiesProRequired, time.Time{}},
+
+		// a network that could not be read is not refused for it
 		// while it could give a grace, and does not matter once none is left
-		{"an unknown create time in the grace", launch, false, time.Time{}, launch.Add(time.Hour), "", time.Time{}},
-		{"an unknown create time after it", launch, false, time.Time{}, end, HostedProxiesProRequired, time.Time{}},
+		{"an unread network in the grace", launch, false, time.Time{}, time.Time{}, launch.Add(time.Hour), "", time.Time{}},
+		{"an unread network after it", launch, false, time.Time{}, time.Time{}, end, HostedProxiesProRequired, time.Time{}},
 	} {
-		plan := hostedProxiesPlanAt(c.launchTime, c.included, c.networkCreateTime, c.now)
+		plan := hostedProxiesPlanAt(c.launchTime, c.included, hostedProxyNetwork{createTime: c.networkCreateTime, addressTime: c.addressTime}, c.now)
 		if plan.State != c.state || !plan.EndTime.Equal(c.endTime) {
 			t.Errorf("%s: %q until %s, want %q until %s", c.name, plan.State, plan.EndTime, c.state, c.endTime)
 		}
@@ -65,7 +76,8 @@ func TestHostedProxiesPlanAt(t *testing.T) {
 // it is written to the api as it is.
 func TestHostedProxiesPlanEndTimeIsUtc(t *testing.T) {
 	launch := time.Date(2027, 1, 20, 9, 0, 0, 0, time.FixedZone("synthetic", -8*60*60))
-	plan := hostedProxiesPlanAt(launch, false, launch.Add(-time.Hour), launch)
+	created := launch.Add(-time.Hour)
+	plan := hostedProxiesPlanAt(launch, false, hostedProxyNetwork{createTime: created, addressTime: created}, launch)
 	connect.AssertEqual(t, plan.EndTime.Format(time.RFC3339), "2027-02-19T17:00:00Z")
 }
 
@@ -240,16 +252,24 @@ func TestProxyHostedAllowedReadsNoPostgresOnceWarm(t *testing.T) {
 		name              string
 		networkId         server.Id
 		networkCreateTime time.Time
+		address           bool
 		pro               bool
 		allowed           bool
 	}{
-		{"created before the launch", server.NewId(), launchTime.Add(-time.Second), false, true},
-		{"created at the launch", server.NewId(), launchTime, false, false},
-		{"created at the launch, Pro", server.NewId(), launchTime, true, true},
-		{"created at the launch, an Embed allowance", embedNetworkId, launchTime, false, true},
+		{"created before the launch", server.NewId(), launchTime.Add(-time.Second), true, false, true},
+		{"created before the launch, no address", server.NewId(), launchTime.Add(-time.Second), false, false, false},
+		{"created before the launch, no address, Pro", server.NewId(), launchTime.Add(-time.Second), false, true, true},
+		{"created before the launch, no address, an Embed allowance", embedNetworkId, launchTime.Add(-time.Second), false, false, true},
+		{"created at the launch", server.NewId(), launchTime, true, false, false},
+		{"created at the launch, Pro", server.NewId(), launchTime, true, true, true},
+		{"created at the launch, an Embed allowance", embedNetworkId, launchTime, true, false, true},
 	} {
 		proxyId := server.NewId()
-		testingSetProxyNetwork(t, proxyId, proxyNetwork{networkId: c.networkId, networkCreateTime: c.networkCreateTime})
+		network := hostedProxyNetwork{createTime: c.networkCreateTime}
+		if c.address {
+			network.addressTime = c.networkCreateTime
+		}
+		testingSetProxyNetwork(t, proxyId, proxyNetwork{networkId: c.networkId, network: network})
 		setProNetworkLocal(c.networkId, proEntitlement{pro: c.pro, version: 2})
 		if allowed := ProxyHostedAllowed(ctx, proxyId); allowed != c.allowed {
 			t.Errorf("%s: allowed %t, want %t", c.name, allowed, c.allowed)

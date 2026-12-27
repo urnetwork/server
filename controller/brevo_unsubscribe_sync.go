@@ -43,7 +43,9 @@ type BrevoUnsubscribeSyncSettings struct {
 	// re-engagement scan, and the first one this long after a worker's start
 	StartHour  time.Duration
 	StartDelay time.Duration
-	// the longest a pass runs
+	// the longest a pass runs. A pass that reaches it starts over from its
+	// first call, so it leaves room, at CallsPerSecond, for a call for each
+	// contact the lists keep.
 	MaxTime time.Duration
 	// contacts read a call; Brevo allows 100 blocked contacts and 500 of a
 	// list
@@ -61,7 +63,7 @@ func DefaultBrevoUnsubscribeSyncSettings() *BrevoUnsubscribeSyncSettings {
 	return &BrevoUnsubscribeSyncSettings{
 		StartHour:        90 * time.Minute,
 		StartDelay:       30 * time.Minute,
-		MaxTime:          1 * time.Hour,
+		MaxTime:          6 * time.Hour,
 		BlockedPageSize:  100,
 		ListPageSize:     500,
 		CallsPerSecond:   2,

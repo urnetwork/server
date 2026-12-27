@@ -187,10 +187,13 @@ func ReengagementScan(args *ReengagementScanArgs, clientSession *session.ClientS
 		// the stream's gates (owner, 2026-11-30; reengagement_never_activated.go)
 		gates := neverActivatedScanGates(ctx, cfg, now, result.DryRun)
 		for _, c := range model.ListNeverActivatedReengagementCandidates(ctx, signupDay.Add(-catchUp), signupDay.Add(day), limit) {
-			if _, connected := model.NetworkConnectDays(ctx, c.NetworkId, time.Time{}); connected {
+			// The gates first: they answer most candidates, every one while the
+			// stream is stopped, and whether a network ever connected is the
+			// scan's slowest read.
+			if !gates.admit(ctx, c.NetworkId) {
 				continue
 			}
-			if !gates.admit(ctx, c.NetworkId) {
+			if _, connected := model.NetworkConnectDays(ctx, c.NetworkId, time.Time{}); connected {
 				continue
 			}
 			open(reengagement.StreamNeverActivated, c, reengagement.StepN1, nil)

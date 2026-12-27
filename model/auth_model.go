@@ -914,6 +914,10 @@ func VerifyEthereumSignature(publicKey string, message string, signature string)
 	if sig[64] >= 27 {
 		sig[64] -= 27
 	}
+	// the recovery code is 0 to 3
+	if 3 < sig[64] {
+		return false, fmt.Errorf("signature recovery code is out of range")
+	}
 
 	pubKey, err := crypto.SigToPub(msgHash.Bytes(), sig)
 	if err != nil {
@@ -1224,7 +1228,7 @@ func AuthVerify(
 		return result, nil
 	}
 
-	userAuthAttemptId, allow := UserAuthAttempt(userAuth, clientSession)
+	userAuthAttemptId, allow := userAuthCodeTryAttempt(userAuth, clientSession)
 	if !allow {
 		return nil, userAuthAttemptId.refusal(userAuth)
 	}
@@ -1723,8 +1727,9 @@ func AuthVerifyCreateCode(
 
 	// Rate-limit code sends (keyed by user_auth + client address) so an attacker
 	// cannot bomb a target's email/SMS or repeatedly invalidate their pending code.
-	// Each send intentionally consumes attempt budget (not marked success).
-	if userAuthAttemptId, allow := UserAuthAttempt(userAuth, clientSession); !allow {
+	// Each send intentionally consumes its attempt budget, that of the codes sent
+	// (not marked success).
+	if userAuthAttemptId, allow := userAuthCodeSendAttempt(userAuth, clientSession); !allow {
 		return nil, userAuthAttemptId.refusal(userAuth)
 	}
 
@@ -1874,8 +1879,9 @@ func AuthPasswordResetCreateCode(
 
 	// Rate-limit code sends (keyed by user_auth + client address) so an attacker
 	// cannot bomb a target's email/SMS or repeatedly invalidate their pending code.
-	// Each send intentionally consumes attempt budget (not marked success).
-	if userAuthAttemptId, allow := UserAuthAttempt(userAuth, clientSession); !allow {
+	// Each send intentionally consumes its attempt budget, that of the codes sent
+	// (not marked success).
+	if userAuthAttemptId, allow := userAuthCodeSendAttempt(userAuth, clientSession); !allow {
 		return nil, userAuthAttemptId.refusal(userAuth)
 	}
 

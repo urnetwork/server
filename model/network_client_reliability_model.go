@@ -1205,7 +1205,13 @@ type reliabilityRunningWindow struct {
 	exists                                  bool
 }
 
-const reliabilityObservationVersion = 1
+// How the client windows count. A window another version wrote is recomputed
+// from its blocks, never rolled, whichever way the version differs, so a
+// writer never subtracts minutes it counts otherwise than the writer that
+// added them.
+//   - 1: a client's valid rows
+//   - 2: a client's valid blocks, once however many addresses it held in one
+const reliabilityObservationVersion = 2
 
 func reliabilityRunningObservationCurrent(window reliabilityRunningWindow) bool {
 	return window.observationVersion == reliabilityObservationVersion &&
@@ -1425,6 +1431,13 @@ const reliabilityRunningAggSql = `
 	GROUP BY network_id, client_id
 `
 
+// The client windows' aggregate. A block has a row per address of a client,
+// so a client connected over IPv4 and IPv6 has two and one that changed its
+// address within the block may have two. ind is the client's share of the
+// window's time, which the reliability floors read: it counts a block once,
+// valid when any of the client's rows in it is. rel stays a sum over the rows,
+// as in reliabilityRunningAggSql, and observed_row_count counts them.
+//
 // Keep both validity ranges indexable on (valid,block_number,address_hash).
 // Valid rows retain the existing shared-IP numerator; invalid observations
 // contribute only presence. All-invalid history is observed zero, while a
@@ -1434,8 +1447,17 @@ const reliabilityRunningObservedAggSql = `
 	SELECT network_id,client_id,SUM(ind)::float8 AS ind,SUM(rel)::float8 AS rel,
 		SUM(observed_row_count)::bigint AS observed_row_count
 	FROM (
-		SELECT valid_counts.*,valid_counts.ind::bigint AS observed_row_count
-		FROM (` + reliabilityRunningAggSql + `) AS valid_counts
+		SELECT network_id,client_id,COUNT(DISTINCT block_number)::float8 AS ind,
+			SUM(COALESCE(latency_share_ppb / 1000000000.0, 1.0/valid_client_count))::float8 AS rel,
+			COUNT(*)::bigint AS observed_row_count
+		FROM (
+			SELECT network_id,client_id,block_number,latency_share_ppb,
+				COUNT(*) OVER (PARTITION BY block_number, client_address_hash) AS valid_client_count
+			FROM client_reliability
+			WHERE valid=true AND $1<=block_number AND block_number<$2
+			AND NOT (block_number=ANY($3::bigint[]))
+		) valid_counts
+		GROUP BY network_id,client_id
 		UNION ALL
 		SELECT network_id,client_id,0::float8 AS ind,0::float8 AS rel,COUNT(*)::bigint AS observed_row_count
 		FROM client_reliability
@@ -1456,9 +1478,9 @@ type reliabilityRunningStep struct {
 	reliabilityRunningShape
 }
 
-// What a lookback aggregates. Client windows count invalid observations and
-// keep a client until its last observation leaves; the network window counts
-// valid rows and keeps a client until its last valid row leaves.
+// What a lookback aggregates. Client windows count valid blocks and invalid
+// observations and keep a client until its last observation leaves; the network
+// window counts valid rows and keeps a client until its last valid row leaves.
 type reliabilityRunningShape struct {
 	observed       bool
 	aggregateSql   string
@@ -1758,7 +1780,7 @@ func UpdateClientReliabilityScores(ctx context.Context, maxTime time.Time, compl
 			// write scores from the running per-client sums joined to the
 			// query-time location, then remove rows not refreshed in this round
 			// (identified by a stale max_block_number). The running sums already
-			// hold SUM(1.0) (independent_sum) and SUM(1.0/valid_client_count)
+			// hold the valid blocks (independent_sum) and SUM(1.0/valid_client_count)
 			// (reliability_sum) over the window, so this reads the small running
 			// table instead of re-scanning the full client_reliability window.
 			// A row identical to its recomputation, window included, is not

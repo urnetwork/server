@@ -508,9 +508,9 @@ func x402AgentPurchaseStep(networkId server.Id, step string, do func()) (failed 
 // names what does: a buyer that kept only the key would have a network nobody
 // can manage or recover.
 //
-// Once hosted proxies are a part of Pro, a pack or compute credit opens none, and
-// the answer says so again (x402HostedProxyNote): the buyer was told before it
-// paid.
+// Once a new network needs Pro for a hosted proxy, a pack or compute credit opens
+// none, and the answer says so again (x402HostedProxyNote): the buyer was told
+// before it paid.
 func x402AgentNextStep(sku *X402Sku) string {
 	opens := "The key opens clients and proxies, buys, and reads its own usage. "
 	if note := x402HostedProxyNote(sku, server.NowUtc()); note != "" {
@@ -617,7 +617,7 @@ func X402WellKnownHandler(w http.ResponseWriter, r *http.Request) {
 		"POST a resource with no account to be quoted its terms (402); pay them, and the answer makes an agent-only network and gives its agent key and its seedphrase once. The key uses the network and buys for it; only the seedphrase administers it.",
 		"Signed in (Authorization: Bearer <agent key>), the same routes buy for that network. GET /x402/skus lists every sku and price.",
 	}
-	if model.HostedProxiesPartOfPro(server.NowUtc()) && X402FetchProxyCapSkuId() != "" {
+	if model.HostedProxiesNeedProForNewNetworks(server.NowUtc()) && X402FetchProxyCapSkuId() != "" {
 		instructions = append(instructions, "Hosted proxies and the MCP fetch tool come with a Team month; a data pack or compute credit alone adds neither.")
 	}
 	wellKnown := &X402WellKnown{
