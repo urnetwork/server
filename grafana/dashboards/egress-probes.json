@@ -8301,6 +8301,239 @@
         "y": 572
       },
       "id": 195
+    },
+    {
+      "id": 201,
+      "type": "row",
+      "title": "full test: what the last downloads say of the providers on offer, counts alone (model/network_client_score_download.go)",
+      "collapsed": false,
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 576
+      },
+      "panels": []
+    },
+    {
+      "id": 202,
+      "type": "timeseries",
+      "title": "native providers by their last downloads",
+      "description": "The native providers of each country by what their last full tests' downloads say, as the newest score export counts them. No list, order or weight follows the count. at_bar: one of the last two downloads reached the bar or was as fast as its round trip allows. slow: neither did; slow_kept: slow, and a list of the country would keep it all the same, since the country has few providers. no_download: a full test that brought none. unknown: not judged. last_reserve_bar_alone is the same without regard to the round trip. All are unknown until nearly every provider on offer had its full test. An export runs on whichever taskworker claims it and the others keep the numbers of an older one, so the panel reads the process with the newest export.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 577
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (step, outcome) (urnetwork_client_score_download_providers{env=\"$env\",service=\"taskworker\",instance!=\"\",country=~\"$country\",step=~\"last_reserve|last_reserve_bar_alone\"} and on (env, service, block, host, instance) topk(1, max by (env, service, block, host, instance) (urnetwork_client_score_supply_measured_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"})))",
+          "legendFormat": "{{step}} {{outcome}}"
+        }
+      ],
+      "interval": "5m"
+    },
+    {
+      "id": 203,
+      "type": "timeseries",
+      "title": "slow native providers no list would keep, by country (15 most)",
+      "description": "The native providers whose last two downloads, from two sites, were both under the bar and longer than a fast path takes at their round trip, without the ones a list of the country would keep all the same. A count alone. An export runs on whichever taskworker claims it and the others keep the numbers of an older one, so the panel reads the process with the newest export.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 577
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "topk(15, sum by (country) (urnetwork_client_score_download_providers{env=\"$env\",service=\"taskworker\",instance!=\"\",country=~\"$country\",step=\"last_reserve\",outcome=\"slow\"} and on (env, service, block, host, instance) topk(1, max by (env, service, block, host, instance) (urnetwork_client_score_supply_measured_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"}))))",
+          "legendFormat": "{{country}}"
+        }
+      ],
+      "interval": "5m"
+    },
+    {
+      "id": 204,
+      "type": "timeseries",
+      "title": "native providers by the share of their weight their speed would leave",
+      "description": "How many native providers would keep which share of their weight if they were drawn by the speed of their last downloads: lowest (a tenth), under_half, from_half (a provider of unknown speed among them) or full; unknown while nobody is judged. A count alone, no weight follows it. An export runs on whichever taskworker claims it and the others keep the numbers of an older one, so the panel reads the process with the newest export.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 585
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (outcome) (urnetwork_client_score_download_providers{env=\"$env\",service=\"taskworker\",instance!=\"\",country=~\"$country\",step=\"preference\"} and on (env, service, block, host, instance) topk(1, max by (env, service, block, host, instance) (urnetwork_client_score_supply_measured_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"})))",
+          "legendFormat": "{{outcome}}"
+        }
+      ],
+      "interval": "5m"
+    },
+    {
+      "id": 205,
+      "type": "timeseries",
+      "title": "round trips a download's whole part takes p50 / p90 (1h)",
+      "description": "How many round trips of its own turn a measured download's whole part takes at its speed, by where the round trip comes from (speed_test: the connect the provider answers itself; url: its URL's, with the provider's own connect to the site) and by the prober's download method. The part is small, so a fast path takes a few round trips whatever its speed, and only a longer one is slow.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 585
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.5, sum by (le, source, method) (increase(urnetwork_url_probe_download_round_trips_bucket{env=\"$env\",service=\"taskworker\",instance!=\"\"}[1h])))",
+          "legendFormat": "p50 {{source}} method {{method}}"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.9, sum by (le, source, method) (increase(urnetwork_url_probe_download_round_trips_bucket{env=\"$env\",service=\"taskworker\",instance!=\"\"}[1h])))",
+          "legendFormat": "p90 {{source}} method {{method}}"
+        }
+      ],
+      "interval": "5m"
+    },
+    {
+      "id": 206,
+      "type": "timeseries",
+      "title": "score exports by how they read the downloads (1h), and the judged method",
+      "description": "complete, partial (some entries cannot be read and are left out) or failed (nothing is counted). The read follows the published lists and has a deadline of its own, so the export stands in every case. The method is the prober's download method whose figures the newest export judged, 0 while too few providers were tested by one.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 593
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (outcome) (increase(urnetwork_client_score_download_reads_total{env=\"$env\",service=\"taskworker\",instance!=\"\"}[1h]))",
+          "legendFormat": "{{outcome}}"
+        },
+        {
+          "refId": "B",
+          "expr": "max(urnetwork_client_score_download_method{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) topk(1, max by (env, service, block, host, instance) (urnetwork_client_score_supply_measured_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"})))",
+          "legendFormat": "judged method"
+        }
+      ],
+      "interval": "5m"
     }
   ]
 }

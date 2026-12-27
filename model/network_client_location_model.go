@@ -6559,6 +6559,10 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 		// interval across the fleet (subnet_latency_shadow.go). It copies
 		// what it reads and changes no score.
 		runSubnetLatencyShadow(ctx, locationClientScores, manifestTime)
+		// What the providers' downloads say of the native lists of each country
+		// (network_client_score_download.go), as metrics only: no list, order
+		// or weight follows them.
+		runClientScoreDownloadCount(ctx, countFilter.now, offerClientIds, locationClientScores, countryCodes, egressSettings)
 		glog.Infof(
 			"[nclm]update %d client locations x %d location scores, %d location group scores, %d of them empty, %d departed targets cleared\n",
 			len(clientLocationIds),

@@ -260,6 +260,10 @@ type EgressIndexSettings struct {
 	// rollback: the next pass writes gob again. False, the default, writes
 	// gob. `typed_score_pages` in the egress_index block.
 	TypedScorePages bool
+	// The speed under which a provider's downloads are slow
+	// (network_client_score_download.go). Zero is none.
+	// `slow_download_bytes_per_second` in the block.
+	SlowDownloadBytesPerSecond ByteCount
 	// The most discovered exits of one payout group that FindProviders2
 	// answers a client's window with (provider_payout_diversity.go), counted
 	// across the request's window destinations and the answer as each pool is
@@ -449,6 +453,8 @@ func DefaultEgressIndexSettings() *EgressIndexSettings {
 		// single exit while admitting only its best few below the bar
 		// (FP2FIX.md, "The country floor", "Why three").
 		CountryFloorProviders: 3,
+		// 3.2 Mbit/s
+		SlowDownloadBytesPerSecond: 400_000,
 		// as long as the online url-success guard's reads and writes wait
 		CountryFloorRedisTimeout: 2 * time.Second,
 		// one slot of a window per party (see the field)
@@ -503,6 +509,8 @@ type egressIndexSettingsBlock struct {
 	// non-positive turns the country floor off
 	CountryFloorProviders *int  `yaml:"country_floor_providers"`
 	TypedScorePages       *bool `yaml:"typed_score_pages"`
+	// zero is no bar
+	SlowDownloadBytesPerSecond *int `yaml:"slow_download_bytes_per_second"`
 	// zero turns the payout rule off
 	MaxProvidersPerPayoutGroup *int `yaml:"max_providers_per_payout_group"`
 }
@@ -795,6 +803,9 @@ func decodeEgressIndexSettings() (*EgressIndexSettings, string) {
 	if overrides.TypedScorePages != nil {
 		settings.TypedScorePages = *overrides.TypedScorePages
 	}
+	slowDownloadBytesPerSecond := int(settings.SlowDownloadBytesPerSecond)
+	setInt("slow_download_bytes_per_second", overrides.SlowDownloadBytesPerSecond, 0, &slowDownloadBytesPerSecond)
+	settings.SlowDownloadBytesPerSecond = ByteCount(slowDownloadBytesPerSecond)
 	return settings, modernGateFailure
 }
 
