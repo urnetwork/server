@@ -705,12 +705,8 @@ func TestE2eUserSafe1Race(t *testing.T) {
 				t.Fatal(err)
 			}
 			shown := awaitUserRecordApprovalItem(ctx, t, approvals, request.ApprovalId())
-			boundId, err := sdk.ParseId(shown.ApprovalId.String())
-			if err != nil {
-				t.Fatal(err)
-			}
 			s12SdkResult(ctx, t, "decide on the phone while the model's late call runs", func(callback sdk.SidecarResultCallback) {
-				approvals.Decide(boundId, verdict, callback)
+				userDecideShown(approvals, shown, verdict, callback)
 			})
 			if err := desk.phoneRecord.Flush(ctx); err != nil {
 				t.Fatal(err)

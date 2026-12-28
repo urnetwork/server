@@ -1282,12 +1282,10 @@ func (self *safeDesk) request(ctx context.Context, t testing.TB, wait *safeDeskW
 // what the laptop has applied stays unread there, which Decision answers as pending.
 func (self *safeDesk) decideOnPhone(ctx context.Context, t testing.TB, approvalId sidecar.Id, verdict string, request *sidecar.StoredApprovalRequest) {
 	t.Helper()
-	id, err := sdk.ParseId(approvalId.String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	approvals := self.phone.app.GetApprovals()
+	shown := awaitUserRecordApprovalItem(ctx, t, approvals, approvalId)
 	s12SdkResult(ctx, t, "sign Dana's decision on her phone", func(callback sdk.SidecarResultCallback) {
-		self.phone.app.GetApprovals().Decide(id, verdict, callback)
+		userDecideShown(approvals, shown, verdict, callback)
 	})
 	if err := self.phoneRecord.Flush(ctx); err != nil {
 		t.Fatal(err)
