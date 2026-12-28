@@ -19,13 +19,17 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/operator-core/coretest"
+	"github.com/urnetwork/sidecar"
 	sidecarcontroller "github.com/urnetwork/sidecar/controller"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/apikey"
+	"github.com/urnetwork/server/core"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/server/sidecarhost"
 )
 
 // A facilitator that verifies every payment and settles each with
@@ -350,6 +354,13 @@ func TestX402PurchaseWithoutAnAccountMakesOneAgentNetwork(t *testing.T) {
 			})
 			return
 		}
+
+		// a process that reads the brokers' answers and has no ledger, so bought credit waits
+		env, err := core.NewEnv(&sidecar.ServiceHost{Redis: sidecarhost.NewRedis(nil), Clock: sidecar.RealClock{}}, &core.Grants{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		coretest.SetGlobalEnv(t, env)
 
 		// while a new network could spend no compute credit, it is refused, paid or not: nothing is verified or made
 		testComputeSpendableOnce.Do(func() {

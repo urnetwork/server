@@ -963,10 +963,8 @@ func TestX402PaymentResponseHeaderIsTheSettlementResponse(t *testing.T) {
 			})
 			payment, _ := x402CdpTestEvmPayment(tb, "base", x402CdpTestPayToBase, quote.Accepts[0].MaxAmountRequired)
 
-			// a network per entry point; network names are unique
-			networkId, userId := server.NewId(), server.NewId()
-			networkName := "x402cdpheader" + strings.ReplaceAll(entry.name, " ", "")
-			model.Testing_CreateNetwork(tb.Context(), networkId, networkName, userId)
+			// a network per entry point
+			networkId, userId, networkName := newX402TestAgentNetwork(tb)
 			request := httptest.NewRequest(http.MethodPost, "/x402/purchase", strings.NewReader(fmt.Sprintf(`{"sku_id":%q}`, entry.skuId)))
 			request.RemoteAddr = "192.0.2.53:4500"
 			request.Header.Set("Authorization", "Bearer "+session.NewByJwt(networkId, userId, networkName, false, false).Testing_Sign())

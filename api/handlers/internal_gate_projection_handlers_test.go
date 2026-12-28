@@ -290,6 +290,7 @@ func TestInternalGateProjectionPagesFromTheRetentionPoint(t *testing.T) {
 		t.Errorf("a read after a dropped position: %d entries, tip %+v", len(none.Entries), none.Tip)
 	}
 	empty := server.NewId()
+	holdInternalGateTestLog(t, world.ctx, empty)
 	status, body := world.get(sidecar.AclGateApiProjectionPath+empty.String(), authorization)
 	if status != http.StatusOK || string(body) == "" {
 		t.Fatalf("a network with no log answered %d", status)
