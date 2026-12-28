@@ -29,6 +29,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 )
 
@@ -210,7 +211,8 @@ func (self *userHome8Journey) moveHome(ctx context.Context, network *userHome8Ne
 	}
 	genesis := bridge.GenesisChain(hosted.SignedGenesis)
 	repoId := network.repo.RepoId()
-	if moved := bringUserStorageHome(ctx, t, phone, who); !featMoved(moved, userHome8SdkId(t, repoId)) {
+	root := session.NewByJwt(network.NetworkId, network.OwnerUserId, network.Name, false, false).Testing_Sign()
+	if moved := bringUserStorageHome(ctx, t, phone, root, who); !featMoved(moved, userHome8SdkId(t, repoId)) {
 		t.Fatalf("%s's move ended as %+v", who, moved)
 	}
 	phoneId := core.Identity().SidecarId
@@ -253,20 +255,21 @@ func (self *userHome8Journey) moveHome(ctx context.Context, network *userHome8Ne
 }
 
 // Brings a network's storage home on the app's page, as a person does: the page offers the phone they hold, they start it,
-// and go on where it shows what it found. Answers the move once it is done.
-func bringUserStorageHome(ctx context.Context, t testing.TB, phone *userSdkPhone, who string) (done *sdk.SidecarMigration) {
+// and go on where it shows what it found. The page is for whoever is signed in to the account, here with root. Answers the
+// move once it is done.
+func bringUserStorageHome(ctx context.Context, t testing.TB, phone *userSdkPhone, root string, who string) (done *sdk.SidecarMigration) {
 	t.Helper()
 	if offered := home4Migrations(ctx, t, phone.app); offered.Len() != 0 {
 		t.Fatalf("%s moves a storage that our servers may keep before anybody asked: %+v", who, offered.Get(0))
 	}
-	page := phone.app.OpenStorageMoveViewController(phone.space.GetApi())
+	page := phone.app.OpenStorageMoveViewController(userSdkAccountApi(ctx, t, phone.space, root))
 	defer page.Close()
 	page.LookForHome()
 	page.Start()
 	var snapshot *sdk.SidecarStorageMoveSnapshot
 	defer func() {
 		if t.Failed() && snapshot != nil {
-			t.Logf("%s's page shows %+v, with the notice %q %q", who, snapshot.Move, snapshot.NoticeId, snapshot.NoticeText)
+			t.Logf("%s's page shows %+v, read as %+v, with the notice %q %q", who, snapshot.Move, snapshot.Read, snapshot.NoticeId, snapshot.NoticeText)
 		}
 	}()
 	offered := false
