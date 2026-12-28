@@ -46,7 +46,8 @@ func (self *imp23Release) losesHost(ctx context.Context, run *userVariantRun, ca
 }
 
 // IMP-15's release: the mixed repository is featured with its internal folder off and only so, the one with no licence
-// not at all, and nothing without its maintainer's word on record. A licence change upstream then delists nothing.
+// not at all, and one whose files state a licence for every folder needs no word of its maintainer, though what is put on
+// record as one has to be a word in writing. A licence change upstream then delists nothing.
 func TestE2eUserImp15Release(t *testing.T) {
 	run := newUserVariantRun(t, "IMP-15", "default")
 	ctx := t.Context()
@@ -56,9 +57,13 @@ func TestE2eUserImp15Release(t *testing.T) {
 	whole := release.candidate(ctx, &computetest.FakeFeaturedSkill{Pack: pinned.Pack, Commit: pinned.Commit, Change: func(review *computetest.FakeFeaturedReview) {
 		review.Pin.Folders = append(review.Pin.Folders, sidecar.ProgramFeaturedFolder{Path: "skills/internal", Attribution: "The fixture's company"})
 	}})
+	release.judge(ctx, whole)
 	unlicensed := release.candidate(ctx, release.put(ctx, computetest.FakePackNoLicence, imp23FirstDays, imp23PinnedDays))
 	unwritten := release.candidate(ctx, release.put(ctx, computetest.FakePackDocs, imp23FirstDays, imp23PinnedDays))
-	unwritten.PermissionSha256 = ""
+	unwritten.PermissionSha256 = "she said yes on the phone"
+	// K-128: the files of its folders state their licence
+	stated := *unwritten
+	stated.PermissionSha256 = ""
 	release.install([]byte("[]"))
 	release.losesHost(ctx, run, open)
 
@@ -72,6 +77,15 @@ func TestE2eUserImp15Release(t *testing.T) {
 	}
 	if len(release.entries(refused.Json)) != 0 {
 		t.Fatalf("a refused candidate is featured: %s", refused.Json)
+	}
+
+	// with no word on record the one with no licence is refused as well
+	unasked := *unlicensed
+	unasked.PermissionSha256 = ""
+	alone := release.build(ctx, userImportFirstRelease, nil, &stated, &unasked)
+	imp23Want(t, "with no maintainer's word", imp23Refusals(alone), "fixtures/no-licence"+licence)
+	if entries := release.entries(alone.Json); len(entries) != 1 || entries[0].Pin.Repo != "docskills/docskills" {
+		t.Fatalf("a repository whose files state their licence is not featured alone: %s", alone.Json)
 	}
 
 	built := release.build(ctx, userImportFirstRelease, nil, open, unlicensed)
