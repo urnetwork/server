@@ -546,11 +546,9 @@ func runUserHome11Island(t *testing.T, run *userVariantRun) {
 		phones.recover(ctx, t, "phone from the older backup", aged, olderClock, firstWords)
 		phones.requireFile(ctx, t, "phone from the older backup", aged, first)
 
-		// with the switch off a new phone starts an island of its own, with nothing of Sam's
+		// with the switch off a new phone sets an island of its own up, with nothing of Sam's
 		bare := phones.setUp(ctx, t, nil, off, 0)
-		if _, err := bare.app.Core().ConfigFollower().WaitStanding(ctx); err != nil {
-			t.Fatalf("a phone with no island in its backup does not start one: %v", err)
-		}
+		world.startIsland(ctx, t, bare)
 		bareId := bare.app.Core().Identity().SidecarId
 		state := bare.app.Core().ConfigFollower().Client().VerifiedState()
 		if sidecars := state.SidecarIds(); len(sidecars) != 1 || sidecars[0] != bareId || string(state.Genesis().GetOwnerSidecarId()) != string(bareId.Bytes()) {

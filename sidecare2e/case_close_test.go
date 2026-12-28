@@ -405,6 +405,12 @@ func (self *caseClose) listenServices(t testing.TB) {
 		sidecartest.CaseSurpriseError, `pro\.yml (cannot be read|is NOT PRESENT)`, 0, 2); err != nil {
 		t.Fatal(err)
 	}
+	// said once a process too, where the environment's price list is the services' own small one: a world sets the limits of
+	// its plans itself
+	if err := surprises.Expect("the private environment's price list has no part for the sidecar, which server logs as it first reads one",
+		sidecartest.CaseSurpriseError, `\[pro\]pro\.yml (has no [a-z_.]+ block\.|[a-z_.]+ is unusable \(<nil>\)\.)`, 0, 16); err != nil {
+		t.Fatal(err)
+	}
 	// said at each network's grant, so as often as the case signs one up or creates a paid one
 	if err := surprises.Expect("the private environment has no pro.yml, so a network's data cycle has no amount to grant",
 		sidecartest.CaseSurpriseError, `no (Pro )?data amount configured `, 0, 64); err != nil {
@@ -414,6 +420,12 @@ func (self *caseClose) listenServices(t testing.TB) {
 	// the file, whose instance the block's log would name
 	if err := surprises.Expect("the case's world sells no web searches, so its compute block has no second Redis to admit them by",
 		sidecartest.CaseSurpriseError, `\[compute\]web searches are refused and everything else is served: .*: the vault holds no redis-compute-admissions\.yml$`, 0, 16); err != nil {
+		t.Fatal(err)
+	}
+	// said for each file as the api first reads a model store, which a case that serves models gives it. The files a release
+	// pins are gigabytes, and no case asks for one
+	if err := surprises.Expect("the case's model store holds the case's own small files and none that a release pins, which the api names one by one",
+		sidecartest.CaseSurpriseError, `\[compute-models\]config does not hold [0-9a-f]{64} \([^()]+\), which a release asks for$`, 0, 64); err != nil {
 		t.Fatal(err)
 	}
 	surprises.Collect(func(ctx context.Context) error {
@@ -1205,9 +1217,13 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 				if err != nil {
 					return nil, fmt.Errorf("entry %d's repo: %w", each.N, err)
 				}
-				if admin.GetChange() == protocol.RepoAdminChange_REPO_ADMIN_CHANGE_ADD && bytes.Equal(admin.GetSidecarId(), signed.GetSignerId()) &&
-					state.Repo(repoId).GetKind() == protocol.RepoKind_REPO_KIND_MAILBOX {
-					mayKind, of = caseMailboxAdminKind, signerId.String()+" in "+repoId.String()
+				if admin.GetChange() == protocol.RepoAdminChange_REPO_ADMIN_CHANGE_ADD && bytes.Equal(admin.GetSidecarId(), signed.GetSignerId()) {
+					switch state.Repo(repoId).GetKind() {
+					case protocol.RepoKind_REPO_KIND_MAILBOX:
+						mayKind, of = caseMailboxAdminKind, signerId.String()+" in "+repoId.String()
+					case protocol.RepoKind_REPO_KIND_VAULT:
+						mayKind, of = caseVaultAdminKind, signerId.String()+" in "+repoId.String()
+					}
 				}
 			case bridge.SignedType_SIGNED_RECOVERY_BIND, bridge.SignedType_SIGNED_RECOVERY_REBIND:
 				// a rebind's fields up to the key are a bind's, by number
@@ -1264,6 +1280,8 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 		"ten seconds after it first knows what it serves (DESIGN-COMPUTE 26.6), and a short case ends before")
 	record.MayHold(caseMailboxAdminKind, "each consented device files its own RepoAdmin of its member's mailbox once it is seated in it, whichever "+
 		"device turned mail on (DESIGN 15.7), and a short case ends before")
+	record.MayHold(caseVaultAdminKind, "each consented device that signs for a person files its own RepoAdmin of its member's vault once it holds "+
+		"the vault's key, whichever device made the vault (DESIGN 11.12), and a short case ends before")
 	record.MayHold("repo_create(vault)", "the app that decides a member's requests makes the member's vault where none stands, so that a request "+
 		"of ur on a computer reaches it, and a short case ends before")
 	return record
@@ -1289,6 +1307,9 @@ const caseDelegationSigner = "a pre-approved key"
 // The kind the close takes a device's own RepoAdmin of its member's mailbox by. Anyone else's, or of another repo, is
 // stated as any statement is.
 const caseMailboxAdminKind = "repo_admin(mailbox)"
+
+// The kind the close takes a device's own RepoAdmin of its member's vault by, as the mailbox's.
+const caseVaultAdminKind = "repo_admin(vault)"
 
 // The purpose a statement of the authorization log is signed for, by its type (§6.11).
 func caseStatementPurpose(signed *bridge.Signed) (string, error) {

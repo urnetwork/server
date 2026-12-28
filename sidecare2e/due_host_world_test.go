@@ -322,6 +322,9 @@ type dueHostDesk struct {
 	// Whose computer it is, and its own unlock with them at it.
 	memberId sidecar.Id
 	unlock   *userDeskUnlock
+	// The host's network, and the socket its daemon listens on.
+	networkId sidecar.Id
+	socket    string
 }
 
 // Start the daemon `ur daemon` runs for this device, then open both surfaces.
@@ -342,9 +345,10 @@ func (self *dueHostDevice) openDesk(ctx context.Context, t testing.TB, instance 
 			t.Fatal(err)
 		}
 	}
+	socket := filepath.Join(directory, "ur", instance+".sock")
 	daemon, err := sidecar.NewDaemon(ctx, &sidecar.DaemonSettings{
 		Instance: instance, Home: directory, StateDirectory: state, Version: sidecar.Version,
-		SocketPath: filepath.Join(directory, "ur", instance+".sock"), Local: sidecar.DefaultSidecarSettings().LocalSettings,
+		SocketPath: socket, Local: sidecar.DefaultSidecarSettings().LocalSettings,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -385,10 +389,37 @@ func (self *dueHostDevice) openDesk(ctx context.Context, t testing.TB, instance 
 		t.Fatal(err)
 	}
 	t.Cleanup(app.Close)
-	return &dueHostDesk{app: app, daemon: daemon, memberId: memberId, unlock: unlock, cli: &userGatewayCli{executable: executable, home: directory, instance: instance, env: []string{
+	return &dueHostDesk{app: app, daemon: daemon, memberId: memberId, unlock: unlock, networkId: core.Identity().NetworkId, socket: socket, cli: &userGatewayCli{executable: executable, home: directory, instance: instance, env: []string{
 		"HOME=" + directory, "XDG_RUNTIME_DIR=" + directory, "XDG_STATE_HOME=" + filepath.Join(directory, "state"),
 		"XDG_CONFIG_HOME=" + directory, "UR_INSTANCE=" + instance, "TERM=dumb",
 	}}}
+}
+
+// Attach a terminal of the computer to the run host shows, as ur harness
+// attach does over the daemon, and leave it open until the test ends: an app on
+// a computer joins a device's sessions, and a terminal attaches to them. Dana
+// unlocks the computer for it. The answer is the agent it attached to.
+func (self *dueHostDesk) attach(ctx context.Context, t testing.TB, host *dueHostDevice, agent sidecar.HarnessAgent) string {
+	t.Helper()
+	client, err := sidecar.DialDaemon(ctx, self.socket, &sidecar.DaemonHello{
+		UrLocal: 1, Version: sidecar.Version, Mode: sidecar.DaemonModeControl, Pid: int64(os.Getpid()), Cwd: filepath.Dir(self.socket),
+	})
+	if err != nil {
+		t.Fatalf("open a terminal for the %s: %v", host.name, err)
+	}
+	t.Cleanup(func() { client.Close() })
+	body, err := json.Marshal(map[string]string{"session": agent.Run().Id().String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer self.unlock.opens(host.id())()
+	reply := &sidecar.HarnessRemoteReply{}
+	if err := client.Call(ctx, sidecar.HarnessDaemonMethodRemote, &sidecar.HarnessRemoteParams{
+		Network: self.networkId.String(), Harness: "device:" + host.id().String(), Operation: "attach", Body: body,
+	}, true, reply); err != nil {
+		t.Fatalf("attach a terminal to the %s: %v", host.name, err)
+	}
+	return reply.Agent
 }
 
 // Run ur in a terminal and answer yes to prompt, or to nothing where prompt
@@ -899,9 +930,16 @@ func (self *dueHostWorld) openPhone(ctx context.Context, t testing.TB) (*userSdk
 	return phone, view
 }
 
-// Attach the phone to the run the host shows, and watch it.
+// Attach the phone, or a computer's terminal, to the run the host shows, and
+// watch it. A computer's app watches what it manages.
 func (self *dueHostView) attach(ctx context.Context, t testing.TB, host *dueHostDevice, agent sidecar.HarnessAgent) {
 	t.Helper()
+	if self.desk != nil {
+		if attached := self.desk.attach(ctx, t, host, agent); attached != agent.Id().String() {
+			t.Fatalf("the %s attached to agent %s, want %s", self.name, attached, agent.Id())
+		}
+		return
+	}
 	name := "device:" + host.id().String()
 	attached, err := self.view.Attach(name, agent.Run().Id().String())
 	if err != nil {

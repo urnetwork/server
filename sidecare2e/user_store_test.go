@@ -1404,6 +1404,8 @@ func userStoreCoreLabel(ctx context.Context, t testing.TB, running *sidecar.Side
 func (self *userStoreGitDevice) command(args ...string) *exec.Cmd {
 	command := exec.CommandContext(self.ctx, self.gitBinary, args...)
 	command.Env = self.environment
+	// no checkout around the tests is theirs
+	command.Dir = filepath.Dir(self.cloneDir)
 	command.WaitDelay = 5 * time.Second
 	return command
 }

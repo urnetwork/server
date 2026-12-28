@@ -989,12 +989,9 @@ func checkUserRecordApprovalRequest(ctx context.Context, t testing.TB, record *s
 func approveUserRecordAction(ctx context.Context, t testing.TB, approvals *sdk.SidecarApprovals, phoneRecord, writer *sidecar.SidecarRecord,
 	gate *sidecar.ApprovalGate, id sidecar.Id, verdict string, phoneId sidecar.Id, request *sidecar.StoredApprovalRequest) {
 	t.Helper()
-	boundId, err := sdk.ParseId(id.String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	shown := awaitUserRecordApprovalItem(ctx, t, approvals, id)
 	s12SdkResult(ctx, t, "sign the displayed draft decision on the phone", func(callback sdk.SidecarResultCallback) {
-		approvals.Decide(boundId, verdict, callback)
+		userDecideShown(approvals, shown, verdict, callback)
 	})
 	if err := phoneRecord.Flush(ctx); err != nil {
 		t.Fatal(err)

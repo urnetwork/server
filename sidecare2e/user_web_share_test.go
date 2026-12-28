@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -122,30 +123,16 @@ func runUserWeb5HostedShare(t *testing.T, binary string, qualification *userWeb5
 		if err := os.WriteFile(path, content, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		info, err := os.Stat(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		hash := sha256.Sum256(content)
+		// her yes to a share is ur share add in her own terminal
 		add := func(uses uint32) *sidecar.ShareLink {
 			t.Helper()
-			token, secret := sidecar.NewShareCredentials()
-			defer clear(secret)
-			params := &sidecar.DaemonShareAddParams{
-				Path: path, Size: info.Size(), MtimeNanos: info.ModTime().UnixNano(), Sha256: hash[:],
-				Uses: uses, ExpiresMillis: (24 * time.Hour).Milliseconds(), Token: token, Secret: secret,
-			}
-			reply := &sidecar.DaemonShareAddReply{}
-			if err := control.Call(ctx, sidecar.DaemonMethodShareAdd, params, false, reply); err != nil {
-				t.Fatalf("share the report: %v", err)
-			}
-			if reply.Token != token || reply.SidecarId != network.Owner().Sidecar().Identity().SidecarId ||
-				reply.Uses != uses || reply.ExpireMillis != clock.Now().Add(24*time.Hour).UnixMilli() {
-				t.Fatal("the publisher returned a different link, count or expiry")
-			}
-			link, err := sidecar.ParseShareLink(sidecar.FormatShareLink(reply.NetworkLabel, reply.Token, reply.SidecarId, secret))
-			if err != nil {
-				t.Fatal(err)
+			said := publisher.runCli(ctx, t, binary, nil, "add", "--count="+strconv.FormatUint(uint64(uses), 10), path)
+			defer clear(said)
+			line, rest, printed := bytes.Cut(said, []byte{'\n'})
+			want := fmt.Sprintf("uses: %d; expires %s\n", uses, clock.Now().Add(24*time.Hour).UTC().Format(time.RFC3339))
+			link, err := sidecar.ParseShareLink(string(line))
+			if !printed || err != nil || link.SidecarId != network.Owner().Sidecar().Identity().SidecarId || !bytes.HasPrefix(rest, []byte(want)) {
+				t.Fatal("ur share add printed a different link, count or expiry")
 			}
 			t.Cleanup(func() { clear(link.Secret) })
 			return link

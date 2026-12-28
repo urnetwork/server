@@ -41,7 +41,7 @@ func installSite1DeviceGrant(t testing.TB) func() {
 	}
 }
 
-var site1LoginPrompt = regexp.MustCompile(`On a device with a browser, open:\n\n  (\S+)\n\nand enter the code:\n\n  ([A-Z]{4}-[A-Z]{4})\n\nApprove only if the page shows this code:\n\n  (\S+)\n`)
+var site1LoginPrompt = regexp.MustCompile(`On any device with a browser, open:\n\n  (\S+)\n\nand enter the code:\n\n  ([A-Z]{4}-[A-Z]{4})\n\nOr on another terminal of yours, where ur runs: ur approve login [A-Z]{4}-[A-Z]{4}\n\nApprove only if it shows this code:\n\n  (\S+)\n`)
 
 // Wait for the terminal to show both codes, with an early exit on process failure.
 func awaitSite1LoginPrompt(ctx context.Context, path string, done <-chan struct{}) ([]string, error) {

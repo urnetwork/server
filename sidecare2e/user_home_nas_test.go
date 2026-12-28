@@ -91,11 +91,8 @@ func openHome3Islands(ctx context.Context, t testing.TB, world *userVariantWorld
 	world.Laptop.AwaitStorage(ctx, t, sidecar.StorageModeIsland)
 	phone := world.NewPhone(ctx, t)
 	enrollUserSdkPhone(ctx, t, phone)
-	core := phone.app.Core()
-	if _, err := core.ConfigFollower().WaitStanding(ctx); err != nil {
-		t.Fatalf("the phone's own island did not stand: %v", err)
-	}
-	if mode := core.StorageMode(); mode != sidecar.StorageModeIsland {
+	world.startIsland(ctx, t, phone)
+	if mode := phone.app.Core().StorageMode(); mode != sidecar.StorageModeIsland {
 		t.Fatalf("a phone with no store indexer keeps its files on %s", mode)
 	}
 }

@@ -59,9 +59,7 @@ func TestE2eUserHome7(t *testing.T) {
 		// 1. The phone keeps its own island, the NAS becomes the store, and the tablet joins that.
 		phone := world.NewPhone(ctx, t)
 		enrollUserSdkPhone(ctx, t, phone)
-		if _, err := phone.app.Core().ConfigFollower().WaitStanding(ctx); err != nil {
-			t.Fatalf("the phone's island did not open: %v", err)
-		}
+		world.startIsland(ctx, t, phone)
 		notes := &userHome5Journey{world: world, run: run, closing: closing, landed: map[string][][]byte{}}
 		notes.repoId = notes.makeRepo(ctx, t, privacy.Capture.CanaryText("notes repo name"))
 		note := privacy.Canary("phone note")

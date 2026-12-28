@@ -269,12 +269,7 @@ func (self *bwHome) senderResolver() (*sidecar.MailSenderResolver, error) {
 func (self *bwApp) becomeStore(ctx context.Context, t testing.TB) {
 	t.Helper()
 	core := self.app.Core()
-	self.home.await(ctx, t, "the "+self.Name+"'s own island", func() error {
-		if follower := core.ConfigFollower(); core.StorageMode() != sidecar.StorageModeIsland || follower == nil || follower.VerifiedState() == nil {
-			return fmt.Errorf("its storage is %s", core.StorageMode())
-		}
-		return nil
-	})
+	self.home.startIsland(ctx, t, self.userSdkPhone)
 	self.home.await(ctx, t, "the "+self.Name+"'s designation as the store", func() error {
 		// refused until the device has heard the network's tier
 		return core.DesignateStoreIndexer(ctx, &sidecar.DaemonStorageDesignateParams{}, sidecar.SidecarActConfirmed)

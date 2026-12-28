@@ -369,13 +369,7 @@ func installSafetyReviewClassifier(ctx context.Context, t testing.TB, device *si
 	t.Helper()
 	pin := func(name string, data []byte) *sidecar.SafetyManifestFile {
 		t.Helper()
-		path := "/safety-fixture/model/" + name
-		if !web.SetPage(safetyReviewHost, path, &computetest.FakeWebPage{Body: data}) {
-			t.Fatalf("install the classifier fixture file %s", name)
-		}
-		return &sidecar.SafetyManifestFile{
-			Name: name, Url: safetyReviewURL + path, ByteCount: int64(len(data)), Sha256: fmt.Sprintf("%x", sha256.Sum256(data)),
-		}
+		return serveSafetyModelFile(t, web, safetyReviewHost, name, data)
 	}
 	vocabulary := []byte{}
 	// One SentencePiece unigram vocabulary with a whitespace piece.
@@ -399,7 +393,7 @@ func installSafetyReviewClassifier(ctx context.Context, t testing.TB, device *si
 		}},
 	}
 	store, err := sidecar.NewSafetyModelStore(&sidecar.SafetyModelStoreArgs{
-		Manifest: manifest, ModelDirectory: t.TempDir(), Transport: client.Transport,
+		Manifest: manifest, ModelDirectory: t.TempDir(), ApiUrl: safetyReviewURL, Transport: client.Transport,
 		Device: func(context.Context) (*sidecar.InferDeviceCapabilities, error) {
 			return &sidecar.InferDeviceCapabilities{Platform: "ios/arm64", Class: sidecar.InferDeviceClassPhone}, nil
 		},

@@ -47,7 +47,7 @@ func (self *maildnsPrivate) openStore(t testing.TB) context.Context {
 	laptop := home.newApp(ctx, t)
 	enrollUserSdkPhone(ctx, t, laptop)
 	core := laptop.app.Core()
-	awaitUserMailStorage(ctx, t, laptop.app, sidecar.StorageModeIsland)
+	home.startIsland(ctx, t, laptop)
 	userVariantResult(ctx, t, "make the laptop the network's store", func(callback sdk.SidecarResultCallback) {
 		laptop.app.Storage().SetStoreIndexer(laptop.app.GetSidecarId(), nil, callback)
 	})
