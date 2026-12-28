@@ -7,6 +7,7 @@ package taskworker
 // where the mode deletes. Under -tags sidecar_pending, since network_quota_state is MG2's.
 
 import (
+	"context"
 	"crypto/sha256"
 	"strings"
 	"testing"
@@ -57,6 +58,14 @@ func TestDowngradeGracePassQueuesTheDeletionJob(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, advanced, true)
 		connect.AssertEqual(t, model.SetNetworkStoredByteCount(ctx, networkId, 4096), nil)
+		// whose person moved the log home before the fall (owner decision 1188) and whose own store has proven that it holds
+		// everything (owner decision 1585): what is left here is what the pass takes
+		server.Tx(ctx, func(tx server.PgTx) {
+			model.Testing_SetNetworkLogMovedInTx(ctx, tx, networkId, fell.Add(-time.Hour))
+		})
+		t.Cleanup(model.Testing_SetNetworkStorageHome(func(context.Context, server.Id) (time.Time, bool, error) {
+			return time.Time{}, true, nil
+		}))
 
 		// a lapse: its three warnings go out on time, and nothing is queued before the end
 		day := 24 * time.Hour

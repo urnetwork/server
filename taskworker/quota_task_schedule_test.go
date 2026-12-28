@@ -47,7 +47,7 @@ func TestInitTasksArmsTheQuotaChains(t *testing.T) {
 // QD-1549's downgrade grace detector runs in the spent pass, on the first page of each run: a network that fell from
 // Pro a minute ago and whose person moved its log home has its grace started by the spent pass alone, the lapse's end and
 // the kind unknown, with no hourly pass run; a run from a cursor starts nothing (storage-grace-pass), nor does any run
-// before the move (owner decision 1188).
+// before the move (owner decision 1188) or before the network's own store has proven every repo (owner decision 1585).
 func TestQuotaSpentPassStartsADowngradeGrace(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -82,6 +82,17 @@ func TestQuotaSpentPassStartsADowngradeGrace(t *testing.T) {
 		server.Tx(ctx, func(tx server.PgTx) {
 			model.Testing_SetNetworkLogMovedInTx(ctx, tx, networkId, now.Add(-time.Hour))
 		})
+		// nor do they while a repo is still here that the network's own store has not proven (owner decision 1585)
+		home := false
+		defer model.Testing_SetNetworkStorageHome(func(context.Context, server.Id) (time.Time, bool, error) {
+			return time.Time{}, home, nil
+		})()
+		_, err = work.QuotaSpentPass(&work.QuotaSpentPassArgs{}, clientSession)
+		connect.AssertEqual(t, err, nil)
+		grace, err = model.GetNetworkDowngradeGrace(ctx, networkId)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, grace == nil, true)
+		home = true
 
 		_, err = work.QuotaSpentPass(&work.QuotaSpentPassArgs{AfterNetworkId: &networkId}, clientSession)
 		connect.AssertEqual(t, err, nil)
