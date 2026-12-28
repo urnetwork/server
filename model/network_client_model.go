@@ -2057,6 +2057,10 @@ type RemoveNetworkClientArgs struct {
 	// with it, which count as let in no more, and those that stand on
 	// (sidecar_let_in_model.go)
 	Cascade *sidecar.LetInCascade `json:"cascade,omitempty"`
+	// Beside signed, for the device that has the network's own storage: the
+	// device that goes on with it in its place
+	// (network_client_remove_signed_storage.go)
+	StorageTo *server.Id `json:"storage_to,omitempty"`
 	// In a team, the removal of a client that isn't the caller's own, signed by
 	// a device of the caller's (network_member_act_model.go)
 	Statement []byte `json:"statement,omitempty"`
@@ -2071,6 +2075,9 @@ type RemoveNetworkClientError struct {
 	// a signed removal's refusal code (RemoveClientSignedCode*), or why a
 	// team's statement isn't taken (NetworkMemberActCode*); none for client_id's
 	Code string `json:"code,omitempty"`
+	// for RemoveClientSignedCodeStorageTaken, the device that went on with the
+	// storage before
+	SuccessorId *server.Id `json:"successor_id,omitempty"`
 }
 
 // Read committed. Clients can send duplicate removals of one client that arrive

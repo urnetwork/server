@@ -57,6 +57,7 @@ tables:
       revoke_time: api-5
       sidecar_id: api-5
       status: api-5
+      storage_successor_id: api-5
   sidecar_identity_binding:
     group: MG1
     columns:

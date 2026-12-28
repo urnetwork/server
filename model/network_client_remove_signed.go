@@ -41,6 +41,8 @@ package model
 //	kept       the admin event alone, its request id derived from the statement's id (sidecar.StatementId), never
 //	           the statement: a retry of the same bytes, which the device sends until api answers, finds the event
 //	           and applies nothing twice
+//	storage    one that removes the device with the network's own storage may name the device that goes on with it, in the
+//	           same transaction and before anything is removed (network_client_remove_signed_storage.go)
 //	restored   an event from after the backup that the database was restored from (sidecar.yml's restored_since) may
 //	           come from a newer dump than the one that holds the sessions' ends. So a removal with such an event is
 //	           judged as a new one and ends its sign-ins again, with no second event. The rows show which devices it
@@ -99,6 +101,11 @@ const (
 	RemoveClientSignedCodeNotLetIn = "not_let_in"
 	// The subject is not of the caller's member, and no presence key of the caller's device confirmed the removal.
 	RemoveClientSignedCodePresence = "presence"
+	// Another device went on with the network's own storage in the subject's place before (successor_id).
+	RemoveClientSignedCodeStorageTaken = "storage_taken"
+	// The device that is to go on with the storage is no other active device of the network, or the statement removes no
+	// device.
+	RemoveClientSignedCodeStorageTo = "storage_to"
 )
 
 // The admin event of a signed removal, its actor the signer's sidecar and its target the subject sidecar or member.
@@ -627,7 +634,8 @@ func removeNetworkClientSigned(
 			"remove-client-signed:"+networkId.String()+":"+requestId.String(),
 		))
 		eventTime := readRemoveClientSignedEventTimeInTx(ctx, tx, networkId, requestId)
-		if eventTime != nil && !networkLogRemovalSinceBackup(eventTime.UnixMilli(), restoredSince) {
+		removedBefore := eventTime != nil && !networkLogRemovalSinceBackup(eventTime.UnixMilli(), restoredSince)
+		if removedBefore && removeClient.StorageTo == nil {
 			return
 		}
 		ownerId, found := lockRemoveClientSignedNetworkInTx(ctx, tx, networkId)
@@ -643,7 +651,13 @@ func removeNetworkClientSigned(
 		} else {
 			subjectSidecarIds = readRemoveClientSignedMemberSidecarsInTx(ctx, tx, networkId, *statement.memberId, nil)
 		}
-		known, active := lockRemoveClientSignedIdentitiesInTx(ctx, tx, networkId, append(subjectSidecarIds, caller.sidecarId))
+		lockedSidecarIds := append(slices.Clone(subjectSidecarIds), caller.sidecarId)
+		var storageHolderIds []server.Id
+		if removeClient.StorageTo != nil && statement.sidecarId != nil {
+			storageHolderIds = lockStorageHoldersInTx(ctx, tx, networkId, *statement.sidecarId)
+			lockedSidecarIds = append(append(lockedSidecarIds, storageHolderIds...), *removeClient.StorageTo)
+		}
+		known, active := lockRemoveClientSignedIdentitiesInTx(ctx, tx, networkId, lockedSidecarIds)
 		current := readRemoveClientSignedCaller(ctx, tx, networkId, *callerClientId, true)
 		if !slices.Contains(active, caller.sidecarId) || current == nil || current.sidecarId != caller.sidecarId || current.ownerUserId != caller.ownerUserId ||
 			current.memberId != caller.memberId || current.identityAlg != caller.identityAlg || current.authKey != caller.authKey ||
@@ -689,6 +703,14 @@ func removeNetworkClientSigned(
 			}
 			if device.CheckPresence(statement.signed, statement.purpose, server.NowUtc()) != nil {
 				result = removeClientSignedRefusal(RemoveClientSignedCodePresence, "Your device didn't ask you to confirm this. Please try again.")
+				return
+			}
+		}
+		if removeClient.StorageTo != nil {
+			if result = takeStorageHolderInTx(ctx, tx, networkId, storageHolderIds, active, *removeClient.StorageTo); result.Error != nil {
+				return
+			}
+			if removedBefore {
 				return
 			}
 		}
