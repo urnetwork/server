@@ -1002,7 +1002,8 @@ func (self *bwCase) close(ctx context.Context, t testing.TB) {
 	} else {
 		statements = append(statements, "indexer_set by laptop")
 	}
-	statements = append(statements, "key_register by laptop", "repo_create(mailcfg) by laptop", "repo_create(mailbox) by laptop")
+	// the laptop's app writes forwarding's Delegation by itself as it opens
+	statements = append(statements, "delegation by laptop", "key_register by laptop", "repo_create(mailcfg) by laptop", "repo_create(mailbox) by laptop")
 	if self.Handset != nil {
 		deviceNames[self.Handset.sidecarId] = "phone"
 		admits := "laptop"
