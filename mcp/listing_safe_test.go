@@ -96,6 +96,50 @@ func TestListingSafeClientSeesNoX402InTheToolsItIsServed(t *testing.T) {
 	}
 }
 
+// An agent-only network without a Team plan: a store's client is told where to add one, and of no price and no payment.
+func TestListingSafeClientIsOfferedNoTeamMonth(t *testing.T) {
+	defer oauth.Testing_SetListingSafeClients(listingSafeTestStoreClient)()
+	stack := newEnclaveTestStack(t, McpEnclaveProviderReference)
+	networkId := server.NewId()
+	stack.networks.agentOnly[networkId] = true
+	for _, clientId := range []string{listingSafeTestStoreClient, listingSafeTestOpenClient} {
+		accessToken, _, err := oauth.MintAccessToken(&oauth.MintAccessTokenArgs{
+			UserId:    server.NewId(),
+			NetworkId: networkId,
+			ClientId:  clientId,
+			Audience:  McpResource,
+			Scopes:    []string{oauth.ScopeMcpRead, oauth.ScopeMcpEnclave},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		session := connectTestClientWithToken(t, t.Context(), stack.url, accessToken)
+		created := callEnclaveTool(t, session, "enclave_create", nil)
+		session.Close()
+		if created.Answer != EnclaveAnswerTeamRequired {
+			t.Fatalf("%s: %+v", clientId, created)
+		}
+		if clientId == listingSafeTestOpenClient {
+			if created.Team == nil || !strings.Contains(created.NextStep, "x402") {
+				t.Fatalf("an open client lost its offer: %+v", created)
+			}
+			continue
+		}
+		encoded, err := json.Marshal(created)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, word := range append([]string{"test-price"}, listingSafeTestForbidden...) {
+			if strings.Contains(string(encoded), word) {
+				t.Errorf("a store client's enclave_create shows %q: %s", word, encoded)
+			}
+		}
+		if created.Team != nil || !strings.Contains(created.NextStep, "ur.io") {
+			t.Errorf("a store client is not told where to add a plan: %+v", created)
+		}
+	}
+}
+
 // fetch's plan-limit answer: plain words for a store client, the x402 terms
 // for everyone else.
 func TestListingSafeFetchShortResultCarriesNoTerms(t *testing.T) {
