@@ -32,6 +32,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
+	"github.com/urnetwork/sidecar/evsservice"
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/work"
@@ -100,6 +101,8 @@ type userTierStorageWorld struct {
 	usage *sidecart3.EvsUsageRecorder
 	// Has every plan include its storage again.
 	restoreIncluded func()
+	// What each network stored when it was last counted.
+	lastStored map[server.Id]evsservice.NightlyBytes
 }
 
 // Opens the world and gives the compute jobs what taskworker gives them: the ledger's settings and the store's sample.
@@ -177,9 +180,17 @@ func (userTierStorageSampler) StorageSample(ctx context.Context, after *operator
 // holds, which would stay until the next night's, so the count waits for the batches first.
 func (self *userTierStorageWorld) count(ctx context.Context, networkId server.Id) int64 {
 	self.t.Helper()
-	bytes, err := self.nightly.storedByteCount(ctx, networkId)
+	stored, err := self.nightly.stored(ctx, networkId)
 	if err != nil {
 		self.t.Fatal(err)
+	}
+	bytes := stored.StoredByteCount()
+	if last, counted := self.lastStored[networkId]; !counted || last != *stored {
+		self.t.Logf("network %s stores %d bytes: %+v", networkId, bytes, *stored)
+		if self.lastStored == nil {
+			self.lastStored = map[server.Id]evsservice.NightlyBytes{}
+		}
+		self.lastStored[networkId] = *stored
 	}
 	self.awaitReports(ctx, networkId)
 	if err := model.SetNetworkStoredByteCount(ctx, networkId, bytes); err != nil {
