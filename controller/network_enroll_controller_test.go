@@ -211,11 +211,12 @@ func TestEnrollMintsTheKeysCreatorsSidecarClient(t *testing.T) {
 	})
 }
 
-// A tagged key's client has no owner and the key's creator sponsors it; before the network's base 1 a
-// tagged or ephemeral key answers no_genesis, spending nothing, and with no log at hand 503.
+// A tagged key's client has no owner and the key's creator sponsors it; before the base 1 of a network whose log our
+// servers hold a tagged or ephemeral key answers no_genesis, spending nothing, and with no log at hand 503.
 func TestEnrollTaggedKeyWaitsForTheGenesis(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newEnrollFixture(t, true)
+		connect.AssertEqual(t, model.Testing_HoldNetworkLog(self.ctx, self.networkId), nil)
 		bearer, authKeyId := self.authKey(t, &model.CreateAuthKeyArgs{Tags: []string{"0123456789abcdef0123456789abcdef"}})
 		args := &model.NetworkEnrollArgs{AuthKey: bearer, ClientPublicKey: newEnrollClientKey(t), DeviceSpec: "test"}
 
