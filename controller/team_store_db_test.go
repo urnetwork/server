@@ -723,8 +723,9 @@ func TestTeamStorePlayVoidIsReconciled(t *testing.T) {
 			ended  int
 			paid   int64
 		}{{true, 1, 3}, {false, 1, 0}, {false, 0, 0}} {
+			// on the fixture's clock, on which the seats are read
 			reconciled, err := RunPaymentReconciliationWithOptions(reconcileTestSession(t, ctx),
-				&PaymentReconcileRunOptions{Stores: []string{model.SubscriptionMarketGoogle}, DryRun: run.dryRun})
+				&PaymentReconcileRunOptions{Stores: []string{model.SubscriptionMarketGoogle}, DryRun: run.dryRun, clock: func() time.Time { return self.now }})
 			connect.AssertEqual(t, err, nil)
 			connect.AssertEqual(t, []int{reconciled.Errors, reconciled.Ended}, []int{0, run.ended})
 			connect.AssertEqual(t, self.paid(ctx), run.paid)
