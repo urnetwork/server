@@ -261,7 +261,8 @@ func TestE2eUserMaildns2(t *testing.T) {
 		// 4. Dana turns mail off on her phone.
 		dana.turnOffMail(ctx, t)
 		off := maildnsSetOff(dana.apex, dana.reports)
-		set.wantServed(ctx, t, "with mail off", off.with(maildnsSetGone(dana.apex)))
+		// the devices' published keys stay as mail goes off (decision 1166), and their TLSA with them
+		set.wantServed(ctx, t, "with mail off", off.with(maildnsSetGone(dana.apex)).with(on.tlsaOf(dana.apex)))
 		set.elapse(ctx, t, settings.Window)
 		set.check(ctx, t, "the check with mail off", dana)
 		dana.wantScreen(ctx, t, "the check with mail off", dana.domain, "hidden", maildnsSetOk(off))
@@ -550,8 +551,9 @@ func TestE2eUserMaildns4(t *testing.T) {
 		}
 		sam.turnOffMail(ctx, t)
 		off, aliasOff := maildnsSetOff(sam.apex, sam.reports), maildnsSetOff(aliasApex, sam.reports)
-		set.wantServed(ctx, t, "with mail off", off.with(maildnsSetGone(sam.apex)))
-		set.wantServed(ctx, t, "an alias with mail off", aliasOff.with(maildnsSetGone(aliasApex)))
+		// the devices' published keys stay as mail goes off (decision 1166), and their TLSA with them
+		set.wantServed(ctx, t, "with mail off", off.with(maildnsSetGone(sam.apex)).with(on.tlsaOf(sam.apex)))
+		set.wantServed(ctx, t, "an alias with mail off", aliasOff.with(maildnsSetGone(aliasApex)).with(aliasOn.tlsaOf(aliasApex)))
 		set.elapse(ctx, t, settings.Window)
 		set.check(ctx, t, "the check with mail off", sam)
 		sam.wantScreen(ctx, t, "the check with mail off", sam.domain, "hidden", maildnsSetOk(off))

@@ -888,7 +888,8 @@ func checkBurnerDnsRecords(ctx context.Context, t testing.TB, root string, netwo
 	}
 }
 
-// A burned label's zone holds its null MX and nothing else, once its last selector and the copies are gone.
+// A burned label's zone holds its null MX and nothing of its own beside it once its last selector is gone. As any
+// name with a row of its own it keeps a copy row, by which the zone's wildcard still answers its other types (QD-1190).
 func checkBurnedDnsRecords(ctx context.Context, t testing.TB, root string, network *WorldNetwork, domain string) {
 	t.Helper()
 	zone, err := model.GetDnsZoneView(ctx, root, network.NetworkId)
@@ -899,7 +900,7 @@ func checkBurnedDnsRecords(ctx context.Context, t testing.TB, root string, netwo
 	nullMx := false
 	for _, record := range zone.RecordSets {
 		name := dns.CanonicalName(dns.Fqdn(record.Name))
-		if !dns.IsSubDomain(owner, name) {
+		if !dns.IsSubDomain(owner, name) || name == owner && record.Kind == string(dnsservice.DnsRecordKindCopy) {
 			continue
 		}
 		if name != owner || record.Type != "MX" || !slices.Equal(record.Values, []string{"0 ."}) {
