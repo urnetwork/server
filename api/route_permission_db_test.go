@@ -100,6 +100,32 @@ func TestRoleGateAtTheRoutes(t *testing.T) {
 			}
 		}
 
+		// every member reads the network's name, a plain Member too, and only
+		// those who manage the network act for it
+		name := testRoleGatedRoute(t, "GET /network/name", &reached)
+		claimName := testRoleGatedRoute(t, "POST /network/name/claim", &reached)
+		for role, acts := range map[model.NetworkMemberRole]bool{
+			model.NetworkMemberRoleOwner:        true,
+			model.NetworkMemberRoleAdmin:        true,
+			model.NetworkMemberRoleNetworkAdmin: true,
+			model.NetworkMemberRoleItAdmin:      false,
+			model.NetworkMemberRoleBillingAdmin: false,
+			model.NetworkMemberRoleAuditor:      false,
+			model.NetworkMemberRoleMember:       false,
+		} {
+			token := memberToken(role)
+			reached = false
+			w = testRoleServe(name, http.MethodGet, "/network/name", token)
+			if w.Code != http.StatusOK || !reached {
+				t.Errorf("the %s reading the network's name: %d %s, reached %t", role, w.Code, w.Body.String(), reached)
+			}
+			reached = false
+			w = testRoleServe(claimName, http.MethodPost, "/network/name/claim", token)
+			if reached != acts || !acts && (w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), router.RolePermissionRefusedMessage)) {
+				t.Errorf("the %s claiming a name: %d %s, reached %t, want %t", role, w.Code, w.Body.String(), reached, acts)
+			}
+		}
+
 		// a personal network's owner carries no member_id and is not asked
 		personalUserId, personalNetworkId := server.NewId(), server.NewId()
 		model.Testing_CreateNetwork(ctx, personalNetworkId, "personal-"+personalNetworkId.String(), personalUserId)

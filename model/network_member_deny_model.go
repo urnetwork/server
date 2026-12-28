@@ -13,8 +13,10 @@ package model
 //	         holds (TEAM-M6-02, TEAM-M6-03)
 //	clients  its untagged clients are deactivated through the deactivation
 //	         path, which runs §7.10's chain for each, tokens, keys, listeners,
-//	         publishes and certificates, and owes their rev/ objects; its tagged
-//	         agents stay, keeping their tags' grants (owner decision 83)
+//	         publishes and certificates, and owes their rev/ objects, the hosted
+//	         proxies its user opened among them, which name the user and no
+//	         membership and would work again once the same person re-joined; its
+//	         tagged agents stay, keeping their tags' grants (owner decision 83)
 //	keys     every auth key the member's user made in the network is deleted
 //	         (QD-1211): a key names its creator by user, never by membership,
 //	         so a key that outlived the removal would enroll again once the
@@ -210,33 +212,7 @@ func DenyNetworkMemberInTx(ctx context.Context, tx server.PgTx, denial *NetworkM
 
 	denied := &NetworkMemberDenied{Member: member}
 	if server.SidecarMg0Linked() {
-		// the member's own clients, read from the network's active clients so
-		// the scan stays the network's; tagged agents are the network's, not
-		// the member's, and stay (owner decision 83)
-		clientIds := []server.Id{}
-		result, err := tx.Query(
-			ctx,
-			`
-				SELECT network_client.client_id
-				FROM network_client
-				INNER JOIN network_client_owner ON network_client_owner.client_id = network_client.client_id
-				WHERE
-					network_client.network_id = $1 AND
-					network_client.active AND
-					network_client_owner.member_id = $2 AND
-					NOT network_client_owner.tagged
-				ORDER BY network_client.client_id
-			`,
-			denial.NetworkId,
-			denial.MemberId,
-		)
-		server.WithPgResult(result, err, func() {
-			for result.Next() {
-				var clientId server.Id
-				server.Raise(result.Scan(&clientId))
-				clientIds = append(clientIds, clientId)
-			}
-		})
+		clientIds := networkMemberClientIdsWithQuery(ctx, tx, denial.NetworkId, denial.MemberId, false)
 		if 0 < len(clientIds) {
 			count, err := deactivateNetworkClientsInTx(withRemovalReason(ctx, sidecar.RevocationReasonRemoved), tx, clientIds, denial.NetworkId)
 			if err != nil {
@@ -274,6 +250,49 @@ func DenyNetworkMemberInTx(ctx context.Context, tx server.PgTx, denial *NetworkM
 	AdmitWaitingTeamMembersInTx(ctx, tx, denial.NetworkId, denial.Time)
 	AddAdminEventInTx(ctx, tx, denial.Event)
 	return denied, nil
+}
+
+// The network's active clients that are the member's own, in client id order,
+// while the membership's row stands: their devices, which name the membership,
+// and what they opened that names them and no membership, the hosted proxies
+// (mintNetworkClient), which are loaded as whatever membership the person has
+// (session.LoadByJwtFromClientId), so one that outlived the removal would come
+// back with them. proxiesOnly leaves the devices out. Tagged agents are the
+// network's, not the member's, and stay (owner decision 83). It reads from the
+// network's active clients, so the scan stays the network's. The caller has
+// checked that the binary links MG0 and MG6.
+func networkMemberClientIdsWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, memberId server.Id, proxiesOnly bool) []server.Id {
+	own := `(network_client_owner.member_id IS NULL AND network_client_owner.owner_user_id = network_member.user_id)`
+	if !proxiesOnly {
+		own = `(network_client_owner.member_id = network_member.member_id OR ` + own + `)`
+	}
+	clientIds := []server.Id{}
+	result, err := query.Query(
+		ctx,
+		`
+			SELECT network_client.client_id
+			FROM network_member
+			INNER JOIN network_client ON network_client.network_id = network_member.network_id
+			INNER JOIN network_client_owner ON network_client_owner.client_id = network_client.client_id
+			WHERE
+				network_member.member_id = $2 AND
+				network_member.network_id = $1 AND
+				network_client.active AND
+				NOT network_client_owner.tagged AND
+				`+own+`
+			ORDER BY network_client.client_id
+		`,
+		networkId,
+		memberId,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			var clientId server.Id
+			server.Raise(result.Scan(&clientId))
+			clientIds = append(clientIds, clientId)
+		}
+	})
+	return clientIds
 }
 
 // Ends the auth keys creatorUserId made in networkId, in tx, the removal's
