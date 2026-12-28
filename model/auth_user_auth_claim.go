@@ -50,6 +50,9 @@ type userAuthHold struct {
 	passwordRow        bool
 	passwordVerified   bool
 	passwordCreateTime time.Time
+	// the row's hash, read by a verification alone (authVerifyHoldInTx); empty
+	// for a password retired before
+	passwordHash []byte
 	// the account has an Apple or Google sign-in with the address
 	sso bool
 	// network_user.user_auth is the address

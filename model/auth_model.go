@@ -1241,11 +1241,20 @@ type AuthVerifyArgs struct {
 	// latest values, never with the request.
 	TimeZone string   `json:"time_zone,omitempty"`
 	Locales  []string `json:"locales,omitempty"`
+	// Password is the one the person chose at the sign-up this code completes,
+	// sent again by an app that still holds it (auth_verify_password.go).
+	// Optional, and never needed on the network the sign-up was made on. A wrong
+	// one is answered as none is.
+	Password string `json:"password,omitempty"`
 }
 
 type AuthVerifyResult struct {
 	Network *AuthVerifyResultNetwork `json:"network,omitempty"`
 	Error   *AuthVerifyResultError   `json:"error,omitempty"`
+	// PasswordRetired is set when the verification ended the password the
+	// account was signed up with, so the app can say that a new one has to be
+	// set before the next password sign-in.
+	PasswordRetired bool `json:"password_retired,omitempty"`
 	// NewAccount is set when this verification completed the sign-up of an
 	// account created with an email or phone, as opposed to verifying a
 	// sign-in added later to an existing account. Only a new account gets the
@@ -1382,8 +1391,19 @@ func AuthVerify(
 	}
 	userAuthVerifyId := &match.userAuthVerifyId
 
-	// verified: the code proved the sign-in method
-	SetUserAuthAttemptSuccess(clientSession.Ctx, userAuthAttemptId, true)
+	// the code was right, so its own tries are given back at once; every other
+	// attempt of the account is once the code is used up (below)
+	giveBackUserAuthCodeAttempts(userAuth, clientSession)
+
+	clientKey := verifyCodeClientKey(clientSession)
+	signUpPassword := signUpPasswordProof{}
+	if pending && signUpPasswordDecides(verify.Password, *match, userId, normalVerifyCode, *userAuth, clientKey) {
+		var err error
+		signUpPassword, err = proveSignUpPassword(clientSession, userId, *userAuth, verify.Password)
+		if err != nil {
+			return nil, err
+		}
+	}
 
 	isPro := IsProFresh(
 		clientSession.Ctx,
@@ -1428,7 +1448,6 @@ func AuthVerify(
 	// a credential of the account, network or client token, that shows the
 	// caller controls it (auth_verify_claim.go)
 	signedInCredential := presentedAccountCredential(clientSession, networkId, userId)
-	clientKey := verifyCodeClientKey(clientSession)
 	operationId := server.NewId()
 
 	newAccount := false
@@ -1489,6 +1508,9 @@ func AuthVerify(
 			}
 			proof.password = true
 		case verifyCodeBoundAddressPassword:
+			proof.password = true
+		}
+		if signUpPassword.proves(hold) {
 			proof.password = true
 		}
 		proof.signedIn = authVerifySignedInTx(clientSession.Ctx, tx, signedInCredential)
@@ -1563,6 +1585,13 @@ func AuthVerify(
 	if invalid {
 		return invalidCode()
 	}
+	if outcome != authVerifyRefuse {
+		// The code is used up: what the account's attempts of every kind spent
+		// is given back, as after a sign-in. A code that stays live gives back
+		// its own tries alone, or each right entry of it would buy more
+		// passwords.
+		setUserAuthAttemptSuccessCommitted(clientSession.Ctx, userAuthAttemptId)
+	}
 	switch outcome {
 	case authVerifyRelease:
 		return &AuthVerifyResult{
@@ -1592,7 +1621,8 @@ func AuthVerify(
 		Network: &AuthVerifyResultNetwork{
 			ByJwt: signed,
 		},
-		NewAccount: newAccount,
+		PasswordRetired: outcome == authVerifyTakeOver || outcome == authVerifyVerifyRetiringPassword,
+		NewAccount:      newAccount,
 	}
 	return result, nil
 }
