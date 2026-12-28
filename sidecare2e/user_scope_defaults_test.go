@@ -72,17 +72,13 @@ func TestE2eUserScope12(t *testing.T) {
 		defer cancel()
 
 		// 1. Ana makes acme, Ben is its Admin, and Sam, whose phone joined by his invitation, adds a desktop from it.
-		team, sam, ben, side := inst9Acme(ctx, t, &inst7World{userVariantWorld: world})
+		team, sam, samInvite, ben, side := inst9Acme(ctx, t, &inst7World{userVariantWorld: world})
 		ana := team.Owner.Devices()[0]
 		benComputer := userScope12Computer(t, team, ben)
 		phone := openUserSdkPhoneWithRoot(ctx, t, world.Space, strings.TrimPrefix(sam.Root, "Bearer "), sdk.SidecarComponentEvs)
 		t.Cleanup(func() { phone.close(t) })
 		phoneIdentity := phone.app.Core().Identity()
-		if _, err := team.FileStatement(ctx, ana, bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
-			NetworkId: team.NetworkId.Bytes(), SidecarId: phoneIdentity.SidecarId.Bytes(), IdentityPublicKey: phoneIdentity.IdentityPublicKey,
-			IdentityAlg: model.SidecarIdentityAlgDouble, MemberId: sam.MemberId.Bytes(),
-			Capabilities: uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED),
-		}); err != nil {
+		if err := team.joinCoreByInvite(ctx, sam, samInvite, userScope12Sam, phone.app.Core()); err != nil {
 			t.Fatalf("admit Sam's invited phone: %v", err)
 		}
 		if _, err := phone.app.Core().ConfigFollower().WaitStanding(ctx); err != nil {

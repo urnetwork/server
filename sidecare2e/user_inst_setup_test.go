@@ -83,7 +83,7 @@ func inst9Invited(ctx context.Context, t testing.TB, world *inst7World, team *Wo
 }
 
 // Sam's Team, acme, whose Admin Ben has a phone. Answers Sam's own side of the world: his session in the Team's network.
-func inst9Acme(ctx context.Context, t testing.TB, world *inst7World) (*WorldTeam, *WorldTeamMember, *userSdkPhone, *userVariantWorld) {
+func inst9Acme(ctx context.Context, t testing.TB, world *inst7World) (*WorldTeam, *WorldTeamMember, *WorldTeamInvite, *userSdkPhone, *userVariantWorld) {
 	t.Helper()
 	team, phone := inst9Team(ctx, t, world, func(root string) *userSdkPhone {
 		phone := openUserSdkPhoneWithRoot(ctx, t, world.Space, root, sdk.SidecarComponentEvs)
@@ -96,8 +96,8 @@ func inst9Acme(ctx context.Context, t testing.TB, world *inst7World) (*WorldTeam
 			awaitWorldMemberVault(ctx, t, team.Owner.Devices()[0].Follower(), member.MemberId)
 		}
 	}
-	sam, _ := inst9Invited(ctx, t, world, team, "sam", bridge.MemberRole_MEMBER_ROLE_MEMBER)
-	return team, sam, phone, inst9Side(world, team, sam.Root)
+	sam, samInvite := inst9Invited(ctx, t, world, team, "sam", bridge.MemberRole_MEMBER_ROLE_MEMBER)
+	return team, sam, samInvite, phone, inst9Side(world, team, sam.Root)
 }
 
 // The Team acme and its Admin Ben, with a computer and the phone openPhone opens on his sign-in.
@@ -158,7 +158,7 @@ func TestE2eUserInst9(t *testing.T) {
 
 		// 2 and 3. Sam's new desktop, which has OpenCode alone. He accepted acme's invitation; ur setup --invite, which
 		// does that too, has a case of its own below.
-		team, sam, ben, side := inst9Acme(ctx, t, world)
+		team, sam, _, ben, side := inst9Acme(ctx, t, world)
 		desktop := newInst7Laptop(t, side, "desktop", &computetest.FakeHomeHarness{Name: "opencode", Form: computetest.FakeHomeOnPath, Version: "1.9.0", Configured: true})
 		files := desktop.harnessFiles(t)
 		terminal = desktop.Terminal(ctx, t, "setup")

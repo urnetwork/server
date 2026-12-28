@@ -373,7 +373,7 @@ func TestE2eUserInst22Team(t *testing.T) {
 	const prompt = "a prompt under acme's rule"
 	unshown := map[string]string{prompt: "it is in Sam's own vault, which he has no second device to read with"}
 	runUserDoc(t, &userDocCase{Name: "INST-22-team", Host: 132, Variants: []string{"default"}, Unshown: unshown, Act: func(ctx context.Context, t testing.TB, world *userDocWorld, privacy *userVariantPrivacy) {
-		team, sam, ben, side := inst9Acme(ctx, t, &inst7World{userVariantWorld: world.userVariantWorld})
+		team, sam, _, ben, side := inst9Acme(ctx, t, &inst7World{userVariantWorld: world.userVariantWorld})
 		acme := &userDocWorld{userOffWorld: &userOffWorld{userVariantWorld: side, kit: world.kit, release: world.release, t: world.t}, closing: world.closing}
 		on := acme.NewRecorded(ctx, t, "desktop", "codex")
 		on.SignIn(ctx, t)
