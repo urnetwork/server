@@ -23,7 +23,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/protocol"
@@ -560,6 +562,10 @@ func TestComputeEnclaveShippedIndexer(t *testing.T) {
 		}
 		world.runPriceJob(ctx)
 		laptop := world.addShippedSponsor(ctx, "enclave-mail")
+		// a network whose mail is off is offered no indexer
+		if _, err := model.EnableMail(ctx, server.Id(laptop.networkId()), model.DnsUserRoot()); err != nil {
+			t.Fatalf("turn the network's mail on: %v", err)
+		}
 		person := newEnclaveSourceApprover(ctx, laptop)
 		defer person.close()
 		world.publishRoomImage()
