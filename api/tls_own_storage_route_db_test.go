@@ -40,6 +40,7 @@ func TestTlsCertOrderOfANetworkThatKeepsItsOwnLog(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		self := newRouteAccessDbFixture(tb, ctx)
+		defer server.Testing_PushSidecarConfig(self.previewYaml())()
 		root := fmt.Sprintf("c%s.example", strings.ReplaceAll(self.networkId.String(), "-", "")[20:])
 		if err := model.EnsureDnsRoot(ctx, root+"."); err != nil {
 			tb.Fatal(err)
