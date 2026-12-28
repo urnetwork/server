@@ -7,6 +7,7 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -37,7 +38,7 @@ func TestDeviceLimitCountsAClientThatIsNoMeasuredProvider(t *testing.T) {
 		notMeasured := old
 		notMeasured.outcomeCount = 0
 
-		for _, c := range []struct {
+		for i, c := range []struct {
 			name        string
 			clients     testRecordlessClients
 			deviceCount int
@@ -50,7 +51,7 @@ func TestDeviceLimitCountsAClientThatIsNoMeasuredProvider(t *testing.T) {
 			{name: "public by its word, never probed", clients: notProbed, deviceCount: 1},
 			{name: "public by its word, never measured", clients: notMeasured, deviceCount: 1},
 		} {
-			network := newDataCapTestNetworkWithoutEmbed(ctx, "device-limit-"+server.NewId().String()[:8])
+			network := newDataCapTestNetworkWithoutEmbed(ctx, fmt.Sprintf("device-limit-count-%d", i))
 			createTestRecordlessClients(ctx, network.networkId, c.clients)
 			server.Db(ctx, func(conn server.PgConn) {
 				if count := countNetworkActiveDevices(ctx, conn, network.networkId, 10, 10); count != c.deviceCount {
