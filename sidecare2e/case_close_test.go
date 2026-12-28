@@ -1202,8 +1202,8 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 				}
 				if repoKind := create.GetKind(); repoKind != protocol.RepoKind_REPO_KIND_GENERAL {
 					kind += "(" + strings.ToLower(strings.TrimPrefix(repoKind.String(), "REPO_KIND_")) + ")"
-					if repoKind == protocol.RepoKind_REPO_KIND_VAULT {
-						// the vault of the signer's member, or of a signer the state no longer admits
+					if repoKind == protocol.RepoKind_REPO_KIND_VAULT || repoKind == protocol.RepoKind_REPO_KIND_AGENTS {
+						// the repo of the signer's member, or of a signer the state no longer admits
 						of = signerId.String()
 						if signer := state.Sidecar(signerId); signer != nil {
 							of = signer.MemberId.String()
@@ -1226,6 +1226,14 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 					case protocol.RepoKind_REPO_KIND_VAULT:
 						mayKind, of = caseVaultAdminKind, signerId.String()+" in "+repoId.String()
 					}
+				}
+			case bridge.SignedType_SIGNED_DELEGATION:
+				delegation := &protocol.Delegation{}
+				if err := proto.Unmarshal(signed.GetBody(), delegation); err != nil {
+					return nil, fmt.Errorf("entry %d's delegation: %w", each.N, err)
+				}
+				if forward := delegation.GetForward(); forward != nil && !delegated && bytes.Equal(forward.GetForwardSidecarId(), signed.GetSignerId()) {
+					mayKind, of = caseForwardDelegationKind, signerId.String()
 				}
 			case bridge.SignedType_SIGNED_RECOVERY_BIND, bridge.SignedType_SIGNED_RECOVERY_REBIND:
 				// a rebind's fields up to the key are a bind's, by number
@@ -1286,6 +1294,10 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 		"the vault's key, whichever device made the vault (DESIGN 11.12), and a short case ends before")
 	record.MayHold("repo_create(vault)", "the app that decides a member's requests makes the member's vault where none stands, so that a request "+
 		"of ur on a computer reaches it, and a short case ends before")
+	record.MayHold("repo_create(agents)", "a member's first device with a session of their own harness makes the member's agents repo for it, "+
+		"whether or not the session registers an agent (DESIGN-COMPUTE 20.4), and a short session ends before")
+	record.MayHold(caseForwardDelegationKind, "an app's device delegates forwarding to its own VPN component once that has given its keys "+
+		"(DESIGN 18.6), and a short case ends before")
 	return record
 }
 
@@ -1312,6 +1324,10 @@ const caseMailboxAdminKind = "repo_admin(mailbox)"
 
 // The kind the close takes a device's own RepoAdmin of its member's vault by, as the mailbox's.
 const caseVaultAdminKind = "repo_admin(vault)"
+
+// The kind the close takes a device's forwarding Delegation of itself by. One an admin signs for another's key, and one of
+// a tag, stay statements like any other.
+const caseForwardDelegationKind = "delegation(forwarding)"
 
 // The purpose a statement of the authorization log is signed for, by its type (§6.11).
 func caseStatementPurpose(signed *bridge.Signed) (string, error) {
