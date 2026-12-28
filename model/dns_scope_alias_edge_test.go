@@ -169,6 +169,7 @@ func TestSyncDnsEdgeZonesServesATeamScopesEdgeAndMail(t *testing.T) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
 		networkId, apex := testDnsNetwork(t, ctx, root)
+		testDnsLogHere(ctx, networkId)
 		if _, err := DnsSetMailRecords(ctx, networkId, root, true); err != nil {
 			t.Fatal(err)
 		}
@@ -241,6 +242,7 @@ func TestSyncDnsEdgeZonesDrawsTheZoneAtAScopesFirstPublish(t *testing.T) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
 		networkId := testDnsEdgeNetwork(ctx)
+		testDnsLogHere(ctx, networkId)
 		scopes := []string{"eng"}
 		synced, err := SyncDnsEdgeZones(ctx, networkId, root, testDnsEdgeZoneGrants(scopes))
 		if err != nil || synced.WriteCount != 0 {
@@ -473,6 +475,7 @@ func TestSyncDnsEdgeZonesReachACertifiedAlias(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		world, name := newTestDnsAliasWorld(t, ctx, sidecar.AbuseStandingStandard, true)
+		testDnsLogHere(ctx, world.networkId)
 		if _, err := DnsSetMailRecords(ctx, world.networkId, world.root, true); err != nil {
 			t.Fatal(err)
 		}
