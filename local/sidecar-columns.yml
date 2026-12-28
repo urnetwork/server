@@ -74,6 +74,7 @@ tables:
       browser: api-5
       confirm_n: api-5
       confirm_signer_sidecar_id: api-5
+      consented: api-5
       let_in_time: api-5
       network_id: api-5
       park_n: api-5
@@ -82,6 +83,15 @@ tables:
       signer_sidecar_id: api-5
       user_id: api-5
       way: api-5
+  sidecar_enclave_let_in:
+    group: MG1
+    columns:
+      let_in_time: api-5
+      member_id: api-5
+      network_id: api-5
+      not_after: api-5
+      sidecar_id: api-5
+      signer_sidecar_id: api-5
   sidecar_presence_key:
     group: MG1
     columns:

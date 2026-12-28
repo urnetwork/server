@@ -112,6 +112,8 @@ var aloneHarnessAsks = []struct{ has, answer string }{
 	{has: "Check the answer against the task. Say PASS if it meets the criteria", answer: "PASS"},
 	{has: "Grade the result. Take the person's words first", answer: "[]"},
 	{has: "Summarize the conversation above for your own later use", answer: "The talk so far."},
+	// what the run leaves open, as a push that waits for the person
+	{has: "File each with thread_file and say why it's left.", answer: "It is left for you."},
 }
 
 // The harness' own ask of request, nil for its work.
@@ -221,8 +223,9 @@ func (self *aloneModel) take(body []byte, key string) (*aloneModelTurn, *aloneMo
 		return nil, nil, nil, nil, fmt.Errorf("a request without messages: %v", err)
 	}
 	newest := request.Messages[len(request.Messages)-1]
-	// what came since the model's last answer: the harness may put a word of its own after the results of the tools
-	fresh, results := []string{}, []string{}
+	// what came since the model's last answer: the harness may put a word of its own after the results of the tools, and
+	// after what somebody said
+	fresh, results, said := []string{}, []string{}, []string{}
 	for _, message := range slices.Backward(request.Messages) {
 		if message.Role == "assistant" {
 			break
@@ -230,6 +233,8 @@ func (self *aloneModel) take(body []byte, key string) (*aloneModelTurn, *aloneMo
 		fresh = append(fresh, aloneModelText(message.Content))
 		if message.Role == "tool" {
 			results = append(results, aloneModelText(message.Content))
+		} else {
+			said = append(said, aloneModelText(message.Content))
 		}
 	}
 	ask := &aloneModelAsk{Model: request.Model, Key: key, Role: newest.Role, Text: aloneModelText(newest.Content), Tools: []string{}, Messages: len(request.Messages), Bytes: len(body)}
@@ -253,6 +258,13 @@ func (self *aloneModel) take(body []byte, key string) (*aloneModelTurn, *aloneMo
 	}
 	talk.newest = bytes.Clone(body)
 	own := aloneHarnessAsk(request)
+	// what was said that turn answers, where a word of the harness came after it
+	words := func(turn *aloneModelTurn) string {
+		if i := slices.IndexFunc(said, func(text string) bool { return strings.Contains(text, turn.Has) }); own == nil && 0 <= i {
+			return said[i]
+		}
+		return ""
+	}
 	fits := func(turn *aloneModelTurn) bool {
 		switch {
 		case own != nil && turn.Has == "":
@@ -262,7 +274,7 @@ func (self *aloneModel) take(body []byte, key string) (*aloneModelTurn, *aloneMo
 		case turn.After == "say" && newest.Role == "tool":
 			return false
 		}
-		return strings.Contains(ask.Text, turn.Has)
+		return strings.Contains(ask.Text, turn.Has) || turn.After == "say" && words(turn) != ""
 	}
 	for i, turn := range talk.turns {
 		if !fits(turn) {
@@ -270,6 +282,8 @@ func (self *aloneModel) take(body []byte, key string) (*aloneModelTurn, *aloneMo
 		}
 		if turn.After == "result" {
 			ask.Role, ask.Text = "tool", results[0]
+		} else if text := words(turn); turn.After == "say" && text != "" {
+			ask.Text = text
 		}
 		talk.turns = slices.Delete(talk.turns, i, i+1)
 		talk.asks = append(talk.asks, ask)

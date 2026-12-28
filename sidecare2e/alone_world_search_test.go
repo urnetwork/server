@@ -271,7 +271,8 @@ func (self *aloneSearch) start(t testing.TB, world *World, db operator.Db, polic
 			SignerListener: signerListener,
 		}, 0, 9443)
 	}()
-	world.closes = append(world.closes, func() {
+	// before the database goes: the signer that leads holds a connection of its own as long as it runs
+	userVariantCleanup(t, func() {
 		cancel()
 		if err := <-ended; err != nil {
 			t.Errorf("the search signer ended: %v", err)

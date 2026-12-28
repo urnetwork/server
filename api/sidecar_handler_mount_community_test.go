@@ -266,6 +266,11 @@ func TestComputeApiOwnerDevice(t *testing.T) {
 		if reads := key == "GET /compute/charges" || key == "GET /compute/statement" || key == "GET /compute/spend"; computeApiPersonReads(route.Method, route.Path) != reads {
 			t.Errorf("%s: read as the owner's %v", key, !reads)
 		}
+		for with, period := range map[string]bool{"": false, "anything": false, handler.ComputeBalanceWithPeriod: key == "GET /compute/balance"} {
+			if computeApiPeriodRead(route.Method, route.Path, url.Values{"with": {with}}) != period {
+				t.Errorf("%s with %q: read as the owner's %v", key, with, !period)
+			}
+		}
 	}
 }
 

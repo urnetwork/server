@@ -2,8 +2,10 @@
 package oauth
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/urnetwork/connect"
@@ -78,6 +80,80 @@ func TestEdgeEndpointShareHostTakesMembersUnderTeam(t *testing.T) {
 	}
 	if programShareAudience(evidence, host) != nil {
 		t.Fatal("a scoped host acquired a second audience")
+	}
+}
+
+// Has a page stand at the hosts, or fails to say so with err.
+func testStandingProgramPages(t testing.TB, err error, hosts ...string) {
+	t.Helper()
+	previous := programSharePageStands
+	programSharePageStands = func(ctx context.Context, networkId server.Id, host string) (bool, error) {
+		return slices.Contains(hosts, host), err
+	}
+	t.Cleanup(func() { programSharePageStands = previous })
+}
+
+// A network that keeps its own log has its members' program pages sign in
+// while one stands, for the audience that the front asks, and nowhere else: no
+// page, another host, another port and a store that doesn't answer give no
+// endpoint. Its other hosts are answered as before (QD-1984).
+func TestEdgeEndpointOfAProgramPageOnOwnStorage(t *testing.T) {
+	now := server.NowUtc()
+	networkId := server.NewId()
+	previous := edgeLoginNetworkLogLocal
+	edgeLoginNetworkLogLocal = func(ctx context.Context, networkId server.Id) (bool, bool, error) { return true, false, nil }
+	t.Cleanup(func() { edgeLoginNetworkLogLocal = previous })
+	source := NewProjectionEdgeLoginSource(&testExchangeGate{status: sidecar.AclGateNotLoaded})
+	host := "programs-abcdefghijklmnopqrstuvwxyz"
+	testStandingProgramPages(t, nil, host)
+	endpoint, err := source.EdgeEndpoint(t.Context(), networkId, host, 443, now)
+	if err != nil || endpoint == nil || *endpoint != (EdgeEndpoint{
+		Audience: protocol.AclAudience_ACL_AUDIENCE_ACCOUNTS, VisitorPays: protocol.AclVisitorPays_ACL_VISITOR_PAYS_OFF, OpenRoutes: true, Local: true, ProgramShare: true,
+	}) {
+		t.Fatalf("a standing page: %+v, %v", endpoint, err)
+	}
+	if signIn := endpoint.withAudience(""); signIn.Audience != protocol.AclAudience_ACL_AUDIENCE_MEMBERS {
+		t.Errorf("no audience asked: %+v", signIn)
+	}
+	if stated, err := endpoint.withStatement("required"); err != nil || stated.VisitorPays != protocol.AclVisitorPays_ACL_VISITOR_PAYS_OFF {
+		t.Errorf("a page that asks its visitors to pay: %+v, %v", stated, err)
+	}
+	for _, other := range []struct {
+		host string
+		port int
+	}{{"programs-zyxwvutsrqponmlkjihgfedcba", 443}, {host, 8443}, {"programs-short", 443}} {
+		if endpoint, err := source.EdgeEndpoint(t.Context(), networkId, other.host, other.port, now); err != nil || endpoint != nil {
+			t.Errorf("%s:%d: %+v, %v", other.host, other.port, endpoint, err)
+		}
+	}
+	if endpoint, err := source.EdgeEndpoint(t.Context(), networkId, "web", 443, now); err != nil || endpoint == nil || endpoint.ProgramShare {
+		t.Errorf("another host: %+v, %v", endpoint, err)
+	}
+	failed := errors.New("the store doesn't answer")
+	testStandingProgramPages(t, failed, host)
+	if endpoint, err := source.EdgeEndpoint(t.Context(), networkId, host, 443, now); !errors.Is(err, failed) || endpoint != nil {
+		t.Errorf("a store that doesn't answer: %+v, %v", endpoint, err)
+	}
+}
+
+// A host kept from the network's own storage signs in under our storage as
+// the network's share setting says, and not at all once that is off.
+func TestEdgeEndpointOfAKeptProgramHostFollowsTheSetting(t *testing.T) {
+	host := "programs-abcdefghijklmnopqrstuvwxyz"
+	testStandingProgramPages(t, nil, host)
+	for mode, want := range map[protocol.ProgramsShareMode]protocol.AclAudience{
+		protocol.ProgramsShareMode_PROGRAMS_SHARE_MODE_ANYONE: protocol.AclAudience_ACL_AUDIENCE_ACCOUNTS,
+		protocol.ProgramsShareMode_PROGRAMS_SHARE_MODE_TEAM:   protocol.AclAudience_ACL_AUDIENCE_MEMBERS,
+	} {
+		endpoint, err := programShareStandingEndpoint(t.Context(), server.NewId(), host, 443, mode, false)
+		if err != nil || endpoint == nil || endpoint.Audience != want || endpoint.Local || !endpoint.ProgramShare {
+			t.Errorf("%s: %+v, %v", mode, endpoint, err)
+		}
+	}
+	for _, mode := range []protocol.ProgramsShareMode{protocol.ProgramsShareMode_PROGRAMS_SHARE_MODE_OFF, 99} {
+		if endpoint, err := programShareStandingEndpoint(t.Context(), server.NewId(), host, 443, mode, false); err != nil || endpoint != nil {
+			t.Errorf("%s: %+v, %v", mode, endpoint, err)
+		}
 	}
 }
 
@@ -180,6 +256,46 @@ func TestEdgeLoginShareHostTakesTheNarrowerAudience(t *testing.T) {
 		for _, user := range []*AuthorizingUser{owner, visitor} {
 			_, err := Authorize(ctx, testEdgeRequestAsking(t, origin, "nonce", "accounts"), user)
 			connect.AssertEqual(t, errors.Is(err, ErrEdgeOriginRefused), true)
+		}
+	})
+}
+
+// On a network that keeps its own storage a member and any other account sign in at a page's host as they do elsewhere:
+// the token says which, names the account's network as the front asks, and carries no charge whatever the request states.
+func TestEdgeLoginShareHostOnOwnStorage(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		installTestSignerKeys(t)
+		source := installTestEdgeLoginSource(t)
+		networkId, owner := testEdgeNetwork(t, ctx)
+		visitorNetworkId, visitor := testEdgeNetwork(t, ctx)
+		host := "programs-abcdefghijklmnopqrstuvwxyz"
+		testStandingProgramPages(t, nil, host)
+		endpoint, err := programShareStandingEndpoint(ctx, networkId, host, 443, protocol.ProgramsShareMode_PROGRAMS_SHARE_MODE_ANYONE, true)
+		if err != nil || endpoint == nil {
+			t.Fatalf("%+v, %v", endpoint, err)
+		}
+		origin := source.add(host+".net1.root.example", networkId, host, false)
+		source.setEndpoint(networkId, host, 443, endpoint)
+		for _, who := range []struct {
+			user      *AuthorizingUser
+			networkId server.Id
+		}{{owner, networkId}, {visitor, visitorNetworkId}} {
+			request := testEdgeRequestAsking(t, origin, "nonce", "accounts")
+			request.UrVisitorPays = "required"
+			claims, idToken := testEdgeSignIn(t, ctx, origin, request, who.user)
+			if claims.UrAudience != "accounts" || claims.NetworkId != who.networkId || claims.NetworkName == "" {
+				t.Errorf("an account: %+v", claims)
+			}
+			if _, named := testEdgeTokenKeys(t, idToken)["network_name"]; !named {
+				t.Error("the token names no network")
+			}
+		}
+		if claims, _ := testEdgeSignIn(t, ctx, origin, testEdgeRequestAsking(t, origin, "nonce", "members"), owner); claims.UrAudience != "members" || claims.UrUserId == nil {
+			t.Errorf("a member: %+v", claims)
+		}
+		if _, err := Authorize(ctx, testEdgeRequestAsking(t, origin, "nonce", "members"), visitor); !errors.Is(err, ErrEdgeVisitorRefused) {
+			t.Errorf("another account at a members' page: %v", err)
 		}
 	})
 }

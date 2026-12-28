@@ -682,7 +682,8 @@ func computePlayTierState(subscriptionState string, renews bool) sidecarmodel.Co
 }
 
 // A subscription's change of renewal (cancelled, on hold, in grace, paused, expired and the like), reported to
-// auto-renew as Play holds it; one gone from Play, of no compute plan, or naming no network is not recorded.
+// auto-renew as Play holds it; one gone from Play, of no compute plan, naming no network, or that another one took the
+// place of is not recorded.
 func (self *ComputePlayStore) status(ctx context.Context, purchaseToken string) error {
 	if !self.deps.Active() {
 		return errComputeStoreInactive
@@ -704,6 +705,11 @@ func (self *ComputePlayStore) statusOf(ctx context.Context, purchaseToken string
 	}
 	product, ok := sidecar.ComputeStoreProductOf(self.deps.products, sub.LineItems[0].ProductId)
 	if !ok || !product.Monthly || (sub.TestPurchase != nil && !self.settings.TestCredit) {
+		return nil
+	}
+	if sub.CanceledStateContext != nil && sub.CanceledStateContext.ReplacementCancellation != nil {
+		// over since a change of plan made another token. Play tells of this one first, and the network would have no plan
+		// until it tells of the other, whose report moves the plan to it
 		return nil
 	}
 	networkId, err := self.networkOf(ctx, computePlayAccountIdOf(sub), purchaseToken, sub.LinkedPurchaseToken, nil)

@@ -74,6 +74,7 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "sidecar_identity", linked: server.SidecarMg1Linked, end: deletedNetworkSidecarGone},
 	{table: "sidecar_identity_binding", linked: server.SidecarMg1Linked, end: deletedNetworkSidecarGone},
 	{table: "sidecar_let_in", linked: server.SidecarMg1Linked, end: deletedNetworkSidecarGone},
+	{table: "sidecar_enclave_let_in", linked: server.SidecarMg1Linked, end: deletedNetworkSidecarGone},
 	{table: "sidecar_presence_key", linked: server.SidecarMg1Linked, end: deletedNetworkSidecarGone},
 	{table: "network_sidecar_limit", linked: server.SidecarMg1Linked, end: deletedNetworkSidecarGone},
 	// A support pause cascades with its network, after a live hold has copied it.

@@ -220,10 +220,22 @@ func sidecarMg1CoreMigrations() []any {
 				park_time timestamp NULL,
 				confirm_n bigint NOT NULL DEFAULT 0,
 				confirm_signer_sidecar_id uuid NULL,
+				consented boolean NOT NULL DEFAULT false,
 
 				PRIMARY KEY (sidecar_id)
 			);
 			CREATE INDEX sidecar_let_in_network_id_user_id ON sidecar_let_in (network_id, user_id);
+			CREATE TABLE sidecar_enclave_let_in (
+				sidecar_id uuid NOT NULL,
+				network_id uuid NOT NULL,
+				member_id uuid NOT NULL,
+				signer_sidecar_id uuid NOT NULL,
+				let_in_time timestamp NOT NULL,
+				not_after timestamp NOT NULL,
+
+				PRIMARY KEY (sidecar_id)
+			);
+			CREATE INDEX sidecar_enclave_let_in_network_id ON sidecar_enclave_let_in (network_id);
 			CREATE TABLE sidecar_presence_key (
 				sidecar_id uuid NOT NULL,
 				key_id bytea NOT NULL,
