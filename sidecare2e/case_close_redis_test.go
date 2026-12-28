@@ -95,6 +95,9 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	earlier("model/connect_move_load.go and its budget: the exchange's load", `\{connect_load\}.*|\{connect_move\}.*`)
 	earlier("model/subscription_payer_due_close.go: that a network asked in the last two minutes to have its overdue contracts closed, "+
 		"by its id", `payer_due_contract_close_`+caseRedisId)
+	earlier("model/stream_model.go: the streams two devices' contracts share, by the raw ids of the path, each contract's stream, "+
+		"each device's hops and the count of their changes, and a pair's streams",
+		`\{(?s:.{16,256})\}s2_sk_(sid|cs)|\{`+caseRedisId+`\}s2_(ct_(sk|sid)|c_(hops|eid))|\{`+caseRedisId+`\.`+caseRedisId+`\}s2_pk`)
 	// the platform's main has each of these three and none of Sidecar
 	earlier("router/idempotency_store.go: an answer, sealed, under a peppered digest of its caller and key until the key expires",
 		`http_idempotency:\{`+caseRedisHash+`\}`)
