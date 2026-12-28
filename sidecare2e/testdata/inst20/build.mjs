@@ -12,9 +12,9 @@ import { pathToFileURL } from "node:url";
 import { build } from "astro";
 
 const here = pathToFileURL(process.cwd() + "/");
-const { CLI_GUIDES, CLI_INSTALL_GUIDE } = await import(new URL("src/config/cli-guides.js", here));
+const { CLI_GUIDES } = await import(new URL("src/config/cli-guides.js", here));
 const { switches } = JSON.parse(readFileSync(new URL("src/config/cli-claim-ledger.json", here), "utf8"));
-const guide = (pattern, component) => ({ pattern, entrypoint: new URL("src/components/" + component, here) });
+const entrypoint = new URL("src/components/CliTopicGuide.astro", here);
 await build({
   outDir: path.resolve(process.argv[2]),
   publicDir: path.resolve(process.argv[3]),
@@ -22,8 +22,7 @@ await build({
     name: "private-cli-guides",
     hooks: {
       "astro:config:setup": ({ injectRoute }) => {
-        injectRoute(guide(CLI_INSTALL_GUIDE, "CliInstallGuide.astro"));
-        for (const topic of Object.values(CLI_GUIDES)) injectRoute(guide(topic.path, "CliTopicGuide.astro"));
+        for (const topic of Object.values(CLI_GUIDES)) injectRoute({ pattern: topic.path, entrypoint });
       },
     },
   }],
