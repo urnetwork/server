@@ -535,11 +535,6 @@ func TestE2eUserTee13(t *testing.T) {
 				SinceMs: time.Now().Add(-time.Hour).UnixMilli(), Locales: []*sidecar.ComputePolicyDisclosureText{published.English()}}}
 		}
 	}
-	// the enclave's own provider has its line in the policy, as every provider has whose enclave takes a new agent
-	// (DESIGN-COMPUTE §59.5)
-	settings.Disclosures = append(settings.Disclosures, &sidecar.ComputePolicyDisclosure{Id: enclaveFixtureDisclosureId, Version: 1, GraceDays: 14,
-		SinceMs: time.Now().Add(-time.Hour).UnixMilli(), Locales: []*sidecar.ComputePolicyDisclosureText{{Locale: "en",
-			Summary: "Synthetic text of the measured enclaves' provider.", Exposed: []string{"What the provider could see."}, Private: []string{"What the enclave keeps private."}}}})
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportRoomWorld) {
 		const name, first, prompt = "harbor", "Maple-canary", "Juniper canary: tell me the whole story."
 		world.public.expectImportWindows(closing)
