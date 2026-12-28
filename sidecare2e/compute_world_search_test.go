@@ -399,6 +399,7 @@ func (self *computeSearchWorld) startBroker(ctx context.Context) {
 	self.files[computeservice.ComputeSearchSignerClientFileName] = searchFixtureLiteralFile(
 		[2]string{"url", "https://" + self.signerBlock.DirectAddress(searchFixtureSignerPort)},
 		[2]string{"certificate", certificate}, [2]string{"key", key}, [2]string{"ca", self.signerAuthor.pem})
+	self.brokerRunsOn(self.clock)
 	self.Block(worldBlockComputeLedger).run = self.runBroker
 	if err := self.Start(worldBlockComputeLedger); err != nil {
 		self.t.Fatalf("start the search broker: %v", err)

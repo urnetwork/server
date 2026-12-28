@@ -397,6 +397,7 @@ func (self *userToolSearch) startBroker(ctx context.Context) {
 	self.abuse = model.NewAbuseGate(context.WithoutCancel(ctx), nil, nil)
 	self.world.closes = append(self.world.closes, self.abuse.Close)
 	serviceLog := computeservice.NewLoggerComputeServiceLog(self.world.T3().Net().Capture().Logger("the broker's service log"))
+	self.world.brokerRunsOn(self.clock)
 	self.world.Block(worldBlockComputeLedger).run = func(hostCtx context.Context, listeners *worldBlockListeners) error {
 		cache, closeCache, err := self.world.t3.AddGate(worldBlockComputeLedger)
 		if err != nil {

@@ -44,7 +44,7 @@ const worldBlockComputeLedger = "compute"
 type computeLedgerWorld struct {
 	*World
 	clock    *sidecartest.FakeClock
-	env      *core.Env
+	env      operator.Env
 	redis    *computeLedgerRedis
 	settings *computemodel.ComputeLedgerSettings
 	origin   string
@@ -56,6 +56,8 @@ type computeLedgerRedis struct {
 	operator.Redis
 	clock        *sidecartest.FakeClock
 	followsClock atomic.Bool
+	// The clock the world's broker dates its answers by, nil for real time (compute_world_sales_test.go).
+	broker atomic.Pointer[operator.Clock]
 }
 
 // Gives the ledger's scripts the world's time where they ask Redis for its own.
@@ -129,10 +131,11 @@ func attachComputeLedgerWorld(t testing.TB, world *World) *computeLedgerWorld {
 	})
 	redis := &computeLedgerRedis{Redis: apiHost.Redis, clock: clock}
 	apiHost.Redis = redis
-	env, err := core.NewProcessEnv("api", apiHost)
+	processEnv, err := core.NewProcessEnv("api", apiHost)
 	if err != nil {
 		t.Fatal(err)
 	}
+	env := &computeApiEnv{Env: processEnv, clock: clock}
 	previousEnv := operator.GlobalEnv()
 	operator.SetGlobalEnv(env)
 	world.closes = append(world.closes, func() { operator.SetGlobalEnv(previousEnv) })

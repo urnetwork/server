@@ -33,7 +33,7 @@ func installComputeLedgerRedis(ctx context.Context, world *computeLedgerWorld, a
 		Postgres: true, Blobs: world.clusters(), Clock: world.clock, ServiceTokens: world.t3.ServiceTokens(),
 	})
 	host.Redis = cache
-	env, err := core.NewProcessEnv("api", host)
+	processEnv, err := core.NewProcessEnv("api", host)
 	if err != nil {
 		world.t.Fatal(err)
 	}
@@ -42,8 +42,8 @@ func installComputeLedgerRedis(ctx context.Context, world *computeLedgerWorld, a
 	}
 	previous := operator.GlobalEnv()
 	world.closes = append(world.closes, func() { operator.SetGlobalEnv(previous) })
-	world.env = env
-	operator.SetGlobalEnv(env)
+	world.env = &computeApiEnv{Env: processEnv, clock: world.clock}
+	operator.SetGlobalEnv(world.env)
 	if err := world.Start(worldBlockComputeLedger); err != nil {
 		world.t.Fatal(err)
 	}

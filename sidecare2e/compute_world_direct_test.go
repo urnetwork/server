@@ -268,6 +268,7 @@ func newExtendedDirectComputeWorld(t testing.TB, ctx context.Context, world *com
 	if err := world.Stop(worldBlockComputeLedger); err != nil {
 		t.Fatal(err)
 	}
+	world.brokerRunsOn(clock)
 	world.Block(worldBlockComputeLedger).run = result.runDirectCompute
 	if err := world.Start(worldBlockComputeLedger); err != nil {
 		t.Fatal(err)

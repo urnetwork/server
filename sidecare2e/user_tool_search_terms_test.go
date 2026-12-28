@@ -464,6 +464,7 @@ func startTool1TermsBroker(ctx context.Context, t testing.TB, world *computeLedg
 		t.Fatal(err)
 	}
 	ready := make(chan struct{})
+	world.brokerRunsOn(world.clock)
 	world.Block(worldBlockComputeLedger).run = func(hostCtx context.Context, listeners *worldBlockListeners) error {
 		defer listeners.close()
 		cache, closeCache, err := world.t3.AddGate(worldBlockComputeLedger)
