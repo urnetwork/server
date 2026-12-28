@@ -92,6 +92,9 @@ type userImportRoomWorldSettings struct {
 	// The signed policy says what a room's image holds for imports and the catalog lists its machine, so a device with a
 	// release's own launch source offers imports too, as the phone's app then does.
 	Shipped bool
+	// The signed policy says the payload root and the end of the rooms' image, as it does before the first room is made.
+	// Without them a device opens no session in a room that gives no report (user_scope4_test.go).
+	SaysRoomImage bool
 	// The world also signs its networks' names and certificates and serves their shared programs' pages, so an import that
 	// Dana got can be shared (user_import_shared_test.go). It needs a process of its own.
 	Shares bool
@@ -410,6 +413,9 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 	extension := &directComputeExtension{
 		policy: func(policy *sidecar.ComputePolicy) {
 			self.enclaves.pinRooms(policy)
+			if self.settings.SaysRoomImage {
+				self.enclaves.sayRoomImage(policy)
+			}
 			if self.settings.Shipped {
 				self.pinImports(policy)
 			}
