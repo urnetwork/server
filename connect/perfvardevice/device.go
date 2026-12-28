@@ -16,7 +16,8 @@
 //     process makes from the device's emulated access interface;
 //   - for each of them over TCP, what of it has left that interface.
 //
-// The program opens no socket but these.
+// The program opens no socket but these: on Linux the system refuses it every
+// socket of the network (refuseNetworkSockets).
 package perfvardevice
 
 import (
@@ -282,6 +283,9 @@ func Run(socketPath string) int {
 func serve(ctx context.Context, socketPath string, control net.Conn, idleByteCount int64) error {
 	var config Config
 	if err := ReadLine(control, &config); err != nil {
+		return err
+	}
+	if err := refuseNetworkSockets(config.TransportMode); err != nil {
 		return err
 	}
 	if connect.MemoryBudget() != 0 {
