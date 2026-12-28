@@ -540,7 +540,7 @@ func (self *userStore2Folder) serveOverHttp(ctx context.Context, t testing.TB) {
 
 // Where `ur mount add` says git's ssh serves the folder, and the host key it says to expect there.
 var (
-	userStore2SshAddress = regexp.MustCompile(`over ssh it is ssh://ur@(127\.0\.0\.1|<this computer's address>):(\d+)(/\S+), (on this computer alone|for the network's devices whose registered SSH key may use the repo)`)
+	userStore2SshAddress = regexp.MustCompile(`over ssh it is ssh://ur@(127\.0\.0\.1|<this computer's address>):(\d+)(/\S+), (on this computer alone|for your network's devices whose registered SSH key may use the repo)`)
 	userStore2SshHostKey = regexp.MustCompile(`its ssh host key is (\S+ \S+)`)
 )
 
