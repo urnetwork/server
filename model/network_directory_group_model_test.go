@@ -181,6 +181,11 @@ func TestDirectoryGroupsOfTheSync(t *testing.T) {
 		ops, err := add("", "ops")
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, ops, byName)
+		// the claim's value is no id that the provider's sync gave the group
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			connect.AssertEqual(t, GetSyncedNetworkDirectoryGroupsInTx(self.ctx, tx, self.networkId, &ops)[0].ExternalId, "")
+			connect.AssertEqual(t, GetSyncedNetworkDirectoryGroupsInTx(self.ctx, tx, self.networkId, &design)[0].ExternalId, "0a1b")
+		})
 		for _, again := range [][2]string{{"0a1b", "Other"}, {"9f9f", "ops"}, {"", "Design"}} {
 			_, err := add(again[0], again[1])
 			connect.AssertEqual(t, err, ErrNetworkDirectoryGroupExists)
