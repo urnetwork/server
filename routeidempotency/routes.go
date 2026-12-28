@@ -518,6 +518,10 @@ var byRoute = map[string]Entry{
 	// a Stripe subscription for the payment sheet. Second operation: a new
 	// subscription, and the first, still pending, is canceled: one sheet to pay
 	"POST /subscription/stripe/payment-sheet": {Policy: moneyIdempotencyPolicy(router.IdempotencyScopeCaller)},
+	// a monthly card plan's change to yearly, charged to its card. Second
+	// operation: the same confirmed amount finds its change done, and charges
+	// nothing more
+	"POST /subscription/stripe/plan-change": {Policy: moneyIdempotencyPolicy(router.IdempotencyScopeCaller)},
 	// a data pack's Checkout Session; reads no credential. Second operation:
 	// another open session; each paid session is one code
 	"POST /pay/data/checkout": {Policy: moneyIdempotencyPolicy(router.IdempotencyScopeRoute)},

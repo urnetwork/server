@@ -135,6 +135,12 @@ type testUrlCommonModeRelease struct {
 // returned releases are in turn order whatever order concurrent turns finished.
 func testRunUrlCommonModeTurns(t *testing.T, concurrency int, turns []testUrlCommonModeTurn) (*ProviderEgressProbeResult, []testUrlCommonModeRelease) {
 	t.Helper()
+	return testRunConfiguredUrlTurns(t, concurrency, turns, func(*providerEgressProbePass) {})
+}
+
+// testRunUrlCommonModeTurns through a pass that configure has set up.
+func testRunConfiguredUrlTurns(t *testing.T, concurrency int, turns []testUrlCommonModeTurn, configure func(*providerEgressProbePass)) (*ProviderEgressProbeResult, []testUrlCommonModeRelease) {
+	t.Helper()
 	pass, args, inner := testUrlProbePass()
 	args.UrlProbe.Limit, args.UrlProbe.Concurrency = concurrency, concurrency
 	sink := &testingUrlCompletionIngest{recordingEgressProbeIngest: inner}
@@ -170,6 +176,7 @@ func testRunUrlCommonModeTurns(t *testing.T, concurrency int, turns []testUrlCom
 		}
 		return (&prober.Scheduler{Prober: p, Concurrency: 1}).Run(ctx, providers), nil
 	}
+	configure(pass)
 
 	result, err := pass.run(context.Background(), args)
 	if err != nil {

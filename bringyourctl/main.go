@@ -180,7 +180,7 @@ Usage:
     bringyourctl reliability set-multipliers
     bringyourctl product-updates sync
     bringyourctl query location <query>
-    bringyourctl upgrade-plan --network_id=<network_id> [--days=<days>] [(--commit --expect=<digest>)]
+    bringyourctl upgrade-plan --network_id=<network_id> (--given-back | --free-gift) [--days=<days>] [(--commit --expect=<digest>)]
     bringyourctl proxy parse-id <signed_proxy_id>
     bringyourctl proxy keygen
     bringyourctl proxy openvpn-keygen

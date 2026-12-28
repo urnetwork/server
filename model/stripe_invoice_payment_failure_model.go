@@ -293,6 +293,19 @@ func GetStripeInvoicePaymentFailure(ctx context.Context, invoiceId string) (fail
 	return
 }
 
+// Whether a payment of the invoice ever failed, paid since or not.
+func StripeInvoicePaymentFailedInTx(tx server.PgTx, ctx context.Context, invoiceId string) (failed bool) {
+	result, err := tx.Query(
+		ctx,
+		`SELECT invoice_id FROM stripe_invoice_payment_failure WHERE invoice_id = $1`,
+		invoiceId,
+	)
+	server.WithPgResult(result, err, func() {
+		failed = result.Next()
+	})
+	return
+}
+
 // The addresses the unsent messages of the template are owed to in the network
 // the invoice's failure is recorded for, distinct and sorted, read in tx; none
 // for an invoice with no failure on file. A Team's failed-payment notices go

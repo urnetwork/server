@@ -41,6 +41,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -585,7 +586,8 @@ func EndCryptoRefundBalanceInTx(tx server.PgTx, ctx context.Context, balanceId s
 // Records, in the refund's transaction, a refunded_renewal event for each
 // renewal transaction id and a refunded_balance event for each balance the
 // refund covers, under the payment's store (its market). They name no network:
-// the window and the balance carry it.
+// the window and the balance carry it. The Pro days that a Team put after itself for
+// such a renewal go with it. Returns the networks where days that ran ended.
 func AddCryptoRefundMarkersInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -593,7 +595,8 @@ func AddCryptoRefundMarkersInTx(
 	store string,
 	renewalTransactionIds []string,
 	balanceIds []server.Id,
-) {
+	now time.Time,
+) (endedNetworkIds []server.Id) {
 	for _, transactionId := range renewalTransactionIds {
 		server.Raise(AddPaymentReconciliationEventInTx(tx, ctx, &PaymentReconciliationEvent{
 			RunId:    runId,
@@ -612,6 +615,12 @@ func AddCryptoRefundMarkersInTx(
 			Details:  map[string]any{"leg": PaymentReconcileLegOperatorRefund},
 		}))
 	}
+	for _, renewal := range GetCryptoRefundRenewalsInTx(tx, ctx, store, renewalTransactionIds) {
+		if !slices.Contains(endedNetworkIds, renewal.NetworkId) && settleTeamProDaysInTx(tx, ctx, renewal.NetworkId, now) {
+			endedNetworkIds = append(endedNetworkIds, renewal.NetworkId)
+		}
+	}
+	return
 }
 
 // ----- returns of payments that bought nothing -----

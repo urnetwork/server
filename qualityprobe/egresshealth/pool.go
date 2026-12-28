@@ -11,6 +11,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/urnetwork/server/qualityprobe/download"
 )
 
 // The server's destination pool: its wire format, fetching it, and refusing
@@ -63,6 +65,11 @@ type Pool struct {
 	// defaults is served, so a pool without any keeps its version; a prober
 	// that predates the field ignores it, as it does any unknown field.
 	CountrySettings map[string]CountrySettings `json:"country_settings,omitempty"`
+	// The files a marked turn's download loads a part of (package download),
+	// one drawn at random for each turn. They are no destinations: loading one
+	// never decides an outcome. Served only when the deployment names some, so
+	// a pool without any keeps its version, and a turn then makes no download.
+	Downloads []download.Target `json:"downloads,omitempty"`
 }
 
 // One country's probe settings. Every field's zero value is the default.
@@ -244,6 +251,9 @@ func ValidatePool(pool *Pool) error {
 		if !CountryCodeValid(country) {
 			return fmt.Errorf("country settings key %q must be a lower-case two-letter code", country)
 		}
+	}
+	if err := download.ValidateTargets(pool.Downloads); err != nil {
+		return err
 	}
 	hosts := map[string]bool{}
 	names := map[string]bool{}

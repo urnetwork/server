@@ -21,14 +21,16 @@ func parseUpgradePlanArgs(args []string) (docopt.Opts, error) {
 var upgradePlanCommitLine = regexp.MustCompile(`--commit --expect=([0-9a-f]{16})\n`)
 
 // The command is a dry run unless --commit is given, and --commit needs the
-// dry run's digest; --days is optional.
+// dry run's digest; --days is optional. The kind of the days is not: one of
+// --given-back and --free-gift, and only one.
 func TestUpgradePlanCommandLine(t *testing.T) {
 	networkId := server.NewId().String()
 	for _, args := range [][]string{
-		{"upgrade-plan", "--network_id=" + networkId},
-		{"upgrade-plan", "--network_id=" + networkId, "--days=395"},
-		{"upgrade-plan", "--network_id=" + networkId, "--commit", "--expect=digest"},
-		{"upgrade-plan", "--network_id=" + networkId, "--days=395", "--commit", "--expect=digest"},
+		{"upgrade-plan", "--network_id=" + networkId, "--given-back"},
+		{"upgrade-plan", "--network_id=" + networkId, "--free-gift"},
+		{"upgrade-plan", "--network_id=" + networkId, "--given-back", "--days=395"},
+		{"upgrade-plan", "--network_id=" + networkId, "--free-gift", "--commit", "--expect=digest"},
+		{"upgrade-plan", "--network_id=" + networkId, "--given-back", "--days=395", "--commit", "--expect=digest"},
 	} {
 		opts, err := parseUpgradePlanArgs(args)
 		if err != nil {
@@ -39,6 +41,11 @@ func TestUpgradePlanCommandLine(t *testing.T) {
 		days, _ := opts.String("--days")
 		commit, _ := opts.Bool("--commit")
 		expect, _ := opts.String("--expect")
+		givenBack, _ := opts.Bool("--given-back")
+		freeGift, _ := opts.Bool("--free-gift")
+		if givenBack == freeGift || givenBack != strings.Contains(strings.Join(args, " "), "--given-back") {
+			t.Fatal("the kind of the days", args, opts)
+		}
 		if !upgradePlan || networkIdValue != networkId || (days == "395") != strings.Contains(strings.Join(args, " "), "--days") ||
 			commit != strings.Contains(strings.Join(args, " "), "--commit") || (expect == "digest") != commit {
 			t.Fatal("command line", args, opts)
@@ -46,9 +53,13 @@ func TestUpgradePlanCommandLine(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"upgrade-plan"},
-		{"upgrade-plan", "--network_id=" + networkId, "--commit"},
-		{"upgrade-plan", "--network_id=" + networkId, "--expect=digest"},
-		{"upgrade-plan", "--network_id=" + networkId, "--dry-run"},
+		{"upgrade-plan", "--network_id=" + networkId},
+		{"upgrade-plan", "--network_id=" + networkId, "--days=395"},
+		{"upgrade-plan", "--network_id=" + networkId, "--commit", "--expect=digest"},
+		{"upgrade-plan", "--network_id=" + networkId, "--given-back", "--free-gift"},
+		{"upgrade-plan", "--network_id=" + networkId, "--given-back", "--commit"},
+		{"upgrade-plan", "--network_id=" + networkId, "--given-back", "--expect=digest"},
+		{"upgrade-plan", "--network_id=" + networkId, "--given-back", "--dry-run"},
 	} {
 		if _, err := parseUpgradePlanArgs(args); err == nil {
 			t.Fatal("an invalid command line was accepted", args)
@@ -61,14 +72,17 @@ func TestUpgradePlanRefusesUnparsedArguments(t *testing.T) {
 	networkId := server.NewId().String()
 	for _, c := range []struct {
 		networkId string
+		kind      upgradePlanKind
 		days      string
 		option    string
 	}{
-		{networkId: "not-an-id", days: "", option: "--network_id"},
-		{networkId: networkId, days: "a year", option: "--days"},
+		{networkId: "not-an-id", kind: upgradePlanKindGivenBack, days: "", option: "--network_id"},
+		{networkId: networkId, kind: upgradePlanKindFreeGift, days: "a year", option: "--days"},
+		{networkId: networkId, kind: "", days: "", option: "--given-back"},
+		{networkId: networkId, kind: "a year", days: "", option: "--free-gift"},
 	} {
 		var stdout, stderr bytes.Buffer
-		exit := runUpgradePlan(context.Background(), &stdout, &stderr, defaultUpgradePlanSettings(), c.networkId, c.days, false, "")
+		exit := runUpgradePlan(context.Background(), &stdout, &stderr, defaultUpgradePlanSettings(), c.networkId, c.kind, c.days, false, "")
 		if exit != 2 || stdout.Len() != 0 || !strings.Contains(stderr.String(), c.option) {
 			t.Fatal("an unparsed argument", c, exit, stdout.String(), stderr.String())
 		}
@@ -140,8 +154,8 @@ func TestUpgradePlanRefusesAUserIdThenGrantsItsNetwork(t *testing.T) {
 		model.Testing_CreateNetwork(ctx, networkId, networkName, userId)
 
 		for _, args := range [][]string{
-			{"upgrade-plan", "--network_id=" + userId.String()},
-			{"upgrade-plan", "--network_id=" + userId.String(), "--commit", "--expect=0000000000000000"},
+			{"upgrade-plan", "--network_id=" + userId.String(), "--given-back"},
+			{"upgrade-plan", "--network_id=" + userId.String(), "--given-back", "--commit", "--expect=0000000000000000"},
 		} {
 			exit, stdout, stderr := upgradePlanTestRun(t, args)
 			refusal := "refused: no network has id " + userId.String() + ": it is the id of a user, the admin of network " +
@@ -160,7 +174,7 @@ func TestUpgradePlanRefusesAUserIdThenGrantsItsNetwork(t *testing.T) {
 			t.Fatal("the network is Pro before its grant")
 		}
 
-		exit, stdout, stderr := upgradePlanTestRun(t, []string{"upgrade-plan", "--network_id=" + networkId.String()})
+		exit, stdout, stderr := upgradePlanTestRun(t, []string{"upgrade-plan", "--network_id=" + networkId.String(), "--free-gift"})
 		match := upgradePlanCommitLine.FindStringSubmatch(stdout)
 		if exit != 0 || stderr != "" || match == nil {
 			t.Fatal("dry run", exit, stdout, stderr)
@@ -171,6 +185,7 @@ func TestUpgradePlanRefusesAUserIdThenGrantsItsNetwork(t *testing.T) {
 			"open supporter renewals: 0\n",
 			"paid Pro: none runs past now; pro now false\n",
 			"insert one manual supporter renewal of 365 days, no revenue:\n",
+			"  free gift: a plan bought later starts at once, beside it\n",
 			"  from the commit's time\n",
 			"state grant\n",
 		} {
@@ -183,7 +198,7 @@ func TestUpgradePlanRefusesAUserIdThenGrantsItsNetwork(t *testing.T) {
 		}
 
 		before := server.NowUtc()
-		exit, stdout, stderr = upgradePlanTestRun(t, []string{"upgrade-plan", "--network_id=" + networkId.String(), "--commit", "--expect=" + match[1]})
+		exit, stdout, stderr = upgradePlanTestRun(t, []string{"upgrade-plan", "--network_id=" + networkId.String(), "--free-gift", "--commit", "--expect=" + match[1]})
 		if exit != 0 || stderr != "" || !strings.Contains(stdout, "; Pro cycle granted now true; pro now true\n") ||
 			!strings.Contains(stdout, "audit upgrade_plan_granted ") {
 			t.Fatal("commit", exit, stdout, stderr)
@@ -238,7 +253,7 @@ func TestUpgradePlanStacksAfterThePaidProEnd(t *testing.T) {
 		}
 		renewalsBefore, balancesBefore, _ := upgradePlanTestState(ctx, networkId)
 
-		dryRun := []string{"upgrade-plan", "--network_id=" + networkId.String(), "--days=30"}
+		dryRun := []string{"upgrade-plan", "--network_id=" + networkId.String(), "--given-back", "--days=30"}
 		exit, stdout, stderr := upgradePlanTestRun(t, dryRun)
 		match := upgradePlanCommitLine.FindStringSubmatch(stdout)
 		if exit != 0 || stderr != "" || match == nil {
@@ -248,6 +263,7 @@ func TestUpgradePlanStacksAfterThePaidProEnd(t *testing.T) {
 			"open supporter renewals: 1\n",
 			"paid Pro through " + paidEnd.Format(time.RFC3339) + "; pro now ",
 			"insert one manual supporter renewal of 30 days, no revenue:\n",
+			"  days given back: a plan bought later starts after them\n",
 			"  from " + paidEnd.Format(time.RFC3339) + ", the paid Pro end\n",
 			"  paid to " + paidEnd.Add(30*24*time.Hour).Format(time.RFC3339) + ", Pro to " + paidEnd.Add(31*24*time.Hour).Format(time.RFC3339) + " with its grace\n",
 		} {
@@ -324,7 +340,7 @@ func TestUpgradePlanStackedMakeGoodSlidesToARefund(t *testing.T) {
 			t.Fatal("no cycle granted for the paid window")
 		}
 
-		dryRun := []string{"upgrade-plan", "--network_id=" + networkId.String(), "--days=365"}
+		dryRun := []string{"upgrade-plan", "--network_id=" + networkId.String(), "--given-back", "--days=365"}
 		exit, stdout, stderr := upgradePlanTestRun(t, dryRun)
 		match := upgradePlanCommitLine.FindStringSubmatch(stdout)
 		if exit != 0 || stderr != "" || match == nil || !strings.Contains(stdout, "  from "+paidEnd.Format(time.RFC3339)+", the paid Pro end\n") {
@@ -360,7 +376,7 @@ func TestUpgradePlanRefusesItsLengthAndADeletedNetwork(t *testing.T) {
 		networkId := server.NewId()
 		model.Testing_CreateNetwork(ctx, networkId, "upgrade-plan-days-"+networkId.String()[24:], server.NewId())
 		for _, days := range []string{"0", "-1", "3661"} {
-			exit, stdout, stderr := upgradePlanTestRun(t, []string{"upgrade-plan", "--network_id=" + networkId.String(), "--days=" + days})
+			exit, stdout, stderr := upgradePlanTestRun(t, []string{"upgrade-plan", "--network_id=" + networkId.String(), "--given-back", "--days=" + days})
 			if exit != 1 || !strings.Contains(stdout, "refused: the grant must be 1 to 3660 days, not "+days) || !strings.Contains(stderr, errUpgradePlanRefused.Error()) {
 				t.Fatal("days", days, exit, stdout, stderr)
 			}
@@ -371,13 +387,80 @@ func TestUpgradePlanRefusesItsLengthAndADeletedNetwork(t *testing.T) {
 		server.Tx(ctx, func(tx server.PgTx) {
 			model.RecordNetworkDeletionInTx(tx, ctx, deletedId, model.NetworkDeletionSourceAccount, deletedAt)
 		})
-		exit, stdout, stderr := upgradePlanTestRun(t, []string{"upgrade-plan", "--network_id=" + deletedId.String(), "--commit", "--expect=0000000000000000"})
+		exit, stdout, stderr := upgradePlanTestRun(t, []string{"upgrade-plan", "--network_id=" + deletedId.String(), "--given-back", "--commit", "--expect=0000000000000000"})
 		if exit != 1 || !strings.Contains(stdout, "refused: no network has id "+deletedId.String()+": that network was deleted at "+deletedAt.Format(time.RFC3339)) {
 			t.Fatal("a deleted network", exit, stdout, stderr)
 		}
 		for _, id := range []server.Id{networkId, deletedId} {
 			if renewals, balances, auditEvents := upgradePlanTestState(ctx, id); renewals != 0 || balances != 0 || auditEvents != 0 {
 				t.Fatal("a refused run wrote", id, renewals, balances, auditEvents)
+			}
+		}
+	})
+}
+
+// Days given back count as paid for, whatever starts next: a plan bought later
+// starts after them, not beside them. A free gift was paid for by nobody and
+// delays nothing. The kind is in the audit event and in the digest: a dry run of
+// one kind commits nothing of the other. Before, the command wrote both alike, and
+// a plan bought later ran beside days that were owed.
+func TestUpgradePlanDaysGivenBackCountAsPaid(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		proCycleGrantTestPlan(t)
+		auditEventId := regexp.MustCompile(`audit upgrade_plan_granted event_id=([0-9a-f-]+) `)
+		for _, kind := range []struct {
+			option string
+			other  string
+			name   string
+			paid   bool
+		}{
+			{option: "--given-back", other: "--free-gift", name: "given-back", paid: true},
+			{option: "--free-gift", other: "--given-back", name: "free-gift", paid: false},
+		} {
+			networkId := server.NewId()
+			model.Testing_CreateNetwork(ctx, networkId, "upgrade-plan-kind-"+networkId.String()[24:], server.NewId())
+			args := func(option string, more ...string) []string {
+				return append([]string{"upgrade-plan", "--network_id=" + networkId.String(), option, "--days=90"}, more...)
+			}
+			exit, stdout, stderr := upgradePlanTestRun(t, args(kind.option))
+			match := upgradePlanCommitLine.FindStringSubmatch(stdout)
+			if exit != 0 || stderr != "" || match == nil ||
+				!strings.Contains(stdout, "to grant exactly this: bringyourctl upgrade-plan --network_id="+networkId.String()+" "+kind.option+" --days=90 --commit ") {
+				t.Fatal("dry run", kind.name, exit, stdout, stderr)
+			}
+			exit, stdout, stderr = upgradePlanTestRun(t, args(kind.other, "--commit", "--expect="+match[1]))
+			if exit != 1 || !strings.Contains(stderr, errUpgradePlanDigestMismatch.Error()) {
+				t.Fatal("a commit of the other kind", kind.name, exit, stdout, stderr)
+			}
+			if renewals, balances, auditEvents := upgradePlanTestState(ctx, networkId); renewals != 0 || balances != 0 || auditEvents != 0 {
+				t.Fatal("a commit of the other kind wrote", kind.name, renewals, balances, auditEvents)
+			}
+			exit, stdout, stderr = upgradePlanTestRun(t, args(kind.option, "--commit", "--expect="+match[1]))
+			eventMatch := auditEventId.FindStringSubmatch(stdout)
+			if exit != 0 || stderr != "" || eventMatch == nil {
+				t.Fatal("commit", kind.name, exit, stdout, stderr)
+			}
+
+			var transactionId string
+			var eventKind string
+			server.Db(ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(ctx, `SELECT COALESCE(transaction_id, '') FROM subscription_renewal WHERE network_id = $1`, networkId).Scan(&transactionId))
+				server.Raise(conn.QueryRow(ctx, `SELECT event_details::jsonb ->> 'kind' FROM audit_network_event WHERE network_id = $1 AND event_id = $2`, networkId, server.RequireParseId(eventMatch[1])).Scan(&eventKind))
+			})
+			wantTransactionId := ""
+			if kind.paid {
+				wantTransactionId = "makegood:upgrade-plan:" + eventMatch[1]
+			}
+			if transactionId != wantTransactionId || eventKind != kind.name {
+				t.Fatalf("%s wrote the renewal %q and the kind %q, want %q", kind.name, transactionId, eventKind, wantTransactionId)
+			}
+
+			// where a plan bought now would start
+			windows := upgradePlanTestManualRenewals(ctx, networkId)
+			end := model.GetPaidProCoverEnd(ctx, networkId, server.NowUtc())
+			if len(windows) != 1 || kind.paid != (end != nil) || end != nil && !end.Equal(windows[0][1]) {
+				t.Fatalf("after %s a plan bought now would start %v, the days %v", kind.name, end, windows)
 			}
 		}
 	})

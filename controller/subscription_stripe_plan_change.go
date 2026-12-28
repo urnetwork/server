@@ -14,8 +14,9 @@ package controller
 // The change is a pending update
 // (docs.stripe.com/billing/subscriptions/pending-updates): the monthly plan stays
 // as it is until the change's invoice is paid. When the card is declined, the
-// invoice is voided, which drops the change. When the bank asks for a
-// confirmation, it waits for that at Stripe's page for the invoice, for up to 23
+// invoice is voided, which drops the change. When the customer has to confirm the
+// payment, with the bank or with a way to pay that is not a card (Klarna, Cash App
+// Pay, Amazon Pay), it waits for that at Stripe's page for the invoice, for up to 23
 // hours. Its paid invoice is credited like any other (stripeCreditInvoicePaidInTx).
 //
 // A month that Stripe charged nothing for its running days, since they were moved
@@ -53,7 +54,7 @@ const stripePlanChangeInFlightPoll = 500 * time.Millisecond
 
 const (
 	StripePlanChangeStatusChanged = "changed"
-	// the bank wants to confirm the payment, at ConfirmUrl
+	// the customer confirms the payment, at ConfirmUrl
 	StripePlanChangeStatusConfirm = "confirm"
 )
 
@@ -118,7 +119,7 @@ type StripePlanChangeArgs struct {
 type StripePlanChangeResult struct {
 	// changed | confirm
 	Status string `json:"status,omitempty"`
-	// Stripe's page where the customer confirms the payment with the bank
+	// Stripe's page where the customer confirms the payment
 	ConfirmUrl string                 `json:"confirm_url,omitempty"`
 	Error      *StripePlanChangeError `json:"error,omitempty"`
 }
@@ -398,6 +399,7 @@ func (self *stripePlanChange) quote(ctx context.Context, prorationTime time.Time
 			quote.credit -= line.Amount
 			quote.givenBack = &model.ProPeriodGivenBack{
 				Market:      model.SubscriptionMarketStripe,
+				StartTime:   time.Unix(line.Period.Start, 0).UTC(),
 				PaidEndTime: time.Unix(line.Period.End, 0).UTC(),
 			}
 		}
@@ -478,7 +480,9 @@ const (
 )
 
 // What became of the change's invoice. Only a payment that Stripe says needs
-// another card, or that is over, is a declined one.
+// another card, or that is over, is a declined one. One that Stripe left unconfirmed
+// (requires_confirmation: a saved Klarna, whose customer is there to confirm it) is
+// never taken by itself: it is confirmed at the invoice's page.
 func stripePlanChangeOutcomeOf(paid *stripe.Invoice) stripePlanChangeOutcome {
 	switch paid.Status {
 	case stripe.InvoiceStatusPaid:
@@ -495,7 +499,7 @@ func stripePlanChangeOutcomeOf(paid *stripe.Invoice) stripePlanChangeOutcome {
 			continue
 		}
 		switch payment.Payment.PaymentIntent.Status {
-		case stripe.PaymentIntentStatusRequiresAction:
+		case stripe.PaymentIntentStatusRequiresAction, stripe.PaymentIntentStatusRequiresConfirmation:
 			return stripePlanChangeConfirm
 		case stripe.PaymentIntentStatusRequiresPaymentMethod, stripe.PaymentIntentStatusCanceled:
 			outcome = stripePlanChangeDeclined

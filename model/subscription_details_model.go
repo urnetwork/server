@@ -20,6 +20,22 @@ type ActiveSubscriptionRenewal struct {
 	EndTime       time.Time
 	PurchaseToken string
 	TransactionId string
+	// the end that says which of two card plans goes on: the later one's
+	// (renewalPlanEndSql)
+	PlanEndTime time.Time
+}
+
+// renewalPlanEndSql is the end of a subscription_renewal row when two plans of a
+// store are compared: the one whose window ends last was bought last, and goes on.
+// The window of a failed renewal that was paid only after another plan was waits
+// behind that plan's days (controller.stripeCreditInvoicePaidInTx), and the other
+// plan goes on all the same, so while it waits it counts to its start. One that was
+// refunded while it waited ended before its start, and counts to its end. Once the
+// late window runs it is the last one again, until the other plan's next charge.
+func renewalPlanEndSql(now string) string {
+	return `CASE WHEN ` + now + ` < start_time AND start_time < end_time AND EXISTS (
+		SELECT 1 FROM stripe_invoice_payment_failure failure WHERE failure.invoice_id = subscription_renewal.transaction_id
+	) THEN start_time ELSE end_time END`
 }
 
 // GetActiveSubscriptionRenewals returns every renewal row currently billing the
@@ -59,7 +75,8 @@ func GetOpenSubscriptionRenewals(
 				start_time,
 				end_time,
 				COALESCE(purchase_token, ''),
-				COALESCE(transaction_id, '')
+				COALESCE(transaction_id, ''),
+				`+renewalPlanEndSql("$3")+` AS plan_end_time
 			FROM subscription_renewal
 			WHERE
 				network_id = $1
@@ -80,6 +97,7 @@ func GetOpenSubscriptionRenewals(
 					&renewal.EndTime,
 					&renewal.PurchaseToken,
 					&renewal.TransactionId,
+					&renewal.PlanEndTime,
 				))
 				renewals = append(renewals, renewal)
 			}
@@ -88,9 +106,9 @@ func GetOpenSubscriptionRenewals(
 	return renewals
 }
 
-// The network's renewal row for subscriptionType in market that ends last,
-// whether or not its window still covers now, or nil when the market never
-// billed the network.
+// The network's renewal row for subscriptionType in market that ends last
+// (renewalPlanEndSql), whether or not its window still covers now, or nil when the
+// market never billed the network.
 //
 // A store can go on charging after the last window it was paid for: a Stripe
 // renewal whose payment fails stays past_due and is retried for days or weeks
@@ -105,6 +123,28 @@ func GetLastSubscriptionRenewal(
 	subscriptionType SubscriptionType,
 	market SubscriptionMarket,
 ) *ActiveSubscriptionRenewal {
+	return getLastSubscriptionRenewal(ctx, networkId, subscriptionType, market, nil)
+}
+
+// GetLastEndedSubscriptionRenewal is GetLastSubscriptionRenewal of the rows whose
+// window is over at now.
+func GetLastEndedSubscriptionRenewal(
+	ctx context.Context,
+	networkId server.Id,
+	subscriptionType SubscriptionType,
+	market SubscriptionMarket,
+	now time.Time,
+) *ActiveSubscriptionRenewal {
+	return getLastSubscriptionRenewal(ctx, networkId, subscriptionType, market, &now)
+}
+
+func getLastSubscriptionRenewal(
+	ctx context.Context,
+	networkId server.Id,
+	subscriptionType SubscriptionType,
+	market SubscriptionMarket,
+	endedBy *time.Time,
+) *ActiveSubscriptionRenewal {
 	var renewal *ActiveSubscriptionRenewal
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
@@ -115,18 +155,22 @@ func GetLastSubscriptionRenewal(
 				start_time,
 				end_time,
 				COALESCE(purchase_token, ''),
-				COALESCE(transaction_id, '')
+				COALESCE(transaction_id, ''),
+				`+renewalPlanEndSql("$5")+` AS plan_end_time
 			FROM subscription_renewal
 			WHERE
 				network_id = $1
 				AND subscription_type = $2
 				AND market = $3
-			ORDER BY end_time DESC, start_time DESC
+				AND ($4::timestamp IS NULL OR end_time <= $4)
+			ORDER BY plan_end_time DESC, end_time, start_time DESC
 			LIMIT 1
 			`,
 			networkId,
 			subscriptionType,
 			market,
+			endedBy,
+			server.NowUtc(),
 		)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {
@@ -137,6 +181,7 @@ func GetLastSubscriptionRenewal(
 					&renewal.EndTime,
 					&renewal.PurchaseToken,
 					&renewal.TransactionId,
+					&renewal.PlanEndTime,
 				))
 			}
 		})
@@ -195,4 +240,44 @@ func networkFallSubscriptionRenewal(ctx context.Context, networkId server.Id, ex
 		})
 	})
 	return renewal
+}
+
+// GetGoingOnTransactionInTx is the transaction id of the network's window of `market`,
+// beside the one of besideTransactionId, whose plan goes on (renewalPlanEndSql), ""
+// for none.
+func GetGoingOnTransactionInTx(
+	tx server.PgTx,
+	ctx context.Context,
+	networkId server.Id,
+	subscriptionType SubscriptionType,
+	market SubscriptionMarket,
+	besideTransactionId string,
+	now time.Time,
+) (transactionId string) {
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT transaction_id
+			FROM subscription_renewal
+			WHERE
+				network_id = $1
+				AND subscription_type = $2
+				AND market = $3
+				AND start_time < end_time
+				AND COALESCE(transaction_id, '') NOT IN ('', $4)
+			ORDER BY `+renewalPlanEndSql("$5")+` DESC, end_time, start_time DESC
+			LIMIT 1
+		`,
+		networkId,
+		subscriptionType,
+		market,
+		besideTransactionId,
+		now,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&transactionId))
+		}
+	})
+	return
 }

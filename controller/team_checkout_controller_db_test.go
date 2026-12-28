@@ -587,6 +587,8 @@ func TestTeamCheckoutCreditsTheProSubscriptionOnce(t *testing.T) {
 		connect.AssertEqual(t, queries[0].Get("prorate"), "true")
 		connect.AssertEqual(t, queries[0].Get("invoice_now"), "true")
 		connect.AssertEqual(t, len(testTeamRenewals(t, ctx, networkId, model.SubscriptionTypeTeam)), 1)
+		// what Stripe credited is given back in money alone
+		connect.AssertEqual(t, len(testTeamRenewals(t, ctx, networkId, model.SubscriptionTypeSupporter)), 1)
 
 		// a later invoice ends nothing more
 		setTestTeamCycleInvoice(env, periods, team, "in_synthetic_converted_cycle", "paid")

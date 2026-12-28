@@ -912,8 +912,9 @@ func TestStripeDisputeWonOnARefundedChargeStaysCut(t *testing.T) {
 	})
 }
 
-// A subscription that is over renews nothing, so only the paid period counts:
-// once it has ended, a won dispute gives nothing back, not its grace either.
+// A subscription that is over renews nothing, so only the paid period counts: once it
+// has ended, a won dispute opens no window, not for its grace either. The days the
+// dispute took are in payment_back_late_db_test.go.
 func TestStripeDisputeWonOnACanceledSubscriptionAfterItsPeriodStaysCut(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		fixture := newStripeDisputeWonFixture(t, "disputewoncanceled")

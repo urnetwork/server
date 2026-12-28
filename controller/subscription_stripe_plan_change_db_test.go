@@ -31,12 +31,16 @@ type planChangeStripe struct {
 	*otherPlanStripe
 	// what the bank says: paid, declined, confirm or processing
 	card string
-	// voiding an invoice fails
-	refuseVoid bool
 	// the amounts charged, in order
 	charged []int64
 	// idempotency key -> its answer, nil while the first request runs
 	answers map[string][]byte
+	// how many requests for a change came
+	changeRequestCount int
+	// runs while a change is charged
+	bank func()
+	// runs when a request comes for a change that is being charged
+	busy func()
 	// invoice id -> applies its pending update
 	pending map[string]func()
 	count   int
@@ -44,6 +48,9 @@ type planChangeStripe struct {
 
 func installPlanChangeStripe(t testing.TB) *planChangeStripe {
 	fake := &planChangeStripe{otherPlanStripe: installOtherPlanStripe(t), card: "paid", answers: map[string][]byte{}, pending: map[string]func(){}}
+	// the bank takes a moment
+	fake.bank = func() { time.Sleep(200 * time.Millisecond) }
+	fake.busy = func() {}
 	rest, err := url.Parse(stripeApiBaseUrl)
 	server.Raise(err)
 	answer := func(w http.ResponseWriter, status int, body any) {
@@ -88,9 +95,11 @@ func installPlanChangeStripe(t testing.TB) *planChangeStripe {
 		form := bodyForm()
 		key := r.Header.Get("Idempotency-Key")
 		fake.stateLock.Lock()
+		fake.changeRequestCount += 1
 		if first, ok := fake.answers[key]; ok {
 			fake.stateLock.Unlock()
 			if first == nil {
+				fake.busy()
 				refused(w, http.StatusConflict, "there is another request with this key")
 				return
 			}
@@ -99,8 +108,7 @@ func installPlanChangeStripe(t testing.TB) *planChangeStripe {
 		}
 		fake.answers[key] = nil
 		fake.stateLock.Unlock()
-		// the bank takes a moment
-		time.Sleep(200 * time.Millisecond)
+		fake.bank()
 		fake.stateLock.Lock()
 		defer fake.stateLock.Unlock()
 		first, err := fake.change(fake.subs[r.PathValue("id")], form)
@@ -113,16 +121,12 @@ func installPlanChangeStripe(t testing.TB) *planChangeStripe {
 		answer(w, http.StatusOK, first)
 	})
 	mux.HandleFunc("POST /v1/invoices/{id}/void", func(w http.ResponseWriter, r *http.Request) {
-		fake.stateLock.Lock()
-		defer fake.stateLock.Unlock()
-		invoice := fake.invoiceFields[r.PathValue("id")]
-		if fake.refuseVoid || invoice["status"] != "open" {
-			refused(w, http.StatusBadRequest, "the invoice can't be voided")
-			return
+		httputil.NewSingleHostReverseProxy(rest).ServeHTTP(w, r)
+		if fake.invoiceStatus(r.PathValue("id")) == "void" {
+			fake.stateLock.Lock()
+			defer fake.stateLock.Unlock()
+			delete(fake.pending, r.PathValue("id"))
 		}
-		invoice["status"] = "void"
-		delete(fake.pending, r.PathValue("id"))
-		answer(w, http.StatusOK, map[string]any{"id": r.PathValue("id"), "object": "invoice", "status": "void"})
 	})
 	testServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// stripe-go's calls carry the first, the server's own requests the second
@@ -244,7 +248,7 @@ func (self *planChangeStripe) change(sub map[string]any, form url.Values) ([]byt
 	invoice["amount_paid"] = 0
 	invoice["status"] = "open"
 	invoice["hosted_invoice_url"] = stripeHostedInvoiceUrlPrefix + "i/" + id
-	paymentStatus := map[string]string{"declined": "requires_payment_method", "confirm": "requires_action", "processing": "processing"}[self.card]
+	paymentStatus := map[string]string{"declined": "requires_payment_method", "confirm": "requires_action", "klarna": "requires_confirmation", "processing": "processing"}[self.card]
 	invoice["payments"] = map[string]any{"object": "list", "data": []map[string]any{{
 		"id": "inpay_synthetic", "object": "invoice_payment", "status": "open",
 		"payment": map[string]any{"type": "payment_intent", "payment_intent": map[string]any{"id": "pi_synthetic", "object": "payment_intent", "status": paymentStatus}},
@@ -298,6 +302,12 @@ func (self *planChangeStripe) charges() []int64 {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return append([]int64{}, self.charged...)
+}
+
+func (self *planChangeStripe) changeRequests() int {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.changeRequestCount
 }
 
 func (self *planChangeStripe) invoiceStatus(id string) string {
@@ -500,6 +510,58 @@ func TestPlanChangeThatIsNotPaidLeavesTheMonth(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		year := model.GetProTerm(ctx, networkId, model.SubscriptionMarketStripe, lastInvoice())
 		if year == nil || time.Minute < year.StartTime.Sub(now) {
+			t.Fatalf("the confirmed year was credited with %+v", year)
+		}
+		connect.AssertEqual(t, planChangeTestConfirm(t, clientSession, preview).Status, StripePlanChangeStatusChanged)
+		connect.AssertEqual(t, len(fake.charges()), 1)
+	})
+}
+
+// A monthly plan paid with Klarna: Stripe leaves the payment of the difference
+// unconfirmed, for the customer to confirm. They are sent to Stripe's page for it, the
+// same one for a repeated request, and never told that nobody knows whether they paid.
+// The month stays until the year is paid. A new try replaces the payment that waited,
+// so only one can ever be paid.
+func TestPlanChangeOfAKlarnaPlanIsConfirmedAtStripesPage(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		installWinbackTestEnv(t)
+		fake := installPlanChangeStripe(t)
+		now := server.NowUtc().Truncate(time.Second)
+		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "monthyearklarna")
+		subId, _ := fake.sellMonth(t, clientSession, now.Add(-10*runningPlanTestDay), now.Add(20*runningPlanTestDay), nil)
+		lastInvoice := func() string { return fmt.Sprintf("in_change_%d_%s", fake.count, subId) }
+		requirePage := func(preview *StripePlanChangePreviewResult) {
+			t.Helper()
+			result := planChangeTestConfirm(t, clientSession, preview)
+			if result.Error != nil || result.Status != StripePlanChangeStatusConfirm || result.ConfirmUrl != stripeHostedInvoiceUrlPrefix+"i/"+lastInvoice() {
+				t.Fatalf("an unconfirmed payment answers %+v %+v", result, result.Error)
+			}
+			if fake.sub(subId).cadence() != SubscriptionCadenceMonthly || len(fake.charges()) != 0 {
+				t.Fatal("the monthly plan changed before the year was paid")
+			}
+		}
+
+		fake.setCard("klarna")
+		preview := planChangeTestPreview(t, clientSession)
+		requirePage(preview)
+		requirePage(preview)
+		connect.AssertEqual(t, fake.count, 1)
+		left := lastInvoice()
+		time.Sleep(time.Second)
+		preview = planChangeTestPreview(t, clientSession)
+		requirePage(preview)
+		connect.AssertEqual(t, fake.count, 2)
+		connect.AssertEqual(t, fake.invoiceStatus(left), "void")
+
+		fake.stateLock.Lock()
+		fake.pending[lastInvoice()]()
+		fake.stateLock.Unlock()
+		for range 2 {
+			_, err := stripeHandleInvoicePaid(&StripeEventInvoiceObject{Id: lastInvoice(), BillingReason: stripeInvoiceBillingReasonSubscriptionUpdate, Total: 3667}, clientSession)
+			connect.AssertEqual(t, err, nil)
+		}
+		if year := model.GetProTerm(ctx, networkId, model.SubscriptionMarketStripe, lastInvoice()); year == nil || time.Minute < year.StartTime.Sub(now) {
 			t.Fatalf("the confirmed year was credited with %+v", year)
 		}
 		connect.AssertEqual(t, planChangeTestConfirm(t, clientSession, preview).Status, StripePlanChangeStatusChanged)

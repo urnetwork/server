@@ -16,6 +16,7 @@ package model
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -66,7 +67,7 @@ func TestRestoreDisputedStripeEntitlementMovesTheMakeGoodBack(t *testing.T) {
 		var restored *ReconcileSubscriptionRenewal
 		server.Tx(ctx, func(tx server.PgTx) {
 			var err error
-			restored, err = RestoreDisputedStripeEntitlementInTx(tx, ctx, networkId, invoiceId, startTime, paidEndTime.Add(grace), restoredAt)
+			restored, err = RestoreDisputedStripeEntitlementInTx(tx, ctx, networkId, invoiceId, startTime, paidEndTime, paidEndTime.Add(grace), restoredAt)
 			server.Raise(err)
 		}, server.TxReadCommitted, server.OptNoRetry())
 		if restored == nil {
@@ -127,6 +128,99 @@ func TestRestoreRefundedAppleEntitlementMovesTheMakeGoodBack(t *testing.T) {
 		assertMakeGoodSlideTestWindow(t, "after the reversal", makeGoodSlideTestMakeGoods(t, ctx, networkId)[0], paidEndTime, 365)
 		if running := makeGoodRestoreTestRunningGrants(t, ctx, networkId, reversedAt); running != 1 {
 			t.Fatalf("%d cycle grants run after the reversal, want 1", running)
+		}
+	})
+}
+
+// A month whose window a refund or a dispute cut on its tenth day, and whose money comes
+// back twelve days later, with eight to go: the window comes back, and the twelve days
+// are added after everything the network has paid for, less what a make-good that slid
+// up covered of them, since that goes back whole. They stay when another plan is taken
+// back, and a refund after all takes them again, also when they run already. A month
+// from before paid_end_time is no different.
+func TestRestoredPeriodGivesTheDaysItWasShut(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		now := server.NowUtc().Truncate(time.Second)
+		day := 24 * time.Hour
+		at := func(days int) time.Time { return now.Add(time.Duration(days) * day) }
+
+		for _, market := range []SubscriptionMarket{SubscriptionMarketStripe, SubscriptionMarketApple} {
+			for _, entry := range []struct {
+				name   string
+				coin   bool
+				legacy bool
+				// the days of a make-good behind the month
+				makeGood int
+				added    [][2]time.Time
+			}{
+				{"nothing else", false, false, 0, [][2]time.Time{{at(8), at(20)}}},
+				{"nothing else", false, true, 0, [][2]time.Time{{at(8), at(20)}}},
+				{"a make-good that covered six days", false, false, 6, [][2]time.Time{{at(14), at(20)}}},
+				{"a make-good that covered them all", false, false, 365, nil},
+				{"a coin year", true, false, 0, [][2]time.Time{{at(265), at(295)}}},
+				{"a coin year", true, true, 0, [][2]time.Time{{at(265), at(295)}}},
+			} {
+				name := fmt.Sprintf("%s beside %s (legacy %t)", market, entry.name, entry.legacy)
+				networkId := giftTestNetwork(t, ctx, "synthetic-shut-running-"+server.NewId().String())
+				coinId := ""
+				if entry.coin {
+					coinId = giftTestPeriod(t, ctx, networkId, SubscriptionMarketMonero, at(-100), at(265), 30*day, UsdToNanoCents(40))
+				}
+				transactionId := giftTestPeriod(t, ctx, networkId, market, at(-22), at(8), day, UsdToNanoCents(5))
+				if 0 < entry.makeGood {
+					paidEnd := at(8 + entry.makeGood)
+					server.Raise(AddSubscriptionRenewal(ctx, &SubscriptionRenewal{
+						NetworkId:          networkId,
+						SubscriptionType:   SubscriptionTypeSupporter,
+						StartTime:          at(8),
+						EndTime:            paidEnd.Add(day),
+						SubscriptionMarket: SubscriptionMarketManual,
+						TransactionId:      MakeGoodTransactionId("test", server.NewId()),
+						PaidEndTime:        &paidEnd,
+					}))
+				}
+				EndReconciledEntitlementForTransactions(ctx, market, []string{transactionId}, at(-12))
+				if entry.legacy {
+					server.Tx(ctx, func(tx server.PgTx) {
+						server.RaisePgResult(tx.Exec(ctx, `UPDATE subscription_renewal SET paid_end_time = NULL WHERE network_id = $1 AND transaction_id = $2`, networkId, transactionId))
+					})
+				}
+				for i := range 2 {
+					var restored *ReconcileSubscriptionRenewal
+					server.Tx(ctx, func(tx server.PgTx) {
+						var err error
+						if market == SubscriptionMarketStripe {
+							restored, err = RestoreDisputedStripeEntitlementInTx(tx, ctx, networkId, transactionId, at(-22), at(8), at(9), now)
+						} else {
+							restored, err = RestoreRefundedAppleEntitlementInTx(tx, ctx, networkId, transactionId, at(-22), at(8), at(9), now)
+						}
+						server.Raise(err)
+					}, server.TxReadCommitted, server.OptNoRetry())
+					if (restored != nil) != (i == 0) {
+						t.Fatalf("%s: restore %d gave %+v", name, i+1, restored)
+					}
+					requireStoreOverlapRows(t, ctx, name, networkId, entry.added...)
+				}
+				if 0 < entry.makeGood {
+					assertMakeGoodSlideTestWindow(t, name, makeGoodSlideTestMakeGoods(t, ctx, networkId)[0], at(8), entry.makeGood)
+				}
+				if entry.coin {
+					// the ten days before the cut and the twelve after it
+					EndReconciledEntitlementForTransactions(ctx, SubscriptionMarketMonero, []string{coinId}, now)
+					requireStoreOverlapRows(t, ctx, name+", which is taken back", networkId, [2]time.Time{at(8), at(30)})
+				}
+
+				if market == SubscriptionMarketApple && entry.name == "nothing else" {
+					server.Tx(ctx, func(tx server.PgTx) {
+						RevokeStoreOverlapInTx(tx, ctx, market, transactionId, at(9))
+					}, server.TxReadCommitted, server.OptNoRetry())
+					requireStoreOverlapRows(t, ctx, name+", refunded while they run", networkId, [2]time.Time{at(8), at(9)})
+				} else {
+					EndReconciledEntitlementForTransactions(ctx, market, []string{transactionId}, now)
+					requireStoreOverlapRows(t, ctx, name+", refunded", networkId)
+				}
+			}
 		}
 	})
 }
