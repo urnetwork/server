@@ -1575,7 +1575,7 @@ func TestE2eUserHstr8(t *testing.T) {
 			return dueShellUse{Memory: gib, Cores: 1}
 		})
 		desk := laptop.openDesk(ctx, t, "hstr8")
-		app := newDueHostView(t, "laptop", desk.app)
+		app := newDueDeskView(t, "laptop", desk)
 		app.registerKey(t)
 		desk.skipReview(ctx, t)
 		world.links.join(t, laptop.device.Sidecar())

@@ -208,6 +208,7 @@ func testE2eNativeCliPublicTls(t *testing.T, initializeBridge bool) {
 			cancelWait(nil)
 		}()
 		var approvalId sidecar.Id
+		var requestSha256 string
 		if err := s5Wait(waitCtx, func() error {
 			items, err := approver.Pending(waitCtx)
 			if err != nil {
@@ -219,7 +220,7 @@ func testE2eNativeCliPublicTls(t *testing.T, initializeBridge bool) {
 					slices.ContainsFunc(item.Render.Fields, func(field *sidecar.ApprovalRenderField) bool {
 						return field.Name == "host" && field.Value == host
 					}) {
-					approvalId = item.ApprovalId
+					approvalId, requestSha256 = item.ApprovalId, item.RequestSha256
 					return nil
 				}
 			}
@@ -235,7 +236,7 @@ func testE2eNativeCliPublicTls(t *testing.T, initializeBridge bool) {
 			t.Fatalf("before approval, %s has %d listener leases, want zero: %v", socketName, len(listeners), err)
 		}
 		t.Logf("before approval, %s has no listener leases", socketName)
-		if err := approver.Decide(waitCtx, approvalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove}, sidecar.SidecarActConfirmed, nil); err != nil {
+		if err := approver.Decide(waitCtx, approvalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: requestSha256}, sidecar.SidecarActConfirmed, nil); err != nil {
 			t.Fatal(errors.Join(err, context.Cause(waitCtx)))
 		}
 		order := awaitS5CertOrder(t, waitCtx, binding)

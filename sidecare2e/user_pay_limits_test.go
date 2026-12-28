@@ -201,7 +201,7 @@ func approveUserPay6Publish(ctx context.Context, t testing.TB, network *WorldNet
 		t.Fatalf("Sam's phone does not show the publish of %s for his answer: %+v", host, card)
 	}
 	s12SdkResult(ctx, t, "approve the publish on the phone", func(callback sdk.SidecarResultCallback) {
-		approvals.Decide(card.ApprovalId, sdk.SidecarDecisionApprove, callback)
+		userDecideShown(approvals, card, sdk.SidecarDecisionApprove, callback)
 	})
 	decision := &bridge.Signed{}
 	if signed := carried.answer(); signed == nil || proto.Unmarshal(signed, decision) != nil {

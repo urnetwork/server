@@ -83,12 +83,17 @@ func (self *userBot1VariantJourney) open(ctx context.Context, t testing.TB, phon
 		"tools": []string{"read", userBot1Shell}})); err == nil || id != "" || !strings.Contains(err.Error(), sidecar.ErrHarnessToolOutsideProfile.Error()) {
 		t.Fatalf("the app started an agent with a shell: %v", err)
 	}
-	checkUserBotFileWorkspace(t, opened.workspace, false)
+	// on an island Dana's other agent has its workspace on this device already
+	held := userWorkspaces(t, userWorkspaceParent(t, core))
 	id, err := view.NewAgent(userBot4Json(t, map[string]any{"name": name, "model": computetest.ScriptedModelDefaultName, "tools": userBot1Tools()}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	opened.agent = userBotFileAgent(t, core, id)
+	opened.workspace = userAgentWorkspace(t, core, opened.agent.Id())
+	if only, err := userOneWorkspace(userWorkspaceParent(t, core), held...); err != nil || only != opened.workspace {
+		t.Fatalf("the app's agent didn't open one workspace of its own: %v", err)
+	}
 	opened.runId = opened.agent.Run().Id()
 	t.Cleanup(opened.agent.Close)
 	// this agent's events alone: on an island Dana's second agent works in the same app
@@ -172,9 +177,11 @@ func (self *userBot1VariantAgent) refuseHost(ctx context.Context, t testing.TB, 
 // Ends the run: its workspace goes, and reader's device opens every call and tool of it as the app showed them.
 func (self *userBot1VariantAgent) end(ctx context.Context, t testing.TB, reader *sidecar.Sidecar, write *sidecar.EvsFileInfo) {
 	t.Helper()
-	checkUserBotFileWorkspace(t, self.workspace, true)
+	if workspace := userAgentWorkspace(t, self.core, self.agent.Id()); workspace != self.workspace {
+		t.Fatalf("the run moved from %s to %s", self.workspace, workspace)
+	}
 	self.close(ctx, t)
-	checkUserBotFileWorkspace(t, self.workspace, false)
+	userWorkspaceGone(t, self.workspace)
 	if self.model.Remaining() != 0 {
 		t.Fatalf("the agent left %d turns of its script", self.model.Remaining())
 	}

@@ -188,13 +188,9 @@ func (self *parDesk) agent(t testing.TB, spec map[string]any) (sidecar.HarnessAg
 // The workspaces the laptop's agents hold now.
 func (self *parDesk) folders(t testing.TB) []string {
 	t.Helper()
-	entries, err := os.ReadDir(self.workspaces)
-	if err != nil {
-		t.Fatal(err)
-	}
 	names := []string{}
-	for _, entry := range entries {
-		names = append(names, entry.Name())
+	for _, workspace := range userWorkspaces(t, self.workspaces) {
+		names = append(names, filepath.Base(workspace))
 	}
 	return names
 }
@@ -205,9 +201,7 @@ func (self *parDesk) close(t testing.TB, agent sidecar.HarnessAgent, workspace s
 	if err := self.view.Close(agent.Id().String()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(workspace); !os.IsNotExist(err) {
-		t.Fatalf("the closed agent %s left its workspace: %v", agent.Name(), err)
-	}
+	userWorkspaceGone(t, workspace)
 }
 
 // Every line the desktop app was shown and the case has not read yet. The app takes each as it comes, so a case that is busy

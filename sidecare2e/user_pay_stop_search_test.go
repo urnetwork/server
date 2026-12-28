@@ -314,7 +314,7 @@ func newUserPay7Payer(ctx context.Context, world *directComputeWorld) *userPay7P
 	return self
 }
 
-// Adds search's price to the newest catalog.
+// Adds search's price to the newest catalog and passes the gateway's gate.
 func (self *userPay7Payer) publishPrice(ctx context.Context) {
 	t := self.t
 	t.Helper()
@@ -322,6 +322,7 @@ func (self *userPay7Payer) publishPrice(ctx context.Context) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	passUserSearchGate(t, ctx, db, self.world.clock.Now())
 	store := computeservice.NewComputeCatalogStore(db, self.world.settings.Broker)
 	versions, err := store.Newest(ctx, 1)
 	if err != nil || len(versions) != 1 {

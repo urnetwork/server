@@ -1,11 +1,12 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// BOT-2's child that loops on messages: it writes to the lead that launched it, and each answers the other for as long
-// as it is woken. The wake limit ends it, with nothing lost and nobody asked.
+// BOT-2's child that would loop on messages: it writes to the lead that launched it, and each answers whatever it reads.
+// Neither's message starts a turn of the other, so no loop begins, with nothing lost and nobody asked.
 package sidecare2e
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -34,8 +35,8 @@ func (self *userBot2Pair) Generate(ctx context.Context, call *sidecar.InferCall,
 	return self.child.Generate(ctx, call, emit)
 }
 
-// The lead launches a child that asks it about a date. Each answer wakes the other until the wake limit, where the
-// child's next message waits in the lead's inbox, both are idle, and the lead's status says why.
+// The lead launches a child that asks it about a date. The lead answers in a turn of its own or at Dana's word, and there it
+// ends (owner decision 1477): the answer waits in the child's inbox, and both are idle.
 func TestE2eUserBot2ChildLoop(t *testing.T) {
 	run := newUserVariantRun(t, "BOT-2", "default")
 	closing := newCaseClose(t, "BOT-2", nil)
@@ -49,7 +50,6 @@ func TestE2eUserBot2ChildLoop(t *testing.T) {
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
 		defer cancel()
 		network, err := world.AddNetwork(ctx, "dana-child-loop", 1, func(_ string, settings *sidecar.SidecarSettings) {
-			settings.Skill.MaxWakesPerSender = userBot3TalkWakes
 			settings.Skill.WatchPassMinInterval = 50 * time.Millisecond
 			settings.Skill.StatusMinInterval = time.Second
 		})
@@ -91,7 +91,7 @@ func TestE2eUserBot2ChildLoop(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		disturbed := run.Disturb(t, world, 0, 1, userLostPush(1+int(run.Seed%userBot3TalkWakes), leadCard.Card.AgentRepo))
+		disturbed := run.Disturb(t, world, 0, 1, userLostPush(1+int(run.Seed%2), leadCard.Card.AgentRepo))
 		child, err := harness.Launch(ctx, lead.Id(), &sidecar.HarnessLaunchSpec{
 			Name: userBot2LoopChild, Model: computetest.ScriptedModelDefaultName, Instructions: userBot3Ask, Tools: tools,
 		})
@@ -100,34 +100,52 @@ func TestE2eUserBot2ChildLoop(t *testing.T) {
 		}
 		defer child.Close()
 
-		// the child wrote first, so the limit holds its third message from the lead
-		var waiting []*sidecar.AgentMessageRead
-		awaitPassiveVaultT3(t, ctx, "the wake limit to hold the child's message", func(ctx context.Context) (bool, error) {
-			waiting, err = client.Untaken(ctx, &sidecar.AgentUntakenArgs{Agent: userBot2LoopLead})
-			return len(waiting) == 1 && pair.child.sentCount() == userBot3TalkWakes+1 && !lead.Running() && !child.Running(), err
-		})
-		disturbed()
-		if waiting[0].Message.Seq != 2*userBot3TalkWakes+1 || waiting[0].Trust.Class != sidecar.AgentMessageTrustMemberRun ||
-			pair.lead.sentCount() != userBot3TalkWakes {
-			t.Fatalf("the loop stopped at message %d of trust %s, the lead having sent %d", waiting[0].Message.Seq, waiting[0].Trust.Class, pair.lead.sentCount())
-		}
-		awaitPassiveVaultT3(t, ctx, "the wake limit in the lead's status", func(ctx context.Context) (bool, error) {
-			read, err := client.Status(ctx, userBot2LoopLead)
-			if err != nil {
+		// the child's end starts a turn of the lead's, whose first request may be made before the child's message came. It is
+		// answered at Dana's word then
+		awaitPassiveVaultT3(t, ctx, "the lead's answer to the child", func(ctx context.Context) (bool, error) {
+			if pair.child.sentCount() == 0 || lead.Running() || child.Running() {
+				return false, nil
+			}
+			if pair.lead.sentCount() == 1 {
+				return true, nil
+			}
+			if err := lead.Prompt(ctx, userBot3AskNext, nil); !errors.Is(err, sidecar.ErrHarnessAgentRunning) {
 				return false, err
 			}
-			return read != nil && read.Status != nil && read.Status.Activity == userBot3LimitedActivity, nil
+			return false, nil
 		})
+		var waiting []*sidecar.AgentMessageRead
+		awaitPassiveVaultT3(t, ctx, "the lead's answer in the child's inbox", func(ctx context.Context) (bool, error) {
+			waiting, err = client.Untaken(ctx, &sidecar.AgentUntakenArgs{Agent: userBot2LoopChild})
+			return len(waiting) == 1, err
+		})
+		disturbed()
+		if waiting[0].Message.Seq != 2 || waiting[0].Trust.Class != sidecar.AgentMessageTrustMemberRun {
+			t.Fatalf("message %d of trust %s waits for the child", waiting[0].Message.Seq, waiting[0].Trust.Class)
+		}
+		// Dana's word to the lead, with nothing new to read, gives the child's inbox the time of a turn
+		if err := lead.Prompt(ctx, userBot3AskNext, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := lead.WaitForIdle(ctx); err != nil {
+			t.Fatal(err)
+		}
+		left, err := client.Untaken(ctx, &sidecar.AgentUntakenArgs{Agent: userBot2LoopLead})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(left) != 0 || lead.Running() || child.Running() || pair.lead.sentCount() != 1 || pair.child.sentCount() != 1 {
+			t.Fatalf("the two went on without Dana: %d messages wait for the lead, which sent %d, and the child sent %d",
+				len(left), pair.lead.sentCount(), pair.child.sentCount())
+		}
 		if lead.Run().Tainted() || child.Run().Tainted() || len(harness.Agents()) != 2 {
 			t.Fatal("the loop tainted a run or launched another agent")
 		}
 		const sent = "message of the loop"
 		effects := closing.Effects()
 		// as each side's model numbers what it sends
-		for name, count := range map[string]int{userBot2LoopLead: userBot3TalkWakes, userBot2LoopChild: userBot3TalkWakes + 1} {
-			for number := range count {
-				effects.Did(sent, fmt.Sprintf("%s: What about the %dth?", name, number+1))
-			}
+		for _, name := range []string{userBot2LoopLead, userBot2LoopChild} {
+			effects.Did(sent, fmt.Sprintf("%s: What about the %dth?", name, 1))
 		}
 		effects.Read(sent, func(ctx context.Context) ([]string, error) {
 			inbox, err := client.PersonInbox(ctx, &sidecar.AgentPersonInboxArgs{Thread: waiting[0].Message.Thread.String()})

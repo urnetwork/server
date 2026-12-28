@@ -327,7 +327,7 @@ func (self *cache21Desk) close(agent sidecar.HarnessAgent) {
 	if err := self.view.Close(agent.Id().String()); err != nil {
 		self.t.Fatalf("close %s: %v", agent.Name(), err)
 	}
-	checkUserBotFileWorkspace(self.t, self.workspaces, false)
+	checkUserBotFileWorkspace(self.t, userWorkspaceParent(self.t, self.device.Sidecar()), false)
 }
 
 // The shared close of a CACHE case (INTEGRATION.md 10.3), made after its scheduled leg is read and before everything

@@ -272,6 +272,7 @@ func openPay3WalletLocalHarness(ctx context.Context, t testing.TB, device *sidec
 	}
 	workspace := t.TempDir()
 	harness.SetHost(userBotFileWorkspace(workspace))
+	workspace = userWorkspaceParent(t, device)
 	agent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{
 		Name: "pay3-local-checklist", Model: computetest.ScriptedModelDefaultName, Tools: []string{sidecar.AgentToolWorkPlan, "read", "write"},
 	})

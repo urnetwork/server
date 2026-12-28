@@ -422,11 +422,11 @@ func TestE2eUserPar10(t *testing.T) {
 		long := func(name string, body func(ctx context.Context, t testing.TB, stack *parStack, task *parLongTask, directory string)) {
 			task := parPhoneTask(t, stack, view, events, name)
 			task.schedule = run
-			body(ctx, t, stack, task, checkUserBotFileWorkspace(t, parent, true))
+			body(ctx, t, stack, task, userAgentWorkspace(t, stack.phone.app.Core(), task.agent.Id()))
 			if err := view.Close(task.agent.Id().String()); err != nil {
 				t.Fatal(err)
 			}
-			checkUserBotFileWorkspace(t, parent, false)
+			checkUserBotFileWorkspace(t, userWorkspaceParent(t, stack.phone.app.Core()), false)
 		}
 		long("ahead", parSummaryAhead)
 		long("held", parSummaryHeld)

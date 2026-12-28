@@ -129,7 +129,7 @@ func approveUserDayTeamShare(ctx context.Context, t testing.TB, sharing *ItBridg
 	}) {
 		t.Fatal("the confirming device did not open the original signed request in its Team stream")
 	}
-	if err := approver.Decide(approvalCtx, pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove},
+	if err := approver.Decide(approvalCtx, pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: displayed.RequestSha256},
 		sidecar.SidecarActConfirmed, nil); err != nil {
 		t.Fatalf("confirm Ana's displayed demo grant: %v", err)
 	}

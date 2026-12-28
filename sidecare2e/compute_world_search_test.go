@@ -215,7 +215,8 @@ func (self *computeSearchWorld) signPolicy() {
 	self.fakePolicy, self.policy, self.tickets = fakePolicy, signed, tickets
 }
 
-// Publishes a catalog whose search section prices every mode alike, through the broker's own store.
+// Publishes a catalog whose search section prices every mode alike, through the broker's own store, and records that the
+// gateway's gate passed, as an operator does: a broker admits an engine's searches only after that.
 func (self *computeSearchWorld) publishCatalog(ctx context.Context) {
 	self.t.Helper()
 	section := &protocol.WebSearchCatalogSection{}
@@ -233,6 +234,7 @@ func (self *computeSearchWorld) publishCatalog(ctx context.Context) {
 		self.t.Fatal(err)
 	}
 	now := self.clock.Now()
+	passUserSearchGate(self.t, ctx, db, now)
 	err = computeservice.NewComputeCatalogStore(db, nil).Publish(ctx, &computeservice.ComputeCatalogVersion{
 		Version: 1, PublishedTime: now, ExposureTime: now,
 		Answer: &protocol.InferCatalogAnswer{Version: 1, PublishedMs: now.UnixMilli(), Sections: []*protocol.InferCatalogSection{

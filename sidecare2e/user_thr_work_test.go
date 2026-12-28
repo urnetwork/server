@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -166,18 +165,7 @@ type thrWorkAgent struct {
 // Opens an agent in the laptop's app and finds the folder that opening it made.
 func openThrWorkAgent(t testing.TB, desk *dueDesk, name, model string, tools []string) *thrWorkAgent {
 	t.Helper()
-	folders := func() []string {
-		entries, err := os.ReadDir(desk.workspace)
-		if err != nil {
-			t.Fatal(err)
-		}
-		names := []string{}
-		for _, entry := range entries {
-			names = append(names, entry.Name())
-		}
-		return names
-	}
-	before := folders()
+	before := userWorkspaces(t, desk.workspace)
 	spec, err := json.Marshal(map[string]any{"name": name, "model": model, "tools": tools})
 	if err != nil {
 		t.Fatal(err)
@@ -194,11 +182,11 @@ func openThrWorkAgent(t testing.TB, desk *dueDesk, name, model string, tools []s
 	if !ok {
 		t.Fatalf("the laptop holds no agent %s", name)
 	}
-	made := slices.DeleteFunc(folders(), func(folder string) bool { return slices.Contains(before, folder) })
-	if len(made) != 1 {
-		t.Fatalf("opening %s made the folders %v, not one", name, made)
+	made, err := userOneWorkspace(desk.workspace, before...)
+	if err != nil {
+		t.Fatalf("opening %s made %v", name, err)
 	}
-	return &thrWorkAgent{desk: desk, id: id, agent: agent, role: desk.role(model), folder: filepath.Join(desk.workspace, made[0])}
+	return &thrWorkAgent{desk: desk, id: id, agent: agent, role: desk.role(model), folder: made}
 }
 
 // The sheet an app shows for one act on a thread, and the choice that confirms it. Anything the person cannot act on is an

@@ -98,7 +98,7 @@ func (self *dueDesk) decide(ctx context.Context, t testing.TB, text, decision st
 	}
 	self.keepsText(due26Phone, due26CardView, shown.Text)
 	s12SdkResult(ctx, t, decision+" on Dana's phone", func(callback sdk.SidecarResultCallback) {
-		approvals.Decide(shown.ApprovalId, decision, callback)
+		userDecideShown(approvals, shown, decision, callback)
 	})
 	if err := self.phoneRecord.Flush(ctx); err != nil {
 		t.Fatal(err)

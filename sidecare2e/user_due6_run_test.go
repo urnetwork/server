@@ -491,15 +491,7 @@ func (self *due6Desk) watch(t testing.TB, id, name string) *due6Run {
 // The agents' folders on the laptop so far.
 func (self *due6Desk) folders(t testing.TB) []string {
 	t.Helper()
-	entries, err := os.ReadDir(self.folder)
-	if err != nil {
-		t.Fatal(err)
-	}
-	folders := []string{}
-	for _, entry := range entries {
-		folders = append(folders, filepath.Join(self.folder, entry.Name()))
-	}
-	return folders
+	return userWorkspaces(t, self.folder)
 }
 
 // Puts a file in the agent's folder before it starts, as the person's own.

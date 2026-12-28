@@ -205,13 +205,14 @@ func TestE2eSafe1FetchWithRecordedVerdict(t *testing.T) {
 		}
 		approver = approver.ForHost(sidecar.ApprovalHostAppLocal)
 		items, err := approver.Pending(ctx)
-		if err != nil || !slices.ContainsFunc(items, func(item *sidecar.SidecarRequestItem) bool {
+		index := slices.IndexFunc(items, func(item *sidecar.SidecarRequestItem) bool {
 			return item.ApprovalId == request.ApprovalId() && item.Channel == protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE &&
 				item.Render != nil && item.Render.Whole() && strings.Contains(item.Render.Meaning, url)
-		}) {
+		})
+		if err != nil || index < 0 {
 			t.Fatalf("the person's phone did not show the exact fetch for review: %v", err)
 		}
-		if err := approver.Decide(ctx, request.ApprovalId(), &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove},
+		if err := approver.Decide(ctx, request.ApprovalId(), &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: items[index].RequestSha256},
 			sidecar.SidecarActConfirmed, nil); err != nil {
 			t.Fatalf("the person approves the fetch on the phone: %v", err)
 		}

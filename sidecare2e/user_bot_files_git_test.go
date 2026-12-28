@@ -229,6 +229,10 @@ func userBot1Sockets(t testing.TB) []string {
 			if index == 0 || len(fields) < 4 || strings.HasPrefix(protocol, "tcp") && fields[3] != listening {
 				continue
 			}
+			if _, port, _ := strings.Cut(fields[2], ":"); strings.HasPrefix(protocol, "udp") && port != "0000" {
+				// a datagram socket with a peer takes nothing from anybody else: a client's, as a name's lookup has
+				continue
+			}
 			sockets = append(sockets, protocol+" "+fields[1])
 		}
 	}

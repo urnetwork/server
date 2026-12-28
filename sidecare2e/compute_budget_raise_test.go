@@ -328,7 +328,7 @@ func (self *computeBudgetApproval) answer(ctx context.Context, approvalId sideca
 	if item.Render.Summary != summary || !slices.Contains(item.Decisions, decision) {
 		t.Fatal("the second device did not render the private summary for approval")
 	}
-	if err := self.approvals.Decide(ctx, approvalId, &sidecar.SidecarRequestDecision{Decision: decision}, sidecar.SidecarActConfirmed, nil); err != nil {
+	if err := self.approvals.Decide(ctx, approvalId, &sidecar.SidecarRequestDecision{Decision: decision, RequestSha256: item.RequestSha256}, sidecar.SidecarActConfirmed, nil); err != nil {
 		t.Fatalf("second device %s budget raise: %v", decision, err)
 	}
 	self.deliver(ctx)

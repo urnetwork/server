@@ -213,7 +213,7 @@ func (self *due23Case) copyNames(t testing.TB) []string {
 
 // The writers' workspaces on the depot.
 func (self *due23Case) workspaces(t testing.TB) []string {
-	entries, err := os.ReadDir(self.depot.workspaces)
+	workspaces, err := userWorkspacesIn(self.depot.workspaces)
 	if err != nil {
 		t.Errorf("read the depot's workspaces: %v", err)
 		return nil
@@ -221,9 +221,9 @@ func (self *due23Case) workspaces(t testing.TB) []string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	var names []string
-	for _, entry := range entries {
-		if !self.kept[entry.Name()] {
-			names = append(names, entry.Name())
+	for _, workspace := range workspaces {
+		if name := filepath.Base(workspace); !self.kept[name] {
+			names = append(names, name)
 		}
 	}
 	return names
@@ -352,7 +352,7 @@ func TestE2eUserDue23(t *testing.T) {
 			sample.Volumes[0].Free = max(0, self.free-held)
 		})
 		desk := self.laptop.openDesk(ctx, t, "due23")
-		self.app = newDueHostView(t, "laptop", desk.app)
+		self.app = newDueDeskView(t, "laptop", desk)
 		self.app.registerKey(t)
 		desk.skipReview(ctx, t)
 		world.links.join(t, self.laptop.device.Sidecar())
@@ -814,7 +814,7 @@ func (self *due23Case) checkCopies(ctx context.Context, t testing.TB, private fu
 	}
 	// The run's end gives back the two copies that were never merged. Her
 	// laptop only shows the run, so Dana closes it on the depot.
-	depot := newDueHostView(t, "depot", self.depot.openDesk(ctx, t, "due23-depot").app)
+	depot := newDueDeskView(t, "depot", self.depot.openDesk(ctx, t, "due23-depot"))
 	if err := depot.view.Close(lead.Id().String()); err != nil {
 		t.Fatalf("close the writers' agent: %v", err)
 	}

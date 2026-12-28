@@ -400,7 +400,7 @@ func (self *userTeam3Qualification) verifyApproverRestart(ctx context.Context, t
 		t.Fatal("the stopped SDK app still exposed working approvals")
 	}
 	callback, result := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)
-	approvals.Decide(pending.ApprovalId, sdk.SidecarDecisionApprove, callback)
+	userDecideShown(approvals, pending, sdk.SidecarDecisionApprove, callback)
 	select {
 	case answer := <-result:
 		if answer.Error != nil || answer.Result == nil || answer.Result.Ok || answer.Result.Code != sdk.SidecarCodeUnavailable {
@@ -685,7 +685,7 @@ func userTeam3ApproveMember(ctx context.Context, t testing.TB, approvals *sdk.Si
 		t.Fatalf("Ben's consented phone could not approve %s", name)
 	}
 	s12SdkResult(ctx, t, "approve "+name, func(callback sdk.SidecarResultCallback) {
-		approvals.Decide(item.ApprovalId, sdk.SidecarDecisionApprove, callback)
+		userDecideShown(approvals, item, sdk.SidecarDecisionApprove, callback)
 	})
 }
 

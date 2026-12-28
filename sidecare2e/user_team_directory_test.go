@@ -278,7 +278,7 @@ func TestE2eUserTeam6(t *testing.T) {
 		closing.Screens().Showed("the admin's phone", "Ben's request", string(shownRequest))
 		closing.Screens().Says("the admin's phone", "Ben's request", team6Reason, `"access":"reader"`)
 		s12SdkResult(ctx, t, "approve Ben's private repo read on the phone", func(callback sdk.SidecarResultCallback) {
-			approvals.Decide(offered.ApprovalId, sdk.SidecarDecisionApprove, callback)
+			userDecideShown(approvals, offered, sdk.SidecarDecisionApprove, callback)
 		})
 		published := awaitUserTeam6DecisionNotice(ctx, t, adminDirectory, pending, sidecar.DirectoryRequestApproved)
 		readUserTeam6Notice(ctx, t, adminCore.EvsClient(), team.DirectoryId(), published, adminId)

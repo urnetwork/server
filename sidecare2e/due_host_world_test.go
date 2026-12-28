@@ -319,6 +319,9 @@ type dueHostDesk struct {
 	cli *userGatewayCli
 	// The host's daemon, for a case that serves more from it.
 	daemon *sidecar.Daemon
+	// Whose computer it is, and its own unlock with them at it.
+	memberId sidecar.Id
+	unlock   *userDeskUnlock
 }
 
 // Start the daemon `ur daemon` runs for this device, then open both surfaces.
@@ -347,6 +350,17 @@ func (self *dueHostDevice) openDesk(ctx context.Context, t testing.TB, instance 
 		t.Fatal(err)
 	}
 	core := self.device.Sidecar()
+	memberId, ok := core.OwnMemberId()
+	if !ok {
+		t.Fatalf("the %s is nobody's yet", self.name)
+	}
+	unlock := &userDeskUnlock{}
+	daemon.SetPersonUnlock(unlock)
+	t.Cleanup(func() {
+		if unasked := unlock.unasked(); len(unasked) != 0 {
+			t.Errorf("the %s asked its person to unlock it for what they had not done: %q", self.name, unasked)
+		}
+	})
 	if err := daemon.AddSidecar(core.Identity().NetworkId, core); err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +385,7 @@ func (self *dueHostDevice) openDesk(ctx context.Context, t testing.TB, instance 
 		t.Fatal(err)
 	}
 	t.Cleanup(app.Close)
-	return &dueHostDesk{app: app, daemon: daemon, cli: &userGatewayCli{executable: executable, home: directory, instance: instance, env: []string{
+	return &dueHostDesk{app: app, daemon: daemon, memberId: memberId, unlock: unlock, cli: &userGatewayCli{executable: executable, home: directory, instance: instance, env: []string{
 		"HOME=" + directory, "XDG_RUNTIME_DIR=" + directory, "XDG_STATE_HOME=" + filepath.Join(directory, "state"),
 		"XDG_CONFIG_HOME=" + directory, "UR_INSTANCE=" + instance, "TERM=dumb",
 	}}}
@@ -430,11 +444,21 @@ type dueHostView struct {
 	view *sdk.SidecarHarness
 	// The device's own signed replica of the vault, where it holds one.
 	record *sidecar.SidecarRecord
+	// The computer the app is attached to, nil for an app that is its own device.
+	desk *dueHostDesk
 
 	stateLock sync.Mutex
 	events    []*sidecar.HarnessEvent
 	invalid   error
 	changed   chan struct{}
+}
+
+// newDueHostView for the app of a computer.
+func newDueDeskView(t testing.TB, name string, desk *dueHostDesk) *dueHostView {
+	t.Helper()
+	view := newDueHostView(t, name, desk.app)
+	view.desk = desk
+	return view
 }
 
 // Open the app's Harness and listen before anything runs.
@@ -892,11 +916,17 @@ func (self *dueHostView) attach(ctx context.Context, t testing.TB, host *dueHost
 }
 
 // Open the private control link to one of Dana's other hosts and show here
-// everything its agents do.
+// everything its agents do. An app on a computer opens it in Dana's name, and
+// the first time she unlocks the computer for it.
 func (self *dueHostView) manage(t testing.TB, host *dueHostDevice) string {
 	t.Helper()
 	name := "device:" + host.id().String()
-	if err := self.view.Manage(name); err != nil {
+	open := func() error { return self.view.Manage(name) }
+	if self.desk != nil {
+		open = func() error { return self.view.ManageForMember(self.desk.memberId.String(), name) }
+		defer self.desk.unlock.opens(host.id())()
+	}
+	if err := open(); err != nil {
 		t.Fatalf("manage the %s from the %s: %v", host.name, self.name, err)
 	}
 	if err := self.view.Watch(name, `{"level":"all"}`); err != nil {

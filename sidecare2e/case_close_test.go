@@ -410,6 +410,12 @@ func (self *caseClose) listenServices(t testing.TB) {
 		sidecartest.CaseSurpriseError, `no (Pro )?data amount configured `, 0, 64); err != nil {
 		t.Fatal(err)
 	}
+	// said as the compute block starts, so as often as the case starts one. A world that sells web searches gives its block
+	// the file, whose instance the block's log would name
+	if err := surprises.Expect("the case's world sells no web searches, so its compute block has no second Redis to admit them by",
+		sidecartest.CaseSurpriseError, `\[compute\]web searches are refused and everything else is served: .*: the vault holds no redis-compute-admissions\.yml$`, 0, 16); err != nil {
+		t.Fatal(err)
+	}
 	surprises.Collect(func(ctx context.Context) error {
 		log, err := self.readServiceLog()
 		if err != nil {

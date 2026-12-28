@@ -203,11 +203,17 @@ def pinned_build(host, part, where, name, package, *words):
     return path
 
 
+def pinned_ur(host, part, tree, *words):
+    """Builds the ur of a pinned tree, whose program an older tree has in cli itself and a newer one in cli/ur."""
+    commands = tree / "sidecar/cli"
+    return pinned_build(host, part, commands, "ur", "./ur" if (commands / "ur").is_dir() else ".", *words)
+
+
 def pinned_release(host, part, leg):
     """LIFE-6's evs and ur of one of the two releases that a rollout goes between."""
     tree, word = pinned_tree(host, part, leg), leg.upper()
     evs = pinned_build(host, part, tree / "server", "evs", "./cli/evs")
-    ur = pinned_build(host, part, tree / "sidecar/cli", "ur", ".")
+    ur = pinned_ur(host, part, tree)
     shutil.rmtree(tree)
     return {f"UR_LIFE6_EVS_{word}_BINARY": evs, f"UR_LIFE6_EVS_{word}_SHA256": worker.sha256(evs), f"UR_LIFE6_{word}_BINARY": ur}
 
@@ -226,7 +232,7 @@ def before_format(host, part):
     table.write_text(json.dumps(table_of_release(*(json.loads(path.read_text(encoding="utf-8")) for path in (HOST_TABLE, own))), indent=2),
                      encoding="utf-8")
     overlay.write_text(json.dumps({"Replace": {str(own): str(table)}}), encoding="utf-8")
-    ur = pinned_build(host, part, tree / "sidecar/cli", "ur", ".", "-overlay", overlay)
+    ur = pinned_ur(host, part, tree, "-overlay", overlay)
     if table.read_bytes() not in ur.read_bytes():
         raise LeftOut(f"{ur} was built without {table}")
     shutil.rmtree(tree)

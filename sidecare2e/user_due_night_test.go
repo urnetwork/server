@@ -49,7 +49,7 @@ func (self *dueStack) openNight(ctx context.Context, t testing.TB) (*dueNight, f
 	harness.SetHost(userBotFileWorkspace(night.folder))
 	home := t.TempDir()
 	daemon, err := sidecar.NewDaemon(ctx, &sidecar.DaemonSettings{Instance: "due-night", Home: home, StateDirectory: home, Version: sidecar.Version,
-		SocketPath: filepath.Join(home, "night.sock"), Local: sidecar.DefaultSidecarSettings().LocalSettings})
+		SocketPath: filepath.Join(home, "ur", "night.sock"), Local: sidecar.DefaultSidecarSettings().LocalSettings})
 	if err != nil {
 		t.Fatal(err)
 	}

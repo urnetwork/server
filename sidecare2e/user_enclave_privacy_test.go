@@ -499,7 +499,7 @@ func checkUserEnc3CrossingConsent(ctx context.Context, t testing.TB, world *Worl
 		!strings.Contains(item.Render.Text(), command) || strings.Contains(item.Render.Text(), privateMarker) {
 		t.Fatal("the phone did not show the complete crossing and its private data counts")
 	}
-	if err := approver.Decide(ctx, item.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove},
+	if err := approver.Decide(ctx, item.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: item.RequestSha256},
 		sidecar.SidecarActConfirmed, nil); err != nil {
 		t.Fatalf("Dana confirms the crossing from her phone: %v", err)
 	}
