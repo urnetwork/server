@@ -118,6 +118,8 @@ func runBesideUploads(t *testing.T, uploadCount int, run func(t testing.TB, fixt
 		defer uploads.Wait()
 		defer cancel()
 		_, firstUp := phoneLinkSnapshots(t, fixture)
+		app := fixture.appTun.Stats().TCP
+		firstSent, firstAgain, firstTimeouts := app.SegmentsSent.Value(), app.Retransmits.Value(), app.Timeouts.Value()
 		uploadStartTime := time.Now()
 		run(t, fixture, clientTls)
 		uploadTime := time.Since(uploadStartTime)
@@ -133,6 +135,8 @@ func runBesideUploads(t *testing.T, uploadCount int, run func(t testing.TB, fixt
 		t.Logf("%d uploads at %.1f Mbit/s up handed over %.2f Mbit/s, a piece waited %v at most; the phone's link carried %.2f Mbit/s and dropped %d packets",
 			uploadCount, float64(upBitRate)/1e6, float64(sentByteCount)*8/uploadTime.Seconds()/1e6, time.Duration(longestWait.Load()).Round(time.Millisecond),
 			float64(up.DeliveredByteCount-firstUp.DeliveredByteCount)*8/uploadTime.Seconds()/1e6, up.QueueDropPacketCount-firstUp.QueueDropPacketCount)
+		t.Logf("the apps' connections sent %d segments, %d of them again, and had %d timeouts",
+			app.SegmentsSent.Value()-firstSent, app.Retransmits.Value()-firstAgain, app.Timeouts.Value()-firstTimeouts)
 	})
 }
 

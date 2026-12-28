@@ -261,6 +261,10 @@ func (self *syntheticFastNativeFixture) startDeviceProcess(t testing.TB, process
 	tunSettings := self.applicationTunSettings(defaultTunResourceProfile())
 	// the device's process gets its packets with the window lowered to Linux's
 	tunSettings.TcpReceiveBuffer = linuxReceiveWindowBuffer()
+	// An app of a phone sends with cubic. With the stack's own choice, reno, which
+	// grows by one packet a round trip after a timeout, what shares a slow link with
+	// an upload looks faster than it is.
+	tunSettings.TcpCongestionControl = "cubic"
 	appTun, err := clientconnect.CreateTun(self.ctx, tunSettings)
 	if err != nil {
 		return err
