@@ -579,7 +579,12 @@ type ExchangeSettings struct {
 
 	// ResidentIdleTimeout time.Duration
 	ForwardIdleTimeout time.Duration
-	ControlMinTimeout  time.Duration
+	// How often a forward of a sidecar's client hands on what it carried
+	// (resident_forward_carried.go), and at most how long it waits between two
+	// questions about a pair that no contract counts.
+	ForwardCarriedInterval    time.Duration
+	ForwardCarriedMaxInterval time.Duration
+	ControlMinTimeout         time.Duration
 
 	ExchangeConnectTimeout             time.Duration
 	ExchangePingTimeout                time.Duration
@@ -874,8 +879,10 @@ func DefaultExchangeSettingsWithBufferSize(bufferSize int) *ExchangeSettings {
 		// Most forwards end as an idle tail, holding a socket, goroutines and
 		// buffers after their last payload. A forward that resumes later
 		// redials, which costs one resident lookup and a handshake.
-		ForwardIdleTimeout: 3 * time.Minute,
-		ControlMinTimeout:  5 * time.Millisecond,
+		ForwardIdleTimeout:        3 * time.Minute,
+		ForwardCarriedInterval:    2 * time.Second,
+		ForwardCarriedMaxInterval: 30 * time.Second,
+		ControlMinTimeout:         5 * time.Millisecond,
 
 		ExchangeConnectTimeout: 15 * time.Second,
 		// An exchange ping only keeps the peer's read deadline and the
@@ -5063,6 +5070,12 @@ type ResidentForward struct {
 	socketHost          atomic.Pointer[string]
 	socketByteCount     atomic.Uint64
 	socketByteCountSeen atomic.Uint64
+
+	// What the forward took since its sum was last handed on, for a sidecar's
+	// client as the source (resident_forward_carried.go). Set before the
+	// forward is published, then read only.
+	countsCarried    bool
+	carriedByteCount atomic.Int64
 }
 
 func NewResidentForward(
@@ -6363,6 +6376,7 @@ func (self *Resident) processClientForward(path connect.TransferPath, transferFr
 
 		// Build a new forward. No lock needed.
 		forward := NewResidentForward(self.ctx, self.exchange, destinationId)
+		forward.countsCarried = self.sidecarPushMarks.StrictExp
 		// Install before its worker can retire. A concurrent live candidate
 		// wins without starting any work for this unpublished candidate.
 		var replacedForward *ResidentForward
@@ -6416,6 +6430,11 @@ func (self *Resident) processClientForward(path connect.TransferPath, transferFr
 			defer residentForwardIdleWatchersGauge.Dec()
 			forward.runIdleWatcher(sourceId)
 		})
+		if forward.countsCarried {
+			go server.HandleError(func() {
+				forward.runCarriedCount(sourceId, model.AddRelayCarried)
+			})
+		}
 		if afterStarted := self.afterForwardWorkersStartedForTest; afterStarted != nil {
 			afterStarted(forward)
 		}
@@ -6452,10 +6471,12 @@ func (self *Resident) processClientForward(path connect.TransferPath, transferFr
 			return false
 		default:
 		}
+		frameByteCount := len(transferFrameBytes)
 		switch forward.send.trySend(transferFrameBytes) {
 		case messageQueueSent:
 			messageOwned = false
 			outputAccepted = true
+			forward.noteCarried(frameByteCount)
 			// Refused offers must not renew a full destination queue's idle
 			// allowance. Only an accepted payload is forward activity.
 			forward.UpdateActivity()
@@ -6472,6 +6493,7 @@ func (self *Resident) processClientForward(path connect.TransferPath, transferFr
 			case messageQueueSent:
 				messageOwned = false
 				outputAccepted = true
+				forward.noteCarried(frameByteCount)
 				forward.UpdateActivity()
 				return true
 			case messageQueueCanceled, messageQueueClosed:
