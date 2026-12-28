@@ -178,47 +178,48 @@ func TestComputePaygoRefundedInvoiceSellsOnAndAChargebackDoesNot(t *testing.T) {
 	})
 }
 
-// An unspent block's refund: before any invoice bills it, it is asked with its customer and no invoice; while an unpaid
-// invoice asks for the block nothing moves and nothing is asked; once that invoice is paid, it goes back on it.
-func TestSelfServeRefundOfAPaygoBlockFollowsItsInvoice(t *testing.T) {
+// A block isn't refundable on request (§9.12): not before an invoice bills it, not while its invoice is unpaid and not
+// once that is paid; nothing moves and Stripe is asked for nothing. Only the closure gives it back, on the invoice that
+// was paid.
+func TestPaygoBlockGoesBackWithTheClosureAlone(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
 		registerComputeT3Refunds()
+		computeT3PaygoRegister()
 		n, setup, meter := testPaygoNetworkOf(t3, false)
 		block := n.settings.PaygoBlockNanoUsd
-		refund := func(lotId server.Id) *controller.ComputeRefundLotAnswer {
+		n.spend(computeT3Usd(6))
+		n.paygoStep(meter)
+		blockId := n.paygoLots()[0]
+		refused := func(label string) {
 			t.Helper()
-			answer, err := controller.ComputeRefundLot(n.env, t3.ctx, n.settings, &controller.ComputeRefundLotRequest{NetworkId: n.networkId, LotId: lotId})
+			before := n.settled()
+			answer, err := controller.ComputeRefundLot(n.env, t3.ctx, n.settings, &controller.ComputeRefundLotRequest{NetworkId: n.networkId, LotId: blockId})
 			if err != nil {
 				t.Fatal(err)
 			}
-			return answer
+			if answer.Refunded || answer.Refusal != controller.ComputeRefundRefusalNotRefundable || n.settled() != before || n.remaining(blockId) != block {
+				t.Fatalf("%s: %+v, settled %d of %d, %d left of the block", label, answer, n.settled(), before, n.remaining(blockId))
+			}
+			if made, asked := computeT3Refunds.of(blockId); made != nil || asked != 0 {
+				t.Fatalf("%s: Stripe was asked %d times: %+v", label, asked, made)
+			}
 		}
-		n.spend(computeT3Usd(6))
-		n.paygoStep(meter)
-		first := n.paygoLots()[0]
-		if answer := refund(first); !answer.Refunded || answer.RefundedNanoUsd != block || n.settled() != computeT3Usd(4) {
-			t.Fatalf("an unbilled block: %+v, settled %d", answer, n.settled())
-		}
-		if made, _ := computeT3Refunds.of(first); made == nil || made.Block == nil || made.Block.CustomerId != setup.CustomerId || made.Block.InvoiceId != "" || made.Block.Paid || made.AmountCents != 500 {
-			t.Fatalf("the unbilled block's refund asked: %+v", made)
-		}
+		refused("an unbilled block")
 		n.clock.Advance(time.Minute)
-		n.paygoStep(meter)
-		second := n.paygoLots()[1]
-		n.paygoInvoice(setup, "in_both", 2, false, false)
-		before := n.settled()
-		if answer := refund(second); answer.Refusal != controller.ComputeRefundRefusalNotRefundable || n.settled() != before || n.remaining(second) != block {
-			t.Fatalf("a block its unpaid invoice asks for: %+v, settled %d", answer, n.settled())
+		invoiceId := "in_block_" + n.networkId.String()
+		n.paygoInvoice(setup, invoiceId, 1, false, false)
+		refused("a block its unpaid invoice asks for")
+		n.paygoInvoice(setup, invoiceId, 1, true, false)
+		refused("a paid block")
+
+		n.rebuild()
+		closed, err := controller.ComputeCloseNetwork(n.env, t3.ctx, n.settings, n.networkId, nil)
+		if err != nil || !closed.Closed || closed.RefundedNanoUsd != computeT3Usd(4)+block || closed.ForfeitedNanoUsd != 0 {
+			t.Fatalf("the closure: %+v %v", closed, err)
 		}
-		if made, _ := computeT3Refunds.of(second); made != nil {
-			t.Fatalf("an unpaid block's refund was asked: %+v", made)
-		}
-		n.paygoInvoice(setup, "in_both", 2, true, false)
-		if answer := refund(second); !answer.Refunded || answer.RefundedNanoUsd != block || n.settled() != before-block {
-			t.Fatalf("a paid block: %+v, settled %d", answer, n.settled())
-		}
-		if made, _ := computeT3Refunds.of(second); made == nil || made.Block == nil || !made.Block.Paid || made.Block.InvoiceId != "in_both" {
+		if made, _ := computeT3Refunds.of(blockId); made == nil || made.Block == nil || !made.Block.Paid || made.Block.InvoiceId != invoiceId ||
+			made.Block.CustomerId != setup.CustomerId || made.AmountCents != 500 || made.Reason != controller.ComputeRefundReasonClosure {
 			t.Fatalf("the paid block's refund asked: %+v", made)
 		}
 	})
@@ -253,8 +254,9 @@ func TestClosureEndsPayAsYouGoAndItsUnspentBlock(t *testing.T) {
 		if answer := closeAccount(person); answer.RefundedNanoUsd != computeT3Usd(9) || answer.ForfeitedNanoUsd != 0 {
 			t.Fatalf("a person's closure refunded %d and forfeited %d", answer.RefundedNanoUsd, answer.ForfeitedNanoUsd)
 		}
-		if made, _ := computeT3Refunds.of(blockId); made == nil || made.Block == nil || made.AmountCents != 500 || made.Reason != controller.ComputeRefundReasonClosure {
-			t.Fatalf("the block's refund: %+v", made)
+		if made, _ := computeT3Refunds.of(blockId); made == nil || made.Block == nil || made.Block.CustomerId != setup.CustomerId || made.Block.InvoiceId != "" ||
+			made.Block.Paid || made.AmountCents != 500 || made.Reason != controller.ComputeRefundReasonClosure {
+			t.Fatalf("the unbilled block's refund: %+v", made)
 		}
 		if person.paygo().State != model.ComputePaygoStateOff || computeT3PaygoMeter.endCount(setup.StripeSub) != 1 {
 			t.Fatalf("after the closure: %+v, ended %d times", person.paygo(), computeT3PaygoMeter.endCount(setup.StripeSub))
