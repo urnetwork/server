@@ -5,10 +5,22 @@ package sidecare2e
 
 import (
 	"context"
+	"testing"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 )
+
+// The api of a desktop app of the person's own, beside whatever else runs on space. OpenDesktopSidecar's app is hers while
+// its api is signed in as she is and closes with that sign-in, so it shares no api with another app of the case.
+func ownUserDesktopApi(t testing.TB, space *sdk.NetworkSpace) *sdk.Api {
+	t.Helper()
+	strategy := connect.DefaultClientStrategySettings()
+	strategy.EnableResilient = false
+	own := sdk.NewNetworkSpaceWithUrls(t.Context(), space.GetApiUrl(), space.GetPlatformUrl(), strategy)
+	t.Cleanup(own.Close)
+	return own.GetApi()
+}
 
 // Signs an app in to root's account as a person does, and answers the parent client that api registered for it. space's
 // api is left with the token it had.
