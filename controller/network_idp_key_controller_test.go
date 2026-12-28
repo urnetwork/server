@@ -338,21 +338,22 @@ func TestATeamsPublicKeysAddress(t *testing.T) {
 			}
 		}
 
+		// each caller from here on is of a subnet of its own, by which reads are counted
 		settings.AddressLimit = 3
 		for i := range 5 {
 			want := http.StatusOK
 			if settings.AddressLimit <= i {
 				want = http.StatusTooManyRequests
 			}
-			if limited := read(self.teamId.String(), "203.0.113.52:1"); limited.Code != want {
+			if limited := read(self.teamId.String(), "198.51.100.52:1"); limited.Code != want {
 				t.Fatalf("read %d answers %d, want %d", i+1, limited.Code, want)
 			}
 		}
-		connect.AssertEqual(t, read(self.teamId.String(), "203.0.113.53:1").Code, http.StatusOK)
+		connect.AssertEqual(t, read(self.teamId.String(), "192.0.2.53:1").Code, http.StatusOK)
 
 		if removed, _ := model.RemoveNetwork(self.ctx, self.teamId, nil); !removed {
 			t.Fatal("the team was not removed")
 		}
-		connect.AssertEqual(t, read(self.teamId.String(), "203.0.113.54:1").Code, http.StatusNotFound)
+		connect.AssertEqual(t, read(self.teamId.String(), "[2001:db8:54::1]:1").Code, http.StatusNotFound)
 	})
 }

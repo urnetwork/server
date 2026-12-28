@@ -64,8 +64,21 @@ func TestARoleChangesOnlyFromALandedEntry(t *testing.T) {
 		connect.AssertEqual(t, ok && access == NetworkMemberAccess{Role: NetworkMemberRoleAuditor}, true)
 	})
 
-	// the source: only the effects step updates a role or a right
-	writer := regexp.MustCompile(`(?is)UPDATE\s+network_member\s+SET[^;` + "`" + `]*\b(role|rights)\b`)
+	// the source: only the effects step updates a role or a right. What a
+	// statement sets counts, not whom its WHERE picks, and not a column set to
+	// itself, which gives its rows a new version alone
+	update := regexp.MustCompile(`(?is)UPDATE\s+network_member\s+SET\b([^;` + "`" + `]*)`)
+	where := regexp.MustCompile(`(?i)\bWHERE\b`)
+	itself := regexp.MustCompile(`(?i)\brole\s*=\s*role\b|\brights\s*=\s*rights\b`)
+	named := regexp.MustCompile(`(?i)\b(role|rights)\b`)
+	writes := func(src []byte) bool {
+		for _, match := range update.FindAllSubmatch(src, -1) {
+			if named.MatchString(itself.ReplaceAllString(where.Split(string(match[1]), 2)[0], "")) {
+				return true
+			}
+		}
+		return false
+	}
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +92,7 @@ func TestARoleChangesOnlyFromALandedEntry(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if writer.Match(src) {
+		if writes(src) {
 			writers = append(writers, file)
 		}
 	}
