@@ -109,12 +109,17 @@ func TestSidecarLimitsNameTheTeamsSeatsWhereAsked(t *testing.T) {
 		if err != nil || team.Error != nil {
 			t.Fatalf("the team: %v %+v", err, team)
 		}
+		startTime, endTime := server.NowUtc().Add(-24*time.Hour), server.NowUtc().Add(30*24*time.Hour)
 		server.Tx(ctx, func(tx server.PgTx) {
-			model.AddTeamSubscriptionInTx(ctx, tx, &model.TeamSubscription{
-				NetworkId: *team.NetworkId, SubscriptionId: "sub_synthetic_" + label, CustomerId: "cus_synthetic_" + label,
-				AnchorTime: server.NowUtc().AddDate(0, 0, 20), StartTime: server.NowUtc().Add(-24 * time.Hour),
-			})
+			_, err := model.AddTeamGrantInTx(ctx, tx, *team.NetworkId, startTime, endTime, 0)
+			server.Raise(err)
+			server.Raise(model.PutTeamSeatInTx(ctx, tx, &model.TeamSeat{
+				Market: model.SubscriptionMarketStripe, SubscriptionRef: "sub_synthetic_" + label, NetworkId: *team.NetworkId,
+				BaseSeatCount: 3, SeatCount: 3, NextSeatCount: 3, Renews: true,
+				StartTime: startTime, PeriodStartTime: startTime, PeriodEndTime: endTime,
+			}))
 		})
+		model.UpdateProNetwork(ctx, *team.NetworkId)
 		const asked = "/sidecar/limits?team_seats=true"
 		owner := testSidecarLimitsDevice(ctx, *team.NetworkId, userId, *team.MemberId, false)
 		status, limits, fields := testSidecarLimitsCallAt(t, ctx, owner, asked)
