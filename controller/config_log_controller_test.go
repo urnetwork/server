@@ -65,6 +65,7 @@ func TestConfigLogRoutesServeABoundFirstDevice(t *testing.T) {
 		}
 		world := sidecartest.NewConfigLogSuiteWorldFor(ctx, nil, sidecar.Id(clientSession.ByJwt.NetworkId), sidecar.Id(userId), sidecar.Id(keys.sidecarId))
 		installTestConfigLogSequencer(t, world.Clock())
+		holdTestConfigLog(t, ctx, clientSession.ByJwt.NetworkId)
 
 		signedHeader, rows, signedGenesis, configPushes := world.BaseOne()
 		base, err := NetworkConfigProjectionPublish(&NetworkConfigProjectionPublishArgs{SignedHeader: signedHeader, Rows: rows, Genesis: signedGenesis, ConfigPushes: configPushes}, clientSession)
@@ -107,6 +108,7 @@ func TestConfigLogBaseOneComesFromAnAppsSidecar(t *testing.T) {
 		}
 		world := sidecartest.NewConfigLogSuiteWorldFor(ctx, nil, sidecar.Id(networkId), sidecar.Id(userId), sidecar.Id(keys.sidecarId))
 		installTestConfigLogSequencer(t, world.Clock())
+		holdTestConfigLog(t, ctx, networkId)
 		signedHeader, rows, signedGenesis, configPushes := world.BaseOne()
 		publish := func() (*NetworkConfigPinResult, error) {
 			return NetworkConfigProjectionPublish(&NetworkConfigProjectionPublishArgs{SignedHeader: signedHeader, Rows: rows, Genesis: signedGenesis, ConfigPushes: configPushes}, childSession)
@@ -148,6 +150,7 @@ func TestConfigLogRoutesRefuseAnUnadmittedClient(t *testing.T) {
 
 		world := sidecartest.NewConfigLogSuiteWorldFor(ctx, nil, sidecar.Id(clientSession.ByJwt.NetworkId), sidecar.Id(userId), sidecar.NewId())
 		installTestConfigLogSequencer(t, world.Clock())
+		holdTestConfigLog(t, ctx, clientSession.ByJwt.NetworkId)
 
 		signedHeader, rows, signedGenesis, configPushes := world.BaseOne()
 		_, err := NetworkConfigProjectionPublish(&NetworkConfigProjectionPublishArgs{SignedHeader: signedHeader, Rows: rows, Genesis: signedGenesis, ConfigPushes: configPushes}, clientSession)

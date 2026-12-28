@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -15,25 +16,50 @@ import (
 	"github.com/urnetwork/server/task"
 )
 
-// An empty network can distinguish its first bootstrap from an unavailable
-// sequencer. Closing the host withdraws the log again.
-func TestApiProjectionOwnsAnEmptyNetworksLog(t *testing.T) {
-	host := sidecartest.NewFakeHost(t.Context(), nil, nil, nil, nil).ServiceHost()
-	closeViews, err := installApiProjection(t.Context(), host)
-	if err != nil {
+// Our servers hold the network's log whatever its plan, as where it came here before networks kept their own (owner
+// decisions 1188 and 1493). A binary that keeps no mark of that hosts every Pro network's log, so there the network
+// has a Pro balance.
+func holdTestConfigLog(t testing.TB, ctx context.Context, networkId server.Id) {
+	t.Helper()
+	if !server.SidecarMg2Linked() {
+		now := server.NowUtc()
+		model.AddTransferBalance(ctx, &model.TransferBalance{
+			NetworkId:             networkId,
+			StartTime:             now.Add(-time.Hour),
+			EndTime:               now.Add(30 * 24 * time.Hour),
+			StartBalanceByteCount: 1024,
+			BalanceByteCount:      1024,
+			Pro:                   true,
+		})
+		return
+	}
+	if err := model.Testing_HoldNetworkLog(ctx, networkId); err != nil {
 		t.Fatal(err)
 	}
-	client := session.NewLocalClientSession(t.Context(), "", nil)
-	defer client.Cancel()
-	client.ByJwt = session.NewByJwt(server.NewId(), server.NewId(), "test", false, false)
-	projection, err := NetworkConfigProjection(&NetworkConfigProjectionArgs{}, client)
-	closeViews()
-	if err != nil || projection == nil || len(projection.Genesis) != 0 || len(projection.Entries) != 0 || projection.More || projection.Tip != nil {
-		t.Fatalf("empty network projection: %+v, %v", projection, err)
-	}
-	if _, err := model.CurrentConfigLogSequencer(); err == nil {
-		t.Fatal("the closed host still serves a sequencer")
-	}
+}
+
+// An empty network whose log is ours to hold can distinguish its first bootstrap
+// from an unavailable sequencer. Closing the host withdraws the log again.
+func TestApiProjectionOwnsAnEmptyNetworksLog(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		client := session.NewLocalClientSession(t.Context(), "", nil)
+		defer client.Cancel()
+		client.ByJwt = session.NewByJwt(server.NewId(), server.NewId(), "test", false, false)
+		holdTestConfigLog(t, t.Context(), client.ByJwt.NetworkId)
+		host := sidecartest.NewFakeHost(t.Context(), nil, nil, nil, nil).ServiceHost()
+		closeViews, err := installApiProjection(t.Context(), host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		projection, err := NetworkConfigProjection(&NetworkConfigProjectionArgs{}, client)
+		closeViews()
+		if err != nil || projection == nil || len(projection.Genesis) != 0 || len(projection.Entries) != 0 || projection.More || projection.Tip != nil {
+			t.Fatalf("empty network projection: %+v, %v", projection, err)
+		}
+		if _, err := model.CurrentConfigLogSequencer(); err == nil {
+			t.Fatal("the closed host still serves a sequencer")
+		}
+	})
 }
 
 // The queue advances by whole-second blocks. Age only the synthetic issuer

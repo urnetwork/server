@@ -83,6 +83,7 @@ func testFeatureNetwork(t testing.TB, ctx context.Context, label string) (*sessi
 	}
 	world := sidecartest.NewConfigLogSuiteWorldFor(ctx, nil, sidecar.Id(clientSession.ByJwt.NetworkId), sidecar.Id(userId), sidecar.Id(keys.sidecarId))
 	installTestConfigLogSequencer(t, world.Clock())
+	holdTestConfigLog(t, ctx, clientSession.ByJwt.NetworkId)
 	signedHeader, rows, signedGenesis, configPushes := world.BaseOne()
 	base, err := NetworkConfigProjectionPublish(&NetworkConfigProjectionPublishArgs{SignedHeader: signedHeader, Rows: rows, Genesis: signedGenesis, ConfigPushes: configPushes}, clientSession)
 	if err != nil || base.N != 1 {
@@ -113,6 +114,7 @@ func TestConfigProjectionRefusesUnsupportedFeature(t *testing.T) {
 		}
 		world := sidecartest.NewConfigLogSuiteWorldFor(ctx, nil, sidecar.Id(clientSession.ByJwt.NetworkId), sidecar.Id(userId), sidecar.Id(keys.sidecarId))
 		installTestConfigLogSequencer(t, world.Clock())
+		holdTestConfigLog(t, ctx, clientSession.ByJwt.NetworkId)
 		baseOneHeader, baseOneRows, signedGenesis, configPushes := world.BaseOne()
 		genesisChain := bridge.GenesisChain(signedGenesis)
 		featureRows := testFeatureRows(t, baseOneRows, sidecar.AuthFeatureAgentRepos)

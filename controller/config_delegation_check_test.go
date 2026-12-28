@@ -87,6 +87,7 @@ func TestAForwardingDelegationsHostClientIsCheckedAtApi(t *testing.T) {
 		sidecarId := sidecar.Id(keys.sidecarId)
 		world := sidecartest.NewConfigLogSuiteWorldFor(ctx, nil, sidecar.Id(networkId), sidecar.Id(userId), sidecarId)
 		installTestConfigLogSequencer(t, world.Clock())
+		holdTestConfigLog(t, ctx, networkId)
 		signedHeader, rows, signedGenesis, configPushes := world.BaseOne()
 		base, err := NetworkConfigProjectionPublish(&NetworkConfigProjectionPublishArgs{SignedHeader: signedHeader, Rows: rows, Genesis: signedGenesis, ConfigPushes: configPushes}, sidecarSession)
 		if err != nil || base.N != 1 {

@@ -71,6 +71,7 @@ func newPreApprovedTestNet(t testing.TB, maxAdmits uint32) *preApprovedTestNet {
 	}
 	world := sidecartest.NewConfigLogSuiteWorldFor(ctx, nil, sidecar.Id(networkId), sidecar.Id(userId), sidecar.Id(keys.sidecarId))
 	installTestConfigLogSequencer(t, world.Clock())
+	holdTestConfigLog(t, ctx, networkId)
 	signedHeader, rows, signedGenesis, configPushes := world.BaseOne()
 	base, err := NetworkConfigProjectionPublish(&NetworkConfigProjectionPublishArgs{SignedHeader: signedHeader, Rows: rows, Genesis: signedGenesis, ConfigPushes: configPushes}, deviceSession)
 	if err != nil || base.N != 1 {

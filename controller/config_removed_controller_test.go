@@ -60,6 +60,7 @@ func TestARemovedDevicesRefusalNamesItsSignedRemovalAlone(t *testing.T) {
 		model.SetConfigLogSequencer(sequencer)
 		t.Cleanup(func() { model.SetConfigLogSequencer(nil) })
 		t.Cleanup(model.InstallSidecarRevStore(model.NewSidecarRevStore(cluster, nil, nil)))
+		holdTestConfigLog(t, ctx, networkId)
 		signedHeader, rows, signedGenesis, configPushes := world.BaseOne()
 		base, err := NetworkConfigProjectionPublish(&NetworkConfigProjectionPublishArgs{SignedHeader: signedHeader, Rows: rows, Genesis: signedGenesis, ConfigPushes: configPushes}, ownerSession)
 		if err != nil {
