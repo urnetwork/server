@@ -53,7 +53,6 @@ func (self *userParStack) killPhone(ctx context.Context, t testing.TB, laptop *o
 		t.Fatal(err)
 	}
 	command := exec.CommandContext(ctx, executable, "-test.run=^TestE2eUserOpen6$", "-test.timeout="+open6KillChildLimit.String())
-	command.SysProcAttr = daemonSession()
 	command.Env = append(os.Environ(), open6KillChildEnv+"="+strconv.Itoa(os.Getpid()))
 	output, err := os.Create(t.TempDir() + "/app.log")
 	if err != nil {

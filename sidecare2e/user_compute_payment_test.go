@@ -54,7 +54,6 @@ func TestE2eUserPay4(t *testing.T) {
 			args = append(args, "-test.v")
 		}
 		command := exec.CommandContext(ctx, executable, args...)
-		command.SysProcAttr = daemonSession()
 		command.Env = append(os.Environ(), computeBudgetChildEnv+"="+strconv.Itoa(os.Getpid()),
 			"BY_LOG_LOGTOSTDERR=false", "BY_LOG_STDERRTHRESHOLD=FATAL")
 		output, err := command.CombinedOutput()

@@ -94,7 +94,6 @@ func inComputeTlsChild(t *testing.T) bool {
 	// the child ends by its own deadline, and only a stuck one by this process's
 	// verbose, or a child that passes says nothing of its close
 	command := exec.CommandContext(ctx, executable, "-test.run=^"+t.Name()+"$", "-test.v", "-test.timeout="+(timeout-10*time.Second).String())
-	command.SysProcAttr = daemonSession()
 	command.Env = append(os.Environ(), computeBudgetChildEnv+"="+strconv.Itoa(os.Getpid()),
 		"BY_LOG_LOGTOSTDERR=false", "BY_LOG_STDERRTHRESHOLD=FATAL")
 	output, err := command.CombinedOutput()

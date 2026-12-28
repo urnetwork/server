@@ -22,7 +22,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -46,12 +45,6 @@ const (
 	computeBudgetPath     = "/v1/budget/raise"
 )
 
-// A session of its own for a test's child that has a daemon in it, as ur starts its daemon. The daemon judges a caller by
-// who leads the caller's group too, and in the test's group that is whatever started the test.
-func daemonSession() *syscall.SysProcAttr {
-	return &syscall.SysProcAttr{Setsid: true}
-}
-
 // Files kind 21, has another enrolled device approve it, and retries the
 // same effect after the broker commits but its reply cannot reach the device.
 // The compute-6 scan checks private approval details against the broker's
@@ -66,7 +59,6 @@ func TestComputeBudgetRaiseStoredOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		command := exec.CommandContext(ctx, executable, "-test.run=^"+t.Name()+"$", "-test.timeout="+timeout.String())
-		command.SysProcAttr = daemonSession()
 		command.Env = append(os.Environ(), computeBudgetChildEnv+"="+strconv.Itoa(os.Getpid()),
 			"BY_LOG_LOGTOSTDERR=false", "BY_LOG_STDERRTHRESHOLD=FATAL")
 		if output, err := command.CombinedOutput(); err != nil {

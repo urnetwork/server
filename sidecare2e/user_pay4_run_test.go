@@ -73,7 +73,6 @@ func runUserPayLedger(t *testing.T, name string, checkpoints int, prepare func(t
 			t.Fatal(err)
 		}
 		command := exec.CommandContext(ctx, executable, "-test.run=^"+t.Name()+"$", "-test.timeout="+timeout.String())
-		command.SysProcAttr = daemonSession()
 		command.Env = append(os.Environ(), computeBudgetChildEnv+"="+strconv.Itoa(os.Getpid()),
 			"BY_LOG_LOGTOSTDERR=false", "BY_LOG_STDERRTHRESHOLD=FATAL")
 		output, err := command.CombinedOutput()
