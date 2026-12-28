@@ -196,7 +196,8 @@ func (self *t3ServiceResponseWriter) finish(panicked any) {
 	}
 	err := fmt.Errorf("the service's handler panicked: %v", panicked)
 	if panicked == http.ErrAbortHandler {
-		err = fmt.Errorf("the service's handler aborted the answer: %w", http.ErrAbortHandler)
+		// the connection ended with no answer, which net/http's client reads as EOF
+		err = fmt.Errorf("the service's handler aborted the answer: %w: %w", http.ErrAbortHandler, io.EOF)
 	}
 	func() {
 		self.stateLock.Lock()
