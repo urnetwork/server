@@ -35,6 +35,9 @@ package api
 // again of that member, which refuses it 403 as any member's.
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
 	"net/http"
 	"strings"
 
@@ -370,6 +373,8 @@ type roleCredential struct {
 	scopes []string
 	// A signed person's session may visit a site published by a Team they belong to.
 	signedInPerson bool
+	// The person's sign-in that the credential is of, nil for none.
+	sessionId *server.Id
 }
 
 // The role credential of the request, false for none the gate asks about: no
@@ -418,6 +423,7 @@ func roleCredentialOf(r *http.Request) (*roleCredential, bool) {
 			networkId:      byJwt.NetworkId,
 			memberId:       &memberId,
 			signedInPerson: byJwt.ClientId == nil && byJwt.ApiKeyId == nil && !byJwt.GuestMode,
+			sessionId:      byJwt.SessionId,
 		}, true
 	case strings.HasPrefix(authorization, "DPoP "):
 		claims := &oauth.AdminTokenClaims{}
@@ -433,6 +439,20 @@ func roleCredentialOf(r *http.Request) (*roleCredential, bool) {
 		return &roleCredential{networkId: claims.NetworkId, memberId: &memberId, scopes: scopes}, true
 	}
 	return nil, false
+}
+
+// Whether the body of POST /network/revoke-session names sessionId, read within a bound far over what it holds, and left
+// readable for the handler, which reads it the same way.
+func namesOwnSession(r *http.Request, sessionId server.Id) bool {
+	if r.Body == nil {
+		return false
+	}
+	const limit = 4 * 1024
+	body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	r.Body.Close()
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	args := &session.RevokeSessionArgs{}
+	return err == nil && len(body) <= limit && json.Unmarshal(body, args) == nil && args.SessionId == sessionId
 }
 
 // Whether a route of memberPermissionByRoute refuses the request: a team
@@ -498,6 +518,27 @@ func refuseRolePermission(r *http.Request, routeKey string) bool {
 				if oauth.IsUrcliOwnLeaveDeviceRequest(r, credential.networkId, *credential.memberId) || oauth.IsUrcliSignInDeviceRequest(r) {
 					return false
 				}
+			case "POST /network/revoke-session":
+				// signing out: the caller's own session alone, while any
+				// other of the network's is the Owner's to end
+				if credential.sessionId != nil && namesOwnSession(r, *credential.sessionId) {
+					return false
+				}
+			}
+		}
+		// And every other one of `ur`'s commands whose own route the role
+		// permits, which that route asks again of the token the consent leads
+		// to (oauth/urcli_role_command.go).
+		if refused && ok && credential.signedInPerson {
+			commandRoute := ""
+			switch routeKey {
+			case "POST /oauth/consent", "POST /oauth/authorize":
+				commandRoute = oauth.UrcliRoleCommandRoute(r)
+			case "POST /oauth/device_consent", "POST /oauth/device_approve":
+				commandRoute = oauth.UrcliRoleCommandDeviceRoute(r)
+			}
+			if commandRoute != "" && model.AccessAndScopesPermit(access, credential.scopes, routePermissionFor(commandRoute)) {
+				return false
 			}
 		}
 	}

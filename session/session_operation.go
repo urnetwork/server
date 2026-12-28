@@ -102,6 +102,11 @@ func loadSessionOperation(ctx context.Context, query server.PgCanQuery, networkI
 	return op, nil
 }
 
+// Whether the operation is actor's own sign-out: it ends the one session that actor's credential is of.
+func endsOwnSession(actor *ByJwt, action string, target *server.Id) bool {
+	return action == "single" && target != nil && actor.SessionId != nil && *target == *actor.SessionId
+}
+
 // Preparing is committed before Redis is touched, and retries reserve no quota.
 func prepareSessionOperation(clientSession *ClientSession, operationId server.Id, action string, target, keep *server.Id) error {
 	if operationId == (server.Id{}) || clientSession == nil || clientSession.ByJwt == nil {
@@ -143,14 +148,19 @@ func prepareSessionOperation(clientSession *ClientSession, operationId server.Id
 		if action == "others" {
 			limit = 20
 		}
-		var count int
-		if err = tx.QueryRow(clientSession.Ctx, `SELECT count(*) FROM network_session_operation WHERE network_id=$1 AND action=$2 AND quota_reserved AND create_time>$3`, clientSession.ByJwt.NetworkId, action, now.Add(-24*time.Hour)).Scan(&count); err != nil {
-			return err
+		// a team's people all sign out within its one quota, so a member's own
+		// sign-out, which each session has once, counts for nothing there
+		reserves := clientSession.ByJwt.MemberId == nil || !endsOwnSession(clientSession.ByJwt, action, target)
+		if reserves {
+			var count int
+			if err = tx.QueryRow(clientSession.Ctx, `SELECT count(*) FROM network_session_operation WHERE network_id=$1 AND action=$2 AND quota_reserved AND create_time>$3`, clientSession.ByJwt.NetworkId, action, now.Add(-24*time.Hour)).Scan(&count); err != nil {
+				return err
+			}
+			if count >= limit {
+				return sessionError("session_quota_exceeded")
+			}
 		}
-		if count >= limit {
-			return sessionError("session_quota_exceeded")
-		}
-		_, err = tx.Exec(clientSession.Ctx, `INSERT INTO network_session_operation(network_id,operation_id,action,fingerprint,actor,credential_epoch,target_session_id,kept_session_id,status,create_time,update_time,retain_until) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'prepared',$9,$9,$10)`, clientSession.ByJwt.NetworkId, operationId, action, fingerprint, actor, epoch, target, keep, now, now.Add(24*time.Hour))
+		_, err = tx.Exec(clientSession.Ctx, `INSERT INTO network_session_operation(network_id,operation_id,action,fingerprint,actor,credential_epoch,target_session_id,kept_session_id,status,create_time,update_time,retain_until,quota_reserved) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'prepared',$9,$9,$10,$11)`, clientSession.ByJwt.NetworkId, operationId, action, fingerprint, actor, epoch, target, keep, now, now.Add(24*time.Hour), reserves)
 		return err
 	})
 }
@@ -190,7 +200,14 @@ func EnforceSessionOperation(ctx context.Context, networkId, operationId server.
 		if receipt == nil {
 			if op.Action != "reset" && op.Action != "delete" && op.Action != sessionActionRemoval {
 				var epoch time.Time
-				err = tx.QueryRow(ctx, `SELECT u.credential_change_time FROM network_user u JOIN network n ON n.admin_user_id=u.user_id WHERE n.network_id=$1 AND u.user_id=$2`, networkId, op.Actor.UserId).Scan(&epoch)
+				if endsOwnSession(&op.Actor, op.Action, op.Target) {
+					// a sign-out is everybody's own: a team's network has an account of
+					// its own as its admin, which nobody signs in to. The actor's
+					// membership is checked below.
+					err = tx.QueryRow(ctx, `SELECT credential_change_time FROM network_user WHERE user_id=$1`, op.Actor.UserId).Scan(&epoch)
+				} else {
+					err = tx.QueryRow(ctx, `SELECT u.credential_change_time FROM network_user u JOIN network n ON n.admin_user_id=u.user_id WHERE n.network_id=$1 AND u.user_id=$2`, networkId, op.Actor.UserId).Scan(&epoch)
+				}
 				if errors.Is(err, pgx.ErrNoRows) || err == nil && !epoch.Equal(op.Epoch) {
 					_, err = tx.Exec(ctx, `UPDATE network_session_operation SET status='cancelled',quota_reserved=false,update_time=$3 WHERE network_id=$1 AND operation_id=$2`, networkId, operationId, server.NowUtc())
 					result = &SessionOperationResult{OperationId: operationId, State: "cancelled", Status: "cancelled"}
