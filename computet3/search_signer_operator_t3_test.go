@@ -23,6 +23,8 @@ func TestSearchSignerOperatorOnT3(t *testing.T) {
 		world := newT3SearchSigner(t3)
 		defer world.base.Close()
 		defer func() { world.signer.Close() }()
+		// past the chain's first block, whose number is no other than that of a signer that read none
+		world.base.Mine(1)
 		world.settle()
 		operator := searchsigner.NewSearchSignerOperator(t3.db, world.clock)
 		state, err := operator.State(t3.ctx)

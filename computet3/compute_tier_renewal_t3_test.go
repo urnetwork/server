@@ -328,14 +328,10 @@ func TestComputeTierRenewalAfterAStop(t *testing.T) {
 		monthly := newComputeT3Monthly(t3, sidecar.ComputeTierPro)
 		end := monthly.subscription.end
 		monthly.changed("a change", monthly.ask(sidecar.ComputeTierMini, sidecar.ComputeTierPro), end)
-		state := func(state model.ComputeTierState) {
-			if err := controller.ComputeTierChanged(monthly.env, t3.ctx, monthly.settings, &controller.ComputeTierChange{
-				NetworkId: monthly.networkId, Market: model.ComputeMarketStripe, MarketRef: monthly.ref("card"), State: state,
-			}); err != nil {
-				t.Fatal(err)
-			}
+		// as Stripe's event of it does
+		if err := controller.ComputeMonthlyStateChanged(monthly.env, t3.ctx, monthly.settings, monthly.ref("card"), model.ComputeTierStateEnding, 0); err != nil {
+			t.Fatal(err)
 		}
-		state(model.ComputeTierStateEnding)
 		monthly.waits("stopped", 0, time.Time{})
 		monthly.refused("a change that saw it renew", monthly.ask(sidecar.ComputeTierUltra, sidecar.ComputeTierMini), controller.ComputeCheckoutRefusalPlanMoved)
 		// Stripe says the same of it
@@ -344,7 +340,9 @@ func TestComputeTierRenewalAfterAStop(t *testing.T) {
 		computeT3Renewal.stateLock.Unlock()
 		monthly.changed("renewing again", monthly.ask(sidecar.ComputeTierMini, 0), end)
 		monthly.waits("renewing again", sidecar.ComputeTierMini, end)
-		state(model.ComputeTierStateEnded)
+		if err := controller.ComputeMonthlyEnded(monthly.env, t3.ctx, monthly.settings, monthly.ref("card")); err != nil {
+			t.Fatal(err)
+		}
 		monthly.refused("after the end", monthly.ask(sidecar.ComputeTierPro, sidecar.ComputeTierMini), controller.ComputeCheckoutRefusalPlanMoved)
 	})
 }
