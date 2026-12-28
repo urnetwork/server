@@ -36,7 +36,8 @@ package controller
 //
 //	payment_intent.succeeded of a top-up   its lot credited once and counted among threshold's day and month
 //	                                       (sidecar/controller's ComputeTopUpCredit), whichever of it and the job comes
-//	                                       first; a closed account's refunded
+//	                                       first; a closed account's refunded. One whose payment went back before its
+//	                                       lot stood is reversed now (lotWentBackBefore)
 //	payment_intent.* else of a top-up      acknowledged: the job records a top-up's failures from its own answer
 //	checkout.session.completed of a tier   the subscription recorded, monthly on (ComputeMonthlySubscribed); then the
 //	                                       network's Pro subscriptions on Stripe cancelled at once with Stripe's
@@ -1265,10 +1266,11 @@ func (self *ComputeServerStripe) topUpSucceeded(ctx context.Context, intentId st
 	if errors.Is(err, sidecarcontroller.ErrComputeAccountClosed) {
 		return self.refundClosed(ctx, client, intent.ID)
 	}
-	if err == nil {
-		computeStripeSetBilledRegion(ctx, renewal.networkId, intent)
+	if err != nil {
+		return err
 	}
-	return err
+	computeStripeSetBilledRegion(ctx, renewal.networkId, intent)
+	return self.lotWentBackBefore(ctx, client, intent.ID)
 }
 
 // Whether subscriptionId has ended at Stripe for good. An event of it that comes late, or a second time, would put it in

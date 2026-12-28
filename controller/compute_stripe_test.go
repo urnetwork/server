@@ -1008,3 +1008,54 @@ func TestComputePaymentThatWentBackWhileItsLotWasCredited(t *testing.T) {
 		}
 	})
 }
+
+// A top-up whose payment goes back before its lot stands, its credit late or failed until then: the refund's and the
+// dispute's own events find no lot. The top-up's event reverses the lot as it credits it, as a purchase's does, and a
+// chargeback suspends compute (DESIGN-COMPUTE §9.11, §9.12).
+func TestComputeTopUpThatWentBackBeforeItsLotStood(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		compute := newTestComputeStripeEnv(tb)
+		for _, chargeback := range []bool{false, true} {
+			networkId, memberId := compute.network()
+			intentId := fmt.Sprintf("pi_synthetic_top_up_%t", chargeback)
+			chargeId := "ch_synthetic_" + intentId
+			charge := map[string]any{"id": chargeId, "object": "charge", "amount": 1000, "amount_refunded": 0, "disputed": chargeback}
+			event := &StripeWebhookArgs{Id: "evt_synthetic_back_" + intentId, Type: "charge.refunded", Data: &StripeEventData{}}
+			compute.fake.stateLock.Lock()
+			if chargeback {
+				dispute := map[string]any{"id": "dp_synthetic_" + intentId, "object": "dispute", "charge": chargeId, "payment_intent": intentId, "amount": 1000, "status": "needs_response"}
+				compute.fake.disputes[chargeId] = []map[string]any{dispute}
+				event.Type = "charge.dispute.created"
+				event.Data.Object, _ = json.Marshal(dispute)
+			} else {
+				charge["amount_refunded"] = 1000
+				compute.fake.refunds[chargeId] = []map[string]any{{"id": "re_synthetic_" + intentId, "object": "refund", "amount": 1000, "metadata": map[string]any{}}}
+				event.Data.Object, _ = json.Marshal(map[string]any{"id": chargeId, "payment_intent": intentId, "amount": 1000, "amount_refunded": 1000})
+			}
+			compute.fake.intents[intentId] = map[string]any{
+				"id": intentId, "object": "payment_intent", "status": "succeeded", "amount": 1000, "amount_received": 1000, "currency": "usd",
+				"metadata": map[string]any{
+					"urnetwork_compute": "1", "compute_renewal": "threshold", "compute_pack_credits": "10",
+					"compute_network_id": networkId.String(), "compute_member_id": memberId.String(),
+				},
+				"payment_method": map[string]any{"id": "pm_synthetic_" + intentId, "object": "payment_method", "type": "card", "card": map[string]any{"fingerprint": "fp_synthetic_top_up"}},
+				"latest_charge":  charge,
+			}
+			compute.fake.stateLock.Unlock()
+
+			compute.deliver(event)
+			if compute.lot(intentId) != nil {
+				tb.Fatalf("chargeback %t: a lot before the top-up's own event", chargeback)
+			}
+			for range 2 {
+				compute.deliver(compute.fake.intentEvent("payment_intent.succeeded", intentId))
+				if lot := compute.lot(intentId); lot == nil || lot.ReversedTime == nil {
+					tb.Fatalf("chargeback %t: the top-up's payment went back and its lot stands: %+v", chargeback, lot)
+				}
+				if review, err := sidecarcontroller.ComputeChargebackSuspended(compute.env, compute.ctx, networkId); err != nil || review != chargeback {
+					tb.Fatalf("chargeback %t: waits for a review %t, %v", chargeback, review, err)
+				}
+			}
+		}
+	})
+}
