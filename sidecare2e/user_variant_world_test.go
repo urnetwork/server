@@ -89,7 +89,8 @@ type userVariantSettings struct {
 	// How long opening every device may take, and one answer on a terminal.
 	OpenTimeout     time.Duration
 	TerminalTimeout time.Duration
-	// The pass of each `ur` device's keychain.
+	// The pass that a person gives the keychain of their computer (userOffComputer.SignIn). A laptop and a NAS of this world
+	// have none until a case sets one: their key file opens the keychain.
 	Pass string
 	// How long a statement the phone files may take to land.
 	StatementLife time.Duration
@@ -728,7 +729,7 @@ func (self *userVariantNative) Start(ctx context.Context, t testing.TB) {
 	if err := self.waitReady(ctx); err != nil {
 		t.Fatalf("the %s's daemon did not start: %v\n%s", self.Name, err, self.recentLog())
 	}
-	runUserStartSelectionTerminal(ctx, t, self.s5NativeUr, self.dir, "unlock", "pass: ", self.world.Settings.Pass)
+	unlockUserStartSelectionKeyFile(ctx, t, self.s5NativeUr, self.dir)
 }
 
 // Stops the daemon, as a person quitting it or shutting the device down does. Its disk stays. A `ur` command or a git
