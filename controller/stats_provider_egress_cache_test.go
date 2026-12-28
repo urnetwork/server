@@ -522,7 +522,7 @@ func TestStatsProviderEgressCacheCanceledReadAndEmptyPolicy(t *testing.T) {
 func TestStatsProviderEgressCacheWireValidation(t *testing.T) {
 	store := newStatsProviderEgressTestStore()
 	valid := statsProviderEgressTestWire(t, statsProviderEgressTestCounts(), store.now(), store.now())
-	for _, scenario := range []string{"extra", "version", "null_counts", "null_index", "unknown_bucket", "unknown_reason", "negative", "leading_zero", "index_bound", "max_index", "future", "reversed", "long_fill", "null_shadow", "online_shadow", "missing_shadow_bucket", "unknown_outcome", "missing_outcome", "negative_shadow", "null_capability", "missing_capability_bucket", "unknown_capability_ip", "missing_capability_protocol", "negative_capability", "null_post_quantum", "missing_post_quantum_bucket", "unknown_signal", "missing_signal", "negative_post_quantum"} {
+	for _, scenario := range []string{"extra", "version", "null_counts", "null_index", "unknown_bucket", "unknown_reason", "negative", "leading_zero", "index_bound", "max_index", "future", "reversed", "long_fill", "null_modern", "unknown_modern_bucket", "missing_modern_bucket", "unknown_outcome", "missing_outcome", "negative_modern", "null_capability", "missing_capability_bucket", "unknown_capability_ip", "missing_capability_protocol", "negative_capability", "null_post_quantum", "missing_post_quantum_bucket", "unknown_signal", "missing_signal", "negative_post_quantum"} {
 		t.Run(scenario, func(t *testing.T) {
 			var wire map[string]any
 			if err := json.Unmarshal([]byte(valid), &wire); err != nil {
@@ -530,7 +530,7 @@ func TestStatsProviderEgressCacheWireValidation(t *testing.T) {
 			}
 			counts := wire["n"].(map[string]any)
 			buckets, reasons := counts["b"].(map[string]any), counts["r"].(map[string]any)
-			shadow := counts["g"].(map[string]any)
+			modern := counts["o"].(map[string]any)
 			switch scenario {
 			case "extra":
 				wire["private_field"] = "untrusted"
@@ -558,18 +558,18 @@ func TestStatsProviderEgressCacheWireValidation(t *testing.T) {
 				wire["c"] = store.now().Add(-time.Second).UnixMilli()
 			case "long_fill":
 				wire["s"] = store.now().Add(-126 * time.Second).UnixMilli()
-			case "null_shadow":
-				counts["g"] = nil
-			case "online_shadow":
-				shadow[model.ProviderEgressBucketOnline] = shadow[model.RankModeQuality]
-			case "missing_shadow_bucket":
-				delete(shadow, model.RankModeSpeed)
+			case "null_modern":
+				counts["o"] = nil
+			case "unknown_modern_bucket":
+				modern["untrusted"] = modern[model.RankModeQuality]
+			case "missing_modern_bucket":
+				delete(modern, model.ProviderEgressBucketOnline)
 			case "unknown_outcome":
-				shadow[model.RankModeQuality].(map[string]any)["untrusted"] = 0
+				modern[model.RankModeQuality].(map[string]any)["untrusted"] = 0
 			case "missing_outcome":
-				delete(shadow[model.RankModeSpeed].(map[string]any), model.ProviderModernOutcomeStaleEvidence)
-			case "negative_shadow":
-				shadow[model.RankModeQuality].(map[string]any)[model.ProviderModernOutcomeModern] = -1
+				delete(modern[model.RankModeSpeed].(map[string]any), model.ProviderModernOutcomeStaleEvidence)
+			case "negative_modern":
+				modern[model.RankModeQuality].(map[string]any)[model.ProviderModernOutcomeModern] = -1
 			case "null_capability":
 				counts["k"] = nil
 			case "missing_capability_bucket":
