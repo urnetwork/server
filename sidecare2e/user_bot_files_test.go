@@ -110,6 +110,11 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		defer cancel()
 		network := userStoreNetwork(ctx, t, world, 1)
 		laptop := network.Owner()
+		// a direct way between the two opens and closes sockets of its own at any time, and the case holds the process's own
+		// against each other while the phone's agent works: the devices keep to the relay from before there are two
+		if err := laptop.Sidecar().SetDirectLinks(ctx, false, sidecar.SidecarActConfirmed); err != nil {
+			t.Fatalf("turn direct links off: %v", err)
+		}
 		phone := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, laptop, phone.app)
