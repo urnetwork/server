@@ -18,7 +18,8 @@ import (
 // grants by cursor with none given twice, drops what has expired, and answers
 // unavailable, never empty, where it cannot read the grants.
 
-// A network with a log, as api's append path leaves its head.
+// A network whose log is at our servers, as api's append path leaves its head: its grants are the whole list. One that
+// keeps its own storage has its live names beside them (tlsPublishedNamesOfNetwork).
 func tlsPublishedNamesTestNetwork(ctx context.Context) server.Id {
 	networkId := server.NewId()
 	server.Tx(ctx, func(tx server.PgTx) {
@@ -29,6 +30,7 @@ func tlsPublishedNamesTestNetwork(ctx context.Context) server.Id {
 			make([]byte, 32),
 		))
 	})
+	testDnsLogHere(ctx, networkId)
 	return networkId
 }
 
