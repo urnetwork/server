@@ -22,6 +22,7 @@ import (
 	"time"
 )
 
+// No autovacuum comes to the table: a swap that meets one waits, and gives up after its attempts.
 const testTableSwapSchemaSql = `
 CREATE TABLE test_table_swap_queue (
 	item_id uuid NOT NULL,
@@ -35,7 +36,7 @@ CREATE TABLE test_table_swap_queue (
 	run_at_block bigint GENERATED ALWAYS AS (EXTRACT(epoch FROM run_at)) STORED,
 	PRIMARY KEY (item_id),
 	UNIQUE (queue_key)
-) WITH (fillfactor = 50, autovacuum_vacuum_threshold = 50, autovacuum_vacuum_scale_factor = 0);
+) WITH (fillfactor = 50, autovacuum_enabled = false, autovacuum_vacuum_threshold = 50, autovacuum_vacuum_scale_factor = 0);
 ALTER TABLE test_table_swap_queue DROP COLUMN dropped_before;
 ALTER TABLE test_table_swap_queue SET (toast.autovacuum_enabled = false);
 ALTER TABLE test_table_swap_queue ALTER COLUMN payload SET STATISTICS 500;
