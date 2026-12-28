@@ -723,13 +723,13 @@ func removeConfigSidecarInTx(ctx context.Context, tx server.PgTx, networkId serv
 // membership's user made in the network, owed in the name of entryEvent's
 // signer and request (endNetworkMemberAuthKeysInTx, QD-1211;
 // endNetworkMemberApiKeysInTx, QD-1214), every application it approved and
-// every charge it accepted for the network, §7.10's chain on the member at the
-// entry's time, and its network_member row where a team has one, with the
-// invitations its person could still accept. Its devices
-// are the entry's revoked sidecars, ended beside it. A membership the server
-// denied before has no row left, its keys having ended with the denial, and a
-// later membership of the same person has a member_id of its own, so its keys
-// stay.
+// every charge it accepted for the network, the hosted proxies it opened,
+// §7.10's chain on the member at the entry's time, and its network_member row
+// where a team has one, with the invitations its person could still accept. Its
+// devices are the entry's revoked sidecars, ended beside it. A membership the
+// server denied before has no row left, its keys having ended with the denial,
+// and a later membership of the same person has a member_id of its own, so its
+// keys stay.
 func removeConfigMemberInTx(ctx context.Context, tx server.PgTx, networkId server.Id, memberId server.Id, at time.Time, entryEvent *AdminEvent) error {
 	// the membership's user and its email, nil where the server holds no such membership
 	var userId *server.Id
@@ -766,6 +766,13 @@ func removeConfigMemberInTx(ctx context.Context, tx server.PgTx, networkId serve
 			// by this clock and not the entry's, which its signer's device sets: a later approval outlives the end
 			endNetworkMemberApplicationsInTx(ctx, tx, networkId, *userId, server.NowUtc())
 			endNetworkMemberChargeGrantsInTx(ctx, tx, networkId, *userId, memberId)
+			if server.SidecarMg0Linked() {
+				if clientIds := networkMemberClientIdsWithQuery(ctx, tx, networkId, memberId, true); 0 < len(clientIds) {
+					if _, err := deactivateNetworkClientsInTx(withRemovalReason(ctx, sidecar.RevocationReasonRemoved), tx, clientIds, networkId); err != nil {
+						return err
+					}
+				}
+			}
 		}
 	}
 	if userId != nil {
