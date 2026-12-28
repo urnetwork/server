@@ -14,17 +14,17 @@ import (
 // The capability probe measures the Online population modern-first priority
 // and modern-only requests draw from (FP2-MODERN.md): every provider the
 // egress rules keep in the Online bucket, the Quality and Speed members
-// included, whatever its evidence and the modern provider gate. A provider
-// without a URL run, one whose failing ratio keeps it Online and one ARIN
-// keeps out of Quality are measured, with the gate off or on; the hard
-// exclusions (reliability, ARIN risk, the URL security quarantine) are not.
+// included, whatever its evidence. A provider without a URL run, one whose
+// failing ratio keeps it Online and one ARIN keeps out of Quality are
+// measured; the hard exclusions (reliability, ARIN risk, the URL security
+// quarantine) are not.
 func TestCapabilityProbeEligibilityIsTheOnlinePopulation(t *testing.T) {
 	modern, legacy, stale, noEvidence, nonQuality := server.NewId(), server.NewId(), server.NewId(), server.NewId(), server.NewId()
 	failing, unprobed, unreliable, risky, insecure := server.NewId(), server.NewId(), server.NewId(), server.NewId(), server.NewId()
-	filter := modernGateTestFilter(map[server.Id]*ProviderModernEvidenceRecord{
-		modern:     modernGateTestRecord(true, true, time.Hour),
-		legacy:     modernGateTestRecord(false, false, time.Hour),
-		stale:      modernGateTestRecord(true, true, ProviderModernEvidenceMaxAge+time.Hour),
+	filter := modernEvidenceTestFilter(map[server.Id]*ProviderModernEvidenceRecord{
+		modern:     modernEvidenceTestRecord(true, true, time.Hour),
+		legacy:     modernEvidenceTestRecord(false, false, time.Hour),
+		stale:      modernEvidenceTestRecord(true, true, ProviderModernEvidenceMaxAge+time.Hour),
 		noEvidence: nil,
 		nonQuality: nil,
 		failing:    nil,
@@ -34,8 +34,8 @@ func TestCapabilityProbeEligibilityIsTheOnlinePopulation(t *testing.T) {
 	})
 	// one success of five is under the ratio
 	filter.healthCounts[failing] = ProviderEgressHealthCounts{
-		MeasuredAt:      modernGateTestNow.Add(-time.Minute),
-		FirstMeasuredAt: modernGateTestNow.Add(-time.Hour),
+		MeasuredAt:      modernEvidenceTestNow.Add(-time.Minute),
+		FirstMeasuredAt: modernEvidenceTestNow.Add(-time.Hour),
 		OKCount:         1,
 		Total:           5,
 	}
@@ -44,38 +44,25 @@ func TestCapabilityProbeEligibilityIsTheOnlinePopulation(t *testing.T) {
 	filter.arinRisk[risky] = true
 	filter.tlsAuthenticationFailed[insecure] = true
 	clientIds := []server.Id{modern, legacy, stale, noEvidence, nonQuality, failing, unprobed, unreliable, risky, insecure}
-	for _, gate := range []bool{false, true} {
-		eligible := providerCapabilityProbeEligible(filter, map[server.Id]*string{}, clientIds, modernGateTestSettings(gate), false)
-		connect.AssertEqual(t, eligible, []server.Id{modern, legacy, stale, noEvidence, nonQuality, failing, unprobed})
-		// the gate takes the providers without modern evidence out of the
-		// native buckets, and the probe still measures them
-		if gate {
-			for _, clientId := range []server.Id{legacy, stale, noEvidence} {
-				decision := modernGateTestDecide(filter, clientId, modernGateTestSettings(gate))
-				if decision.quality || decision.speed || decision.reason != ProviderExcludedNotModern || !decision.online {
-					t.Errorf("the gate kept %s in a native bucket or took it out of online: %+v", clientId, decision)
-				}
-			}
-		}
-	}
+	settings := DefaultEgressIndexSettings()
+	eligible := providerCapabilityProbeEligible(filter, map[server.Id]*string{}, clientIds, settings)
+	connect.AssertEqual(t, eligible, []server.Id{modern, legacy, stale, noEvidence, nonQuality, failing, unprobed})
 	// the order is the caller's, and an empty cohort is empty
-	connect.AssertEqual(t, providerCapabilityProbeEligible(filter, map[server.Id]*string{}, []server.Id{unprobed, modern}, modernGateTestSettings(false), false), []server.Id{unprobed, modern})
-	connect.AssertEqual(t, providerCapabilityProbeEligible(filter, map[server.Id]*string{}, nil, modernGateTestSettings(false), false), []server.Id{})
+	connect.AssertEqual(t, providerCapabilityProbeEligible(filter, map[server.Id]*string{}, []server.Id{unprobed, modern}, settings), []server.Id{unprobed, modern})
+	connect.AssertEqual(t, providerCapabilityProbeEligible(filter, map[server.Id]*string{}, nil, settings), []server.Id{})
 }
 
 // The native URL-run minimums decide only Quality and Speed: a provider with
-// one passing URL run is Online, as one with two is, so both are measured
-// with the gate off or on. Before FP2-MODERN.md the probe waited for the
+// one passing URL run is Online, as one with two is, so both are measured.
+// Before FP2-MODERN.md the probe waited for the
 // second run, which admits a provider to Speed.
 func TestCapabilityProbeMeasuresProvidersShortOfTheRunMinimums(t *testing.T) {
 	once, twice := server.NewId(), server.NewId()
-	filter := modernGateTestFilter(map[server.Id]*ProviderModernEvidenceRecord{once: nil, twice: nil})
-	measuredAt := modernGateTestNow.Add(-time.Minute)
+	filter := modernEvidenceTestFilter(map[server.Id]*ProviderModernEvidenceRecord{once: nil, twice: nil})
+	measuredAt := modernEvidenceTestNow.Add(-time.Minute)
 	filter.healthCounts[once] = ProviderEgressHealthCounts{MeasuredAt: measuredAt, FirstMeasuredAt: measuredAt, OKCount: 1, Total: 1}
 	filter.healthCounts[twice] = ProviderEgressHealthCounts{MeasuredAt: measuredAt, FirstMeasuredAt: measuredAt.Add(-20 * time.Minute), OKCount: 2, Total: 2}
-	for _, gate := range []bool{false, true} {
-		connect.AssertEqual(t, providerCapabilityProbeEligible(filter, map[server.Id]*string{}, []server.Id{once, twice}, modernGateTestSettings(gate), false), []server.Id{once, twice})
-	}
+	connect.AssertEqual(t, providerCapabilityProbeEligible(filter, map[server.Id]*string{}, []server.Id{once, twice}, DefaultEgressIndexSettings()), []server.Id{once, twice})
 }
 
 // Review finding 2 (FP2-MODERN-REVIEW.md), the rule: Online is decided in
@@ -130,22 +117,22 @@ func TestCapabilityProbeEligibilityFollowsTheGuardInThePublishedCountry(t *testi
 		modernEvidence:        map[server.Id]*ProviderModernEvidenceRecord{},
 		onlineSuccessBaseline: guard,
 	}
-	settings := modernGateTestSettings(false)
+	settings := DefaultEgressIndexSettings()
 	clientIds := []server.Id{usDead, usLow, usFailing, usUnprobed, usRisky, vnDead, vnLow, unknownDead}
 
 	connect.AssertEqual(
 		t,
-		providerCapabilityProbeEligible(filter, clientIdPublishedCountryCodes, clientIds, settings, false),
+		providerCapabilityProbeEligible(filter, clientIdPublishedCountryCodes, clientIds, settings),
 		[]server.Id{usFailing, usUnprobed, vnDead, vnLow, unknownDead},
 	)
 	// the export's reasons for the two the probe leaves out
-	connect.AssertEqual(t, decideProviderEgress(filter.egressFacts(usDead, &us, nil, nil, settings), false).reason, ProviderExcludedNoSuccess)
-	connect.AssertEqual(t, decideProviderEgress(filter.egressFacts(usLow, &us, nil, nil, settings), false).reason, ProviderExcludedLowSuccess)
+	connect.AssertEqual(t, decideProviderEgress(filter.egressFacts(usDead, &us, nil, nil, settings)).reason, ProviderExcludedNoSuccess)
+	connect.AssertEqual(t, decideProviderEgress(filter.egressFacts(usLow, &us, nil, nil, settings)).reason, ProviderExcludedLowSuccess)
 
 	everyOnline := []server.Id{usDead, usLow, usFailing, usUnprobed, vnDead, vnLow, unknownDead}
 	// without the published countries
-	connect.AssertEqual(t, providerCapabilityProbeEligible(filter, map[server.Id]*string{}, clientIds, settings, false), everyOnline)
+	connect.AssertEqual(t, providerCapabilityProbeEligible(filter, map[server.Id]*string{}, clientIds, settings), everyOnline)
 	// without a guard
 	filter.onlineSuccessBaseline = nil
-	connect.AssertEqual(t, providerCapabilityProbeEligible(filter, clientIdPublishedCountryCodes, clientIds, settings, false), everyOnline)
+	connect.AssertEqual(t, providerCapabilityProbeEligible(filter, clientIdPublishedCountryCodes, clientIds, settings), everyOnline)
 }

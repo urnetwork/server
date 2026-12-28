@@ -498,6 +498,15 @@ block, next to `rank_measured_first`.
 
 ### The gate is retired
 
+**Update 2026-12-25: the gate is gone from the code.** Every lookup requires
+modern providers since 2026-12-09, so an explicit switch had nothing left to
+do. The switch, the `not_modern` exclusion reason, the shadow counts, the
+`urnetwork_stats_provider_modern_gate_*` gauges and the monitor's readiness
+signal are removed, and a provider.yml that still carries either key changes
+nothing. The members of each bucket by modern outcome stay, as
+`urnetwork_stats_provider_modern_members{bucket, outcome}`; a provider's status
+still says `not_modern`. The rest of this section is the design as it was.
+
 Priority replaces the modern provider gate (Decisions 3 and 5).
 
 **Code.**
@@ -1031,9 +1040,6 @@ clarifications. Each is addressed here.
     - `ModernShareDropped` warns and `ModernShareCollapsed` pages on the
       online modern share, the eight-hour case;
     - `FreshEvidenceDropped` warns on the share with fresh evidence.
-
-    The monitor's page (SIGNALS.md §2.19g) watches the retired capability
-    probe.
 - **Network-only supply.** Since 2026-11-13 no declaration counts, so a
   network-only provider without fresh evidence drops out of modern-only and
   post-quantum answers. Its own network's requests without those fields still

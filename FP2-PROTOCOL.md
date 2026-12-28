@@ -2061,8 +2061,9 @@ The capability probe's own tunnels, prober shard and passes go away (§12.4).
 
 ### 12.6 Impact
 
-**Today's proxy** is the modern-gate shadow count,
-`urnetwork_stats_provider_modern_gate_shadow`:
+**Today's proxy** is each bucket's members by modern outcome,
+`urnetwork_stats_provider_modern_members` (the modern gate's shadow count when
+this was measured):
 
 | Bucket | Modern | Not post-quantum |
 |---|---|---|
@@ -2349,8 +2350,8 @@ panel 172 (PQ outcomes). Test: grafana/url_probe_fp2_evidence_dashboard_test.go.
 - D42, rolling now, is server a151cee8d. It contains step 1 only.
 - Step 2 (86553321d) ships in the next server release.
 
-**Follow-up after the retirement:** remove monitor §2.19g and the model's
-capability-probe page query.
+**Follow-up after the retirement:** the monitor's capability-probe signal and
+the model's capability-probe page query are removed.
 
 ### 13.3 Workstream C: connect
 

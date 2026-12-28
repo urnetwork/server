@@ -1,19 +1,15 @@
-// The latency split applied to stored reliability, tested on half the subnets
-// until a date written here (owner 2026-12-09: "the reliability score should
-// be allocated by the latency split with max latency cutoff"; the A/B "with the
-// date for switching to all subnets written in the code").
+// The latency split applied to stored reliability (owner 2026-12-09: "the
+// reliability score should be allocated by the latency split with max latency
+// cutoff").
 //
 // The drain (upsertClientReliabilityStatsBlock) splits each final block's
-// subnets that the split applies to and stores each valid row's share in
+// shared subnets and stores each valid row's share in
 // client_reliability.latency_share_ppb, parts per billion that sum to exactly
 // a billion per subnet and block. Every reliability sum reads a row's stored
 // share where it has one and 1/k where it does not, so selection, which
-// weights by reliability, follows the split with no change of its own.
-//
-// Which subnets: before subnetLatencySplitEverySubnetFrom, those whose keyed
-// address hash has its first bit set (the treated half; the other half is the
-// control); from that date, every subnet. A subnet with no provider measured,
-// or of one valid provider, keeps 1/k either way, as the split itself does.
+// weights by reliability, follows the split with no change of its own. A
+// subnet with no provider measured, or of one valid provider, keeps 1/k, as
+// the split itself does.
 //
 // The share is written once: the drain's upsert keeps a stored share over a
 // later one, so a block re-drained after a crash keeps the contribution the
@@ -35,27 +31,6 @@ import (
 
 	"github.com/urnetwork/server"
 )
-
-// From this time every subnet's reliability follows the latency split; before
-// it, only the treated half's. The A/B ends here with no deploy.
-var subnetLatencySplitEverySubnetFrom = time.Date(2026, 12, 23, 18, 0, 0, 0, time.UTC)
-
-// The arms of the test, as the metrics label them.
-const (
-	subnetLatencySplitArmTreated = "treated"
-	subnetLatencySplitArmControl = "control"
-)
-
-// The arm of a subnet for a block at blockTime.
-func subnetLatencySplitArm(clientAddressHash []byte, blockTime time.Time) string {
-	if !blockTime.Before(subnetLatencySplitEverySubnetFrom) {
-		return subnetLatencySplitArmTreated
-	}
-	if 0 < len(clientAddressHash) && clientAddressHash[0]&0x80 != 0 {
-		return subnetLatencySplitArmTreated
-	}
-	return subnetLatencySplitArmControl
-}
 
 // A subnet's block in stored shares: a billion parts.
 const subnetLatencyShareScale = int64(1_000_000_000)
@@ -123,7 +98,7 @@ type subnetLatencySplitSnapshot struct {
 }
 
 // The tunables of the stored split.
-type SubnetLatencySplitAbSettings struct {
+type SubnetLatencySplitDrainSettings struct {
 	Split *SubnetLatencySplitSettings
 	// Target rows per drain transaction. Always finish the last subnet
 	// in the batch, even when that subnet alone exceeds the target.
@@ -142,8 +117,8 @@ type SubnetLatencySplitAbSettings struct {
 }
 
 // A new instance on every call.
-func DefaultSubnetLatencySplitAbSettings() *SubnetLatencySplitAbSettings {
-	return &SubnetLatencySplitAbSettings{
+func DefaultSubnetLatencySplitDrainSettings() *SubnetLatencySplitDrainSettings {
+	return &SubnetLatencySplitDrainSettings{
 		Split:                  DefaultSubnetLatencySplitSettings(),
 		DrainBatchRows:         5000,
 		SnapshotMaxAge:         10 * time.Minute,
@@ -251,7 +226,7 @@ var subnetLatencySplitSnapshots = &subnetLatencySplitSnapshotCache{
 }
 
 // The snapshot to split a block by at now, nil when none is usable.
-func (self *subnetLatencySplitSnapshotCache) current(ctx context.Context, now time.Time, settings *SubnetLatencySplitAbSettings) *subnetLatencySplitSnapshot {
+func (self *subnetLatencySplitSnapshotCache) current(ctx context.Context, now time.Time, settings *SubnetLatencySplitDrainSettings) *subnetLatencySplitSnapshot {
 	snapshot := func() *subnetLatencySplitSnapshot {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
@@ -297,35 +272,32 @@ type subnetLatencyDrainRow struct {
 	byteCount int64
 }
 
-// What a block's split stored, by arm.
+// What a block's split stored.
 type subnetLatencyDrainOutcome struct {
 	// rows that store a share, and those of them that store none of the
 	// block: cut off at 1.5 times, or without a latency
-	sharedRows     map[string]int
-	cutoffRows     map[string]int
-	unmeasuredRows map[string]int
+	sharedRows     int
+	cutoffRows     int
+	unmeasuredRows int
+	// rows at 2 times, which may provide through another provider, and the
+	// subnets they are on
+	recursiveRows    int
+	recursiveSubnets int
 	// subnets split, and subnets that kept 1/k with no provider measured
-	splitSubnets  map[string]int
-	signalSubnets map[string]int
+	splitSubnets    int
+	noSignalSubnets int
 }
 
 // The stored shares of a block's valid rows, by row index: parts per billion
-// for each row of a subnet the split applies to and compares by a signal, and
-// none for the rest, which keep 1/k.
+// for each row of a shared subnet the split compares by a signal, and none for
+// the rest, which keep 1/k.
 func subnetLatencySplitDrainShares(
 	rows []subnetLatencyDrainRow,
-	blockTime time.Time,
 	snapshot *subnetLatencySplitSnapshot,
 	settings *SubnetLatencySplitSettings,
 ) (sharePpbs map[int]int64, outcome *subnetLatencyDrainOutcome) {
 	sharePpbs = map[int]int64{}
-	outcome = &subnetLatencyDrainOutcome{
-		sharedRows:     map[string]int{},
-		cutoffRows:     map[string]int{},
-		unmeasuredRows: map[string]int{},
-		splitSubnets:   map[string]int{},
-		signalSubnets:  map[string]int{},
-	}
+	outcome = &subnetLatencyDrainOutcome{}
 	if snapshot == nil {
 		return
 	}
@@ -343,10 +315,6 @@ func subnetLatencySplitDrainShares(
 	for _, hash := range hashes {
 		indexes := hashRowIndexes[hash]
 		if len(indexes) < 2 {
-			continue
-		}
-		arm := subnetLatencySplitArm([]byte(hash), blockTime)
-		if arm != subnetLatencySplitArmTreated {
 			continue
 		}
 		slices.SortFunc(indexes, func(a int, b int) int {
@@ -371,20 +339,28 @@ func subnetLatencySplitDrainShares(
 		}
 		split := newSubnetLatencySplit(members, settings)
 		if split.signal == SubnetLatencySignalNone {
-			outcome.signalSubnets[arm] += 1
+			outcome.noSignalSubnets += 1
 			continue
 		}
-		outcome.splitSubnets[arm] += 1
+		outcome.splitSubnets += 1
+		recursive := false
 		ppbs := subnetLatencySharePpbs(split.shares)
 		for j, i := range indexes {
 			sharePpbs[i] = ppbs[j]
-			outcome.sharedRows[arm] += 1
+			outcome.sharedRows += 1
 			switch {
 			case split.unmeasured[j]:
-				outcome.unmeasuredRows[arm] += 1
+				outcome.unmeasuredRows += 1
 			case split.cutoff[j]:
-				outcome.cutoffRows[arm] += 1
+				outcome.cutoffRows += 1
 			}
+			if split.recursive[j] {
+				outcome.recursiveRows += 1
+				recursive = true
+			}
+		}
+		if recursive {
+			outcome.recursiveSubnets += 1
 		}
 	}
 	return
@@ -406,12 +382,12 @@ var (
 	}, []string{"outcome"})
 	subnetLatencySplitDrainRows = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "urnetwork_subnet_latency_split_drain_rows_total",
-		Help: "Valid reliability rows the drain stored a latency share for, by arm (treated: the split applies; control: 1/k) and kind: shared (a share stored), cutoff (a share of nothing, at or over 1.5 times the subnet's lowest latency of the signal the provider is compared by) and unmeasured (a share of nothing, no latency measurement while another provider of the subnet has one)",
-	}, []string{"arm", "kind"})
+		Help: "Valid reliability rows the drain stored a latency share for, by kind: shared (a share stored), and of these cutoff (a share of nothing, at or over 1.5 times the subnet's lowest latency of the signal the provider is compared by), unmeasured (a share of nothing, no latency measurement while another provider of the subnet has one) and recursive (at or over 2 times the lowest, so perhaps providing through another provider; counted only, and listed by bringyourctl provider subnet-latency-split)",
+	}, []string{"kind"})
 	subnetLatencySplitDrainSubnets = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "urnetwork_subnet_latency_split_drain_subnets_total",
-		Help: "Shared subnets of drained reliability blocks, by arm and outcome: split (shares stored) and no_signal (no provider measured; 1/k)",
-	}, []string{"arm", "outcome"})
+		Help: "Shared subnets of drained reliability blocks, by outcome: split (shares stored), of these recursive (with a provider at or over 2 times the lowest latency), and no_signal (no provider measured; 1/k)",
+	}, []string{"outcome"})
 	subnetLatencySplitDrainBlocks = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "urnetwork_subnet_latency_split_drain_blocks_total",
 		Help: "Reliability blocks the drain stored, by outcome: split (with a usable latency snapshot) and no_snapshot (none usable; every row keeps 1/k)",
@@ -422,13 +398,11 @@ func init() {
 	for _, outcome := range []string{"read", "failed"} {
 		subnetLatencySplitSnapshotReads.WithLabelValues(outcome)
 	}
-	for _, arm := range []string{subnetLatencySplitArmTreated, subnetLatencySplitArmControl} {
-		for _, kind := range []string{"shared", "cutoff", "unmeasured"} {
-			subnetLatencySplitDrainRows.WithLabelValues(arm, kind)
-		}
-		for _, outcome := range []string{"split", "no_signal"} {
-			subnetLatencySplitDrainSubnets.WithLabelValues(arm, outcome)
-		}
+	for _, kind := range []string{"shared", "cutoff", "unmeasured", "recursive"} {
+		subnetLatencySplitDrainRows.WithLabelValues(kind)
+	}
+	for _, outcome := range []string{"split", "recursive", "no_signal"} {
+		subnetLatencySplitDrainSubnets.WithLabelValues(outcome)
 	}
 	for _, outcome := range []string{"split", "no_snapshot"} {
 		subnetLatencySplitDrainBlocks.WithLabelValues(outcome)
@@ -443,19 +417,11 @@ func observeSubnetLatencySplitDrain(snapshot *subnetLatencySplitSnapshot, outcom
 		return
 	}
 	subnetLatencySplitDrainBlocks.WithLabelValues("split").Inc()
-	for arm, count := range outcome.sharedRows {
-		subnetLatencySplitDrainRows.WithLabelValues(arm, "shared").Add(float64(count))
-	}
-	for arm, count := range outcome.cutoffRows {
-		subnetLatencySplitDrainRows.WithLabelValues(arm, "cutoff").Add(float64(count))
-	}
-	for arm, count := range outcome.unmeasuredRows {
-		subnetLatencySplitDrainRows.WithLabelValues(arm, "unmeasured").Add(float64(count))
-	}
-	for arm, count := range outcome.splitSubnets {
-		subnetLatencySplitDrainSubnets.WithLabelValues(arm, "split").Add(float64(count))
-	}
-	for arm, count := range outcome.signalSubnets {
-		subnetLatencySplitDrainSubnets.WithLabelValues(arm, "no_signal").Add(float64(count))
-	}
+	subnetLatencySplitDrainRows.WithLabelValues("shared").Add(float64(outcome.sharedRows))
+	subnetLatencySplitDrainRows.WithLabelValues("cutoff").Add(float64(outcome.cutoffRows))
+	subnetLatencySplitDrainRows.WithLabelValues("unmeasured").Add(float64(outcome.unmeasuredRows))
+	subnetLatencySplitDrainRows.WithLabelValues("recursive").Add(float64(outcome.recursiveRows))
+	subnetLatencySplitDrainSubnets.WithLabelValues("split").Add(float64(outcome.splitSubnets))
+	subnetLatencySplitDrainSubnets.WithLabelValues("recursive").Add(float64(outcome.recursiveSubnets))
+	subnetLatencySplitDrainSubnets.WithLabelValues("no_signal").Add(float64(outcome.noSignalSubnets))
 }

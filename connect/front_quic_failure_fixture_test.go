@@ -718,8 +718,6 @@ func newTestFailureEnv(t *testing.T, memoryRedis *testFailureRedis, options *tes
 
 	settings := DefaultConnectHandlerSettings()
 	settings.H3DatagramStats = &connect.H3DatagramStats{}
-	// a budget to see returned; the default has none
-	settings.H3MaxTotalConnectionReceiveWindow = 64 * 1024 * 1024
 	if options.mutateHandler != nil {
 		options.mutateHandler(settings)
 	}
@@ -732,7 +730,6 @@ func newTestFailureEnv(t *testing.T, memoryRedis *testFailureRedis, options *tes
 		handlerId:          server.NewId(),
 		exchange:           env.exchange,
 		settings:           settings,
-		quicWindowBudget:   newConnectQuicWindowBudget(settings.H3MaxTotalConnectionReceiveWindow),
 		quicHandshakeLimit: newConnectQuicHandshakeLimit(settings.H3MaxUnvalidatedHandshakeCount),
 		h3DatagramReassemblyBudget: connect.NewH3DatagramReassemblyBudget(
 			settings.H3DatagramSettings.ProcessReassemblyByteCount,
@@ -756,9 +753,7 @@ func newTestFailureEnv(t *testing.T, memoryRedis *testFailureRedis, options *tes
 }
 
 // Connect's handler as the front has it, reporting the context of every
-// connection its transports create. Each connection it serves takes some of
-// the receive window budget first, as a growing one would, so a test sees
-// whether the budget is returned.
+// connection its transports create.
 type testFailureConnectQuic struct {
 	*ConnectHandler
 	connContexts      chan context.Context
@@ -769,10 +764,8 @@ type testFailureConnectQuic struct {
 // frontConnectQuic
 func (self *testFailureConnectQuic) HandleQuicConn(conn *quic.Conn, carrier ResidentCarrier) bool {
 	if self.serveConnect != nil {
-		defer self.quicWindowBudget.release(conn)
 		return self.serveConnect(conn, carrier)
 	}
-	self.quicWindowBudget.grant(conn, 1024)
 	return self.ConnectHandler.HandleQuicConn(conn, carrier)
 }
 
@@ -1041,7 +1034,6 @@ func (self *testFailureEnv) held() string {
 		defer self.handler.activeLock.Unlock()
 		return int64(self.handler.activeCount)
 	}())
-	hold("receive window bytes", int64(self.handler.quicWindowBudget.grantedByteCount()))
 	hold("registered sessions", func() int64 {
 		self.exchange.stateLock.Lock()
 		defer self.exchange.stateLock.Unlock()

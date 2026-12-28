@@ -669,11 +669,8 @@ type ExchangeSettings struct {
 	// bounds what waits, not the refreshes in flight: one that finds none
 	// waiting starts its own. Non-positive keeps none.
 	ContractRefreshMaxIdleCount int
-	// Retained for settings compatibility only; ignored. Packet allowance is
-	// always Redis-only, even if a caller keeps this obsolete flag enabled.
-	ContractHoleCompatibilityFallback bool
-	DrainOneTimeout                   time.Duration
-	DrainAllTimeout                   time.Duration
+	DrainOneTimeout             time.Duration
+	DrainAllTimeout             time.Duration
 
 	// drain coordination (CONNECTDRAIN2.md). `EnableDrainExcuse` gates the
 	// excuse markers written at drain / migrate and their consumption in the

@@ -137,16 +137,12 @@ func statsProviderEgressTestCounts() *model.ProviderEgressCounts {
 	for _, reason := range model.ProviderExcludedReasons {
 		counts.ReasonCounts[reason] = 0
 	}
-	counts.ModernGateShadowCounts = map[string]map[string]int64{}
-	for _, bucket := range model.ProviderModernGateBuckets {
-		counts.ModernGateShadowCounts[bucket] = map[string]int64{}
+	counts.ModernCounts = map[string]map[string]int64{}
+	for _, bucket := range model.ProviderEgressBuckets {
+		counts.ModernCounts[bucket] = map[string]int64{}
 		for _, outcome := range model.ProviderModernOutcomes {
-			counts.ModernGateShadowCounts[bucket][outcome] = 0
+			counts.ModernCounts[bucket][outcome] = 0
 		}
-	}
-	counts.ModernOnlineCounts = map[string]int64{}
-	for _, outcome := range model.ProviderModernOutcomes {
-		counts.ModernOnlineCounts[outcome] = 0
 	}
 	counts.CapabilityCounts = map[string]map[string]map[string]int64{}
 	counts.PostQuantumCounts = map[string]map[string]int64{}
@@ -674,54 +670,36 @@ func TestStatsProviderEgressCacheAcceptsTheNoSuccessReason(t *testing.T) {
 	}
 }
 
-// The modern provider gate's shadow is part of a complete snapshot: every
-// bucket and outcome round-trips, zero included, and a snapshot without it,
-// as the counts before the gate were, is incomplete.
-func TestStatsProviderEgressCacheCarriesTheModernGateShadow(t *testing.T) {
+// Every bucket's members by modern outcome are part of a complete schema 9
+// snapshot (FP2-MODERN.md): every bucket and outcome round-trips, zero
+// included, and a snapshot that misses an outcome, a bucket or all of them is
+// incomplete.
+func TestStatsProviderEgressCacheCarriesTheModernCounts(t *testing.T) {
 	store := newStatsProviderEgressTestStore()
 	counts := statsProviderEgressTestCounts()
-	counts.ReasonCounts[model.ProviderExcludedNotModern] = 4
-	counts.ModernGateShadowCounts[model.RankModeQuality][model.ProviderModernOutcomeModern] = 6
-	counts.ModernGateShadowCounts[model.RankModeSpeed][model.ProviderModernOutcomeNoEvidence] = 3
+	counts.ModernCounts[model.RankModeQuality][model.ProviderModernOutcomeModern] = 6
+	counts.ModernCounts[model.RankModeSpeed][model.ProviderModernOutcomeNoEvidence] = 3
+	counts.ModernCounts[model.ProviderEgressBucketOnline][model.ProviderModernOutcomeModern] = 9
 	if !validStatsProviderEgressCounts(counts) {
-		t.Fatal("a snapshot with the modern gate's shadow is not valid")
+		t.Fatal("a snapshot with the modern counts is not valid")
 	}
 	value := statsProviderEgressTestWire(t, counts, store.now(), store.now())
 	decoded, fresh, err := decodeStatsProviderEgressSnapshot(value, store.now())
 	if err != nil || !fresh || !reflect.DeepEqual(decoded.Counts, counts) {
-		t.Fatalf("the modern gate's shadow did not round-trip: %v", err)
+		t.Fatalf("the modern counts did not round-trip: %v", err)
 	}
 
-	counts.ModernGateShadowCounts = nil
+	delete(counts.ModernCounts[model.ProviderEgressBucketOnline], model.ProviderModernOutcomeStaleEvidence)
 	if validStatsProviderEgressCounts(counts) {
-		t.Fatal("a snapshot without the modern gate's shadow is valid")
+		t.Fatal("a snapshot missing an outcome is valid")
 	}
-}
-
-// The Online members' modern outcomes are part of a complete schema 6
-// snapshot (FP2-MODERN.md): every outcome round-trips, zero included, and a
-// snapshot without them, as a schema 5 one is, is incomplete.
-func TestStatsProviderEgressCacheCarriesTheModernOnlineCounts(t *testing.T) {
-	store := newStatsProviderEgressTestStore()
-	counts := statsProviderEgressTestCounts()
-	counts.ModernOnlineCounts[model.ProviderModernOutcomeModern] = 9
-	counts.ModernOnlineCounts[model.ProviderModernOutcomeNoEvidence] = 40
-	if !validStatsProviderEgressCounts(counts) {
-		t.Fatal("a snapshot with the online modern counts is not valid")
-	}
-	value := statsProviderEgressTestWire(t, counts, store.now(), store.now())
-	decoded, fresh, err := decodeStatsProviderEgressSnapshot(value, store.now())
-	if err != nil || !fresh || !reflect.DeepEqual(decoded.Counts, counts) {
-		t.Fatalf("the online modern counts did not round-trip: %v", err)
-	}
-
-	delete(counts.ModernOnlineCounts, model.ProviderModernOutcomeStaleEvidence)
+	delete(counts.ModernCounts, model.ProviderEgressBucketOnline)
 	if validStatsProviderEgressCounts(counts) {
-		t.Fatal("a snapshot missing an online outcome is valid")
+		t.Fatal("a snapshot missing a bucket is valid")
 	}
-	counts.ModernOnlineCounts = nil
+	counts.ModernCounts = nil
 	if validStatsProviderEgressCounts(counts) {
-		t.Fatal("a snapshot without the online modern counts is valid")
+		t.Fatal("a snapshot without the modern counts is valid")
 	}
 }
 

@@ -1070,7 +1070,7 @@ func enabledAnalyticsCredentialFields() ([]credentialFieldSpec, error) {
 		}
 		return false
 	}
-	fields := make([]credentialFieldSpec, 0, 4)
+	fields := make([]credentialFieldSpec, 0, 2)
 	if provider := config.Providers.Google; provider.Enabled && provider.Mode == "api" &&
 		hasSiteProperty(func(properties model.AnalyticsSiteProperties) string { return properties.GoogleSearchConsole }) {
 		fields = append(fields, credentialFieldSpec{
@@ -1082,13 +1082,6 @@ func enabledAnalyticsCredentialFields() ([]credentialFieldSpec, error) {
 		fields = append(fields, credentialFieldSpec{
 			name: "bing_webmaster.api_key", path: []string{"bing_webmaster", "api_key"},
 		})
-	}
-	if provider := config.Providers.Yandex; provider.Enabled && provider.Mode == "api" &&
-		hasSiteProperty(func(properties model.AnalyticsSiteProperties) string { return properties.YandexHostID }) {
-		fields = append(fields,
-			credentialFieldSpec{name: "yandex_webmaster.oauth_token", path: []string{"yandex_webmaster", "oauth_token"}},
-			credentialFieldSpec{name: "yandex_webmaster.user_id", path: []string{"yandex_webmaster", "user_id"}},
-		)
 	}
 	return fields, nil
 }

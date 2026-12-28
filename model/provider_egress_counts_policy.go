@@ -5,8 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"time"
-
-	"github.com/urnetwork/server"
 )
 
 // ProviderEgressCountsPolicyKey separates shared dashboard snapshots when
@@ -20,18 +18,15 @@ import (
 // choice's. The caller reads it; the key itself does no I/O.
 func ProviderEgressCountsPolicyKey(arinServingEpoch int64) string {
 	return providerEgressCountsPolicyKey(
-		egressIndexSettings(), providerEgressTestEnabled(),
-		providerReliabilityMinimums(), SelectedProviderUrlProbePolicyVersion(),
-		server.NowUtc(), arinServingEpoch,
+		egressIndexSettings(), providerReliabilityMinimums(), SelectedProviderUrlProbePolicyVersion(),
+		arinServingEpoch,
 	)
 }
 
 func providerEgressCountsPolicyKey(
 	settings *EgressIndexSettings,
-	enabled bool,
 	minimums map[int]float64,
 	probePolicyVersion int,
-	now time.Time,
 	arinServingEpoch int64,
 ) string {
 	// Increment the schema when count semantics change. Request-only cache and
@@ -39,27 +34,19 @@ func providerEgressCountsPolicyKey(
 	// Schema 2 adds the URL-success rule and its no_success reason, which a
 	// schema 1 snapshot neither applies nor carries. The floor's margin
 	// changes which countries the dashboard counts exempt, so it is part of
-	// the policy too. Schema 3 adds the modern provider gate, its not_modern
-	// reason and its shadow counts; whether the gate is on at now moves
-	// providers between the buckets and that reason, and its evidence window
-	// is code. The gate is keyed by that decision, not by its switch, so
-	// workers that decide alike share a snapshot: an absent switch and false
-	// both decide off (FP2-MODERN.md). 4 = the URL ratio, 5 = the ARIN
-	// serving epoch.
+	// the policy too. 4 = the URL ratio, 5 = the ARIN serving epoch.
 	policy := struct {
-		Schema                             int
-		MaxIndex                           int
-		EvidenceMaxAge                     time.Duration
-		QualityNumerator                   int
-		QualityDenominator                 int
-		CountryGate                        bool
-		EgressEnabled                      bool
-		ReliabilityMinimum                 [3]float64
-		ProbePolicyVersion                 int
-		OnlineRequiresUrlSuccess           bool
-		OnlineSuccessCountryFloor          float64
-		OnlineSuccessCountryFloorMargin    float64
-		QualitySpeedRequiresModernProvider bool
+		Schema                          int
+		MaxIndex                        int
+		EvidenceMaxAge                  time.Duration
+		QualityNumerator                int
+		QualityDenominator              int
+		CountryGate                     bool
+		ReliabilityMinimum              [3]float64
+		ProbePolicyVersion              int
+		OnlineRequiresUrlSuccess        bool
+		OnlineSuccessCountryFloor       float64
+		OnlineSuccessCountryFloorMargin float64
 		// Schema 4 adds the Online URL ratio and its low_success reason: the
 		// ratio and its country exemption move providers out of Online and
 		// the counts, and a schema 3 snapshot carries no such reason.
@@ -68,10 +55,6 @@ func providerEgressCountsPolicyKey(
 		// Schema 5 selects Quality by the published ARIN serving epoch, which
 		// a schema 4 snapshot did not.
 		ArinServingEpoch int64
-		// Schema 6 carries the Online members' modern outcomes
-		// (ProviderEgressCounts.ModernOnlineCounts, FP2-MODERN.md), which a
-		// schema 5 snapshot does not, and whose wire field a schema 5 reader
-		// refuses.
 		// Schema 7 adds the zero-carry verdict (provider_zero_carry.go) and
 		// its zero_carry reason, a hard exclusion a schema 6 snapshot neither
 		// applies nor carries, and whose reason set a schema 6 reader refuses.
@@ -79,20 +62,22 @@ func providerEgressCountsPolicyKey(
 		// post-quantum counts (ProviderEgressCounts.CapabilityCounts and
 		// PostQuantumCounts, FP2-PROTOCOL.md §8.1), which a schema 7 snapshot
 		// does not, and whose wire fields a schema 7 reader refuses.
+		// Schema 9 carries every bucket's members by modern outcome in one
+		// wire field (ProviderEgressCounts.ModernCounts) and has no
+		// not_modern reason, both of which a schema 8 reader refuses.
 	}{
-		Schema: 8, MaxIndex: settings.MaxIndex(),
+		Schema: 9, MaxIndex: settings.MaxIndex(),
 		EvidenceMaxAge:   min(settings.EvidenceMaxAge, ProviderEgressHealthMaxAge),
 		QualityNumerator: settings.QualityOkNumerator, QualityDenominator: settings.QualityOkDenominator,
-		CountryGate: settings.CountryGate, EgressEnabled: enabled,
-		ReliabilityMinimum:                 [3]float64{minimums[1], minimums[2], minimums[3]},
-		ProbePolicyVersion:                 probePolicyVersion,
-		OnlineUrlSuccessRatio:              settings.OnlineUrlSuccessRatio,
-		OnlineUrlRatioCountryExemption:     settings.OnlineUrlRatioCountryExemption,
-		OnlineRequiresUrlSuccess:           settings.OnlineRequiresUrlSuccess,
-		OnlineSuccessCountryFloor:          settings.OnlineSuccessCountryFloor,
-		OnlineSuccessCountryFloorMargin:    settings.OnlineSuccessCountryFloorMargin,
-		QualitySpeedRequiresModernProvider: settings.RequiresModernProvider(now),
-		ArinServingEpoch:                   arinServingEpoch,
+		CountryGate:                     settings.CountryGate,
+		ReliabilityMinimum:              [3]float64{minimums[1], minimums[2], minimums[3]},
+		ProbePolicyVersion:              probePolicyVersion,
+		OnlineUrlSuccessRatio:           settings.OnlineUrlSuccessRatio,
+		OnlineUrlRatioCountryExemption:  settings.OnlineUrlRatioCountryExemption,
+		OnlineRequiresUrlSuccess:        settings.OnlineRequiresUrlSuccess,
+		OnlineSuccessCountryFloor:       settings.OnlineSuccessCountryFloor,
+		OnlineSuccessCountryFloorMargin: settings.OnlineSuccessCountryFloorMargin,
+		ArinServingEpoch:                arinServingEpoch,
 	}
 	encoded, err := json.Marshal(policy)
 	if err != nil {

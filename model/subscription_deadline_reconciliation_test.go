@@ -17,8 +17,8 @@ import (
 func requireDeadlineProviderDurability(t testing.TB, ctx context.Context, networkId, contractId server.Id, bytes ByteCount) {
 	t.Helper()
 	state := readDeadlineDeferredProjection(t, ctx, networkId, contractId)
-	if state.sweptBytes != bytes || state.accountBytes != 0 || state.pendingBytes != 0 || state.owners != 0 {
-		t.Fatal("deadline earnings were not committed, or provider totals were published", state.sweptBytes, state.accountBytes, state.pendingBytes, state.owners, bytes)
+	if state.sweptBytes != bytes || state.accountBytes != 0 || state.owners != 0 {
+		t.Fatal("deadline earnings were not committed, or provider totals were published", state.sweptBytes, state.accountBytes, state.owners, bytes)
 	}
 }
 
@@ -290,8 +290,8 @@ func TestDeadlineReconciliationThroughExpirySweep(t *testing.T) {
 		})
 		// the sweep alone holds the provider's earnings (BILLING-SPLIT.md)
 		state := readDeadlineDeferredProjection(t, ctx, f.destinationNetworkId, id)
-		if state.accountBytes != 0 || state.sweptBytes != 7 || state.pendingBytes != 0 || state.owners != 0 {
-			t.Fatal("expiry sweep lost exact earnings or published provider totals", state.accountBytes, state.sweptBytes, state.pendingBytes, state.owners)
+		if state.accountBytes != 0 || state.sweptBytes != 7 || state.owners != 0 {
+			t.Fatal("expiry sweep lost exact earnings or published provider totals", state.accountBytes, state.sweptBytes, state.owners)
 		}
 		if remaining := Testing_NetEscrowByteCount(ctx, f.balanceId); remaining != 0 {
 			t.Fatal("deadline retained a spent reservation", remaining)

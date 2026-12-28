@@ -163,13 +163,11 @@ func TestVerifyDrawSkipsRemovedClient(t *testing.T) {
 	}
 }
 
-// A draw refuses the removed client before it spends anything of its own, and
-// drops it from the eligible set.
+// A draw refuses the removed client and drops it from the eligible set.
 func TestVerifyDrawEvictsRemovedClient(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		settings := DefaultVerifySettings()
-		settings.EligibilityInterval = time.Hour
 		clients := newTestVerifyDrawClients(ctx, settings, 1)
 		removed := clients.clientIds[0]
 		clients.remove(t, ctx, removed, false, true)
@@ -180,13 +178,6 @@ func TestVerifyDrawEvictsRemovedClient(t *testing.T) {
 		if testVerifyEligible(ctx, removed) {
 			t.Fatal("a removed client stays in the eligible set")
 		}
-		server.Redis(ctx, func(r server.RedisClient) {
-			count, err := r.Exists(ctx, verifyEligibilityTokenKey(removed)).Result()
-			server.Raise(err)
-			if count != 0 {
-				t.Fatal("a removed client spent an eligibility token")
-			}
-		})
 	})
 }
 
