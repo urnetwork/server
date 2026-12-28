@@ -164,7 +164,7 @@ func caseWitnessReading(contracts []*ItBridgeRelayedContract, mostByteCounts map
 	for pair, byteCount := range byteCounts {
 		reading.Note(fmt.Sprintf("moved between %s and %s", pair[0], pair[1]), fmt.Sprintf("%d of at most %d bytes", byteCount, mostByteCounts[pair]))
 		if mostByteCounts[pair] < byteCount {
-			reading.Findf("%d bytes went between %s and %s, whose starts account for %d at most", byteCount, pair[0], pair[1], mostByteCounts[pair])
+			reading.Findf("a relay or a direct way carried %d bytes between %s and %s, whose starts account for %d at most", byteCount, pair[0], pair[1], mostByteCounts[pair])
 		}
 	}
 	return reading
