@@ -218,13 +218,15 @@ func (self *userTeam2Leaver) connect(ctx context.Context, t testing.TB) {
 	userTeamIdpDesignateSigner(t, ctx, self.team, self.ana)
 }
 
-// A person of the company the provider knows, by a subject that is not their email.
+// A person of the company the provider knows, by a subject that is not their email, and by the address the company gave
+// them, which is another than their own account's: the invitation goes to that one.
 func (self *userTeam2Leaver) newPerson(ctx context.Context, t testing.TB, name string) *WorldPerson {
 	t.Helper()
 	person, err := self.world.NewPerson(ctx, name)
 	if err != nil {
 		t.Fatal(err)
 	}
+	person.Email = name + "@" + userTeamIdpStaffDomain
 	if err := self.oidc.issuer.AddUser(&computetest.FakeOauthUserArgs{Name: name, Subject: "synthetic-" + name + "-subject", Email: person.Email}); err != nil {
 		t.Fatal(err)
 	}

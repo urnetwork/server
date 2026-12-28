@@ -526,7 +526,18 @@ func (self *grantLagRecorder) delta(serve func() (*http.Response, error)) (*http
 
 // The client a subject token's claims name, read unverified: the exchange verified it. Zero where they name none.
 func grantLagSubjectClientId(subjectToken string) sidecar.Id {
-	parts := strings.Split(subjectToken, ".")
+	return grantLagTokenClientId(subjectToken, "client_id")
+}
+
+// The client that a request to evs or gkm acts as, which its token names in ur_client_id.
+func grantLagServiceClientId(request *http.Request) sidecar.Id {
+	_, token, _ := strings.Cut(request.Header.Get("Authorization"), " ")
+	return grantLagTokenClientId(token, "ur_client_id")
+}
+
+// The client a token names in claim, zero where it names none.
+func grantLagTokenClientId(token string, claim string) sidecar.Id {
+	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
 		return sidecar.Id{}
 	}
@@ -534,13 +545,12 @@ func grantLagSubjectClientId(subjectToken string) sidecar.Id {
 	if err != nil {
 		return sidecar.Id{}
 	}
-	claims := &struct {
-		ClientId string `json:"client_id"`
-	}{}
-	if json.Unmarshal(payload, claims) != nil || claims.ClientId == "" {
+	claims := map[string]any{}
+	if json.Unmarshal(payload, &claims) != nil {
 		return sidecar.Id{}
 	}
-	clientId, err := sidecar.ParseId(claims.ClientId)
+	named, _ := claims[claim].(string)
+	clientId, err := sidecar.ParseId(named)
 	if err != nil {
 		return sidecar.Id{}
 	}

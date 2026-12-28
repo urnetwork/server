@@ -249,7 +249,7 @@ func TestE2eUserScope5ContainerMap(t *testing.T) {
 		device.Listeners.PublishDelay, device.Listeners.PublishMinInterval = 100*time.Millisecond, time.Second
 		device.Listeners.AskMinInterval = 100 * time.Millisecond
 	}
-	settings.Timeout, settings.Computer, settings.Guest = 8*time.Minute, listens, listens
+	settings.Timeout, settings.Computer, settings.Guest, settings.SaysRoomImage = 8*time.Minute, listens, listens, true
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const name = "harbor-bench"
 		desk := world.desk

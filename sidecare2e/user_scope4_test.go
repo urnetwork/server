@@ -295,7 +295,7 @@ func TestE2eUserScope4(t *testing.T) {
 		source.ComputePolicySource = host
 		return source
 	}
-	settings.Measured, settings.Timeout = newUserTeeEnclaves(t), 9*time.Minute
+	settings.Measured, settings.SaysRoomImage, settings.Timeout = newUserTeeEnclaves(t), true, 9*time.Minute
 	settings.ChargeInterval, settings.ProviderHourNanoUsd = time.Second, 30_000_000_000
 	disclosure := userDec9Text(t)
 	disclosure.SinceMs = time.Now().Add(-time.Hour).UnixMilli()

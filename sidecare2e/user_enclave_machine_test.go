@@ -825,7 +825,7 @@ func TestE2eUserEnc1MapsListener(t *testing.T) {
 		device.Listeners.PublishDelay, device.Listeners.PublishMinInterval = 100*time.Millisecond, time.Second
 		device.Listeners.AskMinInterval, device.Listeners.AcknowledgmentRecheckInterval = 100*time.Millisecond, time.Second
 	}
-	settings.Timeout, settings.Computer, settings.Guest = 8*time.Minute, listens, listens
+	settings.Timeout, settings.Computer, settings.Guest, settings.SaysRoomImage = 8*time.Minute, listens, listens, true
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const name, publish = "atlas-bench", "Publish this device's list to the network?"
 		desk := world.desk

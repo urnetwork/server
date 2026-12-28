@@ -17,7 +17,8 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 )
 
-// The automatic approvals Dana's terminal shows, by approval; the app shows the same bytes.
+// The history of automatic approvals that Dana's terminal shows; the app shows the same bytes. What the check left to her
+// stands in it too, under words that call it no approval (safeHistoryApprovals), apart from what it approved.
 func (self *safeDesk) history(ctx context.Context, t testing.TB) *safeDeskHistory {
 	t.Helper()
 	if err := self.laptopRecord.Flush(ctx); err != nil {
@@ -50,16 +51,26 @@ func (self *safeDesk) history(ctx context.Context, t testing.TB) *safeDeskHistor
 	if itemsOf(terminal) != itemsOf(app) {
 		t.Fatalf("the terminal shows\n%s\nwhere the app shows\n%s", output, shown)
 	}
+	return safeHistoryApprovals(t, terminal)
+}
+
+// What history shows, by approval. An item that the check left to the person says why and is worded as no approval
+// (DESIGN-COMPUTE §27.5).
+func safeHistoryApprovals(t testing.TB, shown *sidecar.SafetyHistory) *safeDeskHistory {
+	t.Helper()
 	history := &safeDeskHistory{approved: map[sidecar.Id]*sidecar.SafetyHistoryItem{}, asked: map[sidecar.Id]*sidecar.SafetyHistoryItem{}}
-	for _, item := range terminal.Items {
+	for _, item := range shown.Items {
 		if history.approved[item.ApprovalId] != nil || history.asked[item.ApprovalId] != nil {
 			t.Fatalf("the history shows the approval %s twice", item.ApprovalId)
 		}
-		if item.Asked {
-			history.asked[item.ApprovalId] = item
-		} else {
+		if !item.Asked {
 			history.approved[item.ApprovalId] = item
+			continue
 		}
+		if item.Note == nil || item.Note.Text != "" || len(item.Notes) == 0 {
+			t.Fatalf("the history shows %s, which the check left to Dana, as %+v by %+v", item.ApprovalId, item, item.Note)
+		}
+		history.asked[item.ApprovalId] = item
 	}
 	return history
 }

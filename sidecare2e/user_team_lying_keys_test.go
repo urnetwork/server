@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -40,8 +41,10 @@ type userTeam5Lies struct {
 	withheldGroupId sidecar.Id
 	// serves the second device's ReaderKey wherever the first's is read
 	replay map[sidecar.Id]sidecar.Id
-	// tells these devices their claim of a generation stands, and passes it to nobody. Every other device's claim finds
-	// the service unavailable meanwhile, for a generation that stands already would leave these nothing to claim
+	// tells these devices their claim of a generation stands, lists it to them after the group's own, and passes it to
+	// nobody else: a device makes its generation by itself too, and asks for the newest before it writes. Every other
+	// device's claim finds the service unavailable meanwhile, for a generation that stands already would leave these
+	// nothing to claim
 	split []sidecar.Id
 }
 
@@ -54,8 +57,16 @@ type userTeam5LyingKeys struct {
 	withheld int
 	replayed int
 	// the claims a split device was told stand
-	splitClaims []*protocol.GenRotate
+	splitClaims []*userTeam5SplitClaim
 	failures    []error
+}
+
+// A claim that a device was told stands, as it signed it.
+type userTeam5SplitClaim struct {
+	sidecarId sidecar.Id
+	groupId   sidecar.Id
+	rotate    *protocol.GenRotate
+	signed    *bridge.Signed
 }
 
 // Puts the liar in front of the world's key service, honest until told.
@@ -85,7 +96,39 @@ func (self *userTeam5LyingKeys) tell(lies userTeam5Lies) {
 func (self *userTeam5LyingKeys) told() (withheld int, replayed int, splitClaims []*protocol.GenRotate, err error) {
 	self.liesLock.Lock()
 	defer self.liesLock.Unlock()
-	return self.withheld, self.replayed, slices.Clone(self.splitClaims), errors.Join(self.failures...)
+	for _, claim := range self.splitClaims {
+		splitClaims = append(splitClaims, claim.rotate)
+	}
+	return self.withheld, self.replayed, splitClaims, errors.Join(self.failures...)
+}
+
+// The service's list of the generations of request's group, listed, with those after its last that the asking device was
+// told stand.
+func (self *userTeam5LyingKeys) splitGenerations(request *gkmConcurrencyRequest, listed []byte) (*protocol.GkmGenerationsReply, error) {
+	reply := &protocol.GkmGenerationsReply{}
+	if err := proto.Unmarshal(listed, reply); err != nil {
+		return nil, err
+	}
+	last, err := strconv.ParseUint(request.query.Get("since"), 10, 64)
+	if err != nil {
+		return nil, err
+	}
+	for _, signed := range reply.GetGenerations() {
+		rotate := &protocol.GenRotate{}
+		if err := proto.Unmarshal(signed.GetBody(), rotate); err != nil {
+			return nil, err
+		}
+		last = rotate.GetGeneration()
+	}
+	self.liesLock.Lock()
+	defer self.liesLock.Unlock()
+	for _, claim := range self.splitClaims {
+		if claim.sidecarId == request.sidecarId && claim.groupId == request.groupId && claim.rotate.GetGeneration() == last+1 {
+			reply.Generations = append(reply.Generations, claim.signed)
+			last += 1
+		}
+	}
+	return reply, nil
 }
 
 // See http.Handler.
@@ -113,15 +156,32 @@ func (self *userTeam5LyingKeys) ServeHTTP(w http.ResponseWriter, r *http.Request
 		self.gkmConcurrencyOrigin.ServeHTTP(httptest.NewRecorder(), r)
 		answer(&protocol.GkmWrapsReply{}, func() { self.withheld += 1 })
 	case request.kind == gkmConcurrencyRequestClaim && slices.Contains(lies.split, request.sidecarId):
+		claim := &userTeam5SplitClaim{sidecarId: request.sidecarId, groupId: request.groupId, signed: &bridge.Signed{}}
 		rotate, _, err := readGkmConcurrencyRotate(request.body)
+		err = errors.Join(err, proto.Unmarshal(request.body, claim.signed))
+		claim.rotate = rotate
 		self.liesLock.Lock()
 		if err != nil {
 			self.failures = append(self.failures, err)
 		} else {
-			self.splitClaims = append(self.splitClaims, rotate)
+			self.splitClaims = append(self.splitClaims, claim)
 		}
 		self.liesLock.Unlock()
 		w.WriteHeader(http.StatusCreated)
+	case request.kind == gkmConcurrencyRequestGenerations && slices.Contains(lies.split, request.sidecarId):
+		recorder := httptest.NewRecorder()
+		self.gkmConcurrencyOrigin.ServeHTTP(recorder, r)
+		if recorder.Code != http.StatusOK || r.Context().Err() != nil {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		reply, err := self.splitGenerations(request, recorder.Body.Bytes())
+		if err != nil {
+			self.liesLock.Lock()
+			self.failures = append(self.failures, err)
+			self.liesLock.Unlock()
+		}
+		answer(reply, func() {})
 	case request.kind == gkmConcurrencyRequestClaim && 0 < len(lies.split):
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 	case 0 < len(lies.replay) && r.Method == http.MethodPost && r.URL.Path == "/gkm/reader-keys":

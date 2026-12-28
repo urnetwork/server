@@ -539,6 +539,7 @@ var (
 	_ sidecar.GkmGroupDrafter     = (*t3WorldKeysGkm)(nil)
 	_ sidecar.GkmConfigJoiner     = (*t3WorldKeysGkm)(nil)
 	_ sidecar.GkmGenerationReader = (*t3WorldKeysGkm)(nil)
+	_ sidecar.GkmStatementSealer  = (*t3WorldKeysGkm)(nil)
 )
 
 // The newest verified state given, else the newest unconfirmed one with the config repo it serves; confirmed says
@@ -656,6 +657,24 @@ func (self *t3WorldKeysGkm) EnsureWritable(ctx context.Context, repoId sidecar.I
 		return nil, err
 	}
 	return group.EnsureWritable(ctx, repoId)
+}
+
+// The group client's key of a statement's sealed body, which every member's device seals though only a config writer's
+// writes heads (sidecar.GkmStatementSealer), as ur daemon's key client answers it.
+func (self *t3WorldKeysGkm) EnsureSealable(ctx context.Context, configRepoId sidecar.Id) (*sidecar.EvsRepoKey, error) {
+	group, err := self.group()
+	if err != nil {
+		return nil, err
+	}
+	return group.EnsureSealable(ctx, configRepoId)
+}
+
+func (self *t3WorldKeysGkm) EnsureRulesSealable(ctx context.Context, repoId sidecar.Id) (*sidecar.EvsRepoKey, error) {
+	group, err := self.group()
+	if err != nil {
+		return nil, err
+	}
+	return group.EnsureRulesSealable(ctx, repoId)
 }
 
 func (self *t3WorldKeysGkm) DropKey(ctx context.Context, repoId sidecar.Id) (*sidecar.GkmDropKey, error) {
