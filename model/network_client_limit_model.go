@@ -621,7 +621,13 @@ func clientLimitUpgradeClaim(override bool, isPro bool) *bool {
 // hosted proxies do): such a caller can create devices up to the cap, remove
 // them and create again, as any network under its limit already could.
 func concurrentLimitCreationExempt(authClient *AuthNetworkClientArgs, clientSession *session.ClientSession) bool {
-	if authClient.ProxyConfig != nil || clientSession.ApiKeyAuthenticated {
+	return authClient.ProxyConfig == nil && isAppSession(clientSession)
+}
+
+// isAppSession reports whether the caller names one of the apps' device types
+// in its client info, without an API key. It is the caller's own claim.
+func isAppSession(clientSession *session.ClientSession) bool {
+	if clientSession.ApiKeyAuthenticated {
 		return false
 	}
 	switch clientSession.ClientInfo.DeviceType {
