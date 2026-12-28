@@ -19,12 +19,10 @@ import (
 	"testing"
 
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
-	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest/computer"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -373,16 +371,11 @@ func TestE2eUserInst22Team(t *testing.T) {
 	const prompt = "a prompt under acme's rule"
 	unshown := map[string]string{prompt: "it is in Sam's own vault, which he has no second device to read with"}
 	runUserDoc(t, &userDocCase{Name: "INST-22-team", Host: 132, Variants: []string{"default"}, Unshown: unshown, Act: func(ctx context.Context, t testing.TB, world *userDocWorld, privacy *userVariantPrivacy) {
-		team, sam, ben, side := inst9Acme(ctx, t, &inst7World{userVariantWorld: world.userVariantWorld})
+		team, _, invite, ben, side := inst9Acme(ctx, t, &inst7World{userVariantWorld: world.userVariantWorld})
 		acme := &userDocWorld{userOffWorld: &userOffWorld{userVariantWorld: side, kit: world.kit, release: world.release, t: world.t}, closing: world.closing}
 		on := acme.NewRecorded(ctx, t, "desktop", "codex")
-		on.SignIn(ctx, t)
-		bens := *side
-		bens.Phone = ben
-		bens.FileStatement(ctx, t, bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
-			NetworkId: team.NetworkId.Bytes(), SidecarId: on.Binding.SidecarId.Bytes(), IdentityPublicKey: on.Binding.IdentityPublicKey,
-			IdentityAlg: model.SidecarIdentityAlgDouble, MemberId: sam.MemberId.Bytes(),
-		})
+		on.SignIn(ctx, t, "--invite="+invite.Link)
+		approveUserJoin(ctx, t, newCasePerson(world.closing, "ben", nil), "Ben's phone", ben.app, on.Binding.IdentityPublicKey)
 		on.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 		names := map[sidecar.Id]string{ben.app.Core().Identity().SidecarId: "Ben's phone", on.Binding.SidecarId: "Sam's desktop"}
 		for _, member := range team.Members() {

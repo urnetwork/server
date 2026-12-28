@@ -82,26 +82,35 @@ func inst9Invited(ctx context.Context, t testing.TB, world *inst7World, team *Wo
 	return member, invite
 }
 
-// Sam's Team, acme, whose Admin Ben has a phone. Answers Sam's own side of the world: his session in the Team's network.
-func inst9Acme(ctx context.Context, t testing.TB, world *inst7World) (*WorldTeam, *WorldTeamMember, *userSdkPhone, *userVariantWorld) {
+// Sam's Team, acme, whose Admin Ben has a phone, with the invitation Ben made there, which Sam has accepted: his first
+// device joins by its link, and Ben's phone alone lets it in. Answers Sam's own side of the world too: his session in the
+// Team's network.
+func inst9Acme(ctx context.Context, t testing.TB, world *inst7World) (*WorldTeam, *WorldTeamMember, *WorldTeamInvite, *userSdkPhone, *userVariantWorld) {
 	t.Helper()
-	team, phone := inst9Team(ctx, t, world, func(root string) *userSdkPhone {
-		phone := openUserSdkPhoneWithRoot(ctx, t, world.Space, root, sdk.SidecarComponentEvs)
-		t.Cleanup(func() { phone.close(t) })
-		return phone
-	})
+	team, phone := inst9Team(ctx, t, world)
 	for _, member := range team.Members() {
 		if member != team.Owner {
 			// Ben's phone made it before anybody else joins
 			awaitWorldMemberVault(ctx, t, team.Owner.Devices()[0].Follower(), member.MemberId)
 		}
 	}
-	sam, _ := inst9Invited(ctx, t, world, team, "sam", bridge.MemberRole_MEMBER_ROLE_MEMBER)
-	return team, sam, phone, inst9Side(world, team, sam.Root)
+	person, err := world.World.NewPerson(ctx, "sam")
+	if err != nil {
+		t.Fatal(err)
+	}
+	invite := askUserTeam1Invite(t, phone.app, person, "member", bridge.MemberRole_MEMBER_ROLE_MEMBER)
+	sam, err := team.Accept(ctx, person, invite)
+	if err != nil {
+		t.Fatalf("sam accepts: %v", err)
+	}
+	if _, err := team.AdmitMember(ctx, team.Owner.Devices()[0], sam); err != nil {
+		t.Fatalf("admit sam: %v", err)
+	}
+	return team, sam, invite, phone, inst9Side(world, team, sam.Root)
 }
 
-// The Team acme and its Admin Ben, with a computer and the phone openPhone opens on his sign-in.
-func inst9Team(ctx context.Context, t testing.TB, world *inst7World, openPhone func(root string) *userSdkPhone) (*WorldTeam, *userSdkPhone) {
+// The Team acme and its Admin Ben, with a computer and a phone, whose app his sign-in lets invite people.
+func inst9Team(ctx context.Context, t testing.TB, world *inst7World) (*WorldTeam, *userSdkPhone) {
 	t.Helper()
 	settings := DefaultWorldTeamSettings()
 	settings.Name, settings.OwnerDeviceCount, settings.Tags = "acme", 1, nil
@@ -121,7 +130,8 @@ func inst9Team(ctx context.Context, t testing.TB, world *inst7World, openPhone f
 	if err := team.AwaitServerRole(ctx, ben, model.NetworkMemberRoleAdmin); err != nil {
 		t.Fatal(err)
 	}
-	phone := openPhone(strings.TrimPrefix(ben.Root, "Bearer "))
+	phone, closePhone := openUserDecTeamPhone(ctx, t, world.World, strings.TrimPrefix(ben.Root, "Bearer "))
+	t.Cleanup(closePhone)
 	userFindAdmitPhone(ctx, t, benDevices[0], phone.app)
 	return team, phone
 }
@@ -156,12 +166,12 @@ func TestE2eUserInst9(t *testing.T) {
 			t.Fatal("a signed-in laptop's setup enrolled it again")
 		}
 
-		// 2 and 3. Sam's new desktop, which has OpenCode alone. He accepted acme's invitation; ur setup --invite, which
-		// does that too, has a case of its own below.
-		team, sam, ben, side := inst9Acme(ctx, t, world)
+		// 2 and 3. Sam's new desktop, which has OpenCode alone. He accepted Ben's invitation before; a case of its own below
+		// has him accept it in the sign-in that ur setup --invite opens.
+		team, _, invite, ben, side := inst9Acme(ctx, t, world)
 		desktop := newInst7Laptop(t, side, "desktop", &computetest.FakeHomeHarness{Name: "opencode", Form: computetest.FakeHomeOnPath, Version: "1.9.0", Configured: true})
 		files := desktop.harnessFiles(t)
-		terminal = desktop.Terminal(ctx, t, "setup")
+		terminal = desktop.Terminal(ctx, t, "setup", "--invite", invite.Link)
 		terminal.Await(inst8Intro + inst8StepOne)
 		_, number := desktop.signInWaiting(ctx, t, terminal)
 		world.signInCount += 1
@@ -202,20 +212,9 @@ func TestE2eUserInst9(t *testing.T) {
 		}
 
 		// 4. Ben compares the numbers and approves on his phone.
-		approvalId, err := ben.app.Core().OpenAdmission(&sidecar.SidecarAdmissionRequest{SidecarId: desktop.Binding.SidecarId, MemberId: sam.MemberId, IdentityPublicKey: desktop.Binding.IdentityPublicKey})
-		if err != nil {
-			t.Fatalf("put Sam's desktop on Ben's list: %v", err)
-		}
-		approvals := ben.app.GetApprovals()
-		pending := approvals.GetPending()
-		var request *sdk.SidecarApprovalItem
-		for i := range pending.Len() {
-			if item := pending.Get(i); item.ApprovalId != nil && item.ApprovalId.String() == approvalId.String() {
-				request = item
-			}
-		}
-		if request == nil || request.Kind != sdk.SidecarApprovalKindAdmission || request.SafetyNumber != number {
-			t.Fatalf("Ben's phone shows %+v, and Sam's desktop the number %s", request, number)
+		request := awaitInst9Request(ctx, t, ben.app, desktop.Binding.SidecarId)
+		if request.SafetyNumber != number {
+			t.Fatalf("Ben's phone shows the number %s and Sam's desktop %s", request.SafetyNumber, number)
 		}
 		world.closing.Screens().Showed("Ben's phone", "the request of Sam's desktop", request.SafetyNumber)
 		world.closing.Screens().Says("Ben's phone", "the request of Sam's desktop", number)
@@ -313,11 +312,7 @@ func awaitInst9Request(ctx context.Context, t testing.TB, app *sdk.Sidecar, side
 // member admit their own.
 func TestE2eUserInst9Invite(t *testing.T) {
 	runInst7World(t, "INST-9", func(ctx context.Context, t testing.TB, world *inst7World) {
-		team, ben := inst9Team(ctx, t, world, func(root string) *userSdkPhone {
-			phone, closePhone := openUserDecTeamPhone(ctx, t, world.World, root)
-			t.Cleanup(closePhone)
-			return phone
-		})
+		team, ben := inst9Team(ctx, t, world)
 		owner := team.Owner.Devices()[0]
 		sam, err := world.World.NewPerson(ctx, "sam")
 		if err != nil {

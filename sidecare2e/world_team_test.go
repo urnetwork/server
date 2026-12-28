@@ -220,7 +220,7 @@ type WorldTeamInvite struct {
 	InviteId sidecar.Id
 	// ur-invite-<invite_id>-<secret>#<fragment>
 	Link string
-	// The device that made the fragment, which admits the invitee's first device.
+	// The device that made the fragment, which admits the invitee's first device; nil where an app of no world device did.
 	Inviter *sidecart3.T3Device
 	// Every paid seat is taken, so the person will wait for one more (§20.9).
 	SeatsFull bool
@@ -750,7 +750,7 @@ func (self *WorldTeam) EnrollMemberDevices(ctx context.Context, member *WorldTea
 	return devices, nil
 }
 
-// Admits member's enrolled devices, then has each follow: the first by invite, the member's own (joinByInvite); the rest
+// Admits member's enrolled devices, then has each follow: the first by invite, the member's own (LetInByInvite); the rest
 // by that consented first device (§7.9's scoped row). A member who already has a device admitted has each new one
 // admitted by that device, and needs no invite.
 func (self *WorldTeam) AdmitMemberDevices(ctx context.Context, member *WorldTeamMember, invite *WorldTeamInvite, devices []*sidecart3.T3Device) error {
@@ -763,20 +763,13 @@ func (self *WorldTeam) AdmitMemberDevices(ctx context.Context, member *WorldTeam
 	}
 	pending := devices
 	if admitter == nil {
-		first := devices[0]
-		pending = devices[1:]
-		if err := self.joinByInvite(ctx, member, invite, first); err != nil {
+		admitter, pending = devices[0], devices[1:]
+		if _, err := self.LetInByInvite(ctx, member, invite, admitter.Name, admitter.Sidecar()); err != nil {
 			return err
 		}
-		if err := self.Follow(ctx, devices[:1]); err != nil {
+		if err := self.FollowMemberDevice(ctx, member, admitter); err != nil {
 			return err
 		}
-		admitter = first
-		func() {
-			member.stateLock.Lock()
-			defer member.stateLock.Unlock()
-			member.devices = append(member.devices, first)
-		}()
 	}
 	for _, device := range pending {
 		if err := self.admitBy(ctx, admitter, device, member.MemberId, 0); err != nil {
@@ -794,19 +787,32 @@ func (self *WorldTeam) AdmitMemberDevices(ctx context.Context, member *WorldTeam
 	return nil
 }
 
-// Lets first, the first device of member, in by invite, each side as its app does it (§7.5): the device asks api to join
-// with the proof that it makes from the link, and the inviting device reads the joins that wait, checks this one's proof
-// against the secret it kept and approves it. The approval signs member's MemberAdmit too where the log holds none yet.
-func (self *WorldTeam) joinByInvite(ctx context.Context, member *WorldTeamMember, invite *WorldTeamInvite, first *sidecart3.T3Device) error {
-	if invite == nil {
-		return fmt.Errorf("%s's first device joins by an invite", member.Name)
+// Has device, which the log admits as member's, follow the log, and counts it among member's.
+func (self *WorldTeam) FollowMemberDevice(ctx context.Context, member *WorldTeamMember, device *sidecart3.T3Device) error {
+	if err := self.Follow(ctx, []*sidecart3.T3Device{device}); err != nil {
+		return err
+	}
+	member.stateLock.Lock()
+	defer member.stateLock.Unlock()
+	member.devices = append(member.devices, device)
+	return nil
+}
+
+// Lets first, name's core and the first device of member, a world device's or an app's, in by invite, each side as its
+// app does it (§7.5, §8.5; owner decision 1126): the device asks api to join with the proof that it makes from the link,
+// and the inviting device reads the joins that wait, checks this one's proof against the secret it kept and approves it.
+// The approval signs member's MemberAdmit too where the log holds none yet. No other device lets a member's first one in.
+// Answers the position in the log that holds the admission.
+func (self *WorldTeam) LetInByInvite(ctx context.Context, member *WorldTeamMember, invite *WorldTeamInvite, name string, first *sidecar.Sidecar) (*bridge.AuthPin, error) {
+	if invite == nil || invite.Inviter == nil {
+		return nil, fmt.Errorf("%s's first device joins by an invite that a device of the world made", member.Name)
 	}
 	link, err := sidecar.ParseMemberInvite(invite.Link, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := first.Sidecar().AskToJoin(ctx, link, member.MemberId, false); err != nil {
-		return fmt.Errorf("%s asks to join: %w", first.Name, err)
+	if err := first.AskToJoin(ctx, link, member.MemberId, false); err != nil {
+		return nil, fmt.Errorf("%s asks to join: %w", name, err)
 	}
 	inviter := invite.Inviter.Sidecar()
 	joins, err := func() ([]*sidecar.SidecarMemberJoinResult, error) {
@@ -815,20 +821,27 @@ func (self *WorldTeam) joinByInvite(ctx context.Context, member *WorldTeamMember
 		return inviter.ReadMemberJoins(ctx)
 	}()
 	if err != nil {
-		return fmt.Errorf("%s reads who asks to join: %w", invite.Inviter.Name, err)
+		return nil, fmt.Errorf("%s reads who asks to join: %w", invite.Inviter.Name, err)
 	}
-	sidecarId := first.Sidecar().Identity().SidecarId
+	sidecarId := first.Identity().SidecarId
 	index := slices.IndexFunc(joins, func(join *sidecar.SidecarMemberJoinResult) bool { return join.SidecarId == sidecarId })
 	if index < 0 {
-		return fmt.Errorf("api lists no join of %s to %s", first.Name, invite.Inviter.Name)
+		return nil, fmt.Errorf("api lists no join of %s to %s", name, invite.Inviter.Name)
 	}
 	if err := joins[index].Err; err != nil {
-		return fmt.Errorf("%s's join at %s: %w", first.Name, invite.Inviter.Name, err)
+		return nil, fmt.Errorf("%s's join at %s: %w", name, invite.Inviter.Name, err)
 	}
 	if err := inviter.DecideApproval(ctx, *joins[index].ApprovalId, sidecar.SidecarDecisionApprove, sidecar.SidecarActConfirmed, nil); err != nil {
-		return fmt.Errorf("%s's admission by %s: %w", first.Name, invite.Inviter.Name, err)
+		return nil, fmt.Errorf("%s's admission by %s: %w", name, invite.Inviter.Name, err)
 	}
-	return nil
+	client := invite.Inviter.Follower().Client()
+	if err := client.CatchUp(ctx); err != nil {
+		return nil, err
+	}
+	if client.State().SidecarRow(sidecarId) == nil {
+		return nil, fmt.Errorf("%s approved %s, and the log does not hold it", invite.Inviter.Name, name)
+	}
+	return client.Pin(), nil
 }
 
 // A missing or incomplete admission key cannot identify the expected device, even if both values are empty.

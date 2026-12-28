@@ -408,9 +408,9 @@ func (self *userOffComputer) AwaitKeys(ctx context.Context, t testing.TB) {
 
 var userOffLoginPrompt = regexp.MustCompile(`open:\n\n  (\S+)\n\nand enter the code:\n\n  ([A-Z]{4}-[A-Z]{4})\n\nApprove only if the page shows this code:\n\n  (\S+)\n`)
 
-// Installs the daemon's unit, opens the keychain and signs in: `ur install-daemon`, `ur unlock` and `ur login --device`,
-// with the person's yes in their browser.
-func (self *userOffComputer) SignIn(ctx context.Context, t testing.TB) {
+// Installs the daemon's unit, opens the keychain and signs in: `ur install-daemon`, `ur unlock` and `ur login --device`
+// with options, with the person's yes in their browser.
+func (self *userOffComputer) SignIn(ctx context.Context, t testing.TB, options ...string) {
 	t.Helper()
 	self.Do(ctx, t, 0, self.urCommand("install-daemon")...)
 	if err := s5Wait(ctx, func() error {
@@ -423,7 +423,7 @@ func (self *userOffComputer) SignIn(ctx context.Context, t testing.TB) {
 		t.Fatalf("the %s's daemon did not start from its unit: %v", self.Name, err)
 	}
 	self.Unlock(ctx, t)
-	self.SignedIn = self.login(ctx, t, self.Open(ctx, t, self.urCommand("login", "--device")...))
+	self.SignedIn = self.login(ctx, t, self.Open(ctx, t, self.urCommand(append([]string{"login", "--device"}, options...)...)...))
 	self.Binding = awaitUserStartSelectionBinding(ctx, t, self.networks, self.World.Network.NetworkId, self.Name)
 }
 
