@@ -78,6 +78,8 @@ func TestTeamMemberSignsInAtThePublishedOrigin(t *testing.T) {
 			member, err = model.AddNetworkMemberInTx(ctx, tx, membership)
 			server.Raise(err)
 		})
+		// api holds the team's log, so its policy says who signs in at its sites (owner decision 816)
+		testNetworkLogHosted(ctx, team.networkId)
 		const root = "edge.example"
 		server.Raise(model.EnsureDnsRoot(ctx, root))
 		label, err := model.EnsureNetworkLabel(ctx, team.networkId, root)
