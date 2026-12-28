@@ -79,6 +79,8 @@ func (self allWritersAdmissionApi) AppendStatement(ctx context.Context, networkI
 }
 
 func (self allWritersAdmissionApi) AppendBase(ctx context.Context, networkId sidecar.Id, signedHeader []byte, rows []byte, genesis []byte, configPushes [][]byte) (*bridge.AuthPin, error) {
+	// before its first base, as api marks it
+	holdAllNetworkLog(ctx, server.Id(networkId))
 	pin, err := self.sequencer.AppendBase(ctx, server.Id(networkId), &model.ConfigLogBase{SignedHeader: signedHeader, Rows: rows, Genesis: genesis, ConfigPushes: configPushes})
 	return pin, allWritersRefusal(err)
 }
