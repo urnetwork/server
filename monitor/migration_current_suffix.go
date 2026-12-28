@@ -75,8 +75,16 @@ func migrationCurrentSuffixVersionQueries(contracts []snMainnetMigrationContract
 	return strings.Join(queries, ",\n")
 }
 
+// Every version's contract: the one its owner wrote by hand, or else the one its row makes
+// (migration_group_schema.go).
 var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMigrationContract {
-	return migrationCurrentSuffixContractsInVersionOrder(slices.Concat(
+	return migrationCurrentSuffixContractsInVersionOrder(slices.Concat(migrationCurrentSuffixHandContracts(), migrationGroupSchemaContracts()))
+})
+
+// The contracts written by hand, in the order separately developed branches
+// added them.
+var migrationCurrentSuffixHandContracts = migrationCatalogValue(func() []snMainnetMigrationContract {
+	return slices.Concat(
 		[]snMainnetMigrationContract{
 			migrationCurrentSuffix(794, "tiered extender directory and release custody",
 				snMainnetMigrationColumns("network_extender",
@@ -1325,8 +1333,7 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		memberSuspensionMigrationContracts(),
 		planEndMigrationContracts(),
 		planEndNoticeMigrationContracts(),
-		migrationGroupSchemaContracts(),
-	))
+	)
 })
 
 // Free space a table keeps on every page it writes, so an update of an

@@ -9,7 +9,6 @@ package monitor
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/urnetwork/server"
@@ -151,23 +150,50 @@ func (self *migrationSchemaStep) contract() snMainnetMigrationContract {
 	return snMainnetMigration(version, self.name, strings.Join(predicates, "\n AND "))
 }
 
+// The rows of the linked groups' versions that no contract of hand holds. A row counts its version back from its group's
+// end, so one that was made before the group grew can fall on a version whose contract is written by hand. That contract
+// holds there, and TestMigrationGroupSchemaRowsAreTheDatabases asks for the rows to be made again.
+func migrationGroupSchemaStepsBeside(rows []migrationSchemaStep, hand []snMainnetMigrationContract) []*migrationSchemaStep {
+	owned := map[int]bool{}
+	for _, contract := range hand {
+		owned[contract.artifact.requiredVersion] = true
+	}
+	steps := make([]*migrationSchemaStep, 0, len(rows))
+	for index := range rows {
+		if version := rows[index].version(); version != 0 && !owned[version] {
+			steps = append(steps, &rows[index])
+		}
+	}
+	return steps
+}
+
+// The rows that make a contract in this binary.
+var migrationGroupSchemaSteps = migrationCatalogValue(func() []*migrationSchemaStep {
+	return migrationGroupSchemaStepsBeside(migrationGroupSchemaRows, migrationCurrentSuffixHandContracts())
+})
+
 // The contracts of the linked groups' rows.
 func migrationGroupSchemaContracts() []snMainnetMigrationContract {
-	contracts := make([]snMainnetMigrationContract, 0, len(migrationGroupSchemaRows))
-	for index := range migrationGroupSchemaRows {
-		if step := &migrationGroupSchemaRows[index]; step.version() != 0 {
-			contracts = append(contracts, step.contract())
-		}
+	steps := migrationGroupSchemaSteps()
+	contracts := make([]snMainnetMigrationContract, 0, len(steps))
+	for _, step := range steps {
+		contracts = append(contracts, step.contract())
 	}
 	return contracts
 }
 
+// By the version of each row's contract, the version from which that contract holds.
+var migrationGroupSchemaSinceVersions = migrationCatalogValue(func() map[int]int {
+	since := map[int]int{}
+	for _, step := range migrationGroupSchemaSteps() {
+		since[step.version()] = step.version() - step.unchangedSince
+	}
+	return since
+})
+
 // The version from which the contract of version holds: an earlier one where version changes no schema itself. false for
 // a version whose contract is written by hand.
 func migrationGroupSchemaSince(version int) (int, bool) {
-	index := slices.IndexFunc(migrationGroupSchemaRows, func(step migrationSchemaStep) bool { return step.version() == version })
-	if version == 0 || index < 0 {
-		return 0, false
-	}
-	return version - migrationGroupSchemaRows[index].unchangedSince, true
+	since, ok := migrationGroupSchemaSinceVersions()[version]
+	return since, ok
 }
