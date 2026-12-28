@@ -358,11 +358,15 @@ func TestE2eUserFile9Enclave(t *testing.T) {
 		if answer, err := desk.app.Files().Card(request); err == nil {
 			t.Errorf("before she attached to it the laptop lists build1's files: %s", answer)
 		}
-		attached, err := desk.core.AttachRemoteHarness(ctx, host, built.Id())
+		// through ur daemon, as the app on a computer that runs `ur` does (owner decision 1681)
+		attached, err := desk.app.NewHarness("{}")
 		if err != nil {
+			t.Fatalf("open the Harness on the laptop: %v", err)
+		}
+		if _, err := attached.Attach(host, built.Id().String()); err != nil {
 			t.Fatalf("attach the laptop to the agent's session: %v", err)
 		}
-		defer attached.Close()
+		defer attached.Unmanage(host)
 		answer, err := desk.app.Files().Card(request)
 		if err != nil {
 			t.Fatalf("/open report in a session on build1: %v", err)
@@ -389,7 +393,7 @@ func TestE2eUserFile9Enclave(t *testing.T) {
 			}
 		}
 		checkAlone("attached")
-		attached.Close()
+		attached.Unmanage(host)
 		if answer, err := desk.app.Files().Card(request); err == nil {
 			t.Errorf("with the session closed the laptop still lists build1's files: %s", answer)
 		}

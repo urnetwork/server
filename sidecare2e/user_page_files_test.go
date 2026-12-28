@@ -59,6 +59,9 @@ type sitePageFileScreen struct {
 	NamesOnly bool `json:"names_only"`
 	Cards     []*sitePageFileCard
 	Coverage  []string
+	// The repos whose names this browser had no room for, as its button says that searches them; "" for none.
+	Away          string
+	CanSearchMore bool `json:"can_search_more"`
 	// The open file.
 	File *struct {
 		Path     string
@@ -126,8 +129,8 @@ func (self *sitePageFileScreen) String() string {
 	if self.File != nil {
 		state = fmt.Sprintf("%s of %s", self.File.State, self.File.Path)
 	}
-	return fmt.Sprintf("failed %q, %d cards %.900q, names alone %v, coverage %.300q, editor %s with %d characters, dirty %v, conflict %v", self.Failed, len(cards), cards,
-		self.NamesOnly, self.Coverage, state, len(self.Text), self.Dirty, self.Conflict != nil)
+	return fmt.Sprintf("failed %q, %d cards %.900q, names alone %v, coverage %.300q, away %q, editor %s with %d characters, dirty %v, conflict %v", self.Failed, len(cards), cards,
+		self.NamesOnly, self.Coverage, self.Away, state, len(self.Text), self.Dirty, self.Conflict != nil)
 }
 
 // A file the browser shared or downloaded for the page.
@@ -409,12 +412,14 @@ func (self *sitePageFiles) finds(ctx context.Context, t testing.TB) {
 	const notSearched = "1 repo not searched in this browser: Search more"
 	invoice := self.notes.url + "/" + userFile9Path(userFile9Invoice, 0)
 	shown := page.Files(ctx, t, "chat", "show", "invoice-heron-000")
-	if !slices.Contains(shown.Coverage, notSearched) || shown.lists(invoice) {
+	if shown.Away != notSearched || !shown.CanSearchMore || shown.lists(invoice) {
 		t.Errorf("without the third repo's names the page shows %s", shown)
 	}
-	more := page.Files(ctx, t, "chat", "showAll")
-	if !more.NamesOnly || !more.lists(invoice) || slices.Contains(more.Coverage, notSearched) {
+	if more := page.Files(ctx, t, "chat", "searchMore"); !more.lists(invoice) || more.Away != "" {
 		t.Errorf("Search more shows %s", more)
+	}
+	if all := page.Files(ctx, t, "chat", "showAll"); !all.NamesOnly || !all.lists(invoice) || all.Away != "" {
+		t.Errorf("all names of the files Search more found are %s", all)
 	}
 	if card := page.Files(ctx, t, "chat", "choose", invoice); card.card(invoice) == nil || card.File != nil {
 		t.Errorf("the name Search more found shows %s", card)

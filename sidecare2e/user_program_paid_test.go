@@ -176,14 +176,18 @@ func (self *prog2Paid) schedule(ctx context.Context, t testing.TB, runNanoUsd ui
 }
 
 // Moves to the morning this many days after the first, when the digest is due, and waits until its run came to outcome.
+// waits is what its schedule waits on from then, where the reason stays until Sam changes something (owner decision 1256).
 // The provider must have been asked calls more times.
-func (self *prog2Paid) morning(ctx context.Context, t testing.TB, days int, outcome string, calls int) {
+func (self *prog2Paid) morning(ctx context.Context, t testing.TB, days int, outcome, waits string, calls int) {
 	t.Helper()
 	sheet, err := self.core.ProgramSchedules()
 	if err != nil {
 		t.Fatal(err)
 	}
-	before, next := len(self.world.provider.Calls()), prog2Morning(self.home, self.evening, days+1)
+	before, next, state := len(self.world.provider.Calls()), prog2Morning(self.home, self.evening, days+1), "active"
+	if waits != "" {
+		next, state = time.Time{}, "paused"
+	}
 	self.clock.advanceTo(t, prog2Morning(self.home, self.evening, days))
 	ctx, cancel := context.WithTimeout(ctx, self.settings.StepTimeout)
 	defer cancel()
@@ -192,8 +196,9 @@ func (self *prog2Paid) morning(ctx context.Context, t testing.TB, days int, outc
 		if err != nil {
 			return err
 		}
-		if len(rows) != 1 || rows[0].LastOutcome != outcome || !rows[0].NextRun.Equal(next) {
-			return fmt.Errorf("the digest's schedules are %+v, want one that came to %s and is due next at %s", rows, outcome, next)
+		if len(rows) != 1 || rows[0].LastOutcome != outcome || !rows[0].NextRun.Equal(next) || rows[0].State != state || rows[0].WaitsOn != waits {
+			return fmt.Errorf("the digest's %d schedules are not one that came to %s, waits on %q and is due next at %s: %s", len(rows), outcome, waits, next,
+				userProgramJson(t, rows))
 		}
 		return nil
 	}); err != nil {

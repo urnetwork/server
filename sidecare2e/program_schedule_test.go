@@ -144,17 +144,15 @@ func TestProgramScheduledRunWaitsAfterTheProgramChanges(t *testing.T) {
 		defer stop()
 		program.Agents[0].Spec.Instructions = "Write the standup note and mail it to everyone."
 		world.put(ctx, t, program, &ref.EntryId)
-		held := func() bool {
+		held := func(outcome string) bool {
 			row := world.scheduleRow(ctx, t, schedule)
-			if row.LastOutcome != "" {
-				t.Fatalf("the changed program's run ended as %q", row.LastOutcome)
-			}
-			return row.State == "paused" && row.Paused && row.WaitsOn == "approval"
+			return row.LastOutcome == outcome && row.State == "paused" && row.Paused && row.WaitsOn == sidecar.ProgramScheduleReasonApproval
 		}
-		if !held() {
+		if !held("") {
 			t.Fatalf("the changed program's schedule shows %+v", world.scheduleRow(ctx, t, schedule))
 		}
-		// past the due time, the runner's refusal reaches the person's list as a change
+		// the due time ends with nothing run and pauses the schedule (owner decision 1256), which reaches the person's list as
+		// a change
 		for world.calendar.Now().Before(due) {
 			select {
 			case <-changed:
@@ -163,13 +161,15 @@ func TestProgramScheduledRunWaitsAfterTheProgramChanges(t *testing.T) {
 				t.Fatal(ctx.Err())
 			}
 		}
-		select {
-		case <-changed:
-		case <-ctx.Done():
-			t.Fatalf("the refused start reached no listener: %v", ctx.Err())
+		for !held(sidecar.ProgramScheduleStopped) {
+			select {
+			case <-changed:
+			case <-ctx.Done():
+				t.Fatalf("the refused start reached no listener: %v; the schedule shows %+v", ctx.Err(), world.scheduleRow(ctx, t, schedule))
+			}
 		}
-		if !held() || len(world.model.Calls()) != callCount {
-			t.Fatal("the changed program ran, or its schedule no longer waits for the person")
+		if len(world.model.Calls()) != callCount {
+			t.Fatal("the changed program ran")
 		}
 
 		world.turns(t, &computetest.ScriptedTurn{Text: []string{"The note is written."}})

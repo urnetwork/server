@@ -207,7 +207,7 @@ func TestE2eUserTmpl17(t *testing.T) {
 			t.Fatalf("reading an update changed %+v to %+v", counts, after)
 		}
 
-		// until she approves, Monday's run waits at its start
+		// until she approves, Monday's run ends with nothing done and the schedule waits for her
 		// evs has her Update, and her laptop never heard so: one card waits
 		asked := qualification.disturb(t, world.World, tmplLostPush(world.laptop.core, 1))
 		filed, card := world.ask(ctx, t, request, preview)

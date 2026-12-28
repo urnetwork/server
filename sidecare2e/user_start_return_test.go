@@ -158,7 +158,8 @@ func runUserStartReturn(t *testing.T, stock *userStart6Qualification) {
 			t.Fatal(err)
 		}
 		requireUserStartReturnSocketOwner(t, socket)
-		if err := userStartReturnTerminal(ctx, native, []string{"unlock"}, userStartReturnPrompt{"pass: ", oldPass}); err != nil {
+		// the key file holds the key, so no pass is asked (DESIGN.md 5.9)
+		if err := userStartReturnTerminal(ctx, native, []string{"unlock"}); err != nil {
 			t.Fatalf("open the original keychain: %v", err)
 		}
 		binding := enrollUserStartSelectionNetwork(ctx, t, native, world, team.WorldNetwork, member.Root)
@@ -257,7 +258,7 @@ func runUserStartReturn(t *testing.T, stock *userStart6Qualification) {
 		if err := restarted.waitReady(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if err := userStartReturnTerminal(ctx, restarted, []string{"unlock"}, userStartReturnPrompt{"pass: ", oldPass}); err != nil {
+		if err := userStartReturnTerminal(ctx, restarted, []string{"unlock"}); err != nil {
 			t.Fatal(err)
 		}
 		awaitUserStartSelectionNetworks(ctx, t, restarted, binding)
@@ -855,14 +856,19 @@ func rotateUserStartReturnKeychain(ctx context.Context, t testing.TB, native *s5
 		userStartReturnPrompt{"new pass again: ", newPass}); err != nil {
 		t.Fatalf("change the native keychain pass: %v", err)
 	}
+	// the old pass changes nothing any more
+	if err := userStartReturnTerminal(ctx, native, []string{"keychain", "pass"},
+		userStartReturnPrompt{"current pass: ", oldPass},
+		userStartReturnPrompt{"new pass: ", oldPass},
+		userStartReturnPrompt{"new pass again: ", oldPass}); err == nil || !strings.Contains(err.Error(), "pass refused") {
+		t.Fatalf("the old pass did not receive the native refusal: %v", err)
+	}
 	if _, err := native.run(ctx, "lock"); err != nil {
 		t.Fatal(err)
 	}
-	if err := userStartReturnTerminal(ctx, native, []string{"unlock"}, userStartReturnPrompt{"pass: ", oldPass}); err == nil || !strings.Contains(err.Error(), "pass refused") {
-		t.Fatalf("the old pass did not receive the native refusal: %v", err)
-	}
-	if err := userStartReturnTerminal(ctx, native, []string{"unlock"}, userStartReturnPrompt{"pass: ", newPass}); err != nil {
-		t.Fatalf("open with the replacement pass: %v", err)
+	// the key file opens it, and no pass is asked
+	if err := userStartReturnTerminal(ctx, native, []string{"unlock"}); err != nil {
+		t.Fatalf("open the locked keychain: %v", err)
 	}
 	unlockPath := filepath.Join(state, "unlock.wrap")
 	rootPath := filepath.Join(state, "net", binding.NetworkId.String(), "keychain.wrap")
@@ -876,7 +882,7 @@ func rotateUserStartReturnKeychain(ctx context.Context, t testing.TB, native *s5
 	if _, err := native.run(ctx, "lock"); err != nil {
 		t.Fatal(err)
 	}
-	if err := userStartReturnTerminal(ctx, native, []string{"unlock"}, userStartReturnPrompt{"pass: ", newPass}); err != nil {
+	if err := userStartReturnTerminal(ctx, native, []string{"unlock"}); err != nil {
 		t.Fatalf("reopen the rotated keychain: %v", err)
 	}
 	awaitUserStartSelectionNetworks(ctx, t, native, binding)

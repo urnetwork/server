@@ -26,6 +26,8 @@ type userReviewCompanies struct {
 	code, browser *computetest.FakePlanIssuer
 	grok, chat    *computetest.FakePlanApi
 	name          string
+	// The efforts the signed definition names for ChatGPT's models, whose list says none; nil for none.
+	chatEfforts []string
 }
 
 // Authorize exactly two signed models. The additional invisible row has
@@ -128,8 +130,12 @@ func (self *userReviewCompanies) addPlans(t testing.TB, world *directComputeWorl
 			"model_families": families(id),
 		}
 		if id == sidecar.PlanIdChatGpt {
-			// its list names no windows
-			line["model_defaults"] = map[string]any{"context_window": 65536, "max_output": 4096}
+			// its list names no windows and no efforts
+			defaults := map[string]any{"context_window": 65536, "max_output": 4096}
+			if 0 < len(self.chatEfforts) {
+				defaults["efforts"] = self.chatEfforts
+			}
+			line["model_defaults"] = defaults
 		}
 		lines = append(lines, line)
 	}

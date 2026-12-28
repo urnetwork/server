@@ -111,6 +111,7 @@ func runUserWeb5Native(t *testing.T, run *userVariantRun) {
 			random: rand.New(rand.NewPCG(run.Seed, 5)), cleo: world.AddNative(ctx, t, userWeb5Cleo), downloads: t.TempDir(),
 		}
 		journey.writeReport(t)
+		journey.keepOnRelay(ctx, t)
 		journey.stranger = journey.openStranger(ctx, t)
 
 		// one use
@@ -259,6 +260,24 @@ func (self *userWeb5Journey) openStranger(ctx context.Context, t testing.TB) *us
 		t.Fatalf("the stranger's own ur share rm: %v\n%s", err, output)
 	}
 	return stranger
+}
+
+// Dana turns the network's direct links off at her laptop, so what moves goes through the relays: their meter is what the
+// case counts each transfer by.
+func (self *userWeb5Journey) keepOnRelay(ctx context.Context, t testing.TB) {
+	t.Helper()
+	laptop := self.world.Laptop
+	turning := laptop.Terminal(ctx, t, "admin", "settings", "--direct-links=off")
+	turning.Await("[y/N] ")
+	turning.Answer("yes")
+	if words := strings.Join(strings.Fields(turning.Finish()), " "); !strings.Contains(words, "direct_links: off") {
+		t.Fatalf("ur admin settings --direct-links=off answers %q", words)
+	}
+	networks, err := readUserStartSelectionNetworks(ctx, laptop.s5NativeUr)
+	if err != nil || len(networks) != 1 {
+		t.Fatalf("the laptop's networks are %+v: %v", networks, err)
+	}
+	self.cleo.AwaitConfig(ctx, t, networks[0].ConfigPin)
 }
 
 // `ur pair add` on the laptop and on Cleo's machine: each opens pairing, both show one number, and each gets its yes.

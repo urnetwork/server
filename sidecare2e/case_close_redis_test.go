@@ -69,8 +69,9 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 		`pro_versioned:`+caseRedisId+`|\{account_balance_`+caseRedisId+`\}(np|npbc)`)
 	earlier("controller/subscription_details_controller.go: a network's subscriptions as the stores last said, and how often a "+
 		"change dropped them", `subscription_details(_generation)?:`+caseRedisId)
-	earlier("model/peer_model.go and model/provider_intent_model.go: a network's connected peers",
-		`\{np_`+caseRedisId+`\}(connected|connected_provider|connected_proxy|disconnected|eid|meta|(mr|mv|p|released|left_(default|isolated)):.*|pi|pi_exempt|pi_expire|pi_present)`)
+	earlier("model/peer_model.go, model/peer_admission_model.go and model/provider_intent_model.go: a network's connected peers, and "+
+		"for minutes the slot that a removed client left",
+		`\{np_`+caseRedisId+`\}(connected|connected_provider|connected_proxy|disconnected|eid|meta|(mr|mv|p|released|left_[^:]*):.*|pi|pi_exempt|pi_expire|pi_present|store_place)`)
 	earlier("session: a network's sessions, each one's row, last use and revocation, and when the next of them is due",
 		`\{ns_`+caseRedisId+`\}((s|u|r|op):`+caseRedisId+`|[a-z_]+)|\{nsi_[0-9]{2}\}(z|r:`+caseRedisId+`)?|\{ca_`+caseRedisId+`\}[hrz]|\{rv_`+caseRedisId+`_[0-9]+\}|jwt_network_id_[cu]_`+caseRedisId)
 	// a stream's key is the ids of its two ends and of the clients between them, 16 bytes each and as they are

@@ -530,7 +530,7 @@ func (self *tmplWorld) nothingLocal(ctx context.Context, t testing.TB, runCount 
 	}
 }
 
-// Waits until the enclave refused a start of schedule, which it tells its daemon and no view shows.
+// Waits until the enclave refused a start of schedule, which it tells its daemon.
 func (self *tmplWorld) awaitRefused(ctx context.Context, t testing.TB, schedule sidecar.Id) {
 	t.Helper()
 	ctx, cancel := self.StepContext(ctx, 2*time.Minute)
