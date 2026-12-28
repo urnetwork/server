@@ -343,6 +343,29 @@ func connectH1WriteBatchForConn(conn net.Conn) connectH1WriteBatch {
 	return writeBatchConn
 }
 
+// Keeps the connection that an upgrade takes over, as it was before the upgrade
+// put anything on top. Both kinds of h1 connection pass here.
+type connectH1UpgradeResponseWriter struct {
+	http.ResponseWriter
+	conn net.Conn
+}
+
+func (self *connectH1UpgradeResponseWriter) Hijack() (
+	net.Conn,
+	*bufio.ReadWriter,
+	error,
+) {
+	hijacker, ok := self.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, fmt.Errorf("connect response writer does not support hijacking")
+	}
+	conn, readWriter, err := hijacker.Hijack()
+	if err == nil {
+		self.conn = conn
+	}
+	return conn, readWriter, err
+}
+
 // Preserves the original HTTP response behavior while replacing only the
 // connection returned to Gorilla after the WebSocket hijack.
 type connectH1BatchResponseWriter struct {
@@ -1711,6 +1734,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 			transportDelayed = true
 		}
 	}
+	upgradeResponseWriter := &connectH1UpgradeResponseWriter{ResponseWriter: w}
 	if custom {
 		if !self.settings.EnableH1Plus || !connect.H1PlusAvailable() {
 			h1Observation.result = connectH1ResultUpgradeUnavailable
@@ -1735,7 +1759,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 			WriteBufferSize:  4 * 1024,
 		}
 
-		batchResponseWriter := &connectH1BatchResponseWriter{ResponseWriter: w}
+		batchResponseWriter := &connectH1BatchResponseWriter{ResponseWriter: upgradeResponseWriter}
 		websocketConn, upgradeErr := upgrader.Upgrade(batchResponseWriter, r, upgradeResponseHeader)
 		if upgradeErr != nil {
 			h1Observation.result = connectH1ResultUpgradeError
@@ -1950,7 +1974,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 			h1Observation.result = connectH1ResultClientCanceled
 			return
 		}
-		conn, upgradeErr := connect.AcceptFramedUpgradeWithHeader(w, r, connect.H1FramerProtocol, max(time.Nanosecond, min(self.settings.WriteTimeout, time.Until(authDeadline))), upgradeResponseHeader)
+		conn, upgradeErr := connect.AcceptFramedUpgradeWithHeader(upgradeResponseWriter, r, connect.H1FramerProtocol, max(time.Nanosecond, min(self.settings.WriteTimeout, time.Until(authDeadline))), upgradeResponseHeader)
 		connect.RecordH1PlusSelection(self.settings.H1PlusStats, time.Since(upgradeStart), upgradeErr)
 		if upgradeErr != nil {
 			h1Observation.result = connectH1ResultUpgradeError
@@ -2245,12 +2269,11 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 
-			unsentLimit := connect.TcpSocketBufferSettings{UnsentByteCount: self.settings.H1UnsentByteCount}
 			(&connectH1Writer{
 				settings:         self.settings,
 				ws:               ws,
 				clientId:         clientId,
-				room:             unsentLimit.Room(ws.UnderlyingConn()),
+				room:             newConnectH1Room(upgradeResponseWriter.conn, self.settings.H1UnsentByteCount),
 				roomCtx:          roomCtx,
 				source:           residentTransport.receive,
 				sourceDone:       residentTransport.Done(),
