@@ -304,8 +304,9 @@ func TestMailAuthBinding(t *testing.T) {
 	sender.swapped = "outlook"
 	now := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
 	got := mailAuthTestTick(t, mailAuthTestProbe(), settings, now, sender)
-	if len(got) != 2 || got[0].target != "gmail" || got[1].target != "outlook" || sender.reads != 4 {
-		t.Fatal("receipt outside the exact test delivery scope")
+	// of the six deliveries only Yahoo's two, one for each sending address, are read
+	if len(got) != 2 || got[0].target != "gmail" || got[1].target != "outlook" || sender.reads != 2 {
+		t.Fatalf("receipt outside the exact test delivery scope: %d warnings, %d reads", len(got), sender.reads)
 	}
 }
 
