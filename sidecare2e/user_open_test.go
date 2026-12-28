@@ -941,11 +941,15 @@ func TestE2eUserOpen4Enclave(t *testing.T) {
 			closing.Plant(closing.currentCapture(), "the enclave's report", strings.TrimSpace(line))
 		}
 
-		attached, err := desk.core.AttachRemoteHarness(ctx, host, built.Id())
+		// through ur daemon, as the app on a computer that runs `ur` does (owner decision 1681)
+		attached, err := desk.app.NewHarness("{}")
 		if err != nil {
+			t.Fatalf("open the Harness on the desktop: %v", err)
+		}
+		if _, err := attached.Attach(host, built.Id().String()); err != nil {
 			t.Fatalf("attach the desktop to the agent's session: %v", err)
 		}
-		defer attached.Close()
+		defer attached.Unmanage(host)
 		// a chaos run has the store down and back under the attached session, before she opens the report over it
 		qualification.interruptRead(ctx, t, world.World, world.phoneRecord.SessionReader(), world.vaultId, built.Id())
 		editors, temp := newUserOpenEditors(t, userOpenVisual), t.TempDir()
