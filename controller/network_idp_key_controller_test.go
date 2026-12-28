@@ -121,9 +121,9 @@ type testKeySsoTeam struct {
 	check *testAssertionCheck
 }
 
-func newTestKeySsoTeam(t testing.TB) *testKeySsoTeam {
+func newTestKeySsoTeam(t testing.TB, domain string) *testKeySsoTeam {
 	t.Helper()
-	self := &testKeySsoTeam{testSsoTeam: newTestSsoTeam(t)}
+	self := &testKeySsoTeam{testSsoTeam: newTestSsoTeamOfDomain(t, domain)}
 	routerCtx, cancel := context.WithCancel(self.ctx)
 	t.Cleanup(cancel)
 	api := httptest.NewTLSServer(router.NewRouter(routerCtx, []*router.Route{
@@ -184,7 +184,7 @@ func (self *testKeySsoTeam) makeKey(t testing.TB, next bool) *model.NetworkTeamI
 func (self *testKeySsoTeam) signsIn(t testing.TB) bool {
 	t.Helper()
 	app := newTestSsoApp("android")
-	state, code := self.provider.authorize(t, self.begin(t, app).AuthorizationUrl, "sub-"+server.NewId().String(), "employee@team.example")
+	state, code := self.provider.authorize(t, self.begin(t, app).AuthorizationUrl, "sub-"+server.NewId().String(), "employee@"+self.domain)
 	values := self.callbackValues(t, state, code)
 	return values.Get("code") != "" && !values.Has("error")
 }
@@ -193,8 +193,8 @@ func (self *testKeySsoTeam) signsIn(t testing.TB) bool {
 // for one it lacks, and at one that keeps the copy it made after the new key was.
 func TestSsoSignsInWithATeamsKeyThroughItsRotation(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		for _, readsAgain := range []bool{true, false} {
-			self := newTestKeySsoTeam(t)
+		for domain, readsAgain := range map[string]bool{"team.example": true, "copying-team.example": false} {
+			self := newTestKeySsoTeam(t, domain)
 			self.check.readsAgain = readsAgain
 			kid := func() string {
 				token, _, err := gojwt.NewParser().ParseUnverified(self.check.last, gojwt.MapClaims{})
@@ -242,7 +242,7 @@ func TestSsoSignsInWithATeamsKeyThroughItsRotation(t *testing.T) {
 // the team has no key.
 func TestSsoAssertionIsGoodForOneRequest(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		self := newTestKeySsoTeam(t)
+		self := newTestKeySsoTeam(t, "team.example")
 		ctx, settings := self.ctx, DefaultNetworkIdpKeyControllerSettings()
 		idp := model.GetNetworkIdp(ctx, self.idpId)
 		assertion := func(idp *model.NetworkIdp, tokenEndpoint string, at time.Time) string {
@@ -306,7 +306,7 @@ func TestSsoAssertionIsGoodForOneRequest(t *testing.T) {
 // thing for every address without them. It takes so many reads and no more.
 func TestATeamsPublicKeysAddress(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		self := newTestKeySsoTeam(t)
+		self := newTestKeySsoTeam(t, "team.example")
 		settings := DefaultNetworkIdpKeyControllerSettings()
 		routerCtx, cancel := context.WithCancel(self.ctx)
 		defer cancel()

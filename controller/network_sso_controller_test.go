@@ -150,9 +150,11 @@ func (self *testOidcProvider) authorize(t testing.TB, authorizationUrl string, s
 // A team with the fake provider as its IdP, the Redis flow store and api's
 // HTTP client trusting the provider's test certificate on loopback.
 type testSsoTeam struct {
-	ctx      context.Context
-	teamId   server.Id
-	idpId    server.Id
+	ctx    context.Context
+	teamId server.Id
+	idpId  server.Id
+	// the domain the team holds verified, of the provider's people
+	domain   string
 	provider *testOidcProvider
 	// the store flows wait in, whose clock a test may set
 	flowStore *model.RedisNetworkSsoFlowStore
@@ -160,17 +162,22 @@ type testSsoTeam struct {
 
 func newTestSsoTeam(t testing.TB) *testSsoTeam {
 	t.Helper()
+	return newTestSsoTeamOfDomain(t, "team.example")
+}
+
+// A team at a domain of its own: no two teams hold one (§7.6).
+func newTestSsoTeamOfDomain(t testing.TB, domain string) *testSsoTeam {
+	t.Helper()
 	ctx := t.Context()
 	provider := newTestOidcProvider(t)
 	teamId := server.NewId()
 	model.Testing_CreateNetwork(ctx, teamId, "team-"+teamId.String(), server.NewId())
 	server.Tx(ctx, func(tx server.PgTx) {
 		server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_team(network_id) VALUES($1)`, teamId))
-		// the domain of the provider's people
 		server.RaisePgResult(tx.Exec(
 			ctx,
-			`INSERT INTO network_domain (network_id, domain, challenge, verify_time, check_time) VALUES ($1, 'team.example', 'synthetic-challenge', $2, $2)`,
-			teamId, server.NowUtc(),
+			`INSERT INTO network_domain (network_id, domain, challenge, verify_time, check_time) VALUES ($1, $2, 'synthetic-challenge', $3, $3)`,
+			teamId, domain, server.NowUtc(),
 		))
 	})
 	t.Cleanup(model.Testing_SetNetworkIdpSecretKey(bytes.Repeat([]byte{9}, 32)))
@@ -198,7 +205,7 @@ func newTestSsoTeam(t testing.TB) *testSsoTeam {
 	previousOrigin := networkSsoRedirectOrigin
 	networkSsoRedirectOrigin = func() (string, error) { return "https://api.example", nil }
 	t.Cleanup(func() { networkSsoRedirectOrigin = previousOrigin })
-	return &testSsoTeam{ctx: ctx, teamId: teamId, idpId: idpId, provider: provider, flowStore: store}
+	return &testSsoTeam{ctx: ctx, teamId: teamId, idpId: idpId, domain: domain, provider: provider, flowStore: store}
 }
 
 // Whether Redis holds a flow under the state, and the key's remaining life.
@@ -266,7 +273,7 @@ func (self *testSsoTeam) signIn(t testing.TB, linkingSession *session.ClientSess
 	t.Helper()
 	app := newTestSsoApp("android")
 	begin := self.begin(t, app)
-	state, code = self.provider.authorize(t, begin.AuthorizationUrl, sub, "employee@team.example")
+	state, code = self.provider.authorize(t, begin.AuthorizationUrl, sub, "employee@"+self.domain)
 	result = self.redeem(t, app, self.callback(t, app, state, code), nil)
 	if result.LinkRequired && linkingSession != nil {
 		result = self.redeem(t, app, result.LinkCode, linkingSession)
