@@ -670,6 +670,8 @@ func TestWorkerSequencerTakesASlotBesideApis(t *testing.T) {
 // off again; here at a network whose log is empty, so the handoffs append nothing. Before, the worker's sequencer
 // replaced api's, and each handoff handed off again.
 func TestTickHandoffsReadTheirOwnSlots(t *testing.T) {
+	// a tick reads there whether the log went home
+	server.DefaultTestEnv().Start(t)
 	SetConfigLogSequencer(nil)
 	defer SetConfigLogSequencer(nil)
 	cluster := testConfigLogFakeCluster(t)
