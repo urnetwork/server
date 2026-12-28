@@ -45,6 +45,8 @@ const (
 	programShareName         = "Shelf check"
 	programShareDescription  = "Counts the synthetic shelf and drafts a note."
 	programShareInstructions = "Count the synthetic shelf, canary-6f0b2d, and hand the count to the checker."
+	// what the phone's card says of a share for any account
+	programShareAnyoneLine = "Anyone signed in with a URnetwork account, in any network, sees the graph and the file"
 )
 
 // One of the member's desktops, which serves their shares while server is set.
@@ -363,7 +365,8 @@ func (self *programShareWorld) share(ctx context.Context, t testing.TB) (*sideca
 		t.Fatal(err)
 	}
 	app := self.app(ctx, t)
-	raw, err := app.ReviewShare(program.Id.String(), "")
+	// its visitors are of other networks, so the person picks any account, where a share is for the network's members alone
+	raw, err := app.ReviewShare(program.Id.String(), `{"audience":"anyone"}`)
 	review := userReviewJson[sidecar.ProgramShareReview](t, raw, err)
 	link, err := url.Parse(review.Link)
 	if err != nil || link.Scheme != "https" || !strings.HasPrefix(link.Host, "programs-") || !strings.HasSuffix(link.Host, "."+userStoreLabelRoot) ||
@@ -385,12 +388,12 @@ func (self *programShareWorld) share(ctx context.Context, t testing.TB) (*sideca
 		t.Fatal(err)
 	}
 	shown := self.desk.decide(ctx, t, *pending.ApprovalId, sidecar.SidecarActionProgramShare, sidecar.Id{}, sdk.SidecarDecisionApprove)
-	for _, want := range []string{review.Link, "anyone signed in with a URnetwork account"} {
+	for _, want := range []string{review.Link, programShareAnyoneLine} {
 		if !strings.Contains(shown.Text, want) {
 			t.Fatalf("the phone's card does not name %q: %s", want, shown.Text)
 		}
 	}
-	sayUserReview(irevPhone, irevNeedsYou, shown.Text, review.Link, "anyone signed in with a URnetwork account")
+	sayUserReview(irevPhone, irevNeedsYou, shown.Text, review.Link, programShareAnyoneLine)
 	raw, err = app.Share(review.ReviewId)
 	if shared := userReviewJson[sidecar.ProgramShareResult](t, raw, err); shared.State != sidecar.ProgramShareStateShared || shared.Link != review.Link || shared.EntryId == nil {
 		t.Fatalf("the approved share: %+v", shared)

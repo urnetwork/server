@@ -416,7 +416,7 @@ func TestE2eUserPick18(t *testing.T) {
 		}
 		listed := cli.planRun(t, ctx, "models", "--task="+string(sidecar.PickerFiles))
 		closing.Screens().Showed(desktop.name, "ur models", listed)
-		closing.Screens().Says(desktop.name, "ur models", userPickOnDevice, userPickLocalPrice, "35×"+userPickProjected)
+		closing.Screens().Says(desktop.name, "ur models", sidecar.ModelTierEnterprise.Words(), userPickLocalPrice+" · on this device · 35×"+userPickProjected)
 
 		window := openUserPar12Console(ctx, t, "desk-own", cli.command(ctx, cli.executable, "harness", "--agent", "desk-own", "--task="+string(sidecar.PickerFiles)))
 		window.open(ctx, t, "Model")

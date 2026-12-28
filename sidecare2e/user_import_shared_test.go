@@ -77,7 +77,7 @@ func (self *userImportRoomWorld) openShares(ctx context.Context, t testing.TB) *
 func (self *userImportRoomWorld) share(ctx context.Context, t testing.TB, shares *programShareWorld, program sidecar.Id, description string) *sidecar.ProgramShareReview {
 	t.Helper()
 	programs := self.desk.app.Programs()
-	options, err := json.Marshal(map[string]string{"description": description})
+	options, err := json.Marshal(map[string]string{"description": description, "audience": sidecar.ProgramShareAudienceNameAnyone})
 	if err != nil {
 		t.Fatal(err)
 	}

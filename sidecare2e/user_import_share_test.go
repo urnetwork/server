@@ -120,7 +120,7 @@ func TestE2eImp3Share(t *testing.T) {
 		const line = "My team's docs helpers, <b>tansy</b>."
 		// a typed credential is scanned out as any is
 		typed := line + " Ask with " + userImportShareToken
-		options, err := json.Marshal(map[string]string{"description": typed})
+		options, err := json.Marshal(map[string]string{"description": typed, "audience": sidecar.ProgramShareAudienceNameAnyone})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -139,7 +139,7 @@ func TestE2eImp3Share(t *testing.T) {
 		if response.StatusCode != http.StatusOK {
 			t.Fatalf("the shared import's page: status %d", response.StatusCode)
 		}
-		for _, want := range []string{program.Name, "My team&#39;s docs helpers, &lt;b&gt;tansy&lt;/b&gt;. Ask with [removed]", "<dt>Agents</dt><dd>1</dd>", "Sign in with URnetwork"} {
+		for _, want := range []string{program.Name, "My team&#39;s docs helpers, &lt;b&gt;tansy&lt;/b&gt;. Ask with [removed]", "Sign in with URnetwork</a> to see where it comes from and to import it."} {
 			if !strings.Contains(string(page), want) {
 				t.Fatalf("the shared import's page lacks %q:\n%s", want, page)
 			}
@@ -160,7 +160,7 @@ func TestE2eImp3Share(t *testing.T) {
 		if response, page = sam.open(ctx, t, shares.page+"/graph"); response.StatusCode != http.StatusOK {
 			t.Fatalf("the shared import, signed in: status %d", response.StatusCode)
 		}
-		for _, want := range []string{program.Name, fields.Harness, irevWorker, "Import", "Download"} {
+		for _, want := range []string{program.Name, "Where it comes from", fields.Source, fields.Commit, "Import", "Download"} {
 			if !strings.Contains(string(page), want) {
 				t.Fatalf("the shared import, signed in, lacks %q", want)
 			}

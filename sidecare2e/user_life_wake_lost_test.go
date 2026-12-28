@@ -171,6 +171,9 @@ func TestE2eUserLife7TwoNetworks(t *testing.T) {
 		work.phone.vendor = home.phone.vendor
 		work.phone.setToken(ctx, t, home.phone.token)
 		networks := []*life7Network{home, work}
+		for _, network := range networks {
+			expectLife7Unanswered(t, closing, network.network.Owner(), network.phone.userLifeWakePhone)
+		}
 		sender := startLife7Sender(ctx, t, world, func(settings *pushservice.WakeSenderSettings) {
 			// production's three an hour, which the fourth report meets
 			settings.ApnsWindowMaxCount = pushservice.DefaultWakeSenderSettings().ApnsWindowMaxCount
@@ -279,7 +282,9 @@ func TestE2eUserLife7TwoNetworks(t *testing.T) {
 const life7ResidentLimit = 2 * time.Minute
 
 // Accounts for the comparisons that laptop, or another of the phones, had begun with one of the network's phones as it
-// fell asleep, whose handshake nobody answers any more. The network has no other device to ask one.
+// fell asleep, or that a phone had begun as it fell asleep itself, whose handshake nobody answers any more. The network
+// has no other device to ask one. A phone opened again may also come into the middle of what its last run was sent: it
+// refuses that end, and the two agree anew at once.
 func expectLife7Unanswered(t testing.TB, closing *caseClose, laptop *sidecart3.T3Device, phones ...*userLifeWakePhone) {
 	t.Helper()
 	clients := []string{}
@@ -287,9 +292,18 @@ func expectLife7Unanswered(t testing.TB, closing *caseClose, laptop *sidecart3.T
 		clients = append(clients, regexp.QuoteMeta(phone.clientId.String()))
 	}
 	askers := append(slices.Clone(clients), regexp.QuoteMeta(laptop.Sidecar().Identity().ClientId.String()))
-	if err := closing.Surprises().Expect("another device began a session with a phone as it fell asleep", sidecartest.CaseSurpriseError,
-		`\[tls\](`+strings.Join(askers, "|")+`) client c=false (`+strings.Join(clients, "|")+`)`+caseHandshakeUnanswered, 0, 2*len(phones)); err != nil {
-		t.Fatal(err)
+	asleep, asking := "("+strings.Join(clients, "|")+")", "("+strings.Join(askers, "|")+")"
+	for _, end := range [][2]string{
+		{"another device began a session with a phone as it fell asleep", `\[tls\]` + asking + ` client c=false ` + asleep + caseHandshakeUnanswered},
+		{"a phone fell asleep in the middle of a session it had begun", `\[tls\]` + asking + ` server c=false ` + asleep + caseHandshakeUnanswered},
+		{"a phone opened again came into the middle of what it was being sent",
+			`\] \[r\]` + asleep + `<-` + asking + ` s\([0-9a-f-]+\) exit gap timeout expected=0 `},
+		{"a phone opened again refuses the end of a handshake its last run began",
+			`\[tls\]` + asleep + ` (server|client) c=(true|false) ` + asking + ` completeHandshake failed: local error: tls: bad record MAC$`},
+	} {
+		if err := closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, 2*len(phones)); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

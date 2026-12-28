@@ -91,7 +91,9 @@ type tmplChecksReports struct {
 	stateLock sync.Mutex
 	notices   []sidecar.ProgramScheduleNotice
 	// What the installs of the test's own host came to, apart from the runs that came due.
-	installs  []sidecar.ProgramScheduleNotice
+	installs []sidecar.ProgramScheduleNotice
+	// What Dana is told of them, once a run of failures or a pause (owner decision 1256): of a run, never its end.
+	tells     []sidecar.ProgramScheduleNotice
 	installed func(result *sidecar.ProgramScheduleResult, err error) bool
 	noticed   chan struct{}
 }
@@ -100,7 +102,9 @@ type tmplChecksReports struct {
 func (self *tmplChecksReports) add(notice sidecar.ProgramScheduleNotice) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	if notice.Result.Outcome != "" && self.installed(&notice.Result, notice.Err) {
+	if notice.Tell != "" {
+		self.tells = append(self.tells, notice)
+	} else if notice.Result.Outcome != "" && self.installed(&notice.Result, notice.Err) {
 		self.installs = append(self.installs, notice)
 	} else {
 		self.notices = append(self.notices, notice)
@@ -126,6 +130,9 @@ func (self *tmplChecksReports) words() (string, bool) {
 			}
 		}
 		refused = refused || notice.ScheduleId != (sidecar.Id{}) && notice.Result.Outcome == "" && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused)
+	}
+	for _, notice := range self.tells {
+		words = append(words, fmt.Sprintf("%s: Dana is told %s of run %s, %s", notice.ScheduleId, notice.Tell, notice.Result.RunId, notice.Result.Reason))
 	}
 	return strings.Join(words, "\n"), refused
 }
