@@ -22,11 +22,12 @@ package controller
 //	payment_intent.canceled                a card the intent saved detached
 //	charge.refunded                        on a compute intent: a refund the ledger made itself (its metadata's
 //	                                       compute_refund) books nothing more; one made outside it reverses the lot
-//	                                       when the charge is refunded in full, and alarms when in part
+//	                                       when the charge is refunded in full, suspending nothing, and alarms when in
+//	                                       part
 //	charge.dispute.created, .funds_withdrawn
 //	                                       a chargeback: the lot reversed, the network's compute suspended and its
-//	                                       promotions lapsed (ComputeReverseLot); an inquiry takes no funds and
-//	                                       reverses nothing
+//	                                       promotions lapsed (ComputeReverseLot), also where a refund had reversed the
+//	                                       lot before; an inquiry takes no funds and reverses nothing
 //	                                       of a pay-as-you-go invoice, which no lot is named for: the blocks it billed
 //	                                       reversed the same way (paygoReversed); a Team's goes on to its own handlers
 //	charge.dispute.closed                  a dispute won alarms for a person's review, who restores what it took

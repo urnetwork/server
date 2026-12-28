@@ -1455,6 +1455,8 @@ tables:
     group: MG-C1
     columns:
       amount_nano_usd: compute-2
+      # whether a chargeback or a refund reversed it, the row's reversal (DESIGN-COMPUTE §9.11, §9.12)
+      chargeback: compute-2
       create_time: compute-2
       expire_time: compute-2
       kind: compute-2

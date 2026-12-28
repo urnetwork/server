@@ -54,6 +54,8 @@ var computeT3LedgerColumns = map[string][2]string{
 	"compute_account_storage_deleted_time":     {"compute_account", "storage_deleted_time"},
 	// the device a store sold a tier on (DESIGN-COMPUTE §48.6)
 	"compute_tier_store_sidecar": {"compute_tier", "store_sidecar_id"},
+	// whether a chargeback or a refund reversed a lot (DESIGN-COMPUTE §9.11, §9.12)
+	"compute_lot_chargeback": {"compute_lot", "chargeback"},
 }
 
 // Every table, index and partition is made; a second lot with one (market, market_ref) is refused; the day and total

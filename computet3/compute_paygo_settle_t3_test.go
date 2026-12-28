@@ -1,8 +1,8 @@
 //go:build sidecar_pending
 
 // What a pay-as-you-go block owes and gives back once its invoice moves on (DESIGN-COMPUTE §48.9, §9.11, §9.12): the
-// invoices of a subscription the network has left, a payment that comes after the block was written off, an unspent
-// block's refund, a deletion with one unspent, and the gates that open with a first payment.
+// invoices of a subscription the network has left, a payment that comes after the block was written off, one that went
+// back, an unspent block's refund, a deletion with one unspent, and the gates that open with a first payment.
 package computet3
 
 import (
@@ -141,6 +141,39 @@ func TestComputePaygoPaymentAfterAWriteOffIsCreditedOnce(t *testing.T) {
 		row, err := controller.ComputePaygoRead(n.env, t3.ctx, n.networkId)
 		if err != nil || row == nil || row.InvoiceFailed || !row.FirstPaid {
 			t.Fatalf("the setup after the payment: %+v %v", row, err)
+		}
+	})
+}
+
+// A block whose invoice was refunded at Stripe is reversed once, and the next one is sold as the balance asks for it.
+// The bank's chargeback of the same payment takes nothing more and stops the sale until a person has looked (§9.11).
+func TestComputePaygoRefundedInvoiceSellsOnAndAChargebackDoesNot(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		n, setup, meter := testPaygoNetworkOf(t3, false)
+		reverse := func(chargeback bool, settled int64) {
+			t.Helper()
+			for range 2 {
+				count, err := controller.ComputePaygoReverseInvoice(n.env, t3.ctx, n.settings, n.networkId, "in_returned", chargeback)
+				if err != nil || count != 1 || n.settled() != settled {
+					t.Fatalf("chargeback %t: %d blocks, settled %d, want %d: %v", chargeback, count, n.settled(), settled, err)
+				}
+			}
+		}
+		n.spend(computeT3Usd(6))
+		n.paygoStep(meter)
+		n.paygoInvoice(setup, "in_returned", 1, true, false)
+		if n.settled() != computeT3Usd(9) {
+			t.Fatalf("with the block: %d", n.settled())
+		}
+		reverse(false, computeT3Usd(4))
+		if outcome := n.paygoStep(meter); outcome != "charged" || n.settled() != computeT3Usd(9) {
+			t.Fatalf("the sale after a refund: %s, settled %d", outcome, n.settled())
+		}
+		reverse(true, computeT3Usd(9))
+		n.spend(computeT3Usd(6))
+		if outcome := n.paygoStep(meter); outcome != "skipped" || n.settled() != computeT3Usd(3) {
+			t.Fatalf("the sale after a chargeback: %s, settled %d", outcome, n.settled())
 		}
 	})
 }

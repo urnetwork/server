@@ -797,7 +797,8 @@ func TestComputeDisputeReversesTheLot(t *testing.T) {
 }
 
 // A refund made outside the ledger reverses the lot when the charge is refunded in full and alarms when in part; a
-// refund the ledger made itself books nothing more.
+// refund the ledger made itself books nothing more. Only a dispute has compute wait for a person's review, also one of a
+// payment that was refunded.
 func TestComputeRefundOutsideTheLedgerReversesTheLot(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		compute := newTestComputeStripeEnv(tb)
@@ -831,5 +832,20 @@ func TestComputeRefundOutsideTheLedgerReversesTheLot(t *testing.T) {
 		if compute.lot(full).ReversedTime == nil {
 			tb.Fatal("a full refund outside the ledger left the lot")
 		}
+		// a refund is no chargeback, but the bank may still take back a payment that was refunded (DESIGN-COMPUTE §9.11)
+		requireReview := func(when string, want bool) {
+			tb.Helper()
+			suspended, err := sidecarcontroller.ComputeChargebackSuspended(compute.env, compute.ctx, networkId)
+			if err != nil || suspended != want {
+				tb.Fatalf("%s: waits for a review %t, want %t, %v", when, suspended, want, err)
+			}
+		}
+		requireReview("after the full refund", false)
+		object, _ := json.Marshal(map[string]any{"id": "dp_synthetic_refunded", "charge": "ch_synthetic_" + full, "payment_intent": full, "amount": 1000, "status": "needs_response"})
+		compute.deliver(&StripeWebhookArgs{Id: "evt_synthetic_dispute_refunded", Type: "charge.dispute.created", Data: &StripeEventData{Object: object}})
+		requireReview("after a dispute of the refunded payment", true)
+		again, _ := json.Marshal(map[string]any{"id": "ch_synthetic_" + full, "payment_intent": full, "amount": 1000, "amount_refunded": 1000})
+		compute.deliver(&StripeWebhookArgs{Id: "evt_synthetic_refunded_again", Type: "charge.refunded", Data: &StripeEventData{Object: again}})
+		requireReview("after the refund told of again", true)
 	})
 }
