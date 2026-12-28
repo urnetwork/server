@@ -2179,6 +2179,7 @@ func stripeRestoreWonDisputeInConn(
 	var restored *model.ReconcileSubscriptionRenewal
 	teamRestored := false
 	added := time.Duration(0)
+	proRepaid := false
 	var codesRestored *model.BalanceCodeClawbackRestoration
 	var eventNetworkId *server.Id
 	if credit != nil {
@@ -2192,6 +2193,7 @@ func stripeRestoreWonDisputeInConn(
 		restored = nil
 		teamRestored = false
 		added = 0
+		proRepaid = false
 		codesRestored = nil
 		outcome = &stripeDisputeWonOutcome{}
 		// after a clawback in flight, so what it took is read below
@@ -2288,6 +2290,10 @@ func stripeRestoreWonDisputeInConn(
 				attemptReason = "window_not_found"
 			}
 		}
+		if credit != nil && credit.team == nil {
+			// a dispute that found the window ended already took the Pro days after a Team all the same
+			proRepaid = model.RepayProPaymentInTx(tx, ctx, credit.networkId, model.SubscriptionMarketStripe, charge.Invoice, now)
+		}
 		if credit != nil && credit.team == nil && !now.Before(credit.paidEndTime) {
 			// the dispute took back the days given back for the period too, and those
 			// are after it: they come again though no window does, whatever became of
@@ -2373,6 +2379,8 @@ func stripeRestoreWonDisputeInConn(
 	if handled && 0 < added {
 		model.UpdateProNetworkInConn(connOwner, ctx, credit.networkId)
 		glog.Infof("[sub]won dispute %s (charge %s, found by the %s): added %s for invoice %s\n", dispute.Id, charge.Id, audit.source, added, charge.Invoice)
+	} else if handled && proRepaid {
+		model.UpdateProNetworkInConn(connOwner, ctx, credit.networkId)
 	}
 	if charge.Invoice == "" && reason == "" && connOwner == nil {
 		// a data pack the dispute kept from its fulfilment (its funds were
