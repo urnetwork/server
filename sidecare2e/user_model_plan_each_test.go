@@ -6,6 +6,7 @@ package sidecare2e
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
@@ -38,7 +39,17 @@ func (self *userPlanWorld) signInEach(t testing.TB, ctx context.Context, planId 
 // Signs person in to planId in app: they take what the company receives, and answer its page in their own browser.
 func (self *userPlanWorld) signInApp(t testing.TB, ctx context.Context, app *sdk.Sidecar, planId, person string) {
 	t.Helper()
-	if err := app.AckDisclosure(sidecar.PlanDisclosureId(planId)); err != nil {
+	// the app takes nothing that it has not shown them
+	disclosureId, shown := sidecar.PlanDisclosureId(planId), &sidecar.ComputeDisclosureList{}
+	if texts, err := app.Disclosures(); err != nil {
+		t.Fatalf("read what %s receives: %v", planId, err)
+	} else if err := json.Unmarshal([]byte(texts), shown); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(shown.Disclosures, func(view *sidecar.ComputeDisclosureView) bool { return view.Id == disclosureId && view.Summary != "" }) {
+		t.Fatalf("the app does not show what %s receives", planId)
+	}
+	if err := app.AckDisclosure(disclosureId); err != nil {
 		t.Fatalf("take %s's disclosure: %v", planId, err)
 	}
 	app.SetConnectHost(&userPlanHost{open: func(page *sidecar.PlanPresentation) (string, error) {
