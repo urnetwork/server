@@ -145,6 +145,35 @@ func TestE2eItBridgeStatic(t *testing.T) {
 	})
 }
 
+// Links that ask for a direct way and never get one, as those of a device behind a proxy, whose window clients open no
+// peer connection: the relay carries every byte of theirs, so the network's balances pay for every byte, though the
+// contracts ride a stream (owner decision 10: relayed same-network traffic counts, and only what goes peer to peer
+// does not).
+func TestE2eItBridgeNeverDirect(t *testing.T) {
+	e2eTestEnv().Run(t, func(t testing.TB) {
+		settings := DefaultItBridgeSettings()
+		settings.SubnetCount = 1
+		settings.ForwardCount = 1
+		settings.ForwardHostCount = 1
+		settings.ClientCount = 2
+		settings.Wire = DefaultItBridgeWireSettings()
+		settings.Wire.Direct, settings.Wire.NoPeerConnections = true, true
+		world := NewItBridgeWorld(t, settings)
+		ctx, cancel := world.world.StepContext(t.Context(), world.world.HostsSettings().CaseTimeout)
+		defer cancel()
+		if err := world.JoinAll(ctx); err != nil {
+			world.FailProgress(t, "the joins", err, nil)
+		}
+		for _, err := range world.Sweep(ctx, "sweep") {
+			t.Errorf("sweep: %v", err)
+		}
+		world.Check(t)
+		world.LogBridges(t)
+		world.ReconcileNeverDirect(ctx, t)
+		world.Summarize(t)
+	})
+}
+
 // Route grants joining a subnet to a client's reach and taking it out again (it_bridge_grants_test.go): every client
 // the document denies a subnet asks a route grant on it, which the owner's device approves and the client's gate
 // spends in a GrantActivate; while the grant is in force the client must reach the subnet by TCP and UDP, its table
@@ -780,6 +809,75 @@ func (self *ItBridgeWorld) Reconcile(ctx context.Context, t testing.TB) {
 	}
 }
 
+// The ledgers of a network whose links asked for a direct way that none of them got: once its wires and sidecars ended
+// and every contract between its clients closed, its relay meter debited at least what its clients moved over the links,
+// and its balances lost what its meters debited and no more.
+func (self *ItBridgeWorld) ReconcileNeverDirect(ctx context.Context, t testing.TB) {
+	t.Helper()
+	networkId := self.network.NetworkId
+	self.stopWires()
+	self.world.T3().CloseNetworks()
+	ledgerCtx, cancel := context.WithTimeout(ctx, self.settings.LedgerTimeout)
+	defer cancel()
+	streamBound, open := 0, 0
+	for {
+		contracts, err := itBridgeDeviceContracts(ctx, networkId)
+		if err != nil {
+			t.Fatalf("%s's contracts: %v", self.settings.NetworkName, err)
+		}
+		streamBound, open = 0, 0
+		for _, contract := range contracts {
+			if contract.StreamBound {
+				streamBound += 1
+			}
+			if contract.Open {
+				open += 1
+			}
+		}
+		if open == 0 {
+			break
+		}
+		select {
+		case <-ledgerCtx.Done():
+			t.Fatalf("%d of the %d contracts between %s's clients stayed open past the ledgers' bound of %s", open, len(contracts), self.settings.NetworkName,
+				self.settings.LedgerTimeout)
+		case <-time.After(self.settings.LedgerPollInterval):
+		}
+	}
+	if streamBound == 0 {
+		t.Fatalf("no link asked for a direct way, so the case shows nothing. %s", itBridgeOwnContracts(ctx, networkId))
+	}
+	ledgers, err := self.world.ReadLedgers(ctx, time.Time{})
+	if err != nil {
+		t.Fatalf("the ledgers: %v", err)
+	}
+	ledger := ledgers.Networks[networkId]
+	payload := int64(self.reachedPayloadByteCount())
+	relay, metered := ledgers.Meters.ByteCount(networkId, sidecar.QuotaMeterRelay), ledgers.Meters.TotalByteCount(networkId)
+	if payload == 0 {
+		t.Fatal("the clients reached nothing, so the case shows nothing")
+	}
+	if relay < payload {
+		t.Errorf("the relay carried the %d B that %s's clients moved, and its meter debited %d B. %s", payload, self.settings.NetworkName, relay,
+			itBridgeOwnContracts(ctx, networkId))
+	}
+	if ledger.DebitedByteCount() != metered || ledger.BalanceByteCount < 0 {
+		t.Errorf("%s's balances lost %d B and hold %d B, and its meters debited %d B", self.settings.NetworkName, ledger.DebitedByteCount(), ledger.BalanceByteCount, metered)
+	}
+	t.Logf("%s's clients moved %d B over links with no direct way, on %d contracts of a stream; the relay meter debited %d B", self.settings.NetworkName, payload, streamBound, relay)
+}
+
+// The bytes of the requests and answers of every attempt that reached its destination.
+func (self *ItBridgeWorld) reachedPayloadByteCount() int {
+	payload := 0
+	for _, attempt := range self.Attempts() {
+		if attempt.Reached {
+			payload += attempt.PayloadByteCount
+		}
+	}
+	return payload
+}
+
 // The share contracts between the case's networks, every contract between clients of two of them, once each one
 // settled and its debit was flushed to its dialer's balances (itBridgeFlushTransferDebits), the flush run before each
 // read; past ledgerCtx's bound, the ones that did not are reported and kept, since their escrow is still reserved from
@@ -938,12 +1036,7 @@ func (self *ItBridgeWorld) reconcileLedgers(t testing.TB, ledgers *WorldLedgers,
 	if ledger.BalanceByteCount < 0 {
 		t.Errorf("%s's balances are overdrawn: %d B left", self.settings.NetworkName, ledger.BalanceByteCount)
 	}
-	payload := 0
-	for _, attempt := range self.Attempts() {
-		if attempt.Reached {
-			payload += attempt.PayloadByteCount
-		}
-	}
+	payload := self.reachedPayloadByteCount()
 	if 0 < stayedOpenCount+unsettledCount {
 		t.Logf("%s's contracts' cover of the clients' bytes goes unchecked, since %d relayed contracts stayed open and %d share contracts it dialed did not settle",
 			self.settings.NetworkName, stayedOpenCount, unsettledCount)

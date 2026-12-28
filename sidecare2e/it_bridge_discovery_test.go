@@ -25,6 +25,9 @@ func TestE2eItBridgeDiscoveryWatch(t *testing.T) {
 		settings.ForwardCount = 1
 		settings.ForwardHostCount = 1
 		settings.ClientCount = 1
+		// the links go directly where they can, as a network's do unless it turns that off
+		settings.Wire = DefaultItBridgeWireSettings()
+		settings.Wire.Direct = true
 		world := NewItBridgeWorld(t, settings)
 		defer world.world.Close()
 		defer world.Close()
