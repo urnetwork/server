@@ -150,10 +150,16 @@ func enclaveCaller(ctx context.Context) (server.Id, string, error) {
 	return networkId, clientId, nil
 }
 
-// Registers the enclave tools.
-func registerEnclaveTools(mcpServer *mcpsdk.Server, deps *McpEnclaveDependencies) {
+// Registers the enclave tools, a listing-safe client's with no Team offer (listing_safe.go).
+func registerEnclaveTools(mcpServer *mcpsdk.Server, deps *McpEnclaveDependencies, listingSafe bool) {
 	tools := &enclaveTools{deps: deps}
-	mcpsdk.AddTool(mcpServer, &mcpsdk.Tool{
+	shown := func(tool *mcpsdk.Tool) *mcpsdk.Tool {
+		if listingSafe {
+			listingSafeEnclaveTool(tool)
+		}
+		return tool
+	}
+	mcpsdk.AddTool(mcpServer, shown(&mcpsdk.Tool{
 		Name:        "enclave_status",
 		Title:       "MCP enclave status",
 		Description: "The state of an agent-only network's MCP enclave, the cloud computer that serves its private tools, and its address while it runs. In a network with a person their own computer serves them, and this tells how it is turned on.",
@@ -163,8 +169,8 @@ func registerEnclaveTools(mcpServer *mcpsdk.Server, deps *McpEnclaveDependencies
 			IdempotentHint: true,
 			OpenWorldHint:  boolPtr(false),
 		},
-	}, tools.status)
-	mcpsdk.AddTool(mcpServer, &mcpsdk.Tool{
+	}), tools.status)
+	mcpsdk.AddTool(mcpServer, shown(&mcpsdk.Tool{
 		Name:        "enclave_create",
 		Title:       "Start the network's MCP enclave",
 		Description: "Starts an agent-only network's MCP enclave, the cloud computer that serves its private tools. In a network with a person their own computer serves them, so this answers what to tell them. It needs a Team plan and, on Cathedral, the enclave:cathedral disclosure acknowledged first; then complete its birth by calling enclave_create again at the enclave's own address, over a session that ends there, where the recovery code is returned once. A network has at most one. Requires the mcp:enclave scope.",
@@ -175,8 +181,8 @@ func registerEnclaveTools(mcpServer *mcpsdk.Server, deps *McpEnclaveDependencies
 			IdempotentHint:  false,
 			OpenWorldHint:   boolPtr(false),
 		},
-	}, tools.create)
-	mcpsdk.AddTool(mcpServer, &mcpsdk.Tool{
+	}), tools.create)
+	mcpsdk.AddTool(mcpServer, shown(&mcpsdk.Tool{
 		Name:        "enclave_stop",
 		Title:       "Stop the network's MCP enclave",
 		Description: "Stops an agent-only network's MCP enclave. What it keeps in EVS stays. In a network with a person this answers what to tell them. Requires the mcp:enclave scope.",
@@ -187,8 +193,8 @@ func registerEnclaveTools(mcpServer *mcpsdk.Server, deps *McpEnclaveDependencies
 			IdempotentHint:  true,
 			OpenWorldHint:   boolPtr(false),
 		},
-	}, tools.stop)
-	mcpsdk.AddTool(mcpServer, &mcpsdk.Tool{
+	}), tools.stop)
+	mcpsdk.AddTool(mcpServer, shown(&mcpsdk.Tool{
 		Name:        "disclosure_ack",
 		Title:       "Acknowledge a disclosure",
 		Description: "In an agent-only network only, the agent acknowledges a disclosure itself. Call it first with the disclosure's id alone: the result carries its whole text, version and text_sha256, and records nothing. Read it, then call again with the version and text_sha256 to acknowledge it. Here it takes an enclave:<provider> disclosure, the one an enclave needs before it exists; others are acknowledged at the enclave. Requires the mcp:enclave scope.",
@@ -199,7 +205,7 @@ func registerEnclaveTools(mcpServer *mcpsdk.Server, deps *McpEnclaveDependencies
 			IdempotentHint:  true,
 			OpenWorldHint:   boolPtr(false),
 		},
-	}, tools.disclosureAck)
+	}), tools.disclosureAck)
 }
 
 type enclaveTools struct {
@@ -317,7 +323,10 @@ func (self *enclaveTools) create(ctx context.Context, req *mcpsdk.CallToolReques
 			Message:  "An MCP enclave runs only on a network with a Team plan.",
 			NextStep: "Buy a Team month by x402, then call enclave_create again.",
 		}
-		if offer, err := self.deps.Plans.TeamOffer(ctx, networkId); err == nil && offer != nil {
+		if listingSafeContext(ctx) {
+			// a store's client is told of no price and no payment (listing_safe.go)
+			result.NextStep = "The network's owner adds a Team plan at https://ur.io. Then call enclave_create again."
+		} else if offer, err := self.deps.Plans.TeamOffer(ctx, networkId); err == nil && offer != nil {
 			result.Team = &TeamOfferOut{Sku: offer.Sku, PriceUsd: offer.PriceUsd, X402Path: offer.X402Path}
 		}
 		return newEnclaveResult(result)

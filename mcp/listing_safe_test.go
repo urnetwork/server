@@ -22,7 +22,10 @@ const listingSafeTestStoreClient = "https://store.example/oauth/client.json"
 const listingSafeTestOpenClient = "https://agent.example/oauth/client.json"
 
 // The words a listing-safe client must never be shown.
-var listingSafeTestForbidden = []string{"x402", "accepts", "payment_required", "USDC", "$"}
+var listingSafeTestForbidden = []string{"x402", "accepts", "payment_required", "price_usd", "USDC", "$"}
+
+// What enclave_exec's row says with two of those, and no payment: a verb of its description, and the end of a pattern.
+var listingSafeTestNoPayment = strings.NewReplacer("Only isolated bash accepts ", "", "[^\u27e6\u27e7]+$", "")
 
 func listingSafeTestTools(t *testing.T, ctx context.Context, serverUrl string, clientId string) (string, string) {
 	t.Helper()
@@ -67,7 +70,7 @@ func TestListingSafeClientSeesNoX402InTheToolsItIsServed(t *testing.T) {
 
 	storeTools, storeInstructions := listingSafeTestTools(t, ctx, httpServer.URL, listingSafeTestStoreClient)
 	for _, word := range listingSafeTestForbidden {
-		if strings.Contains(storeTools, word) {
+		if strings.Contains(listingSafeTestNoPayment.Replace(storeTools), word) {
 			t.Fatalf("a store client's tools/list shows %q: %s", word, storeTools)
 		}
 		if strings.Contains(storeInstructions, word) {
