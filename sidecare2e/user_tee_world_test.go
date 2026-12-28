@@ -20,10 +20,10 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -323,37 +323,28 @@ func newUserTeeSeller(t testing.TB, args *userTeeWorldArgs) *userTeeSeller {
 	return self
 }
 
-// The authority the seller's certificate stands on, as a dial verifies it.
-func (self *userTeeSeller) root(t testing.TB) *x509.Certificate {
-	t.Helper()
-	conn, err := self.net.DialTls(t.Context(), net.JoinHostPort(self.service.ApiHost(), "443"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	chains := conn.ConnectionState().VerifiedChains
-	if len(chains) == 0 || len(chains[0]) < 2 {
-		t.Fatal("the seller's stand-in presented no chain to an authority")
-	}
-	return chains[0][len(chains[0])-1]
-}
-
-// Go reads the system's roots once in a process, so the certificate of the broker's ingress and the file that trusts it
-// are made once, and every case of the process uses them.
+// The certificate of the broker's ingress, made once in a process as the file that trusts it is (user_process_roots_test.go).
 var userTeeTrust struct {
 	once        sync.Once
 	certificate tls.Certificate
 	roots       []byte
 }
 
-// The person's machine trusts the private ingress and the test authorities of the sellers and of the hardware vendors, whose
-// service she reaches inside the broker's tunnel, and nothing else is changed: the device's own TLS checks each as it would
-// the public ones.
-func installUserTeeTrust(t testing.TB, seller *userTeeSeller) tls.Certificate {
+// The authorities of the private ingress, of the sellers and of the hardware vendors, whose service a device reaches inside
+// the broker's tunnel.
+func userTeeRootsOnce(t testing.TB) []byte {
 	t.Helper()
 	userTeeTrust.once.Do(func() {
-		certificate, path := s12SdkCertificate(t, map[string]bool{userTeeHost: true})
+		ingress, key, err := newS12SdkAuthority(pkix.Name{CommonName: "user tee ingress root"}, 24*time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		certificate, path := signS12SdkCertificate(t, map[string]bool{userTeeHost: true}, ingress, key)
 		root, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seller, err := computetest.FakeTlsRootPem(userTeeSeed, computetest.FakeTlsServiceProvider)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -365,14 +356,19 @@ func installUserTeeTrust(t testing.TB, seller *userTeeSeller) tls.Certificate {
 		if err != nil {
 			t.Fatal(err)
 		}
-		userTeeTrust.certificate = certificate
-		userTeeTrust.roots = slices.Concat(root, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: seller.root(t).Raw}), vendors, direct)
+		userTeeTrust.certificate, userTeeTrust.roots = certificate, slices.Concat(root, seller, vendors, direct)
 	})
-	path := filepath.Join(t.TempDir(), "roots.pem")
-	if err := os.WriteFile(path, userTeeTrust.roots, 0o600); err != nil {
-		t.Fatal(err)
+	if userTeeTrust.roots == nil {
+		t.Fatal("this process could not make the broker's certificate")
 	}
-	t.Setenv("SSL_CERT_FILE", path)
+	return userTeeTrust.roots
+}
+
+// The person's machine trusts the private ingress and the test authorities of the sellers and of the hardware vendors, and
+// nothing of the check is changed: the device's own TLS checks each as it would the public ones.
+func installUserTeeTrust(t testing.TB) tls.Certificate {
+	t.Helper()
+	useUserProcessRoots(t)
 	// a device that does not trust the broker lists no remote model, which reads as a refusal of the product's
 	read, err := x509.SystemCertPool()
 	if err != nil {
@@ -409,13 +405,13 @@ type userTeeIngress struct {
 }
 
 // A TLS front before the seller, which keeps what crosses it.
-func newUserTeeIngress(t testing.TB, seller *userTeeSeller) *userTeeIngress {
+func newUserTeeIngress(t testing.TB) *userTeeIngress {
 	t.Helper()
 	self := &userTeeIngress{capture: sidecartest.NewPrivacyCapture()}
 	self.server = httptest.NewUnstartedServer(self)
 	t.Cleanup(self.server.Close)
 	self.domain = "s12.localhost:" + strconv.Itoa(self.server.Listener.Addr().(*net.TCPAddr).Port)
-	self.server.TLS = &tls.Config{Certificates: []tls.Certificate{installUserTeeTrust(t, seller)}, MinVersion: tls.VersionTLS12}
+	self.server.TLS = &tls.Config{Certificates: []tls.Certificate{installUserTeeTrust(t)}, MinVersion: tls.VersionTLS12}
 	return self
 }
 
@@ -701,7 +697,7 @@ func runUserTeeCaseOf(t *testing.T, caseId string, args *userTeeWorldArgs, run f
 			}
 			sidecar.UseInferReleaseManifestForTest(t, local.Manifest())
 		}
-		ingress := newUserTeeIngress(t, seller)
+		ingress := newUserTeeIngress(t)
 		ledger := newUserTeeLedger(t, ingress.domain, args.Mail, closing)
 		defer ledger.Close()
 		ingress.start(ledger)
