@@ -95,7 +95,7 @@ func TestEvsFormat2LateMarkPastItsBoundPages(t *testing.T) {
 		requireSidecarStorageRaised(t, findings, "evs-drop-late-mark drop-jobs")
 		for _, finding := range findings {
 			if finding.class == evsFormat2ClassDropLateMark && !finding.healthy && (finding.tier != tierPage || finding.sustain != 1 ||
-				!strings.Contains(finding.observed, bound+"=1") || !strings.Contains(finding.action, "observe")) {
+				!strings.Contains(finding.observed, bound+"=1") || !strings.Contains(finding.action, "close the live switch format2.deletes")) {
 				t.Errorf("finding %+v", finding)
 			}
 		}
@@ -326,7 +326,7 @@ func TestEvsFormat2MoreDeletedThanReplacedPages(t *testing.T) {
 	requireSidecarStorageRaised(t, findings, "evs-deleted-more-than-replaced deletes")
 	for _, finding := range findings {
 		if finding.class == evsFormat2ClassOverDeleted && !finding.healthy && (finding.tier != tierPage || finding.sustain != 1 ||
-			!strings.Contains(finding.observed, "deleted 12001") || !strings.Contains(finding.action, "observe at once")) {
+			!strings.Contains(finding.observed, "deleted 12001") || !strings.Contains(finding.action, "Turn real deletion off at once") || !strings.Contains(finding.action, "switches close <env> format2.deletes")) {
 			t.Errorf("finding %+v", finding)
 		}
 	}
