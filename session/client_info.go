@@ -2,8 +2,10 @@
 package session
 
 import (
-	"github.com/urnetwork/connect"
+	"context"
 	"net/http"
+
+	"github.com/urnetwork/connect"
 )
 
 const ClientInfoHeader = connect.ClientInfoHeader
@@ -49,6 +51,16 @@ type SessionLastUsed struct {
 }
 
 func UnknownClientInfo() ClientInfo { return connect.UnknownClientInfo() }
+
+// The client info of the request whose session ctx belongs to, for work that
+// runs under the session's context. Unknown under any other context.
+func RequestClientInfoFromContext(ctx context.Context) ClientInfo {
+	if clientSession, ok := ctx.Value(clientObservationContextKey{}).(*ClientSession); ok && clientSession != nil {
+		return clientSession.ClientInfo
+	}
+	return UnknownClientInfo()
+}
+
 func ParseClientInfo(encoded, legacy string) ClientInfo {
 	return connect.ParseClientInfo(encoded, legacy)
 }
