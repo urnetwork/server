@@ -200,7 +200,7 @@ func (self *computeLedgerWorld) runCompute(ctx context.Context, listeners *world
 		return err
 	}
 	defer closeCache()
-	return computehost.RunHost(ctx, worldComputeHostSettings(), &computehost.HostDeps{
+	return computehost.RunHost(ctx, worldComputeHostSettings(), worldComputeAdmissions(&computehost.HostDeps{
 		AuthState: computeservice.NewComputeAuthState(cache, self.revocations(), sidecar.RealClock{}),
 		Clusters:  self.clusters(),
 		Env:       self.env,
@@ -210,7 +210,7 @@ func (self *computeLedgerWorld) runCompute(ctx context.Context, listeners *world
 		ServiceTokens:  self.t3.ServiceTokens(),
 		StatusListener: listeners.status,
 		WarpStatus:     &router.WarpStatusState{},
-	}, 0)
+	}), 0)
 }
 
 // Points a device's broker client at the world's host table.
