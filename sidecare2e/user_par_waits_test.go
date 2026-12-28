@@ -198,9 +198,9 @@ func (self *userParStack) meetStoreAndJob(ctx context.Context, t testing.TB, age
 		read <- struct{}{}
 		return userParText("Now it reads like the guide.")
 	})
-	if err := self.world.Stop(WorldBlockEvs); err != nil {
-		t.Fatal(err)
-	}
+	// the laptop alone loses the store, and hears nothing of it
+	link := newUserPar11Link(t, self.world, self.core.Identity().SidecarId, self.privacy)
+	link.set(true, 0)
 	self.prompt(ctx, t, agent, prompt)
 	store := self.waits.start(ctx, t, "K-28", "read-guide")
 	if !store.Deadline.IsZero() || store.Default == "" {
@@ -209,9 +209,7 @@ func (self *userParStack) meetStoreAndJob(ctx context.Context, t testing.TB, age
 	self.runOut(ctx, t, self.waits.start(ctx, t, "K-21", "read-guide"))
 	self.runOut(ctx, t, self.waits.start(ctx, t, "K-24", "await-guide"))
 	userProgramIdle(ctx, t, agent)
-	if err := self.world.Start(WorldBlockEvs); err != nil {
-		t.Fatal(err)
-	}
+	link.set(false, 0)
 	self.clock.Advance(self.harness.Settings().StoreRetryInterval)
 	if end := self.waits.end(ctx, t, store); end.Ended != sidecar.HarnessWaitDone {
 		t.Fatalf("the store's return ended its wait as %s", end.Ended)

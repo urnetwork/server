@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -76,8 +77,27 @@ func requireUserCache7Read(t testing.TB, name string, call *computetest.FakeTeeC
 	}
 }
 
-// Dana's agent on a TEE model, with a larger one as its mentor: a lost answer is asked for again, two failed checks take
-// a fresh attempt, and that attempt launches two children and asks its mentor three times.
+// The answer to the prompt whose events follow the first after of them is lost on its way: her app says that it may have
+// been charged and asks her, and she has it asked for again.
+func (self *userTeeAgent) retryLostAnswer(ctx context.Context, after int) {
+	t := self.person.world.t
+	t.Helper()
+	events := self.person.events.until(ctx, self.id, after, sidecar.HarnessEventUiRequest, sidecar.HarnessEventAgentSettled)
+	question := events[len(events)-1].UiRequest()
+	if question == nil {
+		t.Fatalf("%s settled with no question about its lost answer: %q", self.agent.Name(), self.await(ctx, after).failure)
+	}
+	if question.Method != sidecar.HarnessUiSelect || question.Facts == nil || !question.Facts.MaybeCharged ||
+		!strings.HasSuffix(question.Message, sidecar.HarnessUiMaybeChargedText) || !slices.Contains(question.Options, sidecar.HarnessFailureRetry) {
+		t.Fatalf("the app asked %q: %q with %q, not whether to pay for the lost answer again", question.Title, question.Message, question.Options)
+	}
+	if err := self.person.view.RespondUi(question.Id, fmt.Sprintf(`{"value":%q}`, sidecar.HarnessFailureRetry)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Dana's agent on a TEE model, with a larger one as its mentor: a lost answer is asked for again on her word, two failed
+// checks take a fresh attempt, and that attempt launches two children and asks its mentor three times.
 func TestE2eUserCache7(t *testing.T) {
 	requireUserSdkFixture(t)
 	stock := readUserCacheStockRun(t, "CACHE-7")
@@ -159,7 +179,9 @@ func TestE2eUserCache7(t *testing.T) {
 		}
 
 		stock.at(0, 2, func() { world.cut(ctx, dana) })
-		turn := agent.prompt(ctx, userCache7Task)
+		after := agent.send(userCache7Task)
+		agent.retryLostAnswer(ctx, after)
+		turn := agent.await(ctx, after)
 		if turn.failure != "" || turn.answer != "The two piers hold five boats." || world.seller.service.Remaining() != 0 {
 			calls := world.seller.service.Calls()
 			t.Fatalf("the run ended with %q, %q and %d answers unasked, its last call\n%s", turn.answer, turn.failure, world.seller.service.Remaining(), calls[len(calls)-1].Body)
@@ -170,8 +192,8 @@ func TestE2eUserCache7(t *testing.T) {
 				retries++
 			}
 		}
-		if retries != 1 || losing.Load() {
-			t.Fatalf("the app showed %d retries of one lost answer", retries)
+		if retries != 0 || losing.Load() {
+			t.Fatalf("the run asked %d times by itself for an answer that may have been paid", retries)
 		}
 
 		calls := map[string][]*computetest.FakeTeeCall{}
@@ -265,9 +287,10 @@ func TestE2eUserCache7(t *testing.T) {
 		// what the calls held and paid stands on the broker's stores alone
 		stock.at(1, 2, func() { world.cut(ctx, dana) })
 		dana.events.settled(ctx, agent.agent.Id().String(), 0)
-		closing.Screens().Says(userTeeLaptop, userTeeView, "The two piers hold five boats.", string(sidecar.HarnessEventAutoRetryStart), "Two boats at the right pier.")
-		// each answered turn of the agent's and its children's, and each consult; the reviewer's call is in its verdict
-		world.finish(ctx, closing, dana, len(workers)-retries+len(consults), map[string]string{"the task": userCache7Task,
+		closing.Screens().Says(userTeeLaptop, userTeeView, "The two piers hold five boats.", string(sidecar.HarnessEventUiRequest), "Two boats at the right pier.")
+		// each answered turn of the agent's and its children's, and each consult; the lost answer is none of them, and the
+		// reviewer's call is in its verdict
+		world.finish(ctx, closing, dana, len(workers)-1+len(consults), map[string]string{"the task": userCache7Task,
 			"a brief": userCache7Left, "a question": questions[0], "a file": "three boats at the left pier", "advice": "Look at pier 1 again."}, nil)
 		stock.finish(t)
 	})

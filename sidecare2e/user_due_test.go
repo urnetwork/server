@@ -3510,6 +3510,13 @@ func TestE2eUserDue18Helpers(t *testing.T) {
 	settings.Timeout = 9 * time.Minute
 	settings.Hosts = append(settings.Hosts, build)
 	settings.ContextWindow = 1024 * 1024
+	settings.Configure = func(host string, settings *sidecar.SidecarSettings) {
+		if host == build.Name {
+			// build1 has no container here, and a desktop has 200 of one run's agents at work (§53.7): it is set to the 32
+			// that an enclave has
+			settings.Harness.AgentDesktopConcurrentCount = cores
+		}
+	}
 	// 500 helpers journal some ten thousand entries. Dana's daemons send them while the helpers work, not all at once when
 	// she reads the run.
 	settings.RunRecords = true
