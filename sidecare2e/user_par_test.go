@@ -582,11 +582,11 @@ func TestE2eUserPar12BusySession(t *testing.T) {
 		copilot, closeCopilot := desk.open(ctx, t, 74, userPar12Copilot)
 		defer closeCopilot()
 
-		// queued by choice, with one tap to start it instead
+		// queued by choice, with nothing to start it in instead, since this harness starts no second session either
 		const tidy = "Tidy the notes' index."
 		chosen := desk.phone.start(ctx, t, map[string]any{"model": claude.model, "task": tidy, "when_busy": "queue"})
-		if card := desk.phone.awaitQueued(ctx, t, claude, chosen, 1, userPar12Waits); card.SwitchTo != string(sidecar.HarnessWhenBusyNew) || card.Project != "notes" {
-			t.Fatalf("the queued run's card offers no start in a new session: %+v", card)
+		if card := desk.phone.awaitQueued(ctx, t, claude, chosen, 1, userPar12Waits); card.SwitchTo != "" || card.Project != "notes" {
+			t.Fatalf("the queued run's card offers a session that can't start: %+v", card)
 		}
 
 		// read-only work for the harness that starts no second session, whatever is picked

@@ -38,7 +38,7 @@ type userAttach7Members struct {
 var userAttach7Operations = []*userAttach7Members{
 	{op: "request", required: []string{"model", "effort", "task", "offer"},
 		optional: map[string]string{"when_busy": `"auto"`, "dir": `"notes"`, "read_only": `true`, "refs": userAttach7Refs}},
-	{op: "queued", required: []string{"device", "label", "place"}, optional: map[string]string{"reason": `"queued: it would write in the same folder"`}},
+	{op: "queued", required: []string{"device", "label", "place"}, optional: map[string]string{"reason": `"queued: it would write in the same folder"`, "can_start": `true`}},
 	{op: "started", required: []string{"path"}},
 	{op: "progress", required: []string{"state"}, optional: map[string]string{"tool": `"Bash"`, "text": `"still working"`, "notice": `"cannot stop"`}},
 	{op: "prompt", required: []string{"tool", "text", "at"}},
@@ -80,20 +80,19 @@ func userAttach7Busy(ctx context.Context, t testing.TB, desk *userAttachDesk, cl
 
 	runs := []string{}
 	for index, choice := range []struct {
-		task     string
-		busy     sidecar.HarnessWhenBusy
-		reason   string
-		switchTo string
+		task   string
+		busy   sidecar.HarnessWhenBusy
+		reason string
 	}{
-		// the choice to queue has one tap that starts a session instead
-		{task: tidy, busy: sidecar.HarnessWhenBusyQueue, reason: userPar12Waits, switchTo: string(sidecar.HarnessWhenBusyNew)},
-		{task: sort, busy: sidecar.HarnessWhenBusyAuto, reason: userBot6SameFolder, switchTo: string(sidecar.HarnessWhenBusyNew)},
-		// no attached harness starts a second session yet, so this choice waits too and says so
+		// no attached harness starts a second session yet, so no card offers one
+		{task: tidy, busy: sidecar.HarnessWhenBusyQueue, reason: userPar12Waits},
+		{task: sort, busy: sidecar.HarnessWhenBusyAuto, reason: userBot6SameFolder},
+		// this choice waits too and says so
 		{task: count, busy: sidecar.HarnessWhenBusyNew, reason: userPar12NoStart},
 	} {
 		run := desk.choose(t, userFlClaudeSession, choice.task, choice.busy)
 		card := desk.card(ctx, t, run, "waits in the session's queue", func(card *sidecar.DaemonRunCard) bool { return card.Acknowledged && card.State == "queued" })
-		if card.Reason != choice.reason || card.Position != index+1 || card.SwitchTo != choice.switchTo || !card.Stoppable || card.Steer != "" ||
+		if card.Reason != choice.reason || card.Position != index+1 || card.SwitchTo != "" || !card.Stoppable || card.Steer != "" ||
 			card.Session != userFlClaudeSession || card.Project != userFlProject || card.Device != desk.laptop.device.Name {
 			t.Errorf("the task sent as %s reads %+v, want place %d and %q", choice.busy, card, index+1, choice.reason)
 		}
