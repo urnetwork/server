@@ -4,6 +4,7 @@ package model
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	"google.golang.org/protobuf/proto"
@@ -161,6 +162,41 @@ func TestACopyThatWasOffDuringAMoveDoesntGoOn(t *testing.T) {
 		// one that was signed out is nobody's holder any more
 		if refusal := named(phone, a, c.sidecarId); refusal == nil || refusal.Code != RemoveClientSignedCodeStorageTo {
 			t.Fatalf("a device that was signed out has the storage again: %+v", refusal)
+		}
+	})
+}
+
+// Whoever our servers have as the holder is ended by a signed removal of its id, also where the signer's log never named it, and
+// the yes that it refused goes through then. Where that holder had nothing yet, the device that signed the removal says who has the
+// storage, and a copy that missed the move before is refused by that one's name.
+func TestAHolderEndsByTheRemovalOfItsId(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		for _, isKept := range []bool{false, true} {
+			net := newTestStorageHolderNet(t, fmt.Sprintf("storage-holder-ends-%t", isKept))
+			x, a, b, c, phone := net.device(), net.device(), net.device(), net.device(), net.device()
+			for _, move := range []struct{ holder, from *testRemoveSignedDevice }{{x, x}, {a, x}, {b, a}} {
+				if refusal := move.holder.postStorageHolder(t, move.holder.storageHolder(t, net.networkId, move.holder.sidecarId, nil), move.from.sidecarId); refusal != nil {
+					t.Fatalf("a move: %+v", refusal)
+				}
+			}
+			refusal := phone.takeStorage(t, net.networkId, x.sidecarId, c.sidecarId)
+			if refusal == nil || refusal.SuccessorId == nil || *refusal.SuccessorId != b.sidecarId {
+				t.Fatalf("a yes to C in X's place: %+v, want B named", refusal)
+			}
+			phone.remove(t, phone.sidecarRevoke(t, net.networkId, b.sidecarId, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST))
+			if !isKept {
+				if refusal := phone.takeStorage(t, net.networkId, x.sidecarId, c.sidecarId); refusal != nil || net.holderId() != c.sidecarId || net.stands(b) {
+					t.Fatalf("the same yes after B's removal: %+v, %s has the storage", refusal, net.holderId())
+				}
+				continue
+			}
+			if refusal := phone.postStorageHolder(t, phone.storageHolder(t, net.networkId, a.sidecarId, nil)); refusal != nil || net.holderId() != a.sidecarId {
+				t.Fatalf("A still has it: %+v, %s has the storage", refusal, net.holderId())
+			}
+			refusal = phone.takeStorage(t, net.networkId, x.sidecarId, c.sidecarId)
+			if refusal == nil || refusal.Code != RemoveClientSignedCodeStorageTaken || refusal.SuccessorId == nil || *refusal.SuccessorId != a.sidecarId || !net.stands(x) {
+				t.Fatalf("a yes to C in X's place after B's removal: %+v, want A named", refusal)
+			}
 		}
 	})
 }
