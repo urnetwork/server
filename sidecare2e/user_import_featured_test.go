@@ -729,6 +729,8 @@ func TestE2eUserImp23Panel(t *testing.T) {
 	source := &imp23Source{}
 	settings := defaultUserImportRoomWorldSettings()
 	settings.ConfigureWorld = closing.join
+	// the policy its holders update is a whole one: their builder signs none whose room image says no payload root
+	settings.SaysRoomImage = true
 	settings.DeskPolicySource = func(host sidecar.ComputePolicySource) sidecar.ComputePolicySource {
 		source.host = host
 		return source

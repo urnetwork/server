@@ -247,7 +247,7 @@ func attachComputeEnclaveWorld(t testing.TB, world *computeLedgerWorld, apiOrigi
 	self.cathedral = computeservice.DefaultCathedralEnclaveProviderSettings()
 	self.cathedral.ApiBaseUrl = "https://" + enclaveWorldApiHost
 	self.cathedral.DedicatedHotel, self.cathedral.ChipId = enclaveWorldHotel, enclaveWorldChip
-	self.cathedral.RoomImages[enclaveWorldImage] = "registry.example/ur-enclave@sha256:" + strings.Repeat("4a", 32)
+	self.cathedral.RoomImages[enclaveWorldImage] = fmt.Sprintf("registry.example/ur-enclave@sha256:%x", sha256.Sum256([]byte(enclaveWorldImage)))
 	self.image = sidecar.EnclaveRoomImage{Version: enclaveWorldImage, ProfileExpiresMs: time.Now().Add(30 * 24 * time.Hour).UnixMilli()}
 	rand.Read(self.image.PayloadRootSha256[:])
 	self.rooms = &enclaveRooms{world: self, rooms: map[string]*enclaveRoom{}}

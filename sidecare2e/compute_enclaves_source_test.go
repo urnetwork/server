@@ -35,21 +35,26 @@ import (
 // Publishes the policy whose one room image also says its payload root and its end, which a device makes a room by.
 func (self *computeEnclaveWorld) publishRoomImage() {
 	self.t.Helper()
-	self.publishPolicy(func(policy *sidecar.ComputePolicy) {
-		line, err := sidecar.ParseEnclavePolicyLine(policy.Enclaves, nil)
-		if err != nil {
-			self.t.Fatal(err)
-		}
-		index := slices.IndexFunc(line.Cathedral.RoomImages, func(image *sidecar.EnclaveRoomImagePin) bool { return image.Version == self.image.Version })
-		if index < 0 {
-			self.t.Fatalf("the world pins no image %s", self.image.Version)
-		}
-		image := line.Cathedral.RoomImages[index]
-		image.PayloadRootSha256, image.ExpiresMs = hex.EncodeToString(self.image.PayloadRootSha256[:]), self.image.ProfileExpiresMs
-		if policy.Enclaves, err = json.Marshal(line); err != nil {
-			self.t.Fatal(err)
-		}
-	})
+	self.publishPolicy(self.sayRoomImage)
+}
+
+// Says in the policy the payload root and the end of the one room image it pins, as the policy's authors do before the
+// first room. A device makes a room by them, and a session in one that gives no report rests on them.
+func (self *computeEnclaveWorld) sayRoomImage(policy *sidecar.ComputePolicy) {
+	self.t.Helper()
+	line, err := sidecar.ParseEnclavePolicyLine(policy.Enclaves, nil)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	index := slices.IndexFunc(line.Cathedral.RoomImages, func(image *sidecar.EnclaveRoomImagePin) bool { return image.Version == self.image.Version })
+	if index < 0 {
+		self.t.Fatalf("the world pins no image %s", self.image.Version)
+	}
+	image := line.Cathedral.RoomImages[index]
+	image.PayloadRootSha256, image.ExpiresMs = hex.EncodeToString(self.image.PayloadRootSha256[:]), self.image.ProfileExpiresMs
+	if policy.Enclaves, err = json.Marshal(line); err != nil {
+		self.t.Fatal(err)
+	}
 }
 
 // Runs the deployment's hourly price job once with Cathedral its one seller, which publishes the catalog and the prices

@@ -124,6 +124,8 @@ func TestE2eUserImp20(t *testing.T) {
 	settings.Packs = []string{computetest.FakePackStack, computetest.FakePackDocs, computetest.FakePackInfra}
 	settings.ProviderHourNanoUsd, settings.ChargeInterval = 30_000_000_000, time.Second
 	settings.ConfigureWorld, settings.Product, settings.RemoteModel = closing.join, true, true
+	// the policy its holders update is a whole one: their builder signs none whose room image says no payload root
+	settings.SaysRoomImage = true
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, dana *userImportRoomWorld) {
 		const stack, source, plain, stopped = computetest.FakePackStack, "stackpack/stackpack", "build1", "build2"
 		const docs, infra = computetest.FakePackDocs, computetest.FakePackInfra

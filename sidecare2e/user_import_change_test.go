@@ -622,6 +622,8 @@ func TestE2eUserImp13(t *testing.T) {
 	settings := defaultUserImportRoomWorldSettings()
 	settings.Product, settings.Timeout = true, 10*time.Minute
 	settings.ProviderHourNanoUsd, settings.ChargeInterval = 30_000_000_000, time.Second
+	// the policy its holders update is a whole one: their builder signs none whose room image says no payload root
+	settings.SaysRoomImage = true
 	closing := newCaseClose(t, "IMP-13", nil)
 	settings.ConfigureWorld = closing.join
 	runUserImportRoomWorld(t, settings, func(ctx context.Context, t testing.TB, dana *userImportRoomWorld) {
