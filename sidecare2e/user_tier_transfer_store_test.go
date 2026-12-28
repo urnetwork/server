@@ -27,7 +27,7 @@ import (
 )
 
 // Sam is on Pro and his NAS holds his store. His tablet saves eight files there and a new phone fetches them, all over
-// evs/store. His transfer balance pays for the bytes the two moved through the relays, as traffic between his devices,
+// evs/store. He turned direct links off, so his transfer balance pays for the bytes the two moved through the relays,
 // and nothing on the hosted store's meter.
 func TestE2eUserTier21StoreIndexer(t *testing.T) {
 	requireUserSdkFixture(t)
@@ -47,6 +47,10 @@ func TestE2eUserTier21StoreIndexer(t *testing.T) {
 		world.OpenDevices(ctx, t)
 
 		tablet := world.Phone
+		// Sam turns direct links off, so what his devices move goes through the relays, whose bytes his balance pays for
+		if err := tablet.app.Core().SetDirectLinks(ctx, false, sidecar.SidecarActConfirmed); err != nil {
+			t.Fatal(err)
+		}
 		repoId, err := sdk.ParseId(userVariantResult(ctx, t, "create a repo", func(callback sdk.SidecarResultCallback) {
 			tablet.app.GetEvs().CreateRepo("general", privacy.Capture.CanaryText("repo name"), false, callback)
 		}))
@@ -218,7 +222,7 @@ func checkUserTierTransferRelayed(ctx context.Context, t testing.TB, world *user
 	tick := time.NewTicker(userTierTransferSettleInterval)
 	defer tick.Stop()
 	for {
-		contracts, err := itBridgeRelayedContracts(ctx, networkId)
+		contracts, err := itBridgeDeviceContracts(ctx, networkId)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -228,7 +232,7 @@ func checkUserTierTransferRelayed(ctx context.Context, t testing.TB, world *user
 			case contract.Open:
 				open++
 			case contract.StreamBound:
-				direct += max(contract.CloseReports[model.ContractPartySource], contract.CloseReports[model.ContractPartyDestination])
+				direct += contract.CarriedByteCount()
 			default:
 				settled[connect.Id(contract.ContractId)] = contract.SettledByteCount()
 			}
