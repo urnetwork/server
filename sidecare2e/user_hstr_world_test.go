@@ -67,6 +67,8 @@ type userHstrArgs struct {
 	tee     *teeComputeWorldSettings
 	// The models OpenAI's API lists to Dana's login. None leaves her without a plan.
 	plan []computetest.FakePlanModel
+	// The efforts the signed definition gives the plan's models, since OpenAI's list names none; the first is a session's.
+	planEfforts []string
 	// What the first signed policy says of them, a row for each it marks or measured.
 	planModels []*sidecar.PlanModelStrength
 	// See userBot7Args.
@@ -118,6 +120,7 @@ func (self *userHstrDana) joinPlan(ctx context.Context, t testing.TB, args *user
 		}
 		return []computetest.FakePlanModel{}
 	})
+	companies.chatEfforts = args.planEfforts
 	self.revise(ctx, t, func(policy *sidecar.ComputePolicy) {
 		companies.addPlans(t, world, policy, func(id string) []sidecar.PlanModelFamily {
 			families := []sidecar.PlanModelFamily{}

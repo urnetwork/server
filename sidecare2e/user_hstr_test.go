@@ -106,14 +106,14 @@ func TestE2eUserHstr1(t *testing.T) {
 		t.Fatalf("the bench decided %s (%t), %s (%t) and %s (%t, asked %d times)", astraStrength, astraMeasured, qwenStrength, qwenMeasured, solStrength, solMeasured, solAsked)
 	}
 
-	efforts := []string{"high"}
 	args := &userHstrArgs{name: "dana-strengths", closing: closing, tee: userHstrSeller(userHstrQwenId),
 		plan: []computetest.FakePlanModel{
-			{Id: userHstrAstraId, Visible: true, ContextWindow: userHstrPlanWindow, Efforts: efforts},
-			{Id: userHstrSolId, Visible: true, ContextWindow: userHstrPlanWindow, Efforts: efforts},
-			{Id: userHstrLunaId, Visible: true, ContextWindow: userHstrPlanWindow, Efforts: efforts},
+			{Id: userHstrAstraId, Visible: true, ContextWindow: userHstrPlanWindow},
+			{Id: userHstrSolId, Visible: true, ContextWindow: userHstrPlanWindow},
+			{Id: userHstrLunaId, Visible: true, ContextWindow: userHstrPlanWindow},
 		},
-		planModels: []*sidecar.PlanModelStrength{{ModelId: userHstrAstraId, Frontier: true}}}
+		planEfforts: []string{"high"},
+		planModels:  []*sidecar.PlanModelStrength{{ModelId: userHstrAstraId, Frontier: true}}}
 	runUserHstr(t, args, func(ctx context.Context, t testing.TB, dana *userHstrDana) {
 		account := dana.client(dana.network.Owner())
 		opening, err := account.Balance(ctx)
@@ -1011,9 +1011,11 @@ func TestE2eUserHstr4(t *testing.T) {
 	}
 	args := &userHstrArgs{name: "dana-efforts", closing: closing, tee: seller,
 		plan: []computetest.FakePlanModel{
-			{Id: userHstrLunaId, Visible: true, ContextWindow: userHstrPlanWindow, Efforts: []string{"low", "medium", "high"}},
-			{Id: userHstrPlainId, Visible: true, ContextWindow: userHstrPlanWindow},
+			{Id: userHstrLunaId, Visible: true, ContextWindow: userHstrPlanWindow},
+			// the one model the list says something of: that it takes no effort
+			{Id: userHstrPlainId, Visible: true, ContextWindow: userHstrPlanWindow, Efforts: []string{}},
 		},
+		planEfforts: []string{"low", "medium", "high"},
 		planModels: []*sidecar.PlanModelStrength{{ModelId: userHstrLunaId, HarnessStrength: sidecar.HarnessStrengthStrong, Measured: true, MeasuredOn: userHstrDay,
 			HarnessSettings: &sidecar.HarnessModelSettings{MeasuredOn: userHstrDay, Effort: sidecar.InferEffortHigh}}}}
 	runUserHstr(t, args, func(ctx context.Context, t testing.TB, dana *userHstrDana) {
