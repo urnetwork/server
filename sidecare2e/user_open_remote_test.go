@@ -395,7 +395,7 @@ func TestE2eUserOpen9Console(t *testing.T) {
 		command := desk.cli.command(ctx, desk.cli.executable, "harness", "--enclave="+open9Name, "--plain")
 		command.Env = editors.environ(command.Env, "VISUAL="+editors.path(userOpenVisual))
 		window := startUserPar12Console(t, command, "Dana's terminal")
-		window.awaitText(ctx, t, "the question which enclave", "Attach to an existing agent on enclave")
+		window.awaitText(ctx, t, "the question which enclave", "Attach to an existing session on enclave")
 		window.press(t, "y\r")
 		window.awaitText(ctx, t, "the agent's session", "Type /help for commands.")
 

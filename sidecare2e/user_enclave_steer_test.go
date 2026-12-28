@@ -521,7 +521,7 @@ func TestE2eUserEnc2(t *testing.T) {
 		awaitPassiveVaultT3(t, ctx, "the command Dana stops", func(step context.Context) (bool, error) { return ran("hang") == hangs+1, step.Err() })
 		links := link.count()
 		terminal := desk.cli.converseAside(ctx, []userFlAnswer{
-			{question: "Attach to an existing agent on enclave", reply: "y"}, {until: "Enter the agent id to attach to: ", reply: reviewer},
+			{question: "Attach to an existing session on enclave", reply: "y"}, {until: "Enter the id to attach to: ", reply: reviewer},
 			{until: "Type /help for commands.", reply: "/abort\n/quit"},
 		}, "harness", "--enclave="+name, "--plain")
 		awaitPassiveVaultT3(t, ctx, "the terminal to reach the enclave", func(step context.Context) (bool, error) { return links < link.count(), step.Err() })
