@@ -52,9 +52,6 @@ func TestE2eUserMail2Offline(t *testing.T) {
 		variant.AllowMail(ctx, t)
 		home.address = makeUserStart1Address(ctx, t, phone.app, "dana")
 		_, home.domain, _ = strings.Cut(home.address, "@")
-		// the address above brings its own gate, and the receiver opens only behind the phone's
-		_, ungate := gateUserDecPhone(ctx, t, core)
-		defer ungate()
 		awaitUserMailReceiver(ctx, t, phone.app)
 		dana := newCasePerson(closing, "dana", nil)
 		book, inbox := phone.app.GetMail().Book(), phone.app.GetMail().Inbox()
@@ -271,8 +268,7 @@ func TestE2eUserMail2Paired(t *testing.T) {
 		openUserMailVault(ctx, t, "Sam's phone", store.Network.MemberId(), phone.Core())
 		store.AllowMail(ctx, t)
 		awaitUserMailApp(ctx, t, phone)
-		_, ungate := gateUserDecPhone(ctx, t, phone.Core())
-		defer ungate()
+		awaitUserAppGate(ctx, t, phone.Core())
 		sam := newCasePerson(closing, "sam", nil)
 		book, inbox := phone.GetMail().Book(), phone.GetMail().Inbox()
 

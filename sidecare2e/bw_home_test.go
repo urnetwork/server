@@ -107,7 +107,7 @@ type bwApp struct {
 	disk *bwStoreDisk
 	// every act on the device waits for its person's answer, making an address among them, as in an app of its own
 	asks bool
-	// the device's approval gate, and what takes it down again
+	// the approval gate the device's core hosts, and what puts it back in place of the stand-in for Dana's taps
 	stock  *sidecar.ApprovalGate
 	ungate func()
 }
@@ -278,17 +278,19 @@ func (self *bwApp) becomeStore(ctx context.Context, t testing.TB) {
 		}
 		return nil
 	})
-	self.home.await(ctx, t, "the "+self.Name+"'s designation as the store", func() error {
-		// refused until the device has heard the network's tier
-		return core.DesignateStoreIndexer(ctx, &sidecar.DaemonStorageDesignateParams{}, sidecar.SidecarActConfirmed)
-	})
-	self.home.await(ctx, t, "the network's store on the "+self.Name, func() error {
-		if mode := core.StorageMode(); mode != sidecar.StorageModeNetwork {
-			return fmt.Errorf("its storage is %s", mode)
-		}
-		// the config follows the store in a moment, and until then no act of Dana's has a state to stand on
-		_, err := core.AclLog()
-		return err
+	self.movesStore(ctx, t, func() {
+		self.home.await(ctx, t, "the "+self.Name+"'s designation as the store", func() error {
+			// refused until the device has heard the network's tier
+			return core.DesignateStoreIndexer(ctx, &sidecar.DaemonStorageDesignateParams{}, sidecar.SidecarActConfirmed)
+		})
+		self.home.await(ctx, t, "the network's store on the "+self.Name, func() error {
+			if mode := core.StorageMode(); mode != sidecar.StorageModeNetwork {
+				return fmt.Errorf("its storage is %s", mode)
+			}
+			// the config follows the store in a moment, and until then no act of Dana's has a state to stand on
+			_, err := core.AclLog()
+			return err
+		})
 	})
 }
 
@@ -307,55 +309,51 @@ func (self *bwApp) presenceCheck(t testing.TB) sidecar.SidecarPresenceCheck {
 func (self *bwApp) admit(ctx context.Context, t testing.TB, joining *bwApp) {
 	t.Helper()
 	core := self.app.Core()
-	joinUserVariantApp(ctx, t, joining.userSdkPhone, core.Identity().SidecarId, func(sidecarId string) (string, func()) {
-		target, err := sidecar.ParseId(sidecarId)
-		if err != nil {
-			t.Fatal(err)
-		}
-		preview, err := core.PreviewDeviceAdmission(ctx, target)
-		if err != nil {
-			t.Fatalf("the %s previews the %s: %v", self.Name, joining.Name, err)
-		}
-		return preview.SafetyNumber, func() {
-			if err := core.ConfirmDeviceAdmission(ctx, target, *preview, self.presenceCheck(t)); err != nil {
-				t.Fatalf("the %s admits the %s: %v", self.Name, joining.Name, err)
+	joining.movesStore(ctx, t, func() {
+		joinUserVariantApp(ctx, t, joining.userSdkPhone, core.Identity().SidecarId, func(sidecarId string) (string, func()) {
+			target, err := sidecar.ParseId(sidecarId)
+			if err != nil {
+				t.Fatal(err)
 			}
-		}
+			preview, err := core.PreviewDeviceAdmission(ctx, target)
+			if err != nil {
+				t.Fatalf("the %s previews the %s: %v", self.Name, joining.Name, err)
+			}
+			return preview.SafetyNumber, func() {
+				if err := core.ConfirmDeviceAdmission(ctx, target, *preview, self.presenceCheck(t)); err != nil {
+					t.Fatalf("the %s admits the %s: %v", self.Name, joining.Name, err)
+				}
+			}
+		})
 	})
 }
 
-// Puts the approval gate on the device, as ur daemon does on a computer, with Dana's tap standing for her decision on
-// bwOwnActs alone, and for none where the device asks. Every other act that needs her waits for her answer in an app.
+// Lets Dana's tap stand for her decision on bwOwnActs alone, and on none where the device asks, before the approval gate
+// that the device's own core hosts. Every other act that needs her waits for her answer in an app.
 func (self *bwApp) takeActs(ctx context.Context, t testing.TB) {
 	t.Helper()
+	self.ungate()
 	core := self.app.Core()
-	follower := core.ConfigFollower()
-	client := follower.Client()
-	stock, remove, err := core.InstallApprovalGateIfAbsent(&sidecar.ApprovalGateSources{
-		Grants: follower.AclEngine(),
-		States: func() (sidecar.ApprovalStates, error) { return follower.ApprovalStates(client) },
-	})
-	if err != nil || stock == nil {
-		t.Fatalf("install the %s's approval gate: %v", self.Name, err)
-	}
-	if _, err := stock.Reconcile(ctx); err != nil {
-		remove()
-		t.Fatalf("reconcile the %s's approval gate: %v", self.Name, err)
-	}
-	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	var running sync.WaitGroup
-	running.Go(func() { stock.Inbox().Run(runCtx) })
-	self.stock = stock
-	removeOwn := func() {}
+	own := awaitUserAppGate(ctx, t, core)
+	self.stock, self.ungate = own, func() {}
 	if !self.asks {
-		removeOwn = core.InstallGate(&worldDeviceGate{next: stock, approved: bwOwnActs()})
+		core.InstallGate(&worldDeviceGate{next: own, approved: bwOwnActs()})
+		// the core takes down no gate but its own, and hosts its next one only where none stands
+		self.ungate = sync.OnceFunc(func() { core.InstallGate(own) })
 	}
-	self.ungate = sync.OnceFunc(func() {
-		removeOwn()
-		cancel()
-		running.Wait()
-		remove()
-	})
+}
+
+// Takes the stand-in for Dana's taps down while move changes whose config the device follows, whose gate its core then
+// hosts anew, and puts it back before that one where it stood.
+func (self *bwApp) movesStore(ctx context.Context, t testing.TB, move func()) {
+	t.Helper()
+	acts := self.stock != nil
+	self.ungate()
+	self.ungate = func() {}
+	move()
+	if acts {
+		self.takeActs(ctx, t)
+	}
 }
 
 // The device's mail as its core runs it, once the app has attached and bound it.

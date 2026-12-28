@@ -199,18 +199,19 @@ func (self *userHumanAutoMode) askedKinds() []sidecar.SidecarActionKind {
 	return slices.Clone(self.asked)
 }
 
-// Installs the approval gate on Dana's phone as ur daemon does on a computer, with automatic approvals on. No app
-// installs one yet: without it every outward action of a phone's own agent is refused (DESIGN 5.4).
+// Has the approval gate on Dana's phone take its automatic answers from the case, in place of the one the app's own core
+// hosts (DESIGN 5.4, 16.6), until the answer is called.
 func (self *userHumanWorld) installGate(ctx context.Context, t testing.TB) (*userHumanAutoMode, func()) {
 	t.Helper()
 	core := self.phone.app.Core()
+	own := awaitUserAppGate(ctx, t, core)
 	follower := core.ConfigFollower()
 	if follower == nil || follower.Client() == nil || follower.AclEngine() == nil {
 		t.Fatal("the phone follows no configuration to gate its actions by")
 	}
 	client := follower.Client()
 	auto := &userHumanAutoMode{}
-	gate, remove, err := core.InstallApprovalGateIfAbsent(&sidecar.ApprovalGateSources{
+	gate, _, err := core.InstallApprovalGate(&sidecar.ApprovalGateSources{
 		Grants: follower.AclEngine(),
 		States: func() (sidecar.ApprovalStates, error) {
 			if follower.Client() != client || client.Fork() != nil {
@@ -224,7 +225,7 @@ func (self *userHumanWorld) installGate(ctx context.Context, t testing.TB) (*use
 		t.Fatalf("install the phone's approval gate: %v", err)
 	}
 	if _, err := gate.Reconcile(ctx); err != nil {
-		remove()
+		core.InstallGate(own)
 		t.Fatalf("reconcile the phone's approval gate: %v", err)
 	}
 	runCtx, cancel := context.WithCancel(ctx)
@@ -233,7 +234,7 @@ func (self *userHumanWorld) installGate(ctx context.Context, t testing.TB) (*use
 	return auto, func() {
 		cancel()
 		running.Wait()
-		remove()
+		core.InstallGate(own)
 	}
 }
 
