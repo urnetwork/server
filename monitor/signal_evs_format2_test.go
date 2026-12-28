@@ -88,6 +88,7 @@ func TestEvsFormat2RefusedDropJobPages(t *testing.T) {
 
 // A late mark of a candidate whose bound the horizon had passed pages at once, as storage integrity, and so does one
 // whose object did not read, since nothing shows its fence whole; an honest adopter's inside its bound raises nothing.
+// The first action is §19.8's: the live switch format2.deletes closed.
 func TestEvsFormat2LateMarkPastItsBoundPages(t *testing.T) {
 	for _, bound := range []string{"passed", "unread"} {
 		samples := append(goodEvsFormat2Samples(), sidecarStorageTestSample(evsFormat2CheckDropLateMark, 1, "bound", bound))
@@ -95,7 +96,7 @@ func TestEvsFormat2LateMarkPastItsBoundPages(t *testing.T) {
 		requireSidecarStorageRaised(t, findings, "evs-drop-late-mark drop-jobs")
 		for _, finding := range findings {
 			if finding.class == evsFormat2ClassDropLateMark && !finding.healthy && (finding.tier != tierPage || finding.sustain != 1 ||
-				!strings.Contains(finding.observed, bound+"=1") || !strings.Contains(finding.action, "observe")) {
+				!strings.Contains(finding.observed, bound+"=1") || !strings.Contains(finding.action, "close the live switch format2.deletes")) {
 				t.Errorf("finding %+v", finding)
 			}
 		}
@@ -326,7 +327,9 @@ func TestEvsFormat2MoreDeletedThanReplacedPages(t *testing.T) {
 	requireSidecarStorageRaised(t, findings, "evs-deleted-more-than-replaced deletes")
 	for _, finding := range findings {
 		if finding.class == evsFormat2ClassOverDeleted && !finding.healthy && (finding.tier != tierPage || finding.sustain != 1 ||
-			!strings.Contains(finding.observed, "deleted 12001") || !strings.Contains(finding.action, "observe at once")) {
+			!strings.Contains(finding.observed, "deleted 12001") ||
+			!strings.HasPrefix(finding.action, "Turn real deletion off at once: `warpctl switches close <env> format2.deletes ") ||
+			!strings.Contains(finding.action, "Every host reads observe within a minute")) {
 			t.Errorf("finding %+v", finding)
 		}
 	}
