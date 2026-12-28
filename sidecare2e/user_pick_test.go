@@ -1533,7 +1533,7 @@ func (self *userPickSeat) checkHarnessCannotPick(t testing.TB, ctx context.Conte
 			t.Fatal(err)
 		}
 	}, userHumanPrompt{prompt: "ready", answer: "go"}, userHumanPrompt{prompt: userPickAsks + "Chat? [y/N] ", answer: "y"})
-	if err != nil || !strings.Contains(shown, "ur ended ") || strings.Contains(shown, "ur ended 0") || !strings.Contains(shown, "never under a harness process") {
+	if err != nil || !strings.Contains(shown, "ur ended ") || strings.Contains(shown, "ur ended 0") || !strings.Contains(shown, sidecar.ErrDaemonMethodPersonOnly.Error()) {
 		t.Errorf("under a harness ur %v: %v\n%s", args, err, shown)
 	}
 	session, _, _, closeMcp := userCalendarMcp(ctx, t, self.device.T3Device)

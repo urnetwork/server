@@ -178,7 +178,8 @@ func TestRelayedSpentRefusalReservesNothing(t *testing.T) {
 	})
 }
 
-// A pair that rides a stream reserves nothing: P2P bytes never count.
+// A pair that rides a stream reserves nothing: P2P bytes never count. The network is still its payer,
+// for what our relay carries of it (relayed_contract_carried_test.go).
 func TestRelayedStreamBoundPairReservesNothing(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -196,7 +197,7 @@ func TestRelayedStreamBoundPairReservesNothing(t *testing.T) {
 		server.Db(ctx, func(conn server.PgConn) {
 			server.Raise(conn.QueryRow(ctx, `SELECT payer_network_id, stream_id FROM transfer_contract WHERE contract_id = $1`, contractId).Scan(&payerNetworkId, &streamId))
 		})
-		connect.AssertEqual(t, payerNetworkId == nil, true)
+		connect.AssertEqual(t, payerNetworkId != nil && *payerNetworkId == network.networkId, true)
 		connect.AssertEqual(t, streamId != nil, true)
 	})
 }

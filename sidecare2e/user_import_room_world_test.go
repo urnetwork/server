@@ -430,6 +430,13 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 			if self.settings.Measured != nil {
 				self.settings.Measured.provider.ApplyPolicy(policy)
 				self.settings.Measured.evidence.ApplyPolicy(policy)
+				// their provider's own text, without which none of its enclaves takes a new agent (DESIGN-COMPUTE §59.5)
+				if policy.Disclosure(enclaveFixtureDisclosureId) == nil {
+					policy.Disclosures = append(policy.Disclosures, &sidecar.ComputePolicyDisclosure{Id: enclaveFixtureDisclosureId, Version: 1, GraceDays: 14,
+						SinceMs: policy.Disclosures[0].SinceMs, Locales: []*sidecar.ComputePolicyDisclosureText{{Locale: "en",
+							Summary: "Synthetic text of the measured enclaves' provider.", Exposed: []string{"What their provider could see."},
+							Private: []string{"What the enclaves keep private."}}}})
+				}
 			}
 		},
 		settings: func(settings *computeservice.ComputeEngineSettings) {

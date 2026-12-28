@@ -226,13 +226,14 @@ func checkUserTierTransferRelayed(ctx context.Context, t testing.TB, world *user
 		if err != nil {
 			t.Fatal(err)
 		}
-		total, direct, open := int64(0), int64(0), 0
+		total, streamed, open := int64(0), int64(0), 0
 		for _, contract := range contracts {
 			switch {
 			case contract.Open:
 				open++
 			case contract.StreamBound:
-				direct += contract.CarriedByteCount()
+				// the relay's meter has what didn't go directly, which the contract's ends don't say
+				streamed += contract.CarriedByteCount()
 			default:
 				settled[connect.Id(contract.ContractId)] = contract.SettledByteCount()
 			}
@@ -259,12 +260,12 @@ func checkUserTierTransferRelayed(ctx context.Context, t testing.TB, world *user
 			t.Fatalf("the hosted store counted %d bytes moved and %d kept for files on Sam's NAS", evs, ledger.StoredByteCount)
 		}
 		relayed := applied[sidecar.QuotaMeterRelay]
-		if byteCount <= relayed && relayed == total && len(waiting) == 0 && ledger.DebitedByteCount() == relayed {
-			t.Logf("Sam's devices relayed %d bytes over %d contracts, %d of them still open, and sent %d bytes directly", relayed, len(contracts), open, direct)
+		if byteCount <= relayed && total <= relayed && relayed <= total+streamed && len(waiting) == 0 && ledger.DebitedByteCount() == relayed {
+			t.Logf("Sam's devices relayed %d bytes over %d contracts, %d of them still open, and moved %d bytes on streams", relayed, len(contracts), open, streamed)
 			return
 		}
-		last = fmt.Sprintf("%d contracts, %d open, settle %d bytes relayed and %d direct; the balance fell by %d, for %v applied and %v waiting",
-			len(contracts), open, total, direct, ledger.DebitedByteCount(), applied, waiting)
+		last = fmt.Sprintf("%d contracts, %d open, settle %d bytes relayed and %d on streams; the balance fell by %d, for %v applied and %v waiting",
+			len(contracts), open, total, streamed, ledger.DebitedByteCount(), applied, waiting)
 		for _, contract := range contracts {
 			if contract.Open || contract.SettledByteCount() != contract.RelayDebitByteCount {
 				last += fmt.Sprintf("\n%s from %s: %d granted, open %t, %q, closed at %v with checkpoints %v, %d debited",

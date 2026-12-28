@@ -474,7 +474,7 @@ func parSellerNames(ctx context.Context, t testing.TB, sellers *parSellers) {
 		t.Fatal(err)
 	}
 	underHarness.send(t, "y")
-	underHarness.await(ctx, t, "never under a harness process")
+	underHarness.await(ctx, t, sidecar.ErrDaemonMethodPersonOnly.Error())
 	underHarness.fails(ctx, t)
 	if named := sellers.alternates(t); len(named) != 0 {
 		t.Fatalf("a refused change named the alternates %v", named)

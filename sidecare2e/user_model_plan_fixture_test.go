@@ -946,9 +946,10 @@ func (self *userPlanDevice) ask(ctx context.Context, model, text string) (string
 	if err != nil {
 		return "", err
 	}
-	events, err := router.Infer(ctx, &sidecar.InferRequest{Model: model, Messages: []*sidecar.InferMessage{{
+	// a plan answers a call only once it says whose work it is
+	events, err := router.Infer(ctx, sidecar.InferPersonsOwnForTest(&sidecar.InferRequest{Model: model, Messages: []*sidecar.InferMessage{{
 		Role: sidecar.InferRoleUser, Parts: []*sidecar.InferPart{{Kind: sidecar.InferPartText, Text: text}},
-	}}})
+	}}}))
 	if err != nil {
 		return "", err
 	}

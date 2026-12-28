@@ -320,7 +320,7 @@ func TestE2eUserPick13(t *testing.T) {
 					t.Fatal(err)
 				}
 			}}}, slices.Concat([]string{"-c", `echo "harness $$"; "$0" "$@"; exit $?`, cli.executable, "models", "set"}, write.change)...)
-			if err == nil || !strings.Contains(refused, "never under a harness process") {
+			if err == nil || !strings.Contains(refused, sidecar.ErrDaemonMethodPersonOnly.Error()) {
 				t.Errorf("a harness's ur models set %v: %v\n%s", write.change, err, refused)
 			}
 			if now := settings(); now != held {

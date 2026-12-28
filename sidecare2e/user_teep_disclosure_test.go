@@ -95,10 +95,12 @@ func runUserTeep7(t *testing.T) {
 		shown.requireChanged(ctx, false, false, userTeeDisclosure)
 
 		// Step 3, and the Also: the audit passes. Until it has, no release leaves the line out; from then on none carries
-		// it, for either provider.
+		// it, for either provider, and the direct one's text, which waited for the same audit, drops its own line.
+		direct := userTeepText(t, world.verified.Load().Disclosure(directFixtureDisclosure).English(), sidecar.ComputePolicyDirectAuditLine)
 		both := func(text *sidecar.ComputePolicyDisclosureText) *sidecar.ComputePolicyChangeSet {
 			return &sidecar.ComputePolicyChangeSet{Disclosures: []*sidecar.ComputePolicyDisclosureChange{
 				rota.fact(userTeeDisclosure, text), rota.fact(userTeepOtherDisclosure, userTeepNamed(text, userTeepOtherName)),
+				rota.fact(directFixtureDisclosure, direct),
 			}}
 		}
 		rota.requireRefused(both(passed), "does not say the external audit is pending")
