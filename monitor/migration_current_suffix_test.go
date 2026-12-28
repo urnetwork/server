@@ -591,6 +591,16 @@ func TestMigrationsCurrentSuffixSchemaFaultsReachSignal(t *testing.T) {
 			sql: `ALTER TABLE location_merge DROP CONSTRAINT location_merge_pkey`},
 		{name: "merged location id without its row", version: server.LocationMergeSchemaMigrationVersion(),
 			sql: `ALTER TABLE location_merge ALTER COLUMN location_id DROP NOT NULL`},
+		// A sign-in token has one row, which says what it was used for: a second
+		// row, or a row that begins as used, gives a second session or none.
+		{name: "missing uses of the sign-in tokens", version: server.SignInTokenUseSchemaMigrationVersion(),
+			sql: `DROP TABLE sign_in_token_use`},
+		{name: "sign-in token used in two rows", version: server.SignInTokenUseSchemaMigrationVersion(),
+			sql: `ALTER TABLE sign_in_token_use DROP CONSTRAINT sign_in_token_use_pkey`},
+		{name: "sign-in token used from the start", version: server.SignInTokenUseSchemaMigrationVersion(),
+			sql: `ALTER TABLE sign_in_token_use ALTER COLUMN use_kind SET DEFAULT 'login'`},
+		{name: "sign-in tokens without the index of their expiry", version: server.SignInTokenUseSchemaMigrationVersion(),
+			sql: `DROP INDEX sign_in_token_use_expire_time`},
 	}
 	// Current-head fault expectations must name a custodian still active at
 	// that head; inherited guards transfer with the published contract.
