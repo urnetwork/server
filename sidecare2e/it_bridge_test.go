@@ -948,8 +948,8 @@ func (self *ItBridgeWorld) reconcileLedgers(t testing.TB, ledgers *WorldLedgers,
 		t.Logf("%s's contracts' cover of the clients' bytes goes unchecked, since %d relayed contracts stayed open and %d share contracts it dialed did not settle",
 			self.settings.NetworkName, stayedOpenCount, unsettledCount)
 	} else if settled+shareSettled < int64(payload) {
-		t.Errorf("%s's relayed contracts settle %d B and the share contracts it dialed %d B, under the %d B of requests and answers the clients moved",
-			self.settings.NetworkName, settled, shareSettled, payload)
+		t.Errorf("%s's relayed contracts settle %d B and the share contracts it dialed %d B, under the %d B of requests and answers the clients moved. %s",
+			self.settings.NetworkName, settled, shareSettled, payload, itBridgeOwnContracts(t.Context(), networkId))
 	}
 	t.Logf("%s's ledgers: %d relayed contracts settle %d B, the relay meter %d B, every meter %d B; %d share contracts it dialed settle %d B, and share escrow paid %d B from its balances; the balances lost %d B; the clients' reached attempts moved %d B",
 		self.settings.NetworkName, len(contracts), settled, relay, metered, dialedCount, shareSettled, sharePaid, ledger.DebitedByteCount(), payload)
