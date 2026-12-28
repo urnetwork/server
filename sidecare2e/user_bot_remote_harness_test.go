@@ -537,11 +537,11 @@ func scriptUserBot5Turns(t testing.TB, model *computetest.ScriptedModel, repoId 
 // Seeds one harmless local file for the desktop's ordinary read tool.
 func writeUserBot5WorkspaceNote(t testing.TB, directory string) {
 	t.Helper()
-	entries, err := os.ReadDir(directory)
-	if err != nil || len(entries) != 1 || !entries[0].IsDir() {
+	workspace, err := userOneWorkspace(directory)
+	if err != nil || workspace == "" {
 		t.Fatalf("find the desktop's allocated agent workspace: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(directory, entries[0].Name(), "checklist.txt"), []byte("fixture checklist\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(workspace, "checklist.txt"), []byte("fixture checklist\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
