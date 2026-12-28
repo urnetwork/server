@@ -140,8 +140,8 @@ func hasTeamProPeriodInTx(tx server.PgTx, ctx context.Context, networkId server.
 }
 
 // Every period the network's Team was paid for, oldest first, without its grace and only as far as it
-// ran. A card period's refund cuts its row. A store's leaves it: it ends the seats, or is on file where
-// the subscription's seats are of a later period.
+// ran. A card period's refund cuts its row. A store's leaves it: it ends the seats, or stands on file
+// where the subscription's seats are of a later period.
 func teamProPeriodsInTx(tx server.PgTx, ctx context.Context, networkId server.Id) (periods []teamProPeriod) {
 	result, err := tx.Query(
 		ctx,
@@ -158,9 +158,8 @@ func teamProPeriodsInTx(tx server.PgTx, ctx context.Context, networkId server.Id
 						FROM payment_reconciliation_event event
 						WHERE
 							event.store = renewal.market AND
-							event.action = $5 AND
 							event.evidence = renewal.transaction_id AND
-							NOT event.dry_run
+							`+refundStandsSql+`
 					) END
 				) AS paid_to_time
 			FROM subscription_renewal renewal
@@ -178,7 +177,6 @@ func teamProPeriodsInTx(tx server.PgTx, ctx context.Context, networkId server.Id
 		SubscriptionTypeTeam,
 		SubscriptionMarketApple,
 		SubscriptionMarketGoogle,
-		PaymentReconcileActionRefunded,
 	)
 	server.WithPgResult(result, err, func() {
 		for result.Next() {
@@ -218,15 +216,16 @@ func teamProCoverRowsInTx(tx server.PgTx, ctx context.Context, networkId server.
 // ----- the Pro payments that stand -----
 
 // Notes that the whole Pro payment went back, or came back again, for a network with a Team: its period
-// can be over, and then no end cuts it. The caller settles the days after it.
-func setProPaymentReturnedInTx(tx server.PgTx, ctx context.Context, networkId server.Id, market SubscriptionMarket, evidence string, returned bool) {
+// can be over, and then no end cuts it. changed is false where that is on file. The caller settles the
+// days after it.
+func setProPaymentReturnedInTx(tx server.PgTx, ctx context.Context, networkId server.Id, market SubscriptionMarket, evidence string, returned bool) (changed bool) {
 	if evidence == "" || !hasTeamProPeriodInTx(tx, ctx, networkId) {
-		return
+		return false
 	}
 	record := proPaymentRecord{market: market, evidence: evidence}
 	records, _ := proPaymentRecordsInTx(tx, ctx, []SubscriptionMarket{market}, []string{evidence})
 	if records[record] == returned {
-		return
+		return false
 	}
 	action := PaymentReconcileActionProPaymentReturned
 	if !returned {
@@ -239,6 +238,21 @@ func setProPaymentReturnedInTx(tx server.PgTx, ctx context.Context, networkId se
 		Action:    action,
 		Evidence:  evidence,
 	}))
+	return true
+}
+
+// RepayProPaymentInTx notes that a Pro payment which had gone back whole is ours again, whatever became
+// of its window, and settles the days after a Team. repaid is false where nothing had noted it gone; else
+// the caller refreshes the Pro cache after the commit.
+func RepayProPaymentInTx(tx server.PgTx, ctx context.Context, networkId server.Id, market SubscriptionMarket, evidence string, now time.Time) (repaid bool) {
+	if err := LockPaymentNetworkInTx(tx, ctx, networkId); err != nil {
+		// the network was removed
+		return false
+	}
+	if repaid = setProPaymentReturnedInTx(tx, ctx, networkId, market, evidence, false); repaid {
+		settleTeamProDaysInTx(tx, ctx, networkId, now)
+	}
+	return
 }
 
 // A payment as its events name it.
