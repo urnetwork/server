@@ -363,10 +363,11 @@ func testHimp7(t *testing.T) {
 	const count = 36
 	qualification := qualifyUserReview(t, "HIMP-7", 3)
 	withHimp7Suite(t, "dana-himp-drafts", count, func(ctx context.Context, t testing.TB, world *himp7Suite, closing *caseClose) {
-		// Step 1. the preview says what the drafts' arms add to a run's cost: two sessions at $0.31, and 180 runs at $0.0465
+		// Step 1. the preview says what the drafts' arms add to a run's cost: two sessions of at most two attempts at $0.31
+		// each, and 180 runs at $0.0465
 		// for the most tasks a draft is ever measured on. The run's budget stands at Dana's ceiling already
-		const extra = 2*310_000*himp7DraftNanoUsd + 180*310_000*himp7WorkerNanoUsd
-		preview, installed := world.install(ctx, t, himp7DraftPick, "Drafts use "+himp7DraftPick+" (", "Two private sessions and comparisons add up to $8.99 per run.")
+		const extra = 4*310_000*himp7DraftNanoUsd + 180*310_000*himp7WorkerNanoUsd
+		preview, installed := world.install(ctx, t, himp7DraftPick, "Drafts use "+himp7DraftPick+" (", "Two private sessions and comparisons add up to $9.61 per run.")
 		if preview.Drafts.Model != himp7DraftPick || preview.Drafts.ExtraNanoUsd != extra || preview.RunNanoUsd != himp7RunCap {
 			t.Fatalf("the preview prices the drafts as %+v in a run of %d", preview.Drafts, preview.RunNanoUsd)
 		}
@@ -399,7 +400,7 @@ func testHimp7(t *testing.T) {
 
 		// the cost passes the run's budget, and Dana raises it once
 		before, pushes := world.files(ctx, t, himp7Repository), len(world.git.Pushes())
-		world.raise(ctx, t, count, " a run, from $10.00", "about $24.10. Smallest detectable effect: 67 points. $8.99 of it is up to two drafts")
+		world.raise(ctx, t, count, " a run, from $10.00", "about $24.72. Smallest detectable effect: 67 points. $9.61 of it is up to two drafts")
 
 		// Step 4. what helps waits for her tap, and until then nothing left build1
 		shown := world.parked(ctx, t, "Open pull request: Eval suite: 1 change to a rule in "+himp7Repository)
@@ -556,13 +557,13 @@ func TestE2eUserHimp7Keeps(t *testing.T) {
 		// on, for a rule she just edited, which is due again
 		dana := &himp7Dana{tmplChecksWorld: world.tmplChecksWorld, program: installed.Program}
 		approved := qualification.disturb(t, world.World, userLostPushBy(world.phone.core.Identity().ClientId, world.vault))
-		dana.choose(ctx, t, himp7DraftPick, "Drafts use "+himp7DraftPick+" (", "Two private sessions and comparisons add up to $8.99 per run.")
+		dana.choose(ctx, t, himp7DraftPick, "Drafts use "+himp7DraftPick+" (", "Two private sessions and comparisons add up to $9.61 per run.")
 		approved()
 		edited := strings.Replace(himp7Written, "Run `npm test`", "Always run `npm test`", 1)
 		world.commit(ctx, t, himp7Repository, "Say when the tests run", map[string]string{himp7File: edited})
 		world.arms(t, edited, count)
 		world.drafts(t, "Keep the rule as it is.", "keep the rule as it is")
-		world.raise(ctx, t, count, " a run, from $10.00", "$8.99 of it is up to two drafts")
+		world.raise(ctx, t, count, " a run, from $10.00", "$9.61 of it is up to two drafts")
 		// the first week's runs gave the spread, 0.178 over the 8 tasks' differences of 1/3 and 0: 2.8 of it over the root of
 		// their 4 modules is what 80 weeks in 100 would show
 		measured(3, 2, "it may help or hurt by up to 25 points")
