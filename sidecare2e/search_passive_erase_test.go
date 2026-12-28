@@ -414,10 +414,12 @@ func runE2ePassiveVaultErase(t testing.TB) {
 		t.Fatalf("reading the sole durable erasure before hint delivery: %v", err)
 	}
 	erase := erasures[0]
+	// the note is a document of the vault's search index too, which goes after the key: until then nothing says complete
 	if erase.Version == 0 || erase.PushId == (sidecar.Id{}) || erase.ErasureId == (sidecar.Id{}) ||
-		erase.EraserSidecarId != writerId || !erase.Complete || erase.Completion || len(erase.Keys) != 1 ||
+		erase.EraserSidecarId != writerId || erase.Complete || erase.Completion || len(erase.Keys) != 1 ||
 		erase.Keys[0] == nil || erase.Keys[0].SlotId != targetCopy.SlotId || uint32(erase.Keys[0].KeyIndex) != targetCopy.KeyIndex {
-		t.Fatal("the sole signed erasure did not destroy only the requested note's key")
+		t.Fatalf("the sole signed erasure did not destroy only the requested note's key: version %d, by %s of %s, complete %t, a completion %t, %d keys",
+			erase.Version, erase.EraserSidecarId, writerId, erase.Complete, erase.Completion, len(erase.Keys))
 	}
 	live(target, targetText)
 	live(control, controlText)
@@ -480,9 +482,19 @@ func runE2ePassiveVaultErase(t testing.TB) {
 		t.Fatalf("waiting for the writer's finished erasure: %v", ctx.Err())
 	}
 	if eraseErr != nil || eraseResult == nil || eraseResult.LogId != vault || eraseResult.ErasureId != erase.ErasureId ||
-		!slices.Equal(eraseResult.Erased, []sidecar.Id{target.EntryId}) || len(eraseResult.Missing) != 0 || eraseResult.Index != nil {
+		!slices.Equal(eraseResult.Erased, []sidecar.Id{target.EntryId}) || len(eraseResult.Missing) != 0 {
 		t.Fatalf("the writer did not finish the same erasure: %v", eraseErr)
 	}
+	if index := eraseResult.Index; index == nil || index.DocumentCount != 1 || index.CardCount != 0 || !index.Fenced || !index.Completed || index.Waiting || index.Unproven {
+		t.Fatalf("the writer did not take the note alone out of the vault's search index: %+v", index)
+	}
+	erasures, err = writerRepo.ReadErasures(ctx, 0)
+	if err != nil || len(erasures) < 2 || slices.ContainsFunc(erasures, func(each *sidecar.EvsErasure) bool {
+		return each == nil || each.ErasureId != erase.ErasureId || each.EraserSidecarId != writerId
+	}) || !erasures[len(erasures)-1].Complete {
+		t.Fatalf("the log's %d signed erasures do not end with the note's as complete: %v", len(erasures), err)
+	}
+	live(control, controlText)
 	t.Log("verified the passive signed ERASE on real services, cursor expiry, and the surviving signed note")
 }
 

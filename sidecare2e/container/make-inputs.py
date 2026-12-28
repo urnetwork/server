@@ -131,7 +131,7 @@ def uninstall_site(host, part):
 
 def journey_site(host, part):
     folder = host.stage(part, "inst20", host.checkout("mmm"), host.checkout("sdk"), host.site_packages(),
-                        STAGE_PAGES="index.astro auth/apple/start.astro")
+                        STAGE_PAGES="index.astro auth/apple/callback.astro")
     return {"UR_SITE1_SITE": folder / "site"}
 
 
