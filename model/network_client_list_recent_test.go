@@ -220,6 +220,9 @@ func TestRecentNetworkClientsSearch(t *testing.T) {
 func TestRecentNetworkClientsScanIsBounded(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		testProFeaturesWgAddresses(t, context.Background())
+		// two proxies, more than the free plan has
+		defer Testing_SetProxyClientLimits(0, 0)()
+		defer Testing_SetProxyClientCreatesPerMinute(0, 0)()
 		world := newClientListRecentWorld(t, "recentscan")
 		oldest := world.add("needle", "", "", true)
 		clientIds := []server.Id{}
