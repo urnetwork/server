@@ -22,7 +22,7 @@
 //	          and a forward host's bridge restarts
 //	tier      the network runs on the World's own tier, §20.4's Community column, whose limit of devices the World does
 //	          not enforce unless it is given one, for the case's 18 sidecars are more than Community's; a share's two
-//	          networks subscribe to Pro, whose acl_network_shares the share needs (ItBridgeSettings.Pro)
+//	          networks subscribe to Pro (ItBridgeSettings.Pro)
 //
 // and the oracle, over every attempt and over every request each destination received:
 //
@@ -200,7 +200,7 @@ func TestE2eItBridgeShares(t *testing.T) {
 		settings.ClientCount = 2
 		settings.CampusPrefix = netip.Prefix{}
 		settings.ShareTargets = true
-		// both networks on Pro, whose acl_network_shares X's invite and Y's claim each need (§20.4)
+		// both networks on Pro
 		settings.Pro = true
 		worldSettings := DefaultWorldSettings()
 		worldSettings.AclContractGate = true

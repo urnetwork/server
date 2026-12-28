@@ -1163,7 +1163,7 @@ func (self *userVariantWorld) AllowMail(ctx context.Context, t testing.TB) {
 }
 
 // The starting policy as a Community document may say it: its first grant names every action but publish, which a
-// standing rule takes on Pro and Team alone, and no rule names another network (acl_network_shares is 0).
+// standing rule takes on Pro and Team alone, and no rule names another network.
 func userVariantCommunityPolicy(t testing.TB, implicit string) string {
 	t.Helper()
 	const everything = `"dst": ["*"], "allow": ["*"] }`

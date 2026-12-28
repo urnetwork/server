@@ -90,10 +90,7 @@ type ItBridgeSettings struct {
 	// Adjusts each device's settings past the defaults, by its name in the World, before it starts; nil adjusts none.
 	DeviceSettings func(name string, sidecarSettings *sidecar.SidecarSettings)
 	// Whether the network subscribes to Pro before its bridges start (World.VerifyNetwork), so it runs under §20.4's Pro
-	// column rather than the World's own tier, the Community column: a share's two networks need Pro's
-	// acl_network_shares, which Community leaves off (the sharing network's invite and network:* selector, the accepting
-	// network's claim and network: selector). false: the World's own tier will do. The case has more sidecars than
-	// Community's concurrent_clients allows devices, which the World enforces only where its settings give it a number
+	// column rather than the World's own tier, the Community column. The case has more sidecars than Community's concurrent_clients allows devices, which the World enforces only where its settings give it a number
 	// (T3WorldSidecarLimits.FreeDevices); a sidecar's window clients count nowhere (§20.8; window-clients-limit, server
 	// f8b013543, before which the case ran on Pro and server closed all but about two of its window clients at the
 	// exchange).

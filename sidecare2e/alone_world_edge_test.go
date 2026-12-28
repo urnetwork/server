@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar/dnsservice"
 )
 
@@ -50,6 +51,13 @@ func startAloneEdge(t testing.TB, world *World) *aloneEdge {
 	aloneOwnPageSettings(t, world, settings)
 	// what our issuer signs a visitor's sign-in with, beside what it signs an allowed terminal's with
 	t.Cleanup(installUserImportIssuer(t))
+	// a network shares with another one by its own standing, which api and connect read at their start
+	hardDeny := model.NewAbuseHardDenySnapshot(world.T3().Context(), nil)
+	restoreShares := model.InstallNetworkShareStanding(world.T3().Context(), hardDeny)
+	t.Cleanup(func() {
+		restoreShares()
+		hardDeny.Close()
+	})
 	self := &aloneEdge{stack: startDnsCertsOnWorld(t, settings, world), browsers: map[string]http.CookieJar{}}
 	// the certificates' orders and the hosts of persons' own domains are worked on as they come, and not at the server's next round
 	ctx, cancel := context.WithCancel(world.T3().Context())
