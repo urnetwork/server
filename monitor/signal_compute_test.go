@@ -24,7 +24,7 @@ func TestComputeRareCountersCountTheirFirstEvent(t *testing.T) {
 	counted := map[string]int{}
 	for _, family := range computeTestFamilies() {
 		for _, rule := range family.rules {
-			for name, expression := range rule.expressions("synthetic", settings) {
+			for name, expression := range computeTestExpressions(t, family, rule, settings) {
 				for _, metric := range []string{computeMetricAlarms, computeMetricDisputes} {
 					if !strings.Contains(expression, metric+"{") {
 						continue
@@ -118,6 +118,22 @@ func computeTestFindings(findings []finding, class string) map[string]finding {
 // Every family's.
 func computeTestFamilies() []*computeFamily {
 	return []*computeFamily{computeLedgerFamily(), computeProvidersFamily(), computePolicyFamily(), computeSearchFamily(), computeEnclavesFamily()}
+}
+
+// What rule asks Mimir for. A family that reads another source has no rule that asks, and each rule of the others does.
+func computeTestExpressions(t *testing.T, family *computeFamily, rule *computeRule, settings *ComputeMonitorSettings) map[string]string {
+	t.Helper()
+	if family.read != nil {
+		if rule.expressions != nil {
+			t.Errorf("%s asks Mimir, which its family %s does not read", rule.class, family.family)
+		}
+		return nil
+	}
+	if rule.expressions == nil {
+		t.Errorf("%s reads nothing: its family %s reads Mimir", rule.class, family.family)
+		return nil
+	}
+	return rule.expressions("synthetic", settings)
 }
 
 // Without the block each family reports itself configured off, and with a block that does not enable it, too; a block
@@ -275,22 +291,26 @@ func TestComputePageClassesHaveTheirRules(t *testing.T) {
 			}
 		}
 	}
-	if len(ruleClasses) != 59 {
-		t.Errorf("the families report %d classes, want 59: a new rule needs its row here, in SIGNALS.md §33 and in alert_classes.go", len(ruleClasses))
+	if len(ruleClasses) != 63 {
+		t.Errorf("the families report %d classes, want 63: a new rule needs its row here, in SIGNALS.md §33 and in alert_classes.go", len(ruleClasses))
 	}
 	slices.Sort(warnClasses)
 	if want := []string{
+		"compute-abuse-hold-enclaves",
 		"compute-abuse-hold-unprojected",
 		"compute-broker-route-fault",
+		"compute-chutes-uncounted",
 		"compute-direct-mismatch",
 		"compute-direct-substitution",
 		"compute-purchase-review",
+		"compute-sales-unheard",
 		"compute-search-engine-closed",
 		"compute-search-float-refill",
 		"compute-search-not-returned",
 		"compute-search-outcomes-lost",
 		"compute-search-payee-changed",
 		"compute-search-report-pull",
+		"compute-search-volume-review",
 	}; !slices.Equal(warnClasses, want) {
 		t.Errorf("the rules that warn and page nobody are %v, want %v", warnClasses, want)
 	}
