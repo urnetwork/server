@@ -31,6 +31,7 @@ func TestSidecarOperationsDashboards(t *testing.T) {
 			{"auth_client_admin_lookup_errors_total", "api", "", "increase"},
 			{"auth_role_permission_refusals_total", "api", "permission", "hour"},
 			{"internal_gate_refusals_total", "api", "refusal", "hour"},
+			{"auth_limited_sign_in_refusals_total", "api", "cause", "hour"},
 			{"config_log_appends_total", "api", "kind outcome", "hour"},
 			{"sidecar_rev_writes_total", "api", "outcome", "hour"},
 			{"sidecar_rev_deletes_total", "taskworker", "", "increase"},
@@ -45,6 +46,8 @@ func TestSidecarOperationsDashboards(t *testing.T) {
 			{"connect_front_dns_refused_total", "connect", "family", "hour"},
 			{"monitor_dns_propagation_total", "monitor", "result", "hour"},
 			{"monitor_tlsedge_warm_setup_overhead_seconds", "monitor", "", "share"},
+			{"sidecar_switches_revision", "", "service revision", "processes"},
+			{"filecluster_deletes_withheld", "", "cluster", "snapshot"},
 		}},
 		{"abuse", []sidecarDashboardSignal{
 			{"abuse_review_overdue", "taskworker", "", "snapshot"},
@@ -81,6 +84,9 @@ func TestSidecarOperationsDashboards(t *testing.T) {
 			{"stripe_meter_near_finalization_total", "taskworker", "", "increase"},
 			{"stripe_meter_audit_days_total", "taskworker", "meter result", "hour"},
 			{"compute_notices_total", "", "kind result", "hour"},
+			{"plan_end_networks", "taskworker", "standing", "snapshot"},
+			{"plan_end_held_networks", "taskworker", "reason", "snapshot"},
+			{"plan_end_bytes", "taskworker", "standing", "stored"},
 		}},
 	} {
 		t.Run(group.domain, func(t *testing.T) {
@@ -160,8 +166,12 @@ func (self sidecarDashboardSignal) probe(t *testing.T, dashboard testDashboard) 
 	var labels []string
 	for _, key := range strings.Fields(self.dimensions) {
 		value := key + "-sample"
-		if key == "service" {
+		switch key {
+		case "service":
 			value = service
+		case "revision":
+			// the query's own label: the value that the processes read
+			value = "8"
 		}
 		labels = append(labels, fmt.Sprintf("%s=%q", key, value))
 	}
@@ -169,12 +179,12 @@ func (self sidecarDashboardSignal) probe(t *testing.T, dashboard testDashboard) 
 	add := func(suffix, extra, instance, env, source, values string) {
 		fields := []string{fmt.Sprintf(`env=%q,service=%q,instance=%q,host=%q`, env, source, instance, "host-"+instance)}
 		for _, label := range labels {
-			if !strings.HasPrefix(label, "service=") {
+			if !strings.HasPrefix(label, "service=") && !strings.HasPrefix(label, "revision=") {
 				fields = append(fields, label)
 			}
 		}
 		switch self.name {
-		case "auth_child_admin_calls_total", "auth_role_permission_refusals_total", "internal_gate_refusals_total":
+		case "auth_child_admin_calls_total", "auth_role_permission_refusals_total", "internal_gate_refusals_total", "auth_limited_sign_in_refusals_total":
 			fields = append(fields, `route="synthetic-route"`)
 		case "connect_front_dns_refused_total":
 			fields = append(fields, `interface="synthetic-iface"`)
@@ -188,10 +198,21 @@ func (self sidecarDashboardSignal) probe(t *testing.T, dashboard testDashboard) 
 	}
 	unit := "short"
 	want := float64(0)
+	var more []map[string]any
 	switch self.shape {
-	case "snapshot", "age":
-		if self.shape == "age" {
+	case "processes":
+		// two processes at one revision, and one that stayed behind
+		add("", "", "first", "synthetic", service, "8x60")
+		add("", "", "second", "synthetic", service, "8x60")
+		add("", "", "behind", "synthetic", service, "4x60")
+		want = 2
+		more = append(more, map[string]any{"labels": fmt.Sprintf("{service=%q,revision=%q}", service, "4"), "value": 1})
+	case "snapshot", "age", "stored":
+		switch self.shape {
+		case "age":
 			unit = "s"
+		case "stored":
+			unit = "decbytes"
 		}
 		add("", "", "first", "synthetic", service, "4x60")
 		add("", "", "second", "synthetic", service, "8x60")
@@ -242,7 +263,7 @@ func (self sidecarDashboardSignal) probe(t *testing.T, dashboard testDashboard) 
 		"promql_expr_test": []map[string]any{{
 			"expr":        self.query(t, dashboard, unit),
 			"eval_time":   "1h",
-			"exp_samples": []map[string]any{{"labels": "{" + strings.Join(labels, ",") + "}", "value": want}},
+			"exp_samples": append([]map[string]any{{"labels": "{" + strings.Join(labels, ",") + "}", "value": want}}, more...),
 		}},
 	}
 }
