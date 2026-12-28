@@ -122,12 +122,12 @@ func (self *userOffComputer) Export(ctx context.Context, t testing.TB, offered [
 		t.Fatalf("%s: the export holds the repos %v, not the network's config repo, %s and at most Sam's vault", self.Name, kinds, repoId)
 	}
 	terminal := self.Open(ctx, t, "ur", "storage", "import", folder)
-	self.Expect(ctx, t, terminal, "Compare the files in "+folder+" with your network's storage? Nothing changes until you choose what comes back, and these files are never changed or deleted."+userOffNoQuestion)
+	self.Expect(ctx, t, terminal, userOffNoQuestion)
 	self.Type(t, terminal, "yes")
-	// ur read it whole and compared it: it is a copy of the store in use, so nothing of it is there to bring back
-	if result, err := terminal.Wait(ctx); err != nil || result.Exit != 0 || !strings.Contains(result.Stdout, "  already in your storage") ||
-		!strings.Contains(result.Stdout, "All of it that can come back is in your storage already.") {
-		t.Fatalf("%s: ur does not find the export of the store in use whole and the same: %v\n%+v", self.Name, err, result)
+	self.Expect(ctx, t, terminal, "checked whole: "+exported[2]+", network "+self.World.NetworkId().String()+fmt.Sprintf(", %d repos, %s objects", len(kinds), exported[1]))
+	// it is a copy of the store in use, which stays as it is
+	if result, err := terminal.Wait(ctx); err != nil || result.Exit == 0 || !strings.Contains(result.Stdout, "the export checked whole, but bringing it back over the store this device uses") {
+		t.Fatalf("%s: ur does not turn down a copy of the store in use: %v\n%+v", self.Name, err, result)
 	}
 	return exported[2]
 }
