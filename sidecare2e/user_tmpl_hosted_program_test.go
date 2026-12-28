@@ -311,7 +311,7 @@ func TestE2eUserTmpl18(t *testing.T) {
 		// her no is one too where her phone sends it twice
 		denied := qualification.disturb(t, world.World, tmplLostPush(world.phone.core, 1))
 		s12SdkResult(ctx, t, "turn the request down", func(callback sdk.SidecarResultCallback) {
-			world.phone.app.GetApprovals().Decide(shown.ApprovalId, sdk.SidecarDecisionDeny, callback)
+			userDecideShown(world.phone.app.GetApprovals(), shown, sdk.SidecarDecisionDeny, callback)
 		})
 		if err := world.answers.Flush(ctx); err != nil {
 			t.Fatal(err)

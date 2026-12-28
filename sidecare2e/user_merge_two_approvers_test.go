@@ -212,7 +212,7 @@ func (self *merge8Desk) denies(ctx context.Context, t testing.TB, who *merge8App
 	self.shown(ctx, t, who, id)
 	card := awaitUserRecordApprovalItem(ctx, t, who.approvals, id)
 	s12SdkResult(ctx, t, who.name+" says no", func(callback sdk.SidecarResultCallback) {
-		who.approvals.Decide(card.ApprovalId, sdk.SidecarDecisionDeny, callback)
+		userDecideShown(who.approvals, card, sdk.SidecarDecisionDeny, callback)
 	})
 	if err := who.record.Flush(ctx); err != nil {
 		t.Fatal(err)
@@ -258,14 +258,14 @@ func (self *merge8Desk) refuses(ctx context.Context, t testing.TB, host string) 
 	t.Helper()
 	settings, _ := self.pairSettings(t, host)
 	id := self.ask(ctx, t, settings)
-	self.shown(ctx, t, self.member, id)
+	open := self.shown(ctx, t, self.member, id)
 	self.shown(ctx, t, self.admin, id)
 	card := awaitUserRecordApprovalItem(ctx, t, self.admin.approvals, id)
 	if !card.Decisions.Contains(sdk.SidecarDecisionDeny) || !strings.Contains(card.Text, "host: "+host+"\n") {
 		t.Fatalf("Dana may not decline the request her app shows for %s: %+v", host, card)
 	}
 	s12SdkResult(ctx, t, "Dana declines "+host, func(callback sdk.SidecarResultCallback) {
-		self.admin.approvals.Decide(card.ApprovalId, sdk.SidecarDecisionDeny, callback)
+		userDecideShown(self.admin.approvals, card, sdk.SidecarDecisionDeny, callback)
 	})
 	if err := self.admin.record.Flush(ctx); err != nil {
 		t.Fatal(err)
@@ -282,7 +282,7 @@ func (self *merge8Desk) refuses(ctx context.Context, t testing.TB, host string) 
 		return err
 	})
 	self.gone(ctx, t, self.member, id)
-	late := &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove}
+	late := &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: open.RequestSha256}
 	if err := self.member.approver.Decide(ctx, id, late, sidecar.SidecarActConfirmed, nil); err == nil {
 		t.Errorf("Cleo's phone approves %s after Dana declined it", host)
 	}

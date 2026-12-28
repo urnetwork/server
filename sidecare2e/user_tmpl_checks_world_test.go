@@ -566,7 +566,7 @@ func (self *tmplChecksWorld) shows(device, surface, text string, parts ...string
 func (self *tmplChecksWorld) allow(ctx context.Context, t testing.TB, shown *sdk.SidecarApprovalItem) {
 	t.Helper()
 	s12SdkResult(ctx, t, "approve the template's schedule", func(callback sdk.SidecarResultCallback) {
-		self.phone.app.GetApprovals().Decide(shown.ApprovalId, sdk.SidecarDecisionApprove, callback)
+		userDecideShown(self.phone.app.GetApprovals(), shown, sdk.SidecarDecisionApprove, callback)
 	})
 	if err := self.answers.Flush(ctx); err != nil {
 		t.Fatal(err)

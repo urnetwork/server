@@ -197,7 +197,7 @@ func (self *userParTeam) answer(ctx context.Context, t testing.TB, desk *userPar
 	t.Helper()
 	item, request := self.pending(ctx, t, desk, approvalId)
 	s12SdkResult(ctx, t, decision+" what waits on the phone", func(callback sdk.SidecarResultCallback) {
-		self.phone.app.GetApprovals().Decide(item.ApprovalId, decision, callback)
+		userDecideShown(self.phone.app.GetApprovals(), item, decision, callback)
 	})
 	if err := self.answers.Flush(ctx); err != nil {
 		t.Fatalf("send the phone's answer: %v", err)

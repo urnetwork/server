@@ -577,7 +577,7 @@ func TestE2eUserBot3Team(t *testing.T) {
 			t.Fatalf("Dana's phone does not show one send to Ben's agent: %s, %d uses, %q", item.Kind, item.Uses, item.Text)
 		}
 		s12SdkResult(ctx, t, "approve the parser's answer to Ben on the phone", func(callback sdk.SidecarResultCallback) {
-			phone.app.GetApprovals().Decide(item.ApprovalId, sdk.SidecarDecisionApprove, callback)
+			userDecideShown(phone.app.GetApprovals(), item, sdk.SidecarDecisionApprove, callback)
 		})
 		if err := phoneRecord.Flush(ctx); err != nil {
 			t.Fatal(err)

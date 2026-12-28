@@ -279,13 +279,9 @@ func (self *scope10Desk) shareFromIsland(ctx context.Context, t testing.TB, id s
 	if pending.State != sidecar.ProgramShareStatePending || pending.ApprovalId == nil {
 		t.Fatalf("the share did not wait for Dana: %+v", pending)
 	}
-	awaitUserStart1Approval(ctx, t, self.terminal.app, pending.ApprovalId.String())
-	approvalId, err := sdk.ParseId(pending.ApprovalId.String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	item := awaitUserStart1Approval(ctx, t, self.terminal.app, pending.ApprovalId.String())
 	userVariantResult(ctx, t, "approve the share", func(callback sdk.SidecarResultCallback) {
-		self.terminal.app.GetApprovals().Decide(approvalId, sdk.SidecarDecisionApprove, callback)
+		userDecideShown(self.terminal.app.GetApprovals(), item, sdk.SidecarDecisionApprove, callback)
 	})
 	var shared *sidecar.ProgramShareResult
 	userRecoveryWait(ctx, t, "the approved share", func() (bool, error) {

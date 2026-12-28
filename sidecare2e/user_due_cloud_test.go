@@ -234,7 +234,7 @@ func (self *due27Cloud) approve(ctx context.Context, t testing.TB) {
 			}
 			due26Showed(self.closing, due26Phone, due26CardView, item.Text, "Create enclave "+due27Enclave)
 			s12SdkResult(ctx, t, "approve build1 on the phone", func(callback sdk.SidecarResultCallback) {
-				approvals.Decide(item.ApprovalId, sdk.SidecarDecisionApprove, callback)
+				userDecideShown(approvals, item, sdk.SidecarDecisionApprove, callback)
 			})
 			if err := self.phoneRecord.Flush(ctx); err != nil {
 				t.Fatal(err)

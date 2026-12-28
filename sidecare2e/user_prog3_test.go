@@ -613,7 +613,7 @@ func (self *prog3Migration) waits(ctx context.Context, t testing.TB) {
 		disturbed = world.run.Disturb(t, world.World, 0, 1, userLostPush(1, world.repoId))
 	}
 	s12SdkResult(ctx, t, "approve the checklist on the phone", func(callback sdk.SidecarResultCallback) {
-		approvals.Decide(item.ApprovalId, sdk.SidecarDecisionApprove, callback)
+		userDecideShown(approvals, item, sdk.SidecarDecisionApprove, callback)
 	})
 	if err := world.reader.Flush(ctx); err != nil {
 		t.Fatal(err)

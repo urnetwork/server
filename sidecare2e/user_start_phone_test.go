@@ -673,13 +673,9 @@ func makeUserStart1Address(ctx context.Context, t testing.TB, app *sdk.Sidecar, 
 	for {
 		select {
 		case approvalId := <-approvals:
-			id, err := sdk.ParseId(approvalId)
-			if err != nil {
-				t.Fatal(err)
-			}
-			awaitUserStart1Approval(ctx, t, app, approvalId)
+			item := awaitUserStart1Approval(ctx, t, app, approvalId)
 			userVariantResult(ctx, t, "approve the address", func(callback sdk.SidecarResultCallback) {
-				app.GetApprovals().Decide(id, sdk.SidecarDecisionApprove, callback)
+				userDecideShown(app.GetApprovals(), item, sdk.SidecarDecisionApprove, callback)
 			})
 		case answer := <-results:
 			if answer.Error != nil || answer.Result == nil || !answer.Result.Ok || !strings.HasPrefix(answer.Result.Value, localPart+"@") {
@@ -694,8 +690,9 @@ func makeUserStart1Address(ctx context.Context, t testing.TB, app *sdk.Sidecar, 
 }
 
 // Waits until the app lists the request, which is when a person can say yes to it.
-func awaitUserStart1Approval(ctx context.Context, t testing.TB, app *sdk.Sidecar, approvalId string) {
+func awaitUserStart1Approval(ctx context.Context, t testing.TB, app *sdk.Sidecar, approvalId string) *sdk.SidecarApprovalItem {
 	t.Helper()
+	var shown *sdk.SidecarApprovalItem
 	userRecoveryWait(ctx, t, "the app's request for the address", func() (bool, error) {
 		items := app.GetApprovals().GetPending()
 		if items == nil {
@@ -703,6 +700,7 @@ func awaitUserStart1Approval(ctx context.Context, t testing.TB, app *sdk.Sidecar
 		}
 		for i := range items.Len() {
 			if item := items.Get(i); item.ApprovalId != nil && item.ApprovalId.String() == approvalId {
+				shown = item
 				return true, nil
 			}
 		}
@@ -713,6 +711,7 @@ func awaitUserStart1Approval(ctx context.Context, t testing.TB, app *sdk.Sidecar
 		}
 		return false, err
 	})
+	return shown
 }
 
 // The id of the approval an act of the app waits for.

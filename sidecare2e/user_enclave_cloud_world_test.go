@@ -948,7 +948,7 @@ func (self *userEnc5Device) approve(ctx context.Context, t testing.TB, vm *userE
 				t.Fatalf("the VM's card on Sam's %s shows another number, or came after its admission", self.name)
 			}
 			s12SdkResult(ctx, t, "approve the VM on Sam's "+self.name, func(callback sdk.SidecarResultCallback) {
-				approvals.Decide(item.ApprovalId, sdk.SidecarDecisionApprove, callback)
+				userDecideShown(approvals, item, sdk.SidecarDecisionApprove, callback)
 			})
 			self.sam.notes.admit(vm.id, vm.device.Name)
 			self.sam.notes.sign("sidecar_admit", self.name)

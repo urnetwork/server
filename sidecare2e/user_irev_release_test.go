@@ -151,7 +151,7 @@ func (self *userReviewDesk) decide(ctx context.Context, t testing.TB, id sidecar
 		if kind == sidecar.SidecarActionDeliveryReview {
 			approvals.DecideDelivery(shown, decision, callback)
 		} else {
-			approvals.Decide(shown.ApprovalId, decision, callback)
+			userDecideShown(approvals, shown, decision, callback)
 		}
 	})
 	if err := flushCaseRecord(ctx, self.answers); err != nil {
@@ -218,8 +218,13 @@ func (self *userReviewDesk) guarded(ctx context.Context, t testing.TB, parked *s
 	if err != nil {
 		t.Fatal(err)
 	}
+	items, err := approver.Pending(ctx)
+	index := slices.IndexFunc(items, func(item *sidecar.SidecarRequestItem) bool { return item.ApprovalId == parked.ApprovalId })
+	if err != nil || index < 0 {
+		t.Fatalf("the computer that asked lists no request of its own: %v", err)
+	}
 	for origin, refusal := range map[sidecar.SidecarActOrigin]error{sidecar.SidecarActMcp: sidecar.ErrSidecarActMode, sidecar.SidecarActConfirmed: sidecar.ErrApprovalOwnRequest} {
-		if err := approver.Decide(ctx, parked.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove}, origin, nil); !errors.Is(err, refusal) {
+		if err := approver.Decide(ctx, parked.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: items[index].RequestSha256}, origin, nil); !errors.Is(err, refusal) {
 			t.Fatalf("the computer that asked answered its own review as %v: %v", origin, err)
 		}
 	}
