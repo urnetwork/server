@@ -416,10 +416,13 @@ func parWaitSets(ctx context.Context, t testing.TB, stack *parStack, clock *parC
 	}
 }
 
+// How many of a run's agents are at work at once in PAR-6.
+const parBackstopCount = 32
+
 // Step 6: forty children launch at once, those past the backstop queue as waits on an agent, and none is refused.
 func parBackstop(ctx context.Context, t testing.TB, stack *parStack, run *parStockRun) {
 	t.Helper()
-	const count, backstop = 40, 32
+	const count, backstop = 40, parBackstopCount
 	ask := stack.canary("PAR-6 fan-out prompt")
 	launches := []*computetest.ScriptedToolCall{}
 	models := []*computetest.ScriptedModel{}
