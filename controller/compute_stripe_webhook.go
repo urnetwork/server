@@ -19,6 +19,8 @@ package controller
 //	                                       key credits a replay once; the compute terms recorded with the purchase;
 //	                                       the card a threshold checkout saved handed to auto-renew. A deleted
 //	                                       network's closed account credits nothing, and the payment is refunded.
+//	                                       One charged back or refunded in full before its lot stood reverses it now
+//	                                       (wentBackBefore).
 //	payment_intent.canceled                a card the intent saved detached
 //	charge.refunded                        on a compute intent: a refund the ledger made itself (its metadata's
 //	                                       compute_refund) books nothing more; one made outside it reverses the lot
@@ -422,7 +424,7 @@ func (self *ComputeServerStripe) credit(ctx context.Context, client *stripe.Clie
 	if !self.deps.Active() {
 		return errComputeStripeInactive
 	}
-	answer, err := sidecarcontroller.ComputeCreditLot(env, ctx, self.deps.Ledger, &sidecarcontroller.ComputeCreditRequest{
+	_, err = sidecarcontroller.ComputeCreditLot(env, ctx, self.deps.Ledger, &sidecarcontroller.ComputeCreditRequest{
 		NetworkId:     purchase.networkId,
 		Kind:          model.ComputeLotKindPurchase,
 		Market:        model.ComputeMarketStripe,
@@ -446,9 +448,33 @@ func (self *ComputeServerStripe) credit(ctx context.Context, client *stripe.Clie
 			return err
 		}
 	}
-	if answer.Credited && intent.LatestCharge != nil && 0 < intent.LatestCharge.Amount && intent.LatestCharge.Amount <= intent.LatestCharge.AmountRefunded {
-		// refunded before its lot stood: the refund's own event found no lot to reverse
-		return self.refunded(ctx, &computeStripeEventObject{Id: intent.LatestCharge.ID, Amount: intent.LatestCharge.Amount, AmountRefunded: intent.LatestCharge.AmountRefunded}, intent.ID)
+	return self.wentBackBefore(ctx, client, intent)
+}
+
+// What of intent's payment went back before its lot stood, whose own events found no lot to reverse: a chargeback, which
+// a refund of the same payment never hides (§9.11), then a refund in full. Asked at every delivery, not only the one that
+// credited the lot, since one that fails here is delivered again; a lot reversed already stays as it is.
+func (self *ComputeServerStripe) wentBackBefore(ctx context.Context, client *stripe.Client, intent *stripe.PaymentIntent) error {
+	charge := intent.LatestCharge
+	if charge == nil {
+		return nil
+	}
+	if charge.Disputed {
+		for dispute, err := range client.V1Disputes.List(ctx, &stripe.DisputeListParams{Charge: stripe.String(charge.ID)}).All(ctx) {
+			if err != nil {
+				return fmt.Errorf("compute stripe: the disputes of %s: %w", charge.ID, err)
+			}
+			if dispute.Status == stripe.DisputeStatusWon {
+				// the bank gave the money back
+				continue
+			}
+			if err := self.disputed(ctx, &computeStripeEventObject{Id: dispute.ID, Status: string(dispute.Status)}, intent.ID); err != nil {
+				return err
+			}
+		}
+	}
+	if 0 < charge.Amount && charge.Amount <= charge.AmountRefunded {
+		return self.refunded(ctx, &computeStripeEventObject{Id: charge.ID, Amount: charge.Amount, AmountRefunded: charge.AmountRefunded}, intent.ID)
 	}
 	return nil
 }

@@ -3,7 +3,8 @@ package mcp
 // AGENT-20 on the hosted MCP (sidecar DESIGN-MCP.md §51.12): each agent key's
 // usage returns its own key's days, the network signed in sees every key's,
 // and nothing returned holds a site, a destination, content, a DNS query or
-// an address; a store client's definition names no payment.
+// an address; a store client's definition names no payment, and its answer
+// counts the purchases and says nothing else of them.
 
 import (
 	"context"
@@ -102,11 +103,19 @@ func TestUsageToolCountsOnlyPerKey(t *testing.T) {
 		})
 		model.AddApiKeyUsage(ctx, networkId, keyB, now, &model.ApiKeyUsageDelta{ByteCount: 5 * model.Mib, ModelCalls: 1})
 
-		mint := func(apiKeyId *server.Id) string {
+		// a purchase counts to its key's day
+		server.Tx(ctx, func(tx server.PgTx) {
+			connect.AssertEqual(t, model.AddX402PurchaseInTx(ctx, tx, &model.X402PurchaseRecord{
+				TransactionId: "0xsyntheticsettlement", NetworkId: networkId, ApiKeyId: &keyA, SkuId: "data_synthetic",
+				AmountNanoUsd: model.UsdToNanoCents(7.25), Chain: "base", PurchaseTime: now,
+			}), true)
+		})
+
+		mintFor := func(clientId string, apiKeyId *server.Id) string {
 			accessToken, _, err := oauth.MintAccessToken(&oauth.MintAccessTokenArgs{
 				UserId:    userId,
 				NetworkId: networkId,
-				ClientId:  "urn_agent_test",
+				ClientId:  clientId,
 				Audience:  McpResource,
 				Scopes:    []string{oauth.ScopeMcpRead},
 				ApiKeyId:  apiKeyId,
@@ -115,6 +124,9 @@ func TestUsageToolCountsOnlyPerKey(t *testing.T) {
 				t.Fatal(err)
 			}
 			return accessToken
+		}
+		mint := func(apiKeyId *server.Id) string {
+			return mintFor("urn_agent_test", apiKeyId)
 		}
 
 		// an agent sees its own key's day alone
@@ -128,6 +140,11 @@ func TestUsageToolCountsOnlyPerKey(t *testing.T) {
 		connect.AssertEqual(t, day.EnclaveHours, float64(2))
 		connect.AssertEqual(t, day.ModelCalls, int64(4))
 		connect.AssertEqual(t, day.Searches, int64(2))
+		connect.AssertEqual(t, day.PurchaseCount, int64(1))
+		if day.PurchaseUsd == nil || *day.PurchaseUsd != 7.25 || len(day.Purchases) != 1 ||
+			*day.Purchases[0] != (UsagePurchase{TransactionId: "0xsyntheticsettlement", SkuId: "data_synthetic", AmountUsd: 7.25}) {
+			t.Fatalf("key a's purchase: %+v", day)
+		}
 		// and never another key's
 		refused, _ := usageTestCall(t, ctx, httpServer.URL, mint(&keyA), map[string]any{"key": keyB.String()})
 		connect.AssertEqual(t, refused.IsError, true)
@@ -149,6 +166,22 @@ func TestUsageToolCountsOnlyPerKey(t *testing.T) {
 			}
 		}
 
+		// a store's client sees the same counts, and of the purchase that there was one (R-AG-22), in the structure and
+		// in its text
+		restoreStore := oauth.Testing_SetListingSafeClients(listingSafeTestStoreClient)
+		defer restoreStore()
+		stored, storeOut := usageTestCall(t, ctx, httpServer.URL, mintFor(listingSafeTestStoreClient, &keyA), nil)
+		if storeOut == nil || len(storeOut.Days) != 1 {
+			t.Fatalf("a store client's usage: %+v", storeOut)
+		}
+		storeDay := storeOut.Days[0]
+		connect.AssertEqual(t, storeDay.ByteCount, day.ByteCount)
+		connect.AssertEqual(t, storeDay.ModelCalls, day.ModelCalls)
+		connect.AssertEqual(t, storeDay.ChargeUsd, day.ChargeUsd)
+		connect.AssertEqual(t, storeDay.PurchaseCount, int64(1))
+		encoded, _ = json.Marshal(stored)
+		requireNoPurchaseDetails(t, string(encoded))
+
 		// another network named is refused
 		other, _ := usageTestCall(t, ctx, httpServer.URL, mint(nil), map[string]any{"network": "another-network"})
 		connect.AssertEqual(t, other.IsError, true)
@@ -156,6 +189,45 @@ func TestUsageToolCountsOnlyPerKey(t *testing.T) {
 		connect.AssertEqual(t, own.IsError, false)
 		connect.AssertEqual(t, len(ownOut.Days), 2)
 	})
+}
+
+// Fails where a store client's answer says more of a purchase than that there was one.
+func requireNoPurchaseDetails(t testing.TB, answer string) {
+	t.Helper()
+	for _, word := range append([]string{"settlement", "data_synthetic", "7.25", "transaction_id", "sku_id", "amount_usd", "purchase_usd", "purchases"}, listingSafeTestForbidden...) {
+		if strings.Contains(answer, word) {
+			t.Errorf("a store client's usage shows %q: %s", word, answer)
+		}
+	}
+}
+
+// What a store client is answered of a day with a purchase, and what every other client is.
+func TestUsageAnswerForAStoreClientOnlyCountsPurchases(t *testing.T) {
+	result := &model.GetApiKeyUsageResult{From: "2026-12-01", To: "2026-12-02", Days: []*model.ApiKeyUsageDay{
+		{ApiKeyId: server.NewId(), Day: "2026-12-01", ByteCount: 3, ModelCalls: 4, ChargeUsd: 0.5, Searches: 2, PurchaseCount: 1, PurchaseUsd: 7.25,
+			Purchases: []*model.ApiKeyUsagePurchase{{TransactionId: "0xsyntheticsettlement", SkuId: "data_synthetic", AmountUsd: 7.25}}},
+		{ApiKeyId: server.NewId(), Day: "2026-12-02", ByteCount: 5},
+	}}
+	store, err := json.Marshal(usageResultOf(result, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireNoPurchaseDetails(t, string(store))
+	for _, want := range []string{`"byte_count":3`, `"model_calls":4`, `"charge_usd":0.5`, `"searches":2`, `"purchase_count":1`, `"byte_count":5`} {
+		if !strings.Contains(string(store), want) {
+			t.Errorf("a store client's usage lost %s: %s", want, store)
+		}
+	}
+	open, err := json.Marshal(usageResultOf(result, false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a day with no purchase says so to an open client, as before
+	for _, want := range []string{`"transaction_id":"0xsyntheticsettlement"`, `"sku_id":"data_synthetic"`, `"amount_usd":7.25`, `"purchase_usd":7.25`, `"purchase_usd":0`} {
+		if !strings.Contains(string(open), want) {
+			t.Errorf("an open client's usage lost %s: %s", want, open)
+		}
+	}
 }
 
 // A store client's usage definition names no payment.

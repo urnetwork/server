@@ -251,9 +251,10 @@ The server is an OAuth 2.1 resource server. Network JWTs and `urn_` API keys
 are **not** accepted — the spec requires a server to accept only tokens issued
 by its own authorization server. Scopes gate tools: `mcp:read` at the transport
 (the floor), `mcp:fetch` inside the tool, until the Bot launch retires it with
-the tool (section 7). The RFC 9728 protected resource
-metadata is served unauthenticated ahead of the authenticated catch-all,
-because it is what a client reads after the 401.
+the tool (section 7), and `mcp:enclave` inside the enclave's tools, which are
+listed with the catalog. The RFC 9728 protected resource metadata names the
+scopes of the listed tools. It is served unauthenticated ahead of the
+authenticated catch-all, because it is what a client reads after the 401.
 
 Full design, including the signing-key separation that keeps an OAuth token
 from verifying as a platform credential: `server/IDP.md`.

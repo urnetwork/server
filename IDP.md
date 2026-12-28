@@ -175,14 +175,16 @@ server. They carry `at_hash` binding them to the access token issued alongside
 
 ## 5. Scopes
 
-Deliberately minimal. One scope for reads, and a separate one for the egress
-tool because that provisions billed clients — so a caller can be granted lookups
-without being granted spend.
+Deliberately minimal. One scope for reads, a separate one for the egress tool
+because that provisions billed clients, and one for the enclave's tools because
+they bill the network or bind it — so a caller can be granted lookups without
+being granted spend.
 
 | Scope | Grants |
 |---|---|
 | `mcp:read` | `providerLocations` |
 | `mcp:fetch` | `fetch` — provisions a billed egress client; retired at the Bot launch |
+| `mcp:enclave` | `enclave_create`, `enclave_stop`, `disclosure_ack` — start, stop and acknowledge for the network's MCP enclave |
 | `openid` | an ID token |
 | `offline_access` | a refresh token |
 
@@ -192,6 +194,12 @@ on until then (`oauth/mcp_scopes.go`). With it off, neither metadata document
 lists the scope, a request's `mcp:fetch` is dropped as an unknown scope is, every
 token issued leaves it out, an earlier grant's refreshes included, and the MCP
 server reads a token's `mcp:fetch` as absent.
+
+The protected resource metadata names the scopes of the tools the server lists
+and no other, since a client asks its user for every one of them. The enclave's
+tools are listed with the catalog, so `mcp:enclave` is there unless `mcp.yml`'s
+`catalog: false` stops the list (`oauth/mcp_catalog.go`). The authorization
+server accepts it either way.
 
 `offline_access` is **never** advertised in the protected resource metadata or
 in a `WWW-Authenticate` challenge: per the MCP spec it is not a resource
@@ -355,7 +363,7 @@ settled before the first token is issued.
   only as its SHA-256 hash (`oauth_client.client_secret_hash`).
 - **Defaults for generic clients** — a request without `resource` is for the
   MCP resource, and one without `scope` gets the client's registered scope,
-  else `mcp:read mcp:fetch offline_access`.
+  else the scopes the MCP resource names (section 5) and `offline_access`.
 - **Issuer validation** — emit `iss` on authorization responses and advertise
   it, so clients can defend against mix-up attacks.
 - **CIMD fetching is SSRF-exposed** (§8) and hardened accordingly.
