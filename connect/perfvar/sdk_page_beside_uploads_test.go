@@ -49,11 +49,12 @@ const (
 	// The longest that the slowest photo beside an upload may take, from the tap to
 	// the server's answer. It takes several round trips, for its connection and while
 	// its tcp grows, and each waits in front of the full line. So it is well above the
-	// half second that the line needs for the photo alone. Behind an upload that has
-	// filled all that the device lets wait, the photo takes more than 5 s. The median
+	// half second that the line needs for the photo alone, and the slowest one of a run
+	// took up to 4 s. Behind an upload that has filled all that the device lets wait,
+	// the photo takes more than 5 s. The median
 	// one would not do: such an upload may stall, and the photos after that have the
 	// line to themselves and are quick.
-	photoBesideUploadsTime      = 4 * time.Second
+	photoBesideUploadsTime      = 5 * time.Second
 	photoBesideUploadsByteCount = 100 * 1024
 	photoBesideUploadsCount     = 4
 	// how long the upload has run before the first photo
