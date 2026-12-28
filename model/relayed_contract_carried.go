@@ -21,7 +21,7 @@ import (
 //	           source, the destination and the length, never the contract. No device is asked how its
 //	           bytes went
 //	carried    the source's resident adds what its forward to the destination took, less each frame's
-//	           own fields, every few seconds (connect/resident_forward_carried.go), to one Redis hash
+//	           own fields, twice a second (connect/resident_forward_carried.go), to one Redis hash
 //	           per ordered pair. The hash exists only while a relayed contract bound to a stream is
 //	           open for the pair, so for any other pair nothing is kept
 //	counted    at the contract's outcome, once by its id: the least of its settled count, what the
@@ -31,8 +31,8 @@ import (
 //	           the devices report; a contract all of whose bytes went direct counts nothing
 //	           but what the relay carried beside them, which is the setup of the direct way
 //	unknown    counts nothing: with Redis lost, the outcome's process ending before its post ran, and
-//	           the last seconds of a contract closed before its resident added them, which a contract
-//	           of the pair that is open by then counts
+//	           what the relay carried in the last moment before the close, unless another contract of
+//	           the pair is open by then, which counts it
 //	custody    such a contract has its payer in its row and no reservation: at its creation nobody
 //	           knows whether it will go direct
 //

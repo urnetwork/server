@@ -113,7 +113,7 @@ func TestForwardAsksRarelyForAPairThatNobodyCounts(t *testing.T) {
 			synctest.Wait()
 		}
 		asked := len(fixture.sums)
-		if asked < 10 || 14 < asked {
+		if asked < 10 || 16 < asked {
 			t.Errorf("asked %d times in 5 minutes of traffic", asked)
 		}
 		fixture.open = true

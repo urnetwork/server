@@ -10,8 +10,8 @@ import (
 
 // What the relay carries from a sidecar's client to one destination, for the pair's contracts that
 // are bound to a stream (model/relayed_contract_carried.go): their bytes count as far as they came
-// this way. The forward sums lengths alone, and hands the sum on every few seconds, never on the way
-// of a frame. A sum that can't be handed on is lost, which counts nothing.
+// this way. The forward sums lengths alone, and hands the sum on twice a second, never on the way of
+// a frame. A sum that can't be handed on is lost, which counts nothing.
 
 // A frame's own fields, its path, ids and seal, which no contract counts: a frame of no more, as an
 // ack is, counts nothing.

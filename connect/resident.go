@@ -880,7 +880,7 @@ func DefaultExchangeSettingsWithBufferSize(bufferSize int) *ExchangeSettings {
 		// buffers after their last payload. A forward that resumes later
 		// redials, which costs one resident lookup and a handshake.
 		ForwardIdleTimeout:        3 * time.Minute,
-		ForwardCarriedInterval:    2 * time.Second,
+		ForwardCarriedInterval:    500 * time.Millisecond,
 		ForwardCarriedMaxInterval: 30 * time.Second,
 		ControlMinTimeout:         5 * time.Millisecond,
 

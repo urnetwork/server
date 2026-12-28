@@ -112,9 +112,9 @@ type ItBridgeRelayedContract struct {
 	// Each party's close report, by party, and the parties whose report is a checkpoint rather than a final close.
 	CloseReports      map[string]int64
 	CheckpointReports map[string]bool
-	// Whether the network pays for it: its grant was reserved from the network's balances.
+	// Whether the network pays for it, for all of it or for what our relay carried of a stream.
 	Relayed bool
-	// Whether it rode a P2P stream, which counts nothing.
+	// Whether it rode a stream, whose bytes count as far as they didn't go directly.
 	StreamBound bool
 	// What service_debit_journal holds under the contract's id on meter relay, summed over its balances' rows.
 	RelayDebitByteCount int64
@@ -122,11 +122,12 @@ type ItBridgeRelayedContract struct {
 }
 
 // What server's settle counts for the contract (model's deadlineReportAmounts for an ordinary close, capped at its
-// grant): the mean of both reports, or the one report there is, nothing for a stream-bound contract. A dispute's
-// outcomes are not the case's, and read as the ordinary rule.
+// grant): the mean of both reports, or the one report there is. Of a stream-bound contract it is the part that our relay
+// carried, which the ends don't say: what server journaled, and never more than they report. A dispute's outcomes are
+// not the case's, and read as the ordinary rule.
 func (self *ItBridgeRelayedContract) SettledByteCount() int64 {
 	if self.StreamBound {
-		return 0
+		return min(self.RelayDebitByteCount, self.CarriedByteCount())
 	}
 	return self.CarriedByteCount()
 }
@@ -156,7 +157,7 @@ func itBridgeRelayedContracts(ctx context.Context, networkId server.Id) ([]*ItBr
 	return slices.DeleteFunc(contracts, func(contract *ItBridgeRelayedContract) bool { return !contract.Relayed }), err
 }
 
-// The contracts that networkId's devices reached each other over: its relayed ones, and those that joined a stream with
+// The contracts that networkId's devices reached each other over: its relayed ones, and those that joined a stream, with
 // no grant reserved.
 func itBridgeDeviceContracts(ctx context.Context, networkId server.Id) (contracts []*ItBridgeRelayedContract, returnErr error) {
 	byId := map[server.Id]*ItBridgeRelayedContract{}
