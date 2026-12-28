@@ -189,8 +189,10 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /network/dns/alias-release":      model.RolePermissionPolicy,
 	"POST /network/dns/custom-host-add":    model.RolePermissionPolicy,
 	"POST /network/dns/custom-host-remove": model.RolePermissionPolicy,
-	// the network's name: its claims, objections and cases
-	"GET /network/name":               model.RolePermissionRead,
+	// the network's name, which every member reads; who may not act for it sees
+	// neither a hidden account nor its claims and cases (model's
+	// GetNetworkNameStatus). Then its claims, objections and cases
+	"GET /network/name":               model.RolePermissionSelf,
 	"POST /network/name/x-start":      model.RolePermissionPolicy,
 	"POST /network/name/x-finish":     model.RolePermissionPolicy,
 	"POST /network/name/claim":        model.RolePermissionPolicy,
