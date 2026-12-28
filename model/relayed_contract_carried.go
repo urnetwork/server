@@ -35,6 +35,8 @@ import (
 //	           the pair is open by then, which counts it
 //	custody    such a contract has its payer in its row and no reservation: at its creation nobody
 //	           knows whether it will go direct
+//	empty      so an empty balance refuses the bytes, not the contract: while no balance of the network
+//	           has room (RelayedBalanceHasRoom) the relay takes a trickle of the pair's
 //
 // A pair's hash holds `carried`, `counted` and, under each open contract's id, what was carried when
 // it was bound. The last contract's outcome deletes it.

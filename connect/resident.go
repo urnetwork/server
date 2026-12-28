@@ -584,7 +584,16 @@ type ExchangeSettings struct {
 	// questions about a pair that no contract counts.
 	ForwardCarriedInterval    time.Duration
 	ForwardCarriedMaxInterval time.Duration
-	ControlMinTimeout         time.Duration
+	// How often it looks whether the network has a balance that its relayed
+	// bytes can still draw on, and how long a look may take: one without an
+	// answer slows nobody. Without such a balance the forward takes the trickle's
+	// bytes a second, after at most the burst at once, and drops the rest. A
+	// trickle of 0 drops nothing.
+	ForwardCarriedRoomInterval          time.Duration
+	ForwardCarriedRoomTimeout           time.Duration
+	ForwardCarriedTrickleByteCount      ByteCount
+	ForwardCarriedTrickleBurstByteCount ByteCount
+	ControlMinTimeout                   time.Duration
 
 	ExchangeConnectTimeout             time.Duration
 	ExchangePingTimeout                time.Duration
@@ -882,7 +891,12 @@ func DefaultExchangeSettingsWithBufferSize(bufferSize int) *ExchangeSettings {
 		ForwardIdleTimeout:        3 * time.Minute,
 		ForwardCarriedInterval:    500 * time.Millisecond,
 		ForwardCarriedMaxInterval: 30 * time.Second,
-		ControlMinTimeout:         5 * time.Millisecond,
+
+		ForwardCarriedRoomInterval:          30 * time.Second,
+		ForwardCarriedRoomTimeout:           2 * time.Second,
+		ForwardCarriedTrickleByteCount:      16 * 1024,
+		ForwardCarriedTrickleBurstByteCount: 64 * 1024,
+		ControlMinTimeout:                   5 * time.Millisecond,
 
 		ExchangeConnectTimeout: 15 * time.Second,
 		// An exchange ping only keeps the peer's read deadline and the
@@ -5076,6 +5090,9 @@ type ResidentForward struct {
 	// forward is published, then read only.
 	countsCarried    bool
 	carriedByteCount atomic.Int64
+	// What the forward still takes while the pair's network has nothing left to
+	// pay its relayed bytes with, nil for everything.
+	trickle atomic.Pointer[forwardTrickle]
 }
 
 func NewResidentForward(
@@ -6432,7 +6449,7 @@ func (self *Resident) processClientForward(path connect.TransferPath, transferFr
 		})
 		if forward.countsCarried {
 			go server.HandleError(func() {
-				forward.runCarriedCount(sourceId, model.AddRelayCarried)
+				forward.runCarriedCount(sourceId, model.AddRelayCarried, self.relayedBalanceHasRoom)
 			})
 		}
 		if afterStarted := self.afterForwardWorkersStartedForTest; afterStarted != nil {
@@ -6472,6 +6489,11 @@ func (self *Resident) processClientForward(path connect.TransferPath, transferFr
 		default:
 		}
 		frameByteCount := len(transferFrameBytes)
+		if trickle := forward.trickle.Load(); trickle != nil && !trickle.take(frameByteCount, time.Now()) {
+			// as a full queue refuses it, so that both ends slow down
+			forwardDroppedCounter.Inc()
+			return false
+		}
 		switch forward.send.trySend(transferFrameBytes) {
 		case messageQueueSent:
 			messageOwned = false

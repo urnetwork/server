@@ -10,6 +10,7 @@ import (
 	clientconnect "github.com/urnetwork/connect"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 )
 
 // A sidecar client's resident with one forward, whose sums go to the test in the model's place.
@@ -19,6 +20,12 @@ type forwardCarriedFixture struct {
 	// whether a contract of the pair counts
 	open bool
 	sums []ByteCount
+	// what the network's balances answer: used up, or nothing
+	noRoom    bool
+	unread    bool
+	lookCount int
+	// what reached the destination's side
+	sentByteCount int
 }
 
 func runForwardCarriedFixture(t *testing.T, countsCarried bool, run func(t *testing.T, fixture *forwardCarriedFixture)) {
@@ -44,6 +51,12 @@ func runForwardCarriedFixture(t *testing.T, countsCarried bool, run func(t *test
 				}
 				fixture.sums = append(fixture.sums, byteCount)
 				return fixture.open, ctx.Err()
+			}, func() (bool, error) {
+				fixture.lookCount += 1
+				if fixture.unread {
+					return false, model.ErrRelayedBalanceUnread
+				}
+				return !fixture.noRoom, nil
 			})
 		}()
 		// the destination takes every frame
@@ -55,6 +68,7 @@ func runForwardCarriedFixture(t *testing.T, countsCarried bool, run func(t *test
 				if result != messageQueueReceived {
 					return
 				}
+				fixture.sentByteCount += len(message)
 				forward.releasePayload(message)
 			}
 		}()
@@ -141,6 +155,86 @@ func TestForwardOfAnotherClientSumsNothing(t *testing.T) {
 		synctest.Wait()
 		if len(fixture.sums) != 0 {
 			t.Errorf("handed on %v", fixture.sums)
+		}
+	})
+}
+
+// Offers byteCount a second in frames of 2 KiB for d, and answers how much of it went on.
+func (self *forwardCarriedFixture) stream(byteCount int, d time.Duration) (offered int, sent int) {
+	const frameByteCount = 2 * 1024
+	before := self.sentByteCount
+	for end := time.Now().Add(d); time.Now().Before(end); {
+		self.take(frameByteCount)
+		offered += frameByteCount
+		time.Sleep(time.Second * frameByteCount / time.Duration(byteCount))
+	}
+	synctest.Wait()
+	return offered, self.sentByteCount - before
+}
+
+// A network with nothing left gets a trickle over the relay, and everything again once it has room.
+func TestForwardKeepsAnEmptyBalanceToATrickle(t *testing.T) {
+	runForwardCarriedFixture(t, true, func(t *testing.T, fixture *forwardCarriedFixture) {
+		settings := fixture.forward.exchange.settings
+		fixture.open = true
+		if offered, sent := fixture.stream(256*1024, time.Minute); sent != offered {
+			t.Errorf("%d of %d bytes went on with room", sent, offered)
+		}
+		fixture.noRoom = true
+		// seen at the next look
+		fixture.stream(256*1024, settings.ForwardCarriedRoomInterval+time.Second)
+		most := int(settings.ForwardCarriedTrickleBurstByteCount) + 61*int(settings.ForwardCarriedTrickleByteCount)
+		if offered, sent := fixture.stream(256*1024, time.Minute); most < sent || sent < 59*int(settings.ForwardCarriedTrickleByteCount) {
+			t.Errorf("%d of %d bytes went on with nothing left", sent, offered)
+		}
+		fixture.noRoom = false
+		fixture.stream(256*1024, settings.ForwardCarriedRoomInterval+time.Second)
+		if offered, sent := fixture.stream(256*1024, time.Minute); sent != offered {
+			t.Errorf("%d of %d bytes went on with room again", sent, offered)
+		}
+		if fixture.lookCount < 6 || 10 < fixture.lookCount {
+			t.Errorf("looked %d times in some 4 minutes", fixture.lookCount)
+		}
+	})
+}
+
+// Balances that can't be read slow nobody, also where they were empty before.
+func TestForwardOfAnUnreadBalanceTakesAll(t *testing.T) {
+	runForwardCarriedFixture(t, true, func(t *testing.T, fixture *forwardCarriedFixture) {
+		settings := fixture.forward.exchange.settings
+		fixture.open, fixture.unread = true, true
+		if offered, sent := fixture.stream(256*1024, time.Minute); sent != offered {
+			t.Errorf("%d of %d bytes went on", sent, offered)
+		}
+		fixture.unread, fixture.noRoom = false, true
+		fixture.stream(256*1024, settings.ForwardCarriedRoomInterval+time.Second)
+		if fixture.forward.trickle.Load() == nil {
+			t.Fatal("an empty balance isn't kept to a trickle")
+		}
+		fixture.unread = true
+		fixture.stream(256*1024, settings.ForwardCarriedRoomInterval+time.Second)
+		if offered, sent := fixture.stream(256*1024, time.Minute); sent != offered {
+			t.Errorf("%d of %d bytes went on once the balance wasn't read", sent, offered)
+		}
+	})
+}
+
+// With an empty balance too, a pair whose bytes go direct loses nothing here: what sets the direct way
+// up and keeps it fits. Nor does a pair that no contract counts, whose bytes others pay for.
+func TestForwardOfADirectPairWithAnEmptyBalanceDropsNothing(t *testing.T) {
+	runForwardCarriedFixture(t, true, func(t *testing.T, fixture *forwardCarriedFixture) {
+		fixture.open, fixture.noRoom = true, true
+		if offered, sent := fixture.stream(8*1024, 2*time.Minute); sent != offered {
+			t.Errorf("%d of %d bytes went on beside a direct way", sent, offered)
+		}
+		if fixture.lookCount == 0 || fixture.forward.trickle.Load() == nil {
+			t.Error("the empty balance wasn't seen")
+		}
+		fixture.open = false
+		fixture.stream(256*1024, time.Second)
+		looks := fixture.lookCount
+		if offered, sent := fixture.stream(256*1024, time.Minute); sent != offered || fixture.lookCount != looks {
+			t.Errorf("%d of %d bytes went on for a pair that no contract counts, looked %d times", sent, offered, fixture.lookCount-looks)
 		}
 	})
 }

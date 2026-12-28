@@ -172,6 +172,29 @@ func Testing_RelayedDrawOrderCacheLoads() int {
 	return relayedDrawOrderBalances.loads
 }
 
+var ErrRelayedBalanceUnread = errors.New("The network's balances weren't read.")
+
+// Whether a balance of the network has room that relayed bytes can draw on, a Team's credit line
+// included: what a relayed contract needs to be reserved (reserveRelayedBalances), for the bytes of a
+// contract that reserves nothing (relayed_contract_carried.go). From the draw-order cache. Outside any
+// transaction.
+func RelayedBalanceHasRoom(ctx context.Context, networkId server.Id) (bool, error) {
+	if !RelayedReservationEnabled() {
+		return true, nil
+	}
+	hasRoom, isRead := false, false
+	server.HandleError(func() {
+		for _, balance := range relayedDrawOrderBalances.get(ctx, networkId, server.NowUtc()) {
+			hasRoom = hasRoom || 0 < balance.RoomByteCount()
+		}
+		isRead = ctx.Err() == nil
+	})
+	if !isRead {
+		return false, ErrRelayedBalanceUnread
+	}
+	return hasRoom, nil
+}
+
 // Creates a Network-mode contract between two marked sidecar clients of one network, reserving its
 // grant from the network's balances before the transaction (DESIGN.md 20.6's relayed bytes). It
 // returns the contract, the grant to sign in place of the request, and the contract's deadline. A

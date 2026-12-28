@@ -5,6 +5,7 @@ package model
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect"
 
@@ -143,6 +144,55 @@ func TestRelayedStreamContractBoundLaterOrLost(t *testing.T) {
 			network.end(t, ctx, contractId, 5000)
 			connect.AssertEqual(t, testingRelayedJournal(t, ctx, contractId), map[server.Id]ByteCount{network.balanceIds[0]: counted})
 			connect.AssertEqual(t, network.held(ctx), []ByteCount{0})
+		}
+	})
+}
+
+// Whether relayed bytes still have a balance to draw on: a Team's credit line is one until it is used
+// up, debits that wait count, and balances that aren't read are no answer. An empty balance still gets
+// its contract on a stream, whose bytes may all go direct and then cost nothing.
+func TestRelayedBalanceHasRoom(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		testingRelayedSettings(t)
+		check := func(name string, network *testingRelayedNetwork, want bool) {
+			t.Helper()
+			relayedDrawOrderBalances.forget(network.networkId)
+			if hasRoom, err := RelayedBalanceHasRoom(ctx, network.networkId); err != nil || hasRoom != want {
+				t.Errorf("%s: room %v, %v, want %v", name, hasRoom, err, want)
+			}
+		}
+		use := func(balanceId server.Id, left ByteCount) {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET balance_byte_count = $2 WHERE balance_id = $1`, balanceId, left))
+			})
+		}
+		check("no balance", newTestingRelayedNetwork(t, ctx), false)
+
+		network := newTestingRelayedNetwork(t, ctx, 5000)
+		check("a balance", network, true)
+		contractId := network.onStream(t, ctx)
+		network.carry(t, ctx, 5000)
+		network.end(t, ctx, contractId, 5000)
+		check("a balance whose last debit waits", network, false)
+		direct := network.onStream(t, ctx)
+		network.end(t, ctx, direct, 5000)
+		connect.AssertEqual(t, testingRelayedJournalTotal(t, ctx, direct), ByteCount(0))
+
+		team := newTestingRelayedNetwork(t, ctx, 5000)
+		use(team.balanceIds[0], 0)
+		credit := string(GrantKindTeamCredit)
+		now := server.NowUtc()
+		line := testingInsertEscrowDrawBalance(t, ctx, team.networkId, 1*Gib, 0, &credit, now.Add(-time.Hour), now.Add(time.Hour))
+		check("a Team on its credit line", team, true)
+		use(line, -1)
+		check("a Team whose credit line is used up", team, false)
+
+		unread, cancel := context.WithCancel(ctx)
+		cancel()
+		relayedDrawOrderBalances.forget(network.networkId)
+		if _, err := RelayedBalanceHasRoom(unread, network.networkId); err == nil {
+			t.Error("balances that weren't read are an answer")
 		}
 	})
 }
