@@ -69,6 +69,8 @@ type testComputeStripeFake struct {
 	// a charge's disputes, and whether Stripe fails to list any
 	disputes      map[string][]map[string]any
 	disputesError bool
+	// run once, between the next read of an intent and its answer, which tells the intent as it was read
+	afterRetrieve func()
 	// the code each refund is refused with, "" for none
 	refundError string
 	calls       map[string]int
@@ -194,7 +196,14 @@ func newTestComputeStripeFake(t testing.TB) *testComputeStripeFake {
 			notFound(w)
 			return
 		}
-		writeJson(w, http.StatusOK, intent)
+		read, _ := json.Marshal(intent)
+		if after := fake.afterRetrieve; after != nil {
+			fake.afterRetrieve = nil
+			fake.stateLock.Unlock()
+			after()
+			fake.stateLock.Lock()
+		}
+		writeJson(w, http.StatusOK, json.RawMessage(read))
 	})
 	count("POST /v1/payment_intents/{intentId}/capture", func(w http.ResponseWriter, r *http.Request) {
 		fake.stateLock.Lock()
@@ -942,6 +951,59 @@ func TestComputePaymentThatWentBackBeforeItsLotStood(t *testing.T) {
 				if err != nil || review != c.review {
 					tb.Fatalf("%s: waits for a review %t, want %t, %v", c.name, review, c.review, err)
 				}
+			}
+		}
+	})
+}
+
+// A payment that goes back while its lot is being credited, after Stripe was asked for the payment and before the lot
+// stands: its refund's or its dispute's own event finds no lot, and the payment's event comes no second time. The lot is
+// reversed all the same, since Stripe is asked what went back once the lot stands (DESIGN-COMPUTE §9.11, §9.12).
+func TestComputePaymentThatWentBackWhileItsLotWasCredited(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		compute := newTestComputeStripeEnv(tb)
+		for _, chargeback := range []bool{false, true} {
+			networkId, memberId := compute.network()
+			checkoutSession := compute.checkout(&sidecarcontroller.ComputeCheckoutRequest{NetworkId: networkId, MemberId: memberId, Credits: 10})
+			intentId := compute.fake.pay(checkoutSession.SessionId, "fp_synthetic_meanwhile")
+			chargeId := "ch_synthetic_" + intentId
+			compute.fake.stateLock.Lock()
+			compute.fake.intents[intentId]["status"] = "succeeded"
+			compute.fake.stateLock.Unlock()
+			succeeded := compute.fake.intentEvent("payment_intent.succeeded", intentId)
+
+			told := false
+			var toldErr error
+			compute.fake.stateLock.Lock()
+			compute.fake.afterRetrieve = func() {
+				event := &StripeWebhookArgs{Id: "evt_synthetic_meanwhile_" + intentId, Type: "charge.refunded", Data: &StripeEventData{}}
+				compute.fake.stateLock.Lock()
+				charge := compute.fake.intents[intentId]["latest_charge"].(map[string]any)
+				if chargeback {
+					dispute := map[string]any{"id": "dp_synthetic_" + intentId, "object": "dispute", "charge": chargeId, "payment_intent": intentId, "amount": 1000, "status": "needs_response"}
+					charge["disputed"] = true
+					compute.fake.disputes[chargeId] = []map[string]any{dispute}
+					event.Type = "charge.dispute.created"
+					event.Data.Object, _ = json.Marshal(dispute)
+				} else {
+					charge["amount_refunded"] = 1000
+					compute.fake.refunds[chargeId] = []map[string]any{{"id": "re_synthetic_" + intentId, "object": "refund", "amount": 1000, "metadata": map[string]any{}}}
+					event.Data.Object, _ = json.Marshal(map[string]any{"id": chargeId, "payment_intent": intentId, "amount": 1000, "amount_refunded": 1000})
+				}
+				compute.fake.stateLock.Unlock()
+				told, _, toldErr = compute.instance.Webhook(compute.ctx, event)
+			}
+			compute.fake.stateLock.Unlock()
+
+			compute.deliver(succeeded)
+			if !told || toldErr != nil {
+				tb.Fatalf("chargeback %t: its own event was taken %t, %v", chargeback, told, toldErr)
+			}
+			if lot := compute.lot(intentId); lot == nil || lot.ReversedTime == nil {
+				tb.Fatalf("chargeback %t: the payment went back and its lot stands: %+v", chargeback, lot)
+			}
+			if review, err := sidecarcontroller.ComputeChargebackSuspended(compute.env, compute.ctx, networkId); err != nil || review != chargeback {
+				tb.Fatalf("chargeback %t: waits for a review %t, %v", chargeback, review, err)
 			}
 		}
 	})

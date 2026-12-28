@@ -449,7 +449,7 @@ func (self *ComputeServerStripe) credit(ctx context.Context, client *stripe.Clie
 			return err
 		}
 	}
-	return self.wentBackBefore(ctx, client, intent, func(kind string, object *computeStripeEventObject) error {
+	return self.wentBackBefore(ctx, client, intent.ID, func(kind string, object *computeStripeEventObject) error {
 		if kind == "charge.refunded" {
 			return self.refunded(ctx, object, intent.ID)
 		}
@@ -457,11 +457,16 @@ func (self *ComputeServerStripe) credit(ctx context.Context, client *stripe.Clie
 	})
 }
 
-// What of intent's payment went back before the credit it paid for could be reversed, whose own events found nothing to
+// What of intentId's payment went back before the credit it paid for could be reversed, whose own events found nothing to
 // reverse: a chargeback, which a refund of the same payment never hides (§9.11), then a refund in full. reverse takes each
-// as its own event's type and object. Asked at every delivery, not only the first that finds the credit, since one that
-// fails here is delivered again; a lot reversed already stays as it is.
-func (self *ComputeServerStripe) wentBackBefore(ctx context.Context, client *stripe.Client, intent *stripe.PaymentIntent, reverse func(kind string, object *computeStripeEventObject) error) error {
+// as its own event's type and object. The payment is read here, once the credit stands: of what goes back meanwhile either
+// its own event finds the credit or Stripe tells of it now. Asked at every delivery, not only the first that finds the
+// credit, since one that fails here is delivered again; a lot reversed already stays as it is.
+func (self *ComputeServerStripe) wentBackBefore(ctx context.Context, client *stripe.Client, intentId string, reverse func(kind string, object *computeStripeEventObject) error) error {
+	intent, err := self.intent(ctx, client, intentId)
+	if err != nil {
+		return err
+	}
 	charge := intent.LatestCharge
 	if charge == nil {
 		return nil

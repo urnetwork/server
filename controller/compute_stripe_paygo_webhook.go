@@ -153,9 +153,8 @@ func (self *ComputeServerStripe) paygoWebhook(ctx context.Context, event *Stripe
 }
 
 // Reverses the blocks of a paid invoice whose payment went back before the invoice's own event bound them, or credited
-// them again after a write-off: the refund's and the dispute's events found none (§9.11, §9.12). The blocks are bound
-// before Stripe is asked, so of a reversal that comes meanwhile either its own event finds them or Stripe tells of it
-// here. An invoice that the customer's credit paid took nothing that could go back.
+// them again after a write-off: the refund's and the dispute's events found none (§9.11, §9.12). An invoice that the
+// customer's credit paid took nothing that could go back.
 func (self *ComputeServerStripe) paygoWentBackBefore(ctx context.Context, invoiceId string) error {
 	client, err := self.client()
 	if err != nil {
@@ -165,11 +164,7 @@ func (self *ComputeServerStripe) paygoWentBackBefore(ctx context.Context, invoic
 	if err != nil || intentId == "" {
 		return err
 	}
-	intent, err := self.intent(ctx, client, intentId)
-	if err != nil {
-		return err
-	}
-	return self.wentBackBefore(ctx, client, intent, func(kind string, object *computeStripeEventObject) error {
+	return self.wentBackBefore(ctx, client, intentId, func(kind string, object *computeStripeEventObject) error {
 		_, err := self.paygoReversed(ctx, kind, object, intentId)
 		return err
 	})
