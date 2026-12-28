@@ -187,10 +187,10 @@ func TestE2eUserSafe1Mcp(t *testing.T) {
 		took("at the end", 2, 1)
 
 		history, ledger := desk.history(ctx, t), desk.ledger(ctx, t)
-		if len(history) != 2 || len(ledger.decisions) != len(history)+len(person) {
-			t.Fatalf("the check decided %d calls and Dana's vault holds %d decisions", len(history), len(ledger.decisions))
+		if len(history.approved) != 2 || len(ledger.decisions) != len(history.approved)+len(person) {
+			t.Fatalf("the check decided %d calls and Dana's vault holds %d decisions", len(history.approved), len(ledger.decisions))
 		}
-		desk.checkAutomatic(t, ledger, history, slices.Collect(maps.Keys(history))...)
+		desk.checkAutomatic(t, ledger, history, slices.Collect(maps.Keys(history.approved))...)
 		for _, approvalId := range person {
 			desk.checkPerson(t, ledger, history, approvalId)
 		}
