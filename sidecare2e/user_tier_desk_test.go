@@ -276,7 +276,7 @@ func (self *tierDeskLaptop) command(ctx context.Context, args ...string) *exec.C
 		"XDG_RUNTIME_DIR=" + self.dir, "XDG_STATE_HOME=" + self.dir, "XDG_CONFIG_HOME=" + self.dir, "XDG_CACHE_HOME=" + self.dir,
 	}
 	command.WaitDelay = 10 * time.Second
-	return command
+	return caseTyped(command)
 }
 
 // Runs the stock ur command and answers what it printed.
@@ -284,6 +284,7 @@ func (self *tierDeskLaptop) ur(ctx context.Context, args ...string) (string, err
 	command := self.command(ctx, args...)
 	var output, problem bytes.Buffer
 	command.Stdout, command.Stderr = &output, &problem
+	defer func() { casePrinted(command, output.String()+problem.String()) }()
 	if err := command.Run(); err != nil {
 		return output.String(), fmt.Errorf("ur %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(problem.String()))
 	}

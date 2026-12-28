@@ -1037,6 +1037,7 @@ func (self *userVariantTerminal) read() {
 				self.waitErr = err
 			}
 			self.stateLock.Unlock()
+			casePrinted(self.command, self.screen())
 			self.waitErr = errors.Join(self.waitErr, self.command.Wait())
 			self.file.Close()
 			return
@@ -1307,7 +1308,7 @@ func (self *userVariantWorld) savePolicy(ctx context.Context, t testing.TB, poli
 				}
 				continue
 			}
-			if errors.Is(err, sidecar.ErrAclSaveStale) && ctx.Err() == nil {
+			if worldPreviewMoved(err) && ctx.Err() == nil {
 				// her app makes her vault in its own time after she signs up, and a save beside it asks her to look again
 				continue
 			}

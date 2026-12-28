@@ -662,7 +662,9 @@ func (self *scope9Approvals) phoneHistory(t testing.TB) map[sidecar.Id]*sidecar.
 // What ur prints for args in terminal.
 func (self *scope9Approvals) ur(ctx context.Context, t testing.TB, terminal *userGatewayCli, args ...string) string {
 	t.Helper()
-	output, err := terminal.command(ctx, terminal.executable, args...).Output()
+	command := terminal.command(ctx, terminal.executable, args...)
+	output, err := command.Output()
+	casePrinted(command, string(output))
 	if err != nil {
 		t.Fatalf("ur %s: %v\n%s", strings.Join(args, " "), err, output)
 	}

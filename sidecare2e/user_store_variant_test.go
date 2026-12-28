@@ -497,7 +497,8 @@ func (self *userStore1Clone) try(ctx context.Context, args ...string) (string, e
 	command := exec.CommandContext(ctx, self.binary, args...)
 	command.Dir = self.dir
 	command.Env = append(append([]string(nil), self.env...), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0")
-	output, err := command.CombinedOutput()
+	output, err := caseTyped(command).CombinedOutput()
+	casePrinted(command, string(output))
 	return string(output), err
 }
 

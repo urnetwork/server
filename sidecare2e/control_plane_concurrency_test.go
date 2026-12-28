@@ -676,6 +676,10 @@ func (self *controlPlaneCase) checkEnrollRefusals(ctx context.Context) {
 	if err != nil {
 		t.Fatalf("the spent key's network: %v", err)
 	}
+	// on a plan whose log our servers hold: a network whose own devices hold it waits for no base 1 at api
+	if err := sidecart3.GrantComputePlan(ctx, spentNetwork.NetworkId, 24*time.Hour); err != nil {
+		t.Fatalf("the spent key's network's plan: %v", err)
+	}
 	key, err := controlPlaneAuthKey(ctx, world, owner.PersonalRoot, 1, nil, false)
 	if err != nil {
 		t.Fatalf("the one-use key: %v", err)

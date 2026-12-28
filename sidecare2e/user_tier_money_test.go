@@ -259,7 +259,8 @@ func (self *tierLaptop) ur(ctx context.Context, args ...string) (string, error) 
 	command.WaitDelay = 10 * time.Second
 	var output, problem bytes.Buffer
 	command.Stdout, command.Stderr = &output, &problem
-	if err := command.Run(); err != nil {
+	defer func() { casePrinted(command, output.String()+problem.String()) }()
+	if err := caseTyped(command).Run(); err != nil {
 		return output.String(), fmt.Errorf("ur %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(problem.String()))
 	}
 	return output.String(), nil

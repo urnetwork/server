@@ -118,7 +118,8 @@ func (self *tierReserveLaptop) terminal(args ...string) string {
 	command := exec.CommandContext(self.ctx, self.ur, args...)
 	command.Env = self.environment
 	command.WaitDelay = 5 * time.Second
-	output, err := command.CombinedOutput()
+	output, err := caseTyped(command).CombinedOutput()
+	casePrinted(command, string(output))
 	if err != nil {
 		self.t.Fatalf("ur %s: %v\n%s", strings.Join(args, " "), err, output)
 	}

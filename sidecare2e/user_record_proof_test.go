@@ -374,7 +374,8 @@ func (self *rec5Auditor) run(ctx context.Context, t testing.TB, name string, dat
 	command.Env = []string{"HOME=" + self.folder, "XDG_CONFIG_HOME=" + self.folder, "XDG_RUNTIME_DIR=" + self.folder, "XDG_STATE_HOME=" + self.folder, "PATH=/usr/bin:/bin"}
 	var complaints bytes.Buffer
 	command.Stderr = &complaints
-	output, err := command.Output()
+	output, err := caseTyped(command).Output()
+	casePrinted(command, string(output))
 	var exit *exec.ExitError
 	if err != nil && (!errors.As(err, &exit) || ctx.Err() != nil) {
 		t.Fatalf("the auditor cannot verify %s: %v", name, err)

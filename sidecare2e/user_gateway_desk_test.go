@@ -499,6 +499,7 @@ func (self *userGateDesk) converse(answers []userGateAnswer, args ...string) str
 		}
 	}
 	unasked := slices.ContainsFunc(answers, func(answer userGateAnswer) bool { return !answer.repeated })
+	casePrinted(command, shown)
 	if err := command.Wait(); err != nil || unasked {
 		self.t.Fatalf("ur %v ended with questions %+v unasked: %v\n%s", args, answers, err, shown)
 	}
@@ -571,7 +572,9 @@ func (self *userGateDesk) raiseBudget(agentId sidecar.Id, current, amount int64)
 
 // Runs one ur command to its end with no terminal.
 func (self *userGateDesk) ur(args ...string) (string, error) {
-	output, err := self.cli.command(self.ctx, self.cli.executable, args...).CombinedOutput()
+	command := self.cli.command(self.ctx, self.cli.executable, args...)
+	output, err := command.CombinedOutput()
+	casePrinted(command, string(output))
 	return string(output), err
 }
 

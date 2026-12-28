@@ -411,6 +411,7 @@ func (self *due6Desk) ur(ctx context.Context, t testing.TB, answer string, args 
 			if err := command.Wait(); err != nil && !errors.As(err, &exited) {
 				t.Fatalf("wait for ur %v: %v", args, err)
 			}
+			casePrinted(command, shown.String())
 			return strings.ReplaceAll(shown.String(), "\r\n", "\n")
 		}
 	}

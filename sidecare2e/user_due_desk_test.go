@@ -451,6 +451,7 @@ func dueTyped(ctx context.Context, t testing.TB, cli *userGatewayCli, args ...st
 	defer terminal.Close()
 	output, readErr := io.ReadAll(terminal)
 	text := strings.ReplaceAll(string(output), "\r\n", "\n")
+	casePrinted(command, text)
 	// a Linux terminal ends with EIO once its last process has gone
 	if err := command.Wait(); err != nil || readErr != nil && !errors.Is(readErr, syscall.EIO) {
 		t.Fatalf("ur %v: %v, %v\n%s", args, err, readErr, text)

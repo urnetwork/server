@@ -240,6 +240,8 @@ type caseClose struct {
 	// how often each client connected to the exchange, by its network: the first connection of a start, and each one made
 	// again for one that was lost. server keeps no row of a connection that closed
 	networkIdClientIdConnectionCounts map[server.Id]map[server.Id]int
+	// the commands the person typed, for the case's example (case_example_test.go)
+	typedCommands map[*exec.Cmd]*caseTypedCommand
 	// the auth keys that may still admit a device at the case's end, by reason
 	unspentAuthKeys []*caseUnspentAuthKeys
 }

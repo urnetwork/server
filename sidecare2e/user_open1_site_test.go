@@ -30,8 +30,8 @@ func TestE2eUserOpen1Site(t *testing.T) {
 
 		// The note opens again as she left it, and nothing but ur's editor opened.
 		opened := self.page.OpenFile(ctx, t, "chat", address, "")
-		if want := strings.ReplaceAll(self.texts[sitePageFilesNote], "\r\n", "\n"); opened.Text != want || !opened.Editable || opened.Dirty || opened.Handoff || len(opened.Kept) != 0 {
-			t.Errorf("the saved note opened as %s, handed on %t with %d files", opened, opened.Handoff, len(opened.Kept))
+		if want := strings.ReplaceAll(self.texts[sitePageFilesNote], "\r\n", "\n"); opened.Text != want || !opened.Editable || opened.Dirty || !opened.CanExport || len(opened.Kept) != 0 {
+			t.Errorf("the saved note opened as %s, with %d files handed on", opened, len(opened.Kept))
 		}
 		changed, _, _ := strings.Cut(opened.Text, "\n")
 		closing.Plant(closing.currentCapture(), "the note's first line", changed)

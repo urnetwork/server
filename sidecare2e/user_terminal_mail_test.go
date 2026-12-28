@@ -403,6 +403,7 @@ func (self *userTerminal) run(t testing.TB, ctx context.Context, args ...string)
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
 	stdout, err := command.Output()
+	casePrinted(command, string(stdout)+stderr.String())
 	if err != nil {
 		t.Fatalf("ur %s: %v: %s", strings.Join(args, " "), err, stderr.String())
 	}
@@ -480,6 +481,7 @@ func (self *userTerminal) enter(t testing.TB, ctx context.Context, answers []use
 	if strings.Contains(shown, self.password) {
 		t.Fatal("the terminal showed the password")
 	}
+	casePrinted(command, shown+output.String())
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {
 		t.Fatalf("run ur %s: %v", strings.Join(args, " "), err)

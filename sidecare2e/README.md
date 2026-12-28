@@ -38,6 +38,14 @@ At the end of the selected assertions, log one `SIDECAR_E2E_QUALIFICATION ` line
 
 Unqualified variants appear as `not run` in the nightly and full receipts. The scheduled phases determine the exit status of those runs. Smoke and explicit user selections require every selected phase to pass. An unqualified variant or skipped test in one of these selections returns a nonzero status. A skipped test is `not run`, with the test's own reason among its problems. `--leg live` reports the planned live legs as `not run` until a dedicated live runner can execute them. The private stack runner uses its own fixture. A case can be replayed using the command and `SIDECAR_E2E_LEG`, `SIDECAR_E2E_VARIANT`, `SIDECAR_E2E_SEED`, and `SIDECAR_E2E_CHAOS` values in `plan.json`, inside the private test environment.
 
+## The record of a case, and its example
+
+Every user case is also a public example of how to use Sidecar. With `SIDECAR_E2E_RECORDS` set to a directory, each case leaves one JSON file there as its shared close ends: the commands the person typed, what each printed, what each device showed and what the case requires of it, in order. A record changes nothing about the case, and one that can't be written is only logged. `cmd/case-examples` in Sidecar makes the examples from the records of cases that passed.
+
+A fixture that builds a person's command passes it through `caseTyped`, and one that reads the command's output passes that through `casePrinted` (`case_example_test.go`). `Screens().Showed` and `Screens().Says` are heard already.
+
+With `SIDECAR_E2E_EXAMPLES` set to the examples' folder, a case that passed is held to its example at its very end, and a difference is logged after `SIDECAR_E2E_EXAMPLE`. With `SIDECAR_E2E_EXAMPLES_MUST` set as well, a difference fails the case.
+
 ## A domain at an outside DNS host
 
 `World.StartDnsHosts` puts a DNS internet around a running world for cases about mail records and a Team's own domain. It stands up a signed registry, one DNS host with Domain Connect and one without, relays in front of the world's name servers, and four validating resolvers: the two the check asks, a public one, and the one the world's devices use. Production's reader, signer, routes, job and monitor run unchanged and reach it by its public addresses. [World fixture](world_dns_hosts_test.go) and [its own checks](world_dns_hosts_check_test.go)

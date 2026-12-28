@@ -652,16 +652,11 @@ func searchUserEnc4(ctx context.Context, client *sidecar.MailClient, word string
 	}
 }
 
-// The planned case, which waits for what no release has. TestE2eUserEnc4Indexer runs all else of it.
-func TestE2eUserEnc4(t *testing.T) {
-	t.Skip("not run: a policy cannot name an enclave by its tag, and no second provider, persistent volume or balance countdown exists " +
-		"to move, roll back or run out. TestE2eUserEnc4Indexer runs all else of the case")
-}
-
 // Ana gives the studio an indexer that receives with every computer off. Cleo lets it read her mailbox and finds an old
 // letter from her phone, and Ben does not. It starts again as another machine while her phone is away, which reads
-// nothing until the phone is back and has checked it, by itself. Once she withdraws it reads nothing new.
-func TestE2eUserEnc4Indexer(t *testing.T) {
+// nothing until the phone is back and has checked it, by itself. Once she withdraws it reads nothing new. It runs at Cathedral
+// alone, on a plan and with no store, as it ships first (DESIGN-COMPUTE 11.10); ENC-6 has a store and its move.
+func TestE2eUserEnc4(t *testing.T) {
 	qualification := newUserVariantRun(t, "ENC-4", "default")
 	settings := newUserEncSettings("studio")
 	closing := newCaseClose(t, "ENC-4", nil)
