@@ -67,6 +67,8 @@ func agentNeverProTestX402(t testing.TB, teamSold bool) *atomic.Int64 {
 		team = &model.TeamX402Prices{MonthUsd: 10, SeatUsd: 10, IncludedSeats: 3}
 	}
 	t.Cleanup(model.Testing_SetTeamX402Prices(team))
+	// an agent-only account buys a Team month here, a person's network makes itself a Team first
+	t.Cleanup(model.Testing_SetTeamX402AgentOnly(func(ctx context.Context, tx server.PgTx, networkId server.Id) bool { return true }))
 	// the plans' features as pro.yml ships them: no OpenVPN on the free plan
 	t.Cleanup(model.Testing_SetEnforceFeatures(true))
 	openVpn := model.Pro().Free.OpenVpnProxy
