@@ -5,6 +5,7 @@ package sidecare2e
 
 import (
 	"context"
+	"testing"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
@@ -30,4 +31,17 @@ func signUserSdkClientIn(ctx context.Context, space *sdk.NetworkSpace, root, des
 		api.SetByJwt("")
 	}
 	return parent, err
+}
+
+// An api that root's person is signed in to their account on, for as long as ctx runs. An app has that on the api of its own
+// space, and its pages show nothing to anybody else. The space of a phone that signUserSdkClientIn signed in has the token of
+// the phone's client alone, and another there would take the place of that one.
+func openUserSdkAccountApi(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, root string) (api *sdk.Api, end func()) {
+	t.Helper()
+	strategy := connect.DefaultClientStrategySettings()
+	strategy.EnableResilient = false
+	own := sdk.NewNetworkSpaceWithUrls(ctx, space.GetApiUrl(), space.GetPlatformUrl(), strategy)
+	api = own.GetApi()
+	api.SetByJwt(root)
+	return api, own.Close
 }
