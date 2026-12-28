@@ -1395,13 +1395,9 @@ func (self *userTeePerson) newAgent(name string, model string, hedge sidecar.Har
 // What stands in the person's workspace.
 func (self *userTeePerson) workspaces() []string {
 	self.world.t.Helper()
-	entries, err := os.ReadDir(self.workspace)
-	if err != nil {
-		self.world.t.Fatal(err)
-	}
 	names := []string{}
-	for _, entry := range entries {
-		names = append(names, entry.Name())
+	for _, workspace := range userWorkspaces(self.world.t, self.workspace) {
+		names = append(names, filepath.Base(workspace))
 	}
 	return names
 }

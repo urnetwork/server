@@ -214,7 +214,7 @@ func (self *himp14Desk) files() []string {
 	names := []string{}
 	root := filepath.Join(filepath.Dir(self.dana.world.desk.cli.home), "work")
 	if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err == nil && entry.Type().IsRegular() {
+		if err == nil && entry.Type().IsRegular() && !userWorkspaceLocks(entry.Name()) {
 			names = append(names, path)
 		}
 		return err

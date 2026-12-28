@@ -777,11 +777,9 @@ func (self *par16Host) run(ctx context.Context, request harnessbench.ParallelReq
 	}
 	workspace := ""
 	if self.profile == harnessbench.ProfileLocal {
-		entries, err := os.ReadDir(self.parent)
-		if err != nil || len(entries) != 1 {
-			return harnessbench.CalibrationObservation{}, none, fmt.Errorf("the trial has %d workspaces: %v", len(entries), err)
+		if workspace, err = userOneWorkspace(self.parent); err != nil {
+			return harnessbench.CalibrationObservation{}, none, fmt.Errorf("the trial has %w", err)
 		}
-		workspace = filepath.Join(self.parent, entries[0].Name())
 		for _, name := range trial.files {
 			if err := os.WriteFile(filepath.Join(workspace, name+".md"), []byte("The "+name+" note.\n"), 0o600); err != nil {
 				return harnessbench.CalibrationObservation{}, none, err

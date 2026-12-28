@@ -213,7 +213,7 @@ func (self *due23Case) copyNames(t testing.TB) []string {
 
 // The writers' workspaces on the depot.
 func (self *due23Case) workspaces(t testing.TB) []string {
-	entries, err := os.ReadDir(self.depot.workspaces)
+	workspaces, err := userWorkspacesIn(self.depot.workspaces)
 	if err != nil {
 		t.Errorf("read the depot's workspaces: %v", err)
 		return nil
@@ -221,9 +221,9 @@ func (self *due23Case) workspaces(t testing.TB) []string {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	var names []string
-	for _, entry := range entries {
-		if !self.kept[entry.Name()] {
-			names = append(names, entry.Name())
+	for _, workspace := range workspaces {
+		if name := filepath.Base(workspace); !self.kept[name] {
+			names = append(names, name)
 		}
 	}
 	return names

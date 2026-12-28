@@ -863,11 +863,9 @@ func (self *himpHost) try(ctx context.Context, task *himpTask, round int) (*himp
 	}
 	defer agent.Close()
 	if workspace == "" {
-		entries, err := os.ReadDir(self.parent)
-		if err != nil || len(entries) != 1 {
-			return nil, fmt.Errorf("the run has %d workspaces: %v", len(entries), err)
+		if workspace, err = userOneWorkspace(self.parent); err != nil {
+			return nil, fmt.Errorf("the run has %w", err)
 		}
-		workspace = filepath.Join(self.parent, entries[0].Name())
 	}
 	for path, text := range task.files {
 		if err := errors.Join(os.MkdirAll(filepath.Dir(filepath.Join(workspace, path)), 0o700), os.WriteFile(filepath.Join(workspace, path), []byte(text), 0o600)); err != nil {
@@ -1075,7 +1073,9 @@ func (self *himpBench) Draft(ctx context.Context, input search.Session) (search.
 	if err != nil {
 		return search.Proposal{}, err
 	}
-	if files, err := himpFiles(host.parent); err != nil || len(files) != 0 {
+	files, err := himpFiles(host.parent)
+	maps.DeleteFunc(files, func(name, _ string) bool { return userWorkspaceLocks(name) })
+	if err != nil || len(files) != 0 {
 		return search.Proposal{}, fmt.Errorf("the session %s left the files %v: %v", input.Id, slices.Sorted(maps.Keys(files)), err)
 	}
 	recorded, err := himpRecorded(ctx, host, session.runId, himpImproverPrice)

@@ -4344,7 +4344,7 @@ func (self *dueStack) openAgent(ctx context.Context, t testing.TB, view *sdk.Sid
 		t.Fatal(err)
 	}
 	opened := &dueAgent{stack: self, device: self.deviceName(core), view: view, id: id, agent: userBotFileAgent(t, core, id)}
-	opened.workspace = checkUserBotFileWorkspace(t, parent, true)
+	opened.workspace = userAgentWorkspace(t, core, opened.agent.Id())
 	for path, text := range map[string]string{dueLoginPath: dueLoginBroken, dueNotePath: "# Changes\n"} {
 		file := filepath.Join(opened.workspace, path)
 		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
@@ -4372,7 +4372,7 @@ func (self *dueStack) openAgent(ctx context.Context, t testing.TB, view *sdk.Sid
 		if err := view.Close(id); err != nil {
 			t.Errorf("close Dana's agent: %v", err)
 		}
-		checkUserBotFileWorkspace(t, parent, false)
+		userWorkspaceGone(t, opened.workspace)
 	}
 }
 

@@ -77,7 +77,7 @@ func TestE2eUserCache24(t *testing.T) {
 		}
 
 		// The run reads Dana's notes into its context.
-		workspace := checkUserBotFileWorkspace(t, desk.workspaces, true)
+		workspace := userAgentWorkspace(t, desk.device.Sidecar(), agent.Id())
 		reads := []*computetest.ScriptedToolCall{}
 		for i := range userCache24Notes {
 			name := fmt.Sprintf("notes-%d.txt", i+1)

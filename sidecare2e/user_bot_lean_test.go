@@ -74,7 +74,7 @@ func TestE2eUserBot7HostedRecordAndTaint(t *testing.T) {
 			}
 		}()
 		agent := userBotFileAgent(t, core, agentId)
-		workspace := checkUserBotFileWorkspace(t, workspaceParent, true)
+		workspace := checkUserBotFileWorkspace(t, userWorkspaceParent(t, core), true)
 		expected := map[string]string{}
 		for index := 1; index <= fileCount; index++ {
 			path := fmt.Sprintf("note-%03d.txt", index)
