@@ -5,11 +5,14 @@ package controller
 // The product updates setting follows the unsubscribes the mail service holds:
 // an address blocked for the sender's single emails (GET /smtp/blockedContacts)
 // or for the newsletters (a list contact's emailBlacklisted). A pass reads both
-// and counts how the setting of those addresses' networks compares with them.
+// and turns product updates off for the networks of those addresses. It never
+// turns them on, and leaves alone a network that turned them on after the
+// unsubscribe or where nothing says which came first.
 //
-// A pass reads everything before it decides anything. A call Brevo refuses, a
-// call that times out or a list that ends early ends the pass with an error,
-// and the task runs it again.
+// A pass reads everything before it changes anything. A call Brevo refuses, a
+// call that times out or a list that ends early ends the pass with an error
+// and nothing changed, and the task runs it again. A pass that would turn off
+// more networks than its limit changes nothing either.
 
 import (
 	"context"
@@ -57,6 +60,8 @@ type BrevoUnsubscribeSyncSettings struct {
 	// how often a call that Brevo's rate limit refused is made again, after
 	// the wait Brevo asks for
 	RateLimitRetries int
+	// a pass that would turn off more networks than this turns off none
+	MaxTurnedOff int
 }
 
 func DefaultBrevoUnsubscribeSyncSettings() *BrevoUnsubscribeSyncSettings {
@@ -68,6 +73,7 @@ func DefaultBrevoUnsubscribeSyncSettings() *BrevoUnsubscribeSyncSettings {
 		ListPageSize:     500,
 		CallsPerSecond:   2,
 		RateLimitRetries: 5,
+		MaxTurnedOff:     250,
 	}
 }
 
@@ -97,13 +103,17 @@ type BrevoUnsubscribeSyncResult struct {
 	// product updates on, and for which Brevo names no unsubscribe: a bounce,
 	// a complaint, or one older than its statistics
 	Unexplained int `json:"unexplained"`
+	// the networks the pass turned off
+	TurnedOff int `json:"turned_off"`
+	// the pass would have turned off more than its limit, and turned off none
+	Held bool `json:"held"`
 }
 
 var brevoUnsubscribeSyncCount = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 	Namespace: "urnetwork",
 	Subsystem: "brevo",
 	Name:      "unsubscribe_sync_count",
-	Help:      "What the last whole pass over the unsubscribes Brevo keeps counted: the contacts kept from single emails (blocked) and from newsletters (blacklisted), and the networks of those addresses with product updates on, by how the setting compares with the unsubscribe (applies, turned_on_again, newer_network, unclear, or unexplained when Brevo names no unsubscribe).",
+	Help:      "What the last whole pass over the unsubscribes Brevo keeps counted: the contacts kept from single emails (blocked) and from newsletters (blacklisted), and the networks of those addresses with product updates on, by how the setting compares with the unsubscribe (applies, turned_on_again, newer_network, unclear, or unexplained when Brevo names no unsubscribe); and the networks the pass turned off (turned_off).",
 }, []string{"count"})
 
 // The counts are read of the process with the newest time: each process keeps
@@ -115,8 +125,24 @@ var brevoUnsubscribeSyncTimestamp = prometheus.NewGauge(prometheus.GaugeOpts{
 	Help:      "When this process last ended a whole pass over the unsubscribes Brevo keeps, in seconds since the epoch.",
 })
 
+const (
+	brevoUnsubscribeSyncWritten = "written"
+	brevoUnsubscribeSyncHeld    = "held"
+)
+
+var brevoUnsubscribeSyncPassesTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Namespace: "urnetwork",
+	Subsystem: "brevo",
+	Name:      "unsubscribe_sync_passes_total",
+	Help:      "Whole passes over the unsubscribes Brevo keeps by result: written (every network an unsubscribe applies to was turned off) or held (they were more than a pass may turn off, and none was).",
+}, []string{"result"})
+
 func init() {
-	prometheus.MustRegister(brevoUnsubscribeSyncCount, brevoUnsubscribeSyncTimestamp)
+	prometheus.MustRegister(brevoUnsubscribeSyncCount, brevoUnsubscribeSyncTimestamp, brevoUnsubscribeSyncPassesTotal)
+	// each result exists from the start, so its first pass is an increase
+	for _, result := range []string{brevoUnsubscribeSyncWritten, brevoUnsubscribeSyncHeld} {
+		brevoUnsubscribeSyncPassesTotal.WithLabelValues(result)
+	}
 }
 
 func (self *BrevoUnsubscribeSyncResult) observe(now time.Time) {
@@ -128,10 +154,16 @@ func (self *BrevoUnsubscribeSyncResult) observe(now time.Time) {
 		"newer_network":   self.NewerNetwork,
 		"unclear":         self.Unclear,
 		"unexplained":     self.Unexplained,
+		"turned_off":      self.TurnedOff,
 	} {
 		brevoUnsubscribeSyncCount.WithLabelValues(count).Set(float64(n))
 	}
 	brevoUnsubscribeSyncTimestamp.Set(float64(now.Unix()))
+	passResult := brevoUnsubscribeSyncWritten
+	if self.Held {
+		passResult = brevoUnsubscribeSyncHeld
+	}
+	brevoUnsubscribeSyncPassesTotal.WithLabelValues(passResult).Inc()
 }
 
 // ----- the task -----
@@ -185,16 +217,28 @@ func syncBrevoUnsubscribes(ctx context.Context, settings *BrevoUnsubscribeSyncSe
 	if err != nil {
 		return nil, err
 	}
+	applies := []*unsubscribedNetwork{}
 	for _, network := range unsubscribedNetworks(ctx, unsubscribes) {
 		switch network.Unsubscribe(network.at) {
 		case model.ProductUpdatesUnsubscribeApplies:
 			result.Applies += 1
+			applies = append(applies, network)
 		case model.ProductUpdatesUnsubscribeTurnedOnAgain:
 			result.TurnedOnAgain += 1
 		case model.ProductUpdatesUnsubscribeNewerNetwork:
 			result.NewerNetwork += 1
 		default:
 			result.Unclear += 1
+		}
+	}
+	if settings.MaxTurnedOff < len(applies) {
+		result.Held = true
+		glog.Errorf("[product_updates]a pass over the unsubscribes Brevo keeps would turn off %d networks, more than the %d it may: none was\n", len(applies), settings.MaxTurnedOff)
+	} else {
+		for _, network := range applies {
+			if turnOffUnsubscribedNetwork(ctx, network) {
+				result.TurnedOff += 1
+			}
 		}
 	}
 	result.observe(server.NowUtc())
@@ -224,6 +268,20 @@ func unsubscribedNetworks(ctx context.Context, unsubscribes []*brevoUnsubscribe)
 			}
 		}
 	}
+	return
+}
+
+// turnOffUnsubscribedNetwork turns the network's product updates off, with the
+// record of what they were and the sync that takes its addresses off Brevo's
+// lists, in one transaction. It returns false when they changed since the pass
+// read them.
+func turnOffUnsubscribedNetwork(ctx context.Context, network *unsubscribedNetwork) (changed bool) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		changed = model.UnsubscribeProductUpdatesOnNetworkInTx(tx, ctx, network.ProductUpdatesOnNetwork, network.at)
+		if changed {
+			scheduleSyncProductUpdatesForNetworkInTx(tx, ctx, network.NetworkId)
+		}
+	})
 	return
 }
 

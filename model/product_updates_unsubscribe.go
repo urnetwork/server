@@ -123,3 +123,65 @@ func ListProductUpdatesOnNetworksForEmail(ctx context.Context, email string) (ne
 	})
 	return
 }
+
+// UnsubscribeProductUpdatesOnNetworkInTx turns the network's product updates
+// off as of the unsubscribe, ends its address on file, and records what was
+// changed (EventProductUpdatesUnsubscribeApplied). It changes and records
+// nothing, and returns false, when the preference changed since the network was
+// read, so it never takes back a later choice.
+func UnsubscribeProductUpdatesOnNetworkInTx(tx server.PgTx, ctx context.Context, network *ProductUpdatesOnNetwork, unsubscribeTime time.Time) (changed bool) {
+	tag := server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			INSERT INTO account_preferences (network_id, product_updates, product_updates_source, product_updates_source_time)
+			VALUES ($1, false, $2, $3)
+			ON CONFLICT (network_id) DO UPDATE
+			SET
+				product_updates = false,
+				product_updates_source = $2,
+				product_updates_source_time = $3
+			WHERE
+				$4::boolean AND
+				account_preferences.product_updates AND
+				account_preferences.product_updates_source = $5::varchar AND
+				account_preferences.product_updates_source_time IS NOT DISTINCT FROM $6::timestamp
+		`,
+		network.NetworkId,
+		onboarding.ConsentSourceUnsubscribe,
+		unsubscribeTime,
+		network.HasPreference,
+		network.Source,
+		network.SourceTime,
+	))
+	if tag.RowsAffected() == 0 {
+		return false
+	}
+	ended := EndLiveProductUpdatesEmailInTx(tx, ctx, network.NetworkId, ProductUpdatesEmailEndUnsubscribe, unsubscribeTime)
+
+	props := map[string]any{
+		"unsubscribe_time": productUpdatesRecordTime(unsubscribeTime),
+		"had_preference":   network.HasPreference,
+	}
+	if network.Source != "" {
+		props["source"] = network.Source
+	}
+	if network.SourceTime != nil {
+		props["source_time"] = productUpdatesRecordTime(*network.SourceTime)
+	}
+	if ended != nil {
+		props["consent_id"] = ended.ConsentId.String()
+	}
+	props, err := ValidateServerEvent(EventProductUpdatesUnsubscribeApplied, props)
+	server.Raise(err)
+	server.Raise(AddOnboardingEventInTx(tx, ctx, &OnboardingEvent{
+		NetworkId: network.NetworkId,
+		Name:      EventProductUpdatesUnsubscribeApplied,
+		Props:     props,
+	}))
+	return true
+}
+
+// A time in the record, to the microsecond the database keeps.
+func productUpdatesRecordTime(t time.Time) string {
+	return t.UTC().Format("2006-01-02T15:04:05.000000Z")
+}

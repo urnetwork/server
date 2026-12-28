@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -14,9 +15,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/testutil"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/onboarding"
+	"github.com/urnetwork/server/session"
 )
 
 const (
@@ -167,9 +171,11 @@ func unsubscribeSyncTestSettings() *BrevoUnsubscribeSyncSettings {
 // addresses.
 type unsubscribeSyncTestAccounts struct {
 	unsubscribeTime time.Time
-	// the networks an unsubscribe applies to, with its time, the user of one
-	// of them, the one on by default and the one with an address on file
+	// the networks an unsubscribe applies to, with its time; of them the one
+	// with several sign-ins and its user, the one on by default and the one
+	// with an address on file
 	applies   map[server.Id]time.Time
+	singleId  server.Id
 	userId    server.Id
 	defaultId server.Id
 	onFileId  server.Id
@@ -200,7 +206,7 @@ func newUnsubscribeSyncTestAccounts(t testing.TB, ctx context.Context, brevo *un
 	}
 
 	singleId, singleUserId, singleAuth := unsubscribeTestNetwork(t, ctx, "single", "google")
-	accounts.userId = singleUserId
+	accounts.singleId, accounts.userId = singleId, singleUserId
 	accounts.applies[singleId] = unsubscribeTime
 	brevo.block(singleAuth, "unsubscribedViaEmail", unsubscribeTime.Add(-time.Hour))
 	brevo.block(singleAuth, "unsubscribedViaApi", unsubscribeTime)
@@ -282,40 +288,168 @@ func requireProductUpdatesOn(t testing.TB, ctx context.Context, networkIds ...se
 	}
 }
 
+// The records of what passes turned off, by network.
+func readUnsubscribeSyncRecords(ctx context.Context) map[server.Id]map[string]any {
+	records := map[server.Id]map[string]any{}
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`SELECT network_id, props FROM network_onboarding_event WHERE name = $1`,
+			model.EventProductUpdatesUnsubscribeApplied,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var networkId server.Id
+				var props map[string]any
+				server.Raise(result.Scan(&networkId, &props))
+				if records[networkId] != nil {
+					panic("a network has two records")
+				}
+				records[networkId] = props
+			}
+		})
+	})
+	return records
+}
+
+// A pass over newUnsubscribeSyncTestAccounts that turns off no network.
+func requireNothingTurnedOff(t testing.TB, ctx context.Context, accounts *unsubscribeSyncTestAccounts) {
+	t.Helper()
+	requireProductUpdatesOn(t, ctx, accounts.others...)
+	for networkId := range accounts.applies {
+		requireProductUpdatesOn(t, ctx, networkId)
+	}
+	if len(readUnsubscribeSyncRecords(ctx)) != 0 || len(pendingProductUpdatesSyncs(ctx)) != 0 {
+		t.Fatal("a pass that turned off nothing left a record or a sync")
+	}
+}
+
 // A pass finds, over every page and both kinds of unsubscribe, the networks an
-// unsubscribe applies to, and tells apart those it does not decide. It asks
-// Brevo only about the addresses that matter, waits out Brevo's rate limit,
-// and changes nothing.
-func TestBrevoUnsubscribeSyncCounts(t *testing.T) {
+// unsubscribe applies to and turns them off as of the unsubscribe, with a
+// record of what they were. It leaves alone those it does not decide, asks
+// Brevo only about the addresses that matter, and waits out Brevo's rate
+// limit. The next pass changes nothing, and a network that turns product
+// updates on again after a pass keeps them on.
+func TestBrevoUnsubscribeSyncTurnsOff(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		brevo := newUnsubscribeTestBrevo(t)
 		accounts := newUnsubscribeSyncTestAccounts(t, ctx, brevo)
+		pass := func(want BrevoUnsubscribeSyncResult) {
+			t.Helper()
+			result, err := syncBrevoUnsubscribes(ctx, unsubscribeSyncTestSettings())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if *result != want {
+				t.Fatalf("a pass found %+v, want %+v", *result, want)
+			}
+			requireProductUpdatesOn(t, ctx, accounts.others...)
+		}
+		before := map[server.Id]*model.NetworkMailState{}
+		for networkId := range accounts.applies {
+			before[networkId] = model.GetNetworkMailState(ctx, networkId)
+		}
+
 		brevo.limited = 2
-		result, err := syncBrevoUnsubscribes(ctx, unsubscribeSyncTestSettings())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if *result != unsubscribeSyncTestFound {
-			t.Fatalf("a pass found %+v, want %+v", *result, unsubscribeSyncTestFound)
-		}
+		want := unsubscribeSyncTestFound
+		want.TurnedOff = want.Applies
+		pass(want)
 		if brevo.asked[accounts.recordedAuth] != 0 {
 			t.Fatal("Brevo was asked about an address with nothing to turn off")
 		}
-		requireProductUpdatesOn(t, ctx, accounts.others...)
-		for networkId := range accounts.applies {
-			requireProductUpdatesOn(t, ctx, networkId)
+		for networkId, at := range accounts.applies {
+			requireUnsubscribed(t, ctx, networkId)
+			if sourceTime := model.GetNetworkMailState(ctx, networkId).SourceTime; sourceTime == nil || !sourceTime.Equal(at) {
+				t.Fatalf("unsubscribed as of %v, want %v", sourceTime, at)
+			}
 		}
-		if queued := pendingProductUpdatesSyncs(ctx); len(queued) != 0 {
-			t.Fatalf("a counting pass queued %d syncs", len(queued))
+		requireQueuedMirror(t, ctx, accounts.userId)
+		onFile := model.GetLatestProductUpdatesEmail(ctx, accounts.onFileId)
+		if onFile == nil || onFile.Live() || onFile.EndReason != model.ProductUpdatesEmailEndUnsubscribe {
+			t.Fatal("the address on file did not end with the unsubscribe")
+		}
+		if sourceTime := model.GetNetworkMailState(ctx, accounts.recordedId).SourceTime; sourceTime == nil || !sourceTime.Equal(accounts.unsubscribeTime.Add(time.Minute)) {
+			t.Fatalf("an unsubscribe recorded already changed to %v", sourceTime)
+		}
+
+		// the records name what each network was, and no address
+		records := readUnsubscribeSyncRecords(ctx)
+		if len(records) != len(accounts.applies) {
+			t.Fatalf("%d records of %d networks", len(records), len(accounts.applies))
+		}
+		recordTime := func(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000000Z") }
+		for networkId, at := range accounts.applies {
+			wantRecord := map[string]any{"unsubscribe_time": recordTime(at), "had_preference": networkId != accounts.defaultId}
+			if networkId != accounts.defaultId {
+				wantRecord["source"] = before[networkId].Source
+				wantRecord["source_time"] = recordTime(*before[networkId].SourceTime)
+			}
+			if networkId == accounts.onFileId {
+				wantRecord["consent_id"] = onFile.ConsentId.String()
+			}
+			if !maps.Equal(records[networkId], wantRecord) {
+				t.Fatalf("the record %v, want %v", records[networkId], wantRecord)
+			}
+		}
+
+		want.Applies, want.TurnedOff = 0, 0
+		pass(want)
+		if again := readUnsubscribeSyncRecords(ctx); len(again) != len(records) {
+			t.Fatalf("the next pass left %d records, want %d", len(again), len(records))
+		}
+
+		// the settings screen's tick, after the pass; Brevo still keeps the
+		// unsubscribe
+		againId := accounts.singleId
+		clientSession := session.Testing_CreateClientSession(ctx, session.NewByJwt(againId, accounts.userId, "on-again-after", false, false))
+		defer clientSession.Cancel()
+		if _, err := AccountPreferencesSetBySettings(&model.AccountPreferencesSetArgs{ProductUpdates: true}, clientSession); err != nil {
+			t.Fatal(err)
+		}
+		want.TurnedOnAgain += 1
+		pass(want)
+		requireProductUpdatesOn(t, ctx, againId)
+	})
+}
+
+// A pass that would turn off more networks than its limit turns off none, and
+// says so.
+func TestBrevoUnsubscribeSyncHoldsAboveItsLimit(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		brevo := newUnsubscribeTestBrevo(t)
+		accounts := newUnsubscribeSyncTestAccounts(t, ctx, brevo)
+		settings := unsubscribeSyncTestSettings()
+		settings.MaxTurnedOff = len(accounts.applies) - 1
+		heldBefore := testutil.ToFloat64(brevoUnsubscribeSyncPassesTotal.WithLabelValues(brevoUnsubscribeSyncHeld))
+		result, err := syncBrevoUnsubscribes(ctx, settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := unsubscribeSyncTestFound
+		want.Held = true
+		if *result != want {
+			t.Fatalf("a pass found %+v, want %+v", *result, want)
+		}
+		if held := testutil.ToFloat64(brevoUnsubscribeSyncPassesTotal.WithLabelValues(brevoUnsubscribeSyncHeld)); held != heldBefore+1 {
+			t.Fatalf("held passes went from %v to %v", heldBefore, held)
+		}
+		requireNothingTurnedOff(t, ctx, accounts)
+
+		settings.MaxTurnedOff = len(accounts.applies)
+		if result, err = syncBrevoUnsubscribes(ctx, settings); err != nil || result.Held || result.TurnedOff != len(accounts.applies) {
+			t.Fatalf("a pass at its limit: %+v %v", result, err)
 		}
 	})
 }
 
 // A call Brevo refuses and a list that ends early end the pass with an error
-// that names no address.
+// that names no address, and with nothing turned off.
 func TestBrevoUnsubscribeSyncEndsWithAnUnreadPart(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -340,10 +474,7 @@ func TestBrevoUnsubscribeSyncEndsWithAnUnreadPart(t *testing.T) {
 			if strings.Contains(err.Error(), "@") {
 				t.Fatalf("%s: the error names an address", name)
 			}
-			requireProductUpdatesOn(t, ctx, accounts.others...)
-			for networkId := range accounts.applies {
-				requireProductUpdatesOn(t, ctx, networkId)
-			}
+			requireNothingTurnedOff(t, ctx, accounts)
 		}
 	})
 }

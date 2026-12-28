@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/onboarding"
 )
 
@@ -35,4 +36,51 @@ func TestProductUpdatesOnNetworkUnsubscribe(t *testing.T) {
 			t.Errorf("%s: %s, want %s", test.name, verdict, test.want)
 		}
 	}
+}
+
+// A choice made between the read and the write stands, and leaves no record:
+// another time, or a preference where there was none.
+func TestUnsubscribeProductUpdatesOnNetworkKeepsAChoiceMadeMeanwhile(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		networkId, userId := server.NewId(), server.NewId()
+		email := Testing_CreateNetwork(ctx, networkId, "unsubscribe-meanwhile", userId)
+		now := server.NowUtc().Truncate(time.Second)
+		clear := func() {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `DELETE FROM account_preferences WHERE network_id = $1`, networkId))
+			})
+		}
+		read := func() *ProductUpdatesOnNetwork {
+			t.Helper()
+			networks := ListProductUpdatesOnNetworksForEmail(ctx, email)
+			if len(networks) != 1 || networks[0].NetworkId != networkId {
+				t.Fatalf("%d networks for the address", len(networks))
+			}
+			return networks[0]
+		}
+		requireStands := func(network *ProductUpdatesOnNetwork) {
+			t.Helper()
+			changed := false
+			server.Tx(ctx, func(tx server.PgTx) {
+				changed = UnsubscribeProductUpdatesOnNetworkInTx(tx, ctx, network, now)
+			})
+			if changed || !GetNetworkMailState(ctx, networkId).ProductUpdates || HasOnboardingEvent(ctx, networkId, EventProductUpdatesUnsubscribeApplied) {
+				t.Fatal("a choice made meanwhile was taken back")
+			}
+		}
+
+		clear()
+		byDefault := read()
+		// the tick's first write, before its source's
+		AccountPreferencesSetForNetwork(ctx, networkId, true)
+		requireStands(byDefault)
+
+		SetNetworkProductUpdatesSource(ctx, networkId, onboarding.ConsentSourceSettings, now.Add(-time.Hour))
+		chosen := read()
+		SetNetworkProductUpdatesSource(ctx, networkId, onboarding.ConsentSourceSettings, now.Add(time.Hour))
+		requireStands(chosen)
+	})
 }
