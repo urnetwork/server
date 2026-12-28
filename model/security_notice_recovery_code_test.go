@@ -244,44 +244,47 @@ func TestARecoveryThatTakesASecondSignatureSaysSo(t *testing.T) {
 
 // Where an Owner's new code isn't enough alone, since two admins reported the device that made it (owner decision 1392),
 // the code that signs beside an admin's device completes the two signatures: the notice doesn't say that somebody still
-// has to sign. One that the code began itself says so.
+// has to sign. One that the code began itself says so. An append asks the
+// database whether the log waits for a hand-back.
 func TestARecoveryThatAnAdminSignedNeedsNoSignature(t *testing.T) {
-	net := newTestConfigLogActivationNet(t)
-	owner := net.Owner()
-	key := net.RecoveryKey(owner.MemberId, "owner")
-	memberB := net.AdmitMember(owner, "admin b", bridge.MemberRole_MEMBER_ROLE_MEMBER)
-	memberC := net.AdmitMember(owner, "admin c", bridge.MemberRole_MEMBER_ROLE_MEMBER)
-	adminB, adminC := net.Device("admin b laptop", memberB), net.Device("admin c laptop", memberC)
-	net.AdmitDevice(owner, adminB, uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED))
-	net.AdmitDevice(owner, adminC, uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED))
-	net.MustLand(net.Sign(owner, bridge.SignedType_SIGNED_ADMIN_SET, net.AdminSet([]sidecar.Id{owner.MemberId}, []sidecar.Id{memberB, memberC}, 0)))
-	signedByTwo := func(first *sidecartest.AdmissionDevice, second *sidecartest.AdmissionDevice, signedType bridge.SignedType, body proto.Message) {
-		t.Helper()
-		proposalId, _ := net.Propose(first, signedType, body)
-		if verdict := net.MustLand(net.Sign(second, bridge.SignedType_SIGNED_AUTHORITY_COSIGN, net.Cosign(proposalId))); !verdict.Completed() {
-			t.Fatalf("two signatures did not complete the %s", signedType)
+	server.DefaultTestEnv().Run(t, func(_ testing.TB) {
+		net := newTestConfigLogActivationNet(t)
+		owner := net.Owner()
+		key := net.RecoveryKey(owner.MemberId, "owner")
+		memberB := net.AdmitMember(owner, "admin b", bridge.MemberRole_MEMBER_ROLE_MEMBER)
+		memberC := net.AdmitMember(owner, "admin c", bridge.MemberRole_MEMBER_ROLE_MEMBER)
+		adminB, adminC := net.Device("admin b laptop", memberB), net.Device("admin c laptop", memberC)
+		net.AdmitDevice(owner, adminB, uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED))
+		net.AdmitDevice(owner, adminC, uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED))
+		net.MustLand(net.Sign(owner, bridge.SignedType_SIGNED_ADMIN_SET, net.AdminSet([]sidecar.Id{owner.MemberId}, []sidecar.Id{memberB, memberC}, 0)))
+		signedByTwo := func(first *sidecartest.AdmissionDevice, second *sidecartest.AdmissionDevice, signedType bridge.SignedType, body proto.Message) {
+			t.Helper()
+			proposalId, _ := net.Propose(first, signedType, body)
+			if verdict := net.MustLand(net.Sign(second, bridge.SignedType_SIGNED_AUTHORITY_COSIGN, net.Cosign(proposalId))); !verdict.Completed() {
+				t.Fatalf("two signatures did not complete the %s", signedType)
+			}
 		}
-	}
-	codeN := net.Tip().GetVersion() + 1
-	signedByTwo(owner, adminB, bridge.SignedType_SIGNED_RECOVERY_BIND, net.RecoveryBind(key))
-	signedByTwo(adminB, adminC, bridge.SignedType_SIGNED_SIDECAR_REVOKE, net.Revocation(owner, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_COMPROMISE, codeN))
+		codeN := net.Tip().GetVersion() + 1
+		signedByTwo(owner, adminB, bridge.SignedType_SIGNED_RECOVERY_BIND, net.RecoveryBind(key))
+		signedByTwo(adminB, adminC, bridge.SignedType_SIGNED_SIDECAR_REVOKE, net.Revocation(owner, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_COMPROMISE, codeN))
 
-	signedId, _ := net.Propose(adminB, bridge.SignedType_SIGNED_SIDECAR_ADMIT, net.Admission(net.Device("owner tablet", owner.MemberId), nil, false, 0, 0))
-	net.MustLand(net.SignByRecovery(key, bridge.SignedType_SIGNED_AUTHORITY_COSIGN, net.Cosign(signedId)))
-	unsignedId := net.ProposeByRecovery(key, net.Device("owner phone", owner.MemberId))
+		signedId, _ := net.Propose(adminB, bridge.SignedType_SIGNED_SIDECAR_ADMIT, net.Admission(net.Device("owner tablet", owner.MemberId), nil, false, 0, 0))
+		net.MustLand(net.SignByRecovery(key, bridge.SignedType_SIGNED_AUTHORITY_COSIGN, net.Cosign(signedId)))
+		unsignedId := net.ProposeByRecovery(key, net.Device("owner phone", owner.MemberId))
 
-	read, err := net.sequencer.readConfigLogEffects(net.Context(), server.Id(net.NetworkId()), 1024)
-	if err != nil {
-		t.Fatal(err)
-	}
-	needsSignature := map[string]bool{}
-	for _, effect := range read.effects {
-		if recovery := effect.ownerRecovery; recovery != nil {
-			connect.AssertEqual(t, recovery.memberId, server.Id(owner.MemberId))
-			needsSignature[string(recovery.proposalId)] = recovery.notice.NeedsSignature
+		read, err := net.sequencer.readConfigLogEffects(net.Context(), server.Id(net.NetworkId()), 1024)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	connect.AssertEqual(t, needsSignature, map[string]bool{string(signedId): false, string(unsignedId): true})
+		needsSignature := map[string]bool{}
+		for _, effect := range read.effects {
+			if recovery := effect.ownerRecovery; recovery != nil {
+				connect.AssertEqual(t, recovery.memberId, server.Id(owner.MemberId))
+				needsSignature[string(recovery.proposalId)] = recovery.notice.NeedsSignature
+			}
+		}
+		connect.AssertEqual(t, needsSignature, map[string]bool{string(signedId): false, string(unsignedId): true})
+	})
 }
 
 // A log whose entries are first applied when the recovery's window is over, one moved here or brought back late, owes

@@ -304,7 +304,9 @@ func TestSmtpApiGateAnswersACommunityNetworkOnMembership(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		now := server.NowUtc()
-		networkId, sidecarId := testSmtpGateNetwork(t, ctx), server.NewId()
+		// a new network, whose log api does not hold
+		networkId, sidecarId := server.NewId(), server.NewId()
+		Testing_CreateNetwork(ctx, networkId, "smtpgate"+strings.ReplaceAll(networkId.String(), "-", "")[:12], server.NewId())
 		states := sidecartest.NewFakeAclContractStates()
 		gate := SmtpApiGateOf(states)
 		requireBoth := func(when string) {

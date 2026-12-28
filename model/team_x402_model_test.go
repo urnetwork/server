@@ -40,14 +40,15 @@ func testingTeamX402AgentOnly(networkIds ...server.Id) func() {
 	})
 }
 
-// Grants a month as main's x402 grant does: under the network's payment lock,
+// Grants a month as main's x402 grant does: under the network's payment lock, in
+// a ReadCommitted transaction, which settles the Pro days that the Team covers,
 // then the tier refreshed after commit.
 func testingGrantTeamX402Month(t testing.TB, ctx context.Context, networkId server.Id, transactionId string, now time.Time) (start time.Time, end time.Time, returnErr error) {
 	t.Helper()
 	server.Tx(ctx, func(tx server.PgTx) {
 		server.Raise(LockPaymentNetworkInTx(tx, ctx, networkId))
 		start, end, returnErr = GrantTeamX402MonthInTx(ctx, tx, networkId, transactionId, GetTeamX402Prices(), UsdToNanoCents(10), now)
-	})
+	}, server.TxReadCommitted)
 	UpdateProNetwork(ctx, networkId)
 	return
 }
@@ -57,7 +58,7 @@ func testingGrantTeamX402Seat(t testing.TB, ctx context.Context, networkId serve
 	server.Tx(ctx, func(tx server.PgTx) {
 		server.Raise(LockPaymentNetworkInTx(tx, ctx, networkId))
 		_, _, returnErr = GrantTeamX402SeatInTx(ctx, tx, networkId, transactionId, now)
-	})
+	}, server.TxReadCommitted)
 	return
 }
 

@@ -121,8 +121,8 @@ var proSidecarEveryTier = []NetworkTier{NetworkTierFree, NetworkTierPro, Network
 // What a key reads when pro.yml gives it nothing usable.
 func proSidecarUnusableReading(limitKey string) int64 {
 	switch limitKey {
-	case "sidecar_clients":
-		// it limits nothing any more, whatever the file says (owner decision 1515)
+	case "sidecar_clients", "top_level_client_limit":
+		// they limit nothing any more, whatever the file says (owner decisions 1515 and 1530)
 		return -1
 	case "evs_closure_bytes_floor", "evs_closure_bytes_per_day":
 		return 1088 * Kib

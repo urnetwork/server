@@ -288,14 +288,17 @@ func testAbuseAccessLogKinds(ctx context.Context, caseId *server.Id) (kinds []st
 	return
 }
 
-// A production holds a section for each allowlist entry, the network's account, identity and case among them, an
-// unavailable section saying why, and the push history once a source is installed; its read is logged before
-// anything is read, a failed log producing nothing; and no canary reaches the file.
+// A production of a network whose log api holds has a section for each allowlist entry, the network's account, identity
+// and case among them, an unavailable section saying why, and the push history once a source is installed; its read is
+// logged before anything is read, a failed log producing nothing; and no canary reaches the file.
 func TestProduceLegalRequestExportsAndLogs(t *testing.T) {
 	requireLegalHoldTables(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		world := newTestProductionWorld(t, ctx)
+		if err := Testing_HoldNetworkLog(ctx, world.networkId); err != nil {
+			t.Fatal(err)
+		}
 		request := world.signedRequest(t, ctx, false)
 		reader, err := NewAbuseReader(server.NewId(), DefaultAbuseSettings())
 		if err != nil {
@@ -351,7 +354,7 @@ func TestProduceLegalRequestExportsAndLogs(t *testing.T) {
 				t.Errorf("%s: %+v", name, section)
 			}
 		}
-		// Community's rules are off by default, so a free network is no Community network and sock-1 is not reached
+		// api holds the network's log, so the network does not keep its own storage and sock-1 is not reached
 		if section := testProductionSection(t, production, "socket_registrations"); section.State != AbuseProductionStateNotReached || section.Reason == "" || len(section.Records) != 0 {
 			t.Errorf("socket_registrations: %+v", section)
 		}

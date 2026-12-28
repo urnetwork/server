@@ -90,15 +90,16 @@ func TestDnsMtaStsUnverifiedNetworkPublishesNone(t *testing.T) {
 	})
 }
 
-// The refresh that verifies a network with mail on publishes _mta-sts, in one journal row holding only it and its
-// copy (QD-1190), after which the zone serves DNS-M8-01's set; a refresh with nothing changed writes nothing; and
-// the refresh after the verification is cleared takes the record and its copy away in one row, the rest of the set
-// standing. Until a refresh, the zone's set moves only at a write.
+// The refresh that verifies a network with mail on, its log at api, publishes _mta-sts, in one journal row holding
+// only it and its copy (QD-1190), after which the zone serves DNS-M8-01's set; a refresh with nothing changed writes
+// nothing; and the refresh after the verification is cleared takes the record and its copy away in one row, the rest
+// of the set standing. Until a refresh, the zone's set moves only at a write.
 func TestDnsMtaStsFollowsVerificationAtTheRefresh(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
 		networkId, adminUserId, apex := testDnsUnverifiedNetwork(t, ctx, root)
+		testDnsHoldLog(t, ctx, networkId)
 		if _, err := DnsSetMailRecords(ctx, networkId, root, true); err != nil {
 			t.Fatal(err)
 		}
@@ -156,14 +157,15 @@ func TestDnsMtaStsFollowsVerificationAtTheRefresh(t *testing.T) {
 	})
 }
 
-// A network verified when mail goes on publishes _mta-sts in the enable's own write, as DNS-M8-01 wrote it: the
-// id of exactly the policy its receivers serve for its mail host; its refresh then has nothing to change, and a
-// zone with mail off holds none however the network stands.
+// A network whose log api holds, verified when mail goes on, publishes _mta-sts in the enable's own write, as
+// DNS-M8-01 wrote it: the id of exactly the policy its receivers serve for its mail host; its refresh then has
+// nothing to change, and a zone with mail off holds none however the network stands.
 func TestDnsMtaStsVerifiedNetworkAsDnsM801Wrote(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
 		networkId, adminUserId, apex := testDnsUnverifiedNetwork(t, ctx, root)
+		testDnsHoldLog(t, ctx, networkId)
 		testAddSsoAuth(t, ctx, adminUserId, AuthTypeGoogle)
 		if _, err := EnsureNetworkZone(ctx, networkId, root); err != nil {
 			t.Fatal(err)

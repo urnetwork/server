@@ -84,8 +84,9 @@ func TestRefusalsOfferAnAgentNoUrPro(t *testing.T) {
 }
 
 // Where the sources offer UR Pro in a refusal, an agent has a text: the literal
-// sets agentMessage, or its message is planRefusalMessage's. A refusal added
-// without one fails here.
+// sets agentMessage, or its message is planRefusalMessage's, and where the
+// message is assigned to a refusal made before, its agentMessage is too, beside
+// it. A refusal added without one fails here.
 func TestEveryRefusalThatOffersUrProHasAnAgentText(t *testing.T) {
 	entries, err := os.ReadDir(".")
 	connect.AssertEqual(t, err, nil)
@@ -98,6 +99,12 @@ func TestEveryRefusalThatOffersUrProHasAnAgentText(t *testing.T) {
 		file, err := parser.ParseFile(fileSet, entry.Name(), nil, 0)
 		connect.AssertEqual(t, err, nil)
 		ast.Inspect(file, func(node ast.Node) bool {
+			for _, assigned := range assignedUrProOffers(node) {
+				offers += 1
+				if !assigned.agentText {
+					t.Errorf("%s offers UR Pro in a refusal with no text for an agent", fileSet.Position(assigned.pos))
+				}
+			}
 			literal, ok := node.(*ast.CompositeLit)
 			if !ok {
 				return true
@@ -127,11 +134,65 @@ func TestEveryRefusalThatOffersUrProHasAnAgentText(t *testing.T) {
 			return true
 		})
 	}
-	// the literals found today; the cap's and the rate's texts are built
+	// the literals found today and the limit of devices, whose message is
+	// assigned; the cap's and the rate's texts are built
 	// (TestRefusalsOfferAnAgentNoUrPro)
 	if offers < 9 {
 		t.Fatalf("found %d refusals that offer UR Pro, want at least 9: the check reads nothing", offers)
 	}
+}
+
+// A Message that offers UR Pro, assigned to a refusal, and whether the same
+// statements assign that refusal an agentMessage.
+type assignedUrProOffer struct {
+	pos       token.Pos
+	agentText bool
+}
+
+// The offers assigned in node's own statements, where it is a list of them.
+func assignedUrProOffers(node ast.Node) (offers []assignedUrProOffer) {
+	var statements []ast.Stmt
+	switch node := node.(type) {
+	case *ast.BlockStmt:
+		statements = node.List
+	case *ast.CaseClause:
+		statements = node.Body
+	case *ast.CommClause:
+		statements = node.Body
+	default:
+		return
+	}
+	// the refusal's name to its offer
+	offersByName := map[string]token.Pos{}
+	agentTexts := map[string]bool{}
+	for _, statement := range statements {
+		assign, ok := statement.(*ast.AssignStmt)
+		if !ok || len(assign.Lhs) != len(assign.Rhs) {
+			continue
+		}
+		for i, left := range assign.Lhs {
+			field, ok := left.(*ast.SelectorExpr)
+			if !ok {
+				continue
+			}
+			refusal, ok := field.X.(*ast.Ident)
+			if !ok {
+				continue
+			}
+			switch field.Sel.Name {
+			case "Message":
+				if refusalTextOffersUrPro(assign.Rhs[i]) {
+					offersByName[refusal.Name] = assign.Pos()
+				}
+			case "agentMessage":
+				agentTexts[refusal.Name] = true
+			}
+		}
+	}
+	for name, pos := range offersByName {
+		offers = append(offers, assignedUrProOffer{pos: pos, agentText: agentTexts[name]})
+	}
+	return
 }
 
 func refusalTextOffersUrPro(expr ast.Expr) (offers bool) {

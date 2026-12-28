@@ -169,7 +169,7 @@ func TestSyncDnsEdgeZonesServesATeamScopesEdgeAndMail(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
-		networkId, apex := testDnsNetwork(t, ctx, root)
+		networkId, apex := testDnsHostedNetwork(t, ctx, root)
 		if _, err := DnsSetMailRecords(ctx, networkId, root, true); err != nil {
 			t.Fatal(err)
 		}
@@ -242,6 +242,7 @@ func TestSyncDnsEdgeZonesDrawsTheZoneAtAScopesFirstPublish(t *testing.T) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
 		networkId := testDnsEdgeNetwork(ctx)
+		testDnsHoldLog(t, ctx, networkId)
 		scopes := []string{"eng"}
 		synced, err := SyncDnsEdgeZones(ctx, networkId, root, testDnsEdgeZoneGrants(scopes))
 		if err != nil || synced.WriteCount != 0 {
@@ -366,7 +367,8 @@ func testDnsEdgePublishRule(host string, port string, expires time.Time) *protoc
 	return rule
 }
 
-// A network of the config log suite's over a fake cluster, with its network row, and a sequencer on its clock.
+// A network of the config log suite's over a fake cluster, with its network row and its log held at api, and a sequencer
+// on its clock.
 func testDnsEdgeLogWorld(t testing.TB, ctx context.Context) (*sidecartest.ConfigLogSuiteWorld, server.Id, *ConfigLogSequencer) {
 	t.Helper()
 	blobs := sidecartest.NewFakeBlobs(sidecartest.NewFakeClock(sidecartest.DefaultClockStart()), sidecartest.NewFaultQueue(), nil, sidecartest.DefaultFakeBlobsSettings())
@@ -377,6 +379,7 @@ func testDnsEdgeLogWorld(t testing.TB, ctx context.Context) (*sidecartest.Config
 	world := sidecartest.NewConfigLogSuiteWorld(ctx, cluster)
 	networkId := server.Id(world.NetworkId())
 	Testing_CreateNetwork(ctx, networkId, "edge-"+strings.ReplaceAll(networkId.String()[24:], "-", ""), server.NewId())
+	testDnsHoldLog(t, ctx, networkId)
 	settings := DefaultConfigLogSettings()
 	settings.Clock = world.Clock()
 	return world, networkId, NewConfigLogSequencer(cluster, settings, nil)
@@ -474,6 +477,7 @@ func TestSyncDnsEdgeZonesReachACertifiedAlias(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		world, name := newTestDnsAliasWorld(t, ctx, sidecar.AbuseStandingStandard, true)
+		testDnsHoldLog(t, ctx, world.networkId)
 		if _, err := DnsSetMailRecords(ctx, world.networkId, world.root, true); err != nil {
 			t.Fatal(err)
 		}
