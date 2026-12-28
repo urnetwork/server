@@ -44,6 +44,7 @@ func TestProxyReleaseEndsOnlyOnesOwnInATeam(t *testing.T) {
 			t.Fatalf("team-create: %v %+v", err, created)
 		}
 		teamNetworkId, memberUserId := *created.NetworkId, server.NewId()
+		model.Testing_CreateNetwork(ctx, server.NewId(), teamName+"-member", memberUserId)
 		server.Tx(ctx, func(tx server.PgTx) {
 			_, err := model.AddNetworkMemberInTx(ctx, tx, &model.AddNetworkMemberArgs{NetworkId: teamNetworkId, UserId: memberUserId, Role: model.NetworkMemberRoleMember})
 			server.Raise(err)

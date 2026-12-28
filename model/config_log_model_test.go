@@ -532,10 +532,16 @@ func TestConfigLogSequencesRepoPrefixRulesAsReadersJudgeThem(t *testing.T) {
 		t.Errorf("the refusal past the limit names no limit: %v", refused.Err)
 	}
 
-	// a gate reading the log as the store holds it, the rules on as api's, holds the rows api's verifier folded
+	// a gate reading the log as the store holds it, to its tip, the rules on as api's, holds the rows api's verifier folded
 	read, err := sequencer.Read(ctx, networkId, 0)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for page := read; page.More; {
+		if page, err = sequencer.Read(ctx, networkId, uint64(len(read.Entries))); err != nil || len(page.Entries) == 0 {
+			t.Fatalf("the log after entry %d: %v", len(read.Entries), err)
+		}
+		read.Entries = append(read.Entries, page.Entries...)
 	}
 	gateSettings := sidecar.DefaultConfigLogSettings()
 	gate, err := sidecar.NewConfigLogRowsOnly(gateSettings, read.SignedGenesis)

@@ -86,6 +86,11 @@ func newScimFixture(t testing.TB, label string) *scimFixture {
 		tierOn:        true,
 		settings:      DefaultScimSettings(),
 	}
+	// the team's plan, whose seats let in at once whoever joins
+	server.Tx(ctx, func(tx server.PgTx) {
+		_, err := model.AddTeamGrantInTx(ctx, tx, self.teamNetworkId, self.now.Add(-time.Hour), self.now.Add(365*24*time.Hour), 0)
+		server.Raise(err)
+	})
 	self.owner = model.GetNetworkMemberOfUser(ctx, self.teamNetworkId, ownerUserId)
 	ownerMemberId := self.owner.MemberId
 	self.ownerSession = session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: self.teamNetworkId, UserId: ownerUserId, MemberId: &ownerMemberId})

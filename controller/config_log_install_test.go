@@ -15,8 +15,8 @@ import (
 	"github.com/urnetwork/server/task"
 )
 
-// An empty network can distinguish its first bootstrap from an unavailable
-// sequencer. Closing the host withdraws the log again.
+// A network whose log our servers hold and that is empty can distinguish its
+// first bootstrap from an unavailable sequencer. Closing the host withdraws the log again.
 func TestApiProjectionOwnsAnEmptyNetworksLog(t *testing.T) {
 	server.DefaultTestEnv().Start(t)
 	host := sidecartest.NewFakeHost(t.Context(), nil, nil, nil, nil).ServiceHost()
@@ -26,7 +26,9 @@ func TestApiProjectionOwnsAnEmptyNetworksLog(t *testing.T) {
 	}
 	client := session.NewLocalClientSession(t.Context(), "", nil)
 	defer client.Cancel()
-	client.ByJwt = session.NewByJwt(server.NewId(), server.NewId(), "test", false, false)
+	networkId := server.NewId()
+	holdTestNetworkLog(t, t.Context(), networkId)
+	client.ByJwt = session.NewByJwt(networkId, server.NewId(), "test", false, false)
 	projection, err := NetworkConfigProjection(&NetworkConfigProjectionArgs{}, client)
 	closeViews()
 	if err != nil || projection == nil || len(projection.Genesis) != 0 || len(projection.Entries) != 0 || projection.More || projection.Tip != nil {
