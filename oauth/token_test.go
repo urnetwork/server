@@ -169,8 +169,22 @@ func TestScopeHelpers(t *testing.T) {
 
 	// the resource metadata must not advertise offline_access, per the mcp spec
 	connect.AssertEqual(t, HasScope(McpResourceScopes(), ScopeOfflineAccess), false)
-	// it advertises the scopes of the tools it lists, and no other
-	connect.AssertEqual(t, FormatScope(McpResourceScopes()), "mcp:read mcp:fetch")
+}
+
+// The resource names the scopes of the tools it lists, and no other: the
+// enclave's exactly while the catalog is, whose tools need it (sidecar
+// DESIGN-MCP.md §51.4). A client that registered none and asks for none is
+// granted the same ones, with a refresh token.
+func TestMcpResourceNamesTheScopesOfTheListedTools(t *testing.T) {
+	defer Testing_SetIssuer("https://issuer.scopes.example")()
+	for listed, want := range map[bool]string{false: "mcp:read mcp:fetch", true: "mcp:read mcp:fetch mcp:enclave"} {
+		restore := Testing_SetMcpCatalogListed(listed)
+		connect.AssertEqual(t, FormatScope(McpResourceScopes()), want)
+		connect.AssertEqual(t, FormatScope(McpProtectedResourceMetadata(testResource).ScopesSupported), want)
+		connect.AssertEqual(t, FormatScope((&Client{}).DefaultScopes()), want+" offline_access")
+		connect.AssertEqual(t, FormatScope((&Client{Scopes: []string{ScopeMcpRead}}).DefaultScopes()), "mcp:read")
+		restore()
+	}
 }
 
 // Parses with the ByJwt key set, to prove the oauth key set is disjoint.
