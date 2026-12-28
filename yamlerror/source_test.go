@@ -70,7 +70,6 @@ var yamlDecodeSources = map[string]struct {
 	"platformauth/platformauth.go":                {2, ownText},
 	"provider_payout_transition.go":               {1, publicFile},
 	"services_lb_inventory.go":                    {2, namesTheLine},
-	"st_native_fee_denomination.go":               {2, publicFile},
 	"st_operator_gas_policy.go":                   {1, publicFile},
 	"test_env_child.go":                           {2, ownText},
 	"usagearchivectl/main.go":                     {1, namesTheLine},
