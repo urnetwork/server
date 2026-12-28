@@ -13,7 +13,9 @@ import (
 // Refuses the process every socket of the network, whatever would open one: a
 // carrier in any mode, a resolver, a connection to a peer. "Permission denied" is
 // what such a caller reads. The unix sockets to the test's process stay. The rule
-// is the system's, holds for every thread and lasts as long as the process.
+// is the system's, holds for every thread and lasts as long as the process. It
+// refuses only the making of sockets: one that the test's process hands over
+// (ReceiveSocket) could still be connected elsewhere, which nothing in the program does.
 func refuseNetworkSockets(string) error {
 	// where a call's number and the low half of its first argument are
 	// (struct seccomp_data)

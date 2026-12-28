@@ -15,6 +15,9 @@ const (
 	// A dial's bytes wait in the emulated link, not in the socket behind it:
 	// the least that keeps a full segment moving.
 	DialBufferByteCount = 16 * 1024
+	// What the device sends waits in its own socket, where it sees it, and not on
+	// the way to the emulated link: the least that keeps a fast line full.
+	DialSendBufferByteCount = 4 * 1024
 )
 
 // Sources names the commits the program is built from, for the log of the test:
@@ -27,19 +30,15 @@ type Hello struct {
 	// a dial's
 	Network string `json:"network,omitempty"`
 	Address string `json:"address,omitempty"`
-	// with KindSent: the dial's own address, beside the one it reached
-	LocalAddress string `json:"local_address,omitempty"`
 }
 
 const (
 	KindControl = "control"
 	KindPackets = "packets"
 	KindDial    = "dial"
-	// What of a dial's bytes has left the phone: a big-endian uint32 each time
-	// that more has, which wraps as the packets' numbers do.
-	KindSent = "sent"
 )
 
+// The answer to a dial. Without an error, the socket that carries it follows (SendSocket).
 type DialResult struct {
 	Error         string `json:"error,omitempty"`
 	LocalAddress  string `json:"local_address,omitempty"`

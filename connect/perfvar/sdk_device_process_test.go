@@ -16,8 +16,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	clientconnect "github.com/urnetwork/connect"
 	"github.com/urnetwork/server/connect/perfvardevice"
@@ -215,9 +218,6 @@ func (self *sdkDeviceProcess) serve(connection net.Conn, controls chan<- net.Con
 	case perfvardevice.KindDial:
 		defer self.disown(connection)
 		self.serveDial(connection, &hello)
-	case perfvardevice.KindSent:
-		defer self.disown(connection)
-		self.serveSent(connection, &hello)
 	default:
 		self.disown(connection)
 	}
@@ -246,52 +246,105 @@ func (self *sdkDeviceProcess) serveDial(connection net.Conn, hello *perfvardevic
 		return
 	}
 	defer upstream.Close()
-	if err := connection.(*net.UnixConn).SetWriteBuffer(perfvardevice.DialBufferByteCount); err != nil {
+	localAddress, remoteAddress := upstream.LocalAddr().String(), upstream.RemoteAddr().String()
+	sent := self.sockets.sent(localAddress, remoteAddress)
+	if sent == nil {
+		_ = perfvardevice.WriteLine(connection, &perfvardevice.DialResult{Error: fmt.Sprintf("the harness did not see a %s dial from %s to %s begin", hello.Network, localAddress, remoteAddress)})
 		return
 	}
-	if err := perfvardevice.WriteLine(connection, &perfvardevice.DialResult{
-		LocalAddress: upstream.LocalAddr().String(), RemoteAddress: upstream.RemoteAddr().String()}); err != nil {
+	socket, deviceSocket, err := newSdkDeviceDialSockets(self.ctx)
+	if err != nil {
+		_ = perfvardevice.WriteLine(connection, &perfvardevice.DialResult{Error: err.Error()})
 		return
 	}
-	// either end closes both, as a carrier's socket does
+	defer socket.Close()
+	err = perfvardevice.WriteLine(connection, &perfvardevice.DialResult{LocalAddress: localAddress, RemoteAddress: remoteAddress})
+	if err == nil {
+		err = perfvardevice.SendSocket(connection, deviceSocket.(*net.TCPConn))
+	}
+	deviceSocket.Close()
+	if err != nil {
+		return
+	}
+	// either end closes both, as a carrier's socket does, and so does the end of
+	// the device's process
+	defer context.AfterFunc(dialCtx, func() {
+		socket.Close()
+		upstream.Close()
+	})()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		_, _ = io.CopyBuffer(struct{ io.Writer }{upstream}, struct{ io.Reader }{connection}, make([]byte, perfvardevice.DialBufferByteCount))
-		upstream.Close()
+		defer cancelDial()
+		carrySdkDeviceDial(dialCtx, upstream, socket, sent)
 	}()
-	_, _ = io.CopyBuffer(struct{ io.Writer }{connection}, struct{ io.Reader }{upstream}, make([]byte, perfvardevice.DialBufferByteCount))
-	connection.Close()
+	_, _ = io.CopyBuffer(struct{ io.Writer }{socket}, struct{ io.Reader }{upstream}, make([]byte, perfvardevice.DialBufferByteCount))
+	cancelDial()
 	<-done
 }
 
-// Tells the device's process what of one of its dials has left the phone, at once
-// each time that more has, until the process closes the dial.
-func (self *sdkDeviceProcess) serveSent(connection net.Conn, hello *perfvardevice.Hello) {
-	sent := self.sockets.sent(hello.LocalAddress, hello.Address)
-	if sent == nil {
-		fmt.Fprintf(os.Stderr, "the harness did not see the dial from %s to %s begin\n", hello.LocalAddress, hello.Address)
-		return
-	}
-	ctx, cancel := context.WithCancel(self.ctx)
-	defer cancel()
-	go func() {
-		defer cancel()
-		var b [1]byte
-		_, _ = connection.Read(b[:])
-	}()
-	var byteCount [4]byte
+// Carries what the device sends on a dial. It takes nothing from the device's socket
+// before the last that it took has left the phone, so what waits, waits in that socket,
+// as on a phone.
+func carrySdkDeviceDial(ctx context.Context, upstream net.Conn, socket net.Conn, sent *sdkDeviceSocketSent) {
+	b := make([]byte, perfvardevice.DialSendBufferByteCount)
+	nextNumber := sent.firstNumber
 	for {
-		select {
-		case <-ctx.Done():
+		n, err := socket.Read(b)
+		if err != nil {
 			return
-		case <-sent.more:
 		}
-		binary.BigEndian.PutUint32(byteCount[:], sent.nextNumber.Load()-sent.firstNumber)
-		if _, err := connection.Write(byteCount[:]); err != nil {
+		if _, err := upstream.Write(b[:n]); err != nil {
 			return
+		}
+		nextNumber += uint32(n)
+		for 0 < int32(nextNumber-sent.nextNumber.Load()) {
+			select {
+			case <-ctx.Done():
+				return
+			case <-sent.more:
+			}
 		}
 	}
+}
+
+// The two ends of a dial between the test's process and the device's, which gets the
+// second: TCP sockets of the system over loopback, with a network's segments. Loopback's own
+// are so large that the system would give the device's socket a far larger send buffer than
+// a phone's has.
+func newSdkDeviceDialSockets(ctx context.Context) (socket net.Conn, deviceSocket net.Conn, err error) {
+	const segmentByteCount = 1448
+	sizes := func(receiveByteCount int) func(string, string, syscall.RawConn) error {
+		return func(_ string, _ string, raw syscall.RawConn) (err error) {
+			controlErr := raw.Control(func(fd uintptr) {
+				err = errors.Join(unix.SetsockoptInt(int(fd), unix.SOL_SOCKET, unix.SO_RCVBUF, receiveByteCount),
+					unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_MAXSEG, segmentByteCount))
+			})
+			return errors.Join(controlErr, err)
+		}
+	}
+	// what it accepts has its buffer
+	listen := net.ListenConfig{Control: sizes(perfvardevice.DialSendBufferByteCount)}
+	listen.SetMultipathTCP(false)
+	listener, err := listen.Listen(ctx, "tcp4", "127.0.0.1:0")
+	if err != nil {
+		return nil, nil, err
+	}
+	defer listener.Close()
+	dialer := net.Dialer{Control: sizes(perfvardevice.DialBufferByteCount)}
+	deviceSocket, err = dialer.DialContext(ctx, "tcp4", listener.Addr().String())
+	if err != nil {
+		return nil, nil, err
+	}
+	socket, err = listener.Accept()
+	if err == nil {
+		if err = socket.(*net.TCPConn).SetWriteBuffer(perfvardevice.DialBufferByteCount); err == nil {
+			return socket, deviceSocket, nil
+		}
+		socket.Close()
+	}
+	deviceSocket.Close()
+	return nil, nil, err
 }
 
 // The application's packets, from its tun to the device and back.

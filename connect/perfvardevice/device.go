@@ -13,8 +13,8 @@
 //   - the control: the device's configuration, then the readings of each page;
 //   - the application's packets, in SendPacketBatch's framing, both ways;
 //   - each of the device's dials to the platform and its API, which the test's
-//     process makes from the device's emulated access interface;
-//   - for each of them over TCP, what of it has left that interface.
+//     process makes from the device's emulated access interface. It answers with
+//     a TCP socket of the system, whose other end it holds.
 //
 // The program opens no socket but these: on Linux the system refuses it every
 // socket of the network (refuseNetworkSockets).
@@ -24,7 +24,6 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -52,11 +51,12 @@ const (
 )
 
 // The packet tunnel's memory on iOS: the Go limit its app sets, and the policy
-// the sdk gives an iOS device (sdk applyIosDeviceLocalSettings). Missing here is
-// what only a phone runs: the brake's thresholds on iOS's own count of the
-// process's memory, the collection after 15 quiet seconds (sdk idle_memory.go),
-// and the limit on the apps' packets that the device holds (sdk
-// mobile_packet_pressure.go).
+// the sdk gives an iOS device (sdk applyIosDeviceLocalSettings). What else a phone
+// runs is on as well (sdk SetPhoneRuntimeForTesting): the collection after 15 quiet
+// seconds (sdk idle_memory.go) and the limit on the apps' packets that the device
+// holds (sdk mobile_packet_pressure.go). Missing here are the brake's thresholds on
+// iOS's own count of the process's memory, and how many addresses and names the
+// device keeps of a block action and of a dns lookup.
 const (
 	iosPacketTunnelSoftLimitByteCount    = 32 * 1024 * 1024
 	iosPacketTunnelReserveByteCount      = 14 * 1024 * 1024
@@ -67,80 +67,17 @@ const (
 	iosPacketTunnelGcPercent = 25
 )
 
-// A dial made by the test's process.
+// A dial made by the test's process, which the program has through a TCP socket of the
+// system (ReceiveSocket): what connect asks of such a socket and sets on it, it asks and
+// sets here too (connect.TcpSocketRoom). The addresses are the dial's own.
 type dialConn struct {
 	net.Conn
 	localAddress  net.Addr
 	remoteAddress net.Addr
-	// nil for datagrams
-	room *dialRoom
 }
 
-// The room in a dial's emulated socket. An H1 connection takes a message only
-// once its socket holds little that it has not sent (connect.TcpSocketRoom), and
-// it can ask only a socket of the system. So a dial's write waits in its place,
-// by the same limit. All that was written and has not left the phone counts, also
-// what is on its way to the test's process, which says what has left.
-type dialRoom struct {
-	sent            net.Conn
-	unsentByteCount int32
-
-	// one write at a time, as a socket takes them
-	stateLock        sync.Mutex
-	writtenByteCount uint32
-	sentByteCount    uint32
-	read             [4096]byte
-}
-
-// Waits for room, at most until the write's deadline or the end of the dial.
-func (self *dialRoom) wait() error {
-	for self.unsentByteCount <= int32(self.writtenByteCount-self.sentByteCount) {
-		n, err := self.sent.Read(self.read[:])
-		if err != nil {
-			return err
-		}
-		if n%4 != 0 {
-			return fmt.Errorf("%d bytes do not say what a dial has sent", n)
-		}
-		// the newest is the last
-		self.sentByteCount = binary.BigEndian.Uint32(self.read[n-4 : n])
-	}
-	return nil
-}
-
-func (self *dialConn) Write(b []byte) (int, error) {
-	if self.room == nil {
-		return self.Conn.Write(b)
-	}
-	self.room.stateLock.Lock()
-	defer self.room.stateLock.Unlock()
-	if err := self.room.wait(); err != nil {
-		return 0, err
-	}
-	n, err := self.Conn.Write(b)
-	self.room.writtenByteCount += uint32(n)
-	return n, err
-}
-
-func (self *dialConn) SetDeadline(deadline time.Time) error {
-	return errors.Join(self.Conn.SetReadDeadline(deadline), self.SetWriteDeadline(deadline))
-}
-
-func (self *dialConn) SetWriteDeadline(deadline time.Time) error {
-	if self.room != nil {
-		if err := self.room.sent.SetReadDeadline(deadline); err != nil {
-			return err
-		}
-	}
-	return self.Conn.SetWriteDeadline(deadline)
-}
-
-func (self *dialConn) Close() error {
-	if self.room != nil {
-		self.room.sent.Close()
-	}
-	return self.Conn.Close()
-}
+// The system's socket, where connect looks for it.
+func (self *dialConn) NetConn() net.Conn { return self.Conn }
 
 func (self *dialConn) LocalAddr() net.Addr  { return self.localAddress }
 func (self *dialConn) RemoteAddr() net.Addr { return self.remoteAddress }
@@ -163,37 +100,29 @@ func dialThroughTest(ctx context.Context, socketPath string, network string, add
 		return nil, err
 	}
 	// a dial given up ends here and in the test's process
+	defer connection.Close()
 	stop := context.AfterFunc(ctx, func() { connection.Close() })
+	defer stop()
 	var result DialResult
-	err = ReadLine(connection, &result)
-	if !stop() && err == nil {
-		err = ctx.Err()
+	if err := ReadLine(connection, &result); err != nil {
+		return nil, errors.Join(ctx.Err(), err)
 	}
-	if err == nil && result.Error != "" {
-		err = errors.New(result.Error)
+	if result.Error != "" {
+		return nil, errors.New(result.Error)
 	}
-	var local, remote netip.AddrPort
-	if err == nil {
-		local, err = netip.ParseAddrPort(result.LocalAddress)
-	}
-	if err == nil {
-		remote, err = netip.ParseAddrPort(result.RemoteAddress)
-	}
-	if err == nil {
-		err = connection.(*net.UnixConn).SetWriteBuffer(DialBufferByteCount)
-	}
-	var room *dialRoom
-	if unsentByteCount := connect.DefaultPlatformTransportSettings().TcpSocketBuffer.UnsentByteCount; err == nil && 0 < unsentByteCount && strings.HasPrefix(network, "tcp") {
-		var sent net.Conn
-		if sent, err = openConn(ctx, socketPath, &Hello{Kind: KindSent, LocalAddress: result.LocalAddress, Address: result.RemoteAddress}); err == nil {
-			room = &dialRoom{sent: sent, unsentByteCount: int32(unsentByteCount)}
-		}
-	}
+	local, err := netip.ParseAddrPort(result.LocalAddress)
 	if err != nil {
-		connection.Close()
 		return nil, err
 	}
-	return &dialConn{Conn: connection, localAddress: net.TCPAddrFromAddrPort(local), remoteAddress: net.TCPAddrFromAddrPort(remote), room: room}, nil
+	remote, err := netip.ParseAddrPort(result.RemoteAddress)
+	if err != nil {
+		return nil, err
+	}
+	socket, err := ReceiveSocket(connection)
+	if err != nil {
+		return nil, errors.Join(ctx.Err(), err)
+	}
+	return &dialConn{Conn: socket, localAddress: net.TCPAddrFromAddrPort(local), remoteAddress: net.TCPAddrFromAddrPort(remote)}, nil
 }
 
 // The device's log, and the lines that say it drops new flows for its memory
@@ -295,6 +224,8 @@ func serve(ctx context.Context, socketPath string, control net.Conn, idleByteCou
 	settings := sdk.DefaultLowMemoryDeviceLocalSettings()
 	if config.IosMemory {
 		debug.SetGCPercent(iosPacketTunnelGcPercent)
+		// before the limit, which starts the collection
+		defer sdk.SetPhoneRuntimeForTesting(sdk.SetPhoneRuntimeForTesting(true))
 		sdk.SetMemoryLimit(iosPacketTunnelSoftLimitByteCount)
 		// built again under the limit, as the extension builds them
 		settings = sdk.DefaultLowMemoryDeviceLocalSettings()
