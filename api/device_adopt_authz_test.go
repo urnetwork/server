@@ -35,6 +35,8 @@ func TestARefusedClientReachesOnlyTheRoutesThatAdministerNothing(t *testing.T) {
 	setClientCredentialRefusesAdmin(t, func(ctx context.Context, byJwt *session.ByJwt) bool {
 		return *byJwt.ClientId == refusedClientId
 	})
+	// neither client is a child or minted admin_refused, whose refusal is stage 1's
+	setClientRefusesAdmin(t, func(ctx context.Context, networkId server.Id, clientId server.Id) bool { return false })
 
 	ungated := []routeAccess{routeAccessPublic, routeAccessClient, routeAccessOwnClient}
 	counts := map[routeAccess]int{}
