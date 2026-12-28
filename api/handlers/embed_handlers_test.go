@@ -170,11 +170,16 @@ func TestEmbedWireFieldNames(t *testing.T) {
 
 	assertJsonFieldNames(t, model.ServicesContactSalesArgs{}, []string{
 		"company",
+		"current_tools",
 		"email",
+		"inquiry_type",
+		"machine_locations",
 		"message",
 		"monthly_active_users",
 		"monthly_data_budget_byte_count",
 		"name",
+		"online_services",
+		"team_size",
 		"website",
 	})
 	assertJsonFieldNames(t, model.ServicesContactSalesResult{}, []string{"error", "request_id"})

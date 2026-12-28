@@ -208,7 +208,7 @@ func TestComputePaygoConcurrentWorkers(t *testing.T) {
 		}
 		older := *setup
 		older.SetupId = "cs_started_before_off"
-		if err := controller.ComputePaygoActivate(n.env, t3.ctx, n.settings, &older, setup.SetupId); err != controller.ErrComputePaygoArgs {
+		if err := controller.ComputePaygoActivate(n.env, t3.ctx, n.settings, &older, setup.SetupId); err != controller.ErrComputePaygoChanged {
 			t.Fatalf("checkout from before turn-off was accepted: %v", err)
 		}
 		n.spend(computeT3Usd(5))

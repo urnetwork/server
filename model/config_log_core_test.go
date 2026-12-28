@@ -19,6 +19,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 )
@@ -89,6 +90,7 @@ func testConfigLogEntryCreatesOutsideTheCore(t testing.TB, root string) []string
 }
 
 func TestConfigLogSequencerRunsTheSidecarCore(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	// the scan finds the core's own creates, so it would find one here
 	core := testConfigLogEntryCreatesOutsideTheCore(t, filepath.Join("..", "..", "sidecar"))
 	if !slices.ContainsFunc(core, func(path string) bool { return filepath.Base(path) == "storage_log.go" }) {

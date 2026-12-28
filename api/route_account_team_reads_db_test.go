@@ -296,6 +296,18 @@ func TestTeamSettingsThroughTheApiRoutes(t *testing.T) {
 			byJwts[role] = byJwt
 			never = append(never, userId.String(), byJwt.MemberId.String())
 		}
+		// each of them signed in on a device just now, as a team made before seats were sold counts them
+		for _, role := range roles {
+			deviceId, clientId := server.NewId(), server.NewId()
+			model.Testing_CreateDevice(ctx, teamId, deviceId, clientId, "phone", "settings")
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE network_client SET auth_time = $2 WHERE client_id = $1`, clientId, server.NowUtc()))
+				server.RaisePgResult(tx.Exec(ctx, `
+					INSERT INTO network_client_owner (client_id, owner_user_id, member_id) VALUES ($1, $2, $3)
+					ON CONFLICT (client_id) DO UPDATE SET owner_user_id = EXCLUDED.owner_user_id, member_id = EXCLUDED.member_id
+				`, clientId, byJwts[role].UserId, *byJwts[role].MemberId))
+			})
+		}
 
 		for _, role := range roles {
 			w := personal.serve(http.MethodGet, "/network/team-settings", "Bearer "+byJwts[role].Testing_Sign(), nil)

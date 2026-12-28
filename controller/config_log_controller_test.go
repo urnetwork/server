@@ -31,6 +31,16 @@ func configLogRefusal(err error) (int, string) {
 	return configLogError.Status, configLogError.Code
 }
 
+// A network whose log our servers hold, as api's routes ask before they take
+// base 1: these tests' networks are free, and a free network's log is on its
+// own devices.
+func holdTestNetworkLog(t testing.TB, ctx context.Context, networkId server.Id) {
+	t.Helper()
+	if err := model.Testing_HoldNetworkLog(ctx, networkId); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A sequencer on T2's fake first cluster, installed for the test and removed after it.
 func installTestConfigLogSequencer(t testing.TB, clock sidecar.Clock) {
 	t.Helper()
@@ -59,6 +69,7 @@ func TestConfigLogRoutesServeABoundFirstDevice(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		clientSession, userId := newSidecarBindTestClient(t, ctx, "config-log-routes")
+		holdTestNetworkLog(t, ctx, clientSession.ByJwt.NetworkId)
 		keys := newSidecarBindTestKeys(t)
 		if _, err := SidecarBind(&SidecarBindArgs{Binding: keys.bind(t, clientSession, 1)}, clientSession); err != nil {
 			t.Fatal(err)
@@ -96,6 +107,7 @@ func TestConfigLogBaseOneComesFromAnAppsSidecar(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		networkId, root := newAdminRefusedClaimNetwork(t, ctx, "config-log-app", session.ByJwt{})
+		holdTestNetworkLog(t, ctx, networkId)
 		userId := root.ByJwt.UserId
 		device, deviceSession := mintAdminRefusedClaimClient(t, ctx, root, &model.AuthNetworkClientArgs{Description: "phone", DeviceSpec: "synthetic"})
 		_, childSession := mintAdminRefusedClaimClient(t, ctx, deviceSession, &model.AuthNetworkClientArgs{
@@ -140,6 +152,7 @@ func TestConfigLogRoutesRefuseAnUnadmittedClient(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		clientSession, userId := newSidecarBindTestClient(t, ctx, "config-log-unadmitted")
+		holdTestNetworkLog(t, ctx, clientSession.ByJwt.NetworkId)
 		if _, err := NetworkConfigDelta(&NetworkConfigDeltaArgs{Signed: []byte{1}}, clientSession); err == nil {
 			t.Fatal("a process with no first cluster appended")
 		} else if status, _ := configLogRefusal(err); status != http.StatusServiceUnavailable {

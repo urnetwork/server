@@ -372,7 +372,7 @@ func (self *upd6Way) require(ctx context.Context, t testing.TB, kit *releaseKit)
 		t.Errorf("%s: ur update sent %d requests", on.Name, len(requests))
 	}
 	for _, request := range requests {
-		if !strings.HasPrefix(request.Address(), computetest.FakeReleaseStatementUrl+"/") {
+		if !slices.Contains(updCheckAddresses(kit.Site.Latest()), request.Address()) {
 			t.Errorf("%s: ur update fetched %s", on.Name, request.Address())
 		}
 	}
@@ -381,7 +381,7 @@ func (self *upd6Way) require(ctx context.Context, t testing.TB, kit *releaseKit)
 	}
 }
 
-// UPD-6. A ur that a snap, Homebrew, a cloud image, a Mac's installer or a person's own build put there says that 0.4.3 is
+// UPD-6. A ur that a snap, Homebrew, a cloud image, a Mac's installer or a person's own build put there says that 2026.4.3 is
 // out and who updates it, and changes nothing. The Mac is a computer laid out as one, whose ur takes itself to be on
 // macOS; the Mac and the Windows computer themselves are TestE2eUserUpd6Devices.
 func TestE2eUserUpd6(t *testing.T) {

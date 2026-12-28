@@ -101,18 +101,21 @@ func dohTransferScenarioNamed(name string) (dohTransferScenario, error) {
 	if err != nil {
 		return dohTransferScenario{}, err
 	}
-	setupProfile := base.Profile
+	deviceProfile, providerProfile := base.Profile, initialNetworkProfiles(20260810)["clean-lan"]
+	setupProfile := deviceProfile
 	if establishClean {
-		setupProfile = initialNetworkProfiles(20260810)["clean-lan"]
+		// The recorded runs are of this family.
+		deviceProfile, providerProfile = recordedReplayProfile(deviceProfile), recordedReplayProfile(providerProfile)
+		setupProfile = providerProfile
 	}
 	scenario := dohTransferScenario{
-		Version: 3, Name: name, DeviceAccess: base.Profile, SetupDeviceAccess: setupProfile, EstablishClean: establishClean,
-		ProviderAccess: initialNetworkProfiles(20260810)["clean-lan"],
+		Version: 3, Name: name, DeviceAccess: deviceProfile, SetupDeviceAccess: setupProfile, EstablishClean: establishClean,
+		ProviderAccess: providerProfile,
 		Resources:      tunResourceProfile{ChannelSize: 128, TcpBufferDefault: 64 * 1024, TcpBufferMax: 64 * 1024, UdpBuffer: 32 * 1024, BatchSize: 8},
 		FaultRole:      role, PayloadDrops: int64(base.ForcedPayloadDrops), Reconnect: reconnect,
-		RequestBudget: 60 * time.Second, CarrierMaxRTO: 8 * time.Second, CollapseMaxHold: 1500 * time.Millisecond,
+		RequestBudget: 60 * time.Second, CarrierMaxRTO: 8 * time.Second, CollapseMaxHold: 0,
 		FaultPolicy:           "query-flow payload route-attempt pins first eligible old-H1 TCP byte; drop first-N transmissions covering that same byte; later data/ACKs/new tuples excluded; reconnect closes old carrier sockets only",
-		SettingsScope:         "application DoH TUN plus device/provider Transfer caps; both TCP IP directions ACK-required with bounded collapse prevention; fixed outer H1 carrier TUN8; no platform OS TCP setting",
+		SettingsScope:         "application DoH TUN plus device/provider Transfer caps; both TCP IP directions ACK-required with collapse prevention for the flow's lifetime; fixed outer H1 carrier TUN8; no platform OS TCP setting",
 		RequestBoundaryPolicy: boundaryPolicy,
 	}
 	if boundaryPolicy != "" {
@@ -222,6 +225,15 @@ type dohTransferExitLogger struct {
 }
 
 func (self *dohTransferExitLogger) Infof(format string, args ...any) {
+	self.observe(format, args)
+	self.Logger.Infof(format, args...)
+}
+
+func (self *dohTransferExitLogger) V(level int32) clientconnect.Verbose {
+	return observeSequenceExits(self.Logger.V(level), level, self.observe)
+}
+
+func (self *dohTransferExitLogger) observe(format string, args []any) {
 	if format == h1FailureExitFormat && len(args) == 29 && args[0] == "ack_lifetime" {
 		if id, ok := args[1].(string); ok {
 			self.observer.mu.Lock()
@@ -233,7 +245,6 @@ func (self *dohTransferExitLogger) Infof(format string, args ...any) {
 			self.observer.mu.Unlock()
 		}
 	}
-	self.Logger.Infof(format, args...)
 }
 
 func (self *dohTransferEndpointObserver) snapshot(id clientconnect.Id) (dohTransferEffectiveSettings, uint64) {
@@ -513,7 +524,7 @@ func measureDohTransferExperiment(ctx context.Context, t testing.TB, scenario do
 		defer path.close()
 	}
 	if !fullTunMultiClientSettings(path).TcpCollapsePrevention || path.multiClient.ReliabilitySettings().TcpCollapseMaxHold != scenario.CollapseMaxHold {
-		record.InvalidReason = "bounded TCP collapse prevention changed from declared fixed policy"
+		record.InvalidReason = "TCP collapse prevention changed from declared fixed policy"
 		return
 	}
 	if scenario.EstablishClean {
@@ -838,7 +849,7 @@ func TestDohTransferRecoveryIdentityAndScope(t *testing.T) {
 			t.Fatal("cold and established-route high RTT were conflated")
 		}
 		if scenario.EstablishClean {
-			if scenario.SetupDeviceAccess != initialNetworkProfiles(20260810)["clean-lan"] || scenario.DeviceAccess.Forward.BaseDelay+scenario.DeviceAccess.Reverse.BaseDelay != 3*time.Second {
+			if scenario.SetupDeviceAccess != recordedReplayProfile(initialNetworkProfiles(20260810)["clean-lan"]) || scenario.DeviceAccess.Forward.BaseDelay+scenario.DeviceAccess.Reverse.BaseDelay != 3*time.Second {
 				t.Fatal("established-route scenario did not pin clean setup and exact 3s target RTT")
 			}
 		} else if scenario.SetupDeviceAccess != scenario.DeviceAccess {
@@ -902,8 +913,9 @@ func TestDohTransferAckTimerComponentControls(t *testing.T) {
 		}
 	}
 	settings := clientconnect.DefaultMultiClientSettings()
-	if !settings.TcpCollapsePrevention || settings.TcpCollapseMaxHold != 1500*time.Millisecond {
-		t.Fatal("timer fixture changed fixed bounded collapse prevention")
+	// collapse prevention keeps exact accepted ownership for the flow's lifetime, and no timer of it ends that
+	if !settings.TcpCollapsePrevention || settings.TcpCollapseMaxHold != 0 {
+		t.Fatal("timer fixture changed fixed collapse prevention")
 	}
 }
 
@@ -1017,5 +1029,14 @@ func TestDohTransferEndpointCaptureIsBoundedAndPreservesLogger(t *testing.T) {
 	settings.Log.Infof(h1FailureExitFormat, args...)
 	if _, expired := observer.snapshot(client); expired != 1 {
 		t.Fatal("exact active client ACK lifetime was lost")
+	}
+	// the level connect writes the line at
+	if verbose := settings.Log.V(1); !verbose.Enabled() {
+		t.Fatal("the level of the sequence exit line is off")
+	} else {
+		verbose.Infof(h1FailureExitFormat, args...)
+	}
+	if _, expired := observer.snapshot(client); expired != 2 {
+		t.Fatal("exact active client ACK lifetime was lost at its own level")
 	}
 }

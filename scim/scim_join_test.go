@@ -214,6 +214,12 @@ func (self *scimFixture) signInThroughIdp(t testing.TB, person *scimPerson, emai
 	server.Tx(self.ctx, func(tx server.PgTx) {
 		server.RaisePgResult(tx.Exec(self.ctx, `INSERT INTO network_idp (idp_id, network_id, issuer, client_id, client_auth) VALUES ($1, $2, $3, $4, $5)`,
 			idp.IdpId, idp.NetworkId, idp.Issuer, idp.ClientId, idp.ClientAuth))
+		// a provider begins memberships for the addresses of a domain that the team proved
+		server.RaisePgResult(tx.Exec(self.ctx, `
+			INSERT INTO network_domain (network_id, domain, challenge, verify_time) VALUES ($1, $2, 'challenge', $3)
+			ON CONFLICT (domain) WHERE verify_time IS NOT NULL DO UPDATE SET network_id = EXCLUDED.network_id
+		`,
+			idp.NetworkId, model.NetworkSsoDomainOfEmail(person.email), self.clock()))
 		login, err = model.ResolveNetworkSsoLoginInTx(self.ctx, tx, idp, &model.NetworkOidcIdentity{Sub: "employee-7", Email: person.email, EmailVerified: emailVerified},
 			&person.userId, self.clock(), model.DefaultNetworkIdpSettings())
 	})

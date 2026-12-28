@@ -204,7 +204,7 @@ func newTestMail(t *testing.T, caps ...imap.Cap) (*testMailServer, *Settings) {
 func (self *testMailServer) deliver(t *testing.T, provider string, folder string, messageId string, fields ...string) {
 	t.Helper()
 	message := strings.Join(append(fields, "Message-ID: <"+messageId+">", "From: ur@"+testDomain, "Subject: a private subject", "", "text", ""), "\r\n")
-	if _, err := self.users[testMailbox(provider)].Append(folder, bytes.NewReader([]byte(message)), nil); err != nil {
+	if _, err := self.users[testMailbox(provider)].Append(folder, bytes.NewReader([]byte(message)), &imap.AppendOptions{}); err != nil {
 		t.Fatal(err)
 	}
 }

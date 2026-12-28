@@ -322,16 +322,13 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"CreateX402AgentNetwork": {count: 1, class: adminUserIdOwner, why: "a personal network's creation"},
 	},
 	"session/by_jwt.go": {
-		"LoadByJwtFromClientId":   {count: 1, class: adminUserIdMember, why: "a client's owner credential: refused for a team's client"},
+		"LoadByJwtFromClientId":   {count: 1, class: adminUserIdMember, why: "a client's owner credential: a team's client takes the membership of whoever opened it (teamClientOpenerWithQuery), or is refused"},
 		"getNetworkIdForUser":     {count: 1, class: adminUserIdNetwork, why: "a legacy credential's repair; never a member credential; a network converted into a team is no longer its first Owner's own, so its credentials with no network_id stay refused"},
 		"validateByJwtStateQuery": {count: 4, class: adminUserIdMember, why: "an owner's credential, which in a team the owner of record's change time refuses but for a client credential of a tagged lineage (QD-1194); a member credential takes validateMemberByJwtStateQuery, and one minted before its network converted into a team, whose user is no longer the network's admin, is read in the same query as its first Owner's membership and adopted as it (convertedOwnerMemberSql), never as the owner"},
 	},
 	"session/revocation_record.go": {
 		"RotateCredentialRecordsInTx": {count: 1, class: adminUserIdOwner, why: "the owner's records; member credentials stay on the query"},
 		"queryRevocationRecordFacts":  {count: 1, class: adminUserIdMember, why: "an owner's record covers only a tagged client on a team (QD-1194). Member credentials, including the converted network's first Owner, use the membership query"},
-	},
-	"session/session_mint.go": {
-		"MintHostedSession": {count: 1, class: adminUserIdOwner, why: "main's hosted proxy lineage follows the account's credential cutoff past a password reset (main's owner decision 4); a timestamp, never an identity"},
 	},
 	"session/session_operation.go": {
 		"EnforceSessionOperation": {count: 1, class: adminUserIdMember, why: "an owner's operation: a member actor is cancelled, failing closed"},

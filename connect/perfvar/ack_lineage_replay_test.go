@@ -101,13 +101,13 @@ func ackLineageLoaded4Scenario(t testing.TB) perfvarScenario {
 	if err != nil || len(scenarios) != 1 {
 		t.Fatalf("scenario count=%d err=%v", len(scenarios), err)
 	}
-	scenario := scenarios[0]
+	scenario := recordedReplayScenario(scenarios[0])
 	hash, err := scenario.hash()
 	if err != nil || hash != "6a00980a2db8921a8893d6a71cc9bd9d988e4c2d947efa4907cf81670c7942a5" {
 		t.Fatalf("scenario identity changed: %s %v", hash, err)
 	}
 	profile, err := scenario.profilesHash()
-	if err != nil || profile != "581284ba3d969056e028082f06cf8b15e52713a886914dd5c5178a53c9a079e0" {
+	if err != nil || profile != "1bcb16016ef4466fbe485da3742b072d43b11bf897e0b0ddc5f0ae92fbd96d7c" {
 		t.Fatalf("profile identity changed: %s %v", profile, err)
 	}
 	trace, err := perfvarTraceForRun(scenario, 4)

@@ -283,6 +283,7 @@ func testConfigLogBudgetStatus(err error) int {
 // no PUT for them and spends its entry alone, at the instance that wrote them and at one restarted over the same
 // store, whose budget holds that one entry's price.
 func TestConfigLogBaseOverStandingRowsSpendsNoP0(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	self := newTestConfigLogBudgetWorld(t)
 	ctx := t.Context()
 	sequencer, budget := self.sequencer()
@@ -325,6 +326,7 @@ func TestConfigLogBaseOverStandingRowsSpendsNoP0(t *testing.T) {
 // A retry of base 1 whose genesis step failed writes the genesis and spends it once, the failed PUT spending nothing;
 // a retry of the landed base 1 finds its genesis standing and sends and spends nothing, at a restarted instance too.
 func TestConfigLogBaseOneRetrySpendsItsGenesisOnce(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	self := newTestConfigLogBudgetWorld(t)
 	ctx := t.Context()
 	sequencer, budget := self.sequencer()
@@ -368,6 +370,7 @@ func TestConfigLogBaseOneRetrySpendsItsGenesisOnce(t *testing.T) {
 // 412 over nothing and sent again; and with the read after it failing too, so the append answers 503 and its retry
 // settles it, at the same time (the same bytes) or a later one, whether the first PUT landed or not.
 func TestConfigLogEntryPutWithAnUnknownOutcomeSpendsOnce(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	type testCase struct {
 		name string
 		// the faults on the entry's key, the PUT's first
@@ -424,6 +427,7 @@ func TestConfigLogEntryPutWithAnUnknownOutcomeSpendsOnce(t *testing.T) {
 // at a tip that moved under the loser's PUT creates its rows once, which the base signed again at the new tip finds
 // standing, so the loser spends its rows and its landed entries alone.
 func TestConfigLogLostPositionSpendsNothingForIt(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	self := newTestConfigLogBudgetWorld(t)
 	ctx := t.Context()
 	first, firstBudget := self.sequencer()
@@ -474,6 +478,7 @@ func TestConfigLogLostPositionSpendsNothingForIt(t *testing.T) {
 // The rows of a base whose PUT's outcome stayed unknown, its read failing too, are spent once as issued, and the
 // base's retry, which creates them as the first PUT never landed, spends nothing more for them.
 func TestConfigLogRowsWithAnUnsettledOutcomeSpendOnce(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	self := newTestConfigLogBudgetWorld(t)
 	ctx := t.Context()
 	sequencer, budget := self.sequencer()
@@ -515,6 +520,7 @@ func TestConfigLogRowsWithAnUnsettledOutcomeSpendOnce(t *testing.T) {
 // After a site loss the adopted run written to the empty store spends what it creates, and the same run written
 // again, a retry, spends nothing; the resumed base over base 1's rows finds them standing and spends its entry alone.
 func TestConfigLogAdoptedRunWrittenAgainSpendsNothing(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	self := newReseedWorld(t, true)
 	owner, member := self.kept(self.ownerSidecarId), self.kept(self.memberSidecarId)
 	adoption, err := AdoptConfigRun(self.tip, []*ConfigReseedUpload{owner, member})
@@ -565,6 +571,7 @@ func TestConfigLogAdoptedRunWrittenAgainSpendsNothing(t *testing.T) {
 // Every other append spends once per object, as it did: base 1 with its genesis, its rows and its entry, statements,
 // and a base with rows of its own.
 func TestConfigLogAppendsSpendOncePerObject(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	self := newTestConfigLogBudgetWorld(t)
 	ctx := t.Context()
 	sequencer, budget := self.sequencer()

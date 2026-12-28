@@ -12,18 +12,16 @@ import (
 
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/scenarios"
-
-	"github.com/urnetwork/server"
 )
 
 func TestScenarioS3bOnT3(t *testing.T) {
-	(&server.TestEnv{ApplyDbMigrations: false}).Run(t, func(tb testing.TB) {
+	testEnv().Run(t, func(tb testing.TB) {
 		sidecartest.RunScenario(t, scenarios.S3b(t), ScenarioSettings(t, keysScenarioSettings()))
 	})
 }
 
 func TestScenarioS4bOnT3(t *testing.T) {
-	(&server.TestEnv{ApplyDbMigrations: false}).Run(t, func(tb testing.TB) {
+	testEnv().Run(t, func(tb testing.TB) {
 		sidecartest.RunScenario(t, scenarios.S4b(t), ScenarioSettings(t, keysScenarioSettings()))
 	})
 }

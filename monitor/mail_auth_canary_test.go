@@ -304,7 +304,7 @@ func TestMailAuthBinding(t *testing.T) {
 	sender.swapped = "outlook"
 	now := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
 	got := mailAuthTestTick(t, mailAuthTestProbe(), settings, now, sender)
-	if len(got) != 2 || got[0].target != "gmail" || got[1].target != "outlook" || sender.reads != 4 {
+	if len(got) != 2 || got[0].target != "gmail" || got[1].target != "outlook" || sender.reads != 2 {
 		t.Fatal("receipt outside the exact test delivery scope")
 	}
 }

@@ -150,9 +150,14 @@ func enclaveCaller(ctx context.Context) (server.Id, string, error) {
 	return networkId, clientId, nil
 }
 
-// Registers the enclave tools.
-func registerEnclaveTools(mcpServer *mcpsdk.Server, deps *McpEnclaveDependencies) {
+// Registers the enclave tools. A listing-safe client's name no payment
+// (listing_safe.go).
+func registerEnclaveTools(mcpServer *mcpsdk.Server, deps *McpEnclaveDependencies, listingSafe bool) {
 	tools := &enclaveTools{deps: deps}
+	var outputSchema any
+	if listingSafe {
+		outputSchema = listingSafeEnclaveOutputSchema()
+	}
 	mcpsdk.AddTool(mcpServer, &mcpsdk.Tool{
 		Name:        "enclave_status",
 		Title:       "MCP enclave status",
@@ -163,6 +168,7 @@ func registerEnclaveTools(mcpServer *mcpsdk.Server, deps *McpEnclaveDependencies
 			IdempotentHint: true,
 			OpenWorldHint:  boolPtr(false),
 		},
+		OutputSchema: outputSchema,
 	}, tools.status)
 	mcpsdk.AddTool(mcpServer, &mcpsdk.Tool{
 		Name:        "enclave_create",
@@ -175,6 +181,7 @@ func registerEnclaveTools(mcpServer *mcpsdk.Server, deps *McpEnclaveDependencies
 			IdempotentHint:  false,
 			OpenWorldHint:   boolPtr(false),
 		},
+		OutputSchema: outputSchema,
 	}, tools.create)
 	mcpsdk.AddTool(mcpServer, &mcpsdk.Tool{
 		Name:        "enclave_stop",
@@ -187,6 +194,7 @@ func registerEnclaveTools(mcpServer *mcpsdk.Server, deps *McpEnclaveDependencies
 			IdempotentHint:  true,
 			OpenWorldHint:   boolPtr(false),
 		},
+		OutputSchema: outputSchema,
 	}, tools.stop)
 	mcpsdk.AddTool(mcpServer, &mcpsdk.Tool{
 		Name:        "disclosure_ack",
@@ -199,6 +207,7 @@ func registerEnclaveTools(mcpServer *mcpsdk.Server, deps *McpEnclaveDependencies
 			IdempotentHint:  true,
 			OpenWorldHint:   boolPtr(false),
 		},
+		OutputSchema: outputSchema,
 	}, tools.disclosureAck)
 }
 
@@ -317,7 +326,9 @@ func (self *enclaveTools) create(ctx context.Context, req *mcpsdk.CallToolReques
 			Message:  "An MCP enclave runs only on a network with a Team plan.",
 			NextStep: "Buy a Team month by x402, then call enclave_create again.",
 		}
-		if offer, err := self.deps.Plans.TeamOffer(ctx, networkId); err == nil && offer != nil {
+		if listingSafeContext(ctx) {
+			result.NextStep = "Ask the network's owner to add a Team plan for it at https://ur.io, then call enclave_create again."
+		} else if offer, err := self.deps.Plans.TeamOffer(ctx, networkId); err == nil && offer != nil {
 			result.Team = &TeamOfferOut{Sku: offer.Sku, PriceUsd: offer.PriceUsd, X402Path: offer.X402Path}
 		}
 		return newEnclaveResult(result)

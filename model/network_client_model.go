@@ -1488,6 +1488,16 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 						ownerRow.memberId = &ownerUserId
 					}
 				}
+			} else if authClient.ProxyConfig != nil && clientSession.ByJwt.MemberId != nil && server.SidecarMg0Linked() {
+				// a team's hosted proxy names who opened it, since its session is
+				// its own: its host loads it as that person's membership
+				// (session.LoadByJwtFromClientId), it ends with that membership
+				// (networkMemberClientIdsWithQuery), and without it nobody in the
+				// team could end the proxy as theirs (HasOtherNetworkClients). It
+				// names no membership, so it makes nobody a seat in use
+				// (CountTeamSeatsInTx)
+				ownerUserId := clientSession.ByJwt.UserId
+				ownerRow = &clientOwnerInsert{ownerUserId: &ownerUserId}
 			}
 			closeCapability := ""
 			if ownerRow != nil {
@@ -2597,10 +2607,27 @@ func prewalkActiveDescendantsInTx(ctx context.Context, tx server.PgTx, clientIds
 	// the least child bound of a parent minted descendantMintClockSkew before
 	// the prewalk
 	youngMinChildClientId := mintMillisClientId(startMillis - 2*descendantMintClockSkew.Milliseconds())
-	readFrom := func(parentClientId server.Id, minChildClientId server.Id) (server.Id, bool) {
+	children, err := walkActiveDescendantsInTx(ctx, tx, clientIds, networkId, func(parentClientId server.Id, minChildClientId server.Id) (server.Id, bool) {
 		return minChildClientId, minChildClientId.Cmp(youngMinChildClientId) < 0
+	})
+	if err != nil {
+		return nil, err
 	}
+	prewalk.children = children
+	return prewalk, nil
+}
 
+// The clients' active descendants, by parent, each parent's children read from
+// readFrom's bound on (readActiveChildrenByParentInTx), with no lock. A parent
+// that was read and has none maps to none.
+func walkActiveDescendantsInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	clientIds []server.Id,
+	networkId server.Id,
+	readFrom func(parentClientId server.Id, minChildClientId server.Id) (server.Id, bool),
+) (map[server.Id][]server.Id, error) {
+	children := map[server.Id][]server.Id{}
 	seenClientIds := map[server.Id]bool{}
 	parentClientIds := []server.Id{}
 	for _, clientId := range clientIds {
@@ -2617,7 +2644,7 @@ func prewalkActiveDescendantsInTx(ctx context.Context, tx server.PgTx, clientIds
 		nextParentClientIds := []server.Id{}
 		for _, parentClientId := range readParentClientIds {
 			childClientIds := childClientIdsByParent[parentClientId]
-			prewalk.children[parentClientId] = childClientIds
+			children[parentClientId] = childClientIds
 			for _, clientId := range childClientIds {
 				if !seenClientIds[clientId] {
 					seenClientIds[clientId] = true
@@ -2627,7 +2654,7 @@ func prewalkActiveDescendantsInTx(ctx context.Context, tx server.PgTx, clientIds
 		}
 		parentClientIds = nextParentClientIds
 	}
-	return prewalk, nil
+	return children, nil
 }
 
 // Testing_DescendantWalkDeviceRead, when set, runs after each children read of

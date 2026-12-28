@@ -1,7 +1,8 @@
 package controller
 
 // What an agent is told where a plan is what is missing, and payments for a Pro
-// month an earlier version quoted (x402_agent_refusal.go). No database.
+// month an earlier version quoted (x402_agent_refusal.go). Those that ask whether
+// the network is a Team have a database.
 
 import (
 	"encoding/json"
@@ -196,6 +197,7 @@ func TestX402PurchaseMatchingAsksTheFacilitatorWhatAnUnreadablePaymentBuys(t *te
 // A payment for the Pro month an earlier version quoted is settled and granted
 // in full, by either protocol version, with a Team month on sale or without.
 func TestAnEarlierProMonthQuoteIsStillCredited(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	setup := newX402V2TestSetup(t, "base")
 	c := setup.config
 	// the terms as the earlier version quoted them
@@ -239,6 +241,7 @@ func TestAnEarlierProMonthQuoteIsStillCredited(t *testing.T) {
 // A payment for the Pro month that is refused is quoted nothing it may not
 // buy: the Pro month never again.
 func TestARefusedProMonthPaymentIsNotQuotedAgain(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	setup := newX402V2TestSetup(t, "base")
 	paymentV1, _ := x402CdpTestEvmPayment(t, "base", x402CdpTestPayToBase, "5000000")
 	purchase := func() *httptest.ResponseRecorder {

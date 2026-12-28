@@ -246,6 +246,7 @@ func TestARecoveryThatTakesASecondSignatureSaysSo(t *testing.T) {
 // the code that signs beside an admin's device completes the two signatures: the notice doesn't say that somebody still
 // has to sign. One that the code began itself says so.
 func TestARecoveryThatAnAdminSignedNeedsNoSignature(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	net := newTestConfigLogActivationNet(t)
 	owner := net.Owner()
 	key := net.RecoveryKey(owner.MemberId, "owner")

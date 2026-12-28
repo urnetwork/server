@@ -137,23 +137,10 @@ func TestSpecDocumentsTheAgentKeyRefusal(t *testing.T) {
 	agentKeySpecRefusals(t)
 }
 
-// What some routes answer the bare request below before they ask who calls: 503
-// or 404 where this process does not hold their part, 400 where a request has to
-// name something. Behind the same gates, whoever asks who calls refuses the key.
+// What some routes answer the bare request below before they ask who calls: 404
+// where this process does not hold their part, 400 where a request has to name
+// something. Behind the same gates, whoever asks who calls refuses the key.
 var agentKeySpecAnswersFirst = map[string]int{
-	"DELETE /mail/direct-mx":           http.StatusServiceUnavailable,
-	"POST /mail/direct-mx":             http.StatusServiceUnavailable,
-	"GET /mail/records":                http.StatusServiceUnavailable,
-	"POST /mail/records/check":         http.StatusServiceUnavailable,
-	"POST /mail/records/repair":        http.StatusServiceUnavailable,
-	"GET /mail/status":                 http.StatusServiceUnavailable,
-	"POST /mail/burned":                http.StatusServiceUnavailable,
-	"POST /mail/disable":               http.StatusServiceUnavailable,
-	"POST /mail/enable":                http.StatusServiceUnavailable,
-	"POST /mail/enable-again":          http.StatusServiceUnavailable,
-	"POST /network/dns/connect":        http.StatusServiceUnavailable,
-	"POST /network/dns/dmarc-manage":   http.StatusServiceUnavailable,
-	"GET /sidecar/sync/poll":           http.StatusServiceUnavailable,
 	"POST /compute/credits/x402":       http.StatusNotFound,
 	"GET /sidecar/identity":            http.StatusBadRequest,
 	"GET /sidecar/signing-key/([^/]+)": http.StatusBadRequest,
@@ -169,6 +156,7 @@ func TestAgentKeyIsRefusedWhereTheSpecSays(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		self := newAgentKeyDbFixture(t, ctx, agentKeyDbTestCaps())
+		defer openSwitchedRoutes(self.networkId)()
 		routes := map[string]*router.Route{}
 		for _, route := range Routes() {
 			routes[routeAccessKey(route)] = route

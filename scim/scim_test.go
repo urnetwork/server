@@ -26,6 +26,7 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -85,6 +86,11 @@ func newScimFixture(t testing.TB, label string) *scimFixture {
 		tierOn:        true,
 		settings:      DefaultScimSettings(),
 	}
+	// the team's plan, whose seats let in at once whoever joins
+	server.Tx(ctx, func(tx server.PgTx) {
+		_, err := model.AddTeamGrantInTx(ctx, tx, self.teamNetworkId, self.now.Add(-time.Hour), self.now.Add(365*24*time.Hour), 0)
+		server.Raise(err)
+	})
 	self.owner = model.GetNetworkMemberOfUser(ctx, self.teamNetworkId, ownerUserId)
 	ownerMemberId := self.owner.MemberId
 	self.ownerSession = session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: self.teamNetworkId, UserId: ownerUserId, MemberId: &ownerMemberId})
@@ -98,6 +104,13 @@ func newScimFixture(t testing.TB, label string) *scimFixture {
 		return model.RequireTeamTier(ctx, server.NewId())
 	}))
 	self.router = router.NewRouter(ctx, Routes())
+	// the team's log has not begun: an accept reads it for the invite's maker
+	cluster, err := sidecartest.NewFakeHost(ctx, sidecartest.NewFakeClock(self.now), nil, nil, nil).Blobs.FirstCluster()
+	if err != nil {
+		t.Fatal(err)
+	}
+	model.SetConfigLogSequencer(model.NewConfigLogSequencer(cluster, nil, nil))
+	t.Cleanup(func() { model.SetConfigLogSequencer(nil) })
 	return self
 }
 
@@ -567,8 +580,10 @@ func TestScimGroupsReadBack(t *testing.T) {
 		connect.AssertEqual(t, answer["externalId"], "idp-group-1")
 		status, _, _ = self.do(t, "POST", self.path("/Groups"), engineering)
 		connect.AssertEqual(t, status, http.StatusConflict)
-		// it outlasts the queue's 7 days
+		connect.AssertEqual(t, len(self.queued(t, model.NetworkScimChangeKindGroup)), 1)
+		// it outlasts the queue's 7 days, and its change does not
 		self.advance(8 * 24 * time.Hour)
+		connect.AssertEqual(t, len(self.queued(t, model.NetworkScimChangeKindGroup)), 0)
 		status, _, _ = self.do(t, "GET", self.path("/Groups/"+groupId), nil)
 		connect.AssertEqual(t, status, http.StatusOK)
 
@@ -602,12 +617,12 @@ func TestScimGroupsReadBack(t *testing.T) {
 			status, _, _ = self.do(t, method, self.path("/Groups/"+groupId), map[string]any{"displayName": "again"})
 			connect.AssertEqual(t, status, http.StatusNotFound)
 		}
-		connect.AssertEqual(t, len(self.queued(t, model.NetworkScimChangeKindGroup)), 4)
+		connect.AssertEqual(t, len(self.queued(t, model.NetworkScimChangeKindGroup)), 3)
 
 		// a member that is no user id is refused, and nothing is queued for it
 		status, _, _ = self.do(t, "POST", self.path("/Groups"), map[string]any{"displayName": "bad", "members": []map[string]any{{"value": "not-an-id"}}})
 		connect.AssertEqual(t, status, http.StatusBadRequest)
-		connect.AssertEqual(t, len(self.queued(t, model.NetworkScimChangeKindGroup)), 4)
+		connect.AssertEqual(t, len(self.queued(t, model.NetworkScimChangeKindGroup)), 3)
 		// the members' roles are the config repo's, untouched by any group
 		connect.AssertEqual(t, model.GetNetworkMember(self.ctx, bob.MemberId).Role, model.NetworkMemberRoleMember)
 	})

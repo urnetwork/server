@@ -412,9 +412,13 @@ func (self *testOwedLog) app(t testing.TB) *testSignedInApp {
 
 func (self *testOwedLog) revoke(t testing.TB, device *testRemoveSignedDevice, reason bridge.SidecarRevokeReason) {
 	t.Helper()
-	if _, err := self.post(self.world.SignAsOwner(bridge.SignedType_SIGNED_SIDECAR_REVOKE, &bridge.SidecarRevoke{
-		Header: self.world.Header(), SidecarId: device.sidecarId.Bytes(), Reason: reason,
-	})); err != nil {
+	header := self.world.Header()
+	revoke := &bridge.SidecarRevoke{Header: header, SidecarId: device.sidecarId.Bytes(), Reason: reason}
+	if reason == testReasonCompromise {
+		// used by somebody else from the tip on, as such a removal has to say
+		revoke.SinceN = header.GetAt().GetVersion()
+	}
+	if _, err := self.post(self.world.SignAsOwner(bridge.SignedType_SIGNED_SIDECAR_REVOKE, revoke)); err != nil {
 		t.Fatalf("the removal: %v", err)
 	}
 }

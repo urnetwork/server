@@ -5,7 +5,6 @@ package main
 import (
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"testing"
 )
 
@@ -13,11 +12,11 @@ import (
 // all test orchestration and assertions remain in Go.
 func checkCompetitionNeedrestartPolicy(t *testing.T, services []string, expected string) {
 	t.Helper()
-	_, source, _, ok := runtime.Caller(0)
-	if !ok {
-		t.Fatal("cannot locate the checked-in restart policy")
+	// a test runs in its package's folder; perl's do looks for a relative path in its own library
+	policy, err := filepath.Abs(filepath.Join("evaluator", "needrestart-competition.conf"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	policy := filepath.Join(filepath.Dir(source), "evaluator", "needrestart-competition.conf")
 	script := `
 use strict;
 use warnings;

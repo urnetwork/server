@@ -367,6 +367,12 @@ var pageClasses = []pageClass{
 		action:         computeEnclaveRoomUnknownAction,
 	},
 	{
+		class:          "compute-sales-unheard",
+		row:            "a broker that does not hear the sellers' questions, so it opens no sale",
+		firstMilestone: "M12",
+		action:         computeSalesUnheardAction,
+	},
+	{
 		class:          "compute-notice-unowed",
 		row:            "a billing notice owed in a process that sends none",
 		firstMilestone: "M12",

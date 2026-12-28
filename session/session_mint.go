@@ -526,13 +526,14 @@ func SignInternalProbeInTx(ctx context.Context, tx server.PgTx, credential *ByJw
 //
 // A hosted proxy survives a password reset and sign-out-all (owner decision
 // 4): neither retires its own session (sessionRevokeLua), and a reset that
-// moved the network's credential cutoff past the stored lineage moves the
-// lineage to the cutoff, so the proxy keeps minting. Its credentials minted
-// before the reset are refused by the rotation like every other credential
-// of the network, until the proxy's device mints again. The proxy ends when
-// it is removed, or when its own session is revoked: the journal refuses the
-// revoked binding and the session's cleanup deactivates the client, so it can
-// never bootstrap another.
+// moved its person's credential cutoff past the stored lineage moves the
+// lineage to the cutoff, so the proxy keeps minting. The person is a personal
+// network's owner, and in a team whoever opened the proxy
+// (LoadByJwtFromClientId). Its credentials minted before the reset are refused
+// by the rotation like every other credential of the person's there, until the
+// proxy's device mints again. The proxy ends when it is removed, or when its
+// own session is revoked: the journal refuses the revoked binding and the
+// session's cleanup deactivates the client, so it can never bootstrap another.
 //
 // Each Redis step of the mint waits hostedSessionMintRedisBudget, the hosted
 // path's check budget, not the mint budget: a stored binding Redis does not
@@ -580,7 +581,10 @@ func MintHostedSession(ctx context.Context, credential *ByJwt) (signed string, e
 		}
 		if lineage != nil {
 			var cutoff time.Time
-			if err := tx.QueryRow(ctx, `SELECT u.credential_change_time FROM network_user u JOIN network n ON n.admin_user_id=u.user_id WHERE n.network_id=$1`, credential.NetworkId).Scan(&cutoff); err != nil {
+			// of the credential's own user, whom the state check below holds to
+			// the network: its owner, or in a team the member who opened the
+			// proxy, never the owner of record, whose time no lineage reaches
+			if err := tx.QueryRow(ctx, `SELECT credential_change_time FROM network_user WHERE user_id=$1`, credential.UserId).Scan(&cutoff); err != nil {
 				return err
 			}
 			if lineage.Before(cutoff) {

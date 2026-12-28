@@ -130,13 +130,10 @@ func runTestMix(t *testing.T, target MixTarget, byteRate float64) (*Measurement,
 		Clock:     queuedClock{FakeClock: clock},
 	}
 	measurement := &Measurement{BlockByteCount: 1024, DataShardCount: 4, Settings: map[string]string{}}
-	done := make(chan struct{})
 	var runErr error
-	go func() {
-		defer close(done)
+	advanceUntil(t, clock, 100*time.Millisecond, func() {
 		runErr = RunMix(context.Background(), bench, target, &fakeMixObserver{clock: clock, start: clock.Now()}, testMixSettings(), measurement)
-	}()
-	advanceUntil(t, clock, 100*time.Millisecond, done)
+	})
 	if runErr != nil {
 		t.Fatal(runErr)
 	}

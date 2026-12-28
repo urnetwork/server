@@ -78,6 +78,8 @@ func TestTeamMemberSignsInAtThePublishedOrigin(t *testing.T) {
 			member, err = model.AddNetworkMemberInTx(ctx, tx, membership)
 			server.Raise(err)
 		})
+		// our servers hold the team's log, whose grants the sign-in asks
+		server.Raise(model.Testing_HoldNetworkLog(ctx, team.networkId))
 		const root = "edge.example"
 		server.Raise(model.EnsureDnsRoot(ctx, root))
 		label, err := model.EnsureNetworkLabel(ctx, team.networkId, root)

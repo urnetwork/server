@@ -35,9 +35,10 @@ const (
 )
 
 // T3's tier: a first metadata cluster in a bucket of this test's own on the local stack's MinIO, removed after it, and
-// server's sequencer.
+// server's sequencer, which reads the migrated database this gives the test.
 func admissionT3Tier(t *testing.T) *sidecartest.AdmissionTier {
 	t.Helper()
+	server.DefaultTestEnv().Start(t)
 	ctx := t.Context()
 	if err := localstack.CheckStackAddress(admissionStackEndpoint); err != nil {
 		t.Fatal(err)
