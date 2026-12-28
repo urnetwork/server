@@ -22,10 +22,9 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
-// The private stores, a database of the test's own, with server's migrations applied, as a Net that opens clients
-// needs.
+// testEnv, for a Net that opens clients.
 func testEnvWithSchema() *server.TestEnv {
-	return &server.TestEnv{ApplyDbMigrations: true}
+	return testEnv()
 }
 
 // A row on the fake contract issuer and ControlId sink at T2 (catalog.yml's fake_issuer), one builder for both tiers:
@@ -205,7 +204,7 @@ func exchangeContractCount(ctx context.Context, sourceId, destinationId connect.
 // A platform that cannot start, here on a database without server's schema, refuses its client with the reason and
 // leaves nothing running: the run fails rather than the process.
 func TestT3PlatformWithoutTheSchemaRefusesItsClient(t *testing.T) {
-	testEnv().Run(t, func(tb testing.TB) {
+	(&server.TestEnv{ApplyDbMigrations: false}).Run(t, func(tb testing.TB) {
 		net := NewNet(t, nil)
 		defer net.Close()
 		if _, err := net.OpenClient("a", nil); err == nil || !strings.Contains(err.Error(), "did not start") {

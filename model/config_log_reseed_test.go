@@ -198,6 +198,7 @@ func (self *reseedWorld) forgedTick() []byte {
 // Two members' devices holding the same log: every position adopted, at its own position, through the restored
 // head, ending at the tip.
 func TestAdoptConfigRunTakesWhatTwoMembersHold(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	self := newReseedWorld(t, true)
 	owner, member := self.kept(self.ownerSidecarId), self.kept(self.memberSidecarId)
 	adoption, err := AdoptConfigRun(self.tip, []*ConfigReseedUpload{owner, member})
@@ -222,6 +223,7 @@ func TestAdoptConfigRunTakesWhatTwoMembersHold(t *testing.T) {
 // FS-41: one member's forged TICK at the next position takes none; a position only one member's device holds stops
 // the log before it; and with a member's run that does not verify, the other member alone adopts nothing.
 func TestAdoptConfigRunTakesNoPositionOneMemberHoldsAlone(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	self := newReseedWorld(t, true)
 	owner, member := self.kept(self.ownerSidecarId), self.kept(self.memberSidecarId)
 
@@ -257,6 +259,7 @@ func TestAdoptConfigRunTakesNoPositionOneMemberHoldsAlone(t *testing.T) {
 
 // One member's devices suffice where the network admits uploading devices of one member only: a personal network.
 func TestAdoptConfigRunTakesOneMembersRunInAPersonalNetwork(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	self := newReseedWorld(t, false)
 	adoption, err := AdoptConfigRun(self.tip, []*ConfigReseedUpload{self.kept(self.ownerSidecarId)})
 	if err != nil {
@@ -268,6 +271,7 @@ func TestAdoptConfigRunTakesOneMembersRunInAPersonalNetwork(t *testing.T) {
 // The adopted run must agree with the restored network_acl_head: another A_n there, or a run ending below it,
 // adopts nothing.
 func TestAdoptConfigRunHoldsToTheRestoredHead(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	self := newReseedWorld(t, true)
 	uploads := []*ConfigReseedUpload{self.kept(self.ownerSidecarId), self.kept(self.memberSidecarId)}
 	other := bytes.Repeat([]byte{9}, 32)
@@ -285,6 +289,7 @@ func TestAdoptConfigRunHoldsToTheRestoredHead(t *testing.T) {
 // gets the same log, and the log resumes at tip+1. A second write of the same run is a retry; a store holding other
 // bytes at a position refuses it.
 func TestAdoptedRunResumesTheLogAtUnchangedPositions(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	self := newReseedWorld(t, true)
 	owner, member := self.kept(self.ownerSidecarId), self.kept(self.memberSidecarId)
 	adoption, err := AdoptConfigRun(self.tip, []*ConfigReseedUpload{owner, member})
@@ -327,6 +332,7 @@ func TestAdoptedRunResumesTheLogAtUnchangedPositions(t *testing.T) {
 }
 
 func TestConfigReseedAdoptsAndWritesOnlyTheRequestedNetwork(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	requested := newReseedWorld(t, false)
 	other := newReseedWorld(t, false)
 	foreign := other.kept(other.ownerSidecarId)
@@ -353,6 +359,7 @@ func TestConfigReseedAdoptsAndWritesOnlyTheRequestedNetwork(t *testing.T) {
 }
 
 func TestConfigSequencerRetainsItsTipAfterAMisroutedRebuild(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	requested, other := newReseedWorld(t, false), newReseedWorld(t, false)
 	held, err := requested.sequencer.CaughtUpState(t.Context(), requested.networkId)
 	if err != nil || held == nil {
@@ -419,6 +426,7 @@ func TestConfigReseedIsRefusedOutsideARestore(t *testing.T) {
 // A Team whose other members hold only read_only page Workers resumes from its one uploading member's devices, and a
 // read_only device's upload counts for nothing.
 func TestAdoptConfigRunCountsOnlyMembersThatMayUpload(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	self := newReseedWorld(t, false)
 	memberId := server.NewId()
 	self.post(self.world.SignAsOwner(bridge.SignedType_SIGNED_MEMBER_ADMIT, &protocol.MemberAdmit{

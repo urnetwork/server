@@ -14,9 +14,9 @@ import (
 )
 
 // An agent key authenticates only on the routes agentKeyRoutes names
-// (route_authz.go, session/agent_key_route.go). Pure: the key's lookup is
-// replaced, and no request reaches a handler that would read the database or
-// redis.
+// (route_authz.go, session/agent_key_route.go). The key's lookup is replaced for
+// the handler's sign-in; the role gate before it asks the test's own database,
+// which holds no such key, and leaves the credential to the sign-in.
 
 // setApiKeyLookup resolves every API key presented in the test to a key of
 // networkId, an agent key or a plain one.
@@ -69,6 +69,7 @@ func requireAgentKeyRouteRefusal(t testing.TB, key string, w *httptest.ResponseR
 // a handler that did not ask served it as the network. Every route the api
 // serves refuses the key, unless agentKeyRoutes names the route.
 func TestAgentKeyAuthenticatesOnlyOnTheAgentKeyRoutes(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	tokens := newRouteAccessTokens()
 	setApiKeyLookup(t, tokens.networkId, true)
 
@@ -93,6 +94,7 @@ func TestAgentKeyAuthenticatesOnlyOnTheAgentKeyRoutes(t *testing.T) {
 // An API key without a policy is the network's credential on every route, as
 // before.
 func TestApiKeyWithoutAPolicyAuthenticatesOnEveryRoute(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	tokens := newRouteAccessTokens()
 	setApiKeyLookup(t, tokens.networkId, false)
 
@@ -106,6 +108,7 @@ func TestApiKeyWithoutAPolicyAuthenticatesOnEveryRoute(t *testing.T) {
 
 // A route added without a thought for agent keys refuses them.
 func TestAnUnlistedRouteRefusesAnAgentKey(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	tokens := newRouteAccessTokens()
 	setApiKeyLookup(t, tokens.networkId, true)
 

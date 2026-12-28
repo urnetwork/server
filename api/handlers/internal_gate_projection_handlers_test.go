@@ -175,6 +175,7 @@ func (self *internalGateTestWorld) source(caller server.InternalGateCaller) *sid
 // connect's source reads the genesis, every entry page by page and a base's rows held to their hash from the real
 // routes, and a gate cache over it loads the network at the log's tip.
 func TestInternalGateProjectionServesAGateSource(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	world := newInternalGateTestWorld(t, 4, 2)
 	source := world.source(server.InternalGateCallerConnect)
 	networkId := sidecar.Id(world.networkId)
@@ -244,6 +245,7 @@ func TestInternalGateProjectionServesAGateSource(t *testing.T) {
 // A page starts at the retention point when the position asked is before it: the entries the store no longer holds
 // are skipped, the genesis still comes with a read from 0, and the pages follow on to the tip.
 func TestInternalGateProjectionPagesFromTheRetentionPoint(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	world := newInternalGateTestWorld(t, 4, 2)
 	for _, n := range []uint64{1, 2} {
 		if err := world.cluster.Delete(world.ctx, sidecar.ConfigEntryKey(sidecar.Id(world.networkId), n)); err != nil {
@@ -292,6 +294,7 @@ func TestInternalGateProjectionPagesFromTheRetentionPoint(t *testing.T) {
 // Every request without a gate host's bearer, a malformed id, position or hash, and a process with no sequencer, each
 // answered before or without a read.
 func TestInternalGateProjectionRefusals(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	world := newInternalGateTestWorld(t, 1, 8)
 	stranger, strangerDigest := newInternalGateTestBearer(t)
 	connect := "Bearer " + world.bearers[server.InternalGateCallerConnect]

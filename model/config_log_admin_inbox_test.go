@@ -26,6 +26,7 @@ import (
 // network's devices, path and all, and a mail's From line goes past smtpedge inside TLS, so the devices refuse a forged
 // record (sidecar's TestMailConfigAMembersForgedAdminRecordIsHonoredByNobody).
 func TestConfigLogRefusesAMembersAdminInbox(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	ctx := context.Background()
 	cluster := testConfigLogFakeCluster(t)
 	world := sidecartest.NewConfigLogSuiteWorld(ctx, cluster)

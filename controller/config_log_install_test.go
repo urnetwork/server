@@ -18,6 +18,7 @@ import (
 // An empty network can distinguish its first bootstrap from an unavailable
 // sequencer. Closing the host withdraws the log again.
 func TestApiProjectionOwnsAnEmptyNetworksLog(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	host := sidecartest.NewFakeHost(t.Context(), nil, nil, nil, nil).ServiceHost()
 	closeViews, err := installApiProjection(t.Context(), host)
 	if err != nil {

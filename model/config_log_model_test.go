@@ -79,11 +79,13 @@ func testConfigLogFakeCluster(t *testing.T) sidecar.BlobCluster {
 // The shared suite on server's sequencer over T2's fake Blobs: every behavior a schedule relies on, as
 // the fake api has it.
 func TestConfigLogSequencerPassesTheStoreSuite(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	sidecartest.RunConfigLogStoreSuite(t, testConfigLogFakeCluster(t), testConfigLogSuiteFactory(nil))
 }
 
 // An owner can sign at one instance's committed pin and submit to an instance that last saw the bootstrap.
 func TestConfigLogAppendsAtAnotherSequencersCommittedPin(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	cluster := testConfigLogFakeCluster(t)
 	world := sidecartest.NewConfigLogSuiteWorld(t.Context(), cluster)
 	newSequencer := testConfigLogSuiteFactory(nil)
@@ -119,6 +121,7 @@ func TestConfigLogAppendsAtAnotherSequencersCommittedPin(t *testing.T) {
 // Each append advances network_acl_head to its pin, and a head that cannot advance leaves the append
 // answered: the entry is committed in the store, which readers and the restore step read.
 func TestConfigLogAppendsAdvanceTheAclHead(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	cluster := testConfigLogFakeCluster(t)
 	world := sidecartest.NewConfigLogSuiteWorld(t.Context(), cluster)
 	settings := DefaultConfigLogSettings()
@@ -153,6 +156,7 @@ func TestConfigLogAppendsAdvanceTheAclHead(t *testing.T) {
 // log, priced (config_log_budget_test.go holds the spend to the objects); without it, that cluster refuses
 // them before anything is sent.
 func TestConfigLogWritesSpendTheBudgetAsP0(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	blobs := sidecartest.NewFakeBlobs(sidecartest.NewFakeClock(sidecartest.DefaultClockStart()), sidecartest.NewFaultQueue(), nil, sidecartest.DefaultFakeBlobsSettings())
 	cluster, err := evsservice.NewBudgetedBlobs(blobs).FirstCluster()
 	if err != nil {
@@ -285,6 +289,7 @@ func configLogGetRows(ctx context.Context, cluster sidecar.BlobCluster, networkI
 // §8.8: api alone refuses a directory RepoCreate outside the team tier, 403 with the tip, since readers know no tier;
 // on the team tier it lands, and a general repo's lands whatever the tier.
 func TestConfigLogRefusesTheDirectoryOutsideTheTeamTier(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	ctx := context.Background()
 	cluster := testConfigLogFakeCluster(t)
 	team := false
@@ -324,6 +329,7 @@ func TestConfigLogRefusesTheDirectoryOutsideTheTeamTier(t *testing.T) {
 // moves no row. It refuses the member's own device, which nobody consented to and so answers no request, a requester the
 // network does not admit, and a sealed answer that is no whole number of blocks.
 func TestConfigLogSequencesApprovalDeliveryAsReadersJudgeIt(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	ctx := context.Background()
 	cluster := testConfigLogFakeCluster(t)
 	world := sidecartest.NewConfigLogSuiteWorld(ctx, cluster)
@@ -410,6 +416,7 @@ func TestConfigLogSequencesApprovalDeliveryAsReadersJudgeIt(t *testing.T) {
 // admin, a general repo, 304 B, the last set that fits. A gate reading the log as the store holds it folds
 // every row.
 func TestConfigLogSequencesRepoPrefixRulesAsReadersJudgeThem(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	ctx := context.Background()
 	cluster := testConfigLogFakeCluster(t)
 	world := sidecartest.NewConfigLogSuiteWorld(ctx, cluster)
