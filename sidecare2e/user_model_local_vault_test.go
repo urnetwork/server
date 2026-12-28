@@ -74,6 +74,7 @@ func TestE2eUserModel1ExistingVaultOffline(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		workspace = agentFoldersParent(t, phone.Core())
 		spec := func(name string) string {
 			return fmt.Sprintf(`{"name":%q,"model":%q,"tools":["read"]}`, name, userLocalModel)
 		}

@@ -325,6 +325,7 @@ func openUserStart2Phone(ctx context.Context, t testing.TB, world *userVariantWo
 		phone := world.NewPhone(ctx, t)
 		enrollUserStart1Phone(ctx, t, phone, 1)
 		awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
+		setUpUserSdkNetwork(ctx, t, phone)
 		world.StandPhone(ctx, t)
 	} else {
 		world.OpenDevices(ctx, t)

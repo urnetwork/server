@@ -4,6 +4,8 @@ package sidecare2e
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"slices"
 	"strings"
@@ -48,11 +50,27 @@ func newUserBotFileModel(t testing.TB, turns []*computetest.ScriptedTurn) *compu
 	return model
 }
 
+// Where core's Harness makes its agents' folders: in the device's own state where its store is on the disk, as every app's
+// is, and else in the directory that the case's host names (DESIGN-COMPUTE.md §7.5, owner decision 1169).
+func agentFoldersParent(t testing.TB, core *sidecar.Sidecar) string {
+	t.Helper()
+	harness, err := core.Harness()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return harness.WorkspaceParentForTest()
+}
+
 // What stands in parent, the folder that a Harness makes its agents' folders in. An agent's folder has its lock file
 // beside it for as long as it stands (DESIGN-COMPUTE.md §7.5), and the two are one entry here, the folder's. A lock file
 // that is left without its folder is an entry of its own.
+//
+// The directory in a device's own state is made with its first agent's folder, so before that there is none.
 func agentFolders(parent string) ([]os.DirEntry, error) {
 	entries, err := os.ReadDir(parent)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}

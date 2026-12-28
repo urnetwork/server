@@ -216,6 +216,7 @@ func runUserBot8Phone(t *testing.T, closing *caseClose, schedule *userBotSchedul
 		userFindAdmitPhone(ctx, t, network.Owner(), sam.phone)
 		(&computeLedgerWorld{World: world}).awaitApiProjection(ctx, network.Owner())
 		sam.view = userBot8PhoneView(t, sam.phone, sam.workspaces)
+		sam.workspaces = agentFoldersParent(t, sam.phone.Core())
 
 		// 1. The model comes to the phone. The release's manifest says nothing of its harness, so it is a strong one.
 		pullUserBot8Model(ctx, t, sam)

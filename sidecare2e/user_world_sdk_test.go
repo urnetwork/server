@@ -4,6 +4,7 @@ package sidecare2e
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -22,6 +23,8 @@ type userSdkPhone struct {
 	keyStore *s12SdkKeyStore
 	// the platform's passkey, which signs after a look at the person's face or finger, nil for a phone with none
 	presence sdk.SidecarPresenceSigner
+	// the account's sign-in, which its person's pages need beside the device's client, "" where the case holds none
+	root string
 }
 
 // The network owner account already exists in the test world. Mint the phone's parent
@@ -57,11 +60,77 @@ func openUserSdkPhoneWithApp(ctx context.Context, t testing.TB, space *sdk.Netwo
 	return phone
 }
 
-// Enrolls a phone newUserSdkPhone opened, as its person's one tap does.
+// Enrolls a phone newUserSdkPhone opened, as its person's one tap does, and sets its network up where nobody has.
 func enrollUserSdkPhone(ctx context.Context, t testing.TB, phone *userSdkPhone) {
 	t.Helper()
 	s12SdkResult(ctx, t, "enroll", func(callback sdk.SidecarResultCallback) { phone.app.EnrollWithDevice(phone.device, callback) })
 	awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
+	setUpUserSdkNetwork(ctx, t, phone)
+}
+
+// How long an app may take to say where its network's log is and whether one stands. A case that keeps its app from the
+// log goes on after it, and says itself what it waits for.
+const userSdkStartLook = 30 * time.Second
+
+// Sets the network up on the app's set-up page, as its person does where nobody has: no app starts a network's log, its
+// own store's either, without that press (DESIGN 7.9, owner decision 1148). Of a hosted network's recovery code the person
+// says "Later". A network that has its log, or keeps it on another device, stays as it is, and so does one whose app
+// follows none, without EVS.
+func setUpUserSdkNetwork(ctx context.Context, t testing.TB, phone *userSdkPhone) {
+	t.Helper()
+	core := phone.app.Core()
+	if core == nil || !phone.settings.Components.Contains(sdk.SidecarComponentEvs) {
+		return
+	}
+	look, cancel := context.WithTimeout(ctx, userSdkStartLook)
+	defer cancel()
+	if err := s5Wait(look, func() error {
+		mode, _ := core.NetworkStartStore()
+		_, err := core.Anchor()
+		if mode == sidecar.StorageModeNetwork || err == nil || core.NetworkStart() == sidecar.SidecarNetworkStartAbsent {
+			return nil
+		}
+		return fmt.Errorf("its storage is %q, and its log is not read: %w", mode, err)
+	}); err != nil {
+		t.Logf("nobody is asked to set the app's network up: %v", err)
+		return
+	}
+	if core.NetworkStart() != sidecar.SidecarNetworkStartAbsent {
+		return
+	}
+
+	page := phone.app.OpenSetUpViewController(userSdkAccountApi(ctx, t, phone.space, phone.root))
+	defer page.Close()
+	page.Start()
+	pressed, later := false, false
+	if err := s5Wait(ctx, func() error {
+		shown := page.GetSnapshot()
+		if shown.ErrorId != "" {
+			t.Fatalf("the set-up page shows %s: %s", shown.StateId, shown.ErrorId)
+		}
+		switch shown.StateId {
+		case sdk.SidecarSetUpIntro:
+			if !pressed {
+				page.SetUp()
+				pressed = true
+			}
+		case sdk.SidecarSetUpWords:
+			if !later {
+				page.Later()
+				later = true
+			}
+		case sdk.SidecarSetUpDone, sdk.SidecarSetUpOtherFirst, sdk.SidecarSetUpOwnerFirst:
+			return nil
+		}
+		return fmt.Errorf("the set-up page shows %s", shown.StateId)
+	}); err != nil {
+		t.Fatalf("set the app's network up: %v", err)
+	}
+	if core.NetworkStart() == sidecar.SidecarNetworkStartReturn {
+		// it started a hosted network on a client of the account's own, and the app takes its own client up again
+		s12SdkResult(ctx, t, "enroll after the start", func(callback sdk.SidecarResultCallback) { phone.app.EnrollWithDevice(phone.device, callback) })
+		awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
+	}
 }
 
 // Signs a phone in to root's account: its parent client, and the device the app runs on it.
@@ -92,11 +161,11 @@ func signInUserSdkDeviceWith(ctx context.Context, t testing.TB, space *sdk.Netwo
 func newUserSdkPhone(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, root string,
 	openApp func(testing.TB, *userSdkPhone) *sdk.Sidecar, components ...string) *userSdkPhone {
 	t.Helper()
-	return newUserSdkPhoneOn(ctx, t, space, signInUserSdkDevice(ctx, t, space, root), openApp, components...)
+	return newUserSdkPhoneOn(ctx, t, space, root, signInUserSdkDevice(ctx, t, space, root), openApp, components...)
 }
 
-// newUserSdkPhone on a device signed in already.
-func newUserSdkPhoneOn(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, device *sdk.DeviceLocal,
+// newUserSdkPhone on a device signed in to root's account already.
+func newUserSdkPhoneOn(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, root string, device *sdk.DeviceLocal,
 	openApp func(testing.TB, *userSdkPhone) *sdk.Sidecar, components ...string) *userSdkPhone {
 	t.Helper()
 	settings := sdk.DefaultSidecarSettings()
@@ -106,7 +175,7 @@ func newUserSdkPhoneOn(ctx context.Context, t testing.TB, space *sdk.NetworkSpac
 		settings.Components.Add(component)
 	}
 	phone := &userSdkPhone{
-		device: device, space: space, settings: settings,
+		device: device, space: space, settings: settings, root: root,
 		keyStore: &s12SdkKeyStore{values: map[string]string{}},
 	}
 	opened := false

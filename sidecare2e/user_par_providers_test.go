@@ -188,6 +188,7 @@ func withParRemote(t *testing.T, closing *caseClose, timeout time.Duration, open
 		stack.vaultId = remote.caller.vaultId
 		stack.workspace = t.TempDir()
 		stack.harness(t).SetHost(userBotFileWorkspace(stack.workspace))
+		stack.workspace = stack.harness(t).WorkspaceParentForTest()
 		stack.methods = append(sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), sidecar.DaemonComputeDisclosureMethods(nil)...)
 		stack.openDesktop(ctx, t, gitBinary, executable, binDir)
 		defer stack.reportRuns(t)

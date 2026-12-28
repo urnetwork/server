@@ -178,6 +178,7 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		if err != nil {
 			t.Fatal(err)
 		}
+		phoneWorkspace = agentFoldersParent(t, phoneCore)
 		modelName := computetest.ScriptedModelDefaultName
 		checkUserBotFileWorkspace(t, phoneWorkspace, false)
 		tools := userBot1Tools()
@@ -289,6 +290,7 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		}
 		desktopWorkspace := t.TempDir()
 		desktopHarness.SetHost(userBotFileWorkspace(desktopWorkspace))
+		desktopWorkspace = desktopHarness.WorkspaceParentForTest()
 		if refused, err := desktopHarness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: "dana-files-refused", Model: modelName,
 			Tools: []string{"read", userBot1Shell}}); !errors.Is(err, sidecar.ErrHarnessToolOutsideProfile) || refused != nil {
 			t.Fatalf("the desktop started an agent with a shell: %v", err)

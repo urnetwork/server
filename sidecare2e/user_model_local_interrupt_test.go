@@ -212,6 +212,7 @@ func TestE2eUserModel1Interruptions(t *testing.T) {
 
 		workspace := t.TempDir()
 		chat := openUserModelPhoneChatIn(ctx, t, phone, workspace, "sam-interrupted", userLocalModel)
+		workspace = agentFoldersParent(t, phone.Core())
 		closing.hearChat(t, "phone", chat.view)
 		runId := userModelRunId(t, phone.Core(), chat.agent)
 		closing.plant(userModelAsked, notePrompt, crashPrompt)

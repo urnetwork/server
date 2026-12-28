@@ -574,7 +574,7 @@ func (self *userBot7Dana) open(t testing.TB, spec map[string]any) (sidecar.Harne
 // The private folder of the one agent open starts.
 func (self *userBot7Dana) openedFolder(t testing.TB, open func()) string {
 	t.Helper()
-	workspaces := filepath.Join(filepath.Dir(self.desk.cli.home), "work")
+	workspaces := self.desk.harness.WorkspaceParentForTest()
 	folders := func() map[string]bool {
 		entries, err := agentFolders(workspaces)
 		if err != nil {

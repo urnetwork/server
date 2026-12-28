@@ -147,6 +147,7 @@ func TestE2eUserModel1(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		workspace = agentFoldersParent(t, phone.Core())
 		agentId, err := harness.NewAgent(fmt.Sprintf(`{"name":"sam-local","model":%q,"tools":["read"],"budget":{"day":0.000000001,"month":0.000000001,"run":0.000000001}}`, userLocalModel))
 		if err != nil {
 			t.Fatal(err)

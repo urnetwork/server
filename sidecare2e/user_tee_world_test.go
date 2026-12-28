@@ -1303,6 +1303,7 @@ func (self *userTeePerson) open(ctx context.Context) {
 	}
 	self.workspace = world.t.TempDir()
 	harness.SetHost(userModelTerminalWorkspace(self.workspace))
+	self.workspace = harness.WorkspaceParentForTest()
 	executable := os.Getenv("UR_START3_CLI")
 	if !filepath.IsAbs(executable) {
 		world.t.Fatal("the TEE journeys need the ur binary: an absolute UR_START3_CLI")

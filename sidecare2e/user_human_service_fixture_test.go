@@ -961,6 +961,7 @@ func (self *userHumanWorld) openHarness(t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	self.workspace = agentFoldersParent(t, self.phone.app.Core())
 	self.model, self.harness = model, view
 }
 

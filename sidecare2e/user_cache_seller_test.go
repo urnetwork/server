@@ -433,6 +433,7 @@ func (self *userCacheFormsDevice) newAgent(t testing.TB, name string, model *use
 	t.Helper()
 	parent := t.TempDir()
 	self.harness.SetHost(userBotFileWorkspace(parent))
+	parent = self.harness.WorkspaceParentForTest()
 	spec := map[string]any{"name": name, "model": model.name()}
 	if 0 < len(tools) {
 		spec["tools"] = tools

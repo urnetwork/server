@@ -79,6 +79,7 @@ func (self *userBot1VariantJourney) open(ctx context.Context, t testing.TB, phon
 	if err != nil {
 		t.Fatal(err)
 	}
+	opened.workspace = agentFoldersParent(t, phone.app.Core())
 	if id, err := view.NewAgent(userBot4Json(t, map[string]any{"name": name + "-refused", "model": computetest.ScriptedModelDefaultName,
 		"tools": []string{"read", userBot1Shell}})); err == nil || id != "" || !strings.Contains(err.Error(), sidecar.ErrHarnessToolOutsideProfile.Error()) {
 		t.Fatalf("the app started an agent with a shell: %v", err)

@@ -300,6 +300,7 @@ func (self *dueHostWorld) openHost(ctx context.Context, t testing.TB, name, logN
 		t.Fatal(err)
 	}
 	harness.SetHost(userBotFileWorkspace(opened.workspaces))
+	opened.workspaces = harness.WorkspaceParentForTest()
 	opened.harness = harness
 	return opened
 }

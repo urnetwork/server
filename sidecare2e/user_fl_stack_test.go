@@ -40,7 +40,7 @@ const (
 	userFlClaudeSession = "dana-claude-review"
 	userFlCodexSession  = "dana-codex-review"
 	userFlHarnessGroup  = "In your harnesses"
-	userFlTeeOnlyText   = "TEE only is on"
+	userFlTeeOnlyText   = "Not private is off"
 	userFlTeeOnlyNotice = "With TEE only on, ur sends Claude Code no task, and gives it none of your files, mail or history unless its model calls go through ur."
 	userFlFloorText     = "Your team allows models in a TEE or on your device"
 )

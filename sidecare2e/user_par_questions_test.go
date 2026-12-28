@@ -504,6 +504,7 @@ func (self *userParMachine) runProgram(ctx context.Context, t testing.TB, starte
 
 	agent := &userParAgent{machine: self, model: spec.Model, parent: t.TempDir()}
 	self.harness.SetHost(userBotFileWorkspace(agent.parent))
+	agent.parent = self.harness.WorkspaceParentForTest()
 	run := userBot4Decode[sidecar.ProgramRunResult](t, func() (string, error) { return self.app.Programs().Run(program.Id.String(), "{}") })
 	select {
 	case <-started.Reached():

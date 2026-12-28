@@ -50,7 +50,7 @@ func userFlRunMethods() []*sidecar.DaemonMethod {
 const (
 	userFl1TeeOnly   = "after Dana turned TEE only on"
 	userFl1Lifted    = "after Dana turned TEE only off"
-	userFlTurnItOff  = "turn TEE only off in Models"
+	userFlTurnItOff  = "turn Not private on in Models"
 	userFlClaudeName = "Opus 5.5 · Claude Code · " + userFlProject + " on "
 )
 

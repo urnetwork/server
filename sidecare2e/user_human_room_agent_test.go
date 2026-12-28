@@ -40,6 +40,7 @@ func (self *userHumanRoom) newAgent(ctx context.Context, t testing.TB, name stri
 		if err != nil {
 			t.Fatal(err)
 		}
+		self.dana.workspace = agentFoldersParent(t, self.dana.phone.app.Core())
 		self.dana.model, self.dana.modelName, self.dana.harness = model, computetest.ScriptedModelDefaultName, view
 	}
 	return self.dana.newAgent(ctx, t, name, tools, turns)
