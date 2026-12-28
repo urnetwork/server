@@ -76,7 +76,10 @@ func newTestLogWorld(t testing.TB, ctx context.Context, cluster sidecar.BlobClus
 	world := sidecartest.NewConfigLogSuiteWorldFor(ctx, cluster, sidecar.Id(networkId), sidecar.Id(ownerUserId), sidecar.NewId())
 	settings := model.DefaultConfigLogSettings()
 	settings.Clock = world.Clock()
-	self := &testLogWorld{t: t, ctx: ctx, networkId: networkId, ownerUserId: ownerUserId, world: world, sequencer: model.NewConfigLogSequencer(cluster, settings, nil)}
+	// api dates a create's deadline in real time, which a fake store whose clock a test moved on would find past
+	settings.AppendPutTimeout = 0
+	self := &testLogWorld{t: t, ctx: ctx, networkId: networkId, ownerUserId: ownerUserId, world: world}
+	self.sequencer = model.NewConfigLogSequencer(cluster, settings, nil)
 	if err := world.Start(testWorldSequencer{sequencer: self.sequencer}); err != nil {
 		t.Fatal(err)
 	}
