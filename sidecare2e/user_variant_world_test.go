@@ -1370,7 +1370,7 @@ func (self *userVariantWorld) savePolicy(ctx context.Context, t testing.TB, poli
 				}
 				continue
 			}
-			if errors.Is(err, sidecar.ErrAclSaveStale) && ctx.Err() == nil {
+			if worldPreviewMoved(err) && ctx.Err() == nil {
 				// her app makes her vault in its own time after she signs up, and a save beside it asks her to look again
 				continue
 			}

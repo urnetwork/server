@@ -406,7 +406,9 @@ func exerciseS12SdkPeerLoss(ctx context.Context, t testing.TB, network *WorldNet
 	if primaryReply.replies.Load() != 1 || alternateReply.replies.Load() != 0 {
 		t.Fatal("a closed member served the archive fallback request")
 	}
-	checkHit(fallback, expectedHit{state: sdk.SidecarSearchHitConfirmed})
+	// the app opened this revision itself above, so it holds the archive's hit against that text, with nobody's word for
+	// it: its first line, as a file's title is shown beside its path
+	checkHit(fallback, expectedHit{state: sdk.SidecarSearchHitVerified, snippet: content + " " + path})
 	t.Logf("SDK fallback fetched %d bytes and returned the archived revision after both designated members closed", p.FetchedByteCount)
 }
 
