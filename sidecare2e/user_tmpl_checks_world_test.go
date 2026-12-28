@@ -166,14 +166,16 @@ func (self *tmplChecksReports) forget() {
 	self.notices = nil
 }
 
-// Waits until build1 reports that it refused schedule before any run of it began.
+// Waits until build1 reports that a time of schedule ended with nothing run, since no approval covers it as it is now, which
+// pauses the schedule (owner decision 1256).
 func (self *tmplChecksReports) awaitRefused(ctx context.Context, t testing.TB, schedule sidecar.Id) {
 	t.Helper()
 	refused := func() bool {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		return slices.ContainsFunc(self.notices, func(notice sidecar.ProgramScheduleNotice) bool {
-			return notice.ScheduleId == schedule && notice.Result.Outcome == "" && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused)
+			return notice.ScheduleId == schedule && notice.Result.Outcome == sidecar.ProgramScheduleStopped && notice.Result.Paused &&
+				notice.Result.Reason == sidecar.ProgramScheduleReasonApproval && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused)
 		})
 	}
 	for !refused() {
