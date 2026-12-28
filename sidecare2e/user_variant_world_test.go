@@ -483,7 +483,7 @@ func (self *userVariantWorld) newApp(ctx context.Context, t testing.TB) *userSdk
 		self.Space.GetApi().SetByJwt(self.Credential)
 	}
 	device := signInUserSdkDeviceWith(ctx, t, self.Space, self.Credential, deviceSettings)
-	phone := newUserSdkPhoneOn(ctx, t, self.Space, device, func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+	phone := newUserSdkPhoneOn(ctx, t, self.Space, self.Credential, device, func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 		phone.presence = newUserHumanAuthenticator(t)
 		return openApp(t, phone)
 	}, components...)

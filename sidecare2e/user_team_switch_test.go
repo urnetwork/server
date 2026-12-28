@@ -83,6 +83,7 @@ func (self *userTeam1Handset) signIn(ctx context.Context, t testing.TB, networkI
 	settings.Components.Add(sdk.SidecarComponentEvs)
 	self.phone = &userSdkPhone{
 		device: signInUserSdkDevice(ctx, t, space, self.root), space: space, settings: settings, keyStore: self.keys,
+		root: self.root,
 	}
 	space.GetApi().SetNetworkCredentialStore(self.store.GetLocalState())
 	self.phone.app = openUserSdkApp(t, self.phone)

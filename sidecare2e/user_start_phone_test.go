@@ -90,7 +90,8 @@ func runUserStart1(t *testing.T, run *userVariantRun) {
 			acted += 1
 		}
 		run.AddFaults(acted)
-		want := userEnrollmentCount{identities: 1, bindings: 1, children: 1}
+		setUpUserSdkNetwork(ctx, t, phone)
+		want := userStart1Count(world)
 		requireUserEnrollmentCount(ctx, t, networkId, want)
 		world.StandPhone(ctx, t)
 		core := phone.app.Core()
@@ -261,6 +262,16 @@ func runUserStart1(t *testing.T, run *userVariantRun) {
 	})
 }
 
+// What api holds of Dana's phone once it started her network. In its own store it does on the client it has. On a hosted
+// network it binds a client of the account's own for the first record, since api takes that from no child, and then a new
+// child of the app's (DESIGN 7.9, owner decision 1148): its sidecar_id stays, at its third generation.
+func userStart1Count(world *userVariantWorld) userEnrollmentCount {
+	if world.Settings.Variant == userVariantHosted {
+		return userEnrollmentCount{identities: 1, bindings: 3, children: 2}
+	}
+	return userEnrollmentCount{identities: 1, bindings: 1, children: 1}
+}
+
 // The two requests of an enrollment: the phone's own client, minted by the app's, and its signed binding.
 const (
 	userStart1MintPath = "/network/auth-client"
@@ -288,7 +299,7 @@ func newUserStart1Base(t testing.TB, closing *caseClose, variant string) *userVa
 
 // The enrollment cut after each of its requests: the first answer of every one the phone makes, from the mint to the
 // network's first config, never arrives. Dana taps again where the app says it failed, and the network ends with one
-// client, one sidecar id and one genesis, the phone's. With chaos one of them is refused as well when the phone asks again.
+// sidecar id and one genesis, the phone's, and no client but those the start needs. With chaos one of them is refused as well when the phone asks again.
 func TestE2eUserStart1EnrollmentResumesAfterEachCut(t *testing.T) {
 	run := newUserVariantRun(t, "START-1", userVariantHosted, userVariantIsland)
 	variant := run.Variant
@@ -315,6 +326,8 @@ func TestE2eUserStart1EnrollmentResumesAfterEachCut(t *testing.T) {
 		// the mint and the binding each fail a tap; what the app reads before them may fail one more each
 		taps := enrollUserStart1Phone(ctx, t, phone, tapMaxCount)
 		awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
+		// the network's first config is cut in the start that Dana asks for
+		setUpUserSdkNetwork(ctx, t, phone)
 		world.StandPhone(ctx, t)
 		cut := cuts.Stop()
 		lost := map[string]bool{}
@@ -335,7 +348,7 @@ func TestE2eUserStart1EnrollmentResumesAfterEachCut(t *testing.T) {
 			}
 			run.AddFaults(1)
 		}
-		requireUserEnrollmentCount(ctx, t, world.Network.NetworkId, userEnrollmentCount{identities: 1, bindings: 1, children: 1})
+		requireUserEnrollmentCount(ctx, t, world.Network.NetworkId, userStart1Count(world))
 		requireUserStart1Genesis(ctx, t, world, phone)
 		closeUserStart1Note(ctx, t, closing, world, phone)
 		run.Complete()
@@ -424,7 +437,7 @@ func TestE2eUserStart1RefusesAnotherGenesis(t *testing.T) {
 		if identity := core.Identity(); identity.SidecarId != original.SidecarId || identity.ClientId != original.ClientId {
 			t.Error("the other genesis changed the phone's identity")
 		}
-		requireUserEnrollmentCount(ctx, t, world.Network.NetworkId, userEnrollmentCount{identities: 1, bindings: 1, children: 1})
+		requireUserEnrollmentCount(ctx, t, world.Network.NetworkId, userStart1Count(world))
 
 		// the api is honest again
 		if err := phone.app.CloseAndWait(ctx); err != nil {
@@ -601,7 +614,7 @@ func requireUserStart1Genesis(ctx context.Context, t testing.TB, world *userVari
 		t.Fatal(err)
 	}
 	binding := bindings[server.Id(identity.SidecarId)]
-	if binding == nil || binding.Generation != 1 || binding.ClientId != server.Id(identity.ClientId) {
+	if want := int64(userStart1Count(world).bindings); binding == nil || binding.Generation != want || binding.ClientId != server.Id(identity.ClientId) {
 		t.Fatalf("api's binding of the phone: %+v", binding)
 	}
 	return binding
