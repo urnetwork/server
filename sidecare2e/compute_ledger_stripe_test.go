@@ -170,6 +170,7 @@ func runComputeLedgerStripeWithStores(t *testing.T, prepareLogs func(), newWorld
 			t.Fatal(err)
 		}
 		command := exec.CommandContext(ctx, executable, "-test.run=^"+t.Name()+"$", "-test.timeout="+timeout.String())
+		command.SysProcAttr = daemonSession()
 		command.Env = append(os.Environ(), computeLedgerStripeChildEnv+"="+strconv.Itoa(os.Getpid()))
 		if prepareLogs != nil {
 			command.Env = append(command.Env, "BY_LOG_LOGTOSTDERR=false", "BY_LOG_STDERRTHRESHOLD=FATAL")

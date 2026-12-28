@@ -310,6 +310,7 @@ func runComputeStripeTest(t *testing.T, run func(context.Context, *computeStripe
 			t.Fatal(err)
 		}
 		command := exec.CommandContext(ctx, executable, "-test.run=^"+t.Name()+"$", "-test.timeout="+timeout.String(), "-test.v")
+		command.SysProcAttr = daemonSession()
 		command.Env = append(os.Environ(), computeStripeChildEnv+"="+strconv.Itoa(os.Getpid()))
 		output, err := command.CombinedOutput()
 		if err != nil {

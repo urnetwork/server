@@ -220,6 +220,7 @@ func runUserLife4CloseChild(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), timeout)
 	defer cancel()
 	command := exec.CommandContext(ctx, executable, "-test.run=^"+t.Name()+"$", "-test.timeout="+timeout.String(), "-test.v")
+	command.SysProcAttr = daemonSession()
 	command.Env = append(os.Environ(), userLife4CloseChildEnv+"="+strconv.Itoa(os.Getpid()))
 	output, err := command.CombinedOutput()
 	if err != nil {

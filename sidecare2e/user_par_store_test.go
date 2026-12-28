@@ -370,6 +370,7 @@ func startUserPar11Laptop(ctx context.Context, t testing.TB, input *userPar11Inp
 	}
 	self := &userPar11Laptop{output: &bytes.Buffer{}, changed: make(chan struct{})}
 	self.command = exec.CommandContext(ctx, executable, "-test.run=^TestE2eUserPar11$", "-test.timeout=10m")
+	self.command.SysProcAttr = daemonSession()
 	self.command.Env = append(os.Environ(), userPar11LaptopEnv+"="+strconv.Itoa(os.Getpid()))
 	self.command.ExtraFiles = []*os.File{writer}
 	self.command.Stdout, self.command.Stderr = self.output, self.output

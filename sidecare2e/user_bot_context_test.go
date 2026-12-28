@@ -1146,6 +1146,7 @@ func userBot4Crash(ctx context.Context, t testing.TB, phone *userSdkPhone, phone
 	childCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	command := exec.CommandContext(childCtx, executable, "-test.run=^TestE2eUserBot4$", "-test.timeout=55s")
+	command.SysProcAttr = daemonSession()
 	command.Env = append(os.Environ(), bot4CrashChildEnv+"="+strconv.Itoa(os.Getpid()))
 	command.Stdin = strings.NewReader(userBot4Json(t, &input))
 	output, err := command.Output()
