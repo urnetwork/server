@@ -19,7 +19,9 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/operator-core/operator"
 	sidecarcontroller "github.com/urnetwork/sidecar/controller"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/apikey"
@@ -435,14 +437,34 @@ func TestX402PurchaseWithoutAnAccountMakesOneAgentNetwork(t *testing.T) {
 		found := apikey.GetNetworkByApiKey(answer.ApiKey, ctx)
 		connect.AssertNotEqual(t, found, nil)
 		connect.AssertEqual(t, found.NetworkId, networkId)
-		credits := 0
+		// its credit is one lot of the network's at once, since this process has the ledger, as api's does; where a binary
+		// links none it waits for the reconciler's drain
+		pending := 0
 		for _, credit := range model.ListX402ComputeCreditsPending(ctx, 100) {
 			if credit.TransactionId == transaction {
-				credits += 1
+				pending += 1
 				connect.AssertEqual(t, credit.NetworkId, networkId)
 			}
 		}
-		connect.AssertEqual(t, credits, 1)
+		if server.SidecarMgC1Linked() {
+			connect.AssertEqual(t, pending, 0)
+			db, err := creditEnv.Db()
+			connect.AssertEqual(t, err, nil)
+			var lot *sidecarmodel.ComputeLot
+			err = db.Tx(ctx, func(tx operator.DbTx) (err error) {
+				lot, err = sidecarmodel.ComputeLotByMarketRefInTx(creditEnv, ctx, tx, sidecarmodel.ComputeMarketX402, transaction, false)
+				return err
+			}, operator.DbIsolationReadCommitted, operator.DbReadOnly)
+			connect.AssertEqual(t, err, nil)
+			if lot == nil {
+				t.Fatal("no x402 lot named by the settlement's transaction")
+			}
+			connect.AssertEqual(t, lot.Kind, sidecarmodel.ComputeLotKindPurchase)
+			connect.AssertEqual(t, lot.NetworkId.String(), networkId.String())
+			connect.AssertEqual(t, lot.AmountNanoUsd, 5*sidecarmodel.ComputeCreditNanoUsd)
+		} else {
+			connect.AssertEqual(t, pending, 1)
+		}
 
 		// nor is the network's own key sold credit on web search alone, and it is again once anything else can spend it
 		keyRefusal := func() string {
