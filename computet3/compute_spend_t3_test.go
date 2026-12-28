@@ -790,8 +790,14 @@ func TestBalancePeriodByRoleAndPlan(t *testing.T) {
 		}
 		tagged := spending.device(memberA, bridge.MemberRole_MEMBER_ROLE_UNSPECIFIED)
 		tagged.Tagged, tagged.MemberId = true, nil
+		// where the network keeps its own storage: a device that a key added, and the one that the owner's own sign-in brought
+		added := spending.device(memberA, bridge.MemberRole_MEMBER_ROLE_UNSPECIFIED)
+		added.Community, added.MemberId = true, nil
+		own := *added
+		own.CommunityOwnerDevice = true
+		check("the owner's own device", read(&own, asked), recent)
 		for label, caller := range map[string]*handler.ComputeApiCaller{
-			"a Member": spending.device(memberA, bridge.MemberRole_MEMBER_ROLE_MEMBER), "a tagged sidecar": tagged,
+			"a Member": spending.device(memberA, bridge.MemberRole_MEMBER_ROLE_MEMBER), "a tagged sidecar": tagged, "a key's device": added,
 		} {
 			if answer := read(caller, asked); answer.Period != nil {
 				t.Errorf("%s sees the network's use: %+v", label, answer.Period)
