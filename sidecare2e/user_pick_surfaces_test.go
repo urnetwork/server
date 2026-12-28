@@ -375,10 +375,8 @@ func TestE2eUserPick17(t *testing.T) {
 }
 
 // Step 3: from her phone Dana manages build1, her agents' enclave, and the picker lists what build1 may run under her
-// settings: the enclave's own local model first, each row with its tag and her picks. Its first row runs there.
-//
-// The broker answers no enclave's request for remote models yet (user_import_room_test.go), so the rows are the
-// enclave's local ones.
+// settings: the enclave's own local model first, each row with its tag and her picks, a remote one's too. Its first row
+// runs there.
 func TestE2eUserPick17Enclave(t *testing.T) {
 	const (
 		name    = "build1"
