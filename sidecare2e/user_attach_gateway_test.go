@@ -27,7 +27,6 @@ const (
 	attach3Content = "The header needs one line less."
 	attach3Install = "write these changes to claude's files and record its config seal?"
 	attach3Gateway = "take the gateway's settings out of claude's files and revoke its grant?"
-	attach3Search  = "search:parallel · version 1 · asks before the first search"
 	attach3Closing = "The note is in your vault."
 	attach3Changed = "\nAsk me before the big ones.\n"
 	attach3NotNow  = "or anything else for Not now: "
@@ -103,12 +102,11 @@ func TestE2eUserAttach3(t *testing.T) {
 
 		// The gateway's profile, a file of its own beside it. Nothing the plain install wrote changes, and the seal holds
 		// the setting that keeps Claude Code from asking twice.
-		world.converse(t, ctx, []userFlAnswer{
+		world.converse(t, ctx, slices.Concat([]userFlAnswer{
 			inst7Tier(userFlClaude, "opus", cacheStackMarkedModel), inst7Tier(userFlClaude, "sonnet", teeWorldModel), inst7Tier(userFlClaude, "haiku", teeWorldModel),
 			{question: inst7DisclosureAt, until: attach3NotNow, reply: sidecar.HarnessDisclosureAcknowledgment},
-			{question: attach3Search, until: attach3NotNow, reply: sidecar.HarnessDisclosureAcknowledgment},
-			{question: attach3Install, reply: "y"},
-		}, "install", userFlClaude, "--gateway")
+		}, userSearchNoticeAnswers(sidecar.HarnessDisclosureAcknowledgment), []userFlAnswer{{question: attach3Install, reply: "y"}}),
+			"install", userFlClaude, "--gateway")
 		profile := readAttach3State(t, world)
 		if changed := profile.changed(t, world, plain.home); !slices.Equal(changed, []string{".claude/ur-settings.json"}) {
 			t.Fatalf("the gateway's profile changed %v", changed)
