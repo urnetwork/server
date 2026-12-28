@@ -581,10 +581,7 @@ func x402TermsError(reason string, sku *X402Sku) string {
 	if reason == "" {
 		reason = "payment required"
 	}
-	if !strings.HasSuffix(reason, ".") {
-		reason += "."
-	}
-	text := fmt.Sprintf("%s %s costs $%.2f in USDC.", reason, sku.Description, sku.PriceUsd)
+	text := reason + afterRefusalText(reason) + fmt.Sprintf("%s costs $%.2f in USDC.", sku.Description, sku.PriceUsd)
 	if x402DefaultClientCapUsd < sku.PriceUsd {
 		text += fmt.Sprintf(
 			" x402 clients refuse a payment over $1 by default: raise your client's per-payment cap to $%.2f or more to pay (see https://ur.io/agents.md).",
@@ -592,6 +589,20 @@ func x402TermsError(reason string, sku *X402Sku) string {
 		)
 	}
 	return text
+}
+
+// afterRefusalText is what stands between a refusal's text and the sentence
+// after it: a space, after a full stop that the text has or gets. A text that
+// ends with our address for special needs keeps the address whole, and the
+// sentence starts on a new line.
+func afterRefusalText(text string) string {
+	switch {
+	case strings.HasSuffix(text, model.HostedProxySpecialNeedsMessage):
+		return "\n"
+	case strings.HasSuffix(text, "."):
+		return " "
+	}
+	return ". "
 }
 
 // X402TermsFor builds the terms for a sku at a resource, in both protocol

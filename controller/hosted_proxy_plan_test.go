@@ -84,10 +84,12 @@ func TestHostedProxyThatNeedsProIsNo402ToAnExtension(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &paymentRequired); err != nil {
 		t.Fatal(err)
 	}
-	connect.AssertEqual(t, strings.HasPrefix(paymentRequired.Error, model.HostedProxyAgentMessage), true)
+	connect.AssertEqual(t, strings.HasPrefix(paymentRequired.Error, model.HostedProxyAgentMessage+"\n"), true)
 	connect.AssertEqual(t, paymentRequired.Accepts[0].MaxAmountRequired, "10000000")
 	connect.AssertEqual(t, paymentRequired.Reason, "proxy_pro_required")
-	connect.AssertEqual(t, strings.Contains(worded().Message, "sku_id "+model.TeamX402SkuMonth), true)
+	// on a line of its own, so the address the message ends with stays whole
+	connect.AssertEqual(t, worded().Message, model.HostedProxyAgentMessage+
+		"\nAn agent can buy a Team month over x402, which includes this: POST /x402/purchase, sku_id "+model.TeamX402SkuMonth+".")
 
 	// a cap is quoted the Team month too, and its terms carry no reason
 	w = httptest.NewRecorder()
