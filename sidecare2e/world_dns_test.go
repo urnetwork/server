@@ -63,7 +63,7 @@ func saveWorldBase(ctx context.Context, timeout time.Duration, save func(ctx con
 	defer cancel()
 	for {
 		pin, err := save(ctx)
-		if errors.Is(err, sidecar.ErrAclSaveStale) && ctx.Err() == nil {
+		if worldPreviewMoved(err) && ctx.Err() == nil {
 			continue
 		}
 		var apiErr *sidecar.SidecarApiError
@@ -76,6 +76,13 @@ func saveWorldBase(ctx context.Context, timeout time.Duration, save func(ctx con
 		case <-time.After(time.Duration(apiErr.RetryAfterMs) * time.Millisecond):
 		}
 	}
+}
+
+// Whether a base wasn't saved since the config head moved after its preview: the save reads that at the head, or before it
+// plans, where the plan isn't the previewed one any more. A test's saves are all confirmed with the digest of their preview,
+// so the second answer has no other cause.
+func worldPreviewMoved(err error) bool {
+	return errors.Is(err, sidecar.ErrAclSaveStale) || errors.Is(err, sidecar.ErrAclSaveUnconfirmed)
 }
 
 // device's dns client writes upsert through dns's api, trying again while the API answers unavailable: its gate's
