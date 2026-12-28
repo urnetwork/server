@@ -130,7 +130,7 @@ func (self *userMailStore) openHome(ctx context.Context, t testing.TB) {
 	enrollUserSdkPhone(ctx, t, self.keeper)
 	core := self.keeper.app.Core()
 	self.sidecarIds = append(self.sidecarIds, core.Identity().SidecarId)
-	awaitUserMailStorage(ctx, t, self.keeper.app, sidecar.StorageModeIsland)
+	self.startIsland(ctx, t, self.keeper)
 	if self.setting.variant == userVariantStore {
 		userVariantResult(ctx, t, "make the NAS the network's store", func(callback sdk.SidecarResultCallback) {
 			self.keeper.app.Storage().SetStoreIndexer(self.keeper.app.GetSidecarId(), nil, callback)
