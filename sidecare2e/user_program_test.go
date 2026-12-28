@@ -459,10 +459,11 @@ func prog1Share(ctx context.Context, t testing.TB, shares *programShareWorld, de
 	terminal.keys(t, "y\n")
 	terminal.awaits(t, "the proposal", "Proposed program "+prog1PieceName, "+ "+prog1PieceDraft, "- "+prog1ScoutTask, "Type accept to save this program")
 	terminal.keys(t, "accept\n")
-	sheet := terminal.awaits(t, "the share sheet", "Description, open to anyone with the link: "+prog1PieceWords, "Agents (2)", "History: not included",
-		"Who sees the graph and the file: anyone signed in with a URnetwork account", "Share this program?")
+	sheet := terminal.awaits(t, "the share sheet", "Description: "+prog1PieceWords, "Agents (2)", "History: not included",
+		"Anyone with the link sees the name, the description", "Who sees the graph and the file: anyone signed in with a URnetwork account",
+		"Share this program? Your approval-capable devices will be asked to approve it.")
 	terminal.keys(t, "y\n")
-	filed := prog1Filed.FindStringSubmatch(terminal.awaits(t, "the approval", "Waiting for approval ", "approval-capable devices.\n"))
+	filed := prog1Filed.FindStringSubmatch(terminal.awaits(t, "the approval", "Waiting for approval ", ": run ur approve ", ".\n"))
 	if filed == nil {
 		t.Fatal("ur filed no approval")
 	}
