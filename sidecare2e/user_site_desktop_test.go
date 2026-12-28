@@ -268,6 +268,7 @@ func runUserSite3Desktop(t testing.TB, run *userVariantRun, closing *caseClose) 
 		t.Errorf("the page does not let the laptop go: %s", self.page.diagnosis())
 	}
 	revoking := laptop.Terminal(ctx, t, "devices", "revoke", self.pageId.String())
+	revoking.AnswerOrdinaryRemoval()
 	revoking.Await("Revoke it?")
 	revoking.Answer("yes")
 	revoking.Finish()

@@ -600,6 +600,7 @@ func TestE2eUserSite3Community(t *testing.T) {
 		self.keep(page)
 		page.RequireNoKey(ctx, t)
 		revoking := world.Nas.Terminal(ctx, t, "devices", "revoke", self.id.String())
+		revoking.AnswerOrdinaryRemoval()
 		revoking.Await("Revoke it?")
 		revoking.Answer("yes")
 		revoking.Finish()

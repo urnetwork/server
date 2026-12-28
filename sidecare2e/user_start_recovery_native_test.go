@@ -292,7 +292,7 @@ func TestE2eUserStart5Terminal(t *testing.T) {
 
 		for _, id := range []sidecar.Id{lost.SidecarId, originalId} {
 			stdio, tty, err := runUserStart5NativeTerminal(ctx, t, fresh,
-				[]string{"devices", "revoke", id.String()}, userStart5NativePrompt{"Revoke it?", []byte("y"), false})
+				[]string{"devices", "revoke", id.String()}, userStart5NativePrompt{userRevokeAnswers, []byte("yes"), false}, userStart5NativePrompt{"Revoke it?", []byte("y"), false})
 			if err != nil || !bytes.Contains(tty, []byte(id.String())) || !bytes.Contains(stdio, []byte("device "+id.String()+" revoked at entry ")) {
 				t.Fatalf("the recovered daemon could not revoke lost device %s: %v", id, err)
 			}

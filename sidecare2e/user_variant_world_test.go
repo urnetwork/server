@@ -1095,6 +1095,14 @@ func (self *userVariantTerminal) Answer(line string) {
 	}
 }
 
+// Answers ur devices revoke that the device goes the ordinary way.
+func (self *userVariantTerminal) AnswerOrdinaryRemoval() {
+	self.t.Helper()
+	self.Await(userRevokeAsks)
+	self.Await(userRevokeAnswers)
+	self.Answer("yes")
+}
+
 // Waits for the command to end well, and answers what it showed after the last Await.
 func (self *userVariantTerminal) Finish() string {
 	self.t.Helper()
