@@ -192,6 +192,12 @@ func worldComputeHostSettings() *computehost.HostSettings {
 	return settings
 }
 
+// What the block's second Redis keeps on disk, which holds the admissions of searches (computehost's admissions.go): the
+// test stack's one Redis stands for it, and that keeps nothing.
+func worldAdmissionsPersistence(context.Context) (*computeservice.ComputeRedisPersistence, error) {
+	return &computeservice.ComputeRedisPersistence{}, nil
+}
+
 // Starts each broker run on the same stores with a fresh authorization cache.
 func (self *computeLedgerWorld) runCompute(ctx context.Context, listeners *worldBlockListeners) error {
 	defer listeners.close()
@@ -207,9 +213,11 @@ func (self *computeLedgerWorld) runCompute(ctx context.Context, listeners *world
 		SecretFile: func(name string) ([]byte, error) {
 			return nil, fmt.Errorf("%w: compute world did not supply %s", server.ErrResourceNotFound, name)
 		},
-		ServiceTokens:  self.t3.ServiceTokens(),
-		StatusListener: listeners.status,
-		WarpStatus:     &router.WarpStatusState{},
+		AdmissionsRedis:       sidecarhost.NewRedis(nil),
+		AdmissionsPersistence: worldAdmissionsPersistence,
+		ServiceTokens:         self.t3.ServiceTokens(),
+		StatusListener:        listeners.status,
+		WarpStatus:            &router.WarpStatusState{},
 	}, 0)
 }
 

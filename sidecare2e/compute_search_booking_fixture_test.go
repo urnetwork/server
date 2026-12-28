@@ -152,9 +152,11 @@ func (self *computeWorld) runCompute(ctx context.Context, listeners *worldBlockL
 		SecretFile: func(name string) ([]byte, error) {
 			return nil, fmt.Errorf("%w: compute world did not supply %s", server.ErrResourceNotFound, name)
 		},
-		ServiceTokens:  self.t3.ServiceTokens(),
-		StatusListener: listeners.status,
-		WarpStatus:     &router.WarpStatusState{},
+		AdmissionsRedis:       sidecarhost.NewRedis(nil),
+		AdmissionsPersistence: worldAdmissionsPersistence,
+		ServiceTokens:         self.t3.ServiceTokens(),
+		StatusListener:        listeners.status,
+		WarpStatus:            &router.WarpStatusState{},
 	}, 0)
 }
 

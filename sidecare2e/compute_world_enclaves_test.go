@@ -55,6 +55,7 @@ import (
 	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/server/sidecarhost"
 	"github.com/urnetwork/server/sidecart3"
 )
 
@@ -386,7 +387,8 @@ func (self *computeEnclaveWorld) runBroker(ctx context.Context, listeners *world
 		Policy:             self.verified.Load,
 		Enclaves:           self.installation(),
 		RegionLookup:       self.callerRegion(),
-		ServiceTokens:      self.t3.ServiceTokens(), StatusListener: listeners.status, WarpStatus: &router.WarpStatusState{},
+		AdmissionsRedis:    sidecarhost.NewRedis(nil), AdmissionsPersistence: worldAdmissionsPersistence,
+		ServiceTokens: self.t3.ServiceTokens(), StatusListener: listeners.status, WarpStatus: &router.WarpStatusState{},
 	}, 0)
 }
 

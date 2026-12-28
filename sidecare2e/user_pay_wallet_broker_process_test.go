@@ -434,6 +434,7 @@ func runPay3BrokerChild(t *testing.T) {
 	settings := worldComputeHostSettings()
 	if err := computehost.RunHost(ctx, settings, &computehost.HostDeps{
 		Clusters: clusters, ServiceTokens: verifier, StatusListener: listener,
+		AdmissionsRedis: sidecarhost.NewRedis(nil), AdmissionsPersistence: worldAdmissionsPersistence,
 	}, 0); err != nil {
 		fail("run the compute host")
 	}
