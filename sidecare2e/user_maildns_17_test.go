@@ -104,7 +104,8 @@ func maildns17Listing(output string) map[string]*maildns17Section {
 	for line := range strings.Lines(output) {
 		fields := strings.Fields(line)
 		if strings.HasPrefix(line, "  ") {
-			if section != nil && len(fields) == 3 {
+			// a record's line has its value to set after its state; what is found there instead stands deeper
+			if section != nil && !strings.HasPrefix(line, "   ") && 3 <= len(fields) {
 				section.states[fields[1]+" "+fields[0]] = fields[2]
 			}
 		} else if 2 <= len(fields) {
