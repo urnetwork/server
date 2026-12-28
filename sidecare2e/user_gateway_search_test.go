@@ -72,6 +72,7 @@ func startUserGateSearch(t testing.TB, ctx context.Context, world *directCompute
 	if search.db, err = world.env.Db(); err != nil {
 		t.Fatal(err)
 	}
+	passUserSearchGate(t, ctx, search.db, world.clock.Now())
 	if search.base, err = computetest.NewFakeBase(&computetest.FakeBaseArgs{Clock: world.clock, Seed: t.Name()}); err != nil {
 		t.Fatal(err)
 	}

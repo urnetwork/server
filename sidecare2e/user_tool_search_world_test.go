@@ -255,7 +255,7 @@ func (self *userToolSearch) signPolicy() {
 	self.tickets.Sit(batch)
 }
 
-// One price for a search in every mode the gateway has.
+// One price for a search in every mode the gateway has, whose gate has passed.
 func (self *userToolSearch) publishCatalog(ctx context.Context) {
 	t := self.t
 	t.Helper()
@@ -272,6 +272,7 @@ func (self *userToolSearch) publishCatalog(ctx context.Context) {
 	self.engineSettings = computeservice.DefaultComputeEngineSettings()
 	self.engineSettings.Search.ReportPollInterval = self.settings.JobInterval
 	now := self.clock.Now()
+	passUserSearchGate(t, ctx, self.db, now)
 	if err := computeservice.NewComputeCatalogStore(self.db, self.engineSettings.Broker).Publish(ctx, &computeservice.ComputeCatalogVersion{
 		Version: 1, PublishedTime: now, ExposureTime: now,
 		Answer: &protocol.InferCatalogAnswer{Version: 1, PublishedMs: now.UnixMilli(), Sections: []*protocol.InferCatalogSection{{

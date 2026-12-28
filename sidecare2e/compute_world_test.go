@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -69,6 +70,28 @@ func (self *computeLedgerRedis) RunScript(ctx context.Context, script *operator.
 }
 
 const computeLedgerRedisTime = "redis.call('TIME')"
+
+// The clock of the API, which asks the broker questions and takes its answers from Redis. Its time is the ledger's, which
+// stands until the case moves it; a wait ends once that time has come, or once it has passed on the wall, since the
+// broker answers in the time it takes.
+type computeSellerClock struct {
+	*sidecartest.FakeClock
+}
+
+func (self *computeSellerClock) After(timeout time.Duration) <-chan time.Time {
+	fired := make(chan time.Time, 1)
+	fire := sync.OnceFunc(func() { fired <- self.Now() })
+	self.FakeClock.AfterFunc(timeout, fire)
+	sidecar.RealClock{}.AfterFunc(timeout, fire)
+	return fired
+}
+
+// The process env of the API over host's stores, with a seller's waits.
+func newComputeSellerEnv(host *sidecar.ServiceHost, clock *sidecartest.FakeClock) (*core.Env, error) {
+	sellerHost := *host
+	sellerHost.Clock = &computeSellerClock{FakeClock: clock}
+	return core.NewProcessEnv("api", &sellerHost)
+}
 
 // Starts the broker through RunHost and wires the production API mounts to the
 // same database and authorization log. T3's API fixture installs its own
@@ -133,8 +156,12 @@ func attachComputeLedgerWorld(t testing.TB, world *World) *computeLedgerWorld {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sellerEnv, err := newComputeSellerEnv(apiHost, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
 	previousEnv := operator.GlobalEnv()
-	operator.SetGlobalEnv(env)
+	operator.SetGlobalEnv(sellerEnv)
 	world.closes = append(world.closes, func() { operator.SetGlobalEnv(previousEnv) })
 
 	// The projection and its signed log must use wall time like T3's clients.
