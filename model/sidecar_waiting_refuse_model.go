@@ -47,20 +47,26 @@ const (
 )
 
 // The sidecars that refusing sidecarId would cut off: itself, and every one bound to an active descendant of its active
-// clients.
+// clients. The descendants are read whole, also of a client minted just now, as a waiting device's is, which a removal's
+// read before its locks leaves to the one under them (descendantPrewalk).
 func GetSidecarsRefusedWith(ctx context.Context, networkId server.Id, sidecarId server.Id) []server.Id {
 	sidecarIds := []server.Id{sidecarId}
 	server.Tx(ctx, func(tx server.PgTx) {
 		sidecarIds = []server.Id{sidecarId}
-		clientIds := readRemoveClientSignedActiveClientIdsInTx(ctx, tx, networkId, sidecarIds)
-		if len(clientIds) == 0 {
-			return
-		}
-		descendants, err := prewalkActiveDescendantsInTx(ctx, tx, clientIds, networkId)
-		server.Raise(err)
+		parentClientIds := readRemoveClientSignedActiveClientIdsInTx(ctx, tx, networkId, sidecarIds)
 		childClientIds := []server.Id{}
-		for _, children := range descendants.children {
-			childClientIds = append(childClientIds, children...)
+		seenClientIds := map[server.Id]bool{}
+		for depth := 0; depth < session.ClientAncestryDepthLimit && 0 < len(parentClientIds); depth += 1 {
+			generationClientIds, err := readActiveChildClientIdsInTx(ctx, tx, parentClientIds, networkId, nil)
+			server.Raise(err)
+			parentClientIds = nil
+			for _, clientId := range generationClientIds {
+				if !seenClientIds[clientId] {
+					seenClientIds[clientId] = true
+					childClientIds = append(childClientIds, clientId)
+					parentClientIds = append(parentClientIds, clientId)
+				}
+			}
 		}
 		if len(childClientIds) == 0 {
 			return
