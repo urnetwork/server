@@ -222,6 +222,7 @@ func sidecarMg1CoreMigrations() []any {
 				confirm_n bigint NOT NULL DEFAULT 0,
 				confirm_signer_sidecar_id uuid NULL,
 				consented boolean NOT NULL DEFAULT false,
+				limited boolean NULL,
 
 				PRIMARY KEY (sidecar_id)
 			);
