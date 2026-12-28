@@ -171,7 +171,7 @@ func requireSiteOwnScripts(t testing.TB, name string, visited *siteVisited) {
 }
 
 // What a computer's browser and a phone's see before anyone signs in.
-func requireSiteVisit(t testing.TB, visit *siteVisit, pair *computetest.FakeReleasePair) {
+func requireSiteVisit(t testing.TB, visit *siteVisit) {
 	t.Helper()
 	for _, address := range siteOldAddresses {
 		for _, device := range []string{"computer", "phone"} {
@@ -184,13 +184,13 @@ func requireSiteVisit(t testing.TB, visit *siteVisit, pair *computetest.FakeRele
 	}
 
 	app := visit.App
-	for _, words := range []string{"Sign in or create an account to use URnetwork in your browser.", "Release key fingerprint:"} {
+	for _, words := range []string{"Sign in or create an account to use URnetwork in your browser.", "Install the ur command line"} {
 		if !strings.Contains(app.Text, words) {
 			t.Errorf("the web app does not say %q: %s", words, app.Text)
 		}
 	}
-	if want := []string{"curl -fsSL https://ur.io/app/install.sh | sh", pair.RsaFingerprint()}; !slices.Equal(app.Codes, want) {
-		t.Errorf("the web app shows %q, want the install command and the release key's fingerprint %q", app.Codes, want)
+	if want := []string{"curl -fsSL https://ur.io/app/install.sh | sh"}; !slices.Equal(app.Codes, want) {
+		t.Errorf("the web app shows %q, want the install command %q", app.Codes, want)
 	}
 	if !strings.Contains(app.Dialog, "Email or phone number") {
 		t.Errorf("signing in opens %q", app.Dialog)
@@ -274,17 +274,14 @@ func TestE2eUserSite1(t *testing.T) {
 			args.Files[name] = data
 		}
 	}))
-	pair := kit.pair(t, 1)
-	publicKey := []byte(pair.RsaLine() + "\n")
 	const address = "127.0.0.122:8080"
-	keyOrigin := promoteSitePage(t, inputs, release, publicKey)
+	keyOrigin, statement := newSiteBuilder(t, kit, inputs).stage(t, "app")
 	(&siteServer{Rules: site, Address: address, Pages: filepath.Join(site, "dist"), KeyOrigin: keyOrigin, Files: map[string][]byte{
-		"app/release-key.pub": publicKey, "app/ur/latest.json": release.Statement, "app/ur/" + release.Version + "/SHA256SUMS": release.Sums,
-		"app/ur/" + release.Version + "/SHA256SUMS.sig": release.RsaSignature, "app/ur/" + release.Version + "/SHA256SUMS.mldsa": release.MldsaSignature,
+		"app/release-key.pub": []byte(release.Pair.PublicLine() + "\n"), "app/ur/latest.json": statement,
 	}}).serve(t)
 
 	visit := visitSite(t, site, address)
-	requireSiteVisit(t, visit, pair)
+	requireSiteVisit(t, visit)
 	served := map[string][]byte{}
 	for _, name := range siteKeyOriginFiles {
 		// the page itself is served at its folder's address alone
@@ -293,7 +290,7 @@ func TestE2eUserSite1(t *testing.T) {
 			t.Errorf("the key origin answers %d and other bytes than the signed %s", response.StatusCode, name)
 		}
 	}
-	if len(visit.App.Codes) != 2 {
+	if len(visit.App.Codes) != 1 {
 		t.FailNow()
 	}
 
@@ -397,7 +394,7 @@ func runSite1Sessions(t testing.TB, run *userVariantRun, closing *caseClose, off
 	dana := *sam
 	dana.Network, dana.Credential, dana.Owner, dana.Phone, dana.Laptop = danas.T3Network, *signIn.Network.ByJwt, danas.Owner(), nil, nil
 	off.userVariantWorld = &dana
-	requireSiteFingerprint(ctx, t, address, visit.App.Codes[1], off.release)
+	requireSiteReleaseKey(ctx, t, address, off.release)
 	terminal := runSiteInstall(ctx, t, off, visit.App.Codes[0], address, served)
 	terminal.AwaitListed(ctx, t, true)
 
