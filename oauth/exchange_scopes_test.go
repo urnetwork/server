@@ -6,7 +6,10 @@ package oauth
 // signs them (sidecartest's ConfigLogSuiteWorld), appended through api's own
 // sequencer on T2's fake Blobs, and read back by a real gate cache over the
 // store (sidecar.AclGateCache over AclGateDirectSource), whose loads the tests
-// wait on by its OnLoad hook, never a sleep.
+// wait on by its OnLoad hook, never a sleep. The sequencer asks Postgres before
+// each append whether the log is handed back to the network's own devices
+// (model/config_log_handback.go), so a test with such a log runs in the test
+// environment.
 
 import (
 	"bytes"
@@ -253,62 +256,64 @@ func repoScope(repoId server.Id, role string) string {
 // nothing for a tagged or ephemeral client, a member the state does not hold,
 // or a sidecar the state holds a revoked row of.
 func TestExchangeScopesUnadmittedClientGetsOnlyItsRecoveryScopeAtGkm(t *testing.T) {
-	self := newExchangeScopesWorld(t)
-	setExchangeScopeClientTaggedOrEphemeral(t, untaggedExchangeClient)
-	revokedSidecarId := server.NewId()
-	self.admitOwnerDevice(revokedSidecarId, false, 0, 0)
-	self.revoke(revokedSidecarId)
-	repoId := self.createGeneralRepo()
-	snapshot := self.load()
-	source := self.source()
-	newSidecarId := server.NewId()
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newExchangeScopesWorld(t)
+		setExchangeScopeClientTaggedOrEphemeral(t, untaggedExchangeClient)
+		revokedSidecarId := server.NewId()
+		self.admitOwnerDevice(revokedSidecarId, false, 0, 0)
+		self.revoke(revokedSidecarId)
+		repoId := self.createGeneralRepo()
+		snapshot := self.load()
+		source := self.source()
+		newSidecarId := server.NewId()
 
-	for _, sidecarId := range []*server.Id{nil, &newSidecarId} {
-		grant, err := source.Grant(self.ctx, self.request(sidecarId, self.ownerMemberId, "gkm", recoveryScope(self.ownerMemberId)))
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, grant.Scopes, []string{recoveryScope(self.ownerMemberId)})
-		connect.AssertEqual(t, *grant.MemberId, self.ownerMemberId)
-		connect.AssertEqual(t, grant.ProjVersion, snapshot.Pin.GetVersion())
+		for _, sidecarId := range []*server.Id{nil, &newSidecarId} {
+			grant, err := source.Grant(self.ctx, self.request(sidecarId, self.ownerMemberId, "gkm", recoveryScope(self.ownerMemberId)))
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, grant.Scopes, []string{recoveryScope(self.ownerMemberId)})
+			connect.AssertEqual(t, *grant.MemberId, self.ownerMemberId)
+			connect.AssertEqual(t, grant.ProjVersion, snapshot.Pin.GetVersion())
 
-		// asked beside a repo scope, the recovery scope alone is granted
-		grant, err = source.Grant(self.ctx, self.request(sidecarId, self.ownerMemberId, "gkm", repoScope(repoId, "r"), recoveryScope(self.ownerMemberId)))
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, grant.Scopes, []string{recoveryScope(self.ownerMemberId)})
-	}
-
-	otherMemberId := server.NewId()
-	for name, request := range map[string]*ExchangeScopeRequest{
-		"at evs":                 self.request(&newSidecarId, self.ownerMemberId, "evs", recoveryScope(self.ownerMemberId)),
-		"at dns":                 self.request(&newSidecarId, self.ownerMemberId, "dns", recoveryScope(self.ownerMemberId)),
-		"another member's":       self.request(&newSidecarId, self.ownerMemberId, "gkm", recoveryScope(otherMemberId)),
-		"a repo scope":           self.request(&newSidecarId, self.ownerMemberId, "gkm", repoScope(repoId, "r")),
-		"no scope":               self.request(&newSidecarId, self.ownerMemberId, "gkm"),
-		"a member not admitted":  self.request(&newSidecarId, otherMemberId, "gkm", recoveryScope(otherMemberId)),
-		"a revoked sidecar's":    self.request(&revokedSidecarId, self.ownerMemberId, "gkm", recoveryScope(self.ownerMemberId)),
-		"with no member at all":  {NetworkId: self.networkId, ClientId: server.NewId(), SubjectClientId: server.NewId(), Audience: "gkm", Scopes: []string{recoveryScope(self.ownerMemberId)}},
-		"another network's":      {NetworkId: server.NewId(), ClientId: server.NewId(), SubjectClientId: server.NewId(), MemberId: &self.ownerMemberId, Audience: "gkm"},
-		"the api's audience":     self.request(&newSidecarId, self.ownerMemberId, "api", recoveryScope(self.ownerMemberId)),
-		"an unknown audience":    self.request(&newSidecarId, self.ownerMemberId, "smtp", recoveryScope(self.ownerMemberId)),
-		"a recovery scope typo":  self.request(&newSidecarId, self.ownerMemberId, "gkm", "recovery:"+self.ownerMemberId.String()+"x"),
-		"a recovery scope blank": self.request(&newSidecarId, self.ownerMemberId, "gkm", "recovery:"),
-	} {
-		grant, err := source.Grant(self.ctx, request)
-		if err == nil {
-			t.Errorf("%s: granted %v", name, grant.Scopes)
+			// asked beside a repo scope, the recovery scope alone is granted
+			grant, err = source.Grant(self.ctx, self.request(sidecarId, self.ownerMemberId, "gkm", repoScope(repoId, "r"), recoveryScope(self.ownerMemberId)))
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, grant.Scopes, []string{recoveryScope(self.ownerMemberId)})
 		}
-	}
 
-	setExchangeScopeClientTaggedOrEphemeral(t, func(ctx context.Context, clientId server.Id) (bool, error) {
-		return true, nil
-	})
-	_, err := source.Grant(self.ctx, self.request(&newSidecarId, self.ownerMemberId, "gkm", recoveryScope(self.ownerMemberId)))
-	requireExchangeRefused(t, "a tagged or ephemeral client", err, ErrInvalidGrant)
+		otherMemberId := server.NewId()
+		for name, request := range map[string]*ExchangeScopeRequest{
+			"at evs":                 self.request(&newSidecarId, self.ownerMemberId, "evs", recoveryScope(self.ownerMemberId)),
+			"at dns":                 self.request(&newSidecarId, self.ownerMemberId, "dns", recoveryScope(self.ownerMemberId)),
+			"another member's":       self.request(&newSidecarId, self.ownerMemberId, "gkm", recoveryScope(otherMemberId)),
+			"a repo scope":           self.request(&newSidecarId, self.ownerMemberId, "gkm", repoScope(repoId, "r")),
+			"no scope":               self.request(&newSidecarId, self.ownerMemberId, "gkm"),
+			"a member not admitted":  self.request(&newSidecarId, otherMemberId, "gkm", recoveryScope(otherMemberId)),
+			"a revoked sidecar's":    self.request(&revokedSidecarId, self.ownerMemberId, "gkm", recoveryScope(self.ownerMemberId)),
+			"with no member at all":  {NetworkId: self.networkId, ClientId: server.NewId(), SubjectClientId: server.NewId(), Audience: "gkm", Scopes: []string{recoveryScope(self.ownerMemberId)}},
+			"another network's":      {NetworkId: server.NewId(), ClientId: server.NewId(), SubjectClientId: server.NewId(), MemberId: &self.ownerMemberId, Audience: "gkm"},
+			"the api's audience":     self.request(&newSidecarId, self.ownerMemberId, "api", recoveryScope(self.ownerMemberId)),
+			"an unknown audience":    self.request(&newSidecarId, self.ownerMemberId, "smtp", recoveryScope(self.ownerMemberId)),
+			"a recovery scope typo":  self.request(&newSidecarId, self.ownerMemberId, "gkm", "recovery:"+self.ownerMemberId.String()+"x"),
+			"a recovery scope blank": self.request(&newSidecarId, self.ownerMemberId, "gkm", "recovery:"),
+		} {
+			grant, err := source.Grant(self.ctx, request)
+			if err == nil {
+				t.Errorf("%s: granted %v", name, grant.Scopes)
+			}
+		}
 
-	setExchangeScopeClientTaggedOrEphemeral(t, func(ctx context.Context, clientId server.Id) (bool, error) {
-		return false, errors.New("the owner row cannot be read")
+		setExchangeScopeClientTaggedOrEphemeral(t, func(ctx context.Context, clientId server.Id) (bool, error) {
+			return true, nil
+		})
+		_, err := source.Grant(self.ctx, self.request(&newSidecarId, self.ownerMemberId, "gkm", recoveryScope(self.ownerMemberId)))
+		requireExchangeRefused(t, "a tagged or ephemeral client", err, ErrInvalidGrant)
+
+		setExchangeScopeClientTaggedOrEphemeral(t, func(ctx context.Context, clientId server.Id) (bool, error) {
+			return false, errors.New("the owner row cannot be read")
+		})
+		_, err = source.Grant(self.ctx, self.request(&newSidecarId, self.ownerMemberId, "gkm", recoveryScope(self.ownerMemberId)))
+		requireExchangeRefused(t, "an unreadable owner row", err, ErrExchangeUnavailable)
 	})
-	_, err = source.Grant(self.ctx, self.request(&newSidecarId, self.ownerMemberId, "gkm", recoveryScope(self.ownerMemberId)))
-	requireExchangeRefused(t, "an unreadable owner row", err, ErrExchangeUnavailable)
 }
 
 // QD-894: from base 1, repo:<config_repo_id>:admin goes to each config writer,
@@ -318,146 +323,152 @@ func TestExchangeScopesUnadmittedClientGetsOnlyItsRecoveryScopeAtGkm(t *testing.
 // nor does any audience but evs and gkm; nor the first device once it is
 // revoked.
 func TestExchangeScopesEachConfigWriterGetsTheConfigAdmin(t *testing.T) {
-	self := newExchangeScopesWorld(t)
-	secondSidecarId, readOnlySidecarId, ephemeralSidecarId := server.NewId(), server.NewId(), server.NewId()
-	self.admitOwnerDevice(secondSidecarId, false, 0, 0)
-	self.admitOwnerDevice(readOnlySidecarId, false, 0, uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_READ_ONLY))
-	self.admitOwnerDevice(ephemeralSidecarId, true, self.world.Clock().Now().Add(24*time.Hour).UnixMilli(), 0)
-	snapshot := self.load()
-	source := self.source()
-	configAdmin := repoScope(self.configRepoId(snapshot), "admin")
-	configRead := repoScope(self.configRepoId(snapshot), "r")
-	connect.AssertEqual(t, snapshot.Config.IsConfigWriter(sidecar.Id(secondSidecarId)), true)
-	connect.AssertEqual(t, snapshot.Config.IsConfigWriter(sidecar.Id(readOnlySidecarId)), false)
-	connect.AssertEqual(t, snapshot.Config.IsConfigWriter(sidecar.Id(ephemeralSidecarId)), false)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newExchangeScopesWorld(t)
+		secondSidecarId, readOnlySidecarId, ephemeralSidecarId := server.NewId(), server.NewId(), server.NewId()
+		self.admitOwnerDevice(secondSidecarId, false, 0, 0)
+		self.admitOwnerDevice(readOnlySidecarId, false, 0, uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_READ_ONLY))
+		self.admitOwnerDevice(ephemeralSidecarId, true, self.world.Clock().Now().Add(24*time.Hour).UnixMilli(), 0)
+		snapshot := self.load()
+		source := self.source()
+		configAdmin := repoScope(self.configRepoId(snapshot), "admin")
+		configRead := repoScope(self.configRepoId(snapshot), "r")
+		connect.AssertEqual(t, snapshot.Config.IsConfigWriter(sidecar.Id(secondSidecarId)), true)
+		connect.AssertEqual(t, snapshot.Config.IsConfigWriter(sidecar.Id(readOnlySidecarId)), false)
+		connect.AssertEqual(t, snapshot.Config.IsConfigWriter(sidecar.Id(ephemeralSidecarId)), false)
 
-	for _, audience := range []string{"evs", "gkm"} {
-		for _, writerSidecarId := range []server.Id{self.ownerSidecarId, secondSidecarId} {
-			grant, err := source.Grant(self.ctx, self.request(&writerSidecarId, self.ownerMemberId, audience, configAdmin))
+		for _, audience := range []string{"evs", "gkm"} {
+			for _, writerSidecarId := range []server.Id{self.ownerSidecarId, secondSidecarId} {
+				grant, err := source.Grant(self.ctx, self.request(&writerSidecarId, self.ownerMemberId, audience, configAdmin))
+				connect.AssertEqual(t, err, nil)
+				connect.AssertEqual(t, grant.Scopes, []string{configAdmin})
+				connect.AssertEqual(t, *grant.MemberId, self.ownerMemberId)
+				// what is granted is what the gate's state honors (D-ACL-21)
+				aclAudience, _ := exchangeAclAudience(audience)
+				rights := snapshot.Acl.EvsAccess(sidecar.AclSidecarSubject(sidecar.Id(writerSidecarId)), sidecar.Id(self.configRepoId(snapshot)), aclAudience, self.world.Clock().Now()).Rights
+				connect.AssertEqual(t, rights.Has(sidecar.AclEvsAdmin), true)
+			}
+			for name, sidecarId := range map[string]server.Id{"a read_only device": readOnlySidecarId, "an ephemeral device": ephemeralSidecarId} {
+				_, err := source.Grant(self.ctx, self.request(&sidecarId, self.ownerMemberId, audience, configAdmin))
+				requireExchangeRefused(t, name+" at "+audience, err, ErrInvalidScope)
+				// beside a scope it holds, the admin alone is left out
+				grant, err := source.Grant(self.ctx, self.request(&sidecarId, self.ownerMemberId, audience, configAdmin, configRead))
+				connect.AssertEqual(t, err, nil)
+				connect.AssertEqual(t, grant.Scopes, []string{configRead})
+			}
+		}
+		_, err := source.Grant(self.ctx, self.request(&self.ownerSidecarId, self.ownerMemberId, "dns", configAdmin))
+		requireExchangeRefused(t, "at dns", err, ErrInvalidScope)
+		// the id in its other form is the same scope
+		upper := ServiceTokenRepoScopePrefix + strings.ToUpper(self.configRepoId(snapshot).String()) + ":admin"
+		if _, err := sidecar.ParseId(strings.ToUpper(self.configRepoId(snapshot).String())); err == nil {
+			grant, err := source.Grant(self.ctx, self.request(&self.ownerSidecarId, self.ownerMemberId, "evs", upper))
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, grant.Scopes, []string{upper})
+		}
+
+		self.post(self.world.SignAsOwner(bridge.SignedType_SIGNED_SIDECAR_REVOKE, &bridge.SidecarRevoke{
+			Header:    self.world.Header(),
+			SidecarId: sidecar.Id(self.ownerSidecarId).Bytes(),
+			Reason:    bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_REMOVED,
+		}))
+		self.load()
+		_, err = source.Grant(self.ctx, self.request(&self.ownerSidecarId, self.ownerMemberId, "evs", configAdmin))
+		requireExchangeRefused(t, "the revoked first device", err, ErrInvalidGrant)
+		// the config's admin outlives the bootstrap sidecar: the other config writer still gets it
+		for _, audience := range []string{"evs", "gkm"} {
+			grant, err := source.Grant(self.ctx, self.request(&secondSidecarId, self.ownerMemberId, audience, configAdmin))
 			connect.AssertEqual(t, err, nil)
 			connect.AssertEqual(t, grant.Scopes, []string{configAdmin})
-			connect.AssertEqual(t, *grant.MemberId, self.ownerMemberId)
-			// what is granted is what the gate's state honors (D-ACL-21)
-			aclAudience, _ := exchangeAclAudience(audience)
-			rights := snapshot.Acl.EvsAccess(sidecar.AclSidecarSubject(sidecar.Id(writerSidecarId)), sidecar.Id(self.configRepoId(snapshot)), aclAudience, self.world.Clock().Now()).Rights
-			connect.AssertEqual(t, rights.Has(sidecar.AclEvsAdmin), true)
+			_, err = source.Grant(self.ctx, self.request(&readOnlySidecarId, self.ownerMemberId, audience, configAdmin))
+			requireExchangeRefused(t, "a read_only device at "+audience+" once the first device is revoked", err, ErrInvalidScope)
 		}
-		for name, sidecarId := range map[string]server.Id{"a read_only device": readOnlySidecarId, "an ephemeral device": ephemeralSidecarId} {
-			_, err := source.Grant(self.ctx, self.request(&sidecarId, self.ownerMemberId, audience, configAdmin))
-			requireExchangeRefused(t, name+" at "+audience, err, ErrInvalidScope)
-			// beside a scope it holds, the admin alone is left out
-			grant, err := source.Grant(self.ctx, self.request(&sidecarId, self.ownerMemberId, audience, configAdmin, configRead))
-			connect.AssertEqual(t, err, nil)
-			connect.AssertEqual(t, grant.Scopes, []string{configRead})
-		}
-	}
-	_, err := source.Grant(self.ctx, self.request(&self.ownerSidecarId, self.ownerMemberId, "dns", configAdmin))
-	requireExchangeRefused(t, "at dns", err, ErrInvalidScope)
-	// the id in its other form is the same scope
-	upper := ServiceTokenRepoScopePrefix + strings.ToUpper(self.configRepoId(snapshot).String()) + ":admin"
-	if _, err := sidecar.ParseId(strings.ToUpper(self.configRepoId(snapshot).String())); err == nil {
-		grant, err := source.Grant(self.ctx, self.request(&self.ownerSidecarId, self.ownerMemberId, "evs", upper))
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, grant.Scopes, []string{upper})
-	}
-
-	self.post(self.world.SignAsOwner(bridge.SignedType_SIGNED_SIDECAR_REVOKE, &bridge.SidecarRevoke{
-		Header:    self.world.Header(),
-		SidecarId: sidecar.Id(self.ownerSidecarId).Bytes(),
-		Reason:    bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_REMOVED,
-	}))
-	self.load()
-	_, err = source.Grant(self.ctx, self.request(&self.ownerSidecarId, self.ownerMemberId, "evs", configAdmin))
-	requireExchangeRefused(t, "the revoked first device", err, ErrInvalidGrant)
-	// the config's admin outlives the bootstrap sidecar: the other config writer still gets it
-	for _, audience := range []string{"evs", "gkm"} {
-		grant, err := source.Grant(self.ctx, self.request(&secondSidecarId, self.ownerMemberId, audience, configAdmin))
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, grant.Scopes, []string{configAdmin})
-		_, err = source.Grant(self.ctx, self.request(&readOnlySidecarId, self.ownerMemberId, audience, configAdmin))
-		requireExchangeRefused(t, "a read_only device at "+audience+" once the first device is revoked", err, ErrInvalidScope)
-	}
+	})
 }
 
 // proj_v is the position of the state the scopes came from, and moves with it;
 // a repo scope the table gives is granted, and one it does not refuses only
 // itself.
 func TestExchangeScopesProjVersionIsTheStateRead(t *testing.T) {
-	self := newExchangeScopesWorld(t)
-	repoId := self.createGeneralRepo()
-	snapshot := self.load()
-	source := self.source()
-	otherRepoId := server.NewId()
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newExchangeScopesWorld(t)
+		repoId := self.createGeneralRepo()
+		snapshot := self.load()
+		source := self.source()
+		otherRepoId := server.NewId()
 
-	grant, err := source.Grant(self.ctx, self.request(&self.ownerSidecarId, self.ownerMemberId, "evs", repoScope(repoId, "admin"), repoScope(otherRepoId, "r"), repoScope(repoId, "r")))
-	connect.AssertEqual(t, err, nil)
-	connect.AssertEqual(t, grant.Scopes, []string{repoScope(repoId, "admin"), repoScope(repoId, "r")})
-	connect.AssertEqual(t, grant.ProjVersion, snapshot.Pin.GetVersion())
-	connect.AssertEqual(t, grant.ProjVersion, self.tip.GetVersion())
+		grant, err := source.Grant(self.ctx, self.request(&self.ownerSidecarId, self.ownerMemberId, "evs", repoScope(repoId, "admin"), repoScope(otherRepoId, "r"), repoScope(repoId, "r")))
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, grant.Scopes, []string{repoScope(repoId, "admin"), repoScope(repoId, "r")})
+		connect.AssertEqual(t, grant.ProjVersion, snapshot.Pin.GetVersion())
+		connect.AssertEqual(t, grant.ProjVersion, self.tip.GetVersion())
 
-	_, err = source.Grant(self.ctx, self.request(&self.ownerSidecarId, self.ownerMemberId, "evs", repoScope(otherRepoId, "r")))
-	requireExchangeRefused(t, "a repo the rows do not hold", err, ErrInvalidScope)
+		_, err = source.Grant(self.ctx, self.request(&self.ownerSidecarId, self.ownerMemberId, "evs", repoScope(otherRepoId, "r")))
+		requireExchangeRefused(t, "a repo the rows do not hold", err, ErrInvalidScope)
 
-	// no scope asked: a token that names the sidecar and grants nothing
-	grant, err = source.Grant(self.ctx, self.request(&self.ownerSidecarId, self.ownerMemberId, "dns"))
-	connect.AssertEqual(t, err, nil)
-	connect.AssertEqual(t, len(grant.Scopes), 0)
+		// no scope asked: a token that names the sidecar and grants nothing
+		grant, err = source.Grant(self.ctx, self.request(&self.ownerSidecarId, self.ownerMemberId, "dns"))
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, len(grant.Scopes), 0)
 
-	self.admitOwnerDevice(server.NewId(), false, 0, 0)
-	moved := self.load()
-	grant, err = source.Grant(self.ctx, self.request(&self.ownerSidecarId, self.ownerMemberId, "evs", repoScope(repoId, "r")))
-	connect.AssertEqual(t, err, nil)
-	connect.AssertEqual(t, grant.ProjVersion, moved.Pin.GetVersion())
-	connect.AssertEqual(t, grant.ProjVersion, snapshot.Pin.GetVersion()+1)
+		self.admitOwnerDevice(server.NewId(), false, 0, 0)
+		moved := self.load()
+		grant, err = source.Grant(self.ctx, self.request(&self.ownerSidecarId, self.ownerMemberId, "evs", repoScope(repoId, "r")))
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, grant.ProjVersion, moved.Pin.GetVersion())
+		connect.AssertEqual(t, grant.ProjVersion, snapshot.Pin.GetVersion()+1)
+	})
 }
 
 // An exchange retries a failed first read on demand without waiting for a projection change.
 func TestExchangeScopesColdGateRefuses(t *testing.T) {
-	self := newExchangeScopesWorld(t)
-	source := self.source()
-	request := self.request(&self.ownerSidecarId, self.ownerMemberId, "dns")
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newExchangeScopesWorld(t)
+		source := self.source()
+		request := self.request(&self.ownerSidecarId, self.ownerMemberId, "dns")
 
-	_, err := self.faults.Add(&sidecartest.FaultPlan{
-		Op: sidecartest.FaultOpGet, KeyPrefix: sidecar.ConfigEntryKey(sidecar.Id(self.networkId), 0), Result: sidecartest.FailBeforeApply,
+		_, err := self.faults.Add(&sidecartest.FaultPlan{
+			Op: sidecartest.FaultOpGet, KeyPrefix: sidecar.ConfigEntryKey(sidecar.Id(self.networkId), 0), Result: sidecartest.FailBeforeApply,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = source.Grant(self.ctx, request)
+		requireExchangeRefused(t, "an unknown network", err, ErrExchangeUnavailable)
+		select {
+		case <-self.loadFailures:
+		case <-time.After(30 * time.Second):
+			t.Fatal("the first load did not report the interrupted read")
+		}
+		_, err = source.Grant(self.ctx, request)
+		requireExchangeRefused(t, "the retry before verification", err, ErrExchangeUnavailable)
+		select {
+		case pin := <-self.loadPins:
+			connect.AssertEqual(t, pin.GetVersion(), self.tip.GetVersion())
+		case <-time.After(30 * time.Second):
+			t.Fatal("the refusal did not start the network's load")
+		}
+		grant, err := source.Grant(self.ctx, request)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, grant.ProjVersion, self.tip.GetVersion())
+
+		notLoaded := &testExchangeGate{status: sidecar.AclGateNotLoaded}
+		_, err = NewProjectionExchangeScopeSource(notLoaded, nil).Grant(self.ctx, request)
+		requireExchangeRefused(t, "a network not loaded", err, ErrExchangeUnavailable)
+		connect.AssertEqual(t, notLoaded.changed, []sidecar.Id{sidecar.Id(self.networkId)})
+		unknown := &testExchangeGate{status: sidecar.AclGateUnknown}
+		_, err = NewProjectionExchangeScopeSource(unknown, nil).Grant(self.ctx, request)
+		requireExchangeRefused(t, "an unknown network", err, ErrExchangeUnavailable)
+		connect.AssertEqual(t, unknown.changed, []sidecar.Id{sidecar.Id(self.networkId)})
+		_, err = NewProjectionExchangeScopeSource(nil, nil).Grant(self.ctx, request)
+		requireExchangeRefused(t, "no gate", err, ErrExchangeUnavailable)
+
+		// the token route answers it 503, retryable
+		w := httptest.NewRecorder()
+		writeExchangeError(w, err)
+		connect.AssertEqual(t, w.Code, http.StatusServiceUnavailable)
+		connect.AssertEqual(t, strings.Contains(w.Body.String(), "temporarily_unavailable"), true)
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = source.Grant(self.ctx, request)
-	requireExchangeRefused(t, "an unknown network", err, ErrExchangeUnavailable)
-	select {
-	case <-self.loadFailures:
-	case <-time.After(30 * time.Second):
-		t.Fatal("the first load did not report the interrupted read")
-	}
-	_, err = source.Grant(self.ctx, request)
-	requireExchangeRefused(t, "the retry before verification", err, ErrExchangeUnavailable)
-	select {
-	case pin := <-self.loadPins:
-		connect.AssertEqual(t, pin.GetVersion(), self.tip.GetVersion())
-	case <-time.After(30 * time.Second):
-		t.Fatal("the refusal did not start the network's load")
-	}
-	grant, err := source.Grant(self.ctx, request)
-	connect.AssertEqual(t, err, nil)
-	connect.AssertEqual(t, grant.ProjVersion, self.tip.GetVersion())
-
-	notLoaded := &testExchangeGate{status: sidecar.AclGateNotLoaded}
-	_, err = NewProjectionExchangeScopeSource(notLoaded, nil).Grant(self.ctx, request)
-	requireExchangeRefused(t, "a network not loaded", err, ErrExchangeUnavailable)
-	connect.AssertEqual(t, notLoaded.changed, []sidecar.Id{sidecar.Id(self.networkId)})
-	unknown := &testExchangeGate{status: sidecar.AclGateUnknown}
-	_, err = NewProjectionExchangeScopeSource(unknown, nil).Grant(self.ctx, request)
-	requireExchangeRefused(t, "an unknown network", err, ErrExchangeUnavailable)
-	connect.AssertEqual(t, unknown.changed, []sidecar.Id{sidecar.Id(self.networkId)})
-	_, err = NewProjectionExchangeScopeSource(nil, nil).Grant(self.ctx, request)
-	requireExchangeRefused(t, "no gate", err, ErrExchangeUnavailable)
-
-	// the token route answers it 503, retryable
-	w := httptest.NewRecorder()
-	writeExchangeError(w, err)
-	connect.AssertEqual(t, w.Code, http.StatusServiceUnavailable)
-	connect.AssertEqual(t, strings.Contains(w.Body.String(), "temporarily_unavailable"), true)
 }
 
 // A gate whose answer the test sets.
@@ -478,25 +489,27 @@ func (self *testExchangeGate) Changed(networkId sidecar.Id) {
 // A sidecar the state holds but whose admission no longer stands takes no
 // token, whatever it asks: revoked, and an ephemeral one past its not_after.
 func TestExchangeScopesRefuseALapsedAdmission(t *testing.T) {
-	self := newExchangeScopesWorld(t)
-	removedSidecarId := server.NewId()
-	self.admitOwnerDevice(removedSidecarId, false, 0, 0)
-	self.revoke(removedSidecarId)
-	ephemeralSidecarId := server.NewId()
-	notAfter := self.world.Clock().Now().Add(10 * time.Minute)
-	self.admitOwnerDevice(ephemeralSidecarId, true, notAfter.UnixMilli(), 0)
-	self.load()
-	source := self.source()
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newExchangeScopesWorld(t)
+		removedSidecarId := server.NewId()
+		self.admitOwnerDevice(removedSidecarId, false, 0, 0)
+		self.revoke(removedSidecarId)
+		ephemeralSidecarId := server.NewId()
+		notAfter := self.world.Clock().Now().Add(10 * time.Minute)
+		self.admitOwnerDevice(ephemeralSidecarId, true, notAfter.UnixMilli(), 0)
+		self.load()
+		source := self.source()
 
-	_, err := source.Grant(self.ctx, self.request(&removedSidecarId, self.ownerMemberId, "dns"))
-	requireExchangeRefused(t, "a revoked sidecar", err, ErrInvalidGrant)
+		_, err := source.Grant(self.ctx, self.request(&removedSidecarId, self.ownerMemberId, "dns"))
+		requireExchangeRefused(t, "a revoked sidecar", err, ErrInvalidGrant)
 
-	grant, err := source.Grant(self.ctx, self.request(&ephemeralSidecarId, self.ownerMemberId, "dns"))
-	connect.AssertEqual(t, err, nil)
-	connect.AssertEqual(t, len(grant.Scopes), 0)
-	self.world.Clock().AdvanceTo(notAfter)
-	_, err = source.Grant(self.ctx, self.request(&ephemeralSidecarId, self.ownerMemberId, "dns"))
-	requireExchangeRefused(t, "an ephemeral sidecar at its not_after", err, ErrInvalidGrant)
+		grant, err := source.Grant(self.ctx, self.request(&ephemeralSidecarId, self.ownerMemberId, "dns"))
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, len(grant.Scopes), 0)
+		self.world.Clock().AdvanceTo(notAfter)
+		_, err = source.Grant(self.ctx, self.request(&ephemeralSidecarId, self.ownerMemberId, "dns"))
+		requireExchangeRefused(t, "an ephemeral sidecar at its not_after", err, ErrInvalidGrant)
+	})
 }
 
 // sockets is a service audience (QD-1029): an admitted sidecar's client gets a
@@ -504,35 +517,37 @@ func TestExchangeScopesRefuseALapsedAdmission(t *testing.T) {
 // state, a revoked sidecar's and an unadmitted client's are refused, and a
 // scope asked at sockets is refused, since sockets takes none.
 func TestExchangeScopesGrantSocketsToAnAdmittedSidecar(t *testing.T) {
-	self := newExchangeScopesWorld(t)
-	setExchangeScopeClientTaggedOrEphemeral(t, untaggedExchangeClient)
-	secondSidecarId, revokedSidecarId := server.NewId(), server.NewId()
-	self.admitOwnerDevice(secondSidecarId, false, 0, 0)
-	self.admitOwnerDevice(revokedSidecarId, false, 0, 0)
-	self.revoke(revokedSidecarId)
-	repoId := self.createGeneralRepo()
-	snapshot := self.load()
-	source := self.source()
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newExchangeScopesWorld(t)
+		setExchangeScopeClientTaggedOrEphemeral(t, untaggedExchangeClient)
+		secondSidecarId, revokedSidecarId := server.NewId(), server.NewId()
+		self.admitOwnerDevice(secondSidecarId, false, 0, 0)
+		self.admitOwnerDevice(revokedSidecarId, false, 0, 0)
+		self.revoke(revokedSidecarId)
+		repoId := self.createGeneralRepo()
+		snapshot := self.load()
+		source := self.source()
 
-	for _, sidecarId := range []server.Id{self.ownerSidecarId, secondSidecarId} {
-		grant, err := source.Grant(self.ctx, self.request(&sidecarId, self.ownerMemberId, "sockets"))
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, len(grant.Scopes), 0)
-		connect.AssertEqual(t, grant.ProjVersion, snapshot.Pin.GetVersion())
-		if grant.MemberId == nil || *grant.MemberId != self.ownerMemberId || grant.SidecarId != nil {
-			t.Fatalf("sidecar %s: member %v, sidecar %v", sidecarId, grant.MemberId, grant.SidecarId)
+		for _, sidecarId := range []server.Id{self.ownerSidecarId, secondSidecarId} {
+			grant, err := source.Grant(self.ctx, self.request(&sidecarId, self.ownerMemberId, "sockets"))
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, len(grant.Scopes), 0)
+			connect.AssertEqual(t, grant.ProjVersion, snapshot.Pin.GetVersion())
+			if grant.MemberId == nil || *grant.MemberId != self.ownerMemberId || grant.SidecarId != nil {
+				t.Fatalf("sidecar %s: member %v, sidecar %v", sidecarId, grant.MemberId, grant.SidecarId)
+			}
 		}
-	}
 
-	_, err := source.Grant(self.ctx, self.request(&revokedSidecarId, self.ownerMemberId, "sockets"))
-	requireExchangeRefused(t, "a revoked sidecar", err, ErrInvalidGrant)
-	unboundSidecarId := server.NewId()
-	for name, sidecarId := range map[string]*server.Id{"no sidecar": nil, "a sidecar the state does not hold": &unboundSidecarId} {
-		_, err := source.Grant(self.ctx, self.request(sidecarId, self.ownerMemberId, "sockets"))
-		requireExchangeRefused(t, name, err, ErrInvalidGrant)
-	}
-	_, err = source.Grant(self.ctx, self.request(&secondSidecarId, self.ownerMemberId, "sockets", repoScope(repoId, "r")))
-	requireExchangeRefused(t, "a repo scope at sockets", err, ErrInvalidScope)
+		_, err := source.Grant(self.ctx, self.request(&revokedSidecarId, self.ownerMemberId, "sockets"))
+		requireExchangeRefused(t, "a revoked sidecar", err, ErrInvalidGrant)
+		unboundSidecarId := server.NewId()
+		for name, sidecarId := range map[string]*server.Id{"no sidecar": nil, "a sidecar the state does not hold": &unboundSidecarId} {
+			_, err := source.Grant(self.ctx, self.request(sidecarId, self.ownerMemberId, "sockets"))
+			requireExchangeRefused(t, name, err, ErrInvalidGrant)
+		}
+		_, err = source.Grant(self.ctx, self.request(&secondSidecarId, self.ownerMemberId, "sockets", repoScope(repoId, "r")))
+		requireExchangeRefused(t, "a repo scope at sockets", err, ErrInvalidScope)
+	})
 }
 
 // The exchange with the projection's source installed: an unadmitted client's
@@ -613,63 +628,65 @@ func setExchangeScopeForwarding(t testing.TB, forwardingClients map[server.Id]*s
 // config's admin S holds as a config writer, no recovery scope, nothing at another audience. An older forwarding client, which
 // speaks for no sidecar, is refused, and once S revokes its forwarding Delegation the config's r is refused too.
 func TestExchangeScopesForwardingClientGetsTheConfigsReadAlone(t *testing.T) {
-	self := newExchangeScopesWorld(t)
-	setExchangeScopeClientTaggedOrEphemeral(t, untaggedExchangeClient)
-	repoId := self.createGeneralRepo()
-	delegationId := self.fileForwardingDelegation("forwarding keys one")
-	snapshot := self.load()
-	source := self.source()
-	if snapshot.Config.ForwardingDelegation(sidecar.Id(self.ownerSidecarId)) == nil {
-		t.Fatal("no live forwarding Delegation")
-	}
-	configRead := repoScope(self.configRepoId(snapshot), "r")
-	configAdmin := repoScope(self.configRepoId(snapshot), "admin")
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newExchangeScopesWorld(t)
+		setExchangeScopeClientTaggedOrEphemeral(t, untaggedExchangeClient)
+		repoId := self.createGeneralRepo()
+		delegationId := self.fileForwardingDelegation("forwarding keys one")
+		snapshot := self.load()
+		source := self.source()
+		if snapshot.Config.ForwardingDelegation(sidecar.Id(self.ownerSidecarId)) == nil {
+			t.Fatal("no live forwarding Delegation")
+		}
+		configRead := repoScope(self.configRepoId(snapshot), "r")
+		configAdmin := repoScope(self.configRepoId(snapshot), "admin")
 
-	forwardingClientId, olderClientId := server.NewId(), server.NewId()
-	setExchangeScopeForwarding(t, map[server.Id]*server.Id{forwardingClientId: &self.ownerSidecarId, olderClientId: nil})
-	forwarding := func(audience string, scopes ...string) *ExchangeScopeRequest {
-		request := self.request(nil, self.ownerMemberId, audience, scopes...)
-		request.ClientId = forwardingClientId
-		return request
-	}
+		forwardingClientId, olderClientId := server.NewId(), server.NewId()
+		setExchangeScopeForwarding(t, map[server.Id]*server.Id{forwardingClientId: &self.ownerSidecarId, olderClientId: nil})
+		forwarding := func(audience string, scopes ...string) *ExchangeScopeRequest {
+			request := self.request(nil, self.ownerMemberId, audience, scopes...)
+			request.ClientId = forwardingClientId
+			return request
+		}
 
-	// S itself reads the config and administers its repo
-	grant, err := source.Grant(self.ctx, self.request(&self.ownerSidecarId, self.ownerMemberId, "evs", configRead, repoScope(repoId, "admin")))
-	connect.AssertEqual(t, err, nil)
-	connect.AssertEqual(t, grant.Scopes, []string{configRead, repoScope(repoId, "admin")})
-
-	for _, audience := range []string{"evs", "gkm"} {
-		grant, err := source.Grant(self.ctx, forwarding(audience, configRead, repoScope(repoId, "admin"), repoScope(repoId, "r"), configAdmin))
+		// S itself reads the config and administers its repo
+		grant, err := source.Grant(self.ctx, self.request(&self.ownerSidecarId, self.ownerMemberId, "evs", configRead, repoScope(repoId, "admin")))
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, grant.Scopes, []string{configRead})
-		connect.AssertEqual(t, *grant.SidecarId, self.ownerSidecarId)
-		connect.AssertEqual(t, *grant.MemberId, self.ownerMemberId)
-		connect.AssertEqual(t, grant.ProjVersion, snapshot.Pin.GetVersion())
-	}
-	for name, request := range map[string]*ExchangeScopeRequest{
-		"S's general repo":      forwarding("evs", repoScope(repoId, "r")),
-		"the config's admin":    forwarding("evs", configAdmin),
-		"the config's rw":       forwarding("gkm", repoScope(self.configRepoId(snapshot), "rw")),
-		"a recovery scope":      forwarding("gkm", recoveryScope(self.ownerMemberId)),
-		"no scope":              forwarding("evs"),
-		"the config's r at dns": forwarding("dns", configRead),
-	} {
-		_, err := source.Grant(self.ctx, request)
-		requireExchangeRefused(t, name, err, ErrInvalidScope)
-	}
-	older := forwarding("evs", configRead)
-	older.ClientId = olderClientId
-	_, err = source.Grant(self.ctx, older)
-	requireExchangeRefused(t, "an older forwarding client", err, ErrInvalidGrant)
+		connect.AssertEqual(t, grant.Scopes, []string{configRead, repoScope(repoId, "admin")})
 
-	// ended: S's DelegationRevoke of it
-	self.post(self.world.SignAsOwner(bridge.SignedType_SIGNED_DELEGATION_REVOKE, &protocol.DelegationRevoke{
-		Header: self.world.Header(), DelegationId: delegationId,
-	}))
-	ended := self.load()
-	connect.AssertEqual(t, ended.Config.ForwardingDelegation(sidecar.Id(self.ownerSidecarId)) == nil, true)
-	_, err = source.Grant(self.ctx, forwarding("evs", configRead))
-	requireExchangeRefused(t, "after its Delegation ended", err, ErrInvalidScope)
+		for _, audience := range []string{"evs", "gkm"} {
+			grant, err := source.Grant(self.ctx, forwarding(audience, configRead, repoScope(repoId, "admin"), repoScope(repoId, "r"), configAdmin))
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, grant.Scopes, []string{configRead})
+			connect.AssertEqual(t, *grant.SidecarId, self.ownerSidecarId)
+			connect.AssertEqual(t, *grant.MemberId, self.ownerMemberId)
+			connect.AssertEqual(t, grant.ProjVersion, snapshot.Pin.GetVersion())
+		}
+		for name, request := range map[string]*ExchangeScopeRequest{
+			"S's general repo":      forwarding("evs", repoScope(repoId, "r")),
+			"the config's admin":    forwarding("evs", configAdmin),
+			"the config's rw":       forwarding("gkm", repoScope(self.configRepoId(snapshot), "rw")),
+			"a recovery scope":      forwarding("gkm", recoveryScope(self.ownerMemberId)),
+			"no scope":              forwarding("evs"),
+			"the config's r at dns": forwarding("dns", configRead),
+		} {
+			_, err := source.Grant(self.ctx, request)
+			requireExchangeRefused(t, name, err, ErrInvalidScope)
+		}
+		older := forwarding("evs", configRead)
+		older.ClientId = olderClientId
+		_, err = source.Grant(self.ctx, older)
+		requireExchangeRefused(t, "an older forwarding client", err, ErrInvalidGrant)
+
+		// ended: S's DelegationRevoke of it
+		self.post(self.world.SignAsOwner(bridge.SignedType_SIGNED_DELEGATION_REVOKE, &protocol.DelegationRevoke{
+			Header: self.world.Header(), DelegationId: delegationId,
+		}))
+		ended := self.load()
+		connect.AssertEqual(t, ended.Config.ForwardingDelegation(sidecar.Id(self.ownerSidecarId)) == nil, true)
+		_, err = source.Grant(self.ctx, forwarding("evs", configRead))
+		requireExchangeRefused(t, "after its Delegation ended", err, ErrInvalidScope)
+	})
 }
 
 // The exchange with a forwarding client's token: its token names S as its sidecar, S's client as its subject and the
@@ -944,45 +961,47 @@ func (self *exchangeScopesWorld) createRepo(signer *exchangeScopesDevice, kind p
 // holds; an ephemeral device of the owner, which no consent clause holds for,
 // gets the vault's deposit alone and its r refused.
 func TestExchangeScopesASecondDeviceGetsItsOwnersVault(t *testing.T) {
-	self := newExchangeScopesWorld(t)
-	vaultId := self.createRepo(nil, protocol.RepoKind_REPO_KIND_VAULT)
-	mailboxId := self.createRepo(nil, protocol.RepoKind_REPO_KIND_MAILBOX)
-	secondSidecarId, ephemeralSidecarId := server.NewId(), server.NewId()
-	self.admitOwnerDevice(secondSidecarId, false, 0, 0)
-	self.admitOwnerDevice(ephemeralSidecarId, true, self.world.Clock().Now().Add(24*time.Hour).UnixMilli(), 0)
-	snapshot := self.load()
-	source := self.source()
-	connect.AssertEqual(t, snapshot.Acl.ConsentedFor(sidecar.Id(secondSidecarId), sidecar.Id(self.ownerMemberId)), true)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newExchangeScopesWorld(t)
+		vaultId := self.createRepo(nil, protocol.RepoKind_REPO_KIND_VAULT)
+		mailboxId := self.createRepo(nil, protocol.RepoKind_REPO_KIND_MAILBOX)
+		secondSidecarId, ephemeralSidecarId := server.NewId(), server.NewId()
+		self.admitOwnerDevice(secondSidecarId, false, 0, 0)
+		self.admitOwnerDevice(ephemeralSidecarId, true, self.world.Clock().Now().Add(24*time.Hour).UnixMilli(), 0)
+		snapshot := self.load()
+		source := self.source()
+		connect.AssertEqual(t, snapshot.Acl.ConsentedFor(sidecar.Id(secondSidecarId), sidecar.Id(self.ownerMemberId)), true)
 
-	for _, audience := range []string{"evs", "gkm"} {
-		aclAudience, _ := exchangeAclAudience(audience)
-		scopes := []string{repoScope(vaultId, "r"), repoScope(vaultId, "rw"), repoScope(mailboxId, "rw")}
-		grant, err := source.Grant(self.ctx, self.request(&secondSidecarId, self.ownerMemberId, audience, scopes...))
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, grant.Scopes, scopes)
-		connect.AssertEqual(t, *grant.MemberId, self.ownerMemberId)
-		connect.AssertEqual(t, grant.ProjVersion, snapshot.Pin.GetVersion())
-		for _, repoId := range []server.Id{vaultId, mailboxId} {
-			rights := snapshot.Acl.EvsAccess(sidecar.AclSidecarSubject(sidecar.Id(secondSidecarId)), sidecar.Id(repoId), aclAudience, self.world.Clock().Now()).Rights
-			connect.AssertEqual(t, rights.Has(sidecar.AclEvsRead) && rights.Has(sidecar.AclEvsWrite), true)
+		for _, audience := range []string{"evs", "gkm"} {
+			aclAudience, _ := exchangeAclAudience(audience)
+			scopes := []string{repoScope(vaultId, "r"), repoScope(vaultId, "rw"), repoScope(mailboxId, "rw")}
+			grant, err := source.Grant(self.ctx, self.request(&secondSidecarId, self.ownerMemberId, audience, scopes...))
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, grant.Scopes, scopes)
+			connect.AssertEqual(t, *grant.MemberId, self.ownerMemberId)
+			connect.AssertEqual(t, grant.ProjVersion, snapshot.Pin.GetVersion())
+			for _, repoId := range []server.Id{vaultId, mailboxId} {
+				rights := snapshot.Acl.EvsAccess(sidecar.AclSidecarSubject(sidecar.Id(secondSidecarId)), sidecar.Id(repoId), aclAudience, self.world.Clock().Now()).Rights
+				connect.AssertEqual(t, rights.Has(sidecar.AclEvsRead) && rights.Has(sidecar.AclEvsWrite), true)
+			}
+
+			// the vault's admin is its creator's: beside rw it is left out, alone it is refused
+			grant, err = source.Grant(self.ctx, self.request(&secondSidecarId, self.ownerMemberId, audience, repoScope(vaultId, "admin"), repoScope(vaultId, "rw")))
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, grant.Scopes, []string{repoScope(vaultId, "rw")})
+			_, err = source.Grant(self.ctx, self.request(&secondSidecarId, self.ownerMemberId, audience, repoScope(vaultId, "admin")))
+			requireExchangeRefused(t, "the second device's vault admin at "+audience, err, ErrInvalidScope)
+			grant, err = source.Grant(self.ctx, self.request(&self.ownerSidecarId, self.ownerMemberId, audience, repoScope(vaultId, "admin")))
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, grant.Scopes, []string{repoScope(vaultId, "admin")})
+
+			_, err = source.Grant(self.ctx, self.request(&ephemeralSidecarId, self.ownerMemberId, audience, repoScope(vaultId, "r")))
+			requireExchangeRefused(t, "the ephemeral device's vault read at "+audience, err, ErrInvalidScope)
+			grant, err = source.Grant(self.ctx, self.request(&ephemeralSidecarId, self.ownerMemberId, audience, repoScope(vaultId, "deposit")))
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, grant.Scopes, []string{repoScope(vaultId, "deposit")})
 		}
-
-		// the vault's admin is its creator's: beside rw it is left out, alone it is refused
-		grant, err = source.Grant(self.ctx, self.request(&secondSidecarId, self.ownerMemberId, audience, repoScope(vaultId, "admin"), repoScope(vaultId, "rw")))
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, grant.Scopes, []string{repoScope(vaultId, "rw")})
-		_, err = source.Grant(self.ctx, self.request(&secondSidecarId, self.ownerMemberId, audience, repoScope(vaultId, "admin")))
-		requireExchangeRefused(t, "the second device's vault admin at "+audience, err, ErrInvalidScope)
-		grant, err = source.Grant(self.ctx, self.request(&self.ownerSidecarId, self.ownerMemberId, audience, repoScope(vaultId, "admin")))
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, grant.Scopes, []string{repoScope(vaultId, "admin")})
-
-		_, err = source.Grant(self.ctx, self.request(&ephemeralSidecarId, self.ownerMemberId, audience, repoScope(vaultId, "r")))
-		requireExchangeRefused(t, "the ephemeral device's vault read at "+audience, err, ErrInvalidScope)
-		grant, err = source.Grant(self.ctx, self.request(&ephemeralSidecarId, self.ownerMemberId, audience, repoScope(vaultId, "deposit")))
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, grant.Scopes, []string{repoScope(vaultId, "deposit")})
-	}
+	})
 }
 
 // Owner decision 126 at the exchange: a member's vault opens to the member's
@@ -995,49 +1014,51 @@ func TestExchangeScopesASecondDeviceGetsItsOwnersVault(t *testing.T) {
 // m's, and grants the third device r and rw; once m's first device files an
 // AdmissionConfirm of the unconsented device, its r and rw are granted too.
 func TestExchangeScopesAMembersVaultRefusesItsUnconsentedDevices(t *testing.T) {
-	self := newExchangeScopesWorld(t)
-	memberId := server.NewId()
-	self.post(self.world.SignAsOwner(bridge.SignedType_SIGNED_MEMBER_ADMIT, &protocol.MemberAdmit{
-		Header: self.world.Header(), MemberId: sidecar.Id(memberId).Bytes(), Role: bridge.MemberRole_MEMBER_ROLE_MEMBER,
-	}))
-	first, unconsented, third := newExchangeScopesDevice(t), newExchangeScopesDevice(t), newExchangeScopesDevice(t)
-	self.admitDevice(nil, first, memberId, uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED))
-	vaultId := self.createRepo(first, protocol.RepoKind_REPO_KIND_VAULT)
-	self.admitDevice(nil, unconsented, memberId, 0)
-	self.admitDevice(first, third, memberId, 0)
-	snapshot := self.load()
-	source := self.source()
-	connect.AssertEqual(t, snapshot.Acl.ConsentedFor(sidecar.Id(unconsented.sidecarId), sidecar.Id(memberId)), false)
-	connect.AssertEqual(t, snapshot.Acl.ConsentedFor(sidecar.Id(third.sidecarId), sidecar.Id(memberId)), true)
-	readWrite := []string{repoScope(vaultId, "r"), repoScope(vaultId, "rw")}
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newExchangeScopesWorld(t)
+		memberId := server.NewId()
+		self.post(self.world.SignAsOwner(bridge.SignedType_SIGNED_MEMBER_ADMIT, &protocol.MemberAdmit{
+			Header: self.world.Header(), MemberId: sidecar.Id(memberId).Bytes(), Role: bridge.MemberRole_MEMBER_ROLE_MEMBER,
+		}))
+		first, unconsented, third := newExchangeScopesDevice(t), newExchangeScopesDevice(t), newExchangeScopesDevice(t)
+		self.admitDevice(nil, first, memberId, uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED))
+		vaultId := self.createRepo(first, protocol.RepoKind_REPO_KIND_VAULT)
+		self.admitDevice(nil, unconsented, memberId, 0)
+		self.admitDevice(first, third, memberId, 0)
+		snapshot := self.load()
+		source := self.source()
+		connect.AssertEqual(t, snapshot.Acl.ConsentedFor(sidecar.Id(unconsented.sidecarId), sidecar.Id(memberId)), false)
+		connect.AssertEqual(t, snapshot.Acl.ConsentedFor(sidecar.Id(third.sidecarId), sidecar.Id(memberId)), true)
+		readWrite := []string{repoScope(vaultId, "r"), repoScope(vaultId, "rw")}
 
-	for _, audience := range []string{"evs", "gkm"} {
-		for _, device := range []*exchangeScopesDevice{first, third} {
-			grant, err := source.Grant(self.ctx, self.request(&device.sidecarId, memberId, audience, readWrite...))
+		for _, audience := range []string{"evs", "gkm"} {
+			for _, device := range []*exchangeScopesDevice{first, third} {
+				grant, err := source.Grant(self.ctx, self.request(&device.sidecarId, memberId, audience, readWrite...))
+				connect.AssertEqual(t, err, nil)
+				connect.AssertEqual(t, grant.Scopes, readWrite)
+				connect.AssertEqual(t, *grant.MemberId, memberId)
+			}
+			_, err := source.Grant(self.ctx, self.request(&unconsented.sidecarId, memberId, audience, readWrite...))
+			requireExchangeRefused(t, "the unconsented device at "+audience, err, ErrInvalidScope)
+			grant, err := source.Grant(self.ctx, self.request(&unconsented.sidecarId, memberId, audience, repoScope(vaultId, "deposit"), repoScope(vaultId, "r")))
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, grant.Scopes, []string{repoScope(vaultId, "deposit")})
+			for _, role := range []string{"deposit", "r", "rw", "admin"} {
+				_, err := source.Grant(self.ctx, self.request(&self.ownerSidecarId, self.ownerMemberId, audience, repoScope(vaultId, role)))
+				requireExchangeRefused(t, "the network owner's device's "+role+" at "+audience, err, ErrInvalidScope)
+			}
+		}
+
+		self.post(self.signAs(first, bridge.SignedType_SIGNED_ADMISSION_CONFIRM, &protocol.AdmissionConfirm{
+			Header: self.world.Header(), SidecarId: sidecar.Id(unconsented.sidecarId).Bytes(),
+		}))
+		self.load()
+		for _, audience := range []string{"evs", "gkm"} {
+			grant, err := source.Grant(self.ctx, self.request(&unconsented.sidecarId, memberId, audience, readWrite...))
 			connect.AssertEqual(t, err, nil)
 			connect.AssertEqual(t, grant.Scopes, readWrite)
-			connect.AssertEqual(t, *grant.MemberId, memberId)
 		}
-		_, err := source.Grant(self.ctx, self.request(&unconsented.sidecarId, memberId, audience, readWrite...))
-		requireExchangeRefused(t, "the unconsented device at "+audience, err, ErrInvalidScope)
-		grant, err := source.Grant(self.ctx, self.request(&unconsented.sidecarId, memberId, audience, repoScope(vaultId, "deposit"), repoScope(vaultId, "r")))
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, grant.Scopes, []string{repoScope(vaultId, "deposit")})
-		for _, role := range []string{"deposit", "r", "rw", "admin"} {
-			_, err := source.Grant(self.ctx, self.request(&self.ownerSidecarId, self.ownerMemberId, audience, repoScope(vaultId, role)))
-			requireExchangeRefused(t, "the network owner's device's "+role+" at "+audience, err, ErrInvalidScope)
-		}
-	}
-
-	self.post(self.signAs(first, bridge.SignedType_SIGNED_ADMISSION_CONFIRM, &protocol.AdmissionConfirm{
-		Header: self.world.Header(), SidecarId: sidecar.Id(unconsented.sidecarId).Bytes(),
-	}))
-	self.load()
-	for _, audience := range []string{"evs", "gkm"} {
-		grant, err := source.Grant(self.ctx, self.request(&unconsented.sidecarId, memberId, audience, readWrite...))
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, grant.Scopes, readWrite)
-	}
+	})
 }
 
 // The second device's case through the exchange itself, as the e2e's key
