@@ -18,6 +18,14 @@ package model
 //	         signer's log doesn't hold as standing on (parkSidecarsInTx). A device that nobody handed in stands here as
 //	         parked, so that it never counts by waiting. A later AdmissionConfirm or OwnerConfirm lifts it. A removal and a
 //	         confirmation say at which position of the log they were signed, and the later one stands whichever comes first
+//	consented whether the device's own person let it in, for that person's program pages (DESIGN-COMPUTE §29.11; sidecar's
+//	         program_share_claim.go), by the clauses of the log's own consent (sidecar's acl_consent.go) that can be told
+//	         here: it is first, or one of the same person's that was consented so let it in or confirmed it, or it came as
+//	         the first device of an invited member, or the log that api held says so. A park ends it, and one of the
+//	         person's own confirms it again. waited is no consent. api knows no recovery key, so what one let in has none
+//	enclave  a person's agents' enclave that a consented device of theirs let in, until its end, for those pages alone and in
+//	         a table of its own (sidecar_enclave_let_in): it stands here for nothing else. What its signer's compromise
+//	         ends goes with the row
 //	keys     the public halves of those devices' presence keys. A device that has a live one confirms with it, and a browser
 //	         always does (sidecar.LetInDevice)
 //
@@ -170,6 +178,10 @@ func PostSidecarLetIn(letIn *SidecarLetInArgs, clientSession *session.ClientSess
 				refusal = sidecarLetInErrorRefusal(err)
 				return
 			}
+			if admission.Enclave {
+				refusal = letEnclaveInInTx(ctx, tx, byJwt.NetworkId, caller, admission, now)
+				return
+			}
 			refusal = letSidecarInInTx(ctx, tx, byJwt.NetworkId, caller, role, admission, now)
 		}
 	}, server.TxReadCommitted)
@@ -211,7 +223,7 @@ func standSidecarByItselfInTx(ctx context.Context, tx server.PgTx, networkId ser
 	} else if !sidecarWaitedInTx(ctx, tx, networkId, caller, now.Add(-DefaultSidecarLetInSettings().WaitAge)) {
 		return SidecarLetInWait
 	}
-	putSidecarLetInInTx(ctx, tx, networkId, caller.sidecarId, caller.ownerUserId, way, nil, letIn.Browser, now)
+	putSidecarLetInInTx(ctx, tx, networkId, caller.sidecarId, caller.ownerUserId, way, nil, letIn.Browser, way == sidecarLetInFirst, now)
 	return ""
 }
 
@@ -356,6 +368,7 @@ func letSidecarInInTx(ctx context.Context, tx server.PgTx, networkId server.Id, 
 	if refusal := sidecarLetInRefusesSubjectInTx(ctx, tx, networkId, caller, role, subject); refusal != "" {
 		return refusal
 	}
+	ownWord := subject.userId == caller.ownerUserId && sidecarConsentedInTx(ctx, tx, networkId, caller.sidecarId)
 	if admission.Confirms {
 		if tag := server.RaisePgResult(tx.Exec(
 			ctx,
@@ -363,21 +376,184 @@ func letSidecarInInTx(ctx context.Context, tx server.PgTx, networkId server.Id, 
 				UPDATE sidecar_let_in
 				SET
 					confirm_signer_sidecar_id = CASE WHEN confirm_n < $3 THEN $4 ELSE confirm_signer_sidecar_id END,
-					confirm_n = GREATEST(confirm_n, $3)
+					confirm_n = GREATEST(confirm_n, $3),
+					consented = consented OR $5 AND park_n < $3
 				WHERE sidecar_id = $1 AND network_id = $2
 			`,
 			subject.sidecarId,
 			networkId,
 			int64(admission.At),
 			caller.sidecarId,
+			ownWord,
 		)); tag.RowsAffected() == 0 {
 			// nobody handed the device in yet, nor what parked it
 			return SidecarLetInNoSubject
 		}
 		return ""
 	}
-	putSidecarLetInInTx(ctx, tx, networkId, subject.sidecarId, subject.userId, sidecarLetInDevice, &caller.sidecarId, admission.Browser, now)
+	consented := !admission.Limited && (ownWord || admission.Invited && sidecarFirstOfPersonInTx(ctx, tx, networkId, subject))
+	putSidecarLetInInTx(ctx, tx, networkId, subject.sidecarId, subject.userId, sidecarLetInDevice, &caller.sidecarId, admission.Browser, consented, now)
 	return ""
+}
+
+// Whether the device stands here by its own person's word (the file header).
+func sidecarConsentedInTx(ctx context.Context, tx server.PgTx, networkId server.Id, sidecarId server.Id) (consented bool) {
+	server.Raise(tx.QueryRow(
+		ctx,
+		`SELECT EXISTS (SELECT 1 FROM sidecar_let_in WHERE sidecar_id = $1 AND network_id = $2 AND consented AND `+sidecarLetInStandsSql+`)`,
+		sidecarId,
+		networkId,
+	).Scan(&consented))
+	return
+}
+
+// Whether no other device of the person's was ever let in here, one that ended included, as the log asks of an invited
+// member's first.
+func sidecarFirstOfPersonInTx(ctx context.Context, tx server.PgTx, networkId server.Id, subject *sidecarLetInSubject) (first bool) {
+	server.Raise(tx.QueryRow(
+		ctx,
+		`SELECT NOT EXISTS (SELECT 1 FROM sidecar_let_in WHERE network_id = $1 AND user_id = $2 AND sidecar_id <> $3)`,
+		networkId,
+		subject.userId,
+		subject.sidecarId,
+	).Scan(&first))
+	return
+}
+
+// Keeps the admission of the caller's own person's agents' enclave until its end. The enclave's identity is the one that the
+// admission names, bound to an active client of the network's.
+func letEnclaveInInTx(ctx context.Context, tx server.PgTx, networkId server.Id, caller *removeClientSignedCaller, admission *sidecar.LetInAdmission, now time.Time) SidecarLetInRefusal {
+	signers := readSidecarLetInSubjectsInTx(ctx, tx, networkId, []server.Id{caller.sidecarId})
+	if len(signers) == 0 || signers[0].memberId != server.Id(admission.MemberId) || !sidecarConsentedInTx(ctx, tx, networkId, caller.sidecarId) {
+		return SidecarLetInForbidden
+	}
+	enrolled := false
+	server.Raise(tx.QueryRow(
+		ctx,
+		`
+			SELECT EXISTS (
+				SELECT 1 FROM sidecar_identity
+				WHERE sidecar_id = $1 AND network_id = $2 AND status = $3 AND identity_public_key = $4
+			)
+		`,
+		server.Id(admission.SidecarId),
+		networkId,
+		SidecarIdentityStatusActive,
+		admission.IdentityPublicKey,
+	).Scan(&enrolled))
+	if !enrolled {
+		return SidecarLetInNoSubject
+	}
+	server.RaisePgResult(tx.Exec(ctx, `DELETE FROM sidecar_enclave_let_in WHERE network_id = $1 AND not_after <= $2`, networkId, now.UTC()))
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			INSERT INTO sidecar_enclave_let_in (sidecar_id, network_id, member_id, signer_sidecar_id, let_in_time, not_after)
+			VALUES ($1, $2, $3, $4, $5, $6)
+			ON CONFLICT (sidecar_id) DO NOTHING
+		`,
+		server.Id(admission.SidecarId),
+		networkId,
+		server.Id(admission.MemberId),
+		caller.sidecarId,
+		now.UTC(),
+		admission.NotAfter.UTC(),
+	))
+	return ""
+}
+
+// A device or an agents' enclave that may serve its person's program pages while a store of the network's own holds its log.
+type sidecarShareDevice struct {
+	sidecarId         server.Id
+	memberId          server.Id
+	identityPublicKey []byte
+	// an enclave's end; zero for a device
+	notAfter time.Time
+}
+
+// Those of the network at now, the ones that came last first, at most maxCount: each with an active identity on an active
+// client, of a person who is in the network. It isn't asked where api holds the log.
+func readSidecarShareDevices(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time, maxCount int) []*sidecarShareDevice {
+	devices := []*sidecarShareDevice{}
+	if !server.SidecarMg1Linked() {
+		return devices
+	}
+	// a personal network's one member is its person, by their user id, and has no row of a team's members
+	memberSql := `true`
+	if server.SidecarMg6Linked() {
+		memberSql = `(
+			let_in.member_id = let_in.user_id OR
+			EXISTS (SELECT 1 FROM network_member WHERE network_member.member_id = let_in.member_id AND network_member.network_id = $1 AND NOT network_member.pending)
+		)`
+	}
+	result, err := query.Query(
+		ctx,
+		`
+			SELECT let_in.sidecar_id, let_in.member_id, sidecar_identity.identity_public_key, let_in.not_after
+			FROM (
+				SELECT
+					sidecar_let_in.sidecar_id,
+					COALESCE(network_client_owner.member_id, network_client_owner.owner_user_id) AS member_id,
+					network_client_owner.owner_user_id AS user_id,
+					sidecar_let_in.let_in_time,
+					NULL::timestamp AS not_after
+				FROM sidecar_let_in
+				INNER JOIN sidecar_identity_binding ON sidecar_identity_binding.sidecar_id = sidecar_let_in.sidecar_id
+				INNER JOIN network_client_owner ON network_client_owner.client_id = sidecar_identity_binding.client_id
+				WHERE
+					sidecar_let_in.network_id = $1 AND
+					sidecar_let_in.consented AND
+					`+sidecarLetInStandsSql+` AND
+					sidecar_identity_binding.generation = (
+						SELECT MAX(current_binding.generation)
+						FROM sidecar_identity_binding current_binding
+						WHERE current_binding.sidecar_id = sidecar_let_in.sidecar_id
+					) AND
+					network_client_owner.owner_user_id = sidecar_let_in.user_id AND
+					NOT network_client_owner.tagged AND
+					NOT network_client_owner.ephemeral
+				UNION ALL
+				SELECT
+					sidecar_enclave_let_in.sidecar_id,
+					sidecar_enclave_let_in.member_id,
+					sidecar_let_in.user_id,
+					sidecar_enclave_let_in.let_in_time,
+					sidecar_enclave_let_in.not_after
+				FROM sidecar_enclave_let_in
+				INNER JOIN sidecar_let_in ON sidecar_let_in.sidecar_id = sidecar_enclave_let_in.signer_sidecar_id
+				WHERE sidecar_enclave_let_in.network_id = $1 AND $3 < sidecar_enclave_let_in.not_after
+			) let_in
+			INNER JOIN sidecar_identity ON sidecar_identity.sidecar_id = let_in.sidecar_id
+			WHERE
+				sidecar_identity.network_id = $1 AND
+				sidecar_identity.status = $2 AND
+				EXISTS (
+					SELECT 1
+					FROM sidecar_identity_binding
+					INNER JOIN network_client ON network_client.client_id = sidecar_identity_binding.client_id
+					WHERE sidecar_identity_binding.sidecar_id = let_in.sidecar_id AND network_client.network_id = $1 AND network_client.active
+				) AND
+				`+memberSql+`
+			ORDER BY let_in.let_in_time DESC, let_in.sidecar_id
+			LIMIT $4
+		`,
+		networkId,
+		SidecarIdentityStatusActive,
+		now.UTC(),
+		maxCount,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			device := &sidecarShareDevice{}
+			var notAfter *time.Time
+			server.Raise(result.Scan(&device.sidecarId, &device.memberId, &device.identityPublicKey, &notAfter))
+			if notAfter != nil {
+				device.notAfter = *notAfter
+			}
+			devices = append(devices, device)
+		}
+	})
+	return devices
 }
 
 // Ends the count of what the log parks with compromisedId, whose removal the caller signed at position at, and whose device
@@ -425,6 +601,8 @@ func parkSidecarsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, 
 			}
 		}
 	}
+	// an enclave that one of these let in ends for the program pages. One that comes back is a new incarnation, let in anew
+	server.RaisePgResult(tx.Exec(ctx, `DELETE FROM sidecar_enclave_let_in WHERE network_id = $1 AND signer_sidecar_id = ANY($2)`, networkId, ended))
 	for _, subject := range readSidecarLetInSubjectsInTx(ctx, tx, networkId, ended[1:]) {
 		if sidecarLetInRefusesSubjectInTx(ctx, tx, networkId, caller, role, subject) != "" {
 			continue
@@ -452,6 +630,7 @@ func parkSidecarInTx(ctx context.Context, tx server.PgTx, networkId server.Id, s
 			now.UTC(),
 		))
 	}
+	// its person's own word goes too, but for one that confirmed the device later than this, or a log that api held then
 	server.RaisePgResult(tx.Exec(
 		ctx,
 		`
@@ -460,7 +639,14 @@ func parkSidecarInTx(ctx context.Context, tx server.PgTx, networkId server.Id, s
 				park_time = CASE WHEN park_n < $3 THEN $4 ELSE park_time END,
 				park_n = GREATEST(park_n, $3),
 				confirm_n = CASE WHEN confirm_signer_sidecar_id = ANY($5) THEN 0 ELSE confirm_n END,
-				confirm_signer_sidecar_id = CASE WHEN confirm_signer_sidecar_id = ANY($5) THEN NULL ELSE confirm_signer_sidecar_id END
+				confirm_signer_sidecar_id = CASE WHEN confirm_signer_sidecar_id = ANY($5) THEN NULL ELSE confirm_signer_sidecar_id END,
+				consented = consented AND GREATEST(park_n, $3) < confirm_n AND (
+					confirm_signer_sidecar_id IS NULL OR
+					NOT (confirm_signer_sidecar_id = ANY($5)) AND EXISTS (
+						SELECT 1 FROM sidecar_let_in signer
+						WHERE signer.sidecar_id = sidecar_let_in.confirm_signer_sidecar_id AND signer.user_id = sidecar_let_in.user_id AND signer.consented
+					)
+				)
 			WHERE sidecar_id = $1 AND network_id = $2
 		`,
 		subject.sidecarId,
@@ -490,16 +676,21 @@ func dropParkedPresenceKeysInTx(ctx context.Context, tx server.PgTx, networkId s
 }
 
 // The first word on a device stands, but whether it is a browser is better known from the statement that let it in than from
-// itself.
-func putSidecarLetInInTx(ctx context.Context, tx server.PgTx, networkId server.Id, sidecarId server.Id, userId server.Id, way string, signerSidecarId *server.Id, browser bool, now time.Time) {
+// itself. A word of its own person's that comes later adds their consent alone: a device hands its statements in again at every
+// start, and it may have been taken before its own consent was known here.
+func putSidecarLetInInTx(ctx context.Context, tx server.PgTx, networkId server.Id, sidecarId server.Id, userId server.Id, way string, signerSidecarId *server.Id, browser bool, consented bool, now time.Time) {
 	server.RaisePgResult(tx.Exec(
 		ctx,
 		`
-			INSERT INTO sidecar_let_in (sidecar_id, network_id, user_id, way, signer_sidecar_id, browser, let_in_time)
-			VALUES ($1, $2, $3, $4, $5, $6, $7)
+			INSERT INTO sidecar_let_in (sidecar_id, network_id, user_id, way, signer_sidecar_id, browser, let_in_time, consented)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 			ON CONFLICT (sidecar_id) DO UPDATE
-			SET way = EXCLUDED.way, signer_sidecar_id = EXCLUDED.signer_sidecar_id, browser = EXCLUDED.browser
-			WHERE sidecar_let_in.way = '`+sidecarLetInWaited+`'
+			SET
+				way = CASE WHEN sidecar_let_in.way = '`+sidecarLetInWaited+`' THEN EXCLUDED.way ELSE sidecar_let_in.way END,
+				signer_sidecar_id = CASE WHEN sidecar_let_in.way = '`+sidecarLetInWaited+`' THEN EXCLUDED.signer_sidecar_id ELSE sidecar_let_in.signer_sidecar_id END,
+				browser = CASE WHEN sidecar_let_in.way = '`+sidecarLetInWaited+`' THEN EXCLUDED.browser ELSE sidecar_let_in.browser END,
+				consented = sidecar_let_in.consented OR EXCLUDED.consented
+			WHERE sidecar_let_in.way = '`+sidecarLetInWaited+`' OR EXCLUDED.consented AND NOT sidecar_let_in.consented
 		`,
 		sidecarId,
 		networkId,
@@ -508,6 +699,7 @@ func putSidecarLetInInTx(ctx context.Context, tx server.PgTx, networkId server.I
 		signerSidecarId,
 		browser,
 		now.UTC(),
+		consented,
 	))
 }
 
@@ -610,12 +802,16 @@ type sidecarLetInSeed struct {
 	sidecarId server.Id
 	browser   bool
 	parked    bool
+	// its own person let it in, by that log
+	consented bool
 	keys      []*bridge.KeyRow
 }
 
 // The devices of persons at state, the last of a log that goes home: those that stand, and those that are parked.
 func sidecarLetInSeeds(state *sidecar.ConfigState) []*sidecarLetInSeed {
 	seeds := []*sidecarLetInSeed{}
+	// one that can't be judged is none's by consent, and so serves no program page from here on
+	acl, _ := state.Acl()
 	for _, sidecarId := range state.SidecarIds() {
 		row := state.SidecarRow(sidecarId)
 		if row == nil || row.GetRevokedAt() != 0 || row.GetEphemeral() || len(row.GetTagIds()) != 0 || len(row.GetMemberId()) == 0 {
@@ -625,6 +821,7 @@ func sidecarLetInSeeds(state *sidecar.ConfigState) []*sidecarLetInSeed {
 			sidecarId: server.Id(sidecarId),
 			browser:   row.GetCapabilities()&uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_BROWSER) != 0,
 			parked:    row.GetParkedAt() != 0,
+			consented: acl != nil && acl.Consented(sidecarId) && row.GetCapabilities()&uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_READ_ONLY) == 0,
 			keys:      state.LiveKeys(sidecarId),
 		})
 	}
@@ -651,8 +848,8 @@ func seedSidecarLetInsInTx(ctx context.Context, tx server.PgTx, networkId server
 		tag := server.RaisePgResult(tx.Exec(
 			ctx,
 			`
-				INSERT INTO sidecar_let_in (sidecar_id, network_id, user_id, way, browser, let_in_time, confirm_n)
-				SELECT sidecar_identity.sidecar_id, sidecar_identity.network_id, network_client_owner.owner_user_id, $4, $5, $6, $7
+				INSERT INTO sidecar_let_in (sidecar_id, network_id, user_id, way, browser, let_in_time, confirm_n, consented)
+				SELECT sidecar_identity.sidecar_id, sidecar_identity.network_id, network_client_owner.owner_user_id, $4, $5, $6, $7, $8
 				FROM sidecar_identity
 				INNER JOIN sidecar_identity_binding ON sidecar_identity_binding.sidecar_id = sidecar_identity.sidecar_id
 				INNER JOIN network_client_owner ON network_client_owner.client_id = sidecar_identity_binding.client_id
@@ -667,7 +864,7 @@ func seedSidecarLetInsInTx(ctx context.Context, tx server.PgTx, networkId server
 					) AND
 					network_client_owner.owner_user_id IS NOT NULL
 				ON CONFLICT (sidecar_id) DO UPDATE
-				SET browser = EXCLUDED.browser, park_n = 0, confirm_n = EXCLUDED.confirm_n, confirm_signer_sidecar_id = NULL
+				SET browser = EXCLUDED.browser, park_n = 0, confirm_n = EXCLUDED.confirm_n, confirm_signer_sidecar_id = NULL, consented = EXCLUDED.consented
 			`,
 			seed.sidecarId,
 			networkId,
@@ -676,6 +873,7 @@ func seedSidecarLetInsInTx(ctx context.Context, tx server.PgTx, networkId server
 			seed.browser,
 			now.UTC(),
 			int64(at),
+			seed.consented && !seed.parked,
 		))
 		if tag.RowsAffected() == 0 || seed.parked {
 			continue
@@ -697,7 +895,7 @@ func seedSidecarLetInsInTx(ctx context.Context, tx server.PgTx, networkId server
 		ctx,
 		`
 			UPDATE sidecar_let_in
-			SET park_n = $3, park_time = $4, confirm_n = 0, confirm_signer_sidecar_id = NULL
+			SET park_n = $3, park_time = $4, confirm_n = 0, confirm_signer_sidecar_id = NULL, consented = false
 			FROM sidecar_identity
 			WHERE
 				sidecar_identity.sidecar_id = sidecar_let_in.sidecar_id AND
@@ -733,5 +931,6 @@ func removeSidecarLetInsInTx(ctx context.Context, tx server.PgTx, networkId serv
 		`,
 		networkId,
 	))
+	server.RaisePgResult(tx.Exec(ctx, `DELETE FROM sidecar_enclave_let_in WHERE network_id = $1`, networkId))
 	server.RaisePgResult(tx.Exec(ctx, `DELETE FROM sidecar_let_in WHERE network_id = $1`, networkId))
 }
