@@ -1119,6 +1119,7 @@ func AuthLoginWithPassword(
 	})
 
 	if userId == nil {
+		glog.Infof("[auth]password sign-in refused: no account with a password has that address\n")
 		// Authentication failure is an ordinary API result, not a server error.
 		// Use the same response as a wrong password so callers cannot enumerate
 		// accounts and a clean acceptance fixture does not surface as HTTP 500.
@@ -1220,6 +1221,7 @@ func AuthLoginWithPassword(
 		}
 	}
 
+	glog.Infof("[auth]password sign-in refused: another password\n")
 	result := &AuthLoginWithPasswordResult{
 		Error: &AuthLoginWithPasswordResultError{
 			Message: "Invalid user or password.",
