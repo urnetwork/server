@@ -230,6 +230,7 @@ func newAloneInternet(t testing.TB, ctx context.Context, world *World, caPath st
 		self.missing = err.Error()
 		t.Logf("no journey reaches the internet: %v", err)
 	}
+	go followAloneRecords(ctx, world)
 	web.isClosed = self.missing == ""
 	return self
 }

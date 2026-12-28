@@ -50,6 +50,8 @@ func startAloneEdge(t testing.TB, world *World) *aloneEdge {
 	aloneOwnPageSettings(t, world, settings)
 	// what our issuer signs a visitor's sign-in with, beside what it signs an allowed terminal's with
 	t.Cleanup(installUserImportIssuer(t))
+	// what a network may do by its own standing, as api and connect read it at their start: its public addresses, records and shares
+	t.Cleanup(itBridgeInstallAbuseStanding(world.T3().Context()))
 	self := &aloneEdge{stack: startDnsCertsOnWorld(t, settings, world), browsers: map[string]http.CookieJar{}}
 	// the certificates' orders and the hosts of persons' own domains are worked on as they come, and not at the server's next round
 	ctx, cancel := context.WithCancel(world.T3().Context())

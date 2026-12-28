@@ -69,12 +69,12 @@ func GetNetworkNameStatus(clientSession *session.ClientSession, now time.Time) (
 		// the network took the name it claimed: that is its binding's to say
 		status.Claim = getNetworkNameClaimInTx(
 			ctx, conn,
-			`WHERE claimant_network_id = $1 AND (end_time IS NULL OR $2 < end_time) ORDER BY end_time IS NOT NULL, create_time DESC LIMIT 1`,
+			`WHERE claimant_network_id = $1 AND (end_time IS NULL OR $2 < end_time) ORDER BY end_time IS NOT NULL, create_time DESC`,
 			networkId, since,
 		)
 		status.Notice = getNetworkNameClaimInTx(
 			ctx, conn,
-			`WHERE holder_network_id = $1 AND (end_time IS NULL OR ($2 < end_time AND state = $3)) ORDER BY end_time IS NOT NULL, create_time DESC LIMIT 1`,
+			`WHERE holder_network_id = $1 AND (end_time IS NULL OR ($2 < end_time AND state = $3)) ORDER BY end_time IS NOT NULL, create_time DESC`,
 			networkId, since, NetworkNameClaimMoved,
 		)
 		if moved := getNetworkNameMovedInTx(ctx, conn, networkId, now); moved != nil {

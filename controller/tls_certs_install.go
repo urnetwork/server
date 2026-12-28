@@ -56,10 +56,9 @@ package controller
 // read; a Team scope is proved by nothing here, so no scope's set is given.
 //
 // Anything the projection, §21's standing or Postgres cannot answer is an
-// error, which the route answers 503: a network whose state the cache has not
-// loaded is asked for and waited on for SubjectLoadWait, and a standing not
-// loaded yet answers at the caller's retry. A halted network is granted
-// nothing.
+// error, which the route answers 503: a network whose state or standing is not
+// loaded yet is asked for and waited on for SubjectLoadWait. A halted network is
+// granted nothing.
 //
 // api hosts no gate cache of its own yet, so the default builds this install's:
 // sidecar.AclGateCache over the first metadata cluster of vault's
@@ -404,6 +403,7 @@ func (self *tlsCertSubjectSource) customCaller(ctx context.Context, principal *s
 	if err != nil {
 		return nil, err
 	}
+	self.awaitStanding(ctx, principal.NetworkId)
 	caller := &model.TlsCustomCaller{
 		NetworkId: server.Id(principal.NetworkId),
 		ClientId:  server.Id(principal.ClientId),
@@ -559,6 +559,7 @@ func (self *tlsCertSubjectSource) subject(ctx context.Context, principal *sideca
 	if err != nil {
 		return nil, err
 	}
+	self.awaitStanding(ctx, principal.NetworkId)
 	if homeView != nil {
 		return self.homeSubject(ctx, homeView, principal, now)
 	}
@@ -591,6 +592,23 @@ func (self *tlsCertSubjectSource) subject(ctx context.Context, principal *sideca
 		return &TlsCertSubject{IdentityPublicKey: identityPublicKey, NeedsScope: !scoped && tlsCertMayShare(snapshot, networkId, sidecarId, now)}, nil
 	}
 	return self.grantedSubject(ctx, networkId, identityPublicKey, scope, scoped)
+}
+
+// A gate that can wait for a network's standing, as api's own can (model.NetworkAbuseGate).
+type tlsCertStandingWait interface {
+	AwaitStanding(ctx context.Context, networkId connect.Id) (sidecar.AbuseStanding, bool)
+}
+
+// Gives a standing that is still loading SubjectLoadWait to come, as state gives the network's rules: the first order of a
+// network is the first question about it in this process, and no refusal.
+func (self *tlsCertSubjectSource) awaitStanding(ctx context.Context, networkId connect.Id) {
+	gate, waits := self.abuse.(tlsCertStandingWait)
+	if !waits || self.settings.SubjectLoadWait <= 0 {
+		return
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, self.settings.SubjectLoadWait)
+	defer cancel()
+	gate.AwaitStanding(waitCtx, networkId)
 }
 
 // The subject in a network whose log is at home. See the file header.

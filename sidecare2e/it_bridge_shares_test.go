@@ -42,8 +42,7 @@
 // directory, which Sidecar.NetworkLabels opens where no composition fed its DnsClient one (dns-feed-labels-wiring), and
 // the activation is ActivateShare's own (listen-actions-mcp-tls), where the case stood in for both before those fixes.
 // Y's network starts with a document that grants nothing and saves its own once X's label is known. Both networks
-// subscribe to Pro (ItBridgeSettings.Pro), since §20.4's Community column gives no acl_network_shares, which X's invite
-// and network:* selector and Y's claim and network:X selector each need. X is aged past §21.7's probation, a network's
+// subscribe to Pro (ItBridgeSettings.Pro). X is aged past §21.7's probation, a network's
 // first 7 days, which gives no outbound share (worldAgeNetwork, as the World's mail steps age a sender), and §21.7's
 // standing reads api's process installs at its start, which the World's api does not, are installed for the case
 // (itBridgeInstallAbuseStanding); an invite is refused 403 until those reads have loaded, and the case files it again

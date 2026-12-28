@@ -1044,6 +1044,70 @@ func TestTlsCustomCallerWhereTheLogIsAtHome(t *testing.T) {
 	}
 }
 
+// A gate whose networks load once somebody waits for them, as api's own do.
+type tlsLoadingAbuseGate struct {
+	*sidecartest.FakeAbuseGate
+	loads func(ctx context.Context, networkId connect.Id)
+}
+
+func (self *tlsLoadingAbuseGate) AwaitStanding(ctx context.Context, networkId connect.Id) (sidecar.AbuseStanding, bool) {
+	self.loads(ctx, networkId)
+	return self.Standing(networkId)
+}
+
+// The first question about a network waits for its standing, within SubjectLoadWait, and is answered by it; one whose
+// standing doesn't come in that time is still answered that nobody knows.
+func TestTlsCallerWaitsForAStandingThatLoads(t *testing.T) {
+	world := newTlsInstallTestWorld(t)
+	network := world.network("acme")
+	world.home[network.networkId] = true
+	device := network.device(nil)
+	world.identities[server.Id(device.clientId)] = &model.SidecarIdentityView{
+		SidecarId:         server.Id(device.sidecarId),
+		NetworkId:         server.Id(network.networkId),
+		IdentityPublicKey: device.identityKey.PublicKey(),
+		Status:            model.SidecarIdentityStatusActive,
+	}
+	comes := false
+	gate := &tlsLoadingAbuseGate{FakeAbuseGate: world.abuse, loads: func(ctx context.Context, networkId connect.Id) {
+		if _, bounded := ctx.Deadline(); !bounded {
+			t.Error("a wait with no end")
+		}
+		if comes {
+			world.abuse.Set(networkId, sidecar.AbuseStandingStandard, true)
+		}
+	}}
+	settings := DefaultTlsCertsInstallSettings()
+	source := &tlsCertSubjectSource{
+		states:         world.states,
+		view:           sidecar.NewAclGateView(world.states, gate, nil),
+		abuse:          gate,
+		logStates:      world.logStates,
+		clientIdentity: world.clientIdentity,
+		admin: func(ctx context.Context, networkId server.Id, sidecarId server.Id) (bool, error) {
+			return true, nil
+		},
+		settings: settings,
+	}
+	sidecarId := connect.Id(device.sidecarId)
+	ask := func() (*model.TlsCustomCaller, error) {
+		return source.customCaller(world.ctx, &sidecar.Principal{
+			NetworkId: connect.Id(device.networkId),
+			ClientId:  connect.Id(device.clientId),
+			SidecarId: &sidecarId,
+			Audience:  TlsCertsAudience,
+		}, world.host.Clock.Now())
+	}
+	world.abuse.Unload(connect.Id(network.networkId))
+	if caller, err := ask(); !errors.Is(err, ErrTlsCertSubjectUnavailable) {
+		t.Errorf("a standing that doesn't come: %+v, %v", caller, err)
+	}
+	comes = true
+	if caller, err := ask(); err != nil || !caller.PublishGranted("shop") {
+		t.Errorf("a standing that comes: %+v, %v", caller, err)
+	}
+}
+
 // On Community, whose log no gate holds, any active sidecar client of a verified network in standing orders its
 // network's set, and no projection is asked for (D-TLS-16; owner decision 816).
 func TestTlsCertsInstallSubjectOnCommunityIsAVerifiedNetworksSidecar(t *testing.T) {
