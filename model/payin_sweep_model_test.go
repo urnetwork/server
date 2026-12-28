@@ -118,8 +118,9 @@ func TestPayinCreditedTotalsCountsCreditedUsdcInvoices(t *testing.T) {
 				Address:                  "synthetic-address-" + key,
 				AmountAtomic:             amountAtomic,
 				RateUsd:                  1,
-				QuotedAt:                 start.Add(-2 * time.Hour),
-				ExpiresAt:                start.Add(-time.Hour),
+				QuotedAt:                 start,
+				ExpiresAt:                start.Add(time.Hour),
+				CreateTime:               start,
 			}
 			if asset == CryptoAssetUsdcSolana {
 				intent.SolanaReference = &key
@@ -176,8 +177,9 @@ func TestPayinCreditedTotalsLeavesRefundsAndSurplus(t *testing.T) {
 				Address:                  "synthetic-address-" + key,
 				AmountAtomic:             amountAtomic,
 				RateUsd:                  1,
-				QuotedAt:                 start.Add(-2 * time.Hour),
+				QuotedAt:                 start,
 				ExpiresAt:                start.Add(24 * time.Hour),
+				CreateTime:               start,
 			}
 			if asset == CryptoAssetUsdcSolana {
 				intent.SolanaReference = &key
@@ -225,6 +227,59 @@ func TestPayinCreditedTotalsLeavesRefundsAndSurplus(t *testing.T) {
 		connect.AssertEqual(t, totals[CryptoAssetBtc].AmountAtomic.String(), "200000")
 		connect.AssertEqual(t, totals[CryptoAssetBtc].UsdValueNanoCents.Int64(), UsdToNanoCents(80))
 		connect.AssertEqual(t, totals[CryptoAssetBtc].Count, int64(3))
+		connect.AssertEqual(t, totals[CryptoAssetUsdcSolana].AmountAtomic.String(), "40000301")
+		connect.AssertEqual(t, totals[CryptoAssetUsdcSolana].Count, int64(1))
+	})
+}
+
+// An invoice made before the start belongs to the time before it: its payment is
+// no pay-in of the window however late it comes, not even after a new quote, in
+// a coin or in USDC. The payment of one made at the start is.
+func TestPayinCreditedTotalsLeavesInvoicesMadeBeforeTheStart(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		start := time.Date(2031, 1, 6, 0, 0, 0, 0, time.UTC)
+		paidAt := start.Add(time.Hour)
+		pay := func(asset string, key string, amountAtomic int64, madeAt time.Time) {
+			intent := &CryptoPaymentIntent{
+				IntentId:                 server.NewId(),
+				StatusTokenHash:          []byte("synthetic-status-token-hash-" + key),
+				Asset:                    asset,
+				Delivery:                 CryptoDeliveryCode,
+				Item:                     "data_1tib",
+				PriceUsdNanoCents:        UsdToNanoCents(40),
+				RegularPriceUsdNanoCents: UsdToNanoCents(40),
+				Address:                  "synthetic-address-" + key,
+				AmountAtomic:             amountAtomic,
+				RateUsd:                  1,
+				// quoted again after the start
+				QuotedAt:   start.Add(time.Minute),
+				ExpiresAt:  start.Add(2 * time.Hour),
+				CreateTime: madeAt,
+			}
+			if asset == CryptoAssetUsdcSolana {
+				intent.SolanaReference = &key
+			}
+			server.Tx(ctx, func(tx server.PgTx) {
+				connect.AssertEqual(t, CreateCryptoPaymentIntentInTx(tx, ctx, intent), true)
+				connect.AssertEqual(t, MarkCryptoPaymentIntentCreditedInTx(tx, ctx, intent.IntentId, paidAt, intent.PriceUsdNanoCents), true)
+			})
+			if asset != CryptoAssetUsdcSolana {
+				inserted, _ := UpsertCryptoPaymentReceiptInConn(nil, ctx, &CryptoPaymentReceipt{
+					Asset: asset, TxId: "payin-" + key, OutputKey: "0", IntentId: &intent.IntentId, Address: intent.Address,
+					AmountAtomic: amountAtomic, Confirmations: 1, FirstSeenAt: paidAt, State: CryptoReceiptStateCredited,
+				})
+				connect.AssertEqual(t, inserted, true)
+			}
+		}
+		pay(CryptoAssetBtc, "btc-made-before", 300_000, start.Add(-time.Minute))
+		pay(CryptoAssetBtc, "btc-made-at-start", 100_000, start)
+		pay(CryptoAssetUsdcSolana, "usdc-made-before", 3_000_302, start.Add(-time.Minute))
+		pay(CryptoAssetUsdcSolana, "usdc-made-at-start", 40_000_301, start)
+
+		totals := GetPayinCreditedTotals(ctx, []string{CryptoAssetBtc, CryptoAssetUsdcSolana}, start, time.Time{})
+		connect.AssertEqual(t, totals[CryptoAssetBtc].AmountAtomic.String(), "100000")
+		connect.AssertEqual(t, totals[CryptoAssetBtc].Count, int64(1))
 		connect.AssertEqual(t, totals[CryptoAssetUsdcSolana].AmountAtomic.String(), "40000301")
 		connect.AssertEqual(t, totals[CryptoAssetUsdcSolana].Count, int64(1))
 	})
