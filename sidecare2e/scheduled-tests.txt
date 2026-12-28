@@ -375,8 +375,7 @@ user stack default sidecare2e TestE2eUserEnc3Held
 user stack default sidecare2e TestE2eUserEnc3Mailbox
 user stack default sidecare2e TestE2eUserEnc3MailboxKeys
 user stack default sidecare2e TestE2eUserEnc3Unconsented
-# Not scheduled: TestE2eUserEnc4, for no release has a second provider, a persistent volume or a balance countdown. The test below holds the rest.
-user stack default sidecare2e TestE2eUserEnc4Indexer
+user stack default sidecare2e TestE2eUserEnc4
 user stack default sidecare2e TestE2eUserEnc4IncarnationMail
 user stack hosted sidecare2e TestE2eUserStart4 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserStart4 tags=sidecar_native_s5
@@ -557,7 +556,7 @@ user stack hosted sidecare2e TestE2eUserMaildns23
 user stack hosted sidecare2e TestE2eUserLife1
 user stack hosted sidecare2e TestE2eUserLife3
 user stack node sidecare2e TestE2eUserSite1 tags=sidecar_native_s5
-# Not scheduled: TestE2eUserSite2, for ur.io's page runs no model of its own yet (DESIGN-COMPUTE.md 6.5, CO-47, CO-49).
+# Not scheduled: TestE2eUserSite2, for a model in the browser comes after version 1 (CO-145; DESIGN-COMPUTE.md 6.5).
 user stack node sidecare2e TestE2eUserSite2Download
 user stack node sidecare2e TestE2eUserSite3 tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite3Desktop tags=sidecar_native_s5
@@ -760,8 +759,7 @@ user stack default sidecare2e TestE2eUserTier11
 # Not scheduled: TestE2eUserTier12, for its bounds are an optimized build's: TestE2eTier12 above runs the same workload, and e2e run --optimized this one.
 user stack default sidecare2e TestE2eUserTier12Setup
 user stack default sidecare2e TestE2eUserTier13
-user stack default sidecare2e TestE2eUserTier14Open
-# Not scheduled: TestE2eUserTier14, for no push or wake carries compute_needed to a closed app; the design has to add one first (DESIGN.md 18.7).
+user stack default sidecare2e TestE2eUserTier14
 user stack default sidecare2e TestE2eUserTier15
 user stack default sidecare2e TestE2eUserCache7
 user stack default sidecare2e TestE2eUserCache7Messages
@@ -1055,7 +1053,7 @@ user stack store sidecare2e TestE2eUserInst26 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserInst26 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst27 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst23Gateway
-# Not scheduled: TestE2eUserInst19, for the worker has no PowerShell and no stand-ins for what uninstall.ps1 calls.
+# Not scheduled: TestE2eUserInst19, for uninstall.ps1 is Windows' own (D-INST-10): the worker has no PowerShell, and a Windows machine is where it runs.
 user stack node sidecare2e TestE2eUserInst20
 user stack headless sidecare2e TestE2eUserInst20
 
@@ -1184,7 +1182,7 @@ user stack default sidecare2e TestE2eUserScrub6
 user stack default sidecare2e TestE2eUserScrub7
 user stack default sidecare2e TestE2eUserScrub8
 user stack default sidecare2e TestE2eUserScrub9
-# Not scheduled: TestE2eUserScrub10, for ur.io has no run view that redacts yet (DESIGN-COMPUTE.md 37.11 and 37.12).
+user stack default sidecare2e TestE2eUserScrub10 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserScrub10Phone tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserScrub11 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserScrub12Laptop tags=sidecar_testhooks
@@ -1205,18 +1203,14 @@ user stack default sidecare2e TestE2eUserHuman3
 user stack default sidecare2e TestE2eUserHuman4
 user stack default sidecare2e TestE2eUserHuman5
 user stack default sidecare2e TestE2eUserHuman5EnclaveExec
-# Not scheduled: TestE2eUserHuman6, for a stand-in's dialog does not follow the person to another device yet (QD-2000).
+user stack default sidecare2e TestE2eUserHuman6
 user stack default sidecare2e TestE2eUserHuman6OwnShell
-user stack default sidecare2e TestE2eUserHuman6UrBash
-# Not scheduled: TestE2eUserHuman7, for a stand-in's dialog does not follow the person to another device yet (QD-2000).
+user stack default sidecare2e TestE2eUserHuman7
 user stack default sidecare2e TestE2eUserHuman7Presence
-user stack default sidecare2e TestE2eUserHuman7Console
 user stack default sidecare2e TestE2eUserHuman8
-# Not scheduled: TestE2eUserHuman9, for an enclave's run cannot ask on the person's phone for a stand-in yet (QD-2000).
+user stack default sidecare2e TestE2eUserHuman9
 user stack default sidecare2e TestE2eUserHuman9Unattended
-user stack default sidecare2e TestE2eUserHuman9Schedule
-# Not scheduled: TestE2eUserHuman10, for an enclave's bash has no dialog yet (QD-2000). The tests below hold the rest.
-user stack default sidecare2e TestE2eUserHuman10Service
+user stack default sidecare2e TestE2eUserHuman10
 user stack default sidecare2e TestE2eUserHuman10Lures
 user stack default sidecare2e TestE2eUserHuman10Enclave
 user stack default sidecare2e TestE2eUserHuman10AttachedRecord

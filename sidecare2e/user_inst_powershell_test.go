@@ -14,7 +14,7 @@ import (
 func TestE2eUserInst19(t *testing.T) {
 	program, err := exec.LookPath("pwsh")
 	if err != nil {
-		t.Skipf("not run: uninstall.ps1 needs PowerShell, and the worker's image has no pwsh: %v", err)
+		t.Skipf("not run: uninstall.ps1 is Windows' own (D-INST-10) and a Windows machine is where it runs; the worker's image has no pwsh: %v", err)
 	}
 	t.Skipf("not run: the worker has PowerShell now, at %s, and the stand-ins for schtasks, the registry and Authenticode are not written", program)
 }
