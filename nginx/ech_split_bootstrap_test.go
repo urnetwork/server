@@ -117,7 +117,7 @@ func TestMcpEnclaveStartsOnDemandByX402AtItsOwnName(t *testing.T) {
 		issued += 1
 		return &bootstrapPair, nil
 	}, time.Now, 1024)
-	route := NewEchSplitTlsEdgeRoute(enclaveAddress, []string{"ur.network"}, nil).WithMcpBootstrap(bootstrap, certificates)
+	route := NewEchSplitTlsEdgeRoute(enclaveAddress, []string{"ur.example"}, nil).WithMcpBootstrap(bootstrap, certificates)
 	splitter := NewEchSplitter(&EchSplitSettings{Keys: keySet, Route: route})
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
