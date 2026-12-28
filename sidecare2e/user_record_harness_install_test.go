@@ -64,7 +64,10 @@ func installUserRecordHarness(ctx, lifetime context.Context, t testing.TB, execu
 		StateDirectory: filepath.Join(filepath.Dir(harness.cli.home), "state", "ur", harness.cli.instance),
 		Ingest:         sidecar.DefaultSidecarSettings().Ingest,
 	}
-	installArgs.SetSkills(sidecar.DefaultSidecarSettings())
+	// the built ur is its release's, whose support is on, whichever manifest the case gives the devices of this process
+	release := sidecar.DefaultSidecarSettings()
+	release.Support.ServiceEnabled = true
+	installArgs.SetSkills(release)
 	args := []string{"install", adapter, "--agent=" + label}
 	if project {
 		root = directory
@@ -130,12 +133,12 @@ func installUserRecordHarness(ctx, lifetime context.Context, t testing.TB, execu
 		harness.config.hookCommands[event] = groups[0].Hooks[0].Command
 	}
 	skillPath := filepath.Join(skillDirectory, "skills", sidecar.SkillName, "SKILL.md")
-	wantedSkill, err := sidecar.SkillTextForSet(sidecar.SkillProfileInstalled, sidecar.SkillSet(sidecar.DefaultSidecarSettings()))
+	wantedSkill, err := sidecar.SkillTextForSet(sidecar.SkillProfileInstalled, sidecar.SkillSet(release))
 	if err != nil || want[skillPath].bytes != wantedSkill {
 		t.Fatalf("%s installed a different published skill: %v", label, err)
 	}
-	if _, err := os.Stat(filepath.Join(skillDirectory, "skills", sidecar.SupportSkillName, "SKILL.md")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("%s installed a skill for the disabled support surface: %v", label, err)
+	if want[filepath.Join(skillDirectory, "skills", sidecar.SupportSkillName, "SKILL.md")].bytes == "" {
+		t.Fatalf("%s installed no skill for support, which the release has", label)
 	}
 	return &userRecordHarnessInstall{harness: harness, adapter: adapter, label: label, skillPath: skillPath}
 }
