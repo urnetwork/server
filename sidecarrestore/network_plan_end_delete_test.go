@@ -167,6 +167,10 @@ func (self *testGraceWorld) setRepoState(repoId sidecar.Id, state protocol.EvsRe
 	if state != protocol.EvsRepoState_EVS_REPO_ACTIVE {
 		object.MigrationId = sidecar.NewId().Bytes()
 	}
+	if state != protocol.EvsRepoState_EVS_REPO_MOVING && state != protocol.EvsRepoState_EVS_REPO_MOVED {
+		// only a repo that leaves names where to
+		object.MovedTo = protocol.EvsStoreMode_EVS_STORE_MODE_UNSPECIFIED
+	}
 	if sidecar.EvsRepoMergeArrival(state) {
 		object.MigrationSourceGenesis = bytes.Repeat([]byte{5}, 32)
 	}
