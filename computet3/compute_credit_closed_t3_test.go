@@ -25,6 +25,8 @@ import (
 type computeT3CreditClosed struct {
 	*computeT3Spending
 	expire time.Time
+	// its credit, the spending network's own purchase and one more
+	creditNanoUsd int64
 }
 
 func newComputeT3CreditClosed(t3 *computeT3, start time.Time) *computeT3CreditClosed {
@@ -35,7 +37,7 @@ func newComputeT3CreditClosed(t3 *computeT3, start time.Time) *computeT3CreditCl
 	spending := newComputeT3Spending(t3, start)
 	spending.termsAt(start.AddDate(-2, 0, 0))
 	spending.purchase(spending.networkId, computeT3Usd(20), nil)
-	return &computeT3CreditClosed{computeT3Spending: spending, expire: spending.settings.CreditExpireTimeAfter(start)}
+	return &computeT3CreditClosed{computeT3Spending: spending, expire: spending.settings.CreditExpireTimeAfter(start), creditNanoUsd: computeT3Usd(120)}
 }
 
 // Checks each hour for as long as given, every check finding answer for the network and for one that is new.
@@ -165,7 +167,7 @@ func TestCreditClosedKeepsCreditFromLapsing(t *testing.T) {
 		}
 		notices := len(computeT3CreditNotices(closed.networkId))
 		closed.hours(24*4, controller.ComputeSpendableNo)
-		if result := closed.expireCredits(); result.NetworkCount != 0 || closed.creditAccount(closed.networkId).SettledNanoUsd != computeT3Usd(20) ||
+		if result := closed.expireCredits(); result.NetworkCount != 0 || closed.creditAccount(closed.networkId).SettledNanoUsd != closed.creditNanoUsd ||
 			len(computeT3CreditNotices(closed.networkId)) != notices {
 			t.Fatalf("two days past the date, everything closed: %+v", result)
 		}
@@ -177,14 +179,14 @@ func TestCreditClosedKeepsCreditFromLapsing(t *testing.T) {
 			t.Error("credit that had lapsed came back")
 		}
 		closed.clock.AdvanceTo(closed.expire.Add(5*day - time.Minute))
-		if closed.expireCredits(); closed.creditAccount(closed.networkId).SettledNanoUsd != computeT3Usd(20) {
+		if closed.expireCredits(); closed.creditAccount(closed.networkId).SettledNanoUsd != closed.creditNanoUsd {
 			t.Error("the credit lapsed before its new date")
 		}
 		closed.clock.AdvanceTo(closed.expire.Add(5 * day))
 		if result := closed.expireCredits(); result.NetworkCount != 1 || closed.creditAccount(closed.networkId).SettledNanoUsd != 0 {
 			t.Errorf("at the new date: %+v", result)
 		}
-		if t3.queryInt(`SELECT count(*) FROM compute_lot WHERE network_id = $1 AND kind = $2`, closed.networkId, int16(model.ComputeLotKindPurchase)) != 1 {
+		if t3.queryInt(`SELECT count(*) FROM compute_lot WHERE network_id = $1 AND kind = $2`, closed.networkId, int16(model.ComputeLotKindPurchase)) != 2 {
 			t.Error("the extension wrote a lot")
 		}
 	})
