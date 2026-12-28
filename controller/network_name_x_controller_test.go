@@ -163,16 +163,21 @@ func TestNetworkNameXClaim(t *testing.T) {
 		if claimed.Error != nil || claimed.Claim == nil || claimed.Claim.State != model.NetworkNameClaimWaiting {
 			t.Fatalf("claimed %+v (%+v)", claimed, claimed.Error)
 		}
+		// the seven days run from the claim, which comes after the offer that named them
+		moveMs := claimed.Claim.MoveMs
+		if moveMs != claimed.Claim.CreateMs+7*24*time.Hour.Milliseconds() || moveMs < offer.MoveMs {
+			t.Fatalf("claimed at %d, the name moves at %d, offered for %d", claimed.Claim.CreateMs, moveMs, offer.MoveMs)
+		}
 
 		// the holder's page says that the name is claimed and when it goes, and not by which account of X: the handle is on
 		// the claimant's page alone
 		page, err := GetNetworkName(holder)
 		if err != nil || page.Claim != nil || page.Notice == nil || page.Notice.ClaimId != claimed.Claim.ClaimId || page.Notice.State != model.NetworkNameClaimWaiting ||
-			page.Notice.MoveMs != offer.MoveMs || page.Notice.XHandle != "" {
+			page.Notice.MoveMs != moveMs || page.Notice.XHandle != "" {
 			t.Fatalf("the holder's page is %+v (%+v), %v", page, page.Notice, err)
 		}
 		own, err := GetNetworkName(claimant)
-		if err != nil || own.Notice != nil || own.Claim == nil || own.Claim.ClaimId != claimed.Claim.ClaimId || own.Claim.MoveMs != offer.MoveMs || own.Claim.XHandle != "RavenWood" {
+		if err != nil || own.Notice != nil || own.Claim == nil || own.Claim.ClaimId != claimed.Claim.ClaimId || own.Claim.MoveMs != moveMs || own.Claim.XHandle != "RavenWood" {
 			t.Fatalf("the claimant's page is %+v (%+v), %v", own, own.Claim, err)
 		}
 
