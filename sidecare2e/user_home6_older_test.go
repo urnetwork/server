@@ -18,10 +18,10 @@ import (
 
 // Sam's NAS holds the network's store, and he exports it to a disk on his laptop. He goes on: one more commit goes to the
 // NAS. Then the NAS keeps its storage for itself, and the laptop has storage of its own, without his notes. He reads the
-// disk in on the laptop. The keys it has of the old store open the export with his 12 words, and the notes move in as
-// old as the disk has them. The laptop, which had read a later version, reads them all the same and says what is
-// missing: `ur storage status` names the export, and `ur storage left` lists the commit and writes it out as a bundle.
-// His folder still has it, and he pushes it again.
+// disk in on the laptop. The keys it has of the old store open the export with his 12 words, he chooses all of it, and
+// the notes move in as old as the disk has them. The laptop, which had read a later version, reads them all the same and
+// says what is missing: `ur storage status` names the export, and `ur storage left` lists the commit and writes it out
+// as a bundle. His folder still has it, and he pushes it again.
 func TestE2eUserHome6OlderThanTheLaptopRead(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-6", userVariantStore)
 	git, err := exec.LookPath("git")
@@ -96,15 +96,13 @@ func TestE2eUserHome6OlderThanTheLaptopRead(t *testing.T) {
 		importing := laptop.Terminal(ctx, t, "storage", "import", disk)
 		importing.Await("[y/N] ")
 		importing.Answer("yes")
-		if words := importing.Finish(); !strings.Contains(words, "ur login --recover") {
-			t.Fatalf("the import does not ask for the words: %q", words)
-		}
-		if printed, err := enterUserStart5Native(t, ctx, laptop.s5NativeUr, words); err != nil {
-			t.Fatalf("the words did not open the export: %v\n%s", err, printed)
-		}
-		awaitFeatOffer(ctx, t, laptop, "the export's notes", "the newest pending")
-		if words := moveFeatNative(ctx, t, laptop); !strings.Contains(words, "done: ") {
-			t.Fatalf("the export's move ended with %q", words)
+		// the export's log knows the laptop, so its words open it at once
+		importing.Await("recovery code (12 words): ")
+		importing.Answer(string(words))
+		importing.Await("or all, or Enter to stop:")
+		importing.Answer("all")
+		if printed := importing.Finish(); !strings.Contains(printed, "the files are back") {
+			t.Fatalf("bringing the export's files back ended with %q", printed)
 		}
 		if run.Chaos {
 			laptop.Stop()
