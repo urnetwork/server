@@ -46,11 +46,13 @@ const (
 	downloadBesideUploadsTime  = 12 * time.Second
 	downloadBesideUploadsCount = 4
 
-	// The longest that the median photo beside an upload may take, from the tap to
+	// The longest that the slowest photo beside an upload may take, from the tap to
 	// the server's answer. It takes several round trips, for its connection and while
 	// its tcp grows, and each waits in front of the full line. So it is well above the
 	// half second that the line needs for the photo alone. Behind an upload that has
-	// filled all that the device lets wait, the photo takes more than 5 s.
+	// filled all that the device lets wait, the photo takes more than 5 s. The median
+	// one would not do: such an upload may stall, and the photos after that have the
+	// line to themselves and are quick.
 	photoBesideUploadsTime      = 4 * time.Second
 	photoBesideUploadsByteCount = 100 * 1024
 	photoBesideUploadsCount     = 4
@@ -281,7 +283,7 @@ func sendPhotoBesideUploads(ctx context.Context, tun *clientconnect.Tun, clientT
 
 // Four photos, one after the other, while an upload that has run for a while
 // fills the phone's slow link, on the carrier that a phone chooses itself. What
-// the test holds: every photo gets its answer, and the median one within
+// the test holds: every photo gets its answer, and the slowest one within
 // photoBesideUploadsTime. The device here has no limit on the apps' packets that it
 // holds, which a phone has (sdk mobile_packet_pressure.go).
 func TestFullTunAutoSdk32PhotosBesideAnUpload(t *testing.T) {
@@ -310,9 +312,9 @@ func TestFullTunAutoSdk32PhotosBesideAnUpload(t *testing.T) {
 			return
 		}
 		median, slowest := medianAndSlowest(photoTimes)
-		t.Logf("%d photos took %v, median %v (limit %v), slowest %v; their connections took %v of it", len(photoTimes), photoTimes, median, photoBesideUploadsTime, slowest, connectTimes)
-		if photoBesideUploadsTime < median {
-			t.Errorf("the photos took long: the median one took %v, want %v at most", median, photoBesideUploadsTime)
+		t.Logf("%d photos took %v, median %v, slowest %v (limit %v); their connections took %v of it", len(photoTimes), photoTimes, median, slowest, photoBesideUploadsTime, connectTimes)
+		if photoBesideUploadsTime < slowest {
+			t.Errorf("the photos took long: the slowest one took %v, want %v at most", slowest, photoBesideUploadsTime)
 		}
 	})
 }
