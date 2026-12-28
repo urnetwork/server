@@ -44,7 +44,6 @@ import (
 	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/apikey"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/server/session"
@@ -388,7 +387,7 @@ func roleCredentialOf(r *http.Request) (*roleCredential, bool) {
 	ctx := r.Context()
 	switch {
 	case strings.HasPrefix(authorization, "Bearer urn_"):
-		byKey := apikey.GetNetworkByApiKey(authorization[len("Bearer "):], ctx)
+		byKey := session.NetworkByApiKey(authorization[len("Bearer "):], ctx)
 		if byKey == nil {
 			return nil, false
 		}

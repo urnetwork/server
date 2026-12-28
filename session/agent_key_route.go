@@ -47,6 +47,13 @@ func AgentKeyRoute(ctx context.Context) bool {
 // Testing_ReplaceApiKeyLookup.
 var lookupApiKey = apikey.GetNetworkByApiKey
 
+// NetworkByApiKey resolves a presented API key as the request's authentication
+// does, nil for none that is active. A gate that reads whose key it is before
+// the handler authenticates it asks here, so the two never see different keys.
+func NetworkByApiKey(apiKey string, ctx context.Context) *apikey.NetworkByApiKey {
+	return lookupApiKey(apiKey, ctx)
+}
+
 // Testing_ReplaceApiKeyLookup resolves every API key a request presents with
 // lookup until restore is called.
 func Testing_ReplaceApiKeyLookup(lookup func(apiKey string, ctx context.Context) *apikey.NetworkByApiKey) (restore func()) {
