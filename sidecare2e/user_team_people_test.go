@@ -434,13 +434,14 @@ func (self *userTeam5People) removeCleo(ctx context.Context, t testing.TB, quali
 	planned := &struct {
 		userDecTeamAnswer
 		Plan struct {
+			PlanId        string   `json:"plan_id"`
 			DeviceIds     []string `json:"device_ids"`
 			AgentIds      []string `json:"agent_ids"`
 			ReposRotating []string `json:"repos_rotating"`
 			KeepsNote     string   `json:"keeps_note"`
 		} `json:"plan"`
 	}{}
-	if err != nil || json.Unmarshal([]byte(answer), planned) != nil || !planned.Ok || len(planned.Plan.DeviceIds) != 3 ||
+	if err != nil || json.Unmarshal([]byte(answer), planned) != nil || !planned.Ok || planned.Plan.PlanId == "" || len(planned.Plan.DeviceIds) != 3 ||
 		!slices.Equal(planned.Plan.AgentIds, []string{self.agentId.String()}) || !slices.Contains(planned.Plan.ReposRotating, repoId.String()) {
 		t.Fatalf("Ana's app plans Cleo's removal as %s, %v", answer, err)
 	}
@@ -461,7 +462,7 @@ func (self *userTeam5People) removeCleo(ctx context.Context, t testing.TB, quali
 	}
 	remove := func() *removal {
 		t.Helper()
-		answer, err := self.anaPhone.Team().RemoveMember(request)
+		answer, err := self.anaPhone.Team().RemoveMember(userTeamPlannedRemoval(self.cleo.MemberId, planned.Plan.PlanId))
 		removed := &removal{}
 		if err != nil || json.Unmarshal([]byte(answer), removed) != nil {
 			t.Fatalf("Ana's app removes Cleo: %s, %v", answer, err)
