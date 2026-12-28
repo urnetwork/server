@@ -450,11 +450,17 @@ func (self *ComputeServerStripe) credit(ctx context.Context, client *stripe.Clie
 			return err
 		}
 	}
-	return self.wentBackBefore(ctx, client, intent.ID, func(kind string, object *computeStripeEventObject) error {
+	return self.lotWentBackBefore(ctx, client, intent.ID)
+}
+
+// Reverses the lot just credited for intentId where its payment went back before, as the refund's or the dispute's own
+// event does one that stands.
+func (self *ComputeServerStripe) lotWentBackBefore(ctx context.Context, client *stripe.Client, intentId string) error {
+	return self.wentBackBefore(ctx, client, intentId, func(kind string, object *computeStripeEventObject) error {
 		if kind == "charge.refunded" {
-			return self.refunded(ctx, object, intent.ID)
+			return self.refunded(ctx, object, intentId)
 		}
-		return self.disputed(ctx, object, intent.ID)
+		return self.disputed(ctx, object, intentId)
 	})
 }
 
