@@ -29,6 +29,7 @@ func TestStorageGoesHomeOncePlanKeepsNothingHere(t *testing.T) {
 		}
 		connect.AssertEqual(t, open(), false)
 		connect.AssertEqual(t, Testing_HoldNetworkLog(ctx, networkId), nil)
+		testDnsCommunityHead(ctx, networkId)
 		connect.AssertEqual(t, open(), true)
 		// Pro keeps its own storage too
 		now := server.NowUtc()

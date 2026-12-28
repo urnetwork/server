@@ -226,10 +226,12 @@ func TestRecentNetworkClientsScanIsBounded(t *testing.T) {
 		for range 11 {
 			clientIds = append(clientIds, world.add("hay", "", "", false))
 		}
-		// proxies are looked at too, and stand in the way of nothing
+		// proxies are looked at too, and stand in the way of nothing: two from before a free network was given one
+		restoreProxyClientLimits := Testing_SetProxyClientLimits(0, 0)
 		for range 2 {
 			testProFeaturesProxy(t, world.session, "proxy", false)
 		}
+		restoreProxyClientLimits()
 		want := append([]server.Id{oldest}, reversedIds(clientIds...)...)
 		for _, scanLimit := range []int{1, 2, 3, 5, 12, 14, 15} {
 			settings := &NetworkClientListRecentSettings{ScanLimit: scanLimit, SearchMaxLength: 100}

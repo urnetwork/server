@@ -696,6 +696,10 @@ func TestWhichDevicesServeTheirPersonsPages(t *testing.T) {
 		laptop, phone, tablet, reader, thief := self.device(ownerSignIn), self.device(ownerSignIn), self.device(ownerSignIn), self.device(ownerSignIn), self.device(ownerSignIn)
 		members, membersNew, planted := self.device(memberSignIn), self.device(memberSignIn), self.device(memberSignIn)
 		lapseTestTeam(self.ctx, self.networkId)
+		// the log went home after the plan, so the team takes new devices still
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			Testing_SetNetworkLogMovedInTx(self.ctx, tx, self.networkId, self.now)
+		})
 		serve := map[*testRemoveSignedDevice]*NetworkMember{}
 		self.wantServe("nobody was let in", serve)
 		self.mustPost(laptop, &SidecarLetInArgs{Stands: true, Began: true})

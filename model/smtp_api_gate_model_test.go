@@ -304,7 +304,7 @@ func TestSmtpApiGateAnswersACommunityNetworkOnMembership(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		now := server.NowUtc()
-		networkId, sidecarId := testSmtpGateNetwork(t, ctx), server.NewId()
+		networkId, sidecarId := testingSidecarLimitNetwork(t, ctx), server.NewId()
 		states := sidecartest.NewFakeAclContractStates()
 		gate := SmtpApiGateOf(states)
 		requireBoth := func(when string) {
