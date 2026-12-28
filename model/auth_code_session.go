@@ -35,7 +35,7 @@ import (
 // link MG6 has no members, and a code logs in as its network's owner alone.
 func authCodeLoginSession(args *AuthCodeLoginArgs, clientSession *session.ClientSession) (response *AuthCodeLoginResult, returnErr error) {
 	apiKeyColumn := "NULL::uuid"
-	limitedColumn := "NULL::bool"
+	limitedColumn, teamSsoColumn := "NULL::bool", "NULL::bool"
 	liveApiKeySql := ""
 	memberColumn := "NULL::uuid"
 	memberJoin := ""
@@ -47,7 +47,7 @@ func authCodeLoginSession(args *AuthCodeLoginArgs, clientSession *session.Client
 	}
 	if server.SidecarMg0Linked() {
 		apiKeyColumn = "c.api_key_id"
-		limitedColumn = "c.limited"
+		limitedColumn, teamSsoColumn = "c.limited", "c.team_sso"
 		liveApiKeySql = ` AND (c.api_key_id IS NULL OR EXISTS (SELECT 1 FROM account_api_key k WHERE k.api_key_id=c.api_key_id AND k.network_id=c.network_id))`
 	}
 	// who a refusal reads as the code's maker, as the login does
@@ -101,12 +101,12 @@ func authCodeLoginSession(args *AuthCodeLoginArgs, clientSession *session.Client
 			var lineage, end time.Time
 			var apiKeyId *server.Id
 			var memberId *server.Id
-			var limited *bool
+			var limited, teamSso *bool
 			found := false
 			refusal := ""
 			now := server.NowUtc()
 			server.Db(ctx, func(conn server.PgConn) {
-				err := conn.QueryRow(ctx, `SELECT c.network_id,c.user_id,c.create_time,c.end_time,c.principal,n.network_name,`+apiKeyColumn+`,`+limitedColumn+`,CASE WHEN n.admin_user_id=u.user_id THEN NULL::uuid ELSE `+memberColumn+` END FROM auth_code c JOIN network n ON n.network_id=c.network_id JOIN network_user u ON u.user_id=c.user_id`+memberJoin+` WHERE (n.admin_user_id=u.user_id OR `+memberHeld+`) AND c.auth_code=$1 AND c.active AND c.remaining_uses>0 AND $2<c.end_time AND u.credential_change_time<=c.create_time`+liveApiKeySql, args.AuthCode, now).Scan(&networkId, &userId, &lineage, &end, &principal, &name, &apiKeyId, &limited, &memberId)
+				err := conn.QueryRow(ctx, `SELECT c.network_id,c.user_id,c.create_time,c.end_time,c.principal,n.network_name,`+apiKeyColumn+`,`+limitedColumn+`,`+teamSsoColumn+`,CASE WHEN n.admin_user_id=u.user_id THEN NULL::uuid ELSE `+memberColumn+` END FROM auth_code c JOIN network n ON n.network_id=c.network_id JOIN network_user u ON u.user_id=c.user_id`+memberJoin+` WHERE (n.admin_user_id=u.user_id OR `+memberHeld+`) AND c.auth_code=$1 AND c.active AND c.remaining_uses>0 AND $2<c.end_time AND u.credential_change_time<=c.create_time`+liveApiKeySql, args.AuthCode, now).Scan(&networkId, &userId, &lineage, &end, &principal, &name, &apiKeyId, &limited, &teamSso, &memberId)
 				if errors.Is(err, pgx.ErrNoRows) {
 					refusal = authCodeRefusal(ctx, conn, args.AuthCode, codeHash, now, maker)
 					return
@@ -121,6 +121,7 @@ func authCodeLoginSession(args *AuthCodeLoginArgs, clientSession *session.Client
 			credential.Principal = principal
 			credential.ApiKeyId = apiKeyId
 			credential.Limited = limited != nil && *limited
+			credential.TeamSso = teamSso != nil && *teamSso
 			// a team's code logs in as its maker's membership
 			credential.MemberId = memberId
 			session.PrepareSessionMint(credential, true)
