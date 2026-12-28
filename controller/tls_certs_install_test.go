@@ -567,7 +567,10 @@ func TestTlsCertNetworkSetNeedsAnAdminForAMembersAssistants(t *testing.T) {
 	defer network.Close()
 	owner := network.Owner()
 	memberId, member := network.ConsentedMember("the cloud computer's person")
-	network.SetServiceSettings(&protocol.ServiceSettings{AuthFeatures: uint32(sidecar.AuthFeatureEnclaves)})
+	// a new network has every feature that our software implements, so its members' enclaves are on from its genesis
+	if !network.State().AuthFeatureOn(sidecar.AuthFeatureEnclaves) {
+		t.Fatal("the network was made without the enclaves' feature")
+	}
 	computer := network.Device("the cloud computer", sidecar.Id{})
 	admit := network.Admission(computer, []sidecar.Id{sidecar.EnclaveTagAtom(), sidecar.EnclaveIdTagAtom(network.Id("the cloud computer's enclave"))},
 		false, network.Clock().Now().Add(time.Hour).UnixMilli(), uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_ENCLAVE))
