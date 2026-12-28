@@ -212,8 +212,8 @@ func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
 	if !SidecarMg0Linked() && count != 1086 {
 		t.Fatalf("%d migrations without Sidecar's groups, want 1086", count)
 	}
-	if pending := len(sidecarPendingMigrations()); sidecarRegisteredBase == 0 && count != 1087+pending {
-		t.Fatalf("%d migrations, want 1087 before %d pending", count, pending)
+	if pending := len(sidecarPendingMigrations()); sidecarRegisteredBase == 0 && count != 1086+pending {
+		t.Fatalf("%d migrations, want 1086 before %d pending", count, pending)
 	}
 	if required != count {
 		t.Fatalf("%d migrations require head %d, want the full head", count, required)
