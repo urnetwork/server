@@ -43,7 +43,7 @@ func (self *userTeePerson) questions() []*sidecar.HarnessUiRequest {
 // See INTEGRATION.md, TEEP-7.
 func runUserTeep7(t *testing.T) {
 	const prompt, answer = "Juniper canary: when does the harbor open?", "Maple canary: at seven."
-	args := userTeepArgs(&userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second},
+	args := userTeepRotaArgs(t, &userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second},
 		answer, "Checked.", "The hours are right.", "At nine.", "Until nine.")
 	runUserTeeCaseOf(t, "TEEP-7", args, func(ctx context.Context, world *userTeeWorld) {
 		t := world.t

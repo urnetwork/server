@@ -236,7 +236,8 @@ type userTeeWorldArgs struct {
 	Evidence *computetest.FakeTeeEvidenceSettings
 	// What the case adds to the provider with no TEE that is listed beside the seller; nil for the fixture's own.
 	Direct *directComputeExtension
-	// The model of the GPUs its machines name; empty for the fake's own.
+	// The model of the GPUs its machines name; empty for the fake's own. Where it is set, each policy the world publishes
+	// pins NVIDIA's roots and the floors its GPUs meet.
 	GpuModel string
 	// Ends the case in the shared close (INTEGRATION.md 10.3) too: says which of its checks the case reads itself, and
 	// where. Nil for a case without one.
@@ -253,6 +254,14 @@ func userTeeMachinesIn(count int, region string) []*computetest.FakeTeeInstanceA
 	machines := make([]*computetest.FakeTeeInstanceArgs, 0, count)
 	for index := range count {
 		machines = append(machines, &computetest.FakeTeeInstanceArgs{Id: fmt.Sprintf("machine-%02d", index), Region: region})
+	}
+	return machines
+}
+
+// machines with a GPU of its own in each, as each of Chutes' has. A GPU's name is its identity, so it names its owner's.
+func userTeeOnGpus(owner string, machines []*computetest.FakeTeeInstanceArgs) []*computetest.FakeTeeInstanceArgs {
+	for _, machine := range machines {
+		machine.Gpus = []string{owner + "-" + machine.Id + "-gpu"}
 	}
 	return machines
 }
@@ -804,6 +813,14 @@ func (self *userTeeWorld) publishPolicy(adjust func(*sidecar.ComputePolicy)) {
 	policy.Direct.Providers = []*sidecar.ComputePolicyDirect{self.provider.PolicyDirect()}
 	self.seller.evidence.ApplyPolicy(policy)
 	self.seller.service.ApplyPolicy(policy)
+	if self.args.GpuModel != "" {
+		self.seller.evidence.ApplyGpuPolicy(policy)
+		for _, profile := range policy.Provider(self.seller.service.Slug()).Profiles {
+			if 0 < profile.GpuCount {
+				self.seller.evidence.GpuFloor(profile)
+			}
+		}
+	}
 	if 0 < self.args.FirstTokenP95 {
 		milliseconds := self.args.FirstTokenP95.Milliseconds()
 		policy.Provider(self.seller.service.Slug()).Models[0].HarnessSettings = &sidecar.HarnessModelSettings{

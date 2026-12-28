@@ -84,7 +84,7 @@ func (self *userTeepTreasury) args(t testing.TB, says ...string) *userTeeWorldAr
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := userTeepArgs(&userTeeWorldArgs{
+	args := userTeepRotaArgs(t, &userTeeWorldArgs{
 		Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, SharedClock: true, Ungated: true, GammaHost: origin.Hostname(),
 	}, says...)
 	args.Deps, args.Harness = self.install, userTeepLongClaim

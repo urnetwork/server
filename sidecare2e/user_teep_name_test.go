@@ -82,7 +82,7 @@ func (self *userTeepCodenames) requireRefusal(what string, err error, line int) 
 // See INTEGRATION.md, TEEP-10.
 func runUserTeep10(t *testing.T) {
 	const prompt, answer = "Juniper canary: when does the harbor open?", "Maple canary: at seven."
-	args := userTeepArgs(&userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second}, answer)
+	args := userTeepRotaArgs(t, &userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second}, answer)
 	runUserTeeCaseOf(t, "TEEP-10", args, func(ctx context.Context, world *userTeeWorld) {
 		t := world.t
 		plantUserTeepWords(prompt, answer)

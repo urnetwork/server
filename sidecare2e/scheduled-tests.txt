@@ -926,9 +926,9 @@ user stack default sidecare2e TestE2eUserTee4
 user stack default sidecare2e TestE2eUserTee5
 # Not scheduled: TestE2eUserTee5AnyVerifiedSeller, for nothing starts a run at another verified seller (DESIGN-COMPUTE.md 19, infer-m15-02).
 user stack default sidecare2e TestE2eUserTee11
-# Not scheduled: TestE2eUserTee11VbiosFloor, for no machine with GPUs passes in any build (QD-2142). TestE2eUserTee11 holds the uncovered machines.
-# Not scheduled: TestE2eUserTee11GpuBehindTwoHosts, for no machine with GPUs passes in any build (QD-2142).
-# Not scheduled: TestE2eUserTee11Ppcie, for no machine with GPUs passes in any build (QD-2142), and nothing measures a machine's topology.
+user stack default sidecare2e TestE2eUserTee11VbiosFloor
+user stack default sidecare2e TestE2eUserTee11GpuBehindTwoHosts
+# Not scheduled: TestE2eUserTee11Ppcie, for a machine with eight GPUs passes in no build, since nothing measures their mode (QD-2142). TestE2eUserTee11 holds the refusal and what the picker says.
 user stack default sidecare2e TestE2eUserTee12
 user stack default sidecare2e TestE2eUserTee12Custodian
 user stack default sidecare2e TestE2eUserTee13

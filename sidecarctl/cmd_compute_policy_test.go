@@ -210,11 +210,14 @@ func testComputePolicyMeasured(label string, byteCount int) string {
 	return hex.EncodeToString(value[:byteCount])
 }
 
+// What no check shows of the TEE provider's machines, as its disclosure has to say.
+const testComputePolicyGpuSentence = "We can’t prove that the GPU is in the same machine as the processor we checked. For that we rely on teetest."
+
 // The first policy's change set: a TEE provider with a model and a reproduced profile, a direct provider, two
 // disclosures and the support line, every value synthetic, the TEE provider's disclosure saying the external audit is
-// pending as a production release's must until it passes.
+// pending as a production release's must until it passes, and whose word puts the GPU into its machine.
 const testComputePolicyFirstChanges = `{
-  "roots": {"intel_sgx": ["%[2]s"], "amd_arks": [], "nvidia_device": [], "nvidia_nras": []},
+  "roots": {"intel_sgx": ["%[2]s"], "amd_arks": [], "nvidia_device": [], "nvidia_nras": ["%[3]s"]},
   "tcb": {"tdx": {"statuses": ["UpToDate"], "advisories": [], "min_tcb_evaluation_data_number": 17},
     "snp": {"min_firmware": [], "policy_bits_set": 0, "policy_bits_clear": 0}, "max_ages": []},
   "providers": [{
@@ -222,7 +225,7 @@ const testComputePolicyFirstChanges = `{
     "models": [{"model": "test-model-27b", "provider_model_id": "chute-test-0001"}],
     "profiles": [{"id": "teetest-2026.12.1", "guest_version": "test-1", "cpu": "tdx",
       "mrtd": "%[1]s", "rtmr0": "%[1]s", "rtmr1": "%[1]s", "rtmr2": "%[1]s", "rtmr3": "%[1]s",
-      "xfam": "", "measurement": "", "single_socket": false, "gpu_model": "", "gpu_count": 0, "payload_root_sha256": "",
+      "xfam": "", "measurement": "", "single_socket": false, "gpu_model": "b200", "gpu_count": 1, "payload_root_sha256": "",
       "expires_ms": 1830000000000, "replayed": [], "review": "reproduced", "review_list_sha256": ""}]
   }],
   "direct": {"providers": [{"slug": "directtest", "api_host": "api.directtest.example", "receiver_hotkey": "5Ctestreceiver", "netuid": 4201,
@@ -232,11 +235,16 @@ const testComputePolicyFirstChanges = `{
   "support": {"host": "feedback.test.example", "subprocessors": [{"name": "Test triage", "purpose": "reads support's entries for triage", "retention": "30 days", "hosts": ["model.test.example"]}]},
   "disclosures": [
     {"change": "fact", "disclosure": {"id": "inference:teetest", "version": 1, "revision": 0, "grace_days": 14, "since_ms": 0,
-      "locales": [{"locale": "en", "summary": "Synthetic test text one.", "exposed": ["Synthetic exposed one.", "The external audit of the code on your device that checks the TEE is still pending."], "private": ["Synthetic private one."]}]}},
+      "locales": [{"locale": "en", "summary": "Synthetic test text one.", "exposed": ["Synthetic exposed one.", "` + testComputePolicyGpuSentence + `", "The external audit of the code on your device that checks the TEE is still pending."], "private": ["Synthetic private one."]}]}},
     {"change": "fact", "disclosure": {"id": "support:urnetwork", "version": 1, "revision": 0, "grace_days": 0, "since_ms": 0,
       "locales": [{"locale": "en", "summary": "Synthetic support text one.", "exposed": ["Test triage reads it and keeps it 30 days."], "private": ["Synthetic private one."]}]}}
   ]
 }`
+
+// The same over Intel's root at intelRoot.
+func testComputePolicyFirstChangesOver(intelRoot string) string {
+	return fmt.Sprintf(testComputePolicyFirstChanges, testComputePolicyMeasured("register", 48), intelRoot, testComputePolicyMeasured("nras certificate", 32))
+}
 
 // Writes a change set into the world's directory as name, and answers its path.
 func (self *testComputePolicyWorld) writeChanges(t *testing.T, name string, changes string) string {
@@ -251,14 +259,14 @@ func (self *testComputePolicyWorld) writeChanges(t *testing.T, name string, chan
 // The first policy's change set's file.
 func (self *testComputePolicyWorld) firstChanges(t *testing.T) string {
 	t.Helper()
-	return self.writeChanges(t, "first-changes.json", fmt.Sprintf(testComputePolicyFirstChanges, testComputePolicyMeasured("register", 48), testComputePolicyMeasured("intel root", 32)))
+	return self.writeChanges(t, "first-changes.json", testComputePolicyFirstChangesOver(testComputePolicyMeasured("intel root", 32)))
 }
 
 // A value left as zeros or as nothing is refused before anything is written, for staging as for production, each in
 // words that name its line and what belongs there.
 func TestComputePolicyBuildSaysWhichValuesAreMissing(t *testing.T) {
 	world := newTestComputePolicyWorld(t)
-	changes := fmt.Sprintf(testComputePolicyFirstChanges, testComputePolicyMeasured("register", 48), strings.Repeat("00", 32))
+	changes := testComputePolicyFirstChangesOver(strings.Repeat("00", 32))
 	changes = strings.Replace(changes, `"min_tcb_evaluation_data_number": 17`, `"min_tcb_evaluation_data_number": 0`, 1)
 	changes = strings.Replace(changes, `"direct": {`, `"search": {"host": "search.test.example"}, "direct": {`, 1)
 	path := world.writeChanges(t, "missing-changes.json", changes)
@@ -343,7 +351,7 @@ func TestComputePolicyCommandsRoundTrip(t *testing.T) {
 	world.clock.AdvanceTo(testComputePolicySitting.Add(7 * 24 * time.Hour))
 	changes := world.writeChanges(t, "second-changes.json", fmt.Sprintf(`{
 	  "profiles": [{"provider": "teetest", "profile": {"id": "teetest-2026.12.2", "guest_version": "test-2", "cpu": "tdx",
-	    "mrtd": "%[1]s", "rtmr0": "%[1]s", "rtmr1": "%[1]s", "rtmr2": "%[1]s", "rtmr3": "%[1]s", "expires_ms": 1830000000000,
+	    "mrtd": "%[1]s", "rtmr0": "%[1]s", "rtmr1": "%[1]s", "rtmr2": "%[1]s", "rtmr3": "%[1]s", "gpu_model": "b200", "gpu_count": 1, "expires_ms": 1830000000000,
 	    "replayed": [], "review": "listed", "review_list_sha256": "%[2]s"}}],
 	  "revoke": {"profiles": ["teetest-2026.12.1"], "chips": [], "gpu_serials": []}
 	}`, testComputePolicyMeasured("next register", 48), testComputePolicyMeasured("review list", 32)))
@@ -830,7 +838,7 @@ func TestComputePolicyStatusReportsTheHorizon(t *testing.T) {
 // The first policy's change set without the external audit's pending line.
 func (self *testComputePolicyWorld) firstChangesWithoutAuditLine(t *testing.T) string {
 	t.Helper()
-	changes := fmt.Sprintf(testComputePolicyFirstChanges, testComputePolicyMeasured("register", 48), testComputePolicyMeasured("intel root", 32))
+	changes := testComputePolicyFirstChangesOver(testComputePolicyMeasured("intel root", 32))
 	withoutLine := strings.Replace(changes, `, "`+sidecar.ComputePolicyExternalAuditLine+`"`, "", 1)
 	if withoutLine == changes {
 		t.Fatal("the fixture carries no audit line to drop")
@@ -909,7 +917,7 @@ func TestComputePolicyProductionReleaseRules(t *testing.T) {
 		disclosure := func(change string, version int, revision int, summary string) string {
 			return fmt.Sprintf(`{"disclosures": [{"change": %q, "disclosure": {"id": "inference:teetest", "version": %d, "revision": %d,
 			  "grace_days": 14, "since_ms": 0, "locales": [{"locale": "en", "summary": %q,
-			  "exposed": ["Synthetic exposed one."], "private": ["Synthetic private one."]}]}}]}`, change, version, revision, summary)
+			  "exposed": ["Synthetic exposed one.", %q], "private": ["Synthetic private one."]}]}}]}`, change, version, revision, summary, testComputePolicyGpuSentence)
 		}
 		words := filepath.Join(world.directory, "work-words.json")
 		if out, err := world.run("build", words, "--previous="+filepath.Join(world.tree, "1.json"),
