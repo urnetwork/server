@@ -962,7 +962,7 @@ func TestE2eUserPick5(t *testing.T) {
 
 const (
 	userPickTeamFloor  = "Your team allows models in a TEE or on your device"
-	userPickTeeOnly    = "TEE only is on"
+	userPickTeeOnly    = "Not private is off"
 	userPickSignInGrok = "Sign in to Grok to use it"
 	// what the terminal asks before it saves a choice of models, and before a pick, which it names the task type of
 	userPickSetPrompt = "set the models key?"

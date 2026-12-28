@@ -24,7 +24,7 @@ const (
 	// What every reader line holds.
 	userFlReadsThrough = " reads through ur: "
 	// The second line of a harness whose model calls do not go through ur.
-	userFlNoneOfThem = "With TEE only on, ur gives it none of them until its model calls go through ur: ur install "
+	userFlNoneOfThem = "With Not private off, ur gives it none of them until its model calls go through ur: ur install "
 )
 
 // The folders of a home that installing into a harness may write. Codex and
@@ -223,9 +223,9 @@ func TestE2eUserFl8(t *testing.T) {
 			if teeOnly {
 				floors = len(picked)
 			}
-			if strings.Count(text, userFlReadsThrough) != len(picked) || strings.Count(text, "With TEE only on") != floors {
+			if strings.Count(text, userFlReadsThrough) != len(picked) || strings.Count(text, "With Not private off") != floors {
 				t.Fatalf("the preview has %d reader lines and %d TEE only lines for %v:\n%s",
-					strings.Count(text, userFlReadsThrough), strings.Count(text, "With TEE only on"), picked, text)
+					strings.Count(text, userFlReadsThrough), strings.Count(text, "With Not private off"), picked, text)
 			}
 		}
 		// Unchecks Gemini CLI in the open checklist and reads down to the one question.
