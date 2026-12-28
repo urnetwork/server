@@ -324,9 +324,10 @@ func TestE2eUserHome6ExportComesBack(t *testing.T) {
 		if places := exportedHead(midway).GetPathEpoch(); len(places.GetSources()) == 0 {
 			t.Errorf("the export was not made while the names move: %v", places)
 		}
-		if words, whole := checkUserHome6InApp(ctx, t, fresh.app, midway); !whole {
+		if words, whole := importUserHome6InApp(ctx, t, fresh.app, midway); !whole {
 			t.Errorf("the export while the names move does not check whole: %s", words)
 		}
+		dropUserHome6InApp(ctx, t, fresh.app)
 		release()
 		// the store's own answer, by an export made since: a device's status may show for minutes what evs's head cache
 		// held of this version before the last names went over
