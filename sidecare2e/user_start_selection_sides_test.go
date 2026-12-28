@@ -506,7 +506,7 @@ func (self *userStart7Side) atClose(closing *caseClose, world *World) {
 // START-7, also: Cleo's other work device removes the laptop from acme while the laptop's daemon is stopped, and acme
 // writes on. The daemon comes back with one network removed: it says which and why, brings nothing of acme's, and works
 // on in her own network.
-func runUserStart7Removed(ctx context.Context, t testing.TB, closing *caseClose, native, profile *s5NativeUr, neutral, pass string,
+func runUserStart7Removed(ctx context.Context, t testing.TB, closing *caseClose, native, profile *s5NativeUr, neutral string,
 	personal, work *userStart7Side, cut func()) (awayBody, noteAfter string) {
 	t.Helper()
 	native.close()
@@ -531,7 +531,7 @@ func runUserStart7Removed(ctx context.Context, t testing.TB, closing *caseClose,
 	if err := restarted.waitReady(ctx); err != nil {
 		t.Fatalf("start the laptop's daemon again: %v", err)
 	}
-	runUserStartSelectionTerminal(ctx, t, restarted, neutral, "unlock", "pass: ", pass)
+	unlockUserStartSelectionKeyFile(ctx, t, restarted, neutral)
 	wait, cancel := context.WithTimeout(ctx, work.settings.ShowTimeout)
 	defer cancel()
 	// one line for each network: its id, then its state and the reason
