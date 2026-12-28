@@ -4,19 +4,25 @@ package perfvar
 
 // The replays with a pinned identity repeat runs recorded before every
 // measurement took the device packet MTU (1,280 bytes): an application packet
-// had at most 1,100 bytes, and a profile's inner MTU was its outer MTU less
-// the tunnel's 80 bytes. Scenario and trace identities cover both numbers, and
-// a trace identity seeds every impairment, so a replay keeps the recorded
-// ones: with today's it would be another run under the recorded one's name.
+// had at most 1,100 bytes, a clean network's inner MTU was 1,440 bytes of its
+// outer 1,500, and a cell edge's was its outer MTU less the tunnel's 80 bytes.
+// Scenario and trace identities cover these numbers, and a trace identity
+// seeds every impairment, so a replay keeps the recorded ones: with today's it
+// would be another run under the recorded one's name.
 const (
-	recordedReplayApplicationMtu   = 1100
-	recordedReplayTunnelByteCount  = 80
-	recordedReplayMinimumByteCount = 576
+	recordedReplayApplicationMtu  = 1100
+	recordedReplayCleanOuterMtu   = 1500
+	recordedReplayCleanInnerMtu   = 1440
+	recordedReplayTunnelByteCount = 80
 )
 
 func recordedReplayProfile(profile networkProfile) networkProfile {
 	outerMtu := min(profile.Forward.OuterMtu, profile.Reverse.OuterMtu)
-	profile.InnerMtu = max(recordedReplayMinimumByteCount, outerMtu-recordedReplayTunnelByteCount)
+	if outerMtu == recordedReplayCleanOuterMtu {
+		profile.InnerMtu = recordedReplayCleanInnerMtu
+	} else {
+		profile.InnerMtu = outerMtu - recordedReplayTunnelByteCount
+	}
 	return profile
 }
 

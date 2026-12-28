@@ -35,9 +35,10 @@ func TestDefaultPgoNamesThisBuild(t *testing.T) {
 	}
 
 	// A checkout builds our modules under their plain paths, the nightly release
-	// tree under a year path.
-	serverPath := reflect.TypeFor[server.Id]().PkgPath()
-	namespace := pgoprofile.Namespace(serverPath + ".Id")
+	// tree under a year path. The type must be server's own: server.Id names
+	// operator-core's.
+	serverPath := reflect.TypeFor[server.DbRetryOptions]().PkgPath()
+	namespace := pgoprofile.Namespace(serverPath + ".DbRetryOptions")
 	share := float64(namespaceWeights[namespace]) / float64(totalWeight)
 	if share < 0.05 {
 		t.Fatalf("default.pgo gives %.2f%% of its call edge weight to this build's names (%s, namespace %q); rebuild it as cli/PGO.md says", 100*share, serverPath, namespace)

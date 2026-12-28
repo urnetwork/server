@@ -515,8 +515,8 @@ func TestAllRunsApisAndTheWorkersWritersSideBySide(t *testing.T) {
 		}()
 
 		world.requireRevThroughEachRole()
-		// the rest at the time the appends always ran at, 21 minutes past real time
-		clock.Advance(time.Hour)
+		// the rest at real time: api dates an append's deadline by it, which a store on a later clock finds past
+		clock.Advance(server.NowUtc().Sub(clock.Now()))
 
 		// appends: a network's log through api's sequencer, three bases with statements between them
 		suiteSettings := sidecartest.DefaultAdmissionSuiteSettings()

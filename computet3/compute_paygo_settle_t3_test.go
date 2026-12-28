@@ -151,6 +151,7 @@ func TestSelfServeRefundOfAPaygoBlockFollowsItsInvoice(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
 		registerComputeT3Refunds()
+		computeT3PaygoRegister()
 		n, setup, meter := testPaygoNetworkOf(t3, false)
 		block := n.settings.PaygoBlockNanoUsd
 		refused := func(label string, lotId server.Id) {

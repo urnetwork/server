@@ -279,13 +279,14 @@ func TestComputePageClassesHaveTheirRules(t *testing.T) {
 			}
 		}
 	}
-	if len(ruleClasses) != 60 {
-		t.Errorf("the families report %d classes, want 60: a new rule needs its row here, in SIGNALS.md §33 and in alert_classes.go", len(ruleClasses))
+	if len(ruleClasses) != 62 {
+		t.Errorf("the families report %d classes, want 62: a new rule needs its row here, in SIGNALS.md §33 and in alert_classes.go", len(ruleClasses))
 	}
 	slices.Sort(warnClasses)
 	if want := []string{
 		"compute-abuse-hold-unprojected",
 		"compute-broker-route-fault",
+		"compute-chutes-uncounted",
 		"compute-direct-mismatch",
 		"compute-direct-substitution",
 		"compute-purchase-review",
