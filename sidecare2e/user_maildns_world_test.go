@@ -370,6 +370,12 @@ func (self maildnsSetRecords) with(records maildnsSetRecords) maildnsSetRecords 
 	return all
 }
 
+// The TLSA that these records hold for the mail host of apex.
+func (self maildnsSetRecords) tlsaOf(apex string) maildnsSetRecords {
+	key := "_25._tcp.mx." + apex + " TLSA"
+	return maildnsSetRecords{key: self[key]}
+}
+
 // The name and the type a key stands for.
 func maildnsSetKey(key string) (owner string, rrtype uint16) {
 	owner, name, _ := strings.Cut(key, " ")
