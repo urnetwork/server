@@ -1167,11 +1167,11 @@ func userBot4Crash(ctx context.Context, t testing.TB, phone *userSdkPhone, phone
 	_, before := userBot4Rebuild(ctx, t, witness, vaultId, receipt.RunId, phoneId, bot4PhoneModel, 1)
 	userBot4CallContains(t, before[0], []string{bot4CrashPrompt}, nil)
 	// the killed app could not remove its agent's folder, which holds nothing of Dana's
-	left, err := filepath.Glob(filepath.Join(input.WorkspaceDir, "*"))
+	left, err := agentFolders(input.WorkspaceDir)
 	if err != nil || len(left) != 1 {
 		t.Fatalf("the killed app left the folders %q: %v", left, err)
 	}
-	if entries, err := os.ReadDir(left[0]); err != nil || len(entries) != 0 {
+	if entries, err := os.ReadDir(filepath.Join(input.WorkspaceDir, left[0].Name())); err != nil || len(entries) != 0 {
 		t.Fatalf("the killed app's agent left %v in its folder: %v", entries, err)
 	}
 

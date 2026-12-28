@@ -267,12 +267,12 @@ type userReviewFolder struct {
 // person's workspace.
 func (self *userReviewTerminal) openIn(t testing.TB, workspace, name, model string) *userReviewFolder {
 	t.Helper()
-	before, err := os.ReadDir(workspace)
+	before, err := agentFolders(workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
 	folder := &userReviewFolder{agent: self.open(t, name, model)}
-	after, err := os.ReadDir(workspace)
+	after, err := agentFolders(workspace)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -537,7 +537,7 @@ func scriptUserBot5Turns(t testing.TB, model *computetest.ScriptedModel, repoId 
 // Seeds one harmless local file for the desktop's ordinary read tool.
 func writeUserBot5WorkspaceNote(t testing.TB, directory string) {
 	t.Helper()
-	entries, err := os.ReadDir(directory)
+	entries, err := agentFolders(directory)
 	if err != nil || len(entries) != 1 || !entries[0].IsDir() {
 		t.Fatalf("find the desktop's allocated agent workspace: %v", err)
 	}

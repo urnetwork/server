@@ -200,7 +200,7 @@ func newHstr11Bench(t testing.TB, ctx context.Context, model hstr11Model, tasks 
 
 // The one workspace of the trial under way.
 func (self *hstr11Bench) workspace() (string, error) {
-	entries, err := os.ReadDir(self.host.parent)
+	entries, err := agentFolders(self.host.parent)
 	if err != nil || len(entries) != 1 {
 		return "", fmt.Errorf("the trial has %d workspaces: %v", len(entries), err)
 	}

@@ -188,7 +188,7 @@ func (self *parDesk) agent(t testing.TB, spec map[string]any) (sidecar.HarnessAg
 // The workspaces the laptop's agents hold now.
 func (self *parDesk) folders(t testing.TB) []string {
 	t.Helper()
-	entries, err := os.ReadDir(self.workspaces)
+	entries, err := agentFolders(self.workspaces)
 	if err != nil {
 		t.Fatal(err)
 	}

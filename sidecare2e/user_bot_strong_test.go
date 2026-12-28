@@ -103,7 +103,7 @@ type userBot8Sam struct {
 func (self *userBot8Sam) agent(ctx context.Context, t testing.TB, name string, turnCap int, files map[string]string) (sidecar.HarnessAgent, string) {
 	t.Helper()
 	folders := func() []string {
-		entries, err := os.ReadDir(self.workspaces)
+		entries, err := agentFolders(self.workspaces)
 		if err != nil {
 			t.Fatal(err)
 		}

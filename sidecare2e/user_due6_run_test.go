@@ -491,7 +491,7 @@ func (self *due6Desk) watch(t testing.TB, id, name string) *due6Run {
 // The agents' folders on the laptop so far.
 func (self *due6Desk) folders(t testing.TB) []string {
 	t.Helper()
-	entries, err := os.ReadDir(self.folder)
+	entries, err := agentFolders(self.folder)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -863,7 +863,7 @@ func (self *himpHost) try(ctx context.Context, task *himpTask, round int) (*himp
 	}
 	defer agent.Close()
 	if workspace == "" {
-		entries, err := os.ReadDir(self.parent)
+		entries, err := agentFolders(self.parent)
 		if err != nil || len(entries) != 1 {
 			return nil, fmt.Errorf("the run has %d workspaces: %v", len(entries), err)
 		}
