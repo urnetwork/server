@@ -43,7 +43,9 @@ func TestProxyReleaseEndsOnlyOnesOwnInATeam(t *testing.T) {
 		if err != nil || created.Error != nil || created.NetworkId == nil {
 			t.Fatalf("team-create: %v %+v", err, created)
 		}
-		teamNetworkId, memberUserId := *created.NetworkId, server.NewId()
+		teamNetworkId := *created.NetworkId
+		// the member is a person with an account of their own, whose sign-in every new client asks for
+		_, _, memberUserId := mintTestAccessToken(t, ctx, scopes)
 		server.Tx(ctx, func(tx server.PgTx) {
 			_, err := model.AddNetworkMemberInTx(ctx, tx, &model.AddNetworkMemberArgs{NetworkId: teamNetworkId, UserId: memberUserId, Role: model.NetworkMemberRoleMember})
 			server.Raise(err)
