@@ -153,7 +153,7 @@ func TestComputeTiersNameTheStoresDeviceToBuyers(t *testing.T) {
 		}
 		shown := func(role bridge.MemberRole, want *server.Id) {
 			t.Helper()
-			caller := &handler.ComputeApiCaller{Credential: handler.ComputeApiCredentialSidecar, NetworkId: network, SidecarId: &device, MemberId: &member, Role: role}
+			caller := &handler.ComputeApiCaller{Credential: handler.ComputeApiCredentialSidecar, NetworkId: network, SidecarId: &device, MemberId: &member, Role: role, NetworkTier: "pro"}
 			result, err := handler.ComputePrivateTiersOf(n.env, t3.ctx, caller, public)
 			if err != nil {
 				t.Fatal(err)
