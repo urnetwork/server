@@ -25,4 +25,4 @@ cat > "$output/overlay.json" <<JSON
   "$sidecar/api_hosts_v1.json": "$hosts"
 }}
 JSON
-GOOS=linux GOARCH="${GOARCH:-arm64}" CGO_ENABLED=0 "$@" build -ldflags "-s -w" -overlay "$output/overlay.json" -o "$output/ur" .
+GOOS=linux GOARCH="${GOARCH:-arm64}" CGO_ENABLED=0 "$@" build -ldflags "-s -w" -overlay "$output/overlay.json" -o "$output/ur" ./ur
