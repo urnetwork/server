@@ -45,6 +45,19 @@ const (
 	// with the uploads.
 	downloadBesideUploadsTime  = 12 * time.Second
 	downloadBesideUploadsCount = 4
+
+	// The longest that the median photo beside an upload may take, from the tap to
+	// the server's answer. It takes several round trips, for its connection and while
+	// its tcp grows, and each waits in front of the full line. So it is well above the
+	// half second that the line needs for the photo alone. Behind an upload that has
+	// filled all that the device lets wait, the photo takes more than 5 s.
+	photoBesideUploadsTime      = 4 * time.Second
+	photoBesideUploadsByteCount = 100 * 1024
+	photoBesideUploadsCount     = 4
+	// how long the upload has run before the first photo
+	photoBesideUploadsRunTime = 20 * time.Second
+	// a photo that has no answer by then is given up
+	photoBesideUploadsPatience = 90 * time.Second
 )
 
 // Uploads until the context ends. sent counts what the app handed over, and
@@ -83,7 +96,7 @@ func uploadBesideManyNamesPages(ctx context.Context, tun *clientconnect.Tun, cli
 
 // Runs uploads that fill the phone's slow link, on a phone's memory limit of
 // 32 MiB, and beside them what run does. The log has what the uploads got.
-func runBesideUploads(t *testing.T, uploadCount int, run func(t testing.TB, fixture *syntheticFastNativeFixture, clientTls *tls.Config)) {
+func runBesideUploads(t *testing.T, transportMode sdk.TransportMode, uploadCount int, run func(t testing.TB, fixture *syntheticFastNativeFixture, clientTls *tls.Config)) {
 	upBitRate := int64(pageBesideUploadsUpBitRate)
 	if row := os.Getenv(pageBesideUploadsRowEnv); row != "" {
 		rate, uploads, found := strings.Cut(row, ",")
@@ -102,7 +115,7 @@ func runBesideUploads(t *testing.T, uploadCount int, run func(t testing.TB, fixt
 	// let half a second of it through at once.
 	upLink.BurstByteCount = upLink.OuterMtu
 	downLink := newLinkProfile(pageBesideUploadsDownBitRate, manyNamesPageRoundTripTime*2/5, 0, 0, manyNamesPageLinkQueue)
-	processConfig := &sdkDeviceProcessConfig{Config: perfvardevice.Config{TransportMode: sdk.TransportModeH1, IosMemory: true, OneExit: true}}
+	processConfig := &sdkDeviceProcessConfig{Config: perfvardevice.Config{TransportMode: transportMode, IosMemory: true, OneExit: true}}
 	runWithManyNamesPageFixtureOnLinks(t, processConfig, upLink, downLink, func(t testing.TB, fixture *syntheticFastNativeFixture, clientTls *tls.Config) {
 		uploadCtx, cancel := context.WithCancel(fixture.ctx)
 		var sent, longestWait atomic.Int64
@@ -140,11 +153,11 @@ func runBesideUploads(t *testing.T, uploadCount int, run func(t testing.TB, fixt
 	})
 }
 
-func waitBesideUploads(t testing.TB, fixture *syntheticFastNativeFixture) {
+func waitBesideUploads(t testing.TB, fixture *syntheticFastNativeFixture, quietTime time.Duration) {
 	select {
 	case <-fixture.ctx.Done():
 		t.Fatal(fixture.ctx.Err())
-	case <-time.After(pageBesideUploadsQuietTime):
+	case <-time.After(quietTime):
 	}
 }
 
@@ -154,10 +167,10 @@ func waitBesideUploads(t testing.TB, fixture *syntheticFastNativeFixture) {
 // names of the median page are answered within pageBesideUploadsNameTime for its
 // median name and pageBesideUploadsSlowestNameTime for its slowest.
 func TestFullTunH1Sdk32PagesBesideAnUpload(t *testing.T) {
-	runBesideUploads(t, 1, func(t testing.TB, fixture *syntheticFastNativeFixture, clientTls *tls.Config) {
+	runBesideUploads(t, sdk.TransportModeH1, 1, func(t testing.TB, fixture *syntheticFastNativeFixture, clientTls *tls.Config) {
 		startTimes, nameTimes, slowestNameTimes := []time.Duration{}, []time.Duration{}, []time.Duration{}
 		for pageIndex := range pageBesideUploadsPageCount {
-			waitBesideUploads(t, fixture)
+			waitBesideUploads(t, fixture, pageBesideUploadsQuietTime)
 			page := manyNamesPage{label: "beside upload", nameCount: pageBesideUploadsNameCount}
 			_, upBefore := phoneLinkSnapshots(t, fixture)
 			pageStartTime := time.Now()
@@ -208,10 +221,10 @@ func TestFullTunH1Sdk32PagesBesideAnUpload(t *testing.T) {
 // link. What the test holds: every download comes, and the median one within
 // downloadBesideUploadsTime.
 func TestFullTunH1Sdk32DownloadsBesideFourUploads(t *testing.T) {
-	runBesideUploads(t, 4, func(t testing.TB, fixture *syntheticFastNativeFixture, clientTls *tls.Config) {
+	runBesideUploads(t, sdk.TransportModeH1, 4, func(t testing.TB, fixture *syntheticFastNativeFixture, clientTls *tls.Config) {
 		downloadTimes := []time.Duration{}
 		for downloadIndex := range downloadBesideUploadsCount {
-			waitBesideUploads(t, fixture)
+			waitBesideUploads(t, fixture, pageBesideUploadsQuietTime)
 			ctx, cancel := context.WithTimeout(fixture.ctx, manyNamesPagePatience)
 			startTime := time.Now()
 			err := downloadManyNamesPageFile(ctx, fixture.appTun, clientTls, func() {})
@@ -229,6 +242,77 @@ func TestFullTunH1Sdk32DownloadsBesideFourUploads(t *testing.T) {
 		t.Logf("%d downloads took %v, median %v (limit %v), slowest %v", len(downloadTimes), downloadTimes, median, downloadBesideUploadsTime, slowest)
 		if downloadBesideUploadsTime < median {
 			t.Errorf("the downloads came late: the median one took %v, want %v at most", median, downloadBesideUploadsTime)
+		}
+	})
+}
+
+// Sends one photo over a connection of its own, as an app does. Returns how long
+// its connection took, and how long it was until the server had it all and
+// answered.
+func sendPhotoBesideUploads(ctx context.Context, tun *clientconnect.Tun, clientTls *tls.Config) (connected time.Duration, answered time.Duration, err error) {
+	startTime := time.Now()
+	raw, err := tun.DialContext(ctx, "tcp", manyNamesPageAddress)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer raw.Close()
+	stop := context.AfterFunc(ctx, func() { raw.Close() })
+	defer stop()
+	connection := tls.Client(raw, clientTls)
+	if err := connection.HandshakeContext(ctx); err != nil {
+		return 0, 0, err
+	}
+	connected = time.Since(startTime)
+	if _, err := connection.Write([]byte(manyNamesPageUploadRequest)); err != nil {
+		return connected, 0, err
+	}
+	if _, err := connection.Write(make([]byte, photoBesideUploadsByteCount)); err != nil {
+		return connected, 0, err
+	}
+	if err := connection.CloseWrite(); err != nil {
+		return connected, 0, err
+	}
+	var answer [1]byte
+	if _, err := connection.Read(answer[:]); err != nil {
+		return connected, 0, err
+	}
+	return connected, time.Since(startTime), nil
+}
+
+// Four photos, one after the other, while an upload that has run for a while
+// fills the phone's slow link, on the carrier that a phone chooses itself. What
+// the test holds: every photo gets its answer, and the median one within
+// photoBesideUploadsTime. The device here has no limit on the apps' packets that it
+// holds, which a phone has (sdk mobile_packet_pressure.go).
+func TestFullTunAutoSdk32PhotosBesideAnUpload(t *testing.T) {
+	runBesideUploads(t, sdk.TransportModeAuto, 1, func(t testing.TB, fixture *syntheticFastNativeFixture, clientTls *tls.Config) {
+		connectTimes, photoTimes := []time.Duration{}, []time.Duration{}
+		quietTime := photoBesideUploadsRunTime
+		for photoIndex := range photoBesideUploadsCount {
+			waitBesideUploads(t, fixture, quietTime)
+			quietTime = pageBesideUploadsQuietTime
+			ctx, cancel := context.WithTimeout(fixture.ctx, photoBesideUploadsPatience)
+			connected, answered, err := sendPhotoBesideUploads(ctx, fixture.appTun, clientTls)
+			cancel()
+			if err != nil {
+				t.Errorf("photo %d had no answer within %v: %v", photoIndex, photoBesideUploadsPatience, err)
+				continue
+			}
+			connectTimes = append(connectTimes, connected.Round(time.Millisecond))
+			photoTimes = append(photoTimes, answered.Round(time.Millisecond))
+		}
+		if report, err := fixture.deviceProcess.report(); err != nil {
+			t.Error(err)
+		} else {
+			t.Logf("the device refused %d of the apps' packets", report.RefusedPacketCount)
+		}
+		if len(photoTimes) == 0 {
+			return
+		}
+		median, slowest := medianAndSlowest(photoTimes)
+		t.Logf("%d photos took %v, median %v (limit %v), slowest %v; their connections took %v of it", len(photoTimes), photoTimes, median, photoBesideUploadsTime, slowest, connectTimes)
+		if photoBesideUploadsTime < median {
+			t.Errorf("the photos took long: the median one took %v, want %v at most", median, photoBesideUploadsTime)
 		}
 	})
 }

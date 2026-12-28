@@ -376,7 +376,8 @@ func logManyNamesPageDevice(t testing.TB, pageIndex int, page manyNamesPage, rep
 }
 
 // The document's and the files' origin: a small file for each request, or a
-// large one for a download's. It reads an upload to its end.
+// large one for a download's. It reads an upload to its end, and answers it if
+// its sender only ended the data and still listens.
 func serveManyNamesPageFiles(listener net.Listener, serverTls *tls.Config) {
 	file := make([]byte, manyNamesPageFileByteCount)
 	for {
@@ -393,7 +394,9 @@ func serveManyNamesPageFiles(listener net.Listener, serverTls *tls.Config) {
 				return
 			}
 			if string(request[:n]) == manyNamesPageUploadRequest {
-				_, _ = io.Copy(io.Discard, secure)
+				if _, err := io.Copy(io.Discard, secure); err == nil {
+					_, _ = secure.Write(request[:1])
+				}
 				return
 			}
 			byteCount := len(file)

@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/urnetwork/sdk"
 )
 
 const (
@@ -54,7 +56,7 @@ func receiveCall(connection net.PacketConn, arrivals chan<- []callPacketArrival)
 // contract. What the test holds: the call loses at most callBesideUploadsLostShare of its
 // packets, and all but one in twenty arrive within callBesideUploadsDelayTime.
 func TestFullTunH1Sdk32CallBesideAnUpload(t *testing.T) {
-	runBesideUploads(t, 1, func(t testing.TB, fixture *syntheticFastNativeFixture, _ *tls.Config) {
+	runBesideUploads(t, sdk.TransportModeH1, 1, func(t testing.TB, fixture *syntheticFastNativeFixture, _ *tls.Config) {
 		other, err := net.ListenPacket("udp4", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
