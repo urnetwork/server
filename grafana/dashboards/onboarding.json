@@ -2534,7 +2534,7 @@
       "id": 105,
       "type": "bargauge",
       "title": "what the last whole pass counted",
-      "description": "blocked and blacklisted: the contacts Brevo keeps from single emails and from newsletters. The others are networks of those addresses with product updates on, by how the setting compares with the unsubscribe: applies (turned on before it), turned_on_again (turned on after it), newer_network (made after it), unclear (nothing says which came first), and unexplained contacts, for which Brevo names no unsubscribe. turned_off is what the pass changed.",
+      "description": "blocked and blacklisted: the contacts Brevo keeps from single emails and from newsletters. The others are networks of those addresses with product updates on, by how the setting compares with the unsubscribe: applies (turned on before it), turned_on_again (turned on after it), newer_network (made after it), unclear (nothing says which came first), and unexplained contacts, for which Brevo names no unsubscribe. A pass turns off applies and unclear; turned_off is what it changed. recent: those whose unsubscribe is at most two days old. Brevo's webhook normally turns them off first, so it is 0 while the webhook works.",
       "datasource": {
         "type": "prometheus",
         "uid": "warp-mimir"
@@ -2582,7 +2582,7 @@
       "id": 106,
       "type": "timeseries",
       "title": "whole passes / day by result",
-      "description": "written: every network an unsubscribe applies to was turned off. held: they were more than one pass may turn off, so none was. Look at what the pass counted before raising the limit (server controller/brevo_unsubscribe_sync.go, MaxTurnedOff).",
+      "description": "written: every network an unsubscribe turns off was turned off. held: they were more than one pass may turn off, so none was. Look at what the pass counted before raising the limit (server controller/brevo_unsubscribe_sync.go, MaxTurnedOff).",
       "datasource": {
         "type": "prometheus",
         "uid": "warp-mimir"

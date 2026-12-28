@@ -8,8 +8,9 @@ import (
 	"github.com/urnetwork/server/onboarding"
 )
 
-// An unsubscribe turns off only what was on before it: a later switch-on and a
-// newer network stay, and what nothing dates is not decided.
+// An unsubscribe turns off what was on before it, and what nothing dates. A
+// later switch-on and a newer network stay, a switch-on whose own time was not
+// kept too when it came after this unsubscribe was recorded.
 func TestProductUpdatesOnNetworkUnsubscribe(t *testing.T) {
 	unsubscribeTime := productUpdatesSourceTimeStart.AddDate(0, 0, 14)
 	at := func(d time.Duration) *time.Time {
@@ -25,7 +26,10 @@ func TestProductUpdatesOnNetworkUnsubscribe(t *testing.T) {
 	}{
 		{"on before", &ProductUpdatesOnNetwork{CreateTime: old, HasPreference: true, SourceTime: at(-time.Second)}, unsubscribeTime, ProductUpdatesUnsubscribeApplies},
 		{"on again after", &ProductUpdatesOnNetwork{CreateTime: old, HasPreference: true, SourceTime: at(time.Second)}, unsubscribeTime, ProductUpdatesUnsubscribeTurnedOnAgain},
-		{"on, and the time still an unsubscribe's", &ProductUpdatesOnNetwork{CreateTime: old, HasPreference: true, Source: onboarding.ConsentSourceUnsubscribe, SourceTime: at(0)}, unsubscribeTime, ProductUpdatesUnsubscribeUnclear},
+		{"on, and the time still this unsubscribe's", &ProductUpdatesOnNetwork{CreateTime: old, HasPreference: true, Source: onboarding.ConsentSourceUnsubscribe, SourceTime: at(0)}, unsubscribeTime, ProductUpdatesUnsubscribeTurnedOnAgain},
+		{"on, and the time still an unsubscribe's record after it", &ProductUpdatesOnNetwork{CreateTime: old, HasPreference: true, Source: onboarding.ConsentSourceUnsubscribe, SourceTime: at(time.Second)}, unsubscribeTime, ProductUpdatesUnsubscribeTurnedOnAgain},
+		{"on, and the time still an older unsubscribe's", &ProductUpdatesOnNetwork{CreateTime: old, HasPreference: true, Source: onboarding.ConsentSourceUnsubscribe, SourceTime: at(-time.Second)}, unsubscribeTime, ProductUpdatesUnsubscribeUnclear},
+		{"on, and an unsubscribe without a time", &ProductUpdatesOnNetwork{CreateTime: old, HasPreference: true, Source: onboarding.ConsentSourceUnsubscribe}, unsubscribeTime, ProductUpdatesUnsubscribeUnclear},
 		{"on by default", &ProductUpdatesOnNetwork{CreateTime: old}, unsubscribeTime, ProductUpdatesUnsubscribeApplies},
 		{"made after", &ProductUpdatesOnNetwork{CreateTime: *at(time.Second)}, unsubscribeTime, ProductUpdatesUnsubscribeNewerNetwork},
 		{"made after, with a preference", &ProductUpdatesOnNetwork{CreateTime: *at(time.Second), HasPreference: true, SourceTime: at(time.Second)}, unsubscribeTime, ProductUpdatesUnsubscribeNewerNetwork},
@@ -34,6 +38,16 @@ func TestProductUpdatesOnNetworkUnsubscribe(t *testing.T) {
 	} {
 		if verdict := test.network.Unsubscribe(test.unsubscribeTime); verdict != test.want {
 			t.Errorf("%s: %s, want %s", test.name, verdict, test.want)
+		}
+	}
+	for verdict, want := range map[ProductUpdatesUnsubscribeVerdict]bool{
+		ProductUpdatesUnsubscribeApplies:       true,
+		ProductUpdatesUnsubscribeUnclear:       true,
+		ProductUpdatesUnsubscribeTurnedOnAgain: false,
+		ProductUpdatesUnsubscribeNewerNetwork:  false,
+	} {
+		if verdict.TurnsOff() != want {
+			t.Errorf("%s turns off: %t, want %t", verdict, !want, want)
 		}
 	}
 }

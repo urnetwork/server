@@ -171,15 +171,16 @@ func unsubscribeSyncTestSettings() *BrevoUnsubscribeSyncSettings {
 // addresses.
 type unsubscribeSyncTestAccounts struct {
 	unsubscribeTime time.Time
-	// the networks an unsubscribe applies to, with its time; of them the one
-	// with several sign-ins and its user, the one on by default and the one
-	// with an address on file
-	applies   map[server.Id]time.Time
+	// the networks an unsubscribe turns off, with its time; of them the one
+	// with several sign-ins and its user, the one on by default, the one with
+	// an address on file and the one where nothing says which came first
+	turnOff   map[server.Id]time.Time
 	singleId  server.Id
 	userId    server.Id
 	defaultId server.Id
 	onFileId  server.Id
-	// the networks no unsubscribe decides
+	unclearId server.Id
+	// the networks no unsubscribe turns off
 	others []server.Id
 	// off already, a minute after the unsubscribe
 	recordedId   server.Id
@@ -188,15 +189,15 @@ type unsubscribeSyncTestAccounts struct {
 
 // newUnsubscribeSyncTestAccounts makes, for both kinds of unsubscribe: a
 // network with several sign-ins, one with no preference, one with an address
-// on file and one that unsubscribed from newsletters twice; a network that
-// turned product updates on again later, one made later, one whose preference
-// has no time and an old unsubscribe, one that bounced, one that complained
+// on file, one that unsubscribed from newsletters twice and one whose
+// preference has no time and an old unsubscribe; a network that turned product
+// updates on again later, one made later, one that bounced, one that complained
 // and one that reads the newsletters; and one that is off already.
 func newUnsubscribeSyncTestAccounts(t testing.TB, ctx context.Context, brevo *unsubscribeTestBrevo) *unsubscribeSyncTestAccounts {
 	t.Helper()
 	unsubscribeTime := server.NowUtc().AddDate(0, 0, -7).Truncate(time.Second)
 	newsletterTime := unsubscribeTime.Add(-24 * time.Hour)
-	accounts := &unsubscribeSyncTestAccounts{unsubscribeTime: unsubscribeTime, applies: map[server.Id]time.Time{}}
+	accounts := &unsubscribeSyncTestAccounts{unsubscribeTime: unsubscribeTime, turnOff: map[server.Id]time.Time{}}
 	newsletter := func(email string, times ...time.Time) {
 		for _, at := range times {
 			brevo.unsubscriptions[email] = append(brevo.unsubscriptions[email], at.Format(time.RFC3339))
@@ -207,7 +208,7 @@ func newUnsubscribeSyncTestAccounts(t testing.TB, ctx context.Context, brevo *un
 
 	singleId, singleUserId, singleAuth := unsubscribeTestNetwork(t, ctx, "single", "google")
 	accounts.singleId, accounts.userId = singleId, singleUserId
-	accounts.applies[singleId] = unsubscribeTime
+	accounts.turnOff[singleId] = unsubscribeTime
 	brevo.block(singleAuth, "unsubscribedViaEmail", unsubscribeTime.Add(-time.Hour))
 	brevo.block(singleAuth, "unsubscribedViaApi", unsubscribeTime)
 	defaultId, _, defaultAuth := unsubscribeTestNetwork(t, ctx, "default")
@@ -215,7 +216,7 @@ func newUnsubscribeSyncTestAccounts(t testing.TB, ctx context.Context, brevo *un
 		server.RaisePgResult(tx.Exec(ctx, `DELETE FROM account_preferences WHERE network_id = $1`, defaultId))
 	})
 	accounts.defaultId = defaultId
-	accounts.applies[defaultId] = unsubscribeTime
+	accounts.turnOff[defaultId] = unsubscribeTime
 	brevo.block(strings.ToUpper(defaultAuth), "unsubscribedViaMA", unsubscribeTime)
 	// its sign-in unsubscribed before the address went on file, and the
 	// address after
@@ -230,10 +231,10 @@ func newUnsubscribeSyncTestAccounts(t testing.TB, ctx context.Context, brevo *un
 		})
 	})
 	accounts.onFileId = onFileId
-	accounts.applies[onFileId] = unsubscribeTime
+	accounts.turnOff[onFileId] = unsubscribeTime
 	brevo.block("on.file@example.invalid", "unsubscribedViaEmail", unsubscribeTime)
 	newsletterId, _, newsletterAuth := unsubscribeTestNetwork(t, ctx, "newsletter", "apple")
-	accounts.applies[newsletterId] = newsletterTime
+	accounts.turnOff[newsletterId] = newsletterTime
 	newsletter(newsletterAuth, newsletterTime.Add(-time.Hour), newsletterTime)
 
 	againId, _, againAuth := unsubscribeTestNetwork(t, ctx, "on-again")
@@ -251,14 +252,16 @@ func newUnsubscribeSyncTestAccounts(t testing.TB, ctx context.Context, brevo *un
 			unclearId,
 		))
 	})
-	brevo.block(unclearAuth, "unsubscribedViaEmail", time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC))
+	accounts.unclearId = unclearId
+	accounts.turnOff[unclearId] = time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+	brevo.block(unclearAuth, "unsubscribedViaEmail", accounts.turnOff[unclearId])
 	bouncedId, _, bouncedAuth := unsubscribeTestNetwork(t, ctx, "bounced")
 	brevo.block(bouncedAuth, "hardBounce", unsubscribeTime)
 	complainedId, _, complainedAuth := unsubscribeTestNetwork(t, ctx, "complained")
 	newsletter(complainedAuth)
 	readerId, _, readerAuth := unsubscribeTestNetwork(t, ctx, "reader")
 	brevo.list(unsubscribeTestProductUpdatesListId, readerAuth, false)
-	accounts.others = []server.Id{againId, newerId, unclearId, bouncedId, complainedId, readerId}
+	accounts.others = []server.Id{againId, newerId, bouncedId, complainedId, readerId}
 
 	accounts.recordedId, _, accounts.recordedAuth = unsubscribeTestNetwork(t, ctx, "recorded")
 	model.AccountProductUpdatesUnsubscribeForEmail(ctx, accounts.recordedAuth, unsubscribeTime.Add(time.Minute))
@@ -316,7 +319,7 @@ func readUnsubscribeSyncRecords(ctx context.Context) map[server.Id]map[string]an
 func requireNothingTurnedOff(t testing.TB, ctx context.Context, accounts *unsubscribeSyncTestAccounts) {
 	t.Helper()
 	requireProductUpdatesOn(t, ctx, accounts.others...)
-	for networkId := range accounts.applies {
+	for networkId := range accounts.turnOff {
 		requireProductUpdatesOn(t, ctx, networkId)
 	}
 	if len(readUnsubscribeSyncRecords(ctx)) != 0 || len(pendingProductUpdatesSyncs(ctx)) != 0 {
@@ -325,11 +328,11 @@ func requireNothingTurnedOff(t testing.TB, ctx context.Context, accounts *unsubs
 }
 
 // A pass finds, over every page and both kinds of unsubscribe, the networks an
-// unsubscribe applies to and turns them off as of the unsubscribe, with a
-// record of what they were. It leaves alone those it does not decide, asks
-// Brevo only about the addresses that matter, and waits out Brevo's rate
-// limit. The next pass changes nothing, and a network that turns product
-// updates on again after a pass keeps them on.
+// unsubscribe turns off, and turns them off as of the unsubscribe with a record
+// of what they were. It leaves the others alone, asks Brevo only about the
+// addresses that matter, and waits out Brevo's rate limit. The next pass changes
+// nothing, and a network that turns product updates on again after a pass keeps
+// them on.
 func TestBrevoUnsubscribeSyncTurnsOff(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -349,18 +352,18 @@ func TestBrevoUnsubscribeSyncTurnsOff(t *testing.T) {
 			requireProductUpdatesOn(t, ctx, accounts.others...)
 		}
 		before := map[server.Id]*model.NetworkMailState{}
-		for networkId := range accounts.applies {
+		for networkId := range accounts.turnOff {
 			before[networkId] = model.GetNetworkMailState(ctx, networkId)
 		}
 
 		brevo.limited = 2
 		want := unsubscribeSyncTestFound
-		want.TurnedOff = want.Applies
+		want.TurnedOff = want.Applies + want.Unclear
 		pass(want)
 		if brevo.asked[accounts.recordedAuth] != 0 {
 			t.Fatal("Brevo was asked about an address with nothing to turn off")
 		}
-		for networkId, at := range accounts.applies {
+		for networkId, at := range accounts.turnOff {
 			requireUnsubscribed(t, ctx, networkId)
 			if sourceTime := model.GetNetworkMailState(ctx, networkId).SourceTime; sourceTime == nil || !sourceTime.Equal(at) {
 				t.Fatalf("unsubscribed as of %v, want %v", sourceTime, at)
@@ -377,13 +380,13 @@ func TestBrevoUnsubscribeSyncTurnsOff(t *testing.T) {
 
 		// the records name what each network was, and no address
 		records := readUnsubscribeSyncRecords(ctx)
-		if len(records) != len(accounts.applies) {
-			t.Fatalf("%d records of %d networks", len(records), len(accounts.applies))
+		if len(records) != len(accounts.turnOff) {
+			t.Fatalf("%d records of %d networks", len(records), len(accounts.turnOff))
 		}
 		recordTime := func(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000000Z") }
-		for networkId, at := range accounts.applies {
+		for networkId, at := range accounts.turnOff {
 			wantRecord := map[string]any{"unsubscribe_time": recordTime(at), "had_preference": networkId != accounts.defaultId}
-			if networkId != accounts.defaultId {
+			if networkId != accounts.defaultId && networkId != accounts.unclearId {
 				wantRecord["source"] = before[networkId].Source
 				wantRecord["source_time"] = recordTime(*before[networkId].SourceTime)
 			}
@@ -395,7 +398,7 @@ func TestBrevoUnsubscribeSyncTurnsOff(t *testing.T) {
 			}
 		}
 
-		want.Applies, want.TurnedOff = 0, 0
+		want.Applies, want.Unclear, want.TurnedOff = 0, 0, 0
 		pass(want)
 		if again := readUnsubscribeSyncRecords(ctx); len(again) != len(records) {
 			t.Fatalf("the next pass left %d records, want %d", len(again), len(records))
@@ -409,9 +412,59 @@ func TestBrevoUnsubscribeSyncTurnsOff(t *testing.T) {
 		if _, err := AccountPreferencesSetBySettings(&model.AccountPreferencesSetArgs{ProductUpdates: true}, clientSession); err != nil {
 			t.Fatal(err)
 		}
-		want.TurnedOnAgain += 1
+		// the tick's first write alone, before its source's: the preference is
+		// on and still names the unsubscribe
+		model.AccountPreferencesSetForNetwork(ctx, accounts.unclearId, true)
+		want.TurnedOnAgain += 2
 		pass(want)
-		requireProductUpdatesOn(t, ctx, againId)
+		requireProductUpdatesOn(t, ctx, againId, accounts.unclearId)
+	})
+}
+
+// A recent unsubscribe that a pass still finds is one the webhook did not
+// apply: the pass turns the network off and counts it, once. One that the
+// webhook applied leaves nothing to count.
+func TestBrevoUnsubscribeSyncCountsWhatTheWebhookLeft(t *testing.T) {
+	pushBrevoWebhookTestUsers(t)
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		brevo := newUnsubscribeTestBrevo(t)
+		unsubscribeTime := server.NowUtc().Add(-time.Hour).Truncate(time.Second)
+		reportedId, _, reportedAuth := unsubscribeTestNetwork(t, ctx, "reported")
+		leftId, _, leftAuth := unsubscribeTestNetwork(t, ctx, "left")
+		oldId, _, oldAuth := unsubscribeTestNetwork(t, ctx, "old")
+		for auth, at := range map[string]time.Time{
+			reportedAuth: unsubscribeTime,
+			leftAuth:     unsubscribeTime,
+			oldAuth:      unsubscribeTime.AddDate(0, 0, -7),
+		} {
+			brevo.block(auth, "unsubscribedViaEmail", at)
+		}
+		if err := postUnsubscribeTestReport(ctx, reportedAuth); err != nil {
+			t.Fatal(err)
+		}
+
+		recentBefore := testutil.ToFloat64(brevoUnsubscribeSyncRecentTotal)
+		for _, want := range []BrevoUnsubscribeSyncResult{
+			{Blocked: 3, Applies: 2, Recent: 1, TurnedOff: 2},
+			{Blocked: 3},
+		} {
+			result, err := syncBrevoUnsubscribes(ctx, unsubscribeSyncTestSettings())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if *result != want {
+				t.Fatalf("a pass found %+v, want %+v", *result, want)
+			}
+			if recent := testutil.ToFloat64(brevoUnsubscribeSyncRecentTotal); recent != recentBefore+1 {
+				t.Fatalf("the recent ones went from %v to %v", recentBefore, recent)
+			}
+			for _, networkId := range []server.Id{reportedId, leftId, oldId} {
+				requireUnsubscribed(t, ctx, networkId)
+			}
+		}
 	})
 }
 
@@ -425,7 +478,7 @@ func TestBrevoUnsubscribeSyncHoldsAboveItsLimit(t *testing.T) {
 		brevo := newUnsubscribeTestBrevo(t)
 		accounts := newUnsubscribeSyncTestAccounts(t, ctx, brevo)
 		settings := unsubscribeSyncTestSettings()
-		settings.MaxTurnedOff = len(accounts.applies) - 1
+		settings.MaxTurnedOff = len(accounts.turnOff) - 1
 		heldBefore := testutil.ToFloat64(brevoUnsubscribeSyncPassesTotal.WithLabelValues(brevoUnsubscribeSyncHeld))
 		result, err := syncBrevoUnsubscribes(ctx, settings)
 		if err != nil {
@@ -441,8 +494,8 @@ func TestBrevoUnsubscribeSyncHoldsAboveItsLimit(t *testing.T) {
 		}
 		requireNothingTurnedOff(t, ctx, accounts)
 
-		settings.MaxTurnedOff = len(accounts.applies)
-		if result, err = syncBrevoUnsubscribes(ctx, settings); err != nil || result.Held || result.TurnedOff != len(accounts.applies) {
+		settings.MaxTurnedOff = len(accounts.turnOff)
+		if result, err = syncBrevoUnsubscribes(ctx, settings); err != nil || result.Held || result.TurnedOff != len(accounts.turnOff) {
 			t.Fatalf("a pass at its limit: %+v %v", result, err)
 		}
 	})

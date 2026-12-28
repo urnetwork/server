@@ -27,9 +27,21 @@ const (
 	ProductUpdatesUnsubscribeTurnedOnAgain ProductUpdatesUnsubscribeVerdict = "turned_on_again"
 	// the network was made after the unsubscribe
 	ProductUpdatesUnsubscribeNewerNetwork ProductUpdatesUnsubscribeVerdict = "newer_network"
-	// nothing says whether they were turned on before or after it
+	// nothing says whether they were turned on before or after it; the
+	// unsubscribe counts
 	ProductUpdatesUnsubscribeUnclear ProductUpdatesUnsubscribeVerdict = "unclear"
 )
+
+// TurnsOff is whether the unsubscribe turns the network's product updates off:
+// it applies, or nothing shows that they were turned on after it.
+func (self ProductUpdatesUnsubscribeVerdict) TurnsOff() bool {
+	switch self {
+	case ProductUpdatesUnsubscribeApplies, ProductUpdatesUnsubscribeUnclear:
+		return true
+	default:
+		return false
+	}
+}
 
 // ProductUpdatesOnNetwork is a network with product updates on, as an
 // unsubscribe finds it.
@@ -54,7 +66,11 @@ func (self *ProductUpdatesOnNetwork) Unsubscribe(unsubscribeTime time.Time) Prod
 		return ProductUpdatesUnsubscribeApplies
 	case self.Source == onboarding.ConsentSourceUnsubscribe:
 		// an unsubscribe was recorded and the updates are on: they were turned
-		// on since, at a time that was not kept
+		// on since, at a time that was not kept. That is after this
+		// unsubscribe unless it is newer than the recorded one.
+		if self.SourceTime != nil && !self.SourceTime.Before(unsubscribeTime) {
+			return ProductUpdatesUnsubscribeTurnedOnAgain
+		}
 		return ProductUpdatesUnsubscribeUnclear
 	case self.SourceTime != nil:
 		if unsubscribeTime.Before(*self.SourceTime) {
