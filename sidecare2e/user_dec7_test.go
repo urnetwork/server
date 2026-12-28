@@ -77,7 +77,7 @@ func userDec7Notices() (first *userFlSupportRoute, second *userFlSupportRoute) {
 func (self *userFlSupporter) requireUserDec7Notice(t testing.TB, route *userFlSupportRoute, acknowledged uint32, covered bool) string {
 	t.Helper()
 	view := safetySupportView(t, self.phone.app)
-	if view.Version != route.version || view.Summary != route.summary || !slices.Equal(view.Exposed, route.exposed) || !slices.Equal(view.Private, route.private) ||
+	if view.Version != route.version || view.Summary != route.summary || !slices.Equal(view.Exposed, route.signedExposed()) || !slices.Equal(view.Private, route.private) ||
 		!view.Asks || view.GraceDays != 0 || view.Acknowledged != acknowledged || view.Covered != covered {
 		t.Fatalf("the phone shows %+v for version %d, accepted %d, covered %t", view, route.version, acknowledged, covered)
 	}

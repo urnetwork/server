@@ -84,6 +84,19 @@ func newUserFlSupportPolicy(t testing.TB, seed string, route *userFlSupportRoute
 	return self
 }
 
+// What the notice says is exposed, as it is signed: the route's own lines or the fixture's, and the one that names its
+// company with its days, which a support line's text must hold.
+func (self *userFlSupportRoute) signedExposed() []string {
+	exposed := []string{"The support conversation includes only the submitted fixture."}
+	if self.exposed != nil {
+		exposed = slices.Clone(self.exposed)
+	}
+	if self.company != "" && !self.unnamed {
+		exposed = append(exposed, self.company+" reads it and keeps it 0 days.")
+	}
+	return exposed
+}
+
 // Signs and installs route under the next policy version. Two policies with
 // the same route carry the same notice, byte for byte.
 func (self *userFlSupportPolicy) publish(t testing.TB, route *userFlSupportRoute) {
@@ -108,13 +121,10 @@ func (self *userFlSupportPolicy) publish(t testing.TB, route *userFlSupportRoute
 	}
 	notice.Version, notice.Revision, notice.GraceDays, notice.SinceMs = route.version, route.revision, 0, self.notice.SinceMs
 	notice.Locales[0].Summary = route.summary
-	notice.Locales[0].Exposed = []string{"The support conversation includes only the submitted fixture."}
+	notice.Locales[0].Exposed = route.signedExposed()
 	notice.Locales[0].Private = []string{"Other fixture records stay private."}
 	if route.exposed != nil {
-		notice.Locales[0].Exposed, notice.Locales[0].Private = slices.Clone(route.exposed), route.private
-	}
-	if route.company != "" && !route.unnamed {
-		notice.Locales[0].Exposed = append(notice.Locales[0].Exposed, route.company+" reads it and keeps it 0 days.")
+		notice.Locales[0].Private = route.private
 	}
 	signed, err := self.release.Sign(policy, computetest.FakePolicySignerPolicy)
 	if err != nil {
