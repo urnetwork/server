@@ -105,6 +105,7 @@ type syntheticFastNativeFixture struct {
 	limitedOffered        atomic.Uint64
 	stateLock             sync.Mutex
 	originPorts           [4]int
+	callPort              int
 	originOwners          map[sdkBrowsingOriginTuple]*syntheticFastNativeOriginConn
 	originDials           [syntheticFastProviderCapacity]atomic.Uint64
 	originCloses          [syntheticFastProviderCapacity]atomic.Uint64
@@ -260,6 +261,10 @@ func (self *syntheticFastNativeFixture) startDeviceProcess(t testing.TB, process
 	tunSettings := self.applicationTunSettings(defaultTunResourceProfile())
 	// the device's process gets its packets with the window lowered to Linux's
 	tunSettings.TcpReceiveBuffer = linuxReceiveWindowBuffer()
+	// An app of a phone sends with cubic. With the stack's own choice, reno, which
+	// grows by one packet a round trip after a timeout, what shares a slow link with
+	// an upload looks faster than it is.
+	tunSettings.TcpCongestionControl = "cubic"
 	appTun, err := clientconnect.CreateTun(self.ctx, tunSettings)
 	if err != nil {
 		return err
@@ -617,8 +622,15 @@ func (self *syntheticFastNativeFixture) runNativeBridge(batchSize int) {
 	}
 }
 
+// The port of a call's destination, at the first owned origin's address.
+const syntheticFastCallPort = 5004
+
 // Only the four currently owned origin destinations bypass ordinary policy.
+// So does a call's destination, when a test has set callPort.
 func (self *syntheticFastNativeFixture) matches(ip net.IP, port int, protocol clientconnect.IpProtocol) bool {
+	if protocol == clientconnect.IpProtocolUdp {
+		return self.callPortFor(ip, port) != 0
+	}
 	if port != 443 || protocol != clientconnect.IpProtocolTcp {
 		return false
 	}
@@ -630,6 +642,15 @@ func (self *syntheticFastNativeFixture) matches(ip net.IP, port int, protocol cl
 		}
 	}
 	return false
+}
+
+func (self *syntheticFastNativeFixture) callPortFor(ip net.IP, port int) int {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if port != syntheticFastCallPort || !ip.Equal(net.IPv4(203, 0, 113, 10)) {
+		return 0
+	}
+	return self.callPort
 }
 
 // Control/API/carrier dials keep the provider's emulated interface; only
@@ -646,6 +667,11 @@ func (self *syntheticFastNativeFixture) dialProvider(ctx context.Context, ordina
 	}
 	if self.exitChecks.serves(network, address) {
 		return self.exitChecks.dial(ctx, ordinal, network, address)
+	}
+	if portNumber, parseErr := strconv.Atoi(port); parseErr == nil && (network == "udp" || network == "udp4") {
+		if callPort := self.callPortFor(ip, portNumber); callPort != 0 {
+			return (&net.Dialer{}).DialContext(ctx, "udp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(callPort)))
+		}
 	}
 	self.stateLock.Lock()
 	originPort := 0

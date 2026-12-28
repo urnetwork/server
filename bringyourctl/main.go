@@ -1891,7 +1891,7 @@ func statsExport(opts docopt.Opts) {
 }
 
 // statsExportSamples packs the last N days of anonymized FindProviders2 sample
-// segments from minio into a self-describing tarball (SIM-LATENCY.md goal 10).
+// segments from minio into a self-describing tarball.
 func statsExportSamples(opts docopt.Opts) {
 	ctx := context.Background()
 
@@ -3173,13 +3173,6 @@ func providerInspectIndexLines(inspection *model.ProviderEgressInspection) strin
 	)
 }
 
-// How provider.yml sets modern providers apart (FP2-MODERN.md): the modern
-// provider gate's switch, which is off while absent and has no start, and
-// the modern-first priority FindProviders2 draws each band with.
-func providerInspectModernSettings(settings *model.EgressIndexSettings) string {
-	return fmt.Sprintf("%s; egress_index.rank_modern_first: %t", settings.ModernProviderGateSchedule(), settings.RankModernFirst)
-}
-
 // Prints one provider as the egress rules of connect/GEOMAP.md §10.3 decide
 // it: the index, quality verdict and evidence time the rollup stored, the
 // index its latest health run gives now (what the next rollup will store), the
@@ -3278,7 +3271,7 @@ func providerInspect(opts docopt.Opts) {
 	}
 	fmt.Printf("  online url ratio: %s; with a success but below it %t (this host's provider.yml: ratio %v, country exemption %t)\n", urlRatio, inspection.BelowOnlineUrlRatio, inspection.Settings.OnlineUrlSuccessRatio, inspection.Settings.OnlineUrlRatioCountryExemption)
 	// the evidence the probe recorded of the provider's end of its session,
-	// and what the gate decides from it now
+	// and what it says of the provider now
 	modernEvidence := "none"
 	if evidence := inspection.ModernEvidence; evidence != nil {
 		modernEvidence = fmt.Sprintf(
@@ -3292,12 +3285,11 @@ func providerInspect(opts docopt.Opts) {
 			evidence.RunCount,
 		)
 	}
-	// the gate as the decision below applied it, at the inspection's
-	// instant, and how this host's provider.yml sets the gate and priority
-	fmt.Printf("  modern provider evidence %s; outcome %s (evidence is stale at %s); gate %t at %s (this host's provider.yml: %s)\n", modernEvidence, optionalString(inspection.ModernOutcome), model.ProviderModernEvidenceMaxAge, inspection.ModernGate, inspection.ModernGateTime.UTC().Format(time.RFC3339), providerInspectModernSettings(inspection.Settings))
+	// lookups answer only modern providers, whatever the buckets below say
+	fmt.Printf("  modern provider evidence %s; outcome %s (evidence is stale at %s; every lookup requires modern); this host's provider.yml: egress_index.rank_modern_first: %t\n", modernEvidence, optionalString(inspection.ModernOutcome), model.ProviderModernEvidenceMaxAge, inspection.Settings.RankModernFirst)
 	fmt.Printf("  fresh probe country %s\n", optionalString(inspection.ObservedCountryCode))
 	fmt.Printf("  blackholed %t, tls authentication failure %t\n", inspection.Blackholed, inspection.TlsAuthenticationFailed)
-	fmt.Printf("  rollout flag (enable_egress_test, rows before the index only) %t, country gate %t\n", inspection.EgressTestEnabled, inspection.Settings.CountryGate)
+	fmt.Printf("  country gate %t\n", inspection.Settings.CountryGate)
 	// the ARIN canary's published choice (arindbctl/ARINDB.md); risk is
 	// always the latest database's
 	fmt.Printf("  arin quality follows serving epoch %d (0 is the provider's latest database)\n", inspection.ArinServingEpoch)

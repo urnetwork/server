@@ -102,8 +102,9 @@ func TestProviderCountExplainedNarrowTargetCohortDoesNotPage(t *testing.T) {
 
 // Zeros the explanations do not account for still page: missing cache
 // metadata, a country, group or best-available target the export wrote
-// empty, filters other than a window refill's, and client-ID exclusions,
-// which can be the client's own removals of providers that failed it.
+// empty, filters other than a window refill's, client-ID exclusions, which can
+// be the client's own removals of providers that failed it, and the capability
+// filter, which can be the platform's own rule that every exit is modern.
 func TestProviderCountUnexplainedZerosStillPage(t *testing.T) {
 	now := time.Date(2026, 10, 31, 3, 30, 0, 0, time.UTC)
 	for _, explanation := range []providerCountExplanation{
@@ -118,6 +119,8 @@ func TestProviderCountUnexplainedZerosStillPage(t *testing.T) {
 		{"city", "filtered_explicit_mixed", 20},
 		{"city", "filtered_explicit", 20},
 		{"country", "cache_empty", 20},
+		{"country", "filtered_capability", 20},
+		{"city", "filtered_capability", 20},
 		{"location_unknown", "cache_empty", 20},
 		{"mixed", "cache_empty", 20},
 	} {
@@ -131,6 +134,10 @@ func TestProviderCountUnexplainedZerosStillPage(t *testing.T) {
 		payload := providerCountJoinedControlFixtures(t, outcomes, providerCountExplanationFixture(t, now, kind.locationKind, "us", providerCountExplanation{kind.targetKind, "cache_empty", 20}))
 		if classes := providerCountFindingClasses(providerCountExplainedFindings(t, now, payload)); len(classes) != 1 || classes[0] != "provider-count-effective-empty" {
 			t.Fatalf("empty %s target: classes %v, want the effective-empty PAGE", kind.targetKind, classes)
+		}
+		payload = providerCountJoinedControlFixtures(t, outcomes, providerCountExplanationFixture(t, now, kind.locationKind, "us", providerCountExplanation{kind.targetKind, "filtered_capability", 20}))
+		if classes := providerCountFindingClasses(providerCountExplainedFindings(t, now, payload)); len(classes) != 1 || classes[0] != "provider-count-effective-empty" {
+			t.Fatalf("%s target without a modern exit: classes %v, want the effective-empty PAGE", kind.targetKind, classes)
 		}
 	}
 }

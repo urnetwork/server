@@ -1374,6 +1374,47 @@ func TestCryptoScannerOrphansOnlyFromACaughtUpWallet(t *testing.T) {
 	})
 }
 
+// A wallet that catches up after an outage commits thousands of blocks at once,
+// also between its listing and its heights. The next scan starts from the height
+// the listing was asked at: from the later one, a payment in those blocks would
+// never be listed again, and never be credited.
+func TestCryptoScannerListsAgainWhatTheWalletScannedAfterItsListing(t *testing.T) {
+	installSyntheticPro(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		cryptoTestStandardRates(t)
+		taskSession := session.Testing_CreateClientSession(ctx, nil)
+		for i, asset := range []string{model.CryptoAssetZec, model.CryptoAssetXmr} {
+			wallet := newFakeCryptoWallet(asset)
+			cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{asset: wallet})
+			networkId, _, _ := cryptoDbTestNetwork(t, ctx, "cryptocatchup"+asset)
+			intent := cryptoDbCreateIntent(t, ctx, asset, &networkId, StripeItemData1Tib, 3, int64(801+i))
+			scan := func() *CryptoPaymentScanResult {
+				result, err := RunCryptoPaymentScan(taskSession, asset)
+				connect.AssertEqual(t, err, nil)
+				connect.AssertEqual(t, result.Error, "")
+				return result
+			}
+
+			wallet.setHeights(1000, 11_000)
+			wallet.listed = func() {
+				wallet.listed = nil
+				wallet.pay("tx-batch-"+asset, uint64(801+i), uint64(intent.AmountAtomic))
+				wallet.mine("tx-batch-"+asset, 5_000)
+				wallet.setHeight(11_000)
+			}
+			result := scan()
+			connect.AssertEqual(t, result.WalletHeight, uint64(11_000))
+			connect.AssertEqual(t, result.NewReceipts, 0)
+			connect.AssertEqual(t, model.GetCryptoScanCursor(ctx, asset).Height, int64(1000))
+
+			connect.AssertEqual(t, scan().NewReceipts, 1)
+			connect.AssertEqual(t, model.GetCryptoPaymentIntent(ctx, intent.IntentId).CreditedAt != nil, true)
+			connect.AssertEqual(t, model.GetCryptoScanCursor(ctx, asset).Height, int64(11_000))
+		}
+	})
+}
+
 // Reconcile leg 2 ends a credit only on the word of a wallet that passed its
 // identity check, whose scanner is current and within max_lag_blocks of a
 // known network height, the final depth past the receipt; and never more

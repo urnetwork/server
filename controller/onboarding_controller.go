@@ -6,10 +6,8 @@ import (
 	"fmt"
 	"math"
 	"net"
-	"os"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/urnetwork/glog"
@@ -306,11 +304,6 @@ func OnboardingOfferIssue(
 	// other reader gets the same offer through its own store's handle (the
 	// Play offer tag, the Stripe coupon) and no App Store code
 	appStore := appStoreReader(clientSession)
-	appleOfferCode := ""
-	if appStore {
-		ensureAppleOfferCodePoolLoaded(clientSession)
-		appleOfferCode = cfg.Offer.AppleCustomOfferCode
-	}
 
 	offer, created, err := model.IssueOnboardingOffer(clientSession.Ctx, &model.IssueOnboardingOfferArgs{
 		NetworkId:          networkId,
@@ -322,7 +315,6 @@ func OnboardingOfferIssue(
 		Validity:           cfg.OfferValidity(),
 		StripeCouponId:     cfg.Offer.StripeCouponId,
 		PlayOfferTag:       cfg.Offer.PlayOfferTag,
-		AppleOfferCode:     appleOfferCode,
 		AppleOfferCodePool: appStore,
 	})
 	if err != nil {
@@ -334,7 +326,7 @@ func OnboardingOfferIssue(
 		// a concurrent call issued it: an App Store reader takes its code now
 		offer = ensureOnboardingOfferAppleCode(clientSession, offer, now)
 	case appStore:
-		onboardingAppleOfferCodeDrawsTotal.WithLabelValues(appleOfferCodeTriggerInApp, appleOfferCodeResult(offer, appleOfferCode)).Inc()
+		onboardingAppleOfferCodeDrawsTotal.WithLabelValues(appleOfferCodeTriggerInApp, appleOfferCodeResult(offer)).Inc()
 	default:
 		onboardingAppleOfferCodeDrawsTotal.WithLabelValues(appleOfferCodeTriggerInApp, appleOfferCodeResultNotAppStore).Inc()
 	}
@@ -409,48 +401,6 @@ func EligibleOnboardingOffer(clientSession *session.ClientSession, networkId ser
 		return offer
 	}
 	return nil
-}
-
-var appleOfferCodePoolLoad sync.Once
-
-// ensureAppleOfferCodePoolLoaded loads the configured App Store one-time code
-// batch (onboarding.yml offer.apple_offer_codes_path) into the pool table once per
-// process. Idempotent against the table, so every server can do it. SEAM: App
-// Store Connect batch generation (S2) inserts into the same pool through
-// model.LoadAppleOfferCodePool.
-func ensureAppleOfferCodePoolLoaded(clientSession *session.ClientSession) {
-	appleOfferCodePoolLoad.Do(func() {
-		defer func() {
-			if r := recover(); r != nil {
-				glog.Errorf("[onboarding]apple offer code pool load failed: %v\n", r)
-			}
-		}()
-		path := strings.TrimSpace(model.Onboarding().Offer.AppleOfferCodesPath)
-		if path == "" {
-			return
-		}
-		paths, err := server.Config.ResourcePaths(path)
-		if err != nil || len(paths) == 0 {
-			glog.Errorf("[onboarding]apple offer codes %q not found: %v\n", path, err)
-			return
-		}
-		data, err := os.ReadFile(paths[0])
-		if err != nil {
-			glog.Errorf("[onboarding]apple offer codes %q could not be read: %s\n", path, err)
-			return
-		}
-		codes, err := model.ParseAppleOfferCodeCsv(string(data))
-		if err != nil {
-			glog.Errorf("[onboarding]apple offer codes %q could not be parsed: %s\n", path, err)
-			return
-		}
-		added, err := model.LoadAppleOfferCodePool(clientSession.Ctx, codes)
-		if err != nil {
-			glog.Errorf("[onboarding]apple offer code pool load failed: %s\n", err)
-			return
-		}
-		glog.Infof("[onboarding]apple offer code pool: %d codes in batch, %d new\n", len(codes), added)
-	})
 }
 
 // ----- the plan response -----

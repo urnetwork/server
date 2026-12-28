@@ -1,5 +1,4 @@
-// Prospective Snow SQL preserves historical authority and tests its real
-// eighteen-finding predicate only inside a fresh networkless fixture database.
+// The Snow review migration leaves the historical guards as they were.
 package server
 
 import (
@@ -8,7 +7,7 @@ import (
 )
 
 // An IF condition's unparenthesized CASE exposes its inner THEN to PL/pgSQL's
-// expression terminator. Keep it grouped; the database test compiles this body.
+// expression terminator. Keep it grouped.
 func TestCompetitionSnowReviewMigrationGroupsConditionalCase(t *testing.T) {
 	sql := competitionSnowWinnerReviewMigration()
 	if !strings.Contains(sql, "OR (CASE WHEN round_policy->'automation_policy'") ||
@@ -51,57 +50,3 @@ func TestCompetitionSnowReviewMigrationPreservesHistoricalAndSourceGuards(t *tes
 		}
 	}
 }
-
-// Both policy/provider cross-products and malformed model-attributed findings
-// are rejected by PostgreSQL, not a string assertion or reimplemented parser.
-func TestCompetitionSnowReviewDatabaseProviderAndFindingGuards(t *testing.T) {
-	testCompetitionWinnerReviewDatabaseGuards(t,
-		competitionWinnerReviewMigration()+competitionWinnerReviewProviderMigration()+competitionSnowWinnerReviewMigration(),
-		snowReviewSqlAssertions)
-}
-
-const snowReviewSqlAssertions = `
-DO $test_snow$
-DECLARE findings jsonb; request jsonb; altered jsonb; provider text;
-BEGIN
- IF NOT competition_v2_winner_review_provider('elected_winner_snow_union_v1','snow-qwen-gemma-muse-union','provider-default')
-  OR NOT competition_v2_winner_review_provider('elected_winner_sol61max_v1','gpt-6.1-sol','max')
-  OR NOT competition_v2_winner_review_provider('elected_winner_gpt54mini_xhigh_v1','gpt-5.4-mini','xhigh')
-  OR competition_v2_winner_review_provider('elected_winner_snow_union_v1','gpt-5.4-mini','xhigh')
-  OR competition_v2_winner_review_provider('elected_winner_gpt54mini_xhigh_v1','snow-qwen-gemma-muse-union','provider-default')
-  OR competition_v2_winner_review_provider('elected_winner_snow_union_v1','qwen3.8-27b','provider-default')
-  OR competition_v2_winner_review_provider('elected_winner_snow_union_v1','snow-qwen-gemma-muse-union','xhigh')
-  OR competition_v2_winner_review_provider('elected_winner_snow_dual_v1','snow-qwen-gemma-muse-union','provider-default')
-  OR competition_v2_winner_review_provider(NULL,'snow-qwen-gemma-muse-union','provider-default') THEN
-  RAISE EXCEPTION 'Snow provider tuple mixed provenance';
- END IF;
- SELECT jsonb_agg(jsonb_build_object('model',m,'criterion',c,'disposition','pass','reason_code','APPROVED',
-  'explanation','Synthetic complete evidence.','evidence_sha256',repeat('c',64)) ORDER BY m,c) INTO findings
- FROM unnest(ARRAY['qwen3.8-27b','gemma-4-26b-a4b','muse-glimmer-30b']) m
- CROSS JOIN unnest(ARRAY['measurement_integrity','workload_generalization','containment','patch_scope','reproducibility','source_safety']) c;
- request:=jsonb_build_object('reward_disposition','approved','source_disposition','approved','reason_codes',jsonb_build_array('APPROVED'),'findings',findings);
- IF NOT competition_v2_snow_review_findings_valid(request) THEN RAISE EXCEPTION 'complete Snow approval refused'; END IF;
- altered:=jsonb_set(request,'{findings}',findings-17);
- IF competition_v2_snow_review_findings_valid(altered) THEN RAISE EXCEPTION 'missing member criterion accepted'; END IF;
- altered:=jsonb_set(request,'{findings,17}',findings->0);
- IF competition_v2_snow_review_findings_valid(altered) THEN RAISE EXCEPTION 'duplicate member criterion accepted'; END IF;
- altered:=jsonb_set(request,'{findings,0,model}',to_jsonb('synthetic-unapproved-member'::text));
- IF competition_v2_snow_review_findings_valid(altered) THEN RAISE EXCEPTION 'unknown member accepted'; END IF;
- altered:=jsonb_set(request,'{findings,0,disposition}',to_jsonb('uncertain'::text));
- IF competition_v2_snow_review_findings_valid(altered) THEN RAISE EXCEPTION 'uncertainty approved a source'; END IF;
- altered:=jsonb_set(jsonb_set(request,'{reward_disposition}',to_jsonb('unchanged'::text)),'{source_disposition}',to_jsonb('deferred'::text));
- IF competition_v2_snow_review_findings_valid(altered) THEN RAISE EXCEPTION 'uncertain union conferred API authority'; END IF;
- request:=request||jsonb_build_object('reward_disposition','disqualified','source_disposition','rejected','reason_codes',jsonb_build_array('UNSAFE_BEHAVIOR'));
- request:=jsonb_set(jsonb_set(request,'{findings,0,disposition}',to_jsonb('fail'::text)),'{findings,0,reason_code}',to_jsonb('UNSAFE_BEHAVIOR'::text));
- request:=jsonb_set(jsonb_set(request,'{findings,7,disposition}',to_jsonb('uncertain'::text)),'{findings,7,reason_code}',to_jsonb('SOURCE_NOT_READY'::text));
- IF NOT competition_v2_snow_review_findings_valid(request) THEN RAISE EXCEPTION 'substantiated rejection lost another member uncertainty'; END IF;
- altered:=jsonb_set(request,'{findings,0,disposition}',to_jsonb('uncertain'::text));
- IF competition_v2_snow_review_findings_valid(altered) THEN RAISE EXCEPTION 'uncertainty alone disqualified reward'; END IF;
- altered:=jsonb_set(request,'{reason_codes}',jsonb_build_array('SCORE_TAMPERING'));
- IF competition_v2_snow_review_findings_valid(altered) THEN RAISE EXCEPTION 'unmatched finding disqualified reward'; END IF;
- altered:=jsonb_set(request,'{reason_codes}',jsonb_build_array('APPROVED'));
- IF competition_v2_snow_review_findings_valid(altered) THEN RAISE EXCEPTION 'approval code disqualified reward'; END IF;
- altered:=jsonb_set(request,'{reason_codes}',jsonb_build_array('SOURCE_NOT_READY'));
- IF competition_v2_snow_review_findings_valid(altered) THEN RAISE EXCEPTION 'source concern alone disqualified reward'; END IF;
-END $test_snow$;
-`

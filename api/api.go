@@ -339,14 +339,6 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/onboarding/feedback/([^/]+)", handlers.OnboardingFeedbackToken),
 		router.NewRoute("POST", "/client/events", handlers.ClientEventsSend),
 		router.NewRoute("POST", "/client/crash-reports", handlers.ClientCrashReportsSend),
-		// the onboarding results side (PLAN.md "OPTIMIZATION LOOP"): the
-		// nightly aggregate and the registry, behind the vault admin bearers
-		router.NewRoute("GET", "/admin/onboarding/results", handlers.AdminOnboardingResults),
-		router.NewRoute("GET", "/admin/onboarding/email-tracker", handlers.AdminOnboardingEmailTracker),
-		router.NewRoute("GET", "/admin/onboarding/experiments", handlers.AdminOnboardingExperiments),
-		// the re-engagement results (mmm/reengagement/PLAN.md "MEASUREMENT"),
-		// behind the same admin bearers
-		router.NewRoute("GET", "/admin/reengagement/results", handlers.AdminReengagementResults),
 		router.NewRoute("POST", "/subscription/stripe/payment-sheet", handlers.StripePaymentSheet),
 		router.NewRoute("GET", "/subscription/stripe/prices", handlers.StripePrices),
 		// the answer to the question after a refused free trial: subscribe and

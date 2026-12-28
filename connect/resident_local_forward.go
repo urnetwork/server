@@ -116,6 +116,7 @@ func (self *ResidentForward) runLocal(link *localTransportLink, pending *[]byte,
 		direction:    localTransportDirectionForward,
 		source:       self.send,
 		destination:  link.routeReceive,
+		writeTimeout: link.settings.WriteTimeout,
 		dropBoundary: receiveQueueBoundaryLocalForwardSend,
 		sourceClosed: func() {
 			// a closed send queue ends the forward, as it ends its socket's

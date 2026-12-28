@@ -97,7 +97,7 @@ func testingProviderStatusModern(facts *providerStatusFacts, countFilter *provid
 // testing minimums, returning the evaluation and the wire status.
 func testingProviderStatus(facts *providerStatusFacts, countFilter providerCountFilter) (*providerStatusEvaluation, *ProviderStatus) {
 	settings := DefaultEgressIndexSettings()
-	evaluation := evaluateProviderStatus(facts, countFilter, settings, false, testingProviderStatusMinimums)
+	evaluation := evaluateProviderStatus(facts, countFilter, settings, testingProviderStatusMinimums)
 	return evaluation, newProviderStatus(facts, evaluation, countFilter, settings, testingProviderStatusMinimums, testingProviderStatusNow)
 }
 

@@ -67,7 +67,7 @@ func onlineSuccessTestBaseline(floor float64, countryCodeCounts map[string]provi
 
 // The provider's decision as every pass makes it.
 func onlineSuccessTestDecide(filter providerCountFilter, clientId server.Id, countryCode string, settings *EgressIndexSettings) providerEgressDecision {
-	return decideProviderEgress(filter.egressFacts(clientId, &countryCode, nil, nil, settings), false)
+	return decideProviderEgress(filter.egressFacts(clientId, &countryCode, nil, nil, settings))
 }
 
 // A fast, reliable provider's pool score, ranked with the decision the way
@@ -540,12 +540,9 @@ func TestEgressIndexSettingsOnlineUrlSuccess(t *testing.T) {
 		}
 	}
 	// a document that is not yaml keeps every default of the egress index, and
-	// since its kill switch cannot be read either, the rule is disabled, as is
-	// the modern provider gate for its own switch
+	// since its kill switch cannot be read either, the rule is disabled
 	unreadable := DefaultEgressIndexSettings()
 	unreadable.OnlineRequiresUrlSuccess = false
-	modernGateOff := false
-	unreadable.QualitySpeedRequiresModernProvider = &modernGateOff
 	connect.AssertEqual(t, load("online_requires_url_success: [unterminated\n"), unreadable)
 	connect.AssertEqual(t, load("egress_index:\n  max_failure_index: [9\nonline_requires_url_success: true\n"), unreadable)
 }
@@ -617,8 +614,8 @@ func TestEgressIndexSettingsOnlineSuccessCountryFloorMargin(t *testing.T) {
 }
 
 // A provider.yml that gives the kill switch twice, or that indents with a
-// tab, panics no pass and no reader: the rollout flag, the counts policy key,
-// the settings and the request settings all read it. The kill switch cannot
+// tab, panics no pass and no reader: the counts policy key, the settings and
+// the request settings all read it. The kill switch cannot
 // be read from either, so the rule is off. A key given twice leaves the rest
 // of the file readable, so native_reader_enabled keeps its value; a tab makes
 // the whole file unreadable, so the egress index keeps its defaults.
@@ -644,11 +641,6 @@ func TestProviderConfigWithADuplicateKeyOrATabPanicsNothing(t *testing.T) {
 				}()
 				read()
 			}
-			noPanic("the rollout flag", func() {
-				if providerEgressTestEnabled() {
-					t.Errorf("%s: the rollout flag is on", c.name)
-				}
-			})
 			noPanic("the counts policy key", func() {
 				ProviderEgressCountsPolicyKey(0)
 			})
@@ -975,7 +967,7 @@ func TestProviderStatusExplainsNoUrlSuccess(t *testing.T) {
 	)
 	minimums := providerReliabilityMinimums()
 
-	evaluation := evaluateProviderStatus(facts, filter, settings, false, minimums)
+	evaluation := evaluateProviderStatus(facts, filter, settings, minimums)
 	connect.AssertEqual(t, evaluation.reason, ProviderStatusReasonEgressNoSuccess)
 	status := newProviderStatus(facts, evaluation, filter, settings, minimums, onlineSuccessTestNow)
 	if !strings.Contains(status.ReasonText, "isn't passing traffic") || !strings.Contains(status.ReasonText, "firewall") {
@@ -995,7 +987,7 @@ func TestProviderStatusExplainsNoUrlSuccess(t *testing.T) {
 		map[server.Id]string{dead: "us", healthy: "us"},
 		&disabled,
 	)
-	connect.AssertEqual(t, evaluateProviderStatus(facts, disabledFilter, settings, false, minimums).reason, ProviderStatusReasonEgressFailing)
+	connect.AssertEqual(t, evaluateProviderStatus(facts, disabledFilter, settings, minimums).reason, ProviderStatusReasonEgressFailing)
 }
 
 // A status follows the rule as the score export published it, never the
@@ -1047,15 +1039,15 @@ func TestProviderStatusFollowsThePublishedUrlSuccessRule(t *testing.T) {
 
 	filter.onlineSuccessBaseline = published(true)
 	for _, config := range []string{"", "online_requires_url_success: false\n", "online_success_country_floor: 0.9\n"} {
-		if reason := evaluateProviderStatus(facts, filter, readerSettings(config), false, minimums).reason; reason != ProviderStatusReasonEgressNoSuccess {
+		if reason := evaluateProviderStatus(facts, filter, readerSettings(config), minimums).reason; reason != ProviderStatusReasonEgressNoSuccess {
 			t.Errorf("export with the rule on, reader provider.yml %q: reason %s, want %s", config, reason, ProviderStatusReasonEgressNoSuccess)
 		}
 	}
 	filter.onlineSuccessBaseline = published(false)
-	if reason := evaluateProviderStatus(facts, filter, readerSettings(""), false, minimums).reason; reason != ProviderStatusReasonEgressFailing {
+	if reason := evaluateProviderStatus(facts, filter, readerSettings(""), minimums).reason; reason != ProviderStatusReasonEgressFailing {
 		t.Errorf("export with the rule off, reader with it on: reason %s, want %s", reason, ProviderStatusReasonEgressFailing)
 	}
 	// no trusted guard applies the rule nowhere
 	filter.onlineSuccessBaseline = nil
-	connect.AssertEqual(t, evaluateProviderStatus(facts, filter, readerSettings(""), false, minimums).reason, ProviderStatusReasonEgressFailing)
+	connect.AssertEqual(t, evaluateProviderStatus(facts, filter, readerSettings(""), minimums).reason, ProviderStatusReasonEgressFailing)
 }

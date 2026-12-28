@@ -470,21 +470,30 @@ for port in $ports; do
 		'
 	)
 	selected_status=$?
+	config_complete=1
 	case "$selected" in
 		'config_source_status 0') selected='' ;;
 		'config_source_status 0
 '*) selected=${selected#*'
 '} ;;
-		*) selected_status=1 ;;
+		*) config_complete=0 ;;
 	esac
+	# The selector fails only on fields that are Mimir's.
 	if [ "$selected_status" -ne 0 ]; then
 		source_incomplete=1
 		continue
 	fi
+	# The bundle's gRPC and gossip ports listen here too and never answer HTTP.
+	# A failed read is a gap only when its bytes are the child's; a host where no
+	# port identifies itself has no child to observe.
 	case "$selected" in
 		*'flush true'*|*'flush false'*) ;;
 		*) continue ;;
 	esac
+	if [ "$config_complete" -eq 0 ]; then
+		source_incomplete=1
+		continue
+	fi
 
 	mimir_count=$((mimir_count+1))
 	printf 'instance_begin %s\n' "$port"

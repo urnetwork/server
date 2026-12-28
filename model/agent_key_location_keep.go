@@ -132,6 +132,7 @@ func agentKeyProxyLocationState(ctx context.Context, policy *AgentKeyPolicy, pro
 	if err := json.Unmarshal([]byte(proxy.ConfigJson), proxyDeviceConfig); err != nil {
 		return AgentKeyProxyLocationOutside
 	}
+	proxyDeviceConfig.normalizeStoredLocation(ctx)
 	if proxyDeviceConfig.LocationFixed {
 		if proxyDeviceConfigMirrorUnmarked(ctx, proxy.ProxyId) {
 			return AgentKeyProxyLocationMark

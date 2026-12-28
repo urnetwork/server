@@ -43,6 +43,9 @@ type fakeCryptoWallet struct {
 
 	newAddressCalls int
 	transactionCall int
+
+	// called once a listing is answered, before the heights are read
+	listed func()
 }
 
 func newFakeCryptoWallet(asset string) *fakeCryptoWallet {
@@ -95,6 +98,9 @@ func (self *fakeCryptoWallet) copyReceipt(receipt *cryptoWalletReceipt) *cryptoW
 }
 
 func (self *fakeCryptoWallet) IncomingSince(ctx context.Context, minHeight uint64) ([]*cryptoWalletReceipt, uint64, error) {
+	if self.listed != nil {
+		defer self.listed()
+	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	if self.err != nil {

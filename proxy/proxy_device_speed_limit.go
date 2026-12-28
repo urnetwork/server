@@ -35,15 +35,16 @@ type SpeedRunSettings struct {
 	ProxyInterval time.Duration
 }
 
-// Two runs in a process. A host runs several blocks, each a process of its own
-// with this bound, so the host's bound is two for each block. A run tests one
-// provider at a time, at most 4 MiB each, so a process has at most two test
-// downloads at once. Three runs of a proxy in three minutes: a person who taps
+// One run at a time in a process, so what a run needs of the processor and the
+// memory comes once, whoever asks. A host runs several blocks, each a process of
+// its own with this bound, so the host's bound is one for each block. A run tests
+// one provider at a time, at most 4 MiB each, so a process has at most one test
+// download at once. Three runs of a proxy in three minutes: a person who taps
 // right after a new window's own run, and once more, gets each run, while a
 // client that asks in a loop gets one a minute.
 func DefaultSpeedRunSettings() SpeedRunSettings {
 	return SpeedRunSettings{
-		Concurrency:   2,
+		Concurrency:   1,
 		ProxyRunCount: 3,
 		ProxyInterval: 3 * time.Minute,
 	}

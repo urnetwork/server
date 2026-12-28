@@ -215,7 +215,7 @@ func mimirInstanceFrame(index int, instance mimirIndexInstance) string {
 
 func mimirChildMissingFinding(host string) finding {
 	return finding{
-		probeId: "observability/mimir-index", tier: tierWarn,
+		probeId: "observability/mimir-index", tier: tierPage,
 		class: "mimir-child-missing", target: host, sustain: 2,
 		symptom:   fmt.Sprintf("%s has no locally reachable Grafana Mimir child", host),
 		mechanism: "The Grafana bundle front is a supervisor and reverse proxy; its process or systemd unit can exist while the Mimir child is absent or crash-looping. The probe enumerated loopback listeners and found no endpoint whose build-info application is Grafana Mimir.",
@@ -541,14 +541,17 @@ fi
 for port in $ports; do
   build_info=$(curl -fsS --max-time 2 "http://127.0.0.1:${port}/api/v1/status/buildinfo" 2>/dev/null)
   build_info_status=$?
-  if [ "$build_info_status" -ne 0 ]; then
-    source_incomplete=1
-    continue
-  fi
+  # The bundle's gRPC and gossip ports listen here too and never answer HTTP.
+  # A failed read is a gap only when its bytes are the child's; a host where no
+  # port identifies itself has no child to observe.
   case "$build_info" in
     *'"application":"Grafana Mimir"'*) ;;
     *) continue ;;
   esac
+  if [ "$build_info_status" -ne 0 ]; then
+    source_incomplete=1
+    continue
+  fi
 
   mimir_count=$((mimir_count+1))
   printf 'instance_begin %s\n' "$port"
@@ -560,8 +563,9 @@ for port in $ports; do
   fi
   projection=$(printf '%s\n' "$metrics" | awk '
     /^cortex_build_info[{]/ {
-      if (match($1, /version="[^"]+"/)) {
-        value=substr($1, RSTART+9, RLENGTH-10)
+      # goversion stands before version in this line
+      if (match($1, /[,{]version="[^"]+"/)) {
+        value=substr($1, RSTART+10, RLENGTH-11)
         print "version", value
       }
     }

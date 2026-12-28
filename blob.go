@@ -1097,8 +1097,8 @@ func (self *minioBlobStore) SetLifecycle(ctx context.Context, rules []BlobLifecy
 
 // A verified protection proof is reused this long. From 2026-10-24 to 11-01
 // every check read the bucket's object lock, versioning and replication (and
-// validated replication) about 1.2 million times each, mostly the api's 15 s
-// competition metric refresh and readiness checks, competing with writes for
+// validated replication) about 1.2 million times each, mostly for the api's
+// 15 s metric refresh and readiness checks of that time, competing with writes for
 // MinIO's request pool. That configuration changes only by an operator's
 // hand, so a change reaches checks within this TTL.
 const blobProtectionProofTtl = 5 * time.Minute

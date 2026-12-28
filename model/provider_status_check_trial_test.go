@@ -25,6 +25,9 @@ func TestProviderCheckTrial(t *testing.T) {
 		{name: "failed with a place", state: &ProviderIntentState{Status: ProviderIntentStatusNormal, AttemptTime: attemptTime}, json: `{"status":"failed","next_trial_time":"2030-01-02T11:04:05Z"}`},
 		{name: "failed and exempt", state: &ProviderIntentState{Status: ProviderIntentStatusNormal, AttemptTime: attemptTime, GroupExempt: true}, json: `{"status":"failed","next_trial_time":"2030-01-02T11:04:05Z"}`},
 		{name: "failed without a place", state: &ProviderIntentState{Status: ProviderIntentStatusOverLimit, AttemptTime: attemptTime}, json: `{"status":"failed","next_trial_time":"2030-01-02T11:04:05Z"}`},
+		{name: "failed on the network checks", state: &ProviderIntentState{Status: ProviderIntentStatusOverLimit, AttemptTime: attemptTime, FailCause: ProviderIntentFailCauseNetworkChecks}, json: `{"status":"failed","next_trial_time":"2030-01-02T11:04:05Z","cause":"network_checks"}`},
+		{name: "failed on the steadiness", state: &ProviderIntentState{Status: ProviderIntentStatusNormal, AttemptTime: attemptTime, FailCause: ProviderIntentFailCauseReliability}, json: `{"status":"failed","next_trial_time":"2030-01-02T11:04:05Z","cause":"reliability"}`},
+		{name: "failed on a cause of a later release", state: &ProviderIntentState{Status: ProviderIntentStatusNormal, AttemptTime: attemptTime, FailCause: "other"}, json: `{"status":"failed","next_trial_time":"2030-01-02T11:04:05Z"}`},
 		{name: "a status of a later release", state: &ProviderIntentState{Status: "other", AttemptTime: attemptTime}, json: `null`},
 	} {
 		trialJson, err := json.Marshal(newProviderCheckTrial(testCase.state, settings))

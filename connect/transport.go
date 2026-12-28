@@ -5,7 +5,6 @@ package connect
 import (
 	"bufio"
 	"context"
-	cryptorand "crypto/rand"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -344,6 +343,29 @@ func connectH1WriteBatchForConn(conn net.Conn) connectH1WriteBatch {
 	return writeBatchConn
 }
 
+// Keeps the connection that an upgrade takes over, as it was before the upgrade
+// put anything on top. Both kinds of h1 connection pass here.
+type connectH1UpgradeResponseWriter struct {
+	http.ResponseWriter
+	conn net.Conn
+}
+
+func (self *connectH1UpgradeResponseWriter) Hijack() (
+	net.Conn,
+	*bufio.ReadWriter,
+	error,
+) {
+	hijacker, ok := self.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, fmt.Errorf("connect response writer does not support hijacking")
+	}
+	conn, readWriter, err := hijacker.Hijack()
+	if err == nil {
+		self.conn = conn
+	}
+	return conn, readWriter, err
+}
+
 // Preserves the original HTTP response behavior while replacing only the
 // connection returned to Gorilla after the WebSocket hijack.
 type connectH1BatchResponseWriter struct {
@@ -511,8 +533,9 @@ func init() {
 func DefaultConnectHandlerSettings() *ConnectHandlerSettings {
 	// platformTransportSettings := connect.DefaultPlatformTransportSettings()
 	return &ConnectHandlerSettings{
-		EnableH1Plus: true,
-		H1PlusStats:  defaultConnectH1PlusStats,
+		EnableH1Plus:      true,
+		H1PlusStats:       defaultConnectH1PlusStats,
+		H1UnsentByteCount: 32 * 1024,
 		// a connection that offers the delay header gets it
 		EnableTransportDelay: true,
 		// the mover's tick: an operator's switch reaches new connections
@@ -565,11 +588,6 @@ func DefaultConnectHandlerSettings() *ConnectHandlerSettings {
 		ConnectionRateLimitSettings: *DefaultConnectionRateLimitSettings(),
 		ProviderIntentCheckSettings: *DefaultProviderIntentCheckSettings(),
 
-		// Both windows keep quic-go's behavior until a deployment sets them:
-		// 512 KiB initial and 6 MiB maximum per stream, with no bound at all on
-		// the sum across connections.
-		H3MaxStreamReceiveWindow:          0,
-		H3MaxTotalConnectionReceiveWindow: 0,
 		// A handshake is in flight for about one round trip, so outside a
 		// flood a client is rarely asked for a Retry.
 		H3MaxUnvalidatedHandshakeCount: 1024,
@@ -578,6 +596,12 @@ func DefaultConnectHandlerSettings() *ConnectHandlerSettings {
 		RefusalHoldKeepaliveInterval: defaultRefusalHoldKeepaliveInterval,
 		RefusalHoldMaxCount:          defaultRefusalHoldMaxCount,
 	}
+}
+
+// How long a client's connection may stand still before it ends, and with it
+// every write on the way to it: as long as a client may stay silent.
+func (self *ConnectHandlerSettings) clientStallTimeout() time.Duration {
+	return self.ReadTimeout
 }
 
 type ConnectHandlerSettings struct {
@@ -597,6 +621,14 @@ type ConnectHandlerSettings struct {
 	MaxPingTimeout   time.Duration
 	PingTrackerCount int
 	WriteTimeout     time.Duration
+	// How much of what the platform wrote to a client's h1 connection the
+	// socket may hold unsent before the writer waits for room, in bytes. What
+	// it doesn't take yet stays in the queues ahead of it, from where a message
+	// can still take another of the client's connections. It doesn't bound the
+	// speed of a long path, whose unacknowledged bytes don't count. A connection
+	// without room for clientStallTimeout ends. Zero doesn't wait: a write then
+	// blocks for up to WriteTimeout.
+	H1UnsentByteCount ByteCount
 	// Accepts the per-message delay header (connect DELAY.md §6) on a
 	// connection that offers it and declares no provide intent. On by
 	// default; false keeps every connection on the legacy wire. The Redis
@@ -645,20 +677,6 @@ type ConnectHandlerSettings struct {
 	// H3QuicPacketStats enables opt-in packet/frame diagnostics without
 	// retaining qlog events or payloads. Nil keeps tracing disabled.
 	H3QuicPacketStats *connect.H3QuicPacketStats
-	// H3MaxStreamReceiveWindow is the largest stream-level receive window one
-	// connection may be auto-tuned up to. A stream cannot carry more than its
-	// receive window over the round trip, so quic-go's 6 MiB default stops a
-	// 200 ms client upload or provider hop near 31 MB/s whatever the path can
-	// actually carry. Zero keeps quic-go's defaults.
-	H3MaxStreamReceiveWindow uint64
-	// H3MaxTotalConnectionReceiveWindow bounds the connection-level window
-	// growth this listener may grant across all of its live connections. A
-	// receive window is credit, so raising the per-connection maximum costs the
-	// senders rather than this server; what this server holds is the credit a
-	// relayed connection has not consumed yet, and this is the only bound on
-	// the sum of it. Zero grants every increase, which is what quic-go does
-	// with no callback at all.
-	H3MaxTotalConnectionReceiveWindow uint64
 	// H3MaxUnvalidatedHandshakeCount bounds the handshakes this handler's QUIC
 	// listeners, its own and an external front's, hold at once for source
 	// addresses not yet validated, the only ones a spoofed source can start.
@@ -842,72 +860,6 @@ func finishConnectionAnnounce(announce *ConnectionAnnounce) {
 	announce.CloseAndWait()
 }
 
-// connectQuicWindowBudget bounds the connection-level receive window growth one
-// listener grants across all of its live connections.
-//
-// quic-go hands each connection its initial window directly and routes every
-// later increase through AllowConnectionWindowIncrease, so counting what the
-// callback admits bounds all of the growth above that per-connection baseline.
-// A nil budget is the inert default: no callback is installed and quic-go
-// grants every increase, as it does today.
-type connectQuicWindowBudget struct {
-	maximum uint64
-
-	lock    sync.Mutex
-	granted map[*quic.Conn]uint64
-	total   uint64
-}
-
-// Returns nil when no aggregate is configured.
-func newConnectQuicWindowBudget(maximum uint64) *connectQuicWindowBudget {
-	if maximum == 0 {
-		return nil
-	}
-	return &connectQuicWindowBudget{
-		maximum: maximum,
-		granted: map[*quic.Conn]uint64{},
-	}
-}
-
-// Admits one attempted window increase, charging it to the connection that
-// asked. Refusing costs the connection nothing but the increase: quic-go keeps
-// the window it already has.
-func (self *connectQuicWindowBudget) grant(conn *quic.Conn, delta uint64) bool {
-	if self == nil {
-		return true
-	}
-	self.lock.Lock()
-	defer self.lock.Unlock()
-	if self.maximum-self.total < delta {
-		return false
-	}
-	self.total += delta
-	self.granted[conn] += delta
-	return true
-}
-
-// Returns everything one connection was granted. The caller runs this after the
-// connection is closed, so no further increase can be charged to it.
-func (self *connectQuicWindowBudget) release(conn *quic.Conn) {
-	if self == nil {
-		return
-	}
-	self.lock.Lock()
-	defer self.lock.Unlock()
-	self.total -= self.granted[conn]
-	delete(self.granted, conn)
-}
-
-// The growth currently granted across all live connections.
-func (self *connectQuicWindowBudget) grantedByteCount() uint64 {
-	if self == nil {
-		return 0
-	}
-	self.lock.Lock()
-	defer self.lock.Unlock()
-	return self.total
-}
-
 // connectQuicHandshakeLimit caps the handshakes a handler's QUIC listeners hold
 // at once for source addresses that are not validated.
 //
@@ -993,7 +945,6 @@ func AwaitQuicHandshake(ctx context.Context, conn *quic.Conn) error {
 // conservative startup packet and enabled DPLPMTUD behavior.
 func newConnectQuicConfig(
 	settings *ConnectHandlerSettings,
-	budget *connectQuicWindowBudget,
 ) *quic.Config {
 	config := &quic.Config{
 		HandshakeIdleTimeout: settings.QuicConnectTimeout + settings.QuicHandshakeTimeout,
@@ -1005,21 +956,6 @@ func newConnectQuicConfig(
 		Allow0RTT:         true,
 		InitialPacketSize: connect.H3InitialPacketByteCount,
 		EnableDatagrams:   settings.EnableH3Datagrams,
-	}
-	// One stream carries the connection, so the stream window is what bounds
-	// its rate, and the connection window has to stay above it or it becomes
-	// the binding limit instead. quic-go's own ratio between the two is 3/2.
-	//
-	// The initial windows are deliberately left alone. A new connection is not
-	// handed the maximum; it earns the way up through auto-tuning only while it
-	// keeps consuming, which is what keeps the cost of a high ceiling off the
-	// connections that never use it.
-	if 0 < settings.H3MaxStreamReceiveWindow {
-		config.MaxStreamReceiveWindow = settings.H3MaxStreamReceiveWindow
-		config.MaxConnectionReceiveWindow = settings.H3MaxStreamReceiveWindow * 3 / 2
-	}
-	if budget != nil {
-		config.AllowConnectionWindowIncrease = budget.grant
 	}
 	if settings.H3QuicPacketStats != nil {
 		config.Tracer = settings.H3QuicPacketStats.Tracer
@@ -1044,11 +980,9 @@ type ConnectHandler struct {
 	dnsPacketConn              net.PacketConn
 	packetEndpoints            []connectPacketEndpoint
 	h3DatagramReassemblyBudget *connect.H3DatagramReassemblyBudget
-	// One aggregate stands behind every front that terminates QUIC for this
-	// handler, including an external listener using NewQuicConfig.
-	quicWindowBudget *connectQuicWindowBudget
-	// So does one count of unvalidated handshakes, for an external listener
-	// using NewQuicTransport.
+	// One count of unvalidated handshakes stands behind every front that
+	// terminates QUIC for this handler, including an external listener using
+	// NewQuicTransport.
 	quicHandshakeLimit *connectQuicHandshakeLimit
 
 	listenerStateLock sync.RWMutex
@@ -1276,9 +1210,6 @@ func newConnectHandlerWithPacketConns(
 		listenerStates:        listenerStates,
 		h3DatagramReassemblyBudget: connect.NewH3DatagramReassemblyBudget(
 			h3DatagramSettings.ProcessReassemblyByteCount,
-		),
-		quicWindowBudget: newConnectQuicWindowBudget(
-			settings.H3MaxTotalConnectionReceiveWindow,
 		),
 		quicHandshakeLimit: newConnectQuicHandshakeLimit(
 			settings.H3MaxUnvalidatedHandshakeCount,
@@ -1803,6 +1734,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 			transportDelayed = true
 		}
 	}
+	upgradeResponseWriter := &connectH1UpgradeResponseWriter{ResponseWriter: w}
 	if custom {
 		if !self.settings.EnableH1Plus || !connect.H1PlusAvailable() {
 			h1Observation.result = connectH1ResultUpgradeUnavailable
@@ -1827,7 +1759,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 			WriteBufferSize:  4 * 1024,
 		}
 
-		batchResponseWriter := &connectH1BatchResponseWriter{ResponseWriter: w}
+		batchResponseWriter := &connectH1BatchResponseWriter{ResponseWriter: upgradeResponseWriter}
 		websocketConn, upgradeErr := upgrader.Upgrade(batchResponseWriter, r, upgradeResponseHeader)
 		if upgradeErr != nil {
 			h1Observation.result = connectH1ResultUpgradeError
@@ -2042,7 +1974,7 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 			h1Observation.result = connectH1ResultClientCanceled
 			return
 		}
-		conn, upgradeErr := connect.AcceptFramedUpgradeWithHeader(w, r, connect.H1FramerProtocol, max(time.Nanosecond, min(self.settings.WriteTimeout, time.Until(authDeadline))), upgradeResponseHeader)
+		conn, upgradeErr := connect.AcceptFramedUpgradeWithHeader(upgradeResponseWriter, r, connect.H1FramerProtocol, max(time.Nanosecond, min(self.settings.WriteTimeout, time.Until(authDeadline))), upgradeResponseHeader)
 		connect.RecordH1PlusSelection(self.settings.H1PlusStats, time.Since(upgradeStart), upgradeErr)
 		if upgradeErr != nil {
 			h1Observation.result = connectH1ResultUpgradeError
@@ -2111,13 +2043,17 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 		} else {
 			testConfig = DefaultTestConfig()
 		}
-		// the writer sends the client limit exceeded close for the first request
+		// the writer sends the client limit exceeded close for the first
+		// request, which also ends its wait for room
 		kickRequest := make(chan string, 1)
+		roomCtx, endRoomWait := context.WithCancel(handleCtx)
+		defer endRoomWait()
 		kickClientLimit := func(cause string) {
 			select {
 			case kickRequest <- cause:
 			default:
 			}
+			endRoomWait()
 		}
 
 		var providerIntentCheck *providerIntentCheck
@@ -2323,24 +2259,6 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 					model.ClientError(handleCtx, byJwt.NetworkId, clientId, *connectionId, "write", err)
 				}
 			}
-			write := func(message []byte, returnToPool bool) error {
-				if returnToPool {
-					defer connect.MessagePoolReturn(message)
-				}
-				err := setConnectH1WriteDeadline(ws, self.settings.WriteTimeout)
-				if err == nil {
-					err = ws.WriteMessage(websocket.BinaryMessage, message)
-				}
-				if err != nil {
-					recordWriteError(err)
-					return err
-				}
-				announce.SendMessage(ByteCount(len(message)))
-				if glog.V(2) {
-					glog.Infof("[ts] ->%s\n", clientId)
-				}
-				return nil
-			}
 
 			// the client limit exceeded close ends the writer and the connection
 			writeKick := func(cause string) {
@@ -2351,152 +2269,20 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 
-			writeBatchConn := connectH1WriteBatchForConn(ws.UnderlyingConn())
-			writeUser := func(message []byte, ok bool) bool {
-				open, err := writeConnectH1UserReadyBatch(
-					handleCtx,
-					ws,
-					writeBatchConn,
-					residentTransport.receive,
-					message,
-					ok,
-					self.settings.WriteTimeout,
-					func(sentByteCount ByteCount) {
-						announce.SendMessage(sentByteCount)
-						if glog.V(2) {
-							glog.Infof("[ts] ->%s\n", clientId)
-						}
-					},
-				)
-				if err != nil {
-					recordWriteError(err)
-					return false
-				}
-				return open
-			}
-
-			// speed test state: when non-zero, the writer is driving a speed
-			// test and should interleave chunk writes with user traffic so
-			// user packets aren't blocked. mirrors the client-side behavior.
-			var speedTestId uint32
-			speedTestChunksRemaining := 0
-			chunk := make([]byte, speedTestProbeByteCount)
-
-			// reusable ping timer (hot-path timer reuse): the slow select arms a
-			// timer each iteration user traffic is briefly idle between bursts.
-			pingTimer := time.NewTimer(0)
-			defer pingTimer.Stop()
-
-			for {
-				if 0 < speedTestChunksRemaining {
-					// drive the speed test in parallel with user traffic.
-					// each iteration writes exactly one chunk (guaranteed
-					// forward progress on the test even under heavy user
-					// traffic), then opportunistically drains any pending
-					// user messages before returning to the top.
-					select {
-					case <-handleCtx.Done():
-						return
-					case <-residentTransport.Done():
-						return
-					case cause := <-kickRequest:
-						writeKick(cause)
-						return
-					default:
-					}
-					cryptorand.Read(chunk)
-					setSpeedTestProbeHeader(chunk, speedTestId)
-					chunkCopy := connect.MessagePoolCopy(chunk)
-					if write(chunkCopy, true) != nil {
-						return
-					}
-					connectionSpeedTestSentBytesCounter.Add(float64(len(chunk)))
-					speedTestChunksRemaining -= 1
-					if speedTestChunksRemaining == 0 {
-						stopMessage := connect.MessagePoolGet(5)
-						stopMessage[0] = connect.TransportControlSpeedStop
-						binary.BigEndian.PutUint32(stopMessage[1:5], speedTestId)
-						if write(stopMessage, true) != nil {
-							return
-						}
-					}
-					// One bounded ready batch lets user traffic progress without
-					// postponing the next speed chunk under a continuous backlog.
-					select {
-					case <-handleCtx.Done():
-						return
-					case <-residentTransport.Done():
-						return
-					default:
-					}
-					if message, result := residentTransport.receive.tryReceive(); result != messageQueueEmpty {
-						if !writeUser(message, result == messageQueueReceived) {
-							return
-						}
-					}
-					continue
-				}
-
-				// fast path without arming the ping timer. A pending kick is
-				// checked first, so continuous traffic cannot starve it.
-				select {
-				case cause := <-kickRequest:
-					writeKick(cause)
-					return
-				default:
-				}
-				if message, result := residentTransport.receive.tryReceive(); result != messageQueueEmpty {
-					if !writeUser(message, result == messageQueueReceived) {
-						return
-					}
-					continue
-				}
-
-				resetConnectPingTimer(pingTimer, self.settings.heartbeatInterval(pingTracker), server.TimerCensusSiteH1PingTimer)
-				select {
-				case <-handleCtx.Done():
-					return
-				case <-residentTransport.Done():
-					return
-				case cause := <-kickRequest:
-					writeKick(cause)
-					return
-				case message, ok := <-residentTransport.receive.head():
-					residentTransport.receive.received()
-					if !writeUser(message, ok) {
-						return
-					}
-
-				case <-pingTimer.C:
-					if write(make([]byte, 0), false) != nil {
-						return
-					}
-				case latencyTest := <-announce.PendingLatencyTest:
-					if announce.SendLatency(latencyTest) {
-						message := latencyTest.TestId.Bytes()
-						if write(message, false) != nil {
-							return
-						}
-					}
-				case speedTest := <-announce.PendingSpeedTest:
-					// client should echo control values and packets in speed test mode.
-					// after starting, the writer interleaves chunk writes with
-					// user traffic above so user packets aren't blocked. on the
-					// reader side, only the echoed probes of the test count
-					// toward its total.
-
-					if announce.SendSpeed(speedTest) {
-						startMessage := connect.MessagePoolGet(5)
-						startMessage[0] = connect.TransportControlSpeedStart
-						binary.BigEndian.PutUint32(startMessage[1:5], speedTest.TestId)
-						if write(startMessage, true) != nil {
-							return
-						}
-						speedTestId = speedTest.TestId
-						speedTestChunksRemaining = int((speedTest.TotalByteCount + model.ByteCount(len(chunk)-1)) / model.ByteCount(len(chunk)))
-					}
-				}
-			}
+			(&connectH1Writer{
+				settings:         self.settings,
+				ws:               ws,
+				clientId:         clientId,
+				room:             newConnectH1Room(upgradeResponseWriter.conn, self.settings.H1UnsentByteCount),
+				roomCtx:          roomCtx,
+				source:           residentTransport.receive,
+				sourceDone:       residentTransport.Done(),
+				announce:         announce,
+				pingTracker:      pingTracker,
+				kickRequest:      kickRequest,
+				writeKick:        writeKick,
+				recordWriteError: recordWriteError,
+			}).run(handleCtx)
 		})
 
 		select {
@@ -2598,7 +2384,7 @@ func (self *ConnectHandler) listenQuic(
 
 	defer handleCancel()
 
-	quicConfig := newConnectQuicConfig(self.settings, self.quicWindowBudget)
+	quicConfig := newConnectQuicConfig(self.settings)
 
 	// type clientConfig struct {
 	// 	tlsConfig *tls.Config
@@ -2680,10 +2466,6 @@ func (self *ConnectHandler) listenQuic(
 // started worker for it, and HandleQuicConn takes one for an external
 // dispatch. carrier is the listener's, which the resident sees.
 func (self *ConnectHandler) serveQuicConn(conn *quic.Conn, listenAddress string, carrier ResidentCarrier) {
-	// Declared before the close so it runs after it: releasing the connection's
-	// granted window while it could still attempt an increase would leave that
-	// increase charged to the aggregate with nothing left to release it.
-	defer self.quicWindowBudget.release(conn)
 	defer conn.CloseWithError(0, "")
 
 	err := self.connectQuicWithCarrier(conn, carrier)
@@ -2718,11 +2500,10 @@ func (self *ConnectHandler) TransportTls() *server.TransportTls {
 	return self.transportTls
 }
 
-// NewQuicConfig returns the server half of the H3 configuration, including this
-// handler's shared receive window aggregate. An external listener for the same
-// handler must not build a second, drifting one.
+// NewQuicConfig returns the server half of the H3 configuration. An external
+// listener for the same handler must not build a second, drifting one.
 func (self *ConnectHandler) NewQuicConfig() *quic.Config {
-	return newConnectQuicConfig(self.settings, self.quicWindowBudget)
+	return newConnectQuicConfig(self.settings)
 }
 
 // NewQuicTransport returns a QUIC transport on conn whose handshakes count

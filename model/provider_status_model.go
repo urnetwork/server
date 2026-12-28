@@ -237,7 +237,6 @@ var providerStatusOutcomes = map[string]providerStatusOutcome{
 	ProviderExcludedLowSuccess:  {ProviderStatusReasonEgressLowSuccess, ProviderStatusCodeEgressFailing},
 	ProviderExcludedUnprobed:    {ProviderStatusReasonEgressUnprobed, ProviderStatusCodeWarmingUp},
 	ProviderExcludedHealth:      {ProviderStatusReasonEgressFailing, ProviderStatusCodeEgressFailing},
-	ProviderExcludedNotModern:   {ProviderStatusReasonNotModern, ProviderStatusCodeNotModern},
 	// a zero-carry verdict (provider_zero_carry.go): no anti-abuse signal.
 	// It holds only a provider every network check failed through, so it is
 	// told as the URL-success rule's reason, whose fix and way back (a check
@@ -534,8 +533,8 @@ func newProviderCountFilterForClientsIn(ctx context.Context, db providerEvidence
 	return f
 }
 
-// Common gates, fresh country evidence and the modern provider gate's
-// evidence, without the health aggregate. Score publication retains its
+// Common gates, fresh country evidence and the modern provider evidence,
+// without the health aggregate. Score publication retains its
 // existing fleet-wide SourceMap health census; other consumers load only
 // their own clients' accepted health window.
 func newProviderCommonFilterForClients(ctx context.Context, clientIds []server.Id) providerCountFilter {
@@ -837,7 +836,6 @@ func evaluateProviderStatus(
 	facts *providerStatusFacts,
 	countFilter providerCountFilter,
 	egressSettings *EgressIndexSettings,
-	egressTestEnabled bool,
 	minIndependentReliabilityWeights map[int]float64,
 ) *providerStatusEvaluation {
 	clientScore := &ClientScore{
@@ -883,7 +881,7 @@ func evaluateProviderStatus(
 		facts.egressQuality,
 		egressSettings,
 	)
-	decision := decideProviderEgress(egressFacts, egressTestEnabled)
+	decision := decideProviderEgress(egressFacts)
 	rankClientScore(clientScore, decision, countFilter, egressSettings, minIndependentReliabilityWeights)
 
 	evaluation := &providerStatusEvaluation{
@@ -924,10 +922,10 @@ func evaluateProviderStatus(
 		// pass, on too few runs for a native bucket yet
 		evaluation.cause = providerStatusCauseEgressWarmingUp
 	case decision.reason != "":
-		// no success, low success, unprobed, health, not modern, and ARIN
-		// non-quality, which the table tells as withheld
+		// no success, low success, unprobed, health, and ARIN non-quality,
+		// which the table tells as withheld
 		evaluation.cause = decision.reason
-	case egressSettings.RankModernFirst && !egressFacts.modernGate && (decision.quality || decision.speed) && !decision.modern:
+	case egressSettings.RankModernFirst && (decision.quality || decision.speed) && !decision.modern:
 		// in its buckets, but every lookup requires modern providers
 		// (FindProviders2ForLookup), so none answers it. After the ARIN
 		// non-quality reason, so the anti-abuse signals stay one generic
@@ -1218,7 +1216,6 @@ func GetProviderStatuses(ctx context.Context, networkId server.Id, clientIds []s
 	addProviderIntentStates(ctx, networkId, allFacts)
 
 	egressSettings := egressIndexSettings()
-	egressTestEnabled := providerEgressTestEnabled()
 	minimums := providerReliabilityMinimums()
 	// Quality as the score export's published ARIN decision serves it
 	countFilter := newProviderQualityFilterForClients(ctx, factClientIds)
@@ -1228,7 +1225,7 @@ func GetProviderStatuses(ctx context.Context, networkId server.Id, clientIds []s
 	countFilter.onlineSuccessBaseline = getProviderOnlineSuccessBaseline(ctx)
 	now := server.NowUtc()
 	for _, facts := range allFacts {
-		evaluation := evaluateProviderStatus(facts, countFilter, egressSettings, egressTestEnabled, minimums)
+		evaluation := evaluateProviderStatus(facts, countFilter, egressSettings, minimums)
 		statuses = append(statuses, newProviderStatus(facts, evaluation, countFilter, egressSettings, minimums, now))
 	}
 	return statuses

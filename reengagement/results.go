@@ -3,17 +3,13 @@
 package reengagement
 
 // The results side of the program (mmm/reengagement/PLAN.md "MEASUREMENT"):
-// the outcome windows the nightly rollup applies to one episode, the keyset
-// cursor of GET /admin/reengagement/results and the rollup's schedule. Pure,
-// like onboarding/results.go: the model loads each episode's facts, bounded per
+// the outcome windows the nightly rollup applies to one episode, the order of
+// the results rows and the rollup's schedule. Pure, like
+// onboarding/results.go: the model loads each episode's facts, bounded per
 // cohort day, and the controller aggregates the outcomes into
 // reengagement_results_daily.
 
 import (
-	"encoding/base64"
-	"encoding/json"
-	"fmt"
-	"strings"
 	"time"
 )
 
@@ -122,7 +118,7 @@ type EpisodeOutcomes struct {
 }
 
 // ComputeEpisodeOutcomes applies the windows to one episode at `now`. The
-// definitions (also documented on GET /admin/reengagement/results):
+// definitions:
 //   - sent, delivered, landing_clicked, reason_answers, keeps, unsubscribe,
 //     complaint, hard_bounce: at least one reengage.email.sent,
 //     reengage.email.delivered, reengage.landing.clicked, reengage.reason,
@@ -228,10 +224,9 @@ func FirstStepStream(flowStep string) string {
 	return ""
 }
 
-// ----- admin results cursor -----
+// ----- results row order -----
 
-// ResultsKey is the ordering tuple of a results row and the keyset cursor of
-// GET /admin/reengagement/results.
+// ResultsKey is the ordering tuple of a results row.
 type ResultsKey struct {
 	CohortDay  string `json:"d"`
 	Experiment string `json:"e"`
@@ -259,32 +254,6 @@ func (k ResultsKey) Less(o ResultsKey) bool {
 		return k.Platform < o.Platform
 	}
 	return k.Tier < o.Tier
-}
-
-// EncodeResultsCursor is the opaque page cursor for a key.
-func EncodeResultsCursor(key ResultsKey) string {
-	b, _ := json.Marshal(key)
-	return base64.RawURLEncoding.EncodeToString(b)
-}
-
-// DecodeResultsCursor parses a cursor; an empty cursor is the first page.
-func DecodeResultsCursor(cursor string) (ResultsKey, error) {
-	cursor = strings.TrimSpace(cursor)
-	if cursor == "" {
-		return ResultsKey{}, nil
-	}
-	b, err := base64.RawURLEncoding.DecodeString(cursor)
-	if err != nil {
-		return ResultsKey{}, fmt.Errorf("invalid cursor")
-	}
-	var key ResultsKey
-	if err := json.Unmarshal(b, &key); err != nil {
-		return ResultsKey{}, fmt.Errorf("invalid cursor")
-	}
-	if _, err := time.Parse("2006-01-02", key.CohortDay); err != nil {
-		return ResultsKey{}, fmt.Errorf("invalid cursor")
-	}
-	return key, nil
 }
 
 // ----- schedule -----

@@ -386,7 +386,7 @@ func TestDecideProviderEgressSetsTheModernFlag(t *testing.T) {
 		{facts: providerEgressFacts{egressQuality: &passing, qualityRunsMet: true, speedRunsMet: true, modernOutcome: ProviderModernOutcomeStaleEvidence}, modern: false},
 		{facts: providerEgressFacts{egressQuality: &passing, qualityRunsMet: true, speedRunsMet: true}, modern: false},
 	} {
-		connect.AssertEqual(t, decideProviderEgress(&c.facts, false).modern, c.modern)
+		connect.AssertEqual(t, decideProviderEgress(&c.facts).modern, c.modern)
 	}
 }
 
@@ -776,37 +776,26 @@ func TestModernPriorityValidatesModernQualityCandidatesFirst(t *testing.T) {
 	})
 }
 
-// Every combination of the gate and modern-first priority
-// (FP2-MODERN.md, "Provider status"): a provider that is not modern reports
-// not_modern with the gate on, and with the gate off only while priority is
-// on, keeping its buckets; a modern provider never does.
-func TestProviderStatusNotModernUnderPriorityAndGate(t *testing.T) {
+// Under modern-first priority (FP2-MODERN.md, "Provider status") a provider
+// that is not modern reports not_modern and keeps its buckets, with priority
+// off it reports nothing of it, and a modern provider never does.
+func TestProviderStatusNotModernUnderPriority(t *testing.T) {
 	facts := testingProviderStatusFacts()
 	filter := testingProviderStatusFilter(facts)
-	statusOf := func(gate bool, rankModernFirst bool, filter providerCountFilter) *ProviderStatus {
-		settings := modernGateTestSettings(gate)
+	statusOf := func(rankModernFirst bool, filter providerCountFilter) *ProviderStatus {
+		settings := DefaultEgressIndexSettings()
 		settings.RankModernFirst = rankModernFirst
-		evaluation := evaluateProviderStatus(facts, filter, settings, false, testingProviderStatusMinimums)
+		evaluation := evaluateProviderStatus(facts, filter, settings, testingProviderStatusMinimums)
 		return newProviderStatus(facts, evaluation, filter, settings, testingProviderStatusMinimums, testingProviderStatusNow)
 	}
-	for _, c := range []struct {
-		gate            bool
-		rankModernFirst bool
-		reason          string
-	}{
-		{gate: true, rankModernFirst: true, reason: ProviderStatusReasonNotModern},
-		{gate: true, rankModernFirst: false, reason: ProviderStatusReasonNotModern},
-		{gate: false, rankModernFirst: true, reason: ProviderStatusReasonNotModern},
-		{gate: false, rankModernFirst: false, reason: ProviderStatusReasonNone},
-	} {
-		status := statusOf(c.gate, c.rankModernFirst, filter)
-		if status.Reason != c.reason {
-			t.Errorf("gate %t priority %t: reason %s, want %s", c.gate, c.rankModernFirst, status.Reason, c.reason)
+	for rankModernFirst, reason := range map[bool]string{true: ProviderStatusReasonNotModern, false: ProviderStatusReasonNone} {
+		status := statusOf(rankModernFirst, filter)
+		if status.Reason != reason {
+			t.Errorf("priority %t: reason %s, want %s", rankModernFirst, status.Reason, reason)
 		}
-		// priority keeps the provider in its buckets; the gate takes it out
 		weight := testingProviderStatusNumber(status, ProviderStatusNumberWeightQuality)
-		if weight == nil || weight.Passes == c.gate {
-			t.Errorf("gate %t priority %t: quality weight %+v", c.gate, c.rankModernFirst, weight)
+		if weight == nil || !weight.Passes {
+			t.Errorf("priority %t: quality weight %+v", rankModernFirst, weight)
 		}
 	}
 
@@ -818,11 +807,9 @@ func TestProviderStatusNotModernUnderPriorityAndGate(t *testing.T) {
 		FirstMeasuredAt: testingProviderStatusNow.Add(-time.Hour),
 		RunCount:        1,
 	}}
-	for _, gate := range []bool{true, false} {
-		for _, rankModernFirst := range []bool{true, false} {
-			if reason := statusOf(gate, rankModernFirst, filter).Reason; reason != ProviderStatusReasonNone {
-				t.Errorf("modern provider, gate %t priority %t: reason %s", gate, rankModernFirst, reason)
-			}
+	for _, rankModernFirst := range []bool{true, false} {
+		if reason := statusOf(rankModernFirst, filter).Reason; reason != ProviderStatusReasonNone {
+			t.Errorf("modern provider, priority %t: reason %s", rankModernFirst, reason)
 		}
 	}
 }

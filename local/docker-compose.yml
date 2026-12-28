@@ -92,7 +92,7 @@ services:
     networks: [urnetwork-local]
     ports:
       - "${LOCAL_BIND_IP:-10.213.0.1}:${REDIS_PORT:-6379}:6379"
-    # The full sim-latency evaluation can legitimately need more than Redis's
+    # A full-scale load run can legitimately need more than Redis's
     # image-default ~10k file descriptors while 100k providers announce and
     # the client pool warms. Raising the process limit is cheap until those
     # connections are actually used, and keeps the local load environment from

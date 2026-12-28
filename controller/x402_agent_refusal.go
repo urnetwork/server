@@ -148,10 +148,10 @@ func AnswerAgentRefusal(header http.Header, clientSession *session.ClientSession
 	refusal := result.Error.ForAgent()
 	if X402Enabled() {
 		if skuId := X402FetchProxyCapSkuId(); skuId != "" {
-			refusal.Message += " An agent can buy a Team month over x402, which includes this: POST /x402/purchase, sku_id " + skuId + "."
+			refusal.Message += afterRefusalText(refusal.Message) + "An agent can buy a Team month over x402, which includes this: POST /x402/purchase, sku_id " + skuId + "."
 		} else if sales := x402AgentSalesText(X402Skus()); sales != "" {
 			// said plainly, so nobody pays for one to get past the refusal
-			refusal.Message += " Over x402 an agent can buy " + sales + " (GET /x402/skus), which don't change this limit."
+			refusal.Message += afterRefusalText(refusal.Message) + "Over x402 an agent can buy " + sales + " (GET /x402/skus), which don't change this limit."
 		}
 	}
 	result.Error = refusal

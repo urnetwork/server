@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -128,6 +129,53 @@ settings:
 	}
 	if _, err := parse(t, "mainnet", "  cohort_size: 100\n  cohort_lifetime_limit: 99\n"); err == nil {
 		t.Fatal("lifetime limit below the cohort size accepted")
+	}
+}
+
+// The signed policy's verify section can ask for soft limits, which answered a
+// validator that asks often with false data. The server has none: a verify.yml
+// with them on is refused, and false or absent loads the same settings.
+func TestParseVerifySettingsRefusesSoftGuardrails(t *testing.T) {
+	document := func(softGuardrails string) []byte {
+		return []byte(fmt.Sprintf(`profile: testnet
+egress_hash_key: %s
+settings:
+  step_timeout_seconds: 30
+  step_timeout_grace_seconds: 5
+  trail_ttl_grace_seconds: 60
+  egress_ttl_seconds: 600
+  egress_refresh_seconds: 120
+  reliability_a_min: 8
+  stats_period_seconds: 900
+  egress_ipv4_prefix: 29
+  egress_ipv6_prefix: 48
+  egress_hash_key_id: test-v1
+%s  hard_seed_per_minute_per_source: 40
+  hard_extend_per_minute_per_source: 240
+  hard_active_trails_per_source: 32
+`, base64.StdEncoding.EncodeToString(make([]byte, 32)), softGuardrails))
+	}
+	parse := func(softGuardrails string) (settings *model.VerifySettings, err error) {
+		SetStConfig(nil)
+		pop := server.Vault.PushSimpleResource("verify-soft-test.yml", document(softGuardrails))
+		defer pop()
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				err = fmt.Errorf("%v", recovered)
+			}
+		}()
+		return parseVerifySettings(server.Vault.RequireSimpleResource("verify-soft-test.yml")), nil
+	}
+	off, err := parse("  soft_guardrails_enabled: false\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	absent, err := parse("")
+	if err != nil || !reflect.DeepEqual(absent, off) {
+		t.Fatalf("absent: %+v %v, want %+v", absent, err, off)
+	}
+	if _, err := parse("  soft_guardrails_enabled: true\n"); err == nil || !strings.Contains(err.Error(), "soft_guardrails_enabled") {
+		t.Fatalf("soft limits accepted: %v", err)
 	}
 }
 

@@ -137,7 +137,6 @@ func countNetworkProviderStatusBatches(ctx context.Context, networkId server.Id,
 	servingEpoch := readArindbServingEpoch(ctx)
 	onlineSuccessBaseline := getProviderOnlineSuccessBaseline(ctx)
 	egressSettings := egressIndexSettings()
-	egressTestEnabled := providerEgressTestEnabled()
 	minimums := providerReliabilityMinimums()
 
 	afterClientId := server.Id{}
@@ -168,7 +167,7 @@ func countNetworkProviderStatusBatches(ctx context.Context, networkId server.Id,
 			if cause, ok := facts.decidedCause(); ok {
 				code = providerStatusOutcomeOf(cause).code
 			} else {
-				code = evaluateProviderStatus(facts, batch.countFilter, egressSettings, egressTestEnabled, minimums).code
+				code = evaluateProviderStatus(facts, batch.countFilter, egressSettings, minimums).code
 			}
 			counts.ReasonCodes[code] += 1
 			counts.Providers += 1

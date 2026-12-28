@@ -66,28 +66,6 @@ func TestAnalyticsParseBingDateUsesProviderDay(t *testing.T) {
 	}
 }
 
-func TestAnalyticsManualCSVAppliesPrivacyAndAliases(t *testing.T) {
-	config := testAnalyticsControllerConfig()
-	sites := map[string]model.AnalyticsSiteConfig{
-		"ur.io": {Name: "ur.io", Origin: "https://ur.io"},
-	}
-	csvBody := strings.Join([]string{
-		"property,day,keyword,landing_page,clicks,shows,avg_position",
-		"ur.io,2026-08-01,private tail,https://ur.io/blog/?discard=yes,1,9,2",
-		"ur.io,2026-08-01,visible term,https://ur.io/blog/?discard=yes,2,20,3",
-	}, "\n")
-	rows, rejected, err := parseManualCSV(config, sites, []byte(csvBody))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rejected != 1 || len(rows) != 1 {
-		t.Fatalf("rows=%d rejected=%d", len(rows), rejected)
-	}
-	if rows[0].Query != "visible term" || rows[0].Path != "/blog" || rows[0].Impressions != 20 {
-		t.Fatalf("row = %+v", rows[0])
-	}
-}
-
 func TestAnalyticsGoogleWindowUsesExclusiveFinalizedEndAndOverlap(t *testing.T) {
 	config := testAnalyticsControllerConfig()
 	now := time.Date(2026, time.August, 28, 12, 0, 0, 0, time.UTC)

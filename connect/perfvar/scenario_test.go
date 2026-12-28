@@ -163,8 +163,6 @@ const (
 	perfvarFeatureNoDeferTimeoutResend = "no-defer-timeout-resend"
 	perfvarFeatureFastPathSizeAware    = "fast-path-size-aware"
 	perfvarFeatureNoFastPathSizeAware  = "no-fast-path-size-aware"
-	perfvarFeatureLaneRule             = "reliable-lane-proven-recovery"
-	perfvarFeatureNoLaneRule           = "no-reliable-lane-proven-recovery"
 	// Matched established-UDP policies apply to client sends and real provider
 	// socket returns together. Neither flag measures the old asymmetric path.
 	perfvarFeatureUdpTransferAck   = "udp-transfer-ack"
@@ -660,8 +658,6 @@ func loadPerfvarConfig(getenv func(string) string) (perfvarConfig, error) {
 			perfvarFeatureNoDeferTimeoutResend,
 			perfvarFeatureFastPathSizeAware,
 			perfvarFeatureNoFastPathSizeAware,
-			perfvarFeatureLaneRule,
-			perfvarFeatureNoLaneRule,
 			perfvarFeatureUdpTransferAck,
 			perfvarFeatureUdpTransferNoAck,
 		},

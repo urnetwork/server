@@ -100,7 +100,6 @@ func newClientScoreCapability(
 	egress *clientScoreEgress,
 	countFilter providerCountFilter,
 	egressSettings *EgressIndexSettings,
-	egressTestEnabled bool,
 ) *clientScoreCapability {
 	counts, hasCounts := countFilter.healthCounts[clientId]
 	capability := &clientScoreCapability{
@@ -122,8 +121,8 @@ func newClientScoreCapability(
 	}
 	if capability.classification.downgraded() {
 		facts := countFilter.classifiedEgressFacts(clientId, egress.publishedCountryCode, egress.egressIndex, egress.egressQuality, egressSettings, capability.classification)
-		capability.decision = decideProviderEgress(facts, egressTestEnabled)
-		capability.barredFromOnline = providerEgressBarredFromOnline(facts, capability.decision, egressTestEnabled)
+		capability.decision = decideProviderEgress(facts)
+		capability.barredFromOnline = providerEgressBarredFromOnline(facts, capability.decision)
 		capability.counts = capability.classification.classifiedCounts(counts)
 		capability.hasCounts = hasCounts
 	}
