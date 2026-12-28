@@ -19,7 +19,8 @@ package model
 //	           bind it and remove the owner's devices. So on a network that ever had Embed no app removes one here,
 //	           and the person does it with their own sign-in (/network/remove-clients). One that came by an auth key
 //	           removes itself alone (caller_auth_key): whoever has the key has such a client before anybody let its
-//	           device in, which on Community api can't see
+//	           device in, which on Community api can't see. Where it names the device that goes on with the storage, it
+//	           hears besides which other device has it by now (storage_taken), and nothing is removed either way
 //	network    one whose log is in a local store (NetworkLogLocal), a downgrade's grace included, since api's frozen
 //	           copy takes no revocation either; a network whose log is api's applies its revocations from that log
 //	           (config_log_effects.go) and refuses one here
@@ -613,6 +614,11 @@ func removeNetworkClientSigned(
 		return removeClientSignedRefusal(code, message), nil
 	}
 	if caller.authKey && (statement.sidecarId == nil || *statement.sidecarId != caller.sidecarId) {
+		if statement.sidecarId != nil && removeClient.StorageTo != nil {
+			if other := readStorageHolderForAuthKey(ctx, networkId, caller, *statement.sidecarId, *removeClient.StorageTo); other != nil {
+				return storageTakenRefusal(other), nil
+			}
+		}
 		return removeClientSignedRefusal(RemoveClientSignedCodeCallerAuthKey, "A device that came by an auth key removes no other: remove it in an app or at ur.io."), nil
 	}
 

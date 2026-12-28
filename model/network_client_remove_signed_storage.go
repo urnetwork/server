@@ -13,7 +13,9 @@ package model
 //	          servers says it as they let go of it (config_log_handback.go)
 //	lost      storage_to in the signed removal of the lost holder names the device that goes on (network_client_remove_signed.go).
 //	          Both are written in the removal's transaction, or neither is. While another device that stands has the storage
-//	          than the one removed, nothing is removed, and the refusal names that one
+//	          than the one removed, nothing is removed, and the refusal names that one. A device that came by an auth key
+//	          removes no other, and hears the same of a holder that is still signed in: it restores an old export, and
+//	          whoever does that has to be asked (readStorageHolderForAuthKey)
 //	again     the holder named once more changes nothing, so a lost answer is asked for again
 //	enclave   storage_enclave_id beside it: the enclave whose start the holder is. Each start has an identity of its own, and
 //	          the next one goes on from any of them
@@ -110,11 +112,41 @@ func takeStorageHolderInTx(ctx context.Context, tx server.PgTx, networkId server
 		return removeClientSignedRefusal(RemoveClientSignedCodeStorageTo, "The storage can only go on at another active device of the network.")
 	}
 	if other := moveStorageHolderInTx(ctx, tx, networkId, holder, active, []server.Id{lostId}, successorId, nil); other != nil {
-		result := removeClientSignedRefusal(RemoveClientSignedCodeStorageTaken, "Another device has the network's storage.")
-		result.Error.SuccessorId = other
-		return result
+		return storageTakenRefusal(other)
 	}
 	return &RemoveNetworkClientResult{}
+}
+
+func storageTakenRefusal(other *server.Id) *RemoveNetworkClientResult {
+	result := removeClientSignedRefusal(RemoveClientSignedCodeStorageTaken, "Another device has the network's storage.")
+	result.Error.SuccessorId = other
+	return result
+}
+
+// The device that has the storage by now where caller, which came by an auth key, asks to go on at successorId in the place of
+// lostId. Whoever has the key has such a client before anybody let its device in, so only an Owner's hears it, and nothing but
+// this id. It is nil unless the device stands and has an active client: one that its person took out at ur.io would otherwise be
+// named for ever, and no restore could go on. Writes nothing.
+func readStorageHolderForAuthKey(ctx context.Context, networkId server.Id, caller *removeClientSignedCaller, lostId server.Id, successorId server.Id) (other *server.Id) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		other = nil
+		ownerId, found := lockRemoveClientSignedNetworkInTx(ctx, tx, networkId)
+		if !found || lockRemoveClientSignedCallerRoleInTx(ctx, tx, networkId, ownerId, caller, server.NowUtc()) != NetworkMemberRoleOwner {
+			return
+		}
+		holder := lockStorageHolderInTx(ctx, tx, networkId)
+		if holder == nil || holder.sidecarId == caller.sidecarId || holder.isOneOf([]server.Id{lostId, successorId}) {
+			return
+		}
+		holderIds := []server.Id{holder.sidecarId}
+		if _, active := lockRemoveClientSignedIdentitiesInTx(ctx, tx, networkId, holderIds); len(active) == 0 {
+			return
+		}
+		if 0 < len(readRemoveClientSignedActiveClientIdsInTx(ctx, tx, networkId, holderIds)) {
+			other = &holder.sidecarId
+		}
+	})
+	return
 }
 
 // Whether the network's own devices have its storage: its log is local, and no copy of it waits here that our servers didn't
