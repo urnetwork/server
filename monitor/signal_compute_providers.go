@@ -18,6 +18,7 @@ package monitor
 //   - compute-direct-settlement-key: the broker's settlement key does not read, so it authorizes no direct call (§6.6);
 //   - compute-direct-substitution, compute-direct-mismatch: warnings, not pages, as one overrun is (§14.7): a device's
 //     lie makes a mismatch as well as a provider does;
+//   - compute-chutes-uncounted: a warning, a Chutes answer without its count, which is not passed on and costs nothing;
 //   - compute-reconcile-gap: compute_reconcile's gap over 1%;
 //   - compute-dispute-rate: disputes from at least 3 networks past 0.5% of a provider's requests in a day;
 //   - compute-dispute-day: the same line by the ledger's own count of the UTC day, which outlives a broker's restart;
@@ -205,6 +206,12 @@ func computeProvidersFamily() *computeFamily {
 				[]string{"direct_mismatch"},
 				"a direct provider served another model than the call declared",
 				"review the call's compute_direct_mismatch row: the network's own, which stands against its direct calls, or the provider's substitution or no fault, which is dismissed",
+			),
+			computeAlarmWarnRule(
+				"compute-chutes-uncounted",
+				[]string{"chutes_usage"},
+				"a Chutes answer came without its count of tokens, so none of it went on and it costs nothing",
+				"one alone can be an app's request that hides the count; where many come, Chutes changed the form of its count: compare a raw answer with what the broker reads, and suspend it with sidecarctl compute provider suspend until the broker reads it",
 			),
 			computeProviderGaugeRule("compute-reconcile-gap", computeMetricReconcileGap,
 				func(settings *ComputeMonitorSettings) float64 { return settings.ReconcileGapShare }, false,

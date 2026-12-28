@@ -12,8 +12,10 @@ package monitor
 //     in eight tries (§48.6);
 //   - compute-suspend-missed: a suspension or resumption the network's enclaves did not take;
 //   - compute-notice-unowed: a billing notice in a process that sends none;
-//   - compute-abuse-hold-unprojected, compute-purchase-review, compute-broker-route-fault: warnings, not pages: a hold
-//     the brokers read late, a purchase a person reviews, and a broker handler's own fault, whose request was refused;
+//   - compute-abuse-hold-unprojected, compute-abuse-hold-enclaves, compute-sales-unheard, compute-purchase-review,
+//     compute-broker-route-fault: warnings, not pages: a hold the brokers read late, a hold whose network's enclaves
+//     still ran when its command answered, a broker that does not hear whether credit may be sold, a purchase a person
+//     reviews, and a broker handler's own fault, whose request was refused;
 //   - compute-cache-day: a model below the cache floor or down ten points from its previous week.
 //
 // Its liveness is the settlement lag's gauge, which the broker publishes while it runs.
@@ -92,9 +94,17 @@ func computeLedgerFamily() *computeFamily {
 				"an abuse hold or its end did not reach the brokers at once",
 				"the hold is committed and every broker reads it once the old projection expires: check Redis, and run the hold's command again to project it now",
 			),
-			computeAlarmWarnRule("compute-purchase-review", []string{"purchase_flagged", "purchase_refused", "purchase_mismatch", "purchase_refund_partial", "purchase_dispute_won", "purchase_card_detached", "purchase_closed_refunded"},
+			computeAlarmWarnRule("compute-abuse-hold-enclaves", []string{"abuse_hold_listener"},
+				"a network held for abuse still had enclaves running when the hold's command answered",
+				"the hold stands and the compute block goes on stopping them: read its log for the provider that does not take the stop, and run the hold's command again until it answers stopped",
+			),
+			computeAlarmWarnRule("compute-sales-unheard", []string{"sales_questions"},
+				"a broker does not hear the questions whether a network may buy compute credit",
+				"where no other broker answers, credit, compute plans and pay as you go read \"Not on sale right now\" for everybody: the broker's log says why Redis refused its subscription; the broker asks for it only at its start, so repair Redis and restart it",
+			),
+			computeAlarmWarnRule("compute-purchase-review", []string{"purchase_flagged", "purchase_refused", "purchase_mismatch", "purchase_refund_partial", "purchase_dispute_won", "purchase_card_detached", "purchase_closed_refunded", "paygo_setup_unused"},
 				"a purchase of compute credit waits for a person's review",
-				"api's log names the kind: settle a partial refund or a dispute won with an adjustment, review a flagged store purchase or a refused payer, and find what made a payment no checkout of ours made; a detached card or a closed network's refund needs nothing more",
+				"api's log names the kind: settle a partial refund or a dispute won with an adjustment, review a flagged store purchase or a refused payer, and find what made a payment no checkout of ours made; a detached card, a closed network's refund or a pay as you go setup that came too late needs nothing more",
 			),
 			computeAlarmWarnRule("compute-broker-route-fault", []string{"refusal_code", "hijack_route", "stream_route", "stream_deadline"},
 				"a broker route answered in a way its row does not allow and was refused",

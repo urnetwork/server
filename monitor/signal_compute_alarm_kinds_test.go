@@ -35,10 +35,10 @@ type computeAlarmWithoutRule struct {
 
 var computeAlarmsWithoutRule = map[string]*computeAlarmWithoutRule{
 	"search_screen_stale":      {reason: "the lists' age gauge pages as compute-search-screen-stale"},
+	"search_float_low":         {reason: "the payer float's gauges page as compute-search-float-low, at the same $25"},
 	"search_signer_day_check":  {reason: "the unbalanced day's gauge pages as compute-search-unattributed"},
 	"search_unattributed":      {reason: "the day's gauges page as compute-search-unattributed"},
 	"search_day_gap":           {reason: "the day's gauges page as compute-search-unattributed"},
-	"abuse_hold_listener":      {reason: "no process registers a listener of abuse holds", uninstalled: "RegisterComputeAbuseHoldListener"},
 	"direct_usd_topup":         {reason: "no process installs Partner P's dollar account", uninstalled: "NewComputeDirectUsdTopUpJob"},
 	"direct_usd_uncredited":    {reason: "no process installs Partner P's dollar account", uninstalled: "NewComputeDirectUsdTopUpJob"},
 	"direct_usd_credit_short":  {reason: "no process installs Partner P's dollar account", uninstalled: "NewComputeDirectUsdTopUpJob"},
@@ -132,7 +132,7 @@ func TestEveryComputeAlarmKindHasItsRule(t *testing.T) {
 	selector := regexp.MustCompile(computeMetricAlarms + `\{[^}]*kind=~"([^"]+)"`)
 	for _, family := range computeTestFamilies() {
 		for _, rule := range family.rules {
-			for _, expression := range rule.expressions("synthetic", settings) {
+			for _, expression := range computeTestExpressions(t, family, rule, settings) {
 				// a count names its selector at the window's end and at its start: one reading of the kinds
 				read := map[string]bool{}
 				for _, match := range selector.FindAllStringSubmatch(expression, -1) {
@@ -204,11 +204,14 @@ func TestComputeAlarmsReachTheirClass(t *testing.T) {
 		{family: computeFamilyLedger, class: "compute-suspend-missed", kinds: []string{"suspend_listener"}, pages: true},
 		{family: computeFamilyLedger, class: "compute-notice-unowed", kinds: []string{"notice_unowed"}, pages: true},
 		{family: computeFamilyLedger, class: "compute-abuse-hold-unprojected", kinds: []string{"abuse_hold_projection"}},
+		{family: computeFamilyLedger, class: "compute-abuse-hold-enclaves", kinds: []string{"abuse_hold_listener"}},
+		{family: computeFamilyLedger, class: "compute-sales-unheard", kinds: []string{"sales_questions"}},
 		{family: computeFamilyLedger, class: "compute-purchase-review", kinds: []string{
 			"purchase_flagged", "purchase_refused", "purchase_mismatch", "purchase_refund_partial", "purchase_dispute_won",
-			"purchase_card_detached", "purchase_closed_refunded",
+			"purchase_card_detached", "purchase_closed_refunded", "paygo_setup_unused",
 		}},
 		{family: computeFamilyLedger, class: "compute-broker-route-fault", kinds: []string{"refusal_code", "hijack_route", "stream_route", "stream_deadline"}},
+		{family: computeFamilyProviders, class: "compute-chutes-uncounted", kinds: []string{"chutes_usage"}},
 		{family: computeFamilyProviders, class: "compute-dispute-day", kinds: []string{"dispute_page"}, pages: true},
 		{family: computeFamilyProviders, class: "compute-provider-balance-unpaged", kinds: []string{"compute_provider_balance"}, pages: true},
 		{family: computeFamilyEnclaves, class: "compute-enclave-room-unknown", kinds: []string{"enclave_room_unknown"}, pages: true},
