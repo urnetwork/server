@@ -93,10 +93,6 @@ func TestEveryYamlDecodeHasAnErrorThatWasLookedAt(t *testing.T) {
 			if name == "third_party" || path != ".." && strings.HasPrefix(entry.Name(), ".") {
 				return fs.SkipDir
 			}
-			// a finished tool, which leaves the module
-			if name == "connect/sim-latency" {
-				return fs.SkipDir
-			}
 			return nil
 		}
 		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
