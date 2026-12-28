@@ -309,7 +309,7 @@ class Build:
         # Its file is named ur in every build: ur knows its own steps in a harness's files, and git's helper finds it, by
         # that name.
         return self.compile("/".join(filter(None, [table, "ur"])), self.paths["sidecar"] / "cli", "build",
-                            f"-ldflags={LINK_FLAGS}", ".", overlay=self.overlay(table))
+                            f"-ldflags={LINK_FLAGS}", "./ur", overlay=self.overlay(table))
 
     def release_command_line(self, table):
         """The `ur` a test stamps into any release of its own. Sidecar's releaseur builds it for the worker, and itself

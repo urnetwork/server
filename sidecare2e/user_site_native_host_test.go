@@ -9,7 +9,7 @@
 // D-SDK-30) and extension/src has no fill, so what holds here is that the extension gets no secret at all.
 // TestE2eUserSite4Fill names what is missing.
 //
-// A release supplies the extension's ids (native_host_ids.json), and none is set in this tree. UR_SITE4_UR names a `ur`
+// A release supplies the extension's ids (nativehost/ids.json), and none is set in this tree. UR_SITE4_UR names a `ur`
 // built with the test's (testdata/native_host/build.sh).
 
 package sidecare2e
