@@ -47,16 +47,16 @@ func exportHome13(ctx context.Context, t testing.TB, native *userVariantNative, 
 	}
 }
 
-// Signs the device out at its terminal. The question says what goes and how to save it first, and a no leaves all of it: the
-// export is made again from what is there.
-func signsHome13Out(ctx context.Context, t testing.TB, closing *caseClose, native *userVariantNative, disk string) {
+// Signs the device out at its terminal. The question says whose word the removal is, by says, what goes, who else used it and how
+// to save it first, and a no leaves all of it: the export is made again from what is there.
+func signsHome13Out(ctx context.Context, t testing.TB, closing *caseClose, native *userVariantNative, disk string, says ...string) {
 	t.Helper()
 	const question = "delete the storage on this device for good? [y/N] "
 	leaving := native.Terminal(ctx, t, "logout")
 	asked := leaving.Await(question)
 	closing.Screens().Showed(native.Name, "ur logout", asked)
-	closing.Screens().Says(native.Name, "ur logout", "was removed from your network and still has the storage it kept", "Signing out deletes it for good",
-		"To save it first: ur storage export <dir>")
+	closing.Screens().Says(native.Name, "ur logout", append([]string{"Others used the storage on this device too, and what they saved only here is deleted with it",
+		"Signing out deletes it for good", "To save it first: ur storage export <dir>"}, says...)...)
 	leaving.Answer("no")
 	if words := leaving.Finish(); !strings.Contains(words, "nothing changed") {
 		t.Fatalf("a no to the sign-out of the %s says %q", native.Name, words)
@@ -205,7 +205,7 @@ func TestE2eUserHome13(t *testing.T) {
 		saveFeatNote(ctx, t, laptop.app, notes, third)
 
 		// 4. The NAS goes on having its storage until her yes, and comes in as a new device.
-		signsHome13Out(ctx, t, closing, nas, disk)
+		signsHome13Out(ctx, t, closing, nas, disk, "This device was removed from your network and still has the storage it kept", phoneIdentity.SidecarId.String())
 		again := returnsHome13(ctx, t, world, nas, laptop)
 		notes.awaitOpen(ctx, t, again, "note.txt", third)
 
@@ -229,8 +229,8 @@ func TestE2eUserHome13(t *testing.T) {
 }
 
 // An app on a device of hostClass, "" for a phone, where a silent holder is lost after seconds and not after five minutes, and
-// a copy is looked at as often.
-func openHome13App(hostClass string) func(t testing.TB, device *userSdkPhone) *sdk.Sidecar {
+// a copy is looked at as often. clock is the one of a store's log that it has itself, nil for real time.
+func openHome13App(hostClass string, clock *caseWorldClock) func(t testing.TB, device *userSdkPhone) *sdk.Sidecar {
 	return func(t testing.TB, device *userSdkPhone) *sdk.Sidecar {
 		t.Helper()
 		if hostClass != "" {
@@ -240,12 +240,114 @@ func openHome13App(hostClass string) func(t testing.TB, device *userSdkPhone) *s
 		copies.SilentTime, copies.LookInterval, copies.TakeInterval = 10*time.Second, 2*time.Second, time.Second
 		copies.AskInterval, copies.AskOtherInterval, copies.RetryInterval = 2*time.Second, 2*time.Second, 5*time.Second
 		app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, device.space, device.keyStore, device.presence, device.settings,
-			func(core *sidecar.SidecarSettings) { core.Storage.SetStorageCopiesForTest(copies) })
+			func(core *sidecar.SidecarSettings) {
+				core.Storage.SetStorageCopiesForTest(copies)
+				if clock != nil {
+					core.Storage.SetLogClockForTest(clock)
+				}
+			})
 		if err != nil {
 			t.Fatalf("open the app: %v", err)
 		}
 		hearCaseApp(t, app)
 		return app
+	}
+}
+
+// Opens the device's closed app again, by the world's way to open one.
+func reopensHome13(ctx context.Context, t testing.TB, world *userVariantWorld, device *userSdkPhone) {
+	t.Helper()
+	device.app = world.Settings.OpenApp(t, device)
+	s12SdkResult(ctx, t, "unlock the app", func(callback sdk.SidecarResultCallback) { device.app.Unlock("", callback) })
+	awaitUserSdkState(ctx, t, device.app, sidecar.SidecarStateOnline, "")
+}
+
+// Restores the export on disk on a new laptop, as somebody who thinks that every device of theirs is gone, while the one that has
+// the storage by now, holderId, is off. The export lists that device and names another as the storage's. At the end the page asks
+// about it, and the person still has it: nothing changes.
+func asksHome13(ctx context.Context, t testing.TB, world *userVariantWorld, clock *caseWorldClock, account *sdk.Api, disk string, words []byte, holderId sidecar.Id) {
+	t.Helper()
+	others, open := world.Phone, world.Settings.OpenApp
+	world.Settings.OpenApp = openHome13App("", clock)
+	defer func() { world.Phone, world.Settings.OpenApp = others, open }()
+	laptop := world.NewPhone(ctx, t)
+	enrollUserSdkPhone(ctx, t, laptop)
+	var page *sdk.SidecarStorageRestoreViewController
+	var shown *sdk.SidecarStorageRestoreSnapshot
+	defer func() {
+		if page != nil {
+			page.Close()
+		}
+		if t.Failed() && shown != nil {
+			t.Logf("the restore shows %+v, read as %+v, the export %+v, the question %+v", shown, shown.Read, shown.Export, shown.OtherHolder)
+		}
+	}()
+	// step runs every second while nothing else of the page does
+	await := func(what string, step func() bool) {
+		t.Helper()
+		awaitPassiveVaultEveryT3(t, ctx, 4*time.Minute, time.Second, what, func(context.Context) (bool, error) {
+			shown = page.GetSnapshot()
+			if shown.ActId == sdk.SidecarStorageRestoreActNone && step() {
+				return true, nil
+			}
+			page.Refresh()
+			return false, nil
+		})
+	}
+	page = laptop.app.OpenStorageRestoreViewController(account)
+	page.Start()
+	await("the new laptop to offer a restore", func() bool { return shown.StateId == sdk.SidecarStorageRestoreReady })
+	page.Check(disk)
+	await("the export to be read", func() bool { return shown.Export != nil })
+	lists := false
+	for i := range shown.Export.Devices.Len() {
+		lists = lists || shown.Export.Devices.Get(i).SidecarId == holderId.String()
+	}
+	if !lists || !shown.Export.HasCode || !shown.Export.HasRoom {
+		t.Fatalf("the export doesn't list the device that has the storage by now, or can't be restored: %+v", shown.Export)
+	}
+	// connect may still list the device that just went off, and then it says so: she tries again
+	await("the restore to begin", func() bool {
+		if shown.StateId == sdk.SidecarStorageRestoreWaiting {
+			return true
+		}
+		if shown.StateId == sdk.SidecarStorageRestoreReady && !page.Restore(string(words)) ||
+			shown.StateId == sdk.SidecarStorageRestoreUnfiled && !page.GoOn(string(words)) {
+			t.Fatal("the page takes the words for none")
+		}
+		return false
+	})
+	admitsAt := time.UnixMilli(shown.AdmitsAtMillis)
+	page.Close()
+	clock.advanceTo(admitsAt.Add(time.Minute))
+	if err := laptop.app.CloseAndWait(ctx); err != nil {
+		t.Fatalf("close the new laptop's app: %v", err)
+	}
+	reopensHome13(ctx, t, world, laptop)
+	page = laptop.app.OpenStorageRestoreViewController(account)
+	page.Start()
+	await("the new laptop to be let in", func() bool { return shown.StateId == sdk.SidecarStorageRestoreAdmitted })
+	await("the question about the device that has the storage by now", func() bool {
+		if shown.OtherHolder != nil {
+			return true
+		}
+		if shown.ErrorId != sdk.SidecarStorageRestoreErrorOtherHolder && !page.GoOn(string(words)) {
+			t.Fatal("the page takes the words for none")
+		}
+		return false
+	})
+	if shown.OtherHolder.Key != holderId.String() {
+		t.Fatalf("the restore asks about %+v, not %s", shown.OtherHolder, holderId)
+	}
+	page.CancelHolderLost()
+	await("the question to close", func() bool { return shown.OtherHolder == nil })
+	if shown.StateId != sdk.SidecarStorageRestoreAdmitted {
+		t.Fatalf("after a no the restore stands at %q", shown.StateId)
+	}
+	page.Close()
+	page = nil
+	if err := laptop.app.CloseAndWait(ctx); err != nil {
+		t.Fatalf("close the new laptop's app: %v", err)
 	}
 }
 
@@ -273,26 +375,31 @@ func refusedHome13(ctx context.Context, t testing.TB, world *userVariantWorld, n
 
 // HOME-13's other way out of a network. Sam's NAS dies with the network's storage, of which her computer keeps a full copy. On her
 // phone she lets the copy take its place, and goes on there. Then the NAS runs again. Its own log knows nothing of its removal, and
-// our servers refuse its sign-in. That word alone deletes nothing: the NAS still has its storage, and exports it. It asks her now
-// before it signs out, though its log names the devices that used it, and comes in as a new device that opens what she
-// wrote meanwhile.
+// our servers refuse its sign-in. That word alone deletes nothing: the NAS still has its storage, and exports it. With the computer
+// off, that export and her 12 words on a new laptop don't become a second storage: the restore asks about the computer, and signs
+// nobody out before her answer. The NAS asks her too before it signs out, names the devices that used it and whose word its
+// removal is, and comes in as a new device that opens what she wrote meanwhile.
 func TestE2eUserHome13LostHolder(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-13", userVariantStore)
 	closing := newCaseClose(t, "HOME-13", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
+		clock := newCaseWorldClock(t, nil)
 		settings := DefaultUserVariantSettings(run.Variant)
 		settings.Laptop = false
-		settings.OpenApp = openHome13App("")
+		settings.OpenApp = openHome13App("", nil)
 		settings.Configure = append(settings.Configure, closing.join)
 		world := newUserVariantWorld(t, settings)
-		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
+		ctx, cancel := world.World.StepContext(t.Context(), 14*time.Minute)
 		defer cancel()
 
 		// 1. The notes are on the NAS, and her computer keeps a full copy.
 		nas, phone := world.Nas, world.Phone
-		world.Settings.OpenApp = openHome13App(sdk.SidecarHostClassDesktop)
+		world.Settings.OpenApp = openHome13App(sdk.SidecarHostClassDesktop, nil)
 		computer := world.AddPhone(ctx, t)
+		words := readUserStart5PrivateBindingInput(ctx, t, phone.app)
+		defer clear(words)
+		world.World.T3().Net().Capture().Forbid("recovery words", words)
 		notes := newFeatNotes(ctx, t, world, run, phone.app, privacy.Capture.CanaryText("the notes' name"))
 		first := privacy.Capture.CanaryText("the first note") + "\n"
 		saveFeatNote(ctx, t, phone.app, notes, first)
@@ -377,24 +484,38 @@ func TestE2eUserHome13LostHolder(t *testing.T) {
 		awaitHome13SignedOut(ctx, t, nas)
 		exportHome13(ctx, t, nas, disk, true)
 
-		// 4. Her yes, and a new device.
-		signsHome13Out(ctx, t, closing, nas, disk)
+		// 4. The computer is off, and she takes it for lost. The export restores nothing before her word on that computer, which she
+		// still has: it and the phone are signed in as before, and the storage goes on there.
+		computerIdentity := computer.app.Core().Identity()
+		expectHome4Away(t, closing, "computer", computerIdentity.ClientId)
+		if err := computer.app.CloseAndWait(ctx); err != nil {
+			t.Fatalf("turn the computer off: %v", err)
+		}
+		asksHome13(ctx, t, world, clock, account, disk, words, computerId)
+		reopensHome13(ctx, t, world, computer)
+		third := privacy.Capture.CanaryText("the note after the question") + "\n"
+		saveFeatNote(ctx, t, phone.app, notes, third)
+		notes.awaitOpen(ctx, t, computer.app, "note.txt", third)
+
+		// 5. Her yes, and a new device.
+		signsHome13Out(ctx, t, closing, nas, disk, "URnetwork says that this device was removed from your network. Its own records don't say so.",
+			phone.app.Core().Identity().SidecarId.String(), computerId.String())
 		again := returnsHome13(ctx, t, world, nas, computer)
-		notes.awaitOpen(ctx, t, again, "note.txt", second)
+		notes.awaitOpen(ctx, t, again, "note.txt", third)
 
 		requireUserHome5Local(ctx, t, world)
 		privacy.Capture.AddDirectory(sidecartest.PrivacyClassExport, disk)
 		privacy.Check(ctx, t)
-		notes.shows(ctx, t, closing, "phone", phone.app, "note.txt", second)
+		notes.shows(ctx, t, closing, "phone", phone.app, "note.txt", third)
 		core := phone.app.Core()
 		closing.expect(&caseNetwork{
 			network: world.Network, client: core.ConfigFollower().Client(), community: true,
 			// the copy is named, and in the NAS's place the computer once more, with the end of what the NAS was
-			statements: []string{"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "repo_create by phone", "indexer_set by phone",
+			statements: []string{"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "recovery_bind by phone", "repo_create by phone", "indexer_set by phone",
 				"indexer_set by phone", "indexer_set by phone", "sidecar_revoke by phone", "sidecar_admit by computer"},
 			deviceNames: map[sidecar.Id]string{oldId: "nas", core.Identity().SidecarId: "phone", computerId: "computer", nas.Binding.SidecarId: "nas again"},
 			files: []*caseRepoFile{{repo: core.EvsClient().Repo(sidecar.Id(notes.repoId.Bytes())), path: "note.txt", versions: []*caseFileWrite{
-				{deviceName: "phone", byteCount: len(first)}, {deviceName: "phone", byteCount: len(second)},
+				{deviceName: "phone", byteCount: len(first)}, {deviceName: "phone", byteCount: len(second)}, {deviceName: "phone", byteCount: len(third)},
 			}}},
 		})
 		closing.finish(ctx, t)
