@@ -145,7 +145,7 @@ func readStorageHolderForAuthKey(ctx context.Context, networkId server.Id, calle
 		if 0 < len(readRemoveClientSignedActiveClientIdsInTx(ctx, tx, networkId, holderIds)) {
 			other = &holder.sidecarId
 		}
-	})
+	}, server.TxReadCommitted) // as in the removal: a holder written while this waited for the lock is read
 	return
 }
 
