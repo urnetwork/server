@@ -150,7 +150,7 @@ func TestE2eUserStart6Removed(t *testing.T) {
 
 		place.mark()
 		laptop.unit(ctx, t, "start")
-		laptop.unlockWith(ctx, t, 0, userStart6OldPass)
+		laptop.Unlock(ctx, t)
 		removed := ""
 		screen := laptop.awaitStatus(ctx, t, "that the laptop was removed", func(screen string) bool {
 			for _, words := range []string{"revoked (signed)", "unenrolled (refused)"} {
@@ -229,7 +229,7 @@ func TestE2eUserStart6OtherHardware(t *testing.T) {
 		laptop.unit(ctx, t, "stop")
 		laptop.copyOut(ctx, t, backup, ".")
 		laptop.unit(ctx, t, "start")
-		laptop.unlockWith(ctx, t, 0, userStart6OldPass)
+		laptop.Unlock(ctx, t)
 		laptop.AwaitStorage(ctx, t, place.mode)
 
 		on := &userStart6Laptop{userOffComputer: place.world.LayOut(t, "new laptop", computetest.FakeInstallByScript, nil), address: laptop.address}
@@ -240,7 +240,7 @@ func TestE2eUserStart6OtherHardware(t *testing.T) {
 		on.copyIn(ctx, t, backup, ".")
 		on.Do(ctx, t, 0, "ur", "install-daemon")
 		on.unit(ctx, t, "start")
-		on.unlockWith(ctx, t, 0, userStart6OldPass)
+		on.Unlock(ctx, t)
 		on.AwaitState(ctx, t, sidecar.SidecarStateUnenrolled, "")
 		on.requireRefused(ctx, t, "the restored laptop", "ur", "evs", "log", place.repo.RepoId().String(), userStart6SharedPath)
 
@@ -266,7 +266,7 @@ func TestE2eUserStart6OtherHardware(t *testing.T) {
 		// the old laptop is no device of the network's any more, and what it writes goes nowhere
 		place.mark()
 		laptop.unit(ctx, t, "restart")
-		laptop.unlockWith(ctx, t, 0, userStart6OldPass)
+		laptop.Unlock(ctx, t)
 		laptop.AwaitState(ctx, t, sidecar.SidecarStateUnenrolled, sidecar.SidecarReasonRefused)
 		laptop.commit(ctx, t, "late.txt", "Written on the old laptop\n", "Write on the old laptop")
 		late, err := laptop.Run(ctx, &computer.Command{Argv: []string{"git", "-C", laptop.notes, "push", "origin", "main"}, Env: laptop.Env})
