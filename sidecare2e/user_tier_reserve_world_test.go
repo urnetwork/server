@@ -93,6 +93,8 @@ type tierReserveWorld struct {
 	storedCount *computetest.FakeStoredCount
 	hourCount   uint64
 	outageHour  uint64
+	// Has every plan include its storage again.
+	restoreIncluded func()
 }
 
 // Opens the SDK's world with the compute routes mounted, and the ledger's jobs on the case's price. Its caller closes
@@ -127,11 +129,15 @@ func newTierReserveWorld(t testing.TB, args *tierReserveArgs) *tierReserveWorld 
 		t.Fatalf("prepare taskworker's EVS jobs: %v", err)
 	}
 	world.jobs = jobs
+	// a plan's own storage comes before the credit (owner decision 1341): with nothing included, as here, the credit
+	// pays for every byte and reserves for it
+	world.restoreIncluded = model.Testing_SetNetworkStorageIncluded(0, 0)
 	return world
 }
 
 // Ends what stands beside the ledger's world.
 func (self *tierReserveWorld) release() {
+	self.restoreIncluded()
 	self.jobs.close()
 	self.space.Close()
 }
