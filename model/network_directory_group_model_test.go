@@ -22,20 +22,24 @@ type testDirectoryGroups struct {
 	now       time.Time
 }
 
-func newTestDirectoryGroups(t testing.TB) *testDirectoryGroups {
+// A team with its IdP at a domain of its own: no two teams hold one (§7.6).
+func newTestDirectoryGroups(t testing.TB, domain string) *testDirectoryGroups {
 	t.Helper()
 	self := &testDirectoryGroups{t: t, ctx: t.Context(), now: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}
 	self.networkId, _ = newTestSignInTeam(t, self.ctx, false)
-	testWriteTeamDomain(self.ctx, self.networkId, "team.example")
-	self.idp = &NetworkIdp{IdpId: server.NewId(), NetworkId: self.networkId, Issuer: "https://idp.example", ClientId: "c", ClientAuth: NetworkIdpClientAuthClientSecret}
+	testWriteTeamDomain(self.ctx, self.networkId, domain)
+	self.idp = GetNetworkIdp(self.ctx, testSsoRequiredIdp(self.ctx, self.networkId))
 	return self
 }
 
+// A member with an account of their own, linked at the team's IdP.
 func (self *testDirectoryGroups) member(email string, pending bool) *NetworkMember {
+	userId := server.NewId()
+	Testing_CreateNetwork(self.ctx, server.NewId(), "person-"+userId.String(), userId)
 	var member *NetworkMember
 	server.Tx(self.ctx, func(tx server.PgTx) {
 		var err error
-		member, err = AddNetworkMemberInTx(self.ctx, tx, &AddNetworkMemberArgs{NetworkId: self.networkId, UserId: server.NewId(), Email: &email, Role: NetworkMemberRoleMember, Pending: pending})
+		member, err = AddNetworkMemberInTx(self.ctx, tx, &AddNetworkMemberArgs{NetworkId: self.networkId, UserId: userId, Email: &email, Role: NetworkMemberRoleMember, Pending: pending})
 		server.Raise(err)
 		server.Raise(LinkIdpIdentityInTx(self.ctx, tx, self.idp.IdpId, email, member.UserId))
 	})
@@ -98,7 +102,7 @@ func (self *testDirectoryGroups) syncOn(on bool) {
 // A sign-in says the groups of its own person: who is in one, who left one, and nothing where the token doesn't tell.
 func TestDirectoryGroupsOfSignIns(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		self := newTestDirectoryGroups(t)
+		self := newTestDirectoryGroups(t, "team.example")
 		self.member("ana@team.example", false)
 		self.member("ben@team.example", false)
 		self.member("wait@team.example", true)
@@ -129,7 +133,7 @@ func TestDirectoryGroupsOfSignIns(t *testing.T) {
 		connect.AssertEqual(t, self.group("ops").GroupId, groupId)
 
 		// another team reads none of them
-		other := newTestDirectoryGroups(t)
+		other := newTestDirectoryGroups(t, "other-team.example")
 		connect.AssertEqual(t, len(other.read(nil, 200).Groups), 0)
 
 		// a page at a time, in order
@@ -154,7 +158,7 @@ func TestDirectoryGroupsOfSignIns(t *testing.T) {
 // is off answers none.
 func TestDirectoryGroupsOfTheSync(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		self := newTestDirectoryGroups(t)
+		self := newTestDirectoryGroups(t, "team.example")
 		ana := self.member("ana@team.example", false)
 		self.signIn("ana@team.example", []string{"0a1b", "ops"})
 		byExternalId, byName := self.group("0a1b").GroupId, self.group("ops").GroupId
@@ -235,7 +239,7 @@ func TestDirectoryGroupsOfTheSync(t *testing.T) {
 // The team goes, and nothing of its groups stays.
 func TestDirectoryGroupsGoWithTheTeam(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		self := newTestDirectoryGroups(t)
+		self := newTestDirectoryGroups(t, "team.example")
 		self.member("ana@team.example", false)
 		self.signIn("ana@team.example", []string{"ops"})
 		server.Tx(self.ctx, func(tx server.PgTx) {
