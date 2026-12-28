@@ -313,7 +313,7 @@ func TestE2eUserScrub15Program(t *testing.T) {
 		laptop := newUserReviewTerminal(t, ctx, directory, "laptop", core)
 		laptop.serve(t, append(sidecar.RedactionsDaemonMethods(func(context.Context, *sidecar.DaemonCall) bool { return false }), sidecar.DaemonSidecarEnrollmentMethod()))
 		jwt := session.NewByJwt(shares.network.NetworkId, shares.network.OwnerUserId, "dana", false, false).Testing_Sign()
-		app := openUserScrubApp(ctx, t, shares.space.GetApi(), jwt, core, directory, "laptop")
+		app := openUserScrubApp(ctx, t, shares.space, jwt, core, directory, "laptop")
 		raw, err := app.Redactions().Preview([]byte(userScrub15Phrase))
 		if err != nil {
 			t.Fatalf("preview the redaction: %v", err)
