@@ -742,7 +742,7 @@ func AuthorizeHandler(w http.ResponseWriter, r *http.Request) {
 	if authorizationRequest.ClientId == UrcliClientId {
 		// ur-cli: the sign-in's own time, which must be fresh, and the receipt of
 		// the consent that showed this command and its code
-		teamIdp, idpErr := byJwt.AuthenticatedWithTeamIdp(clientSession.Ctx)
+		teamIdp, idpErr := byJwt.GivenByTeamIdp(clientSession.Ctx)
 		if idpErr != nil {
 			writeOauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "Please try again.")
 			return
@@ -967,7 +967,7 @@ func DeviceApproveHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	byJwt := clientSession.ByJwt
-	teamIdp, err := byJwt.AuthenticatedWithTeamIdp(clientSession.Ctx)
+	teamIdp, err := byJwt.GivenByTeamIdp(clientSession.Ctx)
 	if err != nil {
 		writeOauthError(w, http.StatusServiceUnavailable, "temporarily_unavailable", "Please try again.")
 		return

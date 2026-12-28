@@ -121,8 +121,8 @@ var proSidecarEveryTier = []NetworkTier{NetworkTierFree, NetworkTierPro, Network
 // What a key reads when pro.yml gives it nothing usable.
 func proSidecarUnusableReading(limitKey string) int64 {
 	switch limitKey {
-	case "sidecar_clients":
-		// it limits nothing any more, whatever the file says (owner decision 1515)
+	case "sidecar_clients", "top_level_client_limit":
+		// they limit nothing any more, whatever the file says (owner decisions 1515, 1530)
 		return -1
 	case "evs_closure_bytes_floor", "evs_closure_bytes_per_day":
 		return 1088 * Kib
@@ -655,7 +655,7 @@ sidecar_abuse: {evs_closure_bytes_floor: 4mib}
 	connect.AssertEqual(t, 4*Mib, c.TierFor(NetworkTierTeam).Sidecar.Limit("evs_closure_bytes_floor"))
 }
 
-// §20.4's Team prices as owner decision 922 has them, and the older name of the included seats' month beside them.
+// §20.4's Team prices as owner decision 922 has them. The older name of the first seats' month sells nothing.
 func TestProTeamSeatPricesParse(t *testing.T) {
 	c := parseProSidecarYml("team: {price_usd: {seats: 10, seats_year: 80, seat: 10, seat_year: 80}, included_seats: 3}")
 	connect.AssertEqual(t, 10.0, c.Team.PriceBaseUsd)
@@ -665,8 +665,9 @@ func TestProTeamSeatPricesParse(t *testing.T) {
 	connect.AssertEqual(t, int64(3), c.Team.IncludedSeats)
 
 	c = parseProSidecarYml("team: {price_usd: {base: 100, seat: 20}}")
-	connect.AssertEqual(t, 100.0, c.Team.PriceBaseUsd)
+	connect.AssertEqual(t, 0.0, c.Team.PriceBaseUsd)
 	connect.AssertEqual(t, 0.0, c.Team.PriceBaseYearUsd)
+	connect.AssertEqual(t, 20.0, c.Team.PriceSeatUsd)
 
 	// a value that is no price is none, and never falls back to the older name
 	c = parseProSidecarYml("team: {price_usd: {seats: free, base: 100}}")

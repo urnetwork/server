@@ -233,6 +233,8 @@ func TestConfigLogErrorsAnswerTheirStatusAndTip(t *testing.T) {
 // I-12: a gate's path, a rows-only verifier applying the log as the store holds it, takes no Postgres
 // connection: the tripwire counts none across reads and applies.
 func TestTheGatePathTakesNoPostgres(t *testing.T) {
+	// what writes the log reads there whether the log went home
+	server.DefaultTestEnv().Start(t)
 	cluster := testConfigLogFakeCluster(t)
 	world := sidecartest.NewConfigLogSuiteWorld(t.Context(), cluster)
 	settings := DefaultConfigLogSettings()

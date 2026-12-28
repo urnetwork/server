@@ -2801,30 +2801,16 @@ func StripeCreatePaymentIntent(
 		return refused(refusal), nil
 	}
 
-	// check if user has a stripe customer id
-	stripeCustomerId, _ := model.GetStripeCustomer(session)
-
 	stripeApi := stripeClient()
 
-	if stripeCustomerId == nil {
-		// create a new stripe customer
-		params := &stripe.CustomerParams{}
-		// every object this request makes carries a key of its own, derived
-		// from the request's: a run again under the request's key gets the
-		// same objects (provider_idempotency.go)
-		stripeSetIdempotencyKey(session.Ctx, params, "customer")
-		result, err := stripeApi.Customers.New(params)
-		if err != nil {
-			return startFailed("create the stripe customer", err), nil
-		}
-
-		err = model.CreateStripeCustomer(result.ID, session)
-		if err != nil {
-			return startFailed("save the stripe customer", err), nil
-		}
-
-		stripeCustomerId = &result.ID
+	// the network's one customer, whatever request or purchase path made it. Every other object this request makes
+	// carries a key of its own, derived from the request's: a run again under the request's key gets the same objects
+	// (provider_idempotency.go)
+	customerId, err := stripeCustomerIdForSession(session)
+	if err != nil {
+		return startFailed("get or create the stripe customer", err), nil
 	}
+	stripeCustomerId := &customerId
 
 	ekparams := &stripe.EphemeralKeyParams{
 		Customer:      stripeCustomerId,

@@ -158,6 +158,10 @@ func TestTeamCheckoutGivenAgainAfterALostAnswerIsInTheAdminLog(t *testing.T) {
 		connect.AssertEqual(t, len(env.postedCheckoutForms()), 1)
 		requireTeamCheckoutEvents(t, ctx, clientSession, 0)
 
+		// Stripe answers every listing again
+		env.stateLock.Lock()
+		env.afterCheckoutList = nil
+		env.stateLock.Unlock()
 		refuseLists(false)
 		var givenId string
 		for range 2 {

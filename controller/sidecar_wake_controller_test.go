@@ -29,7 +29,7 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
-// One network's bound devices and the rows the test says its verified state holds.
+// One network's bound devices and the rows the test says its verified state holds, its log at our servers.
 type sidecarWakeTestNet struct {
 	t           testing.TB
 	ctx         context.Context
@@ -42,6 +42,7 @@ func newSidecarWakeTestNet(t testing.TB, ctx context.Context) *sidecarWakeTestNe
 	t.Helper()
 	networkId, userId := server.NewId(), server.NewId()
 	model.Testing_CreateNetwork(ctx, networkId, "sidecar-wake-"+networkId.String(), userId)
+	holdTestNetworkLog(t, ctx, networkId)
 	self := &sidecarWakeTestNet{
 		t:           t,
 		ctx:         ctx,

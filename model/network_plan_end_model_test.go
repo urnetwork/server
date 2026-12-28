@@ -23,10 +23,13 @@ type testingPlanEnd struct {
 	unpaidTime  *time.Time
 }
 
-// One run at now whose market answers reason, then the network's row, nil for none.
+// One run at now whose market answers reason for the network and nothing for another, then its row, nil for none.
 func testingPlanEndAfterPass(t testing.TB, ctx context.Context, now time.Time, networkId server.Id, reason string) (end *testingPlanEnd) {
 	t.Helper()
-	_, err := RunNetworkPlanEndPass(ctx, now, nil, nil, func(ctx context.Context, networkId server.Id) (string, error) {
+	_, err := RunNetworkPlanEndPass(ctx, now, nil, nil, func(ctx context.Context, askedId server.Id) (string, error) {
+		if askedId != networkId {
+			return "", nil
+		}
 		return reason, nil
 	})
 	connect.AssertEqual(t, err, nil)

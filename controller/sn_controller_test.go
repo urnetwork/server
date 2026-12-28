@@ -294,9 +294,16 @@ func TestSnSetWalletAsksForTheColdkeysDoubleKey(t *testing.T) {
 			return doubleKey
 		}
 		blockchain := model.TAO.String()
-		// a wallet_auth over a fresh challenge, beside doubleKey's signature where it is given
+		// a wallet_auth over a fresh challenge, beside doubleKey's signature where it is given: a sign-in's, or a payout
+		// wallet's once a network has it
+		var payoutNetworkId *server.Id
 		walletAuth := func(doubleKey *bridge.SigningKey) *model.WalletAuthArgs {
-			challenge := model.CreateWalletAuthChallenge(model.WalletAuthChallengeArgs{WalletAddress: &coldkey, Blockchain: &blockchain}, ctx)
+			challengeArgs := model.WalletAuthChallengeArgs{WalletAddress: &coldkey, Blockchain: &blockchain}
+			if payoutNetworkId != nil {
+				purpose := model.WalletAuthChallengePurposeSnWallet
+				challengeArgs.Purpose, challengeArgs.NetworkId = &purpose, payoutNetworkId
+			}
+			challenge := model.CreateWalletAuthChallenge(challengeArgs, ctx)
 			if challenge.Error != nil {
 				t.Fatalf("challenge: %s", challenge.Error.Message)
 			}
@@ -320,6 +327,7 @@ func TestSnSetWalletAsksForTheColdkeysDoubleKey(t *testing.T) {
 		}
 
 		networkId := created.Network.NetworkId
+		payoutNetworkId = &networkId
 		clientSession := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: networkId, UserId: server.NewId()})
 		setWallet := func(signed *model.WalletAuthArgs) *SnSetWalletResult {
 			result, err := SnSetWallet(&SnSetWalletArgs{ColdkeySs58: coldkey, Signature: signed.Signature, Message: signed.Message,
