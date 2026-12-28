@@ -78,6 +78,10 @@ func TestSidecarSyncCoreNamesAMembersWaitingDevice(t *testing.T) {
 		ctx := context.Background()
 		networkId, root := newAdminRefusedClaimNetwork(t, ctx, "waiting-device", session.ByJwt{})
 		userId := root.ByJwt.UserId
+		// a free network keeps its own log (owner decision 1493), but one whose log api holds already
+		if err := model.Testing_HoldNetworkLog(ctx, networkId); err != nil {
+			t.Fatal(err)
+		}
 		phoneKeys, phoneSession := newBoundAppSidecarForTest(t, ctx, root, "phone")
 
 		world := sidecartest.NewConfigLogSuiteWorldFor(ctx, nil, sidecar.Id(networkId), sidecar.Id(userId), sidecar.Id(phoneKeys.sidecarId))
@@ -163,6 +167,13 @@ func TestSidecarSyncCoreNamesAnInviteesFirstDevice(t *testing.T) {
 		}
 		teamId := *created.NetworkId
 		defer server.Testing_PushSidecarConfig(fmt.Sprintf("sidecar:\n  preview_networks: [%q]\n", teamId))()
+		// a team takes its first device once it is paid
+		defer model.Testing_SetSkuPrices(5, 10*model.Tib, nil)()
+		server.Tx(ctx, func(tx server.PgTx) {
+			_, err := model.AddTeamGrantInTx(ctx, tx, teamId, server.NowUtc().Add(-time.Hour), server.NowUtc().Add(30*24*time.Hour), 0)
+			server.Raise(err)
+		})
+		model.UpdateProNetwork(ctx, teamId)
 		phoneKeys, phoneSession := newBoundAppSidecarForTest(t, ctx, testTeamSession(t, ctx, ownerPersonal, teamId), "phone")
 		world := sidecartest.NewConfigLogSuiteWorldFor(ctx, nil, sidecar.Id(teamId), sidecar.Id(*created.MemberId), sidecar.Id(phoneKeys.sidecarId))
 		installTestConfigLogSequencer(t, world.Clock())
