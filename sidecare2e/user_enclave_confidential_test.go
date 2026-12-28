@@ -352,8 +352,10 @@ func TestE2eUserEnc6Store(t *testing.T) {
 			"sidecar_admit by desktop", "sidecar_admit by laptop", "indexer_set by laptop",
 			// the desktop takes the store from the indexer, whose device the stop then ends
 			"indexer_set by desktop", "indexer_set by desktop", "indexer_set by desktop", "sidecar_revoke by laptop",
+			// deleting the enclave ends its designation
+			"indexer_set by laptop",
 			// the second indexer takes the first one's place, and is given up with the store on it
-			"sidecar_admit by laptop", "indexer_set by laptop", "indexer_set by laptop", "indexer_set by desktop", "indexer_set by desktop",
+			"sidecar_admit by laptop", "indexer_set by laptop", "indexer_set by desktop", "indexer_set by desktop",
 			"sidecar_revoke by laptop",
 		},
 		says: map[string][]string{"a delete": {sidecar.CloudCodeHoldsStore, "holds the network's store", "move it first"}},
