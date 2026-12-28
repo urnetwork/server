@@ -169,6 +169,9 @@ type userVariantWorld struct {
 	Nas *userVariantNative
 	// The clock of the device or service that keeps the network's log.
 	Now func() time.Time
+	// How often Dana may press again what her phone says has failed as it starts its hosted network, for a case that cuts
+	// the start's calls. Elsewhere a press that fails is a fault.
+	StartRetries int
 
 	binary  string
 	mailbox *userStart1SignupMailbox
@@ -531,15 +534,52 @@ func (self *userVariantWorld) startIsland(ctx context.Context, t testing.TB, pho
 		t.Fatalf("the app's own store: %v", err)
 	}
 	if _, err := core.Anchor(); errors.Is(err, sidecar.ErrSidecarStoreAbsent) {
-		self.pressSetUp(ctx, t, phone)
+		self.pressSetUp(ctx, t, phone, true)
 	}
 	if _, err := core.ConfigFollower().WaitStanding(ctx); err != nil {
 		t.Fatalf("the app's own island did not stand: %v", err)
 	}
 }
 
-// Dana's press, and the page's word that her island is set up.
-func (self *userVariantWorld) pressSetUp(ctx context.Context, t testing.TB, phone *userSdkPhone) {
+// Has the first device of a hosted network start its log, which no app does unasked (owner decision 1148): its person
+// presses "Set up" on their account's sign-in. The start goes on a client of the account's own, and then the app's host
+// enrolls the device's child again. A device whose network has a log already starts nothing.
+func (self *userVariantWorld) startHosted(ctx context.Context, t testing.TB, phone *userSdkPhone) {
+	t.Helper()
+	core := phone.app.Core()
+	absent := func() bool { return core.NetworkStart() == sidecar.SidecarNetworkStartAbsent }
+	if err := s5Wait(ctx, func() error {
+		if _, err := core.Anchor(); err != nil && !absent() {
+			return err
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the phone never learned whether its network has a log: %v", err)
+	}
+	if !absent() {
+		return
+	}
+	self.pressSetUp(ctx, t, phone, false)
+	if start := core.NetworkStart(); start != sidecar.SidecarNetworkStartReturn {
+		t.Fatalf("the phone that started its network stands at %q, not on the client made for the start", start)
+	}
+	enrollUserStart1Phone(ctx, t, phone, 1+self.StartRetries)
+	if err := s5Wait(ctx, func() error {
+		start, identity := core.NetworkStart(), core.Identity()
+		if start != sidecar.SidecarNetworkStartNone || !core.Paired() || identity == nil || identity.Generation != core.BoundGeneration() {
+			return fmt.Errorf("it stands at %q on %+v", start, identity)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the phone is not its app's own client again after the start: %v", err)
+	}
+	awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
+}
+
+// Dana's press, and the page's word that her network is set up: its store is the app's own where ownStore says so, and
+// elsewhere the page shows her a recovery code first, which she leaves for later. What the page says has failed she
+// presses again only where a case cuts the start's calls (StartRetries).
+func (self *userVariantWorld) pressSetUp(ctx context.Context, t testing.TB, phone *userSdkPhone, ownStore bool) {
 	t.Helper()
 	strategy := connect.DefaultClientStrategySettings()
 	strategy.EnableResilient = false
@@ -548,18 +588,29 @@ func (self *userVariantWorld) pressSetUp(ctx context.Context, t testing.TB, phon
 	account.GetApi().SetByJwt(self.Credential)
 	page := phone.app.OpenSetUpViewController(account.GetApi())
 	defer page.Close()
-	pressed := false
+	pressed, failures := "", 0
 	if err := s5Wait(ctx, func() error {
 		shown := page.GetSnapshot()
 		if shown.StateId == sdk.SidecarSetUpDone {
 			return nil
 		}
-		if shown.StateId == sdk.SidecarSetUpIntro && !pressed {
-			if !shown.OwnStore {
-				t.Fatalf("the set-up page does not say that the app's store is its own: %+v", shown)
+		if shown.StateId == sdk.SidecarSetUpIntro && shown.ErrorId != "" && pressed != "" {
+			if failures += 1; self.StartRetries < failures {
+				t.Fatalf("the set-up page says that the start failed: %+v", shown)
 			}
-			pressed = true
+			pressed = ""
+		}
+		switch {
+		case shown.StateId == pressed:
+		case shown.StateId == sdk.SidecarSetUpIntro:
+			if shown.OwnStore != ownStore {
+				t.Fatalf("the set-up page says of a store that is the app's own, %t: %+v", ownStore, shown)
+			}
+			pressed = shown.StateId
 			page.SetUp()
+		case shown.StateId == sdk.SidecarSetUpWords:
+			pressed = shown.StateId
+			page.Later()
 		}
 		return fmt.Errorf("it shows %q %q", shown.StateId, shown.ErrorId)
 	}); err != nil {
@@ -583,6 +634,10 @@ func (self *userVariantWorld) standAppOn(ctx context.Context, t testing.TB, phon
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+	if want == sidecar.StorageModeHosted {
+		self.startHosted(ctx, t, phone)
+		follower = core.ConfigFollower()
 	}
 	if _, err := follower.WaitStanding(ctx); err != nil {
 		t.Fatalf("the phone's verified configuration did not stand: %v", err)
@@ -1094,6 +1149,14 @@ func (self *userVariantTerminal) Answer(line string) {
 	if _, err := self.file.WriteString(line + "\n"); err != nil {
 		self.t.Fatalf("%s: type an answer: %v\n%s", self.name, err, self.screen())
 	}
+}
+
+// Answers ur devices revoke that the device goes the ordinary way.
+func (self *userVariantTerminal) AnswerOrdinaryRemoval() {
+	self.t.Helper()
+	self.Await(userRevokeAsks)
+	self.Await(userRevokeAnswers)
+	self.Answer("yes")
 }
 
 // Waits for the command to end well, and answers what it showed after the last Await.

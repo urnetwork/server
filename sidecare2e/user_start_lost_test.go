@@ -139,7 +139,7 @@ func TestE2eUserStart4(t *testing.T) {
 			}
 		}
 
-		// Dana looks at the phone on her laptop, keeps it for a moment, and then removes it as lost
+		// Dana looks at the phone on her laptop, keeps it for a moment, and then removes it
 		config := tablet.Core().ConfigFollower().Client()
 		if output, err := laptop.run(ctx, "devices"); err != nil || !strings.Contains(output, world.identity.SidecarId.String()) {
 			t.Fatalf("ur devices on the laptop: %v\n%s", err, output)
@@ -147,8 +147,9 @@ func TestE2eUserStart4(t *testing.T) {
 		removed := ""
 		for _, answer := range []string{"no", "yes"} {
 			terminal := laptop.Terminal(ctx, t, "devices", "revoke", world.identity.SidecarId.String())
+			terminal.AnswerOrdinaryRemoval()
 			shown := terminal.Await("Revoke it? [y/N] ")
-			if !strings.Contains(shown, world.identity.SidecarId.String()+" as lost") || !strings.Contains(shown, "key     ") {
+			if !strings.Contains(shown, world.identity.SidecarId.String()+userRevokeAs) || !strings.Contains(shown, "key     ") {
 				t.Fatalf("the laptop does not show which phone goes and the key it registered: %q", shown)
 			}
 			closing.Screens().Showed("laptop", "removal", shown)
@@ -161,7 +162,7 @@ func TestE2eUserStart4(t *testing.T) {
 			closing.Screens().Showed("laptop", "removal answered "+answer, words)
 			removed = words
 		}
-		closing.Screens().Says("laptop", "removal", world.identity.SidecarId.String()+" as lost")
+		closing.Screens().Says("laptop", "removal", world.identity.SidecarId.String()+userRevokeAs)
 		world.awaitRefused(ctx, t, time.Now().Add(userStart4CloseTimeout))
 
 		// 2. The phone comes back, and the tablet, which was in the same place, goes on
@@ -355,6 +356,7 @@ func TestE2eUserStart4ClosesWhatThePhoneHadOpen(t *testing.T) {
 		}
 
 		removing := laptop.Terminal(ctx, t, "devices", "revoke", phoneId)
+		removing.AnswerOrdinaryRemoval()
 		removing.Await("Revoke it? [y/N] ")
 		removing.Answer("yes")
 		words := removing.Finish()

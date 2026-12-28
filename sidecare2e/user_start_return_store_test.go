@@ -144,6 +144,7 @@ func (self *userStart6Store) rotateAndWrite(ctx context.Context, t testing.TB, p
 func (self *userStart6Store) revoke(ctx context.Context, t testing.TB, sidecarId sidecar.Id) {
 	t.Helper()
 	revoking := self.world.Nas.Terminal(ctx, t, "devices", "revoke", sidecarId.String())
+	revoking.AnswerOrdinaryRemoval()
 	revoking.Await("Revoke it?")
 	revoking.Answer("yes")
 	revoking.Finish()
