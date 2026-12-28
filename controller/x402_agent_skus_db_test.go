@@ -327,6 +327,8 @@ func TestX402PurchaseWithoutAnAccountMakesOneAgentNetwork(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		ctx := context.Background()
 		t := tb
+		// the sales read a broker's answer through the process's Env, as api sets it
+		setPlayTestProcessEnv(tb)
 		facilitator := newX402AgentTestFacilitator(tb)
 		x402AgentTestDbConfig(tb, facilitator.url)
 		tb.Cleanup(model.Testing_SetAgentSignupSettings(&model.AgentSignupSettings{PaidDailyMax: 5}))

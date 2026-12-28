@@ -13,6 +13,7 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
+	sidecarcontroller "github.com/urnetwork/sidecar/controller"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -251,6 +252,13 @@ func TestX402DataPackSaysBeforeItIsPaidThatItAddsNoHostedProxy(t *testing.T) {
 	t.Setenv("WARP_DOMAIN", "x402.example")
 	SetX402Config(x402AgentTestConfig(t, X402SkuProMonth, X402SkuData1Tib, model.TeamX402SkuMonth, X402SkuComputeCreditConfigKey))
 	t.Cleanup(func() { SetX402Config(nil) })
+	// credit is sold only where the network that the payment makes could spend it
+	testComputeSpendableOnce.Do(func() {
+		sidecarcontroller.RegisterComputeSpendableService("controller_test_spendable", testComputeSpendableSale)
+	})
+	newNetworkId := server.Id(sidecarcontroller.ComputeSalesNewNetworkId)
+	testComputeSpendableSale.open(newNetworkId)
+	t.Cleanup(func() { testComputeSpendableSale.close(newNetworkId) })
 
 	note := "It adds no hosted proxy, and the MCP fetch tool needs one: both come with a Team month (sku_id team_1month)."
 	quote := func(skuId string) string {

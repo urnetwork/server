@@ -167,6 +167,10 @@ func (self *testGraceWorld) setRepoState(repoId sidecar.Id, state protocol.EvsRe
 	if state != protocol.EvsRepoState_EVS_REPO_ACTIVE {
 		object.MigrationId = sidecar.NewId().Bytes()
 	}
+	if state != protocol.EvsRepoState_EVS_REPO_MOVING && state != protocol.EvsRepoState_EVS_REPO_MOVED {
+		// only a repo that leaves names where to
+		object.MovedTo = protocol.EvsStoreMode_EVS_STORE_MODE_UNSPECIFIED
+	}
 	if sidecar.EvsRepoMergeArrival(state) {
 		object.MigrationSourceGenesis = bytes.Repeat([]byte{5}, 32)
 	}
@@ -774,6 +778,8 @@ func TestPlanEndDeleteKeepsTheReposWithSettings(t *testing.T) {
 		world := newPlanEndWorld(t)
 		create := func(directory protocol.EvsRepoState) (network *testGraceNetwork, keptIds []sidecar.Id) {
 			network = world.planEnded("settings", time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE)
+			// the directory is from when it was a Team, which alone makes one (§8.8)
+			network.log.wasTeam = true
 			for _, repo := range []struct {
 				kind  protocol.RepoKind
 				state protocol.EvsRepoState

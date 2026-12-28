@@ -32,6 +32,8 @@ func TestEmailTemplatesRender(t *testing.T) {
 		(&TrialPaymentFailedTemplate{}).Name(): stripeHostedInvoiceUrlPrefix,
 	}
 	paymentFailedNextAttempt := server.NowUtc().Add(3 * 24 * time.Hour)
+	// the one sample that is not in English
+	germanPlanEnd := storagePlanEndSample(7, "de", "")
 	samples := []struct {
 		template Template
 		// sms is whether the template carries its own short body for phone accounts
@@ -174,7 +176,7 @@ func TestEmailTemplatesRender(t *testing.T) {
 		{&StorageGraceWarningTemplate{StorageGraceWarning: model.StorageGraceWarning{Kind: model.NetworkDowngradeGraceKindChosen, LeadDays: 1, HostedByteCount: int64(512 * model.Mib), DeletionTime: server.NowUtc().Add(24 * time.Hour), FromTier: "pro"}}, false},
 		// the mails after a plan's end (storage_plan_end.go): the first, one before the day, and a Team's
 		{storagePlanEndSample(90, "en", ""), false},
-		{storagePlanEndSample(7, "de", ""), false},
+		{germanPlanEnd, false},
 		{storagePlanEndSample(1, "en", "acme"), false},
 		// §20.9's mails of a Team's seats and plan (team_notice.go)
 		{&TeamSeatWaitTemplate{TeamSeatWait: model.TeamSeatWait{NetworkName: "acme", Address: "jo@example.com"}}, false},
@@ -259,7 +261,11 @@ func TestEmailTemplatesRender(t *testing.T) {
 		if subject == "" || subject != strings.TrimSpace(subject) || strings.ContainsAny(subject, "\r\n") {
 			t.Errorf("%s: subject must be one trimmed line, got %q", name, subject)
 		}
-		if !strings.HasPrefix(bodyHtml, "<!DOCTYPE html") || !strings.Contains(bodyHtml, `lang="en"`) {
+		language := "en"
+		if sample.template == Template(germanPlanEnd) {
+			language = "de"
+		}
+		if !strings.HasPrefix(bodyHtml, "<!DOCTYPE html") || !strings.Contains(bodyHtml, `lang="`+language+`"`) {
 			t.Errorf("%s: html part is not a full document", name)
 		}
 		if strings.Contains(bodyHtml, "{{") || strings.Contains(bodyText, "{{") || strings.Contains(subject, "{{") {

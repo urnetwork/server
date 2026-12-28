@@ -7,6 +7,7 @@ package controller
 // Stripe are fakes.
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -83,6 +84,8 @@ func TestX402V2RoutesAnswerInTheirVersion(t *testing.T) {
 		SetX402Config(x402CdpTestConfig(tb, x402CdpTestDocument(facilitator.url, key, "base")))
 		tb.Cleanup(func() { SetX402Config(nil) })
 		x402SellTeamMonth(tb)
+		// an agent-only account buys a Team month here, a person's network makes itself a Team first
+		tb.Cleanup(model.Testing_SetTeamX402AgentOnly(func(ctx context.Context, tx server.PgTx, networkId server.Id) bool { return true }))
 		setup := &x402V2TestSetup{facilitator: facilitator, answers: answers, grants: grants}
 
 		transactions := 0

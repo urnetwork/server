@@ -1,9 +1,11 @@
 package controller
 
 // What an agent is told where a plan is what is missing, and payments for a Pro
-// month an earlier version quoted (x402_agent_refusal.go). No database.
+// month an earlier version quoted (x402_agent_refusal.go). A purchase asks the
+// database whether its network is a Team; the rest needs none.
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -115,6 +117,15 @@ func TestX402PaymentSkuTakesAProMonthOnlyForAnEarlierQuote(t *testing.T) {
 	connect.AssertEqual(t, x402PaymentSkuById(X402SkuProMonth, before) == nil, true)
 }
 
+// Runs body against a database, once: the setup outside it counts what the
+// facilitator was asked.
+func x402AgentRefusalTestDb(t *testing.T, body func()) {
+	t.Helper()
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(testing.TB) { body() })
+}
+
 // The skus auth-client takes a payment for: the Team month it quotes, and the
 // Pro month earlier versions quoted.
 var x402InlineTestSkuIds = []string{model.TeamX402SkuMonth, X402SkuProMonth}
@@ -125,23 +136,29 @@ var x402InlineTestSkuIds = []string{model.TeamX402SkuMonth, X402SkuProMonth}
 func TestX402PurchaseMatchingBuysWhatAV1PaymentSigned(t *testing.T) {
 	setup := newX402V2TestSetup(t, "base")
 	x402SellTeamMonth(t)
-	for i, test := range []struct {
-		amount string
-		skuId  string
-	}{
-		{"5000000", X402SkuProMonth},
-		{"10000000", model.TeamX402SkuMonth},
-	} {
-		transaction := "0x" + strings.Repeat([]string{"a7", "b8"}[i], 32)
-		setup.facilitator.set(func(f *x402CdpTestFacilitator) {
-			f.settleStatus, f.settleBody = http.StatusOK, `{"success":true,"transaction":"`+transaction+`","network":"base"}`
-		})
-		payment, _ := x402CdpTestEvmPayment(t, "base", x402CdpTestPayToBase, test.amount)
-		result, err := X402PurchaseMatching(t.Context(), server.NewId(), payment, &X402PurchaseArgs{}, x402InlineTestSkuIds, x402AuthClientResource)
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, result.SkuId, test.skuId)
-		connect.AssertEqual(t, setup.grants.granted[transaction].SkuId, test.skuId)
-	}
+	// an agent-only account buys a Team month here, a person's network makes itself a Team first
+	t.Cleanup(model.Testing_SetTeamX402AgentOnly(func(ctx context.Context, tx server.PgTx, networkId server.Id) bool { return true }))
+	x402AgentRefusalTestDb(t, func() {
+		for i, test := range []struct {
+			amount string
+			skuId  string
+		}{
+			{"5000000", X402SkuProMonth},
+			{"10000000", model.TeamX402SkuMonth},
+		} {
+			transaction := "0x" + strings.Repeat([]string{"a7", "b8"}[i], 32)
+			setup.facilitator.set(func(f *x402CdpTestFacilitator) {
+				f.settleStatus, f.settleBody = http.StatusOK, `{"success":true,"transaction":"`+transaction+`","network":"base"}`
+			})
+			payment, _ := x402CdpTestEvmPayment(t, "base", x402CdpTestPayToBase, test.amount)
+			networkId := server.NewId()
+			model.Testing_CreateNetwork(t.Context(), networkId, "x402matching"+test.amount, server.NewId())
+			result, err := X402PurchaseMatching(t.Context(), networkId, payment, &X402PurchaseArgs{}, x402InlineTestSkuIds, x402AuthClientResource)
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, result.SkuId, test.skuId)
+			connect.AssertEqual(t, setup.grants.granted[transaction].SkuId, test.skuId)
+		}
+	})
 	// one verify a purchase: the price was read, not tried
 	connect.AssertEqual(t, len(setup.facilitator.receivedOn("/verify")), 2)
 }
@@ -184,9 +201,11 @@ func TestX402PurchaseMatchingAsksTheFacilitatorWhatAnUnreadablePaymentBuys(t *te
 		"network":     "base",
 		"payload":     map[string]any{"transaction": "synthetic"},
 	})
-	result, err := X402PurchaseMatching(t.Context(), server.NewId(), payment, &X402PurchaseArgs{}, x402InlineTestSkuIds, x402AuthClientResource)
-	connect.AssertEqual(t, err, nil)
-	connect.AssertEqual(t, result.SkuId, X402SkuProMonth)
+	x402AgentRefusalTestDb(t, func() {
+		result, err := X402PurchaseMatching(t.Context(), server.NewId(), payment, &X402PurchaseArgs{}, x402InlineTestSkuIds, x402AuthClientResource)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, result.SkuId, X402SkuProMonth)
+	})
 	connect.AssertEqual(t, grants.granted[transaction].SkuId, X402SkuProMonth)
 	// the Team month's price first, then the Pro month's, and its purchase's own
 	connect.AssertEqual(t, verified, []string{"10000000", "5000000", "5000000"})
@@ -228,12 +247,14 @@ func TestAnEarlierProMonthQuoteIsStillCredited(t *testing.T) {
 	inline := func(payment string) (*X402PurchaseResult, error) {
 		return X402PurchaseMatching(t.Context(), server.NewId(), payment, &X402PurchaseArgs{}, x402InlineTestSkuIds, x402AuthClientResource)
 	}
-	buy("auth-client", inline)
-	buy("purchase", func(payment string) (*X402PurchaseResult, error) {
-		return X402Purchase(t.Context(), server.NewId(), payment, &X402PurchaseArgs{SkuId: X402SkuProMonth}, x402PurchaseResource)
+	x402AgentRefusalTestDb(t, func() {
+		buy("auth-client", inline)
+		buy("purchase", func(payment string) (*X402PurchaseResult, error) {
+			return X402Purchase(t.Context(), server.NewId(), payment, &X402PurchaseArgs{SkuId: X402SkuProMonth}, x402PurchaseResource)
+		})
+		x402SellTeamMonth(t)
+		buy("auth-client with a Team month on sale", inline)
 	})
-	x402SellTeamMonth(t)
-	buy("auth-client with a Team month on sale", inline)
 }
 
 // A payment for the Pro month that is refused is quoted nothing it may not
@@ -251,22 +272,24 @@ func TestARefusedProMonthPaymentIsNotQuotedAgain(t *testing.T) {
 		return w
 	}
 
-	// refused by the facilitator
-	setup.answer("/verify", "verify_insufficient_funds")
-	w := purchase()
-	connect.AssertEqual(t, w.Code, http.StatusPaymentRequired)
-	connect.AssertEqual(t, strings.Contains(w.Body.String(), "insufficient_funds"), true)
-	connect.AssertEqual(t, len(setup.facilitator.receivedOn("/settle")), 0)
+	x402AgentRefusalTestDb(t, func() {
+		// refused by the facilitator
+		setup.answer("/verify", "verify_insufficient_funds")
+		w := purchase()
+		connect.AssertEqual(t, w.Code, http.StatusPaymentRequired)
+		connect.AssertEqual(t, strings.Contains(w.Body.String(), "insufficient_funds"), true)
+		connect.AssertEqual(t, len(setup.facilitator.receivedOn("/settle")), 0)
 
-	// verified, and its settlement refused: the answer still says what became
-	// of it
-	setup.answer("/verify", "verify_valid")
-	setup.facilitator.set(func(f *x402CdpTestFacilitator) {
-		f.settleStatus, f.settleBody = http.StatusOK, `{"success":false,"errorReason":"insufficient_funds","transaction":"","network":"base"}`
+		// verified, and its settlement refused: the answer still says what became
+		// of it
+		setup.answer("/verify", "verify_valid")
+		setup.facilitator.set(func(f *x402CdpTestFacilitator) {
+			f.settleStatus, f.settleBody = http.StatusOK, `{"success":false,"errorReason":"insufficient_funds","transaction":"","network":"base"}`
+		})
+		w = purchase()
+		connect.AssertEqual(t, w.Code, http.StatusPaymentRequired)
+		connect.AssertNotEqual(t, w.Header().Get(X402V1PaymentResponseHeader), "")
 	})
-	w = purchase()
-	connect.AssertEqual(t, w.Code, http.StatusPaymentRequired)
-	connect.AssertNotEqual(t, w.Header().Get(X402V1PaymentResponseHeader), "")
 	connect.AssertEqual(t, setup.grants.calls, 0)
 }
 

@@ -16,6 +16,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -272,8 +273,9 @@ func TestCreateContractAclShareNeedsTheGate(t *testing.T) {
 }
 
 // A share with a network whose policy is its own devices', of which api holds no head row (owner decision 816, D-ACL-26):
-// api's share row stands for that network's half, active and in the share's own direction, while the half of a network
-// whose policy api holds is still its rows'. A share that ended carries no contract.
+// api's share row stands for that network's half, active and in the share's own direction, once an admin's device of the
+// network has signed that the end here has a part in it (owner decision 1593), while the half of a network whose policy
+// api holds is still its rows'. A share that ended carries no contract.
 func TestCreateContractAclShareWithDevicesPolicyTakesTheShareRow(t *testing.T) {
 	for _, c := range []struct {
 		name           string
@@ -302,9 +304,7 @@ func TestCreateContractAclShareWithDevicesPolicyTakesTheShareRow(t *testing.T) {
 					side.net.install()
 					continue
 				}
-				server.Tx(ctx, func(tx server.PgTx) {
-					server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_acl_head WHERE network_id = $1`, side.net.networkId))
-				})
+				side.net.keepsItsLog()
 			}
 			testingAclContractGate(t, ctx, states)
 
@@ -330,6 +330,19 @@ func TestCreateContractAclShareWithDevicesPolicyTakesTheShareRow(t *testing.T) {
 			refused("with a refused share")
 
 			shareId := share(pair.x.networkId, pair.y.networkId, model.NetworkBridgeShareAcceptStatusActive)
+			refused("with an active share that no device signed")
+			for _, side := range []struct {
+				net    *aclGateTestNet
+				held   bool
+				given  bool
+				device sidecar.Id
+			}{{net: pair.x, held: c.xHeld, given: true, device: pair.sb}, {net: pair.y, held: c.yHeld, given: false, device: pair.sa}} {
+				if side.held {
+					continue
+				}
+				signer, _ := side.net.ownersDevice()
+				side.net.says(shareId, side.given, signer, side.device, server.NowUtc().Add(time.Hour))
+			}
 			if !c.want {
 				refused("with an active share")
 				return

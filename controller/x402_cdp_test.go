@@ -936,6 +936,8 @@ func TestX402PaymentResponseHeaderIsTheSettlementResponse(t *testing.T) {
 		SetX402Config(c)
 		tb.Cleanup(func() { SetX402Config(nil) })
 		x402SellTeamMonth(tb)
+		// an agent-only account buys a Team month here, a person's network makes itself a Team first
+		tb.Cleanup(model.Testing_SetTeamX402AgentOnly(func(ctx context.Context, tx server.PgTx, networkId server.Id) bool { return true }))
 
 		for _, entry := range []struct {
 			name        string

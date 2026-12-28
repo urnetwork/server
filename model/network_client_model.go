@@ -1488,6 +1488,16 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 						ownerRow.memberId = &ownerUserId
 					}
 				}
+			} else if ownSession && clientSession.ByJwt.MemberId != nil && server.SidecarMg0Linked() {
+				// a member's hosted proxy in a team: its session is its own and names nobody, so the row says
+				// whose it is. They end it with no statement (HasOtherNetworkClients), and it goes with their
+				// membership.
+				ownerUserId := clientSession.ByJwt.UserId
+				ownerRow = &clientOwnerInsert{
+					ownerUserId: &ownerUserId,
+					memberId:    clientSession.ByJwt.MemberId,
+					marks:       marks,
+				}
 			}
 			closeCapability := ""
 			if ownerRow != nil {

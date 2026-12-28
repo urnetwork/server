@@ -158,6 +158,10 @@ func TestTeamCheckoutGivenAgainAfterALostAnswerIsInTheAdminLog(t *testing.T) {
 		connect.AssertEqual(t, len(env.postedCheckoutForms()), 1)
 		requireTeamCheckoutEvents(t, ctx, clientSession, 0)
 
+		// each ask lists the open pages (owner decision 1601), and every list is answered again
+		env.stateLock.Lock()
+		env.afterCheckoutList = nil
+		env.stateLock.Unlock()
 		refuseLists(false)
 		var givenId string
 		for range 2 {

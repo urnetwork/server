@@ -22,7 +22,10 @@ const listingSafeTestStoreClient = "https://store.example/oauth/client.json"
 const listingSafeTestOpenClient = "https://agent.example/oauth/client.json"
 
 // The words a listing-safe client must never be shown.
-var listingSafeTestForbidden = []string{"x402", "accepts", "payment_required", "USDC", "$"}
+var listingSafeTestForbidden = []string{"x402", "accepts", "payment_required", "price_usd", "USDC", "$"}
+
+// What enclave_exec's row says with two of those, and no payment: a verb of its description, and the end of a pattern.
+var listingSafeTestNoPayment = strings.NewReplacer("Only isolated bash accepts ", "", "[^\u27e6\u27e7]+$", "")
 
 func listingSafeTestTools(t *testing.T, ctx context.Context, serverUrl string, clientId string) (string, string) {
 	t.Helper()
@@ -67,7 +70,7 @@ func TestListingSafeClientSeesNoX402InTheToolsItIsServed(t *testing.T) {
 
 	storeTools, storeInstructions := listingSafeTestTools(t, ctx, httpServer.URL, listingSafeTestStoreClient)
 	for _, word := range listingSafeTestForbidden {
-		if strings.Contains(storeTools, word) {
+		if strings.Contains(listingSafeTestNoPayment.Replace(storeTools), word) {
 			t.Fatalf("a store client's tools/list shows %q: %s", word, storeTools)
 		}
 		if strings.Contains(storeInstructions, word) {
@@ -90,6 +93,50 @@ func TestListingSafeClientSeesNoX402InTheToolsItIsServed(t *testing.T) {
 	}
 	if !strings.Contains(openInstructions, "payment_required") {
 		t.Fatal("an open client's instructions lost the payment step")
+	}
+}
+
+// An agent-only network without a Team plan: a store's client is told where to add one, and of no price and no payment.
+func TestListingSafeClientIsOfferedNoTeamMonth(t *testing.T) {
+	defer oauth.Testing_SetListingSafeClients(listingSafeTestStoreClient)()
+	stack := newEnclaveTestStack(t, McpEnclaveProviderReference)
+	networkId := server.NewId()
+	stack.networks.agentOnly[networkId] = true
+	for _, clientId := range []string{listingSafeTestStoreClient, listingSafeTestOpenClient} {
+		accessToken, _, err := oauth.MintAccessToken(&oauth.MintAccessTokenArgs{
+			UserId:    server.NewId(),
+			NetworkId: networkId,
+			ClientId:  clientId,
+			Audience:  McpResource,
+			Scopes:    []string{oauth.ScopeMcpRead, oauth.ScopeMcpEnclave},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		session := connectTestClientWithToken(t, t.Context(), stack.url, accessToken)
+		created := callEnclaveTool(t, session, "enclave_create", nil)
+		session.Close()
+		if created.Answer != EnclaveAnswerTeamRequired {
+			t.Fatalf("%s: %+v", clientId, created)
+		}
+		if clientId == listingSafeTestOpenClient {
+			if created.Team == nil || !strings.Contains(created.NextStep, "x402") {
+				t.Fatalf("an open client lost its offer: %+v", created)
+			}
+			continue
+		}
+		encoded, err := json.Marshal(created)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, word := range append([]string{"test-price"}, listingSafeTestForbidden...) {
+			if strings.Contains(string(encoded), word) {
+				t.Errorf("a store client's enclave_create shows %q: %s", word, encoded)
+			}
+		}
+		if created.Team != nil || !strings.Contains(created.NextStep, "ur.io") {
+			t.Errorf("a store client is not told where to add a plan: %+v", created)
+		}
 	}
 }
 

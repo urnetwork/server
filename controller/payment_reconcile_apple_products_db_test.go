@@ -38,8 +38,9 @@ func TestTeamStoreAppleLostNoticesAreReconciled(t *testing.T) {
 		env := newAppleHistoryTestEnv(t)
 		run := func(dryRun bool, credited int, ended int, seats int64) *PaymentReconcileRunResult {
 			t.Helper()
+			// on the fixture's clock, on which the seats are read
 			result, err := RunPaymentReconciliationWithOptions(reconcileTestSession(t, ctx),
-				&PaymentReconcileRunOptions{Stores: []string{model.SubscriptionMarketApple}, DryRun: dryRun})
+				&PaymentReconcileRunOptions{Stores: []string{model.SubscriptionMarketApple}, DryRun: dryRun, clock: func() time.Time { return self.now }})
 			connect.AssertEqual(t, err, nil)
 			connect.AssertEqual(t, []int{result.Errors, result.Credited, result.Ended}, []int{0, credited, ended})
 			connect.AssertEqual(t, self.paid(ctx), seats)
