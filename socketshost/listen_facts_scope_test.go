@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/server"
@@ -12,12 +13,14 @@ import (
 	"github.com/urnetwork/sidecar"
 )
 
-// Read the real model through the socket block's internal client with the API's projection cold, empty and reserved.
+// Read the real model through the socket block's internal client with the API's projection cold, empty and reserved. The
+// network's log is api's: api knows no scope of one that its own devices hold, and answers its facts without them.
 func TestSocketBlockRequiresKnownScopeLabels(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		networkId := server.NewId()
 		model.Testing_CreateNetwork(ctx, networkId, "scope-"+networkId.String(), server.NewId())
+		holdListenFactsTestLog(t, ctx, networkId)
 		var labels []string
 		known := false
 		t.Cleanup(model.SetDnsScopeLabelSource(func(_ context.Context, id server.Id) ([]string, bool) {
@@ -44,4 +47,27 @@ func TestSocketBlockRequiresKnownScopeLabels(t *testing.T) {
 			t.Fatalf("reserved scope label returned %+v, %v", facts, err)
 		}
 	})
+}
+
+// Our servers hold the network's log whatever its plan, as where it came here before networks kept their own (owner
+// decisions 1188 and 1493). A binary that keeps no mark of that hosts every Pro network's log, so there the network has
+// a Pro balance, and an entry 0 at api.
+func holdListenFactsTestLog(t testing.TB, ctx context.Context, networkId server.Id) {
+	t.Helper()
+	if server.SidecarMg2Linked() {
+		if err := model.Testing_HoldNetworkLog(ctx, networkId); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	now := server.NowUtc()
+	model.AddTransferBalance(ctx, &model.TransferBalance{
+		NetworkId:             networkId,
+		StartTime:             now.Add(-time.Hour),
+		EndTime:               now.Add(30 * 24 * time.Hour),
+		StartBalanceByteCount: 1024,
+		BalanceByteCount:      1024,
+		Pro:                   true,
+	})
+	t.Cleanup(model.Testing_SetNetworkLogHasGenesis(func(context.Context, server.Id) (bool, error) { return true, nil }))
 }

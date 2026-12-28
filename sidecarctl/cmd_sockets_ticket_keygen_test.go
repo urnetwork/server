@@ -938,8 +938,9 @@ func TestSidecarctlRegistersSocketsTicketKeygen(t *testing.T) {
 			t.Errorf("the help lacks %q", want)
 		}
 	}
+	// this command's part of the help, since another command's may well say that it acts at once
 	for _, deadline := range []string{"at once", "after the run"} {
-		if strings.Contains(stdout.String(), deadline) {
+		if strings.Contains(command.usage+" "+command.summary, deadline) {
 			t.Errorf("the help still times the placement: %q", deadline)
 		}
 	}

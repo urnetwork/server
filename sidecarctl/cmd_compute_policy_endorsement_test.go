@@ -1,3 +1,5 @@
+// The --cloud-endorsement flag over real files (cmd_compute_policy_endorsement.go).
+
 package main
 
 import (

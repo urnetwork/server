@@ -27,6 +27,7 @@ type computeSearchReviewDeps struct {
 	review  func(ctx context.Context, env operator.Env) ([]*computeservice.ComputeSearchVolumeFlag, error)
 }
 
+// The review over the env's own compute ledger, two minutes for all of it.
 func defaultComputeSearchReviewDeps() *computeSearchReviewDeps {
 	return &computeSearchReviewDeps{
 		timeout: 2 * time.Minute,
@@ -41,6 +42,7 @@ func defaultComputeSearchReviewDeps() *computeSearchReviewDeps {
 	}
 }
 
+// The command's registration.
 func init() {
 	registerSidecarctlCommand(&sidecarctlCommand{
 		words:   "compute search-review",
@@ -52,6 +54,7 @@ func init() {
 	})
 }
 
+// Runs the review in the env that args name, and prints each network it found with its days.
 func runComputeSearchReview(ctx context.Context, args []string, deps *computeSearchReviewDeps, out io.Writer) error {
 	positionals, err := parseSidecarctlArgs(flag.NewFlagSet("compute search-review", flag.ContinueOnError), args)
 	if err != nil {

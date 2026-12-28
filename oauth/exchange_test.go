@@ -51,6 +51,8 @@ func (exchangeTestAdmission) Grant(context.Context, *ExchangeScopeRequest) (*Exc
 	return &ExchangeScopeGrant{}, nil
 }
 
+// The fixture's network has no plan and no row of its own, and api holds its log, as it holds a Team's: a test about a
+// log that the network's own devices keep says so with community.
 func newExchangeFixture(t testing.TB) *exchangeFixture {
 	t.Helper()
 	installTestSignerKeys(t)
@@ -77,6 +79,7 @@ func newExchangeFixture(t testing.TB) *exchangeFixture {
 	previousProofKey := exchangeProofKey
 	previousSidecarId := exchangeClientSidecarId
 	previousSubject := exchangeClientSubject
+	previousLogLocal := exchangeNetworkLogLocal
 	previousLogf := exchangeLogf
 	exchangeValidateClient = func(ctx context.Context, byJwt *session.ByJwt) error {
 		return nil
@@ -93,6 +96,12 @@ func newExchangeFixture(t testing.TB) *exchangeFixture {
 	exchangeClientSubject = func(ctx context.Context, networkId server.Id, clientId server.Id) (server.Id, error) {
 		return clientId, nil
 	}
+	exchangeNetworkLogLocal = func(ctx context.Context, networkId server.Id) (bool, bool, error) {
+		if networkId != self.networkId {
+			return false, false, errors.New("another network")
+		}
+		return false, false, nil
+	}
 	exchangeLogf = func(format string, args ...any) {
 		self.logStateLock.Lock()
 		defer self.logStateLock.Unlock()
@@ -103,6 +112,7 @@ func newExchangeFixture(t testing.TB) *exchangeFixture {
 		exchangeProofKey = previousProofKey
 		exchangeClientSidecarId = previousSidecarId
 		exchangeClientSubject = previousSubject
+		exchangeNetworkLogLocal = previousLogLocal
 		exchangeLogf = previousLogf
 	})
 	return self
@@ -589,6 +599,29 @@ func (self *exchangeFixture) community(t testing.TB, answer func() (local bool, 
 	})
 }
 
+// Our servers hold the network's log whatever its plan, as where it came here before networks kept their own (owner
+// decisions 1188 and 1493). A binary that keeps no mark of that hosts every Pro network's log, so there the network has
+// a Pro balance, and an entry 0 at api.
+func holdExchangeTestLog(t testing.TB, ctx context.Context, networkId server.Id) {
+	t.Helper()
+	if server.SidecarMg2Linked() {
+		if err := model.Testing_HoldNetworkLog(ctx, networkId); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	now := server.NowUtc()
+	model.AddTransferBalance(ctx, &model.TransferBalance{
+		NetworkId:             networkId,
+		StartTime:             now.Add(-time.Hour),
+		EndTime:               now.Add(30 * 24 * time.Hour),
+		StartBalanceByteCount: 1024,
+		BalanceByteCount:      1024,
+		Pro:                   true,
+	})
+	t.Cleanup(model.Testing_SetNetworkLogHasGenesis(func(context.Context, server.Id) (bool, error) { return true, nil }))
+}
+
 // A source that counts what it is asked and grants nothing: on Community the
 // exchange asks it nothing outside evs and gkm in a grace.
 type countingSource struct {
@@ -722,16 +755,23 @@ func TestExchangeCommunityGraceTakesEvsAndGkmFromApisLastState(t *testing.T) {
 	})
 }
 
-// A network whose log is api's takes the source alone, as before the rule; a
-// read of the rule that fails refuses temporarily_unavailable, granting
-// nothing.
+// A network whose log is api's takes the source alone, whatever its plan: one
+// that pays for nothing keeps its own log (owner decision 1493), and is api's
+// all the same where api held its log before (owner decision 1188). A read of
+// the rule that fails refuses temporarily_unavailable, granting nothing.
 func TestExchangeCommunityRuleOffOrUnreadable(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		self := newExchangeFixture(t)
 		source := &grantEverythingSource{projVersion: 9, memberId: server.NewId()}
 		defer SetExchangeScopeSource(source)()
 
-		// the rule's own default: off, every network's log api's
+		// the rule the exchange runs with, over api's own rows: the network pays for nothing and nobody holds its log
+		self.community(t, func() (bool, bool, error) { return model.NetworkLogLocal(t.Context(), self.networkId) }, false)
+		_, err := Exchange(t.Context(), self.args("evs", ""))
+		requireExchangeRefused(t, "evs of a network that keeps its own log", err, ErrInvalidTarget)
+		connect.AssertEqual(t, len(source.requests), 0)
+		// api holds its log already
+		holdExchangeTestLog(t, t.Context(), self.networkId)
 		result, err := Exchange(t.Context(), self.args("sockets", ""))
 		connect.AssertEqual(t, err, nil)
 		claims, err := newTestServiceTokenVerifier(t).Verify(result.AccessToken, "sockets")

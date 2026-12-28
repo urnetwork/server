@@ -73,6 +73,8 @@ type searchSignerCertTestFile struct {
 	Ca          string   `yaml:"ca"`
 }
 
+// A certificate file as the signer's or the compute block's host reads it: its fields, its key pair, and its CA alone in a
+// pool.
 func readSearchSignerCertTestFile(t *testing.T, path string) (*searchSignerCertTestFile, tls.Certificate, *x509.CertPool) {
 	t.Helper()
 	data, err := os.ReadFile(path)
