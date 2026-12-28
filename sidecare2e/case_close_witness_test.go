@@ -126,11 +126,11 @@ func (self *caseClose) stateWitnessed(ctx context.Context, t testing.TB) {
 			defer self.stateLock.Unlock()
 			self.closedReads = append(self.closedReads, func(ctx context.Context) {
 				var contracts []*ItBridgeRelayedContract
-				contracts, err = itBridgeRelayedContracts(ctx, network.NetworkId)
+				contracts, err = itBridgeDeviceContracts(ctx, network.NetworkId)
 				reading = caseWitnessReading(contracts, mostByteCounts)
 			})
 		}()
-		self.ProbeAfter(sidecartest.CaseCheckMoney, "what a relay carried between two devices of "+network.Name, func(ctx context.Context) (*sidecartest.CaseReading, error) {
+		self.ProbeAfter(sidecartest.CaseCheckMoney, "what went between two devices of "+network.Name, func(ctx context.Context) (*sidecartest.CaseReading, error) {
 			if err == nil && reading == nil {
 				err = fmt.Errorf("the world of %s has not closed", network.Name)
 			}
@@ -159,12 +159,12 @@ func caseWitnessReading(contracts []*ItBridgeRelayedContract, mostByteCounts map
 	reading.Looked("device pairs", len(mostByteCounts))
 	byteCounts := map[caseClientPair]int64{}
 	for _, contract := range contracts {
-		byteCounts[caseClientPairOf(contract.SourceId, contract.DestinationId)] += contract.SettledByteCount()
+		byteCounts[caseClientPairOf(contract.SourceId, contract.DestinationId)] += contract.CarriedByteCount()
 	}
 	for pair, byteCount := range byteCounts {
-		reading.Note(fmt.Sprintf("relayed between %s and %s", pair[0], pair[1]), fmt.Sprintf("%d of at most %d bytes", byteCount, mostByteCounts[pair]))
+		reading.Note(fmt.Sprintf("moved between %s and %s", pair[0], pair[1]), fmt.Sprintf("%d of at most %d bytes", byteCount, mostByteCounts[pair]))
 		if mostByteCounts[pair] < byteCount {
-			reading.Findf("a relay carried %d bytes between %s and %s, whose starts account for %d at most", byteCount, pair[0], pair[1], mostByteCounts[pair])
+			reading.Findf("a relay or a direct way carried %d bytes between %s and %s, whose starts account for %d at most", byteCount, pair[0], pair[1], mostByteCounts[pair])
 		}
 	}
 	return reading

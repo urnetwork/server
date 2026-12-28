@@ -51,7 +51,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -309,8 +308,8 @@ func (self *controlPlaneCase) joinTeam(ctx context.Context, name string) (*World
 }
 
 // An invite's create under chaos kind at api (the file's header): the inviter, its answer lost, invites again, and the
-// person accepts the invite it holds and joins once. acted leaves api's first invite unspent beside it, a row nobody
-// holds the bearer of, left to expire; lost leaves none but the retry's, which the accept spends.
+// person accepts the invite it holds and joins once. acted leaves api's first invite beside it, a row nobody
+// holds the bearer of, which the accept ends with its own; lost leaves none but the retry's, which the accept spends.
 func (self *controlPlaneCase) chaosInviteCreate(ctx context.Context, chaos *controlPlaneApiChaos, name string, kind int) {
 	t := self.t
 	team := self.team
@@ -355,10 +354,11 @@ func (self *controlPlaneCase) chaosInviteCreate(ctx context.Context, chaos *cont
 	if memberIds, err := worldNetworkMembersOfUser(ctx, team.NetworkId, person.UserId); err != nil || len(memberIds) != 1 {
 		t.Errorf("%s holds %d memberships of the team after one accept (%v)", name, len(memberIds), err)
 	}
-	// the accept spent its own invite; acted's lost one stays unspent, its bearer held by nobody
+	// the accept spent its own invite and ended the team's others to the person, acted's lost one among them, whose
+	// bearer nobody holds
 	left, err := worldNetworkInviteIds(ctx, team.NetworkId, person.Email)
-	if err != nil || len(left) != made || slices.Contains(left, server.Id(invite.InviteId)) {
-		t.Errorf("api holds invites %v of %s after the accept, not the %d whose answer was lost (%v)", left, name, made, err)
+	if err != nil || len(left) != 0 {
+		t.Errorf("api holds invites %v of %s after the accept, not none of the %d before it (%v)", left, name, made+1, err)
 	}
 	if _, err := team.AdmitMember(ctx, ownerDevice, member); err != nil {
 		t.Errorf("%s's MemberAdmit after api's restart: %v", name, err)
@@ -574,23 +574,10 @@ func (self *controlPlaneCase) chaosAccept(ctx context.Context, chaos *controlPla
 		t.Errorf("%s holds %d memberships of the team after an accept under chaos and its retry (%v)", name, len(memberIds), retryErr)
 		return
 	}
-	switch kind {
-	case controlPlaneChaosActed:
-		// the first accept spent the invite; the retry finds the membership it made, refused
-		if retryErr == nil {
-			t.Errorf("%s's retried accept made a membership again after the first one's lost answer", name)
-		}
-		member = &WorldTeamMember{
-			WorldPerson: person,
-			MemberId:    sidecar.Id(memberIds[0]),
-			Role:        bridge.MemberRole_MEMBER_ROLE_MEMBER,
-			Root:        worldTeamCredential(team.NetworkId, team.networkName, person.UserId, memberIds[0]),
-		}
-	default:
-		if retryErr != nil {
-			t.Errorf("%s's retried accept, the first lost unseen: %v", name, retryErr)
-			return
-		}
+	// where the first accept spent the invite, the retry is answered with the membership it made
+	if retryErr != nil || member == nil || server.Id(member.MemberId) != memberIds[0] || member.Role != bridge.MemberRole_MEMBER_ROLE_MEMBER {
+		t.Errorf("%s's retried accept (kind %d) answered %+v, not the membership %s: %v", name, kind, member, memberIds[0], retryErr)
+		return
 	}
 	if _, err := team.AdmitMember(ctx, ownerDevice, member); err != nil {
 		t.Errorf("%s's MemberAdmit after api's restart: %v", name, err)
@@ -734,7 +721,7 @@ func (self *controlPlaneCase) chaosSave(ctx context.Context, chaos *controlPlane
 		// may reach the device between that preview and its save, which refuses the save and asks for one more preview.
 		// No other save of the network is under way, so the head moves that way once.
 		_, err := self.world.SaveAclPolicy(ctx, network, device, source)
-		if errors.Is(err, sidecar.ErrAclSaveStale) {
+		if worldPreviewMoved(err) {
 			_, err = self.world.SaveAclPolicy(ctx, network, device, source)
 		}
 		if err != nil {
@@ -811,7 +798,7 @@ func (self *controlPlaneCase) chaosRestartMidSave(ctx context.Context, chaos *co
 	if saveErr != nil {
 		// the held publish, let go, may land between the restarted device's preview and its save, as chaosSave's may
 		_, err := self.world.SaveAclPolicy(ctx, network, device, source)
-		if errors.Is(err, sidecar.ErrAclSaveStale) {
+		if worldPreviewMoved(err) {
 			_, err = self.world.SaveAclPolicy(ctx, network, device, source)
 		}
 		if err != nil {

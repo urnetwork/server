@@ -6,13 +6,12 @@
 //   node --liftoff-only host.mjs <the settings as JSON>
 //
 // Settings: page_origin, key_origin, address (where the key origin is served), client (sidecar-client.js), files (ur.io's
-// fileEditor.js, or none), indexed_db (sdk/js's stand-in), work (a folder of the test's, whose files/ is the key origin's
+// fileText.js, or none), indexed_db (sdk/js's stand-in), work (a folder of the test's, whose files/ is the key origin's
 // private file system). NODE_EXTRA_CA_CERTS and the proxy variables say how it reaches the services. Each line of stdin
 // is one request with an id; each line of stdout answers one by its id, or tells an event, a refusal of the page's
 // policy, a console line, a message that crossed between the page and the key origin, or, where settings hold test, a
 // call of the page's local model, which a line of stdin with no id answers. With draws the key origin's frame has a
 // document it can draw in, where the person answers its private input dialog (frame_dom.mjs).
-import {resolveObjectURL} from "node:buffer";
 import {createHash, generateKeyPairSync, randomBytes, sign} from "node:crypto";
 import {mkdirSync, rmSync, writeFileSync} from "node:fs";
 import {createInterface} from "node:readline";
@@ -40,7 +39,7 @@ for (const name of ["", "loader.js", "worker.js"]) {
 }
 const {SidecarFrame, stagedConfig} = await import(pathToFileURL(join(settings.work, "loader.mjs")));
 const {MemberSidecarClient, SidecarClientError} = await import(pathToFileURL(settings.client));
-const {FileEditor, browserPlatform} = settings.files ? await import(pathToFileURL(settings.files)) : {};
+const {Typing} = settings.files ? await import(pathToFileURL(settings.files)) : {};
 const connect = Object.values(stagedConfig.urls);
 
 // The profile: the key origin's databases by name, each {version, stores: name -> key -> value}, its locks, and whether
@@ -218,30 +217,81 @@ class FileOutlet {
       },
     };
   }
+}
 
-  // A link the page makes and clicks to download.
-  link() {
-    const link = {click: () => { this.saving = this.keep("download", link.download, resolveObjectURL(link.href)); }};
-    return link;
+// What the person does on ur.io's file screen, as the action of the sdk's controller that the screen asks for.
+const fileActs = {
+  show: (words, agent = "", exact = false) => ["show", {words, agent, exact}],
+  showAll: () => ["search", {words: "", names_only: true}],
+  choose: (path, draft = "") => ["choose", {path, draft_id: draft}],
+  save: (choice = "") => ["save", {choice}],
+  export: (share) => ["export", {share}],
+  handOver: (path, share) => ["handOver", {path, share}],
+  back: (discard = false) => ["back", {discard}],
+};
+
+// ur.io's file screen on a tab (mmm's areas/bot/files): it draws the sdk's controller, which runs in the Worker. What the
+// person types reaches it through the screen's own Typing, and a copy that it made goes where the browser lets it, as
+// useFileText.js has it.
+class FileScreen {
+  constructor(tab) {
+    this.tab = tab;
+    this.given = "";
+    this.typing = new Typing((action, args) => this.act(action, args).then(() => ({ok: true}), () => ({ok: false})));
+  }
+
+  async ask(op, fields) {
+    const reply = await this.tab.client.request(op, fields);
+    if (reply.ok !== true) throw new Error(`the file screen's ${op} ${fields.action ?? ""} answered ${reply.code}`);
+    return reply.view;
+  }
+
+  act(action, args) { return this.ask("view_act", {view: this.id, controller: "fileEditor", action, args}); }
+
+  async do(method, args) {
+    this.id ??= (await this.ask("view_open", {controller: "fileEditor", args: {}})).id;
+    if (method === "edit") this.typing.type(...args);
+    await this.typing.flush();
+    if (method && method !== "edit") await this.act(...fileActs[method](...args));
+    return this.rest();
+  }
+
+  // What the screen shows once nothing is on its way.
+  async rest() {
+    for (;;) {
+      const {view, text, copy} = (await this.ask("view_read", {view: this.id})).snapshot;
+      if (view.file) this.typing.take({text_revision: view.text_revision, text});
+      if (copy && copy.file !== this.given) {
+        this.given = copy.file;
+        await this.act("copied", {file: copy.file, kind: await this.give(copy)});
+      } else if (!copy && !view.busy && !view.reading) return {...view, text};
+      else await new Promise((resolve) => { setTimeout(resolve, 20); });
+    }
+  }
+
+  async give({file, name, share}) {
+    const {client, outlet} = this.tab;
+    const reply = await client.takeFile({file});
+    if (reply.ok !== true) return "failed";
+    const browser = outlet.navigator();
+    const files = [new File([reply.blob], name)];
+    if (share && browser.canShare?.({files})) {
+      try {
+        await browser.share({files});
+        return "share";
+      } catch (error) {
+        if (error.name === "AbortError") return "";
+      }
+    }
+    await outlet.keep("download", name, reply.blob);
+    return "download";
   }
 }
 
-// ur.io's file screen on a tab (fileEditor.js), over the page's own client. The person's acts are its methods.
 async function fileScreen(tab, {method, args = [], sheet}) {
   if (sheet !== undefined) tab.outlet.sheet = sheet;
-  Object.defineProperty(tab.window, "navigator", {value: {...tab.navigator, ...tab.outlet.navigator()}, configurable: true});
-  tab.files ??= new FileEditor({
-    request: async (op, fields) => {
-      const reply = await tab.client.request(op, fields);
-      if (reply.ok !== true) throw Object.assign(new Error(), {code: reply.code, reason: reply.reason});
-      return reply;
-    },
-    platform: browserPlatform(tab.window), window: tab.window, changed() {},
-  });
-  if (method) await tab.files[method](...args);
-  await tab.outlet.saving;
-  const {handoff, ...view} = tab.files.view();
-  return {view: {...view, handoff: handoff !== null}, kept: tab.outlet.kept.splice(0)};
+  tab.files ??= new FileScreen(tab);
+  return {view: await tab.files.do(method, args), kept: tab.outlet.kept.splice(0)};
 }
 
 // One open tab.
@@ -312,8 +362,7 @@ class Tab {
     };
     this.window.document = {
       visibilityState: "visible", addEventListener() {}, removeEventListener() {},
-      createElement: (kind) => {
-        if (kind === "a") return this.outlet.link();
+      createElement: () => {
         const events = new Map();
         const element = {contentWindow, setAttribute() {}, ...on(events), remove: () => this.unmount()};
         element.loaded = () => fire(events, "load", {});

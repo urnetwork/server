@@ -19,7 +19,8 @@ sidecar=$(cd -- "$4" && pwd -P)
 shift 4
 mkdir -p -- "$output/sidecar.ur.io"
 for name in allowed-origins.json promoted.py stage.mjs client v1; do cp -R -- "$mmm/sidecar.ur.io/$name" "$output/sidecar.ur.io/"; done
-cp -- "$mmm/ur.io/react/src/app/member/fileEditor.js" "$output/fileEditor.mjs"
+# what the page types a file's text with; the sdk's controller, in the Worker, has the rest of the file screen
+cp -- "$mmm/ur.io/react/src/app/sidecar/areas/bot/files/fileText.js" "$output/fileText.mjs"
 cp -- "$mmm/mmm/nginx/nginx.conf.j2" "$mmm/mmm/nginx/mime.types" "$sdk/js/test/fake_indexeddb.mjs" "$output/"
 cp -f -- "$("$@" env GOROOT | tail -1)/lib/wasm/wasm_exec.js" "$output/"
 cat > "$output/test/overlay.json" <<JSON

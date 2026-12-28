@@ -277,7 +277,7 @@ func newSitePage(ctx context.Context, t testing.TB, world *userVariantWorld, set
 	if settings.Draws {
 		host["draws"] = true
 	}
-	if files := filepath.Join(inputs, "fileEditor.mjs"); userSitePageHas(files) {
+	if files := filepath.Join(inputs, "fileText.mjs"); userSitePageHas(files) {
 		host["files"] = files
 	}
 	chosen, err := json.Marshal(host)
