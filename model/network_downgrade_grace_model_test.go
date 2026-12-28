@@ -179,9 +179,9 @@ func TestQuotaOverLimitGraceLapseMailRoom(t *testing.T) {
 		connect.AssertEqual(t, paid.FromTier, NetworkTierPro)
 		connect.AssertEqual(t, paid.PaidStorageLimitByteCount, int64(2000))
 
-		// Team, lapsed, a lapse's kind set: under entry 23 its copies stay on its balance and no grace is listed
-		// (network_storage_plan_model_test.go); the mail room below is the rule before it, which a binary without the
-		// compute ledger keeps
+		// Team, lapsed, a lapse's kind set. Its storage is home, so no plan it once had keeps what is left of it here, and
+		// its grace is listed as every network's is (network_storage_home.go), under entry 23 as under the rules before it,
+		// which a binary without the compute ledger keeps
 		teamNetwork := testingSidecarLimitNetwork(t, ctx)
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_team (network_id) VALUES ($1)`, teamNetwork))
@@ -190,33 +190,33 @@ func TestQuotaOverLimitGraceLapseMailRoom(t *testing.T) {
 		connect.AssertEqual(t, NetworkTierOfFresh(ctx, teamNetwork), NetworkTierFree)
 		testingStartGrace(t, ctx, teamNetwork, NetworkDowngradeGraceKindLapse, end)
 		connect.AssertEqual(t, SetNetworkStoredByteCount(ctx, teamNetwork, 6000), nil)
-		_, listed := testingOverLimit(t, ctx).GraceNetworks[connect.Id(teamNetwork)]
-		connect.AssertEqual(t, listed, false)
-		t.Cleanup(Testing_SetNetworkStoragePlanRules(false))
-		for _, c := range []struct {
-			price    float64
-			limit    int64
-			mailRoom bool
-		}{
-			// unpriced: Team's `storage`, 5000, under which 6000 is not
-			{price: 0, limit: 5000, mailRoom: false},
-			// priced: storage_overage_max, 9000
-			{price: 0.05, limit: 9000, mailRoom: true},
-		} {
-			team.overageStorageGibMonthUsd = c.price
-			grace := testingOverLimit(t, ctx).GraceNetworks[connect.Id(teamNetwork)]
-			if grace == nil {
-				t.Fatalf("price %v: not listed", c.price)
+		for _, planRules := range []bool{true, false} {
+			t.Cleanup(Testing_SetNetworkStoragePlanRules(planRules))
+			for _, c := range []struct {
+				price    float64
+				limit    int64
+				mailRoom bool
+			}{
+				// unpriced: Team's `storage`, 5000, under which 6000 is not
+				{price: 0, limit: 5000, mailRoom: false},
+				// priced: storage_overage_max, 9000
+				{price: 0.05, limit: 9000, mailRoom: true},
+			} {
+				team.overageStorageGibMonthUsd = c.price
+				grace := testingOverLimit(t, ctx).GraceNetworks[connect.Id(teamNetwork)]
+				if grace == nil {
+					t.Fatalf("plan rules %t, price %v: not listed", planRules, c.price)
+				}
+				connect.AssertEqual(t, grace.Kind, NetworkDowngradeGraceKindLapse)
+				connect.AssertEqual(t, grace.MailRefusal == nil, c.mailRoom)
+				if !c.mailRoom {
+					connect.AssertEqual(t, *grace.MailRefusal, sidecar.QuotaRefusal{LimitKey: "storage", Limit: c.limit, Used: 6000, Upgrade: true})
+				}
+				teamGrace, err := GetNetworkDowngradeGrace(ctx, teamNetwork)
+				connect.AssertEqual(t, err, nil)
+				connect.AssertEqual(t, teamGrace.FromTier, NetworkTierTeam)
+				connect.AssertEqual(t, teamGrace.PaidStorageLimitByteCount, c.limit)
 			}
-			connect.AssertEqual(t, grace.Kind, NetworkDowngradeGraceKindLapse)
-			connect.AssertEqual(t, grace.MailRefusal == nil, c.mailRoom)
-			if !c.mailRoom {
-				connect.AssertEqual(t, *grace.MailRefusal, sidecar.QuotaRefusal{LimitKey: "storage", Limit: c.limit, Used: 6000, Upgrade: true})
-			}
-			teamGrace, err := GetNetworkDowngradeGrace(ctx, teamNetwork)
-			connect.AssertEqual(t, err, nil)
-			connect.AssertEqual(t, teamGrace.FromTier, NetworkTierTeam)
-			connect.AssertEqual(t, teamGrace.PaidStorageLimitByteCount, c.limit)
 		}
 	})
 }
