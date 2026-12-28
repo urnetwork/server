@@ -33,6 +33,8 @@ import (
 
 	"github.com/stripe/stripe-go/v85"
 
+	"github.com/urnetwork/glog"
+
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	computeledger "github.com/urnetwork/sidecar/controller"
@@ -180,6 +182,7 @@ compute:
 	ctx, cancel := context.WithCancel(world.T3().Context())
 	var sending sync.WaitGroup
 	sending.Go(func() { self.send(ctx) })
+	sending.Go(func() { self.book(ctx) })
 	t.Cleanup(func() {
 		cancel()
 		sending.Wait()
@@ -240,6 +243,22 @@ func (self *aloneMoney) notices() []*aloneNotice {
 		}
 	}
 	return notices
+}
+
+// taskworker's compute_settle: every two seconds what was settled comes among the network's charges.
+func (self *aloneMoney) book(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(self.compute.ledger.SettleInterval):
+		}
+		for shard := range self.compute.ledger.SettleShardCount {
+			if _, err := computeledger.ComputeBook(self.compute.env, ctx, self.compute.ledger, int16(shard)); err != nil && ctx.Err() == nil {
+				glog.Warningf("[world]the charges of shard %d aren't booked: %v", shard, err)
+			}
+		}
+	}
 }
 
 // Sends every notice that doesn't wait, until our server took it aloneNoticeCount times.
