@@ -910,7 +910,8 @@ func (self *maildnsSetNetwork) cliRecords(ctx context.Context, t testing.TB, dom
 			}
 			continue
 		}
-		if listed && len(fields) == 3 {
+		// a record's line has its value to set after its state; what is found there instead stands deeper
+		if listed && !strings.HasPrefix(line, "   ") && 3 <= len(fields) {
 			states[fields[0]+" "+fields[1]] = fields[2]
 		}
 	}
