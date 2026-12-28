@@ -7,6 +7,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -479,12 +480,26 @@ func TestAccountMessageOutboxRemovesFinishedMessagesAfterRetention(t *testing.T)
 
 // Every template that goes through the outbox keeps its fields through the
 // stored json and renders, and the claim lease outlasts two of the longest
-// sends.
+// sends. A template renders with no field stored, but for the two that say
+// nothing without one: a notice about a network's name has its kind, and the
+// mail before a plan's stored files go has the notice that its delivery loads.
 func TestAccountMessageTemplatesDecodeAndRender(t *testing.T) {
+	nameNoticeJson, err := json.Marshal(&model.NetworkNameNotice{Kind: model.NetworkNameNoticeClaimEnded, Name: "ravenwood"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	templateJsons := map[string]string{model.NetworkNameNoticeTemplateName: string(nameNoticeJson)}
 	for templateName := range accountMessageTemplates {
-		template, err := decodeAccountMessageTemplate(templateName, "{}")
+		templateJson, ok := templateJsons[templateName]
+		if !ok {
+			templateJson = "{}"
+		}
+		template, err := decodeAccountMessageTemplate(templateName, templateJson)
 		if err != nil {
 			t.Fatalf("%s: %v", templateName, err)
+		}
+		if planEnd, ok := template.(*StoragePlanEndTemplate); ok {
+			planEnd.notice = storagePlanEndSample(7, "en", "").notice
 		}
 		if template.Name() != templateName {
 			t.Fatalf("template registered as %s is named %s", templateName, template.Name())
