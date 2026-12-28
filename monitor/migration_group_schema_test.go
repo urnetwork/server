@@ -202,13 +202,17 @@ func migrationSchemaName(items []migrationSchemaItem) string {
 
 // The versions that a contract of another file holds.
 func migrationHandContractVersions() map[int]bool {
-	made := map[int]bool{}
+	contractCounts := map[int]int{}
+	for _, contract := range migrationCurrentSuffixContracts() {
+		contractCounts[contract.artifact.requiredVersion]++
+	}
+	// a row from before a group grew may stand at the version of a contract by hand, which stays one
 	for _, contract := range migrationGroupSchemaContracts() {
-		made[contract.artifact.requiredVersion] = true
+		contractCounts[contract.artifact.requiredVersion]--
 	}
 	versions := map[int]bool{}
-	for _, contract := range migrationCurrentSuffixContracts() {
-		if version := contract.artifact.requiredVersion; !made[version] {
+	for version, count := range contractCounts {
+		if 0 < count {
 			versions[version] = true
 		}
 	}
