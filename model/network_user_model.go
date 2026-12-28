@@ -182,6 +182,9 @@ type AddAuthMethod struct {
 	AuthJwtType *string         `json:"auth_jwt_type,omitempty"`
 	Password    *string         `json:"password,omitempty"`
 	WalletAuth  *WalletAuthArgs `json:"wallet_auth,omitempty"`
+	// the random secret of the sign-in that AuthJwt comes from, the same with
+	// every request that carries the token (sign_in_token_use.go). Optional.
+	SignInSecret *string `json:"sign_in_secret,omitempty"`
 }
 
 type AddAuthMethodResult struct {
@@ -208,6 +211,42 @@ type signInInUseError struct {
 
 func (self *signInInUseError) Error() string {
 	return self.message
+}
+
+// The account has the sign-in that the token added to it before.
+var errSignInAddedBefore = errors.New("the sign-in was added before")
+
+// signInTokenRefusedLink answers an add whose token was used up, or comes without
+// its secret, as one whose token has expired.
+func signInTokenRefusedLink(provider AuthType, err error) (*AddAuthMethodResult, error) {
+	var refused *signInTokenRefusedError
+	if !errors.As(err, &refused) {
+		return nil, err
+	}
+	return &AddAuthMethodResult{
+		Error: &AddAuthMethodError{
+			Code:    SignInErrorCodeExpired,
+			Message: signInAgainMessage(provider),
+		},
+	}, nil
+}
+
+// Whether the account has the sign-in that the token names.
+func userHasSsoAuthInTx(ctx context.Context, tx server.PgTx, userId server.Id, parsedAuthJwt *AuthJwt) (has bool) {
+	userAuth, _ := NormalUserAuth(parsedAuthJwt.UserAuth)
+	server.Raise(tx.QueryRow(
+		ctx,
+		`
+			SELECT EXISTS (
+				SELECT 1 FROM network_user_auth_sso
+				WHERE user_id = $1 AND auth_type = $2 AND user_auth = $3
+			)
+		`,
+		userId,
+		parsedAuthJwt.AuthType,
+		userAuth,
+	).Scan(&has))
+	return
 }
 
 func addAuthRefused(err error) *AddAuthMethodResult {
@@ -333,8 +372,26 @@ func AddAuth(
 			}, nil
 		}
 
+		tokenUse := newSignInTokenUse(signInTokenUseLink, parsedAuthJwt, authArgs.SignInSecret, session.ByJwt.UserId.String())
+		if err := presentSignInToken(session.Ctx, tokenUse); err != nil {
+			return signInTokenRefusedLink(parsedAuthJwt.AuthType, err)
+		}
+
 		err = addAuthWithinBudget(session.Ctx, session.ByJwt.UserId, func(tx server.PgTx) error {
-			return addSsoAuthWithNoticeInTx(
+			if err := tokenUse.takeInTx(session.Ctx, tx); err != nil {
+				return err
+			}
+			if tokenUse.result == signInTokenRepeated {
+				// the token added a sign-in to this account before
+				if userHasSsoAuthInTx(session.Ctx, tx, session.ByJwt.UserId, parsedAuthJwt) {
+					return errSignInAddedBefore
+				}
+				// removed since: adding it takes a new token
+				if err := tokenUse.refuseRepeated(); err != nil {
+					return err
+				}
+			}
+			err := addSsoAuthWithNoticeInTx(
 				session.Ctx,
 				tx,
 				&AddSsoAuthArgs{
@@ -347,10 +404,23 @@ func AddAuth(
 					Proven: true,
 				},
 			)
+			if err == nil {
+				tokenUse.useInTx(session.Ctx, tx)
+			}
+			return err
 		})
+		if tokenUse.refused() {
+			tokenUse.count()
+			return signInTokenRefusedLink(parsedAuthJwt.AuthType, err)
+		}
+		if errors.Is(err, errSignInAddedBefore) {
+			// the same request again, whose answer was lost: the same answer
+			err = nil
+		}
 		if err != nil {
 			return addAuthRefused(err), nil
 		}
+		tokenUse.count()
 
 		return &AddAuthMethodResult{}, nil
 	} else if authArgs.WalletAuth != nil {

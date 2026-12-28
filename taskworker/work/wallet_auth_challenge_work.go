@@ -26,8 +26,9 @@ func ScheduleRemoveExpiredWalletAuthChallenges(clientSession *session.ClientSess
 	)
 }
 
-// Removes the challenges expired a day ago, and the attempts past the attempt
-// lookback, which is all an attempt is counted in.
+// Removes the challenges expired a day ago, the attempts past the attempt
+// lookback, which is all an attempt is counted in, and what the sign-in
+// providers' expired tokens were used for.
 func RemoveExpiredWalletAuthChallenges(
 	_ *RemoveExpiredWalletAuthChallengesArgs,
 	clientSession *session.ClientSession,
@@ -35,6 +36,7 @@ func RemoveExpiredWalletAuthChallenges(
 	now := server.NowUtc()
 	model.RemoveExpiredWalletAuthChallenges(clientSession.Ctx, now.Add(-24*time.Hour))
 	model.RemoveExpiredWalletAuthChallengeAttempts(clientSession.Ctx, now.Add(-model.WalletAuthChallengeAttemptLookback))
+	model.RemoveExpiredSignInTokenUses(clientSession.Ctx, now)
 	return &RemoveExpiredWalletAuthChallengesResult{}, nil
 }
 

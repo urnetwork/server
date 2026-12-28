@@ -131,7 +131,7 @@ func (self *ssoLoginFakeStore) store() *parsedAuthJwtLoginStore {
 		setUserAuthAttemptSuccess: func(ctx context.Context, userAuthAttemptId UserAuthAttemptId) {
 			self.success += 1
 		},
-		signByJwt: func(ctx context.Context, networkId server.Id, userId server.Id, networkName string) string {
+		signByJwt: func(ctx context.Context, networkId server.Id, userId server.Id, networkName string, _ *signInTokenUse) string {
 			signed := fmt.Sprintf("network=%s user=%s name=%s", networkId, userId, networkName)
 			self.signed = append(self.signed, signed)
 			return signed

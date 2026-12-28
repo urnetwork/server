@@ -70,6 +70,9 @@ type AuthLoginArgs struct {
 	AuthJwt     *string         `json:"auth_jwt,omitempty"`
 	WalletAuth  *WalletAuthArgs `json:"wallet_auth,omitempty"`
 	Seedphrase  *string         `json:"seedphrase,omitempty"`
+	// the random secret of the sign-in that AuthJwt comes from, the same with
+	// every request that carries the token (sign_in_token_use.go). Optional.
+	SignInSecret *string `json:"sign_in_secret,omitempty"`
 	// return a coded refusal (`AuthLoginResultError.Code`) in the result
 	// `error` with a 200, instead of the HTTP 401 older clients expect
 	ResultErrors bool `json:"result_errors,omitempty"`
@@ -175,12 +178,18 @@ func AuthLogin(
 			return ssoAuthJwtRejectedLoginResult(), nil
 		}
 
+		tokenUse := newSignInTokenUse(signInTokenUseLogin, authJwt, login.SignInSecret, signInRequestKey(clientSession))
+		if err := presentSignInToken(clientSession.Ctx, tokenUse); err != nil {
+			return signInTokenRefusedLogin(authJwt.AuthType, err)
+		}
+
 		return handleLoginParsedAuthJwt(
 			&HandleLoginParsedAuthJwtArgs{
 				AuthJwt: *authJwt,
 				// AuthJwtType:       SsoAuthType(*login.AuthJwtType),
 				AuthJwtStr:        *login.AuthJwt,
 				UserAuthAttemptId: userAuthAttemptId,
+				tokenUse:          tokenUse,
 			},
 			clientSession.Ctx,
 		)
@@ -363,6 +372,25 @@ func signInTokenExpired(err error) bool {
 	return errors.Is(err, session.ErrAppleTokenTooOld)
 }
 
+// signInTokenRefusedLogin answers a sign-in whose token was used up, or comes
+// without its secret, with the words that lead to a new sign-in: every app and
+// ur.io show them at this step. After the token made an account the answer is an
+// HTTP 401 instead. The clients ask so whether a sign-up that lost its answer
+// made the account, and read every HTTP error as "it may have, sign in", but
+// ur.io in use reads an error in the result as its sign-up's own refusal and says
+// that the network name is taken.
+func signInTokenRefusedLogin(provider AuthType, err error) (*AuthLoginResult, error) {
+	var refused *signInTokenRefusedError
+	if !errors.As(err, &refused) {
+		return nil, err
+	}
+	message := signInAgainMessage(provider)
+	if refused.usedFor == signInTokenUseCreate {
+		return nil, fmt.Errorf("401 %s", message)
+	}
+	return &AuthLoginResult{Error: &AuthLoginResultError{Message: message}}, nil
+}
+
 // parseSsoAuthJwt verifies a provider id token and logs why it was rejected.
 // The token and its claims (email, name) are never logged: the verification
 // errors are fixed reason strings (issuer, audience, expiry, signature, ...).
@@ -380,6 +408,9 @@ type HandleLoginParsedAuthJwtArgs struct {
 	AuthJwt           AuthJwt
 	AuthJwtStr        string
 	UserAuthAttemptId UserAuthAttemptId
+	// the use of the token, which the session uses up; nil for an identity that
+	// came as no token
+	tokenUse *signInTokenUse
 }
 
 // parsedAuthJwtLoginStore is the account storage an SSO login reads and
@@ -402,7 +433,9 @@ type parsedAuthJwtLoginStore struct {
 	adminNetwork              func(ctx context.Context, userId server.Id) (networkId server.Id, networkName string, found bool)
 	addSsoAuth                func(args *AddSsoAuthArgs, ctx context.Context) error
 	setUserAuthAttemptSuccess func(ctx context.Context, userAuthAttemptId UserAuthAttemptId)
-	signByJwt                 func(ctx context.Context, networkId server.Id, userId server.Id, networkName string) string
+	// signs in, and uses up the token in the session's own transaction. A token
+	// that another request used up raises its refusal.
+	signByJwt func(ctx context.Context, networkId server.Id, userId server.Id, networkName string, tokenUse *signInTokenUse) string
 	// the network name a new X account's sign-up starts with
 	suggestXNetworkName func(ctx context.Context, handle string) string
 }
@@ -494,7 +527,7 @@ var parsedAuthJwtLoginDb = parsedAuthJwtLoginStore{
 	setUserAuthAttemptSuccess: func(ctx context.Context, userAuthAttemptId UserAuthAttemptId) {
 		SetUserAuthAttemptSuccess(ctx, userAuthAttemptId, true)
 	},
-	signByJwt: func(ctx context.Context, networkId server.Id, userId server.Id, networkName string) string {
+	signByJwt: func(ctx context.Context, networkId server.Id, userId server.Id, networkName string, tokenUse *signInTokenUse) string {
 		isGuestMode := false
 		isPro := IsProFresh(
 			ctx,
@@ -511,7 +544,17 @@ var parsedAuthJwtLoginDb = parsedAuthJwtLoginStore{
 		if kind != "apple" && kind != "google" && kind != "microsoft" && kind != "x" {
 			kind = "sso"
 		}
-		signed, err := session.MintNetworkSession(ctx, credential, kind)
+		signed, err := session.MintNetworkSessionWith(ctx, credential, kind, func(tx server.PgTx) error {
+			if err := tokenUse.takeInTx(ctx, tx); err != nil {
+				return err
+			}
+			tokenUse.useInTx(ctx, tx)
+			return nil
+		})
+		var refused *signInTokenRefusedError
+		if err == nil || errors.As(err, &refused) {
+			tokenUse.count()
+		}
 		server.Raise(err)
 		return signed
 	},
@@ -709,10 +752,14 @@ func handleLoginParsedAuthJwtWithStore(
 	// (session1118 C).
 	var signed string
 	var refusal *session.SessionError
+	var tokenRefusal *signInTokenRefusedError
 	var refusalErr error
 	server.HandleError(func() {
-		signed = store.signByJwt(context.WithValue(ctx, sessionSignInKindKey{}, string(args.AuthJwt.AuthType)), networkId, *userId, networkName)
+		signed = store.signByJwt(context.WithValue(ctx, sessionSignInKindKey{}, string(args.AuthJwt.AuthType)), networkId, *userId, networkName, args.tokenUse)
 	}, func(err error) {
+		if errors.As(err, &tokenRefusal) {
+			return
+		}
 		if !errors.As(err, &refusal) {
 			panic(err)
 		}
@@ -720,6 +767,10 @@ func handleLoginParsedAuthJwtWithStore(
 		// not a failure of the route
 		refusalErr = err
 	})
+	if tokenRefusal != nil {
+		// a request beside this one used the token up
+		return signInTokenRefusedLogin(authJwt.AuthType, tokenRefusal)
+	}
 	if refusalErr != nil {
 		return nil, refusalErr
 	}

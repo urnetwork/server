@@ -43,6 +43,8 @@ func TestAppleTokenAgeAtEverySignInDb(t *testing.T) {
 				"email":          person + "-" + suffix + "@example.com",
 				"email_verified": "true",
 				"exp":            time.Now().Add(20 * time.Hour).Unix(),
+				// two sign-ins never get the same token
+				"jti": server.NewId().String(),
 			}
 			if dated {
 				claims["iat"] = time.Now().Add(-age).Unix()
