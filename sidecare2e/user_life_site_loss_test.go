@@ -171,7 +171,8 @@ type life5Site struct {
 	now func() time.Time
 }
 
-// Puts restore_hold and reseed in sidecar.yml, as the operator does.
+// Puts restore_hold and reseed in sidecar.yml with the dump's time as restored_since, as the operator does from the loss on:
+// the last stays after the hold.
 func (self *life5Site) setGates(hold bool, reseed bool) {
 	worldSettings := self.world.Settings()
 	networkIds := []string{}
@@ -179,7 +180,8 @@ func (self *life5Site) setGates(hold bool, reseed bool) {
 		networkIds = append(networkIds, strconv.Quote(network.NetworkId.String()))
 	}
 	lines := append([]string{}, worldSettings.SidecarYamlLines...)
-	lines = append(lines, fmt.Sprintf("  restore_hold: %t", hold), fmt.Sprintf("  reseed: %t", reseed))
+	lines = append(lines, fmt.Sprintf("  restore_hold: %t", hold), fmt.Sprintf("  reseed: %t", reseed),
+		"  restored_since: "+self.database.dumpTime.UTC().Truncate(time.Second).Format(time.RFC3339))
 	yaml := worldSidecarYaml(self.world.urnetworkEdge, worldSettings.Push, worldSettings.AclContractGate, lines)
 	pop := server.Testing_PushSidecarConfig(yaml(networkIds))
 	if self.popGates != nil {
@@ -329,7 +331,10 @@ func (self *life5Site) newFrame(t testing.TB) {
 			Sequencer:    model.NewConfigLogSequencer(first, nil, model.AdvanceNetworkAclHead),
 			FirstCluster: first,
 			RestoreHeld:  func() bool { return server.CurrentSidecarConfig().RestoreHold() },
-			Now:          server.NowUtc,
+			RestoredSince: func() time.Time {
+				return server.CurrentSidecarConfig().RestoredSince()
+			},
+			Now: server.NowUtc,
 		}, run)
 	})
 	self.frame.Register(sidecarrestore.StepBilling, func(ctx context.Context, run *sidecarrestore.StepRun) error {
