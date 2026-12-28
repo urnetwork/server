@@ -124,6 +124,7 @@ var x402InlineTestSkuIds = []string{model.TeamX402SkuMonth, X402SkuProMonth}
 // for. The earlier Pro month's was held to the Team month's price once a Team
 // month was sold beside it, and refused.
 func TestX402PurchaseMatchingBuysWhatAV1PaymentSigned(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	setup := newX402V2TestSetup(t, "base")
 	x402SellTeamMonth(t)
 	for i, test := range []struct {
@@ -138,7 +139,8 @@ func TestX402PurchaseMatchingBuysWhatAV1PaymentSigned(t *testing.T) {
 			f.settleStatus, f.settleBody = http.StatusOK, `{"success":true,"transaction":"`+transaction+`","network":"base"}`
 		})
 		payment, _ := x402CdpTestEvmPayment(t, "base", x402CdpTestPayToBase, test.amount)
-		result, err := X402PurchaseMatching(t.Context(), server.NewId(), payment, &X402PurchaseArgs{}, x402InlineTestSkuIds, x402AuthClientResource)
+		networkId, _, _ := newX402TestAgentNetwork(t)
+		result, err := X402PurchaseMatching(t.Context(), networkId, payment, &X402PurchaseArgs{}, x402InlineTestSkuIds, x402AuthClientResource)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, result.SkuId, test.skuId)
 		connect.AssertEqual(t, setup.grants.granted[transaction].SkuId, test.skuId)
@@ -150,6 +152,7 @@ func TestX402PurchaseMatchingBuysWhatAV1PaymentSigned(t *testing.T) {
 // A v1 payment whose amount can't be read, as a Solana transaction's, is for
 // the sku the facilitator verifies it for. Trying moves nothing.
 func TestX402PurchaseMatchingAsksTheFacilitatorWhatAnUnreadablePaymentBuys(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	_, grants := installX402SettledNotGrantedFakes(t)
 	transaction := "0x" + strings.Repeat("d6", 32)
 	verified, settled := []string{}, []string{}
