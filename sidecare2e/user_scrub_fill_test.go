@@ -289,7 +289,7 @@ func (self *scrubDesk) continueAway(ctx context.Context, t testing.TB, git *scru
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := scrubFolders(t, self.workspaces[self.spare])
+	before := userWorkspaces(t, self.workspaces[self.spare])
 	self.sparecli.confirm(t, ctx, "Start a new run here", "harness", "continue", runId.String())
 	agents := harness.Agents()
 	if len(agents) != 1 || agents[0].Run().Id() == runId {
@@ -300,7 +300,7 @@ func (self *scrubDesk) continueAway(ctx context.Context, t testing.TB, git *scru
 	if err != nil || opened != agents[0].Id().String() {
 		t.Fatalf("open the continued agent in the app: %q, %v", opened, err)
 	}
-	continued := &scrubAgent{safeDeskAgent: away.watch(opened, agents[0], 0), desk: self, workspace: scrubNewFolder(t, self.workspaces[self.spare], before)}
+	continued := &scrubAgent{safeDeskAgent: away.watch(opened, agents[0], 0), desk: self, workspace: scrubNewWorkspace(t, self.workspaces[self.spare], before)}
 
 	from := len(self.sent(0))
 	results := continued.ask(ctx, t, "Ask "+scrubGitApiHost+" for the app's tags with that token.",
