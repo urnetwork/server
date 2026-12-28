@@ -507,5 +507,5 @@ func (self *userVariantNative) listenOn(ctx context.Context, t testing.TB, addre
 	if err := self.waitReady(ctx); err != nil {
 		t.Fatalf("the %s's daemon did not start: %v", self.Name, err)
 	}
-	runUserStartSelectionTerminal(ctx, t, self.s5NativeUr, self.dir, "unlock", "pass: ", self.world.Settings.Pass)
+	unlockUserStartSelectionKeyFile(ctx, t, self.s5NativeUr, self.dir)
 }
