@@ -128,6 +128,7 @@ func TestRealAgentKeyIsRefusedOnEveryAdminRoute(t *testing.T) {
 				t.Fatalf("%s signed out: status = %d body = %q, want 401", key, w.Code, w.Body.String())
 			}
 		}
+		defer openRouteParts(t, ctx)()
 		before := self.snapshot(t)
 		refusedCount := 0
 		for _, route := range Routes() {
@@ -145,7 +146,7 @@ func TestRealAgentKeyIsRefusedOnEveryAdminRoute(t *testing.T) {
 					t.Fatalf("%s: agent key status = %d body = %q, want 403", key, w.Code, w.Body.String())
 				}
 			} else {
-				requireAgentKeyRouteRefusal(t, key, w)
+				requireRealAgentKeyRefusal(t, route, w, self.agent())
 			}
 			refusedCount += 1
 		}
