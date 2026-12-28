@@ -133,13 +133,7 @@ func TestE2eUserInst27(t *testing.T) {
 
 		// a sign-in that Dana declines in her browser is a failed step too
 		terminal := clean.Open(ctx, t, "ur", "setup")
-		clean.Expect(ctx, t, terminal, "Approve only if the page shows this code:\r\n\r\n")
-		clean.Expect(ctx, t, terminal, "\r\n")
-		prompt := userDocLoginPrompt.FindStringSubmatch(terminal.Screen())
-		if prompt == nil {
-			t.Fatalf("ur setup shows no page and code: %q", terminal.Screen())
-		}
-		answerInst7Consent(ctx, t, world.userVariantWorld, clean.Name, prompt[1], world.Credential, false)
+		clean.answerLogin(ctx, t, terminal, false)
 		screen = clean.Finish(ctx, t, terminal, 1)
 		_, declined, _ := strings.Cut(screen, "\nur setup: ur login: ")
 		requireUserDocNamed(t, clean, screen, "ur setup: ur login: "+declined)

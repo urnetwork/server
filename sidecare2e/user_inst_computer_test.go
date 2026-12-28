@@ -406,7 +406,8 @@ func (self *userOffComputer) AwaitKeys(ctx context.Context, t testing.TB) {
 	}
 }
 
-var userOffLoginPrompt = regexp.MustCompile(`open:\n\n  (\S+)\n\nand enter the code:\n\n  ([A-Z]{4}-[A-Z]{4})\n\nApprove only if the page shows this code:\n\n  (\S+)\n`)
+var userOffLoginPrompt = regexp.MustCompile(`open:\n\n  (\S+)\n\nand enter the code:\n\n  ([A-Z]{4}-[A-Z]{4})\n\n` +
+	`Or on another terminal of yours, where ur runs: ur approve login [A-Z]{4}-[A-Z]{4}\n\nApprove only if it shows this code:\n\n  (\S+)\n`)
 
 // Installs the daemon's unit, opens the keychain and signs in: `ur install-daemon`, `ur unlock` and `ur login --device`
 // with options, with the person's yes in their browser.
@@ -436,14 +437,21 @@ func (self *userOffComputer) Unlock(ctx context.Context, t testing.TB) {
 // Finishes a sign-in that shows its page and codes at terminal, with the person's yes in their browser. Answers the screen.
 func (self *userOffComputer) login(ctx context.Context, t testing.TB, terminal *computer.Terminal) string {
 	t.Helper()
-	self.Expect(ctx, t, terminal, "Approve only if the page shows this code:\r\n\r\n")
+	self.answerLogin(ctx, t, terminal, true)
+	return self.finishLogin(ctx, t, terminal)
+}
+
+// The person's yes or no in their browser to the sign-in that shows its page and codes at terminal. ur shows them for
+// --device, and by itself on a computer with no browser (cli/urcli_where.go).
+func (self *userOffComputer) answerLogin(ctx context.Context, t testing.TB, terminal *computer.Terminal, approve bool) {
+	t.Helper()
+	self.Expect(ctx, t, terminal, userVariantLoginShows)
 	self.Expect(ctx, t, terminal, "\r\n")
 	prompt := userOffLoginPrompt.FindStringSubmatch(terminal.Screen())
 	if prompt == nil || prompt[1] != oauth.DeviceVerificationUri() {
 		t.Fatalf("the %s's login shows no page and codes: %q", self.Name, terminal.Screen())
 	}
-	self.World.ConsentLogin(ctx, t, self.Name, prompt[2], prompt[3])
-	return self.finishLogin(ctx, t, terminal)
+	self.World.answerLogin(ctx, t, self.Name, prompt[2], prompt[3], approve)
 }
 
 // What a sign-in that has its consent still asks, up to its end. Answers the screen.

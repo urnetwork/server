@@ -55,6 +55,8 @@ func (self *userOffWorld) layOutInst8Computer(t testing.TB, name string) *userOf
 	browser := "#!/bin/sh\nprintf '%s' \"$1\" > " + inst8Browser + ".part && mv " + inst8Browser + ".part " + inst8Browser + "\n"
 	on := self.LayOut(t, name, computetest.FakeInstallByScript, &computer.Args{Lends: []string{recorded},
 		Programs: map[string][]byte{"/usr/bin/xdg-open": []byte(browser)}}, inst1Claude)
+	// she sits at a desktop, where ur opens her browser: with no display it would show a code to type elsewhere
+	on.Env = append(on.Env, "DISPLAY=:0")
 	claude := on.Harness.Programs[inst1Claude][0]
 	program, err := on.Resolve(claude)
 	if err == nil {

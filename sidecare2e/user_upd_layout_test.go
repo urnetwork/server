@@ -47,15 +47,7 @@ var upd11Checked = regexp.MustCompile(`\[x\] (\w+)`)
 func upd11SetUp(ctx context.Context, t testing.TB, on *userOffComputer) string {
 	t.Helper()
 	terminal := on.Open(ctx, t, "ur", "setup")
-	on.Expect(ctx, t, terminal, "Approve only if the page shows this code:\r\n\r\n")
-	on.Expect(ctx, t, terminal, "\r\n")
-	prompt := userDocLoginPrompt.FindStringSubmatch(terminal.Screen())
-	if prompt == nil {
-		t.Fatalf("%s: ur setup shows no page and code: %q", on.Name, terminal.Screen())
-	}
-	if page := answerInst7Consent(ctx, t, on.World.userVariantWorld, on.Name, prompt[1], on.World.Credential, true); page != prompt[2] {
-		t.Fatalf("%s: the page shows the code %q and the terminal %q", on.Name, page, prompt[2])
-	}
+	on.answerLogin(ctx, t, terminal, true)
 	const title = "ur install found 2 harnesses on this computer. Pick the ones to set up:"
 	on.Expect(ctx, t, terminal, title)
 	on.Expect(ctx, t, terminal, "Enter go on")
