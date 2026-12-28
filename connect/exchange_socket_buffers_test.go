@@ -140,11 +140,15 @@ func TestExchangeSocketBuffersFollowTheDirection(t *testing.T) {
 // resident gets rid of little more than the sockets' sizes there, and the
 // messages after that wait where another connection can take them.
 func TestExchangeConnectionToAStandingEdgeHoldsLittle(t *testing.T) {
-	const messageByteCount = 1400
-	withExchangeSocketPair(t, ExchangeOpTransport, func(settings *ExchangeSettings) {
+	testExchangeConnectionToAStandingEdgeHoldsLittle(t, func(settings *ExchangeSettings) {
 		settings.AcceptSendSocketByteCount = 32 * 1024
 		settings.DialReceiveSocketByteCount = 32 * 1024
-	}, func(resident *Resident, _, _ net.Conn) {
+	})
+}
+
+func testExchangeConnectionToAStandingEdgeHoldsLittle(t *testing.T, configure func(settings *ExchangeSettings)) {
+	const messageByteCount = 1400
+	withExchangeSocketPair(t, ExchangeOpTransport, configure, func(resident *Resident, _, _ net.Conn) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		routeManager := resident.client.RouteManager()
@@ -169,15 +173,41 @@ func TestExchangeConnectionToAStandingEdgeHoldsLittle(t *testing.T) {
 		if heldByteCount == 0 {
 			t.Error("the connection took no message")
 		}
+		t.Logf("the connection took %d bytes", heldByteCount)
 	})
 }
 
-// By default both ends of a connection toward the edge are bounded, so neither
-// collects what another connection of the client could carry.
-func TestDefaultExchangeSettingsBoundTheSocketsTowardTheEdge(t *testing.T) {
+// By default little waits unsent in a socket on the way to a client, neither
+// the resident's toward the edge nor the edge's toward the client, and little in
+// each queue ahead of them, whatever the size of the messages: another
+// connection of the client could carry it.
+func TestDefaultExchangeSettingsBoundWhatWaitsForAClient(t *testing.T) {
 	settings := DefaultExchangeSettings()
-	if settings.AcceptSendSocketByteCount <= 0 || settings.DialReceiveSocketByteCount <= 0 {
-		t.Errorf("the sockets toward the edge hold %d and %d bytes, want a size of their own at both ends",
-			settings.AcceptSendSocketByteCount, settings.DialReceiveSocketByteCount)
+	for name, byteCount := range map[string]ByteCount{
+		"the resident's socket toward the edge": settings.AcceptUnsentSocketByteCount,
+		"the edge's socket toward the client":   settings.H1UnsentByteCount,
+		"a queue toward the client":             settings.ToClientBufferByteCount,
+	} {
+		if byteCount <= 0 || 32*1024 < byteCount {
+			t.Errorf("%s holds up to %d bytes, want a limit of at most 32 KiB", name, byteCount)
+		}
+	}
+}
+
+// A size of its own at either end bounds a client's connection to one buffer a
+// round trip. By default none does so below what a fast client needs between two
+// hosts whose round trip is 1 ms, as on a busy network.
+func TestDefaultExchangeSocketsLeaveAFastClientItsSpeed(t *testing.T) {
+	const roundTrip = time.Millisecond
+	const bitsPerSecond = 1000 * 1000 * 1000
+	settings := DefaultExchangeSettings()
+	for name, byteCount := range map[string]ByteCount{
+		"the accepting end's send size":  settings.AcceptSendSocketByteCount,
+		"the dialing end's receive size": settings.DialReceiveSocketByteCount,
+	} {
+		// without a size of its own the system widens it as far as needed
+		if got := float64(8*byteCount) / roundTrip.Seconds(); 0 < byteCount && got < bitsPerSecond {
+			t.Errorf("%s of %d bytes leaves %.0f bit/s at %s, want %d", name, byteCount, got, roundTrip, bitsPerSecond)
+		}
 	}
 }

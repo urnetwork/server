@@ -519,14 +519,26 @@ const defaultExchangeBufferSize = 4096
 // to that connection, so they are only deep enough to keep its writers supplied
 // between two wakeups; the rest waits ahead of the choice of a connection (see
 // `ToClientBufferSize`). A writer that gathers a batch from one of these queues
-// finds at most this many messages ready.
-const defaultToClientBufferSize = 8
+// finds at most this many messages ready, and small batches cost processor time
+// at every hop.
+const defaultToClientBufferSize = 32
 
-// The socket buffers of an exchange connection toward the client's end, at each
-// end. Like the queues above, they hold what is bound to one connection of a
-// client. They bound that connection to one buffer a round trip between the two
-// hosts, which leaves 262 Mbit/s at 1 ms.
-const defaultToClientSocketByteCount = ByteCount(32 * 1024)
+// The bytes that make one of these queues full, behind its oldest message: two
+// batches of the client's writer, however small their messages, and only a few
+// of the largest.
+const defaultToClientBufferByteCount = ByteCount(32 * 1024)
+
+// What the sockets of an exchange connection toward the client's end hold. Like
+// the queues above, that is bound to one connection of a client: at the
+// resident what it hasn't sent yet, and at the edge what the edge hasn't read
+// yet. The edge's size also bounds the connection to one buffer a round trip
+// between the two hosts, and the round trip includes how long a busy process
+// takes to read on. So it is no smaller than what a fast client needs at 1 ms:
+// 128 KiB leave 1 Gbit/s. The resident's send buffer is the system's.
+const (
+	defaultToClientUnsentSocketByteCount  = ByteCount(32 * 1024)
+	defaultToClientReceiveSocketByteCount = ByteCount(128 * 1024)
+)
 
 // the resident forward `send` queue to a peer resident. This must stay large
 // enough in production for congestion control to work freely across the hop.
@@ -568,6 +580,11 @@ type ExchangeSettings struct {
 	// however slowly that connection drains.
 	// 0 makes each queue a handoff to a waiting receiver, for deadlock testing.
 	ToClientBufferSize int
+	// How many bytes make such a queue full, behind its oldest message, 0 for any
+	// number. A client's messages differ much in size, so a depth that keeps the
+	// writers supplied with small ones would bind a long wait of large ones to
+	// the connection.
+	ToClientBufferByteCount ByteCount
 	// Depth in messages of each queue that belongs to one connection of a
 	// client and leads from the client to its resident: the edge's queue behind
 	// the client's reader, the send queue of the exchange connection, and the
@@ -585,6 +602,11 @@ type ExchangeSettings struct {
 	// always is.
 	AcceptSendSocketByteCount  ByteCount
 	DialReceiveSocketByteCount ByteCount
+	// How much the accepting end's socket of the same connections holds of what
+	// it has not sent yet, from where a write waits. What is on its way to the
+	// edge, or waits there to be read, doesn't count, so this bounds no speed. 0,
+	// and a system without such an option, leave it to the system.
+	AcceptUnsentSocketByteCount ByteCount
 	// Optional fixed ledger shared by resident SDK clients. Captured once by
 	// the Exchange; nil leaves SDK lifecycle accounting disabled.
 	MemoryOwnerLedger  *connect.TransferMemoryOwnerLedger
@@ -847,8 +869,9 @@ type ExchangeChaosSettings struct {
 func DefaultExchangeSettings() *ExchangeSettings {
 	settings := DefaultExchangeSettingsWithBufferSize(defaultExchangeBufferSize)
 	settings.ToClientBufferSize = defaultToClientBufferSize
-	settings.AcceptSendSocketByteCount = defaultToClientSocketByteCount
-	settings.DialReceiveSocketByteCount = defaultToClientSocketByteCount
+	settings.ToClientBufferByteCount = defaultToClientBufferByteCount
+	settings.AcceptUnsentSocketByteCount = defaultToClientUnsentSocketByteCount
+	settings.DialReceiveSocketByteCount = defaultToClientReceiveSocketByteCount
 	return settings
 }
 
@@ -2045,6 +2068,7 @@ func (self *Exchange) handleExchangeConnection(conn net.Conn) {
 	defer stopContextClose()
 
 	// best effort, as the keepalive is, and only on a system TCP socket
+	connect.TcpSocketBufferSettings{UnsentByteCount: self.settings.AcceptUnsentSocketByteCount}.Apply(conn)
 	if tcpConn, ok := conn.(*net.TCPConn); ok && 0 < self.settings.AcceptSendSocketByteCount {
 		tcpConn.SetWriteBuffer(int(min(self.settings.AcceptSendSocketByteCount, math.MaxInt32)))
 	}
@@ -3938,6 +3962,7 @@ func newExchangeConnectionFrom(
 	// a transport connection belongs to one connection of the client
 	sendQueueSize := settings.FromClientBufferSize
 	receiveQueueSize := settings.ToClientBufferSize
+	receiveQueueByteCount := settings.ToClientBufferByteCount
 	if header.Op == ExchangeOpForward {
 		sendQueueSize = settings.ExchangeBufferSize
 		// Forward endpoints only read pings and discard unexpected payloads.
@@ -3974,7 +3999,7 @@ func newExchangeConnectionFrom(
 		sendBuffer:        sendBuffer,
 		receiveBuffer:     receiveBuffer,
 		send:              newMessageQueue(sendQueueSize),
-		receive:           newMessageQueue(receiveQueueSize),
+		receive:           newMessageQueue(receiveQueueSize).withByteBound(receiveQueueByteCount),
 		settings:          settings,
 		header:            header,
 		host:              host,
@@ -4587,7 +4612,7 @@ func newResidentTransport(
 		clientId:   clientId,
 		instanceId: instanceId,
 		send:       newMessageQueue(exchange.settings.FromClientBufferSize),
-		receive:    newMessageQueue(exchange.settings.ToClientBufferSize),
+		receive:    newMessageQueue(exchange.settings.ToClientBufferSize).withByteBound(exchange.settings.ToClientBufferByteCount),
 	}
 	return transport
 }
@@ -6326,8 +6351,9 @@ func (self *Resident) AddTransportWithProperties(
 // (the move version and carrier, MOVE.md D2). Closing the route wakes the
 // watcher of an outstanding move to re-read the resident record (§5.3).
 //
-// The send route is a queue of ToClientBufferSize messages and the receive
-// route one of FromClientBufferSize. Both allocate as they fill
+// The send route is a queue of ToClientBufferSize messages and
+// ToClientBufferByteCount, and the receive route one of FromClientBufferSize
+// messages. Both allocate as they fill
 // (CPU21-LAZYCHAN) and are published to the client's route manager as
 // connect.RouteQueue routes: the same bound, order and backpressure as a
 // channel of that size.
@@ -6340,7 +6366,7 @@ func (self *Resident) addTransportWithEdge(
 	closeTransport func(),
 	returnErr error,
 ) {
-	send = newRouteSendQueue(self.exchange.settings.ToClientBufferSize)
+	send = newRouteSendQueue(self.exchange.settings.ToClientBufferSize).withByteBound(self.exchange.settings.ToClientBufferByteCount)
 	receive = newMessageQueue(self.exchange.settings.FromClientBufferSize)
 	self.observeTransportEdge(edge)
 
