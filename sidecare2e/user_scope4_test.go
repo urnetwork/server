@@ -338,6 +338,7 @@ func TestE2eUserScope4(t *testing.T) {
 		world.takeCards(t, userImportCreateCard)
 
 		// The indexer's own question says it again before she picks it, and she doesn't.
+		turnWorldMailOn(ctx, t, desk.core.Identity().NetworkId)
 		world.source.offerIndexerIn("cpu-1", 2)
 		indexer := desk.cli.converse(ctx, []userFlAnswer{{question: ask, reply: "n"}}, "enclave", "create", "post-bench", "--role=indexer", "--shape=cpu-1",
 			"--provider="+sidecar.EnclaveProviderCathedral)

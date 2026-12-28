@@ -561,6 +561,7 @@ func TestE2eUserTee6(t *testing.T) {
 
 		// Step 4, her side of it: an indexer there would read every member's mail, says her terminal and her phone, where
 		// she thinks better of it.
+		turnWorldMailOn(ctx, t, dana.app.Core().Identity().NetworkId)
 		members := confirmed
 		members.question += " " + userTeeOfferMembers
 		card, terminal = offers.create(ctx, sidecar.SidecarDecisionDeny, nil, []userFlAnswer{members}, "juniper-search", "--shape="+userTeeOfferShape,

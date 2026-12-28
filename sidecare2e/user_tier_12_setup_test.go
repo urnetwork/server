@@ -36,6 +36,7 @@ func TestE2eUserTier12Setup(t *testing.T) {
 		defer controller.Testing_UseComputeTierProviders(t, computeservice.ComputeProviderIdCathedral)()
 		world.priceTierShapes(ctx, map[string]int64{"cpu-1": tier11SellerHour, "cpu-2s": 2 * tier11SellerHour})
 		home := openTierMonth(ctx, world, "acme")
+		turnWorldMailOn(ctx, t, home.device.Sidecar().Identity().NetworkId)
 		const name = "acme-mail"
 
 		small, large := home.tier12Price("cpu-1"), home.tier12Price("cpu-2s")
