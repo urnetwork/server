@@ -164,10 +164,16 @@ func TestNetworkNameXClaim(t *testing.T) {
 			t.Fatalf("claimed %+v (%+v)", claimed, claimed.Error)
 		}
 
-		// the holder's page says who claims it and when it goes, and the claimant's handle is on it
+		// the holder's page says that the name is claimed and when it goes, and not by which account of X: the handle is on
+		// the claimant's page alone
 		page, err := GetNetworkName(holder)
-		if err != nil || page.Notice == nil || page.Notice.MoveMs != offer.MoveMs || page.Notice.XHandle != "RavenWood" {
-			t.Fatalf("the holder's page is %+v, %v", page, err)
+		if err != nil || page.Claim != nil || page.Notice == nil || page.Notice.ClaimId != claimed.Claim.ClaimId || page.Notice.State != model.NetworkNameClaimWaiting ||
+			page.Notice.MoveMs != offer.MoveMs || page.Notice.XHandle != "" {
+			t.Fatalf("the holder's page is %+v (%+v), %v", page, page.Notice, err)
+		}
+		own, err := GetNetworkName(claimant)
+		if err != nil || own.Notice != nil || own.Claim == nil || own.Claim.ClaimId != claimed.Claim.ClaimId || own.Claim.MoveMs != offer.MoveMs || own.Claim.XHandle != "RavenWood" {
+			t.Fatalf("the claimant's page is %+v (%+v), %v", own, own.Claim, err)
 		}
 
 		// the claimant's account is renamed at X before the holder gives the name away: it stays
