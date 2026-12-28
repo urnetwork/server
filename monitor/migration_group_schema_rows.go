@@ -164,6 +164,8 @@ END `},
 		{kind: migrationSchemaColumn, object: "sidecar_identity", part: "status", definition: "character varying(16) NOT NULL"},
 		{kind: migrationSchemaColumn, object: "sidecar_identity", part: "create_time", definition: "timestamp without time zone NOT NULL"},
 		{kind: migrationSchemaColumn, object: "sidecar_identity", part: "revoke_time", definition: "timestamp without time zone NULL"},
+		{kind: migrationSchemaColumn, object: "sidecar_identity", part: "storage_holder_n", definition: "bigint NULL"},
+		{kind: migrationSchemaColumn, object: "sidecar_identity", part: "storage_enclave_id", definition: "uuid NULL"},
 		{kind: migrationSchemaConstraint, object: "sidecar_identity", part: "sidecar_identity_pkey", definition: "PRIMARY KEY (sidecar_id)"},
 	}},
 	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg1", 16}, name: "index sidecar_identity_network_id of sidecar_identity", items: []migrationSchemaItem{

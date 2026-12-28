@@ -456,3 +456,52 @@ func TestConfigLogReleaseGoesOnFromAStopCutShort(t *testing.T) {
 		}
 	})
 }
+
+// The device that takes the storage home from our servers is the one that has it from then on, whoever did before. The same call
+// again is taken from it, and from no other device while the one that has the storage stands.
+func TestConfigLogReleaseWritesWhoHasTheStorage(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		test := newConfigLogReleaseTest(t)
+		callerId, otherId := server.Id(test.caller().SidecarId), server.NewId()
+		write := func(sql string, args ...any) {
+			t.Helper()
+			server.Tx(ctx, func(tx server.PgTx) { server.RaisePgResult(tx.Exec(ctx, sql, args...)) })
+		}
+		for _, sidecarId := range []server.Id{callerId, otherId} {
+			write(`
+				INSERT INTO sidecar_identity (sidecar_id, network_id, identity_public_key, identity_alg, status, create_time)
+				VALUES ($1, $2, $3, 'mldsa65-ed25519', 'active', $4)
+				ON CONFLICT (sidecar_id) DO NOTHING
+			`, sidecarId, test.networkId, make([]byte, 32), server.NowUtc())
+		}
+		holderId := func() (holderId server.Id) {
+			t.Helper()
+			server.Db(ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(ctx, `
+					SELECT sidecar_id FROM sidecar_identity WHERE network_id = $1 AND storage_holder_n IS NOT NULL ORDER BY storage_holder_n DESC LIMIT 1
+				`, test.networkId).Scan(&holderId))
+			})
+			return holderId
+		}
+		// from before the storage came to our servers
+		write(`UPDATE sidecar_identity SET storage_holder_n = 7 WHERE sidecar_id = $1`, otherId)
+		for range 2 {
+			if pin, err := test.sequencer.Release(ctx, test.networkId, test.adopted, test.caller().SidecarId); err != nil || !proto.Equal(pin, test.adopted) {
+				t.Fatalf("the release answered %v (%v)", pin, err)
+			}
+			if holderId() != callerId {
+				t.Fatal("the device that took the storage home doesn't have it")
+			}
+		}
+		write(`UPDATE sidecar_identity SET storage_holder_n = 9 WHERE sidecar_id = $1`, otherId)
+		_, err := test.sequencer.Release(ctx, test.networkId, test.adopted, test.caller().SidecarId)
+		if status, code := configLogAdoptRefusal(err); status != http.StatusConflict || code != model.RemoveClientSignedCodeStorageTaken || holderId() != otherId {
+			t.Fatalf("our servers' copy went to a second device: %d %q (%v)", status, code, err)
+		}
+		write(`UPDATE sidecar_identity SET status = 'revoked' WHERE sidecar_id = $1`, otherId)
+		if _, err := test.sequencer.Release(ctx, test.networkId, test.adopted, test.caller().SidecarId); err != nil || holderId() != callerId {
+			t.Fatalf("after the other device was removed: %v", err)
+		}
+	})
+}
