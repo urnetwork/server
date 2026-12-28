@@ -377,15 +377,18 @@ func (self *userTeam1Crossed) requireInvited(ctx context.Context, t testing.TB, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(inviteIds) != 1 || !strings.Contains(words, "invite "+inviteIds[0].String()+" for "+userTeam1CrossedEmail) {
+	if len(inviteIds) != 1 {
 		t.Fatalf("the harbor's Team has the invitations %v of Gus, and Ben's terminal says:\n%s", inviteIds, words)
 	}
-	_, after, linked := strings.Cut(words, "its link, for the person alone, shown once: ")
+	_, after, linked := strings.Cut(words, "Send this link to them and to nobody else. It isn't shown again:\r\n\r\n")
 	if lost {
-		if linked || !strings.Contains(words, "its bearer was in an answer that was lost: invite the person again") {
+		if linked || !strings.Contains(words, "the invite was made, but the answer with its link was lost. Invite "+userTeam1CrossedEmail+" again. The lost one ends unused") {
 			t.Fatalf("an invitation whose answer was lost:\n%s", words)
 		}
 		return
+	}
+	if !strings.Contains(words, userTeam1CrossedEmail+" is invited as member, until ") {
+		t.Errorf("Ben's terminal does not say whom he invited, and as what:\n%s", words)
 	}
 	link, _, _ := strings.Cut(after, "\r\n")
 	invite, err := sidecar.ParseMemberInvite(link, nil)

@@ -527,20 +527,26 @@ func (self *userTeam4Narrow) saveAs(ctx context.Context, t testing.TB, admin *si
 // The page and the code `ur` shows for the one command it wants to run.
 var userTeam4CommandPrompt = regexp.MustCompile(`open:\r\n\r\n  (\S+)\r\n\r\nApprove only if the page shows this code:\r\n\r\n  (\S+)\r\n`)
 
-// `ur acl push` of source on Ben's laptop. The rules name people by email, so ur first asks to read the team's members,
-// which he approves at the page it names, signed in there as himself, once the page shows his terminal's code.
+// `ur acl push` of source on Ben's laptop. The rules name people by email, so ur first asks to read the team's members.
 func (self *userTeam4Narrow) push(ctx context.Context, t testing.TB, name string, source string) *userVariantTerminal {
 	t.Helper()
 	pushing := self.benLaptop.Terminal(ctx, t, "acl", "push", self.file(t, name, source))
-	prompt := userTeam4CommandPrompt.FindStringSubmatch(pushing.Await("Approve only if the page shows this code:\r\n\r\n") + pushing.Await("\r\n\r\n"))
+	self.letReadMembers(ctx, t, pushing)
+	return pushing
+}
+
+// Ben lets the command in terminal read the team's members: he approves it at the page it names, signed in there as
+// himself, once the page shows his terminal's code.
+func (self *userTeam4Narrow) letReadMembers(ctx context.Context, t testing.TB, terminal *userVariantTerminal) {
+	t.Helper()
+	prompt := userTeam4CommandPrompt.FindStringSubmatch(terminal.Await("Approve only if the page shows this code:\r\n\r\n") + terminal.Await("\r\n\r\n"))
 	if prompt == nil {
-		t.Fatalf("ur acl push shows no page and code: %q", pushing.screen())
+		t.Fatalf("%s shows no page and code: %q", terminal.name, terminal.screen())
 	}
 	signIn := strings.TrimPrefix(worldTeamCredential(self.team.NetworkId, self.team.networkName, self.ben.UserId, server.Id(self.ben.MemberId)), "Bearer ")
 	if code := answerUserCommandConsent(ctx, t, self.base, "ben's laptop", prompt[1], signIn, "/network/members", true); code != prompt[2] {
 		t.Fatalf("the page shows the code %s and Ben's terminal %s", code, prompt[2])
 	}
-	return pushing
 }
 
 // Leaves a file of rules on Ben's laptop, and returns its path.
@@ -1343,12 +1349,14 @@ func (self *userTeam4Narrow) checkLeftSignature(ctx context.Context, t testing.T
 	self.closing.Effects().Refused(userTeam4SavedEffect, "fay opens it again")
 
 	// A role outside the admin set takes one admin's signature. Ben gives it to Fay at his laptop.
+	// ur says whose rights grow by the team's member list, which Ben lets it read.
 	making := self.benLaptop.Terminal(ctx, t, "admin", "members", "role", self.fay.MemberId.String(), "auditor")
+	self.letReadMembers(ctx, t, making)
 	made := making.Await("[y/N] ")
 	making.Answer("yes")
 	made += making.Finish()
-	if !strings.Contains(made, fmt.Sprintf("change member %s from member to auditor", self.fay.MemberId)) ||
-		!strings.Contains(made, fmt.Sprintf("member %s is auditor, at entry ", self.fay.MemberId)) {
+	if !strings.Contains(made, fmt.Sprintf("%s, member %s: Member now, Auditor then", self.fay.Email, self.fay.MemberId)) ||
+		!strings.Contains(made, "Signed. In force from ") {
 		t.Fatalf("ur admin members role: %q", made)
 	}
 	self.closing.Screens().Showed("ben's laptop", "ur admin members role", made)
