@@ -232,7 +232,11 @@ func userTeamDomainMailRoute(t testing.TB, ctx context.Context, world *World, do
 	}
 	// The sender's private registrar view adds the MX to the customer's zone with its existing signing key.
 	registrar := *world.dnssec
-	registrar.zones = maps.Clone(registrar.zones)
+	func() {
+		registrar.stateLock.RLock()
+		defer registrar.stateLock.RUnlock()
+		registrar.zones = maps.Clone(registrar.zones)
+	}()
 	name := dns.Fqdn(domain)
 	customer := *registrar.zones[name]
 	customer.key = dns.Copy(customer.key).(*dns.DNSKEY)
