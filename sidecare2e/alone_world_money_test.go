@@ -607,8 +607,20 @@ func (self *aloneMoney) control(of func(path string, do func(ctx context.Context
 // A call as the broker books it, by a device that is none of the journey's apps.
 func (self *aloneMoney) spend(ctx context.Context, networkId sidecar.Id, nanoUsd int64) error {
 	env, ledger := self.compute.env, self.compute.ledger
+	// what a network's calls are counted again by where the balance isn't at hand, as the broker does it (computeCountedBudgets)
+	budgets := func(_ context.Context, subjects *computeledger.ComputeBudgetSubjects) ([]*computemodel.ComputeBudgetLine, error) {
+		lines, err := computemodel.ComputeDefaultCountedLines(ledger, &computemodel.ComputeBudgetCaller{SidecarId: subjects.SidecarId, AgentId: subjects.AgentId}, subjects.MemberId)
+		if err != nil {
+			return nil, err
+		}
+		var untaggedId *sidecar.Id
+		if subjects.MemberId != nil {
+			untaggedId = &subjects.SidecarId
+		}
+		return append(lines, computemodel.ComputePolicyCountedLines(subjects.NetworkId, untaggedId, subjects.MemberId)...), nil
+	}
 	hold, err := computeledger.ComputeHold(env, ctx, ledger, &computeledger.ComputeHoldRequest{NetworkId: networkId, Kind: computemodel.ComputeChargeKindInference,
-		Path: computemodel.ComputeHoldPathTee, SubjectRef: sidecar.NewId(), SidecarId: sidecar.NewId(), Provider: 1, HoldNanoUsd: nanoUsd, ReserveNanoUsd: nanoUsd})
+		Path: computemodel.ComputeHoldPathTee, SubjectRef: sidecar.NewId(), SidecarId: sidecar.NewId(), Provider: 1, HoldNanoUsd: nanoUsd, ReserveNanoUsd: nanoUsd, Budgets: budgets})
 	if err != nil {
 		return err
 	}
@@ -617,7 +629,7 @@ func (self *aloneMoney) spend(ctx context.Context, networkId sidecar.Id, nanoUsd
 	}
 	settled, err := computeledger.ComputeSettle(env, ctx, ledger, &computeledger.ComputeSettleRequest{NetworkId: networkId, OpKey: hold.OpKey, Path: computemodel.ComputeHoldPathTee,
 		Outcome: &computeledger.ComputeOutcome{Units: computemodel.ComputeUnits{InputTokens: 100, OutputTokens: 20}, AmountNanoUsd: nanoUsd, CostNanoUsd: nanoUsd / 2,
-			EndTime: hold.StartTime, SettleTime: hold.StartTime}})
+			EndTime: hold.StartTime, SettleTime: hold.StartTime}, Budgets: budgets})
 	if err == nil && settled.State != computeledger.ComputeSettleSettled {
 		err = fmt.Errorf("the call wasn't charged: %s", settled.State)
 	}
