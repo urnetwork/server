@@ -146,7 +146,33 @@ func (self *ComputeServerStripe) paygoWebhook(ctx context.Context, event *Stripe
 	if personal && unpaid && sidecarcontroller.ComputeRegisteredNotifier() == nil {
 		InstallComputeNotices()
 	}
-	return personal, sidecarcontroller.ComputePaygoApplyInvoice(self.deps.Env(), ctx, self.deps.Ledger, item)
+	if err := sidecarcontroller.ComputePaygoApplyInvoice(self.deps.Env(), ctx, self.deps.Ledger, item); err != nil || !item.Paid {
+		return personal, err
+	}
+	return personal, self.paygoWentBackBefore(ctx, invoice.ID)
+}
+
+// Reverses the blocks of a paid invoice whose payment went back before the invoice's own event bound them, or credited
+// them again after a write-off: the refund's and the dispute's events found none (§9.11, §9.12). The blocks are bound
+// before Stripe is asked, so of a reversal that comes meanwhile either its own event finds them or Stripe tells of it
+// here. An invoice that the customer's credit paid took nothing that could go back.
+func (self *ComputeServerStripe) paygoWentBackBefore(ctx context.Context, invoiceId string) error {
+	client, err := self.client()
+	if err != nil {
+		return err
+	}
+	intentId, err := self.invoiceIntent(ctx, client, invoiceId)
+	if err != nil || intentId == "" {
+		return err
+	}
+	intent, err := self.intent(ctx, client, intentId)
+	if err != nil {
+		return err
+	}
+	return self.wentBackBefore(ctx, client, intent, func(kind string, object *computeStripeEventObject) error {
+		_, err := self.paygoReversed(ctx, kind, object, intentId)
+		return err
+	})
 }
 
 // Reverses the blocks that a credited Team invoice billed once its payment went back whole, for the paths that paygoReversed

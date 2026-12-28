@@ -49,7 +49,9 @@ func newTestComputePaygoMarket(tb testing.TB, seats int64, billAtBlocks int64, b
 	}
 	// the market's period opens before the first block
 	clock := sidecartest.NewFakeClock(serviceClock.Now().Add(-time.Hour))
-	stores, err := computetest.NewFakeStores(&computetest.FakeStoresArgs{Seed: "paygo market", Clock: clock})
+	networkId, payer := server.NewId(), server.NewId()
+	// a test makes several over one database, which holds each of the market's subscriptions once
+	stores, err := computetest.NewFakeStores(&computetest.FakeStoresArgs{Seed: "paygo market " + networkId.String(), Clock: clock})
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -62,7 +64,6 @@ func newTestComputePaygoMarket(tb testing.TB, seats int64, billAtBlocks int64, b
 			Paygo: ComputeStripePaygoConfig{SuccessUrl: "https://ur.example/app/account/compute?checkout=complete", CancelUrl: "https://ur.example/app/account/compute?checkout=cancel",
 				TestOnly: true, PriceId: prices.PriceId, TeamPriceId: prices.TeamPriceId, MeterId: prices.MeterId, EventName: prices.EventName}}, nil
 	}
-	networkId, payer := server.NewId(), server.NewId()
 	InstallComputeNotices()
 	model.Testing_CreateNetwork(ctx, networkId, "market-"+networkId.String()[24:], payer)
 	testComputeSpendableOnce.Do(func() {
@@ -130,8 +131,8 @@ func newTestComputePaygoMarket(tb testing.TB, seats int64, billAtBlocks int64, b
 	return self
 }
 
-// Delivers the newest event of kind twice, as a market may.
-func (self *testComputePaygoMarket) deliver(kind string, handled bool) {
+// The newest event of kind, as the market sends it.
+func (self *testComputePaygoMarket) event(kind string) *StripeWebhookArgs {
 	self.tb.Helper()
 	notice := self.stripe.Events().Last(kind)
 	if notice == nil {
@@ -141,6 +142,13 @@ func (self *testComputePaygoMarket) deliver(kind string, handled bool) {
 	if err := json.Unmarshal(notice.Body, event); err != nil {
 		self.tb.Fatal(err)
 	}
+	return event
+}
+
+// Delivers the newest event of kind twice, as a market may.
+func (self *testComputePaygoMarket) deliver(kind string, handled bool) {
+	self.tb.Helper()
+	event := self.event(kind)
 	for range 2 {
 		got, _, err := self.instance.Webhook(self.ctx, event)
 		if err != nil || got != handled {
@@ -472,6 +480,133 @@ func TestComputePaygoMarketDisputeReversesItsBlocks(t *testing.T) {
 		state, err := sidecarcontroller.ComputeAccountStateOf(market.instance.deps.Env(), market.ctx, market.networkId)
 		if err != nil || state != sidecarmodel.ComputeAccountStateSuspended {
 			tb.Fatalf("the account after the chargeback: %s %v", state, err)
+		}
+	})
+}
+
+// The money that paid a block's invoice goes back before the invoice's own event binds the block, or credits it again
+// after a write-off: the refund's and the dispute's events find nothing to reverse. The invoice's event reverses the block
+// then, and a chargeback suspends compute also where the payment was refunded too, which by itself suspends nothing
+// (DESIGN-COMPUTE §9.11, §9.12). Where the market cannot say what the bank did, the event fails and the next delivery
+// reverses the block. A dispute won and the ledger's own refund take nothing.
+func TestComputePaygoMarketPaymentThatWentBackBeforeItsInvoiceWasBound(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		for _, test := range []struct {
+			name string
+			// a Team's, 0 for a person's own
+			seats int64
+			// the invoice was written off before it was paid
+			writtenOff bool
+			// refunded in full, by whom the refund's metadata says
+			refunded map[string]string
+			disputed bool
+			// the dispute is won before the invoice's event comes
+			won bool
+			// the market fails to list the disputes at the first delivery
+			listFails bool
+			reversed  bool
+			review    bool
+		}{
+			{name: "refunded", refunded: map[string]string{}, reversed: true},
+			{name: "charged back", disputed: true, reversed: true, review: true},
+			{name: "charged back, told late", disputed: true, listFails: true, reversed: true, review: true},
+			{name: "refunded and charged back", refunded: map[string]string{}, disputed: true, reversed: true, review: true},
+			{name: "a Team's refunded", seats: 5, refunded: map[string]string{}, reversed: true},
+			{name: "a Team's charged back", seats: 5, disputed: true, reversed: true, review: true},
+			// the write-off itself waits for a review
+			{name: "written off, paid and refunded", writtenOff: true, refunded: map[string]string{}, reversed: true, review: true},
+			{name: "a dispute won", disputed: true, won: true},
+			{name: "refunded by the ledger", refunded: map[string]string{ComputeStripeMetadataRefund: sidecarcontroller.ComputeRefundReasonSelfServe}},
+		} {
+			behavior := computetest.FakeStripeCardSucceeds
+			if test.writtenOff {
+				behavior = computetest.FakeStripeCardDeclines
+			}
+			market := newTestComputePaygoMarket(tb, test.seats, 1, behavior)
+			personal := test.seats == 0
+			block := market.settings.PaygoBlockNanoUsd
+			market.step()
+			invoiceId := market.account.Invoices()[0].Id
+			if test.writtenOff {
+				market.deliver("invoice.payment_failed", personal)
+				if err := market.account.Uncollectible(invoiceId); err != nil {
+					tb.Fatal(err)
+				}
+				market.deliver("invoice.marked_uncollectible", personal)
+				if err := market.account.SetCard(&computetest.FakeStripeCard{Label: "later", Behavior: computetest.FakeStripeCardSucceeds}); err != nil {
+					tb.Fatal(err)
+				}
+				if paid, err := market.account.PayWrittenOff(invoiceId); err != nil || !paid {
+					tb.Fatalf("%s: the payment after the write-off: %t %v", test.name, paid, err)
+				}
+			}
+			// an earlier block has its invoice, so the market is asked whose payment went back
+			server.Tx(market.ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(market.ctx, `
+					INSERT INTO compute_paygo_usage (reference, network_id, stripe_sub, customer_id, create_time, sent, invoice_id, paid)
+					VALUES ($1, $2, 'sub_synthetic_before', 'cus_synthetic_before', now(), true, 'in_synthetic_before', true)
+				`, "paygo_synthetic_before_"+market.networkId.String(), market.networkId))
+			})
+
+			client, err := market.instance.client()
+			if err != nil {
+				tb.Fatal(err)
+			}
+			intentId, err := market.instance.invoiceIntent(market.ctx, client, invoiceId)
+			if err != nil || intentId == "" {
+				tb.Fatalf("%s: the invoice's payment: %q %v", test.name, intentId, err)
+			}
+			before := market.balance()
+			if test.refunded != nil {
+				if _, err := client.V1Refunds.Create(market.ctx, &stripe.RefundCreateParams{PaymentIntent: stripe.String(intentId), Metadata: test.refunded}); err != nil {
+					tb.Fatal(err)
+				}
+				market.deliver("charge.refunded", personal)
+			}
+			if test.disputed {
+				disputeId, err := market.stripe.Dispute(intentId, "fraudulent")
+				if err != nil {
+					tb.Fatal(err)
+				}
+				market.deliver("charge.dispute.created", personal)
+				if test.won {
+					if err := market.stripe.CloseDispute(disputeId, true); err != nil {
+						tb.Fatal(err)
+					}
+				}
+			}
+			if got := market.balance(); got != before {
+				tb.Fatalf("%s: the balance went from %d to %d before the invoice's own event", test.name, before, got)
+			}
+
+			if test.listFails {
+				const route = "GET /v1/disputes"
+				if err := market.stripe.Arm(computetest.FakeStoreFaultRateLimited, route, 0); err != nil {
+					tb.Fatal(err)
+				}
+				if handled, _, err := market.instance.Webhook(market.ctx, market.event("invoice.paid")); !handled || err == nil {
+					tb.Fatalf("%s: with the disputes unread the event was taken, handled %t", test.name, handled)
+				}
+				market.stripe.Disarm(route)
+			}
+			market.deliver("invoice.paid", personal)
+			if bound, paid := market.blocks(); bound != 2 || paid != 2 {
+				tb.Fatalf("%s: %d blocks bound and %d paid, want both", test.name, bound, paid)
+			}
+			want := block
+			if test.reversed {
+				want = 0
+			}
+			if got := market.balance(); got != want {
+				tb.Fatalf("%s: the balance is %d, want %d", test.name, got, want)
+			}
+			review, err := sidecarcontroller.ComputeChargebackSuspended(market.instance.deps.Env(), market.ctx, market.networkId)
+			if err != nil || review != test.review {
+				tb.Fatalf("%s: waits for a review %t, want %t, %v", test.name, review, test.review, err)
+			}
+			if len(market.stripe.NotBuiltRequests()) != 0 {
+				tb.Fatalf("%s: unexpected Stripe calls %v", test.name, market.stripe.NotBuiltRequests())
+			}
 		}
 	})
 }
