@@ -2751,11 +2751,13 @@ END))`},
 	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_wallet_double_key", 0}, name: "no schema change", unchangedSince: 1, items: []migrationSchemaItem{
 		{kind: migrationSchemaColumn, object: "network_user_auth_wallet", part: "double_public_key", definition: "bytea NULL"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_invite_scim_user", 1}, name: "column scim_user_id of network_invite", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_invite_scim_user", 1}, name: "column scim_user_id of network_invite and column scim_user_id of network_member", items: []migrationSchemaItem{
 		{kind: migrationSchemaColumn, object: "network_invite", part: "scim_user_id", definition: "uuid NULL"},
+		{kind: migrationSchemaColumn, object: "network_member", part: "scim_user_id", definition: "uuid NULL"},
 	}},
 	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_invite_scim_user", 0}, name: "no schema change", unchangedSince: 1, items: []migrationSchemaItem{
 		{kind: migrationSchemaColumn, object: "network_invite", part: "scim_user_id", definition: "uuid NULL"},
+		{kind: migrationSchemaColumn, object: "network_member", part: "scim_user_id", definition: "uuid NULL"},
 	}},
 	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_team_charges", 1}, name: "2 columns of network_team", items: []migrationSchemaItem{
 		{kind: migrationSchemaColumn, object: "network_team", part: "visitor_charges_allowed", definition: "boolean NOT NULL DEFAULT true"},

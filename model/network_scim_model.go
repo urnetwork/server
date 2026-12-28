@@ -16,7 +16,9 @@ package model
 //	               The IdP keeps the change_id as the person's id, so their join takes it as its
 //	               member_id and ends the change (takeNetworkScimUserIdInTx). The person's
 //	               invitations keep it past the queue, until one is accepted, expires, or the IdP
-//	               ends the person (EndNetworkScimUserInvitesInTx)
+//	               ends the person (EndNetworkScimUserInvitesInTx). Somebody whose membership was
+//	               there first has an id of its own, and the membership keeps the IdP's beside it
+//	               (keepNetworkMemberScimUserIdInTx)
 //	group          the IdP created, changed, replaced or deleted a group: what it is now is
 //	               network_directory_group's (network_directory_group_model.go), and only the team's signed
 //	               policy and log let a role follow it. detail holds the operation, the group's id, its displayName and the members it adds,
@@ -402,6 +404,57 @@ func takeNetworkScimUserIdInTx(ctx context.Context, tx server.PgTx, networkId se
 		))
 	}
 	return scimUserId
+}
+
+// Keeps on a membership that was there before its person's invitation the id the IdP was answered for the person of email,
+// in the join's transaction: the member_id stays, the queue forgets the provisioning after its 7 days, and the join ends
+// the invitations that kept the id, so nothing else would tell whom the IdP's active=false names.
+func keepNetworkMemberScimUserIdInTx(ctx context.Context, tx server.PgTx, networkId server.Id, memberId server.Id, email string, now time.Time) {
+	if !server.SidecarInviteScimUserLinked() {
+		return
+	}
+	scimUserId := networkScimUserIdOfEmailInTx(ctx, tx, networkId, email, now)
+	if scimUserId == nil || *scimUserId == memberId {
+		return
+	}
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`UPDATE network_member SET scim_user_id = $3 WHERE network_id = $1 AND member_id = $2`,
+		networkId,
+		memberId,
+		*scimUserId,
+	))
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`UPDATE network_invite SET scim_user_id = NULL WHERE network_id = $1 AND scim_user_id = $2`,
+		networkId,
+		*scimUserId,
+	))
+}
+
+// The member whom the team's IdP knows by scimUserId, another id than their member_id, nil for none, in tx.
+func GetNetworkMemberOfScimUserInTx(ctx context.Context, tx server.PgTx, networkId server.Id, scimUserId server.Id) (member *NetworkMember) {
+	if !server.SidecarInviteScimUserLinked() {
+		return nil
+	}
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT `+networkMemberColumns+`
+			FROM network_member
+			WHERE network_id = $1 AND scim_user_id = $2
+			ORDER BY member_id
+			LIMIT 1
+		`,
+		networkId,
+		scimUserId,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			member = scanNetworkMember(result)
+		}
+	})
+	return
 }
 
 // Keeps on the network's invitations to emails, each lowercase, the id the IdP was answered for their person, in the

@@ -754,6 +754,7 @@ func joinNetworkByInviteInTx(ctx context.Context, tx server.PgTx, inviteId serve
 		if member == nil {
 			return server.Id{}, false, false
 		}
+		keepNetworkMemberScimUserIdInTx(ctx, tx, invite.networkId, member.MemberId, email, now)
 	} else {
 		server.Raise(err)
 	}

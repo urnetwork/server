@@ -952,6 +952,7 @@ tables:
       removal_wait_time: api-3
       rights: api-3
       role: api-3
+      scim_user_id: api-3
       seat_wait_pending: api-3
       seat_wait_time: api-3
       suspend_time: api-3

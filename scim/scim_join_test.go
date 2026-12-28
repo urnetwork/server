@@ -409,8 +409,9 @@ func TestScimDeactivationEndsAnInvitedPersonBeforeTheyJoin(t *testing.T) {
 	})
 }
 
-// A person admitted under another id than the IdP holds, whose provisioning the queue has forgotten: an invitation of
-// theirs that nobody accepted keeps the IdP's id, and its active=false ends the membership with it.
+// A person admitted under another id than the IdP holds, whose provisioning the queue has forgotten: the join ended their
+// other invitations, so the membership keeps the IdP's id. The person reads under it, and its active=false ends the
+// membership.
 func TestScimDeactivationEndsAMemberUnderAnotherIdAfterTheQueue(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newScimFixture(t, "scim-apart-late")
@@ -420,7 +421,12 @@ func TestScimDeactivationEndsAMemberUnderAnotherIdAfterTheQueue(t *testing.T) {
 		spare := self.invite(t, person, 30)
 		member := self.accept(t, person, self.invite(t, person, 7))
 		connect.AssertEqual(t, member.MemberId, login.MemberId)
+		connect.AssertEqual(t, member.MemberId == scimUserId, false)
 		self.forgetTheQueue()
+		status, answer, _ := self.do(t, "GET", self.path("/Users/"+scimUserId.String()), nil)
+		if status != http.StatusOK || answer["active"] != true || answer["userName"] != person.email || answer["id"] != scimUserId.String() {
+			t.Fatalf("the member under the IdP's id: %d %v", status, answer)
+		}
 		self.deactivate(t, person, scimUserId, member.MemberId, self.addClient(t, member))
 		connect.AssertEqual(t, self.accepts(t, person, spare), false)
 	})
