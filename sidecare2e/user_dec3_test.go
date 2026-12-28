@@ -65,11 +65,11 @@ func (self *userDecTeam) keyNames() map[string]string {
 
 // What a Team action answers.
 type userDecTeamAnswer struct {
-	Ok          bool   `json:"ok"`
-	Code        string `json:"code"`
-	Message     string `json:"message"`
+	Ok      bool   `json:"ok"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	// the whole link, with its half after the #
 	Invite      string `json:"invite"`
-	Link        string `json:"link"`
 	AuthKeyId   string `json:"auth_key_id"`
 	AuthKey     string `json:"auth_key"`
 	NameUnsaved string `json:"name_unsaved"`
