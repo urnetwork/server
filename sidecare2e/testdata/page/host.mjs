@@ -222,6 +222,7 @@ class FileOutlet {
 // What the person does on ur.io's file screen, as the action of the sdk's controller that the screen asks for.
 const fileActs = {
   show: (words, agent = "", exact = false) => ["show", {words, agent, exact}],
+  searchMore: () => ["searchMore", {}],
   showAll: () => ["search", {words: "", names_only: true}],
   choose: (path, draft = "") => ["choose", {path, draft_id: draft}],
   save: (choice = "") => ["save", {choice}],
