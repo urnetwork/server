@@ -55,7 +55,6 @@ import (
 	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
-	"github.com/urnetwork/server/sidecarhost"
 	"github.com/urnetwork/server/sidecart3"
 )
 
@@ -374,7 +373,7 @@ func (self *computeEnclaveWorld) runBroker(ctx context.Context, listeners *world
 	}()
 	settings := worldComputeHostSettings()
 	settings.Compute.Providers = self.providers
-	return computehost.RunHost(ctx, settings, &computehost.HostDeps{
+	return computehost.RunHost(ctx, settings, worldComputeAdmissions(&computehost.HostDeps{
 		AuthState: computeservice.NewComputeAuthState(cache, self.revocations(), sidecar.RealClock{}),
 		Clusters:  self.clusters(), Env: self.env, Abuse: standings,
 		SecretFile: func(name string) ([]byte, error) {
@@ -387,9 +386,8 @@ func (self *computeEnclaveWorld) runBroker(ctx context.Context, listeners *world
 		Policy:             self.verified.Load,
 		Enclaves:           self.installation(),
 		RegionLookup:       self.callerRegion(),
-		AdmissionsRedis:    sidecarhost.NewRedis(nil), AdmissionsPersistence: worldAdmissionsPersistence,
-		ServiceTokens: self.t3.ServiceTokens(), StatusListener: listeners.status, WarpStatus: &router.WarpStatusState{},
-	}, 0)
+		ServiceTokens:      self.t3.ServiceTokens(), StatusListener: listeners.status, WarpStatus: &router.WarpStatusState{},
+	}), 0)
 }
 
 // What the broker's host installs for its enclave routes.

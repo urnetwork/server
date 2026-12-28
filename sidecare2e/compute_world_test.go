@@ -44,20 +44,19 @@ const worldBlockComputeLedger = "compute"
 type computeLedgerWorld struct {
 	*World
 	clock    *sidecartest.FakeClock
-	env      operator.Env
+	env      *core.Env
 	redis    *computeLedgerRedis
 	settings *computemodel.ComputeLedgerSettings
 	origin   string
 }
 
 // The ledger tells its day by the Redis master's TIME (§16.4), which a case's clock does not move. A case that moves the
-// clock across midnight sets followsClock, and TIME then answers that clock's time; every other command is Redis's own.
+// clock across midnight sets followsClock, and TIME then answers that clock's time; every other command but one (Get) is
+// Redis's own.
 type computeLedgerRedis struct {
 	operator.Redis
 	clock        *sidecartest.FakeClock
 	followsClock atomic.Bool
-	// The clock the world's broker dates its answers by, nil for real time (compute_world_sales_test.go).
-	broker atomic.Pointer[operator.Clock]
 }
 
 // Gives the ledger's scripts the world's time where they ask Redis for its own.
@@ -68,6 +67,15 @@ func (self *computeLedgerRedis) RunScript(ctx context.Context, script *operator.
 			Source: strings.ReplaceAll(script.Source, computeLedgerRedisTime, fmt.Sprintf("{'%d', '%d'}", now/1_000_000, now%1_000_000))}
 	}
 	return self.Redis.RunScript(ctx, script, keys, args)
+}
+
+// Says that no broker answers whether a network can spend credit: in these worlds the case's own stand-in says it
+// (computeLedgerStripeBuyer), and api's clock stands still, so a wait for the broker's word would never end.
+func (self *computeLedgerRedis) Get(ctx context.Context, key string) ([]byte, bool, error) {
+	if key == computeservice.ComputeSalesAnsweringRedisKey() {
+		return nil, false, nil
+	}
+	return self.Redis.Get(ctx, key)
 }
 
 const computeLedgerRedisTime = "redis.call('TIME')"
@@ -131,11 +139,10 @@ func attachComputeLedgerWorld(t testing.TB, world *World) *computeLedgerWorld {
 	})
 	redis := &computeLedgerRedis{Redis: apiHost.Redis, clock: clock}
 	apiHost.Redis = redis
-	processEnv, err := core.NewProcessEnv("api", apiHost)
+	env, err := core.NewProcessEnv("api", apiHost)
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := &computeApiEnv{Env: processEnv, clock: clock}
 	previousEnv := operator.GlobalEnv()
 	operator.SetGlobalEnv(env)
 	world.closes = append(world.closes, func() { operator.SetGlobalEnv(previousEnv) })
@@ -195,12 +202,6 @@ func worldComputeHostSettings() *computehost.HostSettings {
 	return settings
 }
 
-// What the block's second Redis keeps on disk, which holds the admissions of searches (computehost's admissions.go): the
-// test stack's one Redis stands for it, and that keeps nothing.
-func worldAdmissionsPersistence(context.Context) (*computeservice.ComputeRedisPersistence, error) {
-	return &computeservice.ComputeRedisPersistence{}, nil
-}
-
 // Starts each broker run on the same stores with a fresh authorization cache.
 func (self *computeLedgerWorld) runCompute(ctx context.Context, listeners *worldBlockListeners) error {
 	defer listeners.close()
@@ -209,19 +210,17 @@ func (self *computeLedgerWorld) runCompute(ctx context.Context, listeners *world
 		return err
 	}
 	defer closeCache()
-	return computehost.RunHost(ctx, worldComputeHostSettings(), &computehost.HostDeps{
+	return computehost.RunHost(ctx, worldComputeHostSettings(), worldComputeAdmissions(&computehost.HostDeps{
 		AuthState: computeservice.NewComputeAuthState(cache, self.revocations(), sidecar.RealClock{}),
 		Clusters:  self.clusters(),
 		Env:       self.env,
 		SecretFile: func(name string) ([]byte, error) {
 			return nil, fmt.Errorf("%w: compute world did not supply %s", server.ErrResourceNotFound, name)
 		},
-		AdmissionsRedis:       sidecarhost.NewRedis(nil),
-		AdmissionsPersistence: worldAdmissionsPersistence,
-		ServiceTokens:         self.t3.ServiceTokens(),
-		StatusListener:        listeners.status,
-		WarpStatus:            &router.WarpStatusState{},
-	}, 0)
+		ServiceTokens:  self.t3.ServiceTokens(),
+		StatusListener: listeners.status,
+		WarpStatus:     &router.WarpStatusState{},
+	}), 0)
 }
 
 // Points a device's broker client at the world's host table.
