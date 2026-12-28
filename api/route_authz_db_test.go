@@ -170,10 +170,11 @@ func (self *routeAccessDbFixture) mintMarked(t testing.TB, authorization string,
 	return result
 }
 
-// Serves the request after edit changes it.
+// Serves the request after edit changes it. A json.RawMessage is the body as it
+// is, one that is no whole JSON too; any other body is marshaled.
 func (self *routeAccessDbFixture) serveEdited(method string, path string, authorization string, body any, edit func(r *http.Request)) *httptest.ResponseRecorder {
-	var bodyBytes []byte
-	if body != nil {
+	bodyBytes, raw := body.(json.RawMessage)
+	if body != nil && !raw {
 		var err error
 		bodyBytes, err = json.Marshal(body)
 		server.Raise(err)

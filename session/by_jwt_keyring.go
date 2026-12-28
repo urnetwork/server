@@ -84,6 +84,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/hmac"
 	"crypto/mldsa"
+	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
@@ -825,6 +826,40 @@ func Testing_AddByJwtSharedSecret(secret []byte, signFrom time.Time) func() {
 		signFrom:  signFrom,
 		algorithm: byJwtAlgorithmHs512,
 		kid:       jwtSecretKid(secret),
+	}))
+	return func() {
+		// a copy: setKeys stamps the set it installs
+		keyring.setKeys(held.withKeys())
+	}
+}
+
+// Testing_AddByJwtPair makes the process keyring hold a pair made here, as if a
+// pair path of jwt.yml listed it, and returns the function that restores the
+// keys held before. An admin_refused token is signed by a pair alone (§7.8), so
+// a test that keeps to a secret of its own (Testing_UseByJwtSharedSecret) signs
+// one with this.
+func Testing_AddByJwtPair() func() {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, byJwtPairRsaBitCount)
+	if err != nil {
+		panic(err)
+	}
+	mlDsaKey, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		panic(err)
+	}
+	privateKey := &byJwtPairPrivateKey{rsa: rsaKey, mlDsa: mlDsaKey}
+	pairPublicKey := publicKey(privateKey)
+	kid, err := jwtKid(pairPublicKey)
+	if err != nil {
+		panic(err)
+	}
+	keyring := defaultByJwtKeyring
+	held := keyring.heldKeys()
+	keyring.setKeys(held.withKeys(&byJwtKey{
+		privateKey: privateKey,
+		publicKey:  pairPublicKey,
+		algorithm:  byJwtKeyAlgorithm(privateKey),
+		kid:        kid,
 	}))
 	return func() {
 		// a copy: setKeys stamps the set it installs

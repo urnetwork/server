@@ -76,6 +76,7 @@ func TestATeamsRepairIsACredentialOnNoRoute(t *testing.T) {
 		if _, err := session.ParseByJwtUnverified(ctx, given.Token); err == nil {
 			t.Fatal("a repair reads as a token's claims")
 		}
+		closeParts := openRouteParts(t, ctx)
 		walked, asking := 0, 0
 		for _, route := range Routes() {
 			key := routeAccessKey(route)
@@ -111,6 +112,7 @@ func TestATeamsRepairIsACredentialOnNoRoute(t *testing.T) {
 				t.Errorf("%s: a repair is answered %d %q, another word %d %q", key, got.Code, got.Body.String(), want.Code, want.Body.String())
 			}
 		}
+		closeParts()
 		if walked != len(Routes()) || asking < 100 {
 			t.Fatalf("%d routes walked, %d of them asking for a credential", walked, asking)
 		}

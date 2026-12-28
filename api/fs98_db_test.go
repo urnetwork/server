@@ -7,10 +7,12 @@ package api_test
 // devices methods do, server's check judges it at the tip, and the suite's reference, new devices, gates and writer
 // follower apply what server sequenced, compared after every entry.
 //
-// This is the log's half of T3, which needs no private store: these Nets name no sidecar tier, so the Sidecars enroll
-// through sidecartest's fake api and their clients ride its platform. The whole T3 run, on sidecart3's Nets over the
-// local stack, is sidecart3's TestT3Rows and fs98_test.go, whose Sidecars enroll through server's api and run on its
-// exchange by the Net's sidecar tier (sidecart3/sidecar_tier.go, TEST-M1-08).
+// This is the log's half of T3, which needs no private object store: these Nets name no sidecar tier, so the Sidecars
+// enroll through sidecartest's fake api and their clients ride its platform. The sequencer asks Postgres before every
+// append whether the log is handed back to the network's own devices (§7.9's release and downgrade rows, owner decisions
+// 816 and 1493), so each test runs in the test environment. The whole T3 run, on sidecart3's Nets over the local stack,
+// is sidecart3's TestT3Rows and fs98_test.go, whose Sidecars enroll through server's api and run on its exchange by the
+// Net's sidecar tier (sidecart3/sidecar_tier.go, TEST-M1-08).
 
 import (
 	"testing"
@@ -18,6 +20,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/fault"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/sidecart3"
 )
 
@@ -36,30 +39,54 @@ func fs98SequencerRow(t *testing.T, rowId string, caseName string) {
 	if registration == nil {
 		t.Fatalf("%s %q has no builder registered", rowId, caseName)
 	}
-	settings := fault.DefaultRuleSettings()
-	settings.Net = fs98SequencerNetSettings()
-	// a failing seed's trace is the sidecar repository's to keep
-	settings.WriteTraces = false
-	report := fault.CheckRow(t.Context(), registration, settings)
-	t.Log(report.String())
-	for _, failure := range report.Failures {
-		t.Errorf("%s", failure)
-	}
-	for _, err := range report.Errors {
-		t.Errorf("%v", err)
-	}
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		settings := fault.DefaultRuleSettings()
+		settings.Net = fs98SequencerNetSettings()
+		// a failing seed's trace is the sidecar repository's to keep
+		settings.WriteTraces = false
+		report := fault.CheckRow(t.Context(), registration, settings)
+		t.Log(report.String())
+		for _, failure := range report.Failures {
+			t.Errorf("%s", failure)
+		}
+		for _, err := range report.Errors {
+			t.Errorf("%v", err)
+		}
+	})
 }
 
 // One named clause's schedule, fixed, on server's sequencer.
 func fs98SequencerClause(t *testing.T, builder fault.Builder) {
 	t.Helper()
-	net := sidecartest.NewNet(t.Context(), fs98SequencerNetSettings())
-	defer net.Close()
-	result := fault.Run(t.Context(), builder(net), net)
-	if result.Err != nil {
-		t.Fatalf("%s", result)
-	}
-	t.Log(result.String())
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		net := sidecartest.NewNet(t.Context(), fs98SequencerNetSettings())
+		defer net.Close()
+		result := fault.Run(t.Context(), builder(net), net)
+		if result.Err != nil {
+			t.Fatalf("%s", result)
+		}
+		t.Log(result.String())
+	})
+}
+
+// §22.7's revocation suite in form on server's sequencer, with check, which must have judged each of the form's ways.
+func revocationSuiteOnServersSequencer(t *testing.T, form sidecartest.RevocationForm, check *sidecartest.RevocationCheck, owner string) {
+	t.Helper()
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		settings := sidecartest.DefaultRevocationSuiteSettings()
+		settings.Net = fs98SequencerNetSettings()
+		settings.Checks = []*sidecartest.RevocationCheck{check}
+		report := sidecartest.RunRevocationSuite(t, form, settings)
+		for _, way := range form.Ways() {
+			judged := false
+			for _, result := range report.Of(way) {
+				judged = judged || (result.CheckId == check.Id && result.Err == nil && result.Open == "")
+			}
+			if !judged {
+				t.Errorf("%s: %s's check did not judge", way, owner)
+			}
+		}
+	})
 }
 
 func TestFs98CliOnServersSequencer(t *testing.T) {
@@ -101,17 +128,5 @@ func TestFs124CliRecoveryRotateOnServersSequencer(t *testing.T) {
 // §22.7's revocation suite with X revoked by its own member as lost and as a compromise, CORE's check judging each way
 // on server's sequencer.
 func TestRevocationSuiteOwnDeviceFormOnServersSequencer(t *testing.T) {
-	settings := sidecartest.DefaultRevocationSuiteSettings()
-	settings.Net = fs98SequencerNetSettings()
-	settings.Checks = []*sidecartest.RevocationCheck{fault.Fs98RevocationCheck}
-	report := sidecartest.RunRevocationSuite(t, sidecartest.RevocationFormOwnDevice, settings)
-	for _, way := range sidecartest.RevocationFormOwnDevice.Ways() {
-		judged := false
-		for _, result := range report.Of(way) {
-			judged = judged || (result.CheckId == fault.Fs98RevocationCheck.Id && result.Err == nil && result.Open == "")
-		}
-		if !judged {
-			t.Errorf("%s: CORE's check did not judge", way)
-		}
-	}
+	revocationSuiteOnServersSequencer(t, sidecartest.RevocationFormOwnDevice, fault.Fs98RevocationCheck, "CORE")
 }

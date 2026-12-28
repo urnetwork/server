@@ -92,7 +92,8 @@ var limitedSignInRefusedAdminRoutes = []string{
 	"POST /sn/wallet/hotkey-consent",
 	"POST /sn/wallet/hotkey-delegation",
 	"POST /sn/wallet/network-consent",
-	"POST /subscription/stripe/plan-change", // charges the stored card with no page of its own
+	"POST /subscription/stripe/plan-change",  // charges the stored card with no page of its own
+	"POST /subscription/stripe/trial-answer", // as the plan change: a yes charges the card the refused trial left
 	"POST /test/balance-drain",
 	"POST /test/balance-restore",
 	"POST /wallet/circle-init",

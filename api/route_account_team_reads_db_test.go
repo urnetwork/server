@@ -92,6 +92,18 @@ func testAccountTeamReadsPerson(t testing.TB, ctx context.Context, teamId server
 	return
 }
 
+// Gives the member a client in the team that signed in an hour ago, so the
+// member is one that used the team lately (§20.9).
+func testAccountTeamReadsActiveClient(t testing.TB, ctx context.Context, teamId server.Id, memberId server.Id) {
+	t.Helper()
+	clientId := server.NewId()
+	model.Testing_CreateDevice(ctx, teamId, server.NewId(), clientId, "synthetic", "synthetic")
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(ctx, `UPDATE network_client SET auth_time = $2 WHERE client_id = $1`, clientId, server.NowUtc().Add(-time.Hour)))
+		server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_client_owner (client_id, member_id) VALUES ($1, $2)`, clientId, memberId))
+	})
+}
+
 func requireAccountTeamReadsBodyOmits(t testing.TB, w *httptest.ResponseRecorder, what string, never ...string) {
 	t.Helper()
 	body := w.Body.String()
@@ -295,6 +307,7 @@ func TestTeamSettingsThroughTheApiRoutes(t *testing.T) {
 			userId, byJwt := testAccountTeamReadsPerson(t, ctx, teamId, role)
 			byJwts[role] = byJwt
 			never = append(never, userId.String(), byJwt.MemberId.String())
+			testAccountTeamReadsActiveClient(t, ctx, teamId, *byJwt.MemberId)
 		}
 
 		for _, role := range roles {
@@ -319,7 +332,8 @@ func TestTeamSettingsThroughTheApiRoutes(t *testing.T) {
 				if len(result.Domains) != 1 || result.Domains[0].Domain != waitingDomain || result.Domains[0].Verified {
 					t.Fatalf("the %s read the domains %+v", role, result.Domains)
 				}
-				// seven people, of whom the Billing admin and the Auditor hold no seat; a grant by hand pays for none
+				// seven people who all used the team lately (owner decision 929), of whom the Billing admin and the
+				// Auditor hold no seat; a grant by hand pays for none
 				if result.Seats == nil || *result.Seats != (model.NetworkTeamSeats{Used: 5}) {
 					t.Fatalf("the %s read the seats %+v", role, result.Seats)
 				}
