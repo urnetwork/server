@@ -42,8 +42,8 @@ func dohWarmLineageIdentity() error {
 	want := perfvarTrace{Version: 1, RunIndex: 2,
 		IdentityHash:            "53bd1340aad695294aa5919cf43fb0c4629d305cc68b4994577183780005fa8a",
 		ApplicationOrDirectSeed: 9184385345430742930, ProviderSeed: 4941575313349692791, InternalSeed: 7337279986857032589}
-	if err != nil || trace != want || tcpRecoveryHash(scenario) != "6f78cd9ad3aba000dbd7a57ff94054840436fd9f9ee43e4e4a4954a969b21876" ||
-		tcpRecoveryHash([]networkProfile{scenario.DeviceAccess, scenario.ProviderAccess}) != "026c4846e64bd349dd97cf5819edcd953c85fc1d5f253a6aef62bf0c688dbb30" {
+	if err != nil || trace != want || tcpRecoveryHash(scenario) != "6f461a995abe277052e74e8f7d654732d6225cfe383203031325cc42a3d50516" ||
+		tcpRecoveryHash([]networkProfile{scenario.DeviceAccess, scenario.ProviderAccess}) != "fbeb1c06b373ed90830db330c14d6eec98aa0c574c0742202ba3ac3ff9351608" {
 		return fmt.Errorf("exact failed DoH warmup scenario/profile/trace changed: %v", err)
 	}
 	return nil

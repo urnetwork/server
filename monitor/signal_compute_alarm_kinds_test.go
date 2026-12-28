@@ -132,6 +132,10 @@ func TestEveryComputeAlarmKindHasItsRule(t *testing.T) {
 	selector := regexp.MustCompile(computeMetricAlarms + `\{[^}]*kind=~"([^"]+)"`)
 	for _, family := range computeTestFamilies() {
 		for _, rule := range family.rules {
+			if rule.expressions == nil {
+				// its values come from what the monitor read itself: it reads no alarm
+				continue
+			}
 			for _, expression := range rule.expressions("synthetic", settings) {
 				// a count names its selector at the window's end and at its start: one reading of the kinds
 				read := map[string]bool{}

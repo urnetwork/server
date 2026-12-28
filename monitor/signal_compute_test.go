@@ -24,6 +24,10 @@ func TestComputeRareCountersCountTheirFirstEvent(t *testing.T) {
 	counted := map[string]int{}
 	for _, family := range computeTestFamilies() {
 		for _, rule := range family.rules {
+			if rule.expressions == nil {
+				// its values come from what the monitor read itself, so no counter of Mimir's is in them
+				continue
+			}
 			for name, expression := range rule.expressions("synthetic", settings) {
 				for _, metric := range []string{computeMetricAlarms, computeMetricDisputes} {
 					if !strings.Contains(expression, metric+"{") {
@@ -275,8 +279,8 @@ func TestComputePageClassesHaveTheirRules(t *testing.T) {
 			}
 		}
 	}
-	if len(ruleClasses) != 59 {
-		t.Errorf("the families report %d classes, want 59: a new rule needs its row here, in SIGNALS.md §33 and in alert_classes.go", len(ruleClasses))
+	if len(ruleClasses) != 60 {
+		t.Errorf("the families report %d classes, want 60: a new rule needs its row here, in SIGNALS.md §33 and in alert_classes.go", len(ruleClasses))
 	}
 	slices.Sort(warnClasses)
 	if want := []string{
@@ -291,6 +295,7 @@ func TestComputePageClassesHaveTheirRules(t *testing.T) {
 		"compute-search-outcomes-lost",
 		"compute-search-payee-changed",
 		"compute-search-report-pull",
+		"compute-search-volume-review",
 	}; !slices.Equal(warnClasses, want) {
 		t.Errorf("the rules that warn and page nobody are %v, want %v", warnClasses, want)
 	}

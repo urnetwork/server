@@ -205,6 +205,19 @@
       "targets": [
         {"refId": "A", "expr": "max by (host, mountpoint) (node_filesystem_files_free{env=\"$env\",host=~\"$host\",job=\"node\",mountpoint=~\"/mnt/blob[0-9]+\"})", "legendFormat": "{{host}} {{mountpoint}}", "range": true, "editorMode": "code", "datasource": {"type": "prometheus", "uid": "warp-mimir"}}
       ]
+    },
+    {
+      "id": 14,
+      "title": "storage clusters that delete nothing",
+      "description": "1 while sidecar.yml asks for real deletion and our servers send the storage cluster no DELETE of replaced or dropped content, because no passed build or no measured capacity is recorded for what it runs. Everything keeps working and the drives fill. Run filecluster-suite against the build and record it under sidecar.yml's file_clusters.",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 36},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0, "max": 1, "decimals": 0, "custom": {"drawStyle": "line", "lineInterpolation": "stepAfter", "lineWidth": 2, "fillOpacity": 12, "showPoints": "never", "spanNulls": false, "axisPlacement": "auto", "stacking": {"mode": "none"}}}, "overrides": []},
+      "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true, "calcs": ["lastNotNull"]}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"refId": "A", "expr": "max by (cluster) (urnetwork_filecluster_deletes_withheld{env=\"$env\",instance!=\"\"})", "legendFormat": "{{cluster}}", "range": true, "editorMode": "code", "datasource": {"type": "prometheus", "uid": "warp-mimir"}}
+      ]
     }
   ]
 }

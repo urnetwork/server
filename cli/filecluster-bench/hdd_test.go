@@ -189,10 +189,8 @@ func TestHddRunStepsToThePlateauThenRunsTheMixUnderAdmission(t *testing.T) {
 	admission := &fakeHddAdmission{}
 	dropped := atomic.Int64{}
 	measurement := &HddMeasurement{RowHeader: RowHeader{CommitSet: fixtureCommitSet(), Settings: map[string]string{}}}
-	done := make(chan struct{})
 	var runErr error
-	go func() {
-		defer close(done)
+	advanceUntil(t, clock, 50*time.Millisecond, func() {
 		runErr = RunHdd(context.Background(), target, settings, "filecluster-bench/0123456789abcdef/",
 			func(ctx context.Context) error { dropped.Add(1); return nil }, 0,
 			func(ctx context.Context, capacityOps int64) (hddAdmitter, error) {
@@ -201,8 +199,7 @@ func TestHddRunStepsToThePlateauThenRunsTheMixUnderAdmission(t *testing.T) {
 				}
 				return admission, nil
 			}, measurement)
-	}()
-	advanceUntil(t, clock, 50*time.Millisecond, done)
+	})
 	if runErr != nil {
 		t.Fatal(runErr, measurement.Notes)
 	}
@@ -257,14 +254,11 @@ func TestHddRunSearchesDownWhileRefusalsReachTheShare(t *testing.T) {
 	// every window refuses a fortieth of its PUTs, 2.5%, so every search step runs and none is admitted
 	admission := &fakeHddAdmission{refuseAll: true}
 	measurement := &HddMeasurement{RowHeader: RowHeader{CommitSet: fixtureCommitSet(), Settings: map[string]string{}}}
-	done := make(chan struct{})
 	var runErr error
-	go func() {
-		defer close(done)
+	advanceUntil(t, clock, 50*time.Millisecond, func() {
 		runErr = RunHdd(context.Background(), target, settings, "filecluster-bench/fedcba9876543210/", nil, 5000,
 			func(ctx context.Context, capacityOps int64) (hddAdmitter, error) { return admission, nil }, measurement)
-	}()
-	advanceUntil(t, clock, 50*time.Millisecond, done)
+	})
 	if runErr != nil {
 		t.Fatal(runErr)
 	}
