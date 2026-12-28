@@ -201,6 +201,7 @@ var limitedSignInRefusedRoutes = map[string]bool{
 	"POST /sidecar/cloud-invite":           true,
 	"POST /sidecar/enclave-invite":         true,
 	"POST /sidecar/let-in":                 true,
+	"POST /sidecar/storage-holder":         true,
 	"POST /sidecar/waiting-refuse":         true,
 
 	"PUT /network/bridge/share/([^/]+)/statement": true,

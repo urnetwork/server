@@ -1,20 +1,25 @@
 package model
 
-// Which device goes on with a network's own storage once the one that had it is lost (sidecar's storage_take_over.go;
-// owner decision 1654). Each of a network's devices may keep a full copy, and two of them that reach neither each other
-// nor a third could both go on, with two storages for one network. Both ask our servers to end the lost device's sign-in,
-// so that is where one is first:
+// Which device has a network's own storage (owner decisions 1654 and 1661). Each of a network's devices may keep a full copy,
+// and one of them may go on once the device with the storage is lost. A device that was off while the storage changed hands
+// names the wrong one as lost, and two that reach neither each other nor a third could both go on: two storages for one
+// network, which nothing brings together again. Every such step asks our servers, so that is where one is first:
 //
-//	storage_to  the signed removal of the device with the storage names, beside its bytes, the device that goes on. Both
-//	            are written in the removal's transaction, or neither is
-//	once        sidecar_identity.storage_successor_id of the lost device is written while it is null and never again. A
-//	            later removal of the same device that names another one is refused with the first one's id, and removes
-//	            nothing. The same one named again is taken, also by a retry of the same bytes
-//	on          where the first one was itself removed, the next goes on in its place: the row at the end of the line of
-//	            removed holders is written, and each line has one end. One network's lines are read and written under one
-//	            advisory lock
+//	holder    the network's identity with the highest sidecar_identity.storage_holder_n. Each change writes the next number on
+//	          the new holder's row, so the storage may come back to a device that had it before. A network of which nothing was
+//	          said has none
+//	move      as a move ends, before the device that had the storage stops for the new one, an Owner's device says who has it
+//	          (POST /sidecar/storage-holder, sidecar_storage_holder_model.go), and nobody is signed out. A move home from our
+//	          servers says it as they let go of it (config_log_handback.go)
+//	lost      storage_to in the signed removal of the lost holder names the device that goes on (network_client_remove_signed.go).
+//	          Both are written in the removal's transaction, or neither is. While another device that stands has the storage
+//	          than the one removed, nothing is removed, and the refusal names that one
+//	again     the holder named once more changes nothing, so a lost answer is asked for again
+//	enclave   storage_enclave_id beside it: the enclave whose start the holder is. Each start has an identity of its own, and
+//	          the next one goes on from any of them
+//	in turn   one network's holder is read and written under one advisory lock, taken before any identity's row lock
 //
-// Our servers learn from it which device replaced which, and nothing of what either stores.
+// Our servers learn from it which device has the storage, and nothing of what it stores.
 
 import (
 	"context"
@@ -26,65 +31,98 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// How many holders in a row are followed. Each takes a person to remove a lost device.
-const storageHolderMaxCount = 256
+// The device that has a network's own storage.
+type storageHolder struct {
+	sidecarId server.Id
+	// the enclave whose start it is, nil for any other device
+	enclaveId *server.Id
+}
 
-// The network's holders from sidecarId on, each the one that went on in the place of the one before it, as far as any
-// did. Until the transaction ends no other writes one. The caller then locks their identities with the others it needs.
-func lockStorageHoldersInTx(ctx context.Context, tx server.PgTx, networkId server.Id, sidecarId server.Id) (holderIds []server.Id) {
+// Whether the storage may go on from one of from, each a device or an enclave.
+func (self *storageHolder) isOneOf(from []server.Id) bool {
+	return slices.Contains(from, self.sidecarId) || self.enclaveId != nil && slices.Contains(from, *self.enclaveId)
+}
+
+// The network's holder, standing or not, nil where nothing was said of one. Until the transaction ends no other writes it. The
+// caller then locks its identity with the others it needs.
+func lockStorageHolderInTx(ctx context.Context, tx server.PgTx, networkId server.Id) *storageHolder {
 	server.RaisePgResult(tx.Exec(
 		ctx,
 		`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
 		"storage-holder:"+networkId.String(),
 	))
-	holderIds = []server.Id{sidecarId}
-	for len(holderIds) < storageHolderMaxCount {
-		var successorId *server.Id
-		err := tx.QueryRow(
-			ctx,
-			`SELECT storage_successor_id FROM sidecar_identity WHERE network_id = $1 AND sidecar_id = $2`,
-			networkId,
-			holderIds[len(holderIds)-1],
-		).Scan(&successorId)
-		if errors.Is(err, pgx.ErrNoRows) || err == nil && (successorId == nil || slices.Contains(holderIds, *successorId)) {
-			return holderIds
-		}
-		server.Raise(err)
-		holderIds = append(holderIds, *successorId)
+	holder := &storageHolder{}
+	err := tx.QueryRow(
+		ctx,
+		`
+			SELECT sidecar_id, storage_enclave_id
+			FROM sidecar_identity
+			WHERE network_id = $1 AND storage_holder_n IS NOT NULL
+			ORDER BY storage_holder_n DESC
+			LIMIT 1
+		`,
+		networkId,
+	).Scan(&holder.sidecarId, &holder.enclaveId)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
 	}
-	return holderIds
+	server.Raise(err)
+	return holder
 }
 
-// Has successorId go on with the storage in the place of the first of holderIds, the line that lockStorageHoldersInTx
-// read, whose identities are locked. active are the locked identities that stand. A refusal's result, with nothing
-// written, where another device did before.
-func takeStorageHolderInTx(ctx context.Context, tx server.PgTx, networkId server.Id, holderIds []server.Id, active []server.Id, successorId server.Id) *RemoveNetworkClientResult {
-	if len(holderIds) == 0 || successorId == holderIds[0] || !slices.Contains(active, successorId) {
-		return removeClientSignedRefusal(RemoveClientSignedCodeStorageTo, "The storage can only go on at another active device of the network.")
-	}
-	for _, holderId := range holderIds[1:] {
-		if holderId == successorId {
-			return &RemoveNetworkClientResult{}
-		}
-		if slices.Contains(active, holderId) {
-			result := removeClientSignedRefusal(RemoveClientSignedCodeStorageTaken, "Another device went on with the network's storage before.")
-			result.Error.SuccessorId = &holderId
-			return result
-		}
-	}
-	tag := server.RaisePgResult(tx.Exec(
+// Writes sidecarId as the network's holder, under lockStorageHolderInTx's lock. enclaveId is the enclave whose start it is, nil
+// for any other device.
+func writeStorageHolderInTx(ctx context.Context, tx server.PgTx, networkId server.Id, sidecarId server.Id, enclaveId *server.Id) {
+	server.RaisePgResult(tx.Exec(
 		ctx,
 		`
 			UPDATE sidecar_identity
-			SET storage_successor_id = $3
-			WHERE network_id = $1 AND sidecar_id = $2 AND storage_successor_id IS NULL
+			SET
+				storage_holder_n = 1 + COALESCE((SELECT MAX(storage_holder_n) FROM sidecar_identity WHERE network_id = $1), 0),
+				storage_enclave_id = $3
+			WHERE network_id = $1 AND sidecar_id = $2
 		`,
 		networkId,
-		holderIds[len(holderIds)-1],
-		successorId,
+		sidecarId,
+		enclaveId,
 	))
-	if tag.RowsAffected() != 1 {
-		return removeClientSignedRefusal(RemoveClientSignedCodeStorageTo, "The network has had too many devices with its storage.")
+}
+
+// Has the storage go on at sidecarId, from any of from. holder is lockStorageHolderInTx's, and active are the locked identities
+// that stand. Answers the device that has the storage by now where it is another one that stands, with nothing written.
+func moveStorageHolderInTx(ctx context.Context, tx server.PgTx, networkId server.Id, holder *storageHolder, active []server.Id, from []server.Id, sidecarId server.Id, enclaveId *server.Id) (other *server.Id) {
+	if holder != nil {
+		if holder.sidecarId == sidecarId {
+			return nil
+		}
+		if slices.Contains(active, holder.sidecarId) && !holder.isOneOf(from) {
+			return &holder.sidecarId
+		}
+	}
+	writeStorageHolderInTx(ctx, tx, networkId, sidecarId, enclaveId)
+	return nil
+}
+
+// Has successorId go on with the storage in the place of lostId, whose removal is in the same transaction. A refusal's result,
+// with nothing written, where another device has it.
+func takeStorageHolderInTx(ctx context.Context, tx server.PgTx, networkId server.Id, holder *storageHolder, active []server.Id, lostId server.Id, successorId server.Id) *RemoveNetworkClientResult {
+	if successorId == lostId || !slices.Contains(active, successorId) {
+		return removeClientSignedRefusal(RemoveClientSignedCodeStorageTo, "The storage can only go on at another active device of the network.")
+	}
+	if other := moveStorageHolderInTx(ctx, tx, networkId, holder, active, []server.Id{lostId}, successorId, nil); other != nil {
+		result := removeClientSignedRefusal(RemoveClientSignedCodeStorageTaken, "Another device has the network's storage.")
+		result.Error.SuccessorId = other
+		return result
 	}
 	return &RemoveNetworkClientResult{}
+}
+
+// Whether the network's own devices have its storage: its log is local, and no copy of it waits here that our servers didn't
+// let go of yet, as after a plan that ended. Read fresh.
+func networkStorageAtHome(ctx context.Context, networkId server.Id) (atHome bool, returnErr error) {
+	local, inGrace, err := removeClientSignedLogLocal(ctx, networkId)
+	if err != nil || !local || !inGrace {
+		return local, err
+	}
+	return NetworkLogReleased(ctx, networkId)
 }

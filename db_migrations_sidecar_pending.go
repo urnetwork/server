@@ -163,9 +163,10 @@ func sidecarMg1CoreMigrations() []any {
 		// reaped, deleted only with its network. No foreign key to
 		// network_client, whose rows the reaper removes. status is active or
 		// revoked, a candidate a client verifies against the config (§5.6).
-		// storage_successor_id, once set, names the device that went on with
-		// the network's own storage in this one's place, written once
-		// (model/network_client_remove_signed_storage.go).
+		// storage_holder_n is set on a device that had the network's own
+		// storage since its first move, and the highest of a network is on the
+		// one that has it; storage_enclave_id beside it names the enclave whose
+		// start it is (model/network_client_remove_signed_storage.go).
 		newSqlMigration(`
 			CREATE TABLE sidecar_identity (
 				sidecar_id uuid NOT NULL,
@@ -175,7 +176,8 @@ func sidecarMg1CoreMigrations() []any {
 				status varchar(16) NOT NULL,
 				create_time timestamp NOT NULL,
 				revoke_time timestamp NULL,
-				storage_successor_id uuid NULL,
+				storage_holder_n bigint NULL,
+				storage_enclave_id uuid NULL,
 
 				PRIMARY KEY (sidecar_id)
 			)

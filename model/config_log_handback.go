@@ -93,7 +93,7 @@ func (self *ConfigLogSequencer) Release(ctx context.Context, networkId server.Id
 		}
 		return nil, configLogHandbackUnavailable(nil, err)
 	}
-	stopId, err := stopConfigLog(ctx, networkId, pin, hasDocument, letIn)
+	stopId, err := stopConfigLog(ctx, networkId, pin, server.Id(callerId), hasDocument, letIn)
 	if err != nil {
 		return nil, err
 	}
@@ -118,7 +118,7 @@ func (self *ConfigLogSequencer) Release(ctx context.Context, networkId server.Id
 	if equalConfigLogHandbackPin(tip, pin) {
 		return pin, nil
 	}
-	if _, err := stopConfigLog(ctx, networkId, tip, hasDocument, letIn); err != nil {
+	if _, err := stopConfigLog(ctx, networkId, tip, server.Id(callerId), hasDocument, letIn); err != nil {
 		return nil, err
 	}
 	return nil, &ConfigLogError{Status: http.StatusConflict, Code: "config_tip_moved", Tip: tip, Err: errors.New("an entry landed as the hosted log stopped")}
@@ -128,11 +128,21 @@ func (self *ConfigLogSequencer) Release(ctx context.Context, networkId server.Id
 // when api first stopped it. A stop that waits already stays, whatever the network paid since, and is moved up to pin
 // where an entry landed past it. A hand-back begun and never finished ends here: its request can no longer be taken.
 // letIn are the devices that stand in the log at pin, which api can't ask from here on (sidecar_let_in_model.go).
-func stopConfigLog(ctx context.Context, networkId server.Id, pin *bridge.AuthPin, hasDocument bool, letIn []*sidecarLetInSeed) (stopId server.Id, returnErr error) {
-	var paid, stopped bool
+//
+// takerId is the device that takes the storage home, and our servers write it as the one that has it in the same transaction
+// (network_client_remove_signed_storage.go): a stop that waits already is another device's no more, while the one that has
+// the storage stands (409 storage_taken).
+func stopConfigLog(ctx context.Context, networkId server.Id, pin *bridge.AuthPin, takerId server.Id, hasDocument bool, letIn []*sidecarLetInSeed) (stopId server.Id, returnErr error) {
+	var paid, stopped, taken bool
 	server.HandleError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
-			paid, stopped = false, false
+			paid, stopped, taken = false, false, false
+			present := lockStorageHolderInTx(ctx, tx, networkId)
+			lockedSidecarIds := []server.Id{takerId}
+			if present != nil {
+				lockedSidecarIds = append(lockedSidecarIds, present.sidecarId)
+			}
+			_, active := lockRemoveClientSignedIdentitiesInTx(ctx, tx, networkId, lockedSidecarIds)
 			head, err := lockNetworkAclHeadInTx(ctx, tx, networkId)
 			server.Raise(err)
 			if head == nil || pin.GetVersion() < head.Version || pin.GetVersion() == head.Version && !bytes.Equal(pin.GetChain(), head.Chain) {
@@ -157,6 +167,12 @@ func stopConfigLog(ctx context.Context, networkId server.Id, pin *bridge.AuthPin
 					return
 				}
 				stopId = server.NewId()
+				// our servers had it, whoever did before them
+				present = nil
+			}
+			if moveStorageHolderInTx(ctx, tx, networkId, present, active, nil, takerId, nil) != nil {
+				taken = true
+				return
 			}
 			// the head follows an append best effort, and no later append catches it up now
 			if head.Version < pin.GetVersion() {
@@ -186,6 +202,8 @@ func stopConfigLog(ctx context.Context, networkId server.Id, pin *bridge.AuthPin
 	switch {
 	case returnErr != nil:
 		return server.Id{}, configLogHandbackUnavailable(pin, returnErr)
+	case taken:
+		return server.Id{}, &ConfigLogError{Status: http.StatusConflict, Code: RemoveClientSignedCodeStorageTaken, Tip: pin, Err: errors.New("another device took the network's storage home")}
 	case paid:
 		return server.Id{}, &ConfigLogError{Status: http.StatusConflict, Code: ConfigLogCodeAdopted, Tip: pin, Err: errors.New("the network's plan keeps its log here")}
 	case !stopped:

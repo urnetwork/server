@@ -2075,8 +2075,7 @@ type RemoveNetworkClientError struct {
 	// a signed removal's refusal code (RemoveClientSignedCode*), or why a
 	// team's statement isn't taken (NetworkMemberActCode*); none for client_id's
 	Code string `json:"code,omitempty"`
-	// for RemoveClientSignedCodeStorageTaken, the device that went on with the
-	// storage before
+	// for RemoveClientSignedCodeStorageTaken, the device that has the storage
 	SuccessorId *server.Id `json:"successor_id,omitempty"`
 }
 

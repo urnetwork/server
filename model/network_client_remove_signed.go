@@ -42,7 +42,8 @@ package model
 //	           the statement: a retry of the same bytes, which the device sends until api answers, finds the event
 //	           and applies nothing twice
 //	storage    one that removes the device with the network's own storage may name the device that goes on with it, in the
-//	           same transaction and before anything is removed (network_client_remove_signed_storage.go)
+//	           same transaction and before anything is removed: only an Owner's does, while our servers don't have the storage
+//	           themselves, and only where no other device has it by now (network_client_remove_signed_storage.go)
 //	restored   an event from after the backup that the database was restored from (sidecar.yml's restored_since) may
 //	           come from a newer dump than the one that holds the sessions' ends. So a removal with such an event is
 //	           judged as a new one and ends its sign-ins again, with no second event. The rows show which devices it
@@ -101,7 +102,7 @@ const (
 	RemoveClientSignedCodeNotLetIn = "not_let_in"
 	// The subject is not of the caller's member, and no presence key of the caller's device confirmed the removal.
 	RemoveClientSignedCodePresence = "presence"
-	// Another device went on with the network's own storage in the subject's place before (successor_id).
+	// Another device than the subject has the network's own storage by now (successor_id).
 	RemoveClientSignedCodeStorageTaken = "storage_taken"
 	// The device that is to go on with the storage is no other active device of the network, or the statement removes no
 	// device.
@@ -590,6 +591,16 @@ func removeNetworkClientSigned(
 	if !local {
 		return removeClientSignedRefusal(RemoveClientSignedCodeNotLocal, "A signed removal is taken only for a network whose log is in a local store."), nil
 	}
+	if removeClient.StorageTo != nil {
+		atHome, err := networkStorageAtHome(ctx, networkId)
+		if err != nil {
+			glog.Infof("[nc]network %s: a signed removal could not read whether the storage is with our servers: %s\n", networkId, err)
+			return nil, fmt.Errorf("%d The network's log is unavailable.", http.StatusServiceUnavailable)
+		}
+		if !atHome {
+			return removeClientSignedRefusal(RemoveClientSignedCodeNotLocal, "The network's storage is with our servers."), nil
+		}
+	}
 	var caller *removeClientSignedCaller
 	server.Db(ctx, func(conn server.PgConn) {
 		caller = readRemoveClientSignedCaller(ctx, conn, networkId, *callerClientId, false)
@@ -652,10 +663,12 @@ func removeNetworkClientSigned(
 			subjectSidecarIds = readRemoveClientSignedMemberSidecarsInTx(ctx, tx, networkId, *statement.memberId, nil)
 		}
 		lockedSidecarIds := append(slices.Clone(subjectSidecarIds), caller.sidecarId)
-		var storageHolderIds []server.Id
-		if removeClient.StorageTo != nil && statement.sidecarId != nil {
-			storageHolderIds = lockStorageHoldersInTx(ctx, tx, networkId, *statement.sidecarId)
-			lockedSidecarIds = append(append(lockedSidecarIds, storageHolderIds...), *removeClient.StorageTo)
+		var present *storageHolder
+		if removeClient.StorageTo != nil {
+			lockedSidecarIds = append(lockedSidecarIds, *removeClient.StorageTo)
+			if present = lockStorageHolderInTx(ctx, tx, networkId); present != nil {
+				lockedSidecarIds = append(lockedSidecarIds, present.sidecarId)
+			}
 		}
 		known, active := lockRemoveClientSignedIdentitiesInTx(ctx, tx, networkId, lockedSidecarIds)
 		current := readRemoveClientSignedCaller(ctx, tx, networkId, *callerClientId, true)
@@ -707,7 +720,15 @@ func removeNetworkClientSigned(
 			}
 		}
 		if removeClient.StorageTo != nil {
-			if result = takeStorageHolderInTx(ctx, tx, networkId, storageHolderIds, active, *removeClient.StorageTo); result.Error != nil {
+			if role != NetworkMemberRoleOwner {
+				result = removeClientSignedRefusal(RemoveClientSignedCodeForbidden, "Only an Owner says which device goes on with the storage.")
+				return
+			}
+			if statement.sidecarId == nil {
+				result = removeClientSignedRefusal(RemoveClientSignedCodeStorageTo, "The storage goes on from one device alone.")
+				return
+			}
+			if result = takeStorageHolderInTx(ctx, tx, networkId, present, active, *statement.sidecarId, *removeClient.StorageTo); result.Error != nil {
 				return
 			}
 			if removedBefore {
