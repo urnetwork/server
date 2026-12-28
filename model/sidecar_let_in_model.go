@@ -23,6 +23,8 @@ package model
 //	         here: it is first, or one of the same person's that was consented so let it in or confirmed it, or it came as
 //	         the first device of an invited member, or the log that api held says so. A park ends it, and one of the
 //	         person's own confirms it again. waited is no consent. api knows no recovery key, so what one let in has none
+//	limited  whether its admission, or the log that api held, has it read-only or paired: it never has consent. While neither
+//	         was handed in, as for one that a removal parked first, this isn't known, and a confirmation alone gives none
 //	enclave  a person's agents' enclave that a consented device of theirs let in, until its end, for those pages alone and in
 //	         a table of its own (sidecar_enclave_let_in): it stands here for nothing else. What its signer's compromise
 //	         ends goes with the row
@@ -223,7 +225,12 @@ func standSidecarByItselfInTx(ctx context.Context, tx server.PgTx, networkId ser
 	} else if !sidecarWaitedInTx(ctx, tx, networkId, caller, now.Add(-DefaultSidecarLetInSettings().WaitAge)) {
 		return SidecarLetInWait
 	}
-	putSidecarLetInInTx(ctx, tx, networkId, caller.sidecarId, caller.ownerUserId, way, nil, letIn.Browser, way == sidecarLetInFirst, now)
+	var limited *bool
+	if way == sidecarLetInFirst {
+		// nobody admitted the device that began the network, so nothing limits it
+		limited = new(false)
+	}
+	putSidecarLetInInTx(ctx, tx, networkId, caller.sidecarId, caller.ownerUserId, way, nil, letIn.Browser, way == sidecarLetInFirst, limited, now)
 	return ""
 }
 
@@ -377,7 +384,7 @@ func letSidecarInInTx(ctx context.Context, tx server.PgTx, networkId server.Id, 
 				SET
 					confirm_signer_sidecar_id = CASE WHEN confirm_n < $3 THEN $4 ELSE confirm_signer_sidecar_id END,
 					confirm_n = GREATEST(confirm_n, $3),
-					consented = consented OR $5 AND park_n < $3
+					consented = (consented OR $5 AND park_n < $3) AND limited IS FALSE
 				WHERE sidecar_id = $1 AND network_id = $2
 			`,
 			subject.sidecarId,
@@ -392,7 +399,7 @@ func letSidecarInInTx(ctx context.Context, tx server.PgTx, networkId server.Id, 
 		return ""
 	}
 	consented := !admission.Limited && (ownWord || admission.Invited && sidecarFirstOfPersonInTx(ctx, tx, networkId, subject))
-	putSidecarLetInInTx(ctx, tx, networkId, subject.sidecarId, subject.userId, sidecarLetInDevice, &caller.sidecarId, admission.Browser, consented, now)
+	putSidecarLetInInTx(ctx, tx, networkId, subject.sidecarId, subject.userId, sidecarLetInDevice, &caller.sidecarId, admission.Browser, consented, &admission.Limited, now)
 	return ""
 }
 
@@ -677,20 +684,25 @@ func dropParkedPresenceKeysInTx(ctx context.Context, tx server.PgTx, networkId s
 
 // The first word on a device stands, but whether it is a browser is better known from the statement that let it in than from
 // itself. A word of its own person's that comes later adds their consent alone: a device hands its statements in again at every
-// start, and it may have been taken before its own consent was known here.
-func putSidecarLetInInTx(ctx context.Context, tx server.PgTx, networkId server.Id, sidecarId server.Id, userId server.Id, way string, signerSidecarId *server.Id, browser bool, consented bool, now time.Time) {
+// start, and it may have been taken before its own consent was known here. One that says that the device is limited takes the
+// consent away, whichever comes first; limited is nil where nothing says whether it is.
+func putSidecarLetInInTx(ctx context.Context, tx server.PgTx, networkId server.Id, sidecarId server.Id, userId server.Id, way string, signerSidecarId *server.Id, browser bool, consented bool, limited *bool, now time.Time) {
 	server.RaisePgResult(tx.Exec(
 		ctx,
 		`
-			INSERT INTO sidecar_let_in (sidecar_id, network_id, user_id, way, signer_sidecar_id, browser, let_in_time, consented)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			INSERT INTO sidecar_let_in (sidecar_id, network_id, user_id, way, signer_sidecar_id, browser, let_in_time, consented, limited)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 			ON CONFLICT (sidecar_id) DO UPDATE
 			SET
 				way = CASE WHEN sidecar_let_in.way = '`+sidecarLetInWaited+`' THEN EXCLUDED.way ELSE sidecar_let_in.way END,
 				signer_sidecar_id = CASE WHEN sidecar_let_in.way = '`+sidecarLetInWaited+`' THEN EXCLUDED.signer_sidecar_id ELSE sidecar_let_in.signer_sidecar_id END,
 				browser = CASE WHEN sidecar_let_in.way = '`+sidecarLetInWaited+`' THEN EXCLUDED.browser ELSE sidecar_let_in.browser END,
-				consented = sidecar_let_in.consented OR EXCLUDED.consented
-			WHERE sidecar_let_in.way = '`+sidecarLetInWaited+`' OR EXCLUDED.consented AND NOT sidecar_let_in.consented
+				consented = (sidecar_let_in.consented OR EXCLUDED.consented) AND sidecar_let_in.limited IS NOT TRUE AND EXCLUDED.limited IS NOT TRUE,
+				limited = CASE WHEN sidecar_let_in.limited THEN true ELSE COALESCE(EXCLUDED.limited, sidecar_let_in.limited) END
+			WHERE
+				sidecar_let_in.way = '`+sidecarLetInWaited+`' OR
+				EXCLUDED.consented AND NOT sidecar_let_in.consented OR
+				EXCLUDED.limited IS DISTINCT FROM sidecar_let_in.limited
 		`,
 		sidecarId,
 		networkId,
@@ -700,6 +712,7 @@ func putSidecarLetInInTx(ctx context.Context, tx server.PgTx, networkId server.I
 		browser,
 		now.UTC(),
 		consented,
+		limited,
 	))
 }
 
@@ -804,7 +817,9 @@ type sidecarLetInSeed struct {
 	parked    bool
 	// its own person let it in, by that log
 	consented bool
-	keys      []*bridge.KeyRow
+	// read-only or paired there
+	limited bool
+	keys    []*bridge.KeyRow
 }
 
 // The devices of persons at state, the last of a log that goes home: those that stand, and those that are parked.
@@ -817,11 +832,13 @@ func sidecarLetInSeeds(state *sidecar.ConfigState) []*sidecarLetInSeed {
 		if row == nil || row.GetRevokedAt() != 0 || row.GetEphemeral() || len(row.GetTagIds()) != 0 || len(row.GetMemberId()) == 0 {
 			continue
 		}
+		limited := row.GetCapabilities()&uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_READ_ONLY|bridge.SidecarCapability_SIDECAR_CAPABILITY_PAIRED) != 0
 		seeds = append(seeds, &sidecarLetInSeed{
 			sidecarId: server.Id(sidecarId),
 			browser:   row.GetCapabilities()&uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_BROWSER) != 0,
 			parked:    row.GetParkedAt() != 0,
-			consented: acl != nil && acl.Consented(sidecarId) && row.GetCapabilities()&uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_READ_ONLY) == 0,
+			consented: acl != nil && acl.Consented(sidecarId) && !limited,
+			limited:   limited,
 			keys:      state.LiveKeys(sidecarId),
 		})
 	}
@@ -848,8 +865,8 @@ func seedSidecarLetInsInTx(ctx context.Context, tx server.PgTx, networkId server
 		tag := server.RaisePgResult(tx.Exec(
 			ctx,
 			`
-				INSERT INTO sidecar_let_in (sidecar_id, network_id, user_id, way, browser, let_in_time, confirm_n, consented)
-				SELECT sidecar_identity.sidecar_id, sidecar_identity.network_id, network_client_owner.owner_user_id, $4, $5, $6, $7, $8
+				INSERT INTO sidecar_let_in (sidecar_id, network_id, user_id, way, browser, let_in_time, confirm_n, consented, limited)
+				SELECT sidecar_identity.sidecar_id, sidecar_identity.network_id, network_client_owner.owner_user_id, $4, $5, $6, $7, $8, $9
 				FROM sidecar_identity
 				INNER JOIN sidecar_identity_binding ON sidecar_identity_binding.sidecar_id = sidecar_identity.sidecar_id
 				INNER JOIN network_client_owner ON network_client_owner.client_id = sidecar_identity_binding.client_id
@@ -864,7 +881,7 @@ func seedSidecarLetInsInTx(ctx context.Context, tx server.PgTx, networkId server
 					) AND
 					network_client_owner.owner_user_id IS NOT NULL
 				ON CONFLICT (sidecar_id) DO UPDATE
-				SET browser = EXCLUDED.browser, park_n = 0, confirm_n = EXCLUDED.confirm_n, confirm_signer_sidecar_id = NULL, consented = EXCLUDED.consented
+				SET browser = EXCLUDED.browser, park_n = 0, confirm_n = EXCLUDED.confirm_n, confirm_signer_sidecar_id = NULL, consented = EXCLUDED.consented, limited = EXCLUDED.limited
 			`,
 			seed.sidecarId,
 			networkId,
@@ -874,6 +891,7 @@ func seedSidecarLetInsInTx(ctx context.Context, tx server.PgTx, networkId server
 			now.UTC(),
 			int64(at),
 			seed.consented && !seed.parked,
+			seed.limited,
 		))
 		if tag.RowsAffected() == 0 || seed.parked {
 			continue

@@ -588,7 +588,7 @@ func TestTheLogsDevicesCountWhenItMovesHome(t *testing.T) {
 		owner, ownerSignIn := self.person(NetworkMemberRoleOwner)
 		member, memberSignIn := self.person(NetworkMemberRoleMember)
 		stood, browser, thief, theirs := self.device(ownerSignIn), self.device(ownerSignIn), self.device(ownerSignIn), self.device(memberSignIn)
-		parked, earlier := self.device(ownerSignIn), self.device(ownerSignIn)
+		parked, earlier, paired := self.device(ownerSignIn), self.device(ownerSignIn), self.device(ownerSignIn)
 		if _, err := AdvanceNetworkAclHead(self.ctx, self.networkId, 3, make([]byte, 32), false); err != nil {
 			t.Fatal(err)
 		}
@@ -620,7 +620,8 @@ func TestTheLogsDevicesCountWhenItMovesHome(t *testing.T) {
 		self.wantEnds("one that stood", stood, chip, member, theirs, "", "")
 
 		// it was api's again and the key was gone there when it came home
-		seed(9, &sidecarLetInSeed{sidecarId: stood.sidecarId}, &sidecarLetInSeed{sidecarId: parked.sidecarId, parked: true}, &sidecarLetInSeed{sidecarId: browser.sidecarId, parked: true})
+		seed(9, &sidecarLetInSeed{sidecarId: stood.sidecarId, consented: true}, &sidecarLetInSeed{sidecarId: parked.sidecarId, parked: true}, &sidecarLetInSeed{sidecarId: browser.sidecarId, parked: true},
+			&sidecarLetInSeed{sidecarId: paired.sidecarId, parked: true, limited: true})
 		if device, _ := self.letIn(stood); device == nil || len(device.Keys) != 0 {
 			t.Errorf("after the second move: %+v", device)
 		}
@@ -632,7 +633,9 @@ func TestTheLogsDevicesCountWhenItMovesHome(t *testing.T) {
 		self.mustPost(stood, &SidecarLetInArgs{Signed: self.confirm(stood, parked, 8)})
 		self.wantLetIn("confirmed before the move", false, parked)
 		self.mustPost(stood, &SidecarLetInArgs{Signed: self.confirm(stood, parked, 9)})
-		self.wantLetIn("confirmed at home", true, parked)
+		self.mustPost(stood, &SidecarLetInArgs{Signed: self.confirm(stood, paired, 9)})
+		self.wantLetIn("confirmed at home", true, parked, paired)
+		self.wantServe("confirmed at home, one of them paired in the log", map[*testRemoveSignedDevice]*NetworkMember{stood: owner, parked: owner})
 		// what was parked before the move and lifted in the log since isn't parked by the old removal
 		self.mustPost(stood, &SidecarLetInArgs{Signed: self.compromise(stood, thief, 7), Cascade: testCascade([]*testRemoveSignedDevice{parked})})
 		self.wantLetIn("an old removal", true, parked)
@@ -706,13 +709,24 @@ func TestWhichDevicesServeTheirPersonsPages(t *testing.T) {
 		}
 		self.wantServe("one that waited", serve)
 
-		self.mustPost(laptop, &SidecarLetInArgs{Signed: self.compromise(laptop, phone, 5), Cascade: testCascade([]*testRemoveSignedDevice{tablet})})
+		// late is one whose admission nobody handed in before the removal parked it
+		late, lateReader := self.device(ownerSignIn), self.device(ownerSignIn)
+		self.mustPost(laptop, &SidecarLetInArgs{Signed: self.compromise(laptop, phone, 5), Cascade: testCascade([]*testRemoveSignedDevice{tablet, reader, late, lateReader})})
 		delete(serve, phone)
 		delete(serve, tablet)
 		self.wantServe("after a compromise", serve)
-		self.mustPost(laptop, &SidecarLetInArgs{Signed: self.confirm(laptop, tablet, 6)})
+		for _, device := range []*testRemoveSignedDevice{tablet, reader, late, lateReader} {
+			self.mustPost(laptop, &SidecarLetInArgs{Signed: self.confirm(laptop, device, 6)})
+		}
+		self.wantLetIn("confirmed", true, tablet, reader, late, lateReader)
 		serve[tablet] = owner
-		self.wantServe("confirmed by the person's own", serve)
+		self.wantServe("confirmed by the person's own, but for one that only reads or may", serve)
+		self.mustPost(laptop, &SidecarLetInArgs{Signed: self.admission(laptop, late, owner, 0)})
+		self.mustPost(laptop, &SidecarLetInArgs{Signed: self.admission(laptop, lateReader, owner, uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_PAIRED))})
+		serve[late] = owner
+		self.wantServe("the admission of each handed in after", serve)
+		self.mustPost(laptop, &SidecarLetInArgs{Signed: self.admission(laptop, reader, owner, 0)})
+		self.wantServe("once limited, always", serve)
 
 		laptop.remove(t, laptop.sidecarRevoke(t, self.networkId, membersNew.sidecarId, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_REMOVED))
 		delete(serve, membersNew)
