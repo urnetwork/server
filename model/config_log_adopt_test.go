@@ -84,7 +84,7 @@ func (self *configLogAdoptTest) adopt(adoption *model.ConfigLogAdoption, caller 
 	return self.sequencer.Adopt(context.Background(), self.networkId, adoption, caller)
 }
 
-func (self *configLogAdoptTest) requireNothingWritten(t *testing.T, what string) {
+func (self *configLogAdoptTest) requireNothingWritten(t testing.TB, what string) {
 	t.Helper()
 	tip, err := self.sequencer.Tip(context.Background(), self.networkId)
 	if err != nil || tip != nil {
@@ -94,7 +94,7 @@ func (self *configLogAdoptTest) requireNothingWritten(t *testing.T, what string)
 
 // After an adoption at want: the same run answers want again, and another run, a prefix of it or another network's
 // log under its Genesis, is refused with the tip unmoved.
-func (self *configLogAdoptTest) requireOneAdoption(t *testing.T, want *bridge.AuthPin) {
+func (self *configLogAdoptTest) requireOneAdoption(t testing.TB, want *bridge.AuthPin) {
 	t.Helper()
 	again, err := self.adopt(self.adoption(), self.caller())
 	if err != nil || again.GetVersion() != want.GetVersion() || !bytes.Equal(again.GetChain(), want.GetChain()) {
@@ -122,44 +122,46 @@ func configLogAdoptRefusal(err error) (int, string) {
 }
 
 func testConfigLogAdoptOneAdoption(t *testing.T, newCluster func(t testing.TB) sidecar.BlobCluster) {
-	test := newConfigLogAdoptTest(t, newCluster(t), newCluster(t))
-	want := test.fixture.Projection.Tip
-	pin, err := test.adopt(test.adoption(), test.caller())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if pin.GetVersion() != want.GetVersion() || !bytes.Equal(pin.GetChain(), want.GetChain()) {
-		t.Fatalf("adopted %v, the source's tip is %v", pin, want)
-	}
-	read, err := test.sequencer.Read(t.Context(), test.networkId, 0)
-	if err != nil || !bytes.Equal(read.SignedGenesis, test.fixture.Projection.SignedGenesis) || len(read.Entries) != len(test.fixture.Projection.Entries) {
-		t.Fatalf("the adopted log reads back otherwise: %v", err)
-	}
-	for i, entry := range read.Entries {
-		if !bytes.Equal(entry, test.fixture.Projection.Entries[i]) {
-			t.Errorf("entry %d is not the source's bytes", i+1)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		test := newConfigLogAdoptTest(t, newCluster(t), newCluster(t))
+		want := test.fixture.Projection.Tip
+		pin, err := test.adopt(test.adoption(), test.caller())
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if test.cacheWrites.Load() != 1 {
-		t.Errorf("the adoption INCRed {acl_}v %d times", test.cacheWrites.Load())
-	}
+		if pin.GetVersion() != want.GetVersion() || !bytes.Equal(pin.GetChain(), want.GetChain()) {
+			t.Fatalf("adopted %v, the source's tip is %v", pin, want)
+		}
+		read, err := test.sequencer.Read(t.Context(), test.networkId, 0)
+		if err != nil || !bytes.Equal(read.SignedGenesis, test.fixture.Projection.SignedGenesis) || len(read.Entries) != len(test.fixture.Projection.Entries) {
+			t.Fatalf("the adopted log reads back otherwise: %v", err)
+		}
+		for i, entry := range read.Entries {
+			if !bytes.Equal(entry, test.fixture.Projection.Entries[i]) {
+				t.Errorf("entry %d is not the source's bytes", i+1)
+			}
+		}
+		if test.cacheWrites.Load() != 1 {
+			t.Errorf("the adoption INCRed {acl_}v %d times", test.cacheWrites.Load())
+		}
 
-	// outside a grace a second adoption is refused, while the same one again answers its adoption
-	test.restart()
-	test.requireOneAdoption(t, want)
+		// outside a grace a second adoption is refused, while the same one again answers its adoption
+		test.restart()
+		test.requireOneAdoption(t, want)
 
-	// a renewal inside a grace: an empty continuation reopens api at its own tip
-	restore := model.Testing_SetConfigLogAdoptInGrace(func(context.Context, server.Id) (bool, error) { return true, nil })
-	defer restore()
-	reopened, err := test.adopt(&model.ConfigLogAdoption{}, test.caller())
-	if err != nil || reopened.GetVersion() != want.GetVersion() {
-		t.Errorf("a renewal's empty continuation: %v %v", reopened, err)
-	}
-	// and a renewal returns api's own log, not another
-	other := &model.ConfigLogAdoption{Genesis: []byte("another genesis")}
-	if _, err := test.adopt(other, test.caller()); err == nil {
-		t.Errorf("a renewal with another genesis was taken")
-	}
+		// a renewal inside a grace: an empty continuation reopens api at its own tip
+		restore := model.Testing_SetConfigLogAdoptInGrace(func(context.Context, server.Id) (bool, error) { return true, nil })
+		defer restore()
+		reopened, err := test.adopt(&model.ConfigLogAdoption{}, test.caller())
+		if err != nil || reopened.GetVersion() != want.GetVersion() {
+			t.Errorf("a renewal's empty continuation: %v %v", reopened, err)
+		}
+		// and a renewal returns api's own log, not another
+		other := &model.ConfigLogAdoption{Genesis: []byte("another genesis")}
+		if _, err := test.adopt(other, test.caller()); err == nil {
+			t.Errorf("a renewal with another genesis was taken")
+		}
+	})
 }
 
 func TestConfigLogAdoptOneAdoption(t *testing.T) {
@@ -224,20 +226,22 @@ func testConfigLogAdoptRefusesWithNothingWritten(t *testing.T, newCluster func(t
 	}
 	for name, build := range cases {
 		t.Run(name, func(t *testing.T) {
-			test := newConfigLogAdoptTest(t, newCluster(t), newCluster(t))
-			adoption, caller := build(test)
-			_, err := test.adopt(adoption, caller)
-			if status, _ := configLogAdoptRefusal(err); status != http.StatusForbidden {
-				t.Errorf("refused as %v, want 403", err)
-			}
-			test.requireNothingWritten(t, name)
-			if 0 < test.cacheWrites.Load() {
-				t.Errorf("a refused adoption INCRed {acl_}v")
-			}
-			// the true log is still taken after
-			if _, err := test.adopt(test.adoption(), test.caller()); err != nil {
-				t.Errorf("the true log after a refusal: %v", err)
-			}
+			server.DefaultTestEnv().Run(t, func(t testing.TB) {
+				test := newConfigLogAdoptTest(t, newCluster(t), newCluster(t))
+				adoption, caller := build(test)
+				_, err := test.adopt(adoption, caller)
+				if status, _ := configLogAdoptRefusal(err); status != http.StatusForbidden {
+					t.Errorf("refused as %v, want 403", err)
+				}
+				test.requireNothingWritten(t, name)
+				if 0 < test.cacheWrites.Load() {
+					t.Errorf("a refused adoption INCRed {acl_}v")
+				}
+				// the true log is still taken after
+				if _, err := test.adopt(test.adoption(), test.caller()); err != nil {
+					t.Errorf("the true log after a refusal: %v", err)
+				}
+			})
 		})
 	}
 }
@@ -251,36 +255,38 @@ func testConfigLogAdoptKillThenRetry(t *testing.T, newCluster func(t testing.TB)
 	// adopt.verified lies between the verify and proj/; adopt.written between proj/ and the head and cache
 	for _, step := range []string{"adopt.verified", "adopt.written", "adopt.published"} {
 		t.Run(step, func(t *testing.T) {
-			test := newConfigLogAdoptTest(t, newCluster(t), newCluster(t))
-			test.settings.Barrier = func(_ context.Context, at string, _ server.Id, _ uint64) error {
-				if at == step {
-					return killed
+			server.DefaultTestEnv().Run(t, func(t testing.TB) {
+				test := newConfigLogAdoptTest(t, newCluster(t), newCluster(t))
+				test.settings.Barrier = func(_ context.Context, at string, _ server.Id, _ uint64) error {
+					if at == step {
+						return killed
+					}
+					return nil
 				}
-				return nil
-			}
-			test.restart()
-			if _, err := test.adopt(test.adoption(), test.caller()); err == nil {
-				t.Fatal("the kill did not stop the adoption")
-			}
-			if 0 < test.cacheWrites.Load() {
-				t.Errorf("a killed adoption INCRed {acl_}v")
-			}
-			test.settings.Barrier = nil
-			test.restart()
-			pin, err := test.adopt(test.adoption(), test.caller())
-			if err != nil {
-				t.Fatalf("the retry: %v", err)
-			}
-			if want := test.fixture.Projection.Tip; pin.GetVersion() != want.GetVersion() || !bytes.Equal(pin.GetChain(), want.GetChain()) {
-				t.Fatalf("the retry adopted %v, want %v", pin, want)
-			}
-			read, err := test.sequencer.Read(t.Context(), test.networkId, 0)
-			if err != nil || len(read.Entries) != len(test.fixture.Projection.Entries) {
-				t.Fatalf("one adoption reads back otherwise: %v", err)
-			}
-			// and it was one
-			test.restart()
-			test.requireOneAdoption(t, test.fixture.Projection.Tip)
+				test.restart()
+				if _, err := test.adopt(test.adoption(), test.caller()); err == nil {
+					t.Fatal("the kill did not stop the adoption")
+				}
+				if 0 < test.cacheWrites.Load() {
+					t.Errorf("a killed adoption INCRed {acl_}v")
+				}
+				test.settings.Barrier = nil
+				test.restart()
+				pin, err := test.adopt(test.adoption(), test.caller())
+				if err != nil {
+					t.Fatalf("the retry: %v", err)
+				}
+				if want := test.fixture.Projection.Tip; pin.GetVersion() != want.GetVersion() || !bytes.Equal(pin.GetChain(), want.GetChain()) {
+					t.Fatalf("the retry adopted %v, want %v", pin, want)
+				}
+				read, err := test.sequencer.Read(t.Context(), test.networkId, 0)
+				if err != nil || len(read.Entries) != len(test.fixture.Projection.Entries) {
+					t.Fatalf("one adoption reads back otherwise: %v", err)
+				}
+				// and it was one
+				test.restart()
+				test.requireOneAdoption(t, test.fixture.Projection.Tip)
+			})
 		})
 	}
 }
@@ -343,7 +349,7 @@ func (self *configLogAdoptRenewalTest) renewal(entries [][]byte) *model.ConfigLo
 }
 
 // api's tip is pin.
-func (self *configLogAdoptRenewalTest) requireTip(t *testing.T, what string, pin *bridge.AuthPin) {
+func (self *configLogAdoptRenewalTest) requireTip(t testing.TB, what string, pin *bridge.AuthPin) {
 	t.Helper()
 	tip, err := self.sequencer.Tip(t.Context(), self.networkId)
 	if err != nil || tip.GetVersion() != pin.GetVersion() || !bytes.Equal(tip.GetChain(), pin.GetChain()) {
@@ -352,7 +358,7 @@ func (self *configLogAdoptRenewalTest) requireTip(t *testing.T, what string, pin
 }
 
 // api holds the holder's log, byte for byte.
-func (self *configLogAdoptRenewalTest) requireHeld(t *testing.T) {
+func (self *configLogAdoptRenewalTest) requireHeld(t testing.TB) {
 	t.Helper()
 	read, err := self.sequencer.Read(t.Context(), self.networkId, 0)
 	if err != nil || len(read.Entries) != len(self.held.Entries) {
@@ -366,7 +372,7 @@ func (self *configLogAdoptRenewalTest) requireHeld(t *testing.T) {
 }
 
 // Inside a grace for the rest of the test.
-func configLogAdoptInGrace(t *testing.T) {
+func configLogAdoptInGrace(t testing.TB) {
 	t.Cleanup(model.Testing_SetConfigLogAdoptInGrace(func(context.Context, server.Id) (bool, error) { return true, nil }))
 }
 
@@ -381,88 +387,90 @@ func configLogAdoptRenewalBodies() map[string]bool {
 func testConfigLogAdoptRenewal(t *testing.T, newCluster func(t testing.TB) sidecar.BlobCluster) {
 	for name, withGenesis := range configLogAdoptRenewalBodies() {
 		t.Run(name, func(t *testing.T) {
-			test := newConfigLogAdoptRenewalTest(t, newCluster, withGenesis)
-			cacheWrites := test.cacheWrites.Load()
-			requireUnmoved := func(what string) {
-				t.Helper()
-				test.requireTip(t, what, test.adopted)
-				if test.cacheWrites.Load() != cacheWrites {
-					t.Errorf("%s INCRed {acl_}v", what)
+			server.DefaultTestEnv().Run(t, func(t testing.TB) {
+				test := newConfigLogAdoptRenewalTest(t, newCluster, withGenesis)
+				cacheWrites := test.cacheWrites.Load()
+				requireUnmoved := func(what string) {
+					t.Helper()
+					test.requireTip(t, what, test.adopted)
+					if test.cacheWrites.Load() != cacheWrites {
+						t.Errorf("%s INCRed {acl_}v", what)
+					}
 				}
-			}
 
-			// outside a grace api's log is adopted, and stays as it is
-			_, err := test.adopt(test.renewal(test.past), test.caller())
-			if status, code := configLogAdoptRefusal(err); status != http.StatusConflict || code != model.ConfigLogCodeAdopted {
-				t.Errorf("a continuation outside a grace: %v", err)
-			}
-			requireUnmoved("a continuation outside a grace")
-
-			configLogAdoptInGrace(t)
-
-			// a continuation forking from api's pin: its first entry follows a chain api's tip does not have
-			forkEntry := &bridge.AuthEntry{}
-			if err := proto.Unmarshal(test.past[0], forkEntry); err != nil {
-				t.Fatal(err)
-			}
-			forkEntry.PrevChain[0] ^= 0x01
-			fork, err := proto.Marshal(forkEntry)
-			if err != nil {
-				t.Fatal(err)
-			}
-			// a forged entry: the holder's statement under a signature its signer never made
-			forgedEntry := &bridge.AuthEntry{}
-			if err := proto.Unmarshal(test.past[0], forgedEntry); err != nil {
-				t.Fatal(err)
-			}
-			forgedSigned := &bridge.Signed{}
-			if err := proto.Unmarshal(forgedEntry.GetBody(), forgedSigned); err != nil {
-				t.Fatal(err)
-			}
-			forgedSigned.Signature[0] ^= 0x01
-			if forgedEntry.Body, err = proto.Marshal(forgedSigned); err != nil {
-				t.Fatal(err)
-			}
-			forged, err := proto.Marshal(forgedEntry)
-			if err != nil {
-				t.Fatal(err)
-			}
-			stranger := test.caller()
-			stranger.SidecarId = sidecar.NewId()
-			for what, refused := range map[string]struct {
-				adoption *model.ConfigLogAdoption
-				caller   *model.ConfigLogAdoptCaller
-			}{
-				"a continuation forking from api's pin":     {test.renewal(append([][]byte{fork}, test.past[1:]...)), test.caller()},
-				"a continuation with a forged entry":        {test.renewal(append([][]byte{forged}, test.past[1:]...)), test.caller()},
-				"a continuation from an unadmitted sidecar": {test.renewal(test.past), stranger},
-			} {
-				_, err := test.adopt(refused.adoption, refused.caller)
-				if status, _ := configLogAdoptRefusal(err); status != http.StatusForbidden {
-					t.Errorf("%s: refused as %v, want 403", what, err)
+				// outside a grace api's log is adopted, and stays as it is
+				_, err := test.adopt(test.renewal(test.past), test.caller())
+				if status, code := configLogAdoptRefusal(err); status != http.StatusConflict || code != model.ConfigLogCodeAdopted {
+					t.Errorf("a continuation outside a grace: %v", err)
 				}
-				requireUnmoved(what)
-			}
+				requireUnmoved("a continuation outside a grace")
 
-			// the holder's continuation: api's log again, at the holder's positions
-			pin, err := test.adopt(test.renewal(test.past), test.caller())
-			if err != nil {
-				t.Fatalf("the renewal's continuation: %v", err)
-			}
-			if pin.GetVersion() != test.held.Tip.GetVersion() || !bytes.Equal(pin.GetChain(), test.held.Tip.GetChain()) {
-				t.Fatalf("the renewal adopted %v, the holder's tip is %v", pin, test.held.Tip)
-			}
-			test.requireHeld(t)
-			if test.cacheWrites.Load() != cacheWrites+1 {
-				t.Errorf("the renewal INCRed {acl_}v %d times", test.cacheWrites.Load()-cacheWrites)
-			}
+				configLogAdoptInGrace(t)
 
-			// the same hand-back again, after a lost answer, leaves the log where it is
-			test.restart()
-			if again, err := test.adopt(test.renewal(test.past), test.caller()); err == nil && again.GetVersion() != test.held.Tip.GetVersion() {
-				t.Errorf("the same hand-back again answered %v", again)
-			}
-			test.requireTip(t, "the same hand-back again", test.held.Tip)
+				// a continuation forking from api's pin: its first entry follows a chain api's tip does not have
+				forkEntry := &bridge.AuthEntry{}
+				if err := proto.Unmarshal(test.past[0], forkEntry); err != nil {
+					t.Fatal(err)
+				}
+				forkEntry.PrevChain[0] ^= 0x01
+				fork, err := proto.Marshal(forkEntry)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// a forged entry: the holder's statement under a signature its signer never made
+				forgedEntry := &bridge.AuthEntry{}
+				if err := proto.Unmarshal(test.past[0], forgedEntry); err != nil {
+					t.Fatal(err)
+				}
+				forgedSigned := &bridge.Signed{}
+				if err := proto.Unmarshal(forgedEntry.GetBody(), forgedSigned); err != nil {
+					t.Fatal(err)
+				}
+				forgedSigned.Signature[0] ^= 0x01
+				if forgedEntry.Body, err = proto.Marshal(forgedSigned); err != nil {
+					t.Fatal(err)
+				}
+				forged, err := proto.Marshal(forgedEntry)
+				if err != nil {
+					t.Fatal(err)
+				}
+				stranger := test.caller()
+				stranger.SidecarId = sidecar.NewId()
+				for what, refused := range map[string]struct {
+					adoption *model.ConfigLogAdoption
+					caller   *model.ConfigLogAdoptCaller
+				}{
+					"a continuation forking from api's pin":     {test.renewal(append([][]byte{fork}, test.past[1:]...)), test.caller()},
+					"a continuation with a forged entry":        {test.renewal(append([][]byte{forged}, test.past[1:]...)), test.caller()},
+					"a continuation from an unadmitted sidecar": {test.renewal(test.past), stranger},
+				} {
+					_, err := test.adopt(refused.adoption, refused.caller)
+					if status, _ := configLogAdoptRefusal(err); status != http.StatusForbidden {
+						t.Errorf("%s: refused as %v, want 403", what, err)
+					}
+					requireUnmoved(what)
+				}
+
+				// the holder's continuation: api's log again, at the holder's positions
+				pin, err := test.adopt(test.renewal(test.past), test.caller())
+				if err != nil {
+					t.Fatalf("the renewal's continuation: %v", err)
+				}
+				if pin.GetVersion() != test.held.Tip.GetVersion() || !bytes.Equal(pin.GetChain(), test.held.Tip.GetChain()) {
+					t.Fatalf("the renewal adopted %v, the holder's tip is %v", pin, test.held.Tip)
+				}
+				test.requireHeld(t)
+				if test.cacheWrites.Load() != cacheWrites+1 {
+					t.Errorf("the renewal INCRed {acl_}v %d times", test.cacheWrites.Load()-cacheWrites)
+				}
+
+				// the same hand-back again, after a lost answer, leaves the log where it is
+				test.restart()
+				if again, err := test.adopt(test.renewal(test.past), test.caller()); err == nil && again.GetVersion() != test.held.Tip.GetVersion() {
+					t.Errorf("the same hand-back again answered %v", again)
+				}
+				test.requireTip(t, "the same hand-back again", test.held.Tip)
+			})
 		})
 	}
 }
@@ -478,33 +486,35 @@ func testConfigLogAdoptRenewalKillThenRetry(t *testing.T, newCluster func(t test
 	for name, withGenesis := range configLogAdoptRenewalBodies() {
 		for _, step := range []string{"adopt.verified", "adopt.written", "adopt.published"} {
 			t.Run(name+"/"+step, func(t *testing.T) {
-				test := newConfigLogAdoptRenewalTest(t, newCluster, withGenesis)
-				configLogAdoptInGrace(t)
-				cacheWrites := test.cacheWrites.Load()
-				test.settings.Barrier = func(_ context.Context, at string, _ server.Id, _ uint64) error {
-					if at == step {
-						return killed
+				server.DefaultTestEnv().Run(t, func(t testing.TB) {
+					test := newConfigLogAdoptRenewalTest(t, newCluster, withGenesis)
+					configLogAdoptInGrace(t)
+					cacheWrites := test.cacheWrites.Load()
+					test.settings.Barrier = func(_ context.Context, at string, _ server.Id, _ uint64) error {
+						if at == step {
+							return killed
+						}
+						return nil
 					}
-					return nil
-				}
-				test.restart()
-				if _, err := test.adopt(test.renewal(test.past), test.caller()); err == nil {
-					t.Fatal("the kill did not stop the hand-back")
-				}
-				if test.cacheWrites.Load() != cacheWrites {
-					t.Errorf("a killed hand-back INCRed {acl_}v")
-				}
-				test.settings.Barrier = nil
-				test.restart()
-				pin, err := test.adopt(test.renewal(test.past), test.caller())
-				if err != nil {
-					t.Fatalf("the retry: %v", err)
-				}
-				if pin.GetVersion() != test.held.Tip.GetVersion() || !bytes.Equal(pin.GetChain(), test.held.Tip.GetChain()) {
-					t.Fatalf("the retry adopted %v, want %v", pin, test.held.Tip)
-				}
-				test.requireHeld(t)
-				test.requireTip(t, "the retry", test.held.Tip)
+					test.restart()
+					if _, err := test.adopt(test.renewal(test.past), test.caller()); err == nil {
+						t.Fatal("the kill did not stop the hand-back")
+					}
+					if test.cacheWrites.Load() != cacheWrites {
+						t.Errorf("a killed hand-back INCRed {acl_}v")
+					}
+					test.settings.Barrier = nil
+					test.restart()
+					pin, err := test.adopt(test.renewal(test.past), test.caller())
+					if err != nil {
+						t.Fatalf("the retry: %v", err)
+					}
+					if pin.GetVersion() != test.held.Tip.GetVersion() || !bytes.Equal(pin.GetChain(), test.held.Tip.GetChain()) {
+						t.Fatalf("the retry adopted %v, want %v", pin, test.held.Tip)
+					}
+					test.requireHeld(t)
+					test.requireTip(t, "the retry", test.held.Tip)
+				})
 			})
 		}
 	}

@@ -31,24 +31,28 @@ const (
 )
 
 func TestConfigLogSequencerPassesTheStoreSuiteOnMinio(t *testing.T) {
-	sidecartest.RunConfigLogStoreSuite(t, testConfigLogStackCluster(t, configLogStackBucket), testConfigLogSuiteFactory(nil))
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		sidecartest.RunConfigLogStoreSuite(t, testConfigLogStackCluster(t, configLogStackBucket), testConfigLogSuiteFactory(nil))
+	})
 }
 
 // sidecartest's adopt suite on api's wrapper over the local stack's MinIO (FI-34 at api, storage-log-server): a
 // handoff's source and destination in buckets of their own, each a first metadata cluster through FileClusters.
 func TestConfigLogSequencerPassesTheAdoptSuiteOnMinio(t *testing.T) {
-	source := testConfigLogStackCluster(t, configLogStackBucket+"-adopt-source")
-	destination := testConfigLogStackCluster(t, configLogStackBucket+"-adopt-destination")
-	sidecartest.RunConfigLogAdoptSuite(t, source, destination, func(clock sidecartest.Clock, cluster sidecar.BlobCluster, control sidecar.ConfigSequencerControl, hooks *sidecar.ConfigSequencerHooks) *sidecar.ConfigSequencer {
-		settings := DefaultConfigLogSettings()
-		settings.Clock = clock
-		return Testing_NewConfigLogSequencer(cluster, settings, nil, control, hooks).Core()
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		source := testConfigLogStackCluster(t, configLogStackBucket+"-adopt-source")
+		destination := testConfigLogStackCluster(t, configLogStackBucket+"-adopt-destination")
+		sidecartest.RunConfigLogAdoptSuite(t, source, destination, func(clock sidecartest.Clock, cluster sidecar.BlobCluster, control sidecar.ConfigSequencerControl, hooks *sidecar.ConfigSequencerHooks) *sidecar.ConfigSequencer {
+			settings := DefaultConfigLogSettings()
+			settings.Clock = clock
+			return Testing_NewConfigLogSequencer(cluster, settings, nil, control, hooks).Core()
+		})
 	})
 }
 
 // The local stack's MinIO as a first metadata cluster over bucket, made when missing. The adopt suite's networks are
 // new each run, so a bucket left from an earlier run holds only other networks' keys.
-func testConfigLogStackCluster(t *testing.T, bucket string) sidecar.BlobCluster {
+func testConfigLogStackCluster(t testing.TB, bucket string) sidecar.BlobCluster {
 	ctx := t.Context()
 
 	if err := localstack.CheckStackAddress(configLogStackEndpoint); err != nil {
