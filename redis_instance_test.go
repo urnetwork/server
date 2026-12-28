@@ -7,6 +7,7 @@ package server
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -147,7 +148,11 @@ func TestRedisPersistence(t *testing.T) {
 		{title: "an append-only file", settings: map[string]string{"save": "", "appendonly": "yes"}, appendOnly: true},
 		{title: "no answer", settings: map[string]string{"save": ""}, refused: true},
 	} {
-		client := redis.NewClient(&redis.Options{Addr: "second.example:6379"})
+		// the hook answers every command, so a dial is a fault, and the name is resolved nowhere
+		client := redis.NewClient(&redis.Options{Addr: "second.example:6379", Dialer: func(ctx context.Context, network string, addr string) (net.Conn, error) {
+			t.Errorf("%s: dialed %s", c.title, addr)
+			return nil, errors.New("nothing is dialed here")
+		}})
 		client.AddHook(&redisConfigHook{settings: c.settings})
 		instance := newRedisInstance(client, DefaultRedisInstanceSettings())
 		snapshots, appendOnly, err := instance.Persistence(t.Context())
