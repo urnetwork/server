@@ -418,6 +418,7 @@ func TestE2eUserPar10(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		parent = agentFoldersParent(t, stack.phone.app.Core())
 		events := watchParEvents(t, view)
 		long := func(name string, body func(ctx context.Context, t testing.TB, stack *parStack, task *parLongTask, directory string)) {
 			task := parPhoneTask(t, stack, view, events, name)

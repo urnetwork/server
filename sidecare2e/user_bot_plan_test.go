@@ -56,6 +56,7 @@ func (self *userBot7Plan) open(t testing.TB, ctx context.Context, name, model st
 	}
 	parent := t.TempDir()
 	harness.SetHost(userBotFileWorkspace(parent))
+	parent = harness.WorkspaceParentForTest()
 	view, err := self.app.NewHarness("{}")
 	if err != nil {
 		t.Fatal(err)

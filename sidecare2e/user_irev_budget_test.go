@@ -305,6 +305,7 @@ func TestE2eUserIrev9(t *testing.T) {
 		}
 		workspace := t.TempDir()
 		harness.SetHost(userBotFileWorkspace(workspace))
+		workspace = harness.WorkspaceParentForTest()
 		desk := newUserReviewTerminal(t, ctx, directory, "dana-budget", core)
 		// opens the agent in the app, its reviewer chosen in the terminal first and
 		// the counts in its folder, and brings its day to what is left

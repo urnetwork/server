@@ -255,6 +255,7 @@ func (self *himp10Dana) open(ctx context.Context, t testing.TB, name, model stri
 	}
 	parent := t.TempDir()
 	harness.SetHost(userBotFileWorkspace(parent))
+	parent = harness.WorkspaceParentForTest()
 	view, err := self.app.NewHarness("{}")
 	if err != nil {
 		t.Fatal(err)

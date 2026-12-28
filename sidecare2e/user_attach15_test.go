@@ -330,6 +330,7 @@ func attach15Compactions(ctx context.Context, t testing.TB, stack *parStack, run
 	if err != nil {
 		t.Fatal(err)
 	}
+	parent = agentFoldersParent(t, stack.phone.app.Core())
 	events := watchParEvents(t, view)
 	harness, err := core.Harness()
 	if err != nil {

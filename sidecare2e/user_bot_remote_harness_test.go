@@ -140,6 +140,7 @@ func TestE2eUserBot5(t *testing.T) {
 		}
 		workspace := t.TempDir()
 		harness.SetHost(userBotFileWorkspace(workspace))
+		workspace = harness.WorkspaceParentForTest()
 		agent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{
 			Name: userBot5AgentName, Model: computetest.ScriptedModelDefaultName,
 			Tools: []string{"read", sidecar.HarnessToolEvsWrite}, MaxTurnCount: userBot5TurnLimit,
