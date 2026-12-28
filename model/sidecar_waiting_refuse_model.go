@@ -56,11 +56,14 @@ func GetSidecarsRefusedWith(ctx context.Context, networkId server.Id, sidecarId 
 		if len(clientIds) == 0 {
 			return
 		}
-		descendants, err := prewalkActiveDescendantsInTx(ctx, tx, clientIds, networkId)
+		// every descendant, of the youngest device too: a device that waits has mostly just signed in
+		children, err := walkActiveDescendantsInTx(ctx, tx, clientIds, networkId, func(parentClientId server.Id, minChildClientId server.Id) (server.Id, bool) {
+			return minChildClientId, true
+		})
 		server.Raise(err)
 		childClientIds := []server.Id{}
-		for _, children := range descendants.children {
-			childClientIds = append(childClientIds, children...)
+		for _, parentChildClientIds := range children {
+			childClientIds = append(childClientIds, parentChildClientIds...)
 		}
 		if len(childClientIds) == 0 {
 			return
