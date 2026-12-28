@@ -1,8 +1,8 @@
 // A bounded FIFO queue of pooled messages that allocates as it fills, in place
 // of a channel made at its bound (LBALTOPT2 R18 follow-up, R23).
 //
-// A connect session's exchange queues were channels of ExchangeBufferSize or
-// ForwardBufferSize slots, 4096 each, made in full when the session started:
+// A connect session's exchange queues were channels of 4096 slots each
+// (ExchangeSettings has their sizes), made in full when the session started:
 // six of 98 KB, 590 KB of a session's 698 KB setup allocation, for sessions
 // that last a median 4.4 s and mostly hold a few messages at a time. A queue
 // keeps a channel's semantics:

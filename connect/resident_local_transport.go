@@ -25,10 +25,11 @@
 //     of it. An oversized message ends the link (max_message_len) with the
 //     batch returned, as a failed exchange write ends its connection;
 //   - a zero-length message is a ping: it is returned and counts as activity;
-//   - a batch has WriteTimeout from its start. A delivery that would block
-//     waits on a timer made for the rest of that budget, and a batch that
-//     cannot finish in it ends the link (write_timeout), as the exchange write
-//     deadline ends a socket. A healthy batch keeps its whole budget;
+//   - a batch has WriteTimeout from its start, or clientStallTimeout toward
+//     the client. A delivery that would block waits on a timer made for the
+//     rest of that budget, and a batch that cannot finish in it ends the link
+//     (write_timeout), as the exchange write deadline ends a socket. A healthy
+//     batch keeps its whole budget;
 //   - a delivered batch is resident activity.
 //
 // A socket's read deadline, pings and keepalive detect a dead peer process or
@@ -881,6 +882,8 @@ type localTransportPump struct {
 	direction   localTransportDirection
 	source      pooledMessageSource
 	destination pooledMessageDestination
+	// the limit of one batch, from its start
+	writeTimeout time.Duration
 	// the receive queue boundary that counts the messages this pump drops
 	dropBoundary string
 	// ends the link when the source queue is closed
@@ -923,7 +926,7 @@ func (self *localTransportPump) run() {
 }
 
 // Gathers the ready messages after first, checks the batch, and delivers it
-// in order within WriteTimeout of its start. Returns whether the link
+// in order within writeTimeout of its start. Returns whether the link
 // continues. Each message of the batch ends with one owner: its destination,
 // or the pool.
 func (self *localTransportPump) deliverBatch(first []byte) bool {
@@ -977,8 +980,8 @@ func (self *localTransportPump) deliverBatch(first []byte) bool {
 		}
 	}
 
-	// The whole batch has WriteTimeout from its start, as one exchange write.
-	deadline := time.Now().Add(settings.WriteTimeout)
+	// The whole batch has its write timeout from its start, as one exchange write.
+	deadline := time.Now().Add(self.writeTimeout)
 	op := link.local.metricOp()
 	var timer *time.Timer
 	dataFrameCount := 0
@@ -1103,6 +1106,7 @@ func (self *ResidentTransport) runLocal(link *localTransportLink) (reason localT
 		direction:    localTransportDirectionResident,
 		source:       link.routeSend,
 		destination:  self.receive,
+		writeTimeout: link.settings.clientStallTimeout(),
 		dropBoundary: receiveQueueBoundaryLocalTransportReceive,
 		sourceClosed: func() {
 			link.detach(localTransportDetachResidentDone)
@@ -1119,6 +1123,7 @@ func (self *ResidentTransport) runLocal(link *localTransportLink) (reason localT
 		direction:    localTransportDirectionClient,
 		source:       self.send,
 		destination:  link.routeReceive,
+		writeTimeout: link.settings.WriteTimeout,
 		dropBoundary: receiveQueueBoundaryLocalTransportSend,
 		sourceClosed: func() {
 			// a closed send queue closes the transport, as it does an

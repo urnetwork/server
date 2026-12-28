@@ -3,8 +3,8 @@
 // exchange connection of each, dialed over loopback through the real header
 // handshake. Sessions last a median 4.4 s in production, so this is paid at
 // the session rate. The session's six queues are messageQueues, which allocate
-// as they fill; they were channels made at their bound, ExchangeBufferSize and
-// ForwardBufferSize messages each, 590 KB of the setup's 698 KB.
+// as they fill; they were channels made at their bound, 4096 messages each,
+// 590 KB of the setup's 698 KB.
 package connect
 
 import (
@@ -84,11 +84,11 @@ func BenchmarkConnectSessionSetupAllocation(b *testing.B) {
 // connection's send and its receive, which holds nothing.
 func connectSessionQueueBoundsForTest(settings *ExchangeSettings) []int {
 	return []int{
-		settings.ExchangeBufferSize,
-		settings.ExchangeBufferSize,
+		settings.FromClientBufferSize,
+		settings.ToClientBufferSize,
 		settings.ForwardBufferSize,
-		settings.ExchangeBufferSize,
-		settings.ExchangeBufferSize,
+		settings.FromClientBufferSize,
+		settings.ToClientBufferSize,
 		settings.ExchangeBufferSize,
 		0,
 	}

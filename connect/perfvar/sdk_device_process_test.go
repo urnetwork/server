@@ -82,6 +82,8 @@ type sdkDeviceProcess struct {
 	checkLog *syntheticFastExitCheckLog
 	listener net.Listener
 	control  net.Conn
+	// what of its dials has left the phone
+	sockets *sdkDeviceSockets
 	// each connection of the device's process, closed at the end
 	stateLock   sync.Mutex
 	connections map[net.Conn]bool
@@ -112,8 +114,12 @@ func startSdkDeviceProcess(t testing.TB, fixture *syntheticFastNativeFixture, co
 		fixture:     fixture,
 		listener:    listener,
 		connections: map[net.Conn]bool{},
+		sockets:     newSdkDeviceSockets(),
 	}
 	fixture.deviceProcess = process
+	if err := fixture.environment.network.setSockets(fixture.deviceCarrier, process.sockets); err != nil {
+		return err
+	}
 	controls := make(chan net.Conn, 1)
 	process.workers.Add(1)
 	go func() {
@@ -209,6 +215,9 @@ func (self *sdkDeviceProcess) serve(connection net.Conn, controls chan<- net.Con
 	case perfvardevice.KindDial:
 		defer self.disown(connection)
 		self.serveDial(connection, &hello)
+	case perfvardevice.KindSent:
+		defer self.disown(connection)
+		self.serveSent(connection, &hello)
 	default:
 		self.disown(connection)
 	}
@@ -254,6 +263,35 @@ func (self *sdkDeviceProcess) serveDial(connection net.Conn, hello *perfvardevic
 	_, _ = io.CopyBuffer(struct{ io.Writer }{connection}, struct{ io.Reader }{upstream}, make([]byte, perfvardevice.DialBufferByteCount))
 	connection.Close()
 	<-done
+}
+
+// Tells the device's process what of one of its dials has left the phone, at once
+// each time that more has, until the process closes the dial.
+func (self *sdkDeviceProcess) serveSent(connection net.Conn, hello *perfvardevice.Hello) {
+	sent := self.sockets.sent(hello.LocalAddress, hello.Address)
+	if sent == nil {
+		fmt.Fprintf(os.Stderr, "the harness did not see the dial from %s to %s begin\n", hello.LocalAddress, hello.Address)
+		return
+	}
+	ctx, cancel := context.WithCancel(self.ctx)
+	defer cancel()
+	go func() {
+		defer cancel()
+		var b [1]byte
+		_, _ = connection.Read(b[:])
+	}()
+	var byteCount [4]byte
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-sent.more:
+		}
+		binary.BigEndian.PutUint32(byteCount[:], sent.nextNumber.Load()-sent.firstNumber)
+		if _, err := connection.Write(byteCount[:]); err != nil {
+			return
+		}
+	}
 }
 
 // The application's packets, from its tun to the device and back.
