@@ -13,9 +13,10 @@ import (
 )
 
 // The index mode runs SEARCH-M10-40's driver through its counting store: the off and indexed legs commit content
-// pushes, the indexed leg's carry their writers' index writes, which cost more metadata writes a push than the off
+// pushes, the indexed leg's carry their writers' index writes, which cost more metadata bytes a push than the off
 // leg's, both drain, and the companion leg, which the driver does not run yet, fails closed with its reason and ends the
-// run there.
+// run there. The index's records pad to at most 16 KiB each, so they ride staged in the push that changes the
+// documents (DESIGN §11.7): the push grows, and no write is added.
 func TestIndexModeRunsTheSearchNotesLoad(t *testing.T) {
 	newLoad, ok := indexLoads()[indexLoadSearchNotes]
 	if !ok {
@@ -42,17 +43,22 @@ func TestIndexModeRunsTheSearchNotesLoad(t *testing.T) {
 	if off.ContentPushes[IndexContentInRef] == 0 || indexed.ContentPushes[IndexContentInRef] == 0 || indexed.Events[IndexEventIndexedPush] == 0 {
 		t.Fatalf("pushes: off %v, indexed %v %v", off.ContentPushes, indexed.ContentPushes, indexed.Events)
 	}
-	writesPerPush := func(leg *IndexLeg) float64 {
-		count := int64(0)
+	bytesPerPush := func(leg *IndexLeg) float64 {
+		byteCount := int64(0)
 		for _, operation := range leg.Operations {
 			if operation.Kind == CountedCreate || operation.Kind == CountedOverwrite {
-				count += operation.Count
+				byteCount += operation.Count * operation.ObjectByteCount
 			}
 		}
-		return float64(count) / float64(leg.ContentPushes[IndexContentInRef])
+		return float64(byteCount) / float64(leg.ContentPushes[IndexContentInRef])
 	}
-	if writesPerPush(indexed) <= writesPerPush(off) {
-		t.Errorf("the indexed leg wrote %v a push, the off leg %v", writesPerPush(indexed), writesPerPush(off))
+	if bytesPerPush(indexed) <= bytesPerPush(off) {
+		t.Errorf("the indexed leg wrote %v bytes a push, the off leg %v", bytesPerPush(indexed), bytesPerPush(off))
+	}
+	for _, leg := range []*IndexLeg{off, indexed} {
+		if leg.HddPutCount != 0 {
+			t.Errorf("the %s leg uploaded %d segments beside its pushes", leg.Name, leg.HddPutCount)
+		}
 	}
 	if companion := measurement.Leg(IndexClassCompanion); companion == nil || !strings.Contains(companion.Failure, "companion") {
 		t.Errorf("the companion leg's failure: %+v", companion)
