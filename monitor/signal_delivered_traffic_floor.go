@@ -27,17 +27,21 @@ type DeliveredTrafficFloorSettings struct {
 	WarnHold, PageHold time.Duration
 	// WarnRatio and PageRatio are strict lower bounds relative to the positive reference median.
 	WarnRatio, PageRatio float64
-	// ReadBudget bounds all eight sequential history reads combined.
+	// ReadBudget bounds all eight sequential history reads combined, and the
+	// waits for a run slot and the host before them.
 	ReadBudget time.Duration
 	StormReadSettings
 }
 
 // The October replay compares half-hour rates at the same UTC times on seven days.
 func DefaultDeliveredTrafficFloorSettings() *DeliveredTrafficFloorSettings {
+	read := DefaultStormReadSettings()
 	return &DeliveredTrafficFloorSettings{
 		Window: 30 * time.Minute, WarnHold: 15 * time.Minute, PageHold: 10 * time.Minute,
-		WarnRatio: .5, PageRatio: .25, ReadBudget: 50 * time.Second,
-		StormReadSettings: DefaultStormReadSettings(),
+		WarnRatio: .5, PageRatio: .25,
+		// each read may use its own whole limit
+		ReadBudget:        (deliveredTrafficHistoryDays + 1) * read.QueryTimeout,
+		StormReadSettings: read,
 	}
 }
 
@@ -72,7 +76,7 @@ type deliveredTrafficFamily struct {
 }
 
 var deliveredTrafficFamilies = [...]deliveredTrafficFamily{
-	{service: "connect", part: "socket", metric: "urnetwork_connect_exchange_io_bytes_total", matchers: `op=~"unknown|transport|forward",direction=~"sent|received",kind=~"data|ping|handshake"`, labels: "op,direction,kind", cells: 18},
+	{service: "connect", part: "socket", metric: "urnetwork_connect_exchange_io_bytes_total", matchers: `op=~"unknown|transport|forward",direction=~"sent|received",kind=~"data|ping|handshake",peer=~"accepted|same_host|other_host"`, labels: "op,direction,kind,peer", cells: 54},
 	{service: "connect", part: "local", metric: "urnetwork_connect_exchange_local_bytes_total", matchers: `op=~"transport|forward",direction=~"sent|received",kind=~"data|ping|handshake"`, labels: "op,direction,kind", cells: 12},
 	{service: "proxy", part: "session", metric: "urnetwork_proxy_session_bytes_total", matchers: `protocol=~"http|socks",direction=~"client_to_destination|destination_to_client"`, labels: "protocol,direction", cells: 4},
 }

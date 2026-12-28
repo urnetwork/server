@@ -1111,6 +1111,10 @@ func ClientReliabilityRollupSynced(ctx context.Context, now time.Time) (synced b
 // of another classification forward.
 const reliabilityDegradedClassificationVersion = 2
 
+// What the monitor reads (SIGNALS.md §5.7): a window whose marker carries
+// another classification is rebuilt, whatever its age.
+const ReliabilityDegradedClassificationVersion = reliabilityDegradedClassificationVersion
+
 // A maintenance operation that has already run this long is established work,
 // not a momentary catalog sample. Starting the optional multi-partition
 // reliability re-anchor beside it creates avoidable I/O contention and an old

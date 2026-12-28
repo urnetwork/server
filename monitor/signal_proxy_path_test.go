@@ -3,6 +3,9 @@ package monitor
 import (
 	"context"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -390,6 +393,64 @@ func TestProxyPathSignalSyntheticProblems(t *testing.T) {
 		alert := requireAlertClass(t, alerts, class)
 		if alert.SignalKey != "proxy-path" {
 			t.Fatalf("class %s signal key = %q", class, alert.SignalKey)
+		}
+	}
+}
+
+// The command itself runs here, with an `ip` that prints a named table's name
+// in its rules, as iproute2 does with an entry in /etc/iproute2/rt_tables.
+func TestProxyRouteStateCountsTheRulesOfANamedTable(t *testing.T) {
+	bin := t.TempDir()
+	writeCommand := func(name string, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeCommand("systemctl", `case "$*" in
+*systemd-networkd.service*) echo 200 ;;
+*) echo 100 ;;
+esac
+`)
+	writeCommand("ip", `case "$*" in
+'-4 route show table 100'|'-6 route show table 100') echo 'default via gateway dev public0' ;;
+'-4 rule show'|'-6 rule show')
+  echo '0:	from all lookup local'
+  printf '%s' "$SYNTHETIC_RULES"
+  echo '32766:	from all lookup main' ;;
+'-4 rule show table 100'|'-6 rule show table 100') printf '%s' "$SYNTHETIC_RULES" ;;
+*) exit 1 ;;
+esac
+`)
+	for _, test := range []struct {
+		name  string
+		rules string
+		want  bool
+	}{
+		{name: "rules present", rules: "32764:	from all fwmark 0x64 lookup warp100\n32765:	from 192.0.2.10 lookup warp100\n"},
+		{name: "rules missing", want: true},
+	} {
+		source := &syntheticSource{hostFn: func(_ HostSettings, command string) (string, error) {
+			shell := exec.Command("sh", "-c", command)
+			shell.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "SYNTHETIC_RULES="+test.rules)
+			out, err := shell.Output()
+			return string(out), err
+		}}
+		env, err := newProbeEnv(syntheticSettings(source))
+		if err != nil {
+			t.Fatal(err)
+		}
+		target := &host{name: "proxy-1", proxy: &ProxyHostSettings{
+			PublicInterface:  "public0",
+			RoutingTable:     100,
+			LoadBalancerUnit: "warp-synthetic-lb-public0.service",
+		}}
+		drift, err := evaluateProxyRouteState(context.Background(), env, target, []string{"ipv4", "ipv6"})
+		if err != nil {
+			t.Fatalf("%s: %v", test.name, err)
+		}
+		if got := drift != nil; got != test.want {
+			t.Errorf("%s: finding = %t, want %t: %+v", test.name, got, test.want, drift)
 		}
 	}
 }
