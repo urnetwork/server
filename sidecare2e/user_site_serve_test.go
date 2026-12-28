@@ -20,7 +20,8 @@ import (
 // ur.io and its key origin as mmm's image serves them: its own Nginx rules over staged files, on loopback and plain
 // HTTP, as the load balancer in front asks for them. A client picks the site by its Host.
 type siteServer struct {
-	// Holds nginx.conf.j2 and mime.types, and with ur.io's pages their ur-io-csp-hashes.conf.
+	// Holds nginx.conf.j2 and mime.types, with ur.io's pages their ur-io-csp-hashes.conf, and where a stage has made it
+	// the ur-io-agent-twins.conf that names each page's markdown twin.
 	Rules string
 	// The host and port to listen on.
 	Address string
@@ -74,6 +75,16 @@ func (self *siteServer) serve(t testing.TB) {
 		hashes = filepath.Join(work, "no-pages-csp-hashes.conf")
 		write(hashes, []byte("map $host $ur_io_script_hashes { default \"\"; }\n"))
 	}
+	twins := filepath.Join(self.Rules, "ur-io-agent-twins.conf")
+	if _, err := os.Stat(twins); err != nil {
+		// no page here has a twin, so each is served as the page to everyone
+		twins = filepath.Join(work, "no-agent-twins.conf")
+		empty := ""
+		for _, name := range []string{"ur_agent_twin", "ur_agent_twin_html", "ur_twin_html", "ur_twin_page"} {
+			empty += "map $host $" + name + " { default \"\"; }\n"
+		}
+		write(twins, []byte(empty))
+	}
 	rules, err := os.ReadFile(filepath.Join(self.Rules, "nginx.conf.j2"))
 	if err != nil {
 		t.Fatal(err)
@@ -90,6 +101,7 @@ func (self *siteServer) serve(t testing.TB) {
 		{"http {\n", "http {\n" + temporary},
 		{"/etc/nginx/mime.types", filepath.Join(self.Rules, "mime.types")},
 		{"/etc/nginx/ur-io-csp-hashes.conf", hashes},
+		{"/etc/nginx/ur-io-agent-twins.conf", twins},
 		{"brotli_static on;", ""},
 		{"add_header_inherit merge;", ""},
 		{"listen 80 default_server;", "listen " + self.Address + " default_server;"},
