@@ -494,6 +494,10 @@ func TestAccountMessageTemplatesDecodeAndRender(t *testing.T) {
 			var _ accountMessageLoader = planEnd
 			planEnd.notice = storagePlanEndSample(7, "en", "").notice
 		}
+		// a name's notice is always of a kind; TestNetworkNameNoticesRender renders each
+		if nameNotice, ok := template.(*NetworkNameNoticeTemplate); ok {
+			nameNotice.Kind = model.NetworkNameNoticeRemind
+		}
 		if _, _, _, err := RenderEmailTemplate(template); err != nil {
 			t.Fatalf("%s: email: %v", templateName, err)
 		}
