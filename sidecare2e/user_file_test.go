@@ -183,11 +183,11 @@ func TestE2eUserFile1(t *testing.T) {
 		}
 
 		// The same in the agent's own workspace, where Dana saves an export from another program: its next find has it.
-		spaces, err := filepath.Glob(filepath.Join(reach.workspaces(), "ur-harness-*"))
+		spaces, err := agentFolders(reach.workspaces())
 		if err != nil || len(spaces) != 1 {
 			t.Fatalf("the agent's workspaces are %v: %v", spaces, err)
 		}
-		writeUserFile(t, filepath.Join(spaces[0], "drafts", "march", "export.csv"), "month,total\n")
+		writeUserFile(t, filepath.Join(reach.workspaces(), spaces[0].Name(), "drafts", "march", "export.csv"), "month,total\n")
 		saved = time.Now()
 		for looks := 1; ; looks += 1 {
 			look, id := fmt.Sprintf("Look for the March export, look %d.", looks), fmt.Sprintf("export-%d", looks)

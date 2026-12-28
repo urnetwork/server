@@ -213,7 +213,7 @@ func (self *due23Case) copyNames(t testing.TB) []string {
 
 // The writers' workspaces on the depot.
 func (self *due23Case) workspaces(t testing.TB) []string {
-	entries, err := os.ReadDir(self.depot.workspaces)
+	entries, err := agentFolders(self.depot.workspaces)
 	if err != nil {
 		t.Errorf("read the depot's workspaces: %v", err)
 		return nil

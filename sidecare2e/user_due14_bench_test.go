@@ -374,7 +374,7 @@ func (self *due14Host) try(ctx context.Context, style due14Style, request harnes
 	if err != nil {
 		return nil, err
 	}
-	if entries, err := os.ReadDir(self.parent); workspace == "" && err == nil && len(entries) == 1 {
+	if entries, err := agentFolders(self.parent); workspace == "" && err == nil && len(entries) == 1 {
 		workspace = filepath.Join(self.parent, entries[0].Name())
 	}
 	prompt := "Do the task."

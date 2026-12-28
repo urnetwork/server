@@ -524,22 +524,14 @@ func (self *userTeam4Narrow) saveAs(ctx context.Context, t testing.TB, admin *si
 	return pin
 }
 
-// The page and the code `ur` shows for the one command it wants to run.
-var userTeam4CommandPrompt = regexp.MustCompile(`open:\r\n\r\n  (\S+)\r\n\r\nApprove only if the page shows this code:\r\n\r\n  (\S+)\r\n`)
-
 // `ur acl push` of source on Ben's laptop. The rules name people by email, so ur first asks to read the team's members,
-// which he approves at the page it names, signed in there as himself, once the page shows his terminal's code.
+// which he approves at the page it names, signed in there as himself, once he typed his terminal's code and the page shows
+// the other one.
 func (self *userTeam4Narrow) push(ctx context.Context, t testing.TB, name string, source string) *userVariantTerminal {
 	t.Helper()
 	pushing := self.benLaptop.Terminal(ctx, t, "acl", "push", self.file(t, name, source))
-	prompt := userTeam4CommandPrompt.FindStringSubmatch(pushing.Await("Approve only if the page shows this code:\r\n\r\n") + pushing.Await("\r\n\r\n"))
-	if prompt == nil {
-		t.Fatalf("ur acl push shows no page and code: %q", pushing.screen())
-	}
 	signIn := strings.TrimPrefix(worldTeamCredential(self.team.NetworkId, self.team.networkName, self.ben.UserId, server.Id(self.ben.MemberId)), "Bearer ")
-	if code := answerUserCommandConsent(ctx, t, self.base, "ben's laptop", prompt[1], signIn, "/network/members", true); code != prompt[2] {
-		t.Fatalf("the page shows the code %s and Ben's terminal %s", code, prompt[2])
-	}
+	self.base.consentCommand(ctx, t, "ben's laptop", pushing, signIn, "/network/members")
 	return pushing
 }
 

@@ -312,17 +312,11 @@ func (self *userTeam1Crossed) requireNamed(t testing.TB, terminal *userVariantTe
 	}
 }
 
-// Ben allows the terminal's one command, at path, on the page its `ur` opened, with his browser signed in to side's Team.
+// Ben allows the terminal's one command, at path, by its code, with his browser signed in to side's Team.
 func (self *userTeam1Crossed) approve(ctx context.Context, t testing.TB, terminal *userVariantTerminal, side *userTeam1Side, path string) {
 	t.Helper()
-	prompt := userTeam4CommandPrompt.FindStringSubmatch(terminal.Await("Approve only if the page shows this code:\r\n\r\n") + terminal.Await("\r\n\r\n"))
-	if prompt == nil {
-		t.Fatalf("%s shows no page and code: %q", terminal.name, terminal.screen())
-	}
-	self.requireNamed(t, terminal)
-	if code := answerUserCommandConsent(ctx, t, self.base, userTeam1CrossedLaptop, prompt[1], side.signIn(), path, true); code != prompt[2] {
-		t.Fatalf("the page shows the code %s and %s %s", code, terminal.name, prompt[2])
-	}
+	browser, userCode, shown := self.typeCode(t, terminal, side)
+	browser.consentDevice(ctx, t, userTeam1CrossedLaptop, userCode, shown, func(command *oauth.UrcliConsent) bool { return command.Path == path })
 }
 
 // Ben's browser, signed in to side's Team, at the page where he types the terminal's code, with the code and the one that

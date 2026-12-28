@@ -14,7 +14,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -868,7 +867,7 @@ func userCacheShareOf(usage *computetest.FakePrefixCacheUsage) float64 {
 // The folder the Harness made under workspaces for its one agent.
 func userCacheWorkspaceOf(t testing.TB, workspaces string) string {
 	t.Helper()
-	entries, err := os.ReadDir(workspaces)
+	entries, err := agentFolders(workspaces)
 	if err != nil || len(entries) != 1 || !entries[0].IsDir() {
 		t.Fatalf("find the agent's workspace: %d entries, %v", len(entries), err)
 	}

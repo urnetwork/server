@@ -610,7 +610,7 @@ func due29Enclave(taskId string) bool {
 
 // The one folder a new local agent works in.
 func due29Workspace(directory string) (string, error) {
-	entries, err := os.ReadDir(directory)
+	entries, err := agentFolders(directory)
 	if err != nil {
 		return "", err
 	}

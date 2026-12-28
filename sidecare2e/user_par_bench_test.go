@@ -777,7 +777,7 @@ func (self *par16Host) run(ctx context.Context, request harnessbench.ParallelReq
 	}
 	workspace := ""
 	if self.profile == harnessbench.ProfileLocal {
-		entries, err := os.ReadDir(self.parent)
+		entries, err := agentFolders(self.parent)
 		if err != nil || len(entries) != 1 {
 			return harnessbench.CalibrationObservation{}, none, fmt.Errorf("the trial has %d workspaces: %v", len(entries), err)
 		}

@@ -353,7 +353,7 @@ func claimNet1(ctx context.Context, t testing.TB, world *userVariantWorld, netwo
 		if err != nil {
 			return fmt.Errorf("%w: %s", err, words)
 		}
-		if !strings.Contains(words, "claimed    "+address.String()+", the first claim in the log wins") {
+		if !strings.Contains(words, "claimed    "+address.String()+"\n") || !strings.Contains(words, "web pages that you open on this computer may see this address") {
 			return fmt.Errorf("the claim says %q", words)
 		}
 		return nil

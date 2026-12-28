@@ -576,7 +576,7 @@ func (self *userBot7Dana) openedFolder(t testing.TB, open func()) string {
 	t.Helper()
 	workspaces := filepath.Join(filepath.Dir(self.desk.cli.home), "work")
 	folders := func() map[string]bool {
-		entries, err := os.ReadDir(workspaces)
+		entries, err := agentFolders(workspaces)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -201,23 +201,25 @@ func reviveDnsAliasInTx(
 	now time.Time,
 	settings *DnsAliasSettings,
 ) (*sidecar.DnsAliasAnswer, error) {
-	tag := server.RaisePgResult(tx.Exec(
+	if !networkNameExistsInTx(
 		ctx,
+		tx,
 		`
-			UPDATE dns_label SET state = $5, state_time = $6, certified_time = NULL
-			WHERE root = $1 AND label = $2 AND network_id = $3 AND kind = $4 AND state = $7
+			SELECT EXISTS (
+				SELECT 1 FROM dns_label
+				WHERE root = $1 AND label = $2 AND network_id = $3 AND kind = $4 AND state = $5
+				FOR UPDATE
+			)
 		`,
 		root,
 		name,
 		request.NetworkId,
 		DnsLabelKindAlias,
-		DnsLabelStateLive,
-		now.UTC(),
 		DnsLabelStateRetiring,
-	))
-	if tag.RowsAffected() != 1 {
+	) {
 		return nil, nil
 	}
+	// before the address is live: the root writes nothing in the zone of a live one (isDnsNetworkZoneOwnerInTx)
 	result, err := DnsWriteInTx(ctx, tx, &DnsWriteArgs{
 		Root: root,
 		Deletes: []dnsservice.DnsRecordKey{
@@ -227,6 +229,19 @@ func reviveDnsAliasInTx(
 	if err != nil {
 		return nil, err
 	}
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			UPDATE dns_label SET state = $5, state_time = $6, certified_time = NULL
+			WHERE root = $1 AND label = $2 AND network_id = $3 AND kind = $4
+		`,
+		root,
+		name,
+		request.NetworkId,
+		DnsLabelKindAlias,
+		DnsLabelStateLive,
+		now.UTC(),
+	))
 	touchDnsLabelMapInTx(ctx, tx, root, request.NetworkId, result.Serial)
 	targetId := request.NetworkId
 	AddAdminEventInTx(ctx, tx, &AdminEvent{

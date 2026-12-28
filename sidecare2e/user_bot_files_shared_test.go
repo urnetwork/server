@@ -4,6 +4,9 @@ package sidecare2e
 
 import (
 	"encoding/json"
+	"os"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/urnetwork/sidecar"
@@ -43,6 +46,21 @@ func newUserBotFileModel(t testing.TB, turns []*computetest.ScriptedTurn) *compu
 		t.Fatal(err)
 	}
 	return model
+}
+
+// What stands in parent, the folder that a Harness makes its agents' folders in. An agent's folder has its lock file
+// beside it for as long as it stands (DESIGN-COMPUTE.md §7.5), and the two are one entry here, the folder's. A lock file
+// that is left without its folder is an entry of its own.
+func agentFolders(parent string) ([]os.DirEntry, error) {
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(entries), func(entry os.DirEntry) bool {
+		name, locks := strings.CutSuffix(entry.Name(), ".lock")
+		return locks && entry.Type().IsRegular() && strings.HasPrefix(name, "ur-harness-") &&
+			slices.ContainsFunc(entries, func(folder os.DirEntry) bool { return folder.IsDir() && folder.Name() == name })
+	}), nil
 }
 
 // Supplies the terminal's temporary desktop workspace parent.

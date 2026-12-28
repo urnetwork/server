@@ -521,7 +521,7 @@ func (self *userOvrDesk) open(name, model string, tools ...string) sidecar.Harne
 func (self *userOvrDesk) workspaces() []string {
 	t := self.world.t
 	t.Helper()
-	entries, err := os.ReadDir(self.folders)
+	entries, err := agentFolders(self.folders)
 	if err != nil {
 		t.Fatal(err)
 	}

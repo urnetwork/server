@@ -399,21 +399,15 @@ func (self *userTeam3Role) save(ctx context.Context, t testing.TB, signer sideca
 }
 
 // `ur acl` with a change on Ana's laptop, which she confirms. The team's rules name people by email, so for one that
-// names somebody new to them ur first asks to read the team's members, which she approves at the page it names once the
-// page shows her terminal's code. The answer is the change as it showed it, and what it did.
+// names somebody new to them ur first asks to read the team's members, which she approves at the page it names, where
+// she types her terminal's code. The answer is the change as it showed it, and what it did.
 func (self *userTeam3Role) change(ctx context.Context, t testing.TB, names bool, arguments ...string) (string, error) {
 	t.Helper()
 	terminal := self.laptop.Terminal(ctx, t, append([]string{"acl"}, arguments...)...)
 	if names {
-		prompt := userTeam4CommandPrompt.FindStringSubmatch(terminal.Await("Approve only if the page shows this code:\r\n\r\n") + terminal.Await("\r\n\r\n"))
-		if prompt == nil {
-			t.Fatalf("ur acl %s shows no page and code: %q", strings.Join(arguments[:2], " "), terminal.screen())
-		}
 		owner := self.team.Owner
 		signIn := strings.TrimPrefix(worldTeamCredential(self.team.NetworkId, self.team.networkName, owner.UserId, server.Id(owner.MemberId)), "Bearer ")
-		if code := answerUserCommandConsent(ctx, t, self.base, "ana's laptop", prompt[1], signIn, "/network/members", true); code != prompt[2] {
-			t.Fatalf("the page shows the code %s and Ana's terminal %s", code, prompt[2])
-		}
+		self.base.consentCommand(ctx, t, "ana's laptop", terminal, signIn, "/network/members")
 	}
 	shown := terminal.Await("[y/N] ")
 	terminal.Answer("yes")

@@ -151,7 +151,7 @@ func TestE2eUserModel1(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		entries, err := os.ReadDir(workspace)
+		entries, err := agentFolders(workspace)
 		if err != nil || len(entries) != 1 || !entries[0].IsDir() {
 			t.Fatalf("the app did not create one private workspace: %v", err)
 		}

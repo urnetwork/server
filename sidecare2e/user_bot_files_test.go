@@ -594,7 +594,7 @@ func userBotFileAgent(t testing.TB, core *sidecar.Sidecar, agentId string) sidec
 // The open run's own directory under parent, or, with open false, that no run left one.
 func checkUserBotFileWorkspace(t testing.TB, parent string, open bool) string {
 	t.Helper()
-	entries, err := os.ReadDir(parent)
+	entries, err := agentFolders(parent)
 	if err != nil {
 		t.Fatal(err)
 	}

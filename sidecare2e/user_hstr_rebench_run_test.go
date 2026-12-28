@@ -304,7 +304,7 @@ func (self *hstr19Bench) try(ctx context.Context, arm hstr19Arm, taskId string, 
 	}
 	workspace := ""
 	if !enclave {
-		entries, err := os.ReadDir(host.parent)
+		entries, err := agentFolders(host.parent)
 		if err != nil || len(entries) != 1 {
 			return none, fmt.Errorf("the trial has %d workspaces: %v", len(entries), err)
 		}

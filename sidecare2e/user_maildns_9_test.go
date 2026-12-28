@@ -52,8 +52,7 @@ func TestE2eUserMaildns9(t *testing.T) {
 		face := newUserHumanAuthenticator(t)
 		phone := sam.openPhone(ctx, t, face)
 		defer phone.close(t)
-		gate, ungate := gateUserDecPhone(ctx, t, phone.app.Core())
-		defer ungate()
+		gate := awaitUserAppGate(ctx, t, phone.app.Core())
 		(&userHumanWorld{phone: phone, owner: sam.laptop, person: face}).registerPresence(ctx, t)
 		receiver := fix.hosts.NewReceiver(sidecartest.DmarcRfc9989, nil)
 

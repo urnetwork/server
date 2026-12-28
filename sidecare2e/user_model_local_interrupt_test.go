@@ -216,7 +216,7 @@ func TestE2eUserModel1Interruptions(t *testing.T) {
 		runId := userModelRunId(t, phone.Core(), chat.agent)
 		closing.plant(userModelAsked, notePrompt, crashPrompt)
 		closing.plant("a note", note)
-		entries, err := os.ReadDir(workspace)
+		entries, err := agentFolders(workspace)
 		if err != nil || len(entries) != 1 || !entries[0].IsDir() {
 			t.Fatalf("the chat did not open one workspace: %v", err)
 		}
