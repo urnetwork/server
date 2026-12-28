@@ -489,6 +489,11 @@ func TestAccountMessageTemplatesDecodeAndRender(t *testing.T) {
 		if template.Name() != templateName {
 			t.Fatalf("template registered as %s is named %s", templateName, template.Name())
 		}
+		// its text is about what LoadAccountMessage reads just before a send, which withdraws a mail with nothing to tell
+		if planEnd, ok := template.(*StoragePlanEndTemplate); ok {
+			var _ accountMessageLoader = planEnd
+			planEnd.notice = storagePlanEndSample(7, "en", "").notice
+		}
 		if _, _, _, err := RenderEmailTemplate(template); err != nil {
 			t.Fatalf("%s: email: %v", templateName, err)
 		}

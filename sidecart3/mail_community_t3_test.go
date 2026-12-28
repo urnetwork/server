@@ -52,7 +52,7 @@ func (self *mailT3Case) Cleanup(cleanup func()) {
 // Runs each of cases in turn on a T3 Net of its own.
 func runMailT3Cases(t *testing.T, cases ...func(t testing.TB, net *sidecartest.Net)) {
 	t.Helper()
-	(&server.TestEnv{ApplyDbMigrations: false}).Run(t, func(tb testing.TB) {
+	testEnv().Run(t, func(tb testing.TB) {
 		for _, run := range cases {
 			func() {
 				ctx, cancel := context.WithCancel(t.Context())

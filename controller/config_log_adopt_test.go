@@ -147,7 +147,7 @@ func TestConfigLogLocalStoreAndAdopt(t *testing.T) {
 			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_log_hosted WHERE network_id = $1`, networkId))
 		})
 
-		// upgraded to a compute plan: the sidecar enrolled while Community, so base 1 waits for the adoption
+		// Pro with no compute plan: its own devices keep its store still
 		now := server.NowUtc()
 		model.AddTransferBalance(ctx, &model.TransferBalance{
 			NetworkId:             networkId,
@@ -157,18 +157,11 @@ func TestConfigLogLocalStoreAndAdopt(t *testing.T) {
 			BalanceByteCount:      1024,
 			Pro:                   true,
 		})
-		model.Testing_SetNetworkComputePlan(ctx, networkId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, now)
 		model.UpdateProNetwork(ctx, networkId)
 		_, err = NetworkConfigAdopt(adopt, clientSession)
 		requireLocalStore("the adoption of a Pro network whose store is its own devices'", err)
-		// a compute plan hosts its store
-		server.Tx(ctx, func(tx server.PgTx) {
-			server.RaisePgResult(tx.Exec(ctx, `
-				INSERT INTO compute_tier (network_id, tier, market, market_ref, period_start, period_end, state, update_time)
-				VALUES ($1, $2, $3, 'adopt-plan', $4, $5, $6, $4)
-			`, networkId, int16(sidecarmodel.ComputeTierLevelPro), int16(sidecarmodel.ComputeMarketStripe), now,
-				now.Add(30*24*time.Hour), int16(sidecarmodel.ComputeTierStateActive)))
-		})
+		// a compute plan hosts its store: the sidecar enrolled while Community, so base 1 waits for the adoption
+		model.Testing_SetNetworkComputePlan(ctx, networkId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, now)
 		_, err = NetworkConfigProjectionPublish(&NetworkConfigProjectionPublishArgs{SignedHeader: signedHeader, Rows: rows, Genesis: signedGenesis, ConfigPushes: configPushes}, clientSession)
 		requireLocalStore("an upgraded network's base 1 before its adoption", err)
 

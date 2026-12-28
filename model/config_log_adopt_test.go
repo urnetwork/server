@@ -163,6 +163,7 @@ func testConfigLogAdoptOneAdoption(t *testing.T, newCluster func(t testing.TB) s
 }
 
 func TestConfigLogAdoptOneAdoption(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	testConfigLogAdoptOneAdoption(t, testConfigLogCoreCluster)
 }
 
@@ -243,6 +244,7 @@ func testConfigLogAdoptRefusesWithNothingWritten(t *testing.T, newCluster func(t
 }
 
 func TestConfigLogAdoptRefusesWithNothingWritten(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	testConfigLogAdoptRefusesWithNothingWritten(t, testConfigLogCoreCluster)
 }
 
@@ -286,6 +288,7 @@ func testConfigLogAdoptKillThenRetry(t *testing.T, newCluster func(t testing.TB)
 }
 
 func TestConfigLogAdoptKillThenRetry(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	testConfigLogAdoptKillThenRetry(t, testConfigLogCoreCluster)
 }
 
@@ -468,6 +471,7 @@ func testConfigLogAdoptRenewal(t *testing.T, newCluster func(t testing.TB) sidec
 }
 
 func TestConfigLogAdoptRenewal(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	testConfigLogAdoptRenewal(t, testConfigLogCoreCluster)
 }
 
@@ -511,5 +515,6 @@ func testConfigLogAdoptRenewalKillThenRetry(t *testing.T, newCluster func(t test
 }
 
 func TestConfigLogAdoptRenewalKillThenRetry(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	testConfigLogAdoptRenewalKillThenRetry(t, testConfigLogCoreCluster)
 }

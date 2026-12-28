@@ -35,6 +35,8 @@ func TestSidecarLimitsNameAFailedPaymentToTheOwner(t *testing.T) {
 		model.Testing_CreateNetwork(ctx, networkId, "reason-"+strings.ReplaceAll(networkId.String()[24:], "-", ""), userId)
 		end := server.NowUtc().Add(90 * 24 * time.Hour)
 		server.Tx(ctx, func(tx server.PgTx) {
+			// its log was with us and moved home, or no grace is told of
+			model.Testing_SetNetworkLogMovedInTx(ctx, tx, networkId, server.NowUtc())
 			model.StartNetworkDowngradeGraceInTx(ctx, tx, networkId, end)
 			_, err := model.SetNetworkDowngradeGraceKindInTx(ctx, tx, networkId, model.NetworkDowngradeGraceKindLapse)
 			server.Raise(err)

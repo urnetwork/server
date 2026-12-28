@@ -18,6 +18,7 @@ import (
 )
 
 func TestConfigLogRefusesASecondDirectory(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	ctx := context.Background()
 	cluster := testConfigLogFakeCluster(t)
 	world := sidecartest.NewConfigLogSuiteWorld(ctx, cluster)

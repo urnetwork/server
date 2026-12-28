@@ -23,6 +23,7 @@ import (
 // log moves between holders only whole (D-TEAM-36), so only the retry makes
 // the full source authority, its last revocation included, readable.
 func TestConfigReseedAdoptionRetriesAroundFinalRevocation(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	source := newReseedWorld(t, true)
 	ctx, networkId := t.Context(), source.networkId
 	laptopId := server.NewId()

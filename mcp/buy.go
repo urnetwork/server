@@ -26,6 +26,9 @@ const (
 		"Tell them what you need it for."
 	MsgBuyAgent = "Nothing is bought through a tool, and nothing was bought. " +
 		"GET https://api.bringyour.com/x402/skus lists what this network can buy, and the purchase path there answers 402 with the terms that your own wallet pays."
+	// a store's client is told no way of paying
+	MsgBuyAgentListingSafe = "Nothing is bought through a tool, and nothing was bought. " +
+		"The network's owner adds balance or a plan at https://ur.io."
 )
 
 func buyToolHandler(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.CallToolResult, error) {
@@ -37,6 +40,9 @@ func buyToolHandler(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.C
 		server.HandleError(func() {
 			if model.IsAgentOnlyNetwork(ctx, networkId) {
 				message = MsgBuyAgent
+				if listingSafeContext(ctx) {
+					message = MsgBuyAgentListingSafe
+				}
 			}
 		})
 	}

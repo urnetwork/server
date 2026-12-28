@@ -20,6 +20,7 @@ import (
 // the worker's duties back on it. Before, the worker's sequencer replaced api's, the issuer's handoffs handed off
 // again, and the writers' removal cleared api's.
 func TestEvsJobWritersInstallTheWorkersSequencerBesideApis(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	if !server.SidecarMg2Linked() {
 		t.Fatal("this binary does not link MG2")
 	}

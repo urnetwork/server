@@ -190,6 +190,7 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /network/dns/custom-host-add":    model.RolePermissionPolicy,
 	"POST /network/dns/custom-host-remove": model.RolePermissionPolicy,
 	// the network's name: its claims, objections and cases
+	"GET /network/name":               model.RolePermissionRead,
 	"POST /network/name/x-start":      model.RolePermissionPolicy,
 	"POST /network/name/x-finish":     model.RolePermissionPolicy,
 	"POST /network/name/claim":        model.RolePermissionPolicy,
@@ -248,6 +249,7 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"GET /subscription/details":                     model.RolePermissionBilling,
 	"POST /subscription/cancel":                     model.RolePermissionBilling,
 	"POST /subscription/resume":                     model.RolePermissionBilling,
+	"POST /subscription/stripe/trial-answer":        model.RolePermissionBilling,
 	"POST /subscription/stripe/plan-change":         model.RolePermissionBilling,
 	"POST /subscription/stripe/plan-change/preview": model.RolePermissionBilling,
 	"GET /wallet/balance":                           model.RolePermissionBilling,

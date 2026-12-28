@@ -152,6 +152,7 @@ func (self *testRefusingConfigLogLimiter) ChargeBase(ctx context.Context, networ
 // The sequencer charges a statement and a base once before its append and appends nothing past a limit;
 // a retry of an entry already in the log is answered without a charge.
 func TestConfigLogSequencerChargesItsLimits(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	cluster := testConfigLogFakeCluster(t)
 	world := sidecartest.NewConfigLogSuiteWorld(t.Context(), cluster)
 	settings := DefaultConfigLogSettings()

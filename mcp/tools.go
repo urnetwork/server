@@ -38,7 +38,7 @@ import (
 // listing-safe client (listing_safe.go).
 func registerTools(mcpServer *mcpsdk.Server, settings *McpServerSettings, places AssistantPlaces, listingSafe bool) {
 	if McpCatalogListed() {
-		registerCatalogTools(mcpServer, places)
+		registerCatalogTools(mcpServer, places, listingSafe)
 	} else {
 		registerProviderLocations(mcpServer)
 	}
