@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -80,10 +81,11 @@ type siteVisit struct {
 		Links   []siteLink
 		Scripts []string
 		Dialog  string
-		// What the page signs in with after Sign in with Apple in its own window.
+		// What the page signs in with after Sign in with Apple, and what it asked Apple's page for.
 		Apple struct {
 			Type  string
 			Token string
+			Asked []map[string]string
 		}
 		// The policy of the page a step out of the web app loads.
 		Left string
@@ -195,9 +197,7 @@ func requireSiteVisit(t testing.TB, visit *siteVisit) {
 	if !strings.Contains(app.Dialog, "Email or phone number") {
 		t.Errorf("signing in opens %q", app.Dialog)
 	}
-	if app.Apple.Type != "apple" || app.Apple.Token != "synthetic.apple.token" {
-		t.Errorf("Sign in with Apple's window handed the web app %+v", app.Apple)
-	}
+	requireSiteApple(t, app.Apple.Type, app.Apple.Token, app.Apple.Asked)
 
 	phone := visit.Phone
 	stores := []string{}
@@ -230,6 +230,34 @@ func requireSiteVisit(t testing.TB, visit *siteVisit) {
 		if slices.Contains(sitePolicySources(visited.Policy, "frame-src"), sitePageKeyOrigin) {
 			requireSiteOwnScripts(t, name, visited)
 		}
+	}
+}
+
+// The web app opened Apple's own page once, for a token that comes back through the api, and signs in with that token.
+func requireSiteApple(t testing.TB, kind string, token string, asked []map[string]string) {
+	t.Helper()
+	if len(asked) != 1 {
+		t.Errorf("Sign in with Apple opened Apple's page %d times: %v", len(asked), asked)
+		return
+	}
+	opened := asked[0]
+	back, err := url.Parse(opened["redirect_uri"])
+	if err != nil || back.Scheme != "https" || back.Path != "/auth/apple/callback" || opened["response_mode"] != "form_post" ||
+		opened["response_type"] != "code id_token" || opened["client_id"] == "" || opened["state"] == "" || opened["nonce"] == "" {
+		t.Errorf("Sign in with Apple asks Apple's page for %v", opened)
+	}
+	claims := struct {
+		Sub   string
+		Nonce string
+	}{}
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		t.Errorf("Sign in with Apple handed the web app %q, %q", kind, token)
+		return
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil || json.Unmarshal(payload, &claims) != nil || kind != "apple" || claims.Sub != "synthetic.apple.person" || claims.Nonce != opened["nonce"] {
+		t.Errorf("Sign in with Apple handed the web app %q, %q for the nonce %q", kind, payload, opened["nonce"])
 	}
 }
 
