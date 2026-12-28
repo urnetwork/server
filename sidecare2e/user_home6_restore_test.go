@@ -8,7 +8,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -18,89 +17,55 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// Reads the export on disk in on a new laptop, whose app signs in with nothing of the network but an island of its own. Nothing
-// of it opens until the 12 words are typed and 72 h have passed on the store's own log. Answers the laptop, whose store in use
-// is held by then, the one that was exported, and what closes its app and opens it again.
-func restoreUserHome6(ctx context.Context, t testing.TB, world *userVariantWorld, run *userVariantRun, clock *caseWorldClock, notes *home3Store, held sidecar.StorageStoreRef, disk string, words []byte) (laptop *userSdkPhone, reopen func()) {
+// Restores the export on disk on a new laptop, whose app signs in with nothing of the network and no storage. Nothing of it
+// opens until the 12 words are typed and 72 h have passed on the store's own log. Answers the laptop, whose storage in use is
+// held by then, the one that was exported, with every device that was in it taken out, and what closes its app and opens it
+// again.
+func restoreUserHome6(ctx context.Context, t testing.TB, world *userVariantWorld, run *userVariantRun, clock *caseWorldClock, account *sdk.Api, notes *home3Store, held sidecar.StorageStoreRef, disk string, words []byte) (laptop *userSdkPhone, reopen func()) {
 	t.Helper()
-	capture := world.World.T3().Net().Capture()
 	laptop = world.NewPhone(ctx, t)
 	enrollUserSdkPhone(ctx, t, laptop)
-	world.startIsland(ctx, t, laptop)
-	inUse := func() sidecar.StorageStoreRef {
-		_, inUse := laptop.app.Core().StorageStoreRefs()
-		return inUse
-	}
-	expect := func(when string, waits string) {
+	restore := openExportRestorePage(world, clock, account, laptop)
+	defer restore.close(t)
+	shut := func(when string) {
 		t.Helper()
-		if status := laptop.app.Core().StorageStatus(); status.Restored != waits || bytes.Equal(inUse().GenesisSha256, held.GenesisSha256) {
-			t.Fatalf("%s the restored store waits for %q, not %q, the store in use %+v", when, status.Restored, waits, inUse())
+		if restore.inUse(held) || notes.open(ctx, t, laptop.app, "note.txt").Ok {
+			t.Fatalf("%s the new laptop already has the export's storage in use, or reads the notes", when)
 		}
 	}
-	if result := userDecAnswer(ctx, t, "import the export", func(callback sdk.SidecarResultCallback) { laptop.app.Storage().Import(disk, callback) }); !result.Ok ||
-		result.Value != sidecar.StorageRestoredWords {
-		t.Fatalf("the import: %+v", result)
-	}
-	expect("once imported", sidecar.StorageRestoredWords)
-	if notes.open(ctx, t, laptop.app, "note.txt").Ok {
-		t.Fatal("the new laptop reads the notes before any word was typed")
-	}
+	restore.pick(ctx, t, disk)
+	shut("before any word was typed")
 
 	// the 12 words, and their 72 h
-	filed := clock.Now()
-	pending := submitUserStart5RecoveryInput(ctx, t, capture, laptop.app, words)
-	deadline := time.UnixMilli(pending.ActivatesAfterMillis)
-	if pending.Phase != sdk.SidecarRecoveryPhasePending || pending.Ok || pending.Code != "" || deadline.Before(filed.Add(72*time.Hour-time.Minute)) ||
-		deadline.After(clock.Now().Add(72*time.Hour+time.Minute)) {
-		t.Fatalf("the words started no 72 h window: %+v, filed %v", pending, filed)
+	admitsAt := restore.begin(ctx, t, words)
+	shut("inside the window")
+	if run.Chaos {
+		restore.reopen(ctx, t)
+		run.AddFaults(1)
+		restore.await(ctx, t, "the restore to go on waiting", func() bool { return restore.shown.StateId == sdk.SidecarStorageRestoreWaiting })
+		if again := time.UnixMilli(restore.shown.AdmitsAtMillis); !again.Equal(admitsAt) {
+			t.Fatalf("opened again inside the window, it ends at %v, not %v", again, admitsAt)
+		}
+		shut("opened again inside the window")
 	}
-	expect("inside the window", sidecar.StorageRestoredWindow)
-	// the restored store's timers run on real time, so what the window leaves due runs as the app next opens
-	reopen = func() {
+	restore.letIn(ctx, t, admitsAt)
+	restore.end(ctx, t, words, held)
+	return laptop, func() {
 		t.Helper()
 		if err := laptop.app.CloseAndWait(ctx); err != nil {
 			t.Fatalf("close the app: %v", err)
 		}
-		laptop.app = world.Settings.OpenApp(t, laptop)
-		s12SdkResult(ctx, t, "unlock the new laptop", func(callback sdk.SidecarResultCallback) { laptop.app.Unlock("", callback) })
-		awaitUserSdkState(ctx, t, laptop.app, sidecar.SidecarStateOnline, "")
+		reopensHome13(ctx, t, world, laptop)
 	}
-	if run.Chaos {
-		reopen()
-		run.AddFaults(1)
-		expect("opened again inside the window", sidecar.StorageRestoredWindow)
-	}
-	clock.advanceTo(deadline.Add(time.Minute))
-	reopen()
-	stepped, end := context.WithTimeout(ctx, featRestoreStep)
-	defer end()
-	if err := s5Wait(stepped, func() error {
-		laptop.app.Core().RefreshStoreJoin()
-		if !bytes.Equal(inUse().GenesisSha256, held.GenesisSha256) {
-			return fmt.Errorf("the store in use is another: %+v, the join %+v", laptop.app.Core().StorageStatus(), laptop.app.Core().StoreJoinStatus())
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("the words did not bring the NAS's store into use: %v", err)
-	}
-	if err := s5Wait(stepped, func() error {
-		ended := submitUserStart5RecoveryInput(stepped, t, capture, laptop.app, words)
-		if ended.Phase != sdk.SidecarRecoveryPhaseAnchored || !ended.Ok {
-			return fmt.Errorf("it stands at %q (%s)", ended.Phase, ended.Code)
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("the recovery did not end in the restored store: %v", err)
-	}
-	return laptop, reopen
 }
 
 // HOME-6's second step. Sam's NAS holds the network's store and exports it to a disk at its terminal. Then the NAS and
-// his phone are gone, disks and all. A new laptop signs in with nothing of the network but an island of its own. The
-// app there reads the disk in, and nothing of it opens until the 12 words are typed and 72 h have passed on the store's
-// own log. It is then the store in use, held by the laptop: every note is back with both its versions, he goes on in
-// it, and the disk's files are as the NAS left them. TestE2eUserHome6ExportComesBack holds the names a kept-both copy
-// gets.
+// his phone are gone, disks and all. A new laptop signs in with nothing of the network, and has no storage. The app
+// there restores the disk's export, and nothing of it opens until the 12 words are typed and 72 h have passed on the
+// store's own log. It is then the store in use, held by the laptop: every note is back with both its versions, he goes
+// on in it, and the disk's files are as the NAS left them. The restore's end takes the NAS and the phone out, which
+// gives every name in his notes a token that neither can tell, and an export he makes in the middle of that is a whole
+// one. TestE2eUserHome6ExportComesBack holds the names a kept-both copy gets.
 func TestE2eUserHome6Restore(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-6", userVariantStore)
 	closing := newCaseClose(t, "HOME-6", nil)
@@ -112,7 +77,7 @@ func TestE2eUserHome6Restore(t *testing.T) {
 		settings.OpenApp = openFeatLogClockApp(clock)
 		settings.Configure = append(settings.Configure, closing.join)
 		world := newUserVariantWorld(t, settings)
-		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
+		ctx, cancel := world.World.StepContext(t.Context(), 14*time.Minute)
 		defer cancel()
 		capture := world.World.T3().Net().Capture()
 
@@ -150,8 +115,17 @@ func TestE2eUserHome6Restore(t *testing.T) {
 			t.Fatalf("lose the NAS's disk: %v", err)
 		}
 
-		// 3. The new laptop, an app with an island of its own, reads the disk in.
-		laptop, reopen := restoreUserHome6(ctx, t, world, run, clock, notes, held, disk, words)
+		// 3. The new laptop, which has no storage, restores what is on the disk.
+		account, signOut := openUserSdkAccountApi(ctx, t, world.Space, world.Credential)
+		defer signOut()
+		notesId := sidecar.Id(notes.repoId.Bytes())
+		reached, release := holdFeatNamesMove(t, notesId)
+		laptop, reopen := restoreUserHome6(ctx, t, world, run, clock, account, notes, held, disk, words)
+		for _, lostId := range []sidecar.Id{nas.Binding.SidecarId, phoneId} {
+			if row := laptop.app.Core().ConfigFollower().Client().VerifiedState().SidecarRow(lostId); row == nil || row.GetRevokedAt() == 0 {
+				t.Errorf("after the restore %s still stands: %+v", lostId, row)
+			}
+		}
 
 		// 4. Everything exported is back, on the laptop's own disk, and he goes on there.
 		back := func(want ...string) {
@@ -177,6 +151,7 @@ func TestE2eUserHome6Restore(t *testing.T) {
 		}
 		third := privacy.Capture.CanaryText("the note after the loss") + "\n"
 		saveFeatNote(ctx, t, laptop.app, notes, third)
+		midway := movesFeatNames(ctx, t, world, laptop, notesId, reached, release)
 		reopen()
 		back(first, second, third)
 
@@ -192,6 +167,7 @@ func TestE2eUserHome6Restore(t *testing.T) {
 		}
 		requireUserHome5Local(ctx, t, world)
 		privacy.Capture.AddDirectory(sidecartest.PrivacyClassExport, disk)
+		privacy.Capture.AddDirectory(sidecartest.PrivacyClassExport, midway)
 		privacy.Check(ctx, t)
 		notes.shows(ctx, t, closing, "new laptop", laptop.app, "note.txt", third)
 		if err := os.Rename(lost, nas.dir); err != nil {
@@ -200,7 +176,9 @@ func TestE2eUserHome6Restore(t *testing.T) {
 		core := laptop.app.Core()
 		closing.expect(&caseNetwork{
 			network: world.Network, client: core.ConfigFollower().Client(), community: true,
-			statements:  []string{"indexer_set by nas", "sidecar_admit by nas", "recovery_bind by phone", "repo_create by phone", "authority_proposal by a recovery code"},
+			statements: []string{"indexer_set by nas", "sidecar_admit by nas", "recovery_bind by phone", "repo_create by phone", "authority_proposal by a recovery code",
+				// both are out once the restore is over
+				"sidecar_revoke by new laptop", "sidecar_revoke by new laptop"},
 			deviceNames: map[sidecar.Id]string{nas.Binding.SidecarId: "nas", phoneId: "phone", core.Identity().SidecarId: "new laptop"},
 			files: []*caseRepoFile{{repo: core.EvsClient().Repo(sidecar.Id(notes.repoId.Bytes())), path: "note.txt", versions: []*caseFileWrite{
 				{deviceName: "phone", byteCount: len(first)}, {deviceName: "phone", byteCount: len(second)}, {deviceName: "new laptop", byteCount: len(third)},

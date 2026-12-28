@@ -6,11 +6,9 @@
 package sidecare2e
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -22,10 +20,10 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// Dana's phone is her island: it holds her only store. She exports it to a disk and loses the phone. Her new phone reads
-// the export in and shows nothing of it: a mistyped word asks nothing, her 12 words wait their 72 hours out by the
-// island's own log, and then the lost phone's store is the one in use, with her file and her vault as the lost phone
-// signed them. The lost phone goes from her list.
+// Dana's phone is her island: it holds her only store. She exports it to a disk and loses the phone. Her new phone, which has
+// no storage, restores the export and shows nothing of it: a mistyped word asks nothing, her 12 words wait their 72 hours
+// out by the island's own log, and then the lost phone's store is the one in use, with her file and her vault as the lost
+// phone signed them. The restore's end takes the lost phone from her list.
 func runUserStart5Island(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	closing := newCaseClose(t, "START-5", nil)
@@ -71,75 +69,54 @@ func runUserStart5Island(t *testing.T, run *userVariantRun) {
 			t.Fatalf("lose the phone: %v", err)
 		}
 
-		// a new phone, whose own island is empty, reads the export in
-		fresh := world.AddPhone(ctx, t)
+		// a new phone, which has no storage, restores the export
+		fresh := world.NewPhone(ctx, t)
+		enrollUserSdkPhone(ctx, t, fresh)
 		freshId := fresh.app.Core().Identity().SidecarId
-		requireRestored := func(when string, waits string) {
+		account, signOut := openUserSdkAccountApi(ctx, t, world.Space, world.Credential)
+		defer signOut()
+		restore := openExportRestorePage(world, clock, account, fresh)
+		defer restore.close(t)
+		requireRestored := func(when string, stateId string) {
 			t.Helper()
-			_, inUse := fresh.app.Core().StorageStoreRefs()
-			if status := fresh.app.Core().StorageStatus(); status.Restored != waits || bytes.Equal(inUse.GenesisSha256, held.GenesisSha256) {
-				t.Fatalf("%s the restored store waits for %q, not %q, and the store in use is %+v", when, status.Restored, waits, inUse)
+			restore.await(ctx, t, "the restore "+when, func() bool { return restore.shown.StateId == stateId })
+			if restore.inUse(held) {
+				t.Fatalf("%s the lost phone's store is in use", when)
 			}
 			if shown := readUserStart5Island(ctx, t, fresh.app, data); shown.Ok || len(shown.Data) != 0 {
 				t.Fatalf("%s the new phone shows the lost one's file", when)
 			}
 		}
-		if result := userDecAnswer(ctx, t, "import the export", func(callback sdk.SidecarResultCallback) { fresh.app.Storage().Import(disk, callback) }); !result.Ok ||
-			result.Value != sidecar.StorageRestoredWords {
-			t.Fatalf("the import: %+v", result)
-		}
-		requireRestored("once imported", sidecar.StorageRestoredWords)
+		restore.pick(ctx, t, disk)
+		requireRestored("once the export is read", sdk.SidecarStorageRestoreReady)
 
 		// a mistyped word stops in the app
 		mistyped := makeUserStart5ChecksumInput(t)
-		refused := submitUserStart5RecoveryInput(ctx, t, capture, fresh.app, mistyped)
+		if restore.page.Restore(string(mistyped)) {
+			t.Fatal("a mistyped word was not refused by its checksum")
+		}
 		clear(mistyped)
-		if refused.Ok || refused.Phase != "" || refused.Code != sdk.SidecarCodeRecoveryChecksum {
-			t.Fatalf("a mistyped word was not refused by its checksum: %+v", refused)
-		}
-		requireRestored("after a mistyped word", sidecar.StorageRestoredWords)
+		requireRestored("after a mistyped word", sdk.SidecarStorageRestoreReady)
 
-		pending := submitUserStart5RecoveryInput(ctx, t, capture, fresh.app, words)
-		deadline := requireUserStart5Pending(t, pending, world.Network.MemberId(), clock.Now())
-		requireRestored("inside the window", sidecar.StorageRestoredWindow)
-
-		// the restored store's timers run on real time, so what the window leaves due runs as the app next opens
-		reopen := func() {
-			t.Helper()
-			if err := fresh.app.CloseAndWait(ctx); err != nil {
-				t.Fatalf("close the app: %v", err)
-			}
-			fresh.app = settings.OpenApp(t, fresh)
-			s12SdkResult(ctx, t, "unlock the new phone", func(callback sdk.SidecarResultCallback) { fresh.app.Unlock("", callback) })
-			awaitUserSdkState(ctx, t, fresh.app, sidecar.SidecarStateOnline, "")
-		}
+		deadline := restore.begin(ctx, t, words)
+		requireRestored("inside the window", sdk.SidecarStorageRestoreWaiting)
 		if run.Chaos {
-			reopen()
+			restore.reopen(ctx, t)
 			run.AddFaults(1)
 		}
 		clock.advanceTo(deadline.Add(-time.Minute))
-		if early := submitUserStart5RecoveryInput(ctx, t, capture, fresh.app, words); early.Ok || early.Phase != sdk.SidecarRecoveryPhasePending ||
-			!bytes.Equal(early.StatementId, pending.StatementId) {
-			t.Fatalf("a minute before the window's end the words answer %+v", early)
+		requireRestored("a minute before the window's end", sdk.SidecarStorageRestoreWaiting)
+		if again := time.UnixMilli(restore.shown.AdmitsAtMillis); !again.Equal(deadline) {
+			t.Fatalf("a minute before its end the window ends at %v, not %v", again, deadline)
 		}
-		requireRestored("a minute before the window's end", sidecar.StorageRestoredWindow)
 
-		clock.advanceTo(deadline.Add(time.Minute))
-		reopen()
-		userRecoveryWait(ctx, t, "the lost phone's store in use on the new one", func() (bool, error) {
-			fresh.app.Core().RefreshStoreJoin()
-			_, inUse := fresh.app.Core().StorageStoreRefs()
-			return bytes.Equal(inUse.GenesisSha256, held.GenesisSha256),
-				fmt.Errorf("the storage stands at %+v, the join at %+v", fresh.app.Core().StorageStatus(), fresh.app.Core().StoreJoinStatus())
-		})
-		anchored := anchorUserStart5(ctx, t, capture, fresh.app, words)
-		if !bytes.Equal(anchored.StatementId, pending.StatementId) || !anchored.OfferRotate {
-			t.Fatalf("the anchor ended another recovery, or offers no new code: %+v", anchored)
-		}
+		restore.letIn(ctx, t, deadline)
+		admitted := restore.shown.StateId
+		restore.end(ctx, t, words, held)
 		core := fresh.app.Core()
 		assertUserStart5SignedGenesis(t, core, [sha256.Size]byte(anchor.GenesisSha256))
-		closing.Screens().Showed("recovered phone", "recovery", anchored.Phase)
-		closing.Screens().Says("recovered phone", "recovery", sdk.SidecarRecoveryPhaseAnchored)
+		closing.Screens().Showed("recovered phone", "recovery", admitted)
+		closing.Screens().Says("recovered phone", "recovery", sdk.SidecarStorageRestoreAdmitted)
 
 		// her file and her vault again, as the lost phone signed them
 		file.readBack(ctx, t, core)
@@ -148,10 +125,9 @@ func runUserStart5Island(t *testing.T, run *userVariantRun) {
 			t.Error("the vault's note is not the one the lost phone signed")
 		}
 
-		// she takes the lost phone away
-		removeUserHomeDevice(ctx, t, fresh.app, lostId)
+		// the restore took the lost phone out
 		if row := core.ConfigFollower().Client().VerifiedState().SidecarRow(lostId); row == nil || row.GetRevokedAt() == 0 {
-			t.Errorf("the lost phone stands after Dana removed it: %+v", row)
+			t.Errorf("the lost phone stands after the restore: %+v", row)
 		}
 		closing.Screens().Reads("recovered phone", "devices", func(ctx context.Context) (string, error) {
 			return casePersonDevices(fresh.app)()

@@ -126,7 +126,7 @@ func TestE2eUserHome13(t *testing.T) {
 		settings.OpenApp = openFeatLogClockApp(clock)
 		settings.Configure = append(settings.Configure, closing.join)
 		world := newUserVariantWorld(t, settings)
-		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
+		ctx, cancel := world.World.StepContext(t.Context(), 14*time.Minute)
 		defer cancel()
 
 		// 1. The notes are on the NAS, and she removes it.
@@ -199,7 +199,7 @@ func TestE2eUserHome13(t *testing.T) {
 		}
 
 		// 3. A new laptop has all of it back from the disk, and she goes on there.
-		laptop, _ := restoreUserHome6(ctx, t, world, run, clock, notes, held, disk, words)
+		laptop, _ := restoreUserHome6(ctx, t, world, run, clock, account, notes, held, disk, words)
 		notes.awaitOpen(ctx, t, laptop.app, "note.txt", second)
 		third := privacy.Capture.CanaryText("the note after the restore") + "\n"
 		saveFeatNote(ctx, t, laptop.app, notes, third)
@@ -217,7 +217,9 @@ func TestE2eUserHome13(t *testing.T) {
 		closing.expect(&caseNetwork{
 			network: world.Network, client: core.ConfigFollower().Client(), community: true,
 			statements: []string{"indexer_set by nas", "sidecar_admit by nas", "recovery_bind by phone", "repo_create by phone", "sidecar_revoke by phone",
-				"authority_proposal by a recovery code", "sidecar_admit by new laptop"},
+				"authority_proposal by a recovery code",
+				// the phone, at the restore's end: the NAS was out already
+				"sidecar_revoke by new laptop", "sidecar_admit by new laptop"},
 			deviceNames: map[sidecar.Id]string{oldId: "nas", phoneIdentity.SidecarId: "phone", core.Identity().SidecarId: "new laptop", nas.Binding.SidecarId: "nas again"},
 			files: []*caseRepoFile{{repo: core.EvsClient().Repo(sidecar.Id(notes.repoId.Bytes())), path: "note.txt", versions: []*caseFileWrite{
 				{deviceName: "phone", byteCount: len(first)}, {deviceName: "phone", byteCount: len(second)}, {deviceName: "new laptop", byteCount: len(third)},
@@ -272,80 +274,35 @@ func asksHome13(ctx context.Context, t testing.TB, world *userVariantWorld, cloc
 	defer func() { world.Phone, world.Settings.OpenApp = others, open }()
 	laptop := world.NewPhone(ctx, t)
 	enrollUserSdkPhone(ctx, t, laptop)
-	var page *sdk.SidecarStorageRestoreViewController
-	var shown *sdk.SidecarStorageRestoreSnapshot
-	defer func() {
-		if page != nil {
-			page.Close()
-		}
-		if t.Failed() && shown != nil {
-			t.Logf("the restore shows %+v, read as %+v, the export %+v, the question %+v", shown, shown.Read, shown.Export, shown.OtherHolder)
-		}
-	}()
-	// step runs every second while nothing else of the page does
-	await := func(what string, step func() bool) {
-		t.Helper()
-		awaitPassiveVaultEveryT3(t, ctx, 4*time.Minute, time.Second, what, func(context.Context) (bool, error) {
-			shown = page.GetSnapshot()
-			if shown.ActId == sdk.SidecarStorageRestoreActNone && step() {
-				return true, nil
-			}
-			page.Refresh()
-			return false, nil
-		})
-	}
-	page = laptop.app.OpenStorageRestoreViewController(account)
-	page.Start()
-	await("the new laptop to offer a restore", func() bool { return shown.StateId == sdk.SidecarStorageRestoreReady })
-	page.Check(disk)
-	await("the export to be read", func() bool { return shown.Export != nil })
+	restore := openExportRestorePage(world, clock, account, laptop)
+	defer restore.close(t)
+	restore.pick(ctx, t, disk)
 	lists := false
-	for i := range shown.Export.Devices.Len() {
-		lists = lists || shown.Export.Devices.Get(i).SidecarId == holderId.String()
+	for i := range restore.shown.Export.Devices.Len() {
+		lists = lists || restore.shown.Export.Devices.Get(i).SidecarId == holderId.String()
 	}
-	if !lists || !shown.Export.HasCode || !shown.Export.HasRoom {
-		t.Fatalf("the export doesn't list the device that has the storage by now, or can't be restored: %+v", shown.Export)
+	if !lists {
+		t.Fatalf("the export doesn't list the device that has the storage by now: %+v", restore.shown.Export)
 	}
-	// connect may still list the device that just went off, and then it says so: she tries again
-	await("the restore to begin", func() bool {
-		if shown.StateId == sdk.SidecarStorageRestoreWaiting {
+	restore.letIn(ctx, t, restore.begin(ctx, t, words))
+	restore.await(ctx, t, "the question about the device that has the storage by now", func() bool {
+		if restore.shown.OtherHolder != nil {
 			return true
 		}
-		if shown.StateId == sdk.SidecarStorageRestoreReady && !page.Restore(string(words)) ||
-			shown.StateId == sdk.SidecarStorageRestoreUnfiled && !page.GoOn(string(words)) {
+		if restore.shown.ErrorId != sdk.SidecarStorageRestoreErrorOtherHolder && !restore.page.GoOn(string(words)) {
 			t.Fatal("the page takes the words for none")
 		}
 		return false
 	})
-	admitsAt := time.UnixMilli(shown.AdmitsAtMillis)
-	page.Close()
-	clock.advanceTo(admitsAt.Add(time.Minute))
-	if err := laptop.app.CloseAndWait(ctx); err != nil {
-		t.Fatalf("close the new laptop's app: %v", err)
+	if restore.shown.OtherHolder.Key != holderId.String() {
+		t.Fatalf("the restore asks about %+v, not %s", restore.shown.OtherHolder, holderId)
 	}
-	reopensHome13(ctx, t, world, laptop)
-	page = laptop.app.OpenStorageRestoreViewController(account)
-	page.Start()
-	await("the new laptop to be let in", func() bool { return shown.StateId == sdk.SidecarStorageRestoreAdmitted })
-	await("the question about the device that has the storage by now", func() bool {
-		if shown.OtherHolder != nil {
-			return true
-		}
-		if shown.ErrorId != sdk.SidecarStorageRestoreErrorOtherHolder && !page.GoOn(string(words)) {
-			t.Fatal("the page takes the words for none")
-		}
-		return false
-	})
-	if shown.OtherHolder.Key != holderId.String() {
-		t.Fatalf("the restore asks about %+v, not %s", shown.OtherHolder, holderId)
+	restore.page.CancelHolderLost()
+	restore.await(ctx, t, "the question to close", func() bool { return restore.shown.OtherHolder == nil })
+	if restore.shown.StateId != sdk.SidecarStorageRestoreAdmitted {
+		t.Fatalf("after a no the restore stands at %q", restore.shown.StateId)
 	}
-	page.CancelHolderLost()
-	await("the question to close", func() bool { return shown.OtherHolder == nil })
-	if shown.StateId != sdk.SidecarStorageRestoreAdmitted {
-		t.Fatalf("after a no the restore stands at %q", shown.StateId)
-	}
-	page.Close()
-	page = nil
+	restore.close(t)
 	if err := laptop.app.CloseAndWait(ctx); err != nil {
 		t.Fatalf("close the new laptop's app: %v", err)
 	}
