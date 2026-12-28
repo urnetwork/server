@@ -20,7 +20,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -32,18 +31,30 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// Real time with the test's moves added.
+// Real time with the test's moves added. Each reading is at least a millisecond after the one before, so that a wait the
+// run had lasts one on its meter too, however fast this machine ended it.
 type due6Calendar struct {
 	sidecar.RealClock
-	offset atomic.Int64
+	readLock sync.Mutex
+	offset   time.Duration
+	read     time.Time
 }
 
 func (self *due6Calendar) Now() time.Time {
-	return time.Now().Add(time.Duration(self.offset.Load()))
+	self.readLock.Lock()
+	defer self.readLock.Unlock()
+	now := time.Now().Add(self.offset)
+	if next := self.read.Add(time.Millisecond); now.Before(next) {
+		now = next
+	}
+	self.read = now
+	return now
 }
 
 func (self *due6Calendar) advanceTo(at time.Time) {
-	self.offset.Store(int64(time.Until(at)))
+	self.readLock.Lock()
+	defer self.readLock.Unlock()
+	self.offset, self.read = time.Until(at), time.Time{}
 }
 
 // A device calendar that follows real time between the test's moves. A wait
