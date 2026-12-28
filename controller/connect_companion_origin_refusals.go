@@ -14,6 +14,7 @@ package controller
 // a name or an address.
 
 import (
+	"strings"
 	"sync"
 	"time"
 
@@ -22,13 +23,16 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// The most app versions one process counts apart. Past them, a version it
-// hasn't seen yet counts as other.
-const companionOriginRefusalMaxVersions = 32
+// The most release months of older app versions one process counts apart. Past
+// them, a month it hasn't seen yet counts as other. A release day is always
+// named: server.AppVersionLabel names only the newest 62 days and two ahead, so
+// the days are few whatever clients send, and a new release never counts as
+// other.
+const companionOriginRefusalMaxMonths = 12
 
 var companionOriginRefusalCounter = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Name: "urnetwork_connect_companion_origin_refusals_total",
-	Help: "Companion contract requests refused for a missing origin, by the asking app's version (its release day for the newest 62 days, else its month; unknown: none declared; other: any other text, or past a process's limit) and by the request's stream flag (true, false, unset).",
+	Help: "Companion contract requests refused for a missing origin, by the asking app's version (its release day for the newest 62 days, else its month; unknown: none declared; other: any other text, or a month past a process's limit) and by the request's stream flag (true, false, unset).",
 }, []string{"version", "stream"})
 
 func init() {
@@ -37,22 +41,22 @@ func init() {
 
 // Safe for concurrent use.
 type companionOriginRefusalCounts struct {
-	counter     *prometheus.CounterVec
-	maxVersions int
+	counter   *prometheus.CounterVec
+	maxMonths int
 
 	stateLock sync.Mutex
-	versions  map[string]bool
+	months    map[string]bool
 }
 
-func newCompanionOriginRefusalCounts(counter *prometheus.CounterVec, maxVersions int) *companionOriginRefusalCounts {
+func newCompanionOriginRefusalCounts(counter *prometheus.CounterVec, maxMonths int) *companionOriginRefusalCounts {
 	return &companionOriginRefusalCounts{
-		counter:     counter,
-		maxVersions: maxVersions,
-		versions:    map[string]bool{},
+		counter:   counter,
+		maxMonths: maxMonths,
+		months:    map[string]bool{},
 	}
 }
 
-var companionOriginRefusals = newCompanionOriginRefusalCounts(companionOriginRefusalCounter, companionOriginRefusalMaxVersions)
+var companionOriginRefusals = newCompanionOriginRefusalCounts(companionOriginRefusalCounter, companionOriginRefusalMaxMonths)
 
 // Counts one refused request at now.
 func (self *companionOriginRefusalCounts) count(appVersion string, forceStream *bool, now time.Time) {
@@ -68,16 +72,17 @@ func (self *companionOriginRefusalCounts) count(appVersion string, forceStream *
 
 func (self *companionOriginRefusalCounts) versionLabel(appVersion string, now time.Time) string {
 	version := server.AppVersionLabel(appVersion, now)
-	if version == server.AppVersionLabelUnknown || version == server.AppVersionLabelOther {
+	if strings.Count(version, ".") != 1 {
+		// a release day, unknown or other
 		return version
 	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	if !self.versions[version] {
-		if self.maxVersions <= len(self.versions) {
+	if !self.months[version] {
+		if self.maxMonths <= len(self.months) {
 			return server.AppVersionLabelOther
 		}
-		self.versions[version] = true
+		self.months[version] = true
 	}
 	return version
 }

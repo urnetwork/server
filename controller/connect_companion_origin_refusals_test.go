@@ -98,17 +98,20 @@ func TestCompanionOriginRefusalsCountByVersionAndStream(t *testing.T) {
 	}
 }
 
-// The versions stay few whatever clients send: past the limit a new one is
+// The versions stay few whatever clients send: past the limit a new month is
 // other, one already counted keeps its name, and any other text is never a
-// label.
+// label. A release day gets its name also once the months are used up.
 func TestCompanionOriginRefusalVersionsStayFew(t *testing.T) {
 	now := time.Date(2030, 6, 30, 12, 0, 0, 0, time.UTC)
 	counts := newCompanionOriginRefusalCounts(prometheus.NewCounterVec(prometheus.CounterOpts{Name: "test_refusals_total"}, []string{"version", "stream"}), 2)
 	for _, asked := range []struct{ appVersion, label string }{
+		{"2030.1.5-1", "2030.1"},
+		{"2030.2.5-1", "2030.2"},
+		{"2030.3.5-1", server.AppVersionLabelOther},
+		{"2030.1.20-1", "2030.1"},
 		{"2030.6.28-1", "2030.6.28"},
 		{"2030.6.29-1", "2030.6.29"},
-		{"2030.6.30-1", server.AppVersionLabelOther},
-		{"2030.6.28-2", "2030.6.28"},
+		{"2030.6.30-1", "2030.6.30"},
 		{"", server.AppVersionLabelUnknown},
 		{"01a2b68f-962d-8a06-58fd-d232cb05de56", server.AppVersionLabelOther},
 	} {
