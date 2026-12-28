@@ -463,7 +463,8 @@ func TestComputeTeeChutesPaidInGamma(t *testing.T) {
 		kept("after a paid call", settings.AccountMicroUsd)
 
 		world.seller.SetBalance(hotkey, 0)
-		refuses("nothing left at Chutes", 1)
+		// the broker tells the device of a full instance, never of our own account there, so the device asks one after another
+		refuses("nothing left at Chutes", 1+sidecar.DefaultInferSettings().Tee.CapacityMoveCount)
 		kept("after an unpaid call", settings.AccountMicroUsd)
 
 		world.restartAndRead(ctx, caller)
