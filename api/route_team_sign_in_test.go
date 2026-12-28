@@ -22,7 +22,6 @@ var teamSignInRefusedRouteList = []string{
 	"GET /oauth/applications",
 	"GET /oauth/charge-grants",
 	"POST /auth/add-auth",
-	"POST /auth/code-create",
 	"POST /auth/email-change",
 	"POST /auth/email-change/cancel",
 	"POST /auth/email-change/confirm",
@@ -102,6 +101,33 @@ func TestATeamsProviderSignsInToTheTeamAlone(t *testing.T) {
 		if byJwt, err := session.ParseByJwt(ctx, renewed.ByJwt); err != nil || !byJwt.TeamSso {
 			t.Fatalf("a renewal lost the mark of the team's IdP: %v", err)
 		}
+
+		// a code of it signs in to the team alone as well, and so does that sign-in's own code
+		inTeam := viaIdp
+		for range 2 {
+			var made model.AuthCodeCreateResult
+			team.call(t, http.MethodPost, "/auth/code-create", "Bearer "+inTeam, map[string]any{"uses": 1, "duration_minutes": 1}, http.StatusOK, &made)
+			var signedIn model.AuthCodeLoginResult
+			team.call(t, http.MethodPost, "/auth/code-login", "", map[string]any{"auth_code": made.AuthCode}, http.StatusOK, &signedIn)
+			byJwt, err := session.ParseByJwt(ctx, signedIn.ByJwt)
+			if err != nil || !byJwt.TeamSso || byJwt.NetworkId != team.networkId || byJwt.MemberId == nil {
+				t.Fatalf("a code of a team's IdP signs in as %+v: %v, %+v", byJwt, err, signedIn.Error)
+			}
+			inTeam = signedIn.ByJwt
+			for _, key := range []string{"/auth/network-switch", "/auth/generate-seedphrase"} {
+				if w := team.serve(http.MethodPost, key, "Bearer "+inTeam, map[string]any{}); w.Code != http.StatusForbidden {
+					t.Errorf("%s: the sign-in by such a code is answered %d %s", key, w.Code, w.Body.String())
+				}
+			}
+		}
+		var made model.AuthCodeCreateResult
+		team.call(t, http.MethodPost, "/auth/code-create", "Bearer "+own, map[string]any{}, http.StatusOK, &made)
+		var signedIn model.AuthCodeLoginResult
+		team.call(t, http.MethodPost, "/auth/code-login", "", map[string]any{"auth_code": made.AuthCode}, http.StatusOK, &signedIn)
+		if byJwt, err := session.ParseByJwt(ctx, signedIn.ByJwt); err != nil || byJwt.TeamSso {
+			t.Fatalf("a code of the person's own sign-in signs in as a team's IdP: %v, %+v", err, signedIn.Error)
+		}
+
 		var networks model.GetAccountNetworksResult
 		team.call(t, http.MethodGet, "/account/networks", "Bearer "+viaIdp, nil, http.StatusOK, &networks)
 		if len(networks.Networks) != 1 || networks.Networks[0].NetworkId != team.networkId {

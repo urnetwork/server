@@ -1119,6 +1119,7 @@ func AuthLoginWithPassword(
 	})
 
 	if userId == nil {
+		glog.Infof("[auth]password sign-in refused: no account with a password has that address\n")
 		// Authentication failure is an ordinary API result, not a server error.
 		// Use the same response as a wrong password so callers cannot enumerate
 		// accounts and a clean acceptance fixture does not surface as HTTP 500.
@@ -1220,6 +1221,7 @@ func AuthLoginWithPassword(
 		}
 	}
 
+	glog.Infof("[auth]password sign-in refused: another password\n")
 	result := &AuthLoginWithPasswordResult{
 		Error: &AuthLoginWithPasswordResultError{
 			Message: "Invalid user or password.",
@@ -2364,6 +2366,11 @@ func AuthCodeCreate(
 		// the code could not say that its sign-in is limited
 		return nil, session.SignInAgainRequired()
 	}
+	teamSso := clientSession.ByJwt.TeamSso
+	if teamSso && !server.SidecarMg0Linked() {
+		// nor that a team's IdP gave it
+		return nil, session.OwnSignInRequired()
+	}
 
 	authCodeId := server.NewId()
 	authCodeBytes := make([]byte, authCodeByteCount)
@@ -2494,6 +2501,14 @@ func AuthCodeCreate(
 			server.RaisePgResult(tx.Exec(
 				clientSession.Ctx,
 				`UPDATE auth_code SET limited = true WHERE auth_code_id = $1`,
+				authCodeId,
+			))
+		}
+		// the code of a team's IdP signs in as that IdP does, to the team alone
+		if teamSso {
+			server.RaisePgResult(tx.Exec(
+				clientSession.Ctx,
+				`UPDATE auth_code SET team_sso = true WHERE auth_code_id = $1`,
 				authCodeId,
 			))
 		}

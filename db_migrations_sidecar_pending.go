@@ -113,13 +113,14 @@ func sidecarMg0Migrations() []any {
 		`),
 
 		// §7.4: the key a code descends from, NULL for a code a key had no part in,
-		// and whether a limited sign-in made it (session/limited_sign_in.go), NULL
-		// for no. Bounded as above.
+		// and whether a limited sign-in (session/limited_sign_in.go) or a team's IdP's
+		// (session/team_sign_in.go) made it, NULL for no. Bounded as above.
 		newSqlMigration(`
 			SET LOCAL lock_timeout = '2s';
 			ALTER TABLE auth_code
 				ADD COLUMN api_key_id uuid NULL,
-				ADD COLUMN limited bool NULL
+				ADD COLUMN limited bool NULL,
+				ADD COLUMN team_sso bool NULL
 		`),
 		// removing a key deletes its codes (§2.8 api-11)
 		newRestartableOnlineSqlMigration(

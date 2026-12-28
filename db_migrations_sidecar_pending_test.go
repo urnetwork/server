@@ -603,7 +603,7 @@ func TestSidecarMg0RunsBesideTheRunningRelease(t *testing.T) {
 				FROM information_schema.columns
 				WHERE
 					(table_name = 'account_api_key' AND column_name IN ('scopes', 'expire_time', 'creator_user_id')) OR
-					(table_name = 'auth_code' AND column_name IN ('api_key_id', 'limited'))
+					(table_name = 'auth_code' AND column_name IN ('api_key_id', 'limited', 'team_sso'))
 			`)
 			WithPgResult(result, err, func() {
 				for result.Next() {
@@ -614,7 +614,7 @@ func TestSidecarMg0RunsBesideTheRunningRelease(t *testing.T) {
 				}
 			})
 		})
-		want := []string{"account_api_key.creator_user_id", "account_api_key.expire_time", "account_api_key.scopes", "auth_code.api_key_id", "auth_code.limited"}
+		want := []string{"account_api_key.creator_user_id", "account_api_key.expire_time", "account_api_key.scopes", "auth_code.api_key_id", "auth_code.limited", "auth_code.team_sso"}
 		got := []string{}
 		for column, nullable := range columns {
 			got = append(got, column)

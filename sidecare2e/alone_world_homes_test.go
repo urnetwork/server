@@ -52,8 +52,10 @@ func (self *aloneHomeConn) RemoteAddr() net.Addr {
 	self.once.Do(func() {
 		self.remote = self.Conn.RemoteAddr()
 		if peer, ok := self.remote.(*net.TCPAddr); ok {
-			if home, ok := aloneHomeOf("/proc", peer.AddrPort()); ok {
-				self.remote = net.TCPAddrFromAddrPort(netip.AddrPortFrom(home, uint16(peer.Port)))
+			if own, ok := self.Conn.LocalAddr().(*net.TCPAddr); ok {
+				if home, ok := aloneHomeOf("/proc", peer.AddrPort(), own.AddrPort()); ok {
+					self.remote = net.TCPAddrFromAddrPort(netip.AddrPortFrom(home, uint16(peer.Port)))
+				}
 			}
 		}
 	})
@@ -67,9 +69,9 @@ func setAloneHomeAddress(listener net.Listener, request *http.Request) {
 	}
 }
 
-// The home of what called from peer: a call of the tests' own comes from 127.<a>.<b>.1, and any other program has its home in
+// The home of what called server from peer: a call of the tests' own comes from 127.<a>.<b>.1, and any other program has its home in
 // its environment.
-func aloneHomeOf(proc string, peer netip.AddrPort) (netip.Addr, bool) {
+func aloneHomeOf(proc string, peer netip.AddrPort, server netip.AddrPort) (netip.Addr, bool) {
 	address := peer.Addr().Unmap()
 	if !address.Is4() || !address.IsLoopback() {
 		return netip.Addr{}, false
@@ -77,7 +79,7 @@ func aloneHomeOf(proc string, peer netip.AddrPort) (netip.Addr, bool) {
 	if from := address.As4(); from[1] != 0 || from[2] != 0 {
 		return aloneHomeAddress(fmt.Sprintf("%d.%d", from[1], from[2]))
 	}
-	inode, ok := aloneSocketInode(proc, netip.AddrPortFrom(address, peer.Port()))
+	inode, ok := aloneSocketInode(proc, netip.AddrPortFrom(address, peer.Port()), netip.AddrPortFrom(server.Addr().Unmap(), server.Port()))
 	if !ok {
 		return netip.Addr{}, false
 	}
@@ -105,20 +107,27 @@ func aloneHomeAddress(home string) (netip.Addr, bool) {
 	return address, err == nil
 }
 
-// The inode of the socket whose own end is at address.
-func aloneSocketInode(proc string, address netip.AddrPort) (string, bool) {
-	bytes := address.Addr().As4()
-	slices.Reverse(bytes[:])
-	four := strings.ToUpper(hex.EncodeToString(bytes[:]))
-	port := fmt.Sprintf(":%04X", address.Port())
-	for name, own := range map[string]string{"tcp": four + port, "tcp6": "0000000000000000FFFF0000" + four + port} {
+// The inode of the socket whose own end is at address and whose other end is at to. The system gives a port to several
+// connections at once where they go to different servers, so the own end alone names another program now and then: its person
+// then signed up at one home and entered the code at another, for which the server ends their password (decideAuthVerify).
+func aloneSocketInode(proc string, address netip.AddrPort, to netip.AddrPort) (string, bool) {
+	if !to.Addr().Is4() {
+		return "", false
+	}
+	end := func(address netip.AddrPort) string {
+		bytes := address.Addr().As4()
+		slices.Reverse(bytes[:])
+		return fmt.Sprintf("%s:%04X", strings.ToUpper(hex.EncodeToString(bytes[:])), address.Port())
+	}
+	for name, mapped := range map[string]string{"tcp": "", "tcp6": "0000000000000000FFFF0000"} {
+		own, other := mapped+end(address), mapped+end(to)
 		table, err := os.ReadFile(filepath.Join(proc, "net", name))
 		if err != nil {
 			continue
 		}
 		for _, line := range strings.Split(string(table), "\n") {
 			// sl local_address rem_address st tx_queue:rx_queue tr:tm->when retrnsmt uid timeout inode
-			if fields := strings.Fields(line); 9 < len(fields) && fields[1] == own && fields[9] != "0" {
+			if fields := strings.Fields(line); 9 < len(fields) && fields[1] == own && fields[2] == other && fields[9] != "0" {
 				return fields[9], true
 			}
 		}
@@ -176,10 +185,13 @@ func TestAloneHomeOfACaller(t *testing.T) {
 	}
 	write("net/tcp", "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"+
 		"   0: 0100007F:20FB 0100007F:C350 01 00000000:00000000 00:00000000 00000000  1000        0 41 1\n"+
-		"   1: 0100007F:C350 0100007F:20FB 01 00000000:00000000 00:00000000 00000000  1000        0 42 1\n")
+		// the same port of another program, which goes to another server
+		"   1: 0100007F:C350 0100007F:1538 01 00000000:00000000 00:00000000 00000000  1000        0 43 1\n"+
+		"   2: 0100007F:C350 0100007F:20FB 01 00000000:00000000 00:00000000 00000000  1000        0 42 1\n")
 	write("70/environ", "HOME=/tmp\x00URNETWORK_ALONE_HOME=3.4\x00")
 	write("71/environ", "HOME=/tmp\x00URNETWORK_ALONE_HOME=5.6\x00")
-	for pid, inode := range map[string]string{"70": "41", "71": "42"} {
+	write("72/environ", "HOME=/tmp\x00URNETWORK_ALONE_HOME=7.8\x00")
+	for pid, inode := range map[string]string{"70": "41", "71": "42", "72": "43"} {
 		if err := os.MkdirAll(filepath.Join(proc, pid, "fd"), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -187,10 +199,11 @@ func TestAloneHomeOfACaller(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if home, ok := aloneHomeOf(proc, netip.MustParseAddrPort("127.0.0.1:50000")); !ok || home.String() != "10.5.6.1" {
+	server := netip.MustParseAddrPort("127.0.0.1:8443")
+	if home, ok := aloneHomeOf(proc, netip.MustParseAddrPort("127.0.0.1:50000"), server); !ok || home.String() != "10.5.6.1" {
 		t.Errorf("the program that called has the home %s", home)
 	}
-	if home, ok := aloneHomeOf(proc, netip.MustParseAddrPort("127.0.0.1:50001")); ok {
+	if home, ok := aloneHomeOf(proc, netip.MustParseAddrPort("127.0.0.1:50001"), server); ok {
 		t.Errorf("a socket that nobody has comes from %s", home)
 	}
 }

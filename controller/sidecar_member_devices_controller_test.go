@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -127,6 +128,21 @@ func TestSidecarSyncCoreNamesAMembersWaitingDevice(t *testing.T) {
 		set(`UPDATE network_client_owner SET auth_key_id = gen_random_uuid() WHERE client_id = $1`)
 		if core, _ := readSidecarCoreForTest(t, phoneSession); len(core.MemberDevices) != 1 {
 			t.Errorf("a device enrolled with an auth key is not named: %+v", core.MemberDevices)
+		}
+
+		// a person may have only a browser, which came in long ago: it is prompted as the phone was
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_client SET source_client_id = NULL WHERE client_id = $1`, *phoneSession.ByJwt.ClientId))
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE sidecar_identity SET create_time = create_time - interval '60 days' WHERE sidecar_id = $1`, phoneKeys.sidecarId))
+		})
+		before = uint64(server.NowUtc().UnixMicro())
+		tabletKeys, _ := newBoundAppSidecarForTest(t, ctx, root, "tablet")
+		core, version = readSidecarCoreForTest(t, phoneSession)
+		if !slices.ContainsFunc(core.MemberDevices, func(device *SidecarSyncCoreDeviceResult) bool { return device.SidecarId == tabletKeys.sidecarId }) {
+			t.Errorf("a browser is named %+v, not the tablet", core.MemberDevices)
+		}
+		if _, again := readSidecarCoreForTest(t, phoneSession); version < before || again != version {
+			t.Errorf("the tablet's binding prompted no browser: %d then %d, bound after %d", version, again, before)
 		}
 	})
 }

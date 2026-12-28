@@ -23,9 +23,10 @@ var migrationGroupSchemaRows = []migrationSchemaStep{
 		{kind: migrationSchemaColumn, object: "account_api_key", part: "expire_time", definition: "timestamp without time zone NULL"},
 		{kind: migrationSchemaColumn, object: "account_api_key", part: "creator_user_id", definition: "uuid NULL"},
 	}},
-	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg0", 3}, name: "2 columns of auth_code", items: []migrationSchemaItem{
+	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg0", 3}, name: "3 columns of auth_code", items: []migrationSchemaItem{
 		{kind: migrationSchemaColumn, object: "auth_code", part: "api_key_id", definition: "uuid NULL"},
 		{kind: migrationSchemaColumn, object: "auth_code", part: "limited", definition: "boolean NULL"},
+		{kind: migrationSchemaColumn, object: "auth_code", part: "team_sso", definition: "boolean NULL"},
 	}},
 	{migrationSchemaPlace: migrationSchemaPlace{"sidecar_mg0", 2}, name: "index auth_code_api_key_id of auth_code", items: []migrationSchemaItem{
 		{kind: migrationSchemaIndex, object: "auth_code", part: "auth_code_api_key_id", definition: "CREATE INDEX auth_code_api_key_id ON public.auth_code USING btree (api_key_id) WHERE (api_key_id IS NOT NULL)"},
