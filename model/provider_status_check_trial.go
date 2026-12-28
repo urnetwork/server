@@ -4,8 +4,9 @@
 // whether it passes (provider_intent_model.go). While the trial runs and once
 // it passed, the device takes no place of the account's client limit; after a
 // failed one it can, until a later trial passes. The status tells an operator
-// where the device stands, from the device's own record alone. It says nothing
-// of the checks themselves.
+// where the device stands, from the device's own record alone. Of the checks
+// themselves it says only whether they or the device's steadiness failed the
+// trial.
 package model
 
 import (
@@ -27,6 +28,9 @@ type ProviderCheckTrial struct {
 	// after a failed trial only: from when on the next one may start. It
 	// starts while the device is connected, or as it connects.
 	NextTrialTime *time.Time `json:"next_trial_time,omitempty"`
+	// after a failed trial only: what it failed on, one of the
+	// ProviderIntentFailCause* values, absent when that is unknown
+	Cause string `json:"cause,omitempty"`
 }
 
 // The trial a client's record tells, nil without a live record.
@@ -41,7 +45,12 @@ func newProviderCheckTrial(state *ProviderIntentState, settings *ProviderIntentS
 		return &ProviderCheckTrial{Status: ProviderCheckTrialPassed}
 	case ProviderIntentStatusNormal, ProviderIntentStatusOverLimit:
 		nextTrialTime := state.retryTime(settings).UTC()
-		return &ProviderCheckTrial{Status: ProviderCheckTrialFailed, NextTrialTime: &nextTrialTime}
+		trial := &ProviderCheckTrial{Status: ProviderCheckTrialFailed, NextTrialTime: &nextTrialTime}
+		switch state.FailCause {
+		case ProviderIntentFailCauseNetworkChecks, ProviderIntentFailCauseReliability:
+			trial.Cause = state.FailCause
+		}
+		return trial
 	default:
 		// a status of a later release
 		return nil

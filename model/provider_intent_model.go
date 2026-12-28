@@ -380,6 +380,11 @@ type ProviderIntentState struct {
 	// which counts the group's exemptions atomically; a connection from another
 	// address group clears it.
 	GroupExempt bool `json:"group_exempt,omitempty"`
+	// What the failed client's latest judgment failed on, one of the
+	// ProviderIntentFailCause* values, empty when it is unknown and for every
+	// client that has not failed. For the provider status only: no decision
+	// reads it. A record written by a release without it reads as unknown.
+	FailCause string `json:"fail_cause,omitempty"`
 }
 
 // Whether the client is exempt from the client limit by its record: in its
@@ -724,6 +729,31 @@ func (self *providerIntentEvidence) requalifies(now time.Time) bool {
 	return self.PublicProvider && (!self.ProbeAttempted || self.ProbePassed) && self.reliabilityPasses(now)
 }
 
+// What a failed client's judgment failed on. Kept coarse: which check failed
+// and how is not told.
+const (
+	// no network check of the window passed
+	ProviderIntentFailCauseNetworkChecks = "network_checks"
+	// the client was not connected steadily enough
+	ProviderIntentFailCauseReliability = "reliability"
+)
+
+// What a trial or a re-check that did not pass failed on, the network checks
+// first. Empty for a client that provides to nobody publicly, which its
+// provider status tells already.
+func (self *providerIntentEvidence) failCause(now time.Time) string {
+	switch {
+	case !self.PublicProvider:
+		return ""
+	case self.ProbeAttempted && !self.ProbePassed:
+		return ProviderIntentFailCauseNetworkChecks
+	case !self.reliabilityPasses(now):
+		return ProviderIntentFailCauseReliability
+	default:
+		return ""
+	}
+}
+
 // The trial failed at the DNS step alone: every measured URL probe outcome in
 // its window did, and none passed.
 func (self *providerIntentEvidence) dnsFailureOnly() bool {
@@ -814,6 +844,7 @@ func nextProviderIntentCheckState(
 			AppVersion:   state.AppVersion,
 			AddressGroup: state.AddressGroup,
 			ConnectGroup: state.ConnectGroup,
+			FailCause:    evidence.failCause(now),
 		}
 		if evidence.dnsFailureOnly() {
 			failed.DnsFailureCount = state.DnsFailureCount + 1
@@ -836,6 +867,7 @@ func nextProviderIntentCheckState(
 			AppVersion:   state.AppVersion,
 			AddressGroup: state.AddressGroup,
 			ConnectGroup: state.ConnectGroup,
+			FailCause:    evidence.failCause(now),
 		}, providerIntentEventRecheckFailed, true
 	default:
 		next := *state
