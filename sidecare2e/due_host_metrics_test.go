@@ -282,7 +282,7 @@ func TestE2eDueHostMetrics(t *testing.T) {
 	settings.Timeout = 3 * time.Minute
 	runDueHostWorld(t, settings, func(t testing.TB, ctx context.Context, world *dueHostWorld) {
 		laptop := world.hosts["laptop"]
-		app := newDueHostView(t, "laptop", laptop.openDesk(ctx, t, "metrics").app)
+		app := newDueDeskView(t, "laptop", laptop.openDesk(ctx, t, "metrics"))
 		agentId, err := app.view.NewAgent(`{"name":"dana-metrics","model":"local-scripted-off"}`)
 		if err != nil {
 			t.Fatal(err)

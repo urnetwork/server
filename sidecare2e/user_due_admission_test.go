@@ -352,7 +352,7 @@ func TestE2eUserDue23(t *testing.T) {
 			sample.Volumes[0].Free = max(0, self.free-held)
 		})
 		desk := self.laptop.openDesk(ctx, t, "due23")
-		self.app = newDueHostView(t, "laptop", desk.app)
+		self.app = newDueDeskView(t, "laptop", desk)
 		self.app.registerKey(t)
 		desk.skipReview(ctx, t)
 		world.links.join(t, self.laptop.device.Sidecar())
@@ -814,7 +814,7 @@ func (self *due23Case) checkCopies(ctx context.Context, t testing.TB, private fu
 	}
 	// The run's end gives back the two copies that were never merged. Her
 	// laptop only shows the run, so Dana closes it on the depot.
-	depot := newDueHostView(t, "depot", self.depot.openDesk(ctx, t, "due23-depot").app)
+	depot := newDueDeskView(t, "depot", self.depot.openDesk(ctx, t, "due23-depot"))
 	if err := depot.view.Close(lead.Id().String()); err != nil {
 		t.Fatalf("close the writers' agent: %v", err)
 	}

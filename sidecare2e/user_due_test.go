@@ -2392,7 +2392,7 @@ func TestE2eUserDue16(t *testing.T) {
 	runDueHostWorld(t, settings, func(t testing.TB, ctx context.Context, world *dueHostWorld) {
 		laptop := world.hosts["laptop"]
 		desk := laptop.openDesk(ctx, t, "due16")
-		app := newDueHostView(t, "laptop", desk.app)
+		app := newDueDeskView(t, "laptop", desk)
 		app.registerKey(t)
 		world.links.join(t, laptop.device.Sidecar())
 		_, phone := world.openPhone(ctx, t)
@@ -2861,7 +2861,7 @@ func TestE2eUserDue17(t *testing.T) {
 			world.links.join(t, host.device.Sidecar())
 		}
 		desk := laptop.openDesk(ctx, t, "due17")
-		app := newDueHostView(t, "laptop", desk.app)
+		app := newDueDeskView(t, "laptop", desk)
 		app.registerKey(t)
 		desk.skipReview(ctx, t)
 
@@ -3282,7 +3282,7 @@ func TestE2eUserDue18(t *testing.T) {
 		})
 
 		desk := laptop.openDesk(ctx, t, "due18")
-		app := newDueHostView(t, "laptop", desk.app)
+		app := newDueDeskView(t, "laptop", desk)
 		app.registerKey(t)
 		desk.skipReview(ctx, t)
 		world.links.join(t, laptop.device.Sidecar())
@@ -3521,7 +3521,7 @@ func TestE2eUserDue18Helpers(t *testing.T) {
 		world.fundWrites(t)
 		laptop, build1 := world.hosts["laptop"], world.hosts["build1"]
 		desk := laptop.openDesk(ctx, t, "due18")
-		app := newDueHostView(t, "laptop", desk.app)
+		app := newDueDeskView(t, "laptop", desk)
 		app.registerKey(t)
 		desk.skipReview(ctx, t)
 		world.links.join(t, laptop.device.Sidecar())
@@ -3865,7 +3865,7 @@ func TestE2eUserDue19(t *testing.T) {
 		closing.Plant(world.privacy, "DUE-19 plan goal", dueScoutGoal)
 		desk := build1.openDesk(ctx, t, "due19")
 		desk.skipReview(ctx, t)
-		app := newDueHostView(t, "build1", desk.app)
+		app := newDueDeskView(t, "build1", desk)
 		app.registerKey(t)
 		app.openSessions(ctx, t, build2)
 		both := []*dueHostDevice{build1, build2}
@@ -4009,7 +4009,7 @@ func TestE2eUserDue20(t *testing.T) {
 		closing.Plant(world.privacy, "DUE-20 plan goal", dueScoutGoal)
 		desk := build1.openDesk(ctx, t, "due20")
 		desk.skipReview(ctx, t)
-		app := newDueHostView(t, "build1", desk.app)
+		app := newDueDeskView(t, "build1", desk)
 		app.registerKey(t)
 
 		design := func() *dueCapacityPlan {

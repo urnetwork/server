@@ -305,7 +305,7 @@ func TestE2eUserDue22(t *testing.T) {
 			sample.LastInput, sample.Load = world.started.Add(-time.Hour), .1
 		})
 		desk := self.laptop.openDesk(ctx, t, "due22")
-		self.app = newDueHostView(t, "laptop", desk.app)
+		self.app = newDueDeskView(t, "laptop", desk)
 		self.app.registerKey(t)
 		desk.skipReview(ctx, t)
 		self.app.forgetTasks(t)
@@ -680,7 +680,7 @@ func (self *due22Case) checkReturn(ctx context.Context, t testing.TB, private fu
 	t.Helper()
 	const name, back = "sam-desktop", "I am back at my desk"
 	desk := self.desktop.openDesk(ctx, t, "due22-desktop")
-	view := newDueHostView(t, "desktop", desk.app)
+	view := newDueDeskView(t, "desktop", desk)
 	view.registerKey(t)
 	known := map[string]bool{}
 	for _, workspace := range userWorkspaces(t, self.desktop.workspaces) {
