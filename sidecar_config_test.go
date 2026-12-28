@@ -649,9 +649,9 @@ func TestSidecarConfigIgnoresTheOwnStorageKey(t *testing.T) {
 		for _, value := range []string{"{enabled: true}", "{enabled: false}", "{}", "on", "[1, 2]", ""} {
 			func() {
 				sidecarConfigOwnStorageSaid.Store(false)
-				defer Testing_PushSidecarConfig("sidecar:\n  " + key + ": " + value + "\n  mail: {enabled: true}\n")()
+				defer Testing_PushSidecarConfig("sidecar:\n  " + key + ": " + value + "\n  push: {enabled: true}\n")()
 				config := CurrentSidecarConfig()
-				if !config.Switch("mail") {
+				if !config.Push() {
 					t.Errorf("%s: %s: the rest of the file does not hold", key, value)
 				}
 				if config.Switch(key) || slices.Contains(config.GatesFor(networkId), key) {
@@ -664,7 +664,7 @@ func TestSidecarConfigIgnoresTheOwnStorageKey(t *testing.T) {
 		}
 	}
 	sidecarConfigOwnStorageSaid.Store(false)
-	defer Testing_PushSidecarConfig("sidecar:\n  mail: {enabled: true}\n")()
+	defer Testing_PushSidecarConfig("sidecar:\n  push: {enabled: true}\n")()
 	if CurrentSidecarConfig(); sidecarConfigOwnStorageSaid.Load() {
 		t.Error("the log says that a key is ignored that the file does not name")
 	}
