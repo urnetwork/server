@@ -12620,23 +12620,30 @@ reason. Completed outcomes count the final returned list once, not each level
 read; a successful climb supplies no zero-band or empty-explanation event.
 The probe reads both outcome counters in one
 query at one instant, the explanations tagged `monitor_part="empty"`, and joins
-them on those labels. Two explanations take zeros out of the judgment. The
+them on those labels. Three explanations take zeros out of the judgment. The
 request's own: `filtered_destinations` and `intentional_zero` (every candidate
 was a destination the request excluded, and the standard window excludes there
 only the healthy exits it already holds, so the answer is a refill that found
-nothing new; or it asked for zero). `ExcludeClientIds` also carries the
-client's runtime removals of providers that failed it, so `filtered_client_ids`,
-`filtered_explicit_mixed` and `filtered_explicit` still count: such a zero can
-be a user left with nothing. `filtered_capability` counts too: the platform asks
-for modern exits on every lookup, also when the request didn't, so it can be our
-own proof of modern that failed. Target supply:
+nothing new; or it asked for zero). `filtered_capability` still counts: the
+platform asks for modern exits on every lookup, also when the request didn't,
+so it can be our own proof of modern that failed. The request's own exclusions
+of a narrow target: `filtered_client_ids` and `filtered_explicit_mixed` for a
+`city` or `region` target (`ExcludeClientIds`, alone or with
+`ExcludeDestinations`, removed every admitted provider the target had).
+`ExcludeClientIds` also carries the client's runtime removals of providers that
+failed it, so such a zero can be a user left with nothing, but a city or region
+holds few providers and one client can exclude them all: they warn (below) and
+never page. For a country, group, best-available, mixed or unknown target the
+same two reasons still count, and the schema-1 `filtered_explicit` still counts
+for every target, since it doesn't name the list that removed the candidates.
+Target supply:
 `cache_empty` for a `city` or `region` target (the score export published the
 target without an admitted provider, so it has connected source rows that fail
 the shared reliability, URL and hard-exclusion gates, or it lost its last
 provider within the cache ttl; most cities hold one or two providers), except a
 region whose country lost all of its supply (country supply, below). Explained
 zeros leave the denominator as well as the zero count, so the effective-empty
-PAGE and both small-list WARNs judge only the answers neither explains, and
+PAGE and both small-list WARNs judge only the answers none of them explains, and
 refill traffic cannot dilute a real platform empty below the ratio. A country,
 group, best-available, mixed or unknown target the export wrote empty still
 counts toward the PAGE unless a country's own admitted supply explains it
@@ -12650,7 +12657,8 @@ used them reports `zero_explanations=joined`. An explanation is clamped to the
 zeros it explains. An explained cohort's requests are evidence of its own
 recovery (recovery authority, below), never of another cohort's.
 Findings report `zero_explained_by_request`, `zero_explained_by_target_supply`,
-`zero_unexplained` and `considered_requests`.
+`zero_explained_by_own_exclusions`, `zero_unexplained` and
+`considered_requests`.
 
 `provider-count-target-supply-empty` is a nonpaging WARN: at least 50 completed
 ordinary requests in five minutes, at least half of them answered empty from a
@@ -12659,6 +12667,18 @@ visible without calling it a selection failure. The owner-approved producer
 policy now tries the region, then the country, for a published-empty city or
 region by default; `Strict` or `egress_index.location_fallback=false` preserves
 the exact target. This signal does not widen requests or change that policy.
+
+`provider-count-narrow-target-excluded` is a nonpaging WARN: the cohort would
+have met the effective-empty PAGE's own threshold if the cities and regions
+counted whose every provider the requests excluded, alone or together with
+countries without supply (country supply, below). One client that keeps asking
+for one city can raise it. It says that a user may be left without an exit, not
+that supply or selection failed: the location fallback climbs only from a target
+published without supply, never from one the request emptied. The metric names
+neither the target nor the number of clients, and it cannot tell a user's
+removal from a client's removal after a failure. When several caller countries
+warn together, look for the reason clients exclude providers in route success
+and provider health.
 
 The case that motivated this, Main 2026-10-25 04:15 UTC to 10-31: the chronic
 `any/location/au/quality` and `any/location/au/speed` PAGEs were about 21
