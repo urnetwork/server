@@ -775,7 +775,8 @@ func (self *userParStack) openTerminal(ctx context.Context, t testing.TB) {
 		t.Fatal(err)
 	}
 	// as ur daemon registers them
-	for _, method := range slices.Concat(daemon.HarnessMethods(), sidecar.ProgramDaemonMethods(daemon), sidecar.DaemonFileEditorMethods(daemon.Sidecars)) {
+	for _, method := range slices.Concat(daemon.HarnessMethods(), sidecar.ProgramDaemonMethods(daemon), sidecar.DaemonFileEditorMethods(daemon.Sidecars),
+		sidecar.DaemonApprovalsAppMethods()) {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}
