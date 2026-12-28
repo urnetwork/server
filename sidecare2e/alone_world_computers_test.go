@@ -43,7 +43,11 @@ const (
 	aloneComputersHost   = "cathedral.journeys.dev"
 	aloneComputersKey    = "journeys-computers-key"
 	aloneComputersImages = "registry.journeys.dev/ur-enclave-room"
-	aloneXWingByteCount  = 1216
+	// who gives out the harness that an import runs in (sidecar program_import_package.go pins its bytes), and the folder with
+	// its packages at the paths there, absolute: the run brings them
+	alonePackagesHost   = "registry.npmjs.org"
+	alonePackagesEnv    = "URNETWORK_ALONE_PACKAGES"
+	aloneXWingByteCount = 1216
 )
 
 // What becomes of a computer that was asked for.
@@ -89,16 +93,22 @@ type aloneComputers struct {
 func newAloneComputers(internet *aloneServices) *aloneComputers {
 	self := &aloneComputers{trustPath: internet.trustPath, does: map[sidecar.Id]string{}, createdBy: map[string]*aloneComputer{}}
 	internet.services[aloneComputersHost] = self
+	// without the folder no import's setup ends: its room is told that there is no such package
+	packages := http.NotFoundHandler()
+	if directory := os.Getenv(alonePackagesEnv); directory != "" {
+		packages = http.FileServer(http.Dir(directory))
+	}
+	internet.services[alonePackagesHost] = packages
 	return self
 }
 
-// Pins this seller's host and image, and its text as it stands since rooms are sold without evidence of their own.
+// Pins this seller's host and image, which takes imports, and its text as it stands since rooms are sold without evidence of their own.
 func (self *aloneComputers) policy(t testing.TB, document *sidecar.ComputePolicy, text *sidecar.ComputePolicyDisclosure) {
 	t.Helper()
 	image, payload := sha256.Sum256([]byte(aloneComputersImages)), sha256.Sum256([]byte("what boots of "+aloneComputersImages))
 	line, err := json.Marshal(&sidecar.EnclavePolicyLine{Cathedral: &sidecar.EnclaveCathedralPins{DedicatedHost: "journeys-host", AmdChipId: strings.Repeat("a1", 32),
 		RoomImages: []*sidecar.EnclaveRoomImagePin{{Version: "journeys-1", Sha256: hex.EncodeToString(image[:]), PayloadRootSha256: hex.EncodeToString(payload[:]),
-			ExpiresMs: time.Now().Add(365 * 24 * time.Hour).UnixMilli()}}}})
+			ExpiresMs: time.Now().Add(365 * 24 * time.Hour).UnixMilli(), Imports: &sidecar.EnclaveRoomImportsPin{Skills: []string{}}}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
