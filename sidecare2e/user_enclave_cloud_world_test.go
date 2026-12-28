@@ -54,6 +54,8 @@ const (
 	userEnc5AwsSmallNanoUsd = 86_400_000
 	userEnc5AwsLargeNanoUsd = 172_800_000
 	userEnc5AwsDiskNanoUsd  = 109_589
+	// a public address, by the hour
+	userEnc5AwsAddressNanoUsd = 5_000_000
 )
 
 // The code a cloud refusal carries, wherever its error or result passed through.
@@ -203,6 +205,7 @@ func (self *userEnc5Sam) configure(settings *sidecar.SidecarSettings) {
 			"m6a.large": userEnc5AwsSmallNanoUsd, "m6a.xlarge": userEnc5AwsLargeNanoUsd,
 		}},
 		DiskGibNanoUsdPerHour: map[string]int64{userEnc5AwsRegion: userEnc5AwsDiskNanoUsd},
+		AddressNanoUsdPerHour: map[string]int64{userEnc5AwsRegion: userEnc5AwsAddressNanoUsd},
 	}
 	cloud.ConsolePollInterval = 200 * time.Millisecond
 	cloud.SetTransportsForTest(self.gcp.Transport(), self.gcp.MtlsTransport, self.aws.Transport())

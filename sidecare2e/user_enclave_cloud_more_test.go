@@ -404,9 +404,13 @@ func TestE2eUserEnc5GooglePrice(t *testing.T) {
 			// a vCPU and its four GiB of memory; a plain machine pays no confidential fee
 			shape := size.vcpuCount * (sidecartest.FakeGcpCoreNanoUsd + 4*sidecartest.FakeGcpRamNanoUsd) * 730 / 1000
 			storage := sidecartest.FakeGcpDiskNanoUsd * (picked.Spec.DiskByteCount >> 30) * 730 / 1000
+			// the machine's own disk and its address cost too
+			google := sidecar.DefaultCloudGcpSettings()
+			boot, address := sidecartest.FakeGcpDiskNanoUsd*google.BootDiskGiB*730/1000, google.PriceAddressNanoUsdPerHour*730/1000
 			if picked.MachineType != size.machine || picked.Currency != "USD" || picked.ShapeMicros != shape || picked.DiskMicros != storage ||
-				picked.MonthlyMicros != shape+storage || storage == 0 || picked.PricedMillis == 0 {
-				t.Errorf("Google Cloud's price of a %s machine: %+v, want %d and %d micro-USD a month", size.shape, picked, shape, storage)
+				picked.BootDiskMicros != boot || picked.AddressMicros != address ||
+				picked.MonthlyMicros != shape+storage+boot+address || storage == 0 || picked.PricedMillis == 0 {
+				t.Errorf("Google Cloud's price of a %s machine: %+v, want %d, %d, %d and %d micro-USD a month", size.shape, picked, shape, storage, boot, address)
 			}
 		}
 		if made := sam.gcp.Resources(); len(made) != 0 {
