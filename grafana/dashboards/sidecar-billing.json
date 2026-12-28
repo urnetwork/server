@@ -173,7 +173,7 @@
     {"id": 20, "type": "row", "title": "Storage after a plan's end", "gridPos": {"h": 1, "w": 24, "x": 0, "y": 68}, "collapsed": false, "panels": []},
     {
       "id": 21, "type": "timeseries", "title": "Networks after their plan's end",
-      "description": "Networks that nothing pays for since their plan ended, by where their storage stands. New: not looked at yet. Empty: only settings are left. Kept: the deletion day is still to come. Held: the deletion waits for one of the reasons beside. Due: everyone was told and the day has come. Maximum by standing across workers’ most recent passes.",
+      "description": "Networks that nothing pays for since their plan ended, by where their storage stands. New: not looked at yet. Empty: only settings are left. Kept: the deletion day is still to come. Held: the deletion waits for one of the reasons beside. Moving: the storage is on its way to us or away. Due: everyone was told and the day has come. Deleting: the deletion has begun. Deleted: it is over, and only settings are left. Maximum by standing across workers’ most recent passes.",
       "gridPos": {"h": 8, "w": 12, "x": 0, "y": 69},
       "datasource": {"type": "prometheus", "uid": "warp-mimir"},
       "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
