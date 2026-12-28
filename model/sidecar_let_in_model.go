@@ -23,8 +23,10 @@ package model
 //	         here: it is first, or one of the same person's that was consented so let it in or confirmed it, or it came as
 //	         the first device of an invited member, or the log that api held says so. A park ends it, and one of the
 //	         person's own confirms it again. waited is no consent. api knows no recovery key, so what one let in has none
-//	limited  whether its admission, or the log that api held, has it read-only or paired: it never has consent. While neither
-//	         was handed in, as for one that a removal parked first, this isn't known, and a confirmation alone gives none
+//	limited  whether its admission, or the log that api held, has it read-only or paired: it has no consent meanwhile. While
+//	         neither was handed in, as for one that a removal parked first, this isn't known, and a confirmation alone gives
+//	         none. A paired device may be let in whole under the same id, and one that the store left on an island of its own
+//	         may be paired after it was whole, so the admission signed later says it (limited_n), whichever comes here first
 //	enclave  a person's agents' enclave that a consented device of theirs let in, until its end, for those pages alone and in
 //	         a table of its own (sidecar_enclave_let_in): it stands here for nothing else. What its signer's compromise
 //	         ends goes with the row
@@ -71,6 +73,16 @@ const (
 	// nobody handed it in before a removal parked it
 	sidecarLetInParked = "parked"
 )
+
+// Whether a row is limited once a statement about its device is in: the later of the two says it. At one position, or where
+// one of them has none, nothing orders them, and it is limited if either says so.
+const sidecarLetInLimitedSql = `(CASE
+	WHEN EXCLUDED.limited IS NULL THEN sidecar_let_in.limited
+	WHEN sidecar_let_in.limited IS NULL THEN EXCLUDED.limited
+	WHEN EXCLUDED.limited_n = 0 OR sidecar_let_in.limited_n = 0 OR EXCLUDED.limited_n = sidecar_let_in.limited_n THEN sidecar_let_in.limited OR EXCLUDED.limited
+	WHEN EXCLUDED.limited_n < sidecar_let_in.limited_n THEN sidecar_let_in.limited
+	ELSE EXCLUDED.limited
+END)`
 
 // Whether the device of a row counts, its identity aside: no removal parked it, or a later confirmation lifted that.
 const sidecarLetInStandsSql = `(sidecar_let_in.park_n = 0 OR sidecar_let_in.park_n < sidecar_let_in.confirm_n)`
@@ -230,7 +242,7 @@ func standSidecarByItselfInTx(ctx context.Context, tx server.PgTx, networkId ser
 		// nobody admitted the device that began the network, so nothing limits it
 		limited = new(false)
 	}
-	putSidecarLetInInTx(ctx, tx, networkId, caller.sidecarId, caller.ownerUserId, way, nil, letIn.Browser, way == sidecarLetInFirst, limited, now)
+	putSidecarLetInInTx(ctx, tx, networkId, caller.sidecarId, caller.ownerUserId, way, nil, letIn.Browser, way == sidecarLetInFirst, limited, 0, now)
 	return ""
 }
 
@@ -399,7 +411,7 @@ func letSidecarInInTx(ctx context.Context, tx server.PgTx, networkId server.Id, 
 		return ""
 	}
 	consented := !admission.Limited && (ownWord || admission.Invited && sidecarFirstOfPersonInTx(ctx, tx, networkId, subject))
-	putSidecarLetInInTx(ctx, tx, networkId, subject.sidecarId, subject.userId, sidecarLetInDevice, &caller.sidecarId, admission.Browser, consented, &admission.Limited, now)
+	putSidecarLetInInTx(ctx, tx, networkId, subject.sidecarId, subject.userId, sidecarLetInDevice, &caller.sidecarId, admission.Browser, consented, &admission.Limited, admission.At, now)
 	return ""
 }
 
@@ -684,25 +696,26 @@ func dropParkedPresenceKeysInTx(ctx context.Context, tx server.PgTx, networkId s
 
 // The first word on a device stands, but whether it is a browser is better known from the statement that let it in than from
 // itself. A word of its own person's that comes later adds their consent alone: a device hands its statements in again at every
-// start, and it may have been taken before its own consent was known here. One that says that the device is limited takes the
-// consent away, whichever comes first; limited is nil where nothing says whether it is.
-func putSidecarLetInInTx(ctx context.Context, tx server.PgTx, networkId server.Id, sidecarId server.Id, userId server.Id, way string, signerSidecarId *server.Id, browser bool, consented bool, limited *bool, now time.Time) {
+// start, and it may have been taken before its own consent was known here. limited is what the statement signed at position
+// limitedAt says, nil for one that doesn't: a device that is limited by the later one has no consent.
+func putSidecarLetInInTx(ctx context.Context, tx server.PgTx, networkId server.Id, sidecarId server.Id, userId server.Id, way string, signerSidecarId *server.Id, browser bool, consented bool, limited *bool, limitedAt uint64, now time.Time) {
 	server.RaisePgResult(tx.Exec(
 		ctx,
 		`
-			INSERT INTO sidecar_let_in (sidecar_id, network_id, user_id, way, signer_sidecar_id, browser, let_in_time, consented, limited)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+			INSERT INTO sidecar_let_in (sidecar_id, network_id, user_id, way, signer_sidecar_id, browser, let_in_time, consented, limited, limited_n)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 			ON CONFLICT (sidecar_id) DO UPDATE
 			SET
 				way = CASE WHEN sidecar_let_in.way = '`+sidecarLetInWaited+`' THEN EXCLUDED.way ELSE sidecar_let_in.way END,
 				signer_sidecar_id = CASE WHEN sidecar_let_in.way = '`+sidecarLetInWaited+`' THEN EXCLUDED.signer_sidecar_id ELSE sidecar_let_in.signer_sidecar_id END,
 				browser = CASE WHEN sidecar_let_in.way = '`+sidecarLetInWaited+`' THEN EXCLUDED.browser ELSE sidecar_let_in.browser END,
-				consented = (sidecar_let_in.consented OR EXCLUDED.consented) AND sidecar_let_in.limited IS NOT TRUE AND EXCLUDED.limited IS NOT TRUE,
-				limited = CASE WHEN sidecar_let_in.limited THEN true ELSE COALESCE(EXCLUDED.limited, sidecar_let_in.limited) END
+				consented = (sidecar_let_in.consented OR EXCLUDED.consented) AND `+sidecarLetInLimitedSql+` IS FALSE,
+				limited = `+sidecarLetInLimitedSql+`,
+				limited_n = GREATEST(sidecar_let_in.limited_n, EXCLUDED.limited_n)
 			WHERE
 				sidecar_let_in.way = '`+sidecarLetInWaited+`' OR
 				EXCLUDED.consented AND NOT sidecar_let_in.consented OR
-				EXCLUDED.limited IS DISTINCT FROM sidecar_let_in.limited
+				EXCLUDED.limited IS NOT NULL AND (EXCLUDED.limited IS DISTINCT FROM sidecar_let_in.limited OR sidecar_let_in.limited_n < EXCLUDED.limited_n)
 		`,
 		sidecarId,
 		networkId,
@@ -713,6 +726,7 @@ func putSidecarLetInInTx(ctx context.Context, tx server.PgTx, networkId server.I
 		now.UTC(),
 		consented,
 		limited,
+		int64(limitedAt),
 	))
 }
 
@@ -865,8 +879,8 @@ func seedSidecarLetInsInTx(ctx context.Context, tx server.PgTx, networkId server
 		tag := server.RaisePgResult(tx.Exec(
 			ctx,
 			`
-				INSERT INTO sidecar_let_in (sidecar_id, network_id, user_id, way, browser, let_in_time, confirm_n, consented, limited)
-				SELECT sidecar_identity.sidecar_id, sidecar_identity.network_id, network_client_owner.owner_user_id, $4, $5, $6, $7, $8, $9
+				INSERT INTO sidecar_let_in (sidecar_id, network_id, user_id, way, browser, let_in_time, confirm_n, consented, limited, limited_n)
+				SELECT sidecar_identity.sidecar_id, sidecar_identity.network_id, network_client_owner.owner_user_id, $4, $5, $6, $7, $8, $9, $10
 				FROM sidecar_identity
 				INNER JOIN sidecar_identity_binding ON sidecar_identity_binding.sidecar_id = sidecar_identity.sidecar_id
 				INNER JOIN network_client_owner ON network_client_owner.client_id = sidecar_identity_binding.client_id
@@ -881,7 +895,8 @@ func seedSidecarLetInsInTx(ctx context.Context, tx server.PgTx, networkId server
 					) AND
 					network_client_owner.owner_user_id IS NOT NULL
 				ON CONFLICT (sidecar_id) DO UPDATE
-				SET browser = EXCLUDED.browser, park_n = 0, confirm_n = EXCLUDED.confirm_n, confirm_signer_sidecar_id = NULL, consented = EXCLUDED.consented, limited = EXCLUDED.limited
+				SET browser = EXCLUDED.browser, park_n = 0, confirm_n = EXCLUDED.confirm_n, confirm_signer_sidecar_id = NULL, consented = EXCLUDED.consented,
+					limited = EXCLUDED.limited, limited_n = EXCLUDED.limited_n
 			`,
 			seed.sidecarId,
 			networkId,
@@ -892,6 +907,8 @@ func seedSidecarLetInsInTx(ctx context.Context, tx server.PgTx, networkId server
 			int64(at),
 			seed.consented && !seed.parked,
 			seed.limited,
+			// an admission at home is signed at the log's end or later
+			int64(max(at, 2)-1),
 		))
 		if tag.RowsAffected() == 0 || seed.parked {
 			continue
