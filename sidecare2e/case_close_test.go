@@ -405,6 +405,12 @@ func (self *caseClose) listenServices(t testing.TB) {
 		sidecartest.CaseSurpriseError, `pro\.yml (cannot be read|is NOT PRESENT)`, 0, 2); err != nil {
 		t.Fatal(err)
 	}
+	// said once a process too, where the environment's price list is the services' own small one: a world sets the limits of
+	// its plans itself
+	if err := surprises.Expect("the private environment's price list has no part for the sidecar, which server logs as it first reads one",
+		sidecartest.CaseSurpriseError, `\[pro\]pro\.yml (has no [a-z_.]+ block\.|[a-z_.]+ is unusable \(<nil>\)\.)`, 0, 16); err != nil {
+		t.Fatal(err)
+	}
 	// said at each network's grant, so as often as the case signs one up or creates a paid one
 	if err := surprises.Expect("the private environment has no pro.yml, so a network's data cycle has no amount to grant",
 		sidecartest.CaseSurpriseError, `no (Pro )?data amount configured `, 0, 64); err != nil {
