@@ -351,6 +351,7 @@ func (self *userGatewayCli) converseSized(ctx context.Context, size *pty.Winsize
 		}
 	}
 	err = cmd.Wait()
+	casePrinted(cmd, output.String())
 	if 0 < len(answers) {
 		problems = append(problems, fmt.Errorf("ur %v never asked %q", args, answers[0].question))
 	}

@@ -218,7 +218,9 @@ func (self *userHstr10Nights) page(t testing.TB) *sidecar.ProgramPage {
 func (self *userHstr10Nights) ur(ctx context.Context, t testing.TB, args ...string) string {
 	t.Helper()
 	cli := self.desk.laptop.cli
-	output, err := cli.command(ctx, cli.executable, args...).CombinedOutput()
+	command := cli.command(ctx, cli.executable, args...)
+	output, err := command.CombinedOutput()
+	casePrinted(command, string(output))
 	if err != nil {
 		t.Fatalf("ur %s: %v\n%s", strings.Join(args, " "), err, output)
 	}

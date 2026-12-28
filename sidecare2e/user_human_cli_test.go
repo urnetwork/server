@@ -76,6 +76,7 @@ func userHumanTerminalWith(t testing.TB, cmd *exec.Cmd, started func(), prompts 
 		}
 	}
 	err = cmd.Wait()
+	casePrinted(cmd, shown.String())
 	if err == nil && len(prompts) != 0 {
 		err = fmt.Errorf("the command never asked %q", prompts[0].prompt)
 	}

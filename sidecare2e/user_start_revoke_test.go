@@ -624,7 +624,7 @@ func (self *userRevokeCli) command(ctx context.Context, arguments ...string) *ex
 	command := exec.CommandContext(ctx, self.binary, arguments...)
 	command.Dir = self.dir
 	command.Env = []string{"HOME=" + self.dir, "XDG_RUNTIME_DIR=" + self.dir, "XDG_CONFIG_HOME=" + self.dir, "XDG_STATE_HOME=" + self.dir, "UR_INSTANCE=revoke", "TERM=dumb"}
-	return command
+	return caseTyped(command)
 }
 
 // A real terminal gives the person's answer only after the exact lost device
@@ -665,6 +665,7 @@ func (self *userRevokeCli) terminal(ctx context.Context, t testing.TB, deviceId 
 			break
 		}
 	}
+	casePrinted(command, output.String())
 	if err := command.Wait(); err != nil || !answered {
 		t.Fatalf("the native revoke did not finish the terminal preview: %v\n%s", err, output.String())
 	}

@@ -461,6 +461,7 @@ func (self *userToolDesk) run(ctx context.Context, args ...string) (string, stri
 	var output, errorOutput bytes.Buffer
 	command.Stdout, command.Stderr = &output, &errorOutput
 	err := command.Run()
+	casePrinted(command, output.String()+errorOutput.String())
 	if self.printed != nil {
 		// a terminal shows what was typed, too
 		self.printed("$ ur " + strings.Join(args, " ") + "\n" + output.String() + errorOutput.String())

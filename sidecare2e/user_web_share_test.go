@@ -669,7 +669,7 @@ func (self *userShareDaemon) runCli(ctx context.Context, t testing.TB, binary st
 		"XDG_STATE_HOME=" + self.dir, "XDG_CONFIG_HOME=" + filepath.Join(self.dir, "config"), "UR_INSTANCE=" + userShareDaemonInstance,
 	}
 	process.Stdin = bytes.NewReader(input)
-	output, err := process.Output()
+	output, err := caseTyped(process).Output()
 	if err != nil {
 		clear(output)
 		t.Fatalf("ur share %s failed against the fixture daemon: %v", command, err)

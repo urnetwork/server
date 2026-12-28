@@ -71,6 +71,7 @@ func answerUserCliTerminal(t testing.TB, cmd *exec.Cmd, text, prompt, answer str
 	}
 
 	err = cmd.Wait()
+	casePrinted(cmd, transcript.String()+output.String())
 	if !replied {
 		t.Fatalf("the CLI exited before displaying the expected prompt: %v\n%s%s", err, transcript.String(), output.String())
 	}
@@ -92,5 +93,7 @@ func runUserCliWithoutTty(cmd *exec.Cmd) ([]byte, error) {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
 	cmd.SysProcAttr.Setsid = true
-	return cmd.CombinedOutput()
+	output, err := cmd.CombinedOutput()
+	casePrinted(cmd, string(output))
+	return output, err
 }

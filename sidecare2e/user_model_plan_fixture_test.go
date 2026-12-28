@@ -845,6 +845,7 @@ func (self *userGatewayCli) planConverse(t testing.TB, ctx context.Context, step
 		}
 	}
 	err = cmd.Wait()
+	casePrinted(cmd, transcript.String())
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {
 		t.Fatalf("wait for ur %v: %v", args, err)

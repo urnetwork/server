@@ -89,6 +89,8 @@ func (self *parTerminal) follow() {
 		self.changed = make(chan struct{})
 		self.stateLock.Unlock()
 		if err != nil {
+			// nothing writes to it any more
+			casePrinted(self.cmd, self.output.String())
 			return
 		}
 	}

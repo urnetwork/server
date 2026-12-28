@@ -1037,6 +1037,7 @@ func (self *userVariantTerminal) read() {
 				self.waitErr = err
 			}
 			self.stateLock.Unlock()
+			casePrinted(self.command, self.screen())
 			self.waitErr = errors.Join(self.waitErr, self.command.Wait())
 			self.file.Close()
 			return

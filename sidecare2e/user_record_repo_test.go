@@ -160,13 +160,15 @@ func (self *userRec4) command(ctx context.Context, dir string, arguments ...stri
 	command := exec.CommandContext(ctx, self.git, arguments...)
 	command.Dir = dir
 	command.Env = append(slices.Clone(self.laptop.env), "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0")
-	return command
+	return caseTyped(command)
 }
 
 // Runs Git in dir, and answers what it printed.
 func (self *userRec4) gitAt(ctx context.Context, t testing.TB, dir string, arguments ...string) string {
 	t.Helper()
-	output, err := self.command(ctx, dir, arguments...).CombinedOutput()
+	command := self.command(ctx, dir, arguments...)
+	output, err := command.CombinedOutput()
+	casePrinted(command, string(output))
 	if err != nil {
 		t.Fatalf("git %s: %v\n%s\n%s", strings.Join(arguments, " "), err, output, self.recentCalls(self.laptop.Name))
 	}

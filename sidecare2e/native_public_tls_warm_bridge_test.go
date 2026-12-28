@@ -375,11 +375,13 @@ func (self *s5NativeUr) command(ctx context.Context, args ...string) *exec.Cmd {
 	cmd.Env = self.env
 	cmd.Dir = self.dir
 	cmd.WaitDelay = 10 * time.Second
-	return cmd
+	return caseTyped(cmd)
 }
 
 func (self *s5NativeUr) run(ctx context.Context, args ...string) (string, error) {
-	output, err := self.command(ctx, args...).CombinedOutput()
+	command := self.command(ctx, args...)
+	output, err := command.CombinedOutput()
+	casePrinted(command, string(output))
 	if err != nil {
 		return string(output), fmt.Errorf("%s: %w", strings.TrimSpace(string(output)), err)
 	}
