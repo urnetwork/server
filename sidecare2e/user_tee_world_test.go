@@ -197,6 +197,9 @@ type userTeeWorldArgs struct {
 	CacheLifetime time.Duration
 	// The signed policy's 95th percentile first token of the model.
 	FirstTokenP95 time.Duration
+	// Whether the policy says of its direct provider and its enclaves what a production policy must while their external
+	// audits are pending, for a case whose next policies the production pipeline builds.
+	PendingAudits bool
 	// Whether a machine's first token takes its time on the wall clock, for runs that overlap: the shared clock, moved
 	// for one, would slow the others.
 	FirstTokenWaits bool
@@ -810,6 +813,14 @@ func (self *userTeeWorld) publishPolicy(adjust func(*sidecar.ComputePolicy)) {
 			}},
 		}
 	}
+	if self.args.PendingAudits {
+		for _, disclosure := range policy.Disclosures {
+			if line := userTeePendingAuditLine(policy, disclosure.Id); line != "" {
+				english := disclosure.English()
+				english.Exposed = append(slices.Clone(english.Exposed), line)
+			}
+		}
+	}
 	if adjust != nil {
 		adjust(policy)
 	}
@@ -818,6 +829,21 @@ func (self *userTeeWorld) publishPolicy(adjust func(*sidecar.ComputePolicy)) {
 		self.t.Fatal(err)
 	}
 	self.publishSigned(signed)
+}
+
+// The line on its pending audit that the disclosure id of policy's direct provider or of an enclave carries, or "" for
+// any other: a provider with a TEE has the published text, which says its own.
+func userTeePendingAuditLine(policy *sidecar.ComputePolicy, id string) string {
+	family, slug, _ := strings.Cut(id, ":")
+	switch sidecar.ComputeDisclosureFamily(family) {
+	case sidecar.ComputeDisclosureFamilyInference:
+		if policy.DirectProvider(slug) != nil {
+			return sidecar.ComputePolicyDirectAuditLine
+		}
+	case sidecar.ComputeDisclosureFamilyEnclave:
+		return sidecar.ComputePolicyEnclaveAuditLine
+	}
+	return ""
 }
 
 // Publishes signed, the next version, as the api's block serves it.

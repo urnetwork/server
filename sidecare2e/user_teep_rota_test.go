@@ -37,6 +37,7 @@ func userTeepArgs(args *userTeeWorldArgs, says ...string) *userTeeWorldArgs {
 		leaveUserTeeChecks(closing, userTeeRecorded)
 		closing.Screens().Says(userTeeLaptop, userTeeView, says...)
 	}
+	args.PendingAudits = true
 	args.Broker = func(settings *computeservice.ComputeEngineSettings) {
 		settings.Providers.StatusMaxAge, settings.Broker.CatalogCacheMaxAge = 0, 0
 	}
