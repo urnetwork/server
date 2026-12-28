@@ -552,10 +552,20 @@ func TestConfigLogSequencesRepoPrefixRulesAsReadersJudgeThem(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := gate.ApplyRun(read.Entries, sidecar.ConfigRowsOnlySource(func(networkId sidecar.Id, rowsSha256 []byte) ([]byte, error) {
+		rowsSource := sidecar.ConfigRowsOnlySource(func(networkId sidecar.Id, rowsSha256 []byte) ([]byte, error) {
 			return configLogGetRows(ctx, cluster, networkId, rowsSha256)
-		})); err != nil {
-			t.Fatal(err)
+		})
+		// a read answers a page at most, and a log with every set of the limit is longer than one
+		for {
+			if _, err := gate.ApplyRun(read.Entries, rowsSource); err != nil {
+				t.Fatal(err)
+			}
+			if !read.More {
+				break
+			}
+			if read, err = sequencer.Read(ctx, networkId, read.Tip.GetVersion()); err != nil {
+				t.Fatal(err)
+			}
 		}
 		acl, err := gate.State().Acl()
 		if err != nil {

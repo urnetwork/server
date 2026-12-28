@@ -31,7 +31,8 @@ package controller
 //	                                       promotions lapsed (ComputeReverseLot), also where a refund had reversed the
 //	                                       lot before; an inquiry takes no funds and reverses nothing
 //	                                       of a pay-as-you-go invoice, which no lot is named for: the blocks it billed
-//	                                       reversed the same way (paygoReversed); a Team's goes on to its own handlers
+//	                                       reversed the same way (paygoReversed), at the invoice's own event where that
+//	                                       one comes later (paygoWentBackBefore); a Team's goes on to its own handlers
 //	charge.dispute.closed                  a dispute won alarms for a person's review, who restores what it took
 //	refund.created, refund.updated, charge.refund.updated, charge.dispute.updated, charge.dispute.funds_reinstated
 //	                                       on a compute intent: acknowledged, charge.refunded and the dispute events
@@ -448,13 +449,19 @@ func (self *ComputeServerStripe) credit(ctx context.Context, client *stripe.Clie
 			return err
 		}
 	}
-	return self.wentBackBefore(ctx, client, intent)
+	return self.wentBackBefore(ctx, client, intent, func(kind string, object *computeStripeEventObject) error {
+		if kind == "charge.refunded" {
+			return self.refunded(ctx, object, intent.ID)
+		}
+		return self.disputed(ctx, object, intent.ID)
+	})
 }
 
-// What of intent's payment went back before its lot stood, whose own events found no lot to reverse: a chargeback, which
-// a refund of the same payment never hides (§9.11), then a refund in full. Asked at every delivery, not only the one that
-// credited the lot, since one that fails here is delivered again; a lot reversed already stays as it is.
-func (self *ComputeServerStripe) wentBackBefore(ctx context.Context, client *stripe.Client, intent *stripe.PaymentIntent) error {
+// What of intent's payment went back before the credit it paid for could be reversed, whose own events found nothing to
+// reverse: a chargeback, which a refund of the same payment never hides (§9.11), then a refund in full. reverse takes each
+// as its own event's type and object. Asked at every delivery, not only the first that finds the credit, since one that
+// fails here is delivered again; a lot reversed already stays as it is.
+func (self *ComputeServerStripe) wentBackBefore(ctx context.Context, client *stripe.Client, intent *stripe.PaymentIntent, reverse func(kind string, object *computeStripeEventObject) error) error {
 	charge := intent.LatestCharge
 	if charge == nil {
 		return nil
@@ -468,13 +475,13 @@ func (self *ComputeServerStripe) wentBackBefore(ctx context.Context, client *str
 				// the bank gave the money back
 				continue
 			}
-			if err := self.disputed(ctx, &computeStripeEventObject{Id: dispute.ID, Status: string(dispute.Status)}, intent.ID); err != nil {
+			if err := reverse("charge.dispute.created", &computeStripeEventObject{Id: dispute.ID, Status: string(dispute.Status)}); err != nil {
 				return err
 			}
 		}
 	}
 	if 0 < charge.Amount && charge.Amount <= charge.AmountRefunded {
-		return self.refunded(ctx, &computeStripeEventObject{Id: charge.ID, Amount: charge.Amount, AmountRefunded: charge.AmountRefunded}, intent.ID)
+		return reverse("charge.refunded", &computeStripeEventObject{Id: charge.ID, Amount: charge.Amount, AmountRefunded: charge.AmountRefunded})
 	}
 	return nil
 }
