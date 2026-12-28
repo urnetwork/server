@@ -683,6 +683,30 @@ func TestNetworkStorageMoveReports(t *testing.T) {
 	})
 }
 
+// Every device of the network is told to a device of its account holder, and to none in a Team: there the account is the
+// owner of record, and a credential that names it is a tagged server's (QD-1194), as this device's is once the network is
+// one.
+func TestNetworkStorageMoveDevicesAreNotToldInATeam(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		move := newLogMoveTest(t, ctx, "log-move-devices-team")
+		for _, team := range []bool{false, true} {
+			if team {
+				server.Tx(ctx, func(tx server.PgTx) {
+					server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_team (network_id) VALUES ($1)`, move.networkId))
+				})
+			}
+			result, err := NetworkStorageMoveGetDevices(move.clientSession)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if told := 0 < len(result.Devices); told == team {
+				t.Errorf("in a Team %t: the device is told of %+v", team, result.Devices)
+			}
+		}
+	})
+}
+
 // A removed device's unfinished move reads lost at once, for as long as the log names the device as a source: the act
 // that goes on without it ends the designation, and the page asks no more. Before the log is here nothing is asked.
 func TestNetworkStorageMoveOfARemovedDevice(t *testing.T) {
