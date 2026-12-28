@@ -763,6 +763,12 @@ func startS5PlatformProxyWithIngress(t testing.TB, world *World, settings *sidec
 			(&worldLb{block: world.Block(worldBlockComputeLedger)}).ServeHTTP(w, r)
 			return
 		}
+		r, err := withSupportsPort(listener, r)
+		if err != nil {
+			// the caller went away while it asked
+			http.Error(w, "local platform error", http.StatusBadGateway)
+			return
+		}
 		request, err := caseIngressRequest(w, r)
 		if err != nil {
 			t.Errorf("answer while the request is read: %v", err)
