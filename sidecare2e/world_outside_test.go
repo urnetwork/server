@@ -195,6 +195,10 @@ func newWorldOutside(t testing.TB, settings *WorldOutsideSettings) *worldOutside
 // a page's, a calendar's and a service's TLS verify by.
 func (self *worldOutside) trust(t testing.TB) {
 	t.Helper()
+	system, err := os.ReadFile(useUserProcessRoots(t))
+	if err != nil {
+		t.Fatal(err)
+	}
 	bundle := slices.Clone(self.authority.rootPem)
 	if path := os.Getenv(connect.ExtraRootCAFileEnv); path != "" {
 		existing, err := os.ReadFile(path)
@@ -208,7 +212,12 @@ func (self *worldOutside) trust(t testing.TB) {
 		t.Fatal(err)
 	}
 	t.Setenv(connect.ExtraRootCAFileEnv, path)
-	t.Setenv("SSL_CERT_FILE", path)
+	// for a program that the case starts, which reads its own
+	systemPath := filepath.Join(t.TempDir(), "system-roots.pem")
+	if err := os.WriteFile(systemPath, append(append(slices.Clone(bundle), '\n'), system...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SSL_CERT_FILE", systemPath)
 	roots, err := x509.SystemCertPool()
 	if err != nil {
 		t.Fatal(err)

@@ -79,6 +79,7 @@ tables:
       consented: api-5
       let_in_time: api-5
       limited: api-5
+      limited_n: api-5
       network_id: api-5
       park_n: api-5
       park_time: api-5

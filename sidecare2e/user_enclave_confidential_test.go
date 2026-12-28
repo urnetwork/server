@@ -344,7 +344,7 @@ func TestE2eUserEnc6Refused(t *testing.T) {
 }
 
 // Sam's network's store is on an enclave. He stops and deletes one after the store moved home, and the other only with
-// "delete the store too". Each act of his ends the machine's device first.
+// "delete the store too". Each of these ends the machine's device first; a stop of the one that has the store ends nothing.
 func TestE2eUserEnc6Store(t *testing.T) {
 	runUserEnc6(t, "ENC-6 store", fault.Fs145AppStore, &userEnc6End{
 		admitted: []string{"indexer 1", "second 1"}, made: []string{"indexer 1", "second 1"}, deleted: []string{"indexer 1", "second 1"},
@@ -356,15 +356,15 @@ func TestE2eUserEnc6Store(t *testing.T) {
 			"sidecar_admit by laptop", "indexer_set by laptop", "indexer_set by laptop", "indexer_set by desktop", "indexer_set by desktop",
 			"sidecar_revoke by laptop",
 		},
-		says: map[string][]string{"a delete": {sidecar.CloudCodeHoldsStore, "holds the network's store", "move it first"}, "a stop": {sidecar.CloudCodeHoldsStore}},
+		says: map[string][]string{"a delete": {sidecar.CloudCodeHoldsStore, "holds the network's store", "move it first"}},
 	})
 }
 
 // Sam moves his enclaves on Google Cloud to a newer image. A second machine boots it beside the first, which runs on with
 // the disk until his device checked and his network admitted the next; then the disk moves and the first is gone. A no
-// on his phone, another measurement and an enclave that holds the store each leave the first as it ran, and AWS's says
-// that it is not offered. The store's holder is updated as its refusal says: the store moves to the desktop, the enclave
-// updates, and the store moves back.
+// on his phone and another measurement, also on the enclave that holds the store, each leave the first as it ran, and AWS's
+// says that it is not offered. Then the store moves to the desktop, the enclave that held it updates, and the store moves
+// back.
 func TestE2eUserEnc6ImageUpdate(t *testing.T) {
 	runUserEnc6(t, "ENC-6 image update", fault.Fs145AppUpdate, &userEnc6End{
 		admitted: []string{"indexer 1", "indexer 2", "indexer 3", "agents 1", "agents 2", "agents on AWS 1"},
@@ -375,14 +375,14 @@ func TestE2eUserEnc6ImageUpdate(t *testing.T) {
 			"sidecar_admit by desktop", "sidecar_admit by laptop", "indexer_set by laptop", "sidecar_admit by laptop", "sidecar_admit by laptop",
 			// each move admits the next incarnation and ends the earlier one; the indexer's designation names the enclave
 			"sidecar_admit by laptop", "sidecar_revoke by laptop", "sidecar_admit by laptop", "sidecar_revoke by laptop",
-			// the store is put on the indexer, which then may not move
+			// the store is put on the indexer, whose next machine is refused
 			"indexer_set by desktop",
 			// it moves home and off the enclave, whose next incarnation is admitted, and then back
 			"indexer_set by desktop", "indexer_set by desktop",
 			"sidecar_admit by laptop", "sidecar_revoke by laptop",
 			"indexer_set by desktop", "indexer_set by desktop",
 		},
-		says: map[string][]string{"an update": {"newest image already", "Google Cloud alone", "move the store first"}, "a stop": {sidecar.CloudCodeHoldsStore}, "a machine being made": {sidecar.CloudCodeDenied, sidecar.CloudCodeEvidence}},
+		says: map[string][]string{"an update": {"newest image already", "Google Cloud alone"}, "a machine being made": {sidecar.CloudCodeDenied, sidecar.CloudCodeEvidence}},
 	})
 }
 

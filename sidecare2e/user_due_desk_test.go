@@ -511,11 +511,11 @@ func (self *dueDesk) knows(ctx context.Context, t testing.TB, models ...string) 
 // Puts a file of Dana's in the folder of the laptop's only agent.
 func (self *dueDesk) put(t testing.TB, path, text string) {
 	t.Helper()
-	folders, err := os.ReadDir(self.workspace)
-	if err != nil || len(folders) != 1 {
-		t.Fatalf("the laptop's agents have %d folders: %v", len(folders), err)
+	folder, err := userOneWorkspace(self.workspace)
+	if err != nil {
+		t.Fatalf("the laptop's agents have %v", err)
 	}
-	path = filepath.Join(self.workspace, folders[0].Name(), filepath.FromSlash(path))
+	path = filepath.Join(folder, filepath.FromSlash(path))
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -527,13 +527,9 @@ func (self *dueDesk) put(t testing.TB, path, text string) {
 // What the file at path reads in each agent's folder that has one.
 func (self *dueDesk) files(t testing.TB, path string) []string {
 	t.Helper()
-	folders, err := os.ReadDir(self.workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
 	texts := []string{}
-	for _, folder := range folders {
-		data, err := os.ReadFile(filepath.Join(self.workspace, folder.Name(), filepath.FromSlash(path)))
+	for _, folder := range userWorkspaces(t, self.workspace) {
+		data, err := os.ReadFile(filepath.Join(folder, filepath.FromSlash(path)))
 		if err == nil {
 			texts = append(texts, string(data))
 		} else if !errors.Is(err, fs.ErrNotExist) {

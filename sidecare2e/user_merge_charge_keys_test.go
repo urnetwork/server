@@ -166,11 +166,13 @@ func merge10CommunitySite(ctx context.Context, t testing.TB, world *mergeTlsWorl
 	return publisher.serve(ctx, t, publish, result, service), world.account(ctx, t, name, network.OwnerUserId, network.NetworkId)
 }
 
-// Takes away the head row api kept of owner's network, whose log is in their own store.
+// Has api keep nothing of the log of owner's network, as once its move home is done: the log is in their own store, and
+// no head row and no mark of api's says otherwise.
 func merge10ForgetHead(ctx context.Context, t testing.TB, owner *mergeTlsVisitor) {
 	t.Helper()
 	server.Tx(ctx, func(tx server.PgTx) {
 		server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_acl_head WHERE network_id = $1`, owner.networkId))
+		model.Testing_SetNetworkLogMovedInTx(ctx, tx, owner.networkId, server.NowUtc())
 	})
 	if local, headed, err := model.NetworkLogLocal(ctx, owner.networkId); err != nil || !local || headed {
 		t.Fatalf("%s's log is local %t, with a head row at api %t: %v", owner.name, local, headed, err)

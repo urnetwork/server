@@ -521,15 +521,7 @@ func (self *userOvrDesk) open(name, model string, tools ...string) sidecar.Harne
 func (self *userOvrDesk) workspaces() []string {
 	t := self.world.t
 	t.Helper()
-	entries, err := os.ReadDir(self.folders)
-	if err != nil {
-		t.Fatal(err)
-	}
-	folders := []string{}
-	for _, entry := range entries {
-		folders = append(folders, filepath.Join(self.folders, entry.Name()))
-	}
-	return folders
+	return userWorkspaces(t, self.folders)
 }
 
 // Ends an agent's session, which the next open of its name follows.

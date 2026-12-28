@@ -398,7 +398,7 @@ func admitUserBot5Page(ctx context.Context, t testing.TB, phone, page *sdk.Sidec
 		t.Fatal("the phone did not show the pending device and its matching safety number")
 	}
 	s12SdkResult(ctx, t, "approve Dana's compared second device on the phone", func(callback sdk.SidecarResultCallback) {
-		approvals.Decide(item.ApprovalId, sdk.SidecarDecisionApprove, callback)
+		userDecideShown(approvals, item, sdk.SidecarDecisionApprove, callback)
 	})
 	if _, err := core.ConfigFollower().WaitStanding(ctx); err != nil {
 		t.Fatalf("the phone-approved device did not follow Dana's signed Team: %v", err)
@@ -837,7 +837,7 @@ func approveUserBot5Change(ctx context.Context, t testing.TB, phone, page *sdk.S
 		t.Fatal("the two devices read different signed approvals")
 	}
 	s12SdkResult(ctx, t, "sign the shared rehearsal note approval in the browser representative", func(callback sdk.SidecarResultCallback) {
-		page.GetApprovals().Decide(pageItem.ApprovalId, sdk.SidecarDecisionApprove, callback)
+		userDecideShown(page.GetApprovals(), pageItem, sdk.SidecarDecisionApprove, callback)
 	})
 	if err := pageRecord.Flush(ctx); err != nil {
 		t.Fatal(err)
@@ -1043,7 +1043,7 @@ func approveUserBot5Management(ctx context.Context, t testing.TB, phone *sdk.Sid
 		t.Fatalf("Dana's phone did not show what Ben asks for: %+v", shown)
 	}
 	s12SdkResult(ctx, t, "let Ben manage the desktop's agents", func(callback sdk.SidecarResultCallback) {
-		phone.GetApprovals().Decide(shown.ApprovalId, sdk.SidecarDecisionApprove, callback)
+		userDecideShown(phone.GetApprovals(), shown, sdk.SidecarDecisionApprove, callback)
 	})
 	if err := record.Flush(ctx); err != nil {
 		t.Fatalf("publish Dana's decision: %v", err)

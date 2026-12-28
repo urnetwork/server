@@ -578,8 +578,7 @@ func (self *site6Sam) makeAddress(ctx context.Context, t testing.TB) {
 	said := create(false)
 	if _, rest, asked := strings.Cut(said, pending); asked {
 		approvalId, _, _ := strings.Cut(rest, " ")
-		id, err := sdk.ParseId(approvalId)
-		if err != nil {
+		if _, err := sdk.ParseId(approvalId); err != nil {
 			t.Fatalf("the laptop names no request in %q: %v", said, err)
 		}
 		app := self.world.Phone.app
@@ -588,9 +587,9 @@ func (self *site6Sam) makeAddress(ctx context.Context, t testing.TB) {
 				self.logRequest(t)
 			}
 		}()
-		awaitUserStart1Approval(ctx, t, app, approvalId)
+		item := awaitUserStart1Approval(ctx, t, app, approvalId)
 		userVariantResult(ctx, t, "approve the address", func(callback sdk.SidecarResultCallback) {
-			app.GetApprovals().Decide(id, sdk.SidecarDecisionApprove, callback)
+			userDecideShown(app.GetApprovals(), item, sdk.SidecarDecisionApprove, callback)
 		})
 		said = create(true)
 	}

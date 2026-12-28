@@ -15,7 +15,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -478,16 +477,7 @@ func (self *safeDesk) startDaemon(ctx context.Context, t testing.TB, executable 
 // The desktop app on Dana's laptop, signed in as she is and opened on her network at the laptop's daemon.
 func (self *safeDesk) openDesktop(ctx context.Context, t testing.TB, space *sdk.NetworkSpace) *sdk.Sidecar {
 	t.Helper()
-	api := space.GetApi()
-	previous := api.GetByJwt()
-	defer api.SetByJwt(previous)
-	api.SetByJwt(self.root)
-	signedIn, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{DeviceDescription: "Dana's laptop", DeviceSpec: "synthetic laptop"})
-	if err != nil || signedIn == nil || signedIn.Error != nil || signedIn.ByClientJwt == "" {
-		t.Fatalf("sign the desktop app in: %+v, %v", signedIn, err)
-	}
-	api.SetByJwt(signedIn.ByClientJwt)
-	app := api.OpenDesktopSidecar(nil)
+	app := openUserSignedInApi(ctx, t, space, self.root, "Dana's laptop", "synthetic laptop").OpenDesktopSidecar(nil)
 	if app == nil {
 		t.Fatalf("the signed-in desktop app does not open the laptop's daemon, whose device is %+v and enrolled as %+v",
 			self.laptop.Sidecar().Status(), self.laptop.Sidecar().Enrollment())
@@ -649,11 +639,7 @@ func (self *safeDesk) installCheck(ctx context.Context, t testing.TB) {
 	t.Cleanup(client.CloseIdleConnections)
 	pin := func(name string, data []byte) *sidecar.SafetyManifestFile {
 		t.Helper()
-		if !web.SetPage(safeDeskModelHost, "/"+name, &computetest.FakeWebPage{Body: data}) {
-			t.Fatalf("put the classifier's %s on the release server", name)
-		}
-		return &sidecar.SafetyManifestFile{Name: name, Url: "https://" + safeDeskModelHost + "/" + name,
-			ByteCount: int64(len(data)), Sha256: fmt.Sprintf("%x", sha256.Sum256(data))}
+		return serveSafetyModelFile(t, web, safeDeskModelHost, name, data)
 	}
 	vocabulary := []byte{}
 	for index, piece := range []string{"<unk>", "[CLS]", "[SEP]", "▁", safeDeskPlantedWord} {
@@ -688,6 +674,28 @@ func (self *safeDesk) installCheck(ctx context.Context, t testing.TB) {
 	self.check = check
 }
 
+// Has web's host answer for a file of the classifier as api does, by the file's SHA-256: its index, and its one chunk. The
+// manifest's pin of it.
+func serveSafetyModelFile(t testing.TB, web *computetest.FakeWeb, host string, name string, data []byte) *sidecar.SafetyManifestFile {
+	t.Helper()
+	settings := sidecar.DefaultInferSettings()
+	index, err := sidecar.InferModelIndexBuild(bytes.NewReader(data), settings.ModelChunkByteCount, settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settings.ModelChunkByteCount < int64(len(data)) {
+		t.Fatalf("the classifier's %s has more than one chunk", name)
+	}
+	path := "/compute/models/" + index.FileSha256()
+	for part, body := range map[string][]byte{"/index": index.Bytes(), "/chunks/0": data} {
+		if !web.SetPage(host, path+part, &computetest.FakeWebPage{Body: body}) {
+			t.Fatalf("no server for the classifier's %s", name)
+		}
+	}
+	return &sidecar.SafetyManifestFile{Name: name, Url: "https://publisher.example/" + name, ByteCount: int64(len(data)),
+		Sha256: index.FileSha256(), IndexSha256: index.IndexSha256()}
+}
+
 // Makes the desk's host score again, over the files on disk, which are verified afresh. The runtime goes away with its
 // store, so a test that took either away or changed a file puts both back here.
 func (self *safeDeskCheck) install(t testing.TB) {
@@ -712,7 +720,7 @@ func (self *safeDeskCheck) settle(ctx context.Context, t testing.TB, runId sidec
 func (self *safeDeskCheck) store(t testing.TB) *sidecar.SafetyModelStore {
 	t.Helper()
 	store, err := sidecar.NewSafetyModelStore(&sidecar.SafetyModelStoreArgs{
-		Manifest: self.manifest, ModelDirectory: self.directory, Transport: self.client.Transport,
+		Manifest: self.manifest, ModelDirectory: self.directory, ApiUrl: "https://" + safeDeskModelHost, Transport: self.client.Transport,
 		Device: func(context.Context) (*sidecar.InferDeviceCapabilities, error) {
 			return &sidecar.InferDeviceCapabilities{Platform: "ios/arm64", Class: sidecar.InferDeviceClassPhone}, nil
 		},
@@ -1274,12 +1282,10 @@ func (self *safeDesk) request(ctx context.Context, t testing.TB, wait *safeDeskW
 // what the laptop has applied stays unread there, which Decision answers as pending.
 func (self *safeDesk) decideOnPhone(ctx context.Context, t testing.TB, approvalId sidecar.Id, verdict string, request *sidecar.StoredApprovalRequest) {
 	t.Helper()
-	id, err := sdk.ParseId(approvalId.String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	approvals := self.phone.app.GetApprovals()
+	shown := awaitUserRecordApprovalItem(ctx, t, approvals, approvalId)
 	s12SdkResult(ctx, t, "sign Dana's decision on her phone", func(callback sdk.SidecarResultCallback) {
-		self.phone.app.GetApprovals().Decide(id, verdict, callback)
+		userDecideShown(approvals, shown, verdict, callback)
 	})
 	if err := self.phoneRecord.Flush(ctx); err != nil {
 		t.Fatal(err)

@@ -606,9 +606,11 @@ func TestE2eUserMerge14(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		reviewed, err := component.Review(ctx, &sidecar.ProgramShareArgs{ProgramId: program.Id}, true)
-		if err != nil || reviewed.Audience != "team" {
-			t.Fatalf("a share's sheet under team: %+v, %v", reviewed, err)
+		app := shares.app(ctx, t)
+		raw, err := app.ReviewShare(program.Id.String(), "")
+		reviewed := userReviewJson[sidecar.ProgramShareReview](t, raw, err)
+		if reviewed.Audience != "team" {
+			t.Fatalf("a share's sheet under team: %+v", reviewed)
 		}
 
 		// off answers 404 at the next request, then holds no listener and no address
@@ -617,10 +619,10 @@ func TestE2eUserMerge14(t *testing.T) {
 		for _, path := range []string{"", "/graph", "/program.agentx"} {
 			merge14Gone(ctx, t, teammate, shares.page+path)
 		}
-		if _, err := component.Review(ctx, &sidecar.ProgramShareArgs{ProgramId: program.Id}, true); !errors.Is(err, sidecar.ErrProgramsShareOff) {
+		if _, err := app.ReviewShare(program.Id.String(), ""); err == nil || !strings.Contains(err.Error(), sidecar.ErrProgramsShareOff.Error()) {
 			t.Fatalf("a new share's sheet under off: %v", err)
 		}
-		if _, err := component.Share(ctx, reviewed.ReviewId, true); !errors.Is(err, sidecar.ErrProgramsShareOff) {
+		if _, err := app.Share(reviewed.ReviewId); err == nil || !strings.Contains(err.Error(), sidecar.ErrProgramsShareOff.Error()) {
 			t.Fatalf("a share reviewed before off: %v", err)
 		}
 		shares.awaitWithdrawn(ctx, t)

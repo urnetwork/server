@@ -80,6 +80,14 @@ func (self *testLetInTeam) admission(signer *testRemoveSignedDevice, device *tes
 	return testRemoveSignedSign(self.t, signer.sidecarId, signer.identityKey, bridge.SignedType_SIGNED_SIDECAR_ADMIT, self.admit(device, member, capabilities))
 }
 
+// admission as signer signed it at position at of the log.
+func (self *testLetInTeam) admissionAt(signer *testRemoveSignedDevice, device *testRemoveSignedDevice, member *NetworkMember, capabilities uint32, at uint64) []byte {
+	self.t.Helper()
+	admit := self.admit(device, member, capabilities)
+	admit.Header.At = &bridge.AuthPin{Version: at, Chain: make([]byte, 32)}
+	return testRemoveSignedSign(self.t, signer.sidecarId, signer.identityKey, bridge.SignedType_SIGNED_SIDECAR_ADMIT, admit)
+}
+
 func (self *testLetInTeam) admit(device *testRemoveSignedDevice, member *NetworkMember, capabilities uint32) *protocol.SidecarAdmit {
 	return &protocol.SidecarAdmit{
 		Header: testRemoveSignedHeader(self.t, self.networkId), NetworkId: self.networkId.Bytes(), SidecarId: device.sidecarId.Bytes(),
@@ -726,7 +734,35 @@ func TestWhichDevicesServeTheirPersonsPages(t *testing.T) {
 		serve[late] = owner
 		self.wantServe("the admission of each handed in after", serve)
 		self.mustPost(laptop, &SidecarLetInArgs{Signed: self.admission(laptop, reader, owner, 0)})
-		self.wantServe("once limited, always", serve)
+		self.wantServe("limited, and an admission that doesn't say when it was signed", serve)
+		self.mustPost(laptop, &SidecarLetInArgs{Signed: self.admissionAt(laptop, reader, owner, 0, 7)})
+		self.wantServe("limited by one that doesn't say when it was signed", serve)
+
+		// paired, let in whole under the same id, left by the store and paired again: the one signed last counts, whichever
+		// comes here last
+		paired := uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_PAIRED)
+		joined := self.device(ownerSignIn)
+		for _, said := range []struct {
+			name         string
+			capabilities uint32
+			at           uint64
+			serves       bool
+		}{
+			{name: "paired", capabilities: paired, at: 7},
+			{name: "let in whole later", at: 8, serves: true},
+			{name: "the old pairing once more", capabilities: paired, at: 7, serves: true},
+			{name: "paired after the store left it", capabilities: paired, at: 10},
+			{name: "the old admission once more", at: 8},
+			{name: "both at one position", at: 10},
+			{name: "let in whole again", at: 12, serves: true},
+		} {
+			self.mustPost(laptop, &SidecarLetInArgs{Signed: self.admissionAt(laptop, joined, owner, said.capabilities, said.at)})
+			delete(serve, joined)
+			if said.serves {
+				serve[joined] = owner
+			}
+			self.wantServe(said.name, serve)
+		}
 
 		laptop.remove(t, laptop.sidecarRevoke(t, self.networkId, membersNew.sidecarId, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_REMOVED))
 		delete(serve, membersNew)

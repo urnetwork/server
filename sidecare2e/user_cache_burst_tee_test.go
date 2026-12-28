@@ -124,16 +124,21 @@ func (self *userCache9Program) scheduleOn(ctx context.Context, t testing.TB, des
 		t.Fatal(err)
 	}
 	approver = approver.ForHost(sidecar.ApprovalHostAppLocal)
+	requestSha256 := ""
 	awaitPassiveVaultT3(t, ctx, "the schedule's approval on Dana's phone", func(ctx context.Context) (bool, error) {
 		items, err := approver.Pending(ctx)
 		if err != nil {
 			return false, err
 		}
-		return slices.ContainsFunc(items, func(item *sidecar.SidecarRequestItem) bool {
+		index := slices.IndexFunc(items, func(item *sidecar.SidecarRequestItem) bool {
 			return item.ApprovalId == *pending.ApprovalId && item.Render != nil && item.Render.Whole()
-		}), nil
+		})
+		if 0 <= index {
+			requestSha256 = items[index].RequestSha256
+		}
+		return 0 <= index, nil
 	})
-	if err := approver.Decide(ctx, *pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove}, sidecar.SidecarActConfirmed, nil); err != nil {
+	if err := approver.Decide(ctx, *pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: requestSha256}, sidecar.SidecarActConfirmed, nil); err != nil {
 		t.Fatalf("Dana approves the schedule on her phone: %v", err)
 	}
 	answers, err := phone.Record()

@@ -551,7 +551,7 @@ func (self *userGateDesk) raiseBudget(agentId sidecar.Id, current, amount int64)
 	if index < 0 || items[index].Render == nil || items[index].Render.Summary != summary {
 		self.t.Fatalf("Dana's phone does not show the raise among %d requests", len(items))
 	}
-	if err := approver.Decide(self.ctx, *pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove}, sidecar.SidecarActConfirmed, nil); err != nil {
+	if err := approver.Decide(self.ctx, *pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: items[index].RequestSha256}, sidecar.SidecarActConfirmed, nil); err != nil {
 		self.t.Fatalf("approve the raise on the phone: %v", err)
 	}
 	record, err := self.phone.device.Sidecar().Record()

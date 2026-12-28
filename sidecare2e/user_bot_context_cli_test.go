@@ -26,7 +26,6 @@ const (
 	bot4CliAddress = "lighting@rehearsal.example"
 	bot4CliPrompt  = "Ask " + bot4CliAddress + " about " + bot4Phrase + "."
 	bot4CliAnswer  = "The lighting desk confirms the small room."
-	bot4CliPass    = "Dana's fixture laptop pass"
 )
 
 // The world stock ur reaches: the binary's own synthetic hosts, behind the fixture's private TLS ingress.
@@ -68,7 +67,7 @@ func bindUserBot4Laptop(ctx context.Context, t testing.TB, world *World, client 
 	if err := laptop.waitReady(ctx); err != nil {
 		t.Fatalf("Dana's laptop did not start: %v", err)
 	}
-	runUserStartSelectionTerminal(ctx, t, laptop, laptop.dir, "unlock", "pass: ", bot4CliPass)
+	unlockUserStartSelectionKeyFile(ctx, t, laptop, laptop.dir)
 	name, _, ok := model.GetNetworkAdminUserAuth(ctx, network.NetworkId)
 	if !ok {
 		t.Fatal("Dana's network has no owner")

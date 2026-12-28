@@ -446,11 +446,7 @@ func (self *userCacheFormsDevice) newAgent(t testing.TB, name string, model *use
 		t.Fatalf("start %s from the app: %v", name, err)
 	}
 	agent := userBotFileAgent(t, self.device.Sidecar(), idText)
-	entries, err := os.ReadDir(parent)
-	if err != nil || len(entries) != 1 {
-		t.Fatalf("%s has %d workspaces: %v", name, len(entries), err)
-	}
-	self.workspace = filepath.Join(parent, entries[0].Name())
+	self.workspace = userAgentWorkspace(t, self.device.Sidecar(), agent.Id())
 	for file, text := range files {
 		if err := os.WriteFile(filepath.Join(self.workspace, file), []byte(text), 0600); err != nil {
 			t.Fatal(err)

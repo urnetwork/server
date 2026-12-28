@@ -940,11 +940,16 @@ func (self *par15Laptop) schedule(t testing.TB, ctx context.Context) sidecar.Id 
 	if err := laptop.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
+	requestSha256 := ""
 	awaitPassiveVaultT3(t, ctx, "the schedule's request on Dana's phone", func(ctx context.Context) (bool, error) {
 		items, err := self.approvals.approvals.Pending(ctx)
-		return slices.ContainsFunc(items, func(item *sidecar.SidecarRequestItem) bool { return item.ApprovalId == *pending.ApprovalId }), err
+		index := slices.IndexFunc(items, func(item *sidecar.SidecarRequestItem) bool { return item.ApprovalId == *pending.ApprovalId })
+		if 0 <= index {
+			requestSha256 = items[index].RequestSha256
+		}
+		return 0 <= index, err
 	})
-	if err := self.approvals.approvals.Decide(ctx, *pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove}, sidecar.SidecarActConfirmed, nil); err != nil {
+	if err := self.approvals.approvals.Decide(ctx, *pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: requestSha256}, sidecar.SidecarActConfirmed, nil); err != nil {
 		t.Fatalf("approve the schedule on the phone: %v", err)
 	}
 	if err := phone.Flush(ctx); err != nil {

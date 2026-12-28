@@ -84,7 +84,7 @@ func TestE2eUserPay3PastZero(t *testing.T) {
 		agent := desk.newAgent(ctx, "lantern-keeper", "read", sidecar.HarnessToolMailList, sidecar.HarnessToolMailRead,
 			sidecar.WebFetchToolName, sidecar.WebSearchToolName)
 		// Dana puts her notes in the agent's own folder.
-		folder := checkUserBotFileWorkspace(t, filepath.Join(filepath.Dir(desk.cli.home), "work"), true)
+		folder := userAgentWorkspace(t, desk.device.Sidecar(), agent.Id())
 		if err := os.WriteFile(filepath.Join(folder, userPay3NotesFile), []byte(userPay3Notes+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}

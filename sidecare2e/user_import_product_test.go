@@ -161,8 +161,13 @@ func TestE2eUserImp4(t *testing.T) {
 				t.Errorf("a review with a setup of %s minutes:\n%s%s", minutes, output, errorOutput)
 			}
 		}
-		if review := world.review(ctx, t, probe.Repo, "--harness", "claude"); review.Reference.Fields.SetupMinutes != 20 {
+		review := world.review(ctx, t, probe.Repo, "--harness", "claude")
+		if review.Reference.Fields.SetupMinutes != 20 {
 			t.Errorf("the review's setup has %d minutes", review.Reference.Fields.SetupMinutes)
+		}
+		// setup's other download is named before she says yes, with its version, its host and its size
+		if download := "Setup downloads Claude Code 2.1.358 from registry.npmjs.org, 1 MB."; !slices.Contains(review.Notices, download) {
+			t.Errorf("the review does not say %q: %q", download, review.Notices)
 		}
 		// a setup that needs longer gets it on the review, and she signs it with the other values
 		const setupMinutes = 45

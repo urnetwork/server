@@ -266,7 +266,7 @@ func makeTier15Address(ctx context.Context, t testing.TB, app *sdk.Sidecar, loca
 			t.Fatalf("Sam is asked to approve %q, which does not name his address", asked.Text)
 		}
 		userVariantResult(ctx, t, "approve the address", func(callback sdk.SidecarResultCallback) {
-			app.GetApprovals().Decide(asked.ApprovalId, sdk.SidecarDecisionApprove, callback)
+			userDecideShown(app.GetApprovals(), asked, sdk.SidecarDecisionApprove, callback)
 		})
 	case answer := <-results:
 		t.Fatalf("the address was answered before Sam approved it: %v %+v", answer.Error, answer.Result)

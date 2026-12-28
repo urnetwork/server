@@ -256,7 +256,7 @@ func (self *userTeam5People) shareReport(ctx context.Context, t testing.TB) {
 	self.closing.Screens().Showed("ana's phone", "Cleo's request", string(asked))
 	self.closing.Screens().Says("ana's phone", "Cleo's request", userTeam5AccessReason)
 	s12SdkResult(ctx, t, "give Cleo the report on Ana's phone", func(callback sdk.SidecarResultCallback) {
-		approvals.Decide(item.ApprovalId, sdk.SidecarDecisionApprove, callback)
+		userDecideShown(approvals, item, sdk.SidecarDecisionApprove, callback)
 	})
 	// the grant is Cleo's, so each of her devices has it
 	for _, reader := range []struct {

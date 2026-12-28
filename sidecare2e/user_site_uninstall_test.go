@@ -40,6 +40,9 @@ var inst20Locales = []string{
 	"pt-PT", "ru", "sv", "sw", "th", "tr", "uk", "vi", "zh", "zh-HK",
 }
 
+// The guide's sections on taking ur out: of the coding tools, of a computer by either script, and what stays.
+var inst20Sections = []string{"uninstall", "uninstall-unix", "uninstall-windows", "data"}
+
 // What testdata/inst20/visit.mjs says a page showed.
 type inst20Part struct {
 	Status   int
@@ -77,8 +80,8 @@ type inst20Visit struct {
 	Locales map[string]*inst20Part
 }
 
-// Serves the staged ur.io (testdata/inst20/stage.sh) through its own Nginx rules, with the release's scripts and sums
-// where a promotion puts them, and answers its host and port.
+// Serves the staged ur.io (testdata/inst20/stage.sh) through its own Nginx rules, with the release's scripts and its
+// statement where its build puts them, and answers its host and port.
 func serveInst20Site(t *testing.T, site string, address string, files map[string][]byte) {
 	t.Helper()
 	server := &siteServer{Rules: site, Address: address, Pages: filepath.Join(site, "dist"), Files: files}
@@ -121,7 +124,7 @@ func visitInst20(t *testing.T, site string, variant string, address string) *ins
 	if variant == "headless" {
 		argv = append(argv, filepath.Join(site, "node_modules", "playwright", "index.mjs"), site1Input(t, "SIDECAR_CHROMIUM"))
 	}
-	asked, err := json.Marshal(map[string]any{"guide": inst20Guide, "scripts": []string{inst20Shell, inst20Power}, "pages": []string{"/install", "/cli"}, "locales": inst20Locales})
+	asked, err := json.Marshal(map[string]any{"guide": inst20Guide, "sections": inst20Sections, "scripts": []string{inst20Shell, inst20Power}, "pages": []string{"/install", "/cli"}, "locales": inst20Locales})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,21 +162,17 @@ func TestE2eUserInst20(t *testing.T) {
 			args.Files["uninstall.ps1"] = append(slices.Clone(power), extra...)
 		}))
 	}
-	older := add(releaseKitFirst, "# An older release's copy.\n")
+	add(releaseKitFirst, "# An older release's copy.\n")
 	newest := add(releaseKitSecond, "")
 	address := net.JoinHostPort(kit.Address, "8080")
 	files := map[string][]byte{
 		"app/uninstall.sh": newest.Files["uninstall.sh"], "app/uninstall.ps1": newest.Files["uninstall.ps1"],
 		"app/ur/latest.json": newest.Statement,
 	}
-	for _, release := range []*computetest.FakeRelease{older, newest} {
-		folder := "app/ur/" + release.Version + "/"
-		files[folder+"SHA256SUMS"], files[folder+"SHA256SUMS.sig"], files[folder+"SHA256SUMS.mldsa"] = release.Sums, release.RsaSignature, release.MldsaSignature
-	}
 	serveInst20Site(t, site, address, files)
 	visit := visitInst20(t, site, run.Variant, address)
 
-	// 1. The guide's Uninstall part.
+	// 1. The guide's sections on uninstalling.
 	guide := visit.Guide
 	if guide.Status != http.StatusOK || guide.Path != inst20Guide || !strings.HasPrefix(guide.Text, "Uninstall ") || (guide.Seen != nil && !*guide.Seen) {
 		t.Fatalf("the install guide shows no Uninstall part: %+v", guide)
@@ -190,7 +189,7 @@ func TestE2eUserInst20(t *testing.T) {
 	for _, link := range guide.Links {
 		links[link.Href] = link.Text
 	}
-	if !strings.Contains(links[inst20Shell], "uninstall.sh") || !strings.Contains(links[inst20Power], "uninstall.ps1") || !strings.Contains(links["#verify"], "signed sums") {
+	if !strings.Contains(links[inst20Shell], "uninstall.sh") || !strings.Contains(links[inst20Power], "uninstall.ps1") || !strings.Contains(links["#verify"], "check the copy") {
 		t.Fatalf("the guide links to its scripts and how to check them as %q", links)
 	}
 
@@ -214,7 +213,7 @@ func TestE2eUserInst20(t *testing.T) {
 	}
 
 	// 3. The visitor checks what the links answered against the newest release's signed sums.
-	requireInst20Sums(t, kit, address, visit)
+	requireInst20Sums(t, address, newest, visit)
 
 	// The Install page stays as it is, and the CLI page's install box has install.sh's line and then ur setup's.
 	for path, page := range visit.Pages {
@@ -222,7 +221,7 @@ func TestE2eUserInst20(t *testing.T) {
 			t.Fatalf("%s: status %d, and its text: %q", path, page.Status, page.Text)
 		}
 	}
-	if box := visit.Pages["/cli"].Box; box == nil || !slices.Equal(box.Commands, []string{"curl -fsSL https://ur.io/app/install.sh | sh ur setup"}) || strings.Contains(strings.ToLower(box.Text), "uninstall") {
+	if box := visit.Pages["/cli"].Box; box == nil || !slices.Equal(box.Commands, []string{"curl -fsSL https://ur.io/app/install.sh | sh", "ur setup"}) || strings.Contains(strings.ToLower(box.Text), "uninstall") {
 		t.Fatalf("the CLI page's install box shows %+v", box)
 	}
 	runInst20Commands(t, run, kit, newest, guide.Commands)
@@ -241,31 +240,24 @@ func TestE2eUserInst20(t *testing.T) {
 	run.Complete()
 }
 
-// Step 3 as the guide has it: the newest release's version from latest.json, its sums and their signature from ur.io,
-// ssh-keygen -Y verify under the published key, and the script's own SHA-256 against its line.
-func requireInst20Sums(t *testing.T, kit *releaseKit, address string, visit *inst20Visit) {
+// Step 3: ur.io names the newest release, and GitHub holds its sums and their SSH signature, which ssh-keygen -Y verify
+// finds good under the published key; the script's own SHA-256 is its line there.
+func requireInst20Sums(t *testing.T, address string, newest *computetest.FakeRelease, visit *inst20Visit) {
 	t.Helper()
-	fetch := func(path string) string {
-		response, body := getInst20(t, address, path)
-		if response.StatusCode != http.StatusOK {
-			t.Fatalf("ur.io answers %s with %s", path, response.Status)
-		}
-		return body
-	}
+	response, body := getInst20(t, address, "/app/ur/latest.json")
 	var statement struct {
 		Version string
 	}
-	if err := json.Unmarshal([]byte(fetch("/app/ur/latest.json")), &statement); err != nil || statement.Version != releaseKitSecond {
-		t.Fatalf("ur.io's newest release is %q, %v", statement.Version, err)
+	if err := json.Unmarshal([]byte(body), &statement); response.StatusCode != http.StatusOK || err != nil || statement.Version != newest.Version {
+		t.Fatalf("ur.io's newest release is %q, %s, %v", statement.Version, response.Status, err)
 	}
-	folder := "/app/ur/" + statement.Version + "/"
-	sums := fetch(folder + "SHA256SUMS")
+	sums := string(newest.Sums)
 	work := t.TempDir()
-	signers, signature := filepath.Join(work, "signers"), filepath.Join(work, "SHA256SUMS.sig")
-	site1Write(t, signers, []byte(kit.pair(t, 1).SignerLine()+"\n"))
-	site1Write(t, signature, []byte(fetch(folder+"SHA256SUMS.sig")))
+	signers, signature := filepath.Join(work, "signers"), filepath.Join(work, "SHA256SUMS.sshsig")
+	site1Write(t, signers, []byte(newest.Pair.SignerLine()+"\n"))
+	site1Write(t, signature, newest.Sshsig)
 	verify := func(sums string) (string, error) {
-		command := exec.CommandContext(t.Context(), "ssh-keygen", "-Y", "verify", "-f", signers, "-I", "ur-release", "-n", "ur-release", "-s", signature)
+		command := exec.CommandContext(t.Context(), "ssh-keygen", "-Y", "verify", "-f", signers, "-I", computetest.FakeInstallNamespace, "-n", computetest.FakeInstallNamespace, "-s", signature)
 		command.Stdin = strings.NewReader(sums)
 		output, err := command.CombinedOutput()
 		return string(output), err
@@ -341,8 +333,8 @@ func runInst20Commands(t *testing.T, run *userVariantRun, kit *releaseKit, relea
 			if saved, err := on.ReadFile(on.Home() + "/uninstall.sh"); err != nil || !bytes.Equal(saved, release.Files["uninstall.sh"]) {
 				t.Fatalf("the saved copy is not the newest release's: %d bytes, %v", len(saved), err)
 			}
-			// "check it against the signed sums", as the guide's own part says
-			do("for name in SHA256SUMS SHA256SUMS.sig SHA256SUMS.mldsa; do curl -fsSLO https://ur.io/app/ur/"+release.Version+"/$name || exit; done", 0)
+			// "check the copy", as the guide's own part says: the sums and every file whose name begins with theirs
+			do("for name in SHA256SUMS SHA256SUMS.sig SHA256SUMS.sigs SHA256SUMS.sshsig; do curl -fsSLO "+computetest.FakeReleaseArtifactUrl+"/v"+release.Version+"/$name || exit; done", 0)
 			if said := do("ur release verify .", 0); !regexp.MustCompile(`(?m)^.*uninstall\.sh.*\bgood\b|^.*\bgood\b.*uninstall\.sh`).MatchString(said) {
 				t.Fatalf("ur does not say that the saved copy is good:\n%s", said)
 			}

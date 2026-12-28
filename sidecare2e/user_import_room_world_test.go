@@ -149,6 +149,8 @@ type userImportRoomWorld struct {
 	sponsor  *enclaveSponsor
 	tee      *userModelTeePath
 	git      *computetest.FakeGitHost
+	// The package registries, nil until openRegistry.
+	registry *computetest.FakeRegistry
 	// Signs people in at the git host; nil without HostsRepository.
 	hostIssuer *computetest.FakeOauthIssuer
 	// What the git host had been asked when Dana's own checkout stood (publishRepository).
@@ -248,6 +250,9 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 					return self.git.DialContext(ctx, "tcp", net.JoinHostPort(host, "443"))
 				})
 			}
+		}
+		if settings.Product {
+			self.publishHarnesses(t)
 		}
 		self.openImports(ctx, t)
 		run(ctx, t, self)
@@ -952,7 +957,7 @@ func (self *userImportRoomWorld) decideOnPhone(ctx context.Context, id sidecar.I
 		}
 	}
 	answer := make(chan error, 1)
-	self.phone.app.GetApprovals().Decide(item.ApprovalId, verdict, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
+	userDecideShown(self.phone.app.GetApprovals(), item, verdict, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
 		if err == nil && (result == nil || !result.Ok) {
 			err = fmt.Errorf("the phone's decision: %+v", result)
 		}

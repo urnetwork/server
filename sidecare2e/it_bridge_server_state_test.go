@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/urnetwork/connect"
@@ -94,8 +95,10 @@ func itBridgeConnectedCounts(ctx context.Context, networkId server.Id) (sidecarC
 	return
 }
 
-// One relayed contract of a network as server holds it (§20.6): two marked clients of one network on a Network
-// contract, its grant reserved from the network's balances at CreateContract and debited from its close reports.
+// One contract between two marked clients of one network as server holds it (§20.6): a relayed one, its grant reserved
+// from the network's balances at CreateContract and debited from its close reports, or one that joined the stream of two
+// devices that asked for a direct way to each other, as a network's devices do unless it turns direct links off (owner
+// decisions 296 and 1593).
 type ItBridgeRelayedContract struct {
 	ContractId    server.Id
 	SourceId      server.Id
@@ -109,6 +112,8 @@ type ItBridgeRelayedContract struct {
 	// Each party's close report, by party, and the parties whose report is a checkpoint rather than a final close.
 	CloseReports      map[string]int64
 	CheckpointReports map[string]bool
+	// Whether the network pays for it: its grant was reserved from the network's balances.
+	Relayed bool
 	// Whether it rode a P2P stream, which counts nothing.
 	StreamBound bool
 	// What service_debit_journal holds under the contract's id on meter relay, summed over its balances' rows.
@@ -123,6 +128,11 @@ func (self *ItBridgeRelayedContract) SettledByteCount() int64 {
 	if self.StreamBound {
 		return 0
 	}
+	return self.CarriedByteCount()
+}
+
+// What the contract's ends say it carried, over the relay or directly, by the same rule.
+func (self *ItBridgeRelayedContract) CarriedByteCount() int64 {
 	source, sourceOk := self.CloseReports[model.ContractPartySource]
 	destination, destinationOk := self.CloseReports[model.ContractPartyDestination]
 	used := int64(0)
@@ -141,7 +151,14 @@ func (self *ItBridgeRelayedContract) SettledByteCount() int64 {
 // networkId's relayed contracts: every Network contract both of whose ends are clients of the network with the relayed
 // shape server's settle reads (payer_network_id the network, no escrow row, positive bytes, no companion origin), with
 // their close reports and the relay meter's journal rows under each.
-func itBridgeRelayedContracts(ctx context.Context, networkId server.Id) (contracts []*ItBridgeRelayedContract, returnErr error) {
+func itBridgeRelayedContracts(ctx context.Context, networkId server.Id) ([]*ItBridgeRelayedContract, error) {
+	contracts, err := itBridgeDeviceContracts(ctx, networkId)
+	return slices.DeleteFunc(contracts, func(contract *ItBridgeRelayedContract) bool { return !contract.Relayed }), err
+}
+
+// The contracts that networkId's devices reached each other over: its relayed ones, and those that joined a stream with
+// no grant reserved.
+func itBridgeDeviceContracts(ctx context.Context, networkId server.Id) (contracts []*ItBridgeRelayedContract, returnErr error) {
 	byId := map[server.Id]*ItBridgeRelayedContract{}
 	server.HandleError(func() {
 		server.Db(ctx, func(conn server.PgConn) {
@@ -156,10 +173,11 @@ func itBridgeRelayedContracts(ctx context.Context, networkId server.Id) (contrac
 						transfer_contract.create_time,
 						transfer_contract.open,
 						COALESCE(transfer_contract.outcome, ''),
-						transfer_contract.stream_id IS NOT NULL
+						transfer_contract.stream_id IS NOT NULL,
+						transfer_contract.payer_network_id IS NOT NULL
 					FROM transfer_contract
 					WHERE
-						transfer_contract.payer_network_id = $1 AND
+						(transfer_contract.payer_network_id = $1 OR transfer_contract.payer_network_id IS NULL AND transfer_contract.stream_id IS NOT NULL) AND
 						transfer_contract.source_network_id = $1 AND
 						transfer_contract.destination_network_id = $1 AND
 						transfer_contract.companion_contract_id IS NULL AND
@@ -174,7 +192,7 @@ func itBridgeRelayedContracts(ctx context.Context, networkId server.Id) (contrac
 					contract := &ItBridgeRelayedContract{CloseReports: map[string]int64{}, CheckpointReports: map[string]bool{}}
 					var transferByteCount model.ByteCount
 					server.Raise(result.Scan(&contract.ContractId, &contract.SourceId, &contract.DestinationId, &transferByteCount, &contract.CreateTime, &contract.Open,
-						&contract.Outcome, &contract.StreamBound))
+						&contract.Outcome, &contract.StreamBound, &contract.Relayed))
 					contract.TransferByteCount = int64(transferByteCount)
 					byId[contract.ContractId] = contract
 					contracts = append(contracts, contract)
@@ -186,7 +204,7 @@ func itBridgeRelayedContracts(ctx context.Context, networkId server.Id) (contrac
 					SELECT contract_close.contract_id, contract_close.party, contract_close.used_transfer_byte_count, contract_close.checkpoint
 					FROM contract_close
 					INNER JOIN transfer_contract ON transfer_contract.contract_id = contract_close.contract_id
-					WHERE transfer_contract.payer_network_id = $1
+					WHERE transfer_contract.source_network_id = $1 AND transfer_contract.destination_network_id = $1
 				`,
 				networkId,
 			)
@@ -503,6 +521,44 @@ func itBridgeShareContracts(ctx context.Context, networkId server.Id, peerNetwor
 		return nil, returnErr
 	}
 	return contracts, nil
+}
+
+// The contracts between networkId's own clients as one line for a failure's message, counted by what makes one relayed
+// (itBridgeRelayedContracts).
+func itBridgeOwnContracts(ctx context.Context, networkId server.Id) string {
+	shapes := []string{}
+	if r := server.HandleError(func() {
+		server.Db(ctx, func(conn server.PgConn) {
+			result, err := conn.Query(
+				ctx,
+				`
+					SELECT
+						payer_network_id IS NOT NULL,
+						companion_contract_id IS NOT NULL,
+						stream_id IS NOT NULL,
+						EXISTS (SELECT 1 FROM transfer_escrow WHERE transfer_escrow.contract_id = transfer_contract.contract_id),
+						open,
+						COUNT(*)
+					FROM transfer_contract
+					WHERE source_network_id = $1 AND destination_network_id = $1
+					GROUP BY 1, 2, 3, 4, 5
+					ORDER BY 6 DESC
+				`,
+				networkId,
+			)
+			server.WithPgResult(result, err, func() {
+				for result.Next() {
+					var payer, companion, stream, escrow, open bool
+					var count int
+					server.Raise(result.Scan(&payer, &companion, &stream, &escrow, &open, &count))
+					shapes = append(shapes, fmt.Sprintf("%d with payer %t, companion %t, stream %t, escrow %t, open %t", count, payer, companion, stream, escrow, open))
+				}
+			})
+		})
+	}); r != nil {
+		return "The contracts between its own clients did not read"
+	}
+	return fmt.Sprintf("The contracts between its own clients: %s", strings.Join(shapes, "; "))
 }
 
 // Applies every transfer debit escrow's settles journaled to the payers' balances and releases each one's reservation,

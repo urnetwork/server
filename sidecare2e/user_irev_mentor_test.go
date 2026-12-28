@@ -70,10 +70,8 @@ func runUserMentorReview(t testing.TB, ctx context.Context, stack *userBot7Stack
 	if err := view.SetReviewer(name, "", target, preview.Quote, true); err != nil {
 		t.Fatal(err)
 	}
-	before, err := os.ReadDir(workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
+	workspace = userWorkspaceParent(t, stack.app.Core())
+	before := userWorkspaces(t, workspace)
 	id, err := view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q,"mentor":%q,"tools":["read"]}`, name, irevWorker, irevMentor))
 	if err != nil {
 		t.Fatal(err)
@@ -84,17 +82,11 @@ func runUserMentorReview(t testing.TB, ctx context.Context, stack *userBot7Stack
 		}
 	}()
 	agent := userBotFileAgent(t, stack.app.Core(), id)
-	after, err := os.ReadDir(workspace)
+	opened, err := userOneWorkspace(workspace, before...)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("%s opened %v", name, err)
 	}
-	opened := slices.DeleteFunc(after, func(entry os.DirEntry) bool {
-		return slices.ContainsFunc(before, func(known os.DirEntry) bool { return known.Name() == entry.Name() })
-	})
-	if len(opened) != 1 || !opened[0].IsDir() {
-		t.Fatalf("%s opened %d workspaces", name, len(opened))
-	}
-	if err := os.WriteFile(filepath.Join(workspace, opened[0].Name(), irevSource), []byte(irevSourceText+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(opened, irevSource), []byte(irevSourceText+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 

@@ -98,8 +98,8 @@ func installUserRecordHarness(ctx, lifetime context.Context, t testing.TB, execu
 	cli := *harness.cli
 	cli.home = directory
 	cli.confirm(t, ctx, "write these changes", args...)
-	if !maps.Equal(want, snapshotUserRecordHarnessFiles(t, harness)) {
-		t.Fatalf("%s did not apply exactly the planned project and home edits", label)
+	if after := snapshotUserRecordHarnessFiles(t, harness); !maps.Equal(want, after) {
+		t.Fatalf("%s did not apply exactly the planned project and home edits:\n%s", label, userRecordHarnessDifferences(want, after))
 	}
 	if !strings.Contains(want[relayPath].bytes, "/usr/bin/false") || adapter == "claude" &&
 		!strings.Contains(want[hookPath].bytes, personal) || adapter == "codex" && !strings.Contains(want[relayPath].bytes, personal) {
@@ -192,6 +192,32 @@ func checkUserRecordHarnessRelay(t testing.TB, adapter, label, executable string
 type userRecordHarnessFile struct {
 	mode  fs.FileMode
 	bytes string
+}
+
+// Each file that is not as planned, with the first line that differs.
+func userRecordHarnessDifferences(want, got map[string]userRecordHarnessFile) string {
+	differences := &strings.Builder{}
+	paths := maps.Clone(want)
+	maps.Copy(paths, got)
+	for _, path := range slices.Sorted(maps.Keys(paths)) {
+		planned, isPlanned := want[path]
+		held, isHeld := got[path]
+		switch {
+		case planned == held && isPlanned == isHeld:
+		case !isPlanned:
+			fmt.Fprintf(differences, "%s, %s, is in no plan: %.300q\n", path, held.mode, held.bytes)
+		case !isHeld:
+			fmt.Fprintf(differences, "%s was not written\n", path)
+		default:
+			plannedLines, heldLines := strings.Split(planned.bytes, "\n"), strings.Split(held.bytes, "\n")
+			at := 0
+			for at < min(len(plannedLines), len(heldLines))-1 && plannedLines[at] == heldLines[at] {
+				at++
+			}
+			fmt.Fprintf(differences, "%s, %s for %s, line %d: %.300q, planned %.300q\n", path, held.mode, planned.mode, at+1, heldLines[at], plannedLines[at])
+		}
+	}
+	return differences.String()
 }
 
 // Captures the complete visible install footprint, including unrelated files.

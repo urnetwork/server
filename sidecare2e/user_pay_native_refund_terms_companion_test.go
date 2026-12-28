@@ -102,7 +102,7 @@ func checkPay2NativeRefundAndTerms(ctx context.Context, world *computeLedgerStri
 	if err := native.waitReady(ctx); err != nil {
 		t.Fatalf("start the stock payment daemon: %v", err)
 	}
-	runUserStartSelectionTerminal(ctx, t, native, profile.dir, "unlock", "pass: ", "pay2-fixture-passphrase")
+	unlockUserStartSelectionKeyFile(ctx, t, native, profile.dir)
 	binding := enrollUserStartSelectionNetwork(ctx, t, native, world.World, team.WorldNetwork, team.Owner.Root)
 	approveUserStartSelectionDevice(ctx, t, owner, binding, team.Owner.MemberId)
 	awaitUserStartSelectionNetworks(ctx, t, native, binding)

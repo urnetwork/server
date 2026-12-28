@@ -33,8 +33,8 @@ func TestE2eUserOpen10Site(t *testing.T) {
 
 		// Sharing changed nothing: the note opens again as it was, with nothing on its way out.
 		opened := self.page.OpenFile(ctx, t, "chat", self.notes.url+"/"+sitePageFilesNote, "")
-		if opened.Text != strings.ReplaceAll(note, "\r\n", "\n") || !opened.Editable || opened.Dirty || opened.Handoff || len(opened.Kept) != 0 {
-			t.Errorf("the shared note opened as %s, handed on %t with %d files", opened, opened.Handoff, len(opened.Kept))
+		if opened.Text != strings.ReplaceAll(note, "\r\n", "\n") || !opened.Editable || opened.Dirty || !opened.CanExport || len(opened.Kept) != 0 {
+			t.Errorf("the shared note opened as %s, with %d files handed on", opened, len(opened.Kept))
 		}
 		if held, _ := self.read(ctx, t, self.notes, sitePageFilesNote); held != note {
 			t.Errorf("the store holds the shared note as %q", held)
@@ -46,7 +46,7 @@ func TestE2eUserOpen10Site(t *testing.T) {
 		self.page.Files(ctx, t, "chat", "back")
 		opened = self.page.OpenFile(ctx, t, "chat", self.notes.url+"/"+sitePageFilesLog, "")
 		closing.Plant(closing.currentCapture(), "a line of the log", log)
-		closing.Screens().Showed("ur.io", "the log", opened.Revision.ReadOnly+"\n"+opened.Text[:min(len(opened.Text), 4*len(open10LogLine))])
+		closing.Screens().Showed("ur.io", "the log", opened.File.ReadOnly+"\n"+opened.Text[:min(len(opened.Text), 4*len(open10LogLine))])
 		closing.Screens().Says("ur.io", "the log", userOpenPastLimit, log)
 		self.page.Files(ctx, t, "chat", "back")
 		closing.finish(ctx, t)

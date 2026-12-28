@@ -205,13 +205,14 @@ func TestE2eSafe1FetchWithRecordedVerdict(t *testing.T) {
 		}
 		approver = approver.ForHost(sidecar.ApprovalHostAppLocal)
 		items, err := approver.Pending(ctx)
-		if err != nil || !slices.ContainsFunc(items, func(item *sidecar.SidecarRequestItem) bool {
+		index := slices.IndexFunc(items, func(item *sidecar.SidecarRequestItem) bool {
 			return item.ApprovalId == request.ApprovalId() && item.Channel == protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE &&
 				item.Render != nil && item.Render.Whole() && strings.Contains(item.Render.Meaning, url)
-		}) {
+		})
+		if err != nil || index < 0 {
 			t.Fatalf("the person's phone did not show the exact fetch for review: %v", err)
 		}
-		if err := approver.Decide(ctx, request.ApprovalId(), &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove},
+		if err := approver.Decide(ctx, request.ApprovalId(), &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: items[index].RequestSha256},
 			sidecar.SidecarActConfirmed, nil); err != nil {
 			t.Fatalf("the person approves the fetch on the phone: %v", err)
 		}
@@ -368,13 +369,7 @@ func installSafetyReviewClassifier(ctx context.Context, t testing.TB, device *si
 	t.Helper()
 	pin := func(name string, data []byte) *sidecar.SafetyManifestFile {
 		t.Helper()
-		path := "/safety-fixture/model/" + name
-		if !web.SetPage(safetyReviewHost, path, &computetest.FakeWebPage{Body: data}) {
-			t.Fatalf("install the classifier fixture file %s", name)
-		}
-		return &sidecar.SafetyManifestFile{
-			Name: name, Url: safetyReviewURL + path, ByteCount: int64(len(data)), Sha256: fmt.Sprintf("%x", sha256.Sum256(data)),
-		}
+		return serveSafetyModelFile(t, web, safetyReviewHost, name, data)
 	}
 	vocabulary := []byte{}
 	// One SentencePiece unigram vocabulary with a whitespace piece.
@@ -398,7 +393,7 @@ func installSafetyReviewClassifier(ctx context.Context, t testing.TB, device *si
 		}},
 	}
 	store, err := sidecar.NewSafetyModelStore(&sidecar.SafetyModelStoreArgs{
-		Manifest: manifest, ModelDirectory: t.TempDir(), Transport: client.Transport,
+		Manifest: manifest, ModelDirectory: t.TempDir(), ApiUrl: safetyReviewURL, Transport: client.Transport,
 		Device: func(context.Context) (*sidecar.InferDeviceCapabilities, error) {
 			return &sidecar.InferDeviceCapabilities{Platform: "ios/arm64", Class: sidecar.InferDeviceClassPhone}, nil
 		},

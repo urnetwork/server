@@ -7,6 +7,7 @@ package sidecare2e
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -224,25 +225,12 @@ type due22Case struct {
 // The only workspace of host that is not in known.
 func (self *due22Case) workspace(t testing.TB, host *dueHostDevice, known map[string]bool) string {
 	t.Helper()
-	entries, err := os.ReadDir(host.workspaces)
+	found, err := userOneWorkspace(host.workspaces, slices.Collect(maps.Keys(known))...)
 	if err != nil {
-		t.Fatal(err)
-	}
-	found := ""
-	for _, entry := range entries {
-		if known[entry.Name()] {
-			continue
-		}
-		if found != "" {
-			t.Fatalf("the %s made two workspaces, %s and %s", host.name, found, entry.Name())
-		}
-		found = entry.Name()
-	}
-	if found == "" {
-		t.Fatalf("the %s made no workspace", host.name)
+		t.Fatalf("the %s made %v", host.name, err)
 	}
 	known[found] = true
-	return filepath.Join(host.workspaces, found)
+	return found
 }
 
 // Write size bytes of notes to directory, in files rg reads whole.
@@ -317,7 +305,7 @@ func TestE2eUserDue22(t *testing.T) {
 			sample.LastInput, sample.Load = world.started.Add(-time.Hour), .1
 		})
 		desk := self.laptop.openDesk(ctx, t, "due22")
-		self.app = newDueHostView(t, "laptop", desk.app)
+		self.app = newDueDeskView(t, "laptop", desk)
 		self.app.registerKey(t)
 		desk.skipReview(ctx, t)
 		self.app.forgetTasks(t)
@@ -556,12 +544,8 @@ func (self *due22Case) checkHeavySteps(ctx context.Context, t testing.TB, hosts 
 func (self *due22Case) checkTargets(ctx context.Context, t testing.TB, private func(string) string) {
 	t.Helper()
 	known := map[string]bool{}
-	if entries, err := os.ReadDir(self.laptop.workspaces); err != nil {
-		t.Fatal(err)
-	} else {
-		for _, entry := range entries {
-			known[entry.Name()] = true
-		}
+	for _, workspace := range userWorkspaces(t, self.laptop.workspaces) {
+		known[workspace] = true
 	}
 	agentId, err := self.app.view.NewAgent(fmt.Sprintf(`{"name":"sam-targets","model":%q}`, computetest.ScriptedModelDefaultName))
 	if err != nil {
@@ -696,15 +680,11 @@ func (self *due22Case) checkReturn(ctx context.Context, t testing.TB, private fu
 	t.Helper()
 	const name, back = "sam-desktop", "I am back at my desk"
 	desk := self.desktop.openDesk(ctx, t, "due22-desktop")
-	view := newDueHostView(t, "desktop", desk.app)
+	view := newDueDeskView(t, "desktop", desk)
 	view.registerKey(t)
 	known := map[string]bool{}
-	entries, err := os.ReadDir(self.desktop.workspaces)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		known[entry.Name()] = true
+	for _, workspace := range userWorkspaces(t, self.desktop.workspaces) {
+		known[workspace] = true
 	}
 	const width = 2
 	searches := &dueCapacityTurn{}

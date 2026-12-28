@@ -80,8 +80,12 @@ func newComputeWorld(t testing.TB) *computeWorld {
 	if err != nil {
 		t.Fatal(err)
 	}
+	sellerEnv, err := newComputeSellerEnv(apiHost, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
 	previousEnv := operator.GlobalEnv()
-	operator.SetGlobalEnv(env)
+	operator.SetGlobalEnv(sellerEnv)
 	world.closes = append(world.closes, func() { operator.SetGlobalEnv(previousEnv) })
 
 	// The projection and its signed log must use wall time like T3's clients.

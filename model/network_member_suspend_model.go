@@ -456,10 +456,11 @@ func scheduleCloseSuspendedMemberContractsInTx(ctx context.Context, tx server.Pg
 	)
 }
 
-// Closes the open contracts of the member's untagged devices, as the network's
-// own suspension of a device does (network_acl_close_model.go), so what they
-// reach directly ends too. Nothing for a member who was brought back since: new
-// contracts are theirs again. A retry closes nothing twice.
+// Closes the open contracts of the member's untagged devices and of the hosted
+// proxies they opened, as the network's own suspension of a device does
+// (network_acl_close_model.go), so what they reach directly ends too. Nothing
+// for a member who was brought back since: new contracts are theirs again. A
+// retry closes nothing twice.
 func CloseSuspendedMemberContracts(args *CloseSuspendedMemberContractsArgs, clientSession *session.ClientSession) (*CloseSuspendedMemberContractsResult, error) {
 	ctx := clientSession.Ctx
 	closed := &CloseSuspendedMemberContractsResult{}
@@ -468,33 +469,11 @@ func CloseSuspendedMemberContracts(args *CloseSuspendedMemberContractsArgs, clie
 	}
 	clientIds := []server.Id{}
 	server.Db(ctx, func(conn server.PgConn) {
-		clientIds = clientIds[:0]
+		clientIds = nil
 		if !networkMemberSuspensionsWithQuery(ctx, conn, args.NetworkId)[args.MemberId].Any() {
 			return
 		}
-		result, err := conn.Query(
-			ctx,
-			`
-				SELECT network_client.client_id
-				FROM network_client_owner
-				INNER JOIN network_client ON network_client.client_id = network_client_owner.client_id
-				WHERE
-					network_client.network_id = $1 AND
-					network_client.active AND
-					network_client_owner.member_id = $2 AND
-					NOT network_client_owner.tagged
-				ORDER BY network_client.client_id
-			`,
-			args.NetworkId,
-			args.MemberId,
-		)
-		server.WithPgResult(result, err, func() {
-			for result.Next() {
-				var clientId server.Id
-				server.Raise(result.Scan(&clientId))
-				clientIds = append(clientIds, clientId)
-			}
-		})
+		clientIds = networkMemberClientIdsWithQuery(ctx, conn, args.NetworkId, args.MemberId, false)
 	})
 	for _, clientId := range clientIds {
 		contracts, err := CloseAclSubjectContracts(ctx, args.NetworkId, clientId)

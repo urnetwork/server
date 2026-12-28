@@ -1490,9 +1490,12 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 				}
 			} else if authClient.ProxyConfig != nil && clientSession.ByJwt.MemberId != nil && server.SidecarMg0Linked() {
 				// a team's hosted proxy names who opened it, since its session is
-				// its own: without it nobody in the team could end the proxy as
-				// theirs (HasOtherNetworkClients). It names no membership, so it
-				// makes nobody a seat in use (CountTeamSeatsInTx)
+				// its own: its host loads it as that person's membership
+				// (session.LoadByJwtFromClientId), it ends with that membership
+				// (networkMemberClientIdsWithQuery), and without it nobody in the
+				// team could end the proxy as theirs (HasOtherNetworkClients). It
+				// names no membership, so it makes nobody a seat in use
+				// (CountTeamSeatsInTx)
 				ownerUserId := clientSession.ByJwt.UserId
 				ownerRow = &clientOwnerInsert{ownerUserId: &ownerUserId}
 			}

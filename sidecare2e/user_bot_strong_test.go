@@ -102,18 +102,7 @@ type userBot8Sam struct {
 // an agent with one is opened as the app opens every agent, on the native spec.
 func (self *userBot8Sam) agent(ctx context.Context, t testing.TB, name string, turnCap int, files map[string]string) (sidecar.HarnessAgent, string) {
 	t.Helper()
-	folders := func() []string {
-		entries, err := os.ReadDir(self.workspaces)
-		if err != nil {
-			t.Fatal(err)
-		}
-		names := []string{}
-		for _, entry := range entries {
-			names = append(names, entry.Name())
-		}
-		return names
-	}
-	before := folders()
+	before := userWorkspaces(t, userWorkspaceParent(t, self.phone.Core()))
 	var agent sidecar.HarnessAgent
 	if turnCap == 0 {
 		agent = userBot8PhoneAgent(t, self.phone, self.view, name)
@@ -126,11 +115,10 @@ func (self *userBot8Sam) agent(ctx context.Context, t testing.TB, name string, t
 			t.Fatal(err)
 		}
 	}
-	opened := slices.DeleteFunc(folders(), func(name string) bool { return slices.Contains(before, name) })
-	if len(opened) != 1 {
-		t.Fatalf("%s opened %d folders", name, len(opened))
+	folder, err := userOneWorkspace(userWorkspaceParent(t, self.phone.Core()), before...)
+	if err != nil {
+		t.Fatalf("%s opened %v", name, err)
 	}
-	folder := filepath.Join(self.workspaces, opened[0])
 	for file, text := range files {
 		if err := os.WriteFile(filepath.Join(folder, file), []byte(text), 0o600); err != nil {
 			t.Fatal(err)

@@ -259,7 +259,7 @@ func checkDue26Questions(ctx context.Context, t testing.TB, home *due26Home, sto
 	}
 	unchanged("at the deadline")
 	s12SdkResult(ctx, t, "approve too late from the phone", func(callback sdk.SidecarResultCallback) {
-		approvals.Decide(approval.ApprovalId, sdk.SidecarDecisionApprove, callback)
+		userDecideShown(approvals, approval, sdk.SidecarDecisionApprove, callback)
 	})
 	if err := home.phoneRecord.Flush(ctx); err != nil {
 		t.Fatal(err)

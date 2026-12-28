@@ -443,13 +443,9 @@ func (self *userHumanDesk) schedule(ctx context.Context, t testing.TB, name, tas
 	}
 	userBot4Flush(ctx, t, self.dana.reader)
 	approvals := self.dana.phone.app.GetApprovals()
-	awaitUserRecordApprovalItem(ctx, t, approvals, *pending.ApprovalId)
-	approvalId, err := sdk.ParseId(pending.ApprovalId.String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	card := awaitUserRecordApprovalItem(ctx, t, approvals, *pending.ApprovalId)
 	s12SdkResult(ctx, t, "approve the schedule on Dana's phone", func(callback sdk.SidecarResultCallback) {
-		approvals.Decide(approvalId, sdk.SidecarDecisionApprove, callback)
+		userDecideShown(approvals, card, sdk.SidecarDecisionApprove, callback)
 	})
 	userRecoveryWait(ctx, t, "the approved schedule on the laptop", func() (bool, error) {
 		filed := readUserBotAgentsJson[sidecar.ProgramPageScheduleFiled](t, func() (string, error) { return app.Programs().Schedule(review.ReviewId) })

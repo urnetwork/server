@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -80,10 +81,11 @@ type siteVisit struct {
 		Links   []siteLink
 		Scripts []string
 		Dialog  string
-		// What the page signs in with after Sign in with Apple in its own window.
+		// What the page signs in with after Sign in with Apple, and what it asked Apple's page for.
 		Apple struct {
 			Type  string
 			Token string
+			Asked []map[string]string
 		}
 		// The policy of the page a step out of the web app loads.
 		Left string
@@ -171,7 +173,7 @@ func requireSiteOwnScripts(t testing.TB, name string, visited *siteVisited) {
 }
 
 // What a computer's browser and a phone's see before anyone signs in.
-func requireSiteVisit(t testing.TB, visit *siteVisit, pair *computetest.FakeReleasePair) {
+func requireSiteVisit(t testing.TB, visit *siteVisit) {
 	t.Helper()
 	for _, address := range siteOldAddresses {
 		for _, device := range []string{"computer", "phone"} {
@@ -184,20 +186,18 @@ func requireSiteVisit(t testing.TB, visit *siteVisit, pair *computetest.FakeRele
 	}
 
 	app := visit.App
-	for _, words := range []string{"Sign in or create an account to use URnetwork in your browser.", "Release key fingerprint:"} {
+	for _, words := range []string{"Sign in or create an account to use URnetwork in your browser.", "Install the ur command line"} {
 		if !strings.Contains(app.Text, words) {
 			t.Errorf("the web app does not say %q: %s", words, app.Text)
 		}
 	}
-	if want := []string{"curl -fsSL https://ur.io/app/install.sh | sh", pair.RsaFingerprint()}; !slices.Equal(app.Codes, want) {
-		t.Errorf("the web app shows %q, want the install command and the release key's fingerprint %q", app.Codes, want)
+	if want := []string{"curl -fsSL https://ur.io/app/install.sh | sh"}; !slices.Equal(app.Codes, want) {
+		t.Errorf("the web app shows %q, want the install command %q", app.Codes, want)
 	}
 	if !strings.Contains(app.Dialog, "Email or phone number") {
 		t.Errorf("signing in opens %q", app.Dialog)
 	}
-	if app.Apple.Type != "apple" || app.Apple.Token != "synthetic.apple.token" {
-		t.Errorf("Sign in with Apple's window handed the web app %+v", app.Apple)
-	}
+	requireSiteApple(t, app.Apple.Type, app.Apple.Token, app.Apple.Asked)
 
 	phone := visit.Phone
 	stores := []string{}
@@ -230,6 +230,34 @@ func requireSiteVisit(t testing.TB, visit *siteVisit, pair *computetest.FakeRele
 		if slices.Contains(sitePolicySources(visited.Policy, "frame-src"), sitePageKeyOrigin) {
 			requireSiteOwnScripts(t, name, visited)
 		}
+	}
+}
+
+// The web app opened Apple's own page once, for a token that comes back through the api, and signs in with that token.
+func requireSiteApple(t testing.TB, kind string, token string, asked []map[string]string) {
+	t.Helper()
+	if len(asked) != 1 {
+		t.Errorf("Sign in with Apple opened Apple's page %d times: %v", len(asked), asked)
+		return
+	}
+	opened := asked[0]
+	back, err := url.Parse(opened["redirect_uri"])
+	if err != nil || back.Scheme != "https" || back.Path != "/auth/apple/callback" || opened["response_mode"] != "form_post" ||
+		opened["response_type"] != "code id_token" || opened["client_id"] == "" || opened["state"] == "" || opened["nonce"] == "" {
+		t.Errorf("Sign in with Apple asks Apple's page for %v", opened)
+	}
+	claims := struct {
+		Sub   string
+		Nonce string
+	}{}
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		t.Errorf("Sign in with Apple handed the web app %q, %q", kind, token)
+		return
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil || json.Unmarshal(payload, &claims) != nil || kind != "apple" || claims.Sub != "synthetic.apple.person" || claims.Nonce != opened["nonce"] {
+		t.Errorf("Sign in with Apple handed the web app %q, %q for the nonce %q", kind, payload, opened["nonce"])
 	}
 }
 
@@ -274,17 +302,14 @@ func TestE2eUserSite1(t *testing.T) {
 			args.Files[name] = data
 		}
 	}))
-	pair := kit.pair(t, 1)
-	publicKey := []byte(pair.RsaLine() + "\n")
 	const address = "127.0.0.122:8080"
-	keyOrigin := promoteSitePage(t, inputs, release, publicKey)
+	keyOrigin, statement := newSiteBuilder(t, kit, inputs).stage(t, "app")
 	(&siteServer{Rules: site, Address: address, Pages: filepath.Join(site, "dist"), KeyOrigin: keyOrigin, Files: map[string][]byte{
-		"app/release-key.pub": publicKey, "app/ur/latest.json": release.Statement, "app/ur/" + release.Version + "/SHA256SUMS": release.Sums,
-		"app/ur/" + release.Version + "/SHA256SUMS.sig": release.RsaSignature, "app/ur/" + release.Version + "/SHA256SUMS.mldsa": release.MldsaSignature,
+		"app/release-key.pub": []byte(release.Pair.PublicLine() + "\n"), "app/ur/latest.json": statement,
 	}}).serve(t)
 
 	visit := visitSite(t, site, address)
-	requireSiteVisit(t, visit, pair)
+	requireSiteVisit(t, visit)
 	served := map[string][]byte{}
 	for _, name := range siteKeyOriginFiles {
 		// the page itself is served at its folder's address alone
@@ -293,7 +318,7 @@ func TestE2eUserSite1(t *testing.T) {
 			t.Errorf("the key origin answers %d and other bytes than the signed %s", response.StatusCode, name)
 		}
 	}
-	if len(visit.App.Codes) != 2 {
+	if len(visit.App.Codes) != 1 {
 		t.FailNow()
 	}
 
@@ -397,7 +422,7 @@ func runSite1Sessions(t testing.TB, run *userVariantRun, closing *caseClose, off
 	dana := *sam
 	dana.Network, dana.Credential, dana.Owner, dana.Phone, dana.Laptop = danas.T3Network, *signIn.Network.ByJwt, danas.Owner(), nil, nil
 	off.userVariantWorld = &dana
-	requireSiteFingerprint(ctx, t, address, visit.App.Codes[1], off.release)
+	requireSiteReleaseKey(ctx, t, address, off.release)
 	terminal := runSiteInstall(ctx, t, off, visit.App.Codes[0], address, served)
 	terminal.AwaitListed(ctx, t, true)
 
