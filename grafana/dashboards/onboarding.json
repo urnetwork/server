@@ -2589,7 +2589,7 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 24,
+        "w": 12,
         "x": 0,
         "y": 178
       },
@@ -2629,6 +2629,60 @@
           "expr": "sum by (result) (increase(urnetwork_brevo_unsubscribe_sync_passes_total{env=\"$env\"}[1d]))",
           "refId": "A",
           "legendFormat": "{{result}}"
+        }
+      ]
+    },
+    {
+      "id": 107,
+      "type": "timeseries",
+      "title": "recent unsubscribes the passes applied / day",
+      "description": "Accounts that a pass found with product updates on although their unsubscribe is at most two days old. Brevo's webhook normally does it first, so this is 0 while the webhook works. The alert BrevoUnsubscribeWebhookLeaves reads it. If it grows, look at the results of POST /updates/brevo.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 178
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum(increase(urnetwork_brevo_unsubscribe_sync_recent_total{env=\"$env\",service=\"taskworker\"}[1d]))",
+          "refId": "A",
+          "legendFormat": "recent"
         }
       ]
     }
