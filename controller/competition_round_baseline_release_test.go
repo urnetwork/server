@@ -57,7 +57,9 @@ func TestRoundBaselineExplicitPrivateProbeV2ReleaseMatchesTrackedProducer(t *tes
 	}
 	config.ReleaseKind = ""
 	historical, _, err := roundBaselinePreparationConfiguredDependencies(config)
-	if err != nil || !reflect.DeepEqual(historical, roundBaselineWorkCoverageDependencyDigests()) || historical["evaluator-work-coverage.sh"] == actual {
+	// since main's epoch 2 release the work coverage release pins the tree's producer too (QD-875): the two inventories
+	// name the same bytes of it, each in a map of its own
+	if err != nil || !reflect.DeepEqual(historical, roundBaselineWorkCoverageDependencyDigests()) || historical["evaluator-work-coverage.sh"] != actual {
 		t.Fatal("historical release authority changed", err)
 	}
 	dependencies["evaluator-work-coverage.sh"] = "changed"
