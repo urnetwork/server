@@ -1199,9 +1199,13 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 				if err != nil {
 					return nil, fmt.Errorf("entry %d's repo: %w", each.N, err)
 				}
-				if admin.GetChange() == protocol.RepoAdminChange_REPO_ADMIN_CHANGE_ADD && bytes.Equal(admin.GetSidecarId(), signed.GetSignerId()) &&
-					state.Repo(repoId).GetKind() == protocol.RepoKind_REPO_KIND_MAILBOX {
-					mayKind, of = caseMailboxAdminKind, signerId.String()+" in "+repoId.String()
+				if admin.GetChange() == protocol.RepoAdminChange_REPO_ADMIN_CHANGE_ADD && bytes.Equal(admin.GetSidecarId(), signed.GetSignerId()) {
+					switch state.Repo(repoId).GetKind() {
+					case protocol.RepoKind_REPO_KIND_MAILBOX:
+						mayKind, of = caseMailboxAdminKind, signerId.String()+" in "+repoId.String()
+					case protocol.RepoKind_REPO_KIND_VAULT:
+						mayKind, of = caseVaultAdminKind, signerId.String()+" in "+repoId.String()
+					}
 				}
 			case bridge.SignedType_SIGNED_RECOVERY_BIND, bridge.SignedType_SIGNED_RECOVERY_REBIND:
 				// a rebind's fields up to the key are a bind's, by number
@@ -1258,6 +1262,8 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 		"ten seconds after it first knows what it serves (DESIGN-COMPUTE 26.6), and a short case ends before")
 	record.MayHold(caseMailboxAdminKind, "each consented device files its own RepoAdmin of its member's mailbox once it is seated in it, whichever "+
 		"device turned mail on (DESIGN 15.7), and a short case ends before")
+	record.MayHold(caseVaultAdminKind, "each consented device files its own RepoAdmin of its member's vault once it holds the vault's key, "+
+		"whichever device made it (DESIGN 11.12), and a short case ends before")
 	record.MayHold("repo_create(vault)", "the app that decides a member's requests makes the member's vault where none stands, so that a request "+
 		"of ur on a computer reaches it, and a short case ends before")
 	return record
@@ -1283,6 +1289,9 @@ const caseDelegationSigner = "a pre-approved key"
 // The kind the close takes a device's own RepoAdmin of its member's mailbox by. Anyone else's, or of another repo, is
 // stated as any statement is.
 const caseMailboxAdminKind = "repo_admin(mailbox)"
+
+// The kind the close takes a device's own RepoAdmin of its member's vault by, as it does a mailbox's.
+const caseVaultAdminKind = "repo_admin(vault)"
 
 // The purpose a statement of the authorization log is signed for, by its type (§6.11).
 func caseStatementPurpose(signed *bridge.Signed) (string, error) {

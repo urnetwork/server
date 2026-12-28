@@ -373,7 +373,7 @@ func (self *computeEnclaveWorld) runBroker(ctx context.Context, listeners *world
 	}()
 	settings := worldComputeHostSettings()
 	settings.Compute.Providers = self.providers
-	return computehost.RunHost(ctx, settings, &computehost.HostDeps{
+	return computehost.RunHost(ctx, settings, worldComputeAdmissions(&computehost.HostDeps{
 		AuthState: computeservice.NewComputeAuthState(cache, self.revocations(), sidecar.RealClock{}),
 		Clusters:  self.clusters(), Env: self.env, Abuse: standings,
 		SecretFile: func(name string) ([]byte, error) {
@@ -387,7 +387,7 @@ func (self *computeEnclaveWorld) runBroker(ctx context.Context, listeners *world
 		Enclaves:           self.installation(),
 		RegionLookup:       self.callerRegion(),
 		ServiceTokens:      self.t3.ServiceTokens(), StatusListener: listeners.status, WarpStatus: &router.WarpStatusState{},
-	}, 0)
+	}), 0)
 }
 
 // What the broker's host installs for its enclave routes.
