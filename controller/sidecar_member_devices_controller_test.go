@@ -78,6 +78,7 @@ func TestSidecarSyncCoreNamesAMembersWaitingDevice(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		networkId, root := newAdminRefusedClaimNetwork(t, ctx, "waiting-device", session.ByJwt{})
+		holdTestNetworkLog(t, ctx, networkId)
 		userId := root.ByJwt.UserId
 		phoneKeys, phoneSession := newBoundAppSidecarForTest(t, ctx, root, "phone")
 
@@ -179,6 +180,8 @@ func TestSidecarSyncCoreNamesAnInviteesFirstDevice(t *testing.T) {
 		}
 		teamId := *created.NetworkId
 		defer server.Testing_PushSidecarConfig(fmt.Sprintf("sidecar:\n  preview_networks: [%q]\n", teamId))()
+		payTestTeam(t, ctx, teamId, server.NowUtc())
+		holdTestNetworkLog(t, ctx, teamId)
 		phoneKeys, phoneSession := newBoundAppSidecarForTest(t, ctx, testTeamSession(t, ctx, ownerPersonal, teamId), "phone")
 		world := sidecartest.NewConfigLogSuiteWorldFor(ctx, nil, sidecar.Id(teamId), sidecar.Id(*created.MemberId), sidecar.Id(phoneKeys.sidecarId))
 		installTestConfigLogSequencer(t, world.Clock())

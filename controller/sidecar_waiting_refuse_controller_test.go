@@ -37,6 +37,7 @@ func newSidecarRefuseFixture(t testing.TB) *sidecarRefuseFixture {
 		callers: map[model.NetworkMemberRole]*session.ClientSession{}, devices: map[model.NetworkMemberRole]server.Id{},
 	}
 	self.pay(t)
+	holdTestNetworkLog(t, self.ctx, self.teamNetworkId)
 	previousRows, previousLocal := sidecarWakeRows, sidecarWaitingLogLocal
 	t.Cleanup(func() { sidecarWakeRows, sidecarWaitingLogLocal = previousRows, previousLocal })
 	sidecarWakeRows = func(ctx context.Context, networkId server.Id, sidecarIds []sidecar.Id) (map[sidecar.Id]*bridge.SidecarRow, error) {

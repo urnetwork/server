@@ -83,9 +83,15 @@ func newMemberRemoveFixture(t testing.TB, label string) *memberRemoveFixture {
 // Pays the team's month: a team takes its first device once it is paid.
 func (self *memberRemoveFixture) pay(t testing.TB) {
 	t.Helper()
+	payTestTeam(t, self.ctx, self.teamNetworkId, self.now)
+}
+
+// Pays the month of the team networkId from an hour before now.
+func payTestTeam(t testing.TB, ctx context.Context, networkId server.Id, now time.Time) {
+	t.Helper()
 	t.Cleanup(model.Testing_SetSkuPrices(5, 10*model.Tib, nil))
-	server.Tx(self.ctx, func(tx server.PgTx) {
-		_, err := model.AddTeamGrantInTx(self.ctx, tx, self.teamNetworkId, self.now.Add(-time.Hour), self.now.Add(30*24*time.Hour), 0)
+	server.Tx(ctx, func(tx server.PgTx) {
+		_, err := model.AddTeamGrantInTx(ctx, tx, networkId, now.Add(-time.Hour), now.Add(30*24*time.Hour), 0)
 		server.Raise(err)
 	})
 }
