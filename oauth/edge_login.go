@@ -302,9 +302,10 @@ func edgeStatedVisitorPays(stated string) (protocol.AclVisitorPays, bool) {
 // which no grant answered, takes it on the front's word (§13.7's visitors-pay
 // row; D-TLS-16), and a word outside the front's grammar is a malformed
 // request; an endpoint a grant answered keeps the grant's and reads nothing of
-// the statement, so a Pro or Team front's statement loosens nothing.
+// the statement, so a Pro or Team front's statement loosens nothing. A program
+// page asks no visitor to pay, whatever its front's request says.
 func (self *EdgeEndpoint) withStatement(stated string) (*EdgeEndpoint, error) {
-	if !self.Local {
+	if !self.Local || self.ProgramShare {
 		return self, nil
 	}
 	visitorPays, ok := edgeStatedVisitorPays(stated)
@@ -855,9 +856,10 @@ func ExchangeEdgeCode(ctx context.Context, args *ExchangeCodeArgs) (*EdgeTokenRe
 	settings := currentEdgeLoginSettings()
 	tokenArgs := edgeIdTokenArgsOf(origin.Origin, visitor, code.Nonce)
 	tokenArgs.ProgramShare = endpoint.ProgramShare
-	if local {
+	if local && !endpoint.ProgramShare {
 		// Accounts and invited fronts require this signed claim. The local
 		// authority verifies only membership, so the token carries no such claim.
+		// A program page's front takes any account and shows who signed in.
 		tokenArgs.NetworkName = ""
 	}
 	idToken, err := mintEdgeIdToken(tokenArgs, now, settings)

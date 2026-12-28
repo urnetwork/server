@@ -2,12 +2,44 @@
 package oauth
 
 import (
+	"context"
+	"fmt"
 	"time"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 )
+
+// Whether a page stands at the host now (model.ProgramSharePageStands). A test replaces it.
+var programSharePageStands = model.ProgramSharePageStands
+
+// A program host's endpoint where the network's verified log can't tell whose
+// host it is: every one of a network that keeps its own log (local), and one
+// that a share kept from the network's own storage after a move to ours. The
+// sockets service judged the member's evidence before it let the page stand
+// (DESIGN-COMPUTE §29.11, QD-1984), so a sign-in is offered while one stands
+// and at no other time. The network's share setting, where api can read it,
+// still caps the audience, and the page asks no visitor to pay.
+func programShareStandingEndpoint(ctx context.Context, network server.Id, host string, port int, mode protocol.ProgramsShareMode, local bool) (*EdgeEndpoint, error) {
+	if port != 443 {
+		return nil, nil
+	}
+	audience, err := sidecar.ProgramShareAudience(mode, sidecar.ProgramShareAudienceAnyone)
+	if err != nil {
+		// the network shares no program
+		return nil, nil
+	}
+	stands, err := programSharePageStands(ctx, network, host)
+	if err != nil {
+		return nil, fmt.Errorf("whether a program page stands at the origin: %w", err)
+	}
+	if !stands {
+		return nil, nil
+	}
+	return &EdgeEndpoint{Audience: audience, VisitorPays: protocol.AclVisitorPays_ACL_VISITOR_PAYS_OFF, OpenRoutes: true, Local: local, ProgramShare: true}, nil
+}
 
 // Resolve only a current member's canonical host on the fixed port.
 // Absent, stale or incomplete projections never supply an audience.

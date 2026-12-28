@@ -10,6 +10,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 )
 
 // An origin under a served root belongs only to the network holding its live label or
@@ -89,22 +90,30 @@ func (self *projectionEdgeLoginSource) ResolveOrigin(ctx context.Context, origin
 // local network's names alone (CommunityEdgeEndpoint; see the type). A system publish's
 // built-in audience (§13.9), which no grant names, is answered here ahead of both once one signs
 // visitors in: the programs plan's share host (DESIGN-COMPUTE §29.11, PROG-M13-18; TLS-SIGNIN.md
-// section 8's seam). mta-sts, today's one system publish, is public and signs no one in, which
+// section 8's seam; programShareStandingEndpoint where the log can't tell the host's member). mta-sts, today's one system publish, is public and signs no one in, which
 // AclEdgeEndpointGrant and CommunityEdgeEndpoint already answer.
 func (self *projectionEdgeLoginSource) EdgeEndpoint(ctx context.Context, networkId server.Id, host string, port int, now time.Time) (*EdgeEndpoint, error) {
 	local, _, err := edgeLoginNetworkLogLocal(ctx, networkId)
 	if err != nil {
 		return nil, fmt.Errorf("whether the network's log is local: %w", err)
 	}
+	programHost := sidecar.ProgramShareLabelReserved(host)
 	if local {
+		if programHost {
+			// anyone is what a network with no setting shares with, and the front's request narrows it
+			return programShareStandingEndpoint(ctx, networkId, host, port, protocol.ProgramsShareMode_PROGRAMS_SHARE_MODE_ANYONE, true)
+		}
 		return CommunityEdgeEndpoint(host, port), nil
 	}
 	snapshot, err := verifiedGateSnapshot(self.gate, networkId)
 	if err != nil {
 		return nil, err
 	}
-	if sidecar.ProgramShareLabelReserved(host) {
-		return programShareEndpoint(snapshot, networkId, host, port, now), nil
+	if programHost {
+		if endpoint := programShareEndpoint(snapshot, networkId, host, port, now); endpoint != nil || snapshot.Acl == nil {
+			return endpoint, nil
+		}
+		return programShareStandingEndpoint(ctx, networkId, host, port, sidecar.ProgramsShareOfRows(snapshot.Acl.ComputeRows()), false)
 	}
 	return AclEdgeEndpointGrant(snapshot.Acl, host, port, now), nil
 }
