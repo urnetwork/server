@@ -54,7 +54,7 @@ func (self *userVariantWorld) deviceTerminal(ctx context.Context, t testing.TB, 
 // The code Dana types on the page and the one she matches there, once the terminal shows both.
 func (self *userVariantTerminal) awaitDeviceCodes() (userCode string, shown string) {
 	self.t.Helper()
-	prompt := userVariantLoginPrompt.FindStringSubmatch(self.Await("Approve only if the page shows this code:\r\n\r\n") + self.Await("\r\n\r\n"))
+	prompt := userVariantLoginPrompt.FindStringSubmatch(self.Await("Approve only if it shows this code:\r\n\r\n") + self.Await("\r\n\r\n"))
 	if prompt == nil || prompt[1] != oauth.DeviceVerificationUri() {
 		self.t.Fatalf("%s shows no page and codes: %q", self.name, self.screen())
 	}
@@ -144,7 +144,7 @@ func (self *userVariantNative) trustIngress() {
 }
 
 // The page, the code Dana types there and the code she matches, as a terminal shows them.
-var userVariantLoginPrompt = regexp.MustCompile(`open:\r\n\r\n  (\S+)\r\n\r\nand enter the code:\r\n\r\n  ([A-Z]{4}-[A-Z]{4})\r\n\r\nApprove only if the page shows this code:\r\n\r\n  (\S+)\r\n`)
+var userVariantLoginPrompt = regexp.MustCompile(`open:\r\n\r\n  (\S+)\r\n\r\nand enter the code:\r\n\r\n  ([A-Z]{4}-[A-Z]{4})\r\n\r\nOr on another terminal of yours, where ur runs: ur approve login [A-Z]{4}-[A-Z]{4}\r\n\r\nApprove only if it shows this code:\r\n\r\n  (\S+)\r\n`)
 
 // Files a signed statement of the phone's in the network's log, wherever the variant keeps it, and waits until the
 // phone verified it. Answers its position.

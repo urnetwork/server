@@ -210,7 +210,7 @@ func (self *userStart6Laptop) loginAgain(ctx context.Context, t testing.TB, exit
 	if exit == 0 {
 		return self.login(ctx, t, terminal)
 	}
-	self.Expect(ctx, t, terminal, "Approve only if the page shows this code:\r\n\r\n")
+	self.Expect(ctx, t, terminal, "Approve only if it shows this code:\r\n\r\n")
 	self.Expect(ctx, t, terminal, "\r\n")
 	prompt := userOffLoginPrompt.FindStringSubmatch(terminal.Screen())
 	if prompt == nil {
