@@ -409,13 +409,14 @@ func TestTeamSeatsAloneRefundCancelsTheirSubscription(t *testing.T) {
 		env.setSubscription(team.subscriptionId, team.networkId, true, "active")
 		env.setSubscriptionSeats(team.subscriptionId, false, false, 2, team.start, team.end)
 		setTestSeatsInvoice(env, "in_refund_alone", team.subscriptionId, "paid", "subscription_create", false, false, 2, team.start, team.end)
-		server.Tx(ctx, func(tx server.PgTx) {
-			server.Raise(model.PutTeamSeatInTx(ctx, tx, &model.TeamSeat{
-				Market: model.SubscriptionMarketGoogle, SubscriptionRef: "play_synthetic_refund_alone", NetworkId: team.networkId,
-				BaseSeatCount: 3, SeatCount: 3, NextSeatCount: 3, Renews: true,
-				StartTime: team.start, PeriodStartTime: team.start, PeriodEndTime: team.end,
-			}))
-		})
+		// the store's plan is paid, so the network stays a Team, with that plan's data, once Stripe's seats end
+		credited, err := model.CreditTeamStorePeriod(ctx, &model.TeamStorePeriod{
+			NetworkId: team.networkId, Market: model.SubscriptionMarketGoogle, SubscriptionRef: "play_synthetic_refund_alone",
+			PurchaseToken: "play_synthetic_refund_alone_token", TransactionId: "GPA.synthetic-refund-alone",
+			ProductId: "team.seats3.monthly", SeatCount: 3, StartTime: team.start, EndTime: team.end, Renews: true,
+		}, now)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, credited, true)
 		env.deliverInvoiceEvent(t, team.clientSession, "invoice.paid", "in_refund_alone")
 		connect.AssertEqual(t, team.seats(ctx, now).Paid, int64(5))
 
@@ -426,11 +427,11 @@ func TestTeamSeatsAloneRefundCancelsTheirSubscription(t *testing.T) {
 
 		env.setCharge("in_refund_alone", 2000, 2000)
 		deliverTestTeamRefund(t, env, team, "charge.refunded", "in_refund_alone", "re_refund_alone", 1500)
-		requireTestPaidSeats(t, ctx, team, now, 3, 0)
+		requireTestPaidSeats(t, ctx, team, now, 3, 30*model.Tib)
 		connect.AssertEqual(t, refundCancelTestRun(t, ctx, team.networkId), nil)
 		connect.AssertEqual(t, env.confirmedCancellations()[team.subscriptionId], 1)
 		env.deliverSubscriptionDeleted(t, team.clientSession, team.subscriptionId)
-		requireTestPaidSeats(t, ctx, team, now, 3, 0)
+		requireTestPaidSeats(t, ctx, team, now, 3, 30*model.Tib)
 		billing, err := GetNetworkTeamBilling(team.clientSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, len(billing.Subscriptions), 1)
