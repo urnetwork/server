@@ -79,6 +79,8 @@ func TestE2eUserHome8MoveDown(t *testing.T) {
 		journey.requirePlanEnd(ctx, sam, true, journey.looked)
 		journey.requirePlanEnd(ctx, dana, false, journey.looked)
 		journey.requireNoGrace(ctx, sam, dana)
+		// the first mails arrive the day the plans end: a mail that nobody delivered yet holds the reminder after it back
+		journey.requireMails(ctx)
 		cli := newUserPay2CliOf(t, ctx, binary, dana.Owner().Sidecar(), nil)
 		for _, method := range sidecar.DaemonStorageMethods(cli.daemon) {
 			if err := cli.daemon.RegisterMethod(method); err != nil {
