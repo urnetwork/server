@@ -36,6 +36,8 @@ func runForwardCarriedFixture(t *testing.T, countsCarried bool, run func(t *test
 		exchange := newActivityClockTestExchange(ctx)
 		defer exchange.Close()
 		exchange.settings.ForwardEnforceActiveContracts = false
+		// 16 seconds of the trickle
+		exchange.settings.ForwardCarriedTrickleBurstByteCount = 256 * 1024
 		resident := newResidentCallbackLifecycleFixture(t, ctx, exchange.settings)
 		resident.exchange = exchange
 		forward := NewResidentForward(ctx, exchange, server.NewId())
@@ -172,28 +174,47 @@ func (self *forwardCarriedFixture) stream(byteCount int, d time.Duration) (offer
 	return offered, self.sentByteCount - before
 }
 
-// A network with nothing left gets a trickle over the relay, and everything again once it has room.
+// Streams until the forward is kept to a trickle, or no more.
+func (self *forwardCarriedFixture) streamUntil(t *testing.T, isTrickle bool, d time.Duration) {
+	t.Helper()
+	for end := time.Now().Add(d); (self.forward.trickle.Load() != nil) != isTrickle; {
+		if !time.Now().Before(end) {
+			t.Fatalf("no trickle %t in %s", isTrickle, d)
+		}
+		self.stream(256*1024, 50*time.Millisecond)
+	}
+}
+
+// A network with nothing left gets one burst and then a trickle over the relay, also when the pair's
+// contract ends and another begins, and everything again once it has room.
 func TestForwardKeepsAnEmptyBalanceToATrickle(t *testing.T) {
 	runForwardCarriedFixture(t, true, func(t *testing.T, fixture *forwardCarriedFixture) {
 		settings := fixture.forward.exchange.settings
+		burst, trickle := int(settings.ForwardCarriedTrickleBurstByteCount), int(settings.ForwardCarriedTrickleByteCount)
 		fixture.open = true
 		if offered, sent := fixture.stream(256*1024, time.Minute); sent != offered {
 			t.Errorf("%d of %d bytes went on with room", sent, offered)
 		}
 		fixture.noRoom = true
-		// seen at the next look
-		fixture.stream(256*1024, settings.ForwardCarriedRoomInterval+time.Second)
-		most := int(settings.ForwardCarriedTrickleBurstByteCount) + 61*int(settings.ForwardCarriedTrickleByteCount)
-		if offered, sent := fixture.stream(256*1024, time.Minute); most < sent || sent < 59*int(settings.ForwardCarriedTrickleByteCount) {
+		fixture.streamUntil(t, true, settings.ForwardCarriedRoomInterval+time.Second)
+		if offered, sent := fixture.stream(256*1024, time.Minute); burst+62*trickle < sent || sent < burst+57*trickle {
 			t.Errorf("%d of %d bytes went on with nothing left", sent, offered)
 		}
+		// the contract ends, and a new one of the pair is looked at at once
+		fixture.open = false
+		fixture.streamUntil(t, false, time.Second)
+		fixture.open = true
+		fixture.streamUntil(t, true, time.Second)
+		if offered, sent := fixture.stream(256*1024, time.Minute); 64*trickle < sent || sent < 57*trickle {
+			t.Errorf("%d of %d bytes went on with a new contract and nothing left", sent, offered)
+		}
 		fixture.noRoom = false
-		fixture.stream(256*1024, settings.ForwardCarriedRoomInterval+time.Second)
+		fixture.streamUntil(t, false, settings.ForwardCarriedRoomInterval+time.Second)
 		if offered, sent := fixture.stream(256*1024, time.Minute); sent != offered {
 			t.Errorf("%d of %d bytes went on with room again", sent, offered)
 		}
-		if fixture.lookCount < 6 || 10 < fixture.lookCount {
-			t.Errorf("looked %d times in some 4 minutes", fixture.lookCount)
+		if fixture.lookCount < 8 || 14 < fixture.lookCount {
+			t.Errorf("looked %d times in some 5 minutes", fixture.lookCount)
 		}
 	})
 }

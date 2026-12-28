@@ -18,9 +18,10 @@ import (
 //
 // A network with nothing left pays for no relayed bytes (DESIGN.md 20.6), and such a contract has no
 // reservation that could be refused at its creation, since its bytes may all go direct. So while a
-// contract of the pair counts and no balance of the network has room, the forward takes a trickle and
-// drops the rest. What the trickle leaves room for is what a pair needs to set its direct way up, whose
-// frames can't be told from others here. Whatever isn't known slows nobody.
+// contract of the pair counts and no balance of the network has room, the forward takes a burst and then
+// a trickle, and drops the rest. What sets the pair's direct way up can't be told from others here and
+// waits behind what the pair has queued: the burst is for that, once in a forward's life, however often
+// the balance empties or the pair's contracts change. Whatever isn't known slows nobody.
 
 // A frame's own fields, its path, ids and seal, which no contract counts: a frame of no more, as an
 // ack is, counts nothing.
@@ -32,7 +33,8 @@ type addRelayCarriedFunction = func(ctx context.Context, sourceId server.Id, des
 // Whether the pair's network can still pay for relayed bytes.
 type relayedBalanceHasRoomFunction = func() (bool, error)
 
-// The bytes that a forward takes over time, a burst at first. Safe for concurrent use.
+// The bytes that a forward takes over time, a burst at first, which fills again as slowly as the
+// trickle runs. Safe for concurrent use.
 type forwardTrickle struct {
 	byteCountPerSecond float64
 	burstByteCount     float64
@@ -117,6 +119,8 @@ func (self *ResidentForward) runCarriedCount(sourceId server.Id, add addRelayCar
 		}
 	}
 	lookTime := time.Time{}
+	// one for the forward's life, so that no new contract brings another burst
+	var trickle *forwardTrickle
 	look := func() {
 		if !isOpen {
 			lookTime = time.Time{}
@@ -134,7 +138,10 @@ func (self *ResidentForward) runCarriedCount(sourceId server.Id, add addRelayCar
 			return
 		}
 		if isTrickle {
-			self.trickle.Store(newForwardTrickle(settings, time.Now()))
+			if trickle == nil {
+				trickle = newForwardTrickle(settings, time.Now())
+			}
+			self.trickle.Store(trickle)
 		} else {
 			self.trickle.Store(nil)
 		}

@@ -587,7 +587,9 @@ type ExchangeSettings struct {
 	// How often it looks whether the network has a balance that its relayed
 	// bytes can still draw on, and how long a look may take: one without an
 	// answer slows nobody. Without such a balance the forward takes the trickle's
-	// bytes a second, after at most the burst at once, and drops the rest. A
+	// bytes a second, after at most the burst at once, and drops the rest. The
+	// burst is far more than the megabytes that a pair has queued in order, so
+	// that the offer of a direct way behind them gets through in its time. A
 	// trickle of 0 drops nothing.
 	ForwardCarriedRoomInterval          time.Duration
 	ForwardCarriedRoomTimeout           time.Duration
@@ -895,7 +897,7 @@ func DefaultExchangeSettingsWithBufferSize(bufferSize int) *ExchangeSettings {
 		ForwardCarriedRoomInterval:          30 * time.Second,
 		ForwardCarriedRoomTimeout:           2 * time.Second,
 		ForwardCarriedTrickleByteCount:      16 * 1024,
-		ForwardCarriedTrickleBurstByteCount: 64 * 1024,
+		ForwardCarriedTrickleBurstByteCount: 64 * 1024 * 1024,
 		ControlMinTimeout:                   5 * time.Millisecond,
 
 		ExchangeConnectTimeout: 15 * time.Second,
