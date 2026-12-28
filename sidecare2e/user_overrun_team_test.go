@@ -203,6 +203,7 @@ func (self *userOvrTeam) saveCompute(ctx context.Context, device *sidecart3.T3De
 		t.Fatal(err)
 	}
 	subjects := &sidecar.AclWriterSubjects{Members: map[string]sidecar.Id{cleo.Email: cleo.MemberId}}
+	self.hearLog(ctx, device)
 	pin, err := saveWorldBase(ctx, self.world.World.settings.RateLimitWaitTimeout, func(ctx context.Context) (*bridge.AuthPin, error) {
 		plan, err := device.Sidecar().PlanAclPolicyWithSubjects(ctx, encoded, subjects)
 		if err != nil {
@@ -217,6 +218,17 @@ func (self *userOvrTeam) saveCompute(ctx context.Context, device *sidecart3.T3De
 		t.Fatal(err)
 	}
 	self.world.awaitApiProjection(ctx, device)
+}
+
+// Keeps for the close what device holds of the team's log, whose first entries it lets go of once the policy is saved.
+func (self *userOvrTeam) hearLog(ctx context.Context, device *sidecart3.T3Device) {
+	self.world.t.Helper()
+	if self.world.closing == nil {
+		return
+	}
+	if err := self.world.closing.hearLog(ctx, device.Follower().Client()); err != nil {
+		self.world.t.Fatalf("read the team's log: %v", err)
+	}
 }
 
 // Gives a person the vault their devices keep their agents, their settings and their record in.
