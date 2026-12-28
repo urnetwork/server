@@ -465,7 +465,8 @@ func (self *ComputeServerStripe) lotWentBackBefore(ctx context.Context, client *
 }
 
 // What of intentId's payment went back before the credit it paid for could be reversed, whose own events found nothing to
-// reverse: a chargeback, which a refund of the same payment never hides (§9.11), then a refund in full. reverse takes each
+// reverse: a chargeback, which a refund of the same payment never hides (§9.11), then a refund, of which one in part only
+// alarms, as its own event does: that one could not tell a tier's payment from Pro's while no lot stood. reverse takes each
 // as its own event's type and object. The payment is read here, once the credit stands: of what goes back meanwhile either
 // its own event finds the credit or Stripe tells of it now. Asked at every delivery, not only the first that finds the
 // credit, since one that fails here is delivered again; a lot reversed already stays as it is.
@@ -492,7 +493,7 @@ func (self *ComputeServerStripe) wentBackBefore(ctx context.Context, client *str
 			}
 		}
 	}
-	if 0 < charge.Amount && charge.Amount <= charge.AmountRefunded {
+	if 0 < charge.Amount && 0 < charge.AmountRefunded {
 		return reverse("charge.refunded", &computeStripeEventObject{Id: charge.ID, Amount: charge.Amount, AmountRefunded: charge.AmountRefunded})
 	}
 	return nil

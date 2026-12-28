@@ -15,6 +15,7 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	sidecarcontroller "github.com/urnetwork/sidecar/controller"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 
 	"github.com/urnetwork/server"
@@ -150,15 +151,17 @@ func (self *testComputePayOnce) wentBackUnseen(step string) {
 // refund's and the dispute's events find no lot. The invoice's event credits and reverses it, with the Pro of a month,
 // and a chargeback suspends compute also where the payment was refunded too (DESIGN-COMPUTE §9.11, §9.12). So it is of
 // an upgrade's prorated invoice, whose month keeps its credit and Pro. Where Stripe cannot say what the bank did, the
-// event fails and the next delivery reverses the lot. A dispute won and the ledger's own refund take nothing.
+// event fails and the next delivery reverses the lot. A dispute won and the ledger's own refund take nothing. A refund in
+// part, whose own event could not tell the payment from Pro's, alarms for a person, as one of a credited month does.
 func TestComputeStripeTierPaymentThatWentBackBeforeItsCredit(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
 		for _, test := range []struct {
 			name string
 			// an upgrade's invoice, whose month was credited before
 			upgrade bool
-			// refunded in full, by whom the refund's metadata says
+			// refunded by so many cents, 0 for all, by whom the refund's metadata says
 			refunded map[string]string
+			cents    int64
 			disputed bool
 			// the dispute is won before the invoice's event comes
 			won bool
@@ -174,6 +177,7 @@ func TestComputeStripeTierPaymentThatWentBackBeforeItsCredit(t *testing.T) {
 			{name: "upgrade-refunded", upgrade: true, refunded: map[string]string{}, reversed: true},
 			{name: "upgrade-charged-back", upgrade: true, disputed: true, reversed: true, review: true},
 			{name: "dispute-won", disputed: true, won: true},
+			{name: "refunded-in-part", refunded: map[string]string{}, cents: 100},
 			{name: "refunded-by-the-ledger", refunded: map[string]string{ComputeStripeMetadataRefund: sidecarcontroller.ComputeRefundReasonSelfServe}},
 		} {
 			self := newTestComputePayOnce(tb, "early-"+test.name)
@@ -191,7 +195,7 @@ func TestComputeStripeTierPaymentThatWentBackBeforeItsCredit(t *testing.T) {
 				tb.Fatalf("%s: the move up has no payment of its own", test.name)
 			}
 			if test.refunded != nil {
-				self.refund(intentId, 0, test.refunded)
+				self.refund(intentId, test.cents, test.refunded)
 			}
 			if test.disputed {
 				disputeId, err := self.rail.Dispute(intentId, "fraudulent")
@@ -205,6 +209,16 @@ func TestComputeStripeTierPaymentThatWentBackBeforeItsCredit(t *testing.T) {
 				}
 			}
 			self.wentBackUnseen(test.name)
+			metrics, err := self.env.Metrics()
+			if err != nil {
+				tb.Fatal(err)
+			}
+			alarmed := func() bool {
+				return 0 < metrics.(*sidecartest.FakeMetrics).Value("urnetwork_compute_alarms_total", ComputeAlarmPurchaseRefundPartial)
+			}
+			if alarmed() {
+				tb.Fatalf("%s: a refund in part alarmed before the credit", test.name)
+			}
 
 			if test.listFails {
 				const route = "GET /v1/disputes"
@@ -222,6 +236,9 @@ func TestComputeStripeTierPaymentThatWentBackBeforeItsCredit(t *testing.T) {
 			}
 			self.deliver(false, "checkout.session.completed", "invoice.paid", "customer.subscription.updated")
 			self.requireReversed(test.name, intentId, test.reversed, test.upgrade || !test.reversed, test.review)
+			if got, want := alarmed(), 0 < test.cents; got != want {
+				tb.Fatalf("%s: a refund in part alarmed %t, want %t", test.name, got, want)
+			}
 			if test.upgrade {
 				self.requireReversed(test.name+", the month", monthIntentId, false, true, test.review)
 			}
