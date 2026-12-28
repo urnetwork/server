@@ -78,7 +78,14 @@ func (self allWritersAdmissionApi) AppendStatement(ctx context.Context, networkI
 	return pin, allWritersRefusal(err)
 }
 
+// The base that founds the log marks it as one that our servers hold, as a network's on a plan with hosted storage is:
+// any other network keeps its log in its own storage, and api appends nothing to it (owner decisions 816 and 1493).
 func (self allWritersAdmissionApi) AppendBase(ctx context.Context, networkId sidecar.Id, signedHeader []byte, rows []byte, genesis []byte, configPushes [][]byte) (*bridge.AuthPin, error) {
+	if len(genesis) != 0 {
+		if err := model.Testing_HoldNetworkLog(ctx, server.Id(networkId)); err != nil {
+			return nil, err
+		}
+	}
 	pin, err := self.sequencer.AppendBase(ctx, server.Id(networkId), &model.ConfigLogBase{SignedHeader: signedHeader, Rows: rows, Genesis: genesis, ConfigPushes: configPushes})
 	return pin, allWritersRefusal(err)
 }

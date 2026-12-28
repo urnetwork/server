@@ -111,17 +111,20 @@ func allInstallsFormRequest(path string, form url.Values, edit func(r *http.Requ
 	}
 }
 
-// A personal network of its own and its admin.
+// A personal network of its own whose log our servers hold, and its admin.
 type allInstallsNetwork struct {
 	networkId   server.Id
 	userId      server.Id
 	networkName string
 }
 
+// The network's log is held by our servers, as on a plan with hosted storage: the routes ask api's gate cache for no
+// other's, whose log its own devices hold (owner decisions 816 and 1493).
 func newAllInstallsNetwork(ctx context.Context) *allInstallsNetwork {
 	networkId, userId := server.NewId(), server.NewId()
 	networkName := fmt.Sprintf("allinstalls%s", strings.ReplaceAll(networkId.String(), "-", "")[:12])
 	model.Testing_CreateNetwork(ctx, networkId, networkName, userId)
+	server.Raise(model.Testing_HoldNetworkLog(ctx, networkId))
 	return &allInstallsNetwork{networkId: networkId, userId: userId, networkName: networkName}
 }
 
