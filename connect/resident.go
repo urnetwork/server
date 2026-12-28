@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	// "errors"
@@ -514,6 +515,19 @@ func init() {
 // delayed acks trigger mass spurious retransmission under load.
 const defaultExchangeBufferSize = 4096
 
+// the queues on the way to one connection of a client. What they hold is bound
+// to that connection, so they are only deep enough to keep its writers supplied
+// between two wakeups; the rest waits ahead of the choice of a connection (see
+// `ToClientBufferSize`). A writer that gathers a batch from one of these queues
+// finds at most this many messages ready.
+const defaultToClientBufferSize = 8
+
+// The socket buffers of an exchange connection toward the client's end, at each
+// end. Like the queues above, they hold what is bound to one connection of a
+// client. They bound that connection to one buffer a round trip between the two
+// hosts, which leaves 262 Mbit/s at 1 ms.
+const defaultToClientSocketByteCount = ByteCount(32 * 1024)
+
 // the resident forward `send` queue to a peer resident. This must stay large
 // enough in production for congestion control to work freely across the hop.
 // use 0 for deadlock testing (see `ForwardBufferSize`).
@@ -530,11 +544,47 @@ const (
 
 // message writes on all layers have a single `WriteTimeout`
 // this is because all layers have the same back pressure
+// the layers toward a client have `clientStallTimeout` instead, as the client's
+// writer lets its connection stand still that long
 // layers may have different read timeouts because of different keep alive/ping settings
 type ExchangeSettings struct {
 	ConnectHandlerSettings
 
+	// Depth in messages of the exchange's forward queues that
+	// `ForwardBufferSize` does not set, and of the resident client's own
+	// sequence buffers. Not the queues of one client connection: those are
+	// `ToClientBufferSize` and `FromClientBufferSize`. 0 makes each queue a
+	// handoff to a waiting receiver, for deadlock testing.
 	ExchangeBufferSize int
+
+	// Depth in messages of each queue that belongs to one connection of a
+	// client and leads to the client: the resident's route for the connection,
+	// the receive queue of the exchange connection between the resident and the
+	// edge, and the edge's queue in front of the client's writer. Every writer
+	// of one waits for room, within its own write timeout, and none refuses a
+	// message at once. The resident's writer then waits ahead of the choice of
+	// a connection, and takes whichever connection of the client has room
+	// first. A message in one of these queues is bound to its connection,
+	// however slowly that connection drains.
+	// 0 makes each queue a handoff to a waiting receiver, for deadlock testing.
+	ToClientBufferSize int
+	// Depth in messages of each queue that belongs to one connection of a
+	// client and leads from the client to its resident: the edge's queue behind
+	// the client's reader, the send queue of the exchange connection, and the
+	// resident's receive route. Kept separate from `ToClientBufferSize` because
+	// not every writer here can wait: the edge's queue refuses a message of an
+	// unreliable lane at once when it is full, so it must hold a burst.
+	// 0 makes each queue a handoff to a waiting receiver, for deadlock testing.
+	FromClientBufferSize int
+	// The socket buffers of the exchange connections toward the end that dials,
+	// which is the edge of a client's connection: what the accepting end sends
+	// from and the dialing end receives into. What they hold is bound to that
+	// connection, like the messages of `ToClientBufferSize`. A size turns the
+	// system's automatic size off and bounds the speed to one buffer a round trip
+	// between the two hosts. 0 leaves it to the system, as the other direction
+	// always is.
+	AcceptSendSocketByteCount  ByteCount
+	DialReceiveSocketByteCount ByteCount
 	// Optional fixed ledger shared by resident SDK clients. Captured once by
 	// the Exchange; nil leaves SDK lifecycle accounting disabled.
 	MemoryOwnerLedger  *connect.TransferMemoryOwnerLedger
@@ -598,7 +648,7 @@ type ExchangeSettings struct {
 	beforeExchangeConnectionRunForTest func(*ExchangeConnection)
 	// Nil in production. Tests count the ping timer arms of exchange writers.
 	afterPingTimerArmForTest func()
-	// Nil in production. A test whose ExchangeBufferSize is 0 takes the
+	// Nil in production. A test whose FromClientBufferSize is 0 takes the
 	// messages of an unreliable lane here, ahead of the transport's queue, and
 	// owns each from then on.
 	receiveUnreliableForTest func(*ResidentTransport, []byte) pooledMessageSendResult
@@ -795,16 +845,24 @@ type ExchangeChaosSettings struct {
 }
 
 func DefaultExchangeSettings() *ExchangeSettings {
-	return DefaultExchangeSettingsWithBufferSize(defaultExchangeBufferSize)
+	settings := DefaultExchangeSettingsWithBufferSize(defaultExchangeBufferSize)
+	settings.ToClientBufferSize = defaultToClientBufferSize
+	settings.AcceptSendSocketByteCount = defaultToClientSocketByteCount
+	settings.DialReceiveSocketByteCount = defaultToClientSocketByteCount
+	return settings
 }
 
+// Every exchange queue but the `ForwardBufferSize` one has the buffer size,
+// those of a client connection included. 0 is for deadlock testing.
 func DefaultExchangeSettingsWithBufferSize(bufferSize int) *ExchangeSettings {
 	connectionHandlerSettings := DefaultConnectHandlerSettings()
 	exchangeResidentWaitTimeout := 30 * time.Second
 	return &ExchangeSettings{
 		ConnectHandlerSettings: *connectionHandlerSettings,
 
-		ExchangeBufferSize: bufferSize,
+		ExchangeBufferSize:   bufferSize,
+		ToClientBufferSize:   bufferSize,
+		FromClientBufferSize: bufferSize,
 
 		ForwardBufferSize: defaultForwardBufferSize,
 		// non-blocking receive-forward delivery in production
@@ -837,7 +895,9 @@ func DefaultExchangeSettingsWithBufferSize(bufferSize int) *ExchangeSettings {
 		// An exchange ping only keeps the peer's read deadline and the
 		// resident's activity TTL from lapsing on an idle connection, so it
 		// is as rare as they allow: a ping that takes its whole 15 s write
-		// timeout still arrives a second before the 30 s read deadline. A
+		// timeout still arrives a second before the 30 s read deadline. One
+		// toward a client's edge may take longer, and the edge's read deadline
+		// then ends the connection, unless the edge was not reading. A
 		// peer host that dies on an idle connection is found by the
 		// keepalive, 5 s after a ping is due. Every version reads with the
 		// same deadline, so mixed versions interoperate.
@@ -1984,6 +2044,10 @@ func (self *Exchange) handleExchangeConnection(conn net.Conn) {
 	})
 	defer stopContextClose()
 
+	// best effort, as the keepalive is, and only on a system TCP socket
+	if tcpConn, ok := conn.(*net.TCPConn); ok && 0 < self.settings.AcceptSendSocketByteCount {
+		tcpConn.SetWriteBuffer(int(min(self.settings.AcceptSendSocketByteCount, math.MaxInt32)))
+	}
 	receiveBuffer := NewReceiveOnlyExchangeBuffer(self.settings)
 
 	header, err := receiveBuffer.ReadHeader(handleCtx, conn)
@@ -2132,6 +2196,9 @@ func (self *Exchange) handleExchangeConnection(conn net.Conn) {
 
 			sendBuffer := NewDefaultExchangeBuffer(self.settings)
 			sendBuffer.setIOOp(header.Op)
+			// a client that stands still holds the edge's reader back, and
+			// must not cost it this connection before its own
+			sendBuffer.writeTimeout = self.settings.clientStallTimeout()
 			pinger := newExchangePinger(self.settings)
 			defer pinger.stop()
 			// grown by append to the largest batch the link writes: the
@@ -3403,6 +3470,9 @@ type ExchangeBuffer struct {
 	// Receive-only, idle, and oversized-only senders retain no payload scratch.
 	writeStorage []byte
 
+	// the limit of a message write, `WriteTimeout` unless its owner set another
+	writeTimeout time.Duration
+
 	// the message deadlines this buffer installed
 	readDeadline  exchangeDeadline
 	writeDeadline exchangeDeadline
@@ -3429,8 +3499,9 @@ func NewDefaultExchangeBuffer(settings *ExchangeSettings) *ExchangeBuffer {
 	// framerSettings := connect.DefaultFramerSettings()
 	// framerSettings.MaxMessageLen = int(settings.MaxMessageLen)
 	return &ExchangeBuffer{
-		settings: settings,
-		framer:   connect.NewFramer(settings.FramerSettings),
+		settings:     settings,
+		framer:       connect.NewFramer(settings.FramerSettings),
+		writeTimeout: settings.WriteTimeout,
 	}
 }
 
@@ -3527,7 +3598,7 @@ func (self *ExchangeBuffer) WriteMessage(conn net.Conn, transferFrameBytes []byt
 		}
 		self.writeStorage = make([]byte, storageByteCount)
 	}
-	if err := self.writeDeadline.refresh(conn, self.settings.WriteTimeout, conn.SetWriteDeadline, server.TimerCensusSiteExchangeWriteDeadline); err != nil {
+	if err := self.writeDeadline.refresh(conn, self.writeTimeout, conn.SetWriteDeadline, server.TimerCensusSiteExchangeWriteDeadline); err != nil {
 		connect.MessagePoolReturn(transferFrameBytes)
 		return err
 	}
@@ -3555,7 +3626,7 @@ func (self *ExchangeBuffer) WriteMessage(conn net.Conn, transferFrameBytes []byt
 // WriteMessages writes a batch of framed messages with a single writev
 // (one length-header iovec plus one body iovec per message), amortizing the
 // per-message syscall cost of `WriteMessage`. The whole batch shares one
-// `WriteTimeout` like every other layer. The input messages are always
+// write timeout like every other layer. The input messages are always
 // returned to the message pool (success or error paths).
 func (self *ExchangeBuffer) WriteMessages(conn net.Conn, transferFrameBytesBatch [][]byte) error {
 	if len(transferFrameBytesBatch) == 0 {
@@ -3581,7 +3652,7 @@ func (self *ExchangeBuffer) WriteMessages(conn net.Conn, transferFrameBytesBatch
 		}
 	}
 
-	if err := self.writeDeadline.refresh(conn, self.settings.WriteTimeout, conn.SetWriteDeadline, server.TimerCensusSiteExchangeWriteDeadline); err != nil {
+	if err := self.writeDeadline.refresh(conn, self.writeTimeout, conn.SetWriteDeadline, server.TimerCensusSiteExchangeWriteDeadline); err != nil {
 		for _, message := range transferFrameBytesBatch {
 			connect.MessagePoolReturn(message)
 		}
@@ -3775,6 +3846,20 @@ func configureExchangeTcpConn(tcpConn *net.TCPConn, keepAlive net.KeepAliveConfi
 	tcpConn.SetKeepAliveConfig(keepAlive)
 }
 
+// Its sockets have their receive buffer before they connect. Set on an open one,
+// the other end would already send for the size before, and the connection would
+// crawl. Best effort, as the keepalive is.
+func exchangeDialer(settings *ExchangeSettings) *net.Dialer {
+	dialer := server.NewDialer(settings.ExchangeConnectTimeout)
+	if byteCount := settings.DialReceiveSocketByteCount; 0 < byteCount {
+		dialer.Control = func(_ string, _ string, raw syscall.RawConn) error {
+			_ = server.SetSocketReceiveBuffer(raw, int(min(byteCount, math.MaxInt32)))
+			return nil
+		}
+	}
+	return dialer
+}
+
 // Accepted exchange sockets carry the same keepalive as dialed ones.
 func exchangeListenConfig(keepAlive net.KeepAliveConfig) net.ListenConfig {
 	return net.ListenConfig{
@@ -3817,7 +3902,7 @@ func newExchangeConnectionFrom(
 
 	authority := fmt.Sprintf("%s:%d", hostRoute, port)
 
-	dialContext := server.NewDialer(settings.ExchangeConnectTimeout).DialContext
+	dialContext := exchangeDialer(settings).DialContext
 	if settings.DialContext != nil {
 		dialContext = settings.DialContext
 	}
@@ -3850,8 +3935,11 @@ func newExchangeConnectionFrom(
 	receiveBuffer := NewReceiveOnlyExchangeBuffer(settings)
 	receiveBuffer.setIOOp(header.Op)
 	receiveBuffer.setIOPeer(peer)
-	receiveQueueSize := settings.ExchangeBufferSize
+	// a transport connection belongs to one connection of the client
+	sendQueueSize := settings.FromClientBufferSize
+	receiveQueueSize := settings.ToClientBufferSize
 	if header.Op == ExchangeOpForward {
+		sendQueueSize = settings.ExchangeBufferSize
 		// Forward endpoints only read pings and discard unexpected payloads.
 		// Run closes receive without ever queueing a message, so it needs no
 		// payload ring. Keep one reader from header through close to preserve
@@ -3885,7 +3973,7 @@ func newExchangeConnectionFrom(
 		conn:              conn,
 		sendBuffer:        sendBuffer,
 		receiveBuffer:     receiveBuffer,
-		send:              newMessageQueue(settings.ExchangeBufferSize),
+		send:              newMessageQueue(sendQueueSize),
 		receive:           newMessageQueue(receiveQueueSize),
 		settings:          settings,
 		header:            header,
@@ -4498,8 +4586,8 @@ func newResidentTransport(
 		header:     header,
 		clientId:   clientId,
 		instanceId: instanceId,
-		send:       newMessageQueue(exchange.settings.ExchangeBufferSize),
-		receive:    newMessageQueue(exchange.settings.ExchangeBufferSize),
+		send:       newMessageQueue(exchange.settings.FromClientBufferSize),
+		receive:    newMessageQueue(exchange.settings.ToClientBufferSize),
 	}
 	return transport
 }
@@ -6238,10 +6326,11 @@ func (self *Resident) AddTransportWithProperties(
 // (the move version and carrier, MOVE.md D2). Closing the route wakes the
 // watcher of an outstanding move to re-read the resident record (§5.3).
 //
-// Both directions are queues of ExchangeBufferSize messages that allocate as
-// they fill (CPU21-LAZYCHAN), published to the client's route manager as
-// connect.RouteQueue routes: the same bound, order and backpressure as the
-// channels of that size they replace, which were 96 KiB each from the start.
+// The send route is a queue of ToClientBufferSize messages and the receive
+// route one of FromClientBufferSize. Both allocate as they fill
+// (CPU21-LAZYCHAN) and are published to the client's route manager as
+// connect.RouteQueue routes: the same bound, order and backpressure as a
+// channel of that size.
 func (self *Resident) addTransportWithEdge(
 	properties connect.TransferCarrierProperties,
 	edge ResidentTransportEdge,
@@ -6251,8 +6340,8 @@ func (self *Resident) addTransportWithEdge(
 	closeTransport func(),
 	returnErr error,
 ) {
-	send = newRouteSendQueue(self.exchange.settings.ExchangeBufferSize)
-	receive = newMessageQueue(self.exchange.settings.ExchangeBufferSize)
+	send = newRouteSendQueue(self.exchange.settings.ToClientBufferSize)
+	receive = newMessageQueue(self.exchange.settings.FromClientBufferSize)
 	self.observeTransportEdge(edge)
 
 	// in `connect` the transport is bidirectional

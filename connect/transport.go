@@ -5,7 +5,6 @@ package connect
 import (
 	"bufio"
 	"context"
-	cryptorand "crypto/rand"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -511,8 +510,9 @@ func init() {
 func DefaultConnectHandlerSettings() *ConnectHandlerSettings {
 	// platformTransportSettings := connect.DefaultPlatformTransportSettings()
 	return &ConnectHandlerSettings{
-		EnableH1Plus: true,
-		H1PlusStats:  defaultConnectH1PlusStats,
+		EnableH1Plus:      true,
+		H1PlusStats:       defaultConnectH1PlusStats,
+		H1UnsentByteCount: 32 * 1024,
 		// a connection that offers the delay header gets it
 		EnableTransportDelay: true,
 		// the mover's tick: an operator's switch reaches new connections
@@ -575,6 +575,12 @@ func DefaultConnectHandlerSettings() *ConnectHandlerSettings {
 	}
 }
 
+// How long a client's connection may stand still before it ends, and with it
+// every write on the way to it: as long as a client may stay silent.
+func (self *ConnectHandlerSettings) clientStallTimeout() time.Duration {
+	return self.ReadTimeout
+}
+
 type ConnectHandlerSettings struct {
 	// Nil outside package tests. The before hook receives the context the
 	// lease runs under, so a test can order a cancellation before the lease.
@@ -592,6 +598,14 @@ type ConnectHandlerSettings struct {
 	MaxPingTimeout   time.Duration
 	PingTrackerCount int
 	WriteTimeout     time.Duration
+	// How much of what the platform wrote to a client's h1 connection the
+	// socket may hold unsent before the writer waits for room, in bytes. What
+	// it doesn't take yet stays in the queues ahead of it, from where a message
+	// can still take another of the client's connections. It doesn't bound the
+	// speed of a long path, whose unacknowledged bytes don't count. A connection
+	// without room for clientStallTimeout ends. Zero doesn't wait: a write then
+	// blocks for up to WriteTimeout.
+	H1UnsentByteCount ByteCount
 	// Accepts the per-message delay header (connect DELAY.md §6) on a
 	// connection that offers it and declares no provide intent. On by
 	// default; false keeps every connection on the legacy wire. The Redis
@@ -2005,13 +2019,17 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 		} else {
 			testConfig = DefaultTestConfig()
 		}
-		// the writer sends the client limit exceeded close for the first request
+		// the writer sends the client limit exceeded close for the first
+		// request, which also ends its wait for room
 		kickRequest := make(chan string, 1)
+		roomCtx, endRoomWait := context.WithCancel(handleCtx)
+		defer endRoomWait()
 		kickClientLimit := func(cause string) {
 			select {
 			case kickRequest <- cause:
 			default:
 			}
+			endRoomWait()
 		}
 
 		var providerIntentCheck *providerIntentCheck
@@ -2217,24 +2235,6 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 					model.ClientError(handleCtx, byJwt.NetworkId, clientId, *connectionId, "write", err)
 				}
 			}
-			write := func(message []byte, returnToPool bool) error {
-				if returnToPool {
-					defer connect.MessagePoolReturn(message)
-				}
-				err := setConnectH1WriteDeadline(ws, self.settings.WriteTimeout)
-				if err == nil {
-					err = ws.WriteMessage(websocket.BinaryMessage, message)
-				}
-				if err != nil {
-					recordWriteError(err)
-					return err
-				}
-				announce.SendMessage(ByteCount(len(message)))
-				if glog.V(2) {
-					glog.Infof("[ts] ->%s\n", clientId)
-				}
-				return nil
-			}
 
 			// the client limit exceeded close ends the writer and the connection
 			writeKick := func(cause string) {
@@ -2245,152 +2245,21 @@ func (self *ConnectHandler) Connect(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 
-			writeBatchConn := connectH1WriteBatchForConn(ws.UnderlyingConn())
-			writeUser := func(message []byte, ok bool) bool {
-				open, err := writeConnectH1UserReadyBatch(
-					handleCtx,
-					ws,
-					writeBatchConn,
-					residentTransport.receive,
-					message,
-					ok,
-					self.settings.WriteTimeout,
-					func(sentByteCount ByteCount) {
-						announce.SendMessage(sentByteCount)
-						if glog.V(2) {
-							glog.Infof("[ts] ->%s\n", clientId)
-						}
-					},
-				)
-				if err != nil {
-					recordWriteError(err)
-					return false
-				}
-				return open
-			}
-
-			// speed test state: when non-zero, the writer is driving a speed
-			// test and should interleave chunk writes with user traffic so
-			// user packets aren't blocked. mirrors the client-side behavior.
-			var speedTestId uint32
-			speedTestChunksRemaining := 0
-			chunk := make([]byte, speedTestProbeByteCount)
-
-			// reusable ping timer (hot-path timer reuse): the slow select arms a
-			// timer each iteration user traffic is briefly idle between bursts.
-			pingTimer := time.NewTimer(0)
-			defer pingTimer.Stop()
-
-			for {
-				if 0 < speedTestChunksRemaining {
-					// drive the speed test in parallel with user traffic.
-					// each iteration writes exactly one chunk (guaranteed
-					// forward progress on the test even under heavy user
-					// traffic), then opportunistically drains any pending
-					// user messages before returning to the top.
-					select {
-					case <-handleCtx.Done():
-						return
-					case <-residentTransport.Done():
-						return
-					case cause := <-kickRequest:
-						writeKick(cause)
-						return
-					default:
-					}
-					cryptorand.Read(chunk)
-					setSpeedTestProbeHeader(chunk, speedTestId)
-					chunkCopy := connect.MessagePoolCopy(chunk)
-					if write(chunkCopy, true) != nil {
-						return
-					}
-					connectionSpeedTestSentBytesCounter.Add(float64(len(chunk)))
-					speedTestChunksRemaining -= 1
-					if speedTestChunksRemaining == 0 {
-						stopMessage := connect.MessagePoolGet(5)
-						stopMessage[0] = connect.TransportControlSpeedStop
-						binary.BigEndian.PutUint32(stopMessage[1:5], speedTestId)
-						if write(stopMessage, true) != nil {
-							return
-						}
-					}
-					// One bounded ready batch lets user traffic progress without
-					// postponing the next speed chunk under a continuous backlog.
-					select {
-					case <-handleCtx.Done():
-						return
-					case <-residentTransport.Done():
-						return
-					default:
-					}
-					if message, result := residentTransport.receive.tryReceive(); result != messageQueueEmpty {
-						if !writeUser(message, result == messageQueueReceived) {
-							return
-						}
-					}
-					continue
-				}
-
-				// fast path without arming the ping timer. A pending kick is
-				// checked first, so continuous traffic cannot starve it.
-				select {
-				case cause := <-kickRequest:
-					writeKick(cause)
-					return
-				default:
-				}
-				if message, result := residentTransport.receive.tryReceive(); result != messageQueueEmpty {
-					if !writeUser(message, result == messageQueueReceived) {
-						return
-					}
-					continue
-				}
-
-				resetConnectPingTimer(pingTimer, self.settings.heartbeatInterval(pingTracker), server.TimerCensusSiteH1PingTimer)
-				select {
-				case <-handleCtx.Done():
-					return
-				case <-residentTransport.Done():
-					return
-				case cause := <-kickRequest:
-					writeKick(cause)
-					return
-				case message, ok := <-residentTransport.receive.head():
-					residentTransport.receive.received()
-					if !writeUser(message, ok) {
-						return
-					}
-
-				case <-pingTimer.C:
-					if write(make([]byte, 0), false) != nil {
-						return
-					}
-				case latencyTest := <-announce.PendingLatencyTest:
-					if announce.SendLatency(latencyTest) {
-						message := latencyTest.TestId.Bytes()
-						if write(message, false) != nil {
-							return
-						}
-					}
-				case speedTest := <-announce.PendingSpeedTest:
-					// client should echo control values and packets in speed test mode.
-					// after starting, the writer interleaves chunk writes with
-					// user traffic above so user packets aren't blocked. on the
-					// reader side, only the echoed probes of the test count
-					// toward its total.
-
-					if announce.SendSpeed(speedTest) {
-						startMessage := connect.MessagePoolGet(5)
-						startMessage[0] = connect.TransportControlSpeedStart
-						binary.BigEndian.PutUint32(startMessage[1:5], speedTest.TestId)
-						if write(startMessage, true) != nil {
-							return
-						}
-						speedTestId = speedTest.TestId
-						speedTestChunksRemaining = int((speedTest.TotalByteCount + model.ByteCount(len(chunk)-1)) / model.ByteCount(len(chunk)))
-					}
-				}
-			}
+			unsentLimit := connect.TcpSocketBufferSettings{UnsentByteCount: self.settings.H1UnsentByteCount}
+			(&connectH1Writer{
+				settings:         self.settings,
+				ws:               ws,
+				clientId:         clientId,
+				room:             unsentLimit.Room(ws.UnderlyingConn()),
+				roomCtx:          roomCtx,
+				source:           residentTransport.receive,
+				sourceDone:       residentTransport.Done(),
+				announce:         announce,
+				pingTracker:      pingTracker,
+				kickRequest:      kickRequest,
+				writeKick:        writeKick,
+				recordWriteError: recordWriteError,
+			}).run(handleCtx)
 		})
 
 		select {

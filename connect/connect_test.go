@@ -534,6 +534,8 @@ func testConnect(
 
 		settings := DefaultExchangeSettings()
 		settings.ExchangeBufferSize = 0
+		settings.ToClientBufferSize = 0
+		settings.FromClientBufferSize = 0
 		settings.receiveUnreliableForTest = newTestConnectDatagramQueues().receive
 		// Exercise the forward path with deterministic, reliable delivery: a
 		// zero-size destination queue lets the owned sender worker wait up to
