@@ -46,18 +46,13 @@ func userTeeGpuEvidence(t testing.TB) *computetest.FakeTeeEvidenceSettings {
 	return evidence
 }
 
-// Publishes a policy that admits the seller's machines with GPUs: NVIDIA's roots, and for each shape listed the topology
-// and the floors that the evidence's driver and VBIOS stand at, as adjust leaves them.
+// Publishes a policy that admits the seller's machines with GPUs that are listed now: for each shape the topology and the
+// floors that the evidence's driver and VBIOS stand at, as adjust leaves them.
 func (self *userTeeWorld) publishGpuPolicy(adjust func(*sidecar.ComputePolicyProfile)) {
 	self.t.Helper()
 	self.publishPolicy(func(policy *sidecar.ComputePolicy) {
-		self.seller.evidence.ApplyGpuPolicy(policy)
 		for _, profile := range policy.Provider(self.seller.service.Slug()).Profiles {
-			if profile.GpuCount == 0 {
-				continue
-			}
-			self.seller.evidence.GpuFloor(profile)
-			if adjust != nil {
+			if 0 < profile.GpuCount && adjust != nil {
 				adjust(profile)
 			}
 		}
@@ -114,6 +109,8 @@ func requireUserTeeGpuSaid(t testing.TB, surface string, result *protocol.Attest
 type userTeeGpuState struct {
 	name string
 	gpus int
+	// Whether the machines answer with the same GPUs.
+	shared bool
 	// The last GPU's, or the machine's own; neither for a sound machine.
 	fault   computetest.FakeGpuFault
 	wrapper computetest.FakeInstanceFault
@@ -135,8 +132,12 @@ func (self *userTeeWorld) listGpuMachines(state *userTeeGpuState) []*computetest
 	for index := range 3 {
 		args := &computetest.FakeTeeInstanceArgs{Id: fmt.Sprintf("%s-%d", state.name, index), Region: userTeeRegion}
 		if 0 < index {
+			host := args.Id
+			if state.shared {
+				host = state.name
+			}
 			for gpu := range state.gpus {
-				args.Gpus = append(args.Gpus, fmt.Sprintf("%s-gpu-%d", args.Id, gpu))
+				args.Gpus = append(args.Gpus, fmt.Sprintf("%s-gpu-%d", host, gpu))
 			}
 		}
 		instance, err := service.AddInstance(userTeeModelId, args)
@@ -161,6 +162,19 @@ func (self *userTeeWorld) listGpuMachines(state *userTeeGpuState) []*computetest
 		instance.Withdraw()
 	}
 	self.seller.clock.Advance(service.Settings().NonceLifetime)
+	return machines
+}
+
+// Two machines with a sound GPU of their own each, of which nothing was read before, in place of every other of the
+// seller's.
+func (self *userTeeWorld) listSoundGpuMachines(name string) []*computetest.FakeTeeInstance {
+	self.t.Helper()
+	machines := self.listGpuMachines(&userTeeGpuState{name: name, gpus: 1})
+	for _, instance := range self.seller.service.Instances(userTeeModelId) {
+		if !slices.Contains(machines, instance) {
+			instance.Withdraw()
+		}
+	}
 	return machines
 }
 
@@ -245,12 +259,7 @@ func (self *userTeeAgent) refusal(ctx context.Context, text string) string {
 func (self *userTeePerson) requireGpuServed(ctx context.Context, agent *userTeeAgent, name string, text string, answer string) {
 	world := self.world
 	world.t.Helper()
-	machines := world.listGpuMachines(&userTeeGpuState{name: name, gpus: 1})
-	for _, instance := range world.seller.service.Instances(userTeeModelId) {
-		if !slices.Contains(machines, instance) {
-			instance.Withdraw()
-		}
-	}
+	machines := world.listSoundGpuMachines(name)
 	answered := len(world.seller.evidence.NrasCalls())
 	for _, attestation := range agent.requireServed(ctx, text, answer, userTeeRegion).attestations {
 		if !slices.ContainsFunc(machines, func(machine *computetest.FakeTeeInstance) bool { return machine.Id() == attestation.GetInstanceId() }) {
@@ -460,10 +469,27 @@ func TestE2eUserTee11VbiosFloor(t *testing.T) {
 	})
 }
 
-// TEE-11's step 4, one GPU identity behind two hosts.
+// TEE-11's step 4, one GPU identity behind two hosts: each host's evidence holds and NVIDIA finds nothing against either,
+// and her device takes neither, since the GPU is in one of them at most. Hosts with a GPU of their own serve her.
 func TestE2eUserTee11GpuBehindTwoHosts(t *testing.T) {
-	t.Skip("not run: no staging client is built that compares hosts. A device notes a GPU seen on another chip between two passes it " +
-		"holds (GpuSeenOnOtherChip), and nothing outside unit tests reads that note: neither the app, ur nor the support log shows it")
+	runUserTee11(t, func(closing *caseClose) {
+		closing.Screens().Says(userTeeLaptop, userTeeView, "Maple canary: filed.", string(sidecar.InferErrorTeeUnverified), "need 2 ("+sidecar.AttestCheckGpuHost+")")
+	}, func(ctx context.Context, world *userTeeWorld) {
+		world.listGpuMachines(&userTeeGpuState{name: "pinned-1", gpus: 1})
+		world.publishGpuPolicy(nil)
+		dana := world.addPerson(ctx, "user-tee-11-hosts")
+		dana.requireGpuRefused(ctx, dana.newAgent("asking", userTeeModel, sidecar.HarnessHedgeOff),
+			&userTeeGpuState{name: "behind-two", gpus: 1, shared: true, asked: true, claims: []string{}, check: sidecar.AttestCheckGpuHost})
+		world.cutAt(ctx, 0, 1, dana)
+		dana.requireGpuServed(ctx, dana.newAgent("filing", userTeeModel, sidecar.HarnessHedgeOff), "behind-one-each", "Juniper canary: file the lease.", "Maple canary: filed.")
+
+		world.requireScriptSpent(0)
+		if calls := dana.modelCalls(ctx); len(calls) != 1 {
+			world.t.Fatalf("the record holds %d model calls, wanted the one answered: %s", len(calls), dana.recordState())
+		}
+		world.requireLedger(ctx, directFixtureFunding, dana)
+		world.requirePrivate(map[string]string{"TEE-11 prompt": "Juniper canary", "TEE-11 answer": "Maple canary"})
+	})
 }
 
 // TEE-11's step 5, Hopper's multi-GPU mode, allowed and disclosed.

@@ -47,7 +47,7 @@ func newUserTeepFaults(t testing.TB, world *userTeeWorld) *computetest.FakeBroke
 // See INTEGRATION.md, TEEP-9.
 func runUserTeep9(t *testing.T) {
 	const prompt, answer = "Juniper canary: when does the harbor open?", "Maple canary: at seven."
-	args := userTeepArgs(&userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second},
+	args := userTeepRotaArgs(t, &userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second},
 		answer, userTeepUnsealedText, "At seven, as before.", "It stays shut.")
 	runUserTeeCaseOf(t, "TEEP-9", args, func(ctx context.Context, world *userTeeWorld) {
 		t := world.t
