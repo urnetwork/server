@@ -38,10 +38,7 @@ func declineUserRecordActionUnsent(ctx context.Context, t testing.TB, world *Wor
 	session *mcpclient.ClientSession, writer *sidecar.SidecarRecord, request *sidecar.StoredApprovalRequest, draft userRecordApprovalDraft) {
 	t.Helper()
 	id, approvals := request.ApprovalId(), phone.GetApprovals()
-	boundId, err := sdk.ParseId(id.String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	shown := awaitUserRecordApprovalItem(ctx, t, approvals, id)
 	refusal := userLostPushBy(phone.Core().Identity().ClientId, vault)
 	refusal.Status, refusal.Count = http.StatusServiceUnavailable, 0
 	refused, err := world.T3().Api().AddFault(refusal)
@@ -52,7 +49,7 @@ func declineUserRecordActionUnsent(ctx context.Context, t testing.TB, world *Wor
 
 	// she is not kept waiting: the answer is signed and kept, and goes when it can
 	s12SdkResult(ctx, t, "decline the changed draft while evs takes no writes", func(callback sdk.SidecarResultCallback) {
-		approvals.Decide(boundId, sdk.SidecarDecisionDeny, callback)
+		userDecideShown(approvals, shown, sdk.SidecarDecisionDeny, callback)
 	})
 	select {
 	case <-refused.Met():
@@ -63,7 +60,7 @@ func declineUserRecordActionUnsent(ctx context.Context, t testing.TB, world *Wor
 		t.Fatalf("Dana's phone does not say that her answer has not gone out: %+v", item)
 	}
 	second := userDecAnswer(ctx, t, "a second answer", func(callback sdk.SidecarResultCallback) {
-		approvals.Decide(boundId, sdk.SidecarDecisionApprove, callback)
+		userDecideShown(approvals, shown, sdk.SidecarDecisionApprove, callback)
 	})
 	if second.Ok || second.Code != sdk.SidecarCodeApprovalDecided {
 		t.Fatalf("Dana's phone took a second answer: %t %s %s", second.Ok, second.Code, second.Message)

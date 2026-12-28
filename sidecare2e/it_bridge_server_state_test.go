@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/urnetwork/connect"
@@ -503,6 +504,44 @@ func itBridgeShareContracts(ctx context.Context, networkId server.Id, peerNetwor
 		return nil, returnErr
 	}
 	return contracts, nil
+}
+
+// The contracts between networkId's own clients as one line for a failure's message, counted by what makes one relayed
+// (itBridgeRelayedContracts).
+func itBridgeOwnContracts(ctx context.Context, networkId server.Id) string {
+	shapes := []string{}
+	if r := server.HandleError(func() {
+		server.Db(ctx, func(conn server.PgConn) {
+			result, err := conn.Query(
+				ctx,
+				`
+					SELECT
+						payer_network_id IS NOT NULL,
+						companion_contract_id IS NOT NULL,
+						stream_id IS NOT NULL,
+						EXISTS (SELECT 1 FROM transfer_escrow WHERE transfer_escrow.contract_id = transfer_contract.contract_id),
+						open,
+						COUNT(*)
+					FROM transfer_contract
+					WHERE source_network_id = $1 AND destination_network_id = $1
+					GROUP BY 1, 2, 3, 4, 5
+					ORDER BY 6 DESC
+				`,
+				networkId,
+			)
+			server.WithPgResult(result, err, func() {
+				for result.Next() {
+					var payer, companion, stream, escrow, open bool
+					var count int
+					server.Raise(result.Scan(&payer, &companion, &stream, &escrow, &open, &count))
+					shapes = append(shapes, fmt.Sprintf("%d with payer %t, companion %t, stream %t, escrow %t, open %t", count, payer, companion, stream, escrow, open))
+				}
+			})
+		})
+	}); r != nil {
+		return "The contracts between its own clients did not read"
+	}
+	return fmt.Sprintf("The contracts between its own clients: %s", strings.Join(shapes, "; "))
 }
 
 // Applies every transfer debit escrow's settles journaled to the payers' balances and releases each one's reservation,

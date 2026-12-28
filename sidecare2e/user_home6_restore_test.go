@@ -76,9 +76,7 @@ func TestE2eUserHome6Restore(t *testing.T) {
 		// 3. The new laptop, an app with an island of its own, reads the disk in.
 		laptop := world.NewPhone(ctx, t)
 		enrollUserSdkPhone(ctx, t, laptop)
-		if _, err := laptop.app.Core().ConfigFollower().WaitStanding(ctx); err != nil {
-			t.Fatalf("the new laptop's island did not open: %v", err)
-		}
+		world.startIsland(ctx, t, laptop)
 		inUse := func() sidecar.StorageStoreRef {
 			_, inUse := laptop.app.Core().StorageStoreRefs()
 			return inUse

@@ -51,7 +51,7 @@ func TestE2eUserFile7(t *testing.T) {
 		closing.settings.Privacy.UnshownKindReasons[toolKind] = "the laptop's own agent reads it, and Dana redacts it before any view is asked for it"
 
 		// her list belongs to one network, so she redacts in the app she signed in to
-		signedIn := openUserScrubApp(ctx, t, reach.space.GetApi(), session.NewByJwt(reach.network.NetworkId, reach.network.OwnerUserId, "dana-redacts", false, false).Testing_Sign(),
+		signedIn := openUserScrubApp(ctx, t, reach.space, session.NewByJwt(reach.network.NetworkId, reach.network.OwnerUserId, "dana-redacts", false, false).Testing_Sign(),
 			desk.core, filepath.Dir(desk.cli.home), desk.cli.instance)
 		ops, app := reach.addRepo(ctx, t, "ops"), reach.addRepo(ctx, t, "app")
 		named, linked := "exports/backup-"+token+".txt", "logs/"+token+".log"

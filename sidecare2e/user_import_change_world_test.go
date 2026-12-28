@@ -401,16 +401,8 @@ func (self *userImportRoomWorld) signInDesk(ctx context.Context, t testing.TB) {
 		t.Fatal(err)
 	}
 	t.Setenv("XDG_RUNTIME_DIR", directory)
-	api := self.space.GetApi()
-	previous := api.GetByJwt()
-	defer api.SetByJwt(previous)
-	api.SetByJwt(session.NewByJwt(self.network.NetworkId, self.network.OwnerUserId, self.network.Name, false, false).Testing_Sign())
-	signedIn, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{DeviceDescription: "a laptop", DeviceSpec: "synthetic laptop"})
-	if err != nil || signedIn == nil || signedIn.Error != nil || signedIn.ByClientJwt == "" {
-		t.Fatalf("sign the desk's app in: %+v, %v", signedIn, err)
-	}
-	api.SetByJwt(signedIn.ByClientJwt)
-	app := api.OpenDesktopSidecar(nil)
+	root := session.NewByJwt(self.network.NetworkId, self.network.OwnerUserId, self.network.Name, false, false).Testing_Sign()
+	app := openUserSignedInApi(ctx, t, self.space, root, "a laptop", "synthetic laptop").OpenDesktopSidecar(nil)
 	if app == nil {
 		t.Fatalf("the signed-in app does not open the desk's daemon, whose device is %+v and enrolled as %+v", desk.core.Status(), desk.core.Enrollment())
 	}

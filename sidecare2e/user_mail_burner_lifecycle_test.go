@@ -10,6 +10,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -551,6 +552,22 @@ type userMail3ReplyApprovals struct {
 	approverRecord *sidecar.SidecarRecord
 }
 
+// What a reply's request binds beside its sender and recipients: its subject, its text and the message that it answers. A
+// reply's sum begins with 0xfe, and each value goes after its length in eight bytes.
+func userMail3ReplySha256(t testing.TB, args *sidecar.MailReplyArgs) []byte {
+	t.Helper()
+	if args.InReplyTo == "" || len(args.References) != 0 || len(args.Files) != 0 {
+		t.Fatalf("the case answers one message with text alone: %+v", args)
+	}
+	sum := sha256.New()
+	sum.Write([]byte{0xfe})
+	for _, value := range [][]byte{[]byte(args.Subject), []byte(args.Text), []byte(args.InReplyTo), binary.BigEndian.AppendUint64(nil, 0)} {
+		sum.Write(binary.BigEndian.AppendUint64(nil, uint64(len(value))))
+		sum.Write(value)
+	}
+	return sum.Sum(nil)
+}
+
 // The ordinary reply waits for a signed decision on Sam's other device.
 func (self *userMail3ReplyApprovals) submit(ctx context.Context, t testing.TB, sender *sidecar.MailClient,
 	mx *sidecartest.ScriptedMx, args *sidecar.MailReplyArgs, settings *WorldMailSettings) *sidecar.MailSendResult {
@@ -591,10 +608,9 @@ func (self *userMail3ReplyApprovals) submit(ctx context.Context, t testing.TB, s
 	}
 	request := filed[index].Request
 	action := request.Action.Action
-	bodyHash := sha256.Sum256([]byte(args.Subject + "\r\n" + args.Text))
 	if action.GetKind() != uint32(sidecar.SidecarActionMail) || action.GetAlias() != args.From ||
-		!slices.Equal(action.GetRecipients(), args.To) || !bytes.Equal(action.GetBodySha256(), bodyHash[:]) {
-		t.Fatal("the filed action did not bind the exact burner, recipient and draft")
+		!slices.Equal(action.GetRecipients(), args.To) || !bytes.Equal(action.GetBodySha256(), userMail3ReplySha256(t, args)) {
+		t.Fatal("the filed action did not bind the exact burner, recipient, draft and the message it answers")
 	}
 	if requesterId == approverId {
 		t.Fatal("the signer must be Sam's independent enrolled device")
@@ -970,9 +986,14 @@ func checkBurnerDkimRetirement(ctx context.Context, t testing.TB, world *World, 
 	if result.FailedCount != 0 || result.RemovedFromDnsCount != 1 {
 		t.Fatalf("expiring the burned label's final selector: %+v", result)
 	}
-	// a name the zone no longer holds is its wildcard's, whose TXT is the null SPF (§12.7)
+	// The burned label keeps its null MX, so the zone's wildcard says nothing below it (RFC 4592): the key's name holds
+	// nothing, which the zone denies under its signature.
 	if _, err := world.AwaitDnsAnswer(ctx, owner, dns.TypeTXT, func(answer *dns.Msg) bool {
-		return answer.Authoritative && dnsAnswerHoldsSignedTxt(answer, owner, dnsCertsNullSpf)
+		return answer.Authoritative && (answer.Rcode == dns.RcodeSuccess || answer.Rcode == dns.RcodeNameError) && len(answer.Answer) == 0 &&
+			slices.ContainsFunc(answer.Ns, func(record dns.RR) bool {
+				signature, ok := record.(*dns.RRSIG)
+				return ok && signature.TypeCovered == dns.TypeSOA
+			})
 	}, nil); err != nil {
 		t.Fatal(err)
 	}

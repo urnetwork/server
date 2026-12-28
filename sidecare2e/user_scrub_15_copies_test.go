@@ -292,7 +292,10 @@ func TestE2eUserScrub15Program(t *testing.T) {
 			t.Fatal(err)
 		}
 		runId := runUserScrub15Program(ctx, t, core, harness, writer, program.Id)
-		shareUserScrub15(ctx, t, core, shares, program.Id)
+		directory := userReviewRuntimeDirectory(t)
+		laptop := newUserReviewTerminal(t, ctx, directory, "laptop", core)
+		shares.open(t, laptop)
+		shareUserScrub15(ctx, t, shares, program.Id)
 
 		// the share's own disclosure of the run
 		disclosed := []sidecar.Id{}
@@ -309,11 +312,9 @@ func TestE2eUserScrub15Program(t *testing.T) {
 			t.Fatalf("the share left %d disclosures of its run, want one", len(disclosed))
 		}
 
-		directory := userReviewRuntimeDirectory(t)
-		laptop := newUserReviewTerminal(t, ctx, directory, "laptop", core)
 		laptop.serve(t, append(sidecar.RedactionsDaemonMethods(func(context.Context, *sidecar.DaemonCall) bool { return false }), sidecar.DaemonSidecarEnrollmentMethod()))
 		jwt := session.NewByJwt(shares.network.NetworkId, shares.network.OwnerUserId, "dana", false, false).Testing_Sign()
-		app := openUserScrubApp(ctx, t, shares.space.GetApi(), jwt, core, directory, "laptop")
+		app := openUserScrubApp(ctx, t, shares.space, jwt, core, directory, "laptop")
 		raw, err := app.Redactions().Preview([]byte(userScrub15Phrase))
 		if err != nil {
 			t.Fatalf("preview the redaction: %v", err)
@@ -341,7 +342,7 @@ func TestE2eUserScrub15Program(t *testing.T) {
 			t.Error("the redaction's result holds the words themselves")
 		}
 		outageUserScrub15(ctx, t, world, writer, vaultId, run)
-		session := checkUserScrub15Archive(ctx, t, core, program.Id)
+		session := checkUserScrub15Archive(t, shares.app(ctx, t), program.Id)
 		if remaining := engine.Remaining(); remaining != 0 {
 			t.Errorf("%d scripted turns were not asked for", remaining)
 		}
@@ -371,22 +372,18 @@ func (self *userVariantRun) ranInChild() {
 }
 
 // Shares the program with its history: Dana's review on the desktop, and her approval on the phone.
-func shareUserScrub15(ctx context.Context, t testing.TB, core *sidecar.Sidecar, shares *programShareWorld, program sidecar.Id) {
+func shareUserScrub15(ctx context.Context, t testing.TB, shares *programShareWorld, program sidecar.Id) {
 	t.Helper()
-	programs, err := core.ProgramShares()
-	if err != nil {
-		t.Fatal(err)
-	}
-	review, err := programs.Review(ctx, &sidecar.ProgramShareArgs{ProgramId: program, History: true}, true)
-	if err != nil {
-		t.Fatalf("review the share: %v", err)
-	}
+	programs := shares.app(ctx, t)
+	raw, err := programs.ReviewShare(program.String(), `{"history":true}`)
+	review := userReviewJson[sidecar.ProgramShareReview](t, raw, err)
 	if !review.History {
 		t.Fatalf("the share sheet leaves the history out: %+v", review)
 	}
-	pending, err := programs.Share(ctx, review.ReviewId, true)
-	if err != nil || pending.State != sidecar.ProgramShareStatePending || pending.ApprovalId == nil {
-		t.Fatalf("the share did not wait for Dana: %+v, %v", pending, err)
+	raw, err = programs.Share(review.ReviewId)
+	pending := userReviewJson[sidecar.ProgramShareResult](t, raw, err)
+	if pending.State != sidecar.ProgramShareStatePending || pending.ApprovalId == nil {
+		t.Fatalf("the share did not wait for Dana: %+v", pending)
 	}
 	if err := shares.desk.writer.Flush(ctx); err != nil {
 		t.Fatal(err)
@@ -395,9 +392,9 @@ func shareUserScrub15(ctx context.Context, t testing.TB, core *sidecar.Sidecar, 
 		t.Fatal(err)
 	}
 	shares.desk.decide(ctx, t, *pending.ApprovalId, sidecar.SidecarActionProgramShare, sidecar.Id{}, sdk.SidecarDecisionApprove)
-	shared, err := programs.Share(ctx, review.ReviewId, true)
-	if err != nil || shared.State != sidecar.ProgramShareStateShared {
-		t.Fatalf("the approved share: %+v, %v", shared, err)
+	raw, err = programs.Share(review.ReviewId)
+	if shared := userReviewJson[sidecar.ProgramShareResult](t, raw, err); shared.State != sidecar.ProgramShareStateShared {
+		t.Fatalf("the approved share: %+v", shared)
 	}
 	if err := shares.desk.writer.Flush(ctx); err != nil {
 		t.Fatal(err)
@@ -406,18 +403,12 @@ func shareUserScrub15(ctx context.Context, t testing.TB, core *sidecar.Sidecar, 
 
 // The program's export with its history, after the redaction: a session, which it answers, and none of the redacted words
 // in any file.
-func checkUserScrub15Archive(ctx context.Context, t testing.TB, core *sidecar.Sidecar, program sidecar.Id) string {
+func checkUserScrub15Archive(t testing.TB, programs *sdk.SidecarPrograms, program sidecar.Id) string {
 	t.Helper()
-	exports, err := core.ProgramExport()
-	if err != nil {
-		t.Fatal(err)
-	}
-	review, err := exports.Review(ctx, &sidecar.ProgramExportArgs{ProgramId: program, History: true}, true)
-	if err != nil {
-		t.Fatalf("review the export after the redaction: %v", err)
-	}
+	raw, err := programs.ReviewExport(program.String(), `{"history":true}`)
+	review := userReviewJson[sidecar.ProgramExportReview](t, raw, err)
 	path := filepath.Join(t.TempDir(), "program.agentx")
-	if _, err := exports.ExportFile(ctx, review.ReviewId, path, true); err != nil {
+	if _, err := programs.Export(review.ReviewId, path); err != nil {
 		t.Fatalf("export after the redaction: %v", err)
 	}
 	data, err := os.ReadFile(path)

@@ -394,9 +394,7 @@ func TestE2eUserHome6ExportIntoTheStore(t *testing.T) {
 
 		lost := world.NewPhone(ctx, t)
 		enrollUserSdkPhone(ctx, t, lost)
-		if _, err := lost.app.Core().ConfigFollower().WaitStanding(ctx); err != nil {
-			t.Fatalf("the phone's own island did not stand: %v", err)
-		}
+		world.startIsland(ctx, t, lost)
 		words := readUserStart5PrivateBindingInput(ctx, t, lost.app)
 		defer clear(words)
 		capture.Forbid("recovery words", words)

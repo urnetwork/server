@@ -27,9 +27,13 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// Opens npm's and PyPI's registries beyond the exits, with nothing published yet.
+// Opens npm's and PyPI's registries beyond the exits, with nothing published yet but what the product's rooms download
+// (publishHarnesses), whose world has opened them.
 func (self *userImportRoomWorld) openRegistry(t testing.TB) *computetest.FakeRegistry {
 	t.Helper()
+	if self.registry != nil {
+		return self.registry
+	}
 	// the seed fixes its authority, whose root the process has read (useUserPublicNetRoots)
 	site, err := computetest.NewFakeFileSite(&computetest.FakeFileSiteArgs{Seed: userPublicNetSeed})
 	if err != nil {
@@ -46,7 +50,39 @@ func (self *userImportRoomWorld) openRegistry(t testing.TB) *computetest.FakeReg
 			return site.DialContext(ctx, "tcp", net.JoinHostPort(host, "443"))
 		})
 	}
+	self.registry = registry
 	return registry
+}
+
+// Publishes Claude Code and Codex under their publishers' names, which this process then pins as a release pins the real
+// ones: each room of the product's fetches its harness from the registry, checks its digest and lays it down. The program
+// in each only says its version, since the driver of these rooms runs the recorded harness in its place.
+func (self *userImportRoomWorld) publishHarnesses(t testing.TB) {
+	t.Helper()
+	registry := self.openRegistry(t)
+	pinned := []sidecar.ProgramImportPackageForTest{}
+	for _, each := range []struct{ harness, name, version, published, folder, program string }{
+		{userFlClaude, "@anthropic-ai/claude-code-linux-x64", "2.1.358", "2.1.358", "package", "claude"},
+		{userFlCodex, "@openai/codex", "0.180.0", "0.180.0-linux-x64", "package/vendor/x86_64-unknown-linux-musl", "bin/codex"},
+	} {
+		file := strings.TrimPrefix(path.Join(each.folder, each.program), "package/")
+		artifact, err := registry.Publish(&computetest.FakeRegistryPackage{Channel: computetest.FakeRegistryNpm, Name: each.name, Version: each.published,
+			Files: computetest.FakePackFiles{file: {Data: fmt.Appendf(nil, "#!/bin/sh\necho '%s'\n", each.version), Executable: true}}})
+		if err != nil {
+			t.Fatalf("publish %s: %v", each.name, err)
+		}
+		integrity, hashed := strings.CutPrefix(artifact.Integrity, "sha512-")
+		if !hashed {
+			t.Fatalf("the registry gives %s the integrity %q", each.name, artifact.Integrity)
+		}
+		pinned = append(pinned, sidecar.ProgramImportPackageForTest{Harness: each.harness, Version: each.version, Address: artifact.Address,
+			Integrity: integrity, ByteCount: int64(len(artifact.Body)), Folder: each.folder, Program: each.program})
+	}
+	restore, err := sidecar.SetProgramImportPackagesForTest(pinned...)
+	if err != nil {
+		t.Fatalf("pin the harnesses' packages: %v", err)
+	}
+	t.Cleanup(restore)
 }
 
 // Publishes what the featured stackpack's signed steps install, and answers the steps.

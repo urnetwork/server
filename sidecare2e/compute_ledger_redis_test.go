@@ -37,13 +37,17 @@ func installComputeLedgerRedis(ctx context.Context, world *computeLedgerWorld, a
 	if err != nil {
 		world.t.Fatal(err)
 	}
+	sellerEnv, err := newComputeSellerEnv(host, world.clock)
+	if err != nil {
+		world.t.Fatal(err)
+	}
 	if err := world.Stop(worldBlockComputeLedger); err != nil {
 		world.t.Fatal(err)
 	}
 	previous := operator.GlobalEnv()
 	world.closes = append(world.closes, func() { operator.SetGlobalEnv(previous) })
 	world.env = env
-	operator.SetGlobalEnv(env)
+	operator.SetGlobalEnv(sellerEnv)
 	if err := world.Start(worldBlockComputeLedger); err != nil {
 		world.t.Fatal(err)
 	}

@@ -7,9 +7,11 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -86,10 +88,43 @@ func (self *computeSellerClock) After(timeout time.Duration) <-chan time.Time {
 	return fired
 }
 
+// The API's Redis. The broker tells the time of its answers by the wall, and the API's time is the ledger's, which stands
+// behind the wall or, once the case moves it, ahead: the API reads each answer at the ledger's time, as two computers
+// whose clocks agree do.
+type computeSellerRedis struct {
+	operator.Redis
+	clock *sidecartest.FakeClock
+}
+
+func (self *computeSellerRedis) Get(ctx context.Context, key string) ([]byte, bool, error) {
+	value, found, err := self.Redis.Get(ctx, key)
+	_, kind, _ := strings.Cut(computeservice.ComputeSalesRedisKey(sidecar.Id{}), "}")
+	if err != nil || !found || !strings.HasSuffix(key, "}"+kind) {
+		return value, found, err
+	}
+	answer := struct {
+		AtMs    int64            `json:"at_ms"`
+		UntilMs map[string]int64 `json:"until_ms"`
+	}{}
+	decoder := json.NewDecoder(bytes.NewReader(value))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&answer); err != nil {
+		return nil, false, fmt.Errorf("the broker's answer on sales: %w", err)
+	}
+	ahead := self.clock.Now().UnixMilli() - sidecar.RealClock{}.Now().UnixMilli()
+	answer.AtMs += ahead
+	for service := range answer.UntilMs {
+		answer.UntilMs[service] += ahead
+	}
+	value, err = json.Marshal(&answer)
+	return value, err == nil, err
+}
+
 // The process env of the API over host's stores, with a seller's waits.
 func newComputeSellerEnv(host *sidecar.ServiceHost, clock *sidecartest.FakeClock) (*core.Env, error) {
 	sellerHost := *host
 	sellerHost.Clock = &computeSellerClock{FakeClock: clock}
+	sellerHost.Redis = &computeSellerRedis{Redis: host.Redis, clock: clock}
 	return core.NewProcessEnv("api", &sellerHost)
 }
 

@@ -183,7 +183,7 @@ func (self *userScrubListDana) openApp(ctx context.Context, t testing.TB) *sdk.S
 		}
 	}
 	jwt := session.NewByJwt(self.network.NetworkId, self.network.OwnerUserId, "dana", false, false).Testing_Sign()
-	return openUserScrubApp(ctx, t, self.space.GetApi(), jwt, self.desk.core, runtime, userToolDeskInstance)
+	return openUserScrubApp(ctx, t, self.space, jwt, self.desk.core, runtime, userToolDeskInstance)
 }
 
 // One model of a seller's outside any TEE, as the case's agents call it.

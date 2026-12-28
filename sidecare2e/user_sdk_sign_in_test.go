@@ -5,10 +5,29 @@ package sidecare2e
 
 import (
 	"context"
+	"testing"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 )
+
+// The api of an app of its own on the server of space, signed in to root's account as a person signs in, until the test
+// ends. What the app opens for its person closes once nobody is signed in to it, so no other app's sign-in may take its place.
+func openUserSignedInApi(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, root, description, spec string) *sdk.Api {
+	t.Helper()
+	strategy := connect.DefaultClientStrategySettings()
+	strategy.EnableResilient = false
+	own := sdk.NewNetworkSpaceWithUrls(t.Context(), space.GetApiUrl(), space.GetPlatformUrl(), strategy)
+	t.Cleanup(own.Close)
+	api := own.GetApi()
+	api.SetByJwt(root)
+	signedIn, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{DeviceDescription: description, DeviceSpec: spec})
+	if err != nil || signedIn == nil || signedIn.Error != nil || signedIn.ByClientJwt == "" {
+		t.Fatalf("sign %s in: %+v, %v", description, signedIn, err)
+	}
+	api.SetByJwt(signedIn.ByClientJwt)
+	return api
+}
 
 // Signs an app in to root's account as a person does, and answers the parent client that api registered for it. space's
 // api is left with the token it had.

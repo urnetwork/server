@@ -517,9 +517,62 @@ func (self *userVariantWorld) standApp(ctx context.Context, t testing.TB, phone 
 	self.standAppOn(ctx, t, phone, self.mode())
 }
 
+// Waits until the app keeps its own store and follows that store's log, which its person starts there once: "Set up" on
+// the app's set-up page, on their account's sign-in. No app starts it unasked.
+func (self *userVariantWorld) startIsland(ctx context.Context, t testing.TB, phone *userSdkPhone) {
+	t.Helper()
+	core := phone.app.Core()
+	if err := s5Wait(ctx, func() error {
+		if mode := core.StorageMode(); mode != sidecar.StorageModeIsland || core.ConfigFollower() == nil {
+			return fmt.Errorf("its storage is %q", mode)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the app's own store: %v", err)
+	}
+	if _, err := core.Anchor(); errors.Is(err, sidecar.ErrSidecarStoreAbsent) {
+		self.pressSetUp(ctx, t, phone)
+	}
+	if _, err := core.ConfigFollower().WaitStanding(ctx); err != nil {
+		t.Fatalf("the app's own island did not stand: %v", err)
+	}
+}
+
+// Dana's press, and the page's word that her island is set up.
+func (self *userVariantWorld) pressSetUp(ctx context.Context, t testing.TB, phone *userSdkPhone) {
+	t.Helper()
+	strategy := connect.DefaultClientStrategySettings()
+	strategy.EnableResilient = false
+	account := sdk.NewNetworkSpaceWithUrls(ctx, self.Space.GetApiUrl(), self.Space.GetPlatformUrl(), strategy)
+	defer account.Close()
+	account.GetApi().SetByJwt(self.Credential)
+	page := phone.app.OpenSetUpViewController(account.GetApi())
+	defer page.Close()
+	pressed := false
+	if err := s5Wait(ctx, func() error {
+		shown := page.GetSnapshot()
+		if shown.StateId == sdk.SidecarSetUpDone {
+			return nil
+		}
+		if shown.StateId == sdk.SidecarSetUpIntro && !pressed {
+			if !shown.OwnStore {
+				t.Fatalf("the set-up page does not say that the app's store is its own: %+v", shown)
+			}
+			pressed = true
+			page.SetUp()
+		}
+		return fmt.Errorf("it shows %q %q", shown.StateId, shown.ErrorId)
+	}); err != nil {
+		t.Fatalf("the app's set-up page: %v", err)
+	}
+}
+
 // Waits until the app the phone runs now has verified its configuration on a store of mode want.
 func (self *userVariantWorld) standAppOn(ctx context.Context, t testing.TB, phone *userSdkPhone, want sidecar.StorageMode) {
 	t.Helper()
+	if want == sidecar.StorageModeIsland {
+		self.startIsland(ctx, t, phone)
+	}
 	core := phone.app.Core()
 	// an app just opened has no follower until its replica starts
 	var follower *sidecar.SidecarConfigFollower

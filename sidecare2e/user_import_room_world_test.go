@@ -149,6 +149,8 @@ type userImportRoomWorld struct {
 	sponsor  *enclaveSponsor
 	tee      *userModelTeePath
 	git      *computetest.FakeGitHost
+	// The package registries, nil until openRegistry.
+	registry *computetest.FakeRegistry
 	// Signs people in at the git host; nil without HostsRepository.
 	hostIssuer *computetest.FakeOauthIssuer
 	// What the git host had been asked when Dana's own checkout stood (publishRepository).
@@ -248,6 +250,9 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 					return self.git.DialContext(ctx, "tcp", net.JoinHostPort(host, "443"))
 				})
 			}
+		}
+		if settings.Product {
+			self.publishHarnesses(t)
 		}
 		self.openImports(ctx, t)
 		run(ctx, t, self)
