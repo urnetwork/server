@@ -19,13 +19,15 @@ import (
 )
 
 // A zone's first need allocates its label and writes §12.7's set in one journal row, with _dmarc's copy
-// (QD-1190), moving the label map's cursor; a second need writes nothing.
+// (QD-1190), moving the label map's cursor; a second need writes nothing. The network's log is at api, so with nothing
+// published the set has no edge record.
 func TestEnsureNetworkZoneWritesItsSetOnce(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
 		networkId := server.NewId()
 		Testing_CreateNetwork(ctx, networkId, "zone-"+server.NewId().String()[28:], server.NewId())
+		testDnsHoldLog(t, ctx, networkId)
 		result, err := EnsureNetworkZone(ctx, networkId, root)
 		if err != nil {
 			t.Fatal(err)
@@ -45,13 +47,13 @@ func TestEnsureNetworkZoneWritesItsSetOnce(t *testing.T) {
 	})
 }
 
-// The edge toggles write one row a transition and none otherwise, and land on the same rows in either
-// order.
+// The edge toggles of a network whose log api holds write one row a transition and none otherwise, and land on the
+// same rows in either order.
 func TestDnsSyncEdgeRecordsTransitions(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
-		networkId, apex := testDnsNetwork(t, ctx, root)
+		networkId, apex := testDnsHostedNetwork(t, ctx, root)
 		if _, err := EnsureNetworkZone(ctx, networkId, root); err != nil {
 			t.Fatal(err)
 		}
@@ -210,6 +212,7 @@ func TestDnsSetMailRecordsTransitions(t *testing.T) {
 		root := testDnsRoot(t, ctx)
 		networkId := server.NewId()
 		Testing_CreateNetwork(ctx, networkId, "mail-"+server.NewId().String()[28:], server.NewId())
+		testDnsHoldLog(t, ctx, networkId)
 		on, err := DnsSetMailRecords(ctx, networkId, root, true)
 		if err != nil {
 			t.Fatal(err)
@@ -369,7 +372,7 @@ func TestDnsSetMailRecordsWaitsOutASuspension(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
-		networkId, apex := testDnsNetwork(t, ctx, root)
+		networkId, apex := testDnsHostedNetwork(t, ctx, root)
 		if _, err := EnsureNetworkZone(ctx, networkId, root); err != nil {
 			t.Fatal(err)
 		}
@@ -474,12 +477,13 @@ func TestDnsZoneStateWritersTakeTheLabelLockFirst(t *testing.T) {
 	})
 }
 
-// MAILDNS-1. A draw alone creates the complete mail-off zone in its own serial.
+// MAILDNS-1. A draw alone creates the complete mail-off zone in its own serial, for a network whose log api holds with
+// no edge record, as it has published nothing.
 func TestMailDnsLabelDraw(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
-		networkId, apex := testDnsNetwork(t, ctx, root)
+		networkId, apex := testDnsHostedNetwork(t, ctx, root)
 		requireDnsSerial(t, ctx, root, 1)
 		if got, want := testDnsZoneLines(t, ctx, root, apex), testDnsMailOffServedGolden(root, apex); !slices.Equal(got, want) {
 			t.Fatalf("draw wrote %v, want %v", got, want)

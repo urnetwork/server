@@ -87,13 +87,14 @@ func TestDnsEdgeGrantsOfHostsReadsEachHost(t *testing.T) {
 	}
 }
 
-// A network with no grant gets no zone; its first publish draws its label and writes * in one row; the same grants
-// again write nothing; @ follows the apex; and the grants' end deletes what they wrote.
+// A network whose log api holds gets no zone with no grant; its first publish draws its label and writes * in one row;
+// the same grants again write nothing; @ follows the apex; and the grants' end deletes what they wrote.
 func TestSyncDnsEdgeRecordsWritesEachTransitionOnce(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
 		networkId := testDnsEdgeNetwork(ctx)
+		testDnsHoldLog(t, ctx, networkId)
 		result, err := SyncDnsEdgeRecords(ctx, networkId, root, DnsEdgeGrants{})
 		if err != nil || result != nil {
 			t.Fatalf("no grant wrote %+v, %v", result, err)
@@ -193,6 +194,8 @@ func TestSyncDnsEdgeRecordsAtTipFollowsTheSequencersState(t *testing.T) {
 		}
 		requireDnsSerial(t, ctx, root, 0)
 
+		// api takes the log before its first base
+		testDnsHoldLog(t, ctx, networkId)
 		// the * records of a sync whose state a crash lost
 		if _, err := SyncDnsEdgeRecords(ctx, networkId, root, DnsEdgeGrants{Wildcard: true}); err != nil {
 			t.Fatal(err)

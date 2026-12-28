@@ -43,6 +43,28 @@ func testDnsNetwork(t testing.TB, ctx context.Context, root string) (server.Id, 
 	return networkId, label + "." + root
 }
 
+// Marks the network's log as held at api, so its * and @ follow its published names. A network that keeps its own
+// storage, as a new one without a compute plan does, has both follow its verification instead (owner decision 816).
+func testDnsHoldLog(t testing.TB, ctx context.Context, networkId server.Id) {
+	t.Helper()
+	if err := Testing_HoldNetworkLog(ctx, networkId); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A network whose log api holds, with its label in root, and the label's zone apex.
+func testDnsHostedNetwork(t testing.TB, ctx context.Context, root string) (server.Id, string) {
+	t.Helper()
+	networkId := server.NewId()
+	Testing_CreateNetwork(ctx, networkId, "dns-"+strings.ReplaceAll(networkId.String()[24:], "-", ""), server.NewId())
+	testDnsHoldLog(t, ctx, networkId)
+	label, err := EnsureNetworkLabel(ctx, networkId, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return networkId, label + "." + root
+}
+
 // One TXT at owner.
 func testDnsTxt(owner string, text string) dnsservice.DnsRecordSet {
 	return dnsservice.DnsRecordSet{Owner: owner, Type: dns.TypeTXT, Ttl: 300, Kind: dnsservice.DnsRecordKindUser, Rdata: []string{`"` + text + `"`}}
