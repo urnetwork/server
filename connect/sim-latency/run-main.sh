@@ -478,11 +478,12 @@ run_supervisor() {
         shift
     fi
     [[ $# == 0 ]] || fail "supervise accepts only --once"
+    # macOS's bash 3.2 takes an empty array for an unset one under set -u
     exec "$(sim_binary)" supervise --enable-automation \
         --owner-id="$SIM_LATENCY_SUPERVISOR_ID" --state-dir="$state_dir" \
         --worker-command="$SIM_LATENCY_WORKER_COMMAND" --worker-sha256="$SIM_LATENCY_WORKER_SHA256" \
         --prepare-command="$SIM_LATENCY_PREPARE_COMMAND" --prepare-sha256="$SIM_LATENCY_PREPARE_SHA256" \
-        --source-config="$source_config" --repos-root="$workspace_root" "${arguments[@]}"
+        --source-config="$source_config" --repos-root="$workspace_root" ${arguments[@]+"${arguments[@]}"}
 }
 
 # The authenticated reviewer principal supplies identity; the structured body
