@@ -176,6 +176,7 @@ type userOpenShown struct {
 	Cursor   int                       `json:"cursor"`
 	Matches  int                       `json:"matches"`
 	Busy     bool                      `json:"busy"`
+	Reading  bool                      `json:"reading"`
 	Failed   bool                      `json:"failed"`
 	Dirty    bool                      `json:"dirty"`
 	Editable bool                      `json:"editable"`
@@ -294,7 +295,8 @@ func (self *userOpenScreen) tried(ctx context.Context, t testing.TB, what string
 		if err := json.Unmarshal([]byte(self.view.GetSnapshot().Json), shown); err != nil {
 			t.Fatalf("read the file screen: %v", err)
 		}
-		if !shown.Busy {
+		// the last answer stays on the screen while it looks for the next
+		if !shown.Busy && !shown.Reading {
 			shown.keep(self.on)
 			return shown
 		}
