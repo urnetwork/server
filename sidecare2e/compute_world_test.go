@@ -51,7 +51,8 @@ type computeLedgerWorld struct {
 }
 
 // The ledger tells its day by the Redis master's TIME (§16.4), which a case's clock does not move. A case that moves the
-// clock across midnight sets followsClock, and TIME then answers that clock's time; every other command is Redis's own.
+// clock across midnight sets followsClock, and TIME then answers that clock's time; every other command but one (Get) is
+// Redis's own.
 type computeLedgerRedis struct {
 	operator.Redis
 	clock        *sidecartest.FakeClock
@@ -66,6 +67,15 @@ func (self *computeLedgerRedis) RunScript(ctx context.Context, script *operator.
 			Source: strings.ReplaceAll(script.Source, computeLedgerRedisTime, fmt.Sprintf("{'%d', '%d'}", now/1_000_000, now%1_000_000))}
 	}
 	return self.Redis.RunScript(ctx, script, keys, args)
+}
+
+// Says that no broker answers whether a network can spend credit: in these worlds the case's own stand-in says it
+// (computeLedgerStripeBuyer), and api's clock stands still, so a wait for the broker's word would never end.
+func (self *computeLedgerRedis) Get(ctx context.Context, key string) ([]byte, bool, error) {
+	if key == computeservice.ComputeSalesAnsweringRedisKey() {
+		return nil, false, nil
+	}
+	return self.Redis.Get(ctx, key)
 }
 
 const computeLedgerRedisTime = "redis.call('TIME')"
