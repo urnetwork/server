@@ -48,6 +48,8 @@ func newSidecarRefuseFixture(t testing.TB) *sidecarRefuseFixture {
 		}
 		return held, self.stateErr
 	}
+	// our servers hold the team's log, those rows
+	sidecarWaitingLogLocal = func(ctx context.Context, networkId server.Id) (bool, bool, error) { return false, false, nil }
 	for _, role := range []model.NetworkMemberRole{model.NetworkMemberRoleItAdmin, model.NetworkMemberRoleBillingAdmin} {
 		self.members[role] = self.addMember(t, role)
 	}

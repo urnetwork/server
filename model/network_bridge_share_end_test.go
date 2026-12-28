@@ -132,6 +132,12 @@ func TestNetworkBridgeShareEndNeedsAnOwnersOrAdminsDevice(t *testing.T) {
 		states := newBridgeShareTestStates(t)
 		networks := newBridgeShareTestNetworks(t, ctx, states, 3)
 		x, y, z := networks[0], networks[1], networks[2]
+		for _, network := range networks {
+			// our servers hold its record, which says what api's rows do not
+			if err := Testing_HoldNetworkLog(ctx, network.networkId); err != nil {
+				t.Fatal(err)
+			}
+		}
 		xDevice := x.device(x.owner, x.admit(x.memberId), false)
 		zDevice := z.device(z.owner, z.admit(z.memberId), false)
 		yDevice := y.device(y.owner, y.admit(y.memberId), false)

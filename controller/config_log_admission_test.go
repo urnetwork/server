@@ -64,6 +64,7 @@ func newPreApprovedTestNet(t testing.TB, maxAdmits uint32) *preApprovedTestNet {
 	ctx := context.Background()
 	deviceSession, userId := newSidecarBindTestClient(t, ctx, "pre-approved")
 	networkId := deviceSession.ByJwt.NetworkId
+	holdTestNetworkLog(t, ctx, networkId)
 	t.Cleanup(server.Testing_PushSidecarConfig(fmt.Sprintf("sidecar:\n  preview_networks: [%q]\n", networkId)))
 	keys := newSidecarBindTestKeys(t)
 	if _, err := SidecarBind(&SidecarBindArgs{Binding: keys.bind(t, deviceSession, 1)}, deviceSession); err != nil {

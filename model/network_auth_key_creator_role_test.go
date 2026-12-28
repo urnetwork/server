@@ -45,6 +45,10 @@ type creatorRoleTeam struct {
 func newCreatorRoleTeam(t testing.TB) *creatorRoleTeam {
 	t.Helper()
 	fixture := newTeamEnrollFixture(t, NetworkMemberRoleAdmin)
+	// the team's log is with our servers, as a paid team's is
+	if err := Testing_HoldNetworkLog(fixture.ctx, fixture.networkId); err != nil {
+		t.Fatal(err)
+	}
 	owner := addTestSignInMember(t, fixture.ctx, fixture.networkId, server.NewId(), NetworkMemberRoleOwner, false)
 	cluster := testAdmissionFakeCluster(t)
 	world := sidecartest.NewConfigLogSuiteWorldFor(fixture.ctx, cluster, sidecar.Id(fixture.networkId), sidecar.Id(owner.MemberId), sidecar.NewId())

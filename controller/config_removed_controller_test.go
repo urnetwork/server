@@ -30,6 +30,7 @@ func TestARemovedDevicesRefusalNamesItsSignedRemovalAlone(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		networkId, root := newAdminRefusedClaimNetwork(t, ctx, "config-removed", session.ByJwt{})
+		holdTestNetworkLog(t, ctx, networkId)
 		mint := func(label string) (string, *session.ClientSession) {
 			result, clientSession := mintAdminRefusedClaimClient(t, ctx, root, &model.AuthNetworkClientArgs{
 				Description: label, DeviceSpec: "synthetic", AdminRefused: true, StrictExp: true,
