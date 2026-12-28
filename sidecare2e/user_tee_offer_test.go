@@ -26,6 +26,7 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
 const (
@@ -341,8 +342,12 @@ func (self *userTeeOffers) requireNothingCreated(ctx context.Context, when strin
 	if err != nil || len(machines) != 0 {
 		t.Fatalf("%s: the broker runs %d machines, %v", when, len(machines), err)
 	}
-	if cards, err := self.dana.app.Enclaves().List(); err != nil || cards != "[]" {
-		t.Fatalf("%s: the app shows the enclaves %s, %v", when, cards, err)
+	// a create that the broker refused after it was asked shows as failed, and each one here did; no other stands
+	encoded, err := self.dana.app.Enclaves().List()
+	cards := []*sidecar.EnclaveSummary{}
+	if err != nil || json.Unmarshal([]byte(encoded), &cards) != nil || len(cards) != requests ||
+		slices.ContainsFunc(cards, func(card *sidecar.EnclaveSummary) bool { return card.State != sidecar.EnclaveStartFailed }) {
+		t.Fatalf("%s: the app shows the enclaves %s, %v", when, encoded, err)
 	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
@@ -894,28 +899,37 @@ func TestE2eUserTee6OwnCloudRow(t *testing.T) {
 }
 
 // The policy admits enclaves in her own Google Cloud on both its confidential machines: a TDX one at A1, and an AMD one,
-// whose label is AP whatever the line says.
-func (self *userTeeWorld) publishGoogleEnclaves() {
+// whose label is AP whatever the line says. The answer is the signed release that lists the image for the two machine
+// types an app offers, without which no app offers an enclave there.
+func (self *userTeeWorld) publishGoogleEnclaves(amd string, tdx string) *computetest.FakeGceRelease {
 	self.t.Helper()
 	evidence := self.seller.evidence
 	google, err := evidence.NewGce(nil)
 	if err != nil {
 		self.t.Fatal(err)
 	}
+	root := sha256.Sum256([]byte("user-tee enclave payload"))
+	profiles := []*sidecar.ComputePolicyProfile{
+		google.TdxProfile("gcp-tdx-enclave", evidence.TdxImage("user-tee enclave")), google.SnpProfile("gcp-snp-enclave", "user-tee enclave"),
+	}
+	for _, profile := range profiles {
+		profile.GuestVersion, profile.PayloadRootSha256 = aloneCloudVersion, hex.EncodeToString(root[:])
+	}
 	self.publishPolicy(func(policy *sidecar.ComputePolicy) {
-		root := sha256.Sum256([]byte("user-tee enclave payload"))
-		profiles := []*sidecar.ComputePolicyProfile{
-			google.TdxProfile("gcp-tdx-enclave", evidence.TdxImage("user-tee enclave")), google.SnpProfile("gcp-snp-enclave", "user-tee enclave"),
-		}
-		for _, profile := range profiles {
-			profile.PayloadRootSha256 = hex.EncodeToString(root[:])
-		}
 		policy.Providers = append(policy.Providers, &sidecar.ComputePolicyProvider{
 			Id: sidecar.EnclaveProviderGcp, Cpus: []string{sidecar.ComputePolicyCpuTdx, sidecar.ComputePolicyCpuSnp}, Label: sidecar.ComputeLabelA1,
 			Schemes: []string{sidecar.ComputePolicySchemeEnclave, sidecar.ComputePolicySchemeEnclaveSession, sidecar.ComputePolicySchemeEnclaveSshSetup},
 			Roots:   google.Roots(), Models: []*sidecar.ComputePolicyModel{}, Profiles: profiles,
 		})
 	})
+	release, err := google.Release(&computetest.FakeGceReleaseArgs{Version: aloneCloudVersion, Machines: []*computetest.FakeGceReleaseMachine{
+		{Cloud: sidecar.CloudReleaseCloudGcp, MachineType: tdx, Vcpus: 4, Profile: profiles[0]},
+		{Cloud: sidecar.CloudReleaseCloudGcp, MachineType: amd, Vcpus: 2, Profile: profiles[1]},
+	}})
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	return release
 }
 
 // TEE-6's row for her own Google Cloud, beside the providers' offers: once her phone has made a machine in her project,
@@ -929,9 +943,23 @@ func TestE2eUserTee6CustodianRow(t *testing.T) {
 		sidecartest.FakeGcpEnclaveSkus("n2d", regions...), sidecartest.FakeGcpEnclaveSkus("c3", regions...)[:4]...,
 	)))
 	const checksAll, checksReport = "Your devices check everything it boots", "Google vouches for the rest of what it boots"
+	const amdMachine, tdxMachine = "n2d-standard-2", "c3-standard-4"
+	// what her devices, made once the policy is out, check the enclaves' image against
+	var release *computetest.FakeGceRelease
 	args := &userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, Cloud: func(settings *sidecar.CloudSettings) {
 		clouds.configure(&sidecar.SidecarSettings{Cloud: settings})
-		settings.Clouds[sidecar.CloudGcp].ShapeMachineTypes["cpu-4"] = "c3-standard-4"
+		if machine := settings.Clouds[sidecar.CloudGcp].ShapeMachineTypes["cpu-2"]; machine != amdMachine {
+			t.Errorf("Google Cloud's cpu-2 is a %s, and the release lists %s", machine, amdMachine)
+		}
+		settings.Clouds[sidecar.CloudGcp].ShapeMachineTypes["cpu-4"] = tdxMachine
+		if release != nil {
+			source, err := release.Source()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			settings.SetEnclaveReleaseForTest(source, release.Keys)
+		}
 	}, Close: func(closing *caseClose) {
 		leaveUserTeeChecks(closing, "a price is a read, which her record takes nothing of; the machine's admission is ENC-5's")
 		closing.Screens().Says(userTeePhone, userTeeOfferOwn, `"holder":"Google Cloud"`, `"label":"A1"`, checksAll)
@@ -939,25 +967,33 @@ func TestE2eUserTee6CustodianRow(t *testing.T) {
 		closing.Screens().Says(userTeePhone, userTeeOfferOwn, sidecar.CloudCodeNotOffered, "unavailable on this device")
 	}}
 	runUserTeeCase(t, 6, args, func(ctx context.Context, world *userTeeWorld) {
-		world.publishGoogleEnclaves()
+		release = world.publishGoogleEnclaves(amdMachine, tdxMachine)
 		own := newUserTeeOwnCloud(ctx, world, clouds, "user-tee-6-custodian")
 		own.requireNoRow(ctx, "with no cloud connected")
 		own.phone.signInGoogle(ctx, world.t)
 		own.connect(ctx, sidecar.CloudGcp, userEnc5Project, userEnc5GcpRegion)
 		world.cutAt(ctx, 0, 1, own.dana)
 
-		// a vCPU, four GiB of memory and the confidential fee on both for each vCPU, and ten GiB of disk
+		// The first ask begins the read of the image's release, and says that nothing is offered until it is in.
+		awaitPassiveVaultT3(world.t, ctx, "the release of the enclaves' image", func(context.Context) (bool, error) {
+			return own.read(ctx, sidecar.CloudKindAgentsEnclave, "cpu-2").Ok, nil
+		})
+
+		// a vCPU, four GiB of memory and the confidential fee on both for each vCPU, ten GiB of disk, the machine's own disks
+		// and its address
 		const vcpuNanoUsd = sidecartest.FakeGcpCoreNanoUsd + sidecartest.FakeGcpConfidentialCoreNanoUsd +
 			4*(sidecartest.FakeGcpRamNanoUsd+sidecartest.FakeGcpConfidentialRamNanoUsd)
+		google := sidecar.DefaultCloudGcpSettings()
+		fixedNanoUsd := uint64((10+google.BootDiskGiB+sidecar.CloudEnclaveScratchGiB)*sidecartest.FakeGcpDiskNanoUsd + google.PriceAddressNanoUsdPerHour)
 		asked := len(clouds.gcp.Calls())
 		own.requireRow(ctx, "cpu-2", sidecar.CloudEnclaveOffer{
 			Cloud: sidecar.CloudGcp, Region: userEnc5GcpRegion, Shape: "cpu-2", Label: sidecar.ComputeLabelAp, Holder: "Google Cloud",
 			Disclosure:  "Your devices check its chip's report and its firmware. " + checksReport,
-			HourNanoUsd: 2*vcpuNanoUsd + 10*sidecartest.FakeGcpDiskNanoUsd,
+			HourNanoUsd: 2*vcpuNanoUsd + fixedNanoUsd,
 		})
 		own.requireRow(ctx, "cpu-4", sidecar.CloudEnclaveOffer{
 			Cloud: sidecar.CloudGcp, Region: userEnc5GcpRegion, Shape: "cpu-4", Label: sidecar.ComputeLabelA1, Holder: "Google Cloud",
-			Disclosure: checksAll, HourNanoUsd: 4*vcpuNanoUsd + 10*sidecartest.FakeGcpDiskNanoUsd,
+			Disclosure: checksAll, HourNanoUsd: 4*vcpuNanoUsd + fixedNanoUsd,
 		})
 		if calls := len(clouds.gcp.Calls()); calls != asked {
 			world.t.Fatalf("pricing her own cloud asked Google %d times", calls-asked)
