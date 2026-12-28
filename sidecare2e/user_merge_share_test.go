@@ -497,10 +497,10 @@ func TestE2eUserMerge14(t *testing.T) {
 			return core.Listen(ctx, "tls/443/"+host, &sidecar.SocketListenSettings{AppMode: "http"})
 		})
 		merge14Refused(ctx, t, tlsSettings, "the admin's share host on Dana's desktop", func(ctx context.Context) (*sidecar.SocketListener, error) {
-			return core.ListenProgramSharePublish(ctx, merge14Host(team.Owner.MemberId)+"."+merge14Scope, &sidecar.SocketListenSettings{AppMode: "http"}, always)
+			return core.ListenProgramSharePublish(ctx, merge14Host(team.Owner.MemberId)+"."+merge14Scope, &sidecar.ProgramShareHostOrigin{MemberId: team.Owner.MemberId}, &sidecar.SocketListenSettings{AppMode: "http"}, always)
 		})
 		merge14Refused(ctx, t, tlsSettings, "Dana's share host outside her scope", func(ctx context.Context) (*sidecar.SocketListener, error) {
-			return core.ListenProgramSharePublish(ctx, merge14Host(team.dana.MemberId), &sidecar.SocketListenSettings{AppMode: "http"}, always)
+			return core.ListenProgramSharePublish(ctx, merge14Host(team.dana.MemberId), &sidecar.ProgramShareHostOrigin{MemberId: team.dana.MemberId}, &sidecar.SocketListenSettings{AppMode: "http"}, always)
 		})
 		team.checkUnserved(ctx, t, world, name, first.spkiSha256, request, tlsSettings)
 
@@ -626,7 +626,7 @@ func TestE2eUserMerge14(t *testing.T) {
 		shares.awaitWithdrawn(ctx, t)
 		team.checkUnserved(ctx, t, world, name, first.spkiSha256, request, tlsSettings)
 		merge14Refused(ctx, t, tlsSettings, "a desktop that serves its share under off", func(ctx context.Context) (*sidecar.SocketListener, error) {
-			return core.ListenProgramSharePublish(ctx, host, &sidecar.SocketListenSettings{AppMode: "http"}, always)
+			return core.ListenProgramSharePublish(ctx, host, &sidecar.ProgramShareHostOrigin{MemberId: team.dana.MemberId}, &sidecar.SocketListenSettings{AppMode: "http"}, always)
 		})
 		if _, err := world.AwaitDnsAnswer(ctx, dns.Fqdn(name), dns.TypeA, func(answer *dns.Msg) bool {
 			return answer != nil && len(dnsCertsAnswerAddresses(answer, dns.Fqdn(name), dns.TypeA)) == 0
