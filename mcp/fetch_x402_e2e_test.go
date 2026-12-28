@@ -473,22 +473,19 @@ func TestFetchX402PaymentRequiredPayRetrySucceeds(t *testing.T) {
 		}
 
 		// ---- agents connected with OAuth tokens -----------------------------------
-		// the fixture vault holds no auth.yml: a signer of the test's own mints
-		// the tokens and the resource server verifies them
-		restoreSigner, err := oauth.Testing_InstallSigner()
-		connect.AssertEqual(t, err, nil)
-		defer restoreSigner()
+		// the fixture vault holds no auth.yml: each connection installs a signer of
+		// its own, so the token is minted once it has
 		connectAgent := func(networkId server.Id, userId server.Id) (*mcpsdk.ClientSession, func()) {
-			accessToken, _, err := oauth.MintAccessToken(&oauth.MintAccessTokenArgs{
-				UserId:    userId,
-				NetworkId: networkId,
-				ClientId:  fetchTestOAuthClientId,
-				Audience:  McpResource,
-				Scopes:    []string{oauth.ScopeMcpRead, oauth.ScopeMcpFetch},
-			})
-			connect.AssertEqual(t, err, nil)
 			return connectFetchTestClient(t, ctx, stack, fetchTestClientOptions{
 				connect: func(serverUrl string, cleanupServer func()) *mcpsdk.ClientSession {
+					accessToken, _, err := oauth.MintAccessToken(&oauth.MintAccessTokenArgs{
+						UserId:    userId,
+						NetworkId: networkId,
+						ClientId:  fetchTestOAuthClientId,
+						Audience:  McpResource,
+						Scopes:    []string{oauth.ScopeMcpRead, oauth.ScopeMcpFetch},
+					})
+					connect.AssertEqual(t, err, nil)
 					return connectTestClientWithToken(t, ctx, serverUrl, accessToken)
 				},
 			})
