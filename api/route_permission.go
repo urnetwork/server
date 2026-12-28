@@ -145,6 +145,10 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	// a code of its own (network_team_charges_model.go)
 	"GET /network/team-charges":  model.RolePermissionSelf,
 	"POST /network/team-charges": model.RolePermissionSelf,
+	// the network's name: every member reads the name and its addresses, and the
+	// model adds its claims and cases for whoever may act on them
+	// (network_name_status_model.go)
+	"GET /network/name": model.RolePermissionSelf,
 
 	// the network's own settings
 	"POST /account/change-name":               model.RolePermissionAdmin,
@@ -237,6 +241,7 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /compute/paygo":                           model.RolePermissionBilling,
 	"POST /stripe/payment-intent":                   model.RolePermissionBilling,
 	"POST /subscription/stripe/payment-sheet":       model.RolePermissionBilling,
+	"POST /subscription/stripe/trial-answer":        model.RolePermissionBilling, // charges the card that the payment sheet or the checkout took
 	"POST /stripe/customer-portal":                  model.RolePermissionBilling,
 	"POST /network/team-checkout":                   model.RolePermissionBilling,
 	"GET /network/team-billing":                     model.RolePermissionBilling,

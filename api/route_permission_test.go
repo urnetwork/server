@@ -43,7 +43,8 @@ func TestEveryAdminRouteHasAPermission(t *testing.T) {
 }
 
 // An IT admin manages the proxies, a Billing admin handles payments and
-// every member can set email preferences. Only the Owner can accept Embed terms.
+// every member can set email preferences and read the network's name. Only the
+// Owner can accept Embed terms.
 func TestProxyEmbedPreferenceAndPaymentPermissions(t *testing.T) {
 	want := map[model.RolePermission][]string{
 		model.RolePermissionOwner: {
@@ -57,11 +58,13 @@ func TestProxyEmbedPreferenceAndPaymentPermissions(t *testing.T) {
 		},
 		model.RolePermissionSelf: {
 			"POST /preferences/set-epoch-earnings-email",
+			"GET /network/name",
 		},
 		model.RolePermissionBilling: {
 			"POST /compute/paygo",
 			"POST /stripe/payment-intent",
 			"POST /subscription/stripe/payment-sheet",
+			"POST /subscription/stripe/trial-answer",
 			"POST /pay/gamma/intent",
 			"POST /pay/gift/gamma-intent",
 			"GET /pay/gift/gamma-orders",
