@@ -43,9 +43,10 @@
 --     the reconcile (taskworker's), a halt's lift (api's appeal), and the status hints' sending clients, which need
 --     a Push this block's host is not given.
 --   - The send gate's facts (cli/smtpedge's gate.go, model.GetSmtpGateFacts), loaded on a miss: the network's
---     label and live aliases (dns_label), cleared names (abuse_action), mail enable time (mail_network), verified
---     domains (network_domain), strict custom domains while strict_envelope is on (network_dns_custom_host), and its
---     zone's report token (network_dns_zone). Its tier (model.Pro) is read from transfer_balance.
+--     label and live aliases (dns_label), without those at which another network received mail first
+--     (network_name_mail), cleared names (abuse_action), mail enable time (mail_network), verified domains
+--     (network_domain), strict custom domains while strict_envelope is on (network_dns_custom_host), and its zone's
+--     report token (network_dns_zone). Its tier (model.Pro) is read from transfer_balance.
 --   - §21.5's mail breaker, with the facts (model.GetMailBreakerState): the breaker's actions and their case
 --     (abuse_action, abuse_case).
 --   - §21.7's abuse gate, from memory loaded off the path (model.NewAbuseGate over NewAbuseHardDenySnapshot): the
@@ -108,6 +109,7 @@ GRANT SELECT (send_day, send_id, network_id, start_time, result, recipient_count
 
 -- the send gate's facts
 GRANT SELECT (network_id, root, kind, label, state) ON TABLE dns_label TO smtpedge;
+GRANT SELECT (root, alias, network_id) ON TABLE network_name_mail TO smtpedge;
 GRANT SELECT (network_id, create_time) ON TABLE mail_network TO smtpedge;
 GRANT SELECT (network_id, domain, verify_time) ON TABLE network_domain TO smtpedge;
 GRANT SELECT (host, root, network_id, owner, state, caa_mode, effective_caa_chain_ok, map_version, ready_time, create_time) ON TABLE network_dns_custom_host TO smtpedge;
