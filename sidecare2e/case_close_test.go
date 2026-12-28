@@ -422,6 +422,12 @@ func (self *caseClose) listenServices(t testing.TB) {
 		sidecartest.CaseSurpriseError, `\[compute\]web searches are refused and everything else is served: .*: the vault holds no redis-compute-admissions\.yml$`, 0, 16); err != nil {
 		t.Fatal(err)
 	}
+	// said for each file as the api first reads a model store, which a case that serves models gives it. The files a release
+	// pins are gigabytes, and no case asks for one
+	if err := surprises.Expect("the case's model store holds the case's own small files and none that a release pins, which the api names one by one",
+		sidecartest.CaseSurpriseError, `\[compute-models\]config does not hold [0-9a-f]{64} \([^()]+\), which a release asks for$`, 0, 64); err != nil {
+		t.Fatal(err)
+	}
 	surprises.Collect(func(ctx context.Context) error {
 		log, err := self.readServiceLog()
 		if err != nil {
