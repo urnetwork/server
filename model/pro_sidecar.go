@@ -468,13 +468,24 @@ type proSidecarTierYaml struct {
 	Sidecar map[string]any `yaml:"sidecar"`
 }
 
-// {seats, seats_year, seat, seat_year}, unlike proPriceYaml's {monthly, yearly}. A file with the
-// old {base, seat} has no price for the first seats, so nothing is sold from it.
+// {seats, seats_year, seat, seat_year}, unlike proPriceYaml's {monthly, yearly}: the first seats
+// together, then a seat. base is the name seats had before owner decision 922, read where seats is
+// absent (DESIGN.md 20.4).
 type proTeamPriceYaml struct {
 	Seats     any `yaml:"seats"`
 	SeatsYear any `yaml:"seats_year"`
+	Base      any `yaml:"base"`
 	Seat      any `yaml:"seat"`
 	SeatYear  any `yaml:"seat_year"`
+}
+
+// The first seats' month under either name. A seats that is there but no price is none, and never
+// falls back to base.
+func (self *proTeamPriceYaml) month() (name string, yamlValue any) {
+	if self.Seats != nil {
+		return "price_usd.seats", self.Seats
+	}
+	return "price_usd.base", self.Base
 }
 
 type proTeamOverageYaml struct {
@@ -679,7 +690,7 @@ func parseProSidecarConfig(proYml []byte, c *ProConfig) {
 	c.Free.Sidecar = parseTier("free.sidecar", y.Free.Sidecar)
 	c.Pro.Sidecar = parseTier("pro.sidecar", y.Pro.Sidecar)
 	c.Team = ProTeamConfig{
-		PriceBaseUsd:              parseProTeamPriceUsd("price_usd.seats", y.Team.PriceUsd.Seats),
+		PriceBaseUsd:              parseProTeamPriceUsd(y.Team.PriceUsd.month()),
 		PriceBaseYearUsd:          parseProTeamPriceUsd("price_usd.seats_year", y.Team.PriceUsd.SeatsYear),
 		PriceSeatUsd:              parseProTeamPriceUsd("price_usd.seat", y.Team.PriceUsd.Seat),
 		PriceSeatYearUsd:          parseProTeamPriceUsd("price_usd.seat_year", y.Team.PriceUsd.SeatYear),
