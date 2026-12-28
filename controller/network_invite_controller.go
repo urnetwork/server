@@ -96,7 +96,7 @@ func NetworkSwitch(args *NetworkSwitchArgs, clientSession *session.ClientSession
 		return nil, fmt.Errorf("%d %s", http.StatusForbidden, networkSwitchCredentialMessage)
 	}
 	// nor is one that a team's IdP gave, which answers for that team alone
-	if viaIdp, err := byJwt.AuthenticatedWithTeamIdp(clientSession.Ctx); err != nil {
+	if viaIdp, err := byJwt.GivenByTeamIdp(clientSession.Ctx); err != nil {
 		return nil, err
 	} else if viaIdp {
 		return nil, session.OwnSignInRequired()
