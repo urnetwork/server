@@ -894,8 +894,7 @@ user stack default sidecare2e TestE2eUserImp3
 user stack default sidecare2e TestE2eUserImp4
 user stack default sidecare2e TestE2eUserImp5
 user stack default sidecare2e TestE2eUserImp5StartsAgain
-# Not scheduled: TestE2eUserImp6, for no release has a gateway installer for Grok Build, GitHub Copilot CLI or Antigravity.
-user stack default sidecare2e TestE2eUserImp6Gateway
+user stack default sidecare2e TestE2eUserImp6
 user stack default sidecare2e TestE2eUserImp7
 user stack default sidecare2e TestE2eUserImp7Driven
 user stack default sidecare2e TestE2eUserImp9
