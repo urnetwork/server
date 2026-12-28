@@ -13,6 +13,7 @@ import (
 	"errors"
 	"math/big"
 	"net"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -210,6 +211,18 @@ func newUserPay7Payer(ctx context.Context, world *directComputeWorld) *userPay7P
 	self := &userPay7Payer{t: t, world: world, base: base, parallel: parallel, address: sidecar.WebSearchAddressOfKey(payerKey.PubKey()),
 		settings: searchsigner.DefaultSearchSignerSettings(), metrics: sidecartest.NewFakeMetrics(nil)}
 	self.settings.Enabled = true
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		// why searches are closed for a network stands in the broker's log alone: the API and the device say only that they are
+		for _, line := range world.serviceLog.Bodies(sidecartest.PrivacyClassLog, "compute") {
+			if text := string(line); strings.Contains(text, "a network cannot spend credit on "+computeservice.ComputeSalesWebSearch) ||
+				strings.Contains(text, "a seller's question got no answer") {
+				t.Logf("the broker said: %s", text)
+			}
+		}
+	})
 	base.Fund(computetest.FakeEvmAddress(self.address), big.NewInt(1_000_000_000))
 	line, err := sidecar.WebSearchPolicyLineJson(&sidecar.WebSearchPolicyLine{
 		Engines: []*sidecar.WebSearchPolicyEngine{{Engine: sidecar.WebSearchEngineParallel, Host: computetest.FakeParallelHost, CeilingAmount: 15_000}},
