@@ -51,11 +51,12 @@ const (
 )
 
 // The packet tunnel's memory on iOS: the Go limit its app sets, and the policy
-// the sdk gives an iOS device (sdk applyIosDeviceLocalSettings). Missing here is
-// what only a phone runs: the brake's thresholds on iOS's own count of the
-// process's memory, the collection after 15 quiet seconds (sdk idle_memory.go),
-// and the limit on the apps' packets that the device holds (sdk
-// mobile_packet_pressure.go).
+// the sdk gives an iOS device (sdk applyIosDeviceLocalSettings). What else a phone
+// runs is on as well (sdk SetPhoneRuntimeForTesting): the collection after 15 quiet
+// seconds (sdk idle_memory.go) and the limit on the apps' packets that the device
+// holds (sdk mobile_packet_pressure.go). Missing here are the brake's thresholds on
+// iOS's own count of the process's memory, and how many addresses and names the
+// device keeps of a block action and of a dns lookup.
 const (
 	iosPacketTunnelSoftLimitByteCount    = 32 * 1024 * 1024
 	iosPacketTunnelReserveByteCount      = 14 * 1024 * 1024
@@ -223,6 +224,8 @@ func serve(ctx context.Context, socketPath string, control net.Conn, idleByteCou
 	settings := sdk.DefaultLowMemoryDeviceLocalSettings()
 	if config.IosMemory {
 		debug.SetGCPercent(iosPacketTunnelGcPercent)
+		// before the limit, which starts the collection
+		defer sdk.SetPhoneRuntimeForTesting(sdk.SetPhoneRuntimeForTesting(true))
 		sdk.SetMemoryLimit(iosPacketTunnelSoftLimitByteCount)
 		// built again under the limit, as the extension builds them
 		settings = sdk.DefaultLowMemoryDeviceLocalSettings()
