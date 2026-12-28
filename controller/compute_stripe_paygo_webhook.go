@@ -58,6 +58,16 @@ func computePaygoLinePrice(line *stripe.InvoiceLineItem) string {
 	return line.Pricing.PriceDetails.Price.ID
 }
 
+// The answer for a metered subscription's event where compute is not active in this process, which can neither bind an
+// invoice's blocks nor turn the meter off. A person's own waits for a process that can, as the rest of compute's money
+// does; a Team's goes on to the handlers of its base and seats.
+func computePaygoInactive(personal bool) (bool, error) {
+	if personal {
+		return true, errComputeStripeInactive
+	}
+	return false, nil
+}
+
 // A setup activates only after the signed completed event. A zero-usage
 // subscription invoice establishes no payment history. A failed attempt
 // pauses purchases until Stripe reports payment or a final loss.
@@ -78,8 +88,11 @@ func (self *ComputeServerStripe) paygoWebhook(ctx context.Context, event *Stripe
 	case "customer.subscription.deleted":
 		personal := computeStripeMarked(object.Metadata) && object.Metadata[computeStripePaygo] == "1"
 		team := stripeTeamMarked(object.Metadata)
-		if !personal && !team || !self.deps.Active() {
-			return personal, nil
+		if !personal && !team {
+			return false, nil
+		}
+		if !self.deps.Active() {
+			return computePaygoInactive(personal)
 		}
 		key := computeStripeMetadataNetwork
 		if team {
@@ -101,8 +114,11 @@ func (self *ComputeServerStripe) paygoWebhook(ctx context.Context, event *Stripe
 	parent := invoice.Parent.SubscriptionDetails
 	personal := computeStripeMarked(parent.Metadata) && parent.Metadata[computeStripePaygo] == "1"
 	team := stripeTeamMarked(parent.Metadata)
-	if !personal && !team || !self.deps.Active() {
-		return personal, nil
+	if !personal && !team {
+		return false, nil
+	}
+	if !self.deps.Active() {
+		return computePaygoInactive(personal)
 	}
 	key := computeStripeMetadataNetwork
 	if team {

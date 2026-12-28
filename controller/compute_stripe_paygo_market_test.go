@@ -9,6 +9,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -606,6 +607,53 @@ func TestComputePaygoMarketPaymentThatWentBackBeforeItsInvoiceWasBound(t *testin
 			}
 			if len(market.stripe.NotBuiltRequests()) != 0 {
 				tb.Fatalf("%s: unexpected Stripe calls %v", test.name, market.stripe.NotBuiltRequests())
+			}
+		}
+	})
+}
+
+// A person's metered invoice, and the end of their subscription, that reach a process where compute is not active: it can
+// neither bind the blocks nor turn the meter off, so it answers an error, as for the rest of compute's money
+// (compute_stripe_webhook.go), and the market's next delivery, to a process where compute is active, does both. A Team's
+// go on to the handlers of its base and seats all the same.
+func TestComputePaygoMarketEventsWaitForAProcessWithCompute(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
+		for _, seats := range []int64{0, 5} {
+			personal := seats == 0
+			market := newTestComputePaygoMarket(tb, seats, 1, computetest.FakeStripeCardSucceeds)
+			active := true
+			market.instance.deps.Active = func() bool { return active }
+			// kind's newest event where compute is not active
+			unserved := func(kind string) {
+				tb.Helper()
+				active = false
+				handled, _, err := market.instance.Webhook(market.ctx, market.event(kind))
+				active = true
+				if handled != personal || personal != errors.Is(err, errComputeStripeInactive) || !personal && err != nil {
+					tb.Fatalf("%d seats: %s with compute not active: handled %t, %v", seats, kind, handled, err)
+				}
+			}
+
+			market.step()
+			unserved("invoice.paid")
+			if bound, paid := market.blocks(); bound != 0 || paid != 0 {
+				tb.Fatalf("%d seats: %d blocks bound and %d paid with compute not active", seats, bound, paid)
+			}
+			market.deliver("invoice.paid", personal)
+			if bound, paid := market.blocks(); bound != 1 || paid != 1 {
+				tb.Fatalf("%d seats: %d blocks bound and %d paid, want the invoice's one", seats, bound, paid)
+			}
+
+			if err := market.account.Cancel(); err != nil {
+				tb.Fatal(err)
+			}
+			unserved("customer.subscription.deleted")
+			if state := market.read().State; state != sidecarmodel.ComputePaygoStateOn {
+				tb.Fatalf("%d seats: the meter is %v with compute not active", seats, state)
+			}
+			market.deliver("customer.subscription.deleted", personal)
+			if state := market.read().State; state != sidecarmodel.ComputePaygoStateOff {
+				tb.Fatalf("%d seats: the meter is %v once its subscription ended", seats, state)
 			}
 		}
 	})
