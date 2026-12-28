@@ -123,6 +123,8 @@ func TestExchangeTakesATeamsTaggedDevicePastItsSponsor(t *testing.T) {
 		creatorSession := session.NewLocalClientSession(ctx, "192.0.2.1:1", model.NewNetworkSignInByJwt(signIn, false))
 		defer creatorSession.Cancel()
 		t.Cleanup(server.Testing_PushSidecarConfig(fmt.Sprintf("sidecar:\n  preview_networks: [%q]\n", networkId)))
+		// a Team's log is api's: its Genesis is there and api holds the log
+		connect.AssertEqual(t, model.Testing_HoldNetworkLog(ctx, networkId), nil)
 		t.Cleanup(model.Testing_SetNetworkEnrollHasGenesis(func(ctx context.Context, networkId server.Id) (bool, error) {
 			return true, nil
 		}))
@@ -273,6 +275,8 @@ func TestExchangeGivesATeamsEnrolledEphemeralDeviceTheCeilingAlone(t *testing.T)
 		creatorSession := session.NewLocalClientSession(ctx, "192.0.2.1:1", model.NewNetworkSignInByJwt(signIn, false))
 		defer creatorSession.Cancel()
 		t.Cleanup(server.Testing_PushSidecarConfig(fmt.Sprintf("sidecar:\n  preview_networks: [%q]\n", networkId)))
+		// a Team's log is api's: its Genesis is there and api holds the log
+		connect.AssertEqual(t, model.Testing_HoldNetworkLog(ctx, networkId), nil)
 		t.Cleanup(model.Testing_SetNetworkEnrollHasGenesis(func(ctx context.Context, networkId server.Id) (bool, error) {
 			return true, nil
 		}))
