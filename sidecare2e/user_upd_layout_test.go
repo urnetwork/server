@@ -46,7 +46,7 @@ var upd11Checked = regexp.MustCompile(`\[x\] (\w+)`)
 // and says yes to the one preview. Answers all that ur setup says.
 func upd11SetUp(ctx context.Context, t testing.TB, on *userOffComputer) string {
 	t.Helper()
-	terminal := on.Open(ctx, t, "ur", "setup")
+	terminal := on.OpenAtScreen(ctx, t, "ur", "setup")
 	on.Expect(ctx, t, terminal, "Approve only if the page shows this code:\r\n\r\n")
 	on.Expect(ctx, t, terminal, "\r\n")
 	prompt := userDocLoginPrompt.FindStringSubmatch(terminal.Screen())

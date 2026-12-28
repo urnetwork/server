@@ -93,7 +93,7 @@ func (self *userDocWorld) openedEnv(t testing.TB, on *userOffComputer) []string 
 // and answers what is left. Answers the screen.
 func (self *userOffComputer) SetUpAgain(ctx context.Context, t testing.TB) string {
 	t.Helper()
-	terminal := self.Open(ctx, t, self.urCommand("setup")...)
+	terminal := self.OpenAtScreen(ctx, t, self.urCommand("setup")...)
 	self.Expect(ctx, t, terminal, "start over as a new device? [y/N] ")
 	self.Type(t, terminal, "y")
 	self.Expect(ctx, t, terminal, "Approve only if the page shows this code:\r\n\r\n")
