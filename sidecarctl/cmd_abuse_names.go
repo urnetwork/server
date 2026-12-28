@@ -1,13 +1,14 @@
-package main
-
 // The kinds of `sidecarctl abuse` about network names (controller/network_name_staff_controller.go; sidecar DESIGN-NAMES.md
 // section 5): the names agent's and the reviewer's client. cmd_abuse.go registers them with its own.
+
+package main
 
 import (
 	"flag"
 	"strings"
 )
 
+// Each kind as the abuse command takes it: its flags, and the body that it posts.
 func networkNameStaffKindSpecs() []*abuseStaffKindSpec {
 	caseKind := func(kind string, summary string) *abuseStaffKindSpec {
 		return &abuseStaffKindSpec{
