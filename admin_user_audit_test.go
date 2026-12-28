@@ -104,6 +104,9 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	"controller/email_unsubscribe.go": {
 		"emailUnsubscribePost": {count: 1, class: adminUserIdOwner, why: "unsubscribe uses the account's current mail address and schedules the account's product update sync"},
 	},
+	"controller/network_storage_devices_controller.go": {
+		"NetworkStorageMoveGetDevices": {count: 1, class: adminUserIdMember, why: "which device is told of every device of the network and when it was heard: a personal network's owner's own. A team fails closed, asked beside the read (NetworkIsTeam), since the one credential that names its owner of record is a tagged lineage's, no person's device (QD-1194)"},
+	},
 	"controller/product_updates_controller.go": {
 		"mirrorProductUpdatesNetworkAdmins":        {count: 1, class: adminUserIdOwner, why: "the account's marketing mail"},
 		"scheduleSyncProductUpdatesForNetworkInTx": {count: 1, class: adminUserIdOwner, why: "the account's marketing mail"},
@@ -170,6 +173,9 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	"model/email_unsubscribe_model.go": {
 		"GetNetworkAdminUserIdAndUserAuth": {count: 3, class: adminUserIdOwner, why: "the network account that receives mail and its login address"},
 	},
+	"model/hosted_proxy_plan.go": {
+		"<decl>": {count: 3, class: adminUserIdOwner, why: "when the account got its first address, by its sign-ins, which the free plan's grace for a hosted proxy goes by. It lets nobody act. A team's owner of record has no sign-in, so a team with no plan any more gets no grace by it"},
+	},
 	"model/lag_guest_model.go": {
 		"CreateLagGuestNetwork": {count: 1, class: adminUserIdOwner, why: "a guest network's creation"},
 		"removeExpiredLagGuest": {count: 1, class: adminUserIdOwner, why: "a guest network's removal"},
@@ -223,6 +229,13 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	"model/network_name_index_backfill.go": {
 		"ApplyNetworkNameIndexBackfill": {count: 1, class: adminUserIdOwner, why: "the backfill rechecks the owning account and its sign-in kind before indexing a name"},
 		"CensusNetworkNameIndex":        {count: 1, class: adminUserIdOwner, why: "the census classifies names by the owning account's presence and sign-in kind"},
+	},
+	"model/network_names_model.go": {
+		"networkNameActs": {count: 1, class: adminUserIdMember, why: "who acts for the network in what concerns its name: a personal network's owner; in a team a live member whose role holds the Admin permission, read from network_member (memberRenamesNetwork). A client's credential is refused before the read, so a tagged lineage's, which names a team's owner of record, acts for nobody"},
+	},
+	"model/network_plan_end_notice.go": {
+		"returnedMailAddressesInTx":   {count: 1, class: adminUserIdNetwork, why: "the networks that the person of a mail address owns, at which our servers noted that the address sent mail back; the team that theirs converted into, which keeps that note, is read beside them (NetworkOfOwnSignInSql)"},
+		"GetNetworkIdOfSignInAddress": {count: 1, class: adminUserIdNetwork, why: "the reader's own network, for the language of a mail to them alone. It reads none for a person whose network converted into a team, and the mail then goes by the network it is about"},
 	},
 	"model/network_rename_model.go": {
 		"networkRenamer.rename": {count: 1, class: adminUserIdMember, why: "a personal network's owner renames it; in a team, whose owner of record no member's user is, a live member whose role holds the Admin permission does, read from network_member"},

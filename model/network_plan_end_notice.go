@@ -812,7 +812,8 @@ func (self *networkPlanEnd) contentByteCount() int64 {
 }
 
 // Which of the addresses, in lower case, sent our mail back. The one bounce that our servers hear of is that of a mail
-// that a campaign sent, which stops the marketing to its network.
+// that a campaign sent, which stops the marketing to its network: one that the person of the address owns, or the Team that
+// theirs became, which keeps what was known of it under an owner of record with no address (NetworkOfOwnSignInSql).
 func returnedMailAddressesInTx(ctx context.Context, tx server.PgTx, userAuths []string) map[string]bool {
 	addresses := []string{}
 	for _, userAuth := range userAuths {
@@ -822,8 +823,12 @@ func returnedMailAddressesInTx(ctx context.Context, tx server.PgTx, userAuths []
 	result, err := tx.Query(ctx, `
 		SELECT network_user.user_auth
 		FROM network_user
-		INNER JOIN network ON network.admin_user_id = network_user.user_id
-		INNER JOIN account_preferences ON account_preferences.network_id = network.network_id
+		INNER JOIN LATERAL (
+			SELECT network.network_id FROM network WHERE network.admin_user_id = network_user.user_id
+			UNION
+			SELECT `+NetworkOfOwnSignInSql("network_user.user_id")+`
+		) own_network ON true
+		INNER JOIN account_preferences ON account_preferences.network_id = own_network.network_id
 		WHERE
 			network_user.user_auth = ANY($1::varchar[]) AND
 			account_preferences.marketing_suppressed_at IS NOT NULL AND
