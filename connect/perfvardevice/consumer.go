@@ -38,10 +38,9 @@ func NewConsumerDevice(space *sdk.NetworkSpace, settings *sdk.DeviceLocalSetting
 }
 
 // The strategy settings of the consumer's network space, on its strategy's
-// connections.
+// connections. The pause between new connections stays the app's.
 func SpaceSettings(settings *connect.ClientStrategySettings, strategy *connect.ClientStrategy) *connect.ClientStrategySettings {
 	settings.EnableResilient = false
-	settings.MinNextConnectDelay, settings.MaxNextConnectDelay = 0, 0
 	settings.ConnectSettings = *strategy.ConnectSettings()
 	return settings
 }

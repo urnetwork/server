@@ -783,8 +783,6 @@ func (self *routeEnvironment) newClientNodeWithProfileAt(
 
 	strategySettings := routeClientStrategySettings()
 	strategySettings.EnableResilient = false
-	strategySettings.MinNextConnectDelay = 0
-	strategySettings.MaxNextConnectDelay = 0
 	edgeTrust := self.platformTrust[edgeName]
 	if edgeTrust == nil || edgeTrust.h1Roots == nil {
 		self.t.Fatalf("missing H1 roots for route edge %s", edgeName)

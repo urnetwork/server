@@ -256,9 +256,10 @@ func serve(ctx context.Context, socketPath string, control net.Conn, idleByteCou
 	if err != nil {
 		return err
 	}
+	// the pause between new connections stays the app's, so that a start takes
+	// as long as on a phone
 	strategySettings := connect.DefaultClientStrategySettings()
 	strategySettings.EnableResilient = false
-	strategySettings.MinNextConnectDelay, strategySettings.MaxNextConnectDelay = 0, 0
 	strategySettings.ConnectSettings.TlsConfig = &tls.Config{RootCAs: platformRoots, MinVersion: tls.VersionTLS13}
 	strategySettings.ConnectSettings.DialContextSettings = &connect.DialContextSettings{
 		DialContext: func(dialCtx context.Context, network string, address string) (net.Conn, error) {

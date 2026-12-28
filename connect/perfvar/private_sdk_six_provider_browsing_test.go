@@ -1228,8 +1228,6 @@ func newPrivateSdkProductionReadinessFixture(t testing.TB, plan *nativeBrowsingP
 	fixture.deviceCarrier, fixture.deviceStrategy = fixture.environment.newClientNodeWithProfileAt(false, plan.profile, fixture.environment.deviceEdgeName)
 	strategySettings := routeClientStrategySettings()
 	strategySettings.EnableResilient = false
-	strategySettings.MinNextConnectDelay = 0
-	strategySettings.MaxNextConnectDelay = 0
 	strategySettings.ConnectSettings = *fixture.deviceStrategy.ConnectSettings()
 	apiUrl := fmt.Sprintf("http://%s:%d", fixture.environment.edgeAddress, fixture.environment.apiPort)
 	platformUrl := fmt.Sprintf("wss://%s:%d", fixture.environment.edgeAddress, fixture.environment.h1Port)
