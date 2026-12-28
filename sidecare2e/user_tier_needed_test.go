@@ -101,7 +101,7 @@ func runUserTierNeeded(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ur compute budget: %v\n%s", err, listed)
 		}
-		if row := "  $5.00 a day, $0.10 left  dana-researcher"; !strings.Contains(string(listed), row) {
+		if row := "(dana-researcher): $5.00 a day, $0.10 left"; !strings.Contains(string(listed), row) {
 			t.Fatalf("ur compute budget printed\n%s\nwant %q", listed, row)
 		}
 		world.checkpoint(ctx, userTierNeededBudget, dana)
