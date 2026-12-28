@@ -599,6 +599,29 @@ func (self *exchangeFixture) community(t testing.TB, answer func() (local bool, 
 	})
 }
 
+// Our servers hold the network's log whatever its plan, as where it came here before networks kept their own (owner
+// decisions 1188 and 1493). A binary that keeps no mark of that hosts every Pro network's log, so there the network has
+// a Pro balance, and an entry 0 at api.
+func holdExchangeTestLog(t testing.TB, ctx context.Context, networkId server.Id) {
+	t.Helper()
+	if server.SidecarMg2Linked() {
+		if err := model.Testing_HoldNetworkLog(ctx, networkId); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	now := server.NowUtc()
+	model.AddTransferBalance(ctx, &model.TransferBalance{
+		NetworkId:             networkId,
+		StartTime:             now.Add(-time.Hour),
+		EndTime:               now.Add(30 * 24 * time.Hour),
+		StartBalanceByteCount: 1024,
+		BalanceByteCount:      1024,
+		Pro:                   true,
+	})
+	t.Cleanup(model.Testing_SetNetworkLogHasGenesis(func(context.Context, server.Id) (bool, error) { return true, nil }))
+}
+
 // A source that counts what it is asked and grants nothing: on Community the
 // exchange asks it nothing outside evs and gkm in a grace.
 type countingSource struct {
@@ -748,7 +771,7 @@ func TestExchangeCommunityRuleOffOrUnreadable(t *testing.T) {
 		requireExchangeRefused(t, "evs of a network that keeps its own log", err, ErrInvalidTarget)
 		connect.AssertEqual(t, len(source.requests), 0)
 		// api holds its log already
-		connect.AssertEqual(t, model.Testing_HoldNetworkLog(t.Context(), self.networkId), nil)
+		holdExchangeTestLog(t, t.Context(), self.networkId)
 		result, err := Exchange(t.Context(), self.args("sockets", ""))
 		connect.AssertEqual(t, err, nil)
 		claims, err := newTestServiceTokenVerifier(t).Verify(result.AccessToken, "sockets")
