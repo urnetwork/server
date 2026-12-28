@@ -203,15 +203,21 @@ func TestScimDeactivationEndsAPersonWhoJoinsAfterTheQueue(t *testing.T) {
 	})
 }
 
-// Signs the person in through the team's IdP for the first time, with the email it asserts verified or not.
+// Signs the person in through the team's IdP for the first time, with the email it asserts verified or not. The address is in
+// a domain that the team holds verified, without which no identity that is nobody's yet signs in.
 func (self *scimFixture) signInThroughIdp(t testing.TB, person *scimPerson, emailVerified bool) *model.NetworkSsoLogin {
 	t.Helper()
 	idp := &model.NetworkIdp{
 		IdpId: server.NewId(), NetworkId: self.teamNetworkId, Issuer: "https://idp.example", ClientId: "synthetic-client", ClientAuth: model.NetworkIdpClientAuthPrivateKeyJwt,
 	}
+	_, domain, _ := strings.Cut(person.email, "@")
 	var login *model.NetworkSsoLogin
 	var err error
 	server.Tx(self.ctx, func(tx server.PgTx) {
+		// one team at a time holds a domain, and this one has it from now on
+		server.RaisePgResult(tx.Exec(self.ctx, `DELETE FROM network_domain WHERE domain = $1`, domain))
+		server.RaisePgResult(tx.Exec(self.ctx, `INSERT INTO network_domain (network_id, domain, challenge, verify_time, check_time) VALUES ($1, $2, 'synthetic-challenge', $3, $3)`,
+			self.teamNetworkId, domain, self.clock()))
 		server.RaisePgResult(tx.Exec(self.ctx, `INSERT INTO network_idp (idp_id, network_id, issuer, client_id, client_auth) VALUES ($1, $2, $3, $4, $5)`,
 			idp.IdpId, idp.NetworkId, idp.Issuer, idp.ClientId, idp.ClientAuth))
 		login, err = model.ResolveNetworkSsoLoginInTx(self.ctx, tx, idp, &model.NetworkOidcIdentity{Sub: "employee-7", Email: person.email, EmailVerified: emailVerified},
