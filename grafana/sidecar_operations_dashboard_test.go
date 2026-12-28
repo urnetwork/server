@@ -45,6 +45,8 @@ func TestSidecarOperationsDashboards(t *testing.T) {
 			{"connect_front_dns_refused_total", "connect", "family", "hour"},
 			{"monitor_dns_propagation_total", "monitor", "result", "hour"},
 			{"monitor_tlsedge_warm_setup_overhead_seconds", "monitor", "", "share"},
+			{"auth_limited_sign_in_refusals_total", "api", "cause", "hour"},
+			{"sidecar_switches_revision", "", "service", "lowest"},
 		}},
 		{"abuse", []sidecarDashboardSignal{
 			{"abuse_review_overdue", "taskworker", "", "snapshot"},
@@ -81,6 +83,10 @@ func TestSidecarOperationsDashboards(t *testing.T) {
 			{"stripe_meter_near_finalization_total", "taskworker", "", "increase"},
 			{"stripe_meter_audit_days_total", "taskworker", "meter result", "hour"},
 			{"compute_notices_total", "", "kind result", "hour"},
+			{"plan_end_networks", "taskworker", "standing", "snapshot"},
+			{"plan_end_bytes", "taskworker", "standing", "size"},
+			{"plan_end_held_networks", "taskworker", "reason", "snapshot"},
+			{"payment_reconcile_paid_twice_waiting", "taskworker", "", "snapshot"},
 		}},
 	} {
 		t.Run(group.domain, func(t *testing.T) {
@@ -174,7 +180,7 @@ func (self sidecarDashboardSignal) probe(t *testing.T, dashboard testDashboard) 
 			}
 		}
 		switch self.name {
-		case "auth_child_admin_calls_total", "auth_role_permission_refusals_total", "internal_gate_refusals_total":
+		case "auth_child_admin_calls_total", "auth_role_permission_refusals_total", "internal_gate_refusals_total", "auth_limited_sign_in_refusals_total":
 			fields = append(fields, `route="synthetic-route"`)
 		case "connect_front_dns_refused_total":
 			fields = append(fields, `interface="synthetic-iface"`)
@@ -188,14 +194,22 @@ func (self sidecarDashboardSignal) probe(t *testing.T, dashboard testDashboard) 
 	}
 	unit := "short"
 	want := float64(0)
+	// what a sample outside the scope reads: past what every shape wants, but for the lowest, which it undercuts
+	outside := "0+1000x60"
 	switch self.shape {
-	case "snapshot", "age":
-		if self.shape == "age" {
+	case "snapshot", "age", "size", "lowest":
+		switch self.shape {
+		case "age":
 			unit = "s"
+		case "size":
+			unit = "bytes"
 		}
 		add("", "", "first", "synthetic", service, "4x60")
 		add("", "", "second", "synthetic", service, "8x60")
 		want = 8
+		if self.shape == "lowest" {
+			want, outside = 4, "2x60"
+		}
 	case "quantile":
 		unit = "s"
 		add("_bucket", `,le="1"`, "first", "synthetic", service, "0+60x60")
@@ -230,10 +244,10 @@ func (self sidecarDashboardSignal) probe(t *testing.T, dashboard testDashboard) 
 	case "share":
 		suffix = "_count"
 	}
-	add(suffix, extra, "first", "other", service, "0+1000x60")
-	add(suffix, extra, "", "synthetic", service, "0+1000x60")
+	add(suffix, extra, "first", "other", service, outside)
+	add(suffix, extra, "", "synthetic", service, outside)
 	if self.service != "" {
-		add(suffix, extra, "first", "synthetic", "other", "0+1000x60")
+		add(suffix, extra, "first", "synthetic", "other", outside)
 	}
 	return map[string]any{
 		"name":         self.name,

@@ -128,11 +128,41 @@
         {"refId": "A", "expr": "max by (reason) (urnetwork_downgrade_grace_overdue{env=\"$env\",service=\"taskworker\",instance!=\"\"})", "legendFormat": "{{reason}}"}
       ]
     },
-    {"id": 15, "type": "row", "title": "Billing follow-up · last hour", "gridPos": {"h": 1, "w": 24, "x": 0, "y": 51}, "collapsed": false, "panels": []},
+    {
+      "id": 20, "type": "timeseries", "title": "Networks after their plan's end",
+      "description": "Networks with storage that nothing pays for, by where they stand: new, kept until their day, due, held, moving, deleting, deleted or empty. Maximum by standing across workers' most recent passes.",
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 51},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "max by (standing) (urnetwork_plan_end_networks{env=\"$env\",service=\"taskworker\",instance!=\"\"})", "legendFormat": "{{standing}}"}
+      ]
+    },
+    {
+      "id": 21, "type": "timeseries", "title": "What those networks have with us",
+      "description": "Bytes beside the networks' settings, by where they stand. What is due falls once the deletion runs.",
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 51},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "bytes", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "max by (standing) (urnetwork_plan_end_bytes{env=\"$env\",service=\"taskworker\",instance!=\"\"})", "legendFormat": "{{standing}}"}
+      ]
+    },
+    {
+      "id": 22, "type": "timeseries", "title": "Deletions held after a plan's end",
+      "description": "Networks whose day has come and whose content stays, by what holds it. A reason that stays for days needs a person.",
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 51},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "max by (reason) (urnetwork_plan_end_held_networks{env=\"$env\",service=\"taskworker\",instance!=\"\"})", "legendFormat": "{{reason}}"}
+      ]
+    },
+    {"id": 15, "type": "row", "title": "Billing follow-up · last hour", "gridPos": {"h": 1, "w": 24, "x": 0, "y": 59}, "collapsed": false, "panels": []},
     {
       "id": 16, "type": "timeseries", "title": "Stripe meter sends",
       "description": "Worker send attempts by meter and outcome. An uncertain response leaves delivery unresolved. A lost claim ended before the sender recorded its result.",
-      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 52},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 60},
       "datasource": {"type": "prometheus", "uid": "warp-mimir"},
       "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
       "targets": [
@@ -142,7 +172,7 @@
     {
       "id": 17, "type": "timeseries", "title": "Unsent and near finalization",
       "description": "Unsent outcomes by meter and reason. The distinct deadline series counts rows claimed within six hours of finalization and can overlap the unsent population.",
-      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 52},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 60},
       "datasource": {"type": "prometheus", "uid": "warp-mimir"},
       "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
       "targets": [
@@ -153,7 +183,7 @@
     {
       "id": 18, "type": "timeseries", "title": "Stripe meter audit",
       "description": "Meter days compared with Stripe summaries. Check missing or differing summaries against the send outcomes above.",
-      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 60},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 68},
       "datasource": {"type": "prometheus", "uid": "warp-mimir"},
       "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
       "targets": [
@@ -163,11 +193,21 @@
     {
       "id": 19, "type": "timeseries", "title": "Compute billing notices",
       "description": "Balance notice obligations recorded for billing contacts. An owed notice still needs delivery. Check missing addresses and failed writes separately.",
-      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 60},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 68},
       "datasource": {"type": "prometheus", "uid": "warp-mimir"},
       "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
       "targets": [
         {"refId": "A", "expr": "sum by (kind, result) ((increase(urnetwork_compute_notices_total{env=\"$env\",service!=\"\",instance!=\"\"}[1h]) and urnetwork_compute_notices_total{env=\"$env\",service!=\"\",instance!=\"\"} offset 1h) or urnetwork_compute_notices_total{env=\"$env\",service!=\"\",instance!=\"\"})", "legendFormat": "{{kind}} · {{result}}"}
+      ]
+    },
+    {
+      "id": 23, "type": "timeseries", "title": "Paid twice, waiting for support",
+      "description": "Compute plans and Team plans that a network paid for twice, and whose money support has not decided on (bringyourctl payments paid-twice), at the last hourly reconciliation.",
+      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 76},
+      "datasource": {"type": "prometheus", "uid": "warp-mimir"},
+      "fieldConfig": {"defaults": {"unit": "short", "min": 0}},
+      "targets": [
+        {"refId": "A", "expr": "max(urnetwork_payment_reconcile_paid_twice_waiting{env=\"$env\",service=\"taskworker\",instance!=\"\"})", "legendFormat": "waiting"}
       ]
     }
   ]
