@@ -68,6 +68,8 @@ type testLogWorld struct {
 	world       *sidecartest.ConfigLogSuiteWorld
 	sequencer   *model.ConfigLogSequencer
 	tip         *bridge.AuthPin
+	// its devices write what a Team alone may: it was one then, whatever it pays for now
+	wasTeam bool
 }
 
 // A log at base 1 for networkId, owned by ownerUserId, on cluster.
@@ -79,6 +81,9 @@ func newTestLogWorld(t testing.TB, ctx context.Context, cluster sidecar.BlobClus
 	// api dates a create's deadline in real time, which a fake store whose clock a test moved on would find past
 	settings.AppendPutTimeout = 0
 	self := &testLogWorld{t: t, ctx: ctx, networkId: networkId, ownerUserId: ownerUserId, world: world}
+	settings.TeamTier = func(ctx context.Context, networkId server.Id) bool {
+		return self.wasTeam || model.NetworkTierOf(ctx, networkId) == model.NetworkTierTeam
+	}
 	self.sequencer = model.NewConfigLogSequencer(cluster, settings, nil)
 	if err := world.Start(testWorldSequencer{sequencer: self.sequencer}); err != nil {
 		t.Fatal(err)
