@@ -787,8 +787,8 @@ var sidecarMg1ColumnRows = map[string][2]string{
 	"sidecar_identity.status":              {"api-5", "status"},
 	"sidecar_identity.create_time":         {"api-5", "create and revoke times"},
 	"sidecar_identity.revoke_time":         {"api-5", "create and revoke times"},
-	"sidecar_identity.storage_holder_n":    {"api-5", "that this device has the network's own storage, or had it, and in which order"},
-	"sidecar_identity.storage_enclave_id":  {"api-5", "the tag of the enclave whose start this one is"},
+	"sidecar_identity.storage_holder_n":    {"api-5", "which device that is and which ones had it before, in turn"},
+	"sidecar_identity.storage_enclave_id":  {"api-5", "the tag of its enclave where it is one's start"},
 
 	"sidecar_identity_binding.sidecar_id":        {"api-5", "append-only bindings"},
 	"sidecar_identity_binding.generation":        {"api-5", "generation"},
