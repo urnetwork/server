@@ -40,6 +40,9 @@ var inst20Locales = []string{
 	"pt-PT", "ru", "sv", "sw", "th", "tr", "uk", "vi", "zh", "zh-HK",
 }
 
+// The guide's sections on taking ur out: of the coding tools, of a computer by either script, and what stays.
+var inst20Sections = []string{"uninstall", "uninstall-unix", "uninstall-windows", "data"}
+
 // What testdata/inst20/visit.mjs says a page showed.
 type inst20Part struct {
 	Status   int
@@ -121,7 +124,7 @@ func visitInst20(t *testing.T, site string, variant string, address string) *ins
 	if variant == "headless" {
 		argv = append(argv, filepath.Join(site, "node_modules", "playwright", "index.mjs"), site1Input(t, "SIDECAR_CHROMIUM"))
 	}
-	asked, err := json.Marshal(map[string]any{"guide": inst20Guide, "scripts": []string{inst20Shell, inst20Power}, "pages": []string{"/install", "/cli"}, "locales": inst20Locales})
+	asked, err := json.Marshal(map[string]any{"guide": inst20Guide, "sections": inst20Sections, "scripts": []string{inst20Shell, inst20Power}, "pages": []string{"/install", "/cli"}, "locales": inst20Locales})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +172,7 @@ func TestE2eUserInst20(t *testing.T) {
 	serveInst20Site(t, site, address, files)
 	visit := visitInst20(t, site, run.Variant, address)
 
-	// 1. The guide's Uninstall part.
+	// 1. The guide's sections on uninstalling.
 	guide := visit.Guide
 	if guide.Status != http.StatusOK || guide.Path != inst20Guide || !strings.HasPrefix(guide.Text, "Uninstall ") || (guide.Seen != nil && !*guide.Seen) {
 		t.Fatalf("the install guide shows no Uninstall part: %+v", guide)
@@ -218,7 +221,7 @@ func TestE2eUserInst20(t *testing.T) {
 			t.Fatalf("%s: status %d, and its text: %q", path, page.Status, page.Text)
 		}
 	}
-	if box := visit.Pages["/cli"].Box; box == nil || !slices.Equal(box.Commands, []string{"curl -fsSL https://ur.io/app/install.sh | sh ur setup"}) || strings.Contains(strings.ToLower(box.Text), "uninstall") {
+	if box := visit.Pages["/cli"].Box; box == nil || !slices.Equal(box.Commands, []string{"curl -fsSL https://ur.io/app/install.sh | sh", "ur setup"}) || strings.Contains(strings.ToLower(box.Text), "uninstall") {
 		t.Fatalf("the CLI page's install box shows %+v", box)
 	}
 	runInst20Commands(t, run, kit, newest, guide.Commands)

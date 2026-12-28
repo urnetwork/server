@@ -33,15 +33,15 @@ const browser = await chromium.launch({
   args: ["--disable-background-networking", "--disable-quic", "--host-resolver-rules=MAP * ~NOTFOUND"],
 });
 
-// Stands in for Apple's script, in the one window that may run it: it draws Apple's button, and a click on it answers
-// the sign-in with a synthetic token.
-const appleScript = "https://appleid.cdn-apple.com/appleauth/static/jsapi/appleid/1/en_US/appleid.auth.js";
-const appleStandIn = `window.AppleID = {auth: {init({state}) {
-  const button = document.createElement("button");
-  button.textContent = "Sign in with Apple";
-  button.onclick = () => document.dispatchEvent(new CustomEvent("AppleIDSignInOnSuccess", {detail: {authorization: {state, id_token: "synthetic.apple.token"}}}));
-  document.getElementById("appleid-signin").append(button);
-}}};`;
+// Stands in for Apple's own page, and for the api that Apple posts its answer to: its button sends the window to ur.io's
+// callback, with the state it was opened with and a synthetic token that holds the nonce.
+const applePage = "https://appleid.apple.com/auth/authorize";
+const encoded = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+const appleStandIn = (asked) => {
+  const token = [encoded({ alg: "none" }), encoded({ sub: "synthetic.apple.person", nonce: asked.get("nonce") }), "synthetic"].join(".");
+  const back = site + "/auth/apple/callback#" + new URLSearchParams({ state: asked.get("state"), id_token: token });
+  return `<!doctype html><title>Apple</title><a role="button" href="${back.replaceAll("&", "&amp;")}">Sign in with Apple</a>`;
+};
 
 const computer = { viewport: { width: 1280, height: 800 } };
 const phone = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 };
@@ -57,11 +57,13 @@ const open = async (device, url) => {
     url = new URL(headers.location, url).href;
   }
   const context = await browser.newContext({ ...device, locale: "en-US", serviceWorkers: "block" });
-  const outside = [], refused = [];
+  const outside = [], refused = [], windows = [];
   await context.route("**/*", async (route) => {
     const request = route.request();
-    if (request.url() === appleScript && request.frame().url().startsWith(site + "/auth/apple/start")) {
-      return route.fulfill({ contentType: "text/javascript", body: appleStandIn });
+    if (request.isNavigationRequest() && request.url().startsWith(applePage + "?")) {
+      const asked = new URL(request.url()).searchParams;
+      windows.push(Object.fromEntries(asked));
+      return route.fulfill({ contentType: "text/html", body: appleStandIn(asked) });
     }
     if (!served.has(new URL(request.url()).hostname)) {
       outside.push({ url: request.url().split("?")[0], type: request.resourceType() });
@@ -75,7 +77,7 @@ const open = async (device, url) => {
   const page = await context.newPage();
   page.on("console", (message) => { if (message.text().startsWith("securitypolicyviolation ")) refused.push(message.text().slice("securitypolicyviolation ".length)); });
   const response = await page.goto(url, { waitUntil: "load" });
-  return { context, page, status: response.status(), policy: response.headers()["content-security-policy"] ?? "", outside, refused, hops };
+  return { context, page, status: response.status(), policy: response.headers()["content-security-policy"] ?? "", outside, refused, hops, windows };
 };
 
 const words = (text) => text.replace(/\s+/g, " ").trim();
@@ -112,8 +114,8 @@ try {
   await dialog.waitFor({ timeout: 60_000 });
   await app.page.waitForLoadState("networkidle");
   said.app = { ...said.app, dialog: words(await dialog.innerText()), ...report(app) };
-  // Sign in with Apple, whose script the web app does not run: a window of its own hands the page Apple's token, which
-  // the page signs in with
+  // Sign in with Apple, on Apple's own page in a window of its own: the callback hands the web app Apple's token, which
+  // it signs in with
   const signIn = app.page.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname === "/auth/login", { timeout: 60_000 });
   // awaited last: a step before it that fails closes the browser, and its error is the one to show
   signIn.catch(() => {});
@@ -128,7 +130,7 @@ try {
   });
   await closed;
   const { auth_jwt_type, auth_jwt } = JSON.parse((await signIn).postData());
-  said.app.apple = { type: auth_jwt_type, token: auth_jwt };
+  said.app.apple = { type: auth_jwt_type, token: auth_jwt, asked: app.windows };
   await app.context.close();
 
   // a step from the web app to another page of the site loads that page under its own headers
