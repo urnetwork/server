@@ -22,6 +22,7 @@ import (
 
 	operator "github.com/urnetwork/operator-core"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	computeledger "github.com/urnetwork/sidecar/controller"
