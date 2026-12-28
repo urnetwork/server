@@ -449,7 +449,7 @@ func (self *userHumanDesk) schedule(ctx context.Context, t testing.TB, name, tas
 		t.Fatal(err)
 	}
 	s12SdkResult(ctx, t, "approve the schedule on Dana's phone", func(callback sdk.SidecarResultCallback) {
-		approvals.Decide(approvalId, sdk.SidecarDecisionApprove, callback)
+		decideListedApproval(approvals, approvalId, sdk.SidecarDecisionApprove, callback)
 	})
 	userRecoveryWait(ctx, t, "the approved schedule on the laptop", func() (bool, error) {
 		filed := readUserBotAgentsJson[sidecar.ProgramPageScheduleFiled](t, func() (string, error) { return app.Programs().Schedule(review.ReviewId) })

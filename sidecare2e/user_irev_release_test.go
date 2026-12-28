@@ -151,7 +151,7 @@ func (self *userReviewDesk) decide(ctx context.Context, t testing.TB, id sidecar
 		if kind == sidecar.SidecarActionDeliveryReview {
 			approvals.DecideDelivery(shown, decision, callback)
 		} else {
-			approvals.Decide(shown.ApprovalId, decision, callback)
+			decideShownApproval(approvals, shown, decision, callback)
 		}
 	})
 	if err := flushCaseRecord(ctx, self.answers); err != nil {

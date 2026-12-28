@@ -820,7 +820,7 @@ func (self *userParStack) decide(ctx context.Context, t testing.TB, approvalId s
 	approvals := self.phone.app.GetApprovals()
 	item := awaitUserRecordApprovalItem(ctx, t, approvals, approvalId)
 	s12SdkResult(ctx, t, "decide the pending call on the phone", func(callback sdk.SidecarResultCallback) {
-		approvals.Decide(item.ApprovalId, decision, callback)
+		decideShownApproval(approvals, item, decision, callback)
 	})
 	if err := self.phoneRecord.Flush(ctx); err != nil {
 		t.Fatal(err)

@@ -52,7 +52,7 @@ func declineUserRecordActionUnsent(ctx context.Context, t testing.TB, world *Wor
 
 	// she is not kept waiting: the answer is signed and kept, and goes when it can
 	s12SdkResult(ctx, t, "decline the changed draft while evs takes no writes", func(callback sdk.SidecarResultCallback) {
-		approvals.Decide(boundId, sdk.SidecarDecisionDeny, callback)
+		decideListedApproval(approvals, boundId, sdk.SidecarDecisionDeny, callback)
 	})
 	select {
 	case <-refused.Met():
@@ -63,7 +63,7 @@ func declineUserRecordActionUnsent(ctx context.Context, t testing.TB, world *Wor
 		t.Fatalf("Dana's phone does not say that her answer has not gone out: %+v", item)
 	}
 	second := userDecAnswer(ctx, t, "a second answer", func(callback sdk.SidecarResultCallback) {
-		approvals.Decide(boundId, sdk.SidecarDecisionApprove, callback)
+		decideListedApproval(approvals, boundId, sdk.SidecarDecisionApprove, callback)
 	})
 	if second.Ok || second.Code != sdk.SidecarCodeApprovalDecided {
 		t.Fatalf("Dana's phone took a second answer: %t %s %s", second.Ok, second.Code, second.Message)

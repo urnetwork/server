@@ -360,7 +360,7 @@ func (self *tmplDeliveryWorld) waiting(ctx context.Context, t testing.TB, line s
 func (self *tmplDeliveryWorld) answer(ctx context.Context, t testing.TB, shown *sdk.SidecarApprovalItem, decision string) {
 	t.Helper()
 	s12SdkResult(ctx, t, "answer the program's pull request", func(callback sdk.SidecarResultCallback) {
-		self.phone.app.GetApprovals().Decide(shown.ApprovalId, decision, callback)
+		decideShownApproval(self.phone.app.GetApprovals(), shown, decision, callback)
 	})
 	if err := self.answers.Flush(ctx); err != nil {
 		t.Fatal(err)

@@ -103,7 +103,7 @@ func userRestoreApproveShell(ctx context.Context, t testing.TB, world *World, la
 		t.Fatal("the phone did not show the exact shell path and restore preview")
 	}
 	s12SdkResult(ctx, t, "approve the named shell restore", func(callback sdk.SidecarResultCallback) {
-		approvals.Decide(item.ApprovalId, sdk.SidecarDecisionApprove, callback)
+		decideShownApproval(approvals, item, sdk.SidecarDecisionApprove, callback)
 	})
 	if err := phoneRecord.Flush(ctx); err != nil {
 		t.Fatalf("upload the decision the phone signed: %v", err)

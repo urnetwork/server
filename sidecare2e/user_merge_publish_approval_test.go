@@ -208,7 +208,7 @@ func (self *merge8Desk) answer(ctx context.Context, t testing.TB, who *merge8App
 		t.Fatalf("%s may not approve the request it shows for %s: %+v", who.name, host, card)
 	}
 	s12SdkResult(ctx, t, who.name+" approves "+host, func(callback sdk.SidecarResultCallback) {
-		who.approvals.Decide(card.ApprovalId, sdk.SidecarDecisionApprove, callback)
+		decideShownApproval(who.approvals, card, sdk.SidecarDecisionApprove, callback)
 	})
 	if err := who.record.Flush(ctx); err != nil {
 		t.Fatal(err)

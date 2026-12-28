@@ -340,7 +340,7 @@ func TestE2eUserStart5ToldVeto(t *testing.T) {
 
 		// one answer, on the phone, is enough for both
 		s12SdkResult(ctx, t, "revoke the phone Dana never had", func(callback sdk.SidecarResultCallback) {
-			phone.GetApprovals().Decide(refused.ApprovalId, sdk.SidecarDecisionRevoke, callback)
+			decideShownApproval(phone.GetApprovals(), refused, sdk.SidecarDecisionRevoke, callback)
 		})
 		if admitted, err := sequencer.Admitted(ctx, networkId, thiefId); err != nil || admitted {
 			t.Errorf("the thief's phone stands in Dana's network: %v", err)

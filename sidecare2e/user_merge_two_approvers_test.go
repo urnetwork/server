@@ -212,7 +212,7 @@ func (self *merge8Desk) denies(ctx context.Context, t testing.TB, who *merge8App
 	self.shown(ctx, t, who, id)
 	card := awaitUserRecordApprovalItem(ctx, t, who.approvals, id)
 	s12SdkResult(ctx, t, who.name+" says no", func(callback sdk.SidecarResultCallback) {
-		who.approvals.Decide(card.ApprovalId, sdk.SidecarDecisionDeny, callback)
+		decideShownApproval(who.approvals, card, sdk.SidecarDecisionDeny, callback)
 	})
 	if err := who.record.Flush(ctx); err != nil {
 		t.Fatal(err)
@@ -265,7 +265,7 @@ func (self *merge8Desk) refuses(ctx context.Context, t testing.TB, host string) 
 		t.Fatalf("Dana may not decline the request her app shows for %s: %+v", host, card)
 	}
 	s12SdkResult(ctx, t, "Dana declines "+host, func(callback sdk.SidecarResultCallback) {
-		self.admin.approvals.Decide(card.ApprovalId, sdk.SidecarDecisionDeny, callback)
+		decideShownApproval(self.admin.approvals, card, sdk.SidecarDecisionDeny, callback)
 	})
 	if err := self.admin.record.Flush(ctx); err != nil {
 		t.Fatal(err)

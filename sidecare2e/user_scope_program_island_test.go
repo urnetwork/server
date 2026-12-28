@@ -315,7 +315,7 @@ func (self *scope10Desk) shareFromIsland(ctx context.Context, t testing.TB, id s
 		t.Fatal(err)
 	}
 	userVariantResult(ctx, t, "approve the share", func(callback sdk.SidecarResultCallback) {
-		self.terminal.app.GetApprovals().Decide(approvalId, sdk.SidecarDecisionApprove, callback)
+		decideListedApproval(self.terminal.app.GetApprovals(), approvalId, sdk.SidecarDecisionApprove, callback)
 	})
 	var shared *sidecar.ProgramShareResult
 	userRecoveryWait(ctx, t, "the approved share", func() (bool, error) {

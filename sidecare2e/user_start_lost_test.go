@@ -202,7 +202,7 @@ func TestE2eUserStart4(t *testing.T) {
 			t.Errorf("the removed phone's mail was taken: %+v", sent)
 		}
 		if decided := world.answer(ctx, t, "approve a device on the removed phone", func(callback connect.ApiCallback[*sdk.SidecarResult]) {
-			approvals.Decide(request.ApprovalId, sdk.SidecarDecisionApprove, callback)
+			decideShownApproval(approvals, request, sdk.SidecarDecisionApprove, callback)
 		}); decided != nil && decided.Ok {
 			t.Error("the removed phone admitted a device")
 		}

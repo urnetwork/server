@@ -590,7 +590,7 @@ func (self *site6Sam) makeAddress(ctx context.Context, t testing.TB) {
 		}()
 		awaitUserStart1Approval(ctx, t, app, approvalId)
 		userVariantResult(ctx, t, "approve the address", func(callback sdk.SidecarResultCallback) {
-			app.GetApprovals().Decide(id, sdk.SidecarDecisionApprove, callback)
+			decideListedApproval(app.GetApprovals(), id, sdk.SidecarDecisionApprove, callback)
 		})
 		said = create(true)
 	}

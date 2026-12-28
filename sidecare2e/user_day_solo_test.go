@@ -518,7 +518,7 @@ func approveUserDayRestore(ctx context.Context, t testing.TB, world *World, lapt
 		t.Fatal("the phone did not show the exact one-use preview")
 	}
 	s12SdkResult(ctx, t, "approve the release note restore", func(callback sdk.SidecarResultCallback) {
-		approvals.Decide(item.ApprovalId, sdk.SidecarDecisionApprove, callback)
+		decideShownApproval(approvals, item, sdk.SidecarDecisionApprove, callback)
 	})
 	if err := phoneRecord.Flush(ctx); err != nil {
 		t.Fatalf("file the phone's signed one-use decision: %v", err)

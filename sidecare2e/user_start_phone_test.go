@@ -679,7 +679,7 @@ func makeUserStart1Address(ctx context.Context, t testing.TB, app *sdk.Sidecar, 
 			}
 			awaitUserStart1Approval(ctx, t, app, approvalId)
 			userVariantResult(ctx, t, "approve the address", func(callback sdk.SidecarResultCallback) {
-				app.GetApprovals().Decide(id, sdk.SidecarDecisionApprove, callback)
+				decideListedApproval(app.GetApprovals(), id, sdk.SidecarDecisionApprove, callback)
 			})
 		case answer := <-results:
 			if answer.Error != nil || answer.Result == nil || !answer.Result.Ok || !strings.HasPrefix(answer.Result.Value, localPart+"@") {

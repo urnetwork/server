@@ -510,7 +510,7 @@ func (self *userBot10Night) scheduleWhen(ctx context.Context, t testing.TB, desc
 		t.Fatalf("the phone's card does not name the model and its fallback: %s", item.Text)
 	}
 	s12SdkResult(ctx, t, "approve the schedule on Dana's phone", func(callback sdk.SidecarResultCallback) {
-		approvals.Decide(item.ApprovalId, sdk.SidecarDecisionApprove, callback)
+		decideShownApproval(approvals, item, sdk.SidecarDecisionApprove, callback)
 	})
 	if err := answers.Flush(ctx); err != nil {
 		t.Fatal(err)

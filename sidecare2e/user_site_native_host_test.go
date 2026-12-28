@@ -249,7 +249,7 @@ func makeSiteBurner(ctx context.Context, t testing.TB, desktop *sdk.Sidecar, pho
 	}
 	awaitUserStart1Approval(ctx, t, phone, waiting)
 	userVariantResult(ctx, t, "approve the burner", func(callback sdk.SidecarResultCallback) {
-		phone.GetApprovals().Decide(id, sdk.SidecarDecisionApprove, callback)
+		decideListedApproval(phone.GetApprovals(), id, sdk.SidecarDecisionApprove, callback)
 	})
 	// the laptop reads the phone's yes from the network's record in its own time
 	userRecoveryWait(ctx, t, "the burner Sam said yes to", func() (bool, error) {

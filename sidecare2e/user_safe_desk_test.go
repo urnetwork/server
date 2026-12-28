@@ -1288,7 +1288,7 @@ func (self *safeDesk) decideOnPhone(ctx context.Context, t testing.TB, approvalI
 		t.Fatal(err)
 	}
 	s12SdkResult(ctx, t, "sign Dana's decision on her phone", func(callback sdk.SidecarResultCallback) {
-		self.phone.app.GetApprovals().Decide(id, verdict, callback)
+		decideListedApproval(self.phone.app.GetApprovals(), id, verdict, callback)
 	})
 	if err := self.phoneRecord.Flush(ctx); err != nil {
 		t.Fatal(err)

@@ -1045,7 +1045,7 @@ func userWebDnsApprove(t testing.TB, ctx context.Context, approvals *sdk.Sidecar
 		t.Fatalf("Dana's vault does not contain the displayed MCP request: %v", err)
 	}
 	s12SdkResult(ctx, t, "confirm the displayed DNS action", func(callback sdk.SidecarResultCallback) {
-		approvals.Decide(request.ApprovalId, sdk.SidecarDecisionApprove, callback)
+		decideShownApproval(approvals, request, sdk.SidecarDecisionApprove, callback)
 	})
 	return request.Text
 }

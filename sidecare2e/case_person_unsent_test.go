@@ -90,7 +90,7 @@ func (self *casePerson) tellsDevice(ctx context.Context, t testing.TB, app *sdk.
 		err    error
 	}
 	answers := make(chan *answer, 1)
-	app.GetApprovals().Decide(approvalId, decision, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
+	decideListedApproval(app.GetApprovals(), approvalId, decision, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
 		answers <- &answer{result: result, err: err}
 	}))
 	wait, cancel := context.WithTimeout(ctx, self.settings.ShowTimeout)

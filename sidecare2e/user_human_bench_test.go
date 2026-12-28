@@ -117,7 +117,7 @@ func (self *userHumanBench) run(ctx context.Context, t testing.TB, play *userHum
 		approvals := dana.phone.app.GetApprovals()
 		awaitUserRecordApprovalItem(ctx, t, approvals, card.ApprovalId)
 		s12SdkResult(ctx, t, "approve "+signIn, func(callback sdk.SidecarResultCallback) {
-			approvals.Decide(id, sdk.SidecarDecisionApprove, callback)
+			decideListedApproval(approvals, id, sdk.SidecarDecisionApprove, callback)
 		})
 		agent.awaitParked(ctx, t, signIn, "K-100")
 		shown := self.dialog.await(ctx, t)

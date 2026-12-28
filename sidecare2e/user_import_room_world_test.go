@@ -952,7 +952,7 @@ func (self *userImportRoomWorld) decideOnPhone(ctx context.Context, id sidecar.I
 		}
 	}
 	answer := make(chan error, 1)
-	self.phone.app.GetApprovals().Decide(item.ApprovalId, verdict, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
+	decideShownApproval(self.phone.app.GetApprovals(), item, verdict, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
 		if err == nil && (result == nil || !result.Ok) {
 			err = fmt.Errorf("the phone's decision: %+v", result)
 		}

@@ -583,7 +583,7 @@ func userRecordApprovalAlias(ctx context.Context, t testing.TB, client *sidecar.
 		approvals := phone.GetApprovals()
 		shown := awaitUserRecordApprovalItem(ctx, t, approvals, pending.ApprovalId)
 		s12SdkResult(ctx, t, "confirm Dana's new address", func(callback sdk.SidecarResultCallback) {
-			approvals.Decide(shown.ApprovalId, sdk.SidecarDecisionApprove, callback)
+			decideShownApproval(approvals, shown, sdk.SidecarDecisionApprove, callback)
 		})
 		if err := record.Flush(ctx); err != nil {
 			t.Fatal(err)
@@ -994,7 +994,7 @@ func approveUserRecordAction(ctx context.Context, t testing.TB, approvals *sdk.S
 		t.Fatal(err)
 	}
 	s12SdkResult(ctx, t, "sign the displayed draft decision on the phone", func(callback sdk.SidecarResultCallback) {
-		approvals.Decide(boundId, verdict, callback)
+		decideListedApproval(approvals, boundId, verdict, callback)
 	})
 	if err := phoneRecord.Flush(ctx); err != nil {
 		t.Fatal(err)

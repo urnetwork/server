@@ -707,7 +707,7 @@ func TestE2eUserNotice12(t *testing.T) {
 			t.Fatal(err)
 		}
 		again := make(chan *sdk.SidecarResult, 1)
-		tablet.app.GetApprovals().Decide(inviteId, sdk.SidecarDecisionApprove, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
+		decideListedApproval(tablet.app.GetApprovals(), inviteId, sdk.SidecarDecisionApprove, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
 			again <- result
 		}))
 		select {

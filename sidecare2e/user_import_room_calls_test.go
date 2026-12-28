@@ -263,7 +263,7 @@ func (self *userImportRoomWorld) requireRecorded(ctx context.Context, t testing.
 // Answers a card whose limit has passed, as a phone that still shows it would.
 func (self *userImportRoomWorld) decideLate(ctx context.Context, card *sdk.SidecarApprovalItem, verdict string) error {
 	answer := make(chan error, 1)
-	self.phone.app.GetApprovals().Decide(card.ApprovalId, verdict, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
+	decideShownApproval(self.phone.app.GetApprovals(), card, verdict, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
 		if err == nil && (result == nil || !result.Ok) {
 			err = fmt.Errorf("the phone's decision: %+v", result)
 		}

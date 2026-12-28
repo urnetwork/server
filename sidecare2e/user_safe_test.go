@@ -669,7 +669,7 @@ func TestE2eUserSafe1Race(t *testing.T) {
 			t.Errorf("Dana's phone shows %d requests the check decided", len(pending))
 		}
 		if refusal := safeSdkRefusal(ctx, t, func(callback sdk.SidecarResultCallback) {
-			approvals.Decide(boundId, sdk.SidecarDecisionDeny, callback)
+			decideListedApproval(approvals, boundId, sdk.SidecarDecisionDeny, callback)
 		}); refusal == "" {
 			t.Error("Dana's phone declined what the check had already approved")
 		}
@@ -710,7 +710,7 @@ func TestE2eUserSafe1Race(t *testing.T) {
 				t.Fatal(err)
 			}
 			s12SdkResult(ctx, t, "decide on the phone while the model's late call runs", func(callback sdk.SidecarResultCallback) {
-				approvals.Decide(boundId, verdict, callback)
+				decideListedApproval(approvals, boundId, verdict, callback)
 			})
 			if err := desk.phoneRecord.Flush(ctx); err != nil {
 				t.Fatal(err)
