@@ -476,7 +476,8 @@ func teamX402RequireTeamInTx(ctx context.Context, tx server.PgTx, networkId serv
 // payment lock and the settle transaction's: the network made a Team where it
 // is an agent-only one, the month from now, or from where the live chain ends,
 // for TeamX402PeriodDuration, its renewal and its team grant with no credit
-// line. The caller refreshes the tier after commit (UpdateProNetwork). prices
+// line. The paid Pro days that the month covers come after it
+// (team_pro_days_model.go). The caller refreshes the tier after commit (UpdateProNetwork). prices
 // names the seats sold; the grant reads the Team's data from pro.yml. Returns
 // the window.
 func GrantTeamX402MonthInTx(
@@ -527,7 +528,8 @@ func GrantTeamX402MonthInTx(
 }
 
 // A Team month where the binary links no Team (the file header): the month's own
-// row, the Pro renewal and Pro's data for the same window.
+// row, the Pro renewal and Pro's data for the same window. The paid Pro days that the
+// month covers are added after everything the network has paid for.
 func grantTeamX402MonthBeforeTeamsInTx(
 	ctx context.Context,
 	tx server.PgTx,
@@ -568,6 +570,7 @@ func grantTeamX402MonthBeforeTeamsInTx(
 			return time.Time{}, time.Time{}, err
 		}
 	}
+	GiveBackStoreOverlapInTx(tx, ctx, networkId, SubscriptionMarketX402, startTime, endTime, now)
 	return startTime, endTime, nil
 }
 

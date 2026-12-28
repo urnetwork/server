@@ -135,6 +135,11 @@ func testRemoveSignedSign(t testing.TB, signerId server.Id, key *bridge.SigningS
 	if err != nil {
 		t.Fatal(err)
 	}
+	return testRemoveSignedSignBody(t, signerId, key, signedType, bodyBytes)
+}
+
+func testRemoveSignedSignBody(t testing.TB, signerId server.Id, key *bridge.SigningSeamKey, signedType bridge.SignedType, bodyBytes []byte) []byte {
+	t.Helper()
 	purpose, ok := sidecar.ConfigStatementPurpose(signedType)
 	if !ok {
 		t.Fatalf("no purpose for %s", signedType)
@@ -543,16 +548,7 @@ func TestRemoveClientSignedTeamRoles(t *testing.T) {
 		payTestTeam(t, ctx, networkId)
 		newTestRemoveSignedNetwork(t, ctx, networkId)
 		memberSession := func(role NetworkMemberRole) (*NetworkMember, *session.ClientSession) {
-			userId := server.NewId()
-			Testing_CreateNetwork(ctx, server.NewId(), "personal-"+userId.String(), userId)
-			member := addTestSignInMember(t, ctx, networkId, userId, role, false)
-			signIn := ResolveNetworkSignIn(ctx, userId, networkId, server.NowUtc())
-			if signIn == nil || signIn.MemberId == nil || *signIn.MemberId != member.MemberId {
-				t.Fatalf("sign-in: %+v", signIn)
-			}
-			clientSession := session.NewLocalClientSession(ctx, "192.0.2.1:1", NewNetworkSignInByJwt(signIn, false))
-			t.Cleanup(clientSession.Cancel)
-			return member, clientSession
+			return newTestTeamPerson(t, ctx, networkId, role)
 		}
 		_, adminSession := memberSession(NetworkMemberRoleAdmin)
 		_, itAdminSession := memberSession(NetworkMemberRoleItAdmin)
@@ -568,9 +564,8 @@ func TestRemoveClientSignedTeamRoles(t *testing.T) {
 		formerBinding := newTestRemoveSignedDevice(t, ctx, memberASession, false)
 		currentBinding := bindTestRemoveSignedDevice(t, ctx, memberBSession, false, formerBinding.sidecarId, formerBinding.identityKey, 2, &memberA.MemberId)
 		// the devices came while the team was paid for; now it lapses, and its log is with its devices by Community's rule
-		server.Tx(ctx, func(tx server.PgTx) {
-			server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET end_time = $2 WHERE network_id = $1 AND tier = 'team'`, networkId, server.NowUtc().Add(-time.Minute)))
-		})
+		lapseTestTeam(ctx, networkId)
+		letTestDevicesIn(ctx, networkId, admin, itAdmin, a1)
 
 		requireRemoveSignedRefused(t, "another member's device", &RemoveNetworkClientArgs{
 			Signed: a1.sidecarRevoke(t, networkId, b1.sidecarId, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_REMOVED),
@@ -614,6 +609,39 @@ func TestRemoveClientSignedTeamRoles(t *testing.T) {
 		connect.AssertEqual(t, events[2].TargetKind, AdminEventTargetMember)
 		connect.AssertEqual(t, *events[2].TargetId, memberA.MemberId)
 		connect.AssertEqual(t, *events[2].ActorId, itAdmin.sidecarId)
+	})
+}
+
+// A person of the team in role, and their sign-in to it.
+func newTestTeamPerson(t testing.TB, ctx context.Context, networkId server.Id, role NetworkMemberRole) (*NetworkMember, *session.ClientSession) {
+	t.Helper()
+	userId := server.NewId()
+	Testing_CreateNetwork(ctx, server.NewId(), "personal-"+userId.String(), userId)
+	member := addTestSignInMember(t, ctx, networkId, userId, role, false)
+	signIn := ResolveNetworkSignIn(ctx, userId, networkId, server.NowUtc())
+	if signIn == nil || signIn.MemberId == nil || *signIn.MemberId != member.MemberId {
+		t.Fatalf("sign-in: %+v", signIn)
+	}
+	clientSession := session.NewLocalClientSession(ctx, "192.0.2.1:1", NewNetworkSignInByJwt(signIn, false))
+	t.Cleanup(clientSession.Cancel)
+	return member, clientSession
+}
+
+// The team's plan ends.
+func lapseTestTeam(ctx context.Context, networkId server.Id) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET end_time = $2 WHERE network_id = $1 AND tier = 'team'`, networkId, server.NowUtc().Add(-time.Minute)))
+	})
+}
+
+// The devices stood in the team's log when it moved home (sidecar_let_in_model.go).
+func letTestDevicesIn(ctx context.Context, networkId server.Id, devices ...*testRemoveSignedDevice) {
+	seeds := []*sidecarLetInSeed{}
+	for _, device := range devices {
+		seeds = append(seeds, &sidecarLetInSeed{sidecarId: device.sidecarId})
+	}
+	server.Tx(ctx, func(tx server.PgTx) {
+		seedSidecarLetInsInTx(ctx, tx, networkId, seeds, 1, server.NowUtc())
 	})
 }
 

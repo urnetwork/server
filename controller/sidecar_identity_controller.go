@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/urnetwork/glog"
 	"github.com/urnetwork/sidecar"
 
 	"github.com/urnetwork/server"
@@ -138,6 +139,44 @@ func SidecarBind(bind *SidecarBindArgs, clientSession *session.ClientSession) (*
 		return nil, &sidecarIdentityRefusal{status: http.StatusConflict, message: "The binding is not the next generation of its identity.", code: sidecarBindCodeGenerationConflict}
 	}
 	return nil, errors.New("unknown bind outcome")
+}
+
+// POST /sidecar/let-in's answer: an object, for later fields.
+type SidecarLetInResult struct {
+}
+
+// What the refusals of POST /sidecar/let-in say, and with which status.
+var sidecarLetInRefusals = map[model.SidecarLetInRefusal]*sidecarIdentityRefusal{
+	model.SidecarLetInNotLocal:      {status: http.StatusConflict, message: "The network's log is here, which says who is let in."},
+	model.SidecarLetInCallerRefused: {status: http.StatusForbidden, message: "Only a person's own device says who is let in."},
+	model.SidecarLetInNotLetIn:      {status: http.StatusForbidden, message: "The network hasn't let this device in yet."},
+	model.SidecarLetInWait:          {status: http.StatusConflict, message: "No other device has let this one in yet. By itself it counts 7 days after the person's last other device."},
+	model.SidecarLetInInvalid:       {status: http.StatusBadRequest, message: "The statement is invalid."},
+	model.SidecarLetInPresence:      {status: http.StatusForbidden, message: "The statement isn't confirmed by a presence key of its device."},
+	model.SidecarLetInNoSubject:     {status: http.StatusNotFound, message: "The network has no such device of that person."},
+	model.SidecarLetInForbidden:     {status: http.StatusForbidden, message: "This person may not let that device in."},
+}
+
+// POST /sidecar/let-in: what a device signed of who is let in, where a store of the network's own holds its log
+// (model/sidecar_let_in_model.go).
+func SidecarLetIn(letIn *model.SidecarLetInArgs, clientSession *session.ClientSession) (*SidecarLetInResult, error) {
+	if !server.SidecarMg1Linked() {
+		return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, sidecarIdentityUnavailableMessage)
+	}
+	if letIn == nil {
+		letIn = &model.SidecarLetInArgs{}
+	}
+	code, err := model.PostSidecarLetIn(letIn, clientSession, server.NowUtc())
+	if err != nil {
+		glog.Infof("[si]network %s: whether the log is local did not read: %s\n", clientSession.ByJwt.NetworkId, err)
+		return nil, fmt.Errorf("%d The network's log is unavailable.", http.StatusServiceUnavailable)
+	}
+	if code != "" {
+		refusal := *sidecarLetInRefusals[code]
+		refusal.code = string(code)
+		return nil, &refusal
+	}
+	return &SidecarLetInResult{}, nil
 }
 
 // The lookup GET /sidecar/identity takes: a sidecar_id with a page of its

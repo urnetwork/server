@@ -223,7 +223,7 @@ func TestMemberRemoveKeepsTheLastOwnerThroughTheRequiredIdp(t *testing.T) {
 		})
 		remove := func(memberId server.Id, clientSession *session.ClientSession, want string) {
 			t.Helper()
-			answer, err := self.removals.remove(&RemoveNetworkMemberArgs{MemberId: memberId}, clientSession)
+			answer, err := self.removals.remove(signedRemoval(t, memberId, clientSession), clientSession)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -413,7 +413,7 @@ func TestMemberRemoveOnALapsedTeam(t *testing.T) {
 			t.Fatalf("the team holds a plan: %s", tier)
 		}
 		target := self.members[model.NetworkMemberRoleMember]
-		removed, err := RemoveNetworkMember(&RemoveNetworkMemberArgs{MemberId: target.MemberId}, self.sessions[model.NetworkMemberRoleAdmin])
+		removed, err := RemoveNetworkMember(signedRemoval(t, target.MemberId, self.sessions[model.NetworkMemberRoleAdmin]), self.sessions[model.NetworkMemberRoleAdmin])
 		if err != nil || removed.Error != nil || removed.MemberId == nil || *removed.MemberId != target.MemberId || !removed.SignatureOwed {
 			t.Fatalf("a lapsed team's removal: %v %+v", err, removed)
 		}

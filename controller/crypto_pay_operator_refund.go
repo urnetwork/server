@@ -407,7 +407,7 @@ func commitCryptoRefundInTx(
 	}
 
 	runId := server.NewId()
-	model.AddCryptoRefundMarkersInTx(tx, ctx, runId, plan.Market, markerTransactionIds, markerBalanceIds)
+	endedNetworkIds = append(endedNetworkIds, model.AddCryptoRefundMarkersInTx(tx, ctx, runId, plan.Market, markerTransactionIds, markerBalanceIds, now)...)
 	event := &model.PaymentReconciliationEvent{
 		RunId:     runId,
 		Store:     plan.Market,

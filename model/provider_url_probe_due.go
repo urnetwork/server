@@ -46,6 +46,11 @@ type ProviderUrlProbeDue struct {
 	// evidence (provider_url_probe_post_quantum.go). A prober that predates
 	// it ignores it and opens none.
 	PostQuantum bool `json:"post_quantum,omitempty"`
+	// The turn makes the full test once its URL's result is fixed: a real
+	// download and the app's speed test, in the tunnel it already has, stored
+	// as full_test evidence (qualityprobe/egresshealth url_fulltest.go). A
+	// prober that predates it ignores it.
+	FullTest bool `json:"full_test,omitempty"`
 }
 
 // A stable provider slot belongs to one logical shard, independently of the
@@ -327,6 +332,8 @@ func claimProviderUrlProbeDue(ctx context.Context, now time.Time, limit, shardIn
 	// which issued turns measure post-quantum, decided after the claim's
 	// transaction so its row locks are not held for the reads
 	markProviderUrlProbePostQuantumTurns(ctx, now, result.Providers, DefaultProviderUrlProbePostQuantumSettings())
+	// and which carry a full test
+	markProviderUrlProbeFullTestTurns(ctx, now, result.Providers, DefaultProviderFullTestSettings())
 	// Two-day receipt storage cleanup has a durable Taskworker owner. Current
 	// completion expiry above and measured-history clock predicates retain all
 	// admission authority even when that independent cleanup is delayed;

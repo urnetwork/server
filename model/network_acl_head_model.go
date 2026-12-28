@@ -275,7 +275,6 @@ func NetworkAclLogFrozenInGrace(ctx context.Context, networkId server.Id) (froze
 					)
 				`,
 				networkId,
-				server.NowUtc(),
 			).Scan(&frozen))
 		})
 	}); r != nil {

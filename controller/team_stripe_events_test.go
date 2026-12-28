@@ -144,8 +144,9 @@ func TestStripeTeamInvoiceOf(t *testing.T) {
 	teamInvoice, err = stripeTeamInvoiceOf("in_added", added)
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, teamInvoice.hasBase, false)
-	// how many there are is read from the subscription; the invoice says for how long they are paid
+	// how many there are is read from the subscription; the invoice says which it added and for how long they are paid
 	connect.AssertEqual(t, teamInvoice.seats == nil, true)
+	connect.AssertEqual(t, teamInvoice.addedSeatCount, int64(1))
 	connect.AssertEqual(t, teamInvoice.addedSeatsStart, start.AddDate(0, 0, 15))
 	connect.AssertEqual(t, teamInvoice.addedSeatsEnd, end)
 	connect.AssertEqual(t, stripeTeamInvoiceNetRevenue(&StripeEventInvoiceObject{Id: "in_added", Total: 1000}, teamInvoice), model.UsdToNanoCents(0.7*10))

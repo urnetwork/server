@@ -69,6 +69,11 @@ type VerifyStorePurchaseResult struct {
 	// store's proof is all there is of the payment: the app leaves the purchase
 	// open and reports it again. Older clients ignore it.
 	Held bool `json:"held,omitempty"`
+
+	// Beside status invalid and an error that says why the free trial did not
+	// start (PurchaseErrorCodeTrialUsed): what the customer is asked, while the
+	// question is open. POST /subscription/stripe/trial-answer takes the answer.
+	TrialQuestion *StripeTrialQuestion `json:"trial_question,omitempty"`
 }
 
 func verifyStatusResult(status string) *VerifyStorePurchaseResult {
@@ -436,7 +441,8 @@ type VerifyAppleTransactionArgs struct {
 //	                                                           wrong_network
 //	                                                           while that account
 //	                                                           can be reached
-//	refunded or revoked (a revocationDate)                  -> invalid
+//	refunded or revoked (a revocationDate, or a refund on
+//	record that Apple didn't take back)                     -> invalid
 //	upgraded (isUpgraded: it went on as another transaction) -> invalid
 //	ledger insert landed                                    -> credited
 //	transaction already in the ledger                       -> already_credited
@@ -539,6 +545,11 @@ func VerifyAppleTransactionClaims(
 
 	if credited {
 		model.UpdateProNetwork(clientSession.Ctx, transaction.networkId)
+	}
+	if transaction.revoked {
+		// the credit gate knows a refund these claims are older than
+		glog.Infof("[sub]verify apple transaction %s: refunded since\n", transaction.transactionId)
+		return NewVerifyStorePurchaseInvalid(), nil
 	}
 
 	expiryTime := transaction.expiresTime

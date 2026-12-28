@@ -365,3 +365,22 @@ func TestBrevoUnsubscribeSyncNextStart(t *testing.T) {
 		}
 	}
 }
+
+// A pass that reaches its time limit starts over, so its calls fit in it: at
+// one hour the pace left a pass of many contacts no way to end.
+func TestBrevoUnsubscribeSyncTimeCoversItsCalls(t *testing.T) {
+	settings := DefaultBrevoUnsubscribeSyncSettings()
+	start := time.Date(2026, 1, 2, 1, 30, 0, 0, time.UTC)
+	clock := &fakeProductUpdatesSyncClock{now: start}
+	limiter := newProductUpdatesCallLimiter(settings.CallsPerSecond)
+	const contacts = 30000
+	for i := range contacts {
+		if ok, err := limiter.acquire(t.Context(), clock, start.Add(settings.MaxTime)); err != nil || !ok {
+			t.Fatalf("a pass has time for %d of %d calls (%v)", i, contacts, err)
+		}
+	}
+	// and it is over before the next day's
+	if !start.Add(settings.MaxTime).Before(settings.nextStart(start)) {
+		t.Errorf("a pass of %s meets the next one", settings.MaxTime)
+	}
+}

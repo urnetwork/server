@@ -79,11 +79,12 @@ func (self *ConfigLogSequencer) Release(ctx context.Context, networkId server.Id
 		return nil, configLogAdoptRefused(errors.New("no hosted log of this network goes to a store of its own"))
 	}
 	hasDocument := false
+	var letIn []*sidecarLetInSeed
 	if err := self.Core().WithNetwork(ctx, sidecar.Id(networkId), func(log *sidecar.ConfigLog) error {
 		if log == nil || log.State().Base() == nil || !equalConfigLogHandbackPin(log.Pin(), pin) {
 			return configLogAdoptRefused(errors.New("the hosted log does not end at the pin"))
 		}
-		hasDocument = configLogHasDocument(log.State())
+		hasDocument, letIn = configLogHasDocument(log.State()), sidecarLetInSeeds(log.State())
 		return configLogHandbackUploader(log.State(), callerId, self.now(), true)
 	}); err != nil {
 		var refused *ConfigLogError
@@ -92,7 +93,7 @@ func (self *ConfigLogSequencer) Release(ctx context.Context, networkId server.Id
 		}
 		return nil, configLogHandbackUnavailable(nil, err)
 	}
-	stopId, err := stopConfigLog(ctx, networkId, pin, hasDocument)
+	stopId, err := stopConfigLog(ctx, networkId, pin, hasDocument, letIn)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +110,7 @@ func (self *ConfigLogSequencer) Release(ctx context.Context, networkId server.Id
 		if log == nil {
 			return errors.New("the hosted log is not read")
 		}
-		tip, hasDocument = log.Pin(), configLogHasDocument(log.State())
+		tip, hasDocument, letIn = log.Pin(), configLogHasDocument(log.State()), sidecarLetInSeeds(log.State())
 		return nil
 	}); err != nil {
 		return nil, configLogHandbackUnavailable(pin, err)
@@ -117,7 +118,7 @@ func (self *ConfigLogSequencer) Release(ctx context.Context, networkId server.Id
 	if equalConfigLogHandbackPin(tip, pin) {
 		return pin, nil
 	}
-	if _, err := stopConfigLog(ctx, networkId, tip, hasDocument); err != nil {
+	if _, err := stopConfigLog(ctx, networkId, tip, hasDocument, letIn); err != nil {
 		return nil, err
 	}
 	return nil, &ConfigLogError{Status: http.StatusConflict, Code: "config_tip_moved", Tip: tip, Err: errors.New("an entry landed as the hosted log stopped")}
@@ -126,7 +127,8 @@ func (self *ConfigLogSequencer) Release(ctx context.Context, networkId server.Id
 // Records the hosted log stopped at pin, which the caller verified as its end, and answers the stop's id, whose time is
 // when api first stopped it. A stop that waits already stays, whatever the network paid since, and is moved up to pin
 // where an entry landed past it. A hand-back begun and never finished ends here: its request can no longer be taken.
-func stopConfigLog(ctx context.Context, networkId server.Id, pin *bridge.AuthPin, hasDocument bool) (stopId server.Id, returnErr error) {
+// letIn are the devices that stand in the log at pin, which api can't ask from here on (sidecar_let_in_model.go).
+func stopConfigLog(ctx context.Context, networkId server.Id, pin *bridge.AuthPin, hasDocument bool, letIn []*sidecarLetInSeed) (stopId server.Id, returnErr error) {
 	var paid, stopped bool
 	server.HandleError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
@@ -174,6 +176,10 @@ func stopConfigLog(ctx context.Context, networkId server.Id, pin *bridge.AuthPin
 					adopted_chain = NULL
 			`, networkId, stopId, int64(pin.GetVersion()), pin.GetChain()))
 			setNetworkLogMovedInTx(ctx, tx, networkId, server.NowUtc())
+			if !waits || version < int64(pin.GetVersion()) {
+				// asked again at the same end, the devices may have said more since
+				seedSidecarLetInsInTx(ctx, tx, networkId, letIn, pin.GetVersion(), server.NowUtc())
+			}
 			stopped = true
 		})
 	}, func(err error) { returnErr = err })

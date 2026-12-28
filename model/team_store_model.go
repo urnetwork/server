@@ -454,6 +454,7 @@ func RefundTeamStoreTransactionInConn(connOwner server.PgConn, ctx context.Conte
 			for _, seat := range LiveTeamSeatsWithQuery(ctx, tx, paidNetworkId, now) {
 				if seat.Market == market && seat.PeriodStartTime.Equal(startTime.UTC()) {
 					ended := RefundTeamSeatInTx(ctx, tx, seat, now)
+					settleTeamProDaysInTx(tx, ctx, paidNetworkId, now)
 					glog.Infof("[quota][team]%s store payment refunded, balances ended: %d\n", paidNetworkId, len(ended))
 					networkId = &paidNetworkId
 					// one ownership a transaction, and a transaction pays for one subscription
@@ -525,6 +526,7 @@ func RestoreTeamStoreTransactionInConn(connOwner server.PgConn, ctx context.Cont
 				endTime,
 			) {
 				if restored = restoreTeamStoreSeatInTx(ctx, tx, seat, endTime, renews, now); restored {
+					settleTeamProDaysInTx(tx, ctx, networkId, now)
 					// a transaction pays for one subscription
 					return
 				}

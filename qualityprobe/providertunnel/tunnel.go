@@ -58,6 +58,9 @@ type Config struct {
 	// Optional fixed aggregate observer. It records completed DNS waves and
 	// their own tunnel's setup state without blocking on a metrics consumer.
 	DnsObservations *DnsObservations
+	// Optional observation of a longer limit of a URL turn's DNS phase, one a
+	// turn, shared by every tunnel the turn opens. It changes no outcome.
+	DnsLongLimit *UrlDnsLongLimit
 	// Optional probe-owned completed setup diagnostics; never shared across probes.
 	SetupObservations *SetupObservations
 	// Optional initial-ping aggregate from this tunnel, with no identity labels.
@@ -655,6 +658,8 @@ type Tunnel struct {
 	// The hold on the tunnel's first sends, given to the URL phase that makes
 	// them; nil for a tunnel whose clients hold nothing.
 	firstSends *providerFirstSendsHold
+	// The turn's observation of a longer DNS limit, nil for most (Config).
+	dnsLongLimit *UrlDnsLongLimit
 	// Whether the provider ever joined the multi-client, and the
 	// unsubscribe of the callback that records it.
 	providerAdded *atomic.Bool
@@ -911,6 +916,7 @@ func Open(ctx context.Context, cfg Config, providerClientId connect.Id) (*Tunnel
 		unwatch:         unwatch,
 		clientReplaced:  clientReplaced,
 		firstSends:      newProviderFirstSendsHold(cfg.CapabilityObservation),
+		dnsLongLimit:    cfg.DnsLongLimit,
 		providerAdded:   providerAdded,
 		unwatchAdded:    unwatchAdded,
 		packetSent:      packetSent,
@@ -1133,6 +1139,8 @@ func (self *Tunnel) HttpClientForHosts(timeout time.Duration, extraHosts []strin
 		},
 		phases:     defaultProviderUrlPhaseSettings(),
 		firstSends: self.firstSends,
+
+		dnsLongLimit: self.dnsLongLimit,
 	}
 	client := httpClientOverDialerWithResolver(self.tun.DialContext, resolver, self.pins, extraHosts, timeout)
 	client.Transport.(*providerHttpTransport).registration = self.registration

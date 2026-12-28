@@ -149,6 +149,55 @@ func makeGoodStackedAfterInTx(
 	return stackedAfter
 }
 
+// The make-goods stacked after stackedAfter, oldest first, and the paid windows that
+// may cover the gap before them: every other row. A make-good joins those as it takes
+// its place.
+func stackedMakeGoods(rows []proRenewalRow, stackedAfter time.Time, now time.Time) (stackedRows []proRenewalRow, coverRows []proRenewalRow) {
+	for _, row := range rows {
+		if row.market == SubscriptionMarketManual &&
+			now.Before(row.startTime) &&
+			!row.startTime.Before(stackedAfter) &&
+			row.startTime.Before(row.endTime) {
+			stackedRows = append(stackedRows, row)
+		} else {
+			coverRows = append(coverRows, row)
+		}
+	}
+	slices.SortStableFunc(stackedRows, func(a proRenewalRow, b proRenewalRow) int {
+		if c := a.startTime.Compare(b.startTime); c != 0 {
+			return c
+		}
+		return a.endTime.Compare(b.endTime)
+	})
+	return
+}
+
+// The make-good with its start where the cover before it ends, never before now, and
+// whether that is earlier than its place.
+func slidMakeGood(makeGood proRenewalRow, coverRows []proRenewalRow, now time.Time) (slidRow proRenewalRow, slides bool) {
+	coverEndTime := now
+	for _, cover := range coverRows {
+		if !cover.startTime.Before(makeGood.startTime) {
+			continue
+		}
+		if paidEndTime, paid := cover.paidEnd(); paid && coverEndTime.Before(paidEndTime) {
+			coverEndTime = paidEndTime
+		}
+	}
+	slidRow = makeGood
+	if !coverEndTime.Before(makeGood.startTime) {
+		return slidRow, false
+	}
+	delta := makeGood.startTime.Sub(coverEndTime)
+	slidRow.startTime = coverEndTime
+	slidRow.endTime = makeGood.endTime.Add(-delta)
+	if makeGood.paidEndTime != nil {
+		paidEndTime := makeGood.paidEndTime.Add(-delta)
+		slidRow.paidEndTime = &paidEndTime
+	}
+	return slidRow, true
+}
+
 // Slides the network's make-goods stacked after stackedAfter up to close the
 // gap the end left before them (the file header), in the end's transaction,
 // after the end. Returns how many slid; a make-good another writer changed
@@ -161,55 +210,18 @@ func slideStackedMakeGoodsInTx(
 	stackedAfter time.Time,
 	now time.Time,
 ) (slid int) {
-	rows := readProRenewalRowsInTx(tx, ctx, networkId, now)
-	isStacked := func(row proRenewalRow) bool {
-		return row.market == SubscriptionMarketManual &&
-			now.Before(row.startTime) &&
-			!row.startTime.Before(stackedAfter) &&
-			row.startTime.Before(row.endTime)
+	stackedRows, coverRows := stackedMakeGoods(readProRenewalRowsInTx(tx, ctx, networkId, now), stackedAfter, now)
+	if len(stackedRows) == 0 {
+		return
 	}
-	// the paid windows that may cover the gap: every open row but the stacked
-	// make-goods, which join as each takes its place
-	coverRows := []proRenewalRow{}
-	stackedRows := []proRenewalRow{}
-	for _, row := range rows {
-		if isStacked(row) {
-			stackedRows = append(stackedRows, row)
-		} else {
-			coverRows = append(coverRows, row)
-		}
-	}
-	slices.SortStableFunc(stackedRows, func(a proRenewalRow, b proRenewalRow) int {
-		if c := a.startTime.Compare(b.startTime); c != 0 {
-			return c
-		}
-		return a.endTime.Compare(b.endTime)
-	})
-
+	// nor does one slide under a Team, which would use its days up (team_pro_days_model.go)
+	coverRows = append(coverRows, teamProCoverRowsInTx(tx, ctx, networkId)...)
 	for _, makeGood := range stackedRows {
-		// the end of the cover before it, never before now
-		coverEndTime := now
-		for _, cover := range coverRows {
-			if !cover.startTime.Before(makeGood.startTime) {
-				continue
-			}
-			if paidEndTime, paid := cover.paidEnd(); paid && coverEndTime.Before(paidEndTime) {
-				coverEndTime = paidEndTime
-			}
-		}
-		if !coverEndTime.Before(makeGood.startTime) {
+		slidRow, slides := slidMakeGood(makeGood, coverRows, now)
+		if !slides {
 			// no gap before it
 			coverRows = append(coverRows, makeGood)
 			continue
-		}
-
-		delta := makeGood.startTime.Sub(coverEndTime)
-		slidRow := makeGood
-		slidRow.startTime = coverEndTime
-		slidRow.endTime = makeGood.endTime.Add(-delta)
-		if makeGood.paidEndTime != nil {
-			paidEndTime := makeGood.paidEndTime.Add(-delta)
-			slidRow.paidEndTime = &paidEndTime
 		}
 		// in start order, so a slid window is never another make-good's yet;
 		// a row that already holds the slid window keeps this one in place

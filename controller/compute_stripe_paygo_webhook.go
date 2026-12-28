@@ -10,6 +10,7 @@ import (
 
 	"github.com/stripe/stripe-go/v85"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	sidecarcontroller "github.com/urnetwork/sidecar/controller"
 	sidecarmodel "github.com/urnetwork/sidecar/model"
 )
@@ -146,6 +147,39 @@ func (self *ComputeServerStripe) paygoWebhook(ctx context.Context, event *Stripe
 		InstallComputeNotices()
 	}
 	return personal, sidecarcontroller.ComputePaygoApplyInvoice(self.deps.Env(), ctx, self.deps.Ledger, item)
+}
+
+// Reverses the blocks that a credited Team invoice billed once its payment went back whole, for the paths that paygoReversed
+// does not see: refund.created, and what the reconciliation found. A block reversed already stays so. A reversal handled
+// before, a dispute won since and a refund the compute ledger made itself reverse nothing.
+func (self *ComputeServerStripe) invoiceReversed(ctx context.Context, reversalId string, invoiceId string, chargeId string, chargeback bool) error {
+	networkId, credited := model.GetStripeInvoiceNetworkIdInConn(nil, ctx, invoiceId)
+	if !credited || !stripeInvoiceBilledComputeInConn(nil, ctx, networkId, invoiceId) || !self.deps.Active() {
+		return nil
+	}
+	for _, handledId := range []string{reversalId, model.StripeRefundLedgerDisputeWonPrefix + reversalId} {
+		if _, handled := model.GetStripeRefundLedgerActionInConn(nil, ctx, handledId); handled {
+			return nil
+		}
+	}
+	if !chargeback {
+		client, err := self.client()
+		if err != nil {
+			return err
+		}
+		if byLedger, err := self.refundsByLedger(ctx, client, chargeId); err != nil || byLedger {
+			return err
+		}
+	}
+	_, err := sidecarcontroller.ComputePaygoReverseInvoice(self.deps.Env(), ctx, self.deps.Ledger, networkId, invoiceId, chargeback)
+	return err
+}
+
+// A dispute was won whose chargeback reversed blocks: a person reviews them.
+func (self *ComputeServerStripe) disputeWon() {
+	if self.deps.Active() {
+		sidecarcontroller.ComputeRaiseAlarm(self.deps.Env(), ComputeAlarmPurchaseDisputeWon)
+	}
 }
 
 // A dispute that takes funds, or a full refund the ledger did not make, on the payment of an invoice that billed blocks:

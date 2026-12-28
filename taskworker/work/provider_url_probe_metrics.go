@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/urnetwork/glog"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/qualityprobe/egresshealth"
@@ -431,7 +432,17 @@ func refreshProviderUrlProbeFleetMetrics(ctx context.Context) {
 	if !due {
 		return
 	}
-	_ = urlProbeFleetMetrics.refreshRead(ctx, time.Now(), model.GetProviderUrlProbeFleetObserved)
+	if err := urlProbeFleetMetrics.refreshRead(ctx, time.Now(), model.GetProviderUrlProbeFleetObserved); err != nil {
+		return
+	}
+	// the full test's schedule follows the same census
+	server.HandleError(func() {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		if err := model.AdvanceProviderFullTestPlan(ctx, server.NowUtc(), urlProbeFleetMetrics.snapshot.Load().fleet); err != nil {
+			glog.Warningf("[egress]full test schedule was not advanced: %s\n", err)
+		}
+	})
 }
 
 // A heartbeat describes only its actual task owner. Observers must collect all

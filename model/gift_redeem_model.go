@@ -394,6 +394,7 @@ func endGiftRenewalsInTx(tx server.PgTx, ctx context.Context, clawback *giftClaw
 	})
 	for _, networkId := range slices.Compact(yearNetworkIds) {
 		slideMakeGoodsAfterEndInTx(tx, ctx, networkId, makeGoodStackedAfter, now)
+		settleTeamProDaysInTx(tx, ctx, networkId, now)
 	}
 	return
 }
@@ -541,7 +542,8 @@ const rebaseQueuedGiftYearsBatchSize = 1000
 // only gifts waited. A make-good stacked after the terms slides up behind
 // them, in the re-base's transaction (slideStackedMakeGoodsInTx): before, it
 // kept its start, and the network was out of Pro from the last term's new end
-// until then.
+// until then. The same run settles the Pro days beside a Team
+// (settleTeamProDays).
 func RebaseQueuedGiftYears(ctx context.Context, now time.Time) (rebased map[server.Id]int) {
 	rebased = map[server.Id]int{}
 	for _, networkId := range rebaseQueuedGiftYearCandidates(ctx, now) {
@@ -557,6 +559,7 @@ func RebaseQueuedGiftYears(ctx context.Context, now time.Time) (rebased map[serv
 			UpdateProNetwork(ctx, networkId)
 		}
 	}
+	settleTeamProDays(ctx, now)
 	return
 }
 
@@ -790,6 +793,7 @@ func rebaseQueuedGiftYearsOfNetwork(ctx context.Context, networkId server.Id, no
 		// a make-good stacked after the terms slides up behind them: they
 		// moved up, and left a gap before it (payment_make_good_slide_model.go)
 		slideStackedMakeGoodsInTx(tx, ctx, networkId, terms[0].startTime, now)
+		settleTeamProDaysInTx(tx, ctx, networkId, now)
 		count = len(terms)
 	}, server.TxReadCommitted, server.OptNoRetry())
 	return

@@ -571,6 +571,11 @@ func NetworkProductUpdates(ctx context.Context, networkId server.Id) (productUpd
 // on 0 days.
 func NetworkConnectDays(ctx context.Context, networkId server.Id, since time.Time) (days int, connected bool) {
 	server.Db(ctx, func(conn server.PgConn) {
+		// Each of the network's clients is its own probe of the connections'
+		// (client_id, connect_time) index: a LATERAL subquery with OFFSET 0,
+		// which the planner cannot merge into a join. As a plain join it can
+		// walk that index across every network's clients to find this one's.
+		//
 		// The connect.day bound is a row comparison on (network_id, at), which
 		// only the network's own index can use (see insertConnectDayInTx). A
 		// connect.day keeps only its day's start, so it counts from the day
@@ -581,12 +586,17 @@ func NetworkConnectDays(ctx context.Context, networkId server.Id, since time.Tim
 			`
 				SELECT COUNT(DISTINCT connect_day.day)
 				FROM (
-					SELECT date_trunc('day', network_client_connection.connect_time) AS day
-					FROM network_client_connection
-					INNER JOIN network_client ON network_client.client_id = network_client_connection.client_id
-					WHERE
-						network_client.network_id = $1::uuid AND
-						network_client_connection.connect_time >= $2::timestamp
+					SELECT date_trunc('day', client_connection.connect_time) AS day
+					FROM network_client
+					CROSS JOIN LATERAL (
+						SELECT network_client_connection.connect_time
+						FROM network_client_connection
+						WHERE
+							network_client_connection.client_id = network_client.client_id AND
+							network_client_connection.connect_time >= $2::timestamp
+						OFFSET 0
+					) client_connection
+					WHERE network_client.network_id = $1::uuid
 
 					UNION ALL
 

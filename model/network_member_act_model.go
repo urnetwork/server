@@ -7,9 +7,10 @@ package model
 //	log at api   sidecar's VerifyMemberAct over the newest state: the device stands in the log as the caller's, its passkey
 //	             or presence key confirmed where it has one, and the log lets the caller do it
 //	log at home  a network whose log a local store holds (NetworkLogLocal), which api can't ask who stands in it: the
-//	             device's identity is active here, bound to an active client of the caller's, and enrolled at least
-//	             NetworkMemberActSettings.LocalDeviceAge ago. Who signs in with a stolen password can enroll a device, and
-//	             the person has that long to see it. The caller's rights are the ones that the route reads anyway
+//	             device's identity is active here and bound to an active client of the caller's, and the network let the
+//	             device in, by what its devices signed, with a presence key of it confirming where it has one and always
+//	             for a browser (sidecar_let_in_model.go). A device that a stolen sign-in signed up isn't let in. The
+//	             caller's rights are the ones that the route reads anyway
 //	no log       a team that no device started yet: refused, and the caller's own device starts it
 //	once         a row of admin_token_use under the statement's own id, in the act's transaction. The same bytes again
 //	             answer what the first use did, and do nothing
@@ -34,18 +35,6 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
 )
-
-// Tunables of the statement's check.
-type NetworkMemberActSettings struct {
-	// How long ago a device enrolled whose word counts where api holds no log to ask.
-	LocalDeviceAge time.Duration
-}
-
-func DefaultNetworkMemberActSettings() *NetworkMemberActSettings {
-	return &NetworkMemberActSettings{
-		LocalDeviceAge: 7 * 24 * time.Hour,
-	}
-}
 
 // The codes of a call whose statement isn't taken.
 const (
@@ -80,6 +69,9 @@ var networkMemberActMessages = map[string]string{
 	NetworkMemberActCodeUsed:      "This confirmation was used already. Look at what changed before you try again.",
 	NetworkMemberActCodeLogUnread: "Could not read the team's log. Nothing changed. Please try again.",
 }
+
+// What NetworkMemberActCodeDevice says beside that where the log is at home (SidecarLetInSettings.WaitAge).
+const networkMemberActLocalDeviceMessage = " If you have none left, a new one can do this after 7 days."
 
 // Why a statement isn't taken.
 type NetworkMemberActRefusal struct {
@@ -143,15 +135,23 @@ func CheckNetworkMemberAct(ctx context.Context, caller *NetworkMember, subject *
 		return refuse(NetworkMemberActCodeDevice)
 	}
 	var identityPublicKey []byte
+	var device *sidecar.LetInDevice
 	server.Db(ctx, func(conn server.PgConn) {
-		if local {
-			identityPublicKey = getOwnDeviceIdentityKeyInTx(ctx, conn, caller, act.signerId, now.Add(-DefaultNetworkMemberActSettings().LocalDeviceAge))
-		} else {
+		if !local {
 			identityPublicKey = getActiveSidecarIdentityKeyInTx(ctx, conn, caller.NetworkId, act.signerId)
+		} else if ownDeviceInTx(ctx, conn, caller, act.signerId) {
+			letIn, userId := getSidecarLetInDeviceInTx(ctx, conn, caller.NetworkId, act.signerId)
+			if letIn != nil && userId == caller.UserId {
+				device = letIn
+			}
 		}
 	})
-	if identityPublicKey == nil {
-		return refuse(NetworkMemberActCodeDevice)
+	if identityPublicKey == nil && device == nil {
+		refuse(NetworkMemberActCodeDevice)
+		if local {
+			act.refusal.Message += networkMemberActLocalDeviceMessage
+		}
+		return act
 	}
 	expected := &sidecar.MemberActExpectation{
 		NetworkId:      sidecar.Id(caller.NetworkId),
@@ -160,7 +160,7 @@ func CheckNetworkMemberAct(ctx context.Context, caller *NetworkMember, subject *
 		Now:            now,
 	}
 	if local {
-		_, act.id, err = sidecar.CheckMemberActStatement(statement, identityPublicKey, expected)
+		act.id, err = device.VerifyMemberAct(statement, expected)
 	} else {
 		act.id, err = state.VerifyMemberAct(statement, identityPublicKey, expected)
 	}
@@ -182,46 +182,45 @@ func CheckNetworkMemberAct(ctx context.Context, caller *NetworkMember, subject *
 	}
 }
 
-// The identity key of the sidecar while it is active and bound to an active device of caller's, enrolled by enrolledBy;
-// nil otherwise.
-func getOwnDeviceIdentityKeyInTx(ctx context.Context, query server.PgCanQuery, caller *NetworkMember, sidecarId server.Id, enrolledBy time.Time) (identityPublicKey []byte) {
+// Whether the sidecar's identity is active and bound to an active device of caller's.
+func ownDeviceInTx(ctx context.Context, query server.PgCanQuery, caller *NetworkMember, sidecarId server.Id) (own bool) {
 	if !server.SidecarMg1Linked() {
-		return nil
+		return false
 	}
 	result, err := query.Query(
 		ctx,
 		`
-			SELECT sidecar_identity.identity_public_key
-			FROM sidecar_identity
-			INNER JOIN sidecar_identity_binding ON sidecar_identity_binding.sidecar_id = sidecar_identity.sidecar_id
-			INNER JOIN network_client ON network_client.client_id = sidecar_identity_binding.client_id
-			INNER JOIN network_client_owner ON network_client_owner.client_id = network_client.client_id
-			WHERE
-				sidecar_identity.sidecar_id = $1 AND
-				sidecar_identity.network_id = $2 AND
-				sidecar_identity.status = $3 AND
-				sidecar_identity.create_time <= $4 AND
-				sidecar_identity_binding.generation = (
-					SELECT MAX(current_binding.generation)
-					FROM sidecar_identity_binding current_binding
-					WHERE current_binding.sidecar_id = sidecar_identity.sidecar_id
-				) AND
-				network_client.network_id = $2 AND
-				network_client.active AND
-				NOT network_client_owner.tagged AND
-				NOT network_client_owner.ephemeral AND
-				(network_client_owner.member_id = $5 OR network_client_owner.owner_user_id = $6)
+			SELECT EXISTS (
+				SELECT 1
+				FROM sidecar_identity
+				INNER JOIN sidecar_identity_binding ON sidecar_identity_binding.sidecar_id = sidecar_identity.sidecar_id
+				INNER JOIN network_client ON network_client.client_id = sidecar_identity_binding.client_id
+				INNER JOIN network_client_owner ON network_client_owner.client_id = network_client.client_id
+				WHERE
+					sidecar_identity.sidecar_id = $1 AND
+					sidecar_identity.network_id = $2 AND
+					sidecar_identity.status = $3 AND
+					sidecar_identity_binding.generation = (
+						SELECT MAX(current_binding.generation)
+						FROM sidecar_identity_binding current_binding
+						WHERE current_binding.sidecar_id = sidecar_identity.sidecar_id
+					) AND
+					network_client.network_id = $2 AND
+					network_client.active AND
+					NOT network_client_owner.tagged AND
+					NOT network_client_owner.ephemeral AND
+					(network_client_owner.member_id = $4 OR network_client_owner.owner_user_id = $5)
+			)
 		`,
 		sidecarId,
 		caller.NetworkId,
 		SidecarIdentityStatusActive,
-		enrolledBy.UTC(),
 		caller.MemberId,
 		caller.UserId,
 	)
 	server.WithPgResult(result, err, func() {
 		if result.Next() {
-			server.Raise(result.Scan(&identityPublicKey))
+			server.Raise(result.Scan(&own))
 		}
 	})
 	return

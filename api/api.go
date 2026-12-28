@@ -386,6 +386,9 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/admin/reengagement/results", handlers.AdminReengagementResults),
 		router.NewRoute("POST", "/subscription/stripe/payment-sheet", handlers.StripePaymentSheet),
 		router.NewRoute("GET", "/subscription/stripe/prices", handlers.StripePrices),
+		// the answer to the question after a refused free trial: subscribe and
+		// pay now, or not
+		router.NewRoute("POST", "/subscription/stripe/trial-answer", handlers.StripeTrialAnswer),
 		// the monthly card plan changes to yearly: the exact amount, then the
 		// charge
 		router.NewRoute("POST", "/subscription/stripe/plan-change/preview", handlers.StripePlanChangePreview),
@@ -611,6 +614,7 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		router.NewRoute("GET", "/sidecar/availability", handlers.GetSidecarAvailability),
 		// §5.15's sidecar identities: the binding log and its lookups (CORE-M1-06)
 		router.NewRoute("POST", "/sidecar/bind", handlers.SidecarBind),
+		router.NewRoute("POST", "/sidecar/let-in", handlers.SidecarLetIn),
 		// QD-2030's single-use enrollment invite for an ordinary VM of this member.
 		router.NewRoute("POST", "/sidecar/cloud-invite", handlers.CreateCloudInvite),
 		// DESIGN-COMPUTE 11.10's single-use enrollment key of an indexer enclave that this device started.

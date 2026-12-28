@@ -27,9 +27,15 @@ package model
 //	           of the network (D-ACL-29), or each sidecar of the network that a MemberRevoke's member's devices are
 //	           bound to; each of the caller's own member, or any where the caller's member holds Owner, Admin or IT
 //	           admin in api's rows (ResolveNetworkSignIn)
+//	let in     in a Team, whoever removes what isn't their own member's signs on a device that the network let in, and a
+//	           presence key of it confirms where it has one, always for a browser (sidecar_let_in_model.go): our rows
+//	           alone say only which devices signed up, and a stolen sign-in can sign one up
 //	effect     a sidecar-kind removal of each subject sidecar in one transaction (removeConfigSidecarInTx): its bound
 //	           active clients deactivated with their descendants, then §7.10's chain, which turns its identity
 //	           revoked and owes its rev/ objects; then the removed clients' slots are freed, as remove-client's are
+//	parked     a compromise ends what the devices count for that the signer's log parks with it, in the same transaction,
+//	           where the caller's own device counts and its presence key confirmed, also when the device it removes is its
+//	           person's own: whoever has a stolen sign-in stops nobody's devices from counting
 //	sign-in    a removal that a person asked for ends the subject's sign-in for good, but for one that another device
 //	           lives on which the signer's log admits, whose ids the request brings (network_client_remove_sign_in.go)
 //	kept       the admin event alone, its request id derived from the statement's id (sidecar.StatementId), never
@@ -89,6 +95,10 @@ const (
 	RemoveClientSignedCodeNoSubject = "no_subject"
 	// The subject is not of the caller's member, and the caller's member holds no Owner, Admin or IT admin role.
 	RemoveClientSignedCodeForbidden = "forbidden"
+	// The subject is not of the caller's member, and the network didn't let the caller's device in as far as api knows.
+	RemoveClientSignedCodeNotLetIn = "not_let_in"
+	// The subject is not of the caller's member, and no presence key of the caller's device confirmed the removal.
+	RemoveClientSignedCodePresence = "presence"
 )
 
 // The admin event of a signed removal, its actor the signer's sidecar and its target the subject sidecar or member.
@@ -191,6 +201,9 @@ type removeClientSignedStatement struct {
 	// sidecar.StatementId of the Signed as received
 	statementId [sha256.Size]byte
 	signerId    server.Id
+	// as it was signed, and under what purpose
+	signed  *bridge.Signed
+	purpose string
 	// the outer statement's type: a revocation's own, or SIGNED_AUTHORITY_PROPOSAL
 	signedType bridge.SignedType
 	// a SidecarRevoke's subject, and why
@@ -294,6 +307,8 @@ func verifyRemoveClientSigned(signedBytes []byte, networkId server.Id, caller *r
 	statement = &removeClientSignedStatement{
 		statementId: statementId,
 		signerId:    signerId,
+		signed:      signed,
+		purpose:     purpose,
 		signedType:  signedType,
 	}
 
@@ -666,6 +681,17 @@ func removeNetworkClientSigned(
 			result = removeClientSignedRefusal(RemoveClientSignedCodeForbidden, "The subject is not the caller's member's, and the caller's member is no Owner, Admin or IT admin.")
 			return
 		}
+		device, deviceUserId := getSidecarLetInDeviceInTx(ctx, tx, networkId, caller.sidecarId)
+		if !ownMember && ownerId == nil {
+			if device == nil || deviceUserId != caller.ownerUserId {
+				result = removeClientSignedRefusal(RemoveClientSignedCodeNotLetIn, "This team hasn't let this device in yet. Remove it on a device of yours that it did.")
+				return
+			}
+			if device.CheckPresence(statement.signed, statement.purpose, server.NowUtc()) != nil {
+				result = removeClientSignedRefusal(RemoveClientSignedCodePresence, "Your device didn't ask you to confirm this. Please try again.")
+				return
+			}
+		}
 		if 0 < len(removedSidecarIds) {
 			removedClientIds = readRemoveClientSignedActiveClientIdsInTx(ctx, tx, networkId, removedSidecarIds)
 		}
@@ -688,6 +714,11 @@ func removeNetworkClientSigned(
 		})
 		for _, sidecarId := range removedSidecarIds {
 			server.Raise(removeConfigSidecarInTx(removeCtx, tx, networkId, sidecarId, sidecar.RevocationReasonRemoved, now))
+		}
+		if removeClient.Cascade != nil && device != nil && deviceUserId == caller.ownerUserId {
+			if compromisedId, at, err := device.VerifyCompromise(removeClient.Signed, nil, now); err == nil {
+				parkSidecarsInTx(ctx, tx, networkId, caller, role, server.Id(compromisedId), removeClient.Cascade, at, now)
+			}
 		}
 		signIns.endInTx(removeCtx, tx)
 		removedClientIds = append(removedClientIds, signIns.deviceClientIds...)

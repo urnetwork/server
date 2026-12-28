@@ -189,6 +189,12 @@ func sidecarMg1CoreMigrations() []any {
 		// tagged or ephemeral one, one that came by an auth key, a sidecar's
 		// child. session_id follows its client to a later sign-in, the one
 		// column here that changes.
+		// With it, for a network whose log a store of its own holds
+		// (model/sidecar_let_in_model.go): which of its people's devices its
+		// devices let in, how (first, device, waited or log) and by whose
+		// signature, the public halves of those devices' presence keys, and
+		// the log's positions of the newest removal that parked one and of the
+		// newest confirmation of it.
 		newSqlMigration(`
 			CREATE TABLE sidecar_identity_binding (
 				sidecar_id uuid NOT NULL,
@@ -201,6 +207,33 @@ func sidecarMg1CoreMigrations() []any {
 				session_id uuid NULL,
 
 				PRIMARY KEY (sidecar_id, generation)
+			);
+			CREATE TABLE sidecar_let_in (
+				sidecar_id uuid NOT NULL,
+				network_id uuid NOT NULL,
+				user_id uuid NOT NULL,
+				way varchar(16) NOT NULL,
+				signer_sidecar_id uuid NULL,
+				browser boolean NOT NULL,
+				let_in_time timestamp NOT NULL,
+				park_n bigint NOT NULL DEFAULT 0,
+				park_time timestamp NULL,
+				confirm_n bigint NOT NULL DEFAULT 0,
+				confirm_signer_sidecar_id uuid NULL,
+
+				PRIMARY KEY (sidecar_id)
+			);
+			CREATE INDEX sidecar_let_in_network_id_user_id ON sidecar_let_in (network_id, user_id);
+			CREATE TABLE sidecar_presence_key (
+				sidecar_id uuid NOT NULL,
+				key_id bytea NOT NULL,
+				key_alg integer NOT NULL,
+				public_key bytea NOT NULL,
+				not_after timestamp NOT NULL,
+				create_time timestamp NOT NULL,
+				revoke_time timestamp NULL,
+
+				PRIMARY KEY (sidecar_id, key_id)
 			)
 		`),
 		// a client binds once, whatever its sidecar_id (plan-CORE-binding-wire #2)
@@ -2242,8 +2275,9 @@ func sidecarMg6QuotaMigrations() []any {
 			CREATE UNIQUE INDEX team_subscription_live ON team_subscription (network_id) WHERE end_time IS NULL
 		`),
 		// §20.9's seats (owner decisions 911, 922, 930): what each subscription pays for, whoever
-		// bills it. seat_count is paid now, next_seat_count from the next period on, so a removed
-		// seat stays until then; a Team's seats are the sum of its rows in window. end_time is NULL
+		// bills it. seat_count is paid now, next_seat_count is what Stripe bills from the next period
+		// on if it renews, so a removed seat stays until then; a Team's seats are the sum of its rows
+		// in window. refunded_seat_count is those of this period whose payment went back. end_time is NULL
 		// while Stripe renews it, and the paid period's end with its grace for a store's, moved on
 		// by each renewal. A Team with no row was made before seats were sold and keeps its terms.
 		// subscription_ref is Stripe's subscription, the App Store's original transaction, the
@@ -2257,6 +2291,7 @@ func sidecarMg6QuotaMigrations() []any {
 				base_seat_count integer NOT NULL CHECK (base_seat_count >= 0),
 				seat_count integer NOT NULL CHECK (seat_count >= 1),
 				next_seat_count integer NOT NULL CHECK (next_seat_count >= 0),
+				refunded_seat_count integer NOT NULL DEFAULT 0 CHECK (refunded_seat_count >= 0),
 				year_term bool NOT NULL,
 				renews bool NOT NULL,
 				start_time timestamp NOT NULL,

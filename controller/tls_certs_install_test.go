@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -552,6 +553,98 @@ func TestTlsCertOrderTellsASharingMemberWithNoScopeWhatToAsk(t *testing.T) {
 		if result, err := world.order(device); !errors.Is(err, want) {
 			t.Errorf("share %s: the order for the network's pair answered %+v, %v, want %v", share, result, err, want)
 		}
+	}
+}
+
+// A member's cloud computer that serves assistants (1613) has an address right under the network's name, which brings the
+// network's own certificate. So a member who is no admin doesn't turn it on alone: without an admin's yes the log refuses
+// the grant and the computer is granted nothing, as the member's own computers are.
+func TestTlsCertNetworkSetNeedsAnAdminForAMembersAssistants(t *testing.T) {
+	world := newTlsInstallTestWorld(t)
+	tier := world.sharingTier(t)
+	tier.AclSpendCheck = sidecar.NewSpendCheck(nil)
+	network := sidecartest.NewAdmissionNet(t, tier)
+	defer network.Close()
+	owner := network.Owner()
+	memberId, member := network.ConsentedMember("the cloud computer's person")
+	network.SetServiceSettings(&protocol.ServiceSettings{AuthFeatures: uint32(sidecar.AuthFeatureEnclaves)})
+	computer := network.Device("the cloud computer", sidecar.Id{})
+	admit := network.Admission(computer, []sidecar.Id{sidecar.EnclaveTagAtom(), sidecar.EnclaveIdTagAtom(network.Id("the cloud computer's enclave"))},
+		false, network.Clock().Now().Add(time.Hour).UnixMilli(), uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_ENCLAVE))
+	admit.MemberId = memberId.Bytes()
+	network.MustLand(network.Sign(member, bridge.SignedType_SIGNED_SIDECAR_ADMIT, admit))
+
+	networkId := network.NetworkId()
+	host := sidecar.AssistantHost(networkId, computer.SidecarId, "")
+	ruleSha256 := sha256.Sum256([]byte("urnetwork-sidecar-v1/acl-assistant-request"))
+	action, err := sidecar.NewCanonicalAction(&protocol.CanonicalAction{
+		Kind: uint32(sidecar.SidecarActionPublish), Host: host, Port: 443,
+		Audience: uint32(protocol.AclAudience_ACL_AUDIENCE_PUBLIC), AppMode: uint32(protocol.AclAppMode_ACL_APP_MODE_HTTP),
+		RuleId: ruleSha256[:16], Subject: computer.SidecarId.Bytes(),
+		GrantDst: []string{"dns:" + host, "sock:tls/443/" + host}, GrantAllow: []string{"publish", "listen"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payloadSha256 := action.PayloadSha256()
+	activate := func(approvers ...*sidecartest.AdmissionDevice) []byte {
+		approvalId := sidecar.NewId()
+		requestSha256 := sha256.Sum256(approvalId.Bytes())
+		grantId := sidecar.AclGrantId(approvalId, payloadSha256)
+		grant := &protocol.GrantActivate{Header: network.Header(), GrantId: grantId[:], CanonicalAction: action.Bytes}
+		for _, approver := range approvers {
+			body, err := proto.MarshalOptions{Deterministic: true}.Marshal(&protocol.ApprovalDecision{
+				ApprovalId:         approvalId.Bytes(),
+				RequestSha256:      requestSha256[:],
+				PayloadSha256:      payloadSha256[:],
+				Decision:           uint32(protocol.ApprovalVerdict_APPROVAL_VERDICT_APPROVE),
+				Uses:               1,
+				NotAfterMillis:     network.Clock().Now().Add(time.Hour).UnixMilli(),
+				ApproverMemberId:   approver.MemberId.Bytes(),
+				Channel:            uint32(protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE),
+				RequesterSidecarId: computer.SidecarId.Bytes(),
+				AuthPin:            network.Tip(),
+				Version:            1,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			grant.Decisions = append(grant.Decisions, &bridge.Signed{
+				Body:      body,
+				SignerId:  approver.SidecarId.Bytes(),
+				Signature: sidecartest.SigningKeyOf(approver.Key).Sign(sidecar.ApprovalPurpose, bridge.SignedType_SIGNED_APPROVAL_DECISION, body),
+				Type:      uint32(bridge.SignedType_SIGNED_APPROVAL_DECISION),
+			})
+		}
+		return network.Sign(computer, bridge.SignedType_SIGNED_GRANT_ACTIVATE, grant)
+	}
+	world.abuse.Set(connect.Id(networkId), sidecar.AbuseStandingStandard, true)
+	source := &tlsCertSubjectSource{states: world.states, view: sidecar.NewAclGateView(world.states, world.abuse, nil)}
+	granted := func() bool {
+		t.Helper()
+		config := network.State()
+		acl, err := config.Acl()
+		if err != nil {
+			t.Fatal(err)
+		}
+		snapshot := &sidecar.AclGateSnapshot{Pin: config.Pin(), Acl: acl, Config: config}
+		world.states.install(networkId, snapshot)
+		granted, err := source.granted(snapshot, networkId, computer.SidecarId, sidecar.AclScope{}, false, network.Clock().Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return granted
+	}
+
+	if pin, err := network.Post(activate(member)); err == nil && network.VerdictAt(pin.GetVersion()).Accepted() {
+		t.Error("the member's yes alone took effect")
+	}
+	if granted() {
+		t.Error("the member's yes alone brought their cloud computer the network's certificate")
+	}
+	network.MustLand(activate(member, owner))
+	if !granted() {
+		t.Error("with an admin's yes the cloud computer has no certificate")
 	}
 }
 
