@@ -501,10 +501,10 @@ func (self *networkNameFormLimit) take(clientSession *session.ClientSession, cal
 	settings := server.IpRateLimitAttemptSettings{
 		KeyPrefix:       "network_name_form.",
 		AddressLookback: self.lookback,
-		// the history holds this attempt and refuses at its limit
+		// a history holds this attempt too and refuses at its limit
 		AddressLimit:   self.limit + 1,
 		GlobalLookback: self.lookback,
-		GlobalLimit:    100 * self.limit,
+		GlobalLimit:    100*self.limit + 1,
 	}
 	target := self.target
 	var rateLimitClient *server.RateLimitClient
