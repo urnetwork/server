@@ -1868,7 +1868,8 @@ func LoadByJwtFromClientId(ctx context.Context, clientId server.Id) (byJwt *ByJw
 				byJwt, returnErr = nil, err
 				return
 			}
-			byJwt.UserId = userId
+			// the subject names the user too, and a token whose two differ is refused
+			byJwt.UserId, byJwt.Subject = userId, userId.String()
 			byJwt.MemberId = &memberId
 		}
 

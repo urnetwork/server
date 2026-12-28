@@ -99,6 +99,9 @@ func TestATeamsProxyIsItsOpeners(t *testing.T) {
 			first.ClientId == nil || *first.ClientId != clientId || first.SessionId == nil {
 			t.Fatalf("the proxy's credential is %+v", first)
 		}
+		if first.Subject != userId.String() {
+			t.Fatalf("the proxy's credential names %s as its subject, want its opener %s", first.Subject, userId)
+		}
 		// dated by the opener, not by the owner of record's year 9999
 		if server.NowUtc().Add(time.Minute).Before(first.CreateTime) {
 			t.Fatalf("the proxy's credential is dated %s", first.CreateTime)
