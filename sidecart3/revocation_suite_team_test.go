@@ -16,8 +16,6 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/fault"
 	"github.com/urnetwork/sidecar/sidecartest/scenarios"
-
-	"github.com/urnetwork/server"
 )
 
 // T3's settings for the member form: the keys scenarios', with the driver's stall reading off. ACL's schedules build a
@@ -37,7 +35,7 @@ func revocationMemberSettings() *Settings {
 }
 
 func TestRevocationSuiteMemberFormOnT3(t *testing.T) {
-	(&server.TestEnv{ApplyDbMigrations: false}).Run(t, func(tb testing.TB) {
+	testEnv().Run(t, func(tb testing.TB) {
 		report := sidecartest.RunRevocationSuite(t, sidecartest.RevocationFormMember, &sidecartest.RevocationSuiteSettings{
 			Net: NetSettings(t, revocationMemberSettings()),
 		})
