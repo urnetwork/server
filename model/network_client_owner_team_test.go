@@ -37,8 +37,8 @@ import (
 // A tag id as POST /network/auth-keys takes it: 32 lowercase hex characters.
 const teamEnrollTagHex = "00112233445566778899aabbccddeeff"
 
-// A team of one creator member, in sidecar.yml's preview_networks, whose log
-// holds base 1.
+// A team of one creator member, in sidecar.yml's preview_networks, whose log our
+// servers hold with its base 1.
 type teamEnrollFixture struct {
 	ctx             context.Context
 	networkId       server.Id
@@ -63,6 +63,9 @@ func newTeamEnrollFixture(t testing.TB, role NetworkMemberRole) *teamEnrollFixtu
 	creatorSession := session.NewLocalClientSession(ctx, "192.0.2.1:1", NewNetworkSignInByJwt(signIn, false))
 	t.Cleanup(creatorSession.Cancel)
 	t.Cleanup(server.Testing_PushSidecarConfig(fmt.Sprintf("sidecar:\n  preview_networks: [%q]\n", networkId)))
+	if err := Testing_HoldNetworkLog(ctx, networkId); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(Testing_SetNetworkEnrollHasGenesis(func(ctx context.Context, networkId server.Id) (bool, error) {
 		return true, nil
 	}))

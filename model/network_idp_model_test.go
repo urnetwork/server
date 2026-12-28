@@ -409,6 +409,10 @@ func TestASessionOfAGoneIdpIsNotTheNextOnes(t *testing.T) {
 			if err != nil || through != want {
 				t.Errorf("%s: the session is the team's IdP's: %t %v, want %t", when, through, err, want)
 			}
+			// nor does it become the person's own, for what is theirs beside the team
+			if given, err := byJwt.GivenByTeamIdp(ctx); err != nil || !given {
+				t.Errorf("%s: an IdP gave the session: %t %v", when, given, err)
+			}
 			if _, _, err := MintNetworkSignIn(ctx, userId, teamId, session.NetworkSsoSessionKind, true); (err == nil) != want || (err != nil && !session.IsTeamSsoRequired(err)) {
 				t.Errorf("%s: a further sign-in: %v, want one %t", when, err, want)
 			}

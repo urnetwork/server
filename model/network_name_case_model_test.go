@@ -188,15 +188,36 @@ func TestNetworkNameReportAndItsInterim(t *testing.T) {
 	})
 }
 
-// A name that is frozen under an open case can't be renamed away from it, and a case holds an X claim back.
+// A name that is frozen under an open case goes to nobody by a claim with X, which a person decides then, and gets no
+// address. Its holder may still rename away (DESIGN-NAMES.md section 3), and no other network takes the name after them.
 func TestNetworkNameFreezeHoldsTheName(t *testing.T) {
 	runTestNetworkNames(t, func(t testing.TB, names *testNetworkNames) {
 		caseId := names.fileRights(t)
+		offered := func() (outcome string, reason string) {
+			offer := OfferNetworkNameClaim(names.ctx, names.proof(testNetworkNameXId, "ravenwood"), names.now)
+			return offer.Outcome, offer.Reason
+		}
+		frozen := func() (frozen bool) {
+			server.Db(names.ctx, func(conn server.PgConn) {
+				frozen = networkNameFrozenInTx(names.ctx, conn, names.holderId, "ravenwood")
+			})
+			return
+		}
+		// anybody can file a claim by rights: one that nobody checked holds nothing
+		if outcome, reason := offered(); outcome != NetworkNameOfferHeld || frozen() {
+			t.Fatalf("before the freeze a claim with X is %q for %q, the address held still %t", outcome, reason, frozen())
+		}
 		requireNoNetworkNameError(t, "freezing", RestrictNetworkName(names.ctx, testNetworkNameAgent, caseId, NetworkNameRestrictionFreeze, names.now))
-		renamer := testNetworkRenamer(func() time.Time { return names.now })
-		if result := renamer.rename(names.holderSession, &RenameNetworkArgs{NewName: "away-from-it"}); result.Error == nil {
-			t.Fatal("a frozen name was renamed")
+		if outcome, reason := offered(); outcome != NetworkNameOfferPerson || reason != NetworkNameReasonOpenCase || !frozen() {
+			t.Fatalf("under the freeze a claim with X is %q for %q, the address held still %t", outcome, reason, frozen())
 		}
 		names.requireNames(t, "ravenwood", "claimant-network")
+
+		renamer := testNetworkRenamer(func() time.Time { return names.now })
+		requireRenamed(t, names.ctx, renamer.rename(names.holderSession, &RenameNetworkArgs{NewName: "away-from-it"}), names.holderId, "away-from-it")
+		if result := renamer.rename(names.claimantSession, &RenameNetworkArgs{NewName: "ravenwood"}); result.Error == nil {
+			t.Fatal("another network took the name its holder left")
+		}
+		names.requireNames(t, "away-from-it", "claimant-network")
 	})
 }

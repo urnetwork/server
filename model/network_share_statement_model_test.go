@@ -252,9 +252,11 @@ func TestWhoseWordOfAShareCounts(t *testing.T) {
 			t.Errorf("a word on a share the other side refused: %v", err)
 		}
 
+		// signed once: another signature of the same word is other bytes
+		firstWord := word.signed(t, first, nil)
 		for range 2 {
 			// the same bytes again are no second word
-			if err := shareStatementTestPut(share, first, word.signed(t, first, nil)); err != nil || !covers() {
+			if err := shareStatementTestPut(share, first, firstWord); err != nil || !covers() {
 				t.Fatalf("the first device's word: %v", err)
 			}
 		}

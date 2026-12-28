@@ -368,6 +368,8 @@ func TestEnrollReadsTheMintsPreviewRefusalByItsCode(t *testing.T) {
 		// the gate stands until stage 2 is live
 		defer Testing_SetSidecarStage2Live(false)()
 		self := newClientOwnerFixture(t)
+		// base 1 is read of a log that our servers hold alone
+		connect.AssertEqual(t, Testing_HoldNetworkLog(self.ctx, self.networkId), nil)
 		created, err := CreateAuthKey(&CreateAuthKeyArgs{DurationSeconds: 3600, MaxUses: 10, Ephemeral: true}, self.root)
 		if err != nil || created.Error != nil || created.AuthKeyId == nil {
 			t.Fatalf("create auth key: %v %+v", err, created)

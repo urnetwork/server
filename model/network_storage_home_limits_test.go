@@ -3,6 +3,7 @@
 package model
 
 import (
+	"crypto/sha256"
 	"testing"
 	"time"
 
@@ -29,6 +30,11 @@ func TestStorageGoesHomeOncePlanKeepsNothingHere(t *testing.T) {
 		}
 		connect.AssertEqual(t, open(), false)
 		connect.AssertEqual(t, Testing_HoldNetworkLog(ctx, networkId), nil)
+		// its log itself, which is what a move takes home
+		chain := sha256.Sum256(append([]byte("hosted log "), networkId.Bytes()...))
+		advanced, err := AdvanceNetworkAclHead(ctx, networkId, 1, chain[:], false)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, advanced, true)
 		connect.AssertEqual(t, open(), true)
 		// Pro keeps its own storage too
 		now := server.NowUtc()

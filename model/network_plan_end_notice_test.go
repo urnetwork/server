@@ -398,7 +398,11 @@ func TestNetworkPlanEndMoveKeepsTheDayAway(t *testing.T) {
 		day := mails.plan().DeleteTime
 		at := day.Add(-planEndLead(14))
 		mails.run(at)
+		// an hour late, so the day goes to the next midnight, and the mail of 7 days before is due a day before that
 		mails.send(14, at.Add(time.Hour))
+		mails.run(at.Add(2 * time.Hour))
+		mails.requireTold(14)
+		connect.AssertEqual(t, mails.plan().DeleteTime.Equal(day.Add(planEndDayLength)), true)
 		at = day.Add(-planEndLead(7))
 		mails.run(at)
 		mails.send(7, at)

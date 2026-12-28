@@ -243,8 +243,9 @@ func TestNetworkNameClaimOfAYoungOrParodyAccountIsAPersons(t *testing.T) {
 				names.now = names.now.Add(8 * 24 * time.Hour)
 				names.check(t, claim, &NetworkNameXReading{Read: true, Handle: "ravenwood"})
 				names.requireNames(t, "ravenwood", "claimant-network")
-				if kinds := names.notices(names.holderId); !slices.Contains(kinds, NetworkNameNoticeCasePerson) && !slices.Contains(kinds, NetworkNameNoticeClaimed) {
-					t.Fatalf("the holder was told nothing: %q", kinds)
+				// that a person of ours decides, never that the name goes on a day
+				if kinds := names.notices(names.holderId); !slices.Contains(kinds, NetworkNameNoticeClaimedPerson) || slices.Contains(kinds, NetworkNameNoticeClaimed) {
+					t.Fatalf("the holder was told %q", kinds)
 				}
 			})
 		})
