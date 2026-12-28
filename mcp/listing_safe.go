@@ -17,6 +17,7 @@ package mcp
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -76,6 +77,31 @@ func listingSafeFetchTool(tool *mcpsdk.Tool) {
 	} else {
 		glog.Errorf("[mcp]listing-safe fetch output schema: %s\n", err)
 	}
+}
+
+// A row of the catalog as a listing-safe client sees it: buy's argument and
+// usage's description name no way of paying.
+func listingSafeCatalogTool(tool *mcpsdk.Tool) {
+	switch tool.Name {
+	case "buy":
+		if input, ok := tool.InputSchema.(*jsonschema.Schema); ok && input.Properties["sku"] != nil {
+			input.Properties["sku"].Description = "what to buy"
+		}
+	case "usage":
+		tool.Description = usageToolListingSafeDescription
+	}
+}
+
+// The enclave tools' output for a listing-safe client: without the Team
+// plan's offer, whose result it is not given either (enclaveTools.create).
+func listingSafeEnclaveOutputSchema() *jsonschema.Schema {
+	output, err := jsonschema.For[EnclaveResult](&jsonschema.ForOptions{})
+	if err != nil {
+		// the sdk derives the same schema for every other client
+		panic(fmt.Sprintf("[mcp]listing-safe enclave output schema: %s", err))
+	}
+	delete(output.Properties, "team")
+	return output
 }
 
 // The instructions without the payment item: the numbered list's fourth

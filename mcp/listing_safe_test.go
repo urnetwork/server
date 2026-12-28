@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -23,6 +24,10 @@ const listingSafeTestOpenClient = "https://agent.example/oauth/client.json"
 
 // The words a listing-safe client must never be shown.
 var listingSafeTestForbidden = []string{"x402", "accepts", "payment_required", "USDC", "$"}
+
+// The same in the tools' listing, where "accepts" is a verb too and $ ends a schema's pattern: the field of a payment's
+// terms and a price.
+var listingSafeTestForbiddenInTools = regexp.MustCompile(`x402|payment_required|USDC|"accepts"|\$ ?[0-9]`)
 
 func listingSafeTestTools(t *testing.T, ctx context.Context, serverUrl string, clientId string) (string, string) {
 	t.Helper()
@@ -66,10 +71,10 @@ func TestListingSafeClientSeesNoX402InTheToolsItIsServed(t *testing.T) {
 	ctx := context.Background()
 
 	storeTools, storeInstructions := listingSafeTestTools(t, ctx, httpServer.URL, listingSafeTestStoreClient)
+	if word := listingSafeTestForbiddenInTools.FindString(storeTools); word != "" {
+		t.Fatalf("a store client's tools/list shows %q: %s", word, storeTools)
+	}
 	for _, word := range listingSafeTestForbidden {
-		if strings.Contains(storeTools, word) {
-			t.Fatalf("a store client's tools/list shows %q: %s", word, storeTools)
-		}
 		if strings.Contains(storeInstructions, word) {
 			t.Fatalf("a store client's instructions show %q", word)
 		}
