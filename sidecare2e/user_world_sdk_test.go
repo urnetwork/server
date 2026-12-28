@@ -4,9 +4,11 @@ package sidecare2e
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
@@ -139,6 +141,18 @@ func (self *userSdkPhone) close(t testing.TB) {
 	if err := self.device.CloseAndWait(closeCtx); err != nil {
 		t.Errorf("close the SDK device: %v", err)
 	}
+}
+
+// Signs the phone's person in to root's account where its app reads who that is, for the app's next start. The app has a
+// space of its own from then on, as a space holds one sign-in and the phones of a world share theirs.
+func (self *userSdkPhone) signPersonIn(t testing.TB, root string) {
+	t.Helper()
+	strategy := connect.DefaultClientStrategySettings()
+	strategy.EnableResilient = false
+	own := sdk.NewNetworkSpaceWithUrls(t.Context(), self.space.GetApiUrl(), self.space.GetPlatformUrl(), strategy)
+	t.Cleanup(own.Close)
+	sdk.SignSpaceInForTest(t, own, t.TempDir(), strings.TrimPrefix(root, "Bearer "))
+	self.space = own
 }
 
 func openUserSdkApp(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {

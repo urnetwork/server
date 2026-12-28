@@ -581,11 +581,11 @@ func (self *userDec16) restart(ctx context.Context, t testing.TB) {
 	if err := desk.core.CloseAndWait(ctx); err != nil {
 		t.Fatalf("stop the laptop: %v", err)
 	}
-	// a build from this tree pins no release key, so the restarted laptop drops the policy and ticket the case signed,
-	// until attachUserFlPolicy gives it the case's key again
+	// a build pins the release's keys and the build machine's (owner decisions 1199, 1217, 1225), so the restarted laptop
+	// drops the policy and ticket the case signed, until attachUserFlPolicy gives it the case's key again
 	for _, held := range []string{"compute policy", "freshness ticket"} {
-		if err := self.closing.Surprises().Expect("the restarted laptop's build pins no release key, and so not the case's own", sidecartest.CaseSurpriseError,
-			`^\[attest\]the `+held+` held is refused by this build, and is dropped: compute policy refused: this build pins no release key$`, 1, 1); err != nil {
+		if err := self.closing.Surprises().Expect("the restarted laptop's build pins the release's keys, and not the case's own", sidecartest.CaseSurpriseError,
+			`^\[attest\]the `+held+` held is refused by this build, and is dropped: compute policy refused: not signed by both keys of one signer$`, 1, 1); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -594,7 +594,7 @@ func (self *userDec16) restart(ctx context.Context, t testing.TB) {
 	}
 	// its Harness takes up the open runs as it opens, so the way to their models stands before it
 	attachUserFlPolicy(t, ctx, self.tee, nil, userFlDevicesOf(t, laptop)...)
-	self.desk = openUserToolDesk(ctx, t, self.World, laptop, desk.cli.executable, sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: t.Context()})...)
+	self.desk = openUserToolDeskIn(ctx, t, self.World, laptop, desk.cli.executable, desk.workspaces, sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: t.Context()})...)
 	if self.desk.core == desk.core {
 		t.Fatal("the laptop's sidecar did not stop")
 	}

@@ -588,6 +588,8 @@ func (self *userVariantWorld) pressSetUp(ctx context.Context, t testing.TB, phon
 	account.GetApi().SetByJwt(self.Credential)
 	page := phone.app.OpenSetUpViewController(account.GetApi())
 	defer page.Close()
+	// as an app does when it shows the page, which reads nothing before
+	page.Start()
 	pressed, failures := "", 0
 	if err := s5Wait(ctx, func() error {
 		shown := page.GetSnapshot()

@@ -44,6 +44,8 @@ type userToolDesk struct {
 	gate   *sidecar.ApprovalGate
 	daemon *sidecar.Daemon
 	cli    *userGatewayCli
+	// where its agents have their folders
+	workspaces string
 	// For the shared close of a case in the TOOL world: what a command printed, what the phone showed of a request, and
 	// each request the person decided there. Nil where the case makes none.
 	printed func(text string)
@@ -155,28 +157,42 @@ func userToolDeskExecutable(t *testing.T) string {
 func openUserToolDesk(ctx context.Context, t testing.TB, world *World, device *sidecart3.T3Device, executable string,
 	methods ...*sidecar.DaemonMethod) *userToolDesk {
 	t.Helper()
-	core := device.Sidecar()
-	self := &userToolDesk{device: device, record: prepareUserBotFileRecord(ctx, t, core)}
-	self.userToolStation = newUserToolStation(t, core)
-	self.deviceLog = func() []string { return world.SidecarLogLines(device.Name) }
-	var err error
-	if self.gate, err = world.InstallApprovalGate(ctx, device); err != nil {
-		t.Fatal(err)
-	}
+	return openUserToolDeskIn(ctx, t, world, device, executable, "", methods...)
+}
 
+// openUserToolDesk with the agents' folders in workspaces, "" for a new one of the desk's own: a device that starts
+// again has them where they were.
+func openUserToolDeskIn(ctx context.Context, t testing.TB, world *World, device *sidecart3.T3Device, executable, workspaces string,
+	methods ...*sidecar.DaemonMethod) *userToolDesk {
+	t.Helper()
 	dir, err := os.MkdirTemp("", "ur-desk-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	home, stateRoot, workspace := filepath.Join(dir, "home"), filepath.Join(dir, "state"), filepath.Join(dir, "work")
+	if workspaces == "" {
+		workspaces = filepath.Join(dir, "work")
+		if err := os.Mkdir(workspaces, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	core := device.Sidecar()
+	self := &userToolDesk{device: device, workspaces: workspaces, record: prepareUserBotFileRecord(ctx, t, core)}
+	self.userToolStation = newUserToolStation(t, core)
+	// at once: from here on the Harness takes up the device's open runs, each in the folder it had
+	self.harness.SetHost(userBotFileWorkspace(workspaces))
+	self.deviceLog = func() []string { return world.SidecarLogLines(device.Name) }
+	if self.gate, err = world.InstallApprovalGate(ctx, device); err != nil {
+		t.Fatal(err)
+	}
+
+	home, stateRoot := filepath.Join(dir, "home"), filepath.Join(dir, "state")
 	state := filepath.Join(stateRoot, "ur", userToolDeskInstance)
-	for _, path := range []string{home, state, workspace} {
+	for _, path := range []string{home, state} {
 		if err := os.MkdirAll(path, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
-	self.harness.SetHost(userBotFileWorkspace(workspace))
 	self.daemon, err = sidecar.NewDaemon(ctx, &sidecar.DaemonSettings{
 		Instance: userToolDeskInstance, Home: home, StateDirectory: state, Version: sidecar.Version,
 		SocketPath: filepath.Join(dir, "ur", userToolDeskInstance+".sock"),
@@ -209,6 +225,8 @@ func openUserToolDesk(ctx context.Context, t testing.TB, world *World, device *s
 		// over the daemon's own networks, as ur daemon registers them: without them no caller passes for the person
 		self.daemon.HarnessMethods(), sidecar.DaemonFetchMethods(nil), sidecar.DaemonWebSearchMethods(nil),
 		sidecar.DaemonComputeMethods(nil), sidecar.DaemonComputeTermsMethods(nil), sidecar.DaemonComputeDisclosureMethods(nil),
+		// ur threads and a bare ur count what waits for the person's yes, and say so where they can't
+		sidecar.DaemonApprovalsAppMethods(),
 		methods,
 	) {
 		if err := self.daemon.RegisterMethod(method); err != nil {
