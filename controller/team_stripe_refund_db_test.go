@@ -892,9 +892,13 @@ func (self *testTeamComputeInvoice) requireEnded(t testing.TB, suspended bool) {
 	t.Helper()
 	requireTestPaidSeats(t, self.market.ctx, self.testPaidSeats, server.NowUtc(), 0, 0)
 	connect.AssertEqual(t, self.market.balance(), int64(0))
+	// an account whose balance is spent is suspended too, until its next credit alone (DESIGN-COMPUTE.md section 9.9)
+	review, err := sidecarcontroller.ComputeChargebackSuspended(self.market.instance.deps.Env(), self.market.ctx, self.networkId)
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, review, suspended)
 	state, err := sidecarcontroller.ComputeAccountStateOf(self.market.instance.deps.Env(), self.market.ctx, self.networkId)
 	connect.AssertEqual(t, err, nil)
-	connect.AssertEqual(t, state == sidecarmodel.ComputeAccountStateSuspended, suspended)
+	connect.AssertEqual(t, state, sidecarmodel.ComputeAccountStateSuspended)
 }
 
 // The refund of an invoice that billed seats and compute credit ends both, by refund.created alone, twice, and with the
