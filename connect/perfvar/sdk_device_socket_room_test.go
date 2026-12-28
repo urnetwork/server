@@ -10,8 +10,8 @@ import (
 
 // What the connections of the device's process have sent. The emulated stack does
 // not say what it still holds unsent, but every packet of the phone passes the
-// network, so their numbers say what has left. The process waits by it for room
-// in its sockets (perfvardevice.KindSent).
+// network, so their numbers say what has left. Until it has, the next waits in the
+// device's own socket (carrySdkDeviceDial).
 type sdkDeviceSockets struct {
 	stateLock   sync.Mutex
 	connections map[sdkDeviceSocketAddresses]*sdkDeviceSocketSent
