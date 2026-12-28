@@ -18,6 +18,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
+	"github.com/urnetwork/server/session"
 )
 
 // The gated route of routeKey, its handler replaced by one that marks it was
@@ -130,9 +131,19 @@ func TestRoleGateAtTheRoutes(t *testing.T) {
 			"owner":         ownerToken,
 			"billing admin": billingToken,
 		} {
-			w := setup(token, origin)
-			if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), handler.ComputeApiRefusalBadRequest) {
-				t.Errorf("%s did not reach paygo input validation: %d %s", label, w.Code, w.Body.String())
+			// from ur.io's page, and from an app, which names no site
+			for _, webOrigin := range []string{origin, ""} {
+				w := setup(token, webOrigin)
+				if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), handler.ComputeApiRefusalBadRequest) {
+					t.Errorf("%s from %q did not reach paygo input validation: %d %s", label, webOrigin, w.Code, w.Body.String())
+				}
+			}
+			// from another site's page, or one that hides its site
+			for _, webOrigin := range []string{"https://example.org", "null"} {
+				w := setup(token, webOrigin)
+				if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), handler.ComputeApiRefusalCredentialRefused) {
+					t.Errorf("%s from %q: %d %s", label, webOrigin, w.Code, w.Body.String())
+				}
 			}
 		}
 		for role, token := range map[model.NetworkMemberRole]string{
@@ -142,14 +153,23 @@ func TestRoleGateAtTheRoutes(t *testing.T) {
 			model.NetworkMemberRoleAuditor:      auditorToken,
 			model.NetworkMemberRoleMember:       memberToken(model.NetworkMemberRoleMember),
 		} {
-			w := setup(token, origin)
-			if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), router.RolePermissionRefusedMessage) {
-				t.Errorf("%s escaped the paygo role gate: %d %s", role, w.Code, w.Body.String())
+			for _, webOrigin := range []string{origin, ""} {
+				w := setup(token, webOrigin)
+				if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), router.RolePermissionRefusedMessage) {
+					t.Errorf("%s from %q escaped the paygo role gate: %d %s", role, webOrigin, w.Code, w.Body.String())
+				}
 			}
 		}
-		w = setup(billingToken, "")
-		if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), handler.ComputeApiRefusalCredentialRefused) {
-			t.Errorf("a billing admin without the web origin: %d %s", w.Code, w.Body.String())
+		// a limited sign-in signs in again first, wherever it calls from
+		limited := *personalSignIn
+		limitedJwt := model.NewNetworkSignInByJwt(&limited, false)
+		limitedJwt.Limited = true
+		limitedToken := limitedJwt.Testing_Sign()
+		for _, webOrigin := range []string{origin, ""} {
+			w = setup(limitedToken, webOrigin)
+			if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), session.SignInAgainCode) {
+				t.Errorf("a limited sign-in from %q: %d %s", webOrigin, w.Code, w.Body.String())
+			}
 		}
 	})
 }

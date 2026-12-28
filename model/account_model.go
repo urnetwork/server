@@ -430,7 +430,8 @@ func removeNetworkWithAuthority(
 			`SELECT network_name FROM network WHERE network_id = $1`,
 			networkId,
 		).Scan(&networkName))
-		releaseNetworkNameInTx(ctx, tx, networkName, server.NowUtc().Add(DefaultNetworkRenameSettings().ReclaimCooldown))
+		letNetworkNameGoInTx(ctx, tx, networkId, networkName, NetworkNameCauseDelete, DefaultNetworkRenameSettings().ReclaimCooldown, server.NowUtc())
+		endNetworkNameClaimsOfNetworkInTx(ctx, tx, networkId, server.NowUtc())
 		// §5.15's identities are never reaped, so they go only here, with
 		// their network
 		if server.SidecarMg1Linked() {
@@ -444,6 +445,10 @@ func removeNetworkWithAuthority(
 			// §20.7's quota state lives until its network is deleted; its
 			// daily usage keeps its own 13 months (§2.8 api-13)
 			removeNetworkQuotaStateInTx(ctx, tx, networkId)
+			removeNetworkBilledRegionInTx(ctx, tx, networkId)
+		}
+		if server.SidecarPlanEndLinked() {
+			removeNetworkPlanEndInTx(ctx, tx, networkId)
 		}
 		// §17.16's shares go with either of their networks
 		if server.SidecarMg6Linked() {

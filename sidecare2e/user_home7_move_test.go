@@ -19,10 +19,10 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 )
 
-// HOME-7's move. Sam's NAS holds the network's store, and Pro from the App Store offers no move of it. His compute plan
-// does. He stops `ur storage migrate` at its question, and everything stays at the NAS with the move still waiting. He
-// starts it again, the App Store refunds his Pro under it, and the NAS goes off once the hosted service has its log.
-// Back on, it shows the move and finishes it once he resumes it. The hosted store then goes on with the NAS's log: the
+// HOME-7's move. Sam's NAS holds the network's store, and Pro from the App Store offers no move of it. On his compute plan
+// the store stays at the NAS too, and `ur storage migrate` can move it. He says no at its question, and everything stays at
+// the NAS. He starts it again, the App Store refunds his Pro under it, and the NAS goes off once the hosted service has its
+// log. Back on, the NAS goes on with the move by itself, and `ur storage migrate` shows it to its end. The hosted store then goes on with the NAS's log: the
 // laptop admitted at home works on in it, a new desktop is refused the repo, and opens it once the NAS admits it.
 func TestE2eUserHome7Move(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-7", userHome7StoreToHosted)
@@ -35,7 +35,8 @@ func TestE2eUserHome7Move(t *testing.T) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Phone = false
-		settings.Configure = append(settings.Configure, closing.join)
+		settings.TerminalTimeout = featMoveWholeTimeout
+		settings.Configure = append(settings.Configure, closing.join, opensFeatMoveUp)
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
@@ -59,8 +60,7 @@ func TestE2eUserHome7Move(t *testing.T) {
 			clone.run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
 		}
 		write("Start the notes")
-		// a device hears of a new plan as it starts: its status names where the plan keeps the store from now on, and the
-		// NAS goes on serving it until the move
+		// a device hears of a new plan as it starts, and the NAS goes on serving the store until the move
 		restart := func(mode sidecar.StorageMode) {
 			t.Helper()
 			for _, native := range []*userVariantNative{nas, laptop} {
@@ -103,27 +103,28 @@ func TestE2eUserHome7Move(t *testing.T) {
 		}
 		atHome("on Pro")
 
-		// 2. The compute plan does, and the first question answered no moves nothing.
+		// 2. The compute plan moves nothing by itself, and the question answered no moves nothing either.
 		if err := sidecart3.GrantComputePlan(ctx, networkId, settings.PlanDuration); err != nil {
 			t.Fatal(err)
 		}
-		restart(sidecar.StorageModeHosted)
-		awaitOffer := func(when string) {
+		restart(sidecar.StorageModeNetwork)
+		awaitOffer := func() {
 			t.Helper()
-			awaitPassiveVaultT3(t, ctx, "the NAS to offer its store's move "+when, func(ctx context.Context) (bool, error) {
-				return strings.Contains(status(ctx), "migrations: 1, the newest pending"), nil
-			})
+			awaitFeatWords(ctx, t, nas, "Your storage can move to URnetwork.", "storage", "migrate")
+			if words := status(ctx); strings.Contains(words, "the newest") {
+				t.Fatalf("the NAS has a move that Sam did not start:\n%s", words)
+			}
 		}
-		awaitOffer("on the compute plan")
+		awaitOffer()
 		declined := nas.Terminal(ctx, t, "storage", "migrate")
-		if question := declined.Await("[y/N] "); !strings.Contains(question, "hosted") {
+		if question := declined.Await("[y/N] "); !strings.Contains(question, "Nothing goes to URnetwork until you say yes") {
 			t.Fatalf("ur storage migrate does not say where the store goes: %q", question)
 		}
 		declined.Answer("no")
 		if words, err := declined.End(); strings.Contains(words, "done: ") {
 			t.Fatalf("the move went on without Sam: %v\n%s", err, words)
 		}
-		awaitOffer("once it was declined")
+		awaitOffer()
 		atHome("after the question")
 
 		// 3. The move under a refund of his Pro, which leaves the compute plan's hosting as it is, and an outage.
@@ -154,13 +155,14 @@ func TestE2eUserHome7Move(t *testing.T) {
 			nas.Start(ctx, t)
 			run.AddFaults(1)
 		}
-		// the bar still shows the move, and it goes on where it stopped once Sam says so
+		// the NAS goes on where it stopped, and Sam follows it to its end
 		nas.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
-		if state, words := userHome5NasStatus(ctx, t, nas); sidecar.SidecarMigrationState(state.Migration) != sidecar.SidecarMigrationRunning {
+		if state, words := userHome5NasStatus(ctx, t, nas); sidecar.SidecarMigrationState(state.Migration) != sidecar.SidecarMigrationRunning &&
+			sidecar.SidecarMigrationState(state.Migration) != sidecar.SidecarMigrationDone {
 			t.Fatalf("the NAS that went off in its move shows %+v\n%s\nthe wizard ended with %s", state, words, cutOff)
 		}
-		resumed := moveFeatNativeWhole(ctx, t, nas)
-		if !strings.Contains(resumed, "The move stopped where a restart left it. Resume it?") || !strings.Contains(resumed, "done: ") {
+		if resumed := moveFeatNativeWhole(ctx, t, nas); !strings.Contains(resumed, "done: ") &&
+			!strings.Contains(status(ctx), "the newest done") {
 			t.Fatalf("the move the NAS was cut off in went on with %q\n%s", resumed, nas.recentLogs())
 		}
 		if state, words := userHome5NasStatus(ctx, t, nas); sidecar.SidecarMigrationState(state.Migration) != sidecar.SidecarMigrationDone {
@@ -214,7 +216,9 @@ func TestE2eUserHome7Move(t *testing.T) {
 		notes.repo = core.EvsClient().Repo(sidecar.Id(journey.repoId.Bytes()))
 		closing.expect(&caseNetwork{
 			network: world.Network, client: core.ConfigFollower().Client(), reached: true, files: []*caseRepoFile{notes},
-			statements: []string{"indexer_set by nas", "sidecar_admit by nas", "repo_create by nas", "sidecar_admit by nas", "sidecar_admit by nas"},
+			statements: []string{"indexer_set by nas", "sidecar_admit by nas", "repo_create by nas",
+				// the log says that the storage comes from the NAS, and once all of it has arrived that nothing does any more
+				"indexer_set by nas", "indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas"},
 			deviceNames: map[sidecar.Id]string{
 				nas.Binding.SidecarId: "nas", laptop.Binding.SidecarId: "laptop", desktop.Binding.SidecarId: "desktop", core.Identity().SidecarId: "phone",
 			},

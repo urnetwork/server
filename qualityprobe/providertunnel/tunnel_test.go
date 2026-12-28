@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/server"
 )
 
 // Tests of the tunnel client: the dial path, the https-only allowlist and the
@@ -106,7 +107,7 @@ func TestMain(m *testing.M) {
 	}
 	os.Setenv("SSL_CERT_FILE", caPath)
 
-	code := m.Run()
+	code := server.RunTests(m)
 	os.RemoveAll(dir)
 	os.Exit(code)
 }
@@ -857,6 +858,26 @@ func dummyOpenConfig() Config {
 	}
 }
 
+// Every tunnel that measures a provider leaves the measured connections' receive
+// windows as they are. Under the shared default a new connection asks for a part
+// of its window at first and for twice as much a round trip later, so a short
+// transfer from a fast, distant provider reads as a slow provider.
+func TestProviderTunnelAsksForTheWholeWindowFromTheStart(t *testing.T) {
+	shared := connect.DefaultMultiClientSettings().DownloadStartWindowByteCount
+	for name, cfg := range map[string]Config{
+		"bandwidth and full probe": {},
+		"URL probe":                {DataOnlyProbe: true},
+		"capability measurement":   {CapabilityObservation: &CapabilityObservation{}},
+	} {
+		if start := providerTunnelMultiClientSettingsForConfig(cfg).DownloadStartWindowByteCount; start != 0 {
+			t.Errorf("%s: a connection may have %d bytes on the way at first, want its whole window (0)", name, start)
+		}
+	}
+	if after := connect.DefaultMultiClientSettings().DownloadStartWindowByteCount; after != shared {
+		t.Errorf("the tunnel's settings changed the shared default from %d to %d", shared, after)
+	}
+}
+
 // A provider tunnel is already owned by the outer full or blackhole probe. The
 // general multi-client defaults enable their own provider-qualification sweep,
 // which made every short-lived outer probe start a redundant inner probe and
@@ -871,16 +892,21 @@ func TestProviderTunnelMultiClientSettingsDisableNestedProviderProbe(t *testing.
 	// the measured re-dial cadence of a bounded probe (see
 	// TestOpenRetiresEveryProbeIdentity)
 	expected.FixedDestinationRetryMin = 0
+	// the whole window from the start (see
+	// TestProviderTunnelAsksForTheWholeWindowFromTheStart)
+	expected.DownloadStartWindowByteCount = 0
 	// no direct mode (see TestProviderTunnelMultiClientSettingsDisallowDirect)
 	allowDirect := false
 	expected.OverrideAllowDirect = &allowDirect
 
 	settings := providerTunnelMultiClientSettings()
 	if settings.SecurityPolicyGenerator == nil || expected.SecurityPolicyGenerator == nil {
-		t.Fatal("provider tunnel settings lost the default security policy generator")
+		t.Fatal("provider tunnel settings lost the security policy generator")
 	}
-	if reflect.ValueOf(settings.SecurityPolicyGenerator).Pointer() != reflect.ValueOf(expected.SecurityPolicyGenerator).Pointer() {
-		t.Fatal("provider tunnel settings changed the default security policy generator")
+	// the default policy with the probe's egress verdicts of the Network
+	// relationship (TestProviderTunnelSecurityPolicyKeepsTheNetworkVerdicts)
+	if reflect.ValueOf(settings.SecurityPolicyGenerator).Pointer() != reflect.ValueOf(newProviderTunnelSecurityPolicy).Pointer() {
+		t.Fatal("provider tunnel settings changed the security policy generator")
 	}
 	// DeepEqual intentionally reports non-nil functions as unequal, even when
 	// both values name the same function. Compare that hook by code identity
@@ -891,7 +917,7 @@ func TestProviderTunnelMultiClientSettingsDisableNestedProviderProbe(t *testing.
 	actualComparable.SecurityPolicyGenerator = nil
 	expectedComparable.SecurityPolicyGenerator = nil
 	if !reflect.DeepEqual(actualComparable, expectedComparable) {
-		t.Fatal("provider tunnel settings must preserve every default except ProviderProbe=false, an unpaced re-dial and no direct mode")
+		t.Fatal("provider tunnel settings must preserve every default except ProviderProbe=false, an unpaced re-dial, whole download windows, no direct mode and the probe's security policy")
 	}
 	settings.ProviderProbe = true
 	if !connect.DefaultMultiClientSettings().ProviderProbe {

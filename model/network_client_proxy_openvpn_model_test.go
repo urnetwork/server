@@ -713,6 +713,17 @@ func TestOpenVpnVaultFilesLoad(t *testing.T) {
 	}
 	// the api places profiles where the hosts' fingerprints match its own
 	connect.AssertEqual(t, issuer.Fingerprints(), fingerprints)
+	// its profiles name no groups, so a client with the hybrid key exchange
+	// offers it, and a client whose OpenSSL lacks it still starts
+	profile, err := issuer.IssueProfile(proxy.OpenVpnProfileId(server.NewId().Bytes()), "edge.example.com", 7134, proxy.OpenVpnTransportUdp, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(profile.Ovpn, "\n") {
+		if strings.HasPrefix(line, "tls-groups") || strings.HasPrefix(line, "tls-ciphersuites") {
+			t.Fatalf("the api's profile has %q", line)
+		}
+	}
 	if strings.Contains(string(openVpnYml), "ca_key") || !strings.Contains(string(issuerYml), "PRIVATE KEY") {
 		t.Fatalf("the CA key is in the wrong file")
 	}
@@ -722,6 +733,8 @@ func TestOpenVpnVaultFilesLoad(t *testing.T) {
 	for _, bad := range []string{
 		"key_exchange: hybrid_only\n",
 		"key_exchange: hybrid_or_x25519\n",
+		"tls_groups: X25519MLKEM768:X25519\n",
+		"groups: [X25519MLKEM768, X25519]\n",
 		"tls13_cipher_suit: TLS_AES_256_GCM_SHA384\n",
 		"tls13_cipher_suite: TLS_AES_128_GCM_SHA256\n",
 	} {

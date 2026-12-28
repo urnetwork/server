@@ -171,7 +171,7 @@ func TestRemoveOldClientLocationReliabilitiesBatches(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		maxTime := server.NowUtc()
-		settings := DefaultClientLocationReliabilityRetentionSettings()
+		settings := clientLocationReliabilityRetentionTestSettings()
 		maxBlockNumber := clientLocationReliabilityCutoffBlockNumber(maxTime, settings.TopLevelRetention)
 
 		insert := func(updateBlockNumber int64) server.Id {
@@ -207,7 +207,7 @@ func TestRemoveOldClientLocationReliabilitiesBatches(t *testing.T) {
 		// a budget that has passed once the first batch is done
 		startTime := maxTime
 		clockReads := 0
-		budgeted := DefaultClientLocationReliabilityRetentionSettings()
+		budgeted := clientLocationReliabilityRetentionTestSettings()
 		budgeted.TrimBatchCount = 2
 		budgeted.TrimBudget = time.Minute
 		budgeted.now = func() time.Time {
@@ -221,7 +221,7 @@ func TestRemoveOldClientLocationReliabilitiesBatches(t *testing.T) {
 			t.Fatalf("the budgeted trim removed %d rows (more %t), want one batch of 2 and more", removedCount, more)
 		}
 
-		drained := DefaultClientLocationReliabilityRetentionSettings()
+		drained := clientLocationReliabilityRetentionTestSettings()
 		drained.TrimBatchCount = 2
 		drained.TrimBudget = time.Hour
 		drained.now = func() time.Time { return startTime }

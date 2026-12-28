@@ -22,8 +22,6 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/crypto/ssh"
-
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -352,9 +350,9 @@ func newImp23Policy(t *testing.T, clock sidecar.Clock) *imp23Policy {
 	settings := sidecar.DefaultComputePolicyBuildSettings()
 	// held off until every supported release reads the line (attest_policy_build.go), as this test's do
 	settings.FeaturedDelistingsSignable = true
-	host := fake.NewTicketHost()
+	release, host := fake.Keys().Release.Public(), fake.NewTicketHost()
 	self := &imp23Policy{t: t, fake: fake, host: host, source: &imp23Source{host: host}, builder: sidecar.NewComputePolicyBuilder(&sidecar.ComputePolicyBuilderArgs{
-		Settings: settings, ReleaseKeys: []ssh.PublicKey{fake.Keys().Release.PublicKey()}, Clock: clock,
+		Settings: settings, ReleaseKeys: &release, Clock: clock,
 	})}
 	signed, err := fake.Sign(fake.NewPolicy(1), computetest.FakePolicySignerPolicy)
 	if err != nil {
@@ -604,9 +602,9 @@ func TestE2eUserImp23(t *testing.T) {
 	shows("before the delisting is signed", "stackpack@"+setup.Commit)
 	delisting := sidecar.ProgramFeaturedDelisting{Name: "stackpack", Commits: []string{setup.Commit}, Code: queue[0].Reason,
 		Reason: "Its setup fetches from a host no one reviewed.", Advice: "Remove it, or update when a fixed version is featured.", Date: queue[0].Date}
-	forged := policy.delist(computetest.FakePolicySignerUncertified, delisting)
+	forged := policy.delist(computetest.FakePolicySignerOther, delisting)
 	policy.host.Publish(forged)
-	batch, err := policy.fake.NewBatch(&computetest.FakeTicketBatchArgs{PolicyVersion: forged.Version, Revocation: true, Signer: computetest.FakePolicySignerUncertified})
+	batch, err := policy.fake.NewBatch(&computetest.FakeTicketBatchArgs{PolicyVersion: forged.Version, Revocation: true, Signer: computetest.FakePolicySignerOther})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -750,7 +748,7 @@ func TestE2eUserImp23Panel(t *testing.T) {
 		shows("before the delisting is signed", stackpackPin, docsPin)
 		delisting := sidecar.ProgramFeaturedDelisting{Name: "stackpack", Commits: []string{stackpack.Commit}, Code: queue[0].Reason,
 			Reason: "Its setup fetches from a host no one reviewed.", Advice: "Remove it, or update when a fixed version is featured.", Date: queue[0].Date}
-		dana.delistBy(t, computetest.FakePolicySignerUncertified, delisting)
+		dana.delistBy(t, computetest.FakePolicySignerOther, delisting)
 		imp23Refuses(ctx, t, dana.policies...)
 		shows("under a forged delisting", stackpackPin, docsPin)
 		dana.delist(t, delisting)

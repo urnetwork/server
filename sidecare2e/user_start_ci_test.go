@@ -72,7 +72,6 @@ func runUserStart3TaggedRunner(t *testing.T, oauthRun bool, qualification *userS
 		worldSettings.NetworkCount = 0
 		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		worldSettings.KeyResyncInterval = time.Second
-		worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		closing.join(worldSettings)
 		world := NewWorld(t, worldSettings)
 		defer world.Close()

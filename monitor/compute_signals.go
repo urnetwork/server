@@ -72,16 +72,29 @@ type ComputeMonitorSettings struct {
 	SettlementLagMax time.Duration
 	// The compute policy within 14 days of its not_after (§5.4).
 	PolicyExpiryWithin time.Duration
-	// The newest signed ticket within 7 days of its horizon (§5.4).
+	// The owner's newest signed ticket within 10 days of its horizon (§5.4; owner decision 1216).
 	TicketHorizonWithin time.Duration
+	// The newest published ticket within 36 hours of its end: a day's ticket lasts 72 hours, so one 12 hours late.
+	TicketPublishedWithin time.Duration
+	// Where devices fetch the policy and its tickets, https://apt.ur.io/compute/policy/v1: due.json there says when the
+	// policy and its last signed ticket end, which factury/release's compute-policy writes, and tickets/<day>.bin is the
+	// ticket the signal verifies as a device does.
+	PolicyServingUrl string
 	// A reconciliation gap over 1% (§10.7).
 	ReconcileGapShare float64
-	// Lapsed search authorizations above 5% of authorizations for 10 minutes.
-	SearchLapseShare  float64
-	SearchLapseWindow time.Duration
-	// The payer float under one day of searches (§21.5).
-	SearchFloatMinDays float64
-	// Parallel's failure rate above 5% in an hour of at least 100 searches (§21.8).
+	// Lapsed search authorizations above 5% of at least 20 authorizations for 10 minutes: Brave takes its payment only
+	// once a search ran, so one failed search in a quiet hour lapses and is no page.
+	SearchLapseShare    float64
+	SearchLapseWindow   time.Duration
+	SearchLapseMinCount float64
+	// Every one of at least 5 searches failed, or lapsed, in the failure rate's hour: at few searches neither share above
+	// has its count, and a search that fails each time must page all the same.
+	SearchAllFailedMinCount float64
+	// The payer float under one day of searches (§21.5), or under $25 whatever the day needs, since a float filled by
+	// hand takes a person's time to fill again.
+	SearchFloatMinDays    float64
+	SearchFloatMinNanoUsd float64
+	// One search engine's failure rate above 5% in an hour of at least 100 searches (§21.8).
 	SearchFailureShare    float64
 	SearchFailureWindow   time.Duration
 	SearchFailureMinCount float64
@@ -121,11 +134,16 @@ func DefaultComputeMonitorSettings() *ComputeMonitorSettings {
 		AttestationFailureWindow:     10 * time.Minute,
 		SettlementLagMax:             60 * time.Second,
 		PolicyExpiryWithin:           14 * 24 * time.Hour,
-		TicketHorizonWithin:          7 * 24 * time.Hour,
+		TicketHorizonWithin:          10 * 24 * time.Hour,
+		TicketPublishedWithin:        36 * time.Hour,
+		PolicyServingUrl:             "https://apt.ur.io/compute/policy/v1",
 		ReconcileGapShare:            0.01,
 		SearchLapseShare:             0.05,
 		SearchLapseWindow:            10 * time.Minute,
+		SearchLapseMinCount:          20,
+		SearchAllFailedMinCount:      5,
 		SearchFloatMinDays:           1,
+		SearchFloatMinNanoUsd:        25 * 1000 * 1000 * 1000,
 		SearchFailureShare:           0.05,
 		SearchFailureWindow:          1 * time.Hour,
 		SearchFailureMinCount:        100,
@@ -221,6 +239,8 @@ type computeFamily struct {
 	// the visibility class its blindness reports
 	unobservableClass string
 	rules             []*computeRule
+	// reads the rules' values in Mimir's place, where the family's source is no metric; nil queries Mimir
+	read func(ctx context.Context, env *probeEnv, settings *ComputeMonitorSettings) ([]*sidecarStorageSample, error)
 }
 
 // The signal over family.
@@ -258,6 +278,9 @@ func computeFamilyQuery(environment string, settings *ComputeMonitorSettings, fa
 		sidecarStorageTag("count"+sidecarStorageFresh(sidecarStorageSelector(environment, family.liveness), settings.MetricFreshness), computeLivenessTag),
 	}
 	for _, rule := range family.rules {
+		if rule.expressions == nil {
+			continue
+		}
 		tagExpressions := rule.expressions(environment, settings)
 		tags := []string{}
 		for tag := range tagExpressions {
@@ -305,6 +328,13 @@ func computeFamilyFindings(ctx context.Context, env *probeEnv, family *computeFa
 			sustain: 1, configuredOff: true,
 			symptom: "monitor.yml's compute block does not enable the " + family.family + " family",
 		}}
+	}
+	if family.read != nil {
+		samples, err := family.read(ctx, env, settings)
+		if err != nil {
+			return blind("the family's source did not read", err.Error())
+		}
+		return computeFamilyJudge(family, settings, samples)
 	}
 	samples, err := query(ctx, env, computeFamilyQuery(env.cfg.env, settings, family))
 	if err != nil {
@@ -533,6 +563,8 @@ const (
 	// timeout, refused) across all networks
 	computeMetricSearchAuthorizations = "urnetwork_compute_search_authorizations_total"
 	computeMetricSearchOutcomes       = "urnetwork_compute_search_outcomes_total"
+	// by engine as well, with why devices passed one over before paying (class passed_...)
+	computeMetricSearchEngineOutcomes = "urnetwork_compute_search_engine_outcomes_total"
 	// operation rows by state (open, settled, applied), and the oldest's age by state, in seconds
 	computeMetricOps             = "urnetwork_compute_ops"
 	computeMetricOpOldestSeconds = "urnetwork_compute_op_oldest_seconds"
@@ -548,10 +580,8 @@ const (
 	computeMetricSignerMaxUnsettled = "urnetwork_compute_signer_max_unsettled_nano_usd"
 	// the payer float in days of searches, and the screen's lists' age, in seconds
 	computeMetricSearchFloatDays = "urnetwork_compute_search_float_days"
+	computeMetricSearchFloat     = "urnetwork_compute_search_float_nano_usd"
 	computeMetricSearchScreenAge = "urnetwork_compute_search_screen_age_seconds"
-	// seconds to the compute policy's not_after, and to the newest signed ticket's horizon
-	computeMetricPolicyExpiry  = "urnetwork_compute_policy_expiry_seconds"
-	computeMetricTicketHorizon = "urnetwork_compute_ticket_horizon_seconds"
 	// compute_reconcile's gap, the canary's gap and the week's realized margin, by provider, as ratios
 	computeMetricReconcileGap = "urnetwork_compute_reconcile_gap_ratio"
 	computeMetricCanaryGap    = "urnetwork_compute_canary_gap_ratio"
@@ -569,11 +599,11 @@ var computeMetricNames = []string{
 	computeMetricAutoRenew, computeMetricPromoRedemptions, computeMetricProviderBalanceDays, computeMetricProviderBalancePage,
 	computeMetricGammaOps,
 	computeMetricEnclaves, computeMetricDisputes, computeMetricDisputeNetworks, computeMetricSearchAuthorizations,
-	computeMetricSearchOutcomes, computeMetricOps, computeMetricOpOldestSeconds, computeMetricProjectionRebuilds,
+	computeMetricSearchOutcomes, computeMetricSearchEngineOutcomes, computeMetricOps, computeMetricOpOldestSeconds, computeMetricProjectionRebuilds,
 	computeMetricProjectionRebuildSeconds, computeMetricSearchUnattributed,
 	computeMetricSearchSettled, computeMetricSearchDayUnbalanced, computeMetricSignerUnsettled,
-	computeMetricSignerMaxUnsettled, computeMetricSearchFloatDays, computeMetricSearchScreenAge,
-	computeMetricPolicyExpiry, computeMetricTicketHorizon, computeMetricReconcileGap, computeMetricCanaryGap,
+	computeMetricSignerMaxUnsettled, computeMetricSearchFloatDays, computeMetricSearchFloat, computeMetricSearchScreenAge,
+	computeMetricReconcileGap, computeMetricCanaryGap,
 	computeMetricMargin, computeMetricDirectWorstCase, computeMetricModelsUnavailable,
 }
 

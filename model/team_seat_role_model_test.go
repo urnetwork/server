@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"sync"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -24,9 +25,10 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// The seats' Team with its config repo's log, which its Owner's device signs and api's own limits judge.
+// A Team of three paid seats, its Owner in the first, with its config repo's log, which the Owner's device signs and api's
+// own limits judge.
 type teamSeatRoleFixture struct {
-	*teamSeatFixture
+	*inviteFixture
 	cluster   sidecar.BlobCluster
 	world     *sidecartest.ConfigLogSuiteWorld
 	sequencer *ConfigLogSequencer
@@ -34,13 +36,28 @@ type teamSeatRoleFixture struct {
 
 func newTeamSeatRoleFixture(t testing.TB) *teamSeatRoleFixture {
 	t.Helper()
-	self := &teamSeatRoleFixture{teamSeatFixture: newTeamSeatFixture(t), cluster: testAdmissionFakeCluster(t)}
+	self := &teamSeatRoleFixture{inviteFixture: newInviteFixture(t), cluster: testAdmissionFakeCluster(t)}
+	self.buySeats(3, 3)
 	self.world = sidecartest.NewConfigLogSuiteWorldFor(self.ctx, self.cluster, sidecar.Id(self.teamNetworkId), sidecar.Id(self.ownerMemberId), sidecar.NewId())
 	self.sequencer = self.newSequencer(CheckConfigAppendLimits)
 	if err := self.world.Start(testConfigLogSuiteSequencer{sequencer: self.sequencer}); err != nil {
 		t.Fatal(err)
 	}
 	return self
+}
+
+// Stripe bills the Team seatCount seats in this period, and nextSeatCount from the next one on.
+func (self *teamSeatRoleFixture) buySeats(seatCount int64, nextSeatCount int64) {
+	seat := testPutTeamSeats(self.ctx, self.teamNetworkId, seatCount, self.now.Add(-time.Hour), self.now.Add(30*24*time.Hour))
+	seat.NextSeatCount = nextSeatCount
+	server.Tx(self.ctx, func(tx server.PgTx) {
+		server.Raise(PutTeamSeatInTx(self.ctx, tx, seat))
+	})
+}
+
+// How many hold a seat by the members' rows.
+func (self *teamSeatRoleFixture) usedCount() int64 {
+	return GetTeamSeats(self.ctx, self.teamNetworkId, self.now).Used
 }
 
 // A sequencer of the Team's log, as another instance of api holds one.
@@ -101,12 +118,16 @@ func (self *teamSeatRoleFixture) state(t testing.TB) *sidecar.ConfigState {
 
 // What the effects task does with the roles the log signs.
 func (self *teamSeatRoleFixture) mirror(memberRoles map[server.Id]bridge.MemberRole) {
+	memberAccesses := map[server.Id]configMemberAccess{}
+	for memberId, role := range memberRoles {
+		memberAccesses[memberId] = configMemberAccess{role: role, roleSet: true}
+	}
 	server.Tx(self.ctx, func(tx server.PgTx) {
-		server.Raise(mirrorConfigMemberRolesInTx(self.ctx, tx, self.teamNetworkId, memberRoles))
+		server.Raise(mirrorConfigMemberAccessesInTx(self.ctx, tx, self.teamNetworkId, memberAccesses))
 	})
 }
 
-// Whether err refuses for want of a seat, limit of them paid and used held, as a join's refusal is answered.
+// Whether err refuses for want of a seat, limit of them paid and used held.
 func requireTeamSeatRefusal(t testing.TB, name string, err error, limit int64, used int64) {
 	t.Helper()
 	quotaRefusal := &QuotaRefusalError{}
@@ -120,7 +141,7 @@ func requireTeamSeatRefusal(t testing.TB, name string, err error, limit int64, u
 // The roles that take a seat are the same at api and on the devices that ask before they sign.
 func TestTeamSeatRolesAreTheDevices(t *testing.T) {
 	for role, signedRole := range networkMemberRoleBridgeRoles {
-		connect.AssertEqual(t, sidecar.MemberRoleTakesSeat(signedRole), TeamSeatRole(role))
+		connect.AssertEqual(t, sidecar.MemberRoleTakesSeat(signedRole), NetworkMemberRoleTakesSeat(role))
 	}
 	connect.AssertEqual(t, sidecar.QuotaLimitKeyTeamSeats, TeamSeatLimitKey)
 }
@@ -131,11 +152,11 @@ func TestTeamSeatRolesAreTheDevices(t *testing.T) {
 func TestTeamSeatRoleNeedsAFreeSeat(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newTeamSeatRoleFixture(t)
-		second := *self.join(t, "second", NetworkMemberRoleMember).MemberId
-		third := *self.join(t, "third", NetworkMemberRoleMember).MemberId
-		auditor := *self.join(t, "auditor", NetworkMemberRoleAuditor).MemberId
-		payer := *self.join(t, "payer", NetworkMemberRoleBillingAdmin).MemberId
-		connect.AssertEqual(t, self.seats().UsedCount, int64(3))
+		second := *self.joinForSeat(t, "second", NetworkMemberRoleMember).MemberId
+		third := *self.joinForSeat(t, "third", NetworkMemberRoleMember).MemberId
+		auditor := *self.joinForSeat(t, "auditor", NetworkMemberRoleAuditor).MemberId
+		payer := *self.joinForSeat(t, "payer", NetworkMemberRoleBillingAdmin).MemberId
+		connect.AssertEqual(t, self.usedCount(), int64(3))
 		// an invited Auditor who is admitted as a Member would take a seat nobody paid for
 		requireTeamSeatRefusal(t, "an Auditor's admission as a Member", self.post(self.memberAdmit(auditor, bridge.MemberRole_MEMBER_ROLE_MEMBER)), 3, 3)
 		for memberId, role := range map[server.Id]bridge.MemberRole{
@@ -165,19 +186,19 @@ func TestTeamSeatRoleNeedsAFreeSeat(t *testing.T) {
 		// a role lowered frees its seat where the log signs it, before any row mirrors it, and the next change takes it there
 		self.mustPost(t, "a Member made an Auditor", self.memberAdmit(second, bridge.MemberRole_MEMBER_ROLE_AUDITOR))
 		self.mustPost(t, "an Auditor made a Member with a seat free", self.memberAdmit(auditor, bridge.MemberRole_MEMBER_ROLE_MEMBER))
-		connect.AssertEqual(t, self.seats().UsedCount, int64(3))
+		connect.AssertEqual(t, self.usedCount(), int64(3))
 		requireTeamSeatRefusal(t, "a second change for the one seat", self.post(self.memberAdmit(second, bridge.MemberRole_MEMBER_ROLE_MEMBER)), 3, 3)
 		self.mirror(map[server.Id]bridge.MemberRole{second: bridge.MemberRole_MEMBER_ROLE_AUDITOR, auditor: bridge.MemberRole_MEMBER_ROLE_MEMBER})
 		requireTeamSeatRefusal(t, "the same change once the rows are mirrored", self.post(self.memberAdmit(second, bridge.MemberRole_MEMBER_ROLE_MEMBER)), 3, 3)
 
 		// a seat is bought between the refusal and the next try
-		RecordTeamSeatReading(self.ctx, self.reading(1), self.now)
+		self.buySeats(4, 4)
 		self.mustPost(t, "the same change with a bought seat", self.memberAdmit(second, bridge.MemberRole_MEMBER_ROLE_MEMBER))
 		self.mirror(map[server.Id]bridge.MemberRole{second: bridge.MemberRole_MEMBER_ROLE_MEMBER})
-		connect.AssertEqual(t, self.seats().UsedCount, int64(4))
+		connect.AssertEqual(t, self.usedCount(), int64(4))
 
 		// the seat does not renew: the Team is over what it goes on paying for
-		RecordTeamSeatReading(self.ctx, self.reading(0), self.now)
+		self.buySeats(4, 3)
 		requireTeamSeatRefusal(t, "a change in a Team over its seats", self.post(self.memberAdmit(payer, bridge.MemberRole_MEMBER_ROLE_MEMBER)), 3, 4)
 		self.mustPost(t, "a Member made an Admin in a Team over its seats", self.world.SignAsOwner(bridge.SignedType_SIGNED_ADMIN_SET, self.adminSet(third)))
 		self.mustPost(t, "an Admin made an Auditor in a Team over its seats", self.memberAdmit(second, bridge.MemberRole_MEMBER_ROLE_AUDITOR))
@@ -190,9 +211,9 @@ func TestTeamSeatRoleNeedsAFreeSeat(t *testing.T) {
 func TestTeamSeatRoleOneSeatIsTakenOnce(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newTeamSeatRoleFixture(t)
-		second := *self.join(t, "second", NetworkMemberRoleMember).MemberId
-		cleo := *self.join(t, "cleo", NetworkMemberRoleAuditor).MemberId
-		dee := *self.join(t, "dee", NetworkMemberRoleAuditor).MemberId
+		second := *self.joinForSeat(t, "second", NetworkMemberRoleMember).MemberId
+		cleo := *self.joinForSeat(t, "cleo", NetworkMemberRoleAuditor).MemberId
+		dee := *self.joinForSeat(t, "dee", NetworkMemberRoleAuditor).MemberId
 		self.mustPost(t, "second", self.memberAdmit(second, bridge.MemberRole_MEMBER_ROLE_MEMBER))
 		self.mustPost(t, "cleo", self.memberAdmit(cleo, bridge.MemberRole_MEMBER_ROLE_AUDITOR))
 		self.mustPost(t, "dee", self.memberAdmit(dee, bridge.MemberRole_MEMBER_ROLE_AUDITOR))
@@ -219,7 +240,7 @@ func TestTeamSeatRoleOneSeatIsTakenOnce(t *testing.T) {
 		connect.AssertEqual(t, checks, 2)
 		connect.AssertEqual(t, self.signedRole(t, dee), bridge.MemberRole_MEMBER_ROLE_MEMBER)
 		connect.AssertEqual(t, self.signedRole(t, cleo), bridge.MemberRole_MEMBER_ROLE_AUDITOR)
-		connect.AssertEqual(t, self.seats().UsedCount, int64(2))
+		connect.AssertEqual(t, self.usedCount(), int64(2))
 	})
 }
 
@@ -228,9 +249,9 @@ func TestTeamSeatRoleOneSeatIsTakenOnce(t *testing.T) {
 func TestTeamSeatRoleProposalNeedsASeatWhereItLands(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newTeamSeatRoleFixture(t)
-		second := *self.join(t, "second", NetworkMemberRoleAdmin).MemberId
-		third := *self.join(t, "third", NetworkMemberRoleAdmin).MemberId
-		auditor := *self.join(t, "auditor", NetworkMemberRoleAuditor).MemberId
+		second := *self.joinForSeat(t, "second", NetworkMemberRoleAdmin).MemberId
+		third := *self.joinForSeat(t, "third", NetworkMemberRoleAdmin).MemberId
+		auditor := *self.joinForSeat(t, "auditor", NetworkMemberRoleAuditor).MemberId
 		self.mustPost(t, "second", self.memberAdmit(second, bridge.MemberRole_MEMBER_ROLE_MEMBER))
 		self.mustPost(t, "third", self.memberAdmit(third, bridge.MemberRole_MEMBER_ROLE_MEMBER))
 		self.mustPost(t, "auditor", self.memberAdmit(auditor, bridge.MemberRole_MEMBER_ROLE_AUDITOR))
@@ -243,7 +264,7 @@ func TestTeamSeatRoleProposalNeedsASeatWhereItLands(t *testing.T) {
 			})
 		}
 		requireTeamSeatRefusal(t, "a proposal", self.post(propose()), 3, 3)
-		RecordTeamSeatReading(self.ctx, self.reading(1), self.now)
+		self.buySeats(4, 4)
 		self.mustPost(t, "a proposal with a seat free", propose())
 		connect.AssertEqual(t, self.signedRole(t, auditor), bridge.MemberRole_MEMBER_ROLE_AUDITOR)
 		open := self.state(t).OpenProposalIds()
@@ -262,28 +283,52 @@ func TestTeamSeatRoleProposalNeedsASeatWhereItLands(t *testing.T) {
 		for _, err := range land() {
 			connect.AssertEqual(t, err, nil)
 		}
-		connect.AssertEqual(t, self.join(t, "fourth", NetworkMemberRoleMember).WaitingForSeat, false)
+		connect.AssertEqual(t, self.joinForSeat(t, "fourth", NetworkMemberRoleMember).WaitingForSeat, false)
 		for i, err := range land() {
 			requireTeamSeatRefusal(t, []string{"the cosign", "the tick"}[i], err, 4, 4)
 		}
 		connect.AssertEqual(t, len(self.state(t).OpenProposalIds()), 1)
-		RecordTeamSeatReading(self.ctx, self.reading(2), self.now)
+		self.buySeats(5, 5)
 		for _, err := range land() {
 			connect.AssertEqual(t, err, nil)
 		}
 	})
 }
 
+// A person who waits is before a change of roles: with one seat free and one who waits for it, an Auditor is made no Member,
+// though fewer hold a seat than are paid. The admission of who waits is no change of the seats and lands.
+func TestTeamSeatRoleComesAfterWhoWaits(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTeamSeatRoleFixture(t)
+		second := *self.joinForSeat(t, "second", NetworkMemberRoleMember).MemberId
+		self.joinForSeat(t, "third", NetworkMemberRoleMember)
+		auditor := *self.joinForSeat(t, "auditor", NetworkMemberRoleAuditor).MemberId
+		fourth := self.joinForSeat(t, "fourth", NetworkMemberRoleMember)
+		connect.AssertEqual(t, fourth.WaitingForSeat, true)
+		self.mustPost(t, "second", self.memberAdmit(second, bridge.MemberRole_MEMBER_ROLE_MEMBER))
+		self.mustPost(t, "auditor", self.memberAdmit(auditor, bridge.MemberRole_MEMBER_ROLE_AUDITOR))
+		self.mustPost(t, "the admission of who waits", self.memberAdmit(*fourth.MemberId, bridge.MemberRole_MEMBER_ROLE_MEMBER))
+
+		// the seat is bought, and who waits is not let in yet
+		self.buySeats(4, 4)
+		requireTeamSeatRefusal(t, "an Auditor made a Member before who waits", self.post(self.memberAdmit(auditor, bridge.MemberRole_MEMBER_ROLE_MEMBER)), 4, 4)
+		connect.AssertEqual(t, self.admitWaiting(), []server.Id{*fourth.MemberId})
+		requireTeamSeatRefusal(t, "an Auditor made a Member after them", self.post(self.memberAdmit(auditor, bridge.MemberRole_MEMBER_ROLE_MEMBER)), 4, 4)
+		self.buySeats(5, 5)
+		self.mustPost(t, "an Auditor made a Member with a seat free", self.memberAdmit(auditor, bridge.MemberRole_MEMBER_ROLE_MEMBER))
+	})
+}
+
 // What a device is told before it signs: an Owner's reads the seats that renew and those held at the log's tip, a role that
-// landed and is not mirrored yet among them; a Member's and a tagged one's read nothing, and nobody of a Team that no market
-// bills.
+// landed and is not mirrored yet among them; a Member's and a tagged one's read nothing, and nobody of a Team made before
+// seats were sold, or of a network that is no Team.
 func TestTeamSeatRoomIsTheOwnersToRead(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newTeamSeatRoleFixture(t)
 		SetConfigLogSequencer(self.sequencer)
 		t.Cleanup(func() { SetConfigLogSequencer(nil) })
-		member := self.join(t, "second", NetworkMemberRoleMember)
-		auditor := *self.join(t, "auditor", NetworkMemberRoleAuditor).MemberId
+		member := self.joinForSeat(t, "second", NetworkMemberRoleMember)
+		auditor := *self.joinForSeat(t, "auditor", NetworkMemberRoleAuditor).MemberId
 		self.mustPost(t, "auditor", self.memberAdmit(auditor, bridge.MemberRole_MEMBER_ROLE_AUDITOR))
 		device := func(networkId server.Id, memberId server.Id, tagged bool) *server.Id {
 			deviceId, clientId, sidecarId := server.NewId(), server.NewId(), server.NewId()
@@ -308,7 +353,7 @@ func TestTeamSeatRoomIsTheOwnersToRead(t *testing.T) {
 		owner := device(self.teamNetworkId, self.ownerMemberId, false)
 		connect.AssertEqual(t, *TeamSeatRoomForClient(self.ctx, self.teamNetworkId, owner), TeamSeatRoom{Limit: 3, Used: 2})
 		self.mustPost(t, "an Auditor made a Member", self.memberAdmit(auditor, bridge.MemberRole_MEMBER_ROLE_MEMBER))
-		connect.AssertEqual(t, self.seats().UsedCount, int64(2))
+		connect.AssertEqual(t, self.usedCount(), int64(2))
 		connect.AssertEqual(t, *TeamSeatRoomForClient(self.ctx, self.teamNetworkId, owner), TeamSeatRoom{Limit: 3, Used: 3})
 		for name, clientId := range map[string]*server.Id{
 			"a Member's device": device(self.teamNetworkId, *member.MemberId, false), "a tagged device": device(self.teamNetworkId, self.ownerMemberId, true), "no device": nil,
@@ -318,7 +363,7 @@ func TestTeamSeatRoomIsTheOwnersToRead(t *testing.T) {
 			}
 		}
 
-		// a Team that no market ever billed is held to no number, and its Auditors become Members
+		// a Team made before seats were sold is held to no number, and its Auditors become Members
 		unbilled := newInviteFixture(t)
 		if room := TeamSeatRoomForClient(self.ctx, unbilled.teamNetworkId, device(unbilled.teamNetworkId, unbilled.ownerMemberId, false)); room != nil {
 			t.Errorf("a Team held to no number reads %+v", room)
@@ -326,5 +371,11 @@ func TestTeamSeatRoomIsTheOwnersToRead(t *testing.T) {
 		connect.AssertEqual(t, CheckTeamSeatMoves(self.ctx, unbilled.teamNetworkId, nil, []sidecar.MemberRoleMove{{
 			MemberId: sidecar.Id(unbilled.ownerMemberId), Role: bridge.MemberRole_MEMBER_ROLE_AUDITOR, NewRole: bridge.MemberRole_MEMBER_ROLE_MEMBER,
 		}}), nil)
+		personalNetworkId, _, _, _ := testTeamPersonalNetwork(t, self.ctx, "alone")
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			if room, _ := teamSeatRoomInTx(self.ctx, tx, personalNetworkId, nil, server.NowUtc()); room != nil {
+				t.Errorf("a network that is no Team has seats: %+v", room)
+			}
+		})
 	})
 }

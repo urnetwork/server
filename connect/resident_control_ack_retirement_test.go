@@ -95,13 +95,18 @@ func testResidentAcknowledgedControlQueueSurvivesRetirement(t *testing.T, idleEx
 	sourceClient.ContractManager().AddNoContractPeer(clientconnect.ControlId)
 	sourceSendTransport := clientconnect.NewSendGatewayTransport()
 	sourceReceiveTransport := clientconnect.NewReceiveGatewayTransport()
+	// stopped after the deferred cleanup below has closed the source client
+	sourceSendRoute, stopSourceSend := residentReceive.peerSendRouteForTest()
+	defer stopSourceSend()
+	sourceReceiveRoute, sourceReceiveQueue := residentSend.peerReceiveRouteForTest()
 	sourceClient.RouteManager().UpdateTransport(
 		sourceSendTransport,
-		[]clientconnect.Route{residentReceive},
+		[]clientconnect.Route{sourceSendRoute},
 	)
-	sourceClient.RouteManager().UpdateTransport(
+	sourceClient.RouteManager().UpdateTransportWithProperties(
 		sourceReceiveTransport,
-		[]clientconnect.Route{residentSend},
+		[]clientconnect.Route{sourceReceiveRoute},
+		clientconnect.TransferCarrierProperties{RouteQueue: sourceReceiveQueue},
 	)
 
 	callbackEntered := make(chan struct{})
@@ -286,8 +291,16 @@ func TestResidentAppliesControlDeliveredWhileRetiring(t *testing.T) {
 	sourceClient.ContractManager().AddNoContractPeer(clientconnect.ControlId)
 	sourceSendTransport := clientconnect.NewSendGatewayTransport()
 	sourceReceiveTransport := clientconnect.NewReceiveGatewayTransport()
-	sourceClient.RouteManager().UpdateTransport(sourceSendTransport, []clientconnect.Route{residentReceive})
-	sourceClient.RouteManager().UpdateTransport(sourceReceiveTransport, []clientconnect.Route{residentSend})
+	// stopped after the deferred cleanup below has closed the source client
+	sourceSendRoute, stopSourceSend := residentReceive.peerSendRouteForTest()
+	defer stopSourceSend()
+	sourceReceiveRoute, sourceReceiveQueue := residentSend.peerReceiveRouteForTest()
+	sourceClient.RouteManager().UpdateTransport(sourceSendTransport, []clientconnect.Route{sourceSendRoute})
+	sourceClient.RouteManager().UpdateTransportWithProperties(
+		sourceReceiveTransport,
+		[]clientconnect.Route{sourceReceiveRoute},
+		clientconnect.TransferCarrierProperties{RouteQueue: sourceReceiveQueue},
+	)
 	defer func() {
 		unblock()
 		sourceClient.RouteManager().RemoveTransport(sourceSendTransport)

@@ -28,7 +28,7 @@ import (
 	"github.com/urnetwork/server/router"
 )
 
-const McpVersion = "0.0.1-beta.1"
+const McpVersion = "0.0.1"
 
 // Protocol guidance returned to clients at discover/initialize. The threading
 // rules are repeated at three levels -- here, in each tool description, and in
@@ -48,7 +48,7 @@ This server keeps no session state between calls. Anything that must persist is 
 
 3. continuation -- present when a page referenced more resources than fit in one call. Call the same tool again passing continuation to collect the remainder. This is also how a long-running load finishes: each call returns what it completed, and the continuation resumes it.
 
-4. payment_required -- present when the network has hit its plan's concurrent client limit and the limit can be settled by payment. Sign the payment described in that object and repeat the identical call with the additional argument payment set to the signed payment. The upgrade settles inline and the call proceeds. Do not start a separate purchase flow.
+4. payment_required -- present when the network is out of data and a payment can settle it: a data pack. Sign the payment described in that object and repeat the identical call with the additional argument payment set to the signed payment. The purchase settles inline and the call proceeds. Do not start a separate purchase flow.
 
 Discard these values when you move to an unrelated task; they expire on their own.`
 
@@ -62,25 +62,51 @@ Authentication: this server is an OAuth 2.1 protected resource. An unauthenticat
 
 This server keeps no session state between calls.`
 
-// Creates the mcp server with middleware and tools registered, and the
-// instructions that match the tools it lists, the enclave tools on the
-// defaults: every agent gate closed.
-func newMcpServer(settings *McpServerSettings) *mcpsdk.Server {
-	return newMcpServerWith(settings, DefaultMcpEnclaveDependencies())
+// Added to McpInstructions where the whole catalog is listed (catalog.go).
+const McpCatalogInstructions = `
+
+This server lists all of URnetwork's tools, by the same names as the local ur mcp. providerLocations, proxy_create, proxy_release and usage run here. A tool that works with the person's private data (storage, mail, the record, search, the harness and the rest) doesn't, since this server can't read that data: it answers own_address, with the address of the person's own computer where it runs. Give them that address and ask them to add it to their app as another connector; it asks for their approval on one of their devices. Where the answer has no address, it says what they can do.`
+
+// The instructions a listing-safe client is served (listing_safe.go), or
+// every other client's, matching the tools the settings leave live, with
+// McpCatalogInstructions added where the catalog is listed.
+func mcpInstructionsFor(settings *McpServerSettings, listingSafe bool) string {
+	instructions := McpInstructions
+	if listingSafe {
+		instructions = mcpListingSafeInstructions()
+	}
+	if !settings.fetchLive() {
+		// it names no payment, so it serves a listing-safe client too
+		instructions = McpInstructionsWithoutFetch
+	}
+	if McpCatalogListed() {
+		instructions += McpCatalogInstructions
+	}
+	return instructions
 }
 
 // Creates the mcp server with middleware and tools registered, the enclave
-// tools on deps.
-func newMcpServerWith(settings *McpServerSettings, deps *McpEnclaveDependencies) *mcpsdk.Server {
-	instructions := McpInstructions
-	if !settings.fetchLive() {
-		instructions = McpInstructionsWithoutFetch
-	}
+// tools (where the catalog is listed) on the defaults: every agent gate
+// closed.
+func newMcpServer(settings *McpServerSettings) *mcpsdk.Server {
+	return newMcpServerFor(settings, false)
+}
+
+// The server a listing-safe client is served (listing_safe.go), or every
+// other client's, on the default enclave dependencies.
+func newMcpServerFor(settings *McpServerSettings, listingSafe bool) *mcpsdk.Server {
+	return newMcpServerWith(settings, DefaultMcpEnclaveDependencies(), listingSafe)
+}
+
+// Creates the mcp server with middleware and tools registered, the enclave
+// tools on deps: the server a listing-safe client is served
+// (listing_safe.go), or every other client's.
+func newMcpServerWith(settings *McpServerSettings, deps *McpEnclaveDependencies, listingSafe bool) *mcpsdk.Server {
 	mcpServer := mcpsdk.NewServer(&mcpsdk.Implementation{
 		Name:    "urnetwork-mcp",
 		Version: McpVersion,
 	}, &mcpsdk.ServerOptions{
-		Instructions: instructions,
+		Instructions: mcpInstructionsFor(settings, listingSafe),
 	})
 
 	// recovery must be first (outermost), see middleware.go
@@ -90,23 +116,34 @@ func newMcpServerWith(settings *McpServerSettings, deps *McpEnclaveDependencies)
 		createLoggingMiddleware(),
 	)
 
-	registerTools(mcpServer, settings)
-	registerEnclaveTools(mcpServer, deps)
+	registerTools(mcpServer, settings, deps.Places, listingSafe)
+	// the enclave's tools are listed only where the catalog is, in place of
+	// their rows' own answers (enclave_create, enclave_status, enclave_stop
+	// and disclosure_ack)
+	if McpCatalogListed() {
+		registerEnclaveTools(mcpServer, deps)
+	}
 
 	return mcpServer
 }
 
-// Wraps the mcp server in a stateless streamable http handler, on the
-// default enclave dependencies: no handoff.
+// The handler that serves everyone mcpServer.
 func newMcpHandlerFunc(mcpServer *mcpsdk.Server, settings *McpServerSettings) http.HandlerFunc {
-	return newMcpHandlerFuncWith(mcpServer, settings, DefaultMcpEnclaveDependencies())
+	return newMcpHandlerFuncFor(mcpServer, nil, settings)
 }
 
-// Wraps the mcp server in a stateless streamable http handler, answering
-// with the handoff while the network's MCP enclave runs (enclave_handoff.go).
-func newMcpHandlerFuncWith(mcpServer *mcpsdk.Server, settings *McpServerSettings, deps *McpEnclaveDependencies) http.HandlerFunc {
+// Wraps the mcp server in a stateless streamable http handler.
+// Each request is served the server its client is served: the listing-safe
+// server to a store's OAuth client on the allowlist, the other to everyone
+// else (listing_safe.go). The access token is verified before the server is
+// chosen, so the choice reads the token's client. A nil listing-safe server
+// serves everyone the other.
+func newMcpHandlerFuncFor(mcpServer *mcpsdk.Server, listingSafeServer *mcpsdk.Server, settings *McpServerSettings) http.HandlerFunc {
 	mcpHandler := mcpsdk.NewStreamableHTTPHandler(
 		func(req *http.Request) *mcpsdk.Server {
+			if listingSafeServer != nil && listingSafeContext(req.Context()) {
+				return listingSafeServer
+			}
 			return mcpServer
 		},
 		&mcpsdk.StreamableHTTPOptions{
@@ -126,7 +163,7 @@ func newMcpHandlerFuncWith(mcpServer *mcpsdk.Server, settings *McpServerSettings
 	// every mcp request must present an access token minted for this resource
 	// (IDP.md §10). The middleware emits the 401 and the WWW-Authenticate
 	// challenge that points a client at the authorization server.
-	authorizedHandler := requireAccessToken(withEnclaveHandoff(deps, mcpHandler), settings)
+	authorizedHandler := requireAccessToken(mcpHandler, settings)
 
 	return func(w http.ResponseWriter, r *http.Request) {
 		if settings.RequestBodyMaxByteCount < r.ContentLength {
@@ -153,8 +190,7 @@ func Routes() []*router.Route {
 }
 
 // The service's routes on the given enclave dependencies, under the default
-// settings: the plain front at /front (closed while G-MCP-front is), and the
-// handoff at the root.
+// settings.
 func RoutesWith(deps *McpEnclaveDependencies) []*router.Route {
 	return routesWith(DefaultMcpServerSettings(), deps)
 }
@@ -166,9 +202,7 @@ func routesWithSettings(settings *McpServerSettings) []*router.Route {
 
 // The routes of a server under settings, the enclave tools on deps.
 func routesWith(settings *McpServerSettings, deps *McpEnclaveDependencies) []*router.Route {
-	mcpHandlerFunc := newMcpHandlerFuncWith(newMcpServerWith(settings, deps), settings, deps)
-	plainFrontHandler := plainFrontHandlerFunc(settings, deps)
-
+	mcpHandlerFunc := newMcpHandlerFuncFor(newMcpServerWith(settings, deps, false), newMcpServerWith(settings, deps, true), settings)
 	metadataHandler := protectedResourceMetadataHandler(settings)
 
 	return []*router.Route{
@@ -178,7 +212,6 @@ func routesWith(settings *McpServerSettings, deps *McpEnclaveDependencies) []*ro
 		// authenticated catch-all
 		router.NewRoute("GET", "/\\.well-known/oauth-protected-resource", metadataHandler.ServeHTTP),
 		router.NewRoute("OPTIONS", "/\\.well-known/oauth-protected-resource", metadataHandler.ServeHTTP),
-		router.NewRoute("*", PlainFrontPath+"(/.*)?", plainFrontHandler),
 		router.NewRoute("*", ".*", mcpHandlerFunc),
 	}
 }
@@ -193,18 +226,5 @@ func HttpServerOptions() server.HttpServerOptions {
 		IdleTimeout:           5 * time.Minute,
 		ShutdownTimeout:       60 * time.Second,
 		KeepaliveDrainTimeout: 10 * time.Second,
-	}
-}
-
-// The plain front behind the access token check and the body limit.
-func plainFrontHandlerFunc(settings *McpServerSettings, deps *McpEnclaveDependencies) http.HandlerFunc {
-	authorizedHandler := requireAccessToken(newPlainFrontHandler(settings, deps), settings)
-	return func(w http.ResponseWriter, r *http.Request) {
-		if settings.RequestBodyMaxByteCount < r.ContentLength {
-			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
-			return
-		}
-		r.Body = http.MaxBytesReader(w, r.Body, settings.RequestBodyMaxByteCount)
-		authorizedHandler.ServeHTTP(w, r)
 	}
 }

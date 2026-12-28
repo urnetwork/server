@@ -2,8 +2,7 @@ package controller
 
 // Database tests of the 256 GiB pack (data_256gib, $0.75; data_256gib_test.go):
 // Gamma sells it, as a purchase and as the automatic top-up, and x402's grant
-// credits exactly 256 GiB. They read the environment's pro.yml, the one the
-// config release ships.
+// credits exactly 256 GiB. The packs are synthetic (dataPackTestSkus).
 //
 // Before this change Gamma sold only data_1tib and data_10tib, and the x402
 // catalog had no pack at $1 or less.
@@ -22,7 +21,8 @@ import (
 // gamma from the deposit, and its credit is exactly 256 GiB of data on the
 // account, not Pro.
 func TestGammaSellsThe256GibPack(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
+	dataPackTestInstall(t, dataPackTestSkus()...)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -75,7 +75,8 @@ func TestGammaSellsThe256GibPack(t *testing.T) {
 // The pack can be the account's automatic top-up item: when the data runs out,
 // the biller buys it, once, and credits exactly 256 GiB.
 func TestGammaTopsUpWithThe256GibPack(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
+	dataPackTestInstall(t, dataPackTestSkus()...)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
@@ -126,7 +127,8 @@ func TestGammaTopsUpWithThe256GibPack(t *testing.T) {
 // The x402 grant of the pack is exactly 256 GiB of data, for a data code's
 // year, and never Pro.
 func TestX402GrantsExactly256Gib(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
+	dataPackTestInstall(t, dataPackTestSkus()...)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		networkId := server.NewId()

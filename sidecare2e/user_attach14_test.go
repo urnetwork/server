@@ -119,7 +119,6 @@ func TestE2eUserAttach14(t *testing.T) {
 			}
 			return sidecar.NewSidecarOsBackend(directory)
 		}
-		settings.World.SidecarYamlLines = append(settings.World.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		closing.join(settings.World)
 		world := NewItBridgeWorld(t, settings)
 		defer world.world.Close()

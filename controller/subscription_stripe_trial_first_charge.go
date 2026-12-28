@@ -47,7 +47,6 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stripe/stripe-go/v85"
-	"github.com/stripe/stripe-go/v85/subscription"
 
 	"github.com/urnetwork/glog"
 
@@ -312,7 +311,6 @@ func stripeDunningCancelPermanentDecline(
 
 	cancelCtx, cancel := context.WithTimeout(ctx, settings.StripeReadTimeout)
 	defer cancel()
-	stripe.Key = stripeApiToken()
 	params := &stripe.SubscriptionCancelParams{
 		CancellationDetails: &stripe.SubscriptionCancelCancellationDetailsParams{
 			Comment: stripe.String(fmt.Sprintf(
@@ -323,7 +321,7 @@ func stripeDunningCancelPermanentDecline(
 	}
 	params.Context = cancelCtx
 	params.IdempotencyKey = stripe.String("trial-first-charge-permanent-decline-" + sub.Id)
-	if _, err := subscription.Cancel(sub.Id, params); err != nil {
+	if _, err := stripeClient().Subscriptions.Cancel(sub.Id, params); err != nil {
 		return "", fmt.Errorf("cancel subscription %s for the permanent decline of invoice %s: %w", sub.Id, invoice.Id, err)
 	}
 

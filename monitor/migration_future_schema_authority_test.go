@@ -71,7 +71,7 @@ func newPublishedMigrationsSignal() Signal {
 // Passing old predicates likewise cannot certify an unknown appended schema.
 func TestMigrationsForwardSchemaAuthorityBoundary(t *testing.T) {
 	head := server.MigrationCount()
-	known := server.RegisteredMigrationCount()
+	known := migrationCatalogAuthorityHead(migrationCurrentSuffixContracts())
 	if known < head {
 		// Every step of the pending tail owns a contract, so the linked head
 		// has a verdict of its own.

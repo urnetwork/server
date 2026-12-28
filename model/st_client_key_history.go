@@ -400,6 +400,16 @@ func stClientKeyNetworkMatches(registration startifact.ClientKeyRegistration, ne
 	return registration.IsV2() || registration.NetworkID == [16]byte(networkID)
 }
 
+// The client has no history to serve in the requested domain: it has no active
+// row (its network removed it, or it was deleted), no signed head there, or a
+// retired one. It is the client's own state, never a failed read, and the same
+// states in which GetClientPublicKey finds no signed key.
+var ErrStClientKeyHistoryNotServed = errors.New("client has no served signed key history in the domain")
+
+// The client's complete history is larger than the caller's allowance. A
+// history is never truncated to fit one.
+var ErrStClientKeyHistoryExceedsAllowance = errors.New("client-key history exceeds the caller's allowance")
+
 // Reads the exact requested policy segment from one repeatable-read snapshot.
 // Archived segments remain readable while the client is active; count/byte
 // admission never truncates an overlong or missing signed generation sequence.
@@ -433,20 +443,31 @@ func LoadStClientKeyHistory(ctx context.Context, domain protocol.ClientKeyHistor
 		var networkID server.Id
 		var storedDomain []byte
 		var v2Generation *int64
-		server.Raise(tx.QueryRow(ctx, `
+		headErr := tx.QueryRow(ctx, `
 			SELECT h.generation, h.retired, h.domain_hash, h.network_id, h.v2_generation
 			FROM st_client_key_head h JOIN network_client n ON n.client_id = h.client_id AND n.network_id = h.network_id AND n.active = true
 			WHERE h.client_id = $1 AND h.domain_hash = $2
-		`, clientID, domainHash[:]).Scan(&generation, &retired, &storedDomain, &networkID, &v2Generation))
+		`, clientID, domainHash[:]).Scan(&generation, &retired, &storedDomain, &networkID, &v2Generation)
+		if errors.Is(headErr, pgx.ErrNoRows) {
+			// still the missing row its callers have read it as
+			server.Raise(fmt.Errorf("%w: %w", ErrStClientKeyHistoryNotServed, headErr))
+		}
+		server.Raise(headErr)
+		if retired {
+			server.Raise(fmt.Errorf("%w: its head is retired", ErrStClientKeyHistoryNotServed))
+		}
 		// the first served generation
 		first := int64(1)
 		if v2Generation != nil {
 			first = *v2Generation
 		}
-		if retired || generation <= 0 || first <= 0 || generation < first || uint64(generation-first+1) > maximumRegistrations || !bytes.Equal(storedDomain, domainHash[:]) {
-			server.Raise(errors.New("client-key history head is retired, wrong-domain or exceeds its finite census"))
+		if generation <= 0 || first <= 0 || generation < first || !bytes.Equal(storedDomain, domainHash[:]) {
+			server.Raise(errors.New("client-key history head is wrong-domain or has no finite census"))
 		}
 		served := generation - first + 1
+		if uint64(served) > maximumRegistrations {
+			server.Raise(fmt.Errorf("%w: its registrations", ErrStClientKeyHistoryExceedsAllowance))
+		}
 		var count, lowest, last, storedBytes int64
 		// Cover row bytes, decoded/canonical copies, owned return buffers and
 		// per-record fixed control storage before the proportional SELECT. The
@@ -459,8 +480,11 @@ func LoadStClientKeyHistory(ctx context.Context, domain protocol.ClientKeyHistor
 				COALESCE(SUM(6 * octet_length(evidence) + 2 * octet_length(evidence_hash) + octet_length(registration_hash) + $2), 0)::bigint
 			FROM st_client_key_history WHERE client_id = $1 AND domain_hash = $3 AND generation >= $4
 		`, clientID, controlBytes, domainHash[:], first).Scan(&count, &lowest, &last, &storedBytes))
-		if count != served || lowest != first || last != generation || storedBytes <= 0 || uint64(storedBytes) > maximumBytes {
-			server.Raise(errors.New("client-key history census, continuity or bytes exceed the independent allowance"))
+		if count != served || lowest != first || last != generation || storedBytes <= 0 {
+			server.Raise(errors.New("client-key history census or continuity differs from its head"))
+		}
+		if uint64(storedBytes) > maximumBytes {
+			server.Raise(fmt.Errorf("%w: its bytes", ErrStClientKeyHistoryExceedsAllowance))
 		}
 		rows, err := tx.Query(ctx, `
 			SELECT generation, domain_hash, registration_hash, evidence_hash, evidence
@@ -483,7 +507,7 @@ func LoadStClientKeyHistory(ctx context.Context, domain protocol.ClientKeyHistor
 			server.Raise(err)
 			allowanceBytes += stClientKeyHistoryRecordAllowanceBytes(&record, registrationHash, controlBytes)
 			if uint64(allowanceBytes) > maximumBytes {
-				server.Raise(errors.New("client-key history census, continuity or bytes exceed the independent allowance"))
+				server.Raise(fmt.Errorf("%w: its decoded bytes", ErrStClientKeyHistoryExceedsAllowance))
 			}
 			if rowGeneration != first+int64(len(result)) || !bytes.Equal(rowDomain, domainHash[:]) || record.Registration.Generation != uint64(rowGeneration) || record.Registration.Domain != domain || record.Registration.ClientID != [16]byte(clientID) || !stClientKeyNetworkMatches(record.Registration, networkID) {
 				server.Raise(errors.New("client-key history row differs from its exact signed census"))

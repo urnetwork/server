@@ -8,8 +8,7 @@
 // it refuses to run where the env's vault holds no such file, since the pool would then fall back to the platform's
 // pg.yml. server.ApplySearchSignerDbMigrations refuses a database that holds server's migration_audit as well, so a
 // role file that names the platform's database applies nothing either. The operator names the env twice, as the
-// compute commands ask: <env> must be the one WARP_ENV names. A binary that does not link MG-S1, which every release
-// build is until M13's Gn-out registers it, refuses. --check says the database's version and the head and applies
+// compute commands ask: <env> must be the one WARP_ENV names. --check says the database's version and the head and applies
 // nothing. The signer's block stays unready until its database is at the head.
 
 package main
@@ -104,28 +103,8 @@ func runSearchSignerMigrateWithSettings(args []string, settings *searchSignerMig
 		return sidecarctlUsageErrorf("searchsigner migrate takes one env")
 	}
 	env := positionals[0]
-	processEnv, err := settings.processEnv()
-	if err != nil {
+	if err := settings.enter(env); err != nil {
 		return err
-	}
-	if env != processEnv {
-		return fmt.Errorf("the env named, %s, is not the one WARP_ENV names, %s: nothing was changed", env, processEnv)
-	}
-	if service, ok := settings.lookupEnv("WARP_SERVICE"); ok && service != "" && service != searchSignerMigrateService {
-		return fmt.Errorf("WARP_SERVICE is %s, and MG-S1 is applied as the signer's own service, %s, whose role names its database", service, searchSignerMigrateService)
-	}
-	if err := settings.setEnv("WARP_SERVICE", searchSignerMigrateService); err != nil {
-		return err
-	}
-	held, err := settings.roleFileHeld()
-	if err != nil {
-		return err
-	}
-	if !held {
-		return fmt.Errorf("the vault holds no %s, so the pool would connect with the platform's pg.yml, and MG-S1 belongs to the signer's own database: nothing was changed", searchSignerMigrateRoleFileName)
-	}
-	if !settings.linked() {
-		return errors.New("this binary links no MG-S1: it is pending under sidecar_pending (local and canary builds) until M13's Gn-out registers it")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), settings.timeout)
 	defer cancel()
@@ -145,4 +124,34 @@ func runSearchSignerMigrateWithSettings(args []string, settings *searchSignerMig
 		fmt.Fprintf(out, "MG-S1 in %s's signer database: version %d to %d of %d\n", env, before, after, settings.head())
 		return nil
 	})
+}
+
+// Enters env's signer database for a command: refuses, with nothing read or written, an env that isn't WARP_ENV's,
+// another service's run, a vault without the signer's own role file, whose pool would reach the platform's database, and
+// a binary without MG-S1.
+func (self *searchSignerMigrateCommandSettings) enter(env string) error {
+	processEnv, err := self.processEnv()
+	if err != nil {
+		return err
+	}
+	if env != processEnv {
+		return fmt.Errorf("the env named, %s, is not the one WARP_ENV names, %s: nothing was changed", env, processEnv)
+	}
+	if service, ok := self.lookupEnv("WARP_SERVICE"); ok && service != "" && service != searchSignerMigrateService {
+		return fmt.Errorf("WARP_SERVICE is %s, and the signer's database is reached as its own service, %s, whose role names it", service, searchSignerMigrateService)
+	}
+	if err := self.setEnv("WARP_SERVICE", searchSignerMigrateService); err != nil {
+		return err
+	}
+	held, err := self.roleFileHeld()
+	if err != nil {
+		return err
+	}
+	if !held {
+		return fmt.Errorf("the vault holds no %s, so the pool would connect with the platform's pg.yml and not reach the signer's own database: nothing was changed", searchSignerMigrateRoleFileName)
+	}
+	if !self.linked() {
+		return errors.New("this binary links no MG-S1")
+	}
+	return nil
 }

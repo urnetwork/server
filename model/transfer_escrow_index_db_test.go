@@ -130,6 +130,16 @@ func TestTransferEscrowIndexesAllUsed(t *testing.T) {
 		`, dayStartMs, escrowIndexTestBalances, escrowIndexTestUnsettledEvery, escrowIndexTestBalances*escrowIndexTestEscrowsPerBalance))
 		server.RaisePgResult(conn.Exec(ctx, `ANALYZE public.`+leaf))
 
+		// a migrated database has no full index (the index diet's record of
+		// the operator's drop, server.IndexDietEscrowBalanceIndexDrop); build
+		// it as Main had it, then drop it the way the operator did on Main
+		var exists bool
+		server.Raise(conn.QueryRow(ctx, `SELECT to_regclass('public.'||$1) IS NOT NULL`, server.TransferEscrowBalanceContractIndex).Scan(&exists))
+		if exists {
+			t.Fatalf("%s exists after every migration", server.TransferEscrowBalanceContractIndex)
+		}
+		server.RaisePgResult(conn.Exec(ctx, `CREATE INDEX `+server.TransferEscrowBalanceContractIndex+` ON transfer_escrow (balance_id, contract_id)`))
+
 		dropSettings := server.DefaultContractParentIndexDropSettings()
 		dropSettings.RetryInterval = 0
 		dropSettings.LockWait = 2 * time.Second
@@ -219,10 +229,7 @@ func TestTransferEscrowIndexesAllUsed(t *testing.T) {
 			{
 				// subscription_transfer_debit.go, the debit journal's repair
 				name: "settle (debit journal)",
-				sql: `UPDATE transfer_escrow AS escrow
-					SET settled=true,settle_time=COALESCE(escrow.settle_time,clock_timestamp() AT TIME ZONE 'UTC'),payout_byte_count=entry.amount
-					FROM unnest($2::uuid[],$3::bigint[]) AS entry(contract_id,amount)
-					WHERE escrow.balance_id=$1 AND escrow.contract_id=entry.contract_id AND escrow.redis_reserved AND NOT escrow.settled`,
+				sql:  renderContractIdDays(transferDebitSettleEscrowsSql, contractId),
 				args: []any{balanceId, []server.Id{contractId}, []int64{0}},
 			},
 			{

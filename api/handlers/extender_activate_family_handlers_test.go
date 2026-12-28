@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -54,6 +55,32 @@ func installExtenderActivateTestConfig(t testing.TB) {
 	})
 }
 
+// An activation of a generated extender key that offers tcp on a port nothing
+// is bound to, so a probe that does run is refused at once.
+func newExtenderActivateTestBody(t testing.TB) string {
+	t.Helper()
+	publicKey, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newExtenderActivateTestKeyBody(t, hex.EncodeToString(publicKey))
+}
+
+func newExtenderActivateTestKeyBody(t testing.TB, publicKeyHex string) string {
+	t.Helper()
+	closedListener, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedPort := closedListener.Addr().(*net.TCPAddr).Port
+	closedListener.Close()
+	return fmt.Sprintf(
+		`{"public_key_hex":%q,"tcp_port":%d,"carriers":["tcp"]}`,
+		publicKeyHex,
+		closedPort,
+	)
+}
+
 // The budget attempts recorded under one id, over every action.
 func extenderActivateTestAttemptCount(ctx context.Context, id server.Id) int {
 	count := 0
@@ -88,19 +115,7 @@ func TestExtenderActivateRefusesAPostThatArrivedOnTheOtherFamily(t *testing.T) {
 		ctx := context.Background()
 		installExtenderActivateTestConfig(t)
 
-		// a tcp port nothing is bound to, so a probe that does run is refused
-		// at once
-		closedListener, err := net.Listen("tcp", ":0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		closedPort := closedListener.Addr().(*net.TCPAddr).Port
-		closedListener.Close()
-		body := fmt.Sprintf(
-			`{"public_key_hex":%q,"tcp_port":%d,"carriers":["tcp"]}`,
-			hex.EncodeToString(make([]byte, ed25519.PublicKeySize)),
-			closedPort,
-		)
+		body := newExtenderActivateTestBody(t)
 
 		cases := []struct {
 			host        string

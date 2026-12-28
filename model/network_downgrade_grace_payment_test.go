@@ -178,7 +178,7 @@ func TestDowngradeGracePaymentListsTheNetworkInTheGatesHeadsAtOnce(t *testing.T)
 		ctx := t.Context()
 		testingGraceSettings(t)
 		t.Cleanup(testingSetTeamProConfig())
-		t.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true}))
+		t.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{MoveHome: true}))
 		payments := testingGracePayments()
 		// a Team's iteration runs under the rules before entry 23, the only ones under which a fallen Team takes a grace
 		// (network_storage_plan_model_test.go holds that none starts under them); restored at the end whatever happens
@@ -240,7 +240,7 @@ func TestDowngradeGracePaymentClearsGraceAfterDeletionWasQueued(t *testing.T) {
 		ctx := t.Context()
 		testingGraceSettings(t)
 		t.Cleanup(testingSetTeamProConfig())
-		t.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true}))
+		t.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{MoveHome: true}))
 		payments := testingGracePayments()
 		// a Team's iteration runs under the rules before entry 23, as above
 		t.Cleanup(Testing_SetNetworkStoragePlanRules(true))
@@ -309,7 +309,7 @@ func TestDowngradeGraceEndsWhenAWindowOpensWithNoWrite(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		testingGraceSettings(t)
-		t.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true}))
+		t.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{MoveHome: true}))
 		t.Cleanup(Testing_SetNetworkLogHasGenesis(func(ctx context.Context, networkId server.Id) (bool, error) { return true, nil }))
 		for _, storedByteCount := range []int64{4096, 0} {
 			networkId, deps := testingGraceNetworkToRepay(t, ctx, testingGracePayments()[0])
@@ -340,13 +340,10 @@ func TestDowngradeGraceEndsWhenAWindowOpensWithNoWrite(t *testing.T) {
 			step := testingGraceStep(ctx, server.NowUtc(), networkId, deps)
 			connect.AssertEqual(t, step.cleared, 1)
 			row = testingGraceRow(t, ctx, networkId)
-			if 0 < storedByteCount {
-				// what is still hosted gets the plan change's own window, none of the fall's warnings counting for it
-				if row.kind != NetworkDowngradeGraceKindChange || row.endTime == nil || row.warnedLeadDays != nil {
-					t.Fatalf("Pro with hosted bytes: %s", testingGraceRowText(row))
-				}
-			} else if row.kind != "" || row.endTime != nil || row.warnedLeadDays != nil {
-				t.Fatalf("Pro with nothing hosted keeps the fall's grace: %s", testingGraceRowText(row))
+			// what is left here, api's copy of its log with no hosted bytes beside it too, gets the plan change's own window,
+			// none of the fall's warnings counting for it
+			if row.kind != NetworkDowngradeGraceKindChange || row.endTime == nil || row.warnedLeadDays != nil {
+				t.Fatalf("Pro with %d hosted bytes: %s", storedByteCount, testingGraceRowText(row))
 			}
 			local, inGrace, err := NetworkLogLocal(ctx, networkId)
 			if err != nil || !local || !inGrace {
@@ -365,7 +362,7 @@ func TestDowngradeGracePaymentSerializesWithTheFirstGrace(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		testingGraceSettings(t)
-		t.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true}))
+		t.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{MoveHome: true}))
 		payment := testingGracePayments()[0]
 		for _, hasQuotaRow := range []bool{false, true} {
 			networkId, fall := testingFallenNetwork(t, ctx)

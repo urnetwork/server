@@ -81,6 +81,30 @@ func serveStubbed(route *router.Route, authorization string, edit func(r *http.R
 	return w, reached
 }
 
+// Sends one request to the route behind its gates, whose handler signs the caller
+// in as every handler does, and tells how that ended in authErr, which stays nil
+// where a gate answered.
+func serveStubbedSignIn(route *router.Route, authorization string, authErr *error) *httptest.ResponseRecorder {
+	stubbed := router.Testing_WithHandler(route, func(w http.ResponseWriter, r *http.Request) {
+		clientSession, err := session.NewClientSessionFromRequest(r)
+		if err != nil {
+			*authErr = err
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		defer clientSession.Cancel()
+		*authErr = clientSession.Auth(r)
+		if *authErr != nil {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	return serveRouteAccess(router.NewRouter(ctx, []*router.Route{stubbed}), route.Method(), routeAccessTestPath(route.Pattern()), authorization)
+}
+
 // the 27 app admin and 10 own client payout routes (§7.4)
 func clientAdminRoutes() []*router.Route {
 	routes := []*router.Route{}
@@ -196,10 +220,16 @@ var sidecarAllowlist = []string{
 	"POST /connect/control",
 	// §5.15's (CORE-M1-06)
 	"POST /sidecar/bind",
+	"POST /sidecar/let-in",
 	"POST /sidecar/cloud-invite",
+	"POST /sidecar/enclave-invite",
 	"GET /sidecar/identity/([^/]+)",
 	"GET /sidecar/identity",
 	"GET /sidecar/signing-key/([^/]+)",
+	// §7.5's proof of an invited person's first device
+	"POST /network/member-invite-join",
+	// and what `ur`'s daemon reads of the proofs for its member's invites
+	"GET /network/member-invite-joins",
 	// §8.9's (ACL-M2-12)
 	"POST /acl/ack",
 	// §8.11's invites (ACL-M6-03)
@@ -212,7 +242,7 @@ var sidecarAllowlist = []string{
 	"POST /mail/records/check",
 	"POST /mail/records/repair",
 	"POST /mail/enable",
-	"POST /mail/disable",
+	"POST /mail/burned",
 	"GET /mail/status",
 	// §14.14's Client routes (SMTP-M9-19)
 	"POST /smtp/dkim-keys",
@@ -242,10 +272,18 @@ var sidecarAllowlist = []string{
 	"GET /sidecar/label",
 	// §7.6's SCIM queue for the indexer ServiceSettings.scim_signer names (QD-829)
 	"GET /sidecar/scim-changes",
+	// §7.6's groups at the sign-in provider, for the devices that act on them
+	"GET /sidecar/directory-groups",
 	// §18.7's wake token (SDK-M8-09)
 	"POST /sidecar/push-token",
 	// §6.16's summons (PROTO-M8-02)
 	"POST /sidecar/wake",
+	// a member's own devices that wait to be let in (decision 1232)
+	"GET /sidecar/waiting",
+	// and refusing one that waits (D-UI-69)
+	"POST /sidecar/waiting-refuse",
+	// and what a removal would sign out (decision 1592)
+	"POST /sidecar/removal-preview",
 	// §6.8's Local stores: a store holder's hints (D-PROTO-24)
 	"POST /sidecar/hint",
 	// §18.8's unload beacon (TEAM-M1-10)
@@ -256,6 +294,8 @@ var sidecarAllowlist = []string{
 	"GET /network/bridge/share/([^/]+)",
 	"PUT /network/bridge/share/([^/]+)",
 	"DELETE /network/bridge/share/([^/]+)",
+	"PUT /network/bridge/share/([^/]+)/statement",
+	"GET /network/bridge/shares",
 	// §7.9's authorization log (TEAM-M2-13)
 	"POST /network/config/delta",
 	"POST /network/config/projection",
@@ -264,6 +304,9 @@ var sidecarAllowlist = []string{
 	"POST /network/config/reseed",
 	// §7.9's upgrade and renewal: a local store's log handed to api (owner decision 816)
 	"POST /network/config/adopt",
+	// a device's storage on its way to our servers (owner decision 1322)
+	"POST /network/storage/move",
+	"GET /network/storage/move",
 	// §7.9's downgrade: the hosted log stopped for the store that takes it over
 	"POST /network/config/release",
 	// DESIGN-COMPUTE §14.3's api/compute routes (CSRV-M12-04)
@@ -296,6 +339,7 @@ var sidecarRouteFamilies = []string{
 	"/network/config/",
 	"/network/enroll",
 	"/network/bridge/share/",
+	"/network/bridge/shares",
 	"/acl/",
 	"/approval/cancel",
 	"/tls/",
@@ -314,6 +358,8 @@ var sidecarRouteFamilies = []string{
 var sidecarRouteFamilyRefusals = []string{
 	"GET /sidecar/availability",
 	"POST /smtp/appeal",
+	"POST /mail/disable",
+	"POST /mail/enable-again",
 	"POST /mail/direct-mx",
 	"DELETE /mail/direct-mx",
 	"POST /compute/paygo",
@@ -563,7 +609,7 @@ func TestAnUnclassifiedRouteRefusesAStrictExpToken(t *testing.T) {
 	}
 }
 
-// Renewal, child minting and cloud invites require proof at the gate.
+// Renewal, child minting and both invites require proof at the gate.
 // The exchange checks its own (oauth/exchange.go).
 func TestStrictExpProofRoutes(t *testing.T) {
 	for _, route := range Routes() {
@@ -575,7 +621,7 @@ func TestStrictExpProofRoutes(t *testing.T) {
 			t.Errorf("%s wants a proof and is off the allowlist", key)
 		}
 	}
-	for _, key := range []string{"GET /auth/refresh", "POST /network/auth-client", "POST /sidecar/cloud-invite"} {
+	for _, key := range []string{"GET /auth/refresh", "POST /network/auth-client", "POST /sidecar/cloud-invite", "POST /sidecar/enclave-invite"} {
 		if !strictExpProofRoutes[key] {
 			t.Errorf("%s wants no proof", key)
 		}
@@ -657,7 +703,7 @@ func TestACopiedStrictExpTokenFailsWithoutItsKey(t *testing.T) {
 		authorization := "Bearer " + self.tokens.strictToken
 
 		routes := proofRoutes()
-		if len(routes) != 3 {
+		if len(routes) != 4 {
 			t.Fatalf("the proof routes = %d", len(routes))
 		}
 		for _, route := range routes {

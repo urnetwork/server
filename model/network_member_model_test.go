@@ -123,8 +123,8 @@ func TestReinviteGetsANewMemberId(t *testing.T) {
 	})
 }
 
-// The server holds a member's user, email and role, its JIT state and its
-// reauthentication deadline, and nothing of groups, tags, device names or
+// The server holds a member's user, email, role and rights, its JIT state, its
+// wait for a seat and its reauthentication deadline, and nothing of groups, tags, device names or
 // admissions, which live in the config repo (Q-TEAM-7, owner decision 46).
 func TestNetworkMemberHoldsOnlyUsersEmailsAndRoles(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -145,11 +145,7 @@ func TestNetworkMemberHoldsOnlyUsersEmailsAndRoles(t *testing.T) {
 				}
 			})
 		})
-		want := []string{"email", "invited_role", "member_id", "network_id", "pending", "reauth_deadline", "role", "user_id"}
-		if server.SidecarInviteJoinLinked() {
-			// the id of the invite the member came by, and nothing the invite says
-			want = slices.Insert(want, 1, "invite_id")
-		}
+		want := []string{"email", "invited_role", "member_id", "network_id", "pending", "reauth_deadline", "removal_wait_time", "rights", "role", "seat_wait_pending", "seat_wait_time", "suspend_time", "user_id"}
 		if !slices.Equal(columns, want) {
 			t.Fatalf("network_member holds %v, want %v", columns, want)
 		}

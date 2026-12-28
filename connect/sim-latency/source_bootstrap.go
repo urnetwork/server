@@ -75,6 +75,16 @@ func runBootstrapSource(opts docopt.Opts) {
 	if !optBool(opts, "--enable-automation") {
 		fatalf("bootstrap requires explicit automation enablement")
 	}
+	ctx, cancel := signalContext()
+	defer cancel()
+	// Opening a season is a round release, refused before any setting is read.
+	releaseRoot, err := roundReleaseRepositoriesRoot(opts)
+	if err != nil {
+		fatalf("bootstrap round release: %s", err)
+	}
+	if err := requireRoundReleaseReady(ctx, filepath.Join(releaseRoot, "server"), competitionRoundPreparationOpen); err != nil {
+		fatalf("bootstrap round release: %s", err)
+	}
 	settings, store, err := loadCompetitionControl()
 	if err != nil {
 		fatalf("baseline settings: %s", err)
@@ -86,8 +96,6 @@ func runBootstrapSource(opts docopt.Opts) {
 	if !sourceGitShaPattern.MatchString(manifestCommit) {
 		fatalf("bootstrap requires an exact --manifest-commit")
 	}
-	ctx, cancel := signalContext()
-	defer cancel()
 	lease, err := store.AcquireAutomationLease(ctx, settings, optString(opts, "--owner-id", ""), 5*time.Minute)
 	if err != nil {
 		fatalf("bootstrap lease: %s", err)

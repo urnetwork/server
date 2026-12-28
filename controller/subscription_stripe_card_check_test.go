@@ -15,7 +15,6 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/stripe/stripe-go/v85"
-	"github.com/stripe/stripe-go/v85/subscription"
 
 	"github.com/urnetwork/server"
 )
@@ -273,7 +272,7 @@ func TestStripeSubscriptionCardOwnCardForTheSheet(t *testing.T) {
 		t.Helper()
 		params := &stripe.SubscriptionParams{}
 		params.AddExpand("default_payment_method")
-		sub, err := subscription.Get("sub_sheet", params)
+		sub, err := stripeClient().Subscriptions.Get("sub_sheet", params)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -306,11 +305,11 @@ func TestStripeRefuseTrialCardCountsOnce(t *testing.T) {
 	params := &stripe.SubscriptionParams{}
 	params.AddExpand("default_payment_method")
 	// both read the subscription before either refuses
-	first, err := subscription.Get("sub_twice", params)
+	first, err := stripeClient().Subscriptions.Get("sub_twice", params)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := subscription.Get("sub_twice", params)
+	second, err := stripeClient().Subscriptions.Get("sub_twice", params)
 	if err != nil {
 		t.Fatal(err)
 	}

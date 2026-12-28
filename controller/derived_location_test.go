@@ -128,9 +128,11 @@ func testDerivedRow(nodeKind int, nodeId server.Id, location *model.Location) *m
 }
 
 // A client with a derived location is published there, ahead of a fresh
-// city-confident probe, and the mmdb lookup is stored beside it as the genesis
-// the next derivation anchors to. The probe's flags still apply: they describe
-// the egress, not a location.
+// city-confident probe in the same country, and the mmdb lookup is stored
+// beside it as the genesis the next derivation anchors to. The derived place
+// crosses the lookup's country, which the probe's agreement allows
+// (derivedLocationRefusal). The probe's flags still apply: they describe the
+// egress, not a location.
 func TestSetConnectionLocationPrefersTheDerivedLocation(t *testing.T) {
 	requireGeoLite2Database(t)
 
@@ -146,7 +148,7 @@ func TestSetConnectionLocationPrefersTheDerivedLocation(t *testing.T) {
 		model.CreateLocation(ctx, mmdbLocation)
 
 		tokyo := testDerivedCity(ctx, "Tokyo", "Tokyo", "Japan", "jp")
-		sydney := testDerivedCity(ctx, "Sydney", "New South Wales", "Australia", "au")
+		osaka := testDerivedCity(ctx, "Osaka", "Osaka", "Japan", "jp")
 
 		clientId, connectionId := testDerivedConnection(t, ctx, clientIp)
 		model.ReplaceDerivedLocations(ctx, []*model.DerivedLocation{
@@ -154,8 +156,8 @@ func TestSetConnectionLocationPrefersTheDerivedLocation(t *testing.T) {
 		})
 		model.SetProviderEgressLocation(ctx, &model.ProviderEgressLocation{
 			ClientId:      clientId,
-			LocationId:    sydney.LocationId,
-			CountryCode:   "au",
+			LocationId:    osaka.LocationId,
+			CountryCode:   "jp",
 			CityConfident: true,
 			Hosting:       true,
 			ObservedAt:    server.NowUtc(),
@@ -180,7 +182,7 @@ func TestSetConnectionLocationPrefersTheDerivedLocation(t *testing.T) {
 		model.ReplaceDerivedLocations(ctx, nil)
 		connect.AssertEqual(t, SetConnectionLocation(ctx, connectionId, clientIp), nil)
 		stored = readTestConnectionLocation(t, ctx, connectionId)
-		connect.AssertEqual(t, stored.cityLocationId, sydney.CityLocationId)
+		connect.AssertEqual(t, stored.cityLocationId, osaka.CityLocationId)
 		if stored.genesisLocationId != nil || stored.accuracyKm != nil {
 			t.Fatalf("the probed location stored a genesis %v, radius %v", stored.genesisLocationId, stored.accuracyKm)
 		}
@@ -345,7 +347,8 @@ func TestExtenderActivateSignsTheDerivedCountry(t *testing.T) {
 
 // The derived-location gauges: the published rows by kind and crossing, from
 // the table, and the last derivation, from its record, with the capacity the
-// planner projects for the next against its budget.
+// planner projects for the next against its budget and the providers its
+// light-speed check flagged.
 func TestStatsRefreshPublishesTheDerivedLocations(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -371,6 +374,26 @@ func TestStatsRefreshPublishesTheDerivedLocations(t *testing.T) {
 			ProjectedBytes:    190 * 1024 * 1024,
 			MaxSolveSeconds:   600,
 			MaxSolveBytes:     8 * 1024 * 1024 * 1024,
+			LightBoundFlagged: 4,
+			LightBoundFalsified: []model.DeriveLightBoundCount{
+				{Listed: "bd", Closest: "us", Count: 3},
+				{Listed: model.DeriveLightBoundOtherLabel, Closest: model.DeriveLightBoundOtherLabel, Count: 1},
+			},
+			CountryCheckTested:           100,
+			CountryCheckMeasured:         63,
+			CountryCheckAgreed:           53,
+			CountryCheckUnexplained:      3,
+			CountryCheckMoved:            5,
+			CountryCheckDropped:          2,
+			CountryCheckMovedConfirmed:   4,
+			CountryCheckDroppedConfirmed: 1,
+			CountryCheckExtenders:        30,
+			CountryCheckProvenExtenders:  12,
+			CountryCheckHeld:             true,
+			CountryCheckDisagreements: []model.DeriveCountryCount{
+				{Listed: "bd", Measured: "us", Count: 5},
+				{Listed: "bd", Measured: model.DeriveCountryNoneLabel, Count: 2},
+			},
 		})
 
 		statsRefreshDerivedLocations(ctx)
@@ -390,6 +413,21 @@ func TestStatsRefreshPublishesTheDerivedLocations(t *testing.T) {
 			connect.AssertEqual(t, testutil.ToFloat64(statsDeriveSolveBytesGauge.gauge.WithLabelValues(at)), want)
 		}
 		connect.AssertEqual(t, testStatsGaugeValue(t, statsDeriveIngestSecondsGauge), 1.25)
+		// the light-speed flags by the pairs the run named, and no others
+		if count := testutil.CollectAndCount(statsDeriveLightBoundFalsifiedGauge.gauge, "urnetwork_stats_derive_light_bound_falsified"); count != 2 {
+			t.Fatalf("derive_light_bound_falsified series = %d, want 2", count)
+		}
+		connect.AssertEqual(t, testutil.ToFloat64(statsDeriveLightBoundFalsifiedGauge.gauge.WithLabelValues("bd", "us")), 3.0)
+		connect.AssertEqual(t, testutil.ToFloat64(statsDeriveLightBoundFalsifiedGauge.gauge.WithLabelValues("other", "other")), 1.0)
+		// the country check's counts
+		for verdict, want := range map[string]float64{"agrees": 53, "moved": 5, "dropped": 2, "moved_confirmed": 4, "dropped_confirmed": 1, "unexplained": 3, "unmeasured": 37} {
+			connect.AssertEqual(t, testutil.ToFloat64(statsDeriveCountryCheckProvidersGauge.gauge.WithLabelValues(verdict)), want)
+		}
+		connect.AssertEqual(t, testutil.ToFloat64(statsDeriveCountryCheckDisagreementsGauge.gauge.WithLabelValues("bd", "us")), 5.0)
+		connect.AssertEqual(t, testutil.ToFloat64(statsDeriveCountryCheckDisagreementsGauge.gauge.WithLabelValues("bd", "none")), 2.0)
+		connect.AssertEqual(t, testutil.ToFloat64(statsDeriveCountryCheckExtendersGauge.gauge.WithLabelValues("proven")), 12.0)
+		connect.AssertEqual(t, testutil.ToFloat64(statsDeriveCountryCheckExtendersGauge.gauge.WithLabelValues("unproven")), 18.0)
+		connect.AssertEqual(t, testStatsGaugeValue(t, statsDeriveCountryCheckHeldGauge), 1.0)
 
 		// the sweep empties the table: the kinds read zero rather than
 		// disappearing

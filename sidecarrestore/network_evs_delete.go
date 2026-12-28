@@ -23,7 +23,6 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/evsservice"
 	"github.com/urnetwork/sidecar/gkmservice"
-	sidecarmodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 
 	"github.com/urnetwork/server"
@@ -165,21 +164,68 @@ type RepoShredMove struct {
 // rereading repo/ on each try, and answers repo/ as it then stands. A repo in any other state is answered as read,
 // unchanged.
 func MoveRepoToShreddingUnsigned(ctx context.Context, move *RepoShredMove, read *EvsRepoRead, networkId server.Id, repoId sidecar.Id, deletionId sidecar.Id, at time.Time) (*EvsRepoRead, error) {
-	for attempt := 0; read.Movable(); attempt += 1 {
+	return writeRepoUnsigned(ctx, move, read, networkId, repoId, func(read *EvsRepoRead) (*protocol.EvsRepoObject, error) {
+		if !read.Movable() {
+			return nil, nil
+		}
+		return shreddingUnsigned(read, deletionId, at)
+	})
+}
+
+// Moves the repo read found, one of networkId, which is gone, to shredding{the network's one deletion, at}, as
+// MoveRepoToShreddingUnsigned does, but from every state it may have been left open in: a create, a move, a merge or a
+// whole move nobody is left to finish (sidecar.EvsRepoShreddingOfGoneNetwork, a step evs refuses). Only for a network
+// whose deletion is on record. A repo that names no network and is not active or deleted is answered as read.
+func MoveGoneNetworkRepoToShredding(ctx context.Context, move *RepoShredMove, read *EvsRepoRead, networkId server.Id, repoId sidecar.Id, at time.Time) (*EvsRepoRead, error) {
+	return writeRepoUnsigned(ctx, move, read, networkId, repoId, func(read *EvsRepoRead) (*protocol.EvsRepoObject, error) {
+		if read.Movable() {
+			return shreddingUnsigned(read, model.DeletedNetworkDeletionId(networkId), at)
+		}
+		if read.Object == nil {
+			return nil, nil
+		}
+		// not held to read.Left, which names every open state: the step takes those, and refuses another network's repo
+		next, err := sidecar.EvsRepoShreddingOfGoneNetwork(read.Object, sidecar.Id(networkId), at)
+		if errors.Is(err, sidecar.ErrEvsRepoTransition) {
+			// shredding or gone already, or a state this build cannot end: the caller judges what stands
+			return nil, nil
+		}
+		return next, err
+	})
+}
+
+// What an active or deleted repo becomes under deletionId, held to the state machine.
+func shreddingUnsigned(read *EvsRepoRead, deletionId sidecar.Id, at time.Time) (*protocol.EvsRepoObject, error) {
+	next := proto.Clone(read.Object).(*protocol.EvsRepoObject)
+	next.State = protocol.EvsRepoState_EVS_REPO_SHREDDING
+	next.DeletionId = deletionId.Bytes()
+	// shredding names no signer: nothing was signed for this deletion
+	next.StateSigner = nil
+	// only an active repo carries the receipt of the merge that brought it, as evs's own transitions have it
+	next.MigrationActivationReceipt = nil
+	// the shred's first step waits from it
+	next.StateMs = at.UnixMilli()
+	if err := sidecar.CheckEvsRepoTransition(read.Object, next); err != nil {
+		return nil, err
+	}
+	return next, nil
+}
+
+// Writes what decide makes of the repo read found, by If-Match, rereading repo/ and deciding again while another write
+// came first, and answers repo/ as it then stands. A decision of nil changes nothing.
+func writeRepoUnsigned(ctx context.Context, move *RepoShredMove, read *EvsRepoRead, networkId server.Id, repoId sidecar.Id, decide func(read *EvsRepoRead) (*protocol.EvsRepoObject, error)) (*EvsRepoRead, error) {
+	for attempt := 0; ; attempt += 1 {
+		next, err := decide(read)
+		if err != nil {
+			return nil, err
+		}
+		if next == nil {
+			return read, nil
+		}
 		if move.BeforeWrite != nil {
 			if err := move.BeforeWrite(ctx, read); err != nil {
 				return nil, err
 			}
-		}
-		next := proto.Clone(read.Object).(*protocol.EvsRepoObject)
-		next.State = protocol.EvsRepoState_EVS_REPO_SHREDDING
-		next.DeletionId = deletionId.Bytes()
-		// shredding names no signer: nothing was signed for this deletion
-		next.StateSigner = nil
-		// the shred's first step waits from it
-		next.StateMs = at.UnixMilli()
-		if err := sidecar.CheckEvsRepoTransition(read.Object, next); err != nil {
-			return nil, err
 		}
 		nextBytes, err := sidecar.MarshalEvsRepoObject(next)
 		if err != nil {
@@ -212,7 +258,6 @@ func MoveRepoToShreddingUnsigned(ctx context.Context, move *RepoShredMove, read 
 			return nil, err
 		}
 	}
-	return read, nil
 }
 
 // How DeleteFirstClusterPrefix deletes.
@@ -275,20 +320,25 @@ func DeleteFirstClusterPrefix(ctx context.Context, how *PrefixDelete, cluster si
 //	cluster  one chain per metadata cluster, its args the cluster, once-keyed quota.downgrade_grace_delete.<cluster_id>.
 //	         A run walks the due networks, earliest end first (model.ListDowngradeGraceDeleteDue), reading each one's
 //	         repos (model.DowngradeGraceRepoIds: the worker sequencer's RestoreRepoIds, held to the head row;
-//	         placement from place/, state from repo/). The first that still has work on the cluster holds its slot,
-//	         and the run goes no further: each of its active or deleted repos there moves to shredding{the deletion
-//	         id} by If-Match with no signer, the tier, the grace and the head row read again before each move
-//	         (model.CheckDowngradeGraceDeleteDue), so a payment, a new fall or a log that moved mid-run keeps every
+//	         placement from place/, state from repo/). A grace takes no repo: the network brought its storage home, and
+//	         one of its repos that is not moved away, on whichever cluster, is one that its own store has not proven
+//	         yet, so the run passes the whole network, says so, and keeps its log however long that lasts
+//	         (repoLeftHome; owner decision 1585). The deletion after a plan's end (below) does take them: the first
+//	         network that still has work on the cluster holds its slot, and the run goes no further: each of its active
+//	         or deleted repos there moves to shredding{the deletion id} by If-Match with no signer, all that makes it
+//	         due read again before each move, so a payment or a log that moved mid-run keeps every
 //	         repo not yet moved, and each one's evs.shred is queued, again on every run until it ends, so a kill
-//	         between a move and its queue loses nothing. A repo keying, moving or arriving (a create's or a
-//	         migration's) is never shredded: the slot waits for its outcome until MigrationWaitMax past the grace's
-//	         end, then goes on to the next network, the repo and its network's log kept and said in the log on every
-//	         run until the outcome lets a chain take it. The slot frees once every repo of the network there is
-//	         shredded, moved away (a tombstone that holds no content, QD-1559) or held at the shred's step 4:
-//	         shredding under a hold that covers it, its slot/ keys gone. A network a run passes with nothing left on
-//	         any cluster ends: the objects stage queued, then model.FinishDowngradeGraceDelete (the head copied into
-//	         the holds that cover the network, then deleted; the grace and its warnings cleared; the hosted count
-//	         zeroed)
+//	         between a move and its queue loses nothing. A repo keying (a create's) is never shredded: the slot waits
+//	         for its outcome until MigrationWaitMax past the day, then goes on to the next network, the repo kept and
+//	         said in the log on every run until the outcome lets a chain take it. The slot frees once every repo of the
+//	         network there is shredded, moved away, or held at the shred's step 4: shredding or being freed under a hold that covers
+//	         it, its slot/ keys gone. A shred that has not ended ShredWaitMax after it began, as one that gkm refuses
+//	         for good, frees the slot too, its network's log kept and said in the log on every run. A repo moved away
+//	         with an object of it left here never holds the slot: its frees are queued again and run beside it, as
+//	         evs's own do, and only its own network's log waits for them; with nothing left it is a tombstone that
+//	         holds no content (QD-1559). A network a run passes with nothing left on any cluster ends: the objects
+//	         stage queued, then model.FinishDowngradeGraceDelete (the head copied into the holds that cover the
+//	         network, then deleted; the grace and its warnings cleared; the hosted count zeroed)
 //	objects  per network and fall, while the network is still on Community after that fall with no head row
 //	         (model.DowngradeGraceDeleteEnded, read again before each page): deletes the Redis keys api keeps for the
 //	         log, then the network's sidecars' gkm objects and its delegation keys (gkmservice.DeleteSidecarObjects,
@@ -302,18 +352,18 @@ func DeleteFirstClusterPrefix(ctx context.Context, how *PrefixDelete, cluster si
 // mid-run with shreds still to end.
 //
 // A network whose repos do not read (a store's log off its head row, a cluster that does not answer) is passed, said
-// in the log, nothing of it shredded or deleted that run. Every stage but the start waits while sidecar.yml's
+// in the log, nothing of it shredded or deleted that run; where its log is what does not read, the chain waits longer
+// each time before it looks again (downgrade_grace_unread.go). Every stage but the start waits while sidecar.yml's
 // downgrade_grace mode is not on (IdleInterval) and while its reseed or restore_hold is on (PausedRecheckInterval;
 // answer 21), read at each run's start and again before each repo move, the grace's end and each page of deletes, so a
 // switch made mid-run stops the run at its next write. Each run is idempotent: it rereads what it changes, moves each repo once by
 // If-Match, and its shreds' once keys are evs's own.
 
-// The same cluster slot also visits credit-funded suspensions after the
-// downgrade pass or independently with that switch off (QD-1898). The
-// account date, its last warning and the hosted head are checked again at
-// every move. Only content repos can move. Keep config and all log objects.
-// Once every move is final or held, write the retained count and completion
-// time in one transaction. A new suspension starts from a fresh clock.
+// After the graces, the same cluster slot takes the networks whose plan ended (owner decision 1504;
+// model/network_plan_end_delete.go), under the same mode. Their content repos alone are shredded; the repos with settings, the log
+// and its objects stay. What makes a network due, its head and where its settings stand are read again at every move,
+// and a network of which any repo moves in either direction is passed. Once every other repo is gone or held for good, one
+// transaction writes what stays as the network's count and that the deletion ended.
 
 // The job's name in taskworker's sidecar job registry.
 const DowngradeGraceDeleteJobName = "quota.downgrade_grace_delete"
@@ -342,10 +392,8 @@ var (
 	ErrDowngradeGraceDeleteArgs = errors.New("quota.downgrade_grace_delete args invalid")
 	// Deps or settings no run can use: nothing was touched.
 	ErrDowngradeGraceDeleteDeps = errors.New("quota.downgrade_grace_delete deps invalid")
-	// The network stopped being due between a move's read and its write: the move wrote nothing.
-	errDowngradeGraceNoLongerDue = errors.New("the network is no longer due for its grace's deletion")
-	// The head row moved since the run read the network's repos: the move wrote nothing.
-	errDowngradeGraceHeadMoved = errors.New("the network's head moved since its repos were read")
+	// The network stopped being due between a move's read and its write, or never was for a repo's: the move wrote nothing.
+	errDowngradeGraceNoLongerDue = errors.New("the network is no longer due for its deletion")
 )
 
 // sidecar.yml stopped a run before a write: the mode is no longer on, or a reseed or restore hold turned on. The write
@@ -372,6 +420,9 @@ type DowngradeGraceDeleteSettings struct {
 	// How long past its grace's end a network holds a slot for a create's or a migration's outcome on one of its
 	// repos, before the chain goes on to the next network: 24 h.
 	MigrationWaitMax time.Duration
+	// How long after a repo began to shred its network holds a slot for the shred's end, before the chain goes on to the
+	// next network: 24 h. Not counted from the grace's end, which after a long pause would let every network shred at once.
+	ShredWaitMax time.Duration
 	// The most rows one read of the due networks returns.
 	DuePageCount int
 	// The most sidecars one read of a network's sidecars returns, their gkm objects deleted before the next read.
@@ -384,6 +435,12 @@ type DowngradeGraceDeleteSettings struct {
 	PriceBlockByteCount int64
 	// When to look again at a hold with no trusted end: 1 h.
 	HoldRecheckInterval time.Duration
+	// How long a chain waits before it reads again a network whose log did not read, doubled at each further failure up
+	// to the second: 1 h, 24 h (downgrade_grace_unread.go).
+	UnreadRecheckInterval time.Duration
+	UnreadRecheckMax      time.Duration
+	// The most such networks a process remembers; one past it is read at every look: 1024.
+	UnreadMemoryCount int
 	// How long one run of a chain or an objects stage may take: 30 min.
 	RunMaxTime time.Duration
 	// The bound of the Redis calls that delete a network's keys: 5 s.
@@ -397,12 +454,16 @@ func DefaultDowngradeGraceDeleteSettings() *DowngradeGraceDeleteSettings {
 		IdleInterval:             time.Hour,
 		PausedRecheckInterval:    10 * time.Minute,
 		MigrationWaitMax:         24 * time.Hour,
+		ShredWaitMax:             24 * time.Hour,
 		DuePageCount:             100,
 		SidecarPageCount:         32,
 		ListPageCount:            1000,
 		RepoTransitionRetryCount: 8,
 		PriceBlockByteCount:      evsservice.DefaultEvsSettings().PriceBlockByteCount,
 		HoldRecheckInterval:      time.Hour,
+		UnreadRecheckInterval:    time.Hour,
+		UnreadRecheckMax:         24 * time.Hour,
+		UnreadMemoryCount:        1024,
 		RunMaxTime:               30 * time.Minute,
 		RedisTimeout:             5 * time.Second,
 	}
@@ -415,7 +476,9 @@ func (self *DowngradeGraceDeleteSettings) validate() error {
 		return fmt.Errorf("%w: no due settings", ErrDowngradeGraceDeleteDeps)
 	case self.RecheckInterval <= 0, self.IdleInterval <= 0, self.PausedRecheckInterval <= 0, self.HoldRecheckInterval <= 0:
 		return fmt.Errorf("%w: an interval that is not positive", ErrDowngradeGraceDeleteDeps)
-	case self.MigrationWaitMax < 0, self.RunMaxTime < 0, self.RedisTimeout <= 0:
+	case self.UnreadRecheckInterval <= 0, self.UnreadRecheckMax < self.UnreadRecheckInterval:
+		return fmt.Errorf("%w: a wait for an unread log that is not positive, or past its bound", ErrDowngradeGraceDeleteDeps)
+	case self.MigrationWaitMax < 0, self.ShredWaitMax < 0, self.RunMaxTime < 0, self.RedisTimeout <= 0:
 		return fmt.Errorf("%w: a bound that is not positive", ErrDowngradeGraceDeleteDeps)
 	case self.DuePageCount <= 0, self.SidecarPageCount <= 0, self.ListPageCount <= 0, self.RepoTransitionRetryCount < 0:
 		return fmt.Errorf("%w: a count that is not positive", ErrDowngradeGraceDeleteDeps)
@@ -423,18 +486,19 @@ func (self *DowngradeGraceDeleteSettings) validate() error {
 	return nil
 }
 
-// The credit-funded mode uses the host's checked clock and a read-only
-// count of its retained config repo. A binary without the ledger omits it.
-type StorageSuspensionDeps struct {
-	Host   *sidecar.ServiceHost
-	Ledger *sidecarmodel.ComputeLedgerSettings
-	Evs    *evsservice.EvsSettings
+// What the deletion after a plan's end (model/network_plan_end_delete.go) uses beside the grace's: the host's checked
+// clock, and its count of the repos that stay. A binary that doesn't link the rows omits it.
+type PlanEndDeleteDeps struct {
+	Host *sidecar.ServiceHost
+	Evs  *evsservice.EvsSettings
+	// nil for the defaults
+	Settings *model.NetworkPlanEndNoticeSettings
 }
 
 // What the job runs on.
 type DowngradeGraceDeleteDeps struct {
-	// The same per-cluster slot serves both policies. Only a downgrade can remove a log.
-	Storage *StorageSuspensionDeps
+	// The same per-cluster slot serves both policies. Only a downgrade's grace can remove a log. nil for the grace alone.
+	PlanEnd *PlanEndDeleteDeps
 	// every cluster: the first holds proj/, projrows/, place/, hold/ and gkm's per-sidecar objects
 	Blobs sidecar.BlobStore
 	// where the chains, the objects stage and the shreds are queued
@@ -452,6 +516,8 @@ type DowngradeGraceDeleteDeps struct {
 	Mode func() server.SidecarDowngradeGraceMode
 	// whether sidecar.yml's reseed or restore_hold is on; nil reads as off
 	Paused func() bool
+	// the networks whose log did not read, kept from run to run; nil reads them at every look
+	Unread *DowngradeGraceUnreadLogs
 	// nil for the defaults
 	Settings *DowngradeGraceDeleteSettings
 }
@@ -514,9 +580,11 @@ func DowngradeGraceDeleteStartRequest(runAt time.Time) *sidecar.TaskRequest {
 
 // One run's state.
 type downgradeGraceDeleteRun struct {
-	// After the grace scan, use the same cluster slot for content-only suspensions.
-	suspension   bool
+	// after the grace's networks, the same cluster slot takes those whose plan ended, their content alone
+	planEnd bool
+	// the repos that the network taken last keeps then, its config repo and the others with settings
 	configRepoId sidecar.Id
+	keptRepoIds  []sidecar.Id
 	ctx          context.Context
 	deps         *DowngradeGraceDeleteDeps
 	settings     *DowngradeGraceDeleteSettings
@@ -541,16 +609,9 @@ func (self *downgradeGraceDeleteRun) again(runAt time.Time) error {
 
 // Whether sidecar.yml stops the run now, and how long until it looks again: while the downgrade_grace mode is not on,
 // which deletes nothing (IdleInterval), and while a reseed or restore hold is on, since the stores may not hold what
-// the rows name (PausedRecheckInterval; answer 21).
+// the rows name (PausedRecheckInterval; answer 21). The deletion after a plan's end stops too while the host isn't sure
+// of its clock, since it goes by a day.
 func (self *downgradeGraceDeleteRun) halted() (bool, time.Duration) {
-	if self.suspension {
-		deps := self.deps.Storage
-		if deps == nil || deps.Host == nil || deps.Ledger == nil || deps.Host.ClockCheck == nil ||
-			!deps.Host.ClockCheck.Sure() || self.deps.Paused == nil || self.deps.Paused() {
-			return true, self.settings.PausedRecheckInterval
-		}
-		return false, 0
-	}
 	mode := server.SidecarDowngradeGraceObserve
 	if self.deps.Mode != nil {
 		mode = self.deps.Mode()
@@ -560,6 +621,12 @@ func (self *downgradeGraceDeleteRun) halted() (bool, time.Duration) {
 	}
 	if self.deps.Paused != nil && self.deps.Paused() {
 		return true, self.settings.PausedRecheckInterval
+	}
+	if self.planEnd {
+		deps := self.deps.PlanEnd
+		if deps == nil || deps.Host == nil || deps.Host.ClockCheck == nil || !deps.Host.ClockCheck.Sure() || self.deps.Paused == nil {
+			return true, self.settings.PausedRecheckInterval
+		}
 	}
 	return false, 0
 }
@@ -596,11 +663,6 @@ func RunDowngradeGraceDeleteJob(ctx context.Context, deps *DowngradeGraceDeleteD
 		}
 		return nil
 	}
-	// The downgrade switch never controls a credit suspension. Keep existing
-	// object cleanup requests strictly on their own grace checks.
-	if args.Stage == downgradeGraceDeleteStageCluster && deps.Storage != nil && (deps.Mode == nil || !deps.Mode().Deletes()) {
-		run.suspension = true
-	}
 	if halted, wait := run.halted(); halted {
 		// nothing changes while the mode is not on, nor while a reseed or restore hold is
 		return run.again(run.now.Add(wait))
@@ -636,13 +698,15 @@ type downgradeGraceRepoState int
 
 const (
 	// nothing of the network's to shred: never placed, no repo/, a repo/ naming another network, or a tombstone that
-	// holds no content, shredded or moved away (QD-1559)
+	// holds no content, shredded or moved away and its content here freed (QD-1559)
 	downgradeGraceRepoNone downgradeGraceRepoState = iota
 	// active or deleted: the chain of its cluster moves it
 	downgradeGraceRepoMovable
 	// shredding, its shred still to end
 	downgradeGraceRepoShredding
-	// shredding and stopped at the shred's step 4: a hold covers it and its keys are gone
+	// moved away with an object of it still here, its frees still to end
+	downgradeGraceRepoFreeing
+	// either of the two, stopped at the shred's step 4: a hold covers it and its keys are gone
 	downgradeGraceRepoHeld
 	// keying, moving or arriving: a create's or a migration's outcome is awaited
 	downgradeGraceRepoWaiting
@@ -664,9 +728,9 @@ func repoNamesAnotherNetwork(object *protocol.EvsRepoObject, networkId server.Id
 	return len(object.GetNetworkId()) == 16 && sidecar.Id(object.GetNetworkId()) != sidecar.Id(networkId)
 }
 
-// Whether a shredding repo is stopped at the shred's step 4: a hold covers it as the shred reads holds (a repo/ naming
-// no network reads as held), and its slot/ keys, which step 2 deletes first, are gone. A hold read that fails is the
-// caller's error.
+// Whether a repo that is shredding, or moved away and not yet freed, is stopped at the shred's step 4: a hold covers it
+// as the shred reads holds (a repo/ naming no network reads as held), and its slot/ keys, which step 2 deletes first,
+// are gone. A hold read that fails is the caller's error.
 func repoHeldAtStep4(ctx context.Context, holds *sidecar.HoldSet, read *EvsRepoRead, repoId sidecar.Id) (bool, error) {
 	if namedId, err := sidecar.IdFromBytes(read.Object.GetNetworkId()); err == nil {
 		cover, err := holds.Covering(ctx, namedId, repoId)
@@ -692,9 +756,16 @@ func (self *downgradeGraceDeleteRun) repoState(networkId server.Id, repoId sidec
 	switch read.Object.GetState() {
 	case protocol.EvsRepoState_EVS_REPO_ACTIVE, protocol.EvsRepoState_EVS_REPO_DELETED:
 		return downgradeGraceRepoMovable, nil
-	case protocol.EvsRepoState_EVS_REPO_SHREDDED, protocol.EvsRepoState_EVS_REPO_MOVED:
+	case protocol.EvsRepoState_EVS_REPO_SHREDDED:
 		return downgradeGraceRepoNone, nil
-	case protocol.EvsRepoState_EVS_REPO_SHREDDING:
+	case protocol.EvsRepoState_EVS_REPO_MOVED, protocol.EvsRepoState_EVS_REPO_SHREDDING:
+		if read.Object.GetState() == protocol.EvsRepoState_EVS_REPO_MOVED {
+			if _, left, err := movedRepoLeft(self.ctx, self.deps.Blobs, repoId, read); err != nil {
+				return 0, err
+			} else if !left {
+				return downgradeGraceRepoNone, nil
+			}
+		}
 		held, err := repoHeldAtStep4(self.ctx, self.holds, read, repoId)
 		if err != nil {
 			return 0, err
@@ -702,17 +773,54 @@ func (self *downgradeGraceDeleteRun) repoState(networkId server.Id, repoId sidec
 		if held {
 			return downgradeGraceRepoHeld, nil
 		}
+		if read.Object.GetState() == protocol.EvsRepoState_EVS_REPO_MOVED {
+			return downgradeGraceRepoFreeing, nil
+		}
 		return downgradeGraceRepoShredding, nil
 	}
 	return downgradeGraceRepoWaiting, nil
+}
+
+// Whether the repo moved away and still has an object here, and the migration its frees run under in a deletion's place
+// (evs.shred's moved row). An error for one that names no migration, which no frees can run for.
+func movedRepoLeft(ctx context.Context, blobs sidecar.BlobStore, repoId sidecar.Id, read *EvsRepoRead) (sidecar.Id, bool, error) {
+	if read.Object == nil || read.Object.GetState() != protocol.EvsRepoState_EVS_REPO_MOVED {
+		return sidecar.Id{}, false, nil
+	}
+	if left, err := evsservice.EvsMovedRepoLeft(ctx, blobs, read.Cluster, repoId); err != nil || !left {
+		return sidecar.Id{}, false, err
+	}
+	migrationId, err := sidecar.IdFromBytes(read.Object.GetMigrationId())
+	if err != nil {
+		return sidecar.Id{}, false, fmt.Errorf("moved away under no migration, with content left: %w", err)
+	}
+	return migrationId, true, nil
+}
+
+// Queues the frees of a repo of networkId that moved away and still has an object here, as evs's move completion queues
+// them: evs queues them only after repo/ says moved, so a kill between the two leaves nothing on the way to delete what
+// is left. Queued again, they coalesce with the ones queued. Nothing for any other repo.
+func queueMovedFrees(ctx context.Context, blobs sidecar.BlobStore, tasks sidecar.Tasks, networkId server.Id, repoId sidecar.Id, read *EvsRepoRead, runAt time.Time) error {
+	if read.Object == nil || repoNamesAnotherNetwork(read.Object, networkId) {
+		return nil
+	}
+	migrationId, left, err := movedRepoLeft(ctx, blobs, repoId, read)
+	if err != nil || !left {
+		return err
+	}
+	return QueueRepoShred(ctx, tasks, repoId, migrationId, runAt)
 }
 
 // Every repo due's log names, each read from place/ on the first cluster and repo/ on its own.
 func (self *downgradeGraceDeleteRun) repos(due *model.DowngradeGraceDue) ([]*downgradeGraceRepo, error) {
 	var repoIds []sidecar.Id
 	var err error
-	if self.suspension {
-		repoIds, self.configRepoId, err = model.StorageSuspensionRepos(self.ctx, self.sequencer, due)
+	if self.planEnd {
+		self.configRepoId, self.keptRepoIds = sidecar.Id{}, nil
+		var named *model.NetworkPlanEndRepos
+		if named, err = model.ReadNetworkPlanEndRepos(self.ctx, self.sequencer, due.NetworkId, due.Head); err == nil {
+			repoIds, self.configRepoId, self.keptRepoIds = named.Content, named.Config, named.Kept
+		}
 	} else {
 		repoIds, err = model.DowngradeGraceRepoIds(self.ctx, self.sequencer, due)
 	}
@@ -738,10 +846,10 @@ func (self *downgradeGraceDeleteRun) repos(due *model.DowngradeGraceDue) ([]*dow
 		if repo.read, err = RereadRepo(self.ctx, cluster, due.NetworkId, repoId); err != nil {
 			return nil, err
 		}
-		if self.suspension && repo.read.Object != nil {
+		if self.planEnd && repo.read.Object != nil {
 			if id, err := sidecar.IdFromBytes(repo.read.Object.GetNetworkId()); err != nil || id != sidecar.Id(due.NetworkId) ||
-				repo.read.Object.GetKind() == protocol.RepoKind_REPO_KIND_CONFIG {
-				return nil, errors.New("storage suspension: unverifiable repo owner")
+				!model.PlanEndContentKind(repo.read.Object.GetKind()) {
+				return nil, errors.New("plan end: a repo whose owner or kind does not verify")
 			}
 		}
 		if repo.state, err = self.repoState(due.NetworkId, repoId, repo.read); err != nil {
@@ -760,12 +868,12 @@ func (self *downgradeGraceDeleteRun) cluster() error {
 		return nil
 	}
 	var after *model.DowngradeGraceDueCursor
-	var storageAfter *server.Id
+	var planEndAfter *server.Id
 	for {
 		var dues []*model.DowngradeGraceDue
 		var err error
-		if self.suspension {
-			dues, storageAfter, err = model.ListStorageSuspensions(self.ctx, self.now, storageAfter, self.settings.DuePageCount, self.deps.Storage.Ledger)
+		if self.planEnd {
+			dues, planEndAfter, err = model.ListPlanEndDeletes(self.ctx, self.now, planEndAfter, self.settings.DuePageCount, self.deps.PlanEnd.Settings)
 		} else {
 			dues, after, err = model.ListDowngradeGraceDeleteDue(self.ctx, self.now, after, self.settings.DuePageCount, self.settings.Due)
 		}
@@ -773,14 +881,46 @@ func (self *downgradeGraceDeleteRun) cluster() error {
 			return err
 		}
 		for _, due := range dues {
+			unreadKey := downgradeGraceUnreadKey{clusterId: clusterId, networkId: due.NetworkId, downgradeMs: due.DowngradeTime.UnixMilli(), planEnd: self.planEnd}
+			if self.deps.Unread.waits(unreadKey, self.now) {
+				continue
+			}
 			repos, err := self.repos(due)
 			if err != nil {
 				if ctxErr := self.ctx.Err(); ctxErr != nil {
 					return ctxErr
 				}
-				// passed, nothing of it shredded or deleted: it stays due, and the next run reads it again
+				// passed, nothing of it shredded or deleted: it stays due
+				if downgradeGraceLogUnread(err) {
+					if wait := self.deps.Unread.failed(unreadKey, self.now, self.settings); 0 < wait {
+						glog.Errorf("[quota][grace]%s's log does not read, so cluster %s deletes nothing of it and looks again in %s; `sidecarctl network deleted-storage` lists it: %v\n", due.NetworkId, clusterId, wait, err)
+						continue
+					}
+				}
+				// the next run reads it again
 				glog.Errorf("[quota][grace]%s's repos did not read, so cluster %s passes it: %v\n", due.NetworkId, clusterId, err)
 				continue
+			}
+			self.deps.Unread.read(unreadKey)
+			if !self.planEnd {
+				if waits := graceUnprovenRepo(due.NetworkId, repos); waits != nil {
+					glog.Errorf("[quota][grace]%s moved home, but its repo %s is %s here, so its own store has not proven that it holds it: nothing of the network is deleted\n",
+						due.NetworkId, sidecar.EvsKeyId(waits.repoId), waits.read.Object.GetState())
+					continue
+				}
+			}
+			if self.planEnd {
+				begins, err := self.beginPlanEnd(due, repos, clusterId)
+				if err != nil {
+					if ctxErr := self.ctx.Err(); ctxErr != nil {
+						return ctxErr
+					}
+					glog.Errorf("[quota][plan end]%s could not begin, so cluster %s passes it: %v\n", due.NetworkId, clusterId, err)
+					continue
+				}
+				if !begins {
+					continue
+				}
 			}
 			holds, err := self.shred(due, repos, clusterId)
 			if err == nil && !holds {
@@ -799,11 +939,11 @@ func (self *downgradeGraceDeleteRun) cluster() error {
 				return self.again(self.now.Add(self.settings.RecheckInterval))
 			}
 		}
-		if after != nil || storageAfter != nil {
+		if after != nil || planEndAfter != nil {
 			continue
 		}
-		if !self.suspension && self.deps.Storage != nil {
-			self.suspension = true
+		if !self.planEnd && self.deps.PlanEnd != nil && model.NetworkPlanEndNoticeLinked() {
+			self.planEnd = true
 			if halted, wait := self.halted(); halted {
 				return self.again(self.now.Add(wait))
 			}
@@ -813,12 +953,23 @@ func (self *downgradeGraceDeleteRun) cluster() error {
 	}
 }
 
+// The first of a due network's repos that keeps the end of its grace waiting, on whichever cluster, nil for none: one that
+// did not leave for the network's own store (repoLeftHome).
+func graceUnprovenRepo(networkId server.Id, repos []*downgradeGraceRepo) *downgradeGraceRepo {
+	for _, repo := range repos {
+		if _, left := repoLeftHome(networkId, repo.read); !left {
+			return repo
+		}
+	}
+	return nil
+}
+
 // The network's repos on the chain's cluster: each active or deleted one moved and its shred queued, each one
-// shredding under the network's deletion queued again. Answers whether the run ends here, the chain looking again
-// RecheckInterval on: the network holds the cluster's slot, a shred of its repos there still to end or a create's or a
-// migration's outcome awaited within the bound; or the network stopped being due or its head moved mid-run, whose
-// repos already moved shred on. A *downgradeGraceHaltedError when sidecar.yml stopped the run before a move. repos'
-// states follow the moves.
+// shredding under the network's deletion queued again, and the frees of each one moved away. Answers whether the run
+// ends here, the chain looking again RecheckInterval on: the network holds the cluster's slot, a shred of its repos
+// there still to end or a create's or a migration's outcome awaited, each within its bound; or the network stopped
+// being due or its head moved mid-run, whose repos already moved shred on. A *downgradeGraceHaltedError when
+// sidecar.yml stopped the run before a move. repos' states follow the moves.
 func (self *downgradeGraceDeleteRun) shred(due *model.DowngradeGraceDue, repos []*downgradeGraceRepo, clusterId string) (bool, error) {
 	networkId, deletionId := due.NetworkId, due.DeletionId
 	move := &RepoShredMove{
@@ -830,31 +981,28 @@ func (self *downgradeGraceDeleteRun) shred(due *model.DowngradeGraceDue, repos [
 			if halted, wait := self.halted(); halted {
 				return &downgradeGraceHaltedError{wait: wait}
 			}
-			// Recheck on every conditional write, including a retry after a lost response.
-			if self.suspension {
-				owner, err := sidecar.IdFromBytes(read.Object.GetNetworkId())
-				if err != nil || owner != sidecar.Id(networkId) || read.Object.GetKind() == protocol.RepoKind_REPO_KIND_CONFIG {
-					return errDowngradeGraceNoLongerDue
-				}
-				current, err := model.StorageSuspensionDue(ctx, networkId, self.clock.Now(), self.deps.Storage.Ledger)
-				if err != nil {
-					return err
-				}
-				if !due.SameStorageSuspension(current) {
-					return errDowngradeGraceNoLongerDue
-				}
-				return nil
+			if !self.planEnd || due.PlanEnd == nil {
+				// a grace takes no repo, whatever its state
+				return errDowngradeGraceNoLongerDue
 			}
-			// the tier, the grace and the head row read again before each move
-			current, err := model.CheckDowngradeGraceDeleteDue(ctx, networkId, due.DowngradeTime, self.now, self.settings.Due)
+			// read again at every conditional write, one after a lost answer too
+			owner, err := sidecar.IdFromBytes(read.Object.GetNetworkId())
+			if err != nil || owner != sidecar.Id(networkId) || !model.PlanEndContentKind(read.Object.GetKind()) {
+				return errDowngradeGraceNoLongerDue
+			}
+			current, err := model.PlanEndDeleteDue(ctx, networkId, self.clock.Now(), self.deps.PlanEnd.Settings)
 			if err != nil {
 				return err
 			}
-			if current == nil {
+			if !due.SamePlanEndDelete(current) {
 				return errDowngradeGraceNoLongerDue
 			}
-			if current.HeadVersion() != due.HeadVersion() {
-				return errDowngradeGraceHeadMoved
+			_, stays, err := self.planEndKeptRepos(networkId)
+			if err != nil {
+				return err
+			}
+			if !stays {
+				return errDowngradeGraceNoLongerDue
 			}
 			return nil
 		},
@@ -871,10 +1019,6 @@ func (self *downgradeGraceDeleteRun) shred(due *model.DowngradeGraceDue, repos [
 			case errors.Is(err, errDowngradeGraceNoLongerDue):
 				// repos moved before this one shred on; the next look finds the network gone from the due
 				glog.Infof("[quota][grace]%s stopped being due mid-run: cluster %s keeps every repo not yet moved\n", networkId, clusterId)
-				return true, nil
-			case errors.Is(err, errDowngradeGraceHeadMoved):
-				// the log grew since its repos were read: the next look reads them again
-				glog.Infof("[quota][grace]%s's head moved mid-run: cluster %s moves no more of its repos until it reads them again\n", networkId, clusterId)
 				return true, nil
 			case err != nil:
 				return false, err
@@ -893,8 +1037,15 @@ func (self *downgradeGraceDeleteRun) shred(due *model.DowngradeGraceDue, repos [
 			if repo.state, err = self.repoState(networkId, repo.repoId, read); err != nil {
 				return false, err
 			}
-			if repo.state != downgradeGraceRepoNone && repo.state != downgradeGraceRepoHeld {
+			switch repo.state {
+			case downgradeGraceRepoMovable, downgradeGraceRepoShredding, downgradeGraceRepoWaiting:
 				holds = true
+			}
+		case downgradeGraceRepoFreeing:
+			// no slot for these: evs runs a move's frees beside any shred, and ones that never end would keep every later
+			// network of the cluster waiting
+			if err := queueMovedFrees(self.ctx, self.deps.Blobs, self.deps.Tasks, networkId, repo.repoId, repo.read, self.now); err != nil {
+				return false, err
 			}
 		case downgradeGraceRepoShredding:
 			if repo.read.MovedUnder(deletionId) {
@@ -904,7 +1055,12 @@ func (self *downgradeGraceDeleteRun) shred(due *model.DowngradeGraceDue, repos [
 				}
 			}
 			// under another deletion, that deletion's own shred runs
-			holds = true
+			if self.now.Before(time.UnixMilli(repo.read.Object.GetStateMs()).Add(self.settings.ShredWaitMax)) {
+				holds = true
+				continue
+			}
+			glog.Errorf("[quota][grace]%s's repo %s on cluster %s has not finished shredding in %s: the chain goes on, and the repo and its network's log stay until it has\n",
+				networkId, sidecar.EvsKeyId(repo.repoId), clusterId, self.settings.ShredWaitMax)
 		case downgradeGraceRepoWaiting:
 			if self.now.Before(due.EndTime.Add(self.settings.MigrationWaitMax)) {
 				holds = true
@@ -931,9 +1087,9 @@ func (self *downgradeGraceDeleteRun) finishIfDone(due *model.DowngradeGraceDue, 
 	if halted, wait := self.halted(); halted {
 		return &downgradeGraceHaltedError{wait: wait}
 	}
-	// Content-only deletion cannot queue the all-object stage or clear a grace.
-	if self.suspension || due.Suspension != nil {
-		return self.finishStorageSuspension(due)
+	// the network's log stays: no objects stage, and no grace to end
+	if self.planEnd || due.PlanEnd != nil {
+		return self.finishPlanEnd(due)
 	}
 	objects := &downgradeGraceDeleteArgs{Stage: downgradeGraceDeleteStageObjects, NetworkId: &due.NetworkId, DowngradeMs: due.DowngradeTime.UnixMilli()}
 	if err := self.schedule(objects, self.now); err != nil {
@@ -949,66 +1105,118 @@ func (self *downgradeGraceDeleteRun) finishIfDone(due *model.DowngradeGraceDue, 
 	return nil
 }
 
-// Whether the config repo a suspended network keeps stands where its bytes can be counted for good: active, or moved
-// home with the store, whose last bytes its own frees take. One that a move has stopped is decided by that move.
-func suspensionConfigSettled(retained *EvsRepoRead) bool {
-	state := retained.Object.GetState()
-	return retained.Object.GetKind() == protocol.RepoKind_REPO_KIND_CONFIG &&
-		(state == protocol.EvsRepoState_EVS_REPO_ACTIVE || state == protocol.EvsRepoState_EVS_REPO_MOVED)
+// The repos that a network keeps after its plan's end, as far as they hold something here, and whether they stand here as
+// repos that stay. The config repo does while it is active, or has no repo/ at all, never placed or placed by a create that
+// didn't write it, which holds nothing. The others may have been deleted by their people, or have moved away. In any other
+// state the network's storage is on its way somewhere.
+func (self *downgradeGraceDeleteRun) planEndKeptRepos(networkId server.Id) (kept []*downgradeGraceRepo, stays bool, returnErr error) {
+	if self.configRepoId == (sidecar.Id{}) {
+		return nil, false, ErrDowngradeGraceDeleteDeps
+	}
+	config, err := ReadPlacedRepo(self.ctx, self.deps.Blobs, self.firstCluster, networkId, self.configRepoId)
+	if err != nil {
+		return nil, false, err
+	}
+	stays = true
+	if config.Object != nil {
+		kept = append(kept, &downgradeGraceRepo{repoId: self.configRepoId, read: config})
+		stays = config.Object.GetState() == protocol.EvsRepoState_EVS_REPO_ACTIVE && config.Object.GetKind() == protocol.RepoKind_REPO_KIND_CONFIG
+	}
+	for _, repoId := range self.keptRepoIds {
+		read, err := ReadPlacedRepo(self.ctx, self.deps.Blobs, self.firstCluster, networkId, repoId)
+		if err != nil {
+			return nil, false, err
+		}
+		if read.Object == nil || repoNamesAnotherNetwork(read.Object, networkId) {
+			continue
+		}
+		switch state := read.Object.GetState(); {
+		case planEndRepoMoving(state):
+			stays = false
+		case state == protocol.EvsRepoState_EVS_REPO_SHREDDING, state == protocol.EvsRepoState_EVS_REPO_SHREDDED, state == protocol.EvsRepoState_EVS_REPO_MOVED:
+			// counts nothing, as before (NetworkContentBytes)
+		default:
+			kept = append(kept, &downgradeGraceRepo{repoId: repoId, read: read})
+		}
+	}
+	return kept, stays, nil
 }
 
-// The bytes the config repo a suspended network keeps still holds, false while it is not settled. No placement, or one
-// whose create never wrote repo/, means the config payload was never created, so there are none.
-func (self *downgradeGraceDeleteRun) retainedConfigByteCount(due *model.DowngradeGraceDue, counter *evsservice.NightlyPass) (byteCount int64, settled bool, returnErr error) {
-	retained, err := ReadPlacedRepo(self.ctx, self.deps.Blobs, self.firstCluster, due.NetworkId, self.configRepoId)
-	if err != nil {
-		return 0, false, err
+// Whether a repo in state is on its way out, or here in one of the ways that a repo arrives.
+func planEndRepoMoving(state protocol.EvsRepoState) bool {
+	switch state {
+	case protocol.EvsRepoState_EVS_REPO_KEYING, protocol.EvsRepoState_EVS_REPO_ACTIVE, protocol.EvsRepoState_EVS_REPO_DELETED,
+		protocol.EvsRepoState_EVS_REPO_SHREDDING, protocol.EvsRepoState_EVS_REPO_SHREDDED, protocol.EvsRepoState_EVS_REPO_MOVED:
+		return false
 	}
-	if retained.Object == nil {
-		return 0, true, nil
-	}
-	if !suspensionConfigSettled(retained) {
-		glog.Errorf("[quota][grace]%s's suspension stays open: its config repo is %s and of kind %s: the chain goes on, and the next look reads it again\n",
-			due.NetworkId, retained.Object.GetState(), retained.Object.GetKind())
-		return 0, false, nil
-	}
-	byteCount, err = counter.StoredRepoBytes(self.ctx, retained.Cluster, self.configRepoId, sidecar.Id(due.NetworkId))
-	if err != nil {
-		return 0, false, err
-	}
-	return byteCount, true, nil
+	return true
 }
 
-// A suspended network keeps its log and config repo. Refresh the count only
-// after all other repos are gone or irreversibly held.
-// A config repo that is not settled, or does not read, leaves the network due,
-// and no error of the run: the chain would start over at each, and never reach
-// a later network.
-func (self *downgradeGraceDeleteRun) finishStorageSuspension(due *model.DowngradeGraceDue) error {
-	if !self.suspension || self.configRepoId == (sidecar.Id{}) || due.Suspension == nil {
+// Whether the deletion after a plan's end may take the network's repos on the cluster now. Not while any repo of the
+// network, those with its settings first of all, moves in either direction, whose devices would lose what is on its way. Nor
+// where its day passed long ago: that is told again first. Its beginning is recorded before the first repo is taken.
+func (self *downgradeGraceDeleteRun) beginPlanEnd(due *model.DowngradeGraceDue, repos []*downgradeGraceRepo, clusterId string) (bool, error) {
+	_, stays, err := self.planEndKeptRepos(due.NetworkId)
+	if err != nil {
+		return false, err
+	}
+	takes := false
+	for _, repo := range repos {
+		if repo.read != nil && repo.read.Object != nil && !repoNamesAnotherNetwork(repo.read.Object, due.NetworkId) && planEndRepoMoving(repo.read.Object.GetState()) {
+			stays = false
+		}
+		takes = takes || (repo.clusterId == clusterId && repo.state == downgradeGraceRepoMovable)
+	}
+	if !stays {
+		glog.Infof("[quota][plan end]%s's storage is moving, or its settings don't stand here, so nothing of it is deleted\n", due.NetworkId)
+		return false, nil
+	}
+	if due.PlanEndLate(self.clock.Now(), self.deps.PlanEnd.Settings) {
+		glog.Infof("[quota][plan end]%s's day passed long ago, so it is told another first\n", due.NetworkId)
+		return false, model.TellPlanEndAgain(self.ctx, due, self.clock.Now(), self.deps.PlanEnd.Settings)
+	}
+	if !takes {
+		return true, nil
+	}
+	return model.StartPlanEndDelete(self.ctx, due, self.clock.Now(), self.deps.PlanEnd.Settings)
+}
+
+// Ends the deletion after a plan's end once every repo that goes is gone or held for good. The network keeps its log and the
+// repos with its settings, whose bytes are what it stores from then on. One of them that does not read or count leaves the
+// network due until the next look, and is no error of the run: the chain would start over at each, and never reach a later
+// one.
+func (self *downgradeGraceDeleteRun) finishPlanEnd(due *model.DowngradeGraceDue) error {
+	if !self.planEnd || due.PlanEnd == nil {
 		return ErrDowngradeGraceDeleteDeps
 	}
-	deps := self.deps.Storage
-	counter, err := evsservice.NewNightlyPass(deps.Host, &evsservice.NightlyPassDeps{EvsSettings: deps.Evs})
-	if err != nil {
-		return err
+	deps := self.deps.PlanEnd
+	var remaining int64
+	kept, stays, err := self.planEndKeptRepos(due.NetworkId)
+	if err == nil && stays {
+		for _, repo := range kept {
+			var byteCount int64
+			if byteCount, err = storedRepoBytes(self.ctx, deps.Host, deps.Evs, repo.read.Cluster, repo.repoId, due.NetworkId); err != nil {
+				break
+			}
+			remaining += byteCount
+		}
 	}
-	remaining, settled, err := self.retainedConfigByteCount(due, counter)
 	if err != nil {
 		if ctxErr := self.ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
-		// passed, as cluster passes a network whose other repos do not read
-		glog.Errorf("[quota][grace]%s's suspension stays open: its config repo did not read: the chain goes on, and the next look reads it again: %v\n", due.NetworkId, err)
+		glog.Errorf("[quota][plan end]%s's deletion does not end now, since the repos with its settings did not count: %v\n", due.NetworkId, err)
 		return nil
 	}
-	if !settled {
+	if !stays {
+		glog.Infof("[quota][plan end]%s's settings are moving, so its deletion does not end now\n", due.NetworkId)
 		return nil
 	}
 	if halted, wait := self.halted(); halted {
 		return &downgradeGraceHaltedError{wait: wait}
 	}
-	return model.FinishStorageSuspension(self.ctx, due, remaining, self.clock.Now(), deps.Ledger)
+	_, err = model.FinishPlanEndDelete(self.ctx, due, remaining, self.clock.Now(), deps.Settings)
+	return err
 }
 
 // The objects stage (see the section's header).

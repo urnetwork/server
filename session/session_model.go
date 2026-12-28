@@ -55,13 +55,17 @@ type SessionError struct {
 var sessionErrorMessages = map[string]string{
 	"session_limit_reached":           "Too many active sessions. Sign out of sessions you no longer use in Account → Sessions, then try again.",
 	"session_retention_limit_reached": "Too many recently signed-out sessions. Try again later.",
-	teamSsoRequiredCode:               "This team signs in only through its IdP.",
+	TeamSsoRequiredCode:               "This team signs in only through its IdP.",
 	"network_banned":                  "This account is suspended.",
+	networkDeletedCode:                "This account or team was deleted.",
+	SignInAgainCode:                   "Sign in again to do this.",
+	OwnSignInCode:                     "Sign in to your own URnetwork account to do this.",
+	TerminalSignInCode:                "Do this in the app or on ur.io. A sign-in of ur can't.",
 }
 
 // The code of a sign-in refused because its team takes its IdP's alone
 // (RefuseOutsideTeamIdpInTx).
-const teamSsoRequiredCode = "team_sso_required"
+const TeamSsoRequiredCode = "team_sso_required"
 
 func (self *SessionError) Error() string { return fmt.Sprintf("%d %s", self.Status, self.Code) }
 func (self *SessionError) HttpErrorResultBody() any {
@@ -90,7 +94,7 @@ func sessionError(code string) error {
 		status = 401
 	case "session_quota_exceeded":
 		status = 429
-	case "network_credential_required", teamSsoRequiredCode, "network_banned":
+	case "network_credential_required", TeamSsoRequiredCode, "network_banned", SignInAgainCode, OwnSignInCode, TerminalSignInCode:
 		status = 403
 	case "invalid_request":
 		status = 400
@@ -987,8 +991,10 @@ if action=='others' or action=='reset' or action=='delete' then
  for i=1,count do if live[i]~=ARGV[8+i] then return fail('session_snapshot_changed') end end
  if action=='others' then local kept=redis.call('ZSCORE',KEYS[1],keep);if not kept or tonumber(kept)<=now then return fail('current_session_required') end end
 end
+local keepdevice=ARGV[10+count]
+local unlisted=tonumber(ARGV[11+count])
 local function eligible(sid,base)
- if sid==keep then return false end
+ if sid==keep or sid==keepdevice then return false end
  if action=='reset' or action=='others' then
   local kind=redis.call('HGET',KEYS[base+1],'kind')
   if kind=='legacy_proxy' or kind=='hosted_proxy' then return false end
@@ -1006,14 +1012,19 @@ for i=1,count do
   local accept=tonumber(redis.call('ZSCORE',KEYS[1],sid)) or 0
   local retain=tonumber(redis.call('ZSCORE',KEYS[2],sid)) or 0
   local marked=redis.call('EXISTS',KEYS[base+3])==1
-  if not marked and accept<=now then return fail('session_not_found') end
+  if not marked and accept<=now then
+   if unlisted==0 then return fail('session_not_found') end
+   accept=unlisted
+  end
   table.insert(targets,sid);untiltime=math.max(untiltime,retain,accept+300000)
  end
 end
 for i=1,count do
  local sid=ARGV[8+i];local base=SHARED+1+(i-1)*3
  if eligible(sid,base) then
-  local retain=math.max(tonumber(redis.call('ZSCORE',KEYS[2],sid)) or 0,(tonumber(redis.call('ZSCORE',KEYS[1],sid)) or 0)+300000,now+300000)
+  local accept=tonumber(redis.call('ZSCORE',KEYS[1],sid)) or 0
+  local retain=math.max(tonumber(redis.call('ZSCORE',KEYS[2],sid)) or 0,accept+300000,now+300000)
+  if accept<=now then retain=math.max(retain,unlisted) end
   if redis.call('EXISTS',KEYS[base+3])==0 then newly=newly+1;redis.call('SET',KEYS[base+3],1) end
   extend(KEYS[base+3],retain);redis.call('ZADD',KEYS[2],retain,sid)
   redis.call('ZREM',KEYS[1],sid);unindex(sid);redis.call('DEL',KEYS[base+1],KEYS[base+2])
@@ -1072,6 +1083,21 @@ func enforceSessionRevoke(ctx context.Context, networkId, operationId server.Id,
 		} else {
 			args = append(args, now.UTC().Format("2006-01-02T15:04:05.000000000Z"))
 		}
+		// a sign-out of the others keeps the caller's device as well
+		// (RevokeOtherSessionsArgs.DeviceSessionId)
+		keepDeviceValue := ""
+		if action == "others" && target != nil {
+			keepDeviceValue = target.String()
+		}
+		args = append(args, keepDeviceValue)
+		// the session of a removed device ends also where Redis doesn't list it, as after a loss of Redis: its marker
+		// then stands for as long as any credential of it could be accepted
+		unlisted := int64(0)
+		if action == sessionActionRemoval {
+			settings := DefaultByJwtSettings()
+			unlisted = now.Add(settings.Expiry + SessionGrace + settings.ClockLeeway + SessionRetentionMargin).UnixMilli()
+		}
+		args = append(args, unlisted)
 		var receipt sessionReceipt
 		err := sessionEval(ctx, sessionRevokeLua, keys, args, &receipt)
 		if err != nil {
@@ -1081,7 +1107,7 @@ func enforceSessionRevoke(ctx context.Context, networkId, operationId server.Id,
 			}
 			return nil, err
 		}
-		receipt.SessionId = target
+		receipt.SessionId = sessionOperationTarget(action, target)
 		receipt.KeptSessionId = keep
 		receipt.TargetSessionIds = receipt.Targets
 		receipt.RetainUntil = time.UnixMilli(receipt.Retention).UTC()

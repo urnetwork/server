@@ -22,13 +22,12 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
-// Pays through the real model while the hosted copy is on a grace. Paid gates immediately see the old hosted head. It
-// holds the rules before entry 23, under which Pro's payment makes the hosted store current again (§48.11).
+// Pays for a compute plan through the real model while the hosted copy is on a grace. Paid gates immediately see the
+// old hosted head.
 func payForConfigLogHandback(t testing.TB, test *configLogAdoptRenewalTest) {
 	t.Helper()
 	ctx := t.Context()
-	t.Cleanup(model.Testing_SetNetworkStoragePlanRules(false))
-	t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
+	t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true}))
 	networkId := test.networkId
 	model.Testing_CreateNetwork(ctx, networkId, "renewal-"+networkId.String(), server.NewId())
 	if _, err := model.AdvanceNetworkAclHead(ctx, networkId, test.adopted.GetVersion(), test.adopted.GetChain(), false); err != nil {
@@ -36,10 +35,12 @@ func payForConfigLogHandback(t testing.TB, test *configLogAdoptRenewalTest) {
 	}
 	now := server.NowUtc()
 	server.Tx(ctx, func(tx server.PgTx) {
+		model.Testing_SetNetworkLogMovedInTx(ctx, tx, networkId, now.AddDate(-1, 0, 0))
 		if !model.StartNetworkDowngradeGraceInTx(ctx, tx, networkId, now.Add(time.Hour)) {
 			t.Fatal("could not start the grace")
 		}
 	})
+	model.Testing_SetNetworkComputePlan(ctx, networkId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, now.Add(-time.Minute))
 	model.AddTransferBalance(ctx, &model.TransferBalance{
 		NetworkId:             networkId,
 		StartTime:             now.Add(-time.Minute),
@@ -134,6 +135,16 @@ func TestConfigLogAdoptPaidRenewal(t *testing.T) {
 		if err != nil || head == nil || !proto.Equal(&bridge.AuthPin{Version: head.Version, Chain: head.Chain}, want) {
 			t.Fatalf("the adopted head is %v (%v), want %v", head, err, want)
 		}
+		// the hosted log is current again, so after a later fall it stays until it is moved again
+		moved := true
+		server.Db(t.Context(), func(conn server.PgConn) {
+			server.Raise(conn.QueryRow(t.Context(), `
+				SELECT EXISTS (SELECT 1 FROM network_log_hosted WHERE network_id = $1 AND moved_time IS NOT NULL)
+			`, test.networkId).Scan(&moved))
+		})
+		if moved {
+			t.Fatal("the completed hand-back still reads as moved home")
+		}
 	})
 }
 
@@ -163,17 +174,10 @@ func TestConfigLogReleaseStopsTheLogForItsNewStore(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		test := newConfigLogAdoptRenewalTest(t, testConfigLogCoreCluster, false)
-		t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
+		t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true}))
 		model.Testing_CreateNetwork(ctx, test.networkId, "release-"+test.networkId.String(), server.NewId())
 		if _, err := model.AdvanceNetworkAclHead(ctx, test.networkId, test.adopted.GetVersion(), test.adopted.GetChain(), false); err != nil {
 			t.Fatal(err)
-		}
-		pay := func() {
-			now := server.NowUtc()
-			model.AddTransferBalance(ctx, &model.TransferBalance{
-				NetworkId: test.networkId, StartTime: now.Add(-time.Minute), EndTime: now.Add(time.Hour),
-				StartBalanceByteCount: model.Gib, BalanceByteCount: model.Gib, Pro: true,
-			})
 		}
 		refused := func(what string, pin *bridge.AuthPin, callerId sidecar.Id, status int) {
 			t.Helper()
@@ -191,7 +195,7 @@ func TestConfigLogReleaseStopsTheLogForItsNewStore(t *testing.T) {
 		if pin, err := test.sequencer.Release(ctx, test.networkId, test.adopted, test.caller().SidecarId); err != nil || !proto.Equal(pin, test.adopted) {
 			t.Fatalf("the Owner's release answered %v (%v)", pin, err)
 		}
-		pay()
+		payForConfigLogRelease(ctx, test.networkId)
 		if pin, err := test.sequencer.Release(ctx, test.networkId, test.adopted, test.caller().SidecarId); err != nil || !proto.Equal(pin, test.adopted) {
 			t.Fatalf("the same release after a payment answered %v (%v)", pin, err)
 		}
@@ -217,19 +221,16 @@ func TestConfigLogReleaseStopsTheLogForItsNewStore(t *testing.T) {
 			}
 		}
 		defer model.Testing_SetNetworkLogHasGenesis(func(ctx context.Context, networkId server.Id) (bool, error) { return true, nil })()
+		computePlan := func(state sidecarmodel.ComputeTierState) {
+			model.Testing_SetNetworkComputePlan(ctx, test.networkId, sidecarmodel.ComputeTierLevelPro, state, server.NowUtc().Add(-time.Minute))
+		}
+		computePlan(sidecarmodel.ComputeTierStateEnded)
 		standing("on Pro, before its own store takes it,", false, false)
 		if pin, err := test.sequencer.Release(ctx, test.networkId, test.adopted, test.caller().SidecarId); err != nil || !proto.Equal(pin, test.adopted) {
 			t.Fatalf("the release on Pro answered %v (%v)", pin, err)
 		}
 		standing("on Pro, its own store having taken it,", true, true)
-		now := server.NowUtc()
-		server.Tx(ctx, func(tx server.PgTx) {
-			server.RaisePgResult(tx.Exec(ctx, `
-				INSERT INTO compute_tier (network_id, tier, market, market_ref, period_start, period_end, state, update_time)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $5)
-			`, test.networkId, int16(sidecarmodel.ComputeTierLevelPro), int16(sidecarmodel.ComputeMarketStripe), "release-"+test.networkId.String(),
-				now.Add(-time.Minute), now.Add(time.Hour), int16(sidecarmodel.ComputeTierStateActive)))
-		})
+		computePlan(sidecarmodel.ComputeTierStateActive)
 		standing("on a compute plan that waits for it back,", false, true)
 		if pin, err := test.adopt(&model.ConfigLogAdoption{Pin: test.adopted}, test.caller()); err != nil || !proto.Equal(pin, test.adopted) {
 			t.Fatalf("the log handed back to the compute plan answered %v (%v)", pin, err)
@@ -264,7 +265,7 @@ func newConfigLogReleaseTest(t testing.TB) *configLogAdoptRenewalTest {
 	t.Helper()
 	ctx := t.Context()
 	test := newConfigLogAdoptRenewalTest(t, testConfigLogCoreCluster, false)
-	t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
+	t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true}))
 	model.Testing_CreateNetwork(ctx, test.networkId, "release-"+test.networkId.String(), server.NewId())
 	if _, err := model.AdvanceNetworkAclHead(ctx, test.networkId, test.adopted.GetVersion(), test.adopted.GetChain(), false); err != nil {
 		t.Fatal(err)
@@ -272,9 +273,10 @@ func newConfigLogReleaseTest(t testing.TB) *configLogAdoptRenewalTest {
 	return test
 }
 
-// Pays for the network of a log api released.
+// Pays for a compute plan of the network of a log api released: Pro alone would leave the log at its own store.
 func payForConfigLogRelease(ctx context.Context, networkId server.Id) {
 	now := server.NowUtc()
+	model.Testing_SetNetworkComputePlan(ctx, networkId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, now.Add(-time.Minute))
 	model.AddTransferBalance(ctx, &model.TransferBalance{
 		NetworkId: networkId, StartTime: now.Add(-time.Minute), EndTime: now.Add(time.Hour),
 		StartBalanceByteCount: model.Gib, BalanceByteCount: model.Gib, Pro: true,

@@ -95,6 +95,21 @@ var accountMessageTemplates = map[string]func() Template{
 	(&SecurityNetworkAuthorityChangedTemplate{}).Name(): func() Template {
 		return &SecurityNetworkAuthorityChangedTemplate{}
 	},
+	// a start of the network's indexer enclave that no person asked for, written
+	// by the model with the start (model/compute_indexer_notice_model.go); email
+	// only
+	(&IndexerRestartedTemplate{}).Name(): func() Template {
+		return &IndexerRestartedTemplate{}
+	},
+	// the warning of a hosted proxy that sent to SMTP's port 25, written by
+	// the model with the warning (model/network_ban_warning_model.go); email
+	// only
+	(&HostedProxySmtpWarningTemplate{}).Name(): func() Template {
+		return &HostedProxySmtpWarningTemplate{}
+	},
+	(&SecurityRecoveryCodeUsedTemplate{}).Name(): func() Template {
+		return &SecurityRecoveryCodeUsedTemplate{}
+	},
 	// the service reminders (service_reminders_controller.go)
 	(&ProEndingTemplate{}).Name(): func() Template {
 		return &ProEndingTemplate{}
@@ -140,6 +155,26 @@ var accountMessageTemplates = map[string]func() Template{
 	// (model.RunDowngradeGracePass); email only
 	(&StorageGraceWarningTemplate{}).Name(): func() Template {
 		return &StorageGraceWarningTemplate{}
+	},
+	// when a network's files with us go after its plan's end, written by the
+	// model's pass (model.RunNetworkPlanEndNotices), which reads from the
+	// outbox whether each was sent; email only
+	(&StoragePlanEndTemplate{}).Name(): func() Template {
+		return &StoragePlanEndTemplate{}
+	},
+	// §20.9's mails of a Team's seats and plan (model/team_notice_model.go);
+	// email only
+	(&TeamSeatWaitTemplate{}).Name(): func() Template {
+		return &TeamSeatWaitTemplate{}
+	},
+	(&TeamSeatReadyTemplate{}).Name(): func() Template {
+		return &TeamSeatReadyTemplate{}
+	},
+	(&TeamStoreRenewalTemplate{}).Name(): func() Template {
+		return &TeamStoreRenewalTemplate{}
+	},
+	(&TeamPlanEndedTemplate{}).Name(): func() Template {
+		return &TeamPlanEndedTemplate{}
 	},
 }
 

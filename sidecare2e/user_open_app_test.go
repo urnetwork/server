@@ -55,9 +55,8 @@ func newOpen6Notes(ctx context.Context, t testing.TB, stack *userParStack, place
 	if err != nil {
 		t.Fatal(err)
 	}
-	awaitPassiveVaultT3(t, ctx, "both devices' format-2 admission", func(context.Context) (bool, error) {
-		phone := stack.phone.app.Core().EvsClient()
-		return evs.Format2Admitted() && phone != nil && phone.Format2Admitted(), nil
+	awaitPassiveVaultT3(t, ctx, "the phone's client of EVS", func(context.Context) (bool, error) {
+		return stack.phone.app.Core().EvsClient() != nil, nil
 	})
 	if err := stack.core.BindSearchWrites(evs); err != nil {
 		t.Fatal(err)
@@ -499,7 +498,7 @@ func openOpen6App(ctx context.Context, t testing.TB, phone *userSdkPhone) {
 	awaitPassiveVaultT3(t, ctx, "EVS and the network's policy on the phone's reopened app", func(context.Context) (bool, error) {
 		core := phone.app.Core()
 		evs, follower := core.EvsClient(), core.ConfigFollower()
-		if evs == nil || !evs.Format2Admitted() || follower == nil {
+		if evs == nil || follower == nil {
 			return false, nil
 		}
 		engine, _ := follower.StandingPolicy()

@@ -2,12 +2,14 @@
 
 package connect
 
-// sidecar_clients at connect (DESIGN.md 20.7, 20.8): a sidecar client over its network's
-// limit is refused at nomination and closed with 4001, on WebSocket and H3, in the shape
-// of provider_intent_test.go; and the resident's poll heartbeats a marked client in its
-// network's connected sidecar set, a declared one in no {np_} zset, while a sidecar's window
-// clients connect past the limit uncounted (§20.8's forwarding row). The owner row is MG0's,
-// so these run under -tags sidecar_pending, through .stack/server-test.sh.
+// A computer with `ur` alone at the plan's limit of devices (DESIGN.md 20.7, 20.8; owner
+// decision 1515): over the limit its connection is refused at nomination and closed with
+// 4001, on WebSocket and H3, in the shape of provider_intent_test.go, while a connected one
+// that reconnects is served; the resident's poll heartbeats a marked client in its network's
+// connected sidecar set, which refuses nobody, and a declared one among the network's
+// connected clients too, unlisted; and a sidecar's window clients connect past the limit
+// uncounted (§20.8's forwarding row). The owner row is MG0's, so these run under -tags
+// sidecar_pending, through .stack/server-test.sh.
 
 import (
 	"context"
@@ -15,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/urnetwork/connect"
@@ -40,28 +43,46 @@ func (self *providerIntentTestServer) markSidecar(t testing.TB, clientId server.
 	})
 }
 
-// A network at its one sidecar: a second sidecar's connection is refused at nomination
-// and closed with the client limit signal, as the concurrent limit closes one.
-func testingSidecarLimitServer(t testing.TB, ctx context.Context) (*providerIntentTestServer, string) {
+// A network at its one device, a declared sidecar's own client: a second one's connection is
+// refused at nomination and closed with the client limit signal. byJwt is the second one's,
+// and occupantJwt the connected one's. The connected sidecar set is past the number a file
+// gives sidecar_clients, which refuses nobody.
+func testingSidecarLimitServer(t testing.TB, ctx context.Context) (testServer *providerIntentTestServer, byJwt string, occupantJwt string) {
 	t.Helper()
+	t.Cleanup(model.Testing_SetEnforceConcurrentClients(true))
+	t.Cleanup(model.Testing_SetConcurrentClientsLimit(1, 1))
 	t.Cleanup(model.Testing_SetEnforceSidecarLimits(true))
 	t.Cleanup(model.Testing_SetSidecarLimits(model.NetworkTierFree, map[string]int64{"sidecar_clients": 1}))
-	testServer := newProviderIntentTestServer(t, ctx)
-	occupant, _ := testServer.createClient()
+	testServer = newProviderIntentTestServer(t, ctx)
+	occupant, occupantJwt := testServer.createClient()
 	testServer.markSidecar(t, occupant, true)
+	model.AddNetworkSidecarPeer(ctx, testServer.networkId, occupant, time.Hour)
 	model.Testing_AddNetworkSidecarClient(ctx, testServer.networkId, occupant, time.Hour)
 	clientId, byJwt := testServer.createClient()
 	testServer.markSidecar(t, clientId, true)
-	return testServer, byJwt
+	return testServer, byJwt, occupantJwt
+}
+
+// Requires that the connection is served: it reads a message that is no client limit close.
+func testingRequireServedH1(t testing.TB, ws *websocket.Conn, name string) {
+	t.Helper()
+	ws.SetReadDeadline(time.Now().Add(30 * time.Second))
+	_, message, err := ws.ReadMessage()
+	if err != nil {
+		t.Fatalf("%s: the connection closed: %s", name, err)
+	}
+	if len(message) == 5 && message[0] == transportControlClose {
+		t.Fatalf("%s: the limit sent the close", name)
+	}
 }
 
 func TestConnectSidecarClientLimitRefusalKicksH1(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		testServer, byJwt := testingSidecarLimitServer(t, ctx)
+		testServer, byJwt, _ := testingSidecarLimitServer(t, ctx)
 
-		refusals := nominationRefusedCounter.WithLabelValues("sidecar_client_limit")
+		refusals := nominationRefusedCounter.WithLabelValues("concurrent_client_limit")
 		refusalsBefore := testutil.ToFloat64(refusals)
 		kicks := clientLimitKicksCounter.WithLabelValues(connectTransportH1, clientLimitKickCauseConcurrentClientLimit, "enforced")
 		kicksBefore := testutil.ToFloat64(kicks)
@@ -70,7 +91,7 @@ func TestConnectSidecarClientLimitRefusalKicksH1(t *testing.T) {
 		testingRequireClientLimitExceededClose(t, ws)
 		connect.AssertEqual(t, testutil.ToFloat64(kicks), kicksBefore+1)
 		if testutil.ToFloat64(refusals) <= refusalsBefore {
-			t.Fatal("the refusal was not the sidecar client limit's")
+			t.Fatal("the refusal was not the limit of devices'")
 		}
 	})
 }
@@ -79,42 +100,54 @@ func TestConnectSidecarClientLimitRefusalKicksH3(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		testServer, byJwt := testingSidecarLimitServer(t, ctx)
+		testServer, byJwt, _ := testingSidecarLimitServer(t, ctx)
 
-		refusals := nominationRefusedCounter.WithLabelValues("sidecar_client_limit")
+		refusals := nominationRefusedCounter.WithLabelValues("concurrent_client_limit")
 		refusalsBefore := testutil.ToFloat64(refusals)
 		h3 := testServer.dialH3(t, byJwt, false)
 		testingRequireQuicClientLimitExceeded(t, h3.conn)
 		if testutil.ToFloat64(refusals) <= refusalsBefore {
-			t.Fatal("the refusal was not the sidecar client limit's")
+			t.Fatal("the refusal was not the limit of devices'")
 		}
 	})
 }
 
-// Dark, the same client connects: nothing is counted or refused.
+// With the limit of devices dark, the same client connects, however many are in the
+// connected sidecar set.
 func TestConnectSidecarClientLimitDarkServes(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		testServer, byJwt := testingSidecarLimitServer(t, ctx)
-		model.Testing_SetEnforceSidecarLimits(false)
+		testServer, byJwt, _ := testingSidecarLimitServer(t, ctx)
+		model.Testing_SetEnforceConcurrentClients(false)
+
+		testingRequireServedH1(t, testServer.dialH1(t, byJwt, false), "while dark")
+	})
+}
+
+// At the limit the connected computer with `ur` alone connects again and is served, its place
+// its own, while a further one is still refused.
+func TestConnectSidecarClientReconnectsAtTheLimit(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		testServer, byJwt, occupantJwt := testingSidecarLimitServer(t, ctx)
+
+		testingRequireServedH1(t, testServer.dialH1(t, occupantJwt, false), "a reconnect at the limit")
+		connect.AssertEqual(t, model.GetNetworkEnforceableConnectedCount(ctx, testServer.networkId), 1)
 
 		ws := testServer.dialH1(t, byJwt, false)
-		ws.SetReadDeadline(time.Now().Add(30 * time.Second))
-		_, message, err := ws.ReadMessage()
-		if err != nil {
-			t.Fatalf("the connection closed while dark: %s", err)
-		}
-		if len(message) == 5 && message[0] == transportControlClose {
-			t.Fatal("a dark limit sent the close")
-		}
+		testingReadClientLimitExceededControl(t, ws)
+		testingRequireClientLimitExceededClose(t, ws)
+		connect.AssertEqual(t, model.GetNetworkEnforceableConnectedCount(ctx, testServer.networkId), 1)
 	})
 }
 
 // The resident's poll heartbeats a marked client in its network's connected sidecar set,
-// whatever its category: a declared top-level one registers in no {np_} zset and is no
-// peer, and a child, which is in no registry at all, counts too.
-func TestResidentHeartbeatRegistersSidecarClientApart(t *testing.T) {
+// whatever its category: a declared top-level one is a device, registered among the network's
+// connected clients too and no listed peer, and a child, whose device counts already, is in
+// the sidecar set alone.
+func TestResidentHeartbeatCountsADeclaredSidecarUnlisted(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -141,8 +174,8 @@ func TestResidentHeartbeatRegistersSidecarClientApart(t *testing.T) {
 				if err := resident.CloseAndWait(context.Background()); err != nil {
 					t.Error(err)
 				}
-				returnReadyPooledMessages(send)
-				returnReadyPooledMessages(receive)
+				returnQueuedPooledMessages(send)
+				returnQueuedPooledMessages(receive)
 			}()
 			nominee := &model.NetworkClientResident{
 				ClientId:        resident.clientId,
@@ -162,13 +195,14 @@ func TestResidentHeartbeatRegistersSidecarClientApart(t *testing.T) {
 
 		heartbeat(model.NetworkPeerCategorySidecar, true)
 		connect.AssertEqual(t, model.GetNetworkSidecarConnectedCount(ctx, networkId), int64(1))
-		connect.AssertEqual(t, model.GetNetworkConnectedCount(ctx, networkId), 0)
+		connect.AssertEqual(t, model.GetNetworkConnectedCount(ctx, networkId), 1)
+		connect.AssertEqual(t, model.GetNetworkEnforceableConnectedCount(ctx, networkId), 1)
 		_, peers := model.GetNetworkPeers(ctx, networkId)
 		connect.AssertEqual(t, len(peers), 0)
 
 		heartbeat(model.NetworkPeerCategoryClient, false)
 		connect.AssertEqual(t, model.GetNetworkSidecarConnectedCount(ctx, networkId), int64(2))
-		connect.AssertEqual(t, model.GetNetworkConnectedCount(ctx, networkId), 0)
+		connect.AssertEqual(t, model.GetNetworkConnectedCount(ctx, networkId), 1)
 	})
 }
 
@@ -200,12 +234,12 @@ func TestResidentReadsTheMarkWhileSidecarClientsAreCounted(t *testing.T) {
 	}
 }
 
-// §20.8's forwarding row on a real exchange: a network at its sidecar_clients limit of one,
-// its one sidecar connected and counted, still connects the window client of that
-// sidecar's link, which the sidecar's own token mints as its child and which inherits its
-// strict_exp, and the window client's resident never counts it, its heartbeat included;
-// a second sidecar is still refused at nomination.
-func TestExchangeSidecarClientLimitServesWindowClients(t *testing.T) {
+// §20.8's forwarding row on a real exchange: a network at its limit of one device, a computer
+// with `ur` alone connected and counted, still connects the window client of that sidecar's
+// link, which the sidecar's own token mints as its child and which inherits its strict_exp,
+// and the window client's resident never counts it, its heartbeat included; a second
+// computer is still refused at nomination.
+func TestExchangeDeviceLimitServesWindowClients(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -218,9 +252,8 @@ func TestExchangeSidecarClientLimitServesWindowClients(t *testing.T) {
 		defer env.Close()
 		defer server.Testing_PushSidecarConfig(fmt.Sprintf("sidecar:\n  preview_networks: [%q]\n", env.networkId))()
 		defer model.Testing_SetEnforceSidecarLimits(true)()
-		for _, tier := range []model.NetworkTier{model.NetworkTierFree, model.NetworkTierPro, model.NetworkTierTeam} {
-			defer model.Testing_SetSidecarLimits(tier, map[string]int64{"sidecar_clients": 1})()
-		}
+		defer model.Testing_SetEnforceConcurrentClients(true)()
+		defer model.Testing_SetConcurrentClientsLimit(1, 1)()
 		model.Testing_ForgetSidecarClientMarks()
 
 		connectClient := func(clientId server.Id, byJwt string) {
@@ -238,6 +271,8 @@ func TestExchangeSidecarClientLimitServesWindowClients(t *testing.T) {
 			return env.exchange.testingResident(clientId)
 		}
 
+		// both are made while none is connected: a full network refuses the mint too
+		furtherClientId, furtherJwt := env.authClient(&model.AuthNetworkClientArgs{Description: "second sidecar", DeviceSpec: "test", StrictExp: true, DeclaresNoEgress: true})
 		sidecarClientId, sidecarJwt := env.authClient(&model.AuthNetworkClientArgs{Description: "sidecar", DeviceSpec: "test", StrictExp: true, DeclaresNoEgress: true})
 		connectClient(sidecarClientId, sidecarJwt)
 		sidecarResident := residentOf(sidecarClientId)
@@ -250,6 +285,7 @@ func TestExchangeSidecarClientLimitServesWindowClients(t *testing.T) {
 		if !waitFor(ctx, 30*time.Second, func() bool { return model.GetNetworkSidecarConnectedCount(ctx, env.networkId) == 1 }) {
 			t.Fatal("the sidecar is not counted")
 		}
+		connect.AssertEqual(t, model.GetNetworkEnforceableConnectedCount(ctx, env.networkId), 1)
 
 		sidecarByJwt, err := session.ParseByJwt(ctx, sidecarJwt)
 		if err != nil {
@@ -270,7 +306,7 @@ func TestExchangeSidecarClientLimitServesWindowClients(t *testing.T) {
 		connectClient(windowClientId, *window.ByClientJwt)
 		windowResident := residentOf(windowClientId)
 		if windowResident == nil {
-			t.Fatal("the sidecar's window client was refused at its network's sidecar_clients limit")
+			t.Fatal("the sidecar's window client was refused at its network's limit of devices")
 		}
 		connect.AssertEqual(t, windowResident.sidecarCountNetworkId == nil, true)
 		// one heartbeat, as the resident's poll runs it, while the window client holds its transport
@@ -279,15 +315,16 @@ func TestExchangeSidecarClientLimitServesWindowClients(t *testing.T) {
 		}
 		connect.AssertEqual(t, env.exchange.refreshResidentRegistration(windowResident), true)
 		connect.AssertEqual(t, model.GetNetworkSidecarConnectedCount(ctx, env.networkId), int64(1))
+		connect.AssertEqual(t, model.GetNetworkEnforceableConnectedCount(ctx, env.networkId), 1)
 
-		refusals := nominationRefusedCounter.WithLabelValues("sidecar_client_limit")
+		refusals := nominationRefusedCounter.WithLabelValues("concurrent_client_limit")
 		refusalsBefore := testutil.ToFloat64(refusals)
-		furtherClientId, furtherJwt := env.authClient(&model.AuthNetworkClientArgs{Description: "second sidecar", DeviceSpec: "test", StrictExp: true, DeclaresNoEgress: true})
 		connectClient(furtherClientId, furtherJwt)
 		if !waitFor(ctx, 30*time.Second, func() bool { return refusalsBefore < testutil.ToFloat64(refusals) }) {
-			t.Fatal("a second sidecar was not refused at its network's sidecar_clients limit")
+			t.Fatal("a second computer was not refused at its network's limit of devices")
 		}
 		connect.AssertEqual(t, env.exchange.testingResident(furtherClientId) == nil, true)
 		connect.AssertEqual(t, model.GetNetworkSidecarConnectedCount(ctx, env.networkId), int64(1))
+		connect.AssertEqual(t, model.GetNetworkEnforceableConnectedCount(ctx, env.networkId), 1)
 	})
 }

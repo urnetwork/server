@@ -1,4 +1,4 @@
-//go:build sidecar_localstack && sidecar_testhooks && sidecar_pending
+//go:build sidecar_localstack && sidecar_testhooks
 
 // Community mail on T3 (§22.8's FS-137 and FS-148 rows, M7-out's and M9-out's cases; §15.4, §15.5, §14.5; owner
 // decision 816): sidecartest/fault's cases over sidecartest/mailworld's worlds, the ones T2 runs, each on a T3 Net of

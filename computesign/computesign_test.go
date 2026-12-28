@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/sidecartest"
 
@@ -143,7 +144,7 @@ func TestSigningClientAsksTheBlock(t *testing.T) {
 	if _, err := client.Hotkey(engy); err != nil || signer.keyCount.Load() != 2 {
 		t.Fatalf("K_P past its time was asked %d times in all: %v", signer.keyCount.Load(), err)
 	}
-	if signature, err := client.SignBtauth(t.Context(), engy, []byte("lookup")); err != nil || string(signature) != "signed lookup" {
+	if signature, err := client.SignBtauth(t.Context(), engy, []byte("lookup"), nil); err != nil || string(signature) != "signed lookup" {
 		t.Fatalf("the signature: %q, %v", signature, err)
 	}
 	refused := func(name string, err error) {
@@ -152,22 +153,30 @@ func TestSigningClientAsksTheBlock(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}
-	_, err = client.SignBtauth(t.Context(), engy, nil)
+	_, err = client.SignBtauth(t.Context(), engy, nil, nil)
 	refused("no message", err)
+	spend := computeservice.ComputeHotkeySpend{RequestId: sidecar.NewId(), NanoUsd: 1}
+	signed := signer.signCount.Load()
+	_, err = client.SignBtauth(t.Context(), engy, []byte("lookup"), &spend)
+	refused("a call with its cost", err)
+	refused("the permit of a call", client.Permit(t.Context(), engy, spend))
+	if signer.signCount.Load() != signed {
+		t.Fatal("a call with its cost reached the block")
+	}
 	_, err = client.Hotkey(computeservice.ComputeProviderIdSaygm)
 	refused("a provider with no K_P", err)
 	signer.refusal = computeservice.GammaSignerPolicyRefused
-	_, err = client.SignBtauth(t.Context(), engy, []byte("a call"))
+	_, err = client.SignBtauth(t.Context(), engy, []byte("a call"), nil)
 	refused("a refused message", err)
 	signer.refusal, signer.ss58 = nil, computeservice.GammaAccountId{10}.Ss58()
-	_, err = client.SignBtauth(t.Context(), engy, []byte("lookup"))
+	_, err = client.SignBtauth(t.Context(), engy, []byte("lookup"), nil)
 	refused("an answer whose hotkey is not its public key's", err)
 	signCount := signer.signCount.Load()
 	redirected, err := NewClient(&ClientArgs{ComputeUrl: redirect.URL, Bearer: bearer, Clock: clock})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = redirected.SignBtauth(t.Context(), engy, []byte("lookup"))
+	_, err = redirected.SignBtauth(t.Context(), engy, []byte("lookup"), nil)
 	refused("a redirect", err)
 	if signer.signCount.Load() != signCount {
 		t.Fatal("the bearer followed a redirect")

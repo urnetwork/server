@@ -1,0 +1,20 @@
+{"v":1,"launch":["claude","codex","grok","agy"],"paths":[
+  {"binary": "codex", "version": "0.172.0", "path": "app-server", "state": "open", "peer": "codex 0.172.0 app-server"},
+  {"binary": "codex", "version": "0.172.0", "path": "queue", "state": "open", "peer": "codex 0.172.0 queue"},
+  {"binary": "codex", "version": "0.172.0", "path": "hook", "state": "open", "peer": "codex 0.172.0 hook"},
+  {"binary": "codex", "version": "0.172.0", "path": "new-session", "state": "open", "peer": "codex 0.172.0 new-session"},
+  {"binary": "claude", "version": "2.1.334", "path": "channel", "state": "open", "peer": "claude 2.1.334 channel"},
+  {"binary": "claude", "version": "2.1.334", "path": "mod", "state": "open", "peer": "claude 2.1.334 mod"},
+  {"binary": "claude", "version": "2.1.334", "path": "hook", "state": "pass", "peer": "claude 2.1.334 hook", "commit": "a10ea10ea10ea10ea10ea10ea10ea10ea10ea10e"},
+  {"binary": "claude", "version": "2.1.334", "path": "new-session", "state": "open", "peer": "claude 2.1.334 new-session"},
+  {"binary": "agy", "version": "1.5.24", "path": "sidecar", "state": "open", "peer": "agy 1.5.24 sidecar"},
+  {"binary": "agy", "version": "1.5.24", "path": "pull", "state": "open", "peer": "agy 1.5.24 pull"},
+  {"binary": "agy", "version": "1.5.24", "path": "hook", "state": "open", "peer": "agy 1.5.24 hook"},
+  {"binary": "agy", "version": "1.5.24", "path": "new-session", "state": "open", "peer": "agy 1.5.24 new-session"},
+  {"binary": "copilot", "version": "1.0.118", "path": "notification", "state": "open", "peer": "copilot 1.0.118 notification"},
+  {"binary": "copilot", "version": "1.0.118", "path": "hook", "state": "open", "peer": "copilot 1.0.118 hook"},
+  {"binary": "grok", "version": "1.0.97", "path": "monitor", "state": "open", "peer": "grok 1.0.97 monitor"},
+  {"binary": "grok", "version": "1.0.97", "path": "hook", "state": "open", "peer": "grok 1.0.97 hook"},
+  {"binary": "gemini", "version": "0.71.1", "path": "hook", "state": "open", "peer": "gemini 0.71.1 hook"},
+  {"binary": "gemini", "version": "0.71.1", "path": "new-session", "state": "open", "peer": "gemini 0.71.1 new-session"}
+]}

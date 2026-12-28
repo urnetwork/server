@@ -7,7 +7,10 @@ package sidecare2e
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -84,7 +87,6 @@ func openNotice11Home(ctx context.Context, t testing.TB, world *World, space *sd
 			if err != nil {
 				t.Fatal(err)
 			}
-			awaitPassiveVaultT3(t, ctx, device.Name+"'s format-2 admission", func(context.Context) (bool, error) { return writer.Format2Admitted(), nil })
 			if err := device.Sidecar().BindSearchWrites(writer); err != nil {
 				t.Fatal(err)
 			}
@@ -150,6 +152,42 @@ func openNotice11Home(ctx context.Context, t testing.TB, world *World, space *sd
 	}
 	ready = true
 	return self
+}
+
+// Waits until the laptop has looked through her mailbox's Trash as it stands from at on, by our server's time as its mail
+// reads it. Its own store keeps when the last whole look ended.
+func (self *notice11Home) awaitTrashLook(ctx context.Context, t testing.TB, at time.Time) {
+	t.Helper()
+	store, err := self.laptop.Sidecar().LocalStore().Directory("mail", "mail")
+	if err != nil {
+		t.Fatalf("open the laptop's own mail store: %v", err)
+	}
+	ended := map[int64]bool{}
+	userRecoveryWait(ctx, t, "the laptop's look through Trash", func() (bool, error) {
+		reader, err := store.Open("trash.json")
+		if errors.Is(err, sidecar.ErrSidecarStoreAbsent) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		defer reader.Close()
+		content, err := io.ReadAll(reader)
+		if err != nil {
+			return false, err
+		}
+		looks := &struct {
+			ServerTimeMillis map[string]int64 `json:"shred_server_time_ms"`
+		}{}
+		if err := json.Unmarshal(content, looks); err != nil {
+			return false, err
+		}
+		if last := looks.ServerTimeMillis[self.mailboxId.String()]; at.UnixMilli() <= last {
+			ended[last] = true
+		}
+		// the first to end may have begun before at
+		return 2 <= len(ended), nil
+	})
 }
 
 // A message as the sender's MTA writes it: its fields, then the lines of its type and body as given.

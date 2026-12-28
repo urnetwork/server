@@ -53,10 +53,15 @@ func TestBuildOnboardingResultsRowsByCohort(t *testing.T) {
 	add(3, time.Hour, "ios", "", "US", model.EventSignupLikelyHuman)
 	// 2 likely bot by request
 	add(2, time.Hour, "android", "zh-CN", "US", model.EventSignupLikelyBot)
-	// a burst of 10 in one hour, labeled human by request: all likely bot. The
-	// first human signed up in its hour with its platform and language but in
-	// another tier, which a burst's key reads in place of the country
-	add(10, time.Minute, "ios", "", "IN", model.EventSignupLikelyHuman)
+	// an API burst of 10 in one hour, labeled human by request: all likely
+	// bot. One more API sign-up, labeled human, signed up in its hour with its
+	// language but in another tier, which a burst's key reads in place of the
+	// country: not in the burst
+	add(10, time.Minute, "", "", "IN", model.EventSignupLikelyHuman)
+	add(1, time.Minute, "", "", "US", model.EventSignupLikelyHuman)
+	// 10 app sign-ups in one hour, labeled human: an app's hour bursts only
+	// at AppBurstThreshold, so they stay likely human
+	add(10, time.Minute, "android", "", "IN", model.EventSignupLikelyHuman)
 	// before the labels: a browser without a language, and an app
 	add(1, time.Minute, onboarding.PlatformWeb, "", "DE", "")
 	add(1, time.Minute, "android", "pt-BR", "BR", "")
@@ -65,12 +70,14 @@ func TestBuildOnboardingResultsRowsByCohort(t *testing.T) {
 	for _, r := range buildOnboardingResultsRows(config, cohort, facts, now) {
 		exposures[r.Experiment] += r.Exposures
 	}
-	connect.AssertEqual(t, 17, exposures[experiment.Id])
-	connect.AssertEqual(t, 3, exposures[onboarding.CohortExperimentId(experiment.Id, onboarding.CohortHuman)])
+	connect.AssertEqual(t, 28, exposures[experiment.Id])
+	connect.AssertEqual(t, 14, exposures[onboarding.CohortExperimentId(experiment.Id, onboarding.CohortHuman)])
 	connect.AssertEqual(t, 13, exposures[onboarding.CohortExperimentId(experiment.Id, onboarding.CohortBot)])
 	connect.AssertEqual(t, 1, exposures[onboarding.CohortExperimentId(experiment.Id, onboarding.CohortUnknown)])
 	connect.AssertEqual(t, 17, exposures[ResultsExperimentAll])
-	connect.AssertEqual(t, 3, exposures[onboarding.CohortExperimentId(ResultsExperimentAll, onboarding.CohortHuman)])
+	connect.AssertEqual(t, 13, exposures[onboarding.CohortExperimentId(ResultsExperimentAll, onboarding.CohortHuman)])
+	connect.AssertEqual(t, 11, exposures[ResultsExperimentApi])
+	connect.AssertEqual(t, 1, exposures[onboarding.CohortExperimentId(ResultsExperimentApi, onboarding.CohortHuman)])
 }
 
 // The offer email experiment (surface offer.email) counts only the networks

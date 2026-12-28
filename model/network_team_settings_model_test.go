@@ -120,9 +120,13 @@ func requireTeamSettingsWire(t testing.TB, result *GetNetworkTeamSettingsResult,
 	if keys := testTeamSettingsKeys(t, encoded); !slices.Equal(keys, wantTop) {
 		t.Fatalf("the answer's keys are %v, want %v", keys, wantTop)
 	}
-	wantIdp := []string{"connected", "providers", "sso_required"}
+	wantIdp := []string{"access_days", "connected", "providers", "sso_required"}
 	if result.Idp.More {
-		wantIdp = []string{"connected", "more", "providers", "sso_required"}
+		wantIdp = []string{"access_days", "connected", "more", "providers", "sso_required"}
+	}
+	if result.Idp.KeyUrl != "" {
+		// where vault can seal a key; this team has made none
+		wantIdp = slices.Insert(wantIdp, 2, "key_url")
 	}
 	if keys := testTeamSettingsKeys(t, top["idp"]); !slices.Equal(keys, wantIdp) {
 		t.Fatalf("idp's keys are %v, want %v", keys, wantIdp)
@@ -133,10 +137,20 @@ func requireTeamSettingsWire(t testing.TB, result *GetNetworkTeamSettingsResult,
 	if err := json.Unmarshal(top["idp"], &idp); err != nil || idp.Providers == nil {
 		t.Fatalf("idp's providers are not a list: %v", err)
 	}
+	used := 0
 	for _, provider := range idp.Providers {
-		if keys := testTeamSettingsKeys(t, provider); !slices.Equal(keys, []string{"client_auth", "client_id", "idp_id", "issuer"}) {
+		keys := testTeamSettingsKeys(t, provider)
+		// the one that the team's sign-ins go to says so (decision 1442)
+		if i := slices.Index(keys, "used"); 0 <= i {
+			used += 1
+			keys = slices.Delete(keys, i, i+1)
+		}
+		if !slices.Equal(keys, []string{"client_auth", "client_id", "idp_id", "issuer"}) {
 			t.Fatalf("a provider's keys are %v", keys)
 		}
+	}
+	if 1 < used || used == 0 && 0 < len(idp.Providers) && !result.Idp.More {
+		t.Fatalf("%d of the providers are in use", used)
 	}
 	if keys := testTeamSettingsKeys(t, top["scim"]); !slices.Equal(keys, []string{"enabled"}) {
 		t.Fatalf("scim's keys are %v", keys)
@@ -218,13 +232,6 @@ func TestGetNetworkTeamSettingsReadsATeamWithAndWithoutItsProvider(t *testing.T)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		defer testingSetTeamProConfig()()
-		proConfig := Pro()
-		includedSeats := proConfig.Team.IncludedSeats
-		proConfig.Team.IncludedSeats = 3
-		defer func() {
-			proConfig.Team.IncludedSeats = includedSeats
-		}()
-
 		networkId := testTeamSettingsTeam(t, ctx)
 		owner, ownerSession := testTeamSettingsMember(t, ctx, networkId, NetworkMemberRoleOwner)
 		admin, adminSession := testTeamSettingsMember(t, ctx, networkId, NetworkMemberRoleAdmin)
@@ -316,7 +323,8 @@ func TestGetNetworkTeamSettingsReadsATeamWithAndWithoutItsProvider(t *testing.T)
 		if !result.Idp.Connected || !result.Idp.SsoRequired || result.Idp.More || len(result.Idp.Providers) != 1 {
 			t.Fatalf("the IdP state is %+v", result.Idp)
 		}
-		wantProvider := NetworkTeamIdpProvider{IdpId: idpId, Issuer: issuer, ClientId: "client-" + label, ClientAuth: NetworkIdpClientAuthClientSecret}
+		// the team's only one, which its people are sent to
+		wantProvider := NetworkTeamIdpProvider{IdpId: idpId, Issuer: issuer, ClientId: "client-" + label, ClientAuth: NetworkIdpClientAuthClientSecret, Used: true}
 		if *result.Idp.Providers[0] != wantProvider {
 			t.Fatalf("the provider is %+v, want %+v", result.Idp.Providers[0], wantProvider)
 		}
@@ -335,9 +343,9 @@ func TestGetNetworkTeamSettingsReadsATeamWithAndWithoutItsProvider(t *testing.T)
 			waiting.TxtName != NetworkDomainChallengeName(waitingDomain) || waiting.TxtValue != "challenge-waiting-"+label {
 			t.Fatalf("the domain waiting to verify is %+v", waiting)
 		}
-		// the Owner, the Admin and the Member hold a seat, whatever their devices do
-		if *result.Seats != (NetworkTeamSeats{Paid: 3, Used: 3}) {
-			t.Fatalf("the seats are %+v, want 3 paid and 3 used", result.Seats)
+		// sold before seats were bought up front: the 5 of its price
+		if *result.Seats != (NetworkTeamSeats{Paid: 5, Used: 2}) {
+			t.Fatalf("the seats are %+v, want 5 paid and 2 used", result.Seats)
 		}
 		requireTeamSettingsWire(t, result, never...)
 
@@ -349,6 +357,28 @@ func TestGetNetworkTeamSettingsReadsATeamWithAndWithoutItsProvider(t *testing.T)
 		if string(ownerEncoded) != string(adminEncoded) {
 			t.Fatalf("the Owner read %s, the Admin %s", ownerEncoded, adminEncoded)
 		}
+
+		// seats bought up front, one of them removed with the next period, and somebody who waits
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_member SET seat_wait_time = $3 WHERE network_id = $1 AND member_id = $2`, networkId, member.MemberId, now))
+			var subscriptionId string
+			server.Raise(tx.QueryRow(ctx, `SELECT subscription_id FROM team_subscription WHERE network_id = $1`, networkId).Scan(&subscriptionId))
+			server.Raise(PutTeamSeatInTx(ctx, tx, &TeamSeat{
+				Market: SubscriptionMarketStripe, SubscriptionRef: subscriptionId, NetworkId: networkId,
+				BaseSeatCount: 3, SeatCount: 4, NextSeatCount: 3, Renews: true,
+				StartTime: now.Add(-24 * time.Hour), PeriodStartTime: now.Add(-24 * time.Hour), PeriodEndTime: now.Add(24 * time.Hour),
+			}))
+		})
+		seated, err := GetNetworkTeamSettings(ownerSession)
+		requireTeamSettingsRead(t, seated, err, "with bought seats")
+		if *seated.Seats != (NetworkTeamSeats{Paid: 4, Used: 2, Waiting: 1}) {
+			// the Owner's and the Admin's; an Auditor takes none
+			t.Fatalf("the bought seats are %+v, want 4 paid, 2 used and 1 waiting", seated.Seats)
+		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_member SET seat_wait_time = NULL WHERE network_id = $1`, networkId))
+			removeNetworkTeamSeatsInTx(ctx, tx, networkId)
+		})
 
 		// an ended subscription pays no seats, and the seats in use stay
 		server.Tx(ctx, func(tx server.PgTx) {

@@ -136,7 +136,7 @@ func competitionSidecarNarrowedCases(registered map[string]bool, replacement map
 // The permissive step is MG0's, ahead of the group's marker, so it registers with
 // MG0 at M0's Gn-out and a binary that reports MG0 linked requires it.
 func TestCompetitionSidecarSourceMigrationIsInMg0(t *testing.T) {
-	running := MigrationCount() - len(sidecarPendingMigrations())
+	running := sidecarGroupsBase()
 	version := CompetitionSidecarSourceMigrationVersion()
 	marker := CodeMigrationVersion(sidecarMg0MigrationId)
 	if version <= running || marker <= version {
@@ -168,7 +168,7 @@ func TestCompetitionSidecarSourceGraphOnlyWidens(t *testing.T) {
 	(&TestEnv{ApplyDbMigrations: false, RerunCount: 0}).Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cases := competitionSidecarGraphCases(t)
-		running := MigrationCount() - len(sidecarPendingMigrations())
+		running := sidecarGroupsBase()
 		ApplyDbMigrationsUpTo(ctx, running)
 
 		registered := competitionSidecarGraphAnswers(t, ctx, "competition_v2_source_graph_valid", cases)
@@ -353,7 +353,7 @@ func TestCompetitionSidecarSourceAuthorizationOnlyWidens(t *testing.T) {
 			}
 		}
 
-		running := MigrationCount() - len(sidecarPendingMigrations())
+		running := sidecarGroupsBase()
 		ApplyDbMigrationsUpTo(ctx, running)
 		for _, c := range cases {
 			intent, settings := competitionSidecarBaselineIntent(t, c.commits, c.refs)

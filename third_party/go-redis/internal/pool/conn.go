@@ -1220,7 +1220,13 @@ func (cn *Conn) WithWriter(
 
 		// Set write deadline on the connection
 		if netConn := cn.getNetConn(); netConn != nil {
-			if err := netConn.SetWriteDeadline(cn.deadline(ctx, effectiveTimeout)); err != nil {
+			deadline := cn.deadline(ctx, effectiveTimeout)
+			// URNETWORK (URNETWORK.md): a deadline that passed before the
+			// write sends nothing and keeps the connection
+			if !deadline.IsZero() && !deadline.After(time.Now()) {
+				return ErrDeadlineBeforeWrite
+			}
+			if err := netConn.SetWriteDeadline(deadline); err != nil {
 				return err
 			}
 		} else {

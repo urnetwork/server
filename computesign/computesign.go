@@ -251,8 +251,17 @@ func (self *Client) Hotkey(provider computeservice.ComputeProviderId) (*computes
 	return &hotkey, nil
 }
 
-// See computeservice.ComputeHotkeySigner. A message that is no account read is refused by the block.
-func (self *Client) SignBtauth(ctx context.Context, provider computeservice.ComputeProviderId, message []byte) ([]byte, error) {
+// See computeservice.ComputeHotkeySigner. The route signs no call that costs, whatever its limits.
+func (self *Client) Permit(ctx context.Context, provider computeservice.ComputeProviderId, spend computeservice.ComputeHotkeySpend) error {
+	return fmt.Errorf("%w: a call that costs", ErrRefused)
+}
+
+// See computeservice.ComputeHotkeySigner. A call with its cost is refused here, and a message that is no account read
+// by the block.
+func (self *Client) SignBtauth(ctx context.Context, provider computeservice.ComputeProviderId, message []byte, spend *computeservice.ComputeHotkeySpend) ([]byte, error) {
+	if spend != nil {
+		return nil, fmt.Errorf("%w: a call that costs", ErrRefused)
+	}
 	if len(message) == 0 {
 		return nil, fmt.Errorf("%w: no message", ErrRefused)
 	}

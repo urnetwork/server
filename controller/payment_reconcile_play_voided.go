@@ -186,6 +186,9 @@ func playHandleVoidedOrderInConn(connOwner server.PgConn,
 		details["data_plan"] = true
 		outcome.dataPlan = true
 	}
+	if !dataPlan {
+		networkIds = model.PlayPurchaseHolderNetworkIdsInConn(connOwner, ctx, purchaseToken, networkIds)
+	}
 	if len(networkIds) == 0 {
 		// never credited here: the record keeps the gate from crediting the
 		// voided order's window later. Not refund_unmatched, which names a
@@ -470,7 +473,7 @@ func (self *paymentReconcileRun) reconcilePlayVoidedTeamOrder(networkId server.I
 		self.record(store, model.PaymentReconcileActionWouldEnd, &networkId, orderId, details)
 		return
 	}
-	ended, err := teamStoreProcess().endInConn(self.connOwner, self.clientSession.Ctx, networkId, store, orderId, "voided")
+	ended, err := teamStoreRefundInConn(self.connOwner, self.clientSession.Ctx, store, orderId, &networkId, "voided", self.now)
 	if err != nil {
 		self.record(store, model.PaymentReconcileActionError, &networkId, orderId, map[string]any{"error": err.Error(), "leg": paymentReconcileLegRefunds})
 	} else if ended {

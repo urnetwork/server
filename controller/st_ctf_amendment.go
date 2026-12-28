@@ -157,6 +157,22 @@ func stCtfAmendmentFile(ctx context.Context, cfg *StConfig) (file *amendment.Fil
 // unknown file, or a last copy without the entry while the published file
 // cannot be read, is an error wrapping amendment.ErrUnknown.
 func stCtfInForce(ctx context.Context, cfg *StConfig, epoch uint64) (*amendment.Entry, error) {
+	entry, err := stCtfEntryAt(ctx, cfg, epoch)
+	if err != nil || entry == nil {
+		return nil, err
+	}
+	if err := stCtfCheckTerms(cfg, entry); err != nil {
+		stCtfAlert(cfg, StCtfAlertAmendment, fmt.Sprintf("epoch %d", epoch), "%s", err)
+		return nil, err
+	}
+	return entry, nil
+}
+
+// stCtfEntryAt returns the capture the flag entry in force for an epoch, nil
+// when none is, as stCtfInForce does but without checking its terms against
+// what this server builds: what the entry states, for readers such as the
+// routes' estimates. Unknown is an error wrapping amendment.ErrUnknown.
+func stCtfEntryAt(ctx context.Context, cfg *StConfig, epoch uint64) (*amendment.Entry, error) {
 	file, stale, err := stCtfAmendmentFile(ctx, cfg)
 	if err != nil {
 		return nil, err
@@ -173,13 +189,6 @@ func stCtfInForce(ctx context.Context, cfg *StConfig, epoch uint64) (*amendment.
 	if entry == nil && stale {
 		// An older copy may predate the entry: unknown, never "not in force".
 		return nil, fmt.Errorf("%w: the published file could not be read, and the last verified copy has no capture the flag entry for epoch %d", amendment.ErrUnknown, epoch)
-	}
-	if entry == nil {
-		return nil, nil
-	}
-	if err := stCtfCheckTerms(cfg, entry); err != nil {
-		stCtfAlert(cfg, StCtfAlertAmendment, fmt.Sprintf("epoch %d", epoch), "%s", err)
-		return nil, err
 	}
 	return entry, nil
 }

@@ -58,13 +58,14 @@ func TestOfferGateE3aNeedsAConnection(t *testing.T) {
 // control arm. Every one with an assignment is exposed, whatever it is sent.
 func TestOfferGateDay7(t *testing.T) {
 	setupHelp := func(d Decision) bool {
-		return d.Action == ActionSend && d.Template == TemplateE4bSetupHelp && d.Variant == VariantDefault && !d.IssueOffer && d.NextStep == StepE5
+		return d.Action == ActionSend && d.Template == TemplateE4bSetupHelp && d.Variant == VariantDefault && !d.IssueOffer && d.NextStep == ""
 	}
+	// day 7 is the last step since the trimmed sequence (E5b is dropped)
 	offer := func(d Decision) bool {
-		return d.Action == ActionSend && d.Template == TemplateE4bOffer && d.IssueOffer && d.NextStep == StepE5
+		return d.Action == ActionSend && d.Template == TemplateE4bOffer && d.IssueOffer && d.NextStep == ""
 	}
 	quiet := func(d Decision) bool {
-		return d.Action == ActionSkip && !d.IssueOffer && d.NextStep == StepE5
+		return d.Action == ActionSkip && !d.IssueOffer && d.NextStep == ""
 	}
 	for _, c := range []struct {
 		name     string
@@ -123,29 +124,27 @@ func TestOfferGateDay7(t *testing.T) {
 	}
 }
 
-// E5b, the emailed offer's last day: to a network that has connected, or to
-// the control arm, whose E4b issued the offer. A never-connected network
-// otherwise holds no emailed offer; one issued before the gate gets no last
-// note either.
+// E5b, the emailed offer's last day, is dropped in the trimmed sequence (owner
+// 2026-12-21): no arm gets it, connected or not, and a row still waiting on e5
+// ends as done.
 func TestOfferGateE5b(t *testing.T) {
 	for _, c := range []struct {
 		arm       string
 		connected bool
-		send      bool
 	}{
-		{"", false, false},
-		{NeverConnectedArmSetupHelp, false, false},
-		{NeverConnectedArmControl, false, true},
-		{"", true, true},
-		{NeverConnectedArmSetupHelp, true, true},
+		{"", false},
+		{NeverConnectedArmSetupHelp, false},
+		{NeverConnectedArmControl, false},
+		{"", true},
+		{NeverConnectedArmSetupHelp, true},
 	} {
 		f := neverConnected(PathB, c.arm)
 		f.HasConnected = c.connected
 		f.OfferState = OfferStateActive
 		f.OfferEndsSoon = true
 		d := Decide(StepE5, f)
-		if got := d.Action == ActionSend && d.Template == TemplateE3LastChance && d.Opening == OpeningLastNote; got != c.send {
-			t.Errorf("e5b, arm %q, connected %t: %+v, want send %t", c.arm, c.connected, d, c.send)
+		if d.Action != ActionExit || d.ExitReason != ExitDone {
+			t.Errorf("e5b, arm %q, connected %t: %+v, want done", c.arm, c.connected, d)
 		}
 		if d.NeverConnectedExposure {
 			t.Errorf("e5b, arm %q: exposure is day 7's alone", c.arm)
@@ -153,14 +152,21 @@ func TestOfferGateE5b(t *testing.T) {
 	}
 }
 
-// The exposure is day 7 on path B alone: path A's day 6 is the feedback
-// email, and an exiting network is exposed nowhere.
+// The exposure is day 7 on path B alone: path A's day 7 sends the setup help
+// to a never-connected network outside the test, and an exiting network is
+// exposed nowhere.
 func TestOfferGateExposureIsPathBDay7(t *testing.T) {
 	f := neverConnected(PathA, NeverConnectedArmSetupHelp)
 	for _, step := range []string{StepE1, StepE2, StepE3, StepE4} {
 		if d := Decide(step, f); d.NeverConnectedExposure {
 			t.Errorf("path A %s: %+v", step, d)
 		}
+	}
+	// path A's control arm gets the setup help too: the test's arms are path
+	// B's
+	f = neverConnected(PathA, NeverConnectedArmControl)
+	if d := Decide(StepE4, f); d.Action != ActionSend || d.Template != TemplateE4bSetupHelp || d.IssueOffer || d.NeverConnectedExposure {
+		t.Errorf("path A day 7 in the control arm: %+v", d)
 	}
 	f = neverConnected(PathB, NeverConnectedArmControl)
 	f.ProductUpdates = false
@@ -213,8 +219,10 @@ func TestSetupHelpParams(t *testing.T) {
 	if p["cta_url"] != "https://ur.io/o/update?t=T" || p["update"] != "1" {
 		t.Errorf("update params: %v", p)
 	}
-	if len(p) != 5 {
-		t.Errorf("params %v, want cta_url, daily_data_gb, platform, update and company_line", p)
+	// and the not-activated feedback email's four one-tap reasons, since the
+	// trimmed sequence (TestSetupHelpReasonLinks)
+	if len(p) != 9 || p["reason_url_2"] != "https://ur.io/f/T?why=not_working" {
+		t.Errorf("params %v, want cta_url, daily_data_gb, platform, update, reason_url_1..4 and company_line", p)
 	}
 	// the token carries the template, which the landing reads as connect;
 	// the update button's url names /o/update, which the page routes by

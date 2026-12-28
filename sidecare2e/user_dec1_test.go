@@ -380,6 +380,7 @@ func TestE2eUserDec1(t *testing.T) {
 		}
 		// no one but the person starts over: not a harness's tool, its hook or a terminal below it, and not an
 		// enrollment that was never told the loss is accepted
+		signIn := sidecar.SidecarSignIn{MemberId: networks[0].MemberId()}
 		for _, attempt := range []struct {
 			name            string
 			origin          sidecar.SidecarActOrigin
@@ -390,7 +391,7 @@ func TestE2eUserDec1(t *testing.T) {
 			{name: "an unconfirmed call", origin: sidecar.SidecarActUnconfirmed},
 			{name: "a confirmation below a harness", origin: sidecar.SidecarActConfirmed, harnessAncestor: true},
 		} {
-			if started, err := home.app.Core().StartOverAsNewDevice(ctx, attempt.origin, attempt.harnessAncestor); started != nil || !errors.Is(err, sidecar.ErrSidecarActMode) {
+			if started, err := home.app.Core().StartOverAsNewDevice(ctx, signIn, attempt.origin, attempt.harnessAncestor); started != nil || !errors.Is(err, sidecar.ErrSidecarActMode) {
 				t.Errorf("%s started over: %v", attempt.name, err)
 			}
 		}

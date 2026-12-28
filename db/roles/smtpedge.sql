@@ -44,8 +44,8 @@
 --     a Push this block's host is not given.
 --   - The send gate's facts (cli/smtpedge's gate.go, model.GetSmtpGateFacts), loaded on a miss: the network's
 --     label and live aliases (dns_label), cleared names (abuse_action), mail enable time (mail_network), verified
---     domains (network_domain), strict custom domains while strict_envelope is on (network_dns_custom_host),
---     and its zone's report token (network_dns_zone). Its tier (model.Pro) is read from transfer_balance.
+--     domains (network_domain), strict custom domains while strict_envelope is on (network_dns_custom_host), and its
+--     zone's report token (network_dns_zone). Its tier (model.Pro) is read from transfer_balance.
 --   - §21.5's mail breaker, with the facts (model.GetMailBreakerState): the breaker's actions and their case
 --     (abuse_action, abuse_case).
 --   - §21.7's abuse gate, from memory loaded off the path (model.NewAbuseGate over NewAbuseHardDenySnapshot): the
@@ -113,7 +113,7 @@ GRANT SELECT (network_id, domain, verify_time) ON TABLE network_domain TO smtped
 GRANT SELECT (host, root, network_id, owner, state, caa_mode, effective_caa_chain_ok, map_version, ready_time, create_time) ON TABLE network_dns_custom_host TO smtpedge;
 GRANT SELECT (root, network_id, report_token) ON TABLE network_dns_zone TO smtpedge;
 
--- the facts' and the abuse gate's tier, trusted and network_verified reads of a network's balances
+-- the abuse gate's tier, trusted and network_verified reads of a network's balances
 GRANT SELECT (network_id, pro, paid, tier, grant_kind, start_time, end_time) ON TABLE transfer_balance TO smtpedge;
 
 -- the mail breaker's actions, the abuse gate's counted actions, and their cases

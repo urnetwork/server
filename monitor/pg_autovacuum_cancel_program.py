@@ -18,6 +18,7 @@ BOOT_PATH = "/proc/sys/kernel/random/boot_id"
 TIMESTAMP = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3} UTC$")
 SESSION_START = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2} UTC$")
 STATE_CODE = re.compile(r"^[0-9A-Z]{5}$")
+SURROGATE = re.compile(r"[\ud800-\udfff]")
 RECORD_LEVELS = frozenset(("DEBUG", "LOG", "INFO", "NOTICE", "WARNING", "ERROR", "FATAL", "PANIC"))
 
 
@@ -96,8 +97,9 @@ def source_timestamp(value, session=False):
     pattern = SESSION_START if session else TIMESTAMP
     if not isinstance(value, str) or pattern.fullmatch(value) is None:
         raise ValueError("timestamp")
-    layout = "%Y-%m-%d %H:%M:%S UTC" if session else "%Y-%m-%d %H:%M:%S.%f UTC"
-    stamp = datetime.datetime.strptime(value, layout)
+    # Two fixed-width stamps a record: strptime took half of the time at the row ceiling.
+    stamp = datetime.datetime(int(value[0:4]), int(value[5:7]), int(value[8:10]), int(value[11:13]),
+                              int(value[14:16]), int(value[17:19]), 0 if session else int(value[20:23]) * 1000)
     delta = stamp - datetime.datetime(1970, 1, 1)
     result = (delta.days * 86400 + delta.seconds) * 1000000 + delta.microseconds
     if result <= 0 or result > 9223372036854775807:
@@ -116,7 +118,7 @@ def record_fields(line):
     for value in record.values():
         if type(value) not in (str, int) or (type(value) is int and not -9223372036854775808 <= value <= 18446744073709551615):
             raise ValueError("record")
-        if isinstance(value, str) and any(0xD800 <= ord(c) <= 0xDFFF for c in value):
+        if isinstance(value, str) and SURROGATE.search(value) is not None:
             raise ValueError("record")
     ended = source_timestamp(record.get("timestamp"))
     pid, line_num = record.get("pid"), record.get("line_num")

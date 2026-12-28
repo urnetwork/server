@@ -1,12 +1,11 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // DEC-9: a Cathedral room says that URnetwork and Cathedral can run commands inside it wherever a person chooses or sees
-// it, and holds no plan's login until the person turned that one room on. The rooms, the indexer and the catalog are the
-// fixture's; the words, the consent and the sealed copies are the product's.
+// it, and holds no plan's login, which stays on the device where the person signed in. The rooms, the indexer and the
+// catalog are the fixture's; the words are the product's.
 package sidecare2e
 
 import (
-	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -31,15 +30,13 @@ const (
 	userDec9Indexer = "post-room"
 	userDec9Answer  = "Forty-two."
 
-	// What Ana and her rooms ask: with a login a room has no copy of, in the cellar once it has one, and by the attic.
-	userDec9Refused  = "How many boxes?"
-	userDec9Cellared = "How many boxes are in the cellar?"
-	userDec9ByAttic  = "Which way did this go?"
+	// What Ana and her rooms ask: with a login no room has, and by the attic.
+	userDec9Refused = "How many boxes?"
+	userDec9ByAttic = "Which way did this go?"
 
-	// What the owner has a Cathedral room say (CO-143, QD-1769), word for word.
-	userDec9Badge   = "Cathedral: URnetwork and Cathedral can run commands inside"
-	userDec9Warning = "So on Cathedral, URnetwork's account key and Cathedral's staff could read the login."
-	userDec9Mail    = "URnetwork and Cathedral can read incoming mail, including password reset messages."
+	// What the owner has a Cathedral room say (CO-143), word for word.
+	userDec9Badge = "Cathedral: URnetwork and Cathedral can run commands inside"
+	userDec9Mail  = "URnetwork and Cathedral can read incoming mail, including password reset messages."
 )
 
 // Cathedral's catalog as Ana's laptop reads it. No case here gets as far as a launch.
@@ -197,60 +194,6 @@ func addUserDec9Indexer(t testing.TB, ctx context.Context, plans *userPlanWorld,
 	return &userPlanDevice{T3Device: devices[0], Name: userDec9Indexer, core: devices[0].Sidecar(), world: plans}, enclaveId
 }
 
-// The devices the login holds a sealed copy for, once every room asked for one if it may and the laptop answered.
-func userDec9Copies(t testing.TB, ctx context.Context, login sidecar.Id, laptop *userPlanDevice, rooms ...*userPlanDevice) []sidecar.Id {
-	t.Helper()
-	for _, device := range append(slices.Clone(rooms), laptop) {
-		keeper, err := device.Sidecar().DeviceSealKeeper()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := keeper.SyncRepo(ctx, login); err != nil && !errors.Is(err, sidecar.ErrDeviceSealRefused) {
-			t.Fatalf("%s's sync of the login: %v", device.Name, err)
-		}
-	}
-	var body bytes.Buffer
-	if _, err := laptop.Sidecar().EvsClient().Repo(login).ReadHead(ctx, &sidecar.EvsReadArgs{Path: "connection.json", Fresh: true, MaxByteCount: 1024 * 1024}, &body); err != nil {
-		t.Fatal(err)
-	}
-	connection := &sidecar.Connection{}
-	if err := json.Unmarshal(body.Bytes(), connection); err != nil || connection.Kind != sidecar.ConnectionKindPlan {
-		t.Fatalf("the login's record of kind %q: %v", connection.Kind, err)
-	}
-	secrets := connection.SealedSecrets()
-	if len(secrets) < 2 {
-		t.Fatalf("the login seals %d values, want its access and its renewal", len(secrets))
-	}
-	holders := map[sidecar.Id]int{}
-	for _, secret := range secrets {
-		for _, holder := range secret.Holders() {
-			holders[holder]++
-		}
-	}
-	ids := []sidecar.Id{}
-	for id, count := range holders {
-		if count != len(secrets) {
-			t.Errorf("a device holds %d of the login's %d values", count, len(secrets))
-		}
-		ids = append(ids, id)
-	}
-	slices.SortFunc(ids, sidecar.Id.Cmp)
-	return ids
-}
-
-// Exactly these devices hold a sealed copy of the login.
-func requireUserDec9Copies(t testing.TB, when string, held []sidecar.Id, devices ...*userPlanDevice) {
-	t.Helper()
-	want := []sidecar.Id{}
-	for _, device := range devices {
-		want = append(want, device.Sidecar().Identity().SidecarId)
-	}
-	slices.SortFunc(want, sidecar.Id.Cmp)
-	if !slices.Equal(held, want) {
-		t.Errorf("%s the login is sealed to %v, want %v", when, held, want)
-	}
-}
-
 // Nothing shown for a Cathedral room calls it attested, or checked by the device.
 func requireUserDec9NoClaim(t testing.TB, surface, shown string) {
 	t.Helper()
@@ -268,7 +211,7 @@ func requireUserDec9NoClaim(t testing.TB, surface, shown string) {
 func TestE2eUserDec9(t *testing.T) {
 	closing := newCaseClose(t, "DEC-9", nil)
 	closing.leaveOutPlanMoney()
-	closing.leaveOut("the case reads the login's record after each choice, with the devices its values are sealed to (userDec9Copies)", sidecartest.CaseCheckRecord)
+	closing.leaveOut("the case holds each room to no login, no repo of one and no call to the company (requireNoLogin)", sidecartest.CaseCheckRecord)
 	requireUserSdkFixture(t)
 	qualification := readUserPlanQualification(t, "DEC-9", 3, "default")
 	executable := buildUserGatewayUr(t)
@@ -426,68 +369,37 @@ func TestE2eUserDec9(t *testing.T) {
 		connectUserPlanChatGpt(t, ctx, plans, terminal, plans.companies.name, "connect")
 		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, laptop)
 		login := userPlanLogin(t, ctx, laptop, sidecar.PlanIdChatGpt)
-		requireUserDec9Copies(t, "right after the sign-in", userDec9Copies(t, ctx, login, laptop, rooms...), laptop)
-		refused("before Ana was asked", rooms...)
+		for _, room := range append(slices.Clone(rooms), indexer) {
+			plans.requireNoLogin(t, ctx, room, login)
+		}
 		qualification.at(t, ctx, plans, 0, laptop)
 
-		// She reads the warning for each room and says no, then a script says yes with nobody at a terminal.
-		copying := func(name, said string) (string, error) {
-			t.Helper()
-			return terminal.planConverse(t, ctx, []userPlanStep{{
-				prompt: userDec9Warning + " Copy your personal plan logins to enclave " + ids[name] + "?", answer: said,
-			}}, "plan", "enclave", ids[name], "on")
-		}
-		for _, name := range []string{userDec9Cellar, userDec9Attic} {
-			if shown, err := copying(name, "n"); err == nil || !strings.Contains(shown, "plan access is unchanged") {
-				t.Errorf("Ana said no for %s: %v\n%s", name, err, shown)
+		// No command gives a room her login: it stays on the laptop where she signed in.
+		for _, name := range []string{userDec9Cellar, userDec9Attic, userDec9Indexer} {
+			if shown, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, "plan", "enclave", ids[name], "on")); err == nil {
+				t.Errorf("a command gave %s her login: %s", name, shown)
 			}
 		}
-		if shown, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, "plan", "enclave", ids[userDec9Cellar], "on")); err == nil {
-			t.Errorf("a script turned a room on: %s", shown)
-		}
-		requireUserDec9Copies(t, "after she said no", userDec9Copies(t, ctx, login, laptop, rooms...), laptop)
-		refused("after she said no", rooms...)
-
-		// She turns the cellar on, and no answer turns the indexer on.
-		if shown, err := copying(userDec9Cellar, "y"); err != nil {
-			t.Fatalf("turn the cellar on: %v\n%s", err, shown)
-		}
-		if shown, err := copying(userDec9Indexer, "y"); err == nil {
-			t.Errorf("Ana's logins were turned on for the indexer: %s", shown)
-		}
-		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, cellar)
-
-		// Step 3: the cellar alone holds a copy beside her laptop, and calls with it from its own address.
-		held := userDec9Copies(t, ctx, login, laptop, rooms...)
-		requireUserDec9Copies(t, "once the cellar was on", held, laptop, cellar)
-		skip := len(userPlanCalls(t, chat))
-		answer()
-		if said, err := cellar.ask(ctx, userPlanChatGptModel, userDec9Cellared); err != nil || said != userDec9Answer {
-			t.Fatalf("the cellar's call: %q, %v", said, err)
-		} else {
-			showedPlanAnswer(cellar.Name, said, userDec9Answer)
-		}
-		requireUserPlanSources(t, chat, skip, cellar.leaf.device)
+		refused("after a command that ur does not have", rooms...)
 		if grants := plans.companies.browser.Oauth().Grants(); len(grants) != 1 {
 			t.Errorf("the rooms made %d logins of their own", len(grants)-1)
 		}
-		refused("with the cellar on", attic)
-		requireUserPlanUnread(t, ctx, indexer, login)
 		qualification.at(t, ctx, plans, 1, laptop)
 
 		// The attic carries her laptop's calls and still holds nothing.
 		exit := sidecar.ModelEgress("enclave:" + userDec9Attic)
 		setUserModel9AtTerminal(t, ctx, terminal, sidecar.PlanIdChatGpt, "unset", exit)
 		awaitUserModel9(t, ctx, map[string]sidecar.ModelEgress{sidecar.PlanIdChatGpt: exit}, laptop)
-		skip = len(userPlanCalls(t, chat))
+		skip := len(userPlanCalls(t, chat))
 		answer()
 		if said := terminal.planRun(t, ctx, "infer", "--model="+userPlanChatGptModel, userDec9ByAttic); strings.TrimSpace(said) != userDec9Answer {
 			t.Fatalf("her laptop's call by the attic: %s", said)
 		}
 		requireUserPlanSources(t, chat, skip, attic.leaf.device)
-		requireUserDec9Copies(t, "with the attic as her exit", userDec9Copies(t, ctx, login, laptop, rooms...), laptop, cellar)
-		requireUserPlanUnread(t, ctx, indexer, login)
-		if summaries, err := laptop.Sidecar().PlanViews(ctx); err != nil || len(summaries) != 1 || summaries[0].Exit != exit {
+		for _, room := range append(slices.Clone(rooms), indexer) {
+			plans.requireNoLogin(t, ctx, room, login)
+		}
+		if summaries, err := laptop.Sidecar().PlanViews(ctx); err != nil || len(userPlanLogins(summaries)) != 1 || summaries[0].Id != sidecar.PlanIdChatGpt || summaries[0].Exit != exit {
 			t.Errorf("her plans with the attic as her exit: %s, %v", userPlanText(summaries), err)
 		}
 		qualification.at(t, ctx, plans, 2, laptop)
@@ -497,9 +409,9 @@ func TestE2eUserDec9(t *testing.T) {
 		}
 		plans.checkUnnamed(t)
 		plans.checkTokens(t, userPlanRecord(t, ctx, laptop, ana.vault))
-		closing.plantSaid([]string{userDec9Answer}, userDec9Refused, userDec9Cellared, userDec9ByAttic)
-		// the cellar's one call and the laptop's by the attic
-		closing.expectPlans(t, plans, map[string]int{sidecar.PlanIdChatGpt: 2}, sidecar.PlanIdChatGpt)
+		closing.plantSaid([]string{userDec9Answer}, userDec9Refused, userDec9ByAttic)
+		// the laptop's one call, by the attic
+		closing.expectPlans(t, plans, map[string]int{sidecar.PlanIdChatGpt: 1}, sidecar.PlanIdChatGpt)
 		closing.finish(ctx, t)
 		qualification.complete()
 	}, closing.join)

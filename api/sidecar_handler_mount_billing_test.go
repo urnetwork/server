@@ -19,6 +19,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/handler"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 
 	"github.com/urnetwork/server"
@@ -63,6 +64,11 @@ func (self *computeApiCheckout) Spendable(env operator.Env, ctx context.Context,
 	return ctx.Value(computeApiSalesNetworkKey{}) == networkId, nil
 }
 
+// A Compute plan is sold where credit is. See controller.ComputePlanService.
+func (self *computeApiCheckout) RunsWithPlan(env operator.Env, ctx context.Context, networkId operator.Id, use controller.ComputeSalesUse) (bool, error) {
+	return self.Spendable(env, ctx, networkId)
+}
+
 type computeApiSalesNetworkKey struct{}
 
 // Synthetic ledger keys. No host keys or real checkout service are used.
@@ -90,10 +96,6 @@ func TestComputeApiCommunityCheckoutPayer(t *testing.T) {
 		networkId := server.NewId()
 		ownerId := server.NewId()
 		model.Testing_CreateNetwork(ctx, networkId, "compute-community-payer", ownerId)
-		restore := model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})
-		defer restore()
-		// the rules before entry 23, by which every paid network's log is api's
-		defer model.Testing_SetNetworkStoragePlanRules(false)()
 		mount := &computeApiMount{settings: DefaultComputeApiMountSettings()}
 		login := session.NewByJwt(networkId, ownerId, "compute-community-payer", false, false)
 		personal := func() *handler.ComputeApiCaller {
@@ -120,6 +122,8 @@ func TestComputeApiCommunityCheckoutPayer(t *testing.T) {
 			server.Tx(ctx, func(tx server.PgTx) {
 				model.AddTransferBalanceInTx(ctx, tx, balance)
 			})
+			// Pro alone keeps its own storage and names its payer as Community does; a compute plan does not
+			model.Testing_SetNetworkComputePlan(ctx, networkId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, now)
 		})
 		var aborted atomic.Bool
 		stop := server.SetPgCommitFaultForTest(tb, func(attempt context.Context, commit func() error, rollback func()) error {
@@ -131,18 +135,16 @@ func TestComputeApiCommunityCheckoutPayer(t *testing.T) {
 		})
 		paid := mount.networkCaller(retryCtx, login, true)
 		stop()
-		if !aborted.Load() || paid.Community || paid.LocalLog || paid.CommunityOwnerSignedIn || paid.MemberId != nil || !paid.MayBuy() {
-			tb.Fatalf("paid network with a warm free-tier cache: %+v", paid)
+		if !aborted.Load() || paid.Community || paid.CommunityOwnerSignedIn || paid.MemberId != nil || !paid.MayBuy() {
+			tb.Fatalf("a compute plan's network with a warm free-tier cache: %+v", paid)
 		}
-		// Without a compute plan its log is on its own devices, and its owner's own sign-in is the payer as on Community.
 		if server.SidecarMgC1Linked() {
-			withoutPlan := model.Testing_SetNetworkStoragePlanRules(true)
-			local := mount.networkCaller(ctx, login, true)
-			apiKey := mount.networkCaller(ctx, login, false)
-			withoutPlan()
-			if local.Community || !local.LocalLog || !local.CommunityOwnerSignedIn || local.MemberId == nil || *local.MemberId != ownerId || !local.MayBuy() ||
-				!apiKey.LocalLog || apiKey.CommunityOwnerSignedIn {
-				tb.Fatalf("a Pro network with its log on its own devices: %+v, and by an API key %+v", local, apiKey)
+			// the plan ends and Pro runs on
+			model.Testing_SetNetworkComputePlan(ctx, networkId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateEnded, now)
+			personal()
+			// an API key of it is never its owner's own sign-in
+			if apiKey := mount.networkCaller(ctx, login, false); !apiKey.Community || apiKey.CommunityOwnerSignedIn {
+				tb.Fatalf("a Pro network that keeps its own storage, by an API key: %+v", apiKey)
 			}
 		}
 		server.Tx(ctx, func(tx server.PgTx) {

@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 )
 
 var (
@@ -621,6 +622,16 @@ func rotateRefreshToken(
 		if !credentialCurrentInTx(ctx, tx, userId, authTime) {
 			revokeFamily = true
 			returnErr = fmt.Errorf("%w: the account's credentials changed after the approval", ErrInvalidRefreshToken)
+			return
+		}
+		// The approver may still connect an application to the network: a
+		// member that was removed, or whose role no longer allows it, and a
+		// network that is gone keep no application. The removal ends them in
+		// its own transaction (model's endNetworkMemberApplicationsInTx); this
+		// is for every path that does not.
+		if !model.OauthApproverStandsInTx(ctx, tx, networkId, userId) {
+			revokeFamily = true
+			returnErr = fmt.Errorf("%w: the approver may no longer connect an application to the network", ErrInvalidRefreshToken)
 			return
 		}
 

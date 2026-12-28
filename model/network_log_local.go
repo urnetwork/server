@@ -1,40 +1,24 @@
 package model
 
 // Whether api holds a network's authorization log or a local store does (DESIGN.md §7.9's upgrade, downgrade and
-// handoff rows; D-TEAM-36; D-TEAM-38; D-EVS-80; owner decision 816; storage-log-adopt-server). A Community network
-// keeps its log in its own storage service, so api appends nothing to it: the log's POSTs answer 409 local_store from
-// NetworkDowngradeTime on, and a read answers api's copy only through a downgrade's grace, while network_acl_head
-// stands.
+// handoff rows; D-TEAM-36; D-EVS-80; owner decision 816; storage-log-adopt-server). A network that keeps its own
+// storage, Community's or Pro's without a compute plan (§11.13.1; NetworkKeepsOwnStorage), keeps its log in its own
+// storage service, so api appends nothing to it: the log's POSTs answer 409 local_store from NetworkDowngradeTime on,
+// and a read answers api's copy only through a downgrade's grace, while network_acl_head stands. A network on a
+// compute plan or a Team whose sidecars enrolled while it kept its own storage also keeps its log locally until
+// the upgrade's first migration adopts it (POST /network/config/adopt, config_log_adopt.go), which brings entry 0 with
+// it (question storage-plan-upgrade-before-adoption, QD-1578), so api takes no base 1 for it meanwhile.
 //
-// A paid network's log is local too, while one of these holds:
+// Every read here is fresh: where the network's storage is from the source of truth (NetworkKeepsOwnStorageFresh),
+// entry 0 from the store and the head from Postgres, since an answer here decides whether an append is taken.
 //
-//	Pro       it has no compute plan and is no Team, so its store is its own devices' (network_storage_plan_model.go):
-//	          the owner's decision of 2026-12-22 gives it Community's rules, a first device enrolled on Pro included.
-//	          api holds no entry 0 of it and takes none, base 1 or an adoption
-//	moved     it is such a Pro network, and api stopped the log it holds for the store that takes it over (POST
-//	          /network/config/release, config_log_handback.go; QD-1933), or a payment inside a grace, or after its end,
-//	          found that log (recordConfigLogHandbackInTx), or a paid window opened inside a grace with no write, which
-//	          the first check of an append then ends as a payment does (readConfigLogHandback): its rules are a
-//	          downgrade's grace's, api serving its copy while it keeps it
-//	upgrade   api holds no entry 0 of it, its plan hosts its store now, and one of its sidecars enrolled while its store was its own devices':
-//	          its log stays theirs until the upgrade's first migration adopts it (POST /network/config/adopt,
-//	          config_log_adopt.go), which brings entry 0 with it (question storage-plan-upgrade-before-adoption,
-//	          QD-1578), so api takes no base 1 for it meanwhile
+// A network whose log api holds already is not local, whatever its plan, until the person moved it home (owner decision
+// 1188; network_log_hosted.go): api takes its appends and serves its reads as before the rule.
 //
-// A compute plan's or a Team's network whose devices enrolled there has api's log from base 1, and one whose log api
-// holds, a Pro network's not yet moved off the hosted store (QD-1933) included, keeps every check on it. No client says
-// which holds: the tier, compute_tier, the balances, the renewals, the enrollments and the hand-back are api's own rows.
-//
-// Every read NetworkLogLocal makes is fresh: the tier from the source of truth (NetworkTierOfFresh), entry 0 from the
-// store and the head from Postgres, since an answer here decides whether an append is taken. networkLogLocalOf reads
-// the head's row for entry 0, for the readers that hold no log store and decide no append.
-//
-// The rule is sidecar.yml's community_local switch (§19.11), off by default: until the operator turns it on, once the
-// Community storage service is released on devices, a free network's log stays api's. Every process that judges a
-// network by it reads it here, so api, taskworker, the compute block and the edges' blocks agree within one reread.
-//
-// A process that has not read the file once (server.SidecarConfig.FailedFirstRead) does not know the rule. No answer
-// is then guessed: a check whose answer depends on it says unavailable, and api takes no log entry on a guess.
+// The rule for a network that api holds no log of has no switch: our servers never keep the log or the files of a
+// network whose plan keeps its own storage (owner decision 1493). NetworkLogLocalSettings.MoveHome is the move of a log
+// api holds, which is on. It goes out with the evs that lets a repo go only on the new holder's proof of it
+// (evsservice/move_proof.go), never before: what our servers delete after a move rests on that (network_storage_home.go).
 
 import (
 	"context"
@@ -43,6 +27,8 @@ import (
 	"net/http"
 	"sync/atomic"
 
+	sidecarmodel "github.com/urnetwork/sidecar/model"
+
 	"github.com/urnetwork/server"
 )
 
@@ -50,69 +36,52 @@ import (
 const ConfigLogCodeLocalStore = "local_store"
 
 type NetworkLogLocalSettings struct {
-	// Whether Community's rules hold at api: a free network's log is local, and so is that of a Pro network whose store
-	// is its own devices', and of an upgraded one until its adoption.
-	// Off, every network's log is api's, as before owner decision 816.
-	CommunityLocal bool
-	// This process has not read the switch once, so CommunityLocal, false, says nothing.
-	Unknown bool
+	// Whether a person's own app can move a log api holds home (network_log_hosted.go). Off, every such log stays, and
+	// no downgrade's grace starts, stands or comes due, since it would end in deleting what the person cannot take, and
+	// no day after a plan's end is fixed, told or kept (network_plan_end_notice.go). StorageMoveHomeTime in sidecar's
+	// ledger settings stays zero with it on: a suspension deletes nothing by itself (owner decision 1203).
+	MoveHome bool
 }
 
 func DefaultNetworkLogLocalSettings() *NetworkLogLocalSettings {
 	return &NetworkLogLocalSettings{
-		CommunityLocal: false,
+		MoveHome: true,
 	}
 }
 
-// The settings one read of sidecar.yml gives.
-func NetworkLogLocalSettingsOf(config *server.SidecarConfig) *NetworkLogLocalSettings {
-	settings := DefaultNetworkLogLocalSettings()
-	settings.CommunityLocal = config.CommunityLocal()
-	settings.Unknown = config.FailedFirstRead()
+// The process's settings, replaced whole and never changed in place.
+var networkLogLocalSettings = func() *atomic.Pointer[NetworkLogLocalSettings] {
+	settings := &atomic.Pointer[NetworkLogLocalSettings]{}
+	settings.Store(DefaultNetworkLogLocalSettings())
 	return settings
-}
+}()
 
-// Stands in for sidecar.yml's switch while a test sets it, nil otherwise.
-var testingNetworkLogLocalSettings atomic.Pointer[NetworkLogLocalSettings]
-
-// The rule as the newest read of sidecar.yml has it.
 func GetNetworkLogLocalSettings() *NetworkLogLocalSettings {
-	if settings := testingNetworkLogLocalSettings.Load(); settings != nil {
-		return settings
-	}
-	return NetworkLogLocalSettingsOf(server.CurrentSidecarConfig())
+	return networkLogLocalSettings.Load()
 }
 
-// Stands in for sidecar.yml's switch, returning a restore function. For tests.
+// Replaces the process's settings, returning a restore function. For tests and the process's config.
 func Testing_SetNetworkLogLocalSettings(settings *NetworkLogLocalSettings) func() {
-	previous := testingNetworkLogLocalSettings.Swap(settings)
+	previous := networkLogLocalSettings.Swap(settings)
 	return func() {
-		testingNetworkLogLocalSettings.Store(previous)
+		networkLogLocalSettings.Store(previous)
 	}
 }
-
-// The process does not know yet whether Community's local rules hold (NetworkLogLocalSettings.Unknown).
-var ErrNetworkLogLocalUnknown = errors.New("sidecar.yml has not been read, so where a Community network's log is held is not known")
 
 // 409 local_store: the network's log is held by a local store.
 func NewConfigLogLocalStoreError(text string) *ConfigLogError {
 	return &ConfigLogError{Status: http.StatusConflict, Code: ConfigLogCodeLocalStore, Err: errors.New(text)}
 }
 
-// Whether the network's log is local, and whether api still serves its copy through a downgrade's grace: local when
-// the tier is free, or api holds no entry 0 and the network is on Pro with a store of its own devices', or has a sidecar
-// that enrolled while its store was, or api stopped the log it holds for that Pro network's own store; in grace when
-// the tier is free and a network_acl_head row stands, and while api keeps the log it stopped.
+// Whether the network's log is local, and whether api still serves its copy through a downgrade's grace: never local
+// while api holds it and the person has not moved it home; else local when the network keeps its own storage, or is
+// hosted with no entry 0 at api and a sidecar enrolled while it kept its own, or with its log on its way here and not
+// here whole; in grace when it keeps its own and a network_acl_head row stands.
 func NetworkLogLocal(ctx context.Context, networkId server.Id) (local bool, inGrace bool, returnErr error) {
-	settings := GetNetworkLogLocalSettings()
-	if !settings.CommunityLocal && !settings.Unknown {
-		return false, false, nil
+	if stays, err := networkLogStays(ctx, networkId); err != nil || stays {
+		return false, false, err
 	}
-	tier := NetworkTierOfFresh(ctx, networkId)
-	if tier == NetworkTierFree && settings.Unknown {
-		return false, false, ErrNetworkLogLocalUnknown
-	}
-	if tier == NetworkTierFree {
+	if NetworkKeepsOwnStorageFresh(ctx, networkId) {
 		head, err := GetNetworkAclHead(ctx, networkId)
 		if errors.Is(err, ErrNetworkAclHeadUnavailable) {
 			return true, false, nil
@@ -122,80 +91,20 @@ func NetworkLogLocal(ctx context.Context, networkId server.Id) (local bool, inGr
 		}
 		return true, head != nil, nil
 	}
+	// a log on its way here from a device is the device's until the whole of it is here, whatever of it lies here already
+	// (network_log_arrival.go)
+	if arriving, err := networkLogArriving(ctx, networkId); err != nil || arriving {
+		return arriving, false, err
+	}
 	hasGenesis, err := networkLogHasGenesis(ctx, networkId)
+	if err != nil || hasGenesis {
+		return false, false, err
+	}
+	enrolled, err := NetworkHasCommunityEnrolledSidecar(ctx, networkId)
 	if err != nil {
 		return false, false, err
 	}
-	if hasGenesis {
-		handback, err := readConfigLogHandback(ctx, networkId)
-		if err != nil {
-			return false, false, err
-		}
-		if handback == nil || handback.adopted != nil || GetNetworkStoragePlan(ctx, networkId).Hosted {
-			return false, false, nil
-		}
-		if settings.Unknown {
-			return false, false, ErrNetworkLogLocalUnknown
-		}
-		return true, true, nil
-	}
-	local = !GetNetworkStoragePlan(ctx, networkId).Hosted
-	if !local {
-		if local, err = NetworkHasLocalEnrolledSidecar(ctx, networkId); err != nil {
-			return false, false, err
-		}
-	}
-	if local && settings.Unknown {
-		return false, false, ErrNetworkLogLocalUnknown
-	}
-	return local, false, nil
-}
-
-// NetworkLogLocal as tier and hosting, the network's plan facts, say it, the head's row standing for entry 0: true for
-// Community, a downgrade's grace included, and for a Pro network whose own store took over the log api holds. With nil hosting, the rules before entry 23, only Community's is.
-func networkLogLocalOf(tier NetworkTier, hosting *networkStorageHosting) bool {
-	if tier == NetworkTierFree {
-		return true
-	}
-	if hosting == nil {
-		return false
-	}
-	if hosting.aclHead {
-		return hosting.handedBack && !networkStorageHostedOf(tier, hosting)
-	}
-	return !networkStorageHostedOf(tier, hosting) || hosting.localEnrolled
-}
-
-// Whether Community's rules reach the network, its log a local store's (networkLogLocalOf), read through query from the
-// source of truth, never the cache. No cache is refreshed: NetworkTierOfFresh's refresh runs UpdateNetworkVerified,
-// whose reconcile reads this, and the caller may hold the zone's locks.
-func isNetworkLogLocalWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id) bool {
-	if !GetNetworkLogLocalSettings().CommunityLocal {
-		return false
-	}
-	_, tierEntitlement := loadNetworkTierWithConn(ctx, query, networkId)
-	return tierEntitlement.tier == NetworkTierFree ||
-		networkLogLocalOf(tierEntitlement.tier, loadNetworkStorageHostingWithQuery(ctx, query, networkId))
-}
-
-// NetworkLogLocal for a process that runs no log store, the compute block, from api's own rows at the source of truth.
-func ReadNetworkLogLocal(ctx context.Context, networkId server.Id) (local bool, returnErr error) {
-	settings := GetNetworkLogLocalSettings()
-	if !settings.CommunityLocal && !settings.Unknown {
-		return false, nil
-	}
-	if r := server.HandleError(func() {
-		server.Db(ctx, func(conn server.PgConn) {
-			_, tierEntitlement := loadNetworkTierWithConn(ctx, conn, networkId)
-			local = networkLogLocalOf(tierEntitlement.tier, loadNetworkStorageHostingWithQuery(ctx, conn, networkId))
-		})
-	}); r != nil {
-		return false, fmt.Errorf("the network's plan did not read: %v", r)
-	}
-	if local && settings.Unknown {
-		return false, ErrNetworkLogLocalUnknown
-	}
-	return local, nil
+	return enrolled, false, nil
 }
 
 // Whether api's store holds the network's entry 0. A test replaces it.
@@ -216,75 +125,108 @@ func Testing_SetNetworkLogHasGenesis(hasGenesis func(ctx context.Context, networ
 	}
 }
 
-// The predicate of a network, the statement's argument $1, one of whose live sidecars enrolled while the network's store
-// was its own devices': its identity was created at a time no hosted plan covered (D-EVS-80). api keeps no enrollment
-// tier, so the plan's own rows decide it: a Team balance's window, a compute tier's paid period as its renewal row keeps
-// it (SubscriptionMarketComputeTier), or the period compute_tier holds now. Under the rules before entry 23 every Pro
-// balance's window hosts.
-func networkLocalEnrolledSql() string {
-	hosted := `EXISTS (
+// Whether one of the network's live sidecars enrolled while it kept its own storage, as Community or on Pro without a
+// compute plan (D-EVS-80), or took the place of one that did: that one's identity was created at a time no hosted plan
+// covered. api keeps no enrollment plan, so the plans' windows decide it: a Team balance's; a compute plan's periods, one
+// subscription_renewal row each (SubscriptionMarketComputeTier); and its period now, which its compute_tier row holds and
+// a payment's retry runs on past the row's end. Where a `storage` row gives the network a hosted quota
+// (networkKeepsOwnStorageOf), and in a binary that does not link the compute ledger, Pro is hosted too and every Pro
+// balance's window covers. False in a binary that does not link MG1, which holds no identities.
+//
+// A sidecar that enrolled later stands for one that is gone, where the network was never without a live one since: it
+// was let in by the devices that held the log, so a person who replaces a phone still has the log at home. One whose
+// last device went begins anew.
+func NetworkHasCommunityEnrolledSidecar(ctx context.Context, networkId server.Id) (enrolled bool, returnErr error) {
+	if !server.SidecarMg1Linked() {
+		return false, nil
+	}
+	if r := server.HandleError(func() {
+		storageRow := networkStorageRowOf(ctx, nil, networkId)
+		proHosted := !networkStoragePlanRulesLinked() || storageRow != nil && *storageRow != 0
+		server.Db(ctx, func(conn server.PgConn) {
+			server.Raise(conn.QueryRow(
+				ctx,
+				`SELECT `+networkCommunityEnrolledSidecarSql(proHosted),
+				networkId,
+			).Scan(&enrolled))
+		})
+	}); r != nil {
+		return false, errors.New("community enrollment did not read")
+	}
+	return
+}
+
+// NetworkHasCommunityEnrolledSidecar's read as an SQL expression, whose $1 is the network: every Pro balance's window
+// covers an enrollment where proHosted, else a Team's and a compute plan's alone.
+func networkCommunityEnrolledSidecarSql(proHosted bool) string {
+	covers := []string{}
+	balance := `
 		SELECT 1
 		FROM transfer_balance
 		WHERE
 			transfer_balance.network_id = $1 AND
 			transfer_balance.pro = true AND
 			transfer_balance.start_time <= sidecar_identity.create_time AND
-			sidecar_identity.create_time < transfer_balance.end_time
-	)`
+			sidecar_identity.create_time < transfer_balance.end_time`
+	if proHosted {
+		covers = append(covers, balance)
+	} else if server.SidecarMg6Linked() {
+		covers = append(covers, balance+` AND
+			transfer_balance.tier = 'team'`)
+	}
 	if networkStoragePlanRulesLinked() {
-		hosted = fmt.Sprintf(`EXISTS (
-			SELECT 1
-			FROM subscription_renewal
-			WHERE
-				subscription_renewal.network_id = $1 AND
-				subscription_renewal.market = '%s' AND
-				subscription_renewal.start_time <= sidecar_identity.create_time AND
-				sidecar_identity.create_time < subscription_renewal.end_time
-		) OR EXISTS (
-			SELECT 1
-			FROM compute_tier
-			WHERE
-				compute_tier.network_id = $1 AND
-				compute_tier.state = ANY(%s) AND
-				compute_tier.period_start AT TIME ZONE 'UTC' <= sidecar_identity.create_time
-		)`, SubscriptionMarketComputeTier, networkStorageHostedTierStatesSql())
-		if server.SidecarMg6Linked() {
-			hosted += ` OR EXISTS (
-				SELECT 1
-				FROM transfer_balance
-				WHERE
-					transfer_balance.network_id = $1 AND
-					transfer_balance.pro = true AND
-					transfer_balance.tier = 'team' AND
-					transfer_balance.start_time <= sidecar_identity.create_time AND
-					sidecar_identity.create_time < transfer_balance.end_time
-			)`
-		}
-	}
-	return `EXISTS (
+		covers = append(covers, `
 		SELECT 1
-		FROM sidecar_identity
+		FROM subscription_renewal
 		WHERE
-			sidecar_identity.network_id = $1 AND
-			sidecar_identity.revoke_time IS NULL AND
-			NOT (` + hosted + `)
+			subscription_renewal.network_id = $1 AND
+			subscription_renewal.market = '`+SubscriptionMarketComputeTier+`' AND
+			subscription_renewal.start_time <= sidecar_identity.create_time AND
+			sidecar_identity.create_time < subscription_renewal.end_time`, fmt.Sprintf(`
+		SELECT 1
+		FROM compute_tier
+		WHERE
+			compute_tier.network_id = $1 AND
+			compute_tier.state <> %d AND
+			compute_tier.period_start <= sidecar_identity.create_time`, int16(sidecarmodel.ComputeTierStateEnded)))
+	}
+	where := ""
+	for _, cover := range covers {
+		where += " AND\n\t\tNOT EXISTS (" + cover + "\n\t\t)"
+	}
+	return `(
+		EXISTS (
+			SELECT 1
+			FROM sidecar_identity
+			WHERE
+				sidecar_identity.network_id = $1 AND
+				sidecar_identity.revoke_time IS NULL` + where + `
+		) OR
+		EXISTS (
+			SELECT 1 FROM sidecar_identity WHERE sidecar_identity.network_id = $1 AND sidecar_identity.revoke_time IS NULL
+		) AND
+		EXISTS (
+			SELECT 1
+			FROM sidecar_identity
+			WHERE
+				sidecar_identity.network_id = $1 AND
+				NOT EXISTS (
+					SELECT 1
+					FROM sidecar_identity gone
+					WHERE
+						gone.network_id = $1 AND
+						sidecar_identity.create_time <= gone.revoke_time AND
+						NOT EXISTS (
+							SELECT 1
+							FROM sidecar_identity other
+							WHERE
+								other.network_id = $1 AND
+								other.create_time <= gone.revoke_time AND
+								(other.revoke_time IS NULL OR gone.revoke_time < other.revoke_time)
+						)
+				)` + where + `
+		)
 	)`
-}
-
-// Whether one of the network's live sidecars enrolled while its store was its own devices' (networkLocalEnrolledSql).
-// False in a binary that does not link MG1, which holds no identities.
-func NetworkHasLocalEnrolledSidecar(ctx context.Context, networkId server.Id) (enrolled bool, returnErr error) {
-	if !server.SidecarMg1Linked() {
-		return false, nil
-	}
-	if r := server.HandleError(func() {
-		server.Db(ctx, func(conn server.PgConn) {
-			server.Raise(conn.QueryRow(ctx, `SELECT `+networkLocalEnrolledSql(), networkId).Scan(&enrolled))
-		})
-	}); r != nil {
-		return false, errors.New("the network's enrollments did not read")
-	}
-	return
 }
 
 // The refusal a log POST answers on a local network, nil where api holds the log.
@@ -311,22 +253,25 @@ func ConfigLogReadLocalCheck(ctx context.Context, networkId server.Id) error {
 	return nil
 }
 
-// base 1's refusal for a network whose sidecars enrolled while its store was its own devices': its Genesis comes with
-// the first migration (D-EVS-80).
+// base 1's refusal for a network whose sidecars enrolled while it kept its own storage: its Genesis comes with the
+// first migration (D-EVS-80). A network whose log api took already sends base 1 again only as the retry of it.
 func ConfigLogBaseOneLocalCheck(ctx context.Context, networkId server.Id) error {
-	settings := GetNetworkLogLocalSettings()
-	if !settings.CommunityLocal && !settings.Unknown {
+	if stays, err := networkLogStays(ctx, networkId); err != nil {
+		return &ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Err: err}
+	} else if stays {
 		return nil
 	}
-	enrolled, err := NetworkHasLocalEnrolledSidecar(ctx, networkId)
+	if arriving, err := networkLogArriving(ctx, networkId); err != nil {
+		return &ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Err: err}
+	} else if arriving {
+		return NewConfigLogLocalStoreError("a move of the network's log stands")
+	}
+	enrolled, err := NetworkHasCommunityEnrolledSidecar(ctx, networkId)
 	if err != nil {
 		return &ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Err: err}
 	}
-	if enrolled && settings.Unknown {
-		return &ConfigLogError{Status: http.StatusServiceUnavailable, Code: "unavailable", Err: ErrNetworkLogLocalUnknown}
-	}
 	if enrolled {
-		return NewConfigLogLocalStoreError("base 1 of a network whose sidecars enrolled on their own store comes with its first migration")
+		return NewConfigLogLocalStoreError("base 1 of a network with Community-enrolled sidecars comes with its first migration")
 	}
 	return nil
 }

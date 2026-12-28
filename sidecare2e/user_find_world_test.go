@@ -200,9 +200,6 @@ func newUserFindWorld(t testing.TB, run *userVariantRun, settings *userFindSetti
 	owner := self.Phone.app.Core()
 	if self.Nas != nil {
 		// an index is storage format 2's, which a Community store takes from when its person turns it on (§11.12)
-		self.Nas.TurnOnFormat2(ctx, t)
-		awaitUserFormat2(ctx, t, userVariantPhone, owner)
-		awaitUserFormat2(ctx, t, userFindDeskName, self.deskPhone.app.Core())
 	}
 	self.vaultId = openUserFindVault(ctx, t, owner, owner.EvsClient(), owner.ConfigFollower().Client(), self.Network.MemberId())
 	for _, app := range []*sdk.Sidecar{self.deskPhone.app, self.Phone.app} {
@@ -273,16 +270,8 @@ func (self *userFindWorld) awaitOnline(ctx context.Context, t testing.TB, repo *
 	}()
 	for _, agent := range []*userFindAgent{self.phone, self.desk} {
 		if err := waitUserFind(ctx, t, func() error {
-			evs := agent.core.EvsClient()
-			if _, err := evs.Repo(repo.id).List(ctx, &sidecar.EvsReadArgs{Fresh: true, NoWait: true}); err != nil {
-				return err
-			}
-			// what an app writes before it knows its network's gates again is indexed ten minutes later, by a backfill
-			// (evs_format_client.go, FI-18), and a search meanwhile counts it among the changes to come
-			if _, known := evs.Format2Gate(); !known {
-				return errors.New("it does not know yet what its store takes")
-			}
-			return nil
+			_, err := agent.core.EvsClient().Repo(repo.id).List(ctx, &sidecar.EvsReadArgs{Fresh: true, NoWait: true})
+			return err
 		}); err != nil {
 			t.Fatalf("the %s's app does not reach the store again: %v", agent.name, err)
 		}
@@ -981,15 +970,21 @@ func (self *userFindRepo) searched(t testing.TB, call *userToolCall) *userFindSe
 		}
 		searched.paths = append(searched.paths, path)
 	}
-	covered := false
+	covered, counted := false, false
 	for _, row := range answer.Data.Coverage {
 		if row.RepoId == self.id.String() && row.State == "searched" {
 			covered = true
-			searched.uncovered += row.Uncovered
+			if row.Uncovered != nil {
+				counted = true
+				searched.uncovered += *row.Uncovered
+			}
 		}
 	}
 	if !covered {
 		t.Fatalf("search left the repo out: %s", call.text)
+	}
+	if !counted {
+		t.Fatalf("search does not say how many changes of the repo are to come: %s", call.text)
 	}
 	return searched
 }

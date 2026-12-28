@@ -6,7 +6,6 @@ package computet3
 // New metered purchases are covered by compute_paygo_t3_test.go.
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -31,9 +30,7 @@ type computeT3RenewFake struct {
 	charges   map[operator.Id][]*controller.ComputeOffSessionCharge
 	detached  []string
 	cancelled []string
-	// cancels to refuse before the next one is made
-	cancelFailures int
-	tiers          []*controller.ComputeStripeTierRequest
+	tiers     []*controller.ComputeStripeTierRequest
 	// what a network's changes of tier in place come to, a change where none is set
 	changes map[operator.Id]func(ctx context.Context) *controller.ComputeStripeTierAnswer
 	intents int
@@ -87,19 +84,8 @@ func (self computeT3TierEnclavePrice) EnclaveHourNanoUsd(env operator.Env, ctx c
 func (self *computeT3RenewFake) CancelSubscription(ctx context.Context, subscriptionId string) error {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	if 0 < self.cancelFailures {
-		self.cancelFailures -= 1
-		return errors.New("stripe does not answer")
-	}
 	self.cancelled = append(self.cancelled, subscriptionId)
 	return nil
-}
-
-// Has Stripe answer the next count cancels with an error.
-func (self *computeT3RenewFake) failCancels(count int) {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	self.cancelFailures = count
 }
 
 func (self *computeT3RenewFake) DetachCard(ctx context.Context, paymentMethodId string) error {
@@ -531,12 +517,15 @@ func TestTierSetToEndRenewsOnceChosenAgain(t *testing.T) {
 		if answer := choose(sidecar.ComputeTierPro, &controller.ComputeStripeTierAnswer{Held: true}); answer.Refusal != controller.ComputeCheckoutRefusalMonthlyOn || answer.Changed {
 			t.Fatalf("a plan another member pays for: %+v", answer)
 		}
+		if answer := choose(sidecar.ComputeTierPro, &controller.ComputeStripeTierAnswer{JustPaid: true}); answer.Refusal != controller.ComputeCheckoutRefusalPlanPaid || answer.Changed || answer.Session != nil {
+			t.Fatalf("a plan just paid for on another page: %+v", answer)
+		}
 		if answer := choose(sidecar.ComputeTierUltra, &controller.ComputeStripeTierAnswer{Declined: true}); answer.Refusal != controller.ComputeCheckoutRefusalCardDeclined || answer.Changed {
 			t.Fatalf("a larger plan on a declined card: %+v", answer)
 		}
 		require("neither changed it", false, model.ComputeTierStateEnding, sidecar.ComputeTierPro)
-		if answer := choose(sidecar.ComputeTierPro, changed); !answer.Changed || answer.Refusal != "" || asked != 3 {
-			t.Fatalf("the same plan chosen again: %+v after %d asks of Stripe, want 3", answer, asked)
+		if answer := choose(sidecar.ComputeTierPro, changed); !answer.Changed || answer.Refusal != "" || asked != 4 {
+			t.Fatalf("the same plan chosen again: %+v after %d asks of Stripe, want 4", answer, asked)
 		}
 		require("the same plan", true, model.ComputeTierStateActive, sidecar.ComputeTierPro)
 		cancel(sidecar.ComputeTierPro)
@@ -694,44 +683,57 @@ func TestTurningOffCancelsOnlyUnsentCharges(t *testing.T) {
 	})
 }
 
-// Another Stripe subscription takes the plan's place only once the one before it is cancelled: while Stripe does not
-// answer the cancel, the row goes on naming the one it may still bill, and the completion delivered again cancels it.
+// Another Stripe subscription takes the plan's place at once, and the one before it is never left billing: once the new
+// one is paid for, the first one's renewal is owed its end, stays owed while Stripe doesn't answer, and is asked for
+// again until Stripe has taken it. Neither is cancelled, since the first one's paid days are the person's.
 func TestReplacedSubscriptionIsNeverLeftBilling(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
-		renewing := newComputeT3Renewing(t3, computeT3Midday(time.Now().UTC()))
-		first, second := "sub_t3_first_"+renewing.networkId.String(), "sub_t3_second_"+renewing.networkId.String()
-		subscribe := func(subscriptionId string, tier sidecar.ComputeTier) error {
-			return controller.ComputeMonthlySubscribed(renewing.env, t3.ctx, renewing.settings, &controller.ComputeMonthlySubscription{
-				NetworkId: renewing.networkId, PayerMemberId: renewing.payerId, Tier: tier,
-				StripeCustomerId: "cus_t3_" + renewing.payerId.String(), StripeSubscriptionId: subscriptionId,
-			})
+		plans := newComputeT3Plans(t3)
+		plans.subscribed("first", sidecar.ComputeTierMini)
+		plans.invoicePaid("first", sidecar.ComputeTierMini, plans.clock.Now())
+		plans.clock.Advance(10 * 24 * time.Hour)
+		plans.subscribed("second", sidecar.ComputeTierUltra)
+		if result := plans.sweep(); result.StoppedCount != 0 || plans.other("first") == nil {
+			t.Fatalf("the first plan before the second is paid for: %+v, %+v", result, plans.other("first"))
 		}
-		if err := subscribe(first, sidecar.ComputeTierMini); err != nil {
-			t.Fatal(err)
-		}
-		computeT3Renew.failCancels(1)
-		if err := subscribe(second, sidecar.ComputeTierUltra); err == nil {
-			t.Fatal("a plan replaced one Stripe did not cancel")
-		}
-		if state := renewing.state().Monthly; !state.On || state.Tier != sidecar.ComputeTierMini || computeT3Renew.wasCancelled(first) {
-			t.Fatalf("the plan Stripe did not cancel: %+v", state)
-		}
-		for range 2 {
-			if err := subscribe(second, sidecar.ComputeTierUltra); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if state := renewing.state().Monthly; !state.On || state.Tier != sidecar.ComputeTierUltra || !computeT3Renew.wasCancelled(first) || computeT3Renew.wasCancelled(second) {
+		plans.invoicePaid("second", sidecar.ComputeTierUltra, plans.clock.Now())
+		if state := plans.state().Monthly; !state.On || state.Tier != sidecar.ComputeTierUltra {
 			t.Fatalf("the plan that replaced it: %+v", state)
+		}
+		computeT3PlanStore.fail(plans.ref("first"), 1)
+		if result := plans.sweep(); result.FailedCount != 1 || result.StoppedCount != 0 {
+			t.Fatalf("Stripe did not answer: %+v", result)
+		}
+		if other := plans.other("first"); other == nil || !other.Renews || other.Stop != model.ComputeOtherPlanStopOwed || other.NextTryTime == nil {
+			t.Fatalf("the renewal Stripe did not turn off: %+v", other)
+		}
+		plans.clock.Advance(plans.settings.OtherPlanRetryInterval)
+		for range 2 {
+			plans.subscribed("second", sidecar.ComputeTierUltra)
+			plans.sweep()
+		}
+		if _, _, stopped := computeT3PlanStore.bills(plans.ref("first")); !stopped {
+			t.Fatal("the first plan is left billing")
+		}
+		if other := plans.other("first"); other == nil || other.Renews || other.Stop != model.ComputeOtherPlanStopDone || other.NextTryTime != nil {
+			t.Fatalf("the first plan once Stripe turned it off: %+v", other)
+		}
+		if _, _, stopped := computeT3PlanStore.bills(plans.ref("second")); stopped {
+			t.Fatal("the second plan was turned off")
+		}
+		for _, name := range []string{"first", "second"} {
+			if computeT3Renew.wasCancelled(plans.ref(name)) {
+				t.Fatalf("the %s plan was cancelled", name)
+			}
 		}
 	})
 }
 
 // A store's compute subscription is the network's monthly plan as its store reports it (§9.5, §9.8): GET auto-renew
-// shows its store and plan; a Stripe plan subscribing over it is cancelled at once, so no network holds two; a Play
-// subscription over an App Store one takes the row and its replacement moves it along its chain, the replaced token's
-// end changing nothing; it turns off when it stops renewing; and a closed account records nothing.
+// shows its store and plan; the person changes it in the store, not here; a Play replacement moves the plan along its
+// chain, the replaced token's end changing nothing; it turns off when it stops renewing; and a closed account records
+// nothing and cancels a Stripe plan. A plan bought in another store is compute_other_plan_t3_test.go's.
 func TestStoreSubscriptionIsTheNetworksPlan(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
@@ -754,32 +756,18 @@ func TestStoreSubscriptionIsTheNetworksPlan(t *testing.T) {
 			}
 			return *ref
 		}
-		original := "2000000000000001"
-		if answer := renewing.storeReport(model.ComputeMarketAppStore, original, "", sidecar.ComputeTierPro, true); !answer.Recorded || answer.Concurrent || answer.Closed {
-			t.Fatalf("an App Store plan: %+v", answer)
-		}
-		if state := renewing.state(); !state.Monthly.On || state.Monthly.Market != model.ComputeMarketAppStore || state.Monthly.Credits != 15 ||
-			state.Monthly.PayerMemberId != nil || storeRef() != original {
-			t.Fatalf("the App Store plan shown: %+v", state.Monthly)
-		}
-		over := "sub_t3_over_store_" + renewing.networkId.String()
-		if err := controller.ComputeMonthlySubscribed(renewing.env, t3.ctx, renewing.settings, &controller.ComputeMonthlySubscription{
-			NetworkId: renewing.networkId, PayerMemberId: renewing.payerId, Tier: sidecar.ComputeTierMini,
-			StripeCustomerId: "cus_t3_" + renewing.payerId.String(), StripeSubscriptionId: over,
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if state := renewing.state(); !computeT3Renew.wasCancelled(over) || state.Monthly.Market != model.ComputeMarketAppStore || storeRef() != original {
-			t.Fatalf("a Stripe plan over the store's: cancelled %v, %+v", computeT3Renew.wasCancelled(over), state.Monthly)
-		}
 		tokenA, tokenB := "token-t3-a-"+renewing.networkId.String(), "token-t3-b-"+renewing.networkId.String()
-		if answer := renewing.storeReport(model.ComputeMarketGooglePlay, tokenA, "", sidecar.ComputeTierMini, true); !answer.Recorded || !answer.Concurrent {
-			t.Fatalf("Play's over the App Store's: %+v", answer)
+		if answer := renewing.storeReport(model.ComputeMarketGooglePlay, tokenA, "", sidecar.ComputeTierPro, true); !answer.Recorded || answer.Concurrent || answer.Closed {
+			t.Fatalf("a Play plan: %+v", answer)
+		}
+		if state := renewing.state(); !state.Monthly.On || state.Monthly.Market != model.ComputeMarketGooglePlay || state.Monthly.Credits != 15 ||
+			state.Monthly.PayerMemberId != nil || storeRef() != tokenA {
+			t.Fatalf("the Play plan shown: %+v", state.Monthly)
 		}
 		if answer := renewing.storeReport(model.ComputeMarketGooglePlay, tokenB, tokenA, sidecar.ComputeTierUltra, true); !answer.Recorded || answer.Concurrent {
 			t.Fatalf("a Play replacement: %+v", answer)
 		}
-		if answer := renewing.storeReport(model.ComputeMarketGooglePlay, tokenA, "", sidecar.ComputeTierMini, false); answer.Recorded {
+		if answer := renewing.storeReport(model.ComputeMarketGooglePlay, tokenA, "", sidecar.ComputeTierMini, false); answer.Recorded || answer.Concurrent {
 			t.Fatalf("the replaced token's end: %+v", answer)
 		}
 		if state := renewing.state(); !state.Monthly.On || state.Monthly.Market != model.ComputeMarketGooglePlay || state.Monthly.Credits != 70 || state.Monthly.Tier != sidecar.ComputeTierUltra || storeRef() != tokenB {
@@ -853,7 +841,7 @@ func TestComputeTierRecordsTheNetworksPaidPeriod(t *testing.T) {
 		}
 		grant("pi_t3_tier_1", start, end)
 		want(tierOf(renewing.networkId), model.ComputeTierLevelPro, model.ComputeMarketStripe, subscriptionId, start, end, model.ComputeTierStateActive)
-		if err := controller.ComputeMonthlyPaymentFailed(renewing.env, t3.ctx, renewing.settings, subscriptionId, "in_t3_tier_failed"); err != nil {
+		if err := controller.ComputeMonthlyPaymentFailed(renewing.env, t3.ctx, renewing.settings, subscriptionId, "in_t3_tier_failed", ""); err != nil {
 			t.Fatal(err)
 		}
 		want(tierOf(renewing.networkId), model.ComputeTierLevelPro, model.ComputeMarketStripe, subscriptionId, start, end, model.ComputeTierStateRetry)

@@ -45,9 +45,11 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -75,6 +77,8 @@ import (
 type worldDnssecSettings struct {
 	// The zones above the world's root, the root first, each a parent of the next and the last the world root's.
 	ParentZones []string
+	// The DNS root's key, where a program outside this process is built with its DS in place of IANA's; nil draws one.
+	RootKey *ecdsa.PrivateKey
 	// The internet sender's zones and MTA; nil serves none, every name outside the world's root unanswered.
 	Sender *worldInternetSenderSettings
 	// Each RRset's TTL, and the signatures' window on either side of now.
@@ -131,8 +135,9 @@ type worldInternetSenderSettings struct {
 	// /24, the one documentation prefix the world's smtpedge dials (runSmtpedge's MxRefusedPrefixes).
 	MxHost    string
 	MxAddress netip.Addr
-	// How that MX answers; nil takes every message.
+	// What the MX offers and says, and its TLS. Nil is sidecartest's defaults.
 	MxScript *sidecartest.MxScript
+	MxTls    *sidecartest.ScriptedMxSettings
 	// The SOA's serial and its minimum, the TTL of the zones' denials (RFC 2308), which a receiver's stub caches.
 	SoaSerial   uint32
 	NegativeTtl uint32
@@ -176,13 +181,15 @@ type worldDnssecZone struct {
 	owners []string
 }
 
-// The world's DNSSEC parents, the sender's zones and the forwarder over them and the dns edge. Immutable once made, so
-// safe for concurrent use.
+// The world's DNSSEC parents, the sender's zones and the forwarder over them and the dns edge. Only ServeDomain changes
+// it once it is made. Safe for concurrent use.
 type worldDnssec struct {
 	world    *World
 	settings *worldDnssecSettings
 	// the world's root, canonical with its final dot
 	root string
+	// over zones, and each parent's childDs, once the world runs
+	stateLock sync.RWMutex
 	// by name, canonical with its final dot
 	zones map[string]*worldDnssecZone
 	// the DNS root's DS: what a validator anchors at
@@ -249,13 +256,24 @@ func newWorldDnssec(world *World, settings *worldDnssecSettings) (*worldDnssec, 
 			Protocol:  3,
 			Algorithm: dns.ECDSAP256SHA256,
 		}
-		private, err := key.Generate(256)
-		if err != nil {
-			return nil, err
-		}
-		signer, ok := private.(crypto.Signer)
-		if !ok {
-			return nil, errors.New("a zone key that does not sign")
+		var signer crypto.Signer
+		if name == "." && settings.RootKey != nil {
+			public, err := settings.RootKey.PublicKey.Bytes()
+			if err != nil {
+				return nil, err
+			}
+			// RFC 6605 §4: the point without its form's byte
+			key.PublicKey, signer = base64.StdEncoding.EncodeToString(public[1:]), settings.RootKey
+		} else {
+			private, err := key.Generate(256)
+			if err != nil {
+				return nil, err
+			}
+			drawn, ok := private.(crypto.Signer)
+			if !ok {
+				return nil, errors.New("a zone key that does not sign")
+			}
+			signer = drawn
 		}
 		zone := &worldDnssecZone{name: name, key: key, signer: signer, childDs: map[string][]dns.RR{}}
 		self.zones[name] = zone
@@ -313,6 +331,47 @@ func newWorldDnssec(world *World, settings *worldDnssecSettings) (*worldDnssec, 
 		})
 	}
 	return self, nil
+}
+
+// Serves domain with rrs and nothing else, as its owner's DNS provider does: a zone of its own under a parent of the
+// world's, with the same key each time it changes.
+func (self *worldDnssec) ServeDomain(domain string, rrs []dns.RR) error {
+	name := dns.CanonicalName(dns.Fqdn(domain))
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	served := &worldDnssecZone{name: name, childDs: map[string][]dns.RR{}}
+	if before := self.zones[name]; before == nil {
+		if above := self.zoneAbove(name); above == nil || above.records != nil || dns.IsSubDomain(self.root, name) || dns.IsSubDomain(name, self.root) {
+			return fmt.Errorf("%s is no domain that a person could have here", name)
+		}
+		served.key = &dns.DNSKEY{
+			Hdr:       dns.RR_Header{Name: name, Rrtype: dns.TypeDNSKEY, Class: dns.ClassINET, Ttl: self.settings.Ttl},
+			Flags:     dns.ZONE | dns.SEP,
+			Protocol:  3,
+			Algorithm: dns.ECDSAP256SHA256,
+		}
+		private, err := served.key.Generate(256)
+		if err != nil {
+			return err
+		}
+		signer, ok := private.(crypto.Signer)
+		if !ok {
+			return errors.New("a zone key that does not sign")
+		}
+		served.signer = signer
+	} else if before.records == nil || before == self.zones[dns.CanonicalName(self.settings.Sender.Domain)] {
+		return fmt.Errorf("%s is the world's own", name)
+	} else {
+		served.key, served.signer = before.key, before.signer
+	}
+	if err := self.serve(served, rrs); err != nil {
+		return err
+	}
+	if err := self.addChildDs(name, served.key); err != nil {
+		return err
+	}
+	self.zones[name] = served
+	return nil
 }
 
 // The deepest of the world's zones strictly above name, nil above the DNS root.
@@ -428,8 +487,10 @@ func (self *worldDnssec) atEdge(qType uint16, name string) bool {
 	return !(name == self.root && qType == dns.TypeDS)
 }
 
-// Whether name is in one of the sender's zones, which answer every question at or under their apex.
+// Whether name is in one of the sender's zones or in a person's own (ServeDomain), which answer every question at or under their apex.
 func (self *worldDnssec) atSender(name string) bool {
+	self.stateLock.RLock()
+	defer self.stateLock.RUnlock()
 	zone := self.zoneAt(name)
 	return zone != nil && zone.records != nil
 }
@@ -486,6 +547,8 @@ func (self *worldDnssec) Forward(ctx context.Context, qType dnsmessage.Type, dom
 // records asks; a sender zone's RRset, or its denial with its SOA and, when dnssec, the NSEC that proves it. A DS at a
 // zone's apex is its parent's to answer.
 func (self *worldDnssec) answer(name string, qType uint16, dnssec bool) (*dns.Msg, error) {
+	self.stateLock.RLock()
+	defer self.stateLock.RUnlock()
 	message := &dns.Msg{}
 	message.SetQuestion(name, qType)
 	message.Response = true
@@ -871,7 +934,7 @@ func newWorldInternetSender(settings *worldInternetSenderSettings) (*worldIntern
 	if err != nil {
 		return nil, err
 	}
-	mx, err := sidecartest.NewScriptedMx(settings.MxHost, settings.MxScript, nil)
+	mx, err := sidecartest.NewScriptedMx(settings.MxHost, settings.MxScript, settings.MxTls)
 	if err != nil {
 		return nil, err
 	}

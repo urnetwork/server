@@ -5,8 +5,8 @@
 // NewSidecarSmtpEdgeDialer, which Finds ur/smtpedge in urnetwork-edge through sockets and opens the Service-mode stream
 // to smtpedge's platform client, its SmtpDkimKeys publishing through POST /smtp/dkim-keys, and its SmtpOutboxRunner
 // taking the member's o/ entries, each over the member's own mailbox (MailClient.SmtpMailbox). Its prover is
-// sidecartest's FakeSmtpProver, a plain crypto/tls client, since smtpproof's keys come from a setup that has not run
-// (smtpproof's SPEC.md section 12), and smtpedge verifies its parts with FakeSmtpProofVerifier (the World's header).
+// sidecartest's FakeSmtpProver, a plain crypto/tls client, since a real proof costs seconds of a core for each part, and
+// smtpedge verifies its parts with FakeSmtpProofVerifier (the World's header).
 //
 // Three parts a desktop's composition takes from the internet stand in, each named in the package header: TL1's DANE
 // validates under the world's own DNS anchor (world_mail_dns_test.go) rather than IANA's root keys, which sign no path
@@ -54,6 +54,9 @@ type WorldMailSenderSettings struct {
 	// Optional controls for the private MX fixture and the scripted proof engine.
 	FixtureRoots *x509.CertPool
 	Prover       func(settings *sidecartest.FakeSmtpProverSettings)
+	// The prover in place of the scripted one: smtpproof's own (mail_real_proof_test.go).
+	// WorldMailSender.Prover is then nil.
+	Proofs sidecar.SmtpProver
 }
 
 func DefaultWorldMailSenderSettings() *WorldMailSenderSettings {
@@ -231,9 +234,14 @@ func (self *World) startMailSender(ctx context.Context, device *sidecart3.T3Devi
 	if settings.Prover != nil {
 		settings.Prover(proverSettings)
 	}
-	sender := &WorldMailSender{Device: device, Prover: sidecartest.NewFakeSmtpProver(proverSettings), Policy: policy, wake: make(chan struct{}, 1), secrets: secrets}
+	sender := &WorldMailSender{Device: device, Policy: policy, wake: make(chan struct{}, 1), secrets: secrets}
+	prover := settings.Proofs
+	if prover == nil {
+		sender.Prover = sidecartest.NewFakeSmtpProver(proverSettings)
+		prover = sender.Prover
+	}
 	sender.Host, err = sidecar.NewSmtpProverHost(&sidecar.SmtpProverHostArgs{
-		Prover: sender.Prover, Mailbox: mailbox, SidecarId: identity.SidecarId, MailEnabled: func() bool { return true },
+		Prover: prover, Mailbox: mailbox, SidecarId: identity.SidecarId, MailEnabled: func() bool { return true },
 		Settings: senderSettings, Clock: clock, Log: log,
 	})
 	if err != nil {
@@ -250,7 +258,7 @@ func (self *World) startMailSender(ctx context.Context, device *sidecart3.T3Devi
 	}
 	sender.Sender, err = sidecar.NewSmtpSender(&sidecar.SmtpSenderArgs{
 		Dialer:       sidecar.NewSidecarSmtpEdgeDialer(running, senderSettings),
-		Prover:       sender.Prover,
+		Prover:       prover,
 		Policy:       policy,
 		Pins:         pins,
 		Dkim:         sender.Dkim,

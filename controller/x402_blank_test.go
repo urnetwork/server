@@ -6,10 +6,12 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 )
 
 // pushBlankX402Config stands in for a vault/<env>/x402.yml that someone flipped to
@@ -179,4 +181,8 @@ func TestX402SkuCatalogRefusesFreeProducts(t *testing.T) {
 		connect.AssertEqual(t, true, 0 < sku.PriceUsd)
 		connect.AssertEqual(t, true, 0 < sku.ByteCount)
 	}
+
+	// nor is a payment for an earlier version's quote taken with no price behind it
+	defer model.Testing_SetSkuPrices(0, 0, nil)()
+	connect.AssertEqual(t, true, x402QuotedProMonthSku(c, x402ProMonthQuotesEndTime.Add(-time.Second)) == nil)
 }

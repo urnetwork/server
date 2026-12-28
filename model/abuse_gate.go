@@ -484,6 +484,19 @@ func (self *NetworkAbuseGate) Standing(networkId connect.Id) (sidecar.AbuseStand
 	return entry.standing(now), true
 }
 
+// Standing for a caller off the inline paths and holding no transaction: a network the cache cannot answer for is read
+// now, in one load of its own bounded by LoadTimeout, so that the first question about it is no refusal. Ok false when
+// the load failed, when no such network exists, or when no hard deny set is in force.
+func (self *NetworkAbuseGate) StandingLoaded(networkId connect.Id) (sidecar.AbuseStanding, bool) {
+	if standing, ok := self.Standing(networkId); ok {
+		return standing, true
+	}
+	if err := self.loadBatch([]server.Id{server.Id(networkId)}); err != nil {
+		return "", false
+	}
+	return self.Standing(networkId)
+}
+
 // Standing, waiting for a network that is not loaded until the loader has read it or ctx ends. ok false is then a
 // network that does not exist, or one that could not be read in that time. For a request that is itself off every
 // inline path, as an admission of the compute broker is: a gate on a packet or frame path calls Standing alone.

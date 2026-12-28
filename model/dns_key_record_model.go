@@ -135,7 +135,11 @@ func publishDnsKeyRecordInTx(ctx context.Context, tx server.PgTx, root string, s
 	// a scope's mail host is only a Team scope's the network's projection lists (DNS-M8-01); with no scope source
 	// none is, the closed direction
 	if scope != "" {
-		if scopes, ok := dnsNetworkScopeLabels(ctx, networkId); !ok || !slices.Contains(scopes, scope) {
+		scopes, err := dnsJudgingScopeLabelsInTx(ctx, tx, networkId)
+		if err != nil {
+			return nil, dnsRecordsUnavailable("the network's Team scopes are not loaded")
+		}
+		if !slices.Contains(scopes, scope) {
 			return nil, dnsRecordsRefused("%s is no Team scope of the network", scope)
 		}
 	}

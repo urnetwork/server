@@ -8,6 +8,7 @@ package taskworker
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -41,9 +42,9 @@ func TestDowngradeGraceDeleteJobIsAnEvsJobWithAStart(t *testing.T) {
 	bound.PriceBlockByteCount = 2 * bound.PriceBlockByteCount
 	deps := downgradeGraceDeleteDeps(withEvsJobSettings(t.Context(), bound), &sidecar.ServiceHost{})
 	connect.AssertEqual(t, deps.Settings.PriceBlockByteCount, bound.PriceBlockByteCount)
-	connect.AssertEqual(t, deps.Storage != nil, server.SidecarMg2Linked() && server.SidecarMgC1Linked())
-	if deps.Storage != nil {
-		connect.AssertEqual(t, deps.Storage.Evs == bound && deps.Storage.Ledger != nil && deps.Storage.Host != nil, true)
+	connect.AssertEqual(t, deps.PlanEnd != nil, model.NetworkPlanEndNoticeLinked())
+	if deps.PlanEnd != nil {
+		connect.AssertEqual(t, deps.PlanEnd.Evs == bound && deps.PlanEnd.Host != nil, true)
 	}
 	deps = downgradeGraceDeleteDeps(t.Context(), &sidecar.ServiceHost{})
 	connect.AssertEqual(t, deps.Settings.PriceBlockByteCount, evsservice.DefaultEvsSettings().PriceBlockByteCount)
@@ -83,4 +84,21 @@ func TestDowngradeGraceDeleteQueuedOnceByThePass(t *testing.T) {
 			connect.AssertEqual(t, model.QueueDowngradeGraceDelete(ctx, tx, server.NewId(), nil), model.ErrDowngradeGraceDeleteUnavailable)
 		})
 	})
+}
+
+// Before a plan's end is told, the hourly run counts what the network has with us through this process's evs host, and
+// says that it can't while there is none, so that nobody is told a size or a day that wasn't read.
+func TestNetworkPlanEndContentNeedsTheEvsHost(t *testing.T) {
+	before := evsJobHost.Swap(nil)
+	defer evsJobHost.Store(before)
+	byteCount, err := model.NetworkPlanEndContentBytes(t.Context(), server.NewId())
+	connect.AssertEqual(t, errors.Is(err, model.ErrNetworkPlanEndContentUnavailable) && byteCount == 0, true)
+}
+
+// Without the evs host nothing says that a network's storage is home, so no day of what is left of it here counts.
+func TestNetworkStorageHomeNeedsTheEvsHost(t *testing.T) {
+	before := evsJobHost.Swap(nil)
+	defer evsJobHost.Store(before)
+	homeTime, home, err := networkStorageHome(t.Context(), server.NewId())
+	connect.AssertEqual(t, errors.Is(err, model.ErrNetworkStorageHomeUnavailable) && !home && homeTime.IsZero(), true)
 }

@@ -12,11 +12,21 @@ import (
 	"github.com/urnetwork/server"
 )
 
+// The code's settings for a run against the database. A run that cannot read its
+// control in time stops and drops nothing, as it should; these tests are not
+// about that, and on a busy host the read can take longer than the code's two
+// seconds.
+func proberRetentionTestDefaultSettings() *ProberShardRetentionSettings {
+	settings := DefaultProberShardRetentionSettings()
+	settings.ControlTimeout = 30 * time.Second
+	return settings
+}
+
 // On by default, with walk batches of four contracts that keep at most two, so
 // one walk takes several batches, and passes and the walk paced at the code's
 // fastest.
 func proberRetentionTestSettings() *ProberShardRetentionSettings {
-	settings := DefaultProberShardRetentionSettings()
+	settings := proberRetentionTestDefaultSettings()
 	settings.DefaultMode = ProberShardRetentionModeOn
 	settings.ContractBatchSize = 2
 	settings.WalkBatchSize = 4
@@ -177,8 +187,10 @@ func TestProberShardPassEndRetainsUntilItsGenerationDrops(t *testing.T) {
 }
 
 // The drop deletes the pass's zero-byte contracts, origins and companions,
-// with their escrows, closes and reports, archiving their usage; it keeps a
-// contract that carries bytes, and every contract of another payer.
+// with their escrows, closes and reports, and archives none of their usage:
+// each snapshot is exactly zero-byte, which the capture no longer copies
+// (owner 2026-12-17); it keeps a contract that carries bytes, and every
+// contract of another payer.
 func TestProberShardRetentionDropsZeroByteContractsAndKeepsBytes(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -229,7 +241,7 @@ func TestProberShardRetentionDropsZeroByteContractsAndKeepsBytes(t *testing.T) {
 		}
 		connect.AssertEqual(t, report.Contracts[proberShardRetentionContractDeleted], int64(len(zeroIds)))
 		connect.AssertEqual(t, report.Contracts[proberShardRetentionContractKeptBytes], int64(1))
-		connect.AssertEqual(t, report.Archived, int64(len(zeroIds)))
+		connect.AssertEqual(t, report.Archived, int64(0))
 
 		zero := proberRetentionTestContractRows(t, ctx, zeroIds)
 		for _, table := range []string{"transfer_contract", "transfer_escrow", "transfer_escrow_sweep", "contract_close", "contract_close_report"} {
@@ -237,7 +249,7 @@ func TestProberShardRetentionDropsZeroByteContractsAndKeepsBytes(t *testing.T) {
 				t.Fatalf("the drop left %d %s rows of zero-byte contracts", zero[table], table)
 			}
 		}
-		connect.AssertEqual(t, zero["st_provider_usage_archive"], len(zeroIds))
+		connect.AssertEqual(t, zero["st_provider_usage_archive"], 0)
 		bytesAfter := proberRetentionTestContractRows(t, ctx, []server.Id{bytesId})
 		if bytesAfter["transfer_contract"] != 1 || bytesAfter["transfer_escrow"] != bytesBefore["transfer_escrow"] ||
 			bytesAfter["transfer_escrow_sweep"] != bytesBefore["transfer_escrow_sweep"] || bytesAfter["contract_close"] != bytesBefore["contract_close"] ||
@@ -326,7 +338,7 @@ func TestProberShardRetentionControlModes(t *testing.T) {
 		proberRetentionTestFlushDebits(t, ctx, owner)
 		server.Raise(DrainProberShard(ctx, owner.Key))
 		server.Raise(SettleProberShard(ctx, owner.Key))
-		settings := DefaultProberShardRetentionSettings()
+		settings := proberRetentionTestDefaultSettings()
 
 		report, err := proberRetentionTestRun(ctx, proberRetentionTestLater(), settings)
 		if err != nil || report.Stop != proberShardRetentionStopOff || len(report.Shards) != 0 {

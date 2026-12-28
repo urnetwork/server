@@ -89,7 +89,7 @@ func enablePay3Meter(ctx context.Context, world *computeLedgerStripeFixture, buy
 	if origin == "" {
 		t.Fatal("missing signed-in origin")
 	}
-	post := func(web bool, want int) {
+	post := func(site string, want int) {
 		t.Helper()
 		body := fmt.Sprintf(`{"on":true,"threshold_nano_usd":%d,"cap_nano_usd":%d}`, pay3Block, pay3Cap)
 		request, err := http.NewRequestWithContext(ctx, http.MethodPost, world.apiOrigin()+"/compute/paygo", strings.NewReader(body))
@@ -98,8 +98,8 @@ func enablePay3Meter(ctx context.Context, world *computeLedgerStripeFixture, buy
 		}
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("Authorization", "Bearer "+token)
-		if web {
-			request.Header.Set("Origin", origin)
+		if site != "" {
+			request.Header.Set("Origin", site)
 		}
 		response, err := world.apiClient().Do(request)
 		if err != nil {
@@ -109,13 +109,13 @@ func enablePay3Meter(ctx context.Context, world *computeLedgerStripeFixture, buy
 		if response.StatusCode != want {
 			t.Fatalf("private web setup returned %d, want %d", response.StatusCode, want)
 		}
-		if web {
+		if want == http.StatusOK {
 			var answer struct {
 				CheckoutUrl string `json:"checkout_url"`
 				State       string `json:"state"`
 			}
 			if err := json.NewDecoder(response.Body).Decode(&answer); err != nil || answer.State != "off" ||
-				!strings.HasPrefix(answer.CheckoutUrl, "https://checkout.example/cs") {
+				!strings.HasPrefix(answer.CheckoutUrl, world.checkoutUrlBase+"cs") {
 				t.Fatal("setup did not return a private checkout with the meter still off")
 			}
 		}
@@ -124,11 +124,11 @@ func enablePay3Meter(ctx context.Context, world *computeLedgerStripeFixture, buy
 	const attempts = "POST /v1/payment_intents"
 	before := world.stripe.RequestCount(sessions)
 	intentCount := world.stripe.RequestCount(attempts)
-	post(false, http.StatusForbidden)
+	post("https://example.org", http.StatusForbidden)
 	if world.stripe.RequestCount(sessions) != before || world.stripe.RequestCount(attempts) != intentCount {
-		t.Fatal("the API opened a setup session without the signed-in origin")
+		t.Fatal("another site's page opened a setup session")
 	}
-	post(true, http.StatusOK)
+	post(origin, http.StatusOK)
 	if world.stripe.RequestCount(sessions) != before+1 || world.stripe.RequestCount(attempts) != intentCount {
 		t.Fatal("the web mandate must open exactly one setup session without a payment")
 	}

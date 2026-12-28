@@ -467,8 +467,8 @@ func TestT3AFailedAttemptIsNotRetried(t *testing.T) {
 	})
 }
 
-// Which rows TestT3Rows takes, as i/n: every nth from the ith, so n runs with i from 1 to n hold each row once. A
-// machine takes hours over all of them in one process. Unset takes them all, as sidecar-t3.sh does without ROWS_PARTS.
+// Which rows TestT3Rows takes, as i/n: every nth from the ith, so n runs with i from 1 to n hold each row once.
+// Unset takes them all, as sidecar-t3.sh does without ROWS_PARTS.
 const t3RowsPartEnv = "SIDECAR_T3_ROWS_PART"
 
 // The registrations of part, t3RowsPartEnv's form.
@@ -566,23 +566,4 @@ func TestT3RowsElsewhereHaveATest(t *testing.T) {
 			t.Errorf("sidecar-t3.sh does not run %s, which runs %s %q on T3", other.testName, other.row, other.caseName)
 		}
 	}
-}
-
-// Every FS row registered on T3 that this package runs, under §22.8's rules with the nightly seeds (sidecar-t3.sh's
-// rows).
-func TestT3Rows(t *testing.T) {
-	registrations := t3RowRegistrations()
-	if len(registrations) == 0 {
-		t.Fatal("no FS row registered on T3")
-	}
-	registrations, err := t3RowsPart(registrations, os.Getenv(t3RowsPartEnv))
-	if err != nil {
-		t.Fatal(err)
-	}
-	// a row's clients run on server's exchange, which needs the schema
-	testEnvWithSchema().Run(t, func(tb testing.TB) {
-		for _, registration := range registrations {
-			RunRow(tb, registration.Row, registration.Case, nil)
-		}
-	})
 }

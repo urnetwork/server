@@ -3,14 +3,16 @@
 package sidecarrestore
 
 // storage-grace-delete's job on private Postgres and Redis and T2's fakes (FS-136; §11.13.1's delete row, §19.4,
-// D-OPS-23, §11.12's shred phases, §21.9): a kill after a move leaves each repo moved and shredded once; a cluster
-// takes one network at a time, the earliest ending first, whatever queues its chain meanwhile; a hold stops a repo's
-// shred at step 4, which frees the slot once its keys are gone, copies the head into the hold before it goes and
-// defers the hosted log's objects; a payment mid-run keeps every repo not yet moved; a repo a create or a migration
-// still holds is never shredded and keeps its network's log; a log off its head row shreds nothing; and after the
-// grace nothing of the network's log, repos or keys is left but tombstones (CC3). Every request under one once key
-// carries the same args, as server/task's queue keeps them. The world's clock times the job and evs's shreds; the tier
-// and the fall are read at the database's clock, so each network fell an hour before real now.
+// D-OPS-23, §11.12's shred phases, §21.9). A grace takes no repo: it is of a network that brought its storage home, whose
+// repos have moved away, and ends what is left of it here (network_storage_home_test.go has the repos that have not). So
+// what the chain does to a repo it takes is shown with the other networks it serves, those whose plan ended
+// (network_plan_end_delete_test.go): a kill after a move leaves each repo moved and shredded once; a cluster takes one
+// network at a time, whatever queues its chain meanwhile; and a repo a create still holds is never shredded. Of a grace: a
+// hold copies the head before it goes and defers the hosted log's objects; a payment mid-run keeps the log; a moved repo
+// is freed here before the grace ends; a log off its head row ends nothing; and after the grace nothing of the network's
+// log, repos or keys is left but tombstones (CC3). Every request under one once key carries the same args, as
+// server/task's queue keeps them. The world's clock times the job and evs's shreds; the tier and the fall are read at the
+// database's clock, so each network fell an hour before real now.
 
 import (
 	"bytes"
@@ -45,13 +47,18 @@ type testGraceWorld struct {
 	wrap func(sidecar.BlobStore) sidecar.BlobStore
 	// the job's settings, nil for the defaults
 	settings *DowngradeGraceDeleteSettings
-	// A credit-funded run can proceed even with the ordinary grace in observe.
-	storage *StorageSuspensionDeps
-	observe bool
-	paused  bool
+	// the deletion after a plan's end, nil for a job without it
+	planEnd *PlanEndDeleteDeps
+	// sidecar.yml's mode, "" for on
+	mode   server.SidecarDowngradeGraceMode
+	paused bool
+	// kept from run to run, as taskworker's process keeps it; nil for none
+	unread *DowngradeGraceUnreadLogs
 	// the evs.shred runs by repo
 	shredRuns map[sidecar.Id]int
-	runErrors []error
+	// what gkm answers for a repo whose keys it refuses to remove, as over a broken store
+	shredGroupErrs map[sidecar.Id]error
+	runErrors      []error
 }
 
 // A world whose queue runs the job, and evs's own shred when realShred, else a stub that counts. clusterIds are its
@@ -69,7 +76,9 @@ func newTestGraceWorld(t testing.TB, ctx context.Context, realShred bool, cluste
 	if err != nil {
 		t.Fatal(err)
 	}
-	self := &testGraceWorld{t: t, ctx: ctx, clock: clock, faults: faults, host: host, first: first, shredRuns: map[sidecar.Id]int{}}
+	// a grace is only for a network whose hosted log the person moved home (model/network_log_hosted.go)
+	t.Cleanup(model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true}))
+	self := &testGraceWorld{t: t, ctx: ctx, clock: clock, faults: faults, host: host, first: first, shredRuns: map[sidecar.Id]int{}, shredGroupErrs: map[sidecar.Id]error{}}
 	host.Tasks.Register(DowngradeGraceDeleteJobName, func(ctx context.Context, args []byte) error {
 		err := RunDowngradeGraceDeleteJob(ctx, self.deps(), args)
 		if err != nil {
@@ -89,10 +98,10 @@ func newTestGraceWorld(t testing.TB, ctx context.Context, realShred bool, cluste
 		}
 		_, err = evsservice.RunShred(ctx, serviceHost, &evsservice.EvsShredDeps{
 			ShredGroup: func(ctx context.Context, cluster sidecar.BlobCluster, repoId sidecar.Id, final bool) error {
-				return nil
+				return self.shredGroupErrs[repoId]
 			},
 		}, args)
-		if err != nil {
+		if err != nil && self.shredGroupErrs[repoId] == nil {
 			self.runErrors = append(self.runErrors, err)
 		}
 		return err
@@ -109,16 +118,17 @@ func (self *testGraceWorld) deps() *DowngradeGraceDeleteDeps {
 		blobs = self.wrap(blobs)
 	}
 	return &DowngradeGraceDeleteDeps{
-		Storage:   self.storage,
+		PlanEnd:   self.planEnd,
 		Paused:    func() bool { return self.paused },
+		Unread:    self.unread,
 		Blobs:     blobs,
 		Tasks:     self.host.Tasks,
 		Budget:    self.host.Budget,
 		Clock:     self.clock,
 		Sequencer: model.NewConfigLogSequencer(self.first, sequencerSettings, nil),
 		Mode: func() server.SidecarDowngradeGraceMode {
-			if self.observe {
-				return server.SidecarDowngradeGraceObserve
+			if self.mode != "" {
+				return self.mode
 			}
 			return server.SidecarDowngradeGraceOn
 		},
@@ -208,11 +218,21 @@ type testGraceNetwork struct {
 	world         *testGraceWorld
 	networkId     server.Id
 	downgradeTime time.Time
-	log           *testLogWorld
-	repoIds       []sidecar.Id
+	// since when nothing pays, for a network whose deletion comes from its plan's end; nil for a grace's
+	unpaidTime *time.Time
+	log        *testLogWorld
+	repoIds    []sidecar.Id
 }
 
 func (self *testGraceWorld) network(label string, endBefore time.Duration, states ...protocol.EvsRepoState) *testGraceNetwork {
+	self.t.Helper()
+	network := self.hosted(label, states...)
+	model.Testing_SetNetworkDowngradeGraceDue(self.ctx, network.networkId, model.NetworkDowngradeGraceKindLapse, self.clock.Now().Add(-endBefore), 1, self.clock.Now().Add(-endBefore-24*time.Hour))
+	return network
+}
+
+// One network fallen from Pro an hour before real now, its log on the first cluster with repos, its head at its tip.
+func (self *testGraceWorld) hosted(label string, states ...protocol.EvsRepoState) *testGraceNetwork {
 	self.t.Helper()
 	networkId, ownerId := server.NewId(), server.NewId()
 	// the whole id: an id begins with its time, so the first digits of two networks made together are the same, and a
@@ -236,7 +256,6 @@ func (self *testGraceWorld) network(label string, endBefore time.Duration, state
 	if _, err := model.AdvanceNetworkAclHead(self.ctx, networkId, version, network.log.chainAt(version), false); err != nil {
 		self.t.Fatal(err)
 	}
-	model.Testing_SetNetworkDowngradeGraceDue(self.ctx, networkId, model.NetworkDowngradeGraceKindLapse, self.clock.Now().Add(-endBefore), 1, self.clock.Now().Add(-endBefore-24*time.Hour))
 	downgradeTime, _, fell := model.NetworkDowngradeTime(self.ctx, networkId)
 	if !fell {
 		self.t.Fatal("the network did not fall")
@@ -246,6 +265,9 @@ func (self *testGraceWorld) network(label string, endBefore time.Duration, state
 }
 
 func (self *testGraceNetwork) deletionId() sidecar.Id {
+	if self.unpaidTime != nil {
+		return model.PlanEndDeletionId(self.networkId, *self.unpaidTime)
+	}
 	return model.DowngradeGraceDeletionId(self.networkId, self.downgradeTime)
 }
 
@@ -374,8 +396,8 @@ func (self *testGraceNetwork) pay() {
 func TestDowngradeGraceDeleteShredsEachRepoOnceAfterAKill(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		self := newTestGraceWorld(t, ctx, false)
-		network := self.network("grace-kill", time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE, protocol.EvsRepoState_EVS_REPO_DELETED)
+		self := newTestGraceWorld(t, ctx, false).takingPlanEnds()
+		network := self.planEnded("plan-end-kill", time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE, protocol.EvsRepoState_EVS_REPO_DELETED)
 		killed := network.repoIds[1]
 		self.start()
 		if _, err := self.faults.Add(&sidecartest.FaultPlan{Op: sidecartest.FaultOpPut, KeyPrefix: sidecar.EvsRepoObjectKey(killed), Result: sidecartest.CrashAfterApply}); err != nil {
@@ -422,23 +444,22 @@ func TestDowngradeGraceDeleteShredsEachRepoOnceAfterAKill(t *testing.T) {
 		for _, repoId := range network.repoIds {
 			connect.AssertEqual(t, onceKeys[RepoShredRequest(repoId, network.deletionId(), time.Time{}).OnceKey], true)
 		}
-		// the network holds the slot, and its grace stays, until the shreds end
+		// the network holds the slot, and its deletion goes on, until the shreds end
 		connect.AssertEqual(t, self.chain("").RunAt.Equal(self.clock.Now().Add(DefaultDowngradeGraceDeleteSettings().RecheckInterval)), true)
-		connect.AssertEqual(t, network.grace() != nil, true)
+		connect.AssertEqual(t, network.planEndDeleted(), false)
 		connect.AssertEqual(t, network.head() != nil, true)
 		self.assertArgsFixedPerOnceKey()
 	})
 }
 
-// Two due networks with repos on one cluster: the earlier-ending is taken and the other waits, untouched, whatever
-// queues the chain meanwhile, until the first one's repos are shredded; then the first's grace ends and the second is
-// taken.
+// Two due networks with repos on one cluster: the earlier one is taken and the other waits, untouched, whatever queues
+// the chain meanwhile, until the first one's repos are shredded; then the first's deletion ends and the second is taken.
 func TestDowngradeGraceDeleteOneNetworkPerCluster(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		self := newTestGraceWorld(t, ctx, true)
-		later := self.network("grace-later", time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE)
-		earlier := self.network("grace-earlier", 2*time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE)
+		self := newTestGraceWorld(t, ctx, true).takingPlanEnds()
+		earlier := self.planEnded("plan-end-earlier", 2*time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE)
+		later := self.planEnded("plan-end-later", time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE)
 		self.start()
 		self.runDue()
 		connect.AssertEqual(t, earlier.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_SHREDDING})
@@ -452,33 +473,31 @@ func TestDowngradeGraceDeleteOneNetworkPerCluster(t *testing.T) {
 		self.runDue()
 		connect.AssertEqual(t, earlier.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_SHREDDING})
 		connect.AssertEqual(t, later.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_ACTIVE})
-		connect.AssertEqual(t, earlier.grace() != nil, true)
+		connect.AssertEqual(t, earlier.planEndDeleted(), false)
 		self.clock.Advance(10 * time.Minute)
 		self.runDue()
 		connect.AssertEqual(t, earlier.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_SHREDDED})
 		connect.AssertEqual(t, later.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_ACTIVE})
 		connect.AssertEqual(t, self.clock.Now().Before(look), true)
 
-		// the chain's next look frees the slot, ends the earlier grace and takes the later network
+		// the chain's next look frees the slot, ends the earlier deletion and takes the later network
 		self.nextLook()
-		connect.AssertEqual(t, earlier.grace() == nil, true)
-		connect.AssertEqual(t, earlier.head() == nil, true)
-		connect.AssertEqual(t, earlier.logEntryCount(), 0)
+		earlier.assertPlanEndDeleted(0)
 		connect.AssertEqual(t, later.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_SHREDDING})
 		later.assertMovedUnderItsDeletion(later.repoIds[0])
-		connect.AssertEqual(t, later.grace() != nil, true)
+		connect.AssertEqual(t, later.planEndDeleted(), false)
 		connect.AssertEqual(t, 0 < later.logEntryCount(), true)
 		self.assertArgsFixedPerOnceKey()
 	})
 }
 
-// A network with a repo on each of two metadata clusters: each cluster's chain shreds its own, and the grace ends only
+// A network with a repo on each of two metadata clusters: each cluster's chain shreds its own, and the deletion ends only
 // once both are shredded.
 func TestDowngradeGraceDeleteEndsAfterEveryClustersRepos(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		self := newTestGraceWorld(t, ctx, true, "meta-1", "meta-2")
-		network := self.network("grace-two", time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE, protocol.EvsRepoState_EVS_REPO_ACTIVE)
+		self := newTestGraceWorld(t, ctx, true, "meta-1", "meta-2").takingPlanEnds()
+		network := self.planEnded("plan-end-two", time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE, protocol.EvsRepoState_EVS_REPO_ACTIVE)
 		onFirst, onSecond := network.repoIds[0], network.repoIds[1]
 		self.placeOn(onSecond, "meta-2")
 
@@ -499,11 +518,9 @@ func TestDowngradeGraceDeleteEndsAfterEveryClustersRepos(t *testing.T) {
 		connect.AssertEqual(t, object.GetState(), protocol.EvsRepoState_EVS_REPO_SHREDDED)
 		self.clock.AdvanceTo(self.chain("meta-2").RunAt)
 		self.runDue()
-		connect.AssertEqual(t, network.grace() != nil, true)
-		connect.AssertEqual(t, network.head() != nil, true)
-		connect.AssertEqual(t, network.objectsPending() == nil, true)
+		connect.AssertEqual(t, network.planEndDeleted(), false)
 
-		// the start queues both chains: the first cluster's shreds its repo, and the grace ends once that is shredded
+		// the start queues both chains: the first cluster's shreds its repo, and the deletion ends once that is shredded
 		self.start()
 		self.runDue()
 		network.assertMovedUnderItsDeletion(onFirst)
@@ -512,25 +529,24 @@ func TestDowngradeGraceDeleteEndsAfterEveryClustersRepos(t *testing.T) {
 		self.clock.Advance(10 * time.Minute)
 		self.runDue()
 		connect.AssertEqual(t, network.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_SHREDDED, protocol.EvsRepoState_EVS_REPO_SHREDDED})
-		connect.AssertEqual(t, network.grace() != nil, true)
+		connect.AssertEqual(t, network.planEndDeleted(), false)
 		self.nextLook()
-		connect.AssertEqual(t, network.grace() == nil, true)
-		connect.AssertEqual(t, network.head() == nil, true)
-		connect.AssertEqual(t, network.logEntryCount(), 0)
+		network.assertPlanEndDeleted(0)
 		self.assertArgsFixedPerOnceKey()
 	})
 }
 
-// A hold covering the network: the repo's shred stops at step 4, which frees the slot once its keys are gone; the head
-// is copied into the hold before it goes; and the hosted log's objects wait for the hold's end.
-func TestDowngradeGraceDeleteHoldStopsAtPhase4AndCopiesTheHead(t *testing.T) {
+// A hold covering the network: the moved repo's keys go all the same; the head is copied into the hold before it goes; and
+// the hosted log's objects wait for the hold's end. (What a hold keeps of a repo that is shredded here is
+// TestPlanEndDeletePreservesHeldContent's.)
+func TestDowngradeGraceDeleteHoldCopiesTheHeadAndKeepsTheLog(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		if !server.SidecarMg5Linked() {
 			t.Skip("holds are MG5's")
 		}
 		ctx := t.Context()
 		self := newTestGraceWorld(t, ctx, true)
-		network := self.network("grace-held", time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE)
+		network := self.network("grace-held", time.Hour, protocol.EvsRepoState_EVS_REPO_MOVED)
 		repoId := network.repoIds[0]
 		caseId := server.NewId()
 		holdEnd := self.clock.Now().Add(30 * 24 * time.Hour).Truncate(time.Millisecond)
@@ -554,7 +570,7 @@ func TestDowngradeGraceDeleteHoldStopsAtPhase4AndCopiesTheHead(t *testing.T) {
 				VALUES ($1, $2, 0, 'preserve_2703f', '"network"', $3, $4, 'copied')
 			`, network.networkId, caseId, self.clock.Now().Add(-24*time.Hour), holdEnd))
 		})
-		// one of the repo's wrapped keys, which the shred's step 2 deletes
+		// one of the repo's wrapped keys, which its frees delete under a hold too
 		slotKey := fmt.Sprintf(repoSlotKeyPrefixFormat, sidecar.EvsKeyId(repoId)) + "0"
 		if _, err := self.first.PutIfNoneMatch(ctx, slotKey, []byte("wrapped key"), nil); err != nil {
 			t.Fatal(err)
@@ -563,28 +579,21 @@ func TestDowngradeGraceDeleteHoldStopsAtPhase4AndCopiesTheHead(t *testing.T) {
 		connect.AssertEqual(t, head != nil, true)
 		entryCount := network.logEntryCount()
 
-		self.start()
-		self.runDue()
-		network.assertMovedUnderItsDeletion(repoId)
-
-		// a look before the shred's step 2: a hold covers the repo, but its keys are still there, so it is not yet
-		// held at step 4 and nothing ends
+		// a hold covers the repo, but its keys were still there at the look, so nothing ends
 		self.start()
 		self.runDue()
 		connect.AssertEqual(t, network.grace() != nil, true)
 		connect.AssertEqual(t, network.head() != nil, true)
 		connect.AssertEqual(t, network.objectsPending() == nil, true)
 
-		// the shred's first pass deletes the keys and stops at step 4 under the hold
-		self.clock.Advance(20 * time.Second)
+		self.clock.Advance(10 * time.Minute)
 		self.runDue()
-		connect.AssertEqual(t, network.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_SHREDDING})
 		_, err = self.first.Head(ctx, slotKey)
 		connect.AssertEqual(t, errors.Is(err, sidecar.ErrBlobNotFound), true)
 
-		// the chain's next look: held at step 4 frees the slot and ends the grace, the head copied first
+		// the chain's next look ends the grace, the head copied first
 		self.nextLook()
-		connect.AssertEqual(t, network.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_SHREDDING})
+		connect.AssertEqual(t, network.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_MOVED})
 		connect.AssertEqual(t, network.grace() == nil, true)
 		connect.AssertEqual(t, network.head() == nil, true)
 		var copied []byte
@@ -605,72 +614,55 @@ func TestDowngradeGraceDeleteHoldStopsAtPhase4AndCopiesTheHead(t *testing.T) {
 		connect.AssertEqual(t, objects.RunAt.Equal(self.clock.Now().Add(DefaultDowngradeGraceDeleteSettings().HoldRecheckInterval)), true)
 		connect.AssertEqual(t, self.chain("").RunAt.Equal(self.clock.Now().Add(DefaultDowngradeGraceDeleteSettings().IdleInterval)), true)
 
-		// past the hold's end the shred goes on to the tombstone and the objects go
+		// past the hold's end the objects go
 		self.clock.AdvanceTo(holdEnd.Add(time.Minute))
 		self.runDue()
 		self.clock.Advance(10 * time.Minute)
 		self.runDue()
-		connect.AssertEqual(t, network.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_SHREDDED})
+		connect.AssertEqual(t, network.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_MOVED})
 		connect.AssertEqual(t, network.logEntryCount(), 0)
 		connect.AssertEqual(t, network.objectsPending() == nil, true)
 		self.assertArgsFixedPerOnceKey()
 	})
 }
 
-// A payment lands after the first repo's move: the rest stay active, and the network is not taken again.
-func TestDowngradeGraceDeleteRenewalMidRunKeepsUnmovedRepos(t *testing.T) {
+// A payment lands while what is left of a moved repo is freed: the network is not taken again, and keeps its head and its
+// log. (The repos that a payment mid-run keeps are TestPlanEndDeleteStopsBetweenRepos's.)
+func TestDowngradeGraceDeleteRenewalMidRunKeepsTheLog(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		self := newTestGraceWorld(t, ctx, false)
-		network := self.network("grace-renewed", time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE, protocol.EvsRepoState_EVS_REPO_ACTIVE, protocol.EvsRepoState_EVS_REPO_ACTIVE)
-		paid := false
-		self.wrap = func(blobs sidecar.BlobStore) sidecar.BlobStore {
-			return &testHookBlobs{BlobStore: blobs, afterPut: func(key string) {
-				if paid || !strings.HasPrefix(key, sidecar.EvsRepoObjectKeyPrefix) {
-					return
-				}
-				paid = true
-				network.pay()
-			}}
+		self := newTestGraceWorld(t, ctx, true)
+		network := self.network("grace-renewed", time.Hour, protocol.EvsRepoState_EVS_REPO_MOVED)
+		repoId := network.repoIds[0]
+		prefix := "idx/" + sidecar.EvsKeyId(repoId) + "/"
+		if _, err := self.first.PutIfNoneMatch(ctx, prefix+"0", []byte("sealed"), nil); err != nil {
+			t.Fatal(err)
 		}
-		shredding := func() int {
-			count := 0
-			for _, state := range network.states() {
-				switch state {
-				case protocol.EvsRepoState_EVS_REPO_SHREDDING:
-					count += 1
-				case protocol.EvsRepoState_EVS_REPO_ACTIVE:
-				default:
-					t.Fatalf("a repo %s", state)
-				}
-			}
-			return count
-		}
+		entryCount := network.logEntryCount()
 		self.start()
 		self.runDue()
-		connect.AssertEqual(t, paid, true)
-		connect.AssertEqual(t, shredding(), 1)
-		// the run stopped there and looks again
-		connect.AssertEqual(t, self.chain("").RunAt.Equal(self.clock.Now().Add(DefaultDowngradeGraceDeleteSettings().RecheckInterval)), true)
+		connect.AssertEqual(t, network.grace() != nil, true)
+		network.pay()
+		self.clock.Advance(10 * time.Minute)
+		self.runDue()
+		connect.AssertEqual(t, testKeyCount(t, ctx, self.host.Blobs, prefix), 0)
 
-		// the next look takes nothing: the network pays, and its log stays
 		self.nextLook()
-		connect.AssertEqual(t, shredding(), 1)
 		connect.AssertEqual(t, network.head() != nil, true)
-		connect.AssertEqual(t, 0 < network.logEntryCount(), true)
+		connect.AssertEqual(t, network.logEntryCount(), entryCount)
 		connect.AssertEqual(t, network.objectsPending() == nil, true)
 		connect.AssertEqual(t, self.chain("").RunAt.Equal(self.clock.Now().Add(DefaultDowngradeGraceDeleteSettings().IdleInterval)), true)
 	})
 }
 
-// A repo a create still holds, as one a migration does: never shredded. Its network holds the slot until the bound past
-// its grace's end, then the chain goes on to the next network, and the repo, its network's log and its grace stay.
+// A repo a create still holds: never shredded. Its network holds the slot until the bound past its day, then the chain goes
+// on to the next network, and the repo stays, with its network's deletion open.
 func TestDowngradeGraceDeleteNeverShredsARepoInFlight(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		self := newTestGraceWorld(t, ctx, true)
-		later := self.network("grace-later", time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE)
-		earlier := self.network("grace-flight", 2*time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE, protocol.EvsRepoState_EVS_REPO_KEYING)
+		self := newTestGraceWorld(t, ctx, true).takingPlanEnds()
+		earlier := self.planEnded("plan-end-flight", 2*time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE, protocol.EvsRepoState_EVS_REPO_KEYING)
+		later := self.planEnded("plan-end-later", time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE)
 		_, keyingEtag := self.repoObject(earlier.repoIds[1])
 		self.start()
 		self.runDue()
@@ -683,7 +675,7 @@ func TestDowngradeGraceDeleteNeverShredsARepoInFlight(t *testing.T) {
 		// its other repo shredded, the network still holds the slot for the create's outcome
 		self.nextLook()
 		connect.AssertEqual(t, later.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_ACTIVE})
-		connect.AssertEqual(t, earlier.grace() != nil, true)
+		connect.AssertEqual(t, earlier.planEndDeleted(), false)
 		connect.AssertEqual(t, self.chain("").RunAt.Equal(self.clock.Now().Add(DefaultDowngradeGraceDeleteSettings().RecheckInterval)), true)
 
 		// past the bound the chain goes on: the next network is taken, and nothing of the first ends
@@ -692,21 +684,149 @@ func TestDowngradeGraceDeleteNeverShredsARepoInFlight(t *testing.T) {
 		connect.AssertEqual(t, later.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_SHREDDING})
 		_, etag := self.repoObject(earlier.repoIds[1])
 		connect.AssertEqual(t, etag, keyingEtag)
-		connect.AssertEqual(t, earlier.grace() != nil, true)
+		connect.AssertEqual(t, earlier.planEndDeleted(), false)
 		connect.AssertEqual(t, earlier.head() != nil, true)
 		connect.AssertEqual(t, 0 < earlier.logEntryCount(), true)
 		connect.AssertEqual(t, earlier.objectsPending() == nil, true)
 	})
 }
 
+// A repo that moved home before its network's grace ended, whose frees evs never queued: the chain queues them under its
+// migration, and the grace and the log stay until nothing of the repo is left here.
+func TestDowngradeGraceDeleteFreesAMovedRepoBeforeTheGraceEnds(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		self := newTestGraceWorld(t, ctx, true)
+		network := self.network("grace-moved", time.Hour, protocol.EvsRepoState_EVS_REPO_MOVED)
+		repoId := network.repoIds[0]
+		prefixes := []string{"slot/" + sidecar.EvsKeyId(repoId) + "/", "idx/" + sidecar.EvsKeyId(repoId) + "/"}
+		for _, prefix := range prefixes {
+			if _, err := self.first.PutIfNoneMatch(ctx, prefix+"0", []byte("sealed"), nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		object, _ := self.repoObject(repoId)
+		self.start()
+		self.runDue()
+		connect.AssertEqual(t, network.grace() != nil, true)
+		connect.AssertEqual(t, network.head() != nil, true)
+		connect.AssertEqual(t, network.objectsPending() == nil, true)
+		frees := evsservice.EvsShredArgs(repoId, sidecar.Id(object.GetMigrationId()), false)
+		connect.AssertEqual(t, slices.ContainsFunc(self.host.Tasks.AllRequests(), func(request *sidecar.TaskRequest) bool {
+			return request.Name == evsservice.EvsShredTaskName && bytes.Equal(request.Args, frees)
+		}), true)
+
+		self.clock.Advance(10 * time.Minute)
+		self.runDue()
+		self.nextLook()
+		for _, prefix := range prefixes {
+			connect.AssertEqual(t, testKeyCount(t, ctx, self.host.Blobs, prefix), 0)
+		}
+		connect.AssertEqual(t, network.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_MOVED})
+		connect.AssertEqual(t, network.grace() == nil, true)
+		connect.AssertEqual(t, network.head() == nil, true)
+	})
+}
+
+// A moved repo whose frees fail each time, as over a broken gkm store: only its own network waits for them. The next
+// network on the cluster is taken in the same run and ends, and the first keeps its grace, head and log until the frees
+// have run.
+func TestDowngradeGraceDeleteGoesOnPastAMovedRepoWhoseFreesFail(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		self := newTestGraceWorld(t, ctx, true)
+		later := self.network("grace-later", time.Hour, protocol.EvsRepoState_EVS_REPO_MOVED)
+		earlier := self.network("grace-moved", 2*time.Hour, protocol.EvsRepoState_EVS_REPO_MOVED)
+		repoId := earlier.repoIds[0]
+		prefix, laterPrefix := "idx/"+sidecar.EvsKeyId(repoId)+"/", "idx/"+sidecar.EvsKeyId(later.repoIds[0])+"/"
+		for _, prefix := range []string{prefix, laterPrefix} {
+			if _, err := self.first.PutIfNoneMatch(ctx, prefix+"0", []byte("sealed"), nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		self.shredGroupErrs[repoId] = errors.New("a group with no owner")
+		self.start()
+		self.runDue()
+		connect.AssertEqual(t, later.grace() != nil, true)
+		self.clock.Advance(20 * time.Second)
+		self.runDue()
+		self.clock.Advance(10 * time.Minute)
+		self.runDue()
+		self.nextLook()
+		connect.AssertEqual(t, testKeyCount(t, ctx, self.host.Blobs, laterPrefix), 0)
+		connect.AssertEqual(t, later.grace() == nil, true)
+		connect.AssertEqual(t, later.head() == nil, true)
+		connect.AssertEqual(t, 0 < self.shredRuns[repoId], true)
+		connect.AssertEqual(t, testKeyCount(t, ctx, self.host.Blobs, prefix), 1)
+		connect.AssertEqual(t, earlier.grace() != nil, true)
+		connect.AssertEqual(t, earlier.head() != nil, true)
+		connect.AssertEqual(t, 0 < earlier.logEntryCount(), true)
+		connect.AssertEqual(t, earlier.objectsPending() == nil, true)
+
+		// the store repaired: past the failed run's wait the frees run, and the grace ends
+		delete(self.shredGroupErrs, repoId)
+		self.clock.Advance(24 * time.Hour)
+		self.runDue()
+		self.clock.Advance(10 * time.Minute)
+		self.runDue()
+		self.nextLook()
+		connect.AssertEqual(t, testKeyCount(t, ctx, self.host.Blobs, prefix), 0)
+		connect.AssertEqual(t, earlier.grace() == nil, true)
+		connect.AssertEqual(t, earlier.head() == nil, true)
+	})
+}
+
+// A shred that fails each time holds its network's slot until the bound past its start. Then the chain goes on to the
+// next network, and the repo stays shredding with its network's deletion open, until its shred has run.
+func TestDowngradeGraceDeleteGoesOnPastAShredThatNeverEnds(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		self := newTestGraceWorld(t, ctx, true).takingPlanEnds()
+		earlier := self.planEnded("plan-end-stuck", 2*time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE)
+		later := self.planEnded("plan-end-later", time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE)
+		self.shredGroupErrs[earlier.repoIds[0]] = errors.New("a group with no owner")
+		self.start()
+		self.runDue()
+		self.clock.Advance(20 * time.Second)
+		self.runDue()
+		self.nextLook()
+		connect.AssertEqual(t, earlier.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_SHREDDING})
+		connect.AssertEqual(t, later.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_ACTIVE})
+		connect.AssertEqual(t, self.chain("").RunAt.Equal(self.clock.Now().Add(DefaultDowngradeGraceDeleteSettings().RecheckInterval)), true)
+
+		self.clock.Advance(DefaultDowngradeGraceDeleteSettings().ShredWaitMax)
+		self.runDue()
+		connect.AssertEqual(t, later.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_SHREDDING})
+		later.assertMovedUnderItsDeletion(later.repoIds[0])
+		connect.AssertEqual(t, earlier.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_SHREDDING})
+		connect.AssertEqual(t, earlier.planEndDeleted(), false)
+		connect.AssertEqual(t, earlier.head() != nil, true)
+		connect.AssertEqual(t, 0 < earlier.logEntryCount(), true)
+		connect.AssertEqual(t, earlier.objectsPending() == nil, true)
+
+		// passed is not done: once the store is repaired the same shred runs on, and only then its network's deletion ends
+		delete(self.shredGroupErrs, earlier.repoIds[0])
+		self.clock.Advance(24 * time.Hour)
+		self.runDue()
+		connect.AssertEqual(t, earlier.planEndDeleted(), false)
+		self.clock.Advance(10 * time.Minute)
+		self.runDue()
+		self.nextLook()
+		earlier.assertPlanEndDeleted(0)
+	})
+}
+
 // A head row past what the store's log holds: the log's repo rows are not the hosted log's, so nothing of the network
-// is shredded or ended, and the chain goes on to the next network.
-func TestDowngradeGraceDeleteShredsNothingByALogOffItsHead(t *testing.T) {
+// is freed or ended, and the chain goes on to the next network.
+func TestDowngradeGraceDeleteEndsNothingByALogOffItsHead(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		self := newTestGraceWorld(t, ctx, false)
-		later := self.network("grace-later", time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE)
-		earlier := self.network("grace-off-head", 2*time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE)
+		later := self.network("grace-later", time.Hour, protocol.EvsRepoState_EVS_REPO_MOVED)
+		earlier := self.network("grace-off-head", 2*time.Hour, protocol.EvsRepoState_EVS_REPO_MOVED)
+		if _, err := self.first.PutIfNoneMatch(ctx, "idx/"+sidecar.EvsKeyId(earlier.repoIds[0])+"/0", []byte("sealed"), nil); err != nil {
+			t.Fatal(err)
+		}
 		head := earlier.head()
 		if _, err := model.AdvanceNetworkAclHead(ctx, earlier.networkId, head.Version+1, bytes.Repeat([]byte{7}, 32), false); err != nil {
 			t.Fatal(err)
@@ -718,12 +838,115 @@ func TestDowngradeGraceDeleteShredsNothingByALogOffItsHead(t *testing.T) {
 
 		self.start()
 		self.runDue()
-		connect.AssertEqual(t, earlier.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_ACTIVE})
+		connect.AssertEqual(t, len(self.shredRuns), 0)
 		connect.AssertEqual(t, earlier.grace() != nil, true)
 		connect.AssertEqual(t, earlier.head().Version, head.Version+1)
 		connect.AssertEqual(t, earlier.objectsPending() == nil, true)
-		connect.AssertEqual(t, later.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_SHREDDING})
+		connect.AssertEqual(t, later.grace() == nil && later.head() == nil, true)
 	})
+}
+
+// A due network whose log holds no entry that reads keeps all it has. The chain goes on to the other networks and looks
+// at this one after 1 h, then 2, and no longer than 24 h apart; the operator's count names it meanwhile. Once its log
+// is repaired, the next look ends its grace.
+func TestDowngradeGraceDeleteWaitsLongerForALogThatDoesNotRead(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		self := newTestGraceWorld(t, ctx, true)
+		self.unread = &DowngradeGraceUnreadLogs{}
+		later := self.network("grace-later", time.Hour, protocol.EvsRepoState_EVS_REPO_MOVED)
+		unread := self.network("grace-unread", 2*time.Hour)
+		// its entries lost, one object that is no entry in their place, and no head row
+		prefix := sidecar.ConfigEntryKeyPrefix(sidecar.Id(unread.networkId))
+		for key := range self.host.Blobs.Dump() {
+			if _, entryKey, ok := strings.Cut(key, prefix); ok {
+				if err := self.first.Delete(ctx, prefix+entryKey); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		strayKey := prefix + "00000000000000000001"
+		if _, err := self.first.PutIfNoneMatch(ctx, strayKey, []byte("no entry"), nil); err != nil {
+			t.Fatal(err)
+		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_acl_head WHERE network_id = $1`, unread.networkId))
+		})
+		survey := func() (int, []*DowngradeGraceUnread) {
+			t.Helper()
+			dueCount, unreads, err := SurveyDowngradeGraceUnread(ctx, self.deps().Sequencer, self.clock.Now(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return dueCount, unreads
+		}
+		dueCount, unreads := survey()
+		connect.AssertEqual(t, dueCount, 2)
+		connect.AssertEqual(t, len(unreads), 1)
+		connect.AssertEqual(t, unreads[0].NetworkId, unread.networkId)
+		connect.AssertEqual(t, errors.Is(unreads[0].Err, model.ErrDowngradeGraceLogUnread), true)
+
+		key := downgradeGraceUnreadKey{clusterId: self.first.ClusterId(), networkId: unread.networkId, downgradeMs: unread.downgradeTime.UnixMilli()}
+		self.start()
+		self.runDue()
+		waits := []time.Duration{self.unread.looks[key].wait}
+		start := self.clock.Now()
+		for self.clock.Now().Before(start.Add(3 * 24 * time.Hour)) {
+			next := self.unread.looks[key].next
+			self.nextLook()
+			look := self.unread.looks[key]
+			if self.clock.Now().Before(next) {
+				// not its turn: neither read nor said
+				connect.AssertEqual(t, look.next, next)
+			} else {
+				waits = append(waits, look.wait)
+			}
+		}
+		connect.AssertEqual(t, waits[:7], []time.Duration{time.Hour, 2 * time.Hour, 4 * time.Hour, 8 * time.Hour, 16 * time.Hour, 24 * time.Hour, 24 * time.Hour})
+		connect.AssertEqual(t, later.grace() == nil, true)
+		connect.AssertEqual(t, unread.grace() != nil, true)
+		connect.AssertEqual(t, unread.objectsPending() == nil, true)
+		connect.AssertEqual(t, unread.logEntryCount(), 1)
+
+		if err := self.first.Delete(ctx, strayKey); err != nil {
+			t.Fatal(err)
+		}
+		for next := self.unread.looks[key].next; self.clock.Now().Before(next); {
+			self.nextLook()
+		}
+		connect.AssertEqual(t, unread.grace() == nil, true)
+		connect.AssertEqual(t, len(self.unread.looks), 0)
+		dueCount, unreads = survey()
+		connect.AssertEqual(t, dueCount, 0)
+		connect.AssertEqual(t, len(unreads), 0)
+	})
+}
+
+func TestTheUnreadLogsMemoryIsBounded(t *testing.T) {
+	settings := DefaultDowngradeGraceDeleteSettings()
+	settings.UnreadMemoryCount = 2
+	now := time.UnixMilli(1_700_000_000_000)
+	key := func(clusterId string) downgradeGraceUnreadKey { return downgradeGraceUnreadKey{clusterId: clusterId} }
+	unread := &DowngradeGraceUnreadLogs{}
+	connect.AssertEqual(t, unread.waits(key("a"), now), false)
+	connect.AssertEqual(t, unread.failed(key("a"), now, settings), time.Hour)
+	connect.AssertEqual(t, unread.waits(key("a"), now.Add(time.Hour-1)), true)
+	connect.AssertEqual(t, unread.waits(key("a"), now.Add(time.Hour)), false)
+	connect.AssertEqual(t, unread.failed(key("a"), now.Add(time.Hour), settings), 2*time.Hour)
+	connect.AssertEqual(t, unread.failed(key("b"), now, settings), time.Hour)
+	// full: the third is not remembered, so it is read at every look, until those that nobody looks at any more go
+	connect.AssertEqual(t, unread.failed(key("c"), now, settings), time.Duration(0))
+	connect.AssertEqual(t, unread.waits(key("c"), now), false)
+	connect.AssertEqual(t, unread.failed(key("c"), now.Add(26*time.Hour), settings), time.Hour)
+	connect.AssertEqual(t, len(unread.looks), 2)
+	// one that read starts again at the first wait
+	unread.read(key("a"))
+	connect.AssertEqual(t, unread.failed(key("a"), now, settings), time.Hour)
+
+	var none *DowngradeGraceUnreadLogs
+	connect.AssertEqual(t, none.waits(key("a"), now), false)
+	connect.AssertEqual(t, none.failed(key("a"), now, settings), time.Duration(0))
+	none.read(key("a"))
 }
 
 // After the grace, nothing of the network's log, repos or keys is left in the stores but its repos' tombstones and
@@ -732,7 +955,13 @@ func TestDowngradeGraceDeleteLeavesNoNetworkEvsState(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		self := newTestGraceWorld(t, ctx, true)
-		network := self.network("grace-gone", time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE, protocol.EvsRepoState_EVS_REPO_DELETED)
+		network := self.network("grace-gone", time.Hour, protocol.EvsRepoState_EVS_REPO_MOVED, protocol.EvsRepoState_EVS_REPO_SHREDDED)
+		movedKey := sidecar.EvsKeyId(network.repoIds[0])
+		for _, key := range []string{"slot/" + movedKey + "/0", "idx/" + movedKey + "/0"} {
+			if _, err := self.first.PutIfNoneMatch(ctx, key, []byte("sealed"), nil); err != nil {
+				t.Fatal(err)
+			}
+		}
 		other := self.network("grace-other", -24*time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE)
 		sidecarIds := []server.Id{server.NewId(), server.NewId(), server.NewId()}
 		otherSidecarId := server.NewId()
@@ -744,18 +973,12 @@ func TestDowngradeGraceDeleteLeavesNoNetworkEvsState(t *testing.T) {
 				`, row[0], row[1], make([]byte, 32), server.NowUtc()))
 			}
 		})
-		ref := make([]byte, 32)
-		ref[0] = 1
 		gkmKeys := func(networkId server.Id, sidecarId server.Id) []string {
-			kpKey, err := gkmservice.GkmKeyPackageKey(sidecar.Id(sidecarId), ref)
-			if err != nil {
-				t.Fatal(err)
-			}
 			dkeyKey, err := gkmservice.GkmDelegationKeyKey(sidecar.Id(networkId), append(sidecarId.Bytes(), sidecarId.Bytes()...))
 			if err != nil {
 				t.Fatal(err)
 			}
-			return []string{kpKey, gkmservice.GkmReaderKeyKey(sidecar.Id(sidecarId)), gkmservice.GkmWelcomePointerKey(sidecar.Id(sidecarId), sidecar.NewId(), 1), dkeyKey}
+			return []string{gkmservice.GkmReaderKeyKey(sidecar.Id(sidecarId)), dkeyKey}
 		}
 		otherKeys := gkmKeys(other.networkId, otherSidecarId)
 		for _, keys := range [][]string{gkmKeys(network.networkId, sidecarIds[0]), gkmKeys(network.networkId, sidecarIds[1]), gkmKeys(network.networkId, sidecarIds[2]), otherKeys} {
@@ -784,7 +1007,7 @@ func TestDowngradeGraceDeleteLeavesNoNetworkEvsState(t *testing.T) {
 		self.runDue()
 		self.clock.Advance(10 * time.Minute)
 		self.runDue()
-		connect.AssertEqual(t, network.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_SHREDDED, protocol.EvsRepoState_EVS_REPO_SHREDDED})
+		connect.AssertEqual(t, network.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_MOVED, protocol.EvsRepoState_EVS_REPO_SHREDDED})
 		self.nextLook()
 		connect.AssertEqual(t, network.objectsPending() == nil, true)
 		connect.AssertEqual(t, network.grace() == nil, true)
@@ -874,7 +1097,7 @@ func TestDowngradeGraceDeleteLeavesNoNetworkEvsState(t *testing.T) {
 		// a rerun of the start changes nothing more
 		self.start()
 		self.runDue()
-		connect.AssertEqual(t, network.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_SHREDDED, protocol.EvsRepoState_EVS_REPO_SHREDDED})
+		connect.AssertEqual(t, network.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_MOVED, protocol.EvsRepoState_EVS_REPO_SHREDDED})
 		connect.AssertEqual(t, other.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_ACTIVE})
 		self.assertArgsFixedPerOnceKey()
 	})
@@ -939,7 +1162,7 @@ func TestDowngradeGraceDeleteWaitsOutsideModeOnAndUnderAHold(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		self := newTestGraceWorld(t, ctx, false)
-		network := self.network("grace-paused", time.Hour, protocol.EvsRepoState_EVS_REPO_ACTIVE)
+		network := self.network("grace-paused", time.Hour, protocol.EvsRepoState_EVS_REPO_MOVED)
 		args, err := json.Marshal(&downgradeGraceDeleteArgs{Stage: downgradeGraceDeleteStageCluster, ClusterId: self.first.ClusterId()})
 		if err != nil {
 			t.Fatal(err)
@@ -949,16 +1172,16 @@ func TestDowngradeGraceDeleteWaitsOutsideModeOnAndUnderAHold(t *testing.T) {
 		deps := self.deps()
 		deps.Mode = func() server.SidecarDowngradeGraceMode { return server.SidecarDowngradeGraceWarn }
 		connect.AssertEqual(t, RunDowngradeGraceDeleteJob(ctx, deps, args), nil)
-		connect.AssertEqual(t, network.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_ACTIVE})
+		connect.AssertEqual(t, network.head() != nil && network.grace() != nil, true)
 		connect.AssertEqual(t, self.chain("").RunAt.Equal(self.clock.Now().Add(settings.IdleInterval)), true)
 		deps.Mode = nil
 		connect.AssertEqual(t, RunDowngradeGraceDeleteJob(ctx, deps, args), nil)
-		connect.AssertEqual(t, network.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_ACTIVE})
+		connect.AssertEqual(t, network.head() != nil && network.grace() != nil, true)
 
 		deps = self.deps()
 		deps.Paused = func() bool { return true }
 		connect.AssertEqual(t, RunDowngradeGraceDeleteJob(ctx, deps, args), nil)
-		connect.AssertEqual(t, network.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_ACTIVE})
+		connect.AssertEqual(t, network.head() != nil && network.grace() != nil, true)
 		connect.AssertEqual(t, self.chain("").RunAt.Equal(self.clock.Now().Add(settings.PausedRecheckInterval)), true)
 
 		// args and deps no run can use touch nothing
@@ -972,7 +1195,7 @@ func TestDowngradeGraceDeleteWaitsOutsideModeOnAndUnderAHold(t *testing.T) {
 		deps.Settings = DefaultDowngradeGraceDeleteSettings()
 		deps.Settings.RecheckInterval = 0
 		connect.AssertEqual(t, errors.Is(RunDowngradeGraceDeleteJob(ctx, deps, args), ErrDowngradeGraceDeleteDeps), true)
-		connect.AssertEqual(t, network.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_ACTIVE})
+		connect.AssertEqual(t, network.head() != nil && network.grace() != nil, true)
 
 		// a cluster the process does not name: its chain ends
 		gone, err := json.Marshal(&downgradeGraceDeleteArgs{Stage: downgradeGraceDeleteStageCluster, ClusterId: "meta-gone"})
@@ -982,8 +1205,8 @@ func TestDowngradeGraceDeleteWaitsOutsideModeOnAndUnderAHold(t *testing.T) {
 		connect.AssertEqual(t, RunDowngradeGraceDeleteJob(ctx, self.deps(), gone), nil)
 		connect.AssertEqual(t, self.pending(downgradeGraceDeleteClusterOnceKeyPrefix+"meta-gone") == nil, true)
 
-		// a switch made once the run has begun stops it before its first move: a reseed turned on, the chain looking
-		// again a paused recheck on, and the mode turned off, an idle one on; the repo stays active either way
+		// a switch made once the run has begun stops it before the grace's end: a reseed turned on, the chain looking
+		// again a paused recheck on, and the mode turned off, an idle one on; the network keeps its log either way
 		chainOnceKey := downgradeGraceDeleteClusterOnceKeyPrefix + self.first.ClusterId()
 		for _, paused := range []bool{true, false} {
 			calls := 0
@@ -1006,9 +1229,11 @@ func TestDowngradeGraceDeleteWaitsOutsideModeOnAndUnderAHold(t *testing.T) {
 			}
 			connect.AssertEqual(t, RunDowngradeGraceDeleteJob(ctx, deps, args), nil)
 			connect.AssertEqual(t, 1 < calls, true)
-			connect.AssertEqual(t, network.states(), []protocol.EvsRepoState{protocol.EvsRepoState_EVS_REPO_ACTIVE})
+			connect.AssertEqual(t, network.head() != nil && network.grace() != nil, true)
 			connect.AssertEqual(t, self.lastOffered(chainOnceKey).RunAt.Equal(self.clock.Now().Add(wait)), true)
 		}
+		connect.AssertEqual(t, RunDowngradeGraceDeleteJob(ctx, self.deps(), args), nil)
+		connect.AssertEqual(t, network.head() == nil && network.grace() == nil, true)
 	})
 }
 
@@ -1022,13 +1247,20 @@ func TestDowngradeGraceDeleteDeletionIdIsTheFalls(t *testing.T) {
 }
 
 // What a repo/ comes to: active and deleted move; a create's keying and a migration's moving and arriving are awaited,
-// never moved; a tombstone, shredded or moved away, and any repo/ naming another network leave nothing to shred.
+// never moved; a tombstone, shredded or moved away, and any repo/ naming another network leave nothing to shred; but one
+// moved away with an object left here still has its frees to run, and names the migration they run under.
 func TestDowngradeGraceDeleteRepoStates(t *testing.T) {
 	networkId, otherNetworkId := server.NewId(), server.NewId()
 	repoId := sidecar.NewId()
-	run := &downgradeGraceDeleteRun{ctx: t.Context()}
+	clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+	blobs := sidecartest.NewFakeBlobs(clock, sidecartest.NewFaultQueue(), nil, sidecartest.DefaultFakeBlobsSettings())
+	first, err := blobs.FirstCluster()
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := &downgradeGraceDeleteRun{ctx: t.Context(), deps: &DowngradeGraceDeleteDeps{Blobs: blobs}, holds: sidecar.NewHoldSet(blobs, clock, nil)}
 	state := func(repoState protocol.EvsRepoState, namedId server.Id) downgradeGraceRepoState {
-		read := &EvsRepoRead{Object: &protocol.EvsRepoObject{RepoId: repoId.Bytes(), State: repoState, NetworkId: sidecar.Id(namedId).Bytes()}}
+		read := &EvsRepoRead{Cluster: first, Object: &protocol.EvsRepoObject{RepoId: repoId.Bytes(), State: repoState, NetworkId: sidecar.Id(namedId).Bytes()}}
 		state, err := run.repoState(networkId, repoId, read)
 		connect.AssertEqual(t, err, nil)
 		return state
@@ -1053,6 +1285,20 @@ func TestDowngradeGraceDeleteRepoStates(t *testing.T) {
 	none, err = run.repoState(networkId, repoId, nil)
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, none, downgradeGraceRepoNone)
+
+	if _, err := first.PutIfNoneMatch(t.Context(), "idx/"+sidecar.EvsKeyId(repoId)+"/0", []byte("sealed"), nil); err != nil {
+		t.Fatal(err)
+	}
+	moved := &EvsRepoRead{Cluster: first, Object: &protocol.EvsRepoObject{
+		RepoId: repoId.Bytes(), State: protocol.EvsRepoState_EVS_REPO_MOVED, NetworkId: sidecar.Id(networkId).Bytes(), MigrationId: sidecar.NewId().Bytes(),
+	}}
+	left, err := run.repoState(networkId, repoId, moved)
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, left, downgradeGraceRepoFreeing)
+	connect.AssertEqual(t, state(protocol.EvsRepoState_EVS_REPO_MOVED, otherNetworkId), downgradeGraceRepoNone)
+	moved.Object.MigrationId = nil
+	_, err = run.repoState(networkId, repoId, moved)
+	connect.AssertEqual(t, err != nil, true)
 }
 
 // The once keys: a chain's is the job's name, a dot and its cluster, and neither the start's nor an objects stage's can

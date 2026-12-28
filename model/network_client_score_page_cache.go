@@ -28,8 +28,20 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// The bound on the decoded pages one process retains, by their estimated heap.
+// The bound on the decoded pages one process retains, by their estimated heap,
+// until ResizeClientScorePageCache: mcp's and the taskworker's, which search
+// seldom, and that of the proxies whose memory limit is small.
 const clientScorePageCacheMaxBytes = 64 * 1024 * 1024
+
+// The bound of a process that searches all the time and has the memory: the
+// api's (cli/api) and the lb edges' proxies' (proxy.ApplyHostScorePageCache).
+//
+// On 2026-12-22 the 64 MiB cache was full in every one of them, 250-370 pages,
+// and evicted a page for every miss: an edge proxy process missed 47 lookups a
+// second, so a page stayed about 5 s. Page decodes were 1.8-2.4% of the api's
+// CPU and 0.6-1.1% of an edge proxy's (recordings of 2026-12-17). Four times
+// the pages stay about four times as long (server CPUOPT21.md, do now 4).
+const ServiceClientScorePageCacheMaxBytes = 256 * 1024 * 1024
 
 // A decoded gob page retains about 5.3 to 5.8 times its bytes (scores with one
 // to four lookbacks, measured), mostly in small maps. The estimate rounds up.
@@ -79,6 +91,12 @@ func newClientScorePageCache(maxBytes int64) *clientScorePageCache {
 
 var clientScorePages = newClientScorePageCache(clientScorePageCacheMaxBytes)
 
+// Bounds the process's decoded pages to maxBytes, by their estimated heap. A
+// service's main calls it once at start; a lower bound evicts at once.
+func ResizeClientScorePageCache(maxBytes int64) {
+	clientScorePages.resize(maxBytes)
+}
+
 func (self *clientScorePageCache) get(checksum [sha256.Size]byte) ([]*ClientScore, bool) {
 	self.lock.Lock()
 	defer self.lock.Unlock()
@@ -105,6 +123,20 @@ func (self *clientScorePageCache) put(checksum [sha256.Size]byte, sample []*Clie
 	}
 	self.entries[checksum] = self.recency.PushFront(&clientScorePageCacheItem{checksum: checksum, sample: sample, size: size})
 	self.bytes += size
+	self.evictPastBound()
+}
+
+// Changes the bound, evicting the least recently used pages past a lower one.
+func (self *clientScorePageCache) resize(maxBytes int64) {
+	self.lock.Lock()
+	defer self.lock.Unlock()
+	self.maxBytes = maxBytes
+	self.evictPastBound()
+}
+
+// Evicts the least recently used pages until the rest are within the bound.
+// Called with the lock.
+func (self *clientScorePageCache) evictPastBound() {
 	for self.maxBytes < self.bytes {
 		self.remove(self.recency.Back())
 		clientScorePageCacheEvictions.Inc()

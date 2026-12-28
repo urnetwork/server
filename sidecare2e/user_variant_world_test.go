@@ -242,7 +242,6 @@ func newUserVariantBase(t testing.TB, settings *userVariantSettings) *userVarian
 	worldSettings.Blocks = slices.Clone(settings.Blocks)
 	worldSettings.NetworkCount = 0
 	worldSettings.T3 = sidecart3.DefaultT3WorldSettings()
-	worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 	worldSettings.CaseClose = caseCloseRunning.Load()
 	// one root for the networks' names, the one the devices' host table names, as production has: a zone answered under
 	// another leaves each device a second row of its own network, and a start with no network then knows no address
@@ -260,7 +259,7 @@ func newUserVariantBase(t testing.TB, settings *userVariantSettings) *userVarian
 		worldSettings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
 		// Community's rules at api, which are off by default and which no block's config turns on: without them the
 		// exchange looks for this network's log at api and gives its devices no token. Restored once the world closed.
-		userVariantCleanup(t, model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
+		userVariantCleanup(t, model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true}))
 	}
 	world := NewWorld(t, worldSettings)
 	userVariantCleanup(t, world.Close)
@@ -834,11 +833,8 @@ func (self *userVariantWorld) awaitStoreAgain(ctx context.Context, t testing.TB,
 	t.Helper()
 	evs := self.Phone.app.Core().EvsClient()
 	userRecoveryWait(ctx, t, "Dana's repo on the phone", func() (bool, error) {
-		if _, err := evs.Repo(sidecar.Id(repoId.Bytes())).List(ctx, &sidecar.EvsReadArgs{Fresh: true, NoWait: true}); err != nil {
-			return false, err
-		}
-		_, known := evs.Format2Gate()
-		return known, errors.New("the phone does not know yet what its store takes")
+		_, err := evs.Repo(sidecar.Id(repoId.Bytes())).List(ctx, &sidecar.EvsReadArgs{Fresh: true, NoWait: true})
+		return err == nil, err
 	})
 	for _, native := range natives {
 		(&userStore1Journey{repoId: repoId}).awaitRepo(ctx, t, native)

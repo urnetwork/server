@@ -90,7 +90,7 @@ func TestProxyFeatureAdmissionRedisReadPreservesDeadline(t *testing.T) {
 		installProxyAdmissionRedisHooks(t, true, entered, release)
 		proxyId, networkId := server.NewId(), server.NewId()
 		proxyNetworkCacheMutex.Lock()
-		proxyNetworkCache[proxyId] = networkId
+		proxyNetworkCache[proxyId] = proxyNetwork{networkId: networkId}
 		proxyNetworkCacheMutex.Unlock()
 		t.Cleanup(func() {
 			proxyNetworkCacheMutex.Lock()

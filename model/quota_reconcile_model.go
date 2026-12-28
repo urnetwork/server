@@ -20,9 +20,8 @@ import (
 //	              writes and refreshes the live ones (plan-QUOTA-sidecar-clients-store #1)
 //	spent         the 60 s spent pass run once a night from the start (ClearSpentNetworks), so a mark no
 //	              balance backs is lifted even while that chain is behind
-//	over limits   a network whose connected sidecars pass sidecar_clients, or whose stored count passes its
-//	              storage limit, counted in urnetwork_quota_reconcile_over_limit_total by limit key; nothing is
-//	              refused here
+//	over limits   a network whose stored count passes its storage limit, counted in
+//	              urnetwork_quota_reconcile_over_limit_total by limit key; nothing is refused here
 //
 // Every correction is counted in urnetwork_quota_reconcile_corrected_total. The other row-counted capacities
 // (dns_entries, custom domains, members) count in their owners' transactions (DNS, TEAM), and their nightly
@@ -41,9 +40,6 @@ var quotaReconcileOverLimitCounter = prometheus.NewCounterVec(prometheus.Counter
 func init() {
 	prometheus.MustRegister(quotaReconcileCorrectedCounter, quotaReconcileOverLimitCounter)
 }
-
-// The sidecar_clients key (§20.4).
-const sidecarClientsLimitKey = "sidecar_clients"
 
 // One page of the reconcile.
 type ReconcileSidecarCountersResult struct {
@@ -139,7 +135,7 @@ func ReconcileSidecarCounters(ctx context.Context, now time.Time, after *server.
 		quotaReconcileCorrectedCounter.WithLabelValues("storage_over").Add(float64(result.StorageOverCorrected))
 	}
 
-	// the connected set: expired members out, and the live ones counted against sidecar_clients
+	// the connected set: expired members out
 	nowMs := strconv.FormatInt(now.UnixMilli(), 10)
 	server.Redis(ctx, func(client server.RedisClient) {
 		for _, row := range rows {
@@ -150,14 +146,6 @@ func ReconcileSidecarCounters(ctx context.Context, now time.Time, after *server.
 				return
 			}
 			result.ConnectedExpiredRemoved += removed
-			connected, err := client.ZCount(ctx, key, "("+nowMs, "+inf").Result()
-			if err != nil {
-				returnErr = err
-				return
-			}
-			if limit := NetworkSidecarLimits(ctx, row.networkId).Limit(sidecarClientsLimitKey); limit != proSidecarLimitNone && limit < connected {
-				quotaReconcileOverLimitCounter.WithLabelValues(sidecarClientsLimitKey).Inc()
-			}
 		}
 	})
 	if returnErr != nil {

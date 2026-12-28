@@ -3,14 +3,16 @@ package handlers
 // GET /sidecar/limits over the router (sidecar_limits_handlers.go; QD-937, owner decision 520) on a
 // private database and Redis: a client's bearer reads its network's plan, the same tier and limits
 // whether enforce_sidecar_limits is on or off, with enforced following the switch, so a daemon's local
-// pre-checks go dark with api's refusals while ur status still shows the limits; a call with no bearer
-// is refused.
+// pre-checks go dark with api's refusals while ur status still shows the limits; the plan's limit of
+// devices and how many are connected are beside them (owner decision 1515); a call with no bearer is
+// refused.
 
 import (
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -98,5 +100,68 @@ func TestSidecarLimitsRouteAnswersEnforcedBesideThePlan(t *testing.T) {
 		connect.AssertEqual(t, string(enforcedFields["enforced"]), "true")
 		connect.AssertEqual(t, enforced.Tier, dark.Tier)
 		connect.AssertEqual(t, enforced.Limits, dark.Limits)
+	})
+}
+
+// The body says how many devices the plan allows at once and how many are connected, a computer with
+// `ur` alone among them, and no limit and no count while nothing counts them. sidecar_clients is still
+// there for older programs and reads no limit, whatever number the file gives it.
+func TestSidecarLimitsRouteAnswersTheDevices(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer model.Testing_SetSidecarLimits(model.NetworkTierFree, map[string]int64{"sidecar_clients": 20})()
+		defer model.Testing_SetEnforceConcurrentClients(true)()
+		defer model.Testing_SetConcurrentClientsLimit(4, 2000)()
+		networkId, userId, deviceId, clientId := server.NewId(), server.NewId(), server.NewId(), server.NewId()
+		model.Testing_CreateNetwork(ctx, networkId, "limits-"+strings.ReplaceAll(networkId.String()[24:], "-", ""), userId)
+		model.Testing_CreateDevice(ctx, networkId, deviceId, clientId, "daemon", "limits")
+		model.Testing_ClearNetworkPeersEnabledCache()
+		clientBearer := "Bearer " + session.NewByJwt(networkId, userId, "limits", false, false).Client(deviceId, clientId).Testing_Sign()
+
+		requireDevices := func(connected int64) {
+			t.Helper()
+			status, limits, fields := testSidecarLimitsCall(t, ctx, clientBearer)
+			connect.AssertEqual(t, status, http.StatusOK)
+			connect.AssertEqual(t, limits.Limits["concurrent_clients"], int64(4))
+			connect.AssertEqual(t, limits.Limits["sidecar_clients"], int64(-1))
+			connect.AssertEqual(t, string(fields["devices_connected"]), strconv.FormatInt(connected, 10))
+			if limits.DevicesConnected == nil || *limits.DevicesConnected != connected {
+				t.Fatalf("devices_connected = %v, want %d", limits.DevicesConnected, connected)
+			}
+		}
+		requireDevices(0)
+		model.AddNetworkPeer(ctx, networkId, &model.NetworkPeer{ClientId: clientId}, server.NewId(), time.Hour)
+		requireDevices(1)
+		model.AddNetworkSidecarPeer(ctx, networkId, server.NewId(), time.Hour)
+		requireDevices(2)
+
+		model.Testing_SetEnforceConcurrentClients(false)
+		status, dark, darkFields := testSidecarLimitsCall(t, ctx, clientBearer)
+		connect.AssertEqual(t, status, http.StatusOK)
+		connect.AssertEqual(t, dark.Limits["concurrent_clients"], int64(-1))
+		_, told := darkFields["devices_connected"]
+		connect.AssertEqual(t, told, false)
+	})
+}
+
+// Once the database was restored the body says from which time it lacks what was written, and otherwise nothing of it.
+func TestSidecarLimitsRouteAnswersSinceWhenItWasRestored(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		networkId, userId, deviceId, clientId := server.NewId(), server.NewId(), server.NewId(), server.NewId()
+		model.Testing_CreateNetwork(ctx, networkId, "limits-"+strings.ReplaceAll(networkId.String()[24:], "-", ""), userId)
+		model.Testing_CreateDevice(ctx, networkId, deviceId, clientId, "daemon", "limits")
+		clientBearer := "Bearer " + session.NewByJwt(networkId, userId, "limits", false, false).Client(deviceId, clientId).Testing_Sign()
+
+		status, _, fields := testSidecarLimitsCall(t, ctx, clientBearer)
+		connect.AssertEqual(t, status, http.StatusOK)
+		if _, told := fields["restored_since_ms"]; told {
+			t.Error("nothing was restored, and the body says since when")
+		}
+		defer server.Testing_PushSidecarConfig("sidecar:\n  restored_since: 2026-12-27T09:00:00Z\n")()
+		status, limits, fields := testSidecarLimitsCall(t, ctx, clientBearer)
+		connect.AssertEqual(t, status, http.StatusOK)
+		connect.AssertEqual(t, string(fields["restored_since_ms"]), strconv.FormatInt(time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC).UnixMilli(), 10))
+		connect.AssertEqual(t, limits.Tier, "free")
 	})
 }

@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stripe/stripe-go/v85"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 )
@@ -442,6 +444,16 @@ func TestAppleSubscriptionState(t *testing.T) {
 		t.Fatal("expired = over")
 	}
 
+	// a failed renewal the App Store tries again may still charge
+	statuses.Data[0].LastTransactions[0].Status = appleStatusBillingRetry
+	for _, autoRenewStatus := range []float64{1, 0} {
+		statuses.Data[0].LastTransactions[0].SignedRenewalInfo = appleTestJws(t, map[string]any{"autoRenewStatus": autoRenewStatus})
+		state = appleSubscriptionState(statuses)
+		if state.Active || *state.AutoRenew || state.BillingRetry != (autoRenewStatus == 1) {
+			t.Fatalf("in billing retry with the switch at %v: %+v", autoRenewStatus, state)
+		}
+	}
+
 	if appleSubscriptionState(&appleSubscriptionStatusesResponse{}) != nil {
 		t.Fatal("no transactions = nothing to say")
 	}
@@ -559,6 +571,11 @@ type stripeSubscriptionTestEnv struct {
 	updates []string
 	// the subscriptions DELETEd, in order
 	cancels []string
+	// invoice id -> the customer the invoice names, when it is not its
+	// subscription's (only a malformed answer does that)
+	invoiceCustomer map[string]string
+	// the customers billing portal sessions were made for, in order
+	portalCustomers []string
 
 	testServer *httptest.Server
 }
@@ -568,6 +585,7 @@ func newStripeSubscriptionTestEnv(t testing.TB) *stripeSubscriptionTestEnv {
 		byCustomer:          map[string][]map[string]any{},
 		invoiceSubscription: map[string]string{},
 		subscriptions:       map[string]map[string]any{},
+		invoiceCustomer:     map[string]string{},
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/subscriptions", func(w http.ResponseWriter, r *http.Request) {
@@ -588,8 +606,13 @@ func newStripeSubscriptionTestEnv(t testing.TB) *stripeSubscriptionTestEnv {
 			http.Error(w, "not found", http.StatusNotFound)
 			return
 		}
+		sub := env.subscriptions[subscriptionId]
+		customerId := sub["customer"]
+		if override, ok := env.invoiceCustomer[r.PathValue("id")]; ok {
+			customerId = override
+		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]any{"id": r.PathValue("id"), "subscription": env.subscriptions[subscriptionId]})
+		json.NewEncoder(w).Encode(map[string]any{"id": r.PathValue("id"), "customer": customerId, "subscription": sub})
 	})
 	mux.HandleFunc("POST /v1/subscriptions/{id}", func(w http.ResponseWriter, r *http.Request) {
 		sub, ok := env.subscriptions[r.PathValue("id")]
@@ -618,15 +641,40 @@ func newStripeSubscriptionTestEnv(t testing.TB) *stripeSubscriptionTestEnv {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(sub)
 	})
+	// the billing portal session, made through stripe-go
+	mux.HandleFunc("POST /v1/billing_portal/sessions", func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, "bad form", http.StatusBadRequest)
+			return
+		}
+		customerId := r.PostForm.Get("customer")
+		env.portalCustomers = append(env.portalCustomers, customerId)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{
+			"id":       "bps_synthetic",
+			"object":   "billing_portal.session",
+			"customer": customerId,
+			"url":      "https://billing.stripe.example/p/session/" + customerId,
+		})
+	})
 	env.testServer = httptest.NewServer(mux)
 
 	prevBaseUrl := stripeApiBaseUrl
 	prevTokenFunc := stripeApiTokenFunc
+	prevToken := stripeApiToken
+	prevBackend := stripe.GetBackend(stripe.APIBackend)
 	stripeApiBaseUrl = env.testServer.URL
 	stripeApiTokenFunc = func() string { return "sk_test_details" }
+	stripeApiToken = func() string { return "sk_test_details" }
+	stripe.SetBackend(stripe.APIBackend, stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{
+		URL:               stripe.String(env.testServer.URL),
+		MaxNetworkRetries: stripe.Int64(0),
+	}))
 	t.Cleanup(func() {
 		stripeApiBaseUrl = prevBaseUrl
 		stripeApiTokenFunc = prevTokenFunc
+		stripeApiToken = prevToken
+		stripe.SetBackend(stripe.APIBackend, prevBackend)
 		env.testServer.Close()
 	})
 	return env

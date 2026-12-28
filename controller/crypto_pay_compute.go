@@ -53,10 +53,18 @@ const CryptoItemComputeCredits = "compute_credits"
 // The refusal codes of a compute credits invoice past the ledger's rules, as POST /compute/checkout answers them
 // (§14.3): identifiers.
 const (
-	CryptoComputeErrorCodeSalesClosed = "sales_closed"
-	CryptoComputeErrorCodeDailyLimit  = "daily_limit"
-	CryptoComputeErrorCodeBalanceCap  = "balance_cap"
+	CryptoComputeErrorCodeSalesClosed      = "sales_closed"
+	CryptoComputeErrorCodeAgentSalesClosed = "agent_sales_closed"
+	CryptoComputeErrorCodeDailyLimit       = "daily_limit"
+	CryptoComputeErrorCodeBalanceCap       = "balance_cap"
 )
+
+// What a buyer reads while nothing its network may use can spend compute credit (Q-BAL-13). It guesses no reason: the
+// compute block's log has it, by service (sidecar/computeservice's sales_answer.go).
+const computeSalesClosedMessage = "Compute credit is not on sale right now."
+
+// What an agent or a program reads while web search alone can spend compute credit.
+const computeAgentSalesClosedMessage = "Agents and other programs can't buy compute credit yet. For now it pays only for web search, whose terms a person has to accept. A person can buy credit in the app or with ur compute buy. Nothing was charged."
 
 // The ledger a compute invoice reads and credits: nil takes the process's own (computeStoreDepsOf). Replaceable only
 // by tests.
@@ -89,12 +97,50 @@ func cryptoComputeQuantityRefusal(ledger *sidecarmodel.ComputeLedgerSettings) *C
 	))
 }
 
+// A purchase limits refuse, on an invoice or over x402: its code, the limit in words with the most that works now
+// ("Paying is always easy": the limit is said and what works is offered), and that as a quantity of steps, 0 for none.
+func cryptoComputeLimitRefusal(ledger *sidecarmodel.ComputeLedgerSettings, limits *sidecarcontroller.ComputePurchaseAnswer) (code string, message string, maxQuantity int64) {
+	code = CryptoComputeErrorCodeDailyLimit
+	message = fmt.Sprintf("This would pass the network's compute purchases for today, $%d a UTC day.", ledger.DailyLoadNanoUsd/sidecarmodel.ComputeCreditNanoUsd)
+	if limits.Code() == CryptoComputeErrorCodeBalanceCap {
+		code = CryptoComputeErrorCodeBalanceCap
+		message = fmt.Sprintf("This would take the network's compute balance past $%d.", ledger.BalanceCapNanoUsd/sidecarmodel.ComputeCreditNanoUsd)
+	}
+	if 0 < ledger.CreditStepNanoUsd {
+		maxQuantity = min(limits.MaxSoldNanoUsd(ledger)/ledger.CreditStepNanoUsd, ledger.CryptoStepMaxCount)
+	}
+	if maxQuantity < ledger.CryptoStepMinCount {
+		return code, message, 0
+	}
+	return code, fmt.Sprintf("%s $%d works now.", message, maxQuantity*ledger.CreditStepNanoUsd/sidecarmodel.ComputeCreditNanoUsd), maxQuantity
+}
+
 // What quantity of the ledger's steps costs, in nano-USD, and whether the rail sells it: 1 to 20 steps of $5.
 func cryptoComputeAmountNanoUsd(ledger *sidecarmodel.ComputeLedgerSettings, quantity int64) (int64, bool) {
 	if quantity < ledger.CryptoStepMinCount || ledger.CryptoStepMaxCount < quantity || quantity <= 0 || ledger.CreditStepNanoUsd <= 0 {
 		return 0, false
 	}
 	return quantity * ledger.CreditStepNanoUsd, true
+}
+
+// The person who asks may not buy, as POST /compute/checkout says it
+// (sidecar's ComputeApiRefusalMayNotBuy).
+const PurchaseErrorCodeMayNotBuy = "may_not_buy"
+
+// Whether the network keeps its own storage, where api can't tell from a device's token whose device it is
+// (computeApiNetworkCommunity of api). Tests replace it.
+var cryptoComputeNetworkOwnStorage = func(ctx context.Context, networkId server.Id) bool {
+	return model.ReadNetworkKeepsOwnStorage(ctx, networkId, nil)
+}
+
+// Whether the caller is a device or a key of a network that keeps its own storage. Credit is bought there with the
+// person's own sign-in alone, as at /compute/checkout: the device may be an agent's, and so may the key.
+func cryptoComputeNeedsPersonsSignIn(clientSession *session.ClientSession) bool {
+	byJwt := clientSession.ByJwt
+	if byJwt.ClientId == nil && byJwt.ApiKeyId == nil && !clientSession.ApiKeyAuthenticated {
+		return false
+	}
+	return cryptoComputeNetworkOwnStorage(clientSession.Ctx, byJwt.NetworkId)
 }
 
 // The invoice's request for quantity steps of credits to the caller's network (see the file header), or the refusal.
@@ -117,7 +163,13 @@ func cryptoComputeIntentRequest(
 	ctx := clientSession.Ctx
 	env := deps.Env()
 	if !sidecarcontroller.ComputeSalesOpen(env, ctx, networkId) {
-		return nil, cryptoIntentError(CryptoComputeErrorCodeSalesClosed, "Compute credits are not sold yet.")
+		return nil, cryptoIntentError(CryptoComputeErrorCodeSalesClosed, computeSalesClosedMessage)
+	}
+	if model.IsAgentOnlyNetwork(ctx, networkId) {
+		// nobody but its agent pays: sold what x402 would sell it
+		if refusal := x402ComputeSalesRefusal(env, ctx, networkId); refusal != nil {
+			return nil, cryptoIntentError(refusal.Reason, refusal.Message)
+		}
 	}
 	limits, err := sidecarcontroller.ComputePurchaseCheck(env, ctx, deps.Ledger, deps.Secrets(), &sidecarcontroller.ComputePurchaseRequest{
 		NetworkId:     networkId,
@@ -129,14 +181,10 @@ func cryptoComputeIntentRequest(
 		return nil, cryptoIntentError(PurchaseErrorCodeStartFailed, purchaseStartFailedMessage)
 	}
 	if !limits.Allowed {
-		if limits.Code() == CryptoComputeErrorCodeBalanceCap {
-			return nil, cryptoIntentError(CryptoComputeErrorCodeBalanceCap, fmt.Sprintf(
-				"This would take the network's compute balance past $%d.", deps.Ledger.BalanceCapNanoUsd/sidecarmodel.ComputeCreditNanoUsd,
-			))
-		}
-		return nil, cryptoIntentError(CryptoComputeErrorCodeDailyLimit, fmt.Sprintf(
-			"This would pass the network's compute purchases for today, $%d a UTC day.", deps.Ledger.DailyLoadNanoUsd/sidecarmodel.ComputeCreditNanoUsd,
-		))
+		code, message, maxQuantity := cryptoComputeLimitRefusal(deps.Ledger, limits)
+		refusal := cryptoIntentError(code, message)
+		refusal.Error.MaxQuantity = maxQuantity
+		return nil, refusal
 	}
 	return &cryptoIntentRequest{
 		asset:      asset,

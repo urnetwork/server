@@ -60,13 +60,14 @@ func snValidatorDataGrantTestBalances(tb testing.TB, networkId server.Id) []snVa
 
 // The production route: an admitted validator's first mint grants its
 // network 350 GiB for 30 days, data only at no cost, and its next mint while
-// that grant is active grants nothing. With pro.yml carrying no
-// validator_grant keys, these are the defaults.
+// that grant is active grants nothing. The sizes are the defaults, which a
+// pro.yml with no validator_grant keys has.
 func TestSnValidatorClassAdmittedMintGrantsDataOnce(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
-		if model.Pro().MaxConcurrentClients(true) == 0 {
-			tb.Skip("pro.yml is not present in this environment; no grant runs without it")
-		}
+		config := model.Pro()
+		previous := config.ValidatorDataGrant
+		defer func() { config.ValidatorDataGrant = previous }()
+		config.ValidatorDataGrant = model.DefaultValidatorDataGrantSettings()
 		authority := newSnReservedAttemptAuthority(tb)
 		endpoint := httptest.NewServer(SnValidatorClassWithReserved(authority.start(tb, 1)))
 		tb.Cleanup(endpoint.Close)

@@ -15,12 +15,20 @@ import (
 // 2026-11-25 "Dec 1 cutoff", moved on 2026-11-29, "Move cutoff to 12-03", and
 // on 2026-12-03, "Move the cutoff to 12-06"): the migration reads the renewals
 // as of that time whenever it runs, and refuses to run before it
-// (networkFounderCutoffGuardSqlTemplate). It is the only writer of new rows.
-// Afterwards the model moves a row between its states and never adds one:
+// (networkFounderCutoffGuardSqlTemplate). It writes the rows of everyone who
+// qualified. After it, the only other writer of new rows is the owner's grant
+// (owner, 2026-12-17: "just add the buyers who asked to the founders plan";
+// `bringyourctl network founder --grant`, model.AddNetworkFounderGrantInTx): an
+// active row, basis owner_grant, with the same cap and cutoff_time, for a
+// network that bought Pro (a store or crypto purchase, or a redeemed paid code
+// whose balance is Pro) and holds it and has no row. Neither replaces a row.
+// The model moves a row between its states:
 //   - active: a Founder (basis paid). It paid for Pro inside the 30 days
 //     before the cutoff: a paid period covers the cutoff, or ended in those 30
 //     days, its lapse clock running from there ("Back within 30 days", which
 //     the Founder emails promise to the payers they reach before the cutoff).
+//     An owner grant's row (basis owner_grant) is active from its grant and
+//     lapses as any Founder's.
 //   - pending_trial: in a free App Store, Google Play or Stripe trial at the
 //     cutoff, or in one whose free period ended in the 30 days before it
 //     without a payment yet: the stores retry a trial's failed first charge for

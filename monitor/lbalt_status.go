@@ -22,9 +22,16 @@
 // from services.yml lb_hidden_prefixes, and the blocks from the active
 // services.yml blocks of the lb_alt service, held to a declared count.
 //
-// The prefix and every client address stay private. Only the transport sees a
-// request path; observations and verdicts hold fixed domains, flags and
-// counts, errors are fixed text, and nothing here logs.
+// A front whose route file lists operator status tokens answers a `/by/` route
+// only to a request that carries one (server nginx/route_http_operator.go), so
+// a block request also carries the first services.yml lb_status_tokens entry,
+// in X-UR-Status-Token, on 443 only. Without an entry no header is sent, and a
+// front that lists no token answers either way.
+//
+// The prefix, the token and every client address stay private. Only the
+// transport sees a request path or the token; observations and verdicts hold
+// fixed domains, flags and counts, errors are fixed text, and nothing here
+// logs.
 //
 // lbAltStatusRequests validates the matrix, lbAltStatusProbe.observe runs the
 // attempts, and each result carries its fixed verdict (lbAltStatusEvaluate).
@@ -62,6 +69,9 @@ const (
 	// the front's readiness on a connect block's private status
 	// (LBALT-IMPL.md §2.4), "1" or "0"
 	lbAltStatusFrontReadyHeader = "X-UR-Front-Ready"
+	// the operator status token a front's hidden `/by/` routes require
+	// (server nginx/route_http_operator.go)
+	lbAltStatusTokenHeader = "X-UR-Status-Token"
 	// the front's name for itself in its lb status JSON (LBALT-IMPL.md §2.6)
 	lbAltStatusFrontName = "lbalt"
 )
@@ -83,6 +93,9 @@ type LbAltStatusSettings struct {
 	// "/" and the first services.yml lb_hidden_prefixes entry, the path
 	// prefix of Route53's check. Never rendered.
 	routePrefix string
+	// the first services.yml lb_status_tokens entry, which the block routes
+	// carry; empty when there is none. Never rendered.
+	statusToken string
 }
 
 // One enrolled lb interface. Its addresses come from the services.yml lb
@@ -157,6 +170,10 @@ type LbAltStatusRequest struct {
 	// the lb name: the Host on both routes, and the SNI on 443
 	ServerName string
 	Path       string
+	// the operator status token of a block route, which only the transport
+	// reads; empty on the lb route, which is plain HTTP, and when services.yml
+	// has none
+	StatusToken string
 }
 
 // Only fixed failure domains cross the adapter. They describe the bounded
@@ -283,8 +300,10 @@ func (self lbAltStatusProbe) cadence() time.Duration {
 // Reads the monitor.yml lbalt_status block. An absent block is off; a present
 // one that is not a mapping, or names a key this schema lacks, is invalid. The
 // route prefix comes from services.yml lb_hidden_prefixes, whose first entry
-// is Route53's check path (warpctl dnsStatusPath), never from monitor.yml.
-func lbAltStatusSettingsFromNode(node yaml.Node, lbHiddenPrefixes []string) LbAltStatusSettings {
+// is Route53's check path (warpctl dnsStatusPath), and the status token from
+// services.yml lb_status_tokens, whose first entry is the one senders use
+// (warpctl GetLbStatusToken); neither ever comes from monitor.yml.
+func lbAltStatusSettingsFromNode(node yaml.Node, lbHiddenPrefixes []string, lbStatusTokens []string) LbAltStatusSettings {
 	if node.Kind == 0 {
 		return LbAltStatusSettings{}
 	}
@@ -304,6 +323,9 @@ func lbAltStatusSettingsFromNode(node yaml.Node, lbHiddenPrefixes []string) LbAl
 	}
 	if 0 < len(lbHiddenPrefixes) {
 		settings.routePrefix = "/" + strings.Trim(lbHiddenPrefixes[0], "/")
+	}
+	if 0 < len(lbStatusTokens) {
+		settings.statusToken = lbStatusTokens[0]
 	}
 	return settings
 }
@@ -464,6 +486,7 @@ func lbAltStatusRequests(settings LbAltStatusSettings, probeSettings *LbAltStatu
 					Port:       lbAltStatusHttpsPort,
 					ServerName: serverName,
 					Path:       lbAltStatusBlockPath(settings.routePrefix, settings.BlockService, block),
+					StatusToken: settings.statusToken,
 				})
 			}
 		}

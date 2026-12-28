@@ -17,9 +17,9 @@ package model
 //	               member_id and ends the change (takeNetworkScimUserIdInTx). The person's
 //	               invitations keep it past the queue, until one is accepted, expires, or the IdP
 //	               ends the person (EndNetworkScimUserInvitesInTx)
-//	group          the IdP created, changed, replaced or deleted a group: groups live in the config repo
-//	               (owner decision 46, §7.7's group:<name>@<domain>), so an admin device applies it.
-//	               detail holds the operation, the group's id, its displayName and the members it adds,
+//	group          the IdP created, changed, replaced or deleted a group: what it is now is
+//	               network_directory_group's (network_directory_group_model.go), and only the team's signed
+//	               policy and log let a role follow it. detail holds the operation, the group's id, its displayName and the members it adds,
 //	               removes or sets, by SCIM user id
 //
 // Roles never sync from SCIM (§7.6), and nothing here adds a reader: the server holds the queue, the console lists
@@ -115,6 +115,8 @@ type NetworkScimMemberRevokeDetail struct {
 	Email *string `json:"email,omitempty"`
 	// the member's role when the server denied it: an AdminSet role's removal needs k of n
 	Role NetworkMemberRole `json:"role,omitempty"`
+	// the rights the team's own roles gave them then, by name: one that changes the team needs k of n too
+	Rights []string `json:"rights,omitempty"`
 	// the IdP deleted the person, and did not only switch them off: SCIM answers no request for them any more
 	Deleted bool `json:"deleted,omitempty"`
 }
@@ -142,6 +144,8 @@ type NetworkScimGroupDetail struct {
 	Op          NetworkScimGroupOp `json:"op"`
 	GroupId     server.Id          `json:"group_id"`
 	DisplayName *string            `json:"display_name,omitempty"`
+	// the IdP's own id of the group, where it gives one
+	ExternalId *string `json:"external_id,omitempty"`
 	// create and replace: the group's members
 	MemberIds []server.Id `json:"member_ids,omitempty"`
 	// patch: the members added and removed
@@ -654,7 +658,7 @@ func (self *networkScimChanges) get(args *GetNetworkScimChangesArgs, clientSessi
 	server.Tx(ctx, func(tx server.PgTx) {
 		answer, refusedErr = nil, nil
 		caller := GetNetworkMemberOfUserInTx(ctx, tx, byJwt.NetworkId, byJwt.UserId)
-		if caller == nil || caller.Pending || !caller.Role.Permits(RolePermissionMembers) {
+		if caller == nil || caller.Pending || !caller.Access().Permits(RolePermissionMembers) {
 			refusedErr = fmt.Errorf("%d %s", http.StatusForbidden, networkScimChangesRefusedMessage)
 			return
 		}

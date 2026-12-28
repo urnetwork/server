@@ -84,8 +84,8 @@ func grafanaLoadDefaultsTo(ctx context.Context, out io.Writer, grafanaUrl string
 	return nil
 }
 
-// reconcile only the alert routing: the competition route and the Slack
-// default contact point
+// reconcile only the alert routing: the Slack default contact point, the
+// Watchdog heartbeat and the page routes
 func grafanaReconcileAlertingCommand(opts docopt.Opts) {
 	grafanaUrl, adminPassword := grafanaAdminTarget(opts)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -143,7 +143,6 @@ func grafanaReconcileAlerting(ctx context.Context, out io.Writer, grafanaUrl str
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Competition warn/page alerts use existing main receiver %s; incident owner %s.\n", grafana.DefaultAlertContactName, grafana.CompetitionIncidentContact)
 	if result.WatchdogConfigured {
 		fmt.Fprintf(out, "The %s alert goes only to %s, the external heartbeat, about every 5 minutes; no other alert does.\n", grafana.WatchdogAlertName, grafana.WatchdogAlertContactName)
 	} else {

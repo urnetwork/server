@@ -210,9 +210,9 @@ func TestDeletedNetworkSidecarTablesAreNamedOnce(t *testing.T) {
 // keeps until compute_rollup_day can retire it (QD-1700).
 var (
 	deletedNetworkOwedGoneTables = []string{
-		"network_dns_custom_host", "network_tls_account", "mail_dns_check", "mail_dns_observation", "smtp_dmarc_source",
-		"feedback_pause",
-		"compute_terms", "compute_auto_renew", "compute_abuse_hold", "compute_overrun_question", "compute_direct_mismatch",
+		"network_dns_custom_host", "network_tls_account", "mail_dns_check", "mail_dns_observation", "smtp_dmarc_source", "feedback_pause",
+		"compute_terms", "compute_auto_renew", "compute_other_plan", "compute_abuse_hold", "compute_credit_closed", "compute_overrun_question", "compute_direct_mismatch",
+		"compute_mcp_enclave",
 	}
 	deletedNetworkOwedKeptTables = []string{"compute_account", "compute_charge_total", "compute_charge_pruned",
 		// entry 23's (DESIGN-SECOND-PASS.md §48.17), owed until the closure cancels their subscriptions
@@ -285,6 +285,17 @@ func addDeletedNetworkComputeRows(t testing.TB, ctx context.Context, networkId s
 		}
 		server.RaisePgResult(tx.Exec(
 			ctx,
+			`
+				INSERT INTO compute_other_plan (network_id, market, market_ref, tier, period_start, period_end, refunded, renews, stop, try_count, create_time, update_time)
+				VALUES ($1, $2, 'synthetic-other-store-ref', $3, now(), now(), false, false, $4, 0, now(), now())
+			`,
+			networkId,
+			int16(sidecarmodel.ComputeMarketGooglePlay),
+			int16(sidecarmodel.ComputeTierLevelMini),
+			int16(sidecarmodel.ComputeOtherPlanStopDone),
+		))
+		server.RaisePgResult(tx.Exec(
+			ctx,
 			`INSERT INTO compute_abuse_hold (network_id, reason, hold_staff_id, hold_time, version) VALUES ($1, $2, $3, now(), 1)`,
 			networkId,
 			int16(sidecarmodel.ComputeAbuseHoldReasonMining),
@@ -300,6 +311,17 @@ func addDeletedNetworkComputeRows(t testing.TB, ctx context.Context, networkId s
 			networkId,
 		))
 		server.RaisePgResult(tx.Exec(ctx, `INSERT INTO compute_overrun_question (network_id,provider,paused,revision) VALUES ($1,2,true,2)`, networkId))
+		server.RaisePgResult(tx.Exec(ctx, `INSERT INTO compute_credit_closed (network_id, start_time, seen_time, extended_days) VALUES ($1, now(), now(), 0)`, networkId))
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				INSERT INTO compute_mcp_enclave (network_id, enclave_id, incarnation, sidecar_id, agent_only, last_session_time, create_time)
+				VALUES ($1, $2, 1, $3, true, now(), now())
+			`,
+			networkId,
+			server.NewId(),
+			server.NewId(),
+		))
 		// a compute tier bought in a store and pay as you go on Stripe (DESIGN-SECOND-PASS.md §48.17)
 		server.RaisePgResult(tx.Exec(
 			ctx,
@@ -359,15 +381,27 @@ func addDeletedNetworkMailRows(t testing.TB, ctx context.Context, networkId serv
 		check.store(ctx, tx, networkId)
 		server.RaisePgResult(tx.Exec(
 			ctx,
-			`INSERT INTO mail_dns_observation (network_id, domain, owner, rrtype, checked_at, result) VALUES ($1, $2, $3, 'MX', $4, 'ok') ON CONFLICT DO NOTHING`,
-			networkId, domain, domain+".", now,
-		))
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`INSERT INTO feedback_pause (network_id, agent, author, create_time) VALUES ($1, 'synthetic-agent', 'synthetic-author', $2)`,
-			networkId, now,
+			`
+				INSERT INTO mail_dns_observation (network_id, domain, owner, rrtype, checked_at, result)
+				SELECT network_id, domain, owner, rrtype, $2, 'missing' FROM mail_dns_check WHERE network_id = $1
+				ON CONFLICT DO NOTHING
+			`,
+			networkId,
+			now,
 		))
 		testMailDnsSourceRow(ctx, tx, networkId, domain, now)
+	})
+}
+
+// A support agent's pause of the network.
+func addDeletedNetworkFeedbackPause(t testing.TB, ctx context.Context, networkId server.Id) {
+	t.Helper()
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`INSERT INTO feedback_pause (network_id, agent, author, create_time) VALUES ($1, 'synthetic-agent', 'synthetic-operator', now())`,
+			networkId,
+		))
 	})
 }
 
@@ -401,6 +435,7 @@ func newDeletedNetworkOwedWorld(t testing.TB, ctx context.Context, state sidecar
 	addDeletedNetworkTlsAccount(t, ctx, world.networkId, world.domain)
 	addDeletedNetworkTlsAccount(t, ctx, world.networkId, "removed-"+world.domain)
 	addDeletedNetworkMailRows(t, ctx, world.networkId, world.domain)
+	addDeletedNetworkFeedbackPause(t, ctx, world.networkId)
 	addDeletedNetworkComputeRows(t, ctx, world.networkId, state)
 	return world, weak
 }
@@ -433,6 +468,7 @@ func TestDeletedNetworkOwedRowsGoInTheDeletion(t *testing.T) {
 		Testing_CreateNetwork(ctx, liveId, "live-"+liveId.String()[24:], server.NewId())
 		addDeletedNetworkTlsAccount(t, ctx, liveId, "live-"+world.domain)
 		addDeletedNetworkMailRows(t, ctx, liveId, "live-"+world.domain)
+		addDeletedNetworkFeedbackPause(t, ctx, liveId)
 		addDeletedNetworkComputeRows(t, ctx, liveId, sidecarmodel.ComputeAccountStateActive)
 		liveBefore := countDeletedNetworkOwedRows(t, ctx, liveId)
 
@@ -499,6 +535,14 @@ func TestDeletedNetworkOwedRowsCopiedUnderAHold(t *testing.T) {
 		world, weak := newDeletedNetworkOwedWorld(t, ctx, sidecarmodel.ComputeAccountStateClosed)
 		caseId := testRetentionHold(t, ctx, world.networkId, server.NowUtc().AddDate(0, 0, -1), server.NowUtc().AddDate(0, 0, 80))
 		before := countDeletedNetworkOwedRows(t, ctx, world.networkId)
+		departure := time.Date(2026, 12, 20, 9, 30, 0, 0, time.UTC)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`UPDATE network_dns_custom_host SET mail_policy_mx = $2, mail_policy_departure = $3 WHERE host = $1`,
+				weak, []string{"mx1.example", "mx2.example"}, departure,
+			))
+		})
 
 		if removed, _ := RemoveNetwork(ctx, world.networkId, nil); !removed {
 			t.Fatal("the held deletion was refused")
@@ -537,10 +581,25 @@ func TestDeletedNetworkOwedRowsCopiedUnderAHold(t *testing.T) {
 		if slices.Contains(tableColumns["compute_auto_renew"], "store_ref") {
 			t.Error("the hold kept a store plan's reference")
 		}
+		if slices.Contains(tableColumns["compute_other_plan"], "market_ref") {
+			t.Error("the hold kept another plan's reference")
+		}
 		hosts := []string{}
-		hostIndex := slices.Index(tableColumns["network_dns_custom_host"], "host")
+		hostColumns := tableColumns["network_dns_custom_host"]
+		hostIndex := slices.Index(hostColumns, "host")
 		for _, values := range tableRows["network_dns_custom_host"] {
 			hosts = append(hosts, *values[hostIndex])
+			// which mail servers the host's policy named and when it was withdrawn, and neither for a host without one
+			policy, departed := values[slices.Index(hostColumns, "mail_policy_mx")], values[slices.Index(hostColumns, "mail_policy_departure")]
+			if *values[hostIndex] != weak {
+				if policy != nil || departed != nil {
+					t.Errorf("the hold gives %s a mail policy", *values[hostIndex])
+				}
+				continue
+			}
+			if policy == nil || *policy != "{mx1.example,mx2.example}" || departed == nil || *departed != "2026-12-20 09:30:00" {
+				t.Errorf("the hold's copy of %s lacks its mail policy or when that was withdrawn", weak)
+			}
 		}
 		if !slices.Contains(hosts, weak) {
 			t.Errorf("the hold's custom hosts %v, want the weak host among them", hosts)
@@ -638,7 +697,7 @@ func TestDeletedNetworkSidecarHoldTablesNameEveryColumn(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		left := map[string][]string{"compute_auto_renew": {"store_ref"}}
+		left := map[string][]string{"compute_auto_renew": {"store_ref"}, "compute_other_plan": {"market_ref"}}
 		holdTables := deletedNetworkSidecarHoldTables()
 		named := []string{}
 		for _, table := range holdTables {

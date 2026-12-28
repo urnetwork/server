@@ -30,6 +30,18 @@ type AuthWalletChallengeArgs struct {
 	Blockchain    *string `json:"blockchain,omitempty"`
 	// the operator the client means to sign in to (model.WalletAuthChallengeArgs)
 	Operator *string `json:"operator,omitempty"`
+	// "connect" asks for a subnet payout wallet challenge and "add" for a
+	// sign-in method add's, issued to the caller's network: the request must
+	// carry the network's bearer (AuthWalletChallengeWantsCaller). Any other
+	// value, or none, asks for a sign-in challenge.
+	Purpose *string `json:"purpose,omitempty"`
+}
+
+// Whether a challenge request is authenticated: only one for a subnet payout
+// wallet or a sign-in method add, which is issued to the caller's network. A
+// sign-in challenge reads no credential, so a stale token never refuses it.
+func AuthWalletChallengeWantsCaller(args AuthWalletChallengeArgs) bool {
+	return model.WalletAuthChallengeWantsCaller(args.Purpose)
 }
 
 type AuthWalletChallengeResult = model.WalletAuthChallengeResult
@@ -43,10 +55,16 @@ func AuthWalletChallenge(
 		return nil, model.MaxWalletAuthChallengeAttemptsError()
 	}
 
+	var networkId *server.Id
+	if AuthWalletChallengeWantsCaller(args) && clientSession.ByJwt != nil {
+		networkId = &clientSession.ByJwt.NetworkId
+	}
 	result := model.CreateWalletAuthChallenge(model.WalletAuthChallengeArgs{
 		WalletAddress: args.WalletAddress,
 		Blockchain:    args.Blockchain,
 		Operator:      args.Operator,
+		Purpose:       args.Purpose,
+		NetworkId:     networkId,
 	}, clientSession.Ctx)
 
 	success := result.Error == nil
@@ -542,18 +560,12 @@ func defaultAuthVerifyEffects() authVerifyEffects {
 		},
 		syncProductUpdates: func(verifiedSession *session.ClientSession) {
 			// the preference the sign-up form asked for was persisted by
-			// NetworkCreate; completing verification syncs it, it never
-			// overrides an opt-out with a default
-			productUpdates := true
-			if preferences := model.AccountPreferencesGet(verifiedSession); preferences != nil {
-				productUpdates = preferences.ProductUpdates
-			}
-			AccountPreferencesSet(
-				&model.AccountPreferencesSetArgs{
-					ProductUpdates: productUpdates,
-				},
-				verifiedSession,
-			)
+			// NetworkCreate; completing verification syncs it, and writes
+			// only a missing one, so it never takes back a choice
+			server.Tx(verifiedSession.Ctx, func(tx server.PgTx) {
+				model.AddAccountPreferencesInTx(tx, verifiedSession.Ctx, verifiedSession.ByJwt.NetworkId, true)
+				ScheduleSyncProductUpdatesForUser(verifiedSession, verifiedSession.ByJwt.UserId, tx)
+			})
 		},
 	}
 }
@@ -849,7 +861,20 @@ func init() {
 	prometheus.MustRegister(networkRefreshCounter)
 }
 
+// What the renewal is asked for. A caller that sends no body asks for nothing.
+type NetworkRefreshTokenArgs struct {
+	// a limited sign-in for the presented one (session/limited_sign_in.go): the
+	// same session and the same first time, refused what asks for a recent
+	// sign-in. The presented one stays as it is. A limited one renews to a
+	// limited one, whatever this says.
+	Limited bool `json:"limited,omitempty"`
+}
+
 func NetworkRefreshToken(clientSession *session.ClientSession) (result *NetworkRefreshTokenResult, returnErr error) {
+	return NetworkRefreshTokenAs(&NetworkRefreshTokenArgs{}, clientSession)
+}
+
+func NetworkRefreshTokenAs(args *NetworkRefreshTokenArgs, clientSession *session.ClientSession) (result *NetworkRefreshTokenResult, returnErr error) {
 	// the network read and the renewal fail for a dependency as RefreshToken's
 	// do, and are answered the same way
 	defer recoverRefreshDependencyUnavailable("network refresh", &result, &returnErr)
@@ -902,7 +927,13 @@ func NetworkRefreshToken(clientSession *session.ClientSession) (result *NetworkR
 	// refreshed one too, whenever the reset commits
 	runRefreshMintHook(clientSession)
 	// a network token carries no client limit claim; its client tokens do
-	signed, err := session.RenewSessionCredential(clientSession, network.NetworkName, isPro, nil)
+	var signed string
+	var err error
+	if args != nil && args.Limited {
+		signed, err = session.RenewLimitedSessionCredential(clientSession, network.NetworkName, isPro)
+	} else {
+		signed, err = session.RenewSessionCredential(clientSession, network.NetworkName, isPro, nil)
+	}
 	if err != nil {
 		if session.RenewalRefused(err) {
 			// rotated or revoked after the router's state check: the 401
@@ -920,7 +951,13 @@ type AddAuthArgs = model.AddAuthMethod
 type AddAuthResult = model.AddAuthMethodResult
 
 func AddAuth(args AddAuthArgs, clientSession *session.ClientSession) (*AddAuthResult, error) {
-	return model.AddAuth(args, clientSession)
+	result, err := model.AddAuth(args, clientSession)
+	if err == nil && result != nil && result.Error != nil &&
+		result.Error.Code == model.AddAuthErrorCodeSignInInUse &&
+		model.IsPaidGuestNetwork(clientSession.Ctx, clientSession.ByJwt.NetworkId) {
+		result.Error.Message = paidGuestSignInInUseMessage
+	}
+	return result, err
 }
 
 type RemoveAuthArgs struct {

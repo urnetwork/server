@@ -41,7 +41,6 @@ import (
 	"io"
 	"math/big"
 	"net"
-	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -448,9 +447,6 @@ func newT3RouterWorld(t testing.TB) *t3RouterWorld {
 	log := &t3RouterLog{}
 	engine, err := mxedgeservice.NewMxEdgeRouterService(ctx, host, model.NewMxEdgeStore(nil), mxedgehost.NewEngineDeps(host, log), &mxedgeservice.MxEdgeRouterDeps{
 		Dialer: dialer,
-		// the host's resolver answers no name for a documentation address; the lookups still run
-		LookupPtr:  func(ctx context.Context, sender netip.Addr) ([]string, error) { return nil, nil },
-		LookupHost: func(ctx context.Context, name string) ([]netip.Addr, error) { return nil, nil },
 	}, settings)
 	if err != nil {
 		t.Fatal(err)

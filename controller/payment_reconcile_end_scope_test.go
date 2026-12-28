@@ -448,21 +448,10 @@ func TestPaymentReconcileSolanaEndsOnlyTheVanishedPayment(t *testing.T) {
 		pay("reconcile-scope-ref-vanished", "sig-reconcile-scope-vanished")
 		solanaEnv.onChain["sig-reconcile-scope-kept"] = true
 		// push both credits past the finality grace so the reconciler
-		// re-verifies them; each Pro balance keeps its renewal's window, as a
-		// credit made two hours ago has
-		server.Tx(ctx, func(tx server.PgTx) {
-			server.RaisePgResult(tx.Exec(
-				ctx,
-				`UPDATE subscription_renewal SET start_time = start_time - interval '2 hours' WHERE network_id = $1 AND market = $2`,
-				networkId,
-				model.SubscriptionMarketSolana,
-			))
-			server.RaisePgResult(tx.Exec(
-				ctx,
-				`UPDATE transfer_balance SET start_time = start_time - interval '2 hours' WHERE network_id = $1 AND pro`,
-				networkId,
-			))
-		})
+		// re-verifies them. The vanished payment's term starts after the kept
+		// one's: only its own credit time says it was paid two hours ago
+		solanaTestShiftCredits(ctx, networkId, 2*time.Hour)
+		connect.AssertEqual(t, solanaTestTermWaits(ctx, networkId, "reconcile-scope-ref-vanished"), true)
 
 		keptEnd := renewalEndTimeFor(t, ctx, networkId, model.SubscriptionMarketSolana, "reconcile-scope-ref-kept", "")
 		result, err := RunPaymentReconciliation(reconcileTestSession(t, ctx))
@@ -481,4 +470,82 @@ func TestPaymentReconcileSolanaEndsOnlyTheVanishedPayment(t *testing.T) {
 		connect.AssertEqual(t, result.Ended, 1)
 		connect.AssertEqual(t, model.IsProNetwork(ctx, networkId), true)
 	})
+}
+
+// solanaTestShiftCredits makes the network's Solana plans credits of ago
+// earlier: each term's renewal and Pro balance start and end that much earlier,
+// and the balance's id leads with that time, as one made then does.
+func solanaTestShiftCredits(ctx context.Context, networkId server.Id, ago time.Duration) {
+	type term struct {
+		balanceId server.Id
+		startTime time.Time
+		endTime   time.Time
+	}
+	server.Tx(ctx, func(tx server.PgTx) {
+		terms := []*term{}
+		result, err := tx.Query(
+			ctx,
+			`
+				SELECT balance.balance_id, renewal.start_time, renewal.end_time
+				FROM subscription_renewal renewal
+				INNER JOIN transfer_balance balance ON
+					balance.network_id = renewal.network_id AND
+					balance.start_time = renewal.start_time AND
+					balance.end_time = renewal.end_time AND
+					balance.pro
+				WHERE renewal.network_id = $1 AND renewal.market = $2
+				ORDER BY renewal.start_time
+			`,
+			networkId,
+			model.SubscriptionMarketSolana,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				term := &term{}
+				server.Raise(result.Scan(&term.balanceId, &term.startTime, &term.endTime))
+				terms = append(terms, term)
+			}
+		})
+		for _, term := range terms {
+			balanceId := server.ContractIdFloor(server.ContractIdTime(term.balanceId).Add(-ago))
+			copy(balanceId[6:], term.balanceId[6:])
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`UPDATE transfer_balance SET balance_id = $2, start_time = $3, end_time = $4 WHERE balance_id = $1`,
+				term.balanceId,
+				balanceId,
+				term.startTime.Add(-ago),
+				term.endTime.Add(-ago),
+			))
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`
+					UPDATE subscription_renewal
+					SET start_time = $5, end_time = $6
+					WHERE network_id = $1 AND market = $2 AND start_time = $3 AND end_time = $4
+				`,
+				networkId,
+				model.SubscriptionMarketSolana,
+				term.startTime,
+				term.endTime,
+				term.startTime.Add(-ago),
+				term.endTime.Add(-ago),
+			))
+		}
+	})
+}
+
+// solanaTestTermWaits says whether the plan paid with reference is still to
+// start.
+func solanaTestTermWaits(ctx context.Context, networkId server.Id, reference string) (waits bool) {
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(
+			ctx,
+			`SELECT $3 < start_time FROM subscription_renewal WHERE network_id = $1 AND transaction_id = $2`,
+			networkId,
+			reference,
+			server.NowUtc(),
+		).Scan(&waits))
+	})
+	return
 }

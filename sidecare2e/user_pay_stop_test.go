@@ -95,7 +95,7 @@ func runUserPayChainStop(ctx context.Context, world *computeLedgerStripeFixture,
 	}
 	hold, err := search.Hold(ctx, &computeservice.ComputeSearchHoldRequest{
 		NetworkId: id, RequestId: requestId, Attempt: 1, OpKey: op, Minute: minute,
-		SidecarId: identity.SidecarId, MemberId: &device.MemberId, CatalogVersion: 3, HoldNanoUsd: searchAmount,
+		SidecarId: identity.SidecarId, MemberId: &device.MemberId, CatalogVersion: 3, Provider: computeservice.ComputeProviderCodeParallel, HoldNanoUsd: searchAmount,
 	})
 	if err != nil || hold == nil || !hold.Admitted || hold.OpKey != op {
 		t.Fatalf("reserve the simulated search: %+v, %v", hold, err)

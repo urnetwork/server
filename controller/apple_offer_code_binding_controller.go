@@ -41,9 +41,10 @@ package controller
 // endpoint, the notification webhook and the reconciler. A subscription bound
 // to another network stays that network's: the report answers wrong_network
 // and is recorded once for support (bound_to_another_network), unless the
-// bound account is deleted and the move rules move the subscription to the
-// reporting account (apple_subscription_move_controller.go). There is no
-// binding by email or any other guess.
+// bound account is deleted, or is a guest nobody can reach, and the move rules
+// move the subscription to the reporting account
+// (apple_subscription_move_controller.go). There is no binding by email or any
+// other guess.
 
 import (
 	"context"
@@ -80,14 +81,17 @@ type appleOfferCodeBindingTx interface {
 	Credit(transaction *validatedAppleTransaction) bool
 	// CreditedNetworkId is the network the ledger credited the transaction to
 	CreditedNetworkId(transactionId string) (server.Id, bool)
+	// MovedTo is the subscription's move, nil when it never moved
+	MovedTo(originalTransactionId string) *model.StorePurchaseMove
 }
 
 type appleOfferCodeBindingResult struct {
 	status string
 	// reason is why a report was refused (logged)
 	reason string
-	// boundNetworkId is the other network the subscription is bound to, with
-	// status wrong_network; the caller applies the move rules
+	// boundNetworkId is the network the subscription is bound to, with status
+	// wrong_network: another one, or the session network after the subscription
+	// moved away from it. The caller applies the move rules
 	boundNetworkId *server.Id
 	// commit is false when the tx must roll back (nothing may persist)
 	commit bool
@@ -140,6 +144,16 @@ func appleBindUnboundTransaction(
 			return appleOfferCodeBindingResult{
 				status:         VerifyPurchaseStatusWrongNetwork,
 				reason:         "subscription is bound to another network",
+				boundNetworkId: &boundNetworkId,
+			}
+		}
+		if move := store.MovedTo(transaction.originalTransactionId); move != nil &&
+			move.FromNetworkId == sessionNetworkId && move.ToNetworkId != sessionNetworkId {
+			// a guest that is opened again after a restore moved its
+			// subscription: the move rules decide, as for a token
+			return appleOfferCodeBindingResult{
+				status:         VerifyPurchaseStatusWrongNetwork,
+				reason:         "subscription moved to another network",
 				boundNetworkId: &boundNetworkId,
 			}
 		}
@@ -326,6 +340,10 @@ func (self *appleOfferCodeBindingDbTx) CreditedNetworkId(transactionId string) (
 	return model.GetAppleTransactionNetworkIdInTx(self.tx, self.ctx, transactionId)
 }
 
+func (self *appleOfferCodeBindingDbTx) MovedTo(originalTransactionId string) *model.StorePurchaseMove {
+	return model.GetAppleSubscriptionMoveInTx(self.tx, self.ctx, originalTransactionId)
+}
+
 type appleOfferCodeBindingRollback struct{}
 
 // appleOfferCodeBindingRunFunc runs the rules in one transaction, rolled back
@@ -427,9 +445,10 @@ func verifyAppleUnboundTransaction(
 
 // verifyAppleBoundTransactionForAnotherNetwork answers a report from
 // sessionNetworkId of a subscription bound to boundNetworkId: the move rules
-// of a deleted account's purchase, with the binding naming the network the
-// way a token does (verifyAppleTransactionForAnotherNetwork), and
-// wrong_network, recorded once for support, when they refuse.
+// of the purchase of an account that is gone, with the binding naming the
+// network the way a token does (verifyAppleTransactionForAnotherNetwork), and
+// wrong_network, recorded once for support, when they refuse. The two networks
+// are the same after the subscription moved away from it.
 func verifyAppleBoundTransactionForAnotherNetwork(
 	ctx context.Context,
 	transaction *validatedAppleTransaction,
@@ -441,7 +460,7 @@ func verifyAppleBoundTransactionForAnotherNetwork(
 	if err != nil {
 		return nil, err
 	}
-	if result.Status == VerifyPurchaseStatusWrongNetwork {
+	if result.Status == VerifyPurchaseStatusWrongNetwork && boundNetworkId != sessionNetworkId {
 		appleRecordBoundToAnotherNetwork(ctx, transaction, sessionNetworkId, boundNetworkId)
 	}
 	return result, nil
@@ -503,8 +522,8 @@ var appleOfferCodeBindingLookupFunc = func(connOwner server.PgConn, ctx context.
 // cannot bind (the notification webhook, the reconciler): a transaction
 // without an appAccountToken resolves to the network its subscription was
 // bound to, and is invalid when it was never bound. A transaction whose
-// appAccountToken or binding names a deleted network resolves to the network
-// its subscription moved to, if it moved (apple_subscription_move_controller.go).
+// appAccountToken or binding names a network its subscription moved from
+// resolves to the network it moved to (apple_subscription_move_controller.go).
 func validateAppleTransactionBound(
 	ctx context.Context,
 	notification AppleNotificationDecodedPayload,

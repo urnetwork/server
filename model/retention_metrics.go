@@ -37,7 +37,8 @@ const (
 	RetentionTableNetworkAuthKey    = "network_auth_key"
 	RetentionTableAccountApiKey     = "account_api_key"
 	// §8's sidecar table (MG2): acks past their 7 days
-	RetentionTableNetworkAclAck = "network_acl_ack"
+	RetentionTableNetworkAclAck      = "network_acl_ack"
+	RetentionTableNetworkStorageMove = "network_storage_move"
 	// §8's sidecar table (MG6): invites whose 7-day window closed
 	RetentionTableNetworkAclShare = "network_acl_share"
 	// §13's sidecar table (MG5): tls-3's daily counts past their 13 months
@@ -87,6 +88,10 @@ const (
 	// network_client_proxy_wg_peer_model.go)
 	RetentionTableProxyClientOpenVpnProfile = "proxy_client_openvpn_profile"
 	RetentionTableProxyClientWgPeer         = "proxy_client_wg_peer"
+	// the Services form's requests past their 12 months
+	// (services_retention_model.go)
+	RetentionTableServicesLead    = "services_lead"
+	RetentionTableServicesInquiry = "services_inquiry"
 )
 
 var retentionTables = []string{
@@ -112,6 +117,7 @@ var retentionTables = []string{
 	RetentionTableNetworkAuthKey,
 	RetentionTableAccountApiKey,
 	RetentionTableNetworkAclAck,
+	RetentionTableNetworkStorageMove,
 	RetentionTableNetworkAclShare,
 	RetentionTableTlsConnectionDay,
 	RetentionTableTlsSignIn,
@@ -137,6 +143,8 @@ var retentionTables = []string{
 	RetentionTableHttpIdempotencyRecord,
 	RetentionTableProxyClientOpenVpnProfile,
 	RetentionTableProxyClientWgPeer,
+	RetentionTableServicesLead,
+	RetentionTableServicesInquiry,
 }
 
 // Rows the expiry and retention tasks deleted, by table: their rate signal,

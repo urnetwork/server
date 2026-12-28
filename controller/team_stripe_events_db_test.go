@@ -8,6 +8,7 @@ package controller
 
 import (
 	"context"
+	"maps"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -74,6 +75,59 @@ func setTestTeamCycleInvoice(env *teamStripeTestEnv, periods *testTeamPeriods, s
 	)
 }
 
+// checkout.session.completed of the session TeamCheckout made is answered at every delivery, before
+// and after the first invoice.paid, and grants nothing: the invoice alone makes the paid period.
+func TestTeamCheckoutCompletedBesideItsInvoice(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		env := newTeamStripeTestEnv(t)
+		defer model.Testing_SetEscrowDrawOrder(true)()
+		networkId, clientSession := newTeamStripeTestNetwork(t, ctx)
+		checkout, err := TeamCheckout(&TeamCheckoutArgs{}, clientSession)
+		if err != nil || checkout.Error != nil {
+			t.Fatalf("checkout: %+v %v", checkout, err)
+		}
+
+		// the session as Stripe has it once the first period is paid
+		const subscriptionId = "sub_synthetic_completed"
+		env.stateLock.Lock()
+		completed := maps.Clone(env.checkouts[0])
+		env.stateLock.Unlock()
+		connect.AssertEqual(t, completed["id"], checkout.SessionId)
+		completed["status"] = "complete"
+		completed["payment_status"] = "paid"
+		completed["subscription"] = subscriptionId
+		deliver := func() {
+			for delivery := range 2 {
+				result, err := StripeWebhook(stripeWebhookEvent(t, "checkout.session.completed", completed), clientSession)
+				if err != nil || result == nil {
+					t.Fatalf("delivery %d: %+v %v", delivery, result, err)
+				}
+			}
+		}
+
+		deliver()
+		connect.AssertEqual(t, len(testTeamBalances(t, ctx, networkId)), 0)
+
+		periods := newTestTeamPeriods()
+		const invoiceId = "in_synthetic_first_completed"
+		env.setSubscription(subscriptionId, networkId, true, "active")
+		env.setInvoice(
+			invoiceId, subscriptionId, "paid", "subscription_create", 139,
+			testTeamInvoiceLine(subscriptionId, testTeamPriceBase, 139, periods.firstStart, periods.anchor),
+		)
+		defer testSetStripeDunningNow(periods.firstStart.Add(time.Minute))()
+		env.deliverInvoiceEvent(t, clientSession, "invoice.paid", invoiceId)
+		paid := testTeamBalances(t, ctx, networkId)
+		connect.AssertEqual(t, 0 < len(paid), true)
+
+		deliver()
+		connect.AssertEqual(t, len(testTeamBalances(t, ctx, networkId)), len(paid))
+		team := model.GetLiveTeamSubscription(ctx, networkId)
+		connect.AssertEqual(t, team != nil && team.SubscriptionId == subscriptionId, true)
+	})
+}
+
 func TestTeamDuplicatePaidSubscriptionAndLegitimateReplacement(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -102,6 +156,12 @@ func TestTeamDuplicatePaidSubscriptionAndLegitimateReplacement(t *testing.T) {
 		store := model.SubscriptionMarketStripe
 		connect.AssertEqual(t, countPaymentReconciliationEventRows(t, ctx, store, model.PaymentReconcileActionCreditUnfulfillable, invoice), 1)
 		connect.AssertEqual(t, countPaymentReconciliationEventRows(t, ctx, store, model.PaymentReconcileActionDuplicateTeamSubscription, duplicate), 1)
+		// support decides on its money
+		waiting := model.ListPaidTwice(ctx, 10)
+		if len(waiting) != 1 || waiting[0].NetworkId != networkId || waiting[0].Plan != model.PaidTwicePlanTeam ||
+			waiting[0].SubscriptionId != duplicate || waiting[0].FirstSubscriptionId != retained || waiting[0].InvoiceId != invoice {
+			t.Fatalf("support's list after two Teams were paid: %+v", waiting)
+		}
 
 		// Stripe ended the incumbent; its deletion webhook has not arrived yet.
 		env.setSubscriptionStatus(retained, "canceled")

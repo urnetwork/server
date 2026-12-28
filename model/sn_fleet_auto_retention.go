@@ -10,7 +10,8 @@ package model
 //   - a device that left goes SnFleetAutoLeftDeviceRetention after it left,
 //     unless it asked again since: its row is what keeps a device that still
 //     asks from being chosen again until a person resets it;
-//   - a deleted account's relays go once they are final. The account deletion
+//   - a deleted account's relays go once they are final, and at once when they
+//     are no longer owed (snFleetAutoRelayOwedSql). The account deletion
 //     takes the rest of the account's rows (network_deletion_cleanup.go) and
 //     leaves the relays still owed to the chain, which the relay settles;
 //   - from two days after the prefix migration, the zero bytes the release
@@ -124,15 +125,15 @@ func RemoveExpiredSnFleetAuto(ctx context.Context, deploymentKey StDeploymentKey
 				generation.generation,
 			)).RowsAffected()
 		}
-		// the binds no member names any more, those of the generations just
-		// removed and a nonce floor a later relay has passed
+		// the binds and cleanups no member names any more, those of the
+		// generations just removed and a nonce floor a later relay has passed
 		retention.Relays += server.RaisePgResult(tx.Exec(
 			ctx,
 			`
 			DELETE FROM sn_fleet_auto_relay AS relay
 			WHERE
 				relay.deployment_key = $1 AND
-				relay.kind = $2 AND
+				relay.kind IN ($2, $3) AND
 				relay.status IN ('done', 'failed') AND
 				NOT EXISTS (
 					SELECT 1 FROM sn_fleet_auto_member
@@ -142,6 +143,7 @@ func RemoveExpiredSnFleetAuto(ctx context.Context, deploymentKey StDeploymentKey
 			`,
 			key,
 			SnFleetAutoRelayBind,
+			SnFleetAutoRelayCleanup,
 		)).RowsAffected()
 	}, server.TxReadCommitted)
 
@@ -159,14 +161,14 @@ func RemoveExpiredSnFleetAuto(ctx context.Context, deploymentKey StDeploymentKey
 			key,
 			now.UTC().Add(-SnFleetAutoLeftDeviceRetention),
 		)).RowsAffected()
-		// a deleted account's relays, once final
+		// a deleted account's relays, once final or no longer owed
 		deletedNetworkRelays = server.RaisePgResult(tx.Exec(
 			ctx,
 			`
 			DELETE FROM sn_fleet_auto_relay AS relay
 			WHERE
 				relay.deployment_key = $1 AND
-				relay.status IN ('done', 'failed') AND
+				(relay.status IN ('done', 'failed') OR NOT `+snFleetAutoRelayOwedSql("relay")+`) AND
 				NOT EXISTS (SELECT 1 FROM network WHERE network.network_id = relay.network_id) AND
 				NOT `+snFleetAutoRelayNonceFloorSql("relay")+`
 			`,

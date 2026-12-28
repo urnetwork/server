@@ -18,6 +18,8 @@ package model
 //	                (compute-1, compute-2, compute-3, compute-6), through sidecar/model's ComputeDeleteNetworkInTx after
 //	                the account's closure, the removal's step before this transaction; an account not closed fails the
 //	                deletion for a retry
+//	MCP enclave     the row that names the network's one MCP enclave (compute-4). The enclave itself goes by
+//	                compute_enclave, which the compute block's upkeep reads, never by this row
 //
 // A live hold copies each first: its tables are deletedNetworkSidecarHoldTables, which the deletion's copy at its start
 // takes with main's (copyHeldNetworkRowsBeforeRemovalInTx). The closed compute account, its lifetime totals and its
@@ -71,44 +73,67 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	// shares, §7.5's Team rows, §20.9's subscriptions, §15.15's mail rows and §12.5's records
 	{table: "sidecar_identity", linked: server.SidecarMg1Linked, end: deletedNetworkSidecarGone},
 	{table: "sidecar_identity_binding", linked: server.SidecarMg1Linked, end: deletedNetworkSidecarGone},
+	{table: "sidecar_let_in", linked: server.SidecarMg1Linked, end: deletedNetworkSidecarGone},
+	{table: "sidecar_presence_key", linked: server.SidecarMg1Linked, end: deletedNetworkSidecarGone},
 	{table: "network_sidecar_limit", linked: server.SidecarMg1Linked, end: deletedNetworkSidecarGone},
 	// A support pause cascades with its network, after a live hold has copied it.
 	{table: "feedback_pause", linked: server.SidecarFeedbackTriageLinked, end: deletedNetworkSidecarGone},
 	{table: "network_acl_head", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarGone},
 	{table: "network_config_handback", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarGone},
+	{table: "network_log_hosted", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarGone},
+	{table: "network_log_arrival", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarGone},
+	{table: "network_storage_move", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarGone},
 	{table: "network_quota_state", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarGone},
+	{table: "network_billed_region", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarGone},
+	{table: "network_plan_end", linked: server.SidecarPlanEndLinked, end: deletedNetworkSidecarGone},
+	{table: "network_plan_end_deletion", linked: server.SidecarPlanEndNoticeLinked, end: deletedNetworkSidecarGone},
+	{table: "network_plan_end_notice", linked: server.SidecarPlanEndNoticeLinked, end: deletedNetworkSidecarGone},
+	{table: "network_checkout_unpaid", linked: server.SidecarPlanEndNoticeLinked, end: deletedNetworkSidecarGone},
+	{table: "network_name_binding", linked: server.NetworkNamesLinked, end: deletedNetworkSidecarGone},
 	{table: "network_acl_share", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_bridge_share", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
+	// what each network signed of a share, and the devices it named, cascade with the share's row
+	{table: "network_bridge_share_statement", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
+	{table: "network_bridge_share_device", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_team", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_member", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_invite", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
+	{table: "network_invite_join", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_idp", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
+	{table: "network_idp_key", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_idp_identity", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_domain", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_oauth_client", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_scim_change", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
+	{table: "network_directory_group", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
+	{table: "network_directory_group_member", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "network_audit_webhook", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "team_subscription", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
-	{table: "team_seat_subscription", linked: server.SidecarTeamSeatLinked, end: deletedNetworkSidecarGone},
-	{table: "team_seat_order", linked: server.SidecarTeamSeatLinked, end: deletedNetworkSidecarGone},
-	{table: "team_seat_wait", linked: server.SidecarTeamSeatLinked, end: deletedNetworkSidecarGone},
+	{table: "team_seat", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
+	{table: "team_seat_grant", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
+	{table: "team_seat_change", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarGone},
 	{table: "mail_network", linked: server.SidecarMg7Linked, end: deletedNetworkSidecarGone},
+	{table: "mail_network_off", linked: server.SidecarMg7Linked, end: deletedNetworkSidecarGone},
 	{table: "mail_direct_mx", linked: server.SidecarMg7Linked, end: deletedNetworkSidecarGone},
 	{table: "mail_dns_check", linked: server.SidecarMailDnsLinked, end: deletedNetworkSidecarGone},
-	// a check's history cascades with its check, after a live hold has copied it (QD-2243)
+	// a check's history cascades with it, after a live hold has copied it
 	{table: "mail_dns_observation", linked: server.SidecarMailObservationLinked, end: deletedNetworkSidecarGone},
 	{table: "smtp_dmarc_source", linked: server.SidecarMailDnsLinked, end: deletedNetworkSidecarGone},
 	{table: "network_dns_zone", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarGone},
 	{table: "network_dns_record", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarGone},
+	{table: "network_dns_burned_label", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarGone},
 	// QD-1621 (the file header): "withdrawn at once when their network is deleted" (dns-1), "the account row with its
 	// domain" (cert-1), and "deleted with the network" or "while set" (compute-1, compute-2, compute-3, compute-6)
 	{table: "network_dns_custom_host", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarGone},
 	{table: "network_tls_account", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarGone},
 	{table: "compute_terms", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarGone},
 	{table: "compute_auto_renew", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarGone},
+	{table: "compute_other_plan", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarGone},
 	{table: "compute_abuse_hold", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarGone},
+	{table: "compute_credit_closed", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarGone},
 	{table: "compute_overrun_question", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarGone},
 	{table: "compute_direct_mismatch", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarGone},
+	{table: "compute_mcp_enclave", linked: server.SidecarMgC3Linked, end: deletedNetworkSidecarGone},
 
 	// 400 days (api-8)
 	{table: "network_admin_event", linked: server.SidecarMg1Linked, end: deletedNetworkSidecarRetained},
@@ -120,6 +145,12 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "network_service_usage", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarRetained},
 	// tombstoned by the deletion, never freed (api-2, I-14)
 	{table: "dns_label", linked: server.SidecarMg2Linked, end: deletedNetworkSidecarRetained},
+	// 13 months after it ends, and the mail's for good (api-2; network_names_model.go)
+	{table: "network_name_history", linked: server.NetworkNamesLinked, end: deletedNetworkSidecarRetained},
+	{table: "network_name_mail", linked: server.NetworkNamesLinked, end: deletedNetworkSidecarRetained},
+	// 13 months after the case closes, or the claim ends (api-14)
+	{table: "network_name_claim", linked: server.NetworkNamesLinked, end: deletedNetworkSidecarRetained},
+	{table: "network_name_case", linked: server.NetworkNamesLinked, end: deletedNetworkSidecarRetained},
 	// 7 days (dns-1)
 	{table: "dns_zone_journal", linked: server.SidecarMg5Linked, end: deletedNetworkSidecarRetained},
 	// 24 hours, and 13 months (tls-3)
@@ -166,21 +197,17 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	{table: "compute_dispute", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarRetained},
 	{table: "compute_budget_raise", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarRetained},
 	{table: "compute_search_flag", linked: server.SidecarMgC2Linked, end: deletedNetworkSidecarRetained},
-	// the enclave's life and 90 days (compute-4): the orchestrator's sweep (computeservice's SweepRemoved, hourly
-	// on the compute hosts) deletes an incarnation 90 days after its removal, and its events with it. The deletion closes
-	// the compute account, and the orchestrator's next review (ReviewRooms) removes a closed account's enclaves
+	// the enclave's life and 90 days (compute-4): the compute block's upkeep (computeservice's enclave_upkeep.go) removes
+	// each enclave of a network whose compute account is closed, its room with it, within minutes of the deletion, and
+	// deletes an enclave's rows and events 90 days after its removal
 	{table: "compute_enclave", linked: server.SidecarMgC3Linked, end: deletedNetworkSidecarRetained},
-	// which of them is the network's MCP enclave (DESIGN-MCP.md §51.7): its broker removes the row with the enclave,
-	// so it waits for the same removal
-	{table: "compute_mcp_enclave", linked: server.SidecarMgC3Linked, end: deletedNetworkSidecarRetained},
 	// a reserve 400 days (compute-4 as entry 23 of DESIGN-SECOND-PASS.md amends it, §48.17): an enclave's months and a
 	// network's storage retention, each with what it drew and returned; the closure returns what an open one has yet to
 	// pay for to the balance it refunds from (§9.12), and the reserve's prune at 400 days is its tracks' to build
 	// (tier-storage-retention-reserve, tier-month-reserve-shapes)
 	{table: "compute_reserve", linked: server.SidecarMgC1Linked, end: deletedNetworkSidecarRetained},
-	// FB section 10.4's retention (support-1): bodies and files 180 days after the item is final, bundles and
-	// client_refs 7 days, each by the feedback service's own sweep; the item's id and status stay
-	{table: "feedback_entry", linked: server.SidecarFeedbackTriageLinked, end: deletedNetworkSidecarRetained},
+	// the cleanup's first step, with their events, files and logs (support-1, network_deletion_cleanup_support.go)
+	{table: "feedback_entry", linked: server.SidecarFeedbackTriageLinked, end: deletedNetworkSidecarGone},
 
 	// 13 months, and 7 years (api-13, compute-2)
 	{table: "stripe_meter_report", linked: server.SidecarMg6Linked, end: deletedNetworkSidecarFinancial},
@@ -229,15 +256,15 @@ var deletedNetworkHeldTables = map[string]bool{
 // The tables whose rows of a deleted network QD-1621's steps delete, as a live hold copies them first
 // (copyHeldNetworkRowsBeforeRemovalInTx takes them with main's at the deletion's start; DESIGN §21.9: a held network's
 // deletion copies the in-scope rows it deletes, server rows covered at the network whatever the hold's scope). Every
-// column of each but compute_auto_renew's store_ref (sidecarmodel.ComputeDeleteNetworkTables): none holds a
-// credential, and an ACME account's key is never the server's (cert-1).
+// column of each but compute_auto_renew's store_ref and compute_other_plan's market_ref
+// (sidecarmodel.ComputeDeleteNetworkTables): none holds a credential, and an ACME account's key is never the server's (cert-1).
 func deletedNetworkSidecarHoldTables() []*holdDeletionTable {
 	customHostColumns := []string{
 		"host", "root", "network_id", "owner", "state", "caa_mode", "effective_caa_chain_ok", "map_version",
 		"ready_time", "create_time",
 	}
 	if server.SidecarMailPolicyLinked() {
-		// the reserved policy host's MX names and departure (QD-2239)
+		// the mail servers that a policy host's published policy named, and when the policy was withdrawn (QD-2239)
 		customHostColumns = append(customHostColumns, "mail_policy_mx", "mail_policy_departure")
 	}
 	tables := []*holdDeletionTable{
@@ -297,6 +324,15 @@ func deletedNetworkSidecarHoldTables() []*holdDeletionTable {
 			linked:    server.SidecarMgC1Linked,
 		})
 	}
+	tables = append(tables, &holdDeletionTable{
+		table:     "compute_mcp_enclave",
+		keyColumn: "network_id",
+		columns: []string{
+			"network_id", "enclave_id", "incarnation", "sidecar_id", "agent_only", "idle_stopped", "successor_enclave_id",
+			"successor_sidecar_id", "birth_key", "last_session_time", "create_time", "predecessor_enclave_id", "predecessor_incarnation",
+		},
+		linked: server.SidecarMgC3Linked,
+	})
 	return tables
 }
 
@@ -376,6 +412,7 @@ func removeNetworkDomainTlsAccountInTx(ctx context.Context, tx server.PgTx, netw
 //     An account not closed raises sidecarmodel.ErrComputeNetworkOpen, which fails the deletion with nothing deleted:
 //     the account deletion's retry closes it first, and `bringyourctl network remove`, which runs no closure, is
 //     refused for a network with an open account, as for an active store renewal
+//   - the row of its MCP enclave (compute-4), whose enclave the compute block's upkeep removes with the others
 //
 // A live hold's copy of them was written at the deletion's start (deletedNetworkSidecarHoldTables).
 func removeDeletedNetworkSidecarRowsInTx(ctx context.Context, tx server.PgTx, networkId server.Id) {
@@ -389,5 +426,8 @@ func removeDeletedNetworkSidecarRowsInTx(ctx context.Context, tx server.PgTx, ne
 	if server.SidecarMgC1Linked() {
 		_, err := sidecarmodel.ComputeDeleteNetworkInTx(operator.GlobalEnv(), ctx, core.DbTxOf(tx), networkId)
 		server.Raise(err)
+	}
+	if server.SidecarMgC3Linked() {
+		server.RaisePgResult(tx.Exec(ctx, `DELETE FROM compute_mcp_enclave WHERE network_id = $1`, networkId))
 	}
 }

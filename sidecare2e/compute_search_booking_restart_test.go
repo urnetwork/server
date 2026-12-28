@@ -52,7 +52,7 @@ func TestE2eComputeSearchBookingAfterBrokerRestart(t *testing.T) {
 			}
 			hold, err := search.Hold(ctx, &computeservice.ComputeSearchHoldRequest{
 				NetworkId: networkId, RequestId: requestId, Attempt: 1, OpKey: opKey, Minute: minute,
-				SidecarId: device.Sidecar().Identity().SidecarId, MemberId: &device.MemberId, CatalogVersion: 3, HoldNanoUsd: fee,
+				SidecarId: device.Sidecar().Identity().SidecarId, MemberId: &device.MemberId, CatalogVersion: 3, Provider: computeservice.ComputeProviderCodeParallel, HoldNanoUsd: fee,
 			})
 			if err != nil || hold == nil || !hold.Admitted || hold.OpKey != opKey {
 				t.Fatalf("%s search admission: %+v, %v", scenario.name, hold, err)

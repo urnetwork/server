@@ -10,7 +10,6 @@ package api
 // API key's auth code ends with the key.
 
 import (
-	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -38,50 +37,6 @@ import (
 
 // The classes whose routes stage 1 adds a refusal to.
 var clientAdminClasses = []routeAccess{routeAccessAppAdmin, routeAccessOwnClientPayout}
-
-// Mints a client with the marks, requiring that the reply confirms them.
-func (self *routeAccessDbFixture) mintMarked(t testing.TB, authorization string, body map[string]any, extra func(r *http.Request)) *model.AuthNetworkClientResult {
-	t.Helper()
-	body["description"] = "sidecar"
-	body["device_spec"] = "sidecar"
-	w := self.serveEdited(http.MethodPost, "/network/auth-client", authorization, body, extra)
-	if w.Code != http.StatusOK {
-		t.Fatalf("auth-client status = %d: %s", w.Code, w.Body.String())
-	}
-	result := &model.AuthNetworkClientResult{}
-	server.Raise(json.Unmarshal(w.Body.Bytes(), result))
-	if result.Error != nil || result.ClientId == nil || result.ByClientJwt == nil {
-		t.Fatalf("auth-client = %+v, error = %+v", result, result.Error)
-	}
-	if !result.AdminRefused {
-		t.Fatalf("the reply does not confirm admin_refused: %s", w.Body.String())
-	}
-	return result
-}
-
-// Serves the request after edit changes it.
-func (self *routeAccessDbFixture) serveEdited(method string, path string, authorization string, body any, edit func(r *http.Request)) *httptest.ResponseRecorder {
-	var bodyBytes []byte
-	if body != nil {
-		var err error
-		bodyBytes, err = json.Marshal(body)
-		server.Raise(err)
-	}
-	r := httptest.NewRequest(method, path, bytes.NewReader(bodyBytes))
-	r.RemoteAddr = "198.51.100.44:4000"
-	if authorization != "" {
-		r.Header.Set("Authorization", authorization)
-	}
-	if body != nil {
-		r.Header.Set("Content-Type", "application/json")
-	}
-	if edit != nil {
-		edit(r)
-	}
-	w := httptest.NewRecorder()
-	self.router.ServeHTTP(w, r)
-	return w
-}
 
 // The network as the only preview network.
 func (self *routeAccessDbFixture) previewYaml() string {

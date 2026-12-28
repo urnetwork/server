@@ -295,7 +295,7 @@ func TestStripeRenewalGrantsAtTheRenewalsOwnStart(t *testing.T) {
 // and gets the next full grant at that start. The bug was 600 GiB until the next
 // 1st, then the calendar month's grant.
 func TestGammaRenewalGetsTheFullGrantAtTheRenewalsOwnStart(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		setProCycleTestData(t, 10*model.Tib)
 		f := newGammaDbFixture(t)

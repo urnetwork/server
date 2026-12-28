@@ -2,8 +2,8 @@
 
 package api
 
-// The role gate at POST /network/team-checkout (QUOTA-M6-02), on Postgres with
-// MG6: who reaches the handler.
+// The role gate at the routes that pay for a Team (QUOTA-M6-02; DESIGN.md 20.9), on
+// Postgres with MG6: who reaches the handlers.
 
 import (
 	"net/http"
@@ -15,13 +15,14 @@ import (
 	"github.com/urnetwork/server/router"
 )
 
-// The team's Owner and a Billing admin reach team-checkout; every other role, a
-// Member included, is refused 403 RolePermissionRefused before the handler; and
-// a client token is refused on this Network route.
+// The team's Owner and a Billing admin reach team-checkout, the read of what bills the
+// team and the changes of its seats; every other role, a Member included, is refused 403
+// RolePermissionRefused before the handler; and a client token is refused on these Network
+// routes.
 func TestTeamCheckoutAtTheRoleGate(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		const routeKey = "POST /network/team-checkout"
+		routeKeys := []string{"POST /network/team-checkout", "GET /network/team-billing", "POST /network/team-seats-quote", "POST /network/team-seats"}
 		teamId, ownerOfRecordId := server.NewId(), server.NewId()
 		model.Testing_CreateNetwork(ctx, teamId, "team-"+teamId.String(), ownerOfRecordId)
 		server.Tx(ctx, func(tx server.PgTx) {
@@ -49,23 +50,29 @@ func TestTeamCheckoutAtTheRoleGate(t *testing.T) {
 			model.NetworkMemberRoleAuditor,
 			model.NetworkMemberRoleMember,
 		} {
-			reached := false
-			route := testRoleGatedRoute(t, routeKey, &reached)
-			w := testRoleServe(route, http.MethodPost, "/network/team-checkout", memberToken(role))
+			bearer := memberToken(role)
 			want := role == model.NetworkMemberRoleOwner || role == model.NetworkMemberRoleBillingAdmin
-			if reached != want {
-				t.Errorf("the %s reaches team-checkout: %t, want %t", role, reached, want)
-			}
-			if !reached && (w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), router.RolePermissionRefusedMessage)) {
-				t.Errorf("team-checkout for the %s: %d %s", role, w.Code, w.Body.String())
+			for _, routeKey := range routeKeys {
+				method, path, _ := strings.Cut(routeKey, " ")
+				reached := false
+				route := testRoleGatedRoute(t, routeKey, &reached)
+				w := testRoleServe(route, method, path, bearer)
+				if reached != want {
+					t.Errorf("the %s reaches %s: %t, want %t", role, routeKey, reached, want)
+				}
+				if !reached && (w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), router.RolePermissionRefusedMessage)) {
+					t.Errorf("%s for the %s: %d %s", routeKey, role, w.Code, w.Body.String())
+				}
 			}
 		}
 
-		if access := routeAccessByRoute[routeKey]; access != routeAccessNetwork {
-			t.Fatalf("team-checkout is classed %v, want the network credential's", access)
-		}
-		if permission := routePermissionFor(routeKey); permission != model.RolePermissionBilling {
-			t.Fatalf("team-checkout asks %s, want billing", permission)
+		for _, routeKey := range routeKeys {
+			if access := routeAccessByRoute[routeKey]; access != routeAccessNetwork {
+				t.Errorf("%s is classed %v, want the network credential's", routeKey, access)
+			}
+			if permission := routePermissionFor(routeKey); permission != model.RolePermissionBilling {
+				t.Errorf("%s asks %s, want billing", routeKey, permission)
+			}
 		}
 	})
 }

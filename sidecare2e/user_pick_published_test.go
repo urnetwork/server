@@ -624,19 +624,19 @@ func TestE2eUserPick15(t *testing.T) {
 			if _, err := stranger.Verifier.VerifyTagResults(results, resultsSignature, now); err != nil {
 				t.Errorf("%s does not verify under the policy key: %v", name, err)
 			}
-			// one run's outcome turned round, and the same bytes under a key the release key never certified
+			// one run's outcome turned round, and the same bytes under keys this release does not pin
 			turned := bytes.Replace(results, []byte(`"passed":false`), []byte(`"passed":true`), 1)
 			if !bytes.Equal(turned, results) {
 				if _, err := stranger.Verifier.VerifyTagResults(turned, resultsSignature, now); err == nil {
 					t.Errorf("%s verifies with one run's outcome changed", name)
 				}
 			}
-			forged, err := world.fakePolicy.SignBytes(results, computetest.FakePolicySignerUncertified)
+			forged, err := world.fakePolicy.SignBytes(results, computetest.FakePolicySignerOther)
 			if err != nil {
 				t.Fatal(err)
 			}
 			if _, err := stranger.Verifier.VerifyTagResults(results, forged, now); err == nil {
-				t.Errorf("%s verifies under a key nobody certified", name)
+				t.Errorf("%s verifies under keys no release pins", name)
 			}
 			digest := sha256.Sum256(projections)
 			if hex.EncodeToString(digest[:]) != publication.ProjectionsSha256 {

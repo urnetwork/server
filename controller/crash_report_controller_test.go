@@ -122,7 +122,7 @@ func TestClientCrashReportsSendRefusals(t *testing.T) {
 	checkCrashReportsRateLimit = func(*session.ClientSession) error { return nil }
 	clientSession := session.NewLocalClientSession(ctx, "198.51.100.23:4433", &session.ByJwt{NetworkId: server.NewId()})
 	report := func(id string) *model.CrashReport {
-		return &model.CrashReport{ReportId: id, Platform: "macos", Source: model.CrashReportSourceMetricKit, Kind: model.CrashReportKindHang}
+		return &model.CrashReport{ReportId: id, Platform: "macos", Source: model.CrashReportSourceMetricKit, Kind: model.CrashReportKindHang, HangDuration: "1 sec"}
 	}
 
 	store := server.NewLocalBlobStore(t.TempDir(), model.CrashReportKeyPrefix)
@@ -145,5 +145,37 @@ func TestClientCrashReportsSendRefusals(t *testing.T) {
 	result, err := ClientCrashReportsSend(&ClientCrashReportsSendArgs{Reports: []*model.CrashReport{report("0123456789abcdef0123456789abcdef")}}, clientSession)
 	if err != nil || result.Accepted != 1 {
 		t.Fatalf("storage off: %+v %v", result, err)
+	}
+}
+
+// The root cause for the empty reports that reached the store: a call with a
+// report of an id, a platform, a source and a kind, and nothing of what
+// happened, was answered as accepted and stored. It is refused for good (400:
+// the sdk forgets the report), and nothing of the call is stored.
+func TestClientCrashReportsSendStoresNoEmptyReport(t *testing.T) {
+	ctx := context.Background()
+	store := server.NewLocalBlobStore(t.TempDir(), model.CrashReportKeyPrefix)
+	previousStore, previousLimit := loadCrashReportStore, checkCrashReportsRateLimit
+	loadCrashReportStore = func() (server.BlobStore, bool) { return store, true }
+	checkCrashReportsRateLimit = func(*session.ClientSession) error { return nil }
+	defer func() { loadCrashReportStore, checkCrashReportsRateLimit = previousStore, previousLimit }()
+	clientSession := session.NewLocalClientSession(ctx, "198.51.100.23:4433", &session.ByJwt{NetworkId: server.NewId()})
+
+	const empty = `{"report_id": "0123456789abcdef0123456789abcdef", "platform": "ios", "source": "metrickit", "kind": "crash"}`
+	const full = `{"report_id": "00000000000000000000000000000001", "platform": "ios", "source": "metrickit", "kind": "crash", "signal": 11}`
+	for _, request := range []string{
+		`{"reports": [` + empty + `]}`,
+		`{"reports": [` + full + `, ` + empty + `]}`,
+	} {
+		var args ClientCrashReportsSendArgs
+		if err := json.Unmarshal([]byte(request), &args); err != nil {
+			t.Fatal(err)
+		}
+		if result, err := ClientCrashReportsSend(&args, clientSession); err == nil || !strings.HasPrefix(err.Error(), "400 ") {
+			t.Errorf("an empty report was not refused: %+v %v", result, err)
+		}
+		if objects, err := store.List(ctx, model.CrashReportKeyPrefix+"/"); err != nil || len(objects) != 0 {
+			t.Errorf("a call with an empty report stored %d reports: %v", len(objects), err)
+		}
 	}
 }

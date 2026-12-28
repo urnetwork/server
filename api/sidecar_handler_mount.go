@@ -32,17 +32,14 @@ package api
 //     - the network's own credential: its signed login, which names no client, or an API key whose scopes reach
 //     billing (a legacy key, or one scoped all), as the network's, its member the credential's membership and its
 //     role that membership's, an Owner for a personal network's own;
-//     - on Community (D-CACL-9; owner decision 816), a network whose tier is free while model's Community switch is
-//     on, as the compute block's broker judges it, api holds no projection: a bound client JWT is the network's
+//     - on Community (D-CACL-9; owner decision 816), and on Pro where the network keeps its own storage (§11.13.1;
+//     model.ReadNetworkKeepsOwnStorage), as the compute block's broker judges it, api holds no projection: a bound client JWT is the network's
 //     client with no member, role or consent. It reads the balance and its own overruns, and can send the provider
 //     choice authorized by the device's signed policy (§44.7). The owner's sign-in carries the Community mark, by which the frame lets it
 //     read the spend view when it is the personal owner's sign-in. The personal owner's id is also the member id
-//     used for billing;
-//     - on Pro with its log on the network's own devices (§48.11, D-TIER-11; model.NetworkLogLocal), no state ever loads:
-//     a bound client JWT is again the network's client with no member, role or consent, and reads the balance, the
-//     plans and the pay as you go state alone (ComputeApiCaller.LocalLog), while the owner's sign-in has Community's
-//     rights;
-//     - an admin token of one command, which `ur compute` presents for the owner of either: the owner's sign-in, for
+//     used for billing. For the charges, the statement and the spend view a sidecar that this owner's own sign-in
+//     brought (model.ClientOfOwnSignIn) carries CommunityOwnerDevice, and reads there what the sign-in reads;
+//     - an admin token of one command, which `ur compute` presents for the owner of such a network: the owner's sign-in, for
 //     that read alone (compute_view_command.go) or that one act (compute_act_command.go);
 //     - any other credential, an API key scoped short of billing or an unsigned identity, as an agent's, which no
 //     right reaches (§9.10).
@@ -95,7 +92,8 @@ const (
 
 // The mount's settings (QD-702).
 type ComputeApiMountSettings struct {
-	// Only the signed-in setup page may open a metered subscription.
+	// The one site whose signed-in page may open a metered subscription. A
+	// browser names the page's site, and an app names none.
 	PaygoOrigin string
 	// Maximum age of the anonymous price list.
 	PriceMaxAge time.Duration
@@ -158,39 +156,28 @@ var computeApiVerifiedState = func(networkId server.Id) (handler.ComputeApiVerif
 	return state, true
 }
 
-// A member's role in networkId as network_member mirrors it, false for none. Tests replace it.
-var computeApiMemberRole = func(ctx context.Context, networkId server.Id, memberId server.Id) (bridge.MemberRole, bool) {
-	role, ok := model.MemberRole(ctx, networkId, memberId)
+// A member's role and the rights the team's own roles give them in networkId, as network_member mirrors both, false for
+// none. Tests replace it.
+var computeApiMemberAccess = func(ctx context.Context, networkId server.Id, memberId server.Id) (bridge.MemberRole, sidecar.MemberRights, bool) {
+	access, ok := model.MemberRole(ctx, networkId, memberId)
 	if !ok {
-		return bridge.MemberRole_MEMBER_ROLE_UNSPECIFIED, false
+		return bridge.MemberRole_MEMBER_ROLE_UNSPECIFIED, 0, false
 	}
-	return role.BridgeRole(), true
+	return access.Role.BridgeRole(), access.Rights, true
 }
 
 // A network credential without a membership gets its tier, Team status and payer together. Tests replace it.
 var computeApiNetworkBilling = model.ReadComputeNetworkBilling
 
-// Whether networkId is Community's as the compute routes and the compute block's broker judge it (D-CACL-9; owner
-// decision 816): only while model's Community switch is on (NetworkLogLocalSettings.CommunityLocal), and then for a
-// network whose tier is free, a downgrade's grace included, so Pro and Team keep their rules. Tests replace it.
+// Whether the session's person has no sign-in to come back with, which no purchase is made for. Tests replace it.
+var computeApiBuyerIsGuest = controller.ComputeBuyerIsGuest
+
+// Whether networkId's callers are Community's as the compute routes and the compute block's broker judge it
+// (D-CACL-9; owner decision 816): a network that keeps its own storage: Community's, Pro's without a compute plan
+// (§11.13.1), a downgrade's grace included, and a compute plan's whose own devices still hold its log. A Team keeps
+// its rules. Tests replace it.
 var computeApiNetworkCommunity = func(ctx context.Context, networkId server.Id) bool {
-	if !model.GetNetworkLogLocalSettings().CommunityLocal {
-		return false
-	}
-	return model.ReadNetworkTier(ctx, networkId, nil) == model.NetworkTierFree
-}
-
-// Whether a network's log is in a local store and api holds no entry of it, on Pro as on Community (D-TIER-11,
-// D-TEAM-38). A read that fails says no, so the caller waits for the state as before. Tests replace it.
-var computeApiNetworkLogLocal = func(ctx context.Context, networkId server.Id) bool {
-	local, inGrace, err := model.NetworkLogLocal(ctx, networkId)
-	return err == nil && local && !inGrace
-}
-
-// Whether the network has no Pro, plan or Team, whether or not Community keeps its log locally yet
-// (model.NetworkLogLocalSettings): what the plan sheet marks as its plan.
-var computeApiNetworkNoPlan = func(ctx context.Context, networkId server.Id) bool {
-	return model.ReadNetworkTier(ctx, networkId, nil) == model.NetworkTierFree
+	return model.ReadNetworkKeepsOwnStorage(ctx, networkId, nil)
 }
 
 // A refusal the mount answers before the frame: its status, code and retry.
@@ -311,6 +298,9 @@ func (self *computeApiMount) handler(method string, path string) http.HandlerFun
 		if err := clientSession.Auth(r); err != nil {
 			if errors.Is(err, session.ErrAuthUnavailable) {
 				self.writeRefusal(w, &computeApiMountRefusal{status: http.StatusServiceUnavailable, code: computeApiRefusalUnavailable, retryAfter: self.settings.UnavailableRetryAfter})
+			} else if errors.Is(err, session.ErrAgentKeyRouteRefused) {
+				// it signed in, and never calls these routes: every route's answer to it, never 401
+				http.Error(w, session.AgentKeyRouteRefusedMessage, http.StatusForbidden)
 			} else {
 				self.writeRefusal(w, &computeApiMountRefusal{status: http.StatusUnauthorized, code: computeApiRefusalUnauthenticated})
 			}
@@ -329,9 +319,24 @@ func (self *computeApiMount) handler(method string, path string) http.HandlerFun
 			self.writeRefusal(w, refusal)
 			return
 		}
-		if path == "/compute/tiers" && caller.Credential != handler.ComputeApiCredentialAgent {
+		if computeApiPersonReads(method, path) {
+			if refusal := self.ownerDevice(clientSession, caller); refusal != nil {
+				self.writeRefusal(w, refusal)
+				return
+			}
+		}
+		if (path == "/compute/tiers" || path == "/compute/request") && caller.Credential != handler.ComputeApiCredentialAgent {
+			// the plans sheet of ur.io reads and asks with the person's own login
 			caller.WebSignedIn = caller.Credential == handler.ComputeApiCredentialNetwork && !clientSession.ApiKeyAuthenticated && clientSession.ByJwt.ApiKeyId == nil && caller.Role != bridge.MemberRole_MEMBER_ROLE_UNSPECIFIED
-			computeApiTiersCaller(clientSession.Ctx, caller)
+		}
+		if path == "/compute/tiers" {
+			if refusal := self.planCaller(clientSession.Ctx, caller); refusal != nil {
+				self.writeRefusal(w, refusal)
+				return
+			}
+		}
+		if (path == "/compute/checkout" || path == "/compute/paygo") && method == http.MethodPost && caller.MayBuy() {
+			caller.Guest = computeApiBuyerIsGuest(clientSession)
 		}
 		if path == "/compute/credits/crypto" {
 			computeApiBindInvoice(clientSession, caller)
@@ -344,30 +349,166 @@ func (self *computeApiMount) handler(method string, path string) http.HandlerFun
 			self.writeRefusal(w, &computeApiMountRefusal{status: http.StatusBadRequest, code: handler.ComputeApiRefusalBadRequest})
 			return
 		}
+		if path == "/compute/checkout" && method == http.MethodPost && computeApiBuysPlan(body) {
+			if refusal := self.planSaleRefusal(clientSession.Ctx, caller.NetworkId); refusal != nil {
+				self.writeRefusal(w, refusal)
+				return
+			}
+		}
 		answer := route.Serve(clientSession.Ctx, caller, r.URL.Query(), body)
 		computeApiNoteFailure(clientSession.Ctx, route, caller, answer)
+		if path == "/compute/tiers" && answer != nil && answer.Status == http.StatusOK {
+			if refusal := self.planSaleRefusal(clientSession.Ctx, caller.NetworkId); refusal != nil {
+				if refusal.status != http.StatusConflict {
+					self.writeRefusal(w, refusal)
+					return
+				}
+				answer = computeApiPlansNotForSale(answer, refusal.code)
+			} else if stays, err := computeApiPlanStorageStays(clientSession.Ctx, caller.NetworkId); err != nil {
+				glog.Errorf("[compute-api][%s]%s\n", caller.NetworkId, err)
+				self.writeRefusal(w, &computeApiMountRefusal{status: http.StatusServiceUnavailable, code: computeApiRefusalUnavailable, retryAfter: self.settings.UnavailableRetryAfter})
+				return
+			} else if stays {
+				answer = computeApiSheetWith(answer, map[string]any{"storage_stays": true})
+			}
+		}
+		if path == "/compute/balance" && answer != nil && answer.Status == http.StatusOK && r.URL.Query().Get("with") == handler.ComputeBalanceWithPeriod {
+			bundle, err := computeApiStorageBundle(clientSession.Ctx, caller.NetworkId)
+			if err != nil {
+				glog.Errorf("[compute-api][%s]%s\n", caller.NetworkId, err)
+				self.writeRefusal(w, &computeApiMountRefusal{status: http.StatusServiceUnavailable, code: computeApiRefusalUnavailable, retryAfter: self.settings.UnavailableRetryAfter})
+				return
+			}
+			if bundle != nil {
+				answer = computeApiSheetWith(answer, map[string]any{"storage": &computeApiStorageBundleBody{
+					IncludedByteCount: bundle.IncludedByteCount, HeldByteCount: bundle.HeldByteCount, MonthNanoUsd: bundle.MonthNanoUsd,
+				}})
+			}
+		}
 		self.writeAnswer(w, answer)
 	}
 }
 
-// Sets what the plan sheet says of caller's network beside its rights.
-func computeApiTiersCaller(ctx context.Context, caller *handler.ComputeApiCaller) {
-	caller.Team = computeApiNetworkBilling(ctx, caller.NetworkId).Team
-	caller.NoPlan = computeApiNetworkNoPlan(ctx, caller.NetworkId)
+// Whether a checkout's body asks for a compute plan, which brings hosted storage, and not for credits. A body that does
+// not read is the frame's to refuse.
+func computeApiBuysPlan(body []byte) bool {
+	request := struct {
+		Tier json.RawMessage `json:"tier"`
+	}{}
+	if json.Unmarshal(body, &request) != nil {
+		return false
+	}
+	tier := strings.TrimSpace(string(request.Tier))
+	return tier != "" && tier != "0" && tier != "null"
 }
 
-// The setup POST also requires a network login. An Origin header alone
-// never promotes an API key, client or guest to the signed-in payer.
+// Whether a compute plan may be sold to the network (model.NetworkPlanSaleCheck). Tests replace it.
+var computeApiPlanSaleCheck = func(ctx context.Context, networkId server.Id) error {
+	return model.NetworkPlanSaleCheck(ctx, networkId, model.NetworkPlanSaleCompute)
+}
+
+// The refusal of a compute plan's sale, nil where it may be sold: 409 own_storage where model.NetworkPlanSaleCheck
+// refuses it, and 503 where that did not read, so nothing is sold unread.
+func (self *computeApiMount) planSaleRefusal(ctx context.Context, networkId server.Id) *computeApiMountRefusal {
+	err := computeApiPlanSaleCheck(ctx, networkId)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, model.ErrNetworkPlanSaleOwnStorage):
+		return &computeApiMountRefusal{status: http.StatusConflict, code: model.NetworkPlanSaleRefusalOwnStorage}
+	}
+	glog.Errorf("[compute-api][%s]%s\n", networkId, err)
+	return &computeApiMountRefusal{status: http.StatusServiceUnavailable, code: computeApiRefusalUnavailable, retryAfter: self.settings.UnavailableRetryAfter}
+}
+
+// Whether the network's files stay on its own devices when it buys a compute plan (model.NetworkPlanStorageStaysHome).
+// Tests replace it.
+var computeApiPlanStorageStays = model.NetworkPlanStorageStaysHome
+
+// The balance's storage: what the plan includes with us and what of it is used, before any of the balance is. Asked for
+// with the period, and absent where the network has none to use.
+type computeApiStorageBundleBody struct {
+	IncludedByteCount int64 `json:"included_byte_count"`
+	HeldByteCount     int64 `json:"held_byte_count"`
+	MonthNanoUsd      int64 `json:"month_nano_usd"`
+}
+
+// The storage a network's plan includes (model.ReadNetworkStorageBundle). Tests replace it.
+var computeApiStorageBundle = model.ReadNetworkStorageBundle
+
+// The plans' sheet with its sales closed and why, as not_for_sale: an app starts no purchase from it, a store's
+// neither, where the money would be taken before our server is asked. While no plan is sold to anybody the reason stays
+// out, so that nobody moves their files for a plan they still couldn't buy. Credit keeps its own answer, credit_open.
+func computeApiPlansNotForSale(answer *handler.ComputeApiAnswer, code string) *handler.ComputeApiAnswer {
+	sheet := struct {
+		SalesOpen *bool `json:"sales_open"`
+	}{}
+	if json.Unmarshal(answer.Body, &sheet) == nil && sheet.SalesOpen != nil && !*sheet.SalesOpen {
+		return answer
+	}
+	return computeApiSheetWith(answer, map[string]any{"sales_open": false, "not_for_sale": code})
+}
+
+// An answer with fields the frame does not know, in place of its own of the same name.
+func computeApiSheetWith(answer *handler.ComputeApiAnswer, fields map[string]any) *handler.ComputeApiAnswer {
+	internal := &handler.ComputeApiAnswer{Status: http.StatusInternalServerError, Body: []byte(`{"code":"internal","retry_after_ms":0}`)}
+	sheet := map[string]json.RawMessage{}
+	if err := json.Unmarshal(answer.Body, &sheet); err != nil {
+		return internal
+	}
+	for name, value := range fields {
+		encoded, err := json.Marshal(value)
+		if err != nil {
+			return internal
+		}
+		sheet[name] = encoded
+	}
+	body, err := json.Marshal(sheet)
+	if err != nil {
+		return internal
+	}
+	return &handler.ComputeApiAnswer{Status: answer.Status, Body: body}
+}
+
+// Sets what the plans sheet names the caller's network by, its billing tier and whether it is a Team, read afresh.
+// Where they cannot be read the sheet is refused, 503 with a retry, rather than show a person a plan they may not have.
+func (self *computeApiMount) planCaller(ctx context.Context, caller *handler.ComputeApiCaller) *computeApiMountRefusal {
+	read := false
+	server.HandleError(func() {
+		billing := computeApiNetworkBilling(ctx, caller.NetworkId)
+		caller.Team, caller.NetworkTier = billing.Team, string(billing.Tier)
+		read = true
+	})
+	if !read {
+		return &computeApiMountRefusal{status: http.StatusServiceUnavailable, code: computeApiRefusalUnavailable, retryAfter: self.settings.UnavailableRetryAfter}
+	}
+	return nil
+}
+
+// Whether the person's own sign-in reaches pay as you go's setup from here: from
+// ur.io's page, or from an app or ur, which send no Origin at all. A browser
+// sends one with each POST to another site, so any other site's page is refused,
+// and so is one that hides its site (null) or names none. Without an Origin the
+// sign-in must be a full one.
+func (self *computeApiMount) paygoOrigin(client *session.ClientSession, header http.Header) bool {
+	origins := header.Values("Origin")
+	if len(origins) == 0 {
+		return !client.LimitedSignIn()
+	}
+	return len(origins) == 1 && self.settings.PaygoOrigin != "" && origins[0] == self.settings.PaygoOrigin
+}
+
+// The setup POST also requires a network login. Where it came from alone never
+// promotes an API key, client or guest to the signed-in payer.
 func (self *computeApiMount) paygoWebCaller(client *session.ClientSession, caller *handler.ComputeApiCaller, header http.Header) {
 	byJwt := client.ByJwt
-	origins := header.Values("Origin")
-	if len(origins) != 1 || self.settings.PaygoOrigin == "" || origins[0] != self.settings.PaygoOrigin || byJwt == nil ||
+	if byJwt == nil || !self.paygoOrigin(client, header) ||
 		client.ApiKeyAuthenticated || client.UnsignedIdentity || byJwt.ApiKeyId != nil || byJwt.ClientId != nil || byJwt.StrictExp ||
 		byJwt.LagGuest || byJwt.GuestMode || byJwt.UserId == (server.Id{}) || caller.Credential != handler.ComputeApiCredentialNetwork {
 		return
 	}
 	if byJwt.MemberId == nil {
-		if caller.Role != bridge.MemberRole_MEMBER_ROLE_OWNER || (caller.Community || caller.LocalLog) && !caller.CommunityOwnerSignedIn {
+		if caller.Role != bridge.MemberRole_MEMBER_ROLE_OWNER || caller.Community && !caller.CommunityOwnerSignedIn {
 			return
 		}
 		caller.MemberId = &byJwt.UserId
@@ -397,23 +538,13 @@ func (self *computeApiMount) callerOf(clientSession *session.ClientSession) (*ha
 	}
 	sidecarId, bound := computeApiClientSidecar(ctx, networkId, *byJwt.ClientId)
 	if !bound {
-		refusal := &computeApiMountRefusal{status: http.StatusForbidden, code: handler.ComputeApiRefusalCredentialRefused}
-		if refusal.ownerSignIn = computeApiNetworkCommunity(ctx, networkId); !refusal.ownerSignIn {
-			if _, loaded := computeApiVerifiedState(networkId); !loaded {
-				refusal.ownerSignIn = computeApiNetworkLogLocal(ctx, networkId)
-			}
-		}
-		return nil, refusal
+		return nil, &computeApiMountRefusal{status: http.StatusForbidden, code: handler.ComputeApiRefusalCredentialRefused, ownerSignIn: computeApiNetworkCommunity(ctx, networkId)}
 	}
 	if computeApiNetworkCommunity(ctx, networkId) {
 		// Only the active binding is known here. Policy checks run locally on Community.
 		return &handler.ComputeApiCaller{Credential: handler.ComputeApiCredentialSidecar, NetworkId: networkId, SidecarId: &sidecarId, Community: true}, nil
 	}
 	state, loaded := computeApiVerifiedState(networkId)
-	if !loaded && computeApiNetworkLogLocal(ctx, networkId) {
-		// no state will ever load: the network's own devices hold its log, though it is on Pro
-		return &handler.ComputeApiCaller{Credential: handler.ComputeApiCredentialSidecar, NetworkId: networkId, SidecarId: &sidecarId, LocalLog: true}, nil
-	}
 	if !loaded {
 		return nil, &computeApiMountRefusal{status: http.StatusServiceUnavailable, code: computeApiRefusalUnavailable, retryAfter: self.settings.UnavailableRetryAfter}
 	}
@@ -427,20 +558,56 @@ func (self *computeApiMount) callerOf(clientSession *session.ClientSession) (*ha
 	return caller, nil
 }
 
-// The network's own credential as a caller: its membership and that membership's role, an Owner for a personal
+// Whether the personal owner's own sign-in brought the sidecar a client token speaks for. Tests replace it.
+var computeApiOwnerClient = model.ClientOfOwnSignIn
+
+// What a person alone reads of the network's money: its charges, a month's statement with the credits, the spend view.
+func computeApiPersonReads(method string, path string) bool {
+	return method == http.MethodGet && (path == "/compute/charges" || path == "/compute/statement" || path == "/compute/spend")
+}
+
+// Marks the sidecar of a network that keeps its own storage as the owner's own device, where their sign-in brought it.
+// Such a network has one person. A Team that lapsed to its own storage has several, and api can't tell whose device it
+// is, so none is marked there. Where it can't be read the request is refused with a retry, never answered.
+func (self *computeApiMount) ownerDevice(clientSession *session.ClientSession, caller *handler.ComputeApiCaller) *computeApiMountRefusal {
+	if !caller.Community || caller.Credential != handler.ComputeApiCredentialSidecar {
+		return nil
+	}
+	unavailable := &computeApiMountRefusal{status: http.StatusServiceUnavailable, code: computeApiRefusalUnavailable, retryAfter: self.settings.UnavailableRetryAfter}
+	read := false
+	billing := model.ComputeNetworkBilling{}
+	server.HandleError(func() {
+		billing = computeApiNetworkBilling(clientSession.Ctx, caller.NetworkId)
+		read = true
+	})
+	if !read {
+		return unavailable
+	}
+	if !billing.Community || billing.Team || billing.OwnerId == nil {
+		return nil
+	}
+	own, err := computeApiOwnerClient(clientSession.Ctx, clientSession.ByJwt, *billing.OwnerId)
+	if err != nil {
+		glog.Errorf("[compute-api][%s]%s\n", caller.NetworkId, err)
+		return unavailable
+	}
+	caller.CommunityOwnerDevice = own
+	return nil
+}
+
+// The network's own credential as a caller: its membership and that membership's role and rights, an Owner for a personal
 // network's own credential, which names none; a role that cannot be read leaves none, which every right refuses. On
-// Community, and on a Pro network whose log is on its own devices (the owner, 2026-12-22: "Same rules as Community"), it
-// carries the network's mark, and a personal network's own names the network's owner as its member (D-CACL-9), none
+// Community, and on any other network that keeps its own storage (the owner, 2026-12-22: "Same rules as Community"), it
+// carries Community's mark, and a personal network's own names the network's owner as its member (D-CACL-9), none
 // where the owner does not read, which the routes that need a payer refuse.
 func (self *computeApiMount) networkCaller(ctx context.Context, byJwt *session.ByJwt, signedIn bool) *handler.ComputeApiCaller {
-	caller := &handler.ComputeApiCaller{Credential: handler.ComputeApiCredentialNetwork, NetworkId: byJwt.NetworkId}
+	caller := &handler.ComputeApiCaller{Credential: handler.ComputeApiCredentialNetwork, NetworkId: byJwt.NetworkId, ApiKey: !signedIn || byJwt.ApiKeyId != nil}
 	if byJwt.MemberId == nil {
 		billing := computeApiNetworkBilling(ctx, byJwt.NetworkId)
 		caller.Community = billing.Community
-		caller.LocalLog = billing.LogLocal && !billing.Community
 		if !billing.Team {
 			caller.Role = bridge.MemberRole_MEMBER_ROLE_OWNER
-			if (billing.Community || billing.LogLocal) && billing.OwnerId != nil {
+			if billing.Community && billing.OwnerId != nil {
 				caller.MemberId = billing.OwnerId
 				caller.CommunityOwnerSignedIn = signedIn && byJwt.ApiKeyId == nil && byJwt.UserId == *billing.OwnerId
 			}
@@ -450,8 +617,8 @@ func (self *computeApiMount) networkCaller(ctx context.Context, byJwt *session.B
 	caller.Community = computeApiNetworkCommunity(ctx, byJwt.NetworkId)
 	memberId := *byJwt.MemberId
 	caller.MemberId = &memberId
-	if role, ok := computeApiMemberRole(ctx, byJwt.NetworkId, memberId); ok {
-		caller.Role = role
+	if role, rights, ok := computeApiMemberAccess(ctx, byJwt.NetworkId, memberId); ok {
+		caller.Role, caller.Rights = role, rights
 	}
 	return caller
 }

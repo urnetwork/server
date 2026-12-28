@@ -204,6 +204,8 @@ func TestComputeHostReadsNoVaultInTests(t *testing.T) {
 		Clock:       clock,
 		GroupLinked: func(group computeservice.ComputeMigrationGroup) bool { return true },
 		SecretFile:  func(name string) ([]byte, error) { return []byte("throwaway " + name), nil },
+		// a block given none reads its file (TestComputeBlockSecondRedis)
+		AdmissionsRedis: sidecartest.NewFakeRedis(t.Context(), clock, nil, nil, nil),
 	})
 	computeHost, ok := engine.(*Host)
 	if !ok {

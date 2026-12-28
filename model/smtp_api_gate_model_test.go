@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sidecar"
 	sidecarprotocol "github.com/urnetwork/sidecar/protocol"
@@ -35,11 +36,14 @@ func (self *testSmtpGateView) Genesis() *bridge.Genesis {
 	return self.genesis
 }
 
-// A network Postgres holds, created now.
+// A network Postgres holds, created now, its log at api.
 func testSmtpGateNetwork(t testing.TB, ctx context.Context) server.Id {
 	t.Helper()
 	networkId := server.NewId()
 	Testing_CreateNetwork(ctx, networkId, "smtpgate"+strings.ReplaceAll(networkId.String(), "-", "")[:12], server.NewId())
+	server.Tx(ctx, func(tx server.PgTx) {
+		holdNetworkLogInTx(ctx, tx, networkId, server.NowUtc())
+	})
 	return networkId
 }
 
@@ -183,15 +187,15 @@ func TestSmtpApiGateReportsReadIsTheMailKeyReposReaders(t *testing.T) {
 		if err := states.Install(sidecar.Id(team), teamRows, teamView); err != nil {
 			t.Fatal(err)
 		}
-		if allowed, err := gate.MayReadReports(ctx, team, reader, now); !allowed || err != nil {
+		if allowed, _, err := gate.MayReadReports(ctx, team, reader, now); !allowed || err != nil {
 			t.Fatalf("the admin inbox's reader: %t, %v", allowed, err)
 		}
-		if allowed, err := gate.MayReadReports(ctx, team, outsider, now); allowed || err != nil {
+		if allowed, _, err := gate.MayReadReports(ctx, team, outsider, now); allowed || err != nil {
 			t.Fatalf("a group inbox's reader: %t, %v", allowed, err)
 		}
 		// a suspension never reaches the network's own reports
 		testSmtpGateSuspend(t, ctx, team)
-		if allowed, err := gate.MayReadReports(ctx, team, reader, now); !allowed || err != nil {
+		if allowed, _, err := gate.MayReadReports(ctx, team, reader, now); !allowed || err != nil {
 			t.Fatalf("the reader of a suspended network: %t, %v", allowed, err)
 		}
 		// a Team whose rows name no admin inbox gives no one the copies
@@ -200,7 +204,7 @@ func TestSmtpApiGateReportsReadIsTheMailKeyReposReaders(t *testing.T) {
 		if err := states.Install(sidecar.Id(team), teamRows, teamView); err != nil {
 			t.Fatal(err)
 		}
-		if allowed, err := gate.MayReadReports(ctx, team, outsider, now); allowed || err != nil {
+		if allowed, _, err := gate.MayReadReports(ctx, team, outsider, now); allowed || err != nil {
 			t.Fatalf("a Team with no admin inbox: %t, %v", allowed, err)
 		}
 
@@ -218,33 +222,86 @@ func TestSmtpApiGateReportsReadIsTheMailKeyReposReaders(t *testing.T) {
 		if err := states.Install(sidecar.Id(personal), personalRows, personalView); err != nil {
 			t.Fatal(err)
 		}
-		if allowed, err := gate.MayReadReports(ctx, personal, ownerDevice, now); !allowed || err != nil {
+		if allowed, _, err := gate.MayReadReports(ctx, personal, ownerDevice, now); !allowed || err != nil {
 			t.Fatalf("the Owner's consented device: %t, %v", allowed, err)
 		}
 		// the Owner's device with no consent deposits there and reads nothing
-		if allowed, err := gate.MayReadReports(ctx, personal, unconsented, now); allowed || err != nil {
+		if allowed, _, err := gate.MayReadReports(ctx, personal, unconsented, now); allowed || err != nil {
 			t.Fatalf("the Owner's unconsented device: %t, %v", allowed, err)
 		}
 
 		// a network the cache has not loaded answers unavailable and asks for its load
 		unloaded := testSmtpGateNetwork(t, ctx)
-		if allowed, err := gate.MayReadReports(ctx, unloaded, reader, now); allowed || !errors.Is(err, ErrSmtpApiUnavailable) {
+		if allowed, _, err := gate.MayReadReports(ctx, unloaded, reader, now); allowed || !errors.Is(err, ErrSmtpApiUnavailable) {
 			t.Fatalf("an unloaded network: %t, %v", allowed, err)
 		}
 		if !slices.Contains(states.ChangedNetworks(), sidecar.Id(unloaded)) {
 			t.Fatal("an unloaded network was not asked for")
 		}
-		if allowed, err := SmtpApiGateOf(nil).MayReadReports(ctx, team, reader, now); allowed || !errors.Is(err, ErrSmtpApiUnavailable) {
+		if allowed, _, err := SmtpApiGateOf(nil).MayReadReports(ctx, team, reader, now); allowed || !errors.Is(err, ErrSmtpApiUnavailable) {
 			t.Fatalf("no gate cache: %t, %v", allowed, err)
 		}
 	})
 }
 
-// A Community network has no rows at api, so both checks answer its clients on membership, in a downgrade's grace too,
-// and a suspension still holds its mail.
+// The three checks over api's own gate cache and its store, which holds a log of none of these networks. On a network
+// that keeps its own storage any sidecar may send, burn and read the reports' fields, never their sealed copies, and
+// the standing still holds what it sends; a sidecar of a hosted network waits for its log. Where the log is that does
+// not read is unavailable.
+func TestSmtpApiGateWhereTheLogIsAtHome(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		defer testingSetTeamProConfig()()
+		clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+		settings := sidecar.DefaultAclGateSettings()
+		settings.PollInterval = 0
+		settings.Log = sidecar.NewNoopLogger()
+		source := sidecar.NewAclGateDirectSource(sidecartest.NewFakeRedis(ctx, clock, nil, nil, nil), sidecartest.NewFakeBlobs(clock, nil, nil, nil), settings)
+		cache := sidecar.NewAclGateCache(ctx, source, clock, settings)
+		defer cache.Close()
+		gate := SmtpApiGateOf(cache)
+		var genesisErr error
+		defer Testing_SetNetworkLogHasGenesis(func(context.Context, server.Id) (bool, error) {
+			return genesisErr == nil, genesisErr
+		})()
+		testingOwnStorageFourPlans(t, ctx, func(plan *testingOwnStoragePlan, networkId server.Id) {
+			sidecarId, now := server.NewId(), server.NowUtc()
+			require := func(when string, wantWrite bool, wantRead bool, wantErr bool) {
+				t.Helper()
+				may := map[string]func(context.Context, server.Id, server.Id, time.Time) (bool, error){
+					"send": gate.MaySendMail,
+					"burn": gate.(MailBurnedGate).MayBurnMailAddress,
+				}
+				for name, check := range may {
+					if allowed, err := check(ctx, networkId, sidecarId, now); allowed != wantWrite || errors.Is(err, ErrSmtpApiUnavailable) != wantErr || (err != nil) != wantErr {
+						t.Errorf("%s, %s: %s answered %t, %v", plan.name, when, name, allowed, err)
+					}
+				}
+				if allowed, sealed, err := gate.MayReadReports(ctx, networkId, sidecarId, now); allowed != wantRead || sealed || (err != nil) != wantErr {
+					t.Errorf("%s, %s: the reports answered %t, sealed copies %t, %v", plan.name, when, allowed, sealed, err)
+				}
+			}
+			if !plan.own {
+				require("its log not read", false, false, true)
+				genesisErr = errors.New("the store did not read")
+				require("a store that does not read", false, false, true)
+				genesisErr = nil
+				return
+			}
+			require("its log at home", true, true, false)
+			if allowed, err := gate.MaySendMail(ctx, networkId, server.Id{}, now); allowed || err != nil {
+				t.Errorf("%s: no sidecar answered %t, %v", plan.name, allowed, err)
+			}
+			testSmtpGateSuspend(t, ctx, networkId)
+			require("suspended", false, true, false)
+		})
+	})
+}
+
+// A Community network has no rows at api, so both checks answer its clients on membership, in a downgrade's grace too
+// once the person moved the log home, and a suspension still holds its mail.
 func TestSmtpApiGateAnswersACommunityNetworkOnMembership(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true})()
 		ctx := context.Background()
 		now := server.NowUtc()
 		networkId, sidecarId := testSmtpGateNetwork(t, ctx), server.NewId()
@@ -254,8 +311,8 @@ func TestSmtpApiGateAnswersACommunityNetworkOnMembership(t *testing.T) {
 			if allowed, err := gate.MaySendMail(ctx, networkId, sidecarId, now); !allowed || err != nil {
 				t.Fatalf("mail_send %s: %t, %v", when, allowed, err)
 			}
-			if allowed, err := gate.MayReadReports(ctx, networkId, sidecarId, now); !allowed || err != nil {
-				t.Fatalf("the reports %s: %t, %v", when, allowed, err)
+			if allowed, sealed, err := gate.MayReadReports(ctx, networkId, sidecarId, now); !allowed || sealed || err != nil {
+				t.Fatalf("the reports %s: %t, sealed copies %t, %v", when, allowed, sealed, err)
 			}
 		}
 		requireBoth("with no log at api")
@@ -267,6 +324,9 @@ func TestSmtpApiGateAnswersACommunityNetworkOnMembership(t *testing.T) {
 		if _, err := AdvanceNetworkAclHead(ctx, networkId, 3, chain[:], false); err != nil {
 			t.Fatal(err)
 		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			Testing_SetNetworkLogMovedInTx(ctx, tx, networkId, now)
+		})
 		if err := states.Install(sidecar.Id(networkId), &sidecarprotocol.AclRows{HasDocument: true}, sidecartest.NewFakeAclView()); err != nil {
 			t.Fatal(err)
 		}

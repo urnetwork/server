@@ -106,7 +106,7 @@ func TestE2eUserMerge16(t *testing.T) {
 	mate := &merge16Mate{}
 	settings := newUserEncSettings("merge16")
 	settings.ConfigureWorld = closing.join
-	settings.Timeout, settings.Person, settings.SignsAgents = 9*time.Minute, mate.open, true
+	settings.Timeout, settings.Person = 9*time.Minute, mate.open
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const (
 			name    = "studio"

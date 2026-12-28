@@ -91,13 +91,11 @@ func runTierIndexer(t *testing.T, days, burst, hours int, between func(t testing
 		local.ClientsPerNetwork = settings.ClientsPerNetwork
 		local.Hosts.CaseTimeout = settings.CaseTimeout
 		local.T3 = sidecart3.DefaultT3WorldSettings()
-		local.SidecarYamlLines = append(local.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		world := NewWorld(t, local)
 		defer world.Close()
 		ctx, cancel := context.WithTimeout(t.Context(), settings.CaseTimeout)
 		defer cancel()
-		// Buy hosted storage before the owner anchors its log. Community bootstrap
-		// would require an island store, which this paid network does not use.
+		// Pro before the owner anchors its log, which our servers hold (T3Network.HoldLog).
 		account, err := world.T3().AddNetwork(ctx, "acme")
 		if err != nil {
 			t.Fatal(err)
@@ -309,9 +307,6 @@ func seedTierIndexer(ctx context.Context, t testing.TB, mail *mailNetwork, days 
 	writer, err := mail.Reader.EvsClient()
 	if err != nil {
 		t.Fatal(err)
-	}
-	if !writer.Format2Admitted() {
-		t.Fatal("indexing requires the verified writer's format-2 admission")
 	}
 	end := time.Now().UTC().Truncate(24 * time.Hour).Add(-90 * 24 * time.Hour)
 	start := end.Add(-time.Duration(days) * 24 * time.Hour)

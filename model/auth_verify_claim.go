@@ -266,6 +266,7 @@ func takeOverAccountInTx(
 		oweSecurityApiKeyNoticeInTx(ctx, tx, networkId, newSecurityApiKeyChange(ctx, SecurityApiKeyDeleted, apiKey.name, &apiKey.createTime))
 		deletedApiKeyIds = append(deletedApiKeyIds, apiKey.apiKeyId)
 	}
+	endDeletedAgentKeysInTx(ctx, tx, networkId, deletedApiKeyIds)
 
 	// every other sign-in method
 	watch := watchSignInMethodsInTx(ctx, tx, userId)

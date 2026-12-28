@@ -123,6 +123,19 @@ func TestGammaSignerSignsUnderEachKeyOfTheVault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// no log of the signer, by any verb, shows a seed
+	saygmSeed, err := hex.DecodeString(fixture.saygmSeed[2:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s"} {
+		text := fmt.Sprintf(verb, signer)
+		for _, part := range []string{gammaTestSr25519Seed[2:14], fixture.saygmSeed[2:14], strings.Trim(fmt.Sprint(saygmSeed[:6]), "[]")} {
+			if strings.Contains(strings.ToLower(text), part) {
+				t.Fatalf("%s of the signer shows a seed", verb)
+			}
+		}
+	}
 	engy, saygm := computeservice.ComputeProviderIdEngy, computeservice.ComputeProviderIdSaygm
 	hotkey, err := signer.Hotkey(engy)
 	if err != nil || hotkey.Ss58 != gammaTestSr25519Hotkey || hotkey.Scheme != computeservice.ComputeBtauthSchemeSr25519 {
@@ -163,14 +176,16 @@ func TestGammaSignerLeavesOutAKeyThatDoesNotCheck(t *testing.T) {
 	other := newGammaSignerFixture(t)
 	saygm := "  saygm: {scheme: ed25519, seed: " + strconv.Quote(fixture.saygmSeed) + "}\n"
 	for name, engy := range map[string]string{
-		"another key":         "  engy: {scheme: ed25519, seed: " + strconv.Quote(other.saygmSeed) + "}\n",
-		"another scheme":      "  engy: {scheme: ed25519, seed: " + strconv.Quote(gammaTestSr25519Seed) + "}\n",
-		"an unknown scheme":   "  engy: {scheme: hashed, seed: " + strconv.Quote(gammaTestSr25519Seed) + "}\n",
-		"a short seed":        "  engy: {scheme: sr25519, seed: " + strconv.Quote(gammaTestSr25519Seed[:64]) + "}\n",
-		"a seed with no 0x":   "  engy: {scheme: sr25519, seed: " + strconv.Quote(gammaTestSr25519Seed[2:]) + "}\n",
-		"an empty entry":      "  engy:\n",
-		"an unknown name":     "  nobody: {scheme: sr25519, seed: " + strconv.Quote(gammaTestSr25519Seed) + "}\n",
-		"a provider unlisted": "  chutes: {scheme: sr25519, seed: " + strconv.Quote(gammaTestSr25519Seed) + "}\n",
+		"another key":           "  engy: {scheme: ed25519, seed: " + strconv.Quote(other.saygmSeed) + "}\n",
+		"another scheme":        "  engy: {scheme: ed25519, seed: " + strconv.Quote(gammaTestSr25519Seed) + "}\n",
+		"an unknown scheme":     "  engy: {scheme: hashed, seed: " + strconv.Quote(gammaTestSr25519Seed) + "}\n",
+		"a short seed":          "  engy: {scheme: sr25519, seed: " + strconv.Quote(gammaTestSr25519Seed[:64]) + "}\n",
+		"a seed with no 0x":     "  engy: {scheme: sr25519, seed: " + strconv.Quote(gammaTestSr25519Seed[2:]) + "}\n",
+		"an empty entry":        "  engy:\n",
+		"no seed":               "  engy: {scheme: sr25519}\n",
+		"a seed that is no hex": "  engy: {scheme: sr25519, seed: " + strconv.Quote(gammaTestSr25519Seed[:65]+"g") + "}\n",
+		"an unknown name":       "  nobody: {scheme: sr25519, seed: " + strconv.Quote(gammaTestSr25519Seed) + "}\n",
+		"a provider unlisted":   "  chutes: {scheme: sr25519, seed: " + strconv.Quote(gammaTestSr25519Seed) + "}\n",
 	} {
 		fixture.keyFile = "providers:\n" + engy + saygm
 		signer, err := NewGammaSigner(fixture.args())
@@ -188,6 +203,8 @@ func TestGammaSignerLeavesOutAKeyThatDoesNotCheck(t *testing.T) {
 	for name, file := range map[string]string{
 		"no yaml":          "providers: [" + gammaTestSr25519Seed,
 		"an unknown field": "providers:\n  engy: {scheme: sr25519, seed: \"" + gammaTestSr25519Seed + "\", note: x}\n",
+		"a bare seed":      gammaTestSr25519Seed,
+		"a seed for a map": "providers:\n  engy: " + strconv.Quote(gammaTestSr25519Seed) + "\n",
 		"past its size":    "providers:\n" + saygm + strings.Repeat("#", DefaultGammaSignerSettings().FileMaxByteCount),
 	} {
 		fixture.keyFile = file
@@ -257,13 +274,13 @@ func TestComputeBlockSignsForTaskworkerFromItsVault(t *testing.T) {
 		t.Fatalf("taskworker's reading of K_P: %+v, %v", hotkey, err)
 	}
 	lookup := fixture.message(engy, "sr25519", http.MethodGet, "/v1/usage?nonce=1700000000000000000", nil)
-	signature, err := taskworker.SignBtauth(t.Context(), engy, lookup)
+	signature, err := taskworker.SignBtauth(t.Context(), engy, lookup, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	requireSr25519(t, hotkey.PublicKey, lookup, signature)
 	call := fixture.message(engy, "sr25519", http.MethodPost, gammaTestCallPath, []byte("a call"))
-	if _, err := taskworker.SignBtauth(t.Context(), engy, call); !errors.Is(err, computesign.ErrRefused) {
+	if _, err := taskworker.SignBtauth(t.Context(), engy, call, nil); !errors.Is(err, computesign.ErrRefused) {
 		t.Fatalf("taskworker had a direct call signed: %v", err)
 	}
 	if _, err := client(host, otherBearer).Hotkey(engy); !errors.Is(err, computesign.ErrRefused) {

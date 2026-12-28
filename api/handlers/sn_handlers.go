@@ -588,7 +588,8 @@ func SnHeadBinding(w http.ResponseWriter, r *http.Request) {
 // asked to do, which is almost always nothing. Client tokens only: a device asks for
 // its own work.
 func SnFleetDevice(w http.ResponseWriter, r *http.Request) {
-	args := &controller.SnFleetDeviceArgs{NeedConsent: r.URL.Query().Get("need_consent") == "1"}
+	query := r.URL.Query()
+	args := &controller.SnFleetDeviceArgs{NeedConsent: query.Get("need_consent") == "1", Coldkey: query.Get("coldkey"), Hotkey: query.Get("hotkey")}
 	impl := func(clientSession *session.ClientSession) (*controller.SnFleetDeviceResult, error) {
 		return controller.GetSnFleetDevice(args, clientSession)
 	}

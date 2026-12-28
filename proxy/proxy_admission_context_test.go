@@ -14,6 +14,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	proxylib "github.com/urnetwork/proxy"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -188,4 +190,68 @@ func TestSocksConnectBudgetIncludesDeviceCreation(t *testing.T) {
 		}
 		releaseBuild()
 	})
+}
+
+// A request that ran out of time while a check waited raises its deadline out
+// of the check's reads: the caller check, the plan check and the pinned
+// provider check each count it and return it, without the unexpected-error
+// report that filled the log with a stack for each waiting request. A read that
+// fails otherwise after the deadline is no deadline.
+func TestProxyChecksCountARequestsEndedDeadline(t *testing.T) {
+	configureHttpBudgetTest(t)
+	recovered := func() float64 {
+		return proxyMetricValue(t, gatherProxyMetricFamilies(t, prometheus.DefaultGatherer), "urnetwork_request_deadlines_recovered_total", nil)
+	}
+	manager := newHttpConnectTestManager(t)
+	pinnedId := server.NewId()
+	exitClientId := server.NewId()
+	manager.lockCache.put(pinnedId, proxyLockEntry{found: true, pinnedExitClientId: &exitClientId, expiry: time.Now().Add(time.Hour)}, time.Now())
+	ended, cancel := context.WithDeadline(manager.ctx, time.Unix(0, 0))
+	defer cancel()
+	callerAddr := netip.MustParseAddr("192.0.2.1")
+	for _, c := range []struct {
+		name    string
+		failure error
+		counted float64
+	}{
+		{"the deadline", fmt.Errorf("synthetic read: %w", context.DeadlineExceeded), 1},
+		{"another failure", errors.New("synthetic read failure"), 0},
+	} {
+		// a check reads the context before it starts; the deadline ends in the read
+		reading := &endingDeadlineTestContext{Context: ended}
+		raise := func() {
+			reading.ended.Store(true)
+			server.Raise(c.failure)
+		}
+		manager.proxyDeviceConfigReader = func(context.Context, server.Id) *model.ProxyDeviceConfig { raise(); return nil }
+		manager.proxyFeatureReader = func(context.Context, server.Id, string) bool { raise(); return false }
+		manager.pinnedExitOfflineReader = func(context.Context, server.Id) (bool, error) { raise(); return false, nil }
+		for name, check := range map[string]func() error{
+			"caller":          func() error { return manager.checkCallerWithContext(reading, server.NewId(), callerAddr) },
+			"plan":            func() error { return manager.checkFeature(reading, server.NewId(), model.FeatureSocksProxy) },
+			"pinned provider": func() error { return manager.checkPinnedExit(reading, pinnedId) },
+		} {
+			reading.ended.Store(false)
+			before := recovered()
+			if err := check(); !errors.Is(err, context.DeadlineExceeded) {
+				t.Errorf("%s: the %s check returned %v, want the request's deadline", c.name, name, err)
+			}
+			if got := recovered() - before; got != c.counted {
+				t.Errorf("%s: the %s check counted %v ended deadlines, want %v", c.name, name, got, c.counted)
+			}
+		}
+	}
+}
+
+// A context whose deadline ends when the test says so.
+type endingDeadlineTestContext struct {
+	context.Context
+	ended atomic.Bool
+}
+
+func (self *endingDeadlineTestContext) Err() error {
+	if self.ended.Load() {
+		return context.DeadlineExceeded
+	}
+	return nil
 }

@@ -156,7 +156,7 @@ func TestE2eUserStart4RefusedBeforeItHears(t *testing.T) {
 		// whoever has the phone now can sign it out, which alone takes its keys, though api takes its credential no more
 		review := reviewUserDecSignOut(ctx, t, phone.app)
 		if result := userDecAnswer(ctx, t, "the removed phone's sign-out", func(callback sdk.SidecarResultCallback) {
-			phone.app.SignOutDevice(review.Review, callback)
+			phone.app.SignOutDevice(review.Review, false, callback)
 		}); !result.Ok {
 			t.Errorf("the removed phone's sign-out answered %+v", result)
 		}

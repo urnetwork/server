@@ -9,12 +9,14 @@ import (
 	"time"
 
 	"github.com/docopt/docopt-go"
+	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/glog"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/core"
 	"github.com/urnetwork/server/edgeplacement"
+	"github.com/urnetwork/server/internal/loopbackpprof"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/proxy"
 	"github.com/urnetwork/server/sidecarhost"
@@ -75,6 +77,18 @@ func newProxyDeviceManagerSettings(
 // a hosted window's connection to its own edge never leaves the host. The
 // devices are pinned to h1, which the local preference requires. A proxy on a
 // host that is no edge has nothing to prefer and places as before.
+// The process's loopback pprof listener (internal/loopbackpprof), publishing
+// its port in the registry the stats push gathers; nil when PROXY_PPROF=0
+// turns it off or it cannot bind, which never stops the proxy from serving.
+func startProxyLoopbackPprof() *loopbackpprof.Listener {
+	pprofListener, err := loopbackpprof.NewFromEnv(loopbackpprof.Proxy, loopbackpprof.DefaultSettings(), prometheus.DefaultRegisterer)
+	if err != nil {
+		// Optional diagnostics must not gate serving.
+		glog.Errorf("[proxy]loopback pprof unavailable (%s); continuing primary startup\n", err)
+	}
+	return pprofListener
+}
+
 func newProxyEdgePlacementSettings(localHost string) *edgeplacement.EdgePlacementSettings {
 	placementSettings := edgeplacement.DefaultEdgePlacementSettings()
 	placementSettings.LocalHost = localHost
@@ -91,6 +105,9 @@ func main() {
 	// logs.DocoptHelp for docopt's own. See server.ScrubCommandLogs.
 	logs := server.ScrubCommandLogs()
 	defer logs.Flush()
+	// no verbose level outside local development: a debug raise would log
+	// destinations and session pairs (server.RefuseTrafficVerbosity)
+	logs.RefuseTrafficVerbosity()
 
 	usage := `BringYour proxy server.
 
@@ -113,10 +130,22 @@ Options:
 	// (proxy_sizing.yml), before the process builds its working set; other
 	// hosts keep the service's GOMEMLIMIT
 	proxy.ApplyHostGoMemoryLimit()
+	// GOGC 300 where that limit is at least 16 GiB (the lb edges), the
+	// runtime's elsewhere (the proxy hosts); the limit stays the guard
+	proxy.ApplyHostGcPercent()
+	// the api's 256 MiB score page cache at that same limit, the model's 64
+	// MiB elsewhere
+	proxy.ApplyHostScorePageCache()
 
 	// the PgBouncer instances directly on the blocks the rollout lists, nginx's
 	// single port on the rest (server db_pgbouncer_path_rollout.go)
 	server.SetServicePgBouncerPath("proxy")
+
+	// the loopback pprof listener, off with PROXY_PPROF=0: up before
+	// readiness, so a stuck start can be profiled, and serving until the
+	// process exits
+	pprofListener := startProxyLoopbackPprof()
+	defer pprofListener.Close()
 
 	settings := proxy.DefaultProxySettings()
 	configureProxyControlFamily()

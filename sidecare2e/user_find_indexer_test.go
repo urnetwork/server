@@ -641,14 +641,6 @@ func (self *userFind2Journey) searchAcme(ctx context.Context, t testing.TB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := waitUserFind(ctx, t, func() error {
-		if admitted, known := evs.Format2Gate(); !admitted || !known {
-			return fmt.Errorf("acme's store was not seen to take format 2, which an index needs: admitted %t, known %t", admitted, known)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
 	oldText := userFindOldTitle + ", says " + self.privacy.Canary("acme note") + ".\n"
 	old, _ := writeUserFindArchive(ctx, t, desktop.Sidecar(), evs, repo.RepoId(), oldText, "Orchard rows planted in spring.\n")
 

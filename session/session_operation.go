@@ -47,6 +47,12 @@ type RevokeSessionArgs struct {
 }
 type RevokeOtherSessionsArgs struct {
 	OperationId server.Id `json:"operation_id"`
+	// The session of the caller's own device, where that is another one than the
+	// caller's: a desktop app keeps no sign-in on disk, so its device works by the
+	// client of an earlier sign-in, and the app asks for a new one for the
+	// account's pages (sidecar D-SDK-11, owner decision 1304). It is kept beside
+	// the caller's.
+	DeviceSessionId *server.Id `json:"device_session_id,omitempty"`
 }
 
 type storedSessionOperation struct {
@@ -182,7 +188,7 @@ func EnforceSessionOperation(ctx context.Context, networkId, operationId server.
 			return err
 		}
 		if receipt == nil {
-			if op.Action != "reset" && op.Action != "delete" {
+			if op.Action != "reset" && op.Action != "delete" && op.Action != sessionActionRemoval {
 				var epoch time.Time
 				err = tx.QueryRow(ctx, `SELECT u.credential_change_time FROM network_user u JOIN network n ON n.admin_user_id=u.user_id WHERE n.network_id=$1 AND u.user_id=$2`, networkId, op.Actor.UserId).Scan(&epoch)
 				if errors.Is(err, pgx.ErrNoRows) || err == nil && !epoch.Equal(op.Epoch) {
@@ -232,7 +238,7 @@ func EnforceSessionOperation(ctx context.Context, networkId, operationId server.
 		}
 		// only now can a recheck read the refusal (session_revocation_event.go)
 		announceSessionRevocation(ctx, networkId)
-		receipt.SessionId = op.Target
+		receipt.SessionId = sessionOperationTarget(op.Action, op.Target)
 		receipt.KeptSessionId = op.Keep
 		receipt.State = "enforced"
 		result = receipt
@@ -276,12 +282,27 @@ func RevokeOtherNetworkSessions(args *RevokeOtherSessionsArgs, clientSession *Cl
 		}
 		return nil, sessionError("session_upgrade_required")
 	}
-	if err := prepareSessionOperation(clientSession, args.OperationId, "others", nil, clientSession.ByJwt.SessionId); err != nil {
+	// kept as the operation's target, which "others" has no other use for
+	deviceSessionId := args.DeviceSessionId
+	if deviceSessionId != nil && (*deviceSessionId == (server.Id{}) || *deviceSessionId == *clientSession.ByJwt.SessionId) {
+		deviceSessionId = nil
+	}
+	if err := prepareSessionOperation(clientSession, args.OperationId, "others", deviceSessionId, clientSession.ByJwt.SessionId); err != nil {
 		return nil, sessionOperationApiError(args.OperationId, err)
 	}
 	result, err := EnforceSessionOperation(clientSession.Ctx, clientSession.ByJwt.NetworkId, args.OperationId)
 	return result, sessionOperationApiError(args.OperationId, err)
 }
+
+// The session an operation of action ends, as its answer names it: the target
+// of "others" is one it keeps (RevokeOtherSessionsArgs.DeviceSessionId).
+func sessionOperationTarget(action string, target *server.Id) *server.Id {
+	if action == "others" {
+		return nil
+	}
+	return target
+}
+
 func GetSessionOperation(clientSession *ClientSession, operationId server.Id) (result *SessionOperationResult, err error) {
 	if clientSession.ByJwt.ClientId != nil {
 		return nil, sessionError("network_credential_required")
@@ -308,7 +329,7 @@ func GetSessionOperation(clientSession *ClientSession, operationId server.Id) (r
 					return err
 				}
 				announceSessionRevocation(clientSession.Ctx, clientSession.ByJwt.NetworkId)
-				receipt.SessionId = op.Target
+				receipt.SessionId = sessionOperationTarget(op.Action, op.Target)
 				receipt.KeptSessionId = op.Keep
 				receipt.State = "enforced"
 				result = receipt
@@ -376,6 +397,25 @@ func JournalSessionRetirementInTx(ctx context.Context, tx server.PgTx, networkId
 		return sessionError("invalid_request")
 	}
 	_, err := tx.Exec(ctx, `INSERT INTO network_session_operation(network_id,operation_id,action,fingerprint,actor,credential_epoch,status,quota_reserved,create_time,update_time,retain_until) VALUES($1,$2,$3,$3,'{}',$4,'prepared',false,$4,$4,$5) ON CONFLICT(network_id,operation_id) DO NOTHING`, networkId, operationId, action, cutoff, cutoff.Add(24*time.Hour))
+	return err
+}
+
+// The action of a session that ends with its device (JournalSessionRemovalInTx).
+const sessionActionRemoval = "removal"
+
+// Journals, in the transaction that removes a device, the end of the session
+// that its sign-in began: sessionId alone, as a "single" one ends its target,
+// but on the authority of that transaction and so with no actor to ask again
+// and none of a person's daily sign-outs spent. From its commit every check
+// that reads the journal holds the session unanswered, and
+// EnforceSessionOperation after the commit, or recovery where the process is
+// gone, ends it for as long as any credential of it could be accepted.
+func JournalSessionRemovalInTx(ctx context.Context, tx server.PgTx, networkId, operationId, sessionId server.Id) error {
+	if operationId == (server.Id{}) || sessionId == (server.Id{}) {
+		return sessionError("invalid_request")
+	}
+	now := server.NowUtc()
+	_, err := tx.Exec(ctx, `INSERT INTO network_session_operation(network_id,operation_id,action,fingerprint,actor,credential_epoch,target_session_id,status,quota_reserved,create_time,update_time,retain_until) VALUES($1,$2,$3,$3,'{}',$4,$5,'prepared',false,$4,$4,$6) ON CONFLICT(network_id,operation_id) DO NOTHING`, networkId, operationId, sessionActionRemoval, now, sessionId, now.Add(24*time.Hour))
 	return err
 }
 

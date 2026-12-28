@@ -208,7 +208,6 @@ func openSitePageFiles(t testing.TB, configure ...func(settings *WorldSettings))
 		self.vaultId = read.VaultId
 		return true, nil
 	})
-	awaitPassiveVaultT3(t, ctx, "the phone's format-2 admission", func(context.Context) (bool, error) { return core.EvsClient().Format2Admitted(), nil })
 	self.reader = userBot4Record(t, core)
 	self.openPage(ctx, t, pageSettings)
 

@@ -9754,8 +9754,8 @@ var migrations = append([]any{
 	// 796: retain run-once requests that commit after an execution was claimed.
 	newSqlMigration(taskRunOnceGenerationSchemaSql),
 	// 797: the Embed plan's per-network top-level client limit
-	// (model/network_client_limit_model.go, EMBED1.md). An absent row is the
-	// default LimitTopLevelClientIdsPerNetwork; ops sets a row for a network on
+	// (model/network_client_limit_model.go, EMBED1.md). An absent row is no
+	// limit (owner decision 1530; the default was 100 before it); ops sets a row for a network on
 	// an Embed plan with `bringyourctl network client-limit`. Only the
 	// AuthNetworkClient create cap reads it; the peer valve keeps the constant.
 	// A new table: nothing is rewritten. It must exist before a binary that
@@ -12435,6 +12435,145 @@ var migrations = append([]any{
 	// writes it; the nightly's migrate does.
 	newSqlMigration(proxyClientOpenVpnProfileRevokeSchemaSql),
 
+	// The Embed terms acceptance keeps no address
+	// (embed_terms_acceptance_address_schema.go; owner 2026-10-13 and
+	// 2026-12-16): clears every stored client_ip and installs a trigger that
+	// blanks it on every insert and update, so the running release, which
+	// still sends the address, stores none either. A table of one row per
+	// acceptance, under a five-second lock bound. Apply before, or with, the
+	// api that stops sending it; the nightly's migrate does.
+	newSqlMigration(embedTermsAcceptanceAddressSchemaSql),
+
+	// The index diet (db_index_diet_migrations.go): transfer_escrow_balance_contract
+	// (v594), the full (balance_id, contract_id) index of transfer_escrow, 11
+	// to 16 GB a day on Main and read by no insert, settle or reconcile plan:
+	// every reader by balance reads unsettled escrows through
+	// transfer_escrow_unsettled_balance_contract, readers by contract use the
+	// primary key, and the balance move's use count, its last reader, counts
+	// unsettled escrows (model TestTransferEscrowIndexesAllUsed). Main's
+	// transfer_escrow is partitioned, so the operator dropped it first with
+	// bringyourctl db drop-escrow-balance-index (owner 2026-12-16, "Tonight in
+	// a quiet minute"); this records the drop, so the schema audit never
+	// recreates it, and is a no-op there. Merged only after that drop: on a
+	// partitioned table that still had it, the concurrent drop would fail.
+	escrowBalanceIndexDropMigration,
+
+	// The side tables of a HOT contract close (contract_hot_close_schema.go,
+	// docs/HOT-CONTRACT-CLOSE.md phase 1; owner 2026-12-17 "Full redesign"):
+	// the open set, the close set partitioned by close time with its DEFAULT
+	// partition, the one-row state and the capture function, each created
+	// only when absent under a five-second lock bound. New tables only:
+	// nothing existing is locked, scanned or rewritten. No trigger is created
+	// on any database; the operator creates the three triggers on Main with
+	// the state row (server.ContractHotCloseOperatorSql), an owner-gated step.
+	// Until then nothing writes or reads the tables, and every reader keeps its
+	// previous statement.
+	contractHotCloseMigration,
+
+	// The usage archive's capture keeps only snapshots that can credit: a
+	// settled contract whose snapshot is exactly zero-byte, with no expiry, no
+	// exclusion and no provider-work reservation, leaves no copy when it is
+	// deleted (db_provider_usage_archive.go; owner 2026-12-17, zero-usage
+	// contracts are dropped at close; docs/DB-GROWTH-1217.md L4). CREATE OR
+	// REPLACE FUNCTION under the same name: no table is locked or rewritten,
+	// and the trigger on transfer_contract and its partitions keeps calling it.
+	newSqlMigration(providerUsageArchiveZeroByteSkipSql),
+
+	// What a wallet challenge was issued for, and to which network
+	// (wallet_auth_challenge_binding_schema.go): a payout wallet set takes only
+	// a challenge issued to its network for that purpose. Two nullable columns
+	// on a table of five-minute rows, added only when absent under a five-second
+	// lock bound; nothing is rewritten.
+	newSqlMigration(walletAuthChallengeBindingSchemaSql),
+
+	// The partial index of the paid sweeps (db_sweep_payment_paid_index.go;
+	// DB-GROWTH-1217 L7, owner 2026-12-17 "Prep now, drop after epoch 10"):
+	// (payment_id, contract_id) WHERE payment_id IS NOT NULL serves every
+	// reader of transfer_escrow_sweep_payment_contract, so the operator can
+	// later drop that full index of NULL entries. On a partitioned table the
+	// shell goes ON ONLY the parent and a leaf is built concurrently on each
+	// partition (newContractIndexMigration). On Main the operator built it
+	// first (bringyourctl db prepare-sweep-payment-index), so here it reads
+	// the catalog, finds the shell valid and every partition attached, and
+	// takes no lock. Merged only after that prepare finished on Main.
+	sweepPaymentPaidIndexMigration,
+
+	// The index diet (db_index_diet_migrations.go):
+	// transfer_escrow_sweep_payment_contract (v597), the full (payment_id,
+	// contract_id) index of transfer_escrow_sweep, about 6 GiB a day on Main
+	// and almost all of it entries for unpaid sweeps, which no reader looks
+	// for: every reader by payment plans on the partial index of the paid
+	// sweeps (the migration above; model
+	// TestSweepPaymentReadersPlanOnThePaidIndex). Main's transfer_escrow_sweep
+	// is partitioned, so the operator dropped it first with bringyourctl db
+	// drop-sweep-payment-index once the partial index was valid on every
+	// partition (owner 2026-12-19, "Yes, drop it today"); this records the
+	// drop, so the schema audit never recreates it, and is a no-op there.
+	// Merged only after that drop: on a partitioned table that still had it,
+	// the concurrent drop would fail.
+	sweepPaymentContractIndexDropMigration,
+
+	// A parent's active children, by the parent
+	// (db_network_client_active_child_index.go): the descendant walk reads
+	// only its parents' active children instead of their devices' history.
+	// Built CONCURRENTLY over network_client, about 95 GiB of heap on Main
+	// (2026-12-18), which the build reads twice; an interrupted build is
+	// dropped and built again by the rerun, and one built out of band with
+	// the same statement is kept. The release that ships with it reads
+	// children through it, so apply it before that deploy; the nightly's
+	// migrate does.
+	activeChildNetworkClientIndexMigration,
+
+	// Network ban warnings (network_ban_warning_schema.go,
+	// model/network_ban_warning_model.go): one new empty table, created only
+	// when absent, under a five-second lock bound. Nothing existing is locked
+	// or rewritten, and the running release never reads it. Apply before
+	// deploying the api and proxy that read and write it; the nightly's
+	// migrate does.
+	newSqlMigration(networkBanWarningSchemaSql),
+
+	// Agents as customers (agent_accounts_schema.go; sidecar DESIGN-MCP.md
+	// §51.5, §51.8, §51.12; CO-148, CO-150): an agent's own sign-up, agent
+	// keys' policies, the clients they open, per-key day usage, every x402
+	// purchase by its settle transaction and x402 Team periods. New tables
+	// only, under a five-second lock bound; the running release writes none.
+	newSqlMigration(agentAccountsSchemaSql),
+
+	// The latency split's stored share (client_reliability_latency_share_schema.go,
+	// model/subnet_latency_split_ab.go): one nullable column without a default
+	// on client_reliability, a catalog change only, under a five-second lock
+	// bound. The running release never reads it. Apply before deploying the
+	// taskworker that writes and reads it.
+	newSqlMigration(clientReliabilityLatencyShareSchemaSql),
+
+	// The daily free grant's progress (transfer_balance_grant_progress_schema.go,
+	// model/free_grant_day_model.go): one new empty table, created only when
+	// absent, under a five-second lock bound. Nothing existing is locked or
+	// rewritten, and the running release never reads it. Apply before deploying
+	// the taskworker that grants the day in batches.
+	newSqlMigration(transferBalanceGrantProgressSchemaSql),
+
+	// A Gamma purchase made while another one is being charged
+	// (gamma_second_purchase_schema.go): what it waits for, and the lifetime it
+	// gets after. Two nullable columns without a default, a catalog change only,
+	// under a five-second lock bound. The running release never reads them.
+	// Apply before deploying the api and the taskworker that write them.
+	newSqlMigration(gammaSecondPurchaseSchemaSql),
+
+	// The Google Play purchases moved from an account that is gone to the account
+	// their owner restores them from (play_purchase_move_schema.go): one new table,
+	// and the deletion records of accounts that only a Play renewal still names. A
+	// running release reads neither. Apply before deploying the api and the
+	// taskworker that read the table.
+	newSqlMigration(playPurchaseMoveSchemaSql),
+
+	// The ids of the merged location rows, each with the row it was merged into
+	// (location_merge_schema.go): one new empty table, created only when absent,
+	// under a five-second lock bound. Nothing existing is locked or rewritten. The
+	// running taskworker merges no locations until it is replaced. Apply before
+	// deploying the api and the taskworker that read and write it.
+	newSqlMigration(locationMergeSchemaSql),
+
 	// The outbound campaigns' measures on the re-engagement results
 	// (reengagement_results_schema.go; QD-1482, QD-1493): thirteen integer
 	// columns with constant defaults under a two-second lock bound, so no
@@ -12443,14 +12582,6 @@ var migrations = append([]any{
 	// nightly rollup fills them for its whole window.
 	newSqlMigration(reengagementResultsOutboundSql),
 
-	// The early access programs (early_access_schema.go; mmm SIDECAR-BETA.md
-	// §3): the Burner and Bot beta's waitlist and members, the daily
-	// admission job's run rows and the per-program pause switch. Three new
-	// empty tables and the waitlist's index, created only when absent, under
-	// a five-second lock bound. Nothing existing is locked or rewritten, and
-	// the running release never reads them. Apply before deploying the api and
-	// taskworker that read and write them.
-	earlyAccessMigration,
 	// Add the two new Team choices before deploying a rollup that writes them.
 	newSqlMigration(reengagementResultsTeamAnswersSql),
 	// QD-2107, before the api or taskworker uses the new preference.

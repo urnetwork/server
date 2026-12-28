@@ -398,7 +398,7 @@ func (self *userRedactPhone) back(ctx context.Context, t testing.TB) {
 	awaitUserSdkState(ctx, t, self.app, sidecar.SidecarStateOnline, "")
 	awaitPassiveVaultT3(t, ctx, "EVS and the network's policy on the phone's reopened app", func(context.Context) (bool, error) {
 		evs, follower := self.app.Core().EvsClient(), self.app.Core().ConfigFollower()
-		if evs == nil || !evs.Format2Admitted() || follower == nil {
+		if evs == nil || follower == nil {
 			return false, nil
 		}
 		engine, _ := follower.StandingPolicy()

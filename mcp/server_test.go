@@ -667,29 +667,10 @@ func fetchTestSettings(fetchEnabled bool) *McpServerSettings {
 	return settings
 }
 
-// The names of the tools the server lists.
-func listedToolNames(t testing.TB, ctx context.Context, clientSession *mcpsdk.ClientSession) map[string]bool {
-	toolsResult, err := clientSession.ListTools(ctx, nil)
-	connect.AssertEqual(t, err, nil)
+// The names of the tools the server lists, as a set.
+func listedToolSet(t testing.TB, clientSession *mcpsdk.ClientSession) map[string]bool {
 	toolNames := map[string]bool{}
-	for _, tool := range toolsResult.Tools {
-		toolNames[tool.Name] = true
-	}
-	return toolNames
-}
-
-// names, and the MCP enclave's control tools, which the server lists whatever
-// fetch's setting: each says what it needs until its gate opens (sidecar
-// DESIGN-MCP.md §51.4, §51.7).
-func withEnclaveToolNames(names ...string) map[string]bool {
-	toolNames := map[string]bool{
-		"enclave_status": true,
-		"enclave_create": true,
-		"enclave_stop":   true,
-		"disclosure_ack": true,
-		"ur":             true,
-	}
-	for _, name := range names {
+	for _, name := range listedToolNames(t, clientSession) {
 		toolNames[name] = true
 	}
 	return toolNames
@@ -712,10 +693,12 @@ func TestMcpServerSettingsFollowTheProcessScopeSettings(t *testing.T) {
 	connect.AssertEqual(t, DefaultMcpServerSettings().fetchLive(), true)
 }
 
-// With the setting on, the server lists fetch beside providerLocations and
-// gives the fetch instructions, as before the Bot launch; a token's mcp:fetch
-// is taken, and the metadata names it.
+// With the setting on and the catalog's gate off, the server lists fetch beside
+// providerLocations alone and gives the fetch instructions, as before the Bot
+// launch; a token's mcp:fetch is taken, and the metadata names it. The
+// enclave's tools are listed with the catalog (TestCatalogGateOnListsEveryRow).
 func TestLiveFetchToolAndScopeAreUnchanged(t *testing.T) {
+	defer Testing_SetMcpCatalogListed(false)()
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		defer installMcpTestIssuer(t)()
 		settings := fetchTestSettings(true)
@@ -727,7 +710,10 @@ func TestLiveFetchToolAndScopeAreUnchanged(t *testing.T) {
 		clientSession := connectTestClientWithToken(t, ctx, serverUrl, accessToken)
 		defer clientSession.Close()
 
-		connect.AssertEqual(t, listedToolNames(t, ctx, clientSession), withEnclaveToolNames("providerLocations", "fetch"))
+		connect.AssertEqual(t, listedToolSet(t, clientSession), map[string]bool{
+			"providerLocations": true,
+			"fetch":             true,
+		})
 		connect.AssertEqual(t, clientSession.InitializeResult().Instructions, McpInstructions)
 
 		tokenInfo, err := verifyAccessToken(ctx, accessToken, nil, settings)
@@ -741,6 +727,7 @@ func TestLiveFetchToolAndScopeAreUnchanged(t *testing.T) {
 // With fetch retired, tools/list lacks fetch, even for a token that carries
 // mcp:fetch, and keeps providerLocations; the instructions say fetch went.
 func TestRetiredFetchIsNotListed(t *testing.T) {
+	defer Testing_SetMcpCatalogListed(false)()
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		defer installMcpTestIssuer(t)()
 		serverUrl, cleanup := startTestServerWithSettings(t, fetchTestSettings(false))
@@ -750,7 +737,9 @@ func TestRetiredFetchIsNotListed(t *testing.T) {
 		clientSession := connectAuthedTestClient(t, ctx, serverUrl, []string{oauth.ScopeMcpRead, oauth.ScopeMcpFetch})
 		defer clientSession.Close()
 
-		connect.AssertEqual(t, listedToolNames(t, ctx, clientSession), withEnclaveToolNames("providerLocations"))
+		connect.AssertEqual(t, listedToolSet(t, clientSession), map[string]bool{
+			"providerLocations": true,
+		})
 		instructions := clientSession.InitializeResult().Instructions
 		connect.AssertEqual(t, instructions, McpInstructionsWithoutFetch)
 		connect.AssertEqual(t, strings.Contains(instructions, oauth.ScopeMcpFetch), false)

@@ -85,9 +85,78 @@ func parseClientKeyEvent(channel string, suffix string) (clientId server.Id, ok 
 	return
 }
 
-// Sets the removed flag of each client and sends each client's removal notice.
+// Sets the removed flag of each client and sends each client's removal notice
+// on its bucket channel.
 func SetClientsRemoved(ctx context.Context, clientIds []server.Id) {
 	setClientsRemoved(ctx, clientIds, DefaultClientRemovedSendSettings(), setClientRemovedFlags, sendClientRemovedNotices)
+}
+
+// Sets the removed flag of each client and sends each client's removal notices
+// where the routes say (ClientRemovedRoutes).
+func setClientsRemovedRouted(ctx context.Context, clientIds []server.Id, routes *ClientRemovedRoutes) {
+	setClientsRemoved(ctx, clientIds, DefaultClientRemovedSendSettings(), setClientRemovedFlags, func(ctx context.Context, clientIds []server.Id, settings *ClientRemovedSendSettings) {
+		sendClientRemovedNoticesOn(ctx, routes.notices(clientIds), settings)
+	})
+}
+
+type clientRemovedOwnRetirementKey struct{}
+
+// Marks the removals made with the context as a hosted proxy's retirements of
+// its own window clients (localclient.Authority.RemoveNetworkClient). Their
+// notices go only to the connect processes the clients are connected to, and
+// not on the bucket channels the proxies read: the local authority retires
+// only children it owns, the window clients it minted, and no proxy holds a
+// window client as a device. About half of all removals were these (CPUOPT20
+// proxy 4). The flags are written as for any removal, so a proxy's checks
+// would still find them.
+func WithClientRemovedOwnRetirement(ctx context.Context) context.Context {
+	return context.WithValue(ctx, clientRemovedOwnRetirementKey{}, true)
+}
+
+// The routes of a removal made with the context, to the processes its clients
+// are connected to.
+func clientRemovedRoutesOf(ctx context.Context, processChannels map[server.Id][]string) *ClientRemovedRoutes {
+	ownRetirement, _ := ctx.Value(clientRemovedOwnRetirementKey{}).(bool)
+	return &ClientRemovedRoutes{
+		ProcessChannels: processChannels,
+		Buckets:         !ownRetirement,
+	}
+}
+
+// The channels of the connect processes each client has a live connection to,
+// read in the removal's transaction after the clients' rows are locked and
+// their revocation records written. A transport whose connection row commits
+// after this read passed its final admission check before those records, and
+// its lease's recheck closes it, as after any lost notice.
+func clientRemovedProcessChannelsInTx(ctx context.Context, tx server.PgTx, clientIds []server.Id) (map[server.Id][]string, error) {
+	processChannels := map[server.Id][]string{}
+	if len(clientIds) == 0 {
+		return processChannels, nil
+	}
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT DISTINCT client_id, connection_host, connection_service, connection_block
+			FROM network_client_connection
+			WHERE
+				client_id = ANY($1) AND
+				connected = true
+		`,
+		clientIds,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer result.Close()
+	for result.Next() {
+		var clientId server.Id
+		var host, service, block string
+		if err := result.Scan(&clientId, &host, &service, &block); err != nil {
+			return nil, err
+		}
+		processChannels[clientId] = append(processChannels[clientId], ClientRemovedProcessChannel(host, service, block))
+	}
+	return processChannels, result.Err()
 }
 
 // A chunk's notices follow its flags (client_removed_notice.go has why). They
@@ -205,15 +274,19 @@ func addClientCloseRelayPostCommit(ctx context.Context, tx server.PgTx, destinat
 }
 
 // After an api removal commits, sets the removed flags, sends the removal
-// notices, and queues the read that asks the clients' counterparties to close
+// notices to the connect processes the clients are connected to
+// (processChannels, clientRemovedProcessChannelsInTx) and, unless the context
+// marks a hosted proxy's retirement of its own window client, on the bucket
+// channels, and queues the read that asks the clients' counterparties to close
 // their open contracts with them (CLIENTCLOSE.md section 4).
-func addClientsRemovedPostCommit(ctx context.Context, tx server.PgTx, clientIds []server.Id) {
+func addClientsRemovedPostCommit(ctx context.Context, tx server.PgTx, clientIds []server.Id, processChannels map[server.Id][]string) {
 	removedClientIds := slices.Clone(clientIds)
+	routes := clientRemovedRoutesOf(ctx, processChannels)
 	server.AddTxPostCommit(tx, "client_close_removed/"+server.NewId().String(), func() any {
 		removedCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), server.TxPostCommitTimeout)
 		defer cancel()
 		server.HandleError(func() {
-			SetClientsRemoved(removedCtx, removedClientIds)
+			setClientsRemovedRouted(removedCtx, removedClientIds, routes)
 		})
 		for _, clientId := range removedClientIds {
 			queueClientRemovedClose(clientId)

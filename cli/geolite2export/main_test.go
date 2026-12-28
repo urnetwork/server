@@ -14,10 +14,10 @@ import (
 // Tests of the export command: a full export of a real GeoLite2-City database
 // when one is at hand, the refusal of another file, and the atomic write.
 
-// Finds the GeoLite2-City database to test against: the one $GEOLITE2_MMDB
-// names, or the newest build in the sibling config checkout
-// (config/all/mmdb/<version>/geolite2.mmdb). The export walks the whole
-// database, so the test is skipped when neither exists or under -short.
+// The newest GeoLite2-City database of the config checkout
+// (server.Testing_ConfigCheckoutMmdb), or the one $GEOLITE2_MMDB names. The
+// export walks the whole database, so the test is skipped under -short, and
+// when there is no checkout.
 func geoLite2Database(t *testing.T) string {
 	t.Helper()
 	if testing.Short() {
@@ -26,7 +26,7 @@ func geoLite2Database(t *testing.T) string {
 	if path := os.Getenv("GEOLITE2_MMDB"); path != "" {
 		return path
 	}
-	return server.RequireNewestIpResourceForTest(t, filepath.Join("..", "..", "..", "config"), server.GeoLite2CityResourcePath)
+	return server.Testing_ConfigCheckoutMmdb(t, "geolite2.mmdb")
 }
 
 // A full export loads, holds every country its places name, places known

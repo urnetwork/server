@@ -42,12 +42,12 @@ const (
 )
 
 // The release a case signs for the page's test build, which reads it as testPageRelease: the policy with its signature
-// and the key both stand on, and featured.json with what its names are reserved for.
+// and the release's two public keys it stands on, and featured.json with what its names are reserved for.
 type sitePageRelease struct {
-	Key        []byte `json:"key"`
+	Ed25519Key []byte `json:"ed25519_key"`
+	MlDsa87Key []byte `json:"ml_dsa_87_key"`
 	Policy     []byte `json:"policy"`
 	Signature  []byte `json:"signature"`
-	PlanSignIn bool   `json:"plan_sign_in"`
 	// How often the page asks for the policies the case publishes after this one (sitePage.PublishPolicy). Zero never asks.
 	FetchIntervalMs int64                                       `json:"fetch_interval_ms"`
 	Featured        []byte                                      `json:"featured"`
@@ -69,10 +69,11 @@ func newSitePageWideManifest(model *computetest.ScriptedModel) *sidecar.InferMan
 	return manifest
 }
 
-// What the page's release holds: the policy with its key, the models, and the featured packs if there are some.
+// What the page's release holds: the policy with its keys, the models, and the featured packs if there are some.
 func newSitePageRelease(model *computetest.ScriptedModel, policies *computetest.FakeComputePolicy, signed *computetest.FakeSignedPolicy, featured *computetest.FakeFeaturedRelease) *sitePageRelease {
-	release := &sitePageRelease{Key: policies.Keys().Release.PublicKey().Marshal(), Policy: signed.Document, Signature: signed.Signature,
-		Manifest: newSitePageWideManifest(model)}
+	keys := policies.Keys().Release.Public()
+	release := &sitePageRelease{Ed25519Key: keys.Ed25519[0], MlDsa87Key: keys.MlDsa87[0].Bytes(), Policy: signed.Document,
+		Signature: signed.Signature, Manifest: newSitePageWideManifest(model)}
 	if featured != nil {
 		release.Featured, release.Identities = featured.Json, featured.Identities
 	}
@@ -336,9 +337,6 @@ func (self *userSite3) connectNotes(ctx context.Context, t testing.TB) (*userToo
 	self.public.awaitPolicy(ctx, core)
 	services := startUserToolServices(t, self.public)
 	services.install(ctx, core)
-	awaitPassiveVaultT3(t, ctx, "the phone's format-2 admission", func(context.Context) (bool, error) {
-		return core.EvsClient().Format2Admitted(), nil
-	})
 	if err := services.microsoft.AddUser(&computetest.FakeOauthUserArgs{Name: "sam"}); err != nil {
 		t.Fatal(err)
 	}

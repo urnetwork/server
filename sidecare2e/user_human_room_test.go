@@ -137,7 +137,7 @@ func (self *userHumanRoom) requireDialog(ctx context.Context, t testing.TB, befo
 	shown := self.dialog.await(ctx, t)
 	file := self.file(ctx, t, userHumanRoomName)
 	if shown.Tool != tool || shown.Call != command || shown.Destination != userHumanRoomName || shown.Provider != file.Provider ||
-		shown.Label != file.Label || shown.Egress == "" || !shown.Tainted || !strings.Contains(shown.Warning, "agents") {
+		shown.Label != file.Label || shown.Egress == "" || !shown.Tainted || !shown.InEnclave || shown.DestinationFlag != "" {
 		t.Errorf("the dialog of %s's %q shows %+v, the enclave is %s (%s)", tool, command, shown, file.Provider, file.Label)
 	}
 	self.closing.Screens().Says("phone", "a private dialog", command, label)
@@ -322,8 +322,8 @@ func TestE2eUserHuman5EnclaveExec(t *testing.T) {
 		}
 		answered := call(command)
 		shown := dana.requireDialog(ctx, t, 0, "enclave_exec", command, "token", "Registry")
-		if shown.AgentName != "claude" {
-			t.Errorf("the dialog names %q as the asker", shown.AgentName)
+		if shown.Agent != "claude" {
+			t.Errorf("the dialog names %q as the asker", shown.Agent)
 		}
 		stock.outage(ctx, t, dana.dana, func() { dana.dialog.submit(t, shown, userHumanUse{}, token) })
 		answer := <-answered
@@ -394,8 +394,8 @@ func TestE2eUserHuman6UrBash(t *testing.T) {
 		}
 		tool, printed := shell("toolu_npm_publish")
 		shown := sam.requireDialog(ctx, t, 0, "enclave_exec", inside, "code", "npm one-time code")
-		if shown.AgentName != "claude" {
-			t.Errorf("the dialog names %q as the asker", shown.AgentName)
+		if shown.Agent != "claude" {
+			t.Errorf("the dialog names %q as the asker", shown.Agent)
 		}
 		if field := shown.Fields.Get(0); field.CanSave || field.CanUseForRun {
 			t.Errorf("the dialog offers to keep a one-time code: %+v", field)

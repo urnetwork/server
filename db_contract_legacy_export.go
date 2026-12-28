@@ -52,7 +52,11 @@
 //	drop     one detached table, by name, with the owner's go and the verified
 //	         row count typed
 //	finish   the tool's triggers, checks and schemas removed, after the drops
-//	undo     from any step before the first drop
+//	undo     from any step before the first drop; after a swap the first undo
+//	         takes the swap back and a second removes the rest. A run captured
+//	         by the tool of before 2026-12-22 that verify refuses, with more
+//	         rows in the archive than the legacy held: undo twice, then run
+//	         again with this one
 //
 // # What stays, and why nothing is lost
 //

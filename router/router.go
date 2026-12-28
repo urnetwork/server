@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"regexp"
 	"runtime/debug"
@@ -50,6 +51,10 @@ type Route struct {
 	// set by RefuseLagGuestCredentials: the route refuses a lag.dev guest's
 	// token before its handler runs
 	lagGuestRefused bool
+	// refuses the sign-ins of a team's IdP (team_sign_in_credential.go)
+	teamSignInRefused bool
+	// refuses a terminal's sign-ins (terminal_sign_in_credential.go)
+	terminalSignInRefused bool
 	// set by RefuseIntendedNetworkMismatch: the route refuses a request whose
 	// X-UR-Intended-Network-Id names another network than its credential's,
 	// before its handler runs
@@ -57,10 +62,17 @@ type Route struct {
 	// set by RequireRolePermission: decides which requests the route refuses
 	// for their credential's role before its handler runs; nil asks none
 	rolePermissionRefusal RolePermissionRefusal
+	// set by RefuseLimitedSignIns: decides which limited sign-ins the route
+	// refuses before its handler runs; nil refuses none
+	limitedSignInRefusal ClientCredentialRefusal
 	// set by RefuseWhileRestoreHeld: whether §19.10's restore hold holds the
 	// route now, and the Retry-After it answers with; nil never holds it
 	restoreHeld           func() bool
 	restoreHoldRetryAfter time.Duration
+	// set by AllowAgentKeys: an agent key authenticates on the route. On a
+	// route without it, an agent key's authentication fails
+	// (session.ErrAgentKeyRouteRefused)
+	agentKeysAllowed bool
 	// set by Idempotent: the record of the route's idempotency keys runs in
 	// front of its handler (idempotency.go)
 	idempotency *IdempotencyPolicy
@@ -187,7 +199,18 @@ func (self *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 						observation.finish("aborted")
 						panic(http.ErrAbortHandler)
 					}
-					writeHttpError(writer, "Service temporarily unavailable.", http.StatusServiceUnavailable)
+					// a wait that the route gave up says itself when to try
+					// again, such as a name check at a process that still loads
+					// the names (model/network_name_load.go)
+					var retry interface {
+						error
+						RetryAfterSeconds() int
+					}
+					if doneErr, ok := err.(error); ok && errors.As(doneErr, &retry) && DeclaresHttpStatus(retry) {
+						RaiseHttpError(retry, writer)
+					} else {
+						writeHttpError(writer, "Service temporarily unavailable.", http.StatusServiceUnavailable)
+					}
 				}
 				observation.finish("canceled")
 				return

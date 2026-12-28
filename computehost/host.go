@@ -14,8 +14,8 @@
 //     AclGateCache over it, following {acl_}v on the host's Redis as tlsedge's does, and the RevocationChecker under
 //     the svc- verifier, together the engine's ComputeAuthState;
 //   - Community's broker (D-CACL-9; owner decision 816): the gate cache's source answers a network local, with no
-//     proj/ read, where model's Community switch is on and the network's log is its own devices', on Community or on
-//     Pro with no hosted plan (hostLocalStore), and a caller there counts to the network's owner,
+//     proj/ read, where the network keeps its own storage, its log with it, on Community or on Pro with no compute plan
+//     (hostLocalStore), and a caller there counts to the network's owner,
 //     network.admin_user_id, which a computeservice.ComputeOwnerCache keeps in memory over the block's Postgres
 //     (hostNetworkOwner). The plan must agree with the cached state before it is used. For a local network the same
 //     database snapshot confirms the cached personal owner;
@@ -31,10 +31,10 @@
 //     (model.NewAbuseGate), which every admission reads, and the region lookup, the process's GeoLite2 City reader, which
 //     answers every admission's address from memory and keeps nothing of it (hostRegionLookup).
 //
-// The second Redis instance §14.4 gives {cmpa}, persistence off and outside every backup, is the vault's
-// redis-compute-admissions.yml, on pools of its own (server.RedisInstance). The engine asks it what it keeps, and every
-// route that needs {cmpa} (SRCH's search admissions, M13b) answers 503 where the vault holds no such file or the
-// instance keeps anything.
+// The second Redis instance §14.4 gives {cmpa}, persistence off and outside every backup, is the one that the block's
+// redis-compute-admissions.yml names (server.OpenRedisInstance; admissions.go). Without that file, or while the instance
+// is down, keeps anything on disk or doesn't say, web searches are refused as short of capacity and everything else is
+// served; the log says which.
 //
 // Each credential the block reads is a HostDeps field a test fills with its own, so a host run in a test reads no
 // vault file. RunHost sets no process-wide state: the main sets operator's global Env.
@@ -74,7 +74,7 @@ const hostService = "compute"
 const (
 	// vault's file-clusters-<service>.yml: the first metadata cluster, read-only, for proj/ and rev/.
 	HostFileClustersService = "compute"
-	// The {cmpa} instance's credentials (§14.4), as redis.yml writes the platform's.
+	// The {cmpa} instance (§14.4), in redis.yml's shape.
 	HostAdmissionsRedisFileName = "redis-compute-admissions.yml"
 	// The provider adapters' credentials (PROV, §4.6).
 	HostProvidersFileName = "compute-providers.yml"
@@ -121,27 +121,30 @@ type HostClusters interface {
 
 // The seams a test, or the change that lands a missing one, fills. Each nil takes the block's own.
 type HostDeps struct {
-	// No enclave routes are installed without the independent C3
-	// authorities and explicitly enabled provider in the engine.
-	// nil: RunHost's from the environment's compute_enclaves.yml where Policy is
-	// given (NewEnclaveInstallation), which is none by default.
+	// What the enclave routes are authorized and charged by, installed only where the engine's settings enable the
+	// provider. nil: RunHost's from the environment's compute_enclaves.yml (NewEnclaveInstallation), else the engine's own
+	// authority over the newest policy; NewHost alone gives none.
 	Enclaves *computeservice.ComputeEnclaveInstallation
-	// The newest verified policy, the deployment's provider transport and the selected
-	// account bindings. Without them the TEE routes cannot reserve or dispatch.
+	// The newest verified policy (nil: RunHost's own holder over the host's Redis), the deployment's provider transport
+	// and the selected account bindings. Without them the TEE routes cannot reserve or dispatch.
 	Policy             func() *sidecar.ComputePolicy
 	ProviderHttpClient *http.Client
-	// nil: RunHost's from the block's vault where Policy is given (NewGammaSigner), which is none by default.
+	// K_P's signer. nil: RunHost's own over the block's key file (gamma_signer.go).
 	HotkeySigner computeservice.ComputeHotkeySigner
 	// Signs taskworker's usage lookups. nil: RunHost's where the vault gave it a signer and a caller, and none from
 	// NewHost, which serves no such route.
 	GammaSignRoute *computesign.Handler
-	Tee            *computeservice.ComputeTeeInstallation
+	// Chutes' account and who settles its calls. nil: RunHost's own where compute_gamma.yml opens it (chutes_gamma.go).
+	Tee *computeservice.ComputeTeeInstallation
+	// How this env pays each provider, compute_gamma.yml, read once as the block starts; nil where the env has none.
+	// nil: the env's own, which NewHost alone does not read.
+	Treasury func() (*computeservice.GammaTreasuryConfig, error)
 	// The newest verified state. nil: built over the block's gate cache and rev/ reader.
 	AuthState computeservice.ComputeAuthState
 	// The process's Env. nil: operator's global one, which the block's main sets before it serves.
 	Env operator.Env
-	// The {cmpa} instance, and what it keeps. nil: RunHost's from the block's vault (openAdmissionsRedis), and none from
-	// NewHost.
+	// The {cmpa} instance, and what it keeps on disk. nil: RunHost's own, from redis-compute-admissions.yml; NewHost
+	// alone has none.
 	AdmissionsRedis       sidecar.Redis
 	AdmissionsPersistence func(ctx context.Context) (*computeservice.ComputeRedisPersistence, error)
 	// The block's vault files by name, for the areas. nil: the block's own vault, refusing any name but the areas'.
@@ -161,7 +164,7 @@ type HostDeps struct {
 	// The first metadata cluster: vault's file-clusters-compute.yml.
 	Clusters HostClusters
 	// Whether a network keeps its log in a local store, Community's, so the gate cache reads no proj/ of it and the
-	// broker's callers there are Community's (D-CACL-9): hostLocalStore, model's switch and the network's tier.
+	// broker's callers there are Community's (D-CACL-9): hostLocalStore, where the network's storage is.
 	LocalStore sidecar.AclGateLocalStoreFunc
 	// A Community network's owner, whom its charges count to (D-CACL-9): hostNetworkOwner, over the block's Postgres.
 	NetworkOwner computeservice.ComputeNetworkOwnerLoad
@@ -198,6 +201,40 @@ func hostComputeSettings(settings *computeservice.ComputeEngineSettings) *comput
 		}
 	}
 	copied.Providers = providers
+	return &copied
+}
+
+// The env's compute_gamma.yml, or nil where it has none.
+func readHostTreasury() (*computeservice.GammaTreasuryConfig, error) {
+	return controller.ReadComputeTreasuryConfig(nil)
+}
+
+// What read gives, or nil where the file is missing, does not read or is refused: the providers it opens stay closed,
+// the log says why, and the block starts regardless.
+func hostTreasury(read func() (*computeservice.GammaTreasuryConfig, error)) *computeservice.GammaTreasuryConfig {
+	config, err := read()
+	if err != nil {
+		glog.Errorf("[compute]%s did not read, so no provider is paid by it and Chutes stays closed: %v\n", computeservice.GammaTreasuryConfigFileName, err)
+		return nil
+	}
+	if config == nil {
+		glog.Infof("[compute]this env has no %s, so no provider is paid by it and Chutes stays closed\n", computeservice.GammaTreasuryConfigFileName)
+	}
+	return config
+}
+
+// settings with what compute_gamma.yml says of each provider's payment and of Chutes, a copy; settings where config is
+// nil.
+func hostTreasurySettings(settings *computeservice.ComputeEngineSettings, config *computeservice.GammaTreasuryConfig) *computeservice.ComputeEngineSettings {
+	if config == nil {
+		return settings
+	}
+	copied := *settings
+	providers := settings.Providers
+	if providers == nil {
+		providers = computeservice.DefaultComputeProviderSettings()
+	}
+	copied.Providers = providers.WithTreasury(config)
 	return &copied
 }
 
@@ -269,14 +306,15 @@ func NewHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSetti
 		AuthState:           deps.AuthState,
 		Env:                 deps.Env,
 		AdmissionsRedis:     deps.AdmissionsRedis,
+		GroupLinked:         groupLinked,
+		SecretFile:          secretFile,
+		RegionLookup:        regionLookup,
+		ServiceLog:          serviceLog,
+		Log:                 hostLogger{},
+		DirectUsd:           deps.DirectUsd,
+		DeviceRoom:          networkDeviceRoom,
 
 		AdmissionsPersistence: deps.AdmissionsPersistence,
-		GroupLinked:           groupLinked,
-		SecretFile:            secretFile,
-		RegionLookup:          regionLookup,
-		ServiceLog:            serviceLog,
-		Log:                   hostLogger{},
-		DirectUsd:             deps.DirectUsd,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("compute host: %w", err)
@@ -286,6 +324,16 @@ func NewHost(ctx context.Context, host *sidecar.ServiceHost, settings *HostSetti
 		glog.Errorf("[compute]not ready without %s\n", strings.Join(self.missing, "; "))
 	}
 	return self, nil
+}
+
+// The network's connected devices as the connection's own gate counts them, for the broker's check before it starts an
+// enclave. Nil where they aren't known, which refuses nobody.
+func networkDeviceRoom(ctx context.Context, networkId sidecar.Id, without []sidecar.Id) (*computeservice.ComputeDeviceRoom, error) {
+	room := model.NetworkDeviceRoom(ctx, networkId, without)
+	if !room.Known {
+		return nil, nil
+	}
+	return &computeservice.ComputeDeviceRoom{Limit: room.Limit, Connected: room.Connected, Upgrade: room.Upgrade}, nil
 }
 
 // Whether this binary links a compute group: server's markers.
@@ -476,44 +524,76 @@ func newBlockEngine(ctx context.Context, settings *HostSettings, deps *HostDeps)
 		closers = append(closers, closeAuthState)
 		hostDeps.AuthState = authState
 	}
-	if hostDeps.Enclaves == nil && hostDeps.Policy != nil {
-		// the enclaves this environment's configuration sells, none by default (enclave_installation.go). A file that
-		// does not check closes no other route
+	if hostDeps.Policy == nil {
+		// the newest signed policy, read off every request's path and held in memory (computeservice's policy_holder.go).
+		// Until one is held, what needs one stays closed.
+		environment, _ := server.Env()
+		policies, err := computeservice.NewComputePolicyHolder(&computeservice.ComputePolicyHolderArgs{
+			Redis: host.Redis, Clock: deps.Clock, Log: hostLogger{}, Environment: environment,
+		})
+		if err != nil {
+			return notReady(fmt.Errorf("the compute policy's holder: %w", err))
+		}
+		go policies.Run(hostCtx)
+		hostDeps.Policy = policies.Policy
+	}
+	if hostDeps.Enclaves == nil {
+		// the enclaves this environment's compute_enclaves.yml sells (enclave_installation.go), else the engine's own
+		// authority over that policy, which opens nothing before the provider's gate, credentials and pins. A file that
+		// does not check sells no enclave and closes no other route
 		installation, err := NewEnclaveInstallation(&EnclaveInstallationArgs{Policy: hostDeps.Policy, Env: hostDeps.Env, Clock: hostDeps.Clock})
 		if err != nil {
 			glog.Errorf("[compute]no enclave is offered: %v\n", err)
+		} else if installation == nil {
+			installation = &computeservice.ComputeEnclaveInstallation{Policy: hostDeps.Policy}
 		}
 		hostDeps.Enclaves = installation
 	}
-	if hostDeps.HotkeySigner == nil && hostDeps.Policy != nil {
-		// K_P's signer from the key file this block alone mounts, none by default. A key that does not check leaves its
-		// provider refused and closes nothing else
+	readTreasury := deps.Treasury
+	if readTreasury == nil {
+		readTreasury = readHostTreasury
+	}
+	treasury := hostTreasury(readTreasury)
+	computeSettings = hostTreasurySettings(computeSettings, treasury)
+	env := func() operator.Env {
+		if deps.Env != nil {
+			return deps.Env
+		}
+		return operator.GlobalEnv()
+	}
+	if hostDeps.Tee == nil {
+		if tee := newBlockChutesTee(treasury, env(), computeSettings, host.ClockOrReal()); tee != nil {
+			// the engine opens this account over an Env it was given, never over the process's by default
+			hostDeps.Tee, hostDeps.Env = tee, env()
+		}
+	}
+	if hostDeps.HotkeySigner == nil {
+		secretFile := deps.SecretFile
+		if secretFile == nil {
+			secretFile = vaultSecretFile
+		}
+		// K_P's signer from the key file this block alone mounts, within compute_gamma.yml's limits, none by default. A key
+		// that does not check leaves its provider refused and closes nothing else
 		brokerSettings := computeSettings.Broker
 		if brokerSettings == nil {
 			brokerSettings = computeservice.DefaultComputeBrokerSettings()
 		}
-		signer, err := NewGammaSigner(&GammaSignerArgs{
+		signer := newBlockGammaSigner(treasury, &GammaSignerArgs{
 			Policy: hostDeps.Policy, NonceMaxSkew: brokerSettings.DirectNonceMaxSkew, Clock: hostDeps.Clock,
-			SecretFile: hostDeps.SecretFile, Settings: settings.GammaSigner,
-		})
-		if err != nil {
-			glog.Errorf("[compute]direct calls stay refused where a K_P does not read: %v\n", err)
-		}
+			SecretFile: secretFile, Settings: settings.GammaSigner,
+		}, env, host.ClockOrReal().Now)
 		if signer != nil {
 			hostDeps.HotkeySigner = signer
 			if hostDeps.GammaSignRoute == nil {
-				secretFile := hostDeps.SecretFile
-				if secretFile == nil {
-					secretFile = vaultSecretFile
-				}
 				hostDeps.GammaSignRoute = newGammaSignRoute(signer, secretFile)
 			}
 		}
 	}
 	if hostDeps.AdmissionsRedis == nil {
-		if admissions, persistence, closeAdmissions := openAdmissionsRedis(); admissions != nil {
-			closers = append(closers, closeAdmissions)
-			hostDeps.AdmissionsRedis, hostDeps.AdmissionsPersistence = admissions, persistence
+		if admissions := openHostAdmissions(); admissions != nil {
+			closers = append(closers, admissions.Close)
+			hostDeps.AdmissionsRedis = sidecarhost.NewInstanceRedis(nil, admissions)
+			hostDeps.AdmissionsPersistence = hostAdmissionsPersistence(admissions)
 		}
 	}
 	computeHost, err := NewHost(hostCtx, host, &HostSettings{Compute: computeSettings, Run: settings.Run, Owners: settings.Owners}, &hostDeps)
@@ -524,28 +604,6 @@ func newBlockEngine(ctx context.Context, settings *HostSettings, deps *HostDeps)
 		computeHost.closeAfter = append(computeHost.closeAfter, closers[i])
 	}
 	return computeHost
-}
-
-// {cmpa}'s instance from the block's vault, what it keeps and what ends it; nil each where the vault holds no
-// redis-compute-admissions.yml, by which every search answers capacity. The file is read here only to see that it is
-// there, and its pools read it again at their first call.
-func openAdmissionsRedis() (sidecar.Redis, func(ctx context.Context) (*computeservice.ComputeRedisPersistence, error), func()) {
-	if _, err := server.Vault.SimpleResource(HostAdmissionsRedisFileName); err != nil {
-		if !errors.Is(err, server.ErrResourceNotFound) {
-			glog.Errorf("[compute]%s did not load, so no web search is admitted\n", HostAdmissionsRedisFileName)
-		}
-		return nil, nil, nil
-	}
-	instance := server.NewRedisInstance(HostAdmissionsRedisFileName)
-	admissions := sidecarhost.NewRedisOn(instance, nil)
-	persistence := func(ctx context.Context) (*computeservice.ComputeRedisPersistence, error) {
-		kept, err := admissions.Persistence(ctx)
-		if err != nil {
-			return nil, err
-		}
-		return &computeservice.ComputeRedisPersistence{Snapshots: kept.Snapshots, AppendOnly: kept.AppendOnly}, nil
-	}
-	return admissions, persistence, instance.Close
 }
 
 // The block's ComputeAuthState and what ends it: the gate cache over the first metadata cluster, its source answering
@@ -588,18 +646,24 @@ func NewHostAuthState(ctx context.Context, host *sidecar.ServiceHost, computeSet
 	return computeservice.NewComputeAuthStateWithOwners(cache, checker, owners, hostCheckComputeTier, host.Clock), closeAll, nil
 }
 
-// Whether a network keeps its log in a local store as the broker judges it (D-CACL-9; owner decision 816): only while
-// model's Community switch is on (NetworkLogLocalSettings.CommunityLocal), and then for a network whose tier is free,
-// a downgrade's grace included, since the broker is a gate outside evs and gkm (question storage-plan-gates-in-grace),
-// and, as at every other gate (D-TEAM-38; the owner, 2026-12-22), for a Pro network whose store is its own devices' or
-// an upgraded one whose log api has not adopted, neither of which has a projection to load. This block runs no log
-// sequencer, so api's own rows decide, at the source with each load, and no client's word does.
+// Whether a network keeps its log in a local store as the broker judges it (D-CACL-9; owner decision 816): a network
+// that keeps its own storage, Community's or Pro's without a compute plan (model.ReadNetworkKeepsOwnStorage;
+// §11.13.1), a downgrade's grace included, since the broker is a gate outside evs and gkm (question
+// storage-plan-gates-in-grace). A compute plan's network whose own devices still hold its log is local too, by what
+// Postgres knows of it, so what it pays for runs and counts to its owner until api adopts the log. A Team's is not:
+// its callers are answered 503, since no entry 0 stands at proj/, and none is sold to such a network
+// (model.NetworkPlanSaleCheck). Each load reads this at the source.
 func hostLocalStore(ctx context.Context, networkId sidecar.Id) (local bool, returnErr error) {
-	return model.ReadNetworkLogLocal(ctx, server.Id(networkId))
+	if r := server.HandleError(func() {
+		local = model.ReadNetworkKeepsOwnStorage(ctx, server.Id(networkId), nil)
+	}); r != nil {
+		return false, errors.New("where the network's storage is did not read")
+	}
+	return local, nil
 }
 
-// Checks the network's plan before the broker uses a cached local marker or hosted projection. For a local store,
-// the plan and the cached personal owner must both hold in the same database snapshot.
+// Checks where the network's storage is before the broker uses a cached local marker or hosted projection. For a local
+// store, that and the cached personal owner must both hold in the same database snapshot.
 func hostCheckComputeTier(ctx context.Context, networkId sidecar.Id, communityOwner *sidecar.Id) computeservice.ComputeAuthAnswer {
 	if communityOwner == nil {
 		local, err := hostLocalStore(ctx, networkId)
@@ -608,13 +672,10 @@ func hostCheckComputeTier(ctx context.Context, networkId sidecar.Id, communityOw
 		}
 		return computeservice.ComputeAuthAllowed
 	}
-	if !model.GetNetworkLogLocalSettings().CommunityLocal {
-		return computeservice.ComputeAuthUnknown
-	}
 	var billing model.ComputeNetworkBilling
 	if r := server.HandleError(func() {
 		billing = model.ReadComputeNetworkBilling(ctx, server.Id(networkId))
-	}); r != nil || !billing.LogLocal {
+	}); r != nil || !billing.Community {
 		return computeservice.ComputeAuthUnknown
 	}
 	if billing.OwnerId == nil || *billing.OwnerId != server.Id(*communityOwner) {

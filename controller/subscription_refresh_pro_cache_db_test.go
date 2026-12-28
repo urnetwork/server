@@ -41,7 +41,7 @@ func testingCreateSupporterNetwork(t testing.TB, ctx context.Context) server.Id 
 // every process reading the shared redis tier see the upgrade at once, not after
 // ProCacheTtl.
 func TestAddRefreshTransferBalanceProReadsTrueAfterCommit(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -68,7 +68,7 @@ func TestAddRefreshTransferBalanceProReadsTrueAfterCommit(t *testing.T) {
 // A Pro refresh grant whose transaction rolls back writes neither cache tier. The
 // refresh belongs to whoever commits the transaction.
 func TestAddRefreshTransferBalanceInTxRollbackCachesNothing(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()

@@ -250,7 +250,6 @@ func TestE2eUserModel4MemberCacheSalt(t *testing.T) {
 		settings.CaseClose = closing
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		settings.KeyResyncInterval = time.Second
-		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		world := NewWorld(t, settings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 3*time.Minute)

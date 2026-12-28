@@ -56,12 +56,17 @@ func TestLocalForwardEndToEndThroughTheHandler(t *testing.T) {
 				outboundBefore := testutil.ToFloat64(exchangeActiveConnectionsGauge.WithLabelValues("outbound", "forward"))
 				attachmentsBefore := testutil.ToFloat64(exchangeLocalAttachments[exchangeIOOpForward])
 				localFramesBefore := snapshotLocalForwardIO("received", "data").frames
+				socketFramesBefore := snapshotExchangeIOOp("forward", "received", "data").frames
 				transportA := env.newTransport(byClientJwtA, server.NewId(), clientA.RouteManager())
 				defer transportA.Close()
 				transportB := env.newTransport(byClientJwtB, server.NewId(), clientB.RouteManager())
 				defer transportB.Close()
 				env.setProvideModes(clientA, map[protocol.ProvideMode]bool{protocol.ProvideMode_Network: true})
 				env.setProvideModes(clientB, map[protocol.ProvideMode]bool{protocol.ProvideMode_Network: true})
+				// a resident's record is readable before the exchange holds the
+				// resident, and a forward that starts in between dials
+				waitForResidentMoveTestResident(ctx, t, env.exchange, clientIdA, anyResidentMoveTestResident)
+				waitForResidentMoveTestResident(ctx, t, env.exchange, clientIdB, anyResidentMoveTestResident)
 
 				const messageCount = 20
 				acked := make(chan error, messageCount)
@@ -91,14 +96,24 @@ func TestLocalForwardEndToEndThroughTheHandler(t *testing.T) {
 					}
 				}
 
+				if mode.local {
+					// a batch is counted once all of it is handed over, which can
+					// be after its messages arrived
+					waitForLocalTransportE2e(ctx, t, 30*time.Second, "a frame delivered in process", func() bool {
+						return localFramesBefore < snapshotLocalForwardIO("received", "data").frames
+					})
+				}
 				attached := testutil.ToFloat64(exchangeLocalAttachments[exchangeIOOpForward]) - attachmentsBefore
 				outbound := testutil.ToFloat64(exchangeActiveConnectionsGauge.WithLabelValues("outbound", "forward")) - outboundBefore
 				localFrames := snapshotLocalForwardIO("received", "data").frames - localFramesBefore
-				t.Logf("mode %s: forward attachments=%v outbound forward sockets=%v local forward frames=%v", mode.name, attached, outbound, localFrames)
+				socketFrames := snapshotExchangeIOOp("forward", "received", "data").frames - socketFramesBefore
+				t.Logf("mode %s: forward attachments=%v outbound forward sockets=%v local forward frames=%v socket forward frames=%v", mode.name, attached, outbound, localFrames, socketFrames)
 				if mode.local {
-					// a's forward to b, and b's acknowledgements back to a
-					if attached < 1 || env.exchange.localForward.linkCount() < 1 || outbound != 0 || localFrames < messageCount {
-						t.Errorf("mode %s: the forwards did not attach in process: attachments=%v links=%d outbound=%v local_frames=%v", mode.name, attached, env.exchange.localForward.linkCount(), outbound, localFrames)
+					// a's forward to b, and b's acknowledgements back to a. Messages
+					// can share a frame, so frames are not matched to messages:
+					// every message arrived, and none crossed a socket.
+					if attached < 1 || env.exchange.localForward.linkCount() < 1 || outbound != 0 || localFrames < 1 || socketFrames != 0 {
+						t.Errorf("mode %s: the forwards did not attach in process: attachments=%v links=%d outbound=%v local_frames=%v socket_frames=%v", mode.name, attached, env.exchange.localForward.linkCount(), outbound, localFrames, socketFrames)
 					}
 				} else {
 					if attached != 0 || outbound < 1 || localFrames != 0 {

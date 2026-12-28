@@ -3,29 +3,30 @@ package controller
 // An x402 compute credit in the ledger (sidecar DESIGN-MCP.md §51.8; DESIGN-COMPUTE §48.7, §48.8; D-AG-10; Q-AG-8;
 // AGENTS-HANDOFF.md item 8).
 //
-// Server main sells compute_credit_<N>, N $5 steps, by x402 (track A's controller/x402_agent_skus.go on
-// feat/agents-accounts-1218), and with no ledger there keeps each settled credit in its x402_purchase record until a
-// ledger takes it (X402ComputeCreditDeliver, ListX402ComputeCreditsPending, MarkX402ComputeCreditLedgered). This branch
-// links the ledger, so at the forward merge main's seam is set to X402ComputeCreditToLedger, and its drain calls the
-// same for each credit still waiting:
+// x402_agent_skus.go sells compute_credit_<N>, N $5 steps, by x402, and keeps each settled credit in its x402_purchase
+// record until the ledger takes it:
 //
-//	X402ComputeCreditCheck     before payment, beside main's own checks: the network's daily load and balance cap
+//	X402ComputeCreditCheck     before payment, beside the sku's own checks: the network's daily load and balance cap
 //	                           (sidecar/controller's ComputeX402Check); never the new-account limits
 //	X402ComputeCreditToLedger  after settlement: one lot of market x402 a settlement transaction, however often it is
 //	                           delivered (ComputeX402Credit); a network deleted since its payment is credited nothing
+//	X402ComputeCreditDrain     the reconciler's: every credit still waiting, a grant's in a process without the ledger
+//	                           (x402ComputeCreditLedgerReady) and one whose delivery failed
 //
 // The hosted MCP and the MCP enclave's endpoint ask sidecar/controller's ComputeX402OfferFor what a short call is
-// offered, then answer 402 with main's terms for compute_credit_<Steps> (X402ComputeCreditOfferFor there).
+// offered, then answer 402 with the terms for compute_credit_<Steps> (X402ComputeCreditOfferFor).
 
 import (
 	"context"
 	"errors"
 
+	"github.com/urnetwork/glog"
 	operator "github.com/urnetwork/operator-core"
 	sidecarcontroller "github.com/urnetwork/sidecar/controller"
 	sidecarmodel "github.com/urnetwork/sidecar/model"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 )
 
 // What the x402 credit path reads the ledger with. A field left nil takes the process's own: operator's global Env,
@@ -91,4 +92,52 @@ func X402ComputeCreditToLedger(ctx context.Context, deps *X402ComputeCreditDeps,
 		return false, false, err
 	}
 	return answer.Credited, false, nil
+}
+
+// Whether this process has the ledger: its binary links MG-C1, and its main set operator's global Env, as api's, all's
+// and taskworker's do.
+func x402ComputeCreditLedgerReady() bool {
+	if !server.SidecarMgC1Linked() {
+		return false
+	}
+	_, err := operator.GlobalEnv().Db()
+	return err == nil
+}
+
+// Writes credit as its lot. A network deleted since its payment is credited nothing: the settlement is recorded for
+// support, as a compute credits payment that names no network is, and waits no longer.
+func x402ComputeCreditDeliverToLedger(ctx context.Context, credit *model.X402ComputeCredit) error {
+	_, gone, err := X402ComputeCreditToLedger(ctx, nil, credit.NetworkId, credit.TransactionId, credit.AmountNanoUsd)
+	if err != nil || !gone {
+		return err
+	}
+	return addPaymentReconciliationEvent(nil, ctx, &model.PaymentReconciliationEvent{
+		RunId:     server.NewId(),
+		Store:     model.SubscriptionMarketX402,
+		NetworkId: &credit.NetworkId,
+		Action:    model.PaymentReconcileActionCreditUnfulfillable,
+		Evidence:  credit.TransactionId,
+		Details:   map[string]any{"sku_id": X402SkuComputeCreditConfigKey, "reason": "account_closed", "leg": "credit"},
+	})
+}
+
+// Writes every compute credit still waiting as its lot, the oldest first and at most the sweep's batch, and answers how
+// many. Nothing where the process has no ledger. A failure is logged, and the next drain tries again.
+func X402ComputeCreditDrain(ctx context.Context) (credited int) {
+	if !x402ComputeCreditLedgerReady() {
+		return 0
+	}
+	server.HandleError(func() {
+		for _, credit := range model.ListX402ComputeCreditsPending(ctx, x402ComputeSettings.SweepBatchCount) {
+			if err := x402ComputeCreditDeliverToLedger(ctx, credit); err != nil {
+				glog.Errorf("[x402]compute credit %s waits for the ledger: %s\n", credit.TransactionId, err)
+				continue
+			}
+			model.MarkX402ComputeCreditLedgered(ctx, credit.TransactionId, server.NowUtc())
+			credited += 1
+		}
+	}, func(err error) {
+		glog.Errorf("[x402]the compute credit drain stopped: %s\n", err)
+	})
+	return credited
 }

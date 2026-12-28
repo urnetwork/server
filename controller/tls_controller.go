@@ -234,12 +234,12 @@ type TlsCertRevokeApiKey struct {
 }
 
 // Whether a team member's network credential may revoke any certificate of
-// its network: its role holds devices (§7.5), the permission over the
+// its network: its role or rights hold devices (§7.5), the permission over the
 // network's clients and devices. A role that cannot be read holds nothing.
 // Tests replace it.
 var tlsCertRevokeMemberPermitted = func(ctx context.Context, networkId server.Id, memberId server.Id) bool {
-	role, ok := model.MemberRole(ctx, networkId, memberId)
-	return ok && model.RoleAndScopesPermit(role, nil, model.RolePermissionDevices)
+	access, ok := model.MemberRole(ctx, networkId, memberId)
+	return ok && access.Permits(model.RolePermissionDevices)
 }
 
 // Whether the API key the session authenticated with may revoke any

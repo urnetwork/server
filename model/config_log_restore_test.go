@@ -81,10 +81,11 @@ func TestAdvanceAclHeadsAfterRestoreTakesAGracesHead(t *testing.T) {
 			_, err := AdvanceNetworkAclHead(ctx, self.networkId, 1, self.chainAt(t, 1), false)
 			return err
 		}(), nil)
+		testingLogMoved(t, ctx, self.networkId)
 		server.Tx(ctx, func(tx server.PgTx) {
 			connect.AssertEqual(t, StartNetworkDowngradeGraceInTx(ctx, tx, self.networkId, server.NowUtc().Add(30*24*time.Hour)), true)
 		})
-		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true})()
+		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{MoveHome: true})()
 		heads, err := GetNetworkAclHeads(ctx)
 		connect.AssertEqual(t, err, nil)
 		_, listed := heads[self.networkId]
@@ -342,7 +343,7 @@ func TestPostConfigReseedAdoptsWhatTwoMembersDevicesUpload(t *testing.T) {
 			server.Raise(r.Del(owner.ctx, configReseedKey(owner.networkId)).Err())
 		})
 		SetConfigLogSequencer(NewConfigLogSequencer(testReseedFakeCluster(t), sequencerSettings, nil))
-		t.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true}))
+		t.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{MoveHome: true}))
 		_, err = postConfigReseed(args(self.kept(self.ownerSidecarId), nil), ownerDevice, uploads, settings)
 		connect.AssertEqual(t, refusal(err), ConfigLogCodeLocalStore)
 		advanced, err := AdvanceNetworkAclHead(owner.ctx, owner.networkId, self.tip.GetVersion(), self.tip.GetChain(), false)

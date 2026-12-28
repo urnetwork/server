@@ -21,15 +21,16 @@ package model
 // first one, the label's draw, included, and the refresh that reconciles
 // _mta-sts reconciles them too, so they are written at the verification change
 // and taken away when it ends. The hourly pass mends a change no writer made
-// (dns_edge_grants_model.go). A network is Community here while Community's
-// rules hold at api (NetworkLogLocalSettings.CommunityLocal), it has no
-// network_acl_head row and its log is a local store's, as the gates take it
-// (dnsZoneVerificationWithQuery, networkLogLocalOf): on Community, on Pro with
-// no compute plan, or until an upgrade's adoption, whose grants then move the
-// flags. It is so beside a head row too, once the network's own store took over
-// the log api holds, on Pro or on Community after it, while no plan hosts the
-// store. A downgrade's grace whose log no store took, its head row standing,
-// stays grant-driven from the frozen projection.
+// (dns_edge_grants_model.go). A network is Community here while it has no
+// network_acl_head row and it keeps its own storage, read at the source of
+// truth, as Community does and Pro without a compute plan
+// (dnsZoneVerificationWithQuery; networkKeepsOwnStorageOf). It is so beside a
+// head row too, once the network's own store took over the log api holds. A log
+// nobody moved, its head row standing, stays grant-driven from the projection,
+// in a downgrade's grace too, and a hosted network whose log stays local until
+// its upgrade's adoption keeps a compute plan's and Team's reading, as the
+// gates do (sidecar's AclGateLocalStore takes the same fact too): its flags
+// stand as they are until the adoption's grants move them.
 
 import (
 	"context"
@@ -526,7 +527,7 @@ func getDnsMailPolicyZoneRootsInTx(ctx context.Context, query server.PgCanQuery,
 			}
 		}
 	})
-	if 0 < len(others) && GetNetworkLogLocalSettings().CommunityLocal {
+	if 0 < len(others) {
 		if _, community := dnsZoneVerificationWithQuery(ctx, query, networkId, server.NowUtc()); community {
 			roots = append(roots, others...)
 			slices.Sort(roots)
@@ -548,16 +549,18 @@ func lockDnsZoneSharedInTx(ctx context.Context, tx server.PgTx, root string, net
 }
 
 // The Team scopes whose sets the zone's rows hold: each label directly below
-// apex whose owner holds a system MX, which every scope's set writes
-// (dnsScopeWritten), but b, the envelope domain, whose MX is the zone's own.
+// apex whose wildcard holds a system MX, which every scope's set writes and
+// nothing else does (dnsScopeWritten). b, mcp and a deleted address's label
+// hold a system MX at their own name alone, and are no scopes.
 func dnsZoneWrittenScopes(apex string, rows []*dnsStoredRow) []string {
 	scopes := []string{}
 	for _, row := range rows {
 		if row.set.Type != dns.TypeMX || row.set.Kind != dnsservice.DnsRecordKindSystem {
 			continue
 		}
-		scope, found := strings.CutSuffix(row.set.Owner, "."+apex)
-		if found && scope != dnsMailEnvelopeLabel && isDnsCtLabel(scope) {
+		scopeApex, wildcard := strings.CutPrefix(row.set.Owner, "*.")
+		scope, found := strings.CutSuffix(scopeApex, "."+apex)
+		if wildcard && found && isDnsCtLabel(scope) {
 			scopes = append(scopes, scope)
 		}
 	}
@@ -676,33 +679,15 @@ func reconcileDnsZoneMailPolicyInTx(ctx context.Context, tx server.PgTx, network
 }
 
 // Reads network_verified and whether it controls the zone's edge addresses.
-// Community eligibility requires no hosted head, and no active Pro balance or
-// a log that is the network's own devices' all the same (networkLogLocalOf's
-// rule, in SQL). A network whose own store took over the log api holds is
-// eligible beside the head api keeps, on Pro and after its Pro lapses: that
-// head's projection is where the log was when it left, and no grant moves it.
-// So is a paid one whose fall's grace still stands, which is about to record
-// the same. A Community grace whose log no store took is not. Team balances
-// imply Pro. One statement and timestamp keep the decision on a single
-// snapshot when adoption and payment change concurrently.
+// Community eligibility requires that the network keeps its own storage
+// (networkKeepsOwnStorageOf) and that api holds no head of it, or one of a log
+// its own store took over (networkLogMovedSql): that head's projection is where
+// the log was when it left, and no grant moves it. One statement and timestamp
+// keep the decision on a single snapshot when adoption, payment, a move and a
+// change of plan happen concurrently.
 func dnsZoneVerificationWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time) (verified, community bool) {
-	if !GetNetworkLogLocalSettings().CommunityLocal || !server.SidecarMg2Linked() {
+	if !server.SidecarMg2Linked() {
 		return isNetworkVerifiedWithQuery(ctx, query, networkId, now), false
-	}
-	localPaid, moved := `false`, `false`
-	if networkStoragePlanRulesLinked() {
-		hosted := `EXISTS (SELECT 1 FROM compute_tier WHERE network_id = $1 AND state = ANY(` + networkStorageHostedTierStatesSql() + `))`
-		if server.SidecarMg6Linked() {
-			hosted += ` OR EXISTS (
-				SELECT 1 FROM transfer_balance
-				WHERE network_id = $1 AND pro = true AND tier = 'team' AND start_time <= $2 AND $2 < end_time
-			)`
-		}
-		localPaid = `NOT (` + hosted + `)`
-		moved = `(` + networkConfigHandbackWaitsSql + ` OR paid.active AND ` + networkFallGraceSql + `) AND ` + localPaid
-		if server.SidecarMg1Linked() {
-			localPaid += ` OR ` + networkLocalEnrolledSql()
-		}
 	}
 	result, err := query.Query(ctx, `
 		SELECT
@@ -711,20 +696,16 @@ func dnsZoneVerificationWithQuery(ctx context.Context, query server.PgCanQuery, 
 				FROM network
 				WHERE network.network_id = $1
 			), false),
-			CASE
-				WHEN EXISTS (SELECT 1 FROM network_acl_head WHERE network_id = $1) THEN `+moved+`
-				ELSE NOT paid.active OR `+localPaid+`
-			END
-		FROM (
-			SELECT EXISTS (
-				SELECT 1 FROM transfer_balance
-				WHERE network_id = $1 AND pro = true AND start_time <= $2 AND $2 < end_time
-			) AS active
-		) paid
+			EXISTS (SELECT 1 FROM network_acl_head WHERE network_id = $1),
+			`+networkLogMovedSql(`$1`)+`,
+			`+networkOwnStorageFactsSql()+`
 	`, networkId, now.UTC())
+	var head, moved bool
+	facts := &networkOwnStorageFacts{}
 	server.WithPgResult(result, err, func() {
 		if result.Next() {
-			server.Raise(result.Scan(&verified, &community))
+			server.Raise(result.Scan(append([]any{&verified, &head, &moved}, facts.scanArgs()...)...))
+			community = (!head || moved) && facts.keepsOwnStorage()
 		}
 	})
 	return

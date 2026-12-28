@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -27,19 +28,21 @@ func requireForceCloseBudgetProvider(t testing.TB, ctx context.Context, fixture 
 	}
 }
 
-// A PostgreSQL trigger holds each close below the worker deadline while the
-// completed subpage crosses the cooperative budget. Later rows await replay.
+// A loaded page yields at its budget with the contracts it closed behind the
+// cursor, and the next call closes the rest. A parent that expires during a
+// page stays an error, even though the page completed and the budget has passed
+// too. The walk's clock is the test's, and moves by a loaded close's time for
+// each contract closed, so how fast the database is doesn't matter.
 func TestForceCloseBudgetLoadedSubpageReplay(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
-		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-		defer cancel()
+		ctx := t.Context()
 		network := server.NewId()
 		source, destination := server.NewId(), server.NewId()
 		addContractPayoutTestClients(ctx, map[server.Id]server.Id{source: network, destination: network})
 		aged := server.NowUtc().Add(-time.Hour)
-		ids := make([]server.Id, 4)
+		ids := make([]server.Id, 6)
 		for i := range ids {
 			id, err := CreateContractNoEscrow(ctx, network, source, network, destination, 100)
 			if err != nil {
@@ -50,45 +53,60 @@ func TestForceCloseBudgetLoadedSubpageReplay(t *testing.T) {
 				server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_contract SET create_time=$2 WHERE contract_id=$1`, id, aged.Add(time.Duration(i)*time.Millisecond)))
 			})
 		}
-		server.Tx(ctx, func(tx server.PgTx) {
-			server.RaisePgResult(tx.Exec(ctx, `
-                CREATE FUNCTION synthetic_close_budget_residence() RETURNS trigger LANGUAGE plpgsql AS $$
-                BEGIN
-                    PERFORM pg_sleep(0.15);
-                    RETURN NEW;
-                END $$;
-                CREATE TRIGGER synthetic_close_budget_residence
-                BEFORE UPDATE OF outcome ON transfer_contract
-                FOR EACH ROW WHEN (OLD.outcome IS NULL AND NEW.outcome IS NOT NULL)
-                EXECUTE FUNCTION synthetic_close_budget_residence();`))
-		})
-		callCtx, callCancel := context.WithTimeout(ctx, 500*time.Millisecond)
-		defer callCancel()
-		first, cursor, err := forceCloseOpenContractIdsBudgetedPage(callCtx, server.NowUtc(), 4, 1, 0, 0, nil, 200*time.Millisecond, 2)
-		server.Tx(ctx, func(tx server.PgTx) {
-			server.RaisePgResult(tx.Exec(ctx, `DROP TRIGGER synthetic_close_budget_residence ON transfer_contract;
-                DROP FUNCTION synthetic_close_budget_residence();`))
-		})
+		requireClosed := func(want []server.Id) {
+			t.Helper()
+			closedIds := []server.Id{}
+			server.Db(ctx, func(conn server.PgConn) {
+				result, err := conn.Query(ctx, `SELECT contract_id FROM transfer_contract WHERE contract_id=ANY($1::uuid[]) AND outcome IS NOT NULL ORDER BY create_time`, ids)
+				server.WithPgResult(result, err, func() {
+					for result.Next() {
+						var id server.Id
+						server.Raise(result.Scan(&id))
+						closedIds = append(closedIds, id)
+					}
+				})
+			})
+			if !slices.Equal(closedIds, want) {
+				t.Fatalf("closed contracts = %v, want %v of %v", closedIds, want, ids)
+			}
+		}
+
+		// Two closes of the first subpage cross the budget. Each is within it.
+		const budget = 200 * time.Millisecond
+		const loadedCloseDuration = 150 * time.Millisecond
+		clock := server.NowUtc()
+		walk := func(parent context.Context, after *ContractExpiryCursor, afterPage func()) (int64, *ContractExpiryCursor, error) {
+			return forceCloseContractPagesDispatched(parent, 4, after, budget, forceClosePageDispatchLimit, 2, func() time.Time { return clock },
+				func(size int, cursor *ContractExpiryCursor, dispatch func() bool) (int64, *ContractExpiryCursor, error) {
+					count, next, _, err := forceCloseOpenContractIdsPageDispatched(ctx, server.NowUtc(), size, 1, 0, 0, cursor, dispatch)
+					clock = clock.Add(time.Duration(count) * loadedCloseDuration)
+					afterPage()
+					return count, next, err
+				})
+		}
+
+		first, cursor, err := walk(ctx, nil, func() {})
 		if err != nil || first != 2 || cursor == nil || cursor.Open == nil || cursor.Open.ContractId != ids[1] {
 			t.Fatalf("budget failed to checkpoint complete prefix: count=%d cursor=%+v err=%v", first, cursor, err)
 		}
-		var committed int
-		server.Db(ctx, func(conn server.PgConn) {
-			server.Raise(conn.QueryRow(ctx, `SELECT count(*) FROM transfer_contract WHERE contract_id=ANY($1::uuid[]) AND outcome IS NOT NULL`, ids).Scan(&committed))
-		})
-		if committed != 2 {
-			t.Fatalf("unexpected committed prefix=%d", committed)
+		requireClosed(ids[:2])
+
+		// The parent's deadline bounds only the walk, whose page runs under ctx
+		// and then waits for that deadline to pass.
+		parent, cancelParent := context.WithTimeout(ctx, time.Millisecond)
+		defer cancelParent()
+		expired, kept, err := walk(parent, cursor, func() { <-parent.Done() })
+		if !errors.Is(err, context.DeadlineExceeded) || expired != 2 || kept != cursor {
+			t.Fatalf("a parent's expiry was taken for a yield: count=%d cursor=%+v err=%v", expired, kept, err)
 		}
-		second, next, err := forceCloseOpenContractIdsBudgetedPage(ctx, server.NowUtc(), 4, 1, 0, 0, cursor, time.Second, 2)
-		if err != nil || first+second != 4 || next != nil {
-			t.Fatalf("retry skipped or duplicated interrupted subpage: first=%d second=%d next=%+v err=%v", first, second, next, err)
+		requireClosed(ids[:4])
+
+		// The call after an error starts from the same cursor.
+		last, next, err := forceCloseOpenContractIdsBudgetedPage(ctx, server.NowUtc(), 6, 1, 0, 0, kept, forceClosePageBudget, 2)
+		if err != nil || last != 2 || next != nil {
+			t.Fatalf("retry skipped or duplicated interrupted subpage: first=%d expired=%d last=%d next=%+v err=%v", first, expired, last, next, err)
 		}
-		server.Db(ctx, func(conn server.PgConn) {
-			server.Raise(conn.QueryRow(ctx, `SELECT count(*) FROM transfer_contract WHERE contract_id=ANY($1::uuid[]) AND outcome IS NOT NULL`, ids).Scan(&committed))
-		})
-		if committed != 4 {
-			t.Fatalf("retry left contracts open: %d", committed)
-		}
+		requireClosed(ids)
 	})
 }
 

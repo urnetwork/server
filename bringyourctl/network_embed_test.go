@@ -111,13 +111,13 @@ func TestNetworkEmbedStatusLine(t *testing.T) {
 	)
 	connect.AssertEqual(
 		t,
-		networkEmbedStatusLine(networkId, &model.NetworkEmbed{Enabled: false, EverEnabled: true, ClientLimit: 100, ActiveClientCount: 3}),
-		"network "+networkId.String()+" embed disabled (was enabled), client limit 100, 3 active clients",
+		networkEmbedStatusLine(networkId, &model.NetworkEmbed{Enabled: false, EverEnabled: true, ClientLimit: 0, ActiveClientCount: 3}),
+		"network "+networkId.String()+" embed disabled (was enabled), no client limit, 3 active clients",
 	)
 	connect.AssertEqual(
 		t,
-		networkEmbedStatusLine(networkId, &model.NetworkEmbed{Enabled: false, ClientLimit: 100, ActiveClientCount: 0}),
-		"network "+networkId.String()+" embed not enabled, client limit 100, 0 active clients",
+		networkEmbedStatusLine(networkId, &model.NetworkEmbed{Enabled: false, ClientLimit: 0, ActiveClientCount: 0}),
+		"network "+networkId.String()+" embed not enabled, no client limit, 0 active clients",
 	)
 }
 
@@ -138,7 +138,7 @@ func TestNetworkEmbedCommand(t *testing.T) {
 		out := captureStdout(t, func() {
 			networkEmbed(parseNetworkEmbedArgs(t, networkIdArg))
 		})
-		connect.AssertEqual(t, strings.TrimSpace(out), prefix+"not enabled, client limit 100, 0 active clients")
+		connect.AssertEqual(t, strings.TrimSpace(out), prefix+"not enabled, no client limit, 0 active clients")
 
 		// enable with an allowance
 		out = captureStdout(t, func() {
@@ -202,7 +202,7 @@ func TestNetworkEmbedCommand(t *testing.T) {
 		out = captureStdout(t, func() {
 			networkEmbed(parseNetworkEmbedArgs(t, "--network_id="+otherNetworkId.String(), "--disable"))
 		})
-		connect.AssertEqual(t, strings.TrimSpace(out), "network "+otherNetworkId.String()+" embed not enabled, client limit 100, 0 active clients")
+		connect.AssertEqual(t, strings.TrimSpace(out), "network "+otherNetworkId.String()+" embed not enabled, no client limit, 0 active clients")
 		connect.AssertEqual(t, model.NetworkEmbedEverEnabled(ctx, otherNetworkId), false)
 	})
 }

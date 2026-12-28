@@ -129,7 +129,7 @@ func newSolanaLostDeliveryRpc(t testing.TB) *solanaLostDeliveryRpc {
 // status read the buyer's screen polls finds the payment on the chain and
 // credits the plan through the webhook's credit, once.
 func TestCryptoUsdcStatusFindsAPaymentItsWebhookLost(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()
@@ -172,7 +172,7 @@ func TestCryptoUsdcStatusFindsAPaymentItsWebhookLost(t *testing.T) {
 // A USDC data purchase for a named network (ur.io's buy-data page): its
 // status read finds the payment its webhook lost and applies the data.
 func TestPayDataSolanaStatusFindsAPaymentItsWebhookLost(t *testing.T) {
-	skipWithoutProYml(t)
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		cryptoTestResetLimiters()

@@ -43,8 +43,6 @@ import (
 )
 
 const (
-	// the hosted world's format-2 line with the versionless purge on, which the shared world only observes
-	userStore2Format = "  format2: {enabled: true, percent: 100, purge: on, drop: observe}"
 	// the scratch file whose replaced versions go: past what a commit carries inline, so each version has objects
 	userStore2ScratchPath      = "build/out.bin"
 	userStore2ScratchByteCount = 128 * 1024
@@ -96,13 +94,6 @@ func runUserStore2FolderAt(t *testing.T, run *userVariantRun, lan netip.Addr) {
 		settings.FirstPorts = map[string]int{userStore1Desktop: 17100}
 		settings.ClockGuarded = []string{userVariantNas}
 		settings.Configure = append(settings.Configure, closing.join, func(settings *WorldSettings) {
-			for i, line := range settings.SidecarYamlLines {
-				if strings.HasPrefix(line, "  format2: ") {
-					settings.SidecarYamlLines[i] = userStore2Format
-				}
-			}
-			// the private MinIO names no build that passed the settle cases, which the purge waits for
-			settings.EvsStore = func(store sidecar.BlobStore) sidecar.BlobStore { return userStoreRetentionBlobs{store} }
 		})
 		world := newUserVariantWorld(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
@@ -799,19 +790,6 @@ func (self *userStore2Folder) startScratch(ctx context.Context, t testing.TB) *u
 	scratch := &userStore2Scratch{journey: self}
 	scratch.write(ctx, t)
 	arguments := []string{"evs", "versioning", scratchId.String(), "off", userStore2ScratchPath}
-	if self.world.Nas != nil {
-		output, err := self.world.Laptop.run(ctx, arguments...)
-		if err == nil || !strings.Contains(err.Error()+output, "outside this network's gate") {
-			t.Errorf("a store on the NAS took versioning off with its format 2 off, or did not say why not: %v\n%s", err, output)
-		}
-		callback, result := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)
-		evs.Write(scratchId, "build/other.bin", []byte("scratch\n"), "off", callback)
-		if refused := userStoreAwait(ctx, t, "write with versioning off", result); refused.Ok || refused.Code != "EVS_FORMAT_UNSUPPORTED" {
-			t.Errorf("the app wrote a file with versioning off to a NAS with format 2 off: %+v", refused)
-		}
-		self.world.Nas.TurnOnFormat2(ctx, t, userFormat2Purge)
-		awaitUserFormat2(ctx, t, "the phone", self.world.Phone.app.Core())
-	}
 	userRecoveryWait(ctx, t, "versioning off for the scratch file on the laptop", func() (bool, error) {
 		output, err := self.world.Laptop.run(ctx, arguments...)
 		return err == nil && strings.Contains(output, "versioning off  "+userStore2ScratchPath), fmt.Errorf("%w: %s", err, output)

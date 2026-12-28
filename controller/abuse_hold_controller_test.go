@@ -519,8 +519,9 @@ func TestLegalHoldDeadlinesEndOnThePass(t *testing.T) {
 			if _, err := PlaceLegalHold(ctx, args); err != nil {
 				t.Fatal(err)
 			}
-			// no two holds are placed at one instant: of those that are, neither proves that it goes on where the other
-			// ends, and the one that ends first stays with the other (coveringLegalHoldSuccessor)
+			// one after the other, as the clock places them: of holds placed at one instant none proves that it goes on where
+			// another ends, so the pass would keep the shorter ones for the longest (possibleLegalHoldCoverageUntil,
+			// coveringLegalHoldSuccessor)
 			world.clock.Advance(time.Millisecond)
 		}
 		world.clock.AdvanceTo(testHoldDay(80))

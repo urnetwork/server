@@ -186,9 +186,9 @@ type ProviderIntentCheckSettings struct {
 	// a connection starts a stopped check chain at most once per interval
 	MinScheduleInterval time.Duration
 	// set from ExchangeSettings.EnableNetworkPeers in NewConnectHandler (the
-	// single network-peers switch): an admitted connection of a network whose
-	// peers are off is counted toward its client limit only with registration
-	// on, like every other registration
+	// single network-peers switch): an admitted intent connection of a network
+	// whose peers are off is counted at its check only with registration on,
+	// like every other registration
 	EnableNetworkPeers bool
 }
 
@@ -247,9 +247,10 @@ func (self modelProviderIntentStore) scheduleCheck(ctx context.Context, networkI
 	controller.ScheduleProviderIntentCheck(ctx, networkId, clientId, runAt)
 }
 
-// pro.yml enforce_concurrent_clients, read live.
+// pro.yml enforce_concurrent_clients, read live, and the live switch
+// plan_limits.
 func (self modelProviderIntentStore) enforced() bool {
-	return model.Pro().EnforceConcurrentClients
+	return model.ConcurrentClientsEnforced()
 }
 
 // The server clock.

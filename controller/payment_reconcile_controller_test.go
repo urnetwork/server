@@ -360,6 +360,8 @@ type stripeReconcileTestEnv struct {
 	// in disputes, and answers any other id 404 as Stripe does
 	disputeReadRequests atomic.Int64
 
+	cancellations stripeTestCancellations
+
 	testServer *httptest.Server
 }
 
@@ -426,6 +428,12 @@ func newStripeReconcileTestEnv(t testing.TB) *stripeReconcileTestEnv {
 	}
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("DELETE /v1/subscriptions/{subscriptionId}", func(w http.ResponseWriter, r *http.Request) {
+		env.cancellations.handler(func() map[string]map[string]any { return env.fullInvoices }, func(w http.ResponseWriter, object any) {
+			w.Header().Set("Content-Type", "application/json")
+			json.NewEncoder(w).Encode(object)
+		})(w, r)
+	})
 	mux.HandleFunc("GET /v1/invoices", func(w http.ResponseWriter, r *http.Request) {
 		env.listRequests.Add(1)
 		if subscriptionId := r.URL.Query().Get("subscription"); subscriptionId != "" {
@@ -1150,6 +1158,7 @@ func TestPaymentReconcilePerObjectErrorDoesNotAdvanceStoreWatermark(t *testing.T
 // ledger does not is credited THROUGH the webhook path (same network
 // resolution, same ledger gate), exactly once across repeated runs.
 func TestPaymentReconcileStripeCreditsMissedInvoice(t *testing.T) {
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		setProCycleTestData(t, 10*model.Tib)
@@ -1451,6 +1460,7 @@ func TestPaymentReconcileStripeDeletedDestinationAuditFailurePinsWatermark(t *te
 // the existing best-effort audit contract: losing only that secondary event
 // must not report a store error or replay the successful credit window.
 func TestPaymentReconcileCompletedCreditAuditFailureRemainsBestEffort(t *testing.T) {
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		setProCycleTestData(t, 10*model.Tib)
@@ -2237,6 +2247,7 @@ func TestPaymentReconcileStripePastDueVersusUnpaid(t *testing.T) {
 // racing late notification for the SAME transaction produces exactly one
 // credit.
 func TestPaymentReconcileAppleCreditsMissedRenewal(t *testing.T) {
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		setProCycleTestData(t, 10*model.Tib)
@@ -2590,6 +2601,7 @@ func TestPaymentReconcileAppleEndsRevoked(t *testing.T) {
 // PlaySubscriptionRenewal path -- advisory lock, in-tx overlap re-check --
 // and a repeat run credits nothing new.
 func TestPaymentReconcileGoogleCreditsMissedRenewal(t *testing.T) {
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		setProCycleTestData(t, 10*model.Tib)
@@ -2768,6 +2780,7 @@ func TestPaymentReconcileGoogleRepairsMissingProMetadata(t *testing.T) {
 // active entitlement now; CANCELED with paid-through time remaining is never
 // touched.
 func TestPaymentReconcileGoogleEndsExpiredNotCancelWithTimeRemaining(t *testing.T) {
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		setProCycleTestData(t, 10*model.Tib)
@@ -2839,6 +2852,7 @@ func TestPaymentReconcileGoogleEndsExpiredNotCancelWithTimeRemaining(t *testing.
 // redelivery of the same transaction -- and the unfulfilled record is
 // cleared. Exactly one credit either way.
 func TestPaymentReconcileSolanaCreditsResolvedUnfulfilled(t *testing.T) {
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		setProCycleTestData(t, 10*model.Tib)
@@ -3197,6 +3211,7 @@ func TestPaymentReconcileRunLockExcludesConcurrentRuns(t *testing.T) {
 // never landed on-chain -- entitlement without payment -- and is ended, while
 // a payment that IS on-chain is untouched.
 func TestPaymentReconcileSolanaEndsVanishedPayment(t *testing.T) {
+	installSyntheticPro(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		setProCycleTestData(t, 10*model.Tib)

@@ -138,8 +138,8 @@ func (self *localForwardPumpFixture) attach() *localForwardTestLink {
 		self.exchange.localForward,
 		self.resident,
 		self.header,
-		func() (chan []byte, chan []byte, func(), error) {
-			return nil, testLink.queue, func() {
+		func() (pooledMessageQueue, pooledMessageQueue, func(), error) {
+			return nil, pooledMessageChannel(testLink.queue), func() {
 				testLink.closeForward.Add(1)
 				if queueClose := self.queueClose; queueClose != nil {
 					queueClose()
@@ -343,6 +343,14 @@ func TestLocalForwardPumpKeepsFrameOrderAndBatches(t *testing.T) {
 	}
 	batchLock.Unlock()
 
+	forwardDoneBefore := snapshotLocalForwardDetaches(localTransportDetachForwardDone)
+	f.forward.Cancel()
+	if reason := testLink.waitDetach(t, "the forward's end"); reason != localTransportDetachForwardDone {
+		t.Errorf("detach reason = %d, want forward_done", reason)
+	}
+	// the pump counts a batch once it has handed it over, so the last one may
+	// still be uncounted when its frames arrive. The link has joined its pump
+	// by now.
 	sent := snapshotLocalForwardIO("sent", "data")
 	received := snapshotLocalForwardIO("received", "data")
 	if sent.frames-sentBefore.frames != messageCount || received.frames-receivedBefore.frames != messageCount {
@@ -353,12 +361,6 @@ func TestLocalForwardPumpKeepsFrameOrderAndBatches(t *testing.T) {
 	}
 	if snapshotLocalTransportIO("sent", "data") != transportSentBefore {
 		t.Error("a forward link counted its frames as a transport's")
-	}
-
-	forwardDoneBefore := snapshotLocalForwardDetaches(localTransportDetachForwardDone)
-	f.forward.Cancel()
-	if reason := testLink.waitDetach(t, "the forward's end"); reason != localTransportDetachForwardDone {
-		t.Errorf("detach reason = %d, want forward_done", reason)
 	}
 	if snapshotLocalForwardDetaches(localTransportDetachForwardDone)-forwardDoneBefore != 1 {
 		t.Error("forward_done detach not counted under op forward")
@@ -1116,10 +1118,10 @@ func TestLocalForwardKillSwitchRateZeroKeepsLiveLinks(t *testing.T) {
 	})
 }
 
-// The connect service ships the forward ceiling on and its switch dark, read
-// on the transport switch's interval and paced at 500/s; every other exchange
-// keeps the ceiling off.
-func TestLocalForwardShipsDark(t *testing.T) {
+// The connect service delivers forwards in process on every block with no
+// control, read on the transport switch's interval and paced at 500/s; every
+// other exchange keeps the ceiling off.
+func TestLocalForwardShipsOn(t *testing.T) {
 	defaults := DefaultExchangeSettings()
 	if defaults.EnableLocalForward {
 		t.Error("the default exchange settings allow local forwards")
@@ -1128,8 +1130,8 @@ func TestLocalForwardShipsDark(t *testing.T) {
 	if !runSettings.EnableLocalForward {
 		t.Error("the connect service does not allow local forwards")
 	}
-	if runSettings.LocalForwardDefault != model.ConnectLocalTransportOff {
-		t.Errorf("the connect service's forward default = %q, want off", runSettings.LocalForwardDefault)
+	if runSettings.LocalForwardDefault != model.ConnectLocalTransportAll {
+		t.Errorf("the connect service's forward default = %q, want all", runSettings.LocalForwardDefault)
 	}
 	if runSettings.localControlReadForTest != nil {
 		t.Error("the connect service reads a test control")
@@ -1139,8 +1141,8 @@ func TestLocalForwardShipsDark(t *testing.T) {
 		LocalForwardDefault: runSettings.LocalForwardDefault,
 	})
 	for _, block := range []string{"beta", "g1", "g2", "g3", "g4"} {
-		if control.LocalForwardAllows(block) {
-			t.Errorf("block %s attaches forwards with no control", block)
+		if !control.LocalForwardAllows(block) {
+			t.Errorf("block %s does not attach forwards with no control", block)
 		}
 	}
 	if runSettings.LocalForwardDisableDetachRate != 500 || runSettings.LocalTransportControlRefreshInterval != 10*time.Second {

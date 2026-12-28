@@ -13,6 +13,7 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -334,7 +335,11 @@ func testE2eNativeCliPublicTls(t *testing.T, initializeBridge bool) {
 type s5NativeUr struct {
 	binary string
 	dir    string
-	env    []string
+	// the platform's private way in, its CA file and ur's own options, "" and none where env has them
+	proxy   string
+	caPath  string
+	options []string
+	env     []string
 	// the release of its ur as the binary names it, which its daemon takes no hello without; "" for this tree's
 	version string
 	// where the daemon's output is kept, "" for nowhere
@@ -422,32 +427,88 @@ func startS5NativeUr(t testing.TB, ctx context.Context, binary string, world *Wo
 // A direct reader can dial the same private TLS ingress as the CLI's CONNECT proxy.
 func startS5NativeUrWithIngress(t testing.TB, ctx context.Context, binary string, world *World, settings *sidecar.SidecarSettings, listener net.Listener, environment ...string) *s5NativeUr {
 	t.Helper()
+	return startS5NativeUrDaemon(t, ctx, binary, world, settings, listener, []string{"--ephemeral"}, environment...)
+}
+
+// The native daemon with ur daemon's options.
+func startS5NativeUrDaemon(t testing.TB, ctx context.Context, binary string, world *World, settings *sidecar.SidecarSettings, listener net.Listener, options []string, environment ...string) *s5NativeUr {
+	t.Helper()
 	dir, err := os.MkdirTemp("", "ur-s5-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	proxy, caPath := startS5PlatformProxyWithIngress(t, world, settings, dir, listener)
-	cli := &s5NativeUr{binary: binary, dir: dir, done: make(chan struct{}), env: []string{
+	return runS5NativeUrDaemon(t, ctx, binary, dir, proxy, caPath, append([]string{"--listen=127.0.0.1"}, options...), environment...)
+}
+
+// Another computer of the world beside first's: a daemon with a directory and a loopback address of its own, behind the
+// same ingress. Its local services take the same ports as first's.
+func startS5NativeUrBeside(t testing.TB, ctx context.Context, first *s5NativeUr, environment ...string) *s5NativeUr {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "ur-s5-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	return runS5NativeUrDaemon(t, ctx, first.binary, dir, first.proxy, first.caPath, []string{"--listen=127.0.0.2"}, environment...)
+}
+
+func runS5NativeUrDaemon(t testing.TB, ctx context.Context, binary string, dir string, proxy string, caPath string, options []string, environment ...string) *s5NativeUr {
+	t.Helper()
+	cli := &s5NativeUr{binary: binary, dir: dir, proxy: proxy, caPath: caPath, options: options, env: []string{
 		"PATH=" + os.Getenv("PATH"), "TMPDIR=" + dir, "UR_INSTANCE=s5",
 		"XDG_RUNTIME_DIR=" + dir, "XDG_STATE_HOME=" + dir, "XDG_CONFIG_HOME=" + dir, "XDG_CACHE_HOME=" + dir,
 		"HTTPS_PROXY=" + proxy, connect.ExtraRootCAFileEnv + "=" + caPath,
 	}}
 	cli.env = append(cli.env, environment...)
+	// before the directory goes
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the end of ur daemon's log:\n%s", s5LogEnd(cli.logPath()))
+		}
+	})
+	cli.start(t, ctx)
+	return cli
+}
+
+func (self *s5NativeUr) logPath() string {
+	return filepath.Join(self.dir, "daemon.log")
+}
+
+// Starts the daemon in the computer's directory, again where close ended the one before.
+func (self *s5NativeUr) start(t testing.TB, ctx context.Context) {
+	t.Helper()
 	daemonCtx, stop := context.WithCancel(ctx)
-	cli.stop = stop
-	daemon := cli.command(daemonCtx, "daemon", "--ephemeral", "--listen=127.0.0.1")
+	daemon := self.command(daemonCtx, append([]string{"daemon"}, self.options...)...)
 	daemon.Cancel = func() error { return daemon.Process.Signal(os.Interrupt) }
+	log, err := os.OpenFile(self.logPath(), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		stop()
+		t.Fatal(err)
+	}
+	defer log.Close()
+	daemon.Stdout, daemon.Stderr = log, log
 	if err := daemon.Start(); err != nil {
 		stop()
 		t.Fatal(err)
 	}
-	cli.process = daemon.Process
+	done := make(chan struct{})
+	self.stop, self.process, self.done, self.err = stop, daemon.Process, done, nil
 	go func() {
-		cli.err = daemon.Wait()
-		close(cli.done)
+		self.err = daemon.Wait()
+		close(done)
 	}()
-	return cli
+}
+
+// The last 64 KiB of the file at path.
+func s5LogEnd(path string) string {
+	const maxByteCount = 64 << 10
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return err.Error()
+	}
+	return string(text[max(0, len(text)-maxByteCount):])
 }
 
 func enrollS5NativeUr(t testing.TB, ctx context.Context, cli *s5NativeUr, world *World, network *WorldNetwork) *sidecar.SidecarIdentityBinding {
@@ -461,6 +522,12 @@ func enrollS5NativeUr(t testing.TB, ctx context.Context, cli *s5NativeUr, world 
 }
 
 func enrollS5NativeUrAs(t testing.TB, ctx context.Context, cli *s5NativeUr, world *World, network *WorldNetwork, credential string) *sidecar.SidecarIdentityBinding {
+	t.Helper()
+	return connectS5NativeUr(t, ctx, cli, world, network, credential, "--ephemeral")
+}
+
+// Enrolls the native daemon with a one-use key that credential mints, and ur connect's options.
+func connectS5NativeUr(t testing.TB, ctx context.Context, cli *s5NativeUr, world *World, network *WorldNetwork, credential string, options ...string) *sidecar.SidecarIdentityBinding {
 	t.Helper()
 	api := world.T3().Api()
 	status, body, err := api.Call(ctx, http.MethodPost, "/network/auth-keys", credential, &model.CreateAuthKeyArgs{DurationSeconds: 300, MaxUses: 1})
@@ -490,7 +557,7 @@ func enrollS5NativeUrAs(t testing.TB, ctx context.Context, cli *s5NativeUr, worl
 		return response, err
 	})
 	defer api.SetApiHook(nil)
-	if _, err := cli.run(ctx, "connect", "--token-file="+keyFile, "--ephemeral"); err != nil {
+	if _, err := cli.run(ctx, append([]string{"connect", "--token-file=" + keyFile}, options...)...); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -639,6 +706,10 @@ func startS5PlatformProxyWithIngress(t testing.TB, world *World, settings *sidec
 	if settings.Infer != nil && settings.Infer.ComputeServiceUrl != "" {
 		services = append(services, settings.Infer.ComputeServiceUrl)
 	}
+	compute := ""
+	if world.Block(worldBlockComputeLedger) != nil {
+		compute = strings.TrimSuffix(strings.TrimPrefix(settings.Infer.ComputeServiceUrl, "https://"), ":443")
+	}
 	for _, origin := range services {
 		parsed, err := url.Parse(origin)
 		if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "https" && parsed.Scheme != "wss") {
@@ -676,8 +747,20 @@ func startS5PlatformProxyWithIngress(t testing.TB, world *World, settings *sidec
 			http.NotFound(w, r)
 			return
 		}
+		setAloneHomeAddress(listener, r)
+		w = aloneLogsRefusals(listener, w, r)
 		if host == strings.TrimSuffix(platform.Host, ":443") {
 			websocket.ServeHTTP(w, r)
+			return
+		}
+		if aloneShellAsked.loses(r) {
+			// the person's connection ends before the answer
+			panic(http.ErrAbortHandler)
+		}
+		aloneComputeAsked.saw(r, compute != "" && host == compute)
+		if compute != "" && host == compute {
+			// over loopback, since a tunnel changes its connection's protocol and api's transport is in memory
+			(&worldLb{block: world.Block(worldBlockComputeLedger)}).ServeHTTP(w, r)
 			return
 		}
 		request, err := caseIngressRequest(w, r)
@@ -742,6 +825,10 @@ func startS5PlatformProxyWithIngress(t testing.TB, world *World, settings *sidec
 	return proxy.URL, caPath
 }
 
+// As long as a real one: in some journeys days pass for the apps that check it.
+const platformCertificateTime = 90 * 24 * time.Hour
+
+// On P-384, as the service's own chain: a sidecar refuses a service whose chain holds a P-256 key (service_tls.go).
 func newS5PlatformCertificate(t testing.TB, dir string, hosts map[string]bool) (tls.Certificate, string) {
 	t.Helper()
 	rootKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
@@ -749,7 +836,8 @@ func newS5PlatformCertificate(t testing.TB, dir string, hosts map[string]bool) (
 		t.Fatal(err)
 	}
 	now := time.Now()
-	root := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
+	// each has a name: OpenSSL, which a browser's driver asks, takes a certificate whose issuer and subject are both empty for its own issuer
+	root := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "the test platform's authority"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(platformCertificateTime),
 		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
 	rootDER, err := x509.CreateCertificate(rand.Reader, root, root, &rootKey.PublicKey, rootKey)
 	if err != nil {
@@ -759,7 +847,7 @@ func newS5PlatformCertificate(t testing.TB, dir string, hosts map[string]bool) (
 	if err != nil {
 		t.Fatal(err)
 	}
-	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), NotBefore: root.NotBefore, NotAfter: root.NotAfter,
+	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "the test platform"}, NotBefore: root.NotBefore, NotAfter: root.NotAfter,
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	for host := range hosts {
 		leaf.DNSNames = append(leaf.DNSNames, host)

@@ -56,8 +56,7 @@ func notSettlementPageLabels() []map[string]string {
 // hourly repeat.
 const settlementPageRoutesJson = `[{"group_by":["alertname"],"group_interval":"1m","group_wait":"30s","object_matchers":[["alertname","=","Watchdog"],["service","=","watchdog"]],"receiver":"urnetwork-watchdog","repeat_interval":"5m"},` +
 	settlementPageRouteJson + `,` + validatorPageRouteJson + `,` +
-	`{"object_matchers":[["team","=","core"],["service","!=","sim-latency"]],"receiver":"team-core"},` +
-	`{"object_matchers":[["service","=","sim-latency"],["severity","=~","warn|page"]],"receiver":"urnetwork-default"}]`
+	`{"object_matchers":[["team","=","core"],["service","!=","sim-latency"]],"receiver":"team-core"}]`
 
 // With the vault address, every settlement page reaches two integrations of
 // the one settlement page receiver: Slack with the channel mention, and email

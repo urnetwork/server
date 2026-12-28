@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -47,6 +48,12 @@ type Pool struct {
 	// Country targets are disjoint from the general catalog. Absence is a
 	// catalog coverage gap, not a provider failure or an additional FP2 gate.
 	Countries map[string][]Destination `json:"countries,omitempty"`
+	// Country lists that take another share of the turns than
+	// DefaultCountryTurnShare (qualityprobe.yml country_lists), for no country of
+	// Countries. They have a field of their own because a prober that predates
+	// shares ignores it, and so never draws half of the turns of a country with
+	// very many providers from such a list, which would load its sites too much.
+	CountryLists map[string]CountryList `json:"country_lists,omitempty"`
 	// What every request carries. An empty UserAgent means the
 	// default (see RequestProfile.orDefault).
 	Profile        RequestProfile  `json:"profile"`
@@ -66,6 +73,48 @@ type CountrySettings struct {
 	// family, and its URLs are judged on their HTTPS legs alone; the legs not
 	// made are counted as country_disabled, never as failures.
 	UdpProbes *bool `json:"udp_probes,omitempty"`
+}
+
+// One country's list with the share of turns it takes.
+type CountryList struct {
+	// The share of the normal turns of the country's providers drawn from the
+	// list (CountryTurnShareValid).
+	TurnShare    float64       `json:"turn_share"`
+	Destinations []Destination `json:"destinations"`
+}
+
+// Whether share can be a country's turn share: some of the normal turns, and
+// at most the default half, since the general list, the one whose outcomes are
+// scored from the start, keeps at least the other half.
+func CountryTurnShareValid(share float64) bool {
+	return 0 < share && share <= DefaultCountryTurnShare
+}
+
+// The country's list and the share of its providers' normal turns drawn from
+// it, whichever field serves it; no list has the default share, which then
+// draws nothing.
+func (self *Pool) CountryList(country string) ([]Destination, float64) {
+	if self == nil {
+		return nil, DefaultCountryTurnShare
+	}
+	country = strings.ToLower(strings.TrimSpace(country))
+	if list, ok := self.CountryLists[country]; ok {
+		return list.Destinations, list.TurnShare
+	}
+	return self.Countries[country], DefaultCountryTurnShare
+}
+
+// Every country site the pool serves, by country, of both fields.
+func (self *Pool) CountrySites() map[string][]Destination {
+	sites := map[string][]Destination{}
+	if self == nil {
+		return sites
+	}
+	maps.Copy(sites, self.Countries)
+	for country, list := range self.CountryLists {
+		sites[country] = list.Destinations
+	}
+	return sites
 }
 
 // Whether the country disables UDP probes. An unknown or empty country
@@ -203,7 +252,15 @@ func ValidatePool(pool *Pool) error {
 		hosts[strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")] = true
 		names[destination.Name] = true
 	}
-	for country, destinations := range pool.Countries {
+	for country, list := range pool.CountryLists {
+		if _, twice := pool.Countries[country]; twice {
+			return fmt.Errorf("country %s has two lists", country)
+		}
+		if !CountryTurnShareValid(list.TurnShare) {
+			return fmt.Errorf("country %s: turn_share %v must be above 0 and at most %v", country, list.TurnShare, DefaultCountryTurnShare)
+		}
+	}
+	for country, destinations := range pool.CountrySites() {
 		if len(country) != 2 || country[0] < 'a' || country[0] > 'z' || country[1] < 'a' || country[1] > 'z' {
 			return errors.New("country catalog key must be a lower-case two-letter code")
 		}

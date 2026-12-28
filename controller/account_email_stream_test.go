@@ -115,9 +115,17 @@ func TestNetworkNoticesUseTransactionalStreams(t *testing.T) {
 	want := map[string]accountEmailClass{
 		"security_auth_key_changed":          accountEmailClassSecurity,
 		"security_network_authority_changed": accountEmailClassSecurity,
+		"security_recovery_code_used":        accountEmailClassSecurity,
+		"indexer_restarted":                  accountEmailClassSecurity,
 		"compute_notice":                     accountEmailClassBilling,
 		"storage_grace_warning":              accountEmailClassBilling,
+		"storage_plan_end":                   accountEmailClassBilling,
+		"team_seat_wait":                     accountEmailClassBilling,
+		"team_seat_ready":                    accountEmailClassBilling,
+		"team_store_renewal":                 accountEmailClassBilling,
+		"team_plan_ended":                    accountEmailClassBilling,
 		"abuse_action_notice":                accountEmailClassNotice,
+		"network_name_notice":                accountEmailClassSecurity,
 	}
 	for name, class := range want {
 		stream, err := accountEmailStreamOf(name)
@@ -345,8 +353,9 @@ func TestEveryAccountEmailCarriesItsFeedbackIdTags(t *testing.T) {
 	}
 }
 
-// A sign-in code and a security notice carry no unsubscribe: no header, no
-// footer link, and SendEmail as before.
+// A sign-in code, a security notice and the hosted proxy port 25 warning are
+// sent and carry no unsubscribe: no header, no footer link, and SendEmail as
+// before.
 func TestTransactionalEmailsCarryNoUnsubscribe(t *testing.T) {
 	t.Setenv("WARP_DOMAIN", emailUnsubscribeTestDomain)
 	withAccountEmailSenderTestConfig(t, &EmailConfig{CompanySenderEmail: accountEmailSenderTestConfigSender})
@@ -354,6 +363,7 @@ func TestTransactionalEmailsCarryNoUnsubscribe(t *testing.T) {
 		&AuthVerifyTemplate{VerifyCode: "SYNTHETIC1"},
 		&AuthPasswordResetTemplate{ResetCode: "SYNTHETIC2"},
 		&AuthPasswordSetTemplate{},
+		hostedProxySmtpWarningSample(),
 	} {
 		endpoint := newAwsEndpoint(t, "text/xml", accountEmailSenderTestSendEmailResponse)
 		gate := &emailUnsubscribeTestGate{allow: true}

@@ -3,6 +3,7 @@
 package model
 
 import (
+	"bytes"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -36,6 +37,9 @@ func TestEveryApiKeyWriteOwesTheSecurityNotice(t *testing.T) {
 		"apikey/apikey.go": 1,
 		// the synthetic rows of the account deletion's test helper
 		"model/network_deletion_cleanup_testing.go": 1,
+		// CreateAgentKeyForNetwork's insert, the key a purchase made with no
+		// account answers with, which owes the notice in its transaction
+		"model/x402_agent_network_model.go": 1,
 	}
 	root := ".."
 	got := map[string]int{}
@@ -55,6 +59,10 @@ func TestEveryApiKeyWriteOwesTheSecurityNotice(t *testing.T) {
 		source, err := os.ReadFile(path)
 		if err != nil {
 			return err
+		}
+		// the plain word is found much faster than the pattern that holds it
+		if !bytes.Contains(bytes.ToLower(source), []byte("account_api_key")) {
+			return nil
 		}
 		if count := len(write.FindAllIndex(source, -1)); 0 < count {
 			relativePath, err := filepath.Rel(root, path)

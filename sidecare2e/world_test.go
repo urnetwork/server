@@ -37,7 +37,7 @@
 //	          production
 //	clients   sidecart3's T3Network and T3Device: full sidecar.Sidecar cores on memory instances, enrolled through
 //	          T3Api from their owners' auth keys, Online on the exchange, their service origins at the blocks
-//	keys      each device's real key client at gkm's block, its network's KeyDelivery group client with no MLS, and its
+//	keys      each device's real key client at gkm's block, its network's KeyDelivery group client, and its
 //	          EvsClient over it, the config repo's heads on evs and each network bootstrapped by its first owner's
 //	          follower, as ur daemon composes them (sidecart3's world_keys.go, T3WorldSettings.FakeGkm off): each repo's
 //	          group forms at gkm, and a joining device takes the config repo's key by the late delivery gkm's hint by
@@ -91,9 +91,9 @@
 //     answered as the dns edge signs it, and the internet sender's domain and its MTA's PTR as the world's zones for
 //     them hold them, so their checks read pass or fail; any other outside name gets no answer, which reads temperror
 //     and refuses no mail (§15.5, D-MAIL-14);
-//   - smtpedge's proof verifier: sidecartest's FakeSmtpProofVerifier. smtpproof's Groth16 keys come from a production
-//     setup that has not run (smtpproof's SPEC.md section 12), so its real verifier holds no key set and refuses every
-//     part, as its prover does;
+//   - smtpedge's proof verifier: sidecartest's FakeSmtpProofVerifier, beside FakeSmtpProver, since a real proof costs
+//     seconds of a core for each part. The mail with the internet of a person who has only ur
+//     (user_terminal_mail_internet_test.go) is proven and checked for real;
 //   - mxedge's router's PTR and host lookups: they answer nothing, since the test stack serves no in-addr.arpa zone and
 //     resolves no public name;
 //   - the platform report intake's lookups of a reporter's DKIM key (world_report_intake_test.go): they ask the world's
@@ -212,8 +212,7 @@ type WorldSettings struct {
 	// M, the networks AddNetworks makes, and N, the sidecars each enrolls.
 	NetworkCount      int
 	ClientsPerNetwork int
-	// The storage format evs's block runs as, which evs.yml names (QD-854): format 2, production's from M10's release;
-	// format 1 runs a rollback's block, its guard refusing format-2 pushes.
+	// The storage format evs's block runs as, which evs.yml names (QD-854): format 2, as every store.
 	EvsInstanceFormat uint32
 	// sidecar.yml's acl_contract_gate switch (ACL-M4-01): on, connect's CreateContract consults §8.10's contract gate,
 	// which the T3World installs over api's gate cache as api's process does when the switch is on at its start. false,
@@ -262,9 +261,6 @@ type WorldSettings struct {
 	// What gkm's reconciler runs with, which every world with gkm's block runs as the taskworker does
 	// (world_gkm_reconciler_test.go): nil takes production's.
 	GkmReconciler *gkmservice.GkmReconcilerSettings
-	// Wraps the store evs's block serves from, for a case that needs its purge to delete: the private MinIO names no
-	// build that passed the settle cases, which the purge waits for (§19.6). nil leaves the world's.
-	EvsStore func(store sidecar.BlobStore) sidecar.BlobStore
 	// TCP to a Team's own direct MX as the internet reaches it, for a case that stands in for the internet: mxedge's
 	// router then runs its prober (mxedgehost.RouterDeps.DirectMxStore), paced by DirectMx where a case names one. nil
 	// runs none, since no device of a world has a public address.
@@ -278,7 +274,7 @@ type WorldSettings struct {
 	mailWakeDialReady chan *sidecar.SocketEdgeDialer
 	// Whether the world's keys are the T3World's FakeGkm, its deliveries reaching each device and the config repo's
 	// heads in memory, for a scenario built on it (the it bridge case forms its config group there): false, so each
-	// device's key client is its real KeyDelivery one at gkm's block, with no MLS, the config heads on evs and each
+	// device's key client is its real KeyDelivery one at gkm's block, the config heads on evs and each
 	// network bootstrapped by its first owner's follower, as ur daemon composes them. NewWorld sets
 	// T3WorldSettings.FakeGkm from this whatever T3 holds.
 	FakeGkm bool
@@ -358,8 +354,6 @@ func DefaultWorldProSidecarLimits() map[string]int64 {
 	gib := 1024 * mib
 	return map[string]int64{
 		"storage":                     20 * gib,
-		"sidecar_clients":             200,
-		"top_level_client_limit":      100,
 		"dns_entries":                 200,
 		"tls_endpoints":               20,
 		"config_admissions":           500,
@@ -453,7 +447,7 @@ const (
 )
 
 // sidecar.yml as a world puts it: preview_networks, every service's gate open to every network, evs's with the env's
-// one block, urnetwork_edge the edges' clients' network, the push switch when push is on, the contract gate's when
+// one block, replaced and dropped content deleted as released unless a line of extraLines says otherwise, urnetwork_edge the edges' clients' network, the push switch when push is on, the contract gate's when
 // the world turns it on, and the scenario's extra lines.
 func worldSidecarYaml(urnetworkEdge server.Id, push bool, aclContractGate bool, extraLines []string) func(previewNetworkIds []string) string {
 	return func(previewNetworkIds []string) string {
@@ -468,6 +462,9 @@ func worldSidecarYaml(urnetworkEdge server.Id, push bool, aclContractGate bool, 
 			"  smtpedge: {enabled: true, percent: 100}",
 			"  dns: {enabled: true, percent: 100}",
 			"  urnetwork_edge: " + urnetworkEdge.String(),
+		}
+		if !slices.ContainsFunc(extraLines, func(line string) bool { return strings.HasPrefix(line, "  format2:") }) {
+			lines = append(lines, "  format2: {purge: on, drop: on}")
 		}
 		if push {
 			lines = append(lines, "  push: {enabled: true}")

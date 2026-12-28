@@ -52,7 +52,6 @@ func TestE2eUserLife6HostedEvsProcessRollback(t *testing.T) {
 		var clusters []*server.FileClusterConfig
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockGkm}
-		settings.EvsInstanceFormat = sidecar.EvsRepoFormat1
 		settings.T3 = sidecart3.DefaultT3WorldSettings()
 		settings.T3.Net = sidecart3.DefaultSettings()
 		settings.T3.Net.ObserveFileClusters = func(configs []*server.FileClusterConfig) { clusters = configs }
@@ -190,8 +189,8 @@ func readLife6EvsAcks(ctx context.Context, t testing.TB, reader *sidecar.EvsRepo
 	during, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	refs, err := reader.ListRefs(during, nil)
-	if err != nil || refs == nil || refs.Format != sidecar.EvsRepoFormat1 {
-		t.Fatalf("the acknowledged repo did not stay in the pair's format 1: %v", err)
+	if err != nil || refs == nil || refs.Format != sidecar.EvsRepoFormat2 {
+		t.Fatalf("the acknowledged repo did not stay in format 2: %v", err)
 	}
 	args := &sidecar.EvsReadArgs{Path: latest.path, Fresh: true, MaxByteCount: 1024}
 	var clear bytes.Buffer

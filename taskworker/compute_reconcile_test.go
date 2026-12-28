@@ -3,6 +3,7 @@ package taskworker
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -47,36 +48,35 @@ func (self testReconcileTx) Exec(ctx context.Context, sql string, args ...any) (
 	return operator.DbResult{}, nil
 }
 
-// The daily run deletes the providers' own-unit requests past their retention beside its report (compute-1's ttl). They
+// A worker whose binary links the ledger's and the providers' tables has the daily report, and one without either none.
+func TestComputeReconcileIsInstalledWithTheProvidersLedger(t *testing.T) {
+	coretest.SetGlobalEnv(t, nil)
+	for _, unlinked := range []string{work.ComputeJobGroupLedger, work.ComputeJobGroupProviders, ""} {
+		ctx, cancel := context.WithCancel(t.Context())
+		var lifetime sync.WaitGroup
+		deps := &work.ComputeJobDeps{Settings: work.DefaultComputeJobSettings()}
+		installComputeReconcileRun(ctx, &lifetime, deps, func(group string) bool { return group != unlinked })
+		cancel()
+		lifetime.Wait()
+		if (deps.ReconcileRun != nil) != (unlinked == "") {
+			t.Fatalf("without %q the report is installed: %t", unlinked, deps.ReconcileRun != nil)
+		}
+	}
+}
+
+// compute_rollup_day deletes the providers' own-unit requests past their retention (compute-1's ttl), in one job. They
 // stayed for good where the worker had the prune and no job of its ran it.
-func TestComputeReconcileRunsTheUsdcRequestsRetention(t *testing.T) {
+func TestTheProvidersRequestsGoPastTheirRetention(t *testing.T) {
 	env := &testReconcileEnv{}
 	coretest.SetGlobalEnv(t, env)
-	deps := &work.ComputeJobDeps{}
-	installComputeReconcileRun(deps, func(string) bool { return false })
-	if deps.ReconcileRun != nil || len(deps.ReconcileSteps) != 0 {
-		t.Fatal("a worker without the providers' ledger reports on it")
+	settings := model.DefaultComputeLedgerSettings()
+	earliest := time.Now().Add(-settings.ChargeRetention)
+	if err := work.ComputeUsdcRequestPruneTask(t.Context(), settings); err != nil {
+		t.Fatal(err)
 	}
-	installComputeReconcileRun(deps, func(group string) bool { return group == work.ComputeJobGroupProviders })
-	if deps.ReconcileRun == nil {
-		t.Fatal("a worker with the providers' ledger has no report")
-	}
-	// the report itself reads the providers' configuration, which this process has none of
-	reports := 0
-	deps.ReconcileRun = func(context.Context, time.Time) error {
-		reports++
-		return nil
-	}
-	defer work.InstallComputeJobDeps(deps)()
-
-	retention := model.DefaultComputeLedgerSettings().ChargeRetention
-	earliest := time.Now().Add(-retention)
-	if err := runTestComputeJob(t.Context(), work.ComputeJobReconcile); err != nil || reports != 1 {
-		t.Fatalf("the daily run: %d reports, %v", reports, err)
-	}
-	latest := time.Now().Add(-retention)
+	latest := time.Now().Add(-settings.ChargeRetention)
 	if len(env.statements) != 1 || !strings.Contains(env.statements[0], "DELETE FROM compute_usdc_request") {
-		t.Fatalf("the daily run's statements are %q, not the requests' one delete", env.statements)
+		t.Fatalf("the statements are %q, not the requests' one delete", env.statements)
 	}
 	if before, ok := env.args[0][0].(time.Time); !ok || before.Before(earliest) || latest.Before(before) {
 		t.Fatalf("the requests settled before %v go, not those of %v and earlier", env.args[0][0], earliest)

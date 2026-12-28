@@ -76,6 +76,12 @@ test_loopback_redis_guard() {
 }
 test_loopback_redis_guard || exit $?
 
+# A whole run needs programs that its tests ask for only hours in. A filtered
+# one, ./test.sh -run 'pattern', needs those of its own tests and is not checked.
+if [[ $# -eq 0 ]]; then
+    bash "$script_dir/local/suite-tools.sh" || exit $?
+fi
+
 source "$script_dir/test-env.sh" || exit $?
 
 # Dashboard expressions use the official evaluator against synthetic series.
@@ -133,7 +139,9 @@ run_mandatory_admission_tests() {
         fi
         for admission_test in "${admission_tests[@]}"; do
             printf 'server admission test: %s %s\n' "$admission_package" "$admission_test"
-            WARP_TEST_ENV_FAIL_FAST=1 go test -p=1 -race -count=1 -timeout=5m "$admission_package" -run "^${admission_test}$" || return $?
+            # -v prints a skip and its reason, which RUN-ALL counts and judges
+            # against tests/run-all-skip-allowlist/server.tsv
+            WARP_TEST_ENV_FAIL_FAST=1 go test -p=1 -race -count=1 -timeout=5m "$admission_package" -run "^${admission_test}$" -v || return $?
         done
     done
 }
@@ -185,6 +193,22 @@ if [[ -d $perfvar_dir ]]; then
     popd
 fi
 
+# The geo solver's scale test extrapolates a production solve from measured time
+# and holds it to a time budget (connect/GEOMAP.md section 5.8). The race
+# detector multiplies that time, so in the -race loop below the test reports it
+# and checks the rest. Run it once here without -race, in its own process, so
+# the budget stays tested. go test keeps only the last -run, so a caller's own
+# -run replaces this one.
+geo_solve_dir="./geo/solve"
+if [[ -d $geo_solve_dir ]]; then
+    pushd $geo_solve_dir
+    match="/${PWD##*/}/\\S*\.go\|^\\S*_test.go"
+    go test -timeout 30m -v -run '^TestSolveScaleExtrapolatesWithinBudget$' "$@" | grep --binary-files=text --line-buffered --color=always -e "^" -e "$match"
+    pipeline_status=("${PIPESTATUS[@]}")
+    test_pipeline_status "${pipeline_status[0]}" "${pipeline_status[1]}" || exit $?
+    popd
+fi
+
 # Evaluator and baseline outputs are immutable evidence, not Go packages. Some
 # retained campaigns contain standalone *_test.go policy fixtures and
 # root-owned trees; verify the preserved baseline through its manifest, then
@@ -215,6 +239,51 @@ if [[ "$(uname -s)" != Linux &&
     echo "test.sh: the six public native-fee roots are left out of ./model and ./controller: their sn verifier runs only on Linux, and this host is $(uname -s)" >&2
 fi
 
+# The tests of ./stmonitor create roles and databases as an administrator and
+# fail without a PostgreSQL that is there for it (STMONITOR_TEST_ADMIN_URL). The
+# release gate names its own. Otherwise it is the throwaway pair the run tests on
+# (WARP_TEST_ENV_THROWAWAY_SERVICES), or a pair started for this one command and
+# removed after it. It is never the shared PostgreSQL of the local environment.
+# Only the command gets the URL. The status is the command's, also when it fails
+# or the run is interrupted.
+run_with_stmonitor_services() (
+    source "$script_dir/local/throwaway/lib.sh" || exit $?
+    directory="${WARP_TEST_ENV_THROWAWAY_SERVICES:-}"
+    if [[ -z "$directory" ]]; then
+        directory="$(mktemp -d)" || exit $?
+        trap 'remove_stmonitor_services "$directory" "$?"' EXIT
+        trap 'exit 129' HUP
+        trap 'exit 130' INT
+        trap 'exit 143' TERM
+        "$script_dir/local/throwaway/up.sh" "$directory" </dev/null >&2 || exit $?
+        # the tests dial only what test-env.sh attested, here this pair in place
+        # of the services the rest of the run uses
+        unset WARP_TEST_ENV_SUITE_PROXY_STATE_DIR WARP_TEST_ENV_PORTABLE_ROOT
+        export WARP_TEST_ENV_THROWAWAY_SERVICES="$directory"
+        source "$script_dir/test-env.sh" || exit $?
+    fi
+    throwaway_read_admin_url "$directory" || exit $?
+    export STMONITOR_TEST_ADMIN_URL="$THROWAWAY_ADMIN_URL"
+    "$@"
+)
+
+# Ends run_with_stmonitor_services: a pair that cannot be removed fails a
+# command that passed. Without an owner token up.sh started nothing, or removed
+# it itself.
+remove_stmonitor_services() {
+    local directory="$1"
+    local status="$2"
+    trap '' HUP INT TERM
+    if [[ -e "$directory/owner" ]]; then
+        if ! "$script_dir/local/throwaway/down.sh" "$directory" </dev/null >&2 && [[ "$status" == 0 ]]; then
+            status=1
+        fi
+    elif [[ -d "$directory" ]]; then
+        rmdir -- "$directory"
+    fi
+    exit "$status"
+}
+
 test_directories="$(./test-dirs.sh -race "$@")" || exit $?
 while IFS= read -r d; do
     [[ -n "$d" ]] || continue
@@ -223,6 +292,11 @@ while IFS= read -r d; do
         continue
     fi
     package_args=()
+    profile_args=(-cpuprofile profile/cpu -memprofile profile/memory)
+    if [[ $d == ./internal/loopbackpprof ]]; then
+        # its tests take the process's one CPU profiler themselves
+        profile_args=(-memprofile profile/memory)
+    fi
     if [[ $d == ./model ]]; then
         package_args=("${native_fee_model_skip_args[@]}")
     elif [[ $d == ./controller ]]; then
@@ -235,6 +309,8 @@ while IFS= read -r d; do
         if [[ "$d" == ./stmonitor && -n "${WARP_TEST_ENV_STMONITOR_FIXTURE+set}" ]]; then
             source "$script_dir/local/release-gate-services.sh" || exit $?
             package_launcher=(release_gate_stmonitor_command)
+        elif [[ "$d" == ./stmonitor ]]; then
+            package_launcher=(run_with_stmonitor_services)
         elif [[ "$d" == ./tools/competition-qa-capacity-guard ]]; then
             guard_dir=$(pwd -P) || exit $?
             if command -v sha256sum >/dev/null 2>&1; then
@@ -250,8 +326,16 @@ while IFS= read -r d; do
         fi
         # highlight source files in this dir
         match="/${PWD##*/}/\\S*\.go\|^\\S*_test.go"
+        if [[ "$d" == ./monitor || "$d" == ./model ]]; then
+            source "$script_dir/local/test-parts.sh" || exit $?
+            if test_parts_apply "$d" "$@"; then
+                test_parts_run "$match" "$@" || exit $?
+                popd
+                continue
+            fi
+        fi
         # go test -v "$@" | grep --color=always -e "^" -e "$match"
-        GORACE="log_path=profile/race.out halt_on_error=1" "${package_launcher[@]}" go test -timeout 0 -v -race -cpuprofile profile/cpu -memprofile profile/memory "${package_args[@]}" "$@" | grep --binary-files=text --line-buffered --color=always -e "^" -e "$match"
+        GORACE="log_path=profile/race.out halt_on_error=1" "${package_launcher[@]}" go test -timeout 0 -v -race "${profile_args[@]}" "${package_args[@]}" "$@" | grep --binary-files=text --line-buffered --color=always -e "^" -e "$match"
         pipeline_status=("${PIPESTATUS[@]}")
         test_pipeline_status "${pipeline_status[0]}" "${pipeline_status[1]}" || exit $?
         popd

@@ -188,6 +188,8 @@ type CryptoPaymentRequoteArgs struct {
 type CryptoPaymentError struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	// compute credits past a limit of the network: the largest quantity an invoice sells it now, 0 for none (absent)
+	MaxQuantity int64 `json:"max_quantity,omitempty"`
 }
 
 // CryptoPaymentStatusResult is an invoice's status (§2.5).
@@ -263,12 +265,14 @@ type CryptoPaymentIntentResult struct {
 	Plan       string `json:"plan"`
 	ItemId     string `json:"item_id"`
 	// item_id compute_credits: the invoice's number of $5 steps; else 0
-	Quantity     int64   `json:"quantity,omitempty"`
-	Delivery     string  `json:"delivery"`
-	NetworkName  string  `json:"network_name"`
-	Tier         string  `json:"tier"`
-	OfferApplied bool    `json:"offer_applied"`
-	PriceUsd     float64 `json:"price_usd"`
+	Quantity    int64  `json:"quantity,omitempty"`
+	Delivery    string `json:"delivery"`
+	NetworkName string `json:"network_name"`
+	// when the name went to another network, for 90 days after, 0 for any other
+	NameChangedMs int64   `json:"name_changed_ms,omitempty"`
+	Tier          string  `json:"tier"`
+	OfferApplied  bool    `json:"offer_applied"`
+	PriceUsd      float64 `json:"price_usd"`
 	// the item's regular price (the offer's full yearly price)
 	RegularPriceUsd float64 `json:"regular_price_usd"`
 	// the coin's USD rate the amount was quoted at (1 for USDC)
@@ -752,8 +756,10 @@ func cryptoTermForNetwork(ctx context.Context, networkId server.Id, now time.Tim
 // decorateCryptoPay fills the balance result's crypto fields: the coins that
 // can be paid with now (the available list of GET /pay/crypto/assets; every
 // app offers each coin it names, so the unavailable ones are not sent) and
-// the network's one-time crypto term. Never fails the balance: a failed read
-// leaves them out.
+// the network's one-time crypto term, the other plan that renewed when that
+// term, a plan paid with gamma, or a card plan was paid (crypto_other_plan.go),
+// and when the Pro already paid for ends (model.GetPaidProCoverEnd).
+// Never fails the balance: a failed read leaves them out.
 func decorateCryptoPay(result *SubscriptionBalanceResult, clientSession *session.ClientSession) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -768,7 +774,15 @@ func decorateCryptoPay(result *SubscriptionBalanceResult, clientSession *session
 		result.CryptoUnavailableAssets = unavailable
 	}
 	if clientSession.ByJwt != nil {
-		result.CryptoTerm = cryptoTermForNetwork(clientSession.Ctx, clientSession.ByJwt.NetworkId, server.NowUtc())
+		networkId := clientSession.ByJwt.NetworkId
+		now := server.NowUtc()
+		result.CryptoTerm = cryptoTermForNetwork(clientSession.Ctx, networkId, now)
+		result.CryptoOtherPlan = shownOtherPlan(clientSession.Ctx, networkId, "", now)
+		result.CardOtherPlan = shownOtherPlan(clientSession.Ctx, networkId, model.SubscriptionMarketStripe, now)
+		result.GammaOtherPlan = shownOtherPlan(clientSession.Ctx, networkId, model.SubscriptionMarketGamma, now)
+		if 0 < len(result.Subscriptions) {
+			result.PaidTimeEnd = model.GetPaidProCoverEnd(clientSession.Ctx, networkId, now)
+		}
 	}
 }
 
@@ -843,6 +857,17 @@ func CreateCryptoPaymentIntent(
 	if itemId == CryptoItemComputeCredits {
 		return cryptoStartComputeIntent(args, clientSession, config, asset), nil
 	}
+	// a plan or a data pack asks a team's member for the billing, as the other
+	// routes that sell one. The gate can't ask it for the route, which also
+	// sells compute credits, to members without that right too (§9.10)
+	if err := requireMemberBilling(clientSession); err != nil {
+		return nil, err
+	}
+	if plan != "" {
+		if refusal := proRefusalForTeam(clientSession.Ctx, clientSession.ByJwt.NetworkId); refusal != nil {
+			return cryptoIntentError(refusal.Code, refusal.Message), nil
+		}
+	}
 	if plan != "" && !assetConfig.SellsPlan(plan) {
 		// monthly included: it is card only
 		return cryptoIntentError(PurchaseErrorCodePlanUnavailable, "That plan is not available with this coin."), nil
@@ -858,11 +883,6 @@ func CreateCryptoPaymentIntent(
 		networkId:       &networkId,
 		reuse:           cryptoReusesNetworkInvoice(clientSession),
 		showsRefundCode: args.ShowsRefundCode,
-	}
-	// a plan and a data pack alike land on the caller's network
-	// (purchase_guest_guard.go)
-	if refuseGuestPurchase(clientSession) {
-		return cryptoIntentError(PurchaseErrorCodeGuestSignInRequired, purchaseGuestSignInRequiredMessage), nil
 	}
 	if plan != "" {
 		if plan == model.SolanaPlanYearlyOnboarding {
@@ -918,11 +938,14 @@ func cryptoStartComputeIntent(
 	config *CryptoPayConfig,
 	asset string,
 ) *CryptoPaymentIntentResult {
-	// the credits land on the caller's network (purchase_guest_guard.go)
-	if refuseGuestPurchase(clientSession) {
+	// the credits land on the caller's network (compute_buyer_guest.go)
+	if ComputeBuyerIsGuest(clientSession) {
 		return cryptoIntentError(PurchaseErrorCodeGuestSignInRequired, purchaseGuestSignInRequiredMessage)
 	}
 	networkId := clientSession.ByJwt.NetworkId
+	if cryptoComputeNeedsPersonsSignIn(clientSession) {
+		return cryptoIntentError(PurchaseErrorCodeMayNotBuy, "Sign in to your account to buy compute credits for this network.")
+	}
 	if !allowNetworkIntent(networkId) {
 		return cryptoIntentError(PurchaseErrorCodeRateLimited, "Too many payment attempts. Try again in a minute.")
 	}
@@ -1010,11 +1033,8 @@ func CreateDataCryptoPaymentIntent(
 
 	if !codeDelivery {
 		networkId, storedName := model.FindNetworkByName(clientSession.Ctx, networkName)
-		if networkId == nil {
+		if networkId == nil || expiringDestination(clientSession.Ctx, *networkId) {
 			return cryptoIntentError(PurchaseErrorCodeNetworkNotFound, fmt.Sprintf("No network named %s", networkName)), nil
-		}
-		if refuseGuestDestination(clientSession.Ctx, *networkId) {
-			return cryptoIntentError(PurchaseErrorCodeGuestSignInRequired, purchaseGuestNetworkMessage), nil
 		}
 		// the data lands on the network: no code, and nothing to email. A new
 		// invoice every time: a name is no credential, so the network's open
@@ -1175,16 +1195,17 @@ var cryptoCreateIntentWithAddress = func(ctx context.Context, intent *model.Cryp
 // cryptoReusesNetworkInvoice reports whether a signed-in caller is handed its
 // network's open invoice of the same purchase again rather than a new one: the
 // network's credential and an ordinary network's client token are. A client
-// token of a network that hands its client tokens to a third party's users
-// (the Embed plan, model.NetworkRefusesClientAdmin) gets an invoice of its
-// own each time, and its invoice never holds the purchase's reuse slot: the
-// network's open invoice may be another user's, and theirs is never handed to
-// anyone else.
+// token that administers nothing (model.ClientCredentialRefusesAdmin: of a
+// network that hands its client tokens to a third party's users, the Embed
+// plan, or of a client an agent key opened, or of an adopted device) gets an
+// invoice of its own each time, and its invoice never holds the purchase's
+// reuse slot: the network's open invoice may be another user's, and theirs is
+// never handed to anyone else.
 func cryptoReusesNetworkInvoice(clientSession *session.ClientSession) bool {
 	if clientSession.ByJwt.ClientId == nil {
 		return true
 	}
-	return !model.NetworkRefusesClientAdmin(clientSession.Ctx, clientSession.ByJwt.NetworkId)
+	return !model.ClientCredentialRefusesAdmin(clientSession.Ctx, clientSession.ByJwt)
 }
 
 // The purchase whose open invoice is handed out again rather than a second
@@ -1340,6 +1361,7 @@ func cryptoIntentResult(
 		Quantity:                 cryptoComputeQuantity(intent),
 		Delivery:                 intent.Delivery,
 		NetworkName:              networkName,
+		NameChangedMs:            model.NetworkNameChangedMs(ctx, networkName),
 		Tier:                     intent.Tier,
 		OfferApplied:             intent.OfferApplied,
 		PriceUsd:                 model.NanoCentsToUsd(intent.PriceUsdNanoCents),
@@ -1742,7 +1764,7 @@ func cryptoRequoteInGraceMessage(intent *model.CryptoPaymentIntent, policy *cryp
 // cryptoIntentPolicy is what judging an invoice needs from the config.
 type cryptoIntentPolicy struct {
 	decimals            int
-	acceptPercent       float64
+	shortfall           CryptoPayShortfallConfig
 	creditConfirmations int64
 	// how long past the quote's expiry a payment may first be seen and still
 	// count as sent within it (cryptoAssetConfirmationGrace): Bitcoin's 3
@@ -1753,7 +1775,7 @@ type cryptoIntentPolicy struct {
 func cryptoIntentPolicyFor(config *CryptoPayConfig, asset string) *cryptoIntentPolicy {
 	policy := &cryptoIntentPolicy{
 		decimals:            cryptoAssetDecimals(asset),
-		acceptPercent:       config.Quote.AcceptPercent,
+		shortfall:           config.Quote.Shortfall,
 		creditConfirmations: 1,
 		confirmationGrace:   cryptoAssetConfirmationGrace(asset),
 	}
@@ -1881,15 +1903,16 @@ func cryptoReceiptHeld(receipt *model.CryptoPaymentReceipt) bool {
 // "The quote" below ends at expires_at plus the coin's confirmation grace
 // (policy.onTimeUntil): Bitcoin's 3 hours, since its payments are first seen
 // at their block, and none for every other coin. A receipt is on time when it
-// was first seen by then.
+// was first seen by then. "Enough" is the amount, or the price, less the
+// shortfall a payment is allowed (crypto_pay_shortfall.go).
 //
 //	credited                  paid (review/orphaned if a credited payment left the chain)
 //	voided                    review/voided with anything received or held, else expired
 //	held by an operator       review with the reason (orphaned: its credit was taken back
 //	                          because the payment left the chain; credit_failed; extra)
 //	nothing received          pending, or expired past the quote
-//	received on time >= 99.5% confirming until the payment is at credit depth, then credit at the price
-//	past the quote, short     the late value at first-seen rates covers the price: credit
+//	received on time: enough  confirming until the payment is at credit depth, then credit at the price
+//	past the quote, short     the late value at first-seen rates is enough for the price: credit
 //	                          at that value capped at the price; else review (underpaid
 //	                          when anything arrived on time, late_underpaid otherwise)
 //	before the quote ends,    seen, with what remains to be sent
@@ -2032,7 +2055,7 @@ func cryptoJudgeIntent(
 		return view
 	}
 
-	threshold := cryptoAcceptThresholdAtomic(intent.AmountAtomic, policy.acceptPercent)
+	threshold := policy.shortfall.AcceptAtomic(intent.AmountAtomic, intent.PriceUsdNanoCents)
 	// a Bitcoin payment sent before expires_at is first seen at its block: it
 	// is on time while its block is within the confirmation grace, and the
 	// invoice stays open until the grace ends (cryptoBitcoinConfirmationGrace)
@@ -2105,7 +2128,7 @@ func cryptoJudgeIntent(
 		values[receipt.Key()] = value
 		lateValue += value
 	}
-	acceptValue := cryptoAcceptValueNanoCents(intent.PriceUsdNanoCents, policy.acceptPercent)
+	acceptValue := policy.shortfall.AcceptValueNanoCents(intent.PriceUsdNanoCents)
 	if acceptValue <= lateValue && !view.NeedsRate {
 		valued := []*model.CryptoPaymentReceipt{}
 		for _, receipt := range counted {
@@ -2197,10 +2220,4 @@ func cryptoOnTimeShareNanoCents(intent *model.CryptoPaymentIntent, amountAtomic 
 		return intent.PriceUsdNanoCents
 	}
 	return floor.Int64()
-}
-
-// cryptoAcceptValueNanoCents is the least USD value that pays a price: the
-// accept percent of it.
-func cryptoAcceptValueNanoCents(priceNanoCents model.NanoCents, acceptPercent float64) model.NanoCents {
-	return cryptoAcceptThresholdAtomic(priceNanoCents, acceptPercent)
 }

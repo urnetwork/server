@@ -1,0 +1,1 @@
+The payment for {{.NetworkName}} didn't go through

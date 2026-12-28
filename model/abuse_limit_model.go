@@ -244,9 +244,8 @@ func RunAbuseClosureGrowth(ctx context.Context, now time.Time, settings *AbuseSe
 		cursor = networkIds[len(networkIds)-1]
 		for i, networkId := range networkIds {
 			result.CheckedCount += 1
-			limitByteCount := NetworkStorageLimitByteCount(ctx, networkId)
-			if limitByteCount == proSidecarLimitNone || storedByteCounts[i] <= limitByteCount {
-				// under its limit, or with none to be past whatever an earlier count left in storage_over
+			// a network whose storage has no limit is never past it
+			if limit := NetworkStorageLimitByteCount(ctx, networkId); limit == proSidecarLimitNone || storedByteCounts[i] <= limit {
 				continue
 			}
 			closureBytes, err := abuseClosureBytesToday(ctx, networkId, now)

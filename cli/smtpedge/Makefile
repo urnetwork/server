@@ -6,6 +6,9 @@ GOBUILD=go build -trimpath ${SIDECAR_TAGS}
 # A release records this input; it never follows the wall clock.
 SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct)
 
+# the check of a part's proof, which the block starts in a process of its own (smtpedgehost.ProofCheckPath)
+PROOF_CHECK=github.com/urnetwork/sidecar/smtpproof/cmd/smtpproofcheck
+
 .PHONY: all clean build warp_build warp_build_image
 
 all: clean build
@@ -17,11 +20,15 @@ clean:
 # Dockerfile bind-mounts it to write and check the binary's file capability; it is never copied into the image.
 build:
 	env GOEXPERIMENT=greenteagc CGO_ENABLED=0 GOOS=linux GOARCH=arm64 ${GOBUILD} -o build/linux/arm64/
+	env GOEXPERIMENT=greenteagc CGO_ENABLED=0 GOOS=linux GOARCH=arm64 ${GOBUILD} -o build/linux/arm64/smtpproofcheck ${PROOF_CHECK}
 	env GOEXPERIMENT=greenteagc CGO_ENABLED=0 GOOS=linux GOARCH=amd64 ${GOBUILD} -o build/linux/amd64/
+	env GOEXPERIMENT=greenteagc CGO_ENABLED=0 GOOS=linux GOARCH=amd64 ${GOBUILD} -o build/linux/amd64/smtpproofcheck ${PROOF_CHECK}
 	env GOEXPERIMENT=greenteagc CGO_ENABLED=0 GOOS=linux GOARCH=arm64 ${GOBUILD} -o build/linux/arm64/filecap ./filecap/cmd
 	env GOEXPERIMENT=greenteagc CGO_ENABLED=0 GOOS=linux GOARCH=amd64 ${GOBUILD} -o build/linux/amd64/filecap ./filecap/cmd
 	env GOEXPERIMENT=greenteagc CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 ${GOBUILD} -o build/darwin/arm64/
+	env GOEXPERIMENT=greenteagc CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 ${GOBUILD} -o build/darwin/arm64/smtpproofcheck ${PROOF_CHECK}
 	env GOEXPERIMENT=greenteagc CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 ${GOBUILD} -o build/darwin/amd64/
+	env GOEXPERIMENT=greenteagc CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 ${GOBUILD} -o build/darwin/amd64/smtpproofcheck ${PROOF_CHECK}
 
 warp_build:
 	@echo "warp_build must be run through warpctl build so govulncheck gates image publication." >&2

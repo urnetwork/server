@@ -49,6 +49,7 @@ func (self internalGateTestSequencer) AppendTick(ctx context.Context, networkId 
 type internalGateTestWorld struct {
 	t         *testing.T
 	ctx       context.Context
+	blobs     *sidecartest.FakeBlobs
 	cluster   sidecar.BlobCluster
 	world     *sidecartest.ConfigLogSuiteWorld
 	sequencer *model.ConfigLogSequencer
@@ -104,6 +105,7 @@ func newInternalGateTestWorld(t *testing.T, memberAdmitCount int, pageCount int)
 	self := &internalGateTestWorld{
 		t:         t,
 		ctx:       ctx,
+		blobs:     blobs,
 		cluster:   cluster,
 		world:     world,
 		sequencer: sequencer,

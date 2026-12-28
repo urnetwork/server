@@ -177,6 +177,7 @@ func TestUrlProbeRenewalLegacyRepairBoundsFuturePopulation(t *testing.T) {
 				server.RaisePgResult(tx.Exec(ctx, `UPDATE provider_egress_probe_cycle SET next_attempt_at=$1`, deadline))
 			})
 			server.Db(ctx, func(conn server.PgConn) {
+				testingWaitToVacuum(t, ctx)
 				server.RaisePgResult(conn.Exec(ctx, `VACUUM (ANALYZE) provider_egress_probe_cycle`))
 			})
 			for _, shards := range []int{1, 8} {

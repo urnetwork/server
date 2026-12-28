@@ -105,8 +105,7 @@ func TestEventSchemaLists(t *testing.T) {
 	// welcome offer decision (offer.screen.eligible), the paywall impression
 	// (paywall.shown), the 3 product-updates prompt events, and the 2 data
 	// and plan alerts and 2 out-of-data upsell events
-	// and four early access events
-	connect.AssertEqual(t, 38, len(clientNames))
+	connect.AssertEqual(t, 34, len(clientNames))
 	for _, name := range clientNames {
 		spec := EventSpecFor(name)
 		connect.AssertEqual(t, false, spec.ServerOnly)
@@ -115,9 +114,10 @@ func TestEventSchemaLists(t *testing.T) {
 	serverNames := ServerEventNames()
 	// 15 onboarding events, feedback.tapped, the 12 reengage.* events, the
 	// two sign-up cohort events, the offer email exposure, the
-	// never-connected offer test's exposure, and the outbound stream's two
-	// answer events (an answer saved, a call asked)
-	connect.AssertEqual(t, 34, len(serverNames))
+	// never-connected offer test's exposure, the browser extension's offer
+	// (offer.extension.exposed), and the outbound stream's two answer events
+	// (an answer saved, a call asked)
+	connect.AssertEqual(t, 35, len(serverNames))
 	for _, name := range serverNames {
 		spec := EventSpecFor(name)
 		connect.AssertEqual(t, true, spec.ServerOnly)
@@ -288,10 +288,25 @@ func TestValidateOutOfDataUpsellEvents(t *testing.T) {
 			connect.AssertEqual(t, true, err != nil)
 		}
 	}
-	_, err := ValidateClientEvent(EventOfferScreenShown, map[string]any{"surface": OnboardingOfferSurfaceOutOfData})
-	connect.AssertEqual(t, nil, err)
+	for _, surface := range []string{OnboardingOfferSurfaceOutOfData, OnboardingOfferSurfaceExtension} {
+		_, err := ValidateClientEvent(EventOfferScreenShown, map[string]any{"surface": surface})
+		connect.AssertEqual(t, nil, err)
+	}
 	// the stored names fit network_onboarding_event.name varchar(64)
 	for _, name := range []string{EventAlertDataLowShown, EventAlertProEndingShown, EventUpsellOutOfDataShown, EventUpsellOutOfDataTapped} {
 		connect.AssertEqual(t, true, len(name) <= 64)
 	}
+}
+
+// The extension's welcome offer step is recorded by the server alone, with whether
+// an offer was shown.
+func TestOfferExtensionExposedIsAServerEvent(t *testing.T) {
+	_, err := ValidateServerEvent(EventOfferExtensionExposed, map[string]any{"shows": true})
+	connect.AssertEqual(t, nil, err)
+	for _, props := range []map[string]any{{}, {"shows": "yes"}, {"shows": true, "surface": "extension"}} {
+		_, err := ValidateServerEvent(EventOfferExtensionExposed, props)
+		connect.AssertEqual(t, true, err != nil)
+	}
+	_, err = ValidateClientEvent(EventOfferExtensionExposed, map[string]any{"shows": true})
+	connect.AssertEqual(t, true, err != nil)
 }

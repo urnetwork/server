@@ -1,11 +1,14 @@
 package model
 
 import (
+	"bytes"
 	"context"
+	"encoding/hex"
 	"fmt"
 	"maps"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -13,6 +16,7 @@ import (
 	"github.com/urnetwork/connect"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/session"
 )
 
 // Removes the fixture's network as an account deletion does and returns what
@@ -133,6 +137,96 @@ func TestDeletedNetworkCleanupRemovesEverythingButFinancialRows(t *testing.T) {
 		if !result.Complete || 0 < len(result.RowCounts) {
 			t.Fatalf("a rerun = %+v, want complete with nothing deleted", result)
 		}
+	})
+}
+
+// Nothing that names a deleted network, or a device of it, stays in Redis but the short-lived marks that keep it refused:
+// its devices were connected, one of them past the limit as the device that holds the network's storage. Another network's
+// keys stay.
+func TestDeletedNetworkLeavesNothingInRedis(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		defer Testing_SetEnforceConcurrentClients(true)()
+		defer Testing_SetConcurrentClientsLimit(1, 1)()
+		settings := DefaultDeletedNetworkCleanupSettings()
+		fixture := Testing_CreateDeletedNetworkFixture(ctx, "synthetic-deleted-"+server.NewId().String()[24:])
+		live := Testing_CreateDeletedNetworkFixture(ctx, "synthetic-live-"+server.NewId().String()[24:])
+		Testing_ClearNetworkPeersEnabledCache()
+		// a key that names one of them, by its text, its hex or its bytes
+		named := func(fixture *Testing_DeletedNetworkFixture) []string {
+			needles := [][]byte{}
+			for _, id := range append([]server.Id{fixture.NetworkId, fixture.UserId}, append(slices.Clone(fixture.DeviceIds), fixture.ClientIds...)...) {
+				needles = append(needles, []byte(id.String()), []byte(hex.EncodeToString(id.Bytes())), id.Bytes())
+			}
+			keys := []string{}
+			for _, key := range testSocketStoreKeys(t, ctx) {
+				contents := append(testSocketStoreContents(t, ctx, key), []byte(key))
+				if slices.ContainsFunc(contents, func(content []byte) bool {
+					return slices.ContainsFunc(needles, func(needle []byte) bool { return bytes.Contains(content, needle) })
+				}) {
+					keys = append(keys, key)
+				}
+			}
+			slices.Sort(keys)
+			return keys
+		}
+		for _, fixture := range []*Testing_DeletedNetworkFixture{fixture, live} {
+			connectedId, storageId := server.NewId(), server.NewId()
+			for _, clientId := range []server.Id{connectedId, storageId} {
+				deviceId := server.NewId()
+				Testing_CreateDevice(ctx, fixture.NetworkId, deviceId, clientId, "synthetic device", "synthetic spec")
+				fixture.DeviceIds = append(fixture.DeviceIds, deviceId)
+				fixture.ClientIds = append(fixture.ClientIds, clientId)
+			}
+			registerTestPeer(t, ctx, fixture.NetworkId, connectedId)
+			storage := runNetworkPeerAdmission(ctx, fixture.NetworkId, storageId, 1, time.Minute, true)
+			connect.AssertEqual(t, storage.Admitted && storage.Added, true)
+			keys := named(fixture)
+			for _, key := range []string{
+				networkPeerStorePlaceKey(fixture.NetworkId), networkPeerConnectedKey(fixture.NetworkId), networkPeerMemberKey(fixture.NetworkId, connectedId),
+			} {
+				if !slices.Contains(keys, key) {
+					t.Fatalf("Redis has no %s among %q", key, keys)
+				}
+			}
+		}
+		server.Redis(ctx, func(r server.RedisClient) {
+			if ttl, err := r.TTL(ctx, networkPeerStorePlaceKey(fixture.NetworkId)).Result(); err != nil || ttl <= 0 || 7*24*time.Hour < ttl {
+				t.Errorf("the storage's place is kept for %s, %v", ttl, err)
+			}
+		})
+		liveKeys := named(live)
+
+		deletedNetwork := removeDeletedNetworkFixture(t, fixture)
+		RemoveDeletedNetworkData(ctx, deletedNetwork, server.NowUtc(), settings)
+		due := deletedNetworkTestDeactivateTime(t, fixture.ClientIds[0]).Add(settings.ClientReapAfterDeactivate + time.Minute)
+		if result := RemoveDeletedNetworkData(ctx, deletedNetwork, due, settings); !result.Complete {
+			t.Fatalf("the run after the client delay = %+v, want complete", result)
+		}
+		// what may stay keeps the network's tokens and connections refused, or a write from repeating, and ends by itself
+		stays := map[string]time.Duration{
+			fmt.Sprintf("{rv_%s_", fixture.NetworkId):    session.DefaultRevocationRecordSettings().KeyTtl,
+			fmt.Sprintf("{np_%s}mr:", fixture.NetworkId): networkPeerMutationReceiptTtl,
+		}
+		for _, clientId := range fixture.ClientIds {
+			stays[clientRemovedKey(clientId)] = DefaultClientRemovedSendSettings().FlagTtl
+		}
+		for _, key := range named(fixture) {
+			most := time.Duration(0)
+			for prefix, ttl := range stays {
+				if strings.HasPrefix(key, prefix) {
+					most = ttl
+				}
+			}
+			server.Redis(ctx, func(r server.RedisClient) {
+				if ttl, err := r.TTL(ctx, key).Result(); err != nil || ttl <= 0 || most < ttl {
+					t.Errorf("Redis still names the deleted network or a device of it in %s for %s, %v", key, ttl, err)
+				}
+			})
+		}
+		connect.AssertEqual(t, named(live), liveKeys)
 	})
 }
 
@@ -603,9 +697,10 @@ const (
 
 // Every table that names a network, user, client or device and keeps its rows
 // when the account is deleted, with why, the sidecar's beside them
-// (deletedNetworkKeptTableReasons). Every other such table is deleted
-// from (deletedNetworkDeletedTableNames); TestEveryAccountTableIsClassified
-// checks the schema against both, so a new table must be classified.
+// (deletedNetworkKeptTableReasons). A contract's endpoints, source_id and
+// destination_id, name clients. Every other such table is deleted from
+// (deletedNetworkDeletedTableNames); TestEveryAccountTableIsClassified checks
+// the schema against both, so a new table must be classified.
 var deletedNetworkKeptTables = map[string]string{
 	"account_balance":                  deletedNetworkKeepFinancial,
 	"account_payment":                  deletedNetworkKeepFinancial,
@@ -631,6 +726,7 @@ var deletedNetworkKeptTables = map[string]string{
 	"payment_reconciliation_event":     deletedNetworkKeepFinancial,
 	"payout_wallet":                    deletedNetworkKeepFinancial,
 	"play_purchase_binding":            deletedNetworkKeepFinancial,
+	"play_purchase_move":               deletedNetworkKeepFinancial,
 	"pro_grant_cycle":                  deletedNetworkKeepFinancial,
 	"solana_payment_intent":            deletedNetworkKeepFinancial,
 	"solana_unfulfilled_payment":       deletedNetworkKeepFinancial,
@@ -640,17 +736,27 @@ var deletedNetworkKeptTables = map[string]string{
 	"stripe_refund":                    deletedNetworkKeepFinancial,
 	"subscription_payment":             deletedNetworkKeepFinancial,
 	"subscription_renewal":             deletedNetworkKeepFinancial,
+	"team_x402_period":                 deletedNetworkKeepFinancial,
 	"test_balance_drain":               deletedNetworkKeepFinancial,
 	"transfer_balance":                 deletedNetworkKeepFinancial,
 	"transfer_balance_code":            deletedNetworkKeepFinancial,
 	"transfer_escrow_sweep":            deletedNetworkKeepFinancial,
+	"x402_purchase":                    deletedNetworkKeepFinancial,
 
 	"audit_contract_event":           deletedNetworkKeepSettlement,
 	"audit_extender_event":           deletedNetworkKeepSettlement,
 	"client_reliability":             deletedNetworkKeepSettlement,
 	"contract_close_report_evidence": deletedNetworkKeepSettlement,
-	"contract_extender":              deletedNetworkKeepSettlement,
-	"contract_participant":           deletedNetworkKeepSettlement,
+	// a contract's access paths (contract_hot_close_schema.go): copies of
+	// its transfer_contract columns, which stay, written by the capture in
+	// every transaction that changes the contract. A contract leaves the open
+	// set when its outcome is set and the close set when the reaper deletes
+	// it, so neither outlives the contract. Deleting from them would hide a
+	// contract from the readers that take its id from them.
+	"contract_close_set":   deletedNetworkKeepSettlement,
+	"contract_open_set":    deletedNetworkKeepSettlement,
+	"contract_extender":    deletedNetworkKeepSettlement,
+	"contract_participant": deletedNetworkKeepSettlement,
 	// a capture the flag award, the payout's record, without its link to
 	// the account, which the cleanup clears (deletedNetworkCtfAwardSql)
 	"ctf_award":                           deletedNetworkKeepSettlement,
@@ -662,6 +768,7 @@ var deletedNetworkKeptTables = map[string]string{
 	"provider_client_verdict":             deletedNetworkKeepSettlement,
 	"provider_work_owner":                 deletedNetworkKeepSettlement,
 	"provider_work_request":               deletedNetworkKeepSettlement,
+	"provider_work_reservation_original":  deletedNetworkKeepSettlement,
 	"provider_work_session_event":         deletedNetworkKeepSettlement,
 	"provider_work_session_head":          deletedNetworkKeepSettlement,
 	"provider_work_session_receipt":       deletedNetworkKeepSettlement,
@@ -714,11 +821,23 @@ var deletedNetworkKeptTables = map[string]string{
 	// (provider_transfer_rollup.go)
 	"provider_transfer_day":        deletedNetworkKeepRetention,
 	"provider_transfer_unresolved": deletedNetworkKeepRetention,
+	// a closed contract's lingering origin, an access path the taskworker
+	// sweep deletes at the contract's deadline, its expiration or an hour
+	// after its creation (contract_origin_linger_schema.go)
+	"contract_origin_linger": deletedNetworkKeepRetention,
 	// the OAuth applications: its client_id names an application, not ours
 	"oauth_client": deletedNetworkKeepRetention,
+	// the daily free grant's progress, one row a day for all networks: its
+	// network id is the walk's cursor, cleared when the day's walk ends
+	// (transfer_balance_grant_progress_schema.go)
+	"transfer_balance_grant_progress": deletedNetworkKeepRetention,
 	// 30 days with its transition (VerifyOriginalRetention), deleted by the
 	// retention alone
 	"verify_original_request_lookup": deletedNetworkKeepRetention,
+	// a payout wallet challenge names the network it was issued to; it lives
+	// five minutes and the taskworker sweep deletes it once expired
+	// (RemoveExpiredWalletAuthChallenges)
+	"wallet_auth_challenge": deletedNetworkKeepRetention,
 	// the gated tier's releases of a record to other clients, kept their
 	// window, and the per-country counts, which name no client
 	"network_extender_release":         deletedNetworkKeepRetention,
@@ -770,10 +889,10 @@ var deletedNetworkBlobTables = map[string]string{
 }
 
 // Every table that names a network, user, client, device or extender, by a
-// column or inside a census blob, is either deleted from when its account is
-// deleted or kept for a stated reason, so a table added later cannot keep a
-// deleted account's rows unnoticed. Every table the classification names
-// exists.
+// column (a contract's source_id or destination_id names a client) or inside a
+// census blob, is either deleted from when its account is deleted or kept for
+// a stated reason, so a table added later cannot keep a deleted account's rows
+// unnoticed. Every table the classification names exists.
 func TestEveryAccountTableIsClassified(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -787,7 +906,10 @@ func TestEveryAccountTableIsClassified(t *testing.T) {
 				`
 					SELECT
 						c.relname,
-						bool_or(a.attname ~ '(network_id|client_id|user_id|device_id|extender_id)s?$')
+						bool_or(
+							a.attname ~ '(network_id|client_id|user_id|device_id|extender_id)s?$' OR
+							(a.attname IN ('source_id', 'destination_id') AND a.atttypid = 'uuid'::regtype)
+						)
 					FROM pg_class c
 					JOIN pg_namespace n ON n.oid = c.relnamespace
 					JOIN pg_attribute a ON a.attrelid = c.oid AND 0 < a.attnum AND NOT a.attisdropped

@@ -36,8 +36,63 @@ var statsProviderCapabilitiesObservedGauge = newStatsGauge(
 	"Database snapshot time of the provider capability census",
 )
 
+// The census as the fleet shares it (stats_shared_read.go). JSON has no pair
+// keys, so the pairs are e2e reading, then window reading.
+type statsProviderCapabilities struct {
+	E2eWindowCounts   map[string]map[string]int64
+	AgeCounts         map[string]int64
+	KeyExchangeCounts map[string]int64
+	ObservedAt        time.Time
+}
+
+func newStatsProviderCapabilities(stats *model.ProviderCapabilityStats) statsProviderCapabilities {
+	capabilities := statsProviderCapabilities{
+		E2eWindowCounts:   map[string]map[string]int64{},
+		AgeCounts:         stats.Ages,
+		KeyExchangeCounts: stats.KeyExchanges,
+		ObservedAt:        stats.ObservedAt,
+	}
+	for pair, count := range stats.Pairs {
+		if capabilities.E2eWindowCounts[pair[0]] == nil {
+			capabilities.E2eWindowCounts[pair[0]] = map[string]int64{}
+		}
+		capabilities.E2eWindowCounts[pair[0]][pair[1]] = count
+	}
+	return capabilities
+}
+
+func (self statsProviderCapabilities) stats() *model.ProviderCapabilityStats {
+	stats := &model.ProviderCapabilityStats{
+		Pairs:        map[[2]string]int64{},
+		Ages:         self.AgeCounts,
+		KeyExchanges: self.KeyExchangeCounts,
+		ObservedAt:   self.ObservedAt,
+	}
+	for e2e, windowCounts := range self.E2eWindowCounts {
+		for window, count := range windowCounts {
+			stats.Pairs[[2]string{e2e, window}] = count
+		}
+	}
+	return stats
+}
+
+var statsProviderCapabilitiesRead = newStatsSharedRead[statsProviderCapabilities]("provider_capabilities:v1")
+
 func statsRefreshProviderCapabilities(ctx context.Context) {
-	stats, err := model.ReadProviderCapabilityStats(ctx)
+	snapshot, err := statsProviderCapabilitiesRead.get(ctx, statsSharedReadFleetScope, func(ctx context.Context, _ time.Time) (statsProviderCapabilities, error) {
+		stats, err := model.ReadProviderCapabilityStats(ctx)
+		if err != nil {
+			return statsProviderCapabilities{}, err
+		}
+		return newStatsProviderCapabilities(stats), nil
+	})
+	if err != nil && statsProviderCapabilitiesRead.holds(err) {
+		return
+	}
+	var stats *model.ProviderCapabilityStats
+	if err == nil {
+		stats = snapshot.Value.stats()
+	}
 	statsPublishProviderCapabilities(
 		statsProviderCapabilitiesGauge,
 		statsProviderCapabilityAgeGauge,

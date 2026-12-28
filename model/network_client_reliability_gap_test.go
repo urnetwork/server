@@ -1047,14 +1047,16 @@ func TestUpdateClientReliabilityScoresReadsTheWindowOfItsSums(t *testing.T) {
 func TestClientReliabilityRollsAcrossGapAsRecomputed(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
-		defer func(previous int64) { ReliabilityRunningRecomputeBlocks = previous }(ReliabilityRunningRecomputeBlocks)
-		ReliabilityRunningRecomputeBlocks = int64(365 * 24 * time.Hour / ReliabilityBlockDuration)
 		fleet, gapEndBlockNumber := newTestingGapFleet(ctx, t)
 		fleet.drain(gapEndBlockNumber, int64(len(testingGapReturn)), testingGapReport)
-		const steadyBlockCount = int64(90)
+		// past the hour, so the return enters and leaves the hour's window, and
+		// within the client windows' re-anchor interval, so every pass rolls
+		const steadyBlockCount = int64(70)
 		fleet.drain(gapEndBlockNumber+int64(len(testingGapReturn)), steadyBlockCount, testingFleetAllValid)
 		lastBlockNumber := gapEndBlockNumber + int64(len(testingGapReturn)) + steadyBlockCount - 1
-		// past the hour, so the return enters and leaves the hour's window
+		if passBlockCount := testingGapBlockCount + int64(len(testingGapReturn)) + steadyBlockCount; clientReliabilityRunningLookbacks()[0].reanchorBlockCount <= passBlockCount {
+			t.Fatalf("the passes of %d blocks reach a re-anchor", passBlockCount)
+		}
 		for blockNumber := gapEndBlockNumber; blockNumber <= lastBlockNumber; blockNumber += 3 {
 			fleet.pass(blockNumber)
 		}

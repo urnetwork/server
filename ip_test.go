@@ -15,14 +15,39 @@ import (
 const portableIpInfoIpv4 = "192.0.2.1"
 const portableIpInfoIpv6 = "2001:db8::1"
 
-// The portable suite intentionally replaces the external location databases
-// with synthetic documentation-subnet overrides. A developer using external
-// resources keeps that separate integration boundary instead of silently
-// testing different lookup data here.
+// The documentation subnets as the release gate's generated portable root
+// overrides them (sn/scripts/server-fixture).
+const portableIpInfoSettings = `all:
+  ip_overrides:
+    - subnet: "192.0.2.0/24"
+      country_code: "zz"
+      country: "Fixture Country"
+      region: "Fixture Region"
+      city: "Fixture City"
+    - subnet: "2001:db8::/32"
+      country_code: "zz"
+      country: "Fixture Country"
+      region: "Fixture Region"
+      city: "Fixture City"
+`
+
+// Serves the documentation subnets from synthetic overrides for the rest of the
+// test. On the portable resources they are the ones the suite was given; on any
+// other the test's own settings bring the same, read the way the runtime reads
+// them, and the overrides from before come back at the end.
 func requirePortableIpInfoFixture(t *testing.T) {
 	t.Helper()
 	if os.Getenv("WARP_TEST_ENV_USE_PORTABLE_RESOURCES") != "1" {
-		t.Skip("requires the portable synthetic ip override fixture")
+		previous := ipOverrides
+		pop := Config.PushSimpleResource("settings.yml", []byte(portableIpInfoSettings))
+		t.Cleanup(func() {
+			pop()
+			ipOverrides = previous
+		})
+		overrides := parseIpOverrides(GetSettings()["ip_overrides"])
+		ipOverrides = func() []*ipOverride {
+			return overrides
+		}
 	}
 	for _, rawIp := range []string{portableIpInfoIpv4, portableIpInfoIpv6} {
 		if ipOverrideFor(netip.MustParseAddr(rawIp)) == nil {

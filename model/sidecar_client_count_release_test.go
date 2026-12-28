@@ -53,7 +53,10 @@ func TestSidecarClientCountingWithoutMg0(t *testing.T) {
 		connect.AssertEqual(t, SidecarClientCountingOn(), false)
 		attempts, stop := server.DenyPostgresForTest(t)
 		connect.AssertEqual(t, AdmitSidecarClient(ctx, clientId, time.Hour).Admitted, true)
-		connect.AssertEqual(t, SidecarClientsExceeded(ctx, networkId) == nil, true)
+		// nor does the room for devices read anything while their limit is dark
+		restoreDevices := Testing_SetEnforceConcurrentClients(false)
+		connect.AssertEqual(t, NetworkDeviceRoom(ctx, networkId, []server.Id{clientId}).Fits(1), true)
+		restoreDevices()
 		stop()
 		connect.AssertEqual(t, attempts(), uint64(0))
 	})

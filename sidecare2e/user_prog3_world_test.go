@@ -219,8 +219,6 @@ func (self *prog3World) openApp(t testing.TB, device *userSdkPhone, name string)
 		settings.Harness.SessionClaimRenewAfter = self.settings.SessionClaim / 2
 		// what else runs on the test's host is no load of Dana's machines
 		newDueHost(defaultDueHostSettings(name)).install(settings)
-		// an agent launched on another device is checked against what its parent signed
-		settings.AgentSubkeys.SignRecordEntries = true
 		if settings.Skill == nil {
 			settings.Skill = sidecar.DefaultSkillSettings()
 		}

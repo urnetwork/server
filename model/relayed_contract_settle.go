@@ -11,6 +11,25 @@ import (
 	"github.com/urnetwork/server"
 )
 
+// The reads of one relayed contract, bound to its partition day (contract_id_day_bound.go).
+var (
+	relayedContractSql = boundContractIdEqualities(`
+		SELECT
+			payer_network_id,
+			source_network_id,
+			destination_network_id,
+			transfer_byte_count,
+			companion_contract_id,
+			create_time,
+			EXISTS (SELECT 1 FROM transfer_escrow WHERE contract_id = $1)
+		FROM transfer_contract
+		WHERE contract_id = $1
+	`, "contract_id = $1", 2)
+	relayedContractBoundSql     = boundContractIdEqualities(`SELECT transfer_byte_count, stream_id IS NOT NULL FROM transfer_contract WHERE contract_id = $1`, "contract_id = $1", 1)
+	relayedContractReportsSql   = boundContractIdEqualities(`SELECT party, used_transfer_byte_count, checkpoint FROM contract_close WHERE contract_id = $1`, "contract_id = $1", 1)
+	relayedContractPublishedSql = boundContractIdEqualities(`SELECT EXISTS (SELECT 1 FROM transfer_contract WHERE contract_id = $1)`, "contract_id = $1", 1)
+)
+
 // DESIGN.md 20.6's settle and bound rows for relayed sidecar contracts (relayed_contract_model.go;
 // R-QUOTA-3, D-QUOTA-4, FS-45, X11): the settled count debits once, keyed by contract_id in
 // service_debit_journal under meter relay, and the rest of the reservation returns.
@@ -60,18 +79,7 @@ func isRelayedContractInTx(ctx context.Context, tx server.PgTx, contractId serve
 	var hasEscrow bool
 	err := tx.QueryRow(
 		ctx,
-		`
-			SELECT
-				payer_network_id,
-				source_network_id,
-				destination_network_id,
-				transfer_byte_count,
-				companion_contract_id,
-				create_time,
-				EXISTS (SELECT 1 FROM transfer_escrow WHERE contract_id = $1)
-			FROM transfer_contract
-			WHERE contract_id = $1
-		`,
+		renderContractIdDays(relayedContractSql, contractId),
 		contractId,
 	).Scan(&payer, &sourceNetworkId, &destinationNetworkId, &transferByteCount, &companionContractId, &createTime, &hasEscrow)
 	if err != nil {
@@ -101,11 +109,11 @@ func settleRelayedContractInTx(ctx context.Context, tx server.PgTx, contractId s
 	var streamBound bool
 	server.Raise(tx.QueryRow(
 		ctx,
-		`SELECT transfer_byte_count, stream_id IS NOT NULL FROM transfer_contract WHERE contract_id = $1`,
+		renderContractIdDays(relayedContractBoundSql, contractId),
 		contractId,
 	).Scan(&transferByteCount, &streamBound))
 	reports := []contractSettlementReport{}
-	rows, err := tx.Query(ctx, `SELECT party, used_transfer_byte_count, checkpoint FROM contract_close WHERE contract_id = $1`, contractId)
+	rows, err := tx.Query(ctx, renderContractIdDays(relayedContractReportsSql, contractId), contractId)
 	server.WithPgResult(rows, err, func() {
 		for rows.Next() {
 			var report contractSettlementReport

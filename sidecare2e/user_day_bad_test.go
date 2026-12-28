@@ -136,7 +136,6 @@ func TestE2eUserDay4(t *testing.T) {
 		worldSettings.Hosts.CaseTimeout = 16 * time.Minute
 		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		worldSettings.GkmReconciler = settings.Gkm
-		worldSettings.SidecarYamlLines = append(worldSettings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		configureComputeLedgerWorld(worldSettings, "")
 		closing.join(worldSettings)
 		world := NewWorld(t, worldSettings)

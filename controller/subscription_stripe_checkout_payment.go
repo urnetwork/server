@@ -20,6 +20,8 @@ package controller
 //   - checkout.session.async_payment_failed fulfils nothing and records the
 //     failure once per session for support, as a payment_failed
 //     payment_reconciliation_event;
+//   - between the two, nothing of the network's files is deleted for the end of
+//     its plan (stripeKeepCheckoutPayment);
 //   - a paid data pack's charge is read before its codes are made, and one
 //     that gave the money back, or that a dispute holds, is not fulfilled
 //     (see the charge's section below).
@@ -29,9 +31,11 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/urnetwork/glog"
@@ -45,6 +49,70 @@ import (
 // also be unpaid (a delayed payment on its way) or no_payment_required (a
 // trial, or a total of zero).
 const stripeCheckoutPaymentStatusPaid = "paid"
+
+// The payment status of a session that was completed and whose delayed payment
+// is still to come.
+const stripeCheckoutPaymentStatusUnpaid = "unpaid"
+
+// What keeps the payments on their way. Replaceable only by hermetic tests (no
+// database in that env); production never mutates them.
+var (
+	stripeAddUnpaidCheckout = model.AddNetworkCheckoutUnpaid
+	stripeEndUnpaidCheckout = model.EndNetworkCheckoutUnpaid
+)
+
+// The networks a checkout session names: the one it was made for, and those in
+// the metadata of compute's and the Teams' sessions.
+func stripeCheckoutNetworkIds(checkout *StripeEventCheckoutCompleteObject) (networkIds []server.Id) {
+	for _, named := range []string{checkout.ClientReferenceId, checkout.Metadata[computeStripeMetadataNetwork], checkout.Metadata[stripeMetadataNetworkId]} {
+		if networkId, err := server.ParseId(named); err == nil && !slices.Contains(networkIds, networkId) {
+			networkIds = append(networkIds, networkId)
+		}
+	}
+	return
+}
+
+// Keeps that somebody paid for the network by a method whose money takes days,
+// so that nothing of it is deleted meanwhile (model/network_payment_under_way.go),
+// from the event that says so until the one that says that the money came or
+// that none will. A payment that can't be kept fails the delivery, so Stripe
+// delivers it again; one whose end can't be kept ends by itself, and must not
+// hold up what the event is for. A gift pays for another's network.
+func stripeKeepCheckoutPayment(ctx context.Context, stripeWebhook *StripeWebhookArgs) error {
+	if stripeWebhook.Data == nil {
+		return nil
+	}
+	switch stripeWebhook.Type {
+	case "checkout.session.completed", "checkout.session.async_payment_succeeded", "checkout.session.async_payment_failed":
+	default:
+		return nil
+	}
+	checkout := &StripeEventCheckoutCompleteObject{}
+	if err := json.Unmarshal(stripeWebhook.Data.Object, checkout); err != nil {
+		// its own handler says so
+		return nil
+	}
+	if stripeGiftCheckout(checkout) {
+		return nil
+	}
+	for _, networkId := range stripeCheckoutNetworkIds(checkout) {
+		switch {
+		case stripeWebhook.Type == "checkout.session.completed":
+			if checkout.PaymentStatus != stripeCheckoutPaymentStatusUnpaid {
+				continue
+			}
+			if err := stripeAddUnpaidCheckout(ctx, networkId, checkout.Id, server.NowUtc()); err != nil {
+				return err
+			}
+		case stripeWebhook.Type == "checkout.session.async_payment_succeeded" && !stripeCheckoutSessionPaid(checkout):
+		default:
+			if err := stripeEndUnpaidCheckout(ctx, networkId, checkout.Id, stripeCheckoutSessionPaid(checkout), server.NowUtc()); err != nil {
+				glog.Errorf("[sub]checkout %s: the end of its payment was not kept, so it counts as on its way until its time is over: %s\n", checkout.Id, err)
+			}
+		}
+	}
+	return nil
+}
 
 // Whether the session's payment cleared, so what it bought can be delivered.
 func stripeCheckoutSessionPaid(checkoutComplete *StripeEventCheckoutCompleteObject) bool {
@@ -146,7 +214,7 @@ const (
 	// not paid yet: nothing is owed until the payment clears
 	stripeCheckoutFulfilmentUnpaid stripeCheckoutFulfilment = "unpaid"
 	// fulfilled, now or before, or nothing of it is fulfilled here (a Pro
-	// plan's invoice.paid credits it)
+	// plan's and a Team's invoice.paid credits it)
 	stripeCheckoutFulfilmentFulfilled stripeCheckoutFulfilment = "fulfilled"
 	// its charge gave the money back: never fulfilled
 	stripeCheckoutFulfilmentRefused stripeCheckoutFulfilment = "refused"

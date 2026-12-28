@@ -85,7 +85,7 @@ func TestE2eUserHome1OfflineDisk(t *testing.T) {
 			closing.join(settings)
 		})
 		// Community's rules at api, which are off by default: without them api looks for this network's log at every token
-		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)

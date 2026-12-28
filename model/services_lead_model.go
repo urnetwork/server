@@ -30,6 +30,11 @@ import (
 // (`slack_webhook_url`) without holding up the response. Without that key the
 // lead is only stored.
 //
+// The form has four kinds of request (`inquiry_type`). A lead is the kind that
+// embeds URnetwork in a product, and what a request without a kind is; the
+// other three are services_inquiry_model.go's. All four share the rate limit
+// and the honeypot, so another kind buys no more attempts.
+//
 // The webhook config, the post and its retries are the sales webhook helper
 // (sales_webhook.go), shared with the payment notices; the names below are
 // the lead's view of it.
@@ -93,6 +98,14 @@ type ServicesContactSalesArgs struct {
 	Message string `json:"message,omitempty"`
 	// honeypot: the form hides it, so a person leaves it empty
 	Website string `json:"website,omitempty"`
+
+	// which kind of request this is; none is ServicesInquiryEmbed
+	InquiryType string `json:"inquiry_type,omitempty"`
+	// ServicesInquiryTeamNetwork's own answers
+	TeamSize         string `json:"team_size,omitempty"`
+	MachineLocations string `json:"machine_locations,omitempty"`
+	OnlineServices   string `json:"online_services,omitempty"`
+	CurrentTools     string `json:"current_tools,omitempty"`
 }
 
 type ServicesContactSalesError struct {
@@ -129,26 +142,37 @@ func servicesLeadText(value string, multiline bool) bool {
 	return utf8.ValidString(value)
 }
 
+// newServicesContact validates and normalizes who is asking, which every kind
+// of request says. The last value is the refusal shown to the person filling in
+// the form.
+func newServicesContact(args *ServicesContactSalesArgs) (name string, email string, company string, refusal string) {
+	name = strings.TrimSpace(args.Name)
+	email = strings.TrimSpace(args.Email)
+	company = strings.TrimSpace(args.Company)
+
+	if name == "" || servicesLeadMaxNameLength < utf8.RuneCountInString(name) || !servicesLeadText(name, false) {
+		return "", "", "", "Please enter your name."
+	}
+	if servicesLeadMaxEmailLength < utf8.RuneCountInString(email) || !servicesLeadText(email, false) {
+		return "", "", "", "Please enter a valid email address."
+	}
+	if parsed, err := mail.ParseAddress(email); err != nil || parsed.Address != email || !strings.Contains(email, "@") {
+		return "", "", "", "Please enter a valid email address."
+	}
+	if company == "" || servicesLeadMaxCompanyLength < utf8.RuneCountInString(company) || !servicesLeadText(company, false) {
+		return "", "", "", "Please enter your company."
+	}
+	return name, email, company, ""
+}
+
 // newServicesLead validates and normalizes a request. The message is the
 // refusal shown to the person filling in the form.
 func newServicesLead(args *ServicesContactSalesArgs, leadId server.Id, createTime time.Time) (*servicesLead, string) {
-	name := strings.TrimSpace(args.Name)
-	email := strings.TrimSpace(args.Email)
-	company := strings.TrimSpace(args.Company)
+	name, email, company, refusal := newServicesContact(args)
+	if refusal != "" {
+		return nil, refusal
+	}
 	message := strings.TrimSpace(args.Message)
-
-	if name == "" || servicesLeadMaxNameLength < utf8.RuneCountInString(name) || !servicesLeadText(name, false) {
-		return nil, "Please enter your name."
-	}
-	if servicesLeadMaxEmailLength < utf8.RuneCountInString(email) || !servicesLeadText(email, false) {
-		return nil, "Please enter a valid email address."
-	}
-	if parsed, err := mail.ParseAddress(email); err != nil || parsed.Address != email || !strings.Contains(email, "@") {
-		return nil, "Please enter a valid email address."
-	}
-	if company == "" || servicesLeadMaxCompanyLength < utf8.RuneCountInString(company) || !servicesLeadText(company, false) {
-		return nil, "Please enter your company."
-	}
 	if args.MonthlyActiveUsers < 1 || servicesLeadMaxMonthlyActiveUsers < args.MonthlyActiveUsers {
 		return nil, fmt.Sprintf("Monthly active users must be between 1 and %d.", servicesLeadMaxMonthlyActiveUsers)
 	}
@@ -171,7 +195,7 @@ func newServicesLead(args *ServicesContactSalesArgs, leadId server.Id, createTim
 	}, ""
 }
 
-// ServicesContactSales stores a contact-sales lead and notifies sales.
+// ServicesContactSales stores a contact-sales request and notifies sales.
 func ServicesContactSales(contactSales *ServicesContactSalesArgs, clientSession *session.ClientSession) (*ServicesContactSalesResult, error) {
 	ctx := clientSession.Ctx
 	now := server.NowUtc()
@@ -185,6 +209,10 @@ func ServicesContactSales(contactSales *ServicesContactSalesArgs, clientSession 
 		// answer like a success so a bot learns nothing
 		servicesLeadResults.WithLabelValues("honeypot").Inc()
 		return &ServicesContactSalesResult{RequestId: &leadId}, nil
+	}
+
+	if contactSales.InquiryType != "" && contactSales.InquiryType != ServicesInquiryEmbed {
+		return servicesContactInquiry(ctx, contactSales, leadId, now), nil
 	}
 
 	lead, refusal := newServicesLead(contactSales, leadId, now)
@@ -340,6 +368,13 @@ func sleepServicesLeadRetry(ctx context.Context, delay time.Duration) bool {
 }
 
 func notifyServicesLead(lead *servicesLead) {
+	notifyServicesSales(lead.leadId, servicesLeadSlackText(lead), `UPDATE services_lead SET notify_time = $2 WHERE lead_id = $1`)
+}
+
+// notifyServicesSales posts a stored request to the sales channel, and records
+// the time it was posted with `notified`, an update that takes the request's id
+// and the time.
+func notifyServicesSales(leadId server.Id, text string, notified string) {
 	webhookUrl := servicesSalesSlackWebhookUrl(server.NowUtc())
 	if webhookUrl == "" {
 		servicesLeadNotifyResults.WithLabelValues("unconfigured").Inc()
@@ -348,20 +383,15 @@ func notifyServicesLead(lead *servicesLead) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
-	if err := servicesLeadNotifierFactory().Notify(ctx, webhookUrl, servicesLeadSlackText(lead)); err != nil {
+	if err := servicesLeadNotifierFactory().Notify(ctx, webhookUrl, text); err != nil {
 		servicesLeadNotifyResults.WithLabelValues("error").Inc()
 		// an ops problem, not the prospect's: logged without the url or the lead
-		glog.Infof("[sl]services lead %s slack notify failed: %s\n", lead.leadId, err)
+		glog.Infof("[sl]services lead %s slack notify failed: %s\n", leadId, err)
 		return
 	}
 	servicesLeadNotifyResults.WithLabelValues("ok").Inc()
 
 	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`UPDATE services_lead SET notify_time = $2 WHERE lead_id = $1`,
-			lead.leadId,
-			server.NowUtc(),
-		))
+		server.RaisePgResult(tx.Exec(ctx, notified, leadId, server.NowUtc()))
 	})
 }

@@ -54,10 +54,12 @@ func sourceGraphPolicyCases() []struct {
 // Version-one controls must still authenticate: the programs of the ten
 // repositories and the pins that name them are the bytes they were sealed at.
 // Each producer's pin is its file in this tree, the bytes its preparation
-// program checks, but for work-coverage: the tree's pair is the protected
-// producer that the explicit releases name (roundBaselinePrivateProbeV2Release),
-// and a release named by no kind keeps the pin the owner corrected (QD-875),
-// which authenticates the hosts' installed release and never the tree's file.
+// program checks. The work-coverage entry had been left at 484a9e2e when its
+// file and program moved; the owner corrected it to the tree's file (QD-875).
+// It moved once more with main's epoch 2 release, sealed at 5d2d9bef and
+// 82b77832 (EPOCH2-BASELINE-PRODUCER-PREPARATION-2026-11-10.json).
+// The explicit releases (roundBaselinePrivateProbeV2Release) name the same
+// producer, so no release still takes the bytes before it.
 func TestSourceGraphHistoricalProducersAndPinsAreUnchanged(t *testing.T) {
 	for name, digest := range map[string]string{
 		"evaluator.sh":                            "0cccda1d1dcc227f30fda800ddb9bbb28e29dd48cc62885da637fcd4eb4eb00b",
@@ -74,7 +76,7 @@ func TestSourceGraphHistoricalProducersAndPinsAreUnchanged(t *testing.T) {
 	wantPrograms := map[string][3]string{
 		"legacy":        {"prepare-round-baseline.sh", "evaluator.sh", "0cccda1d1dcc227f30fda800ddb9bbb28e29dd48cc62885da637fcd4eb4eb00b"},
 		"minimum-work":  {"prepare-round-baseline-minimum-work.sh", "evaluator-minimum-work.sh", "7780930d44ebc1df5d8f775a75c37aadb2048fc1b9386027615f3ce6b5fe56d4"},
-		"work-coverage": {"prepare-round-baseline-work-coverage.sh", "evaluator-work-coverage.sh", "d2ad9dc8d6fcbb41f74ea5b1fb3746bb45447ffb25d4030c925516f7b46a8c72"},
+		"work-coverage": {"prepare-round-baseline-work-coverage.sh", "evaluator-work-coverage.sh", "5d2d9bef902944eb6db166628dd8bc8adc57ce668f118efd493319af63aa8802"},
 	}
 	// The sealed v3 files every release of the ten runs beside its producer,
 	// at that release's bytes; some of this tree's helpers have moved since.
@@ -112,10 +114,9 @@ func TestSourceGraphHistoricalProducersAndPinsAreUnchanged(t *testing.T) {
 		if c.coverage != nil {
 			explicit, explicitProgram, err := roundBaselinePreparationConfiguredDependencies(roundBaselinePreparationConfig{
 				ReleaseKind: roundBaselinePrivateProbeV2Release, G2VolumePolicy: c.policy, WorkCoveragePolicy: c.coverage})
-			if err != nil || explicitProgram != program || explicit[want[1]] == current {
-				t.Fatalf("%s: the protected producer has no release of its own: %v", c.name, err)
+			if err != nil || explicitProgram != program || explicit[want[1]] != current {
+				t.Fatalf("%s: the explicit release names another producer: %v", c.name, err)
 			}
-			current = explicit[want[1]]
 		}
 		if actual := sourceGraphContainerFileSha256(t, want[1]); current != actual {
 			t.Errorf("%s: %s is %s in this tree, pinned %s", c.name, want[1], actual, current)

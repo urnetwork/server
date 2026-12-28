@@ -572,8 +572,8 @@
         {
             "id": 13,
             "type": "timeseries",
-            "title": "Proxy Protocol UDP drops",
-            "description": "Packets rejected at the Proxy Protocol socket before QUIC, grouped by bounded reason.",
+            "title": "QUIC packets dropped at the socket",
+            "description": "Packets rejected at the Proxy Protocol socket before QUIC, grouped by bounded reason, and packets that QUIC lost because the system had no room to send them. Linux drops those by itself without an error, so that line normally stays at zero.",
             "gridPos": {"h": 8, "w": 12, "x": 12, "y": 45},
             "datasource": {"type": "prometheus", "uid": "warp-mimir"},
             "fieldConfig": {"defaults": {"unit": "pps", "min": 0}, "overrides": []},
@@ -582,6 +582,11 @@
                     "refId": "A",
                     "expr": "sum by (reason) (rate(urnetwork_connect_pp_dropped_packets_total{env=\"$env\",block=~\"$block\",host=~\"$host\"}[$__rate_interval]))",
                     "legendFormat": "{{reason}}"
+                },
+                {
+                    "refId": "B",
+                    "expr": "sum(rate(urnetwork_connect_quic_send_no_room_packets_total{env=\"$env\",block=~\"$block\",host=~\"$host\"}[$__rate_interval]))",
+                    "legendFormat": "no room to send"
                 }
             ]
         },
@@ -2976,7 +2981,7 @@
             "id": 75,
             "type": "timeseries",
             "title": "drain refusals and drain moves / min",
-            "description": "A draining process refuses new client transports (h1, quic) and inbound exchange handshakes for a resident it does not have (exchange), so a redialing client lands on a sibling at once (connect/MOVE.md 2.3). Drain moves: every resident gets a compulsory move to this host's own addresses (capable=true) or the legacy migrate (capable=false), each with a drain intent. Refusals outside a drain mean a process is stuck draining while it still takes traffic. No-data: no drain.",
+            "description": "A draining process refuses new client transports (h1, quic) and inbound exchange handshakes for a resident it does not have (exchange), so a redialing client lands on a sibling at once (connect/MOVE.md 2.3). Drain moves: every resident gets a compulsory move to this host's own addresses (capable=true) or the legacy migrate (capable=false), each with a drain intent. Drain pace: the most clients a minute the block's draining processes move by their own setting (DrainMigratePerSecond), which a rollout reads before it restarts the block; no line for a build that publishes none. Refusals outside a drain mean a process is stuck draining while it still takes traffic. No-data: no drain.",
             "gridPos": {
                 "h": 8,
                 "w": 12,
@@ -3015,6 +3020,11 @@
                     "refId": "B",
                     "expr": "sum by (capable) (rate(urnetwork_connect_drain_moves_sent_total{env=\"$env\",service=\"connect\",block=~\"$block\",host=~\"$host\",instance!=\"\"}[$__rate_interval])) * 60",
                     "legendFormat": "drain moves capable={{capable}}"
+                },
+                {
+                    "refId": "C",
+                    "expr": "sum by (block) (urnetwork_connect_drain_migrations_per_second{env=\"$env\",service=\"connect\",block=~\"$block\",host=~\"$host\",instance!=\"\"} and on (host, block, instance) (urnetwork_connect_drain_residents_remaining{env=\"$env\",service=\"connect\",block=~\"$block\",host=~\"$host\",instance!=\"\"} > 0)) * 60",
+                    "legendFormat": "drain pace {{block}}"
                 }
             ]
         },
@@ -3334,8 +3344,8 @@
         {
             "id": 84,
             "type": "timeseries",
-            "title": "unused contracts settled at the sender's zero final / s",
-            "description": "Unused contracts settled on the report path because the sender's final reported zero bytes and the receiver had not reported (owner rule, 2026-10-28), counted after a successful settlement commit. Without the rule they wait for the expiry sweep. Every service that settles reports counts here.",
+            "title": "unused contracts settled at the sender's zero final, and zero-usage contracts deleted at close / s",
+            "description": "Unused contracts settled on the report path because the sender's final reported zero bytes and the receiver had not reported (owner rule, 2026-10-28), counted after a successful settlement commit. Without the rule they wait for the expiry sweep. Deleted at close: zero-usage contracts (both closes zero, the sender's own final reports nothing sent, acknowledged or not) deleted with their closes, close reports and escrows in the transaction that settled them (owner 2026-12-17, model/contract_zero_usage_close.go). Every service that settles reports counts here.",
             "gridPos": {
                 "h": 8,
                 "w": 8,
@@ -3369,6 +3379,11 @@
                     "refId": "A",
                     "expr": "sum by (service) (rate(urnetwork_contract_zero_final_settled_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))",
                     "legendFormat": "zero final {{service}}"
+                },
+                {
+                    "refId": "B",
+                    "expr": "sum by (service) (rate(urnetwork_contract_zero_usage_deleted_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))",
+                    "legendFormat": "deleted at close {{service}}"
                 }
             ]
         },
@@ -4160,7 +4175,7 @@
         {
             "id": 109,
             "type": "row",
-            "title": "no-record close answers (controller/connect_control_no_record.go)",
+            "title": "close reports: no-record answers (controller/connect_control_no_record.go) and closes after the outcome (connect_control_resolved_close.go)",
             "collapsed": false,
             "gridPos": {
                 "h": 1,
@@ -4208,6 +4223,52 @@
                     "refId": "A",
                     "expr": "sum by (party, report) (rate(urnetwork_contract_close_no_record_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))",
                     "legendFormat": "{{party}} {{report}}"
+                }
+            ]
+        },
+        {
+            "id": 170,
+            "type": "timeseries",
+            "title": "closes of contracts that already have their outcome / s",
+            "description": "Close reports refused because their contract already has its outcome; the control failures panel counts the same reports as close_contract / contract_already_closed. Each one opens a transaction and locks its contract's row and changes nothing. The first query says which party of the contract sends them (other: the contract no longer names the client), through which service, and how long after the outcome: under 10 s is the other side's normal close or a re-send that crossed the settlement, over 5 minutes (or no recorded close time) a client that keeps reporting a contract that is over. The second splits the same reports by control ingress, with a report id (identified) or without (legacy), and final or checkpoint. Every series starts at zero; no data means processes that predate the counter.",
+            "gridPos": {
+                "h": 8,
+                "w": 12,
+                "x": 12,
+                "y": 393
+            },
+            "datasource": {
+                "type": "prometheus",
+                "uid": "warp-mimir"
+            },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "ops",
+                    "min": 0
+                },
+                "overrides": []
+            },
+            "options": {
+                "legend": {
+                    "displayMode": "table",
+                    "placement": "bottom",
+                    "showLegend": true
+                },
+                "tooltip": {
+                    "mode": "multi",
+                    "sort": "desc"
+                }
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "expr": "sum by (service, party, age) (rate(urnetwork_connect_resolved_contract_closes_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))",
+                    "legendFormat": "{{service}} {{party}} {{age}}"
+                },
+                {
+                    "refId": "B",
+                    "expr": "sum by (ingress, report, kind) (rate(urnetwork_connect_resolved_contract_closes_total{env=\"$env\",instance!=\"\"}[$__rate_interval]))",
+                    "legendFormat": "report {{ingress}} {{report}} {{kind}}"
                 }
             ]
         },
@@ -4971,8 +5032,8 @@
         {
             "id": 133,
             "type": "timeseries",
-            "title": "key exchange refusals / s, the dry run and the switch",
-            "description": "Refusals: connections of new app releases refused for a plain key exchange, while the Redis control's keyExchangeMinVersion is set. Dry run: admitted connections a minimum of 2026.12.1 would refuse, while none is set. Switch: the processes that have read a minimum, and all that report.",
+            "title": "key exchange refusals / s, those admitted and the switch",
+            "description": "Refusals: connections of new app releases refused for a plain key exchange. The minimum version is set in the code; the Redis control's keyExchangeMinVersion can move it later or turn it off. Admitted: connections the code's minimum would refuse, because the control loosened it or no post-quantum key exchange was seen on their carrier yet. Switch: the processes with a minimum, and all that report.",
             "gridPos": {
                 "h": 8,
                 "w": 12,
@@ -5010,7 +5071,7 @@
                 {
                     "refId": "B",
                     "expr": "sum by (transport, version, platform) (rate(urnetwork_connect_key_exchange_would_refuse_total{env=\"$env\",service=\"connect\",block=~\"$block\",host=~\"$host\",instance!=\"\"}[$__rate_interval]))",
-                    "legendFormat": "dry run {{transport}} {{version}} {{platform}}"
+                    "legendFormat": "admitted {{transport}} {{version}} {{platform}}"
                 },
                 {
                     "refId": "C",
@@ -5339,7 +5400,13 @@
         {"id": 153, "type": "timeseries", "title": "provider intent DNS back-off: trials / min by event", "description": "Provider intent trials that failed (failed), those whose every measured URL probe failed at the DNS step, dial_dns or request_dns_timeout (failed_dns), and of those the ones after another in a row, whose client waits longer than the eight hour allowance before its next trial: a day, then three days, each up to a quarter early (dns_backed_off). A run of DNS-only trials ends early on a pass since the client's attempt (dns_backoff_passed, taskworker) or on a connection with another app version (dns_backoff_app_version, connect). A fleet that cannot resolve through its own resolvers shows as a failed_dns burst; backed off, its next bursts come a day and then three days apart, spread over hours, instead of every eight hours. A DNS failure the URL common-mode guard held back as the platform's is no trial outcome and is not counted here.", "gridPos": {"h": 8, "w": 24, "x": 0, "y": 558}, "datasource": {"type": "prometheus", "uid": "warp-mimir"}, "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []}, "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}}, "targets": [{"refId": "A", "expr": "sum by (service, event) (rate(urnetwork_provider_intent_attempts_total{env=\"$env\",instance!=\"\",event=~\"failed|failed_dns|dns_backed_off|dns_backoff_passed|dns_backoff_app_version\"}[$__rate_interval])) * 60", "legendFormat": "{{service}} {{event}}"}]},
         {"id": 154, "type": "row", "title": "key histories of child clients (controller/st_client_key_history_public.go)", "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 566}, "panels": []},
         {"id": 155, "type": "timeseries", "title": "key history reads of child clients refused (404) / h by service", "description": "GET /key/<client_id>/history reads of a child client, one whose network_client.source_client_id is set (an app's window clients and the clients a hosted proxy mints), answered 404 since the owner's decision of 2026-12-12 (controller/st_client_key_history_public.go, docs/operations/client-key-history-children.md), per hour by service: api answers the route, and proxy counts the local authority of its hosted devices, which answers the same. Nothing should read a child's history: providers never resolve their peers' histories, a Required session resolves only its destination, a provider, and validators observe provider bindings. Near zero is expected; a steady count means something reads children's histories, so find the caller. The block and host filters do not apply.", "gridPos": {"h": 8, "w": 12, "x": 0, "y": 567}, "datasource": {"type": "prometheus", "uid": "warp-mimir"}, "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []}, "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}}, "targets": [{"refId": "A", "expr": "sum by (service) (increase(urnetwork_client_key_history_child_refusals_total{env=\"$env\",service=~\"api|proxy\",instance!=\"\"}[1h]))", "legendFormat": "{{service}}"}]},
+        {"id": 158, "type": "timeseries", "title": "validator batch members answered without a key history / h by outcome", "description": "Clients of the validators' key observation batches (POST /sn/client-key/observations, controller/st_client_key_absence.go, docs/operations/client-key-history-children.md) that got a result of their own without a key history, per hour by outcome. no-current-key: the client was removed or deleted, or withdrew its key; superseded: its key was registered after the decision. Both are signed absences and are expected while a binding outlives its client. no-served-history: the client has a key and the operator serves no signed history for it. history-too-large: its history does not fit a batch of its own; expected to be zero, and a client with a key gets no evidence counted while it lasts. crowded: the validator asks for that client again alone. Each pass counts a client again. The block and host filters do not apply.", "gridPos": {"h": 8, "w": 12, "x": 12, "y": 567}, "datasource": {"type": "prometheus", "uid": "warp-mimir"}, "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []}, "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}}, "targets": [{"refId": "A", "expr": "sum by (outcome) (increase(urnetwork_client_key_keyless_members_total{env=\"$env\",service=\"api\",instance!=\"\"}[1h]))", "legendFormat": "{{outcome}}"}]},
         {"id": 156, "type": "row", "title": "contract destination metadata reads (controller/connect_contract_metadata.go)", "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 575}, "panels": []},
-        {"id": 157, "type": "timeseries", "title": "contracts issued after a failed destination metadata read / h by service, path and what they lack", "description": "Contracts issued although the destination's TLS certificate chain and client key could not be read (model.GetClientContractMetadata), per hour by service, path (create, a new contract; repeat, a request id's contract answered again) and what the contract lacks: certificate_and_key, certificate, public_key, or none. Such a contract is issued rather than refused, so a database stall does not stop new traffic, but its sender cannot verify the destination's TLS identity on it unless an earlier contract of the same session carried the chain and key. Zero while Postgres answers; a steady count means sessions that start unverified, so find the failing read.", "gridPos": {"h": 8, "w": 12, "x": 0, "y": 576}, "datasource": {"type": "prometheus", "uid": "warp-mimir"}, "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []}, "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}}, "targets": [{"refId": "A", "expr": "sum by (service, path, missing) (increase(urnetwork_contract_metadata_read_failures_total{env=\"$env\",instance!=\"\"}[1h]))", "legendFormat": "{{service}} {{path}} {{missing}}"}]}
+        {"id": 157, "type": "timeseries", "title": "contracts issued after a failed destination metadata read / h by service, path and what they lack", "description": "Contracts issued although the destination's TLS certificate chain and client key could not be read (model.GetClientContractMetadata), per hour by service, path (create, a new contract; repeat, a request id's contract answered again) and what the contract lacks: certificate_and_key, certificate, public_key, or none. Such a contract is issued rather than refused, so a database stall does not stop new traffic, but its sender cannot verify the destination's TLS identity on it unless an earlier contract of the same session carried the chain and key. Zero while Postgres answers; a steady count means sessions that start unverified, so find the failing read.", "gridPos": {"h": 8, "w": 12, "x": 0, "y": 576}, "datasource": {"type": "prometheus", "uid": "warp-mimir"}, "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []}, "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}}, "targets": [{"refId": "A", "expr": "sum by (service, path, missing) (increase(urnetwork_contract_metadata_read_failures_total{env=\"$env\",instance!=\"\"}[1h]))", "legendFormat": "{{service}} {{path}} {{missing}}"}]},
+        {"id": 159, "type": "row", "title": "receive sequences (connect transfer_receive_sequence_counts.go)", "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 584}, "panels": []},
+        {"id": 160, "type": "timeseries", "title": "receive gap timeouts and early Packs received in order / h by service", "description": "Receive sequences of the connect library, by service. Gap timeouts: sequences ended because a missing Pack did not arrive within the gap timeout (60 s by default); everything the sequence carried stood still until then, so a steady rate means streams that stall. Received in order: Packs sent for early delivery (TCP acknowledgements) that found no room for it, their sequence's 32 receipt ranges full most often, and were received in order instead. That is safe, and shows how often the limit is reached. The proxy service carries the hosted devices, whose own logs are off; a window client removed for a gap timeout also counts under cause receive_gap in the proxy dashboard's removals.", "gridPos": {"h": 8, "w": 24, "x": 0, "y": 585}, "datasource": {"type": "prometheus", "uid": "warp-mimir"}, "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []}, "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}}, "targets": [{"refId": "A", "expr": "sum by (service) (increase(urnetwork_connect_receive_gap_timeouts_total{env=\"$env\"}[1h]))", "legendFormat": "{{service}} gap timeouts"}, {"refId": "B", "expr": "sum by (service) (increase(urnetwork_connect_receive_immediate_in_order_total{env=\"$env\"}[1h]))", "legendFormat": "{{service}} early Packs received in order"}]},
+        {"id": 161, "type": "row", "title": "known extenders at the connect rate limit (connect/transport_rate_limit_extender.go)", "collapsed": false, "gridPos": {"h": 1, "w": 24, "x": 0, "y": 593}, "panels": []},
+        {"id": 162, "type": "timeseries", "title": "connections from known extenders / s by transport and outcome", "description": "New connections from the addresses of known extenders, active ones that a probe reached in the last day, by what the connect rate limit decided. An extender carries many people's traffic from one address, so it is allowed limit_fan_out times the ordinary limits (the next panel), in counters of its own. admitted: within the ordinary limits. admitted_above_ordinary: only the extenders' higher limit let it in; it would have been refused as an ordinary network's. refused_burst and refused_total: past the extenders' own limit of new connections in a minute or of concurrent ones; expected to be zero, so a steady rate means one extender floods or the limit is too low. ended: the connection ended before its admission was decided. The refusals are also in connections refused over the rate limit.", "gridPos": {"h": 8, "w": 16, "x": 0, "y": 594}, "datasource": {"type": "prometheus", "uid": "warp-mimir"}, "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []}, "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}}, "targets": [{"refId": "A", "expr": "sum by (transport, outcome) (rate(urnetwork_connect_extender_admissions_total{env=\"$env\",service=\"connect\",block=~\"$block\",host=~\"$host\",instance!=\"\"}[$__rate_interval]))", "legendFormat": "{{transport}} {{outcome}}"}]},
+        {"id": 163, "type": "timeseries", "title": "processes by service and the extender fan-out they run with", "description": "limit_fan_out of the config's extender.yml as each process read it: how many times the limits of one address a known extender's address is allowed at the public front, at connect's admission, and for sign-in and codes. 20 without a config that sets it. Two values show while a changed config rolls out. A process that has not used it yet is left out.", "gridPos": {"h": 8, "w": 8, "x": 16, "y": 594}, "datasource": {"type": "prometheus", "uid": "warp-mimir"}, "fieldConfig": {"defaults": {"unit": "short", "min": 0}, "overrides": []}, "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}}, "targets": [{"refId": "A", "expr": "count by (service, fan_out) (count_values by (service, instance) (\"fan_out\", urnetwork_extender_limit_fan_out{env=\"$env\",instance!=\"\"} > 0))", "legendFormat": "{{service}} {{fan_out}} times"}]}
     ]
 }

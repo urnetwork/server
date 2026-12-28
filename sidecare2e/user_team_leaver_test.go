@@ -78,7 +78,7 @@ func TestE2eUserTeam2MovesDeeAndCutsOffEd(t *testing.T) {
 		phone, closePhone := openUserDecTeamPhone(ctx, t, world, strings.TrimPrefix(team.Owner.Root, "Bearer "))
 		defer closePhone()
 		userFindAdmitPhone(ctx, t, leaver.ana, phone.app)
-		leaver.phone = phone.app
+		leaver.phone, leaver.api = phone.app, phone.space.GetApi()
 		leaver.signed("repo_create(directory) by Ana's laptop")
 		leaver.signed("sidecar_admit by Ana's laptop")
 
@@ -110,9 +110,10 @@ type userTeam2Leaver struct {
 	team    *WorldTeam
 	closing *caseClose
 	person  *casePerson
-	// Ana's laptop, whose follower the case reads the log by, and her phone's app
+	// Ana's laptop, whose follower the case reads the log by, and her phone's app with the api it is signed in to
 	ana   *sidecart3.T3Device
 	phone *sdk.Sidecar
+	api   *sdk.Api
 
 	oidc     *userTeamIdp
 	idpId    string
@@ -351,28 +352,34 @@ func (self *userTeam2Leaver) moveDee(ctx context.Context, t testing.TB, dee *use
 		t.Error("the directory changed Dee's role by itself")
 	}
 	// Ana gives her the group's role on the same phone, once she has read there what that does
-	planned, shown := askUserTeam1Role(t, self.phone.Team().PlanChangeRole, dee.member.MemberId, "auditor")
-	if plan := planned.Plan; !planned.Ok || plan == nil || plan.Role != "member" || plan.NewRole != "auditor" || plan.AdminSet || plan.Signatures != 1 {
+	page := openUserTeam1RolePage("ana's phone", self.phone, self.api, dee.member.MemberId)
+	defer page.Close()
+	planned, shown := page.plan(ctx, t, "auditor")
+	if planned.FromRoleId != "member" || planned.SignaturesNeeded != 1 || planned.NeedsOwner || planned.NeededBefore != 0 || planned.NeededAfter != 0 ||
+		!planned.CanConfirm {
 		t.Fatalf("Ana reads what making Dee an auditor does: %s", shown)
 	}
 	self.closing.Screens().Showed("ana's phone", "the role change", shown)
-	self.closing.Screens().Says("ana's phone", "the role change", `"new_role":"auditor"`)
-	// api's answer to the role she signed is lost: her phone says that it is pending, names no entry and posts it again
+	self.closing.Screens().Says("ana's phone", "the role change", `"to_role_id":"auditor"`)
+	// api's answer to the role she signed is lost: her phone says that it is pending and posts it again
 	pending := qualification.falls()
 	lost := func() {}
 	if pending {
 		lost = qualification.put(t, self.world, userLostStatement(self.phone.Core().Identity().ClientId))
 	}
-	changed, text := askUserTeam1Role(t, self.phone.Team().ChangeRole, dee.member.MemberId, "auditor")
+	signed := page.confirm(ctx, t, planned)
 	lost()
-	if !changed.Ok || changed.Change == nil || pending != (changed.Change.EntryVersion == 0) || changed.Change.ProposalId != "" || changed.Change.Pending != pending {
-		t.Fatalf("Ana makes Dee an auditor with the answer lost %t: %s", pending, text)
+	want := sdk.SidecarTeamSignatureDone
+	if pending {
+		want = sdk.SidecarTeamSignaturePending
 	}
-	entryVersion := changed.Change.EntryVersion
+	if signed.SignatureId != want {
+		t.Fatalf("Ana makes Dee an auditor with the answer lost %t: the signature is %s, want %s", pending, signed.SignatureId, want)
+	}
 	if pending {
 		userPostAgain(ctx, t, self.phone.Core())
-		entryVersion = userTeamTip(ctx, t, self.ana)
 	}
+	entryVersion := userTeamTip(ctx, t, self.ana)
 	dee.member.Role = bridge.MemberRole_MEMBER_ROLE_AUDITOR
 	self.signed("member_admit by Ana's phone")
 	if err := self.team.Sync(ctx, entryVersion); err != nil {

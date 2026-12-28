@@ -4,16 +4,18 @@ package main
 import (
 	"net/netip"
 	"os"
-	"path/filepath"
 	"testing"
+
+	"github.com/urnetwork/server"
 )
 
-// CI binds the exact Config artifact or checks out the adjacent Config repo.
+// CI binds the exact Config artifact or names a checkout of the Config repo
+// (server.Testing_RequireConfigCheckoutPath); without either the gate fails.
 // Independent required owners catch omissions that catalog enumeration misses.
 func TestReviewedArinMajorCloudOwners(t *testing.T) {
 	path := os.Getenv("ARIN_REVIEWED_RULES_PATH")
 	if path == "" {
-		path = filepath.Join("..", "..", "config", "main", "arindb.yml")
+		path = server.Testing_RequireConfigCheckoutPath(t, "main/arindb.yml")
 	}
 	rules, err := loadClassificationRules(path)
 	if err != nil {

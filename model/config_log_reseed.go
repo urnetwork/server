@@ -494,9 +494,11 @@ func configReseedBaseRows(entries [][]byte, rows map[[sha256.Size]byte][]byte) m
 	return baseRows
 }
 
-// Whether the newest adopted base names a config head on the walk from C_0
-// that an admin's re-seeded config repo carries (plan-TEAM-api-config-head-
-// reach (5)): configPushes, every version from 1 to that base's.
+// Whether each adopted base names a config head on the walk from C_0 that an
+// admin's re-seeded config repo carries (plan-TEAM-api-config-head-reach (5)):
+// configPushes, every version from 1 to the newest base's, however many. Each
+// base adds at most sidecar.ConfigPushesMaxCount, as at its own append, so a
+// run whose oldest base names more versions than that is refused.
 func CheckConfigReseedPushes(adoption *ConfigReseedAdoption, configPushes [][]byte) error {
 	base := adoption.NewestBase()
 	if base == nil {
@@ -506,11 +508,49 @@ func CheckConfigReseedPushes(adoption *ConfigReseedAdoption, configPushes [][]by
 	if err != nil {
 		return err
 	}
-	header := &bridge.ProjectionHeader{ConfigVersion: base.GetConfigVersion(), ConfigHeadSha256: base.GetConfigHeadSha256()}
-	if err := sidecar.CheckConfigPushes(configRepoId, nil, header, configPushes); err != nil {
+	if err := checkConfigReseedWalk(configRepoId, configReseedBases(adoption.Entries), configPushes); err != nil {
 		return fmt.Errorf("%w: %w", ErrConfigReseedRunRefused, err)
 	}
 	adoption.configPushes = configPushes
+	return nil
+}
+
+// The headers of the bases among a verified run's entries, in order.
+func configReseedBases(entries [][]byte) []*bridge.ProjectionHeader {
+	bases := []*bridge.ProjectionHeader{}
+	for _, entryBytes := range entries {
+		entry := &bridge.AuthEntry{}
+		if proto.Unmarshal(entryBytes, entry) != nil || entry.GetKind() != bridge.AuthEntryKindBase {
+			continue
+		}
+		signed := &bridge.Signed{}
+		header := &bridge.ProjectionHeader{}
+		if proto.Unmarshal(entry.GetBody(), signed) != nil || proto.Unmarshal(signed.GetBody(), header) != nil {
+			continue
+		}
+		bases = append(bases, header)
+	}
+	return bases
+}
+
+// Walks configPushes from C_0 through the config head of each base in turn, so
+// a long walk is taken in the parts its own bases took it in, and none past the
+// newest base is left.
+func checkConfigReseedWalk(configRepoId sidecar.Id, bases []*bridge.ProjectionHeader, configPushes [][]byte) error {
+	var previous *bridge.ProjectionHeader
+	for _, base := range bases {
+		count := 0
+		if from := previous.GetConfigVersion(); from <= base.GetConfigVersion() {
+			count = int(min(base.GetConfigVersion()-from, uint64(len(configPushes))))
+		}
+		if err := sidecar.CheckConfigPushes(configRepoId, previous, base, configPushes[:count]); err != nil {
+			return err
+		}
+		previous, configPushes = base, configPushes[count:]
+	}
+	if previous == nil || len(configPushes) != 0 {
+		return fmt.Errorf("%w: config pushes: %d past the newest of %d bases", sidecar.ErrConfigRule, len(configPushes), len(bases))
+	}
 	return nil
 }
 

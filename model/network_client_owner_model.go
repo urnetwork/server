@@ -283,8 +283,8 @@ func insertClientOwnerInTx(ctx context.Context, tx server.PgTx, clientId server.
 const (
 	clientMarksUnavailableMessage = "This server cannot mark a client yet."
 	clientMarksImmutableMessage   = "A client's marks are assigned at creation and cannot be changed."
-	// §7.7: an ephemeral client is minted new and top-level, with its lease
-	clientEphemeralTopLevelMessage = "Only a new top-level client can be ephemeral."
+	// §7.7: an ephemeral client is minted new, with its lease (ephemeralMintAdmitted)
+	clientEphemeralNewMessage = "Only a new top-level client, or a sidecar's own child that provides no egress, can be ephemeral."
 	// QD-1421: an egress window is a sidecar's child with no no-egress claim,
 	// never a forwarding, ephemeral or proxy client
 	clientEgressWindowMessage = "An egress window is a child of a sidecar's own client, with no other mark."
@@ -361,6 +361,18 @@ func refuseClientMarks(networkId server.Id, marks clientMarks, proxy bool) (mess
 		return clientStrictExpProxyMessage, ""
 	}
 	return "", ""
+}
+
+// Raises the refusal of a limited sign-in that asks for a sidecar's client, a new
+// one or one the network has: setting up a device asks for a recent sign-in
+// (session/limited_sign_in.go). The mint answers it as 403 sign_in_again
+// (recoverSessionRefusal), and its transaction rolls back. A sidecar's own
+// credential is never a limited sign-in, so its renewals and its children pass,
+// and so does an auth key's enrollment.
+func refuseLimitedSignInMarks(clientSession *session.ClientSession, marks clientMarks) {
+	if marks.strictExp && clientSession.LimitedSignIn() {
+		server.Raise(session.SignInAgainRequired())
+	}
 }
 
 // The client has no key a proof could be checked against.
@@ -650,8 +662,8 @@ type networkClientEnrollment struct {
 	// network
 	memberId *server.Id
 	// the key is tagged or pre-approved, as read before the mint, so in a team
-	// the membership's role must still hold the keys permission when the key
-	// is spent (QD-1199)
+	// the membership's role or rights must still hold the keys permission when
+	// the key is spent (QD-1199)
 	needsKeysPermission bool
 	// the key is tagged and its creator's member owned each of ownedTagIds
 	// under the network's tagOwners when the enrollment read the log, so a role
@@ -749,10 +761,10 @@ func (self *networkClientEnrollment) stand(ctx context.Context, tx server.PgTx, 
 
 // Spends the key, first ordering a team mint with a removal or
 // reauthentication of the exact membership the creator's credential carries,
-// and with the role mirror's write of its role: one that ended refuses the
-// key, as the removal ended the creator's keys (§7.10), and so does a role
-// that no longer holds the keys permission a tagged or pre-approved key needs
-// (QD-1199), or for a tagged key whose tags the creator owned, keys for owned
+// and with the mirror's write of its role and rights: one that ended refuses the
+// key, as the removal ended the creator's keys (§7.10), and so do a role and
+// rights that no longer hold the keys permission a tagged or pre-approved key
+// needs (QD-1199), or for a tagged key whose tags the creator owned, keys for owned
 // tags, each before the spend, so a refusal writes nothing. The tags' owners
 // are the log's, read before the mint and not again here, so a save taking
 // the creator off a tag's tagOwners between that read and the spend leaves
@@ -793,42 +805,40 @@ func (self *networkClientEnrollment) consume(ctx context.Context, tx server.PgTx
 }
 
 // consume's check of a team key's creator, in the mint's transaction: the exact
-// membership the creator's credential carries is live and its role still holds
-// the key, its row held until the mint commits. ErrAuthKeyRefused otherwise,
-// with nothing written. A personal network's key names no member.
+// membership the creator's credential carries is live and its role and rights
+// still hold the key, its row held until the mint commits. ErrAuthKeyRefused
+// otherwise, with nothing written. A personal network's key names no member.
 func (self *networkClientEnrollment) requireCreatorInTx(ctx context.Context, tx server.PgTx, creator *session.ByJwt) error {
 	if self.memberId != nil {
-		rows, err := tx.Query(ctx, `SELECT role FROM network_member
+		rows, err := tx.Query(ctx, `SELECT role, rights FROM network_member
 			WHERE network_id = $1 AND user_id = $2 AND member_id = $3 AND NOT pending
 				AND (reauth_deadline IS NULL OR reauth_deadline > $4) FOR SHARE`,
 			creator.NetworkId, creator.UserId, *self.memberId, server.NowUtc())
 		live := false
-		var role NetworkMemberRole
+		var access NetworkMemberAccess
 		server.WithPgResult(rows, err, func() {
 			if rows.Next() {
-				var roleText string
-				server.Raise(rows.Scan(&roleText))
+				server.Raise(rows.Scan(&access.Role, &access.Rights))
 				live = true
-				role = NetworkMemberRole(roleText)
 			}
 		})
-		if !live || !networkEnrollCreatorRolePermits(self.needsKeysPermission, self.tagsOwned, role) {
+		if !live || !networkEnrollCreatorPermits(self.needsKeysPermission, self.tagsOwned, access) {
 			return ErrAuthKeyRefused
 		}
 	}
 	return nil
 }
 
-// Whether a team's key creator whose role is role, as network_member mirrors
-// it, still holds its key (QD-1199): one that needsKeysPermission, tagged or
-// pre-approved, while the role holds RolePermissionKeys, which authKeyReachOf
+// Whether a team's key creator with access, as network_member mirrors it, still
+// holds its key (QD-1199): one that needsKeysPermission, tagged or pre-approved,
+// while the role or the rights hold RolePermissionKeys, which authKeyReachOf
 // asked at the key's creation, or, for a tagged key whose every tag the
 // creator's member owns under the network's tagOwners (tagsOwned, the log's
 // word), while it holds RolePermissionOwnedTagKeys (§7.5's Network admin),
 // so a role this build does not know holds none; an untagged one, which every
 // role makes for its own devices, whatever the role.
-func networkEnrollCreatorRolePermits(needsKeysPermission bool, tagsOwned bool, role NetworkMemberRole) bool {
-	return !needsKeysPermission || role.Permits(RolePermissionKeys) || tagsOwned && role.Permits(RolePermissionOwnedTagKeys)
+func networkEnrollCreatorPermits(needsKeysPermission bool, tagsOwned bool, access NetworkMemberAccess) bool {
+	return !needsKeysPermission || access.Permits(RolePermissionKeys) || tagsOwned && access.Permits(RolePermissionOwnedTagKeys)
 }
 
 // The owner row of the client the enrollment mints, from the key it spent.
@@ -958,14 +968,14 @@ func networkEnrollKeyCreator(ctx context.Context, key *networkEnrollKey) (signIn
 	if signIn == nil {
 		return nil, false, nil
 	}
-	if signIn.MemberId != nil && key.tagged && !signIn.Role.Permits(RolePermissionKeys) && signIn.Role.Permits(RolePermissionOwnedTagKeys) {
+	if signIn.MemberId != nil && key.tagged && !signIn.Access().Permits(RolePermissionKeys) && signIn.Access().Permits(RolePermissionOwnedTagKeys) {
 		owned, err := authKeyTagsOwnedBy(ctx, key.networkId, *signIn.MemberId, key.tagIds)
 		if err != nil {
 			return nil, false, err
 		}
 		tagsOwned = owned
 	}
-	if signIn.MemberId != nil && !networkEnrollCreatorRolePermits(key.needsKeysPermission(), tagsOwned, signIn.Role) {
+	if signIn.MemberId != nil && !networkEnrollCreatorPermits(key.needsKeysPermission(), tagsOwned, signIn.Access()) {
 		return nil, false, nil
 	}
 	return signIn, tagsOwned, nil
@@ -1060,12 +1070,14 @@ func enrollNetworkClientWithSettings(
 			return nil, newNetworkEnrollRefusal(http.StatusForbidden, NetworkEnrollCodeNoGenesis, "The network has no genesis yet.")
 		}
 	}
-	// an early refusal once the network's connected sidecars fill its limit. It
+	// an early refusal once the network's connected devices fill its limit,
+	// before an admission is posted: what enrolls here is a device of its own, a
+	// computer with ur alone or one in the cloud (owner decision 1515). It
 	// reserves nothing: the cap holds at connect, whose gate counts and adds in
-	// one step (AdmitSidecarClient), so enrollments racing below the limit each
+	// one step (AdmitNetworkPeer), so enrollments racing below the limit each
 	// mint a client the gate then judges
-	if refusal := SidecarClientsExceeded(ctx, key.networkId); refusal != nil {
-		return nil, NewQuotaRefusalError(refusal)
+	if room := NetworkDeviceRoom(ctx, key.networkId, nil); !room.Fits(1) {
+		return nil, NewQuotaRefusalError(room.Refusal())
 	}
 	// asked here, before an admission posts anything, and again in the mint's
 	// transaction (consume)
@@ -1148,6 +1160,10 @@ func enrollNetworkClientWithSettings(
 	}
 	if result == nil || result.Error != nil {
 		switch {
+		case result != nil && result.Error.quotaRefusal() != nil:
+			// the limit filled since the check above, or the network made as many
+			// clients as it may
+			return nil, NewQuotaRefusalError(result.Error.quotaRefusal())
 		case result != nil && result.Error.ClientLimitExceeded:
 			return nil, &NetworkEnrollRefusal{Status: http.StatusTooManyRequests, Code: NetworkEnrollCodeRefused, Message: "The network is at its client limit."}
 		case result != nil && result.Error.Code == clientStrictExpNotPreviewCode:
@@ -1197,6 +1213,58 @@ func ClientTaggedOrEphemeral(ctx context.Context, clientId server.Id) (taggedOrE
 		})
 	}); r != nil {
 		return false, fmt.Errorf("client owner: %v", r)
+	}
+	return
+}
+
+// Who a client is by its owner row alone, where no log of its network is here
+// to say it: the member whose device it is, or a tagged client's admitting
+// user. Neither is set for a client with neither.
+type ClientOwner struct {
+	// the member whose device it is, nil for a tagged client
+	MemberId *server.Id
+	// a tagged client's admitting user, nil for any other
+	SponsorUserId *server.Id
+	Tagged        bool
+	Ephemeral     bool
+}
+
+// The network's client's owner row, nil for a client that has none or is
+// another network's, and in a binary that does not link MG0; an error for a
+// read that failed.
+func GetClientOwner(ctx context.Context, networkId server.Id, clientId server.Id) (owner *ClientOwner, returnErr error) {
+	if !server.SidecarMg0Linked() {
+		return nil, nil
+	}
+	if r := server.HandleError(func() {
+		server.Db(ctx, func(conn server.PgConn) {
+			owner = nil
+			result, err := conn.Query(
+				ctx,
+				`
+					SELECT
+						network_client_owner.member_id,
+						network_client_owner.sponsor_user_id,
+						network_client_owner.tagged,
+						network_client_owner.ephemeral
+					FROM network_client_owner
+					INNER JOIN network_client ON network_client.client_id = network_client_owner.client_id
+					WHERE
+						network_client_owner.client_id = $1 AND
+						network_client.network_id = $2
+				`,
+				clientId,
+				networkId,
+			)
+			server.WithPgResult(result, err, func() {
+				if result.Next() {
+					owner = &ClientOwner{}
+					server.Raise(result.Scan(&owner.MemberId, &owner.SponsorUserId, &owner.Tagged, &owner.Ephemeral))
+				}
+			})
+		})
+	}); r != nil {
+		return nil, fmt.Errorf("client owner: %v", r)
 	}
 	return
 }
@@ -1342,6 +1410,25 @@ func checkForwardOnlyMint(ctx context.Context, authClient *AuthNetworkClientArgs
 		return nil, "", err
 	}
 	return existing, "", nil
+}
+
+// Whether an ephemeral client may be minted as asked: new, and top-level or a
+// sidecar's child for one run of a Go app (DESIGN-COMPUTE.md 58.6). That child
+// is minted by the sidecar's own client token for itself, asks to be a
+// sidecar's client that provides no egress, and is nothing else. It lives and
+// ends as any ephemeral client, and with its parent. That the parent is no
+// forwarding client is checked in the mint's transaction, which reads its marks.
+func ephemeralMintAdmitted(authClient *AuthNetworkClientArgs, clientSession *session.ClientSession) bool {
+	if authClient.ClientId != nil {
+		return false
+	}
+	if authClient.SourceClientId == nil {
+		return true
+	}
+	caller := clientSession.ByJwt
+	return caller.ClientId != nil && *caller.ClientId == *authClient.SourceClientId && caller.StrictExp &&
+		authClient.AdminRefused && authClient.StrictExp && authClient.DeclaresNoEgress &&
+		!authClient.ForwardOnly && !authClient.ProvideIntent && authClient.ProxyConfig == nil
 }
 
 // A key on a mint without forward_only: the ClientKey of the sidecar an app

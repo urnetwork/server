@@ -10,6 +10,7 @@ import (
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/connect/protocol"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/internal/timersweep"
 	"github.com/urnetwork/server/model"
 )
 
@@ -46,7 +47,10 @@ func init() {
 //
 // The grants are republished every 30 s on the exchange's timer sweep, each at
 // most one sweep tick late, against a grant lease of
-// session.AuthorizationLeaseDuration (LBALTOPT2.md §8.1).
+// session.AuthorizationLeaseDuration (LBALTOPT2.md §8.1). Their timer is armed
+// only while the list has streams, which few residents' lists ever do. It
+// keeps the 30 s steps from the resident's start whenever a stream is listed,
+// so the residents of a process stay spread over the interval.
 //
 // A stream found withdrawn is not read again until it leaves the list, since
 // that answer is final (model.StreamAuthorizationOutcomeWithdrawn).
@@ -63,8 +67,24 @@ func init() {
 // whose read failed included. Until the first list is complete nothing is
 // remembered: that list is read again in full.
 func (self *Resident) runStreamAuthorizations(snapshots <-chan []model.StreamHop) {
-	ticker := self.timerSweep().NewTicker(streamAuthorizationRepublishInterval)
-	defer ticker.Stop()
+	startTime := time.Now()
+	// both nil until the list first has a stream
+	var republishTimer *timersweep.Timer
+	var republish <-chan struct{}
+	defer func() {
+		if republishTimer != nil {
+			republishTimer.Stop()
+		}
+	}()
+	armRepublish := func() {
+		timeout := streamAuthorizationRepublishInterval - time.Since(startTime)%streamAuthorizationRepublishInterval
+		if republishTimer == nil {
+			republishTimer = self.timerSweep().NewTimer(timeout)
+			republish = republishTimer.C
+		} else {
+			republishTimer.Reset(timeout)
+		}
+	}
 	missingRereadTimeout := self.streamAuthorizationMissingRereadTimeout()
 	removeLapsedStreamHop := self.removeLapsedStreamHopForTest
 	if removeLapsedStreamHop == nil {
@@ -186,9 +206,22 @@ func (self *Resident) runStreamAuthorizations(snapshots <-chan []model.StreamHop
 					delete(missingReadTimes, id)
 				}
 			}
+			hadHops := 0 < len(hops)
 			hops = next
+			if len(hops) == 0 {
+				// nothing to republish. The empty first list still sends its
+				// reset below.
+				if hadHops {
+					republishTimer.Stop()
+				}
+			} else if !hadHops {
+				armRepublish()
+			}
 			publish()
-		case <-ticker.C:
+		case <-republish:
+			// armed before the pass, so one that outlasts the interval is
+			// followed by the next at once
+			armRepublish()
 			publish()
 		}
 	}

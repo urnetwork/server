@@ -197,11 +197,12 @@ func gammaRenewCoverEnd(ctx context.Context, networkId server.Id, termStart time
 }
 
 // gammaPlanCoverEnd is when the Pro that another subscription pays for, or
-// still bills, ends, for the term a gamma plan intent would buy: from its
-// term start for a renewal, from now for a purchase or a seat upgrade. A
-// renewal does not count the gamma term it continues, a purchase counts no
-// gamma window (it may upgrade one), and a seat upgrade counts every one: it
-// is only for an account without Pro. Zero when nothing else covers it.
+// still bills, ends, for the term an automatic gamma plan intent would buy:
+// from its term start for a renewal, from now for a seat upgrade. A renewal
+// does not count the gamma term it continues, and a seat upgrade counts every
+// one: it is only for an account without Pro. Zero when nothing else covers
+// it, and for a plan the customer buys: that is charged whatever else runs,
+// and its term starts after the paid time (gammaCreditIntentInTx).
 func gammaPlanCoverEnd(ctx context.Context, intent *model.GammaPaymentIntent, now time.Time) time.Time {
 	switch intent.Purpose {
 	case model.GammaPurposeRenew:
@@ -213,29 +214,32 @@ func gammaPlanCoverEnd(ctx context.Context, intent *model.GammaPaymentIntent, no
 	case model.GammaPurposeSeat:
 		return model.GetGammaProCoverEnd(ctx, intent.NetworkId, now, &time.Time{})
 	default:
-		return model.GetGammaProCoverEnd(ctx, intent.NetworkId, now, nil)
+		return time.Time{}
 	}
 }
 
 // gammaPlanHold is why a gamma plan intent must not be charged now, as the
 // message its status shows; "" when it may be. A data pack is never held.
 //
-//   - Another Pro subscription pays for, or still bills, part of the term it
-//     would buy (gammaPlanCoverEnd). It waits; once that subscription ends,
-//     while the intent is still open, it is charged, and a renewal then
-//     starts where the other Pro ended (gammaCreditIntentInTx).
+//   - It is automatic, and another Pro subscription pays for, or still bills,
+//     part of the term it would buy (gammaPlanCoverEnd). It waits; once that
+//     subscription ends, while the intent is still open, it is charged, and a
+//     renewal then starts where the other Pro ended (gammaCreditIntentInTx).
 //   - Another Gamma plan was paid at or after it was made: that one paid for
-//     these days, so it is never charged. A purchase ignores the network's own
-//     Gamma windows (it may upgrade a plan), so this is what keeps a purchase
-//     made before a renewal (or another purchase) was paid from being charged
-//     on top of it.
-//   - Another Gamma plan charge of the network is in flight. It waits, and is
-//     charged only if that one is not paid. One plan charge at a time: the
-//     biller would otherwise put both in one batch.
+//     these days, so it is never charged. No window holds a purchase, so this
+//     is what keeps one made before a renewal (or another purchase) was paid
+//     from being charged on top of it. Not one it was made beside, which was
+//     being charged already: this is then a second purchase, and its days come
+//     after (gammaStartPurchase).
+//   - Another Gamma plan charge of the network, none it was made beside, is in
+//     flight. It waits, and is charged only if that one is not paid. One plan
+//     charge at a time: the biller would otherwise put both in one batch.
 //   - A renewal or a seat upgrade, while a plan purchase of the network is
 //     open: the purchase replaces it. It waits, is voided once the purchase is
 //     paid (gammaCreditIntentInTx), and goes ahead if the purchase expires
 //     unpaid, so a quote never paid does not cost the customer the renewal.
+//   - A purchase whose charge failed, while a second one made beside it is open:
+//     the second goes first, and gets what the deposit holds.
 func gammaPlanHold(ctx context.Context, intent *model.GammaPaymentIntent, now time.Time) string {
 	if !slices.Contains(gammaKnownPlans, intent.Item) {
 		return ""
@@ -244,7 +248,7 @@ func gammaPlanHold(ctx context.Context, intent *model.GammaPaymentIntent, now ti
 		return gammaPlanCoveredMessage
 	}
 	createTime := intent.CreateTime
-	charging, paidSince := model.GetGammaPlanChargeState(ctx, intent.NetworkId, gammaKnownPlans, &intent.IntentId, &createTime)
+	charging, paidSince := model.GetGammaPlanChargeState(ctx, intent.NetworkId, gammaKnownPlans, gammaWithBeside(intent), &createTime)
 	switch {
 	case paidSince:
 		return gammaPlanPaidSinceMessage
@@ -254,7 +258,15 @@ func gammaPlanHold(ctx context.Context, intent *model.GammaPaymentIntent, now ti
 	if intent.Automatic() && model.HasOpenGammaPlanPurchase(ctx, intent.NetworkId, gammaKnownPlans, now) {
 		return gammaPlanReplacedMessage
 	}
+	if !intent.Automatic() && model.HasOpenGammaPurchaseBeside(ctx, intent, now) {
+		return gammaPlanChargingMessage
+	}
 	return ""
+}
+
+// The intent and those it was made beside: none of them holds it.
+func gammaWithBeside(intent *model.GammaPaymentIntent) []server.Id {
+	return append([]server.Id{intent.IntentId}, intent.BesideIntentIds...)
 }
 
 // gammaPlanCovered reports whether a gamma plan intent must not be charged
@@ -357,6 +369,15 @@ func (self *gammaBiller) autoSeat(account *model.GammaAccount) {
 		})
 	}
 	model.ClearGammaSeatDemand(self.ctx, account.NetworkId)
+}
+
+// Whether an auth-client refusal is a seat demand: a plan limit the network
+// reached, which a Pro month lifts. A hosted proxy that needs Pro
+// (model.ReasonProxyProRequired) is none: the plan changed, not what the
+// network does, and Pro is then its person's own choice. It never starts an
+// automatic purchase.
+func gammaSeatDemandRefusal(refusal *model.AuthNetworkClientError) bool {
+	return refusal != nil && refusal.UpgradeRequired && refusal.Reason != model.ReasonProxyProRequired
 }
 
 // The seat demand a free account at its client limit raises, at most once a

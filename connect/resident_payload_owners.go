@@ -153,12 +153,11 @@ func (r *Resident) releaseControlPayload(frames []*protocol.Frame) {
 
 func (r *Resident) drainControlPayloads() {
 	for {
-		select {
-		case frames := <-r.controlIngress:
-			r.releaseControlPayload(frames)
-		default:
+		frames, ok := r.controlIngress.tryReceive()
+		if !ok {
 			return
 		}
+		r.releaseControlPayload(frames)
 	}
 }
 
@@ -169,14 +168,13 @@ func (r *Resident) releaseForwardIngress(message []byte) {
 	clientconnect.MessagePoolReturn(message)
 }
 
-func (r *Resident) drainForwardIngress(queue <-chan residentForwardIngress) {
+func (r *Resident) drainForwardIngress(queue *residentIngressQueue[residentForwardIngress]) {
 	for {
-		select {
-		case message := <-queue:
-			r.releaseForwardIngress(message.transferFrameBytes)
-		default:
+		message, ok := queue.tryReceive()
+		if !ok {
 			return
 		}
+		r.releaseForwardIngress(message.transferFrameBytes)
 	}
 }
 

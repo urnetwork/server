@@ -36,6 +36,10 @@ type SmtpEdgeStoreSettings struct {
 	// smtp_send's write tunables. Its days' retention and runway are the
 	// registered family's, DefaultSmtpSendSettings', the same in every store.
 	Send *SmtpSendSettings
+	// The domain of URnetwork's own test network, LoadSmtpTestDomain's, in
+	// lower case: smtpedge's alone (smtp_test_address_model.go). Empty by
+	// default, and then every message goes as any does.
+	TestDomain string
 }
 
 func DefaultSmtpEdgeStoreSettings() *SmtpEdgeStoreSettings {

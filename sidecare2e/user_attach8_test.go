@@ -304,66 +304,6 @@ func (self *userAttach8App) commands() [][]string {
 	return slices.Clone(self.sent)
 }
 
-// The managed Google plan's machine, which only notes what it is asked to do. An
-// open App session is the person's own and has nothing to do with it (section
-// 46). The picker may ask which machines there are, and hears of none.
-type userAttach8Plan struct {
-	stateLock sync.Mutex
-	calls     []string
-}
-
-var _ sidecar.GooglePlanLink = (*userAttach8Plan)(nil)
-
-// Notes a call to the managed plan, which the case makes no use of.
-func (self *userAttach8Plan) called(name string) error {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	self.calls = append(self.calls, name)
-	return errors.New("the managed plan takes nothing here")
-}
-
-// Everything the plan's machine was asked to do.
-func (self *userAttach8Plan) asked() []string {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	return slices.Clone(self.calls)
-}
-
-// See sidecar.GooglePlanLink.
-func (self *userAttach8Plan) Offers(context.Context) ([]*sidecar.GooglePlanOffer, error) {
-	return nil, nil
-}
-
-// See sidecar.GooglePlanLink.
-func (self *userAttach8Plan) Begin(context.Context, string) (*sidecar.GooglePlanChallenge, error) {
-	return nil, self.called("begin")
-}
-
-// See sidecar.GooglePlanLink.
-func (self *userAttach8Plan) SendCode(context.Context, string, string) error {
-	return self.called("send code")
-}
-
-// See sidecar.GooglePlanLink.
-func (self *userAttach8Plan) Disconnect(context.Context, string) error {
-	return self.called("disconnect")
-}
-
-// See sidecar.GooglePlanLink.
-func (self *userAttach8Plan) Run(context.Context, *sidecar.GooglePlanTask) (*sidecar.GooglePlanEvent, error) {
-	return nil, self.called("run")
-}
-
-// See sidecar.GooglePlanLink.
-func (self *userAttach8Plan) Steer(context.Context, sidecar.Id, sidecar.Id, string) error {
-	return self.called("steer")
-}
-
-// See sidecar.GooglePlanLink.
-func (self *userAttach8Plan) Stop(context.Context, sidecar.Id, sidecar.Id) error {
-	return self.called("stop")
-}
-
 // Puts programs of these names first on PATH, each of which notes that it ran.
 // Answers what did.
 func trapUserAttach8Programs(t testing.TB, names ...string) func() []string {
@@ -407,7 +347,7 @@ func TestE2eUserAttach8Waits(t *testing.T) {
 	qualification := newUserVariantRun(t, "ATTACH-8", "default")
 	closing := newCaseClose(t, "ATTACH-8", nil)
 	closing.leaveOut("the case gives each session its task once, asks every waiter for it again, and counts the App's commands", sidecartest.CaseCheckOnce)
-	closing.leaveOut("each session's own plan pays for its tasks, and the case reads that the managed plan was asked for nothing", sidecartest.CaseCheckMoney)
+	closing.leaveOut("each session's own plan pays for its tasks, in the program that Dana signed in to", sidecartest.CaseCheckMoney)
 	closing.leaveOut("the case follows each task on the asking phone to its end; ATTACH-9 reads such a task's signed entries", sidecartest.CaseCheckRecord)
 	ran := trapUserAttach8Programs(t, "agy", "agentapi")
 	clock := newParClock()
@@ -420,15 +360,6 @@ func TestE2eUserAttach8Waits(t *testing.T) {
 	}
 	extension := &directComputeExtension{world: userAttachAnswers, device: func(core *sidecar.SidecarSettings) { userAttachClock(core, clock) }}
 	withUserPar12Harnesses(t, "dana-attach-8", extension, userAttach8Harnesses, func(ctx context.Context, t testing.TB, desk *userPar12Desk) {
-		plan := &userAttach8Plan{}
-		for _, running := range []*sidecar.Sidecar{desk.laptop, desk.sender.Sidecar()} {
-			// a release that keeps the managed plan closed has no way to call it at all
-			if remove, err := running.InstallGooglePlanLink(plan); err == nil {
-				defer remove()
-			} else if !errors.Is(err, sidecar.ErrPlanSigninDark) {
-				t.Fatal(err)
-			}
-		}
 		sessions, closers := map[string]*userPar12Session{}, map[string]func(){}
 		for index, harness := range userAttach8Harnesses {
 			sessions[harness.binary], closers[harness.binary] = desk.open(ctx, t, 73+index, harness)
@@ -445,9 +376,6 @@ func TestE2eUserAttach8Waits(t *testing.T) {
 		userAttach8Shows(t, desk, closing, "the App's finished task", "The screen is open.")
 		userAttach8Ends(ctx, t, desk, closing, clock, sessions, closers)
 		disturbed()
-		if asked := plan.asked(); len(asked) != 0 {
-			t.Errorf("the managed plan was asked to %v", asked)
-		}
 		if programs := ran(); len(programs) != 0 {
 			t.Errorf("ur ran %v from PATH", programs)
 		}

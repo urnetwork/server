@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/connect"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 )
@@ -42,6 +44,8 @@ func TestEmailTemplatesRender(t *testing.T) {
 		{&SubscriptionEndedTemplate{}, true},
 		{&SubscriptionEndedTemplate{DataOnly: true}, true},
 		{&ProviderUpgradeNoticeTemplate{NetworkName: "Synthetic network"}, false},
+		{&SecurityRecoveryCodeUsedTemplate{SecurityRecoveryCodeNotice: model.SecurityRecoveryCodeNotice{ActivateTime: server.NowUtc()}}, false},
+		{&SecurityRecoveryCodeUsedTemplate{SecurityRecoveryCodeNotice: model.SecurityRecoveryCodeNotice{ActivateTime: server.NowUtc(), NeedsSignature: true}}, false},
 		// support's notification of an Embed request, email only
 		{&EmbedRequestTemplate{EmbedRequestNotice: model.EmbedRequestNotice{
 			NetworkId:            server.NewId(),
@@ -148,6 +152,11 @@ func TestEmailTemplatesRender(t *testing.T) {
 		{securityWalletNoticeSample(), false},
 		{securitySignInNoticeSample(model.SecuritySignInAdded, model.SecuritySignInRemoved), false},
 		{securityApiKeyNoticeSample(model.SecurityApiKeyCreated, model.SecurityApiKeyDeleted), false},
+		// a start of the indexer enclave that no person asked for, email only
+		{indexerRestartedSample(), false},
+		// the warning of a hosted proxy that sent to SMTP's port 25, email
+		// only
+		{hostedProxySmtpWarningSample(), false},
 		// the payout wallet disconnect's confirmation code, email only
 		{&WalletDisconnectCodeTemplate{Code: "482917", Minutes: 15}, false},
 		// the email change's codes, email only: to the current address and to
@@ -163,6 +172,19 @@ func TestEmailTemplatesRender(t *testing.T) {
 		{&StorageGraceWarningTemplate{StorageGraceWarning: model.StorageGraceWarning{Kind: model.NetworkDowngradeGraceKindLapse, LeadDays: 1, HostedByteCount: 1, DeletionTime: server.NowUtc().Add(24 * time.Hour), FromTier: "pro"}}, false},
 		{&StorageGraceWarningTemplate{StorageGraceWarning: model.StorageGraceWarning{Kind: model.NetworkDowngradeGraceKindChosen, LeadDays: 7, HostedByteCount: int64(512 * model.Mib), DeletionTime: server.NowUtc().Add(7 * 24 * time.Hour), FromTier: "pro"}}, false},
 		{&StorageGraceWarningTemplate{StorageGraceWarning: model.StorageGraceWarning{Kind: model.NetworkDowngradeGraceKindChosen, LeadDays: 1, HostedByteCount: int64(512 * model.Mib), DeletionTime: server.NowUtc().Add(24 * time.Hour), FromTier: "pro"}}, false},
+		// the mails after a plan's end (storage_plan_end.go): the first, one before the day, and a Team's
+		{storagePlanEndSample(90, "en", ""), false},
+		{storagePlanEndSample(7, "de", ""), false},
+		{storagePlanEndSample(1, "en", "acme"), false},
+		// §20.9's mails of a Team's seats and plan (team_notice.go)
+		{&TeamSeatWaitTemplate{TeamSeatWait: model.TeamSeatWait{NetworkName: "acme", Address: "jo@example.com"}}, false},
+		{&TeamSeatWaitTemplate{TeamSeatWait: model.TeamSeatWait{NetworkName: "acme"}}, false},
+		{&TeamSeatReadyTemplate{TeamSeatReady: model.TeamSeatReady{NetworkName: "acme"}}, false},
+		{&TeamStoreRenewalTemplate{TeamStoreRenewal: model.TeamStoreRenewal{NetworkName: "acme", Market: model.SubscriptionMarketApple, EndTime: server.NowUtc().Add(24 * time.Hour)}}, false},
+		{&TeamStoreRenewalTemplate{TeamStoreRenewal: model.TeamStoreRenewal{NetworkName: "acme", Market: model.SubscriptionMarketGoogle, EndTime: server.NowUtc().Add(24 * time.Hour)}}, false},
+		{&TeamPlanEndedTemplate{TeamPlanEnded: model.TeamPlanEnded{NetworkName: "acme", EndTime: server.NowUtc(), StorageEndTime: &paymentFailedNextAttempt}}, false},
+		{&TeamPlanEndedTemplate{TeamPlanEnded: model.TeamPlanEnded{NetworkName: "acme", EndTime: server.NowUtc(), StorageOnCredits: true}}, false},
+		{&TeamPlanEndedTemplate{TeamPlanEnded: model.TeamPlanEnded{NetworkName: "acme", EndTime: server.NowUtc()}}, false},
 		// the service reminders (service_reminders_controller.go)
 		{&ProEndingTemplate{TermEndTime: server.NowUtc().Add(-16 * 24 * time.Hour), EndTime: server.NowUtc().Add(14 * 24 * time.Hour), Asset: model.SubscriptionMarketMonero}, true},
 		{&ProEndingTemplate{TermEndTime: server.NowUtc().Add(-28 * 24 * time.Hour), EndTime: server.NowUtc().Add(2 * 24 * time.Hour), Asset: model.SubscriptionMarketSolana}, true},
@@ -471,7 +493,7 @@ func TestStorageGraceWarningNamesAFailedPaymentOnlyWhenKnown(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, body := range []string{html, text} {
-			if !strings.Contains(body, "Your Pro plan ended") || strings.Contains(body, "because the payment didn't go through") != paymentFailed {
+			if strings.Contains(body, "Your Pro plan ended because the payment didn't go through") != paymentFailed || strings.Contains(body, "payment") != paymentFailed {
 				t.Errorf("a lapse whose payment failed is known %t says:\n%s", paymentFailed, body)
 			}
 		}
@@ -497,31 +519,37 @@ func TestStorageGraceWarningSentLateNamesTheDaysLeft(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := "Your hosted storage will be deleted " + c.want
+		want := "The rest of your old storage is deleted " + c.want
 		if strings.TrimSpace(subject) != want || !strings.Contains(html, want) || !strings.Contains(text, want) || !strings.Contains(text, "February 3, 2027") {
 			t.Errorf("a %d-day warning with %d days left says %q:\n%s", c.leadDays, c.daysLeft, subject, text)
 		}
 	}
 }
 
-// The change in Pro storage must never tell a paying customer that their subscription ended.
-func TestStorageGraceWarningProChange(t *testing.T) {
-	warning := &StorageGraceWarningTemplate{StorageGraceWarning: model.StorageGraceWarning{
-		Kind: model.NetworkDowngradeGraceKindChange, LeadDays: 7, HostedByteCount: 128,
-		DeletionTime: time.Date(2027, 2, 3, 0, 0, 0, 0, time.UTC), FromTier: "pro",
-	}}
-	_, html, text, err := RenderEmailTemplate(warning)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, body := range []string{html, text} {
-		for _, phrase := range []string{"migration wizard", "compute plan", "February 3, 2027"} {
-			if !strings.Contains(body, phrase) {
-				t.Errorf("missing %q in the migration warning", phrase)
-			}
+// A grace stands only for a network that brought its storage home, so its warning never says that the files themselves or
+// a subscription end, whatever its kind, nor how much is left here.
+func TestStorageGraceWarningSaysThatTheRestGoes(t *testing.T) {
+	for _, kind := range []string{model.NetworkDowngradeGraceKindLapse, model.NetworkDowngradeGraceKindChosen, model.NetworkDowngradeGraceKindChange} {
+		warning := &StorageGraceWarningTemplate{StorageGraceWarning: model.StorageGraceWarning{
+			Kind: kind, LeadDays: 7, HostedByteCount: 128,
+			DeletionTime: time.Date(2027, 2, 3, 0, 0, 0, 0, time.UTC), FromTier: "pro",
+		}}
+		subject, html, text, err := RenderEmailTemplate(warning)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if strings.Contains(body, "plan ended") || strings.Contains(body, "canceled") {
-			t.Error("the change warning reported a subscription ending")
+		connect.AssertEqual(t, strings.TrimSpace(subject), "The rest of your old storage is deleted in 7 days")
+		for _, body := range []string{html, text} {
+			for _, phrase := range []string{"You brought your storage home", "what is left of your old storage", "February 3, 2027"} {
+				if !strings.Contains(body, phrase) {
+					t.Errorf("%s: missing %q in the warning", kind, phrase)
+				}
+			}
+			for _, phrase := range []string{"plan ended", "canceled", "migration wizard", "Renew", "128"} {
+				if strings.Contains(body, phrase) {
+					t.Errorf("%s: the warning says %q", kind, phrase)
+				}
+			}
 		}
 	}
 }

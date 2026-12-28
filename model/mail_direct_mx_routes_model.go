@@ -145,7 +145,7 @@ func NameMailDirectMx(ctx context.Context, networkId server.Id, receivers []*Mai
 			if err := dnsRequireTeamTierInTx(ctx, tx, networkId); err != nil {
 				refuse(err)
 			}
-			if GetMailNetworkInTx(ctx, tx, networkId) == nil {
+			if !lockMailNetworkInTx(ctx, tx, networkId) {
 				refuse(ErrMailDirectMxMailOff)
 			}
 			published := mailDirectMxPublishedReceiversWithQuery(ctx, tx, networkId)

@@ -140,7 +140,7 @@ func testPaymentStripeGoPaths() []*testPaymentPath {
 			return nil
 		}},
 		{name: "a Team's prices", ask: func(ctx context.Context) error {
-			_, err := stripeTeamVerifyPrices(ctx, "sk_test_synthetic_refusals", []*stripeTeamCheckoutItem{{item: stripeTeamItemSeats, priceId: "price_synthetic"}}, &model.ProTeamConfig{})
+			_, err := stripeTeamVerifyPrices(ctx, "sk_test_synthetic_refusals", []*stripeTeamCheckoutItem{{item: stripeTeamItemSeats, priceId: "price_synthetic"}}, &model.ProTeamConfig{}, false)
 			return err
 		}},
 		{name: "a meter's summaries", ask: func(ctx context.Context) error {

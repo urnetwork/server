@@ -20,13 +20,16 @@ import (
 func TestSmtpReportKeySourceSealsACommunityNetworksReportsToNone(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		networkId := server.NewId()
+		networkId, hostedId := server.NewId(), server.NewId()
 		model.Testing_CreateNetwork(ctx, networkId, "report-key-community", server.NewId())
+		model.Testing_CreateNetwork(ctx, hostedId, "report-key-hosted", server.NewId())
+		if _, err := model.AdvanceNetworkAclHead(ctx, hostedId, 1, make([]byte, 32), false); err != nil {
+			t.Fatal(err)
+		}
 		source := newApiSmtpReportKeySource(sidecartest.NewFakeAclContractStates(), "", nil)
-		if key, err := source.ReportSealKey(ctx, sidecar.Id(networkId)); err == nil || key != nil {
+		if key, err := source.ReportSealKey(ctx, sidecar.Id(hostedId)); err == nil || key != nil {
 			t.Fatalf("a network whose log is api's and is not loaded: %+v, %v", key, err)
 		}
-		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
 		if key, err := source.ReportSealKey(ctx, sidecar.Id(networkId)); err != nil || key != nil {
 			t.Fatalf("a Community network: %+v, %v", key, err)
 		}

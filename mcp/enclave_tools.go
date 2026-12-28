@@ -2,24 +2,27 @@ package mcp
 
 // The MCP enclave's control-plane tools on mcp.bringyour.com, by the
 // catalog's names (sidecar DESIGN-MCP.md §51.4, §51.6 to §51.8):
-// enclave_create, enclave_status and enclave_stop; disclosure_ack for an
+// enclave_create, enclave_status and enclave_stop; and disclosure_ack for an
 // agent-only network's enclave:<provider> disclosure, the one it must
-// acknowledge before its enclave exists (Q-AG-20, Q-AG-22); and ur, which
-// runs only in the enclave and answers needs_enclave here (§51.7).
+// acknowledge before its enclave exists (Q-AG-20, Q-AG-22).
 //
-// Each answers what it needs rather than failing silently: not_available_yet
-// with its milestone while a gate is closed, team_required with the Team
-// SKU and its x402 price (§51.8), disclosure_required with the disclosure's
-// whole text, needs_enclave naming enclave_create and the one-line ur
-// install. No tool here sees content: the recovery code of an agent-only
-// network's birth is made in the enclave and returned there, over a session
-// that ends in it, never through this server (§51.6).
+// In a network with a person their own computer or cloud computer serves the
+// private tools, and they turn that on and off themselves, so enclave_create and enclave_stop tell
+// what the person does and change nothing. In an agent-only
+// network, whose agent is its account, they ask the orchestrator.
+//
+// Each answers what it needs rather than failing silently: team_required
+// (§51.8), disclosure_required with the disclosure's whole text, unavailable
+// where nothing can start one now. No tool here sees content: the recovery
+// code of an agent-only network's birth is made in the enclave and returned
+// there, over a session that ends in it, never through this server (§51.6).
 
 import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -34,16 +37,17 @@ import (
 
 // The answers of the enclave tools, in EnclaveResult.Answer.
 const (
-	EnclaveAnswerOk                 = "ok"
-	EnclaveAnswerNeedsEnclave       = "needs_enclave"
+	EnclaveAnswerOk = "ok"
+	// the person does it, on a device of theirs
+	EnclaveAnswerPerson             = "person_needed"
 	EnclaveAnswerTeamRequired       = "team_required"
 	EnclaveAnswerDisclosureRequired = "disclosure_required"
-	EnclaveAnswerNotAvailableYet    = "not_available_yet"
+	EnclaveAnswerUnavailable        = "unavailable"
 	EnclaveAnswerAlreadyExists      = "already_exists"
 	EnclaveAnswerRefused            = "refused"
 )
 
-// The one-line install the needs_enclave answer names.
+// The one-line install of ur.
 const UrInstallLine = "curl -fsSL https://ur.io/app/install.sh | sh"
 
 // The enclave tools' one output shape.
@@ -57,10 +61,6 @@ type EnclaveResult struct {
 	Team *TeamOfferOut `json:"team,omitempty"`
 	// a disclosure to read whole before acknowledging it
 	Disclosure *DisclosureOut `json:"disclosure,omitempty"`
-	// the milestone a closed gate waits on
-	Milestone string `json:"milestone,omitempty"`
-	// the one-line ur install, for the local catalog and the stdio bridge
-	Install string `json:"install,omitempty"`
 }
 
 type EnclaveStatusOut struct {
@@ -68,8 +68,7 @@ type EnclaveStatusOut struct {
 	Provider string `json:"provider,omitempty"`
 	Address  string `json:"address,omitempty"`
 	Resource string `json:"resource,omitempty"`
-	// standard base64; absent while enclave endpoints are reached by SNI
-	// passthrough, the name visible on the path
+	// standard base64; absent, a connection there names the network
 	EchConfigList string `json:"ech_config_list,omitempty"`
 	// set for Cathedral as offered (§51.7)
 	ProviderNotice string `json:"provider_notice,omitempty"`
@@ -99,10 +98,6 @@ type DisclosureAckArgs struct {
 	Disclosure string `json:"disclosure" jsonschema:"The disclosure to acknowledge, such as enclave:cathedral."`
 	Version    int    `json:"version,omitempty" jsonschema:"The version the first call returned with the disclosure's whole text. Omit it to read the text first."`
 	TextSha256 string `json:"text_sha256,omitempty" jsonschema:"The text_sha256 the first call returned: the SHA-256 of the whole text, in hex."`
-}
-
-type UrArgs struct {
-	Command string `json:"command" jsonschema:"One ur command, such as 'ur evs ls'. Runs only in the network's MCP enclave."`
 }
 
 func newEnclaveResult(result *EnclaveResult) (*mcpsdk.CallToolResult, *EnclaveResult, error) {
@@ -155,32 +150,13 @@ func enclaveCaller(ctx context.Context) (server.Id, string, error) {
 	return networkId, clientId, nil
 }
 
-// The answer of a content tool asked here before, or instead of, the
-// network's MCP enclave (§51.4): it names enclave_create and the one-line ur
-// install. Any catalog tool that needs the network's keys answers this on
-// mcp.bringyour.com.
-func NeedsEnclaveResult(tool string, status *McpEnclaveStatus) *EnclaveResult {
-	result := &EnclaveResult{
-		Answer:  EnclaveAnswerNeedsEnclave,
-		Message: fmt.Sprintf("%s runs only in the network's MCP enclave, which holds the network's keys; mcp.bringyour.com never sees content.", tool),
-		Install: UrInstallLine,
-	}
-	if mcpEnclaveLive(status) && status.Address != "" {
-		result.Enclave = enclaveStatusOut(status)
-		result.NextStep = fmt.Sprintf("Call %s at the enclave's own address, %s, over a session that ends there: `ur mcp --enclave <network>` under any harness, a client with ECH, or one that follows the handoff.", tool, status.Address)
-	} else {
-		result.NextStep = "Call enclave_create here to start the network's MCP enclave (it needs a Team plan), then call this tool at the enclave's address; or install ur and run the whole catalog locally with `ur mcp`."
-	}
-	return result
-}
-
 // Registers the enclave tools.
 func registerEnclaveTools(mcpServer *mcpsdk.Server, deps *McpEnclaveDependencies) {
 	tools := &enclaveTools{deps: deps}
 	mcpsdk.AddTool(mcpServer, &mcpsdk.Tool{
 		Name:        "enclave_status",
 		Title:       "MCP enclave status",
-		Description: "The state of the network's MCP enclave: its address, https://mcp.<net>.<root>/mcp, its provider and, once enclave endpoints have ECH, its ECH config list. On Cathedral as offered it says that URnetwork and Cathedral can run commands inside and that the room has no attestation of its own.",
+		Description: "The state of an agent-only network's MCP enclave, the cloud computer that serves its private tools, and its address while it runs. In a network with a person their own computer serves them, and this tells how it is turned on.",
 		Annotations: &mcpsdk.ToolAnnotations{
 			Title:          "MCP enclave status",
 			ReadOnlyHint:   true,
@@ -191,7 +167,7 @@ func registerEnclaveTools(mcpServer *mcpsdk.Server, deps *McpEnclaveDependencies
 	mcpsdk.AddTool(mcpServer, &mcpsdk.Tool{
 		Name:        "enclave_create",
 		Title:       "Start the network's MCP enclave",
-		Description: "Starts the network's MCP enclave, which serves the whole catalog at its own address with the network's keys made inside it. It needs a Team plan (team_required names the SKU and its x402 price), and on Cathedral as offered the enclave:cathedral disclosure acknowledged first. A network has at most one. For an agent-only network the enclave is the network's first device: complete its birth by calling enclave_create again at the enclave's own address, over a session that ends there, where the recovery code is returned once. Requires the mcp:enclave scope.",
+		Description: "Starts an agent-only network's MCP enclave, the cloud computer that serves its private tools. In a network with a person their own computer serves them, so this answers what to tell them. It needs a Team plan and, on Cathedral, the enclave:cathedral disclosure acknowledged first; then complete its birth by calling enclave_create again at the enclave's own address, over a session that ends there, where the recovery code is returned once. A network has at most one. Requires the mcp:enclave scope.",
 		Annotations: &mcpsdk.ToolAnnotations{
 			Title:           "Start the network's MCP enclave",
 			ReadOnlyHint:    false,
@@ -203,7 +179,7 @@ func registerEnclaveTools(mcpServer *mcpsdk.Server, deps *McpEnclaveDependencies
 	mcpsdk.AddTool(mcpServer, &mcpsdk.Tool{
 		Name:        "enclave_stop",
 		Title:       "Stop the network's MCP enclave",
-		Description: "Stops the network's MCP enclave. What it keeps in EVS stays. Requires the mcp:enclave scope.",
+		Description: "Stops an agent-only network's MCP enclave. What it keeps in EVS stays. In a network with a person this answers what to tell them. Requires the mcp:enclave scope.",
 		Annotations: &mcpsdk.ToolAnnotations{
 			Title:           "Stop the network's MCP enclave",
 			ReadOnlyHint:    false,
@@ -224,23 +200,48 @@ func registerEnclaveTools(mcpServer *mcpsdk.Server, deps *McpEnclaveDependencies
 			OpenWorldHint:   boolPtr(false),
 		},
 	}, tools.disclosureAck)
-	mcpsdk.AddTool(mcpServer, &mcpsdk.Tool{
-		Name:        "ur",
-		Title:       "Run a ur command in the MCP enclave",
-		Description: "Runs one ur command in the network's MCP enclave and returns its output, untrusted. It is ur, never a shell, at the tier of the tool the command maps to. Served only at the enclave's own address: here it answers needs_enclave.",
-		Annotations: &mcpsdk.ToolAnnotations{
-			Title:           "Run a ur command in the MCP enclave",
-			ReadOnlyHint:    false,
-			DestructiveHint: boolPtr(true),
-			IdempotentHint:  false,
-			OpenWorldHint:   boolPtr(true),
-		},
-	}, tools.ur)
 }
 
 type enclaveTools struct {
 	deps *McpEnclaveDependencies
 }
+
+// The caller's network, whether it is agent-only, and its enclave: the
+// orchestrator's in an agent-only network, and in one with a person what
+// serves at the enclave's address now.
+func (self *enclaveTools) current(ctx context.Context, networkId server.Id) (agentOnly bool, status *McpEnclaveStatus, err error) {
+	agentOnly, err = self.deps.Networks.AgentOnly(ctx, networkId)
+	if err != nil {
+		return false, nil, err
+	}
+	if agentOnly {
+		status, err = self.deps.Orchestrator.Status(ctx, networkId)
+		return agentOnly, status, err
+	}
+	addresses, err := self.deps.Places.AssistantAddresses(ctx, networkId, server.Id{})
+	if err != nil {
+		return false, nil, err
+	}
+	if addresses.Enclave == "" {
+		return false, &McpEnclaveStatus{State: McpEnclaveStateNone}, nil
+	}
+	return false, &McpEnclaveStatus{
+		State:    McpEnclaveStateRunning,
+		Address:  addresses.Enclave,
+		Resource: addresses.Enclave,
+	}, nil
+}
+
+const (
+	msgEnclaveUnread = "The enclave's state couldn't be read. Please try again."
+	msgEnclavePerson = "The person's own computer or cloud computer serves this network's private tools, on every plan and at no extra price, " +
+		"and only they turn that on or off."
+	msgEnclavePersonStart = "Tell them: in URnetwork on a computer that stays on, under Settings, Assistants, or there with `ur assistants on`. " +
+		"For a cloud computer of theirs they do it in URnetwork on any of their devices. " +
+		"Then call one of the private tools for its address."
+	msgEnclavePersonStop = "Tell them: in URnetwork on that computer, under Settings, Assistants, or there with `ur assistants off`. " +
+		"For a cloud computer they do it in URnetwork on any of their devices."
+)
 
 func (self *enclaveTools) status(ctx context.Context, req *mcpsdk.CallToolRequest, args EnclaveStatusArgs) (*mcpsdk.CallToolResult, *EnclaveResult, error) {
 	if !tokenHasScope(ctx, oauth.ScopeMcpRead) {
@@ -250,25 +251,26 @@ func (self *enclaveTools) status(ctx context.Context, req *mcpsdk.CallToolReques
 	if err != nil {
 		return nil, nil, err
 	}
-	status, err := self.deps.Orchestrator.Status(ctx, networkId)
+	agentOnly, status, err := self.current(ctx, networkId)
 	if err != nil {
 		glog.Infof("[mcp][enclave]status error = %s\n", err)
-		return nil, nil, fmt.Errorf("The enclave's status is unavailable. Please try again later.")
+		return nil, nil, errors.New(msgEnclaveUnread)
 	}
 	if !mcpEnclaveLive(status) {
-		return newEnclaveResult(&EnclaveResult{
+		result := &EnclaveResult{
 			Answer:   EnclaveAnswerOk,
-			Message:  "The network has no running MCP enclave.",
-			NextStep: "Call enclave_create to start one; it needs a Team plan.",
+			Message:  "No MCP enclave of this network serves now.",
+			NextStep: msgEnclavePersonStart,
 			Enclave:  enclaveStatusOut(status),
-		})
+		}
+		if agentOnly {
+			result.NextStep = "Call enclave_create to start one; it needs a Team plan."
+		}
+		return newEnclaveResult(result)
 	}
 	message := fmt.Sprintf("The network's MCP enclave is %s.", status.State)
 	if status.State == McpEnclaveStateBirthPending {
 		message += " Complete its birth at its own address: call enclave_create there over a session that ends in the enclave."
-	}
-	if status.EchConfigList == "" {
-		message += " Its endpoint is reached by SNI passthrough for now, the network's name visible on the path."
 	}
 	return newEnclaveResult(&EnclaveResult{
 		Answer:  EnclaveAnswerOk,
@@ -285,39 +287,10 @@ func (self *enclaveTools) create(ctx context.Context, req *mcpsdk.CallToolReques
 	if err != nil {
 		return nil, nil, err
 	}
-	if !self.deps.Gates.Enclaves {
-		return newEnclaveResult(&EnclaveResult{
-			Answer:    EnclaveAnswerNotAvailableYet,
-			Message:   "The MCP enclave is not available yet.",
-			Milestone: "M14",
-			Install:   UrInstallLine,
-			NextStep:  "Meanwhile the whole catalog runs locally: install ur and run `ur mcp` under your harness.",
-		})
-	}
-	hasTeam, err := self.deps.Plans.HasLiveTeamPlan(ctx, networkId)
-	if err != nil {
-		glog.Infof("[mcp][enclave]team plan error = %s\n", err)
-		return newEnclaveResult(&EnclaveResult{
-			Answer:    EnclaveAnswerNotAvailableYet,
-			Message:   "Team plans can't be checked yet, so no MCP enclave can start.",
-			Milestone: "M4",
-		})
-	}
-	if !hasTeam {
-		result := &EnclaveResult{
-			Answer:   EnclaveAnswerTeamRequired,
-			Message:  "An MCP enclave runs only on a network with a Team plan.",
-			NextStep: "Buy a Team month, by x402 or in the app, then call enclave_create again.",
-		}
-		if offer, err := self.deps.Plans.TeamOffer(ctx, networkId); err == nil && offer != nil {
-			result.Team = &TeamOfferOut{Sku: offer.Sku, PriceUsd: offer.PriceUsd, X402Path: offer.X402Path}
-		}
-		return newEnclaveResult(result)
-	}
-	status, err := self.deps.Orchestrator.Status(ctx, networkId)
+	agentOnly, status, err := self.current(ctx, networkId)
 	if err != nil {
 		glog.Infof("[mcp][enclave]status error = %s\n", err)
-		return nil, nil, fmt.Errorf("The enclave's status is unavailable. Please try again later.")
+		return nil, nil, errors.New(msgEnclaveUnread)
 	}
 	if mcpEnclaveLive(status) {
 		return newEnclaveResult(&EnclaveResult{
@@ -326,27 +299,40 @@ func (self *enclaveTools) create(ctx context.Context, req *mcpsdk.CallToolReques
 			Enclave: enclaveStatusOut(status),
 		})
 	}
-	agentOnly, err := self.deps.Networks.AgentOnly(ctx, networkId)
-	if err != nil {
-		glog.Infof("[mcp][enclave]network kind error = %s\n", err)
+	if !agentOnly {
 		return newEnclaveResult(&EnclaveResult{
-			Answer:    EnclaveAnswerNotAvailableYet,
-			Message:   "The network's kind can't be read yet, so no MCP enclave can start.",
-			Milestone: "M4",
+			Answer:   EnclaveAnswerPerson,
+			Message:  msgEnclavePerson,
+			NextStep: msgEnclavePersonStart,
 		})
 	}
-	provider := chooseMcpEnclaveProvider(self.deps.Orchestrator.Providers(ctx), agentOnly)
+	hasTeam, err := self.deps.Plans.HasLiveTeamPlan(ctx, networkId)
+	if err != nil {
+		glog.Infof("[mcp][enclave]team plan error = %s\n", err)
+		return nil, nil, errors.New("The network's plan couldn't be read. Please try again.")
+	}
+	if !hasTeam {
+		result := &EnclaveResult{
+			Answer:   EnclaveAnswerTeamRequired,
+			Message:  "An MCP enclave runs only on a network with a Team plan.",
+			NextStep: "Buy a Team month by x402, then call enclave_create again.",
+		}
+		if offer, err := self.deps.Plans.TeamOffer(ctx, networkId); err == nil && offer != nil {
+			result.Team = &TeamOfferOut{Sku: offer.Sku, PriceUsd: offer.PriceUsd, X402Path: offer.X402Path}
+		}
+		return newEnclaveResult(result)
+	}
+	provider := chooseMcpEnclaveProvider(self.deps.Orchestrator.Providers(ctx), true)
 	if provider == "" {
 		return newEnclaveResult(&EnclaveResult{
-			Answer:    EnclaveAnswerNotAvailableYet,
-			Message:   "No enclave provider is offered for MCP enclaves yet.",
-			Milestone: "M14",
+			Answer:  EnclaveAnswerUnavailable,
+			Message: "No provider runs MCP enclaves for this network now.",
 		})
 	}
 	createArgs := &McpEnclaveCreateArgs{
 		NetworkId: networkId,
 		ClientId:  clientId,
-		AgentOnly: agentOnly,
+		AgentOnly: true,
 		Provider:  provider,
 	}
 	if provider == McpEnclaveProviderCathedral {
@@ -363,11 +349,7 @@ func (self *enclaveTools) create(ctx context.Context, req *mcpsdk.CallToolReques
 			if disclosure, err := self.deps.Disclosures.Disclosure(ctx, McpEnclaveCathedralDisclosure); err == nil && disclosure != nil {
 				result.Disclosure = disclosureOut(disclosure)
 			}
-			if agentOnly {
-				result.NextStep = "Read the disclosure's whole text, then call disclosure_ack with its id, version and text_sha256, then enclave_create again."
-			} else {
-				result.NextStep = "Acknowledge it on one of your devices, then call enclave_create again."
-			}
+			result.NextStep = "Read the disclosure's whole text, then call disclosure_ack with its id, version and text_sha256, then enclave_create again."
 			return newEnclaveResult(result)
 		}
 		createArgs.Acknowledgments = append(createArgs.Acknowledgments, acknowledgment)
@@ -376,24 +358,15 @@ func (self *enclaveTools) create(ctx context.Context, req *mcpsdk.CallToolReques
 	if err != nil {
 		glog.Infof("[mcp][enclave]create error = %s\n", err)
 		return newEnclaveResult(&EnclaveResult{
-			Answer:    EnclaveAnswerNotAvailableYet,
-			Message:   "The MCP enclave could not be started.",
-			Milestone: "M14",
+			Answer:  EnclaveAnswerUnavailable,
+			Message: "The MCP enclave could not be started. Please try again.",
 		})
 	}
 	result := &EnclaveResult{
-		Answer:  EnclaveAnswerOk,
-		Enclave: enclaveStatusOut(created),
-	}
-	switch {
-	case agentOnly:
-		result.Message = "The network's MCP enclave is starting. It is the network's first device: it makes Genesis, the network's keys and the recovery code inside itself."
-		result.NextStep = fmt.Sprintf("Connect to %s over a session that ends in the enclave (`ur mcp --enclave <network>`, a client with ECH, or one that follows the handoff; never the plain front) and call enclave_create there to complete the birth. The recovery code is returned there once; without it a lost network can't be recovered.", created.Address)
-	case created.State == McpEnclaveStateAwaitingApproval:
-		result.Message = "The network's MCP enclave waits for one of your devices to approve it and verify its evidence."
-		result.NextStep = "Approve it on a device of yours; call enclave_status to follow it."
-	default:
-		result.Message = fmt.Sprintf("The network's MCP enclave is %s.", created.State)
+		Answer:   EnclaveAnswerOk,
+		Message:  "The network's MCP enclave is starting. It is the network's first device: it makes Genesis, the network's keys and the recovery code inside itself.",
+		NextStep: fmt.Sprintf("Connect to %s, where TLS ends in the enclave, and call enclave_create there to complete the birth. The recovery code is returned there once; without it a lost network can't be recovered.", created.Address),
+		Enclave:  enclaveStatusOut(created),
 	}
 	if provider == McpEnclaveProviderCathedral {
 		result.Message += " " + McpEnclaveCathedralNotice
@@ -408,6 +381,18 @@ func (self *enclaveTools) stop(ctx context.Context, req *mcpsdk.CallToolRequest,
 	networkId, _, err := enclaveCaller(ctx)
 	if err != nil {
 		return nil, nil, err
+	}
+	agentOnly, err := self.deps.Networks.AgentOnly(ctx, networkId)
+	if err != nil {
+		glog.Infof("[mcp][enclave]network kind error = %s\n", err)
+		return nil, nil, errors.New(msgEnclaveUnread)
+	}
+	if !agentOnly {
+		return newEnclaveResult(&EnclaveResult{
+			Answer:   EnclaveAnswerPerson,
+			Message:  msgEnclavePerson,
+			NextStep: msgEnclavePersonStop,
+		})
 	}
 	status, err := self.deps.Orchestrator.Stop(ctx, networkId)
 	if err != nil {
@@ -454,9 +439,8 @@ func (self *enclaveTools) disclosureAck(ctx context.Context, req *mcpsdk.CallToo
 	}
 	if len(args.Disclosure) < len("enclave:") || args.Disclosure[:len("enclave:")] != "enclave:" {
 		return newEnclaveResult(&EnclaveResult{
-			Answer:   EnclaveAnswerNeedsEnclave,
+			Answer:   EnclaveAnswerRefused,
 			Message:  "Here only an enclave:<provider> disclosure is acknowledged, the one an enclave needs before it exists. Acknowledge every other one at the network's MCP enclave.",
-			Install:  UrInstallLine,
 			NextStep: "Call disclosure_ack at the enclave's own address.",
 		})
 	}
@@ -501,13 +485,4 @@ func (self *enclaveTools) disclosureAck(ctx context.Context, req *mcpsdk.CallToo
 		Message:  fmt.Sprintf("%s version %d is acknowledged as the agent's. It goes into the network's audit at its birth, and a person who attaches later acknowledges it again.", disclosure.Id, disclosure.Version),
 		NextStep: "Call enclave_create.",
 	})
-}
-
-// ur runs only in the enclave (§51.7; AGENT-16 step 3).
-func (self *enclaveTools) ur(ctx context.Context, req *mcpsdk.CallToolRequest, args UrArgs) (*mcpsdk.CallToolResult, *EnclaveResult, error) {
-	var status *McpEnclaveStatus
-	if networkId, _, err := enclaveCaller(ctx); err == nil {
-		status, _ = self.deps.Orchestrator.Status(ctx, networkId)
-	}
-	return newEnclaveResult(NeedsEnclaveResult("ur", status))
 }

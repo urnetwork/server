@@ -50,9 +50,9 @@ import (
 )
 
 // The store calls the webhook's path makes for a won dispute beyond its read
-// of the dispute: the charge, then the invoice and its subscription, or the
-// charge's Checkout session.
-const stripeDisputeWonPathCalls = 3
+// of the dispute: the charge, its Checkout session or the invoice its payment
+// intent paid where it names none, then the invoice and its subscription.
+const stripeDisputeWonPathCalls = 5
 
 var paymentReconcileDisputeWon = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Namespace: "urnetwork",

@@ -22,12 +22,18 @@
 // sidecarhost.Run serves /status on the status port from the first moment and the engine's mTLS listener on a port
 // of its own once it is ready. The block runs without Run's Postgres flag, whose shared readiness check reads server's
 // migration_audit, which the signer's own database never holds: the engine's readiness waits instead for MG-S1 at
-// its own list's head (server.SearchSignerSchemaReady), so a production block stays unready until MG-S1 is registered
-// at M13's Gn-out and `sidecarctl searchsigner migrate` has run. Signing stays off unless the block's config,
-// searchsigner.yml, sets signing_enabled (D-CPHASE-9: until G-SRCH-parallel passes); no env's config sets it.
+// its own list's head (server.SearchSignerSchemaReady), so a block stays unready until
+// `sidecarctl searchsigner migrate` has run.
 //
-// The signer reads the newest verified compute policy through HostDeps.Policy, which no block wires yet (ATTEST's
-// fetcher on a server block, as the broker's, is INFER-M12-04's), so until it is every sign answers stopped.
+// The block's config, searchsigner.yml, turns signing on (signing_enabled, D-CPHASE-9; off where it says nothing), and
+// says which search engines are paid and up to how much a day (engines), and the balance under which the payer's low
+// float alarms (float_low_usd). An engine that engines leaves out or turns off is closed alone. What it holds is read
+// at the start: a change is a restart, one host after the other.
+//
+// The signer reads the newest verified compute policy through HostDeps.Policy, which RunHost fills with a holder of its
+// own (computeservice's policy_holder.go): the same signed files the broker reads, verified here under the key this
+// build pins, their state kept in the signer's own Redis, so a broker host can hand the signer no policy. Until one is
+// held, or where it names another payer or signer key, every sign answers stopped.
 //
 // Each credential the block reads is a HostDeps field a test fills with its own, so a host run in a test reads no
 // vault file. RunHost sets no process-wide state: the main sets operator's global Env.
@@ -48,6 +54,7 @@ import (
 	"github.com/urnetwork/glog"
 	operator "github.com/urnetwork/operator-core"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/searchsigner"
 
 	"github.com/urnetwork/server"
@@ -74,12 +81,6 @@ const (
 // The files the engine may read through HostDeps.SecretFile: the signer's own, never the block's role or instance
 // files, which server's pools read.
 var hostSecretFileNames = []string{HostKeysFileName, HostServerFileName, HostBaseFileName, HostRefillFileName}
-
-// The block's config file, which turns signing on (D-CPHASE-9), and its key: identifiers.
-const (
-	HostConfigFileName          = "searchsigner.yml"
-	hostConfigSigningEnabledKey = "signing_enabled"
-)
 
 // The block's tunables beyond the engine's.
 type HostSettings struct {
@@ -122,7 +123,8 @@ type HostDeps struct {
 	RedisPersistence func(ctx context.Context) (*searchsigner.SearchSignerRedisPersistence, error)
 	// The block's own vault files by name. nil: the block's vault, refusing any name but the signer's own.
 	SecretFile func(name string) ([]byte, error)
-	// The newest verified compute policy. nil: none, so every sign answers stopped (the package header).
+	// The newest verified compute policy. nil: RunHost's own holder over the signer's Redis; NewHost alone has none, so
+	// every sign answers stopped (the package header).
 	Policy func() *sidecar.ComputePolicy
 	// The Base sources. nil: built from searchsigner-base.yml, none where it does not read.
 	BaseSources []searchsigner.SearchBaseSource
@@ -133,8 +135,8 @@ type HostDeps struct {
 	SchemaReady func(ctx context.Context) (bool, string, error)
 	// The jobs' lock across the signer's hosts. nil: the engine's, a Postgres advisory lock on Db.
 	JobLock searchsigner.SearchSignerJobLock
-	// Whether signing is on (D-CPHASE-9). nil: the block's config, searchsigner.yml's signing_enabled, off where it
-	// says nothing.
+	// Whether signing is on (D-CPHASE-9), with every engine under the settings' own caps. nil: the block's config,
+	// searchsigner.yml, says it, off where it says nothing, and which engines are paid (config.go).
 	SigningEnabled func() bool
 	// The engine's clock: real time.
 	Clock sidecar.Clock
@@ -168,22 +170,6 @@ func vaultSecretFile(name string) ([]byte, error) {
 		return nil, fmt.Errorf("%s did not read", name)
 	}
 	return data, nil
-}
-
-// Whether the block's config turns signing on: searchsigner.yml's signing_enabled, false where the file or the key is
-// absent or does not read as a boolean (D-CPHASE-9).
-func configSigningEnabled() bool {
-	resource, err := server.Config.SimpleResource(HostConfigFileName)
-	if err != nil {
-		return false
-	}
-	parsed, err := resource.ParseE()
-	if err != nil {
-		return false
-	}
-	// a YAML boolean true and nothing else: not a list holding one, not a string
-	enabled, ok := parsed[hostConfigSigningEnabledKey].(bool)
-	return ok && enabled
 }
 
 // The Base sources' file.
@@ -296,7 +282,7 @@ func (self hostVerbose) Infof(format string, args ...any) {
 	glog.Verbose(self).Infof(format, args...)
 }
 
-// The engine on the block's own stores and deps', under settings, its signer's Enabled the block's config's. An error
+// The engine on the block's own stores and deps', under settings and the block's config (config.go). An error
 // for a block that cannot start: no database granted, or the listener's file not reading.
 func NewHost(ctx context.Context, settings *HostSettings, deps *HostDeps) (*searchsigner.SearchSignerEngine, error) {
 	if settings == nil {
@@ -309,18 +295,18 @@ func NewHost(ctx context.Context, settings *HostSettings, deps *HostDeps) (*sear
 	if engineSettings == nil {
 		engineSettings = searchsigner.DefaultSearchSignerEngineSettings()
 	}
-	// a copy, the caller's left as they were, with the signer's switch the block's
+	// a copy, the caller's left as they were, with what the block's config says
 	engineSettingsCopy := *engineSettings
 	signerSettings := searchsigner.DefaultSearchSignerSettings()
 	if engineSettings.Signer != nil {
 		signerSettingsCopy := *engineSettings.Signer
 		signerSettings = &signerSettingsCopy
 	}
-	signingEnabled := deps.SigningEnabled
-	if signingEnabled == nil {
-		signingEnabled = configSigningEnabled
+	if deps.SigningEnabled != nil {
+		signerSettings.Enabled = deps.SigningEnabled()
+	} else {
+		signerSettings = HostConfigSettings(signerSettings)
 	}
-	signerSettings.Enabled = signingEnabled()
 	engineSettingsCopy.Signer = signerSettings
 
 	db := deps.Db
@@ -423,7 +409,11 @@ func RunHost(ctx context.Context, settings *HostSettings, deps *HostDeps, status
 	hostCtx, hostCancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer hostCancel()
 	var engine sidecar.Engine = notReadyEngine{}
-	if signerEngine, err := NewHost(hostCtx, settings, deps); err != nil {
+	hostDeps := *deps
+	if err := holdPolicy(hostCtx, &hostDeps); err != nil {
+		glog.Errorf("[searchsigner]no compute policy is held, so nothing is signed: %v\n", err)
+	}
+	if signerEngine, err := NewHost(hostCtx, settings, &hostDeps); err != nil {
 		glog.Errorf("[searchsigner]not ready: %v\n", err)
 	} else {
 		// why readiness waits is the engine's to say, as it changes
@@ -432,4 +422,25 @@ func RunHost(ctx context.Context, settings *HostSettings, deps *HostDeps, status
 	options := blockRunOptions(engine, statusPort, signerPort, deps)
 	options.Settings = settings.Run
 	return sidecarhost.Run(ctx, options)
+}
+
+// Fills deps' policy, where it has none, with a holder over the signer's own Redis that refreshes until ctx ends.
+func holdPolicy(ctx context.Context, deps *HostDeps) error {
+	if deps.Policy != nil {
+		return nil
+	}
+	redisClient := deps.Redis
+	if redisClient == nil {
+		redisClient = sidecarhost.NewRedis(nil)
+	}
+	environment, _ := server.Env()
+	policies, err := computeservice.NewComputePolicyHolder(&computeservice.ComputePolicyHolderArgs{
+		Redis: redisClient, Clock: deps.Clock, Log: hostLogger{}, Environment: environment,
+	})
+	if err != nil {
+		return err
+	}
+	go policies.Run(ctx)
+	deps.Policy = policies.Policy
+	return nil
 }

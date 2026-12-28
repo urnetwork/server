@@ -167,8 +167,8 @@ func TestE2eUserDec2(t *testing.T) {
 			t.Errorf("the phone's row says %+v would go with it, whose notes the hosted store keeps", review.OnlyCopies)
 		}
 		if result := userDecAnswer(ctx, t, "a sign-out nobody was shown", func(callback sdk.SidecarResultCallback) {
-			phone.app.SignOutDevice("", callback)
-		}); result.Ok || result.Code != sdk.SidecarCodeSignOutChanged {
+			phone.app.SignOutDevice("", false, callback)
+		}); result.Ok || result.Code != sdk.SidecarSignOutChanged {
 			t.Errorf("a sign-out with no review answered %+v", result)
 		}
 		phone.read(ctx, t)
@@ -177,15 +177,15 @@ func TestE2eUserDec2(t *testing.T) {
 			// waits, and to do it again, which ends it. The log says so once
 			over := qualification.put(t, world, userLostConfigDelta())
 			result := userDecAnswer(ctx, t, "the sign-out whose answer was lost", func(callback sdk.SidecarResultCallback) {
-				phone.app.SignOutDevice(review.Review, callback)
+				phone.app.SignOutDevice(review.Review, false, callback)
 			})
 			over()
-			if result.Ok || result.Code != sdk.SidecarCodeSignOutPending {
+			if result.Ok || result.Code != sdk.SidecarSignOutOffline {
 				t.Fatalf("a sign-out that had no answer: %+v", result)
 			}
 		}
 		if result := userDecAnswer(ctx, t, "the phone's sign-out", func(callback sdk.SidecarResultCallback) {
-			phone.app.SignOutDevice(review.Review, callback)
+			phone.app.SignOutDevice(review.Review, false, callback)
 		}); !result.Ok {
 			t.Fatalf("the confirmed sign-out answered %+v", result)
 		}
@@ -281,8 +281,9 @@ func TestE2eUserDec2OnlyCopy(t *testing.T) {
 		// a repo she makes while the warning is up is one it did not name, so her yes to it is no yes to that
 		write("Garden")
 		if result := userDecAnswer(ctx, t, "the outdated confirmation", func(callback sdk.SidecarResultCallback) {
-			phone.app.SignOutDevice(first.Review, callback)
-		}); result.Ok || result.Code != sdk.SidecarCodeSignOutChanged {
+			// her yes to losing the storage too, which is no yes to more than she was shown
+			phone.app.SignOutDevice(first.Review, true, callback)
+		}); result.Ok || result.Code != sdk.SidecarSignOutChanged {
 			t.Fatalf("a confirmation of less than would be lost answered %+v", result)
 		}
 		read()
@@ -413,7 +414,7 @@ func TestE2eUserDec2MovedCopy(t *testing.T) {
 			Method: http.MethodPost, Status: run.faultStatus(1), Count: 1, Match: userAskedBy(phone.app.Core().Identity().ClientId),
 		})
 		if result := userDecAnswer(ctx, t, "the sign-out", func(callback sdk.SidecarResultCallback) {
-			phone.app.SignOutDevice(after.Review, callback)
+			phone.app.SignOutDevice(after.Review, false, callback)
 		}); !result.Ok {
 			t.Fatalf("the phone's sign-out answered %+v", result)
 		}

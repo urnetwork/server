@@ -40,7 +40,7 @@
 //     deadline.
 //   - the destination's forward consumer, Client.ForwardWithTimeout within
 //     WriteTimeout per message: unchanged, the same queue and consumer.
-//   - read deadlines (30 s), pings (10 s) and TCP keepalive at both ends: not
+//   - read deadlines (30 s), pings (14 s) and TCP keepalive at both ends: not
 //     needed, since both ends are contexts of this process. The forward's
 //     end, or the destination resident's, ends the link at once, where a
 //     socket needed up to a read deadline.
@@ -62,7 +62,7 @@
 // The switch is the code ceiling EnableLocalForward and the Redis move
 // control's `localForward`, read every LocalTransportControlRefreshInterval
 // beside `localTransport` and never wider than the ceiling;
-// LocalForwardDefault ships off. When the control turns this block off, new
+// LocalForwardDefault ships all. When the control turns this block off, new
 // attaches dial, and live links detach LocalForwardDisableDetachRate per
 // second, each dialing its destination with its next message.
 package connect
@@ -92,7 +92,7 @@ func (self *Exchange) attachLocalForward(ctx context.Context, header ExchangeHea
 	if beforeAttach := self.beforeLocalForwardAttachForTest; beforeAttach != nil {
 		beforeAttach(resident)
 	}
-	return self.attachLocalTransportRoutes(ctx, localForward, resident, header, func() (chan []byte, chan []byte, func(), error) {
+	return self.attachLocalTransportRoutes(ctx, localForward, resident, header, func() (pooledMessageQueue, pooledMessageQueue, func(), error) {
 		forward, closeForward, err := resident.AddForward()
 		return nil, forward, closeForward, err
 	})
@@ -115,7 +115,7 @@ func (self *ResidentForward) runLocal(link *localTransportLink, pending *[]byte,
 		link:         link,
 		direction:    localTransportDirectionForward,
 		source:       self.send,
-		destination:  pooledMessageChannel(link.routeReceive),
+		destination:  link.routeReceive,
 		dropBoundary: receiveQueueBoundaryLocalForwardSend,
 		sourceClosed: func() {
 			// a closed send queue ends the forward, as it ends its socket's

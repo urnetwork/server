@@ -16,28 +16,32 @@ package model
 //	domains  every domain the team added (network_domain_model.go), verified
 //	         or still waiting, each with the TXT record that proves it, as
 //	         POST /network/domain-add answers it to the Owner
-//	seats    paid: the seats every market bills together, the bases'
-//	         included ones and the further ones, 0 for a team granted by hand;
-//	         used: the members holding one, Auditor and Billing admin aside
-//	         (team_seat_model.go; owner decision 929). In a binary that does
-//	         not link the seats' group, the included seats of a live
-//	         subscription and the members active within 30 days
+//	seats    paid: the seats bought up front, whoever bills them, 0 while no
+//	         plan is live; used: the members who hold one, Auditor and Billing
+//	         admin aside; waiting: those who joined while every paid seat was
+//	         taken (team_seat_model.go; owner decision 929). A team
+//	         whose plan was sold before seats were bought up front reads the
+//	         seats of that plan's base price, and CountTeamSeatsInTx's members
+//	         active within 30 days, whom its meter counts
 //
 // The caller is the team's Owner or Admin, the roles RolePermissionMembers
-// holds, which the route's role gate asks too, signed in as a person
-// (requirePersonNetworkSignIn): any other role, a JIT pending member and a
-// personal network's owner are refused 403, as are a client token, an API key,
-// an admin token and a network OAuth client's token. A team reads them on every
-// tier, since its Owners may stop its sign-in rule and take its IdP away on every
-// one; any other network outside the team tier is refused with the Team routes'
-// QuotaRefusal, upgrade set (402), and a binary that does not link MG6 answers
-// 503.
+// holds, which the route's role gate asks too, signed in as a person, or by the
+// one command they agreed to on ur.io (requirePersonOrAdminCommand; `ur admin
+// idp`): any other role, a JIT pending member and a personal network's owner are
+// refused 403, as are a client token, an API key and a network OAuth client's
+// token. A team reads them on every tier, since its Owners may stop its sign-in
+// rule and take its IdP away on every one; any other network outside the team
+// tier is refused with the Team routes' QuotaRefusal, upgrade set (402), and a
+// binary that does not link MG6 answers 503.
 //
 // The caller's membership and every row are read in one transaction, which
-// writes nothing. The answer names no person: no member, email or user.
+// writes nothing but a command's use, whose replay answers the first read. The
+// only people the answer names are its late members, those whom a removed IdP
+// left outside (network_idp_change_model.go).
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -56,6 +60,15 @@ type NetworkTeamSettingsReadSettings struct {
 	// DomainLimit of 20, so an answer lists every domain a team may hold.
 	// Past it the answer sets more_domains. Non-positive lists one.
 	DomainReadLimit int
+}
+
+func init() {
+	session.RegisterAdminCommandRouteWithBodyCheck(http.MethodGet, "/network/team-settings", func(body []byte) error {
+		if 0 < len(body) {
+			return errors.New("The Team settings' command has no body.")
+		}
+		return nil
+	})
 }
 
 // The defaults, a fresh value each call.
@@ -79,6 +92,9 @@ type NetworkTeamIdpProvider struct {
 	// how api authenticates at the IdP's token endpoint: private_key_jwt or
 	// client_secret, whose secret is never answered
 	ClientAuth string `json:"client_auth"`
+	// the team's sign-ins go to this one (networkIdpUsedSql); one of them, where
+	// it has any
+	Used bool `json:"used,omitempty"`
 }
 
 // The team's identity provider state.
@@ -90,6 +106,14 @@ type NetworkTeamIdpState struct {
 	Providers   []*NetworkTeamIdpProvider `json:"providers"`
 	// IdPs follow the last one listed
 	More bool `json:"more,omitempty"`
+	// for how many days a sign-in through the IdP gives access, so for how long
+	// somebody whom it turned off may still have it
+	AccessDays int `json:"access_days"`
+	// the keys the team signs in to an IdP with (network_idp_key_model.go): the
+	// used one, the next one, then the past ones, the newest first
+	Keys []*NetworkTeamIdpKey `json:"keys,omitempty"`
+	// where an IdP reads their public halves
+	KeyUrl string `json:"key_url,omitempty"`
 }
 
 // The team's SCIM state.
@@ -101,15 +125,22 @@ type NetworkTeamScimState struct {
 
 // The team's seats.
 type NetworkTeamSeats struct {
-	// the seats bought, paid now, in every market together; 0 for none
+	// the seats paid for, whoever bills them (team_seat_model.go); 0 while no plan is live
 	Paid int64 `json:"paid"`
-	// the members holding one, Auditor and Billing admin aside
+	// the members who hold one, Auditor and Billing admin aside. In a team made before seats were
+	// sold, those active within the seat window, whom its meter counts
 	Used int64 `json:"used"`
+	// the members who joined while every paid seat was taken, and wait for one
+	Waiting int64 `json:"waiting,omitempty"`
 }
 
 type GetNetworkTeamSettingsResult struct {
-	Idp  *NetworkTeamIdpState  `json:"idp"`
-	Scim *NetworkTeamScimState `json:"scim"`
+	Idp *NetworkTeamIdpState `json:"idp"`
+	// the members whose access ended with an IdP that the team removed since, as
+	// its removal names them, the longest first
+	LateMembers     []*NetworkIdpLateMember `json:"late_members,omitempty"`
+	MoreLateMembers bool                    `json:"more_late_members,omitempty"`
+	Scim            *NetworkTeamScimState   `json:"scim"`
 	// in name order, verified or waiting to verify
 	Domains []*NetworkDomainState `json:"domains"`
 	// domains follow the last one listed
@@ -122,7 +153,7 @@ type networkTeamSettingsReader struct {
 	settings *NetworkTeamSettingsReadSettings
 	now      func() time.Time
 	tierOf   func(ctx context.Context, networkId server.Id) NetworkTier
-	// the seats a live subscription includes
+	// the seats of a plan sold before seats were bought up front
 	includedSeats func() int64
 }
 
@@ -132,7 +163,7 @@ func newNetworkTeamSettingsReader() *networkTeamSettingsReader {
 		now:      server.NowUtc,
 		tierOf:   NetworkTierOf,
 		includedSeats: func() int64 {
-			return Pro().Team.IncludedSeats
+			return teamFixedIncludedSeats
 		},
 	}
 }
@@ -146,7 +177,7 @@ func (self *networkTeamSettingsReader) get(clientSession *session.ClientSession)
 	if !server.SidecarMg6Linked() {
 		return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, networkTeamsUnavailableMessage)
 	}
-	if err := requirePersonNetworkSignIn(clientSession); err != nil {
+	if err := requirePersonOrAdminCommand(clientSession); err != nil {
 		return nil, err
 	}
 	ctx := clientSession.Ctx
@@ -156,16 +187,26 @@ func (self *networkTeamSettingsReader) get(clientSession *session.ClientSession)
 	}
 
 	idpReadLimit := max(self.settings.IdpReadLimit, 1)
-	domainReadLimit := max(self.settings.DomainReadLimit, 1)
 	includedSeats := max(self.includedSeats(), 0)
 	now := self.now().UTC()
+	adminCommand := clientSession.AdminCommand
+	change := &networkIdpChange{ctx: ctx, networkId: networkId, userId: clientSession.ByJwt.UserId, now: now}
 	var result *GetNetworkTeamSettingsResult
 	refused := false
 	server.Tx(ctx, func(tx server.PgTx) {
 		result, refused = nil, false
-		if !teamCallerPermitsWithQuery(ctx, tx, clientSession, RolePermissionMembers) {
+		if !change.callerPermitsInTx(tx, clientSession, RolePermissionMembers) {
 			refused = true
 			return
+		}
+		if adminCommand != nil {
+			replayed := &GetNetworkTeamSettingsResult{}
+			replay, err := ReplayAdminTokenUseInTx(ctx, tx, adminCommand, now, replayed)
+			server.Raise(err)
+			if replay {
+				result = replayed
+				return
+			}
 		}
 		team := false
 		ssoRequired := false
@@ -191,48 +232,20 @@ func (self *networkTeamSettingsReader) get(clientSession *session.ClientSession)
 			return
 		}
 
-		idp := &NetworkTeamIdpState{SsoRequired: ssoRequired}
-		idp.Providers, idp.More = networkIdpProvidersWithQuery(ctx, tx, networkId, idpReadLimit)
-		idp.Connected = 0 < len(idp.Providers)
+		idp := networkTeamIdpStateInTx(ctx, tx, networkId, ssoRequired, idpReadLimit)
 
-		domains := []*NetworkDomainState{}
-		moreDomains := false
-		rows, err = tx.Query(
-			ctx,
-			`
-				SELECT `+networkDomainColumns+`
-				FROM network_domain
-				WHERE network_id = $1
-				ORDER BY domain
-				LIMIT $2
-			`,
-			networkId,
-			domainReadLimit+1,
-		)
-		server.WithPgResult(rows, err, func() {
-			for rows.Next() {
-				networkDomain := scanNetworkDomain(rows)
-				if domainReadLimit <= len(domains) {
-					moreDomains = true
-					continue
-				}
-				domains = append(domains, networkDomainStateOf(networkDomain))
+		domains, moreDomains := networkDomainStatesInTx(ctx, tx, networkId, self.settings.DomainReadLimit)
+
+		seats := &NetworkTeamSeats{}
+		if teamSeats := TeamSeatsInTx(ctx, tx, networkId, now); teamSeats.Fixed {
+			// made before seats were sold: the seats of its base price, and the members who used
+			// it lately, whom its meter counts
+			seats.Used = CountTeamSeatsInTx(ctx, tx, networkId, now)
+			if 0 < teamSeats.Paid {
+				seats.Paid = includedSeats
 			}
-		})
-
-		seats := &NetworkTeamSeats{
-			Used: CountTeamSeatsInTx(ctx, tx, networkId, now),
-		}
-		if GetLiveTeamSubscriptionWithQuery(ctx, tx, networkId) != nil {
-			seats.Paid = includedSeats
-		} else if plan := getTeamPlanInTx(ctx, tx, networkId, now); plan.Live {
-			// a Team bought by x402: its month's seats and every live seat's
-			// month (team_x402_model.go)
-			seats.Paid = int64(plan.Seats)
-		}
-		if server.SidecarTeamSeatLinked() {
-			bought := GetTeamSeatsWithQuery(ctx, tx, networkId, now)
-			seats.Paid, seats.Used = bought.PaidCount(), bought.UsedCount
+		} else {
+			seats.Paid, seats.Used, seats.Waiting = teamSeats.Paid, teamSeats.Used, teamSeats.Waiting
 		}
 
 		result = &GetNetworkTeamSettingsResult{
@@ -241,6 +254,10 @@ func (self *networkTeamSettingsReader) get(clientSession *session.ClientSession)
 			Domains:     domains,
 			MoreDomains: moreDomains,
 			Seats:       seats,
+		}
+		result.LateMembers, result.MoreLateMembers = change.lateMembersInTx(tx, networkIdpMemberReadmitMaxCount)
+		if adminCommand != nil {
+			server.Raise(StoreAdminTokenUseAnswerInTx(ctx, tx, adminCommand, result))
 		}
 	}, server.TxReadCommitted)
 	if refused {

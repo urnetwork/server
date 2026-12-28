@@ -419,7 +419,7 @@ func LoadOnboardingCohortFacts(ctx context.Context, rows []*NetworkOnboarding) m
 		// conversion
 		result, err = conn.Query(
 			ctx,
-			`SELECT network_id, MIN(start_time) FROM subscription_renewal WHERE network_id = ANY($1) AND market <> $2 AND market <> $3 GROUP BY network_id`,
+			`SELECT renewal.network_id, MIN(`+renewalCreditTimeSql("renewal")+`) FROM subscription_renewal renewal WHERE renewal.network_id = ANY($1) AND renewal.market <> $2 AND renewal.market <> $3 GROUP BY renewal.network_id`,
 			networkIds,
 			SubscriptionMarketGift,
 			SubscriptionMarketAppleFamily,

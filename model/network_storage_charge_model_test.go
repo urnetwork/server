@@ -7,7 +7,8 @@ package model
 // and compute_tier and compute_account MG-C1's: the hourly sample names each network whose hosted storage is on
 // credits and holds bytes, page by page in network order; and a suspended compute account makes such a network's
 // hosted store read-only through the over-limit list's storage map, whatever enforce_sidecar_limits says, until a
-// top-up lifts the suspension.
+// top-up lifts the suspension. No plan includes storage here, so every byte is paid from the credit; what a plan
+// includes is network_storage_included_test.go's.
 
 import (
 	"context"
@@ -74,6 +75,18 @@ func testingStorageChargeAccount(ctx context.Context, networkId server.Id, state
 	})
 }
 
+// The settled balance of a network's compute account.
+func testingStorageChargeSettled(ctx context.Context, networkId server.Id, settledNanoUsd int64) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`UPDATE compute_account SET settled_nano_usd = $2, version = version + 1 WHERE network_id = $1`,
+			networkId,
+			settledNanoUsd,
+		))
+	})
+}
+
 // The sample names every network on a compute tier and holding hosted bytes, with its stored count, in network order a
 // page at a time: a tier in any state, its ended one's kept copies too (§48.11's "A fall from a paid plan", Q-TIER-36);
 // a network on no tier, Pro's among them, or holding nothing is left out.
@@ -82,6 +95,7 @@ func TestNetworkStorageChargeSampleNamesTheNetworksOnCredits(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
+		t.Cleanup(Testing_SetNetworkStorageIncluded(0, 0))
 		want := map[server.Id]int64{}
 		for state, storedByteCount := range map[sidecarmodel.ComputeTierState]int64{
 			sidecarmodel.ComputeTierStateActive: 120_000_000_000,
@@ -139,6 +153,7 @@ func TestSuspendedComputeAccountMakesTheHostedStoreReadOnly(t *testing.T) {
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
+		t.Cleanup(Testing_SetNetworkStorageIncluded(0, 0))
 		suspended := server.NewId()
 		testingStorageChargeTier(ctx, suspended, sidecarmodel.ComputeTierStateActive)
 		testingStorageChargeStored(ctx, suspended, 120_000_000_000)
@@ -158,6 +173,8 @@ func TestSuspendedComputeAccountMakesTheHostedStoreReadOnly(t *testing.T) {
 		testingStorageChargeTier(ctx, inGrace, sidecarmodel.ComputeTierStateActive)
 		testingStorageChargeStored(ctx, inGrace, 120_000_000_000)
 		testingStorageChargeAccount(ctx, inGrace, sidecarmodel.ComputeAccountStateGrace)
+		// its credit pays for what it stores, 5.92 credits for 120 GB
+		testingStorageChargeSettled(ctx, inGrace, 10_000_000_000)
 
 		for _, enforced := range []bool{false, true} {
 			restore := Testing_SetEnforceSidecarLimits(enforced)
@@ -184,6 +201,7 @@ func TestSuspendedComputeAccountMakesTheHostedStoreReadOnly(t *testing.T) {
 
 		// a top-up lifts the suspension, and the store is writable again; nothing was deleted
 		testingStorageChargeAccount(ctx, suspended, sidecarmodel.ComputeAccountStateActive)
+		testingStorageChargeSettled(ctx, suspended, 10_000_000_000)
 		overLimit := testingOverLimit(t, ctx)
 		_, ok := overLimit.StorageNetworkIdRefusals[connect.Id(suspended)]
 		connect.AssertEqual(t, ok, false)

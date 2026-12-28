@@ -72,6 +72,9 @@ func TestConnectRecordsIpFamilyIntent(t *testing.T) {
 
 		handlerId := model.CreateNetworkClientHandler(ctx)
 		settings := DefaultConnectHandlerSettings()
+		// no listener of its own: the defaults bind UDP 443 and 4053 on every address
+		settings.ListenH3Port = 0
+		settings.ListenDnsPort = 0
 		settings.ConnectionAnnounceTimeout = 0
 		settings.ConnectionRateLimitSettings.BurstConnectionCount = 1000
 		handler := NewConnectHandler(ctx, handlerId, exchange, settings)

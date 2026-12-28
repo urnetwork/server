@@ -178,9 +178,10 @@ func TestUrcliRequestAllowsOnlyTheV0Command(t *testing.T) {
 
 // Full ur admin (TEAM-M6-08): a route whose model spends an admin token's use
 // validates under the all scope, and its body check runs before any consent
-// shows the command: POST /network/idp takes a private_key_jwt IdP and refuses
-// a client secret, which the authorization URL and the consent page would
-// carry, without naming it.
+// shows the command: POST /network/idp takes a private_key_jwt IdP, and one with
+// a client secret only by a commitment to it (decision 1451). It refuses the
+// secret, which the authorization URL and the consent page would carry, without
+// naming it.
 func TestUrcliRequestRefusesASecretInItsCommand(t *testing.T) {
 	installUrcliTest(t)
 	request := func(body string) *AuthorizationRequest {
@@ -191,8 +192,12 @@ func TestUrcliRequestRefusesASecretInItsCommand(t *testing.T) {
 	if _, err := ValidateUrcliRequest(request(`{"issuer":"https://idp.example","client_id":"c","client_auth":"private_key_jwt"}`)); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := ValidateUrcliRequest(request(`{"issuer":"https://idp.example","client_id":"c","client_auth":"client_secret","client_secret_commitment":"` + strings.Repeat("0a", 32) + `"}`)); err != nil {
+		t.Fatal(err)
+	}
 	secret := "synthetic-idp-secret-4f1e"
 	for _, body := range []string{
+		`{"issuer":"https://idp.example","client_id":"c","client_auth":"client_secret","client_secret_commitment":"` + secret + `"}`,
 		`{"issuer":"https://idp.example","client_id":"c","client_auth":"client_secret","client_secret":"` + secret + `"}`,
 		`{"issuer":"https://idp.example","client_id":"c","client_auth":"client_secret"}`,
 	} {
@@ -203,12 +208,18 @@ func TestUrcliRequestRefusesASecretInItsCommand(t *testing.T) {
 			t.Errorf("the refusal names the secret: %s", err)
 		}
 	}
-	// every Team route of ur admin whose model is model's is an admin command
-	// route (POST /network/member-remove registers in controller, which oauth
+	// every Team route of ur admin whose model is model's, and turning mail
+	// off for the whole network and on again, is an admin command route (POST /network/member-remove registers in controller, which oauth
 	// does not link)
 	for _, route := range [][2]string{
 		{"POST", "/network/idp"},
+		{"POST", "/network/idp-secret"},
+		{"POST", "/network/idp-key"},
+		{"POST", "/network/idp-key-use"},
 		{"POST", "/network/idp-remove"},
+		{"POST", "/network/sso-required"},
+		{"GET", "/network/team-settings"},
+		{"GET", "/network/domains"},
 		{"POST", "/network/domain-add"},
 		{"POST", "/network/domain-verify"},
 		{"POST", "/network/domain-remove"},
@@ -216,10 +227,14 @@ func TestUrcliRequestRefusesASecretInItsCommand(t *testing.T) {
 		{"GET", "/network/admin-events"},
 		{"GET", "/network/members"},
 		{"POST", "/network/member-invite"},
+		{"GET", "/network/member-invites"},
+		{"POST", "/network/member-invite-revoke"},
 		{"GET", "/network/scim-changes"},
 		{"GET", "/network/oauth-clients"},
 		{"POST", "/network/oauth-clients"},
 		{"POST", "/network/oauth-client-revoke"},
+		{"POST", "/mail/disable"},
+		{"POST", "/mail/enable-again"},
 	} {
 		if !session.AdminCommandRouteRegistered(route[0], route[1]) {
 			t.Errorf("%s %s is no admin command route", route[0], route[1])

@@ -290,7 +290,8 @@ func TestNetworkEmbedApproveThenAcceptStartsThePack(t *testing.T) {
 		connect.AssertEqual(t, acceptances[0].userId, network.userId)
 		connect.AssertEqual(t, acceptances[0].termsVersion, "v1")
 		connect.AssertEqual(t, acceptances[0].termsSha256, EmbedTermsSha256(markdown))
-		connect.AssertEqual(t, acceptances[0].clientIp, "192.0.2.10")
+		// the caller came from 192.0.2.10; the server stores no user address
+		connect.AssertEqual(t, acceptances[0].clientIp, "")
 
 		// accepting again changes nothing
 		networkEmbedRequestTestRefused(t, network.accept(t, "v1"), NetworkEmbedErrorAlreadyActive)

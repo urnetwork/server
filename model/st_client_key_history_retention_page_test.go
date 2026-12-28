@@ -45,7 +45,7 @@ func TestGoneStClientKeyHistoryBatchReadsOnlyItsPage(t *testing.T) {
 			setGoneKeyHistoryTestDays(t, ctx, goneId, 50-i)
 			goneIds = append(goneIds, goneId)
 		}
-		settings := DefaultStClientKeyHistoryRetentionSettings()
+		settings := goneKeyHistoryTestSettings()
 		settings.DeleteBatchCount = 5
 		// one batch a run
 		settings.RunBudget = 0

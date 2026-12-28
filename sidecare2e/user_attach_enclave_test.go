@@ -66,9 +66,6 @@ func TestE2eUserAttach6Enclave(t *testing.T) {
 		laptop := attachUserImportHarnesses(ctx, t, world)
 		// Dana's own agent, whose repo her sessions' offers are in
 		devices := []*userFlDevice{{Name: "phone", core: world.phone.app.Core()}, laptop.device}
-		for _, device := range devices {
-			awaitUserHelp(t, ctx, device.Name+"'s signed file format", device.Sidecar().EvsClient().Format2Admitted)
-		}
 		agents, err := devices[0].Sidecar().AgentsClient()
 		if err != nil {
 			t.Fatalf("open Dana's agents: %v", err)

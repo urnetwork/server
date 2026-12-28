@@ -241,8 +241,8 @@ func implName[R any](impl ImplFunction[R]) string {
 // Dependency failure is not a credential rejection. Keep the sentinel through
 // the wrapper so RaiseHttpError can emit a fixed JSON response without causes.
 func authenticationHttpError(err error) error {
-	if errors.Is(err, session.ErrSessionRevoked) {
-		return &session.SessionError{Code: "session_revoked", Status: 401}
+	if refusal := session.AuthenticationRefusal(err); refusal != nil {
+		return refusal
 	}
 	if errors.Is(err, session.ErrAdoptedRolePermissionRefused) {
 		// the role gate's refusal, asked at authentication: 403, never 401
@@ -250,6 +250,11 @@ func authenticationHttpError(err error) error {
 	}
 	if errors.Is(err, session.ErrAuthUnavailable) {
 		return err
+	}
+	// a valid agent key on a route that does not take one (session
+	// agent_key_route.go): it authenticated, and is not allowed here
+	if errors.Is(err, session.ErrAgentKeyRouteRefused) {
+		return fmt.Errorf("%d %s", http.StatusForbidden, session.AgentKeyRouteRefusedMessage)
 	}
 	return fmt.Errorf("%d Not authorized.", http.StatusUnauthorized)
 }

@@ -1,223 +1,905 @@
 package model
 
-// A Team's bought seats (DESIGN.md 20.5's Seats, 20.9's Seats on GitHub's model; owner decisions 911, 922, 929, 930;
-// PAY-6). A seat is bought, never counted: a Team holds what it paid for, and a join past that waits.
-//
-//	paid     the included seats of each market whose base the Team pays, the App Store's, Google Play's, Stripe's or
-//	         x402's month, and every further seat: Stripe's, paid to its period's end, and x402's months
-//	renews   the paid seats that stay past the period: a removed seat stays paid until the period ends, and no new
-//	         join takes it
-//	used     the members that hold a seat: every one but those whose role is Auditor or Billing admin. A role is the
-//	         mirrored one, or the invitation's until the config repo signs one. A pending member holds none
-//	waits    the joins no seat was free for: the membership is there and pending, so it reaches nothing (§7.6's
-//	         state), and it is let in, oldest first, once a seat is bought or freed (SettleTeamSeatsInTx)
-//
-// A Team no market ever billed, or one granted by hand with market manual (§20.5's Invoicing), is held to no number; so
-// is one in a binary or an environment that sells no seats. A Team whose every subscription lapsed holds no paid
-// seat: it keeps its people and takes no join until one is paid again. A role that takes a seat where the member's took
-// none needs a free one, and api refuses the statement before it is sequenced (team_seat_role_model.go). What the config
-// repo holds is mirrored whatever the seats: a signed role is never overruled here. A Team over its seats, by an x402
-// seat that ended or one it stopped paying for, takes no join and no such role until it buys or frees them.
-//
-// What a Team's seats are and who waits change under one lock, the Team's network_team row, whose version every change
-// moves: two joins never take one seat, whatever isolation their transactions run at.
-//
-// Further seats are bought by order: a quote names the seats and Stripe's own amount, prorated to the period's end, and
-// an Owner or a Billing admin approves that quote, by its id, once (controller/team_seat_controller.go). A removal is an
-// order too. One order of a network is at Stripe at a time, and what Stripe then holds ends it, from whichever answer
-// comes first: the request's, the invoice's event or the reconciler's.
-
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net/http"
+	"math"
 	"slices"
 	"time"
 
 	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/session"
 )
 
-// The refusal key of a join, a member's role, a purchase or a removal that the Team's seats do not allow (§20.7's Sentences).
+// A Team's seats (DESIGN.md 20.4, 20.9; owner decisions 911, 922, 929, 930, 934, 1123): bought up
+// front and kept until removed, as GitHub sells them.
+//
+//	paid     the sum of the Team's team_seat rows in window: a store's subscription of the first
+//	         price's seats, Stripe's subscription of those or of further seats, or a month bought
+//	         by x402. A seat removed at Stripe stays until the period it was paid for ends
+//	used     each member whose role takes a seat and who doesn't wait for one. Auditor and Billing
+//	         admin take none, and agents and tagged clients are no members
+//	waiting  a member who joined while every paid seat was taken: no access, until a seat is
+//	         added or one becomes free, the longest wait first
+//	role     one that takes a seat, given to a member whose own takes none, needs a free one, and
+//	         api refuses the change before it is sequenced (team_seat_role_model.go). What the
+//	         config repo holds is mirrored whatever the seats: a signed role is never overruled,
+//	         and a Team over its seats keeps everyone
+//
+// Each paid seat adds Pro's caps to the pool (ProConfig.TeamTierFor), the monthly transfer among
+// them, which each subscription grants month by month over its own paid period. team_seat_grant
+// holds one row per grant, so a renewal, the daily job and a redelivered event grant once.
+//
+// A Team with no team_seat row was made before seats were sold: TeamSeatsFixed. It keeps its
+// price, its caps and its grants (team_balance_model.go), and nobody waits to join it.
+//
+// Nothing here runs unless the binary links MG6.
+
+// The refusal key of a member's role that the Team's paid seats do not allow (§20.7's Sentences).
 const TeamSeatLimitKey = "team_seats"
 
-// Tunables of bought seats.
+// The seats a Team made before seats were sold had in its base price. A fact of what was agreed
+// with it, so no setting changes it.
+const teamFixedIncludedSeats = int64(5)
+
+// Settings of the seats.
 type TeamSeatSettings struct {
-	// How long a quote may be approved: 15 minutes. Its amount is prorated to when it was made.
-	QuoteTimeout time.Duration
-	// The most seats one order adds: 100, so that a slip of the hand is no thousand-seat charge.
-	OrderSeatMaxCount int64
-	// The most waiting joins one answer lists: 100. Past it the answer says more.
-	WaitReadLimit int
-	// How long an unapproved quote's row is kept: a day.
-	QuoteRetention time.Duration
+	// The most seats one Team can buy. Stripe takes far larger quantities; past this a person
+	// has mistyped, or should write to us.
+	MaxSeats int64
+	// The most Teams one run of GrantDueTeamSeatMonths writes a month for.
+	MaxTeamsPerRun int
+	// The most waiting members one call admits.
+	MaxAdmitPerRun int
 }
 
-// The defaults, a fresh value each call.
 func DefaultTeamSeatSettings() *TeamSeatSettings {
 	return &TeamSeatSettings{
-		QuoteTimeout:      15 * time.Minute,
-		OrderSeatMaxCount: 100,
-		WaitReadLimit:     100,
-		QuoteRetention:    24 * time.Hour,
+		MaxSeats:       1000,
+		MaxTeamsPerRun: 10000,
+		MaxAdmitPerRun: 1000,
 	}
 }
 
-// A Team's seats at one time.
-type TeamSeats struct {
-	// Whether the Team is held to the seats it bought, none after its subscriptions lapsed. False for a Team granted by
-	// hand.
-	Bounded bool
-	// The seats the paid bases include, and the further seats, paid now.
-	IncludedCount int64
-	FurtherCount  int64
-	// The further seats that stay past the period's end, x402's counted while they last.
-	FurtherRenewCount int64
-	// The members that hold one.
-	UsedCount int64
+var teamSeatSettings = DefaultTeamSeatSettings()
+
+// What the owner of this process's seats settings reads.
+func TeamSeatMaxCount() int64 {
+	return teamSeatSettings.MaxSeats
 }
 
-// The seats paid now.
-func (self *TeamSeats) PaidCount() int64 {
-	return self.IncludedCount + self.FurtherCount
+// One subscription's seats, as team_seat holds them.
+type TeamSeat struct {
+	Market          SubscriptionMarket
+	SubscriptionRef string
+	NetworkId       server.Id
+	// the store's product; nil where the market names none
+	ProductId *string
+	// the seats of the first price in this subscription: 0 for Stripe's further seats alone
+	BaseSeatCount int64
+	// the seats paid for in this period, and those that Stripe bills from the next one on: of a plan that
+	// ends with this period, those it would renew with
+	SeatCount     int64
+	NextSeatCount int64
+	// the seats of this period whose card payment went back (EndTeamCardPaymentInTx): no seats of the
+	// Team's, though Stripe goes on billing them with the next period
+	RefundedSeatCount int64
+	// bought by the year
+	YearTerm bool
+	// the subscription renews at the period's end, as far as its market said
+	Renews bool
+	// the subscription's start, and the paid period
+	StartTime       time.Time
+	PeriodStartTime time.Time
+	PeriodEndTime   time.Time
+	// when the seats end: nil while Stripe renews them, else the paid period's end and its grace
+	EndTime *time.Time
 }
 
-// The seats that stay past the period's end.
-func (self *TeamSeats) RenewCount() int64 {
-	return self.IncludedCount + self.FurtherRenewCount
+// The seats of the next period: none in a plan that ends with this one.
+func (self *TeamSeat) RenewedSeatCount() int64 {
+	if !self.Renews {
+		return 0
+	}
+	return self.NextSeatCount
 }
 
-// Whether a join may take a seat now: one that stays and that nobody holds.
-func (self *TeamSeats) Open() bool {
-	return !self.Bounded || self.UsedCount < self.RenewCount()
+// The seats that were charged for in this period, given back since or not: Stripe charges for more
+// than these alone.
+func (self *TeamSeat) ChargedSeatCount() int64 {
+	return self.SeatCount + self.RefundedSeatCount
 }
 
-// Whether a member of the role takes a seat.
-func TeamSeatRole(role NetworkMemberRole) bool {
+const teamSeatColumns = `market, subscription_ref, network_id, product_id, base_seat_count, seat_count, next_seat_count, refunded_seat_count, year_term, renews, start_time, period_start_time, period_end_time, end_time`
+
+func teamSeatsWithQuery(ctx context.Context, query server.PgCanQuery, sql string, args ...any) (seats []*TeamSeat) {
+	result, err := query.Query(ctx, sql, args...)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			seat := &TeamSeat{}
+			server.Raise(result.Scan(
+				&seat.Market,
+				&seat.SubscriptionRef,
+				&seat.NetworkId,
+				&seat.ProductId,
+				&seat.BaseSeatCount,
+				&seat.SeatCount,
+				&seat.NextSeatCount,
+				&seat.RefundedSeatCount,
+				&seat.YearTerm,
+				&seat.Renews,
+				&seat.StartTime,
+				&seat.PeriodStartTime,
+				&seat.PeriodEndTime,
+				&seat.EndTime,
+			))
+			seat.StartTime = seat.StartTime.UTC()
+			seat.PeriodStartTime = seat.PeriodStartTime.UTC()
+			seat.PeriodEndTime = seat.PeriodEndTime.UTC()
+			if seat.EndTime != nil {
+				endTime := seat.EndTime.UTC()
+				seat.EndTime = &endTime
+			}
+			seats = append(seats, seat)
+		}
+	})
+	return
+}
+
+// The Team's rows in window at now, oldest first: what bills it now.
+func LiveTeamSeatsWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time) []*TeamSeat {
+	if !server.SidecarMg6Linked() {
+		return nil
+	}
+	return teamSeatsWithQuery(
+		ctx,
+		query,
+		`
+			SELECT `+teamSeatColumns+`
+			FROM team_seat
+			WHERE network_id = $1 AND start_time <= $2 AND (end_time IS NULL OR $2 < end_time)
+			ORDER BY start_time, market, subscription_ref
+		`,
+		networkId,
+		now.UTC(),
+	)
+}
+
+// The subscription's row, in window or not, or nil.
+func GetTeamSeatInTx(ctx context.Context, tx server.PgTx, market SubscriptionMarket, subscriptionRef string) *TeamSeat {
+	if !server.SidecarMg6Linked() {
+		return nil
+	}
+	seats := teamSeatsWithQuery(
+		ctx,
+		tx,
+		`SELECT `+teamSeatColumns+` FROM team_seat WHERE market = $1 AND subscription_ref = $2`,
+		market,
+		subscriptionRef,
+	)
+	if len(seats) == 0 {
+		return nil
+	}
+	return seats[0]
+}
+
+// Writes the subscription's row as given, new or not. The caller holds the Team's billing lock
+// (LockTeamBillingInTx) and has read the row under it.
+func PutTeamSeatInTx(ctx context.Context, tx server.PgTx, seat *TeamSeat) error {
+	if !server.SidecarMg6Linked() {
+		return ErrTeamGrantUnavailable
+	}
+	if seat.SeatCount < 1 || seat.NextSeatCount < 0 || seat.RefundedSeatCount < 0 || seat.BaseSeatCount < 0 || !seat.PeriodStartTime.Before(seat.PeriodEndTime) {
+		return fmt.Errorf("Team seats need a paid period and at least one seat.")
+	}
+	var endTime *time.Time
+	if seat.EndTime != nil {
+		utc := seat.EndTime.UTC()
+		endTime = &utc
+	}
+	tag := server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			INSERT INTO team_seat (`+teamSeatColumns+`)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+			ON CONFLICT (market, subscription_ref) DO UPDATE SET
+				product_id = EXCLUDED.product_id,
+				base_seat_count = EXCLUDED.base_seat_count,
+				seat_count = EXCLUDED.seat_count,
+				next_seat_count = EXCLUDED.next_seat_count,
+				refunded_seat_count = EXCLUDED.refunded_seat_count,
+				year_term = EXCLUDED.year_term,
+				renews = EXCLUDED.renews,
+				period_start_time = EXCLUDED.period_start_time,
+				period_end_time = EXCLUDED.period_end_time,
+				end_time = EXCLUDED.end_time
+			WHERE team_seat.network_id = EXCLUDED.network_id
+		`,
+		seat.Market,
+		seat.SubscriptionRef,
+		seat.NetworkId,
+		seat.ProductId,
+		seat.BaseSeatCount,
+		seat.SeatCount,
+		seat.NextSeatCount,
+		seat.RefundedSeatCount,
+		seat.YearTerm,
+		seat.Renews,
+		seat.StartTime.UTC(),
+		seat.PeriodStartTime.UTC(),
+		seat.PeriodEndTime.UTC(),
+		endTime,
+	))
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("The subscription's seats belong to another network.")
+	}
+	return nil
+}
+
+// Removes the network's seat rows in its deletion transaction, the one way a row goes.
+func removeNetworkTeamSeatsInTx(ctx context.Context, tx server.PgTx, networkId server.Id) {
+	for _, table := range []string{"team_seat", "team_seat_grant", "team_seat_change"} {
+		server.RaisePgResult(tx.Exec(ctx, `DELETE FROM `+table+` WHERE network_id = $1`, networkId))
+	}
+}
+
+// The paid seats that a Team's caps count at now, TeamSeatsFixed for a Team made before seats were
+// sold (paidTeamSeatCountSql).
+func paidTeamSeatCountWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time) int64 {
+	if !server.SidecarMg6Linked() {
+		return TeamSeatsFixed
+	}
+	seatCount := TeamSeatsFixed
+	result, err := query.Query(ctx, `SELECT `+paidTeamSeatCountSql(`$1`, `$2`), networkId, now.UTC())
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&seatCount))
+		}
+	})
+	return seatCount
+}
+
+// The paid seats of the Team that the SQL expression networkId names at now, a statement's argument,
+// as the SQL of a bigint: TeamSeatsFixed for one made before seats were sold, which Stripe bills on
+// its old terms or which has no seat at all. Between a subscription's end and the end of its last
+// grant the last count stands, so a Team that still is one never reads as having no seat. Only in a
+// binary that links MG6.
+func paidTeamSeatCountSql(networkId string, now string) string {
+	return fmt.Sprintf(`(CASE
+		WHEN EXISTS (
+			SELECT 1
+			FROM team_subscription
+			WHERE
+				team_subscription.network_id = %[1]s AND
+				team_subscription.end_time IS NULL AND
+				NOT EXISTS (
+					SELECT 1
+					FROM team_seat
+					WHERE team_seat.market = '%[3]s' AND team_seat.subscription_ref = team_subscription.subscription_id
+				)
+		) THEN %[4]d
+		ELSE COALESCE(
+			(
+				SELECT SUM(team_seat.seat_count)::bigint
+				FROM team_seat
+				WHERE
+					team_seat.network_id = %[1]s AND
+					team_seat.start_time <= %[2]s AND
+					(team_seat.end_time IS NULL OR %[2]s < team_seat.end_time)
+			),
+			(
+				SELECT team_seat.seat_count::bigint
+				FROM team_seat
+				WHERE team_seat.network_id = %[1]s AND team_seat.start_time <= %[2]s
+				ORDER BY team_seat.end_time DESC NULLS FIRST, team_seat.start_time DESC
+				LIMIT 1
+			),
+			%[4]d
+		)
+	END)::bigint`, networkId, now, SubscriptionMarketStripe, TeamSeatsFixed)
+}
+
+// ----- who takes a seat -----
+
+// The member's role as the seats read it: the one the invite named until the config repo gives one.
+const teamSeatRoleSql = `COALESCE(network_member.invited_role, network_member.role)`
+
+func teamSeatExcludedRoleNames() []string {
+	names := make([]string, 0, len(teamSeatExcludedRoles))
+	for _, role := range teamSeatExcludedRoles {
+		names = append(names, string(role))
+	}
+	return names
+}
+
+// Whether a member with only this role takes a seat (owner decision 929).
+func NetworkMemberRoleTakesSeat(role NetworkMemberRole) bool {
 	return !slices.Contains(teamSeatExcludedRoles, role)
 }
 
-// The roles that may approve a seat, in §7.5's order: what a waiting join is told, and never a person's name.
+// The roles that may add a seat, in §7.5's order: what a waiting join is told, and never a person's
+// name.
 func TeamSeatApproverRoles() []NetworkMemberRole {
 	roles := []NetworkMemberRole{}
 	for _, role := range []NetworkMemberRole{
 		NetworkMemberRoleOwner, NetworkMemberRoleAdmin, NetworkMemberRoleNetworkAdmin, NetworkMemberRoleItAdmin,
 		NetworkMemberRoleBillingAdmin, NetworkMemberRoleAuditor, NetworkMemberRoleMember,
 	} {
-		if role.Permits(RolePermissionBilling) {
+		if role.BuiltInPermits(RolePermissionBilling) {
 			roles = append(roles, role)
 		}
 	}
 	return roles
 }
 
-// Orders every change of the Team's seats and its waiting joins, moving the row's version so that a transaction whose
-// snapshot is older fails and runs again instead of counting seats as they were. False for a network that is no Team.
+// LockTeamBillingInTx for a transaction that counts the Team's seats and gives them: it moves the
+// row's version, so that one whose snapshot is older than another's join fails and runs again
+// instead of giving the last seat twice. false for a network that is no Team.
 func lockTeamSeatsInTx(ctx context.Context, tx server.PgTx, networkId server.Id) bool {
-	tag := server.RaisePgResult(tx.Exec(ctx, `UPDATE network_team SET sso_required = sso_required WHERE network_id = $1`, networkId))
-	return tag.RowsAffected() == 1
+	if !LockTeamBillingInTx(ctx, tx, networkId) {
+		return false
+	}
+	server.RaisePgResult(tx.Exec(ctx, `UPDATE network_team SET sso_required = sso_required WHERE network_id = $1`, networkId))
+	return true
 }
 
-// Reads the statement's one row into dest.
-func scanTeamSeatRow(ctx context.Context, query server.PgCanQuery, sql string, args []any, dest ...any) {
-	rows, err := query.Query(ctx, sql, args...)
-	server.WithPgResult(rows, err, func() {
-		if rows.Next() {
-			server.Raise(rows.Scan(dest...))
+// A Team's seats now.
+type TeamSeats struct {
+	// the seats paid for, 0 while no plan is live; a Team made before seats were sold has its base
+	// price's, and Fixed
+	Paid int64
+	// those of Paid that were removed: paid for to the period's end, and none of the next one's
+	Leaving int64
+	// the members who hold one, and those who wait
+	Used    int64
+	Waiting int64
+	// nobody waits, and no member adds a cost: the terms of a Team made before seats were sold
+	Fixed bool
+}
+
+// Whether one more member can join without waiting. The longest wait comes first, so a person who
+// joins while others wait, waits too.
+func (self *TeamSeats) Free() bool {
+	return self.Fixed || self.Waiting == 0 && 0 < self.open()
+}
+
+// The seats that a join can take: nobody is let in on one that was removed, since nobody pays for it
+// once the period ends.
+func (self *TeamSeats) open() int64 {
+	return self.Paid - self.Leaving - self.Used
+}
+
+// The seats of the Team's rows at now that stop with their period. A plan that ends whole takes its
+// Team with it, so its seats are as good as any until then, but for those removed before: were they
+// given away, a plan renewed at Stripe after all would have more people than seats.
+func leavingTeamSeatCountWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time) (seatCount int64) {
+	for _, seat := range LiveTeamSeatsWithQuery(ctx, query, networkId, now) {
+		if seat.Market == SubscriptionMarketStripe {
+			seatCount += max(0, seat.SeatCount-seat.NextSeatCount)
 		}
-	})
-}
-
-// The Team's seats at now. A binary that does not link the seats answers none bought and no bound.
-func GetTeamSeatsWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time) *TeamSeats {
-	seats := &TeamSeats{}
-	if !server.SidecarTeamSeatLinked() {
-		return seats
 	}
-	now = now.UTC()
-	excludedRoles := make([]string, 0, len(teamSeatExcludedRoles))
-	for _, role := range teamSeatExcludedRoles {
-		excludedRoles = append(excludedRoles, string(role))
-	}
-	scanTeamSeatRow(ctx, query, `
-		SELECT COUNT(*)
-		FROM network_member
-		WHERE network_id = $1 AND NOT pending AND NOT (COALESCE(invited_role, role) = ANY($2::varchar[]))
-	`, []any{networkId, excludedRoles}, &seats.UsedCount)
-
-	included := max(Pro().Team.IncludedSeats, 0)
-	markets := []string{}
-	rows, err := query.Query(ctx, `
-		SELECT DISTINCT market
-		FROM subscription_renewal
-		WHERE network_id = $1 AND subscription_type = $2 AND market = ANY($3::varchar[]) AND start_time <= $4 AND $4 < end_time
-	`, networkId, SubscriptionTypeTeam, append(teamStoreMarkets(), SubscriptionMarketStripe), now)
-	server.WithPgResult(rows, err, func() {
-		for rows.Next() {
-			var market string
-			server.Raise(rows.Scan(&market))
-			markets = append(markets, market)
-		}
-	})
-	if !slices.Contains(markets, SubscriptionMarketStripe) && GetLiveTeamSubscriptionWithQuery(ctx, query, networkId) != nil {
-		// between a period's end and its invoice's payment, and through Stripe's retries
-		markets = append(markets, SubscriptionMarketStripe)
-	}
-	seats.IncludedCount = int64(len(markets)) * included
-	if plan := teamPlanFromPeriods(getTeamX402PeriodsWithQuery(ctx, query, networkId, now.Add(-TeamLapseEnclaveGrace)), now); plan.Live {
-		// x402's month and each live seat, whose months end of themselves
-		month := min(included, int64(plan.Seats))
-		seats.IncludedCount += month
-		seats.FurtherCount += int64(plan.Seats) - month
-		seats.FurtherRenewCount += int64(plan.Seats) - month
-	}
-	var further, furtherRenew int64
-	scanTeamSeatRow(ctx, query, `
-		SELECT
-			COALESCE(SUM(CASE WHEN $2 < period_end_time THEN seat_count ELSE renew_seat_count END), 0)::bigint,
-			COALESCE(SUM(renew_seat_count), 0)::bigint
-		FROM team_seat_subscription
-		WHERE network_id = $1
-	`, []any{networkId, now}, &further, &furtherRenew)
-	seats.FurtherCount += further
-	seats.FurtherRenewCount += furtherRenew
-	// a Team that stopped paying is not one that never had to: else whoever waits walks in when the last period ends
-	seats.Bounded = 0 < included && (0 < seats.PaidCount() || teamSeatsLapsedWithQuery(ctx, query, networkId, now))
-	return seats
-}
-
-// Whether a Team with no seat paid now had to pay for them: a market billed it before, and no grant made by hand stands.
-func teamSeatsLapsedWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time) (lapsed bool) {
-	scanTeamSeatRow(ctx, query, `
-		SELECT
-			(
-				EXISTS (SELECT 1 FROM subscription_renewal WHERE network_id = $1 AND subscription_type = ANY($2::varchar[]) AND market <> $3) OR
-				EXISTS (SELECT 1 FROM team_subscription WHERE network_id = $1) OR
-				EXISTS (SELECT 1 FROM team_seat_subscription WHERE network_id = $1)
-			) AND NOT EXISTS (
-				SELECT 1 FROM subscription_renewal
-				WHERE network_id = $1 AND subscription_type = $4 AND market = $3 AND start_time <= $5 AND $5 < end_time
-			)
-	`, []any{networkId, []string{SubscriptionTypeTeam, SubscriptionTypeTeamSeat}, SubscriptionMarketManual, SubscriptionTypeTeam, now}, &lapsed)
 	return
 }
 
-// The start a payment for seats is on file with: startTime, at the database's microsecond, or the next that no other
-// payment of the market has. A renewal's key names no payment, so two seats bought at one time would else be one row, and
-// the second's revenue would take the first's place. The caller's transaction holds the network's payments.
+// The Team's seats at now, by the source of truth.
+func TeamSeatsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, now time.Time) *TeamSeats {
+	seats := &TeamSeats{}
+	if !server.SidecarMg6Linked() {
+		return seats
+	}
+	server.Raise(tx.QueryRow(
+		ctx,
+		`
+			SELECT
+				COUNT(*) FILTER (WHERE seat_wait_time IS NULL),
+				COUNT(*) FILTER (WHERE seat_wait_time IS NOT NULL)
+			FROM network_member
+			WHERE network_id = $1 AND NOT (`+teamSeatRoleSql+` = ANY($2::varchar[]))
+		`,
+		networkId,
+		teamSeatExcludedRoleNames(),
+	).Scan(&seats.Used, &seats.Waiting))
+	paid := paidTeamSeatCountWithQuery(ctx, tx, networkId, now)
+	switch _, tier := loadNetworkTierAtWithConn(ctx, tx, networkId, now); {
+	case tier.tier != NetworkTierTeam:
+		// no plan bills it now
+	case paid == TeamSeatsFixed:
+		seats.Fixed = true
+		if GetLiveTeamSubscriptionWithQuery(ctx, tx, networkId) != nil || getTeamPlanInTx(ctx, tx, networkId, now).Live {
+			seats.Paid = teamFixedIncludedSeats
+		}
+	default:
+		seats.Paid = paid
+		seats.Leaving = leavingTeamSeatCountWithQuery(ctx, tx, networkId, now)
+	}
+	return seats
+}
+
+// The Team's seats at now (TeamSeatsInTx).
+func GetTeamSeats(ctx context.Context, networkId server.Id, now time.Time) (seats *TeamSeats) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		seats = TeamSeatsInTx(ctx, tx, networkId, now)
+	}, server.TxReadCommitted)
+	return
+}
+
+// Adds a member who joins, by an invite or by the Team's IdP: at once when the role takes no seat
+// or a seat is free, else waiting, with no access until AdmitWaitingTeamMembersInTx finds a seat.
+// The Team's lock orders two joins for its last seat (lockTeamSeatsInTx).
+func addJoiningTeamMemberInTx(ctx context.Context, tx server.PgTx, args *AddNetworkMemberArgs, invitedRole NetworkMemberRole, now time.Time) (member *NetworkMember, waiting bool, returnErr error) {
+	if NetworkMemberRoleTakesSeat(invitedRole) {
+		lockTeamSeatsInTx(ctx, tx, args.NetworkId)
+		waiting = !TeamSeatsInTx(ctx, tx, args.NetworkId, now).Free()
+	}
+	joinArgs := *args
+	joinArgs.Pending = args.Pending || waiting
+	member, returnErr = AddNetworkMemberInTx(ctx, tx, &joinArgs)
+	if returnErr != nil {
+		return nil, false, returnErr
+	}
+	member.WaitingForSeat = waiting
+	var waitTime *time.Time
+	if waiting {
+		utc := now.UTC()
+		waitTime = &utc
+	}
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			UPDATE network_member
+			SET seat_wait_time = $3, seat_wait_pending = $4, invited_role = $5
+			WHERE network_id = $1 AND member_id = $2
+		`,
+		member.NetworkId,
+		member.MemberId,
+		waitTime,
+		waiting && args.Pending,
+		string(invitedRole),
+	))
+	return member, waiting, nil
+}
+
+// One member whose wait ended.
+type AdmittedTeamMember struct {
+	NetworkId server.Id
+	MemberId  server.Id
+	UserId    server.Id
+	Email     *string
+	// an admin's device still has to admit it, as any member who came by the IdP
+	Pending bool
+}
+
+// Gives the Team's free seats to those who wait, the longest wait first. A member who came by the
+// IdP is as pending as its sign-in made it, and an admin's device admits it as any other. A rerun
+// with no free seat changes nothing.
+func AdmitWaitingTeamMembersInTx(ctx context.Context, tx server.PgTx, networkId server.Id, now time.Time) (admitted []*AdmittedTeamMember) {
+	if !server.SidecarMg6Linked() || !lockTeamSeatsInTx(ctx, tx, networkId) {
+		return nil
+	}
+	seats := TeamSeatsInTx(ctx, tx, networkId, now)
+	free := seats.open()
+	if seats.Fixed {
+		free = seats.Waiting
+	}
+	// a person whose role came to be one that takes no seat waits for nothing
+	result, err := tx.Query(
+		ctx,
+		`
+			WITH admitted AS (
+				(
+					SELECT member_id
+					FROM network_member
+					WHERE network_id = $1 AND seat_wait_time IS NOT NULL AND `+teamSeatRoleSql+` = ANY($2::varchar[])
+				)
+				UNION ALL
+				(
+					SELECT member_id
+					FROM network_member
+					WHERE network_id = $1 AND seat_wait_time IS NOT NULL AND NOT (`+teamSeatRoleSql+` = ANY($2::varchar[]))
+					ORDER BY seat_wait_time, member_id
+					LIMIT $3
+				)
+			)
+			UPDATE network_member
+			SET pending = seat_wait_pending, seat_wait_time = NULL, seat_wait_pending = false
+			FROM admitted
+			WHERE network_member.network_id = $1 AND network_member.member_id = admitted.member_id
+			RETURNING network_member.member_id, network_member.user_id, network_member.email, network_member.pending
+		`,
+		networkId,
+		teamSeatExcludedRoleNames(),
+		min(max(free, 0), int64(teamSeatSettings.MaxAdmitPerRun)),
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			member := &AdmittedTeamMember{NetworkId: networkId}
+			server.Raise(result.Scan(&member.MemberId, &member.UserId, &member.Email, &member.Pending))
+			admitted = append(admitted, member)
+		}
+	})
+	for _, member := range admitted {
+		addTeamSeatReadyNoticeInTx(ctx, tx, member)
+	}
+	if 0 < len(admitted) {
+		glog.Infof("[team]%s seats given to those who waited: %d\n", networkId, len(admitted))
+	}
+	return
+}
+
+// How many of those who waited have a seat now, whichever change or event gave it to them.
+func CountSeatedTeamMembersInTx(ctx context.Context, tx server.PgTx, networkId server.Id, waited []*WaitingTeamMember) (count int) {
+	if len(waited) == 0 {
+		return 0
+	}
+	memberIds := []server.Id{}
+	for _, member := range waited {
+		memberIds = append(memberIds, member.MemberId)
+	}
+	server.Raise(tx.QueryRow(
+		ctx,
+		`
+			SELECT COUNT(*)
+			FROM network_member
+			WHERE network_id = $1 AND member_id = ANY($2) AND seat_wait_time IS NULL
+		`,
+		networkId,
+		memberIds,
+	).Scan(&count))
+	return
+}
+
+// The Teams where somebody waits, for the job that gives seats a removed member or a changed role
+// left free.
+func ListTeamsWithWaitingMembers(ctx context.Context, after *server.Id, limit int) (networkIds []server.Id) {
+	if !server.SidecarMg6Linked() || limit <= 0 {
+		return nil
+	}
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+				SELECT DISTINCT network_id
+				FROM network_member
+				WHERE seat_wait_time IS NOT NULL AND ($1::uuid IS NULL OR $1 < network_id)
+				ORDER BY network_id
+				LIMIT $2
+			`,
+			after,
+			limit,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				var networkId server.Id
+				server.Raise(result.Scan(&networkId))
+				networkIds = append(networkIds, networkId)
+			}
+		})
+	})
+	return
+}
+
+// ----- the grants -----
+
+// The month of the seat's paid period that holds at: the whole period when it is bought by the
+// month, else the period's start plus whole months, the last one ending with the period. A
+// boundary that would leave a sliver of the period is skipped, as Pro's cycles skip it
+// (proCycleEnd). ok is false outside the period.
+func teamSeatMonth(seat *TeamSeat, at time.Time) (start time.Time, end time.Time, ok bool) {
+	periodStart, periodEnd := seat.PeriodStartTime.UTC(), seat.PeriodEndTime.UTC()
+	if at.Before(periodStart) || !at.Before(periodEnd) {
+		return time.Time{}, time.Time{}, false
+	}
+	start = periodStart
+	if !seat.YearTerm {
+		return start, periodEnd, true
+	}
+	for months := 1; months <= proCycleMaxSteps; months++ {
+		next := addProCycleMonths(periodStart, months)
+		if periodEnd.Sub(next) < ProCycleMinDuration {
+			return start, periodEnd, true
+		}
+		if at.Before(next) {
+			return start, next, true
+		}
+		start = next
+	}
+	return time.Time{}, time.Time{}, false
+}
+
+// The part of Pro's monthly data that seatCount seats add over [start, end), a part of a month
+// adding that part: a seat bought in the middle of a period, and Stripe's first period, which runs
+// from the payment to the first 00:00 UTC.
+func teamSeatData(config *ProConfig, seatCount int64, start time.Time, end time.Time) ByteCount {
+	proData := config.Pro.Data
+	if !config.Team.SeatQuota(teamSeatQuotaData) {
+		// no pool by seats: Pro's data once, as every Team had it
+		return proData
+	}
+	pool := pooledSeatLimit(proData, seatCount)
+	month := addProCycleMonths(start, 1).Sub(start)
+	length := end.Sub(start)
+	// a billed month is as long as its month, 28 to 31 days, whichever its anchor's day makes it
+	if 28*24*time.Hour <= length || month <= length {
+		return pool
+	}
+	return ByteCount(math.Ceil(float64(pool) * float64(length) / float64(month)))
+}
+
+// Writes the data grant of seatCount seats over [start, end) and its grace under grantRef, once:
+// written is false when the reference is there already.
+func addTeamSeatGrantInTx(ctx context.Context, tx server.PgTx, seat *TeamSeat, grantRef string, seatCount int64, start time.Time, end time.Time, subsidyNetRevenue NanoCents) (balanceId server.Id, written bool, returnErr error) {
+	config, err := teamGrantCheckInTx(ctx, tx, seat.NetworkId, start, end, subsidyNetRevenue)
+	if err != nil {
+		return server.Id{}, false, err
+	}
+	balanceId = server.NewId()
+	tag := server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			INSERT INTO team_seat_grant (network_id, market, subscription_ref, grant_ref, balance_id, seat_count)
+			VALUES ($1, $2, $3, $4, $5, $6)
+			ON CONFLICT DO NOTHING
+		`,
+		seat.NetworkId,
+		seat.Market,
+		seat.SubscriptionRef,
+		grantRef,
+		balanceId,
+		seatCount,
+	))
+	if tag.RowsAffected() != 1 {
+		return server.Id{}, false, nil
+	}
+	endTime := end.UTC()
+	if seat.Market != SubscriptionMarketX402 {
+		// a prepaid month ends when it ends (AddTeamPrepaidGrantInTx)
+		grace, _ := grantGrace(GrantKindTeam)
+		endTime = endTime.Add(grace)
+	}
+	insertTeamGrantBalanceInTx(ctx, tx, balanceId, seat.NetworkId, start.UTC(), endTime, teamSeatData(config, seatCount, start, end), subsidyNetRevenue)
+	return balanceId, true, nil
+}
+
+// How a month's grant is named in team_seat_grant.
+func teamSeatMonthGrantRef(start time.Time) string {
+	return start.UTC().Format(time.RFC3339Nano)
+}
+
+// Grants the month of the seat's paid period that holds now, if it isn't yet, at the period's paid
+// revenue for that month. written is false outside the period, too.
+func GrantTeamSeatMonthInTx(ctx context.Context, tx server.PgTx, seat *TeamSeat, periodNetRevenue NanoCents, now time.Time) (grant *TeamGrant, written bool, returnErr error) {
+	start, end, ok := teamSeatMonth(seat, now)
+	if !ok {
+		return nil, false, nil
+	}
+	subsidyNetRevenue := NanoCents(float64(max(periodNetRevenue, 0)) * float64(end.Sub(start)) / float64(seat.PeriodEndTime.Sub(seat.PeriodStartTime)))
+	balanceId, written, err := addTeamSeatGrantInTx(ctx, tx, seat, teamSeatMonthGrantRef(start), seat.SeatCount, start, end, subsidyNetRevenue)
+	if err != nil || !written {
+		return nil, false, err
+	}
+	grant = &TeamGrant{
+		NetworkId:      seat.NetworkId,
+		StartTime:      start,
+		EndTime:        end,
+		GrantBalanceId: balanceId,
+		LineWithheld:   TeamCreditLineWithheldNoMeter,
+	}
+	if seat.Market == SubscriptionMarketStripe && !seat.YearTerm && !HasOpenStripeInvoicePaymentFailureInTx(ctx, tx, seat.NetworkId) {
+		// Stripe meters the transfer past the pool in a Team paid by the month alone
+		grace, _ := grantGrace(GrantKindTeam)
+		grant.LineBalanceId, grant.LineWithheld = addTeamCreditLineInTx(ctx, tx, seat.NetworkId, start, end.Add(grace), Pro())
+	}
+	return grant, true, nil
+}
+
+// Grants what addedSeatCount seats, bought at now inside the seat's paid period, add for the rest
+// of the running month. changeRef names the change, so its redelivery grants nothing.
+func GrantAddedTeamSeatsInTx(ctx context.Context, tx server.PgTx, seat *TeamSeat, changeRef string, addedSeatCount int64, now time.Time) error {
+	if addedSeatCount <= 0 {
+		return nil
+	}
+	_, end, ok := teamSeatMonth(seat, now)
+	if !ok {
+		return nil
+	}
+	_, _, err := addTeamSeatGrantInTx(ctx, tx, seat, "seat:"+changeRef, addedSeatCount, now.UTC(), end, 0)
+	return err
+}
+
+// Grants, for every Team whose paid period spans months, the month that now has begun: a year's
+// second to twelfth month, whichever market sold it. Its first month is granted with its payment. A
+// month granted already is never granted again. The tiers are refreshed after the commit.
+func GrantDueTeamSeatMonths(ctx context.Context, now time.Time) (grants []*TeamGrant) {
+	if !server.SidecarMg6Linked() {
+		return nil
+	}
+	now = now.UTC()
+	var due []*TeamSeat
+	server.Db(ctx, func(conn server.PgConn) {
+		due = teamSeatsWithQuery(
+			ctx,
+			conn,
+			`
+				SELECT `+teamSeatColumns+`
+				FROM team_seat
+				WHERE
+					year_term AND
+					period_start_time <= $1 AND
+					$1 < period_end_time AND
+					(end_time IS NULL OR $1 < end_time)
+				ORDER BY network_id, market, subscription_ref
+				LIMIT $2
+			`,
+			now,
+			teamSeatSettings.MaxTeamsPerRun,
+		)
+	})
+	for _, candidate := range due {
+		if r := server.HandleError(func() {
+			server.Tx(ctx, func(tx server.PgTx) {
+				if !LockTeamBillingInTx(ctx, tx, candidate.NetworkId) {
+					return
+				}
+				// read again under the lock: a refund or a renewal can have come between
+				seat := GetTeamSeatInTx(ctx, tx, candidate.Market, candidate.SubscriptionRef)
+				if seat == nil || seat.EndTime != nil && !now.Before(*seat.EndTime) {
+					return
+				}
+				grant, written, err := GrantTeamSeatMonthInTx(ctx, tx, seat, teamSeatPeriodRevenueInTx(ctx, tx, seat), now)
+				server.Raise(err)
+				if written {
+					grants = append(grants, grant)
+				}
+			}, server.TxReadCommitted, server.OptNoRetry())
+		}); r != nil {
+			// the next run finds it again, inside the month's one-day grace
+			glog.Errorf("[quota][team]%s month not granted: %v\n", candidate.NetworkId, r)
+		}
+	}
+	networkIds := []server.Id{}
+	for _, grant := range grants {
+		networkIds = append(networkIds, grant.NetworkId)
+	}
+	UpdateProNetworks(ctx, networkIds...)
+	return
+}
+
+// Opens, for every Team that Stripe renews, the month after its last paid period, once that has
+// ended and while no failed payment is on file, before its invoice is paid: an invoice with a
+// metered item stays open for 72 h. The seats of that month are the next period's, so a removed
+// seat goes here. An unpaid Team gets this one month and then lapses, as RefreshTeamTransferBalances
+// says for the Teams made before seats were sold.
+func AdvanceTeamSeatPeriods(ctx context.Context, now time.Time) (grants []*TeamGrant) {
+	if !server.SidecarMg6Linked() {
+		return nil
+	}
+	now = now.UTC()
+	var ended []*TeamSeat
+	server.Db(ctx, func(conn server.PgConn) {
+		ended = teamSeatsWithQuery(
+			ctx,
+			conn,
+			`
+				SELECT `+teamSeatColumns+`
+				FROM team_seat
+				WHERE `+teamSeatAdvanceSql+`
+				ORDER BY network_id, subscription_ref
+				LIMIT $4
+			`,
+			now,
+			SubscriptionMarketStripe,
+			SubscriptionTypeTeam,
+			teamSeatSettings.MaxTeamsPerRun,
+		)
+	})
+	for _, candidate := range ended {
+		if r := server.HandleError(func() {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.Raise(LockPaymentNetworkInTx(tx, ctx, candidate.NetworkId))
+				if !LockTeamBillingInTx(ctx, tx, candidate.NetworkId) {
+					return
+				}
+				seats := teamSeatsWithQuery(
+					ctx,
+					tx,
+					`SELECT `+teamSeatColumns+` FROM team_seat WHERE `+teamSeatAdvanceSql+` AND network_id = $4 AND subscription_ref = $5`,
+					now,
+					SubscriptionMarketStripe,
+					SubscriptionTypeTeam,
+					candidate.NetworkId,
+					candidate.SubscriptionRef,
+				)
+				if len(seats) == 0 {
+					// paid, failed or ended since the read above
+					return
+				}
+				seat := seats[0]
+				paid := teamSeatPeriodRevenueInTx(ctx, tx, seat)
+				periodStart := seat.PeriodEndTime
+				periodEnd := addProCycleMonths(periodStart, 1)
+				if seat.YearTerm {
+					// the month's share of the last year's, as each later month takes its own
+					paid = NanoCents(float64(paid) * float64(periodEnd.Sub(periodStart)) / float64(periodStart.Sub(seat.PeriodStartTime)))
+				} else {
+					anchorDay := periodStart.Day()
+					if subscription := GetTeamSubscriptionInTx(ctx, tx, seat.NetworkId, seat.SubscriptionRef); subscription != nil {
+						anchorDay = subscription.AnchorTime.Day()
+					}
+					periodEnd = teamPeriodEnd(anchorDay, periodStart)
+				}
+				if !now.Before(periodEnd) {
+					// a whole month passed with no paid renewal: the Team has lapsed
+					return
+				}
+				seat.PeriodStartTime, seat.PeriodEndTime = periodStart, periodEnd
+				seat.SeatCount, seat.RefundedSeatCount = max(seat.NextSeatCount, 1), 0
+				server.Raise(PutTeamSeatInTx(ctx, tx, seat))
+				grant, written, err := GrantTeamSeatMonthInTx(ctx, tx, seat, paid, now)
+				server.Raise(err)
+				if written {
+					grants = append(grants, grant)
+				}
+			}, server.TxReadCommitted, server.OptNoRetry())
+		}); r != nil {
+			// the next run finds it again, inside the last month's one-day grace
+			glog.Errorf("[quota][team]%s next month not opened: %v\n", candidate.NetworkId, r)
+		}
+	}
+	networkIds := []server.Id{}
+	for _, grant := range grants {
+		networkIds = append(networkIds, grant.NetworkId)
+	}
+	UpdateProNetworks(ctx, networkIds...)
+	return
+}
+
+// Stripe's rows whose paid period ended by $1 and that renew: the period is a paid one, so the
+// month opened ahead of its payment never opens another.
+const teamSeatAdvanceSql = `
+	team_seat.market = $2 AND
+	team_seat.end_time IS NULL AND
+	team_seat.renews AND
+	team_seat.period_end_time <= $1 AND
+	EXISTS (
+		SELECT 1
+		FROM subscription_renewal
+		WHERE
+			subscription_renewal.network_id = team_seat.network_id AND
+			subscription_renewal.subscription_type = $3 AND
+			subscription_renewal.market = team_seat.market AND
+			subscription_renewal.end_time = team_seat.period_end_time
+	) AND
+	NOT EXISTS (
+		SELECT 1
+		FROM stripe_invoice_payment_failure failure
+		WHERE
+			failure.network_id = team_seat.network_id AND
+			failure.resolve_time IS NULL
+	)
+`
+
+// The start of the renewal that holds a payment for further seats: startTime at the database's
+// microsecond, or the next one free. The renewal's key holds no transaction, so two payments of one
+// moment would else be one row, with the revenue of the second alone. The caller holds the payment
+// network's lock or the Team's.
 func TeamSeatRenewalStartInTx(ctx context.Context, tx server.PgTx, networkId server.Id, market SubscriptionMarket, startTime time.Time) time.Time {
 	startTime = startTime.UTC().Truncate(time.Microsecond)
 	for {
 		var taken bool
-		server.Raise(tx.QueryRow(ctx, `
-			SELECT EXISTS (
-				SELECT 1 FROM subscription_renewal
-				WHERE network_id = $1 AND subscription_type = $2 AND market = $3 AND start_time = $4
-			)
-		`, networkId, SubscriptionTypeTeamSeat, market, startTime).Scan(&taken))
+		server.Raise(tx.QueryRow(
+			ctx,
+			`
+				SELECT EXISTS (
+					SELECT 1 FROM subscription_renewal
+					WHERE network_id = $1 AND subscription_type = $2 AND market = $3 AND start_time = $4
+				)
+			`,
+			networkId,
+			SubscriptionTypeTeamSeat,
+			market,
+			startTime,
+		).Scan(&taken))
 		if !taken {
 			return startTime
 		}
@@ -225,776 +907,186 @@ func TeamSeatRenewalStartInTx(ctx context.Context, tx server.PgTx, networkId ser
 	}
 }
 
-// The Team's seats at now.
-func GetTeamSeats(ctx context.Context, networkId server.Id, now time.Time) (seats *TeamSeats) {
-	server.Tx(ctx, func(tx server.PgTx) {
-		seats = GetTeamSeatsWithQuery(ctx, tx, networkId, now)
-	}, server.TxReadCommitted)
+// What the seat's paid period brought, less fees: its renewal's revenue, and nothing once that payment
+// went back, which ends the renewal before its period (EndTeamCardPaymentInTx).
+func teamSeatPeriodRevenueInTx(ctx context.Context, tx server.PgTx, seat *TeamSeat) (netRevenue NanoCents) {
+	server.Raise(tx.QueryRow(
+		ctx,
+		`
+			SELECT COALESCE(MAX(net_revenue_nano_cents), 0)
+			FROM subscription_renewal
+			WHERE network_id = $1 AND subscription_type = $2 AND market = $3 AND start_time = $4 AND $5 <= end_time
+		`,
+		seat.NetworkId,
+		SubscriptionTypeTeam,
+		seat.Market,
+		seat.PeriodStartTime,
+		seat.PeriodEndTime,
+	).Scan(&netRevenue))
 	return
 }
 
-// Whether a join in the role is let in now, in the join's own transaction, which holds the Team's seats from here to
-// its commit: true for a role that takes no seat, and for a seat that is free.
-func teamSeatOpenInTx(ctx context.Context, tx server.PgTx, networkId server.Id, role NetworkMemberRole, now time.Time) bool {
-	if !server.SidecarTeamSeatLinked() || !TeamSeatRole(role) {
-		return true
-	}
-	if !lockTeamSeatsInTx(ctx, tx, networkId) {
-		return true
-	}
-	return GetTeamSeatsWithQuery(ctx, tx, networkId, now).Open()
-}
-
-// Records the role a member's invitation named, until the config repo signs one (clearInvitedRoleInTx).
-func setInvitedRoleInTx(ctx context.Context, tx server.PgTx, networkId server.Id, memberId server.Id, role NetworkMemberRole) {
-	if !server.SidecarTeamSeatLinked() {
-		return
-	}
-	server.RaisePgResult(tx.Exec(ctx, `UPDATE network_member SET invited_role = $3 WHERE network_id = $1 AND member_id = $2`,
-		networkId, memberId, string(role)))
-}
-
-// Records that the pending member's join waits for a seat. admitted is that nothing else keeps it out: an admin
-// invited the person. A wait that stands keeps its place, and an admission is never taken back.
-func addTeamSeatWaitInTx(ctx context.Context, tx server.PgTx, networkId server.Id, memberId server.Id, admitted bool, inviterUserId *server.Id, now time.Time) {
-	server.RaisePgResult(tx.Exec(ctx, `
-		INSERT INTO team_seat_wait (member_id, network_id, admitted, inviter_user_id, create_time)
-		VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT (member_id) DO UPDATE SET
-			admitted = team_seat_wait.admitted OR EXCLUDED.admitted,
-			inviter_user_id = COALESCE(EXCLUDED.inviter_user_id, team_seat_wait.inviter_user_id)
-	`, memberId, networkId, admitted, inviterUserId, now.UTC()))
-}
-
-// Records that nobody waits by the member's row any more: a seat was free for the invitation it accepted.
-func endTeamSeatWaitInTx(ctx context.Context, tx server.PgTx, memberId server.Id) {
-	if !server.SidecarTeamSeatLinked() {
-		return
-	}
-	server.RaisePgResult(tx.Exec(ctx, `DELETE FROM team_seat_wait WHERE member_id = $1`, memberId))
-}
-
-// Notes a first IdP sign-in that finds every seat taken, so the Team's Owners and Billing admins see that it needs one
-// (§20.9). The seat alone lets nobody in: an admin's device still admits and invites the person (§7.6).
-func noteIdpTeamSeatWaitInTx(ctx context.Context, tx server.PgTx, networkId server.Id, memberId server.Id, now time.Time) {
-	if !server.SidecarTeamSeatLinked() || !lockTeamSeatsInTx(ctx, tx, networkId) {
-		return
-	}
-	if !GetTeamSeatsWithQuery(ctx, tx, networkId, now).Open() {
-		addTeamSeatWaitInTx(ctx, tx, networkId, memberId, false, nil, now)
-	}
-}
-
-// Lets in the joins that wait while a seat is free, oldest first, in the transaction that freed or bought one, and
-// answers whom it let in. A wait whose role takes no seat goes at once; one an admin has not invited stops waiting for
-// a seat and stays pending. A member whose row another transaction holds is left to that transaction's own settling.
-func SettleTeamSeatsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, now time.Time) (letInMemberIds []server.Id) {
-	if !server.SidecarTeamSeatLinked() || !lockTeamSeatsInTx(ctx, tx, networkId) {
-		return nil
-	}
-	type wait struct {
-		memberId server.Id
-		admitted bool
-		role     NetworkMemberRole
-	}
-	waits := []*wait{}
-	rows, err := tx.Query(ctx, `
-		SELECT w.member_id, w.admitted, COALESCE(m.invited_role, m.role)
-		FROM team_seat_wait w
-		INNER JOIN network_member m ON m.member_id = w.member_id
-		WHERE w.network_id = $1
-		ORDER BY w.create_time, w.member_id
-		FOR UPDATE SKIP LOCKED
-	`, networkId)
-	server.WithPgResult(rows, err, func() {
-		for rows.Next() {
-			next := &wait{}
-			var role string
-			server.Raise(rows.Scan(&next.memberId, &next.admitted, &role))
-			next.role = NetworkMemberRole(role)
-			waits = append(waits, next)
-		}
-	})
-	if len(waits) == 0 {
-		return nil
-	}
-	seats := GetTeamSeatsWithQuery(ctx, tx, networkId, now)
-	for _, next := range waits {
-		takesSeat := TeamSeatRole(next.role)
-		if takesSeat && !seats.Open() {
-			continue
-		}
-		server.RaisePgResult(tx.Exec(ctx, `DELETE FROM team_seat_wait WHERE member_id = $1`, next.memberId))
-		if !next.admitted {
-			continue
-		}
-		server.RaisePgResult(tx.Exec(ctx, `UPDATE network_member SET pending = false WHERE member_id = $1`, next.memberId))
-		letInMemberIds = append(letInMemberIds, next.memberId)
-		if takesSeat {
-			seats.UsedCount += 1
-		}
-	}
-	if 0 < len(letInMemberIds) {
-		glog.Infof("[quota][team]%s seats: %d waiting join(s) let in\n", networkId, len(letInMemberIds))
-	}
-	return letInMemberIds
-}
-
-// SettleTeamSeatsInTx in a transaction of its own, for a change that commits elsewhere.
-func SettleTeamSeats(ctx context.Context, networkId server.Id, now time.Time) (letInMemberIds []server.Id) {
-	server.Tx(ctx, func(tx server.PgTx) {
-		letInMemberIds = SettleTeamSeatsInTx(ctx, tx, networkId, now)
-	}, server.TxReadCommitted)
-	return
-}
-
-// ----- the further seats Stripe bills -----
-
-// The further seats of one Stripe subscription, as team_seat_subscription holds them.
-type TeamSeatSubscription struct {
-	NetworkId      server.Id
-	SubscriptionId string
-	// Stripe's id of the seats' item, nil until the subscription has one.
-	ItemId *string
-	// Paid to PeriodEndTime, and what renews then.
-	SeatCount      int64
-	RenewSeatCount int64
-	PeriodEndTime  time.Time
-	// It sells further seats alone: a store bills the included ones, or did.
-	SeatsOnly bool
-	EndTime   *time.Time
-}
-
-// What Stripe says of a subscription's further seats: its quantity now, and the seats a paid invoice names, if one does.
-type TeamSeatReading struct {
-	NetworkId      server.Id
-	SubscriptionId string
-	ItemId         string
-	// The item's quantity, what renews.
-	Quantity int64
-	// Seats an invoice of the period billed, or 0 for a reading with no invoice.
-	PaidSeatCount int64
-	PeriodEndTime time.Time
-	// The subscription sells further seats alone.
-	SeatsOnly bool
-	// Stripe holds it paid, or its period's invoice not due yet.
-	Current bool
-}
-
-// The network's row for the subscription, or nil.
-func GetTeamSeatSubscriptionInTx(ctx context.Context, tx server.PgTx, networkId server.Id, subscriptionId string) (subscription *TeamSeatSubscription) {
-	if !server.SidecarTeamSeatLinked() {
-		return nil
-	}
-	rows, err := tx.Query(ctx, `
-		SELECT item_id, seat_count, renew_seat_count, period_end_time, seats_only, end_time
-		FROM team_seat_subscription
-		WHERE network_id = $1 AND subscription_id = $2
-	`, networkId, subscriptionId)
-	server.WithPgResult(rows, err, func() {
-		if rows.Next() {
-			subscription = &TeamSeatSubscription{NetworkId: networkId, SubscriptionId: subscriptionId}
-			server.Raise(rows.Scan(&subscription.ItemId, &subscription.SeatCount, &subscription.RenewSeatCount, &subscription.PeriodEndTime,
-				&subscription.SeatsOnly, &subscription.EndTime))
-			subscription.PeriodEndTime = subscription.PeriodEndTime.UTC()
-		}
-	})
-	return
-}
-
-// Records Stripe's reading: a later period starts with the quantity that renewed into it, and within one the paid
-// seats only grow, since a removed seat stays paid to the period's end. A reading of an earlier period changes nothing,
-// and neither does one of a subscription that ended.
-// It ends the pending order whose quantity Stripe holds; seats a pending removal takes away never come back meanwhile.
-// The caller settles the waits after (SettleTeamSeatsInTx).
-func RecordTeamSeatReadingInTx(ctx context.Context, tx server.PgTx, reading *TeamSeatReading, now time.Time) {
-	if !server.SidecarTeamSeatLinked() || reading.PeriodEndTime.IsZero() || !lockTeamSeatsInTx(ctx, tx, reading.NetworkId) {
-		return
-	}
-	quantity := max(reading.Quantity, 0)
-	paid := max(quantity, reading.PaidSeatCount)
-	if order := getPendingTeamSeatOrderWithQuery(ctx, tx, reading.NetworkId); order != nil && order.SubscriptionId == reading.SubscriptionId {
-		if quantity == order.ToSeatCount {
-			endTeamSeatOrderInTx(ctx, tx, order, TeamSeatOrderDone, now)
-		} else if order.Removes() {
-			quantity = min(quantity, order.ToSeatCount)
-		}
-	}
-	var itemId *string
-	if reading.ItemId != "" {
-		itemId = &reading.ItemId
-	}
-	server.RaisePgResult(tx.Exec(ctx, `
-		INSERT INTO team_seat_subscription (network_id, subscription_id, item_id, seat_count, renew_seat_count, period_end_time, update_time, seats_only)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		ON CONFLICT (network_id, subscription_id) DO UPDATE SET
-			item_id = COALESCE(EXCLUDED.item_id, team_seat_subscription.item_id),
-			seat_count = CASE
-				WHEN team_seat_subscription.period_end_time < EXCLUDED.period_end_time THEN EXCLUDED.seat_count
-				ELSE GREATEST(team_seat_subscription.seat_count, EXCLUDED.seat_count)
-			END,
-			renew_seat_count = EXCLUDED.renew_seat_count,
-			period_end_time = EXCLUDED.period_end_time,
-			update_time = EXCLUDED.update_time
-		WHERE team_seat_subscription.period_end_time <= EXCLUDED.period_end_time AND team_seat_subscription.end_time IS NULL
-	`, reading.NetworkId, reading.SubscriptionId, itemId, paid, quantity, reading.PeriodEndTime.UTC(), now.UTC(), reading.SeatsOnly))
-}
-
-// The Stripe subscription that sells the network's further seats.
-type TeamSeatContract struct {
-	SubscriptionId string
-	// It sells further seats alone.
-	SeatsOnly bool
-}
-
-// Where the network's further seats are bought, or, with removeSeatCount past zero, where that many renew and can be
-// removed: the Team's own subscription first, then the one that sells the most seats alone. nil for a Team with none:
-// one that a store alone bills buys its first further seat by a checkout.
-func GetTeamSeatContractWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, removeSeatCount int64) *TeamSeatContract {
-	if !server.SidecarTeamSeatLinked() {
-		return nil
-	}
-	contracts := []*TeamSeatContract{}
-	if live := GetLiveTeamSubscriptionWithQuery(ctx, query, networkId); live != nil {
-		contracts = append(contracts, &TeamSeatContract{SubscriptionId: live.SubscriptionId})
-	}
-	renews := map[string]int64{}
-	rows, err := query.Query(ctx, `
-		SELECT subscription_id, seats_only, renew_seat_count
-		FROM team_seat_subscription
-		WHERE network_id = $1 AND end_time IS NULL
-		ORDER BY renew_seat_count DESC, subscription_id
-	`, networkId)
-	server.WithPgResult(rows, err, func() {
-		for rows.Next() {
-			contract := &TeamSeatContract{}
-			var renewSeatCount int64
-			server.Raise(rows.Scan(&contract.SubscriptionId, &contract.SeatsOnly, &renewSeatCount))
-			renews[contract.SubscriptionId] = renewSeatCount
-			if contract.SeatsOnly {
-				contracts = append(contracts, contract)
-			}
-		}
-	})
-	for _, contract := range contracts {
-		if 0 < removeSeatCount && removeSeatCount <= renews[contract.SubscriptionId] {
-			return contract
-		}
-	}
-	if len(contracts) == 0 {
-		return nil
-	}
-	return contracts[0]
-}
-
-// GetTeamSeatContractWithQuery on a session of its own.
-func GetTeamSeatContract(ctx context.Context, networkId server.Id, removeSeatCount int64) (contract *TeamSeatContract) {
-	server.Db(ctx, func(conn server.PgConn) {
-		contract = GetTeamSeatContractWithQuery(ctx, conn, networkId, removeSeatCount)
-	})
-	return
-}
-
-// Keeps the network a Team for the period its seats alone are paid, a grace past the end as the base's periods have
-// (§20.9: Stripe's seats keep the Team where the store's subscription lapses). Each further seat costs what the
-// included ones do together, so a period that no market's base covers as it is paid for carries the Team's data, and
-// one a base covers carries none, since the base's own grant does. Once a period of the subscription.
-func KeepTeamOnSeatsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, subscriptionId string, startTime time.Time, endTime time.Time, netRevenue NanoCents, now time.Time) (kept bool) {
-	token := fmt.Sprintf("%s%d", teamSeatsGrantTokenPrefix(subscriptionId), endTime.Unix())
-	if 0 < len(teamBalanceIdsInTx(ctx, tx, `SELECT balance_id FROM transfer_balance WHERE network_id = $1 AND purchase_token = $2`, networkId, token)) {
-		return false
-	}
+// The subscription renews no more: its seats stay to the end of what was paid and its one-day
+// grace, or end at now when that has passed. The caller holds the Team's billing lock and refreshes
+// the tier after its commit.
+func EndTeamSeatInTx(ctx context.Context, tx server.PgTx, seat *TeamSeat, paidEndTime time.Time, now time.Time) {
 	grace, _ := grantGrace(GrantKindTeam)
-	endTime = endTime.UTC().Add(grace)
-	if !now.Before(endTime) {
-		return false
+	endTime := paidEndTime.UTC().Add(grace)
+	if endTime.Before(now) {
+		endTime = now.UTC()
 	}
-	var grant *TeamGrant
-	var err error
-	if 0 < GetTeamSeatsWithQuery(ctx, tx, networkId, now).IncludedCount {
-		grant, err = AddTeamKeepGrantInTx(ctx, tx, networkId, startTime, endTime)
-	} else {
-		grant, err = AddTeamPrepaidGrantInTx(ctx, tx, networkId, startTime, endTime, netRevenue)
+	if seat.EndTime == nil || endTime.Before(*seat.EndTime) {
+		seat.EndTime = &endTime
 	}
-	server.Raise(err)
-	setTeamGrantTokenInTx(ctx, tx, grant.GrantBalanceId, token)
-	return true
+	seat.Renews = false
+	server.Raise(PutTeamSeatInTx(ctx, tx, seat))
 }
 
-// The start of the purchase token of every grant the subscription's seats keep the Team by.
-func teamSeatsGrantTokenPrefix(subscriptionId string) string {
-	return "team/seats/" + subscriptionId + "/"
-}
-
-// Keeps the network a Team, with no data, a grace at a time while a period of the seats' subscription has begun and its
-// invoice, which Stripe finalizes up to 72 h later, is not paid yet. held is false while a grant of its seats stands
-// for half a grace more, and where they never kept the Team.
-func holdTeamOnSeatsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, subscriptionId string, now time.Time) (held bool) {
-	grace, _ := grantGrace(GrantKindTeam)
-	var endTime *time.Time
-	scanTeamSeatRow(ctx, tx, `
-		SELECT MAX(end_time) FROM transfer_balance WHERE network_id = $1 AND starts_with(purchase_token, $2)
-	`, []any{networkId, teamSeatsGrantTokenPrefix(subscriptionId)}, &endTime)
-	if endTime == nil || now.Add(grace/2).Before(*endTime) {
-		return false
-	}
-	grant, err := AddTeamKeepGrantInTx(ctx, tx, networkId, now, now.Add(grace))
-	server.Raise(err)
-	setTeamGrantTokenInTx(ctx, tx, grant.GrantBalanceId, teamSeatsGrantTokenPrefix(subscriptionId)+"due")
-	return true
-}
-
-// The live subscriptions that sell further seats alone, a page after the last one read, for the hourly reconciler.
-func ListLiveTeamSeatsOnlyInConn(connOwner server.PgConn, ctx context.Context, after *TeamSeatSubscription, limit int) []*TeamSeatSubscription {
-	subscriptions := []*TeamSeatSubscription{}
-	if !server.SidecarTeamSeatLinked() {
-		return subscriptions
-	}
-	if after == nil {
-		after = &TeamSeatSubscription{}
-	}
-	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
-		rows, err := conn.Query(ctx, `
-			SELECT network_id, subscription_id, seat_count, renew_seat_count, period_end_time
-			FROM team_seat_subscription
-			WHERE seats_only AND end_time IS NULL AND ($1::uuid, $2::varchar) < (network_id, subscription_id)
-			ORDER BY network_id, subscription_id
-			LIMIT $3
-		`, after.NetworkId, after.SubscriptionId, limit)
-		server.WithPgResult(rows, err, func() {
-			for rows.Next() {
-				subscription := &TeamSeatSubscription{SeatsOnly: true}
-				server.Raise(rows.Scan(&subscription.NetworkId, &subscription.SubscriptionId, &subscription.SeatCount, &subscription.RenewSeatCount, &subscription.PeriodEndTime))
-				subscriptions = append(subscriptions, subscription)
-			}
-		})
-	})
-	return subscriptions
-}
-
-// Begins an order that removes seats: it takes them out of what renews before Stripe is asked to, so no join takes a
-// seat that is going. No order when the members that hold a seat need it, when the Team's renewing seats are not the
-// renewCount the caller read, or while another order is at Stripe.
-func BeginTeamSeatRemoval(ctx context.Context, networkId server.Id, subscriptionId string, userId server.Id, seatCount int64, renewCount int64, now time.Time) (seats *TeamSeats, order *TeamSeatOrder) {
+// The subscription's payment was given back: its seats, and what it granted, end at now. The
+// caller holds the payment network's lock and the Team's, and refreshes the tier after its commit.
+func RefundTeamSeatInTx(ctx context.Context, tx server.PgTx, seat *TeamSeat, now time.Time) (endedBalanceIds []server.Id) {
 	now = now.UTC()
-	server.Tx(ctx, func(tx server.PgTx) {
-		seats, order = &TeamSeats{}, nil
-		if !server.SidecarTeamSeatLinked() || !lockTeamSeatsInTx(ctx, tx, networkId) {
-			return
-		}
-		seats = GetTeamSeatsWithQuery(ctx, tx, networkId, now)
-		held := GetTeamSeatSubscriptionInTx(ctx, tx, networkId, subscriptionId)
-		if seatCount <= 0 || held == nil || held.RenewSeatCount < seatCount || seats.RenewCount() != renewCount ||
-			seats.RenewCount()-seatCount < seats.UsedCount || getPendingTeamSeatOrderWithQuery(ctx, tx, networkId) != nil {
-			return
-		}
-		order = &TeamSeatOrder{
-			OrderId:        server.NewId(),
-			NetworkId:      networkId,
-			SubscriptionId: subscriptionId,
-			QuoteUserId:    userId,
-			ApproveUserId:  &userId,
-			FromSeatCount:  held.RenewSeatCount,
-			ToSeatCount:    held.RenewSeatCount - seatCount,
-			PaidSeatCount:  held.SeatCount,
-			ProrationTime:  now,
-			PeriodEndTime:  held.PeriodEndTime,
-			State:          TeamSeatOrderPending,
-			CreateTime:     now,
-			UpdateTime:     now,
-		}
-		addTeamSeatOrderInTx(ctx, tx, order)
-		server.RaisePgResult(tx.Exec(ctx, `
-			UPDATE team_seat_subscription SET renew_seat_count = $3, update_time = $4
-			WHERE network_id = $1 AND subscription_id = $2
-		`, networkId, subscriptionId, order.ToSeatCount, now))
-	}, server.TxReadCommitted)
-	return
+	seat.EndTime = &now
+	seat.Renews = false
+	server.Raise(PutTeamSeatInTx(ctx, tx, seat))
+	return endTeamSeatGrantsInTx(ctx, tx, seat, now)
 }
 
-// Ends the subscription's further seats: none renews, and those paid stay to the period's end, as the base's grant
-// does (EndTeamSubscriptionInTx). ended is false where it holds none, or they ended already.
-func endTeamSeatSubscriptionInTx(ctx context.Context, tx server.PgTx, networkId server.Id, subscriptionId string, now time.Time) (ended bool) {
-	if !server.SidecarTeamSeatLinked() {
-		return false
-	}
-	tag := server.RaisePgResult(tx.Exec(ctx, `
-		UPDATE team_seat_subscription SET renew_seat_count = 0, end_time = $3, update_time = $3
-		WHERE network_id = $1 AND subscription_id = $2 AND end_time IS NULL
-	`, networkId, subscriptionId, now.UTC()))
-	return 0 < tag.RowsAffected()
+// Ends at now every balance the subscription granted that has not ended.
+func endTeamSeatGrantsInTx(ctx context.Context, tx server.PgTx, seat *TeamSeat, now time.Time) (endedBalanceIds []server.Id) {
+	return endTeamBalancesInTx(ctx, tx, seat.NetworkId, teamBalanceIdsInTx(
+		ctx,
+		tx,
+		`
+			SELECT transfer_balance.balance_id
+			FROM team_seat_grant
+			INNER JOIN transfer_balance ON transfer_balance.balance_id = team_seat_grant.balance_id
+			WHERE
+				team_seat_grant.network_id = $1 AND
+				team_seat_grant.market = $2 AND
+				team_seat_grant.subscription_ref = $3 AND
+				$4 < transfer_balance.end_time
+			ORDER BY transfer_balance.balance_id
+		`,
+		seat.NetworkId,
+		seat.Market,
+		seat.SubscriptionRef,
+		now,
+	), now)
 }
 
-// ----- orders -----
+// ----- a change of the seats Stripe bills -----
 
-// What became of an order.
-type TeamSeatOrderState string
-
-const (
-	// awaiting an approval
-	TeamSeatOrderQuoted TeamSeatOrderState = "quoted"
-	// approved and at Stripe
-	TeamSeatOrderPending TeamSeatOrderState = "pending"
-	// Stripe holds its quantity: the seats are the Team's, or those removed stop renewing
-	TeamSeatOrderDone TeamSeatOrderState = "done"
-	// Stripe refused it, or never held its quantity: nothing was bought or removed
-	TeamSeatOrderDeclined TeamSeatOrderState = "declined"
-	// the seats changed, or the quote's time passed, before an approval
-	TeamSeatOrderStale TeamSeatOrderState = "stale"
-)
-
-// One quote of further seats, or one removal, and what became of it, as team_seat_order holds it.
-type TeamSeatOrder struct {
-	OrderId        server.Id
-	NetworkId      server.Id
-	SubscriptionId string
-	QuoteUserId    server.Id
-	ApproveUserId  *server.Id
-	// Stripe's quantity before and after.
+// One change, as team_seat_change holds it.
+type TeamSeatChange struct {
+	ChangeId        server.Id
+	NetworkId       server.Id
+	SubscriptionRef string
+	// the seats Stripe billed from the next period on, or for a plan that ends whole those it billed
+	// last, and the seats asked for
 	FromSeatCount int64
 	ToSeatCount   int64
-	// The further seats already paid to the period's end when it was quoted: an order within them charges nothing.
-	PaidSeatCount int64
-	// What Stripe charges at the approval, in cents.
-	AmountCents   int64
-	ProrationTime time.Time
-	PeriodEndTime time.Time
-	State         TeamSeatOrderState
-	CreateTime    time.Time
-	// When its state last changed.
-	UpdateTime time.Time
+	// who asked for it
+	UserId     server.Id
+	CreateTime time.Time
 }
 
-// The columns scanTeamSeatOrder reads and addTeamSeatOrderInTx writes, in their order.
-const teamSeatOrderColumns = `order_id, network_id, subscription_id, quote_user_id, approve_user_id, from_seat_count,
-	to_seat_count, paid_seat_count, amount_cents, proration_time, period_end_time, state, create_time, update_time`
-
-// One row of teamSeatOrderColumns, its times in UTC.
-func scanTeamSeatOrder(rows server.PgResult) *TeamSeatOrder {
-	order := &TeamSeatOrder{}
-	var state string
-	server.Raise(rows.Scan(&order.OrderId, &order.NetworkId, &order.SubscriptionId, &order.QuoteUserId, &order.ApproveUserId,
-		&order.FromSeatCount, &order.ToSeatCount, &order.PaidSeatCount, &order.AmountCents, &order.ProrationTime,
-		&order.PeriodEndTime, &state, &order.CreateTime, &order.UpdateTime))
-	order.State = TeamSeatOrderState(state)
-	order.ProrationTime, order.PeriodEndTime = order.ProrationTime.UTC(), order.PeriodEndTime.UTC()
-	order.CreateTime, order.UpdateTime = order.CreateTime.UTC(), order.UpdateTime.UTC()
-	return order
+// Claims the Team's seats for the change. added is false while another change is open. The caller
+// holds the Team's billing lock.
+func AddTeamSeatChangeInTx(ctx context.Context, tx server.PgTx, change *TeamSeatChange) (added bool) {
+	tag := server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			INSERT INTO team_seat_change (change_id, network_id, subscription_ref, from_seat_count, to_seat_count, user_id, create_time)
+			VALUES ($1, $2, $3, $4, $5, $6, $7)
+			ON CONFLICT DO NOTHING
+		`,
+		change.ChangeId,
+		change.NetworkId,
+		change.SubscriptionRef,
+		change.FromSeatCount,
+		change.ToSeatCount,
+		change.UserId,
+		change.CreateTime.UTC(),
+	))
+	return tag.RowsAffected() == 1
 }
 
-// Whether the order buys nothing new: it keeps seats already paid to the period's end.
-func (self *TeamSeatOrder) Keeps() bool {
-	return self.ToSeatCount <= self.PaidSeatCount
+// Ends the change, whatever came of it. One that ended already stays as it was.
+func FinishTeamSeatChangeInTx(ctx context.Context, tx server.PgTx, changeId server.Id, now time.Time) {
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`UPDATE team_seat_change SET finish_time = $2 WHERE change_id = $1 AND finish_time IS NULL`,
+		changeId,
+		now.UTC(),
+	))
 }
 
-// Whether the order takes seats out of what renews.
-func (self *TeamSeatOrder) Removes() bool {
-	return self.ToSeatCount < self.FromSeatCount
-}
-
-// Stores a new order, last changed when it was made.
-func addTeamSeatOrderInTx(ctx context.Context, tx server.PgTx, order *TeamSeatOrder) {
-	server.RaisePgResult(tx.Exec(ctx, `
-		INSERT INTO team_seat_order (`+teamSeatOrderColumns+`)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13)
-	`, order.OrderId, order.NetworkId, order.SubscriptionId, order.QuoteUserId, order.ApproveUserId, order.FromSeatCount,
-		order.ToSeatCount, order.PaidSeatCount, order.AmountCents, order.ProrationTime.UTC(), order.PeriodEndTime.UTC(),
-		string(order.State), order.CreateTime.UTC()))
-}
-
-// Records a quote, clearing the network's old ones that nobody approved.
-func AddTeamSeatQuote(ctx context.Context, order *TeamSeatOrder, retention time.Duration) {
-	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(ctx, `
-			DELETE FROM team_seat_order
-			WHERE network_id = $1 AND state IN ('quoted', 'stale') AND create_time < $2
-		`, order.NetworkId, order.CreateTime.UTC().Add(-retention)))
-		addTeamSeatOrderInTx(ctx, tx, order)
-	}, server.TxReadCommitted)
-}
-
-// The network's order at Stripe as query reads it, nil for none. A network has one at most.
-func getPendingTeamSeatOrderWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id) (order *TeamSeatOrder) {
-	rows, err := query.Query(ctx, `SELECT `+teamSeatOrderColumns+` FROM team_seat_order WHERE network_id = $1 AND state = 'pending'`, networkId)
-	server.WithPgResult(rows, err, func() {
-		if rows.Next() {
-			order = scanTeamSeatOrder(rows)
-		}
-	})
-	return
-}
-
-// The network's order at Stripe, or nil.
-func GetPendingTeamSeatOrder(ctx context.Context, networkId server.Id) (order *TeamSeatOrder) {
+// The network's open change from before openedBefore, nil for none: one whose caller is gone.
+func GetStaleTeamSeatChange(ctx context.Context, networkId server.Id, openedBefore time.Time) (change *TeamSeatChange) {
+	if !server.SidecarMg6Linked() {
+		return nil
+	}
 	server.Db(ctx, func(conn server.PgConn) {
-		order = getPendingTeamSeatOrderWithQuery(ctx, conn, networkId)
-	})
-	return
-}
-
-// Why an approval was not taken to Stripe.
-var (
-	// the network holds no such quote
-	ErrTeamSeatOrderNotFound = errors.New("No such seat quote.")
-	// the quote's time passed, or the Team's seats or subscription changed since
-	ErrTeamSeatOrderStale = errors.New("The seats changed since the quote.")
-	// another order of the network is at Stripe
-	ErrTeamSeatOrderBusy = errors.New("Another seat purchase of this team is being charged.")
-)
-
-// Takes the quote to Stripe for the approving user: it becomes the network's one pending order. An order that is
-// pending already is answered as it is, so an approval whose answer was lost is asked again, and so is one that is done
-// or was declined. A removal is no quote. One transaction decides, under the Team's lock.
-func BeginTeamSeatOrder(ctx context.Context, networkId server.Id, orderId server.Id, approveUserId server.Id, quoteTimeout time.Duration, now time.Time) (order *TeamSeatOrder, returnErr error) {
-	now = now.UTC()
-	server.Tx(ctx, func(tx server.PgTx) {
-		order, returnErr = nil, nil
-		if !lockTeamSeatsInTx(ctx, tx, networkId) {
-			returnErr = ErrTeamSeatOrderNotFound
-			return
-		}
-		rows, err := tx.Query(ctx, `SELECT `+teamSeatOrderColumns+` FROM team_seat_order WHERE network_id = $1 AND order_id = $2 FOR UPDATE`, networkId, orderId)
-		server.WithPgResult(rows, err, func() {
-			if rows.Next() {
-				order = scanTeamSeatOrder(rows)
+		result, err := conn.Query(
+			ctx,
+			`
+				SELECT change_id, network_id, subscription_ref, from_seat_count, to_seat_count, user_id, create_time
+				FROM team_seat_change
+				WHERE network_id = $1 AND finish_time IS NULL AND create_time < $2
+			`,
+			networkId,
+			openedBefore.UTC(),
+		)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				change = &TeamSeatChange{}
+				server.Raise(result.Scan(
+					&change.ChangeId,
+					&change.NetworkId,
+					&change.SubscriptionRef,
+					&change.FromSeatCount,
+					&change.ToSeatCount,
+					&change.UserId,
+					&change.CreateTime,
+				))
 			}
 		})
-		switch {
-		case order == nil || order.Removes():
-			order, returnErr = nil, ErrTeamSeatOrderNotFound
-			return
-		case order.State == TeamSeatOrderStale:
-			returnErr = ErrTeamSeatOrderStale
-			return
-		case order.State != TeamSeatOrderQuoted:
-			return
-		}
-		contract := GetTeamSeatContractWithQuery(ctx, tx, networkId, 0)
-		held := GetTeamSeatSubscriptionInTx(ctx, tx, networkId, order.SubscriptionId)
-		current := contract != nil && contract.SubscriptionId == order.SubscriptionId && held != nil &&
-			held.RenewSeatCount == order.FromSeatCount && held.SeatCount == order.PaidSeatCount &&
-			held.PeriodEndTime.Equal(order.PeriodEndTime) && now.Before(order.PeriodEndTime) &&
-			now.Before(order.CreateTime.Add(quoteTimeout))
-		if !current {
-			setTeamSeatOrderStateInTx(ctx, tx, order, TeamSeatOrderStale, now)
-			returnErr = ErrTeamSeatOrderStale
-			return
-		}
-		if getPendingTeamSeatOrderWithQuery(ctx, tx, networkId) != nil {
-			returnErr = ErrTeamSeatOrderBusy
-			return
-		}
-		order.ApproveUserId = &approveUserId
-		setTeamSeatOrderStateInTx(ctx, tx, order, TeamSeatOrderPending, now)
-	}, server.TxReadCommitted)
-	return
-}
-
-// Moves the order to state and stores who approved it. The caller holds the Team's seats.
-func setTeamSeatOrderStateInTx(ctx context.Context, tx server.PgTx, order *TeamSeatOrder, state TeamSeatOrderState, now time.Time) {
-	server.RaisePgResult(tx.Exec(ctx, `
-		UPDATE team_seat_order SET state = $3, approve_user_id = $4, update_time = $5
-		WHERE network_id = $1 AND order_id = $2
-	`, order.NetworkId, order.OrderId, string(state), order.ApproveUserId, now.UTC()))
-	order.State, order.UpdateTime = state, now.UTC()
-}
-
-// The admin events of seats bought and removed.
-const (
-	AdminEventActionBillingSeats       = "billing.seats"
-	AdminEventActionBillingSeatsRemove = "billing.seats_remove"
-	AdminEventTargetSeatOrder          = "seat_order"
-)
-
-// Ends the order, in the caller's transaction, which holds the Team's seats. A done one is in the network's admin log
-// as its approver's act. One no longer pending changes nothing, so every answer about it may come.
-func endTeamSeatOrderInTx(ctx context.Context, tx server.PgTx, order *TeamSeatOrder, state TeamSeatOrderState, now time.Time) {
-	tag := server.RaisePgResult(tx.Exec(ctx, `
-		UPDATE team_seat_order SET state = $3, update_time = $4
-		WHERE network_id = $1 AND order_id = $2 AND state = 'pending'
-	`, order.NetworkId, order.OrderId, string(state), now.UTC()))
-	if tag.RowsAffected() == 0 || state != TeamSeatOrderDone {
-		return
-	}
-	action := AdminEventActionBillingSeats
-	if order.Removes() {
-		action = AdminEventActionBillingSeatsRemove
-	}
-	orderId := order.OrderId
-	addAdminEventInTxAt(ctx, tx, &AdminEvent{
-		NetworkId:  order.NetworkId,
-		ActorKind:  AdminEventActorUser,
-		ActorId:    order.ApproveUserId,
-		Action:     action,
-		TargetKind: AdminEventTargetSeatOrder,
-		TargetId:   &orderId,
-		Result:     AdminEventResultOk,
-	}, now)
-}
-
-// Ends a pending order that Stripe refused or never held: nothing was bought or removed. The caller records Stripe's
-// reading after a removal, whose seats this alone does not give back.
-func DeclineTeamSeatOrder(ctx context.Context, order *TeamSeatOrder, now time.Time) {
-	server.Tx(ctx, func(tx server.PgTx) {
-		if lockTeamSeatsInTx(ctx, tx, order.NetworkId) {
-			endTeamSeatOrderInTx(ctx, tx, order, TeamSeatOrderDeclined, now)
-		}
-	}, server.TxReadCommitted)
-}
-
-// Records what Stripe holds in a transaction of its own (RecordTeamSeatReadingInTx) and lets in the joins that wait.
-// Answers whom it let in.
-func RecordTeamSeatReading(ctx context.Context, reading *TeamSeatReading, now time.Time) (letInMemberIds []server.Id) {
-	server.Tx(ctx, func(tx server.PgTx) {
-		RecordTeamSeatReadingInTx(ctx, tx, reading, now)
-		letInMemberIds = SettleTeamSeatsInTx(ctx, tx, reading.NetworkId, now)
-	}, server.TxReadCommitted)
-	return
-}
-
-// Records what Stripe holds and ends an order whose answer was lost: it is done where Stripe holds its quantity, and it
-// changed nothing where Stripe does not once pendingTimeout has passed. busy is an order still under way, which leaves
-// everything as it is. Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
-func ReconcileTeamSeatsInConn(connOwner server.PgConn, ctx context.Context, reading *TeamSeatReading, pendingTimeout time.Duration, now time.Time) (busy bool) {
-	if !server.SidecarTeamSeatLinked() {
-		return false
-	}
-	held := false
-	server.TxInConn(ctx, connOwner, func(tx server.PgTx) {
-		busy, held = false, false
-		if !lockTeamSeatsInTx(ctx, tx, reading.NetworkId) {
-			return
-		}
-		// with every seat removed nothing is due, and a subscription of $0 keeps no Team
-		if reading.SeatsOnly && reading.Current && 0 < reading.Quantity && now.Before(reading.PeriodEndTime) {
-			held = holdTeamOnSeatsInTx(ctx, tx, reading.NetworkId, reading.SubscriptionId, now)
-		}
-		order := getPendingTeamSeatOrderWithQuery(ctx, tx, reading.NetworkId)
-		if order != nil && (order.SubscriptionId != reading.SubscriptionId || order.ToSeatCount != reading.Quantity) {
-			if now.Before(order.UpdateTime.Add(pendingTimeout)) {
-				busy = true
-				return
-			}
-			endTeamSeatOrderInTx(ctx, tx, order, TeamSeatOrderDeclined, now)
-		}
-		RecordTeamSeatReadingInTx(ctx, tx, reading, now)
-		SettleTeamSeatsInTx(ctx, tx, reading.NetworkId, now)
-	}, server.TxReadCommitted)
-	if held {
-		UpdateProNetworkInConn(connOwner, ctx, reading.NetworkId)
-	}
-	return
-}
-
-// ----- what the routes read -----
-
-// The refusals of the seat routes, fixed text naming no id.
-const (
-	TeamSeatRefusedMessage        = "Only the team's Owners, Admins and Billing admins may read its seats."
-	TeamSeatBillingRefusedMessage = "Only an Owner or a Billing admin of the team may buy or remove its seats."
-)
-
-// A person signed in to a Team on the team tier, and what its role may do with seats.
-type TeamSeatCaller struct {
-	NetworkId server.Id
-	UserId    server.Id
-	// It sees the Team's members.
-	Members bool
-	// It buys and removes seats.
-	Billing bool
-}
-
-// The session's person in its Team. Refused 403 for a client token, an API key, an admin or OAuth token, a pending
-// member and a role with neither permission, and 402 outside the team tier.
-func GetTeamSeatCaller(clientSession *session.ClientSession) (*TeamSeatCaller, error) {
-	if err := requirePersonNetworkSignIn(clientSession); err != nil {
-		return nil, err
-	}
-	networkId := clientSession.ByJwt.NetworkId
-	if err := requireTeamTierOf(NetworkTierOf(clientSession.Ctx, networkId)); err != nil {
-		return nil, err
-	}
-	caller := &TeamSeatCaller{NetworkId: networkId, UserId: clientSession.ByJwt.UserId}
-	server.Db(clientSession.Ctx, func(conn server.PgConn) {
-		caller.Members = teamCallerPermitsWithQuery(clientSession.Ctx, conn, clientSession, RolePermissionMembers)
-		caller.Billing = teamCallerPermitsWithQuery(clientSession.Ctx, conn, clientSession, RolePermissionBilling)
 	})
-	if !caller.Members && !caller.Billing {
-		return nil, fmt.Errorf("%d %s", http.StatusForbidden, TeamSeatRefusedMessage)
-	}
-	return caller, nil
+	return
 }
 
-// One join that waits for a seat.
-type TeamSeatWaitState struct {
+// One person who waits for a seat, as the Team's billing page lists it.
+type WaitingTeamMember struct {
 	MemberId server.Id `json:"member_id"`
 	Email    *string   `json:"email,omitempty"`
-	// Who invited the person, whose app asks for the seat; none for a sign-in through the identity provider.
-	InviterUserId *server.Id `json:"inviter_user_id,omitempty"`
-	// An admin still admits and invites the person once a seat is free (§7.6).
-	NeedsAdmission bool      `json:"needs_admission,omitempty"`
-	CreateTime     time.Time `json:"create_time"`
+	WaitTime time.Time `json:"wait_time"`
 }
 
-// A Team's seats as its Owners, Admins and Billing admins read them.
-type TeamSeatsState struct {
-	// The seats paid now, and those of them that renew.
-	Paid   int64 `json:"paid"`
-	Renews int64 `json:"renews"`
-	// The members holding one. Past Paid, no join is let in until seats are bought or freed.
-	Used int64 `json:"used"`
-	// The seats the bases include and the further ones, of Paid.
-	Included int64 `json:"included"`
-	Further  int64 `json:"further"`
-	// The end of the period the further seats are paid to.
-	PeriodEndTime *time.Time `json:"period_end_time,omitempty"`
-	// The joins that wait, and who they are, oldest first, for a caller that sees the Team's members.
-	WaitingCount int64                `json:"waiting_count"`
-	Waiting      []*TeamSeatWaitState `json:"waiting,omitempty"`
-	MoreWaiting  bool                 `json:"more_waiting,omitempty"`
-}
-
-// The Team's seats and waiting joins, as the caller may read them.
-func GetTeamSeatsState(ctx context.Context, caller *TeamSeatCaller, settings *TeamSeatSettings, now time.Time) (state *TeamSeatsState) {
-	limit := max(settings.WaitReadLimit, 1)
-	server.Tx(ctx, func(tx server.PgTx) {
-		seats := GetTeamSeatsWithQuery(ctx, tx, caller.NetworkId, now)
-		state = &TeamSeatsState{
-			Paid: seats.PaidCount(), Renews: seats.RenewCount(), Used: seats.UsedCount, Included: seats.IncludedCount, Further: seats.FurtherCount,
-		}
-		server.Raise(tx.QueryRow(ctx, `SELECT MAX(period_end_time) FROM team_seat_subscription WHERE network_id = $1 AND 0 < seat_count AND $2 < period_end_time`,
-			caller.NetworkId, now.UTC()).Scan(&state.PeriodEndTime))
-		server.Raise(tx.QueryRow(ctx, `SELECT COUNT(*) FROM team_seat_wait WHERE network_id = $1`, caller.NetworkId).Scan(&state.WaitingCount))
-		if !caller.Members {
-			return
-		}
-		rows, err := tx.Query(ctx, `
-			SELECT w.member_id, m.email, w.inviter_user_id, NOT w.admitted, w.create_time
-			FROM team_seat_wait w
-			INNER JOIN network_member m ON m.member_id = w.member_id
-			WHERE w.network_id = $1
-			ORDER BY w.create_time, w.member_id
+// Who waits for a seat, the longest wait first, at most MaxAdmitPerRun.
+func ListWaitingTeamMembersInTx(ctx context.Context, tx server.PgTx, networkId server.Id) (members []*WaitingTeamMember) {
+	if !server.SidecarMg6Linked() {
+		return nil
+	}
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT member_id, email, seat_wait_time
+			FROM network_member
+			WHERE network_id = $1 AND seat_wait_time IS NOT NULL
+			ORDER BY seat_wait_time, member_id
 			LIMIT $2
-		`, caller.NetworkId, limit+1)
-		server.WithPgResult(rows, err, func() {
-			for rows.Next() {
-				wait := &TeamSeatWaitState{}
-				server.Raise(rows.Scan(&wait.MemberId, &wait.Email, &wait.InviterUserId, &wait.NeedsAdmission, &wait.CreateTime))
-				if limit <= len(state.Waiting) {
-					state.MoreWaiting = true
-					continue
-				}
-				state.Waiting = append(state.Waiting, wait)
-			}
-		})
-	}, server.TxReadCommitted)
-	return
-}
-
-// The network's row for the subscription, or nil.
-func GetTeamSeatSubscription(ctx context.Context, networkId server.Id, subscriptionId string) (subscription *TeamSeatSubscription) {
-	server.Tx(ctx, func(tx server.PgTx) {
-		subscription = GetTeamSeatSubscriptionInTx(ctx, tx, networkId, subscriptionId)
-	}, server.TxReadCommitted)
+		`,
+		networkId,
+		teamSeatSettings.MaxAdmitPerRun,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			member := &WaitingTeamMember{}
+			server.Raise(result.Scan(&member.MemberId, &member.Email, &member.WaitTime))
+			member.WaitTime = member.WaitTime.UTC()
+			members = append(members, member)
+		}
+	})
 	return
 }

@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// Lets the external test mount api.Routes
+// Testing_InstallAppleComputeVerifier lets the external test mount api.Routes
 // with one synthetic App Store trust anchor, accepting the products named.
 // Both mounted handlers still run the standard signature, certificate,
 // identity and claim checks.

@@ -18,7 +18,7 @@ import (
 )
 
 // pro.yml's Team numbers on the process's config, which the test env loads without a pro.yml:
-// pro's 10 TiB, a 10 TiB credit line at $3 a TiB, and sidecar_clients 200 for Pro and 2,000 for
+// pro's 10 TiB, a 10 TiB credit line at $3 a TiB, and config_admissions 500 for Pro and 5,000 for
 // Team, so a Team's limits are told apart.
 func testingSetTeamProConfig() func() {
 	c := Pro()
@@ -28,8 +28,8 @@ func testingSetTeamProConfig() func() {
 	c.Pro.Data = 10 * Tib
 	c.Team.CreditLine = 10 * Tib
 	c.Team.overageTransferTibUsd = 3
-	restorePro := Testing_SetSidecarLimits(NetworkTierPro, map[string]int64{"sidecar_clients": 200})
-	restoreTeam := Testing_SetSidecarLimits(NetworkTierTeam, map[string]int64{"sidecar_clients": 2000})
+	restorePro := Testing_SetSidecarLimits(NetworkTierPro, map[string]int64{"config_admissions": 500})
+	restoreTeam := Testing_SetSidecarLimits(NetworkTierTeam, map[string]int64{"config_admissions": 5000})
 	return func() {
 		restoreTeam()
 		restorePro()
@@ -139,8 +139,8 @@ func TestTeamGrantConfersTheTeamTier(t *testing.T) {
 		connect.AssertEqual(t, inTx, NetworkTierTeam)
 
 		limits := NetworkSidecarLimits(ctx, networkId)
-		connect.AssertEqual(t, limits.Limit("sidecar_clients"), int64(2000))
-		connect.AssertEqual(t, limits.Limit("sidecar_clients"), Pro().TierFor(NetworkTierTeam).Sidecar.Limit("sidecar_clients"))
+		connect.AssertEqual(t, limits.Limit("config_admissions"), int64(5000))
+		connect.AssertEqual(t, limits.Limit("config_admissions"), Pro().TierFor(NetworkTierTeam).Sidecar.Limit("config_admissions"))
 
 		// a network that is no Team takes no Team balances
 		other := server.NewId()
@@ -250,11 +250,9 @@ func TestTeamDrawsNeitherFreeNorProGrant(t *testing.T) {
 		Testing_CreateNetwork(ctx, freeNetworkId, "free-"+freeNetworkId.String(), server.NewId())
 
 		freeStart, freeEnd := FreeGrantWindow(server.NowUtc())
-		free := AddFreeTransferBalanceToAllNetworks(ctx, freeStart, freeEnd, 30*Gib)
-		_, teamGotFree := free[networkId]
-		connect.AssertEqual(t, teamGotFree, false)
-		_, freeGotFree := free[freeNetworkId]
-		connect.AssertEqual(t, freeGotFree, true)
+		AddFreeTransferBalanceToAllNetworks(ctx, freeStart, freeEnd, 30*Gib)
+		connect.AssertEqual(t, len(freeGrantTestByteCounts(ctx, networkId, freeStart)), 0)
+		connect.AssertEqual(t, len(freeGrantTestByteCounts(ctx, freeNetworkId, freeStart)), 1)
 
 		proGranted, _ := Testing_GrantDueProCycles(ctx, server.NowUtc())
 		connect.AssertEqual(t, slices.Contains(proGranted, networkId), false)

@@ -478,7 +478,8 @@ func giftGammaTestChargeState(ctx context.Context, intentId server.Id) (state st
 // pending one in no batch, a skipped one), and never a plan or data purchase
 // or another network's. While a gift purchase's spend is in flight (in a spend
 // batch, or spent and not credited), nothing is voided and the new purchase is
-// refused. A voided intent is never charged again.
+// refused; one started anew beside it voids the others, never that one. A voided
+// intent is never charged again.
 func TestVoidOpenGammaGiftIntents(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -486,11 +487,15 @@ func TestVoidOpenGammaGiftIntents(t *testing.T) {
 		networkId := giftGammaTestNetwork(t, ctx)
 		otherNetworkId := giftGammaTestNetwork(t, ctx)
 		now := server.NowUtc()
-		void := func() (voided []server.Id, inFlight bool) {
+		voidBeside := func(beside bool) (voided []server.Id, inFlight []server.Id) {
 			server.Tx(ctx, func(tx server.PgTx) {
-				voided, inFlight = VoidOpenGammaGiftIntentsInTx(tx, ctx, networkId, now)
+				voided, inFlight = VoidOpenGammaGiftIntentsInTx(tx, ctx, networkId, now, beside)
 			}, server.TxReadCommitted)
 			return
+		}
+		void := func() (voided []server.Id, inFlight bool) {
+			voided, inFlightIntentIds := voidBeside(false)
+			return voided, 0 < len(inFlightIntentIds)
 		}
 
 		_, plain := giftGammaTestOrder(t, ctx, networkId, 1, GiftDeliveryMe, now)
@@ -562,8 +567,11 @@ func TestVoidOpenGammaGiftIntents(t *testing.T) {
 			t.Fatal("no charge")
 		}
 		giftGammaTestBatch(t, ctx, batched)
-		if !HasGammaGiftChargeInFlight(ctx, networkId) || HasGammaGiftChargeInFlight(ctx, otherNetworkId) {
-			t.Fatal("the in-flight spend is not seen, or seen for another network")
+		if intents := ListGammaGiftIntentsInFlight(ctx, networkId); len(intents) != 1 || intents[0].IntentId != batched.IntentId {
+			t.Fatalf("%d spends are in flight, want the one in the batch", len(intents))
+		}
+		if intents := ListGammaGiftIntentsInFlight(ctx, otherNetworkId); 0 < len(intents) {
+			t.Fatal("the in-flight spend is seen for another network")
 		}
 		if voided, inFlight := void(); !inFlight || 0 < len(voided) {
 			t.Fatalf("voided %v beside a spend in flight", voided)
@@ -576,11 +584,18 @@ func TestVoidOpenGammaGiftIntents(t *testing.T) {
 		if voided, inFlight := void(); !inFlight || 0 < len(voided) {
 			t.Fatalf("voided %v beside a spent charge not yet credited", voided)
 		}
+		// one started anew beside it voids the others, never the one in flight
+		_, replaced := giftGammaTestOrder(t, ctx, networkId, 1, GiftDeliveryMe, now)
+		giftGammaTestExec(ctx, `UPDATE gamma_payment_intent SET voided_at = $2 WHERE intent_id = $1`, waiting.IntentId, now)
+		if voided, inFlight := voidBeside(true); len(inFlight) != 1 || inFlight[0] != batched.IntentId || len(voided) != 1 || voided[0] != replaced.IntentId {
+			t.Fatalf("beside a spend in flight: voided %v, in flight %v", voided, inFlight)
+		}
+		giftGammaTestExec(ctx, `UPDATE gamma_payment_intent SET voided_at = NULL WHERE intent_id = $1`, waiting.IntentId)
 		// credited: the other open one is voided
 		server.Tx(ctx, func(tx server.PgTx) {
 			MarkGammaPaymentIntentCreditedInTx(tx, ctx, batched.IntentId, now)
 		})
-		if HasGammaGiftChargeInFlight(ctx, networkId) {
+		if 0 < len(ListGammaGiftIntentsInFlight(ctx, networkId)) {
 			t.Fatal("a credited spend is in flight")
 		}
 		if voided, inFlight := void(); inFlight || len(voided) != 1 || voided[0] != waiting.IntentId {

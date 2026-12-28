@@ -2,8 +2,6 @@ package model
 
 import (
 	"math"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -285,27 +283,13 @@ func TestTemplateId(t *testing.T) {
 	connect.AssertEqual(t, false, ok)
 }
 
-// configRepoFile is a file of the config repo: URNETWORK_CONFIG_ROOT (a
-// worktree, say) or the checkout next to the server's.
-func configRepoFile(t *testing.T, rel string) []byte {
-	root := os.Getenv("URNETWORK_CONFIG_ROOT")
-	if root == "" {
-		root = filepath.Join("..", "..", "config")
-	}
-	data, err := os.ReadFile(filepath.Join(root, rel))
-	if err != nil {
-		t.Skipf("config repo not next to the server checkout: %s", err)
-	}
-	return data
-}
-
 // TestOnboardingRegistryFile parses the checked-in config/main/onboarding.yml
-// when the config repo sits next to the server checkout (or at
-// URNETWORK_CONFIG_ROOT), pinning what the program ships with. It holds before
-// and after the 2026-11 registry change (the launch experiments voided, the
-// restart drafted), so the two repos merge in either order.
+// of the config checkout (server.Testing_ConfigCheckoutFile), pinning what the
+// program ships with. It holds before and after the 2026-11 registry change (the
+// launch experiments voided, the restart drafted), so the two repos merge in
+// either order.
 func TestOnboardingRegistryFile(t *testing.T) {
-	data := configRepoFile(t, filepath.Join("main", "onboarding.yml"))
+	data := server.Testing_ConfigCheckoutFile(t, "main/onboarding.yml")
 	var y onboardingYaml
 	connect.AssertEqual(t, nil, yaml.Unmarshal(data, &y))
 	rawCount := len(y.Onboarding.Experiments)
@@ -343,6 +327,34 @@ func TestOnboardingRegistryFile(t *testing.T) {
 		connect.AssertEqual(t, 50.0, restart.Allocation["control"])
 		connect.AssertEqual(t, 50.0, restart.Allocation["holdout"])
 		connect.AssertEqual(t, true, 0 < restart.BaseRate)
+	}
+	// the trimmed sequence's test, when present (owner 2026-12-21): 50/50 on
+	// the sequence surface, decided on pro_start_d1_14d, with its decision
+	// rule written in the note before the start (G11) and the unsubscribe
+	// guardrail kept as the automatic pause
+	if trimmed := byId["email_sequence_4"]; trimmed != nil {
+		connect.AssertEqual(t, ExperimentSurfaceEmailSequence, trimmed.Surface)
+		connect.AssertEqual(t, 50.0, trimmed.Allocation["control"])
+		connect.AssertEqual(t, 50.0, trimmed.Allocation[ExperimentVariantHoldout])
+		connect.AssertEqual(t, "pro_start_d1_14d", trimmed.PrimaryMetric)
+		connect.AssertEqual(t, 0.005, trimmed.Guardrails["unsubscribe_rate"])
+		connect.AssertEqual(t, true, 0 < trimmed.BaseRate)
+		for _, rule := range []string{"21 days", "Clopper-Pearson", "0.50%", "below 1.0"} {
+			connect.AssertEqual(t, true, strings.Contains(trimmed.Note, rule))
+		}
+	}
+	// the desktop card form test, when present (owner 2026-12-21): 50/50 on
+	// its own surface, the pay sheet against hosted Checkout, with its
+	// decision rule written in the note before the start (G11)
+	if card := byId["desktop_card_checkout_1"]; card != nil {
+		connect.AssertEqual(t, ExperimentSurfacePurchaseDesktopCard, card.Surface)
+		connect.AssertEqual(t, 50.0, card.Allocation["control"])
+		connect.AssertEqual(t, 50.0, card.Allocation["hosted_checkout"])
+		connect.AssertEqual(t, "purchase_start_to_pro_1d", card.PrimaryMetric)
+		connect.AssertEqual(t, true, 0 < card.BaseRate)
+		for _, rule := range []string{"28 full UTC days", "24 hours", "31 days", "Newcombe", "6%", "kill rule"} {
+			connect.AssertEqual(t, true, strings.Contains(card.Note, rule))
+		}
 	}
 	// the program-wide holdout, when present: 90/10 on its own surface,
 	// read on the pre-registered metric, and never running beside the 50/50
@@ -390,16 +402,11 @@ func TestOnboardingRegistryFile(t *testing.T) {
 
 // TestReengagementConfigFile parses config/main/reengagement.yml, when there is
 // one: every highlight's dates parse, and the comeback offer keeps its
-// accepted shape.
+// accepted shape. The offer is 20% off the first month from 2026-12-22 (owner
+// 2026-12-21, growth guardrail G8 "Cap at 20%, welcome offer aside"; config
+// 83da210), 50% before, and its W test goes on as reengage_winback_2.
 func TestReengagementConfigFile(t *testing.T) {
-	root := os.Getenv("URNETWORK_CONFIG_ROOT")
-	if root == "" {
-		root = filepath.Join("..", "..", "config")
-	}
-	data, err := os.ReadFile(filepath.Join(root, "main", "reengagement.yml"))
-	if err != nil {
-		t.Skipf("no reengagement.yml in the config repo: %s", err)
-	}
+	data := server.Testing_ConfigCheckoutFile(t, "main/reengagement.yml")
 	var y reengagementYaml
 	connect.AssertEqual(t, nil, yaml.Unmarshal(data, &y))
 	rawHighlights := len(y.Reengagement.Highlights)
@@ -420,49 +427,84 @@ func TestReengagementConfigFile(t *testing.T) {
 		return
 	}
 	connect.AssertEqual(t, PlanMonthly, w.Plan)
-	connect.AssertEqual(t, 50, w.PercentOff)
+	connect.AssertEqual(t, 20, w.PercentOff)
 	connect.AssertEqual(t, 14, w.ValidityDays)
-	connect.AssertEqual(t, "winback_monthly_50", w.StripeCouponId)
+	// a coupon of its own for 20%: the server never edits a coupon, and codes
+	// already sent on winback_monthly_50 run out on their own
+	connect.AssertEqual(t, "winback_monthly_20", w.StripeCouponId)
 	// a store's handle may be empty (no offer on that store: Google Play's
 	// waits for a Play release whose app selects the offer only when the plan
-	// response carries it); a set one is the store's offer
+	// response carries it, and the App Store's for a 20% win-back offer in App
+	// Store Connect); a set one is the store's 20% offer, never the 50% one
 	if w.PlayOfferTag != "" {
-		connect.AssertEqual(t, "winback-monthly-50", w.PlayOfferTag)
+		connect.AssertEqual(t, "winback-monthly-20", w.PlayOfferTag)
 	}
 	if w.AppleOfferId != "" {
-		connect.AssertEqual(t, "winback_monthly_50", w.AppleOfferId)
+		connect.AssertEqual(t, "winback_monthly_20", w.AppleOfferId)
 	}
 	if w.AppleOfferUrl != "" {
+		// the link comes with its offer's identifier, is of the documented
+		// form, and is not the 50% offer's (Apple ID 6836386014)
+		connect.AssertEqual(t, true, w.AppleOfferId != "")
 		connect.AssertEqual(t, w.AppleOfferUrl, c.WinbackAppleOfferUrl())
+		connect.AssertEqual(t, false, w.AppleOfferUrl == AppleWinbackOfferUrlPrefix+"6836386014")
 	}
-	welcomePercentOff := 25
-	if data, err := os.ReadFile(filepath.Join(root, "main", "onboarding.yml")); err == nil {
-		var onboarding onboardingYaml
-		connect.AssertEqual(t, nil, yaml.Unmarshal(data, &onboarding))
-		welcomePercentOff = onboarding.Onboarding.Offer.PercentOff
-	}
-	if data, err := os.ReadFile(filepath.Join(root, "all", "pro.yml")); err == nil {
-		var pro proConfigYaml
-		connect.AssertEqual(t, nil, yaml.Unmarshal(data, &pro))
-		tiers := parseProPriceTiers(pro.Pro.PriceTiers)
-		connect.AssertEqual(t, true, 1 < len(tiers))
-		enabled := *c
-		enabled.WinbackOffer.Enabled = true
-		connect.AssertEqual(t, "", enabled.winbackOfferRefusal(welcomePercentOff, tiers))
-	}
-	// the W experiment: a holdout, and the mailed split offer against none
-	var winback *OnboardingExperiment
+	var onboarding onboardingYaml
+	connect.AssertEqual(t, nil, yaml.Unmarshal(server.Testing_ConfigCheckoutFile(t, "main/onboarding.yml"), &onboarding))
+	var pro proConfigYaml
+	connect.AssertEqual(t, nil, yaml.Unmarshal(server.Testing_ConfigCheckoutFile(t, "all/pro.yml"), &pro))
+	tiers := parseProPriceTiers(pro.Pro.PriceTiers)
+	connect.AssertEqual(t, true, 1 < len(tiers))
+	enabled := *c
+	enabled.WinbackOffer.Enabled = true
+	connect.AssertEqual(t, "", enabled.winbackOfferRefusal(onboarding.Onboarding.Offer.PercentOff, tiers))
+	// the W experiment: a holdout, and the mailed split offer against none.
+	// reengage_winback_1, whose offer arm was 50%, stops at 2026-12-22 and
+	// reengage_winback_2 goes on from then with the same arms and the 20%
+	// offer, so the two are read apart
+	winbacks := map[string]*OnboardingExperiment{}
 	for _, e := range c.Experiments {
 		if e.Surface == ExperimentSurfaceReengagementWinback {
-			winback = e
+			winbacks[e.Id] = e
 		}
 	}
-	if winback == nil {
+	if len(winbacks) == 0 {
 		t.Fatal("winback_offer is configured without the W experiment")
 	}
-	connect.AssertEqual(t, 20.0, winback.Allocation[ExperimentVariantHoldout])
-	connect.AssertEqual(t, winback.Allocation[reengagement.ArmControl], winback.Allocation[reengagement.ArmOffer])
-	connect.AssertEqual(t, 80.0, winback.Allocation[reengagement.ArmControl]+winback.Allocation[reengagement.ArmOffer])
+	for _, winback := range winbacks {
+		connect.AssertEqual(t, 20.0, winback.Allocation[ExperimentVariantHoldout])
+		connect.AssertEqual(t, winback.Allocation[reengagement.ArmControl], winback.Allocation[reengagement.ArmOffer])
+		connect.AssertEqual(t, 80.0, winback.Allocation[reengagement.ArmControl]+winback.Allocation[reengagement.ArmOffer])
+		connect.AssertEqual(t, "pro_restart_30d", winback.PrimaryMetric)
+	}
+	if winbacks["reengage_winback_1"] == nil || winbacks["reengage_winback_2"] == nil {
+		t.Fatalf("the W tests are %d, want reengage_winback_1 and its successor reengage_winback_2", len(winbacks))
+	}
+	connect.AssertEqual(t, "", winbacks["reengage_winback_2"].Stop)
+	// every W1 scan belongs to exactly one of them: the 50% test up to
+	// 2026-12-22 00:00 UTC, the 20% test from then on
+	for _, scan := range []struct {
+		at time.Time
+		id string
+	}{
+		{time.Date(2026, 12, 21, 23, 59, 0, 0, time.UTC), "reengage_winback_1"},
+		{time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC), "reengage_winback_2"},
+		{time.Date(2026, 12, 22, 2, 30, 0, 0, time.UTC), "reengage_winback_2"},
+		{time.Date(2027, 6, 1, 2, 30, 0, 0, time.UTC), "reengage_winback_2"},
+	} {
+		active := []string{}
+		for id, winback := range winbacks {
+			if winback.Active(scan.at) {
+				active = append(active, id)
+			}
+		}
+		connect.AssertEqual(t, []string{scan.id}, active)
+		a := c.AssignmentForSurface(server.NewId(), ExperimentSurfaceReengagementWinback, scan.at)
+		if a == nil {
+			t.Fatalf("no W test covers the scan at %s", scan.at)
+		}
+		connect.AssertEqual(t, scan.id, a.ExperimentId)
+	}
 }
 
 // Stream L stays 50/50 past 2026-12-02 (owner, 2026-11-15): the checked-in
@@ -471,7 +513,7 @@ func TestReengagementConfigFile(t *testing.T) {
 // that scan to reengage_lapsed_2's 80/20. A scan that no running test covers
 // would mail the whole stream, so a later one must still find the test.
 func TestReengagementLapsedTestStaysEvenPastDecember2(t *testing.T) {
-	data := configRepoFile(t, filepath.Join("main", "reengagement.yml"))
+	data := server.Testing_ConfigCheckoutFile(t, "main/reengagement.yml")
 	var y reengagementYaml
 	connect.AssertEqual(t, nil, yaml.Unmarshal(data, &y))
 	c := newReengagementConfig(&y.Reengagement)

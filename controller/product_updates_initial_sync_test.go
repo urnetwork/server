@@ -16,6 +16,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/task"
 )
 
@@ -341,6 +342,426 @@ func TestInitialProductUpdatesResumeWhereAnInterruptedRunStopped(t *testing.T) {
 			}
 			if network, login := productUpdatesMarkers(tb, ctx, user); !network || !login {
 				tb.Fatal("markers after the pass", user.userId, network, login)
+			}
+		}
+	})
+}
+
+// refuseTestContacts answers each address's add-contact as Brevo answers one it
+// takes no contact for, and counts how often each was asked.
+func refuseTestContacts(brevo *brevoInitialSyncFixture, emails ...string) (asked func(email string) int) {
+	var stateLock sync.Mutex
+	counts := map[string]int{}
+	brevo.hook = func(w http.ResponseWriter, listId int, email string) bool {
+		if listId != 0 || !slices.Contains(emails, email) {
+			return false
+		}
+		func() {
+			stateLock.Lock()
+			defer stateLock.Unlock()
+			counts[email] += 1
+		}()
+		writeBrevoFixtureJson(w, http.StatusBadRequest, BrevoContactResult{Code: "invalid_parameter"})
+		return true
+	}
+	return func(email string) int {
+		stateLock.Lock()
+		defer stateLock.Unlock()
+		return counts[email]
+	}
+}
+
+// Addresses Brevo takes no contact for hold up nobody behind them, however
+// many there are in a row: the pass reaches its end and the users after them are
+// on the lists. Each refused address is asked for once a pass and stays pending,
+// so it gets on the lists once Brevo takes it.
+func TestInitialProductUpdatesGoOnPastRefusedContacts(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(tb testing.TB) {
+		ctx := tb.Context()
+		useTestProductUpdatesLists(tb)
+		settings := testProductUpdatesInitialSyncSettings()
+		users := createSubscribedProductUpdatesUsers(ctx, "synthetic-refused", settings.MaxConsecutiveFailures+2)
+		refused, others := users[:settings.MaxConsecutiveFailures], users[settings.MaxConsecutiveFailures:]
+		emails := []string{}
+		for _, user := range refused {
+			emails = append(emails, user.email)
+		}
+		clock := newFakeProductUpdatesSyncClock()
+		brevo := newBrevoInitialSyncFixture(t, clock)
+		asked := refuseTestContacts(brevo, emails...)
+
+		synced, failed, left := 0, 0, 0
+		for _, run := range runProductUpdatesInitialSyncPass(tb, ctx, ProductUpdatesInitialSyncPass{}, settings, clock) {
+			synced += run.Synced
+			failed += run.Failed
+			left += run.Refused
+		}
+		if synced != len(others) || failed != 0 || left != len(refused) {
+			tb.Fatalf("the pass synced %d, failed %d and left out %d users, want %d, 0 and %d", synced, failed, left, len(others), len(refused))
+		}
+		for _, user := range others {
+			for _, listId := range []int{testNewNetworksListId, testNetworkUsersListId} {
+				if adds := brevo.adds(listId, user.email); adds != 1 {
+					tb.Fatalf("list %d got user %s %d times, want once", listId, user.userId, adds)
+				}
+			}
+			if network, login := productUpdatesMarkers(tb, ctx, user); !network || !login {
+				tb.Fatal("markers after the pass", user.userId, network, login)
+			}
+		}
+		for _, user := range refused {
+			if n := asked(user.email); n != 1 {
+				tb.Fatalf("a refused address was asked for %d times in the pass, want once", n)
+			}
+			if network, login := productUpdatesMarkers(tb, ctx, user); network || login {
+				tb.Fatal("a refused address was recorded as added", user.userId, network, login)
+			}
+		}
+
+		brevo.hook = nil
+		runProductUpdatesInitialSyncPass(tb, ctx, ProductUpdatesInitialSyncPass{}, settings, clock)
+		for _, user := range users {
+			for _, listId := range []int{testNewNetworksListId, testNetworkUsersListId} {
+				if adds := brevo.adds(listId, user.email); adds != 1 {
+					tb.Fatalf("list %d got user %s %d times once every address was taken, want once", listId, user.userId, adds)
+				}
+			}
+			if network, login := productUpdatesMarkers(tb, ctx, user); !network || !login {
+				tb.Fatal("markers once every address was taken", user.userId, network, login)
+			}
+		}
+	})
+}
+
+// Refused addresses stay pending, so a pass can hold nothing else. That is no
+// sign that Brevo refuses every address, however many they are: the first pass
+// only counts them, no later run fails for them, and a new sign-up behind them
+// gets on the lists.
+func TestInitialProductUpdatesAddASignUpBehindKnownRefusedContacts(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(tb testing.TB) {
+		ctx := tb.Context()
+		useTestProductUpdatesLists(tb)
+		settings := testProductUpdatesInitialSyncSettings()
+		settings.MaxConsecutiveFailures = 3
+		settings.MinRefusedShareAddresses = 4
+		settings.PassRestartInterval = 0
+		clock := newFakeProductUpdatesSyncClock()
+		brevo := newBrevoInitialSyncFixture(t, clock)
+		emails := []string{}
+		for _, user := range createSubscribedProductUpdatesUsers(ctx, "synthetic-known", settings.MinRefusedShareAddresses+2) {
+			emails = append(emails, user.email)
+		}
+		refuseTestContacts(brevo, emails...)
+
+		pass := ProductUpdatesInitialSyncPass{}
+		for i := range 3 {
+			runs := runProductUpdatesInitialSyncPass(tb, ctx, pass, settings, clock)
+			pass = runs[len(runs)-1].Pass
+			if pass.AfterUserId != nil || pass.KnownRefused == nil || *pass.KnownRefused != len(emails) {
+				tb.Fatalf("pass %d: the next one doesn't know the %d refused addresses: %+v", i, len(emails), pass)
+			}
+		}
+
+		user := createSubscribedProductUpdatesUsers(ctx, "synthetic-behind-known", 1)[0]
+		runProductUpdatesInitialSyncPass(tb, ctx, pass, settings, clock)
+		for _, listId := range []int{testNewNetworksListId, testNetworkUsersListId} {
+			if adds := brevo.adds(listId, user.email); adds != 1 {
+				tb.Fatalf("list %d got the new sign-up %d times, want once", listId, adds)
+			}
+		}
+	})
+}
+
+// Brevo starts to refuse every address while the sync runs from sign-up to
+// sign-up. Each run sees only a few of them, and the count over the pass still
+// fails one. What Brevo accepted is recorded, and the sync goes on by itself
+// once Brevo takes the addresses.
+func TestInitialProductUpdatesFailTheRunWhenMostContactsAreRefused(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(tb testing.TB) {
+		ctx := tb.Context()
+		useTestProductUpdatesLists(tb)
+		settings := testProductUpdatesInitialSyncSettings()
+		settings.MinRefusedShareAddresses = 6
+		clock := newFakeProductUpdatesSyncClock()
+		brevo := newBrevoInitialSyncFixture(t, clock)
+
+		// the first whole pass, with nobody pending: no refusal is known
+		settings.PassRestartInterval = 0
+		runs := runProductUpdatesInitialSyncPass(tb, ctx, ProductUpdatesInitialSyncPass{}, settings, clock)
+		pass := runs[len(runs)-1].Pass
+		settings.PassRestartInterval = time.Hour
+
+		accepted := createSubscribedProductUpdatesUsers(ctx, "synthetic-accepted", 2)
+		runs = runProductUpdatesInitialSyncPass(tb, ctx, pass, settings, clock)
+		pass = runs[len(runs)-1].Pass
+
+		refused := []*productUpdatesTestUser{}
+		emails := []string{}
+		for i := range 3 {
+			for _, user := range createSubscribedProductUpdatesUsers(ctx, fmt.Sprintf("synthetic-most-%d", i), 2) {
+				refused = append(refused, user)
+				emails = append(emails, user.email)
+			}
+			refuseTestContacts(brevo, emails...)
+			run, err := syncInitialProductUpdatesRun(ctx, pass, settings, clock)
+			// 2 accepted and 4 refused are enough to judge by, and most of them refused
+			if fails := i == 1 || i == 2; errors.Is(err, errProductUpdatesInitialSyncRefused) != fails || !fails && err != nil {
+				tb.Fatalf("%d refused after %d accepted: the run fails %t, want %t: %v", len(refused), len(accepted), err != nil, fails, err)
+			}
+			if err == nil {
+				pass = run.Pass
+			}
+		}
+		for _, user := range accepted {
+			if network, login := productUpdatesMarkers(tb, ctx, user); !network || !login {
+				tb.Fatal("an accepted address was not recorded", user.userId, network, login)
+			}
+		}
+
+		// a failed run saves no pass: the sync goes on from the one before it
+		brevo.hook = nil
+		runs = runProductUpdatesInitialSyncPass(tb, ctx, pass, settings, clock)
+		runProductUpdatesInitialSyncPass(tb, ctx, runs[len(runs)-1].Pass.restart(settings), settings, clock)
+		for _, user := range refused {
+			if network, login := productUpdatesMarkers(tb, ctx, user); !network || !login {
+				tb.Fatal("markers once every address was taken", user.userId, network, login)
+			}
+		}
+	})
+}
+
+// Runs the refusal rule with production's settings: a run every IdleRunDelay, a
+// pass that starts over every PassRestartInterval, and answers(run) new
+// addresses made and refused. A refused address is asked for again in every
+// later pass. Returns the time of the run that fails, or false when none does
+// in two days.
+func simulateInitialSyncRefusals(pass ProductUpdatesInitialSyncPass, refusedBefore int, answers func(at time.Duration) (made int, refused int)) (time.Duration, bool) {
+	settings := DefaultProductUpdatesInitialSyncSettings()
+	pending, asked := refusedBefore, 0
+	passStart := time.Duration(0)
+	for at := time.Duration(0); at < 48*time.Hour; at += settings.IdleRunDelay {
+		made, refused := answers(at)
+		pending += refused
+		if pass.mostRefused(made, pending-asked, settings) {
+			return at, true
+		}
+		pass.Made += made
+		pass.Refused += pending - asked
+		asked = pending
+		if settings.PassRestartInterval <= at-passStart {
+			pass = pass.restart(settings)
+			asked = 0
+			passStart = at + settings.IdleRunDelay
+		}
+	}
+	return 0, false
+}
+
+// Both sides of the limit, and how the count behaves over the runs of two days.
+func TestProductUpdatesInitialSyncMostRefused(t *testing.T) {
+	settings := DefaultProductUpdatesInitialSyncSettings()
+	least := settings.MinRefusedShareAddresses
+	half := least / 2
+	known := func(n int) *int { return &n }
+	for _, c := range []struct {
+		name    string
+		pass    ProductUpdatesInitialSyncPass
+		made    int
+		refused int
+		want    bool
+	}{
+		{name: "nothing known yet", refused: 10 * least},
+		{name: "too few addresses", pass: ProductUpdatesInitialSyncPass{KnownRefused: known(0)}, refused: least - 1},
+		{name: "as many as it takes, all refused", pass: ProductUpdatesInitialSyncPass{KnownRefused: known(0)}, refused: least, want: true},
+		{name: "half refused", pass: ProductUpdatesInitialSyncPass{KnownRefused: known(0)}, made: half, refused: half},
+		{name: "more than half refused", pass: ProductUpdatesInitialSyncPass{KnownRefused: known(0)}, made: half - 1, refused: half + 1, want: true},
+		{name: "all known", pass: ProductUpdatesInitialSyncPass{KnownRefused: known(2 * least)}, refused: 2 * least},
+		{name: "known and too few new", pass: ProductUpdatesInitialSyncPass{KnownRefused: known(2 * least)}, refused: 3*least - 1},
+		{name: "known and enough new", pass: ProductUpdatesInitialSyncPass{KnownRefused: known(2 * least)}, refused: 3 * least, want: true},
+		{name: "refused in earlier runs", pass: ProductUpdatesInitialSyncPass{Refused: least - 2, KnownRefused: known(0)}, refused: 2, want: true},
+		{name: "accepted in earlier runs", pass: ProductUpdatesInitialSyncPass{Made: least, KnownRefused: known(0)}, refused: least},
+	} {
+		if got := c.pass.mostRefused(c.made, c.refused, settings); got != c.want {
+			t.Errorf("%s: %d made and %d refused fail the run: %t, want %t", c.name, c.made, c.refused, got, c.want)
+		}
+	}
+	off := DefaultProductUpdatesInitialSyncSettings()
+	off.MinRefusedShareAddresses = 0
+	if (ProductUpdatesInitialSyncPass{KnownRefused: known(0)}).mostRefused(0, 1000, off) {
+		t.Error("the limit is off and failed a run")
+	}
+
+	const change = 5 * time.Hour
+	for _, perRun := range []int{2, 3, 8, 20, least - 1, least} {
+		at, failed := simulateInitialSyncRefusals(ProductUpdatesInitialSyncPass{KnownRefused: known(30)}, 30, func(at time.Duration) (int, int) {
+			if at < change {
+				return perRun, 0
+			}
+			return 0, perRun
+		})
+		if !failed || at < change || change+2*settings.PassRestartInterval < at {
+			t.Errorf("%d sign-ups a run, all refused from %s on: failed %t at %s", perRun, change, failed, at)
+		}
+	}
+	for _, c := range []struct {
+		name          string
+		pass          ProductUpdatesInitialSyncPass
+		refusedBefore int
+		made          int
+		refused       int
+	}{
+		{name: "only known ones", pass: ProductUpdatesInitialSyncPass{KnownRefused: known(6 * least)}, refusedBefore: 6 * least},
+		{name: "known ones and a sign-up a run", pass: ProductUpdatesInitialSyncPass{KnownRefused: known(6 * least)}, refusedBefore: 6 * least, made: 1},
+		{name: "one in ten refused", pass: ProductUpdatesInitialSyncPass{KnownRefused: known(10)}, refusedBefore: 10, made: 9, refused: 1},
+		{name: "the first pass finds many", refusedBefore: 6 * least, made: 1},
+	} {
+		if at, failed := simulateInitialSyncRefusals(c.pass, c.refusedBefore, func(time.Duration) (int, int) {
+			return c.made, c.refused
+		}); failed {
+			t.Errorf("%s: a run failed at %s", c.name, at)
+		}
+	}
+}
+
+// The pass state in the task's args as the workers before it wrote and as they
+// read it: a pass without the counts judges nothing until it was whole.
+func TestProductUpdatesInitialSyncPassArgs(t *testing.T) {
+	var before ProductUpdatesInitialSyncPass
+	if err := json.Unmarshal([]byte(`{"start_time":"2026-01-02T03:04:05Z"}`), &before); err != nil || before.KnownRefused != nil {
+		t.Fatal("args without the counts", before.KnownRefused, err)
+	}
+	none := 0
+	bytes, err := json.Marshal(ProductUpdatesInitialSyncPass{Made: 3, KnownRefused: &none})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var after ProductUpdatesInitialSyncPass
+	if err := json.Unmarshal(bytes, &after); err != nil || after.Made != 3 || after.KnownRefused == nil || *after.KnownRefused != 0 {
+		t.Fatalf("no known refusals became unknown: %s %+v %v", bytes, after, err)
+	}
+}
+
+// A run still ends when Brevo fails every user it could add, also with refused
+// addresses among them.
+func TestInitialProductUpdatesEndTheRunWhenEveryAddFails(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(tb testing.TB) {
+		ctx := tb.Context()
+		useTestProductUpdatesLists(tb)
+		settings := testProductUpdatesInitialSyncSettings()
+		settings.MaxConsecutiveFailures = 3
+		users := createSubscribedProductUpdatesUsers(ctx, "synthetic-unavailable", 8)
+		refused := map[string]bool{}
+		for i, user := range users {
+			refused[user.email] = i%2 == 0
+		}
+		clock := newFakeProductUpdatesSyncClock()
+		brevo := newBrevoInitialSyncFixture(t, clock)
+		brevo.hook = func(w http.ResponseWriter, listId int, email string) bool {
+			if refused[email] {
+				writeBrevoFixtureJson(w, http.StatusBadRequest, BrevoContactResult{Code: "invalid_parameter"})
+			} else {
+				writeBrevoFixtureJson(w, http.StatusServiceUnavailable, BrevoContactResult{Code: "synthetic_unavailable"})
+			}
+			return true
+		}
+
+		run, err := syncInitialProductUpdatesRun(ctx, ProductUpdatesInitialSyncPass{}, settings, clock)
+		if !errors.Is(err, errProductUpdatesInitialSyncFailing) {
+			tb.Fatal("the run did not end as failing:", err)
+		}
+		if run.PassDone || run.Failed != settings.MaxConsecutiveFailures {
+			tb.Fatalf("the run failed %d users, pass done %t, want an end after %d", run.Failed, run.PassDone, settings.MaxConsecutiveFailures)
+		}
+		for _, user := range users {
+			if strings.Contains(err.Error(), user.email) {
+				tb.Fatal("the run's error names an address")
+			}
+		}
+	})
+}
+
+// A user with two addresses, one of which Brevo takes no contact for, is on
+// the lists with the other one, through the initial sync and through the user's
+// own sync. The refused one stays pending in both, and gets on the lists once
+// Brevo takes it.
+func TestProductUpdatesSyncsAddTheAddressBesideARefusedOne(t *testing.T) {
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(tb testing.TB) {
+		ctx := tb.Context()
+		useTestProductUpdatesLists(tb)
+		for _, refusedFirst := range []bool{true, false} {
+			user := createSubscribedProductUpdatesUsers(ctx, fmt.Sprintf("synthetic-beside-%t", refusedFirst), 1)[0]
+			second := "beside-" + user.userId.String() + "@example.invalid"
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(
+					ctx,
+					`
+						INSERT INTO network_user_auth_sso (user_id, auth_type, user_auth, auth_jwt)
+						VALUES ($1, $2, $3, '')
+					`,
+					user.userId,
+					"google",
+					second,
+				))
+			})
+			// the provider's address is read before the password's
+			refusedEmail, otherEmail := user.email, second
+			if refusedFirst {
+				refusedEmail, otherEmail = second, user.email
+			}
+			clock := newFakeProductUpdatesSyncClock()
+			brevo := newBrevoInitialSyncFixture(t, clock)
+			asked := refuseTestContacts(brevo, refusedEmail)
+
+			settings := testProductUpdatesInitialSyncSettings()
+			for pass := range 2 {
+				runProductUpdatesInitialSyncPass(tb, ctx, ProductUpdatesInitialSyncPass{}, settings, clock)
+				// the network is unrecorded, so its list is asked for again each pass
+				if adds := brevo.adds(testNewNetworksListId, otherEmail); adds != pass+1 {
+					tb.Fatalf("refused first %t, pass %d: new networks got the other address %d times", refusedFirst, pass, adds)
+				}
+				if adds := brevo.adds(testNetworkUsersListId, otherEmail); adds != 1 {
+					tb.Fatalf("refused first %t, pass %d: product updates got the other address %d times, want once", refusedFirst, pass, adds)
+				}
+				if n := asked(refusedEmail); n != pass+1 {
+					tb.Fatalf("refused first %t, pass %d: the refused address was asked for %d times", refusedFirst, pass, n)
+				}
+				if network, _ := productUpdatesMarkers(tb, ctx, user); network {
+					tb.Fatalf("refused first %t, pass %d: the network was recorded without the refused address", refusedFirst, pass)
+				}
+			}
+
+			clientSession := session.NewLocalClientSession(ctx, "", nil)
+			defer clientSession.Cancel()
+			args := &SyncProductUpdatesForUserArgs{UserId: user.userId}
+			if _, err := SyncProductUpdatesForUser(args, clientSession); !isBrevoRefusedContact(err) {
+				tb.Fatalf("refused first %t: the user's sync gave the refused address up: %v", refusedFirst, err)
+			}
+			if adds := brevo.adds(testNetworkUsersListId, otherEmail); adds != 2 {
+				tb.Fatalf("refused first %t: the user's sync did not add the other address", refusedFirst)
+			}
+
+			brevo.hook = nil
+			runProductUpdatesInitialSyncPass(tb, ctx, ProductUpdatesInitialSyncPass{}, settings, clock)
+			for _, listId := range []int{testNewNetworksListId, testNetworkUsersListId} {
+				if adds := brevo.adds(listId, refusedEmail); adds != 1 {
+					tb.Fatalf("refused first %t: list %d got the address %d times once Brevo took it, want once", refusedFirst, listId, adds)
+				}
+			}
+			if network, _ := productUpdatesMarkers(tb, ctx, user); !network {
+				tb.Fatalf("refused first %t: the network was not recorded once Brevo took the address", refusedFirst)
+			}
+			if _, err := SyncProductUpdatesForUser(args, clientSession); err != nil {
+				tb.Fatalf("refused first %t: the user's sync failed once Brevo took the address: %s", refusedFirst, err)
 			}
 		}
 	})

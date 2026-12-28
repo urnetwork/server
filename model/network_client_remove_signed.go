@@ -12,8 +12,14 @@ package model
 //	signer     the caller's own sidecar: signer_id names the sidecar the caller's client is bound to, with no key_id,
 //	           and the signature verifies under that sidecar's identity key as api's sidecar_identity holds it
 //	caller     a client token of an untagged, non-ephemeral client of the network, active and bound to a sidecar of
-//	           the network whose identity is active: a daemon's own top-level client, or an app's, a child of its
-//	           device's client (D-CORE-4)
+//	           the network whose identity is active: top-level, as a browser's and ur's are, or the child of its
+//	           device's client, as every other app's is, but never the child of another sidecar's client. Never the
+//	           token of a client that a network hands out, or one that descends from it: any of an Embed network's, an
+//	           agent key's, an adopted device's (ClientCredentialRefusesAdmin), which could otherwise mint a sidecar,
+//	           bind it and remove the owner's devices. So on a network that ever had Embed no app removes one here,
+//	           and the person does it with their own sign-in (/network/remove-clients). One that came by an auth key
+//	           removes itself alone (caller_auth_key): whoever has the key has such a client before anybody let its
+//	           device in, which on Community api can't see
 //	network    one whose log is in a local store (NetworkLogLocal), a downgrade's grace included, since api's frozen
 //	           copy takes no revocation either; a network whose log is api's applies its revocations from that log
 //	           (config_log_effects.go) and refuses one here
@@ -21,12 +27,24 @@ package model
 //	           of the network (D-ACL-29), or each sidecar of the network that a MemberRevoke's member's devices are
 //	           bound to; each of the caller's own member, or any where the caller's member holds Owner, Admin or IT
 //	           admin in api's rows (ResolveNetworkSignIn)
+//	let in     in a Team, whoever removes what isn't their own member's signs on a device that the network let in, and a
+//	           presence key of it confirms where it has one, always for a browser (sidecar_let_in_model.go): our rows
+//	           alone say only which devices signed up, and a stolen sign-in can sign one up
 //	effect     a sidecar-kind removal of each subject sidecar in one transaction (removeConfigSidecarInTx): its bound
 //	           active clients deactivated with their descendants, then §7.10's chain, which turns its identity
 //	           revoked and owes its rev/ objects; then the removed clients' slots are freed, as remove-client's are
+//	parked     a compromise ends what the devices count for that the signer's log parks with it, in the same transaction,
+//	           where the caller's own device counts and its presence key confirmed, also when the device it removes is its
+//	           person's own: whoever has a stolen sign-in stops nobody's devices from counting
+//	sign-in    a removal that a person asked for ends the subject's sign-in for good, but for one that another device
+//	           lives on which the signer's log admits, whose ids the request brings (network_client_remove_sign_in.go)
 //	kept       the admin event alone, its request id derived from the statement's id (sidecar.StatementId), never
 //	           the statement: a retry of the same bytes, which the device sends until api answers, finds the event
 //	           and applies nothing twice
+//	restored   an event from after the backup that the database was restored from (sidecar.yml's restored_since) may
+//	           come from a newer dump than the one that holds the sessions' ends. So a removal with such an event is
+//	           judged as a new one and ends its sign-ins again, with no second event. The rows show which devices it
+//	           took out: those revoked since the backup
 //
 // A refusal answers in the 200's error object with its code, and the device drops the statement's record; a read that
 // fails answers 5xx, which the device asks again past (sidecar's sidecarRemoveAnswered). Pro and Team are unchanged: a
@@ -66,6 +84,8 @@ const (
 	RemoveClientSignedCodeNotLocal = "not_local"
 	// The caller is no active, untagged, non-ephemeral sidecar client of the network with an active identity.
 	RemoveClientSignedCodeCallerRefused = "caller_refused"
+	// The caller's client came by an auth key, and the subject is not its own sidecar.
+	RemoveClientSignedCodeCallerAuthKey = "caller_auth_key"
 	// The bytes are no Signed SidecarRevoke, MemberRevoke or AuthorityProposal carrying one, are not signed by the
 	// caller's sidecar, do not verify under its identity key, or name another network.
 	RemoveClientSignedCodeSignedInvalid = "signed_invalid"
@@ -75,6 +95,10 @@ const (
 	RemoveClientSignedCodeNoSubject = "no_subject"
 	// The subject is not of the caller's member, and the caller's member holds no Owner, Admin or IT admin role.
 	RemoveClientSignedCodeForbidden = "forbidden"
+	// The subject is not of the caller's member, and the network didn't let the caller's device in as far as api knows.
+	RemoveClientSignedCodeNotLetIn = "not_let_in"
+	// The subject is not of the caller's member, and no presence key of the caller's device confirmed the removal.
+	RemoveClientSignedCodePresence = "presence"
 )
 
 // The admin event of a signed removal, its actor the signer's sidecar and its target the subject sidecar or member.
@@ -108,12 +132,15 @@ type removeClientSignedCaller struct {
 	// The device's user and member, zero where its owner row has none.
 	ownerUserId server.Id
 	memberId    server.Id
+	// Its client came by an auth key (network_client_owner.auth_key_id).
+	authKey bool
 }
 
-// The caller's client as a signed removal takes it: an active, untagged and non-ephemeral client of the network, with
-// the current binding of an active sidecar. An app's is a child of its device's client, and the binding tells it from
-// a sidecar's window clients, which have none. The effect transaction holds the identity lock and share-locks both
-// client records until it commits.
+// The caller's client as a signed removal takes it: an active, untagged and non-ephemeral client of the network that no
+// sidecar's client minted, with the current binding of an active sidecar. An app's sidecar is the child of its device's
+// client (sidecar_client_count_model.go), so a child signs too, and the binding tells it from a sidecar's window
+// clients, which have none. The effect transaction holds the identity lock and share-locks both client records until it
+// commits.
 func readRemoveClientSignedCaller(ctx context.Context, query server.PgCanQuery, networkId server.Id, clientId server.Id, lockClient bool) (caller *removeClientSignedCaller) {
 	lock := ""
 	if lockClient {
@@ -127,15 +154,18 @@ func readRemoveClientSignedCaller(ctx context.Context, query server.PgCanQuery, 
 					sidecar_identity.identity_public_key,
 					sidecar_identity.identity_alg,
 					network_client_owner.owner_user_id,
-					network_client_owner.member_id
+					network_client_owner.member_id,
+					network_client_owner.auth_key_id IS NOT NULL
 				FROM network_client
 				INNER JOIN network_client_owner ON network_client_owner.client_id = network_client.client_id
 				INNER JOIN sidecar_identity_binding ON sidecar_identity_binding.client_id = network_client.client_id
 				INNER JOIN sidecar_identity ON sidecar_identity.sidecar_id = sidecar_identity_binding.sidecar_id
+				LEFT JOIN network_client_owner parent_owner ON parent_owner.client_id = network_client.source_client_id
 				WHERE
 					network_client.client_id = $1 AND
 					network_client.network_id = $2 AND
 					network_client.active AND
+					NOT COALESCE(parent_owner.strict_exp, false) AND
 					NOT network_client_owner.tagged AND
 					NOT network_client_owner.ephemeral AND
 					sidecar_identity.network_id = $2 AND
@@ -154,7 +184,7 @@ func readRemoveClientSignedCaller(ctx context.Context, query server.PgCanQuery, 
 		if result.Next() {
 			caller = &removeClientSignedCaller{}
 			var ownerUserId, memberId *server.Id
-			server.Raise(result.Scan(&caller.sidecarId, &caller.identityPublicKey, &caller.identityAlg, &ownerUserId, &memberId))
+			server.Raise(result.Scan(&caller.sidecarId, &caller.identityPublicKey, &caller.identityAlg, &ownerUserId, &memberId, &caller.authKey))
 			if ownerUserId != nil {
 				caller.ownerUserId = *ownerUserId
 			}
@@ -171,12 +201,31 @@ type removeClientSignedStatement struct {
 	// sidecar.StatementId of the Signed as received
 	statementId [sha256.Size]byte
 	signerId    server.Id
+	// as it was signed, and under what purpose
+	signed  *bridge.Signed
+	purpose string
 	// the outer statement's type: a revocation's own, or SIGNED_AUTHORITY_PROPOSAL
 	signedType bridge.SignedType
-	// a SidecarRevoke's subject
+	// a SidecarRevoke's subject, and why
 	sidecarId *server.Id
+	reason    bridge.SidecarRevokeReason
 	// a MemberRevoke's subject
 	memberId *server.Id
+}
+
+// The devices whose sign-ins end with the statement, of removedSidecarIds, whose sidecars it ends, and those the signer's
+// log admits with it, of admittedSidecarIds (network_client_remove_sign_in.go). A device that was taken out before and
+// is now said to have been used by somebody else loses its sign-in too.
+func (self *removeClientSignedStatement) signIns(removedSidecarIds []server.Id, admittedSidecarIds []server.Id) (sidecarIds []server.Id, admitted []server.Id) {
+	switch {
+	case self.sidecarId == nil:
+		return removedSidecarIds, admittedSidecarIds
+	case self.reason == bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_COMPROMISE:
+		return []server.Id{*self.sidecarId}, nil
+	case revokeReasonEndsSignIn(self.reason):
+		return removedSidecarIds, admittedSidecarIds
+	}
+	return nil, nil
 }
 
 // Whether header names networkId.
@@ -185,41 +234,41 @@ func removeClientSignedHeaderNames(header *bridge.StatementHeader, networkId ser
 	return err == nil && headerNetworkId == networkId
 }
 
-// The revocation a body of signedType holds, judged against the caller's network: its subject sidecar or member, or a
-// refusal's code and message. A SidecarRevoke for reason unpaired is refused.
-func parseRemoveClientSignedRevocation(signedType bridge.SignedType, body []byte, networkId server.Id) (sidecarId *server.Id, memberId *server.Id, code string, message string) {
+// The revocation a body of signedType holds, judged against the caller's network: its subject sidecar and why, or its
+// member, or a refusal's code and message. A SidecarRevoke for reason unpaired is refused.
+func parseRemoveClientSignedRevocation(signedType bridge.SignedType, body []byte, networkId server.Id) (sidecarId *server.Id, reason bridge.SidecarRevokeReason, memberId *server.Id, code string, message string) {
 	purpose, ok := sidecar.ConfigStatementPurpose(signedType)
 	if !ok || purpose != bridge.SignedPurposeAuthority {
-		return nil, nil, RemoveClientSignedCodeSignedInvalid, "The statement is no SidecarRevoke or MemberRevoke."
+		return nil, 0, nil, RemoveClientSignedCodeSignedInvalid, "The statement is no SidecarRevoke or MemberRevoke."
 	}
 	parsed, err := sidecar.ParseConfigStatement(purpose, signedType, body)
 	if err != nil {
-		return nil, nil, RemoveClientSignedCodeSignedInvalid, "The statement's body does not parse."
+		return nil, 0, nil, RemoveClientSignedCodeSignedInvalid, "The statement's body does not parse."
 	}
 	switch revocation := parsed.(type) {
 	case *bridge.SidecarRevoke:
 		if !removeClientSignedHeaderNames(revocation.GetHeader(), networkId) {
-			return nil, nil, RemoveClientSignedCodeSignedInvalid, "The statement names another network."
+			return nil, 0, nil, RemoveClientSignedCodeSignedInvalid, "The statement names another network."
 		}
 		if revocation.GetReason() == bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_UNPAIRED {
-			return nil, nil, RemoveClientSignedCodeUnpaired, "An unpairing leaves its device a client of the network."
+			return nil, 0, nil, RemoveClientSignedCodeUnpaired, "An unpairing leaves its device a client of the network."
 		}
 		subjectId, err := server.IdFromBytes(revocation.GetSidecarId())
 		if err != nil {
-			return nil, nil, RemoveClientSignedCodeSignedInvalid, "The statement names no sidecar."
+			return nil, 0, nil, RemoveClientSignedCodeSignedInvalid, "The statement names no sidecar."
 		}
-		return &subjectId, nil, "", ""
+		return &subjectId, revocation.GetReason(), nil, "", ""
 	case *bridge.MemberRevoke:
 		if !removeClientSignedHeaderNames(revocation.GetHeader(), networkId) {
-			return nil, nil, RemoveClientSignedCodeSignedInvalid, "The statement names another network."
+			return nil, 0, nil, RemoveClientSignedCodeSignedInvalid, "The statement names another network."
 		}
 		subjectId, err := server.IdFromBytes(revocation.GetMemberId())
 		if err != nil {
-			return nil, nil, RemoveClientSignedCodeSignedInvalid, "The statement names no member."
+			return nil, 0, nil, RemoveClientSignedCodeSignedInvalid, "The statement names no member."
 		}
-		return nil, &subjectId, "", ""
+		return nil, 0, &subjectId, "", ""
 	}
-	return nil, nil, RemoveClientSignedCodeSignedInvalid, "The statement is no SidecarRevoke or MemberRevoke."
+	return nil, 0, nil, RemoveClientSignedCodeSignedInvalid, "The statement is no SidecarRevoke or MemberRevoke."
 }
 
 // Parses and verifies signedBytes for caller in networkId: a Signed SidecarRevoke, MemberRevoke, or an
@@ -258,6 +307,8 @@ func verifyRemoveClientSigned(signedBytes []byte, networkId server.Id, caller *r
 	statement = &removeClientSignedStatement{
 		statementId: statementId,
 		signerId:    signerId,
+		signed:      signed,
+		purpose:     purpose,
 		signedType:  signedType,
 	}
 
@@ -280,30 +331,32 @@ func verifyRemoveClientSigned(signedBytes []byte, networkId server.Id, caller *r
 		}
 		revocationBody = proposal.GetStatement()
 	}
-	sidecarId, memberId, code, message := parseRemoveClientSignedRevocation(revocationType, revocationBody, networkId)
+	sidecarId, reason, memberId, code, message := parseRemoveClientSignedRevocation(revocationType, revocationBody, networkId)
 	if code != "" {
 		return nil, code, message
 	}
-	statement.sidecarId = sidecarId
+	statement.sidecarId, statement.reason = sidecarId, reason
 	statement.memberId = memberId
 	return statement, "", ""
 }
 
-// The member, if any, who owns the sidecar's current binding. The caller locks the identity against rebinds.
+// The member, if any, who owns the sidecar's current binding: its client's, or, where that is reaped, its app's own
+// client's. The caller locks the identity against rebinds.
 func readRemoveClientSignedSidecarMemberInTx(ctx context.Context, tx server.PgTx, networkId server.Id, sidecarId server.Id) (memberId *server.Id, found bool) {
 	err := tx.QueryRow(
 		ctx,
 		`
-			SELECT network_client_owner.member_id
+			SELECT COALESCE(network_client_owner.member_id, device_owner.member_id)
 			FROM sidecar_identity
 			LEFT JOIN LATERAL (
-				SELECT client_id
+				SELECT client_id, device_client_id
 				FROM sidecar_identity_binding
 				WHERE sidecar_id = sidecar_identity.sidecar_id
 				ORDER BY generation DESC
 				LIMIT 1
 			) current_binding ON true
 			LEFT JOIN network_client_owner ON network_client_owner.client_id = current_binding.client_id
+			LEFT JOIN network_client_owner device_owner ON device_owner.client_id = current_binding.device_client_id
 			WHERE sidecar_identity.sidecar_id = $1 AND sidecar_identity.network_id = $2
 		`,
 		sidecarId,
@@ -325,10 +378,11 @@ func readRemoveClientSignedMemberSidecarsInTx(ctx context.Context, tx server.PgT
 			SELECT sidecar_identity.sidecar_id
 			FROM sidecar_identity
 			INNER JOIN sidecar_identity_binding ON sidecar_identity_binding.sidecar_id = sidecar_identity.sidecar_id
-			INNER JOIN network_client_owner ON network_client_owner.client_id = sidecar_identity_binding.client_id
+			LEFT JOIN network_client_owner ON network_client_owner.client_id = sidecar_identity_binding.client_id
+			LEFT JOIN network_client_owner device_owner ON device_owner.client_id = sidecar_identity_binding.device_client_id
 			WHERE
 				sidecar_identity.network_id = $1 AND
-				network_client_owner.member_id = $2 AND
+				COALESCE(network_client_owner.member_id, device_owner.member_id) = $2 AND
 				($3::uuid[] IS NULL OR sidecar_identity.sidecar_id = ANY($3)) AND
 				sidecar_identity_binding.generation = (
 					SELECT MAX(current_binding.generation)
@@ -463,6 +517,46 @@ func readRemoveClientSignedActiveClientIdsInTx(ctx context.Context, tx server.Pg
 	return
 }
 
+// When the removal of requestId was carried out here, by its admin event, nil where it wasn't.
+func readRemoveClientSignedEventTimeInTx(ctx context.Context, tx server.PgTx, networkId server.Id, requestId server.Id) (eventTime *time.Time) {
+	server.Raise(tx.QueryRow(
+		ctx,
+		`
+			SELECT MAX(event_time)
+			FROM network_admin_event
+			WHERE network_id = $1 AND request_id = $2
+		`,
+		networkId,
+		requestId,
+	).Scan(&eventTime))
+	return
+}
+
+// Which of the network's sidecarIds were revoked at since or later.
+func readRemoveClientSignedRevokedSinceInTx(ctx context.Context, tx server.PgTx, networkId server.Id, sidecarIds []server.Id, since time.Time) (revokedSidecarIds []server.Id) {
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT sidecar_id
+			FROM sidecar_identity
+			WHERE network_id = $1 AND sidecar_id = ANY($2) AND status <> $3 AND $4 <= revoke_time
+			ORDER BY sidecar_id
+		`,
+		networkId,
+		sidecarIds,
+		SidecarIdentityStatusActive,
+		since.UTC(),
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			var sidecarId server.Id
+			server.Raise(result.Scan(&sidecarId))
+			revokedSidecarIds = append(revokedSidecarIds, sidecarId)
+		}
+	})
+	return
+}
+
 // POST /network/remove-client {signed}: see the file header. Called by RemoveNetworkClient for a request that carries
 // signed.
 func removeNetworkClientSigned(
@@ -477,6 +571,9 @@ func removeNetworkClientSigned(
 	callerClientId := clientSession.ByJwt.ClientId
 	if !server.SidecarMg1Linked() || callerClientId == nil {
 		return removeClientSignedRefusal(RemoveClientSignedCodeCallerRefused, "A signed removal is taken from a sidecar's own client."), nil
+	}
+	if ClientCredentialRefusesAdmin(ctx, clientSession.ByJwt) {
+		return removeClientSignedRefusal(RemoveClientSignedCodeCallerRefused, "A client that the network handed out removes no device of it."), nil
 	}
 	local, _, err := removeClientSignedLogLocal(ctx, networkId)
 	if err != nil {
@@ -497,6 +594,9 @@ func removeNetworkClientSigned(
 	if code != "" {
 		return removeClientSignedRefusal(code, message), nil
 	}
+	if caller.authKey && (statement.sidecarId == nil || *statement.sidecarId != caller.sidecarId) {
+		return removeClientSignedRefusal(RemoveClientSignedCodeCallerAuthKey, "A device that came by an auth key removes no other: remove it in an app or at ur.io."), nil
+	}
 
 	requestId := removeClientSignedRequestId(networkId, statement.statementId)
 	event := &AdminEvent{
@@ -512,19 +612,22 @@ func removeNetworkClientSigned(
 	removeCtx := withSessionFreePath(ctx, session.SessionFreePathRemoveClient)
 	var result *RemoveNetworkClientResult
 	var removedSidecarIds, removedClientIds []server.Id
+	var signIns *removedSignIns
 	applied := false
+	restoredSince := server.CurrentSidecarConfig().RestoredSince()
 	// Read committed, as remove-client. A retry sees the first commit after the statement lock, and each read
 	// after an identity lock sees any rebind that committed while the removal waited.
 	server.Tx(ctx, func(tx server.PgTx) {
 		result = &RemoveNetworkClientResult{}
-		removedSidecarIds, removedClientIds = nil, nil
+		removedSidecarIds, removedClientIds, signIns = nil, nil, nil
 		applied = false
 		server.RaisePgResult(tx.Exec(
 			ctx,
 			`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`,
 			"remove-client-signed:"+networkId.String()+":"+requestId.String(),
 		))
-		if configLogEffectAppliedInTx(ctx, tx, networkId, requestId) {
+		eventTime := readRemoveClientSignedEventTimeInTx(ctx, tx, networkId, requestId)
+		if eventTime != nil && !networkLogRemovalSinceBackup(eventTime.UnixMilli(), restoredSince) {
 			return
 		}
 		ownerId, found := lockRemoveClientSignedNetworkInTx(ctx, tx, networkId)
@@ -543,7 +646,7 @@ func removeNetworkClientSigned(
 		known, active := lockRemoveClientSignedIdentitiesInTx(ctx, tx, networkId, append(subjectSidecarIds, caller.sidecarId))
 		current := readRemoveClientSignedCaller(ctx, tx, networkId, *callerClientId, true)
 		if !slices.Contains(active, caller.sidecarId) || current == nil || current.sidecarId != caller.sidecarId || current.ownerUserId != caller.ownerUserId ||
-			current.memberId != caller.memberId || current.identityAlg != caller.identityAlg ||
+			current.memberId != caller.memberId || current.identityAlg != caller.identityAlg || current.authKey != caller.authKey ||
 			!bytes.Equal(current.identityPublicKey, caller.identityPublicKey) {
 			result = removeClientSignedRefusal(RemoveClientSignedCodeCallerRefused, "The caller's client is no longer current.")
 			return
@@ -578,26 +681,64 @@ func removeNetworkClientSigned(
 			result = removeClientSignedRefusal(RemoveClientSignedCodeForbidden, "The subject is not the caller's member's, and the caller's member is no Owner, Admin or IT admin.")
 			return
 		}
+		device, deviceUserId := getSidecarLetInDeviceInTx(ctx, tx, networkId, caller.sidecarId)
+		if !ownMember && ownerId == nil {
+			if device == nil || deviceUserId != caller.ownerUserId {
+				result = removeClientSignedRefusal(RemoveClientSignedCodeNotLetIn, "This team hasn't let this device in yet. Remove it on a device of yours that it did.")
+				return
+			}
+			if device.CheckPresence(statement.signed, statement.purpose, server.NowUtc()) != nil {
+				result = removeClientSignedRefusal(RemoveClientSignedCodePresence, "Your device didn't ask you to confirm this. Please try again.")
+				return
+			}
+		}
 		if 0 < len(removedSidecarIds) {
 			removedClientIds = readRemoveClientSignedActiveClientIdsInTx(ctx, tx, networkId, removedSidecarIds)
 		}
 		now := server.NowUtc()
+		signInSidecarIds := removedSidecarIds
+		if eventTime != nil {
+			signInSidecarIds = append(
+				slices.Clone(removedSidecarIds),
+				readRemoveClientSignedRevokedSinceInTx(ctx, tx, networkId, subjectSidecarIds, restoredSince.Add(-networkLogRemovalBackupMargin))...,
+			)
+		}
+		signedOutSidecarIds, admittedSidecarIds := statement.signIns(signInSidecarIds, removeClient.Admitted)
+		signIns = lockRemovedSignInsInTx(ctx, tx, &signInRemoval{
+			networkId:          networkId,
+			sidecarIds:         signedOutSidecarIds,
+			signerSidecarId:    &caller.sidecarId,
+			signerClientId:     callerClientId,
+			signerSessionId:    clientSession.ByJwt.SessionId,
+			admittedSidecarIds: admittedSidecarIds,
+		})
 		for _, sidecarId := range removedSidecarIds {
 			server.Raise(removeConfigSidecarInTx(removeCtx, tx, networkId, sidecarId, sidecar.RevocationReasonRemoved, now))
 		}
-		AddAdminEventInTx(ctx, tx, event)
+		if removeClient.Cascade != nil && device != nil && deviceUserId == caller.ownerUserId {
+			if compromisedId, at, err := device.VerifyCompromise(removeClient.Signed, nil, now); err == nil {
+				parkSidecarsInTx(ctx, tx, networkId, caller, role, server.Id(compromisedId), removeClient.Cascade, at, now)
+			}
+		}
+		signIns.endInTx(removeCtx, tx)
+		removedClientIds = append(removedClientIds, signIns.deviceClientIds...)
+		if eventTime == nil {
+			AddAdminEventInTx(ctx, tx, event)
+		}
 		applied = true
 	}, server.TxReadCommitted)
 
 	if applied {
 		glog.Infof(
-			"[nc]network %s: sidecar %s's signed %s removed %d sidecars and %d clients\n",
+			"[nc]network %s: sidecar %s's signed %s removed %d sidecars and %d clients and ended %d sign-ins\n",
 			networkId,
 			statement.signerId,
 			statement.signedType,
 			len(removedSidecarIds),
 			len(removedClientIds),
+			len(signIns.sessionIds),
 		)
+		signIns.enforce(ctx)
 		// the removal committed whatever this does: a failure leaves a slot to free when its registration expires
 		for _, clientId := range removedClientIds {
 			server.HandleError(func() {
@@ -613,18 +754,13 @@ func init() {
 }
 
 // Whether the reaped client's network keeps its log in a local store, read in the reap's transaction with no second
-// connection and no store read: the tier from the source of truth (loadNetworkTierWithConn), free being Community's,
-// and for a paid network whether api holds no head for it. An ephemeral client's enrollment waits for base 1 at api
-// unless the network's log is local (enrollNetworkClientWithSettings), and an adoption writes the head, so a paid
+// connection and no store read: whether the network keeps its own storage (networkKeepsOwnStorageWithQuery), and for a
+// hosted network whether api holds no head for it. An ephemeral client's enrollment waits for base 1 at api
+// unless the network's log is local (enrollNetworkClientWithSettings), and an adoption writes the head, so a hosted
 // network with an ephemeral client and no head is one whose log its upgrade has not yet adopted (NetworkLogLocal's
-// paid case), and one with a head keeps its log there once its own store took it over (networkLogLocalOf). Without MG2 the free tier alone answers. While the process does not know the switch, the answer is as if
-// it were on, for the caller to refuse on.
-func reapedNetworkLogLocalInTx(ctx context.Context, tx server.PgTx, networkId server.Id, settings *NetworkLogLocalSettings) bool {
-	if !settings.CommunityLocal && !settings.Unknown {
-		return false
-	}
-	_, tierEntitlement := loadNetworkTierWithConn(ctx, tx, networkId)
-	if tierEntitlement.tier == NetworkTierFree {
+// hosted case). Without MG2 the first alone answers.
+func reapedNetworkLogLocalInTx(ctx context.Context, tx server.PgTx, networkId server.Id) bool {
+	if networkKeepsOwnStorageWithQuery(ctx, tx, networkId) {
 		return true
 	}
 	if !server.SidecarMg2Linked() {
@@ -632,17 +768,15 @@ func reapedNetworkLogLocalInTx(ctx context.Context, tx server.PgTx, networkId se
 	}
 	head, err := getNetworkAclHeadInTx(ctx, tx, networkId)
 	server.Raise(err)
-	return head == nil || networkLogLocalOf(tierEntitlement.tier, loadNetworkStorageHostingWithQuery(ctx, tx, networkId))
+	return head == nil
 }
 
 // A reap's callback (reapEphemeralClientInTx), in its transaction after the client's deactivation: on a network whose
 // log is in a local store, a sidecar whose last live client was reaped is revoked with reason deactivated, as a
 // reap's tick and its effects revoke it on Pro and Team. Reaping uses read committed. The next query sees binds or
-// other reaps that committed while it waited for the identity lock. While the process does not know whether the network's
-// log is local, the reap that would revoke is undone and tried again at a later pass, so no sidecar is left standing.
+// other reaps that committed while it waited for the identity lock.
 func revokeReapedLocalSidecarInTx(ctx context.Context, tx server.PgTx, networkId server.Id, clientId server.Id) {
-	settings := GetNetworkLogLocalSettings()
-	if !server.SidecarMg1Linked() || !reapedNetworkLogLocalInTx(ctx, tx, networkId, settings) {
+	if !server.SidecarMg1Linked() || !reapedNetworkLogLocalInTx(ctx, tx, networkId) {
 		return
 	}
 	var sidecarId server.Id
@@ -687,9 +821,6 @@ func revokeReapedLocalSidecarInTx(ctx context.Context, tx server.PgTx, networkId
 	).Scan(&liveClient))
 	if liveClient {
 		return
-	}
-	if settings.Unknown {
-		server.Raise(ErrNetworkLogLocalUnknown)
 	}
 	server.Raise(removeConfigSidecarInTx(ctx, tx, networkId, sidecarId, sidecar.RevocationReasonDeactivated, server.NowUtc()))
 }

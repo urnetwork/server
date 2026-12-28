@@ -108,6 +108,9 @@ func TestMemberRemoveWaitsForAnAccountDeletionOfTheOtherOwner(t *testing.T) {
 		removals := &networkMemberRemovals{
 			now:         server.NowUtc,
 			requireTeam: model.RequireTeam,
+			adminSignatures: func(ctx context.Context, networkId server.Id) (*model.NetworkAdminSignatures, error) {
+				return nil, nil
+			},
 		}
 
 		// the holder keeps the first owner's user row, which its deletion
@@ -136,6 +139,7 @@ func TestMemberRemoveWaitsForAnAccountDeletionOfTheOtherOwner(t *testing.T) {
 			t.Fatal("the holder did not lock")
 		}
 
+		signed := signedRemoval(t, second.member.MemberId, second.teamSession)
 		var removal *model.RemoveNetworkResult
 		deleteDone := runLastOwnerRouteTest(func() error {
 			removal = model.RemoveNetworkWithStoreSnapshot(ctx, first.networkId, &first.userId, nil)
@@ -147,7 +151,7 @@ func TestMemberRemoveWaitsForAnAccountDeletionOfTheOtherOwner(t *testing.T) {
 		var removeDone <-chan error
 		if waitErr == nil {
 			removeDone = runLastOwnerRouteTest(func() error {
-				answer, removeErr = removals.remove(&RemoveNetworkMemberArgs{MemberId: second.member.MemberId}, second.teamSession)
+				answer, removeErr = removals.remove(signed, second.teamSession)
 				return nil
 			})
 			// the removal waits on the Owners the deletion holds

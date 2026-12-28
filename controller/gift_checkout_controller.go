@@ -53,7 +53,6 @@ import (
 	"github.com/urnetwork/server/session"
 
 	"github.com/stripe/stripe-go/v85"
-	stripecheckout "github.com/stripe/stripe-go/v85/checkout/session"
 )
 
 // The refusal codes of the gift purchase routes (§10.2), beside the shared
@@ -463,13 +462,12 @@ func giftCheckout(
 		return giftCheckoutError(errCode, errMessage), nil
 	}
 
-	stripe.Key = apiToken
 	params := giftStripeSessionParams(order, uiMode)
 	// a keyed request's run again under its key never makes a second payable
 	// session: Stripe answers the key with the first one, or refuses it for
 	// the second run's other order (provider_idempotency.go)
 	stripeSetIdempotencyKey(ctx, params, "checkout-session")
-	checkoutSession, err := stripecheckout.New(params)
+	checkoutSession, err := stripeClientForToken(apiToken).CheckoutSessions.New(params)
 	if err != nil {
 		glog.Errorf("[gift]could not create the stripe checkout session of gift order %s: %s\n", order.GiftOrderId, err)
 		return giftCheckoutError(PurchaseErrorCodeStartFailed, "Could not start checkout. Please try again."), nil

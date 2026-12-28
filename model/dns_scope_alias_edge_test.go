@@ -338,6 +338,8 @@ func testDnsEdgeBaseOne(t testing.TB, world *sidecartest.ConfigLogSuiteWorld, sc
 		HasDocument: true,
 		Atoms:       []*protocol.AclAtom{{Atom: atom, SidecarIds: [][]byte{world.OwnerSidecarId().Bytes()}}},
 		Rules:       rules,
+		// a verified network that shares programs has its * for their pages alone, whatever it publishes
+		ComputeRows: &protocol.AclComputeRows{ProgramsShare: protocol.ProgramsShareMode_PROGRAMS_SHARE_MODE_OFF},
 	})
 	body := marshal(rows)
 	digest := sha256.Sum256(body)
@@ -610,6 +612,57 @@ func TestDnsSetMailRecordsLeavesAWithheldScopeToTheSync(t *testing.T) {
 // either, * answering the name, until the verification's own refresh writes it at the zone alone (§12.7, owner
 // decision 630).
 func TestEnableMailWritesTheSystemPublishAndScopeMailAtOnce(t *testing.T) {
+	testDnsEnabledMail(t, func(t testing.TB, ctx context.Context, root string, networkId server.Id, apex string) {
+		view, healthy := testDnsEdgeView(t, ctx, root)
+		requireDnsEdgeAddresses(t, view, healthy, dnsEdgeSystemPublishHost+"."+apex, true)
+		if rows := testDnsMtaStsRows(t, ctx, root, networkId); len(rows) != 0 {
+			t.Fatalf("a network that is not verified holds _mta-sts %v", rows)
+		}
+		requireDnsViewAnswer(t, view, healthy, apex, dns.TypeMX, dns.RcodeSuccess, "10 mx."+apex)
+		requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+apex, dns.TypeTXT, dns.RcodeSuccess, `"v=spf1 -all"`)
+		engApex := "eng." + apex
+		requireDnsViewAnswer(t, view, healthy, engApex, dns.TypeMX, dns.RcodeSuccess, "10 mx."+engApex)
+		requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+engApex, dns.TypeTXT, dns.RcodeSuccess, `"v=spf1 -all"`)
+		requireDnsEdgeAddresses(t, view, healthy, "web."+engApex, false)
+
+		testDnsSetPasswordAuthVerified(t, ctx, testDnsNetworkAdminUserId(ctx, networkId), true)
+		if !UpdateNetworkVerified(ctx, networkId) {
+			t.Fatal("not verified with its sign-in verified again")
+		}
+		mtaSts := `"v=STSv1; id=` + testMailDnsPolicyId(t, ctx, root, apex) + `"`
+		if rows, want := testDnsMtaStsRows(t, ctx, root, networkId), (map[string]string{dnsMtaStsLabel + "." + apex: mtaSts}); !maps.Equal(rows, want) {
+			t.Fatalf("the verification wrote _mta-sts %v, want %v", rows, want)
+		}
+		view, healthy = testDnsEdgeView(t, ctx, root)
+		requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+apex, dns.TypeTXT, dns.RcodeSuccess, mtaSts)
+		requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+engApex, dns.TypeTXT, dns.RcodeSuccess, `"v=spf1 -all"`)
+	})
+}
+
+// POST /mail/disable's write takes both back at once: the scope refuses mail as the network does, and the system
+// publish's name is gone.
+func TestDisableMailTakesTheSystemPublishAndScopeMailBackAtOnce(t *testing.T) {
+	testDnsEnabledMail(t, func(t testing.TB, ctx context.Context, root string, networkId server.Id, apex string) {
+		engApex := "eng." + apex
+		view, healthy := testDnsEdgeView(t, ctx, root)
+		requireDnsEdgeAddresses(t, view, healthy, dnsEdgeSystemPublishHost+"."+apex, true)
+		requireDnsViewAnswer(t, view, healthy, engApex, dns.TypeMX, dns.RcodeSuccess, "10 mx."+engApex)
+
+		if disabled, err := DisableMail(testMailOwnerSession(t, ctx, networkId), root); err != nil || !disabled {
+			t.Fatalf("disable: %t, %v", disabled, err)
+		}
+		view, healthy = testDnsEdgeView(t, ctx, root)
+		requireDnsEdgeAddresses(t, view, healthy, dnsEdgeSystemPublishHost+"."+apex, false)
+		for _, name := range []string{apex, engApex, "web." + engApex} {
+			requireDnsViewAnswer(t, view, healthy, name, dns.TypeMX, dns.RcodeSuccess, "0 .")
+			requireDnsViewAnswer(t, view, healthy, name, dns.TypeTXT, dns.RcodeSuccess, `"v=spf1 -all"`)
+		}
+	})
+}
+
+// Runs run in a network of one Team scope, eng, that publishes nothing but the system publish and is not verified, once
+// its mail is on.
+func testDnsEnabledMail(t *testing.T, run func(t testing.TB, ctx context.Context, root string, networkId server.Id, apex string)) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
@@ -635,29 +688,7 @@ func TestEnableMailWritesTheSystemPublishAndScopeMailAtOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		apex := GetNetworkLabel(ctx, networkId, root) + "." + root
-		view, healthy := testDnsEdgeView(t, ctx, root)
-		requireDnsEdgeAddresses(t, view, healthy, dnsEdgeSystemPublishHost+"."+apex, true)
-		if rows := testDnsMtaStsRows(t, ctx, root, networkId); len(rows) != 0 {
-			t.Fatalf("a network that is not verified holds _mta-sts %v", rows)
-		}
-		requireDnsViewAnswer(t, view, healthy, apex, dns.TypeMX, dns.RcodeSuccess, "10 mx."+apex)
-		requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+apex, dns.TypeTXT, dns.RcodeSuccess, `"v=spf1 -all"`)
-		engApex := "eng." + apex
-		requireDnsViewAnswer(t, view, healthy, engApex, dns.TypeMX, dns.RcodeSuccess, "10 mx."+engApex)
-		requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+engApex, dns.TypeTXT, dns.RcodeSuccess, `"v=spf1 -all"`)
-		requireDnsEdgeAddresses(t, view, healthy, "web."+engApex, false)
-
-		testDnsSetPasswordAuthVerified(t, ctx, testDnsNetworkAdminUserId(ctx, networkId), true)
-		if !UpdateNetworkVerified(ctx, networkId) {
-			t.Fatal("not verified with its sign-in verified again")
-		}
-		mtaSts := `"v=STSv1; id=` + testMailDnsPolicyId(t, ctx, root, apex) + `"`
-		if rows, want := testDnsMtaStsRows(t, ctx, root, networkId), (map[string]string{dnsMtaStsLabel + "." + apex: mtaSts}); !maps.Equal(rows, want) {
-			t.Fatalf("the verification wrote _mta-sts %v, want %v", rows, want)
-		}
-		view, healthy = testDnsEdgeView(t, ctx, root)
-		requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+apex, dns.TypeTXT, dns.RcodeSuccess, mtaSts)
-		requireDnsViewAnswer(t, view, healthy, dnsMtaStsLabel+"."+engApex, dns.TypeTXT, dns.RcodeSuccess, `"v=spf1 -all"`)
+		run(t, ctx, root, networkId, apex)
 	})
 }
 

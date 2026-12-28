@@ -27,10 +27,10 @@ func historyIndexEvidenceTest(t *testing.T, kind string) *EvidenceEnvelope {
 	return envelope
 }
 
-// Exactly the client-key kinds, registrations of both schemas and
-// observations, leave the history index.
+// Exactly the client-key kinds, registrations of both schemas, observations,
+// absences and unserved statements, leave the history index.
 func TestEvidenceHistoryIndexExcludesOnlyClientKeyKinds(t *testing.T) {
-	for _, kind := range []string{ClientKeyRegistrationEvidenceKind, ClientKeyRegistrationV2EvidenceKind, ClientKeyObservationEvidenceKind} {
+	for _, kind := range []string{ClientKeyRegistrationEvidenceKind, ClientKeyRegistrationV2EvidenceKind, ClientKeyObservationEvidenceKind, ClientKeyAbsenceEvidenceKind, ClientKeyUnservedEvidenceKind} {
 		if EvidenceHistoryIndexed(kind) {
 			t.Fatalf("%s is still history indexed", kind)
 		}
@@ -42,7 +42,7 @@ func TestEvidenceHistoryIndexExcludesOnlyClientKeyKinds(t *testing.T) {
 	}
 	unindexed := EvidenceHistoryUnindexedKinds()
 	slices.Sort(unindexed)
-	if !slices.Equal(unindexed, []string{ClientKeyObservationEvidenceKind, ClientKeyRegistrationEvidenceKind, ClientKeyRegistrationV2EvidenceKind}) {
+	if !slices.Equal(unindexed, []string{ClientKeyAbsenceEvidenceKind, ClientKeyObservationEvidenceKind, ClientKeyRegistrationEvidenceKind, ClientKeyRegistrationV2EvidenceKind, ClientKeyUnservedEvidenceKind}) {
 		t.Fatalf("unindexed kinds = %v", unindexed)
 	}
 	unindexed[0] = "mutated"
@@ -52,9 +52,9 @@ func TestEvidenceHistoryIndexExcludesOnlyClientKeyKinds(t *testing.T) {
 }
 
 // One write and its readback, one verification read, and no history object
-// for either client-key kind; the receipt names no history key.
+// for any client-key kind; the receipt names no history key.
 func TestClientKeyEvidencePublishesOnlyItsContentKey(t *testing.T) {
-	for _, kind := range []string{ClientKeyRegistrationEvidenceKind, ClientKeyObservationEvidenceKind} {
+	for _, kind := range []string{ClientKeyRegistrationEvidenceKind, ClientKeyObservationEvidenceKind, ClientKeyAbsenceEvidenceKind, ClientKeyUnservedEvidenceKind} {
 		envelope := historyIndexEvidenceTest(t, kind)
 		prepared, err := PrepareEvidence(envelope)
 		if err != nil {

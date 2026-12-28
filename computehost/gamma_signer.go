@@ -2,7 +2,8 @@ package computehost
 
 // K_P's keys on the compute block (DESIGN-COMPUTE §10.5, D-GAMMA-1; QD-1636): the block's vault file
 // compute-gamma-signer.yml, which no other service mounts, read once at start into the signer that holds the rate,
-// policy, nonce and message bounds (computeservice.GammaHotkeySigner). Its form, one provider a direct call is paid at:
+// policy, nonce and message bounds (computeservice.GammaHotkeySigner), which gamma_signer_limits.go holds to
+// compute_gamma.yml's limits a call and a day. Its form, one provider a direct call is paid at:
 //
 //	providers:
 //	  engy: {scheme: sr25519, seed: "0x<64 hex>"}
@@ -35,6 +36,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/computesign"
+	"github.com/urnetwork/server/controller"
 )
 
 // Substrate's signing context, which every sr25519 signature of a hotkey is made under.
@@ -121,7 +123,13 @@ func NewGammaSigner(args *GammaSignerArgs) (*computeservice.GammaHotkeySigner, e
 	}
 	readConfig := args.Config
 	if readConfig == nil {
-		readConfig = func() (*computeservice.GammaTreasuryConfig, error) { return readGammaTreasuryConfig(settings.Treasury) }
+		readConfig = func() (*computeservice.GammaTreasuryConfig, error) {
+			config, err := controller.ReadComputeTreasuryConfig(settings.Treasury)
+			if config == nil && err == nil {
+				config = &computeservice.GammaTreasuryConfig{}
+			}
+			return config, err
+		}
 	}
 	config, err := readConfig()
 	if err != nil {
@@ -220,22 +228,6 @@ func (self *gammaSignerKey) signing() (computeservice.GammaAccountId, func(conte
 		}, nil
 	}
 	return refuse("scheme is neither sr25519 nor ed25519")
-}
-
-// This environment's compute_gamma.yml, empty where it has none.
-func readGammaTreasuryConfig(settings *computeservice.GammaTreasurySettings) (*computeservice.GammaTreasuryConfig, error) {
-	resource, err := server.Config.SimpleResource(computeservice.GammaTreasuryConfigFileName)
-	if errors.Is(err, server.ErrResourceNotFound) && !errors.Is(err, server.ErrResourceUnavailable) {
-		return &computeservice.GammaTreasuryConfig{}, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	data, err := resource.BytesE()
-	if err != nil {
-		return nil, err
-	}
-	return computeservice.ParseGammaTreasuryConfig(data, settings)
 }
 
 // The route taskworker has its lookups signed by (computesign), nil where the block's vault gives it no caller: the

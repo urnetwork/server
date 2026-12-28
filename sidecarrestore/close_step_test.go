@@ -29,10 +29,11 @@ func testCloseBlobs() *sidecartest.FakeBlobs {
 }
 
 // Places repoId on the store's first cluster and writes its repo/ there, active, as a re-seed's first calls leave it; with
-// underStatement, a Signed EvsReseed under reseed/<repo>/<ref> too.
-func testCloseReseedRepo(t testing.TB, ctx context.Context, blobs *sidecartest.FakeBlobs, networkId server.Id, repoId sidecar.Id, underStatement bool) {
+// underStatement, a Signed EvsReseed under reseed/<repo>/<ref> too. lostRefIds are the refs evs names there as back
+// without some of their content.
+func testCloseReseedRepo(t testing.TB, ctx context.Context, blobs *sidecartest.FakeBlobs, networkId server.Id, repoId sidecar.Id, underStatement bool, lostRefIds ...sidecar.Id) {
 	t.Helper()
-	testClosePlaceRepo(t, ctx, blobs, networkId, repoId, protocol.EvsRepoState_EVS_REPO_ACTIVE)
+	testClosePlaceRepo(t, ctx, blobs, networkId, repoId, protocol.EvsRepoState_EVS_REPO_ACTIVE, lostRefIds...)
 	if !underStatement {
 		return
 	}
@@ -45,8 +46,8 @@ func testCloseReseedRepo(t testing.TB, ctx context.Context, blobs *sidecartest.F
 	}
 }
 
-// Places repoId on the store's first cluster and writes its repo/ there in state.
-func testClosePlaceRepo(t testing.TB, ctx context.Context, blobs *sidecartest.FakeBlobs, networkId server.Id, repoId sidecar.Id, state protocol.EvsRepoState) {
+// Places repoId on the store's first cluster and writes its repo/ there in state, naming lostRefIds.
+func testClosePlaceRepo(t testing.TB, ctx context.Context, blobs *sidecartest.FakeBlobs, networkId server.Id, repoId sidecar.Id, state protocol.EvsRepoState, lostRefIds ...sidecar.Id) {
 	t.Helper()
 	first, err := blobs.FirstCluster()
 	if err != nil {
@@ -59,12 +60,18 @@ func testClosePlaceRepo(t testing.TB, ctx context.Context, blobs *sidecartest.Fa
 	if _, err := first.PutIfNoneMatch(ctx, sidecar.EvsPlaceKey(repoId), placement, nil); err != nil {
 		t.Fatal(err)
 	}
+	lostRefs := [][]byte{}
+	for _, refId := range lostRefIds {
+		lostRefs = append(lostRefs, refId.Bytes())
+	}
 	object, err := sidecar.MarshalEvsRepoObject(&protocol.EvsRepoObject{
 		RepoId:    repoId.Bytes(),
 		Kind:      protocol.RepoKind_REPO_KIND_GENERAL,
 		NetworkId: sidecar.Id(networkId).Bytes(),
 		State:     state,
-		Format:    sidecar.EvsRepoFormat1,
+		Format:    sidecar.EvsRepoFormat2,
+
+		LostRefIds: lostRefs,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -113,9 +120,13 @@ func TestCloseStepNamesWhatTheRestoreCouldNotBringBack(t *testing.T) {
 	blobs := testCloseBlobs()
 	networkId := server.NewId()
 	back, missing, underReseed, restorable, shreddedNow, shreddedOld := sidecar.NewId(), sidecar.NewId(), sidecar.NewId(), sidecar.NewId(), sidecar.NewId(), sidecar.NewId()
+	// one back without some content, and one that is that and under a statement too
+	contentLost, bothFound := sidecar.NewId(), sidecar.NewId()
 	testCloseLogEntry(t, ctx, blobs, networkId)
 	testCloseReseedRepo(t, ctx, blobs, networkId, back, false)
 	testCloseReseedRepo(t, ctx, blobs, networkId, underReseed, true)
+	testCloseReseedRepo(t, ctx, blobs, networkId, contentLost, false, sidecar.NewId())
+	testCloseReseedRepo(t, ctx, blobs, networkId, bothFound, true, sidecar.NewId(), sidecar.NewId())
 
 	incident := testSiteIncidentPastHardware(t)
 	reseedStart, err := reseedWindowStart(incident)
@@ -154,6 +165,8 @@ func TestCloseStepNamesWhatTheRestoreCouldNotBringBack(t *testing.T) {
 			testCloseRepoRow(back, time.Time{}, false),
 			testCloseRepoRow(missing, time.Time{}, false),
 			testCloseRepoRow(underReseed, time.Time{}, false),
+			testCloseRepoRow(contentLost, time.Time{}, false),
+			testCloseRepoRow(bothFound, time.Time{}, false),
 			testCloseRepoRow(restorable, now.Add(-2*24*time.Hour), false),
 			testCloseRepoRow(shreddedNow, now.Add(-time.Hour), true),
 			testCloseRepoRow(shreddedOld, now.Add(-8*24*time.Hour), false),
@@ -173,23 +186,34 @@ func TestCloseStepNamesWhatTheRestoreCouldNotBringBack(t *testing.T) {
 		connect.AssertEqual(t, row.Detail, "network "+networkId.String())
 	}
 	connect.AssertEqual(t, notReseeded, map[string]bool{missing.String(): true, restorable.String(): true})
-	under := incident.RowsOfKind(ListKindCloseUnderReseed)
-	connect.AssertEqual(t, len(under), 1)
-	connect.AssertEqual(t, under[0].RowId, underReseed.String())
-	// one event a repo named, in its network's chain, written once
-	connect.AssertEqual(t, len(events), 3)
+	named := func(kind string) map[string]bool {
+		repoIds := map[string]bool{}
+		for _, row := range incident.RowsOfKind(kind) {
+			repoIds[row.RowId] = true
+		}
+		return repoIds
+	}
+	connect.AssertEqual(t, len(incident.RowsOfKind(ListKindCloseUnderReseed)), 2)
+	connect.AssertEqual(t, named(ListKindCloseUnderReseed), map[string]bool{underReseed.String(): true, bothFound.String(): true})
+	connect.AssertEqual(t, len(incident.RowsOfKind(ListKindCloseContentLost)), 2)
+	connect.AssertEqual(t, named(ListKindCloseContentLost), map[string]bool{contentLost.String(): true, bothFound.String(): true})
+	// one event a finding, in its network's chain, written once
+	connect.AssertEqual(t, len(events), 6)
+	actions := map[string]int{}
 	for _, event := range events {
+		actions[event.Action] += 1
 		connect.AssertEqual(t, event.NetworkId, networkId)
 		connect.AssertEqual(t, event.ActorKind, model.AdminEventActorSystem)
 		connect.AssertEqual(t, event.TargetKind, closeAdminEventTargetRepo)
 		connect.AssertEqual(t, event.TargetId == nil, false)
 	}
+	connect.AssertEqual(t, actions, map[string]int{closeAdminEventActionNotReseeded: 2, closeAdminEventActionUnderReseed: 2, closeAdminEventActionContentLost: 2})
 	// the report says what it cannot name, never an erasure
 	report := []string{}
 	for _, row := range incident.RowsOfKind(ListKindCloseReport) {
 		report = append(report, row.Detail)
 	}
-	connect.AssertEqual(t, report, []string{closeReportEraseResidual, closeReportDropsNotRead})
+	connect.AssertEqual(t, report, []string{closeReportEraseResidual, closeReportDrops})
 	for _, row := range incident.Rows() {
 		connect.AssertEqual(t, strings.Contains(row.Detail, "erased "), false)
 	}

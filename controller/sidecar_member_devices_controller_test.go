@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
@@ -41,21 +42,33 @@ func readSidecarCoreForTest(t testing.TB, clientSession *session.ClientSession) 
 // An app's sidecar, the marked child of a new device client of root's, bound to new keys.
 func newBoundAppSidecarForTest(t testing.TB, ctx context.Context, root *session.ClientSession, label string) (*sidecarBindTestKeys, *session.ClientSession) {
 	t.Helper()
-	return newJoinedAppSidecarForTest(t, ctx, root, label, nil)
-}
-
-// newBoundAppSidecarForTest's sidecar, which joins its team by an invite when join is given.
-func newJoinedAppSidecarForTest(t testing.TB, ctx context.Context, root *session.ClientSession, label string, join *SidecarInviteJoinWire) (*sidecarBindTestKeys, *session.ClientSession) {
-	t.Helper()
 	device, deviceSession := mintAdminRefusedClaimClient(t, ctx, root, &model.AuthNetworkClientArgs{Description: label, DeviceSpec: "synthetic"})
 	_, childSession := mintAdminRefusedClaimClient(t, ctx, deviceSession, &model.AuthNetworkClientArgs{
 		SourceClientId: device.ClientId, Description: label + " sidecar", DeviceSpec: "synthetic", AdminRefused: true, StrictExp: true,
 	})
 	keys := newSidecarBindTestKeys(t)
-	if _, err := SidecarBind(&SidecarBindArgs{Binding: keys.bind(t, childSession, 1), InviteJoin: join}, childSession); err != nil {
+	if _, err := SidecarBind(&SidecarBindArgs{Binding: keys.bind(t, childSession, 1)}, childSession); err != nil {
 		t.Fatal(err)
 	}
 	return keys, childSession
+}
+
+// An invite to the team that the member inviterId made and the member acceptId accepted, nil for one still open.
+func newInviteForTest(t testing.TB, ctx context.Context, teamId server.Id, inviterId server.Id, acceptId *server.Id) server.Id {
+	t.Helper()
+	inviteId := server.NewId()
+	tokenSha256 := sha256.Sum256(inviteId.Bytes())
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				INSERT INTO network_invite (invite_id, network_id, token_sha256, email, role, expire_time, inviter_member_id, accept_member_id)
+				VALUES ($1, $2, $3, '', $4, $5, $6, $7)
+			`,
+			inviteId, teamId, tokenSha256[:], string(model.NetworkMemberRoleMember), server.NowUtc().Add(7*24*time.Hour), inviterId, acceptId,
+		))
+	})
+	return inviteId
 }
 
 // The admitted phone is told of the laptop at its binding and named it, once; the laptop, which the log does not
@@ -132,9 +145,11 @@ func testTeamSession(t testing.TB, ctx context.Context, personal *session.Client
 	return session.Testing_CreateClientSession(ctx, byJwt)
 }
 
-// A new member's first device, which joined by an invite, is named with that invite to the team's Owner and prompts
-// them, though each member lets in their own (self_admit on), and the Owner's device reads its join as it was posted. A
-// new member's device that joined by none is named to nobody else, and so is one of a member the log holds a device of.
+// A new member's first device, which asks to join by the invite they accepted, is named with that invite to the team's
+// Owner and prompts them, though each member lets in their own (self_admit on), again when the join is sent again, and
+// the Owner reads its join as it was posted. So is it to whoever made the invite while their role may invite. A new
+// member's device that asks by no invite, or by one its member did not accept, is named to nobody else, and so is one of
+// a member the log holds a device of.
 func TestSidecarSyncCoreNamesAnInviteesFirstDevice(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -170,52 +185,86 @@ func TestSidecarSyncCoreNamesAnInviteesFirstDevice(t *testing.T) {
 		}
 		inviteeSession := testTeamSession(t, ctx, inviteePersonal, teamId)
 
-		spareKeys, _ := newBoundAppSidecarForTest(t, ctx, inviteeSession, "spare")
+		spareKeys, spareSession := newBoundAppSidecarForTest(t, ctx, inviteeSession, "spare")
 		if core, _ := readSidecarCoreForTest(t, phoneSession); 0 < len(core.MemberDevices) {
-			t.Fatalf("a member's device that joined by no invite is named to the Owner: %+v", core.MemberDevices)
+			t.Fatalf("a member's device that asks by no invite is named to the Owner: %+v", core.MemberDevices)
 		}
-		join := &SidecarInviteJoinWire{InviteId: server.NewId(), Mac: bytes.Repeat([]byte{7}, sha256.Size)}
-		// one person's invite joins no other's device, and an ephemeral client joins by none
-		device, deviceSession := mintAdminRefusedClaimClient(t, ctx, inviteeSession, &model.AuthNetworkClientArgs{Description: "early", DeviceSpec: "synthetic"})
-		early, earlySession := mintAdminRefusedClaimClient(t, ctx, deviceSession, &model.AuthNetworkClientArgs{
-			SourceClientId: device.ClientId, Description: "early sidecar", DeviceSpec: "synthetic", AdminRefused: true, StrictExp: true,
+		_, inviterId, inviterPersonal := testSwitchPersonalNetwork(t, ctx, "invite-inviter")
+		var inviter *model.NetworkMember
+		server.Tx(ctx, func(tx server.PgTx) {
+			inviter, err = model.AddNetworkMemberInTx(ctx, tx, &model.AddNetworkMemberArgs{NetworkId: teamId, UserId: inviterId, Role: model.NetworkMemberRoleMember})
 		})
-		earlyKeys := newSidecarBindTestKeys(t)
-		refuseEarly := func(name string) {
-			t.Helper()
-			_, err := SidecarBind(&SidecarBindArgs{Binding: earlyKeys.bind(t, earlySession, 1), InviteJoin: join}, earlySession)
-			if status, code := sidecarRefusalCode(err); status != 400 || code != "binding_invalid" {
-				t.Errorf("%s: %v", name, err)
+		if err != nil {
+			t.Fatal(err)
+		}
+		computerKeys, computerSession := newBoundAppSidecarForTest(t, ctx, testTeamSession(t, ctx, inviterPersonal, teamId), "computer")
+
+		mac := bytes.Repeat([]byte{7}, sha256.Size)
+		join := func(inviteId server.Id, keys *sidecarBindTestKeys, deviceSession *session.ClientSession) error {
+			_, err := NetworkMemberInviteJoin(&model.NetworkMemberInviteJoinArgs{InviteId: inviteId, SidecarId: keys.sidecarId, Mac: mac}, deviceSession)
+			return err
+		}
+		inviteId := newInviteForTest(t, ctx, teamId, inviter.MemberId, &member.MemberId)
+		// one person's invite joins no other's device, and an ephemeral client joins by none
+		for name, foreignId := range map[string]server.Id{
+			"an invite nobody made":    server.NewId(),
+			"an invite still open":     newInviteForTest(t, ctx, teamId, *created.MemberId, nil),
+			"an invite another took":   newInviteForTest(t, ctx, teamId, *created.MemberId, &inviter.MemberId),
+			"another network's invite": newInviteForTest(t, ctx, server.NewId(), *created.MemberId, &member.MemberId),
+		} {
+			if err := join(foreignId, spareKeys, spareSession); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if core, _ := readSidecarCoreForTest(t, phoneSession); 0 < len(core.MemberDevices) {
+				t.Errorf("%s is named to the Owner: %+v", name, core.MemberDevices)
 			}
 		}
-		refuseEarly("an invite its member did not accept")
 		server.Tx(ctx, func(tx server.PgTx) {
-			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_member SET invite_id = $2 WHERE member_id = $1`, member.MemberId, join.InviteId))
-			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_client_owner SET ephemeral = true WHERE client_id = $1`, *early.ClientId))
+			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_invite_join WHERE sidecar_id = $1`, spareKeys.sidecarId))
 		})
-		refuseEarly("an ephemeral client's join")
+		laptopKeys, laptopSession := newBoundAppSidecarForTest(t, ctx, inviteeSession, "laptop")
+		setEphemeral := func(ephemeral bool) {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE network_client_owner SET ephemeral = $2 WHERE client_id = $1`, *laptopSession.ByJwt.ClientId, ephemeral))
+			})
+		}
+		setEphemeral(true)
+		if err := join(inviteId, laptopKeys, laptopSession); err == nil || !strings.HasPrefix(err.Error(), "403 ") {
+			t.Errorf("an ephemeral client's join: %v", err)
+		}
+		setEphemeral(false)
 		if core, _ := readSidecarCoreForTest(t, phoneSession); 0 < len(core.MemberDevices) {
 			t.Fatalf("a refused join is named to the Owner: %+v", core.MemberDevices)
 		}
-		before := uint64(server.NowUtc().UnixMicro())
-		laptopKeys, _ := newJoinedAppSidecarForTest(t, ctx, inviteeSession, "laptop", join)
-		core, version := readSidecarCoreForTest(t, phoneSession)
-		if len(core.MemberDevices) != 1 || core.MemberDevices[0].SidecarId != laptopKeys.sidecarId ||
-			core.MemberDevices[0].MemberId != member.MemberId || core.MemberDevices[0].InviteId == nil || *core.MemberDevices[0].InviteId != join.InviteId {
-			t.Fatalf("the Owner's phone is named %+v, not the invitee's laptop", core.MemberDevices)
+
+		requireNamed := func(name string, clientSession *session.ClientSession) (version uint64) {
+			t.Helper()
+			core, version := readSidecarCoreForTest(t, clientSession)
+			if len(core.MemberDevices) != 1 || core.MemberDevices[0].SidecarId != laptopKeys.sidecarId ||
+				core.MemberDevices[0].MemberId != member.MemberId || core.MemberDevices[0].InviteId == nil || *core.MemberDevices[0].InviteId != inviteId {
+				t.Fatalf("%s is named %+v, not the invitee's laptop", name, core.MemberDevices)
+			}
+			return version
 		}
-		if _, again := readSidecarCoreForTest(t, phoneSession); version < before || again != version {
-			t.Errorf("the laptop's join prompted no core hint: %d then %d, bound after %d", version, again, before)
+		// the second post is one sent again after a lost answer
+		last := uint64(0)
+		for _, name := range []string{"the join", "the join sent again"} {
+			before := uint64(server.NowUtc().UnixMicro())
+			if err := join(inviteId, laptopKeys, laptopSession); err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			version := requireNamed("the Owner's phone", phoneSession)
+			if _, again := readSidecarCoreForTest(t, phoneSession); version < before || again != version || version <= last {
+				t.Errorf("%s prompted no core hint: %d then %d, posted after %d", name, version, again, before)
+			}
+			last = version
 		}
-		identity, err := GetSidecarIdentity(&GetSidecarIdentityArgs{SidecarId: &laptopKeys.sidecarId}, phoneSession)
-		if err != nil || identity.InviteJoin == nil || identity.InviteJoin.InviteId != join.InviteId || !bytes.Equal(identity.InviteJoin.Mac, join.Mac) {
-			t.Fatalf("the laptop's join as the Owner's phone reads it: %+v %v", identity, err)
-		}
-		if identity, err := GetSidecarIdentity(&GetSidecarIdentityArgs{SidecarId: &spareKeys.sidecarId}, phoneSession); err != nil || identity.InviteJoin != nil {
-			t.Fatalf("a device that joined by no invite: %+v %v", identity, err)
+		joins, err := model.GetNetworkMemberInviteJoins(&model.GetNetworkMemberInviteJoinsArgs{}, testTeamSession(t, ctx, ownerPersonal, teamId))
+		if err != nil || len(joins.UnverifiedJoins) != 1 || joins.UnverifiedJoins[0].SidecarId != laptopKeys.sidecarId ||
+			joins.UnverifiedJoins[0].InviteId != inviteId || !bytes.Equal(joins.UnverifiedJoins[0].Mac, mac) {
+			t.Fatalf("the laptop's join as the Owner reads it: %+v %v", joins, err)
 		}
 
-		// the member's spare is let in first, so the laptop is the member's own to let in
 		post := func(signedType bridge.SignedType, signed []byte) {
 			t.Helper()
 			posted, err := NetworkConfigDelta(&NetworkConfigDeltaArgs{Signed: signed}, phoneSession)
@@ -224,6 +273,36 @@ func TestSidecarSyncCoreNamesAnInviteesFirstDevice(t *testing.T) {
 			}
 			world.SetTip(&bridge.AuthPin{Version: posted.N, Chain: posted.Chain})
 		}
+
+		// the inviter's own computer, once the log admits it, is named the laptop while they may invite, and prompted
+		post(bridge.SignedType_SIGNED_MEMBER_ADMIT, world.SignAsOwner(bridge.SignedType_SIGNED_MEMBER_ADMIT, &protocol.MemberAdmit{
+			Header: world.Header(), MemberId: sidecar.Id(inviter.MemberId).Bytes(), Role: bridge.MemberRole_MEMBER_ROLE_MEMBER,
+		}))
+		post(bridge.SignedType_SIGNED_SIDECAR_ADMIT, world.SignAsOwner(bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
+			Header:            world.Header(),
+			NetworkId:         sidecar.Id(teamId).Bytes(),
+			SidecarId:         sidecar.Id(computerKeys.sidecarId).Bytes(),
+			IdentityPublicKey: computerKeys.identityPublicKey(t),
+			IdentityAlg:       "mldsa65-ed25519",
+			MemberId:          sidecar.Id(inviter.MemberId).Bytes(),
+		}))
+		if core, _ := readSidecarCoreForTest(t, computerSession); 0 < len(core.MemberDevices) {
+			t.Errorf("a member who may not invite is named %+v", core.MemberDevices)
+		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_member SET rights = $2 WHERE member_id = $1`,
+				inviter.MemberId, int64(sidecar.MemberRightRead|sidecar.MemberRightPeople)))
+		})
+		before := uint64(server.NowUtc().UnixMicro())
+		if err := join(inviteId, laptopKeys, laptopSession); err != nil {
+			t.Fatal(err)
+		}
+		version := requireNamed("the inviter's computer", computerSession)
+		if _, again := readSidecarCoreForTest(t, computerSession); version < before || again != version {
+			t.Errorf("the join prompted no core hint at the inviter's: %d then %d, posted after %d", version, again, before)
+		}
+
+		// the member's spare is let in first, so the laptop is the member's own to let in
 		post(bridge.SignedType_SIGNED_MEMBER_ADMIT, world.SignAsOwner(bridge.SignedType_SIGNED_MEMBER_ADMIT, &protocol.MemberAdmit{
 			Header: world.Header(), MemberId: sidecar.Id(member.MemberId).Bytes(), Role: bridge.MemberRole_MEMBER_ROLE_MEMBER,
 		}))
@@ -241,8 +320,8 @@ func TestSidecarSyncCoreNamesAnInviteesFirstDevice(t *testing.T) {
 	})
 }
 
-// A join is refused from a person's own network and with a MAC of another length, and binds nothing.
-func TestSidecarBindRefusesAJoinThatIsNoMembers(t *testing.T) {
+// A join is refused from a person's own network and with a MAC of another length, and the binding stands as it was.
+func TestAJoinThatIsNoMembersIsRefused(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		clientSession, _ := newSidecarBindTestClient(t, ctx, "bind-join-personal")
@@ -251,22 +330,26 @@ func TestSidecarBindRefusesAJoinThatIsNoMembers(t *testing.T) {
 		memberJwt.MemberId = &memberId
 		memberSession := session.Testing_CreateClientSession(ctx, &memberJwt)
 		keys := newSidecarBindTestKeys(t)
+		binding := keys.bind(t, clientSession, 1)
+		if _, err := SidecarBind(&SidecarBindArgs{Binding: binding}, clientSession); err != nil {
+			t.Fatal(err)
+		}
 		for name, refused := range map[string]struct {
 			session *session.ClientSession
 			mac     []byte
+			status  string
 		}{
-			"a personal network's": {session: clientSession, mac: bytes.Repeat([]byte{7}, sha256.Size)},
-			"a short MAC":          {session: memberSession, mac: bytes.Repeat([]byte{7}, sha256.Size-1)},
+			"a personal network's":  {session: clientSession, mac: bytes.Repeat([]byte{7}, sha256.Size), status: "403 "},
+			"one of no such member": {session: memberSession, mac: bytes.Repeat([]byte{7}, sha256.Size), status: "403 "},
+			"a short MAC":           {session: memberSession, mac: bytes.Repeat([]byte{7}, sha256.Size-1), status: "400 "},
 		} {
-			_, err := SidecarBind(&SidecarBindArgs{
-				Binding: keys.bind(t, refused.session, 1), InviteJoin: &SidecarInviteJoinWire{InviteId: server.NewId(), Mac: refused.mac},
-			}, refused.session)
-			if status, code := sidecarRefusalCode(err); status != 400 || code != "binding_invalid" {
-				t.Errorf("%s: %v", name, err)
+			_, err := NetworkMemberInviteJoin(&model.NetworkMemberInviteJoinArgs{InviteId: server.NewId(), SidecarId: keys.sidecarId, Mac: refused.mac}, refused.session)
+			if err == nil || !strings.HasPrefix(err.Error(), refused.status) {
+				t.Errorf("%s: %v, want %s", name, err, refused.status)
 			}
 		}
-		if _, err := SidecarBind(&SidecarBindArgs{Binding: keys.bind(t, clientSession, 1)}, clientSession); err != nil {
-			t.Fatalf("the client was bound by a refused join: %v", err)
+		if bound, err := SidecarBind(&SidecarBindArgs{Binding: binding}, clientSession); err != nil || bound.Generation != 1 {
+			t.Fatalf("the binding after the refused joins: %+v %v", bound, err)
 		}
 	})
 }

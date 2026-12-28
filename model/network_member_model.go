@@ -16,7 +16,9 @@ package model
 //
 // Roles are §7.5's seven. They are signed in the config repo (AdminSet for the
 // first four, MemberAdmit for the rest) and the server mirrors them from verified
-// log entries, never from a request (TEAM-M6-03). The one role set from a request
+// log entries, never from a request (TEAM-M6-03), and so the rights that the
+// team's own roles give a member (network_member_role_model.go). No request sets
+// a right. The one role set from a request
 // is the first Owner, which POST /network/team-create writes as it converts the
 // network, whose config repo already holds that member as its genesis's Owner
 // (network_team_model.go).
@@ -35,6 +37,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/urnetwork/glog"
+	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 
 	"github.com/urnetwork/server"
@@ -132,12 +136,23 @@ type NetworkMember struct {
 	// the member's sign-in email, nil when the user has none
 	Email *string
 	Role  NetworkMemberRole
-	// §7.6's JIT state: an IdP login made the row and no admin device has
-	// admitted the member yet, so it reaches nothing
+	// what the team's own roles let the member do beside their role, as
+	// mirrored; none for a member who has just joined
+	Rights sidecar.MemberRights
+	// the member reaches nothing yet: an IdP login made the row and no admin
+	// device has admitted the member (§7.6's JIT state), or WaitingForSeat
 	Pending bool
+	// the member joined while every paid seat was taken, and waits for one
+	// (team_seat_model.go)
+	WaitingForSeat bool
 	// §7.6: without SCIM, the member's access ends here unless the IdP signs
 	// it in again; nil when no IdP bounds it
 	ReauthDeadline *time.Time
+}
+
+// What the member may do in the team, once it is not Pending.
+func (self *NetworkMember) Access() NetworkMemberAccess {
+	return NetworkMemberAccess{Role: self.Role, Rights: self.Rights}
 }
 
 // Refused: the user already holds a membership in the network.
@@ -226,39 +241,15 @@ func AddNetworkMemberInTx(ctx context.Context, tx server.PgTx, args *AddNetworkM
 	return member, nil
 }
 
-// Admits, in the caller's transaction, the membership a first IdP sign-in left
-// pending (§7.6): the invite an admin device issued to the IdP-verified email is
-// what it waited for. The membership keeps its member_id and its
-// reauth_deadline, and email is the invite's. seated false leaves it pending
-// for want of a seat (team_seat_model.go). Nil when the user holds no pending
-// membership of the network.
-func admitPendingNetworkMemberInTx(ctx context.Context, tx server.PgTx, networkId server.Id, userId server.Id, email string, seated bool) (member *NetworkMember) {
-	result, err := tx.Query(
-		ctx,
-		`
-			UPDATE network_member SET pending = NOT $4::bool, email = $3
-			WHERE network_id = $1 AND user_id = $2 AND pending
-			RETURNING `+networkMemberColumns,
-		networkId,
-		userId,
-		email,
-		seated,
-	)
-	server.WithPgResult(result, err, func() {
-		if result.Next() {
-			member = scanNetworkMember(result)
-		}
-	})
-	return
-}
-
 const networkMemberColumns = `
 	member_id,
 	network_id,
 	user_id,
 	email,
 	role,
+	rights,
 	pending,
+	seat_wait_time IS NOT NULL,
 	reauth_deadline
 `
 
@@ -272,7 +263,9 @@ func scanNetworkMember(result server.PgResult) *NetworkMember {
 		&member.UserId,
 		&member.Email,
 		&role,
+		&member.Rights,
 		&member.Pending,
+		&member.WaitingForSeat,
 		&member.ReauthDeadline,
 	))
 	member.Role = NetworkMemberRole(role)
@@ -324,6 +317,29 @@ func GetNetworkMemberOfUser(ctx context.Context, networkId server.Id, userId ser
 		member = getNetworkMemberOfUserWithQuery(ctx, conn, networkId, userId)
 	})
 	return
+}
+
+// Every membership of the team, pending ones too, in member_id order. None
+// for a network that is no team, or in a binary that does not link MG6.
+func ListNetworkMembers(ctx context.Context, networkId server.Id) []*NetworkMember {
+	members := []*NetworkMember{}
+	if !server.SidecarMg6Linked() {
+		return members
+	}
+	server.Db(ctx, func(conn server.PgConn) {
+		members = members[:0]
+		result, err := conn.Query(
+			ctx,
+			`SELECT `+networkMemberColumns+` FROM network_member WHERE network_id = $1 ORDER BY member_id`,
+			networkId,
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				members = append(members, scanNetworkMember(result))
+			}
+		})
+	})
+	return members
 }
 
 // GetNetworkMemberOfUser in the caller's transaction.
@@ -405,7 +421,6 @@ func removeNetworkMembershipsOfUserInTx(ctx context.Context, tx server.PgTx, use
 	})
 	for _, member := range members {
 		now := server.NowUtc()
-		copyHeldMemberKeysInTx(ctx, tx, member, now)
 		event := &AdminEvent{
 			NetworkId:  member.NetworkId,
 			ActorKind:  AdminEventActorUser,
@@ -435,24 +450,39 @@ type GetNetworkMembersArgs struct {
 }
 
 // A member as GET /network/members shows it: §2.8 api-3's user, email and role,
-// with the JIT state and the reauthentication deadline.
+// with the rights the team's own roles give, the JIT state, the wait for a seat
+// and the reauthentication deadline.
 type NetworkMemberResult struct {
-	MemberId       server.Id         `json:"member_id"`
-	UserId         server.Id         `json:"user_id"`
-	Email          *string           `json:"email,omitempty"`
-	Role           NetworkMemberRole `json:"role"`
-	Pending        bool              `json:"pending,omitempty"`
-	ReauthDeadline *time.Time        `json:"reauth_deadline,omitempty"`
+	MemberId server.Id         `json:"member_id"`
+	UserId   server.Id         `json:"user_id"`
+	Email    *string           `json:"email,omitempty"`
+	Role     NetworkMemberRole `json:"role"`
+	// by name: read, policy, devices, people, keys, billing; for display, since
+	// an app decides by the signed state
+	Rights         []string `json:"rights"`
+	Pending        bool     `json:"pending,omitempty"`
+	WaitingForSeat bool     `json:"waiting_for_seat,omitempty"`
+	// their access was ended and the team can bring them back
+	// (network_member_suspend_model.go), pending then too, and whether it is the
+	// identity provider's end of the membership, which waits
+	Suspended      bool       `json:"suspended,omitempty"`
+	RemovalWaits   bool       `json:"removal_waits,omitempty"`
+	ReauthDeadline *time.Time `json:"reauth_deadline,omitempty"`
 }
 
 type GetNetworkMembersResult struct {
 	Members []*NetworkMemberResult `json:"members"`
 	// members follow the last one: read again after it
 	More bool `json:"more,omitempty"`
+	// on the first page: one_left where one more Owner or Admin who goes before
+	// the ends that are owed are signed leaves too few to change the team's
+	// admins, short where too few are left already; absent for a team that can
+	// lose one, and while its log doesn't read
+	AdminsStanding NetworkAdminsStanding `json:"admins_standing,omitempty"`
 }
 
 // The refusal of a member route to a caller that may not use it.
-const networkMembersRefusedMessage = "Only the team's Owners and Admins may list its members."
+const networkMembersRefusedMessage = "Only the team's Owners and Admins, and those who may manage its people, may list its members."
 
 func init() {
 	// `ur admin members` and `ur acl push` read a page with a one-command admin
@@ -518,8 +548,8 @@ func NetworkMembersCommandArgs(body []byte) (*GetNetworkMembersArgs, error) {
 // GET /network/members: the members of the session's network, a team on any
 // tier, in member_id order, at most the settings' MemberReadLimit at a time.
 //
-// A member whose role holds RolePermissionMembers reads them, an Owner or an
-// Admin, as the route's role gate asks too (TEAM-M6-03). A pending member reads
+// A member who holds RolePermissionPeople reads them, an Owner, an Admin or one
+// whose own role gives people, as the route's role gate asks too (TEAM-M6-03). A pending member reads
 // nothing. A one-command admin token with the all scope reads one page once
 // (`ur admin members`, TEAM-M6-08; `ur acl push`), the first or the one past
 // the after its command's body names (NetworkMembersCommandArgs, QD-1162), its
@@ -549,13 +579,23 @@ func (self *networkTeams) getMembers(args *GetNetworkMembersArgs, clientSession 
 	result := &GetNetworkMembersResult{
 		Members: []*NetworkMemberResult{},
 	}
+	var signatures *NetworkAdminSignatures
+	if args.After == nil {
+		// what the list says beside the members, so an unread log leaves it out
+		var err error
+		if signatures, err = GetNetworkAdminSignatures(ctx, byJwt.NetworkId); err != nil {
+			glog.Warningf("[team]%s the admins' signatures: %v\n", byJwt.NetworkId, err)
+		}
+	}
 	refused := false
 	read := func(query server.PgCanQuery) {
 		caller := getNetworkMemberOfUserWithQuery(ctx, query, byJwt.NetworkId, byJwt.UserId)
-		if caller == nil || caller.Pending || !caller.Role.Permits(RolePermissionMembers) {
+		if caller == nil || caller.Pending || !caller.Access().Permits(RolePermissionPeople) {
 			refused = true
 			return
 		}
+		suspensions := networkMemberSuspensionsWithQuery(ctx, query, byJwt.NetworkId)
+		result.AdminsStanding = networkAdminsStandingWithQuery(ctx, query, byJwt.NetworkId, signatures)
 		rows, err := query.Query(
 			ctx,
 			`
@@ -581,7 +621,11 @@ func (self *networkTeams) getMembers(args *GetNetworkMembersArgs, clientSession 
 					UserId:         member.UserId,
 					Email:          member.Email,
 					Role:           member.Role,
+					Rights:         member.Access().RightNames(),
 					Pending:        member.Pending,
+					WaitingForSeat: member.WaitingForSeat,
+					Suspended:      suspensions[member.MemberId].Any(),
+					RemovalWaits:   suspensions[member.MemberId].RemovalWaits,
 					ReauthDeadline: member.ReauthDeadline,
 				})
 			}

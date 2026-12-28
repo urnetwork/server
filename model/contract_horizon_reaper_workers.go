@@ -624,7 +624,24 @@ func (self *contractHorizonWorker) reap(ctx context.Context, first *ContractHori
 		}
 		report.Mode = control.Mode
 		contractHorizonModeGauge.Set(float64(control.Mode))
-		self.reaper.setHorizon(control.Horizon)
+		horizon := control.Horizon
+		if control.Mode != ContractHorizonModeOff {
+			// before every batch, as the control: the SN epochs' floor holds
+			// the horizon (ContractHorizonSnHold)
+			snFloor, err := readContractHorizonSnFloor(ctx, settings.ControlTimeout)
+			if err != nil {
+				if ctx.Err() != nil {
+					self.stop = contractHorizonStopCanceled
+					return
+				}
+				glog.V(1).Infof("[contract_horizon]SN epochs' floor unread, stopping: %s\n", err)
+				self.halt(contractHorizonStopControl)
+				return
+			}
+			self.reaper.snFloor = snFloor
+			horizon = contractHorizonHeldForSnEpochs(now, horizon, snFloor)
+		}
+		self.reaper.setHorizon(horizon)
 		report.HorizonTime = self.reaper.horizonTime
 		self.run.observeHorizon(self.index, &self.reaper)
 		if self.zeroByteCursor != nil {

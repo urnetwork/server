@@ -114,7 +114,7 @@ func giftGammaRecheckTestAnswersTheOrder(t testing.TB, ctx context.Context, f *m
 // answered outcome unknown, and the repeat gets the order, which committed
 // with its answer. With a key and without; nothing is made twice.
 func TestGiftGammaIntentWhoseCommitOutcomeCannotBeReadAnswersItsRepeatWithTheOrder(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -166,7 +166,7 @@ func TestGiftGammaIntentWhoseCommitOutcomeCannotBeReadAnswersItsRepeatWithTheOrd
 // record's day. The answer commits with the purchase, and the repeat, sent
 // once the claim's time ended, is answered with it. One order.
 func TestGiftGammaIntentCommittedBeforeItsCopyEndedAnswersItsRepeat(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -251,7 +251,7 @@ func giftGammaRecheckTestRead(ctx context.Context, f *moneyRouteFixture, authori
 // open with its purchase to pay, and paid once the deposit paid it; another
 // account reads none of it.
 func TestGiftGammaOrdersAnswerAnOrderWhoseAnswerWasLost(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -346,7 +346,7 @@ func giftGammaRecheckTestVoided(t testing.TB, ctx context.Context, f *moneyRoute
 // from the re-check and the paying account's sign-in, the cancel voids its
 // purchase: the re-check no longer lists it, and the deposit never pays it.
 func TestGiftGammaCancelBySignInCancelsAnOrderWhoseAnswerWasLost(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -404,7 +404,7 @@ func TestGiftGammaCancelBySignInCancelsAnOrderWhoseAnswerWasLost(t *testing.T) {
 // an order whose spend is in flight is payment_in_progress, and a paid order
 // cancelled false with its paid status, as the cancel by token answers them.
 func TestGiftGammaCancelBySignInRefusesWhatItMayNotCancel(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
@@ -480,7 +480,7 @@ func TestGiftGammaCancelBySignInRefusesWhatItMayNotCancel(t *testing.T) {
 // Embed network's client token and voided the order's purchase, and the
 // re-check named the order to it.
 func TestGiftGammaOrdersAndCancelBySignInRefuseAnEmbedClientToken(t *testing.T) {
-	controller.MoneyIdempotencyTestSkipWithoutProYml(t)
+	controller.MoneyIdempotencyTestInstallSyntheticPro(t)
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {

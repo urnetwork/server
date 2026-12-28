@@ -180,12 +180,11 @@ a deterministic regression test. A separate Sol 6.1 low agent then reruns the
 affected test and required suite; do not accept a debugging agent's test run as
 the independent completion result.
 
-Winner-review SQL guard qualification also requires
-`COMPETITION_WINNER_REVIEW_SQL_TEST=true` in the selected test binaries'
-environment. These guards own fresh, networkless PostgreSQL 18 fixture
-containers; they never use a live database. Before execution, verify that the
-local `postgres:18` tag resolves to the same image ID as the qualification's
-digest-pinned `postgres:18@sha256:…` image: the helper uses `--pull=never`.
+The winner-review SQL guards run with the server root package's other database
+tests, without a variable of their own. Each owns a fresh database on the test
+environment's PostgreSQL 18 (`server/test-env.sh`); they never use a live
+database. Before execution, verify that the test environment's PostgreSQL runs
+the qualification's digest-pinned `postgres:18@sha256:…` image.
 Qualification must fail on any skipped test as well as any failure. Compilation
 and non-SQL passes do not qualify a skipped SQL body. Retain each attempt's
 pre/post container inventory and owned cleanup evidence; preserve failed or
@@ -891,6 +890,19 @@ fail closed for new activations until a separately frozen and qualified
 mode-correct checkpoint, matching config, and evaluator image are approved.
 The legacy `staging-source-check` command rejects explicit v2 staging manifests;
 use `source-record --staging` for the separate v2 ledger.
+
+The competition is closed (owner, 2026-12-21), and server main can no longer
+be frozen: its `go.mod` requires `../quic-go`, which is not a frozen source
+repository, and Go 1.27.5, newer than the evaluator base image's golang 1.27.4.
+`competitionRoundPreparationOpen` in `source_round_release.go` records this.
+While it is off, the tests that assert server main can be frozen now skip and
+name it. Every round release checks the server checkout it is prepared from
+whatever the switch says: `source-record` (and so `build-base.sh`) and
+`bootstrap-source` refuse a head whose `go.mod` needs an unfrozen local
+repository or a newer golang than its `Dockerfile.base` pins, and while the
+switch is off they refuse a freezable head too. The sealed evaluator release
+that adds quic-go as a frozen repository and moves the base image to 1.27.5
+turns the switch on in the same change.
 
 Create a mode-0600 file containing the operator bearer token, then export:
 

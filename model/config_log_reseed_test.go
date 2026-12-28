@@ -485,3 +485,57 @@ func TestConfigReseedBaseRowsSkipsWhatNamesNoDigest(t *testing.T) {
 	connect.AssertEqual(t, len(baseRows), 1)
 	connect.AssertEqual(t, bytes.Equal(baseRows[heldSha256], heldRows), true)
 }
+
+// A network's config history may be longer than one base carries: an upload's pushes are walked through the head of each
+// base in turn, each base adding what it may at its own append. A base that adds more, a push past the newest base and one
+// that is missing are refused.
+func TestReseededConfigWalkIsAsLongAsItsBasesAllow(t *testing.T) {
+	configRepoId, refId := sidecar.NewId(), sidecar.NewId()
+	heads := [][]byte{nil}
+	pushes := [][]byte{}
+	chain := sidecar.EvsChainStart(configRepoId, refId)
+	for version := range uint64(2*sidecar.ConfigPushesMaxCount + 2) {
+		pushId := sidecar.NewId()
+		body, err := proto.Marshal(&protocol.EvsPush{
+			RepoId: configRepoId.Bytes(), RefId: refId.Bytes(), PushId: pushId.Bytes(),
+			BaseVersion: version, BaseChain: bytes.Clone(chain[:]),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		push, err := proto.Marshal(&bridge.Signed{Type: uint32(bridge.SignedType_SIGNED_EVS_PUSH), Body: body})
+		if err != nil {
+			t.Fatal(err)
+		}
+		chain = sidecar.EvsChainNext(chain, pushId, sidecar.EvsStatementSha256(push))
+		pushes, heads = append(pushes, push), append(heads, bytes.Clone(chain[:]))
+	}
+	basesAt := func(versions ...int) []*bridge.ProjectionHeader {
+		bases := []*bridge.ProjectionHeader{}
+		for _, version := range versions {
+			bases = append(bases, &bridge.ProjectionHeader{ConfigVersion: uint64(version), ConfigHeadSha256: heads[version]})
+		}
+		return bases
+	}
+	most := sidecar.ConfigPushesMaxCount
+	for _, walk := range []struct {
+		name  string
+		bases []*bridge.ProjectionHeader
+		count int
+		taken bool
+	}{
+		{name: "one base", bases: basesAt(most), count: most, taken: true},
+		{name: "three bases", bases: basesAt(1, most+1, 2*most+1), count: 2*most + 1, taken: true},
+		{name: "a base that adds no version", bases: basesAt(3, 3, 5), count: 5, taken: true},
+		{name: "a base that adds too many", bases: basesAt(1, most+2), count: most + 2},
+		{name: "a push past the newest base", bases: basesAt(1, most+1), count: most + 2},
+		{name: "a push missing", bases: basesAt(1, most+1), count: most},
+		{name: "a base before the one it follows", bases: basesAt(5, 3), count: 5},
+		{name: "no base", bases: basesAt(), count: 0},
+	} {
+		err := checkConfigReseedWalk(configRepoId, walk.bases, pushes[:walk.count])
+		if walk.taken != (err == nil) || err != nil && !errors.Is(err, sidecar.ErrConfigRule) {
+			t.Errorf("%s: %v", walk.name, err)
+		}
+	}
+}

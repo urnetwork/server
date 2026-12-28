@@ -45,15 +45,6 @@ type Entry struct {
 	SecretBody bool
 }
 
-// A retry spends no second attempt and receives the first answer.
-func earlyAccessPolicy() *router.IdempotencyPolicy {
-	return &router.IdempotencyPolicy{
-		Store:    router.RedisIdempotencyStore(),
-		Scope:    router.IdempotencyScopeCaller,
-		Settings: router.DefaultIdempotencySettings(),
-	}
-}
-
 // Both deletions can cancel renewals and close a compute account. Keep the
 // answer durably per person and membership. A fresh operation or an unkeyed
 // request rechecks the live authority and remaining store obligations. After
@@ -84,12 +75,8 @@ func deletionPolicy() *router.IdempotencyPolicy {
 // a credential (SecretBody) folds the body into its record key and keeps its
 // answers briefly.
 var byRoute = map[string]Entry{
-	// A new operation spends one network attempt. Repeating request keeps
-	// the original place, repeating leave after leaving changes nothing.
-	"POST /early-access/request": {Policy: earlyAccessPolicy},
-	"POST /early-access/leave":   {Policy: earlyAccessPolicy},
-	"POST /auth/network-delete":  {Policy: deletionPolicy},
-	"POST /network/team-delete":  {Policy: deletionPolicy},
+	"POST /auth/network-delete": {Policy: deletionPolicy},
+	"POST /network/team-delete": {Policy: deletionPolicy},
 
 	// mails or texts a verification code: the address's live code again, or a
 	// new one that voids the code sent before it (model auth_code_resend.go).
@@ -505,9 +492,9 @@ var byRoute = map[string]Entry{
 	"POST /pay/gamma/claim": {Policy: moneyIdempotencyPolicy(router.IdempotencyScopeCaller)},
 	// a gift order paid from the account's Gamma deposit. Second operation: a
 	// second order, which voids the first order's purchase while it is open,
-	// so the deposit pays one; while the first's spend is in flight it is
-	// refused (payment_in_progress), and once the first is paid it is a second
-	// purchase, charged too when the deposit covers it. The answer, the order
+	// so the deposit pays one; while the first's spend is in flight, or once it
+	// is paid, it is a second purchase, charged after it when the deposit covers
+	// it. The answer, the order
 	// and its purchase, commits with the purchase (gammaPurchaseStart.issue),
 	// as /pay/gamma/intent's: a copy that ends after its commit leaves the
 	// order for its repeats, and one that ended before it committed no
@@ -745,6 +732,13 @@ var byRoute = map[string]Entry{
 	"POST /pay/gift/gamma-cancel": {OptionalCredential: true},
 	// the caller's own row
 	"POST /stats/points-leaderboard": {OptionalCredential: true},
+	// the network's name: a claim by right, a report and a case know their
+	// caller's network where a credential is sent. An act_id in each body
+	// makes a repeat count once.
+	"POST /names/claim":    {OptionalCredential: true},
+	"POST /names/report":   {OptionalCredential: true},
+	"POST /names/case":     {OptionalCredential: true},
+	"POST /names/case-act": {OptionalCredential: true},
 	// a request with exit_class is answered for its caller, and the Quality
 	// pool follows the plan of the network the credential names
 	"POST /network/find-providers2": {OptionalCredential: true},

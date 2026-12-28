@@ -178,9 +178,10 @@ func newComputeSearchWorld(t testing.TB, ctx context.Context, ledger *computeLed
 	self.files[searchsigner.SearchSignerKeysFileName] = fmt.Appendf(nil, "payer_key: %s\nsigner_key: %s\n",
 		hex.EncodeToString(payerKey.Serialize()), hex.EncodeToString(signerKeyBytes))
 	self.line = &sidecar.WebSearchPolicyLine{
-		Host: computetest.FakeParallelHost, Network: self.base.Network(), ChainId: self.base.ChainId(),
+		Network: self.base.Network(), ChainId: self.base.ChainId(),
 		Asset: sidecar.WebSearchAddress(self.base.Usdc()), AssetName: computetest.FakeBaseUsdcName, AssetVersion: computetest.FakeBaseUsdcVersion,
-		CeilingAmount: searchFixtureCeiling, Payer: payer, SignerKey: signerKey.PublicKey(),
+		Payer: payer, SignerKey: signerKey.PublicKey(),
+		Engines: []*sidecar.WebSearchPolicyEngine{{Engine: sidecar.WebSearchEngineParallel, Host: computetest.FakeParallelHost, CeilingAmount: searchFixtureCeiling}},
 	}
 	self.signPolicy()
 	self.publishCatalog(ctx)
@@ -249,7 +250,10 @@ func (self *computeSearchWorld) leaseRedis(ctx context.Context, fileName string)
 	contents, release := server.Testing_LeaseRedisDb(ctx, self.t.Name())
 	self.closes = append(self.closes, release)
 	self.closes = append(self.closes, server.Vault.PushSimpleResource(fileName, contents))
-	instance := server.NewRedisInstance(fileName)
+	instance, err := server.OpenRedisInstance(fileName, nil)
+	if err != nil {
+		self.t.Fatal(err)
+	}
 	self.closes = append(self.closes, instance.Close)
 	return instance
 }
@@ -303,7 +307,7 @@ func (self *computeSearchWorld) startSigner(ctx context.Context) {
 	if err != nil {
 		self.t.Fatal(err)
 	}
-	redis := sidecarhost.NewRedisOn(self.signerRedis, nil)
+	redis := sidecarhost.NewInstanceRedis(nil, self.signerRedis)
 	self.operator, err = searchsigner.NewSearchSigner(ctx, &searchsigner.SearchSignerHost{
 		SecretFile: self.secretFile, Policy: self.searchPolicy, Db: db, Redis: redis,
 		RedisPersistence: searchFixturePersistence(redis), BaseSources: sources, Clock: self.clock,
@@ -375,7 +379,7 @@ func (self *computeSearchWorld) runSigner(ctx context.Context, listeners *worldB
 	if err != nil {
 		return err
 	}
-	redis := sidecarhost.NewRedisOn(self.signerRedis, nil)
+	redis := sidecarhost.NewInstanceRedis(nil, self.signerRedis)
 	return searchsignerhost.RunHost(ctx, nil, &searchsignerhost.HostDeps{
 		Db: db, Redis: redis, RedisPersistence: searchFixturePersistence(redis), SecretFile: self.secretFile,
 		Policy: self.searchPolicy, BaseSources: sources, Egress: &http.Client{Transport: self.lists},
@@ -575,11 +579,9 @@ func (self *computeSearchWorld) requireSignerDay(ctx context.Context, at time.Ti
 // Drops every key of one block's Redis, as an instance that keeps nothing does when it restarts.
 func (self *computeSearchWorld) loseRedis(ctx context.Context, instance *server.RedisInstance) {
 	self.t.Helper()
-	var err error
-	instance.Redis(ctx, func(client server.RedisClient) {
-		err = client.FlushDB(ctx).Err()
-	})
-	if err != nil {
+	if err := instance.Do(ctx, func(client server.RedisClient) error {
+		return client.FlushDB(ctx).Err()
+	}); err != nil {
 		self.t.Fatalf("lose the block's Redis: %v", err)
 	}
 }

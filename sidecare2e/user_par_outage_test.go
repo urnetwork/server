@@ -105,8 +105,9 @@ func newPar15Outside(t testing.TB, clock sidecar.Clock) *par15Outside {
 		t.Fatal(err)
 	}
 	line, err := sidecar.WebSearchPolicyLineJson(&sidecar.WebSearchPolicyLine{
-		Host: computetest.FakeParallelHost, Network: base.Network(), ChainId: base.ChainId(), Asset: sidecar.WebSearchAddress(base.Usdc()),
-		AssetName: computetest.FakeBaseUsdcName, AssetVersion: computetest.FakeBaseUsdcVersion, CeilingAmount: 15000,
+		Engines: []*sidecar.WebSearchPolicyEngine{{Engine: sidecar.WebSearchEngineParallel, Host: computetest.FakeParallelHost, CeilingAmount: 15000}},
+		Network: base.Network(), ChainId: base.ChainId(), Asset: sidecar.WebSearchAddress(base.Usdc()),
+		AssetName: computetest.FakeBaseUsdcName, AssetVersion: computetest.FakeBaseUsdcVersion,
 		Payer: sidecar.WebSearchAddress(parallel.Facilitator()), SignerKey: signer.PublicKey(),
 	})
 	if err != nil {
@@ -482,9 +483,6 @@ func (self *par15Laptop) orders(t testing.TB, ctx context.Context, world *direct
 // Signs in to Google as Dana does, then takes its API away.
 func (self *par15Laptop) connectGoogle(t testing.TB, ctx context.Context, outside *par15Outside) {
 	t.Helper()
-	awaitPassiveVaultT3(t, ctx, "the laptop's format-2 admission", func(context.Context) (bool, error) {
-		return self.core.EvsClient().Format2Admitted(), nil
-	})
 	connector, err := self.core.Connector()
 	if err != nil {
 		t.Fatal(err)

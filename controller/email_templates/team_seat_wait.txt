@@ -1,0 +1,13 @@
+{{define "headline"}}SOMEBODY IS WAITING FOR A SEAT{{end}}
+{{define "why"}}Sent to the owners and billing admins of {{.NetworkName}} when a person
+joins while every seat is taken.{{end}}
+{{define "content"}}
+{{if .Address}}{{.Address}}{{else}}Somebody{{end}} joined {{.NetworkName}}, and every seat is taken.
+They have no access until there is a seat for them.
+
+Add a seat, or remove a person who no longer needs one, in the Team's
+settings in any URnetwork app, or here:
+https://ur.io/app/account/team
+
+The free seat goes to the person who has waited longest.
+{{end}}

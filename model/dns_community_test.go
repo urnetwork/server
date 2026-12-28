@@ -37,11 +37,6 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// Community's rules on at api, for the rest of the test.
-func testDnsCommunityOn() (restore func()) {
-	return Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true})
-}
-
 // A network_acl_head row for the network, as api's append path leaves it: a network with a log.
 func testDnsCommunityHead(ctx context.Context, networkId server.Id) {
 	server.Tx(ctx, func(tx server.PgTx) {
@@ -54,10 +49,8 @@ func testDnsCommunityHead(ctx context.Context, networkId server.Id) {
 	})
 }
 
-// A compute plan of the network, which hosts its store, and its Pro balance, in its window now.
-func testDnsCommunityPro(t testing.TB, ctx context.Context, networkId server.Id) {
-	t.Helper()
-	testingStoragePlanComputeTier(t, ctx, networkId, sidecarmodel.ComputeTierStateActive)
+// A compute plan of the network, in its period now: Pro's balance beside it, and the network's storage hosted.
+func testDnsCommunityComputePlan(ctx context.Context, networkId server.Id) {
 	now := server.NowUtc()
 	AddTransferBalance(ctx, &TransferBalance{
 		NetworkId:             networkId,
@@ -67,6 +60,7 @@ func testDnsCommunityPro(t testing.TB, ctx context.Context, networkId server.Id)
 		BalanceByteCount:      1024,
 		Pro:                   true,
 	})
+	Testing_SetNetworkComputePlan(ctx, networkId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, now.Add(-time.Hour))
 }
 
 // keys in owner then type order, a copy row's (QD-1190) left out.
@@ -117,7 +111,6 @@ func testDnsCommunityRequireFlags(t testing.TB, ctx context.Context, root string
 func TestDnsCommunityEdgeRecordsFollowVerification(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		defer testDnsCommunityOn()()
 		root := testDnsRoot(t, ctx)
 		networkId, adminUserId, apex := testDnsUnverifiedNetwork(t, ctx, root)
 
@@ -195,7 +188,6 @@ func TestDnsCommunityEdgeRecordsFollowVerification(t *testing.T) {
 func TestDnsCommunityEdgeRecordsAtTheZonesFirstWrite(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		defer testDnsCommunityOn()()
 		root := testDnsRoot(t, ctx)
 		networkId, adminUserId := testVerifiedNetwork(t, ctx, server.NowUtc())
 		testAddPasswordAuth(t, ctx, adminUserId, UserAuthTypeEmail, true)
@@ -222,32 +214,30 @@ func TestDnsCommunityEdgeRecordsAtTheZonesFirstWrite(t *testing.T) {
 	})
 }
 
-// Only Community's zones follow the verification: with Community's rules off, in a downgrade's grace (a free network
-// whose head row stands) and on a compute plan's network with no log, before its base 1, a verified network's zone
-// gets neither record at its first write, its refresh or a write, as on Pro and Team, where only grants set them.
+// Only Community's zones, and those of Pro without a compute plan, follow the verification: with Community's rules
+// off, in a downgrade's grace (a free network whose head row stands) and on a hosted network with no log, before its
+// upgrade's adoption, a verified network's zone gets neither record at its first write, its refresh or a write, as on
+// a compute plan and Team, where only grants set them.
 func TestDnsCommunityEdgeRecordsOnlyOnCommunity(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
 		for _, c := range []struct {
-			name      string
-			community bool
-			head      bool
-			pro       bool
+			name    string
+			head    bool
+			compute bool
 		}{
-			{name: "Community's rules off", community: false},
-			{name: "a downgrade's grace", community: true, head: true},
-			{name: "a compute plan before its base 1", community: true, pro: true},
-			{name: "a paid network with a log", community: true, head: true, pro: true},
+			{name: "a downgrade's grace", head: true},
+			{name: "a compute plan's network before its adoption", compute: true},
+			{name: "a compute plan's network with a log", head: true, compute: true},
 		} {
 			func() {
-				defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: c.community})()
 				networkId, adminUserId := testVerifiedNetwork(t, ctx, server.NowUtc())
 				if c.head {
 					testDnsCommunityHead(ctx, networkId)
 				}
-				if c.pro {
-					testDnsCommunityPro(t, ctx, networkId)
+				if c.compute {
+					testDnsCommunityComputePlan(ctx, networkId)
 				}
 				testAddPasswordAuth(t, ctx, adminUserId, UserAuthTypeEmail, true)
 				label, err := EnsureNetworkLabel(ctx, networkId, root)
@@ -274,13 +264,12 @@ func TestDnsCommunityEdgeRecordsOnlyOnCommunity(t *testing.T) {
 
 // The hourly pass walks Community's zones beside the networks with a log, in one id order across runs: it writes *
 // and @ where a verification came or went with no refresh, and where a grace ended, leaves a zone that follows, a
-// paid network with no log and a grace's grant-driven flags as the frozen projection gives them, makes no zone, and
+// hosted network with no log and a grace's grant-driven flags as the frozen projection gives them, makes no zone, and
 // asks the published-state source only for a network with a log; a second pass writes nothing; and with Community's
 // rules off it reads the networks with a log alone.
 func TestDnsCommunityEdgeRecordsHourlyReconcile(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		defer testDnsCommunityOn()()
 		root := testDnsRoot(t, ctx)
 		defer Testing_SetDnsUserRoot(strings.TrimSuffix(root, "."))()
 		now := server.NowUtc()
@@ -305,9 +294,9 @@ func TestDnsCommunityEdgeRecordsHourlyReconcile(t *testing.T) {
 		}
 		testAddPasswordAuth(t, ctx, graceAdmin, UserAuthTypeEmail, true)
 		UpdateNetworkVerified(ctx, grace)
-		// paid with no log, verified
+		// a compute plan with no log, verified
 		paid, paidAdmin := testVerifiedNetwork(t, ctx, now)
-		testDnsCommunityPro(t, ctx, paid)
+		testDnsCommunityComputePlan(ctx, paid)
 		if _, err := EnsureNetworkLabel(ctx, paid, root); err != nil {
 			t.Fatal(err)
 		}
@@ -415,18 +404,8 @@ func TestDnsCommunityEdgeRecordsHourlyReconcile(t *testing.T) {
 		}
 		requireDnsSerial(t, ctx, root, serial)
 
-		// with Community's rules off the pass reads the networks with a log alone, and a Community zone stands
+		// a verification that went takes a zone's records away at the next pass
 		testDnsSetPasswordAuthVerified(t, ctx, gainsAdmin, false)
-		restore := Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: false})
-		result, err = ReconcileDnsEdgeRecords(ctx, now, nil, DefaultDnsEdgeRecordsReconcileSettings())
-		restore()
-		if err != nil || result.NetworkCount != 1 || result.WriteCount != 0 {
-			t.Fatalf("a pass with Community's rules off did %+v, %v", result, err)
-		}
-		requireDnsSerial(t, ctx, root, serial)
-		testDnsCommunityRequireFlags(t, ctx, root, gains, true, true)
-
-		// back on, the pass takes them away
 		result, err = ReconcileDnsEdgeRecords(ctx, now, nil, DefaultDnsEdgeRecordsReconcileSettings())
 		if err != nil || result.WriteCount != 1 {
 			t.Fatalf("the pass after the verification went did %+v, %v", result, err)
@@ -441,7 +420,7 @@ func TestDnsCommunityEdgeRecordsHourlyReconcile(t *testing.T) {
 func TestDnsCommunityEdgeRecordsHourlyReconcileBesideAStoppedLog(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		defer testDnsCommunityOn()()
+		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{MoveHome: true})()
 		root := testDnsRoot(t, ctx)
 		defer Testing_SetDnsUserRoot(strings.TrimSuffix(root, "."))()
 		now := server.NowUtc()
@@ -449,7 +428,7 @@ func TestDnsCommunityEdgeRecordsHourlyReconcileBesideAStoppedLog(t *testing.T) {
 			networkId, adminUserId := testVerifiedNetwork(t, ctx, now)
 			testDnsCommunityHead(ctx, networkId)
 			if hosted {
-				testDnsCommunityPro(t, ctx, networkId)
+				testDnsCommunityComputePlan(ctx, networkId)
 			} else {
 				testNetworkLogLocalPro(ctx, networkId, now.Add(-time.Hour), now.Add(30*24*time.Hour))
 			}
@@ -473,6 +452,7 @@ func TestDnsCommunityEdgeRecordsHourlyReconcileBesideAStoppedLog(t *testing.T) {
 		UpdateNetworkVerified(ctx, waits)
 		server.Tx(ctx, func(tx server.PgTx) {
 			for _, networkId := range []server.Id{gains, loses, waits} {
+				Testing_SetNetworkLogMovedInTx(ctx, tx, networkId, now)
 				recordConfigLogHandbackInTx(ctx, tx, networkId)
 			}
 		})
@@ -515,7 +495,6 @@ func TestDnsCommunityEdgeRecordsHourlyReconcileBesideAStoppedLog(t *testing.T) {
 func TestDnsCommunityEdgeRecordsWaitOutASuspension(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		defer testDnsCommunityOn()()
 		root := testDnsRoot(t, ctx)
 		defer Testing_SetDnsUserRoot(strings.TrimSuffix(root, "."))()
 		defer SetDnsEdgePublishedSource(func(ctx context.Context, networkId server.Id, now time.Time) (*DnsEdgePublished, error) {
@@ -604,7 +583,6 @@ func TestDnsCommunityEdgeRecordsWaitOutASuspension(t *testing.T) {
 func TestDnsCommunityEdgeRecordsLiftDuringRootRestore(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		defer testDnsCommunityOn()()
 		root := testDnsRoot(t, ctx)
 		networkId, adminUserId, apex := testDnsUnverifiedNetwork(t, ctx, root)
 		userAddress := testDnsUserA(apex, "192.0.2.1")
@@ -680,7 +658,6 @@ func TestDnsCommunityEdgeRecordsLiftDuringRootRestore(t *testing.T) {
 func TestDnsCommunityEdgeRecordsExpiryKeepsLaterSuspensions(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		defer testDnsCommunityOn()()
 		dueRoot := testDnsRoot(t, ctx)
 		laterRoot := testDnsRoot(t, ctx)
 		networkId, adminUserId, dueApex := testDnsUnverifiedNetwork(t, ctx, dueRoot)
@@ -738,7 +715,6 @@ func TestDnsCommunityEdgeRecordsExpiryKeepsLaterSuspensions(t *testing.T) {
 func TestDnsCommunityEdgeRecordsReadVerificationAndTierAtTheSameTime(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		defer testDnsCommunityOn()()
 		end := server.NowUtc().Truncate(time.Microsecond)
 		start := end.Add(-time.Hour)
 		networkId, _ := testVerifiedNetwork(t, ctx, end)
@@ -751,7 +727,10 @@ func TestDnsCommunityEdgeRecordsReadVerificationAndTierAtTheSameTime(t *testing.
 			NetRevenue:            UsdToNanoCents(5),
 			Pro:                   true,
 		})
-		testingStoragePlanComputeTier(t, ctx, networkId, sidecarmodel.ComputeTierStateActive)
+		// a Team's: the one hosted plan that a balance's window alone ends
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET tier = 'team' WHERE network_id = $1`, networkId))
+		})
 		check := func(at time.Time, wantVerified, wantCommunity bool) {
 			server.Db(ctx, func(conn server.PgConn) {
 				verified, community := dnsZoneVerificationWithQuery(ctx, conn, networkId, at)
@@ -770,7 +749,6 @@ func TestDnsCommunityEdgeRecordsReadVerificationAndTierAtTheSameTime(t *testing.
 func TestDnsCommunityEdgeRecordsLiftKeepsGraceGrants(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		defer testDnsCommunityOn()()
 		root := testDnsRoot(t, ctx)
 		networkId, _, apex := testDnsUnverifiedNetwork(t, ctx, root)
 		testDnsCommunityHead(ctx, networkId)
@@ -862,7 +840,6 @@ func testCommunityRegister(t testing.TB, ctx context.Context, store *SocketStore
 func TestTlsPublishedNamesCommunityTakesLiveRegistrations(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		defer testDnsCommunityOn()()
 		root := testDnsRoot(t, ctx)
 		rootName := strings.TrimSuffix(root, ".")
 		now := server.NowUtc()
@@ -875,7 +852,7 @@ func TestTlsPublishedNamesCommunityTakesLiveRegistrations(t *testing.T) {
 				testDnsCommunityHead(ctx, networkId)
 			}
 			if pro {
-				testDnsCommunityPro(t, ctx, networkId)
+				testDnsCommunityComputePlan(ctx, networkId)
 			}
 			label, err := EnsureNetworkLabel(ctx, networkId, root)
 			if err != nil {
@@ -1020,16 +997,6 @@ func TestTlsPublishedNamesCommunityTakesLiveRegistrations(t *testing.T) {
 		if got := testCommunityPublishedNamesAll(t, ctx, now, DefaultTlsPublishedNamesSettings()); !slices.Equal(got, want) {
 			t.Fatalf("once the leases ended the list holds\n%v\nwant\n%v", got, want)
 		}
-
-		// with Community's rules off the list is the grants' alone, and sockets' listing is not read
-		testCommunityRegister(t, ctx, store, community, "tls/443/shop")
-		clear(liveAsked)
-		restore := Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: false})
-		got := testCommunityPublishedNamesAll(t, ctx, now, DefaultTlsPublishedNamesSettings())
-		restore()
-		if !slices.Equal(got, want) || len(liveAsked) != 0 {
-			t.Fatalf("with Community's rules off the list holds\n%v\nwant\n%v\nreading %v", got, want, liveAsked)
-		}
 	})
 }
 
@@ -1041,7 +1008,6 @@ func TestListAbuseScanNamesTakesACommunityNetworksRegistrations(t *testing.T) {
 	requireAbuseScanTables(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		defer testDnsCommunityOn()()
 		now := server.NowUtc()
 		clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
 		store := NewSocketStore(clock, nil)
@@ -1110,14 +1076,6 @@ func TestListAbuseScanNamesTakesACommunityNetworksRegistrations(t *testing.T) {
 			t.Fatalf("a listing that does not read answered %v, %+v, %v", page, next, err)
 		}
 		SetTlsLiveNamesSource(liveNames)
-
-		// with Community's rules off the registrations are no published host
-		restore := Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: false})
-		got := scanned()
-		restore()
-		if len(got) != 0 {
-			t.Fatalf("with Community's rules off the scan looks up %v", got)
-		}
 
 		// once the leases end the scan looks up none of them
 		clock.Advance(socketsservice.DefaultSocketStoreSettings().Lease)

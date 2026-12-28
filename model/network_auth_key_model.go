@@ -49,6 +49,10 @@ package model
 // re-joined, or within the hour after it expires (RemoveExpiredNetworkAuthKeys),
 // so none outlives the 90 days §2.8 publishes.
 //
+// A key may have a name, which a person's device seals so that only the team's
+// devices read it (sidecar's sealed auth key names). The server keeps the sealed
+// bytes beside the key and never looks into them; nothing is decided by one.
+//
 // Nothing here reads or writes network_auth_key unless MG1 is linked
 // (server.SidecarMg1Linked); until then each route answers that auth keys are
 // not available, and nothing is consumed.
@@ -92,6 +96,8 @@ type NetworkAuthKeySettings struct {
 	// The longest lifetime of a new API key, and the lifetime of one created
 	// without an expiry: 365 days (§7.8; §2.8 api-11 publishes it).
 	ApiKeyMaxLifetime time.Duration
+	// The most bytes a key's sealed name may have.
+	SealedNameMaxByteCount int
 	// The longest lifetime of a key a network OAuth client's token creates: an
 	// hour (§7.8's "auth_keys' ≤1 h keys", D-TEAM-6), so CI's keys pair with its
 	// Delegation and never outlive a run.
@@ -107,6 +113,7 @@ func DefaultNetworkAuthKeySettings() *NetworkAuthKeySettings {
 		MaxTagCount:            64,
 		ApiKeyMaxLifetime:      365 * 24 * time.Hour,
 		OauthClientMaxLifetime: time.Hour,
+		SealedNameMaxByteCount: 560,
 	}
 }
 
@@ -302,12 +309,12 @@ func authKeyReachOf(clientSession *session.ClientSession) authKeyReach {
 		return ScopesPermit(scopes, permission)
 	}
 	if byJwt.MemberId != nil {
-		role, ok := MemberRole(clientSession.Ctx, byJwt.NetworkId, *byJwt.MemberId)
+		access, ok := MemberRole(clientSession.Ctx, byJwt.NetworkId, *byJwt.MemberId)
 		if !ok {
 			return authKeyReachNone
 		}
 		permits = func(permission RolePermission) bool {
-			return RoleAndScopesPermit(role, scopes, permission)
+			return AccessAndScopesPermit(access, scopes, permission)
 		}
 	}
 	switch {
@@ -485,13 +492,14 @@ func createAuthKeyAt(
 	return createAuthKeyCheckedAt(createAuthKey, clientSession, settings, now, nil)
 }
 
-// The same key, security notice and event in one transaction. An invite additionally requires a live device.
+// The same key, security notice and event in one transaction. An invite additionally requires a live device: allow judges
+// it in that transaction, before the key it is told of is written.
 func createAuthKeyCheckedAt(
 	createAuthKey *CreateAuthKeyArgs,
 	clientSession *session.ClientSession,
 	settings *NetworkAuthKeySettings,
 	now time.Time,
-	allow func(context.Context, server.PgTx, *session.ClientSession) bool,
+	allow func(ctx context.Context, tx server.PgTx, authKeyId server.Id) bool,
 ) (*CreateAuthKeyResult, error) {
 	if !server.SidecarMg1Linked() {
 		return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, authKeysUnavailableMessage)
@@ -566,7 +574,6 @@ func createAuthKeyCheckedAt(
 	if _, err := rand.Read(secret); err != nil {
 		return nil, err
 	}
-	secretSha256 := sha256.Sum256(secret)
 	now = now.UTC().Truncate(time.Microsecond)
 	authKey := &NetworkAuthKey{
 		AuthKeyId:     server.NewId(),
@@ -601,7 +608,7 @@ func createAuthKeyCheckedAt(
 			refusal = fmt.Errorf("%d %s", http.StatusForbidden, authKeyRoleRefusedMessage)
 			return
 		}
-		if allow != nil && !allow(clientSession.Ctx, tx, clientSession) {
+		if allow != nil && !allow(clientSession.Ctx, tx, authKey.AuthKeyId) {
 			refusal = fmt.Errorf("%d %s", http.StatusForbidden, authKeyRoleRefusedMessage)
 			return
 		}
@@ -615,46 +622,8 @@ func createAuthKeyCheckedAt(
 				return
 			}
 		}
-		server.RaisePgResult(tx.Exec(
-			clientSession.Ctx,
-			`
-				INSERT INTO network_auth_key (
-					auth_key_id,
-					network_id,
-					secret_sha256,
-					creator_user_id,
-					tag_ids,
-					create_time,
-					expire_time,
-					max_uses,
-					ephemeral,
-					pre_approved
-				)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-			`,
-			authKey.AuthKeyId,
-			authKey.NetworkId,
-			secretSha256[:],
-			authKey.CreatorUserId,
-			authKey.TagIds,
-			authKey.CreateTime,
-			authKey.ExpireTime,
-			authKey.MaxUses,
-			authKey.Ephemeral,
-			authKey.PreApproved,
-		))
-		oweSecurityAuthKeyNoticeInTx(
-			clientSession.Ctx,
-			tx,
-			authKey.NetworkId,
-			newSecurityAuthKeyChange(clientSession.Ctx, SecurityAuthKeyCreated, authKey, now),
-		)
-		addAdminEventInTxAt(
-			clientSession.Ctx,
-			tx,
-			NewSessionAdminEvent(clientSession, AdminEventActionAuthKeyCreate, AdminEventTargetAuthKey, &authKey.AuthKeyId),
-			now,
-		)
+		insertNetworkAuthKeyInTx(clientSession.Ctx, tx, authKey, secret,
+			NewSessionAdminEvent(clientSession, AdminEventActionAuthKeyCreate, AdminEventTargetAuthKey, &authKey.AuthKeyId))
 		if adminCommand != nil {
 			resultJson, err := json.Marshal(result)
 			server.Raise(err)
@@ -670,6 +639,43 @@ func createAuthKeyCheckedAt(
 	return result, nil
 }
 
+// Writes a new key, only the SHA-256 of its secret, with the network's security
+// notice and event, all at the key's create time. The caller has checked who may
+// have it.
+func insertNetworkAuthKeyInTx(ctx context.Context, tx server.PgTx, authKey *NetworkAuthKey, secret []byte, event *AdminEvent) {
+	secretSha256 := sha256.Sum256(secret)
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			INSERT INTO network_auth_key (
+				auth_key_id,
+				network_id,
+				secret_sha256,
+				creator_user_id,
+				tag_ids,
+				create_time,
+				expire_time,
+				max_uses,
+				ephemeral,
+				pre_approved
+			)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		`,
+		authKey.AuthKeyId,
+		authKey.NetworkId,
+		secretSha256[:],
+		authKey.CreatorUserId,
+		authKey.TagIds,
+		authKey.CreateTime,
+		authKey.ExpireTime,
+		authKey.MaxUses,
+		authKey.Ephemeral,
+		authKey.PreApproved,
+	))
+	oweSecurityAuthKeyNoticeInTx(ctx, tx, authKey.NetworkId, newSecurityAuthKeyChange(ctx, SecurityAuthKeyCreated, authKey, authKey.CreateTime))
+	addAdminEventInTxAt(ctx, tx, event, authKey.CreateTime)
+}
+
 // An auth key as the listing shows it.
 type PublicNetworkAuthKey struct {
 	AuthKeyId server.Id `json:"auth_key_id"`
@@ -682,6 +688,8 @@ type PublicNetworkAuthKey struct {
 	MaxUses     int       `json:"max_uses"`
 	Ephemeral   bool      `json:"ephemeral"`
 	PreApproved bool      `json:"pre_approved"`
+	// the key's name as a device sealed it, base64, left out for none
+	SealedName []byte `json:"sealed_name,omitempty"`
 }
 
 type GetNetworkAuthKeysResult struct {
@@ -720,7 +728,8 @@ func GetNetworkAuthKeys(clientSession *session.ClientSession) (*GetNetworkAuthKe
 					use_count,
 					max_uses,
 					ephemeral,
-					pre_approved
+					pre_approved,
+					sealed_name
 				FROM network_auth_key
 				WHERE network_id = $1 AND $2 < expire_time `+creatorClause+`
 				ORDER BY auth_key_id
@@ -741,6 +750,7 @@ func GetNetworkAuthKeys(clientSession *session.ClientSession) (*GetNetworkAuthKe
 					&authKey.MaxUses,
 					&authKey.Ephemeral,
 					&authKey.PreApproved,
+					&authKey.SealedName,
 				))
 				authKey.Tags = []string{}
 				for _, tagId := range tagIds {
@@ -753,6 +763,67 @@ func GetNetworkAuthKeys(clientSession *session.ClientSession) (*GetNetworkAuthKe
 	return &GetNetworkAuthKeysResult{
 		AuthKeys: authKeys,
 	}, nil
+}
+
+type NameAuthKeyArgs struct {
+	AuthKeyId server.Id `json:"auth_key_id"`
+	// the name as a device of the network sealed it, base64; empty takes it away
+	SealedName []byte `json:"sealed_name"`
+}
+
+type NameAuthKeyError struct {
+	Message string `json:"message"`
+}
+
+type NameAuthKeyResult struct {
+	Error *NameAuthKeyError `json:"error,omitempty"`
+}
+
+// Keeps the sealed name of one of the session's network's unexpired keys, in
+// place of any earlier one: for whoever may revoke the key, the network's every
+// key or only their own, another's answering as no such key
+// (authKeyCreatorFilterOf). The bytes are never read, logged or judged but for
+// their count, and no notice or admin event is owed, since a name changes
+// nothing a key does.
+func NameAuthKey(nameAuthKey *NameAuthKeyArgs, clientSession *session.ClientSession) (*NameAuthKeyResult, error) {
+	if !server.SidecarMg1Linked() {
+		return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, authKeysUnavailableMessage)
+	}
+	creatorUserId, ok := authKeyCreatorFilterOf(clientSession)
+	if !ok {
+		return nil, fmt.Errorf("%d %s", http.StatusForbidden, authKeyRoleRefusedMessage)
+	}
+	if maxByteCount := DefaultNetworkAuthKeySettings().SealedNameMaxByteCount; maxByteCount < len(nameAuthKey.SealedName) {
+		return &NameAuthKeyResult{Error: &NameAuthKeyError{
+			Message: fmt.Sprintf("An auth key's sealed name has at most %d bytes.", maxByteCount),
+		}}, nil
+	}
+	named := false
+	server.Tx(clientSession.Ctx, func(tx server.PgTx) {
+		tag := server.RaisePgResult(tx.Exec(
+			clientSession.Ctx,
+			`
+				UPDATE network_auth_key
+				SET sealed_name = $5
+				WHERE
+					auth_key_id = $1 AND
+					network_id = $2 AND
+					$3 < expire_time AND
+					($4::uuid IS NULL OR creator_user_id = $4::uuid)
+			`,
+			nameAuthKey.AuthKeyId,
+			clientSession.ByJwt.NetworkId,
+			authKeyNow(),
+			creatorUserId,
+			// never nil, which would be no value for the column
+			append([]byte{}, nameAuthKey.SealedName...),
+		))
+		named = tag.RowsAffected() == 1
+	})
+	if !named {
+		return &NameAuthKeyResult{Error: &NameAuthKeyError{Message: "No such auth key."}}, nil
+	}
+	return &NameAuthKeyResult{}, nil
 }
 
 type RevokeAuthKeyArgs struct {
@@ -774,6 +845,62 @@ type RevokeAuthKeyResult struct {
 
 // What a revoke of a pre-approved key answers (D-TEAM-31).
 const revokeAuthKeyBundleNote = "Revoking stops this key's bearer only. A copy of its bundle still admits devices until its Delegation ends: run `ur admin delegations revoke` on an admin device to end it."
+
+// Deletes the session's network's keys that where names, and owes one notice of them all and an event of each.
+func endNetworkAuthKeysInTx(tx server.PgTx, clientSession *session.ClientSession, where string, args ...any) (ended []*NetworkAuthKey) {
+	now := server.NowUtc()
+	result, err := tx.Query(
+		clientSession.Ctx,
+		`
+			DELETE FROM network_auth_key
+			WHERE `+where+`
+			RETURNING
+				auth_key_id,
+				network_id,
+				creator_user_id,
+				tag_ids,
+				create_time,
+				expire_time,
+				max_uses,
+				use_count,
+				ephemeral,
+				pre_approved
+		`,
+		args...,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			authKey := &NetworkAuthKey{}
+			server.Raise(result.Scan(
+				&authKey.AuthKeyId,
+				&authKey.NetworkId,
+				&authKey.CreatorUserId,
+				&authKey.TagIds,
+				&authKey.CreateTime,
+				&authKey.ExpireTime,
+				&authKey.MaxUses,
+				&authKey.UseCount,
+				&authKey.Ephemeral,
+				&authKey.PreApproved,
+			))
+			ended = append(ended, authKey)
+		}
+	})
+	changes := []*SecurityAuthKeyChange{}
+	for _, authKey := range ended {
+		changes = append(changes, newSecurityAuthKeyChange(clientSession.Ctx, SecurityAuthKeyRevoked, authKey, now))
+	}
+	oweSecurityAuthKeyNoticeInTx(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId, changes...)
+	for _, authKey := range ended {
+		addAdminEventInTxAt(
+			clientSession.Ctx,
+			tx,
+			NewSessionAdminEvent(clientSession, AdminEventActionAuthKeyRevoke, AdminEventTargetAuthKey, &authKey.AuthKeyId),
+			now,
+		)
+	}
+	return
+}
 
 // Revokes one of the session's network's keys: its row goes, so its bearer
 // enrolls nothing more. Owes the notice and the admin event in the same
@@ -799,58 +926,9 @@ func RevokeAuthKey(revokeAuthKey *RevokeAuthKeyArgs, clientSession *session.Clie
 	var revoked *NetworkAuthKey
 	server.Tx(clientSession.Ctx, func(tx server.PgTx) {
 		revoked = nil
-		now := server.NowUtc()
-		result, err := tx.Query(
-			clientSession.Ctx,
-			`
-				DELETE FROM network_auth_key
-				WHERE auth_key_id = $1 AND network_id = $2 `+creatorClause+`
-				RETURNING
-					auth_key_id,
-					network_id,
-					creator_user_id,
-					tag_ids,
-					create_time,
-					expire_time,
-					max_uses,
-					use_count,
-					ephemeral,
-					pre_approved
-			`,
-			queryArgs...,
-		)
-		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				revoked = &NetworkAuthKey{}
-				server.Raise(result.Scan(
-					&revoked.AuthKeyId,
-					&revoked.NetworkId,
-					&revoked.CreatorUserId,
-					&revoked.TagIds,
-					&revoked.CreateTime,
-					&revoked.ExpireTime,
-					&revoked.MaxUses,
-					&revoked.UseCount,
-					&revoked.Ephemeral,
-					&revoked.PreApproved,
-				))
-			}
-		})
-		if revoked == nil {
-			return
+		for _, authKey := range endNetworkAuthKeysInTx(tx, clientSession, "auth_key_id = $1 AND network_id = $2 "+creatorClause, queryArgs...) {
+			revoked = authKey
 		}
-		oweSecurityAuthKeyNoticeInTx(
-			clientSession.Ctx,
-			tx,
-			revoked.NetworkId,
-			newSecurityAuthKeyChange(clientSession.Ctx, SecurityAuthKeyRevoked, revoked, now),
-		)
-		addAdminEventInTxAt(
-			clientSession.Ctx,
-			tx,
-			NewSessionAdminEvent(clientSession, AdminEventActionAuthKeyRevoke, AdminEventTargetAuthKey, &revoked.AuthKeyId),
-			now,
-		)
 	})
 	if revoked == nil {
 		return &RevokeAuthKeyResult{

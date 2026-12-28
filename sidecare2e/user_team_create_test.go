@@ -282,7 +282,7 @@ func runUserTeam1HostedInvitations(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		changeUserTeam1RoleInTheApp(ctx, t, closing, team, benApp, cleoApp, "auditor", "member", false, 2, model.NetworkMemberRoleAuditor)
+		changeUserTeam1RoleInTheApp(ctx, t, closing, team, benApp, cleoApp, "auditor", "member", 2, model.NetworkMemberRoleAuditor)
 		cleoState := cleoConfig.State()
 		requireUserTeam1Roles(ctx, t, world, team, ben, cleo, cleoState, model.NetworkMemberRoleAuditor, bridge.MemberRole_MEMBER_ROLE_AUDITOR)
 		if seats := model.CountTeamSeats(ctx, team.NetworkId, server.NowUtc()); seats != 2 {
@@ -290,6 +290,7 @@ func runUserTeam1HostedInvitations(t *testing.T) {
 		}
 
 		oldIdentity := cleoCore.Identity()
+		ben.Signer = benPhone.app.Core()
 		removed, err := team.RemoveMember(ctx, ben, ana, cleo)
 		if err != nil {
 			t.Fatalf("remove Cleo through the Team API and signed log: %v", err)
@@ -769,9 +770,16 @@ func issueUserTeam1Invite(ctx context.Context, t testing.TB, world *World, team 
 	if err != nil || status != http.StatusOK || json.Unmarshal(answer, &result) != nil || result.Error != nil || result.ExpireTime == nil {
 		t.Fatalf("Ana invites %s: HTTP %d, %v", person.Name, status, err)
 	}
-	link, err := laptop.Sidecar().IssueMemberInvite(&sidecar.MemberInviteIssue{Bearer: result.InviteBearer, Role: role, ExpireTime: *result.ExpireTime})
+	inviter, err := laptop.Sidecar().Inviter()
+	if err != nil {
+		t.Fatalf("Ana's laptop invites %s: %v", person.Name, err)
+	}
+	link, err := inviter.Link(result.InviteBearer)
 	if err != nil {
 		t.Fatalf("Ana's laptop makes %s's link: %v", person.Name, err)
+	}
+	if err := laptop.Sidecar().KeepMemberInvite(link, person.Email, role, *result.ExpireTime); err != nil {
+		t.Fatalf("Ana's laptop keeps %s's link: %v", person.Name, err)
 	}
 	return keepUserTeam1Invite(t, person, role, link)
 }
@@ -799,8 +807,8 @@ func decideUserTeam1OnLaptop(ctx context.Context, t testing.TB, laptop *sidecar.
 		}
 		return item != nil, nil
 	})
-	if item.SafetyNumber != number || item.JoinsAs != "member" {
-		t.Fatalf("the laptop asks about the number %q joining as %q, and the phone shows %q", item.SafetyNumber, item.JoinsAs, number)
+	if item.SafetyNumber != number || item.Invite == nil || item.Invite.Role != bridge.MemberRole_MEMBER_ROLE_MEMBER {
+		t.Fatalf("the laptop asks about the number %q joining as %+v, and the phone shows %q", item.SafetyNumber, item.Invite, number)
 	}
 	if err := laptop.DecideApproval(ctx, item.ApprovalId, sidecar.SidecarDecisionApprove, sidecar.SidecarActConfirmed, nil); !errors.Is(err, told) {
 		t.Fatalf("Ana lets the invited phone in: %v, want %v", err, told)
@@ -892,7 +900,6 @@ func bindUserTeam1Directory(t testing.TB, core *sidecar.Sidecar, evs *sidecar.Ev
 		t.Fatal(err)
 	}
 	client.Bind(cards, func() sidecar.DirectoryAuthView { return sidecar.NewDirectoryAuthView(config.State()) })
-	client.BindFormat2Gate(evs.Format2Admitted)
 	return client
 }
 

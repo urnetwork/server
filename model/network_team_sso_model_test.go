@@ -27,7 +27,7 @@ func testSsoRequiredColumn(ctx context.Context, networkId server.Id) (required b
 func testSsoRequiredEventActions(ctx context.Context, networkId server.Id) []string {
 	actions := []string{}
 	for _, action := range testAdminEventActions(ctx, networkId) {
-		if action == AdminEventActionSsoRequiredSet || action == AdminEventActionSsoRequiredRemove {
+		if action == AdminEventActionSsoRequiredOn || action == AdminEventActionSsoRequiredOff {
 			actions = append(actions, action)
 		}
 	}
@@ -72,6 +72,34 @@ func testSsoRequiredLink(ctx context.Context, idpId server.Id, userId server.Id)
 	})
 }
 
+// Signs the person in to the team through its IdP now: linked there, with the deadline such a sign-in sets.
+func testSsoRequiredSignIn(ctx context.Context, networkId server.Id, idpId server.Id, userId server.Id) {
+	testSsoRequiredLink(ctx, idpId, userId)
+	deadline := server.NowUtc().Add(DefaultNetworkIdpSettings().ReauthWindow)
+	testIdpGoneDeadline(ctx, networkId, userId, &deadline)
+}
+
+// The caller's call of the rule's route on the Team tier.
+func testSsoRequiredCall(clientSession *session.ClientSession, required bool) (*NetworkIdpChangeResult, error) {
+	defer Testing_SetNetworkIdpRequireTeamTier(func(ctx context.Context, networkId server.Id) error { return nil })()
+	return SetNetworkSsoRequired(&NetworkSsoRequiredArgs{Required: required}, clientSession)
+}
+
+// Sets the rule by the caller, or answers why it was not: "" where it stands as asked.
+func testSsoRequiredSet(t testing.TB, clientSession *session.ClientSession, required bool) (refusal string) {
+	t.Helper()
+	result, err := testSsoRequiredCall(clientSession, required)
+	switch {
+	case err != nil:
+		t.Fatalf("set the rule to %t: %v", required, err)
+	case result.Error != nil:
+		return result.Error.Message
+	case result.Idp.SsoRequired != required || testSsoRequiredColumn(clientSession.Ctx, clientSession.ByJwt.NetworkId) != required:
+		t.Fatalf("the rule does not stand at %t: %+v", required, result.Idp)
+	}
+	return ""
+}
+
 // The words of the sign-in rule the network's authority notices carry, oldest first.
 func testSsoRequiredNotices(t testing.TB, ctx context.Context, networkId server.Id) []string {
 	t.Helper()
@@ -79,7 +107,7 @@ func testSsoRequiredNotices(t testing.TB, ctx context.Context, networkId server.
 	for _, notice := range unsentTestNotices(t, ctx, networkId, SecurityNetworkAuthorityTemplateName) {
 		for _, change := range notice.changes(t) {
 			switch action, _ := change["action"].(string); action {
-			case SecurityNetworkAuthoritySsoRequired, SecurityNetworkAuthoritySsoOptional, SecurityNetworkAuthoritySsoDomainFailing:
+			case SecurityNetworkAuthoritySsoRequired, SecurityNetworkAuthoritySsoNotRequired, SecurityNetworkAuthoritySsoDomainFailing:
 				noticed = append(noticed, action)
 			}
 		}
@@ -95,32 +123,30 @@ func TestSsoRequiredWaitsForTheOwnersOwnIdpSignIn(t *testing.T) {
 		ctx := t.Context()
 		networkId, ownerSession := newTestDomainTeam(t, ctx)
 		otherNetworkId, _ := newTestDomainTeam(t, ctx)
-		teams := testScimTokenTeams()
-		link := func(idpId server.Id) { testSsoRequiredLink(ctx, idpId, ownerSession.ByJwt.UserId) }
+		link := func(idpId server.Id) { testSsoRequiredSignIn(ctx, networkId, idpId, ownerSession.ByJwt.UserId) }
 		refuse := func(want string) {
 			t.Helper()
-			result, err := teams.setSsoRequired(&NetworkSsoRequiredArgs{Required: true}, ownerSession)
-			if err != nil || result.Error == nil || result.Error.Message != want || result.SsoRequired || result.Changed {
-				t.Fatalf("requiring the IdP: %v %+v, want %q", err, result, want)
+			if refusal := testSsoRequiredSet(t, ownerSession, true); refusal != want {
+				t.Fatalf("requiring the IdP: %q, want %q", refusal, want)
 			}
 			if testSsoRequiredColumn(ctx, networkId) {
 				t.Fatal("a refused call set the rule")
 			}
 		}
 
-		refuse(networkSsoRequiredNoIdpMessage)
+		refuse(networkIdpNoneMessage)
 		idpId := testSsoRequiredIdp(ctx, networkId)
 		refuse(networkSsoRequiredNoDomainMessage)
 		testSsoRequiredDomain(ctx, networkId, "team.example", server.NowUtc())
-		refuse(networkSsoRequiredUnlinkedMessage)
+		refuse(networkIdpOwnSignInMessage)
 		link(testSsoRequiredIdp(ctx, otherNetworkId))
-		refuse(networkSsoRequiredUnlinkedMessage)
+		refuse(networkIdpOwnSignInMessage)
 		laterIdpId := testSsoRequiredIdp(ctx, networkId)
 		for !idpId.Less(laterIdpId) {
 			laterIdpId = testSsoRequiredIdp(ctx, networkId)
 		}
 		link(laterIdpId)
-		refuse(networkSsoRequiredUnlinkedMessage)
+		refuse(networkIdpOwnSignInMessage)
 
 		link(idpId)
 		for _, step := range []struct {
@@ -132,19 +158,19 @@ func TestSsoRequiredWaitsForTheOwnersOwnIdpSignIn(t *testing.T) {
 			{required: false, changed: true},
 			{required: false, changed: false},
 		} {
-			result, err := teams.setSsoRequired(&NetworkSsoRequiredArgs{Required: step.required}, ownerSession)
-			if err != nil || result.Error != nil || result.SsoRequired != step.required || result.Changed != step.changed {
-				t.Fatalf("set the rule to %t: %v %+v, want changed %t", step.required, err, result, step.changed)
+			before := len(testSsoRequiredEventActions(ctx, networkId))
+			if refusal := testSsoRequiredSet(t, ownerSession, step.required); refusal != "" {
+				t.Fatalf("set the rule to %t: %q", step.required, refusal)
 			}
-			if testSsoRequiredColumn(ctx, networkId) != step.required {
-				t.Fatalf("the column does not hold %t", step.required)
+			if changed := before != len(testSsoRequiredEventActions(ctx, networkId)); changed != step.changed {
+				t.Fatalf("set the rule to %t: changed %t, want %t", step.required, changed, step.changed)
 			}
 		}
 		connect.AssertEqual(t, testSsoRequiredEventActions(ctx, networkId), []string{
-			AdminEventActionSsoRequiredSet,
-			AdminEventActionSsoRequiredRemove,
+			AdminEventActionSsoRequiredOn,
+			AdminEventActionSsoRequiredOff,
 		})
-		connect.AssertEqual(t, testSsoRequiredNotices(t, ctx, networkId), []string{SecurityNetworkAuthoritySsoRequired, SecurityNetworkAuthoritySsoOptional})
+		connect.AssertEqual(t, testSsoRequiredNotices(t, ctx, networkId), []string{SecurityNetworkAuthoritySsoRequired, SecurityNetworkAuthoritySsoNotRequired})
 	})
 }
 
@@ -154,9 +180,8 @@ func TestSsoRequiredIsTheOwnersAlone(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		networkId, ownerSession := newTestDomainTeam(t, ctx)
-		teams := testScimTokenTeams()
 		testSsoRequiredDomain(ctx, networkId, "team.example", server.NowUtc())
-		testSsoRequiredLink(ctx, testSsoRequiredIdp(ctx, networkId), ownerSession.ByJwt.UserId)
+		testSsoRequiredSignIn(ctx, networkId, testSsoRequiredIdp(ctx, networkId), ownerSession.ByJwt.UserId)
 
 		ownerByJwt := ownerSession.ByJwt
 		clientId := server.NewId()
@@ -174,15 +199,15 @@ func TestSsoRequiredIsTheOwnersAlone(t *testing.T) {
 			"an API key":           apiKey,
 			"an unsigned identity": unsigned,
 		} {
-			if result, err := teams.setSsoRequired(&NetworkSsoRequiredArgs{Required: true}, refusedSession); err == nil {
+			if result, err := testSsoRequiredCall(refusedSession, true); err == nil {
 				t.Errorf("%s set the rule: %+v", name, result)
 			}
 		}
 		narrowJti, adminJti := server.NewId().String(), server.NewId().String()
-		if _, err := teams.setSsoRequired(&NetworkSsoRequiredArgs{Required: true}, testAdminCommandSession(t, ctx, ownerSession, []string{"auth_keys"}, narrowJti)); err == nil {
+		if _, err := testSsoRequiredCall(testAdminCommandSession(t, ctx, ownerSession, []string{"auth_keys"}, narrowJti), true); err == nil {
 			t.Error("a token without the all scope set the rule")
 		}
-		if _, err := teams.setSsoRequired(&NetworkSsoRequiredArgs{Required: true}, testAdminCommandSession(t, ctx, adminSession, []string{"all"}, adminJti)); err == nil {
+		if _, err := testSsoRequiredCall(testAdminCommandSession(t, ctx, adminSession, []string{"all"}, adminJti), true); err == nil {
 			t.Error("an Admin's token set the rule")
 		}
 		for _, refusedJti := range []string{narrowJti, adminJti} {
@@ -196,12 +221,11 @@ func TestSsoRequiredIsTheOwnersAlone(t *testing.T) {
 
 		jti := server.NewId().String()
 		for range 2 {
-			result, err := teams.setSsoRequired(&NetworkSsoRequiredArgs{Required: true}, testAdminCommandSession(t, ctx, ownerSession, []string{"all"}, jti))
-			if err != nil || result.Error != nil || !result.SsoRequired || !result.Changed {
-				t.Fatalf("the Owner's token: %v %+v", err, result)
+			if refusal := testSsoRequiredSet(t, testAdminCommandSession(t, ctx, ownerSession, []string{"all"}, jti), true); refusal != "" {
+				t.Fatalf("the Owner's token: %q", refusal)
 			}
 		}
-		connect.AssertEqual(t, testSsoRequiredEventActions(ctx, networkId), []string{AdminEventActionSsoRequiredSet})
+		connect.AssertEqual(t, testSsoRequiredEventActions(ctx, networkId), []string{AdminEventActionSsoRequiredOn})
 	})
 }
 
@@ -219,17 +243,14 @@ func TestSsoRequiredWaitsForThePersonTheTeamWasMadeFrom(t *testing.T) {
 		newTestTeamMemberSession(t, ctx, network.networkId, NetworkMemberRoleOwner, false)
 		idpId := testSsoRequiredIdp(ctx, network.networkId)
 		testSsoRequiredDomain(ctx, network.networkId, "team.example", server.NowUtc())
-		testSsoRequiredLink(ctx, idpId, ownerSession.ByJwt.UserId)
+		testSsoRequiredSignIn(ctx, network.networkId, idpId, ownerSession.ByJwt.UserId)
 
-		teams := testScimTokenTeams()
-		result, err := teams.setSsoRequired(&NetworkSsoRequiredArgs{Required: true}, ownerSession)
-		if err != nil || result.Error == nil || result.Error.Message != networkSsoRequiredFounderMessage || testSsoRequiredColumn(ctx, network.networkId) {
-			t.Fatalf("requiring the IdP before the first Owner reached it: %v %+v", err, result)
+		if refusal := testSsoRequiredSet(t, ownerSession, true); refusal != networkSsoRequiredFounderMessage || testSsoRequiredColumn(ctx, network.networkId) {
+			t.Fatalf("requiring the IdP before the first Owner reached it: %q", refusal)
 		}
 		testSsoRequiredLink(ctx, idpId, network.userId)
-		result, err = teams.setSsoRequired(&NetworkSsoRequiredArgs{Required: true}, ownerSession)
-		if err != nil || result.Error != nil || !result.Changed || !testSsoRequiredColumn(ctx, network.networkId) {
-			t.Fatalf("requiring the IdP: %v %+v", err, result)
+		if refusal := testSsoRequiredSet(t, ownerSession, true); refusal != "" {
+			t.Fatalf("requiring the IdP: %q", refusal)
 		}
 	})
 }
@@ -241,12 +262,11 @@ func TestSsoRequiredKeepsTheLastVerifiedDomain(t *testing.T) {
 		ctx := t.Context()
 		domains := newTestDomains()
 		networkId, ownerSession, idpId := newTestVerifiedDomain(t, ctx, domains, "team.example")
-		testSsoRequiredLink(ctx, idpId, ownerSession.ByJwt.UserId)
-		teams := testScimTokenTeams()
+		testSsoRequiredSignIn(ctx, networkId, idpId, ownerSession.ByJwt.UserId)
 		set := func(required bool) {
 			t.Helper()
-			if result, err := teams.setSsoRequired(&NetworkSsoRequiredArgs{Required: required}, ownerSession); err != nil || result.Error != nil || !result.Changed {
-				t.Fatalf("set the rule to %t: %v %+v", required, err, result)
+			if refusal := testSsoRequiredSet(t, ownerSession, required); refusal != "" {
+				t.Fatalf("set the rule to %t: %q", required, refusal)
 			}
 		}
 		remove := func(domain string, want string) {
@@ -289,7 +309,7 @@ func TestSsoRequiredTellsWhenOnlyFailingDomainsAreLeft(t *testing.T) {
 		ctx := t.Context()
 		domains := newTestDomains()
 		networkId, ownerSession, idpId := newTestVerifiedDomain(t, ctx, domains, "team.example")
-		testSsoRequiredLink(ctx, idpId, ownerSession.ByJwt.UserId)
+		testSsoRequiredSignIn(ctx, networkId, idpId, ownerSession.ByJwt.UserId)
 		for _, domain := range []string{"second.example", "third.example"} {
 			testSsoRequiredDomain(ctx, networkId, domain, domains.nowTime().Add(-9*24*time.Hour))
 			server.Tx(ctx, func(tx server.PgTx) {
@@ -302,12 +322,11 @@ func TestSsoRequiredTellsWhenOnlyFailingDomainsAreLeft(t *testing.T) {
 				))
 			})
 		}
-		teams := testScimTokenTeams()
 		want := []string{}
 		set := func(required bool, noticed ...string) {
 			t.Helper()
-			if result, err := teams.setSsoRequired(&NetworkSsoRequiredArgs{Required: required}, ownerSession); err != nil || result.Error != nil || !result.Changed {
-				t.Fatalf("set the rule to %t: %v %+v", required, err, result)
+			if refusal := testSsoRequiredSet(t, ownerSession, required); refusal != "" {
+				t.Fatalf("set the rule to %t: %q", required, refusal)
 			}
 			want = append(want, noticed...)
 			connect.AssertEqual(t, testSsoRequiredNotices(t, ctx, networkId), want)
@@ -324,7 +343,7 @@ func TestSsoRequiredTellsWhenOnlyFailingDomainsAreLeft(t *testing.T) {
 		set(true, SecurityNetworkAuthoritySsoRequired)
 		remove("team.example", SecurityNetworkAuthoritySsoDomainFailing)
 		remove("second.example")
-		set(false, SecurityNetworkAuthoritySsoOptional)
+		set(false, SecurityNetworkAuthoritySsoNotRequired)
 		set(true, SecurityNetworkAuthoritySsoRequired, SecurityNetworkAuthoritySsoDomainFailing)
 	})
 }
@@ -337,14 +356,13 @@ func TestSsoRequiredTellsWhenAFirstFailedCheckCrossesAChange(t *testing.T) {
 			ctx := t.Context()
 			domains := newTestDomains()
 			networkId, ownerSession, idpId := newTestVerifiedDomain(t, ctx, domains, "team.example")
-			testSsoRequiredLink(ctx, idpId, ownerSession.ByJwt.UserId)
+			testSsoRequiredSignIn(ctx, networkId, idpId, ownerSession.ByJwt.UserId)
 			failing, want := "team.example", []string{SecurityNetworkAuthoritySsoRequired, SecurityNetworkAuthoritySsoDomainFailing}
 			if removal {
 				failing = "second.example"
 				testSsoRequiredDomain(ctx, networkId, failing, domains.nowTime())
-				teams := testScimTokenTeams()
-				if result, err := teams.setSsoRequired(&NetworkSsoRequiredArgs{Required: true}, ownerSession); err != nil || result.Error != nil {
-					t.Fatalf("require the IdP: %v %+v", err, result)
+				if refusal := testSsoRequiredSet(t, ownerSession, true); refusal != "" {
+					t.Fatalf("require the IdP: %q", refusal)
 				}
 			}
 			var examined *NetworkDomain
@@ -360,8 +378,14 @@ func TestSsoRequiredTellsWhenAFirstFailedCheckCrossesAChange(t *testing.T) {
 					lockNetworkSsoRuleInTx(ctx, tx, networkId)
 					server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_domain WHERE network_id = $1 AND domain = 'team.example'`, networkId))
 					oweSsoRouteFailingInTx(ctx, tx, networkId, domains.nowTime())
-				} else if result := setNetworkSsoRequiredInTx(ownerSession, tx, true, domains.nowTime()); !result.Changed {
-					t.Errorf("require the IdP: %+v", result)
+				} else {
+					// as SetNetworkSsoRequired does it
+					change := newNetworkIdpChange(ownerSession)
+					change.now = domains.nowTime()
+					_, held := change.lockTeamInTx(tx)
+					if refusal := change.changeSsoRequiredInTx(tx, true, held); refusal != "" || held {
+						t.Errorf("require the IdP: %q, held before %t", refusal, held)
+					}
 				}
 				go func() {
 					settled <- server.HandleError(func() { domains.settle(ctx, examined, domains.nowTime(), false) })
@@ -417,10 +441,13 @@ func TestSsoRequiredEndsWithItsLastDomain(t *testing.T) {
 				t.Errorf("the Owner's sign-in through the IdP: %+v", login)
 			}
 		})
-		result, err := testScimTokenTeams().setSsoRequired(&NetworkSsoRequiredArgs{Required: true}, session.Testing_CreateClientSession(ctx, ownerByJwt))
-		if err != nil || result.Error != nil || !result.Changed {
-			t.Fatalf("requiring the IdP: %v %+v", err, result)
+		// the rule was set while that sign-in's window was open
+		bounded, ahead := GetNetworkMemberOfUser(ctx, network.networkId, network.userId).ReauthDeadline, now.Add(day)
+		testIdpGoneDeadline(ctx, network.networkId, network.userId, &ahead)
+		if refusal := testSsoRequiredSet(t, session.Testing_CreateClientSession(ctx, ownerByJwt), true); refusal != "" {
+			t.Fatalf("requiring the IdP: %q", refusal)
 		}
+		testIdpGoneDeadline(ctx, network.networkId, network.userId, bounded)
 		signsIn := func() bool {
 			result, err := AuthLoginWithPassword(AuthLoginWithPasswordArgs{UserAuth: network.userAuth, Password: "password"}, session.Testing_CreateClientSession(ctx, nil))
 			return err == nil && result.Network != nil && result.Network.ByJwt != nil
@@ -452,19 +479,19 @@ func TestSsoRequiredEndsWithItsLastDomain(t *testing.T) {
 			t.Fatal("the Owner has no way in to its own account")
 		}
 		events := GetNetworkAdminEvents(ctx, network.networkId, 0, 0)
-		if ended := events[len(events)-1]; ended.Action != AdminEventActionSsoRequiredRemove || ended.ActorKind != AdminEventActorSystem || ended.ActorId != nil {
+		if ended := events[len(events)-1]; ended.Action != AdminEventActionSsoRequiredOff || ended.ActorKind != AdminEventActorSystem || ended.ActorId != nil {
 			t.Fatalf("the rule's end: %+v", ended)
 		}
 		connect.AssertEqual(t, testSsoRequiredNotices(t, ctx, network.networkId), []string{
 			SecurityNetworkAuthoritySsoRequired,
 			SecurityNetworkAuthoritySsoDomainFailing,
-			SecurityNetworkAuthoritySsoOptional,
+			SecurityNetworkAuthoritySsoNotRequired,
 		})
 	})
 }
 
-// A team off the Team tier stops the rule and cannot set it. Stopping frees the calling Owner of its deadline alone.
-// Once the last verified domain is gone the Owners who stand are freed of theirs; one already past it, whom the IdP
+// A team off the Team tier stops the rule and cannot set it. Stopping moves nobody's deadline, the calling Owner's
+// included. Once the last verified domain is gone the Owners who stand are freed of theirs; one already past it, whom the IdP
 // may have ended, stays out while another stands, and an Admin's deadline is as it was.
 func TestReauthDeadlinesOnceTheIdpIsNotReached(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -495,18 +522,17 @@ func TestReauthDeadlinesOnceTheIdpIsNotReached(t *testing.T) {
 			}
 		}
 
-		teams := testScimTokenTeams()
-		if result, err := teams.setSsoRequired(&NetworkSsoRequiredArgs{Required: true}, ownerSession); err != nil || result.Error != nil || !result.Changed {
-			t.Fatalf("requiring the IdP: %v %+v", err, result)
+		if refusal := testSsoRequiredSet(t, ownerSession, true); refusal != "" {
+			t.Fatalf("requiring the IdP: %q", refusal)
 		}
-		teams.tierOf = func(ctx context.Context, networkId server.Id) NetworkTier { return NetworkTierFree }
-		if result, err := teams.setSsoRequired(&NetworkSsoRequiredArgs{Required: true}, ownerSession); err == nil {
+		defer Testing_SetNetworkIdpRequireTeamTier(func(ctx context.Context, networkId server.Id) error { return requireTeamTierOf(NetworkTierFree) })()
+		if result, err := SetNetworkSsoRequired(&NetworkSsoRequiredArgs{Required: true}, ownerSession); err == nil {
 			t.Fatalf("a lapsed team required its IdP: %+v", result)
 		}
-		if result, err := teams.setSsoRequired(&NetworkSsoRequiredArgs{Required: false}, ownerSession); err != nil || result.Error != nil || !result.Changed {
+		if result, err := SetNetworkSsoRequired(&NetworkSsoRequiredArgs{Required: false}, ownerSession); err != nil || result.Error != nil || result.Idp.SsoRequired {
 			t.Fatalf("a lapsed team stopping its rule: %v %+v", err, result)
 		}
-		requireBounded("the rule stopped", map[server.Id]bool{ownerSession.ByJwt.UserId: false, standing: true, lapsed: true, admin: true})
+		requireBounded("the rule stopped", map[server.Id]bool{ownerSession.ByJwt.UserId: true, standing: true, lapsed: true, admin: true})
 
 		if removed, err := domains.remove(&NetworkDomainArgs{Domain: "team.example"}, ownerSession); err != nil || !removed.Removed {
 			t.Fatalf("remove: %v %+v", err, removed)

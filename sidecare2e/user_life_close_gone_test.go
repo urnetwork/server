@@ -32,7 +32,7 @@ const (
 	life4GoneText     = "Sam wrote the harbor diary for nobody but himself."
 	life4NeighborText = "Ana's garden list stays where she keeps it."
 	// past a shred's passes, 10 min 20 s, and the job's looks 15 min apart (DESIGN 11.12)
-	life4GoneWindow = time.Hour
+	life4GoneWindow = 90 * time.Minute
 	// past the last hourly evacuation that can find a push batch written before the deletion: each leaves within 26 h
 	// (DESIGN 11.13)
 	life4BatchWindow = 26*time.Hour + time.Minute
@@ -195,12 +195,12 @@ func newLife4Stores(ctx context.Context, t testing.TB, world *World) *life4Store
 		}, args)
 		return err
 	})
-	self.register(model.NetworkHostedDeleteJobName, func(ctx context.Context, args []byte) error {
+	self.register(model.DeletedNetworkStorageJobName, func(ctx context.Context, args []byte) error {
 		first, err := self.host.Blobs.FirstCluster()
 		if err != nil {
 			return err
 		}
-		return sidecarrestore.RunNetworkHostedDeleteJob(ctx, &sidecarrestore.NetworkHostedDeleteDeps{
+		return sidecarrestore.RunDeletedNetworkStorageJob(ctx, &sidecarrestore.DeletedNetworkStorageDeps{
 			Blobs: self.host.Blobs, Tasks: self.tasks, Budget: self.host.Budget, Clock: clock,
 			Sequencer: model.NewConfigLogSequencer(first, nil, nil),
 		}, args)
@@ -248,10 +248,10 @@ func (self *life4Stores) queued(ctx context.Context, t testing.TB) []*sidecar.Ta
 				server.Raise(rows.Scan(&raw, &runAt))
 				queued := &sidecarhost.SidecarTaskArgs{}
 				server.Raise(json.Unmarshal([]byte(raw), queued))
-				if queued.Name != model.NetworkHostedDeleteJobName {
+				if queued.Name != model.DeletedNetworkStorageJobName {
 					continue
 				}
-				args, err := model.ParseNetworkHostedDeleteArgs(queued.Args)
+				args, err := model.ParseDeletedNetworkStorageArgs(queued.Args)
 				server.Raise(err)
 				requests = append(requests, args.Request(runAt, 0))
 			}

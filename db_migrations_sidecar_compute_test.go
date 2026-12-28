@@ -15,16 +15,20 @@ import (
 	"github.com/urnetwork/sidecar/model"
 )
 
-// Each compute group is linked exactly where the binary holds the pending groups: in a sidecar_pending test binary
-// every one, in a release build none; and a linked group's marker stands after MG9's, MG-C1's floor first in its group.
+// Each compute group is linked exactly where the binary holds it: in a sidecar_pending test binary every one, in a
+// release build those a release registered; and a linked group's marker stands after MG9's, MG-C1's floor first in its group.
 func TestComputeGroupsLinkUnderThePendingTag(t *testing.T) {
 	pending := 0 < len(sidecarPendingMigrations())
-	for name, linked := range map[string]func() bool{"MG-C1": SidecarMgC1Linked, "MG-C2": SidecarMgC2Linked, "MG-C3": SidecarMgC3Linked} {
-		if linked() != pending {
-			t.Errorf("%s linked %v in a build whose pending groups are %v", name, linked(), pending)
+	all := true
+	for id, linked := range map[string]func() bool{
+		sidecarMgC1MigrationId: SidecarMgC1Linked, sidecarMgC2MigrationId: SidecarMgC2Linked, sidecarMgC3MigrationId: SidecarMgC3Linked,
+	} {
+		if want := pending || 0 < sidecarRegisteredVersions[id]; linked() != want {
+			t.Errorf("%s linked %v in a build whose pending groups are %v", id, linked(), pending)
 		}
+		all = all && linked()
 	}
-	if !pending {
+	if !all {
 		return
 	}
 	mg9 := CodeMigrationVersion(sidecarMg9MigrationId)

@@ -31,6 +31,7 @@ var securityNoticeTemplateNames = []string{
 	"security_api_key_changed",
 	"security_auth_key_changed",
 	"security_network_authority_changed",
+	"security_recovery_code_used",
 	"auth_password_set",
 }
 
@@ -151,7 +152,7 @@ func TestSecurityNoticesRenderAndNameTheirNetworkInEveryAccountEmailLanguage(t *
 		apiKey := securityApiKeyNoticeSample(model.SecurityApiKeyCreated, model.SecurityApiKeyDeleted)
 		authKey := securityAuthKeyNoticeSample(model.SecurityAuthKeyRevoked)
 		authority := securityNetworkAuthorityNoticeSample()
-		return []Template{wallet, apiKey, authKey, authority}
+		return []Template{wallet, apiKey, authKey, authority, securityRecoveryCodeNoticeSample()}
 	}
 	accountNotices := func() []Template {
 		return []Template{

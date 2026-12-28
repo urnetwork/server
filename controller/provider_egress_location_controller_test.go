@@ -118,6 +118,8 @@ func TestProviderEgressExitFromIpInfoCityConfidence(t *testing.T) {
 // an address that does not parse or that GeoLite2 places nowhere.
 func TestResolveProviderEgressExitLooksUpGeoLite2(t *testing.T) {
 	requireGeoLite2Database(t)
+	// a portable fixture places the documentation addresses
+	server.UseNoIpOverridesForTest(t)
 
 	exit, err := ResolveProviderEgressExit(testEgressCityExitIp, 25)
 	if err != nil {

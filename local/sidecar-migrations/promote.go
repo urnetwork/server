@@ -1,33 +1,77 @@
 package main
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"go/ast"
 	"go/format"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/urnetwork/sidecar/model"
 )
 
-// The two files a promotion edits, in the server directory.
+// The files a promotion edits, in the server directory: groups wait in the
+// pending ones, the first of which lists them, and stand in the registered one
+// from their Gn-out on.
 const (
-	pendingFileName    = "db_migrations_sidecar_pending.go"
 	migrationsFileName = "db_migrations.go"
+	registeredFileName = "db_migrations_sidecar_registered.go"
 )
 
-// The function that returns a group, and those that return its owners' parts.
+var pendingFileNames = []string{"db_migrations_sidecar_pending.go", "db_migrations_feedback_pending.go", "db_migrations_network_names_pending.go"}
+
+// The function that lists the pending groups in the order they register.
+const pendingFunctionName = "sidecarPendingMigrations"
+
+// The registered file before any group stands in it.
+const registeredFileStart = `package server
+
+// The sidecar migration groups that a release registered, each in the functions
+// it had while it was pending, moved here by local/sidecar-migrations promote.
+// Production applied them: no entry changes, and none is added. The migrations
+// slice (db_migrations.go) calls them, each at its fixed place.
+
+// The version before the first registered group's, 0 while none is registered.
+const sidecarRegisteredBase = 0
+
+// The version each registered group's marker holds, by the marker's id.
+var sidecarRegisteredVersions = map[string]int{}
+`
+
+// Where a promotion leaves room for the migrations that come after the group.
+const laterMigrationsLiteral = `[]any{
+		// Add later migrations here. The groups above hold their versions for good.
+	}`
+
 var (
-	groupFunctionPattern = regexp.MustCompile(`^sidecarMg([0-9])Migrations$`)
-	partFunctionPattern  = regexp.MustCompile(`^sidecarMg([0-9])[A-Z][A-Za-z0-9]*Migrations$`)
-	groupNamePattern     = regexp.MustCompile(`^MG([0-9])$`)
+	numberGroupPattern = regexp.MustCompile(`^sidecarMg([0-9])Migrations$`)
+	letterGroupPattern = regexp.MustCompile(`^sidecarMg([A-Z][0-9])Migrations$`)
 )
+
+// The follow-ups that end with no marker: nothing in the code asks whether they
+// are linked. Every other group ends with one.
+var unmarkedGroupNames = []string{"ComputeProjectionRecovery", "ComputeRollup"}
+
+// A group's name, from its function's: MG0, MG-C1, MG-F1, or the follow-up's own
+// words, as TeamCharges.
+func groupNameOf(functionName string) string {
+	if match := numberGroupPattern.FindStringSubmatch(functionName); match != nil {
+		return "MG" + match[1]
+	}
+	if match := letterGroupPattern.FindStringSubmatch(functionName); match != nil {
+		return "MG-" + match[1]
+	}
+	name := strings.TrimSuffix(strings.TrimPrefix(functionName, "sidecar"), "Migrations")
+	return strings.ToUpper(name[:1]) + name[1:]
+}
 
 // What a promotion did: the group now holds versions firstVersion to lastVersion,
 // which never change again.
@@ -118,143 +162,303 @@ func slicesConcatCall(expression ast.Expr) (*ast.CallExpr, bool) {
 	return call, ok && packageName.Name == "slices" && selector.Sel.Name == "Concat"
 }
 
-// A group's entries as they stand in the pending file: the literals its function
-// concatenates, in order, and the part functions it calls.
-type pendingGroup struct {
-	number        int
-	function      *ast.FuncDecl
+// What an expression of migrations holds: how many entries, the id its last entry
+// marks a group with, and the functions it calls.
+type migrationEntries struct {
+	count         int
+	markerId      string
 	partFunctions []*ast.FuncDecl
-	literals      []*ast.CompositeLit
 }
 
-// Reads group number's function and its parts. A group is a []any literal, or
-// slices.Concat of its part functions' calls and []any literals, each part
-// function a single return of a []any literal: the shape the pending file's
-// header asks for.
-func readPendingGroup(source *goSource, number int) (*pendingGroup, error) {
-	functions := source.functions()
-	name := fmt.Sprintf("sidecarMg%dMigrations", number)
+func (self *migrationEntries) add(other *migrationEntries) {
+	if other.count == 0 {
+		return
+	}
+	self.count += other.count
+	self.markerId = other.markerId
+	self.partFunctions = append(self.partFunctions, other.partFunctions...)
+}
+
+// Reads the function named name: a single return of a []any literal, of a
+// compute part (sidecarComputeMigrationValues), of a call of one of its own
+// parts, or of slices.Concat of these. A part of sidecarMg1Migrations is named
+// sidecarMg1...Migrations.
+func readMigrationsFunction(functions map[string]*ast.FuncDecl, name string) (*migrationEntries, error) {
 	function, ok := functions[name]
 	if !ok {
-		return nil, fmt.Errorf("MG%d is not pending: %s has no %s", number, filepath.Base(source.path), name)
+		return nil, fmt.Errorf("no file declares %s", name)
 	}
-	group := &pendingGroup{number: number, function: function}
 	expression, err := returnedExpression(function)
 	if err != nil {
 		return nil, err
 	}
-	addLiteral := func(expression ast.Expr) error {
-		literal, ok := anySliceLiteral(expression)
-		if !ok {
-			return fmt.Errorf("%s returns something other than a []any literal", name)
+	var read func(expression ast.Expr) (*migrationEntries, error)
+	read = func(expression ast.Expr) (*migrationEntries, error) {
+		if literal, ok := anySliceLiteral(expression); ok {
+			return &migrationEntries{count: len(literal.Elts), markerId: literalMarkerId(literal)}, nil
 		}
-		group.literals = append(group.literals, literal)
-		return nil
-	}
-	if call, ok := slicesConcatCall(expression); ok {
-		for _, argument := range call.Args {
-			partCall, isCall := argument.(*ast.CallExpr)
-			if !isCall {
-				if err := addLiteral(argument); err != nil {
+		call, ok := expression.(*ast.CallExpr)
+		if !ok {
+			return nil, fmt.Errorf("%s returns something other than a []any literal", name)
+		}
+		if _, ok := slicesConcatCall(expression); ok {
+			entries := &migrationEntries{}
+			for _, argument := range call.Args {
+				argumentEntries, err := read(argument)
+				if err != nil {
 					return nil, err
 				}
-				continue
+				entries.add(argumentEntries)
 			}
-			partName, isIdent := partCall.Fun.(*ast.Ident)
-			if !isIdent || len(partCall.Args) != 0 {
-				return nil, fmt.Errorf("%s concatenates a call other than one of its parts", name)
-			}
-			match := partFunctionPattern.FindStringSubmatch(partName.Name)
-			if match == nil || match[1] != strconv.Itoa(number) {
-				return nil, fmt.Errorf("%s concatenates %s, which is not one of MG%d's parts", name, partName.Name, number)
-			}
-			partFunction, ok := functions[partName.Name]
-			if !ok {
-				return nil, fmt.Errorf("%s calls %s, which the pending file does not declare", name, partName.Name)
-			}
-			partExpression, err := returnedExpression(partFunction)
-			if err != nil {
-				return nil, err
-			}
-			partLiteral, ok := anySliceLiteral(partExpression)
-			if !ok {
-				return nil, fmt.Errorf("%s returns something other than a []any literal", partName.Name)
-			}
-			group.partFunctions = append(group.partFunctions, partFunction)
-			group.literals = append(group.literals, partLiteral)
+			return entries, nil
 		}
-	} else if err := addLiteral(expression); err != nil {
-		return nil, err
+		if isIdentNamed(call.Fun, "sidecarComputeMigrationValues") {
+			count, err := countComputeParts(call)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", name, err)
+			}
+			return &migrationEntries{count: count}, nil
+		}
+		partName, ok := call.Fun.(*ast.Ident)
+		if !ok || len(call.Args) != 0 {
+			return nil, fmt.Errorf("%s calls something other than one of its parts", name)
+		}
+		prefix := strings.TrimSuffix(name, "Migrations")
+		if partName.Name == name || !strings.HasPrefix(partName.Name, prefix) || !strings.HasSuffix(partName.Name, "Migrations") {
+			return nil, fmt.Errorf("%s calls %s, which is not one of its parts", name, partName.Name)
+		}
+		entries, err := readMigrationsFunction(functions, partName.Name)
+		if err != nil {
+			return nil, err
+		}
+		entries.partFunctions = append([]*ast.FuncDecl{functions[partName.Name]}, entries.partFunctions...)
+		return entries, nil
 	}
-	return group, nil
+	return read(expression)
 }
 
-// The group's entries as source text, comments and raw strings byte for byte, one
-// literal after another. A literal written on one line gains the comma a list
-// needs.
-func (self *pendingGroup) entriesText(source *goSource) string {
-	texts := []string{}
-	for _, literal := range self.literals {
-		if len(literal.Elts) == 0 {
+// The id in a literal's last entry when that is newCodeMigration(id, ...), the
+// shape of a group's marker.
+func literalMarkerId(literal *ast.CompositeLit) string {
+	if len(literal.Elts) == 0 {
+		return ""
+	}
+	call, ok := literal.Elts[len(literal.Elts)-1].(*ast.CallExpr)
+	if !ok || !isIdentNamed(call.Fun, "newCodeMigration") || len(call.Args) == 0 {
+		return ""
+	}
+	id, ok := call.Args[0].(*ast.Ident)
+	if !ok {
+		return ""
+	}
+	return id.Name
+}
+
+// How many statements the parts of a sidecarComputeMigrationValues call hold.
+// sidecar/model registers them, so this counts what this tool's own build links:
+// the sidecar checkout beside this one.
+func countComputeParts(call *ast.CallExpr) (int, error) {
+	count := 0
+	for _, argument := range call.Args {
+		part, ok := argument.(*ast.CallExpr)
+		if !ok || len(part.Args) != 2 || modelName(part.Fun) != "ComputeMigrationPart" {
+			return 0, errors.New("a compute part is not model.ComputeMigrationPart(group, owner)")
+		}
+		group, isGroup := strings.CutPrefix(modelName(part.Args[0]), "ComputeMigrationGroup")
+		owner, isOwner := strings.CutPrefix(modelName(part.Args[1]), "ComputeMigrationOwner")
+		steps := model.ComputeMigrationPart("MG-"+group, strings.ToUpper(owner))
+		if !isGroup || !isOwner || len(steps) == 0 {
+			return 0, fmt.Errorf("sidecar/model registers no part %s of %s", owner, group)
+		}
+		count += len(steps)
+	}
+	return count, nil
+}
+
+// The name in model.<name>, "" for any other expression.
+func modelName(expression ast.Expr) string {
+	selector, ok := expression.(*ast.SelectorExpr)
+	if !ok || !isIdentNamed(selector.X, "model") {
+		return ""
+	}
+	return selector.Sel.Name
+}
+
+// A pending group: the file it waits in, its function, and what that holds.
+type pendingGroup struct {
+	name     string
+	source   *goSource
+	function *ast.FuncDecl
+	entries  *migrationEntries
+}
+
+// Every function of the group, its own first.
+func (self *pendingGroup) functions() []*ast.FuncDecl {
+	return append([]*ast.FuncDecl{self.function}, self.entries.partFunctions...)
+}
+
+// The server files of a promotion, parsed. Nothing is written until every group
+// asked for has moved.
+type serverFiles struct {
+	directory  string
+	pending    []*goSource
+	registered *goSource
+	migrations *goSource
+}
+
+func readServerFiles(serverDirectory string) (*serverFiles, error) {
+	read := func(name string) (*goSource, error) {
+		path := filepath.Join(serverDirectory, name)
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		return parseGoSource(path, data)
+	}
+	files := &serverFiles{directory: serverDirectory}
+	for index, name := range pendingFileNames {
+		source, err := read(name)
+		if 0 < index && errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		text := strings.Trim(source.text(literal.Lbrace+1, literal.Rbrace), " \t\n")
-		if !strings.HasSuffix(text, ",") {
-			text += ","
+		if err != nil {
+			return nil, err
 		}
-		texts = append(texts, text)
+		files.pending = append(files.pending, source)
 	}
-	return strings.Join(texts, "\n\n")
+	var err error
+	files.registered, err = read(registeredFileName)
+	if errors.Is(err, os.ErrNotExist) {
+		files.registered, err = parseGoSource(filepath.Join(serverDirectory, registeredFileName), []byte(registeredFileStart))
+	}
+	if err != nil {
+		return nil, err
+	}
+	files.migrations, err = read(migrationsFileName)
+	if err != nil {
+		return nil, err
+	}
+	return files, nil
 }
 
-// The names the group's entries use that the pending file alone declares. Moved
-// into db_migrations.go they would not compile on a release leg, so a group must
-// not use any.
-func (self *pendingGroup) pendingOnlyNames(source *goSource) []string {
-	declared := map[string]bool{}
-	movedFunctions := map[*ast.FuncDecl]bool{self.function: true}
-	for _, partFunction := range self.partFunctions {
-		movedFunctions[partFunction] = true
+// The slices.Concat call of sidecarPendingMigrations, nil once it returns nil.
+func (self *serverFiles) pendingList() (*ast.CallExpr, error) {
+	function, ok := self.pending[0].functions()[pendingFunctionName]
+	if !ok {
+		return nil, fmt.Errorf("%s declares no %s", pendingFileNames[0], pendingFunctionName)
 	}
-	for _, decl := range source.syntax.Decls {
-		switch value := decl.(type) {
-		case *ast.FuncDecl:
-			if value.Recv == nil && !movedFunctions[value] {
-				declared[value.Name.Name] = true
+	last, ok := function.Body.List[len(function.Body.List)-1].(*ast.ReturnStmt)
+	if ok && len(last.Results) == 1 {
+		if isIdentNamed(last.Results[0], "nil") {
+			return nil, nil
+		}
+		if call, ok := slicesConcatCall(last.Results[0]); ok {
+			return call, nil
+		}
+	}
+	return nil, fmt.Errorf("%s does not return slices.Concat of the groups", pendingFunctionName)
+}
+
+// The pending groups in the order they register, each read and checked.
+func (self *serverFiles) pendingGroups() ([]*pendingGroup, error) {
+	list, err := self.pendingList()
+	if err != nil || list == nil {
+		return nil, err
+	}
+	functions := map[string]*ast.FuncDecl{}
+	sources := map[string]*goSource{}
+	for _, source := range self.pending {
+		for name, function := range source.functions() {
+			functions[name] = function
+			sources[name] = source
+		}
+	}
+	groups := []*pendingGroup{}
+	for _, argument := range list.Args {
+		call, ok := argument.(*ast.CallExpr)
+		if !ok || len(call.Args) != 0 {
+			return nil, fmt.Errorf("%s lists something other than a group's call", pendingFunctionName)
+		}
+		name, ok := call.Fun.(*ast.Ident)
+		if !ok {
+			return nil, fmt.Errorf("%s lists something other than a group's call", pendingFunctionName)
+		}
+		entries, err := readMigrationsFunction(functions, name.Name)
+		if err != nil {
+			return nil, err
+		}
+		group := &pendingGroup{name: groupNameOf(name.Name), source: sources[name.Name], function: functions[name.Name], entries: entries}
+		if err := group.checkMarker(); err != nil {
+			return nil, err
+		}
+		for _, function := range entries.partFunctions {
+			if sources[function.Name.Name] != group.source {
+				return nil, fmt.Errorf("%s's part %s stands in another file", group.name, function.Name.Name)
 			}
-		case *ast.GenDecl:
-			for _, spec := range value.Specs {
-				switch spec := spec.(type) {
-				case *ast.ValueSpec:
-					for _, name := range spec.Names {
-						declared[name.Name] = true
+		}
+		groups = append(groups, group)
+	}
+	return groups, nil
+}
+
+// The code that reads a group's tables asks for its marker, so a group without
+// one would leave that code off, with its tables there.
+func (self *pendingGroup) checkMarker() error {
+	markerId := self.entries.markerId
+	if strings.HasPrefix(self.name, "MG") {
+		want := strings.TrimSuffix(self.function.Name.Name, "Migrations") + "MigrationId"
+		if markerId != want {
+			return fmt.Errorf("%s does not end with its marker, newCodeMigration(%s, ...)", self.name, want)
+		}
+		return nil
+	}
+	if slices.Contains(unmarkedGroupNames, self.name) != (markerId == "") {
+		return fmt.Errorf("%s ends with the marker %q: every group ends with one but %s", self.name, markerId, strings.Join(unmarkedGroupNames, " and "))
+	}
+	return nil
+}
+
+// The names the group's functions use that only the pending files declare. A
+// release leg builds without those files, so a group must not use any.
+func (self *pendingGroup) pendingOnlyNames(pending []*goSource) []string {
+	declared := map[string]bool{}
+	for _, source := range pending {
+		for _, decl := range source.syntax.Decls {
+			switch value := decl.(type) {
+			case *ast.FuncDecl:
+				if value.Recv == nil && !slices.Contains(self.functions(), value) {
+					declared[value.Name.Name] = true
+				}
+			case *ast.GenDecl:
+				for _, spec := range value.Specs {
+					switch spec := spec.(type) {
+					case *ast.ValueSpec:
+						for _, name := range spec.Names {
+							declared[name.Name] = true
+						}
+					case *ast.TypeSpec:
+						declared[spec.Name.Name] = true
 					}
-				case *ast.TypeSpec:
-					declared[spec.Name.Name] = true
 				}
 			}
 		}
 	}
 	used := map[string]bool{}
-	for _, literal := range self.literals {
-		ast.Inspect(literal, func(node ast.Node) bool {
+	for _, function := range self.functions() {
+		ast.Inspect(function.Body, func(node ast.Node) bool {
 			if ident, ok := node.(*ast.Ident); ok && declared[ident.Name] {
 				used[ident.Name] = true
 			}
 			return true
 		})
 	}
-	names := []string{}
-	for name := range used {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	return names
+	return slices.Sorted(maps.Keys(used))
 }
 
-// The migrations slice's literal: the first argument of `var migrations =
-// append([]any{...}, sidecarPendingMigrations()...)`.
-func migrationsLiteral(source *goSource) (*ast.CompositeLit, error) {
+// The value of `var migrations = append(<release>, sidecarPendingMigrations()...)`
+// that the release's own migrations stand in: a []any literal, or slices.Concat
+// of such literals and the registered groups' calls.
+func releaseMigrations(source *goSource) (ast.Expr, error) {
 	for _, decl := range source.syntax.Decls {
 		genDecl, ok := decl.(*ast.GenDecl)
 		if !ok || genDecl.Tok != token.VAR {
@@ -266,23 +470,49 @@ func migrationsLiteral(source *goSource) (*ast.CompositeLit, error) {
 				continue
 			}
 			call, ok := valueSpec.Values[0].(*ast.CallExpr)
-			if !ok || len(call.Args) != 2 || !call.Ellipsis.IsValid() {
-				return nil, errors.New("the migrations slice is not append([]any{...}, sidecarPendingMigrations()...)")
+			if !ok || len(call.Args) != 2 || !call.Ellipsis.IsValid() || !isIdentNamed(call.Fun, "append") {
+				return nil, fmt.Errorf("the migrations slice is not append(..., %s()...)", pendingFunctionName)
 			}
-			if fun, ok := call.Fun.(*ast.Ident); !ok || fun.Name != "append" {
-				return nil, errors.New("the migrations slice is not built by append")
+			if tail, ok := call.Args[1].(*ast.CallExpr); !ok || !isIdentNamed(tail.Fun, pendingFunctionName) {
+				return nil, fmt.Errorf("the migrations slice does not end with %s()...", pendingFunctionName)
 			}
-			if tail, ok := call.Args[1].(*ast.CallExpr); !ok || !isIdentNamed(tail.Fun, "sidecarPendingMigrations") {
-				return nil, errors.New("the migrations slice does not end with sidecarPendingMigrations()...")
-			}
-			literal, ok := anySliceLiteral(call.Args[0])
-			if !ok {
-				return nil, errors.New("the migrations slice does not start with a []any literal")
-			}
-			return literal, nil
+			return call.Args[0], nil
 		}
 	}
-	return nil, fmt.Errorf("%s declares no migrations slice", filepath.Base(source.path))
+	return nil, fmt.Errorf("%s declares no migrations slice", migrationsFileName)
+}
+
+// How many migrations the release registers, its registered groups' among them.
+func (self *serverFiles) releaseCount() (int, error) {
+	value, err := releaseMigrations(self.migrations)
+	if err != nil {
+		return 0, err
+	}
+	arguments := []ast.Expr{value}
+	if call, ok := slicesConcatCall(value); ok {
+		arguments = call.Args
+	}
+	count := 0
+	for _, argument := range arguments {
+		if literal, ok := anySliceLiteral(argument); ok {
+			count += len(literal.Elts)
+			continue
+		}
+		call, ok := argument.(*ast.CallExpr)
+		if !ok {
+			return 0, errors.New("the migrations slice holds something other than []any literals and the registered groups")
+		}
+		name, ok := call.Fun.(*ast.Ident)
+		if !ok || len(call.Args) != 0 {
+			return 0, errors.New("the migrations slice holds something other than []any literals and the registered groups")
+		}
+		entries, err := readMigrationsFunction(self.registered.functions(), name.Name)
+		if err != nil {
+			return 0, err
+		}
+		count += entries.count
+	}
+	return count, nil
 }
 
 func isIdentNamed(expression ast.Expr, name string) bool {
@@ -299,7 +529,8 @@ type cutRange struct {
 
 // Applies cuts from the end, so each range's offsets hold as earlier ones apply.
 func applyCuts(data []byte, cuts []cutRange) []byte {
-	slices.SortFunc(cuts, func(a cutRange, b cutRange) int { return b.from - a.from })
+	cuts = slices.Clone(cuts)
+	slices.SortStableFunc(cuts, func(a cutRange, b cutRange) int { return b.from - a.from })
 	out := slices.Clone(data)
 	for _, cut := range cuts {
 		out = slices.Concat(out[:cut.from], []byte(cut.replacement), out[cut.to:])
@@ -360,158 +591,291 @@ func dropUnusedImports(path string, data []byte) ([]byte, error) {
 		}
 		cuts = append(cuts, cutRange{from: from, to: to})
 	}
+	if len(cuts) == len(source.syntax.Imports) {
+		// none is left: the declarations go as a whole
+		cuts = cuts[:0]
+		for _, decl := range source.syntax.Decls {
+			if genDecl, ok := decl.(*ast.GenDecl); ok && genDecl.Tok == token.IMPORT {
+				cuts = append(cuts, cutRange{from: source.offset(genDecl.Pos()), to: source.offset(genDecl.End())})
+			}
+		}
+	}
 	return format.Source(applyCuts(data, cuts))
 }
 
-// Moves group groupName from the pending file into the migrations slice. Nothing
-// is written unless every check passes and both results parse.
-func promote(serverDirectory string, groupName string) (*promoteResult, error) {
-	match := groupNamePattern.FindStringSubmatch(groupName)
-	if match == nil {
-		return nil, fmt.Errorf("%q names no group: give MG0, MG1, MG2 or MG5 to MG9", groupName)
+// The import lines a file declares, as written.
+func (self *goSource) importLines() []string {
+	lines := []string{}
+	for _, spec := range self.syntax.Imports {
+		lines = append(lines, self.text(spec.Pos(), spec.End()))
 	}
-	number, _ := strconv.Atoi(match[1])
-	if number == 3 || number == 4 {
-		return nil, fmt.Errorf("MG%d creates nothing (§19.7), so there is nothing to promote", number)
-	}
-
-	pendingPath := filepath.Join(serverDirectory, pendingFileName)
-	migrationsPath := filepath.Join(serverDirectory, migrationsFileName)
-	pendingData, err := os.ReadFile(pendingPath)
-	if err != nil {
-		return nil, err
-	}
-	migrationsData, err := os.ReadFile(migrationsPath)
-	if err != nil {
-		return nil, err
-	}
-	pending, err := parseGoSource(pendingPath, pendingData)
-	if err != nil {
-		return nil, err
-	}
-	main, err := parseGoSource(migrationsPath, migrationsData)
-	if err != nil {
-		return nil, err
-	}
-
-	// groups register in order, so an earlier group still pending stops this one
-	earliest := number
-	for name := range pending.functions() {
-		if groupMatch := groupFunctionPattern.FindStringSubmatch(name); groupMatch != nil {
-			if earlier, _ := strconv.Atoi(groupMatch[1]); earlier < earliest {
-				earliest = earlier
-			}
-		}
-	}
-	if earliest < number {
-		return nil, fmt.Errorf("MG%d is still pending: promote it first, at its own Gn-out", earliest)
-	}
-	group, err := readPendingGroup(pending, number)
-	if err != nil {
-		return nil, err
-	}
-	if names := group.pendingOnlyNames(pending); 0 < len(names) {
-		return nil, fmt.Errorf("MG%d's entries use %s, which only the pending file declares", number, strings.Join(names, ", "))
-	}
-	entries := group.entriesText(pending)
-	markerId := fmt.Sprintf("sidecarMg%dMigrationId", number)
-	if !strings.Contains(entries, "newCodeMigration("+markerId) {
-		return nil, fmt.Errorf("MG%d does not end with its marker, newCodeMigration(%s, ...)", number, markerId)
-	}
-
-	// the pending side: the group's functions go, and so does its call in
-	// sidecarPendingMigrations
-	cuts := []cutRange{pending.declarationRange(group.function)}
-	for _, partFunction := range group.partFunctions {
-		cuts = append(cuts, pending.declarationRange(partFunction))
-	}
-	pendingFunction, ok := pending.functions()["sidecarPendingMigrations"]
-	if !ok {
-		return nil, errors.New("the pending file declares no sidecarPendingMigrations")
-	}
-	removedCall := false
-	ast.Inspect(pendingFunction, func(node ast.Node) bool {
-		call, ok := node.(*ast.CallExpr)
-		if !ok || removedCall {
-			return !removedCall
-		}
-		for index, argument := range call.Args {
-			argumentCall, ok := argument.(*ast.CallExpr)
-			if !ok || !isIdentNamed(argumentCall.Fun, group.function.Name.Name) {
-				continue
-			}
-			cut := cutRange{from: pending.offset(argument.Pos()), to: pending.offset(argument.End())}
-			if index+1 < len(call.Args) {
-				cut.to = pending.offset(call.Args[index+1].Pos())
-			} else if 0 < index {
-				cut.from = pending.offset(call.Args[index-1].End())
-			} else {
-				// the last group: slices.Concat cannot infer a type from no argument
-				cut = cutRange{from: pending.offset(call.Pos()), to: pending.offset(call.End()), replacement: "nil"}
-			}
-			cuts = append(cuts, cut)
-			removedCall = true
-			return false
-		}
-		return true
-	})
-	if !removedCall {
-		return nil, fmt.Errorf("sidecarPendingMigrations does not call %s", group.function.Name.Name)
-	}
-	newPending, err := format.Source(applyCuts(pending.data, cuts))
-	if err != nil {
-		return nil, fmt.Errorf("the pending file would not parse: %w", err)
-	}
-	newPending, err = dropUnusedImports(pendingPath, newPending)
-	if err != nil {
-		return nil, fmt.Errorf("the pending file would not parse: %w", err)
-	}
-
-	// the main side: the entries go at the literal's end, before the pending tail
-	literal, err := migrationsLiteral(main)
-	if err != nil {
-		return nil, err
-	}
-	before := len(literal.Elts)
-	insertAt := main.offset(literal.Rbrace)
-	insertion := fmt.Sprintf("\n\t// MG%d (§19.7), registered by its Gn-out with sidecar-migrations promote:\n\t// its versions never change.\n\n%s\n", number, entries)
-	var newMain bytes.Buffer
-	newMain.Write(main.data[:insertAt])
-	// the literal's last entry ends its line; the insertion starts a new one
-	newMain.WriteString(insertion)
-	newMain.Write(main.data[insertAt:])
-	formattedMain, err := format.Source(newMain.Bytes())
-	if err != nil {
-		return nil, fmt.Errorf("db_migrations.go would not parse: %w", err)
-	}
-	promoted, err := parseGoSource(migrationsPath, formattedMain)
-	if err != nil {
-		return nil, err
-	}
-	promotedLiteral, err := migrationsLiteral(promoted)
-	if err != nil {
-		return nil, err
-	}
-	after := len(promotedLiteral.Elts)
-	if after <= before {
-		return nil, fmt.Errorf("MG%d holds no entry", number)
-	}
-
-	// pending first: a crash between the writes leaves the group in neither file,
-	// which no build can mistake for registered, rather than in both
-	if err := writeFileAtomically(pendingPath, newPending); err != nil {
-		return nil, err
-	}
-	if err := writeFileAtomically(migrationsPath, formattedMain); err != nil {
-		return nil, err
-	}
-	return &promoteResult{groupName: groupName, firstVersion: before + 1, lastVersion: after}, nil
+	return lines
 }
 
-// Writes beside the file and renames over it, keeping its mode.
-func writeFileAtomically(path string, data []byte) error {
-	info, err := os.Stat(path)
+// data with lines as its imports, the standard library's first, less those that
+// nothing in it uses.
+func withImports(path string, data []byte, lines []string) ([]byte, error) {
+	source, err := parseGoSource(path, data)
 	if err != nil {
+		return nil, err
+	}
+	cuts := []cutRange{}
+	for _, decl := range source.syntax.Decls {
+		if genDecl, ok := decl.(*ast.GenDecl); ok && genDecl.Tok == token.IMPORT {
+			cuts = append(cuts, cutRange{from: source.offset(genDecl.Pos()), to: source.offset(genDecl.End())})
+		}
+	}
+	lines = slices.Clone(lines)
+	slices.Sort(lines)
+	standard, others := []string{}, []string{}
+	for _, line := range slices.Compact(lines) {
+		if strings.Contains(line, ".") {
+			others = append(others, line)
+		} else {
+			standard = append(standard, line)
+		}
+	}
+	block := "\n\nimport (\n" + strings.Join(standard, "\n") + "\n\n" + strings.Join(others, "\n") + "\n)\n"
+	nameEnd := source.offset(source.syntax.Name.End())
+	cuts = append(cuts, cutRange{from: nameEnd, to: nameEnd, replacement: block})
+	return dropUnusedImports(path, applyCuts(data, cuts))
+}
+
+// Moves groups from the pending files into the registered one, in the order
+// given, and their calls from sidecarPendingMigrations into the migrations
+// slice. "all" is every pending group. Nothing is written unless every check of
+// every group passes and all results parse.
+func promote(serverDirectory string, groupNames ...string) ([]*promoteResult, error) {
+	files, err := readServerFiles(serverDirectory)
+	if err != nil {
+		return nil, err
+	}
+	if slices.Equal(groupNames, []string{"all"}) {
+		groups, err := files.pendingGroups()
+		if err != nil {
+			return nil, err
+		}
+		groupNames = nil
+		for _, group := range groups {
+			groupNames = append(groupNames, group.name)
+		}
+	}
+	if len(groupNames) == 0 {
+		return nil, errors.New("no group is pending")
+	}
+	results := []*promoteResult{}
+	for _, groupName := range groupNames {
+		result, err := files.promote(groupName)
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, result)
+	}
+	// pending first: a crash between the writes leaves a group in no file, which
+	// does not build, rather than in two
+	if err := writeSources(append(slices.Clone(files.pending), files.registered, files.migrations)); err != nil {
+		return nil, err
+	}
+	return results, nil
+}
+
+// Writes the sources in their order, up to the first that fails.
+func writeSources(sources []*goSource) error {
+	written := []string{}
+	for _, source := range sources {
+		if err := writeFileAtomically(source.path, source.data); err != nil {
+			return &promoteWriteError{written: written, err: err}
+		}
+		written = append(written, source.path)
+	}
+	return nil
+}
+
+// A write failed: the files in written hold the new text already, the others the old one.
+type promoteWriteError struct {
+	written []string
+	err     error
+}
+
+func (self *promoteWriteError) Error() string {
+	return self.err.Error()
+}
+
+func (self *promoteWriteError) Unwrap() error {
+	return self.err
+}
+
+// Moves one group in memory.
+func (self *serverFiles) promote(groupName string) (*promoteResult, error) {
+	if groupName == "MG3" || groupName == "MG4" {
+		return nil, fmt.Errorf("%s creates nothing (§19.7), so there is nothing to promote", groupName)
+	}
+	groups, err := self.pendingGroups()
+	if err != nil {
+		return nil, err
+	}
+	index := slices.IndexFunc(groups, func(group *pendingGroup) bool { return group.name == groupName })
+	if index < 0 {
+		return nil, fmt.Errorf("%s is not pending: `sidecar-migrations list` prints the groups that are", groupName)
+	}
+	// groups register in order, so an earlier group still pending stops this one
+	if 0 < index {
+		return nil, fmt.Errorf("%s is still pending: promote it first, at its own Gn-out", groups[0].name)
+	}
+	group := groups[0]
+	if names := group.pendingOnlyNames(self.pending); 0 < len(names) {
+		return nil, fmt.Errorf("%s uses %s, which only the pending files declare", group.name, strings.Join(names, ", "))
+	}
+	before, err := self.releaseCount()
+	if err != nil {
+		return nil, err
+	}
+
+	moved, err := self.moveToRegistered(group, before)
+	if err != nil {
+		return nil, err
+	}
+	pending, err := self.withoutPending(group)
+	if err != nil {
+		return nil, err
+	}
+	migrations, err := self.withRegisteredCall(group)
+	if err != nil {
+		return nil, err
+	}
+	self.registered, self.pending, self.migrations = moved, pending, migrations
+
+	after, err := self.releaseCount()
+	if err != nil {
+		return nil, err
+	}
+	if after != before+group.entries.count || after == before {
+		return nil, fmt.Errorf("%s holds %d entries, and the slice went from %d to %d", group.name, group.entries.count, before, after)
+	}
+	return &promoteResult{groupName: group.name, firstVersion: before + 1, lastVersion: after}, nil
+}
+
+// The registered file with the group's functions at its end, text and comments
+// byte for byte, and its marker's version among the fixed ones.
+func (self *serverFiles) moveToRegistered(group *pendingGroup, before int) (*goSource, error) {
+	source := self.registered
+	cuts := []cutRange{}
+	for _, decl := range source.syntax.Decls {
+		genDecl, ok := decl.(*ast.GenDecl)
+		if !ok {
+			continue
+		}
+		for _, spec := range genDecl.Specs {
+			valueSpec, ok := spec.(*ast.ValueSpec)
+			if !ok || len(valueSpec.Values) != 1 {
+				continue
+			}
+			value := valueSpec.Values[0]
+			switch valueSpec.Names[0].Name {
+			case "sidecarRegisteredBase":
+				if source.text(value.Pos(), value.End()) == "0" {
+					cuts = append(cuts, cutRange{from: source.offset(value.Pos()), to: source.offset(value.End()), replacement: strconv.Itoa(before)})
+				}
+			case "sidecarRegisteredVersions":
+				if group.entries.markerId == "" {
+					continue
+				}
+				literal, ok := value.(*ast.CompositeLit)
+				if !ok {
+					return nil, fmt.Errorf("%s's sidecarRegisteredVersions is no literal", registeredFileName)
+				}
+				line := fmt.Sprintf("%s: %d,\n", group.entries.markerId, before+group.entries.count)
+				if len(literal.Elts) == 0 {
+					line = "\n" + line
+				}
+				at := source.offset(literal.Rbrace)
+				cuts = append(cuts, cutRange{from: at, to: at, replacement: line})
+			}
+		}
+	}
+	data := applyCuts(source.data, cuts)
+	for _, function := range group.functions() {
+		textRange := group.source.declarationRange(function)
+		data = append(data, "\n"+strings.TrimRight(string(group.source.data[textRange.from:textRange.to]), "\n")+"\n"...)
+	}
+	data, err := withImports(source.path, data, append(source.importLines(), group.source.importLines()...))
+	if err != nil {
+		return nil, fmt.Errorf("%s would not parse: %w", registeredFileName, err)
+	}
+	return parseGoSource(source.path, data)
+}
+
+// The pending files without the group's functions and its call.
+func (self *serverFiles) withoutPending(group *pendingGroup) ([]*goSource, error) {
+	list, err := self.pendingList()
+	if err != nil {
+		return nil, err
+	}
+	pending := []*goSource{}
+	for index, source := range self.pending {
+		cuts := []cutRange{}
+		if source == group.source {
+			for _, function := range group.functions() {
+				cuts = append(cuts, source.declarationRange(function))
+			}
+		}
+		if index == 0 {
+			// the last group: slices.Concat cannot infer a type from no argument
+			cut := cutRange{from: source.offset(list.Pos()), to: source.offset(list.End()), replacement: "nil"}
+			if 1 < len(list.Args) {
+				cut = cutRange{from: source.offset(list.Args[0].Pos()), to: source.offset(list.Args[1].Pos())}
+			}
+			cuts = append(cuts, cut)
+		}
+		data, err := dropUnusedImports(source.path, applyCuts(source.data, cuts))
+		if err != nil {
+			return nil, fmt.Errorf("%s would not parse: %w", filepath.Base(source.path), err)
+		}
+		next, err := parseGoSource(source.path, data)
+		if err != nil {
+			return nil, err
+		}
+		pending = append(pending, next)
+	}
+	return pending, nil
+}
+
+// db_migrations.go with the group's call at the end of the release's migrations,
+// before the pending tail, and room after it for later ones.
+func (self *serverFiles) withRegisteredCall(group *pendingGroup) (*goSource, error) {
+	source := self.migrations
+	value, err := releaseMigrations(source)
+	if err != nil {
+		return nil, err
+	}
+	call := group.function.Name.Name + "()"
+	insert := func(at token.Pos, text string) cutRange {
+		return cutRange{from: source.offset(at), to: source.offset(at), replacement: text}
+	}
+	cuts := []cutRange{}
+	if concat, ok := slicesConcatCall(value); ok {
+		last := concat.Args[len(concat.Args)-1]
+		if literal, ok := anySliceLiteral(last); ok && len(literal.Elts) == 0 {
+			cuts = append(cuts, insert(last.Pos(), call+",\n\t"))
+		} else {
+			cuts = append(cuts, insert(last.End(), ",\n\t"+call+",\n\t"+laterMigrationsLiteral))
+		}
+	} else {
+		cuts = append(cuts, insert(value.Pos(), "slices.Concat("), insert(value.End(), ",\n\t"+call+",\n\t"+laterMigrationsLiteral+",\n)"))
+	}
+	data, err := withImports(source.path, applyCuts(source.data, cuts), append(source.importLines(), strconv.Quote("slices")))
+	if err != nil {
+		return nil, fmt.Errorf("%s would not parse: %w", migrationsFileName, err)
+	}
+	return parseGoSource(source.path, data)
+}
+
+// Writes beside the file and renames over it, keeping its mode; a new file is 0644.
+func writeFileAtomically(path string, data []byte) error {
+	mode := os.FileMode(0o644)
+	if info, err := os.Stat(path); err == nil {
+		mode = info.Mode().Perm()
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	temporary, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".promote-*")
@@ -523,7 +887,7 @@ func writeFileAtomically(path string, data []byte) error {
 		temporary.Close()
 		return err
 	}
-	if err := temporary.Chmod(info.Mode().Perm()); err != nil {
+	if err := temporary.Chmod(mode); err != nil {
 		temporary.Close()
 		return err
 	}

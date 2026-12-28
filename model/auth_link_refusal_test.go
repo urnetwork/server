@@ -29,7 +29,8 @@ func TestAddWalletAuthRefusesLegacyWalletHolderAtOnce(t *testing.T) {
 		holderUserId := server.NewId()
 		Testing_CreateNetwork(ctx, server.NewId(), "legacy-wallet-holder", holderUserId)
 		takerUserId := server.NewId()
-		Testing_CreateNetwork(ctx, server.NewId(), "legacy-wallet-taker", takerUserId)
+		takerNetworkId := server.NewId()
+		Testing_CreateNetwork(ctx, takerNetworkId, "legacy-wallet-taker", takerUserId)
 
 		signer := newSolanaAcceptanceWalletSigner(t)
 		server.Tx(ctx, func(tx server.PgTx) {
@@ -41,13 +42,14 @@ func TestAddWalletAuthRefusesLegacyWalletHolderAtOnce(t *testing.T) {
 				SOL.String(),
 			))
 		})
-		walletAuth := signedAcceptanceWalletChallenge(t, ctx, signer)
+		walletAuth := signedAddWalletChallengeForTest(t, ctx, signer, takerNetworkId)
 
 		var err error
 		panicValue := callWithForcedFailure(ctx, func(callCtx context.Context) {
 			err = addWalletAuth(&AddWalletAuthArgs{
 				WalletAuth: walletAuth,
 				UserId:     takerUserId,
+				NetworkId:  takerNetworkId,
 			}, callCtx)
 		})
 		if panicValue != nil || err == nil || !strings.Contains(err.Error(), "already linked to another account") {

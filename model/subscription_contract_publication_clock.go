@@ -45,11 +45,15 @@ SELECT count(*), clock_timestamp() AT TIME ZONE 'UTC' FROM inserted`
 const netEscrowPublishAdmissionCacheCompletionClockSql = `WITH inserted AS (` + netEscrowPublishAdmissionCacheSQL + ` RETURNING 1)
 SELECT count(*), clock_timestamp() AT TIME ZONE 'UTC' FROM inserted`
 
-// Ordinary accounts keep the byte-identical statement and response. A private
-// shard reads its completion clock in that existing statement, without another
-// acquisition, statement, round trip or additional database lock.
-func queueContractExtenderPublication(batch server.PgBatch, contractId, sourceId, destinationId server.Id, deadline *time.Time) *time.Time {
-	return queueContractPublicationClock(batch, renderContractIdDays(contractExtenderInsertSql, contractId), renderContractIdDays(contractExtenderInsertCompletionClockSql, contractId), deadline,
+// An ordinary creation asks for the endpoints its caller then inserts, if any
+// (contract_extender_endpoints.go). A private shard writes them here and reads
+// its completion clock in that statement, without another acquisition,
+// statement, round trip or additional database lock.
+func queueContractExtenderPublication(batch server.PgBatch, contractId, sourceId, destinationId server.Id, deadline *time.Time) (extenders *contractExtenderEndpoints, completedAt *time.Time) {
+	if deadline == nil {
+		return queueContractExtenderEndpoints(batch, sourceId, destinationId), nil
+	}
+	return nil, queueContractPublicationClock(batch, renderContractIdDays(contractExtenderInsertSql, contractId), renderContractIdDays(contractExtenderInsertCompletionClockSql, contractId), deadline,
 		contractId, sourceId, destinationId, ContractPartySource, ContractPartyDestination)
 }
 

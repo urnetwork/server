@@ -56,7 +56,7 @@ on ordinary no-pause ticks.
 
 | Socket/path | Current policy | Meaning |
 |---|---|---|
-| Exchange TCP, accepted and dialed | Idle = ExchangePingTimeout + configured margin; defaults 11 s / 1 s × 4 | Regular 10 s received pings normally prevent idle probes. Outstanding data can suppress probing, so the independent 30 s read timeout remains necessary. |
+| Exchange TCP, accepted and dialed | Idle = ExchangePingTimeout + configured margin; defaults 15 s / 1 s × 4 | Regular 14 s received pings normally prevent idle probes. Outstanding data can suppress probing, so the independent 30 s read timeout remains necessary. |
 | Connect shared HTTP/platform listener | Go default TCP keepalive | Retains the idle backstop for ordinary HTTP as well as upgraded transports. |
 | Client platform dials, including extender/VLESS | Restored ConnectSettings cadence: 5 s / 5 s × 1 | Retains idle kernel detection; not an unconditional 10 s active-path guarantee. |
 | Provider upstream TCP | Nil ProviderKeepAliveConfig retains the dial's 5 s / 5 s × 1 | Arbitrary upstream flows have no application heartbeat of ours. |

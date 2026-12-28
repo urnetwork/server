@@ -209,6 +209,13 @@ func testProviderStatsPayoutConnection(t *testing.T, mode string, wantErr error)
 				t.Error(err)
 			}
 		}()
+		// The list's reads choose their statements from the HOT close state,
+		// which a process reads on a connection of its own at most once per
+		// CompletionReadInterval, not once per request (contract_hot_close.go).
+		// Read it here, so each route's counts are its own.
+		contractHotCloseReads.forget()
+		contractHotCloseReads.current(ctx)
+		observer.takeCounts()
 		// The provider list enumerates its providers, then reads the payout
 		// attribution, its activity and its transfer bytes concurrently, each
 		// on its own connection (2026-11-18): four acquisitions, which one slot

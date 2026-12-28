@@ -121,11 +121,19 @@ var items = map[string]item{
 	"Weights":             {pallet: "SubtensorModule", name: "Weights", key: "(subtensor_runtime_common::NetUidStorageIndex{prim4},prim4)", value: "Vec<(prim4,prim4)>"},
 }
 
+// The items only the holders of named hotkeys need. Their shapes are checked apart from
+// the census's, so a runtime that changed one of them stops that read and not the census.
+var hotkeyItems = map[string]item{
+	"Uids": {pallet: "SubtensorModule", name: "Uids", key: "(subtensor_runtime_common::NetUid{prim4},sp_core::crypto::AccountId32{[32;prim3]})", value: "prim4"},
+}
+
 // A decoded runtime metadata whose item shapes were checked once.
 type runtime struct {
 	meta *types.Metadata
 	// "" when every item has its reviewed shape
 	refusal string
+	// the same for hotkeyItems
+	hotkeyRefusal string
 }
 
 // Reader holds the runtimes it has verified, keyed by spec name and version:
@@ -286,7 +294,7 @@ func (self *session) runtime(ctx context.Context, checkpoint Checkpoint) (*runti
 		if err := codec.Decode(raw, meta); err != nil || meta.Version != 14 {
 			return nil, readError(ReasonMetadata, fmt.Errorf("metadata is not v14: %v", err))
 		}
-		cached = &runtime{meta: meta, refusal: verifyShapes(meta)}
+		cached = &runtime{meta: meta, refusal: verifyShapes(meta, items), hotkeyRefusal: verifyShapes(meta, hotkeyItems)}
 		self.reader.stateLock.Lock()
 		self.reader.runtimes[identity] = cached
 		self.reader.stateLock.Unlock()
@@ -300,10 +308,13 @@ func (self *session) runtime(ctx context.Context, checkpoint Checkpoint) (*runti
 // VerifyShapes returns "" when every item the reader decodes has its reviewed
 // key and value shape in meta, and otherwise the first refusal.
 func VerifyShapes(meta *types.Metadata) string {
-	return verifyShapes(meta)
+	if refusal := verifyShapes(meta, items); refusal != "" {
+		return refusal
+	}
+	return verifyShapes(meta, hotkeyItems)
 }
 
-func verifyShapes(meta *types.Metadata) string {
+func verifyShapes(meta *types.Metadata, items map[string]item) string {
 	lookup := map[int64]types.PortableTypeV14{}
 	for _, entry := range meta.AsMetadataV14.Lookup.Types {
 		lookup[entry.ID.Int64()] = entry
@@ -374,6 +385,9 @@ type storageRead struct {
 
 func (self *runtime) read(name string, value any, args ...[]byte) (*storageRead, error) {
 	item, ok := items[name]
+	if !ok {
+		item, ok = hotkeyItems[name]
+	}
 	if !ok {
 		return nil, readError(ReasonStorageShape, fmt.Errorf("%s is not a reviewed item", name))
 	}
@@ -679,4 +693,58 @@ func (self *session) readCensusAt(ctx context.Context, checkpoint Checkpoint, ne
 		}
 	}
 	return census, nil
+}
+
+// ReadHotkeyIdentities reads the UID each hotkey holds at a checkpoint, with the block it
+// registered at. A hotkey that holds none is absent. The census reads holders by UID, so
+// it can't find a hotkey whose UID nobody knows yet: one that has just registered. It is
+// a read of its own, so a failure here leaves the census as it was.
+func (self *Reader) ReadHotkeyIdentities(ctx context.Context, endpoint Rpc, checkpoint Checkpoint, netuid uint16, hotkeys [][32]byte, budget int) (map[uint16]Identity, int, error) {
+	identities := map[uint16]Identity{}
+	if len(hotkeys) == 0 {
+		return identities, 0, nil
+	}
+	s := &session{reader: self, rpc: endpoint, budget: budget}
+	runtime, err := s.runtime(ctx, checkpoint)
+	if err != nil {
+		return nil, s.used, err
+	}
+	if runtime.hotkeyRefusal != "" {
+		return nil, s.used, readError(ReasonStorageShape, fmt.Errorf("runtime %s: %s", checkpoint.runtimeIdentity(), runtime.hotkeyRefusal))
+	}
+	netuidArg := littleEndian16(netuid)
+	uids := make([]types.U16, len(hotkeys))
+	reads := make([]*storageRead, len(hotkeys))
+	for i, hotkey := range hotkeys {
+		read, err := runtime.read("Uids", &uids[i], netuidArg, hotkey[:])
+		if err != nil {
+			return nil, s.used, err
+		}
+		reads[i] = read
+	}
+	if err := s.readStorage(ctx, runtime, checkpoint.Hash, reads...); err != nil {
+		return nil, s.used, err
+	}
+	held := []int{}
+	for i, read := range reads {
+		if read.present {
+			held = append(held, i)
+		}
+	}
+	registrations := make([]types.U64, len(held))
+	reads = reads[:0]
+	for i, index := range held {
+		read, err := runtime.read("BlockAtRegistration", &registrations[i], netuidArg, littleEndian16(uint16(uids[index])))
+		if err != nil {
+			return nil, s.used, err
+		}
+		reads = append(reads, read)
+	}
+	if err := s.readStorage(ctx, runtime, checkpoint.Hash, reads...); err != nil {
+		return nil, s.used, err
+	}
+	for i, index := range held {
+		identities[uint16(uids[index])] = Identity{Hotkey: hotkeys[index], BlockAtRegistration: uint64(registrations[i])}
+	}
+	return identities, s.used, nil
 }

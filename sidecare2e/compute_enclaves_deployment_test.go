@@ -21,9 +21,32 @@ import (
 	"github.com/urnetwork/server/computehost"
 )
 
+// Publishes the world's first catalog version where it has none: an offer names the newest one beside its price's read.
+func (self *computeEnclaveWorld) publishFirstCatalog() {
+	self.t.Helper()
+	db, err := self.env.Db()
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	store := computeservice.NewComputeCatalogStore(db, nil)
+	versions, err := store.Newest(self.t.Context(), 1)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	if len(versions) != 0 {
+		return
+	}
+	now := self.clock.Now().UTC().Truncate(time.Millisecond)
+	if err := store.Publish(self.t.Context(), &computeservice.ComputeCatalogVersion{Version: 1, PublishedTime: now, ExposureTime: now,
+		Answer: &protocol.InferCatalogAnswer{Version: 1, PublishedMs: now.UnixMilli()}}); err != nil {
+		self.t.Fatal(err)
+	}
+}
+
 // Runs the world's broker again on the installation its configuration describes.
 func (self *computeEnclaveWorld) installDeployment() {
 	self.t.Helper()
+	self.publishFirstCatalog()
 	// JSON is YAML, and names each value as the operator's file does
 	config, err := json.Marshal(map[string]any{"cathedral": map[string]any{
 		"api_base_url": self.cathedral.ApiBaseUrl, "dedicated_host": self.cathedral.DedicatedHotel,
@@ -126,7 +149,8 @@ func TestComputeEnclaveDeploymentInstallation(t *testing.T) {
 			t.Helper()
 			record := world.record(ctx, laptop.networkId(), target)
 			source, err := charges.Attribution(ctx, record.Ref, record.CreatedTime)
-			if err != nil || source.MemberId == nil || *source.MemberId != laptop.device.MemberId || source.PriceRead == nil || *source.PriceRead <= 0 {
+			if err != nil || source.MemberId == nil || *source.MemberId != laptop.device.MemberId || source.PriceRead == nil || *source.PriceRead <= 0 ||
+				source.CatalogVersion == nil || *source.CatalogVersion != 1 {
 				t.Fatalf("what incarnation %d's charges name: %+v, %v", target.Incarnation, source, err)
 			}
 			price, cost, err := charges.PinnedRates(ctx, source, record.CreatedTime)

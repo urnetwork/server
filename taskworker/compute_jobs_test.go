@@ -134,8 +134,8 @@ func TestComputeUnbuiltJobFailsAndRetries(t *testing.T) {
 	if queued[work.ComputeJobTaskName(work.ComputeJobEnclaveMeter)] != nil {
 		t.Fatal("an unlinked group's job started its chain")
 	}
-	if queued[work.ComputeJobTaskName(work.ComputeJobModelMirror)] != nil {
-		t.Fatal("the queued mirror started a chain")
+	if queued[work.ComputeJobTaskName(work.ComputeJobCanary)] != nil {
+		t.Fatal("a job that only runs when it is queued started a chain")
 	}
 
 	before := len(tasks.queued())

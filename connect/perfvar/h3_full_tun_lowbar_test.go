@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"sync"
 	"testing"
@@ -721,6 +722,8 @@ func subtractH3FullTunRecovery(
 	end clientconnect.ClientSendRecoveryStatsSnapshot,
 ) clientconnect.ClientSendRecoveryStatsSnapshot {
 	result := clientconnect.ClientSendRecoveryStatsSnapshot{
+		PeerAskableCount:                            end.PeerAskableCount - start.PeerAskableCount,
+		PeerNotAskableCount:                         end.PeerNotAskableCount,
 		InitialWriteCount:                           end.InitialWriteCount - start.InitialWriteCount,
 		InitialFrameCount:                           end.InitialFrameCount - start.InitialFrameCount,
 		InitialMessageByteCount:                     end.InitialMessageByteCount - start.InitialMessageByteCount,
@@ -778,6 +781,7 @@ func subtractH3FullTunRecovery(
 		ReliableAdmissionWaitCount:                  end.ReliableAdmissionWaitCount - start.ReliableAdmissionWaitCount,
 		ReliableAdmissionWaitDuration:               end.ReliableAdmissionWaitDuration - start.ReliableAdmissionWaitDuration,
 		ReliableAdmissionByteLimitMinimum:           end.ReliableAdmissionByteLimitMinimum,
+		ResendBudgetRefusalCount:                    end.ResendBudgetRefusalCount - start.ResendBudgetRefusalCount,
 		UnreliableCarrierLastAckAge:                 end.UnreliableCarrierLastAckAge,
 		ReceiverLostWriteCount:                      end.ReceiverLostWriteCount - start.ReceiverLostWriteCount,
 		NothingDeliveredAckCount:                    end.NothingDeliveredAckCount - start.NothingDeliveredAckCount,
@@ -869,6 +873,8 @@ func subtractH3FullTunReceive(
 		SendPackDeadlineDropCount:              end.SendPackDeadlineDropCount - start.SendPackDeadlineDropCount,
 		ResendQueueUnackedItemCount:            end.ResendQueueUnackedItemCount - start.ResendQueueUnackedItemCount,
 		ReceiveQueueEvictionNoticeOverflow:     end.ReceiveQueueEvictionNoticeOverflow - start.ReceiveQueueEvictionNoticeOverflow,
+		ReceiveImmediateInOrderCount:           end.ReceiveImmediateInOrderCount - start.ReceiveImmediateInOrderCount,
+		ReceiveGapTimeoutCount:                 end.ReceiveGapTimeoutCount - start.ReceiveGapTimeoutCount,
 		SendEvictionResendCount:                end.SendEvictionResendCount - start.SendEvictionResendCount,
 		AckHandoffDropCount:                    end.AckHandoffDropCount - start.AckHandoffDropCount,
 		AckHandoffQueueFullCount:               end.AckHandoffQueueFullCount - start.AckHandoffQueueFullCount,
@@ -1230,6 +1236,37 @@ func configureH3FullTunPacketTrackClient(
 	}
 	sendBufferSettings.TransferWireMessageObserver = laneTrace.register
 	settings.SendBufferSettings = &sendBufferSettings
+}
+
+// Ends the loss on the device's line once the transfer is measured, and keeps
+// its rate, delay and queue. The line draws its loss per packet from a fixed
+// seed, so a burst on a quiet line lasts until enough packets have passed,
+// however long that takes. The teardown's few packets run into one, and the
+// last request's answer could be lost with each of its repeats until the
+// request's time was over.
+func stopH3LowBarDeviceLineLoss(fixture *perfvarCorrectnessFixture) error {
+	node := fixture.path.deviceCarrierNode
+	updates, err := fixture.path.environment.network.updateProfilesWhere(
+		fixture.ctx,
+		"lowbar-teardown",
+		time.Now(),
+		func(key tunLinkKey, profile linkProfile) (linkProfile, bool) {
+			if key.source != node && key.destination != node {
+				return profile, false
+			}
+			profile.LossModel = lossModelNone
+			profile.LossProbability = 0
+			profile.BurstLoss = nil
+			return profile, true
+		},
+	)
+	if err != nil {
+		return err
+	}
+	if len(updates) != 2 {
+		return fmt.Errorf("device line updates=%d want=2", len(updates))
+	}
+	return nil
 }
 
 func testH3LowBarFullTcpPacketTrackMtu(
@@ -1747,6 +1784,9 @@ func testH3LowBarFullTcpPacketTrackMtu(
 			tcp.ResetsSent,
 			tcp.ResetsReceived,
 		)
+		if err := stopH3LowBarDeviceLineLoss(fixture); err != nil {
+			t.Errorf("stop the device line's loss before teardown: %v", err)
+		}
 		fixture.close()
 		if measureErr != nil {
 			t.Fatalf("measure %d-byte packet track: %v", applicationMtu, measureErr)

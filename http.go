@@ -132,9 +132,36 @@ func HttpPostWithClient[R any](
 	return
 }
 
+// HttpPutRequireStatusOk sends requestBody as JSON in a PUT, as HttpPostRequireStatusOk does in a POST.
+func HttpPutRequireStatusOk[R any](
+	ctx context.Context,
+	url string,
+	requestBody any,
+	headerCallback HeaderCallback,
+	responseCallback ResponseCallback[R],
+) (R, error) {
+	_, r, err := httpSendWithStatus(
+		ctx, DefaultHttpClient(), http.MethodPut, url, requestBody, headerCallback,
+		HttpResponseRequireStatusOk[R](responseCallback),
+	)
+	return r, err
+}
+
 func httpPostWithStatus[R any](
 	ctx context.Context,
 	client *http.Client,
+	url string,
+	requestBody any,
+	headerCallback HeaderCallback,
+	responseCallback ResponseCallback[R],
+) (*Status, R, error) {
+	return httpSendWithStatus(ctx, client, http.MethodPost, url, requestBody, headerCallback, responseCallback)
+}
+
+func httpSendWithStatus[R any](
+	ctx context.Context,
+	client *http.Client,
+	method string,
 	url string,
 	requestBody any,
 	headerCallback HeaderCallback,
@@ -149,7 +176,7 @@ func httpPostWithStatus[R any](
 
 	request, err := http.NewRequestWithContext(
 		ctx,
-		"POST",
+		method,
 		url,
 		bytes.NewReader(requestBodyBytes),
 	)

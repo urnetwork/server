@@ -26,6 +26,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -97,10 +98,13 @@ func (self *routeAccessDbFixture) accountActionRaceTestClient(t testing.TB) (ser
 // spend first (controller.CheckVerifyPurchaseRateLimit; past it each calls its
 // store, so the check is sent here as those routes make it).
 func TestRateLimitedRequestsSentTogetherKeepTheirBudgets(t *testing.T) {
+	server.UseIpDbFileForTest(t, filepath.Join("..", "local", "testdata", "config", "local", "mmdb", "geolite2.mmdb"))
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
+		// a block report is placed by its caller's address, and the test config has no database of its own
+		server.UseIpDbFileForTest(t, filepath.Join("..", "local", "testdata", "config", "local", "mmdb", "geolite2.mmdb"))
 		publicKey, _, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
 			t.Fatal(err)

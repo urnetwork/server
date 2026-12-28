@@ -67,10 +67,14 @@ func ReadOpenContractDeadlines(ctx context.Context, lower server.Id, upper serve
 		order = "DESC"
 	}
 	server.HandleError(func() {
+		// the open set or the previous outcome-null index, decided before
+		// the read acquires its connection
+		statement := openContractDeadlinesSql(order)
+		if contractHotCloseReads.openSetReady(ctx) {
+			statement = openContractDeadlinesSideSql(order)
+		}
 		server.Db(ctx, func(conn server.PgConn) {
-			rows, err := conn.Query(ctx, `SELECT contract_id,create_time,expiration_time FROM transfer_contract
-				WHERE outcome IS NULL AND contract_id>$1 AND contract_id<$2
-				ORDER BY contract_id `+order+` LIMIT $3`, lower, upper, limit)
+			rows, err := conn.Query(ctx, statement, lower, upper, limit)
 			server.WithPgResult(rows, err, func() {
 				for rows.Next() {
 					var contract OpenContractDeadline

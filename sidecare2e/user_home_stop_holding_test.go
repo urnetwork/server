@@ -454,12 +454,12 @@ func TestE2eUserHome4RemovalGivenUp(t *testing.T) {
 
 // HOME-4's "then stops holding storage there". Sam's store went to another computer, and now the network's storage goes
 // back into one device's own: on store she takes it on the NAS from the laptop that holds it, on hosted on the NAS that
-// got it home as her plan ended. `ur indexer rm --store` signs and moves nothing. Naming the laptop again gives it up.
-// `ur storage migrate` says what moves, what each other device keeps and loses and what stays readable, and does it,
-// the NAS killed on the way. Everything stored so far then opens on the NAS alone, and each other device, one that was
-// away included, stands on storage of its own that it writes, with the files of its folders where they were and the
-// change or the commit it could not send, until the ordinary pairing brings two of them together again. The record of a
-// session there, which only the store left can take, stays on the device: it says so and writes it out for her.
+// she brought it home to after her plan ended. `ur indexer rm --store` signs and moves nothing. Naming the laptop again
+// gives it up. `ur storage migrate` says what moves, what each other device keeps and loses and what stays readable, and
+// does it, the NAS killed on the way. Everything stored so far then opens on the NAS alone, and each other device, one
+// that was away included, stands on storage of its own that it writes, with the files of its folders where they were and
+// the change or the commit it could not send, until the ordinary pairing brings two of them together again. The record
+// of a session there, which only the store left can take, stays on the device: it says so and writes it out for her.
 func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-4", userVariantStore, userVariantHosted)
 	git, err := exec.LookPath("git")
@@ -473,6 +473,10 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Phone = !hosted
 		settings.Configure = append(settings.Configure, closing.join)
+		if hosted {
+			settings.TerminalTimeout = featMoveWholeTimeout
+			settings.Configure = append(settings.Configure, opensFeatMoveUp)
+		}
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 16*time.Minute)
 		defer cancel()
@@ -512,7 +516,8 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 		if !hosted {
 			photos, photosFiles = makeHome4Repo(ctx, t, world, run, privacy, photosName, "photos on the phone", 2, home4FileByteCount)
 		}
-		// the store is at another computer: the laptop took it, or a plan did and the NAS got it home again
+		// the store is at another computer: the laptop took it, or it went to our servers on a plan and the NAS brought it
+		// home again
 		holder, stopped := laptop, uint64(0)
 		if hosted {
 			holder = nas
@@ -527,14 +532,18 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 			if err := sidecart3.GrantComputePlan(ctx, world.Network.NetworkId, settings.PlanDuration); err != nil {
 				t.Fatal(err)
 			}
-			restart(sidecar.StorageModeHosted)
-			movesHome4Store(ctx, t, nas, "its store's move up")
+			restart(sidecar.StorageModeNetwork)
+			movesFeatStoreUp(ctx, t, nas)
+			for _, native := range []*userVariantNative{nas, laptop} {
+				native.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+			}
 			awaitFeatFollowed(ctx, t, journey, laptop, clone.head(ctx, t))
 			write("Go on in the hosted store")
 			endFeatPlan(ctx, t, world.Network.NetworkId)
+			restart(sidecar.StorageModeHosted)
+			requireFeatStays(ctx, t, nas)
+			bringsFeatStoreHome(ctx, t, nas)
 			stopped = world.HostedTip(ctx, t)
-			restart(sidecar.StorageModeNetwork)
-			movesHome4Store(ctx, t, nas, "the hosted store's move home")
 		} else {
 			takesHome4Store(ctx, t, laptop)
 			movesHome4Store(ctx, t, laptop, "the store's move to the laptop")
@@ -817,13 +826,13 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 		if !hosted {
 			closing.keepsItsOwnStore(world.Network, []sidecar.Id{nas.Binding.SidecarId, laptop.Binding.SidecarId, world.Phone.app.Core().Identity().SidecarId})
 		} else if plan := model.GetNetworkStoragePlan(ctx, world.Network.NetworkId); plan.Hosted || !plan.OnCredits {
-			// a compute plan leaves no grace: what api still holds of her network, its stopped log, stays there on its
-			// credits (§20.7; DESIGN-COMPUTE.md §48.11), so api is not held to nothing, as the hosted store is below
+			// what api still holds of her network, its stopped log, stays there for the while after a move home (§20.7;
+			// DESIGN-COMPUTE.md §48.11), so api is not held to nothing, as the hosted store is below
 			t.Errorf("after her plan the network's storage plan is %+v", plan)
 		}
 		closing.leaveOut("each device's log is on its own disk alone, and the case reads it through that device's `ur`",
 			sidecartest.CaseCheckOnce, sidecartest.CaseCheckRecord)
-		closing.leaveOut("the storage left api with the plan, and a store at home files nothing with a service that counts", sidecartest.CaseCheckMoney)
+		closing.leaveOut("the storage left api after the plan, and a store at home files nothing with a service that counts", sidecartest.CaseCheckMoney)
 		closing.finish(ctx, t)
 		if hosted {
 			// last, since it frees what the shared close reads

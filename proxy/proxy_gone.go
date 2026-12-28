@@ -40,15 +40,20 @@ func proxyDeviceGone(err error) bool {
 
 // Writes the gone refusal. Call it before any upgrade or body write.
 func writeProxyGone(w http.ResponseWriter) {
+	writeProxyApiRefusal(w, http.StatusUnauthorized, proxyGoneCode, "This proxy no longer exists.")
+}
+
+// Writes a refusal of the api listener that carries a code.
+func writeProxyApiRefusal(w http.ResponseWriter, statusCode int, code string, message string) {
 	body, _ := json.Marshal(struct {
 		Code  string `json:"code"`
 		Error string `json:"error"`
 	}{
-		Code:  proxyGoneCode,
-		Error: "This proxy no longer exists.",
+		Code:  code,
+		Error: message,
 	})
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusUnauthorized)
+	w.WriteHeader(statusCode)
 	w.Write(body)
 }

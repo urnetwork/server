@@ -36,18 +36,23 @@ type Manifest struct {
 	MinCloseTime  string `json:"min_close_time"`
 	MaxCloseTime  string `json:"max_close_time"`
 	RowDigest     string `json:"row_digest"`
-	// the uncompressed COPY stream and the stored file
+	// the uncompressed COPY stream and the stored file. A copy in parts
+	// stores no file of this name: it is its parts concatenated in order, and
+	// the hashes and sizes are the concatenation's
 	CopySha256 string `json:"copy_sha256"`
 	CopyBytes  int64  `json:"copy_bytes"`
 	File       string `json:"file"`
 	FileSha256 string `json:"file_sha256"`
 	FileBytes  int64  `json:"file_bytes"`
 	// the first batch's transaction's clock (UTC, PostgreSQL's text), the
-	// host that wrote the file, and when the stored file was read back and
-	// matched
+	// host that wrote the file (for a copy in parts, the host that finished
+	// it), and when the stored file was read back and matched
 	SnapshotTime string `json:"snapshot_time"`
 	ExportHost   string `json:"export_host"`
 	VerifiedTime string `json:"verified_time,omitempty"`
+	// a copy in parts (PartsManifestFormat): its parts in contract id order,
+	// which cover the week's bounds with no gap and sum to the figures above
+	Parts []ManifestPart `json:"parts,omitempty"`
 }
 
 const (
@@ -119,161 +124,139 @@ type ExportSettings struct {
 	Clock func() time.Time
 	// the batches' bounds; nil is DefaultExportBatchSettings
 	Batch *ExportBatchSettings
-	// the export stops at the first batch boundary at or past it, and leaves
-	// no file; zero is none (usagearchivectl's --max-duration sets it)
+	// the export stops at the first batch boundary at or past it, keeps the
+	// parts it finished, the one it was writing included, and the next export
+	// of the week reads on after them (ExportStopped); zero is none
+	// (usagearchivectl's --max-duration sets it)
 	Deadline time.Time
 	// progress and pauses; nil prints nothing
 	Logf func(format string, args ...any)
-	// called after each batch's transaction ends, with the batch's number
-	// (from 1) and rows; an error stops the export
+	// called after each batch's transaction ends, with the batch's number in
+	// this run (from 1) and rows; an error stops the export, and the part the
+	// batch went into is not kept
 	AfterBatch func(batch int, rows int64) error
 	// a pause; nil waits on the context
 	Sleep func(ctx context.Context, d time.Duration) error
+	// called when an unfinished export of the week cannot be resumed (its
+	// progress file or one of its parts does not verify), with its progress
+	// file and why: its parts are removed, the progress file is set aside, and
+	// the week starts again from its first batch; nil reports nothing
+	Abandoned func(progressPath string, reason error)
 }
 
-// Exports one week leaf to settings.Dir and verifies the stored file. It
-// reads the week in batches of rows in contract_id order (export_batch.go),
-// each in a REPEATABLE READ READ ONLY transaction of its own whose figures and
-// COPY must agree line for line, and holds no transaction between batches.
-// The manifest's figures are the batches' sums, which the whole stream's own
-// figures must equal. The archive only grows, so a row archived into a batch
-// already read leaves the leaf with more rows than the copy, and the drop
-// fence's count and digest of the leaf keep the week. The file is synced and
-// renamed into place, then read back from storage and matched again. Returns
-// the verified manifest, which is also on disk. A failed or stopped export
-// leaves no file.
-func ExportWeek(ctx context.Context, conn *pgx.Conn, leaf WeekLeaf, settings *ExportSettings) (manifest *Manifest, returnErr error) {
+// Exports one week leaf to settings.Dir in parts and verifies the stored
+// copy. It reads the week in batches of rows in contract_id order
+// (export_batch.go), each in a REPEATABLE READ READ ONLY transaction of its
+// own whose figures and COPY must agree line for line, and holds no
+// transaction between batches. Consecutive batches go into one part, a file
+// of its own (export_parts.go), which is closed at PartRows rows, at the
+// week's end or at the deadline, read back from storage, and recorded in the
+// export's progress file; only then is it kept.
+//
+// An unfinished export of the week in settings.Dir is resumed after its last
+// part, once its progress file and every part it lists verify; one that does
+// not is set aside and the week starts again from its first batch
+// (settings.Abandoned). A deadline ends the export with ExportStopped, which
+// keeps the parts; any other failure keeps the parts finished before it. An
+// export that keeps no part leaves no file.
+//
+// Once a part reaches the week's upper bound, every part is read back from
+// storage once more, each must match its own figures, and the parts in order
+// must cover the week with no gap, sum to the week's figures and stream as
+// one copy whose ids strictly increase. Only then is the manifest written,
+// with VerifiedTime; it is returned, and also on disk. Parts that do not
+// verify so are set aside, and the week starts again, once in a call. The
+// archive only grows, so a row archived into a part's range after the part
+// was read leaves the leaf with more rows than the copy, and the drop fence's
+// count and digest of the leaf keep the week.
+func ExportWeek(ctx context.Context, conn *pgx.Conn, leaf WeekLeaf, settings *ExportSettings) (*Manifest, error) {
 	if !contractIdPattern.MatchString(leaf.LowerContractId) || !contractIdPattern.MatchString(leaf.UpperContractId) || leaf.UpperContractId <= leaf.LowerContractId {
 		return nil, fmt.Errorf("%s has bounds [%q, %q), not two contract ids in order", leaf.Leaf, leaf.LowerContractId, leaf.UpperContractId)
 	}
-	clock := settings.now
-	base := filepath.Join(settings.Dir, fmt.Sprintf("%s-%s", leaf.Leaf, clock().UTC().Format("20060102T150405Z")))
-	copyPath := base + copySuffix
-	partialPath := copyPath + partialSuffix
-	file, err := os.OpenFile(partialPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
-	if err != nil {
-		return nil, err
+	table := `public."` + leaf.Leaf + `"`
+	bounds := settings.batch()
+	read := func(ctx context.Context, from string, size int, stream io.Writer) (*exportBatch, error) {
+		return exportWeekBatch(ctx, conn, table, from, leaf.UpperContractId, size, bounds, stream)
 	}
-	defer func() {
-		if file != nil {
-			file.Close()
-		}
-		if returnErr != nil {
-			os.Remove(partialPath)
-		}
-	}()
+	return exportWeek(ctx, leaf, settings, read)
+}
 
-	manifest = &Manifest{
-		Format:          ManifestFormat,
-		Leaf:            leaf.Leaf,
-		WeekStart:       leaf.WeekStart.Format(time.DateOnly),
-		LowerContractId: leaf.LowerContractId,
-		UpperContractId: leaf.UpperContractId,
-		File:            filepath.Base(copyPath),
-		ExportHost:      settings.Host,
+// ExportWeek over any reader of the week's batches.
+func exportWeek(ctx context.Context, leaf WeekLeaf, settings *ExportSettings, read exportBatchReader) (*Manifest, error) {
+	// a copy whose parts do not verify when the week is finished is set
+	// aside, and the week starts again once in this run
+	for attempt := 1; ; attempt++ {
+		progress, err := resumeExport(leaf, settings)
+		if err != nil {
+			return nil, fmt.Errorf("export %s: %w", leaf.Leaf, err)
+		}
+		if progress == nil {
+			if progress, err = newExportProgress(leaf, settings); err != nil {
+				return nil, fmt.Errorf("export %s: %w", leaf.Leaf, err)
+			}
+		} else {
+			settings.logf("%s: resuming %s after its %d parts (%d rows), from %s\n", leaf.Leaf, progress.File, len(progress.Parts), progress.rows(), progress.NextContractId)
+		}
+		if !progress.complete() {
+			if err := exportWeekBatches(ctx, leaf, settings, progress, read); err != nil {
+				if len(progress.Parts) == 0 {
+					// nothing is kept, and an export that kept nothing
+					// leaves no file
+					if os.Remove(progress.path(settings.Dir)) == nil {
+						syncDir(settings.Dir)
+					}
+				}
+				return nil, fmt.Errorf("export %s: %w", leaf.Leaf, err)
+			}
+		}
+		manifest, err := finishExport(leaf, settings, progress)
+		if err == nil {
+			return manifest, nil
+		}
+		if !errors.Is(err, errPartsUnverified) {
+			// the parts verified: the next run finishes the week again
+			return nil, fmt.Errorf("export %s: %w", leaf.Leaf, err)
+		}
+		if abandonErr := abandonExport(progress.path(settings.Dir), err, settings); abandonErr != nil {
+			return nil, fmt.Errorf("export %s: %w; set aside: %w", leaf.Leaf, err, abandonErr)
+		}
+		if attempt == 2 {
+			return nil, fmt.Errorf("export %s: %w", leaf.Leaf, err)
+		}
 	}
-	fileHash := sha256.New()
-	fileCount := &countingWriter{}
-	buffered := bufio.NewWriterSize(io.MultiWriter(file, fileHash, fileCount), 1<<20)
-	concurrency := settings.Concurrency
-	if concurrency < 1 {
-		concurrency = 1
-	}
-	level := settings.Level
-	if level == 0 {
-		level = zstd.SpeedBetterCompression
-	}
-	encoder, err := zstd.NewWriter(buffered, zstd.WithEncoderLevel(level), zstd.WithEncoderConcurrency(concurrency))
-	if err != nil {
-		return nil, err
-	}
-	copyHash := sha256.New()
-	copyCount := &countingWriter{}
-	figures := &streamFigures{}
-
-	totals, err := exportWeekBatches(ctx, conn, leaf, settings, io.MultiWriter(encoder, copyHash, copyCount, figures))
-	if err != nil {
-		encoder.Close()
-		return nil, fmt.Errorf("export %s: %w", leaf.Leaf, err)
-	}
-	// the first batch's clock: the copy holds the rows each batch read from
-	// then on
-	manifest.SnapshotTime = totals.snapshotTime
-	manifest.Rows = totals.rows
-	manifest.NullCloseRows = totals.nullCloseRows
-	manifest.MinContractId = totals.minContractId
-	manifest.MaxContractId = totals.maxContractId
-	manifest.MinCloseTime = totals.minCloseText
-	manifest.MaxCloseTime = totals.maxCloseText
-	manifest.RowDigest = totals.digest.String()
-	if err := encoder.Close(); err != nil {
-		return nil, err
-	}
-	if err := buffered.Flush(); err != nil {
-		return nil, err
-	}
-	if err := figures.Close(); err != nil {
-		return nil, fmt.Errorf("export %s: %w", leaf.Leaf, err)
-	}
-	manifest.CopySha256 = hex.EncodeToString(copyHash.Sum(nil))
-	manifest.CopyBytes = copyCount.n
-	manifest.FileSha256 = hex.EncodeToString(fileHash.Sum(nil))
-	manifest.FileBytes = fileCount.n
-	if err := figures.match(manifest, "the COPY stream"); err != nil {
-		return nil, fmt.Errorf("export %s: %w", leaf.Leaf, err)
-	}
-	if err := file.Sync(); err != nil {
-		return nil, err
-	}
-	if err := file.Close(); err != nil {
-		file = nil
-		return nil, err
-	}
-	file = nil
-	if err := os.Rename(partialPath, copyPath); err != nil {
-		return nil, err
-	}
-	if err := syncDir(settings.Dir); err != nil {
-		os.Remove(copyPath)
-		return nil, err
-	}
-	// the stored copy, read back from storage
-	if err := VerifyCopy(copyPath, manifest); err != nil {
-		os.Remove(copyPath)
-		return nil, fmt.Errorf("export %s: the stored copy does not verify: %w", leaf.Leaf, err)
-	}
-	manifest.VerifiedTime = clock().UTC().Format(time.RFC3339Nano)
-	if err := WriteManifest(ManifestPathOf(copyPath), manifest); err != nil {
-		os.Remove(copyPath)
-		return nil, err
-	}
-	return manifest, nil
 }
 
 // Whether the streamed figures equal the manifest's.
 func (self *streamFigures) match(manifest *Manifest, what string) error {
+	return self.matchFigures(what, manifest.Rows, manifest.NullCloseRows, manifest.MinContractId, manifest.MaxContractId, manifest.RowDigest, manifest.LowerContractId, manifest.UpperContractId, "the week")
+}
+
+// Whether the streamed figures equal the ones PostgreSQL read, and the ids lie
+// in [lower, upper), the bounds of what.
+func (self *streamFigures) matchFigures(what string, rows int64, nullCloseRows int64, minContractId string, maxContractId string, rowDigest string, lower string, upper string, bounds string) error {
 	switch {
-	case self.Rows != manifest.Rows:
-		return fmt.Errorf("%s has %d rows, PostgreSQL counted %d", what, self.Rows, manifest.Rows)
-	case self.NullCloseRows != manifest.NullCloseRows:
-		return fmt.Errorf("%s has %d rows without a close time, PostgreSQL counted %d", what, self.NullCloseRows, manifest.NullCloseRows)
-	case self.MinContractId != manifest.MinContractId || self.MaxContractId != manifest.MaxContractId:
-		return fmt.Errorf("%s spans [%s, %s], PostgreSQL read [%s, %s]", what, self.MinContractId, self.MaxContractId, manifest.MinContractId, manifest.MaxContractId)
-	case self.Digest() != manifest.RowDigest:
-		return fmt.Errorf("%s has row digest %s, PostgreSQL computed %s", what, self.Digest(), manifest.RowDigest)
+	case self.Rows != rows:
+		return fmt.Errorf("%s has %d rows, PostgreSQL counted %d", what, self.Rows, rows)
+	case self.NullCloseRows != nullCloseRows:
+		return fmt.Errorf("%s has %d rows without a close time, PostgreSQL counted %d", what, self.NullCloseRows, nullCloseRows)
+	case self.MinContractId != minContractId || self.MaxContractId != maxContractId:
+		return fmt.Errorf("%s spans [%s, %s], PostgreSQL read [%s, %s]", what, self.MinContractId, self.MaxContractId, minContractId, maxContractId)
+	case self.Digest() != rowDigest:
+		return fmt.Errorf("%s has row digest %s, PostgreSQL computed %s", what, self.Digest(), rowDigest)
 	}
-	if 0 < manifest.Rows {
-		if manifest.MinContractId < manifest.LowerContractId || manifest.UpperContractId <= manifest.MaxContractId {
-			return fmt.Errorf("%s holds contract ids [%s, %s] outside the week [%s, %s)", what, manifest.MinContractId, manifest.MaxContractId, manifest.LowerContractId, manifest.UpperContractId)
+	if 0 < rows {
+		if minContractId < lower || upper <= maxContractId {
+			return fmt.Errorf("%s holds contract ids [%s, %s] outside %s [%s, %s)", what, minContractId, maxContractId, bounds, lower, upper)
 		}
 	}
 	return nil
 }
 
-// Reads the stored copy back from storage, past the page cache where the
-// platform allows, and matches it against the manifest: the file's size and
-// SHA-256, the decompressed stream's size and SHA-256, and its lines' count,
-// digest, ids and rows without a close time.
+// Reads a copy that is one file (ManifestFormat) back from storage, past the
+// page cache where the platform allows, and matches it against the manifest:
+// the file's size and SHA-256, the decompressed stream's size and SHA-256, and
+// its lines' count, digest, ids and rows without a close time. A copy in parts
+// verifies with VerifyManifest.
 func VerifyCopy(copyPath string, manifest *Manifest) error {
 	if manifest.Format != ManifestFormat {
 		return fmt.Errorf("manifest format %q is not %q", manifest.Format, ManifestFormat)
@@ -319,11 +302,21 @@ func VerifyCopy(copyPath string, manifest *Manifest) error {
 	return figures.match(manifest, "the stored copy")
 }
 
-// Reads a manifest and its file and verifies the file.
+// Reads a manifest and its copy and verifies the copy: the one file, or every
+// part (verifyParts).
 func VerifyManifest(manifestPath string) (*Manifest, error) {
 	manifest, err := ReadManifest(manifestPath)
 	if err != nil {
 		return nil, err
+	}
+	if manifest.Format == PartsManifestFormat {
+		if want := ManifestPathOf(manifest.File); filepath.Base(manifestPath) != want {
+			return manifest, fmt.Errorf("%s is not the manifest of %s, %s", manifestPath, manifest.File, want)
+		}
+		if err := verifyParts(filepath.Dir(manifestPath), manifest); err != nil {
+			return manifest, fmt.Errorf("%s: %w", manifestPath, err)
+		}
+		return manifest, nil
 	}
 	copyPath := filepath.Join(filepath.Dir(manifestPath), manifest.File)
 	if err := VerifyCopy(copyPath, manifest); err != nil {
@@ -343,8 +336,17 @@ func ReadManifest(path string) (*Manifest, error) {
 	if err := decoder.Decode(manifest); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	if manifest.Format != ManifestFormat {
-		return nil, fmt.Errorf("%s: format %q is not %q", path, manifest.Format, ManifestFormat)
+	switch manifest.Format {
+	case ManifestFormat:
+		if len(manifest.Parts) != 0 {
+			return nil, fmt.Errorf("%s: a copy of format %q lists parts", path, manifest.Format)
+		}
+	case PartsManifestFormat:
+		if len(manifest.Parts) == 0 {
+			return nil, fmt.Errorf("%s: a copy of format %q lists no parts", path, manifest.Format)
+		}
+	default:
+		return nil, fmt.Errorf("%s: format %q is neither %q nor %q", path, manifest.Format, ManifestFormat, PartsManifestFormat)
 	}
 	return manifest, nil
 }

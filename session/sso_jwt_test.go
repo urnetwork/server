@@ -3,6 +3,7 @@ package session
 import (
 	"crypto/rand"
 	"crypto/rsa"
+	"errors"
 	"testing"
 	"time"
 
@@ -31,10 +32,10 @@ func testingGoogleClaims() gojwt.MapClaims {
 	return gojwt.MapClaims{
 		"iss":            "https://accounts.google.com",
 		"aud":            "338638865390-cg4m0t700mq9073smhn9do81mr640ig1.apps.googleusercontent.com",
-		"sub":            "112929765236355348953",
-		"email":          "xcolwell@gmail.com",
+		"sub":            "100000000000000000001",
+		"email":          "sample.person@example.com",
 		"email_verified": true,
-		"name":           "Brien Colwell",
+		"name":           "Sample Person",
 		"iat":            time.Now().Add(-time.Hour).Unix(),
 		"exp":            time.Now().Add(time.Hour).Unix(),
 	}
@@ -44,8 +45,8 @@ func testingAppleClaims() gojwt.MapClaims {
 	return gojwt.MapClaims{
 		"iss":            "https://appleid.apple.com",
 		"aud":            "com.bringyour.network",
-		"sub":            "000452.afe9f7e27713494cb914a9fd8f812718.1847",
-		"email":          "xcolwell@gmail.com",
+		"sub":            "000001.00000000000000000000000000000001.0001",
+		"email":          "sample.person@example.com",
 		"email_verified": "true",
 		"iat":            time.Now().Add(-time.Hour).Unix(),
 		"exp":            time.Now().Add(time.Hour).Unix(),
@@ -121,8 +122,8 @@ func TestParseGoogleJwt(t *testing.T) {
 	// valid token with the configured audience
 	googleJwt, err := parseGoogleJwtWithKeys(sign(testingGoogleClaims()), keys, []string{clientId})
 	connect.AssertEqual(t, err, nil)
-	connect.AssertEqual(t, googleJwt.UserAuth, "xcolwell@gmail.com")
-	connect.AssertEqual(t, googleJwt.UserName, "Brien Colwell")
+	connect.AssertEqual(t, googleJwt.UserAuth, "sample.person@example.com")
+	connect.AssertEqual(t, googleJwt.UserName, "Sample Person")
 
 	// `name` is optional in google id tokens (it is only present with the
 	// profile scope and when the account has a display name). A token
@@ -131,7 +132,7 @@ func TestParseGoogleJwt(t *testing.T) {
 	delete(claims, "name")
 	googleJwt, err = parseGoogleJwtWithKeys(sign(claims), keys, []string{clientId})
 	connect.AssertEqual(t, err, nil)
-	connect.AssertEqual(t, googleJwt.UserAuth, "xcolwell@gmail.com")
+	connect.AssertEqual(t, googleJwt.UserAuth, "sample.person@example.com")
 	connect.AssertEqual(t, googleJwt.UserName, "")
 
 	// the stored token re-read path accepts the same nameless token
@@ -139,7 +140,7 @@ func TestParseGoogleJwt(t *testing.T) {
 	delete(claims, "name")
 	googleJwt, err = ParseGoogleJwtUnverified(sign(claims))
 	connect.AssertEqual(t, err, nil)
-	connect.AssertEqual(t, googleJwt.UserAuth, "xcolwell@gmail.com")
+	connect.AssertEqual(t, googleJwt.UserAuth, "sample.person@example.com")
 	connect.AssertEqual(t, googleJwt.UserName, "")
 
 	// a present but non-string name is ignored, not fatal
@@ -248,7 +249,7 @@ func TestParseAppleJwt(t *testing.T) {
 	// apple emits email_verified as the string "true"
 	appleJwt, err := parseAppleJwtWithKeys(sign(testingAppleClaims()), keys, []string{clientId})
 	connect.AssertEqual(t, err, nil)
-	connect.AssertEqual(t, appleJwt.UserAuth, "xcolwell@gmail.com")
+	connect.AssertEqual(t, appleJwt.UserAuth, "sample.person@example.com")
 
 	// bool email_verified also accepted
 	claims := testingAppleClaims()
@@ -403,4 +404,56 @@ func TestSsoJwtSubjectOnlyFromVerifiedTokens(t *testing.T) {
 	appleUnverified, err := ParseAppleJwtUnverified(appleSigned)
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, appleUnverified.Subject, "")
+}
+
+// An Apple token signs in for an hour after its issue, though it lasts a day: a
+// browser keeps the address one came back in. A stored token is read at any age.
+func TestAppleJwtSignsInForAnHour(t *testing.T) {
+	key := testingSsoKey(t)
+	keys := []any{&key.PublicKey}
+	clientIds := []string{testingAppleClaims()["aud"].(string)}
+	now := time.Now()
+	for _, c := range []struct {
+		name     string
+		issuedAt any
+		expires  time.Time
+		refused  bool
+		tooOld   bool
+	}{
+		{"new", now.Unix(), now.Add(24 * time.Hour), false, false},
+		{"59 minutes old", now.Add(-59 * time.Minute).Unix(), now.Add(23 * time.Hour), false, false},
+		{"61 minutes old", now.Add(-61 * time.Minute).Unix(), now.Add(23 * time.Hour), true, true},
+		{"past Apple's own end", now.Add(-25 * time.Hour).Unix(), now.Add(-time.Hour), true, true},
+		{"no issue time", nil, now.Add(24 * time.Hour), true, false},
+		{"an issue time that is no number", "today", now.Add(24 * time.Hour), true, false},
+		{"a clock 20 seconds ahead", now.Add(20 * time.Second).Unix(), now.Add(24 * time.Hour), false, false},
+		{"issued in five minutes", now.Add(5 * time.Minute).Unix(), now.Add(24 * time.Hour), true, false},
+	} {
+		claims := testingAppleClaims()
+		claims["exp"] = c.expires.Unix()
+		if c.issuedAt == nil {
+			delete(claims, "iat")
+		} else {
+			claims["iat"] = c.issuedAt
+		}
+		signed := testingSsoSignJwt(t, gojwt.SigningMethodRS256, key, claims)
+		parsed, err := parseAppleJwtWithKeys(signed, keys, clientIds)
+		if (err != nil) != c.refused || (parsed == nil) != c.refused || errors.Is(err, ErrAppleTokenTooOld) != c.tooOld {
+			t.Errorf("%s: %v, %v", c.name, parsed, err)
+		}
+		if stored, err := ParseAppleJwtUnverified(signed); err != nil || stored.UserAuth != claims["email"] {
+			t.Errorf("%s: stored, it reads as %v, %v", c.name, stored, err)
+		}
+	}
+
+	// only a token that Apple signed for us is called too old
+	old := testingAppleClaims()
+	old["iat"], old["exp"] = now.Add(-25*time.Hour).Unix(), now.Add(-time.Hour).Unix()
+	if _, err := parseAppleJwtWithKeys(testingSsoSignJwt(t, gojwt.SigningMethodRS256, testingSsoKey(t), old), keys, clientIds); err == nil || errors.Is(err, ErrAppleTokenTooOld) {
+		t.Errorf("another key's old token: %v", err)
+	}
+	old["iat"], old["exp"], old["aud"] = now.Add(-2*time.Hour).Unix(), now.Add(time.Hour).Unix(), "com.other.app"
+	if _, err := parseAppleJwtWithKeys(testingSsoSignJwt(t, gojwt.SigningMethodRS256, key, old), keys, clientIds); err == nil || errors.Is(err, ErrAppleTokenTooOld) {
+		t.Errorf("another app's old token: %v", err)
+	}
 }

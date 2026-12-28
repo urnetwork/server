@@ -63,7 +63,9 @@ func newSalesTestSlack(t *testing.T) *salesTestSlack {
 			case <-slack.release:
 			case <-r.Context().Done():
 			}
-			return
+			// a return would answer 200, and a client that is closing its
+			// connection can still read it
+			panic(http.ErrAbortHandler)
 		}
 		w.WriteHeader(int(slack.status.Load()))
 	}))

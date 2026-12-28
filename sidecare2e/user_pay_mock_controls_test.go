@@ -184,11 +184,4 @@ func requirePay3LegacyRefused(ctx context.Context, world *computeLedgerStripeFix
 		}
 		check(err)
 	}
-	setting, err := client.SetAutoRenew(ctx, &sidecar.ComputeAutoRenewChange{
-		On: true, Mode: sidecar.ComputeAutoRenewThreshold, BelowNanoUsd: threshold, PackCredits: credits, MonthLimitNanoUsd: pay3Cap,
-	})
-	if setting != nil {
-		t.Fatal("the retired renewal setter returned a setting")
-	}
-	check(err)
 }

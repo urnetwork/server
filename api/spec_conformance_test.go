@@ -1,7 +1,7 @@
 package api
 
 // spec_conformance_test.go guards parity between the published OpenAPI spec
-// (connect/api/bringyour.yml) and the Go implementation that serves it.
+// (connect/api/bringyour.yml and sidecar/api/sidecar.yml) and the Go implementation that serves it.
 //
 // It is pure reflection + yaml parsing: no database, redis, or env is needed.
 // Run with:
@@ -30,6 +30,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -39,6 +40,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 
@@ -113,12 +115,19 @@ func registry() []specEndpoint {
 		{"POST", "/network/auth-client", rt(model.AuthNetworkClientArgs{}), rt(model.AuthNetworkClientResult{})},
 		{"POST", "/network/enroll", rt(model.NetworkEnrollArgs{}), rt(model.NetworkEnrollResult{})},
 		{"POST", "/network/idp", rt(model.CreateNetworkIdpArgs{}), rt(model.CreateNetworkIdpResult{})},
-		{"POST", "/network/idp-remove", rt(model.RemoveNetworkIdpArgs{}), rt(model.RemoveNetworkIdpResult{})},
-		{"GET", "/auth/sso/callback", nil, rt(controller.NetworkSsoCallbackResult{})},
+		{"GET", "/network/domains", nil, rt(model.GetNetworkDomainsResult{})},
 		{"POST", "/network/domain-add", rt(model.NetworkDomainArgs{}), rt(model.NetworkDomainResult{})},
 		{"POST", "/network/domain-verify", rt(model.NetworkDomainArgs{}), rt(model.NetworkDomainResult{})},
+		{"POST", "/network/idp-secret", rt(model.NetworkIdpSecretArgs{}), rt(model.NetworkIdpChangeResult{})},
+		{"POST", "/network/idp-key", rt(model.NetworkIdpKeyArgs{}), rt(model.NetworkIdpChangeResult{})},
+		{"POST", "/network/idp-key-use", rt(model.NetworkIdpKeyUseArgs{}), rt(model.NetworkIdpChangeResult{})},
+		{"POST", "/network/idp-remove", rt(model.NetworkIdpRemoveArgs{}), rt(model.NetworkIdpChangeResult{})},
+		{"POST", "/network/sso-required", rt(model.NetworkSsoRequiredArgs{}), rt(model.NetworkIdpChangeResult{})},
+		{"POST", "/network/member-readmit", rt(model.NetworkMemberReadmitArgs{}), rt(model.NetworkMemberReadmitResult{})},
+		{"POST", "/auth/team-repair", rt(model.NetworkTeamRepairArgs{}), rt(model.NetworkTeamRepairResult{})},
 		{"POST", "/network/domain-remove", rt(model.NetworkDomainArgs{}), rt(model.NetworkDomainResult{})},
 		{"POST", "/auth/sso-discover", rt(controller.NetworkSsoDiscoverArgs{}), rt(controller.NetworkSsoDiscoverResult{})},
+		{"POST", "/auth/sso-sign-in", rt(controller.NetworkSsoSignInArgs{}), rt(controller.NetworkSsoSignInResult{})},
 		{"GET", "/network/admin-events", nil, rt(model.GetNetworkAdminEventsResult{})},
 		{"GET", "/network/dns", nil, rt(sidecar.NetworkDns{})},
 		{method: "GET", path: "/sidecar/availability", resultType: rt(model.SidecarAvailabilityResult{})},
@@ -131,6 +140,19 @@ func registry() []specEndpoint {
 		{"POST", "/network/dns/records", rt(sidecar.DnsRecordsRequest{}), rt(sidecar.DnsRecordsAnswer{})},
 		{"POST", "/network/dns/label-reclaim", rt(sidecar.DnsLabelReclaimRequest{}), rt(sidecar.DnsLabelReclaimAnswer{})},
 		{"POST", "/network/dns/alias-claim", rt(sidecar.DnsAliasClaimRequest{}), rt(sidecar.DnsAliasAnswer{})},
+		{"GET", "/network/name", nil, rt(controller.NetworkNameResult{})},
+		{"POST", "/network/name/x-start", rt(controller.NetworkNameXStartArgs{}), rt(controller.NetworkNameXStartResult{})},
+		{"POST", "/network/name/x-finish", rt(controller.NetworkNameXFinishArgs{}), rt(controller.NetworkNameOfferResult{})},
+		{"POST", "/network/name/claim", rt(controller.NetworkNameClaimArgs{}), rt(controller.NetworkNameClaimResult{})},
+		{"POST", "/network/name/claim-cancel", rt(controller.NetworkNameClaimIdArgs{}), rt(controller.NetworkNameDoneResult{})},
+		{"POST", "/network/name/hand-over", rt(controller.NetworkNameHandOverArgs{}), rt(controller.NetworkNameHandOverResult{})},
+		{"POST", "/network/name/object", rt(controller.NetworkNameObjectArgs{}), rt(controller.NetworkNameDoneResult{})},
+		{"POST", "/network/name/show-handle", rt(controller.NetworkNameShowHandleArgs{}), rt(controller.NetworkNameDoneResult{})},
+		{"GET", "/names/addresses-moved", nil, rt(controller.NetworkNameMovedAddressesResult{})},
+		{"POST", "/names/claim", rt(controller.NetworkNameRightsArgs{}), rt(controller.NetworkNameDoneResult{})},
+		{"POST", "/names/report", rt(controller.NetworkNameReportArgs{}), rt(controller.NetworkNameDoneResult{})},
+		{"POST", "/names/case", rt(controller.NetworkNameCaseArgs{}), rt(controller.NetworkNameCaseResult{})},
+		{"POST", "/names/case-act", rt(controller.NetworkNameCaseActArgs{}), rt(controller.NetworkNameCaseResult{})},
 		{"POST", "/network/dns/alias-release", rt(sidecar.DnsAliasReleaseRequest{}), rt(sidecar.DnsAliasAnswer{})},
 		{"POST", "/network/dns/custom-host-add", rt(sidecar.DnsCustomHostAddRequest{}), rt(sidecar.DnsCustomHostAnswer{})},
 		{"POST", "/network/dns/custom-host-remove", rt(sidecar.DnsCustomHostRemoveRequest{}), rt(sidecar.DnsCustomHostAnswer{})},
@@ -178,8 +200,6 @@ func registry() []specEndpoint {
 		{method: "POST", path: "/network/client-acl-group", argType: rt(model.SetNetworkClientAclGroupArgs{}), resultType: rt(model.NetworkClientAclGroupResult{})},
 		{method: "GET", path: "/network/client-acl-group", argType: nil, resultType: rt(model.NetworkClientAclGroupResult{})},
 		{method: "GET", path: "/network/embed", argType: nil, resultType: rt(model.NetworkEmbedResult{})},
-		{method: "POST", path: "/early-access/request", argType: rt(model.EarlyAccessArgs{}), resultType: rt(model.EarlyAccessResult{})},
-		{method: "POST", path: "/early-access/leave", argType: rt(model.EarlyAccessArgs{}), resultType: rt(model.EarlyAccessResult{})},
 		{method: "POST", path: "/network/embed/request", argType: rt(model.NetworkEmbedRequestArgs{}), resultType: rt(model.NetworkEmbedResult{})},
 		{method: "POST", path: "/network/embed/accept", argType: rt(model.NetworkEmbedAcceptArgs{}), resultType: rt(model.NetworkEmbedResult{})},
 		// the public Services contact form (EMBED1.md)
@@ -242,32 +262,56 @@ func registry() []specEndpoint {
 		{"GET", "/network/auth-keys", nil, rt(model.GetNetworkAuthKeysResult{})},
 		{"POST", "/network/auth-keys", rt(model.CreateAuthKeyArgs{}), rt(model.CreateAuthKeyResult{})},
 		{"POST", "/network/auth-key-revoke", rt(model.RevokeAuthKeyArgs{}), rt(model.RevokeAuthKeyResult{})},
+		{"POST", "/network/auth-key-name", rt(model.NameAuthKeyArgs{}), rt(model.NameAuthKeyResult{})},
 		{"POST", "/network/team-create", rt(model.CreateNetworkTeamArgs{}), rt(model.CreateNetworkTeamResult{})},
 		{"POST", "/network/team-delete", rt(model.DeleteNetworkTeamArgs{}), rt(controller.NetworkRemoveResult{})},
 		{"GET", "/network/members", nil, rt(model.GetNetworkMembersResult{})},
 		// AN-12's reads
 		{"GET", "/account/networks", nil, rt(model.GetAccountNetworksResult{})},
+		{"GET", "/account/removal-teams", nil, rt(controller.GetAccountRemovalTeamsResult{})},
 		{"GET", "/network/team-settings", nil, rt(model.GetNetworkTeamSettingsResult{})},
+		{"GET", "/network/team-charges", nil, rt(model.GetNetworkTeamChargesResult{})},
+		{"POST", "/network/team-charges", rt(model.SetNetworkTeamChargesArgs{}), rt(model.SetNetworkTeamChargesResult{})},
 		{"POST", "/network/member-remove", rt(controller.RemoveNetworkMemberArgs{}), rt(controller.RemoveNetworkMemberResult{})},
+		{"POST", "/network/member-suspend", rt(controller.SuspendNetworkMemberArgs{}), rt(controller.SuspendNetworkMemberResult{})},
+		{"POST", "/network/member-restore", rt(controller.SuspendNetworkMemberArgs{}), rt(controller.SuspendNetworkMemberResult{})},
+		{"POST", "/network/member-leave", rt(controller.LeaveNetworkTeamArgs{}), rt(controller.LeaveNetworkTeamResult{})},
+		{"POST", "/auth/terminal-sign-in", rt(controller.TerminalSignInArgs{}), rt(controller.TerminalSignInResult{})},
+		{"POST", "/network/member-invite-join", rt(model.NetworkMemberInviteJoinArgs{}), rt(model.NetworkMemberInviteJoinResult{})},
+		{"GET", "/network/member-invite-joins", nil, rt(model.GetNetworkMemberInviteJoinsResult{})},
+		{"GET", "/network/member-invites", nil, rt(model.GetNetworkMemberInvitesResult{})},
+		{"POST", "/network/member-invite-read", rt(model.ReadNetworkMemberInviteArgs{}), rt(model.ReadNetworkMemberInviteResult{})},
+		{"POST", "/network/member-invite-revoke", rt(model.RevokeNetworkMemberInviteArgs{}), rt(model.RevokeNetworkMemberInviteResult{})},
+		{"POST", "/sidecar/let-in", rt(model.SidecarLetInArgs{}), rt(controller.SidecarLetInResult{})},
+		{"POST", "/sidecar/waiting-refuse", rt(controller.SidecarWaitingRefuseArgs{}), rt(controller.SidecarWaitingRefuseResult{})},
+		{"POST", "/sidecar/removal-preview", rt(controller.SidecarRemovalPreviewArgs{}), rt(controller.SidecarRemovalPreviewResult{})},
 		{"GET", "/network/scim-changes", nil, rt(model.GetNetworkScimChangesResult{})},
 		{"GET", "/sidecar/scim-changes", nil, rt(model.GetNetworkScimChangesResult{})},
+		{"GET", "/sidecar/directory-groups", nil, rt(model.GetSidecarDirectoryGroupsResult{})},
 		{"POST", "/network/scim-token", rt(model.NetworkScimTokenArgs{}), rt(model.NetworkScimTokenResult{})},
-		{"POST", "/network/sso-required", rt(model.NetworkSsoRequiredArgs{}), rt(model.NetworkSsoRequiredResult{})},
 		{"GET", "/network/oauth-clients", nil, rt(model.GetNetworkOauthClientsResult{})},
 		{"POST", "/network/oauth-clients", rt(model.CreateNetworkOauthClientArgs{}), rt(model.CreateNetworkOauthClientResult{})},
 		{"POST", "/network/oauth-client-revoke", rt(model.RevokeNetworkOauthClientArgs{}), rt(model.RevokeNetworkOauthClientResult{})},
 		// Account › Connected apps (oauth/charge_grant.go)
 		{"GET", "/oauth/charge-grants", nil, rt(oauth.GetChargeGrantsResult{})},
 		{"POST", "/oauth/charge-grant-revoke", rt(oauth.RevokeChargeGrantArgs{}), rt(oauth.RevokeChargeGrantResult{})},
+		{"GET", "/oauth/applications", nil, rt(oauth.GetApplicationsResult{})},
+		{"POST", "/oauth/application-revoke", rt(oauth.RevokeApplicationArgs{}), rt(oauth.RevokeApplicationResult{})},
 		{"POST", "/network/team-checkout", rt(controller.TeamCheckoutArgs{}), rt(controller.TeamCheckoutResult{})},
-		{"GET", "/network/team-seats", nil, rt(controller.GetNetworkTeamSeatsResult{})},
-		{"POST", "/network/team-seat-quote", rt(controller.QuoteTeamSeatsArgs{}), rt(controller.QuoteTeamSeatsResult{})},
-		{"POST", "/network/team-seat-approve", rt(controller.ApproveTeamSeatsArgs{}), rt(controller.ApproveTeamSeatsResult{})},
-		{"POST", "/network/team-seat-remove", rt(controller.RemoveTeamSeatsArgs{}), rt(controller.RemoveTeamSeatsResult{})},
-		{"POST", "/network/team-seat-checkout", rt(controller.CheckoutTeamSeatsArgs{}), rt(controller.TeamCheckoutResult{})},
+		{"GET", "/network/team-billing", nil, rt(controller.NetworkTeamBillingResult{})},
+		{"POST", "/network/team-seats-quote", rt(controller.TeamSeatsQuoteArgs{}), rt(controller.TeamSeatsQuoteResult{})},
+		{"POST", "/network/team-seats", rt(controller.TeamSeatsArgs{}), rt(controller.TeamSeatsResult{})},
 		{"POST", "/acl/ack", rt(model.AclAckArgs{}), rt(model.AclAckResult{})},
 		{"POST", "/acl/invite", rt(model.AclInviteArgs{}), rt(model.AclInviteResult{})},
-		{"POST", "/acl/accept-invite", rt(model.AclAcceptInviteArgs{}), rt(model.NetworkBridgeShareResult{})},
+		// oneOf response (NetworkBridgeShareResult|AclLookInviteResult): the share holds every field of a look's but
+		// its end
+		{"POST", "/acl/accept-invite", rt(model.AclAcceptInviteArgs{}), rt(struct {
+			model.NetworkBridgeShareResult
+			ExpireTime time.Time `json:"expire_time"`
+		}{})},
+		{"GET", "/network/bridge/shares", nil, rt(model.NetworkBridgeSharesResult{})},
+		{"DELETE", "/network/bridge/share/{shareId}", nil, rt(model.EndNetworkBridgeShareResult{})},
+		{"PUT", "/network/bridge/share/{shareId}/statement", rt(model.PutNetworkShareStatementArgs{}), rt(model.PutNetworkShareStatementResult{})},
 		{"POST", "/account/payout-wallet", rt(model.SetPayoutWalletArgs{}), rt(model.SetPayoutWalletResult{})},
 		{"GET", "/account/payout-wallet", nil, rt(controller.GetPayoutWalletResult{})},
 		{"GET", "/account/points", nil, rt(controller.AccountPointsResult{})},
@@ -292,6 +336,8 @@ func registry() []specEndpoint {
 		{"POST", "/stripe/customer-portal", rt(controller.StripeCreateCustomerPortalArgs{}), rt(controller.StripeCreateCustomerPortalResult{})},
 		{method: "POST", path: "/stripe/create-checkout-session", argType: rt(controller.StripeCreateCheckoutSessionArgs{}), resultType: rt(controller.StripeCreateCheckoutSessionResult{})},
 		{method: "POST", path: "/subscription/stripe/payment-sheet", argType: rt(controller.StripePaymentSheetArgs{}), resultType: rt(controller.StripePaymentSheetResult{})},
+		{method: "POST", path: "/subscription/stripe/plan-change/preview", argType: rt(controller.StripePlanChangePreviewArgs{}), resultType: rt(controller.StripePlanChangePreviewResult{})},
+		{method: "POST", path: "/subscription/stripe/plan-change", argType: rt(controller.StripePlanChangeArgs{}), resultType: rt(controller.StripePlanChangeResult{})},
 		{method: "POST", path: "/subscription/cancel", argType: rt(controller.SubscriptionCancelArgs{}), resultType: rt(controller.SubscriptionCancelResult{})},
 		{method: "POST", path: "/subscription/resume", argType: rt(controller.SubscriptionCancelArgs{}), resultType: rt(controller.SubscriptionCancelResult{})},
 		// the outbound answer page's two buttons, which ur.io's page calls
@@ -388,6 +434,8 @@ func registry() []specEndpoint {
 		{"GET", "/abuse/cases", nil, rt(model.AbuseNetworkCasesResult{})},
 		{"POST", "/abuse/appeal", rt(model.AbuseAppealArgs{}), rt(model.AbuseAppealResult{})},
 		{"GET", "/abuse/status", nil, rt(sidecar.AbuseStatus{})},
+		// §15.9's deleted Burner addresses, refused in DNS
+		{"POST", "/mail/burned", rt(sidecar.MailBurnedArgs{}), rt(sidecar.MailBurnedResult{})},
 		// §14.14's smtpedge routes (SMTP-M9-19)
 		{"POST", "/smtp/dkim-keys", rt(sidecar.SmtpDkimKeysArgs{}), rt(sidecar.SmtpDkimKeysResult{})},
 		{"GET", "/smtp/status", nil, rt(model.SmtpStatusResult{})},
@@ -430,8 +478,79 @@ type specDoc struct {
 	schemas map[string]any
 }
 
+// The published spec: connect's api/bringyour.yml and, for the routes only Sidecar has, sidecar's api/sidecar.yml, read
+// as one document. Each file is valid by itself, so what both use stands in both.
 func loadSpec(t *testing.T) *specDoc {
-	return loadSpecAt(t, "URNETWORK_CONNECT_OPENAPI_SPEC", "..", "..", "connect", "api", "bringyour.yml")
+	t.Helper()
+	connectSpec := loadSpecAt(t, "URNETWORK_CONNECT_OPENAPI_SPEC", "..", "..", "connect", "api", "bringyour.yml")
+	sidecarSpec := loadSpecAt(t, "URNETWORK_SIDECAR_OPENAPI_SPEC", "..", "..", "sidecar", "api", "sidecar.yml")
+	joined, err := joinSpecs(connectSpec, sidecarSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return joined
+}
+
+// The two specs as one, the first's own keys kept. An error names a path that stands in both, a shared component that
+// is not the same in both, or a spec with no path.
+func joinSpecs(connectSpec *specDoc, sidecarSpec *specDoc) (*specDoc, error) {
+	if len(connectSpec.paths) == 0 || len(sidecarSpec.paths) == 0 {
+		return nil, fmt.Errorf("the specs hold %d and %d paths", len(connectSpec.paths), len(sidecarSpec.paths))
+	}
+	paths := maps.Clone(connectSpec.paths)
+	for path, item := range sidecarSpec.paths {
+		if _, ok := paths[path]; ok {
+			return nil, fmt.Errorf("%s is in both specs", path)
+		}
+		paths[path] = item
+	}
+	components := map[string]any{}
+	for section, named := range asMap(connectSpec.root["components"]) {
+		components[section] = maps.Clone(asMap(named))
+	}
+	for section, named := range asMap(sidecarSpec.root["components"]) {
+		if components[section] == nil {
+			components[section] = map[string]any{}
+		}
+		all := asMap(components[section])
+		for name, component := range asMap(named) {
+			if other, ok := all[name]; ok && !reflect.DeepEqual(other, component) {
+				return nil, fmt.Errorf("components/%s/%s differs between the two specs", section, name)
+			}
+			all[name] = component
+		}
+	}
+	root := maps.Clone(connectSpec.root)
+	root["paths"] = paths
+	root["components"] = components
+	return &specDoc{root: root, paths: paths, schemas: asMap(components["schemas"])}, nil
+}
+
+func TestJoinSpecs(t *testing.T) {
+	document := func(path string, schemas map[string]any) *specDoc {
+		paths := map[string]any{}
+		if path != "" {
+			paths[path] = map[string]any{"get": map[string]any{}}
+		}
+		return &specDoc{root: map[string]any{"components": map[string]any{"schemas": schemas}}, paths: paths, schemas: schemas}
+	}
+	shared := map[string]any{"type": "object"}
+	joined, err := joinSpecs(document("/a", map[string]any{"Shared": shared, "A": shared}), document("/b", map[string]any{"Shared": shared, "B": shared}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(joined.paths) != 2 || len(joined.schemas) != 3 || len(asMap(joined.root["paths"])) != 2 {
+		t.Errorf("joined %d paths and %d schemas", len(joined.paths), len(joined.schemas))
+	}
+	for name, pair := range map[string][2]*specDoc{
+		"a path in both":           {document("/a", nil), document("/a", nil)},
+		"a shared schema's change": {document("/a", map[string]any{"Shared": shared}), document("/b", map[string]any{"Shared": map[string]any{"type": "string"}})},
+		"a spec with no path":      {document("/a", nil), document("", nil)},
+	} {
+		if _, err := joinSpecs(pair[0], pair[1]); err == nil {
+			t.Errorf("%s: joined", name)
+		}
+	}
 }
 
 func loadCompetitionSpec(t *testing.T) *specDoc {
@@ -776,8 +895,8 @@ func TestSpecSidecarAvailability(t *testing.T) {
 	const path = "/sidecar/availability"
 	operation := asMap(asMap(spec.paths[path])["get"])
 	security := asSlice(operation["security"])
-	if len(security) != 1 || len(asMap(security[0])) != 1 || asMap(security[0])["NetworkJwtAuth"] == nil {
-		t.Fatalf("%s security = %v, want the network JWT alone", path, security)
+	if len(security) != 1 || len(asMap(security[0])) != 1 || asMap(security[0])["BearerAuth"] == nil {
+		t.Fatalf("%s security = %v, want a sign-in's bearer token", path, security)
 	}
 
 	request, response := spec.operation("GET", path)
@@ -925,18 +1044,31 @@ func TestSpecRoutesImplemented(t *testing.T) {
 	for _, k := range planned {
 		t.Logf("spec endpoint %q is planned (x-status) and not yet in Routes()", k)
 	}
+	// once a planned route is served its marker is stale, and fails
+	var plannedRouted []string
+	for path, methodsAny := range spec.paths {
+		for method, operation := range asMap(methodsAny) {
+			if key := strings.ToUpper(method) + " " + normalizePath(path); implKeys[key] && asMap(operation)["x-status"] == "planned" {
+				plannedRouted = append(plannedRouted, key)
+			}
+		}
+	}
 	for _, k := range missing {
 		t.Errorf("spec endpoint %q has no matching route in Routes()", k)
+	}
+	sort.Strings(plannedRouted)
+	for _, k := range plannedRouted {
+		t.Errorf("spec endpoint %q is marked x-status: planned but Routes() serves it: remove its x-status: planned marker from its spec", k)
 	}
 
 	undocumented := undocumentedRoutes(implKeys, specKeys, specOperationKeys(loadCompetitionSpec(t)), specOperationKeys(loadOperatorSpec(t)))
 	for _, k := range undocumented {
 		t.Errorf("route %q is served but not documented", k)
 	}
-	// bringyour.yml must not list the routes sn/api/operator.yml owns
+	// neither spec may list the routes sn/api/operator.yml owns
 	for key := range specKeys {
 		if _, path, _ := strings.Cut(key, " "); operatorOwned(path) {
-			t.Errorf("spec endpoint %q belongs in sn/api/operator.yml, not bringyour.yml", key)
+			t.Errorf("spec endpoint %q belongs in sn/api/operator.yml alone", key)
 		}
 	}
 
@@ -951,7 +1083,7 @@ func TestSpecRoutesImplemented(t *testing.T) {
 		len(specKeys), len(implKeys), len(missing), len(undocumented))
 }
 
-// Whether a "METHOD path" key is gkm's. bringyour.yml documents gkm's routes,
+// Whether a "METHOD path" key is gkm's. sidecar.yml documents gkm's routes,
 // but server/cli/gkm serves them on gkm's own host from sidecar's gkmservice,
 // never api, so connect/api/check-routes.sh holds them to gkmservice's route
 // table, as this file holds the rest to Routes().
@@ -1163,7 +1295,7 @@ func TestSpecOperationKeysReadHead(t *testing.T) {
 // undocumentedRoutes returns, sorted, the served route keys no spec documents.
 // A /competition/ route is documented by sn/api/competition.yml
 // (competitionKeys), a route operatorOwned names by sn/api/operator.yml
-// (operatorKeys), and every other route by bringyour.yml (specKeys); a route
+// (operatorKeys), and every other route by bringyour.yml or sidecar.yml (specKeys); a route
 // listed only in another document is undocumented.
 func undocumentedRoutes(implKeys, specKeys, competitionKeys, operatorKeys map[string]bool) []string {
 	var undocumented []string
@@ -1306,30 +1438,12 @@ func TestOperatorSpecSecurity(t *testing.T) {
 	}
 }
 
+// The sim-latency competition ended on 2026-12-21; only its published v2
+// round results are still served.
 func competitionRegistry() []specEndpoint {
 	return []specEndpoint{
-		{"GET", "/competition/healthz", nil, rt(controller.HealthResult{})},
-		{"GET", "/competition/readyz", nil, rt(controller.ReadinessResult{})},
-		{"GET", "/competition/info", nil, rt(controller.InfoResult{})},
-		{"GET", "/competition/leaderboard", nil, rt(controller.SeasonLeaderboardResult{})},
-		{"POST", "/competition/generate-staging-round", nil, rt(controller.RoundResult{})},
-		{"POST", "/competition/close-staging-round", nil, rt(controller.RoundResult{})},
-		{"POST", "/competition/generate-round", rt(controller.GenerateRoundArgs{}), rt(controller.RoundResult{})},
-		{"GET", "/competition/round/{roundId}/providers.yml", nil, nil},
-		{"POST", "/competition/score", rt(controller.ScoreArgs{}), rt(controller.ScoreAcceptedResult{})},
-		{"GET", "/competition/score/{jobId}", nil, rt(controller.ScoreJobResult{})},
-		{method: "POST", path: "/competition/v2/score", argType: rt(controller.ScoreArgs{}), resultType: rt(controller.ScoreAcceptedResult{})},
-		{method: "POST", path: "/competition/v2/score/preflight", argType: rt(controller.ScoreArgs{}), resultType: rt(model.CompetitionV2SubmissionPreflight{})},
-		{method: "GET", path: "/competition/v2/score/{jobId}", resultType: rt(controller.ScoreJobResult{})},
 		{method: "GET", path: "/competition/v2/rounds/{roundId}/result", resultType: rt(model.CompetitionV2RoundResult{})},
 		{method: "GET", path: "/competition/v2/rounds/{roundId}/decisions", resultType: rt(model.CompetitionV2RoundResult{})},
-		{method: "POST", path: "/competition/v2/rounds/{roundId}/seal", resultType: rt(model.CompetitionV2RoundResult{})},
-		{method: "POST", path: "/competition/v2/rounds/{roundId}/reviews", argType: rt(model.CompetitionIntegrityReviewRequest{}), resultType: rt(model.CompetitionIntegrityReviewResult{})},
-		{method: "GET", path: "/competition/v2/events", resultType: rt(model.CompetitionRewardEventPage{})},
-		{method: "POST", path: "/competition/v2/receipts", argType: rt(model.CompetitionSettlementReceipt{}), resultType: rt(model.CompetitionSettlementReceipt{})},
-		{method: "POST", path: "/competition/v2/source/{generation}/readiness", resultType: rt(model.CompetitionSourceReadiness{})},
-		{method: "POST", path: "/competition/v2/holds", argType: rt(model.CompetitionAutomationHoldArgs{}), resultType: rt(model.CompetitionAutomationHold{})},
-		{method: "POST", path: "/competition/v2/rounds/{roundId}/incidents", argType: rt(model.CompetitionAutomationIncidentArgs{}), resultType: rt(model.CompetitionAutomationIncident{})},
 	}
 }
 
@@ -1377,10 +1491,6 @@ func TestCompetitionSpecSecurity(t *testing.T) {
 		t.Fatal("competition spec must default every operation to CompetitionBearerAuth")
 	}
 	public := map[string]bool{
-		"GET /competition/healthz":                       true,
-		"GET /competition/info":                          true,
-		"GET /competition/leaderboard":                   true,
-		"GET /competition/round/{roundId}/providers.yml": true,
 		"GET /competition/v2/rounds/{roundId}/result":    true,
 		"GET /competition/v2/rounds/{roundId}/decisions": true,
 	}

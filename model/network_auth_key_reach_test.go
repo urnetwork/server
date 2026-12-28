@@ -17,7 +17,6 @@ package model
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"net/http"
@@ -79,8 +78,8 @@ func (self *tagOwnerTeam) setCreatorRole(t testing.TB, role NetworkMemberRole) {
 		t.Fatalf("no AdminSet here sets a %s", role)
 	}
 	self.land(t, bridge.SignedType_SIGNED_ADMIN_SET, adminSet)
-	if mirrored, ok := MemberRole(self.ctx, self.networkId, self.creator.MemberId); !ok || mirrored != role {
-		t.Fatalf("the creator's mirrored role is %q (%t), want %q", mirrored, ok, role)
+	if mirrored, ok := MemberRole(self.ctx, self.networkId, self.creator.MemberId); !ok || mirrored.Role != role {
+		t.Fatalf("the creator's mirrored role is %q (%t), want %q", mirrored.Role, ok, role)
 	}
 }
 
@@ -89,65 +88,36 @@ func (self *tagOwnerTeam) setCreatorRole(t testing.TB, role NetworkMemberRole) {
 // tag_owner_member_ids (§8.8's atoms); its effects are applied as a statement's are.
 func (self *tagOwnerTeam) foldTagOwners(t testing.TB, tagOwners map[sidecar.Id][]server.Id) {
 	t.Helper()
-	state, err := self.sequencer.CaughtUpState(self.ctx, self.networkId)
-	if err != nil || state == nil {
-		t.Fatalf("the tip state: %v", err)
-	}
-	previous := state.Base()
-	tip := state.Pin()
-	rows := state.Rows()
-	acl := &protocol.AclRows{}
-	if err := proto.Unmarshal(rows.GetAcl(), acl); err != nil {
-		t.Fatal(err)
-	}
-	acl.Atoms = slices.DeleteFunc(acl.Atoms, func(atom *protocol.AclAtom) bool {
-		for tagId := range tagOwners {
-			if bytes.Equal(atom.GetAtom(), tagId.Bytes()) {
-				return true
+	self.foldBase(t, func(rows *bridge.ProjectionRows) {
+		acl := &protocol.AclRows{}
+		if err := proto.Unmarshal(rows.GetAcl(), acl); err != nil {
+			t.Fatal(err)
+		}
+		acl.Atoms = slices.DeleteFunc(acl.Atoms, func(atom *protocol.AclAtom) bool {
+			for tagId := range tagOwners {
+				if bytes.Equal(atom.GetAtom(), tagId.Bytes()) {
+					return true
+				}
 			}
+			return false
+		})
+		for tagId, ownerIds := range tagOwners {
+			atom := &protocol.AclAtom{Atom: tagId.Bytes()}
+			for _, ownerId := range ownerIds {
+				atom.TagOwnerMemberIds = append(atom.TagOwnerMemberIds, sidecar.Id(ownerId).Bytes())
+			}
+			slices.SortFunc(atom.TagOwnerMemberIds, bytes.Compare)
+			acl.Atoms = append(acl.Atoms, atom)
 		}
-		return false
-	})
-	for tagId, ownerIds := range tagOwners {
-		atom := &protocol.AclAtom{Atom: tagId.Bytes()}
-		for _, ownerId := range ownerIds {
-			atom.TagOwnerMemberIds = append(atom.TagOwnerMemberIds, sidecar.Id(ownerId).Bytes())
+		slices.SortFunc(acl.Atoms, func(a *protocol.AclAtom, b *protocol.AclAtom) int {
+			return bytes.Compare(a.GetAtom(), b.GetAtom())
+		})
+		aclBytes, err := proto.MarshalOptions{Deterministic: true}.Marshal(acl)
+		if err != nil {
+			t.Fatal(err)
 		}
-		slices.SortFunc(atom.TagOwnerMemberIds, bytes.Compare)
-		acl.Atoms = append(acl.Atoms, atom)
-	}
-	slices.SortFunc(acl.Atoms, func(a *protocol.AclAtom, b *protocol.AclAtom) int {
-		return bytes.Compare(a.GetAtom(), b.GetAtom())
+		rows.Acl = aclBytes
 	})
-	aclBytes, err := proto.MarshalOptions{Deterministic: true}.Marshal(acl)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rows.Acl = aclBytes
-	rowsBytes, err := proto.MarshalOptions{Deterministic: true}.Marshal(rows)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rowsSha256 := sha256.Sum256(rowsBytes)
-	signedHeader := self.world.SignAsOwner(bridge.SignedType_SIGNED_PROJECTION_HEADER, &bridge.ProjectionHeader{
-		NetworkId:        sidecar.Id(self.networkId).Bytes(),
-		Version:          tip.GetVersion() + 1,
-		PrevChain:        tip.GetChain(),
-		FoldedThrough:    tip.GetVersion(),
-		ConfigVersion:    previous.GetConfigVersion(),
-		ConfigHeadSha256: previous.GetConfigHeadSha256(),
-		RowsSha256:       rowsSha256[:],
-		RowsByteCount:    uint32(len(rowsBytes)),
-		Threshold:        previous.GetThreshold(),
-	})
-	pin, err := self.sequencer.AppendBase(self.ctx, self.networkId, &ConfigLogBase{SignedHeader: signedHeader, Rows: rowsBytes})
-	if err != nil {
-		t.Fatalf("the base with the tag owners: %v", err)
-	}
-	self.world.SetTip(pin)
-	if _, err := ApplyConfigLogEffects(self.ctx, self.sequencer, self.networkId, DefaultConfigLogEffectsSettings()); err != nil {
-		t.Fatalf("the base's effects: %v", err)
-	}
 }
 
 // A tag id as POST /network/auth-keys takes it.

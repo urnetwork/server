@@ -183,7 +183,7 @@ func merge10Community(ctx context.Context, t testing.TB, world *mergeTlsWorld) {
 	home, sam := merge10CommunitySite(ctx, t, world, "sam", &sidecar.TlsPublishSettings{Host: "home", SignIn: true, Audience: sidecar.TlsPublishAudienceMembers, VisitorPays: "required"})
 	shed, bea := merge10CommunitySite(ctx, t, world, "bea", &sidecar.TlsPublishSettings{Host: "shed", SignIn: true, Audience: sidecar.TlsPublishAudienceMembers})
 	// both published through api's copy of their logs, as before Community's logs moved home: api holds none from here
-	defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
+	defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
 	merge10ForgetHead(ctx, t, sam)
 	merge10ForgetHead(ctx, t, bea)
 

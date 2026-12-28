@@ -51,7 +51,8 @@ type supportCommandSettings struct {
 // Each operator uses a separate client without environment proxies or redirects.
 func defaultSupportCommandSettings() *supportCommandSettings {
 	return &supportCommandSettings{
-		timeout:                time.Minute,
+		// a draft takes as long as its model does
+		timeout:                feedback.DefaultFeedbackSettings().DraftTimeout,
 		credentialMaxByteCount: 4 * 1024,
 		responseMaxByteCount:   16 * 1024 * 1024,
 		feedback:               feedback.DefaultFeedbackSettings(),
@@ -98,6 +99,7 @@ func (self *supportCommandSettings) run(action string, args []string, input io.R
 		flags.StringVar(&status, "status", "", "only this status")
 		flags.BoolVar(&regressed, "regressed", false, "only fixed failures reported again from their fix or later")
 		flags.Int64Var(&after, "after", 0, "last entry id")
+	case "draft":
 	case "show":
 		flags.Int64Var(&after, "after", 0, "last event sequence")
 	case "reply", "status":
@@ -152,6 +154,9 @@ func (self *supportCommandSettings) run(action string, args []string, input io.R
 			return sidecarctlUsageErrorf("a numeric entry id is required")
 		}
 		path += "/" + positionals[0]
+		if action == "draft" {
+			path += "/draft"
+		}
 	}
 	if after != 0 {
 		query.Set("after", strconv.FormatInt(after, 10))
@@ -163,7 +168,9 @@ func (self *supportCommandSettings) run(action string, args []string, input io.R
 	method := http.MethodGet
 	var payload []byte
 	var writeId string
-	if action == "reply" || action == "status" || action == "pause" {
+	if action == "draft" {
+		method = http.MethodPost
+	} else if action == "reply" || action == "status" || action == "pause" {
 		method = http.MethodPost
 		fmt.Fprintln(prompts, "Author name")
 		reader := bufio.NewReaderSize(input, self.feedback.TriageAuthorMaxLength+2)
@@ -198,12 +205,72 @@ func (self *supportCommandSettings) run(action string, args []string, input io.R
 			return errors.New("invalid support write")
 		}
 	}
+	data, err := self.call(credential, method, path, query, payload, writeId, transport)
+	if err != nil {
+		return err
+	}
+	// Emit a JSON document. Control characters in an entry remain escaped.
+	return json.NewEncoder(out).Encode(json.RawMessage(data))
+}
+
+// Shows the oldest messages that nobody on duty read yet, then asks who read them and marks exactly these. With no
+// name, or no input to ask on, they stay unread.
+func (self *supportCommandSettings) duty(args []string, input io.Reader, prompts io.Writer, out io.Writer, transport http.RoundTripper) error {
+	flags := flag.NewFlagSet("support duty", flag.ContinueOnError)
+	file := flags.String("credential", "", "private file with host and key")
+	positionals, err := parseSidecarctlArgs(flags, args)
+	if err != nil {
+		return err
+	}
+	if len(positionals) != 0 || *file == "" {
+		return sidecarctlUsageErrorf("the duty's list takes the credential alone")
+	}
+	credential, err := self.credential(*file)
+	if err != nil {
+		return err
+	}
+	data, err := self.call(credential, http.MethodGet, "/v1/triage/duty", nil, nil, "", transport)
+	if err != nil {
+		return err
+	}
+	list := &feedback.DutyRead{}
+	if json.Unmarshal(data, list) != nil {
+		return errors.New("invalid support response")
+	}
+	if err := json.NewEncoder(out).Encode(json.RawMessage(data)); err != nil {
+		return err
+	}
+	if len(list.Messages) == 0 || input == nil {
+		return nil
+	}
+	fmt.Fprintf(prompts, "Your name, once you have read these %d. An empty line leaves them unread\n", len(list.Messages))
+	line, err := bufio.NewReaderSize(input, self.feedback.TriageAuthorMaxLength+2).ReadSlice('\n')
+	list.Author = strings.TrimSpace(string(line))
+	if errors.Is(err, bufio.ErrBufferFull) || self.feedback.TriageAuthorMaxLength < len(list.Author) {
+		return errors.New("provide a shorter name on its own line")
+	}
+	if err != nil || list.Author == "" {
+		return nil
+	}
+	payload, err := json.Marshal(list)
+	if err != nil {
+		return errors.New("invalid support write")
+	}
+	data, err = self.call(credential, http.MethodPost, "/v1/triage/duty/read", nil, payload, "", transport)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(out).Encode(json.RawMessage(data))
+}
+
+// One request to the triage routes: the JSON it answered.
+func (self *supportCommandSettings) call(credential *supportCredential, method string, path string, query url.Values, payload []byte, writeId string, transport http.RoundTripper) ([]byte, error) {
 	endpoint := &url.URL{Scheme: "https", Host: credential.Host, Path: path, RawQuery: query.Encode()}
 	ctx, cancel := context.WithTimeout(context.Background(), self.timeout)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, method, endpoint.String(), bytes.NewReader(payload))
 	if err != nil {
-		return errors.New("invalid support endpoint")
+		return nil, errors.New("invalid support endpoint")
 	}
 	request.Header.Set("Authorization", feedback.TriageAuthorizationPrefix+credential.Key)
 	if method == http.MethodPost {
@@ -218,18 +285,17 @@ func (self *supportCommandSettings) run(action string, args []string, input io.R
 	// A single round trip never follows a redirect with credentials or customer text.
 	response, err := transport.RoundTrip(request)
 	if err != nil {
-		return errors.New("support service unavailable, check the current entry before a new write")
+		return nil, errors.New("support service unavailable, check the current entry before a new write")
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusCreated {
-		return fmt.Errorf("support service refused the operation (HTTP %d)", response.StatusCode)
+		return nil, fmt.Errorf("support service refused the operation (HTTP %d)", response.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, self.responseMaxByteCount+1))
 	if err != nil || int64(len(data)) > self.responseMaxByteCount || !json.Valid(data) {
-		return errors.New("invalid support response")
+		return nil, errors.New("invalid support response")
 	}
-	// Emit a JSON document. Control characters in an entry remain escaped.
-	return json.NewEncoder(out).Encode(json.RawMessage(data))
+	return data, nil
 }
 
 // Each command has its own help entry and may run without loading any customer credentials.
@@ -237,6 +303,7 @@ func init() {
 	for _, command := range []struct{ action, usage, summary string }{
 		{action: "list", usage: "[--status=<state>] [--regressed] [--after=<entry>]", summary: "List URnetwork support entries."},
 		{action: "show", usage: "<entry> [--after=<seq>]", summary: "Read the entry, attachments and event history."},
+		{action: "draft", usage: "<entry>", summary: "Ask support's own model setting for a draft reply. Nothing is sent to the person."},
 		{action: "reply", usage: "<entry> --expected-seq=<seq>", summary: "Read the author and reply from standard input."},
 		{action: "status", usage: "<entry> <state> --expected-seq=<seq> [--fixed-in=<release>] [--reason=<reason>]", summary: "Read the author and optional note from standard input."},
 		{action: "pause", usage: "<network> [--agent=<name>]", summary: "Pause submissions for a network or one agent. Read the author from standard input."},
@@ -248,4 +315,16 @@ func init() {
 			},
 		})
 	}
+	registerSidecarctlCommand(&sidecarctlCommand{
+		words: "support duty", usage: "--credential=<file>",
+		summary: "Read the support messages that nobody on duty read yet, then give your name to mark them read.",
+		run: func(args []string, out io.Writer) error {
+			// a person marks what they read, at a terminal: a program that runs this only sees the list
+			var input io.Reader
+			if info, err := os.Stdin.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
+				input = os.Stdin
+			}
+			return defaultSupportCommandSettings().duty(args, input, os.Stderr, out, nil)
+		},
+	})
 }

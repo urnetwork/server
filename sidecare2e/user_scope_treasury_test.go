@@ -158,14 +158,17 @@ func newUserScope11Treasury(t testing.TB, world *teeComputeWorld) (*userPay5Trea
 	if err != nil {
 		t.Fatal(err)
 	}
-	reconcile := computeservice.ComputeProviderReconcileJob{
+	reconcile, err := computeservice.NewComputeReconcileRun(&computeservice.ComputeReconcileRunArgs{
 		Env: env, Config: workerConfig, Clock: ledger.clock,
 		Billing: map[computeservice.ComputeProviderCode]computeservice.ComputeProviderBilling{
 			computeservice.ComputeProviderCodeLium: accounts[computeservice.ComputeProviderIdLium],
 		},
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	return self, work.InstallComputeJobDeps(&work.ComputeJobDeps{
-		ProviderBalanceRun: balance.Run, ChainStopWatchRun: watch.Run, ReconcileRun: reconcile.Run,
+		ProviderBalanceRun: balance.Run, ChainStopWatchRun: watch.Run, ReconcileRun: userPay5Reconcile(reconcile),
 	})
 }
 

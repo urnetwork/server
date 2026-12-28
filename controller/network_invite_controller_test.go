@@ -73,9 +73,8 @@ func TestNetworkSwitchAcrossNetworks(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		viaIdp.TeamSso = true
 		back, err = NetworkSwitch(&NetworkSwitchArgs{NetworkId: personalNetworkId}, session.Testing_CreateClientSession(ctx, viaIdp))
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, back.ByJwt, "")
-		connect.AssertEqual(t, back.Error.Message, networkSwitchTeamIdpMessage)
+		connect.AssertEqual(t, back == nil, true)
+		connect.AssertEqual(t, err, session.OwnSignInRequired())
 
 		refused, err := NetworkSwitch(&NetworkSwitchArgs{NetworkId: strangerNetworkId}, personal)
 		connect.AssertEqual(t, err, nil)

@@ -34,10 +34,10 @@ func TestE2eUserLife6(t *testing.T) {
 	if qualification == nil {
 		return
 	}
-	if !t.Run("stock-evs-format-one-rollback", TestE2eUserLife6HostedEvsProcessRollback) {
+	if !t.Run("stock-evs-rollback", TestE2eUserLife6HostedEvsProcessRollback) {
 		return
 	}
-	if !t.Run("stock-evs-format-transition", func(t *testing.T) { runLife6EvsFormatTransition(t, qualification) }) {
+	if !t.Run("stock-evs-versionless-rollback", func(t *testing.T) { runLife6EvsVersionlessRollback(t, qualification) }) {
 		return
 	}
 	qualification.completed = true
@@ -73,7 +73,7 @@ func readLife6Qualification(t *testing.T) *life6Qualification {
 			t.Fatalf("LIFE-6 stock scheduling requires the pinned artifact setting %s", name)
 		}
 	}
-	checkpoints := [...]string{life6AfterLegacyWrite, life6AfterFormatActivation, life6AfterFormatRollback}
+	checkpoints := [...]string{life6AfterOlderWrite, life6AfterNewerWrite, life6AfterRollback}
 	return &life6Qualification{seed: seedText, checkpoint: checkpoints[seed%uint64(len(checkpoints))], chaos: chaos == "1"}
 }
 
@@ -337,7 +337,8 @@ func lifeGitHelperDigest(t *testing.T, path string) ([sha256.Size]byte, string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Path != "github.com/urnetwork/sidecar/cli" {
+	// ur's program is cli/ur; until the command became a library, it was cli
+	if info.Path != "github.com/urnetwork/sidecar/cli/ur" && info.Path != "github.com/urnetwork/sidecar/cli" {
 		t.Fatalf("%s is built from %s, want the ur CLI", path, info.Path)
 	}
 	var revision, modified string

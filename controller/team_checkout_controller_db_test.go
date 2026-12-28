@@ -10,8 +10,6 @@ import (
 	"context"
 	"slices"
 	"strconv"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,17 +35,7 @@ func TestTeamCheckoutConcurrentStartsAndPendingLifetime(t *testing.T) {
 		networkId, clientSession := newTeamStripeTestNetwork(t, ctx)
 		now := time.Date(2026, 11, 10, 23, 58, 0, 0, time.UTC)
 		defer testSetTeamCheckoutNow(now)()
-		ready := make(chan struct{}, 2)
-		release := make(chan struct{})
-		unblock := sync.OnceFunc(func() { close(release) })
-		defer unblock()
-		var lookups atomic.Int32
-		env.afterCheckoutList = func() {
-			if lookups.Add(1) <= 2 {
-				ready <- struct{}{}
-				<-release
-			}
-		}
+		overlapped := env.watchCheckoutTurns()
 		type answer struct {
 			result *TeamCheckoutResult
 			err    error
@@ -59,14 +47,6 @@ func TestTeamCheckoutConcurrentStartsAndPendingLifetime(t *testing.T) {
 				answers <- answer{result, err}
 			}()
 		}
-		for range 2 {
-			select {
-			case <-ready:
-			case early := <-answers:
-				t.Fatalf("checkout returned before reading pending sessions: %+v %v", early.result, early.err)
-			}
-		}
-		unblock()
 		var firstId string
 		for range 2 {
 			a := <-answers
@@ -78,6 +58,7 @@ func TestTeamCheckoutConcurrentStartsAndPendingLifetime(t *testing.T) {
 			}
 			connect.AssertEqual(t, a.result.SessionId, firstId)
 		}
+		connect.AssertEqual(t, overlapped.Load(), false)
 		connect.AssertEqual(t, len(env.postedCheckoutForms()), 1)
 		requireTeamCheckoutEvents(t, ctx, clientSession, 1)
 		customerId, err := model.GetStripeCustomer(clientSession)
@@ -90,14 +71,18 @@ func TestTeamCheckoutConcurrentStartsAndPendingLifetime(t *testing.T) {
 		if err != nil || retry.Error != nil || retry.SessionId != firstId {
 			t.Fatalf("pending retry: %+v %v", retry, err)
 		}
+		// a page inside ur.io can't be the hosted one, which is closed before it opens
 		other, err := TeamCheckout(&TeamCheckoutArgs{UiMode: StripeUiModeEmbedded}, clientSession)
-		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, other.Error.Code, PurchaseErrorCodeCheckoutUnavailable)
+		if err != nil || other.Error != nil || other.SessionId == firstId || other.ClientSecret == "" {
+			t.Fatalf("the page inside ur.io: %+v %v", other, err)
+		}
+		requireOpenTeamCheckouts(t, env, networkId, other.SessionId)
+		connect.AssertEqual(t, len(env.postedCheckoutForms()), 2)
 		restore()
-		// Stripe expired the first session. One new generation can now be created.
-		defer testSetTeamCheckoutNow(now.Add(time.Hour))()
+		// Stripe expired that session too. One new generation can now be created.
+		defer testSetTeamCheckoutNow(now.Add(2 * time.Hour))()
 		next, err := TeamCheckout(&TeamCheckoutArgs{UiMode: StripeUiModeEmbedded}, clientSession)
-		if err != nil || next.Error != nil || next.SessionId == firstId || next.ClientSecret == "" {
+		if err != nil || next.Error != nil || next.SessionId == firstId || next.SessionId == other.SessionId || next.ClientSecret == "" {
 			t.Fatalf("checkout after expiry: %+v %v", next, err)
 		}
 		embeddedRetry, err := TeamCheckout(&TeamCheckoutArgs{UiMode: StripeUiModeEmbedded}, clientSession)
@@ -106,14 +91,14 @@ func TestTeamCheckoutConcurrentStartsAndPendingLifetime(t *testing.T) {
 		}
 		// Completion prevents another purchase even before the first invoice's webhook.
 		env.stateLock.Lock()
-		env.checkouts[1]["status"] = "complete"
-		env.checkouts[1]["subscription"] = map[string]any{"id": "sub_synthetic_complete", "status": "active"}
+		env.checkouts[2]["status"] = "complete"
+		env.checkouts[2]["subscription"] = map[string]any{"id": "sub_synthetic_complete", "status": "active"}
 		env.stateLock.Unlock()
 		done, err := TeamCheckout(&TeamCheckoutArgs{}, clientSession)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, done.Error.Code, PurchaseErrorCodeAlreadySubscribed)
-		connect.AssertEqual(t, len(env.postedCheckoutForms()), 2)
-		requireTeamCheckoutEvents(t, ctx, clientSession, 2)
+		connect.AssertEqual(t, len(env.postedCheckoutForms()), 3)
+		requireTeamCheckoutEvents(t, ctx, clientSession, 3)
 
 		_, otherNetwork := newTeamStripeTestNetwork(t, ctx)
 		env.stateLock.Lock()
@@ -123,7 +108,7 @@ func TestTeamCheckoutConcurrentStartsAndPendingLifetime(t *testing.T) {
 		if err != nil || recovered.Error != nil || recovered.SessionId == "" {
 			t.Fatalf("recovering a created session after losing its response: %+v %v", recovered, err)
 		}
-		connect.AssertEqual(t, len(env.postedCheckoutForms()), 3)
+		connect.AssertEqual(t, len(env.postedCheckoutForms()), 4)
 		requireTeamCheckoutEvents(t, ctx, otherNetwork, 1)
 
 		// A session made before checkout selected a customer and marked the session.
@@ -144,7 +129,7 @@ func TestTeamCheckoutConcurrentStartsAndPendingLifetime(t *testing.T) {
 		older, err := TeamCheckout(&TeamCheckoutArgs{}, legacy)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, older.Error.Code, PurchaseErrorCodeAlreadySubscribed)
-		connect.AssertEqual(t, len(env.postedCheckoutForms()), 3)
+		connect.AssertEqual(t, len(env.postedCheckoutForms()), 4)
 		requireTeamCheckoutEvents(t, ctx, legacy, 0)
 	})
 }
@@ -208,10 +193,10 @@ func requireTeamCheckoutEvents(t testing.TB, ctx context.Context, clientSession 
 	}
 }
 
-// A checkout creates one subscription session: the base once, transfer overage by its meter, no
-// further seat, no storage item while storage is unpriced, expiring in an hour and anchored at
-// the first 00:00:00 UTC after that, across a day end and a month end, with the network and the
-// team mark on the subscription.
+// A checkout by the month creates one subscription session: the first seats once and transfer
+// overage by its meter, no storage item, expiring in an hour and anchored at the first 00:00:00 UTC
+// after that, across a day end and a month end, with the network and the team mark on the
+// subscription.
 func TestTeamCheckoutCreatesAnAnchoredSession(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -249,12 +234,11 @@ func TestTeamCheckoutCreatesAnAnchoredSession(t *testing.T) {
 			connect.AssertEqual(t, form.Get("subscription_data[billing_cycle_anchor]"), strconv.FormatInt(c.anchor.Unix(), 10))
 			connect.AssertEqual(t, form.Get("subscription_data[metadata][network_id]"), networkId.String())
 			connect.AssertEqual(t, form.Get("subscription_data[metadata][team]"), "1")
-			// the base once; a metered item takes no quantity
-			connect.AssertEqual(t, form.Get("line_items[0][price]"), testTeamPriceBase)
+			// the first seats once; a metered item takes no quantity
+			connect.AssertEqual(t, form.Get("line_items[0][price]"), testTeamPriceSeatsMonth)
 			connect.AssertEqual(t, form.Get("line_items[0][quantity]"), "1")
 			connect.AssertEqual(t, form.Get("line_items[1][price]"), testTeamPriceTransfer)
 			connect.AssertEqual(t, form.Has("line_items[1][quantity]"), false)
-			// a further seat is bought when someone needs it, and storage overage is unpriced: no item
 			connect.AssertEqual(t, form.Has("line_items[2][price]"), false)
 		}
 
@@ -269,7 +253,7 @@ func TestTeamCheckoutCreatesAnAnchoredSession(t *testing.T) {
 		connect.AssertEqual(t, result.PublishableKey, "pk_test_team")
 		connect.AssertEqual(t, result.CheckoutUrl, "")
 
-		// storage priced: it is drawn from the compute balance, and no item of this subscription sells it
+		// a storage price from before adds no charge (TestStripeTeamCheckoutItems)
 		priced := testTeamPrices()
 		priced.StorageGibMonthUsd = 0.02
 		restore := model.Testing_SetTeamPrices(priced)
@@ -289,6 +273,114 @@ func TestTeamCheckoutCreatesAnAnchoredSession(t *testing.T) {
 				t.Errorf("the checkout sells storage in %s", name)
 			}
 		}
+	})
+}
+
+// The term and the seats asked for are what is sold: a year with no anchor and no meter, further
+// seats by their quantity, never fewer than the first price's or than its members take, nor more
+// than a team can buy. Another choice while a session is open closes that session and opens its
+// own, so one page alone can be paid.
+func TestTeamCheckoutSellsTheTermAndTheSeats(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		env := newTeamStripeTestEnv(t)
+		defer model.Testing_SetEscrowDrawOrder(true)()
+		networkId, clientSession := newTeamStripeTestNetwork(t, ctx)
+		checkout := func(args *TeamCheckoutArgs) *TeamCheckoutResult {
+			t.Helper()
+			result, err := TeamCheckout(args, clientSession)
+			connect.AssertEqual(t, err, nil)
+			return result
+		}
+
+		month := checkout(&TeamCheckoutArgs{Term: TeamTermMonth, Seats: 5})
+		if month.Error != nil {
+			t.Fatalf("a month of 5 seats: %+v", month.Error)
+		}
+		form := env.postedCheckoutForms()[0]
+		connect.AssertEqual(t, form.Get("line_items[0][price]"), testTeamPriceSeatsMonth)
+		connect.AssertEqual(t, form.Get("line_items[1][price]"), testTeamPriceSeatMonth)
+		connect.AssertEqual(t, form.Get("line_items[1][quantity]"), "2")
+		connect.AssertEqual(t, form.Get("line_items[2][price]"), testTeamPriceTransfer)
+
+		// the same choice again is the same session
+		connect.AssertEqual(t, checkout(&TeamCheckoutArgs{Seats: 5}).SessionId, month.SessionId)
+		connect.AssertEqual(t, len(env.postedCheckoutForms()), 1)
+
+		year := checkout(&TeamCheckoutArgs{Term: TeamTermYear, Seats: 4})
+		if year.Error != nil {
+			t.Fatalf("a year of 4 seats: %+v", year.Error)
+		}
+		form = env.postedCheckoutForms()[1]
+		connect.AssertEqual(t, form.Get("line_items[0][price]"), testTeamPriceSeatsYear)
+		connect.AssertEqual(t, form.Get("line_items[1][price]"), testTeamPriceSeatYear)
+		connect.AssertEqual(t, form.Get("line_items[1][quantity]"), "1")
+		connect.AssertEqual(t, form.Has("line_items[2][price]"), false)
+		connect.AssertEqual(t, form.Has("subscription_data[billing_cycle_anchor]"), false)
+		env.stateLock.Lock()
+		connect.AssertEqual(t, env.checkouts[0]["status"], "expired")
+		connect.AssertEqual(t, env.checkouts[1]["status"], "open")
+		env.stateLock.Unlock()
+
+		few := checkout(&TeamCheckoutArgs{Seats: 2})
+		connect.AssertEqual(t, few.Error.Code, TeamCheckoutErrorCodeSeatsTooFew)
+		connect.AssertEqual(t, few.Error.MinSeats, int64(3))
+		many := checkout(&TeamCheckoutArgs{Seats: model.TeamSeatMaxCount() + 1})
+		connect.AssertEqual(t, many.Error.Code, TeamCheckoutErrorCodeSeatsTooMany)
+		term := checkout(&TeamCheckoutArgs{Term: "week"})
+		connect.AssertEqual(t, term.Error.Code, PurchaseErrorCodeInvalidRequest)
+
+		// five members need five seats; an Auditor and a Billing admin need none
+		for i, role := range []model.NetworkMemberRole{
+			model.NetworkMemberRoleMember, model.NetworkMemberRoleMember, model.NetworkMemberRoleMember,
+			model.NetworkMemberRoleAdmin, model.NetworkMemberRoleOwner,
+			model.NetworkMemberRoleAuditor, model.NetworkMemberRoleBillingAdmin,
+		} {
+			testAddTeamMember(t, ctx, networkId, role, i)
+		}
+		few = checkout(&TeamCheckoutArgs{Seats: 4})
+		connect.AssertEqual(t, few.Error.Code, TeamCheckoutErrorCodeSeatsTooFew)
+		connect.AssertEqual(t, few.Error.MinSeats, int64(5))
+		connect.AssertEqual(t, len(env.postedCheckoutForms()), 2)
+	})
+}
+
+// Two members ask at once for different seats. One is answered after the other, and the first one's page is closed before
+// the second one's opens, so the team is left with one page to pay.
+func TestTeamCheckoutConcurrentStartsOfDifferentSeats(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		env := newTeamStripeTestEnv(t)
+		defer model.Testing_SetEscrowDrawOrder(true)()
+		networkId, clientSession := newTeamStripeTestNetwork(t, t.Context())
+		overlapped := env.watchCheckoutTurns()
+		type answer struct {
+			seats  int64
+			result *TeamCheckoutResult
+			err    error
+		}
+		answers := make(chan answer, 2)
+		for _, seats := range []int64{4, 6} {
+			go func() {
+				result, err := TeamCheckout(&TeamCheckoutArgs{Seats: seats}, clientSession)
+				answers <- answer{seats, result, err}
+			}()
+		}
+		seatsOf := map[string]int64{}
+		for range 2 {
+			a := <-answers
+			if a.err != nil || a.result == nil || a.result.Error != nil {
+				t.Fatalf("%d seats: %+v %v", a.seats, a.result, a.err)
+			}
+			seatsOf[a.result.SessionId] = a.seats
+		}
+		connect.AssertEqual(t, overlapped.Load(), false)
+		connect.AssertEqual(t, len(seatsOf), 2)
+		forms := env.postedCheckoutForms()
+		connect.AssertEqual(t, len(forms), 2)
+		for index, sessionId := range []string{"cs_synthetic_1", "cs_synthetic_2"} {
+			connect.AssertEqual(t, forms[index].Get("line_items[1][quantity]"), strconv.FormatInt(seatsOf[sessionId]-3, 10))
+		}
+		requireOpenTeamCheckouts(t, env, networkId, "cs_synthetic_2")
 	})
 }
 
@@ -351,24 +443,24 @@ func TestTeamCheckoutRefusals(t *testing.T) {
 		// each Stripe price at an amount pro.yml does not name
 		for _, differ := range []func() func(){
 			func() func() {
-				previous := env.prices[testTeamPriceBase]
-				env.setPrice(testTeamPriceBase, map[string]any{
+				previous := env.prices[testTeamPriceSeatsMonth]
+				env.setPrice(testTeamPriceSeatsMonth, map[string]any{
 					"billing_scheme":      "per_unit",
 					"unit_amount":         9900,
 					"unit_amount_decimal": "9900",
 					"recurring":           map[string]any{"interval": "month", "interval_count": 1, "usage_type": "licensed"},
 				})
-				return func() { env.prices[testTeamPriceBase] = previous }
+				return func() { env.prices[testTeamPriceSeatsMonth] = previous }
 			},
 			func() func() {
-				previous := env.prices[testTeamPriceSeats]
-				env.setPrice(testTeamPriceSeats, map[string]any{
+				previous := env.prices[testTeamPriceSeatMonth]
+				env.setPrice(testTeamPriceSeatMonth, map[string]any{
 					"billing_scheme":      "per_unit",
 					"unit_amount":         1500,
 					"unit_amount_decimal": "1500",
 					"recurring":           map[string]any{"interval": "month", "interval_count": 1, "usage_type": "licensed"},
 				})
-				return func() { env.prices[testTeamPriceSeats] = previous }
+				return func() { env.prices[testTeamPriceSeatMonth] = previous }
 			},
 			func() func() {
 				previous := env.prices[testTeamPriceTransfer]
@@ -381,17 +473,18 @@ func TestTeamCheckoutRefusals(t *testing.T) {
 			},
 		} {
 			restore := differ()
-			refused(PurchaseErrorCodePlanUnavailable, clientSession, &TeamCheckoutArgs{})
+			// four seats, so each price is sold
+			refused(PurchaseErrorCodePlanUnavailable, clientSession, &TeamCheckoutArgs{Seats: 4})
 			restore()
 		}
 
 		// a price Stripe does not hold: the read fails, and nothing is sold
-		previousBase := env.prices[testTeamPriceBase]
-		delete(env.prices, testTeamPriceBase)
+		previousBase := env.prices[testTeamPriceSeatsMonth]
+		delete(env.prices, testTeamPriceSeatsMonth)
 		refused(PurchaseErrorCodeStartFailed, clientSession, &TeamCheckoutArgs{})
-		env.prices[testTeamPriceBase] = previousBase
+		env.prices[testTeamPriceSeatsMonth] = previousBase
 
-		// a network already paying for Pro keeps Pro's refusal
+		// a network whose Pro a market renews that nothing credits keeps Pro's refusal
 		now := server.NowUtc()
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.Raise(model.AddSubscriptionRenewalInTx(tx, ctx, &model.SubscriptionRenewal{
@@ -400,7 +493,7 @@ func TestTeamCheckoutRefusals(t *testing.T) {
 				StartTime:          now.Add(-time.Hour),
 				EndTime:            now.Add(24 * time.Hour),
 				NetRevenue:         model.UsdToNanoCents(5),
-				SubscriptionMarket: model.SubscriptionMarketApple,
+				SubscriptionMarket: "synthetic_market",
 			}))
 		})
 		refused(PurchaseErrorCodeAlreadySubscribed, clientSession, &TeamCheckoutArgs{})
@@ -438,7 +531,7 @@ func TestTeamCheckoutRefusals(t *testing.T) {
 // in the Team subscription's metadata and ends nothing, so an abandoned checkout leaves Pro as it
 // was; the Team's first paid invoice ends the Pro subscription once, prorated and invoiced at once
 // so Stripe credits its unused time to the customer's balance, and neither a redelivery nor a
-// later invoice ends it, or credits it, again; a Pro bought in another market keeps Pro's refusal.
+// later invoice ends it, or credits it, again. A Pro of another market is team_pro_credit_db_test.go's.
 func TestTeamCheckoutCreditsTheProSubscriptionOnce(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -526,30 +619,52 @@ func TestTeamCheckoutCreditsTheProSubscriptionOnce(t *testing.T) {
 	})
 }
 
-// A Pro bought in another market than Stripe keeps Pro's refusal of a Team checkout: its credit is
-// that market's track's (§20.5's Becoming Team), and nothing is sold beside it meanwhile.
-func TestTeamCheckoutKeepsAnotherMarketsProRefusal(t *testing.T) {
+// A Team whose own devices hold its log is sold nothing, on ur.io or in a store: the checkout says why and asks Stripe
+// for nothing, and what the pages sell from has no offer. Once our servers hold the log both are there.
+func TestTeamNotSoldWhileTheDevicesHoldTheLog(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		ctx := context.Background()
+		ctx := t.Context()
 		env := newTeamStripeTestEnv(t)
 		defer model.Testing_SetEscrowDrawOrder(true)()
 		networkId, clientSession := newTeamStripeTestNetwork(t, ctx)
-		now := server.NowUtc()
 		server.Tx(ctx, func(tx server.PgTx) {
-			server.Raise(model.AddSubscriptionRenewalInTx(tx, ctx, &model.SubscriptionRenewal{
-				NetworkId:          networkId,
-				SubscriptionType:   model.SubscriptionTypeSupporter,
-				StartTime:          now.Add(-time.Hour),
-				EndTime:            now.Add(24 * time.Hour),
-				NetRevenue:         model.UsdToNanoCents(5),
-				SubscriptionMarket: model.SubscriptionMarketGoogle,
-			}))
+			server.RaisePgResult(tx.Exec(ctx, `
+				INSERT INTO sidecar_identity (sidecar_id, network_id, identity_public_key, identity_alg, status, create_time)
+				VALUES ($1, $2, $3, $4, 'active', $5)
+			`, server.NewId(), networkId, []byte("team-at-home-identity-public-key"), model.SidecarIdentityAlgDouble, server.NowUtc().Add(-time.Hour)))
 		})
 		result, err := TeamCheckout(&TeamCheckoutArgs{}, clientSession)
-		connect.AssertEqual(t, err, nil)
-		if result.Error == nil || result.Error.Code != PurchaseErrorCodeAlreadySubscribed {
-			t.Fatalf("want already_subscribed, got %+v", result.Error)
+		if err != nil || result.Error == nil || result.Error.Code != TeamCheckoutErrorCodeOwnStorage || result.Error.Message != model.NetworkPlanSaleOwnStorageMessage {
+			t.Fatalf("the checkout: %+v %v", result, err)
 		}
 		connect.AssertEqual(t, len(env.postedCheckoutForms()), 0)
+		billing, err := GetNetworkTeamBilling(clientSession)
+		if err != nil || billing.Offer != nil || billing.NotForSale != model.NetworkPlanSaleRefusalOwnStorage {
+			t.Fatalf("what is for sale: %+v %v", billing, err)
+		}
+
+		// while a device can move the log here the plan is offered, and the page is told that the move comes first. Its
+		// checkout is still refused until the log is here
+		restoreMove := server.Testing_PushSidecarConfig("sidecar:\n  storage_move: {enabled: true}\n")
+		billing, err = GetNetworkTeamBilling(clientSession)
+		if err != nil || billing.Offer == nil || !billing.Move || billing.NotForSale != model.NetworkPlanSaleRefusalOwnStorage {
+			t.Errorf("what is for sale with a move ahead: %+v %v", billing, err)
+		}
+		if result, err = TeamCheckout(&TeamCheckoutArgs{}, clientSession); err != nil || result.Error == nil || result.Error.Code != TeamCheckoutErrorCodeOwnStorage {
+			t.Errorf("the checkout before the move: %+v %v", result, err)
+		}
+		connect.AssertEqual(t, len(env.postedCheckoutForms()), 0)
+		restoreMove()
+		if _, err := model.AdvanceNetworkAclHead(ctx, networkId, 3, make([]byte, 32), false); err != nil {
+			t.Fatal(err)
+		}
+		billing, err = GetNetworkTeamBilling(clientSession)
+		if err != nil || billing.Offer == nil || billing.NotForSale != "" || billing.Move {
+			t.Fatalf("what is for sale with the log here: %+v %v", billing, err)
+		}
+		if result, err = TeamCheckout(&TeamCheckoutArgs{}, clientSession); err != nil || result.Error != nil {
+			t.Fatalf("the checkout with the log here: %+v %v", result, err)
+		}
+		connect.AssertEqual(t, len(env.postedCheckoutForms()), 1)
 	})
 }

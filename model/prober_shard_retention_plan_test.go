@@ -188,7 +188,7 @@ func TestProberRetentionDropReadsNoOpenSourceIdIndex(t *testing.T) {
 		insertIndexDietClosedContracts(t, ctx, nil, nil, server.NewId(), now, 20000)
 		analyzeIndexDietContracts(t, ctx)
 
-		settings := DefaultProberShardRetentionSettings()
+		settings := proberRetentionTestDefaultSettings()
 		settings.DefaultMode = ProberShardRetentionModeOn
 		settings.DefaultMaxWalkRowsPerSecond = settings.MaxWalkRowsPerSecond
 		settings.DefaultMaxContractsPerSecond = settings.MaxContractsPerSecond

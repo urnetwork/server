@@ -68,6 +68,7 @@ func (self *providerEgressProbePass) runUrlProbes(ctx context.Context, args *Pro
 	// Each pass judges its own turns; no window outlives the pass or is shared
 	// with another shard's.
 	pass.urlCommonMode = newProviderUrlProbeCommonMode(defaultProviderUrlProbeCommonModeSettings(), args.ShardIndex, args.ShardCount)
+	pass.urlClaimGroup = defaultProviderUrlProbeClaimGroupSettings()
 	// One owner holds every turn's closed tunnel while its derived client
 	// acknowledges the provider's late returns (providertunnel.Retirements),
 	// so a turn returns its worker once its tunnel's flows end, about 10s
@@ -93,6 +94,9 @@ func (self *providerEgressProbePass) runUrlProbes(ctx context.Context, args *Pro
 // The durable claim owns repeat eligibility; only in-flight duplicates are
 // suppressed here. Each completed turn publishes before another claim, so a
 // slow provider cannot hold other results or an entire publication cohort.
+// Claims are made for a group of free slots
+// (provider_url_probe_claim_group.go): at once when the pass starts, when no
+// turn runs and just before the admission cutoff.
 func (self *providerEgressProbePass) drainUrlProbes(ctx context.Context, args *ProviderEgressProbeArgs, pins map[string][]string, pool *egresshealth.Pool, observation *providerUrlProbeSchedulerOwner) (*ProviderEgressProbeResult, error) {
 	result := &ProviderEgressProbeResult{}
 	type completedTurn struct {
@@ -108,7 +112,14 @@ func (self *providerEgressProbePass) drainUrlProbes(ctx context.Context, args *P
 		admit = false
 		observation.stopAdmission(reason)
 	}
+	// the turns that ended since the last claim, and when the first was seen
+	freedSlots := 0
+	var freedAt time.Time
 	collect := func(turn completedTurn) {
+		if freedSlots == 0 {
+			freedAt = time.Now()
+		}
+		freedSlots++
 		if active[turn.clientId] == turn.claimOrdinal {
 			delete(active, turn.clientId)
 		}
@@ -124,11 +135,37 @@ func (self *providerEgressProbePass) drainUrlProbes(ctx context.Context, args *P
 			stopAdmission(urlSchedulerTurnError)
 		}
 	}
+	// Waits for a turn to end, then for the rest of its claim group. It returns
+	// early, for the loop to act on, once admission stopped, the pass ended or
+	// no turn runs.
+	awaitClaimGroup := func() {
+		collect(<-completed)
+		groupSlots := min(self.urlClaimGroup.groupSlots(args.Full.Concurrency), args.Full.Limit, providerEgressFullSelectedLimit-result.UrlDue)
+		if groupSlots <= freedSlots {
+			return
+		}
+		wait := self.urlClaimGroup.MaxWait - time.Since(freedAt)
+		if deadline, bounded := ctx.Deadline(); bounded &&
+			time.Until(deadline)-wait < providerUrlProbeRunBudget(args)+3*providerEgressControlPlaneTimeout {
+			// the cutoff would pass first and leave the free slots unused
+			return
+		}
+		groupEnd := time.After(wait)
+		for admit && 0 < len(active) && freedSlots < groupSlots {
+			select {
+			case turn := <-completed:
+				collect(turn)
+			case <-groupEnd:
+				return
+			case <-ctx.Done():
+				return
+			}
+		}
+	}
 	for {
 		observation.enter(urlSchedulerDispatch)
 		// Coalesce already-finished workers before claiming another bounded
-		// head. There is no wait for a slow peer and no per-provider due query
-		// when several slots are already free.
+		// head, so one due query fills every slot that is free by now.
 		for len(active) > 0 {
 			select {
 			case turn := <-completed:
@@ -157,6 +194,7 @@ func (self *providerEgressProbePass) drainUrlProbes(ctx context.Context, args *P
 			// Due at the admission cutoff could lose a just-committed claim
 			// response and turn a normal pass boundary into task-error backoff.
 			observation.enter(urlSchedulerDue)
+			freedSlots = 0
 			claimStarted := time.Now()
 			due, err := self.fullDue(ctx, limit)
 			claimElapsed := time.Since(claimStarted)
@@ -280,10 +318,11 @@ func (self *providerEgressProbePass) drainUrlProbes(ctx context.Context, args *P
 		}
 		if admit {
 			observation.enter(urlSchedulerWait)
+			awaitClaimGroup()
 		} else {
 			observation.enter(urlSchedulerDrain)
+			collect(<-completed)
 		}
-		collect(<-completed)
 	}
 	return result, runErr
 }

@@ -48,7 +48,7 @@ type SidecarMemberDevice struct {
 	MemberId server.Id
 	// The client of its newest binding.
 	ClientId server.Id
-	// The invite it joined the team by, nil for none.
+	// The invite its member accepted and it sent its join for (network_invite_join_model.go), nil for none.
 	InviteId *server.Id
 }
 
@@ -59,8 +59,11 @@ type SidecarMemberDevicesOf struct {
 	EveryMember bool
 	// A team's Owners' and Admins' beside MemberId's own.
 	Admins bool
-	// Those that joined the team by an invite, beside MemberId's own.
-	Invited bool
+	// Those that ask to join by an invite, beside MemberId's own: any, or one that MemberId made.
+	Invited      bool
+	InvitedByOwn bool
+	// The devices of the member whose invite this sidecar asks to join by, beside MemberId's own; nil for none.
+	InviterOf *server.Id
 }
 
 // The newest lasting, untagged devices bound in networkId for the members of names, at most ReadDeviceCount, newest
@@ -79,11 +82,31 @@ func GetSidecarMemberDevices(ctx context.Context, settings *SidecarMemberDevices
 		)`
 		args = append(args, string(NetworkMemberRoleOwner), string(NetworkMemberRoleAdmin))
 	}
-	inviteId, invited := "NULL::uuid", "false"
-	if server.SidecarInviteJoinLinked() {
-		inviteId = "sidecar_identity.invite_id"
-		if of.Invited {
-			invited = "sidecar_identity.invite_id IS NOT NULL"
+	inviteId, invited, invitedJoin := "NULL::uuid", "false", ""
+	if server.SidecarMg6Linked() {
+		// a join says itself which invite it is for, so only one that the device's own member accepted counts
+		join := func(sidecarId string, memberId string) string {
+			return `
+				SELECT network_invite.invite_id, network_invite.inviter_member_id
+				FROM network_invite_join
+				INNER JOIN network_invite ON
+					network_invite.invite_id = network_invite_join.invite_id AND
+					network_invite.network_id = network_invite_join.network_id AND
+					network_invite.accept_member_id = ` + memberId + `
+				WHERE network_invite_join.sidecar_id = ` + sidecarId + ` AND network_invite_join.network_id = $1
+			`
+		}
+		inviteId = "invite_join.invite_id"
+		invitedJoin = `LEFT JOIN LATERAL (` + join("sidecar_identity.sidecar_id", "holder.member_id") + `) invite_join ON true`
+		switch {
+		case of.Invited:
+			invited = "invite_join.invite_id IS NOT NULL"
+		case of.InvitedByOwn:
+			invited = "invite_join.inviter_member_id = $5"
+		case of.InviterOf != nil:
+			args = append(args, *of.InviterOf)
+			invited = `holder.member_id IN (SELECT inviter_member_id FROM (` +
+				join(fmt.Sprintf("$%d", len(args)), "network_invite_join.member_id") + `) asked)`
 		}
 	}
 	if r := server.HandleError(func() {
@@ -107,6 +130,7 @@ func GetSidecarMemberDevices(ctx context.Context, settings *SidecarMemberDevices
 						network_client.client_id = binding.client_id AND
 						network_client.network_id = sidecar_identity.network_id
 					INNER JOIN network_client_owner holder ON holder.client_id = binding.client_id
+					`+invitedJoin+`
 					WHERE
 						sidecar_identity.network_id = $1 AND
 						sidecar_identity.status = $2 AND

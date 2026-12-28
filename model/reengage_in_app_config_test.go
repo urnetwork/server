@@ -1,7 +1,6 @@
 package model
 
 import (
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -17,7 +16,7 @@ import (
 // running 50/50 between control (reminders) and holdout, which the plan
 // response assigns from its start.
 func TestReengageReminderTestInRegistryFile(t *testing.T) {
-	data := configRepoFile(t, filepath.Join("main", "reengagement.yml"))
+	data := server.Testing_ConfigCheckoutFile(t, "main/reengagement.yml")
 	var y reengagementYaml
 	connect.AssertEqual(t, nil, yaml.Unmarshal(data, &y))
 	raw := 0

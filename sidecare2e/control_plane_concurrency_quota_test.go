@@ -2,27 +2,26 @@
 
 // The control plane's quotas under concurrent use (the end-to-end plan's e2e-control-plane-concurrency, its quota and
 // budget part past config_admissions, which the main case's limits phase takes; §20.4, §20.5, §20.7, §20.8):
-// dns_entries, sidecar_clients and evs storage, each on a personal network of its own whose limit a network_sidecar_limit
-// row of its own sets just above what the network holds (§20.5's override, as an ops change raises a limit or a §21
-// case tightens one), then concurrent use past it, each reconciled exactly at its end. A limit is refused at the limit,
-// not before it and not after it:
+// dns_entries, concurrent_clients and evs storage, each on a personal network of its own. A network_sidecar_limit row of
+// the network's own sets dns_entries and storage just above what it holds (§20.5's override, as an ops change raises a
+// limit or a §21 case tightens one), and concurrent_clients, which no such row sets, is the Community plan's own number
+// for the part. Then comes concurrent use past the limit, each reconciled exactly at its end. A limit is refused at the
+// limit, not before it and not after it:
 //
 //   - dns_entries (§12.8's record write, step 6, counted under the network's lock): the limit set to the network's
 //     user RRsets plus DnsHeadroom, then DnsHeadroom plus DnsOverflow new TXT sets written at once by the network's
 //     devices through dns's api, one goroutine each: exactly the headroom lands and every other write is refused by
 //     dns_entries at that limit, having found it full; the network's count is then the limit; one set deleted frees
 //     one unit, which the next new set takes, and the one after it is refused again
-//   - sidecar_clients (§20.7's connected row, §20.8): the limit set to ClientHeadroom on a network with no sidecar yet,
-//     then ClientHeadroom plus ClientOverflow sidecars enrolled from their own auth keys at once, each connecting to the
-//     exchange as it enrolls: server's connected set ({sq_<network_id>}connected_sidecar, one ZCOUNT), which the
-//     exchange's gate counts and adds to in one step (model.AdmitSidecarClient, a hard cap at connect;
-//     sidecar-clients-quota-race-connect-admission), so that nominations racing for the last slots cannot each pass,
-//     settles at exactly the limit and is never seen past it, exactly that many sidecars are Online, and each other one is
-//     refused, at its enrollment (QuotaRefusal sidecar_clients) or at its connection (4001, counted by the exchange's
-//     refused nominations, its client then holding its dials); with the set full one more enrollment is refused by
-//     sidecar_clients, and with the limit raised by one, one more sidecar enrolls and connects and the next is refused
-//     at the new limit (a closed sidecar's slot frees only when its entry expires, ExchangeResidentTtl past its last
-//     refresh, which the case does not wait out)
+//   - concurrent_clients (a computer with `ur` alone is a device like any other; owner decision 1515): the limit set to
+//     ClientHeadroom while the network has no sidecar yet, then ClientHeadroom plus ClientOverflow sidecars enrolled
+//     from their own auth keys at once, each connecting to the exchange as it enrolls: server's count of the network's
+//     connected devices, which the exchange's gate reads and adds to in one step (model.AdmitNetworkPeer, a hard cap at
+//     connect), so that nominations racing for the last places cannot each pass, settles at exactly the limit and is
+//     never seen past it, exactly that many sidecars are Online, and each other one is refused, at its enrollment
+//     (QuotaRefusal concurrent_clients) or at its connection (4001, counted by the exchange's refused nominations, its
+//     client then holding its dials); with the network full one more enrollment is refused by concurrent_clients, and
+//     with the limit raised by one, one more sidecar enrolls and connects and the next is refused at the new limit
 //   - storage (§20.7's limit row; evs's over-limit list, evsservice.QuotaGate): a network's stored count, once its usage
 //     batches have all landed, equals what evs's nightly pass counts of its objects; the limit set one byte past it, a
 //     write is accepted (the count is under the limit); once that write's batch lands, the count is at the limit, api's
@@ -70,10 +69,11 @@ type controlPlaneQuotaSettings struct {
 	DnsGrant string
 	// Each write's host label.
 	DnsHostLabel func(index int) string
-	// sidecar_clients: the limit, and the sidecars past it.
+	// concurrent_clients: the limit, and the sidecars past it. The limit is every Community network's while the part
+	// runs, so it is no less than DnsWriterCount, the devices the dns_entries part's network still has connected.
 	ClientHeadroom int
 	ClientOverflow int
-	// How long the connections may take to settle, and how often the connected set and the sidecars are read
+	// How long the connections may take to settle, and how often the connected devices and the sidecars are read
 	// meanwhile: a connection's registration has no hook a test reads.
 	ClientSettleTimeout  time.Duration
 	ClientSampleInterval time.Duration
@@ -274,7 +274,7 @@ func controlPlaneDeleteDnsRecord(ctx context.Context, device *sidecart3.T3Device
 	}
 }
 
-// The sidecar_clients part (the file's header).
+// The concurrent_clients part (the file's header).
 func (self *controlPlaneQuota) sidecarClients() {
 	t := self.t
 	settings := self.quota
@@ -293,14 +293,11 @@ func (self *controlPlaneQuota) sidecarClients() {
 		Root:          person.PersonalRoot,
 	})
 	if err != nil {
-		t.Fatalf("sidecar_clients' network: %v", err)
+		t.Fatalf("concurrent_clients' network: %v", err)
 	}
 	limit := int64(settings.ClientHeadroom)
-	pop, err := worldSetNetworkLimit(ctx, network.NetworkId, "sidecar_clients", limit)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pop()
+	defer model.Testing_SetEnforceConcurrentClients(true)()
+	defer model.Testing_SetConcurrentClientsLimit(settings.ClientHeadroom, 0)()
 	clients := &controlPlaneClients{world: world, root: person.PersonalRoot}
 	defer clients.close()
 	refusedBefore, err := controlPlaneNominationRefusals()
@@ -308,7 +305,7 @@ func (self *controlPlaneQuota) sidecarClients() {
 		t.Fatalf("the exchange's refused nominations: %v", err)
 	}
 
-	// the connected set sampled for the burst's life: never past the limit
+	// the connected devices sampled for the burst's life: never past the limit
 	sampleCtx, stopSampling := context.WithCancel(ctx)
 	var sampling sync.WaitGroup
 	var sampleLock sync.Mutex
@@ -316,7 +313,7 @@ func (self *controlPlaneQuota) sidecarClients() {
 	var sampleErr error
 	sampling.Go(func() {
 		for sampleCtx.Err() == nil {
-			connected, err := worldSidecarConnectedCount(sampleCtx, network.NetworkId)
+			connected, err := worldDeviceConnectedCount(sampleCtx, network.NetworkId)
 			func() {
 				sampleLock.Lock()
 				defer sampleLock.Unlock()
@@ -372,18 +369,18 @@ func (self *controlPlaneQuota) sidecarClients() {
 		switch {
 		case err == nil:
 			enrolled = append(enrolled, started[index])
-		case controlPlaneQuotaRefusalKey(err) == "sidecar_clients":
+		case controlPlaneQuotaRefusalKey(err) == sidecar.QuotaLimitKeyConcurrentClients:
 			enrollRefused += 1
 		default:
-			t.Errorf("c-%d's enrollment failed other than by sidecar_clients: %v", index, err)
+			t.Errorf("c-%d's enrollment failed other than by concurrent_clients: %v", index, err)
 		}
 	}
 
-	// settled: the set at the limit, the limit's sidecars Online, and each enrolled one past it refused at the exchange
+	// settled: the count at the limit, the limit's sidecars Online, and each enrolled one past it refused at the exchange
 	refusedWant := max(0, len(enrolled)-int(limit))
 	online, refused := 0, float64(0)
 	settleErr := controlPlaneAwait(ctx, settings.ClientSettleTimeout, settings.ClientSampleInterval, func() (bool, error) {
-		connected, err := worldSidecarConnectedCount(ctx, network.NetworkId)
+		connected, err := worldDeviceConnectedCount(ctx, network.NetworkId)
 		if err != nil {
 			return false, err
 		}
@@ -397,79 +394,75 @@ func (self *controlPlaneQuota) sidecarClients() {
 	})
 	seen, err := stopSampler()
 	if err != nil {
-		t.Errorf("the connected set's samples: %v", err)
+		t.Errorf("the connected devices' samples: %v", err)
 	}
-	connected, err := worldSidecarConnectedCount(ctx, network.NetworkId)
+	connected, err := worldDeviceConnectedCount(ctx, network.NetworkId)
 	if err != nil {
-		t.Errorf("the connected set: %v", err)
+		t.Errorf("the connected devices: %v", err)
 	}
-	t.Logf("sidecar_clients %d: %d sidecars at once, %d enrolled and %d refused at enrollment, %d Online, %d connected at the end and at most %d seen, %.0f nominations refused", limit, count, len(enrolled), enrollRefused, online, connected, seen, refused)
+	t.Logf("concurrent_clients %d: %d sidecars at once, %d enrolled and %d refused at enrollment, %d Online, %d connected at the end and at most %d seen, %.0f nominations refused", limit, count, len(enrolled), enrollRefused, online, connected, seen, refused)
 	if settleErr != nil {
-		t.Errorf("sidecar_clients %d: the connections never settled at the limit (%d connected, %d of %d enrolled Online, %.0f of the %d past it refused at the exchange): %v", limit, connected, online, len(enrolled), refused, refusedWant, settleErr)
+		t.Errorf("concurrent_clients %d: the connections never settled at the limit (%d connected, %d of %d enrolled Online, %.0f of the %d past it refused at the exchange): %v", limit, connected, online, len(enrolled), refused, refusedWant, settleErr)
 	}
 	if limit < seen || limit < connected {
-		t.Errorf("sidecar_clients %d: server counted %d sidecars connected at once (%d at the end) of %d connecting at once, past the limit", limit, seen, connected, count)
+		t.Errorf("concurrent_clients %d: server counted %d sidecars connected at once (%d at the end) of %d connecting at once, past the limit", limit, seen, connected, count)
 	}
 	if settleErr != nil {
 		return
 	}
 
-	// the set full: one more enrollment is refused by sidecar_clients
+	// the network full: one more enrollment is refused by concurrent_clients
 	extra, err := clients.start(ctx, "c-extra")
 	if err != nil {
 		t.Fatalf("c-extra's start: %v", err)
 	}
 	if err := clients.enroll(ctx, extra); !controlPlaneClientsRefusedFull(err, limit) {
-		t.Errorf("an enrollment with sidecar_clients %d full answered %v, not sidecar_clients at %d, full", limit, err, limit)
+		t.Errorf("an enrollment with concurrent_clients %d full answered %v, not concurrent_clients at %d, full", limit, err, limit)
 	}
 
-	// the limit raised by one: one more sidecar enrolls and connects, and the next is refused at the new limit. A
-	// closed sidecar's slot frees only when its entry expires, ExchangeResidentTtl past its last refresh (§20.7's
-	// expiry score), which the case does not wait out.
+	// the limit raised by one: one more sidecar enrolls and connects, and the next is refused at the new limit
 	raised := limit + 1
-	if _, err := worldSetNetworkLimit(ctx, network.NetworkId, "sidecar_clients", raised); err != nil {
-		t.Fatal(err)
-	}
+	defer model.Testing_SetConcurrentClientsLimit(int(raised), 0)()
 	next, err := clients.start(ctx, "c-next")
 	if err != nil {
 		t.Fatalf("c-next's start: %v", err)
 	}
 	if err := clients.enroll(ctx, next); err != nil {
-		t.Errorf("an enrollment under sidecar_clients raised to %d: %v", raised, err)
+		t.Errorf("an enrollment under concurrent_clients raised to %d: %v", raised, err)
 		return
 	}
 	if err := next.AwaitState(ctx, sidecar.SidecarStateOnline); err != nil {
-		t.Errorf("the sidecar enrolled under sidecar_clients raised to %d never came Online: %v", raised, err)
+		t.Errorf("the sidecar enrolled under concurrent_clients raised to %d never came Online: %v", raised, err)
 	}
 	if err := controlPlaneAwait(ctx, settings.ClientSettleTimeout, settings.ClientSampleInterval, func() (bool, error) {
-		connected, err := worldSidecarConnectedCount(ctx, network.NetworkId)
+		connected, err := worldDeviceConnectedCount(ctx, network.NetworkId)
 		return connected == raised, err
 	}); err != nil {
-		t.Errorf("sidecar_clients raised to %d: the new sidecar was never counted connected: %v", raised, err)
+		t.Errorf("concurrent_clients raised to %d: the new sidecar was never counted connected: %v", raised, err)
 	}
 	last, err := clients.start(ctx, "c-last")
 	if err != nil {
 		t.Fatalf("c-last's start: %v", err)
 	}
 	if err := clients.enroll(ctx, last); !controlPlaneClientsRefusedFull(err, raised) {
-		t.Errorf("an enrollment past sidecar_clients raised to %d answered %v, not sidecar_clients at %d, full", raised, err, raised)
+		t.Errorf("an enrollment past concurrent_clients raised to %d answered %v, not concurrent_clients at %d, full", raised, err, raised)
 	}
-	if connected, err := worldSidecarConnectedCount(ctx, network.NetworkId); err != nil || connected != raised {
-		t.Errorf("sidecar_clients raised to %d: server counts %d connected at the end (%v)", raised, connected, err)
+	if connected, err := worldDeviceConnectedCount(ctx, network.NetworkId); err != nil || connected != raised {
+		t.Errorf("concurrent_clients raised to %d: server counts %d connected at the end (%v)", raised, connected, err)
 	}
 }
 
-// Whether err refuses an enrollment by sidecar_clients at limit, the set it found holding the limit: full.
+// Whether err refuses an enrollment by concurrent_clients at limit, the devices it found connected being the limit: full.
 func controlPlaneClientsRefusedFull(err error, limit int64) bool {
 	var apiErr *sidecar.SidecarApiError
 	if !errors.As(err, &apiErr) || apiErr.QuotaRefusal == nil {
 		return false
 	}
 	refusal := apiErr.QuotaRefusal
-	return refusal.LimitKey == "sidecar_clients" && refusal.Limit == limit && refusal.Used == limit
+	return refusal.LimitKey == sidecar.QuotaLimitKeyConcurrentClients && refusal.Limit == limit && refusal.Used == limit
 }
 
-// The bare sidecars the sidecar_clients part enrolls, each from an auth key a person's credential makes, as a device
+// The bare sidecars the concurrent_clients part enrolls, each from an auth key a person's credential makes, as a device
 // a person set up with that key: no T3 device, since a sidecar refused at its connection never comes Online, which
 // T3's enrollment waits for. Safe for concurrent use.
 type controlPlaneClients struct {
@@ -529,9 +522,9 @@ func controlPlaneOnlineCount(sidecars []*sidecart3.T3Sidecar) int {
 	return online
 }
 
-// The exchange's refused nominations for sidecar_clients (server/connect's urnetwork_connect_nominations_refused_total,
-// cause sidecar_client_limit), process-wide, from the default registry: each a connection closed with 4001 for its
-// network's limit. One world runs in a process at a time.
+// The exchange's refused nominations for concurrent_clients (server/connect's
+// urnetwork_connect_nominations_refused_total, cause concurrent_client_limit), process-wide, from the default registry:
+// each a connection closed with 4001 for its network's limit. One world runs in a process at a time.
 func controlPlaneNominationRefusals() (float64, error) {
 	families, err := prometheus.DefaultGatherer.Gather()
 	if err != nil {
@@ -543,7 +536,7 @@ func controlPlaneNominationRefusals() (float64, error) {
 		}
 		for _, metric := range family.GetMetric() {
 			for _, label := range metric.GetLabel() {
-				if label.GetName() == "cause" && label.GetValue() == "sidecar_client_limit" {
+				if label.GetName() == "cause" && label.GetValue() == "concurrent_client_limit" {
 					return metric.GetCounter().GetValue(), nil
 				}
 			}

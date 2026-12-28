@@ -150,6 +150,20 @@ func TestPurchaseOutcomesReadAndReplace(t *testing.T) {
 	})
 }
 
+// Price tiers of the test's own, a different one for each of its countries and
+// none of them the United States' standard tier: an environment with no pro.yml
+// prices every country standard.
+func usePurchaseOutcomePriceTiers(t testing.TB) {
+	t.Helper()
+	t.Cleanup(Testing_SetProPriceTiers(
+		Testing_ProPriceTier("standard", 10, 100),
+		Testing_ProPriceTier("tier-br", 4, 40, "BR"),
+		Testing_ProPriceTier("tier-mx", 5, 50, "MX"),
+		Testing_ProPriceTier("tier-jp", 6, 60, "JP"),
+		Testing_ProPriceTier("tier-in", 2, 20, "IN"),
+	))
+}
+
 // The latest country wins (owner decision 27, 2026-12-11): a row whose
 // outcomes this release recorded and whose country the release before wrote
 // after, as an old replica does during the overlap, is read from that
@@ -158,6 +172,7 @@ func TestPurchaseOutcomesReadAndReplace(t *testing.T) {
 // whose price tier its purchase stamped from the same value.
 func TestPurchaseOutcomesLatestCountryWins(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		usePurchaseOutcomePriceTiers(t)
 		ctx := context.Background()
 		exec := func(sql string, args ...any) {
 			server.Tx(ctx, func(tx server.PgTx) {
@@ -289,6 +304,7 @@ func TestPurchaseOutcomesLatestCountryWins(t *testing.T) {
 // pro.yml read again it goes on.
 func TestReplaceKeptPurchaseCountriesFailsWhenProYmlCannotBeRead(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		usePurchaseOutcomePriceTiers(t)
 		ctx := context.Background()
 		networkId := server.NewId()
 		Testing_CreateNetwork(ctx, networkId, "purchasenopro", server.NewId())

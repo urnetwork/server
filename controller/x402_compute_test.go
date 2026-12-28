@@ -74,7 +74,7 @@ func TestX402ComputeCreditsSoldOnlyWhenListedAndLinked(t *testing.T) {
 
 	// the terms for 20 steps quote $100 on every network, never the catalog's $5
 	twenty := x402ComputeSkuForConfig(X402(), 20)
-	terms, err := x402TermsForSkuConfig(X402(), x402PurchaseResource, twenty, "")
+	terms, err := x402TermsForSku(X402(), x402PurchaseResource, twenty, "")
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, twenty.Description, "URnetwork compute credits, $100")
 	for _, accept := range terms.V2.Accepts {

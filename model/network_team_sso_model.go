@@ -18,12 +18,12 @@ package model
 //	          afresh (network_idp_gone_model.go)
 //	next      an Owner takes the IdP away while another is left
 //	          (network_idp_remove_model.go): the rule goes on for that one, or
-//	          the IdP stays
+//	          the IdP stays. The last IdP takes the rule with it
 //
 // The rule stands only with a way in. A sign-in reaches the IdP through a
 // verified domain alone (NetworkSsoIdpOfEmail), so requiring is refused while
 // the team has no IdP or no verified domain, and until the caller itself has
-// signed in through the IdP its domains route to. The first Owner of a team
+// signed in through the IdP its domains route to, within a ReauthWindow. The first Owner of a team
 // converted in place (owner decision 854) signs in to that team with its own
 // account, and an unlinked identity links only from a sign-in of its person's
 // own, so with none linked there the rule would shut that person out for good
@@ -35,10 +35,10 @@ package model
 // (LastNetworkOwnerInTx, GetLastOwnerTeam).
 //
 // An IdP sign-in bounds a membership by its reauth_deadline, which only the next
-// one moves. An Owner past it signs in with nothing else either, so the deadline
-// goes with what it waits for: the caller's own as it stops the rule, and the
-// Owners' once no domain routes to the IdP or the IdP is gone
-// (networkOwnersOfReauth.freed).
+// one moves. An Owner past it signs in with nothing else either, so the Owners'
+// deadlines go once no domain routes to the IdP or the IdP is gone
+// (networkOwnersOfReauth.freed). Stopping the rule by a full sign-in moves nobody's:
+// an Owner whose own then ends gets a repair (network_team_repair_model.go).
 //
 // Each change writes an admin event and owes Owners and Admins the network
 // authority notice (R-TEAM-12): stopping adds ways to sign in, and requiring
@@ -46,211 +46,57 @@ package model
 
 import (
 	"context"
-	"fmt"
-	"net/http"
 	"time"
 
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/session"
 )
 
-// The admin event words of the team's sign-in rule. The target carries no id.
+// The rule's refusals beside network_idp_change_model.go's, fixed text that names
+// no id.
 const (
-	AdminEventTargetSsoRequired       = "sso_required"
-	AdminEventActionSsoRequiredSet    = "sso_required.set"
-	AdminEventActionSsoRequiredRemove = "sso_required.remove"
-)
-
-// The sign-in rule route's refusals, fixed text that names no id.
-const (
-	networkSsoRequiredRefusedMessage  = "Only the team's Owners may set how it signs in."
-	networkSsoRequiredNoTeamMessage   = "Only a team network has an IdP."
-	networkSsoRequiredNoIdpMessage    = "Connect the team's IdP before you require it."
 	networkSsoRequiredNoDomainMessage = "Verify a domain of the team before you require its IdP: people reach the IdP through it."
-	networkSsoRequiredUnlinkedMessage = "Sign in to this team through its IdP once before you require it."
 	networkSsoRequiredFounderMessage  = "The person whose account became this team must sign in through its IdP once before you require it: they have no other way in."
 )
 
-func init() {
-	// `ur admin idp require`: a one-command admin token reaches the route, its
-	// use spent in the route's transaction
-	session.RegisterAdminCommandRoute(http.MethodPost, "/network/sso-required")
-}
-
-// POST /network/sso-required's body.
-type NetworkSsoRequiredArgs struct {
-	// the team refuses every sign-in but its IdP's; false takes the others again
-	Required bool `json:"required"`
-}
-
-// Why the rule was not changed, in the words a person reads.
-type NetworkSsoRequiredError struct {
-	Message string `json:"message"`
-}
-
-// The answer of POST /network/sso-required.
-type NetworkSsoRequiredResult struct {
-	// the rule after the call
-	SsoRequired bool `json:"sso_required"`
-	// the call changed the rule; false when it stood so already
-	Changed bool                     `json:"changed,omitempty"`
-	Error   *NetworkSsoRequiredError `json:"error,omitempty"`
-}
-
-// POST /network/sso-required (§7.6): sets whether the caller's team signs in
-// only through its IdP (the file header). The Owner's: the route's role gate
-// asks the Owner's permission, and the update's transaction checks it again. A
-// one-command admin token with the all scope runs it once (`ur admin idp
-// require`), its use spent in the update's transaction and a replay answering
-// the first.
-func SetNetworkSsoRequired(args *NetworkSsoRequiredArgs, clientSession *session.ClientSession) (*NetworkSsoRequiredResult, error) {
-	return newNetworkTeams().setSsoRequired(args, clientSession)
-}
-
-// SetNetworkSsoRequired on this env's clock and stores.
-func (self *networkTeams) setSsoRequired(args *NetworkSsoRequiredArgs, clientSession *session.ClientSession) (*NetworkSsoRequiredResult, error) {
-	if !server.SidecarMg6Linked() {
-		return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, networkTeamsUnavailableMessage)
-	}
-	if err := requireTeamOwnerCredential(clientSession, networkSsoRequiredRefusedMessage); err != nil {
-		return nil, err
-	}
-	ctx := clientSession.Ctx
-	adminCommand := clientSession.AdminCommand
-	networkId := clientSession.ByJwt.NetworkId
-	if args.Required {
-		// never asked to stop: a lapsed team keeps the way out of its rule
-		if err := self.requireTeamTier(ctx, networkId); err != nil {
-			return nil, err
-		}
-	}
-	now := self.now().UTC().Truncate(time.Microsecond)
-
-	refused := false
-	var answer *NetworkSsoRequiredResult
-	server.Tx(ctx, func(tx server.PgTx) {
-		refused, answer = false, nil
-		// the caller first, so a refused caller spends no admin token use
-		if !teamCallerPermitsWithQuery(ctx, tx, clientSession, RolePermissionOwner) {
-			refused = true
-			return
-		}
-		if adminCommand != nil {
-			stored := &NetworkSsoRequiredResult{}
-			replay, err := ReplayAdminTokenUseInTx(ctx, tx, adminCommand, now, stored)
-			server.Raise(err)
-			if replay {
-				// the first use's answer, and nothing runs
-				answer = stored
-				return
-			}
-		}
-		answer = setNetworkSsoRequiredInTx(clientSession, tx, args.Required, now)
-		if adminCommand != nil {
-			server.Raise(StoreAdminTokenUseAnswerInTx(ctx, tx, adminCommand, answer))
-		}
-	})
-	if refused {
-		return nil, fmt.Errorf("%d %s", http.StatusForbidden, networkSsoRequiredRefusedMessage)
-	}
-	return answer, nil
-}
-
-// The credentials that change how a team signs in, as they issue its SCIM bearer:
-// a person's own sign-in, or an admin token's command with the all scope, and no
-// client token, API key or OAuth client. Whether the person is an Owner is the
-// caller's transaction's to ask. refusal is the route's text.
-func requireTeamOwnerCredential(clientSession *session.ClientSession, refusal string) error {
-	byJwt := clientSession.ByJwt
-	if byJwt == nil || byJwt.ClientId != nil || clientSession.ApiKeyAuthenticated || clientSession.OauthClient != nil {
-		return fmt.Errorf("%d %s", http.StatusForbidden, refusal)
-	}
-	if err := requireAdminCommandTeamScope(clientSession); err != nil {
-		return err
-	}
-	if clientSession.UnsignedIdentity && clientSession.AdminCommand == nil {
-		return fmt.Errorf("%d %s", http.StatusForbidden, refusal)
-	}
-	return nil
-}
-
-// Writes the rule in tx for an Owner setSsoRequired has checked.
-func setNetworkSsoRequiredInTx(clientSession *session.ClientSession, tx server.PgTx, required bool, now time.Time) *NetworkSsoRequiredResult {
-	ctx := clientSession.Ctx
-	networkId := clientSession.ByJwt.NetworkId
-	team, held := false, false
-	// the row's lock orders two Owners' calls, so each writes the change it made
-	result, err := tx.Query(ctx, `SELECT sso_required FROM network_team WHERE network_id = $1 FOR UPDATE`, networkId)
-	server.WithPgResult(result, err, func() {
-		if result.Next() {
-			team = true
-			server.Raise(result.Scan(&held))
-		}
-	})
-	if !team {
-		return &NetworkSsoRequiredResult{Error: &NetworkSsoRequiredError{Message: networkSsoRequiredNoTeamMessage}}
-	}
-	if held == required {
-		return &NetworkSsoRequiredResult{SsoRequired: held}
+// Sets in tx whether the team signs in only through its IdP, ssoRequired being the
+// rule as lockTeamInTx holds it (the file header). A call that changes nothing is
+// no refusal, and writes nothing.
+func (self *networkIdpChange) changeSsoRequiredInTx(tx server.PgTx, required bool, ssoRequired bool) (refusal string) {
+	if required == ssoRequired {
+		return ""
 	}
 	if required {
-		connected, routed, linked, founderUnlinked := false, false, false, false
+		connected, routed, founderUnlinked := false, false, false
 		server.Raise(tx.QueryRow(
-			ctx,
+			self.ctx,
 			`
 				SELECT
 					EXISTS (SELECT 1 FROM network_idp WHERE network_id = $1),
 					EXISTS (SELECT 1 FROM network_domain WHERE network_id = $1 AND verify_time IS NOT NULL),
 					EXISTS (
 						SELECT 1 FROM network_member
-						WHERE network_id = $1 AND user_id = $2 AND `+networkMemberSsoLinkedSql+`
-					),
-					EXISTS (
-						SELECT 1 FROM network_member
 						WHERE network_id = $1 AND member_id = user_id AND NOT pending AND NOT `+networkMemberSsoLinkedSql+`
 					)
 			`,
-			networkId,
-			clientSession.ByJwt.UserId,
-		).Scan(&connected, &routed, &linked, &founderUnlinked))
-		refusal := ""
+			self.networkId,
+		).Scan(&connected, &routed, &founderUnlinked))
 		switch {
 		case !connected:
-			refusal = networkSsoRequiredNoIdpMessage
+			return networkIdpNoneMessage
 		case !routed:
-			refusal = networkSsoRequiredNoDomainMessage
-		case !linked:
-			refusal = networkSsoRequiredUnlinkedMessage
+			return networkSsoRequiredNoDomainMessage
+		case !self.signedInThroughUsedIdpInTx(tx):
+			return networkIdpOwnSignInMessage
 		case founderUnlinked:
-			refusal = networkSsoRequiredFounderMessage
+			return networkSsoRequiredFounderMessage
 		}
-		if refusal != "" {
-			return &NetworkSsoRequiredResult{Error: &NetworkSsoRequiredError{Message: refusal}}
-		}
-	} else {
-		// the caller holds a session, so its access outlives an IdP that is
-		// gone; every other member's deadline stands while a domain routes there
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`UPDATE network_member SET reauth_deadline = NULL WHERE network_id = $1 AND user_id = $2`,
-			networkId,
-			clientSession.ByJwt.UserId,
-		))
 	}
-	server.RaisePgResult(tx.Exec(ctx, `UPDATE network_team SET sso_required = $2 WHERE network_id = $1`, networkId, required))
-	action, change := AdminEventActionSsoRequiredRemove, SecurityNetworkAuthoritySsoOptional
+	self.setSsoRequiredInTx(tx, required)
 	if required {
-		action, change = AdminEventActionSsoRequiredSet, SecurityNetworkAuthoritySsoRequired
+		// a rule set on failing domains alone ends with them within days
+		oweSsoRouteFailingInTx(self.ctx, tx, self.networkId, self.now)
 	}
-	AddAdminEventInTx(ctx, tx, NewSessionAdminEvent(clientSession, action, AdminEventTargetSsoRequired, nil))
-	oweSecurityNetworkAuthorityNoticeInTx(ctx, tx, networkId, &SecurityNetworkAuthorityChange{
-		ChangeTime: now,
-		Action:     change,
-		Via:        securityNoticeVia(ctx),
-	})
-	// a rule set on failing domains alone ends with them within days
-	oweSsoRouteFailingInTx(ctx, tx, networkId, now)
-	return &NetworkSsoRequiredResult{SsoRequired: required, Changed: true}
+	return ""
 }
 
 // Whether the network_member row a statement reads belongs to a person who has
@@ -299,13 +145,14 @@ func endNetworkSsoRuleInTx(ctx context.Context, tx server.PgTx, networkId server
 	AddAdminEventInTx(ctx, tx, &AdminEvent{
 		NetworkId:  networkId,
 		ActorKind:  AdminEventActorSystem,
-		Action:     AdminEventActionSsoRequiredRemove,
-		TargetKind: AdminEventTargetSsoRequired,
+		Action:     AdminEventActionSsoRequiredOff,
+		TargetKind: AdminEventTargetNetwork,
+		TargetId:   &networkId,
 		Result:     AdminEventResultOk,
 	})
 	oweSecurityNetworkAuthorityNoticeInTx(ctx, tx, networkId, &SecurityNetworkAuthorityChange{
 		ChangeTime: now,
-		Action:     SecurityNetworkAuthoritySsoOptional,
+		Action:     SecurityNetworkAuthoritySsoNotRequired,
 		Via:        securityNoticeVia(ctx),
 	})
 }

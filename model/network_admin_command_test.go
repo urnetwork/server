@@ -3,7 +3,7 @@
 package model
 
 // The Team routes `ur admin` runs by one-command admin tokens (TEAM-M6-08; §7.8's admin_token_use, D-TEAM-7), on
-// Postgres with MG1 and MG6: POST /network/idp, POST /network/domain-add|domain-verify|domain-remove, POST
+// Postgres with MG1 and MG6: POST /network/idp, POST /network/domain-add|domain-verify|domain-remove, GET /network/domains, POST
 // /network/audit-webhook and GET /network/admin-events. Each runs a token's command once, a replay answering the
 // first and running nothing; a refused caller spends no use; a token without the all scope runs nothing; no stored
 // answer holds a lasting credential; and no admin command carries an IdP's client secret.
@@ -11,6 +11,7 @@ package model
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/sidecar"
 )
 
 // A one-command admin token's session for the member memberSession names: the token's jti, scopes and a cmd of its
@@ -67,17 +69,15 @@ func testAdminEventCount(ctx context.Context, networkId server.Id, action string
 	return count
 }
 
-// POST /network/idp: an Owner's token adds a private_key_jwt IdP once; a client secret never rides in a command, at
-// the consent's body check or at the route, and its refusal spends nothing; an Admin's token is refused by the
-// Owner's route and spends nothing; a token without all adds nothing.
+// POST /network/idp: an Owner's token adds an IdP once; a client secret never rides in a command, at the consent's body
+// check or at the route, and its refusal spends nothing; an Admin's token is refused by the Owner's route and spends
+// nothing; a token without all adds nothing.
 func TestIdpByAdminTokenOnce(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		networkId, ownerSession := newTestIdpTeam(t, ctx)
-		previous := networkIdpPrivateKeyJwtAvailable
-		networkIdpPrivateKeyJwtAvailable = func() bool { return true }
-		defer func() { networkIdpPrivateKeyJwtAvailable = previous }()
 		defer Testing_SetNetworkIdpSecretKey(bytes.Repeat([]byte{7}, 32))()
+		testMakeIdpKey(t, ownerSession)
 		args := &CreateNetworkIdpArgs{Issuer: "https://idp.example", ClientId: "synthetic-client", ClientAuth: NetworkIdpClientAuthPrivateKeyJwt}
 		idpCount := func() int {
 			return testTeamCount(ctx, `SELECT COUNT(*) FROM network_idp WHERE network_id = $1`, networkId)
@@ -100,7 +100,7 @@ func TestIdpByAdminTokenOnce(t *testing.T) {
 		refused, err := CreateNetworkIdp(&CreateNetworkIdpArgs{
 			Issuer: "https://idp.example", ClientId: "synthetic-client", ClientAuth: NetworkIdpClientAuthClientSecret, ClientSecret: secret,
 		}, testAdminCommandSession(t, ctx, ownerSession, []string{"all"}, secretJti))
-		if err != nil || refused.Error == nil || refused.Error.Message != networkIdpAdminCommandSecretMessage {
+		if err != nil || refused.Error == nil || refused.Error.Message != networkIdpSecretNotAgreedMessage {
 			t.Fatalf("a client secret by an admin token: %v %+v", err, refused)
 		}
 		if _, found := testAdminTokenUseResult(ctx, secretJti); found {
@@ -126,6 +126,9 @@ func TestIdpByAdminTokenOnce(t *testing.T) {
 			`{"issuer":"https://idp.example","client_id":"c","client_auth":"client_secret","client_secret":"` + secret + `"}`,
 			`{"issuer":"https://idp.example","client_id":"c","client_auth":"client_secret"}`,
 			`{"issuer":"https://idp.example","client_id":"c","client_auth":"private_key_jwt","Client_Secret":"` + secret + `"}`,
+			`{"issuer":"https://idp.example","client_id":"c","client_auth":"client_secret","client_secret":"` + secret + `","client_secret_commitment":"` + strings.Repeat("0a", 32) + `"}`,
+			`{"issuer":"https://idp.example","client_id":"c","client_auth":"client_secret","client_secret_commitment":"` + secret + `"}`,
+			`{"issuer":"https://idp.example","client_id":"c","client_auth":"private_key_jwt","client_secret_commitment":"` + strings.Repeat("0a", 32) + `"}`,
 			`not json`,
 		} {
 			err := session.CheckAdminCommandBody("POST", "/network/idp", []byte(body))
@@ -136,6 +139,93 @@ func TestIdpByAdminTokenOnce(t *testing.T) {
 			}
 		}
 		connect.AssertEqual(t, session.CheckAdminCommandBody("POST", "/network/idp", []byte(`{"issuer":"https://idp.example","client_id":"c","client_auth":"private_key_jwt"}`)), nil)
+		connect.AssertEqual(t, session.CheckAdminCommandBody("POST", "/network/idp", []byte(`{"issuer":"https://idp.example","client_id":"c","client_auth":"client_secret","client_secret_commitment":"`+strings.Repeat("0a", 32)+`"}`)), nil)
+	})
+}
+
+// A client_secret IdP's command commits to its secret (decision 1451): the secret that comes beside it is taken only
+// where it is that one, once; anything else is refused in one text that names no secret, and neither adds an IdP nor
+// spends the token.
+func TestIdpByAdminTokenTakesTheSecretItCommitsTo(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		networkId, ownerSession := newTestIdpTeam(t, ctx)
+		defer Testing_SetNetworkIdpSecretKey(bytes.Repeat([]byte{7}, 32))()
+		newSecret := func(text string) *sidecar.AdminCommandSecret {
+			secret, err := sidecar.NewAdminCommandSecret(rand.Reader, []byte(text))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return secret
+		}
+		text := "synthetic-idp-secret-4f1e"
+		agreed, sameUnderAnotherSalt, another := newSecret(text), newSecret(text), newSecret("synthetic-idp-secret-0000")
+		args := func(change func(args *CreateNetworkIdpArgs)) *CreateNetworkIdpArgs {
+			args := &CreateNetworkIdpArgs{
+				Issuer: "https://idp.example", ClientId: "synthetic-client", ClientAuth: NetworkIdpClientAuthClientSecret,
+				ClientSecretCommitment: agreed.Commitment(), HeaderSecret: agreed.Header(),
+			}
+			change(args)
+			return args
+		}
+		idpCount := func() int {
+			return testTeamCount(ctx, `SELECT COUNT(*) FROM network_idp WHERE network_id = $1`, networkId)
+		}
+
+		jti := server.NewId().String()
+		for name, refusedArgs := range map[string]*CreateNetworkIdpArgs{
+			"another secret":           args(func(args *CreateNetworkIdpArgs) { args.HeaderSecret = another.Header() }),
+			"another salt":             args(func(args *CreateNetworkIdpArgs) { args.HeaderSecret = sameUnderAnotherSalt.Header() }),
+			"no secret":                args(func(args *CreateNetworkIdpArgs) { args.HeaderSecret = "" }),
+			"a malformed one":          args(func(args *CreateNetworkIdpArgs) { args.HeaderSecret = text }),
+			"no commitment":            args(func(args *CreateNetworkIdpArgs) { args.ClientSecretCommitment = "" }),
+			"the secret in the body":   args(func(args *CreateNetworkIdpArgs) { args.ClientSecret = text }),
+			"a commitment without use": args(func(args *CreateNetworkIdpArgs) { args.ClientAuth = NetworkIdpClientAuthPrivateKeyJwt }),
+		} {
+			result, err := CreateNetworkIdp(refusedArgs, testAdminCommandSession(t, ctx, ownerSession, []string{"all"}, jti))
+			if err != nil || result.IdpId != nil || result.Error == nil || result.Error.Message != networkIdpSecretNotAgreedMessage {
+				t.Errorf("%s: %v %+v", name, err, result)
+			}
+		}
+		// a signed-in session gives its secret in the body, and commits to none
+		if result, err := CreateNetworkIdp(args(func(args *CreateNetworkIdpArgs) { args.ClientSecret = text }), ownerSession); err != nil || result.IdpId != nil || result.Error == nil {
+			t.Errorf("a commitment by a signed-in session: %v %+v", err, result)
+		}
+		if result, err := CreateNetworkIdp(args(func(args *CreateNetworkIdpArgs) { args.ClientSecretCommitment = "" }), ownerSession); err != nil || result.IdpId != nil || result.Error == nil {
+			t.Errorf("a header's secret by a signed-in session: %v %+v", err, result)
+		}
+		connect.AssertEqual(t, idpCount(), 0)
+		if _, found := testAdminTokenUseResult(ctx, jti); found {
+			t.Fatal("a refused secret spent the token's use")
+		}
+
+		use := func(headerSecret string) (*CreateNetworkIdpResult, error) {
+			return CreateNetworkIdp(args(func(args *CreateNetworkIdpArgs) { args.HeaderSecret = headerSecret }), testAdminCommandSession(t, ctx, ownerSession, []string{"all"}, jti))
+		}
+		first, err := use(agreed.Header())
+		if err != nil || first.Error != nil || first.IdpId == nil {
+			t.Fatalf("the agreed secret: %v %+v", err, first)
+		}
+		idp := GetNetworkIdp(ctx, *first.IdpId)
+		if idp == nil {
+			t.Fatal("no IdP row")
+		}
+		opened, err := idp.ClientSecret()
+		if err != nil || opened != text {
+			t.Fatalf("the sealed secret is not the one that was agreed to: %v", err)
+		}
+		second, err := use(agreed.Header())
+		if err != nil || second.IdpId == nil || *second.IdpId != *first.IdpId {
+			t.Fatalf("the second use: %v %+v", err, second)
+		}
+		if other, err := use(another.Header()); err != nil || other.IdpId != nil || other.Error == nil {
+			t.Fatalf("the second use with another secret: %v %+v", err, other)
+		}
+		connect.AssertEqual(t, idpCount(), 1)
+		connect.AssertEqual(t, testAdminEventCount(ctx, networkId, AdminEventActionIdpAdd), 1)
+		if stored, _ := testAdminTokenUseResult(ctx, jti); bytes.Contains(stored, []byte(text)) || bytes.Contains(stored, []byte(agreed.Header())) {
+			t.Fatal("the use's kept answer holds the secret")
+		}
 	})
 }
 
@@ -218,6 +308,23 @@ func TestDomainRoutesByAdminTokenOnce(t *testing.T) {
 		connect.AssertEqual(t, testAdminEventCount(ctx, networkId, AdminEventActionDomainRemove), 1)
 		connect.AssertEqual(t, GetNetworkDomain(ctx, networkId, "corp.example") == nil, true)
 
+		// the list: one read, which a replay answers whatever moved since
+		listJti := server.NewId().String()
+		if listed, err := domains.list(token(listJti)); err != nil || len(listed.Domains) != 0 {
+			t.Fatalf("list %+v %v", listed, err)
+		}
+		if _, err := domains.add(&NetworkDomainArgs{Domain: "later.example"}, ownerSession); err != nil {
+			t.Fatal(err)
+		}
+		if replayed, err := domains.list(token(listJti)); err != nil || replayed.Domains == nil || len(replayed.Domains) != 0 {
+			t.Fatalf("a replayed list %+v %v", replayed, err)
+		}
+		if listed, err := domains.list(token(server.NewId().String())); err != nil || len(listed.Domains) != 1 || listed.Domains[0].TxtValue == "" {
+			t.Fatalf("the next list %+v %v", listed, err)
+		}
+		if _, err := domains.list(testAdminCommandSession(t, ctx, ownerSession, []string{"auth_keys"}, server.NewId().String())); err == nil {
+			t.Fatal("a token without all read the domains")
+		}
 		if _, err := domains.add(args, testAdminCommandSession(t, ctx, ownerSession, []string{"auth_keys"}, server.NewId().String())); err == nil {
 			t.Fatal("a token without all added a domain")
 		}

@@ -16,7 +16,6 @@ import (
 	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/apikey"
 )
 
 // https://www.rfc-editor.org/rfc/rfc6750
@@ -61,6 +60,8 @@ type AdminCommandUse struct {
 	Cmd string
 	// the token's scopes
 	Scopes []string
+	// when the person who allowed the command signed in, zero where the token doesn't say
+	SignInTime time.Time
 	// the token's exp
 	ExpireTime time.Time
 }
@@ -242,10 +243,13 @@ type ClientSession struct {
 	// holds the key, not a token, so no route may sign ByJwt back to it as one.
 	// Only authenticate sets it; a session built any other way never has it.
 	ApiKeyAuthenticated bool
-	// The id of the API key that authenticated the request, set with
-	// ApiKeyAuthenticated. It stays off ByJwt: only a credential that descends
-	// from the key through an auth code carries the key's id as a claim, and a
-	// client token this session mints must not end with the key.
+	// ApiKeyId is the API key the request signed in with: the key itself
+	// (ApiKeyAuthenticated), or an MCP token minted for an agent key by its OAuth
+	// client_credentials grant. An agent key's caps hold what the request opens
+	// and buys, and its usage counts them (model/agent_key_model.go). It stays
+	// off ByJwt: only a credential that descends from the key through an auth
+	// code carries the key's id as a claim, and a client token this session
+	// mints must not end with the key. nil otherwise.
 	ApiKeyId *server.Id
 	// The scopes of the API key that authenticated the request (§7.8), set with
 	// ApiKeyAuthenticated: nil for a legacy key, which keeps its creator's whole
@@ -646,9 +650,14 @@ func (self *ClientSession) authenticate(ctx context.Context, req *http.Request, 
 					return false, errors.New("Invalid API key.")
 				}
 
-				network := apikey.GetNetworkByApiKey(authStr, ctx)
+				network := lookupApiKey(authStr, ctx)
 				if network == nil {
 					return false, errors.New("Invalid API key.")
+				}
+				// an agent key signs in only on a route that takes one
+				// (agent_key_route.go)
+				if network.Agent && !AgentKeyRoute(req.Context()) {
+					return false, ErrAgentKeyRouteRefused
 				}
 				self.ByJwt = NewByJwt(
 					network.NetworkId,
@@ -660,7 +669,8 @@ func (self *ClientSession) authenticate(ctx context.Context, req *http.Request, 
 				// a team key acts as its creator's membership (TEAM-M6-02)
 				self.ByJwt.MemberId = network.MemberId
 				self.ApiKeyAuthenticated = true
-				self.ApiKeyId = &network.ApiKeyId
+				apiKeyId := network.ApiKeyId
+				self.ApiKeyId = &apiKeyId
 				self.ApiKeyScopes = network.Scopes
 				if glog.V(2) {
 					// the network by id only: a network's name is the person's

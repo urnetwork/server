@@ -176,15 +176,17 @@ func (self *testingProbeEligibilityPublication) assertPublished(t testing.TB) {
 	}
 }
 
-// A failing seven-day checkpoint must leave recovered providers immediately
-// claimable; waiting for the next location pass or task retry loses probe work.
-func TestUpdateReliabilitiesPublishesProbeEligibilityBeforeNetworkFailure(t *testing.T) {
+// Recovered providers are immediately claimable while the seven-day checkpoint
+// cannot commit; waiting for the next location pass or task retry loses probe work.
+func TestUpdateReliabilitiesPublishesProbeEligibilityWithoutTheNetworkCheckpoint(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		fixture := newTestingProbeEligibilityPublication(t)
 		defer fixture.clientSession.Cancel()
 		remove := fixture.installFailure(t, "client_reliability_running_window", "WHEN (NEW.lookback_index=1000)")
 		defer remove()
-		fixture.runFailure(t)
+		if _, err := UpdateReliabilities(&UpdateReliabilitiesArgs{MinTime: fixture.oldEnd}, fixture.clientSession); err != nil {
+			t.Fatal(err)
+		}
 		fixture.assertPublished(t)
 	})
 }

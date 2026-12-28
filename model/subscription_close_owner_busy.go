@@ -22,15 +22,19 @@ import (
 	"github.com/urnetwork/server"
 )
 
+// The contract and its escrows, both bound to its day (contract_id_day_bound.go).
+var forceCloseRowDeadlineOwnerSql = `SELECT contract.expiration_time, escrow.balance_id
+			FROM (SELECT contract_id, expiration_time FROM transfer_contract
+				WHERE contract_id=$1 AND ` + contractIdDaysBoundSql("contract_id") + ` AND outcome IS NULL OFFSET 0) AS contract
+			LEFT JOIN LATERAL (SELECT balance_id FROM transfer_escrow
+				WHERE contract_id=contract.contract_id AND ` + contractIdDaysBoundSql("contract_id") + `
+				ORDER BY balance_id LIMIT $2) AS escrow ON true`
+
 // The stored deadline and reservation grants of an open contract, read without
 // a transaction or lock. Found is false for a closed or missing contract.
 func readForceCloseDeadlineOwner(ctx context.Context, contractId server.Id) (found bool, expiration *time.Time, balanceIds []server.Id) {
 	server.Db(ctx, func(conn server.PgConn) {
-		rows, err := conn.Query(ctx, `SELECT contract.expiration_time, escrow.balance_id
-			FROM (SELECT contract_id, expiration_time FROM transfer_contract
-				WHERE contract_id=$1 AND outcome IS NULL OFFSET 0) AS contract
-			LEFT JOIN LATERAL (SELECT balance_id FROM transfer_escrow
-				WHERE contract_id=contract.contract_id ORDER BY balance_id LIMIT $2) AS escrow ON true`,
+		rows, err := conn.Query(ctx, renderContractIdDays(forceCloseRowDeadlineOwnerSql, contractId),
 			contractId, deadlineEscrowRowLimit+1)
 		server.WithPgResult(rows, err, func() {
 			for rows.Next() {
@@ -40,6 +44,32 @@ func readForceCloseDeadlineOwner(ctx context.Context, contractId server.Id) (fou
 				if balanceId != nil {
 					balanceIds = append(balanceIds, *balanceId)
 				}
+			}
+		})
+	}, server.OptNoRetry())
+	return
+}
+
+// Bound to the contract's day, as the read above.
+var forceCloseRowReservationSql = `SELECT contract.dispute, escrow.balance_id
+			FROM (SELECT contract_id, dispute FROM transfer_contract
+				WHERE contract_id=$1 AND ` + contractIdDaysBoundSql("contract_id") + ` AND outcome IS NULL OFFSET 0) AS contract
+			CROSS JOIN LATERAL (SELECT balance_id FROM transfer_escrow
+				WHERE contract_id=contract.contract_id AND ` + contractIdDaysBoundSql("contract_id") + `
+				ORDER BY balance_id LIMIT $2) AS escrow`
+
+// The balances an open contract reserved from, and whether it is in dispute,
+// read without a transaction or lock. No balances for a closed or missing
+// contract and for one without a reservation.
+func readForceCloseReservation(ctx context.Context, contractId server.Id) (disputed bool, balanceIds []server.Id) {
+	server.Db(ctx, func(conn server.PgConn) {
+		rows, err := conn.Query(ctx, renderContractIdDays(forceCloseRowReservationSql, contractId),
+			contractId, deadlineEscrowRowLimit+1)
+		server.WithPgResult(rows, err, func() {
+			for rows.Next() {
+				var balanceId server.Id
+				server.Raise(rows.Scan(&disputed, &balanceId))
+				balanceIds = append(balanceIds, balanceId)
 			}
 		})
 	}, server.OptNoRetry())

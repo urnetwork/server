@@ -458,7 +458,6 @@ func userStore5World(ctx context.Context, t testing.TB, binary string, configure
 	settings.T3.Sidecar.ApiOrigin = client.ApiUrl
 	settings.T3.Sidecar.AuthOrigin = client.AuthUrl
 	settings.T3.Sidecar.ServiceOriginFormat = "https://%s." + settings.T3.Domain
-	settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 	disk, endpoint := newHomeStorageFullFault(t, settings.T3.Net.MinioEndpoint)
 	settings.T3.Net.MinioEndpoint = endpoint
 	for _, each := range configure {

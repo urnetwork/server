@@ -23,6 +23,11 @@ package model
 // (CurrentWorkerConfigLogSequencer): api's user deletes nothing (§19.4's api
 // row as xops' policy-api.json.j2 renders it), so there each DELETE is
 // refused and the entries stay.
+//
+// Who starts late starts at a base then. Every program holds that base to the
+// log through the records of its config head, from the Genesis on (owner
+// decision 1174; sidecar's config_records_programs_test.go, and its
+// config_records_readers_test.go for the readers that open no head).
 
 import (
 	"context"

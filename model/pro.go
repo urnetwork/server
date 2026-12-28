@@ -87,6 +87,14 @@ type proValidatorGrantYaml struct {
 	Duration string `yaml:"duration"`
 }
 
+// hosted proxies on the free plan (hosted_proxy_plan.go)
+type proCommunityHostedProxiesYaml struct {
+	// RFC 3339; empty while hosted proxies have not become a part of Pro
+	LaunchTime string `yaml:"launch_time"`
+	// RFC 3339; empty while new networks have hosted proxies as older ones do
+	NewNetworksTime string `yaml:"new_networks_time"`
+}
+
 type proConfigYaml struct {
 	EnforceConcurrentClients bool                  `yaml:"enforce_concurrent_clients"`
 	EnforceFeatures          bool                  `yaml:"enforce_features"`
@@ -98,6 +106,8 @@ type proConfigYaml struct {
 	Seeker                   proSeekerYaml         `yaml:"seeker"`
 	DataCode                 proDataCodeYaml       `yaml:"data_code"`
 	ValidatorGrant           proValidatorGrantYaml `yaml:"validator_grant"`
+
+	CommunityHostedProxies proCommunityHostedProxiesYaml `yaml:"community_hosted_proxies"`
 }
 
 // ----- parsed forms -----
@@ -333,6 +343,19 @@ type ProConfig struct {
 	EnforceSessionCap bool
 	MaxSessions       int
 
+	// CommunityHostedProxiesLaunchTime is when hosted proxies become a part of
+	// Pro (pro.yml community_hosted_proxies.launch_time), in UTC. Zero, an
+	// absent key, leaves them on every plan. It does not depend on
+	// EnforceFeatures. Ask the rule of hosted_proxy_plan.go, not this.
+	CommunityHostedProxiesLaunchTime time.Time
+
+	// CommunityHostedProxiesNewNetworksTime is from when on a new network needs
+	// Pro for a hosted proxy, before the launch too (pro.yml
+	// community_hosted_proxies.new_networks_time), in UTC. Zero, an absent key,
+	// treats new networks as older ones. Ask the rule of hosted_proxy_plan.go,
+	// not this.
+	CommunityHostedProxiesNewNetworksTime time.Time
+
 	Free ProTier
 	Pro  ProTier
 
@@ -396,6 +419,40 @@ func mustParseDuration(s string) time.Duration {
 		panic(fmt.Errorf("pro.yml: invalid duration %q: %w", s, err))
 	}
 	return d
+}
+
+// The launch time of hosted proxies as a part of Pro, or zero for an absent
+// key.
+func parseCommunityHostedProxiesLaunchTime(y proCommunityHostedProxiesYaml) time.Time {
+	return parseCommunityHostedProxiesTime("launch_time", y.LaunchTime)
+}
+
+// From when on a new network needs Pro for a hosted proxy, or zero for an absent
+// key.
+func parseCommunityHostedProxiesNewNetworksTime(y proCommunityHostedProxiesYaml) time.Time {
+	return parseCommunityHostedProxiesTime("new_networks_time", y.NewNetworksTime)
+}
+
+// A time of pro.yml community_hosted_proxies, in UTC, or zero for an absent key.
+// A value that is not RFC 3339 is zero too, loudly: a typo must neither start
+// refusing people's proxies nor stop every service from booting.
+func parseCommunityHostedProxiesTime(key string, value string) time.Time {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return time.Time{}
+	}
+	t, err := time.Parse(time.RFC3339, value)
+	if err != nil {
+		glog.Errorf(
+			"[pro]pro.yml community_hosted_proxies.%s %q is not RFC 3339. "+
+				"Hosted proxies stay as if it were absent. err = %s\n",
+			key,
+			value,
+			err,
+		)
+		return time.Time{}
+	}
+	return t.UTC()
 }
 
 func parseProTier(y proTierYaml) ProTier {
@@ -474,6 +531,7 @@ func parseProPriceTiers(ys []proPriceTierYaml) []*ProPriceTier {
 
 var proConfig = sync.OnceValue(loadProConfig)
 
+// Parses pro.yml, or returns the inert spec where there is none.
 func loadProConfig() *ProConfig {
 	// OPTIONAL. An environment without pro.yml must not fail to boot — a partial deploy
 	// or an env that has not been updated should degrade to "nothing is enforced", not
@@ -529,6 +587,9 @@ func loadProConfig() *ProConfig {
 		DataCodeDuration:         mustParseDuration(y.DataCode.Duration),
 		DataCodeSkus:             skus,
 		ValidatorDataGrant:       parseValidatorDataGrant(y.ValidatorGrant),
+
+		CommunityHostedProxiesLaunchTime:      parseCommunityHostedProxiesLaunchTime(y.CommunityHostedProxies),
+		CommunityHostedProxiesNewNetworksTime: parseCommunityHostedProxiesNewNetworksTime(y.CommunityHostedProxies),
 	}
 	parseProSidecarConfig(resource.Bytes(), c)
 	return c
@@ -563,6 +624,28 @@ func Testing_SetEnforceFeatures(enforce bool) func() {
 	return func() { c.EnforceFeatures = prev }
 }
 
+// Testing_SetCommunityHostedProxiesLaunchTime sets when hosted proxies become a
+// part of Pro on the process's parsed config, returning a restore function. The
+// zero time is a pro.yml without the key. Same caveats as
+// Testing_SetEnforceConcurrentClients.
+func Testing_SetCommunityHostedProxiesLaunchTime(launchTime time.Time) func() {
+	c := Pro()
+	prev := c.CommunityHostedProxiesLaunchTime
+	c.CommunityHostedProxiesLaunchTime = launchTime
+	return func() { c.CommunityHostedProxiesLaunchTime = prev }
+}
+
+// Testing_SetCommunityHostedProxiesNewNetworksTime sets from when on a new
+// network needs Pro for a hosted proxy on the process's parsed config, returning
+// a restore function. The zero time is a pro.yml without the key. Same caveats as
+// Testing_SetEnforceConcurrentClients.
+func Testing_SetCommunityHostedProxiesNewNetworksTime(newNetworksTime time.Time) func() {
+	c := Pro()
+	prev := c.CommunityHostedProxiesNewNetworksTime
+	c.CommunityHostedProxiesNewNetworksTime = newNetworksTime
+	return func() { c.CommunityHostedProxiesNewNetworksTime = prev }
+}
+
 // Testing_SetProviderIntentShadowSampling makes every shadow slot decision
 // sampled (true) or none (false), returning a function that restores the
 // random sampler. Same caveats as Testing_SetEnforceConcurrentClients.
@@ -594,31 +677,41 @@ func Testing_SetConcurrentClientsLimit(free int, pro int) func() {
 // Testing_SetEnforceConcurrentClients (mutates the shared config; defer the
 // return). For tests that buy a sku whatever the environment's pro.yml prices.
 // The skus follow pro.yml's rules (normalizeDataCodeSku): one with no id and
-// no rails is the 1 TiB or 10 TiB pack of a pro.yml from before rails.
+// no rails is the 1 TiB or 10 TiB pack of a pro.yml from before rails. A pack
+// with no duration is not sold, so an environment that gives data none (no
+// pro.yml, or an inert one) gets testingDataCodeDuration with the skus.
 func Testing_SetSkuPrices(proMonthlyUsd float64, proData ByteCount, dataCodeSkus []ProDataCodeSku) func() {
 	c := Pro()
 	prevMonthlyUsd := c.Pro.PriceMonthlyUsd
 	prevData := c.Pro.Data
-	prevSkus := c.DataCodeSkus
 	c.Pro.PriceMonthlyUsd = proMonthlyUsd
 	c.Pro.Data = proData
-	c.DataCodeSkus = normalizeDataCodeSkus(dataCodeSkus)
+	restoreSkus := Testing_SetDataCodeSkus(dataCodeSkus...)
 	return func() {
 		c.Pro.PriceMonthlyUsd = prevMonthlyUsd
 		c.Pro.Data = prevData
-		c.DataCodeSkus = prevSkus
+		restoreSkus()
 	}
 }
 
+// The duration Testing_SetDataCodeSkus gives data in an environment that has
+// none.
+const testingDataCodeDuration = 365 * 24 * time.Hour
+
 // Testing_SetDataCodeSkus replaces only the data code skus, as pro.yml would
-// list them, returning a restore function. Same caveats as
-// Testing_SetSkuPrices.
+// list them, and sets a duration where there is none, returning a restore
+// function. Same caveats as Testing_SetSkuPrices.
 func Testing_SetDataCodeSkus(dataCodeSkus ...ProDataCodeSku) func() {
 	c := Pro()
 	prevSkus := c.DataCodeSkus
+	prevDuration := c.DataCodeDuration
 	c.DataCodeSkus = normalizeDataCodeSkus(dataCodeSkus)
+	if c.DataCodeDuration <= 0 {
+		c.DataCodeDuration = testingDataCodeDuration
+	}
 	return func() {
 		c.DataCodeSkus = prevSkus
+		c.DataCodeDuration = prevDuration
 	}
 }
 
@@ -892,11 +985,19 @@ func (c *ProConfig) FeatureAllowed(pro bool, feature string) bool {
 }
 
 // NetworkFeatureAllowed is FeatureAllowed for a network, resolving its Pro
-// entitlement. Services that only have a networkId (proxy, connect) use this.
+// entitlement and, for the features it has, its Embed allowance
+// (hosted_proxy_plan.go). Services that only have a networkId (proxy, connect) use this.
 func NetworkFeatureAllowed(ctx context.Context, networkId server.Id, feature string) bool {
 	if !Pro().EnforceFeatures {
 		// dark: skip the Pro lookup entirely
 		return true
 	}
-	return Pro().FeatureAllowed(IsPro(ctx, &networkId), feature)
+	if Pro().FeatureAllowed(IsPro(ctx, &networkId), feature) {
+		return true
+	}
+	if !embedIncludesProxyFeature(Pro(), feature, server.NowUtc()) {
+		return false
+	}
+	_, embed := networkClientLimitOverride(ctx, networkId)
+	return embed
 }

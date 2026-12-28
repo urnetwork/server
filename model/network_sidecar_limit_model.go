@@ -150,13 +150,17 @@ func NetworkSidecarLimitsInTx(ctx context.Context, tx server.PgTx, networkId ser
 
 // The network's tier and its limits, through tx when tx is not nil.
 func networkSidecarLimitsWithTier(ctx context.Context, tx server.PgTx, networkId server.Id) (NetworkTier, *ProSidecarLimits) {
-	var tier NetworkTier
+	var entitlement networkTierEntitlement
 	if tx != nil {
-		tier = NetworkTierOfInTx(ctx, tx, networkId)
+		entitlement = networkTierEntitlementOfWithQuery(ctx, tx, networkId)
 	} else {
-		tier = NetworkTierOf(ctx, networkId)
+		entitlement = networkTierEntitlementOf(ctx, networkId)
 	}
-	limits := Pro().TierFor(tier).Sidecar
+	tier := entitlement.tier
+	limits := Pro().tierForSeats(tier, entitlement.seatCount).Sidecar
+	if planLimitsLifted() {
+		limits = limits.lifted()
+	}
 	for limitKey, limitValue := range networkSidecarLimitSnapshotLocal.keyValues(ctx, tx, networkId) {
 		limits = limits.withLimit(limitKey, limitValue)
 	}
@@ -388,9 +392,10 @@ func (self *networkSidecarLimitSnapshot) keyValues(ctx context.Context, tx serve
 }
 
 // Reads the whole table and installs it, unless a load that began later has installed
-// already. Raises on a read failure, installing nothing.
+// already. Raises on a read failure, installing nothing. What it installs is fresh for a
+// ttl, so the read after a writer's reload starts no second one.
 func (self *networkSidecarLimitSnapshot) reload(ctx context.Context) {
-	startTime := time.Now()
+	loadTime := time.Now()
 	sequence := func() uint64 {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
@@ -438,8 +443,8 @@ func (self *networkSidecarLimitSnapshot) reload(ctx context.Context) {
 		self.installedSequence = sequence
 		// a writer's own load serves the ttl as a read's does, so the read after a write
 		// does not start a second load of the table it has just read
-		if self.attemptTime.Before(startTime) {
-			self.attemptTime = startTime
+		if self.attemptTime.Before(loadTime) {
+			self.attemptTime = loadTime
 		}
 	}
 }

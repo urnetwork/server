@@ -6,14 +6,17 @@
 package controller
 
 import (
+	"context"
 	"strings"
 	"testing"
 
 	"github.com/urnetwork/connect"
+	sidecarcontroller "github.com/urnetwork/sidecar/controller"
 	sidecarmodel "github.com/urnetwork/sidecar/model"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/session"
 )
 
 // The amount of a quantity of steps: $5 a step, 1 to 20 steps, nothing else.
@@ -45,6 +48,33 @@ func TestCryptoComputeTierNames(t *testing.T) {
 	}
 	for _, names := range [][2]string{{"", CryptoItemComputeCredits}, {model.SolanaPlanYearly, ""}, {"", StripeItemData1Tib}} {
 		connect.AssertEqual(t, cryptoNamesComputeTier(names[0], names[1]), false)
+	}
+}
+
+// A purchase past a limit is told the limit and the most that works now, on the steps and at most what an invoice buys;
+// with no room, the limit alone.
+func TestCryptoComputeLimitRefusalOffersWhatWorksNow(t *testing.T) {
+	ledger := sidecarmodel.DefaultComputeLedgerSettings()
+	usd := sidecarmodel.ComputeCreditNanoUsd
+	for name, c := range map[string]struct {
+		reason   sidecarcontroller.ComputeLimitReason
+		room     int64
+		code     string
+		offer    string
+		quantity int64
+	}{
+		"a day's room":    {sidecarcontroller.ComputeLimitDailyLoad, 43 * usd, CryptoComputeErrorCodeDailyLimit, "$40 works now", 8},
+		"past an invoice": {sidecarcontroller.ComputeLimitDailyLoad, 400 * usd, CryptoComputeErrorCodeDailyLimit, "$100 works now", 20},
+		"a full day":      {sidecarcontroller.ComputeLimitDailyLoad, 0, CryptoComputeErrorCodeDailyLimit, "", 0},
+		"the cap's room":  {sidecarcontroller.ComputeLimitBalanceCap, 5 * usd, CryptoComputeErrorCodeBalanceCap, "$5 works now", 1},
+		"under one step":  {sidecarcontroller.ComputeLimitBalanceCap, 4 * usd, CryptoComputeErrorCodeBalanceCap, "", 0},
+	} {
+		code, message, quantity := cryptoComputeLimitRefusal(ledger, &sidecarcontroller.ComputePurchaseAnswer{
+			Breaches: []*sidecarcontroller.ComputeLimitBreach{{Reason: c.reason, RoomNanoUsd: c.room}},
+		})
+		if code != c.code || quantity != c.quantity || strings.Contains(message, "works now") != (c.offer != "") || !strings.Contains(message, c.offer) {
+			t.Errorf("%s: %s %q %d", name, code, message, quantity)
+		}
 	}
 }
 
@@ -102,6 +132,44 @@ func TestCryptoComputeIntentRefusals(t *testing.T) {
 	result, err := CreateDataCryptoPaymentIntent(&CreateDataCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, ItemId: CryptoItemComputeCredits, NetworkName: "someone"}, clientSession)
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, result.Error != nil && result.Error.Code == PurchaseErrorCodeItemUnavailable, true)
+}
+
+// Where the network keeps its own storage, compute credit takes the person's own sign-in: a device's token and a key are
+// refused before anything is priced, and everything else sells as before.
+func TestCryptoComputeIntentTakesThePersonsSignInWhereTheNetworkKeepsItsStorage(t *testing.T) {
+	cryptoTestEnable(t, cryptoTestConfig(), map[string]*fakeCryptoWallet{model.CryptoAssetXmr: newFakeCryptoWallet(model.CryptoAssetXmr)})
+	cryptoTestResetLimiters()
+	t.Cleanup(cryptoTestResetLimiters)
+	deps, ownStorage := cryptoComputeDeps, cryptoComputeNetworkOwnStorage
+	cryptoComputeDeps = &ComputeStoreDeps{Active: func() bool { return false }}
+	t.Cleanup(func() { cryptoComputeDeps, cryptoComputeNetworkOwnStorage = deps, ownStorage })
+	cryptoTestHasAuthMethod(t, true)
+	keyId := server.NewId()
+	for name, edit := range map[string]func(clientSession *session.ClientSession){
+		"the person": nil,
+		"a device": func(clientSession *session.ClientSession) {
+			clientSession.ByJwt = clientSession.ByJwt.Client(server.NewId(), server.NewId())
+		},
+		"a key":           func(clientSession *session.ClientSession) { clientSession.ApiKeyAuthenticated = true },
+		"a key's sign-in": func(clientSession *session.ClientSession) { clientSession.ByJwt.ApiKeyId = &keyId },
+	} {
+		for _, own := range []bool{true, false} {
+			cryptoComputeNetworkOwnStorage = func(ctx context.Context, networkId server.Id) bool { return own }
+			clientSession := solanaTestPaymentSession(server.NewId())
+			if edit != nil {
+				edit(clientSession)
+			}
+			result, err := CreateCryptoPaymentIntent(&CreateCryptoPaymentIntentArgs{Asset: model.CryptoAssetXmr, ItemId: CryptoItemComputeCredits, Quantity: 5}, clientSession)
+			// past the refusal it is the ledger that this binary lacks
+			code := PurchaseErrorCodeItemUnavailable
+			if own && edit != nil {
+				code = PurchaseErrorCodeMayNotBuy
+			}
+			if err != nil || result == nil || result.Error == nil || result.Error.Code != code {
+				t.Errorf("%s, own storage %v: %+v, %v", name, own, result, err)
+			}
+		}
+	}
 }
 
 // One slot may never hand out an invoice of another quantity, even if it

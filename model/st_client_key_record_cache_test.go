@@ -3,6 +3,7 @@ package model
 import (
 	"bytes"
 	"crypto/sha256"
+	"fmt"
 	"reflect"
 	"sync"
 	"sync/atomic"
@@ -281,6 +282,68 @@ func TestStClientKeyRecordCacheStaysWithinItsByteBound(t *testing.T) {
 	}
 	if entryCount, _ := none.size(); entryCount != 0 || noneDecodeCount.Load() != 3 {
 		t.Fatalf("a cache without a bound kept %d entries and decoded %d times", entryCount, noneDecodeCount.Load())
+	}
+}
+
+// A service's bound keeps 20,000 records of a usual size, so a second read of
+// each is answered without a decode. The 32 MiB every process had before
+// 2026-12-22 kept about 9,000 of them, and a second round over more rows than
+// that found none (server CPUOPT21.md, do now 6).
+func TestResizeStClientKeyRecordCacheKeepsAServiceWorkingSet(t *testing.T) {
+	const recordCount = 20000
+	registrationHash := bytes.Repeat([]byte{1}, 32)
+	registrationBytes := bytes.Repeat([]byte{2}, 1228)
+	// a decode of the usual size, whose cost is its count
+	decodeCount := 0
+	cache := newStClientKeyRecordCache(defaultStClientKeyRecordCacheSettings(), func(registrationHash []byte, evidenceBytes []byte, evidenceHash string) (StClientKeyHistoryRecord, error) {
+		decodeCount += 1
+		return StClientKeyHistoryRecord{
+			RegistrationBytes: registrationBytes,
+			EvidenceHash:      evidenceHash,
+			EvidenceBytes:     evidenceBytes,
+		}, nil
+	})
+	previous := stClientKeyRecords
+	stClientKeyRecords = cache
+	t.Cleanup(func() {
+		stClientKeyRecords = previous
+	})
+	// the records of the second round that had to be decoded again
+	secondRoundDecodes := func() int {
+		for round := range 2 {
+			if round == 1 {
+				decodeCount = 0
+			}
+			for i := range recordCount {
+				evidenceBytes := bytes.Repeat([]byte{byte(i), byte(i >> 8)}, 921)
+				if _, err := cache.decodeRecord(registrationHash, evidenceBytes, fmt.Sprintf("%064x", i)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		return decodeCount
+	}
+
+	if decodes := secondRoundDecodes(); decodes != recordCount {
+		t.Fatalf("the default bound decoded %d of %d records again, want all", decodes, recordCount)
+	}
+
+	ResizeStClientKeyRecordCache(ServiceStClientKeyRecordCacheMaxByteCount)
+	if decodes := secondRoundDecodes(); decodes != 0 {
+		t.Fatalf("a service's bound decoded %d of %d records again", decodes, recordCount)
+	}
+	if entryCount, byteCount := cache.size(); entryCount != recordCount || ServiceStClientKeyRecordCacheMaxByteCount < byteCount {
+		t.Fatalf("a service's bound holds %d records, %d bytes", entryCount, byteCount)
+	}
+
+	// a lower bound holds at once, and none remembers nothing
+	ResizeStClientKeyRecordCache(1024 * 1024)
+	if entryCount, byteCount := cache.size(); entryCount == 0 || 1024*1024 < byteCount {
+		t.Fatalf("a bound of 1 MiB holds %d records, %d bytes", entryCount, byteCount)
+	}
+	ResizeStClientKeyRecordCache(0)
+	if entryCount, byteCount := cache.size(); entryCount != 0 || byteCount != 0 {
+		t.Fatalf("no bound holds %d records, %d bytes", entryCount, byteCount)
 	}
 }
 

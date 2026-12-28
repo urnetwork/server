@@ -240,7 +240,7 @@ func NewConfigLogTeamHint(settings *ConfigLogHintSettings) func(ctx context.Cont
 // api's sequencer settings: the defaults, with the read cache's script, the
 // append limits and the team hints on server's Redis, the config_admissions
 // cap with the grant activation limits (tls_endpoints, quota_grant_limit_model.go)
-// and §7.10's effects task, a recovery window's activation task with the
+// and §7.10's effects task with the removals it owes, a recovery window's activation task with the
 // same cap on what it admits, and a restore's resumed marker in {acl_}r
 // (config_log_reseed_redis.go). What api's process builds
 // its sequencer with when it installs one (SetConfigLogSequencer): every one
@@ -250,11 +250,14 @@ func NewApiConfigLogSettings() *ConfigLogSettings {
 	settings := DefaultConfigLogSettings()
 	settings.EntryCache = NewConfigLogRedisEntryCache(nil)
 	settings.Limiter = NewConfigLogRedisLimiter(nil)
+	settings.ClaimHosted = ClaimNetworkLogHosted
 	settings.Hint = NewConfigLogTeamHint(nil)
 	settings.AdmissionCap = CheckConfigAppendLimits
 	settings.Effects = ScheduleConfigLogEffects
+	settings.OweRemoval = OweNetworkLogRemoval
 	settings.Activation = ScheduleConfigLogActivation
 	settings.ActivationCap = CheckConfigActivationCap
+	settings.SuspendedSignatures = checkConfigSuspendedSignatures
 	settings.BaseLanded = NewConfigReseedBaseLanded(nil)
 	settings.ResumeDue = NewConfigReseedResumeDue(nil)
 	return settings

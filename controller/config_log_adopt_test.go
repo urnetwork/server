@@ -12,6 +12,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -23,10 +24,60 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
+// api takes a local log over for a compute plan's network and a Team's alone: a network that keeps its own storage,
+// Community's or Pro's without a compute plan, is answered local_store before its log is read.
+func TestNetworkConfigAdoptOnEveryPlan(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		installTestConfigLogSequencer(t, sidecartest.NewFakeClock(sidecartest.DefaultClockStart()))
+		start := server.NowUtc().Add(-time.Hour)
+		for _, plan := range []struct {
+			name    string
+			pro     bool
+			compute bool
+			team    bool
+		}{
+			{name: "Community"},
+			{name: "Pro", pro: true},
+			{name: "a compute plan", pro: true, compute: true},
+			{name: "Team", pro: true, team: true},
+		} {
+			clientSession, _ := newSidecarBindTestClient(t, ctx, "adopt-"+strings.ReplaceAll(server.NewId().String()[24:], "-", ""))
+			networkId := clientSession.ByJwt.NetworkId
+			if plan.pro {
+				model.AddTransferBalance(ctx, &model.TransferBalance{
+					NetworkId:             networkId,
+					StartTime:             start,
+					EndTime:               start.AddDate(0, 1, 0),
+					StartBalanceByteCount: 1024,
+					BalanceByteCount:      1024,
+					Pro:                   true,
+				})
+			}
+			if plan.compute {
+				model.Testing_SetNetworkComputePlan(ctx, networkId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, start)
+			}
+			if plan.team {
+				server.Tx(ctx, func(tx server.PgTx) {
+					server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET tier = 'team' WHERE network_id = $1`, networkId))
+				})
+			}
+			// a log nothing can take: where api would take one, it is refused for its own faults
+			_, err := NetworkConfigAdopt(&NetworkConfigAdoptArgs{Genesis: []byte("no genesis"), Entries: [][]byte{[]byte("no entry")}}, clientSession)
+			if err == nil {
+				t.Fatalf("%s: a log of no entries was taken", plan.name)
+			}
+			if _, code := configLogRefusal(err); (code == model.ConfigLogCodeLocalStore) != (!plan.compute && !plan.team) {
+				t.Errorf("%s: %v", plan.name, err)
+			}
+		}
+	})
+}
+
 func TestConfigLogLocalStoreAndAdopt(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
 		clientSession, userId := newSidecarBindTestClient(t, ctx, "config-log-local")
 		networkId := clientSession.ByJwt.NetworkId
 		keys := newSidecarBindTestKeys(t)
@@ -53,7 +104,11 @@ func TestConfigLogLocalStoreAndAdopt(t *testing.T) {
 			t.Fatal(err)
 		}
 		adopt := &NetworkConfigAdoptArgs{Genesis: projection.SignedGenesis, Entries: projection.Entries, Rows: projection.Rows, ConfigPushes: world.ConfigPushes(0, 1)}
-		installTestConfigLogSequencer(t, world.Clock())
+		// with api's marks that a log is here: before a first base is written, and beside the head an adoption ends with
+		settings := model.DefaultConfigLogSettings()
+		settings.Clock = world.Clock()
+		settings.ClaimHosted = model.ClaimNetworkLogHosted
+		installTestConfigLogSequencerWith(t, settings, model.AdvanceNetworkAclHead)
 
 		requireLocalStore := func(what string, err error) {
 			t.Helper()
@@ -78,6 +133,9 @@ func TestConfigLogLocalStoreAndAdopt(t *testing.T) {
 		if _, err := model.AdvanceNetworkAclHead(ctx, networkId, 1, chain[:], false); err != nil {
 			t.Fatal(err)
 		}
+		server.Tx(ctx, func(tx server.PgTx) {
+			model.Testing_SetNetworkLogMovedInTx(ctx, tx, networkId, server.NowUtc())
+		})
 		_, err = NetworkConfigProjection(&NetworkConfigProjectionArgs{}, clientSession)
 		if status, code := configLogRefusal(err); code == model.ConfigLogCodeLocalStore {
 			t.Errorf("a read in a grace: %d %s", status, code)
@@ -86,9 +144,10 @@ func TestConfigLogLocalStoreAndAdopt(t *testing.T) {
 		requireLocalStore("a statement in a grace", err)
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_acl_head WHERE network_id = $1`, networkId))
+			server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_log_hosted WHERE network_id = $1`, networkId))
 		})
 
-		// upgraded: the sidecar enrolled while Community, so base 1 waits for the adoption
+		// upgraded to a compute plan: the sidecar enrolled while Community, so base 1 waits for the adoption
 		now := server.NowUtc()
 		model.AddTransferBalance(ctx, &model.TransferBalance{
 			NetworkId:             networkId,
@@ -98,6 +157,7 @@ func TestConfigLogLocalStoreAndAdopt(t *testing.T) {
 			BalanceByteCount:      1024,
 			Pro:                   true,
 		})
+		model.Testing_SetNetworkComputePlan(ctx, networkId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, now)
 		model.UpdateProNetwork(ctx, networkId)
 		_, err = NetworkConfigAdopt(adopt, clientSession)
 		requireLocalStore("the adoption of a Pro network whose store is its own devices'", err)

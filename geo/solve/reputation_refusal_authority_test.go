@@ -164,7 +164,10 @@ func TestReputationTargetRefusalGeometricEvidenceStillExcludes(t *testing.T) {
 	inconsistentId := nodes[0].Id
 	for k := range terms {
 		if terms[k].Source == inconsistentId {
-			terms[k].RttMs += 100 / settings.KmPerMs
+			// 100 km shorter than the geometry allows: a bound the
+			// geometry breaks, where a longer round trip would only be
+			// slack (or access delay) to the default upper-bound loss
+			terms[k].RttMs -= 100 / settings.KmPerMs
 		}
 	}
 	problem, scores := scoredProblem(nodes, terms, nil, settings)

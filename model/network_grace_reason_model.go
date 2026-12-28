@@ -71,7 +71,7 @@ func NetworkGraceReasonForClient(ctx context.Context, networkId server.Id, grace
 }
 
 // Whether the person whose own device clientId is holds permission in the network: the one person of a personal
-// network, its Owner, or a Team's member by the role network_member keeps. False for a tagged or ephemeral client, one
+// network, its Owner, or a Team's member by the role and the own roles' rights that network_member keeps. False for a tagged or ephemeral client, one
 // bound to no active sidecar, a member pending or past its sign-in deadline, and where anything does not read.
 func clientPersonPermits(ctx context.Context, networkId server.Id, clientId server.Id, permission RolePermission) (permits bool) {
 	if !server.SidecarMg1Linked() {
@@ -99,14 +99,14 @@ func clientPersonPermits(ctx context.Context, networkId server.Id, clientId serv
 					return
 				}
 				server.Raise(err)
-				permits = ownerUserId != nil && *ownerUserId == caller.ownerUserId && NetworkMemberRoleOwner.Permits(permission)
+				permits = ownerUserId != nil && *ownerUserId == caller.ownerUserId && NetworkMemberRoleOwner.BuiltInPermits(permission)
 				return
 			}
-			var role string
+			access := NetworkMemberAccess{}
 			err := conn.QueryRow(
 				ctx,
 				`
-					SELECT role FROM network_member
+					SELECT role, rights FROM network_member
 					WHERE network_id = $1 AND user_id = $2 AND member_id = $3 AND NOT pending
 						AND (reauth_deadline IS NULL OR reauth_deadline > $4)
 				`,
@@ -114,12 +114,12 @@ func clientPersonPermits(ctx context.Context, networkId server.Id, clientId serv
 				caller.ownerUserId,
 				caller.memberId,
 				server.NowUtc(),
-			).Scan(&role)
+			).Scan(&access.Role, &access.Rights)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return
 			}
 			server.Raise(err)
-			permits = NetworkMemberRole(role).Permits(permission)
+			permits = access.Permits(permission)
 		})
 	}, func(err error) {
 		permits = false

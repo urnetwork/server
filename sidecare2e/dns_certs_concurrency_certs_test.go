@@ -192,7 +192,7 @@ func startDnsCertsOnWorld(t testing.TB, settings *dnsCertsSettings, world *World
 	if self.Keys, err = newDnsCertsZoneKeys(ctx, world, settings.Dns); err != nil {
 		t.Fatal(err)
 	}
-	if self.Resolver, err = startDnsCertsResolver(world, self.Keys.root, settings.ResolverRetryTimeout, settings.Dns); err != nil {
+	if self.Resolver, err = startDnsCertsResolver(world, self.Keys.root, settings.ResolverRetryTimeout, settings.Dns, settings.OutsideDns); err != nil {
 		t.Fatal(err)
 	}
 	world.T3().OnClose(self.Resolver.Close)
@@ -213,6 +213,7 @@ func startDnsCertsOnWorld(t testing.TB, settings *dnsCertsSettings, world *World
 	pebbleSettings := sidecartest.DefaultPebbleSettings()
 	pebbleSettings.NonceRejectPercent = settings.PebbleNonceRejectPercent
 	pebbleSettings.DnsAddress = self.Resolver.TcpAddress()
+	pebbleSettings.TlsAlpnPort = settings.PebbleTlsAlpnPort
 	self.Pebble = sidecartest.StartPebble(t, pebbleSettings)
 	self.WorkerAcme, self.workerAcmeHttp = newDnsCertsAcmeRecorder("the certs worker", self.Pebble.HttpClient, settings.DiagnosticKeepCount)
 	self.DesktopAcme, self.desktopAcmeHttp = newDnsCertsAcmeRecorder("the ordering desktops", self.Pebble.HttpClient, settings.DiagnosticKeepCount)
@@ -477,6 +478,8 @@ type dnsCertsResolver struct {
 	retryTimeout time.Duration
 	tcp          *dns.Server
 	udp          *dns.Server
+	// who answers for a name outside root, nil for nobody
+	outside func(ctx context.Context, name string, qtype uint16) *dns.Msg
 
 	stateLock sync.Mutex
 	// a custom host's _acme-challenge owner, or a weak-mode custom host, canonical, to the target its CNAME names
@@ -486,8 +489,9 @@ type dnsCertsResolver struct {
 }
 
 // A resolver for root, answered from world's dns edge, asking it again within retryTimeout while it does not answer.
-func startDnsCertsResolver(world *World, root string, retryTimeout time.Duration, settings *WorldDnsSettings) (*dnsCertsResolver, error) {
-	self := &dnsCertsResolver{world: world, root: root, settings: settings, retryTimeout: retryTimeout, delegations: map[string]string{}, asked: map[string]int{}}
+// outside answers every other name, NXDOMAIN where it is nil or has no answer.
+func startDnsCertsResolver(world *World, root string, retryTimeout time.Duration, settings *WorldDnsSettings, outside func(ctx context.Context, name string, qtype uint16) *dns.Msg) (*dnsCertsResolver, error) {
+	self := &dnsCertsResolver{world: world, root: root, settings: settings, retryTimeout: retryTimeout, outside: outside, delegations: map[string]string{}, asked: map[string]int{}}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
@@ -618,7 +622,10 @@ func (self *dnsCertsResolver) serve(writer dns.ResponseWriter, request *dns.Msg)
 		var err error
 		if asked == self.root || strings.HasSuffix(asked, "."+self.root) {
 			answer, err = self.forward(ctx, asked, question.Qtype)
-		} else if answer, err = self.atHost(ctx, asked, question.Qtype); err == nil && answer == nil {
+		} else if answer, err = self.atHost(ctx, asked, question.Qtype); err == nil && answer == nil && self.outside != nil {
+			answer = self.outside(ctx, asked, question.Qtype)
+		}
+		if err == nil && answer == nil {
 			reply.Rcode = dns.RcodeNameError
 			continue
 		}
@@ -750,6 +757,13 @@ func (self *dnsCertsWorkerBlock) Start() error {
 	certsYaml := self.stack.certsYaml
 	accountFile := self.accountFile
 	credentialFile := self.credentialFile
+	caaResolver, installSettings := settings.CaaResolver, work.DefaultTlsCertChainsInstallSettings()
+	if caaResolver == nil {
+		caaResolver = dnsCertsNoCaaResolver{}
+	}
+	if settings.Caa != nil {
+		installSettings.Caa = settings.Caa
+	}
 	install := work.NewTlsCertChainsInstall(&work.TlsCertChainsInstallDeps{
 		SwitchOn: func() bool { return true },
 		ReadConfigFile: func(name string) ([]byte, error) {
@@ -769,8 +783,8 @@ func (self *dnsCertsWorkerBlock) Start() error {
 		},
 		DnsTransport:   self.stack.Dns,
 		AcmeHttpClient: self.stack.workerAcmeHttp,
-		CaaResolver:    dnsCertsNoCaaResolver{},
-	}, nil)
+		CaaResolver:    caaResolver,
+	}, installSettings)
 	logged := []string{}
 	var loggedLock sync.Mutex
 	install.Testing_SetLog(func(format string, arguments ...any) {
@@ -798,6 +812,9 @@ func (self *dnsCertsWorkerBlock) Start() error {
 		task.NewTaskTargetWithPost(work.TlsCustomSweep, work.TlsCustomSweepPost),
 		task.NewTaskTargetWithPost(controller.TlsCustomChallengeWork, controller.TlsCustomChallengeWorkPost),
 	)
+	if settings.CaaResolver != nil {
+		worker.AddTargets(task.NewTaskTargetWithPost(work.TlsCaaChecks, work.TlsCaaChecksPost))
+	}
 	run := &dnsCertsWorkerRun{ctx: ctx, cancel: cancel, install: install, worker: worker}
 	first := func() bool {
 		self.stateLock.Lock()
@@ -815,6 +832,9 @@ func (self *dnsCertsWorkerBlock) Start() error {
 				work.ScheduleTlsCertRenewals(clientSession, tx)
 				work.ScheduleTlsCertRevocations(clientSession, tx)
 				work.ScheduleTlsCustomSweep(clientSession, tx)
+				if settings.CaaResolver != nil {
+					work.ScheduleTlsCaaChecks(clientSession, tx)
+				}
 			})
 		}, func(err error) {
 			scheduleErr = err

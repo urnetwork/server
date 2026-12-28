@@ -26,6 +26,14 @@ package model
 //	            and owes their rev/ objects; then §7.10's chain on the sidecar,
 //	            its identity revoked (model.SetSidecarIdentityRevoked's step)
 //	            and its own rev/ object
+//	            the sign-in of a device that a person removed: its app's own
+//	            client and its session, on the rule of a signed removal at
+//	            api (network_client_remove_sign_in.go), and only for an entry
+//	            that was appended here and whose effects are owed
+//	            (network_log_removal.go): one that a restart or a base
+//	            brings back, or that came with a log from another store,
+//	            signs nobody out, and after a restore only one from after
+//	            the backup does
 //	            a member whose row the entry removed: §7.10's chain on the
 //	            member, its rev/ object, and its network_member row, where a
 //	            team has one, with every auth key the membership's user made in
@@ -39,8 +47,12 @@ package model
 //	            denied has no row left, and a later membership of the same
 //	            person, under its own member_id, keeps its keys
 //	            a member whose role the entry set (an AdminSet, a MemberAdmit,
-//	            or a completed proposal of either): network_member's role,
-//	            mirrored from the log (TEAM-M6-03)
+//	            or a completed proposal of either), or whose rights by the
+//	            team's own roles it changed (a RoleRights, or an entry that
+//	            empties a row, such as a compromised signer's revocation):
+//	            network_member's role and rights, mirrored together from the log
+//	            (TEAM-M6-03), and pending no longer where the role was set
+//	            (§7.6)
 //	            a subject a Suspend that took effect at the entry names, a
 //	            sidecar or a client (§8.6's one switch): its rev/ object, so
 //	            its 15-minute tokens end at once (§7.8), and its open
@@ -48,11 +60,14 @@ package model
 //	            a sidecar the entry parked (a compromise revocation's cascade,
 //	            a leaked bundle's DelegationRevoke) or revoked: its open
 //	            contracts closed
-//	            a new Delegation, or a change of the AdminSet's roles or
-//	            threshold: the network authority notice to Owners and Admins
+//	            a new Delegation, a change of the AdminSet's roles or threshold,
+//	            or of anybody's rights: the network authority notice to Owners
+//	            and Admins
 //	            (security_notice_authority.go, §7.8); a forwarding
 //	            Delegation is no new way to admit devices or sign people in,
 //	            so it owes none (QD-647)
+//	            an Owner's own recovery that started in a team: the recovery
+//	            code notice to that Owner (security_notice_recovery_code.go)
 //	          and one admin event naming the entry (§7.11), beside the
 //	          auth_key.revoke and api_key.delete events of the keys a removal
 //	          ended, and one more for each suspended subject it does not
@@ -71,6 +86,8 @@ package model
 //	          the tip, the member a SponsorSet named or its admitting member,
 //	          or NULL once that member is gone and autogroup:admin stands in
 //	          (§7.7, owner decision 83)
+//	joins     each run drops the joins of invited devices the tip admits
+//	          (network_invite_join_model.go), with no admin event
 //	windows   each run schedules the activation task (config_log_tick.go) of
 //	          every open proposal a recovery window holds that an entry it
 //	          walks signed, a process's first run for a network that of every
@@ -99,10 +116,12 @@ package model
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/glog"
@@ -127,6 +146,9 @@ type ConfigLogEffectsSettings struct {
 	RetryDelay time.Duration
 	// The most entries one run walks; the next run starts at once after them.
 	EntryMaxCount int
+	// In a restore's walk alone, the backup's snapshot time (ReapplyRemovalEffects): an entry from then on is new to
+	// the restored rows, whatever they say is owed (network_log_removal.go). Zero anywhere else.
+	RestoredSince time.Time
 	// How long after an entry's effects its subjects' contracts are closed a
 	// second time: 10 s, past the 5 s between two reads of the heads at a
 	// contract gate (sidecar.AclContractGateSettings.HeadsInterval) and the
@@ -179,16 +201,37 @@ type configLogEntryEffect struct {
 	contractSubjectIds []server.Id
 	// members whose rows the entry removed
 	removedMemberIds []server.Id
-	// members whose role the entry set, with the role
-	memberRoles map[server.Id]bridge.MemberRole
+	// members whose role or rights the entry set, with both as they are then
+	memberAccesses map[server.Id]configMemberAccess
 	// whether the tip's sponsors may have moved, a SponsorSet's or a removed
 	// member's agents'
 	sponsorsMoved bool
 	// the AdminSet's roles or threshold changed
 	adminSetChanged bool
+	// what the team's own roles give somebody changed, or what one gave a
+	// member the entry removed
+	rightsChanged bool
 	// how many Delegations the entry declared that owe the notice: every
 	// one but a forwarding Delegation (QD-647)
 	delegationCount int
+	// the Owner's own recovery that the entry started, nil for none
+	ownerRecovery *configLogOwnerRecovery
+	// the devices whose sign-ins end with the entry, those that the log admits with it, whose own stay, and what the
+	// entry is owed as where it was appended here (network_client_remove_sign_in.go, network_log_removal.go)
+	signedOutSidecarIds []server.Id
+	admittedSidecarIds  []server.Id
+	owed                []byte
+	// the rows were restored from a backup made before the entry, so it is new to them though nothing says that it is owed
+	sinceBackup bool
+}
+
+// A member's role and rights as the log leaves them.
+type configMemberAccess struct {
+	role   bridge.MemberRole
+	rights sidecar.MemberRights
+	// the entry gave the member their role: a new member's, or another one. A
+	// change of rights alone lets nobody in who waits
+	roleSet bool
 }
 
 // A Suspend's subject: a sidecar, or a client no sidecar row names.
@@ -207,8 +250,9 @@ func (self configLogSuspendedSubject) eventTarget() (targetKind string, targetId
 
 // Whether the entry does anything here.
 func (self *configLogEntryEffect) empty() bool {
-	return len(self.revokedSidecarIds) == 0 && len(self.removedMemberIds) == 0 && len(self.memberRoles) == 0 && !self.sponsorsMoved &&
-		!self.adminSetChanged && self.delegationCount == 0 && len(self.parkedSidecarIds) == 0 && len(self.suspendedSubjects) == 0
+	return len(self.revokedSidecarIds) == 0 && len(self.removedMemberIds) == 0 && len(self.memberAccesses) == 0 && !self.sponsorsMoved &&
+		!self.adminSetChanged && !self.rightsChanged && self.delegationCount == 0 && self.ownerRecovery == nil && len(self.parkedSidecarIds) == 0 && len(self.suspendedSubjects) == 0 &&
+		len(self.signedOutSidecarIds) == 0
 }
 
 // Sets whose open contracts the entry ends: its subjects the tip still holds out
@@ -263,12 +307,15 @@ func configLogEffectRequestId(networkId server.Id, n uint64, chain [sha256.Size]
 }
 
 // The statement types whose landing can carry an effect here: a removal, a
-// Suspend, a park, a role, a sponsor, or a proposal that completes one.
+// Suspend, a park, a role, an own role's rights, a sponsor, or a proposal that
+// completes one.
 var configLogEffectTypes = map[bridge.SignedType]bool{
 	bridge.SignedType_SIGNED_SIDECAR_REVOKE:     true,
 	bridge.SignedType_SIGNED_MEMBER_REVOKE:      true,
 	bridge.SignedType_SIGNED_ADMIN_SET:          true,
 	bridge.SignedType_SIGNED_MEMBER_ADMIT:       true,
+	bridge.SignedType_SIGNED_ROLE_RIGHTS:        true,
+	bridge.SignedType_SIGNED_ROLE_LEAVE:         true,
 	bridge.SignedType_SIGNED_SPONSOR_SET:        true,
 	bridge.SignedType_SIGNED_DELEGATION:         true,
 	bridge.SignedType_SIGNED_DELEGATION_REVOKE:  true,
@@ -411,6 +458,7 @@ func (self *ConfigLogSequencer) entryEffect(ctx context.Context, networkId serve
 			// a reap deactivated the clients already; the rest follows it
 			effect.reason = sidecar.RevocationReasonDeactivated
 		}
+		effect.owed, _ = configLogOwedTick(tick)
 		// an activation's statement takes effect at the tick (§7.9's
 		// Recovery), a removal or a role as its own entry would carry it,
 		// read from the states around the tick like any other; api's own
@@ -431,6 +479,9 @@ func (self *ConfigLogSequencer) entryEffect(ctx context.Context, networkId serve
 	}
 	if !verdict.Accepted() {
 		return nil, nil
+	}
+	if entry.GetKind() == bridge.AuthEntryKindStatement {
+		effect.owed, _ = configLogOwedStatement(verdict)
 	}
 	chain, err := bridge.AuthChainDigest(entry.GetN(), entry.GetPrevChain(), entry.GetKind(), entry.GetTimeMs(), entry.GetBody())
 	if err != nil {
@@ -481,7 +532,7 @@ func (self *ConfigLogSequencer) entryEffect(ctx context.Context, networkId serve
 			}
 		}
 	}
-	effect.memberRoles = map[server.Id]bridge.MemberRole{}
+	effect.memberAccesses = map[server.Id]configMemberAccess{}
 	adminSetRole := func(role bridge.MemberRole) bool {
 		memberRole, ok := NetworkMemberRoleOfBridge(role)
 		return ok && memberRole.AdminSet()
@@ -493,17 +544,27 @@ func (self *ConfigLogSequencer) entryEffect(ctx context.Context, networkId serve
 			if adminSetRole(before.Member(memberId).GetRole()) {
 				effect.adminSetChanged = true
 			}
+			if before.GivenRights(memberId) != 0 {
+				effect.rightsChanged = true
+			}
 		}
 	}
 	for _, memberId := range after.MemberIds() {
 		role := after.Member(memberId).GetRole()
 		previous := before.Member(memberId)
 		if previous == nil || previous.GetRole() != role {
-			effect.memberRoles[server.Id(memberId)] = role
+			effect.memberAccesses[server.Id(memberId)] = configMemberAccess{role: role, rights: after.GivenRights(memberId), roleSet: true}
 			if adminSetRole(role) || previous != nil && adminSetRole(previous.GetRole()) {
 				effect.adminSetChanged = true
 			}
 		}
+	}
+	// a right can go or come while the role stays, so it is asked for by itself
+	for _, memberId := range sidecar.ConfigRightsChanged(before, after) {
+		effect.rightsChanged = true
+		access := effect.memberAccesses[server.Id(memberId)]
+		access.role, access.rights = after.Member(memberId).GetRole(), after.GivenRights(memberId)
+		effect.memberAccesses[server.Id(memberId)] = access
 	}
 	switch verdict.SignedType {
 	case bridge.SignedType_SIGNED_SPONSOR_SET:
@@ -525,10 +586,53 @@ func (self *ConfigLogSequencer) entryEffect(ctx context.Context, networkId serve
 			effect.delegationCount += 1
 		}
 	}
+	effect.signedOutSidecarIds, effect.admittedSidecarIds = configLogSignIns(before, after, entry.GetN(), effect.removedMemberIds)
+	effect.ownerRecovery = configLogOwnerRecoveryStarted(before, after, log.State(), self.recoveryWindow(), self.now())
 	if effect.empty() {
 		return nil, nil
 	}
 	return effect, nil
+}
+
+// The devices whose sign-ins end with the entry at n, between before and after: one that it removed as lost or as used
+// by somebody else, one that was removed before and is now said to have been used so, and those of a member that it
+// removed. And the devices of people that after admits, whose own sign-ins stay, none where somebody may have used one
+// (network_client_remove_sign_in.go).
+func configLogSignIns(before *sidecar.ConfigState, after *sidecar.ConfigState, n uint64, removedMemberIds []server.Id) (signedOutSidecarIds []server.Id, admittedSidecarIds []server.Id) {
+	compromised := false
+	for _, sidecarId := range after.SidecarIds() {
+		row := after.SidecarRow(sidecarId)
+		if row == nil || 0 < len(row.GetTagIds()) {
+			continue
+		}
+		removed := row.GetRevokedAt() == n
+		switch {
+		case row.GetRevokedAt() == 0:
+			if row.GetParkedAt() == 0 {
+				admittedSidecarIds = append(admittedSidecarIds, server.Id(sidecarId))
+			}
+			continue
+		case row.GetRevokeReason() == bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_COMPROMISE:
+			// the row keeps where it was first removed
+			previous := before.SidecarRow(sidecarId)
+			if !removed && (previous == nil || previous.GetRevokeReason() == row.GetRevokeReason()) {
+				continue
+			}
+			compromised = true
+		case !removed:
+			continue
+		case !revokeReasonEndsSignIn(row.GetRevokeReason()):
+			memberId, err := server.IdFromBytes(row.GetMemberId())
+			if err != nil || !slices.Contains(removedMemberIds, memberId) {
+				continue
+			}
+		}
+		signedOutSidecarIds = append(signedOutSidecarIds, server.Id(sidecarId))
+	}
+	if compromised || len(signedOutSidecarIds) == 0 {
+		admittedSidecarIds = nil
+	}
+	return
 }
 
 // A SignedType's word in an admin event action: SIGNED_SIDECAR_REVOKE's is
@@ -618,7 +722,8 @@ func removeConfigSidecarInTx(ctx context.Context, tx server.PgTx, networkId serv
 // Ends a member the log removed, in tx: every auth key and API key its
 // membership's user made in the network, owed in the name of entryEvent's
 // signer and request (endNetworkMemberAuthKeysInTx, QD-1211;
-// endNetworkMemberApiKeysInTx, QD-1214), §7.10's chain on the member at the
+// endNetworkMemberApiKeysInTx, QD-1214), every application it approved and
+// every charge it accepted for the network, §7.10's chain on the member at the
 // entry's time, and its network_member row where a team has one, with the
 // invitations its person could still accept. Its devices
 // are the entry's revoked sidecars, ended beside it. A membership the server
@@ -654,9 +759,17 @@ func removeConfigMemberInTx(ctx context.Context, tx server.PgTx, networkId serve
 			return err
 		}
 		if userId != nil {
+			// before the keys go, as a denial does (account_removal_hold.go)
+			copyHeldMemberKeysInTx(ctx, tx, &NetworkMember{NetworkId: networkId, MemberId: memberId, UserId: *userId}, server.NowUtc())
 			endNetworkMemberAuthKeysInTx(ctx, tx, networkId, *userId, entryEvent, at)
 			endNetworkMemberApiKeysInTx(ctx, tx, networkId, *userId, entryEvent, at)
+			// by this clock and not the entry's, which its signer's device sets: a later approval outlives the end
+			endNetworkMemberApplicationsInTx(ctx, tx, networkId, *userId, server.NowUtc())
+			endNetworkMemberChargeGrantsInTx(ctx, tx, networkId, *userId, memberId)
 		}
+	}
+	if userId != nil {
+		EndNetworkInvitesOfUserInTx(ctx, tx, networkId, *userId, email)
 	}
 	if err := ApplyRemovalEffectsInTx(ctx, tx, &Removal{
 		Subjects: []*RemovalSubject{{NetworkId: networkId, Kind: sidecar.RevocationKindMember, SubjectId: memberId}},
@@ -677,68 +790,117 @@ func removeConfigMemberInTx(ctx context.Context, tx server.PgTx, networkId serve
 		return err
 	}
 	if userId != nil {
-		EndNetworkInvitesOfUserInTx(ctx, tx, networkId, *userId, email)
 		// a person left with no network to sign in to is given one (QD-1722)
 		keepNetworkOfLeftUserInTx(ctx, tx, *userId, at)
 	}
 	// the seat it held goes to the join that waits longest (§20.9)
-	SettleTeamSeatsInTx(ctx, tx, networkId, at)
+	AdmitWaitingTeamMembersInTx(ctx, tx, networkId, server.NowUtc())
 	return nil
 }
 
-// Mirrors the roles the log set into network_member (TEAM-M6-03): a member
-// whose row a team holds takes the log's role; a member the server holds no row
-// for, such as a personal network's owner, has nothing to mirror.
-func mirrorConfigMemberRolesInTx(ctx context.Context, tx server.PgTx, networkId server.Id, memberRoles map[server.Id]bridge.MemberRole) error {
-	if len(memberRoles) == 0 || !server.SidecarMg6Linked() {
+// Mirrors the roles and rights the log set into network_member (TEAM-M6-03): a
+// member whose row a team holds takes the log's role and what the team's own
+// roles give them, and one a sign-in through the IdP made pending is pending no
+// longer once the log gave them their role, since an admin's device let them in
+// (§7.6), unless they wait for a paid seat, which alone ends that wait (§20.9,
+// team_seat_model.go), or are suspended (network_member_suspend_model.go); a member the server holds no row for, such as a personal network's
+// owner, has nothing to mirror. A member who may approve no application any more
+// loses those they approved while they might, as the end of the membership does:
+// an API key is held to the role and rights at each request, an application's
+// access token only to its end. One who may no longer invite somebody as an
+// invite's role loses that invite (network_invite_end.go). Both are asked after
+// every change, so a right that goes while the role stays ends them too. Nothing
+// else writes a right, and only a team's creation another role.
+func mirrorConfigMemberAccessesInTx(ctx context.Context, tx server.PgTx, networkId server.Id, memberAccesses map[server.Id]configMemberAccess) error {
+	if len(memberAccesses) == 0 || !server.SidecarMg6Linked() {
 		return nil
 	}
-	memberIds := make([]server.Id, 0, len(memberRoles))
-	for memberId := range memberRoles {
+	memberIds := make([]server.Id, 0, len(memberAccesses))
+	for memberId := range memberAccesses {
 		memberIds = append(memberIds, memberId)
 	}
 	slices.SortFunc(memberIds, func(a server.Id, b server.Id) int {
 		return a.Cmp(b)
 	})
 	for _, memberId := range memberIds {
-		role, ok := NetworkMemberRoleOfBridge(memberRoles[memberId])
+		memberAccess := memberAccesses[memberId]
+		role, ok := NetworkMemberRoleOfBridge(memberAccess.role)
 		if !ok {
 			// a role this build does not know mirrors nothing, so no route
 			// opens on it
 			continue
 		}
-		if _, err := tx.Exec(
+		var userId server.Id
+		err := tx.QueryRow(
 			ctx,
 			`
 				UPDATE network_member
-				SET role = $3
-				WHERE network_id = $1 AND member_id = $2 AND role <> $3
+				SET
+					role = $3,
+					rights = $4,
+					invited_role = CASE WHEN $5 THEN NULL ELSE invited_role END,
+					pending = CASE WHEN $5 THEN seat_wait_time IS NOT NULL OR `+networkMemberSuspendedSql()+` ELSE pending END,
+					seat_wait_pending = seat_wait_pending AND NOT $5
+				WHERE
+					network_id = $1 AND
+					member_id = $2 AND
+					(
+						role <> $3 OR
+						rights <> $4 OR
+						$5 AND (invited_role IS NOT NULL OR seat_wait_pending OR pending AND seat_wait_time IS NULL AND NOT `+networkMemberSuspendedSql()+`)
+					)
+				RETURNING user_id
 			`,
 			networkId,
 			memberId,
 			string(role),
-		); err != nil {
+			int32(memberAccess.rights),
+			memberAccess.roleSet,
+		).Scan(&userId)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
 			return err
 		}
-		if server.SidecarTeamSeatLinked() {
-			// the signed role is the one that takes a seat or not from here on
-			if _, err := tx.Exec(ctx, `UPDATE network_member SET invited_role = NULL WHERE network_id = $1 AND member_id = $2 AND invited_role IS NOT NULL`,
-				networkId, memberId); err != nil {
-				return err
-			}
+		access := NetworkMemberAccess{Role: role, Rights: memberAccess.rights}
+		if !access.Permits(RolePermissionKeys) {
+			endNetworkMemberApplicationsInTx(ctx, tx, networkId, userId, server.NowUtc())
+		}
+		if err := endInviterNetworkInvitesInTx(ctx, tx, networkId, memberId, access); err != nil {
+			return err
 		}
 	}
 	// a member made an Auditor or a Billing admin frees its seat
-	SettleTeamSeatsInTx(ctx, tx, networkId, server.NowUtc())
+	AdmitWaitingTeamMembersInTx(ctx, tx, networkId, server.NowUtc())
 	return nil
 }
 
 // Applies one entry's effects in tx and records its admin event, once: an
-// entry whose event exists is skipped. Reports whether this call applied it.
-func applyConfigLogEntryEffectInTx(ctx context.Context, tx server.PgTx, networkId server.Id, effect *configLogEntryEffect) (bool, error) {
+// entry whose event exists is skipped, but for the sign-ins it ends where it
+// is from after the backup of a restore's walk, which end again: the event
+// may come from a newer dump than the one that holds the sessions' ends.
+// Reports whether this call applied it, and the sign-ins it ended, whose
+// sessions are refused once tx committed (removedSignIns.enforce).
+func applyConfigLogEntryEffectInTx(ctx context.Context, tx server.PgTx, networkId server.Id, effect *configLogEntryEffect) (bool, *removedSignIns, error) {
 	requestId := configLogEffectRequestId(networkId, effect.n, effect.chain)
-	if configLogEffectAppliedInTx(ctx, tx, networkId, requestId) {
-		return false, nil
+	applied := configLogEffectAppliedInTx(ctx, tx, networkId, requestId)
+	if applied && !effect.sinceBackup {
+		return false, nil, nil
+	}
+	// taken whatever the entry does, so that nothing is owed for it any more
+	signIns := &removedSignIns{networkId: networkId}
+	if owed := takeNetworkLogRemovalInTx(ctx, tx, networkId, effect.owed); owed || effect.sinceBackup {
+		signIns = lockRemovedSignInsInTx(ctx, tx, &signInRemoval{
+			networkId:          networkId,
+			sidecarIds:         effect.signedOutSidecarIds,
+			signerSidecarId:    effect.signerSidecarId,
+			admittedSidecarIds: effect.admittedSidecarIds,
+		})
+	}
+	if applied {
+		signIns.endInTx(withSessionFreePath(ctx, session.SessionFreePathRemoveClient), tx)
+		return false, signIns, nil
 	}
 	at := time.UnixMilli(effect.timeMs).UTC()
 	// the entry's event, recorded last; a removal's auth_key.revoke events
@@ -763,31 +925,41 @@ func applyConfigLogEntryEffectInTx(ctx context.Context, tx server.PgTx, networkI
 	case 0 < len(effect.revokedSidecarIds):
 		sidecarId := effect.revokedSidecarIds[0]
 		event.TargetKind, event.TargetId = AdminEventTargetSidecar, &sidecarId
+	case 0 < len(effect.signedOutSidecarIds):
+		sidecarId := effect.signedOutSidecarIds[0]
+		event.TargetKind, event.TargetId = AdminEventTargetSidecar, &sidecarId
 	case 0 < len(effect.suspendedSubjects):
 		event.TargetKind, event.TargetId = effect.suspendedSubjects[0].eventTarget()
 	}
 	for _, sidecarId := range effect.revokedSidecarIds {
 		if err := removeConfigSidecarInTx(ctx, tx, networkId, sidecarId, effect.reason, at); err != nil {
-			return false, err
+			return false, nil, err
 		}
 	}
+	signIns.endInTx(withSessionFreePath(ctx, session.SessionFreePathRemoveClient), tx)
 	for _, memberId := range effect.removedMemberIds {
 		if err := removeConfigMemberInTx(ctx, tx, networkId, memberId, at, event); err != nil {
-			return false, err
+			return false, nil, err
 		}
 	}
 	for _, subject := range effect.suspendedSubjects {
 		WriteAclSuspendRevocationInTx(ctx, tx, networkId, subject.kind, subject.subjectId, at)
 	}
 	scheduleConfigLogSubjectContractsInTx(ctx, tx, networkId, effect.contractSubjectIds)
-	if err := mirrorConfigMemberRolesInTx(ctx, tx, networkId, effect.memberRoles); err != nil {
-		return false, err
+	if err := mirrorConfigMemberAccessesInTx(ctx, tx, networkId, effect.memberAccesses); err != nil {
+		return false, nil, err
 	}
 	if 0 < effect.delegationCount {
 		oweSecurityNetworkAuthorityNoticeInTx(ctx, tx, networkId, &SecurityNetworkAuthorityChange{ChangeTime: at, Action: SecurityNetworkAuthorityDelegation})
 	}
 	if effect.adminSetChanged {
 		oweSecurityNetworkAuthorityNoticeInTx(ctx, tx, networkId, &SecurityNetworkAuthorityChange{ChangeTime: at, Action: SecurityNetworkAuthorityAdminSet})
+	}
+	if effect.rightsChanged {
+		oweSecurityNetworkAuthorityNoticeInTx(ctx, tx, networkId, &SecurityNetworkAuthorityChange{ChangeTime: at, Action: SecurityNetworkAuthorityRoleRights})
+	}
+	if effect.ownerRecovery != nil {
+		oweSecurityRecoveryCodeNoticeInTx(ctx, tx, networkId, effect.ownerRecovery)
 	}
 	for _, subject := range effect.suspendedSubjects {
 		// an event names one target, and a restore reads from the events whom a
@@ -799,7 +971,7 @@ func applyConfigLogEntryEffectInTx(ctx context.Context, tx server.PgTx, networkI
 		}
 	}
 	AddAdminEventInTx(ctx, tx, event)
-	return true, nil
+	return true, signIns, nil
 }
 
 // The users of the members memberIds name in networkId: a team member's row's
@@ -964,15 +1136,25 @@ func ApplyConfigLogEffects(ctx context.Context, sequencer *ConfigLogSequencer, n
 		}
 	}
 	for _, effect := range read.effects {
+		effect.sinceBackup = networkLogRemovalSinceBackup(effect.timeMs, settings.RestoredSince)
 		var applied bool
+		var signIns *removedSignIns
 		if r := server.HandleError(func() {
 			server.Tx(ctx, func(tx server.PgTx) {
 				var err error
-				applied, err = applyConfigLogEntryEffectInTx(ctx, tx, networkId, effect)
+				applied, signIns, err = applyConfigLogEntryEffectInTx(ctx, tx, networkId, effect)
 				server.Raise(err)
 			})
 		}); r != nil {
 			return nil, fmt.Errorf("effects of entry %d: %v", effect.n, r)
+		}
+		if signIns != nil {
+			signIns.enforce(ctx)
+			for _, clientId := range signIns.deviceClientIds {
+				server.HandleError(func() {
+					releaseRemovedClientSlot(ctx, networkId, clientId)
+				})
+			}
 		}
 		if applied {
 			result.AppliedCount += 1
@@ -993,6 +1175,15 @@ func ApplyConfigLogEffects(ctx context.Context, sequencer *ConfigLogSequencer, n
 		}
 	}
 	sequencer.configLogEffectsApplied(networkId, read.through)
+	var joinsErr error
+	if r := server.HandleError(func() {
+		joinsErr = removeAdmittedNetworkInviteJoins(ctx, sequencer, networkId)
+	}); r != nil {
+		joinsErr = fmt.Errorf("%v", r)
+	}
+	if joinsErr != nil {
+		return nil, fmt.Errorf("invite joins: %w", joinsErr)
+	}
 	result.Through, result.More = read.through, read.more
 	return result, nil
 }
@@ -1109,14 +1300,23 @@ func scheduleConfigLogEffectsInTx(tx server.PgTx, owner *session.ClientSession, 
 	)
 }
 
+// A restore holds api's routes, and its own walk comes first.
+var errConfigLogEffectsRestoreHold = errors.New("a restore is applying the removals since its backup")
+
 // One run of the network's effects through this process's worker sequencer,
 // taskworker's, or api's where the process holds none
-// (CurrentWorkerConfigLogSequencer). Without either it retries RetryDelay on.
+// (CurrentWorkerConfigLogSequencer). Without either it retries RetryDelay on,
+// and so it does while a restore holds api's routes: a walk here would write
+// the admin events of the removals since the backup and sign nobody out, for
+// only the restore's own walk knows the backup's time (ReapplyRemovalEffects).
 func ApplyConfigLogEffectsTask(
 	applyConfigLogEffects *ApplyConfigLogEffectsArgs,
 	clientSession *session.ClientSession,
 ) (*ApplyConfigLogEffectsResult, error) {
 	settings := DefaultConfigLogEffectsSettings()
+	if server.CurrentSidecarConfig().RestoreHold() {
+		return nil, task.WithRetryDelay(errConfigLogEffectsRestoreHold, settings.RetryDelay)
+	}
 	sequencer, err := CurrentWorkerConfigLogSequencer()
 	if err != nil {
 		return nil, task.WithRetryDelay(err, settings.RetryDelay)

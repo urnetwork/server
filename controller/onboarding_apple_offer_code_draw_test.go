@@ -67,11 +67,14 @@ func appleOfferReaderPoolLeft(ctx context.Context) int {
 	return model.CountAvailableAppleOfferCodes(ctx, server.NowUtc())
 }
 
-// A synthetic network for the reader tests.
+// A synthetic network for the reader tests, with the sign-up row of a country
+// the welcome offer's country rule allows: a network whose country is unknown
+// is refused the in-app offer (welcomeOfferCountryAllowed).
 func newAppleOfferReaderNetwork(ctx context.Context) (networkId server.Id, userId server.Id) {
 	networkId = server.NewId()
 	userId = server.NewId()
 	model.Testing_CreateNetwork(ctx, networkId, fmt.Sprintf("appleofferreader%s", networkId), userId)
+	createWelcomeOfferSignupRow(ctx, networkId, welcomeOfferAllowedTestCountry)
 	return
 }
 

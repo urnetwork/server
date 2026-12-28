@@ -8,6 +8,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
+	"github.com/urnetwork/server/sidecarhost"
 	"github.com/urnetwork/server/task"
 )
 
@@ -35,6 +36,9 @@ func DefaultRemoveOldNetworkAclAcksSettings() *RemoveOldNetworkAclAcksSettings {
 	}
 }
 
+// The most half written moves one hour looks at.
+const networkLogArrivalClearMaxCount = 1000
+
 func ScheduleRemoveOldNetworkAclAcks(clientSession *session.ClientSession, tx server.PgTx) {
 	settings := DefaultRemoveOldNetworkAclAcksSettings()
 	task.ScheduleTaskInTx(
@@ -56,6 +60,23 @@ func RemoveOldNetworkAclAcks(
 	removedCount := model.RemoveOldNetworkAclAcks(clientSession.Ctx, minTime)
 	if 0 < removedCount {
 		glog.Infof("[acl]removed %d acks past their retention\n", removedCount)
+	}
+	// the last reports of storage that moved to our servers, on the same run
+	moveMinTime := server.NowUtc().Add(-model.DefaultNetworkStorageMoveSettings().DoneRetention)
+	if removedCount := model.RemoveOldNetworkStorageMoves(clientSession.Ctx, moveMinTime); 0 < removedCount {
+		glog.Infof("[acl]removed %d reports of finished moves\n", removedCount)
+	}
+	// and what a removed device's move left half written, where nobody asked for that move again
+	requests, err := model.NetworkLogArrivalClearRequests(clientSession.Ctx, networkLogArrivalClearMaxCount)
+	if err != nil {
+		glog.Warningf("[acl]the moves that ended half written: %v\n", err)
+	}
+	if 0 < len(requests) {
+		server.Tx(clientSession.Ctx, func(tx server.PgTx) {
+			for _, request := range requests {
+				server.Raise(sidecarhost.ScheduleInTx(clientSession.Ctx, tx, request))
+			}
+		})
 	}
 	return &RemoveOldNetworkAclAcksResult{}, nil
 }

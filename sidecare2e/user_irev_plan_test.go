@@ -108,23 +108,30 @@ func (self *userReviewCompanies) addPlans(t testing.TB, world *directComputeWorl
 	lines := []map[string]any{}
 	for _, id := range []string{sidecar.PlanIdGrok, sidecar.PlanIdChatGpt} {
 		name := "Grok"
-		signin := map[string]any{"kind": "device_code", "client_id": self.code.DeviceClientId(), "scopes": []string{"openid", "profile", "email", "offline_access", "fixture_plan"}, "referrer": "urnetwork-test"}
+		signin := map[string]any{"kind": "device_code", "client_id": self.code.DeviceClientId(), "name_hint": "URnetwork", "referrer": "urnetwork-test",
+			"scopes": []string{"openid", "profile", "email", "offline_access", "fixture_plan"}, "plan_scope": "fixture_plan"}
 		renewal := map[string]any{"kind": "strict", "grace_seconds": 0}
 		if id == sidecar.PlanIdChatGpt {
 			name = "ChatGPT"
-			signin = map[string]any{"kind": "browser", "client_id": "synthetic-browser-registration", "name_hint": "Test Client", "register_at_first_use": true, "pkce": "S256", "scopes": []string{"openid", "email", "offline_access", "fixture_plan"}}
+			signin = map[string]any{"kind": "browser", "client_id": computetest.FakePlanDynamicClient, "name_hint": "URnetwork", "register_at_first_use": true, "pkce": "S256",
+				"scopes": []string{"openid", "email", "offline_access", "fixture_plan"}, "plan_scope": "fixture_plan", "resource": self.browser.Resource()}
 			renewal["access_token_seconds"] = 3600
 		}
 		disclosure := world.fakePolicy.Disclosure(sidecar.PlanDisclosureId(id), 1, time.UnixMilli(policy.Disclosures[0].SinceMs))
 		disclosure.Locales[0].Summary = name + " receives the synthetic task, answer and evidence."
 		policy.Disclosures = append(policy.Disclosures, disclosure)
-		lines = append(lines, map[string]any{
+		line := map[string]any{
 			"id": id, "name": name, "on": true, "signin": signin, "renewal": renewal, "disclosure": sidecar.PlanDisclosureId(id),
 			"hosts":          map[string]string{"issuer": "https://auth." + id + ".plan.example", "api": "https://api." + id + ".plan.example"},
 			"api":            map[string]any{"responses": map[string]string{"method": "POST", "path": "/v1/responses"}, "models": map[string]string{"method": "GET", "path": "/v1/models"}, "store": false, "stream": true},
 			"errors":         map[string]any{"limit": []string{"plan_limit"}, "not_allowed": []string{"plan_not_allowed"}, "revoked": []string{"refresh_token_reused"}},
 			"model_families": families(id),
-		})
+		}
+		if id == sidecar.PlanIdChatGpt {
+			// its list names no windows
+			line["model_defaults"] = map[string]any{"context_window": 65536, "max_output": 4096}
+		}
+		lines = append(lines, line)
 	}
 	raw, err := json.Marshal(lines)
 	if err != nil {
@@ -180,7 +187,7 @@ func publishUserReviewFamilies(t testing.TB, ctx context.Context, world *directC
 // not approve review, grant a prompt or satisfy a Team's policy.
 func (self *userReviewCompanies) connect(t testing.TB, ctx context.Context, device *sidecar.EnrolledDirectInferTest, core *sidecar.Sidecar) {
 	t.Helper()
-	signin, err := device.ReviewPlansForTest(self.browser, self.name)
+	signin, err := device.ReviewPlansForTest(self.browser)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,6 +224,12 @@ func (self *userReviewCompanies) connect(t testing.TB, ctx context.Context, devi
 	if result, err := code.Wait(ctx); err != nil || result == nil || result.How != sidecar.PlanSigninNew {
 		t.Fatalf("synthetic device sign-in: %v", err)
 	}
+	self.signInBrowser(t, ctx, signin)
+}
+
+// Signs the person in to ChatGPT on the device of signin, whose disclosure they took, by the company's page in a browser there.
+func (self *userReviewCompanies) signInBrowser(t testing.TB, ctx context.Context, signin *sidecar.PlanSignin) {
+	t.Helper()
 	browser, err := signin.BeginBrowser(ctx, &sidecar.PlanSigninArgs{Origin: sidecar.SidecarActConfirmed, PlanId: sidecar.PlanIdChatGpt})
 	if err != nil {
 		t.Fatal(err)
@@ -303,7 +316,6 @@ func runUserReviewCompute(t *testing.T, run func(context.Context, *directCompute
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
-		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		configureComputeLedgerWorld(settings, "")
 		for _, add := range configure {
 			add(settings)

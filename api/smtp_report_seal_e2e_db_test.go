@@ -159,6 +159,7 @@ func TestReportSealedThroughGkmsGuardReadsBackThroughApisGate(t *testing.T) {
 		if err := states.Install(networkId, rows, view); err != nil {
 			tb.Fatal(err)
 		}
+		testNetworkLogHosted(ctx, self.networkId)
 		defer model.SetSmtpApiGate(model.SmtpApiGateOf(states))()
 
 		// the inbox keyed by its owner's device, generation 1

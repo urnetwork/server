@@ -1,7 +1,7 @@
 package api
 
 // The model routes as the api serves them (CSRV-M11-01; DESIGN-COMPUTE §14.3, §6.5, CO-49), through Routes() and the
-// router, over a local blob store holding the mirror: a served file's index and chunks with their immutable headers,
+// router, over a made-up config holding the files: a served file's index and chunks with their immutable headers,
 // unserved and malformed requests refused, each request counted by its caller's address as the ingress gave it, every
 // credential answered as none, and, against Redis, each address's /29 limited per window by its peppered hash.
 
@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/handler"
 
 	"github.com/urnetwork/server"
@@ -30,7 +31,7 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
-// A file put in the mirror and served: its SHA-256, its index's bytes and SHA-256, and its chunks with their hashes.
+// A model file of config: its SHA-256, its index's bytes and SHA-256, and its chunks with their hashes.
 type testMountedComputeModelFile struct {
 	sha256      string
 	index       []byte
@@ -39,61 +40,40 @@ type testMountedComputeModelFile struct {
 	chunkHashes []string
 }
 
-// Puts data in the blob store's mirror in chunks of chunkByteCount, with its index in QD-1408's canonical bytes, and
-// writes its state: served, or the state given.
-func putTestComputeModelFile(t testing.TB, data []byte, chunkByteCount int, state handler.ComputeModelFileState) *testMountedComputeModelFile {
+// Serves data from a made-up config, as its one model file, in chunks of chunkByteCount, once the store checked it.
+func serveTestComputeModelFile(t testing.TB, data []byte, chunkByteCount int) *testMountedComputeModelFile {
 	t.Helper()
-	ctx := context.Background()
-	mirror := server.NewComputeModelBlobStore(nil)
-	directory := t.TempDir()
-	digest := sha256.Sum256(data)
-	file := &testMountedComputeModelFile{sha256: hex.EncodeToString(digest[:])}
-	for n := 0; n*chunkByteCount < len(data); n += 1 {
-		chunk := data[n*chunkByteCount : min((n+1)*chunkByteCount, len(data))]
-		chunkDigest := sha256.Sum256(chunk)
-		file.chunks = append(file.chunks, chunk)
-		file.chunkHashes = append(file.chunkHashes, hex.EncodeToString(chunkDigest[:]))
-		path := filepath.Join(directory, "chunk-"+strconv.Itoa(n))
-		if err := os.WriteFile(path, chunk, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := mirror.PutChunk(ctx, file.sha256, n, path); err != nil {
-			t.Fatal(err)
-		}
-	}
-	index, err := json.Marshal(struct {
-		ByteCount      int64    `json:"byte_count"`
-		ChunkByteCount int64    `json:"chunk_byte_count"`
-		Chunks         []string `json:"chunks"`
-		Sha256         string   `json:"sha256"`
-		Version        int      `json:"version"`
-	}{
-		ByteCount:      int64(len(data)),
-		ChunkByteCount: int64(chunkByteCount),
-		Chunks:         file.chunkHashes,
-		Sha256:         file.sha256,
-		Version:        1,
-	})
+	settings := server.DefaultComputeModelConfigStoreSettings()
+	settings.Infer.ModelChunkMinByteCount = 1
+	index, err := sidecar.InferModelIndexBuild(bytes.NewReader(data), int64(chunkByteCount), settings.Infer)
 	if err != nil {
 		t.Fatal(err)
 	}
-	file.index = index
-	indexDigest := sha256.Sum256(index)
-	file.indexSha256 = hex.EncodeToString(indexDigest[:])
-	indexPath := filepath.Join(directory, "index")
-	if err := os.WriteFile(indexPath, index, 0o600); err != nil {
+	file := &testMountedComputeModelFile{sha256: index.FileSha256(), index: index.Bytes(), indexSha256: index.IndexSha256()}
+	for n := range index.ChunkCount() {
+		chunk, _ := index.Chunk(n)
+		chunkData := data[chunk.Offset : chunk.Offset+chunk.ByteCount]
+		digest := sha256.Sum256(chunkData)
+		file.chunks = append(file.chunks, chunkData)
+		file.chunkHashes = append(file.chunkHashes, hex.EncodeToString(digest[:]))
+	}
+	manifest, err := json.Marshal(map[string]any{"files": []map[string]any{
+		{"name": "model.litertlm", "bytes": len(data), "sha256": file.sha256, "index_sha256": file.indexSha256},
+	}})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := mirror.PutIndex(ctx, file.sha256, indexPath); err != nil {
-		t.Fatal(err)
+	directory := t.TempDir()
+	for name, content := range map[string][]byte{"manifest.json": manifest, "model.litertlm": data, "model.litertlm.index.json": file.index} {
+		if err := os.WriteFile(filepath.Join(directory, name), content, 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	record := &handler.ComputeModelFileRecord{State: state, IndexSha256: file.indexSha256}
-	if state == handler.ComputeModelFileStateCopied {
-		record.IndexSha256 = ""
-	}
-	if err := mirror.PutFileRecord(ctx, file.sha256, record); err != nil {
-		t.Fatal(err)
-	}
+	store := server.NewComputeModelConfigStore(func(relPath string) ([]string, error) {
+		return []string{filepath.Join(directory, "manifest.json")}, nil
+	}, settings)
+	<-store.Check()
+	server.UseComputeModelConfigStoreForTest(t, store)
 	return file
 }
 
@@ -150,15 +130,14 @@ func serveTestComputeModel(apiRouter http.Handler, method string, path string, r
 }
 
 // Through Routes(): a served file's index and each chunk answer their bytes with the immutable headers, HEAD answers
-// them with no body; a file the mirror is still writing and a chunk past the last answer 404, a malformed request 400;
+// them with no body; a file config lacks and a chunk past the last answer 404, a malformed request 400;
 // and every request is counted under its route's own limit by the address the ingress gave, never by a header the
 // caller could choose.
-func TestComputeModelRoutesServeTheMirror(t *testing.T) {
-	server.UseLocalBlobStoreForTest(t, t.TempDir(), "blob", 64*1024*1024)
+func TestComputeModelRoutesServeConfig(t *testing.T) {
 	counted := setTestComputeModelAddressCount(t)
 	data := bytes.Repeat([]byte("0123456789abcdefghijklmnopqrstuvwxyz"), 3)
-	file := putTestComputeModelFile(t, data, 40, handler.ComputeModelFileStateServed)
-	writing := putTestComputeModelFile(t, data[:50], 40, handler.ComputeModelFileStateIndexed)
+	file := serveTestComputeModelFile(t, data, 40)
+	lacked := strings.Repeat("0", 64)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -204,8 +183,8 @@ func TestComputeModelRoutesServeTheMirror(t *testing.T) {
 		path   string
 		status int
 	}{
-		{http.MethodGet, "/compute/models/" + writing.sha256 + "/index", http.StatusNotFound},
-		{http.MethodGet, "/compute/models/" + writing.sha256 + "/chunks/0", http.StatusNotFound},
+		{http.MethodGet, "/compute/models/" + lacked + "/index", http.StatusNotFound},
+		{http.MethodGet, "/compute/models/" + lacked + "/chunks/0", http.StatusNotFound},
 		{http.MethodGet, "/compute/models/" + file.sha256 + "/chunks/3", http.StatusNotFound},
 		{http.MethodGet, "/compute/models/" + strings.ToUpper(file.sha256) + "/index", http.StatusBadRequest},
 		{http.MethodGet, "/compute/models/" + file.sha256 + "/chunks/01", http.StatusBadRequest},
@@ -252,9 +231,8 @@ func TestComputeModelRoutesServeTheMirror(t *testing.T) {
 // with none, no forwarding mark is looked up, and each request is counted by the same address.
 func TestComputeModelTokenNotRead(t *testing.T) {
 	useRouteAccessTestKey(t)
-	server.UseLocalBlobStoreForTest(t, t.TempDir(), "blob", 64*1024*1024)
 	counted := setTestComputeModelAddressCount(t)
-	file := putTestComputeModelFile(t, bytes.Repeat([]byte("model bytes "), 9), 50, handler.ComputeModelFileStateServed)
+	file := serveTestComputeModelFile(t, bytes.Repeat([]byte("model bytes "), 9), 50)
 	setNetworkRefusesClientAdmin(t, func(ctx context.Context, networkId server.Id) bool {
 		return false
 	})
@@ -321,12 +299,11 @@ func TestComputeModelTokenNotRead(t *testing.T) {
 // peppered hashes' counters, none naming an address or a file.
 func TestComputeModelPerAddressLimit(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(tb testing.TB) {
-		server.UseLocalBlobStoreForTest(t, t.TempDir(), "blob", 64*1024*1024)
 		settings := handler.DefaultComputeModelRouteSettings()
 		window := settings.IndexAddressWindow
 		now := time.Unix(1_800_000_000, 0).UTC().Truncate(window).Add(20 * time.Second)
 		setTestComputeModelNow(tb, &now)
-		file := putTestComputeModelFile(tb, bytes.Repeat([]byte("weights "), 20), 64, handler.ComputeModelFileStateServed)
+		file := serveTestComputeModelFile(tb, bytes.Repeat([]byte("weights "), 20), 64)
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()

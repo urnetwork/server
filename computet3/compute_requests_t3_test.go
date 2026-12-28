@@ -4,12 +4,15 @@ package computet3
 
 import (
 	"encoding/json"
+	"errors"
+	"net/http"
 	"testing"
 	"time"
 
 	operator "github.com/urnetwork/operator-core"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/handler"
 	"github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol/bridge"
@@ -23,7 +26,7 @@ func TestComputePlanRequestsFollowTheCurrentRoleAndPlan(t *testing.T) {
 		now := time.Date(2027, time.January, 13, 12, 0, 0, 0, time.UTC)
 		n := newComputeT3Clocked(t3, now)
 		network, device, member := server.NewId(), server.NewId(), server.NewId()
-		caller := &handler.ComputeApiCaller{Credential: handler.ComputeApiCredentialSidecar, NetworkId: network, SidecarId: &device, MemberId: &member, Role: bridge.MemberRole_MEMBER_ROLE_MEMBER}
+		caller := &handler.ComputeApiCaller{Credential: handler.ComputeApiCredentialSidecar, NetworkId: network, SidecarId: &device, MemberId: &member, Role: bridge.MemberRole_MEMBER_ROLE_MEMBER, NetworkTier: "free"}
 		post := func(body string) error {
 			_, err := handler.ComputeRequestHandler(n.env, t3.ctx, caller, &handler.ComputeApiRequest{Body: []byte(body)})
 			return err
@@ -62,7 +65,30 @@ func TestComputePlanRequestsFollowTheCurrentRoleAndPlan(t *testing.T) {
 			}
 			return answer
 		}
-		read(bridge.MemberRole_MEMBER_ROLE_MEMBER, 0)
+		if plan := read(bridge.MemberRole_MEMBER_ROLE_MEMBER, 0).NetworkPlan; plan != "community" {
+			t.Fatalf("a Community network's plan is %q", plan)
+		}
+		// credit and the plans have an answer each
+		computeT3SpendableOnce.Do(func() {
+			controller.RegisterComputeSpendableService("computet3_test_spendable", computeT3SpendableSale)
+		})
+		for _, sale := range []struct{ credit, enclaves bool }{{}, {credit: true}, {credit: true, enclaves: true}} {
+			if sale.credit {
+				computeT3SpendableSale.open(network)
+			}
+			computeT3SpendableSale.enclaves(network, sale.enclaves)
+			if tiers := read(bridge.MemberRole_MEMBER_ROLE_MEMBER, 0); tiers.CreditOpen != sale.credit || tiers.SalesOpen != sale.enclaves {
+				t.Fatalf("with %+v: plans on sale %t, credit %t", sale, tiers.SalesOpen, tiers.CreditOpen)
+			}
+		}
+		// a tier nobody read: the sheet is refused, and says no plan
+		unread := *caller
+		unread.NetworkTier = ""
+		var refusal *handler.ComputeApiRefusal
+		if answer, err := handler.ComputePrivateTiersOf(n.env, t3.ctx, &unread, public); answer != nil || !errors.As(err, &refusal) ||
+			refusal.Status != http.StatusServiceUnavailable || refusal.Code != handler.ComputeApiRefusalUnavailable {
+			t.Fatalf("a sheet with no tier read: %+v, %v", answer, err)
+		}
 		read(bridge.MemberRole_MEMBER_ROLE_OWNER, 2)
 		read(bridge.MemberRole_MEMBER_ROLE_ADMIN, 0)
 		read(bridge.MemberRole_MEMBER_ROLE_BILLING_ADMIN, 2)
@@ -81,8 +107,9 @@ func TestComputePlanRequestsFollowTheCurrentRoleAndPlan(t *testing.T) {
 		}
 		answer := read(bridge.MemberRole_MEMBER_ROLE_BILLING_ADMIN, 1)
 		request := answer.Requests[0]
-		if request.MemberId != member.String() || request.Action != "model" || request.Plan != "pro" || answer.Period.Tier != "mini" {
-			t.Fatal("wrong member, action or suggested plan")
+		if request.MemberId != member.String() || request.Action != "model" || request.Plan != "pro" || answer.Period.Tier != "mini" ||
+			answer.NetworkPlan != "network_pro" {
+			t.Fatal("wrong member, action, suggested plan or network plan")
 		}
 		n.clock.AdvanceTo(now.Add(time.Hour))
 		caller.Role = bridge.MemberRole_MEMBER_ROLE_MEMBER

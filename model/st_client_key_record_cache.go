@@ -40,9 +40,21 @@ type stClientKeyRecordCacheSettings struct {
 	// slices, its hashes and stClientKeyRecordCacheEntryOverheadByteCount. A
 	// usual record counts about 3.6 KiB (1.8 KiB of evidence, 1.2 KiB of
 	// registration), so the default keeps about 9,000 of them. Non-positive
-	// remembers nothing.
+	// remembers nothing. ResizeStClientKeyRecordCache changes it.
 	MaxByteCount int64
 }
+
+// The bound of the services that read the most clients' rows, the api and the
+// taskworker, about 36,000 records. The other processes keep the default: the
+// proxies' lookups already hit 95%, and the proxy hosts' processes must not
+// grow.
+//
+// On 2026-12-22 the default's 32 MiB was full in every api and taskworker
+// process, 8,100 records, and each miss evicted one: the api decoded 248
+// records a second again of 845 lookups, 1.4-2.1% of its CPU (recordings of
+// 2026-12-17), two thirds of it recovering public keys (server CPUOPT21.md, do
+// now 6).
+const ServiceStClientKeyRecordCacheMaxByteCount = 128 * 1024 * 1024
 
 func defaultStClientKeyRecordCacheSettings() *stClientKeyRecordCacheSettings {
 	return &stClientKeyRecordCacheSettings{
@@ -63,7 +75,8 @@ type stClientKeyRecordCacheEntry struct {
 }
 
 type stClientKeyRecordCache struct {
-	maxByteCount int64
+	// changed with the lock (resize), read without it
+	maxByteCount atomic.Int64
 	// the full decode, decodeStClientKeyHistoryRecordBytes outside tests
 	decode func(registrationHash []byte, evidenceBytes []byte, evidenceHash string) (StClientKeyHistoryRecord, error)
 
@@ -82,15 +95,23 @@ func newStClientKeyRecordCache(
 	settings *stClientKeyRecordCacheSettings,
 	decode func(registrationHash []byte, evidenceBytes []byte, evidenceHash string) (StClientKeyHistoryRecord, error),
 ) *stClientKeyRecordCache {
-	return &stClientKeyRecordCache{
-		maxByteCount:        settings.MaxByteCount,
+	cache := &stClientKeyRecordCache{
 		decode:              decode,
 		evidenceHashEntries: map[string]*list.Element{},
 	}
+	cache.maxByteCount.Store(settings.MaxByteCount)
+	return cache
 }
 
 // The process's checked records, read by decodeStClientKeyHistoryRecord.
 var stClientKeyRecords = newStClientKeyRecordCache(defaultStClientKeyRecordCacheSettings(), decodeStClientKeyHistoryRecordBytes)
+
+// Bounds the process's remembered records to maxByteCount, each counted as
+// stClientKeyRecordCacheSettings.MaxByteCount says. A service's main calls it
+// once at start; a lower bound drops the least recently used at once.
+func ResizeStClientKeyRecordCache(maxByteCount int64) {
+	stClientKeyRecords.resize(maxByteCount)
+}
 
 // The record of a row's three stored values: a copy of the remembered decode
 // when one of exactly these inputs is held, else the full decode, remembered
@@ -136,7 +157,7 @@ func (self *stClientKeyRecordCache) lookup(registrationHash []byte, evidenceByte
 // its evidence bytes and hash, so the entry keeps them once, and a record
 // that does not carry its inputs is not remembered. The cache keeps copies.
 func (self *stClientKeyRecordCache) store(registrationHash []byte, evidenceBytes []byte, evidenceHash string, record StClientKeyHistoryRecord) {
-	if self.maxByteCount <= 0 || record.EvidenceHash != evidenceHash || !bytes.Equal(record.EvidenceBytes, evidenceBytes) {
+	if self.maxByteCount.Load() <= 0 || record.EvidenceHash != evidenceHash || !bytes.Equal(record.EvidenceBytes, evidenceBytes) {
 		return
 	}
 	entry := &stClientKeyRecordCacheEntry{
@@ -144,10 +165,9 @@ func (self *stClientKeyRecordCache) store(registrationHash []byte, evidenceBytes
 		record:           copyStClientKeyHistoryRecord(record),
 	}
 	entry.byteCount = int64(len(entry.registrationHash)+len(entry.record.RegistrationBytes)+len(entry.record.EvidenceBytes)+len(entry.record.EvidenceHash)) + stClientKeyRecordCacheEntryOverheadByteCount
-	if self.maxByteCount < entry.byteCount {
+	if self.maxByteCount.Load() < entry.byteCount {
 		return
 	}
-	evictCount := 0
 	func() {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
@@ -161,17 +181,30 @@ func (self *stClientKeyRecordCache) store(registrationHash []byte, evidenceBytes
 			self.evidenceHashEntries[entry.record.EvidenceHash] = self.entries.PushFront(entry)
 		}
 		self.byteCount += entry.byteCount
-		for self.maxByteCount < self.byteCount {
-			oldest := self.entries.Back()
-			oldestEntry := oldest.Value.(*stClientKeyRecordCacheEntry)
-			self.entries.Remove(oldest)
-			delete(self.evidenceHashEntries, oldestEntry.record.EvidenceHash)
-			self.byteCount -= oldestEntry.byteCount
-			evictCount += 1
-		}
+		self.evictPastBound()
 	}()
-	if 0 < evictCount {
-		self.evictCount.Add(uint64(evictCount))
+}
+
+// Changes the bound, dropping the least recently used records past a lower
+// one. Non-positive drops them all.
+func (self *stClientKeyRecordCache) resize(maxByteCount int64) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.maxByteCount.Store(maxByteCount)
+	self.evictPastBound()
+}
+
+// Drops the least recently used records until the rest are within the bound.
+// Called with the lock.
+func (self *stClientKeyRecordCache) evictPastBound() {
+	maxByteCount := max(0, self.maxByteCount.Load())
+	for maxByteCount < self.byteCount {
+		oldest := self.entries.Back()
+		oldestEntry := oldest.Value.(*stClientKeyRecordCacheEntry)
+		self.entries.Remove(oldest)
+		delete(self.evidenceHashEntries, oldestEntry.record.EvidenceHash)
+		self.byteCount -= oldestEntry.byteCount
+		self.evictCount.Add(1)
 	}
 }
 

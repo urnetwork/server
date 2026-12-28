@@ -23,6 +23,7 @@ var testNoticeKinds = []NoticeKind{
 	NoticeKindLawEnforcementEmergency,
 	NoticeKindEuRemovalOrder,
 	NoticeKindProductionOrder,
+	NoticeKindLegalRequestOverdue,
 }
 
 func testNotice(kind NoticeKind, caseId server.Id, filedTime time.Time) Notice {
@@ -46,6 +47,9 @@ func TestPageNoticePagesBothPeopleAtOnceAtAnyHour(t *testing.T) {
 				t.Fatalf("%s: %v", kind, err)
 			}
 			key := NoticeDedupKey(caseId)
+			if kind == NoticeKindLegalRequestOverdue {
+				key += "-overdue"
+			}
 			requirePaged(t, sink, "first:"+key, "second:"+key)
 			notifications := sink.Notifications()
 			for _, notification := range notifications {
@@ -101,6 +105,7 @@ func TestNoticePageNamesWhereEachKindGoes(t *testing.T) {
 		NoticeKindEuRemovalOrder:          false,
 		NoticeKindLawEnforcementEmergency: true,
 		NoticeKindProductionOrder:         true,
+		NoticeKindLegalRequestOverdue:     true,
 	} {
 		page, err := noticePage(testNotice(kind, server.NewId(), time.Unix(1, 0)))
 		if err != nil {

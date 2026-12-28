@@ -228,13 +228,18 @@ func TestRefuseClientMarksCodesThePreviewRefusalAlone(t *testing.T) {
 	}()
 }
 
-// AuthNetworkClientError as it was before its code (owner decision 326). A
-// refusal with no code encodes byte for byte as this does.
+// AuthNetworkClientError as main answers it, without the code (owner decision
+// 326), and with the limit that a client limit's refusal names (owner decision
+// 1515). A refusal with no code encodes byte for byte as this does.
 type authNetworkClientErrorBeforeCode struct {
 	ClientLimitExceeded bool   `json:"client_limit_exceeded"`
 	UpgradeRequired     bool   `json:"upgrade_required,omitempty"`
 	NoUniqueSupply      bool   `json:"no_unique_supply,omitempty"`
+	RetryAfterSeconds   int    `json:"retry_after_seconds,omitempty"`
 	Message             string `json:"message"`
+	LimitKey            string `json:"limit_key,omitempty"`
+	Limit               int64  `json:"limit,omitempty"`
+	Used                int64  `json:"used,omitempty"`
 }
 
 // Requires a refusal with no code whose 200 body, as the route writes it, is byte
@@ -255,7 +260,11 @@ func requireRefusalBodyBeforeCode(t testing.TB, result *AuthNetworkClientResult)
 			ClientLimitExceeded: result.Error.ClientLimitExceeded,
 			UpgradeRequired:     result.Error.UpgradeRequired,
 			NoUniqueSupply:      result.Error.NoUniqueSupply,
+			RetryAfterSeconds:   result.Error.RetryAfterSeconds,
 			Message:             result.Error.Message,
+			LimitKey:            result.Error.LimitKey,
+			Limit:               result.Error.Limit,
+			Used:                result.Error.Used,
 		},
 	})
 	if err != nil {
@@ -270,7 +279,8 @@ func requireRefusalBodyBeforeCode(t testing.TB, result *AuthNetworkClientResult)
 // Owner decision 326 codes the preview refusal alone, so a legacy mint answers
 // byte for byte what it did: its client, and each client limit's refusal (the
 // top-level cap, the plan's concurrent limit, the proxy cap and the proxy create
-// rate), none with a code.
+// rate), none with a code. The first two name their limit since owner decision
+// 1515, so an app says which one is full.
 func TestLegacyMintBodiesAreWhatTheyWere(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		defer Testing_ClearNetworkClientLimitCache()
@@ -292,7 +302,7 @@ func TestLegacyMintBodiesAreWhatTheyWere(t *testing.T) {
 			// Pro raises the limit
 			defer Testing_SetConcurrentClientsLimit(1, 2)()
 
-			// the top-level cap: an allowance of one, which the device fills
+			// an Embed row's create cap: an allowance of one, which the device fills
 			// unconnected
 			connect.AssertEqual(t, SetNetworkTopLevelClientLimit(self.ctx, self.networkId, 1), nil)
 			result, err := AuthNetworkClient(deviceArgs, self.root)
@@ -306,7 +316,9 @@ func TestLegacyMintBodiesAreWhatTheyWere(t *testing.T) {
 			result, err = AuthNetworkClient(deviceArgs, self.root)
 			connect.AssertEqual(t, err, nil)
 			connect.AssertEqual(t, result.Error != nil && result.Error.ClientLimitExceeded && result.Error.UpgradeRequired, true)
-			requireRefusalBodyBeforeCode(t, result)
+			connect.AssertEqual(t, requireRefusalBodyBeforeCode(t, result), `{"error":{"client_limit_exceeded":true,"upgrade_required":true,`+
+				`"message":"Your plan allows one device at once, and one is connected. Disconnect another device, or upgrade to UR Pro to connect more.",`+
+				`"limit_key":"concurrent_clients","limit":1,"used":1}}`)
 		}()
 
 		// the proxy limits, on a network of their own: its creates are not the
@@ -333,7 +345,9 @@ func TestLegacyMintBodiesAreWhatTheyWere(t *testing.T) {
 			connect.AssertEqual(t, testAuthProxyClient(t, proxySession).Error, (*AuthNetworkClientError)(nil))
 			result := testAuthProxyClient(t, proxySession)
 			connect.AssertEqual(t, result.Error != nil && result.Error.ClientLimitExceeded, true)
-			requireRefusalBodyBeforeCode(t, result)
+			// ten seconds into its minute, with the wait main's create rate answers since b724059c8
+			connect.AssertEqual(t, requireRefusalBodyBeforeCode(t, result), `{"error":{"client_limit_exceeded":true,"upgrade_required":true,"retry_after_seconds":50,`+
+				`"message":"Your plan allows 1 new proxy a minute. Try again in a minute, or upgrade to UR Pro for more."}}`)
 		}()
 	})
 }

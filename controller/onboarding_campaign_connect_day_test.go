@@ -16,8 +16,11 @@ import (
 // day, and RemoveDisconnectedNetworkClients prunes a closed connection row 8 h
 // after the disconnect; apps that predate connect.first never send it. A
 // network whose connections show only in connect.day must get E1's skip, E2's
-// activated email and the engaged feedback email on both paths, never the
-// "never connected" texts a network without any connection gets.
+// activated email and the engaged feedback email, never what a network
+// without any connection gets. Since the trimmed sequence (owner 2026-12-21)
+// a network without one gets E1 and the day 7 setup help: no E2, no feedback
+// email; and path A's day 7 sends a connected network nothing (E4a's
+// feedback is dropped).
 func TestOnboardingCampaignCountsConnectDayAsConnected(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -71,10 +74,10 @@ func TestOnboardingCampaignCountsConnectDayAsConnected(t *testing.T) {
 			{"E1 connected", connectedB, onboarding.StepE1, onboarding.ActionSkip, "", ""},
 			{"E2 connected", connectedB, onboarding.StepE2, onboarding.ActionSend, onboarding.TemplateE2Widget, onboarding.VariantActivated},
 			{"E3b feedback connected", connectedB, onboarding.StepE3, onboarding.ActionSend, onboarding.TemplateE4Feedback, onboarding.VariantEngaged},
-			{"E4a feedback connected", connectedA, onboarding.StepE4, onboarding.ActionSend, onboarding.TemplateE4Feedback, onboarding.VariantEngaged},
+			{"E4 on path A connected", connectedA, onboarding.StepE4, onboarding.ActionSkip, "", ""},
 			{"E1 never connected", neverB, onboarding.StepE1, onboarding.ActionSend, onboarding.TemplateE1Connect, onboarding.VariantDefault},
-			{"E2 never connected", neverB, onboarding.StepE2, onboarding.ActionSend, onboarding.TemplateE2Widget, onboarding.VariantNotActivated},
-			{"E3b feedback never connected", neverB, onboarding.StepE3, onboarding.ActionSend, onboarding.TemplateE4Feedback, onboarding.VariantNotActivated},
+			{"E2 never connected", neverB, onboarding.StepE2, onboarding.ActionSkip, "", ""},
+			{"E3b feedback never connected", neverB, onboarding.StepE3, onboarding.ActionSkip, "", ""},
 		} {
 			preview, err := OnboardingCampaignPreview(ctx, c.networkId, c.step)
 			if err != nil {

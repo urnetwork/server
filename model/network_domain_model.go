@@ -22,6 +22,10 @@ package model
 //	          7 days is dropped: its row goes, and discovery stops routing it.
 //	          A removal and a drop take the domain's custom hosts with it
 //	          (§12.8; DNS-M6-02)
+//	list      GET /network/domains answers the network's own domains, verified
+//	          or waiting, each with its record, to exactly whom the three routes
+//	          above take. A team's Admins read them in its settings
+//	          (network_team_settings_model.go)
 //	rule      a team that signs in only through its IdP (network_team_sso_model.go)
 //	          reaches it through its verified domains: the last of them is not
 //	          removed while the rule stands, Owners and Admins are owed the
@@ -88,6 +92,10 @@ type NetworkDomainSettings struct {
 	DomainMaxLength int
 	// Maximum bytes in a single DNS label.
 	LabelMaxLength int
+	// The most domains one answer lists: 100, past DomainLimit, so an answer
+	// lists every domain a network may hold. Past it the answer sets
+	// more_domains. Non-positive lists one.
+	DomainReadLimit int
 	// The least time between two lookups one row asks for through
 	// domain-verify: 10 s, so a caller cannot turn the route into a stream of
 	// lookups. Non-positive bounds nothing.
@@ -106,6 +114,7 @@ func DefaultNetworkDomainSettings() *NetworkDomainSettings {
 		DomainLimit:       20,
 		DomainMaxLength:   253 - len(NetworkDomainChallengeLabel) - 1,
 		LabelMaxLength:    63,
+		DomainReadLimit:   100,
 		VerifyInterval:    10 * time.Second,
 		LookupTimeout:     10 * time.Second,
 		RecheckBatchCount: 500,
@@ -332,8 +341,8 @@ func GetNetworkVerifiedDomains(ctx context.Context, networkId server.Id) []strin
 	return domains
 }
 
-// Whether the session's caller stands in its network with a role that holds
-// permission: a member that is not pending, by the credential's user, which
+// Whether the session's caller stands in its network with a role or a right that
+// holds permission: a member that is not pending, by the credential's user, which
 // every team credential names (TEAM-M6-02). A personal network has no members,
 // so its owner is refused: the routes that ask are Team routes.
 func teamCallerPermitsWithQuery(ctx context.Context, query server.PgCanQuery, clientSession *session.ClientSession, permission RolePermission) bool {
@@ -342,12 +351,21 @@ func teamCallerPermitsWithQuery(ctx context.Context, query server.PgCanQuery, cl
 		return false
 	}
 	caller := getNetworkMemberOfUserWithQuery(ctx, query, byJwt.NetworkId, byJwt.UserId)
-	return caller != nil && !caller.Pending && caller.Role.Permits(permission)
+	return caller != nil && !caller.Pending && caller.Access().Permits(permission)
 }
 
 // Domains use owner authority on every plan. Do not extend the personal owner path to team administration.
 // A team needs a live Owner membership even when the caller created the network before conversion.
 func domainOwnerInTx(ctx context.Context, tx server.PgTx, clientSession *session.ClientSession) bool {
+	caller := clientSession.ByJwt
+	if caller == nil || caller.ClientId != nil {
+		return false
+	}
+	return personalNetworkOwnerInTx(ctx, tx, clientSession) || teamCallerPermitsWithQuery(ctx, tx, clientSession, RolePermissionOwner)
+}
+
+// Whether the session's caller owns its network and the network is no team, whose Owners and Admins are its members.
+func personalNetworkOwnerInTx(ctx context.Context, tx server.PgTx, clientSession *session.ClientSession) bool {
 	caller := clientSession.ByJwt
 	if caller == nil || caller.ClientId != nil {
 		return false
@@ -360,7 +378,7 @@ func domainOwnerInTx(ctx context.Context, tx server.PgTx, clientSession *session
 			  AND NOT EXISTS (SELECT 1 FROM network_team WHERE network_id = $1)
 		)
 	`, caller.NetworkId, caller.UserId).Scan(&personalOwner))
-	return personalOwner || teamCallerPermitsWithQuery(ctx, tx, clientSession, RolePermissionOwner)
+	return personalOwner
 }
 
 // The actions and target of a domain's admin events. The target carries no id.
@@ -420,12 +438,111 @@ func networkDomainStateOf(networkDomain *NetworkDomain) *NetworkDomainState {
 
 const networkDomainsRefusedMessage = "Only network owners may change their domains."
 
+// GET /network/domains to anyone else.
+const networkDomainsReadRefusedMessage = "Only network owners may read this list of their domains."
+
+// GET /network/domains' answer.
+type GetNetworkDomainsResult struct {
+	// in name order, verified or waiting to verify
+	Domains []*NetworkDomainState `json:"domains"`
+	// domains follow the last one listed
+	MoreDomains bool `json:"more_domains,omitempty"`
+}
+
+// The network's domains in name order, verified or waiting, at most limit of
+// them, and whether more follow.
+func networkDomainStatesInTx(ctx context.Context, tx server.PgTx, networkId server.Id, limit int) (domains []*NetworkDomainState, more bool) {
+	limit = max(limit, 1)
+	domains = []*NetworkDomainState{}
+	rows, err := tx.Query(
+		ctx,
+		`
+			SELECT `+networkDomainColumns+`
+			FROM network_domain
+			WHERE network_id = $1
+			ORDER BY domain
+			LIMIT $2
+		`,
+		networkId,
+		limit+1,
+	)
+	server.WithPgResult(rows, err, func() {
+		for rows.Next() {
+			networkDomain := scanNetworkDomain(rows)
+			if limit <= len(domains) {
+				more = true
+				continue
+			}
+			domains = append(domains, networkDomainStateOf(networkDomain))
+		}
+	})
+	return domains, more
+}
+
+// GET /network/domains (owner decision 1532): the caller's own network's
+// domains, for whom the domain routes take (domainOwnerInTx). It changes nothing;
+// a one-command admin token spends its use, and a replay answers the first read.
+func GetNetworkDomains(clientSession *session.ClientSession) (*GetNetworkDomainsResult, error) {
+	return newNetworkDomains().list(clientSession)
+}
+
+func (self *networkDomains) list(clientSession *session.ClientSession) (*GetNetworkDomainsResult, error) {
+	if !server.SidecarMg6Linked() {
+		return nil, fmt.Errorf("%d %s", http.StatusServiceUnavailable, networkTeamsUnavailableMessage)
+	}
+	if err := requireAdminCommandTeamScope(clientSession); err != nil {
+		return nil, err
+	}
+	ctx := clientSession.Ctx
+	adminCommand := clientSession.AdminCommand
+	now := self.now().UTC()
+	var result *GetNetworkDomainsResult
+	var replayErr error
+	server.Tx(ctx, func(tx server.PgTx) {
+		result, replayErr = nil, nil
+		if !domainOwnerInTx(ctx, tx, clientSession) {
+			return
+		}
+		read := &GetNetworkDomainsResult{}
+		if adminCommand != nil {
+			replay, err := ReplayAdminTokenUseInTx(ctx, tx, adminCommand, now, read)
+			if errors.Is(err, ErrAdminTokenUseNoResult) {
+				replayErr = fmt.Errorf("%d %s", http.StatusConflict, adminTokenUseUnansweredMessage)
+				return
+			}
+			server.Raise(err)
+			if replay {
+				result = read
+				return
+			}
+		}
+		read.Domains, read.MoreDomains = networkDomainStatesInTx(ctx, tx, clientSession.ByJwt.NetworkId, self.settings.DomainReadLimit)
+		if adminCommand != nil {
+			server.Raise(StoreAdminTokenUseAnswerInTx(ctx, tx, adminCommand, read))
+		}
+		result = read
+	}, server.TxReadCommitted)
+	switch {
+	case replayErr != nil:
+		return nil, replayErr
+	case result == nil:
+		return nil, fmt.Errorf("%d %s", http.StatusForbidden, networkDomainsReadRefusedMessage)
+	}
+	return result, nil
+}
+
 func init() {
 	// `ur admin domains` (TEAM-M6-08): a one-command admin token reaches each
 	// route, its use spent in the route's transaction
 	session.RegisterAdminCommandRoute(http.MethodPost, "/network/domain-add")
 	session.RegisterAdminCommandRoute(http.MethodPost, "/network/domain-verify")
 	session.RegisterAdminCommandRoute(http.MethodPost, "/network/domain-remove")
+	session.RegisterAdminCommandRouteWithBodyCheck(http.MethodGet, "/network/domains", func(body []byte) error {
+		if 0 < len(body) {
+			return errors.New("The domains' command has no body.")
+		}
+		return nil
+	})
 }
 
 // The checks every domain route makes before its own work: MG6, a network
@@ -800,6 +917,17 @@ func (self *networkDomains) remove(args *NetworkDomainArgs, clientSession *sessi
 	return answer, nil
 }
 
+// The address's domain, normalized as a team's domains are; "" for an address
+// or a domain that does not parse.
+func NetworkSsoDomainOfEmail(email string) string {
+	if at := strings.LastIndexByte(email, '@'); 0 < at {
+		if domain, err := NormalizeNetworkDomain(email[at+1:]); err == nil {
+			return domain
+		}
+	}
+	return ""
+}
+
 // The refusal of a removal that would leave a team that requires its IdP no way
 // to reach it.
 const networkDomainSsoRequiredMessage = "The team signs in only through its IdP, which people reach through this domain. Verify another domain, or stop requiring the IdP, before you remove it."
@@ -864,12 +992,7 @@ func NetworkSsoIdpOfEmail(ctx context.Context, email string) (idpId *server.Id) 
 		return nil
 	}
 	// a domain that does not parse still asks, so it costs what any other does
-	domain := ""
-	if at := strings.LastIndexByte(email, '@'); 0 < at {
-		if normalDomain, err := NormalizeNetworkDomain(email[at+1:]); err == nil {
-			domain = normalDomain
-		}
-	}
+	domain := NetworkSsoDomainOfEmail(email)
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
 			ctx,

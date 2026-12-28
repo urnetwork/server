@@ -17,6 +17,8 @@
 //     log upload records, the email campaigns' state, where the sign-up came
 //     from and the app analytics events, device associations, reset and
 //     verification codes;
+//   - at once, what they wrote to support, with its replies, files and logs
+//     (network_deletion_cleanup_support.go);
 //   - at once, its Top 200 claim: its authorization, devices, generations,
 //     members, top-up and the relays final on chain; a relay still owed stays
 //     for the relay to settle (RemoveExpiredSnFleetAuto);
@@ -39,7 +41,7 @@
 //     through its own retention (st_client_key_history_retention.go), which
 //     the client's delete starts;
 //   - once no client is left, the network's devices with their audit state
-//     and events.
+//     and events, and before them its registry of connected devices in Redis.
 //
 // What stays: the financial records (payments, balances, payouts, store and
 // crypto purchases), the settlement and SN25 evidence (contracts, close
@@ -96,6 +98,9 @@ type DeletedNetwork struct {
 	// the network's users at its deletion; their own rows go once their user
 	// rows are gone
 	UserIds []server.Id `json:"user_ids,omitempty"`
+	// those users' memberships at the deletion, which their support entries
+	// name (network_deletion_cleanup_support.go)
+	MemberIds []server.Id `json:"member_ids,omitempty"`
 }
 
 type DeletedNetworkCleanupSettings struct {
@@ -268,6 +273,14 @@ func (self *deletedNetworkTable) countSql() string {
 var deletedNetworkTables = []*deletedNetworkTable{
 	{table: "account_preferences", keyColumn: "network_id", keyColumns: []string{"network_id"}},
 	{table: "account_api_key", keyColumn: "network_id", keyColumns: []string{"api_key_id"}},
+	// an agent key's policy, the clients it opened and its day usage
+	// (agent_key_model.go, agent_usage_model.go); its x402 purchases stay,
+	// as every payment does
+	{table: "account_api_key_policy", keyColumn: "network_id", keyColumns: []string{"api_key_id"}},
+	{table: "account_api_key_client", keyColumn: "network_id", keyColumns: []string{"client_id"}},
+	{table: "account_api_key_usage_day", keyColumn: "network_id", keyColumns: []string{"network_id", "api_key_id", "day"}},
+	// an agent's own sign-up (network_agent_model.go)
+	{table: "network_agent", keyColumn: "network_id", keyColumns: []string{"network_id"}},
 	// small: no network index
 	{table: "auth_code_redemption", keyColumn: "network_id", keyColumns: []string{"code_sha256", "request_id"}},
 	{table: "account_feedback", keyColumn: "network_id", keyColumns: []string{"feedback_id"}},
@@ -304,9 +317,6 @@ var deletedNetworkTables = []*deletedNetworkTable{
 	{table: "network_product_updates_email", keyColumn: "network_id", keyColumns: []string{"consent_id"}},
 	{table: "network_winback_offer", keyColumn: "network_id", keyColumns: []string{"offer_id"}},
 	{table: "network_embed", keyColumn: "network_id", keyColumns: []string{"network_id"}},
-	// the early access programs' waitlist and members (early_access_model.go);
-	// their run rows and pause switches name no network
-	{table: "network_early_access", keyColumn: "network_id", keyColumns: []string{"network_id", "program"}},
 	{table: "network_top_level_client_limit", keyColumn: "network_id", keyColumns: []string{"network_id"}},
 	// the Embed monthly data allowance (network_embed_grant_model.go); its
 	// balances go with the network's other balances
@@ -321,6 +331,9 @@ var deletedNetworkTables = []*deletedNetworkTable{
 	{table: "network_founder", keyColumn: "network_id", keyColumns: []string{"network_id"}},
 	// the network's ban (network_ban_model.go), which goes with it
 	{table: "network_ban", keyColumn: "network_id", keyColumns: []string{"network_id"}},
+	// the network's ban warnings (network_ban_warning_model.go), which go
+	// with it
+	{table: "network_ban_warning", keyColumn: "network_id", keyColumns: []string{"network_id", "reason"}},
 	// small: no network index
 	{table: "bulk_client_removal_quota", keyColumn: "network_id", keyColumns: []string{"bulk_client_removal_quota_id"}},
 	{table: "exclude_network_client_location", keyColumn: "network_id", keyColumns: []string{"network_id", "client_location_id"}},
@@ -618,16 +631,17 @@ const deletedNetworkCtfAwardSql = `
 `
 
 // The networks' Top 200 relays that are final on chain (owner 2026-12-12:
-// deleted with the account, except relays still owed): one queued or sent
-// stays for the relay to settle, and the claim's retention deletes it then
-// (RemoveExpiredSnFleetAuto). A relay that holds its key's highest nonce stays
-// until a later one passes it, as the relay signs its next transaction above
-// it (snFleetAutoRelayNonceFloorSql).
+// deleted with the account, except relays still owed): one sent, or a Leave
+// still queued, stays for the relay to settle, and the claim's retention
+// deletes it then (RemoveExpiredSnFleetAuto). A bind or a top-up that nothing
+// was signed for isn't owed to an account that is gone. A relay that holds its
+// key's highest nonce stays until a later one passes it, as the relay signs its
+// next transaction above it (snFleetAutoRelayNonceFloorSql).
 var deletedNetworkSnFleetAutoRelaySql = `
 	DELETE FROM sn_fleet_auto_relay AS relay
 	WHERE
 		relay.network_id = ANY($1) AND
-		relay.status IN ('done', 'failed') AND
+		(relay.status IN ('done', 'failed') OR relay.status = 'queued' AND relay.kind <> 'revoke') AND
 		NOT ` + snFleetAutoRelayNonceFloorSql("relay")
 
 // The counter label of the awards whose link to the account the cleanup
@@ -849,10 +863,35 @@ func RemoveDeletedNetworkData(
 		cleanupResult.More = true
 		return
 	}
+	// what these people and this network wrote to support; the network's own
+	// entries only once its row is gone, which each batch checks
+	supportWaits := false
+	removeSupport := func(networkIds []server.Id) (done bool) {
+		for budgetLeft() {
+			full, waits := removeDeletedSupportEntries(ctx, networkIds, deletedNetwork.MemberIds, now, settings, cleanupResult)
+			if !full {
+				supportWaits = waits
+				return true
+			}
+		}
+		cleanupResult.More = true
+		return false
+	}
+	finish := func(userIds []server.Id) {
+		finishDeletedUserCleanup(ctx, userIds, now, settings, cleanupResult)
+		if supportWaits {
+			checkTime := now.UTC().Add(settings.HoldCheckInterval)
+			cleanupResult.Complete = false
+			cleanupResult.NextClientDueTime = &checkTime
+		}
+	}
 	if deletedNetwork.UserOnly {
+		if !removeSupport(nil) {
+			return
+		}
 		for budgetLeft() {
 			if !removeDeletedNetworkRows(ctx, nil, deletedNetwork.UserIds, false, now, settings, cleanupResult) {
-				finishDeletedUserCleanup(ctx, deletedNetwork.UserIds, now, settings, cleanupResult)
+				finish(deletedNetwork.UserIds)
 				return
 			}
 		}
@@ -870,6 +909,9 @@ func RemoveDeletedNetworkData(
 	}
 
 	held := HeldNetworkIds(ctx, now)[networkId]
+	if !removeSupport([]server.Id{networkId}) {
+		return
+	}
 
 	// the network's and its users' own rows; the users the deletion handed
 	// over, and those the network's rows name, found before those rows go
@@ -955,6 +997,7 @@ func RemoveDeletedNetworkData(
 		return
 	}
 
+	removeDeletedNetworkPeerState(ctx, networkId)
 	for {
 		if !budgetLeft() {
 			cleanupResult.More = true
@@ -966,7 +1009,7 @@ func RemoveDeletedNetworkData(
 		}
 	}
 
-	finishDeletedUserCleanup(ctx, userIds, now, settings, cleanupResult)
+	finish(userIds)
 	return
 }
 
@@ -1335,6 +1378,7 @@ func removeDeletedNetworkClients(
 	// Redis first: every delete there is idempotent, so a run that stops
 	// after it repeats it for the same clients, which are still present
 	removeReapedClientRedisState(ctx, clientIds)
+	removeDeletedNetworkClientPeerState(ctx, networkId, clientIds)
 	forEachReapedClientRedisChunk(clientIds, func(chunk []server.Id) {
 		server.Redis(ctx, func(r server.RedisClient) {
 			_, err := r.Pipelined(ctx, func(pipe redis.Pipeliner) error {
@@ -1347,15 +1391,7 @@ func removeDeletedNetworkClients(
 		})
 	})
 	if 0 < len(proxyIds) {
-		server.Redis(ctx, func(r server.RedisClient) {
-			_, err := r.Pipelined(ctx, func(pipe redis.Pipeliner) error {
-				for _, proxyId := range proxyIds {
-					pipe.Del(ctx, proxyDeviceConfigKey(proxyId))
-				}
-				return nil
-			})
-			server.Raise(err)
-		})
+		removeProxyDeviceConfigMirrors(ctx, proxyIds)
 		clearReleasedProxyEgress(ctx, released)
 	}
 

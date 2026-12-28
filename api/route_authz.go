@@ -54,14 +54,25 @@ const (
 	// The provider apps call these with their client token, and the model
 	// limits the writes to its own client. A client token of a network that hands its tokens to a third
 	// party (the Embed plan) is refused: what the network's clients provide is
-	// the network's to be paid for, not its users' (AUTHZ1.md, decision 3).
+	// the network's to be paid for, not its users' (AUTHZ1.md, decision 3). So
+	// is the token of a client an agent key opened, on any network.
 	// Unlike the app admin routes, these stay open to an ordinary network's
-	// client tokens
+	// client tokens. An adopted device's client token is refused on every
+	// network (§14)
 	routeAccessOwnClientPayout
+	// a read of what the caller's network has, which a person's app asks by its
+	// device's client too: Windows' and Linux's apps hold no other sign-in after
+	// a restart, and their clients are minted admin_refused. It administers
+	// nothing. A client token of an Embed network is refused, and so are those
+	// of a client an agent key opened, an adopted device's and a child client's:
+	// none of them is a device of the network's own people
+	routeAccessOwnDevice
 	// network or account administration that the URnetwork apps call with
 	// their client token today. A client token of a network that hands its
-	// tokens to a third party (the Embed plan) is refused; for every other
-	// network this waits on the owner (AUTHZ1.md, decision 1). Account
+	// tokens to a third party (the Embed plan) is refused, and so are the token
+	// of a client an agent key opened and an adopted device's client token, on
+	// any network (§13, §14); for every other client token this waits on the
+	// owner (AUTHZ1.md, decision 1). Account
 	// deletion and the sign-in method routes left this class for network only
 	// (decision 1, step 1)
 	routeAccessAppAdmin
@@ -95,31 +106,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /clock":                                    routeAccessPublic,
 	"GET /health":                                   routeAccessPublic,
 	"GET /blocker/update":                           routeAccessPublic, // a signed public file, the same for every caller
-	"GET /competition/healthz":                      routeAccessPublic,
-	"GET /competition/readyz":                       routeAccessPublic,
-	"GET /competition/info":                         routeAccessPublic,
-	"GET /competition/leaderboard":                  routeAccessPublic,
-	"GET /competition/round/([^/]+)/providers.yml":  routeAccessPublic,
-	"POST /competition/generate-staging-round":      routeAccessPublic,
-	"POST /competition/close-staging-round":         routeAccessPublic,
-	"POST /competition/generate-round":              routeAccessPublic,
-	"POST /competition/score":                       routeAccessPublic,
-	"GET /competition/score/([^/]+)":                routeAccessPublic,
-	"POST /competition/v2/score":                    routeAccessPublic,
-	"POST /competition/v2/score/preflight":          routeAccessPublic,
-	"GET /competition/v2/score/([^/]+)":             routeAccessPublic,
 	"GET /competition/v2/rounds/([^/]+)/result":     routeAccessPublic,
 	"GET /competition/v2/rounds/([^/]+)/decisions":  routeAccessPublic,
-	"POST /competition/v2/rounds/([^/]+)/seal":      routeAccessPublic,
-	"POST /competition/v2/rounds/([^/]+)/reviews":   routeAccessPublic,
-	"GET /competition/v2/events":                    routeAccessPublic,
-	"POST /competition/v2/receipts":                 routeAccessPublic,
-	"POST /competition/v2/source/([^/]+)/readiness": routeAccessPublic,
-	"POST /competition/v2/holds":                    routeAccessPublic,
-	"POST /competition/v2/source-handoffs":          routeAccessPublic,
-	"POST /competition/v2/review-handoff-imports":   routeAccessPublic,
-	"POST /competition/v2/official-review-imports":  routeAccessPublic,
-	"POST /competition/v2/rounds/([^/]+)/incidents": routeAccessPublic,
 	"GET /stats/last-90":                            routeAccessPublic,
 	"GET /stats/providers-map":                      routeAccessPublic,
 	"GET /stats/providers":                          routeAccessNetwork, // the network's provider earnings (account read)
@@ -134,7 +122,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /auth/wallet-nonce":                       routeAccessPublic,
 	"POST /auth/login-with-password":                routeAccessPublic,
 	"POST /auth/verify":                             routeAccessPublic, // optional bearer: a live network token of the verified network renews its own session; any other bearer is served signed out (model.AuthVerify)
-	"POST /auth/wallet-challenge":                   routeAccessPublic,
+	"POST /auth/wallet-challenge":                   routeAccessPublic, // a sign-in challenge reads no bearer; a payout wallet challenge (purpose connect) is issued to the bearer's network, and POST /sn/wallet gates the set itself
 	"GET /auth/refresh":                             routeAccessClient,
 	"POST /auth/network-refresh":                    routeAccessNetwork, // renews the network credential: a client token must never obtain one (3b48aa3d made /auth/refresh client only for that reason)
 	"POST /auth/verify-send":                        routeAccessPublic,
@@ -219,10 +207,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /network/client-acl-group":                routeAccessNetwork,   // set a client's ACL group
 	"GET /network/client-acl-group":                 routeAccessOwnClient, // read an ACL group
 	"GET /network/embed":                            routeAccessNetwork,   // the network's Embed state; the model refuses a client token too
-	"POST /early-access/request":                    routeAccessNetwork,
-	"POST /early-access/leave":                      routeAccessNetwork,
-	"POST /network/embed/request":                   routeAccessNetwork, // ask for an Embed starter pack; the model takes the sign-in token only
-	"POST /network/embed/accept":                    routeAccessNetwork, // accept the offered Embed terms; the model takes the sign-in token only
+	"POST /network/embed/request":                   routeAccessNetwork,   // ask for an Embed starter pack; the model takes the sign-in token only
+	"POST /network/embed/accept":                    routeAccessNetwork,   // accept the offered Embed terms; the model takes the sign-in token only
 	"POST /services/contact-sales":                  routeAccessPublic,
 	"POST /friends/apply":                           routeAccessPublic,
 	"POST /preferences/set-preferences":             routeAccessAppAdmin, // account email preferences
@@ -290,6 +276,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /admin/reengagement/results":               routeAccessPublic,
 	"POST /subscription/stripe/payment-sheet":       routeAccessAppAdmin, // an ephemeral key of the network's Stripe customer
 	"GET /subscription/stripe/prices":               routeAccessClient,
+	"POST /subscription/stripe/plan-change/preview": routeAccessNetwork, // subscription and billing details
+	"POST /subscription/stripe/plan-change":         routeAccessNetwork, // charges the subscription's card
 	"GET /subscription/details":                     routeAccessNetwork, // subscription and billing details
 	"POST /subscription/cancel":                     routeAccessNetwork, // cancels the subscription
 	"POST /subscription/resume":                     routeAccessNetwork, // resumes the subscription
@@ -301,6 +289,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /subscription/verify-stripe-checkout":     routeAccessClient,
 	"GET /x402/skus":                                routeAccessPublic,
 	"POST /x402/purchase":                           routeAccessClient,
+	"POST /x402/agent/([^/]+)":                      routeAccessClient,  // an agent sku: 402 before sign-in, or bought signed in
+	"GET /\\.well-known/x402":                       routeAccessPublic,  // the agents' sku routes, for discovery
 	"POST /device/add":                              routeAccessNetwork, // device sharing/adoption into the network
 	"POST /device/create-share-code":                routeAccessNetwork, // device sharing/adoption into the network
 	"GET /device/share-code/([^/]+)/qr.png":         routeAccessNetwork, // device sharing/adoption into the network
@@ -365,6 +355,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /sn/openapi\\.yml":                         routeAccessPublic,
 	"GET /sn/claim-relay":                           routeAccessOwnClientPayout, // the network's own claim status
 	"POST /sn/claim-relay/claim-now":                routeAccessOwnClientPayout, // queues a claim to the network's own coldkey
+	"GET /sidecar/availability":                     routeAccessOwnDevice,       // the signed-in network's rollout (AN-2). The handler refuses API keys.
 	"GET /sn/attempt-artifact":                      routeAccessPublic,
 	"HEAD /sn/attempt-artifact":                     routeAccessPublic,
 	"POST /sn/attempt-artifact":                     routeAccessClient,
@@ -376,19 +367,25 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /sn/evidence":                             routeAccessPublic,
 	"GET /sn/evidence/history":                      routeAccessPublic,
 	"GET /hello":                                    routeAccessPublic,
+	"POST /account/api-key/revoke":                  routeAccessNetwork, // one-switch revoke of an agent key, its clients removed
+	"POST /account/api-key/policy":                  routeAccessNetwork, // an agent key's caps (never from a key: the model refuses)
+	"GET /account/usage":                            routeAccessNetwork, // per-key day usage; a key sees its own
 	"POST /account/api-key":                         routeAccessNetwork, // creates an API key = a full network credential (escalation)
 	"POST /account/api-key/remove":                  routeAccessNetwork, // revokes an API key
 	"GET /account/api-keys":                         routeAccessNetwork, // lists API keys
 	"GET /network/auth-keys":                        routeAccessNetwork, // lists auth keys (Network until TEAM-M6-03's roles)
 	"POST /network/auth-keys":                       routeAccessNetwork, // creates an auth key, which enrolls devices (escalation)
 	"POST /network/auth-key-revoke":                 routeAccessNetwork, // revokes an auth key
+	"POST /network/auth-key-name":                   routeAccessNetwork, // names an auth key, in bytes only the network's devices read
 	"POST /network/enroll":                          routeAccessPublic,  // an auth key in the body is its credential (§7.8)
 	"POST /network/team-create":                     routeAccessNetwork, // makes a team network, its caller the first Owner (§7.5)
 	"GET /network/members":                          routeAccessNetwork, // a team's members (§7.5), Owners and Admins by the role gate
 	"POST /network/member-remove":                   routeAccessNetwork, // denies a team's member at once (§7.10), Owners and Admins by the role gate
+	"POST /network/member-suspend":                  routeAccessNetwork, // ends a member's access at once and keeps the membership (§7.10), by the removal's callers
+	"POST /network/member-restore":                  routeAccessNetwork, // gives a suspended member's access back, by the same
+	"POST /network/member-leave":                    routeAccessNetwork, // ends the caller's own membership of a team (§7.5's Leaving), and never another's
 	"GET /network/scim-changes":                     routeAccessNetwork, // a team's queued SCIM changes (§7.6), Owners and Admins by the role gate
 	"POST /network/scim-token":                      routeAccessNetwork, // issues a team's SCIM bearer, a credential, or removes it (§7.6), the Owner's by its role gate
-	"POST /network/sso-required":                    routeAccessNetwork, // sets whether a team signs in only through its IdP (§7.6), the Owner's by its role gate
 	"GET /network/oauth-clients":                    routeAccessNetwork, // a team's CI credentials (§7.8), Owners and Admins by the role gate
 	"POST /network/oauth-clients":                   routeAccessNetwork, // a new CI credential, which mints keys (escalation), Owners and Admins by the role gate
 	"POST /network/oauth-client-revoke":             routeAccessNetwork, // ends a CI credential (§7.8), Owners and Admins by the role gate
@@ -411,23 +408,39 @@ var routeAccessByRoute = map[string]routeAccess{
 	"PATCH /scim/v2/([^/]+)/Groups/([^/]+)":         routeAccessPublic,  // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
 	"DELETE /scim/v2/([^/]+)/Groups/([^/]+)":        routeAccessPublic,  // §7.6's SCIM for a team's IdP: the team's SCIM bearer, a credential of its own kind
 	"POST /network/member-invite":                   routeAccessNetwork, // invites a person to a team (§7.5), Owners and Admins by the role gate
+	"GET /network/member-invites":                   routeAccessNetwork, // a team's open invites, for the roles the caller may invite as, by the model (§7.5)
+	"POST /network/member-invite-revoke":            routeAccessNetwork, // takes an open invite back, by whoever may make such a one, by the model (§7.5)
+	"POST /network/member-invite-read":              routeAccessPublic,  // which team an invite is for (§7.5): the invite's bearer in the body is its credential
 	"POST /network/member-invite-accept":            routeAccessNetwork, // a person joins a team from an invite with its own sign-in (§7.5)
+	"POST /network/member-invite-join":              routeAccessClient,  // the caller's own device's proof of its invite, for its own bound sidecar (§7.5)
+	"GET /network/member-invite-joins":              routeAccessClient,  // the proofs of the devices that ask to join a team, unverified (§7.5): the model asks for an Owner or Admin, and gives a device those of its own member's invites alone
 	"POST /auth/network-switch":                     routeAccessNetwork, // a person's credential for another network it signs in to (§7.5)
+	"POST /auth/terminal-sign-in":                   routeAccessNetwork, // the person's sign-in for a terminal of theirs: `ur`'s one-command admin token alone (escalation, oauth/urcli_sign_in.go)
+	"GET /account/removal-teams":                    routeAccessNetwork, // what the person's Teams still need of them before their account is deleted, the deletion's own sign-in only
 	"GET /account/networks":                         routeAccessNetwork, // the networks a person signs in to, for its switcher (AN-12), its own sign-in only
 	"GET /network/team-settings":                    routeAccessNetwork, // a team's IdP, SCIM, domains and seats (AN-12), Owners and Admins by the role gate
+	"GET /network/team-charges":                     routeAccessNetwork, // whether the team pays at other networks' sites (owner decision 1145), every member
+	"POST /network/team-charges":                    routeAccessNetwork, // and its change, by the roles the model asks
 	"POST /network/team-checkout":                   routeAccessNetwork, // buys a team network its tier (§20.5), the Owner's or a Billing admin's by the role gate
-	"GET /network/team-seats":                       routeAccessNetwork, // a team's seats and the joins that wait for one (§20.9), Owners', Admins' and Billing admins' by the model
-	"POST /network/team-seat-quote":                 routeAccessNetwork, // what a further seat costs, the Owner's or a Billing admin's by the role gate
-	"POST /network/team-seat-approve":               routeAccessNetwork, // buys that quote's seats, by the same roles
-	"POST /network/team-seat-remove":                routeAccessNetwork, // stops seats renewing, by the same roles
-	"POST /network/team-seat-checkout":              routeAccessNetwork, // a checkout of a store-billed team's first further seats, by the same roles
+	"GET /network/team-billing":                     routeAccessNetwork, // what bills a team, its seats and who waits (§20.9), the Owner's or a Billing admin's by the role gate
+	"POST /network/team-seats-quote":                routeAccessNetwork, // what a change of a team's seats costs (§20.9), the Owner's or a Billing admin's by the role gate
+	"POST /network/team-seats":                      routeAccessNetwork, // adds seats, which charges, or removes them (§20.9), the Owner's or a Billing admin's by the role gate
 	"POST /network/idp":                             routeAccessNetwork, // adds a team's OIDC IdP (§7.6), the Owner's by its role gate
-	"POST /network/idp-remove":                      routeAccessNetwork, // takes a team's IdP away, or lists its IdPs (§7.6), the Owner's by its role gate
-	"GET /auth/sso/callback":                        routeAccessPublic,  // the state names its flow, taken once (§7.6)
+	"POST /network/idp-secret":                      routeAccessNetwork, // a new secret for a team's IdP, the Owner's by its role gate
+	"POST /network/idp-key":                         routeAccessNetwork, // makes the key a team signs in to its IdP with, the Owner's by its role gate
+	"POST /network/idp-key-use":                     routeAccessNetwork, // the team's next key takes over, the Owner's by its role gate
+	"POST /network/idp-remove":                      routeAccessNetwork, // removes a team's IdP, the Owner's by its role gate
+	"POST /network/sso-required":                    routeAccessNetwork, // whether a team takes its IdP's sign-ins alone, the Owner's by its role gate
+	"POST /network/member-readmit":                  routeAccessNetwork, // lets members in again whose IdP is gone, Owners and Admins by the role gate
+	"POST /auth/team-repair":                        routeAccessPublic,  // reads the repair in its body and no credential (model/network_team_repair_model.go)
+	"GET /auth/sso/callback":                        routeAccessPublic,  // the state names its flow, taken once; answers the app a code, no credential (§7.6)
+	"GET /auth/sso/keys/([^/]+)":                    routeAccessPublic,  // a team's public sign-in keys for its IdP; 404 alike for no team and one without keys (§7.6)
+	"GET /network/domains":                          routeAccessNetwork, // the network's own domains with their records, the Owner's by its role gate
 	"POST /network/domain-add":                      routeAccessNetwork, // adds a team's domain to verify (§7.6), the Owner's by its role gate
 	"POST /network/domain-verify":                   routeAccessNetwork, // looks a domain's TXT record up, which routes its sign-ins once found
 	"POST /network/domain-remove":                   routeAccessNetwork, // removes a team's domain
 	"POST /auth/sso-discover":                       routeAccessPublic,  // an address's domain to its team's IdP; says nothing of other addresses (§7.6)
+	"POST /auth/sso-sign-in":                        routeAccessPublic,  // the callback's code, redeemed once by the app that holds its verifier (§7.6)
 	"GET /network/dns":                              routeAccessNetwork, // the network's label, alias, records and quota (§12.8), the read roles by the role gate
 	"POST /network/dns/connect":                     routeAccessNetwork,
 	"POST /network/dns/dmarc-manage":                routeAccessNetwork,
@@ -444,9 +457,10 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /network/admin-events":                     routeAccessNetwork,  // a team's admin events (§7.11), Auditors and above by the role gate
 	"GET /network/usage":                            routeAccessNetwork,  // the network's usage and limits (§20.14), the read roles by the role gate
 	"POST /network/audit-webhook":                   routeAccessNetwork,  // sends a team's admin events to a SIEM (§7.11), the Owner's by its role gate
-	"GET /sidecar/availability":                     routeAccessNetwork,  // the signed-in network's rollout (AN-2). The handler also refuses API keys.
 	"POST /sidecar/cloud-invite":                    routeAccessClient,   // a proved device of the same member (QD-2030)
+	"POST /sidecar/enclave-invite":                  routeAccessClient,   // an Owner's or Admin's proved device, for the indexer enclave it started (DESIGN-COMPUTE 11.10)
 	"POST /sidecar/bind":                            routeAccessClient,   // appends the bearer's own client generation (§5.15)
+	"POST /sidecar/let-in":                          routeAccessClient,   // what the bearer's own device signed of who is let in (§7.10)
 	"GET /sidecar/identity/([^/]+)":                 routeAccessClient,   // a sidecar of the caller's network (§5.15)
 	"GET /sidecar/identity":                         routeAccessClient,   // ?client_id=: the sidecar a client of the caller's network binds
 	"GET /sidecar/signing-key/([^/]+)":              routeAccessClient,   // a signing key the caller's network names, by its hash (§5.15)
@@ -455,6 +469,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /sidecar/sync/([^/]+)":                     routeAccessClient,   // core: the bearer's own client's state (§6.8)
 	"GET /sidecar/limits":                           routeAccessClient,   // the caller's network's limits (§20.7)
 	"GET /sidecar/label":                            routeAccessClient,   // the bearer's own network's label, allocated on first need, and alias (§12.5; QD-935)
+	"GET /sidecar/directory-groups":                 routeAccessClient,   // the groups at the team's sign-in provider, to its Owners' and Admins' devices and the scim_signer, by the model (§7.6)
 	"GET /sidecar/scim-changes":                     routeAccessClient,   // SCIM's removals outside the AdminSet, to the indexer scim_signer names alone, by the model (§7.6; QD-829)
 	"GET /internal/gate/limits/([^/]+)":             routeAccessPublic,   // a host's internal bearer, verified by hash, is its credential (QD-055)
 	"GET /internal/gate/over-limit":                 routeAccessPublic,   // a host's internal bearer (QD-055)
@@ -463,10 +478,15 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /internal/gate/usage-batch":               routeAccessPublic,   // a host's internal bearer; the batch's producer is its own (QD-055)
 	"POST /sidecar/push-token":                      routeAccessClient,   // the bearer's own client's wake token (§18.7)
 	"POST /sidecar/wake":                            routeAccessClient,   // another admitted device of the bearer's member, by the controller (§6.16)
+	"GET /sidecar/waiting":                          routeAccessClient,   // the bearer's own member's devices that wait to be let in, by the controller
+	"POST /sidecar/waiting-refuse":                  routeAccessClient,   // takes a device the network never let in off its list: the bearer's member's, one they invited, or an admin's any, by the controller (D-UI-69)
+	"POST /sidecar/removal-preview":                 routeAccessClient,   // whether the removal of a device that the bearer's sidecar may remove signs its app out too, by the model (decision 1592)
 	"POST /sidecar/hint":                            routeAccessClient,   // a sidecar's client hints sidecars of its own network, each checked by the controller (§6.8; D-PROTO-24)
 	"POST /sidecar/close":                           routeAccessPublic,   // an ephemeral client's close capability, its own credential (§18.8)
 	"POST /mail/enable":                             routeAccessClient,   // turns mail on for the bearer's network (§15.15)
-	"POST /mail/disable":                            routeAccessClient,   // turns it off, for the network's owner or a Team's Owner or Admin by the model (§15.15)
+	"POST /mail/disable":                            routeAccessNetwork,  // the owner or a Team admin turns the network's mail off (§15.15), a person's act by the model
+	"POST /mail/enable-again":                       routeAccessNetwork,  // the owner or a Team admin turns it on again after that (§15.15), a person's act by the model
+	"POST /mail/burned":                             routeAccessClient,   // refuses mail in DNS at labels the bearer's own device burned (§15.9)
 	"GET /mail/status":                              routeAccessClient,   // the bearer's network's mail status (§15.15)
 	"POST /mail/direct-mx":                          routeAccessNetwork,  // a Team admin names its direct MX (§15.15), the Admin role by the model
 	"DELETE /mail/direct-mx":                        routeAccessNetwork,  // a Team admin takes its direct MX back (§15.15)
@@ -482,16 +502,20 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /abuse/action":                            routeAccessPublic,   // the abuse role's one route, off the public API: a staff bearer verified by hash, its own credential (§21.16, QD-126)
 	"POST /acl/ack":                                 routeAccessClient,   // the bearer's own client's applied projection version (§8.9)
 	"POST /acl/invite":                              routeAccessClient,   // a sidecar of the inviting network files a code's hash and its sealed targets (§8.11)
-	"POST /acl/accept-invite":                       routeAccessClient,   // a sidecar of the invited network claims or completes (§8.11)
+	"POST /acl/accept-invite":                       routeAccessClient,   // a sidecar of the invited network looks, claims or completes (§8.11)
 	"POST /approval/cancel":                         routeAccessClient,   // an approver's signed cancel of its own decision's uses (§16.6)
 	"GET /network/bridge/share/([^/]+)":             routeAccessClient,   // a sidecar of either network of the share (§17.16)
-	"PUT /network/bridge/share/([^/]+)":             routeAccessClient,   // a sidecar's own network's sealed table (§17.16)
-	"DELETE /network/bridge/share/([^/]+)":          routeAccessClient,   // a member's own device of either network ends the share (§8.11, §17.16)
+	"PUT /network/bridge/share/([^/]+)":             routeAccessClient,   // the invited network's sealed table (§17.16)
+	"DELETE /network/bridge/share/([^/]+)":          routeAccessClient,   // a device of an Owner or Admin of either network ends the share (§17.16)
+	"PUT /network/bridge/share/([^/]+)/statement":   routeAccessClient,   // what a device of an Owner or Admin of either network signed of the share (§17.16)
+	"GET /network/bridge/shares":                    routeAccessClient,   // a sidecar's own network's shares (§17.16)
 	"POST /network/config/delta":                    routeAccessClient,   // a signed statement, verified at the tip (§7.9)
 	"POST /network/config/projection":               routeAccessClient,   // a config writer's signed base (§7.9)
 	"GET /network/config/projection":                routeAccessClient,   // the network's log, which the caller verifies (§7.9)
 	"POST /network/config/reseed":                   routeAccessClient,   // a member device's upload of the log it keeps after a site loss (§7.9)
 	"POST /network/config/adopt":                    routeAccessClient,   // a local store's log handed over at an upgrade or a renewal (§7.9)
+	"POST /network/storage/move":                    routeAccessClient,   // a bound device's own progress (owner decision 1322)
+	"GET /network/storage/move":                     routeAccessClient,   // a sign-in's or a bound device's: every device's progress
 	"POST /network/config/release":                  routeAccessClient,   // the hosted log stopped for the store that takes it over (§7.9)
 	"POST /account/payout-wallet":                   routeAccessAppAdmin, // redirects payouts
 	"GET /account/payout-wallet":                    routeAccessAppAdmin, // payout wallet read
@@ -542,6 +566,8 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /oauth/consent":                           routeAccessNetwork, // OAuth consent screen data
 	"GET /oauth/charge-grants":                      routeAccessNetwork, // Account › Connected apps: the caller's own edge sign-ins and charge grants
 	"POST /oauth/charge-grant-revoke":               routeAccessNetwork, // stops the caller's own charge grant at the edge, or forgets a site
+	"GET /oauth/applications":                       routeAccessNetwork, // Account › Connected apps: the applications the caller approved, a team's for its Owners and Admins
+	"POST /oauth/application-revoke":                routeAccessNetwork, // ends an application's access to the caller's network
 	"POST /oauth/endpoint-charges-end":              routeAccessNetwork, // a BR5 Off cutover: stops every visitor's charge at one of the network's endpoints (QD-1868)
 
 	// the authorization log for the gate hosts that read it through api (ACL-M4-05): a gate host's internal bearer,
@@ -618,6 +644,21 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /compute/reserve":        routeAccessClient,
 	"GET /compute/overruns":        routeAccessClient,
 	"POST /compute/overruns":       routeAccessClient,
+
+	// the network's name (DESIGN-NAMES.md): the acts are an Owner's or Admin's by the role gate
+	"GET /network/name":               routeAccessNetwork, // the name, its claims and its cases; who may act is in the answer
+	"POST /network/name/x-start":      routeAccessNetwork, // proves an X account for this network's name
+	"POST /network/name/x-finish":     routeAccessNetwork, // the same flow's end, for the person who began it
+	"POST /network/name/claim":        routeAccessNetwork, // claims or takes the name that was offered
+	"POST /network/name/claim-cancel": routeAccessNetwork, // ends the network's own claim
+	"POST /network/name/hand-over":    routeAccessNetwork, // lets the claimed name go now, for another one
+	"POST /network/name/object":       routeAccessNetwork, // objects to a claim, which a person then decides
+	"POST /network/name/show-handle":  routeAccessNetwork, // shows or hides the X account beside the name
+	"GET /names/addresses-moved":      routeAccessPublic,
+	"POST /names/claim":               routeAccessPublic,
+	"POST /names/report":              routeAccessPublic,
+	"POST /names/case":                routeAccessPublic,
+	"POST /names/case-act":            routeAccessPublic,
 }
 
 // The routes that read no credential at all: public routes serving public bytes to every caller alike, in front of
@@ -652,11 +693,11 @@ var lagGuestRoutes = map[string]bool{
 // it before its handler runs, whatever its class, a new or unclassified route
 // included, so an omission here fails closed. A route classified sidecar by
 // §5-§21 joins this list when it lands; §7.4 names those it knows
-// (/sidecar/*, /network/config/*, /network/enroll, /network/bridge/share/*,
+// (/sidecar/*, /network/config/*, /network/enroll, /network/bridge/share*,
 // /acl/*, POST /approval/cancel, /tls/*, /mail/*, /smtp/*, /socket/*, /dns/*,
 // GET /abuse/status and POST /abuse/mail-report), and TestSidecarTokenRoutes fails a route under those paths
-// that is not here. The route's own class still applies, so /smtp/appeal and
-// /mail/direct-mx stay refused.
+// that is not here. The route's own class still applies, so /smtp/appeal,
+// /mail/disable, /mail/enable-again and /mail/direct-mx stay refused.
 //
 // POST /oauth/token is not here. §7.4 admits a sidecar there for its exchange
 // alone (§7.8), and the exchange takes the client token in its form as the
@@ -671,7 +712,9 @@ var strictExpRoutes = map[string]bool{
 	"POST /connect/control":       true,
 	// §5.15's sidecar routes (CORE-M1-06)
 	"POST /sidecar/bind":               true,
+	"POST /sidecar/let-in":             true,
 	"POST /sidecar/cloud-invite":       true,
+	"POST /sidecar/enclave-invite":     true,
 	"GET /sidecar/identity/([^/]+)":    true,
 	"GET /sidecar/identity":            true,
 	"GET /sidecar/signing-key/([^/]+)": true,
@@ -687,16 +730,29 @@ var strictExpRoutes = map[string]bool{
 	// §7.6's SCIM queue for the indexer ServiceSettings.scim_signer names; every other client token is refused 403 by
 	// the model (QD-829)
 	"GET /sidecar/scim-changes": true,
+	// §7.6's groups at the sign-in provider; every device of somebody who is no Owner or Admin is refused 403 by the
+	// model
+	"GET /sidecar/directory-groups": true,
 	// §18.7's wake token (SDK-M8-09)
 	"POST /sidecar/push-token": true,
 	// §6.16's summons of a silent own app host (PROTO-M8-02)
 	"POST /sidecar/wake": true,
+	// the devices of the bearer's own member that wait to be let in (decision 1232)
+	"GET /sidecar/waiting": true,
+	// and refusing one that waits (D-UI-69)
+	"POST /sidecar/waiting-refuse": true,
+	// and what a removal would sign out (decision 1592)
+	"POST /sidecar/removal-preview": true,
 	// §6.8's Local stores: a store holder's content-free evs hints for its sleeping subscribers (D-PROTO-24)
 	"POST /sidecar/hint": true,
 	// §18.8's unload beacon (TEAM-M1-10), Public: a bearer is ignored there
 	"POST /sidecar/close": true,
 	// §7.8's enrollment (TEAM-M1-04), Public: a bearer is ignored there
 	"POST /network/enroll": true,
+	// §7.5's proof of an invited person's first device, for the bearer's own bound sidecar (the model)
+	"POST /network/member-invite-join": true,
+	// and `ur`'s daemon reads the proofs for the invites its member made (the model)
+	"GET /network/member-invite-joins": true,
 	// §8.9's ack (ACL-M2-12)
 	"POST /acl/ack": true,
 	// §8.11's invites (ACL-M6-03)
@@ -707,7 +763,7 @@ var strictExpRoutes = map[string]bool{
 	"POST /mail/records/check":  true,
 	"POST /mail/records/repair": true,
 	"POST /mail/enable":         true,
-	"POST /mail/disable":        true,
+	"POST /mail/burned":         true,
 	"GET /mail/status":          true,
 	// §14.14's three Client routes (SMTP-M9-19); POST /smtp/appeal is an admin's and stays off
 	"POST /smtp/dkim-keys": true,
@@ -733,10 +789,10 @@ var strictExpRoutes = map[string]bool{
 	"POST /tls/custom-challenge":        true,
 	"GET /tls/custom-challenge/([^/]+)": true,
 	// §17.16's share tables (BRIDGE-M6-02)
-	"GET /network/bridge/share/([^/]+)": true,
-	"PUT /network/bridge/share/([^/]+)": true,
-	// a share's end (§8.11)
+	"GET /network/bridge/share/([^/]+)":    true,
+	"PUT /network/bridge/share/([^/]+)":    true,
 	"DELETE /network/bridge/share/([^/]+)": true,
+	"GET /network/bridge/shares":           true,
 	// §7.9's authorization log (TEAM-M2-13); an unadmitted client reads it and
 	// posts a recovery-signed statement only (the controller)
 	"POST /network/config/delta":      true,
@@ -746,6 +802,9 @@ var strictExpRoutes = map[string]bool{
 	"POST /network/config/reseed": true,
 	// §7.9's upgrade and renewal: a local store's log handed to api (owner decision 816)
 	"POST /network/config/adopt": true,
+	// a device's storage on its way to our servers (owner decision 1322)
+	"POST /network/storage/move": true,
+	"GET /network/storage/move":  true,
 	// §7.9's downgrade: the hosted log stopped for the store that takes it over
 	"POST /network/config/release": true,
 	// DESIGN-COMPUTE §14.3's api/compute routes (CSRV-M12-04), each a sidecar's: §9.10's rights refuse what a device
@@ -768,6 +827,9 @@ var strictExpRoutes = map[string]bool{
 	"POST /compute/reserve":        true,
 	"GET /compute/overruns":        true,
 	"POST /compute/overruns":       true,
+
+	// what a network signed of a share (§17.16)
+	"PUT /network/bridge/share/([^/]+)/statement": true,
 }
 
 // The only routes a forward_only bearer reaches (§7.4's mark row, owner
@@ -797,9 +859,36 @@ var forwardOnlyRoutes = map[string]bool{
 // POST /oauth/token's exchange checks its own proof of its subject
 // token (oauth/exchange.go).
 var strictExpProofRoutes = map[string]bool{
-	"POST /sidecar/cloud-invite": true,
-	"GET /auth/refresh":          true,
-	"POST /network/auth-client":  true,
+	"POST /sidecar/cloud-invite":   true,
+	"POST /sidecar/enclave-invite": true,
+	"GET /auth/refresh":            true,
+	"POST /network/auth-client":    true,
+}
+
+// The only routes an agent key authenticates on (session/agent_key_route.go).
+// An agent key is an API key with a policy (model/agent_key_model.go) that
+// the network hands to an agent: on every other route its authentication
+// fails, 403, whatever the route's class or handler, and so on any route
+// added later until it is listed here. A route is listed only when the key's
+// caps bound what it does there, or it reads only the key's own state. None
+// may mint, exchange or widen a credential: no sign-in code, session, key,
+// key policy, billing portal or payout change.
+var agentKeyRoutes = map[string]bool{
+	// opens a client or a proxy within the key's caps and locations, recorded
+	// so the key's revoke removes it (model/agent_key_client.go)
+	"POST /network/auth-client": true,
+	// removes a client the key opened, and no other (model.RemoveNetworkClient)
+	"POST /network/remove-client": true,
+	// the providers its clients may use, read only; its credential picks the
+	// network's pool
+	"POST /network/find-providers2": true,
+	// x402 purchases within the key's payment cap and spend caps
+	"POST /x402/purchase":      true,
+	"POST /x402/agent/([^/]+)": true,
+	// the key's own usage (model.GetApiKeyUsage)
+	"GET /account/usage": true,
+	// the key revokes itself, and no other key (model.RevokeApiKey)
+	"POST /account/api-key/revoke": true,
 }
 
 func routeAccessKey(route *router.Route) string {
@@ -817,9 +906,9 @@ func routeAccessFor(route *router.Route) routeAccess {
 	return routeAccessNetwork
 }
 
-// networkRefusesClientAdmin decides whether a network's client tokens are
-// refused on the app admin and own client payout routes too. Tests replace it.
-var networkRefusesClientAdmin = model.NetworkRefusesClientAdmin
+// clientCredentialRefusesAdmin decides whether a client token is refused on
+// the app admin and own client payout routes too. Tests replace it.
+var clientCredentialRefusesAdmin = model.ClientCredentialRefusesAdmin
 
 // Decides whether one client's tokens are, wherever its network stands (§7.4).
 // Tests replace it.
@@ -880,18 +969,25 @@ func refuseP0Call(routeKey string, refusal string, byJwt *session.ByJwt) bool {
 	return true
 }
 
-// §7.4's check: networkRefusesClientAdmin || clientRefusesAdmin. An Embed
-// network's client tokens are refused outright, and are not stage 1's to count;
-// stage 1 adds any network's child and admin_refused clients, and a client whose
+// §7.4's check: clientCredentialRefusesAdmin || clientRefusesAdmin. An Embed
+// network's client tokens, and those of a client an agent key or a device
+// adoption opened, are refused outright, and are not stage 1's to count; stage 1
+// adds any network's child and admin_refused clients, and a client whose
 // marks cannot be read (D-TEAM-1).
 func refuseClientAdmin(ctx context.Context, routeKey string, byJwt *session.ByJwt) bool {
-	if networkRefusesClientAdmin(ctx, byJwt.NetworkId) {
+	if clientCredentialRefusesAdmin(ctx, byJwt) {
 		return true
 	}
 	if clientRefusesAdmin(ctx, byJwt.NetworkId, *byJwt.ClientId) {
 		return refuseP0Call(routeKey, p0RefusalClientAdmin, byJwt)
 	}
 	return false
+}
+
+// Whether a client token on an own device route is no device of the network's
+// own people. A client that is top-level is its own root.
+func refuseOtherDevice(ctx context.Context, byJwt *session.ByJwt) bool {
+	return byJwt.RootClientId != nil && *byJwt.RootClientId != *byJwt.ClientId || clientCredentialRefusesAdmin(ctx, byJwt)
 }
 
 // Whether a strict_exp bearer on a route forwardOnlyRoutes does not hold is a
@@ -935,10 +1031,12 @@ func strictExpProofHolds(r *http.Request, bearerToken string, byJwt *session.ByJ
 	return true, nil
 }
 
-// applyRouteAccess puts the client token gate in front of every admin route and
+// applyRouteAccess marks the agent key routes as routes an agent key
+// authenticates on, puts the client token gate in front of every admin route and
 // every own client payout route, the strict_exp gate in front of every route off
 // a sidecar's allowlist and the proof gate in front of the routes where a sidecar
-// renews or mints, the lag.dev guest gate in front of every route but the guest's
+// renews or mints, the limited sign-in gate in front of the acts that ask for a
+// recent sign-in (route_limited.go), the lag.dev guest gate in front of every route but the guest's
 // own, and the intended network gate in front of every route that takes a
 // URnetwork credential: every class but public, whose routes do not act for the
 // bearer's network (AUTHZ1.md §10). The intended network gate runs first, so a
@@ -952,8 +1050,13 @@ func strictExpProofHolds(r *http.Request, bearerToken string, byJwt *session.ByJ
 func applyRouteAccess(routes []*router.Route) []*router.Route {
 	applied := make([]*router.Route, 0, len(routes))
 	for _, route := range routes {
+		if agentKeyRoutes[routeAccessKey(route)] {
+			route = router.AllowAgentKeys(route)
+		}
 		access := routeAccessFor(route)
 		routeKey := routeAccessKey(route)
+		// a public route that reads no credential has no gate that would read one; any other route keeps them all
+		credentialUnread := credentialUnreadRoutes[routeKey] && access == routeAccessPublic
 		if strictExpProofRoutes[routeKey] {
 			route = router.RequireStrictExpProof(route, func(r *http.Request, bearerToken string, byJwt *session.ByJwt) (bool, error) {
 				holds, err := strictExpProofHolds(r, bearerToken, byJwt)
@@ -969,6 +1072,20 @@ func applyRouteAccess(routes []*router.Route) []*router.Route {
 				return refuseP0Call(routeKey, p0RefusalProof, byJwt), nil
 			})
 		}
+		if teamSignInRefused(routeKey) {
+			route = router.RefuseTeamSignIns(route)
+		}
+		if !credentialUnread && terminalSignInRefused(routeKey) {
+			route = router.RefuseTerminalSignIns(route)
+		}
+		if limitedSignInRefused(routeKey, access) {
+			// nearest the handler of the gates that read a credential but the
+			// proof's, so nobody is asked to sign in again for what their role or
+			// their kind of credential is refused anyway
+			route = router.RefuseLimitedSignIns(route, func(ctx context.Context, byJwt *session.ByJwt) bool {
+				return refuseLimitedSignIn(ctx, routeKey, byJwt)
+			})
+		}
 		switch access {
 		case routeAccessNetwork, routeAccessAppAdmin:
 			// §7.5's roles: a team member's credential reaches the route only
@@ -976,6 +1093,12 @@ func applyRouteAccess(routes []*router.Route) []*router.Route {
 			route = router.RequireRolePermission(route, func(r *http.Request) bool {
 				return refuseRolePermission(r, routeKey)
 			})
+		default:
+			if _, ok := memberPermissionByRoute[routeKey]; ok {
+				route = router.RequireRolePermission(route, func(r *http.Request) bool {
+					return refuseMemberPermission(r, routeKey)
+				})
+			}
 		}
 		switch access {
 		case routeAccessNetwork:
@@ -984,9 +1107,9 @@ func applyRouteAccess(routes []*router.Route) []*router.Route {
 			route = router.RefuseClientCredentials(route, func(ctx context.Context, byJwt *session.ByJwt) bool {
 				return refuseClientAdmin(ctx, routeKey, byJwt)
 			})
+		case routeAccessOwnDevice:
+			route = router.RefuseClientCredentials(route, refuseOtherDevice)
 		}
-		// a public route that reads no credential has no gate that would read one; any other route keeps them all
-		credentialUnread := credentialUnreadRoutes[routeKey] && access == routeAccessPublic
 		switch {
 		case credentialUnread:
 		case !strictExpRoutes[routeKey]:

@@ -1,0 +1,22 @@
+{{define "headline"}}PORT 25 IS BLOCKED ON HOSTED PROXIES{{end}}
+{{define "why"}}Sent to the sign-in email addresses of your URnetwork account
+when one of its hosted proxies hits the port 25 block.{{end}}
+{{define "content"}}
+Hosted proxies block SMTP port 25, the port mail servers use to deliver to
+each other. On {{.WarnWhen}}, a hosted proxy on your URnetwork network hit
+this block. This is a warning: your network is not suspended.
+
+The block checks only the port number. We keep only the time of this
+warning, so we can tell whether a later block is a repeat.
+
+To send email through a hosted proxy, use your email provider's submission
+port (587 or 465) or an email service. Please make that change before
+{{.RepeatBanStart}}.
+
+If a hosted proxy on your network hits the block again between
+{{.RepeatBanStart}} and {{.RepeatBanEnd}}, your network will be suspended.
+From {{.RepeatBanEnd}}, the next one gets a new warning instead.
+
+Your hosted proxies: https://ur.io/app/proxies
+The rule: https://ur.io/terms and https://ur.io/docs/hosted-proxies
+{{end}}

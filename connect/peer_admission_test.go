@@ -244,8 +244,8 @@ func TestResidentHeartbeatRegistrationTakesOverTheHold(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() {
-			returnReadyPooledMessages(send)
-			returnReadyPooledMessages(receive)
+			returnQueuedPooledMessages(send)
+			returnQueuedPooledMessages(receive)
 		}()
 
 		if !exchange.refreshResidentRegistration(resident) {

@@ -148,7 +148,12 @@ var forwardSkippedRequestHeaders = map[string]bool{
 // nginx's proxy_hide_header defaults hide (ngx_http_proxy_hide_headers),
 // whose Date the front's server replaces, and the framing headers nginx
 // regenerates or drops (ngx_http_upstream_headers_in). Upgrade passes only
-// on a 101. Keys are canonical.
+// on a 101. The last six are connect's private /status headers, which name
+// its sockets by address, its container, its route file, its certificates'
+// expiry and its listeners: warpctl's worker reads them on the services
+// network, never through a front. X-UR-Front-Ready still passes, since the
+// monitor reads a block's readiness through the front, and says nothing of
+// the host. Keys are canonical.
 var forwardHiddenResponseHeaders = map[string]bool{
 	http.CanonicalHeaderKey("Date"):                 true,
 	http.CanonicalHeaderKey("Server"):               true,
@@ -165,6 +170,13 @@ var forwardHiddenResponseHeaders = map[string]bool{
 	http.CanonicalHeaderKey(contentLengthHeader):    true,
 	http.CanonicalHeaderKey("Trailer"):              true,
 	http.CanonicalHeaderKey(upgradeHeader):          true,
+
+	http.CanonicalHeaderKey("X-UR-Front-Sockets"):           true,
+	http.CanonicalHeaderKey("X-UR-Front-Generation"):        true,
+	http.CanonicalHeaderKey("X-UR-Front-Route-Revision"):    true,
+	http.CanonicalHeaderKey("X-UR-Front-Cert-Expiry"):       true,
+	http.CanonicalHeaderKey("X-UR-Connect-Listeners-Ready"): true,
+	http.CanonicalHeaderKey("X-UR-Connect-UDP-Listeners"):   true,
 }
 
 // Whether nginx's request parser keeps a header of this name: only letters,

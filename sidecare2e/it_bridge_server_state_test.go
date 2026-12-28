@@ -3,8 +3,8 @@
 // Every read and write of server state the it-bridge case makes outside the hosts and api's routes, in one file of its
 // own beside world_server_state_test.go (the e2e conventions; QD-1028's layout move will move sidecar's model code):
 // a link's window client's out-of-band control, which reaches server's controller in process as the world's sidecars'
-// clients do, whether server holds the key a window client published in band, how many sidecar clients server counts
-// connected against the network's sidecar_clients, the provide modes a client provides as the controller reads them,
+// clients do, whether server holds the key a window client published in band, how many sidecar clients
+// and devices of the network server counts connected, the provide modes a client provides as the controller reads them,
 // §21.7's standing reads api's process installs at its start, and, for the case's exact reconciliation of its transfer
 // balances, the network's relayed contracts, whose close reports §20.6's relay meter debits
 // (model/relayed_contract_settle.go), and its share contracts, which §20.6's share row escrows from the dialer's
@@ -81,15 +81,17 @@ func itBridgeClientKeyHeld(ctx context.Context, clientId server.Id, publicKey []
 	return held
 }
 
-// How many of networkId's sidecar clients server counts connected against sidecar_clients (§20.7, §20.8): the live
-// entries of its connected-sidecar set, which each marked client's resident writes and refreshes.
-func itBridgeConnectedSidecarClientCount(ctx context.Context, networkId server.Id) (count int64, returnErr error) {
+// How many of networkId's sidecar clients server counts connected (§20.7, §20.8): the live entries of its
+// connected-sidecar set, which each marked client's resident writes and refreshes, and which limits nobody; and how
+// many devices it counts against concurrent_clients, each by its top-level client (owner decision 1515).
+func itBridgeConnectedCounts(ctx context.Context, networkId server.Id) (sidecarClientCount int64, deviceCount int64, returnErr error) {
 	server.HandleError(func() {
-		count = model.GetNetworkSidecarConnectedCount(ctx, networkId)
+		sidecarClientCount = model.GetNetworkSidecarConnectedCount(ctx, networkId)
+		deviceCount = int64(model.GetNetworkEnforceableConnectedCount(ctx, networkId))
 	}, func(err error) {
-		returnErr = fmt.Errorf("the connected sidecar clients: %w", err)
+		returnErr = fmt.Errorf("the connected sidecar clients and devices: %w", err)
 	})
-	return count, returnErr
+	return
 }
 
 // One relayed contract of a network as server holds it (§20.6): two marked clients of one network on a Network
@@ -554,7 +556,7 @@ func itBridgeInstallAbuseStanding(ctx context.Context) func() {
 // message, since api's answer names no reason (I-13): the caller's identity, active or not; acl_network_shares in the
 // network's limits, which a plan that leaves it 0 refuses where limits are enforced; and §21.7's standing as api's
 // database holds it, whose limits give or keep outbound shares. The third reads Postgres, where api's own check reads
-// its gate's memory, so a cold gate refuses what this reports allowed.
+// its gate, so a gate that is not loaded refuses what this reports allowed.
 func itBridgeInviteFacts(ctx context.Context, networkId server.Id, clientId server.Id) string {
 	identity := "none"
 	if view := model.GetSidecarIdentityByClient(ctx, networkId, clientId); view != nil {

@@ -225,8 +225,7 @@ func (self *featTierWorld) hour(ctx context.Context, t testing.TB) (bytes int64,
 	return bytes, after - before
 }
 
-// The plan ends and Pro with it. The hosted copies stay on the network's credits and in use, though her laptop's own
-// storage is the network's from now on.
+// The plan ends and Pro with it. The hosted copies stay on the network's credits and in use, and nothing moves by itself.
 func (self *featTierWorld) endPlan(ctx context.Context, t testing.TB) {
 	t.Helper()
 	endFeatPlan(ctx, t, self.Network.NetworkId)
@@ -235,25 +234,18 @@ func (self *featTierWorld) endPlan(ctx context.Context, t testing.TB) {
 	}
 	self.Laptop.Stop()
 	self.Laptop.Start(ctx, t)
-	self.Laptop.AwaitStorage(ctx, t, sidecar.StorageModeIsland)
+	requireFeatStays(ctx, t, self.Laptop)
 	if have, want := self.journey.clone(ctx, t, self.Laptop).head(ctx, t), self.clone.head(ctx, t); have != want {
 		t.Fatalf("the hosted store the plan left behind reads at %s, not %s", have, want)
 	}
 }
 
-// Dana runs `ur storage migrate` on her laptop and it ends with the store there: the repo opens with every commit, and
+// Dana runs `ur storage home` on her laptop and it ends with the store there: the repo opens with every commit, and
 // the hosted store counts and charges what a moved store leaves alone.
 func (self *featTierWorld) moveHome(ctx context.Context, t testing.TB, stored int64) {
 	t.Helper()
 	laptop, networkId := self.Laptop, self.Network.NetworkId
-	awaitPassiveVaultT3(t, ctx, "the laptop to offer the move home", func(ctx context.Context) (bool, error) {
-		words, err := laptop.run(ctx, "storage", "status")
-		return strings.Contains(words, "the newest pending"), err
-	})
-	if words := moveFeatNativeWhole(ctx, t, laptop); !strings.Contains(words, "done: ") {
-		t.Fatalf("ur storage migrate ended with %q\n%s", words, laptop.recentLog())
-	}
-	laptop.AwaitStorage(ctx, t, sidecar.StorageModeIsland)
+	bringsFeatStoreHome(ctx, t, laptop)
 	self.write(ctx, t, "at home")
 	fresh := self.journey.clone(ctx, t, laptop)
 	if have, want := fresh.head(ctx, t), self.clone.head(ctx, t); have != want {
@@ -283,6 +275,7 @@ func (self *featTierWorld) moveHome(ctx context.Context, t testing.TB, stored in
 func featTierSettings(usage *sidecart3.EvsUsageRecorder) *userVariantSettings {
 	settings := DefaultUserVariantSettings(userVariantHosted)
 	settings.Phone = false
+	settings.TerminalTimeout = featMoveWholeTimeout
 	settings.Configure = append(settings.Configure, configureFeatTierLedger(usage))
 	return settings
 }
@@ -358,7 +351,7 @@ func runFeatTierWizard(t *testing.T, name string, creditNanoUsd int64, scenario 
 	closing := newCaseClose(t, name, nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
-		userVariantCleanup(t, model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true}))
+		userVariantCleanup(t, model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true}))
 		usage := sidecart3.NewEvsUsageRecorder(nil)
 		settings := featTierSettings(usage)
 		settings.Configure = append(settings.Configure, closing.join)
@@ -370,7 +363,7 @@ func runFeatTierWizard(t *testing.T, name string, creditNanoUsd int64, scenario 
 		if run.Chaos {
 			world.Laptop.Stop()
 			world.Laptop.Start(ctx, t)
-			world.Laptop.AwaitStorage(ctx, t, sidecar.StorageModeIsland)
+			usesHome4Store(ctx, t, world.Laptop, world.Laptop)
 			run.AddFaults(1)
 		}
 		privacy.Check(ctx, t)
@@ -380,9 +373,9 @@ func runFeatTierWizard(t *testing.T, name string, creditNanoUsd int64, scenario 
 	})
 }
 
-// TIER-19's "a network moves its hosted storage to local islands with the wizard, and the charges stop". Dana's store
+// TIER-19's "a network brings its hosted storage home once its plan has ended, and the charges stop". Dana's store
 // costs its hour while her plan stands and after it ended, when its copies stay on her credits. She moves it to her
-// laptop with `ur storage migrate`, and the hours after cost what the log's own copy weighs and no repo.
+// laptop with `ur storage home`, and the hours after cost what the log's own copy weighs and no repo.
 func TestE2eUserTier19Wizard(t *testing.T) {
 	runFeatTierWizard(t, "TIER-19", 20*computemodel.ComputeCreditNanoUsd, func(ctx context.Context, t testing.TB, world *featTierWorld) {
 		for _, when := range []string{"on the plan", "after the plan"} {
@@ -399,9 +392,9 @@ func TestE2eUserTier19Wizard(t *testing.T) {
 	})
 }
 
-// TIER-27's "runs the migration wizard" on a network that cannot fund its reserve. Dana's credits cover no more than a
-// part of what her stored files set aside, so the hosted store takes no new bytes. Once her plan has ended her laptop
-// takes the store home all the same, writes go on there, and the network leaves the hosted store's list.
+// TIER-27's "her plan ends with the reserve unfunded, and she brings the storage home all the same". Dana's credits
+// cover no more than a part of what her stored files set aside, so the hosted store takes no new bytes. Once her plan
+// has ended her laptop takes the store home, writes go on there, and the network leaves the hosted store's list.
 func TestE2eUserTier27Wizard(t *testing.T) {
 	runFeatTierWizard(t, "TIER-27", computemodel.ComputeCreditNanoUsd, func(ctx context.Context, t testing.TB, world *featTierWorld) {
 		stored, _ := world.hour(ctx, t)

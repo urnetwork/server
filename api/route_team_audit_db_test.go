@@ -76,11 +76,16 @@ func TestAuditAndDomainRoutesAtTheRoleGate(t *testing.T) {
 				t.Errorf("the %s reaches the admin events: %t, want %t", role, got, want)
 			}
 			for _, routeKey := range []string{
+				"GET /network/domains",
 				"POST /network/domain-add",
 				"POST /network/domain-verify",
 				"POST /network/domain-remove",
 				"POST /network/idp",
+				"POST /network/idp-secret",
+				"POST /network/idp-key",
+				"POST /network/idp-key-use",
 				"POST /network/idp-remove",
+				"POST /network/sso-required",
 				"POST /network/audit-webhook",
 			} {
 				if got, want := reaches(routeKey, role), role == model.NetworkMemberRoleOwner; got != want {

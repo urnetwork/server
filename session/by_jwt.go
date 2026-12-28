@@ -236,6 +236,15 @@ type ByJwt struct {
 	// The original Team sign-in completed its own IdP callback. Renewal preserves
 	// this signed claim even when session tracking is disabled.
 	TeamSso bool `json:"team_sso,omitempty"`
+	// a limited sign-in's credential (limited_sign_in.go): refused the acts that
+	// ask for a recent sign-in. Set at POST /auth/network-refresh when the caller
+	// asks for it; a sign-in code, a switch to another network, a renewal and
+	// every credential derived from it keep it. A sidecar's credential carries
+	// none.
+	Limited bool `json:"limited,omitempty"`
+	// a terminal's sign-in, which ends at its exp and makes no other credential
+	// but the one for another network (terminal_sign_in.go)
+	Terminal bool `json:"terminal,omitempty"`
 	// whether UR Pro raises the network's concurrent client limit: true for a
 	// network on the free plan without an Embed allowance, false for a Pro
 	// network or an Embed allowance (model.ClientLimitUpgradeClaim). Set on
@@ -534,6 +543,8 @@ func init() {
 // a failed check.
 type byJwtRejection struct {
 	message string
+	// why, for a reader inside the server; the message never says
+	cause AuthRejectionCause
 }
 
 func (self *byJwtRejection) Error() string {
@@ -548,7 +559,7 @@ func rejectByJwt(cause AuthRejectionCause, detailFormat string, args ...any) err
 	if glog.V(1) {
 		glog.Infof("[jwt]reject %s: %s\n", cause, fmt.Sprintf(detailFormat, args...))
 	}
-	return &byJwtRejection{message: "Could not verify signed token."}
+	return &byJwtRejection{message: "Could not verify signed token.", cause: cause}
 }
 
 // rejectByJwtClaims is rejectByJwt for the claims-shape failures, which
@@ -558,7 +569,7 @@ func rejectByJwtClaims(cause AuthRejectionCause, detailFormat string, args ...an
 	if glog.V(1) {
 		glog.Infof("[jwt]reject %s: %s\n", cause, fmt.Sprintf(detailFormat, args...))
 	}
-	return &byJwtRejection{message: "Invalid signed token claims."}
+	return &byJwtRejection{message: "Invalid signed token claims.", cause: cause}
 }
 
 func ParseByJwt(ctx context.Context, jwtSigned string) (*ByJwt, error) {
@@ -773,6 +784,16 @@ func verifyByJwtSingle(keyring *byJwtKeyring, keys *byJwtKeys, jwtSigned string)
 	return byJwt, verification, nil
 }
 
+// The classical stop (PQ plan G3): refuses only while this process signs with
+// a shared secret, so it never refuses what this process would sign. A pair's
+// token (admin_refused, §7.8) carries an ML-DSA-65 signature and is no
+// classical token.
+func (self *byJwtKeyring) refusesClassical(byJwt *ByJwt, now time.Time) bool {
+	stopTime := self.settings.classicalKeyStopTime
+	return !stopTime.IsZero() && !now.Before(stopTime) &&
+		byJwt.verifiedAlgorithm != byJwtAlgorithmHs512 && byJwt.verifiedAlgorithm != byJwtAlgPair && self.signsWithSecret()
+}
+
 // ParseByJwtForAudience verifies the signature and the registered lifetime
 // and identity claims. API and connect use distinct expected audiences even
 // though current client credentials are deliberately minted for both.
@@ -816,12 +837,7 @@ func parseByJwtForAudience(ctx context.Context, keyring *byJwtKeyring, jwtSigned
 			keyringNow,
 		)
 	}
-	// the classical stop (PQ plan G3): refuses only while this process signs
-	// with a shared secret, so it never refuses what this process would sign.
-	// A pair's token (admin_refused, §7.8) carries an ML-DSA-65 signature and is
-	// no classical token.
-	if stopTime := keyring.settings.classicalKeyStopTime; !stopTime.IsZero() && !keyringNow.Before(stopTime) &&
-		byJwt.verifiedAlgorithm != byJwtAlgorithmHs512 && byJwt.verifiedAlgorithm != byJwtAlgPair && keyring.signsWithSecret() {
+	if keyring.refusesClassical(byJwt, keyringNow) {
 		return nil, rejectByJwt(AuthRejectionClassicalKey, "%s token after the classical stop", byJwt.verifiedAlgorithm)
 	}
 
@@ -1506,21 +1522,24 @@ func (self *ByJwt) Testing_Sign() string {
 // before signing
 func (self *ByJwt) Client(deviceId server.Id, clientId server.Id) *ByJwt {
 	return &ByJwt{
-		NetworkId:          self.NetworkId,
-		UserId:             self.UserId,
-		NetworkName:        self.NetworkName,
-		CreateTime:         self.CreateTime,
-		GuestMode:          self.GuestMode,
-		Pro:                self.Pro,
-		Roles:              self.Roles,
-		Principal:          self.Principal,
-		LagGuest:           self.LagGuest,
-		StrictExp:          self.StrictExp,
-		AdminRefused:       self.AdminRefused,
-		DeclaresNoEgress:   self.DeclaresNoEgress,
-		EgressWindow:       self.EgressWindow,
-		ApiKeyId:           self.ApiKeyId,
-		MemberId:           self.MemberId,
+		NetworkId:        self.NetworkId,
+		UserId:           self.UserId,
+		NetworkName:      self.NetworkName,
+		CreateTime:       self.CreateTime,
+		GuestMode:        self.GuestMode,
+		Pro:              self.Pro,
+		Roles:            self.Roles,
+		Principal:        self.Principal,
+		LagGuest:         self.LagGuest,
+		StrictExp:        self.StrictExp,
+		AdminRefused:     self.AdminRefused,
+		DeclaresNoEgress: self.DeclaresNoEgress,
+		EgressWindow:     self.EgressWindow,
+		ApiKeyId:         self.ApiKeyId,
+		MemberId:         self.MemberId,
+		Limited:          self.Limited,
+		// a terminal's sign-in makes no client, and one made anyway is refused
+		Terminal:           self.Terminal,
 		ClientLimitUpgrade: cloneClientLimitUpgrade(self.ClientLimitUpgrade),
 		DeviceId:           &deviceId,
 		ClientId:           &clientId,
@@ -1585,6 +1604,10 @@ func (self *ByJwt) clone() *ByJwt {
 func (self *ByJwt) Renew() *ByJwt {
 	copy := *self
 	copy.RegisteredClaims = newRegisteredClaims(self.UserId, self.StrictExp)
+	if end := self.TerminalEnd(); end != nil {
+		// nothing made from a terminal's sign-in lasts longer than it
+		copy.ExpiresAt = gojwt.NewNumericDate(*end)
+	}
 	copy.Roles = slices.Clone(self.Roles)
 	copy.ClientLimitUpgrade = cloneClientLimitUpgrade(self.ClientLimitUpgrade)
 	copy.mintStart = nil

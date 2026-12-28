@@ -25,7 +25,7 @@ func TestQuotaRefusalErrorStatus(t *testing.T) {
 		{refusal: sidecar.QuotaRefusal{LimitKey: "evs_drops_per_day", Limit: 20, Used: 20, RetryAfterMs: 1}, status: http.StatusTooManyRequests, retryAfterSeconds: 1},
 		{refusal: sidecar.QuotaRefusal{LimitKey: "evs_drops_per_day", Limit: 20, Used: 20, RetryAfterMs: 1000}, status: http.StatusTooManyRequests, retryAfterSeconds: 1},
 		{refusal: sidecar.QuotaRefusal{LimitKey: "evs_drops_per_day", Limit: 20, Used: 20, RetryAfterMs: 1001, Upgrade: true}, status: http.StatusTooManyRequests, retryAfterSeconds: 2},
-		{refusal: sidecar.QuotaRefusal{LimitKey: "sidecar_clients", Limit: 20, Used: 20, Upgrade: true}, status: http.StatusPaymentRequired},
+		{refusal: sidecar.QuotaRefusal{LimitKey: sidecar.QuotaLimitKeyConcurrentClients, Limit: 4, Used: 4, Upgrade: true}, status: http.StatusPaymentRequired},
 		{refusal: sidecar.QuotaRefusal{LimitKey: "directory_target_pending", Limit: 100, Used: 100}, status: http.StatusTooManyRequests},
 	} {
 		err := NewQuotaRefusalError(&c.refusal)

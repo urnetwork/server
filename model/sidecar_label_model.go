@@ -45,7 +45,8 @@ func GetNetworkDnsAliasNameInTx(ctx context.Context, query server.PgCanQuery, ne
 	return alias
 }
 
-// The network's retiring aliases in root, as dns_label holds them, by label: each a label with no root and
+// The network's retiring aliases in root, as dns_label holds them, by label in byte order, whatever the database's
+// locale makes of a hyphen: each a label with no root and
 // the time it tombstones, DnsAliasSettings.RetiringWindow after the state_time its release or change set, as
 // the alias routes answer it (dnsAliasAnswer). One whose window has passed stays until the 90-day job
 // tombstones it, as dns_label holds it, and a reader past its time drops it. nil for none, and in a binary
@@ -61,7 +62,7 @@ func GetNetworkDnsRetiringAliasesInTx(ctx context.Context, query server.PgCanQue
 		`
 			SELECT label, state_time FROM dns_label
 			WHERE network_id = $1 AND root = $2 AND kind = $3 AND state = $4
-			ORDER BY label
+			ORDER BY label COLLATE "C"
 		`,
 		networkId,
 		dnsLabelRoot(root),
@@ -80,4 +81,9 @@ func GetNetworkDnsRetiringAliasesInTx(ctx context.Context, query server.PgCanQue
 		}
 	})
 	return retiringAliases
+}
+
+// Whether the network's alias is its for the web alone, another network having received mail there first.
+func NetworkDnsAliasNoMailInTx(ctx context.Context, query server.PgCanQuery, networkId server.Id, root string, alias string) bool {
+	return alias != "" && networkNameNoMailInTx(ctx, query, dnsLabelRoot(root), alias, networkId)
 }

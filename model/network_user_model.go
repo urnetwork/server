@@ -190,10 +190,35 @@ type AddAuthMethodResult struct {
 
 type AddAuthMethodError struct {
 	// `WalletAuthErrorCodeSignatureMismatch` for a wallet signature that does
-	// not verify for its address, "" for every other refusal. Added after
-	// `Message`; older clients ignore it.
+	// not verify for its address, `SignInErrorCodeExpired` for a sign-in token
+	// past its use, `AddAuthErrorCodeSignInInUse` for a sign-in of another
+	// account, "" for every other refusal. Added after `Message`; older
+	// clients ignore it.
 	Code    string `json:"code,omitempty"`
 	Message string `json:"message"`
+}
+
+// The sign-in belongs to another account. Neither account changes: the caller
+// keeps its network with everything paid on it, and adds another sign-in.
+const AddAuthErrorCodeSignInInUse = "sign_in_in_use"
+
+type signInInUseError struct {
+	message string
+}
+
+func (self *signInInUseError) Error() string {
+	return self.message
+}
+
+func addAuthRefused(err error) *AddAuthMethodResult {
+	refusal := &AddAuthMethodError{
+		Message: PeelStatusPrefix(err.Error()),
+	}
+	var inUse *signInInUseError
+	if errors.As(err, &inUse) {
+		refusal.Code = AddAuthErrorCodeSignInInUse
+	}
+	return &AddAuthMethodResult{Error: refusal}
 }
 
 // Each add spends one of the account's daily adds (AccountActionAddAuth), and
@@ -268,11 +293,7 @@ func AddAuth(
 			)
 		})
 		if err != nil {
-			return &AddAuthMethodResult{
-				Error: &AddAuthMethodError{
-					Message: PeelStatusPrefix(err.Error()),
-				},
-			}, nil
+			return addAuthRefused(err), nil
 		}
 
 		return &AddAuthMethodResult{}, nil
@@ -281,6 +302,14 @@ func AddAuth(
 
 		parsedAuthJwt, err := ParseAuthJwt(*authArgs.AuthJwt, AuthType(*authArgs.AuthJwtType))
 
+		if signInTokenExpired(err) {
+			return &AddAuthMethodResult{
+				Error: &AddAuthMethodError{
+					Code:    SignInErrorCodeExpired,
+					Message: appleSignInExpiredMessage,
+				},
+			}, nil
+		}
 		if err != nil {
 			return &AddAuthMethodResult{
 				Error: &AddAuthMethodError{
@@ -320,11 +349,7 @@ func AddAuth(
 			)
 		})
 		if err != nil {
-			return &AddAuthMethodResult{
-				Error: &AddAuthMethodError{
-					Message: PeelStatusPrefix(err.Error()),
-				},
-			}, nil
+			return addAuthRefused(err), nil
 		}
 
 		return &AddAuthMethodResult{}, nil
@@ -333,6 +358,7 @@ func AddAuth(
 		addWalletAuthArgs := &AddWalletAuthArgs{
 			WalletAuth: authArgs.WalletAuth,
 			UserId:     session.ByJwt.UserId,
+			NetworkId:  session.ByJwt.NetworkId,
 		}
 		err := useAddWalletAuthChallenge(addWalletAuthArgs, session.Ctx)
 		if err == nil {
@@ -350,11 +376,7 @@ func AddAuth(
 			}, nil
 		}
 		if err != nil {
-			return &AddAuthMethodResult{
-				Error: &AddAuthMethodError{
-					Message: PeelStatusPrefix(err.Error()),
-				},
-			}, nil
+			return addAuthRefused(err), nil
 		}
 		return &AddAuthMethodResult{}, nil
 	}
@@ -535,6 +557,7 @@ func addUserAuthInTx(
 		args.Verified,
 	)
 	server.Raise(dbErr)
+	lockSignInUserInTx(ctx, tx, args.UserId)
 
 	return
 }
@@ -589,10 +612,11 @@ func getUserAuths(
  */
 
 type AddSsoAuthArgs struct {
-	ParsedAuthJwt AuthJwt     `json:"auth_jwt"`
-	AuthJwt       string      `json:"auth_jwt_str"`
-	AuthJwtType   SsoAuthType `json:"auth_jwt_type"`
-	UserId        server.Id   `json:"user_id"`
+	ParsedAuthJwt AuthJwt `json:"auth_jwt"`
+	// the token as presented; the row keeps its stored form (storedSsoAuthJwt)
+	AuthJwt     string      `json:"auth_jwt_str"`
+	AuthJwtType SsoAuthType `json:"auth_jwt_type"`
+	UserId      server.Id   `json:"user_id"`
 	// owe the sign-in notice when the sign-in is added: true when an account
 	// gains a sign-in method (AddAuth, a sign-in that links the provider), false
 	// for an account's creation, a migration, or a legacy Apple account's
@@ -692,7 +716,7 @@ func addSsoAuthInTx(
 		args.UserId,
 		parsedAuthJwt.AuthType,
 		normalJwtUserAuth,
-		args.AuthJwt,
+		storedSsoAuthJwt(args.AuthJwt, parsedAuthJwt),
 		ssoProviderSub(parsedAuthJwt.Subject),
 	))
 
@@ -701,6 +725,8 @@ func addSsoAuthInTx(
 		returnErr = fmt.Errorf("SSO auth for user_id %s and auth_type %s already exists", args.UserId, parsedAuthJwt.AuthType)
 		return
 	}
+
+	lockSignInUserInTx(ctx, tx, args.UserId)
 
 	return nil
 
@@ -805,6 +831,10 @@ func getSsoAuthsByUserAuth(
 type AddWalletAuthArgs struct {
 	UserId     server.Id       `json:"user_id"`
 	WalletAuth *WalletAuthArgs `json:"wallet_auth"`
+	// the signed-in network the wallet is added to, which its challenge must
+	// have been issued to (WalletAuthChallengePurposeAddSignIn); from the
+	// caller's session, never from a request body
+	NetworkId server.Id `json:"-"`
 }
 
 func addWalletAuth(
@@ -829,12 +859,13 @@ func useAddWalletAuthChallenge(
 	if err := validateWalletAuth(addWalletAuth.WalletAuth); err != nil {
 		return err
 	}
-	// Adding a wallet is proof of key possession, so it takes the same
-	// server-issued single-use challenge as wallet login and network create:
-	// the signed message must be the exact text issued by
-	// POST /auth/wallet-challenge (challenge value + timestamp), unexpired and
-	// unused. A signature over any other text is rejected here so a captured
-	// signature cannot be replayed to bind the wallet to another account.
+	// Adding a wallet is proof of key possession: the signed message must be
+	// the exact text of a single-use challenge issued by
+	// POST /auth/wallet-challenge for adding a sign-in (purpose "add") to this
+	// network, unexpired and unused. A sign-in challenge, which anyone can ask
+	// for their own wallet, another network's, or a signature over any other
+	// text is refused, so neither a wallet signed for someone else nor a
+	// captured signature can be added to this account.
 	walletAuth := addWalletAuth.WalletAuth
 	useResult, useErr := UseWalletAuthChallenge(&UseWalletAuthChallengeArgs{
 		Blockchain:      walletAuth.Blockchain,
@@ -843,6 +874,8 @@ func useAddWalletAuthChallenge(
 		Signature:       walletAuth.Signature,
 		DoublePublicKey: walletAuth.DoublePublicKey,
 		DoubleSignature: walletAuth.DoubleSignature,
+		Purpose:         WalletAuthChallengePurposeAddSignIn,
+		NetworkId:       &addWalletAuth.NetworkId,
 	}, ctx)
 	if useErr != nil {
 		return useErr
@@ -853,6 +886,10 @@ func useAddWalletAuthChallenge(
 		return errWalletSignatureMismatch
 	}
 	if !useResult.Valid {
+		if useResult.NotIssuedForThisUse {
+			// an app from before add challenges asks for a sign-in challenge
+			return errors.New("403 " + walletAuthAddChallengeNotIssuedMessage)
+		}
 		if useResult.Error != nil {
 			return errors.New(useResult.Error.Message)
 		}
@@ -860,6 +897,11 @@ func useAddWalletAuthChallenge(
 	}
 	return nil
 }
+
+// the refusal of a wallet add whose challenge was not issued to this network
+// for adding a sign-in: a sign-in challenge, a payout wallet challenge or
+// another network's
+const walletAuthAddChallengeNotIssuedMessage = "This wallet challenge was not issued to this account for adding a sign-in. Update the app to add a wallet sign-in."
 
 // Adds a wallet whose challenge was spent (useAddWalletAuthChallenge) in the
 // caller's transaction (addWalletAuth's, or AddAuth's addAuthWithinBudget),
@@ -1051,7 +1093,7 @@ func addWalletAuthInTxAdded(
 		}
 	})
 	if conflictUserId != nil {
-		err = errors.New("409 This wallet is already linked to another account.")
+		err = &signInInUseError{message: "409 This wallet is already linked to another account."}
 		return
 	}
 	if !alreadyBound && sameChainBound {
@@ -1080,7 +1122,7 @@ func addWalletAuthInTxAdded(
 		addWalletAuth.UserId,
 	).Scan(&legacyHolder))
 	if legacyHolder {
-		err = errors.New("409 This wallet is already linked to another account.")
+		err = &signInInUseError{message: "409 This wallet is already linked to another account."}
 		return
 	}
 
@@ -1457,7 +1499,7 @@ func MigrateNetworkUserChildAuthsOriginal(
 					if err != nil {
 						glog.Errorf("Error adding user auth for user %s: %v", networkUser.UserId, err)
 					} else {
-						glog.Infof("Added user auth for user %s: %s", networkUser.UserId, *networkUser.UserAuth)
+						glog.Infof("Added user auth for user %s", networkUser.UserId)
 					}
 				}
 
@@ -1620,7 +1662,7 @@ func MigrateNetworkUserChildAuths(
 				if err != nil {
 					glog.Errorf("Error adding user auth for user %s: %v", networkUser.UserId, err)
 				} else {
-					glog.Infof("Added user auth for user %s: %s", networkUser.UserId, *networkUser.UserAuth)
+					glog.Infof("Added user auth for user %s", networkUser.UserId)
 				}
 			}
 

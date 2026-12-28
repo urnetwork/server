@@ -1,0 +1,3 @@
+# Synthetic local test fixture: the account email sender (controller/aws_controller.go
+# EmailConfig). Tests send only to local stand-in SES endpoints.
+company_sender_email: nobody@fixture.example

@@ -63,8 +63,8 @@ const (
 // Nil for a person's own network sign-in, else its refusal: 401 for a request
 // with no credential, 403 for a client's, a device's or a sidecar's token, a
 // guest's, an API key or an auth code made from one, an unsigned identity, an
-// admin token or a network OAuth client's token. The account and team reads
-// answer only the person (GET /account/networks, GET /network/team-settings).
+// admin token or a network OAuth client's token. The account reads answer only
+// the person (GET /account/networks).
 func requirePersonNetworkSignIn(clientSession *session.ClientSession) error {
 	if clientSession == nil || clientSession.Ctx == nil || clientSession.ByJwt == nil {
 		return fmt.Errorf("%d %s", http.StatusUnauthorized, personNetworkSignInMissingMessage)
@@ -82,12 +82,32 @@ func requirePersonNetworkSignIn(clientSession *session.ClientSession) error {
 	return nil
 }
 
+// requirePersonNetworkSignIn for a route that a one-command admin token reaches
+// too: the command that a member of the team read and agreed to on ur.io, with
+// the all scope (`ur admin`). Nobody else gets in by it, and the route spends
+// its use in the command's transaction.
+func requirePersonOrAdminCommand(clientSession *session.ClientSession) error {
+	if clientSession == nil || clientSession.Ctx == nil || clientSession.ByJwt == nil || clientSession.AdminCommand == nil {
+		return requirePersonNetworkSignIn(clientSession)
+	}
+	byJwt := clientSession.ByJwt
+	if byJwt.MemberId == nil || byJwt.ClientId != nil || byJwt.DeviceId != nil || byJwt.ApiKeyId != nil ||
+		clientSession.ApiKeyAuthenticated || clientSession.OauthClient != nil ||
+		clientSession.AdminCommand.NetworkId != byJwt.NetworkId || clientSession.AdminCommand.MemberId != *byJwt.MemberId {
+		return fmt.Errorf("%d %s", http.StatusForbidden, personNetworkSignInRequiredMessage)
+	}
+	return requireAdminCommandTeamScope(clientSession)
+}
+
 // The fields the network switcher receives for one of the person's networks.
 type AccountNetworkMembership struct {
 	NetworkId   server.Id `json:"network_id"`
 	NetworkName string    `json:"network_name"`
 	// the person's role there; a personal network's owner is its Owner
 	Role NetworkMemberRole `json:"role"`
+	// what the team's own roles let the person do beside it, by name: read,
+	// policy, devices, people, keys, billing
+	Rights []string `json:"rights"`
 	// free, pro or team
 	Tier NetworkTier `json:"tier"`
 }
@@ -97,6 +117,27 @@ type GetAccountNetworksResult struct {
 	Networks []AccountNetworkMembership `json:"networks"`
 	// the person signs in to more networks than one answer lists
 	More bool `json:"more,omitempty"`
+	// the teams the person belongs to and does not sign in to now, and why
+	Closed []ClosedNetworkMembership `json:"closed,omitempty"`
+}
+
+// Why a team is closed to one of its people.
+const (
+	// they came by the team's IdP, and an admin has not let them in yet
+	ClosedNetworkAwaitsAdmin = "awaits_admin"
+	// every seat the team pays for is taken
+	ClosedNetworkAwaitsSeat = "awaits_seat"
+	// they have to sign in through the team's IdP again
+	ClosedNetworkSignInDue = "sign_in_due"
+)
+
+// A team the person belongs to and does not sign in to now.
+type ClosedNetworkMembership struct {
+	NetworkId   server.Id         `json:"network_id"`
+	NetworkName string            `json:"network_name"`
+	Role        NetworkMemberRole `json:"role"`
+	// a ClosedNetwork* value
+	Reason string `json:"reason"`
 }
 
 // GET /account/networks (the file header).
@@ -115,19 +156,27 @@ func getAccountNetworks(clientSession *session.ClientSession, settings *AccountN
 	result := &GetAccountNetworksResult{Networks: []AccountNetworkMembership{}}
 	server.Db(ctx, func(conn server.PgConn) {
 		signIns, more := getNetworkSignInsOfUserWithQuery(ctx, conn, byJwt.UserId, now, max(settings.NetworkReadLimit, 1))
-		networks := make([]AccountNetworkMembership, len(signIns))
-		for i, signIn := range signIns {
+		networks := make([]AccountNetworkMembership, 0, len(signIns))
+		for _, signIn := range signIns {
+			if byJwt.TeamSso && signIn.NetworkId != byJwt.NetworkId {
+				// a team's IdP learns nothing of the person's other networks
+				continue
+			}
 			// Load the current entitlement on this connection without updating caches.
 			_, tier := loadNetworkTierWithConn(ctx, conn, signIn.NetworkId)
-			networks[i] = AccountNetworkMembership{
+			networks = append(networks, AccountNetworkMembership{
 				NetworkId:   signIn.NetworkId,
 				NetworkName: signIn.NetworkName,
 				Role:        signIn.Role,
+				Rights:      signIn.Access().RightNames(),
 				Tier:        tier.tier,
-			}
+			})
 		}
 		result.Networks = networks
 		result.More = more
+		if !byJwt.TeamSso {
+			result.Closed = closedNetworksOfUserWithQuery(ctx, conn, byJwt.UserId, now, max(settings.NetworkReadLimit, 1))
+		}
 	})
 	return result, nil
 }
@@ -141,7 +190,7 @@ func getAccountNetworks(clientSession *session.ClientSession, settings *AccountN
 //	          order: its Owner, naming no member
 //	team      then each team the user holds a membership of, neither JIT
 //	          pending nor past its reauth_deadline, in network id order: that
-//	          membership and its role. A team's admin_user_id is its owner of
+//	          membership, its role and its rights. A team's admin_user_id is its owner of
 //	          record, which never signs in, and a network converted in place
 //	          moved its own to one (owner decision 854), so a team is listed
 //	          only by a membership, as ResolveNetworkSignIn finds it
@@ -168,6 +217,7 @@ func getNetworkSignInsOfUserWithQuery(ctx context.Context, query server.PgCanQue
 			network.network_name,
 			NULL::uuid AS member_id,
 			$2::varchar AS role,
+			0 AS rights,
 			false AS sso_required
 		FROM network
 		WHERE network.admin_user_id = $1` + notTeamSql + `
@@ -183,6 +233,7 @@ func getNetworkSignInsOfUserWithQuery(ctx context.Context, query server.PgCanQue
 				network.network_name,
 				network_member.member_id,
 				network_member.role,
+				network_member.rights,
 				network_team.sso_required
 			FROM network_member
 			INNER JOIN network_team ON network_team.network_id = network_member.network_id
@@ -205,6 +256,7 @@ func getNetworkSignInsOfUserWithQuery(ctx context.Context, query server.PgCanQue
 				sign_in.network_name,
 				sign_in.member_id,
 				sign_in.role,
+				sign_in.rights,
 				sign_in.sso_required
 			FROM (`+signInSql+`) sign_in
 			ORDER BY sign_in.kind, sign_in.network_id
@@ -221,6 +273,7 @@ func getNetworkSignInsOfUserWithQuery(ctx context.Context, query server.PgCanQue
 				&signIn.NetworkName,
 				&signIn.MemberId,
 				&role,
+				&signIn.Rights,
 				&signIn.SsoRequired,
 			))
 			signIn.Role = NetworkMemberRole(role)
@@ -231,5 +284,49 @@ func getNetworkSignInsOfUserWithQuery(ctx context.Context, query server.PgCanQue
 		signIns = signIns[:limit]
 		more = true
 	}
+	return
+}
+
+// The user's teams that getNetworkSignInsOfUserWithQuery passes over, the first
+// limit of them in network id order.
+func closedNetworksOfUserWithQuery(ctx context.Context, query server.PgCanQuery, userId server.Id, now time.Time, limit int) (closed []ClosedNetworkMembership) {
+	if !server.SidecarMg6Linked() {
+		return nil
+	}
+	result, err := query.Query(
+		ctx,
+		`
+			SELECT
+				network.network_id,
+				network.network_name,
+				network_member.role,
+				CASE
+					WHEN `+networkMemberAwaitsAdminSql+` THEN $4::text
+					WHEN network_member.pending THEN $5::text
+					ELSE $6::text
+				END
+			FROM network_member
+			INNER JOIN network_team ON network_team.network_id = network_member.network_id
+			INNER JOIN network ON network.network_id = network_member.network_id
+			WHERE
+				network_member.user_id = $1 AND
+				(network_member.pending OR network_member.reauth_deadline <= $2)
+			ORDER BY network_member.network_id
+			LIMIT $3
+		`,
+		userId,
+		now,
+		limit,
+		ClosedNetworkAwaitsAdmin,
+		ClosedNetworkAwaitsSeat,
+		ClosedNetworkSignInDue,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			team := ClosedNetworkMembership{}
+			server.Raise(result.Scan(&team.NetworkId, &team.NetworkName, &team.Role, &team.Reason))
+			closed = append(closed, team)
+		}
+	})
 	return
 }

@@ -930,7 +930,11 @@ type StClient interface {
 // stClientInstance, when set, overrides the core client (for tests).
 var stClientInstance StClient
 
+// Only tests call this. It first waits for a close horizon report that is still
+// reading: the report outlives the sync turn that started it, and it reads the
+// client and the test's database (stCloseHorizonMetrics).
 func SetStClient(client StClient) {
+	Testing_WaitStCloseHorizonReport()
 	stClientInstance = client
 }
 

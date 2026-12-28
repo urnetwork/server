@@ -11,7 +11,8 @@ package model
 //     phone login, a social login, or a wallet;
 //   - the name is valid (ValidateNetworkName) and free: no other user's
 //     network holds it, and it is not in its reclaim cooldown;
-//   - no other network's name is within one edit of it: the near-duplicate
+//   - no other network's name is within one edit of it, or drawn like it, and
+//     it does not read as URnetwork's own or its support: the near-duplicate
 //     rule network create and /auth/network-check apply
 //     (networkNameNearAnotherNetwork). The renamed network's own name is left
 //     out, so a network may keep its name or correct it by a character;
@@ -138,12 +139,14 @@ func networkNameInReclaimCooldown(
 
 // Whether a new network may not take the name, as of the transaction's
 // snapshot: a network holds it (networkNameHeldInTx), it is in its reclaim
-// cooldown, or dns_label holds it as a label or an alias (§12.5). A release
+// cooldown, a claim or a decision keeps it (networkNameKeptInTx), or dns_label
+// holds it as a label or an alias (§12.5). A release
 // commits its cooldown with the rename that frees the name, so a snapshot sees
 // the name held either way.
 func networkNameUnavailableInTx(ctx context.Context, tx server.PgTx, networkName string) bool {
 	return networkNameHeldInTx(ctx, tx, networkName) ||
 		networkNameInReclaimCooldown(ctx, tx, networkName) ||
+		networkNameKeptInTx(ctx, tx, nil, networkName, server.NowUtc()) ||
 		defaultNetworkLabelHolder().HoldsNameInTx(ctx, tx, networkName)
 }
 

@@ -110,10 +110,6 @@ type userImportRoomWorldSettings struct {
 	Guest func(*sidecar.SidecarSettings)
 	// No room of the case enrolls, so api mints none of them an auth key.
 	EnrollsNone bool
-	// The desk and the rooms seal what an agent files under the agent's own subkey, a setting a release leaves off
-	// (AgentSubkeys.SignRecordEntries). Another device starts an agent for a run, and a held version is released, only
-	// where the run's entries prove whose they are.
-	SignsAgents bool
 	// The models the release lists; nil for the scripted one of the shared fixture (userToolWorldSettings.Models).
 	Models []*sidecar.InferManifestModel
 	// Whether the rooms' containers run the image's own workers, which read and write the files in there for the daemon: a
@@ -317,9 +313,6 @@ func (self *userImportRoomWorld) configureComputer(_ string, device *sidecar.Sid
 	if self.settings.Product {
 		device.Enclave.Client.Provision = self.provision
 	}
-	if self.settings.SignsAgents {
-		device.AgentSubkeys.SignRecordEntries = true
-	}
 	if 0 < self.settings.ApprovalTimeout {
 		device.Mcp.ApprovalRequestTimeout = self.settings.ApprovalTimeout
 	}
@@ -446,14 +439,14 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 		},
 		deps: self.installEnclaveRoutes,
 	}
-	if self.settings.Shipped {
-		extension.sections = self.enclaveSections
-	}
 	self.widenRemoteModel(extension)
 	self.compute = newExtendedDirectComputeWorld(t, ctx, world, &directFixtureClock{}, extension)
 	self.enclaves.policy, self.enclaves.signed, self.enclaves.tickets = self.compute.fakePolicy, self.compute.policy, self.compute.tickets
 	self.enclaves.providers = self.compute.settings.Providers
 	self.enclaves.admitProvider()
+	if self.settings.Shipped {
+		self.sellComputers(ctx)
+	}
 	// the device hears only that a launch was not taken, so a failed test shows what the broker's log says of it
 	serviceLog := self.compute.serviceLog
 	t.Cleanup(func() {
@@ -541,9 +534,6 @@ func (self *userImportRoomWorld) roomExtension(world *computeLedgerWorld) *encla
 			made := &userImportRoom{world: self, room: room, served: make(chan struct{})}
 			if err := errors.Join(made.prepare(self.executable), made.placeImageSkills(), made.configure(settings)); err != nil {
 				world.t.Errorf("prepare %s: %v", room.id, err)
-			}
-			if self.settings.SignsAgents {
-				settings.AgentSubkeys.SignRecordEntries = true
 			}
 			if self.settings.Guest != nil {
 				self.settings.Guest(settings)

@@ -698,7 +698,7 @@ func settleUserPaySearch(ctx context.Context, world *computeLedgerStripeFixture,
 	}
 	hold, err := search.Hold(ctx, &computeservice.ComputeSearchHoldRequest{
 		NetworkId: identity.NetworkId, RequestId: requestId, Attempt: 1, OpKey: opKey, Minute: minute,
-		SidecarId: identity.SidecarId, MemberId: &device.MemberId, CatalogVersion: 3, HoldNanoUsd: amount,
+		SidecarId: identity.SidecarId, MemberId: &device.MemberId, CatalogVersion: 3, Provider: computeservice.ComputeProviderCodeParallel, HoldNanoUsd: amount,
 	})
 	if err != nil || hold == nil || !hold.Admitted || hold.OpKey != opKey {
 		world.t.Fatalf("search hold: %+v, %v", hold, err)

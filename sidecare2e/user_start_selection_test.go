@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -108,7 +109,6 @@ func runUserStartSelection(t *testing.T, end userStart7End, qualification *userS
 			settings.Blocks = userMailWorldBlocks()
 			timeout = 8 * time.Minute
 		}
-		settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 		closing.join(settings)
 		world := NewWorld(t, settings)
 		defer world.Close()
@@ -831,14 +831,6 @@ func createUserStartSelectionRepo(ctx context.Context, t testing.TB, network *Wo
 	if err := network.Sync(ctx, pin.GetVersion()); err != nil {
 		t.Fatal(err)
 	}
-	if err := s5Wait(ctx, func() error {
-		if !evs.Format2Admitted() {
-			return errors.New("the repo owner has not reached the admitted index format")
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
 	if err := owner.Sidecar().BindSearchWrites(evs); err != nil {
 		t.Fatalf("bind %s's normal index writer: %v", network.Name, err)
 	}
@@ -899,13 +891,30 @@ func newUserStartSelectionProfile(t testing.TB, binary string, world *World, set
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	proxy, caPath := startS5PlatformProxy(t, world, settings, dir)
+	proxy, caPath := startS5PlatformProxyWithIngress(t, world, settings, dir, userStartSelectionIngress(t, settings))
 	return &s5NativeUr{binary: binary, dir: dir, env: []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + dir, "UR_INSTANCE=s5",
 		"XDG_RUNTIME_DIR=" + dir, "XDG_STATE_HOME=" + dir, "XDG_CONFIG_HOME=" + dir, "XDG_CACHE_HOME=" + dir,
 		"HTTPS_PROXY=" + proxy, connect.ExtraRootCAFileEnv + "=" + caPath,
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=" + filepath.Join(dir, "no-session-bus"),
 	}}
+}
+
+// The world's TLS ingress on the port that the host table names, nil for a table that names none.
+func userStartSelectionIngress(t testing.TB, settings *sidecar.SidecarSettings) net.Listener {
+	t.Helper()
+	api, err := url.Parse(settings.ApiUrl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if api.Port() == "" {
+		return nil
+	}
+	listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", api.Port()))
+	if err != nil {
+		t.Fatalf("bind the private TLS ingress: %v", err)
+	}
+	return listener
 }
 
 // Runs the actual disk-backed daemon in a new process on the same profile.
@@ -1668,6 +1677,41 @@ func checkUserStartSelectionRepoContent(ctx context.Context, t testing.TB, nativ
 		t.Fatalf("the selected file's trust was %s, expected %s", trust, expectedTrust)
 	}
 	return read.Content
+}
+
+// Opens a new laptop's keychain with ur unlock on a terminal. The profile has no session bus and so no desktop keyring,
+// where ur keeps its key in a key file and has no pass to ask for (DESIGN.md 5.9): a question here fails the case.
+func unlockUserStartSelectionKeyFile(ctx context.Context, t testing.TB, native *s5NativeUr, cwd string) {
+	t.Helper()
+	callCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	command := native.command(callCtx, "unlock")
+	command.Dir = cwd
+	terminal, err := pty.Start(command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer terminal.Close()
+	output, readErr := io.ReadAll(terminal)
+	if readErr != nil && !errors.Is(readErr, syscall.EIO) {
+		t.Fatal(readErr)
+	}
+	if err := command.Wait(); err != nil || len(output) != 0 {
+		t.Fatalf("native unlock with a key file: %v (%s)", err, output)
+	}
+	client, err := sidecar.DialDaemon(callCtx, filepath.Join(native.dir, "ur", "s5.sock"), &sidecar.DaemonHello{
+		UrLocal: 1, Version: sidecar.Version, Mode: sidecar.DaemonModeControl, Pid: int64(os.Getpid()), Cwd: native.dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	var status struct {
+		KeyStore string `json:"key_store"`
+	}
+	if err := client.Call(callCtx, "status", struct{}{}, false, &status); err != nil || status.KeyStore != "key_file" {
+		t.Fatalf("the laptop's key is in %q, want its key file: %v", status.KeyStore, err)
+	}
 }
 
 // Answers a stock CLI prompt on its controlling terminal. The logout command

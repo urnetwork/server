@@ -116,13 +116,7 @@ func TestE2eUserTeam3(t *testing.T) {
 			t.Fatalf("create the enrollment team: %v", err)
 		}
 		ana := team.Owner.Devices()[0]
-		ben, invite := userTeam3Admin(ctx, t, world, team, ana)
-		defer invite.invite.Erase()
-		benDevices, err := team.AddMemberDevices(ctx, ben, invite, 1)
-		if err != nil {
-			t.Fatalf("admit Ben's existing admin device: %v", err)
-		}
-		benAdmin := benDevices[0]
+		ben, benAdmin := userTeam3Admin(ctx, t, world, team, ana)
 		benAdminId := benAdmin.Sidecar().Identity().SidecarId
 		if err := closing.Surprises().Expect("Ben's laptop warns of the phone Ana lets in under his name, which none of his own signed (DESIGN.md 5.6)",
 			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventAdmissionAlarm)+`\b`, 1, 1); err != nil {
@@ -508,8 +502,9 @@ func userTeam3Tag(t testing.TB, team *WorldTeam, state *sidecar.ConfigState, sig
 	return tag
 }
 
-// Joins and signs in the fixture's Admin through the normal account routes.
-func userTeam3Admin(ctx context.Context, t testing.TB, world *World, team *WorldTeam, ana *sidecart3.T3Device) (*WorldTeamMember, *WorldTeamInvite) {
+// Joins and signs in the fixture's Admin through the normal account routes. Their first device is in before the role,
+// since no device lets in an admin's first one.
+func userTeam3Admin(ctx context.Context, t testing.TB, world *World, team *WorldTeam, ana *sidecart3.T3Device) (*WorldTeamMember, *sidecart3.T3Device) {
 	t.Helper()
 	person, err := world.NewPerson(ctx, "ben")
 	if err != nil {
@@ -519,6 +514,7 @@ func userTeam3Admin(ctx context.Context, t testing.TB, world *World, team *World
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer invite.invite.Erase()
 	ben, err := team.Accept(ctx, person, invite)
 	if err != nil {
 		t.Fatal(err)
@@ -526,6 +522,7 @@ func userTeam3Admin(ctx context.Context, t testing.TB, world *World, team *World
 	if _, err := team.AdmitMember(ctx, ana, ben); err != nil {
 		t.Fatal(err)
 	}
+	benDevice := userTeamIdpAdmitDevice(t, ctx, team, ben, invite)
 	if _, err := team.SetAdmins(ctx, ana, []*WorldTeamMember{ben}); err != nil {
 		t.Fatal(err)
 	}
@@ -540,7 +537,7 @@ func userTeam3Admin(ctx context.Context, t testing.TB, world *World, team *World
 		t.Fatalf("Ben could not get a Team Admin credential: HTTP %d, %v", status, err)
 	}
 	ben.Root = "Bearer " + signIn.ByJwt
-	return ben, invite
+	return ben, benDevice
 }
 
 // Issues a short-lived real network key and keeps its first response private.

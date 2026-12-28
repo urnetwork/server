@@ -95,6 +95,12 @@ func egressTestConnectOn(
 	scores *ConnectionLocationScores,
 ) *egressTestProvider {
 	t.Helper()
+	// a portable fixture has no address database, and its ip overrides cover
+	// only the first range below: whether a lookup fell through to the missing
+	// database depended on how many providers the process had connected before
+	if !server.IpInfoDatabaseDeployed() {
+		useSyntheticIpDb(t)
+	}
 	if modes == nil {
 		modes = egressTestPublicAndNetwork
 	}

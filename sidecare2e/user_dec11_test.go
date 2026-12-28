@@ -259,7 +259,7 @@ func requireUserDec11Transition(t testing.TB, ctx context.Context, terminal *use
 	if err := json.Unmarshal([]byte(raw), view); err != nil {
 		t.Fatalf("ur compute spend: %v\n%s", err, raw)
 	}
-	if len(view.Plans) != 1 || view.Plans[0].Plan != sidecar.PlanIdChatGpt || view.Plans[0].AllTime != want || view.Plans[0].SevenDays != want {
+	if len(view.Plans) != 1 || view.Plans[0].Plan != sidecar.PlanIdChatGpt || view.Plans[0].AllTime != want || view.Plans[0].Recent != want {
 		t.Errorf("her plan's usage with an older entry in it, want one row of %+v:\n%s", want, raw)
 	}
 }
@@ -322,7 +322,7 @@ func TestE2eUserDec11(t *testing.T) {
 		models := sdk.NewSidecarModelsForTest(t, phone.Sidecar())
 		awaitUserModel9Listed(t, ctx, laptop, phone, erin)
 		connectUserPlanChatGpt(t, ctx, plans, terminal, plans.companies.name, "connect")
-		awaitUserPlan(t, ctx, sidecar.PlanIdChatGpt, sidecar.ConnectionStateActive, laptop, phone)
+		plans.signInEach(t, ctx, sidecar.PlanIdChatGpt, laptop, phone)
 		acknowledgeUserModel9(t, ctx, terminal)
 		chat := &userModel9Calls{plans: plans, terminal: terminal, laptop: laptop, phone: phone, app: app, recorded: map[string]int{},
 			plan: newUserPlanChat(t, ctx, app, phone, "phone-plan-chat", userPlanChatGptModel),
@@ -407,7 +407,7 @@ func TestE2eUserDec11(t *testing.T) {
 		// each device asked her plan and the paid provider once a round: the VPNs' four and the enclave's
 		const rounds, devices = 5, 2
 		closing.plantSaid([]string{"Forty-two.", directFixtureAnswer}, "Which way did this go from my phone?", "Which way did this go from my laptop?", userDec11ErinQuestion)
-		closing.expectPlans(t, plans, map[string]int{sidecar.PlanIdChatGpt: rounds * devices}, sidecar.PlanIdChatGpt)
+		closing.expectPlans(t, plans, map[string]int{sidecar.PlanIdChatGpt: rounds * devices}, sidecar.PlanIdChatGpt, sidecar.PlanIdChatGpt)
 		if booked := world.bookNetworks(ctx, sidecar.Id(team.NetworkId)); booked != rounds*devices {
 			t.Errorf("%d of her paid calls were booked, want %d", booked, rounds*devices)
 		}

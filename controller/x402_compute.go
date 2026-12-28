@@ -103,19 +103,52 @@ func x402ComputeSkuForConfig(c *X402Config, quantity int64) *X402Sku {
 }
 
 // The sku purchase names, a compute credits purchase's checked for networkId (x402ComputePurchaseSku); every other sku
-// is sold one at a time.
+// is sold one at a time. An agent key buys compute credit as its own skus (x402_agent_skus.go), whose record its spend
+// caps count, and which are quoted and settled only while x402 sells networkId credit (x402ComputeSalesRefusal).
 func x402PurchaseSku(ctx context.Context, networkId server.Id, purchase *X402PurchaseArgs) (*X402Sku, error) {
 	if purchase.SkuId == X402SkuComputeCredits {
+		if purchase.ApiKeyId != nil {
+			return nil, &X402PaymentError{Status: http.StatusBadRequest, Message: fmt.Sprintf("An agent key buys compute credit as %s to %s, in steps of $%d.",
+				X402ComputeCreditSkuId(1), X402ComputeCreditSkuId(ComputeCreditStepsMax), int(ComputeCreditStepUsd))}
+		}
 		return x402ComputePurchaseSku(ctx, networkId, purchase.Quantity)
 	}
 	if purchase.Quantity != 0 && purchase.Quantity != 1 {
 		return nil, &X402PaymentError{Status: http.StatusBadRequest, Message: fmt.Sprintf("x402 sku %s is sold one at a time", purchase.SkuId)}
 	}
-	sku := X402SkuById(purchase.SkuId)
+	sku := x402PaymentSkuById(purchase.SkuId, server.NowUtc())
 	if sku == nil {
-		return nil, &X402PaymentError{Status: http.StatusBadRequest, Message: fmt.Sprintf("unknown x402 sku: %s", purchase.SkuId)}
+		message := fmt.Sprintf("unknown x402 sku: %s", purchase.SkuId)
+		if purchase.SkuId == X402SkuProMonth {
+			message = x402NotSoldMessage() + " Nothing was charged."
+		}
+		return nil, &X402PaymentError{Status: http.StatusBadRequest, Message: message}
+	}
+	if sku.Kind == X402SkuKindComputeCredit {
+		if refusal := x402ComputeSalesRefusal(x402ComputeCreditDepsOf(nil).Env(), ctx, networkId); refusal != nil {
+			return nil, refusal
+		}
+	}
+	if sku.Pro {
+		// before a quote and before a payment is verified, so nothing is taken
+		if refusal := proRefusalForTeam(ctx, networkId); refusal != nil {
+			return nil, &X402PaymentError{Status: http.StatusForbidden, Reason: refusal.Code, Message: refusal.Message}
+		}
 	}
 	return sku, nil
+}
+
+// Why networkId is sold no compute credit by x402 now, nil where it is (sidecar/controller's ComputeX402SalesRefusal). It
+// claims nothing of an earlier payment, which may be presented again.
+func x402ComputeSalesRefusal(env operator.Env, ctx context.Context, networkId server.Id) *X402PaymentError {
+	switch code := string(sidecarcontroller.ComputeX402SalesRefusal(env, ctx, networkId, sidecarcontroller.ComputeSalesPay)); code {
+	case "":
+		return nil
+	case CryptoComputeErrorCodeAgentSalesClosed:
+		return &X402PaymentError{Status: http.StatusForbidden, Reason: code, Message: computeAgentSalesClosedMessage}
+	default:
+		return &X402PaymentError{Status: http.StatusForbidden, Reason: code, Message: computeSalesClosedMessage}
+	}
 }
 
 // The compute credits sku for quantity steps to networkId, or the refusal (see the file header). A refusal is an
@@ -143,8 +176,8 @@ func x402ComputePurchaseSku(ctx context.Context, networkId server.Id, quantity i
 		)}
 	}
 	env := deps.Env()
-	if !sidecarcontroller.ComputeSalesOpen(env, ctx, networkId) {
-		return nil, &X402PaymentError{Status: http.StatusForbidden, Reason: CryptoComputeErrorCodeSalesClosed, Message: "Compute credits are not sold yet."}
+	if refusal := x402ComputeSalesRefusal(env, ctx, networkId); refusal != nil {
+		return nil, refusal
 	}
 	limits, err := sidecarcontroller.ComputePurchaseCheck(env, ctx, deps.Ledger, deps.Secrets(), &sidecarcontroller.ComputePurchaseRequest{
 		NetworkId:     networkId,
@@ -156,14 +189,8 @@ func x402ComputePurchaseSku(ctx context.Context, networkId server.Id, quantity i
 		return nil, &X402PaymentError{Status: http.StatusBadGateway, Message: "x402 compute credits could not be checked"}
 	}
 	if !limits.Allowed {
-		if limits.Code() == CryptoComputeErrorCodeBalanceCap {
-			return nil, &X402PaymentError{Status: http.StatusForbidden, Reason: CryptoComputeErrorCodeBalanceCap, Message: fmt.Sprintf(
-				"This would take the network's compute balance past $%d.", deps.Ledger.BalanceCapNanoUsd/sidecarmodel.ComputeCreditNanoUsd,
-			)}
-		}
-		return nil, &X402PaymentError{Status: http.StatusForbidden, Reason: CryptoComputeErrorCodeDailyLimit, Message: fmt.Sprintf(
-			"This would pass the network's compute purchases for today, $%d a UTC day.", deps.Ledger.DailyLoadNanoUsd/sidecarmodel.ComputeCreditNanoUsd,
-		)}
+		code, message, _ := cryptoComputeLimitRefusal(deps.Ledger, limits)
+		return nil, &X402PaymentError{Status: http.StatusForbidden, Reason: code, Message: message}
 	}
 	sku := x402ComputeSkuForConfig(c, quantity)
 	if sku == nil {

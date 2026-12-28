@@ -58,14 +58,17 @@ func (self *testingFleetAutoChain) FreeBalanceRao(context.Context, [32]byte) (ui
 // The relay's sending, with every transaction recorded.
 type testingFleetAutoRelayer struct {
 	available map[string]bool
-	sent      []*model.SnFleetAutoRelay
-	settled   []*model.SnFleetAutoRelay
-	sendErr   error
+	// the keys whose balance was asked for
+	asked   []string
+	sent    []*model.SnFleetAutoRelay
+	settled []*model.SnFleetAutoRelay
+	sendErr error
 	// what the next Send answers, Done when empty
 	status string
 }
 
 func (self *testingFleetAutoRelayer) Available(_ context.Context, fromKey string) bool {
+	self.asked = append(self.asked, fromKey)
 	return self.available[fromKey]
 }
 
@@ -137,7 +140,8 @@ func newTestingFleetAuto(t testing.TB) *testingFleetAuto {
 	env.endpoint = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/sn/fleet/device":
-			args := &SnFleetDeviceArgs{NeedConsent: r.URL.Query().Get("need_consent") == "1"}
+			query := r.URL.Query()
+			args := &SnFleetDeviceArgs{NeedConsent: query.Get("need_consent") == "1", Coldkey: query.Get("coldkey"), Hotkey: query.Get("hotkey")}
 			router.WrapRequireClient(func(clientSession *session.ClientSession) (*SnFleetDeviceResult, error) {
 				return GetSnFleetDevice(args, clientSession)
 			}, w, r)
@@ -536,9 +540,11 @@ func TestSnFleetAutoClaimEndToEndDb(t *testing.T) {
 			t.Fatalf("sent %d, open %d", len(env.relayer.sent), len(env.relayRows()))
 		}
 
-		// the census sees them, and the card with it
-		for _, member := range members {
-			env.bound(member.ClientId, 1, generation.FleetId, hotkey, 42, 11, 22, 1000+uint64(member.ClientId[15]))
+		// the census sees them, and the card with it. Each log has a block of its own: a
+		// block taken from the random client id was the same for both in 1 of 256 runs, and
+		// the second log then was no new one
+		for i, member := range members {
+			env.bound(member.ClientId, 1, generation.FleetId, hotkey, 42, 11, 22, 1000+uint64(i))
 		}
 		claim, _ = GetSnFleetClaim(env.session(owner))
 		if claim.Counts.Chosen != 2 || claim.Counts.Bound != 2 || claim.Counts.Ready != 2 || !claim.Manifest.Mirrored {
@@ -823,7 +829,9 @@ func TestSnFleetAutoLeaveFromOneDeviceDb(t *testing.T) {
 }
 
 // The top-up: the live burn plus its fee, once per network, only for a network the app
-// prompts to claim, failing closed with no funded key or in a burn spike.
+// prompts to claim and one of whose devices could fill the spot, failing closed with no
+// funded key or in a burn spike. Before, it was sent with no authorization and no device,
+// for a spot that would have stayed empty.
 func TestSnFleetAutoTopUpDb(t *testing.T) {
 	snWalletProviderScopeRun(t, func(t testing.TB) {
 		env := newTestingFleetAuto(t)
@@ -842,6 +850,15 @@ func TestSnFleetAutoTopUpDb(t *testing.T) {
 		}
 		refused("no consent")
 		env.consent()
+		refused("no authorization")
+		hotkeySeed := [32]byte{0xb1}
+		env.authorize(hotkeySeed)
+		env.device(env.f.provider, 1, 1)
+		refused("no device has asked")
+		env.check(env.f.provider, &SnFleetDeviceArgs{})
+		env.register(env.hotkey(hotkeySeed), 42)
+		refused("registered already")
+		delete(env.holders.Holders, 42)
 
 		env.prompt = false
 		refused("not prompted")
@@ -896,7 +913,7 @@ func TestSnFleetAutoTopUpDb(t *testing.T) {
 			t.Fatalf("it pays someone other than the coldkey: %x", rows[0].Calldata)
 		}
 
-		// sent once, and that's all: not again if it lands, fails, or the network asks twice
+		// sent once: not again while it's out, if it lands, or if the network asks twice
 		again, err := SnFleetTopUp(env.session(owner))
 		if err != nil || again.Error == nil || len(env.relayRows()) != 1 {
 			t.Fatalf("%+v %v", again, err)

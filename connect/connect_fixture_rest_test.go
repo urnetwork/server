@@ -218,15 +218,15 @@ func (self *testConnectRestPair) helloCount() int {
 	return len(self.hellos)
 }
 
-// As testConnect reads them.
+// As testConnect reads them: every live sequence of either side.
 func (self *testConnectRestPair) readQueues() testConnectQueuesSnapshot {
 	clientA, clientB := self.clients[0], self.clients[1]
-	var snapshot testConnectQueuesSnapshot
-	snapshot.resendA.itemCount, snapshot.resendA.byteCount, snapshot.sequenceIdA, snapshot.resendA.messageTypes = clientA.ResendQueueSizeAndMessageTypes(self.ids[1], connect.MultiHopId{}, false, false)
-	snapshot.resendB.itemCount, snapshot.resendB.byteCount, snapshot.sequenceIdB, snapshot.resendB.messageTypes = clientB.ResendQueueSizeAndMessageTypes(self.ids[0], connect.MultiHopId{}, false, false)
-	snapshot.receiveA.itemCount, snapshot.receiveA.byteCount, snapshot.receiveA.messageTypes = clientA.ReceiveQueueSizeAndMessageTypes(connect.DestinationId(self.ids[1]), snapshot.sequenceIdB)
-	snapshot.receiveB.itemCount, snapshot.receiveB.byteCount, snapshot.receiveB.messageTypes = clientB.ReceiveQueueSizeAndMessageTypes(connect.DestinationId(self.ids[0]), snapshot.sequenceIdA)
-	return snapshot
+	return testConnectQueuesSnapshot{
+		resendA:  newTestConnectQueueSnapshot(clientA.ResendQueues(self.ids[1])),
+		resendB:  newTestConnectQueueSnapshot(clientB.ResendQueues(self.ids[0])),
+		receiveA: newTestConnectQueueSnapshot(clientA.ReceiveQueues(self.ids[1])),
+		receiveB: newTestConnectQueueSnapshot(clientB.ReceiveQueues(self.ids[0])),
+	}
 }
 
 // Two Required clients exchange a message each way and are left alone. Their
@@ -292,7 +292,7 @@ func TestConnectFixtureRequiredClientsComeToRest(t *testing.T) {
 			t.Fatalf("the wire carried %d ClientHellos, want one of each side: the test counts nothing", helloCount)
 		}
 
-		if _, err := waitForTestConnectControlDrain(ctx, time.Minute, pair.readQueues); err != nil {
+		if _, err := waitForTestConnectControlDrain(ctx, time.Minute, true, false, pair.readQueues); err != nil {
 			t.Errorf("control messages did not settle: %v", err)
 		}
 		time.Sleep(10 * time.Minute)

@@ -103,7 +103,7 @@ gates:
     - item: 'D-ARCH-4''s assembly check: DESIGN.md rebuilt from design/source equals the checked-in one, validate.json clean, every superseded-option hit read, <me> only in PLAN quotations, and the Q- items added since the last gate listed (TEST-M1-12)'
       commands:
         - {repo: server, command: [go, run, ./local/sidecar-gate, assembly]}
-    - item: peer review of the schemas and state machines of §7.9's records, format 1 (§11.5 to §11.8 included), credential 0xF552, suite 0x0010 and D-KEYS-10's delivery wire, by their owning sections (§22.10's M2 entry)
+    - item: peer review of the schemas and state machines of §7.9's records, format 1 (§11.5 to §11.8 included) and D-KEYS-10's delivery wire, by their owning sections (§22.10's M2 entry)
       external: 'people: the owning sections'' reviewers read and sign the schemas and state machines (owner decision 99: no external review stands in)'
     - item: 'EvsCommit.tla and StoreSettle.tla passing TLC at their bounds, their mutants refused and their liveness held, by the runs sidecartest/model/modelled.yml records at these sources (§22.10''s M2 entry; D-PHASE-7; TEST-M2-08, EVS1-M2-02); where none stands, open: this report runs no TLC itself'
       commands:
@@ -324,9 +324,9 @@ gates:
     - item: FS-150 written as a test against the fakes (§22.10's M2 entry)
       commands:
         - {repo: sidecar, command: [go, test, -count=1, -v, -tags, sidecar_testhooks, -run, ^TestGateM2InRowWritten$, ./sidecartest/fault, -fault.gate-written=FS-150]}
-    - item: 'the vector schemas fixed: the vector files of §7.9''s records, format 1, credential 0xF552, suite 0x0010 and the delivery wire, with the tests that hold the code to them byte for byte (§22.10''s M2 entry)'
+    - item: 'the vector schemas fixed: the vector files of §7.9''s records, format 1 and the delivery wire, with the tests that hold the code to them byte for byte (§22.10''s M2 entry)'
       tests:
-        - {repo: sidecar, package: ., names: [TestEvsChainVectors, TestEvsDigestVectors, TestEvsTokenVectors, TestEvsBatchVectors, TestEvsWindowVectors, TestEvsPushVectors, TestEvsRecordVectors, TestEvsSegmentVectors, TestGkmLadderVectors, TestGkmWrapAadVectors, TestGkmWrapPathVectors, TestAuthChainVectors, TestMlsCryptoBasicsVectors, TestMlsInteropTranscripts]}
+        - {repo: sidecar, package: ., names: [TestEvsChainVectors, TestEvsDigestVectors, TestEvsTokenVectors, TestEvsBatchVectors, TestEvsWindowVectors, TestEvsPushVectors, TestEvsRecordVectors, TestEvsSegmentVectors, TestGkmLadderVectors, TestGkmWrapAadVectors, TestGkmWrapPathVectors, TestAuthChainVectors]}
         - {repo: sidecar, package: ./protocol/bridge, names: [TestSignedVectorsAreByteEqual, TestAuthEntryVectorsAreByteEqual, TestAuthChainDigestFollowsTheVectors]}
     - item: 'RECORD.md reviewed (§22.10''s M2 entry; owner decision 25; §23.8''s G0 row: here or by M2''s entry)'
       external: 'people: a reviewer reads RECORD.md and signs it'
@@ -334,11 +334,11 @@ gates:
       tests:
         - {repo: sidecar, package: ./protocol, names: [TestEvsReservesOnlyTheListedNumbers, TestEvsDeclaresTheListedFields, TestEvsDeclaresTheListedValues, TestEvsListHoldsTheDecidedReservations, TestPhaseReservations]}
         - {repo: sidecar, package: ./sidecartest, names: [TestEvsFormat2ConstructsRefusedAtAFormat1Evs, TestEvsFormat2ConstructsAtAFormat1Reader, TestEvsFormat1EvsServesAFormat2RepoAndTakesNoPush, TestEvsFormat2WritesRefusedAtAFormat1Writer, TestEvsFormat2BatchLeftByAFormat1Evacuator, TestEvsSlotRuleRefusedAtAFormat1Evs, TestEvsFormat2RefusalVectorsCoverTheReservations]}
-    - item: 'acl.proto''s RepoPrefixRules (SignedType 0x1111) and AclRepo.prefix_rules reserved, their numbers kept while the client-checked prefix rules wait for Later (QD-1032): at launch every log refuses a RepoPrefixRules at its position and folds no set, a base''s tail included (DESIGN-DETAILS 16.8''s line for D-PHASE-9; QD-212; ACL-M2-18)'
+    - item: 'acl.proto''s RepoPrefixRules (SignedType 0x1111) and AclRepo.prefix_rules: every log takes a repo admin''s set at its position and folds it, a base''s tail included (DESIGN-DETAILS 16.8''s line for D-PHASE-9; QD-212; ACL-M2-18; owner decision 1593)'
       tests:
         - {repo: sidecar, package: ./protocol, names: [TestPhaseReservations]}
         - {repo: sidecar, package: ./protocol/bridge, names: [TestSignedTypeNumbersStable]}
-        - {repo: sidecar, package: ., names: [TestAclPrefixRulesAreDarkInTheLaunchSettings, TestConfigLogRefusesRepoPrefixRulesAtLaunch, TestConfigLogFoldsNoSetFromABasesTailAtLaunch]}
+        - {repo: sidecar, package: ., names: [TestConfigLogTakesRepoPrefixRules, TestAclRepoPrefixRulesStopsAtSetMaxCount]}
     - item: '§23.6''s M2 design closure: the head object and its pins; generation serialization; the delta-prefix commitment; the recovery veto; ref witnesses; path epochs; the git model with git-mode tip CAS; placement; the config leaf rule; IndexerSet; the ephemeral ceiling; deposit-only principals and the depositor rule; shred and restore; staged versions; orphans; the path-directory bound; format 2''s reserved numbers and format 1''s refusal of them; the directory kind, autogroup:dst-owner and EvsShare.expires; refusal records; the write budget''s accounts, wallet and P0 reports; the store''s deadline and settle rules; Delegation key drops and ends; key deliveries'' identity and authority, ReaderKey validity and gkm''s route scopes; the presence countersignature; usage batches, relayed reservations, quota maintenance; Q-CTX-4, Q-KEYS-11, Q-EVS-6, Q-OPS-2, Q-EVS-24'
       external: 'people: the Gn-in review reads and signs the closure (§23.8)'
     - item: the changes since G0 and §22's exit-test plan for M2 reviewed (§23.8's Gn-in)
@@ -709,11 +709,11 @@ gates:
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs1HistoriesLinearizeOnT3, TestFs58HistoriesLinearizeOnT3]}
         - {repo: server, package: ./sidecart3, tags: sidecar_testhooks, names: [TestFs1HistoriesLinearizeOnT2, TestFs58HistoriesLinearizeOnT2, TestFs1HistoryMutantsFailOnT2]}
         - {repo: server, package: ./sidecart3, names: [TestCheckLinearizablePassesAnUnknownOutcomeThatCommitted, TestCheckLinearizablePassesAnUnknownOutcomeThatDidNot, TestCheckLinearizableRefusesAHistoryWithNoUnknownOutcome, TestCheckLinearizableFailsALostUpdate, TestCheckLinearizableFailsADoubleCommit]}
-    - item: '§22.7''s stored-commits assertion (TEST-M2-09): every stored commit but an external commit parses as PrivateMessage'
+    - item: '§22.7''s stored-keys assertion (TEST-M2-09): every stored key is sealed'
       tests:
-        - {repo: sidecar, package: ./sidecartest, names: [TestAnExternalCommitPassesThePrivateMessageAssertAndAPlaintextBlobFails]}
-        - {repo: sidecar, package: ./sidecartest, names: [TestAGkmCommitHeaderCarriesOnlyTheGenerationAndThePin]}
-        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestT3StoredCommitsArePrivateMessages]}
+        - {repo: sidecar, package: ./sidecartest, names: [TestSealedKeysPassTheStoredKeysAssertAndAKeyInTheClearFails]}
+        - {repo: sidecar, package: ./sidecartest, names: [TestAStoredKeysStatementCarriesOnlyItsOwnFields]}
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestT3StoredKeysAreSealed]}
     - item: '§22.7''s store-writes assertion (TEST-M2-09): evs and gkm touch no Postgres and write Redis only in'
       tests:
         - {repo: sidecar, package: ./sidecartest, names: [TestAWriteToAnUnlistedFamilyFails]}
@@ -753,16 +753,14 @@ gates:
     - item: 'X-Wing KATs: the draft''s Appendix C and the hpke-pq draft''s vectors through crypto/hpke''s MLKEM768X25519, DeriveKeyPair included, the KEM every ReaderKey and KeyDelivery wrap seals under (§22.10''s M2 exit; §10.4''s kem row)'
       tests:
         - {repo: sidecar, package: ., names: [TestXWingKatKeyGeneration, TestXWingKatDerandomizedEncapsulation, TestXWingKatEncapsulationThroughHpke, TestXWingKatDecapsulationThroughHpke, TestXWingDeriveKeyPairMatchesHpkePq, TestXWingHpkePqVectorBaseMode, TestXWingRefusesBadCiphertexts, TestXWingRefusesBadKeys]}
-        - {repo: sidecar, dir: mlsinterop, package: ., names: [TestXWingHpkePqVectorsThroughCryptoHpke]}
-    - item: '§10.6''s sizes measured (D-KEYS-10): the size table''s 10-leaf column and per-object rows on the real ladder at reduced scale, its MLS rows counting toward nothing while MLS is Later (owner decision 610)'
+    - item: '§10.6''s sizes held (D-KEYS-10): a ReaderKey, a staged and a late ReaderWrap and DelegationWrap, a RecoveryWrap and a GenRotate, as a device makes and signs them, within the bounds gkm holds each to'
       tests:
-        - {repo: sidecar, package: ., names: [TestMlsSizesHoldSection106sTable]}
-        - {repo: sidecar, package: ./gkmservice, names: [TestGkmDelegationKeyByteCountIsXWings]}
+        - {repo: sidecar, package: ./gkmservice, names: [TestGkmBoundsHoldSection106sObjects, TestGkmDelegationWrapFitsDeliveryBound, TestGkmDelegationKeyByteCountIsXWings]}
     - item: the format vectors in testdata/, byte for byte, the wrap paths and wrap_aad among them, KeyDelivery's wrap_aad also written apart in mlsinterop's own code (§22.10's M2 exit; D-KEYS-10's delivery wire)
       tests:
         - {repo: sidecar, package: ., names: [TestGkmWrapPathVectors, TestGkmWrapAadVectors, TestGkmLadderVectors, TestEvsChainVectors, TestEvsDigestVectors, TestEvsTokenVectors, TestEvsBatchVectors, TestEvsWindowVectors, TestEvsPushVectors, TestEvsRecordVectors, TestEvsSegmentVectors, TestAuthChainVectors]}
         - {repo: sidecar, package: ./protocol/bridge, names: [TestSignedVectorsAreByteEqual, TestAuthEntryVectorsAreByteEqual]}
-        - {repo: sidecar, dir: mlsinterop, package: ., names: [TestLadderWrapAadMatchesMls]}
+        - {repo: sidecar, dir: mlsinterop, package: ., names: [TestLadderWrapAadMatchesTheCore]}
     - item: 'the fuzz seeds: every §22.6 target registered with its seeds, each target''s seeds run as ordinary tests under test.sh (§22.10''s M2 exit; R-TEST-5; TEST-M1-10)'
       tests:
         - {repo: sidecar, package: ./check, tags: sidecar_check, names: [TestFuzzRegistry, TestFuzzSeedsRunUnderTestSh]}
@@ -932,7 +930,7 @@ gates:
         - {repo: server, package: ./controller, tags: sidecar_pending, stores: true, names: [TestFs56OnT3]}
     - row: FS-97
       tests:
-        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs97WeeklyReEnrollmentForAYearStopsGrowingAfterThirteenWeeks, TestFs97AWorkerBackByAResyncOrAReAddIsNeverRevoked, TestFs97AWorkerNoGroupOfTheDeviceSeatedIsNeverRevoked, TestFs97AKillBetweenTheRevocationsAndTheAdmissionLandsEachOnce, TestFs97AWorkerThatResyncsBeforeThePostOrDuringARetryIsNotRevoked]}
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs97WeeklyReEnrollmentForAYearStopsGrowingAfterThirteenWeeks, TestFs97AWorkerThatRunsAgainIsNeverRevoked, TestFs97AWorkerWithoutAKnownLastUseIsNeverRevoked, TestFs97AKillBetweenTheRevocationsAndTheAdmissionLandsEachOnce, TestFs97AWorkerThatRunsBeforeThePostOrDuringARetryIsNotRevoked]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs97OnT3]}
     - row: FS-106
       case: page-worker
@@ -1001,11 +999,9 @@ gates:
       tests:
         - {repo: sidecar, package: ./sidecartest/cmd/pagestack, names: [TestVaultRecordOpensOverHttpsAlone, TestFixtureIdsAnswerAtTheHarnessAddressAlone, TestServicesHonorNothingTheFixtureDoesNotHold, TestKeyOriginServesOnlyItsFilesWithItsCsp, TestServicesAnswerCorsForTheKeyOriginAlone, TestProxyTunnelsOnlyTheFixtureNames, TestListenersBindOnlyLoopbackAboveFiftyThousand]}
       external: 'hardware and people: the Playwright run on Chromium, Firefox and WebKit, which this build ran on Chromium alone with re-enrollment after eviction, no network by_jwt and a vault record opening in the page Worker left fixme until the Worker enrolls and reads; Safari''s real 7-day cap and storage pressure'
-    - item: 'FS-106''s page Worker case and FS-97''s leaf legs below their rows (KEYS-M4-01): the Worker''s upkeep and the stale-leaf view at unit level on a fake of gkm''s routes, and the Worker''s leaf on the MLS subset; these are no run of FS-106''s schedule on gkmservice, so its row above reads missing whatever they show'
+    - item: 'the page Worker''s last use below FS-97''s and FS-106''s rows (KEYS-M4-01): when a browser last ran, by the age of the ReaderKey it signs, at unit level on a fake of gkm''s routes; it is no run of either schedule on gkmservice, so their rows above read missing whatever it shows'
       tests:
-        - {repo: sidecar, package: ./sidecartest, names: [TestAPageWorkersLeafOnTheRealSubset, TestAPageWorkersEngineYieldsInsideAnMlsOperation]}
-    - item: 'the MLS legs of FS-97 and of FS-106''s page Worker case left the gates with MLS (owner decision 610; QD-1040): §10.9''s stale Removes, KF5''s resync and KF2''s re-add, path-only and external commits, GroupInfo, KeyPackages, epochs and acks; until KEYS reworks both rows onto deliveries their drafted clauses still run, so a pass there counts only what v0''s wraps keep'
-      external: 'people: the review phase''s rework of FS-97 and FS-106''s page Worker case onto deliveries, and design-records'' fold of owner decision 610 into §22.8''s two rows'
+        - {repo: sidecar, package: ., names: [TestABrowserIsStaleOnceItSignedNoKeyFor90Days, TestNoNetworkCallsABrowserThatRunsClosed, TestABrowserIsNotStaleWithoutProof]}
     - item: 'suspension within one epoch (§23.4''s M4 exit; §8.6, D-ACL-8; ACL-M4-04): the contract gate holds a suspension within its head''s interval, a suspend swaps the policy before its other effects, and a suspended device''s keys and delegations drop until the unsuspend'
       tests:
         - {repo: sidecar, package: ., names: [TestAclContractGateHoldsASuspensionWithinItsHeadsInterval, TestAclSuspendEffectsSwapThePolicyFirst, TestAclSuspendEffectsRetryIsANoOp, TestAclSuspendSigners, TestAclSuspendAndUnsuspendInBothOrders, TestAclSuspendDropsTheDelegationsKey, TestAclGateHonorScopeClosesAtASuspend]}
@@ -1544,6 +1540,10 @@ gates:
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs46TeamLeaseTakesTheGrantThePackAndThenTheLine, TestFs46TeamBytesAtApplyDrawTheLineLast, TestFs46TeamKilledEdgeOnTheLineLeavesTheLivingLease, TestFs46TeamRenewalAndDowngradeKeepTheLinesLast]}
         - {repo: server, package: ./quotahost, tags: sidecar_pending, stores: true, names: [TestTeamBillingFs46T3]}
+    - item: 'rules for folders of one repo (DESIGN-DETAILS 16; owner decisions 1593 and 1595): every reader comes to one verdict on a push, a file against the rules is passed over and written back, a git branch stops and is set back from a computer and from a phone, a role follows its people, and the page says who may change files where'
+      tests:
+        - {repo: sidecar, package: ., names: [TestPrefixVerdictLineByLine, TestPrefixVerdictTakesTheSetInForceAtThePin, TestPrefixVerdictForARoleAndForOthers, TestAclPrefixRolesFollowTheState, TestAclPrefixRulesFilerFilesTheNextSetWithTheAdmins, TestEvsPrefixWriteRefusedBeforeAnyRequest, TestPrefixSeenWithoutAMirror, TestEvsLocalSyncPrefixRefusesFileChangesOutside, TestEvsLocalSyncPrefixRefusesATaintedPathOutside, TestResetStoppedBranch, TestResetStoppedBranchThatHadNothing, TestResetStoppedBranchGoesOn, TestPinPushWithoutAMount, TestRepoFoldersSayWhatEachPersonMayDo]}
+        - {repo: sidecar, package: ./cli, names: [TestEvsRulesRequest, TestEvsRulesLines]}
     - item: §20.9's escrow benchmark again at M6's exit (§23.8)
       tests:
         - {repo: server, package: ./model, tags: sidecar_pending, stores: true, names: [TestEscrowBenchmarkMeasurements, TestEscrowBenchmarkCountsAnAddedRoundTrip]}
@@ -1987,15 +1987,15 @@ gates:
         - {repo: sidecar, dir: smtpproof, package: ., names: [TestFs31HonestControls, TestFs31ScriptedMxs, TestFs31MaliciousSender, TestFs31PartsBoundToOneKeyPart, TestFs31BdatBodyRecords, TestFs31MaliciousEdge, TestFs31MatrixTable, TestFs31TranscriptOracleSeesARecordTheSenderDidNotWrite, FuzzSmtpTranscript]}
         - {repo: sidecar, dir: smtpproof, package: ., tags: sidecar_testhooks, names: [TestFs31HonestControls, TestFs31ScriptedMxs, TestFs31MaliciousSender, TestFs31PartsBoundToOneKeyPart, TestFs31BdatBodyRecords, TestFs31MaliciousEdge, TestFs31TheSenderKeepsAMessageTheEdgeForgedSent]}
         - {repo: server, package: ./smtpedgehost, tags: 'sidecar_pending,sidecar_testhooks', stores: true, names: [TestT3Fs31AnHonestSend, TestT3Fs31AnHonestSendTo100Recipients, TestT3Fs31AnHonestSendWithA16KibHeaderBlock, TestT3Fs31NoChunking, TestT3Fs31ChunkingOnlyBeforeTls, TestT3Fs31NoPipelining, TestT3Fs31MailRefused, TestT3Fs31RcptRefused, TestT3Fs31MixedRecipients, TestT3Fs31No354, TestT3Fs31A451, TestT3Fs31ASecondTransactionInTheBdatBody, TestT3Fs31ReplyCountOneFewer, TestT3Fs31ReplyCountOneMore, TestT3Fs31AMessageRecordBeforeTheEnvelopesReplies]}
-    - item: 'the bytes M9''s exit freezes reproduce (§23.8''s M9 freeze; SMTP-M9-33): each part''s statement as field elements, its counts and carries, the edge''s templates and a key-part proof under a test setup''s verifying key, from fixed connections that prove under every production shape and set every flag a shape reads'
+    - item: 'the bytes M9''s exit freezes reproduce (§23.8''s M9 freeze; SMTP-M9-33): each part''s statement, its counts and carries and the edge''s templates, from fixed connections whose parts take every circuit the proof has'
       tests:
-        - {repo: sidecar, dir: smtpproof, package: ., names: [TestSpecVectorsReproduce, TestSpecVectorsCoverEveryShape, TestSpecPi1ProofVectorVerifies]}
+        - {repo: sidecar, dir: smtpproof, package: ., names: [TestSpecVectorsReproduce, TestSpecVectorsCoverEveryCircuit]}
     - item: two engineers who did not write the circuits argue SPEC.md's soundness in writing, its steps S1 to S7 and K1 to K4 (§22.10's M9 row; D-SMTP-16)
       external: 'people: two non-authors'' written argument; no external audit stands in for it or is asked for (owner decisions 99, 119)'
-    - item: '§22.9''s ZK row and D-SMTP-16''s speed: p95 per part and per send, BDAT for a 4 KiB header block and 10 recipients and DATA for a 100 KiB message, through smtpproof/bench, whose harness runs one small case here and refuses what it cannot run (SMTP-M9-32)'
+    - item: '§22.9''s ZK row and D-SMTP-16''s speed: p95 per part and per send, BDAT for a 4 KiB header block and 10 recipients and DATA for a 100 KiB message. Here one send in each mode runs over the relation, and every part of it holds the edge''s limits'
       tests:
-        - {repo: sidecar, dir: smtpproof, package: ./bench, names: [TestBenchRunsASmallCaseAndPrintsAUnitsRow, TestBenchRefusesWhatItCannotRun, TestBenchPercentilesAreNearestRank]}
-      external: 'hardware: D-SMTP-16''s runs on an Apple M1 MacBook Air (8 GB) and an AWS m5.large, under a key set smtpproof/setup wrote, at production sizes; this host''s run is a smoke, which is no evidence'
+        - {repo: sidecar, dir: smtpproof, package: ., names: [TestTheSpeedGatesSendsStayUnderTheEdgesLimit]}
+      external: 'hardware: D-SMTP-16''s runs of both sends on a phone, in a browser, on an Apple M1 MacBook Air (8 GB) and on an AWS m5.large; no program measures them yet, the targets are set from them, and this host''s run is no evidence'
     - item: 'D-SMTP-16''s coverage: Gmail, Outlook.com, Exchange Online, Yahoo, AOL, iCloud and at least 95% of the census''s MX domains offer a TLS version and suite the circuits cover (§14.5; the M7 census, D-MAIL-9)'
       external: 'production: the census''s probe of the Tranco top 10,000''s MXs from the production edges'
     - item: 'D-SMTP-16''s interop and §22.9''s MTA row: through the sidecar''s own client, strict DMARC passes at Gmail, Outlook.com, Microsoft 365, Yahoo, iCloud, SES, Proton and Fastmail in both modes, DATA forced where CHUNKING is offered and TLS 1.2 to Exchange Online included, with §14.4''s levels, DKIM, FCrDNS, and JMRP and CFL joins'
@@ -2034,15 +2034,23 @@ gates:
         - {repo: server, package: ./smtpedgehost, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestScenarioS6DataCeilingOnT3]}
     - item: §22.7's S6's too-large-for-the-non-chunking-domain-alone on T6 (F5; SMTP-M9-31)
       external: 'T6: tests/test-main.sh in main, dark, on test roots and LE staging, at each milestone (TEST-M4-03), which this build never runs'
-    - item: §22.7's S10's burned-label-550-no-dns-change on T2 (F10; MAIL-M8-10, MAIL-M9-06)
+    - item: §22.7's S10's burned-label-550 on T2 (F10; MAIL-M8-10, MAIL-M9-06)
       tests:
         - {repo: sidecar, package: ./sidecartest, tags: sidecar_testhooks, names: [TestScenarioS10ReceiveOnlyBurner]}
         - {repo: sidecar, package: ./sidecartest, tags: sidecar_testhooks, names: [TestScenarioS10ReplyingBurner]}
-    - item: §22.7's S10's burned-label-550-no-dns-change on T3 (F10; MAIL-M8-10, MAIL-M9-06)
+    - item: §22.7's S10's burned-label-550 on T3 (F10; MAIL-M8-10, MAIL-M9-06)
       tests:
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestScenarioS10ReceiveOnlyOnT3]}
         - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestScenarioS10ReplyingOnT3]}
-    - item: §22.7's S10's burned-label-550-no-dns-change on T6 (F10; MAIL-M8-10, MAIL-M9-06)
+    - item: §22.7's S10's burned-label-550 on T6 (F10; MAIL-M8-10, MAIL-M9-06)
+      external: 'T6: tests/test-main.sh in main, dark, on test roots and LE staging, at each milestone (TEST-M4-03), which this build never runs'
+    - item: §22.7's S10's burned-label-null-mx on T2 (F10; MAIL-M8-10, MAIL-M9-06)
+      tests:
+        - {repo: sidecar, package: ./sidecartest, tags: sidecar_testhooks, names: [TestScenarioS10ReceiveOnlyBurner]}
+    - item: §22.7's S10's burned-label-null-mx on T3 (F10; MAIL-M8-10, MAIL-M9-06)
+      tests:
+        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestScenarioS10ReceiveOnlyOnT3]}
+    - item: §22.7's S10's burned-label-null-mx on T6 (F10; MAIL-M8-10, MAIL-M9-06)
       external: 'T6: tests/test-main.sh in main, dark, on test roots and LE staging, at each milestone (TEST-M4-03), which this build never runs'
     - item: §22.7's S10's receive-only-burner-creates-no-child on T2 (F10; MAIL-M8-10, MAIL-M9-06)
       tests:
@@ -2263,15 +2271,18 @@ gates:
     - row: FS-64
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs64]}
-        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs64OnT3]}
+        - {repo: server, package: ./evshost, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs64OnT3]}
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs64CachedHead, TestFs64CitedElsewhere]}
     - row: FS-65
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs65]}
-        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs65OnT3]}
+        - {repo: server, package: ./evshost, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs65OnT3]}
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs65AClockAhead, TestFs65ADeleteSAnswerLost, TestFs65KilledAfterHalfItsDeletes, TestFs65KilledAtTheCertainty, TestFs65KilledBeforeTheFirstDelete, TestFs65TwoSweepsAtOnce]}
     - row: FS-66
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs66]}
-        - {repo: server, package: ./sidecart3, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs66OnT3]}
+        - {repo: server, package: ./evshost, tags: 'sidecar_testhooks,sidecar_pending,sidecar_localstack', stores: true, names: [TestFs66OnT3]}
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs66TheReplacementPending]}
     - row: FS-66
       case: hold
       tests:
@@ -2281,6 +2292,7 @@ gates:
     - row: FS-67
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs67]}
+        - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs67ARemovalRacingAWrite]}
     - row: FS-68
       tests:
         - {repo: sidecar, package: ./sidecartest/fault, tags: sidecar_testhooks, names: [TestFs68]}
@@ -2602,16 +2614,16 @@ gates:
     - item: D-TEST-13's projection of format 2's drive writes, computed from M2's price table and T3's index counts and never measured on new drives, the index on in every eligible repo, purges and staging on, each companion push charged to the content pushes it indexes, the directory's pushes and drops among the increments, held to D-TEST-11's gate on the block size M2 chose; with no price table or with inferred counts it reads open and holds format 2's freeze (§22.10's format 2 row, §23.4's M10 exit; R-TEST-11, R-PHASE-11, D-TEST-17; owner decision 174; EVSB-M10-08)
       tests:
         - {repo: server, package: ./cli/filecluster-bench, names: [TestProjectionOnT3CountsThatFitPasses, TestProjectionMissFailsTheGate, TestProjectionReadsOpenOnInferredRows, TestProjectionReadsOpenOnAnIndexRowThatIsNoEvidence, TestProjectionReadsOpenWithoutM2sChoice, TestProjectionJudgesTheBlockSizeM2Chose, TestProjectionModeExitsByItsVerdict]}
-      external: 'hardware and production: M2''s nvme run on the production hosts'' PM9A3 set (D-TEST-11), whose measured price table the projection multiplies, and the index row''s run on T3''s clusters, which this report does not start; after the freeze, production''s measured over priced bytes within 10% while §19.11''s format2 gate holds format 2 to internal networks and design partners'
+      external: 'hardware and production: M2''s nvme run on the production hosts'' PM9A3 set (D-TEST-11), whose measured price table the projection multiplies, and the index row''s run on T3''s clusters, which this report does not start; after the freeze, production''s measured over priced bytes within 10%, read in the release''s first days, since every network writes format 2 from the start (owner decision 1583)'
     - item: 'D-TEST-12''s observe check: under purge: observe every candidate is kept and checked against every retained version that could name it, a candidate a later version names caught and paged, and taskworker''s soak counts and sidecarctl''s evs observe report saying when a threshold is unmet (EVS2-M10-33)'
       tests:
         - {repo: sidecar, package: ./evsservice, names: [TestPurgeObserveCleanOnAnHonestHistory, TestPurgeObserveCatchesACandidateALaterVersionNames, TestPurgeObserveCountsAMarkedListUnchecked, TestSweepUnderObserveRunsTheCheckAndKeepsEverything]}
         - {repo: server, package: ./taskworker/work, names: [TestEvsObserveSoaksMet, TestEvsObserveSoaksStateEachUnmetThreshold, TestEvsObserveSoaksFailOnAFinding, TestEvsObserveSoakReadsARestartAsANewStart, TestEvsObserveSoakReadsEachSeriesAlone]}
         - {repo: server, package: ./sidecarctl, names: [TestEvsObserveReportPrintsBothSoaksMet, TestEvsObserveReportStatesEachUnmetThresholdAndExitsZero]}
     - item: 'D-TEST-12''s observe evidence on T3 (§22.10''s format 2 row): the observe check run at evacuation''s sweep on T3''s stores under purge: observe, finding no retained version naming a candidate; no T3 run of it is written (EVS2-M10-33''s report), so no test shows it yet'
-    - item: 'purge and drops stay in observe by default, deletes on being a production soak''s and then the owner''s (§19.11''s format2 gate; D-TEST-12, D-TEST-18; TEST-M10-05''s trap): the engine''s gate and the host''s read an absent file, an absent block, a file that does not parse and any mode but exactly on as observe, a host with no gates is closed, and every checked-in config/<env>/sidecar.yml keeps format2 closed with purge and drop in observe'
+    - item: 'purge and drops delete only where sidecar.yml says exactly on (§19.11''s format2 line): the engine and the host read an absent file, an absent line, a file that does not parse and any other mode as observe, and a host with no gates observes'
       tests:
-        - {repo: sidecar, package: ./evsservice, names: [TestFormat2GateTable, TestFormat2GateFollowsTheHostAndFailsClosed]}
+        - {repo: sidecar, package: ./evsservice, names: [TestFormat2ModesTable, TestFormat2ModesFollowTheHostAndFailClosed]}
         - {repo: server, package: ./evshost, names: [TestHostFormat2GateReadsServersSidecarYml, TestHostFormat2GateWithoutGatesIsClosed]}
         - {repo: server, package: ., names: [TestSidecarConfigFilesAreDark]}
     - item: 'D-TEST-18''s check before any drop deletes: taskworker''s verify, written apart from mark and sharing none of its scan code, agreeing with an honest mark in observe, a seeded mark bug refused as {verify}, and the soak counting jobs on repos with both a rename and a cross-ref copy (EVSB-M10-05, EVS2-M10-33)'
@@ -2729,8 +2741,8 @@ gates:
       external: 'devices: T4''s physical runs on the ios32 and Android surrogates and Safari''s wasm engine (owner decision 100), which no figure here stands for'
     - item: 'FS-125 held with PROTO-M10-05 (owner decision 609; QD-1038): C19''s window accounting is withdrawn, the remote-search pair''s contracts being accounted like any peer''s, as FS-83 checks; the row keeps its number and its sweep runs only if the windows return, so its cases above read missing with no test'
       external: 'people: the owner, should C19''s windows return'
-    - item: 'D-TEST-12''s and D-TEST-18''s production soaks before deletes turn on: at least 14 days and 10,000 candidates with none a retained version names before purge: on, and at least 30 days and 200 jobs, half on repos with renames and cross-ref copies, with no delete-set member a retained version names before drop: on'
-      external: 'production: internal networks and design partners after format 2''s final freeze, then the owner'
+    - item: 'in the place of D-TEST-12''s and D-TEST-18''s production soaks, which owner decision 1585 leaves out, since the purge and drops delete from the first start: FS-64 to FS-71 and FS-89 to FS-96 above, FI-16 and FI-27 judging every delete after every step, the sweep''s own check of a sample, the switch back to observe and the alarm on more deleted than was replaced'
+      external: 'production: our own test networks run with real deletion, and what they show is read, before the first person''s storage (RELEASE-ORDER.md)'
     - item: 'format 2''s bytes freeze at M10''s Gn-out (§23.8, §22.10''s format 2 row; D-PHASE-7, D-PHASE-10, owner decision 169): the owner''s approval of this report and the merge of sidecar into main in §23.9''s order, production only after, dark first, where D-TEST-13 confirms the projection (owner decision 174)'
       external: 'people: the owner''s sign-off at M10''s Gn-out, which owner decision 194 lets the build move past'
   held:

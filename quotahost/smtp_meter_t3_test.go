@@ -84,8 +84,6 @@ var (
 		netip.MustParsePrefix("198.51.100.0/24"),
 		netip.MustParsePrefix("203.0.113.0/24"),
 	}
-	// A call to a client the stream's ticket does not name as its listener.
-	errSmtpMeterCallClient = errors.New("a call to a client the ticket does not name")
 )
 
 // Pro's smtp_* keys and the sidecar_abuse: ones the edge reads, §20.4's numbers as pro.yml's blocks give them. The
@@ -343,7 +341,6 @@ type smtpMeterDialer struct {
 }
 
 var _ sidecar.SmtpEdgeDialer = (*smtpMeterDialer)(nil)
-var _ sidecar.SmtpProofTestCaller = (*smtpMeterDialer)(nil)
 
 // See sidecar.SmtpEdgeDialer.
 func (self *smtpMeterDialer) DialSmtpEdge(ctx context.Context) (sidecar.SmtpEdgeStream, error) {
@@ -376,24 +373,10 @@ func (self *smtpMeterDialer) DialSmtpEdge(ctx context.Context) (sidecar.SmtpEdge
 	return &smtpMeterStream{Conn: sidecarEnd, dialer: self}, nil
 }
 
-// See sidecar.SmtpProofTestCaller: a call to the ticket's listener lands on the engine's handler for its type from
-// this device's client, as the client's dispatcher hands one over; a call to any other client is refused.
-func (self *smtpMeterDialer) Call(ctx context.Context, clientId sidecar.Id, messageType protocol.MessageType, body []byte, options *sidecar.CallOptions) ([]byte, error) {
-	if clientId != self.world.edgeClientId {
-		return nil, errSmtpMeterCallClient
-	}
-	return self.world.listener.Call(ctx, self.clientId, messageType, body)
-}
-
 // The device's end of one stream.
 type smtpMeterStream struct {
 	net.Conn
 	dialer *smtpMeterDialer
-}
-
-// See sidecar.SmtpEdgeStream: the root's own channel, its calls to the ticket's listener through the dialer.
-func (self *smtpMeterStream) ProofChannel(sendId []byte) sidecar.SmtpProofChannel {
-	return sidecar.NewSmtpProofTestChannel(self.dialer, self.dialer.world.edgeClientId, sendId, self.dialer.world.world.Settings)
 }
 
 // See sidecar.SmtpEdgeStream: the self-report reaches the engine's AcceptOutcome from this device's client.

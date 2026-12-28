@@ -69,7 +69,7 @@ func TestNetworkLogLocalFollowsThePlan(t *testing.T) {
 		defer Testing_SetNetworkLogHasGenesis(func(ctx context.Context, networkId server.Id) (bool, error) {
 			return hasGenesis[networkId], nil
 		})()
-		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true})()
+		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{MoveHome: true})()
 
 		team := func(networkId server.Id, start time.Time) {
 			balance := &TransferBalance{
@@ -92,6 +92,7 @@ func TestNetworkLogLocalFollowsThePlan(t *testing.T) {
 		released := func(networkId server.Id) {
 			held(networkId)
 			server.Tx(ctx, func(tx server.PgTx) {
+				Testing_SetNetworkLogMovedInTx(ctx, tx, networkId, now)
 				recordConfigLogHandbackInTx(ctx, tx, networkId)
 			})
 		}
@@ -184,7 +185,7 @@ func TestNetworkLogLocalFollowsThePlan(t *testing.T) {
 				t.Errorf("%s: a gate with api's limits confirms the marker %t, %v", c.name, confirmed, err)
 			}
 			server.Db(ctx, func(conn server.PgConn) {
-				if community := isNetworkLogLocalWithQuery(ctx, conn, networkId); community != c.local {
+				if community := networkKeepsOwnStorageWithQuery(ctx, conn, networkId); community != c.local {
 					t.Errorf("%s: its published names come from its live registrations %t", c.name, community)
 				}
 				if _, community := dnsZoneVerificationWithQuery(ctx, conn, networkId, now); community != c.local {
@@ -195,23 +196,23 @@ func TestNetworkLogLocalFollowsThePlan(t *testing.T) {
 	})
 }
 
-// With Community's rules off at api, a Pro network's log is api's as before, whoever enrolled when, and its limits name
-// no log of its own.
-func TestNetworkLogLocalOffLeavesProWithApi(t *testing.T) {
+// While no app can move a log home, a Pro network whose log nobody holds keeps it with its own devices all the same, and
+// its limits name the hosting that says so.
+func TestNetworkLogLocalWithNoMoveHomeLeavesProItsOwn(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		now := server.NowUtc()
 		defer Testing_SetNetworkLogHasGenesis(func(ctx context.Context, networkId server.Id) (bool, error) { return false, nil })()
-		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: false})()
+		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{MoveHome: false})()
 		networkId := server.NewId()
 		Testing_CreateNetwork(ctx, networkId, "log-plan-off", server.NewId())
 		testNetworkLogLocalPro(ctx, networkId, now.Add(-2*time.Hour), now.Add(30*24*time.Hour))
 		testNetworkLogLocalSidecar(t, ctx, networkId, now.Add(-time.Hour))
-		if local, _, err := NetworkLogLocal(ctx, networkId); err != nil || local {
-			t.Fatalf("with the rules off the log is local %t, %v", local, err)
+		if local, _, err := NetworkLogLocal(ctx, networkId); err != nil || !local {
+			t.Fatalf("with no move home the log is local %t, %v", local, err)
 		}
-		if _, ok := NetworkQuotaLimits(ctx, networkId).Limits[quotaLogLocalLimitKey]; ok {
-			t.Fatal("with the rules off the limits name a log of the network's own")
+		if own, known := sidecar.QuotaLimitsKeepOwnStorage(NetworkQuotaLimits(ctx, networkId)); !own || !known {
+			t.Fatalf("with no move home the limits say its storage is its own %t, %t", own, known)
 		}
 	})
 }

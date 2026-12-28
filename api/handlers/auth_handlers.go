@@ -1,16 +1,20 @@
 package handlers
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"strings"
 
 	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
+	"github.com/urnetwork/server/session"
 )
 
 func AuthLogin(w http.ResponseWriter, r *http.Request) {
@@ -205,8 +209,24 @@ func AuthRefreshToken(w http.ResponseWriter, r *http.Request) {
 	router.WrapRequireAuth(controller.RefreshToken, w, r)
 }
 
+// POST /auth/network-refresh. The body is optional: a caller that sends none, or
+// null, asks for a plain renewal.
 func AuthNetworkRefreshToken(w http.ResponseWriter, r *http.Request) {
-	router.WrapRequireAuth(controller.NetworkRefreshToken, w, r)
+	router.WrapWithInputBodyFormatterRequireAuth(optionalJsonBody, controller.NetworkRefreshTokenAs, w, r)
+}
+
+func optionalJsonBody(_ *session.ClientSession, r *http.Request) (io.Reader, error) {
+	if r.Body == nil {
+		return strings.NewReader("{}"), nil
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return nil, err
+	}
+	if trimmed := bytes.TrimSpace(body); len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return strings.NewReader("{}"), nil
+	}
+	return bytes.NewReader(body), nil
 }
 
 func AuthAdd(w http.ResponseWriter, r *http.Request) {

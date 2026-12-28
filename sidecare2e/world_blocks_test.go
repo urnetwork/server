@@ -80,15 +80,15 @@ func (self *World) revocations() *sidecar.RevocationChecker {
 }
 
 // The authorization log's source a block with no Postgres reads through api's internal gate on caller's bearer
-// (sidecar.AclGateApiSource, QD-680), at api's origin in process.
-func (self *World) projectionSource(caller server.InternalGateCaller) (sidecar.AclGateSource, error) {
+// (sidecar.AclGateApiSource, QD-680), at api's origin in process, with the tier fact its main reads beside api's
+// local_store marker: without one no load of a network that keeps its own storage ends.
+func (self *World) projectionSource(caller server.InternalGateCaller, communityTier func(ctx context.Context, networkId sidecar.Id) (bool, error)) (sidecar.AclGateSource, error) {
 	bearer := self.bearer(caller)
 	source, err := sidecar.NewAclGateApiSource(self.apiOrigin(), self.apiClient(), func() (string, error) { return bearer, nil }, nil)
 	if err != nil {
 		return nil, err
 	}
-	// as each block that asks api has it, or its gate would refuse a Community network for want of the tier
-	source.CommunityTier = model.AclGateCommunityTier
+	source.CommunityTier = communityTier
 	return source, nil
 }
 
@@ -190,15 +190,11 @@ func (self *World) runEvs(ctx context.Context, listeners *worldBlockListeners) e
 		settings.QuotaGate = evsservice.DefaultQuotaGateSettings()
 		settings.QuotaGate.Clock = clock
 	}
-	clusters := self.clusters()
-	if wrap := self.settings.EvsStore; wrap != nil {
-		clusters.BlobStore = wrap(clusters.BlobStore)
-	}
 	deps := &evshost.HostDeps{
 		AuthState:      evsservice.NewAclEvsAuthState(cache, self.revocations()),
 		GateViews:      evsservice.NewAclGateViews(cache),
 		ReceiptKeys:    self.credentials.receiptKeys,
-		Clusters:       clusters,
+		Clusters:       self.clusters(),
 		ClockCheck:     sidecartest.NewFakeClockCheck(nil),
 		Quota:          quota,
 		ServiceTokens:  self.t3.ServiceTokens(),
@@ -483,11 +479,6 @@ func (self *World) runSmtpedge(ctx context.Context, listeners *worldBlockListene
 		listeners.close()
 		return err
 	}
-	projection, err := self.projectionSource(server.InternalGateCallerSmtpedge)
-	if err != nil {
-		listeners.close()
-		return err
-	}
 	settings := smtpedgehost.DefaultHostSettings(config)
 	settings.Run = hostsSettings.Run
 	source, endSource, err := self.edgeClientSource("smtpedge", settings.Clients.ClientCount)
@@ -504,6 +495,13 @@ func (self *World) runSmtpedge(ctx context.Context, listeners *worldBlockListene
 		return err
 	}
 	defer endQuota()
+	projection, err := self.projectionSource(server.InternalGateCallerSmtpedge, func(ctx context.Context, networkId sidecar.Id) (bool, error) {
+		return model.AclGateCommunityTierOfQuota(ctx, quota, networkId)
+	})
+	if err != nil {
+		listeners.close()
+		return err
+	}
 	var verifier sidecar.SmtpProofVerifier = sidecartest.NewFakeSmtpProofVerifier(nil)
 	if self.settings.SmtpFixtureVerifier != nil {
 		verifier = self.settings.SmtpFixtureVerifier(ctx)
@@ -610,12 +608,6 @@ func (self *World) runMxedgeRouter(ctx context.Context, listeners *worldBlockLis
 			}
 			return dialer.Dial, nil
 		},
-		LookupPtr: func(ctx context.Context, sender netip.Addr) ([]string, error) {
-			return nil, errors.New("the test stack resolves no PTR")
-		},
-		LookupHost: func(ctx context.Context, name string) ([]netip.Addr, error) {
-			return nil, errors.New("the test stack resolves no name")
-		},
 		StatusListener: listeners.status,
 		SmtpListener:   listeners.direct[worldSmtpPort],
 		LanListener:    listeners.direct[worldMxLanPort],
@@ -676,7 +668,7 @@ func (self *World) dnsApiRun() (func(ctx context.Context, listeners *worldBlockL
 	}
 	window := self.credentials.dnsWindow
 	return func(ctx context.Context, listeners *worldBlockListeners) error {
-		projection, err := self.projectionSource(server.InternalGateCallerDns)
+		projection, err := self.projectionSource(server.InternalGateCallerDns, model.AclGateCommunityTier)
 		if err != nil {
 			listeners.close()
 			return err

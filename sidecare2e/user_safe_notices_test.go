@@ -133,8 +133,9 @@ func openSafeNoticeDesk(ctx context.Context, t testing.TB, world *directComputeW
 		t.Fatal(err)
 	}
 	if desk.search, err = sidecar.WebSearchPolicyLineJson(&sidecar.WebSearchPolicyLine{
-		Host: "search-first-use.example", Network: "eip155:84532", ChainId: 84532, Asset: sidecar.WebSearchAddress{1},
-		Payer: sidecar.WebSearchAddress{2}, AssetName: "Fixture USDC", AssetVersion: "2", CeilingAmount: 10_000, SignerKey: key.PublicKey(),
+		Engines: []*sidecar.WebSearchPolicyEngine{{Engine: sidecar.WebSearchEngineParallel, Host: "search-first-use.example", CeilingAmount: 10_000}},
+		Network: "eip155:84532", ChainId: 84532, Asset: sidecar.WebSearchAddress{1},
+		Payer: sidecar.WebSearchAddress{2}, AssetName: "Fixture USDC", AssetVersion: "2", SignerKey: key.PublicKey(),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -535,13 +536,13 @@ func (self *safeNoticeDesk) tryForDana(ctx context.Context, t testing.TB, id str
 // A policy whose signature does not hold replaces nothing, served or offered.
 func (self *safeNoticeDesk) serveUnsigned(ctx context.Context, t testing.TB, version uint64, notices []*sidecar.ComputePolicyDisclosure) {
 	t.Helper()
-	uncertified := self.sign(t, version, notices, computetest.FakePolicySignerUncertified)
-	self.world.tickets.Publish(uncertified)
+	unpinned := self.sign(t, version, notices, computetest.FakePolicySignerOther)
+	self.world.tickets.Publish(unpinned)
 	for i, policy := range self.policies {
 		if err := policy.Fetcher.Fetch(ctx); err != nil {
 			t.Logf("%s refused the served policy: %v", self.surfaces()[i].name, err)
 		}
-		if taken, err := policy.Store.Offer(uncertified.Document, self.signed.Signature); taken != nil || !errors.Is(err, sidecar.ErrComputePolicyRefused) {
+		if taken, err := policy.Store.Offer(unpinned.Document, self.signed.Signature); taken != nil || !errors.Is(err, sidecar.ErrComputePolicyRefused) {
 			t.Fatalf("%s took a policy under another's signature: %v", self.surfaces()[i].name, err)
 		}
 	}

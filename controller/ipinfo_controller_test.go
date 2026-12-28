@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/maxmind/mmdbwriter"
+
 	"github.com/urnetwork/connect"
 
 	"github.com/urnetwork/server"
@@ -154,24 +156,33 @@ func assertMyIpInfoJsonShape(t testing.TB, resultJson []byte) {
 	}
 }
 
-// Gives a test the geography the deployed GeoLite2 City build and ARIN pair
-// give a public address. The config home answers where it deploys both. The
-// portable fixtures do not: one has no database, and the other the
-// repository's synthetic one, which places no address, so there the newest
-// builds of the config checkout beside this one stand in, and without a
-// checkout the test skips. The test cannot be parallel.
+// The repository's synthetic GeoLite2 City database, which knows no address
+// (local/testdata/config/local/mmdb/README.md).
+var syntheticGeoLite2Database = filepath.Join("..", "local", "testdata", "config", "local", "mmdb", "geolite2.mmdb")
+
+// Reads the deployed GeoLite2 City database for the rest of a test that asserts
+// the geography it gives a public address: the newest build of the config
+// checkout. Skips the test when there is none: the portable fixture has no
+// GeoLite2 database, and the repository's synthetic one places no address. The
+// network's registration, which a connection's location reads too, comes from an
+// ARIN database without records. The test cannot be parallel.
 func requireGeoLite2Database(t testing.TB) {
 	t.Helper()
-	if server.IpInfoDatabaseDeployed() {
-		// every build places it (testEgressCityExitIp)
-		ipInfo, err := server.GetIpInfoFromString(testEgressCityExitIp)
-		if err == nil && ipInfo.City == "Montreal" {
-			if _, _, err := server.ArinDatabaseIdentities(); err == nil {
-				return
-			}
-		}
+	server.UseIpDbFileForTest(t, server.Testing_ConfigCheckoutMmdb(t, "geolite2.mmdb"))
+
+	writer, err := mmdbwriter.New(mmdbwriter.Options{DatabaseType: "urnetwork arindb", RecordSize: 24})
+	if err != nil {
+		t.Fatal(err)
 	}
-	server.UseNewestIpDatabasesForTest(t, filepath.Join("..", "..", "config"))
+	var arinDatabase bytes.Buffer
+	if _, err := writer.WriteTo(&arinDatabase); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "arin.mmdb")
+	if err := os.WriteFile(path, arinDatabase.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	server.UseArinDbFileForTest(t, path)
 }
 
 // Makes every address resolve to no location for the rest of the test, as the
@@ -182,17 +193,17 @@ func requireGeoLite2Database(t testing.TB) {
 func useGeolocationThatPlacesNothing(t testing.TB) {
 	t.Helper()
 	server.UseNoIpOverridesForTest(t)
-	server.UseIpDbFileForTest(t, filepath.Join("..", "local", "testdata", "config", "local", "mmdb", "geolite2.mmdb"))
+	server.UseIpDbFileForTest(t, syntheticGeoLite2Database)
 }
 
 // No GeoLite2 test can take this test binary down on a config home without
-// the GeoLite2 database, as the release gate's fixture is, with no config
-// checkout beside it. A lookup outside a TestEnv panics past the test that made
-// it and ends the process, so every test that asserts the deployed build's
-// geography skips first. A fresh process of this binary runs each of them on an
-// empty config home, in a folder with no checkout beside it: the ones whose
-// first statement requires the database, and the three that ended the process
-// before they did. Each must skip.
+// the GeoLite2 database, as the portable fixture's is. A lookup outside a
+// TestEnv panics past the test that made it and ends the process, so every
+// test that asserts the deployed build's geography skips first. A fresh
+// process of this binary runs each of them on an empty config home, in a module
+// with no config checkout beside it: the ones whose first statement requires the
+// database, and the three that ended the process before they did. Each must
+// skip.
 func TestGeoLite2TestsSkipWithoutTheDatabase(t *testing.T) {
 	testNames := []string{
 		"TestGetLocationForIpCarriesTheAccuracyRadius",
@@ -221,17 +232,20 @@ func TestGeoLite2TestsSkipWithoutTheDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	command := exec.Command(executable, "-test.run=^("+strings.Join(testNames, "|")+")$", "-test.count=1", "-test.v")
-	// ../../config stays inside the temporary folder
-	command.Dir = filepath.Join(t.TempDir(), "server", "controller")
-	if err := os.MkdirAll(command.Dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	for _, entry := range os.Environ() {
-		if !strings.HasPrefix(entry, "WARP_CONFIG_HOME=") {
+		name, _, _ := strings.Cut(entry, "=")
+		if !slices.Contains([]string{"WARP_CONFIG_HOME", "URNETWORK_TEST_CONFIG_DIR", "URNETWORK_CONFIG_ROOT"}, name) {
 			command.Env = append(command.Env, entry)
 		}
 	}
 	command.Env = append(command.Env, "WARP_CONFIG_HOME="+t.TempDir())
+	command.Dir = filepath.Join(t.TempDir(), "server")
+	if err := os.Mkdir(command.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(command.Dir, "go.mod"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	output, err := command.CombinedOutput()
 	if err != nil {
 		t.Fatalf("the GeoLite2 tests on a config home without the database: %v\n%s", err, output)

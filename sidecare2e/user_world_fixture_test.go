@@ -113,7 +113,6 @@ func newUserSdkWorldAt(t testing.TB, port int, configure ...func(*WorldSettings)
 	settings := DefaultWorldSettings()
 	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 	settings.T3 = sidecart3.DefaultT3WorldSettings()
-	settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}")
 	for _, adjust := range configure {
 		adjust(settings)
 	}
@@ -170,6 +169,7 @@ func s12SdkResult(ctx context.Context, t testing.TB, phase string, call func(sdk
 	}
 }
 
+// On P-384, as the service's own chain: a sidecar refuses a service whose chain holds a P-256 key (service_tls.go).
 func s12SdkCertificate(t testing.TB, hosts map[string]bool) (tls.Certificate, string) {
 	t.Helper()
 	root, rootKey, err := newS12SdkAuthority(pkix.Name{}, time.Hour)

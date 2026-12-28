@@ -1,32 +1,27 @@
-// `sidecarctl compute policy build|sign|verify|publish|status|staging` on software test keys standing in for the
-// holders' tokens (ATTEST-M12-02): a test release key certifies a compute-policy key and a staging key, the commands
-// pin it in place of this build's release key, and a signer stands in for ssh-keygen with each key, so a policy is
-// built, signed, verified and published round trip, a week's next built on it, and the staging policy signed under
-// its own namespace; each refusal the commands name, and this build's own state, which pins no release key and so
-// refuses every policy. One test runs the real ssh-keygen with a software key file, where one is installed.
+// `sidecarctl compute policy build|sitting|attach|verify|publish|status` with software keys in place of the release keys
+// (ATTEST-M12-02): the commands pin test keys of both kinds in place of this build's, and the test signs each sitting's
+// statement as factury/release does, so a policy is built, signed, verified and published round trip, a week's next
+// built on it, and the staging policy signed under its own namespace; each refusal the commands name, and this build's
+// own pins, which refuse whatever the test keys sign.
 
 package main
 
 import (
 	"bytes"
-	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/binary"
-	"encoding/pem"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
-	"golang.org/x/crypto/ssh"
-
+	"github.com/urnetwork/connect/releasesig"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
@@ -55,44 +50,17 @@ func (self *testComputePolicyStream) Read(out []byte) (int, error) {
 	return count, nil
 }
 
-// An Ed25519 key from label, the same every run.
-func testComputePolicyKey(t *testing.T, label string) (ed25519.PrivateKey, ssh.Signer) {
+// Release keys of both kinds from label, the same every run.
+func testComputePolicyKeys(t *testing.T, label string) *sidecar.ComputePolicySigningKeys {
 	t.Helper()
-	seed := sha256.Sum256([]byte("urnetwork-server sidecarctl compute policy test key " + label))
-	private := ed25519.NewKeyFromSeed(seed[:])
-	signer, err := ssh.NewSignerFromKey(private)
+	keys, err := sidecar.NewComputePolicySigningKeys(sha256.Sum256([]byte("urnetwork-server sidecarctl compute policy test key " + label)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return private, signer
+	return keys
 }
 
-// key with an OpenSSH user certificate by authority naming principal alone, valid from validAfter until validBefore,
-// as a signer whose public key is the certificate.
-func testComputePolicyCertify(t *testing.T, key ssh.Signer, authority ssh.Signer, principal string, validAfter time.Time, validBefore time.Time) ssh.Signer {
-	t.Helper()
-	certificate := &ssh.Certificate{
-		Key:             key.PublicKey(),
-		Serial:          7,
-		CertType:        ssh.UserCert,
-		KeyId:           "sidecarctl test " + principal,
-		ValidPrincipals: []string{principal},
-		ValidAfter:      uint64(validAfter.Unix()),
-		ValidBefore:     uint64(validBefore.Unix()),
-		Permissions:     ssh.Permissions{CriticalOptions: map[string]string{}, Extensions: map[string]string{}},
-	}
-	if err := certificate.SignCert(&testComputePolicyStream{label: "certificate " + principal}, authority); err != nil {
-		t.Fatal(err)
-	}
-	signer, err := ssh.NewCertSigner(certificate, key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return signer
-}
-
-// A test's world: its directories, the test keys and their certificates' files, a fake clock, and settings pinning
-// the test release key with a software signer for each certificate's file.
+// A test's world: its directories, the test keys, a fake clock, and settings pinning the test release keys.
 type testComputePolicyWorld struct {
 	directory string
 	// the serving tree, the staging serving tree, the release's copy's directory and the ticket host's store
@@ -102,13 +70,10 @@ type testComputePolicyWorld struct {
 	store       string
 	clock       *sidecartest.FakeClock
 	settings    *computePolicyCommandSettings
-	releaseKey  ssh.Signer
-	// the certificates' files: the compute-policy key's, the staging key's, and one the release key did not sign
-	policyCertificate      string
-	stagingCertificate     string
-	uncertifiedCertificate string
-	// each certificate file's signer
-	pathSigners map[string]ssh.Signer
+	// the owner's and the build machine's keys the settings pin, and a pair they do not
+	releaseKeys *sidecar.ComputePolicySigningKeys
+	builderKeys *sidecar.ComputePolicySigningKeys
+	otherKeys   *sidecar.ComputePolicySigningKeys
 	// how many signatures were asked for
 	signCount int
 }
@@ -124,28 +89,21 @@ func newTestComputePolicyWorld(t *testing.T) *testComputePolicyWorld {
 		release:     filepath.Join(directory, "attest_policy_release"),
 		store:       filepath.Join(directory, "store"),
 		clock:       sidecartest.NewFakeClock(testComputePolicySitting),
-		pathSigners: map[string]ssh.Signer{},
+		releaseKeys: testComputePolicyKeys(t, "release"),
+		builderKeys: testComputePolicyKeys(t, "builder"),
+		otherKeys:   testComputePolicyKeys(t, "other release"),
 	}
-	for _, path := range []string{world.tree, world.stagingTree, world.release, world.store, filepath.Join(directory, "keys")} {
+	for _, path := range []string{world.tree, world.stagingTree, world.release, world.store} {
 		if err := os.MkdirAll(path, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	_, release := testComputePolicyKey(t, "release")
-	_, otherRelease := testComputePolicyKey(t, "other release")
-	_, policyKey := testComputePolicyKey(t, "compute policy")
-	_, stagingKey := testComputePolicyKey(t, "staging")
-	world.releaseKey = release
-	validAfter := testComputePolicySitting.Add(-30 * 24 * time.Hour)
-	validBefore := validAfter.Add(364 * 24 * time.Hour)
-	world.policyCertificate = world.writeCertificate(t, "policy",
-		testComputePolicyCertify(t, policyKey, release, sidecar.ComputePolicyNamespace, validAfter, validBefore))
-	world.stagingCertificate = world.writeCertificate(t, "staging",
-		testComputePolicyCertify(t, stagingKey, release, sidecar.ComputePolicyStagingNamespace, validAfter, validBefore))
-	world.uncertifiedCertificate = world.writeCertificate(t, "uncertified",
-		testComputePolicyCertify(t, policyKey, otherRelease, sidecar.ComputePolicyNamespace, validAfter, validBefore))
 	settings := defaultComputePolicyCommandSettings()
-	settings.releaseKeys = []ssh.PublicKey{release.PublicKey()}
+	releaseKeys := world.releaseKeys.Public()
+	settings.releaseKeys = &releaseKeys
+	world.builderKeys.MlDsa87Context = sidecar.ComputePolicyBuilderContext
+	builderKeys := world.builderKeys.Public()
+	settings.builderKeys = &builderKeys
 	settings.clock = world.clock
 	settings.productionDenyFile = filepath.Join(directory, "production-deny.txt")
 	if err := os.WriteFile(settings.productionDenyFile, []byte("Fixture registry entry\n"), 0o600); err != nil {
@@ -154,27 +112,65 @@ func newTestComputePolicyWorld(t *testing.T) *testComputePolicyWorld {
 	// the fixtures' synthetic display identities; this build's own list approves none (K-109)
 	settings.productionApproved = []string{"teetest", "directtest"}
 	settings.random = &testComputePolicyStream{label: "batch ids"}
-	settings.sign = func(ctx context.Context, settings *computePolicyCommandSettings, certificatePath string, namespace string, message []byte) ([]byte, error) {
-		world.signCount += 1
-		signer, ok := world.pathSigners[certificatePath]
-		if !ok {
-			return nil, errors.New("the test token holds no key for that certificate")
-		}
-		return sidecar.ComputeSshsigSign(&testComputePolicyStream{label: "sshsig"}, signer, namespace, message)
-	}
 	world.settings = settings
 	return world
 }
 
-// Writes signer's certificate as keys/<name>-cert.pub, the name --key takes, and answers its path.
-func (self *testComputePolicyWorld) writeCertificate(t *testing.T, name string, signer ssh.Signer) string {
+// Signs the statement of the sitting in directory with keys, as factury/release's compute-policy does.
+func (self *testComputePolicyWorld) signStatement(t *testing.T, directory string, keys *sidecar.ComputePolicySigningKeys) {
 	t.Helper()
-	path := filepath.Join(self.directory, "keys", name+computePolicyCertificateSuffix)
-	if err := os.WriteFile(path, ssh.MarshalAuthorizedKey(signer.PublicKey()), 0o644); err != nil {
+	self.signCount += 1
+	sigLines, err := keys.SignLines(testComputePolicyRead(t, filepath.Join(directory, "statement")))
+	if err != nil {
 		t.Fatal(err)
 	}
-	self.pathSigners[path] = signer
-	return path
+	if err := os.WriteFile(filepath.Join(directory, "statement.sigs"), releasesig.RenderSigs(sigLines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Signs the policy at path with the release keys and flags in a sitting of its own, and puts its .sig beside it; a
+// refusal is the sitting's, whose output comes back with it.
+func (self *testComputePolicyWorld) sign(t *testing.T, path string, flags ...string) (string, error) {
+	t.Helper()
+	directory := filepath.Join(t.TempDir(), "sitting")
+	out, err := self.run("sitting", append([]string{directory, "--policy=" + path}, flags...)...)
+	if err != nil {
+		if testComputePolicyExists(directory) {
+			t.Errorf("a refused sitting was written: %v", err)
+		}
+		return out, err
+	}
+	self.signStatement(t, directory, self.releaseKeys)
+	out += self.must(t, "attach", directory)
+	signatures, err := filepath.Glob(filepath.Join(directory, "*.json.sig"))
+	if err != nil || len(signatures) != 1 {
+		t.Fatalf("attach wrote %q, %v", signatures, err)
+	}
+	if err := os.WriteFile(path+".sig", testComputePolicyRead(t, signatures[0]), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return out, nil
+}
+
+// Signs the policy at path, which must be signable.
+func (self *testComputePolicyWorld) mustSign(t *testing.T, path string, flags ...string) string {
+	t.Helper()
+	out, err := self.sign(t, path, flags...)
+	if err != nil {
+		t.Fatalf("signing %s: %v\n%s", path, err, out)
+	}
+	return out
+}
+
+// Builds, signs and publishes the staging tree's next policy, with build's and publish's flags of the test, and answers
+// what the commands printed.
+func (self *testComputePolicyWorld) publishStaging(t *testing.T, buildFlags []string, publishFlags []string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "staging.json")
+	out := self.must(t, "build", append([]string{path, "--staging"}, buildFlags...)...)
+	out += self.mustSign(t, path, "--staging")
+	return out + self.must(t, "publish", append([]string{path, "--staging", "--tree=" + self.stagingTree}, publishFlags...)...)
 }
 
 // Runs one of the policy's commands, by the words after compute policy, with the world's settings.
@@ -182,12 +178,11 @@ func (self *testComputePolicyWorld) run(words string, args ...string) (string, e
 	out := &bytes.Buffer{}
 	commands := map[string]func(args []string, settings *computePolicyCommandSettings, out io.Writer) error{
 		"build":           runComputePolicyBuildWithSettings,
-		"sign":            runComputePolicySignWithSettings,
+		"sitting":         runComputePolicySittingWithSettings,
+		"attach":          runComputePolicyAttachWithSettings,
 		"verify":          runComputePolicyVerifyWithSettings,
 		"publish":         runComputePolicyPublishWithSettings,
 		"status":          runComputePolicyStatusWithSettings,
-		"staging":         runComputePolicyStagingWithSettings,
-		"tickets sign":    runComputePolicyTicketsSignWithSettings,
 		"tickets release": runComputePolicyTicketsReleaseWithSettings,
 	}
 	err := commands[words](args, self.settings, out)
@@ -204,11 +199,24 @@ func (self *testComputePolicyWorld) must(t *testing.T, words string, args ...str
 	return out
 }
 
+// byteCount bytes in lowercase hex that stand for a value somebody measured, the same for label every run: the pipeline
+// refuses what is written down in tests, and anything that repeats (sidecar's attest_policy_build_values.go).
+func testComputePolicyMeasured(label string, byteCount int) string {
+	value := []byte{}
+	for counter := byte(0); len(value) < byteCount; counter += 1 {
+		block := sha256.Sum256(append([]byte("sidecarctl test value "+label), counter))
+		value = append(value, block[:]...)
+	}
+	return hex.EncodeToString(value[:byteCount])
+}
+
 // The first policy's change set: a TEE provider with a model and a reproduced profile, a direct provider, two
 // disclosures and the support line, every value synthetic, the TEE provider's disclosure saying the external audit is
 // pending as a production release's must until it passes.
 const testComputePolicyFirstChanges = `{
-  "roots": {"intel_sgx": ["0101010101010101010101010101010101010101010101010101010101010101"], "amd_arks": [], "nvidia_device": [], "nvidia_nras": []},
+  "roots": {"intel_sgx": ["%[2]s"], "amd_arks": [], "nvidia_device": [], "nvidia_nras": []},
+  "tcb": {"tdx": {"statuses": ["UpToDate"], "advisories": [], "min_tcb_evaluation_data_number": 17},
+    "snp": {"min_firmware": [], "policy_bits_set": 0, "policy_bits_clear": 0}, "max_ages": []},
   "providers": [{
     "id": "teetest", "cpus": ["tdx"], "schemes": ["chutes-e2e-v1"], "label": "AP", "roots": [],
     "models": [{"model": "test-model-27b", "provider_model_id": "chute-test-0001"}],
@@ -221,12 +229,12 @@ const testComputePolicyFirstChanges = `{
     "targets": [{"method": "POST", "path": "/v1/chat/completions"}],
     "models": [{"model": "test-model-35b", "provider_model_id": "test/test-model-35b", "aliases": [], "zero_retention": true, "upstreams": []}]}],
     "limited_use": ["teetest-test-model-27b"]},
-  "support": {"host": "feedback.test.example", "subprocessors": [{"name": "Test triage", "purpose": "reads support's entries for triage", "retention": "30 days"}]},
+  "support": {"host": "feedback.test.example", "subprocessors": [{"name": "Test triage", "purpose": "reads support's entries for triage", "retention": "30 days", "hosts": ["model.test.example"]}]},
   "disclosures": [
     {"change": "fact", "disclosure": {"id": "inference:teetest", "version": 1, "revision": 0, "grace_days": 14, "since_ms": 0,
       "locales": [{"locale": "en", "summary": "Synthetic test text one.", "exposed": ["Synthetic exposed one.", "The external audit of the code on your device that checks the TEE is still pending."], "private": ["Synthetic private one."]}]}},
     {"change": "fact", "disclosure": {"id": "support:urnetwork", "version": 1, "revision": 0, "grace_days": 0, "since_ms": 0,
-      "locales": [{"locale": "en", "summary": "Synthetic support text one.", "exposed": ["Synthetic exposed one."], "private": ["Synthetic private one."]}]}}
+      "locales": [{"locale": "en", "summary": "Synthetic support text one.", "exposed": ["Test triage reads it and keeps it 30 days."], "private": ["Synthetic private one."]}]}}
   ]
 }`
 
@@ -243,7 +251,36 @@ func (self *testComputePolicyWorld) writeChanges(t *testing.T, name string, chan
 // The first policy's change set's file.
 func (self *testComputePolicyWorld) firstChanges(t *testing.T) string {
 	t.Helper()
-	return self.writeChanges(t, "first-changes.json", fmt.Sprintf(testComputePolicyFirstChanges, strings.Repeat("ab", 48)))
+	return self.writeChanges(t, "first-changes.json", fmt.Sprintf(testComputePolicyFirstChanges, testComputePolicyMeasured("register", 48), testComputePolicyMeasured("intel root", 32)))
+}
+
+// A value left as zeros or as nothing is refused before anything is written, for staging as for production, each in
+// words that name its line and what belongs there.
+func TestComputePolicyBuildSaysWhichValuesAreMissing(t *testing.T) {
+	world := newTestComputePolicyWorld(t)
+	changes := fmt.Sprintf(testComputePolicyFirstChanges, testComputePolicyMeasured("register", 48), strings.Repeat("00", 32))
+	changes = strings.Replace(changes, `"min_tcb_evaluation_data_number": 17`, `"min_tcb_evaluation_data_number": 0`, 1)
+	changes = strings.Replace(changes, `"direct": {`, `"search": {"host": "search.test.example"}, "direct": {`, 1)
+	path := world.writeChanges(t, "missing-changes.json", changes)
+	for _, staging := range []string{"--staging=false", "--staging"} {
+		work := filepath.Join(world.directory, "missing.json")
+		out, err := world.run("build", work, "--changes="+path, staging)
+		if err == nil {
+			t.Fatalf("%s: built:\n%s", staging, out)
+		}
+		for _, says := range []string{
+			"roots.intel_sgx is all zeros: put in the SHA-256 of Intel's root certificate",
+			"tcb.tdx.min_tcb_evaluation_data_number is 0 or missing",
+			"search is no line a device can read, which needs asset, payer, signer_key and engines, each with its engine, host and ceiling_amount",
+		} {
+			if !strings.Contains(err.Error(), says) {
+				t.Errorf("%s: %v doesn't say %q", staging, err, says)
+			}
+		}
+		if testComputePolicyExists(work) {
+			t.Errorf("%s: a refused policy was written", staging)
+		}
+	}
 }
 
 // Builds, signs and publishes the first policy into the tree, and answers its working file's path.
@@ -251,7 +288,7 @@ func (self *testComputePolicyWorld) publishFirst(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(self.directory, "work-1.json")
 	self.must(t, "build", path, "--changes="+self.firstChanges(t))
-	self.must(t, "sign", path, "--key="+self.policyCertificate)
+	self.mustSign(t, path)
 	self.must(t, "publish", path, "--tree="+self.tree, "--release="+self.release)
 	return path
 }
@@ -272,7 +309,7 @@ func testComputePolicyExists(path string) bool {
 	return err == nil
 }
 
-// A policy built, signed under ur-compute-policy by the certified test key through the software signer, verified and
+// A policy built, signed under ur-compute-policy by the test release keys, verified and
 // published into the tree and the release's copy; the week after, the next built on the tree's copy with a listed
 // profile and a revocation, signed and published above it, the release's copy moving with it; each verifying as a
 // device of this build verifies it.
@@ -287,7 +324,7 @@ func TestComputePolicyCommandsRoundTrip(t *testing.T) {
 	if testComputePolicyExists(first + ".sig") {
 		t.Fatal("build signed")
 	}
-	out = world.must(t, "sign", first, "--key="+world.policyCertificate)
+	out = world.mustSign(t, first)
 	if !strings.Contains(out, "signed version 1") || !strings.Contains(out, sidecar.ComputePolicyNamespace) || world.signCount != 1 {
 		t.Errorf("sign printed:\n%s", out)
 	}
@@ -309,14 +346,14 @@ func TestComputePolicyCommandsRoundTrip(t *testing.T) {
 	    "mrtd": "%[1]s", "rtmr0": "%[1]s", "rtmr1": "%[1]s", "rtmr2": "%[1]s", "rtmr3": "%[1]s", "expires_ms": 1830000000000,
 	    "replayed": [], "review": "listed", "review_list_sha256": "%[2]s"}}],
 	  "revoke": {"profiles": ["teetest-2026.12.1"], "chips": [], "gpu_serials": []}
-	}`, strings.Repeat("cd", 48), strings.Repeat("ef", 32)))
+	}`, testComputePolicyMeasured("next register", 48), testComputePolicyMeasured("review list", 32)))
 	second := filepath.Join(world.directory, "work-2.json")
 	out = world.must(t, "build", second, "--previous="+filepath.Join(world.tree, "1.json"), "--changes="+changes)
 	if !strings.Contains(out, "built version 2") || !strings.Contains(out, "profile teetest-2026.12.2 added under teetest") ||
 		!strings.Contains(out, "profile teetest-2026.12.1 revoked") {
 		t.Errorf("the second build printed:\n%s", out)
 	}
-	world.must(t, "sign", second, "--key="+world.policyCertificate)
+	world.mustSign(t, second)
 	world.must(t, "publish", second, "--tree="+world.tree, "--release="+world.release)
 	builder := newComputePolicyCommandBuilder(world.settings, false)
 	policy, err := readComputePolicyVerified(builder, filepath.Join(world.tree, "2.json"), world.settings)
@@ -336,63 +373,124 @@ func TestComputePolicyCommandsRoundTrip(t *testing.T) {
 	}
 }
 
-// sign never reads a private key's file: a --key that is not a certificate's name is refused unread, as a usage
-// mistake, before anything is signed. A certificate's name holding a bare key, the staging key's certificate, and a
-// certificate the release key did not sign are refused too, and no .sig is written.
-func TestComputePolicySignRefusesAKeyThatIsNotACertificate(t *testing.T) {
+// attach writes nothing it did not verify as a device does: a statement signed by keys this build does not pin, by one
+// key of the two, over other bytes, or for the other namespace, and a document changed after its sitting. The good
+// signature then passes, and again over the same directory changes nothing.
+func TestComputePolicyAttachChecksWhatCameBack(t *testing.T) {
 	world := newTestComputePolicyWorld(t)
 	path := filepath.Join(world.directory, "work-1.json")
 	world.must(t, "build", path, "--changes="+world.firstChanges(t))
-	unreadable := filepath.Join(world.directory, "keys", "holder")
-	_, err := world.run("sign", path, "--key="+unreadable)
-	usageErr := &sidecarctlUsageError{}
-	if !errors.As(err, &usageErr) {
-		t.Fatalf("a private key's name: %v", err)
+	directory := filepath.Join(world.directory, "sitting")
+	out := world.must(t, "sitting", directory, "--policy="+path, "--tickets=1")
+	statement := testComputePolicyRead(t, filepath.Join(directory, "statement"))
+	if !strings.Contains(out, "policy version 1") || !strings.Contains(out, "35 tickets") || !strings.Contains(out, computePolicySha256(statement)) {
+		t.Errorf("sitting printed:\n%s", out)
 	}
-	_, policyKey := testComputePolicyKey(t, "compute policy")
-	bare := filepath.Join(world.directory, "keys", "bare"+computePolicyCertificateSuffix)
-	if err := os.WriteFile(bare, ssh.MarshalAuthorizedKey(policyKey.PublicKey()), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	for _, key := range []string{bare, world.stagingCertificate, world.uncertifiedCertificate} {
-		if _, err := world.run("sign", path, "--key="+key); !errors.Is(err, sidecar.ErrComputePolicyBuildRefused) {
-			t.Errorf("%s: %v", filepath.Base(key), err)
+	signature := filepath.Join(directory, "1.json.sig")
+	refused := func(name string) {
+		t.Helper()
+		if _, err := world.run("attach", directory, "--store="+world.store); err == nil {
+			t.Errorf("%s: no refusal", name)
+		}
+		if testComputePolicyExists(signature) || len(world.storeBatches(t)) != 0 {
+			t.Fatalf("%s: a refused signature was written", name)
 		}
 	}
-	if world.signCount != 0 || testComputePolicyExists(path+".sig") {
-		t.Errorf("%d signatures asked for, a .sig written %t", world.signCount, testComputePolicyExists(path+".sig"))
+	refused("no signature yet")
+	world.signStatement(t, directory, world.otherKeys)
+	refused("keys this build does not pin")
+	lines, err := world.releaseKeys.SignLines(statement)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := world.run("sign", path); !errors.As(err, &usageErr) {
-		t.Errorf("no --key: %v", err)
+	sigsPath := filepath.Join(directory, "statement.sigs")
+	for i, line := range lines {
+		if err := os.WriteFile(sigsPath, releasesig.RenderSigs([]releasesig.SigLine{line}), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		refused(fmt.Sprintf("signature %d alone", i))
+	}
+	otherLines, err := world.releaseKeys.SignLines(bytes.Replace(statement, []byte("ur-compute-policy\n"), []byte("ur-compute-policy-staging\n"), 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sigsPath, releasesig.RenderSigs(otherLines), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	refused("a signature over other bytes")
+
+	world.signStatement(t, directory, world.releaseKeys)
+	document := testComputePolicyRead(t, filepath.Join(directory, "1.json"))
+	for _, name := range []string{"1.json", "tickets"} {
+		changed := filepath.Join(directory, name)
+		if name == "tickets" {
+			tickets, err := filepath.Glob(filepath.Join(directory, "tickets", "*", "2026-12-02.ticket"))
+			if err != nil || len(tickets) != 1 {
+				t.Fatalf("%q, %v", tickets, err)
+			}
+			changed = tickets[0]
+		}
+		before := testComputePolicyRead(t, changed)
+		if err := os.WriteFile(changed, append(bytes.Clone(before), ' '), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		refused(name + " changed after the sitting")
+		if err := os.WriteFile(changed, before, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := world.run("attach", directory); err == nil || testComputePolicyExists(signature) {
+		t.Errorf("a batch with no --store: %v", err)
+	}
+	out = world.must(t, "attach", directory, "--store="+world.store)
+	if !strings.Contains(out, "signed version 1 by the release keys") || !strings.Contains(out, "35 tickets") || len(world.storeBatches(t)) != 1 {
+		t.Errorf("attach printed:\n%s", out)
+	}
+	builder := newComputePolicyCommandBuilder(world.settings, false)
+	if _, err := builder.Verify(document, testComputePolicyRead(t, signature)); err != nil {
+		t.Error(err)
+	}
+	out = world.must(t, "attach", directory, "--store="+world.store)
+	if !strings.Contains(out, "already holds this signature") || !strings.Contains(out, "already holds batch") {
+		t.Errorf("attach again printed:\n%s", out)
 	}
 }
 
-// What a signer answers is checked before it is written: a token that signs with another certified key, or under
-// another namespace, leaves no .sig.
-func TestComputePolicySignChecksWhatCameBack(t *testing.T) {
+// A sitting names what it signs: neither a policy nor tickets, a batch's flags without a batch, tickets for another
+// version than its policy's, and a directory that exists are refused, and nothing is written.
+func TestComputePolicySittingRefusals(t *testing.T) {
 	world := newTestComputePolicyWorld(t)
 	path := filepath.Join(world.directory, "work-1.json")
 	world.must(t, "build", path, "--changes="+world.firstChanges(t))
-	_, otherKey := testComputePolicyKey(t, "other compute policy")
-	validAfter := testComputePolicySitting.Add(-30 * 24 * time.Hour)
-	other := testComputePolicyCertify(t, otherKey, world.releaseKey, sidecar.ComputePolicyNamespace, validAfter, validAfter.Add(364*24*time.Hour))
-	world.pathSigners[world.policyCertificate] = other
-	if _, err := world.run("sign", path, "--key="+world.policyCertificate); !errors.Is(err, sidecar.ErrComputePolicyBuildRefused) {
-		t.Errorf("another certified key: %v", err)
+	directory := filepath.Join(world.directory, "sitting")
+	usageErr := &sidecarctlUsageError{}
+	for _, args := range [][]string{
+		{directory},
+		{directory, "--policy=" + path, "--revocation"},
+		{directory, "--policy=" + path, "--tickets=2"},
+		{directory, "--policy=" + path, "--expires=tomorrow", "--tickets=1"},
+		{"--policy=" + path},
+	} {
+		if _, err := world.run("sitting", args...); !errors.As(err, &usageErr) || testComputePolicyExists(directory) {
+			t.Errorf("%q: %v", args, err)
+		}
 	}
-	world.settings.sign = func(ctx context.Context, settings *computePolicyCommandSettings, certificatePath string, namespace string, message []byte) ([]byte, error) {
-		return sidecar.ComputeSshsigSign(&testComputePolicyStream{label: "sshsig"}, world.pathSigners[world.stagingCertificate], sidecar.ComputePolicyStagingNamespace, message)
+	world.must(t, "sitting", directory, "--policy="+path)
+	if _, err := world.run("sitting", directory, "--policy="+path); err == nil {
+		t.Error("a sitting over one that exists")
 	}
-	if _, err := world.run("sign", path, "--key="+world.policyCertificate); !errors.Is(err, sidecar.ErrComputePolicyRefused) {
-		t.Errorf("another namespace: %v", err)
+	record := filepath.Join(directory, "sitting.json")
+	if err := os.WriteFile(record, []byte(`{"staging":false,"policy_version":1,"batch":"","documents":[{"file":"../work-1.json","salt":""}]}`), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	if testComputePolicyExists(path + ".sig") {
-		t.Error("a refused signature was written")
+	world.signStatement(t, directory, world.releaseKeys)
+	if _, err := world.run("attach", directory); err == nil || !strings.Contains(err.Error(), "outside its directory") {
+		t.Errorf("a record that names a file outside: %v", err)
 	}
 }
 
-// A policy signed under earlier operator settings still verifies as a device verifies it. Production sign and
-// publish check the current registry before asking for a signature or touching either publication target.
+// A policy signed under earlier operator settings still verifies as a device verifies it. A production
+// sitting and publish check the current registry before anything is signed or either publication target touched.
 func TestComputePolicyProductionDenyRegistry(t *testing.T) {
 	const pathMarker = "registry-path-fixture"
 	const entry = "Fixture registry entry"
@@ -462,7 +560,7 @@ func TestComputePolicyProductionDenyRegistry(t *testing.T) {
 			signed := filepath.Join(world.directory, "signed.json")
 			unsigned := filepath.Join(world.directory, "unsigned.json")
 			world.must(t, "build", signed, "--changes="+world.firstChanges(t))
-			world.must(t, "sign", signed, "--key="+world.policyCertificate)
+			world.mustSign(t, signed)
 			if err := os.WriteFile(unsigned, testComputePolicyRead(t, signed), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -471,7 +569,7 @@ func TestComputePolicyProductionDenyRegistry(t *testing.T) {
 			world.must(t, "verify", signed)
 
 			signCount := world.signCount
-			signOut, signErr := world.run("sign", unsigned, "--key="+world.policyCertificate)
+			signOut, signErr := world.sign(t, unsigned)
 			publishOut, publishErr := world.run("publish", signed, "--tree="+world.tree, "--release="+world.release)
 			wantError := test.loadError
 			if test.commandError != "" {
@@ -551,20 +649,19 @@ func TestComputePolicyProductionDenyRegistryRefusesFIFO(t *testing.T) {
 	}
 }
 
-// This build pins no release key until the key ceremony: with the commands' own default, every check refuses, so
-// nothing is signed, verified, published or released, which is the fail-closed answer.
-func TestComputePolicyCommandsRefuseWithNoReleaseKeyPinned(t *testing.T) {
+// With the commands' own default this build's release keys are pinned, so whatever the test keys signed is refused: not
+// attached, verified, published or built on.
+func TestComputePolicyCommandsPinTheReleaseKeys(t *testing.T) {
 	world := newTestComputePolicyWorld(t)
 	published := world.publishFirst(t)
-	if 0 < len(sidecar.ComputeReleaseKeys()) {
-		t.Skip("this build pins a release key, so its pins are not the source build's")
-	}
 	world.settings.releaseKeys = nil
 	path := filepath.Join(world.directory, "unpinned.json")
 	world.must(t, "build", path, "--changes="+world.firstChanges(t))
-	signs := world.signCount
-	if _, err := world.run("sign", path, "--key="+world.policyCertificate); err == nil || !strings.Contains(err.Error(), "pins no release key") {
-		t.Errorf("sign: %v", err)
+	directory := filepath.Join(world.directory, "sitting")
+	world.must(t, "sitting", directory, "--policy="+path)
+	world.signStatement(t, directory, world.releaseKeys)
+	if _, err := world.run("attach", directory); !errors.Is(err, sidecar.ErrComputePolicyRefused) {
+		t.Errorf("attach: %v", err)
 	}
 	for _, words := range []string{"verify", "publish"} {
 		args := []string{published}
@@ -581,12 +678,6 @@ func TestComputePolicyCommandsRefuseWithNoReleaseKeyPinned(t *testing.T) {
 	if out, err := world.run("status", world.tree); err == nil || !strings.Contains(out, "none in") {
 		t.Errorf("status: %v\n%s", err, out)
 	}
-	if _, err := world.run("tickets sign", "--store="+world.store, "--key="+world.policyCertificate, "--policy=1"); err == nil {
-		t.Error("tickets sign signed with no release key pinned")
-	}
-	if world.signCount != signs {
-		t.Errorf("%d signatures asked for with no release key pinned", world.signCount-signs)
-	}
 }
 
 // publish puts a version only above the tree's newest and the release's copy: an older version is refused, the same
@@ -601,7 +692,7 @@ func TestComputePolicyPublishRefusesAVersionNotAboveTheTree(t *testing.T) {
 	}
 	second := filepath.Join(world.directory, "work-2.json")
 	world.must(t, "build", second, "--previous="+filepath.Join(world.tree, "1.json"))
-	world.must(t, "sign", second, "--key="+world.policyCertificate)
+	world.mustSign(t, second)
 	world.must(t, "publish", second, "--tree="+world.tree, "--release="+world.release)
 	if _, err := world.run("publish", first, "--tree="+world.tree); err == nil || !strings.Contains(err.Error(), "not above the tree's newest, 2") {
 		t.Errorf("an older version into the tree: %v", err)
@@ -611,7 +702,7 @@ func TestComputePolicyPublishRefusesAVersionNotAboveTheTree(t *testing.T) {
 	}
 	other := filepath.Join(world.directory, "work-2-other.json")
 	world.must(t, "build", other, "--previous="+filepath.Join(world.tree, "1.json"), "--not-after="+testComputePolicySitting.Add(30*24*time.Hour).Format(time.RFC3339))
-	world.must(t, "sign", other, "--key="+world.policyCertificate)
+	world.mustSign(t, other)
 	if _, err := world.run("publish", other, "--tree="+world.tree); err == nil || !strings.Contains(err.Error(), "other bytes") {
 		t.Errorf("version 2 with other bytes: %v", err)
 	}
@@ -624,26 +715,25 @@ func TestComputePolicyPublishRefusesAVersionNotAboveTheTree(t *testing.T) {
 	}
 }
 
-// build takes a previous policy only as a device would: one with no .sig beside it, one signed by a key the release
-// key did not certify, or a staging policy, is refused, and nothing is written. Each refusal of the builder's is the
+// build takes a previous policy only as a device would: one with no .sig beside it, one signed by keys this build
+// does not pin, or a staging policy, is refused, and nothing is written. Each refusal of the builder's is the
 // command's: a version not above the previous, and a not_after past 90 days.
 func TestComputePolicyBuildRefusesAPreviousThatDoesNotVerify(t *testing.T) {
 	world := newTestComputePolicyWorld(t)
 	world.publishFirst(t)
 	unsigned := filepath.Join(world.directory, "unsigned.json")
 	world.must(t, "build", unsigned, "--changes="+world.firstChanges(t))
-	uncertified := filepath.Join(world.directory, "uncertified.json")
-	world.must(t, "build", uncertified, "--changes="+world.firstChanges(t))
-	signature, err := sidecar.ComputeSshsigSign(&testComputePolicyStream{label: "sshsig"}, world.pathSigners[world.uncertifiedCertificate],
-		sidecar.ComputePolicyNamespace, testComputePolicyRead(t, uncertified))
+	other := filepath.Join(world.directory, "other-keys.json")
+	world.must(t, "build", other, "--changes="+world.firstChanges(t))
+	signatures, err := world.otherKeys.Sign(&testComputePolicyStream{label: "salt"}, sidecar.ComputePolicyNamespace, testComputePolicySitting, testComputePolicyRead(t, other))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(uncertified+".sig", signature, 0o644); err != nil {
+	if err := os.WriteFile(other+".sig", signatures[0], 0o644); err != nil {
 		t.Fatal(err)
 	}
-	world.must(t, "staging", world.stagingTree, "--key="+world.stagingCertificate)
-	for _, previous := range []string{unsigned, uncertified, filepath.Join(world.stagingTree, "1.json")} {
+	world.publishStaging(t, []string{"--changes=" + world.firstChanges(t)}, nil)
+	for _, previous := range []string{unsigned, other, filepath.Join(world.stagingTree, "1.json")} {
 		out := filepath.Join(world.directory, "next-"+filepath.Base(filepath.Dir(previous))+"-"+filepath.Base(previous))
 		if _, err := world.run("build", out, "--previous="+previous); err == nil || testComputePolicyExists(out) {
 			t.Errorf("a previous of %s: %v", previous, err)
@@ -665,15 +755,15 @@ func TestComputePolicyBuildRefusesAPreviousThatDoesNotVerify(t *testing.T) {
 	}
 }
 
-// staging signs the week's staging policy under ur-compute-policy-staging by the staging key, expiring 7 days after
-// its signing: a staging build's verifier takes it and a production build's refuses it, its release's copy is
-// compute-policy-staging.json, the next week's is built on it, and the compute-policy key's certificate is refused.
+// The staging policy is signed under ur-compute-policy-staging by the same keys, expiring 7 days after it is built: a
+// staging build's verifier takes it and a production build's refuses it, its release's copy is
+// compute-policy-staging.json, the next week's is built on it, and a production sitting's policy is refused for staging.
 func TestComputePolicyStagingSignsUnderTheStagingNamespace(t *testing.T) {
 	world := newTestComputePolicyWorld(t)
 	world.settings.productionDenyFile = "unusable-relative-registry-fixture"
-	out := world.must(t, "staging", world.stagingTree, "--key="+world.stagingCertificate, "--changes="+world.firstChanges(t), "--release="+world.release)
-	if !strings.Contains(out, "built and signed staging version 1") || !strings.Contains(out, sidecar.ComputePolicyStagingNamespace) {
-		t.Errorf("staging printed:\n%s", out)
+	out := world.publishStaging(t, []string{"--changes=" + world.firstChanges(t)}, []string{"--release=" + world.release})
+	if !strings.Contains(out, "built version 1") || !strings.Contains(out, "under "+sidecar.ComputePolicyStagingNamespace) {
+		t.Errorf("the staging sitting printed:\n%s", out)
 	}
 	published := filepath.Join(world.stagingTree, "1.json")
 	out = world.must(t, "verify", published, "--staging")
@@ -693,85 +783,54 @@ func TestComputePolicyStagingSignsUnderTheStagingNamespace(t *testing.T) {
 		t.Error("the staging copy is not compute-policy-staging.json alone")
 	}
 	world.clock.AdvanceTo(testComputePolicySitting.Add(7 * 24 * time.Hour))
-	world.must(t, "staging", world.stagingTree, "--key="+world.stagingCertificate, "--release="+world.release)
+	world.publishStaging(t, []string{"--previous=" + published}, []string{"--release=" + world.release})
 	builder := newComputePolicyCommandBuilder(world.settings, true)
 	second, err := readComputePolicyVerified(builder, filepath.Join(world.stagingTree, "2.json"), world.settings)
 	if err != nil || second.Provider("teetest") == nil || !second.NotAfter().Equal(testComputePolicySitting.Add(14*24*time.Hour)) {
 		t.Fatalf("the next week's: %v, %v", second, err)
 	}
-	if _, err := world.run("staging", world.stagingTree, "--key="+world.policyCertificate); !errors.Is(err, sidecar.ErrComputePolicyBuildRefused) {
-		t.Errorf("the compute-policy key for staging: %v", err)
+	production := filepath.Join(world.directory, "work-1.json")
+	world.must(t, "build", production, "--changes="+world.firstChanges(t))
+	if _, err := world.sign(t, production, "--staging"); !errors.Is(err, sidecar.ErrComputePolicyBuildRefused) {
+		t.Errorf("a policy of 90 days in a staging sitting: %v", err)
 	}
 }
 
 // status prints the days to the newest policy's not_after and to the newest ticket's horizon: none paging the day
-// after a sitting, the horizon paging within 7 days once a sitting is missed, and status failing once it has passed.
+// after a sitting, the horizon paging within 10 days once a sitting is missed, and status failing once it has passed.
 func TestComputePolicyStatusReportsTheHorizon(t *testing.T) {
 	world := newTestComputePolicyWorld(t)
 	world.publishFirst(t)
-	world.must(t, "tickets sign", "--store="+world.store, "--key="+world.policyCertificate, "--policy=1")
+	world.signBatch(t, "1")
 	world.clock.AdvanceTo(time.Date(2026, time.December, 2, 0, 0, 0, 0, time.UTC))
 	world.must(t, "tickets release", "--store="+world.store, "--tree="+world.tree)
 	out := world.must(t, "status", world.tree, "--store="+world.store)
 	if !strings.Contains(out, "policy: version 1") || !strings.Contains(out, "89.4 days left") ||
-		!strings.Contains(out, "released: the ticket from 2026-12-02T00:00:00Z") || !strings.Contains(out, "13.4 days left") ||
-		!strings.Contains(out, "store: 13 unreleased tickets") || strings.Contains(out, "page:") {
+		!strings.Contains(out, "released: the ticket from 2026-12-02T00:00:00Z") || !strings.Contains(out, "34.4 days left") ||
+		!strings.Contains(out, "published until: 2026-12-05T00:00:00Z\n") ||
+		!strings.Contains(out, "due: 2027-01-05T10:00:00Z") || !strings.Contains(out, "store: 34 unreleased tickets") || strings.Contains(out, "page:") {
 		t.Errorf("the day after the sitting:\n%s", out)
 	}
-	world.clock.AdvanceTo(testComputePolicySitting.Add(8 * 24 * time.Hour))
+	world.clock.AdvanceTo(testComputePolicySitting.Add(25 * 24 * time.Hour))
+	if out = world.must(t, "status", world.tree, "--store="+world.store); !strings.Contains(out, "10.0 days left") || strings.Contains(out, "page:") {
+		t.Errorf("10 days before the horizon:\n%s", out)
+	}
+	world.clock.AdvanceTo(testComputePolicySitting.Add(26 * 24 * time.Hour))
 	out = world.must(t, "status", world.tree, "--store="+world.store)
-	if !strings.Contains(out, "6.0 days left") || !strings.Contains(out, "page: the newest signed ticket") {
+	if !strings.Contains(out, "9.0 days left") || !strings.Contains(out, "page: the newest signed ticket is within 10.0 days") {
 		t.Errorf("a missed sitting:\n%s", out)
 	}
-	world.clock.AdvanceTo(testComputePolicySitting.Add(14 * 24 * time.Hour))
+	world.clock.AdvanceTo(testComputePolicySitting.Add(35 * 24 * time.Hour))
 	out, err := world.run("status", world.tree, "--store="+world.store)
 	if err == nil || !strings.Contains(out, "page: the newest signed ticket") {
 		t.Errorf("past the horizon: %v\n%s", err, out)
 	}
 }
 
-// The real ssh-keygen signs with a software key file standing in for a holder's token, named by its certificate,
-// which it finds the private half of itself; what it answers verifies as a device verifies it. Skipped where no
-// ssh-keygen is installed.
-func TestComputePolicySignWithSshKeygen(t *testing.T) {
-	sshKeygen, err := exec.LookPath("ssh-keygen")
-	if err != nil {
-		t.Skip("no ssh-keygen on PATH")
-	}
-	// the holder's agent, if one runs, holds no key of this test's
-	t.Setenv("SSH_AUTH_SOCK", "")
-	world := newTestComputePolicyWorld(t)
-	world.settings.sign = computePolicySshKeygenSign
-	world.settings.sshKeygen = sshKeygen
-	private, holder := testComputePolicyKey(t, "holder")
-	block, err := ssh.MarshalPrivateKey(private, "sidecarctl test holder")
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyPath := filepath.Join(world.directory, "keys", "holder")
-	if err := os.WriteFile(keyPath, pem.EncodeToMemory(block), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	validAfter := testComputePolicySitting.Add(-30 * 24 * time.Hour)
-	certified := testComputePolicyCertify(t, holder, world.releaseKey, sidecar.ComputePolicyNamespace, validAfter, validAfter.Add(364*24*time.Hour))
-	certificatePath := world.writeCertificate(t, "holder", certified)
-	path := filepath.Join(world.directory, "work-1.json")
-	world.must(t, "build", path, "--changes="+world.firstChanges(t))
-	world.must(t, "sign", path, "--key="+certificatePath)
-	builder := newComputePolicyCommandBuilder(world.settings, false)
-	policy, err := readComputePolicyVerified(builder, path, world.settings)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if policy.Signer().Fingerprint != ssh.FingerprintSHA256(holder.PublicKey()) {
-		t.Errorf("signed by %+v", policy.Signer())
-	}
-}
-
 // The first policy's change set without the external audit's pending line.
 func (self *testComputePolicyWorld) firstChangesWithoutAuditLine(t *testing.T) string {
 	t.Helper()
-	changes := fmt.Sprintf(testComputePolicyFirstChanges, strings.Repeat("ab", 48))
+	changes := fmt.Sprintf(testComputePolicyFirstChanges, testComputePolicyMeasured("register", 48), testComputePolicyMeasured("intel root", 32))
 	withoutLine := strings.Replace(changes, `, "`+sidecar.ComputePolicyExternalAuditLine+`"`, "", 1)
 	if withoutLine == changes {
 		t.Fatal("the fixture carries no audit line to drop")
@@ -806,7 +865,7 @@ func TestComputePolicyProductionReleaseRules(t *testing.T) {
 		world.settings.productionApproved = defaultComputePolicyCommandSettings().productionApproved
 		unsigned := filepath.Join(world.directory, "work-1.json")
 		world.must(t, "build", unsigned, "--changes="+world.firstChanges(t))
-		out, err := world.run("sign", unsigned, "--key="+world.policyCertificate)
+		out, err := world.sign(t, unsigned)
 		world.wantProductionRefusal(t, "sign", out, err, "teetest, which no recorded agreement approves", 0, unsigned)
 	})
 	t.Run("a direct provider not approved", func(t *testing.T) {
@@ -814,20 +873,20 @@ func TestComputePolicyProductionReleaseRules(t *testing.T) {
 		world.settings.productionApproved = []string{"teetest"}
 		unsigned := filepath.Join(world.directory, "work-1.json")
 		world.must(t, "build", unsigned, "--changes="+world.firstChanges(t))
-		out, err := world.run("sign", unsigned, "--key="+world.policyCertificate)
+		out, err := world.sign(t, unsigned)
 		world.wantProductionRefusal(t, "sign", out, err, "the direct provider directtest", 0, unsigned)
 	})
 	t.Run("the audit's line missing while pending", func(t *testing.T) {
 		world := newTestComputePolicyWorld(t)
 		unsigned := filepath.Join(world.directory, "work-1.json")
 		world.must(t, "build", unsigned, "--changes="+world.firstChangesWithoutAuditLine(t))
-		out, err := world.run("sign", unsigned, "--key="+world.policyCertificate)
+		out, err := world.sign(t, unsigned)
 		world.wantProductionRefusal(t, "sign", out, err, "does not say the external audit is pending", 0, unsigned)
 
 		// staging signs the same changes, with no approval and the registry unusable
 		world.settings.productionApproved = nil
 		world.settings.productionDenyFile = "unusable-relative-registry-fixture"
-		world.must(t, "staging", world.stagingTree, "--key="+world.stagingCertificate, "--changes="+world.firstChangesWithoutAuditLine(t))
+		world.publishStaging(t, []string{"--changes=" + world.firstChangesWithoutAuditLine(t)}, nil)
 		if !testComputePolicyExists(filepath.Join(world.stagingTree, "1.json.sig")) {
 			t.Error("staging did not sign what production refuses")
 		}
@@ -841,7 +900,7 @@ func TestComputePolicyProductionReleaseRules(t *testing.T) {
 			t.Fatal(err)
 		}
 		signCount := world.signCount
-		if out, err := world.run("sign", resigned, "--key="+world.policyCertificate); err == nil ||
+		if out, err := world.sign(t, resigned); err == nil ||
 			!strings.Contains(err.Error(), "still says the external audit is pending") || world.signCount != signCount {
 			t.Errorf("sign after the audit passed: %v\n%s", err, out)
 		}
@@ -855,7 +914,7 @@ func TestComputePolicyProductionReleaseRules(t *testing.T) {
 		words := filepath.Join(world.directory, "work-words.json")
 		if out, err := world.run("build", words, "--previous="+filepath.Join(world.tree, "1.json"),
 			"--changes="+world.writeChanges(t, "words.json", disclosure("words", 1, 1, "Synthetic test text two."))); err == nil ||
-			!strings.Contains(err.Error(), "the external audit's line came or went") {
+			!strings.Contains(err.Error(), "an external audit's line came or went") {
 			t.Errorf("a revision of words dropped the audit's line: %v\n%s", err, out)
 		}
 		second := filepath.Join(world.directory, "work-2.json")
@@ -864,7 +923,7 @@ func TestComputePolicyProductionReleaseRules(t *testing.T) {
 		if !strings.Contains(out, "disclosure inference:teetest: version 2, a fact changed") {
 			t.Errorf("the audit's version printed:\n%s", out)
 		}
-		world.must(t, "sign", second, "--key="+world.policyCertificate)
+		world.mustSign(t, second)
 		world.must(t, "publish", second, "--tree="+world.tree, "--release="+world.release)
 		builder := newComputePolicyCommandBuilder(world.settings, false)
 		published, err := readComputePolicyVerified(builder, filepath.Join(world.release, "compute-policy.json"), world.settings)
@@ -876,7 +935,7 @@ func TestComputePolicyProductionReleaseRules(t *testing.T) {
 		world := newTestComputePolicyWorld(t)
 		signed := filepath.Join(world.directory, "work-1.json")
 		world.must(t, "build", signed, "--changes="+world.firstChanges(t))
-		world.must(t, "sign", signed, "--key="+world.policyCertificate)
+		world.mustSign(t, signed)
 		world.settings.productionApproved = []string{"directtest"}
 		out, err := world.run("publish", signed, "--tree="+world.tree, "--release="+world.release)
 		world.wantProductionRefusal(t, "publish", out, err, "the TEE provider teetest", world.signCount, "")

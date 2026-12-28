@@ -2,27 +2,29 @@ package model
 
 // The rows' side of a downgrade grace's deletion (storage-grace-delete; DESIGN.md §11.13.1's delete row, §19.4's
 // downgrade grace, §20.7's delete row, D-OPS-23, §21.9 with owner decision 526; FS-136). taskworker's
-// quota.downgrade_grace_delete (sidecarrestore/network_evs_delete.go) shreds a network's hosted repos one network at a
-// time per metadata cluster, then removes its hosted log. What it reads and writes here:
+// quota.downgrade_grace_delete (sidecarrestore/network_evs_delete.go) waits until every repo of the network left for its
+// own store and its content here is freed, one network at a time per metadata cluster, then removes its hosted log. It
+// takes no repo itself. What it reads and writes here:
 //
-//	due      still on Community after the same fall, or on local Pro with the same first migration pass (QD-1933),
-//	         its hosted bytes on no credits (§48.11, Q-TIER-36), its kind set, its end passed,
+//	due      still on Community after the same fall, or with no fall and the same first pass (QD-1933), no plan that
+//	         keeps its store with us, no log on its way here, the hosted log moved home by the person at least
+//	         the shortest grace ago (owner decision 1188; network_log_hosted.go), its kind set, its end passed,
 //	         and its shortest warning lead sent and given its whole lead (the pass's own rule before
-//	         deps.QueueDelete). Read again before each repo move, with the head row, so a payment mid-run keeps every
-//	         repo not yet moved (CheckDowngradeGraceDeleteDue)
-//	id       the deletion each moved repo names: the first 16 bytes of SHA-256("UR downgrade grace" || network_id ||
+//	         deps.QueueDelete). Read again in the transaction that ends the grace, with the head row
+//	         (CheckDowngradeGraceDeleteDue)
+//	id       what names the deletion: the first 16 bytes of SHA-256("UR downgrade grace" || network_id ||
 //	         NDT ms, 8 bytes big-endian), the same on every run for one fall (DowngradeGraceDeletionId)
 //	repos    the repos the network's hosted log names, RestoreRepoIds's read of the worker's sequencer, taken only
 //	         while the store's log reaches the head row and passes through it, so a store that lost part of the log
-//	         shreds and deletes nothing by what is left of it (DowngradeGraceRepoIds)
+//	         deletes nothing by what is left of it (DowngradeGraceRepoIds)
 //	finish   once every repo is shredded or held at the shred's step 4, in one transaction: the head row locked, due
 //	         read again with the head where the run read it, the head row copied into the holds that cover the network
 //	         (copyHeldAclHeadBeforeRemovalInTx) and deleted, the grace columns and the warnings cleared, and the
 //	         hosted count set to zero, since from then storage counts nothing for the network
 //	         (FinishDowngradeGraceDelete)
 //	ended    what the deletion's last step asks before it deletes the hosted log's objects: the network is still
-//	         on Community after the same fall or Pro with the same change start, and its head row is gone
-//	         (DowngradeGraceDeleteEnded)
+//	         on Community after the same fall or has the same change start, its head row is gone, and no log of it is
+//	         on its way here again (DowngradeGraceDeleteEnded)
 //	queue    the pass's QueueDelete, which queues the job through what taskworker set
 //	         (QueueDowngradeGraceDelete, SetDowngradeGraceDeleteQueue)
 //
@@ -40,7 +42,6 @@ import (
 	"time"
 
 	"github.com/urnetwork/sidecar"
-	sidecarmodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 
 	"github.com/urnetwork/server"
@@ -64,8 +65,8 @@ func DowngradeGraceDeletionId(networkId server.Id, downgradeTime time.Time) side
 
 // One network due for deletion.
 type DowngradeGraceDue struct {
-	// Only for a credit-funded suspension. This mode can never retire a hosted log.
-	Suspension    *sidecarmodel.ComputeStorageSuspended
+	// Only for a plan's end (network_plan_end_delete.go), which never takes a log.
+	PlanEnd       *NetworkPlanEndDeletion
 	NetworkId     server.Id
 	EndTime       time.Time
 	DowngradeTime time.Time
@@ -106,8 +107,12 @@ func downgradeGraceRowDue(row downgradeGraceRow, now time.Time, settings *Downgr
 // which this read always locks, so no hand-back raises the head between this read and what tx then does with it.
 func checkDowngradeGraceDeleteDueInTx(ctx context.Context, tx server.PgTx, networkId server.Id, downgradeTime time.Time, now time.Time, settings *DowngradeGraceSettings, lockHead bool) (*DowngradeGraceDue, error) {
 	_, tier := loadNetworkTierWithConn(ctx, tx, networkId)
-	if networkStorageOnCreditsInTx(ctx, tx, networkId) {
-		// its hosted bytes are on credits: no grace deletes them, only Q-TIER-22's path after a suspension (§48.11)
+	if networkStoragePlanHostsInTx(ctx, tx, networkId) || networkLogArrivingInTx(ctx, tx, networkId) {
+		// its store is here, or on its way
+		return nil, nil
+	}
+	if movedTime := networkLogMovedTimeInTx(ctx, tx, networkId); movedTime == nil || now.Before(movedTime.Add(networkDowngradeGraceSettings.shortest())) {
+		// what this would delete is the only copy, or was until less than a grace ago
 		return nil, nil
 	}
 	row := loadDowngradeGraceRowInTx(ctx, tx, networkId)
@@ -115,8 +120,8 @@ func checkDowngradeGraceDeleteDueInTx(ctx context.Context, tx server.PgTx, netwo
 		return nil, nil
 	}
 	if row.kind == NetworkDowngradeGraceKindChange {
-		if tier.tier != NetworkTierPro || row.changeTime == nil || row.changeTime.UnixMilli() != downgradeTime.UnixMilli() ||
-			!networkStoragePlanRulesLinked() || row.storedByteCount <= 0 {
+		if (tier.tier != NetworkTierPro && tier.tier != NetworkTierFree) || row.changeTime == nil ||
+			row.changeTime.UnixMilli() != downgradeTime.UnixMilli() || !networkStoragePlanRulesLinked() {
 			return nil, nil
 		}
 	} else if tier.tier != NetworkTierFree {
@@ -147,7 +152,8 @@ func checkDowngradeGraceDeleteDueInTx(ctx context.Context, tx server.PgTx, netwo
 func downgradeGraceFall(ctx context.Context, networkId server.Id, downgradeTime time.Time) (time.Time, bool) {
 	fallTime, _, fell := NetworkDowngradeTime(ctx, networkId)
 	if !fell && networkStoragePlanRulesLinked() {
-		// Pro has no market fall. The persisted start survives a late warning and the deletion's objects stage.
+		// Pro has no market fall, nor has a network that never had a plan. The persisted start survives a late warning
+		// and the deletion's objects stage.
 		server.Db(ctx, func(conn server.PgConn) {
 			result, err := conn.Query(ctx, `
 				SELECT grace_change_time FROM network_quota_state
@@ -197,10 +203,16 @@ func CheckDowngradeGraceDeleteDue(ctx context.Context, networkId server.Id, down
 // are not the hosted log's, so nothing is shredded or deleted by them.
 var ErrDowngradeGraceLogOffHead = errors.New("the store's log is not at the network's head row")
 
+// Objects stand where the network's log would, and none of them is an entry: nobody can say which repos it had, so
+// nothing is shredded or deleted by it, the objects included.
+var ErrDowngradeGraceLogUnread = errors.New("the network's log holds no entry that reads")
+
 // The repos a due network's hosted log names, for its grace's deletion: sequencer.RestoreRepoIds's read, nil with no
 // log. With a head row, the store's log is first verified to reach the row and pass through it, as the restore's heads
 // step holds a head to its log (verifiedTip); the log only grows, so the repos are then read at the row or past it.
-// ErrDowngradeGraceLogOffHead when it does not, or when a head row has no log.
+// ErrDowngradeGraceLogOffHead when it does not, or when a head row has no log. With no head row nothing says that a log
+// should be there, so one that is missing names no repo only while no object stands in its place:
+// ErrDowngradeGraceLogUnread otherwise.
 func DowngradeGraceRepoIds(ctx context.Context, sequencer *ConfigLogSequencer, due *DowngradeGraceDue) ([]sidecar.Id, error) {
 	if head := due.Head; head != nil {
 		err := sequencer.withFreshLog(ctx, due.NetworkId, func(log *sidecar.ConfigLog) error {
@@ -227,6 +239,13 @@ func DowngradeGraceRepoIds(ctx context.Context, sequencer *ConfigLogSequencer, d
 	if !found {
 		if due.Head != nil {
 			return nil, fmt.Errorf("%w: no log under a head at %d", ErrDowngradeGraceLogOffHead, due.Head.Version)
+		}
+		infos, _, err := sequencer.cluster.List(ctx, sidecar.ConfigEntryKeyPrefix(sidecar.Id(due.NetworkId)), "", 1)
+		if err != nil {
+			return nil, err
+		}
+		if len(infos) != 0 {
+			return nil, ErrDowngradeGraceLogUnread
 		}
 		return nil, nil
 	}
@@ -358,8 +377,9 @@ func FinishDowngradeGraceDelete(ctx context.Context, networkId server.Id, downgr
 }
 
 // Whether networkId's hosted log is removed after its fall at downgradeTime and nothing changed since, each read at the
-// source of truth. A Community network must still have the same fall. Pro must still have the same change start.
-// The objects stage requires the head to remain absent and the network to keep its local, uncharged store.
+// source of truth. A Community network must still have the same fall, or like Pro the same change start.
+// The objects stage requires the head to remain absent, the network to keep its own store, and no log to be on its way
+// here, whose objects would lie where the old one's did.
 func DowngradeGraceDeleteEnded(ctx context.Context, networkId server.Id, downgradeTime time.Time) (ended bool, returnErr error) {
 	if !server.SidecarMg2Linked() {
 		return false, ErrNetworkQuotaStateUnavailable
@@ -374,13 +394,14 @@ func DowngradeGraceDeleteEnded(ctx context.Context, networkId server.Id, downgra
 			_, tier := loadNetworkTierWithConn(ctx, tx, networkId)
 			row := loadDowngradeGraceRowInTx(ctx, tx, networkId)
 			if row.changeTime != nil {
-				if tier.tier != NetworkTierPro || !networkStoragePlanRulesLinked() || row.endTime != nil || row.changeTime.UnixMilli() != start.UnixMilli() {
+				if (tier.tier != NetworkTierPro && tier.tier != NetworkTierFree) || !networkStoragePlanRulesLinked() ||
+					row.endTime != nil || row.changeTime.UnixMilli() != start.UnixMilli() {
 					return
 				}
 			} else if tier.tier != NetworkTierFree {
 				return
 			}
-			if networkStorageOnCreditsInTx(ctx, tx, networkId) {
+			if networkStoragePlanHostsInTx(ctx, tx, networkId) || networkLogArrivingInTx(ctx, tx, networkId) {
 				return
 			}
 			head, err := getNetworkAclHeadIn(ctx, tx, networkId)
@@ -484,8 +505,8 @@ func DeleteNetworkLogKeys(ctx context.Context, networkId server.Id, timeout time
 	})
 }
 
-// Sets the network's grace as the pass leaves it at its end: kind, end, and the shortest lead sent at warnedTime. For
-// tests.
+// Sets the network's grace as the pass leaves it at its end: kind, end, and the shortest lead sent at warnedTime, its
+// hosted log moved home a lapse's grace before the end. For tests, which turn the move on.
 func Testing_SetNetworkDowngradeGraceDue(ctx context.Context, networkId server.Id, kind string, endTime time.Time, warnedLeadDays int, warnedTime time.Time) {
 	server.Tx(ctx, func(tx server.PgTx) {
 		server.RaisePgResult(tx.Exec(
@@ -506,6 +527,7 @@ func Testing_SetNetworkDowngradeGraceDue(ctx context.Context, networkId server.I
 			warnedLeadDays,
 			warnedTime.UTC(),
 		))
+		Testing_SetNetworkLogMovedInTx(ctx, tx, networkId, endTime.Add(-networkDowngradeGraceSettings.LapseGrace))
 	})
 	networkDowngradeGraceSnapshotLocal.forget(networkId)
 }

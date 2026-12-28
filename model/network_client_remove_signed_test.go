@@ -30,8 +30,9 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
-// A device of a network: a sidecar's client, minted with a sidecar's marks, bound to a sidecar of its own whose
-// identity key signs its statements, and its token's session.
+// A device of a network: a sidecar's client, minted with a sidecar's marks, bound to a sidecar of its own whose identity
+// key signs its statements, and its token's session. It is top-level where a sign-in mints it, as a browser's is, and a
+// device's child where the device's client does, as an app's is.
 type testRemoveSignedDevice struct {
 	clientId    server.Id
 	sidecarId   server.Id
@@ -44,33 +45,35 @@ type testRemoveSignedDevice struct {
 func newTestRemoveSignedNetwork(t testing.TB, ctx context.Context, networkId server.Id) {
 	t.Helper()
 	t.Cleanup(server.Testing_PushSidecarConfig(fmt.Sprintf("sidecar:\n  preview_networks: [%q]\n", networkId)))
-	t.Cleanup(Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true}))
 }
 
 // A device minted under mintSession, ephemeral or not, and bound to a new sidecar.
 func newTestRemoveSignedDevice(t testing.TB, ctx context.Context, mintSession *session.ClientSession, ephemeral bool) *testRemoveSignedDevice {
 	t.Helper()
-	return bindTestRemoveSignedDevice(t, ctx, mintSession, ephemeral, server.NewId(), nil, 1)
+	return bindTestRemoveSignedDevice(t, ctx, mintSession, ephemeral, server.NewId(), nil, 1, nil)
 }
 
-// Mints a client and binds it as the given generation of the sidecar.
-func bindTestRemoveSignedDevice(t testing.TB, ctx context.Context, mintSession *session.ClientSession, ephemeral bool, sidecarId server.Id, identityKey *bridge.SigningSeamKey, generation int64) *testRemoveSignedDevice {
+// Mints a client and binds it as the given generation of the sidecar. boundAs, nil for the client's own member, is the
+// member its row names while it binds: that puts another member's client on a sidecar as a server of before the rule of one
+// member could (§5.8, "Whose identity goes on"), and such bindings stand.
+func bindTestRemoveSignedDevice(t testing.TB, ctx context.Context, mintSession *session.ClientSession, ephemeral bool, sidecarId server.Id, identityKey *bridge.SigningSeamKey, generation int64, boundAs *server.Id) *testRemoveSignedDevice {
 	t.Helper()
-	return bindTestRemoveSignedMint(t, ctx, mintSession, &AuthNetworkClientArgs{Ephemeral: ephemeral}, sidecarId, identityKey, generation)
+	return bindTestRemoveSignedMint(t, ctx, mintSession, &AuthNetworkClientArgs{SourceClientId: mintSession.ByJwt.ClientId, Ephemeral: ephemeral}, sidecarId, identityKey, generation, boundAs)
 }
 
-// An app's device: its sidecar's client is a child of the device's own (D-CORE-4).
-func newTestRemoveSignedApp(t testing.TB, ctx context.Context, mintSession *session.ClientSession) *testRemoveSignedDevice {
+// An app's device whose sidecar's client, a child of the device's own (D-CORE-4), declares no egress.
+func newTestRemoveSignedNoEgressApp(t testing.TB, ctx context.Context, mintSession *session.ClientSession) *testRemoveSignedDevice {
 	t.Helper()
 	parent, err := AuthNetworkClient(&AuthNetworkClientArgs{Description: "phone", DeviceSpec: "test"}, mintSession)
 	if err != nil || parent.Error != nil || parent.ClientId == nil {
 		t.Fatalf("mint a phone: %v %+v", err, parent)
 	}
-	return bindTestRemoveSignedMint(t, ctx, mintSession, &AuthNetworkClientArgs{SourceClientId: parent.ClientId, DeclaresNoEgress: true}, server.NewId(), nil, 1)
+	return bindTestRemoveSignedMint(t, ctx, mintSession, &AuthNetworkClientArgs{SourceClientId: parent.ClientId, DeclaresNoEgress: true}, server.NewId(), nil, 1, nil)
 }
 
-// Mints mint as a sidecar's client and binds it as the given generation of the sidecar.
-func bindTestRemoveSignedMint(t testing.TB, ctx context.Context, mintSession *session.ClientSession, mint *AuthNetworkClientArgs, sidecarId server.Id, identityKey *bridge.SigningSeamKey, generation int64) *testRemoveSignedDevice {
+// Mints mint as a sidecar's client and binds it as the given generation of the sidecar, boundAs as
+// bindTestRemoveSignedDevice reads it.
+func bindTestRemoveSignedMint(t testing.TB, ctx context.Context, mintSession *session.ClientSession, mint *AuthNetworkClientArgs, sidecarId server.Id, identityKey *bridge.SigningSeamKey, generation int64, boundAs *server.Id) *testRemoveSignedDevice {
 	t.Helper()
 	mint.Description, mint.DeviceSpec, mint.AdminRefused, mint.StrictExp = "device", "test", true, true
 	result, err := AuthNetworkClient(mint, mintSession)
@@ -86,8 +89,19 @@ func bindTestRemoveSignedMint(t testing.TB, ctx context.Context, mintSession *se
 	}
 	record := testSidecarBindingRecord(t, mintSession.ByJwt.NetworkId, sidecarId, identityKey.PublicKey(), generation)
 	record.ClientId = *result.ClientId
+	setRowMember := func(memberId *server.Id) {
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_client_owner SET member_id = $2 WHERE client_id = $1`, record.ClientId, memberId))
+		})
+	}
+	if boundAs != nil {
+		setRowMember(boundAs)
+	}
 	if outcome, _ := BindSidecarIdentity(ctx, record, server.NowUtc()); outcome != SidecarBindAppended {
 		t.Fatalf("bind: %s", outcome)
+	}
+	if boundAs != nil {
+		setRowMember(mintSession.ByJwt.MemberId)
 	}
 	deviceSession := session.Testing_CreateClientSession(ctx, byJwt)
 	t.Cleanup(deviceSession.Cancel)
@@ -121,6 +135,11 @@ func testRemoveSignedSign(t testing.TB, signerId server.Id, key *bridge.SigningS
 	if err != nil {
 		t.Fatal(err)
 	}
+	return testRemoveSignedSignBody(t, signerId, key, signedType, bodyBytes)
+}
+
+func testRemoveSignedSignBody(t testing.TB, signerId server.Id, key *bridge.SigningSeamKey, signedType bridge.SignedType, bodyBytes []byte) []byte {
+	t.Helper()
 	purpose, ok := sidecar.ConfigStatementPurpose(signedType)
 	if !ok {
 		t.Fatalf("no purpose for %s", signedType)
@@ -272,7 +291,7 @@ func TestRemoveClientSignedIsTakenFromAnApp(t *testing.T) {
 		newTestRemoveSignedNetwork(t, ctx, networkId)
 		owner := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: networkId, UserId: userId, NetworkName: "remove-signed-app"})
 		t.Cleanup(owner.Cancel)
-		signer, subject := newTestRemoveSignedApp(t, ctx, owner), newTestRemoveSignedApp(t, ctx, owner)
+		signer, subject := newTestRemoveSignedNoEgressApp(t, ctx, owner), newTestRemoveSignedNoEgressApp(t, ctx, owner)
 		signed := signer.sidecarRevoke(t, networkId, subject.sidecarId, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST)
 
 		window, err := AuthNetworkClient(&AuthNetworkClientArgs{SourceClientId: &signer.clientId, Description: "window", DeviceSpec: "test"}, owner)
@@ -297,10 +316,128 @@ func TestRemoveClientSignedIsTakenFromAnApp(t *testing.T) {
 	})
 }
 
-// Each refusal answers its code in the 200 and changes nothing: the rule off, a client_id beside signed, a network
-// credential, a tagged or ephemeral client, bytes that are no statement, another sidecar's signature, a signature that
-// does not verify, another type, another network, a proposal carrying another type, an unpairing (alone and in a
-// proposal), and a subject the network does not hold.
+// An app: the network's own client that mintSession mints for its device, and the sidecar whose client is that one's child.
+func newTestRemoveSignedApp(t testing.TB, ctx context.Context, mintSession *session.ClientSession) (device *session.ClientSession, app *testRemoveSignedDevice) {
+	t.Helper()
+	device = newTestRemoveSignedAppClient(t, ctx, mintSession)
+	return device, newTestRemoveSignedDevice(t, ctx, device, false)
+}
+
+func newTestRemoveSignedAppClient(t testing.TB, ctx context.Context, mintSession *session.ClientSession) *session.ClientSession {
+	t.Helper()
+	result, err := AuthNetworkClient(&AuthNetworkClientArgs{Description: "device", DeviceSpec: "test"}, mintSession)
+	if err != nil || result.Error != nil || result.ByClientJwt == nil || result.ClientId == nil {
+		t.Fatalf("mint: %v %+v", err, result)
+	}
+	return testRemoveSignedSessionOf(t, ctx, *result.ByClientJwt)
+}
+
+func testRemoveSignedSessionOf(t testing.TB, ctx context.Context, signed string) *session.ClientSession {
+	t.Helper()
+	byJwt, err := session.ParseByJwt(ctx, signed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientSession := session.Testing_CreateClientSession(ctx, byJwt)
+	t.Cleanup(clientSession.Cancel)
+	return clientSession
+}
+
+// An app's sidecar is the child of its device's client, and its removals land as a top-level one's do. The removed app's
+// own client goes with its sidecar, also where neither carries a session, so it mints no other; a sidecar that removes
+// itself leaves its app's client.
+func TestRemoveClientSignedByAnAppsSidecar(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		networkId, userId := server.NewId(), server.NewId()
+		Testing_CreateNetwork(ctx, networkId, "remove-signed-app", userId)
+		newTestRemoveSignedNetwork(t, ctx, networkId)
+		owner := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: networkId, UserId: userId, NetworkName: "remove-signed-app"})
+		t.Cleanup(owner.Cancel)
+		signerDevice, signer := newTestRemoveSignedApp(t, ctx, owner)
+		subjectDevice, subject := newTestRemoveSignedApp(t, ctx, owner)
+
+		signer.remove(t, signer.sidecarRevoke(t, networkId, subject.sidecarId, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST))
+		if clientActive, identityActive := subject.standing(t, ctx); clientActive || identityActive {
+			t.Errorf("the removed sidecar's client active %v, its identity active %v", clientActive, identityActive)
+		}
+		for name, byJwt := range map[string]*session.ByJwt{"sidecar": subject.byJwt, "app": subjectDevice.ByJwt} {
+			if session.ValidateByJwtState(ctx, byJwt, true) == nil {
+				t.Errorf("the removed device's %s token passes the state check", name)
+			}
+		}
+		if clientActive, identityActive := signer.standing(t, ctx); !clientActive || !identityActive || !testEffectsClientActive(t, ctx, *signerDevice.ByJwt.ClientId) {
+			t.Errorf("the signer's client active %v, its identity active %v, or its app's client gone", clientActive, identityActive)
+		}
+
+		// an app that turns its own sidecar off stays signed in
+		leavingDevice, leaving := newTestRemoveSignedApp(t, ctx, owner)
+		leaving.remove(t, leaving.sidecarRevoke(t, networkId, leaving.sidecarId, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_REMOVED))
+		if clientActive, _ := leaving.standing(t, ctx); clientActive || !testEffectsClientActive(t, ctx, *leavingDevice.ByJwt.ClientId) {
+			t.Errorf("a sidecar that removed itself is active %v, or its app's client gone", clientActive)
+		}
+	})
+}
+
+// Whoever holds a client that the network handed out can mint a sidecar as its child and bind it, but removes no device by
+// it: not an adopted device's, not an agent key's. Nor does the child of a sidecar's client, even bound to a sidecar.
+func TestRemoveClientSignedByNoClientHandedOut(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		networkId, userId := server.NewId(), server.NewId()
+		Testing_CreateNetwork(ctx, networkId, "remove-signed-handed-out", userId)
+		newTestRemoveSignedNetwork(t, ctx, networkId)
+		owner := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: networkId, UserId: userId, NetworkName: "remove-signed-handed-out"})
+		t.Cleanup(owner.Cancel)
+		_, subject := newTestRemoveSignedApp(t, ctx, owner)
+
+		visitor := session.Testing_CreateClientSession(ctx, nil)
+		t.Cleanup(visitor.Cancel)
+		code, err := DeviceCreateAdoptCode(&DeviceCreateAdoptCodeArgs{DeviceName: "adopted", DeviceSpec: "test"}, visitor)
+		if err != nil || code.Error != nil {
+			t.Fatalf("adopt code: %+v, %v", code, err)
+		}
+		if added, err := DeviceAdd(&DeviceAddArgs{Code: code.AdoptCode}, owner); err != nil || added.Error != nil {
+			t.Fatalf("add: %+v, %v", added, err)
+		}
+		confirmed, err := DeviceConfirmAdopt(&DeviceConfirmAdoptArgs{AdoptCode: code.AdoptCode, AdoptSecret: code.AdoptSecret, AssociatedNetworkName: "remove-signed-handed-out"}, visitor)
+		if err != nil || confirmed.Error != nil || confirmed.ByClientJwt == "" {
+			t.Fatalf("adopt: %+v, %v", confirmed, err)
+		}
+		adopted := newTestRemoveSignedDevice(t, ctx, testRemoveSignedSessionOf(t, ctx, confirmed.ByClientJwt), false)
+
+		// as a mint by an agent key records its client
+		keyDevice := newTestRemoveSignedAppClient(t, ctx, owner)
+		child := newTestRemoveSignedDevice(t, ctx, owner, false)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(
+				ctx,
+				`INSERT INTO account_api_key_client (client_id, api_key_id, network_id, create_time) VALUES ($1, $2, $3, $4)`,
+				*keyDevice.ByJwt.ClientId,
+				server.NewId(),
+				networkId,
+				server.NowUtc(),
+			))
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_client SET source_client_id = $2 WHERE client_id = $1`, child.clientId, subject.clientId))
+		})
+		key := newTestRemoveSignedDevice(t, ctx, keyDevice, false)
+
+		for name, device := range map[string]*testRemoveSignedDevice{"an adopted device's child": adopted, "an agent key's client's child": key, "a sidecar's child": child} {
+			requireRemoveSignedRefused(t, name, &RemoveNetworkClientArgs{
+				Signed: device.sidecarRevoke(t, networkId, subject.sidecarId, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_REMOVED),
+			}, device.session, RemoveClientSignedCodeCallerRefused)
+		}
+		if clientActive, identityActive := subject.standing(t, ctx); !clientActive || !identityActive {
+			t.Errorf("the owner's sidecar's client active %v, its identity active %v", clientActive, identityActive)
+		}
+		connect.AssertEqual(t, len(testRemoveSignedEvents(t, ctx, networkId)), 0)
+	})
+}
+
+// Each refusal answers its code in the 200 and changes nothing: a client_id beside signed, a network credential, a
+// tagged or ephemeral client, bytes that are no statement, another sidecar's signature, a signature that does not
+// verify, another type, another network, a proposal carrying another type, an unpairing (alone and in a proposal),
+// and a subject the network does not hold.
 func TestRemoveClientSignedRefusals(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -339,10 +476,6 @@ func TestRemoveClientSignedRefusals(t *testing.T) {
 			}
 			requireRemoveSignedRefused(t, test.name, &RemoveNetworkClientArgs{Signed: corruptedBytes}, signer.session, RemoveClientSignedCodeSignedInvalid)
 		}
-
-		withoutRule := Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: false})
-		requireRemoveSignedRefused(t, "the rule off", &RemoveNetworkClientArgs{Signed: valid}, signer.session, RemoveClientSignedCodeNotLocal)
-		withoutRule()
 
 		requireRemoveSignedRefused(t, "a client_id beside signed", &RemoveNetworkClientArgs{ClientId: subject.clientId, Signed: valid}, signer.session, RemoveClientSignedCodeBadRequest)
 		requireRemoveSignedRefused(t, "the network credential", &RemoveNetworkClientArgs{Signed: valid}, owner, RemoveClientSignedCodeCallerRefused)
@@ -412,18 +545,10 @@ func TestRemoveClientSignedTeamRoles(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		networkId, _ := newTestSignInTeam(t, ctx, false)
+		payTestTeam(t, ctx, networkId)
 		newTestRemoveSignedNetwork(t, ctx, networkId)
 		memberSession := func(role NetworkMemberRole) (*NetworkMember, *session.ClientSession) {
-			userId := server.NewId()
-			Testing_CreateNetwork(ctx, server.NewId(), "personal-"+userId.String(), userId)
-			member := addTestSignInMember(t, ctx, networkId, userId, role, false)
-			signIn := ResolveNetworkSignIn(ctx, userId, networkId, server.NowUtc())
-			if signIn == nil || signIn.MemberId == nil || *signIn.MemberId != member.MemberId {
-				t.Fatalf("sign-in: %+v", signIn)
-			}
-			clientSession := session.NewLocalClientSession(ctx, "192.0.2.1:1", NewNetworkSignInByJwt(signIn, false))
-			t.Cleanup(clientSession.Cancel)
-			return member, clientSession
+			return newTestTeamPerson(t, ctx, networkId, role)
 		}
 		_, adminSession := memberSession(NetworkMemberRoleAdmin)
 		_, itAdminSession := memberSession(NetworkMemberRoleItAdmin)
@@ -437,7 +562,10 @@ func TestRemoveClientSignedTeamRoles(t *testing.T) {
 		b1 := newTestRemoveSignedDevice(t, ctx, memberBSession, false)
 		b2 := newTestRemoveSignedDevice(t, ctx, memberBSession, false)
 		formerBinding := newTestRemoveSignedDevice(t, ctx, memberASession, false)
-		currentBinding := bindTestRemoveSignedDevice(t, ctx, memberBSession, false, formerBinding.sidecarId, formerBinding.identityKey, 2)
+		currentBinding := bindTestRemoveSignedDevice(t, ctx, memberBSession, false, formerBinding.sidecarId, formerBinding.identityKey, 2, &memberA.MemberId)
+		// the devices came while the team was paid for; now it lapses, and its log is with its devices by Community's rule
+		lapseTestTeam(ctx, networkId)
+		letTestDevicesIn(ctx, networkId, admin, itAdmin, a1)
 
 		requireRemoveSignedRefused(t, "another member's device", &RemoveNetworkClientArgs{
 			Signed: a1.sidecarRevoke(t, networkId, b1.sidecarId, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_REMOVED),
@@ -484,6 +612,39 @@ func TestRemoveClientSignedTeamRoles(t *testing.T) {
 	})
 }
 
+// A person of the team in role, and their sign-in to it.
+func newTestTeamPerson(t testing.TB, ctx context.Context, networkId server.Id, role NetworkMemberRole) (*NetworkMember, *session.ClientSession) {
+	t.Helper()
+	userId := server.NewId()
+	Testing_CreateNetwork(ctx, server.NewId(), "personal-"+userId.String(), userId)
+	member := addTestSignInMember(t, ctx, networkId, userId, role, false)
+	signIn := ResolveNetworkSignIn(ctx, userId, networkId, server.NowUtc())
+	if signIn == nil || signIn.MemberId == nil || *signIn.MemberId != member.MemberId {
+		t.Fatalf("sign-in: %+v", signIn)
+	}
+	clientSession := session.NewLocalClientSession(ctx, "192.0.2.1:1", NewNetworkSignInByJwt(signIn, false))
+	t.Cleanup(clientSession.Cancel)
+	return member, clientSession
+}
+
+// The team's plan ends.
+func lapseTestTeam(ctx context.Context, networkId server.Id) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET end_time = $2 WHERE network_id = $1 AND tier = 'team'`, networkId, server.NowUtc().Add(-time.Minute)))
+	})
+}
+
+// The devices stood in the team's log when it moved home (sidecar_let_in_model.go).
+func letTestDevicesIn(ctx context.Context, networkId server.Id, devices ...*testRemoveSignedDevice) {
+	seeds := []*sidecarLetInSeed{}
+	for _, device := range devices {
+		seeds = append(seeds, &sidecarLetInSeed{sidecarId: device.sidecarId})
+	}
+	server.Tx(ctx, func(tx server.PgTx) {
+		seedSidecarLetInsInTx(ctx, tx, networkId, seeds, 1, server.NowUtc())
+	})
+}
+
 // A read of whether the log is local that fails answers 503, which the device asks again past, and removes nothing.
 func TestRemoveClientSignedUnreadableRuleAnswersUnavailable(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -511,13 +672,13 @@ func TestRemoveClientSignedUnreadableRuleAnswersUnavailable(t *testing.T) {
 }
 
 // An ephemeral reap revokes the reaped client's identity where the network's log is local: a free network's, and a
-// paid one's whose upgrade has not adopted its log (no head). With the rule off, or on a paid network whose log api
-// holds, the reap deactivates the client alone, as before, and the tick's effects revoke the identity later.
+// paid one's whose upgrade has not adopted its log (no head). On a paid network whose log api holds, the reap
+// deactivates the client alone, as before, and the tick's effects revoke the identity later.
 func TestRemoveClientEphemeralReapRevokesTheIdentityOnCommunity(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		now := server.NowUtc()
-		newNetwork := func(name string, paid bool, head bool) *session.ClientSession {
+		newNetwork := func(name string, paid bool, head bool, moved bool) *session.ClientSession {
 			networkId, userId := server.NewId(), server.NewId()
 			Testing_CreateNetwork(ctx, networkId, name, userId)
 			t.Cleanup(server.Testing_PushSidecarConfig(fmt.Sprintf("sidecar:\n  preview_networks: [%q]\n", networkId)))
@@ -528,6 +689,9 @@ func TestRemoveClientEphemeralReapRevokesTheIdentityOnCommunity(t *testing.T) {
 			if head {
 				if _, err := AdvanceNetworkAclHead(ctx, networkId, 3, make([]byte, 32), false); err != nil {
 					t.Fatal(err)
+				}
+				if moved {
+					testingLogMoved(t, ctx, networkId)
 				}
 			}
 			owner := session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: networkId, UserId: userId, NetworkName: name})
@@ -545,29 +709,28 @@ func TestRemoveClientEphemeralReapRevokesTheIdentityOnCommunity(t *testing.T) {
 			return identityActive
 		}
 
-		// the rule off: every log api's
-		ruleOff := newTestRemoveSignedDevice(t, ctx, newNetwork("reap-rule-off", false, false), true)
-		connect.AssertEqual(t, reap(ruleOff), true)
-
-		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{CommunityLocal: true})()
-		free := newTestRemoveSignedDevice(t, ctx, newNetwork("reap-free", false, false), true)
+		defer Testing_SetNetworkLogLocalSettings(&NetworkLogLocalSettings{MoveHome: true})()
+		free := newTestRemoveSignedDevice(t, ctx, newNetwork("reap-free", false, false, false), true)
 		connect.AssertEqual(t, reap(free), false)
 		if len(pendingRevWrites(t, ctx, free.sidecarId)) == 0 {
 			t.Fatal("no rev/ object owed for the reaped sidecar")
 		}
-		reboundOwner := newNetwork("reap-rebound", false, false)
+		reboundOwner := newNetwork("reap-rebound", false, false, false)
 		older := newTestRemoveSignedDevice(t, ctx, reboundOwner, true)
-		newer := bindTestRemoveSignedDevice(t, ctx, reboundOwner, true, older.sidecarId, older.identityKey, 2)
+		newer := bindTestRemoveSignedDevice(t, ctx, reboundOwner, true, older.sidecarId, older.identityKey, 2, nil)
 		connect.AssertEqual(t, reap(older), true)
 		clientActive, identityActive := newer.standing(t, ctx)
 		connect.AssertEqual(t, clientActive && identityActive, true)
 		connect.AssertEqual(t, reap(newer), false)
 
-		inGrace := newTestRemoveSignedDevice(t, ctx, newNetwork("reap-grace", false, true), true)
+		inGrace := newTestRemoveSignedDevice(t, ctx, newNetwork("reap-grace", false, true, true), true)
 		connect.AssertEqual(t, reap(inGrace), false)
-		unadopted := newTestRemoveSignedDevice(t, ctx, newNetwork("reap-unadopted", true, false), true)
+		unadopted := newTestRemoveSignedDevice(t, ctx, newNetwork("reap-unadopted", true, false, false), true)
 		connect.AssertEqual(t, reap(unadopted), false)
-		hosted := newTestRemoveSignedDevice(t, ctx, newNetwork("reap-hosted", true, true), true)
+		// its log at api since before the rule: api's tick revokes, as on a hosted plan
+		stays := newTestRemoveSignedDevice(t, ctx, newNetwork("reap-stays", false, true, false), true)
+		connect.AssertEqual(t, reap(stays), true)
+		hosted := newTestRemoveSignedDevice(t, ctx, newNetwork("reap-hosted", true, true, false), true)
 		connect.AssertEqual(t, reap(hosted), true)
 	})
 }

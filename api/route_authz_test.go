@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -80,19 +81,19 @@ func TestAnUnclassifiedRouteFailsTheGuardAndRefusesClientTokens(t *testing.T) {
 }
 
 // routeAccessGated reports whether a class carries the client token gate: the
-// network-only routes refuse every client token, and the app admin and own
-// client payout routes refuse an Embed network's.
+// network-only routes refuse every client token, and the app admin, own client
+// payout and own device routes refuse an Embed network's.
 func routeAccessGated(access routeAccess) bool {
 	switch access {
-	case routeAccessNetwork, routeAccessAppAdmin, routeAccessOwnClientPayout:
+	case routeAccessNetwork, routeAccessAppAdmin, routeAccessOwnClientPayout, routeAccessOwnDevice:
 		return true
 	default:
 		return false
 	}
 }
 
-// Exactly the admin routes and the own client payout routes carry the client
-// token gate.
+// Exactly the admin routes, the own client payout routes and the own device
+// route carry the client token gate.
 func TestOnlyAdminRoutesCarryTheGate(t *testing.T) {
 	for _, route := range Routes() {
 		access := routeAccessFor(route)
@@ -172,11 +173,15 @@ func serveRouteAccess(handler http.Handler, method string, path string, authoriz
 
 // Replaces the Embed decision for one test, whose clients are legacy clients until
 // it says otherwise (setClientRefusesAdmin).
+// setNetworkRefusesClientAdmin replaces the decision for one test with one by
+// the token's network alone, the Embed decision.
 func setNetworkRefusesClientAdmin(t *testing.T, refuses func(ctx context.Context, networkId server.Id) bool) {
-	previous := networkRefusesClientAdmin
-	networkRefusesClientAdmin = refuses
+	previous := clientCredentialRefusesAdmin
+	clientCredentialRefusesAdmin = func(ctx context.Context, byJwt *session.ByJwt) bool {
+		return refuses(ctx, byJwt.NetworkId)
+	}
 	t.Cleanup(func() {
-		networkRefusesClientAdmin = previous
+		clientCredentialRefusesAdmin = previous
 	})
 	setClientRefusesAdmin(t, func(ctx context.Context, networkId server.Id, clientId server.Id) bool {
 		return false
@@ -298,7 +303,7 @@ func TestAppAdminRoutesServeAClientTokenOfAnOrdinaryNetwork(t *testing.T) {
 		w := serveRouteAccess(router.NewRouter(ctx, []*router.Route{stubbed}), route.Method(), routeAccessTestPath(route.Pattern()), "Bearer "+tokens.clientToken)
 		cancel()
 		switch access {
-		case routeAccessAppAdmin, routeAccessOwnClientPayout:
+		case routeAccessAppAdmin, routeAccessOwnClientPayout, routeAccessOwnDevice:
 			if !reached || w.Code != http.StatusOK {
 				t.Fatalf("%s: client token status = %d, handler ran = %t; want the handler", routeAccessKey(route), w.Code, reached)
 			}
@@ -470,12 +475,71 @@ func TestOwnClientPayoutRoutesRefuseOnlyAnEmbedNetworksClientToken(t *testing.T)
 	}
 }
 
+// Windows' and Linux's apps hold their device's client alone after a restart,
+// and mint it admin_refused: the question whether the network has Sidecar takes
+// it, as no route that administers does. A client that is no device of the
+// network's own people is refused before the handler.
+func TestTheOwnDeviceRouteTakesADesktopAppsClient(t *testing.T) {
+	useRouteAccessTestKey(t)
+	refusesClients, refusesAdmin := false, true
+	setNetworkRefusesClientAdmin(t, func(context.Context, server.Id) bool { return refusesClients })
+	setClientRefusesAdmin(t, func(context.Context, server.Id, server.Id) bool { return refusesAdmin })
+
+	network := session.NewByJwt(server.NewId(), server.NewId(), "route-access", false, false)
+	device := network.Client(server.NewId(), server.NewId())
+	device.AdminRefused, device.RootClientId = true, device.ClientId
+	child := network.Client(server.NewId(), server.NewId())
+	child.RootClientId = device.ClientId
+
+	keys := []string{}
+	for _, route := range Routes() {
+		if routeAccessFor(route) != routeAccessOwnDevice {
+			continue
+		}
+		keys = append(keys, routeAccessKey(route))
+		reached := false
+		stubbed := router.Testing_WithHandler(route, func(w http.ResponseWriter, r *http.Request) {
+			reached = true
+			w.WriteHeader(http.StatusOK)
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		routeRouter := router.NewRouter(ctx, []*router.Route{stubbed})
+		for _, c := range []struct {
+			what           string
+			byJwt          *session.ByJwt
+			refusesClients bool
+			reaches        bool
+		}{
+			{"the account's sign-in", network, false, true},
+			{"a device's client", device, false, true},
+			{"a child of that client", child, false, false},
+			{"the account's sign-in of an Embed network", network, true, true},
+			{"a client of an Embed network", device, true, false},
+		} {
+			reached, refusesClients = false, c.refusesClients
+			w := serveRouteAccess(routeRouter, route.Method(), routeAccessTestPath(route.Pattern()), "Bearer "+c.byJwt.Testing_Sign())
+			if reached != c.reaches {
+				t.Errorf("%s: %s: handler ran = %t, want %t (status %d)", routeAccessKey(route), c.what, reached, c.reaches, w.Code)
+			}
+			if !c.reaches && (w.Code != http.StatusForbidden || strings.TrimSpace(w.Body.String()) != router.ClientCredentialRefusedMessage) {
+				t.Errorf("%s: %s: status = %d body = %q, want 403 refused", routeAccessKey(route), c.what, w.Code, w.Body.String())
+			}
+		}
+		cancel()
+	}
+	if !slices.Equal(keys, []string{"GET /sidecar/availability"}) {
+		t.Errorf("own device routes = %v", keys)
+	}
+}
+
 // The spec (connect/api/bringyour.yml) documents the gate's 403 on exactly the
 // gated routes, with the shared response of the route's class:
 // ClientJwtRefused on the network-only routes, EmbedClientJwtRefused on the
-// app admin and own client payout routes, and SidecarProofRefused on the routes
+// app admin, own client payout and own device routes, and SidecarProofRefused on the routes
 // where a sidecar's token proves its key (§7.4). A route that changes class
-// fails here until its documented 403 changes with it. Each shared response
+// fails here until its documented 403 changes with it. A route with refusals of
+// its own beside the gate's (POST /compute/paygo) describes them in place, the
+// gate's plain text as in the shared response. Each shared response
 // carries its gate's message, SidecarTokenRefused too, which every route off a
 // sidecar's allowlist answers and the spec's description names.
 func TestSpecDocumentsTheClientTokenRefusal(t *testing.T) {
@@ -512,7 +576,7 @@ func TestSpecDocumentsTheClientTokenRefusal(t *testing.T) {
 		switch access {
 		case routeAccessNetwork:
 			want = clientJwtRefused
-		case routeAccessAppAdmin, routeAccessOwnClientPayout:
+		case routeAccessAppAdmin, routeAccessOwnClientPayout, routeAccessOwnDevice:
 			want = embedClientJwtRefused
 		}
 		if strictExpProofRoutes[routeAccessKey(route)] {
@@ -525,7 +589,11 @@ func TestSpecDocumentsTheClientTokenRefusal(t *testing.T) {
 			}
 			continue
 		}
-		ref, _ := asMap(asMap(operation["responses"])["403"])["$ref"].(string)
+		ref := documentedClientTokenRefusal(operation, sharedResponses, want)
+		// a route a client token may call may refuse an agent key
+		if want == "" && ref == "#/components/responses/AgentKeyRefused" {
+			continue
+		}
 		if ref != want {
 			t.Errorf("%s (access %d): the spec's 403 is %q, want %q", routeAccessKey(route), access, ref, want)
 		}
@@ -535,6 +603,65 @@ func TestSpecDocumentsTheClientTokenRefusal(t *testing.T) {
 	}
 	if documentedCount == 0 {
 		t.Fatal("no gated route documents the refusal")
+	}
+}
+
+// The shared response that an operation's 403 is, "" for none: the one it names, or, where it describes its 403 in
+// place, want's, when its plain text body is want's word for word. A route that is not gated, want "", may describe a
+// refusal of its handler's own in the gate's words, as POST /pay/gift/gamma-cancel does.
+func documentedClientTokenRefusal(operation map[string]any, sharedResponses map[string]any, want string) string {
+	refusal := asMap(asMap(operation["responses"])["403"])
+	if ref, _ := refusal["$ref"].(string); ref != "" {
+		return ref
+	}
+	if want == "" {
+		return ""
+	}
+	plain := asMap(asMap(refusal["content"])["text/plain"])
+	shared := asMap(asMap(asMap(sharedResponses[want[strings.LastIndex(want, "/")+1:]])["content"])["text/plain"])
+	if 0 < len(plain) && reflect.DeepEqual(plain, shared) {
+		return want
+	}
+	return ""
+}
+
+// A route passes TestSpecDocumentsTheClientTokenRefusal by naming the shared response or by its plain text word for
+// word, and by nothing less.
+func TestDocumentedClientTokenRefusal(t *testing.T) {
+	const gate = "#/components/responses/ClientJwtRefused"
+	sharedResponses := asMap(asMap(loadSpec(t).root["components"])["responses"])
+	plain := func(example string) map[string]any {
+		return map[string]any{"schema": map[string]any{"type": "string"}, "example": example}
+	}
+	inPlace := func(content map[string]any) map[string]any {
+		return map[string]any{"description": "synthetic", "content": content}
+	}
+	coded := map[string]any{"schema": map[string]any{"type": "object"}}
+	for _, test := range []struct {
+		name    string
+		refusal map[string]any
+		want    string
+		ref     string
+	}{
+		{"names the shared response", map[string]any{"$ref": gate}, gate, gate},
+		{"the gate's text in place", inPlace(map[string]any{"text/plain": plain(router.ClientCredentialRefusedMessage)}), gate, gate},
+		{"the gate's text beside a coded refusal", inPlace(map[string]any{"text/plain": plain(router.ClientCredentialRefusedMessage), "application/json": coded}), gate, gate},
+		{"no 403", nil, gate, ""},
+		{"a 403 that says nothing of the gate", inPlace(map[string]any{"application/json": coded}), gate, ""},
+		{"a description alone", map[string]any{"description": router.ClientCredentialRefusedMessage}, gate, ""},
+		{"the text differs by a word", inPlace(map[string]any{"text/plain": plain(strings.Replace(router.ClientCredentialRefusedMessage, "cannot", "may not", 1))}), gate, ""},
+		{"another gate's text", inPlace(map[string]any{"text/plain": plain(router.StrictExpProofRefusedMessage)}), gate, ""},
+		{"another shared response", map[string]any{"$ref": "#/components/responses/SidecarProofRefused"}, gate, "#/components/responses/SidecarProofRefused"},
+		{"not gated, and names the gate's response", map[string]any{"$ref": gate}, "", gate},
+		{"not gated, its handler refusing in the gate's words", inPlace(map[string]any{"text/plain": plain(router.ClientCredentialRefusedMessage)}), "", ""},
+	} {
+		operation := map[string]any{"responses": map[string]any{}}
+		if test.refusal != nil {
+			operation["responses"] = map[string]any{"403": test.refusal}
+		}
+		if ref := documentedClientTokenRefusal(operation, sharedResponses, test.want); ref != test.ref {
+			t.Errorf("%s: read as %q, want %q", test.name, ref, test.ref)
+		}
 	}
 }
 

@@ -81,10 +81,33 @@ type NetworkCreateSourceLimitSettings struct {
 	// The fixed window an autonomous system's admitted sign-ups are counted
 	// in, for the histogram. Under a millisecond: not counted.
 	AsnWindow time.Duration
+
+	// A known extender carries many people's sign-ups from one address
+	// (server.ExtenderLimitFanOut). Its limits, in place of the above:
+
+	// Sign-ups its address bucket may make per NetworkCreateDailyWindow, in
+	// place of NetworkCreateDailyLimit. At most that leaves extenders at the
+	// ordinary limits.
+	ExtenderAddressLimit int
+	// Admitted sign-ups the known extenders in one source network may make
+	// together in one short window and in one long one, counted apart from the
+	// network's others. Both are derived, as ExtenderAddressLimit is:
+	// server.ExtenderLimitFanOut times NetworkCreateDailyLimit, 100. So one
+	// extender may use all of its own limit, within an hour too, and many in
+	// one network make no more than one does. Non-positive disables.
+	ExtenderShortLimit int
+	ExtenderLongLimit  int
+	// Admitted sign-ups past NetworkCreateDailyLimit that the known extenders
+	// of one owner may make together in one long window, wherever they are;
+	// past it each is held to NetworkCreateDailyLimit. Ten whole extenders'
+	// limits, 1,000: on 2026-12-22 one owner had extenders in more than a
+	// thousand source networks. Non-positive allows none.
+	ExtenderOwnerLimit int
 }
 
 // The production budgets. Each call returns a new instance.
 func DefaultNetworkCreateSourceLimitSettings() *NetworkCreateSourceLimitSettings {
+	extenderLimit := server.ExtenderLimitFanOut() * NetworkCreateDailyLimit
 	return &NetworkCreateSourceLimitSettings{
 		Ipv4PrefixLength: 24,
 		Ipv6PrefixLength: 48,
@@ -93,6 +116,11 @@ func DefaultNetworkCreateSourceLimitSettings() *NetworkCreateSourceLimitSettings
 		LongWindow:       24 * time.Hour,
 		LongLimit:        50,
 		AsnWindow:        time.Hour,
+
+		ExtenderAddressLimit: extenderLimit,
+		ExtenderShortLimit:   extenderLimit,
+		ExtenderLongLimit:    extenderLimit,
+		ExtenderOwnerLimit:   10 * extenderLimit,
 	}
 }
 
@@ -172,7 +200,16 @@ func networkCreateSourceNetworkKeys(
 	now time.Time,
 	settings *NetworkCreateSourceLimitSettings,
 ) (shortKey string, shortEnd time.Time, longKey string, longEnd time.Time) {
-	tag := networkCreateSourceNetworkTag(addr, settings)
+	return networkCreateSourceKeys(networkCreateSourceNetworkTag(addr, settings), now, settings)
+}
+
+// The counters of a hash tag for the windows `now` falls in, and the windows'
+// ends.
+func networkCreateSourceKeys(
+	tag string,
+	now time.Time,
+	settings *NetworkCreateSourceLimitSettings,
+) (shortKey string, shortEnd time.Time, longKey string, longEnd time.Time) {
 	shortIndex, shortEnd := networkCreateSourceWindow(now, settings.ShortWindow)
 	longIndex, longEnd := networkCreateSourceWindow(now, settings.LongWindow)
 	shortKey = fmt.Sprintf("{%s}w%d_%d", tag, settings.ShortWindow.Milliseconds(), shortIndex)
@@ -204,8 +241,20 @@ func checkNetworkCreateSourceLimit(
 		returnErr = fmt.Errorf("no source address")
 		return
 	}
-	addr = addr.Unmap()
-	shortKey, shortEnd, longKey, longEnd := networkCreateSourceNetworkKeys(addr, now, settings)
+	return checkNetworkCreateBudget(ctx, networkCreateSourceNetworkTag(addr.Unmap(), settings), now, settings, settings.ShortLimit, settings.LongLimit)
+}
+
+// Checks one sign-up at `now` against the two budgets of a hash tag, and counts
+// it when both admit it. A limit of 0 or less never refuses.
+func checkNetworkCreateBudget(
+	ctx context.Context,
+	tag string,
+	now time.Time,
+	settings *NetworkCreateSourceLimitSettings,
+	shortLimit int,
+	longLimit int,
+) (decision networkCreateSourceDecision, returnErr error) {
+	shortKey, shortEnd, longKey, longEnd := networkCreateSourceKeys(tag, now, settings)
 
 	var values []int64
 	server.Redis(ctx, func(r server.RedisClient) {
@@ -213,8 +262,8 @@ func checkNetworkCreateSourceLimit(
 			ctx,
 			r,
 			[]string{shortKey, longKey},
-			settings.ShortLimit,
-			settings.LongLimit,
+			shortLimit,
+			longLimit,
 			// each counter expires at the end of its window (owner,
 			// 2026-12-10: a counter keeps the hash in its name no longer than
 			// its window); it was kept a whole window past its last sign-up

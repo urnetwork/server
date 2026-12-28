@@ -304,6 +304,10 @@ func (self *salesLedgerTx) QueryRow(ctx context.Context, sql string, args ...any
 			return &salesLedgerRow{values: []any{networkId}}
 		}
 	}
+	if strings.Contains(sql, "INSERT INTO pending_task") {
+		// task.ScheduleTaskInTx: whether the task is new
+		return &salesLedgerRow{values: []any{true}}
+	}
 	return &salesLedgerRow{err: pgx.ErrNoRows}
 }
 

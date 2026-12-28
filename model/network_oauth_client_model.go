@@ -238,7 +238,7 @@ func (self *networkOauthClients) checkCaller(clientSession *session.ClientSessio
 	return allowTeamOffTier(clientSession.Ctx, byJwt.NetworkId, tierErr)
 }
 
-// Runs a route's work in one transaction as an Owner or Admin: the caller's role first, so a refused caller writes
+// Runs a route's work in one transaction as a member who holds the keys permission: what the caller may do first, so a refused caller writes
 // nothing; then an admin token's use, a replay answering the first use's stored result into replayed; then work,
 // whose answer the token's use stores as stored gives it, nil storing it as it is.
 func (self *networkOauthClients) inTx(clientSession *session.ClientSession, now time.Time, replayed any, work func(tx server.PgTx) any, stored func(answer any) any) (answer any, err error) {
@@ -248,7 +248,7 @@ func (self *networkOauthClients) inTx(clientSession *session.ClientSession, now 
 	server.Tx(ctx, func(tx server.PgTx) {
 		answer, err = nil, nil
 		caller := GetNetworkMemberOfUserInTx(ctx, tx, byJwt.NetworkId, byJwt.UserId)
-		if caller == nil || caller.Pending || !caller.Role.Permits(RolePermissionKeys) {
+		if caller == nil || caller.Pending || !caller.Access().Permits(RolePermissionKeys) {
 			err = fmt.Errorf("%d %s", http.StatusForbidden, networkOauthClientRefusedMessage)
 			return
 		}

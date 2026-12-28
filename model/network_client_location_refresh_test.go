@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -249,6 +251,62 @@ func TestClientLocationRefreshPagesMatchAtomicPublication(t *testing.T) {
 		}
 		if testingClientLocationConnected(ctx, t, missingId) || testingClientLocationConnected(ctx, t, orphanId) {
 			t.Fatal("missing fallback or orphan was advertised connected")
+		}
+	})
+}
+
+// Counts a pass's location upserts and collects its statements that change the
+// system catalog.
+type clientLocationRefreshStatements struct {
+	stateLock         sync.Mutex
+	upsertCount       int
+	catalogStatements []string
+}
+
+func (self *clientLocationRefreshStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if ctx.Value(self) == true {
+		self.add(data.SQL)
+	}
+	return ctx
+}
+
+func (self *clientLocationRefreshStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {
+}
+
+func (self *clientLocationRefreshStatements) add(sql string) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if strings.Contains(sql, "INSERT INTO network_client_location_reliability") {
+		self.upsertCount++
+	}
+	switch command, _, _ := strings.Cut(strings.TrimSpace(sql), " "); strings.ToUpper(command) {
+	case "CREATE", "ALTER", "DROP", "ANALYZE", "TRUNCATE":
+		self.catalogStatements = append(self.catalogStatements, strings.Join(strings.Fields(sql), " "))
+	}
+}
+
+// A pass commits one transaction per page, one after the other. A page that
+// created temporary tables made every open session process the catalog changes,
+// so each pass cost CPU in every open session.
+func TestClientLocationRefreshPagesLeaveTheCatalogAlone(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		f := newClientLocationRefreshFixture(t, clientLocationRefreshPageSize+1)
+		statements := &clientLocationRefreshStatements{}
+		scope, err := server.NewTestPgQueryScope(f.ctx, statements)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := scope.Close(); err != nil {
+				t.Error(err)
+			}
+		}()
+		UpdateClientLocationReliabilities(context.WithValue(f.ctx, statements, true), f.now.Add(-time.Hour), f.now)
+		if statements.upsertCount != 2 {
+			t.Fatalf("the pass wrote %d pages, want 2", statements.upsertCount)
+		}
+		if len(statements.catalogStatements) != 0 {
+			t.Fatalf("%d statements changed the catalog, the first: %.100s", len(statements.catalogStatements), statements.catalogStatements[0])
 		}
 	})
 }

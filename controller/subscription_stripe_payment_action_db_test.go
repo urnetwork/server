@@ -126,6 +126,44 @@ func TestStripePaymentFailedAtAttemptZeroWaitingOnTheBankAsksToConfirm(t *testin
 	})
 }
 
+// A compute plan that was moved over from Pro keeps the checkout session that
+// names its network. Its renewal's failure is compute's to tell: a failure
+// recorded with Pro's stays, since compute takes the event of the paid invoice,
+// and the account would read as past due with everything paid. Neither the
+// events nor the hourly pass over past-due subscriptions records one.
+func TestStripeComputePlanMovedFromProIsNeverPastDueWithPro(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		env := newStripePaymentFailedTestEnv(t)
+		const email = "moved-from-pro@synthetic.example"
+		const subscriptionId, invoiceId = "sub_synthetic_moved", "in_synthetic_moved"
+		networkId, clientSession := newStripePaymentFailedTestNetwork(t, ctx, "movedfrompro", email)
+		setStripeRenewalAwaitingTheBank(env, networkId, subscriptionId, invoiceId, "requires_action")
+		env.stateLock.Lock()
+		env.subscriptions[subscriptionId]["metadata"] = map[string]any{
+			ComputeStripeMetadataCompute: computeStripeMetadataVersion, computeStripeMetadataRenewal: computeStripeRenewTier,
+			computeStripeMetadataTierFrom: computeStripeFromPro, computeStripeMetadataNetwork: networkId.String(),
+		}
+		env.sessionsBySubscription[subscriptionId] = []map[string]any{{
+			"id": "cs_synthetic_moved", "object": "checkout.session", "client_reference_id": networkId.String(), "subscription": subscriptionId,
+		}}
+		env.stateLock.Unlock()
+
+		sender := newOutboxTestSender()
+		deliverStripeInvoiceTestEvent(t, clientSession, "invoice.payment_action_required", invoiceId)
+		deliverStripeInvoiceTestEvent(t, clientSession, "invoice.payment_failed", invoiceId)
+		if _, err := StripeDunningReport(ctx, true); err != nil {
+			t.Fatal(err)
+		}
+		if notices := deliverStripePaymentFailedTestNotices(ctx, sender, email); len(notices) != 0 {
+			t.Fatalf("%d notices of Pro's for a compute plan", len(notices))
+		}
+		if pastDue := paymentPastDueForNetwork(ctx, networkId, server.NowUtc(), stripeDunningSettingsFunc()); pastDue != nil {
+			t.Fatalf("a compute plan is past due with Pro: %+v", pastDue)
+		}
+	})
+}
+
 // A confirmation reminder still unsent when the subscription ends is
 // withdrawn with the failure: the reuse of the dunning's withdrawal. The
 // reminder was owed first (the ledger row says so), so the empty delivery is

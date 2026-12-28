@@ -17,6 +17,7 @@ nightly stack - sidecare2e TestE2eCaseCloseFindsEachPlantedFault TestE2eCaseClos
 nightly stack - sidecare2e TestE2eCaseCloseFindsWhatLeaksOverARelay tags=sidecar_testhooks
 nightly stack - sidecare2e TestE2eCaseDeviceSleepsWakesAndMoves TestE2eCasePersonDecidesOnTheirPhone TestE2eCasePersonAnswersAtATerminal tags=sidecar_testhooks
 nightly stack - sidecare2e TestE2eCaseClockRunsTheDevices TestE2eCaseClockSendsTheGraceNoticesOnTheirDays
+nightly stack - sidecare2e TestE2eCaseClockTellsThePlansEndOnItsDays tags=sidecar_testhooks
 
 # Package coverage for the API, controllers, worker, and block hosts.
 nightly stack - controller TestTlsCertsInstallFollowsSidecarYmlAndTheConfigMount TestSidecarSyncVersionsAndCore TestComputePlayReportAndNotificationCreditOnce
@@ -70,6 +71,11 @@ full stack - sidecare2e TestWorldBurstSeedOverride TestWorldTierIndexerFixture T
 # Not scheduled: TestUserPay2AgentProcess, for it is the agent that TestE2eUserPay2 starts as a process of its own.
 # Not scheduled: TestLogin, for it is a line of the repository that TestE2eUserDue27 makes, and no test.
 # Not scheduled: TestLogout, for it is a line of the repository that TestE2eUserDue27 makes, and no test.
+full stack - sidecare2e TestBw6FiledTellsADoneFromWhatComesOnItsOwnTime TestUserBot3TalkerAnswersEachMessageOnce TestUserFindOwnPassIsToldFromASearch tags=sidecar_testhooks
+# What the programs of the sdk's one-app journeys (cgo/alone) are built with is what their server signs with.
+full stack - sidecare2e TestAloneHomeOfACaller TestAloneWorldAuthorityIsThePages TestAloneWorldCloudReleaseIsTheAppsRelease TestAloneWorldPolicyIsTheAppsPolicy TestAloneWorldRootIsTheAppsRoot tags=sidecar_testhooks
+# Not scheduled: TestAloneWorld, for it is the server that the sdk's one-app journeys (cgo/alone) start for themselves.
+# Not scheduled: TestAloneReleasePolicy, for it writes the policy that the journeys' programs are built with, and checks nothing.
 full stack - sidecare2e TestUserVariantIngressBoundsItsLog TestUserVariantIngressCutsADeviceWhileItSends TestUserVariantIngressCutsAnswers TestUserVariantIngressCutsOnceTheTransferBegan TestUserVariantIngressFaultsCountWhereTheyActed TestUserVariantIngressForgetsAPlatformSocketThatEnded TestUserVariantIngressHoldsACallNobodyAnswers TestUserVariantIngressNamesTheDeviceOfEachCall TestUserVariantIngressRefusesAnotherOrigin TestUserVariantIngressTakesOneDeviceOffline TestUserVariantPathNamesNoId tags=sidecar_testhooks
 full stack - sidecare2e TestStore5NativeSeedRefusesAnEmptyOrMismatchedSignedHistory TestStore5NativeSeedRefusesOtherAvailabilityAndProcessErrors TestStore5NativeSeedRespectsCancelledCaseContext TestStore5NativeSeedWaitsForOnlyTheObservedKeyAvailability tags=sidecar_testhooks
 full stack - sidecare2e TestDueClockKeepsWallAndMonotonicTogether TestUserDay3MxPrivacyScope TestUserLife2TlsFleetPrivacyScope TestUserStoreWriteGateDistinctWriters tags=sidecar_testhooks
@@ -103,6 +109,24 @@ full stack - sidecare2e TestE2eTierIndexerPath TestE2eTier12 tags=sidecar_testho
 full stack - sidecare2e TestE2eEvsFileModeAcknowledgedWritesAcrossWriterRestart TestE2eEvsFileModeCheckpointAfterReaderRemoval TestE2eEvsFileModeHintLatency tags=sidecar_testhooks
 full stack - sidecare2e TestE2eEvsDiskFullKeepsAcknowledgedWrites TestLocalBlobStoreCapKeepsCommittedFiles tags=sidecar_testhooks
 full stack - sidecare2e TestE2eFileEraseAndItsHolders TestE2eFileEraseAtATerminal tags=sidecar_testhooks
+full stack - sidecare2e TestE2eMailCategoryLooksLikeOrdinaryMail TestE2eIndexerEnclaveTellsAnotherMember
+full stack - sidecare2e TestE2eIndexerEnclaveReceivesAColleaguesFirstMail TestE2eHome8LogStays TestE2eTool1TermsOpenPaidSearch tags=sidecar_testhooks
+
+# The real programs in the hands of a person, and a real mail server beside them.
+# Not scheduled: TestE2eMailUnderRealProofsToAServerOnTls12WithDataAlone, for no campaign gives it a built smtpproofcheck (UR_E2E_PROOF_CHECK).
+# Not scheduled: TestE2eMailUnderRealProofsToAServerOnTls13WithChunking, for no campaign gives it a built smtpproofcheck (UR_E2E_PROOF_CHECK).
+# Not scheduled: TestE2eUserPhoneMailsTheInternet, for no campaign gives it a built smtpproofcheck (UR_E2E_PROOF_CHECK).
+# Not scheduled: TestE2eUserBounce1, for BOUNCE-1 has no row in user-tests.tsv yet. bounce1-private.sh runs it beside a real Postfix.
+# Not scheduled: TestE2eUserTerminalDevicePage, for no campaign gives it the site's page walk and its node (UR_E2E_DEVICE_PAGE_WALK, UR_E2E_DEVICE_PAGE_NODE).
+# Not scheduled: TestE2eUserTerminalInviteEndsWithItsInviter, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
+# Not scheduled: TestE2eUserTerminalInviteLetsAPersonIn, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
+# Not scheduled: TestE2eUserTerminalMailInsideTheNetworkOnCommunity, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
+# Not scheduled: TestE2eUserTerminalMailInsideTheNetworkOnPro, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
+# Not scheduled: TestE2eUserTerminalMailWithTheInternetAndANameOnCommunity, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
+# Not scheduled: TestE2eUserTerminalMailWithTheInternetOnCommunity, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
+# Not scheduled: TestE2eUserTerminalMailWithTheInternetOnPro, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
+# Not scheduled: TestE2eUserTerminalRepositoriesOnCommunity, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
+# Not scheduled: TestE2eUserTerminalRepositoriesOnPro, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
 
 # The release kit: installing, updating and removing ur by every method.
 full stack - sidecare2e TestE2eReleaseKitInstallsAndUpdatesByEveryMethod TestE2eReleaseKitRefusesABrokenRelease TestE2eReleaseKitSurvivesACutUpdate TestE2eReleaseKitChangesItsKeys TestE2eReleaseKitReplaysExpiresAndSendsWithoutEnd TestE2eReleaseKitServesARegistryToNpm TestE2eReleaseKitFindsAHomesHarnesses TestE2eReleaseKitUninstallsWhatItInstalled
@@ -445,7 +469,7 @@ user stack hosted sidecare2e TestE2eUserMail5 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserMail5 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStore3 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStore3Drops tags=sidecar_native_s5
-user stack island sidecare2e TestE2eUserStore3FormatOff tags=sidecar_native_s5
+user stack island sidecare2e TestE2eUserStore3LargeFileAtHome tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStore3Page tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStore3LfsPrune tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserStore3LfsPrune tags=sidecar_native_s5
@@ -1279,21 +1303,6 @@ full stack - sidecare2e TestE2eHimp13ShipsNothingOfHarness2 tags=sidecar_testhoo
 user stack default sidecare2e TestE2eUserHimp14
 user stack default sidecare2e TestE2eUserHimp14Budget
 user stack default sidecare2e TestE2eUserHimp14Shell
-# Not scheduled: TestE2eUserGplan1, for no production type implements the session link of a managed Google plan (DESIGN-COMPUTE.md 46.7 to 46.9).
-# Not scheduled: TestE2eUserGplan2, for no production type implements the session link of a managed Google plan (DESIGN-COMPUTE.md 46.7 to 46.9).
-# Not scheduled: TestE2eUserGplan3, for no production type implements the session link of a managed Google plan (DESIGN-COMPUTE.md 46.7 to 46.9).
-# Not scheduled: TestE2eUserGplan4, for no production type implements the session link of a managed Google plan (DESIGN-COMPUTE.md 46.7 to 46.9).
-# Not scheduled: TestE2eUserGplan5, for no production type implements the session link of a managed Google plan (DESIGN-COMPUTE.md 46.7 to 46.9).
-# Not scheduled: TestE2eUserGplan6, for no production type implements the session link of a managed Google plan (DESIGN-COMPUTE.md 46.7 to 46.9).
-# Not scheduled: TestE2eUserGplan7, for no production type implements the session link of a managed Google plan (DESIGN-COMPUTE.md 46.7 to 46.9).
-# Not scheduled: TestE2eUserGplan8, for no production type implements the session link of a managed Google plan (DESIGN-COMPUTE.md 46.7 to 46.9).
-# Not scheduled: TestE2eUserGplan9, for no production type implements the session link of a managed Google plan (DESIGN-COMPUTE.md 46.7 to 46.9).
-# Not scheduled: TestE2eUserGplan10, for no production type implements the session link of a managed Google plan (DESIGN-COMPUTE.md 46.7 to 46.9).
-user stack default sidecare2e TestE2eUserGplan1Disclosure
-user stack default sidecare2e TestE2eUserGplan2Gateway
-user stack default sidecare2e TestE2eUserGplan7Egress
-user stack default sidecare2e TestE2eUserGplan8Program
-user stack default sidecare2e TestE2eUserGplan9Disclosure
 user stack default sidecare2e TestE2eUserOvr2 TestE2eUserOvr2Holds
 user stack default sidecare2e TestE2eUserOvr3 TestE2eUserOvr3Personal
 user stack default sidecare2e TestE2eUserOvr3Community tags=sidecar_native_s5

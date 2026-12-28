@@ -68,7 +68,8 @@ type HostedProxyReapCursor struct {
 
 // One page of hosted proxies past the cursor, each with its client and whether
 // the reap may delete that client now. A config whose client row is gone is
-// examined and skipped; the orphan sweep owns it.
+// examined and skipped; the orphan sweep owns it. The connection question is a
+// single-row read for the reason retiredHostedNetworkClientPageSql gives.
 const hostedProxyReapPageSql = `
 	SELECT
 		proxy_device_config.proxy_id,
@@ -76,12 +77,13 @@ const hostedProxyReapPageSql = `
 		COALESCE(
 			NOT network_client.active AND
 			COALESCE(network_client.deactivate_time, network_client.create_time) < $2 AND
-			NOT EXISTS (
-				SELECT 1 FROM network_client_connection
+			(
+				SELECT true FROM network_client_connection
 				WHERE
 					network_client_connection.client_id = network_client.client_id AND
 					network_client_connection.connected
-			),
+				LIMIT 1
+			) IS NOT TRUE,
 			false
 		)
 	FROM proxy_device_config

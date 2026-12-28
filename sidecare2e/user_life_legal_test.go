@@ -119,7 +119,7 @@ func TestE2eUserLife3(t *testing.T) {
 	closing := newLife3Close(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		// Community's rules as production has them, under which only a network on a compute plan or a Team is hosted
-		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 		closing.join(settings)
@@ -624,7 +624,7 @@ var userLife3DesignRowsKVs = map[string][]string{
 	"push_history":     {"evs-4", "evs-12", "evs-14"},
 	"drops":            {"evs-28"},
 	"request_log":      {"evs-7"},
-	"group_membership": {"gkm-4", "gkm-5", "gkm-7", "gkm-10"},
+	"group_membership": {"gkm-4", "gkm-7"},
 	"edge_connections": {"tls-3"},
 	"mail_connections": {"mx-2"},
 	"sends":            {"smtp-3"},

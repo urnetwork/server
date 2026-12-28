@@ -261,8 +261,8 @@ func TestE2eUserTier30(t *testing.T) {
 		t.Cleanup(server.Config.PushSimpleResource("crypto_pay.yml", []byte("crypto_pay:\n  assets:\n    usdc_solana:\n      enabled: true\n      network: mainnet\n")))
 		storage = newTierReserveWorld(t, &tierReserveArgs{
 			closing: closing, qualification: qualification, hours: 3,
-			format2: "  format2: {enabled: true, percent: 100, purge: observe, drop: observe}", gbByteCount: tierReserveGb,
-			yaml: []string{"  compute_credit_terms: 2026-01-01"},
+			gbByteCount: tierReserveGb,
+			yaml:        []string{"  compute_credit_terms: 2026-01-01"},
 		})
 		return storage.computeLedgerWorld
 	}, marketClock, func(ctx context.Context, market *computeLedgerStripeFixture) {
@@ -549,12 +549,11 @@ func TestE2eUserTier30(t *testing.T) {
 				drawn, storageAfter, monthAfter, storageLeft, monthLeft, hour.drawn-drawnBefore, charge)
 		}
 
-		// what the reserve cannot cover goes read-only, and is deleted no sooner than 30 days after the date
+		// what the reserve cannot cover goes read-only, and no day is named for it: the suspension alone deletes nothing
 		world.moveTo(world.clock.Now().Add(world.settings.GraceMaxAge))
 		world.runLedgerJob(ctx, work.ComputeJobSuspend, nil)
 		suspended := tierReserveAppBalance(t, phone.app)
-		if suspended.State != sidecar.ComputeAccountStateSuspended || suspended.StorageDeleteTime == nil ||
-			suspended.StorageDeleteTime.Before(samDate.Add(world.settings.StorageSuspendDeleteAfter)) {
+		if suspended.State != sidecar.ComputeAccountStateSuspended || suspended.StorageDeleteTime != nil {
 			t.Fatalf("Sam's store did not take the out-of-credit path: %+v, deleted %v", suspended, suspended.StorageDeleteTime)
 		}
 		// a suspended store is listed at what it holds, with a payment lifting it (§48.11)
@@ -571,7 +570,7 @@ func TestE2eUserTier30(t *testing.T) {
 			t.Fatalf("Sam's store still takes uploads (%v):\n%s", err, printed)
 		}
 		world.download("Sam's laptop", terminal, "download", map[string][]byte{filmPath: film})
-		closing.tierAppSays("Sam's phone", "the balance", phone.app.Compute().Balance, fmt.Sprintf(`"state":%q`, sidecar.ComputeAccountStateSuspended), `"storage_delete_time":`)
+		closing.tierAppSays("Sam's phone", "the balance", phone.app.Compute().Balance, fmt.Sprintf(`"state":%q`, sidecar.ComputeAccountStateSuspended))
 		// what each network's devices wrote of their own config
 		ownConfig := map[string]int64{sidecar.QuotaMeterEvs: 1}
 		closing.expect(

@@ -257,7 +257,7 @@ func runExchangeQueueRefusal(t *testing.T, op ExchangeOp, kind exchangeQueueRefu
 			f.settings.ExchangeWriteBatchByteCount != 256*1024 ||
 			f.settings.WriteTimeout != 15*time.Second ||
 			f.settings.ExchangeReadTimeout != 30*time.Second ||
-			f.settings.ExchangePingTimeout != 10*time.Second ||
+			f.settings.ExchangePingTimeout != 14*time.Second ||
 			!f.settings.ForwardEnforceActiveContracts {
 			t.Fatal("fixture changed production queues, batching, timeout or authorization")
 		}
@@ -409,7 +409,7 @@ func (self *exchangeQueueRefusalFixture) configure() {
 		// from the transport's receive queue, as the edge's socket writer does,
 		// and hands it to the client's route unbuffered. The client's sends
 		// reach the transport through deliverOutgoing, never toResident.
-		toClient := make(chan []byte)
+		toClient := newMessageQueue(0)
 		f.workers.Add(1)
 		go func() {
 			defer f.workers.Done()
@@ -418,9 +418,7 @@ func (self *exchangeQueueRefusalFixture) configure() {
 				if result != messageQueueReceived {
 					return
 				}
-				select {
-				case toClient <- message:
-				case <-f.ctx.Done():
+				if toClient.sendWait(message, f.ctx.Done(), nil, nil) != messageQueueSent {
 					clientconnect.MessagePoolReturn(message)
 					return
 				}

@@ -191,8 +191,8 @@ func (self *localTransportPumpFixture) attach() *localTransportTestLink {
 		self.exchange.localTransport,
 		self.resident,
 		self.header,
-		func() (chan []byte, chan []byte, func(), error) {
-			return testLink.routeSend, testLink.routeReceive, func() {
+		func() (pooledMessageQueue, pooledMessageQueue, func(), error) {
+			return pooledMessageChannel(testLink.routeSend), pooledMessageChannel(testLink.routeReceive), func() {
 				testLink.closeTransport.Add(1)
 				if routeRemoval := self.routeRemoval; routeRemoval != nil {
 					routeRemoval()
@@ -399,6 +399,14 @@ func TestLocalTransportPumpsKeepFrameOrderAndBatches(t *testing.T) {
 	}
 	batchLock.Unlock()
 
+	f.transport.Cancel()
+	if reason := <-testLink.done; reason != localTransportDetachTransportDone {
+		t.Errorf("detach reason = %d, want transport_done", reason)
+	}
+	testLink.done <- localTransportDetachTransportDone
+	// a pump counts a batch once it has handed it over, so the last one may
+	// still be uncounted when its frames arrive. The link has joined both pumps
+	// by now.
 	sent := snapshotLocalTransportIO("sent", "data")
 	received := snapshotLocalTransportIO("received", "data")
 	if sent.frames-sentBefore.frames != 2*messageCount || received.frames-receivedBefore.frames != 2*messageCount {
@@ -407,12 +415,6 @@ func TestLocalTransportPumpsKeepFrameOrderAndBatches(t *testing.T) {
 	if sent.bytes-sentBefore.bytes != float64(wantBytes) || received.bytes-receivedBefore.bytes != float64(wantBytes) {
 		t.Errorf("local bytes sent %v received %v, want %d each", sent.bytes-sentBefore.bytes, received.bytes-receivedBefore.bytes, wantBytes)
 	}
-
-	f.transport.Cancel()
-	if reason := <-testLink.done; reason != localTransportDetachTransportDone {
-		t.Errorf("detach reason = %d, want transport_done", reason)
-	}
-	testLink.done <- localTransportDetachTransportDone
 	requireResidentPoolOwnersReturned(t, witnesses, "delivered local transport frames")
 	if testLink.closeTransport.Load() != 1 {
 		t.Errorf("route removal ran %d times, want once", testLink.closeTransport.Load())
@@ -1346,9 +1348,10 @@ func TestLocalTransportKillSwitchRateZeroKeepsLiveLinks(t *testing.T) {
 	})
 }
 
-// The connect service ships the ceiling on and the switch dark; every other
-// exchange keeps the ceiling off.
-func TestLocalTransportShipsDark(t *testing.T) {
+// The connect service delivers transports in process on every block with no
+// control: the ceiling and the default are both on, and the control's off is
+// the way back. Every other exchange keeps the ceiling off.
+func TestLocalTransportShipsOn(t *testing.T) {
 	defaults := DefaultExchangeSettings()
 	if defaults.EnableLocalTransport {
 		t.Error("the default exchange settings allow local transport")
@@ -1357,16 +1360,16 @@ func TestLocalTransportShipsDark(t *testing.T) {
 	if !runSettings.EnableLocalTransport {
 		t.Error("the connect service does not allow local transport")
 	}
-	if runSettings.LocalTransportDefault != model.ConnectLocalTransportOff {
-		t.Errorf("the connect service's default = %q, want off", runSettings.LocalTransportDefault)
+	if runSettings.LocalTransportDefault != model.ConnectLocalTransportAll {
+		t.Errorf("the connect service's default = %q, want all", runSettings.LocalTransportDefault)
 	}
 	control := model.NarrowConnectMoveControl(nil, model.ConnectMoveControlCeiling{
 		EnableLocalTransport:  runSettings.EnableLocalTransport,
 		LocalTransportDefault: runSettings.LocalTransportDefault,
 	})
 	for _, block := range []string{"beta", "g1", "g2", "g3", "g4"} {
-		if control.LocalTransportAllows(block) {
-			t.Errorf("block %s attaches with no control", block)
+		if !control.LocalTransportAllows(block) {
+			t.Errorf("block %s does not attach with no control", block)
 		}
 	}
 	if runSettings.LocalTransportDisableDetachRate != 500 || runSettings.LocalTransportControlRefreshInterval != 10*time.Second {
@@ -1725,8 +1728,8 @@ func TestLocalTransportDetachRemovesRoutesBeforeTheDrain(t *testing.T) {
 			}
 		}()
 		synctest.Wait()
-		if writtenCount.Load() != blockedIndex || len(link.routeSend) != 1 || len(otherSend) != 1 {
-			t.Fatalf("written=%d routes %d and %d, want %d written over two full routes", writtenCount.Load(), len(link.routeSend), len(otherSend), blockedIndex)
+		if writtenCount.Load() != blockedIndex || link.routeSend.len() != 1 || otherSend.len() != 1 {
+			t.Fatalf("written=%d routes %d and %d, want %d written over two full routes", writtenCount.Load(), link.routeSend.len(), otherSend.len(), blockedIndex)
 		}
 
 		transport.Cancel()
@@ -1734,18 +1737,21 @@ func TestLocalTransportDetachRemovesRoutesBeforeTheDrain(t *testing.T) {
 			t.Fatalf("detach reason = %d, want transport_done", reason)
 		}
 		// the remaining route frees one slot: the blocked frame must take it
-		clientconnect.MessagePoolReturn(<-otherSend)
+		if frame, result := otherSend.tryReceive(); result == messageQueueReceived {
+			clientconnect.MessagePoolReturn(frame)
+		} else {
+			t.Fatal("the remaining route held no frame")
+		}
 		synctest.Wait()
-		select {
-		case frame := <-otherSend:
+		if frame, result := otherSend.tryReceive(); result == messageQueueReceived {
 			if index := localTransportTestMessageIndex(frame); index != blockedIndex {
 				t.Errorf("the remaining route carried %d, want the blocked frame %d", index, blockedIndex)
 			}
 			clientconnect.MessagePoolReturn(frame)
-		default:
+		} else {
 			t.Error("the frame a resident writer had blocked on the detaching route was dropped with it")
 		}
-		if left := len(link.routeSend); left != 0 {
+		if left := link.routeSend.len(); left != 0 {
 			t.Errorf("the detached route kept %d frames", left)
 		}
 
@@ -1753,9 +1759,9 @@ func TestLocalTransportDetachRemovesRoutesBeforeTheDrain(t *testing.T) {
 		<-writerDone
 		resident.client.RouteManager().CloseMultiRouteWriter(writer)
 		closeOther()
-		returnReadyPooledMessages(otherSend)
-		returnReadyPooledMessages(otherReceive)
-		returnReadyPooledMessages(link.routeSend)
+		returnQueuedPooledMessages(otherSend)
+		returnQueuedPooledMessages(otherReceive)
+		returnQueuedPooledMessages(link.routeSend)
 		if err := resident.CloseAndWait(context.Background()); err != nil {
 			t.Error(err)
 		}

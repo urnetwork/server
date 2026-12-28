@@ -144,8 +144,6 @@ type directComputeExtension struct {
 	catalog func(*protocol.InferCatalogModel)
 	// Gives the catalog's further models. The world's stores are open, and its policy is signed.
 	models func(context.Context, *directComputeWorld) []*protocol.InferCatalogModel
-	// Gives the catalog's sections beside its models, as the hourly job adds them.
-	sections func() []*protocol.InferCatalogSection
 	// The broker's adapters in place of the registered ones.
 	adapters func(*computetest.FakeInferenceProvider) (map[computeservice.ComputeProviderId]computeservice.ComputeProviderConstructor, error)
 	// Edits each enrolled device's settings before it starts. laptop then edits those of a network's first device alone.
@@ -311,15 +309,11 @@ func (self *directComputeWorld) publishCatalog(ctx context.Context) {
 	if self.extension.models != nil {
 		catalogModels = append(catalogModels, self.extension.models(ctx, self)...)
 	}
-	sections := []*protocol.InferCatalogSection{}
-	if self.extension.sections != nil {
-		sections = self.extension.sections()
-	}
 	now := self.clock.Now()
 	store := computeservice.NewComputeCatalogStore(db, self.settings.Broker)
 	err = store.Publish(ctx, &computeservice.ComputeCatalogVersion{
 		Version: 1, PublishedTime: now, ExposureTime: now,
-		Answer:    &protocol.InferCatalogAnswer{Version: 1, PublishedMs: now.UnixMilli(), Models: catalogModels, Sections: sections},
+		Answer:    &protocol.InferCatalogAnswer{Version: 1, PublishedMs: now.UnixMilli(), Models: catalogModels},
 		Exposures: exposures,
 	})
 	if err != nil {
@@ -604,8 +598,8 @@ func (self *directComputeWorld) addCallers(ctx context.Context, name string, cou
 // Lets a case begin with an empty ledger and fund the enrolled network later.
 func (self *directComputeWorld) addCallersWithFunding(ctx context.Context, name string, count int, initialNanoUsd int64) []*directComputeCaller {
 	self.t.Helper()
-	// The fixture hosts the config log and member vault. Establish that
-	// storage entitlement before enrollment, independently of compute funding.
+	// The fixture's member vault is paid by Pro, bought before enrollment and
+	// independently of compute funding. Our servers hold its log (T3Network.HoldLog).
 	account, err := self.T3().AddNetwork(ctx, name)
 	if err != nil {
 		self.t.Fatal(err)
@@ -763,8 +757,13 @@ func (self *directFixtureSigner) Hotkey(provider computeservice.ComputeProviderI
 	return &computeservice.ComputeHotkey{Ss58: key.Hotkey(), PublicKey: key.PublicKey(), Scheme: key.Scheme()}, nil
 }
 
+// The fixture sets no limits.
+func (self *directFixtureSigner) Permit(ctx context.Context, _ computeservice.ComputeProviderId, _ computeservice.ComputeHotkeySpend) error {
+	return ctx.Err()
+}
+
 // Signs what the stock broker and adapter send, tracking call signatures.
-func (self *directFixtureSigner) SignBtauth(ctx context.Context, provider computeservice.ComputeProviderId, message []byte) ([]byte, error) {
+func (self *directFixtureSigner) SignBtauth(ctx context.Context, provider computeservice.ComputeProviderId, message []byte, spend *computeservice.ComputeHotkeySpend) ([]byte, error) {
 	if _, err := self.Hotkey(provider); err != nil {
 		return nil, err
 	}

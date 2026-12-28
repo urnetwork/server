@@ -32,6 +32,10 @@ type ReusableNetworkProxySettings struct {
 	// The most of the network's newest active top-level clients the lookup
 	// examines. Non-positive finds nothing, so the caller always creates.
 	ScanLimit int
+	// only a proxy this agent key opened; nil finds any of the network's. An
+	// agent key's traffic leaves by its own proxies, where its locations hold
+	// it and its bytes are counted to it.
+	AgentKeyId *server.Id
 }
 
 func DefaultReusableNetworkProxySettings() *ReusableNetworkProxySettings {
@@ -86,11 +90,20 @@ func FindReusableNetworkProxy(
 					device.device_spec = $2
 				INNER JOIN proxy_device_config ON
 					proxy_device_config.client_id = recent_client.client_id
+				WHERE
+					$4::uuid IS NULL OR
+					EXISTS (
+						SELECT 1 FROM account_api_key_client
+						WHERE
+							account_api_key_client.client_id = recent_client.client_id AND
+							account_api_key_client.api_key_id = $4
+					)
 				ORDER BY recent_client.client_id DESC, proxy_device_config.proxy_id DESC
 			`,
 			networkId,
 			deviceSpec,
 			settings.ScanLimit,
+			settings.AgentKeyId,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {

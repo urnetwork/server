@@ -31,9 +31,50 @@ var (
 	proxyInvalidPerformanceProfilesStoredConfig = proxyInvalidPerformanceProfiles.WithLabelValues("stored_config")
 )
 
-// Registers the invalid profile counter with the default registry.
+// Hosted proxy profiles that ask for a minimum of providers reached over peer
+// to peer only (sdk WindowSizeSettings.WindowSizeMinP2pOnly above 0): whether
+// the setting is still in use. A total only, with nothing of the caller.
+var proxyP2pOnlyMinimumProfiles = prometheus.NewCounterVec(prometheus.CounterOpts{
+	Namespace: "urnetwork",
+	Subsystem: "proxy",
+	Name:      "p2p_only_minimum_profiles_total",
+	Help:      "Initial performance profiles of hosted proxy devices that ask for a minimum of providers reached over peer to peer only, by where they were seen: a proxy created on auth-client, or a stored profile a proxy process opened a device with (once each time it opens one)",
+}, []string{"source"})
+
+var (
+	proxyP2pOnlyMinimumProfilesCreated = proxyP2pOnlyMinimumProfiles.WithLabelValues("created")
+	proxyP2pOnlyMinimumProfilesOpened  = proxyP2pOnlyMinimumProfiles.WithLabelValues("opened")
+)
+
+// Registers the profile counters with the default registry.
 func init() {
 	prometheus.MustRegister(proxyInvalidPerformanceProfiles)
+	prometheus.MustRegister(proxyP2pOnlyMinimumProfiles)
+}
+
+// Whether the initial performance profile asks for a minimum of providers
+// reached over peer to peer only. Auto ignores the window size, and counts:
+// the caller asked.
+func (self *ProxyDeviceState) asksP2pOnlyMinimum() bool {
+	if self == nil || self.PerformanceProfile == nil || self.PerformanceProfile.WindowSize == nil {
+		return false
+	}
+	return 0 < self.PerformanceProfile.WindowSize.WindowSizeMinP2pOnly
+}
+
+// Counts a hosted proxy created with a peer to peer only minimum.
+func countProxyP2pOnlyMinimumCreated(initialDeviceState *ProxyDeviceState) {
+	if initialDeviceState.asksP2pOnlyMinimum() {
+		proxyP2pOnlyMinimumProfilesCreated.Inc()
+	}
+}
+
+// Counts a device a proxy process opens with a stored profile that has a peer
+// to peer only minimum.
+func CountProxyP2pOnlyMinimumOpened(initialDeviceState *ProxyDeviceState) {
+	if initialDeviceState.asksP2pOnlyMinimum() {
+		proxyP2pOnlyMinimumProfilesOpened.Inc()
+	}
 }
 
 // Connect's own validation of the profile as the sdk device converts it for its

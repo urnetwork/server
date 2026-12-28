@@ -23,23 +23,42 @@ type sidecarLimitsResult struct {
 	// The Team's paid seats, to a device of an Owner or an Admin that asks with team_seats before it signs a change of
 	// roles (model.TeamSeatRoomForClient, §20.9); left out for every other caller, and for a Team held to no number.
 	TeamSeats *model.TeamSeatRoom `json:"team_seats,omitempty"`
+	// Once the database was restored, since when it lacks what was written, in unix milliseconds; left out otherwise.
+	RestoredSinceMs int64 `json:"restored_since_ms,omitempty"`
 }
 
 // GET /sidecar/limits (DESIGN.md 20.7, 20.14): the caller's network's QuotaLimits, its
 // tier and every limit after its network_sidecar_limit rows, for local pre-checks, and
 // the reason for a grace where the caller's person may see the network's billing.
 // Client class on §7.4's strict_exp allowlist (api/route_authz.go). Reads no Postgres
-// once the tier and the row snapshot are warm (R-QUOTA-5), but for a network in a lapse
-// that a failed payment began, whose caller's role it reads, and for team_seats=true,
-// which counts the Team's seats as they stand.
+// once the tier and the row snapshot are warm (R-QUOTA-5), but for where the network is
+// billed, one row by its key, for a network in a lapse that a failed payment began, whose
+// caller's role it reads, for team_seats=true, which counts the Team's seats as they
+// stand, and for a network whose log is with us: whether a device moved it here, and if
+// so whether its files are taken. With them how many devices the network may have
+// connected and has (NetworkDeviceLimits), one Redis read, and when its first days with
+// their lower limits end (NetworkFirstDaysLimits), one row by its key.
+// After a plan's end, what becomes of the network's files (NetworkPlanEndLimits), read by
+// its key too, so that a payment, a move home and the deletion show at the next request.
+// Whether its storage can go home (NetworkStorageHomeLimits), as fresh.
+// And, once the database was restored, since when it lacks what was written
+// (DatabaseRestoredSinceMs), from sidecar.yml.
 func GetSidecarLimits(w http.ResponseWriter, r *http.Request) {
 	impl := func(clientSession *session.ClientSession) (*sidecarLimitsResult, error) {
 		networkId := clientSession.ByJwt.NetworkId
-		limits, storedByteTime := model.NetworkQuotaLimitsCounted(clientSession.Ctx, networkId)
+		counted, storedByteTime := model.NetworkQuotaLimitsCounted(clientSession.Ctx, networkId)
+		graceReason := model.NetworkGraceReasonForClient(clientSession.Ctx, networkId, counted.GraceKind, clientSession.ByJwt.ClientId)
+		limits := model.NetworkStorageLimits(clientSession.Ctx, networkId, counted)
+		limits = model.NetworkDeviceLimits(clientSession.Ctx, networkId, model.NetworkBilledLimits(clientSession.Ctx, networkId, limits))
+		limits = model.NetworkFirstDaysLimits(clientSession.Ctx, networkId, limits)
+		limits = model.NetworkPlanEndLimits(clientSession.Ctx, networkId, limits)
+		limits = model.NetworkStorageHomeLimits(clientSession.Ctx, networkId, limits)
 		result := &sidecarLimitsResult{
-			QuotaLimits:    limits,
+			QuotaLimits:    model.NetworkLogMoveLimits(limits),
 			StoredByteTime: storedByteTime,
-			GraceReason:    model.NetworkGraceReasonForClient(clientSession.Ctx, networkId, limits.GraceKind, clientSession.ByJwt.ClientId),
+			GraceReason:    graceReason,
+
+			RestoredSinceMs: model.DatabaseRestoredSinceMs(),
 		}
 		if r.URL.Query().Get("team_seats") == "true" {
 			result.TeamSeats = model.TeamSeatRoomForClient(clientSession.Ctx, networkId, clientSession.ByJwt.ClientId)

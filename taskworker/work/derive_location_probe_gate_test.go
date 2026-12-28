@@ -18,7 +18,9 @@ import (
 // On the synthetic graph the "country" provider's genesis is Middle, in ga,
 // and its pings place it at Northgate, in cm. A fresh probe observing ga
 // refuses the crossing; one observing cm lets it through, since the derived
-// place then agrees with where the traffic exits. Pure.
+// place then agrees with where the traffic exits; and without a probe the
+// lookup's country, ga, refuses it, as the listing would
+// (TestPlanDerivationRefusesAnUnprobedCrossingOfTheLookupCountry). Pure.
 func TestPlanDerivationRefusesACrossingAgainstAFreshProbe(t *testing.T) {
 	settings := deriveTestSettings()
 	settings.LambdaRegion = 0
@@ -28,14 +30,14 @@ func TestPlanDerivationRefusesACrossingAgainstAFreshProbe(t *testing.T) {
 		probeCountryCode string
 		published        bool
 	}{
-		{probeCountryCode: "", published: true},
+		{probeCountryCode: "", published: false},
 		{probeCountryCode: "ga", published: false},
 		{probeCountryCode: "cm", published: true},
 	} {
 		graph := newDeriveTestGraph(t, settings)
 		nodeId := deriveNodeId(model.DerivedLocationNodeKindProvider, graph.providers["country"])
 		graph.geneses[nodeId].probeCountryCode = test.probeCountryCode
-		inputs := graph.inputs(8)
+		inputs := graph.inputs(deriveTestGraphSamples)
 		plan := planDerivation(inputs, graph.geneses, map[string]*model.DerivedLocation{}, graph.places, settings)
 
 		publication := derivePublicationFor(plan, nodeId)
@@ -43,15 +45,24 @@ func TestPlanDerivationRefusesACrossingAgainstAFreshProbe(t *testing.T) {
 		summary := plan.summary(inputs)
 		if test.published {
 			connect.AssertEqual(t, summary.RefusedProbeCountry, 0)
+			connect.AssertEqual(t, summary.RefusedLookupCountry, 0)
 			connect.AssertEqual(t, publication.mapping.place.City, "Northgate")
 			continue
 		}
-		connect.AssertEqual(t, summary.RefusedProbeCountry, 1)
-		connect.AssertEqual(t, len(plan.probeCountryRefusals), 1)
-		refusal := plan.probeCountryRefusals[0]
+		probed := test.probeCountryCode != ""
+		if probed {
+			connect.AssertEqual(t, summary.RefusedProbeCountry, 1)
+			connect.AssertEqual(t, summary.RefusedLookupCountry, 0)
+		} else {
+			connect.AssertEqual(t, summary.RefusedProbeCountry, 0)
+			connect.AssertEqual(t, summary.RefusedLookupCountry, 1)
+		}
+		connect.AssertEqual(t, len(plan.countryRefusals), 1)
+		refusal := plan.countryRefusals[0]
 		connect.AssertEqual(t, refusal.nodeId, nodeId)
 		connect.AssertEqual(t, refusal.place.CountryCode, "cm")
-		connect.AssertEqual(t, refusal.probeCountryCode, "ga")
+		connect.AssertEqual(t, refusal.listingCountryCode, "ga")
+		connect.AssertEqual(t, refusal.probed, probed)
 
 		// the provider that crossed only a region is not touched
 		regionNodeId := deriveNodeId(model.DerivedLocationNodeKindProvider, graph.providers["region"])
@@ -79,7 +90,7 @@ func TestDeriveLocationsRefusesACrossingAgainstAFreshProbe(t *testing.T) {
 		graph := newDeriveTestGraph(t, settings)
 		graph.places = places
 		now := server.NowUtc()
-		seedDeriveTestGraph(t, ctx, graph, 8, now)
+		seedDeriveTestGraph(t, ctx, graph, deriveTestGraphSamples, now)
 
 		// the probe's location row is not one the job can read, so the
 		// genesis stays the connection's lookup, and only the probe's country

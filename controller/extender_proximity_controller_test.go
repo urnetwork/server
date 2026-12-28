@@ -29,6 +29,8 @@ import (
 // same answer the record's continent tag gives (SignExtenderRecord).
 func TestExtenderHintPlacesTheCallerAddress(t *testing.T) {
 	requireGeoLite2Database(t)
+	// a portable fixture places loopback
+	server.UseNoIpOverridesForTest(t)
 
 	ctx := context.Background()
 

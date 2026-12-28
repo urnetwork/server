@@ -63,6 +63,9 @@ type AddressLookupSettings struct {
 	IpLimit        int
 	Ipv4PrefixBits int
 	Ipv6PrefixBits int
+	// How many times IpLimit a known extender's address is allowed, in the
+	// history its sign-in attempts spend (signInExtenderBudget).
+	ExtenderFanOut int
 }
 
 // Returns the production budgets, a new instance on every call.
@@ -75,6 +78,7 @@ func DefaultAddressLookupSettings() *AddressLookupSettings {
 		IpLimit:         attemptSettings.lookupLimit,
 		Ipv4PrefixBits:  attemptSettings.lookupIpv4PrefixBits,
 		Ipv6PrefixBits:  attemptSettings.lookupIpv6PrefixBits,
+		ExtenderFanOut:  server.ExtenderLimitFanOut(),
 	}
 }
 
@@ -151,9 +155,10 @@ func spendAddressLookup(
 		return maxAccountAddressLookupsError(settings.AccountLookback)
 	}
 
-	_, allowed, err = server.CheckIpRateLimitLookup(
+	_, allowed, err = checkAuthAddressLookup(
 		clientSession.Ctx,
 		rateLimitClient,
+		signInExtenderBudget(settings.ExtenderFanOut),
 		identity,
 		now,
 		server.IpRateLimitLookupSettings{

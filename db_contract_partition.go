@@ -69,10 +69,6 @@ const contractCutoverAbandonMargin = 6 * time.Hour
 // The swap refuses to start this close to the cutover day.
 const contractCutoverFinalizeMargin = 10 * time.Minute
 
-// Outcomes whose provider usage the archive keeps, the predicate of
-// ProviderUsageArchiveCaptureFunctionBodySql.
-const contractCreditOutcomesSql = `('settled','dispute_resolved_to_source','dispute_resolved_to_destination')`
-
 var contractPartitionNamePattern = regexp.MustCompile(`^(transfer_contract|transfer_escrow|contract_close|transfer_escrow_sweep|contract_close_report|contract_extender)_(p([0-9]{8})|legacy)$`)
 
 // 00:00 UTC of t's day, the lower bound of the partition that holds the ids

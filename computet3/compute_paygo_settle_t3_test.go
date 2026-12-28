@@ -150,7 +150,7 @@ func TestComputePaygoPaymentAfterAWriteOffIsCreditedOnce(t *testing.T) {
 func TestSelfServeRefundOfAPaygoBlockFollowsItsInvoice(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
-		computeT3RefundsRegister()
+		registerComputeT3Refunds()
 		n, setup, meter := testPaygoNetworkOf(t3, false)
 		block := n.settings.PaygoBlockNanoUsd
 		refund := func(lotId server.Id) *controller.ComputeRefundLotAnswer {
@@ -197,7 +197,7 @@ func TestSelfServeRefundOfAPaygoBlockFollowsItsInvoice(t *testing.T) {
 func TestClosureEndsPayAsYouGoAndItsUnspentBlock(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
-		computeT3RefundsRegister()
+		registerComputeT3Refunds()
 		computeT3PaygoRegister()
 		open := func(team bool) (*computeT3Renewing, *model.ComputePaygoBilling, *testPaygoMeter) {
 			t.Helper()

@@ -137,7 +137,7 @@ func TestMigrationCensusOverABoundForManyRunsIsNoPass(t *testing.T) {
 	const blindRuns = 30
 	head := server.RegisteredMigrationCount()
 	catalogRows := syntheticMigrationCatalogRows(head)
-	drifted := syntheticMigrationMissingArtifactRow(t, head, "transfer_escrow_balance_contract")
+	drifted := syntheticMigrationMissingArtifactRow(t, head, "account_payment_contract_retention_pending")
 	restored := syntheticMigrationArtifactRow(head)
 	var run atomic.Int32
 	source := &syntheticSource{postgresFn: func(query string) ([]Row, error) {
@@ -245,7 +245,7 @@ func migrationCensusBoundsRead(t testing.TB, bounds migrationCensusBoundsSetting
 		}
 		observation := &migrationCensusObservation{settings: DefaultMigrationCensusSettings()}
 		start := time.Now()
-		rows, err := migrationCensusFixtureInTx(ctx, tx, query, observation, func() error { return nil })
+		rows, err := migrationCensusFixtureInTx(ctx, tx, query, observation, nil, func() error { return nil })
 		if err != nil {
 			t.Fatalf("read the census in parts: %v", err)
 		}

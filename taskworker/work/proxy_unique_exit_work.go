@@ -19,8 +19,9 @@ import (
 //     provider after the grace), and sets the unique-exit gauges. One run
 //     walks them all, in seconds;
 //   - the held lane (model.RetryHeldProxyExits) walks the held exits. It
-//     retries held auto proxies once their wait is over, each retry a
-//     replacement search, and releases removed proxies' held exits.
+//     gives held auto proxies their exit back once its provider is back,
+//     retries the others once their wait is over, each retry a replacement
+//     search, and releases removed proxies' held exits.
 //
 // Until 2026-12-04 one task did both, and the held proxies' searches made a
 // pass 31 to 41 minutes long on Main: an exit that failed waited that long to
@@ -148,13 +149,14 @@ func RetryHeldProxyExits(
 	clientSession *session.ClientSession,
 ) (*RetryHeldProxyExitsResult, error) {
 	held := model.RetryHeldProxyExits(clientSession.Ctx, server.NowUtc(), model.GetUniqueExitSettings(), retryHeldProxyExits.Cursor)
-	if 0 < held.ReplacedCount+held.HeldCount+held.ParkedCount+held.UnparkedCount+held.ReleasedCount || held.Next != nil {
+	if 0 < held.ReplacedCount+held.ReturnedCount+held.HeldCount+held.ParkedCount+held.UnparkedCount+held.ReleasedCount || held.Next != nil {
 		glog.Infof(
-			"[upe]held: walked=%d resumed=%t more=%t replaced=%d held=%d waiting=%d parked=%d parked_idle=%d unparked=%d released=%d\n",
+			"[upe]held: walked=%d resumed=%t more=%t replaced=%d returned=%d held=%d waiting=%d parked=%d parked_idle=%d unparked=%d released=%d\n",
 			held.WalkedCount,
 			retryHeldProxyExits.Cursor != nil,
 			held.Next != nil,
 			held.ReplacedCount,
+			held.ReturnedCount,
 			held.HeldCount,
 			held.HeldWaitingCount,
 			held.ParkedCount,

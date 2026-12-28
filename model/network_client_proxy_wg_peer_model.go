@@ -606,7 +606,7 @@ func newProxyWgConfig(
 }
 
 // The comment lines every WireGuard config starts with, as the proxy repo's
-// OpenVpnProfileText starts each OpenVPN profile. The proxy's end of the tunnel
+// openVpnProfileText starts each OpenVPN profile. The proxy's end of the tunnel
 // runs inside the operator, so the tunnel has no sealed session, and the file
 // says so wherever it is kept or shared (owner, 2026-12-14).
 const proxyWgConfigHeader = "# URnetwork WireGuard config\n" +
@@ -852,7 +852,11 @@ func CreateProxyWgConfig(
 	if !NetworkFeatureAllowed(ctx, networkId, FeatureWireguardProxy) {
 		return proxyWgConfigRefusal(proxyWgConfigResultNotAllowed, &ProxyWgConfigError{
 			UpgradeRequired: true,
-			Message:         "WireGuard is part of UR Pro.",
+			Message: planRefusalMessage(
+				clientSession,
+				"WireGuard is part of UR Pro.",
+				"The network's plan doesn't include WireGuard. A person can add a plan at "+agentPlanUrl+".",
+			),
 		}), nil
 	}
 	if GetProxyWgSecretMode() == ProxyWgSecretModeOff {

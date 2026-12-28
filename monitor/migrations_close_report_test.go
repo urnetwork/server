@@ -48,6 +48,6 @@ func TestMigrationsCloseReportCatalog(t *testing.T) {
 				t.Fatal("restored catalog still reports schema drift")
 			}
 		}
-		checkMigrationForeignKeyEnabledCatalog(t, ctx, "contract_close_report", "transfer_contract", "logical contract close report receipts@v764")
+		checkMigrationForeignKeyEnabledCatalog(t, ctx, nil, "contract_close_report", "transfer_contract", "logical contract close report receipts@v764")
 	})
 }

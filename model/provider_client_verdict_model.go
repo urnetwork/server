@@ -414,41 +414,18 @@ func (self *SubmitProviderClientVerdictArgs) UnmarshalJSON(b []byte) error {
 type SubmitProviderClientVerdictResult struct {
 }
 
-// SubmitProviderClientVerdict records one client-reported blackhole verdict and,
-// if the report completes a quorum, brings the provider's next egress probe
-// forward.
-//
-// # The reporter is the session
-//
-// reporter_network_id comes from the authenticated jwt. This is the security
-// property the whole aggregation rests on: the quorum counts distinct networks,
-// networks cost account creation (NetworkCreateDailyLimit = 5 per day), and a
-// body-supplied reporter id would make the count free to fake.
-//
-// # Validation happens before any store
-//
-// Every rule below returns 400 without writing. A stored-then-flagged row is
-// not an option for a table whose only consumer is a count: a row that is in
-// the table is a row that counts.
-//
-// # A met quorum only reprioritises
-//
-// See ProviderClientVerdictQuorumMet for the full reasoning. Nothing here
-// touches filter sets, scores, PassesMinimums or find-providers2, and this adds
-// no new gate: if the prober confirms the provider is dead, the existing
-// probation machinery is what acts on it.
+// SubmitProviderClientVerdict checks one client-reported blackhole verdict and
+// accepts it. No app sends one yet, so nothing stores it until they do: a valid
+// report is answered 200, and every rule below answers 400, as they will then.
 func SubmitProviderClientVerdict(
 	verdict *SubmitProviderClientVerdictArgs,
 	clientSession *session.ClientSession,
 ) (*SubmitProviderClientVerdictResult, error) {
 	// the route is wrapped in RequireAuth, so a session without a jwt cannot
-	// reach here. Checked anyway: the reporter identity is the security
-	// property, and a nil ByJwt must fail closed rather than panic or, worse,
-	// write a zero reporter network that every other zero reporter dedups with.
+	// reach here. Checked anyway: a nil ByJwt must fail closed.
 	if clientSession == nil || clientSession.ByJwt == nil {
 		return nil, fmt.Errorf("%d Not authorized.", http.StatusUnauthorized)
 	}
-	reporterNetworkId := clientSession.ByJwt.NetworkId
 
 	if verdict.ExitClientId == (server.Id{}) {
 		return nil, fmt.Errorf("%d Missing exit_client_id.", http.StatusBadRequest)
@@ -469,32 +446,6 @@ func SubmitProviderClientVerdict(
 	}
 	if verdict.WindowSeconds < 0 {
 		return nil, fmt.Errorf("%d window_seconds must be non-negative.", http.StatusBadRequest)
-	}
-
-	// the server stamps the time, exactly as the operator ingest endpoints do.
-	// A client-supplied timestamp would be one more thing to validate and one
-	// more way for a skewed or hostile clock to place a verdict inside a window
-	// it does not belong to -- and the window is the decay rule.
-	now := server.NowUtc()
-
-	AddProviderClientVerdict(clientSession.Ctx, &ProviderClientVerdict{
-		ProviderClientId:  verdict.ExitClientId,
-		ReporterNetworkId: reporterNetworkId,
-		Reason:            verdict.Reason,
-		SendAckCount:      verdict.SendAckCount,
-		SendAckBytes:      verdict.SendAckBytes,
-		ReceiveAckCount:   verdict.ReceiveAckCount,
-		ReceiveAckBytes:   verdict.ReceiveAckBytes,
-		WindowSeconds:     verdict.WindowSeconds,
-		CreateTime:        now,
-	})
-
-	// read-time aggregation, evaluated on the submit that might have completed
-	// the quorum. No scheduler and no second cadence: the only moment the
-	// answer can change is a write.
-	inWindow := GetProviderClientVerdictsInWindow(clientSession.Ctx, verdict.ExitClientId, now)
-	if ProviderClientVerdictQuorumMet(inWindow, now) {
-		ReprioritiseProviderEgressProbe(clientSession.Ctx, verdict.ExitClientId, now)
 	}
 
 	return &SubmitProviderClientVerdictResult{}, nil

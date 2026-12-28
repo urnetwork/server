@@ -657,7 +657,8 @@ func pointsLeaderboardPositionColumn(sortBy string) (string, bool) {
 	return "", false
 }
 
-const pointsLeaderboardRowSelect = `
+// A name that is hidden while its case is looked at (DESIGN-NAMES.md section 4) stands as one its network doesn't show.
+var pointsLeaderboardRowSelect = `
 	SELECT
 		network_points_leaderboard.network_id,
 		network_points_leaderboard.total_nano_points,
@@ -673,7 +674,7 @@ const pointsLeaderboardRowSelect = `
 		network.network_name,
 		COALESCE(network.emoji_tag, ''),
 		network.leaderboard_public,
-		network.points_leaderboard_public,
+		(network.points_leaderboard_public` + networkNameShownSql() + `),
 		network.contains_profanity
 	FROM network_points_leaderboard
 	INNER JOIN network ON network.network_id = network_points_leaderboard.network_id
@@ -878,16 +879,22 @@ func GetNetworkPointsLeaderboardSettings(ctx context.Context, networkId server.I
 // SetNetworkPointsLeaderboardPublic is the points leaderboard opt-in.
 func SetNetworkPointsLeaderboardPublic(ctx context.Context, networkId server.Id, isPublic bool) {
 	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(
+		tag := server.RaisePgResult(tx.Exec(
 			ctx,
 			`
 				UPDATE network
 				SET points_leaderboard_public = $1
-				WHERE network_id = $2
+				WHERE network_id = $2 AND points_leaderboard_public <> $1
 			`,
 			isPublic,
 			networkId,
 		))
+		if tag.RowsAffected() == 1 {
+			recordAccountChangeInTx(ctx, tx, networkId, AccountChangeTrail{
+				Change: AccountChangePointsRankingVisibility,
+				New:    accountChangeSwitch(isPublic),
+			})
+		}
 	})
 }
 
@@ -898,16 +905,22 @@ func SetNetworkEmojiTag(ctx context.Context, networkId server.Id, emojiTag strin
 		if emojiTag != "" {
 			value = &emojiTag
 		}
-		server.RaisePgResult(tx.Exec(
+		tag := server.RaisePgResult(tx.Exec(
 			ctx,
 			`
 				UPDATE network
 				SET emoji_tag = $1
-				WHERE network_id = $2
+				WHERE network_id = $2 AND emoji_tag IS DISTINCT FROM $1
 			`,
 			value,
 			networkId,
 		))
+		if tag.RowsAffected() == 1 {
+			recordAccountChangeInTx(ctx, tx, networkId, AccountChangeTrail{
+				Change: AccountChangeEmojiTag,
+				New:    emojiTag,
+			})
+		}
 	})
 }
 

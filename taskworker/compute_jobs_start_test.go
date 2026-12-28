@@ -43,8 +43,10 @@ func (self testComputeStartDb) Tx(context.Context, func(operator.DbTx) error, ..
 	return errTestComputeStartNoStore
 }
 
-// The start installs each run and the client of the compute block's signing route until its context ends. Under
-// sidecar.yml's restore hold it starts no chain and no loop does anything, so nothing reaches a store by itself.
+// The start installs each run and the client of the compute block's signing route until its context ends, but for the
+// direct settlement's, which waits for a provider that is called directly to be open here, as none is
+// (TestTheDirectJobsWaitForAProvider). Under sidecar.yml's restore hold it starts no chain and no loop does anything, so
+// nothing reaches a store by itself.
 func TestStartComputeJobsInstallsEveryRun(t *testing.T) {
 	defer server.Testing_PushSidecarConfig("sidecar:\n  restore_hold: true\n")()
 	bearer := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
@@ -53,7 +55,7 @@ func TestStartComputeJobsInstallsEveryRun(t *testing.T) {
 	coretest.SetGlobalEnv(t, nil)
 	coretest.SetGlobalEnv(t, &testComputeStartEnv{Env: operator.GlobalEnv()})
 	names := []string{
-		work.ComputeJobProviderPrices, work.ComputeJobDirectSettle, work.ComputeJobEnclaveMeter,
+		work.ComputeJobProviderPrices, work.ComputeJobReconcile, work.ComputeJobEnclaveMeter,
 		work.ComputeJobSearchTickets, work.ComputeJobSearchPurge, work.ComputeJobSearchOutcomes,
 	}
 	requireInstalled := func(when string, want bool) {
@@ -62,6 +64,9 @@ func TestStartComputeJobsInstallsEveryRun(t *testing.T) {
 			if err := runTestComputeJob(t.Context(), name); errors.Is(err, work.ErrComputeJobDepsNotInstalled) == want {
 				t.Errorf("%s %s answers %v", when, name, err)
 			}
+		}
+		if err := runTestComputeJob(t.Context(), work.ComputeJobDirectSettle); !errors.Is(err, work.ErrComputeJobDepsNotInstalled) {
+			t.Errorf("%s the direct settlement, with no provider open, answers %v", when, err)
 		}
 		if _, ok := installedComputeHotkeySigner().(*computesign.Client); ok != want {
 			t.Errorf("%s the signer is %T", when, installedComputeHotkeySigner())

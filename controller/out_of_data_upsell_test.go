@@ -28,6 +28,7 @@ func TestOnboardingOfferIssueSurface(t *testing.T) {
 		{"account", model.OnboardingOfferSurfaceAccount},
 		{"out_of_data", model.OnboardingOfferSurfaceOutOfData},
 		{" out_of_data ", model.OnboardingOfferSurfaceOutOfData},
+		{"extension", model.OnboardingOfferSurfaceExtension},
 	} {
 		surface, ok := onboardingOfferIssueSurface(c.value)
 		connect.AssertEqual(t, true, ok)

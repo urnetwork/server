@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -49,7 +50,7 @@ func requireAccountMemberships(t testing.TB, clientSession *session.ClientSessio
 	}
 	for _, membership := range result.Networks {
 		expected, ok := wantById[membership.NetworkId]
-		if !ok || membership != expected {
+		if !ok || !reflect.DeepEqual(membership, expected) {
 			t.Fatalf("unexpected membership %+v", membership)
 		}
 		delete(wantById, membership.NetworkId)
@@ -66,7 +67,7 @@ func TestGetAccountNetworksListsOnlyThePersonsLiveMemberships(t *testing.T) {
 		personalId, userId, _, personal := testTeamPersonalNetwork(t, ctx, "account-networks")
 		t.Cleanup(personal.Cancel)
 		testingAddTierBalance(t, ctx, personalId, true, now.Add(-time.Hour), now.Add(time.Hour))
-		want := []AccountNetworkMembership{{NetworkId: personalId, NetworkName: personal.ByJwt.NetworkName, Role: NetworkMemberRoleOwner, Tier: NetworkTierPro}}
+		want := []AccountNetworkMembership{{NetworkId: personalId, NetworkName: personal.ByJwt.NetworkName, Role: NetworkMemberRoleOwner, Rights: []string{}, Tier: NetworkTierPro}}
 
 		var memberNetworkId server.Id
 		var freeNetworkId server.Id
@@ -87,7 +88,7 @@ func TestGetAccountNetworksListsOnlyThePersonsLiveMemberships(t *testing.T) {
 			case NetworkMemberRoleMember:
 				memberNetworkId = networkId
 			}
-			want = append(want, AccountNetworkMembership{NetworkId: networkId, NetworkName: "team-" + networkId.String(), Role: role, Tier: tier})
+			want = append(want, AccountNetworkMembership{NetworkId: networkId, NetworkName: "team-" + networkId.String(), Role: role, Rights: []string{}, Tier: tier})
 		}
 		otherId, otherUserId := server.NewId(), server.NewId()
 		Testing_CreateNetwork(ctx, otherId, "other-"+otherId.String(), otherUserId)
@@ -114,12 +115,33 @@ func TestGetAccountNetworksListsOnlyThePersonsLiveMemberships(t *testing.T) {
 			t.Fatal(err)
 		}
 		var wire map[string][]map[string]json.RawMessage
-		if err := json.Unmarshal(encoded, &wire); err != nil || len(wire) != 1 || len(wire["networks"]) != len(want) {
+		if err := json.Unmarshal(encoded, &wire); err != nil || len(wire) != 2 || len(wire["networks"]) != len(want) || len(wire["closed"]) != 2 {
 			t.Fatalf("unexpected membership wire envelope: %v", err)
 		}
 		for _, membership := range wire["networks"] {
-			if len(membership) != 4 || membership["network_id"] == nil || membership["network_name"] == nil || membership["role"] == nil || membership["tier"] == nil {
-				t.Fatal("the membership response did not carry exactly the four account fields")
+			if len(membership) != 5 || membership["network_id"] == nil || membership["network_name"] == nil || membership["role"] == nil ||
+				membership["rights"] == nil || membership["tier"] == nil {
+				t.Fatal("the membership response did not carry exactly the five account fields")
+			}
+		}
+		// the two teams that are closed to the person now are told apart from
+		// those, with the reason, and open nothing
+		wantClosed := map[server.Id]ClosedNetworkMembership{
+			otherTeamId:   {NetworkId: otherTeamId, NetworkName: "team-" + otherTeamId.String(), Role: NetworkMemberRoleMember, Reason: ClosedNetworkAwaitsAdmin},
+			expiredTeamId: {NetworkId: expiredTeamId, NetworkName: "team-" + expiredTeamId.String(), Role: NetworkMemberRoleAdmin, Reason: ClosedNetworkSignInDue},
+		}
+		for _, closed := range result.Closed {
+			if closed != wantClosed[closed.NetworkId] {
+				t.Fatalf("unexpected closed team %+v", closed)
+			}
+			delete(wantClosed, closed.NetworkId)
+			if signed, signIn, err := MintNetworkSignIn(ctx, userId, closed.NetworkId, "network_switch", false); signed != "" || signIn != nil && err == nil {
+				t.Fatalf("a closed team signs the person in: %v", err)
+			}
+		}
+		for _, closed := range wire["closed"] {
+			if len(closed) != 4 || closed["network_id"] == nil || closed["network_name"] == nil || closed["role"] == nil || closed["reason"] == nil {
+				t.Fatal("a closed team did not carry exactly its four fields")
 			}
 		}
 	})
@@ -136,7 +158,7 @@ func TestGetAccountNetworksKeepsConvertedNetworkWithItsFirstOwner(t *testing.T) 
 			t.Fatalf("mint the sign-in before conversion: %v", err)
 		}
 		original := testAccountMembershipSession(t, ctx, signed)
-		want := []AccountNetworkMembership{{NetworkId: networkId, NetworkName: personal.ByJwt.NetworkName, Role: NetworkMemberRoleOwner, Tier: NetworkTierFree}}
+		want := []AccountNetworkMembership{{NetworkId: networkId, NetworkName: personal.ByJwt.NetworkName, Role: NetworkMemberRoleOwner, Rights: []string{}, Tier: NetworkTierFree}}
 		requireAccountMemberships(t, original, want)
 
 		converted, err := CreateNetworkTeam(&CreateNetworkTeamArgs{}, original)

@@ -39,6 +39,9 @@ type networkTierEntitlement struct {
 	tier NetworkTier
 	// microseconds since the unix epoch, postgres clock (pro_model.go's ordering note)
 	version int64
+	// a Team's paid seats, which its pooled caps count; TeamSeatsFixed for one made before seats
+	// were sold, and nothing on any other tier
+	seatCount int64
 }
 
 // Whether tier is one this build knows.
@@ -63,25 +66,40 @@ func networkTierOfProEntitlement(entitlement proEntitlement) networkTierEntitlem
 	}
 }
 
-// The redis value of a tier, "<tier>:<version>".
+// The redis value of a tier, "<tier>:<version>", and for a Team "team/<paid seats>:<version>". A
+// build from before the seats doesn't know that value and reads the db, and this build reads a
+// Team's value without seats as a miss.
 func formatNetworkTierEntitlement(entitlement networkTierEntitlement) string {
-	return string(entitlement.tier) + ":" + strconv.FormatInt(entitlement.version, 10)
+	tier := string(entitlement.tier)
+	if entitlement.tier == NetworkTierTeam {
+		tier += "/" + strconv.FormatInt(entitlement.seatCount, 10)
+	}
+	return tier + ":" + strconv.FormatInt(entitlement.version, 10)
 }
 
 // The tier a redis value holds, ok false for a value in any other format or a tier
 // this build does not know.
 func parseNetworkTierEntitlement(value string) (entitlement networkTierEntitlement, ok bool) {
 	tier, versionString, found := strings.Cut(value, ":")
-	if !found || !isNetworkTier(NetworkTier(tier)) {
+	tier, seatCountString, hasSeatCount := strings.Cut(tier, "/")
+	if !found || !isNetworkTier(NetworkTier(tier)) || hasSeatCount != (NetworkTier(tier) == NetworkTierTeam) {
 		return networkTierEntitlement{}, false
+	}
+	seatCount := int64(0)
+	if hasSeatCount {
+		var err error
+		if seatCount, err = strconv.ParseInt(seatCountString, 10, 64); err != nil || seatCount < TeamSeatsFixed {
+			return networkTierEntitlement{}, false
+		}
 	}
 	version, err := strconv.ParseInt(versionString, 10, 64)
 	if err != nil {
 		return networkTierEntitlement{}, false
 	}
 	return networkTierEntitlement{
-		tier:    NetworkTier(tier),
-		version: version,
+		tier:      NetworkTier(tier),
+		version:   version,
+		seatCount: seatCount,
 	}, true
 }
 
@@ -145,17 +163,22 @@ var networkTierLocal = newNetworkTierLocalCache()
 // redis, loading from the db only on a miss of both. Safe on a hot path, as IsProNetwork
 // is. Never for a value baked into a token: that is NetworkTierOfFresh.
 func NetworkTierOf(ctx context.Context, networkId server.Id) NetworkTier {
+	return networkTierEntitlementOf(ctx, networkId).tier
+}
+
+// NetworkTierOf with the paid seats that a Team's pooled caps count.
+func networkTierEntitlementOf(ctx context.Context, networkId server.Id) networkTierEntitlement {
 	if entitlement, ok := networkTierLocal.get(networkId); ok {
-		return entitlement.tier
+		return entitlement
 	}
 	if entitlement, ok := getNetworkTierCached(ctx, networkId); ok {
 		networkTierLocal.set(networkId, entitlement)
-		return entitlement.tier
+		return entitlement
 	}
 	_, entitlement := loadNetworkTierInConn(nil, ctx, networkId)
 	observeProNetworkLoaded(networkId)
 	storeNetworkTier(ctx, networkId, entitlement)
-	return entitlement.tier
+	return entitlement
 }
 
 // NetworkTierOf for a caller holding a transaction, whose miss loads through tx rather
@@ -166,17 +189,36 @@ func NetworkTierOfInTx(ctx context.Context, tx server.PgTx, networkId server.Id)
 	return networkTierOfWithQuery(ctx, tx, networkId)
 }
 
-// NetworkTierOfInTx for any connection or transaction the caller holds.
+// NetworkTierOfInTx for any connection or transaction the caller holds. A miss reads the tier alone, never a Team's
+// seats: nobody gets them from here, and smtpedge's role, whose abuse gate asks for the tier, may not read them.
 func networkTierOfWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id) NetworkTier {
-	if entitlement, ok := networkTierLocal.get(networkId); ok {
+	if entitlement, ok := networkTierEntitlementCached(ctx, networkId); ok {
 		return entitlement.tier
 	}
-	if entitlement, ok := getNetworkTierCached(ctx, networkId); ok {
-		networkTierLocal.set(networkId, entitlement)
-		return entitlement.tier
+	if !server.SidecarMg6Linked() {
+		return networkTierOfProEntitlement(loadProNetworkWithConn(ctx, query, networkId)).tier
+	}
+	_, entitlement := loadNetworkTierOnlyAtWithConn(ctx, query, networkId, server.NowUtc())
+	return entitlement.tier
+}
+
+func networkTierEntitlementOfWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id) networkTierEntitlement {
+	if entitlement, ok := networkTierEntitlementCached(ctx, networkId); ok {
+		return entitlement
 	}
 	_, entitlement := loadNetworkTierWithConn(ctx, query, networkId)
-	return entitlement.tier
+	return entitlement
+}
+
+// The entitlement as either cache holds it, ok false on a miss in both.
+func networkTierEntitlementCached(ctx context.Context, networkId server.Id) (entitlement networkTierEntitlement, ok bool) {
+	if entitlement, ok = networkTierLocal.get(networkId); ok {
+		return entitlement, true
+	}
+	if entitlement, ok = getNetworkTierCached(ctx, networkId); ok {
+		networkTierLocal.set(networkId, entitlement)
+	}
+	return entitlement, ok
 }
 
 // Reads the current billing tier without consulting or updating either cache or network verification. Pass a
@@ -190,11 +232,16 @@ func ReadNetworkTier(ctx context.Context, networkId server.Id, query server.PgCa
 	return entitlement.tier
 }
 
-// Billing facts for a network credential without a membership. Only a personal
-// network whose log is its own devices' names a payer. A lapsed Team is both
-// Community and a Team.
+// Billing facts for a network credential without a membership. Community says
+// the network keeps its own storage, its log with it, as Community does, Pro
+// without a compute plan, and a compute plan whose log api has not adopted
+// (ReadNetworkKeepsOwnStorage; §11.13.1): only such a
+// personal network names a payer, since api holds no projection to name one. A
+// lapsed Team is both Community and a Team. Tier names the plan, whatever the
+// storage.
 type ComputeNetworkBilling struct {
 	Community bool
+	Tier      NetworkTier
 	Team      bool
 	// The network's log is its own devices', on Community and on Pro with no
 	// hosted plan alike (networkLogLocalOf), so no projection names a payer.
@@ -206,17 +253,14 @@ type ComputeNetworkBilling struct {
 // Team conversion replaces admin_user_id with a synthetic owner of record in
 // the transaction that adds network_team. It must never become a payer.
 func ReadComputeNetworkBilling(ctx context.Context, networkId server.Id) (billing ComputeNetworkBilling) {
-	if !GetNetworkLogLocalSettings().CommunityLocal {
-		return ComputeNetworkBilling{Team: NetworkIsTeam(ctx, networkId)}
-	}
 	server.Tx(ctx, func(tx server.PgTx) {
 		tier := ReadNetworkTier(ctx, networkId, tx)
 		billing = ComputeNetworkBilling{
-			Community: tier == NetworkTierFree,
+			Community: ReadNetworkKeepsOwnStorage(ctx, networkId, tx),
+			Tier:      tier,
 			Team:      GetNetworkTeamInTx(ctx, tx, networkId) != nil,
-			LogLocal:  networkLogLocalOf(tier, loadNetworkStorageHostingWithQuery(ctx, tx, networkId)),
 		}
-		if billing.LogLocal && !billing.Team {
+		if billing.Community && !billing.Team {
 			if ownerId, ok := GetNetworkAdminUserIdInTx(tx, ctx, networkId); ok {
 				billing.OwnerId = &ownerId
 			}
@@ -265,7 +309,22 @@ func loadNetworkTierWithConn(ctx context.Context, query server.PgCanQuery, netwo
 		entitlement = loadProNetworkWithConn(ctx, query, networkId)
 		return entitlement, networkTierOfProEntitlement(entitlement)
 	}
-	now := server.NowUtc()
+	return loadNetworkTierAtWithConn(ctx, query, networkId, server.NowUtc())
+}
+
+// loadNetworkTierWithConn at now, where MG6 is linked: for an answer that is all of one time, as a
+// Team's seats are.
+func loadNetworkTierAtWithConn(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time) (entitlement proEntitlement, tierEntitlement networkTierEntitlement) {
+	entitlement, tierEntitlement = loadNetworkTierOnlyAtWithConn(ctx, query, networkId, now)
+	if tierEntitlement.tier == NetworkTierTeam {
+		tierEntitlement.seatCount = paidTeamSeatCountWithQuery(ctx, query, networkId, now)
+	}
+	return
+}
+
+// loadNetworkTierAtWithConn without a Team's seats, whose count it leaves zero.
+func loadNetworkTierOnlyAtWithConn(ctx context.Context, query server.PgCanQuery, networkId server.Id, now time.Time) (entitlement proEntitlement, tierEntitlement networkTierEntitlement) {
+	now = now.UTC()
 	team := false
 	result, err := query.Query(
 		ctx,
@@ -338,7 +397,7 @@ func getNetworkTierCached(ctx context.Context, networkId server.Id) (entitlement
 const networkTierCacheSetScript = `
 local current = redis.call('GET', KEYS[1])
 if current then
-    local version = string.match(current, '^[a-z]+:(%d+)$')
+    local version = string.match(current, '^[a-z]+[/%-%d]*:(%d+)$')
     if version and (#version > #ARGV[2] or (#version == #ARGV[2] and version > ARGV[2])) then
         return current
     end

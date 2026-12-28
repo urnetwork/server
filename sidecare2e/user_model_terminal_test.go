@@ -1,6 +1,6 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// MODEL-2 through a native CLI and the actual model mirror, process client,
+// MODEL-2 through a native CLI and the actual model routes, process client,
 // daemon methods and recorders. The confined subprocess scripts its answers.
 package sidecare2e
 
@@ -478,12 +478,12 @@ func newUserModelTerminalMirror(ctx context.Context, t testing.TB, world *direct
 			ByteCount: int64(len(userModelTerminalBytes)), Sha256: hex.EncodeToString(digest[:])}},
 	})
 	// A second model as large in memory as the first. The device holds one.
-	second := seedUserModelFile(ctx, t, []byte(strings.Repeat("Second synthetic model bytes.\n", 512)))
+	second := mirror.files.seed(ctx, t, []byte(strings.Repeat("Second synthetic model bytes.\n", 512)))
 	other := *manifest.Models[0]
 	other.Model = userModelTerminalSecondPart
 	other.Files = []*sidecar.InferManifestModelFile{{
 		InferManifestFile: sidecar.InferManifestFile{
-			Name: userModelTerminalSecondPart + ".litertlm", Url: mirror.phoneApi + userLocalModelHubPath,
+			Name: userModelTerminalSecondPart + ".litertlm", Url: mirror.phoneApi + userLocalModelPublisherPath,
 			ByteCount: second.ByteCount(), Sha256: second.FileSha256(),
 		},
 		IndexSha256: second.IndexSha256(),

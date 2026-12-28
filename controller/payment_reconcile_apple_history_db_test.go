@@ -47,6 +47,9 @@ type appleHistoryTestEnv struct {
 	transactions map[string]map[string]any
 	current      map[string]map[string]any
 	infoReads    map[string]int
+	// transaction id -> the claims the renewal leg is told are its
+	// subscription's active transaction; nothing for any other
+	active map[string]map[string]any
 }
 
 func newAppleHistoryTestEnv(t testing.TB) *appleHistoryTestEnv {
@@ -57,6 +60,7 @@ func newAppleHistoryTestEnv(t testing.TB) *appleHistoryTestEnv {
 		transactions: map[string]map[string]any{},
 		current:      map[string]map[string]any{},
 		infoReads:    map[string]int{},
+		active:       map[string]map[string]any{},
 	}
 	mux := http.NewServeMux()
 	// Get Transaction Info: the transaction's state now
@@ -77,9 +81,19 @@ func newAppleHistoryTestEnv(t testing.TB) *appleHistoryTestEnv {
 		}
 		json.NewEncoder(w).Encode(map[string]any{"signedTransactionInfo": appleTestJws(t, claims)})
 	})
-	// the renewal leg: nothing to conclude about any subscription
+	// the renewal leg: nothing to conclude about a subscription that active
+	// does not name
 	mux.HandleFunc("GET /inApps/v1/subscriptions/{transactionId}", func(w http.ResponseWriter, r *http.Request) {
+		env.mutex.Lock()
+		claims, ok := env.active[r.PathValue("transactionId")]
+		env.mutex.Unlock()
 		w.Header().Set("Content-Type", "application/json")
+		if ok {
+			json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{
+				"lastTransactions": []map[string]any{{"status": 1, "signedTransactionInfo": appleTestJws(t, claims)}},
+			}}})
+			return
+		}
 		fmt.Fprint(w, `{"data":[]}`)
 	})
 	mux.HandleFunc("POST /inApps/v1/notifications/history", func(w http.ResponseWriter, r *http.Request) {
@@ -153,6 +167,14 @@ func (self *appleHistoryTestEnv) setCurrent(transactionId string, claims map[str
 	self.mutex.Lock()
 	defer self.mutex.Unlock()
 	self.current[transactionId] = claims
+}
+
+// Sets the active transaction the renewal leg is told of when it asks about
+// transactionId.
+func (self *appleHistoryTestEnv) setActive(transactionId string, claims map[string]any) {
+	self.mutex.Lock()
+	defer self.mutex.Unlock()
+	self.active[transactionId] = claims
 }
 
 // How many times Get Transaction Info was read for the transaction.

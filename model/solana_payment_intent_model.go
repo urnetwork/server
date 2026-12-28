@@ -1549,7 +1549,8 @@ type solanaUnlinkRow struct {
 
 // UnlinkSolanaPaymentIntents is the unlink job's pass over the old endpoints'
 // payments, every paid intent still linked to its network, by its credit's
-// time (the renewal's start for a plan, the balance's for a data pack):
+// time (renewalCreditTimeSql for a plan, which can start long after it; the
+// balance's start for a data pack):
 //   - one with a refund secret (its client showed the refund code), once the
 //     payment is final, a minute after its credit (CryptoPaymentFinality;
 //     owner decision 31, 2026-12-11): until then a payment that leaves the
@@ -1572,7 +1573,7 @@ func UnlinkSolanaPaymentIntents(ctx context.Context, cutoff time.Time, limit int
 				SELECT intent.payment_reference, intent.network_id, intent.tx_signature, intent.refund_secret
 				FROM solana_payment_intent intent
 				LEFT JOIN LATERAL (
-					SELECT min(renewal.start_time) AS start_time
+					SELECT min(`+renewalCreditTimeSql("renewal")+`) AS credit_time
 					FROM subscription_renewal renewal
 					WHERE renewal.network_id = intent.network_id
 					  AND renewal.market = $3
@@ -1591,10 +1592,10 @@ func UnlinkSolanaPaymentIntents(ctx context.Context, cutoff time.Time, limit int
 					WHERE invoice.solana_reference = intent.payment_reference
 				  )
 				  AND (
-					(intent.refund_secret IS NOT NULL AND COALESCE(credit.start_time, pack.start_time, intent.created_at) < $4)
-					OR COALESCE(credit.start_time, intent.created_at) < $1
+					(intent.refund_secret IS NOT NULL AND COALESCE(credit.credit_time, pack.start_time, intent.created_at) < $4)
+					OR COALESCE(credit.credit_time, intent.created_at) < $1
 				  )
-				ORDER BY COALESCE(credit.start_time, intent.created_at), intent.payment_reference
+				ORDER BY COALESCE(credit.credit_time, intent.created_at), intent.payment_reference
 				LIMIT $2
 				FOR UPDATE OF intent SKIP LOCKED
 			`,

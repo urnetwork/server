@@ -229,7 +229,7 @@ func subscriptionMetricsPeriodPlanSql(period string) string {
 // sell the trial only with the yearly plan. payment_time is when a payment
 // was taken: the Stripe invoice's credit (else its period's start), Play's
 // period start (the purchase's previous expiry), the App Store purchase, the
-// crypto credit, gamma's credit (a gamma renewal's term can start later).
+// crypto credit, gamma's credit (either's term can start later).
 // placeholder marks a payment whose ledger revenue is a placeholder: every
 // Play credit, and an App Store sale in another currency.
 func subscriptionMetricsRevenueRowsSql(gateParam int) string {
@@ -415,7 +415,7 @@ func subscriptionMetricsRevenueRowsSql(gateParam int) string {
                ELSE 'paid'
            END,
            ` + subscriptionMetricsPeriodPlanSql("sw.billed_end_time - sw.start_time") + `,
-           COALESCE(sw.intent_credited_at, sw.start_time),
+           COALESCE(sw.intent_credited_at, ` + renewalCreditTimeSql("sw") + `),
            sw.net_revenue_nano_cents::float8 / 1e9::float8,
            false,
            NULL::timestamp,

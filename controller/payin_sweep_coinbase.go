@@ -9,6 +9,7 @@ package controller
 //
 //	GET  /api/v3/brokerage/market/products/<id>              public: increments and minimum
 //	GET  /api/v3/brokerage/market/product_book?product_id=   public: best bid and ask
+//	GET  /api/v3/brokerage/key_permissions                   what the key may do
 //	GET  /api/v3/brokerage/accounts                          available balances
 //	GET  /api/v3/brokerage/orders/historical/<order_id>      one order
 //	GET  /api/v3/brokerage/orders/historical/batch           orders since a time, to find a client order id
@@ -72,6 +73,9 @@ type payinCoinbaseHttpError struct {
 	Kind   string
 	Status int
 	Reason string
+	// the answer, its message included, says that the order's client order id is
+	// taken (payinCoinbaseDuplicateOrder)
+	takenOrderId bool
 }
 
 func (self *payinCoinbaseHttpError) Error() string {
@@ -130,7 +134,10 @@ func (self *payinCoinbaseClient) do(ctx context.Context, kind string, method str
 		return fmt.Errorf("coinbase %s: unreadable answer", kind)
 	}
 	if response.StatusCode < 200 || 300 <= response.StatusCode {
-		return &payinCoinbaseHttpError{Kind: kind, Status: response.StatusCode, Reason: server.PaymentRefusalBodyText(raw, server.PaymentRequestId(response.Header))}
+		return &payinCoinbaseHttpError{
+			Kind: kind, Status: response.StatusCode, Reason: server.PaymentRefusalBodyText(raw, server.PaymentRequestId(response.Header)),
+			takenOrderId: bytes.Contains(raw, []byte(payinCoinbaseDuplicateOrder)),
+		}
 	}
 	if out == nil {
 		return nil
@@ -172,6 +179,18 @@ func (self *payinCoinbaseClient) Book(ctx context.Context, productId string) (*p
 		return nil, fmt.Errorf("coinbase book: %s has an empty side", productId)
 	}
 	return &payinSweepBook{Bid: answer.Pricebook.Bids[0].Price, Ask: answer.Pricebook.Asks[0].Price}, nil
+}
+
+func (self *payinCoinbaseClient) KeyPermissions(ctx context.Context) (*payinSweepKeyPermissions, error) {
+	var answer struct {
+		CanView     bool `json:"can_view"`
+		CanTrade    bool `json:"can_trade"`
+		CanTransfer bool `json:"can_transfer"`
+	}
+	if err := self.do(ctx, "key permissions", http.MethodGet, "/api/v3/brokerage/key_permissions", nil, nil, true, &answer); err != nil {
+		return nil, err
+	}
+	return &payinSweepKeyPermissions{View: answer.CanView, Trade: answer.CanTrade, Transfer: answer.CanTransfer}, nil
 }
 
 func (self *payinCoinbaseClient) Available(ctx context.Context, currency string) (string, error) {
@@ -224,17 +243,34 @@ func (self *payinCoinbaseClient) v2AccountId(ctx context.Context, currency strin
 }
 
 type payinCoinbaseTransaction struct {
-	Id     string `json:"id"`
-	Type   string `json:"type"`
-	Status string `json:"status"`
-	Amount struct {
+	CreatedAt time.Time `json:"created_at"`
+	Id        string    `json:"id"`
+	Type      string    `json:"type"`
+	Status    string    `json:"status"`
+	Amount    struct {
 		Amount   string `json:"amount"`
 		Currency string `json:"currency"`
 	} `json:"amount"`
 	Network struct {
-		Hash string `json:"hash"`
+		Hash           string `json:"hash"`
+		TransactionFee struct {
+			Amount   string `json:"amount"`
+			Currency string `json:"currency"`
+		} `json:"transaction_fee"`
 	} `json:"network"`
 	Idem string `json:"idem"`
+}
+
+// sendResult is a send's entry as the sweep reads it. A fee in another
+// currency, or one that does not read, is not booked.
+func (self *payinCoinbaseTransaction) sendResult() *payinSweepSendResult {
+	result := &payinSweepSendResult{Id: self.Id, Status: self.Status, NetworkHash: self.Network.Hash}
+	if fee := self.Network.TransactionFee; fee.Currency == "USDC" {
+		if micro, err := payinSweepMicro(strings.TrimPrefix(strings.TrimSpace(fee.Amount), "-")); err == nil {
+			result.FeeMicro = micro
+		}
+	}
+	return result
 }
 
 // The most a v2 list returns in a page.
@@ -357,7 +393,7 @@ func (self *payinCoinbaseClient) Deposits(ctx context.Context, currency string, 
 		if transaction.Amount.Currency == currency && !strings.HasPrefix(amount, "-") {
 			deposits = append(deposits, &payinSweepDeposit{
 				Id: transaction.Id, NetworkHash: transaction.Network.Hash, Amount: strings.TrimPrefix(amount, "+"),
-				Completed: transaction.Status == "completed",
+				Completed: transaction.Status == "completed", CreatedAt: transaction.CreatedAt,
 			})
 		}
 		return false
@@ -415,8 +451,13 @@ func (self *payinCoinbaseClient) FindOrder(ctx context.Context, productId string
 	return nil, nil
 }
 
+// The reason Coinbase gives when an order's client order id is taken.
+const payinCoinbaseDuplicateOrder = "DUPLICATE_CLIENT_ORDER_ID"
+
 // createOrder places a sell. A refusal Coinbase answers (success false, or a
-// 4xx) is definite: nothing rests. Anything else is unknown.
+// status payinCoinbaseRefusal tells) is definite: nothing rests. Anything else
+// is unknown, and so is a taken client order id: an earlier request with it was
+// accepted, and its order may rest or have sold.
 func (self *payinCoinbaseClient) createOrder(ctx context.Context, clientOrderId string, productId string, configuration map[string]any) (string, error) {
 	body := map[string]any{"client_order_id": clientOrderId, "product_id": productId, "side": "SELL", "order_configuration": configuration}
 	var answer struct {
@@ -426,23 +467,32 @@ func (self *payinCoinbaseClient) createOrder(ctx context.Context, clientOrderId 
 			OrderId string `json:"order_id"`
 		} `json:"success_response"`
 		ErrorResponse *struct {
-			Error                 string `json:"error"`
+			Error string `json:"error"`
+			// looked at for a taken client order id, and in no error's text
+			Message               string `json:"message"`
 			PreviewFailureReason  string `json:"preview_failure_reason"`
 			NewOrderFailureReason string `json:"new_order_failure_reason"`
 		} `json:"error_response"`
 	}
 	err := self.do(ctx, "create order", http.MethodPost, "/api/v3/brokerage/orders", nil, body, true, &answer)
 	var refused *payinCoinbaseHttpError
-	if errors.As(err, &refused) && 400 <= refused.Status && refused.Status < 500 {
+	if errors.As(err, &refused) && payinCoinbaseRefusal(refused.Status) && !refused.takenOrderId {
 		return "", &errPayinSweepOrderRefused{Reason: refused.Reason}
 	}
 	if err != nil {
 		return "", err
 	}
 	if !answer.Success {
-		reason := server.PaymentRefusalText(answer.FailureReason)
+		reasons := []string{answer.FailureReason}
+		message := ""
 		if answer.ErrorResponse != nil {
-			reason = server.PaymentRefusalText(answer.ErrorResponse.Error, answer.ErrorResponse.NewOrderFailureReason, answer.ErrorResponse.PreviewFailureReason)
+			reasons = []string{answer.ErrorResponse.Error, answer.ErrorResponse.NewOrderFailureReason, answer.ErrorResponse.PreviewFailureReason}
+			message = answer.ErrorResponse.Message
+		}
+		takenOrderId := strings.Contains(strings.Join(append(reasons, message), " "), payinCoinbaseDuplicateOrder)
+		reason := server.PaymentRefusalText(reasons...)
+		if takenOrderId {
+			return "", errors.New("coinbase create order: the client order id is taken")
 		}
 		return "", &errPayinSweepOrderRefused{Reason: reason}
 	}
@@ -509,10 +559,25 @@ func (self *payinCoinbaseClient) SendUsdc(ctx context.Context, to string, amount
 	var answer struct {
 		Data payinCoinbaseTransaction `json:"data"`
 	}
-	if err := self.do(ctx, "send", http.MethodPost, "/v2/accounts/"+url.PathEscape(accountId)+"/transactions", nil, body, true, &answer); err != nil {
+	err = self.do(ctx, "send", http.MethodPost, "/v2/accounts/"+url.PathEscape(accountId)+"/transactions", nil, body, true, &answer)
+	var answered *payinCoinbaseHttpError
+	if errors.As(err, &answered) && payinCoinbaseRefusal(answered.Status) {
+		return nil, &errPayinSweepSendRefused{Reason: strings.TrimSpace(fmt.Sprintf("http %d %s", answered.Status, answered.Reason))}
+	}
+	if err != nil {
 		return nil, err
 	}
-	return &payinSweepSendResult{Id: answer.Data.Id, Status: answer.Data.Status, NetworkHash: answer.Data.Network.Hash}, nil
+	return answer.Data.sendResult(), nil
+}
+
+// payinCoinbaseRefusal is whether an answer to an order or a send is its
+// refusal. A timeout, a conflict and a rate limit say nothing about it.
+func payinCoinbaseRefusal(status int) bool {
+	switch status {
+	case http.StatusRequestTimeout, http.StatusConflict, http.StatusTooEarly, http.StatusTooManyRequests:
+		return false
+	}
+	return 400 <= status && status < 500
 }
 
 func (self *payinCoinbaseClient) SendStatus(ctx context.Context, sendId string) (*payinSweepSendResult, error) {
@@ -526,7 +591,7 @@ func (self *payinCoinbaseClient) SendStatus(ctx context.Context, sendId string) 
 	if err := self.do(ctx, "send status", http.MethodGet, "/v2/accounts/"+url.PathEscape(accountId)+"/transactions/"+url.PathEscape(sendId), nil, nil, true, &answer); err != nil {
 		return nil, err
 	}
-	return &payinSweepSendResult{Id: answer.Data.Id, Status: answer.Data.Status, NetworkHash: answer.Data.Network.Hash}, nil
+	return answer.Data.sendResult(), nil
 }
 
 func (self *payinCoinbaseClient) FindSend(ctx context.Context, idem string) (*payinSweepSendResult, error) {
@@ -538,7 +603,7 @@ func (self *payinCoinbaseClient) FindSend(ctx context.Context, idem string) (*pa
 	// a send is looked up within hours of being made: the newest pages hold it
 	err = self.transactions(ctx, "/v2/accounts/"+url.PathEscape(accountId)+"/transactions", 5, func(transaction *payinCoinbaseTransaction) bool {
 		if transaction.Type == "send" && transaction.Idem == idem {
-			found = &payinSweepSendResult{Id: transaction.Id, Status: transaction.Status, NetworkHash: transaction.Network.Hash}
+			found = transaction.sendResult()
 			return true
 		}
 		return false

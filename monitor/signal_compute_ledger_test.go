@@ -46,17 +46,19 @@ func TestComputeOpStalePagesPastEitherLine(t *testing.T) {
 	}
 }
 
-// compute_rollup_day's alarm pages within the window.
+// compute_rollup_day's alarm, and compute_auto_renew's of another plan its store has not ended, each page within the window.
 func TestComputeLedgerAlarms(t *testing.T) {
 	settings := computeTestSettings("ledger")
 	findings := computeFamilyJudge(computeLedgerFamily(), settings, []*sidecarStorageSample{
 		computeTestLive(),
 		computeTestSample("compute-rollup-mismatch", "alarms", 1, nil),
+		computeTestSample("compute-other-plan", "alarms", 1, nil),
 	})
-	if rollup := computeTestFindings(findings, "compute-rollup-mismatch")["compute"]; rollup.healthy {
-		t.Errorf("a rollup alarm: %+v", rollup)
+	for _, class := range []string{"compute-rollup-mismatch", "compute-other-plan"} {
+		if alarm := computeTestFindings(findings, class)["compute"]; alarm.healthy {
+			t.Errorf("%s: %+v", class, alarm)
+		}
 	}
-
 }
 
 // Each model is its own target. Nothing identifies a device or network.

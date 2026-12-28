@@ -21,11 +21,14 @@ import (
 	"github.com/urnetwork/sidecar/dnsservice"
 )
 
-// One idempotency key per day, sending address, test identity and provider.
+// One idempotency key per day, sending address and provider. The mail comes from
+// the test network's ordinary address. `ur` writes from a category's address only
+// for a person, so no route has one: such mail leaves by the same senders, and
+// sidecare2e's user_mail_category_parity_test.go holds it to an ordinary
+// message's signature and alignment.
 type MailAuthRoute struct {
 	Address  netip.Addr `json:"address"`
 	Provider string     `json:"provider"`
-	Burner   bool       `json:"burner"`
 }
 
 // Implemented only on the dark operator network with mail and replies on.
@@ -42,19 +45,23 @@ type MailAuthReceipt interface {
 	AuthenticationResults(ctx context.Context) (field string, pending bool, err error)
 }
 
+// Optional on a receipt, asked once its field was read: whether the provider
+// put this message into its spam folder.
+type MailAuthSpamReceipt interface {
+	Spam() bool
+}
+
 // The fixed provider codes have no translation to a recipient on the monitor.
 func mailAuthProviders() []string {
 	return []string{"gmail", "outlook", "yahoo"}
 }
 
-// Include both signing paths even if they share the same signing domain.
+// Every sending address at every provider.
 func mailAuthRoutes(settings *dnsservice.DnsSettings) []MailAuthRoute {
 	var routes []MailAuthRoute
 	for _, sender := range settings.SendingAddresses {
 		for _, provider := range mailAuthProviders() {
-			for _, burner := range []bool{false, true} {
-				routes = append(routes, MailAuthRoute{Address: sender.Address, Provider: provider, Burner: burner})
-			}
+			routes = append(routes, MailAuthRoute{Address: sender.Address, Provider: provider})
 		}
 	}
 	return routes
@@ -71,6 +78,8 @@ type mailAuthDelivery struct {
 	Route   MailAuthRoute `json:"route"`
 	Pending bool          `json:"pending"`
 	Results string        `json:"results"`
+	// The message was read in the provider's spam folder. Only with Results.
+	Spam bool `json:"spam"`
 }
 
 // Echo the exact request, so a saved report cannot clear a later observation.
@@ -134,6 +143,9 @@ func ServeMailAuth(ctx context.Context, conn *net.UnixConn, now time.Time, setti
 					return refused
 				}
 				delivery.Results = field
+				if landed, ok := receipt.(MailAuthSpamReceipt); ok && field != "" {
+					delivery.Spam = landed.Spam()
+				}
 			} else if err == nil && field == "" {
 				delivery.Pending = true
 			}

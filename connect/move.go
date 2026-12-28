@@ -329,6 +329,10 @@ type Mover struct {
 	inventory *moveInventoryCache
 	emergency *moveEmergency
 
+	// ticks ended, each after its sends and its outcome count; a caller that
+	// must see a tick's effects waits for the count to move past the tick
+	tickCount *connect.MonitorValue[uint64]
+
 	stateLock sync.Mutex
 	// clients that arrived here recently and not by intent, oldest first, at
 	// most MoveMaxPerTick
@@ -399,6 +403,7 @@ func newMoverWithStore(
 		emergency: &moveEmergency{
 			settings: &settings.ExchangeMoverSettings,
 		},
+		tickCount: connect.NewMonitorValue[uint64](0),
 	}
 }
 
@@ -466,7 +471,16 @@ func (self *Mover) tick() string {
 	defer tickCancel()
 	outcome := self.tickWithContext(tickCtx)
 	moverTicksCounter.WithLabelValues(outcome).Inc()
+	self.tickCount.Update(func(count uint64) uint64 {
+		return count + 1
+	})
 	return outcome
+}
+
+// The ended ticks and a channel that closes when the next one ends. Every
+// send, cooldown and metric of a tick happens before its count.
+func (self *Mover) ticks() (uint64, chan struct{}) {
+	return self.tickCount.Get()
 }
 
 // The tick's steps (see the file header) under ctx, and its outcome.

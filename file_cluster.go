@@ -516,6 +516,8 @@ type FileCluster struct {
 	// the last check that read admin info, and the last sentinel read that found it
 	adminInfo    *FileClusterAdminInfo
 	sentinelTime time.Time
+	// what the last report of withheld deletes said (file_cluster_deletes.go)
+	deletesReport fileClusterDeletesReport
 }
 
 func (self *FileCluster) ClusterId() string {

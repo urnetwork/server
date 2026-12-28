@@ -150,8 +150,11 @@ type servicesYaml struct {
 	ExposeAliases []string          `yaml:"expose_aliases"`
 	// the lb's hidden route prefixes, whose first is the path of Route53's lb
 	// status check (warpctl dnsStatusPath). Private: never rendered.
-	LbHiddenPrefixes []string              `yaml:"lb_hidden_prefixes"`
-	Versions         []servicesVersionYaml `yaml:"versions"`
+	LbHiddenPrefixes []string `yaml:"lb_hidden_prefixes"`
+	// the operator status tokens of the lb's hidden `/by/` routes, whose first
+	// senders use (warpctl GetLbStatusToken). Private: never rendered.
+	LbStatusTokens []string              `yaml:"lb_status_tokens"`
+	Versions       []servicesVersionYaml `yaml:"versions"`
 }
 
 type servicesVersionYaml struct {
@@ -345,7 +348,7 @@ func loadSignalSettingsSnapshot() (SignalSettings, error) {
 	settings := SignalSettings{
 		Routers:                   cloneRouterSettings(y.Routers),
 		PublicUdp:                 clonePublicUdpSettings(y.PublicUdp),
-		LbAltStatus:               lbAltStatusSettingsFromNode(y.LbAltStatus, services.LbHiddenPrefixes),
+		LbAltStatus:               lbAltStatusSettingsFromNode(y.LbAltStatus, services.LbHiddenPrefixes, services.LbStatusTokens),
 		ObserverOverlay:           cloneObserverOverlaySettings(y.ObserverOverlay),
 		Environment:               env,
 		PublicDomain:              strings.TrimSpace(services.Domain),
@@ -1668,7 +1671,6 @@ func yamlString(v any) string {
 // its bearer are. dns.yml gives the roots, the NS glue, the anchors and which roots' DS is published
 // (ds_published, DNS-M7-04), so both copies read the one file the anchors the DS names are in.
 type dnsCanaryYaml struct {
-	MailAuth *MailAuthSettings `yaml:"mail_auth"`
 	// site or outside
 	Source string `yaml:"source"`
 	ApiUrl string `yaml:"api_url"`
@@ -1708,7 +1710,7 @@ func loadDnsCanarySettings(block *dnsCanaryYaml) *DnsCanarySettings {
 		return refuse("host DNS settings do not read")
 	}
 	settings.Dns = dnsSettings
-	settings.MailAuth = block.MailAuth
+	settings.loadMailAuth()
 	settings.NsAddresses = dnsCanaryNsAddresses(settings.Dns)
 	bearerResource, err := server.Vault.SimpleResource(strings.TrimSpace(block.BearerFile))
 	if err != nil {

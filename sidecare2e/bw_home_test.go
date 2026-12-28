@@ -132,8 +132,6 @@ func openBwHome(ctx context.Context, t testing.TB, world *userVariantWorld, sett
 		self.Receiver.becomeStore(ctx, t)
 		// a block set is a versionless file, which is of storage format 2, and a store on a device of Dana's takes none
 		// until she turns it on in the storage settings
-		turnOnUserIslandFormat2(ctx, t, self.Receiver.app, false, false)
-		awaitUserFormat2(ctx, t, "the laptop", self.Receiver.app.Core())
 	}
 	self.standApp(ctx, t, self.Receiver.userSdkPhone)
 
@@ -167,7 +165,6 @@ func openBwHome(ctx context.Context, t testing.TB, world *userVariantWorld, sett
 	self.standApp(ctx, t, self.Handset.userSdkPhone)
 	if settings.Variant == userVariantStore {
 		// what the laptop's store takes, the phone hears from the laptop
-		awaitUserFormat2(ctx, t, "the phone", self.Handset.app.Core())
 	}
 	self.Phone = self.Handset.userSdkPhone
 	version := self.Receiver.app.Core().ConfigFollower().Client().Pin().GetVersion()

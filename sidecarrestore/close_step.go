@@ -10,8 +10,12 @@ package sidecarrestore
 //	under reseed   a repo that came back only below a surviving reader's pin, under an EvsReseed (reseed/<repo>/ holds
 //	               a statement), where a lost ERASE may let a stale mirror's slot keys return (§11.12's residual): the
 //	               report names the repo, never an erasure
-//	drops          which drops' listed content a stale mirror returned until the re-run job deleted it: v1's drop jobs
-//	               (§11.13) run from M10, and their re-run's list is not read here, so the report says it covers none
+//	content lost   a repo that came back with versions whose content no device held any more, or that were sent with a
+//	               deletion that never came back itself: evs names their refs in repo/ (evsservice/repo_lost.go), and a
+//	               re-seed nobody ended leaves its ref named there. The person who sent the history back saw the files'
+//	               names at the time, which evs cannot know
+//	drops          content a stale mirror still held of a version its owner deleted is there again only until the
+//	               repo's own drop, back with its history, deletes it (§11.13). The report says so and names none
 //
 // An ERASE no surviving device saw leaves nothing to name, and the report says so rather than imply it covers one
 // (QD-214). A repo the log shreds (deleted with now, or past its 7 days unrestored) is not expected back and is not
@@ -22,6 +26,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,6 +43,8 @@ const (
 	ListKindCloseNotReseeded = "close-repo-not-reseeded"
 	// a repo back only under an EvsReseed: table repo, row the repo, detail its network
 	ListKindCloseUnderReseed = "close-repo-under-reseed"
+	// a repo back without the content of some versions: table repo, row the repo, detail its network
+	ListKindCloseContentLost = "close-repo-content-lost"
 	// a network's log that does not verify, whose repos the report cannot name: table proj, row the network, detail why
 	ListKindCloseLogUnreadable = "close-log-unreadable"
 	// what the report covers and does not: table close, row the incident, detail the words
@@ -48,6 +55,7 @@ const (
 const (
 	closeAdminEventActionNotReseeded = "restore.repo_not_reseeded"
 	closeAdminEventActionUnderReseed = "restore.repo_under_reseed"
+	closeAdminEventActionContentLost = "restore.repo_content_lost"
 	closeAdminEventTargetRepo        = "repo"
 	closeAdminEventResultListed      = "listed"
 )
@@ -56,8 +64,8 @@ const (
 const (
 	closeReportEraseResidual = "an ERASE no surviving device saw leaves nothing to name: a repo under an EvsReseed is " +
 		"where a lost ERASE may let a stale mirror's slot keys return (§11.12's residual)"
-	closeReportDropsNotRead = "drops: v1's drop jobs run from M10, and their re-run's list is not read here, so no " +
-		"drop's returned content is named"
+	closeReportDrops = "drops: content a stale mirror returned of a version its owner deleted goes with the repo's own " +
+		"drop, which came back with its history, so none is named"
 )
 
 var (
@@ -149,46 +157,53 @@ func closeRepoShredded(row *protocol.AclRepo, now time.Time, restorablePeriod ti
 	return !now.Before(time.UnixMilli(deletion.GetDeletedTimeMs()).Add(restorablePeriod))
 }
 
-// How the restore left one projected repo.
-type closeRepoOutcome int
+// One thing the report names of a repo: its list kind and its admin event's action.
+type closeRepoFinding struct {
+	kind   string
+	action string
+}
 
-const (
-	closeRepoBack closeRepoOutcome = iota
-	closeRepoNotReseeded
-	closeRepoUnderReseed
+var (
+	closeRepoNotReseeded = closeRepoFinding{kind: ListKindCloseNotReseeded, action: closeAdminEventActionNotReseeded}
+	closeRepoUnderReseed = closeRepoFinding{kind: ListKindCloseUnderReseed, action: closeAdminEventActionUnderReseed}
+	closeRepoContentLost = closeRepoFinding{kind: ListKindCloseContentLost, action: closeAdminEventActionContentLost}
 )
 
-// Where the new clusters leave repoId: not re-seeded, back under an EvsReseed, or back.
-func readCloseRepo(ctx context.Context, blobs sidecar.BlobStore, firstCluster sidecar.BlobCluster, repoId sidecar.Id, pageCount int) (closeRepoOutcome, error) {
+// What the report names of how the new clusters leave repoId, none for a repo that is back whole.
+func readCloseRepo(ctx context.Context, blobs sidecar.BlobStore, firstCluster sidecar.BlobCluster, repoId sidecar.Id, pageCount int) ([]closeRepoFinding, error) {
 	place, err := sidecar.ReadEvsRepoPlace(ctx, firstCluster, repoId)
 	if errors.Is(err, sidecar.ErrEvsRepoNotPlaced) {
-		return closeRepoNotReseeded, nil
+		return []closeRepoFinding{closeRepoNotReseeded}, nil
 	}
 	if err != nil {
-		return closeRepoBack, err
+		return nil, err
 	}
 	cluster, err := blobs.Cluster(place.ClusterId)
 	if err != nil {
-		return closeRepoBack, err
+		return nil, err
 	}
 	object, _, err := sidecar.ReadEvsRepoObject(ctx, cluster, repoId)
 	if errors.Is(err, sidecar.ErrEvsRepoNotFound) {
-		return closeRepoNotReseeded, nil
+		return []closeRepoFinding{closeRepoNotReseeded}, nil
 	}
 	if err != nil {
-		return closeRepoBack, err
+		return nil, err
 	}
 	if object.GetState() == protocol.EvsRepoState_EVS_REPO_KEYING {
-		return closeRepoNotReseeded, nil
+		return []closeRepoFinding{closeRepoNotReseeded}, nil
 	}
 	statements, _, err := cluster.List(ctx, "reseed/"+sidecar.EvsKeyId(repoId)+"/", "", min(1, pageCount))
 	if err != nil {
-		return closeRepoBack, err
+		return nil, err
 	}
+	findings := []closeRepoFinding{}
 	if 0 < len(statements) {
-		return closeRepoUnderReseed, nil
+		findings = append(findings, closeRepoUnderReseed)
 	}
-	return closeRepoBack, nil
+	if 0 < len(object.GetLostRefIds()) || object.GetLostRefsMore() {
+		findings = append(findings, closeRepoContentLost)
+	}
+	return findings, nil
 }
 
 // The close step (see the file header) under run's incident.
@@ -229,7 +244,7 @@ func RunCloseStep(ctx context.Context, deps *CloseStepDeps, run *StepRun) error 
 	if err != nil {
 		return fmt.Errorf("the logs on the first cluster: %w", err)
 	}
-	notReseededCount, underReseedCount := 0, 0
+	counts := map[string]int{}
 	for _, networkId := range networkIds {
 		rows, found, err := deps.RepoRows(ctx, networkId)
 		if err != nil || !found {
@@ -250,53 +265,42 @@ func RunCloseStep(ctx context.Context, deps *CloseStepDeps, run *StepRun) error 
 			if err != nil {
 				return fmt.Errorf("network %s's log holds a repo row with no id", networkId)
 			}
-			outcome, err := readCloseRepo(ctx, deps.Blobs, firstCluster, repoId, settings.ListPageCount)
+			findings, err := readCloseRepo(ctx, deps.Blobs, firstCluster, repoId, settings.ListPageCount)
 			if err != nil {
 				return fmt.Errorf("repo %s: %w", repoId, err)
 			}
-			kind, action := "", ""
-			switch outcome {
-			case closeRepoNotReseeded:
-				kind, action = ListKindCloseNotReseeded, closeAdminEventActionNotReseeded
-				notReseededCount += 1
-			case closeRepoUnderReseed:
-				kind, action = ListKindCloseUnderReseed, closeAdminEventActionUnderReseed
-				underReseedCount += 1
-			default:
-				continue
-			}
-			listed := false
-			for _, held := range incident.RowsOfKind(kind) {
-				listed = listed || held.RowId == repoId.String()
-			}
-			if listed {
-				continue
-			}
-			// the event first, so a run cut short between the two writes the event again rather than never
-			targetId := server.Id(repoId)
-			event := &model.AdminEvent{
-				NetworkId:  networkId,
-				ActorKind:  model.AdminEventActorSystem,
-				Action:     action,
-				TargetKind: closeAdminEventTargetRepo,
-				TargetId:   &targetId,
-				Result:     closeAdminEventResultListed,
-			}
-			if err := addEvent(ctx, event); err != nil {
-				return fmt.Errorf("network %s's admin event for repo %s: %w", networkId, repoId, err)
-			}
-			if err := incident.Append(&ListRow{Kind: kind, Table: "repo", RowId: repoId.String(), Detail: "network " + networkId.String()}); err != nil {
-				return err
+			for _, finding := range findings {
+				counts[finding.kind] += 1
+				listed := slices.ContainsFunc(incident.RowsOfKind(finding.kind), func(held *ListRow) bool { return held.RowId == repoId.String() })
+				if listed {
+					continue
+				}
+				// the event first, so a run cut short between the two writes the event again rather than never
+				targetId := server.Id(repoId)
+				event := &model.AdminEvent{
+					NetworkId:  networkId,
+					ActorKind:  model.AdminEventActorSystem,
+					Action:     finding.action,
+					TargetKind: closeAdminEventTargetRepo,
+					TargetId:   &targetId,
+					Result:     closeAdminEventResultListed,
+				}
+				if err := addEvent(ctx, event); err != nil {
+					return fmt.Errorf("network %s's admin event for repo %s: %w", networkId, repoId, err)
+				}
+				if err := incident.Append(&ListRow{Kind: finding.kind, Table: "repo", RowId: repoId.String(), Detail: "network " + networkId.String()}); err != nil {
+					return err
+				}
 			}
 		}
 	}
-	for _, words := range []string{closeReportEraseResidual, closeReportDropsNotRead} {
+	for _, words := range []string{closeReportEraseResidual, closeReportDrops} {
 		if err := incident.Append(&ListRow{Kind: ListKindCloseReport, Table: "close", RowId: incident.IncidentId().String(), Detail: words}); err != nil {
 			return err
 		}
 	}
-	fmt.Fprintf(run.Out, "the close report is done: %d networks' logs read, %d repos nothing re-seeded, %d back only under an EvsReseed; %s; %s\n",
-		len(networkIds), notReseededCount, underReseedCount, closeReportEraseResidual, closeReportDropsNotRead)
+	fmt.Fprintf(run.Out, "the close report is done: %d networks' logs read, %d repos nothing re-seeded, %d back only under an EvsReseed, %d back without all their content; %s; %s\n",
+		len(networkIds), counts[ListKindCloseNotReseeded], counts[ListKindCloseUnderReseed], counts[ListKindCloseContentLost], closeReportEraseResidual, closeReportDrops)
 	return nil
 }
 

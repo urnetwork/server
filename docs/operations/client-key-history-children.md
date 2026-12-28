@@ -27,6 +27,10 @@ validator upgrade and the switch.
   and `/observations`). Those routes answer the same 404 for a child client
   unless the caller is that child client itself, and a batch with one such
   member is refused whole. Bound providers are top-level clients.
+- Since 2026-12-21 a validator that takes every member form (the request header
+  `X-Ur-Client-Key-Members: v1`) gets one result per client instead, a child
+  included, and the rest of the batch is answered. See "Clients without a
+  served history" below.
 - An old app that ever pinned a child treats the 404 as unavailable evidence.
   It keeps the contract key under its pin instead of refusing the peer
   (connect DESIGNNOTES3 §5.3).
@@ -35,6 +39,30 @@ validator upgrade and the switch.
 **Watch.** `urnetwork_client_key_history_child_refusals_total` counts the
 refusals of both the GET route and the observation routes. The expected rate is near zero. A steady rate means something reads
 children's histories, so find the caller.
+
+**Clients without a served history.** `POST /sn/client-key/observations`
+answers each client of a validator's batch with its own result
+(`controller/st_client_key_absence.go`). A binding can name any client, and it
+stays active for its epoch after its client is removed or rotates its key, so
+one client must not fail the batch. A client without a history to serve gets one
+of these. The two signed ones apply to that decision only, and the validator
+counts no evidence of the client for it.
+- A signed absence, only for a client that has no key for the decision:
+  - `no-current-key`: `GET /key/<client_id>` finds no key either. The client was
+    removed or deleted, or withdrew its key.
+  - `superseded`: the current key was registered after the decision.
+- A signed unserved statement, for a client that does have a key:
+  - `history-too-large`: its history does not fit a batch of its own
+    (`controller/st_client_key_batch_bounds.go`).
+  - `no-served-history`: the operator serves no signed history for it. A child
+    gets the same answer as any other such client.
+- `crowded`, unsigned: its history does not fit beside the batch's others. The
+  validator asks for that client again alone, and nothing is decided before.
+
+No statement carries a removal or rotation time. A failed read is none of
+these: the batch fails, and the validator retries it.
+`urnetwork_client_key_keyless_members_total{outcome}` counts them, and
+`history-too-large` is expected to stay zero.
 
 **Check after deploy.**
 - `curl -i "$API/key/<child client id>/history"` returns 404.

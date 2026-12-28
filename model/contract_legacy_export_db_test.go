@@ -239,6 +239,9 @@ func TestContractLegacyExportKeepsWhatTheReaperKeeps(t *testing.T) {
 			}),
 			// closed just outside the horizon
 			contract("settled", func(c *horizonTestContract) { c.closeTime = horizonTestPointer(now.Add(-18*day - 10*time.Minute)) }),
+			// of zero bytes: neither archives it
+			contract("settled", func(c *horizonTestContract) { c.zeroByte = true }),
+			contract("dispute_resolved_to_source", func(c *horizonTestContract) { c.zeroByte = true }),
 		}
 		protected := map[string][]*horizonTestContract{
 			contractHorizonProtectedOpen: {contract("", func(c *horizonTestContract) { c.closeTime, c.settled = nil, false })},
@@ -330,6 +333,9 @@ func TestContractLegacyExportKeepsWhatTheReaperKeeps(t *testing.T) {
 			}
 			if staged[id] != archived[id] {
 				t.Errorf("%s: the export stages %q, the reaper archives %q", names[id], staged[id], archived[id])
+			}
+			if contract.zeroByte && archived[id] != "" {
+				t.Errorf("%s: the reaper archives a contract of zero bytes", names[id])
 			}
 		}
 		connect.AssertEqual(t, len(kept)+len(eligible), len(all))

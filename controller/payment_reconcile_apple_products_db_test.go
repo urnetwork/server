@@ -42,7 +42,7 @@ func TestTeamStoreAppleLostNoticesAreReconciled(t *testing.T) {
 				&PaymentReconcileRunOptions{Stores: []string{model.SubscriptionMarketApple}, DryRun: dryRun})
 			connect.AssertEqual(t, err, nil)
 			connect.AssertEqual(t, []int{result.Errors, result.Credited, result.Ended}, []int{0, credited, ended})
-			connect.AssertEqual(t, self.paid(ctx), []int64{seats, 0})
+			connect.AssertEqual(t, self.paid(ctx), seats)
 			return result
 		}
 		start := self.now.Add(-3 * time.Hour)
@@ -54,10 +54,10 @@ func TestTeamStoreAppleLostNoticesAreReconciled(t *testing.T) {
 		unfulfillable := appleHistoryTestEvents(model.GetPaymentReconciliationEvents(ctx, result.RunId), model.PaymentReconcileActionCreditUnfulfillable, "team-1")
 		connect.AssertEqual(t, len(unfulfillable), 1)
 		connect.AssertEqual(t, unfulfillable[0].Details["reason"], any("network_no_team"))
-		self.convert(t, ctx)
+		self.convert(ctx)
 		run(true, 1, 0, 0)
-		run(false, 1, 0, 5)
-		run(false, 0, 0, 5)
+		run(false, 1, 0, 3)
+		run(false, 0, 0, 3)
 		connect.AssertEqual(t, len(testTeamRenewals(t, ctx, self.networkId, model.SubscriptionTypeTeam)), 1)
 		connect.AssertEqual(t, len(testTeamRenewals(t, ctx, self.networkId, model.SubscriptionTypeSupporter)), 0)
 
@@ -67,11 +67,11 @@ func TestTeamStoreAppleLostNoticesAreReconciled(t *testing.T) {
 		env.add(t, "REFUND", start.Add(time.Hour), family)
 		env.add(t, "REFUND", start.Add(time.Hour), testAppleRefunded(sold, self.now))
 		env.setCurrent("team-1", sold)
-		run(false, 0, 0, 5)
+		run(false, 0, 0, 3)
 		connect.AssertEqual(t, env.infoReadCount("team-family"), 0)
 
 		env.setCurrent("team-1", testAppleRefunded(sold, self.now))
-		run(true, 0, 1, 5)
+		run(true, 0, 1, 3)
 		run(false, 0, 1, 0)
 		reads := env.infoReadCount("team-1")
 		run(false, 0, 0, 0)
@@ -85,7 +85,7 @@ func TestTeamStoreAppleLostNoticesAreReconciled(t *testing.T) {
 		run(false, 0, 0, 0)
 		connect.AssertEqual(t, model.TeamStorePaymentRefundedInConn(nil, ctx, model.SubscriptionMarketApple, "team-2"), true)
 		connect.AssertEqual(t, self.verifyApple(t, ctx, second, self.networkId), VerifyPurchaseStatusInvalid)
-		connect.AssertEqual(t, self.paid(ctx), []int64{0, 0})
+		connect.AssertEqual(t, self.paid(ctx), int64(0))
 	})
 }
 
@@ -95,7 +95,7 @@ func TestTeamStoreAppleLostNoticeWaitsForItsNetwork(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		self := newTestStoreTeam(t, ctx)
-		self.convert(t, ctx)
+		self.convert(ctx)
 		defer disableAllReconcileStores(t)()
 		env := newAppleHistoryTestEnv(t)
 		start := self.now.Add(-3 * time.Hour)
@@ -122,7 +122,7 @@ func TestTeamStoreAppleLostNoticeWaitsForItsNetwork(t *testing.T) {
 		connect.AssertEqual(t, run(0), map[string]any{"team-unnamed-1": "destination_unresolved", "team-over": "period_ended"})
 		// each is on file once
 		connect.AssertEqual(t, run(0), map[string]any{})
-		connect.AssertEqual(t, self.paid(ctx), []int64{0, 0})
+		connect.AssertEqual(t, self.paid(ctx), int64(0))
 
 		// the app's report of the first month bound the subscription, and its renewal's notice is lost
 		connect.AssertEqual(t, self.verifyApple(t, ctx, unnamed, self.networkId), VerifyPurchaseStatusCredited)
@@ -141,7 +141,7 @@ func TestTeamStoreAppleLostReversalGivesTheMonthBack(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		self := newTestStoreTeam(t, ctx)
-		self.convert(t, ctx)
+		self.convert(ctx)
 		defer disableAllReconcileStores(t)()
 		env := newAppleHistoryTestEnv(t)
 		start := self.now.Add(-3 * time.Hour)
@@ -151,7 +151,7 @@ func TestTeamStoreAppleLostReversalGivesTheMonthBack(t *testing.T) {
 				&PaymentReconcileRunOptions{Stores: []string{model.SubscriptionMarketApple}, DryRun: dryRun})
 			connect.AssertEqual(t, err, nil)
 			connect.AssertEqual(t, []int{result.Errors, result.Credited, result.Ended}, []int{0, credited, 0})
-			connect.AssertEqual(t, self.paid(ctx), []int64{seats, 0})
+			connect.AssertEqual(t, self.paid(ctx), seats)
 		}
 		for i, transactionId := range []string{"team-reversed-credited", "team-reversed-never"} {
 			// two renewals of one window are one row
@@ -161,16 +161,16 @@ func TestTeamStoreAppleLostReversalGivesTheMonthBack(t *testing.T) {
 			}
 			refunded := testAppleRefunded(sold, self.now)
 			self.notifyApple(t, ctx, "REFUND", "", refunded)
-			connect.AssertEqual(t, self.paid(ctx), []int64{0, 0})
+			connect.AssertEqual(t, self.paid(ctx), int64(0))
 			env.add(t, "REFUND_REVERSED", start.Add(time.Hour), sold)
 			// the money went back again since: the reversal the list holds gives nothing back
 			env.setCurrent(transactionId, refunded)
 			run(false, 0, 0)
 			env.setCurrent(transactionId, sold)
 			run(true, 1, 0)
-			run(false, 1, 5)
+			run(false, 1, 3)
 			reads := env.infoReadCount(transactionId)
-			run(false, 0, 5)
+			run(false, 0, 3)
 			connect.AssertEqual(t, env.infoReadCount(transactionId), reads)
 
 			// the refund that comes next ends it for the next round
@@ -187,7 +187,7 @@ func TestTeamStoreAppleMonthHadAndOverIsNotOnFile(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		self := newTestStoreTeam(t, ctx)
-		self.convert(t, ctx)
+		self.convert(ctx)
 		defer disableAllReconcileStores(t)()
 		env := newAppleHistoryTestEnv(t)
 		now := self.now

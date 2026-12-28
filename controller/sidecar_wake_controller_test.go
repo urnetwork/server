@@ -248,7 +248,7 @@ func TestSidecarWakeWhereADeviceHoldsTheLog(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 		defer cancel()
-		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
+		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
 		previous := sidecarWakeRows
 		defer func() { sidecarWakeRows = previous }()
 		sidecarWakeRows = func(context.Context, server.Id, []sidecar.Id) (map[sidecar.Id]*bridge.SidecarRow, error) {

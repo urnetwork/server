@@ -111,7 +111,7 @@ func CreateAccountWalletExternal(
 			watch := watchPayoutWalletInTx(session.Ctx, tx, createAccountWallet.NetworkId)
 
 			// Found an existing wallet - update active = true
-			_ = server.RaisePgResult(tx.Exec(
+			tag := server.RaisePgResult(tx.Exec(
 				session.Ctx,
 				`
 									UPDATE account_wallet
@@ -120,6 +120,12 @@ func CreateAccountWalletExternal(
 							`,
 				existingWalletId,
 			))
+			if tag.RowsAffected() == 1 {
+				recordAccountChangeInTx(session.Ctx, tx, createAccountWallet.NetworkId, AccountChangeTrail{
+					Change:    AccountChangeWalletAdded,
+					SubjectId: existingWalletId.String(),
+				})
+			}
 
 			watch.noticeInTx(session.Ctx, tx)
 
@@ -153,6 +159,10 @@ func CreateAccountWalletExternal(
 			createAccountWallet.DefaultTokenType,
 			createTime,
 		))
+		recordAccountChangeInTx(session.Ctx, tx, createAccountWallet.NetworkId, AccountChangeTrail{
+			Change:    AccountChangeWalletAdded,
+			SubjectId: id.String(),
+		})
 
 		walletId = &id
 	})
@@ -200,6 +210,10 @@ func CreateAccountWalletCircle(
 			createTime,
 			createAccountWallet.CircleWalletId,
 		))
+		recordAccountChangeInTx(ctx, tx, createAccountWallet.NetworkId, AccountChangeTrail{
+			Change:    AccountChangeWalletAdded,
+			SubjectId: id.String(),
+		})
 
 		walletId = &id
 	})
@@ -426,6 +440,19 @@ func RemoveWallet(id server.Id, session *session.ClientSession) *RemoveWalletRes
 		// takes over: USDC provider payouts ended (owner decisions 2026-11-12
 		// and 2026-11-13)
 		watch := watchPayoutWalletInTx(session.Ctx, tx, session.ByJwt.NetworkId)
+		// a wallet already removed is removed again without a change
+		wasActive := false
+		activeResult, err := tx.Query(
+			session.Ctx,
+			`SELECT active FROM account_wallet WHERE wallet_id = $1 AND network_id = $2 FOR UPDATE`,
+			id,
+			session.ByJwt.NetworkId,
+		)
+		server.WithPgResult(activeResult, err, func() {
+			if activeResult.Next() {
+				server.Raise(activeResult.Scan(&wasActive))
+			}
+		})
 		tag := server.RaisePgResult(tx.Exec(
 			session.Ctx,
 			`
@@ -445,6 +472,12 @@ func RemoveWallet(id server.Id, session *session.ClientSession) *RemoveWalletRes
 			deletePayoutWalletInTx(session.Ctx, tx, id, session.ByJwt.NetworkId)
 			result.Success = true
 		}
+		if wasActive {
+			recordAccountChangeInTx(session.Ctx, tx, session.ByJwt.NetworkId, AccountChangeTrail{
+				Change:    AccountChangeWalletRemoved,
+				SubjectId: id.String(),
+			})
+		}
 
 		watch.noticeInTx(session.Ctx, tx)
 	})
@@ -461,6 +494,25 @@ func RemoveWallet(id server.Id, session *session.ClientSession) *RemoveWalletRes
  */
 func MarkWalletSeekerHolder(walletAddress string, session *session.ClientSession) error {
 	server.Tx(session.Ctx, func(tx server.PgTx) {
+		wasHolder := false
+		server.Raise(tx.QueryRow(
+			session.Ctx,
+			`
+				SELECT EXISTS (
+					SELECT 1 FROM account_wallet
+					WHERE wallet_address = $1 AND network_id = $2 AND has_seeker_token
+				)
+			`,
+			walletAddress,
+			session.ByJwt.NetworkId,
+		).Scan(&wasHolder))
+		if !wasHolder {
+			recordAccountChangeInTx(session.Ctx, tx, session.ByJwt.NetworkId, AccountChangeTrail{
+				Change: AccountChangeWalletSeekerHolder,
+				New:    accountChangeSwitch(true),
+			})
+		}
+
 		tag := server.RaisePgResult(tx.Exec(
 			session.Ctx,
 			`

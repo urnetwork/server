@@ -46,14 +46,13 @@ tables:
     existing: true
     columns:
       api_key_id: api-11
+      limited: api-11
   sidecar_identity:
     group: MG1
     columns:
       create_time: api-5
       identity_alg: api-5
       identity_public_key: api-5
-      invite_id: api-5
-      invite_join_mac: api-5
       network_id: api-5
       revoke_time: api-5
       sidecar_id: api-5
@@ -64,9 +63,35 @@ tables:
       client_id: api-5
       client_public_key: api-5
       create_time: api-5
+      device_client_id: api-5
       generation: api-5
+      session_id: api-5
       sidecar_id: api-5
       signatures: api-5
+  sidecar_let_in:
+    group: MG1
+    columns:
+      browser: api-5
+      confirm_n: api-5
+      confirm_signer_sidecar_id: api-5
+      let_in_time: api-5
+      network_id: api-5
+      park_n: api-5
+      park_time: api-5
+      sidecar_id: api-5
+      signer_sidecar_id: api-5
+      user_id: api-5
+      way: api-5
+  sidecar_presence_key:
+    group: MG1
+    columns:
+      create_time: api-5
+      key_alg: api-5
+      key_id: api-5
+      not_after: api-5
+      public_key: api-5
+      revoke_time: api-5
+      sidecar_id: api-5
   network_auth_key:
     group: MG1
     columns:
@@ -78,6 +103,7 @@ tables:
       max_uses: api-11
       network_id: api-11
       pre_approved: api-11
+      sealed_name: api-11
       secret_sha256: api-11
       tag_ids: api-11
       use_count: api-11
@@ -171,6 +197,241 @@ tables:
       handback_id: api-7
       network_id: api-7
       request_sha256: api-7
+  network_log_hosted:
+    group: MG2
+    columns:
+      hosted_time: api-7
+      moved_time: api-7
+      network_id: api-7
+      owed_removals: api-7
+  network_log_rule:
+    group: MG2
+    columns:
+      own_storage_time: api-7
+      rule_id: api-7
+  network_log_arrival:
+    group: MG2
+    columns:
+      chain: api-7
+      genesis_sha256: api-7
+      move_id: api-7
+      network_id: api-7
+      sidecar_id: api-7
+      state: api-7
+      state_time: api-7
+      version: api-7
+  network_storage_move:
+    group: MG2
+    columns:
+      byte_count: api-7
+      client_id: api-7
+      done_time: api-7
+      heard_time: api-7
+      home: api-7
+      move_id: api-7
+      moved_byte_count: api-7
+      moved_repo_count: api-7
+      network_id: api-7
+      repo_count: api-7
+      sidecar_id: api-7
+      state: api-7
+      waits_for: api-7
+  network_billed_region:
+    group: MG2
+    columns:
+      inside_time: api-13
+      network_id: api-13
+      outside_time: api-13
+  # the day a network's plan ended (owner decision 1504), a group of its own
+  network_name_binding:
+    group: names
+    columns:
+      case_id: api-2
+      create_time: api-2
+      hold_time: api-2
+      kind: api-2
+      network_id: api-2
+      network_name: api-2
+      show_handle: api-2
+      x_account_time: api-2
+      x_check_time: api-2
+      x_handle: api-2
+      x_user_id: api-2
+  network_name_case:
+    group: names
+    columns:
+      act_id: api-14
+      answer_time: api-14
+      appeal_by: api-14
+      appeal_decision: api-14
+      appeal_decision_at: api-14
+      appeal_decision_by: api-14
+      appeal_reason: api-14
+      appeal_text: api-14
+      appeal_time: api-14
+      case_id: api-14
+      category: api-14
+      claim_id: api-14
+      claimant_name: api-14
+      claimant_network_id: api-14
+      claimant_user_id: api-14
+      close_time: api-14
+      contact_email: api-14
+      contact_locale: api-14
+      create_time: api-14
+      decide_time: api-14
+      decision: api-14
+      decision_at: api-14
+      decision_by: api-14
+      decision_reason: api-14
+      extended: api-14
+      ground: api-14
+      holder_network_id: api-14
+      key_time: api-14
+      kind: api-14
+      links: api-14
+      mark: api-14
+      mark_number: api-14
+      mark_office: api-14
+      move_time: api-14
+      moved_time: api-14
+      network_name: api-14
+      notice_time: api-14
+      profile_token: api-14
+      reason: api-14
+      represents: api-14
+      review_by: api-14
+      review_time: api-14
+      state: api-14
+  network_name_case_entry:
+    group: names
+    columns:
+      act_id: api-14
+      audience: api-14
+      author: api-14
+      author_id: api-14
+      case_id: api-14
+      create_time: api-14
+      entry_id: api-14
+      kind: api-14
+      links: api-14
+      text: api-14
+  network_name_claim:
+    group: names
+    columns:
+      case_id: api-14
+      check_time: api-14
+      claim_id: api-14
+      claimant_network_id: api-14
+      claimant_user_id: api-14
+      create_time: api-14
+      end_time: api-14
+      holder_network_id: api-14
+      move_time: api-14
+      network_name: api-14
+      next_check_time: api-14
+      next_name: api-14
+      objected: api-14
+      reason: api-14
+      remind_time: api-14
+      review_time: api-14
+      state: api-14
+      unread_time: api-14
+      x_account_time: api-14
+      x_handle: api-14
+      x_user_id: api-14
+  network_name_history:
+    group: names
+    columns:
+      case_id: api-2
+      cause: api-2
+      claim_id: api-2
+      create_time: api-2
+      from_network_id: api-2
+      history_id: api-2
+      network_name: api-2
+      to_network_id: api-2
+  network_name_mail:
+    group: names
+    columns:
+      alias: api-2
+      create_time: api-2
+      network_id: api-2
+      root: api-2
+  network_name_reclaim:
+    group: names
+    existing: true
+    columns:
+      network_id: api-2
+  network_name_report:
+    group: names
+    columns:
+      act_id: api-14
+      case_id: api-14
+      category: api-14
+      contact_email: api-14
+      contact_locale: api-14
+      create_time: api-14
+      links: api-14
+      place: api-14
+      report_id: api-14
+      text: api-14
+  network_name_reserved:
+    group: names
+    columns:
+      case_id: api-2
+      create_time: api-2
+      network_name: api-2
+  network_name_restriction:
+    group: names
+    columns:
+      case_id: api-14
+      create_time: api-14
+      expire_time: api-14
+      kind: api-14
+      network_name: api-14
+      set_by: api-14
+      set_by_id: api-14
+  network_plan_end:
+    group: plan-end
+    columns:
+      chosen: api-13
+      network_id: api-13
+      plan_end_time: api-13
+      unpaid_time: api-13
+  # the day its files with us are deleted after that end, and the mails that told it: a group of its own
+  network_plan_end_deletion:
+    group: plan-end-notice
+    columns:
+      byte_count: api-13
+      chosen: api-13
+      delete_time: api-13
+      deleted_time: api-13
+      held_reason: api-13
+      held_time: api-13
+      look_time: api-13
+      network_id: api-13
+      start_time: api-13
+      told_lead_days: api-13
+      told_time: api-13
+      unpaid_time: api-13
+  network_plan_end_notice:
+    group: plan-end-notice
+    columns:
+      fail_time: api-13
+      lead_days: api-13
+      message_key: api-13
+      network_id: api-13
+      queue_time: api-13
+      sent_time: api-13
+      unpaid_time: api-13
+  # the checkouts whose money is still to come
+  network_checkout_unpaid:
+    group: plan-end-notice
+    columns:
+      checkout_id: api-13
+      end_time: api-13
+      network_id: api-13
   network_acl_ack:
     group: MG2
     columns:
@@ -252,6 +513,14 @@ tables:
       rrtype: dns-1
       ttl: dns-1
       withheld_time: dns-1
+  network_dns_burned_label:
+    group: MG5
+    columns:
+      burn_time: dns-1
+      label: dns-1
+      network_id: dns-1
+      sidecar_id: dns-1
+      taken_back_time: dns-1
   dns_zone_journal:
     group: MG5
     columns:
@@ -657,29 +926,48 @@ tables:
       network_id: api-2
       scim_token_sha256: api-2 SCIM bearer's SHA-256
       sso_required: api-2
+      visitor_charges_allowed: api-2 team settings
+      visitor_charges_end_time: api-2 team settings
   network_member:
     group: MG6
     columns:
       email: api-3
-      invite_id: api-3
       invited_role: api-3
       member_id: api-3
       network_id: api-3
       pending: api-3
       reauth_deadline: api-3
+      removal_wait_time: api-3
+      rights: api-3
       role: api-3
+      seat_wait_pending: api-3
+      seat_wait_time: api-3
+      suspend_time: api-3
       user_id: api-3
   network_invite:
     group: MG6
     columns:
+      accept_key_count: api-3
+      accept_member_id: api-3
+      accept_time: api-3
+      accept_user_id: api-3
       email: api-3
       expire_time: api-3
       invite_id: api-3
-      inviter_user_id: api-3
+      inviter_member_id: api-3
       network_id: api-3
       role: api-3
       scim_user_id: api-3
       token_sha256: api-3
+  network_invite_join:
+    group: MG6
+    columns:
+      create_time: api-3
+      invite_id: api-3
+      mac: api-3
+      member_id: api-3
+      network_id: api-3
+      sidecar_id: api-3
   network_idp:
     group: MG6
     columns:
@@ -689,6 +977,16 @@ tables:
       idp_id: api-3
       issuer: api-3
       network_id: api-3
+  network_idp_key:
+    group: MG6
+    columns:
+      create_time: api-3
+      end_time: api-3
+      key_id: api-3
+      network_id: api-3
+      private_key_ciphertext: api-3
+      public_key: api-3
+      use_time: api-3
   network_idp_identity:
     group: MG6
     columns:
@@ -731,6 +1029,25 @@ tables:
       kind: api-3
       member_id: api-3
       network_id: api-3
+  network_directory_group:
+    group: MG6
+    columns:
+      create_time: api-3
+      external_id: api-3
+      group_id: api-3
+      idp_id: api-3
+      name: api-3
+      network_id: api-3
+      source: api-3
+  network_directory_group_member:
+    group: MG6
+    columns:
+      change_time: api-3
+      email: api-3
+      group_id: api-3
+      is_in: api-3
+      network_id: api-3
+      user_ref: api-3
   network_audit_webhook:
     group: MG6
     columns:
@@ -792,48 +1109,54 @@ tables:
       network_id: api-13
       start_time: api-13
       subscription_id: api-13
-  team_seat_subscription:
+  team_seat:
     group: MG6
     columns:
+      base_seat_count: api-13
       end_time: api-13
-      item_id: api-13
+      market: api-13
       network_id: api-13
+      next_seat_count: api-13
       period_end_time: api-13
-      renew_seat_count: api-13
+      period_start_time: api-13
+      product_id: api-13
+      refunded_seat_count: api-13
+      renews: api-13
       seat_count: api-13
-      seats_only: api-13
-      subscription_id: api-13
-      update_time: api-13
-  team_seat_order:
+      start_time: api-13
+      subscription_ref: api-13
+      year_term: api-13
+  team_seat_change:
     group: MG6
     columns:
-      amount_cents: api-13
-      approve_user_id: api-13
+      change_id: api-13
       create_time: api-13
+      finish_time: api-13
       from_seat_count: api-13
       network_id: api-13
-      order_id: api-13
-      paid_seat_count: api-13
-      period_end_time: api-13
-      proration_time: api-13
-      quote_user_id: api-13
-      state: api-13
-      subscription_id: api-13
+      subscription_ref: api-13
       to_seat_count: api-13
-      update_time: api-13
-  team_seat_wait:
+      user_id: api-13
+  team_seat_grant:
     group: MG6
     columns:
-      admitted: api-3
-      create_time: api-3
-      inviter_user_id: api-3
-      member_id: api-3
-      network_id: api-3
+      balance_id: api-13
+      grant_ref: api-13
+      market: api-13
+      network_id: api-13
+      seat_count: api-13
+      subscription_ref: api-13
   mail_network:
     group: MG7
     columns:
       create_time: mx-3
       network_id: mx-3
+  mail_network_off:
+    group: MG7
+    columns:
+      network_id: mx-3
+      off_time: mx-3
+      user_id: mx-3
   mail_host_key:
     group: MG7
     columns:
@@ -1293,6 +1616,8 @@ tables:
       mode: compute-6
       month_limit_nano_usd: compute-6
       monthly_credits: compute-6
+      # when the plan that the next renewal is for begins, where another one was chosen for it: an auto-renew setting
+      monthly_start_time: compute-6
       network_id: compute-6
       next_retry_time: compute-6
       off_reason: compute-6
@@ -1420,6 +1745,26 @@ tables:
       stripe_sub: compute-6
       threshold_nano_usd: compute-6
       update_time: compute-6
+  # a network's compute subscriptions beside its plan, in the stores that sold them (DESIGN-COMPUTE §48.6)
+  compute_other_plan:
+    group: MG-C1
+    columns:
+      create_time: compute-6
+      market: compute-6
+      market_ref: compute-6
+      move_from: compute-6
+      move_to: compute-6
+      network_id: compute-6
+      next_try_time: compute-6
+      passed_end: compute-6
+      period_end: compute-6
+      period_start: compute-6
+      refunded: compute-6
+      renews: compute-6
+      stop: compute-6
+      tier: compute-6
+      try_count: compute-6
+      update_time: compute-6
   # QD-1948 keeps the setup and invoice evidence private to the payer's ledger.
   compute_paygo_setup:
     group: MG-C1
@@ -1457,6 +1802,15 @@ tables:
       resume_staff_id: compute-3
       resume_time: compute-3
       version: compute-3
+  # the times in which nothing could spend a network's credit (DESIGN-COMPUTE §48.7)
+  compute_credit_closed:
+    group: MG-C1
+    columns:
+      end_time: compute-3
+      extended_days: compute-3
+      network_id: compute-3
+      seen_time: compute-3
+      start_time: compute-3
   # DESIGN-COMPUTE §14.4's MG-C3, ENC's part (ENC-M14-04), registered from sidecar/model's
   # compute_enclave_migrations.go: each incarnation's lifecycle row and its transition events, under compute-4
   compute_enclave:
@@ -1464,6 +1818,7 @@ tables:
     columns:
       approval_id: compute-4
       approval_use: compute-4
+      auth_key_id: compute-4
       balance_restart: compute-4
       balance_stop_time: compute-4
       bootstrap_sha256: compute-4
@@ -1472,11 +1827,13 @@ tables:
       charge_cost_per_hour_nano_usd: compute-4
       charge_member_id: compute-4
       charge_price_read: compute-4
+      chip_id: compute-4
       create_time: compute-4
       effect_key: compute-4
       egress_mode: compute-4
       enclave_id: compute-4
       incarnation: compute-4
+      keeper_start: compute-4
       label: compute-4
       last_seen_time: compute-4
       lease_fence: compute-4
@@ -1493,6 +1850,7 @@ tables:
       state_cause: compute-4
       state_sequence: compute-4
       state_time: compute-4
+      stop_asked: compute-4
       try_count: compute-4
       vm_gone: compute-4
   compute_enclave_event:
@@ -1580,6 +1938,8 @@ tables:
       client_ref: support-1
       close_reason: support-1
       create_time: support-1
+      duty_author: support-1
+      duty_time: support-1
       entry_id: support-1
       event_type: support-1
       final: support-1

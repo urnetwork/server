@@ -398,6 +398,13 @@ func TestSnSyncFleetBindingsAppliesRevocationAndCleanup(t *testing.T) {
 		if uids := model.SnFleetBindingUids(versions, 44, 45); !slices.Equal(uids, []uint16{21, 22, 25}) {
 			t.Fatal("bound UIDs", uids)
 		}
+		// the starts to come: the rebound generation and the later binding
+		if starts := model.SnFleetBindingStarts(versions, 42); !slices.Equal(starts, []uint64{45, 60}) {
+			t.Fatal("starts after 42", starts)
+		}
+		if starts := model.SnFleetBindingStarts(versions, 45); !slices.Equal(starts, []uint64{60}) {
+			t.Fatal("starts after 45", starts)
+		}
 	})
 }
 

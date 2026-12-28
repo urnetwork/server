@@ -440,6 +440,51 @@ func TestAbuseGateUnloadedRefusesThenLoads(t *testing.T) {
 	}
 }
 
+// The first question about a network a process has not met is answered by its standing, not refused for being the
+// first (an invite, a look, a claim and a contract each ask one), while a caller in a transaction still reads memory
+// alone; probation, a hold, a network that does not exist and a failed load stay refused.
+func TestNetworkShareStandingOfAnUnmetNetworkIsReadNotRefused(t *testing.T) {
+	clock := newTestAbuseClock()
+	source := &testAbuseHardDenySource{}
+	heldId, standardId, probationId, unreadId := server.NewId(), server.NewId(), server.NewId(), server.NewId()
+	source.set(map[server.Id]AbuseStanding{heldId: AbuseStandingSuspended}, nil)
+	snapshot := testAbuseHardDenySnapshot(t, source, clock)
+	load := newTestAbuseGateLoad()
+	load.put(standardId, testAbuseFacts(clock.Now(), 60*testAbuseDay, nil, true))
+	load.put(probationId, testAbuseFacts(clock.Now(), time.Minute, nil, true))
+	gate, _ := testAbuseGate(t, snapshot, load, clock, nil)
+	settings := DefaultAbuseSettings()
+	t.Cleanup(installNetworkBridgeShareStanding(gate, settings))
+	ctx := context.Background()
+
+	for name, networkId := range map[string]server.Id{"suspended": heldId, "on probation": probationId, "that does not exist": unreadId} {
+		if err := checkNetworkBridgeShareOutbound(ctx, networkId); !errors.Is(err, ErrNetworkBridgeShareOutboundRefused) {
+			t.Errorf("a network %s shares outbound: %v", name, err)
+		}
+	}
+	if err := checkNetworkBridgeShareOutbound(ctx, standardId); err != nil {
+		t.Errorf("the first question about a network in good standing: %v", err)
+	}
+	if err := checkNetworkBridgeShareOutboundInTx(ctx, standardId); err != nil {
+		t.Errorf("in a transaction after it: %v", err)
+	}
+
+	load.fail(errors.New("the store is away"))
+	otherId := server.NewId()
+	if err := checkNetworkBridgeShareOutbound(ctx, otherId); !errors.Is(err, ErrNetworkBridgeShareOutboundRefused) {
+		t.Errorf("a standing that did not read: %v", err)
+	}
+	// from memory alone: the caller's transaction waits for no load, and takes the closed answer
+	load.fail(nil)
+	unmetId := server.NewId()
+	load.put(unmetId, testAbuseFacts(clock.Now(), 60*testAbuseDay, nil, true))
+	release := load.holdLoads()
+	defer release()
+	if err := checkNetworkBridgeShareOutboundInTx(ctx, unmetId); !errors.Is(err, ErrNetworkBridgeShareOutboundRefused) {
+		t.Errorf("a standing not in memory passed in a transaction: %v", err)
+	}
+}
+
 // A request that waits for a network gets the standing of the load it caused, a suspension as well as a pass, also
 // where the first load failed and where the entry had passed MaxAge. A network that does not exist is answered by the
 // load that did not find it, and a load that does not end leaves the wait to its context.
@@ -814,5 +859,33 @@ func BenchmarkAbuseGate(b *testing.B) {
 	for b.Loop() {
 		abuse.Standing(networkId)
 		abuse.Verified(networkId)
+	}
+}
+
+// Until when a refusal of the first days' limits says that they hold: their end, and nothing where a state of the
+// abuse review holds the network to the same limits beyond it, since its end is not a person's to wait for.
+func TestFirstDaysEndTime(t *testing.T) {
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	probationAge := DefaultAbuseSettings().ProbationAge
+	createTime := now.Add(-24 * time.Hour)
+	endTime := createTime.Add(probationAge)
+	before, after := endTime.Add(-time.Hour), endTime.Add(time.Hour)
+	for _, c := range []struct {
+		name           string
+		createTime     time.Time
+		hasState       bool
+		stateUntilTime *time.Time
+		want           *time.Time
+	}{
+		{name: "a new network", createTime: createTime, want: &endTime},
+		{name: "past them", createTime: now.Add(-probationAge)},
+		{name: "restricted beyond them", createTime: createTime, hasState: true, stateUntilTime: &after},
+		{name: "restricted with no end", createTime: createTime, hasState: true},
+		{name: "a restriction that ends within them", createTime: createTime, hasState: true, stateUntilTime: &before, want: &endTime},
+	} {
+		got := firstDaysEndTime(c.createTime, c.hasState, c.stateUntilTime, now)
+		if (got == nil) != (c.want == nil) || got != nil && !got.Equal(*c.want) {
+			t.Errorf("%s: until %v, want %v", c.name, got, c.want)
+		}
 	}
 }

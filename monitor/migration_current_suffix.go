@@ -1267,16 +1267,65 @@ var migrationCurrentSuffixContracts = migrationCatalogValue(func() []snMainnetMi
 		// the OpenVPN profiles a proxy's revoke revoked, versioned by its
 		// position
 		[]snMainnetMigrationContract{proxyClientOpenVpnProfileRevokeMigrationContract()},
+		// the Embed terms acceptance without an address, versioned by its
+		// position
+		[]snMainnetMigrationContract{embedTermsAcceptanceAddressMigrationContract()},
+		// the side tables of a HOT contract close, versioned by its position;
+		// the operator's triggers are absent or exactly the published three
+		[]snMainnetMigrationContract{contractHotCloseMigrationContract()},
+		// the usage archive's capture leaves no copy of a zero-byte snapshot,
+		// versioned by its position
+		[]snMainnetMigrationContract{providerUsageArchiveZeroByteSkipMigrationContract()},
+		// what a wallet challenge was issued for and to which network,
+		// versioned by its position
+		[]snMainnetMigrationContract{walletAuthChallengeBindingMigrationContract()},
+		// the partial index of the paid sweeps, versioned by its position;
+		// the operator prepares it on Main before the migration
+		[]snMainnetMigrationContract{sweepPaymentPaidIndexMigrationContract()},
+		// active child clients by parent, built online, versioned by its
+		// position
+		[]snMainnetMigrationContract{activeChildNetworkClientIndexMigrationContract()},
+		// network ban warnings, versioned by its position
+		[]snMainnetMigrationContract{networkBanWarningMigrationContract()},
+		// agent sign-up, agent keys, per-key day usage, x402 purchases and x402
+		// Team periods, versioned by its position
+		[]snMainnetMigrationContract{agentAccountsMigrationContract()},
+		// the latency split's stored share of a reliability block, versioned by
+		// its position
+		[]snMainnetMigrationContract{clientReliabilityLatencyShareMigrationContract()},
+		// the daily free grant's progress, versioned by its position
+		[]snMainnetMigrationContract{transferBalanceGrantProgressMigrationContract()},
+		// what a Gamma purchase waits for, versioned by its position
+		[]snMainnetMigrationContract{gammaSecondPurchaseMigrationContract()},
+		// the Google Play purchases moved from accounts that are gone, versioned
+		// by its position
+		[]snMainnetMigrationContract{playPurchaseMoveMigrationContract()},
+		[]snMainnetMigrationContract{locationMergeMigrationContract()},
 		// the re-engagement results' outbound measures, versioned by its position
 		[]snMainnetMigrationContract{reengagementResultsOutboundMigrationContract()},
-		[]snMainnetMigrationContract{earlyAccessMigrationContract()},
 		[]snMainnetMigrationContract{reengagementResultsTeamAnswersMigrationContract()},
 		[]snMainnetMigrationContract{migrationCurrentSuffix(server.TeamLaunchNoticeMigrationVersion(), "Team launch notice consent",
 			snMainnetMigrationColumns("account_preferences",
 				snMainnetMigrationColumn{name: "team_launch_notice_time", kind: "timestamp without time zone"}))},
-		// every step of the sidecar groups this binary links, each at its
-		// position among them
-		sidecarGroupMigrationContracts(),
+		// MG0's permissive competition step, once this binary links MG0: the
+		// widened source guards with the epoch-three source recovery's custody, at
+		// the step's position among the pending groups.
+		competitionSidecarSourceMigrationContracts(),
+		computePaygoMigrationContracts(),
+		computeOverrunMigrationContracts(),
+		computeEnclaveBalanceMigrationContracts(),
+		computePaymentMigrationContracts(),
+		mailDnsMigrationContracts(),
+		feedbackMigrationContracts(),
+		feedbackTriageMigrationContracts(),
+		mailPolicyMigrationContracts(),
+		mailObservationMigrationContracts(),
+		teamChargesMigrationContracts(),
+		servicesInquiryMigrationContracts(),
+		memberSuspensionMigrationContracts(),
+		planEndMigrationContracts(),
+		planEndNoticeMigrationContracts(),
+		migrationGroupSchemaContracts(),
 	))
 })
 

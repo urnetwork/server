@@ -9,7 +9,7 @@ package feedback
 //	                     support:urnetwork version, its status derived from its events, and seq, its last event's
 //	feedback_event       the item's events in order (submitted, status, fixed_in, note, followup, linked, merged,
 //	                     attachment, deleted), each with the status it left and thread_seq, its place in the member's
-//	                     whole conversation, which /v1/events reads by cursor
+//	                     whole conversation, which /v1/events reads by cursor, and who on duty read it (duty.go)
 //	feedback_thread      each member's conversation's last thread_seq: its row lock orders the conversation's events,
 //	                     so a reader past a cursor never misses one committed later at a lower place
 //	feedback_attachment  a message's bundle and files: their sizes, SHA-256 and where the bytes are, in the bucket ops
@@ -35,6 +35,7 @@ import (
 	"github.com/urnetwork/sidecar"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 )
 
 // The one product v1 carries (QD-1692): FB section 5's URnetwork thread.
@@ -325,9 +326,10 @@ func feedbackInsertEvent(ctx context.Context, tx server.PgTx, row *feedbackEvent
 				note,
 				triage_author,
 				triage_write_id,
-				create_time
+				create_time,
+				duty_time
 			)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
 		`,
 		row.EntryId,
 		row.Seq,
@@ -350,6 +352,7 @@ func feedbackInsertEvent(ctx context.Context, tx server.PgTx, row *feedbackEvent
 		row.TriageAuthor,
 		row.TriageWriteId,
 		row.Time.UTC(),
+		feedbackDutyTime(row),
 	))
 }
 
@@ -1127,7 +1130,8 @@ func (self *FeedbackStore) Delete(ctx context.Context, caller *FeedbackCaller, e
 	return
 }
 
-// Clear the item's messages and support replies. When requested, revoke access to its attachments and return their keys.
+// Clear the item's messages and support replies, with who on duty read them, and take what still waited off the duty's
+// list. When requested, revoke access to its attachments and return their keys.
 func feedbackRemoveBodies(ctx context.Context, tx server.PgTx, entryId int64, by string, files bool, now time.Time) []string {
 	server.RaisePgResult(tx.Exec(
 		ctx,
@@ -1142,9 +1146,11 @@ func feedbackRemoveBodies(ctx context.Context, tx server.PgTx, entryId int64, by
 	))
 	server.RaisePgResult(tx.Exec(
 		ctx,
-		`UPDATE feedback_event SET body = NULL, note = NULL, triage_author = NULL, triage_write_id = NULL
-		 WHERE entry_id = $1 AND (body IS NOT NULL OR note IS NOT NULL OR triage_author IS NOT NULL OR triage_write_id IS NOT NULL)`,
+		`UPDATE feedback_event SET body = NULL, note = NULL, triage_author = NULL, triage_write_id = NULL,
+			duty_author = NULL, duty_time = coalesce(duty_time, $2)
+		 WHERE entry_id = $1`,
 		entryId,
+		now.UTC(),
 	))
 	blobKeys := []string{}
 	if !files {
@@ -1377,8 +1383,20 @@ type FeedbackSweepResult struct {
 
 // One retention pass at now, at most batchCount rows of each kind (FB section 10.4): bodies, follow-ups and files
 // 180 days after their item is final, bundles after 7 days, client_refs after 7 days. A row another pass holds is
-// skipped, so passes on two hosts do not wait on each other.
+// skipped, so passes on two hosts do not wait on each other. What a network under a live hold wrote waits for the
+// hold's end (§21.9), its bundles too.
 func (self *FeedbackStore) Sweep(ctx context.Context, settings *FeedbackSettings, now time.Time) (sweep *FeedbackSweepResult, returnErr error) {
+	heldIds := []server.Id{}
+	server.HandleError(func() {
+		for networkId := range model.HeldNetworkIds(ctx, now) {
+			heldIds = append(heldIds, networkId)
+		}
+	}, func(err error) {
+		returnErr = fmt.Errorf("feedback store: %w", err)
+	})
+	if returnErr != nil {
+		return
+	}
 	returnErr = feedbackTx(ctx, func(tx server.PgTx) {
 		sweep = &FeedbackSweepResult{BlobKeys: []string{}}
 		pending := feedbackClaimRemovalsInTx(ctx, tx, settings, now)
@@ -1387,13 +1405,14 @@ func (self *FeedbackStore) Sweep(ctx context.Context, settings *FeedbackSettings
 			ctx,
 			`
 				SELECT entry_id FROM feedback_entry
-				WHERE final_time IS NOT NULL AND final_time < $1 AND body_removed_time IS NULL
+				WHERE final_time IS NOT NULL AND final_time < $1 AND body_removed_time IS NULL AND network_id <> ALL($3::uuid[])
 				ORDER BY final_time
 				LIMIT $2
 				FOR UPDATE SKIP LOCKED
 			`,
 			now.Add(-settings.BodyRetentionAfterFinal).UTC(),
 			settings.SweepBatchMaxCount,
+			heldIds,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
@@ -1415,24 +1434,34 @@ func (self *FeedbackStore) Sweep(ctx context.Context, settings *FeedbackSettings
 			DELETE FROM feedback_attachment
 			WHERE (entry_id, attachment_key) IN (
 				SELECT entry_id, attachment_key FROM feedback_attachment
-				WHERE (attachment_kind = $1 AND create_time < $2)
+				WHERE (attachment_kind = $1 AND create_time < $2 AND entry_id NOT IN (SELECT entry_id FROM feedback_entry WHERE network_id = ANY($5::uuid[])))
 					OR (removed_time IS NOT NULL AND create_time < $4)
 				ORDER BY create_time
 				LIMIT $3 FOR UPDATE SKIP LOCKED
 			)
-			RETURNING blob_key, removed_time IS NULL
-		`, feedbackAttachmentBundle, now.Add(-settings.BundleRetention).UTC(), settings.SweepBatchMaxCount, refBefore)
+			RETURNING blob_key, removed_time IS NULL, entry_id, seq
+		`, feedbackAttachmentBundle, now.Add(-settings.BundleRetention).UTC(), settings.SweepBatchMaxCount, refBefore, heldIds)
+		bundleEntryIds, bundleSequences := []int64{}, []int32{}
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
 				var blobKey string
 				var remove bool
-				server.Raise(result.Scan(&blobKey, &remove))
+				var entryId int64
+				var seq int32
+				server.Raise(result.Scan(&blobKey, &remove, &entryId, &seq))
 				if remove {
 					sweep.BlobKeys = append(sweep.BlobKeys, blobKey)
 					sweep.BundleCount++
+					bundleEntryIds, bundleSequences = append(bundleEntryIds, entryId), append(bundleSequences, seq)
 				}
 			}
 		})
+		// a log that is gone has nothing left to read, so it leaves the duty's list
+		server.RaisePgResult(tx.Exec(ctx, `
+			UPDATE feedback_event e SET duty_time = $3
+			FROM unnest($1::bigint[], $2::integer[]) AS k(entry_id, seq)
+			WHERE e.entry_id = k.entry_id AND e.seq = k.seq AND e.duty_time IS NULL
+		`, bundleEntryIds, bundleSequences, now.UTC()))
 
 		feedbackQueueRemovalInTx(ctx, tx, sweep.BlobKeys, now)
 		sweep.BlobKeys = append(sweep.BlobKeys, pending...)

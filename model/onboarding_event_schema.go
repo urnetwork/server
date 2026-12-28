@@ -156,6 +156,13 @@ const (
 	// and the arm, whatever was sent (the setup help, the offer or nothing).
 	// Recorded once per network; the rollup counts a network exposed from it.
 	EventOfferNeverConnectedExposed = "offer.never_connected.exposed"
+	// EventOfferExtensionExposed is a network whose browser extension asked for
+	// the welcome offer, for its Pro step (OnboardingOfferSurfaceExtension),
+	// whatever it was answered: an offer, an old one, or none. The extension
+	// sends no events, so the offer call records it, once per network, with the
+	// in-app offer test's arm. The step shows the offer in every arm, so the
+	// rollup counts the network in neither.
+	EventOfferExtensionExposed = "offer.extension.exposed"
 )
 
 // The re-engagement program's events (mmm/reengagement/PLAN.md
@@ -316,7 +323,7 @@ var EventFeedbackSources = []string{EventFeedbackSourceLandingWidget}
 var (
 	EventPlans          = []string{PlanYearly, PlanMonthly}
 	EventStores         = []string{OnboardingStoreApple, OnboardingStorePlay, OnboardingStoreStripe, OnboardingStoreSolana, OnboardingStoreZcash, OnboardingStoreMonero, OnboardingStoreBittensor, OnboardingStoreBitcoin, OnboardingStoreEthereum}
-	EventOfferSurfaces  = []string{OnboardingOfferSurfaceIntroStep, OnboardingOfferSurfaceFinalScreen, OnboardingOfferSurfaceEmailLink, OnboardingOfferSurfaceAccount, OnboardingOfferSurfaceOutOfData}
+	EventOfferSurfaces  = []string{OnboardingOfferSurfaceIntroStep, OnboardingOfferSurfaceFinalScreen, OnboardingOfferSurfaceEmailLink, OnboardingOfferSurfaceAccount, OnboardingOfferSurfaceOutOfData, OnboardingOfferSurfaceExtension}
 	EventDeclineControl = []string{"free_plan_link", "back", "system_dismiss"}
 	EventTiers          = []string{"standard", "regional"}
 	// EventDeclineControlAliases are the decline controls shipped clients send
@@ -384,23 +391,6 @@ func emailProps() map[string]*EventPropSpec {
 
 var eventSpecs = func() map[string]*EventSpec {
 	specs := []*EventSpec{
-		{Name: "early_access.card_shown", Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
-			"program": propEnum(true, EarlyAccessProgramSidecar),
-			"surface": propEnum(true, "install", "products", "app", "build"),
-		}},
-		{Name: "early_access.requested", Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
-			"program": propEnum(true, EarlyAccessProgramSidecar),
-			"surface": propEnum(true, "install", "products", "app", "build"),
-		}},
-		{Name: "early_access.left", Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
-			"program": propEnum(true, EarlyAccessProgramSidecar),
-			"from":    propEnum(true, "waitlist", "beta"),
-		}},
-		{Name: "early_access.link_tapped", Owner: EventOwnerClient, Props: map[string]*EventPropSpec{
-			"program":  propEnum(true, EarlyAccessProgramSidecar),
-			"platform": propEnum(true, "ios", "android", "desktop"),
-		}},
-
 		{Name: EventOnboardingStepShown, Props: stepProps(), Owner: EventOwnerClient},
 		{Name: EventOnboardingStepCompleted, Props: stepProps(), Owner: EventOwnerClient},
 		{Name: EventOnboardingStepSkipped, Props: stepProps(), Owner: EventOwnerClient},
@@ -565,6 +555,10 @@ var eventSpecs = func() map[string]*EventSpec {
 			"experiment": propToken(true),
 			"variant":    propToken(true),
 			"flow_step":  propEnum(true, "e4"),
+		}},
+		{Name: EventOfferExtensionExposed, ServerOnly: true, Owner: EventOwnerS3, Props: map[string]*EventPropSpec{
+			// whether the answer had an offer that can be redeemed
+			"shows": propBool(true),
 		}},
 		{Name: EventReengageEpisodeStarted, ServerOnly: true, Owner: EventOwnerS2, Props: map[string]*EventPropSpec{
 			"stream":     propEnum(true, ReengagementStreamValues...),

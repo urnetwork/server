@@ -1,6 +1,6 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// The synthetic model mirror and app engine for MODEL-1. The API, chunk reader,
+// The synthetic model file of the api's config, and the app engine, for MODEL-1. The API, chunk reader,
 // verifier, host adapter, Harness and Record remain the regular implementations.
 package sidecare2e
 
@@ -27,15 +27,14 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
-	"github.com/urnetwork/sidecar/handler"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 const (
-	userLocalModel          = "local-gemma-4-e2b-off"
-	userLocalModelChunkSize = 16 * 1024 * 1024
-	userLocalModelFileSize  = 3*userLocalModelChunkSize + 4096
-	userLocalModelHubPath   = "/user-model-fixture-fallback"
+	userLocalModel              = "local-gemma-4-e2b-off"
+	userLocalModelChunkSize     = 16 * 1024 * 1024
+	userLocalModelFileSize      = 3*userLocalModelChunkSize + 4096
+	userLocalModelPublisherPath = "/user-model-fixture-publisher"
 )
 
 // One pull's fixture link, cut after the app reports all available chunks.
@@ -64,8 +63,9 @@ func (self *userModelPullLink) observed() ([]int, int, int) {
 	return slices.Clone(self.chunkCalls), self.cuts, self.badChunks
 }
 
-// The fixture's real model-store objects and the gates at its ingress.
+// The fixture's model file and the gates at its ingress.
 type userModelMirror struct {
+	files                  *userModelFiles
 	index                  *sidecar.InferModelIndex
 	path                   string
 	phoneApi               string
@@ -75,17 +75,19 @@ type userModelMirror struct {
 	credentials            atomic.Int32
 	inferenceRequests      atomic.Int32
 	offlineStorageRequests atomic.Int32
+	publisherRequests      atomic.Int32
 }
 
-// Uses the real public model routes and seeds only their isolated blob store.
+// Uses the real public model routes over the real store, and puts their one file in a made-up config.
 func newUserModelMirror(ctx context.Context, t testing.TB, world *World) *userModelMirror {
 	t.Helper()
 	pattern := []byte("Synthetic model bytes for checksum verification.\n")
 	data := bytes.Repeat(pattern, userLocalModelFileSize/len(pattern)+1)
 	data = data[:userLocalModelFileSize]
-	server.UseLocalBlobStoreForTest(t, t.TempDir(), "user-model-local", 2*userLocalModelFileSize)
-	index := seedUserModelFile(ctx, t, data)
+	files := &userModelFiles{}
+	index := files.seed(ctx, t, data)
 	mirror := &userModelMirror{
+		files:    files,
 		index:    index,
 		path:     "/compute/models/" + index.FileSha256(),
 		phoneApi: world.T3().Api().Settings().ApiOrigin,
@@ -96,42 +98,46 @@ func newUserModelMirror(ctx context.Context, t testing.TB, world *World) *userMo
 	return mirror
 }
 
-// Puts one model's file in the mirror's store as the release job does.
-func seedUserModelFile(ctx context.Context, t testing.TB, data []byte) *sidecar.InferModelIndex {
+// The made-up config's model files, as the manifests the api's model store reads.
+type userModelFiles struct {
+	manifests []string
+}
+
+// Puts one model's file in the config, beside those that are there.
+func (self *userModelFiles) seed(ctx context.Context, t testing.TB, data []byte) *sidecar.InferModelIndex {
 	t.Helper()
 	index, err := sidecar.InferModelIndexBuild(bytes.NewReader(data), userLocalModelChunkSize, sidecar.DefaultInferSettings())
 	if err != nil {
 		t.Fatal(err)
 	}
-	store := server.NewComputeModelBlobStore(nil)
-	staging := t.TempDir()
-	for i := range index.ChunkCount() {
-		chunk, _ := index.Chunk(i)
-		chunkPath := filepath.Join(staging, fmt.Sprintf("chunk-%d", i))
-		if err := os.WriteFile(chunkPath, data[chunk.Offset:chunk.Offset+chunk.ByteCount], 0600); err != nil {
+	manifest, err := json.Marshal(map[string]any{"files": []map[string]any{{
+		"name": "model.litertlm", "bytes": index.ByteCount(), "sha256": index.FileSha256(), "index_sha256": index.IndexSha256(),
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := t.TempDir()
+	for name, content := range map[string][]byte{"manifest.json": manifest, "model.litertlm": data, "model.litertlm.index.json": index.Bytes()} {
+		if err := os.WriteFile(filepath.Join(directory, name), content, 0600); err != nil {
 			t.Fatal(err)
 		}
-		if err := store.PutChunk(ctx, index.FileSha256(), i, chunkPath); err != nil {
-			t.Fatal(err)
-		}
 	}
-	indexPath := filepath.Join(staging, "index")
-	if err := os.WriteFile(indexPath, index.Bytes(), 0600); err != nil {
-		t.Fatal(err)
+	self.manifests = append(self.manifests, filepath.Join(directory, "manifest.json"))
+	manifests := slices.Clone(self.manifests)
+	store := server.NewComputeModelConfigStore(func(relPath string) ([]string, error) {
+		return manifests, nil
+	}, nil)
+	select {
+	case <-store.Check():
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
 	}
-	if err := store.PutIndex(ctx, index.FileSha256(), indexPath); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.PutFileRecord(ctx, index.FileSha256(), &handler.ComputeModelFileRecord{
-		State: handler.ComputeModelFileStateServed, IndexSha256: index.IndexSha256(),
-	}); err != nil {
-		t.Fatal(err)
-	}
+	server.UseComputeModelConfigStoreForTest(t, store)
 	return index
 }
 
 // A valid release entry for the phone's built-in host. Every URL stays on the
-// private API ingress, including the deliberately unavailable fallback.
+// private API ingress, the publisher's among them, which no device asks.
 func (self *userModelMirror) manifest() *sidecar.InferManifest {
 	return &sidecar.InferManifest{
 		Version: 1,
@@ -144,7 +150,7 @@ func (self *userModelMirror) manifest() *sidecar.InferManifest {
 			Accelerators:       []sidecar.InferAccelerator{sidecar.InferAcceleratorCpu},
 			Files: []*sidecar.InferManifestModelFile{{
 				InferManifestFile: sidecar.InferManifestFile{
-					Name: "gemma-4-e2b.litertlm", Url: self.phoneApi + userLocalModelHubPath,
+					Name: "gemma-4-e2b.litertlm", Url: self.phoneApi + userLocalModelPublisherPath,
 					ByteCount: self.index.ByteCount(), Sha256: self.index.FileSha256(),
 				},
 				IndexSha256: self.index.IndexSha256(),
@@ -166,7 +172,7 @@ type userModelReplyBody struct {
 	io.Closer
 }
 
-// The mirror's observed API traffic. A cut keeps Content-Length intact so the
+// The model routes' observed API traffic. A cut keeps Content-Length intact so the
 // real HTTP client observes an interrupted body.
 func (self *userModelMirror) observe(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
 	path := request.URL.Path
@@ -177,7 +183,8 @@ func (self *userModelMirror) observe(request *http.Request, serve func() (*http.
 	if self.offline.Load() {
 		return nil, errors.New("the fixture phone is offline")
 	}
-	if path == userLocalModelHubPath {
+	if path == userLocalModelPublisherPath {
+		self.publisherRequests.Add(1)
 		return &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: http.NoBody}, nil
 	}
 	if path != self.path+"/index" && !strings.HasPrefix(path, self.path+"/chunks/") {
@@ -232,7 +239,7 @@ func (self *userModelMirror) observe(request *http.Request, serve func() (*http.
 	data, readErr := io.ReadAll(response.Body)
 	response.Body.Close()
 	if readErr != nil || len(data) == 0 {
-		return nil, errors.New("the fixture has no mirror chunk to alter")
+		return nil, errors.New("the fixture has no chunk to alter")
 	}
 	data[0] ^= 1
 	response.Body = io.NopCloser(bytes.NewReader(data))
@@ -269,7 +276,7 @@ func gateUserModelStorage(t testing.TB, world *World, mirror *userModelMirror, p
 	}
 }
 
-// A bundled engine on a synthetic phone, accepting only the verified mirror file.
+// A bundled engine on a synthetic phone, accepting only the verified model file.
 type userLocalModelHost struct {
 	index  *sidecar.InferModelIndex
 	memory int64

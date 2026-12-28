@@ -117,9 +117,6 @@ func TestE2eUserFind2Archive(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		awaitPassiveVaultT3(t, ctx, "the indexer's format-2 admission", func(context.Context) (bool, error) {
-			return writer.Format2Admitted(), nil
-		})
 		repo := writer.Repo(repoId)
 		const oldPath = "notes/winter.txt"
 		const recentPath, recentTitle = "notes/summer.txt", "Summer meadow survey"

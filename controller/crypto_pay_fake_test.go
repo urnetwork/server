@@ -290,11 +290,11 @@ func cryptoTestConfig() *CryptoPayConfig {
 		Quote: CryptoPayQuoteConfig{
 			Expiry:               30 * time.Minute,
 			BufferPercent:        0.5,
-			AcceptPercent:        99.5,
 			MaxInvoiceUsd:        100,
 			RateCache:            60 * time.Second,
 			RateStaleAfter:       2 * time.Minute,
 			RateMaxSpreadPercent: 3,
+			Shortfall:            *DefaultCryptoPayShortfallConfig(),
 		},
 		AddressPoolTarget:      5,
 		MaxOpenIntentsPerAsset: 5000,

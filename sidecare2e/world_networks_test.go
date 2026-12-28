@@ -45,6 +45,19 @@ func (self *World) AddNetwork(ctx context.Context, name string, clientCount int,
 	return self.addNetworkDevices(ctx, network, clientCount, settings)
 }
 
+// AddNetwork for a network that has Pro before its first device enrolls. The world's devices hold no storage of their own,
+// and a Free network's log and repositories are on its own devices, so such a network never stands here.
+func (self *World) AddProNetwork(ctx context.Context, name string, clientCount int, settings func(name string, sidecarSettings *sidecar.SidecarSettings)) (*WorldNetwork, error) {
+	network, err := self.t3.AddNetwork(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	if err := self.VerifyNetwork(ctx, &WorldNetwork{T3Network: network}, true, nil); err != nil {
+		return nil, err
+	}
+	return self.addNetworkDevices(ctx, network, clientCount, settings)
+}
+
 // AddNetwork for a story told on Community or Pro, in a world of T3WorldStoreLocal. The network is one from before entry
 // 23, whose content is still in the hosted store (QD-1933): its devices, which hold no store of their own, join that
 // store while a compute plan names it. The plan then goes and gave the network nothing else: what is left of it is a

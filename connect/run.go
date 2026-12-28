@@ -16,6 +16,8 @@ import (
 	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/internal/loopbackpprof"
 	"github.com/urnetwork/server/router"
 )
 
@@ -28,8 +30,8 @@ type RunOptions struct {
 	// Optional exact host/block diagnostic scope. Empty reads the optional
 	// startup Config resource; "disabled" explicitly installs no socket.
 	PrivateHeapProfileTarget string
-	// Serves pprof on a loopback port for the run (pprof_listener.go), unless
-	// CONNECT_PPROF turns it off. The connect command sets it; a process
+	// Serves pprof on a loopback port for the run (internal/loopbackpprof),
+	// unless CONNECT_PPROF turns it off. The connect command sets it; a process
 	// composing several runners and the tests leave it off.
 	LoopbackPprof bool
 	// Optional owners for a process composing multiple service runners.
@@ -61,14 +63,12 @@ func (self RunOptions) Validate() error {
 
 func exchangeSettingsForRun(options RunOptions) *ExchangeSettings {
 	settings := DefaultExchangeSettings()
-	// The connect service allows in-process delivery to its own residents,
-	// which the Redis control then chooses by block (LocalTransportDefault
-	// keeps it off until it does). alt's embedded exchange keeps the ceiling
-	// off.
+	// The connect service delivers to its own residents in process on every
+	// block (LocalTransportDefault); the Redis control can turn blocks off.
+	// An exchange another program embeds keeps the ceiling off.
 	settings.EnableLocalTransport = true
 	// The same for forwards to its own residents, under the control's
-	// `localForward` (LocalForwardDefault keeps them off until it names a
-	// block).
+	// `localForward` (LocalForwardDefault).
 	settings.EnableLocalForward = true
 	// The connect service recycles the stuck providers the api reports
 	// (client_recycle.go) on every block, with no runtime control; alt's
@@ -123,16 +123,30 @@ func Run(ctx context.Context, options RunOptions) error {
 	if startStatsPusher == nil {
 		startStatsPusher = server.StartStatsPusher
 	}
-	readiness := func(ctx context.Context) error {
-		err := router.CheckStartupReadiness(ctx)
+	readiness := connectReadiness(options.WarpStatus, router.CheckStartupReadiness, nil)
+	return runWithDependencies(ctx, options, readiness, startStatsPusher, server.HttpListenAndServeWithReusePort)
+}
+
+// Connect's one-shot startup readiness, its outcome latched in warpStatus: check, and then, while sidecar.yml's
+// acl_contract_gate is on, the contract gate's first read, since a gate without one refuses every network
+// (controller.WaitAclContractGateReady). gateSettings may be nil for the defaults.
+func connectReadiness(
+	warpStatus *router.WarpStatusState,
+	check func(context.Context) error,
+	gateSettings *controller.AclContractGateReadySettings,
+) func(context.Context) error {
+	return func(ctx context.Context) error {
+		err := check(ctx)
+		if err == nil {
+			err = controller.WaitAclContractGateReady(ctx, gateSettings)
+		}
 		if err != nil {
-			options.WarpStatus.SetNotReady(err)
+			warpStatus.SetNotReady(err)
 		} else {
-			options.WarpStatus.SetReady()
+			warpStatus.SetReady()
 		}
 		return err
 	}
-	return runWithDependencies(ctx, options, readiness, startStatsPusher, server.HttpListenAndServeWithReusePort)
 }
 
 // Run's body over its dependencies, which a test replaces, with the process's dnsedge (dnsedge.go).
@@ -196,7 +210,11 @@ func runWithDnsEdge(
 	if options.LoopbackPprof {
 		// up before readiness, so a stuck start can be profiled, and closed
 		// last, after the drain
-		pprofListener, err := newPprofListenerFromEnv(defaultPprofListenerSettings(), prometheus.DefaultRegisterer)
+		pprofSettings := loopbackpprof.DefaultSettings()
+		pprofSettings.StartTimerCensus = func() (func() string, error) {
+			return startTimerCensusReport(&settings.TimerCensus)
+		}
+		pprofListener, err := loopbackpprof.NewFromEnv(loopbackpprof.Connect, pprofSettings, prometheus.DefaultRegisterer)
 		if err != nil {
 			// Optional diagnostics must not gate serving.
 			glog.Errorf("[connect]loopback pprof unavailable (%s); continuing primary startup\n", err)

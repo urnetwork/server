@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/urnetwork/server"
@@ -34,6 +35,20 @@ func GetActiveSubscriptionRenewals(
 	networkId server.Id,
 	subscriptionType SubscriptionType,
 ) []*ActiveSubscriptionRenewal {
+	now := server.NowUtc()
+	return slices.DeleteFunc(GetOpenSubscriptionRenewals(ctx, networkId, subscriptionType, now), func(renewal *ActiveSubscriptionRenewal) bool {
+		return now.Before(renewal.StartTime)
+	})
+}
+
+// GetOpenSubscriptionRenewals is GetActiveSubscriptionRenewals with the windows
+// that wait for their start.
+func GetOpenSubscriptionRenewals(
+	ctx context.Context,
+	networkId server.Id,
+	subscriptionType SubscriptionType,
+	now time.Time,
+) []*ActiveSubscriptionRenewal {
 	renewals := []*ActiveSubscriptionRenewal{}
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
@@ -49,13 +64,12 @@ func GetActiveSubscriptionRenewals(
 			WHERE
 				network_id = $1
 				AND subscription_type = $2
-				AND start_time <= $3
 				AND $3 < end_time
 			ORDER BY market, end_time DESC, start_time DESC
 			`,
 			networkId,
 			subscriptionType,
-			server.NowUtc(),
+			now,
 		)
 		server.WithPgResult(result, err, func() {
 			for result.Next() {
@@ -134,6 +148,15 @@ func GetLastSubscriptionRenewal(
 // market says why the paid tier ended (controller.ReadNetworkFallEndReason; storage-grace-pass, D-QUOTA-18). nil with
 // none.
 func GetNetworkFallSubscriptionRenewal(ctx context.Context, networkId server.Id) *ActiveSubscriptionRenewal {
+	return networkFallSubscriptionRenewal(ctx, networkId, "")
+}
+
+// The same but for the Pro that came with a compute plan, whose rows say nothing of why it ended.
+func GetNetworkOwnFallSubscriptionRenewal(ctx context.Context, networkId server.Id) *ActiveSubscriptionRenewal {
+	return networkFallSubscriptionRenewal(ctx, networkId, SubscriptionMarketComputeTier)
+}
+
+func networkFallSubscriptionRenewal(ctx context.Context, networkId server.Id, exceptMarket string) *ActiveSubscriptionRenewal {
 	var renewal *ActiveSubscriptionRenewal
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
@@ -149,12 +172,14 @@ func GetNetworkFallSubscriptionRenewal(ctx context.Context, networkId server.Id)
 			WHERE
 				network_id = $1
 				AND subscription_type IN ($2, $3)
+				AND ($4 = '' OR COALESCE(market, '') <> $4)
 			ORDER BY end_time DESC, start_time DESC
 			LIMIT 1
 			`,
 			networkId,
 			SubscriptionTypeSupporter,
 			SubscriptionTypeTeam,
+			exceptMarket,
 		)
 		server.WithPgResult(result, err, func() {
 			if result.Next() {

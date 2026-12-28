@@ -15,7 +15,8 @@ import (
 )
 
 // The destination countries account texts are not sent to (owner decisions
-// 2026-11-25 and 2026-12-05, after SMS pumping to them).
+// 2026-11-25 and 2026-12-05, after SMS pumping to them), and the countries AWS
+// sends no texts to at all (2026-12-19).
 //
 // The account's AWS End User Messaging protect configuration (the account
 // default, which every text the server sends passes) blocks these countries
@@ -33,9 +34,11 @@ import (
 // logged with the destination country, never the number.
 //
 // The list mirrors the protect configuration's SMS country rules: block or
-// allow a country in both. The server's AWS principal may send texts but not
-// read the protect configuration, so the list is kept here rather than read
-// from AWS. AWS's answers are the check: a text that AWS refuses as sent to a
+// allow a country in both. It also names the countries AWS sends no texts to
+// at all, which have no rule in the protect configuration: AWS refuses a text
+// to one as DESTINATION_COUNTRY_BLOCKED, a validation error, unsent and
+// unbilled. The server's AWS principal may send texts but not read the protect
+// configuration, so the list is kept here rather than read from AWS. AWS's answers are the check: a text that AWS refuses as sent to a
 // blocked country, one the list does not name, gives its cap slot back,
 // since it was neither sent nor billed, and is answered as blocked, counted
 // with source "aws" and logged with the country. Any "aws" refusal means the
@@ -67,6 +70,11 @@ var accountSmsBlockedCountries = map[string]bool{
 	"MZ": true,
 	"SN": true,
 	"TL": true,
+	// 2026-12-19, countries AWS sends no texts to: AWS refused codes to them
+	// as DESTINATION_COUNTRY_BLOCKED, the drift
+	// AccountSmsBlockedCountryDrift warned on
+	"CN": true,
+	"IR": true,
 }
 
 // What a client is told about a code whose text goes to a blocked country.

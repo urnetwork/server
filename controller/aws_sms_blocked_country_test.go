@@ -39,7 +39,9 @@ import (
 //
 // The phone numbers are synthetic: in the US and Canada the 555-01xx range set
 // aside for fiction, and in the blocked countries zeros after the calling
-// code, which no country assigns.
+// code, which no country assigns. China's national prefix is a 0, which
+// normalizing strips, so its numbers are a 9 and zeros, a range China's
+// numbering plan does not assign either.
 
 // Zeros replace the national number, with two digits for %02d, as a phone
 // user auth in each blocked country.
@@ -50,8 +52,10 @@ var smsBlockedTestNumberFormats = map[string]string{
 	"BJ": "+229 00000000%02d",
 	"CF": "+236 000000%02d",
 	"CI": "+225 00000000%02d",
+	"CN": "+86 900000000%02d",
 	"DZ": "+213 0000000%02d",
 	"HT": "+509 000000%02d",
+	"IR": "+98 00000000%02d",
 	"KM": "+269 00000%02d",
 	"MC": "+377 000000%02d",
 	"MG": "+261 0000000%02d",
@@ -619,11 +623,12 @@ func TestSmsBlockedCountryErrorAsksForAnotherSignInMethod(t *testing.T) {
 
 // The countries the owner blocked in the protect configuration: on 2026-11-25
 // BJ, CF, CI, DZ, MC, MG, TG and TJ, and on 2026-12-05 AF, AO, AW, HT, KM and
-// TN, then MM, MZ, SN and TL. Each is a country a text's destination can be,
-// and the countries most normal codes go to are never blocked.
+// TN, then MM, MZ, SN and TL; and since 2026-12-19 CN and IR, which AWS sends
+// no texts to. Each is a country a text's destination can be, and the
+// countries most normal codes go to are never blocked.
 func TestAccountSmsBlockedCountriesAreTheOwnersList(t *testing.T) {
 	want := []string{
-		"AF", "AO", "AW", "BJ", "CF", "CI", "DZ", "HT", "KM",
+		"AF", "AO", "AW", "BJ", "CF", "CI", "CN", "DZ", "HT", "IR", "KM",
 		"MC", "MG", "MM", "MZ", "SN", "TG", "TJ", "TL", "TN",
 	}
 	if got := smsBlockedTestCountries(); !slices.Equal(got, want) {
@@ -639,5 +644,61 @@ func TestAccountSmsBlockedCountriesAreTheOwnersList(t *testing.T) {
 		if accountSmsBlockedCountries[country] {
 			t.Errorf("%s is blocked", country)
 		}
+	}
+}
+
+// AWS's answer to a text to a country it sends no texts to at all: the
+// country has no rule in the protect configuration, and the send is refused
+// as a validation error, unsent and unbilled.
+var smsAwsUnservedCountryAnswer = &smsProtectFakeAnswer{
+	status: http.StatusBadRequest,
+	body:   `{"__type":"ValidationException","Message":"Destination country blocked","Reason":"DESTINATION_COUNTRY_BLOCKED"}`,
+}
+
+// A code to a country AWS sends no texts to (CN, IR) is refused by the list
+// before the send caps, on every account text, and never reaches AWS: counted
+// with source list, never as drift. No database or Redis: the text never
+// reaches the caps.
+//
+// Root cause: the list named only the countries the protect configuration
+// blocks. A country AWS does not send to at all has no rule there, so a code
+// to it passed the caps on its way to AWS, and AWS's refusal
+// (DESTINATION_COUNTRY_BLOCKED) was counted as drift, which
+// AccountSmsBlockedCountryDrift warned on (2026-12-19).
+func TestSmsToACountryAwsSendsNoTextsToIsRefusedBeforeTheCaps(t *testing.T) {
+	fake := newSmsProtectFake(t, accountSmsBlockedCountries)
+	// AWS refuses every text the protect configuration lets through, as it
+	// does each text to these countries
+	fake.setRefusal(smsAwsUnservedCountryAnswer)
+	sender := fake.sender(&smsSendCapTestClock{now: smsSendCapTestStart})
+	sender.smsCaps = &smsBlockedTestUnreachedCaps{t: t}
+	listBefore := testutil.ToFloat64(smsBlockedRefusalCounter.WithLabelValues(smsBlockedSourceList))
+	awsBefore := testutil.ToFloat64(smsBlockedRefusalCounter.WithLabelValues(smsBlockedSourceAws))
+
+	countries := []string{"CN", "IR"}
+	templates := []Template{
+		&AuthVerifyTemplate{VerifyCode: "SYNTH1"},
+		&AuthPasswordResetTemplate{ResetCode: strings.Repeat("ab", 64)},
+		&AuthPasswordSetTemplate{},
+	}
+	for _, country := range countries {
+		phone := smsBlockedTestNumbers(t, country, 1)[0]
+		for _, template := range templates {
+			err := sender.SendAccountMessageTemplate(phone, template)
+			var blocked *smsBlockedCountryRefusal
+			if !errors.As(err, &blocked) || blocked.country != country || blocked.source != smsBlockedSourceList {
+				t.Fatalf("%s text to %s: send error = %v, want refused by the list as a blocked country", template.Name(), country, err)
+			}
+		}
+	}
+	if calls := fake.calls(); len(calls) != 0 {
+		t.Fatalf("AWS was asked for texts to %v, want none", calls)
+	}
+	want := float64(len(countries) * len(templates))
+	if refused := testutil.ToFloat64(smsBlockedRefusalCounter.WithLabelValues(smsBlockedSourceList)) - listBefore; refused != want {
+		t.Fatalf("counted %v refusals by the list, want %v", refused, want)
+	}
+	if drift := testutil.ToFloat64(smsBlockedRefusalCounter.WithLabelValues(smsBlockedSourceAws)) - awsBefore; drift != 0 {
+		t.Fatalf("counted %v refusals as drift, want none", drift)
 	}
 }

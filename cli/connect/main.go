@@ -25,6 +25,9 @@ func main() {
 	// logs.DocoptHelp for docopt's own. See server.ScrubCommandLogs.
 	logs := server.ScrubCommandLogs()
 	defer logs.Flush()
+	// no verbose level outside local development: a debug raise would log
+	// destinations and session pairs (server.RefuseTrafficVerbosity)
+	logs.RefuseTrafficVerbosity()
 
 	usage := `BringYour connect server.
 
@@ -78,7 +81,7 @@ Options:
 	// all runs the exchange beside api and taskworker and installs the same
 	// parts (controller/connect_exchange_install.go)
 	defer controller.InstallConnectExchange(ctx, host)()
-	// the loopback pprof listener, off with CONNECT_PPROF=0 (connect/pprof_listener.go)
+	// the loopback pprof listener, off with CONNECT_PPROF=0 (internal/loopbackpprof)
 	if err := connectserver.Run(ctx, connectserver.RunOptions{Port: port, MemoryOwnerLedger: memoryOwnerLedger, PrivateHeapProfileTarget: privateHeapTarget, LoopbackPprof: true}); err != nil {
 		panic(err)
 	}

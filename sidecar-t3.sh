@@ -48,7 +48,8 @@
 # commits' -timeout, past their hour, ROWS_TIMEOUT and CLAUSE_TIMEOUT those of the rows and of each clause, which run
 # 100 seeds each and for FS-1 a run more for each of its writes (on 2026-12-22, on a busy machine, FS-1 took 2 h 40 min
 # and the 55 rows 10 hours together), SIDECAR_T3_STATE_DIR where the logs and the last connect pins run are kept (a lost
-# pin only reruns the rows). FILECLUSTER_T3_DRIVE_TIMEOUT, where it is set, is what the layouts were started with
+# pin only reruns the rows). SIDECAR_T3_ROWS_DIR makes a stopped run of the rows go on (sidecart3's rows_test.go).
+# FILECLUSTER_T3_DRIVE_TIMEOUT, where it is set, is what the layouts were started with
 # (local/file-cluster-t3/README.md): the suite and the storage losses count by it.
 #
 # ROWS_PARTS and CLAUSES_PARTS split the rows and the clauses into that many parts, at most as many as there are rows
@@ -64,7 +65,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 GO=${GO:-go}
 TEST_TIMEOUT=${TEST_TIMEOUT:-90m}
 CARD_COMMITS_TIMEOUT=${CARD_COMMITS_TIMEOUT:-90m}
-ROWS_TIMEOUT=${ROWS_TIMEOUT:-16h}
+ROWS_TIMEOUT=${ROWS_TIMEOUT:-24h}
 CLAUSE_TIMEOUT=${CLAUSE_TIMEOUT:-6h}
 ROWS_PARTS=${ROWS_PARTS:-1}
 ROWS_JOBS=${ROWS_JOBS:-1}
@@ -360,7 +361,7 @@ packages() {
   go_t3 . -tags "$tags,sidecar_localstack" -run '^(TestApiFileClusterUserReachesItsPrefixesAlone|TestEvsFileClusterUserDeletesNoSegmentUntilThePurge|TestGkmFileClusterUserIsRefusedTheSegmentBucket|TestMonitorFileClusterUserReadsNoObject|TestSocketsFileClusterUserReadsRevAlone|TestTaskworkerFileClusterUserDeletesSegments|TestFileClustersReadyOnceTheSentinelIsThere|TestSiteCloseWithRestrictedUsersAcrossMetadataClusters|TestFs86CardCommitsAtTheTeamLimitOnT3|TestFs86CardCommitsAtTheStressCaseOnT3|TestFs86CardCommitsOnTheLocalStackLogTheirP99MissesAndHoldTheRest|TestFs99EvsScopeMutantExchangeMintingXAdminFailsOnT3)$'
   # the config log's adoption, and the holds api writes under FS-66, FS-69 and FS-92
   go_t3 ./model -tags "$tags,sidecar_localstack" -run '^(TestConfigLogAdoptOneAdoptionOnMinio|TestConfigLogAdoptRefusesWithNothingWrittenOnMinio|TestConfigLogAdoptKillThenRetryOnMinio|TestConfigLogAdoptRenewalOnMinio|TestConfigLogAdoptRenewalKillThenRetryOnMinio|TestConfigLogSequencerPassesTheAdoptSuiteOnMinio|TestLegalHoldSourceReadsScopedSoftStateOnT3|TestFs66HoldPlacedByApiOnT3|TestFs69HoldsPlacedByApiOnT3|TestFs92HoldsPlacedByApiOnT3|TestFs92SealedHoldAnswersEqualANoHoldTwinOnT3)$'
-  go_t3 ./gkm -tags "$tags,sidecar_localstack" -run '^(TestFsKeysT3.*|TestGkmDraftMlsRoutesOnTheLocalStack)$'
+  go_t3 ./gkm -tags "$tags,sidecar_localstack" -run '^TestFsKeysT3'
   # admission, the ACL and the Team through api's own routes, and the ACL's canary leaked under the leak leg's tag
   go_t3 ./api -tags "$tags,sidecar_localstack" -run '^(TestAdmission.*OnT3|TestTheCascadeReadsEveryConfirmationOnT3|TestAclS13GrantStepsOnT3|TestAclMemberAddsOnlyForReadersOnT3|TestAclMemberRemovalDropsEveryRightOnT3|TestAclPolicyCanariesReachNoStoreOnT3|TestFs21TeamOnT3|TestFs97TeamAdminSetMemberOnT3|TestFs97TeamCleanupOnT3|TestTeam.*OnT3|TestS3bMemberAdmitStatementsOnT3|TestS4bMemberRevokeStatementsOnT3)$'
   go_t3 ./api -tags "$tags,sidecar_localstack,sidecar_leaktest" -run '^TestAclPolicyCanaryLeakedIntoPostgresIsCaughtOnT3$'

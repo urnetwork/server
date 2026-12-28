@@ -25,11 +25,20 @@
 //	          denies a member who came in under its address otherwise: a first IdP sign-in made theirs before the
 //	          IdP provisioned them. The invitations answer for the person's id once the queue has forgotten the
 //	          create; lists and their filters read members and the queue alone
-//	groups    groups live in the config repo (owner decision 46), so every group request queues a group change for
-//	          an admin device, and reads answer from the queue: a group the queue no longer holds is unknown here
-//	roles     never sync (§7.6): no attribute here sets one
+//	waits     the end of an Owner or Admin whose signature a change of the team's admins still needs, of the last
+//	          Owner, and of one whose team's log did not read, waits (model.NetworkAdminsLeft.Waits; owner decision
+//	          1446). Their access ends at once all the same, as a suspension (model/network_member_suspend_model.go),
+//	          and the answer is a deactivation's: active=false, or 204 of a DELETE, and the same again of a repeat.
+//	          The Owners and Admins are told why it waits, and the end goes on by itself once it strands the team no
+//	          longer. active=true before that brings the person back, unless somebody of the team suspended them too
+//	groups    kept as the IdP tells them (model/network_directory_group_model.go), each change with an entry in the
+//	          queue and the admin log. A role that follows a group in the team's signed policy ends for who leaves the
+//	          group, by a signed statement of an admin device or the scim_signer
+//	roles     never sync (§7.6): no attribute here sets one, and nobody gets one by a group before a person of the team
+//	          said so by name
 //	queue     every change lasts at most 7 days (model.NetworkScimSettings.ChangeRetention), and past the queue's
-//	          bound a provisioning or a group change answers 429 with Retry-After
+//	          bound a provisioning or a group change answers 429 with Retry-After. What takes people out of a group is
+//	          written all the same, without an entry in the queue: a role may end by it
 //
 // A response never carries the bearer, and errors carry fixed text. The network must be a team. What gives access, a
 // person provisioned or a group changed, needs the team tier; a team whose plan lapsed keeps its members and their
@@ -151,21 +160,35 @@ type service struct {
 	settings    *ScimSettings
 	now         func() time.Time
 	requireTier func(ctx context.Context, networkId server.Id) error
+	// the signatures a change of the team's admins takes
+	adminSignatures func(ctx context.Context, networkId server.Id) (*model.NetworkAdminSignatures, error)
 }
 
 var defaultService atomic.Pointer[service]
 
 func init() {
 	defaultService.Store(&service{
-		settings:    DefaultScimSettings(),
-		now:         server.NowUtc,
-		requireTier: model.RequireTeamTier,
+		settings:        DefaultScimSettings(),
+		now:             server.NowUtc,
+		requireTier:     model.RequireTeamTier,
+		adminSignatures: model.GetNetworkAdminSignatures,
 	})
 }
 
 // Replaces the handlers' service for a test, until the returned restore.
 func testingSetService(settings *ScimSettings, now func() time.Time, requireTier func(ctx context.Context, networkId server.Id) error) func() {
-	previous := defaultService.Swap(&service{settings: settings, now: now, requireTier: requireTier})
+	previous := defaultService.Swap(&service{settings: settings, now: now, requireTier: requireTier, adminSignatures: model.GetNetworkAdminSignatures})
+	return func() {
+		defaultService.Store(previous)
+	}
+}
+
+// Replaces what the handlers' service reads of the team's log for a test, until the returned restore.
+func testingSetAdminSignatures(adminSignatures func(ctx context.Context, networkId server.Id) (*model.NetworkAdminSignatures, error)) func() {
+	previous := defaultService.Load()
+	changed := *previous
+	changed.adminSignatures = adminSignatures
+	defaultService.Store(&changed)
 	return func() {
 		defaultService.Store(previous)
 	}
@@ -472,13 +495,14 @@ func normalizeScimEmail(email string) string {
 	return strings.ToLower(strings.TrimSpace(email))
 }
 
-// The User of a member.
-func (self *scimRequest) memberUser(member *model.NetworkMember) *scimUser {
+// The User of a member. Active is the IdP's own word: false while the end it made waits, and true of somebody whom the
+// team suspended by itself, so the IdP does not set again what it never changed.
+func (self *scimRequest) memberUser(member *model.NetworkMember, removalWaits bool) *scimUser {
 	user := &scimUser{
 		Schemas:  []string{schemaUser},
 		Id:       member.MemberId.String(),
 		UserName: member.MemberId.String(),
-		Active:   true,
+		Active:   !removalWaits,
 		Meta:     scimMeta{ResourceType: "User", Location: self.location("Users", member.MemberId.String())},
 	}
 	if member.Email != nil {
@@ -546,11 +570,13 @@ func (self *scimRequest) invitedUser(id server.Id, invites []*model.NetworkScimU
 // What a User id names: a member, a deactivated member's queued revoke, a queued create, the invitations of a person
 // whose create the queue holds no longer, or nothing.
 type scimUserTarget struct {
-	id          server.Id
-	member      *model.NetworkMember
-	deactivated *model.NetworkScimChange
-	created     *model.NetworkScimChange
-	invites     []*model.NetworkScimUserInvite
+	id     server.Id
+	member *model.NetworkMember
+	// the end of the member's membership waits
+	removalWaits bool
+	deactivated  *model.NetworkScimChange
+	created      *model.NetworkScimChange
+	invites      []*model.NetworkScimUserInvite
 }
 
 // The queued removals of the people the IdP switched off, in tx, those it deleted left out: they are no users any more
@@ -565,7 +591,7 @@ func (self *scimRequest) deactivatedInTx(ctx context.Context, tx server.PgTx) []
 
 func (self *scimRequest) userTargetInTx(ctx context.Context, tx server.PgTx, id server.Id) *scimUserTarget {
 	if member := model.GetNetworkMemberInTx(ctx, tx, id); member != nil && member.NetworkId == self.networkId {
-		return &scimUserTarget{id: id, member: member}
+		return self.memberTargetInTx(ctx, tx, member)
 	}
 	if change := model.GetNetworkScimChangeInTx(ctx, tx, self.networkId, id, self.minCreateTime()); change != nil && change.Kind == model.NetworkScimChangeKindUserCreate {
 		return &scimUserTarget{id: id, created: change}
@@ -584,7 +610,7 @@ func (self *scimRequest) userTargetInTx(ctx context.Context, tx server.PgTx, id 
 func (self *scimRequest) targetUser(target *scimUserTarget) *scimUser {
 	switch {
 	case target.member != nil:
-		return self.memberUser(target.member)
+		return self.memberUser(target.member, target.removalWaits)
 	case target.deactivated != nil:
 		return self.deactivatedUser(target.deactivated)
 	case target.created != nil:
@@ -594,75 +620,160 @@ func (self *scimRequest) targetUser(target *scimUserTarget) *scimUser {
 	}
 }
 
-// Denies a member at once, which ends the invitations the person could still accept, and queues its MemberRevoke, marked
-// as the IdP's deletion where the request is a DELETE, in tx (the package header). The denial records the deactivation's
-// admin event, after the auth_key.revoke or api_key.delete event of each key it ends, which name SCIM as their actor.
-func (self *scimRequest) deactivateInTx(ctx context.Context, tx server.PgTx, member *model.NetworkMember) (*model.NetworkScimChange, error) {
-	now := self.service.now().UTC().Truncate(time.Microsecond)
-	memberId := member.MemberId
-	denied, err := model.DenyNetworkMemberInTx(ctx, tx, &model.NetworkMemberDenial{
-		NetworkId: self.networkId,
-		MemberId:  memberId,
-		Time:      now,
-		Event:     self.adminEvent(model.AdminEventActionScimDeactivate, model.AdminEventTargetMember, &memberId),
-	})
-	if err != nil {
-		return nil, err
-	}
-	change, err := model.AddNetworkScimChangeInTx(ctx, tx, self.networkId, &memberId, model.NetworkScimChangeKindMemberRevoke, &model.NetworkScimMemberRevokeDetail{
-		Email:   denied.Member.Email,
-		Role:    denied.Member.Role,
-		Deleted: self.r.Method == http.MethodDelete,
-	}, now)
-	if err != nil {
-		return nil, err
-	}
-	self.withdrawInvitesInTx(ctx, tx, denied.EndedInvites)
-	if denied.Member.Role.AdminSet() {
-		model.OweNetworkMemberDeniedNoticeInTx(ctx, tx, self.networkId, now)
-	}
-	return change, nil
-}
-
-// Records the end of each of invites, in tx.
-func (self *scimRequest) withdrawInvitesInTx(ctx context.Context, tx server.PgTx, invites []*model.NetworkScimUserInvite) {
-	for _, invite := range invites {
-		model.AddAdminEventInTx(ctx, tx, self.adminEvent(model.AdminEventActionScimUserWithdraw, model.AdminEventTargetMemberInvite, &invite.InviteId))
+// The target of a member of the team.
+func (self *scimRequest) memberTargetInTx(ctx context.Context, tx server.PgTx, member *model.NetworkMember) *scimUserTarget {
+	return &scimUserTarget{
+		id: member.MemberId, member: member,
+		removalWaits: model.GetNetworkMemberSuspensionsInTx(ctx, tx, self.networkId)[member.MemberId].RemovalWaits,
 	}
 }
 
-// Denies the members who hold one of emails, a provisioning's addresses, in tx: the IdP names each by the provisioning's
-// id, and by no other. A join that knew the address as it was made took the id, and is its member.
-func (self *scimRequest) deactivateEmailsInTx(ctx context.Context, tx server.PgTx, emails []string) {
-	for _, email := range emails {
-		for _, member := range model.GetNetworkMembersByEmailInTx(ctx, tx, self.networkId, email) {
-			_, err := self.deactivateInTx(ctx, tx, member)
-			server.Raise(err)
-		}
-	}
-}
-
-// Ends what the provisioning of a person who has not joined under its id left, in tx: the queued create, where the queue
-// holds it still, the invitations that keep its id, which would let the person in after the IdP ended them, and a
-// membership under one of its addresses.
-func (self *scimRequest) withdrawInTx(ctx context.Context, tx server.PgTx, target *scimUserTarget) {
+// The addresses the IdP provisioned a person under who has not joined under its id: the queued create's, and those of
+// the invitations that keep the id.
+func (self *scimUserTarget) provisionedEmails(invites []*model.NetworkScimUserInvite) []string {
 	emails := []string{}
-	if target.created != nil {
+	if self.created != nil {
 		detail := &model.NetworkScimUserCreateDetail{}
-		server.Raise(json.Unmarshal(target.created.Detail, detail))
+		server.Raise(json.Unmarshal(self.created.Detail, detail))
 		emails = append(emails, detail.UserName)
 		emails = append(emails, detail.Emails...)
-		if model.RemoveNetworkScimChangeInTx(ctx, tx, self.networkId, target.id) {
-			changeId := target.id
-			model.AddAdminEventInTx(ctx, tx, self.adminEvent(model.AdminEventActionScimUserWithdraw, model.AdminEventTargetScimChange, &changeId))
-		}
 	}
-	invites := model.EndNetworkScimUserInvitesInTx(ctx, tx, self.networkId, target.id)
 	for _, invite := range invites {
 		emails = append(emails, invite.Email)
 	}
-	self.withdrawInvitesInTx(ctx, tx, invites)
-	self.deactivateEmailsInTx(ctx, tx, emails)
+	return emails
+}
+
+// The code of an end that waits since the team's log did not read, beside the model's NetworkMemberEnd*.
+const scimEndLogUnread = "log_unread"
+
+// Which signatures a change of the team's admins still asks, read before the transaction that ends members, over
+// connections of its own. signatures is nil, and err says so, where no end asked for them.
+type scimAdminSignatures struct {
+	signatures *model.NetworkAdminSignatures
+	err        error
+}
+
+// Reads them where switching the user id off ends an Owner or Admin: the member it names, or one who came in under the
+// address of a person who has not joined.
+func (self *scimRequest) readAdminSignatures(ctx context.Context, id server.Id) *scimAdminSignatures {
+	signs := false
+	server.Tx(ctx, func(tx server.PgTx) {
+		signs = false
+		target := self.userTargetInTx(ctx, tx, id)
+		switch {
+		case target == nil || target.deactivated != nil:
+		case target.member != nil:
+			signs = target.member.Role.SignsForAdmins()
+		default:
+			invites := model.GetNetworkScimUserInvitesInTx(ctx, tx, self.networkId, id, self.service.now())
+			for _, email := range target.provisionedEmails(invites) {
+				for _, member := range model.GetNetworkMembersByEmailInTx(ctx, tx, self.networkId, email) {
+					signs = signs || member.Role.SignsForAdmins()
+				}
+			}
+		}
+	})
+	read := &scimAdminSignatures{err: errors.New("the team's log was not read")}
+	if signs {
+		read.signatures, read.err = self.service.adminSignatures(ctx, self.networkId)
+	}
+	return read
+}
+
+// Why the end of target's membership waits, "" where it goes on at once, in tx. Somebody who is no Owner or Admin takes
+// no signature from the team.
+func (self *scimRequest) endWaitsInTx(ctx context.Context, tx server.PgTx, member *model.NetworkMember, read *scimAdminSignatures) string {
+	if !member.Role.SignsForAdmins() {
+		return ""
+	}
+	left := model.NetworkAdminsLeftInTx(ctx, tx, member, read.signatures)
+	code := left.Waits(member, read.signatures)
+	if code == "" && left.Role != "" && read.err != nil {
+		code = scimEndLogUnread
+	}
+	if code != model.NetworkMemberEndLastOwner && !server.SidecarMemberSuspensionLinked() {
+		// with no suspension the access ends by the membership's end alone
+		return ""
+	}
+	return code
+}
+
+// Ends a member's access at once, in tx: their membership with its MemberRevoke queued, marked as the IdP's deletion
+// where the request is a DELETE, and the invitations the person could still accept with it, or, where code says that its
+// end waits, the access alone. Answers the User as deactivated. The denial records the deactivation's admin event, after
+// the auth_key.revoke or api_key.delete event of each key it ends, which name SCIM as their actor.
+func (self *scimRequest) deactivateInTx(ctx context.Context, tx server.PgTx, target *scimUserTarget, code string) (*scimUser, error) {
+	now := self.service.now().UTC().Truncate(time.Microsecond)
+	memberId := target.member.MemberId
+	if code == "" {
+		change, err := model.RemoveProvidedNetworkMemberInTx(ctx, tx, self.networkId, memberId,
+			self.adminEvent(model.AdminEventActionScimDeactivate, model.AdminEventTargetMember, &memberId), self.r.Method == http.MethodDelete, now)
+		if err != nil {
+			return nil, err
+		}
+		return self.deactivatedUser(change), nil
+	}
+	if !target.removalWaits {
+		member, err := model.SuspendNetworkMemberInTx(ctx, tx, &model.NetworkMemberSuspend{
+			NetworkId:    self.networkId,
+			MemberId:     memberId,
+			Time:         now,
+			RemovalWaits: true,
+			Event:        self.adminEvent(model.AdminEventActionMemberSuspend, model.AdminEventTargetMember, &memberId),
+		})
+		if err != nil {
+			return nil, err
+		}
+		model.OweNetworkMemberSuspensionNoticeInTx(ctx, tx, self.networkId, member.Access(), true, code, now)
+	}
+	return self.memberUser(target.member, true), nil
+}
+
+// Ends what the provisioning of a person who has not joined under its id left, in tx: the queued create, where the queue
+// holds it still, the invitations that keep its id, which would let the person in after the IdP ended them, and the
+// access of whoever is a member under one of its addresses, as deactivateInTx ends it: the IdP names each by the
+// provisioning's id, and by no other. A join that knew the address as it was made took the id, and is its member. false,
+// with nothing ended, where one of them is the last Owner and this binary has no suspension.
+func (self *scimRequest) withdrawInTx(ctx context.Context, tx server.PgTx, target *scimUserTarget, signatures *scimAdminSignatures) bool {
+	membersOf := func(emails []string) []*model.NetworkMember {
+		members := []*model.NetworkMember{}
+		for _, email := range emails {
+			for _, member := range model.GetNetworkMembersByEmailInTx(ctx, tx, self.networkId, email) {
+				if !slices.ContainsFunc(members, func(other *model.NetworkMember) bool { return other.MemberId == member.MemberId }) {
+					members = append(members, member)
+				}
+			}
+		}
+		return members
+	}
+	canWait := server.SidecarMemberSuspensionLinked()
+	if !canWait {
+		invites := model.GetNetworkScimUserInvitesInTx(ctx, tx, self.networkId, target.id, self.service.now())
+		for _, member := range membersOf(target.provisionedEmails(invites)) {
+			if self.endWaitsInTx(ctx, tx, member, signatures) != "" {
+				return false
+			}
+		}
+	}
+	if target.created != nil && model.RemoveNetworkScimChangeInTx(ctx, tx, self.networkId, target.id) {
+		changeId := target.id
+		model.AddAdminEventInTx(ctx, tx, self.adminEvent(model.AdminEventActionScimUserWithdraw, model.AdminEventTargetScimChange, &changeId))
+	}
+	invites := model.EndNetworkScimUserInvitesInTx(ctx, tx, self.networkId, target.id)
+	for _, invite := range invites {
+		model.AddAdminEventInTx(ctx, tx, self.adminEvent(model.AdminEventActionScimUserWithdraw, model.AdminEventTargetMemberInvite, &invite.InviteId))
+	}
+	for _, member := range membersOf(target.provisionedEmails(invites)) {
+		// each by the team as the ends before it left it
+		code := self.endWaitsInTx(ctx, tx, member, signatures)
+		if code != "" && !canWait {
+			continue
+		}
+		_, err := self.deactivateInTx(ctx, tx, self.memberTargetInTx(ctx, tx, member), code)
+		server.Raise(err)
+	}
+	return true
 }
 
 // RFC 7644 §3.4.2.2's filters this server answers: attribute eq "value" on userName, emails (emails.value or
@@ -757,13 +868,14 @@ func (self *scimRequest) listUsers(w http.ResponseWriter) {
 		users, totalResults = []*scimUser{}, 0
 		deactivated := self.deactivatedInTx(ctx, tx)
 		created := model.GetNetworkScimChangesInTx(ctx, tx, self.networkId, self.minCreateTime(), model.NetworkScimChangeKindUserCreate)
+		suspensions := model.GetNetworkMemberSuspensionsInTx(ctx, tx, self.networkId)
 		if filter != nil {
 			matches := []*scimUser{}
 			candidates := []*scimUser{}
 			switch filter.attribute {
 			case "username", "emails":
 				for _, member := range model.GetNetworkMembersByEmailInTx(ctx, tx, self.networkId, normalizeScimEmail(filter.value)) {
-					candidates = append(candidates, self.memberUser(member))
+					candidates = append(candidates, self.memberUser(member, suspensions[member.MemberId].RemovalWaits))
 				}
 			case "id":
 				if id, err := server.ParseId(filter.value); err == nil {
@@ -797,7 +909,7 @@ func (self *scimRequest) listUsers(w http.ResponseWriter) {
 		offset := startIndex - 1
 		if offset < memberCount {
 			for _, member := range model.GetNetworkMembersPageInTx(ctx, tx, self.networkId, offset, count) {
-				users = append(users, self.memberUser(member))
+				users = append(users, self.memberUser(member, suspensions[member.MemberId].RemovalWaits))
 			}
 		}
 		rest := []*scimUser{}
@@ -1007,34 +1119,57 @@ func UserHandler(w http.ResponseWriter, r *http.Request) {
 // Reads a User, or sets its active: false denies a member and queues its MemberRevoke, or withdraws the provisioning of a
 // person who has not joined, their invitations with it, denying whoever is a member under its address; a DELETE does the
 // same and leaves the id to nobody, also of a person switched off before;
-// true changes nothing, and is refused for a membership that ended, which only a new invite makes again.
+// true changes nothing, and is refused for a membership that ended, which only a new invite makes again. The team's last
+// Owner isn't denied, as POST /network/member-remove refuses it too: only an Owner's signature makes another one, so
+// nobody could manage the team's money or its Owners any more.
 func (self *scimRequest) actOnUser(w http.ResponseWriter, id server.Id, active *bool) {
 	ctx := self.clientSession.Ctx
 	var user *scimUser
 	found := true
 	ended := false
+	lastOwner := false
+	var signatures *scimAdminSignatures
+	if active != nil && !*active {
+		signatures = self.readAdminSignatures(ctx, id)
+	}
 	server.Tx(ctx, func(tx server.PgTx) {
-		user, found, ended = nil, true, false
+		user, found, ended, lastOwner = nil, true, false, false
 		target := self.userTargetInTx(ctx, tx, id)
 		if target == nil {
 			found = false
 			return
 		}
 		switch {
+		case active != nil && *active && target.removalWaits:
+			restored, err := model.RestoreNetworkMemberInTx(ctx, tx, self.networkId, id, true,
+				self.adminEvent(model.AdminEventActionMemberRestore, model.AdminEventTargetMember, &id))
+			server.Raise(err)
+			if restored {
+				model.OweNetworkMemberSuspensionNoticeInTx(ctx, tx, self.networkId, target.member.Access(), false, "", self.service.now())
+			}
+			target.removalWaits = false
+			user = self.targetUser(target)
 		case active == nil || *active && target.deactivated == nil:
 			user = self.targetUser(target)
 		case *active:
 			ended = true
 		case target.member != nil:
-			change, err := self.deactivateInTx(ctx, tx, target.member)
+			code := self.endWaitsInTx(ctx, tx, target.member, signatures)
+			if code != "" && !server.SidecarMemberSuspensionLinked() {
+				lastOwner = true
+				return
+			}
+			var err error
+			user, err = self.deactivateInTx(ctx, tx, target, code)
 			if errors.Is(err, model.ErrNetworkMemberNotFound) {
 				found = false
 				return
 			}
 			server.Raise(err)
-			user = self.deactivatedUser(change)
 		case target.created != nil || 0 < len(target.invites):
-			self.withdrawInTx(ctx, tx, target)
+			if lastOwner = !self.withdrawInTx(ctx, tx, target, signatures); lastOwner {
+				return
+			}
 			user = self.targetUser(target)
 			user.Active = false
 		default:
@@ -1049,6 +1184,9 @@ func (self *scimRequest) actOnUser(w http.ResponseWriter, id server.Id, active *
 		writeScimError(w, http.StatusNotFound, "", "Not found.")
 	case ended:
 		writeScimError(w, http.StatusBadRequest, scimTypeInvalidValue, "The membership ended: the person joins again by invite.")
+	case lastOwner:
+		// a binary that doesn't link the suspension's migration group
+		writeScimError(w, http.StatusConflict, "", "This person is the team's last Owner. Make another member an Owner first.")
 	case self.r.Method == http.MethodDelete:
 		writeScim(w, http.StatusNoContent, nil)
 	default:
@@ -1069,6 +1207,7 @@ type scimGroupMember struct {
 type scimGroup struct {
 	Schemas     []string          `json:"schemas"`
 	Id          string            `json:"id"`
+	ExternalId  string            `json:"externalId,omitempty"`
 	DisplayName string            `json:"displayName"`
 	Members     []scimGroupMember `json:"members"`
 	Meta        scimMeta          `json:"meta"`
@@ -1076,6 +1215,7 @@ type scimGroup struct {
 
 // A Group as an IdP sends it.
 type scimGroupInput struct {
+	ExternalId  string            `json:"externalId"`
 	DisplayName string            `json:"displayName"`
 	Members     []scimGroupMember `json:"members"`
 }
@@ -1098,65 +1238,75 @@ func (self *scimRequest) groupMemberIds(members []scimGroupMember) ([]server.Id,
 	return memberIds, nil
 }
 
-// The groups the queue holds, folded from their changes in order, deleted ones left out, by group id.
-func (self *scimRequest) groupsInTx(ctx context.Context, tx server.PgTx) (map[server.Id]*scimGroup, []server.Id) {
-	groups := map[server.Id]*scimGroup{}
-	order := []server.Id{}
-	for _, change := range model.GetNetworkScimChangesInTx(ctx, tx, self.networkId, self.minCreateTime(), model.NetworkScimChangeKindGroup) {
-		detail := &model.NetworkScimGroupDetail{}
-		if json.Unmarshal(change.Detail, detail) != nil {
-			continue
+// The groups that the team's IdP told of, by group id (model/network_directory_group_model.go).
+func (self *scimRequest) groupsInTx(ctx context.Context, tx server.PgTx, groupId *server.Id) []*scimGroup {
+	groups := []*scimGroup{}
+	for _, kept := range model.GetSyncedNetworkDirectoryGroupsInTx(ctx, tx, self.networkId, groupId) {
+		group := &scimGroup{
+			Schemas:     []string{schemaGroup},
+			Id:          kept.GroupId.String(),
+			ExternalId:  kept.ExternalId,
+			DisplayName: kept.Name,
+			Members:     []scimGroupMember{},
+			Meta:        scimMeta{ResourceType: "Group", Location: self.location("Groups", kept.GroupId.String())},
 		}
-		group := groups[detail.GroupId]
-		if group == nil && detail.Op != model.NetworkScimGroupOpDelete {
-			group = &scimGroup{
-				Schemas: []string{schemaGroup},
-				Id:      detail.GroupId.String(),
-				Members: []scimGroupMember{},
-				Meta:    scimMeta{ResourceType: "Group", Location: self.location("Groups", detail.GroupId.String())},
-			}
-			groups[detail.GroupId] = group
-			order = append(order, detail.GroupId)
+		for _, userId := range kept.UserIds {
+			group.Members = append(group.Members, scimGroupMember{Value: userId.String()})
 		}
-		if detail.DisplayName != nil && group != nil {
-			group.DisplayName = *detail.DisplayName
-		}
-		switch detail.Op {
-		case model.NetworkScimGroupOpCreate, model.NetworkScimGroupOpReplace:
-			group.Members = []scimGroupMember{}
-			for _, memberId := range detail.MemberIds {
-				group.Members = append(group.Members, scimGroupMember{Value: memberId.String()})
-			}
-		case model.NetworkScimGroupOpPatch:
-			for _, memberId := range detail.RemoveMemberIds {
-				group.Members = slices.DeleteFunc(group.Members, func(member scimGroupMember) bool { return member.Value == memberId.String() })
-			}
-			for _, memberId := range detail.AddMemberIds {
-				if !slices.ContainsFunc(group.Members, func(member scimGroupMember) bool { return member.Value == memberId.String() }) {
-					group.Members = append(group.Members, scimGroupMember{Value: memberId.String()})
-				}
-			}
-		case model.NetworkScimGroupOpDelete:
-			delete(groups, detail.GroupId)
-			order = slices.DeleteFunc(order, func(groupId server.Id) bool { return groupId == detail.GroupId })
-		}
+		groups = append(groups, group)
 	}
-	return groups, order
+	return groups
+}
+
+// The group, nil for none.
+func (self *scimRequest) groupInTx(ctx context.Context, tx server.PgTx, groupId server.Id) *scimGroup {
+	if groups := self.groupsInTx(ctx, tx, &groupId); len(groups) == 1 {
+		return groups[0]
+	}
+	return nil
 }
 
 // Refuses a change past the queue's bound: an IdP tries a 429 again once Retry-After passed (RFC 6585 §4).
 func (self *scimRequest) writeQueueFull(w http.ResponseWriter) {
 	w.Header().Set("Retry-After", strconv.Itoa(max(int(self.service.settings.QueueFullRetryAfter/time.Second), 1)))
-	// a group's change stays its days whether or not an admin applied it, as the queue's reads answer the groups
+	// a group's change stays its days, as nobody has to apply it
 	days := max(int(self.service.settings.Queue.ChangeRetention/(24*time.Hour)), 1)
 	writeScimError(w, http.StatusTooManyRequests, "", fmt.Sprintf("Too many changes wait for an admin of the team. "+
 		"A person's leaves as they join, and each one after %d days. Have the people who wait invited, then try again.", days))
 }
 
-// Queues a group change in tx, with its admin event; false where the queue has no room for it.
-func (self *scimRequest) queueGroupInTx(ctx context.Context, tx server.PgTx, detail *model.NetworkScimGroupDetail) bool {
-	if !model.NetworkScimQueueHasRoomInTx(ctx, tx, self.networkId, self.minCreateTime(), self.service.settings.Queue) {
+func (self *scimRequest) queueHasRoomInTx(ctx context.Context, tx server.PgTx) bool {
+	return model.NetworkScimQueueHasRoomInTx(ctx, tx, self.networkId, self.minCreateTime(), self.service.settings.Queue)
+}
+
+// Whether the change may take people out of the group.
+func scimGroupChangeTakes(detail *model.NetworkScimGroupDetail) bool {
+	return detail.Op == model.NetworkScimGroupOpReplace || len(detail.RemoveMemberIds) != 0
+}
+
+// Writes a group change in tx, and queues it with its admin event; false where the queue has no room for it and it
+// takes nobody out, which writes nothing.
+func (self *scimRequest) changeGroupInTx(ctx context.Context, tx server.PgTx, detail *model.NetworkScimGroupDetail) bool {
+	hasRoom := self.queueHasRoomInTx(ctx, tx)
+	if !hasRoom && !scimGroupChangeTakes(detail) {
 		return false
+	}
+	now := self.service.now()
+	if detail.Op == model.NetworkScimGroupOpDelete {
+		model.RemoveSyncedNetworkDirectoryGroupInTx(ctx, tx, self.networkId, detail.GroupId)
+	} else {
+		if !model.SetSyncedNetworkDirectoryGroupInTx(ctx, tx, self.networkId, detail.GroupId, detail.ExternalId, detail.DisplayName, now) {
+			return true
+		}
+		whole, add := detail.Op != model.NetworkScimGroupOpPatch, detail.AddMemberIds
+		if whole {
+			add = detail.MemberIds
+		}
+		model.ChangeNetworkDirectoryGroupPeopleInTx(ctx, tx, self.networkId, detail.GroupId, append([]server.Id{}, add...), append([]server.Id{}, detail.RemoveMemberIds...), whole, now)
+	}
+	if !hasRoom {
+		model.AddAdminEventInTx(ctx, tx, self.adminEvent(model.AdminEventActionScimGroup, model.AdminEventTargetScimChange, nil))
+		return true
 	}
 	change, err := model.AddNetworkScimChangeInTx(ctx, tx, self.networkId, nil, model.NetworkScimChangeKindGroup, detail, self.service.now())
 	server.Raise(err)
@@ -1184,9 +1334,7 @@ func GroupsHandler(w http.ResponseWriter, r *http.Request) {
 		matches := []*scimGroup{}
 		server.Tx(ctx, func(tx server.PgTx) {
 			matches = []*scimGroup{}
-			groups, order := request.groupsInTx(ctx, tx)
-			for _, groupId := range order {
-				group := groups[groupId]
+			for _, group := range request.groupsInTx(ctx, tx, nil) {
 				if filter != nil && (filter.attribute == "displayname" && group.DisplayName != filter.value || filter.attribute == "id" && group.Id != filter.value) {
 					continue
 				}
@@ -1215,20 +1363,36 @@ func GroupsHandler(w http.ResponseWriter, r *http.Request) {
 			writeScimError(w, http.StatusBadRequest, scimTypeInvalidValue, "A member is not a user of this team.")
 			return
 		}
-		groupId := server.NewId()
 		displayName := strings.TrimSpace(input.DisplayName)
-		var group *scimGroup
-		queued := false
-		server.Tx(ctx, func(tx server.PgTx) {
-			queued = request.queueGroupInTx(ctx, tx, &model.NetworkScimGroupDetail{Op: model.NetworkScimGroupOpCreate, GroupId: groupId, DisplayName: &displayName, MemberIds: memberIds})
-			groups, _ := request.groupsInTx(ctx, tx)
-			group = groups[groupId]
-		})
-		if !queued {
-			request.writeQueueFull(w)
+		if !validScimGroupNames(&displayName, &input.ExternalId) {
+			writeScimError(w, http.StatusBadRequest, scimTypeInvalidValue, "The group's name is too long.")
 			return
 		}
-		writeScim(w, http.StatusCreated, group)
+		var group *scimGroup
+		var refusal error
+		queued := false
+		server.Tx(ctx, func(tx server.PgTx) {
+			var groupId server.Id
+			group, refusal = nil, nil
+			if queued = request.queueHasRoomInTx(ctx, tx); !queued {
+				return
+			}
+			if groupId, refusal = model.AddSyncedNetworkDirectoryGroupInTx(ctx, tx, request.networkId, input.ExternalId, displayName, request.service.now()); refusal != nil {
+				return
+			}
+			request.changeGroupInTx(ctx, tx, &model.NetworkScimGroupDetail{Op: model.NetworkScimGroupOpCreate, GroupId: groupId, ExternalId: &input.ExternalId, DisplayName: &displayName, MemberIds: memberIds})
+			group = request.groupInTx(ctx, tx, groupId)
+		})
+		switch {
+		case !queued:
+			request.writeQueueFull(w)
+		case errors.Is(refusal, model.ErrNetworkDirectoryGroupExists):
+			writeScimError(w, http.StatusConflict, scimTypeUniqueness, "The group exists.")
+		case refusal != nil:
+			writeScimError(w, http.StatusBadRequest, scimTypeTooMany, "The team has too many groups.")
+		default:
+			writeScim(w, http.StatusCreated, group)
+		}
 	default:
 		writeScimError(w, http.StatusMethodNotAllowed, "", "Not allowed.")
 	}
@@ -1336,6 +1500,12 @@ func (self *scimRequest) scimGroupPatch(request *scimPatchRequest, groupId serve
 				return nil, errors.New("displayName is not a name")
 			}
 			detail.DisplayName = displayName
+		case (op == "add" || op == "replace") && strings.EqualFold(path, "externalId"):
+			var externalId string
+			if err := json.Unmarshal(operation.Value, &externalId); err != nil {
+				return nil, err
+			}
+			detail.ExternalId = &externalId
 		case (op == "add" || op == "replace") && path == "":
 			// the value holds the attributes themselves, its members among them where it names any, each under its name
 			// or its name behind the schema's URN. Members written null are no members, as an empty list is: a replace
@@ -1357,6 +1527,17 @@ func (self *scimRequest) scimGroupPatch(request *scimPatchRequest, groupId serve
 					}
 					if *displayName != "" {
 						detail.DisplayName = displayName
+					}
+				case "externalid":
+					var externalId string
+					if noValue(raw) {
+						continue
+					}
+					if err := json.Unmarshal(raw, &externalId); err != nil {
+						return nil, err
+					}
+					if externalId != "" {
+						detail.ExternalId = &externalId
 					}
 				case "members":
 					memberIds, err := readMembers(raw)
@@ -1382,8 +1563,16 @@ func (self *scimRequest) scimGroupPatch(request *scimPatchRequest, groupId serve
 	return detail, nil
 }
 
-// /Groups/<id>: GET reads the queue's group; PUT, PATCH and DELETE queue a change for an admin device. A group the
-// queue no longer holds may still be the config's, so a change of an unknown group id is queued all the same.
+// Whether a group's name and its IdP's id of it are within what is kept.
+func validScimGroupNames(names ...*string) bool {
+	bound := model.DefaultNetworkDirectoryGroupSettings().NameMaxLength
+	return !slices.ContainsFunc(names, func(name *string) bool {
+		return name != nil && (bound < len(*name) || strings.ContainsRune(*name, 0))
+	})
+}
+
+// /Groups/<id>: GET reads the group; PUT, PATCH and DELETE change it, and tell the admins. A group that the IdP never
+// told of, or deleted, isn't found.
 func GroupHandler(w http.ResponseWriter, r *http.Request) {
 	request, ok := authorize(w, r)
 	if !ok {
@@ -1413,7 +1602,7 @@ func GroupHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		displayName := strings.TrimSpace(input.DisplayName)
-		detail = &model.NetworkScimGroupDetail{Op: model.NetworkScimGroupOpReplace, GroupId: groupId, DisplayName: &displayName, MemberIds: memberIds}
+		detail = &model.NetworkScimGroupDetail{Op: model.NetworkScimGroupOpReplace, GroupId: groupId, ExternalId: &input.ExternalId, DisplayName: &displayName, MemberIds: memberIds}
 	case http.MethodPatch:
 		patch := &scimPatchRequest{}
 		if !request.decode(w, patch) {
@@ -1430,20 +1619,27 @@ func GroupHandler(w http.ResponseWriter, r *http.Request) {
 		writeScimError(w, http.StatusMethodNotAllowed, "", "Not allowed.")
 		return
 	}
+	if detail != nil && !validScimGroupNames(detail.DisplayName, detail.ExternalId) {
+		writeScimError(w, http.StatusBadRequest, scimTypeInvalidValue, "The group's name is too long.")
+		return
+	}
 	var group *scimGroup
 	queued := false
 	server.Tx(ctx, func(tx server.PgTx) {
-		queued = detail == nil || request.queueGroupInTx(ctx, tx, detail)
-		groups, _ := request.groupsInTx(ctx, tx)
-		group = groups[groupId]
+		queued = true
+		if group = request.groupInTx(ctx, tx, groupId); group != nil && detail != nil {
+			if queued = request.changeGroupInTx(ctx, tx, detail); queued && r.Method != http.MethodDelete {
+				group = request.groupInTx(ctx, tx, groupId)
+			}
+		}
 	})
 	switch {
 	case !queued:
 		request.writeQueueFull(w)
-	case r.Method == http.MethodDelete, r.Method == http.MethodPatch:
-		writeScim(w, http.StatusNoContent, nil)
 	case group == nil:
 		writeScimError(w, http.StatusNotFound, "", "Not found.")
+	case r.Method == http.MethodDelete, r.Method == http.MethodPatch:
+		writeScim(w, http.StatusNoContent, nil)
 	default:
 		writeScim(w, http.StatusOK, group)
 	}

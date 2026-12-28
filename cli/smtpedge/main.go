@@ -6,7 +6,7 @@
 // file smtpedge-x-ur-ref.yml, into smtpedgehost.HostSettings, and what the block's secret_files hold into
 // smtpedgehost.HostDeps: Quota over api's internal gate at -api_url on internal-gate-smtpedge.yml
 // (quotahost.NewBlockQuota), the send authorization source on the same bearer, the store and the AbuseGate on the
-// block's Postgres pool, the proof verifier over smtpedge.yml's proof_key_sets, and the platform client on the edge
+// block's Postgres pool, the proof verifier over the image's check program, and the platform client on the edge
 // bearer (internal-gate-edge.yml), registering ur/smtpedge at the sockets service at -sockets_url. Each URL flag's
 // default is the variable smtpedge.yml's env_vars give a deployed block, $UR_API_URL and $UR_SOCKETS_URL
 // (sidecarhost.ServiceUrlFlag). It sets the process's Env, operator's global one (QD-1027), before the block serves.
@@ -18,9 +18,7 @@ import (
 	"flag"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"syscall"
-	"time"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/glog"
@@ -38,29 +36,25 @@ import (
 // The service as urnetwork_<svc>_* and the block's log name it.
 const hostService = "smtpedge"
 
-// smtpedge.yml from config, with the X-UR-Ref keys from the vault, and the directory the file sits in.
-func loadSmtpEdgeConfig() (*smtpedgeservice.SmtpEdgeConfig, string, error) {
+// smtpedge.yml from config, with the X-UR-Ref keys from the vault.
+func loadSmtpEdgeConfig() (*smtpedgeservice.SmtpEdgeConfig, error) {
 	resource, err := server.Config.SimpleResource(smtpedgehost.HostSettingsResourceName)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	data, err := resource.BytesE()
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	config, err := smtpedgeservice.LoadSmtpEdgeConfig(data, server.RequireFwMark())
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	// the X-UR-Ref keys, from the vault and never from the repository; a refusal names the part, never a key
 	if err := model.LoadSmtpXUrRefKeyFile(config.Settings); err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	configHome := ""
-	if path, err := server.Config.ResourcePath(smtpedgehost.HostSettingsResourceName); err == nil {
-		configHome = filepath.Dir(path)
-	}
-	return config, configHome, nil
+	return config, nil
 }
 
 // The send authorization source: api's signed projection at apiUrl on the block's own gate bearer, credential, over
@@ -88,22 +82,20 @@ func newSendAuthorizationSource(apiUrl string, credential string, quota sidecar.
 func blockDeps(ctx context.Context, settings *smtpedgehost.HostSettings, apiUrl string, socketsUrl string) (*smtpedgehost.HostDeps, func()) {
 	doh := connect.NewDohCache(connect.DefaultDohSettings())
 	resolver := sidecar.NewSmtpMxDnsResolver(doh, nil, nil, nil)
+	storeSettings := model.DefaultSmtpEdgeStoreSettings()
+	// the daily delivery test names the sending address of its own mail (cli/mailcheck)
+	storeSettings.TestDomain = model.LoadSmtpTestDomain()
 	deps := &smtpedgehost.HostDeps{
-		Store:    model.NewSmtpEdgeStore(nil),
+		Store:    model.NewSmtpEdgeStore(storeSettings),
 		Resolver: resolver,
 		Ptr:      resolver,
 		Dialer:   smtpedgeservice.NewSmtpMxNetDialer(settings.Config.Settings),
 		Abuse:    model.NewAbuseGate(ctx, model.NewAbuseHardDenySnapshot(ctx, nil), nil),
 	}
-	if verifier, err := smtpedgehost.NewProofVerifier(settings.Config, settings.ConfigHome, time.Now()); err != nil {
+	if verifier, err := smtpedgehost.NewProofVerifier(ctx, settings.Config, smtpedgehost.ProofCheckPath); err != nil {
 		glog.Errorf("[%s]no proof verifier: %v\n", hostService, err)
 	} else {
 		deps.Verifier = verifier
-		if live := len(settings.Config.ProofKeySetsAt(time.Now())); live == 0 {
-			glog.Errorf("[%s]%s lists no proof key set to accept: every preamble answers KEYS\n", hostService, smtpedgehost.HostSettingsResourceName)
-		} else {
-			glog.Infof("[%s]the proof verifier holds %d key sets\n", hostService, live)
-		}
 	}
 	ends := []func(){doh.Close}
 	end := func() {
@@ -206,13 +198,12 @@ func main() {
 	defer stop()
 
 	options := &smtpedgehost.RunOptions{Port: *port, ProcessEnv: setProcessEnv}
-	config, configHome, err := loadSmtpEdgeConfig()
+	config, err := loadSmtpEdgeConfig()
 	if err != nil {
 		// a refused file names the key, never a value, and the key file never a key
 		glog.Errorf("[%s]%s: %v\n", hostService, smtpedgehost.HostSettingsResourceName, err)
 	} else {
 		options.Settings = smtpedgehost.DefaultHostSettings(config)
-		options.Settings.ConfigHome = configHome
 		// on a context of its own, so a SIGTERM's drain can still send the open usage window
 		depsCtx, depsCancel := context.WithCancel(context.WithoutCancel(ctx))
 		defer depsCancel()

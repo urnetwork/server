@@ -7,7 +7,7 @@ package computet3
 // tier-storage-retention-reserve): compute_settle's booking of each storage hour draws the network's reserve and resets
 // it to the held bytes × 0.05 a GB-month × 720 ÷ 730, the difference moving from or to the balance; the projection,
 // the balance route and the states leave it out; an unfunded reserve puts the network on evs's over-limit list with
-// the compute balance's refusal, which a funded hour lifts; a network the hourly sample no longer names has its
+// the compute balance's refusal, which a purchase lifts at the next reread; a network the hourly sample no longer names has its
 // reserve returned; and a balance spent to nothing pays its storage hours from the reserve, never going below zero.
 
 import (
@@ -183,13 +183,16 @@ func TestComputeStorageReserveHoldsTheRetentionHourly(t *testing.T) {
 }
 
 // A balance that can't fund the reserve's growth leaves it as it was and puts the network on evs's over-limit list
-// with the compute balance's refusal; a purchase funds it at the next hour, which takes it off the list (TIER-27).
+// with the compute balance's refusal, before the hour that finds it unfunded as after it; a purchase takes it off the
+// list at once, and funds the reserve at the next hour (TIER-27).
 func TestComputeStorageReserveUnfundedJoinsTheOverLimitList(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
+		t3.noStorageIncluded()
 		dana := newComputeT3Ledger(t3)
 		dana.credit(model.ComputeLotKindPurchase, computeT3Usd(2), time.Now().Add(-72*time.Hour), nil)
 		dana.rebuildFromLedger()
+		dana.hosted(30*computeT3Gb, model.ComputeTierStateActive)
 		settings := dana.settings
 		hours := computeT3StorageHours(3)
 
@@ -203,7 +206,16 @@ func TestComputeStorageReserveUnfundedJoinsTheOverLimitList(t *testing.T) {
 		if booked := dana.book(); booked.BookedCount != 1 {
 			t.Fatalf("the calls' booking: %+v", booked)
 		}
+		if _, _, _, _, found := dana.storageRefusal(); found {
+			t.Error("a funded reserve put the network on the over-limit list")
+		}
 
+		// 30 GB more is past what her balance funds, and no hour has counted it yet
+		dana.stored(60 * computeT3Gb)
+		if limitKey, limit, used, upgrade, found := dana.storageRefusal(); !found || limitKey != servermodel.QuotaLimitKeyComputeBalance ||
+			limit != settings.StorageRetentionTargetNanoUsd(60*computeT3Gb) || used != dana.storageReserve().AmountNanoUsd || !upgrade {
+			t.Errorf("before the hour: %v %q %d %d %v", found, limitKey, limit, used, upgrade)
+		}
 		dana.storageHour(hours[1], 60*computeT3Gb)
 		reserve := dana.storageReserve()
 		// the reserve keeps what it has: the balance pays the hour, and nothing toward the growth
@@ -220,8 +232,11 @@ func TestComputeStorageReserveUnfundedJoinsTheOverLimitList(t *testing.T) {
 			t.Errorf("the over-limit list: %v %q %d %d %v", found, limitKey, limit, used, upgrade)
 		}
 
-		// a $5 purchase funds it at the next hour
+		// a $5 purchase lifts the refusal at the next reread, and funds the reserve at the next hour
 		dana.credit(model.ComputeLotKindPurchase, computeT3Usd(5), time.Now(), nil)
+		if _, _, _, _, found := dana.storageRefusal(); found {
+			t.Error("the purchase left the network on the over-limit list")
+		}
 		dana.storageHour(hours[2], 60*computeT3Gb)
 		if reserve := dana.storageReserve(); reserve.AmountNanoUsd != settings.StorageRetentionTargetNanoUsd(60*computeT3Gb) {
 			t.Errorf("after the purchase: %+v", reserve)
@@ -238,6 +253,7 @@ func TestComputeStorageReserveUnfundedJoinsTheOverLimitList(t *testing.T) {
 func TestComputeStorageReservePaysTheHoursThenReturnsTheRest(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
+		t3.noStorageIncluded()
 		acme := newComputeT3Ledger(t3)
 		acme.credit(model.ComputeLotKindSubscription, computeT3Usd(15), time.Now().Add(-72*time.Hour), nil)
 		acme.rebuildFromLedger()

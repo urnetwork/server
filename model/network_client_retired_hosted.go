@@ -53,19 +53,28 @@ type RetiredHostedNetworkClientCursor struct {
 
 // One page of retired children past the cursor and before the horizon, each
 // with whether the reap may delete it now.
+//
+// Both questions are single-row reads, not EXISTS. PostgreSQL may answer an
+// EXISTS from a hash of the whole other table, and it chooses by the rows it
+// expects of the scan below the LIMIT, every retired child, not by the page.
+// So each page read every proxy config and every open connection into memory.
+// A single-row read has no hashed form: each child costs two index lookups,
+// however large the two tables are.
 const retiredHostedNetworkClientPageSql = `
 	SELECT
 		network_client.client_id,
 		network_client.deactivate_time,
-		EXISTS (
-			SELECT 1 FROM proxy_device_config
+		(
+			SELECT true FROM proxy_device_config
 			WHERE proxy_device_config.client_id = network_client.source_client_id
-		) AND NOT EXISTS (
-			SELECT 1 FROM network_client_connection
+			LIMIT 1
+		) IS TRUE AND (
+			SELECT true FROM network_client_connection
 			WHERE
 				network_client_connection.client_id = network_client.client_id AND
 				network_client_connection.connected
-		)
+			LIMIT 1
+		) IS NOT TRUE
 	FROM network_client
 	WHERE
 		NOT network_client.active AND

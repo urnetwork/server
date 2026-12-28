@@ -95,7 +95,7 @@ func help1Policy(t testing.TB, policy *sidecar.ComputePolicy, host string, versi
 	t.Helper()
 	line := sidecar.SupportPolicyLine{Host: host}
 	for _, provider := range providers {
-		line.Subprocessors = append(line.Subprocessors, &sidecar.SupportSubprocessor{Name: provider, Purpose: "test triage", Retention: "no retention"})
+		line.Subprocessors = append(line.Subprocessors, &sidecar.SupportSubprocessor{Name: provider, Purpose: "test triage", Retention: "0 days", Hosts: []string{"triage.provider.example"}})
 	}
 	encoded, err := json.Marshal(line)
 	if err != nil {
@@ -106,7 +106,10 @@ func help1Policy(t testing.TB, policy *sidecar.ComputePolicy, host string, versi
 	disclosure.Version, disclosure.Revision, disclosure.GraceDays = version, 1, 0
 	words := disclosure.Locales[0]
 	words.Summary = "Support reads messages and selected attachments."
-	words.Exposed = []string{strings.Join(providers, " and ") + " may read what you send."}
+	words.Exposed = []string{}
+	for _, provider := range providers {
+		words.Exposed = append(words.Exposed, provider+" may read what you send and keeps it 0 days.")
+	}
 	words.Private = []string{"Everything else in your workspace stays on your devices."}
 }
 

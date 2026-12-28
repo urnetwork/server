@@ -591,7 +591,6 @@ func TestTlsPublishedNamesSourceReadsACommunityNetworksLiveNames(t *testing.T) {
 			return
 		}
 		ctx := context.Background()
-		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{CommunityLocal: true})()
 		clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
 		store := model.NewSocketStore(clock, nil)
 		previousStore := tlsPublishedLiveNamesStore

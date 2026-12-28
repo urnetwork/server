@@ -6,7 +6,8 @@ package controller
 // lapse). The reason is read from the newest supporter or team renewal's market:
 //
 //	Stripe     cancel_at_period_end, or cancellation_details.reason cancellation_requested: customer_cancel;
-//	           payment_failed; payment_disputed
+//	           payment_failed; payment_disputed; one whose card payment went back: payment_reversed, whoever canceled
+//	           it then, the server itself included (owner decisions 1603 and 1627)
 //	App Store  expirationIntent 1 customer_cancel, 2 billing_retry_exhausted, 3 price_increase_declined,
 //	           4 product_unavailable, 5 unknown
 //	Play       canceledStateContext's userInitiatedCancellation customer_cancel, systemInitiatedCancellation
@@ -32,6 +33,7 @@ const (
 	MarketEndReasonCustomerCancel        MarketEndReason = model.DowngradeGraceEndReasonCustomerCancel
 	MarketEndReasonPaymentFailed         MarketEndReason = model.DowngradeGraceEndReasonPaymentFailed
 	MarketEndReasonPaymentDisputed       MarketEndReason = "payment_disputed"
+	MarketEndReasonPaymentReversed       MarketEndReason = "payment_reversed"
 	MarketEndReasonBillingRetryExhausted MarketEndReason = model.DowngradeGraceEndReasonBillingRetryExhausted
 	MarketEndReasonPriceIncreaseDeclined MarketEndReason = "price_increase_declined"
 	MarketEndReasonOneTimeEnded          MarketEndReason = "one_time_ended"
@@ -108,7 +110,11 @@ var downgradeGraceStoreLookups = &subscriptionStoreLookups
 // Why the network's paid tier ended, as its newest renewal's market says. unknown where the market has not said; an
 // error where it could not be asked.
 func ReadNetworkFallEndReason(ctx context.Context, networkId server.Id) (MarketEndReason, error) {
-	renewal := model.GetNetworkFallSubscriptionRenewal(ctx, networkId)
+	return readRenewalEndReason(ctx, networkId, model.GetNetworkFallSubscriptionRenewal(ctx, networkId))
+}
+
+// Why the plan of one of the network's renewals ended, as its market says.
+func readRenewalEndReason(ctx context.Context, networkId server.Id, renewal *model.ActiveSubscriptionRenewal) (MarketEndReason, error) {
 	if renewal == nil {
 		return MarketEndReasonUnknown, nil
 	}
@@ -123,6 +129,10 @@ func ReadNetworkFallEndReason(ctx context.Context, networkId server.Id) (MarketE
 	}
 	stripeCustomerId := ""
 	if market == model.SubscriptionMarketStripe {
+		if model.CardPaymentTakenBack(ctx, networkId, renewal.TransactionId) {
+			// the refund ended the plan, and the cancellation that Stripe names came with it
+			return MarketEndReasonPaymentReversed, nil
+		}
 		stripeCustomerId = model.GetStripeCustomerIdForNetwork(ctx, networkId)
 	}
 	state, err := lookupSubscriptionStoreState(ctx, market, renewal, stripeCustomerId, downgradeGraceStoreLookups)
@@ -134,6 +144,10 @@ func ReadNetworkFallEndReason(ctx context.Context, networkId server.Id) (MarketE
 	}
 	if state.EndReason == "" {
 		return MarketEndReasonUnknown, nil
+	}
+	if market == model.SubscriptionMarketStripe && state.EndReason == MarketEndReasonCustomerCancel &&
+		model.StripeSubscriptionCanceledForReversal(ctx, state.StoreSubscriptionId) {
+		return MarketEndReasonPaymentReversed, nil
 	}
 	return state.EndReason, nil
 }

@@ -134,8 +134,8 @@ const cryptoBitcoinRpcNotFound = -5
 // nothing on average, and a payer who waits for a fall before sending gains an
 // option worth about 0.4% of the price, under the 0.5% buffer every quote
 // carries; the $100 invoice cap bounds even a 10% crash at $10 an invoice.
-// The buffer and the 99.5% underpaid tolerance (judged in BTC, so the grace
-// does not move it) stay as they are.
+// The shortfall a payment is allowed (crypto_pay_shortfall.go) is judged in BTC,
+// so the grace does not move it.
 const cryptoBitcoinConfirmationGrace = 3 * time.Hour
 
 type bitcoinWallet struct {
@@ -143,7 +143,7 @@ type bitcoinWallet struct {
 	network string
 	// the blocks a first scan reads back from the tip
 	reorgWindow uint64
-	rpc         *cryptoRpcClient
+	rpc         cryptoRpcCaller
 
 	stateLock sync.Mutex
 	// the scan's view of the tip, read once
@@ -168,8 +168,12 @@ func newBitcoinWallet(settings *cryptoWalletSettings, assetConfig *CryptoPayAsse
 		cryptoCoinbaseAddresses: newCryptoCoinbaseAddresses(model.CryptoAssetBtc, settings, cryptoBitcoinAddressCanonical),
 		network:                 assetConfig.Network,
 		reorgWindow:             uint64(max(1, assetConfig.ReorgWindowBlocks)),
-		rpc:                     newCryptoRpcClient(settings.ChainRpcUrl, "", "", cryptoRpcAuthNone, "2.0", cryptoRpcSettingsFunc()),
-		read:                    map[string]*bitcoinReadBlock{},
+		// a read answered with 429 is sent again (crypto_rpc_pace.go)
+		rpc: newPacedCryptoRpc(
+			newCryptoRpcClient(settings.ChainRpcUrl, "", "", cryptoRpcAuthNone, "2.0", cryptoRpcSettingsFunc()),
+			newCryptoRpcPace(cryptoScanRpcPaceSettingsFunc()),
+		),
+		read: map[string]*bitcoinReadBlock{},
 	}
 }
 

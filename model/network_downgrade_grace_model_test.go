@@ -27,11 +27,33 @@ func testingGraceSettings(t testing.TB) {
 	settings := DefaultNetworkDowngradeGraceSettings()
 	settings.SnapshotTtl = 0
 	t.Cleanup(Testing_SetNetworkDowngradeGraceSettings(settings))
+	// a grace is only for a network whose hosted log the person moved home (network_log_hosted.go)
+	logSettings := *GetNetworkLogLocalSettings()
+	logSettings.MoveHome = true
+	t.Cleanup(Testing_SetNetworkLogLocalSettings(&logSettings))
+	// and only once its own store has proven that it holds everything (network_storage_home.go), here since before the move
+	t.Cleanup(testingStorageHome(time.Time{}, true, nil))
+}
+
+// Has every network's storage read as home since homeTime, as not home, or not read, until the restore.
+func testingStorageHome(homeTime time.Time, home bool, err error) func() {
+	return Testing_SetNetworkStorageHome(func(context.Context, server.Id) (time.Time, bool, error) {
+		return homeTime, home, err
+	})
+}
+
+// Has the network's hosted log moved home a year ago, before every fall of these tests.
+func testingLogMoved(t testing.TB, ctx context.Context, networkId server.Id) {
+	t.Helper()
+	server.Tx(ctx, func(tx server.PgTx) {
+		Testing_SetNetworkLogMovedInTx(ctx, tx, networkId, server.NowUtc().AddDate(-1, 0, 0))
+	})
 }
 
 // Starts the network's grace ending at end, of kind ("" leaves it unknown).
 func testingStartGrace(t testing.TB, ctx context.Context, networkId server.Id, kind string, end time.Time) {
 	t.Helper()
+	testingLogMoved(t, ctx, networkId)
 	server.Tx(ctx, func(tx server.PgTx) {
 		connect.AssertEqual(t, StartNetworkDowngradeGraceInTx(ctx, tx, networkId, end), true)
 		if kind != "" {
@@ -239,6 +261,7 @@ func TestNetworkQuotaLimitsGraceFields(t *testing.T) {
 		testingGraceSettings(t)
 		networkId := testingSidecarLimitNetwork(t, ctx)
 		connect.AssertEqual(t, SetNetworkStoredByteCount(ctx, networkId, 777), nil)
+		testingLogMoved(t, ctx, networkId)
 		end := server.NowUtc().Add(90 * testGraceDay).Truncate(time.Microsecond)
 
 		server.Tx(ctx, func(tx server.PgTx) {

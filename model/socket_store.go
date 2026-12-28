@@ -1450,8 +1450,8 @@ func (self *SocketStore) eachLiveName(ctx context.Context, networkId connect.Id,
 func (self *SocketStore) CountLiveNames(ctx context.Context, networkId connect.Id, prefix string, exclude []string) (int, error) {
 	count := 0
 	err := self.eachLiveName(ctx, networkId, prefix, func(name string) error {
-		// Fixed program pages are system publishes and take no endpoint unit.
-		if !slices.Contains(exclude, name) && !isProgramShareLease(name) {
+		// Fixed program pages and assistants' addresses are system publishes and take no endpoint unit.
+		if !slices.Contains(exclude, name) && !isSystemPageLease(name) {
 			count += 1
 		}
 		return nil

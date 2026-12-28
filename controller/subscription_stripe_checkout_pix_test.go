@@ -89,7 +89,6 @@ func newStripePixCheckoutTestApi(t testing.TB) *stripePixCheckoutTestApi {
 	testServer := httptest.NewServer(mux)
 
 	dataPackTestInstall(t, dataPackTestSkus()...)
-	cryptoTestHasAuthMethod(t, true)
 
 	previousToken := stripeApiToken
 	previousTokenFunc := stripeApiTokenFunc
@@ -362,6 +361,7 @@ func TestStripePixDataPackIsFulfilledOnlyOnceThePixClears(t *testing.T) {
 	t.Cleanup(func() {
 		stripeRecordCheckoutPaymentFailed = previousRecord
 	})
+	stripeTestUnpaidCheckouts(t)
 
 	for _, destination := range stripePixTestDestinations {
 		// the fulfilment reads the line items first; a supporter line then

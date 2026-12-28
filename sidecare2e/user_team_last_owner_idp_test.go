@@ -85,10 +85,10 @@ func TestE2eUserTeam9OwnerThroughIdp(t *testing.T) {
 		oidc := newUserTeamIdp(t, world)
 		oidc.connectProvider(ctx, t, team)
 		oidc.signInOwner(t, ctx, team)
-		var required model.NetworkSsoRequiredResult
+		var required model.NetworkIdpChangeResult
 		userTeamIdpApi(t, ctx, world, http.MethodPost, "/network/sso-required", ana.Root,
 			&model.NetworkSsoRequiredArgs{Required: true}, http.StatusOK, &required)
-		if required.Error != nil || !required.SsoRequired {
+		if required.Error != nil || required.Idp == nil || !required.Idp.SsoRequired {
 			t.Fatalf("Ana could not require her team's IdP: %v", required.Error)
 		}
 

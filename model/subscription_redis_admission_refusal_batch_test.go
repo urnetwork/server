@@ -91,10 +91,12 @@ func exerciseRedisAdmissionEarlyRefusal(t testing.TB, published bool) {
 		}
 		// A missing Redis generation permits this request's original id to
 		// reserve again; its already committed SQL contract must still refuse.
+		// The publication was noted, so the new token is not compensated:
+		// retained recovery finds the open contract and keeps it as its own.
 		server.Redis(ctx, func(client server.RedisClient) {
 			server.Raise(client.Del(ctx, redisContractReservationKeys(shard.BalanceId)...).Err())
 		})
-		wantReason = "already has SQL custody"
+		wantReason, wantReserved = "already has SQL custody", ByteCount(23)
 	} else {
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE prober_shard_run SET state='draining' WHERE network_id=$1`, shard.NetworkId))
@@ -130,7 +132,9 @@ func exerciseRedisAdmissionEarlyRefusal(t testing.TB, published bool) {
 	observed := context.WithValue(ctx, trace.redisPublicationObserver, true)
 	if published {
 		observed = withRedisContractAdmission(observed)
+		// the state the attempt that published this contract left
 		redisAdmissionFromContext(observed).contractId = prior.ContractId
+		redisAdmissionFromContext(observed).notePublication()
 	}
 	type result struct {
 		escrow *TransferEscrow

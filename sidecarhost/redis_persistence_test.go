@@ -20,9 +20,12 @@ func TestRedisOnAnInstanceOfItsOwn(t *testing.T) {
 		contents, release := server.Testing_LeaseRedisDb(ctx, t.Name())
 		defer release()
 		defer server.Vault.PushSimpleResource(fileName, contents)()
-		instance := server.NewRedisInstance(fileName)
+		instance, err := server.OpenRedisInstance(fileName, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 		defer instance.Close()
-		redis := NewRedisOn(instance, nil)
+		redis := NewInstanceRedis(nil, instance)
 		if set, err := redis.SetIfAbsent(ctx, "{example}key", []byte("value"), time.Minute); err != nil || !set {
 			t.Fatalf("write to the instance: %t, %v", set, err)
 		}
@@ -39,7 +42,7 @@ func TestRedisOnAnInstanceOfItsOwn(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		instance.Redis(ctx, func(client server.RedisClient) {
+		err = instance.Do(ctx, func(client server.RedisClient) error {
 			save, err := client.ConfigGet(ctx, "save").Result()
 			server.Raise(err)
 			appendOnly, err := client.ConfigGet(ctx, "appendonly").Result()
@@ -47,6 +50,10 @@ func TestRedisOnAnInstanceOfItsOwn(t *testing.T) {
 			if persistence.Snapshots != (save["save"] != "") || persistence.AppendOnly != (appendOnly["appendonly"] != "no") {
 				t.Fatalf("read %+v from save %q and appendonly %q", persistence, save["save"], appendOnly["appendonly"])
 			}
+			return nil
 		})
+		if err != nil {
+			t.Fatal(err)
+		}
 	})
 }

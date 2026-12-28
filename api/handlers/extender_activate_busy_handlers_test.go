@@ -2,11 +2,8 @@ package handlers
 
 import (
 	"context"
-	"crypto/ed25519"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -30,17 +27,7 @@ func TestExtenderActivateAnswersABudgetLockWaitAsBusy(t *testing.T) {
 		ctx := context.Background()
 		installExtenderActivateTestConfig(t)
 
-		closedListener, err := net.Listen("tcp", ":0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		closedPort := closedListener.Addr().(*net.TCPAddr).Port
-		closedListener.Close()
-		body := fmt.Sprintf(
-			`{"public_key_hex":%q,"tcp_port":%d,"carriers":["tcp"]}`,
-			hex.EncodeToString(make([]byte, ed25519.PublicKeySize)),
-			closedPort,
-		)
+		body := newExtenderActivateTestBody(t)
 
 		networkId, userId, deviceId, clientId := server.NewId(), server.NewId(), server.NewId(), server.NewId()
 		model.Testing_CreateNetwork(ctx, networkId, "extender-busy-"+networkId.String(), userId)
