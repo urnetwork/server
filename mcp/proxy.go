@@ -268,6 +268,7 @@ func createProxy(
 		return proxy, nil, nil
 	}
 
+	nameMembership(clientSession)
 	// no ip lock: the proxy is used from this service, and locking to the
 	// calling agent's ip would refuse our own egress connection
 	authClientResult, err := model.AuthNetworkClient(

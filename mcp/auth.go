@@ -244,6 +244,17 @@ func clientSessionFromToken(ctx context.Context, req *mcpsdk.CallToolRequest) (*
 	return clientSession, nil
 }
 
+// Names the membership by which the person acts in a team, which the token does
+// not carry: a member opens a client there, and the mint refuses a credential
+// that names none, but for the network's own first Owner. It is read at the
+// call, so one that ended opens nothing. A personal network's owner has none.
+func nameMembership(clientSession *session.ClientSession) {
+	byJwt := clientSession.ByJwt
+	if signIn := model.ResolveNetworkSignIn(clientSession.Ctx, byJwt.UserId, byJwt.NetworkId, server.NowUtc()); signIn != nil {
+		byJwt.MemberId = signIn.MemberId
+	}
+}
+
 // Reports whether the verified token carries a scope.
 func tokenHasScope(ctx context.Context, scope string) bool {
 	tokenInfo := auth.TokenInfoFromContext(ctx)

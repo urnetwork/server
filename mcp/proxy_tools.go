@@ -169,6 +169,7 @@ func proxyCreateTool(ctx context.Context, req *mcpsdk.CallToolRequest) (*mcpsdk.
 		return fetchErrorResult(err.Error()), nil
 	}
 
+	nameMembership(clientSession)
 	authClientResult, err := model.AuthNetworkClient(
 		&model.AuthNetworkClientArgs{
 			Description: "mcp proxy_create",
