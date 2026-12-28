@@ -38,6 +38,7 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	covered("connect-1", "the Redis contract-hole projection (existing)",
 		`contract-hole:v2:\{(`+caseRedisId+`:`+caseRedisId+`\}:(count|members|closed|publication|oversized)|refresh\}:ready)`)
 	covered("connect-1", "the Redis contract_create_request record for retries", `contract_create_request:\{`+caseRedisId+`\}:`+caseRedisId)
+	covered("connect-1", "the Redis relay-carried record of a client pair", `relay-carried:v1:\{`+caseRedisId+`:`+caseRedisId+`\}`)
 	covered("compute-1", "{cmpd_<k_p>} (direct calls in flight",
 		`\{cmpd_`+caseRedisHash+`\}:(n:[0-9]+|h:[0-9]+|q|r:[0-9a-f]{32}:[0-9a-f]{32})`)
 	covered("compute-1", "{cmpp_<k_p>} (direct calls pending", `\{cmpp_`+caseRedisHash+`\}:(f|p|d:[0-9]{8}:([crow]|n:[0-9a-f]{32}))`)
