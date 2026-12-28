@@ -15,6 +15,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"google.golang.org/protobuf/reflect/protoreflect"
+
 	clientconnect "github.com/urnetwork/connect"
 	"github.com/urnetwork/connect/protocol"
 )
@@ -22,7 +24,7 @@ import (
 const dohTransferPrefixBoundary = "request-source-pack-physical-prefix-before-cache-retirement-v1"
 
 // The actual MultiClient evaluation/cping producer calls SendDetailedMessage
-// with one empty IpPing, not a grouped IP payload. Exclude ONLY that distinct
+// with one IpPing, empty or with receipt_only, not a grouped IP payload. Exclude ONLY that distinct
 // control type, not arbitrary non-workload/unknown frames or health markers.
 // Every other all-Pack failure remains a conservative cohort stop condition.
 func dohTransferIndependentPingFailure(event clientconnect.SendPackLifecycleObservation) bool {
@@ -30,12 +32,22 @@ func dohTransferIndependentPingFailure(event clientconnect.SendPackLifecycleObse
 }
 
 func TestDohTransferPrefixPingClassifierPinsEmptyProducerAndDataNegatives(t *testing.T) {
-	if fields := (&protocol.IpPing{}).ProtoReflect().Descriptor().Fields().Len(); fields != 0 {
-		t.Fatal("IpPing now carries fields; review request independence")
+	// receipt_only alone, which says how the ping is answered and holds nothing of a request: an evaluation sends it
+	// set, cping sends the ping empty
+	fields := (&protocol.IpPing{}).ProtoReflect().Descriptor().Fields()
+	if fields.Len() != 1 || fields.Get(0).Name() != "receipt_only" || fields.Get(0).Kind() != protoreflect.BoolKind {
+		t.Fatal("IpPing now carries more fields; review request independence")
 	}
-	for _, version := range []int{1, 2} {
-		frame, err := clientconnect.ToFrame(&protocol.IpPing{}, version)
-		if err != nil || frame.MessageType != protocol.MessageType_IpIpPing || len(frame.MessageBytes) != 0 {
+	for _, c := range []struct {
+		ping      *protocol.IpPing
+		version   int
+		byteCount int
+	}{
+		{&protocol.IpPing{}, 1, 0}, {&protocol.IpPing{}, 2, 0},
+		{&protocol.IpPing{ReceiptOnly: true}, 1, 2}, {&protocol.IpPing{ReceiptOnly: true}, 2, 2},
+	} {
+		frame, err := clientconnect.ToFrame(c.ping, c.version)
+		if err != nil || frame.MessageType != protocol.MessageType_IpIpPing || len(frame.MessageBytes) != c.byteCount {
 			t.Fatalf("actual ping producer frame=%+v err=%v", frame, err)
 		}
 		event := clientconnect.SendPackLifecycleObservation{Phase: clientconnect.SendPackLifecyclePhaseTerminal, MessageType: frame.MessageType, Err: errors.New("queued before serialization")}

@@ -210,7 +210,7 @@ func h1DownloadOwnerScenario(t testing.TB) perfvarScenario {
 	if err != nil || len(scenarios) != 1 {
 		t.Fatalf("H1 download scenario: count=%d err=%v", len(scenarios), err)
 	}
-	scenario := scenarios[0]
+	scenario := recordedReplayScenario(scenarios[0])
 	hash, err := scenario.hash()
 	if err != nil || hash != "242471c707f0771d13c5329c076ef40b4db6be33304b2282c77c2e4b6d0549c3" {
 		t.Fatalf("failed C3 scenario changed: %s %v", hash, err)
