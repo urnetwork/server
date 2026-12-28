@@ -18,24 +18,32 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 )
 
+// The Team row named, on T3's tier.
+func teamT3Row(t *testing.T, name string) {
+	t.Helper()
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		sidecartest.RunTeamRow(t, name, admissionT3Tier(t), nil)
+	})
+}
+
 func TestTeamKOfNEndToEndOnT3(t *testing.T) {
-	sidecartest.RunTeamRow(t, "k of n end to end", admissionT3Tier(t), nil)
+	teamT3Row(t, "k of n end to end")
 }
 
 func TestTeamTwoAdminsForceKOfOneOnT3(t *testing.T) {
-	sidecartest.RunTeamRow(t, "n at most 2 forces k = 1", admissionT3Tier(t), nil)
+	teamT3Row(t, "n at most 2 forces k = 1")
 }
 
 func TestTeamSeatsInTheDirectoryGroupOnT3(t *testing.T) {
-	sidecartest.RunTeamRow(t, "seats in the directory group", admissionT3Tier(t), nil)
+	teamT3Row(t, "seats in the directory group")
 }
 
 func TestTeamAdmissionsMeetNoMemberDeviceCapOnT3(t *testing.T) {
-	sidecartest.RunTeamRow(t, "admissions meet no member-device cap", admissionT3Tier(t), nil)
+	teamT3Row(t, "admissions meet no member-device cap")
 }
 
 func TestTeamEphemeralWritesNoConfigOnT3(t *testing.T) {
-	sidecartest.RunTeamRow(t, "an ephemeral writes no config", admissionT3Tier(t), nil)
+	teamT3Row(t, "an ephemeral writes no config")
 }
 
 func TestFs97TeamOnT3(t *testing.T) {

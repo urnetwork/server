@@ -36,7 +36,7 @@ const (
 
 // T3's tier: a first metadata cluster in a bucket of this test's own on the local stack's MinIO, removed after it, and
 // server's sequencer.
-func admissionT3Tier(t *testing.T) *sidecartest.AdmissionTier {
+func admissionT3Tier(t testing.TB) *sidecartest.AdmissionTier {
 	t.Helper()
 	ctx := t.Context()
 	if err := localstack.CheckStackAddress(admissionStackEndpoint); err != nil {
@@ -84,54 +84,62 @@ func admissionT3Tier(t *testing.T) *sidecartest.AdmissionTier {
 	return &sidecartest.AdmissionTier{Cluster: cluster, NewApi: sidecart3.ConfigLogApi(), Settings: sidecart3.ConfigLogSuiteSettings()}
 }
 
+// The admission row named, on T3's tier. The sequencer reads the log's hand-back in Postgres before every append.
+func admissionT3Row(t *testing.T, name string) {
+	t.Helper()
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		sidecartest.RunAdmissionRow(t, name, admissionT3Tier(t))
+	})
+}
+
 func TestAdmissionSignersOnT3(t *testing.T) {
-	sidecartest.RunAdmissionRow(t, "signers", admissionT3Tier(t))
+	admissionT3Row(t, "signers")
 }
 
 func TestAdmissionOutsideTheAdminSetOnT3(t *testing.T) {
-	sidecartest.RunAdmissionRow(t, "outside the AdminSet", admissionT3Tier(t))
+	admissionT3Row(t, "outside the AdminSet")
 }
 
 func TestAdmissionRecoveryWindowOnT3(t *testing.T) {
-	sidecartest.RunAdmissionRow(t, "the recovery window", admissionT3Tier(t))
+	admissionT3Row(t, "the recovery window")
 }
 
 func TestAdmissionTwoFirstDevicesRacingOnT3(t *testing.T) {
-	sidecartest.RunAdmissionRow(t, "two first devices racing", admissionT3Tier(t))
+	admissionT3Row(t, "two first devices racing")
 }
 
 func TestAdmissionOwnerConsentOnT3(t *testing.T) {
-	sidecartest.RunAdmissionRow(t, "owner consent", admissionT3Tier(t))
+	admissionT3Row(t, "owner consent")
 }
 
 func TestAdmissionCommittersOnT3(t *testing.T) {
-	sidecartest.RunAdmissionRow(t, "committers", admissionT3Tier(t))
+	admissionT3Row(t, "committers")
 }
 
 func TestAdmissionSeatsOnT3(t *testing.T) {
-	sidecartest.RunAdmissionRow(t, "seats", admissionT3Tier(t))
+	admissionT3Row(t, "seats")
 }
 
 func TestAdmissionAgentsCostNoCommitOnT3(t *testing.T) {
-	sidecartest.RunAdmissionRow(t, "agents cost no commit", admissionT3Tier(t))
+	admissionT3Row(t, "agents cost no commit")
 }
 
 func TestAdmissionReadOnlyPageWorkersOnT3(t *testing.T) {
-	sidecartest.RunAdmissionRow(t, "read-only page Workers", admissionT3Tier(t))
+	admissionT3Row(t, "read-only page Workers")
 }
 
 func TestAdmissionCompromiseCascadeOnT3(t *testing.T) {
-	sidecartest.RunAdmissionRow(t, "the compromise cascade", admissionT3Tier(t))
+	admissionT3Row(t, "the compromise cascade")
 }
 
 func TestTheCascadeReadsEveryConfirmationOnT3(t *testing.T) {
-	sidecartest.RunAdmissionRow(t, "the cascade reads every confirmation", admissionT3Tier(t))
+	admissionT3Row(t, "the cascade reads every confirmation")
 }
 
 func TestAdmissionAuthKeysOnT3(t *testing.T) {
-	sidecartest.RunAdmissionRow(t, "auth keys", admissionT3Tier(t))
+	admissionT3Row(t, "auth keys")
 }
 
 func TestAdmissionGeneratedLogsOnT3(t *testing.T) {
-	sidecartest.RunAdmissionRow(t, "generated logs", admissionT3Tier(t))
+	admissionT3Row(t, "generated logs")
 }
