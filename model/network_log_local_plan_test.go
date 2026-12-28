@@ -99,6 +99,9 @@ func TestNetworkLogLocalFollowsThePlan(t *testing.T) {
 		// a log that waits for its hand-back is the device's where the plan stores there, and api's, taking no entry, where
 		// the plan hosts it
 		inGraces, waits := map[string]bool{"Pro whose own store took its log over": true}, map[string]bool{"a compute plan whose log is still to come back": true}
+		// a Team never counts as one that keeps its own storage: its roles and seats are judged by a log our servers hold,
+		// so no gate confirms the marker while its log is still with its devices, and api takes no entry of it either
+		judgedHere := map[string]bool{"Pro, then a Team, before the first migration": true}
 		for _, c := range []struct {
 			name  string
 			setUp func(networkId server.Id)
@@ -177,18 +180,19 @@ func TestNetworkLogLocalFollowsThePlan(t *testing.T) {
 				t.Errorf("%s: api's log takes an entry with %v", c.name, refusal)
 			}
 			// a gate that holds Postgres, and one that reads api's limits, confirm api's marker for the same networks
-			if confirmed, err := AclGateCommunityTier(ctx, networkId); err != nil || confirmed != c.local {
+			own := c.local && !judgedHere[c.name]
+			if confirmed, err := AclGateCommunityTier(ctx, networkId); err != nil || confirmed != own {
 				t.Errorf("%s: a gate with Postgres confirms the marker %t, %v", c.name, confirmed, err)
 			}
 			limits := NetworkQuotaLimits(ctx, networkId)
-			if confirmed, err := AclGateCommunityTierOfQuota(ctx, &testNetworkLogLocalQuota{limits: limits}, networkId); err != nil || confirmed != c.local {
+			if confirmed, err := AclGateCommunityTierOfQuota(ctx, &testNetworkLogLocalQuota{limits: limits}, networkId); err != nil || confirmed != own {
 				t.Errorf("%s: a gate with api's limits confirms the marker %t, %v", c.name, confirmed, err)
 			}
 			server.Db(ctx, func(conn server.PgConn) {
-				if community := networkKeepsOwnStorageWithQuery(ctx, conn, networkId); community != c.local {
+				if community := networkKeepsOwnStorageWithQuery(ctx, conn, networkId); community != own {
 					t.Errorf("%s: its published names come from its live registrations %t", c.name, community)
 				}
-				if _, community := dnsZoneVerificationWithQuery(ctx, conn, networkId, now); community != c.local {
+				if _, community := dnsZoneVerificationWithQuery(ctx, conn, networkId, now); community != own {
 					t.Errorf("%s: its zone follows its verification %t", c.name, community)
 				}
 			})
