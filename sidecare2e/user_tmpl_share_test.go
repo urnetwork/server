@@ -301,13 +301,14 @@ func tmpl18Export(t testing.TB, dana *tmplWorld, program *sidecar.Program, relea
 	}
 }
 
-// Shares program from Dana's app, with the approval of kind 28 on her phone.
+// Shares program from Dana's app with any URnetwork account, Sam's of another network among them, with the approval of
+// kind 28 on her phone.
 func tmpl18Share(ctx context.Context, t testing.TB, dana *tmplWorld, shares *programShareWorld, program *sidecar.Program) *sidecar.ProgramShareReview {
 	t.Helper()
-	return tmpl18ShareWith(ctx, t, dana, shares, program, "{}", program.Description)
+	return tmpl18ShareWith(ctx, t, dana, shares, program, `{"audience":"anyone"}`, program.Description)
 }
 
-// tmpl18Share with the Share page's options, whose sheet says description.
+// tmpl18Share with the Share page's options, which pick any URnetwork account, and whose sheet says description.
 func tmpl18ShareWith(ctx context.Context, t testing.TB, dana *tmplWorld, shares *programShareWorld, program *sidecar.Program, options string, description string) *sidecar.ProgramShareReview {
 	t.Helper()
 	programs := dana.laptop.app.Programs()
@@ -315,7 +316,8 @@ func tmpl18ShareWith(ctx context.Context, t testing.TB, dana *tmplWorld, shares 
 	review := userReviewJson[sidecar.ProgramShareReview](t, raw, err)
 	dana.shows(tmplLaptop, "the share sheet", raw, review.ShareId)
 	host, path, ok := strings.Cut(strings.TrimPrefix(review.Link, "https://"), "/")
-	if !ok || !strings.HasPrefix(review.Link, "https://programs-") || path != review.ShareId || review.Description != description || review.History {
+	if !ok || !strings.HasPrefix(review.Link, "https://programs-") || path != review.ShareId || review.Description != description ||
+		review.Audience != sidecar.ProgramShareAudienceNameAnyone || review.History {
 		t.Fatalf("the share sheet: %+v", review)
 	}
 	raw, err = programs.Share(review.ReviewId)

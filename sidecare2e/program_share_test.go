@@ -343,13 +343,13 @@ func (self *programShareWorld) share(ctx context.Context, t testing.TB) (*sideca
 	if err != nil {
 		t.Fatal(err)
 	}
-	review, err := shares.Review(ctx, &sidecar.ProgramShareArgs{ProgramId: program.Id}, true)
+	review, err := shares.Review(ctx, &sidecar.ProgramShareArgs{ProgramId: program.Id, Audience: sidecar.ProgramShareAudienceNameAnyone}, true)
 	if err != nil {
 		t.Fatalf("review the share: %v", err)
 	}
 	link, err := url.Parse(review.Link)
 	if err != nil || link.Scheme != "https" || !strings.HasPrefix(link.Host, "programs-") || !strings.HasSuffix(link.Host, "."+userStoreLabelRoot) ||
-		link.Path != "/"+review.ShareId || review.Audience != "anyone" || review.History || len(review.Agents) != len(program.Agents) {
+		link.Path != "/"+review.ShareId || review.Audience != sidecar.ProgramShareAudienceNameAnyone || review.History || len(review.Agents) != len(program.Agents) {
 		t.Fatalf("the share sheet: %+v", review)
 	}
 	pending, err := shares.Share(ctx, review.ReviewId, true)
