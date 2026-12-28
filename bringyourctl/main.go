@@ -1891,7 +1891,7 @@ func statsExport(opts docopt.Opts) {
 }
 
 // statsExportSamples packs the last N days of anonymized FindProviders2 sample
-// segments from minio into a self-describing tarball (SIM-LATENCY.md goal 10).
+// segments from minio into a self-describing tarball.
 func statsExportSamples(opts docopt.Opts) {
 	ctx := context.Background()
 

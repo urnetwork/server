@@ -216,13 +216,6 @@ type TransferPair struct {
 	B server.Id
 }
 
-func NewTransferPair(sourceId server.Id, destinationId server.Id) TransferPair {
-	return TransferPair{
-		A: sourceId,
-		B: destinationId,
-	}
-}
-
 func NewUnorderedTransferPair(a server.Id, b server.Id) TransferPair {
 	// store in ascending order
 	if a.Less(b) {

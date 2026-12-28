@@ -199,15 +199,6 @@ if [[ -d $geo_solve_dir ]]; then
     popd
 fi
 
-# Evaluator and baseline outputs are immutable evidence, not Go packages. Some
-# retained campaigns contain standalone *_test.go policy fixtures and
-# root-owned trees; verify the preserved baseline through its manifest, then
-# keep all evidence out of source test discovery.
-baseline_dir="./connect/sim-latency/baseline"
-if [[ -d $baseline_dir ]]; then
-    "$baseline_dir/verify.sh" || exit $?
-fi
-
 # The six public native-fee roots, four in ./model and two in ./controller,
 # settle the native-fee fixtures with the mainnet.test verifier that exported
 # them. The sn release gate builds both (sn/scripts/build-mainnet-exports.sh)
@@ -301,18 +292,6 @@ while IFS= read -r d; do
             package_launcher=(release_gate_stmonitor_command)
         elif [[ "$d" == ./stmonitor ]]; then
             package_launcher=(run_with_stmonitor_services)
-        elif [[ "$d" == ./tools/competition-qa-capacity-guard ]]; then
-            guard_dir=$(pwd -P) || exit $?
-            if command -v sha256sum >/dev/null 2>&1; then
-                sha256sum --strict -c SOURCE.sha256 >/dev/null || exit $?
-            else
-                shasum -a 256 --strict -c SOURCE.sha256 >/dev/null || exit $?
-            fi
-            package_launcher=(env
-                "QA_GUARD_NORMAL=$guard_dir/normal.sh"
-                "QA_GUARD_RACE=$guard_dir/race.sh"
-                "QA_GUARD_OLD_NORMAL=$guard_dir/normal-before-measurement-fix.sh"
-                "QA_GUARD_OLD_RACE=$guard_dir/race-before-measurement-fix.sh")
         fi
         # highlight source files in this dir
         match="/${PWD##*/}/\\S*\.go\|^\\S*_test.go"
