@@ -303,7 +303,8 @@ func TestSsoAssertionIsGoodForOneRequest(t *testing.T) {
 }
 
 // The address answers the public keys to anybody, says nothing else, and one
-// thing for every address without them. It takes so many reads and no more.
+// thing for every address without them. It takes so many reads from one address and
+// no more, which counts a /29 as one.
 func TestATeamsPublicKeysAddress(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		self := newTestKeySsoTeam(t, "team.example")
@@ -320,7 +321,7 @@ func TestATeamsPublicKeysAddress(t *testing.T) {
 			api.ServeHTTP(w, r)
 			return w
 		}
-		found := read(self.teamId.String(), "203.0.113.50:1")
+		found := read(self.teamId.String(), "203.0.113.8:1")
 		connect.AssertEqual(t, found.Code, http.StatusOK)
 		connect.AssertEqual(t, found.Header().Get("Cache-Control"), "public, max-age=3600")
 		connect.AssertEqual(t, found.Header().Get("Content-Type"), "application/json")
@@ -332,7 +333,7 @@ func TestATeamsPublicKeysAddress(t *testing.T) {
 		personalNetworkId := server.NewId()
 		model.Testing_CreateNetwork(self.ctx, personalNetworkId, "personal-"+personalNetworkId.String(), server.NewId())
 		for _, networkId := range []string{personalNetworkId.String(), server.NewId().String(), "x", self.idpId.String()} {
-			none := read(networkId, "203.0.113.51:1")
+			none := read(networkId, "203.0.113.16:1")
 			if none.Code != http.StatusNotFound || none.Body.String() != "No keys.\n" || none.Header().Get("Cache-Control") != "no-store" {
 				t.Errorf("%s answers %d %q %v", networkId, none.Code, none.Body.String(), none.Header())
 			}
@@ -344,15 +345,15 @@ func TestATeamsPublicKeysAddress(t *testing.T) {
 			if settings.AddressLimit <= i {
 				want = http.StatusTooManyRequests
 			}
-			if limited := read(self.teamId.String(), "203.0.113.52:1"); limited.Code != want {
+			if limited := read(self.teamId.String(), "203.0.113.24:1"); limited.Code != want {
 				t.Fatalf("read %d answers %d, want %d", i+1, limited.Code, want)
 			}
 		}
-		connect.AssertEqual(t, read(self.teamId.String(), "203.0.113.53:1").Code, http.StatusOK)
+		connect.AssertEqual(t, read(self.teamId.String(), "203.0.113.32:1").Code, http.StatusOK)
 
 		if removed, _ := model.RemoveNetwork(self.ctx, self.teamId, nil); !removed {
 			t.Fatal("the team was not removed")
 		}
-		connect.AssertEqual(t, read(self.teamId.String(), "203.0.113.54:1").Code, http.StatusNotFound)
+		connect.AssertEqual(t, read(self.teamId.String(), "203.0.113.40:1").Code, http.StatusNotFound)
 	})
 }

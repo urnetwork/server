@@ -22,9 +22,10 @@ func TestNetworkNameFormCountsASideAlone(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		limit := &networkNameFormLimit{target: "synthetic", limit: 1, lookback: time.Hour}
+		// each in a /29 of their own, which counts as one address
 		stranger := func(i int) *session.ClientSession {
 			clientSession := session.Testing_CreateClientSession(ctx, nil)
-			clientSession.ClientAddress = fmt.Sprintf("198.51.100.%d:4000", i)
+			clientSession.ClientAddress = fmt.Sprintf("198.18.%d.%d:4000", i/32, i%32*8+1)
 			return clientSession
 		}
 		for i := 1; i <= 100; i += 1 {
