@@ -3,7 +3,7 @@
 // to the socket UR_E2E_MODEL_SOCKET names, which answers with the script's events. The daemon, its bridge, Harness,
 // router, tools and record are the release's own.
 
-package main
+package cli
 
 import (
 	"bufio"

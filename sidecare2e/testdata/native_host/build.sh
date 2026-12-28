@@ -16,4 +16,4 @@ sidecar=$(cd -- "$2" && pwd -P)
 hosts=$(cd -- "$(dirname -- "$3")" && pwd -P)/$(basename -- "$3")
 shift 3
 printf '{"Replace": {"%s/cli/native_host_ids.json": "%s/ids.json", "%s/api_hosts_v1.json": "%s"}}\n' "$sidecar" "$recipe" "$sidecar" "$hosts" > "$output/overlay.json"
-GOOS=linux GOARCH="${GOARCH:-arm64}" CGO_ENABLED=0 "$@" build -ldflags "-s -w" -overlay "$output/overlay.json" -o "$output/ur" .
+GOOS=linux GOARCH="${GOARCH:-arm64}" CGO_ENABLED=0 "$@" build -ldflags "-s -w" -overlay "$output/overlay.json" -o "$output/ur" ./ur
