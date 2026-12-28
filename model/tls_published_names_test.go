@@ -29,8 +29,8 @@ func tlsPublishedNamesTestNetwork(ctx context.Context) server.Id {
 			networkId,
 			make([]byte, 32),
 		))
+		holdNetworkLogInTx(ctx, tx, networkId, server.NowUtc())
 	})
-	testDnsLogHere(ctx, networkId)
 	return networkId
 }
 
