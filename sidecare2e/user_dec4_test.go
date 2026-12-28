@@ -189,37 +189,6 @@ func readUserDecInboxSettings(t testing.TB, app *sdk.Sidecar, address string) *s
 	return nil
 }
 
-// Puts the approval gate on a phone as ur daemon does on a computer, until the answer is called. No app installs one,
-// and a phone without one refuses every outward action (I-8) but those with a gate of their own call (QD-2025): a send,
-// a personal address and an Unsubscribe. A report of spam has none.
-func gateUserDecPhone(ctx context.Context, t testing.TB, core *sidecar.Sidecar) (*sidecar.ApprovalGate, func()) {
-	t.Helper()
-	follower := core.ConfigFollower()
-	if follower == nil || follower.Client() == nil || follower.AclEngine() == nil {
-		t.Fatal("the phone follows no configuration to gate its actions by")
-	}
-	client := follower.Client()
-	gate, remove, err := core.InstallApprovalGateIfAbsent(&sidecar.ApprovalGateSources{
-		Grants: follower.AclEngine(),
-		States: func() (sidecar.ApprovalStates, error) { return follower.ApprovalStates(client) },
-	})
-	if err != nil || gate == nil {
-		t.Fatalf("install the phone's approval gate: %v", err)
-	}
-	if _, err := gate.Reconcile(ctx); err != nil {
-		remove()
-		t.Fatalf("reconcile the phone's approval gate: %v", err)
-	}
-	runCtx, cancel := context.WithCancel(ctx)
-	var running sync.WaitGroup
-	running.Go(func() { gate.Inbox().Run(runCtx) })
-	return gate, func() {
-		cancel()
-		running.Wait()
-		remove()
-	}
-}
-
 // An Unsubscribe its person taps in the app, whose approval sends it (SidecarMail.UnsubscribeOnApproval).
 type userDecUnsubscribe struct {
 	approvals chan string
@@ -503,13 +472,16 @@ func TestE2eUserDec4(t *testing.T) {
 		if pending := phone.app.GetApprovals().GetPending(); pending != nil && pending.Len() != 0 {
 			t.Errorf("a refused Unsubscribe left %d requests for Ana", pending.Len())
 		}
-		// the phone has no gate for anything else: the call that would come back for its approval is refused
+		// the call that comes back for its approval asks her too, and sends nothing once she declined
 		answer, err = phone.app.GetMail().Inbox().Unsubscribe(latestNews.Id)
-		if refused := readUserDecInbox(t, "an Unsubscribe that waits for nobody", answer, err); refused.Ok || refused.Code == "" {
-			t.Errorf("an Unsubscribe that waits for nobody answered %s", answer)
+		asked := readUserDecInbox(t, "an Unsubscribe that waits for nobody", answer, err)
+		if !asked.Ok || asked.Unsubscribe == nil || asked.Unsubscribe.State != "pending" || asked.Unsubscribe.ApprovalId == "" {
+			t.Fatalf("an Unsubscribe that waits for nobody answered %s", answer)
 		}
-		if pending := phone.app.GetApprovals().GetPending(); pending != nil && pending.Len() != 0 {
-			t.Errorf("an Unsubscribe that waits for nobody left %d requests for Ana", pending.Len())
+		if declined := ana.decline(ctx, t, "phone", phone.app, &casePersonCard{
+			Kind: sdk.SidecarApprovalKindRequest, Action: "mail_unsubscribe", Reads: []string{listHost + "/news/latest"},
+		}); declined.ApprovalId.String() != asked.Unsubscribe.ApprovalId {
+			t.Errorf("Ana declined %s, not the request %s of the Unsubscribe", declined.ApprovalId, asked.Unsubscribe.ApprovalId)
 		}
 		tapped := tapUserDecUnsubscribe(ctx, phone.app, latestNews.Id)
 		approvalId := tapped.request(ctx, t, "the signed list's Unsubscribe")
@@ -925,8 +897,7 @@ func TestE2eUserDec4ProviderReport(t *testing.T) {
 		userVariantCleanup(t, func() { phone.close(t) })
 		userFindAdmitPhone(ctx, t, ana.Owner(), phone.app)
 		awaitUserMailShopSdkMail(t, ctx, phone.app.Core())
-		gate, ungate := gateUserDecPhone(ctx, t, phone.app.Core())
-		userVariantCleanup(t, ungate)
+		gate := awaitAppGate(ctx, t, "Ana's phone", phone.app.Core())
 		(&userHumanWorld{phone: phone, owner: ana.Owner(), person: face}).registerPresence(ctx, t)
 		person := newCasePerson(closing, "ana", nil)
 		inbox := phone.app.GetMail().Inbox()

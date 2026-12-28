@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -55,7 +54,7 @@ func TestE2eUserScope10Island(t *testing.T) {
 		defer cancel()
 		dana := openScope10App(ctx, t, home, scope10DanaHost, engine)
 		home.AllowPhoneApprovals(ctx, t)
-		dana.host(ctx, t)
+		awaitAppGate(ctx, t, scope10DanaHost, dana.terminal.core)
 		// api hands its mail to the mailbox made last, so Cleo's waits until Dana has signed up
 		away := &userVariantWorld{World: home.World, Space: home.Space, Settings: DefaultUserVariantSettings(userVariantIsland), Ingress: home.Ingress,
 			Now: home.Now, binary: home.binary, mailbox: newUserStart1SignupMailbox(t)}
@@ -175,35 +174,6 @@ func openScope10App(ctx context.Context, t testing.TB, world *userVariantWorld, 
 	}))
 	t.Cleanup(listener.Close)
 	return &scope10Desk{name: name, terminal: terminal, writer: writer, vault: vaultId, engine: engine}
-}
-
-// Gives the island host its approval gate, as `ur daemon` does on a computer. A phone's app has none but for its own mail
-// (QD-2025), so only a computer shares a program.
-func (self *scope10Desk) host(ctx context.Context, t testing.TB) {
-	t.Helper()
-	core := self.terminal.core
-	follower := core.ConfigFollower()
-	engine, client := follower.StandingPolicy()
-	if engine == nil {
-		t.Fatalf("%s follows no configuration to gate its actions by", self.name)
-	}
-	gate, remove, err := core.InstallApprovalGateIfAbsent(&sidecar.ApprovalGateSources{Grants: engine, States: func() (sidecar.ApprovalStates, error) {
-		return follower.ApprovalStates(client)
-	}})
-	if err != nil || gate == nil {
-		t.Fatalf("install the approval gate of %s: %v", self.name, err)
-	}
-	runCtx, cancel := context.WithCancel(ctx)
-	var running sync.WaitGroup
-	t.Cleanup(func() {
-		cancel()
-		running.Wait()
-		remove()
-	})
-	if _, err := gate.Reconcile(ctx); err != nil {
-		t.Fatalf("reconcile the approval gate of %s: %v", self.name, err)
-	}
-	running.Go(func() { gate.Inbox().Run(runCtx) })
 }
 
 // Dana prompts a new agent in her app, which answers without a helper: one program at once, and her star a
