@@ -24,6 +24,7 @@ HOME-8	TestE2eUserHome8	P1	-	hosted-to-store	-
 HOME-9	TestE2eUserHome9	P1	-	island,store	-
 HOME-10	TestE2eUserHome10	P1	-	store,island	-
 HOME-11	TestE2eUserHome11	P2	-	island	-
+HOME-13	TestE2eUserHome13	P1	-	store	-
 TEAM-1	TestE2eUserTeam1	P0	-	hosted	-
 TEAM-2	TestE2eUserTeam2	P1	-	hosted	Okta or Entra test tenants
 TEAM-3	TestE2eUserTeam3	P1	-	hosted	-

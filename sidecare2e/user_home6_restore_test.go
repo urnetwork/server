@@ -18,6 +18,83 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
+// Reads the export on disk in on a new laptop, whose app signs in with nothing of the network but an island of its own. Nothing
+// of it opens until the 12 words are typed and 72 h have passed on the store's own log. Answers the laptop, whose store in use
+// is held by then, the one that was exported, and what closes its app and opens it again.
+func restoreUserHome6(ctx context.Context, t testing.TB, world *userVariantWorld, run *userVariantRun, clock *caseWorldClock, notes *home3Store, held sidecar.StorageStoreRef, disk string, words []byte) (laptop *userSdkPhone, reopen func()) {
+	t.Helper()
+	capture := world.World.T3().Net().Capture()
+	laptop = world.NewPhone(ctx, t)
+	enrollUserSdkPhone(ctx, t, laptop)
+	world.startIsland(ctx, t, laptop)
+	inUse := func() sidecar.StorageStoreRef {
+		_, inUse := laptop.app.Core().StorageStoreRefs()
+		return inUse
+	}
+	expect := func(when string, waits string) {
+		t.Helper()
+		if status := laptop.app.Core().StorageStatus(); status.Restored != waits || bytes.Equal(inUse().GenesisSha256, held.GenesisSha256) {
+			t.Fatalf("%s the restored store waits for %q, not %q, the store in use %+v", when, status.Restored, waits, inUse())
+		}
+	}
+	if result := userDecAnswer(ctx, t, "import the export", func(callback sdk.SidecarResultCallback) { laptop.app.Storage().Import(disk, callback) }); !result.Ok ||
+		result.Value != sidecar.StorageRestoredWords {
+		t.Fatalf("the import: %+v", result)
+	}
+	expect("once imported", sidecar.StorageRestoredWords)
+	if notes.open(ctx, t, laptop.app, "note.txt").Ok {
+		t.Fatal("the new laptop reads the notes before any word was typed")
+	}
+
+	// the 12 words, and their 72 h
+	filed := clock.Now()
+	pending := submitUserStart5RecoveryInput(ctx, t, capture, laptop.app, words)
+	deadline := time.UnixMilli(pending.ActivatesAfterMillis)
+	if pending.Phase != sdk.SidecarRecoveryPhasePending || pending.Ok || pending.Code != "" || deadline.Before(filed.Add(72*time.Hour-time.Minute)) ||
+		deadline.After(clock.Now().Add(72*time.Hour+time.Minute)) {
+		t.Fatalf("the words started no 72 h window: %+v, filed %v", pending, filed)
+	}
+	expect("inside the window", sidecar.StorageRestoredWindow)
+	// the restored store's timers run on real time, so what the window leaves due runs as the app next opens
+	reopen = func() {
+		t.Helper()
+		if err := laptop.app.CloseAndWait(ctx); err != nil {
+			t.Fatalf("close the app: %v", err)
+		}
+		laptop.app = world.Settings.OpenApp(t, laptop)
+		s12SdkResult(ctx, t, "unlock the new laptop", func(callback sdk.SidecarResultCallback) { laptop.app.Unlock("", callback) })
+		awaitUserSdkState(ctx, t, laptop.app, sidecar.SidecarStateOnline, "")
+	}
+	if run.Chaos {
+		reopen()
+		run.AddFaults(1)
+		expect("opened again inside the window", sidecar.StorageRestoredWindow)
+	}
+	clock.advanceTo(deadline.Add(time.Minute))
+	reopen()
+	stepped, end := context.WithTimeout(ctx, featRestoreStep)
+	defer end()
+	if err := s5Wait(stepped, func() error {
+		laptop.app.Core().RefreshStoreJoin()
+		if !bytes.Equal(inUse().GenesisSha256, held.GenesisSha256) {
+			return fmt.Errorf("the store in use is another: %+v, the join %+v", laptop.app.Core().StorageStatus(), laptop.app.Core().StoreJoinStatus())
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the words did not bring the NAS's store into use: %v", err)
+	}
+	if err := s5Wait(stepped, func() error {
+		ended := submitUserStart5RecoveryInput(stepped, t, capture, laptop.app, words)
+		if ended.Phase != sdk.SidecarRecoveryPhaseAnchored || !ended.Ok {
+			return fmt.Errorf("it stands at %q (%s)", ended.Phase, ended.Code)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the recovery did not end in the restored store: %v", err)
+	}
+	return laptop, reopen
+}
+
 // HOME-6's second step. Sam's NAS holds the network's store and exports it to a disk at its terminal. Then the NAS and
 // his phone are gone, disks and all. A new laptop signs in with nothing of the network but an island of its own. The
 // app there reads the disk in, and nothing of it opens until the 12 words are typed and 72 h have passed on the store's
@@ -74,76 +151,9 @@ func TestE2eUserHome6Restore(t *testing.T) {
 		}
 
 		// 3. The new laptop, an app with an island of its own, reads the disk in.
-		laptop := world.NewPhone(ctx, t)
-		enrollUserSdkPhone(ctx, t, laptop)
-		world.startIsland(ctx, t, laptop)
-		inUse := func() sidecar.StorageStoreRef {
-			_, inUse := laptop.app.Core().StorageStoreRefs()
-			return inUse
-		}
-		expect := func(when string, waits string) {
-			t.Helper()
-			if status := laptop.app.Core().StorageStatus(); status.Restored != waits || bytes.Equal(inUse().GenesisSha256, held.GenesisSha256) {
-				t.Fatalf("%s the restored store waits for %q, not %q, the store in use %+v", when, status.Restored, waits, inUse())
-			}
-		}
-		if result := userDecAnswer(ctx, t, "import the export", func(callback sdk.SidecarResultCallback) { laptop.app.Storage().Import(disk, callback) }); !result.Ok ||
-			result.Value != sidecar.StorageRestoredWords {
-			t.Fatalf("the import: %+v", result)
-		}
-		expect("once imported", sidecar.StorageRestoredWords)
-		if notes.open(ctx, t, laptop.app, "note.txt").Ok {
-			t.Fatal("the new laptop reads the notes before any word was typed")
-		}
+		laptop, reopen := restoreUserHome6(ctx, t, world, run, clock, notes, held, disk, words)
 
-		// 4. The 12 words, and their 72 h.
-		filed := clock.Now()
-		pending := submitUserStart5RecoveryInput(ctx, t, capture, laptop.app, words)
-		deadline := time.UnixMilli(pending.ActivatesAfterMillis)
-		if pending.Phase != sdk.SidecarRecoveryPhasePending || pending.Ok || pending.Code != "" || deadline.Before(filed.Add(72*time.Hour-time.Minute)) ||
-			deadline.After(clock.Now().Add(72*time.Hour+time.Minute)) {
-			t.Fatalf("the words started no 72 h window: %+v, filed %v", pending, filed)
-		}
-		expect("inside the window", sidecar.StorageRestoredWindow)
-		// the restored store's timers run on real time, so what the window leaves due runs as the app next opens
-		reopen := func() {
-			t.Helper()
-			if err := laptop.app.CloseAndWait(ctx); err != nil {
-				t.Fatalf("close the app: %v", err)
-			}
-			laptop.app = settings.OpenApp(t, laptop)
-			s12SdkResult(ctx, t, "unlock the new laptop", func(callback sdk.SidecarResultCallback) { laptop.app.Unlock("", callback) })
-			awaitUserSdkState(ctx, t, laptop.app, sidecar.SidecarStateOnline, "")
-		}
-		if run.Chaos {
-			reopen()
-			run.AddFaults(1)
-			expect("opened again inside the window", sidecar.StorageRestoredWindow)
-		}
-		clock.advanceTo(deadline.Add(time.Minute))
-		reopen()
-		stepped, end := context.WithTimeout(ctx, featRestoreStep)
-		defer end()
-		if err := s5Wait(stepped, func() error {
-			laptop.app.Core().RefreshStoreJoin()
-			if !bytes.Equal(inUse().GenesisSha256, held.GenesisSha256) {
-				return fmt.Errorf("the store in use is another: %+v, the join %+v", laptop.app.Core().StorageStatus(), laptop.app.Core().StoreJoinStatus())
-			}
-			return nil
-		}); err != nil {
-			t.Fatalf("the words did not bring the NAS's store into use: %v", err)
-		}
-		if err := s5Wait(stepped, func() error {
-			ended := submitUserStart5RecoveryInput(stepped, t, capture, laptop.app, words)
-			if ended.Phase != sdk.SidecarRecoveryPhaseAnchored || !ended.Ok {
-				return fmt.Errorf("it stands at %q (%s)", ended.Phase, ended.Code)
-			}
-			return nil
-		}); err != nil {
-			t.Fatalf("the recovery did not end in the restored store: %v", err)
-		}
-
-		// 5. Everything exported is back, on the laptop's own disk, and he goes on there.
+		// 4. Everything exported is back, on the laptop's own disk, and he goes on there.
 		back := func(want ...string) {
 			t.Helper()
 			notes.awaitOpen(ctx, t, laptop.app, "note.txt", want[len(want)-1])
