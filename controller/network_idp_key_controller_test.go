@@ -233,6 +233,10 @@ func TestSsoSignsInWithATeamsKeyThroughItsRotation(t *testing.T) {
 			if !self.signsIn(t) {
 				t.Fatal("no sign-in once the past key went")
 			}
+			// a domain is one team's at a time, and the next provider's team holds the same
+			server.Tx(self.ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(self.ctx, `DELETE FROM network_domain WHERE network_id = $1`, self.teamId))
+			})
 		}
 	})
 }
