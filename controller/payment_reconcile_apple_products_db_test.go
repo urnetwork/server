@@ -42,6 +42,8 @@ func TestTeamStoreAppleLostNoticesAreReconciled(t *testing.T) {
 				&PaymentReconcileRunOptions{Stores: []string{model.SubscriptionMarketApple}, DryRun: dryRun})
 			connect.AssertEqual(t, err, nil)
 			connect.AssertEqual(t, []int{result.Errors, result.Credited, result.Ended}, []int{0, credited, ended})
+			// the hourly run ends a month at the time it ran, by the server's clock
+			self.now = server.NowUtc()
 			connect.AssertEqual(t, self.paid(ctx), seats)
 			return result
 		}

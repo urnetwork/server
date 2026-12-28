@@ -91,7 +91,7 @@ func networkSsoLinkingUser(clientSession *session.ClientSession) (*server.Id, er
 		clientSession.ApiKeyAuthenticated || clientSession.UnsignedIdentity {
 		return nil, nil
 	}
-	viaIdp, err := byJwt.AuthenticatedWithTeamIdp(clientSession.Ctx)
+	viaIdp, err := byJwt.GivenByTeamIdp(clientSession.Ctx)
 	if err != nil || viaIdp {
 		return nil, err
 	}

@@ -565,15 +565,21 @@ func edgeMemberSignIn(ctx context.Context, networkId server.Id, user *Authorizin
 // and a sign-in that a Team's IdP gave serves the origins of that Team alone,
 // since an IdP answers for its people nowhere else (session/team_sign_in.go).
 func refuseEdgeTeamSignIn(ctx context.Context, networkId server.Id, user *AuthorizingUser, signIn *model.NetworkSignIn) error {
-	viaIdp, err := user.edgeCredential.AuthenticatedWithTeamIdp(ctx)
-	if err != nil {
-		return err
+	if user.NetworkId != networkId {
+		if given, err := user.edgeCredential.GivenByTeamIdp(ctx); err != nil {
+			return err
+		} else if given {
+			return ErrEdgeVisitorRefused
+		}
 	}
-	if viaIdp && user.NetworkId != networkId {
-		return ErrEdgeVisitorRefused
-	}
-	if signIn.SsoRequired && !(viaIdp && user.NetworkId == signIn.NetworkId) {
-		return ErrEdgeVisitorRefused
+	if signIn.SsoRequired {
+		viaIdp, err := user.edgeCredential.AuthenticatedWithTeamIdp(ctx)
+		if err != nil {
+			return err
+		}
+		if !viaIdp || user.NetworkId != signIn.NetworkId {
+			return ErrEdgeVisitorRefused
+		}
 	}
 	return nil
 }
