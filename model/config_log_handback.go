@@ -294,7 +294,8 @@ func claimConfigLogHandback(ctx context.Context, networkId server.Id, id server.
 	server.HandleError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
 			claimed, adopted = false, nil
-			if networkKeepsOwnStorageWithQuery(ctx, tx, networkId) {
+			// by the plan: the network keeps its own storage until this very log is here
+			if networkPlanLeavesLogAtHomeWithQuery(ctx, tx, networkId) {
 				return
 			}
 			var version *int64
@@ -324,7 +325,7 @@ func finishConfigLogHandback(ctx context.Context, networkId server.Id, id server
 	server.HandleError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
 			finished = false
-			if networkKeepsOwnStorageWithQuery(ctx, tx, networkId) {
+			if networkPlanLeavesLogAtHomeWithQuery(ctx, tx, networkId) {
 				return
 			}
 			var exists bool
@@ -349,6 +350,8 @@ func finishConfigLogHandback(ctx context.Context, networkId server.Id, id server
 			`, networkId, id, request, int64(pin.GetVersion()), pin.GetChain()))
 			finished = tag.RowsAffected() == 1
 		}, server.TxReadCommitted)
+		// again now that it committed: the device that brought the log asks where its storage is at once
+		networkDowngradeGraceSnapshotLocal.forget(networkId)
 	}, func(err error) { returnErr = err })
 	return
 }

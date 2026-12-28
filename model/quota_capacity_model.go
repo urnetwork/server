@@ -77,11 +77,23 @@ func CheckCapacityInTx(ctx context.Context, tx server.PgTx, networkId server.Id,
 // and nothing where the network stores itself. StorageHosted beside it says so outright, from networkKeepsOwnStorageOf, the one rule api's
 // own answers follow, so a device need not work it out from the tier; a binary that does not link MG2 says neither.
 // StorageRule says by which rule where the plan and the store differ or the plan keeps no hosted storage: local_store,
-// also on a compute plan bought while the network's devices hold its log, until it is adopted here, or stays while our
-// servers still hold the log they had (network_log_hosted.go), so no screen asks for a move that cannot be made. A grace shows on Community or during Pro's migration (QD-1933), never on credits.
+// also on a compute plan bought while the network's devices hold its log, until it is adopted here; released on a plan
+// that keeps the storage here while the log that went home has not come back, which our servers take back at once; or stays
+// while our servers still hold the log they had (network_log_hosted.go), so no screen asks for a move that cannot be made. A grace shows on Community or during Pro's migration (QD-1933), never on credits.
 func NetworkQuotaLimits(ctx context.Context, networkId server.Id) *sidecar.QuotaLimits {
 	quotaLimits, _ := NetworkQuotaLimitsCounted(ctx, networkId)
 	return quotaLimits
+}
+
+// NetworkQuotaLimitsCounted as a device's request reads it. Where the log is away on a device it is read anew, past this
+// process's snapshot: the device that brought it back asks at once, and hears of it no later than it did.
+func NetworkDeviceQuotaLimits(ctx context.Context, networkId server.Id) (*sidecar.QuotaLimits, *time.Time) {
+	quotaLimits, storedByteTime := NetworkQuotaLimitsCounted(ctx, networkId)
+	if quotaLimits.StorageRule != sidecar.QuotaStorageRuleReleased {
+		return quotaLimits, storedByteTime
+	}
+	networkDowngradeGraceSnapshotLocal.forget(networkId)
+	return NetworkQuotaLimitsCounted(ctx, networkId)
 }
 
 // NetworkQuotaLimits, and when the hosted bytes beside them were counted (QD-1240; DESIGN-COMPUTE 24.10): the read of
@@ -111,7 +123,7 @@ func NetworkQuotaLimitsCounted(ctx context.Context, networkId server.Id) (*sidec
 	}
 	hosted := !networkKeepsOwnStorageOf(tier, hosting, storageRow)
 	quotaLimits.StorageHosted = &hosted
-	if !hosted && storageRow == nil && hosting != nil && hosting.logAtHome {
+	if !hosted && storageRow == nil && hosting != nil && (hosting.logAtHome || hosting.logReleased) {
 		// a compute plan's network whose devices still hold its log has no hosted quota either
 		quotaLimits.Limits[quotaStorageLimitKey] = 0
 	}
@@ -119,6 +131,8 @@ func NetworkQuotaLimitsCounted(ctx context.Context, networkId server.Id) (*sidec
 		quotaLimits.StorageIncluded = networkStorageIncludedLimit(tier, hosting, quotaLimits.Limits[quotaStorageLimitKey])
 	}
 	switch {
+	case !hosted && hosting != nil && hosting.logReleased && !networkPlanKeepsOwnStorageOf(tier, hosting, storageRow):
+		quotaLimits.StorageRule = sidecar.QuotaStorageRuleReleased
 	case !hosted:
 		quotaLimits.StorageRule = sidecar.QuotaStorageRuleLocalStore
 	case networkPlanKeepsOwnStorageOf(tier, hosting, storageRow):
