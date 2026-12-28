@@ -245,8 +245,9 @@ func (self *dueStack) openDesk(ctx context.Context, t testing.TB, executable str
 	if err := desk.daemon.AddSidecar(core.Identity().NetworkId, core); err != nil {
 		t.Fatal(err)
 	}
-	methods := append(desk.daemon.HarnessMethods(), sidecar.ProgramDaemonMethods(desk.daemon)...)
-	for _, method := range append(methods, sidecar.ProgramScheduleDaemonMethods(desk.daemon)...) {
+	for _, method := range slices.Concat(desk.daemon.HarnessMethods(), sidecar.ProgramDaemonMethods(desk.daemon), sidecar.ProgramScheduleDaemonMethods(desk.daemon),
+		// ur threads and a bare ur count what waits for the person's yes, and say so where they can't
+		sidecar.DaemonApprovalsAppMethods()) {
 		if err := desk.daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}
