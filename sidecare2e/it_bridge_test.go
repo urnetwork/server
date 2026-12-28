@@ -734,15 +734,16 @@ func (self *ItBridgeWorld) checkLiveness(t testing.TB) {
 			if !reached {
 				attempts := []string{}
 				for _, attempt := range self.Attempts() {
-					if attempt.Expected == target && attempt.Granted && !attempt.Start.Before(incarnation.AdoptedAt) && attempt.Start.Before(end) {
+					// one still on its way as the withdrawal began may arrive after it, and is judged by its own outcome alone
+					if attempt.Expected == target && attempt.Granted && !attempt.Start.Before(incarnation.AdoptedAt) && attempt.End.Before(end) {
 						attempts = append(attempts, fmt.Sprintf("%s's %s in %s to %s, %s to %s: %s", attempt.Client.name, attempt.Protocol, attempt.Phase,
 							attempt.Address, itBridgeTime(attempt.Start), itBridgeTime(attempt.End), attempt.Err))
 					}
 				}
-				// a window no granted attempt fell in has nothing to judge: the churn's probe gives every incarnation it
+				// a window no granted attempt ran whole in has nothing to judge: the churn's probe gives every incarnation it
 				// joins its attempts, and the sweeps judge the ones joined before them
 				if len(attempts) == 0 {
-					t.Logf("%s's incarnation %d had no granted attempt in its stable window %s to %s",
+					t.Logf("%s's incarnation %d had no whole granted attempt in its stable window %s to %s",
 						target.name, incarnation.Number, incarnation.AdoptedAt.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano))
 					continue
 				}

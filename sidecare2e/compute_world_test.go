@@ -88,18 +88,22 @@ func (self *computeSellerClock) After(timeout time.Duration) <-chan time.Time {
 	return fired
 }
 
-// The API's Redis. The broker tells the time of its answers by the wall, and the API's time is the ledger's, which stands
-// behind the wall or, once the case moves it, ahead: the API reads each answer at the ledger's time, as two computers
+// The API's Redis. The broker dates its answers by a clock of its own, the wall's or one that the case moves, and the
+// API's time is the ledger's: the API reads each answer at the ledger's time, as old as it is in Redis, as two computers
 // whose clocks agree do.
 type computeSellerRedis struct {
 	operator.Redis
 	clock *sidecartest.FakeClock
 }
 
+// What is left of a key's time in Redis, in milliseconds.
+var computeSellerLeftScript = &operator.RedisScript{Name: "compute seller fixture's time left", Source: "return redis.call('PTTL', KEYS[1])"}
+
 func (self *computeSellerRedis) Get(ctx context.Context, key string) ([]byte, bool, error) {
 	value, found, err := self.Redis.Get(ctx, key)
 	_, kind, _ := strings.Cut(computeservice.ComputeSalesRedisKey(sidecar.Id{}), "}")
-	if err != nil || !found || !strings.HasSuffix(key, "}"+kind) {
+	// the brokers' mark that one of them answers at all ends as an answer's key does, and holds none
+	if err != nil || !found || !strings.HasSuffix(key, "}"+kind) || key == computeservice.ComputeSalesAnsweringRedisKey() {
 		return value, found, err
 	}
 	answer := struct {
@@ -111,7 +115,13 @@ func (self *computeSellerRedis) Get(ctx context.Context, key string) ([]byte, bo
 	if err := decoder.Decode(&answer); err != nil {
 		return nil, false, fmt.Errorf("the broker's answer on sales: %w", err)
 	}
-	ahead := self.clock.Now().UnixMilli() - sidecar.RealClock{}.Now().UnixMilli()
+	left, err := self.Redis.RunScript(ctx, computeSellerLeftScript, []string{key}, nil)
+	if err != nil || left.Integer <= 0 {
+		// it ended meanwhile
+		return nil, false, err
+	}
+	age := max(computeservice.DefaultComputeSalesSettings().ShowMaxAge.Milliseconds()-left.Integer, 0)
+	ahead := self.clock.Now().UnixMilli() - age - answer.AtMs
 	answer.AtMs += ahead
 	for service := range answer.UntilMs {
 		answer.UntilMs[service] += ahead
