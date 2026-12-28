@@ -190,12 +190,15 @@ func (self *userTeeWorld) requireTeepAttested(body *protocol.ModelCallBody, sinc
 		t.Fatalf("the recorded call: %v", body)
 	}
 	if attestation.GetScheme() != sidecar.ComputePolicySchemeChutesE2e || attestation.GetCpu() != sidecar.ComputePolicyCpuTdx ||
-		attestation.GetTcb() != sidecar.ComputePolicyTdxUpToDate || len(attestation.GetGpus()) != 0 || !bytes.Equal(attestation.GetKeySha256(), key[:]) ||
+		attestation.GetTcb() != sidecar.ComputePolicyTdxUpToDate || len(attestation.GetGpus()) != int(profile.GpuCount) || !bytes.Equal(attestation.GetKeySha256(), key[:]) ||
 		attestation.GetPolicyVersion() != self.policy.Version || attestation.GetProviderModelId() != modelIds[body.GetModel()] ||
 		attestation.GetVerifiedMillis() < since.UnixMilli() {
 		t.Fatalf("the recorded check: %v", attestation)
 	}
 	requireUserTeeAnonymousHolder(t, "the record", attestation, userTeeRegion)
+	if 0 < profile.GpuCount {
+		requireUserTeeGpuSaid(t, "the record", attestation)
+	}
 	if !slices.ContainsFunc(service.EvidenceReads(), func(read *computetest.FakeTeeEvidenceRead) bool {
 		digest, answered := read.BodySha256s[instance.Id()]
 		return answered && bytes.Equal(attestation.GetEvidenceSha256(), digest[:])
@@ -295,8 +298,8 @@ func (self *userTeeWorld) requireTeepJudged(machine *userTeepMachine, judged int
 
 // Her device's own reading of NVIDIA's verdicts, through her tunnel and under the policy she holds: it takes a sound
 // GPU's, and refuses one with confidential computing off, one in DevTools mode and one under another root, each for that.
-// Every machine with GPUs is refused under the one check gpu in any build, since no seller's quote covers its GPUs'
-// reports (QD-2142), so a refused call alone does not say that the fault was seen.
+// A machine is refused under the one check gpu whatever its GPUs lack, their floors and mode included (QD-2142), so a
+// refused call alone does not say that the fault was seen.
 func (self *userTeePerson) requireTeepGpusRead(ctx context.Context) {
 	world := self.world
 	t := world.t
