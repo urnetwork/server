@@ -1530,6 +1530,13 @@ func (self *enclaveSponsor) Quote(ctx context.Context, review sidecar.EnclaveLau
 	}, ctx.Err()
 }
 
+// The newest incarnation the broker holds, 0 for none, as the device's own source of the broker answers it: a start the
+// broker refused is made again under its number.
+func (self *enclaveSponsor) LatestIncarnation(ctx context.Context, enclaveId sidecar.Id) (uint64, error) {
+	view, err := self.view(ctx, enclaveId)
+	return view.GetIncarnation(), err
+}
+
 func (self *enclaveSponsor) RoomImage(ctx context.Context, review sidecar.EnclaveLaunchReview) (sidecar.EnclaveRoomImage, error) {
 	return self.world.image, ctx.Err()
 }
