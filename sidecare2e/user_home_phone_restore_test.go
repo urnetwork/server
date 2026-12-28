@@ -576,7 +576,8 @@ func runUserHome11Island(t *testing.T, run *userVariantRun) {
 				{deviceName: "phone", byteCount: len(first)}, {deviceName: "phone", byteCount: len(second)},
 			}}},
 			statements: []string{
-				"repo_create by phone", "recovery_bind by phone", "recovery_rebind by phone",
+				// forwarding's Delegation, which the first phone's app wrote by itself as it opened
+				"delegation by phone", "repo_create by phone", "recovery_bind by phone", "recovery_rebind by phone",
 				"authority_proposal by " + caseRecoverySigner, "sidecar_revoke by new phone",
 			},
 		})
