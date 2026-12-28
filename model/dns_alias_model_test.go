@@ -390,6 +390,67 @@ func TestDnsAliasReleaseRetiresThenTombstones(t *testing.T) {
 	})
 }
 
+// A network that has the name takes its own retiring alias back: it is live again with no CAA in the way of its next
+// certificate, answers its records once that one is there, and no other network can claim it, before or after.
+func TestDnsAliasRetiringComesBackToItsNetwork(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		world, name := newTestDnsAliasWorld(t, ctx, sidecar.AbuseStandingStandard, true)
+		if _, err := DnsSetMailRecords(ctx, world.networkId, world.root, true); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := world.claimAlias(ctx, name); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := DnsAliasCertified(ctx, world.root, world.networkId, name, server.NowUtc()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := world.releaseAlias(ctx, name); err != nil {
+			t.Fatal(err)
+		}
+		alias := name + "." + world.root
+		caa := func() bool {
+			for key := range testDnsSnapshotRows(t, ctx, world.root) {
+				if key.Owner == alias && key.Type == dns.TypeCAA {
+					return true
+				}
+			}
+			return false
+		}
+		if !caa() {
+			t.Fatal("the release wrote no CAA")
+		}
+		other, _ := newTestDnsAliasWorld(t, ctx, sidecar.AbuseStandingStandard, true)
+		if _, err := ClaimDnsAlias(ctx, &DnsAliasRequest{Root: world.root, NetworkId: other.networkId, Name: name, ActorKind: AdminEventActorSystem}); err == nil {
+			t.Fatal("another network took a retiring alias")
+		}
+
+		before := world.serial(t, ctx)
+		back, err := world.claimAlias(ctx, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if back.State != sidecar.DnsAliasStateLive || back.Certified || back.TombstoneTime != nil {
+			t.Fatalf("taking the alias back answered %+v", back)
+		}
+		requireDnsSerial(t, ctx, world.root, before+1)
+		if caa() {
+			t.Error("the alias is live again, and its CAA still keeps every authority from it")
+		}
+		if _, err := DnsAliasCertified(ctx, world.root, world.networkId, name, server.NowUtc()); err != nil {
+			t.Fatal(err)
+		}
+		view, healthy := world.view(t, ctx)
+		requireDnsViewAnswer(t, view, healthy, alias, dns.TypeMX, dns.RcodeSuccess, "10 mx."+alias)
+		if count, _, err := TombstoneRetiredDnsAliases(ctx, server.NowUtc().Add(91*24*time.Hour)); err != nil || count != 0 {
+			t.Fatalf("an alias taken back ended with its earlier release: %d, %v", count, err)
+		}
+		if _, err := ClaimDnsAlias(ctx, &DnsAliasRequest{Root: world.root, NetworkId: other.networkId, Name: name, ActorKind: AdminEventActorSystem}); err == nil {
+			t.Fatal("another network took a live alias")
+		}
+	})
+}
+
 // A claim of a new name, after the network's name changed, retires the old alias in the same transaction:
 // one live alias at a time, the old one's certificate marked for revocation.
 func TestDnsAliasChangeRetiresTheOld(t *testing.T) {

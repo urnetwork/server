@@ -12,6 +12,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/miekg/dns"
@@ -201,6 +202,38 @@ func reviveDnsAliasInTx(
 	now time.Time,
 	settings *DnsAliasSettings,
 ) (*sidecar.DnsAliasAnswer, error) {
+	retiring := false
+	held, err := tx.Query(
+		ctx,
+		`
+			SELECT true FROM dns_label
+			WHERE root = $1 AND label = $2 AND network_id = $3 AND kind = $4 AND state = $5
+			FOR UPDATE
+		`,
+		root,
+		name,
+		request.NetworkId,
+		DnsLabelKindAlias,
+		DnsLabelStateRetiring,
+	)
+	server.WithPgResult(held, err, func() {
+		if held.Next() {
+			server.Raise(held.Scan(&retiring))
+		}
+	})
+	if !retiring {
+		return nil, nil
+	}
+	// the CAA leaves while the address still retires: the root writes nothing at a live address
+	result, err := DnsWriteInTx(ctx, tx, &DnsWriteArgs{
+		Root: root,
+		Deletes: []dnsservice.DnsRecordKey{
+			(&dnsservice.DnsRecordSet{Owner: name + "." + root, Type: dns.TypeCAA, Kind: dnsservice.DnsRecordKindSystem}).Key(),
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
 	tag := server.RaisePgResult(tx.Exec(
 		ctx,
 		`
@@ -216,16 +249,7 @@ func reviveDnsAliasInTx(
 		DnsLabelStateRetiring,
 	))
 	if tag.RowsAffected() != 1 {
-		return nil, nil
-	}
-	result, err := DnsWriteInTx(ctx, tx, &DnsWriteArgs{
-		Root: root,
-		Deletes: []dnsservice.DnsRecordKey{
-			(&dnsservice.DnsRecordSet{Owner: name + "." + root, Type: dns.TypeCAA, Kind: dnsservice.DnsRecordKindSystem}).Key(),
-		},
-	})
-	if err != nil {
-		return nil, err
+		return nil, errors.New("the retiring address changed under its lock")
 	}
 	touchDnsLabelMapInTx(ctx, tx, root, request.NetworkId, result.Serial)
 	targetId := request.NetworkId
