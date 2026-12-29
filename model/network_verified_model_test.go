@@ -127,6 +127,12 @@ func TestNetworkVerifiedSources(t *testing.T) {
 			{name: "a Google sign-in", setup: func(networkId server.Id, adminUserId server.Id, now time.Time) {
 				testAddSsoAuth(t, ctx, adminUserId, AuthTypeGoogle)
 			}, verified: true},
+			{name: "a Microsoft sign-in", setup: func(networkId server.Id, adminUserId server.Id, now time.Time) {
+				testAddSsoAuth(t, ctx, adminUserId, AuthTypeMicrosoft)
+			}, verified: true},
+			{name: "an X sign-in, whose account's age isn't stored", setup: func(networkId server.Id, adminUserId server.Id, now time.Time) {
+				testAddSsoAuth(t, ctx, adminUserId, AuthTypeX)
+			}, verified: false},
 			{name: "a wallet", setup: func(networkId server.Id, adminUserId server.Id, now time.Time) {
 				server.Tx(ctx, func(tx server.PgTx) {
 					server.RaisePgResult(tx.Exec(

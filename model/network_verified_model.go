@@ -6,9 +6,9 @@ package model
 //
 //   - a payment method: an in-window transfer_balance row with paid true (start_time <= now < end_time;
 //     server/db_migrations.go:1653-1655), never `active`, which is bytes left;
-//   - an owner user's verified phone or email, Apple and Google sign-ins counting: a network_user_auth_password
-//     row of the user, email or phone, with verified true, or a network_user_auth_sso row of that user for Apple
-//     or Google (plan-ABUSE-small-readings #19). A personal network's owner user is network.admin_user_id
+//   - an owner user's verified phone or email, Apple, Google and Microsoft sign-ins counting: a
+//     network_user_auth_password row of the user, email or phone, with verified true, or a network_user_auth_sso
+//     row of that user for Apple, Google or Microsoft (DESIGN-NAMES.md Q-NAME-26). A personal network's owner user is network.admin_user_id
 //     (QD-350). A team's is each live Owner, a network_member row with role owner that is not JIT pending
 //     (§7.5, §21.7: M6 names a team's Owner), read only where the binary links MG6; a team's admin_user_id is a
 //     synthetic owner of record with no sign-in row (network_team_model.go), so it never verifies a team.
@@ -47,7 +47,8 @@ import (
 )
 
 // A verified sign-in of the user userIdColumn names, as one boolean: a password sign-in by email or phone with
-// verified true, or an Apple or Google sign-in. Wallet, seed phrase and guest sign-ins never count.
+// verified true, or an Apple, Google or Microsoft sign-in. An X sign-in doesn't count, since the age of its account isn't
+// stored with it (DESIGN-NAMES.md Q-NAME-26). Wallet, seed phrase and guest sign-ins never count.
 func networkVerifiedSignInSql(userIdColumn string) string {
 	return `
 		(
@@ -64,7 +65,7 @@ func networkVerifiedSignInSql(userIdColumn string) string {
 				FROM network_user_auth_sso
 				WHERE
 					network_user_auth_sso.user_id = ` + userIdColumn + ` AND
-					network_user_auth_sso.auth_type IN ('apple', 'google')
+					network_user_auth_sso.auth_type IN ('apple', 'google', 'microsoft')
 			)
 		)
 	`
