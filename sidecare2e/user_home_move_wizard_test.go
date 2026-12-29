@@ -985,10 +985,11 @@ func moveHome4IntoPlan(t *testing.T, run *userVariantRun, closing *caseClose) {
 		}
 		// the hosted store goes on with the NAS's log, and the NAS makes the phone's photos the network's
 		expected := photos.caseNetwork(append(photos.caseFiles("phone", photosFiles), notes), "indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas",
-			"repo_create by laptop", "repo_create by phone", "repo_grant by phone", "repo_admin by nas",
+			"repo_create by laptop", "repo_create by phone", "repo_grant by phone",
 			// the log says that the storage comes from the NAS, and once all of it has arrived that nothing does any more
 			"indexer_set by nas", "indexer_set by nas")
 		expected.community, expected.reached = false, true
+		requireVaultAdmins(t, expected.client, world.Nas)
 		closing.expect(expected)
 		closing.finish(ctx, t)
 		run.Complete()

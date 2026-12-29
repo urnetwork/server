@@ -82,7 +82,7 @@ type pageIsland struct {
 }
 
 // Sam's Community network on variant, and ur.io open and signed in on it.
-func openPageIsland(t testing.TB, closing *caseClose, variant string, phone bool) (*pageIsland, context.Context) {
+func openPageIsland(t testing.TB, closing *caseClose, variant string, phone bool, configure ...func(settings *userVariantSettings)) (*pageIsland, context.Context) {
 	t.Helper()
 	model, err := computetest.NewScriptedModel(nil)
 	if err != nil {
@@ -96,6 +96,9 @@ func openPageIsland(t testing.TB, closing *caseClose, variant string, phone bool
 	pageSettings := DefaultSitePageSettings()
 	pageSettings.Model, pageSettings.ReplyTimeout = model, pageIslandFilesTimeout
 	self.keep = pageSettings.keepCredentials(settings)
+	for _, change := range configure {
+		change(settings)
+	}
 	self.world = newUserVariantWorld(t, settings)
 	ctx, cancel := self.world.World.StepContext(t.Context(), 9*time.Minute)
 	userVariantCleanup(t, cancel)

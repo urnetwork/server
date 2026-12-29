@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -46,8 +47,7 @@ func TestE2eUserHome7ReserveFails(t *testing.T) {
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
 		tier := attachFeatTierLedger(t, world, usage)
-		// see attachFeatPlans
-		userVariantCleanup(t, tierInstallPlanPrices())
+		pricesFeatPlans(t, tier.computeLedgerWorld)
 		// a plan includes far more than the case stores, and with nothing included his credit pays for every byte
 		userVariantCleanup(t, model.Testing_SetNetworkStorageIncluded(0, 0))
 		world.SignUp(ctx, t)
@@ -179,13 +179,13 @@ func TestE2eUserHome7ReserveFails(t *testing.T) {
 			store.awaitExport(ctx, t, laptop, texts)
 		}
 		privacy.Check(ctx, t)
-		// the NAS may move his notes and photos as they are, and joins the admins of the vault his phone made him
 		expected := photos.caseNetwork(append(notes.caseFiles("phone", notesFiles), photos.caseFiles("phone", photosFiles)...),
 			"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone",
-			"repo_create by phone", "repo_grant by phone", "repo_admin by nas",
+			"repo_create by phone", "repo_grant by phone",
 			// the log says that the storage comes from the NAS, and once all of it has arrived that nothing does any more
 			"indexer_set by nas", "indexer_set by nas")
 		expected.community, expected.reached = false, true
+		requireVaultAdmins(t, expected.client, nas)
 		closing.expect(expected)
 		closing.finish(ctx, t)
 		run.Complete()
@@ -253,9 +253,11 @@ func TestE2eUserHome7TeamMovesUp(t *testing.T) {
 		if tip := world.HostedTip(ctx, t); tip == 0 {
 			t.Fatal("api holds no log once his settings went over")
 		}
-		if held := userHome7HostedByteCount(ctx, t, world); held != 0 {
-			t.Fatalf("the hosted store holds %d bytes of a Team that nobody paid", held)
+		// the settings are a repo as the files are, and the one repo that goes over before the payment
+		if moved, held := featHostedRepoIds(ctx, t, world.World); len(moved) != 0 || !slices.Equal(held, []sidecar.Id{featConfigRepoId(ctx, t, networkId)}) {
+			t.Fatalf("the hosted store of a Team that nobody paid holds the repos %v and %v as moved, not the settings alone", held, moved)
 		}
+		settingsByteCount := userHome7HostedByteCount(ctx, t, world)
 		for path, text := range files {
 			notes.awaitOpen(ctx, t, phone.app, path, text)
 		}
@@ -271,7 +273,8 @@ func TestE2eUserHome7TeamMovesUp(t *testing.T) {
 		if run.Chaos {
 			// the NAS goes off once a part of them has arrived, and goes on by itself as it is back
 			cutOff := cutsOffFeatMove(ctx, t, nas, nas.Terminal(ctx, t, "storage", "migrate"), "a part of the files to arrive", func(ctx context.Context) bool {
-				return 0 < userHome7HostedByteCount(ctx, t, world)
+				held := userHome7Hosted(ctx, t, world)
+				return 1 < held.RepoCount && settingsByteCount < held.StoredByteCount()
 			})
 			nas.Start(ctx, t)
 			run.AddFaults(1)
@@ -287,8 +290,8 @@ func TestE2eUserHome7TeamMovesUp(t *testing.T) {
 		if state, words := userHome5NasStatus(ctx, t, nas); state.Migration != string(sidecar.SidecarMigrationDone) {
 			t.Fatalf("after its move the NAS shows %+v\n%s", state, words)
 		}
-		if held := userHome7HostedByteCount(ctx, t, world); held == 0 {
-			t.Error("the Team's hosted storage holds nothing of the moved store")
+		if held := userHome7Hosted(ctx, t, world); held.RepoCount < 2 || held.StoredByteCount() <= settingsByteCount {
+			t.Errorf("the Team's hosted storage holds nothing of the moved store: %+v, and the settings alone were %d bytes", held, settingsByteCount)
 		}
 		reopenHomePhone(ctx, t, world, sidecar.StorageModeHosted)
 		awaitHome7Hosted(ctx, t, phone.app)
@@ -299,10 +302,11 @@ func TestE2eUserHome7TeamMovesUp(t *testing.T) {
 		notes.awaitExport(ctx, t, laptop, files)
 		privacy.Check(ctx, t)
 		expected := notes.caseNetwork(notes.caseFiles("phone", files), "indexer_set by nas", "sidecar_admit by nas",
-			"sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "repo_admin by nas",
+			"sidecar_admit by nas", "repo_create by phone", "repo_grant by phone",
 			// the log says that the storage comes from the NAS, and once all of it has arrived that nothing does any more
 			"indexer_set by nas", "indexer_set by nas")
 		expected.community, expected.reached = false, true
+		requireVaultAdmins(t, expected.client, nas)
 		closing.expect(expected)
 		closing.finish(ctx, t)
 		run.Complete()
