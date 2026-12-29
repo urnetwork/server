@@ -1,7 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
 // AGENT-1's first step, for its wallet (sidecar DESIGN-MCP.md §51.5; CO-148, owner decision 821): an agent signs itself
-// up with `ur signup --agent` and no person, on a computer with no key store, and mints its key. Its network's wallet is
+// up with `ur signup --agent` and no person, on a computer with no keyring, and mints its key. Its network's wallet is
 // a Solana key, so api asks for the double key's signature beside it. The wallet's exported secret alone brings the
 // network back on another computer. Mallory found the wallet's private key from its address and has no seed: every way
 // in by that wallet refuses her. An agent that calls api without ur, whose wallet registered no double key, signs in as
@@ -16,7 +16,9 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net"
@@ -45,12 +47,13 @@ const (
 	agentSignupAgentSource      = "198.51.100.32:50443"
 )
 
-// What `ur signup --agent` keeps of its wallet on a computer with no key store.
+// A wallet's file: what `ur signup --agent` keeps, whose key is in the key store's item, and what an agent brings to
+// another computer, which has the key itself.
 type agentSignupWallet struct {
 	Blockchain    string `json:"blockchain"`
 	WalletAddress string `json:"wallet_address"`
-	KeyStoreItem  string `json:"key_store_item"`
-	SecretKey     string `json:"secret_key"`
+	KeyStoreItem  string `json:"key_store_item,omitempty"`
+	SecretKey     string `json:"secret_key,omitempty"`
 }
 
 // One computer an agent runs `ur` on, with nothing of URnetwork's on it.
@@ -83,8 +86,8 @@ func (self *agentSignupComputer) walletPath() string {
 	return filepath.Join(self.state, "agent", "wallet.json")
 }
 
-// The wallet file the sign-up left, and the secret key in it. A key that went to the computer's key store instead
-// fails the case.
+// The wallet file the sign-up left, which holds no key, and the secret key from the key file that stands in for the
+// keyring on a computer without one: a file a name, the person's alone (DESIGN 5.9, owner decision 1133).
 func (self *agentSignupComputer) wallet(t testing.TB) (*agentSignupWallet, ed25519.PrivateKey) {
 	t.Helper()
 	content, err := os.ReadFile(self.walletPath())
@@ -95,9 +98,24 @@ func (self *agentSignupComputer) wallet(t testing.TB) (*agentSignupWallet, ed255
 	if err := json.Unmarshal(content, wallet); err != nil {
 		t.Fatal(err)
 	}
-	secret, err := base64.StdEncoding.DecodeString(wallet.SecretKey)
-	if err != nil || len(secret) != ed25519.PrivateKeySize || wallet.KeyStoreItem != "" {
-		t.Fatalf("the wallet's file on a computer with no key store: %d bytes of key, item %q, %v", len(secret), wallet.KeyStoreItem, err)
+	if wallet.SecretKey != "" || wallet.KeyStoreItem == "" {
+		t.Fatalf("the wallet's file holds %d characters of key and names the item %q, want the item alone", len(wallet.SecretKey), wallet.KeyStoreItem)
+	}
+	name := sha256.Sum256([]byte(wallet.KeyStoreItem))
+	path := filepath.Join(self.state, "keystore", hex.EncodeToString(name[:]))
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatalf("the key file of the wallet's item: %v", err)
+	}
+	if info.Mode() != 0o600 {
+		t.Fatalf("the key file of the wallet's item has the mode %v, want 0600", info.Mode())
+	}
+	secret, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(secret) != ed25519.PrivateKeySize || solana.PrivateKey(secret).PublicKey().String() != wallet.WalletAddress {
+		t.Fatalf("the key file of the wallet's item holds %d bytes, which are not the key of %s", len(secret), wallet.WalletAddress)
 	}
 	return wallet, secret
 }
@@ -298,7 +316,8 @@ func TestE2eAgentSignsUpWithTwoSignatures(t *testing.T) {
 		wallet, secret := first.wallet(t)
 		capture := world.World.T3().Net().Capture()
 		closing.settings.Privacy.UnshownKindReasons["the wallet's secret"] = "ur prints where the wallet's key is kept and never the key"
-		closing.Plant(capture, "the wallet's secret", wallet.SecretKey)
+		exportedSecret := base64.StdEncoding.EncodeToString(secret)
+		closing.Plant(capture, "the wallet's secret", exportedSecret)
 		doubleKey, err := bridge.NewWalletSignInKey(secret.Seed())
 		if err != nil {
 			t.Fatal(err)
@@ -320,7 +339,7 @@ func TestE2eAgentSignsUpWithTwoSignatures(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(second.walletPath()), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		exported, err := json.Marshal(&agentSignupWallet{Blockchain: wallet.Blockchain, WalletAddress: wallet.WalletAddress, SecretKey: wallet.SecretKey})
+		exported, err := json.Marshal(&agentSignupWallet{Blockchain: wallet.Blockchain, WalletAddress: wallet.WalletAddress, SecretKey: exportedSecret})
 		if err != nil {
 			t.Fatal(err)
 		}
