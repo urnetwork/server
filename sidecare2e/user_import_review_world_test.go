@@ -61,6 +61,8 @@ type userImportWorldSettings struct {
 	HourNanoUsd int64
 	// Adjusts the hosted services before they start.
 	ConfigureWorld func(*WorldSettings)
+	// Adjusts the person's computer before it starts.
+	ConfigureComputer func(name string, device *sidecar.SidecarSettings)
 }
 
 // A person's network whose devices import packs: the git host, the file site and the registry they come from, and the
@@ -97,7 +99,7 @@ func runUserImportWorld(t *testing.T, settings *userImportWorldSettings, run fun
 	}
 	self.featureRelease(t.Context(), t)
 	tool := defaultUserToolWorldSettings()
-	tool.Name, tool.ConfigureWorld = settings.Name, settings.ConfigureWorld
+	tool.Name, tool.ConfigureWorld, tool.ConfigureComputer = settings.Name, settings.ConfigureWorld, settings.ConfigureComputer
 	tool.StartCompute = func(ctx context.Context, t testing.TB, world *computeLedgerWorld, public *userPublicNet) {
 		if err := world.Start(worldBlockComputeLedger); err != nil {
 			t.Fatalf("start compute: %v", err)
