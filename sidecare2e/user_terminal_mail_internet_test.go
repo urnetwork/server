@@ -16,7 +16,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -176,15 +175,7 @@ func testE2eTerminalMailWithTheInternet(t *testing.T, settings *userTerminalSett
 func (self *userTerminal) awaitReceiving(t testing.TB, ctx context.Context) {
 	t.Helper()
 	if err := s5Wait(ctx, func() error {
-		status := &struct {
-			Serving bool   `json:"serving"`
-			Problem string `json:"problem"`
-		}{}
-		shown := self.mail(t, ctx, "status", "--json")
-		if err := json.Unmarshal([]byte(shown), status); err != nil {
-			return err
-		}
-		if !status.Serving {
+		if shown := self.mail(t, ctx, "status"); !strings.Contains(shown, "receiver:   receiving ") {
 			return fmt.Errorf("ur doesn't receive: %s", shown)
 		}
 		return nil
