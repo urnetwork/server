@@ -430,7 +430,7 @@ func (self *indexerWhole) join(ctx context.Context, room *indexerWholeRoom, gues
 	return daemon.Run(ctx)
 }
 
-// The Team with the Owner's laptop and phone. The laptop holds the policy, the Team's mail is on, and a request that it
+// The Team with the Owner's laptop and phone. Both hold the policy, the Team's mail is on, and a request that it
 // files reaches the phone.
 func (self *indexerWhole) addTeam(ctx context.Context) {
 	t, world := self.t, self.world
@@ -465,15 +465,19 @@ func (self *indexerWhole) addTeam(ctx context.Context) {
 	tickets := self.signer.NewTicketHost()
 	tickets.Publish(self.signed)
 	tickets.Sit(batch)
-	device, err := self.signer.NewDevice(&computetest.FakePolicyDeviceArgs{Release: self.signed, Clock: sidecar.RealClock{}, Sources: []sidecar.ComputePolicySource{tickets}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := device.Fetcher.Fetch(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := sidecar.InstallComputePolicyForTest(self.laptop.Sidecar(), device.Store, device.Gate); err != nil {
-		t.Fatal(err)
+	// the laptop's to plan and launch with, and the phone's for the provider's line that opens the request's card,
+	// without which a device may only refuse it
+	for _, holder := range []*sidecart3.T3Device{self.laptop, self.phone} {
+		device, err := self.signer.NewDevice(&computetest.FakePolicyDeviceArgs{Release: self.signed, Clock: sidecar.RealClock{}, Sources: []sidecar.ComputePolicySource{tickets}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := device.Fetcher.Fetch(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := sidecar.InstallComputePolicyForTest(holder.Sidecar(), device.Store, device.Gate); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	if self.gate, err = world.InstallApprovalGate(ctx, self.laptop); err != nil {
@@ -554,6 +558,17 @@ func (self *indexerWhole) yes(ctx context.Context, approvalId sidecar.Id, reques
 		}
 		select {
 		case <-ctx.Done():
+			// the laptop's act ends at the same deadline and need not say this
+			shown := ""
+			for _, item := range items {
+				if item.ApprovalId == approvalId && item.Render != nil && item.Render.Compute != nil {
+					shown = fmt.Sprintf("it offers %v", item.Decisions)
+					for _, note := range item.Render.Compute.Withheld {
+						shown += ", withheld " + note.Id
+					}
+				}
+			}
+			self.t.Logf("the phone could not say yes: %d requests, %s, %v", len(items), shown, err)
 			return fmt.Errorf("the request doesn't reach the phone: %w", errors.Join(ctx.Err(), err))
 		case <-time.After(200 * time.Millisecond):
 		}
