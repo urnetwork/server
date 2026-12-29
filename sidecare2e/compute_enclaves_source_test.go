@@ -571,6 +571,11 @@ func TestComputeEnclaveShippedIndexer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// none is offered while the network's mail is off, since it would receive nothing
+		if chosen, err := launcher.IndexerShape(ctx); !errors.Is(err, sidecar.ErrMailReceiveNetworkOff) {
+			t.Fatalf("with the network's mail off the setup chose %q: %v", chosen, err)
+		}
+		worldTurnMailOn(ctx, t, laptop.networkId())
 		if chosen, err := launcher.IndexerShape(ctx); err != nil || chosen != shape {
 			t.Fatalf("the setup chose %q, not %s: %v", chosen, shape, err)
 		}
