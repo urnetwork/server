@@ -390,7 +390,10 @@ func TestE2eUserScope4(t *testing.T) {
 		userEncShowed(closing, "laptop", "ur ssh", opened.output, map[string]string{"command Dana confirmed": "echo visit", "command's answer": "orchid-42"})
 		visits += 1
 
-		// Another key in the desk's own record than in the configuration, and a room that proves another than both.
+		// Another key in the desk's own record than in the configuration, and a room that proves another than both. The desk's
+		// commands share the connection whose room proved its key (DESIGN-COMPUTE 53.6), so the link is lost before one that has
+		// to ask again.
+		relay := self.relays[target.SidecarId]
 		restore := self.edit(ctx, t, first, func(_ *sidecar.EnclaveSettingsFile, state *sidecar.EnclaveProvisionState) {
 			keys, err := state.PublicKeys()
 			if err != nil {
@@ -405,23 +408,28 @@ func TestE2eUserScope4(t *testing.T) {
 		})
 		self.requireRefuses(ctx, t, "a record with another host key", name, userScope4AnotherKey)
 		restore()
-		self.relays[target.SidecarId].binding = other.binding
+		relay.drop()
+		relay.binding = other.binding
 		self.requireRefuses(ctx, t, "a room that proves another host key", name, userScope4AnotherKey, userScope4Connect())
-		self.relays[target.SidecarId].binding = first.binding
+		relay.binding = first.binding
 		self.requireOpens(ctx, t, "Dana's command in her room again", name)
 		visits += 1
 
-		// Once the policy takes the rooms' reports, a room that proves nothing opens no session, one with a report opens
-		// each on a fresh one, and one that stops giving them opens none.
+		// Once the policy takes the rooms' reports, a room that proves nothing opens no session, though a connection from before
+		// that policy stands. One with a report opens each connection on a fresh one, which serves the commands on it, and one
+		// that stops giving them opens none.
 		self.takeReports(ctx, t)
 		self.requireRefuses(ctx, t, "a room made before reports", name, userScope4NoEvidence, userScope4Connect())
 		quoter, unreport := self.report(ctx, t, first)
 		for opened := range int64(2) {
-			self.requireOpens(ctx, t, "Dana's command in a room that reports", name)
-			visits += 1
-			if asked := quoter.asked.Load(); asked != opened+1 {
-				t.Errorf("after %d sessions the room was asked for %d reports", opened+1, asked)
+			for range 2 {
+				self.requireOpens(ctx, t, "Dana's command in a room that reports", name)
+				visits += 1
 			}
+			if asked := quoter.asked.Load(); asked != opened+1 {
+				t.Errorf("after %d connections the room was asked for %d reports", opened+1, asked)
+			}
+			relay.drop()
 		}
 		quoter.silent.Store(true)
 		self.requireRefuses(ctx, t, "a room that stopped reporting", name, userScope4NoEvidence, userScope4Connect())

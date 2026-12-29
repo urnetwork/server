@@ -35,13 +35,13 @@ const (
 )
 
 // A passage's word, by its place.
-var userTeepWord = regexp.MustCompile(`swell(\d\d)`)
+var userTeepWord = regexp.MustCompile(`seaswell(\d\d)`)
 
 // A passage of count words, a chunk each, starting with opening's.
 func userTeepPassage(opening string, count int) string {
 	words := strings.Fields(opening)
 	for len(words) < count {
-		word := fmt.Sprintf("swell%02d", len(words)+1)
+		word := fmt.Sprintf("seaswell%02d", len(words)+1)
 		if len(words)+1 == userTeepLongWord {
 			word += strings.Repeat("~", 400)
 		}
@@ -131,7 +131,7 @@ func TestE2eUserTeep4Stream(t *testing.T) {
 		plantUserTee("answer", "Maple canary: at six.")
 		world.script("Maple canary: at six.")
 		after := agent.send("Juniper canary: when is high water?")
-		arrived := agent.awaitArrived(ctx, after, "swell20")
+		arrived := agent.awaitArrived(ctx, after, "seaswell20")
 		if places := userTeepWords(arrived); !strings.HasPrefix(passage, arrived) || places[len(places)-1] != 20 {
 			t.Fatalf("after 20 chunks her app shows %q", arrived)
 		}
@@ -246,7 +246,7 @@ func TestE2eUserTeep4Stream(t *testing.T) {
 		// its 40 words counts 128 tokens, so the 33rd is the first past the model's 4,096.
 		long := &strings.Builder{}
 		for place := range 40 {
-			fmt.Fprintf(long, "swell%02d%s ", place+1, strings.Repeat("~", 152))
+			fmt.Fprintf(long, "seaswell%02d%s ", place+1, strings.Repeat("~", 149))
 		}
 		world.scriptTurn(&computetest.FakeTeeTurn{Text: long.String(), RecordNone: true,
 			Usage: &computetest.FakeInferenceUsage{InputTokens: userTeepStreamInput, OutputTokens: 40 * 128}})
@@ -275,7 +275,7 @@ func TestE2eUserTeep4Stream(t *testing.T) {
 
 		// Holds: nothing of a request or an answer is outside her device and the machine, and she paid what the answers
 		// said, whoever altered them after, and the hold of the one past it.
-		texts := []string{"Juniper canary", "Maple canary", "Cedar canary", "Osprey canary", "swell"}
+		texts := []string{"Juniper canary", "Maple canary", "Cedar canary", "Osprey canary", "seaswell"}
 		world.requireTeepSealed(texts...)
 		private := map[string]string{}
 		for _, text := range texts {
