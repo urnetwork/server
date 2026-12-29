@@ -78,7 +78,7 @@ func TestE2eUserHome7(t *testing.T) {
 		photos.saved(ctx, t, photos.repoId, "photo-1.bin")
 		atNas.NameDevice(ctx, t, world.Nas.Binding.SidecarId, "nas")
 		sam := &userHome7Sam{world: world, phone: phone, tablet: tablet, notes: notes, photos: photos}
-		sam.requireAtHome(ctx, t, "on Community", sidecar.StorageModeIsland, sidecar.StorageModeNetwork)
+		sam.requireAtHome(ctx, t, "on Community")
 
 		// 2. Sam buys Pro in the app, without a compute plan.
 		store := openUserHome8Store(t, world.World)
@@ -97,7 +97,7 @@ func TestE2eUserHome7(t *testing.T) {
 			}
 			run.AddFaults(1)
 		}
-		sam.requireAtHome(ctx, t, "on Pro", sidecar.StorageModeIsland, sidecar.StorageModeNetwork)
+		sam.requireAtHome(ctx, t, "on Pro")
 		sam.requireNoOffer(ctx, t, "on Pro")
 		photos.saved(ctx, t, photos.repoId, "photo-2.bin")
 		requireUserHome5Local(ctx, t, world)
@@ -105,15 +105,16 @@ func TestE2eUserHome7(t *testing.T) {
 		closing.Screens().Showed("tablet", "storage", "Your files are on "+status.Holder)
 		closing.Screens().Says("tablet", "storage", "Your files are on nas")
 
-		// 3. He starts a compute plan. The hosted store is his now, and what he has at home stays there, in use, until
-		// he moves it.
+		// 3. He starts a compute plan. It could keep his storage with us, and what he has at home stays there, in use and
+		// taking what he adds, until he moves it (DESIGN 11.13.1).
 		if err := sidecart3.GrantComputePlan(ctx, world.Network.NetworkId, 30*24*time.Hour); err != nil {
 			t.Fatal(err)
 		}
 		if plan := model.GetNetworkStoragePlan(ctx, world.Network.NetworkId); !plan.Hosted {
 			t.Fatalf("the compute plan hosts nothing: %+v", plan)
 		}
-		sam.requireAtHome(ctx, t, "on the compute plan", sidecar.StorageModeHosted, sidecar.StorageModeHosted)
+		sam.awaitLimits(ctx, t)
+		sam.requireAtHome(ctx, t, "on the compute plan")
 		photos.saved(ctx, t, photos.repoId, "photo-3.bin")
 		for index, journey := range []*userHome5Journey{notes, photos} {
 			journey.saved(ctx, t, journey.repoId, fmt.Sprintf("after-the-plan-%d.bin", index+1))
@@ -127,7 +128,8 @@ func TestE2eUserHome7(t *testing.T) {
 		if plan := model.GetNetworkStoragePlan(ctx, world.Network.NetworkId); !plan.Hosted {
 			t.Fatalf("the refund of Pro ended the compute plan: %+v", plan)
 		}
-		sam.requireAtHome(ctx, t, "after the refund", sidecar.StorageModeHosted, sidecar.StorageModeHosted)
+		sam.awaitLimits(ctx, t)
+		sam.requireAtHome(ctx, t, "after the refund")
 		// nothing took the log or a file to the hosted store without him
 		if tip := world.HostedTip(ctx, t); tip != 0 {
 			t.Fatalf("api adopted a log to %d that nobody moved", tip)
@@ -179,30 +181,29 @@ type userHome7Sam struct {
 	photos *userHome5Journey
 }
 
-// Both stores hold everything saved to them, on the devices that held them, and each app still uses its own. phoneMode
-// and tabletMode are where the plan keeps what the network adds next, which each app must have heard.
-func (self *userHome7Sam) requireAtHome(ctx context.Context, t testing.TB, step string, phoneMode sidecar.StorageMode, tabletMode sidecar.StorageMode) {
+// Both stores hold everything saved to them, on the devices that held them, and each app still uses its own and keeps
+// there what the network adds next.
+func (self *userHome7Sam) requireAtHome(ctx context.Context, t testing.TB, step string) {
 	t.Helper()
 	for _, store := range []struct {
 		name     string
 		app      *sdk.Sidecar
-		plan     sidecar.StorageMode
-		inUse    sidecar.StorageMode
+		mode     sidecar.StorageMode
 		holderId sidecar.Id
 		journey  *userHome5Journey
 	}{
-		{name: "phone", app: self.phone.app, plan: phoneMode, inUse: sidecar.StorageModeIsland, holderId: self.phone.app.Core().Identity().SidecarId, journey: self.notes},
-		{name: "tablet", app: self.tablet.app, plan: tabletMode, inUse: sidecar.StorageModeNetwork, holderId: self.world.Nas.Binding.SidecarId, journey: self.photos},
+		{name: "phone", app: self.phone.app, mode: sidecar.StorageModeIsland, holderId: self.phone.app.Core().Identity().SidecarId, journey: self.notes},
+		{name: "tablet", app: self.tablet.app, mode: sidecar.StorageModeNetwork, holderId: self.world.Nas.Binding.SidecarId, journey: self.photos},
 	} {
 		var current, inUse sidecar.StorageStoreRef
 		if err := controlPlaneAwait(ctx, userHome7ShownLimit, time.Second, func() (bool, error) {
 			current, inUse = store.app.Core().StorageStoreRefs()
-			return current.Mode == store.plan, nil
+			return current.Mode == store.mode, nil
 		}); err != nil {
-			t.Fatalf("%s: the %s's plan keeps new content at %+v, not %s: %v", step, store.name, current, store.plan, err)
+			t.Fatalf("%s: the %s's plan keeps new content at %+v, not %s: %v", step, store.name, current, store.mode, err)
 		}
-		if inUse.Mode != store.inUse || inUse.HolderId == nil || *inUse.HolderId != store.holderId {
-			t.Fatalf("%s: the %s uses %+v, not the %s store it had", step, store.name, inUse, store.inUse)
+		if inUse.Mode != store.mode || inUse.HolderId == nil || *inUse.HolderId != store.holderId {
+			t.Fatalf("%s: the %s uses %+v, not the %s store it had", step, store.name, inUse, store.mode)
 		}
 		prefix := store.journey.repoId.String() + "/"
 		for key := range store.journey.landed {
@@ -220,6 +221,25 @@ func (self *userHome7Sam) awaitTier(ctx context.Context, t testing.TB, tier stri
 			return known && limits.Tier == tier, nil
 		}); err != nil {
 			t.Fatalf("the %s has not heard of the %s plan: %v", name, tier, err)
+		}
+	}
+}
+
+// Waits until both apps have asked api for the network's limits after this call and kept the answer: the first new
+// answer may be to a question of before it. What the limits say needn't change.
+func (self *userHome7Sam) awaitLimits(ctx context.Context, t testing.TB) {
+	t.Helper()
+	for name, app := range map[string]*sdk.Sidecar{"phone": self.phone.app, "tablet": self.tablet.app} {
+		last, _ := app.Core().StorageLimits()
+		answerCount := 0
+		if err := controlPlaneAwait(ctx, userHome7ShownLimit, 100*time.Millisecond, func() (bool, error) {
+			if limits, _ := app.Core().StorageLimits(); limits != last {
+				last = limits
+				answerCount += 1
+			}
+			return 2 <= answerCount, nil
+		}); err != nil {
+			t.Fatalf("the %s asked api %d times for the network's limits: %v", name, answerCount, err)
 		}
 	}
 }

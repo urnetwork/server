@@ -905,15 +905,33 @@ func TestE2eUserHome7IslandsFollowTheNasUp(t *testing.T) {
 		nas := world.Nas
 		own, _, writeNas := journeyOn(nas)
 
-		// the plan starts, and the NAS's store moves up
+		// the plan starts, and each device keeps its storage where it is until a person moves it
 		if err := sidecart3.GrantComputePlan(ctx, world.Network.NetworkId, settings.PlanDuration); err != nil {
 			t.Fatal(err)
 		}
-		for _, native := range []*userVariantNative{nas, laptop} {
+		restart := func(native *userVariantNative, mode sidecar.StorageMode) {
+			t.Helper()
 			native.Stop()
 			native.Start(ctx, t)
-			native.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+			native.AwaitStorage(ctx, t, mode)
 		}
+		restart(nas, sidecar.StorageModeNetwork)
+		restart(laptop, sidecar.StorageModeIsland)
+		if mode := app.Core().StorageMode(); mode != sidecar.StorageModeIsland {
+			t.Fatalf("the plan alone keeps the phone's files on %s", mode)
+		}
+		if tip := world.HostedTip(ctx, t); tip != 0 {
+			t.Fatalf("api adopted a log to %d that nobody moved", tip)
+		}
+
+		// the NAS's store moves up, and the others hear from api that the network's storage is with us
+		movesFeatStoreUp(ctx, t, nas)
+		nas.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+		moved := world.HostedTip(ctx, t)
+		if moved == 0 {
+			t.Fatal("api holds no log after the NAS's move")
+		}
+		restart(laptop, sidecar.StorageModeHosted)
 		if err := s5Wait(ctx, func() error {
 			if mode := app.Core().StorageMode(); mode != sidecar.StorageModeHosted {
 				return fmt.Errorf("the phone's plan keeps new content on %s", mode)
@@ -921,12 +939,6 @@ func TestE2eUserHome7IslandsFollowTheNasUp(t *testing.T) {
 			return nil
 		}); err != nil {
 			t.Fatal(err)
-		}
-		movesFeatStoreUp(ctx, t, nas)
-		nas.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
-		moved := world.HostedTip(ctx, t)
-		if moved == 0 {
-			t.Fatal("api holds no log after the NAS's move")
 		}
 		// what the others kept opens where it was
 		writeKept("Go on at home")
