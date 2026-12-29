@@ -595,7 +595,11 @@ func runWithManyNamesPageFixtureOnLinks(t *testing.T, processConfig *sdkDevicePr
 	profile.PlatformTcpCongestionControl = manyNamesPagePlatformCongestionControl
 	environment := &server.TestEnv{ApplyDbMigrations: true, RerunCount: 0}
 	environment.Run(t, func(t testing.TB) {
-		fixture, err := newSyntheticFastNativeFixtureWithDeviceProcess(t, 32*1024*1024, profile, providerProfile, t.Cleanup, processConfig)
+		encryption, err := choosePhoneEncryption(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fixture, err := newSyntheticFastNativeFixtureWithDeviceProcess(t, 32*1024*1024, profile, providerProfile, t.Cleanup, processConfig, encryption)
 		if err != nil {
 			t.Fatal(err)
 		}
