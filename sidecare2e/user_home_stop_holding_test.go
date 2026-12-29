@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -567,28 +566,7 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 		// the objects of the laptop's repo that the laptop's own disk holds
 		laptopHolds := func() int {
 			t.Helper()
-			held := 0
-			for _, family := range []string{"slot", "head", "log", "seg"} {
-				repos, err := filepath.Glob(filepath.Join(laptop.dir, "ur", "s5", "store", "*", family, sidecar.EvsKeyId(sidecar.Id(journey.repoId.Bytes()))))
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, repo := range repos {
-					// one deleted while it is listed is gone
-					if err := filepath.WalkDir(repo, func(_ string, entry fs.DirEntry, err error) error {
-						if err == nil && entry.Type().IsRegular() {
-							held += 1
-						}
-						if errors.Is(err, fs.ErrNotExist) {
-							return nil
-						}
-						return err
-					}); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
-			return held
+			return featHeldObjectCount(t, laptop, sidecar.EvsKeyId(sidecar.Id(journey.repoId.Bytes())))
 		}
 		if held := laptopHolds(); (0 < held) == hosted {
 			t.Fatalf("the laptop holds %d objects of the repo while the %s holds the storage", held, holder.Name)

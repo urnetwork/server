@@ -267,6 +267,12 @@ func (self *home3Store) unplug(ctx context.Context, t testing.TB) {
 		}
 		return errors.Is(err, sidecar.ErrEvsHolderOffline), nil
 	})
+	self.awaitLaptopAway(ctx, t)
+}
+
+// unplug's wait for the laptop, once the NAS is off.
+func (self *home3Store) awaitLaptopAway(ctx context.Context, t testing.TB) {
+	t.Helper()
 	awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the laptop to learn that the NAS is off", func(ctx context.Context) (bool, error) {
 		// a call may still go out on a stream the NAS left, and end with its own limit
 		_, _ = callUserStartSelectionMcp(ctx, self.laptop.s5NativeUr, self.laptop.dir, "evs_read",
@@ -316,6 +322,12 @@ func (self *home3Store) delivered(ctx context.Context, t testing.TB) {
 	awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the phone's changes to reach the NAS", func(context.Context) (bool, error) {
 		return self.core().EvsClient().QueueCount() == 0, nil
 	})
+	self.laptopDelivered(ctx, t)
+}
+
+// delivered's wait for the laptop.
+func (self *home3Store) laptopDelivered(ctx context.Context, t testing.TB) {
+	t.Helper()
 	last := ""
 	defer func() {
 		if t.Failed() {

@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"crypto/tls"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -29,6 +30,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/sidecar"
 )
 
@@ -37,6 +39,29 @@ const userVariantPhone = "phone"
 
 // A call for an origin the front does not serve: a name outside its host table.
 var errUserVariantOrigin = errors.New("the variant world serves no such origin")
+
+// A log's move between its device and our servers, and each question about it, goes to this path of api.
+const userVariantLogMovePath = "/network/config/adopt"
+
+// Whether body asks api where the network's log stands and says nothing besides (controller's NetworkLogMoveStepState):
+// it names no move and carries no Genesis, entry, row or config of a log.
+func userVariantLogQuestion(body []byte) bool {
+	members := map[string]json.RawMessage{}
+	if err := json.Unmarshal(body, &members); err != nil {
+		return false
+	}
+	step := ""
+	if err := json.Unmarshal(members["step"], &step); err != nil || step != controller.NetworkLogMoveStepState {
+		return false
+	}
+	delete(members, "step")
+	for _, member := range members {
+		if string(member) != "null" {
+			return false
+		}
+	}
+	return true
+}
 
 // One call the front took. It keeps no query, header or body, which may carry a credential.
 type userVariantCall struct {
@@ -52,6 +77,8 @@ type userVariantCall struct {
 	Path   string
 	// the body's bytes as its caller declared them, -1 where it declared none
 	ByteCount int64
+	// a call to userVariantLogMovePath that only asks (userVariantLogQuestion)
+	LogQuestion bool
 	// 0 for a call that got no answer
 	Status int
 	// how the front itself ended it: "origin", "offline", "status", "held", "lost" or "cut"
@@ -605,6 +632,15 @@ func (self *userVariantIngress) ServeHTTP(writer http.ResponseWriter, request *h
 	}
 	call := &userVariantCall{At: time.Now(), Service: self.services[host], Method: request.Method, Path: request.URL.Path, ByteCount: request.ContentLength}
 	defer self.keep(call)
+	if call.Service == "api" && call.Path == userVariantLogMovePath {
+		body, err := io.ReadAll(request.Body)
+		if err != nil {
+			// the device went away while it sent
+			panic(http.ErrAbortHandler)
+		}
+		call.LogQuestion = userVariantLogQuestion(body)
+		request.Body = io.NopCloser(bytes.NewReader(body))
+	}
 	self.addBalancerHeaders(writer, request)
 	api, platform, fault := func() (http.RoundTripper, http.Handler, *userVariantFault) {
 		self.stateLock.Lock()
@@ -753,4 +789,26 @@ func userVariantCleanup(t testing.TB, end func()) {
 		return
 	}
 	t.Cleanup(end)
+}
+
+// The front tells a question about a network's log from a call that names a move or brings something of the log, also one
+// of the same length.
+func TestUserVariantLogQuestionIsToldByItsKind(t *testing.T) {
+	for body, question := range map[string]bool{
+		`{"step":"state","entries":null,"rows":null}`: true,
+		`{"step":"state"}`: true,
+		`{"step":"check","entries":null,"rows":null}`:                          false,
+		`{"step":"state","entries":["AA=="],"rows":0}`:                         false,
+		`{"step":"state","entries":null,"rows":["AA=="]}`:                      false,
+		`{"step":"state","genesis":"AA==","entries":null,"rows":null}`:         false,
+		`{"step":"state","config_pushes":["AA=="],"entries":null,"rows":null}`: false,
+		`{"step":"state","move_id":"00000000-0000-0000-0000-000000000001"}`:    false,
+		`{"entries":null,"rows":null}`:                                         false,
+		`{"step":"state"`:                                                      false,
+		``:                                                                     false,
+	} {
+		if told := userVariantLogQuestion([]byte(body)); told != question {
+			t.Errorf("%q is told as a question: %t", body, told)
+		}
+	}
 }

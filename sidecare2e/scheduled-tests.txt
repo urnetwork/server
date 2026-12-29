@@ -304,6 +304,7 @@ user stack hosted sidecare2e TestE2eUserBot3Team
 user stack node sidecare2e TestE2eUserBot5
 user stack node sidecare2e TestE2eUserBot5Terminal
 user stack node sidecare2e TestE2eUserBot5OtherMember
+user stack node sidecare2e TestE2eUserBot5TeamSession
 user stack node sidecare2e TestE2eUserBot5DeskSession
 user stack node sidecare2e TestE2eUserBot5Page tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMail2
@@ -416,6 +417,7 @@ user stack hosted sidecare2e TestE2eUserStart4WithheldRemoval
 user stack hosted sidecare2e TestE2eUserStart4DevicesAgreeAtEachStart
 user stack hosted sidecare2e TestE2eUserStart5 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserStart5 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart5CodeAtTerminal tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart5ForkedLog tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart5KeptVeto tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart5Team tags=sidecar_native_s5
@@ -442,6 +444,7 @@ user stack island sidecare2e TestE2eUserHome2PairedAgent tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserHome2BrowserIsNotOffered tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserHome2DaemonBinding tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome3 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome3LaptopReadsOn tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome3OlderHead tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome3StoreFull tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome3TwoClaimants tags=sidecar_native_s5
@@ -510,6 +513,7 @@ user stack store sidecare2e TestE2eUserHome5MailWaitsWhileFull tags=sidecar_nati
 user stack island sidecare2e TestE2eUserHome5MailWaitsWhileFull tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserHome5HostedMailQuotaCustody
 user stack store-to-hosted sidecare2e TestE2eUserHome7 tags=sidecar_native_s5
+user stack store-to-hosted sidecare2e TestE2eUserHome7Offer tags=sidecar_native_s5
 user stack store-to-hosted sidecare2e TestE2eUserHome7Move tags=sidecar_native_s5
 user stack store-to-hosted sidecare2e TestE2eUserHome7ReserveFails tags=sidecar_native_s5
 user stack store-to-hosted sidecare2e TestE2eUserHome7TeamMovesUp tags=sidecar_native_s5
