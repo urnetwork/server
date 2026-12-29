@@ -12629,7 +12629,8 @@ platform asks for modern exits on every lookup, also when the request didn't,
 so it can be our own proof of modern that failed. The request's own exclusions
 of a narrow target: `filtered_client_ids` and `filtered_explicit_mixed` for a
 `city` or `region` target (`ExcludeClientIds`, alone or with
-`ExcludeDestinations`, removed every admitted provider the target had).
+`ExcludeDestinations`, removed every admitted provider the lookup read; it
+reads only modern exits, so the target can still hold older ones).
 `ExcludeClientIds` also carries the client's runtime removals of providers that
 failed it, so such a zero can be a user left with nothing, but a city or region
 holds few providers and one client can exclude them all: they warn (below) and
