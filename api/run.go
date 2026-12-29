@@ -137,6 +137,8 @@ func Run(ctx context.Context, options RunOptions) error {
 	controller.InstallComputeAbuseHoldRooms()
 	// the model files config holds are checked beside the start, not before it: until its check ends a file answers 503
 	server.ConfigComputeModelStore().Check()
+	// the skill library too comes beside the start
+	skillPackOrigin.Read(0)
 	startStatsPusher := options.StartStatsPusher
 	if startStatsPusher == nil {
 		startStatsPusher = server.StartStatsPusher

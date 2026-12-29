@@ -106,6 +106,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"GET /clock":                                    routeAccessPublic,
 	"GET /health":                                   routeAccessPublic,
 	"GET /blocker/update":                           routeAccessPublic, // a signed public file, the same for every caller
+	"GET /skills/pack":                              routeAccessPublic, // the skill library's signed statement, the same for every caller
 	"GET /competition/v2/rounds/([^/]+)/result":     routeAccessPublic,
 	"GET /competition/v2/rounds/([^/]+)/decisions":  routeAccessPublic,
 	"GET /stats/last-90":                            routeAccessPublic,
@@ -671,9 +672,11 @@ var routeAccessByRoute = map[string]routeAccess{
 // the public class. DESIGN-COMPUTE §14.3's model routes (CO-49): "no token, so the api learns a file and an address
 // but never a member" (§6.5). GET /hello is the one connect's client strategy asks, with the bearer of the request it
 // goes beside, to learn that api answers: refused, each of a sidecar's requests was one more refusal on the count that
-// watches for a sidecar's token where it has no business (HOME-10).
+// watches for a sidecar's token where it has no business (HOME-10). GET /skills/pack names the files that a device then
+// takes by the model routes (DESIGN-COMPUTE §60.4), so it too never says who asks.
 var credentialUnreadRoutes = map[string]bool{
 	"GET /hello":                                  true,
+	"GET /skills/pack":                            true,
 	"GET /compute/models/([^/]+)/index":           true,
 	"HEAD /compute/models/([^/]+)/index":          true,
 	"GET /compute/models/([^/]+)/chunks/([^/]+)":  true,

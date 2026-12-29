@@ -788,6 +788,8 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 	// a local model file's chunk index and chunks from the api's mirror, public and read with no credential
 	// (DESIGN-COMPUTE §14.3, CO-49; compute_models_mount.go, CSRV-M11-01)
 	routes = append(routes, computeModelRoutes()...)
+	// the skill library's signed statement, whose files the model routes serve (DESIGN-COMPUTE §60.4)
+	routes = append(routes, skillPackRoutes()...)
 	// §14.3's api/compute routes, sidecar/handler's frame under the session's auth, each answering not_built until its
 	// task registers its handler (DESIGN-COMPUTE §14.3; sidecar_handler_mount.go, CSRV-M12-04)
 	routes = append(routes, computeApiRoutes()...)

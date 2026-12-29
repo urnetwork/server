@@ -120,7 +120,7 @@ func TestCredentialUnreadRoutesArePublic(t *testing.T) {
 		}
 	}
 	slices.Sort(listed)
-	want := append(slices.Clone(computeModelRouteKeys), "GET /hello")
+	want := append(slices.Clone(computeModelRouteKeys), "GET /hello", "GET /skills/pack")
 	slices.Sort(want)
 	if !slices.Equal(listed, want) {
 		t.Fatalf("credentialUnreadRoutes = %v, want the model routes and hello %v", listed, want)
