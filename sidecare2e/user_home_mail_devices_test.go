@@ -811,7 +811,7 @@ func TestE2eUserHome9ReceiverMoves(t *testing.T) {
 		if vaults != 1 {
 			t.Errorf("the move merges %d vaults, not Sam's one", vaults)
 		}
-		requireVaultAdmin(t, desktop.Core().ConfigFollower().Client(), laptop.Name, laptop.sidecarId)
+		requireVaultAdmin(t, desktop.app.Core().ConfigFollower().Client(), laptop.Name, laptop.sidecarId)
 		home.finish(t, []*bwApp{desktop, laptop}, statements)
 	})
 }
