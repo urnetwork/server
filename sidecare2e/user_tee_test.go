@@ -38,7 +38,9 @@ var teePlacementPhrases []byte
 // post on the EU's AI Act calls its ban the first "anywhere in the democratic
 // world". In English no prohibited phrase is part of that, as in Arabic and
 // Chinese one is.
-var teeOtherPhrases = []string{"في أي مكان في العالم الديمقراطي", "民主世界任何地方"}
+var teeOtherPhrases = []string{"في أي مكان في العالم الديمقراطي", "民主世界任何地方",
+	// UI-170's line on the VPN: the person is anywhere, and hidden from the sites
+	"the sites you visit, anywhere in the world", "los sitios que visitas, en cualquier parte del mundo", "которые вы посещаете, кто вы, в любой точке мира"}
 
 // Ignore punctuation, case, format characters and line wraps when looking
 // for a prohibited promise. Check the approved sentence before normalizing.

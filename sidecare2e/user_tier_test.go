@@ -163,7 +163,7 @@ func TestE2eUserTier16(t *testing.T) {
 			t.Fatalf("ur compute paygo printed %q, %v", text, err)
 		}
 
-		// No app and no command sets it: ur's grammar has no such word, the SDK's
+		// No device sets it without its person's sign-in: ur here has none, the SDK's
 		// checkout takes no renewal, and the route answers ur.io's session alone.
 		for _, args := range [][]string{{"compute", "paygo", "on"}, {"compute", "paygo", "--cap=40"}, {"compute", "auto-renew", "threshold", "--below=5", "--pack=10"}} {
 			if output, err := laptop.ur(ctx, args...); err == nil {
@@ -171,10 +171,13 @@ func TestE2eUserTier16(t *testing.T) {
 			}
 		}
 		requirePay3LegacyRefused(ctx, world.computeLedgerStripeFixture, world.client(dana.Owner()), 10, tierBlock)
+		// A person's full sign-in may set it from ur.io's page, or from an app or ur, which send no origin.
 		on := map[string]any{"on": true}
 		for label, caller := range map[string]struct{ bearer, origin string }{
-			"the app's own device":         {dana.Owner().Bearer(), tierWebOrigin()},
-			"a session from another place": {web, ""},
+			"the app's own device":           {dana.Owner().Bearer(), tierWebOrigin()},
+			"the app's own device, no page":  {dana.Owner().Bearer(), ""},
+			"her sign-in from another site":  {web, "https://elsewhere.example"},
+			"her sign-in from a hidden site": {web, "null"},
 		} {
 			if status, page := world.webPaygo(ctx, caller.bearer, caller.origin, on); status != http.StatusForbidden || page.CheckoutUrl != "" {
 				t.Fatalf("%s set pay as you go: HTTP %d, %+v", label, status, page)

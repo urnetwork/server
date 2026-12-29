@@ -266,9 +266,9 @@ func requireUserTierRows(ctx context.Context, t testing.TB, terminal *userGatewa
 	rows := strings.Split(strings.TrimRight(string(output), "\n"), "\n")
 	for index, want := range []struct{ name, price, adds string }{
 		{name: "Community"}, {name: "Pro"},
-		{name: "Compute Mini", price: "$14.99 a month", adds: "Includes Pro, a mail enclave and 5 compute credits a month"},
-		{name: "Compute Pro", price: "$29.99 a month", adds: "Includes Pro, a mail enclave and 15 compute credits a month"},
-		{name: "Compute Ultra", price: "$99.99 a month", adds: "Includes Pro, a mail enclave and 70 compute credits a month"},
+		{name: "Compute Mini", price: "$14.99 a month", adds: "Includes Pro, a mail enclave and 5 compute credits a month, 21.5 GB of storage with URnetwork"},
+		{name: "Compute Pro", price: "$29.99 a month", adds: "Includes Pro, a mail enclave and 15 compute credits a month, 21.5 GB of storage with URnetwork"},
+		{name: "Compute Ultra", price: "$99.99 a month", adds: "Includes Pro, a mail enclave and 70 compute credits a month, 21.5 GB of storage with URnetwork"},
 		{name: "Team"},
 	} {
 		marker := "  "

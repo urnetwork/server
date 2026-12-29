@@ -406,15 +406,21 @@ func TestE2eUserModel10Probe(t *testing.T) {
 			t.Fatalf("the bench measured one provider on the other's probe: %v after %v", err, tasks.asked)
 		}
 
-		// A sitting signs both, and the failure takes the old measurement with it. No release signs one its readers refuse.
+		// A sitting signs both, and the failure takes the old measurement with it. A release signs one only where its readers take it.
 		line, changed := userModel10Sitting(t, world.policy.Policy)
 		if err := record.ApplyDirectProbeReport(userModel10Dropper, changed(userModel10Dropper), failed); err != nil {
 			t.Fatal(err)
 		}
 		decide(kept, userModel10Keeper, changed(userModel10Keeper))
-		if _, err := sidecar.NewComputePolicyBuilder(&sidecar.ComputePolicyBuilderArgs{Clock: world.clock}).Build(&sidecar.ComputePolicyBuildArgs{
-			Previous: world.policy.Policy, Changes: &sidecar.ComputePolicyChangeSet{Direct: line}}); err == nil || !strings.Contains(err.Error(), "HarnessProbeSignable") {
-			t.Fatalf("a release signed a probe before every reader takes one: %v", err)
+		changes := &sidecar.ComputePolicyBuildArgs{Previous: world.policy.Policy, Changes: &sidecar.ComputePolicyChangeSet{Direct: line}}
+		// a release may hold probes back; ours signs them
+		holding := sidecar.DefaultComputePolicyBuildSettings()
+		holding.HarnessProbeSignable = false
+		if _, err := sidecar.NewComputePolicyBuilder(&sidecar.ComputePolicyBuilderArgs{Settings: holding, Clock: world.clock}).Build(changes); err == nil || !strings.Contains(err.Error(), "HarnessProbeSignable") {
+			t.Fatalf("a release that holds probes back signed one: %v", err)
+		}
+		if _, err := sidecar.NewComputePolicyBuilder(&sidecar.ComputePolicyBuilderArgs{Clock: world.clock}).Build(changes); err != nil {
+			t.Fatalf("our release signs no probe: %v", err)
 		}
 		plans.publishUserModel10Sitting(t, ctx, line)
 		if entry := listing(userModel10Dropper); entry.Measured || !entry.Probe.Refuses() || entry.Unavailable != "" {

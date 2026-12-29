@@ -324,12 +324,9 @@ func TestComputeEnclaveShippedSource(t *testing.T) {
 		if index < 0 || *machines[index] != (sidecar.EnclaveShape{Provider: sidecar.EnclaveProviderCathedral, ShapeId: enclaveWorldShape, HourNanoUsd: world.hourNanoUsd()}) {
 			t.Fatalf("the price list's %s: %+v", enclaveWorldShape, machines)
 		}
-		// no registered SSH key and no overlay: it could never check the room
-		if _, err := launcher.Plan(ctx, spec); !errors.Is(err, sidecar.ErrSshDeviceKeyRefused) {
-			t.Fatalf("a launch the device could not check: %v", err)
-		}
-		par15RegisterSsh(t, ctx, core)
-		if _, err := launcher.Plan(ctx, spec); !errors.Is(err, sidecar.ErrRemoteHarnessUnavailable) {
+		// no overlay: it could never check the room. That it registered no SSH key is no reason, since reading a room's host
+		// key signs in nowhere
+		if _, err := launcher.Plan(ctx, spec); !errors.Is(err, sidecar.ErrRemoteHarnessUnavailable) || errors.Is(err, sidecar.ErrSshDeviceKeyRefused) {
 			t.Fatalf("a launch the device could not reach: %v", err)
 		}
 		laptop.installRoomDial()
@@ -567,7 +564,10 @@ func TestComputeEnclaveShippedIndexer(t *testing.T) {
 		}
 		world.runPriceJob(ctx)
 		laptop := world.addShippedSponsor(ctx, "enclave-mail")
-		// a network whose mail is off is offered no indexer
+		// a network whose mail is off is offered no indexer, and this world runs no DNS that would have made the root
+		if err := model.EnsureDnsRoot(ctx, model.DnsUserRoot()); err != nil {
+			t.Fatalf("make the root of the network's names: %v", err)
+		}
 		if _, err := model.EnableMail(ctx, server.Id(laptop.networkId()), model.DnsUserRoot()); err != nil {
 			t.Fatalf("turn the network's mail on: %v", err)
 		}
