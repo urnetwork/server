@@ -199,7 +199,7 @@ func (self *userHome8Journey) moveHome(ctx context.Context, network *userHome8Ne
 	t.Helper()
 	app, core := phone.app, phone.app.Core()
 	who := network.Name + "'s phone"
-	stopped, err := model.ConfigTip(ctx, network.NetworkId)
+	before, err := model.ConfigTip(ctx, network.NetworkId)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,6 +225,8 @@ func (self *userHome8Journey) moveHome(ctx context.Context, network *userHome8Ne
 		current, inUse := core.StorageStoreRefs()
 		t.Fatalf("%s uses %+v after the move, and names %+v, not the network's store on itself with the log that began as %x: %v", who, inUse, current, genesis, err)
 	}
+	// the phone took the log over where api has it now, and api takes no entry after that one
+	stopped := self.requireOnlyForwardingSince(ctx, network, phoneId, before)
 	if state := self.jobs.repo(ctx, network).GetState(); slices.Contains([]protocol.EvsRepoState{
 		protocol.EvsRepoState_EVS_REPO_KEYING, protocol.EvsRepoState_EVS_REPO_ACTIVE, protocol.EvsRepoState_EVS_REPO_MOVING,
 	}, state) {
@@ -254,6 +256,40 @@ func (self *userHome8Journey) moveHome(ctx context.Context, network *userHome8Ne
 		{repo: repo, path: userHome8FilePath, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(network.text)}}},
 		{repo: repo, path: "at-home.txt", versions: []*caseFileWrite{{deviceName: "phone", byteCount: len(again)}}},
 	}
+}
+
+// Where the network's log at api ends, which went on from before only by the phone's Delegation to its own VPN component:
+// its forwarding is set up whenever the component is ready, which may be while the storage moves (DESIGN 18.6).
+func (self *userHome8Journey) requireOnlyForwardingSince(ctx context.Context, network *userHome8Network, phoneId sidecar.Id, before *bridge.AuthPin) *bridge.AuthPin {
+	t := self.t
+	t.Helper()
+	sequencer, err := model.CurrentConfigLogSequencer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := sequencer.Read(ctx, network.NetworkId, before.GetVersion())
+	if err != nil {
+		t.Fatalf("read %s's log at api after entry %d: %v", network.Name, before.GetVersion(), err)
+	}
+	for index, entryBytes := range read.Entries {
+		entry, signed, delegation := &bridge.AuthEntry{}, &bridge.Signed{}, &protocol.Delegation{}
+		if err := errors.Join(proto.Unmarshal(entryBytes, entry), proto.Unmarshal(entry.GetBody(), signed)); err != nil {
+			t.Fatalf("entry %d after %d of %s's log: %v", index+1, before.GetVersion(), network.Name, err)
+		}
+		kind := bridge.SignedType(signed.GetType())
+		if kind == bridge.SignedType_SIGNED_DELEGATION {
+			if err := proto.Unmarshal(signed.GetBody(), delegation); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if index != 0 || !bytes.Equal(signed.GetSignerId(), phoneId.Bytes()) || !bytes.Equal(delegation.GetForward().GetForwardSidecarId(), phoneId.Bytes()) {
+			t.Fatalf("while %s's storage moved home api took a %s of %x, not only the phone's one Delegation to its VPN component", network.Name, kind, signed.GetSignerId())
+		}
+	}
+	if len(read.Entries) == 0 {
+		return before
+	}
+	return read.Tip
 }
 
 // Brings a network's storage home on the app's page, as a person does: the page offers the phone they hold, they start it,
