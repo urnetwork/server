@@ -237,6 +237,8 @@ func TestE2eUserHome7Offer(t *testing.T) {
 		privacy.Check(ctx, t)
 		expected := photos.caseNetwork(photos.caseFiles("phone", files), "indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas",
 			"repo_create by phone", "repo_grant by phone",
+			// his yes to the move made the NAS an admin of what his phone made (owner decision 1619)
+			"repo_admin by nas",
 			// the log says that the storage comes from the NAS. That nothing does any more it says once the copy there is deleted
 			"indexer_set by nas")
 		expected.community, expected.reached = false, true
