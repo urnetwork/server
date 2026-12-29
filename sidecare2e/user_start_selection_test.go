@@ -289,8 +289,8 @@ func runUserStartSelection(t *testing.T, end userStart7End, qualification *userS
 					cut(world)
 				}
 			})
-			personalSide.checkLog(ctx, t, workSide)
-			workSide.checkLog(ctx, t, personalSide)
+			personalSide.checkLog(ctx, t, closing, workSide)
+			workSide.checkLog(ctx, t, closing, personalSide)
 			capture := world.T3().Net().Capture()
 			closing.Plant(capture, "personal note", personalTerm)
 			closing.Plant(capture, "work notes", workTerm)
@@ -541,8 +541,8 @@ func runUserStartSelection(t *testing.T, end userStart7End, qualification *userS
 				versions: []*caseFileWrite{{deviceName: "Cleo's laptop", byteCount: len(personalAfterRestart)}}})
 			workFiles = append(workFiles, &caseRepoFile{repo: workReader, path: restartedPath,
 				versions: []*caseFileWrite{{deviceName: "Ana's laptop", byteCount: len(workAfterStop)}}})
-			personalSide.checkLog(ctx, t, workSide)
-			workSide.checkLog(ctx, t, personalSide)
+			personalSide.checkLog(ctx, t, closing, workSide)
+			workSide.checkLog(ctx, t, closing, personalSide)
 			personalSide.atClose(closing, world)
 			workSide.atClose(closing, world)
 			personalNames[personalDevices[1].Sidecar().Identity().SidecarId] = "Cleo's home server"
