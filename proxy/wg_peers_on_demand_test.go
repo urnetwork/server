@@ -189,11 +189,20 @@ func settledGoroutines() int {
 	return runtime.NumGoroutine()
 }
 
+// udpPortBound asks the port from outside: a port that nobody has bound answers
+// a datagram with a refusal. Binding it to find out would take it for a moment,
+// and a device that binds it just then fails and never comes up.
 func udpPortBound(port int) bool {
-	pc, err := net.ListenPacket("udp4", fmt.Sprintf("0.0.0.0:%d", port))
+	conn, err := net.Dial("udp4", fmt.Sprintf("127.0.0.1:%d", port))
 	if err != nil {
-		return true
+		return false
 	}
-	pc.Close()
-	return false
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(100 * time.Millisecond))
+	if _, err := conn.Write([]byte{0}); err != nil {
+		return false
+	}
+	_, err = conn.Read(make([]byte, 1))
+	netErr, ok := err.(net.Error)
+	return ok && netErr.Timeout()
 }

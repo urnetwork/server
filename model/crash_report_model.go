@@ -16,7 +16,8 @@ package model
 // the os version, the device's model, the cpu architecture, the bundle id, the
 // day it happened, the exception's type, code and signal, an objective-c
 // exception's name and class, the termination reason, a hang's duration, and
-// the call stacks as binary names, binary uuids, offsets and sample counts.
+// the call stacks as binary names, binary uuids, offsets and sample counts, or
+// as function names with their source file's name and line.
 // Nothing of who sent it: no network, user or client id, no address, no time
 // finer than the day it was stored. bringyourctl crash-reports lists and reads
 // them (ListCrashReports, GetCrashReport), and nothing else does.
@@ -43,15 +44,31 @@ const CrashReportKeyPrefix = "crash"
 
 // The kinds and sources of a report, and the platforms that send one.
 const (
-	CrashReportKindCrash       = "crash"
-	CrashReportKindHang        = "hang"
+	CrashReportKindCrash = "crash"
+	CrashReportKindHang  = "hang"
+	// apple's MetricKit
 	CrashReportSourceMetricKit = "metrickit"
+	// the crash output of the Go runtime, an uncaught Java or Kotlin exception,
+	// and a crash of the app's native code (sdk crash_files.go)
+	CrashReportSourceGo     = "go"
+	CrashReportSourceJava   = "java"
+	CrashReportSourceNative = "native"
 )
+
+var crashReportSources = []string{
+	CrashReportSourceMetricKit,
+	CrashReportSourceGo,
+	CrashReportSourceJava,
+	CrashReportSourceNative,
+}
 
 var crashReportPlatforms = []string{"ios", "macos", "android", "windows", "linux"}
 
 // The day layout of a report and of its key.
 const crashReportDayLayout = "2006-01-02"
+
+// The highest line of a source file a frame keeps.
+const crashReportMaxLine = 10_000_000
 
 // The bounds of a stored report and how long it is kept.
 type CrashReportSettings struct {
@@ -67,9 +84,10 @@ type CrashReportSettings struct {
 	MaxFrameCount     int
 	MaxFrameDepth     int
 	// the longest text of each kind
-	MaxTokenLength      int
-	MaxBinaryNameLength int
-	MaxReasonLength     int
+	MaxTokenLength        int
+	MaxBinaryNameLength   int
+	MaxFunctionNameLength int
+	MaxReasonLength       int
 	// how far back a report being stored is looked for under the days before
 	// its own (StoreCrashReport): a resend that crossed midnight (utc) finds
 	// the copy its first send stored. Each day back is one list of the store
@@ -80,15 +98,16 @@ type CrashReportSettings struct {
 // A new value on every call.
 func DefaultCrashReportSettings() *CrashReportSettings {
 	return &CrashReportSettings{
-		Retention:            30 * 24 * time.Hour,
-		MaxReportByteCount:   256 * 1024,
-		MaxReportsPerRequest: 10,
-		MaxCallStackCount:    64,
-		MaxFrameCount:        4096,
-		MaxFrameDepth:        512,
-		MaxTokenLength:       64,
-		MaxBinaryNameLength:  128,
-		MaxReasonLength:      200,
+		Retention:             30 * 24 * time.Hour,
+		MaxReportByteCount:    256 * 1024,
+		MaxReportsPerRequest:  10,
+		MaxCallStackCount:     64,
+		MaxFrameCount:         4096,
+		MaxFrameDepth:         512,
+		MaxTokenLength:        64,
+		MaxBinaryNameLength:   128,
+		MaxFunctionNameLength: 256,
+		MaxReasonLength:       200,
 		// the day before: a resend comes seconds after its first send. The
 		// sdk's resend at its next start can be later, and is stored again
 		// under its own day
@@ -128,9 +147,14 @@ type CrashReportCallStack struct {
 }
 
 type CrashReportFrame struct {
-	BinaryName  string              `json:"binary_name,omitempty"`
-	BinaryUuid  string              `json:"binary_uuid,omitempty"`
-	Offset      uint64              `json:"offset"`
+	BinaryName string `json:"binary_name,omitempty"`
+	BinaryUuid string `json:"binary_uuid,omitempty"`
+	Offset     uint64 `json:"offset"`
+	// a function by its name, in place of a binary and an offset, with its
+	// source file's name, never a path, and the line
+	Function    string              `json:"function,omitempty"`
+	File        string              `json:"file,omitempty"`
+	Line        int                 `json:"line,omitempty"`
 	SampleCount int                 `json:"sample_count,omitempty"`
 	SubFrames   []*CrashReportFrame `json:"sub_frames,omitempty"`
 }
@@ -157,7 +181,7 @@ func NormalizeCrashReport(report *CrashReport, settings *CrashReportSettings) (*
 	if !slices.Contains(crashReportPlatforms, report.Platform) {
 		return nil, fmt.Errorf("unknown platform")
 	}
-	if report.Source != CrashReportSourceMetricKit {
+	if !slices.Contains(crashReportSources, report.Source) {
 		return nil, fmt.Errorf("unknown source")
 	}
 	if report.Kind != CrashReportKindCrash && report.Kind != CrashReportKindHang {
@@ -233,15 +257,15 @@ func (self *CrashReport) saysWhatHappened() bool {
 		return true
 	}
 	return slices.ContainsFunc(self.CallStacks, func(callStack *CrashReportCallStack) bool {
-		return crashReportFramesNameABinary(callStack.Frames)
+		return crashReportFramesNameAPlace(callStack.Frames)
 	})
 }
 
-// Whether a frame names its binary, by name or uuid: an offset alone is into
-// nothing.
-func crashReportFramesNameABinary(frames []*CrashReportFrame) bool {
+// Whether a frame names its function, or its binary by name or uuid: an offset
+// alone is into nothing.
+func crashReportFramesNameAPlace(frames []*CrashReportFrame) bool {
 	return slices.ContainsFunc(frames, func(frame *CrashReportFrame) bool {
-		return frame.BinaryName != "" || frame.BinaryUuid != "" || crashReportFramesNameABinary(frame.SubFrames)
+		return frame.Function != "" || frame.BinaryName != "" || frame.BinaryUuid != "" || crashReportFramesNameAPlace(frame.SubFrames)
 	})
 }
 
@@ -259,6 +283,14 @@ func normalizeCrashReportFrames(frames []*CrashReportFrame, depth int, frameCoun
 			BinaryName: crashReportToken(frame.BinaryName, settings.MaxBinaryNameLength, isCrashReportBinaryNameByte),
 			BinaryUuid: crashReportBinaryUuid(frame.BinaryUuid),
 			Offset:     frame.Offset,
+			Function:   crashReportFunction(frame.Function, settings.MaxFunctionNameLength),
+		}
+		if normal.Function != "" {
+			// a file without its function is no place
+			normal.File = crashReportToken(frame.File, settings.MaxBinaryNameLength, isCrashReportBinaryNameByte)
+			if normal.File != "" && 0 < frame.Line && frame.Line <= crashReportMaxLine {
+				normal.Line = frame.Line
+			}
 		}
 		if 0 < frame.SampleCount {
 			normal.SampleCount = frame.SampleCount
@@ -320,6 +352,22 @@ func isCrashReportDeviceTypeByte(c byte) bool {
 
 func isCrashReportBinaryNameByte(c byte) bool {
 	return isCrashReportLetterOrDigit(c) || c == '.' || c == '_' || c == '-' || c == '+' || c == ' '
+}
+
+// A function's name, "" for anything else. A path of the person's machine is not
+// one: a name has "/" only between the parts of a Go package.
+func crashReportFunction(value string, maxLength int) string {
+	function := crashReportToken(value, maxLength, isCrashReportFunctionByte)
+	if strings.HasPrefix(function, "/") {
+		return ""
+	}
+	return function
+}
+
+// A byte of a function's name as Go and Java print it, such as
+// example.com/app.(*Client).run.func1 or com.example.Main$go$1.<init>.
+func isCrashReportFunctionByte(c byte) bool {
+	return isCrashReportLetterOrDigit(c) || strings.IndexByte("._-/$*()[]<>,", c) != -1
 }
 
 func isCrashReportMeasureByte(c byte) bool {

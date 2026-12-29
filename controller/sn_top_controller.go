@@ -21,6 +21,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"math"
 	"math/big"
 	"sort"
 	"strings"
@@ -228,7 +229,8 @@ type SnTopFleet struct {
 // SnTopRow is one network's row. It never carries the network id, and the
 // name only for a network that turned on points_leaderboard_public (Q12).
 // BoundFromEpoch is only in the caller's own row: the first epoch of a binding
-// on record that hasn't started, while none counts yet.
+// on record that hasn't started, while none counts yet. BoundFromTime is when
+// that epoch starts, as snBoundFromTime estimates it.
 type SnTopRow struct {
 	Position       int          `json:"position"`
 	Name           string       `json:"name"`
@@ -245,6 +247,7 @@ type SnTopRow struct {
 	VerifyEligible bool         `json:"verify_eligible"`
 	ClaimPrompt    bool         `json:"claim_prompt"`
 	BoundFromEpoch uint64       `json:"bound_from_epoch,omitempty"`
+	BoundFromTime  *time.Time   `json:"bound_from_time,omitempty"`
 	IsMe           bool         `json:"is_me"`
 	Fleets         []SnTopFleet `json:"fleets"`
 }
@@ -418,6 +421,9 @@ func snTopEmptySnapshot() *SnTopSnapshot {
 	}
 }
 
+// snTopFleetFromModel is the fleet as the board's answers carry it. The contract
+// counts a generation in an unsigned 64-bit number, the answer's integers are
+// signed ones, so it ends at the largest of those.
 func snTopFleetFromModel(fleet *model.SnTopFleetRow) SnTopFleet {
 	var replicaScore *float64
 	if fleet.ReplicaAvailable {
@@ -426,7 +432,7 @@ func snTopFleetFromModel(fleet *model.SnTopFleetRow) SnTopFleet {
 	}
 	return SnTopFleet{
 		Uid:             int(fleet.Key.Uid),
-		Generation:      fleet.Key.Generation,
+		Generation:      min(fleet.Key.Generation, math.MaxInt64),
 		ValidToEpoch:    fleet.ValidToEpoch,
 		ReplicaScore:    replicaScore,
 		ValidatorScore:  fleet.ValidatorScore,
@@ -474,7 +480,8 @@ func snTopRowFromModel(row *model.SnTopNetworkRow, fleets []*model.SnTopFleetRow
 func snTopRowWithBinding(ctx context.Context, networkId server.Id, row *SnTopRow) {
 	if bound := snHeadBoundState(ctx, networkId, snCurrentEpoch(ctx)); bound.claimed() {
 		row.ClaimPrompt = false
-		row.BoundFromEpoch = bound.fromEpoch
+		row.BoundFromEpoch = snBoundFromEpoch(bound.fromEpoch)
+		row.BoundFromTime = snBoundFromTime(ctx, bound.fromEpoch)
 	}
 }
 

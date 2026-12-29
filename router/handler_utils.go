@@ -676,8 +676,12 @@ func WrapWithInputBodyFormatterNoAuth[T any, R any](
 // storage, transport or a dependency's url: it is answered with a fixed 500
 // and its text stays in the caller's log. Every answer declares its length
 // (WriteResponse).
+//
+// An authentication or session store that did not answer is a 503 with a
+// retry hint: it says nothing about the presented credential.
 func RaiseHttpError(err error, w http.ResponseWriter) (statusError bool) {
-	if errors.Is(err, session.ErrAuthUnavailable) {
+	if sessionStoreUnavailable(err) {
+		w.Header().Set("Retry-After", "1")
 		// Only a separately declared safe unavailable body can override the
 		// fixed dependency response. Arbitrary error causes remain private.
 		var unavailableBody interface{ HttpUnavailableResultBody() any }
@@ -685,7 +689,6 @@ func RaiseHttpError(err error, w http.ResponseWriter) (statusError bool) {
 			if body, marshalErr := json.Marshal(unavailableBody.HttpUnavailableResultBody()); marshalErr == nil {
 				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("X-Content-Type-Options", "nosniff")
-				w.Header().Set("Retry-After", "1")
 				WriteResponse(w, http.StatusServiceUnavailable, append(body, '\n'))
 				return true
 			}
@@ -756,7 +759,13 @@ var errUndeclaredImpl = fmt.Errorf("%d Service temporarily unavailable.", http.S
 // Reports whether RaiseHttpError answers err with a status err chose, by the
 // "<code> message" convention or as an authentication outage.
 func DeclaresHttpStatus(err error) bool {
-	return errors.Is(err, session.ErrAuthUnavailable) || httpErrorCodeRegex.MatchString(err.Error())
+	return sessionStoreUnavailable(err) || httpErrorCodeRegex.MatchString(err.Error())
+}
+
+// Either name of an outage of what authentication reads. Most returns join the
+// two, some carry only the store's.
+func sessionStoreUnavailable(err error) bool {
+	return errors.Is(err, session.ErrAuthUnavailable) || errors.Is(err, session.ErrSessionStoreUnavailable)
 }
 
 // An impl error that declares no status is an unexpected internal failure,

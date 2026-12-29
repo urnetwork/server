@@ -121,13 +121,6 @@ func TestRandomnessRule(t *testing.T) {
 		paths: []string{
 			// vendored forks of pgx and go-redis
 			"third_party/",
-			// the latency simulator, whose seeded go 1 generators reproduce its
-			// recorded runs and baselines exactly
-			"connect/sim-latency/",
-			// the competition's providers.yml generator, which must stay byte
-			// identical to the frozen simulator that produced the baseline
-			// (TestGenerateSimLatencyWorkloadMatchesFrozenSimulator)
-			"controller/competition_sim_latency_controller.go",
 		},
 	}
 

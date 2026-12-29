@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -33,6 +34,19 @@ func sessionClockSampleSafe(start, end, authority time.Time) (bool, time.Duratio
 	return difference <= SessionClockDisagreementLimit, difference
 }
 
+// added to Redis's time by verifySessionMintClock; zero but in a test
+var sessionClockTestShift atomic.Int64
+
+// Testing_ShiftSessionClock moves Redis's time by shift as every mint reads
+// it, until the returned function restores it. Past
+// SessionClockDisagreementLimit every registration of a session answers
+// ErrAuthUnavailable at once, a fresh session's included, which a silent Redis
+// leaves untagged instead (session_mint_untagged.go).
+func Testing_ShiftSessionClock(shift time.Duration) func() {
+	previous := sessionClockTestShift.Swap(int64(shift))
+	return func() { sessionClockTestShift.Store(previous) }
+}
+
 func verifySessionMintClock(ctx context.Context) error {
 	start := server.NowUtc()
 	var authority time.Time
@@ -44,6 +58,7 @@ func verifySessionMintClock(ctx context.Context) error {
 	if err != nil {
 		return errors.Join(ErrAuthUnavailable, ErrSessionStoreUnavailable)
 	}
+	authority = authority.Add(time.Duration(sessionClockTestShift.Load()))
 	safe, disagreement := sessionClockSampleSafe(start, server.NowUtc(), authority)
 	sessionClockDisagreement.Set(disagreement.Seconds())
 	if !safe {

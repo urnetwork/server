@@ -62,14 +62,12 @@ func (self RunOptions) Validate() error {
 
 func exchangeSettingsForRun(options RunOptions) *ExchangeSettings {
 	settings := DefaultExchangeSettings()
-	// The connect service allows in-process delivery to its own residents,
-	// which the Redis control then chooses by block (LocalTransportDefault
-	// keeps it off until it does). alt's embedded exchange keeps the ceiling
-	// off.
+	// The connect service delivers to its own residents in process on every
+	// block (LocalTransportDefault); the Redis control can turn blocks off.
+	// An exchange another program embeds keeps the ceiling off.
 	settings.EnableLocalTransport = true
 	// The same for forwards to its own residents, under the control's
-	// `localForward` (LocalForwardDefault keeps them off until it names a
-	// block).
+	// `localForward` (LocalForwardDefault).
 	settings.EnableLocalForward = true
 	// The connect service recycles the stuck providers the api reports
 	// (client_recycle.go) on every block, with no runtime control; alt's
@@ -173,7 +171,11 @@ func runWithDependencies(
 	if options.LoopbackPprof {
 		// up before readiness, so a stuck start can be profiled, and closed
 		// last, after the drain
-		pprofListener, err := loopbackpprof.NewFromEnv(loopbackpprof.Connect, loopbackpprof.DefaultSettings(), prometheus.DefaultRegisterer)
+		pprofSettings := loopbackpprof.DefaultSettings()
+		pprofSettings.StartTimerCensus = func() (func() string, error) {
+			return startTimerCensusReport(&settings.TimerCensus)
+		}
+		pprofListener, err := loopbackpprof.NewFromEnv(loopbackpprof.Connect, pprofSettings, prometheus.DefaultRegisterer)
 		if err != nil {
 			// Optional diagnostics must not gate serving.
 			glog.Errorf("[connect]loopback pprof unavailable (%s); continuing primary startup\n", err)

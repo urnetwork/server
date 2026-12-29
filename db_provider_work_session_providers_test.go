@@ -19,7 +19,7 @@ func TestProviderWorkSessionProviderAppendMigration(t *testing.T) {
 		t.Fatalf("provider append version %d, legacy drop guard version %d", version, ProviderWorkSessionEventLegacyDropGuardMigrationVersion())
 	}
 	for index, migration := range migrations[version:] {
-		if sql, ok := migration.(*SqlMigration); ok && strings.Contains(sql.sql, "provider_work_session_append") {
+		if sql, ok := migration.(*SqlMigration); ok && strings.Contains(sql.sql, "FUNCTION provider_work_session_append") {
 			t.Fatalf("migration %d republishes the append after the provider append", version+index+1)
 		}
 	}

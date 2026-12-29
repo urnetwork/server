@@ -38,7 +38,10 @@ while pro.yml `enforce_concurrent_clients` is on:
   **active top-level clients**, one per running installation. A client idle for
   30 days (`TopLevelClientIdleExpiration`) is deactivated and stops counting;
   provider installs (`provide_intent`) and child clients (`source_client_id`)
-  never count. A refusal is `error.client_limit_exceeded`.
+  never count. With the default limit, a provider from before the install
+  records doesn't count either (`recordlessProviderSql`: created before
+  2026-12-28, public now, and measured by the server's own probe). An Embed
+  allowance counts it. A refusal is `error.client_limit_exceeded`.
 - The **concurrent connection limit**: the tier's pro.yml `concurrent_clients`
   caps connected top-level clients, at creation (`NetworkConcurrentClientsExceeded`,
   `error.upgrade_required`) and at connection activation (`CanConnectNetworkPeer`,
@@ -50,7 +53,7 @@ and the concurrent connection limit:
 - Storage: `network_top_level_client_limit (network_id PK, top_level_client_limit,
   update_time)`. No row means the defaults: 100 and the tier's limit.
 - Enforcement: the `AuthNetworkClient` create cap reads the network's limit in the
-  provisioning transaction (`networkTopLevelClientLimitInTx`) and counts with
+  provisioning transaction (`networkTopLevelClientCapReached`) and counts with
   `LIMIT limit+1`. The concurrent gates and the provider intent's normal client
   limit read it through `networkConcurrentClientLimit`, which uses the row when
   there is one and the tier otherwise. Every gate stays behind the rollout switch.
@@ -322,11 +325,12 @@ network by network, and the flag gates the Embed APIs
 
   `client_limit` is the effective top-level client allowance: the
   `network_top_level_client_limit` override, or the default 100.
-  `active_client_count` is exactly what the create cap counts (active top-level
-  clients that are not provider installs). It comes from the same query,
-  `countNetworkActiveTopLevelClients`, scanned up to the largest allowance + 1, so
-  it is exact for any allowance. Both values are read from the db, not the
-  caches.
+  `active_client_count` is what the create cap counts (active top-level
+  clients that are not provider installs). For a network with an allowance it
+  comes from the same query, `countNetworkActiveTopLevelClients`, scanned up to
+  the largest allowance + 1, so it is exact for any allowance. With the default
+  limit it is `countNetworkActiveDevices`, among the network's first 50,000
+  top-level clients. Both values are read from the db, not the caches.
 - Cache: every gated call reads the flag through a per-process cache (30 s ttl,
   bounded at 8,192 networks), like the allowance. The entry holds both
   meanings from one read. Enable and disable refresh both caches in the

@@ -290,10 +290,11 @@ func reconcileClockCandidate(ctx context.Context, candidate ByteCount) ByteCount
 }
 
 // Performs a best-effort block-9 aggregate reconciliation in one call, walking
-// the raw tail to completion. The destination close is the canonical transfer
-// count, matching RollupTransferAuditEvents. The Lua max can fill an aggregate
-// gap without overwriting a newer live value. The task checkpoints the same
-// walk across bounded runs with ClockBackfill instead.
+// the raw tail to completion. A contract counts its destination close, at most
+// its size (contract_counted_byte_count.go), matching RollupTransferAuditEvents.
+// The Lua max can fill an aggregate gap without overwriting a newer live value.
+// The task checkpoints the same walk across bounded runs with ClockBackfill
+// instead.
 //
 // Live settlement increments that commit during the walk already advance
 // Redis; the monotonic reconcile preserves that newer value. Repeating the
@@ -309,16 +310,16 @@ func BackfillClock(ctx context.Context) ByteCount {
 	return reconcileClockCandidate(ctx, clockBackfillCandidate(ctx))
 }
 
-// clockContractTransferByteCount reads the same canonical destination close
-// used by BackfillClock. It is reserved for rare closure paths that do not
-// already have the close rows in memory.
+// clockContractTransferByteCount reads what BackfillClock counts for one
+// contract. It is reserved for rare closure paths that do not already have the
+// close rows in memory.
 func clockContractTransferByteCount(ctx context.Context, contractId server.Id) ByteCount {
 	var byteCount ByteCount
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(
 			ctx,
 			`
-                SELECT contract_close.used_transfer_byte_count
+                SELECT `+contractCountedByteCountSql("contract_close.used_transfer_byte_count", "transfer_contract.transfer_byte_count")+`
                 FROM transfer_contract
                 INNER JOIN contract_close ON
                     contract_close.contract_id = transfer_contract.contract_id AND

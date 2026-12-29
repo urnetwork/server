@@ -342,11 +342,12 @@ func dropFindProviders2ExitClassRefusals(
 }
 
 // The supply check of a residential-locked create without unique_exit:
-// whether the proxy's location holds at least one exit of the class.
-// Injectable for tests.
-type ExitClassSupplySource func(clientSession *session.ClientSession, specs []*ProviderSpec, exitClass string) (bool, error)
+// whether the proxy's device can draw at least one exit of the class, from its
+// location or, unless strict (ProxyDeviceState.StrictLocation), the region or
+// country above it. Injectable for tests.
+type ExitClassSupplySource func(clientSession *session.ClientSession, specs []*ProviderSpec, exitClass string, strict bool) (bool, error)
 
-func findProvidersExitClassSupply(clientSession *session.ClientSession, specs []*ProviderSpec, exitClass string) (bool, error) {
+func findProvidersExitClassSupply(clientSession *session.ClientSession, specs []*ProviderSpec, exitClass string, strict bool) (bool, error) {
 	var usLocationId *server.Id
 	if locationId, ok := countryCodeLocationIds()["us"]; ok {
 		usLocationId = &locationId
@@ -362,6 +363,7 @@ func findProvidersExitClassSupply(clientSession *session.ClientSession, specs []
 			ForceCount: true,
 			RankMode:   RankModeQuality,
 			ExitClass:  exitClass,
+			Strict:     strict,
 		}, clientSession, FindProviders2LookupHosted),
 		clientSession,
 	)
@@ -425,8 +427,9 @@ func planExitClassCreate(
 		}
 	}
 	var location *sdk.ConnectLocation
+	strict := false
 	if deviceState != nil {
-		location = deviceState.Location
+		location, strict = deviceState.Location, deviceState.StrictLocation
 	}
 	specs, err := exitClassProviderSpecs(location)
 	if err != nil {
@@ -435,7 +438,7 @@ func planExitClassCreate(
 	if refusal := admitSearch(); refusal != nil {
 		return refusal
 	}
-	supplied, err := exitClassSupplySource(clientSession, specs, proxyConfig.ExitClass)
+	supplied, err := exitClassSupplySource(clientSession, specs, proxyConfig.ExitClass, strict)
 	if err != nil {
 		glog.Infof("[exitclass]supply for network %s: %s\n", networkId, err)
 	}

@@ -360,6 +360,9 @@ func TestLoopbackPprofServesNothingElse(t *testing.T) {
 		"/debug/pprof/x/../goroutine",
 		"/",
 		"/metrics",
+		// no census without one in the settings
+		"/debug/timercensus",
+		"/debug/timercensus?seconds=1",
 	} {
 		if status, _ := testPprofGet(listener, path); status != http.StatusNotFound {
 			t.Errorf("GET %s answered %d, want 404", path, status)
@@ -462,13 +465,11 @@ func TestLoopbackPprofCapsCpuProfileSeconds(t *testing.T) {
 	}
 
 	// the cap is the setting's, a fraction of a second included
-	capped := DefaultSettings()
-	capped.MaxCpuProfileDuration = 1500 * time.Millisecond
 	for seconds, duration := range map[int64]time.Duration{
 		1: 1 * time.Second,
 		2: 1500 * time.Millisecond,
 	} {
-		if got := capped.cpuProfileDuration(seconds); got != duration {
+		if got := cutSeconds(seconds, 1500*time.Millisecond); got != duration {
 			t.Errorf("%d seconds under a 1.5 s cap profiles %s, want %s", seconds, got, duration)
 		}
 	}
@@ -742,6 +743,8 @@ func TestLoopbackPprofRefusesInvalidSettings(t *testing.T) {
 	for _, change := range []func(*Settings){
 		func(settings *Settings) { settings.DefaultCpuProfileDuration = 0 },
 		func(settings *Settings) { settings.MaxCpuProfileDuration = -time.Second },
+		func(settings *Settings) { settings.DefaultTimerCensusDuration = 0 },
+		func(settings *Settings) { settings.MaxTimerCensusDuration = -time.Second },
 		func(settings *Settings) { settings.MaxConcurrentRequestCount = 0 },
 		func(settings *Settings) { settings.ReadHeaderTimeout = 0 },
 		func(settings *Settings) { settings.WriteTimeoutMargin = 0 },

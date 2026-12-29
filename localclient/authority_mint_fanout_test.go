@@ -15,6 +15,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/connect/protocol"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
@@ -654,6 +655,7 @@ func TestAuthorityMintRestoredIdentityAvoidsFreshQueries(t *testing.T) {
 		restored.SetIdentityStore(&authorityMintIdentityStore{identity: connect.WindowClientIdentity{
 			ClientId: original.ClientId, ByJwt: original.ClientAuth.ByJwt,
 			InstanceId: original.ClientAuth.InstanceId, Destination: destination,
+			ProvideSecretKeys: map[protocol.ProvideMode][]byte{protocol.ProvideMode_Network: {1}},
 		}})
 		poolLabels := map[string]string{"pool": "default", "outcome": "acquired"}
 		acquiresBefore := authorityObservedCounter(t, "urnetwork_pg_pool_acquires_total", poolLabels)

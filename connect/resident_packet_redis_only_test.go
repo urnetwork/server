@@ -23,7 +23,6 @@ func testResidentPacketRedisOnlyConstruction(t testing.TB, value string, active,
 	settings := DefaultExchangeSettings()
 	settings.EnableNetworkPeers = false
 	settings.KeyEventDelivery.Enabled = false
-	settings.ContractHoleCompatibilityFallback = true
 	settings.ResidentForwardQueueShardCount = 1
 	ledger := &residentPayloadLedger{}
 	settings.payloadOwnerLedger = ledger
@@ -225,7 +224,6 @@ func TestResidentPacketRedisOnlyConstructorsCancelWithoutPostgres(t *testing.T) 
 		settings := DefaultExchangeSettings()
 		settings.EnableNetworkPeers = false
 		settings.KeyEventDelivery.Enabled = false
-		settings.ContractHoleCompatibilityFallback = true
 		exchange := NewExchange(ctx, "synthetic-resident.example", "connect", "synthetic", nil, nil, settings)
 		defer exchange.Close()
 		resident := NewResident(ctx, exchange, server.NewId(), server.NewId(), server.NewId())

@@ -21,6 +21,10 @@ import (
 
 const closeFunctionFairnessCount = 288
 
+// Settlement queued one row of this removed function per contract before
+// 2026-11-11 (BILLING-SPLIT.md); the closes here must queue none.
+const removedProviderTotalsFunctionName = "github.com/urnetwork/server/model.ApplyLegacyProviderTotals"
+
 // Each paid owner's first claim closes its four contracts in one owner batch
 // and removes the other three queued closes; each free contract is its own
 // claim. The prefix covers every paid owner and the first free round.
@@ -265,7 +269,7 @@ func readCloseFunctionFairness(ctx context.Context, f closeFunctionFairnessFixtu
             (SELECT count(DISTINCT function_name) FROM finished_task WHERE function_name=ANY($5) AND post_completed),
             (SELECT count(*) FROM finished_task WHERE COALESCE(reschedule_error,'')<>'' OR COALESCE(post_error,'')<>'')+
             (SELECT count(*) FROM pending_task WHERE reschedule_error_count<>0)`, f.paid, f.free,
-			NewScheduledContractClosureTaskTarget().TargetFunctionName(), model.NewLegacyProviderTotalsTaskTarget().TargetFunctionName(), canaries, model.NewLegacyNetEscrowMirrorTaskTarget().TargetFunctionName()).Scan(
+			NewScheduledContractClosureTaskTarget().TargetFunctionName(), removedProviderTotalsFunctionName, canaries, model.NewLegacyNetEscrowMirrorTaskTarget().TargetFunctionName()).Scan(
 			&s.Children, &s.PendingChildren, &s.Paid, &s.Free, &s.Unsettled, &s.Journals, &s.ProviderPending, &s.MirrorPending, &s.Canaries, &s.Errors))
 	})
 	return s
@@ -372,7 +376,7 @@ func TestCloseScheduledBacklogKeepsFinancialAndRecurringProgress(t *testing.T) {
 		settings.FairClaimFunctions = true
 		settings.PollTimeout = 20 * time.Millisecond
 		worker := task.NewTaskWorker(ctx, settings)
-		worker.AddTargets(closeTarget, NewTransferDebitTaskTarget(), model.NewLegacyProviderTotalsTaskTarget(), model.NewLegacyNetEscrowMirrorTaskTarget())
+		worker.AddTargets(closeTarget, NewTransferDebitTaskTarget(), model.NewLegacyNetEscrowMirrorTaskTarget())
 		for _, canary := range canaries {
 			worker.AddTargets(canary)
 		}
@@ -382,42 +386,6 @@ func TestCloseScheduledBacklogKeepsFinancialAndRecurringProgress(t *testing.T) {
 		release := func() { releaseOnce.Do(func() { close(closeTarget.release) }) }
 		defer func() { release(); worker.Close(); cancel(); <-done }()
 		go func() { defer close(done); server.HandleError(worker.Run, func(err error) { runErr = err }) }()
-		// Settlement queues no provider totals since 2026-11-11
-		// (BILLING-SPLIT.md), so this finds no rows; it keeps any row an older
-		// producer would schedule for the drain due at once for the per-task
-		// reader this worker registers.
-		dueStop, dueDone := make(chan struct{}), make(chan struct{})
-		go func() {
-			defer close(dueDone)
-			ticker := time.NewTicker(20 * time.Millisecond)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-dueStop:
-					return
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-				}
-				server.HandleError(func() {
-					server.Tx(ctx, func(tx server.PgTx) {
-						now := server.NowUtc()
-						server.RaisePgResult(tx.Exec(ctx, `UPDATE pending_task SET run_at=$2
-							WHERE ctid=ANY(ARRAY(SELECT ctid FROM pending_task WHERE function_name=$1 AND run_at>$2 FOR UPDATE SKIP LOCKED))`,
-							model.NewLegacyProviderTotalsTaskTarget().TargetFunctionName(), now))
-					}, server.TxReadCommitted, server.OptNoRetry())
-				})
-			}
-		}()
-		stopDue := func() {
-			select {
-			case <-dueStop:
-			default:
-				close(dueStop)
-			}
-			<-dueDone
-		}
-		defer stopDue()
 		select {
 		case <-closeTarget.prefix:
 		case <-done:
@@ -475,7 +443,6 @@ func TestCloseScheduledBacklogKeepsFinancialAndRecurringProgress(t *testing.T) {
 				t.Fatal("financial drain did not reach durable completion", current, ctx.Err())
 			}
 		}
-		stopDue()
 		worker.Drain()
 		<-done
 		if runErr != nil || worker.InflightCount() != 0 || worker.DrainCanceledCount() != 0 {

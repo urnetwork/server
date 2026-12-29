@@ -56,6 +56,7 @@ var giftPurchaseRefusalCodes = []string{
 	GiftErrorCodeNoteHasLink,
 	GiftErrorCodeDailyLimit,
 	GiftErrorCodePaymentInProgress,
+	GammaErrorCodeSignInRequired,
 	PurchaseErrorCodeInvalidRequest,
 	PurchaseErrorCodeInvalidEmail,
 	PurchaseErrorCodeRateLimited,

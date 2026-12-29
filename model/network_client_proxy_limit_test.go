@@ -173,7 +173,7 @@ func testNetworkActiveProxyCount(ctx context.Context, networkId server.Id) (coun
 }
 
 // The free plan holds 1 active hosted proxy per network (owner, 2026-11-24; it
-// was 5, and on 2026-11-04/05 one network held 123,295 active hosted proxies).
+// was 5, and before the cap a network could hold any number).
 // A free network with no proxy creates one. Its second is refused with the
 // upgrade prompt and nothing is created, whether it is top-level or derived
 // from one of the network's clients. A client that is not a proxy is neither
@@ -404,8 +404,8 @@ func TestProxyClientCreateRate(t *testing.T) {
 	connect.AssertEqual(t, proxyClientCreateBlock(time.Unix(60, 0)), int64(1))
 	connect.AssertEqual(t, proxyClientCreateBlock(time.Unix(1_762_320_000, 0)), int64(29_372_000))
 
-	networkId := server.RequireParseId("01a18015-1399-9880-7939-bbb9d5c23277")
-	connect.AssertEqual(t, proxyClientCreateKey(networkId, 29_372_000), "cl-01a18015-1399-9880-7939-bbb9d5c23277-29372000")
+	networkId := server.RequireParseId("01a10000-0000-4000-8000-000000000001")
+	connect.AssertEqual(t, proxyClientCreateKey(networkId, 29_372_000), "cl-01a10000-0000-4000-8000-000000000001-29372000")
 
 	connect.AssertEqual(t, proxyClientCreatesPerMinute(false), 5)
 	connect.AssertEqual(t, proxyClientCreatesPerMinute(true), 20)

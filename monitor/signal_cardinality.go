@@ -39,7 +39,6 @@ func (metricCardinalityProbe) tier() string           { return tierWarn }
 func (metricCardinalityProbe) cadence() time.Duration { return 5 * time.Minute }
 
 type metricCardinalitySample struct {
-	totalSeries              int
 	egressHealthBucketSeries int
 	egressHealthSumSeries    int
 	egressHealthCountSeries  int
@@ -211,6 +210,9 @@ func parseRedisLatencyTrackingObservation(output string, configuredNodes int) (r
 	return observation, nil
 }
 
+// Only the reviewed families are counted. A count of all series reads every
+// series' chunks and passes Mimir's limit for one query, which takes the
+// families' counts with it; §11.20a reads the total from the children.
 func metricCardinalityQuery(environment string) string {
 	environmentMatcher := `env=` + strconv.Quote(environment)
 	taskBuckets := `urnetwork_egress_probe_health_check_seconds_bucket{` + environmentMatcher + `}`
@@ -223,7 +225,6 @@ func metricCardinalityQuery(environment string) string {
 		name       string
 		expression string
 	}{
-		{name: "total", expression: `count({__name__!="",` + environmentMatcher + `})`},
 		{name: "egress_buckets", expression: `count(` + taskBuckets + `)`},
 		{name: "egress_sums", expression: `count(` + taskSums + `)`},
 		{name: "egress_counts", expression: `count(` + taskCounts + `)`},
@@ -248,8 +249,7 @@ func parseMetricCardinalitySample(output string) (metricCardinalitySample, error
 		)
 	}
 	wanted := map[string]bool{
-		"total": true, "egress_buckets": true, "egress_sums": true,
-		"egress_counts": true, "redis_latency": true,
+		"egress_buckets": true, "egress_sums": true, "egress_counts": true, "redis_latency": true,
 	}
 	values := map[string]int{}
 	for _, result := range response.Data.Result {
@@ -278,9 +278,8 @@ func parseMetricCardinalitySample(output string) (metricCardinalitySample, error
 		return metricCardinalitySample{}, fmt.Errorf("Mimir cardinality response omitted %s", strings.Join(missing, ","))
 	}
 	return metricCardinalitySample{
-		totalSeries: values["total"], egressHealthBucketSeries: values["egress_buckets"],
-		egressHealthSumSeries: values["egress_sums"], egressHealthCountSeries: values["egress_counts"],
-		redisLatencySeries: values["redis_latency"],
+		egressHealthBucketSeries: values["egress_buckets"], egressHealthSumSeries: values["egress_sums"],
+		egressHealthCountSeries: values["egress_counts"], redisLatencySeries: values["redis_latency"],
 	}, nil
 }
 
@@ -291,8 +290,8 @@ func evaluateMetricCardinality(
 	redisSourceErr error,
 ) []finding {
 	observed := fmt.Sprintf(
-		"total_current_series=%d egress_health_bucket_series=%d egress_health_sum_series=%d egress_health_count_series=%d redis_latency_series=%d",
-		sample.totalSeries, sample.egressHealthBucketSeries, sample.egressHealthSumSeries,
+		"egress_health_bucket_series=%d egress_health_sum_series=%d egress_health_count_series=%d redis_latency_series=%d",
+		sample.egressHealthBucketSeries, sample.egressHealthSumSeries,
 		sample.egressHealthCountSeries, sample.redisLatencySeries,
 	)
 	findings := []finding{}

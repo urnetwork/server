@@ -182,7 +182,7 @@ func AppleNotification(w http.ResponseWriter, r *http.Request) {
 	}
 	processed, err := controller.ProcessAppleNotification(r.Context(), *notification, verifier.config.ProductIds)
 	if err != nil {
-		glog.Infof("[apple] Rejected verified notification %s: %v", notification.NotificationUUID, err)
+		glog.Infof("[apple] Rejected verified notification type=%s uuid=%s: %v", notification.NotificationType, notification.NotificationUUID, err)
 		outcome(controller.StoreNotificationError)
 		http.Error(w, "Invalid notification claims", http.StatusBadRequest)
 		return

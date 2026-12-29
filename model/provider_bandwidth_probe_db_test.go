@@ -12,6 +12,28 @@ import (
 	"github.com/urnetwork/server"
 )
 
+// A provider row of the sweep's population: a network client with the
+// given activity and parent, a location reliability row connected or not
+// (always valid), and a public provide key when public.
+func bandwidthProbeTestProvider(ctx context.Context, clientId server.Id, active bool, sourceClientId *server.Id, connected bool, public bool) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(ctx,
+			`INSERT INTO network_client (client_id, network_id, active, source_client_id) VALUES ($1, $2, $3, $4)`,
+			clientId, server.NewId(), active, sourceClientId,
+		))
+		server.RaisePgResult(tx.Exec(ctx,
+			`INSERT INTO network_client_location_reliability (client_id, update_block_number, country_location_id, client_address_hash_count, location_count, connected) VALUES ($1, 0, $2, 1, 1, $3)`,
+			clientId, server.NewId(), connected,
+		))
+		if public {
+			server.RaisePgResult(tx.Exec(ctx,
+				`INSERT INTO provide_key (client_id, provide_mode, secret_key) VALUES ($1, $2, $3)`,
+				clientId, ProvideModePublic, []byte("synthetic-public-secret"),
+			))
+		}
+	})
+}
+
 // A draw as large as the population reads every connected, valid provider
 // once, and marks due exactly the active top-level public providers without a
 // CDN figure or with one older than the refresh time. An operator figure
@@ -25,13 +47,13 @@ func TestProviderBandwidthProbeSampleMarksDueProviders(t *testing.T) {
 		unmeasured, fresh, stale, operatorOnly, freshToo := server.NewId(), server.NewId(), server.NewId(), server.NewId(), server.NewId()
 		networkOnly, derived, inactive, disconnected := server.NewId(), server.NewId(), server.NewId(), server.NewId()
 		for _, clientId := range []server.Id{unmeasured, fresh, stale, operatorOnly, freshToo} {
-			capabilityProbeTestProvider(ctx, clientId, true, nil, true, true)
+			bandwidthProbeTestProvider(ctx, clientId, true, nil, true, true)
 		}
-		capabilityProbeTestProvider(ctx, networkOnly, true, nil, true, false)
+		bandwidthProbeTestProvider(ctx, networkOnly, true, nil, true, false)
 		parent := server.NewId()
-		capabilityProbeTestProvider(ctx, derived, true, &parent, true, true)
-		capabilityProbeTestProvider(ctx, inactive, false, nil, true, true)
-		capabilityProbeTestProvider(ctx, disconnected, true, nil, false, true)
+		bandwidthProbeTestProvider(ctx, derived, true, &parent, true, true)
+		bandwidthProbeTestProvider(ctx, inactive, false, nil, true, true)
+		bandwidthProbeTestProvider(ctx, disconnected, true, nil, false, true)
 		figure := func(clientId server.Id, source string, age time.Duration) {
 			at := now.Add(-age)
 			StoreProviderBandwidth(ctx, &ProviderBandwidth{

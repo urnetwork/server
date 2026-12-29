@@ -18,6 +18,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"sort"
 	"strconv"
@@ -696,6 +697,7 @@ type SnHeadError struct {
 // `BoundFromEpoch` is the first epoch of a binding on record that hasn't
 // started, while none counts yet. The network has registered already, and a
 // registration isn't refunded, so it is neither prompted nor eligible.
+// `BoundFromTime` is when that epoch starts, as snBoundFromTime estimates it.
 //
 // `BindFromEpochs` is the first epochs POST /sn/head/binding takes for a new
 // binding: the next epoch, and the one after each binding of the network.
@@ -711,6 +713,7 @@ type SnHeadResult struct {
 	ClaimPrompt         bool         `json:"claim_prompt"`
 	Bound               bool         `json:"bound"`
 	BoundFromEpoch      uint64       `json:"bound_from_epoch,omitempty"`
+	BoundFromTime       *time.Time   `json:"bound_from_time,omitempty"`
 	BindFromEpochs      []uint64     `json:"bind_from_epochs,omitempty"`
 	Hotkey              string       `json:"hotkey,omitempty"`
 	Uid                 uint64       `json:"uid"`
@@ -857,6 +860,32 @@ func (self snHeadBound) claimed() bool {
 	return self.bound || self.fromEpoch != 0
 }
 
+// snBoundFromEpoch is the first epoch of a binding that hasn't started, as an
+// answer names it. The contract counts epochs in an unsigned 64-bit number, the
+// answer's integers are signed ones: past those it is 0, which leaves the field
+// out.
+func snBoundFromEpoch(fromEpoch uint64) uint64 {
+	if math.MaxInt64 < fromEpoch {
+		return 0
+	}
+	return fromEpoch
+}
+
+// snBoundFromTime is when the first epoch of a binding that hasn't started
+// begins, from the anchor the board's task shares, so an answer never waits for
+// the chain. Nil without such a binding, before the task first ran, and for an
+// epoch too far away to name.
+func snBoundFromTime(ctx context.Context, fromEpoch uint64) *time.Time {
+	if fromEpoch == 0 {
+		return nil
+	}
+	anchor := model.GetSnTopTempoAnchor(ctx)
+	if anchor == nil {
+		return nil
+	}
+	return anchor.EpochStartTime(fromEpoch)
+}
+
 // snHeadBoundState is the first claimed fleet, by UID as on the board, that a
 // client of the network is a member of at the epoch, from the census of fleet
 // bindings; without one, the first later epoch it is a member of one at. The
@@ -961,7 +990,8 @@ func SnHead(clientSession *session.ClientSession) (*SnHeadResult, error) {
 		result.Uid = bound.uid
 		result.Rank = result.RankEstimate
 	} else if bound.claimed() {
-		result.BoundFromEpoch = bound.fromEpoch
+		result.BoundFromEpoch = snBoundFromEpoch(bound.fromEpoch)
+		result.BoundFromTime = snBoundFromTime(ctx, bound.fromEpoch)
 		result.Eligible = false
 	}
 	return result, nil
@@ -1151,16 +1181,43 @@ func snNetworkBindingStarts(ctx context.Context, networkId server.Id) []uint64 {
 	return slices.Compact(starts)
 }
 
+// snFleetFarBinding is the client's last binding when it begins later than the
+// epoch start, its snFleetBindingStart, nil when there is none. The coordinator
+// takes no other binding of the client before it is revoked.
+func snFleetFarBinding(versions []*model.SnFleetBindingVersion, start uint64) *model.SnFleetBindingVersion {
+	var far *model.SnFleetBindingVersion
+	for _, version := range versions {
+		if !version.Cleaned && start < version.ValidFromEpoch && version.ValidFromEpoch <= version.ValidToEpoch && (far == nil || far.ValidFromEpoch < version.ValidFromEpoch) {
+			far = version
+		}
+	}
+	return far
+}
+
 // snFleetBindingStartRefusal says why a client's binding can't start with the
 // epoch from, "" when it can. The coordinator takes any epoch after the current
 // one. An epoch number of another count, such as the chain's own, then makes a
 // binding that never counts, and no other can replace it before it is revoked.
 // Without a state the current epoch isn't known, and nothing is refused.
 func snFleetBindingStartRefusal(cfg *StConfig, state *StEpochState, versions []*model.SnFleetBindingVersion, from uint64, now time.Time) string {
-	if state == nil || slices.Contains(snFleetBindingStarts(state, versions), from) {
+	if state == nil {
 		return ""
 	}
 	start := snFleetBindingStart(versions, state.Epoch+1)
+	if far := snFleetFarBinding(versions, start); far != nil {
+		advice := "Revoke it first"
+		if far.ValidFromEpoch == state.Epoch+2 {
+			// made when the next epoch was too close
+			advice = "There is nothing more to do. To replace it, revoke it first"
+		}
+		return fmt.Sprintf(
+			"This device already has a binding, which starts with epoch %d. %s: run provider fleet revoke with the manifest it was made with, of generation %d, and --effective_epoch=%d. Then publish a manifest of a higher generation and sign this device again with %d as its first epoch.",
+			far.ValidFromEpoch, advice, far.Generation, state.Epoch+1, start,
+		)
+	}
+	if slices.Contains(snFleetBindingStarts(state, versions), from) {
+		return ""
+	}
 	startBlock := state.EpochStartBlock + (start-state.Epoch)*state.TEpochBlocks
 	startTime := now.Add(time.Duration(startBlock-min(startBlock, state.HeadBlock)) * snFleetAutoBlockTime(cfg))
 	return fmt.Sprintf(

@@ -304,6 +304,17 @@ type StripeLineItemProduct struct {
 	UnitAmount int    `json:"unit_amount"`
 }
 
+// stripePurchaseRecord is what a balance code keeps of the checkout line it was
+// bought with (purchase_record): what was bought and for how much, in the
+// currency's minor unit. The code's purchase event id names the checkout
+// session, where Stripe has the rest.
+type stripePurchaseRecord struct {
+	AmountTotal int    `json:"amount_total"`
+	Currency    string `json:"currency"`
+	Product     string `json:"product"`
+	Quantity    int    `json:"quantity"`
+}
+
 // Fails closed. stripe-go accepts a signature computed under an empty key,
 // which anyone can compute, so without a configured secret every webhook is
 // refused as unavailable, before its body is read.
@@ -634,6 +645,7 @@ func stripeHandleCheckoutSessionCompleted(
 	if _, err := stripeFulfillCheckoutSession(checkoutComplete, clientSession); err != nil {
 		return nil, err
 	}
+	stripeCountPaidTrialPayPage(checkoutComplete)
 	return &StripeWebhookResult{}, nil
 }
 
@@ -853,7 +865,12 @@ func stripeFulfillCheckoutLineItemsForSale(
 				 * Otherwise user is purchasing balance
 				 */
 
-				stripeItemJsonBytes, err := json.Marshal(lineItem)
+				purchaseRecordJsonBytes, err := json.Marshal(&stripePurchaseRecord{
+					AmountTotal: lineItem.AmountTotal,
+					Currency:    lineItem.Currency,
+					Product:     stripeSku,
+					Quantity:    lineItem.Quantity,
+				})
 				if err != nil {
 					return err
 				}
@@ -881,7 +898,7 @@ func stripeFulfillCheckoutLineItemsForSale(
 					model.Pro().DataCodeDuration,
 					netRevenue,
 					purchaseEventId,
-					string(stripeItemJsonBytes),
+					string(purchaseRecordJsonBytes),
 					purchaseEmail,
 					redeemNetworkId,
 					appliedNetworkName,
@@ -979,6 +996,17 @@ type stripeInvoiceCredit struct {
 	// the period whose unused days the invoice took off its price, for a plan
 	// that changed; nil for none
 	givenBack *model.ProPeriodGivenBack
+}
+
+// startingAt is the credit with its period from startTime on, where the invoice's
+// window is: a card plan's first period can wait until the days paid for before it are
+// over (stripeCreditInvoicePaidInTx).
+func (self stripeInvoiceCredit) startingAt(startTime time.Time) *stripeInvoiceCredit {
+	wait := startTime.Sub(self.startTime)
+	self.startTime = startTime
+	self.paidEndTime = self.paidEndTime.Add(wait)
+	self.endTime = self.endTime.Add(wait)
+	return &self
 }
 
 // Whether the invoice's period starts a card plan: its first invoice, the one of
@@ -1169,6 +1197,7 @@ func stripeLinesGiveBack(lines []*StripeLineItem) *model.ProPeriodGivenBack {
 		if line != nil && line.Proration && line.Amount < 0 && line.Period != nil {
 			return &model.ProPeriodGivenBack{
 				Market:      model.SubscriptionMarketStripe,
+				StartTime:   time.Unix(line.Period.Start, 0).UTC(),
 				PaidEndTime: time.Unix(line.Period.End, 0).UTC(),
 			}
 		}
@@ -1400,6 +1429,11 @@ const stripeCreditWithheldReasonPaymentReversed = "payment_reversed"
 // plans' renewals are turned off (subscription_stripe_paid_ahead.go). So does the
 // payment of a change to another plan, but for the days of the old plan that were
 // taken off its price (subscription_stripe_plan_change.go).
+//
+// So does a renewal whose payment failed first and that was paid after the network
+// bought another plan. Before, its period ran beside the other plan's, and the
+// customer lost the days that both paid for. The other plan goes on, so if it is a
+// card plan its next charge is the one that moves.
 func stripeCreditInvoicePaidInTx(
 	tx server.PgTx,
 	ctx context.Context,
@@ -1457,7 +1491,12 @@ func stripeCreditInvoicePaidInTx(
 	// it (stripeResolveInvoiceCredit)
 	startTime := credit.startTime
 	startsPaidPlan := 0 < netRevenue && credit.startsPlan(invoice.BillingReason)
-	if startsPaidPlan {
+	paidLate := 0 < netRevenue && model.StripeInvoicePaymentFailedInTx(tx, ctx, invoiceId)
+	if startsPaidPlan || paidLate {
+		if credit.givenBack != nil {
+			// what the period before added for those days goes with them
+			model.GiveUpStoreOverlapInTx(tx, ctx, networkId, credit.givenBack, server.NowUtc())
+		}
 		startTime = model.PaidProCoverEndBesideInTx(tx, ctx, networkId, credit.givenBack, credit.startTime)
 	}
 	wait := startTime.Sub(credit.startTime)
@@ -1497,16 +1536,26 @@ func stripeCreditInvoicePaidInTx(
 		tx,
 		transferBalance,
 	)
+	now := server.NowUtc()
+	if !startsPaidPlan && 0 < netRevenue {
+		// a renewal starts where the period before it ended, also when days given
+		// back or a gift year start there: the days it covers of them are added
+		// after them (model/store_overlap_model.go)
+		model.GiveBackStoreOverlapInTx(tx, ctx, networkId, model.SubscriptionMarketStripe, startTime, paidEndTime, now)
+	}
 	// the period's data: the full Pro grant for the cycle it starts
 	model.GrantProCycleInTx(tx, ctx, networkId)
-	now := server.NowUtc()
+	taskSession := session.NewLocalClientSession(ctx, "0.0.0.0:0", nil)
+	if 0 < wait {
+		planInvoiceId := ""
+		if paidLate {
+			planInvoiceId = model.GetGoingOnTransactionInTx(tx, ctx, networkId, model.SubscriptionTypeSupporter, model.SubscriptionMarketStripe, invoiceId, now)
+		}
+		scheduleMoveStripeRenewalInTx(tx, taskSession, credit, invoiceId, planInvoiceId, now)
+	}
 	if !startsPaidPlan {
 		stripeRecordSecondSubscriptionInTx(tx, ctx, credit, invoice, now)
 	} else {
-		taskSession := session.NewLocalClientSession(ctx, "0.0.0.0:0", nil)
-		if 0 < wait {
-			scheduleMoveStripeRenewalInTx(tx, taskSession, credit, invoiceId, now)
-		}
 		scheduleTurnOffRenewalsBesidePlanInTx(tx, taskSession, networkId, model.SubscriptionMarketStripe, now)
 	}
 
@@ -1788,7 +1837,13 @@ func stripeHandleDisputeFunds(
 //   - the charge is not refunded in full.
 //   - Stripe still bills the subscription: the hourly reconcile ends a window
 //     whose subscription is over, so a restore there would not last.
-//   - the paid period, with its manual-payment grace, is still running.
+//   - the paid period, with its manual-payment grace, is still running, or waits for
+//     its start behind days paid for before.
+//
+// A period that was cut before its paid end and is over by now gets no window back. The
+// time from the cut to its paid end is added after everything the network has paid
+// for instead, whatever became of the subscription since
+// (model.GiveBackEndedStorePeriodInTx).
 //
 // The renewal and its Pro balance get the end the invoice's credit computes. A
 // balance retention already removed has a zero-byte Pro marker in its place
@@ -1967,13 +2022,12 @@ func stripeRestoreWonDisputeInConn(
 		details["subscription_status"] = sub.Status
 		if !stripeSubscriptionBilling(sub.Status) {
 			reason = "subscription_not_billing"
-		} else if !now.Before(credit.endTime) {
-			reason = "paid_period_over"
 		}
 	}
 
 	handled := false
 	var restored *model.ReconcileSubscriptionRenewal
+	added := time.Duration(0)
 	var codesRestored *model.BalanceCodeClawbackRestoration
 	var eventNetworkId *server.Id
 	if credit != nil {
@@ -1985,6 +2039,7 @@ func stripeRestoreWonDisputeInConn(
 	server.TxInConn(ctx, connOwner, func(tx server.PgTx) {
 		handled = false
 		restored = nil
+		added = 0
 		codesRestored = nil
 		outcome = &stripeDisputeWonOutcome{}
 		// after a clawback in flight, so what it took is read below
@@ -2009,7 +2064,20 @@ func stripeRestoreWonDisputeInConn(
 		handled = true
 
 		attemptReason := reason
-		if attemptReason == "" && charge.Invoice == "" {
+		credit := credit
+		disputeEnded := false
+		if credit != nil {
+			if term := model.GetProTermInTx(tx, ctx, credit.networkId, model.SubscriptionMarketStripe, charge.Invoice); term != nil {
+				credit = credit.startingAt(term.StartTime)
+			}
+			disputeEnded = model.DisputeEndedEntitlementInTx(tx, ctx, dispute.Id)
+			if disputeEnded {
+				added = model.GiveBackEndedStorePeriodInTx(tx, ctx, credit.networkId, model.SubscriptionMarketStripe, charge.Invoice, credit.paidEndTime, now)
+			}
+		}
+		switch {
+		case attemptReason != "" || 0 < added:
+		case charge.Invoice == "":
 			// a data pack: the codes the clawback voided are live again, and
 			// the balances it ended get their ends back, under one ownership
 			// admission (model.RestoreBalanceCodeClawbackInTx)
@@ -2021,10 +2089,11 @@ func stripeRestoreWonDisputeInConn(
 					attemptReason = "nothing_to_restore"
 				}
 			}
-		} else if attemptReason == "" && !model.DisputeEndedEntitlementInTx(tx, ctx, dispute.Id) {
+		case !now.Before(credit.endTime):
+			attemptReason = "paid_period_over"
+		case !disputeEnded:
 			attemptReason = "dispute_ended_nothing"
-		}
-		if attemptReason == "" && charge.Invoice != "" {
+		default:
 			var restoreErr error
 			restored, restoreErr = model.RestoreDisputedStripeEntitlementInTx(
 				tx,
@@ -2032,6 +2101,7 @@ func stripeRestoreWonDisputeInConn(
 				credit.networkId,
 				charge.Invoice,
 				credit.startTime.UTC(),
+				credit.paidEndTime.UTC(),
 				credit.endTime.UTC(),
 				now,
 			)
@@ -2044,8 +2114,20 @@ func stripeRestoreWonDisputeInConn(
 				attemptReason = "window_not_found"
 			}
 		}
+		if credit != nil && !now.Before(credit.paidEndTime) {
+			// the dispute took back the days given back for the period too, and those
+			// are after it: they come again though no window does, whatever became of
+			// the subscription since
+			added += model.GiveBackStoreOverlapAgainInTx(tx, ctx, credit.networkId, model.SubscriptionMarketStripe, charge.Invoice, now)
+		}
+		if 0 < added {
+			attemptReason = ""
+		}
 
-		eventDetails := map[string]any{"restored": restored != nil}
+		eventDetails := map[string]any{"restored": restored != nil || 0 < added}
+		if 0 < added {
+			eventDetails["added_days"] = math.Round(added.Hours()/24*100) / 100
+		}
 		for key, value := range details {
 			eventDetails[key] = value
 		}
@@ -2104,6 +2186,10 @@ func stripeRestoreWonDisputeInConn(
 		}
 		model.UpdateProNetworkInConn(connOwner, ctx, restored.NetworkId)
 		glog.Infof("[sub]won dispute %s (charge %s, found by the %s): restored invoice %s\n", dispute.Id, charge.Id, audit.source, charge.Invoice)
+	}
+	if handled && 0 < added {
+		model.UpdateProNetworkInConn(connOwner, ctx, credit.networkId)
+		glog.Infof("[sub]won dispute %s (charge %s, found by the %s): added %s for invoice %s\n", dispute.Id, charge.Id, audit.source, added, charge.Invoice)
 	}
 	if charge.Invoice == "" && reason == "" && connOwner == nil {
 		// a data pack the dispute kept from its fulfilment (its funds were
@@ -2320,6 +2406,9 @@ func stripeHandleRefundInConn(
 					[]string{invoiceId},
 					now,
 				)
+				// a period that is over has nothing left to end, but the days
+				// given back for it can still wait
+				endedNetworkIds = append(endedNetworkIds, model.RevokeStoreOverlapInTx(tx, ctx, model.SubscriptionMarketStripe, invoiceId, now)...)
 				details["ended"] = 0 < len(endedNetworkIds)
 			} else {
 				// the invoice never credited here -- nothing was granted,
@@ -2738,8 +2827,9 @@ func StripeCreateCustomerPortal(
 // each one Stripe confirms ended. A failed statement of the renewal query or
 // of a renewal's close raises, which ends its transaction at once with its own
 // error; keeping the error and returning normally from the transaction
-// callback went on to a commit that postgres rolled back.
-func UnsubscribeStripe(session *session.ClientSession) error {
+// callback went on to a commit that postgres rolled back. renewalEnded is
+// called for each subscription Stripe confirms this call ended.
+func UnsubscribeStripe(session *session.ClientSession, renewalEnded func()) error {
 	invoiceIds := []string{}
 
 	server.Tx(session.Ctx, func(tx server.PgTx) {
@@ -2809,7 +2899,7 @@ func UnsubscribeStripe(session *session.ClientSession) error {
 		})
 		return nil
 	}
-	if err := stripeCancelDeletionSubscriptions(session.Ctx, deletions, closeRenewal); err != nil {
+	if err := stripeCancelDeletionSubscriptions(session.Ctx, deletions, renewalEnded, closeRenewal); err != nil {
 		return fmt.Errorf("[unsubscribe] failed to cancel Stripe subscriptions: %w", err)
 	}
 	return nil
@@ -2870,6 +2960,9 @@ type StripeCreateCheckoutSessionArgs struct {
 	// Empty means the embedded flow redirects to the configured return_url, and hosted
 	// behaves as always.
 	RedirectOnCompletion string `json:"redirect_on_completion,omitempty"`
+	// starts the yearly plan without its free trial: see
+	// StripePaymentSheetArgs.SkipTrial
+	SkipTrial bool `json:"skip_trial,omitempty"`
 }
 
 type StripeCreateCheckoutSessionError struct {
@@ -3060,7 +3153,7 @@ const StripeSubscriptionTrialDays = 14
 // stripePlanTrialDays is the free trial a Stripe Pro subscription of the plan
 // starts with, in days: StripeSubscriptionTrialDays for the yearly plan, and
 // 0 (no trial) for the monthly plan or anything else. Checkout, the payment
-// sheet and the prices answer all read it through stripePurchaseTrialDays, so
+// sheet and the prices answer all read it through stripePurchaseTrial, so
 // the trial the apps promise is the trial the purchase gives.
 func stripePlanTrialDays(plan string) int {
 	if plan == model.PlanYearly {
@@ -3069,15 +3162,49 @@ func stripePlanTrialDays(plan string) int {
 	return 0
 }
 
-// stripePurchaseTrialDays is the trial a network's purchase of the plan starts
-// with: the plan's, and none while Pro it already paid for runs. A trial would
-// run beside the paid days and give nothing: the customer pays today, and the
-// plan starts where the paid days end (subscription_stripe_paid_ahead.go).
-func stripePurchaseTrialDays(ctx context.Context, networkId server.Id, plan string) int {
-	trialDays := stripePlanTrialDays(plan)
-	if 0 < trialDays && model.GetPaidProCoverEnd(ctx, networkId, server.NowUtc()) != nil {
+// stripePurchaseTrial is the trial a network's purchase of the plan starts with, in
+// days: the plan's, and none
+//   - for a network that had a free trial, at any store: each account gets one
+//     (owner, 2026-12-22). used says so, for the plan card.
+//   - while Pro it already paid for runs. A trial would run beside the paid days and
+//     give nothing: the customer pays today, and the plan starts where the paid days
+//     end (subscription_stripe_paid_ahead.go).
+//   - while a payment of a card plan fails: a new plan beside it is paid today, and the
+//     failing one gives way to it (crypto_other_plan.go).
+//   - while the question of a refused trial is open
+//     (subscription_stripe_trial_question.go).
+//
+// The purchase is then the plan without its free days.
+func stripePurchaseTrial(ctx context.Context, networkId server.Id, plan string) (trialDays int, used bool) {
+	trialDays = stripePlanTrialDays(plan)
+	if trialDays <= 0 {
+		return 0, false
+	}
+	server.HandleError(func() {
+		used = model.NetworkHadFreeTrial(ctx, networkId)
+	}, func(err error) {
+		// not refused on a guess: Stripe is asked again when the trial starts
+		// (subscription_stripe_trial_rule.go)
+		glog.Warningf("[stripe]trial rule: could not read whether network %s had a free trial: %s\n", networkId, err)
+	})
+	now := server.NowUtc()
+	if used || model.GetPaidProCoverEnd(ctx, networkId, now) != nil || stripeTrialQuestionOpen(ctx, networkId) ||
+		model.GetOpenStripeInvoicePaymentFailure(ctx, networkId, now.Add(-manualPaymentGracePeriod)) != nil {
+		return 0, used
+	}
+	return trialDays, false
+}
+
+// stripePurchaseTrialDays is the trial a purchase starts with. With skipTrial the
+// customer asked to pay at once (owner, 2026-12-23), and it is a purchase without a
+// trial in every way: the first charge is taken now, and any way to pay that Stripe
+// offers will do, since only a trial needs a card. It uses up no trial: only one that
+// started counts (model.NetworkHadFreeTrial).
+func stripePurchaseTrialDays(ctx context.Context, networkId server.Id, plan string, skipTrial bool) int {
+	if skipTrial {
 		return 0
 	}
+	trialDays, _ := stripePurchaseTrial(ctx, networkId, plan)
 	return trialDays
 }
 
@@ -3142,7 +3269,7 @@ func StripeCreateCheckoutSession(
 	// (subscription_stripe_purchase_limit.go)
 	trialDays := 0
 	if args.ItemId == StripeItemProYearly {
-		trialDays = stripePurchaseTrialDays(clientSession.Ctx, networkId, model.PlanYearly)
+		trialDays = stripePurchaseTrialDays(clientSession.Ctx, networkId, model.PlanYearly, args.SkipTrial)
 	}
 	purchaseStart := newStripePurchaseStart(clientSession, stripePurchaseEntryCheckout, &networkId, 0 < trialDays)
 	if refusal := purchaseStart.holdRefusal(clientSession.Ctx); refusal != nil {
@@ -3210,10 +3337,11 @@ func StripeCreateCheckoutSession(
 			params.SubscriptionData.Metadata[key] = value
 		}
 		// only the yearly plan starts with the free trial, for a network with no
-		// paid days left (the web app, windows and linux sell Pro through these
-		// sessions)
+		// paid days left that did not ask to pay at once (the web app, windows and
+		// linux sell Pro through these sessions)
 		if 0 < trialDays {
 			params.SubscriptionData.TrialPeriodDays = stripe.Int64(int64(trialDays))
+			params.WalletOptions = stripeTrialWalletOptions()
 		}
 
 	default:
@@ -3230,10 +3358,7 @@ func StripeCreateCheckoutSession(
 		params.LineItems = lineItems
 	}
 
-	// a run again under the request's key gets the same session
-	// (provider_idempotency.go)
-	stripeSetIdempotencyKey(clientSession.Ctx, params, "checkout-session")
-	checkoutSession, err := stripeClient().CheckoutSessions.New(params)
+	checkoutSession, err := stripeNewCheckoutSession(clientSession.Ctx, params)
 	if err != nil {
 		glog.Errorf("[stripe]could not create checkout session for %s: %s\n", args.ItemId, err)
 		return stripeCheckoutError(PurchaseErrorCodeStartFailed, "Could not start checkout. Please try again."), nil

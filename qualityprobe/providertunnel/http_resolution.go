@@ -54,6 +54,9 @@ type providerUrlResolver struct {
 	// The tunnel's first-sends hold, shared by its every resolver; nil adds
 	// nothing.
 	firstSends *providerFirstSendsHold
+	// The turn's observation of a longer DNS limit; nil, all but a small share
+	// of turns, observes nothing.
+	dnsLongLimit *UrlDnsLongLimit
 }
 
 // The resolver's phase budgets.
@@ -162,8 +165,18 @@ func (self *providerUrlResolver) resolve(ctx context.Context, address string, ob
 	// It must never become the target TCP/TLS/body deadline. The tunnel's first
 	// query is its first send, so that resolution's budget also carries the
 	// tunnel's first-sends hold (providerFirstSendsHold).
-	resolutionCtx, resolutionCancel := providerUrlPhaseContext(ctx, settings.DnsTimeout+self.firstSends.claim())
+	limit := settings.DnsTimeout + self.firstSends.claim()
+	// A turn that observes a longer limit lets the lookups of its first phase
+	// run past resolutionCtx, whose end still decides the phase
+	// (UrlDnsLongLimit). For every other phase lookupsCtx is resolutionCtx.
+	var longLimit *urlDnsLongLimitPhase
+	if scoped {
+		longLimit = self.dnsLongLimit.claim(ctx, limit)
+	}
+	resolutionCtx, resolutionCancel := providerUrlPhaseContext(ctx, limit)
 	defer resolutionCancel()
+	lookupsCtx, lookupsCancel := longLimit.lookupContext(ctx, resolutionCtx)
+	defer lookupsCancel()
 	waveCount := max(1, settings.DnsWaveCount)
 	var addrs []netip.Addr
 	var authoritative bool
@@ -186,12 +199,25 @@ func (self *providerUrlResolver) resolve(ctx context.Context, address string, ob
 			phase.finish("")
 		}
 	}()
+	// The phase ends at its limit, though an observed one's lookups go on. Its
+	// own end above then finds it ended.
+	stopAtLimit := longLimit.atLimit(resolutionCtx, func() {
+		phase.finish(qualityprobe.UrlDnsOutcomeTimeout)
+		observation.dnsFailed(providerUrlResolutionTimeout(host))
+	})
+	defer stopAtLimit()
+	defer func() {
+		longLimit.finish(ctx, longLimit.late(resolutionCtx), 0 < len(addrs) || authoritative)
+	}()
+	// the phase's limit had passed when the wave before ended, so its waves
+	// are no longer the phase's
+	late := false
 resolution:
 	for wave := 0; wave < waveCount; wave++ {
-		if err := ctx.Err(); err != nil {
+		if err := ctx.Err(); err != nil && !late {
 			return nil, err
 		}
-		if resolutionCtx.Err() != nil {
+		if lookupsCtx.Err() != nil {
 			break
 		}
 		lookupTimeout := settings.DnsWaveTimeout
@@ -201,7 +227,7 @@ resolution:
 			// exhaust retries while that window still has usable time left.
 			lookupTimeout = time.Until(deadline) / time.Duration(waveCount-wave+1)
 		}
-		if deadline, ok := resolutionCtx.Deadline(); ok {
+		if deadline, ok := lookupsCtx.Deadline(); ok {
 			lookupTimeout = min(lookupTimeout, time.Until(deadline))
 		}
 		if lookupTimeout <= 0 {
@@ -211,8 +237,8 @@ resolution:
 		// Resolver-internal DoH HTTP/TCP traces must never impersonate progress
 		// of the sampled website. Carry cancellation/deadline, not trace values.
 		lookupCtx, cancel := context.WithTimeout(context.Background(), lookupTimeout)
-		stop := context.AfterFunc(resolutionCtx, cancel)
-		if resolutionCtx.Err() != nil {
+		stop := context.AfterFunc(lookupsCtx, cancel)
+		if lookupsCtx.Err() != nil {
 			cancel()
 		}
 		phase.beginWave()
@@ -228,12 +254,23 @@ resolution:
 			addrs, authoritative = self.waveQuery(phase)(lookupCtx, recordType, host)
 		}
 		lookupErr := lookupCtx.Err()
+		waveEnd = time.Now()
+		answeredLate := false
 		if resolutionCtx.Err() != nil {
+			if longLimit.late(resolutionCtx) {
+				if 0 < len(addressesOfFamily(addrs, ipVersion)) || authoritative {
+					answeredLate = true
+					longLimit.answeredLate(waveEnd)
+				}
+				// the wave the limit cut ended at it
+				if deadline, ok := resolutionCtx.Deadline(); ok && deadline.Before(waveEnd) {
+					waveEnd = deadline
+				}
+			}
 			// A late answer cannot reopen an expired phase.
 			addrs, authoritative = nil, false
 			lookupErr = resolutionCtx.Err()
 		}
-		waveEnd = time.Now()
 		// Snapshot before our own lookup cancellation can release a wait.
 		// This exact tunnel's monotonic write fence is owned by Connect;
 		// registration/admission and separate process counters cannot supply it.
@@ -262,7 +299,7 @@ resolution:
 			result = dnsTimeout
 		}
 		phase.endWave(dnsResultOutcome(result, ctx.Err()), waveEnd)
-		if self.observations != nil {
+		if self.observations != nil && !late {
 			path := dnsPathUnknown
 			if self.routeState != nil {
 				path = after.path
@@ -273,7 +310,8 @@ resolution:
 			self.observations.recordRouteTiming(result, waveStart, waveEnd, before, after)
 			self.observations.recordContract(result, contractEvidence, waveEnd.Sub(waveStart))
 		}
-		if len(addrs) != 0 || authoritative {
+		late = longLimit.late(resolutionCtx)
+		if len(addrs) != 0 || authoritative || answeredLate {
 			break
 		}
 		if wave+1 < waveCount {
@@ -282,8 +320,8 @@ resolution:
 				retryDelay += time.Duration(rand.Int64N(int64(settings.DnsRetryJitter)))
 			}
 			select {
-			case <-resolutionCtx.Done():
-				if ctx.Err() != nil {
+			case <-lookupsCtx.Done():
+				if ctx.Err() != nil && !late {
 					return nil, context.Cause(ctx)
 				}
 				break resolution
@@ -291,11 +329,17 @@ resolution:
 			}
 		}
 	}
+	// from here the limit cannot end a phase that resolved in time
+	stopAtLimit()
+	if longLimit.late(resolutionCtx) {
+		// what happened to the request since its phase failed changes nothing
+		return nil, providerUrlResolutionTimeout(host)
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if resolutionCtx.Err() != nil {
-		return nil, &net.DNSError{Err: "provider URL resolution timed out", Name: host, IsTimeout: true, IsTemporary: true}
+		return nil, providerUrlResolutionTimeout(host)
 	}
 	if len(addrs) == 0 {
 		return nil, &net.DNSError{Err: "provider URL resolution exhausted", Name: host, IsNotFound: authoritative, IsTemporary: !authoritative}
@@ -309,6 +353,11 @@ resolution:
 	}
 	observation.observe(connect.TunDialDnsAnswered)
 	return addrs, nil
+}
+
+// The failure of a DNS phase that ended at its limit.
+func providerUrlResolutionTimeout(host string) error {
+	return &net.DNSError{Err: "provider URL resolution timed out", Name: host, IsTimeout: true, IsTemporary: true}
 }
 
 // Races one lookup through every query and returns the first answer with

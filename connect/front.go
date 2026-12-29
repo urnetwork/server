@@ -95,20 +95,16 @@ type nginxFront interface {
 var _ nginxFront = (*nginx.Front)(nil)
 
 // What the front needs of connect's handler for QUIC. *ConnectHandler
-// satisfies it, so the front shares its admission, its handshake limit and its
-// receive window budget, and tests use a fake.
+// satisfies it, so the front shares its admission and its handshake limit, and
+// tests use a fake.
 type frontConnectQuic interface {
 	// serves one connection whose name is connect's, on the caller's goroutine
 	HandleQuicConn(conn *quic.Conn, carrier ResidentCarrier) bool
 	// a transport counted against the handler's one unvalidated-handshake
 	// limit
 	NewQuicTransport(conn net.PacketConn) *quic.Transport
-	// a new copy of the handler's server QUIC config, with its shared receive
-	// window budget
+	// a new copy of the handler's server QUIC config
 	NewQuicConfig() *quic.Config
-	// returns a closed connection's grants from that budget, for a
-	// connection the handler did not serve
-	releaseQuicWindow(conn *quic.Conn)
 }
 
 var _ frontConnectQuic = (*ConnectHandler)(nil)
@@ -207,6 +203,7 @@ func (self *frontRequestIdentifier) identify(r *http.Request, upstream nginx.Nam
 	if err != nil {
 		return nginx.LimitIdentity{}, false
 	}
+	session.CountOldToken(byJwt, session.OldTokenPlaceFront, session.OldTokenUnchecked)
 	if byJwt.ClientId != nil {
 		identity := nginx.LimitIdentity{
 			Id: *byJwt.ClientId,
@@ -538,9 +535,9 @@ func (self *frontServer) start(ctx context.Context, front nginxFront, connectQui
 	// session tickets resume across the block's sockets (D6c)
 	self.tlsConfig = front.TlsConfig()
 	self.quicTlsConfig = front.QuicTlsConfig()
-	// connect's own QUIC config, with its shared receive window budget, but
-	// refusing early data: Allow0RTT is a separate control from waiting for
-	// the handshake, and connect's config allows it (D9, §4.4)
+	// connect's own QUIC config, but refusing early data: Allow0RTT is a
+	// separate control from waiting for the handshake, and connect's config
+	// allows it (D9, §4.4)
 	quicConfig := connectQuic.NewQuicConfig()
 	quicConfig.Allow0RTT = false
 	self.quicConfig = quicConfig

@@ -304,6 +304,8 @@ func DueProvidersOf(providers []model.ProviderUrlProbeDue) []ingest.DueProvider 
 		}
 		entry.IpFamily = egresshealth.IpFamily(provider.IpFamily)
 		entry.PostQuantum = provider.PostQuantum
+		entry.FullTest = provider.FullTest
+		entry.CountryCheck = provider.CountryCheck
 		due = append(due, entry)
 	}
 	return due

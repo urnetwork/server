@@ -46,7 +46,7 @@ func pgSampleFamily(q string) string {
  WHEN ` + q + ` ~ '^reindex (table|index) concurrently ' THEN 'reindex_concurrent'
  WHEN ` + q + ` ~ '^(autovacuum:|vacuum )' THEN 'vacuum'
  WHEN ` + q + ` LIKE 'delete from audit_contract_event%event_details%event_time%' THEN 'audit_daily_delete'
- WHEN ` + q + ` LIKE '%sum(contract_close.used_transfer_byte_count)%from transfer_contract%' THEN 'audit_daily_sum'
+ WHEN ` + q + ` LIKE '%/* transfer_audit_rollup_day */%' THEN 'audit_daily_sum'
  WHEN ` + q + ` LIKE 'insert into network_connection_reliability_score%' THEN 'reliability_insert'
  WHEN ` + q + ` LIKE '%client_reliability_running%' THEN 'reliability_running'
  WHEN ` + q + ` LIKE 'select requested_balance.balance_id,%coalesce(revision.revision,%from unnest(%transfer_balance_net_escrow_revision%cross join lateral%sum(selected_escrow.balance_byte_count)%' THEN 'reservation_census_prefix'

@@ -22,12 +22,13 @@ package monitor
 // name no DoT endpoint for the platform's names, so none is asked, and only
 // IPv4 endpoints are asked: the monitor host has no IPv6 route.
 //
-// A DoH answer is read as a client reads it (connect net_http_doh.go): the
-// first 16 KiB of the body (maxDohResponseBytes, a LimitReader), parsed up to
-// the cut (parseDohWire keeps the TXT records before a record the cut broke),
-// and nothing of an answer that carries a policy extended dns error, which a
-// client takes from no built-in server (dohGuardedResult; every DoH server
-// the sdk names is built in). The monitor reads the body further, to count
+// A DoH answer is read as a client reads it (connect net_http_doh.go): only a
+// body that is a response to the question is one (net_http_doh_answer.go), of
+// which it takes the first 16 KiB (maxDohResponseBytes, a LimitReader), parsed
+// up to the cut (parseDohWire keeps the TXT records before a record the cut
+// broke), and nothing of an answer that carries a policy extended dns error,
+// which a client takes from no built-in server (dohGuardedResult; every DoH
+// server the sdk names is built in). The monitor reads the body further, to count
 // what the cut cost. A plain answer is asked over UDP, then TCP when
 // truncated, as a client's resolver asks it. Each value is decoded as a
 // client decodes it (connect.DecodeExtenderDnsRecord).
@@ -60,8 +61,8 @@ package monitor
 //     that way (TrimmingResolvers, DNSPod), of a set larger than it delivers
 //     whole, which is its trim (acceptTrim);
 //   - unreachable from here: no answer (from a plain resolver, to neither the
-//     TXT question nor the A question asked after it), a refusal or a server
-//     failure. Some regional resolvers refuse foreign questions, so this is
+//     TXT question nor the A question asked after it), a refusal, a server
+//     failure or a DoH body that is no answer to the question. Some regional resolvers refuse foreign questions, so this is
 //     visibility only, never a fault: the resolver's identities hold their
 //     state.
 //
@@ -88,6 +89,7 @@ import (
 
 	"golang.org/x/net/dns/dnsmessage"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 )
 
@@ -326,7 +328,9 @@ type extenderDnsCountryAnswer struct {
 // net_http_doh.go parseDohWire): TXT values joined from their character
 // strings, empty and repeated values left out, the answers read until the
 // first that does not parse, none for a name error, and the policy extended
-// dns error read only when every section before it parses.
+// dns error read only when every section before it parses. A body that is no
+// response to the TXT question for the name (extenderDnsDohAnswers) is
+// malformed, as a client takes nothing of it.
 type extenderDnsDohView struct {
 	// the header parsed and the response code is NOERROR or NXDOMAIN
 	answered      bool
@@ -337,11 +341,13 @@ type extenderDnsDohView struct {
 	policyEde     bool
 }
 
-func parseExtenderDnsDohTxt(data []byte) extenderDnsDohView {
+// parseExtenderDnsDohTxt parses data, the body of an answer for name, or its
+// start when the read cut it.
+func parseExtenderDnsDohTxt(data []byte, name string, cut bool) extenderDnsDohView {
 	var view extenderDnsDohView
 	var parser dnsmessage.Parser
 	header, err := parser.Start(data)
-	if err != nil {
+	if err != nil || !header.Response || header.OpCode != 0 {
 		view.failure = "malformed"
 		return view
 	}
@@ -357,6 +363,10 @@ func parseExtenderDnsDohTxt(data []byte) extenderDnsDohView {
 		return view
 	default:
 		view.failure = "rcode_other"
+		return view
+	}
+	if !extenderDnsDohAnswers(data, name, cut || header.Truncated) {
+		view.failure = "malformed"
 		return view
 	}
 	view.answered = true
@@ -397,6 +407,31 @@ func parseExtenderDnsDohTxt(data []byte) extenderDnsDohView {
 	return done()
 }
 
+// Whether a client takes a NOERROR or NXDOMAIN response for an answer to the
+// TXT question for name (connect net_http_doh_answer.go dohResponseAnswers): it
+// has that one question, in any letter case, and unless it was cut, by its
+// server or by the read, all the records it says it has. Its id is not looked
+// at, as over DoH a client doesn't.
+func extenderDnsDohAnswers(data []byte, name string, cut bool) bool {
+	questionName, err := dnsmessage.NewName(absoluteDNSName(name))
+	if err != nil {
+		return false
+	}
+	question := dnsmessage.Question{Name: questionName, Type: dnsmessage.TypeTXT, Class: dnsmessage.ClassINET}
+	if _, ok := connect.DnsResponseForQuery(data, 0, question, true); !ok {
+		return false
+	}
+	if cut {
+		return true
+	}
+	var parser dnsmessage.Parser
+	if _, err := parser.Start(data); err != nil {
+		return false
+	}
+	return parser.SkipAllQuestions() == nil && parser.SkipAllAnswers() == nil &&
+		parser.SkipAllAuthorities() == nil && parser.SkipAllAdditionals() == nil
+}
+
 // Whether the rest of a response whose answers the parser consumed carries a
 // policy extended dns error (connect net_http_doh.go dnsResponseEdeCodes and
 // dnsPolicyEdeCode: 4 Forged Answer, 15 Blocked, 16 Censored, 17 Filtered, 18
@@ -432,12 +467,12 @@ func extenderDnsPolicyEde(parser *dnsmessage.Parser) bool {
 	}
 }
 
-// What a client keeps of a DoH answer: the values its parse reads in the first
-// clientBytes of the body, or none when the answer carries a policy extended
-// dns error. served counts the values of the body as far as the monitor read
+// What a client keeps of a DoH answer for name: the values its parse reads in
+// the first clientBytes of the body, or none when the answer carries a policy
+// extended dns error. served counts the values of the body as far as the monitor read
 // it (fullBytes).
-func extenderDnsDohAnswer(body []byte, clientBytes int, fullBytes int) extenderDnsCountryAnswer {
-	clientView := parseExtenderDnsDohTxt(body[:min(len(body), clientBytes)])
+func extenderDnsDohAnswer(body []byte, name string, clientBytes int, fullBytes int) extenderDnsCountryAnswer {
+	clientView := parseExtenderDnsDohTxt(body[:min(len(body), clientBytes)], name, clientBytes <= len(body))
 	answer := extenderDnsCountryAnswer{
 		responseCode:  clientView.responseCode,
 		truncatedFlag: clientView.truncatedFlag,
@@ -447,7 +482,9 @@ func extenderDnsDohAnswer(body []byte, clientBytes int, fullBytes int) extenderD
 		answer.unreachable = clientView.failure
 		return answer
 	}
-	answer.served = max(len(clientView.values), len(parseExtenderDnsDohTxt(body[:min(len(body), fullBytes)]).values))
+	// counted as far as they go, whether or not the body has its end
+	fullView := parseExtenderDnsDohTxt(body[:min(len(body), fullBytes)], name, true)
+	answer.served = max(len(clientView.values), len(fullView.values))
 	if clientView.policyEde {
 		answer.filtered = true
 		return answer
@@ -860,7 +897,7 @@ func askExtenderDnsResolver(ctx context.Context, env *probeEnv, settings *Extend
 			}
 			return extenderDnsCountryAnswer{unreachable: extenderDnsFailureReason(err)}
 		}
-		return extenderDnsDohAnswer(body, settings.ClientDohResponseBytes, settings.FullDohResponseBytes)
+		return extenderDnsDohAnswer(body, name, settings.ClientDohResponseBytes, settings.FullDohResponseBytes)
 	}
 	observation, err := env.runner.dnsTxt(ctx, resolver.Endpoint, name, clientSubnet)
 	answer := extenderDnsPlainAnswer(observation, err)

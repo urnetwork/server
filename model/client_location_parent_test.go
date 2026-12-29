@@ -23,7 +23,7 @@ type clientLocationParentFixture struct {
 // Counted supply is real connected/valid/Public SQL state; no cache is mocked.
 func testClientLocationParentFixture(ctx context.Context, t testing.TB) clientLocationParentFixture {
 	t.Helper()
-	t.Cleanup(server.Config.PushSimpleResource(providerConfigResourceName, []byte("enable_egress_test: false\n")))
+	t.Cleanup(server.Config.PushSimpleResource(providerConfigResourceName, []byte("{}\n")))
 	fixture := clientLocationParentFixture{
 		clientId:       server.NewId(),
 		cityId:         server.NewId(),
@@ -232,7 +232,7 @@ func TestClientLocationParentUncountedMalformedChild(t *testing.T) {
 func TestClientLocationParentCountryOnlyControl(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		t.Cleanup(server.Config.PushSimpleResource(providerConfigResourceName, []byte("enable_egress_test: false\n")))
+		t.Cleanup(server.Config.PushSimpleResource(providerConfigResourceName, []byte("{}\n")))
 		countryId := server.NewId()
 		Testing_CreateProviderAtLocation(ctx, server.NewId(), server.NewId(), countryId, "zz")
 		var updateErr error

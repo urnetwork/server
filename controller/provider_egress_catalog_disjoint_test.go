@@ -251,6 +251,8 @@ func TestQualityProbeCatalogFromConfiguredPathServesWhatItParses(t *testing.T) {
 func TestGetProviderEgressDestinationPoolDropsOnlyACollidingCountrySite(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		catalog := []byte(`schema_version: 1
+settings:
+  country_checks: true
 destinations:
   - {name: first-synthetic-site, class: site, category: reference, url: "https://first.example/"}
   - {name: second-synthetic-site, class: site, category: reference, url: "https://second.example/"}
@@ -296,7 +298,7 @@ countries:
 		}
 		countryNames := func(country string) string {
 			names := []string{}
-			for _, destination := range pool.Countries[country] {
+			for _, destination := range pool.CountrySites()[country] {
 				names = append(names, destination.Name)
 			}
 			return strings.Join(names, ",")

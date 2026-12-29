@@ -8,7 +8,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -334,5 +336,111 @@ func TestStEpochEarningsTop200ReadsTheFleetBindingDb(t *testing.T) {
 				t.Errorf("Top 200 line = %q, want %q", text, c.text)
 			}
 		}
+	})
+}
+
+// The answers named the first epoch of a binding that hasn't started, and no
+// app can turn an epoch into a date. Now each answer to the network itself has
+// the time it starts, and no other answer does.
+func TestSnBindingOnRecordSaysWhenItStartsDb(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		fixture := newSnHeadBindingFixture(t, ctx)
+		nextStart := fixture.anchor.Add((snTopDbEpochStart + 50400 - snTopDbHead) * model.SnTopBlockTime)
+		cases := []struct {
+			name    string
+			uid     uint16
+			from    uint64
+			start   time.Time
+			session *session.ClientSession
+		}{
+			{name: "no binding"},
+			{name: "bound", uid: 71, from: snTopDbEpoch},
+			{name: "from the next epoch", uid: 72, from: snTopDbEpoch + 1, start: nextStart},
+			// 9,000 weeks, and 27,000 weeks are more than a time.Duration holds
+			{name: "from a far epoch", uid: 73, from: snTopDbEpoch + 9_001, start: nextStart.AddDate(0, 0, 7*9_000)},
+			{name: "from a farther epoch", uid: 74, from: snTopDbEpoch + 27_001, start: nextStart.AddDate(0, 0, 7*27_000)},
+			{name: "from an epoch no date names", uid: 75, from: 5_000_000},
+			{name: "from an epoch past the signed integers", uid: 76, from: math.MaxInt64 + 1},
+		}
+		rows := []*model.SnTopNetworkProjection{}
+		for i := range cases {
+			c := &cases[i]
+			var networkId server.Id
+			networkId, c.session = fixture.network(t, "s")
+			clientId := fixture.clients(networkId, 1)
+			if c.from != 0 {
+				fixture.bind(t, clientId, c.uid, c.from, c.from+4)
+			}
+			rows = append(rows, &model.SnTopNetworkProjection{NetworkId: networkId, Position: i + 1, ProjectedScore: float64(10 - i), Label: model.SnTopLabelEstimate, Measurable: true, VerifyEligible: true, ClaimPrompt: true})
+		}
+		snHeadDbBoard(t, ctx, rows)
+
+		// each answer's epoch and time, as a client reads them
+		type start struct {
+			Epoch  int64      `json:"bound_from_epoch"`
+			Time   *time.Time `json:"bound_from_time"`
+			Prompt bool       `json:"claim_prompt"`
+		}
+		startOf := func(value any, err error) (out start) {
+			t.Helper()
+			if err != nil {
+				t.Fatal(err)
+			}
+			valueJson, err := json.Marshal(value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(valueJson, &out); err != nil {
+				t.Fatal(err)
+			}
+			return
+		}
+		check := func(anchored bool) {
+			t.Helper()
+			for i, c := range cases {
+				head, err := SnHead(c.session)
+				answers := map[string]start{"/sn/head": startOf(head, err)}
+				board, err := GetSnTop(&SnTopArgs{}, c.session)
+				if err != nil {
+					t.Fatal(err)
+				}
+				answers["/sn/top me"] = startOf(board.Me, nil)
+				answers["/sn/top row"] = startOf(board.Rows[i], nil)
+				me, err := GetSnTopMe(c.session)
+				if err != nil {
+					t.Fatal(err)
+				}
+				answers["/sn/top/me"] = startOf(me.Me.Row, nil)
+				for name, answer := range answers {
+					want := int64(0)
+					if snTopDbEpoch < c.from && c.from <= math.MaxInt64 {
+						want = int64(c.from)
+					}
+					if answer.Epoch != want {
+						t.Errorf("%s: %s bound_from_epoch = %d, want %d", c.name, name, answer.Epoch, want)
+					}
+					if c.from != 0 && answer.Prompt {
+						t.Errorf("%s: %s prompts to claim beside a binding on record", c.name, name)
+					}
+					if !anchored || c.start.IsZero() {
+						if answer.Time != nil {
+							t.Errorf("%s: %s bound_from_time = %v, want none", c.name, name, answer.Time)
+						}
+					} else if answer.Time == nil || !answer.Time.Equal(c.start) {
+						t.Errorf("%s: %s bound_from_time = %v, want %v", c.name, name, answer.Time, c.start)
+					}
+				}
+				for j, row := range board.Rows {
+					if answer := startOf(row, nil); j != i && (answer.Epoch != 0 || answer.Time != nil) {
+						t.Errorf("%s: reads the start of another network's binding: %+v", c.name, answer)
+					}
+				}
+			}
+		}
+		// before the board's task first shared its anchor there is no time
+		check(false)
+		model.SetSnTopTempoAnchor(ctx, snTopTempoAnchor(ctx))
+		check(true)
 	})
 }

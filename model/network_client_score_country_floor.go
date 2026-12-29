@@ -83,7 +83,7 @@ var clientScoreCountryFloorDecisions = []string{clientScoreCountryFloorStrict, c
 // bar sets the ratio verdict passing and lifts the Online URL ratio and the
 // rule of one success, and nothing else, so only no_success and low_success
 // providers are barred; a hard exclusion is in no bucket either way.
-func providerEgressBarredFromOnline(facts *providerEgressFacts, decision providerEgressDecision, egressTestEnabled bool) bool {
+func providerEgressBarredFromOnline(facts *providerEgressFacts, decision providerEgressDecision) bool {
 	if decision.hardExcluded || decision.online {
 		return false
 	}
@@ -94,7 +94,7 @@ func providerEgressBarredFromOnline(facts *providerEgressFacts, decision provide
 		passes := true
 		atBar.egressQuality = &passes
 	}
-	return decideProviderEgress(&atBar, egressTestEnabled).online
+	return decideProviderEgress(&atBar).online
 }
 
 // The Online fallback's order, best first (compareOnlineFallback): reliability
