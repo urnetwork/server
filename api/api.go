@@ -296,6 +296,10 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// sales channel
 		router.NewRoute("POST", "/friends/apply", handlers.FriendsApply),
 
+		// the names of the commands that `ur bash` didn't have, from devices whose person turned it on (sidecar
+		// DESIGN-COMPUTE §61.4)
+		router.NewRoute("POST", "/bash/missing-commands", handlers.BashMissingCommands),
+
 		router.NewRoute("POST", "/preferences/set-preferences", handlers.AccountPreferencesSet),
 		router.NewRoute("POST", "/team-launch/notice", handlers.TeamLaunchNotice),
 		router.NewRoute("GET", "/preferences", handlers.AccountPreferencesGet),

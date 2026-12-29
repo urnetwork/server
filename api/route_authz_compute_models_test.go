@@ -30,6 +30,12 @@ var computeModelRouteKeys = []string{
 // credential and none reach the handler alike, a forwarding client's mark is never looked up, and no sidecar
 // refusal is counted.
 func TestComputeModelRoutesArePublic(t *testing.T) {
+	requireRoutesReadNoCredential(t, computeModelRouteKeys)
+}
+
+// The routes of keys are public, and no gate in front of them reads a credential.
+func requireRoutesReadNoCredential(t *testing.T, keys []string) {
+	t.Helper()
 	useRouteAccessTestKey(t)
 	routes := Routes()
 	if problems := routeAccessProblems(routes, routeAccessByRoute); 0 < len(problems) {
@@ -39,7 +45,7 @@ func TestComputeModelRoutesArePublic(t *testing.T) {
 	for _, route := range routes {
 		byKey[routeAccessKey(route)] = route
 	}
-	for _, key := range computeModelRouteKeys {
+	for _, key := range keys {
 		route := byKey[key]
 		if route == nil {
 			t.Fatalf("no route serves %s", key)
@@ -81,7 +87,7 @@ func TestComputeModelRoutesArePublic(t *testing.T) {
 		"Bearer " + guestToken,
 		"Bearer not-a-token",
 	}
-	for _, key := range computeModelRouteKeys {
+	for _, key := range keys {
 		before := childAdminCallCount(key, p0RefusalStrictExp, p0ResultRefused)
 		for _, authorization := range authorizations {
 			w, reached := serveStubbed(byKey[key], authorization, func(r *http.Request) {
@@ -120,10 +126,10 @@ func TestCredentialUnreadRoutesArePublic(t *testing.T) {
 		}
 	}
 	slices.Sort(listed)
-	want := append(slices.Clone(computeModelRouteKeys), "GET /hello")
+	want := append(slices.Clone(computeModelRouteKeys), "GET /hello", bashMissingCommandsRouteKey)
 	slices.Sort(want)
 	if !slices.Equal(listed, want) {
-		t.Fatalf("credentialUnreadRoutes = %v, want the model routes and hello %v", listed, want)
+		t.Fatalf("credentialUnreadRoutes = %v, want the model routes, hello and the missing commands %v", listed, want)
 	}
 
 	unclassified := router.NewRoute("POST", "/network/new-admin-route", func(w http.ResponseWriter, r *http.Request) {})

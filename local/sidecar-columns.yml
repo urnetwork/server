@@ -2004,3 +2004,11 @@ tables:
       blob_key: support-1
       due_time: support-1
       uploading: support-1
+  # what `ur bash` didn't have, by day and name alone (DESIGN-COMPUTE §61.4)
+  missing_command_tally:
+    group: missing-commands
+    columns:
+      command_name: api-19
+      missing_count: api-19
+      report_count: api-19
+      tally_day: api-19

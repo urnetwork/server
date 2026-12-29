@@ -53,6 +53,7 @@ var sidecarGroupLinkedFunctions = map[string]func() bool{
 	"MG6": SidecarMg6Linked, "MG7": SidecarMg7Linked, "MG8": SidecarMg8Linked, "MG9": SidecarMg9Linked,
 	"MG-C1": SidecarMgC1Linked, "MG-C2": SidecarMgC2Linked, "MG-C3": SidecarMgC3Linked,
 	"MG-F1": SidecarMgF1Linked, "plan-end": SidecarPlanEndLinked, "plan-end-notice": SidecarPlanEndNoticeLinked, "names": NetworkNamesLinked,
+	"missing-commands": MissingCommandLinked,
 }
 
 func readSidecarColumns(t testing.TB, path string) *sidecarColumnsFile {
