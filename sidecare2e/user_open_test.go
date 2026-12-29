@@ -800,7 +800,8 @@ func TestE2eUserOpen4(t *testing.T) {
 		theirs[last-1] = "Bring a cheque"
 		version = writeUserOpen(ctx, t, other, repoId, userOpenPath, text(theirs), version)
 		editors.tell(ctx, t, console, fmt.Sprintf("line %d Bring tokens", last), "save", "quit")
-		console.awaitText(ctx, t, "the choices", "Changed while you edited · ", "> Keep mine", "  Take theirs", "  Save mine as a copy", "  Resolve here")
+		// what her other computer wrote is her own change
+		console.awaitText(ctx, t, "the choices", "Changed while you edited by you", " · "+address+" · ", "> Keep mine", "  Take theirs", "  Save mine as a copy", "  Resolve here")
 		stored(userOpenPath, version, other.Identity().SidecarId, text(theirs))
 		console.press(t, userPar12Enter)
 		lines[last-1], version = "Bring tokens", version+1
