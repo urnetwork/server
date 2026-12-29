@@ -376,6 +376,9 @@ func TestE2eUserTee3CreateSheet(t *testing.T) {
 	args := &userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, Cloud: func(settings *sidecar.CloudSettings) {
 		// a shape on each of Google's two kinds of confidential machine
 		settings.Clouds[sidecar.CloudGcp].ShapeMachineTypes = map[string]string{"cpu-2": "c3-standard-4", "cpu-4": "n2d-standard-4"}
+		// a version makes such a machine once its settings name the sign-in client and the kind's image
+		settings.Gcp.OauthClientId = userEnc5OauthClient
+		settings.Gcp.KindImages = map[string]string{sidecar.CloudKindAgentsEnclave: "projects/ur-images-test/global/images/family/ur-enclave"}
 	}, Close: func(closing *caseClose) {
 		leaveUserTeeChecks(closing, "a sheet is read before anything is made, so her record takes nothing of it")
 		closing.Screens().Says(userTeePhone, userTeeSheet, "A1 · custodian: Google Cloud, "+region, "AP · custodian: Google Cloud, "+region)
