@@ -526,10 +526,10 @@ func openLife5Garden(ctx context.Context, t testing.TB, world *World, space *sdk
 	// the store on the phone is looked through once the phone has closed
 	t.Cleanup(func() { closing.readHeldStores("the garden's phone", phone.settings.StateDir) })
 	t.Cleanup(func() { phone.close(t) })
+	// no app starts a network unasked (owner decision 1148): its person presses "Set up"
+	starts := &userVariantWorld{World: world, Space: space, Network: network, Credential: userSdkOwnerRoot(network.NetworkId, network.OwnerUserId)}
+	starts.startIsland(ctx, t, phone)
 	core := phone.app.Core()
-	if _, err := core.ConfigFollower().WaitStanding(ctx); err != nil {
-		t.Fatalf("the garden's own log on its phone: %v", err)
-	}
 	if mode := core.StorageMode(); mode != sidecar.StorageModeIsland {
 		t.Fatalf("the garden's phone stores on %s, not on itself", mode)
 	}
