@@ -288,7 +288,7 @@ func (self *userTeam1Crossed) requireStanding(ctx context.Context, t testing.TB,
 // `ur admin members remove` of member on the laptop, which Ben says yes to.
 func (self *userTeam1Crossed) remove(ctx context.Context, t testing.TB, member *WorldTeamMember) *userVariantTerminal {
 	t.Helper()
-	terminal := self.laptop.Terminal(ctx, t, "admin", "members", "remove", member.MemberId.String())
+	terminal := self.laptop.DesktopTerminal(ctx, t, "admin", "members", "remove", member.MemberId.String())
 	terminal.Await("remove the member? [y/N] ")
 	terminal.Answer("yes")
 	return terminal
@@ -297,7 +297,7 @@ func (self *userTeam1Crossed) remove(ctx context.Context, t testing.TB, member *
 // `ur login` on the laptop that lost its keys, where Ben agrees to start over.
 func (self *userTeam1Crossed) signIn(ctx context.Context, t testing.TB, arguments ...string) *userVariantTerminal {
 	t.Helper()
-	terminal := self.laptop.Terminal(ctx, t, append([]string{"login"}, arguments...)...)
+	terminal := self.laptop.DesktopTerminal(ctx, t, append([]string{"login"}, arguments...)...)
 	terminal.Await(userTeam1StartOver)
 	terminal.Answer("yes")
 	return terminal

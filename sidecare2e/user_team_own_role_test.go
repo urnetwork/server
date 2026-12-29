@@ -403,7 +403,7 @@ func (self *userTeam3Role) save(ctx context.Context, t testing.TB, signer sideca
 // page shows her terminal's code. The answer is the change as it showed it, and what it did.
 func (self *userTeam3Role) change(ctx context.Context, t testing.TB, names bool, arguments ...string) (string, error) {
 	t.Helper()
-	terminal := self.laptop.Terminal(ctx, t, append([]string{"acl"}, arguments...)...)
+	terminal := self.laptop.DesktopTerminal(ctx, t, append([]string{"acl"}, arguments...)...)
 	if names {
 		prompt := userTeam4CommandPrompt.FindStringSubmatch(terminal.Await("Approve only if the page shows this code:\r\n\r\n") + terminal.Await("\r\n\r\n"))
 		if prompt == nil {

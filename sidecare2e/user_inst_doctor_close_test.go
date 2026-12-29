@@ -46,12 +46,14 @@ type userDocWorld struct {
 	others []*caseNetwork
 }
 
-// A file one of the person's devices wrote once, which nothing changes after.
+// A file one of the person's devices wrote, which nothing changes after but what later names: the case's own writes of
+// other texts, after which the file has its text again.
 type userDocFile struct {
 	repoId sidecar.Id
 	path   string
 	by     string
 	text   string
+	later  []*caseFileWrite
 }
 
 // Where a computer keeps the log of each of the person's units.
@@ -245,7 +247,7 @@ func (self *userDocWorld) expectHosted(ctx context.Context, t testing.TB) {
 	files := []*caseRepoFile{}
 	for _, file := range self.files {
 		repo := core.EvsClient().Repo(file.repoId)
-		files = append(files, &caseRepoFile{repo: repo, path: file.path, versions: []*caseFileWrite{{deviceName: file.by, byteCount: len(file.text)}}})
+		files = append(files, &caseRepoFile{repo: repo, path: file.path, versions: append([]*caseFileWrite{{deviceName: file.by, byteCount: len(file.text)}}, file.later...)})
 		screens.Reads(userDocPhone, file.path, func(ctx context.Context) (string, error) {
 			var content bytes.Buffer
 			_, err := repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: file.path, Fresh: true}, &content)

@@ -371,9 +371,10 @@ func TestE2eUserInst22(t *testing.T) {
 // fail-open entries and, with the daemon up, writes the fail-closed form ur install would.
 func TestE2eUserInst22Team(t *testing.T) {
 	const prompt = "a prompt under acme's rule"
-	unshown := map[string]string{prompt: "it is in Sam's own vault, which he has no second device to read with"}
+	unshown := map[string]string{prompt: "it is in Sam's own vault, which no app of his opens"}
 	runUserDoc(t, &userDocCase{Name: "INST-22-team", Host: 132, Variants: []string{"default"}, Unshown: unshown, Act: func(ctx context.Context, t testing.TB, world *userDocWorld, privacy *userVariantPrivacy) {
-		team, sam, _, ben, side := inst9Acme(ctx, t, &inst7World{userVariantWorld: world.userVariantWorld})
+		team, sam, samInvite, ben, side := inst9Acme(ctx, t, &inst7World{userVariantWorld: world.userVariantWorld})
+		samsLaptop := inst9FirstDevice(ctx, t, team, sam, samInvite)
 		acme := &userDocWorld{userOffWorld: &userOffWorld{userVariantWorld: side, kit: world.kit, release: world.release, t: world.t}, closing: world.closing}
 		on := acme.NewRecorded(ctx, t, "desktop", "codex")
 		on.SignIn(ctx, t)
@@ -384,20 +385,11 @@ func TestE2eUserInst22Team(t *testing.T) {
 			IdentityAlg: model.SidecarIdentityAlgDouble, MemberId: sam.MemberId.Bytes(),
 		})
 		on.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
-		names := map[sidecar.Id]string{ben.app.Core().Identity().SidecarId: "Ben's phone", on.Binding.SidecarId: "Sam's desktop"}
-		for _, member := range team.Members() {
-			for _, device := range member.Devices() {
-				names[device.Sidecar().Identity().SidecarId] = map[bool]string{true: "acme's first device", false: "Ben's computer"}[member == team.Owner]
-			}
-		}
+		names := inst9DeviceNames(team, ben, samsLaptop)
+		names[on.Binding.SidecarId] = "Sam's desktop"
 		world.others = append(world.others, &caseNetwork{network: side.Network, client: ben.app.Core().ConfigFollower().Client(), deviceNames: names,
 			// acme's settings are a file its first device writes, sealed, so the case knows no size of it
-			draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
-			statements: []string{
-				"repo_create(directory) by acme's first device", "member_admit by acme's first device", "sidecar_admit by acme's first device",
-				"admin_set by acme's first device", "sidecar_admit by Ben's computer", "repo_create(vault) by Ben's phone",
-				"member_admit by acme's first device", "sidecar_admit by Ben's phone",
-			}})
+			draws: map[string]int64{sidecar.QuotaMeterEvs: 1}, statements: inst9Statements()})
 		on.Do(ctx, t, 0, "ur", "install", "--yes", "codex")
 		on.DoctorWithoutHost(ctx, t, world.run)
 		requireUserDocFails(t, on, on.DoctorIdle(ctx, t, 0))

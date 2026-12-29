@@ -99,7 +99,7 @@ func (self *userOffComputer) browserSignIn(ctx context.Context, t testing.TB, te
 	}
 	after("Signed in to network " + inst7Label(ctx, t, self.World.userVariantWorld) + " on ")
 	// the number is three lines, after which ur setup goes on
-	lines := strings.SplitAfterN(after("Approve it there only if every digit of this safety number matches:\r\n", "\r\n", "\r\n", "\r\n"), "\n", 4)
+	lines := strings.SplitAfterN(after(userVariantWaitsWords+"\r\n", "\r\n", "\r\n", "\r\n"), "\n", 4)
 	number := userVariantNumber(t, strings.Join(lines[:3], ""))
 	self.Binding = awaitUserStartSelectionBinding(ctx, t, self.networks, self.World.Network.NetworkId, self.Name)
 	if userStart2Device(self.World.Phone.app, self.Binding.SidecarId) != nil {
@@ -225,7 +225,7 @@ func TestE2eUserInst8(t *testing.T) {
 		untouched := inst8HarnessFiles(t, laptop)
 
 		// 2. ur setup, which signs in first.
-		terminal := laptop.Open(ctx, t, "ur", "setup")
+		terminal := laptop.OpenAtScreen(ctx, t, "ur", "setup")
 		laptop.Expect(ctx, t, terminal, inst8Intro+inst8StepOne)
 		laptop.browserSignIn(ctx, t, terminal)
 
@@ -266,7 +266,7 @@ func TestE2eUserInst8(t *testing.T) {
 
 		// 4. The two commands by themselves, on a second new computer, with the same answers.
 		second, _ := world.newInst8Computer(ctx, t, "second laptop")
-		terminal = second.Open(ctx, t, "ur", "login")
+		terminal = second.OpenAtScreen(ctx, t, "ur", "login")
 		second.browserSignIn(ctx, t, terminal)
 		second.Finish(ctx, t, terminal, 0)
 		second.AwaitStorage(ctx, t, sidecar.StorageModeHosted)

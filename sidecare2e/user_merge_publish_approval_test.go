@@ -464,6 +464,7 @@ func (self *merge8Desk) rules(ctx context.Context, t testing.TB, cafe, wiki *mer
 		{args: table(cafe.host, "/api=public"), closed: true},
 		{args: guests},
 	} {
+		self.world.hears(ctx, t, self.dana.device.Follower().Client())
 		output, rules := "", "saved in the network's config"
 		if row.closed {
 			self.world.qualification.savesOnce(ctx, t, self.world.World, self.dana.device, func(again bool) error {
@@ -593,6 +594,7 @@ func merge8Standalone(ctx context.Context, t testing.TB, world *mergeTlsWorld) {
 		}
 		return errs
 	}
+	world.hears(ctx, t, device.Follower().Client())
 	for _, err := range write(sidecar.SidecarActUnconfirmed) {
 		if !errors.Is(err, sidecar.ErrSidecarActMode) {
 			t.Errorf("a write nobody confirmed: %v", err)

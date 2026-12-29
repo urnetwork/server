@@ -42,6 +42,9 @@ const userOffNoQuestion = " [y/N] "
 // key where the computer has an authenticator.
 var userOffLoginOffers = []string{"bind your existing recovery code?", "Register a presence key on this host, so approvals here need biometry, a passcode or a touch?"}
 
+// What ur opens a page in the person's browser with. Where a case brings none of its own, it opens and shows nothing.
+const userOffBrowser = "/usr/bin/xdg-open"
+
 // uninstall.sh's two questions.
 const (
 	userOffRemoveQuestion = "Remove ur from this computer? [y/N] "
@@ -128,6 +131,12 @@ func (self *userOffWorld) LayOut(t testing.TB, name string, method computetest.F
 		t.Fatal(err)
 	}
 	args.RootPem, args.Units = append(args.RootPem, rootPem...), args.Family != computer.Macos
+	if args.Programs == nil {
+		args.Programs = map[string][]byte{}
+	}
+	if args.Programs[userOffBrowser] == nil {
+		args.Programs[userOffBrowser] = []byte("#!/bin/sh\nexit 0\n")
+	}
 	on := &userOffComputer{Name: name, World: self, FakeReleaseComputer: self.kit.computer(self.t, method, args), Own: map[string]string{}}
 	layout := computetest.FakeHomeLinux
 	if args.Family == computer.Macos {
@@ -245,6 +254,15 @@ func (self *userOffComputer) Open(ctx context.Context, t testing.TB, argv ...str
 	}
 	t.Cleanup(func() { terminal.Close() })
 	return terminal
+}
+
+// Open in a terminal on the computer's own screen, where ur signs the person in through a browser. In any other, as over
+// ssh, it shows a code for another device.
+func (self *userOffComputer) OpenAtScreen(ctx context.Context, t testing.TB, argv ...string) *computer.Terminal {
+	t.Helper()
+	at := *self
+	at.Env = append(slices.Clone(self.Env), "DISPLAY=:0")
+	return at.Open(ctx, t, argv...)
 }
 
 // Waits until the terminal shows words.

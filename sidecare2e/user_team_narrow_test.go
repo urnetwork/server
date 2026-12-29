@@ -531,7 +531,7 @@ var userTeam4CommandPrompt = regexp.MustCompile(`open:\r\n\r\n  (\S+)\r\n\r\nApp
 // which he approves at the page it names, signed in there as himself, once the page shows his terminal's code.
 func (self *userTeam4Narrow) push(ctx context.Context, t testing.TB, name string, source string) *userVariantTerminal {
 	t.Helper()
-	pushing := self.benLaptop.Terminal(ctx, t, "acl", "push", self.file(t, name, source))
+	pushing := self.benLaptop.DesktopTerminal(ctx, t, "acl", "push", self.file(t, name, source))
 	prompt := userTeam4CommandPrompt.FindStringSubmatch(pushing.Await("Approve only if the page shows this code:\r\n\r\n") + pushing.Await("\r\n\r\n"))
 	if prompt == nil {
 		t.Fatalf("ur acl push shows no page and code: %q", pushing.screen())

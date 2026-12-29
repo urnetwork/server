@@ -373,7 +373,7 @@ func TestE2eUserInst7(t *testing.T) {
 		if !strings.Contains(checklist, "1 [x] claude") || !strings.Contains(checklist, "2 [x] codex") || strings.Contains(checklist, "] grok") {
 			t.Fatalf("the checklist is not Claude Code and Codex, both checked:\n%s", checklist)
 		}
-		if rows, under, _ := strings.Cut(checklist, "2 [x] codex"); strings.Contains(rows, "Q-GW-2") || !strings.Contains(under, "grok: no --gateway (Q-GW-2)\n") {
+		if rows, under, _ := strings.Cut(checklist, "2 [x] codex"); strings.Contains(rows, "grok: ") || !strings.Contains(under, "grok: no --gateway, since Grok can't use the local gateway\n") {
 			t.Fatalf("grok is not named under the checklist:\n%s", checklist)
 		}
 		if asked := strings.Count(rest, inst7DisclosureAt); asked != 1 {

@@ -108,7 +108,7 @@ func TestE2eUserAttach2(t *testing.T) {
 			t.Errorf("the prompt does not list support once, after the core, as %q", line)
 		}
 		if count := utf8.RuneCountInString(description); count == 0 || attach2DescriptionMax < count ||
-			!strings.HasSuffix(description, "or when your person asks for support.") {
+			!strings.HasSuffix(description, "in the person's own project, or for helping their customers.") {
 			t.Errorf("support's description has %d characters and ends %q", count, description[max(0, len(description)-60):])
 		}
 		for _, area := range sidecar.SkillSet(&sidecar.SidecarSettings{Skill: desk.laptop.device.Settings.Skill, Support: desk.laptop.device.Settings.Support}) {

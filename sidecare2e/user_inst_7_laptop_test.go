@@ -237,6 +237,8 @@ func newInst7Laptop(t testing.TB, world *userVariantWorld, name string, harnesse
 	}
 	laptop.state = state
 	profile := &s5NativeUr{binary: world.binary, dir: dir, done: make(chan struct{}), stop: func() {}, env: append(home.Environ(),
+		// a screen, without which ur opens no browser and shows a code for another device
+		"DISPLAY=:0",
 		"TERM=dumb", "TMPDIR="+dir, "UR_INSTANCE=s5",
 		"XDG_RUNTIME_DIR="+dir, "XDG_STATE_HOME="+state, "XDG_CONFIG_HOME="+filepath.Join(dir, "config"), "XDG_CACHE_HOME="+dir,
 		"HTTPS_PROXY="+world.Ingress.proxyFor(t, name), connect.ExtraRootCAFileEnv+"="+world.Ingress.RootPath,
@@ -445,11 +447,12 @@ func inst7Label(ctx context.Context, t testing.TB, world *userVariantWorld) stri
 // last words are that the computer waits, and the safety number under them.
 func (self *inst7Laptop) signInWaiting(ctx context.Context, t testing.TB, terminal *userVariantTerminal) (string, string) {
 	t.Helper()
-	return self.signInWaitingWith(ctx, t, terminal, func() string { return self.answerConsent(ctx, t, self.world.Credential, true) })
+	return self.signInWaitingWith(ctx, t, terminal, userVariantLetInWords, func() string { return self.answerConsent(ctx, t, self.world.Credential, true) })
 }
 
-// signInWaiting with what the person does in the browser, which answers the code the page shows.
-func (self *inst7Laptop) signInWaitingWith(ctx context.Context, t testing.TB, terminal *userVariantTerminal, approve func() string) (string, string) {
+// signInWaiting with what the line under the number says of who lets the computer in, and what the person does in the
+// browser, which answers the code the page shows.
+func (self *inst7Laptop) signInWaitingWith(ctx context.Context, t testing.TB, terminal *userVariantTerminal, letIn string, approve func() string) (string, string) {
 	t.Helper()
 	terminal.Await(inst7ConsentPrompt)
 	code := strings.TrimSpace(terminal.Await("\r\n\r\n"))
@@ -457,14 +460,14 @@ func (self *inst7Laptop) signInWaitingWith(ctx context.Context, t testing.TB, te
 		t.Fatalf("the page shows the code %q and the %s's terminal %q", page, self.Name, code)
 	}
 	said := terminal.Await("Signed in to network " + inst7Label(ctx, t, self.world) + " on ")
-	said += terminal.Await("This device waits for approval by another of your devices, or by your Team's admin.\r\n")
-	said += terminal.Await("Approve it there only if every digit of this safety number matches:\r\n")
+	said += terminal.Await(userVariantWaitsWords + "\r\n")
 	groups := ""
 	for range 3 {
 		groups += terminal.Await("\r\n")
 	}
+	who := terminal.Await(letIn) + terminal.Await("\r\n")
 	self.Binding = readUserStartSelectionBinding(ctx, t, self.s5NativeUr, self.world.Network.NetworkId, self.Name)
-	return said + groups, userVariantNumber(t, groups)
+	return said + groups + who, userVariantNumber(t, groups)
 }
 
 // Dana signs in, then her phone admits the computer by the number both show.

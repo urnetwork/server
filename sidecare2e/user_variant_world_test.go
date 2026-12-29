@@ -401,6 +401,13 @@ func (self *userVariantWorld) previewAdmission(ctx context.Context, t testing.TB
 	return approving, userVariantNumber(t, approving.Await("[y/N] "))
 }
 
+// What `ur login` and `ur status` say of a device nobody let in yet: the number under the first line, and then who may
+// let it in.
+const (
+	userVariantWaitsWords = "this device waits to be let in. Its safety number:"
+	userVariantLetInWords = "same number"
+)
+
 // One group of a safety number, which stands by itself: a page's address on the same screen can have a port of five
 // digits.
 var userVariantNumberGroup = regexp.MustCompile(`(?:^|\s)([0-9]{5})\b`)
@@ -412,7 +419,12 @@ func userVariantNumber(t testing.TB, screen string) string {
 	for _, group := range groups {
 		number += group[1]
 	}
-	if len(groups) != 12 || !strings.Contains(strings.ReplaceAll(screen, "\r", ""), sidecar.FormatSafetyNumber(number)) {
+	// a line may stand in from the edge, as under ur login's "waiting:"
+	lines := strings.Split(strings.ReplaceAll(screen, "\r", ""), "\n")
+	for index, line := range lines {
+		lines[index] = strings.TrimLeft(line, " ")
+	}
+	if len(groups) != 12 || !strings.Contains(strings.Join(lines, "\n"), sidecar.FormatSafetyNumber(number)) {
 		t.Fatalf("the screen shows no safety number: %q", screen)
 	}
 	return number
@@ -804,7 +816,21 @@ func writeUserVariantServiceManager(t testing.TB, dir string) string {
 			t.Fatal(err)
 		}
 	}
+	// a browser that opens and shows nothing: the case answers the page at the address the terminal shows
+	if err := os.WriteFile(filepath.Join(commands, "xdg-open"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	return commands
+}
+
+// Terminal at the device's own screen, where `ur` opens a browser to sign in. With no screen it shows a code for another
+// device instead.
+func (self *userVariantNative) DesktopTerminal(ctx context.Context, t testing.TB, arguments ...string) *userVariantTerminal {
+	t.Helper()
+	native := *self.s5NativeUr
+	native.env = append(slices.Clone(native.env), "DISPLAY=:0")
+	seen := &userVariantNative{s5NativeUr: &native, Name: self.Name, Binding: self.Binding, world: self.world, profile: self.profile}
+	return seen.Terminal(ctx, t, arguments...)
 }
 
 // What the device's `ur` asked of its service manager, oldest first.

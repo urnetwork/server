@@ -189,6 +189,15 @@ func runMergeTls(t *testing.T, name string, checkpointCount int, configure func(
 	})
 }
 
+// Keeps what client holds of its network's signed log for the close: a client lets go of the older entries as the
+// network's config is saved again, so a case that saves it more than once calls this between (caseClose.hearLog).
+func (self *mergeTlsWorld) hears(ctx context.Context, t testing.TB, client *sidecar.ConfigClient) {
+	t.Helper()
+	if err := self.closing.hearLog(ctx, client); err != nil {
+		t.Fatalf("read the network's log for the close: %v", err)
+	}
+}
+
 // Holds client's signed log to the close, as authorityRecord does, for a case that made what stands there.
 func (self *mergeTlsWorld) keepsRecord(name string, client *sidecar.ConfigClient, deviceNames map[sidecar.Id]string) *sidecartest.CaseRecord {
 	self.recorded = true
@@ -657,6 +666,7 @@ func (self *mergeTlsWorld) team(ctx context.Context, t testing.TB, name string, 
 	if _, err := self.SaveAclPolicy(ctx, team.WorldNetwork, team.WorldNetwork.Owner(), policy); err != nil {
 		t.Fatal(err)
 	}
+	self.hears(ctx, t, team.WorldNetwork.Owner().Follower().Client())
 	return team, self.publisher(ctx, t, team.WorldNetwork, team.WorldNetwork.Owner())
 }
 

@@ -30,6 +30,10 @@ func IsDoneError(r any) bool {
 		if stopped, ok := v.(*dbCanceledSocketStop); ok && stopped != nil {
 			return true
 		}
+		// a rerun that the caller, who left, didn't wait for
+		if stopped, ok := v.(*dbCanceledRerunStop); ok && stopped != nil {
+			return true
+		}
 		if joined, ok := v.(interface{ Unwrap() []error }); ok {
 			causes := joined.Unwrap()
 			if len(causes) == 0 {
