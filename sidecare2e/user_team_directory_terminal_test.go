@@ -20,7 +20,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -147,30 +146,16 @@ func (self *userTeam6Terminals) open(ctx context.Context, t testing.TB, base *us
 	}
 }
 
-// `ur directory arguments` at native's terminal, answered yes at question. Answers its last words.
-func (self *userTeam6Terminals) confirm(ctx context.Context, t testing.TB, native *userVariantNative, question string, arguments ...string) string {
+// `ur directory arguments` at native's terminal, answered yes once it says all of question. Answers its last words.
+func (self *userTeam6Terminals) confirm(ctx context.Context, t testing.TB, native *userVariantNative, question []string, arguments ...string) string {
 	t.Helper()
 	command := native.Terminal(ctx, t, append([]string{"directory"}, arguments...)...)
-	command.Await(question)
+	for _, line := range question {
+		command.Await(line)
+	}
 	command.Await("[y/N] ")
 	command.Answer("yes")
 	return command.Finish()
-}
-
-// Ana's `ur directory arguments` at her terminal on Ben's request for access to the repo, answered yes once she has read
-// what she decides: which request it is, who asks for which access to what, says, and then question.
-func (self *userTeam6Terminals) decide(ctx context.Context, t testing.TB, requestId string, access string, says string, question string, arguments ...string) {
-	t.Helper()
-	command := self.anaTerminal.Terminal(ctx, t, append([]string{"directory"}, arguments...)...)
-	command.Await("Request " + requestId + ": ")
-	command.Await(self.benId.String())
-	command.Await(self.benTerminal.Binding.SidecarId.String())
-	command.Await(" asks for " + access + " access to repo:" + self.repoId.String())
-	command.Await(says)
-	command.Await(question)
-	command.Await("[y/N] ")
-	command.Answer("yes")
-	command.Finish()
 }
 
 // `ur directory arguments` at native's terminal, again until it shows every one of wants.
@@ -240,7 +225,7 @@ func (self *userTeam6Terminals) announce(ctx context.Context, t testing.TB) {
 func (self *userTeam6Terminals) request(ctx context.Context, t testing.TB, role string) sidecar.Id {
 	t.Helper()
 	target := "repo:" + self.repoId.String()
-	words := self.confirm(ctx, t, self.benTerminal, "File a request for access to "+target+", signed as your own?",
+	words := self.confirm(ctx, t, self.benTerminal, []string{"File a request for access to " + target + ", signed as your own?"},
 		"request", target, "--role="+role, "--reason="+userTeam6TerminalReason)
 	_, rest, _ := strings.Cut(words, "request ")
 	id, pending, _ := strings.Cut(rest, ": ")
@@ -264,9 +249,14 @@ func (self *userTeam6Terminals) ask(ctx context.Context, t testing.TB, qualifica
 	self.shows(ctx, t, self.anaTerminal, []string{readId + " pending", writeId + " pending", fmt.Sprintf("untrusted reason: %q", userTeam6TerminalReason)}, incoming...)
 	self.piped(ctx, t, self.anaTerminal, readId+" pending", userTeam6TerminalReason, incoming...)
 	watch := watchUserTeam6Grant(t, self.benLaptop.Follower().Client())
+	// what Ana reads before each yes: who asks for what, and Ben's words as his
+	decides := func(requestId string, role string) []string {
+		return []string{fmt.Sprintf("Request %s: member ", requestId), self.benId.String(), fmt.Sprintf("asks for %s access to repo:%s", role, self.repoId),
+			fmt.Sprintf("Their words: %q", userTeam6TerminalReason)}
+	}
 	// a chaos run loses api's answer to the grant she signs, or evs's to the push of her no: neither is done twice
 	granting := qualification.disturb(t, self.world, userLostStatement(self.anaTerminal.Binding.ClientId))
-	self.decide(ctx, t, readId, "reader", "A yes gives it to all their devices, until it is taken back.", "Approve it?", "approve", readId)
+	self.confirm(ctx, t, self.anaTerminal, append(decides(readId, "reader"), "A yes gives it to all their devices, until it is taken back.", "Approve it?"), "approve", readId)
 	granting()
 	// her one yes grants Ben once, on all his devices as he asked in person, and her no nothing: the network's log says so
 	self.closing.Effects().Did(userTeam6ReadEffect, self.benId.String()+" reader")
@@ -278,7 +268,7 @@ func (self *userTeam6Terminals) ask(ctx context.Context, t testing.TB, qualifica
 		t.Fatalf("the team's directories are %v: %v", directoryIds, err)
 	}
 	denying := qualification.disturb(t, self.world, userLostPushBy(self.anaTerminal.Binding.ClientId, directoryIds[0]))
-	self.decide(ctx, t, writeId, "writer", "Their words: "+strconv.Quote(userTeam6TerminalReason), "Deny it?", "deny", writeId, "--note="+userTeam6TerminalNote)
+	self.confirm(ctx, t, self.anaTerminal, append(decides(writeId, "writer"), "Deny it?"), "deny", writeId, "--note="+userTeam6TerminalNote)
 	denying()
 
 	self.shows(ctx, t, self.benTerminal, []string{readId + " approved", writeId + " denied", fmt.Sprintf("untrusted note: %q", userTeam6TerminalNote)},

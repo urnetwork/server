@@ -623,8 +623,8 @@ func TestE2eUserEnc5Invite(t *testing.T) {
 	})
 }
 
-// On Community Sam's machine is his network's store. Its deletion asks for the store to move first, and even "delete the
-// store too" waits until its device is removed.
+// On Community, his log moved home, Sam's machine is his network's store. Its deletion asks for the store to move first,
+// and even "delete the store too" waits until its device is removed.
 func TestE2eUserEnc5Store(t *testing.T) {
 	runUserEnc5(t, "ENC-5 store", func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock, closing *caseClose) {
 		sam := newUserEnc5Sam(ctx, t, world, space, "sam-store", true, nil)
@@ -637,6 +637,9 @@ func TestE2eUserEnc5Store(t *testing.T) {
 		sam.outage(ctx, t, laptop)
 		vmId, err := sdk.ParseId(machine.vm.id.String())
 		if err != nil {
+			t.Fatal(err)
+		}
+		if err := worldMoveLogHome(ctx, sam.network.NetworkId); err != nil {
 			t.Fatal(err)
 		}
 		s12SdkResult(ctx, t, "make the machine the store indexer", func(callback sdk.SidecarResultCallback) {
