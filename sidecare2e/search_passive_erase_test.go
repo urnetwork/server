@@ -368,6 +368,28 @@ func runE2ePassiveVaultErase(t testing.TB) {
 		t.Fatal("the two cursors do not hold equivalent independent searches")
 	}
 
+	// the slot keys that the store itself holds, both notes' before the erasure
+	blobs := world.T3().Host().Blobs
+	firstCluster, err := blobs.FirstCluster()
+	if err != nil {
+		t.Fatal(err)
+	}
+	place, err := sidecar.ReadEvsRepoPlace(ctx, firstCluster, vault)
+	if err != nil {
+		t.Fatalf("reading where the vault is kept: %v", err)
+	}
+	cluster, err := blobs.Cluster(place.ClusterId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := func(copy *sidecar.RecordEntryCopy) bool {
+		t.Helper()
+		return userStoreRetentionHasKey(ctx, t, cluster, vault, &sidecar.EvsErasedKey{SlotId: copy.SlotId, KeyIndex: uint16(copy.KeyIndex)})
+	}
+	if !held(targetCopy) || !held(controlCopy) {
+		t.Fatalf("before the erasure the store holds the requested note's key: %t, and the other note's: %t", held(targetCopy), held(controlCopy))
+	}
+
 	eraseRef := sidecar.EvsErasureRefId(vault)
 	barriers := world.T3().Net().Barriers()
 	beforeHint := sidecartest.BarrierSite(evsservice.BarrierPushStep8Before, sidecar.EvsKeyId(vault)+":"+sidecar.EvsKeyId(eraseRef))
@@ -516,11 +538,16 @@ func runE2ePassiveVaultErase(t testing.TB) {
 	live(control, controlText)
 	var body bytes.Buffer
 	if _, err := writerRepo.ReadHead(ctx, &sidecar.EvsReadArgs{RefId: &writerRef, Path: controlCopy.Path, Fresh: true}, &body); err != nil || body.Len() == 0 {
-		t.Fatalf("the store no longer opens the other note: %d bytes, %v", body.Len(), err)
+		t.Fatalf("the store no longer serves the other note's file: %d bytes, %v", body.Len(), err)
 	}
+	// the erased note's signed file stays, and the store holds its body's key no more: only the key goes (RECORD.md 8)
 	body.Reset()
-	if _, err := writerRepo.ReadHead(ctx, &sidecar.EvsReadArgs{RefId: &writerRef, Path: targetCopy.Path, Fresh: true}, &body); !errors.Is(err, sidecar.ErrEvsErased) {
-		t.Fatalf("the store answers the erased note with %d bytes, %v", body.Len(), err)
+	if _, err := writerRepo.ReadHead(ctx, &sidecar.EvsReadArgs{RefId: &writerRef, Path: targetCopy.Path, Fresh: true}, &body); err != nil ||
+		body.Len() == 0 || bytes.Contains(body.Bytes(), []byte(targetText)) {
+		t.Fatalf("the erased note's signed file did not stay, sealed: %d bytes, %v", body.Len(), err)
+	}
+	if held(targetCopy) || !held(controlCopy) {
+		t.Fatalf("the store holds the erased note's key: %t, and the other note's: %t", held(targetCopy), held(controlCopy))
 	}
 	t.Log("verified the passive signed ERASE on real services, cursor expiry, and the surviving signed note")
 }
