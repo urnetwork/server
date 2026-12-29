@@ -17,6 +17,7 @@ import (
 	"net"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -163,10 +164,34 @@ func (self *userOffWorld) LayOut(t testing.TB, name string, method computetest.F
 		}
 	}
 	self.keepToken(t, on)
+	t.Cleanup(func() {
+		if t.Failed() {
+			on.TellDaemons(t)
+		}
+	})
 	// the services through the computer's own proxy, and ur.io and GitHub as the kit has them
 	on.Env = on.Environ(append(on.Harness.Environ(), "HTTPS_PROXY="+self.Ingress.proxyFor(t, name), "NO_PROXY="+strings.Join(self.kit.Site.Hosts(), ","),
 		connect.ExtraRootCAFileEnv+"=/etc/ssl/certs/ca-certificates.crt")...)
 	return on
+}
+
+// Prints the end of what each daemon said that a unit of the computer's runs, whoever's it is: a command that waited for
+// its daemon says only that it waited.
+func (self *userOffComputer) TellDaemons(t testing.TB) {
+	t.Helper()
+	const tailByteCount = 6000
+	files, err := filepath.Glob(self.Host("/run/user/*/units/*.log"))
+	if err != nil {
+		t.Errorf("%s: %v", self.Name, err)
+	}
+	for _, file := range files {
+		log, err := os.ReadFile(file)
+		if err != nil || len(log) == 0 {
+			continue
+		}
+		person := filepath.Base(filepath.Dir(filepath.Dir(file)))
+		t.Logf("the %s: the end of the log of person %s's %s:\n%s", self.Name, person, filepath.Base(file), log[max(0, len(log)-tailByteCount):])
+	}
 }
 
 // What ur's items in a desktop's key store are found by (cli/keychain_linux.go), and another program's.

@@ -162,16 +162,6 @@ func updInstall(ctx context.Context, t testing.TB, on *userOffComputer, sudo com
 	} else {
 		on.Do(ctx, t, 0, command...)
 	}
-	t.Cleanup(func() {
-		if !t.Failed() {
-			return
-		}
-		for _, person := range []string{"", "sam"} {
-			if log := updService(on, person, "log"); log != "" {
-				t.Logf("the %s: the end of the daemon's log for %q:\n%s", on.Name, person, log[max(0, len(log)-6000):])
-			}
-		}
-	})
 }
 
 // What the unit of a person's daemon keeps while it runs: its process id as pid, and all the daemon said as log. The
