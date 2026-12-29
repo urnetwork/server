@@ -652,7 +652,8 @@ async function answer(input) {
     return {};
   }
   tab.forged = input.forge;
-  return tab.client.request(input.op, input.fields ?? {});
+  const ask = () => tab.client.request(input.op, input.fields ?? {});
+  return input.presses ? tab.pressing(ask, input.presses) : ask();
 }
 
 tell({ready: true, config: stagedConfig});

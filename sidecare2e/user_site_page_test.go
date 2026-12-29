@@ -626,6 +626,12 @@ func (self *sitePage) Press(ctx context.Context, t testing.TB, tab string, metho
 	return self.reply(t, method, self.mustAsk(ctx, t, method, map[string]any{"tab": tab, "call": method, "args": arguments, "presses": presses}))
 }
 
+// One request of the page's client that has the key origin ask the person in its own sheets, as Press.
+func (self *sitePage) PressRequest(ctx context.Context, t testing.TB, tab string, operation string, fields map[string]any, presses []string) *sitePageReply {
+	t.Helper()
+	return self.reply(t, operation, self.mustAsk(ctx, t, operation, map[string]any{"tab": tab, "op": operation, "fields": fields, "presses": presses}))
+}
+
 // The person says that the store of number is the one that the device which holds it shows. They say so in the key origin's
 // sheet, which has the number and the device from the Worker. A yes of the page's own is refused.
 func (self *sitePage) MatchStore(ctx context.Context, t testing.TB, tab string, number string, holder sidecar.Id) {
