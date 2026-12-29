@@ -414,6 +414,8 @@ type userBot7Args struct {
 	// Changes a computer's settings after the world's own, and gives the laptop's daemon more methods; nil does neither.
 	configure func(name string, device *sidecar.SidecarSettings)
 	methods   func(device *sidecart3.T3Device) []*sidecar.DaemonMethod
+	// The directory each computer's store stands in, under its name, as an app's stands on its disk; "" keeps it in memory.
+	stores string
 }
 
 // Runs a journey of Dana's in its world.
@@ -431,7 +433,18 @@ func runUserBot7(t *testing.T, args *userBot7Args, run func(ctx context.Context,
 	models := []*sidecar.InferManifestModel{weak, loop, ledger, userParDeskModel(userBot7Docs, sidecar.HarnessStrengthStrong)}
 	settings := defaultUserToolWorldSettings()
 	settings.Name, settings.Timeout, settings.Models = args.name, 9*time.Minute, models
-	settings.ConfigureWorld = closing.join
+	settings.ConfigureWorld = func(world *WorldSettings) {
+		closing.join(world)
+		if args.stores != "" {
+			world.T3.Sidecar.StoreBackendForDevice = func(name string) (sidecar.SidecarStoreBackend, error) {
+				directory := filepath.Join(args.stores, name)
+				if err := os.MkdirAll(directory, 0o700); err != nil {
+					return nil, err
+				}
+				return sidecar.NewSidecarOsBackend(directory)
+			}
+		}
+	}
 	settings.DeskMethods = func(device *sidecart3.T3Device) []*sidecar.DaemonMethod {
 		methods := sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: t.Context()})
 		if args.methods != nil {

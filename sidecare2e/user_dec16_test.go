@@ -108,7 +108,8 @@ func TestE2eUserDec16(t *testing.T) {
 			}
 		}
 	}
-	runUserBot7(t, &userBot7Args{name: "dana-steady-runs", closing: closing, tee: seller}, func(ctx context.Context, t testing.TB, dana *userBot7Dana) {
+	// a run's folder stands in the laptop's own state, so it is there after the restart only with a store on the disk
+	runUserBot7(t, &userBot7Args{name: "dana-steady-runs", closing: closing, tee: seller, stores: t.TempDir()}, func(ctx context.Context, t testing.TB, dana *userBot7Dana) {
 		self := &userDec16{userBot7Dana: dana}
 		// Dana's phone may make her vault before the case does. The first one made is hers, and her laptop names it.
 		vaultId, err := dana.desk.record.SessionReader().VaultId()
@@ -581,11 +582,11 @@ func (self *userDec16) restart(ctx context.Context, t testing.TB) {
 	if err := desk.core.CloseAndWait(ctx); err != nil {
 		t.Fatalf("stop the laptop: %v", err)
 	}
-	// a build from this tree pins no release key, so the restarted laptop drops the policy and ticket the case signed,
+	// a build pins the app releases' keys alone, so the restarted laptop drops the policy and ticket the case signed,
 	// until attachUserFlPolicy gives it the case's key again
 	for _, held := range []string{"compute policy", "freshness ticket"} {
-		if err := self.closing.Surprises().Expect("the restarted laptop's build pins no release key, and so not the case's own", sidecartest.CaseSurpriseError,
-			`^\[attest\]the `+held+` held is refused by this build, and is dropped: compute policy refused: this build pins no release key$`, 1, 1); err != nil {
+		if err := self.closing.Surprises().Expect("the restarted laptop's build pins the releases' keys, and so not the case's own", sidecartest.CaseSurpriseError,
+			`^\[attest\]the `+held+` held is refused by this build, and is dropped: compute policy refused: not signed by both keys of one signer$`, 1, 1); err != nil {
 			t.Fatal(err)
 		}
 	}
