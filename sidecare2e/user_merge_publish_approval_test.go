@@ -420,7 +420,8 @@ func (self *merge8Desk) rules(ctx context.Context, t testing.TB, cafe, wiki *mer
 	guests := append(table(cafe.host), "--invite="+guest)
 	version := func() uint64 {
 		t.Helper()
-		if err := self.dana.device.Follower().Client().CatchUp(ctx); err != nil {
+		// Dana's desktop lets go of what stands before its last base but one, and each write below makes one
+		if err := self.world.closing.hearLog(ctx, self.dana.device.Follower().Client()); err != nil {
 			t.Fatal(err)
 		}
 		return self.dana.device.Follower().VerifiedState().Base().GetConfigVersion()
@@ -477,6 +478,7 @@ func (self *merge8Desk) rules(ctx context.Context, t testing.TB, cafe, wiki *mer
 		} else {
 			output = terminal.confirm(t, ctx, question, "y", row.args...)
 		}
+		version()
 		self.world.closing.Screens().Showed("Dana's terminal", "the rules", output)
 		if !strings.Contains(output, rules) || strings.Contains(output, "carries no open routes") != row.closed {
 			t.Errorf("ur %s: %s", strings.Join(row.args, " "), output)

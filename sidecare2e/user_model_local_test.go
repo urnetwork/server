@@ -265,6 +265,31 @@ func readUserModel1Qualification(t testing.TB) *userModel1Qualification {
 	return &userModel1Qualification{seed: seed, chaos: chaos == "1"}
 }
 
+// Waits until evs, another device's of the vault's person, holds the vault's key. The phone may have made the vault that
+// stands, whose key it gives to their other devices once it has seen them (ErrRecordVaultKeyWaiting until then).
+func awaitUserModelVaultKey(ctx context.Context, t testing.TB, evs *sidecar.EvsClient, vaultId sidecar.Id) {
+	t.Helper()
+	settings := defaultWorldKeysSettings()
+	waitCtx, cancel := context.WithTimeout(ctx, settings.GenerationTimeout)
+	defer cancel()
+	tick := time.NewTicker(settings.GenerationPollInterval)
+	defer tick.Stop()
+	for {
+		_, err := evs.Repo(vaultId).RefIdOf(waitCtx, sidecar.EvsMainRefName)
+		if err == nil {
+			return
+		}
+		if !errors.Is(err, sidecar.ErrRecordVaultKeyWaiting) && waitCtx.Err() == nil {
+			t.Fatalf("the independent reader opens the member's vault: %v", err)
+		}
+		select {
+		case <-tick.C:
+		case <-waitCtx.Done():
+			t.Fatalf("the independent reader waits for the member's vault's key: %v (last: %v)", waitCtx.Err(), err)
+		}
+	}
+}
+
 // Holds the real fixture EVS block down until the enrolled vault reader sees
 // the unavailable response through its ordinary authenticated read path.
 func interruptUserModelVault(ctx context.Context, t testing.TB, world *World, reader *sidecar.SessionReader,
@@ -538,6 +563,7 @@ func verifyUserModelVault(ctx context.Context, t testing.TB, world *World, netwo
 	if err := record.BindMemberReplica(owner.Follower().Client(), evs); err != nil {
 		t.Fatal(err)
 	}
+	awaitUserModelVaultKey(ctx, t, evs, vaultId)
 	reader := record.SessionReader()
 	var headers *sidecar.SessionRunView
 	if qualification != nil && qualification.chaos {
