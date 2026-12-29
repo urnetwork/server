@@ -119,7 +119,7 @@ func runUserWeb4Native(t *testing.T, run *userVariantRun) {
 			workers: map[string]int{}, received: map[string][]string{},
 		}
 		defer journey.close()
-		// Dana's app makes her vault, for the requests it decides, before the workers are let in
+		// the first of Dana's devices to stand makes her vault, before the workers are let in
 		awaitWorldMemberVault(ctx, t, world.Phone.app.Core().ConfigFollower(), world.Network.MemberId())
 		heavy, light := world.AddPhone(ctx, t), world.AddPhone(ctx, t)
 		drained, killed := world.AddNative(ctx, t, userWeb4Drained), world.AddNative(ctx, t, userWeb4Killed)
@@ -980,12 +980,11 @@ func (self *userWeb4Journey) arrangeClose(t testing.TB) {
 	} else {
 		record.Holds("indexer_set", "by nas")
 	}
-	// the laptop and the phone, the vault the agent's request goes to, which the app that decides it makes, the four
-	// workers, and the listen Dana allowed
+	// the laptop and the phone, the four workers, and the listen Dana allowed. The vault that the agent's request goes to
+	// is there too, made by the laptop or the phone, whichever stood first
 	for range 2 {
 		record.Holds("sidecar_admit", "by "+signer)
 	}
-	record.Holds("repo_create(vault)", "by phone")
 	for range 4 {
 		record.Holds("sidecar_admit", "by "+signer)
 	}
