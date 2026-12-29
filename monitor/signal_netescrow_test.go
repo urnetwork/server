@@ -20,7 +20,7 @@ func TestNetEscrowSignalSyntheticReservationPageOverrun(t *testing.T) {
 					t.Fatalf("detached-page query is missing %q:\n%s", want, query)
 				}
 			}
-			return []Row{{"reservation-page", "3", "721", "", "0"}}, nil
+			return []Row{{"reservation-page", "3", "421", "", "0"}}, nil
 		},
 		localFn: func(string, ...string) (string, error) { return "", nil },
 	}
@@ -31,7 +31,7 @@ func TestNetEscrowSignalSyntheticReservationPageOverrun(t *testing.T) {
 	alert := requireAlertClass(t, alerts, "netescrow-reservation-overrun")
 	for _, detail := range []string{
 		"active_reservation_pages=3",
-		"oldest_reservation_page_s=721",
+		"oldest_reservation_page_s=421",
 		"server_timeout_s=120",
 		"does not by itself prove the page is detached",
 		"transaction-local two-minute statement_timeout",
@@ -45,7 +45,7 @@ func TestNetEscrowSignalSyntheticReservationPageOverrun(t *testing.T) {
 	}
 }
 
-// A database page older than the enclosing task's 30-minute maximum can no
+// A database page older than the enclosing task's 10-minute maximum can no
 // longer be owned by that task attempt and is therefore detached.
 func TestNetEscrowSignalSyntheticDetachedReservationPage(t *testing.T) {
 	source := &syntheticSource{
@@ -53,7 +53,7 @@ func TestNetEscrowSignalSyntheticDetachedReservationPage(t *testing.T) {
 			if strings.Contains(query, "FROM pg_stat_statements") {
 				return []Row{{"0", "0", "0", "0", "0", "0", "0", "0", "0"}}, nil
 			}
-			return []Row{{"reservation-page", "2", "1801", "", "0"}}, nil
+			return []Row{{"reservation-page", "2", "601", "", "0"}}, nil
 		},
 		localFn: func(string, ...string) (string, error) { return "", nil },
 	}
@@ -63,9 +63,9 @@ func TestNetEscrowSignalSyntheticDetachedReservationPage(t *testing.T) {
 	}
 	markdown := requireAlertClass(t, alerts, "netescrow-reservation-detached").Markdown()
 	for _, detail := range []string{
-		"oldest_reservation_page_s=1801",
-		"task_attempt_limit_s=1800",
-		"older than the enclosing 30-minute task attempt",
+		"oldest_reservation_page_s=601",
+		"task_attempt_limit_s=600",
+		"older than the enclosing 10-minute task attempt",
 	} {
 		if !strings.Contains(markdown, detail) {
 			t.Fatalf("detached-page alert missing %q:\n%s", detail, markdown)

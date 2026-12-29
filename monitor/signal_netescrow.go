@@ -50,7 +50,7 @@ var netEscrowAggregateRe = regexp.MustCompile(
 
 const (
 	netEscrowReconcileRunLimit             = 2 * time.Minute
-	netEscrowTaskAttemptLimit              = 30 * time.Minute
+	netEscrowTaskAttemptLimit              = 10 * time.Minute
 	netEscrowCompletionCompatibilityWindow = 2 * time.Minute
 	netEscrowIncidentLookback              = 45 * time.Minute
 	netEscrowDriftLogLookback              = 15 * time.Minute
@@ -415,13 +415,13 @@ func (self *netEscrowProbe) check(ctx context.Context, env *probeEnv) ([]finding
 	if int(netEscrowReconcileRunLimit/time.Second) <= oldestReservationPageSeconds {
 		probeID := "pg/netescrow-reservation-overrun"
 		class := "netescrow-reservation-overrun"
-		mechanism := "The database page exceeded the two-minute server execution fence target. While it remains within the enclosing 30-minute task attempt, this sample proves an access-path or missing-fence overrun but does not by itself prove the page is detached from its task."
+		mechanism := "The database page exceeded the two-minute server execution fence target. While it remains within the enclosing 10-minute task attempt, this sample proves an access-path or missing-fence overrun but does not by itself prove the page is detached from its task."
 		context := "The 2026-09-08 recurrence established the access-path defect that made these pages slow. A page under the task deadline can still have an active owner, so retain the lifecycle distinction while repairing the query and enforcing the database timeout."
 		if int(netEscrowTaskAttemptLimit/time.Second) < oldestReservationPageSeconds {
 			probeID = "pg/netescrow-reservation-detached"
 			class = "netescrow-reservation-detached"
-			mechanism = "Task cancellation is not a PostgreSQL execution fence. This page is older than the enclosing 30-minute task attempt, proving that its task can no longer own the original execution; each scheduled retry can add another detached copy."
-			context = "The 2026-09-08 recurrence retained multiple copies for hours after the enclosing 30-minute task attempts ended. The access-path defect caused load; missing server-side cancellation let abandoned work accumulate."
+			mechanism = "Task cancellation is not a PostgreSQL execution fence. This page is older than the enclosing 10-minute task attempt, proving that its task can no longer own the original execution; each scheduled retry can add another detached copy."
+			context = "The 2026-09-08 recurrence retained multiple copies for hours after the enclosing task attempts ended. The access-path defect caused load; missing server-side cancellation let abandoned work accumulate."
 		}
 		findings = append(findings, finding{
 			probeId: probeID, tier: tierWarn,

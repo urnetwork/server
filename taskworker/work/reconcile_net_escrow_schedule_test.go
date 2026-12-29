@@ -20,6 +20,10 @@ func TestReconcileNetEscrowNextRunStartsFifteenMinutesAfterThisRunStarted(t *tes
 	if settings.RunStartInterval != 15*time.Minute {
 		t.Fatalf("runs start at most every %s, want 15 minutes", settings.RunStartInterval)
 	}
+	// a run cut off at its limit is over well before the next one is due
+	if settings.RunMaxTime <= 0 || settings.RunStartInterval*3/4 < settings.RunMaxTime {
+		t.Fatalf("a run may take %s, not well under the %s between two starts", settings.RunMaxTime, settings.RunStartInterval)
+	}
 	start := time.Date(2026, 12, 4, 18, 0, 0, 0, time.UTC)
 	cases := []struct {
 		result ReconcileNetEscrowResult
@@ -28,7 +32,7 @@ func TestReconcileNetEscrowNextRunStartsFifteenMinutesAfterThisRunStarted(t *tes
 	}{
 		// a pass of a minute: 14 minutes after it ended
 		{result: ReconcileNetEscrowResult{StartTime: start}, now: start.Add(time.Minute), want: start.Add(15 * time.Minute)},
-		// a full pass of 10 minutes, as before the horizon
+		// a pass that uses its whole time limit
 		{result: ReconcileNetEscrowResult{StartTime: start}, now: start.Add(10 * time.Minute), want: start.Add(15 * time.Minute)},
 		// a pass longer than the interval is followed at once
 		{result: ReconcileNetEscrowResult{StartTime: start}, now: start.Add(20 * time.Minute), want: start.Add(15 * time.Minute)},
@@ -41,9 +45,9 @@ func TestReconcileNetEscrowNextRunStartsFifteenMinutesAfterThisRunStarted(t *tes
 	}
 }
 
-// Post schedules the next run 15 minutes after this run started, with this
-// run's horizon, and a taskworker scheduling the task again at startup moves
-// neither.
+// Post schedules the next run 15 minutes after this run started, with the run's
+// position and its own time limit, and a taskworker scheduling the task again at
+// startup changes none of them.
 func TestReconcileNetEscrowPostStartsTheNextRunAtMostEvery15Minutes(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -58,34 +62,60 @@ func TestReconcileNetEscrowPostStartsTheNextRunAtMostEvery15Minutes(t *testing.T
 		// a short run that started a minute ago; the database keeps times to
 		// the microsecond
 		start := server.NowUtc().Add(-time.Minute).Truncate(time.Microsecond)
-		horizon := &model.NetEscrowReconcileHorizon{
-			FullPassStartTime: start,
-			EndedBeforeTime:   start.Add(-24 * time.Hour),
-		}
+		after := server.NewId()
 		server.Tx(ctx, func(tx server.PgTx) {
-			server.Raise(ReconcileNetEscrowPost(&ReconcileNetEscrowArgs{}, &ReconcileNetEscrowResult{Horizon: horizon, StartTime: start}, owner, tx))
+			server.Raise(ReconcileNetEscrowPost(&ReconcileNetEscrowArgs{}, &ReconcileNetEscrowResult{After: &after, StartTime: start}, owner, tx))
 		})
-		read := func() (ReconcileNetEscrowArgs, time.Time) {
+		read := func() (runAt time.Time, maxTimeSeconds int) {
 			var argsJson string
-			var runAt time.Time
 			server.Db(ctx, func(conn server.PgConn) {
-				server.Raise(conn.QueryRow(ctx, `SELECT args_json, run_at FROM pending_task WHERE run_once_key = $1`, key).Scan(&argsJson, &runAt))
+				server.Raise(conn.QueryRow(ctx, `SELECT args_json, run_at, run_max_time_seconds FROM pending_task WHERE run_once_key = $1`, key).Scan(&argsJson, &runAt, &maxTimeSeconds))
 			})
 			var args ReconcileNetEscrowArgs
 			server.Raise(json.Unmarshal([]byte(argsJson), &args))
-			return args, runAt
+			if args.After == nil || *args.After != after {
+				t.Fatalf("the next run goes on after %v, want %s", args.After, after)
+			}
+			return
 		}
 		want := start.Add(15 * time.Minute)
-		args, runAt := read()
-		if !runAt.Equal(want) || args.Horizon == nil || !args.Horizon.EndedBeforeTime.Equal(horizon.EndedBeforeTime) || !args.Horizon.FullPassStartTime.Equal(start) {
-			t.Fatalf("the next run is at %s with %+v, want %s with %+v", runAt, args.Horizon, want, horizon)
+		wantMaxTimeSeconds := int(model.DefaultNetEscrowReconcileSettings().RunMaxTime / time.Second)
+		if runAt, maxTimeSeconds := read(); !runAt.Equal(want) || maxTimeSeconds != wantMaxTimeSeconds {
+			t.Fatalf("the next run is at %s for at most %d s, want %s for %d s", runAt, maxTimeSeconds, want, wantMaxTimeSeconds)
 		}
 		server.Tx(ctx, func(tx server.PgTx) {
 			ScheduleReconcileNetEscrow(owner, tx)
 		})
-		args, runAt = read()
-		if !runAt.Equal(want) || args.Horizon == nil || !args.Horizon.EndedBeforeTime.Equal(horizon.EndedBeforeTime) {
-			t.Fatalf("after a startup schedule the next run is at %s with %+v, want %s with %+v", runAt, args.Horizon, want, horizon)
+		if runAt, maxTimeSeconds := read(); !runAt.Equal(want) || maxTimeSeconds != wantMaxTimeSeconds {
+			t.Fatalf("after a startup schedule the next run is at %s for at most %d s, want %s for %d s", runAt, maxTimeSeconds, want, wantMaxTimeSeconds)
 		}
 	})
+}
+
+// A pending run and a result of a build that handed a horizon from run to run
+// are read without it, and that build finds none in this build's.
+func TestReconcileNetEscrowReadsAPendingRunWithAHorizon(t *testing.T) {
+	startTime := time.Date(2026, 12, 15, 1, 30, 0, 0, time.UTC)
+	const horizon = `"horizon":{"full_pass_start_time":"2026-12-15T01:12:00Z","ended_before_time":"2026-12-14T01:12:00Z"}`
+	var args ReconcileNetEscrowArgs
+	server.Raise(json.Unmarshal([]byte(`{`+horizon+`}`), &args))
+	if args.After != nil {
+		t.Fatalf("a pending run with a horizon goes on after %s, want the start of a round", args.After)
+	}
+	var result ReconcileNetEscrowResult
+	server.Raise(json.Unmarshal([]byte(`{`+horizon+`,"start_time":"2026-12-15T01:30:00Z"}`), &result))
+	if !result.StartTime.Equal(startTime) {
+		t.Fatalf("the result's start is %s, want %s", result.StartTime, startTime)
+	}
+	for _, value := range []any{&args, &result} {
+		encoded, err := json.Marshal(value)
+		server.Raise(err)
+		var earlier struct {
+			Horizon *struct{} `json:"horizon,omitempty"`
+		}
+		server.Raise(json.Unmarshal(encoded, &earlier))
+		if earlier.Horizon != nil {
+			t.Fatalf("%s hands a horizon on", encoded)
+		}
+	}
 }
