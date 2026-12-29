@@ -513,8 +513,8 @@ func TestE2eUserHome3(t *testing.T) {
 		plan := privacy.Capture.CanaryText("the plan") + "\n"
 		store.save(ctx, t, home3Plan, plan)
 		base := store.awaitRead(ctx, t, laptop, home3Plan, plan)
-		if base.SignerId != phoneId.String() {
-			t.Errorf("the laptop reads the phone's plan as signed by %s", base.SignerId)
+		if base.SignerId != phoneId.String() || !base.fenced {
+			t.Errorf("the laptop's agent reads the phone's plan as signed by %s, marked as data %t", base.SignerId, base.fenced)
 		}
 		laptopOnly := privacy.Capture.CanaryText("the laptop's own file") + "\n" + strings.Repeat("A line of the laptop's file.\n", home3LineCount)
 		phoneOnly := privacy.Capture.CanaryText("the phone's own file") + "\n" + strings.Repeat("A line of the phone's file.\n", home3LineCount)
@@ -562,15 +562,20 @@ func TestE2eUserHome3(t *testing.T) {
 		if file := store.open(ctx, t, app, home3Asleep); !file.Ok || string(file.Data) != asleep {
 			t.Errorf("with the NAS off the phone shows what it had read as %+v", file)
 		}
-		if file, refusal := store.read(ctx, t, laptop, home3Plan); refusal != nil || file.Content != laptopPlan || file.State != "queued" || !file.fenced {
-			t.Errorf("with the NAS off the laptop reads its plan as %+v, %+v", file, refusal)
+		// the laptop's agent runs a model that the device doesn't, whose rule is read now or not at all (R-HARN-13): with it
+		// at the NAS the agent is told that, and gets no text of what the laptop has
+		refusesAgent := func(when, path string) {
+			t.Helper()
+			file, refusal := store.read(ctx, t, laptop, path)
+			if refusal == nil || !strings.Contains(refusal.Message, "model_refused: cannot verify the current model policy") || file.Content != "" {
+				t.Errorf("with the NAS off the %s answers its agent's read of %s with %+v, %+v\n%s", when, path, file, refusal, laptop.recentLog())
+			}
 		}
+		refusesAgent("laptop", home3Plan)
 		if file := store.open(ctx, t, app, home3LaptopOnly); file.Ok || file.Code != "EVS_HOLDER_OFFLINE" || file.Message != "nas" {
 			t.Errorf("with the NAS off the phone answers a file it never read %+v", file)
 		}
-		if file, refusal := store.read(ctx, t, laptop, home3PhoneOnly); refusal == nil || !strings.Contains(string(refusal.Data)+refusal.Message, "nas") {
-			t.Errorf("with the NAS off the laptop answers a file it never read %+v, %+v", file, refusal)
-		}
+		refusesAgent("laptop", home3PhoneOnly)
 
 		// the laptop is switched off and on while the NAS is still away, which has not told it since what its network's log
 		// says: what waited waits on, and it takes one more change
@@ -580,13 +585,8 @@ func TestE2eUserHome3(t *testing.T) {
 		if status := store.write(ctx, t, laptop, home3Restarted, restarted, 0); status != "queued" {
 			t.Errorf("with the NAS off the restarted laptop's new file is %s", status)
 		}
-		// its agents read on too, though it can't ask the NAS which model policy holds: its cache knows
-		if file, refusal := store.read(ctx, t, laptop, home3Plan); refusal != nil || file.Content != laptopPlan || file.State != "queued" || !file.fenced {
-			t.Errorf("with the NAS off the restarted laptop reads its plan as %+v, %+v\n%s", file, refusal, laptop.recentLog())
-		}
-		if file, refusal := store.read(ctx, t, laptop, home3PhoneOnly); refusal == nil || !strings.Contains(string(refusal.Data)+refusal.Message, "nas") {
-			t.Errorf("with the NAS off the restarted laptop answers a file it never read %+v, %+v\n%s", file, refusal, laptop.recentLog())
-		}
+		refusesAgent("restarted laptop", home3Plan)
+		refusesAgent("restarted laptop", home3PhoneOnly)
 		if words, err := laptop.run(ctx, "storage", "status"); err != nil || !strings.Contains(words, "changes waiting for nas") {
 			t.Errorf("with the NAS off the restarted laptop's ur storage status says %q, %v", words, err)
 		}
