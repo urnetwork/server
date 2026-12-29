@@ -320,6 +320,9 @@ func requireSite7Ledger(t *testing.T, name string, written []byte, publication *
 // A figure of value, speed or share: "36×", "10x", "72%", "4 times".
 var site7Figure = regexp.MustCompile(`\d[\d.,]*\s*(?:×|%|[xX]\b|times\b)`)
 
+// "Up to" as words of their own, which "set up together" does not have.
+var site7UpTo = regexp.MustCompile(`(?i)\bup to\b`)
+
 // The points after the first, in the owner's order: those that the page shows today, and the three that wait, each behind
 // a switch of its own, until they are proven (DESIGN-UI.md D-UI-105).
 var (
@@ -419,7 +422,7 @@ func checkSite7Page(t *testing.T, what string, page *site7Read, tag *sidecar.Pic
 	if found := site7Figure.FindAllString(rest, -1); len(found) != 0 {
 		t.Errorf("%s: the page has other numbers: %q", what, found)
 	}
-	if strings.Contains(strings.ToLower(page.Text), "up to") {
+	if site7UpTo.MatchString(page.Text) {
 		t.Errorf("%s: the page says \"up to\": %q", what, page.Text)
 	}
 	if !tag.Projected && strings.Contains(strings.ToLower(page.Text), "projected") {
