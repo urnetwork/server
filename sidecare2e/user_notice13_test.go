@@ -335,12 +335,21 @@ func (self *notice13World) checkAgent(ctx context.Context, t testing.TB, when st
 		wants[self.codeSubject] = "a sign-in code from " + self.domain + " (withheld)"
 		wants[self.linkSubject] = "a sign-in link from " + self.domain + " (withheld)"
 	}
+	// which search read messages, for the reads' own finding below
+	readers, counted := []string{}, before
+	note := func(way string, query string) {
+		if now := self.reads.count.Load(); now != counted {
+			readers = append(readers, fmt.Sprintf("%d by %s for %q", now-counted, way, query))
+			counted = now
+		}
+	}
 	for way, ask := range map[string]notice13Ask{"the search tool": agent.askMcp, "ur search": agent.askShell} {
 		want, mail := wants, true
 		if way == "the search tool" && !sight.Mail {
 			want, mail = map[string]string{}, false
 		}
 		found := agent.search(ctx, t, ask, notice13Ordinary)
+		note(way, notice13Ordinary)
 		if len(found.SubjectSnippets) != len(want) || !slices.Equal(found.Paths, []string{notice13NotePath}) {
 			t.Errorf("%s, %s for %s shows %q and the files %q", when, way, notice13Ordinary, found.SubjectSnippets, found.Paths)
 		}
@@ -353,14 +362,16 @@ func (self *notice13World) checkAgent(ctx context.Context, t testing.TB, when st
 			if found := agent.search(ctx, t, ask, query); len(found.SubjectSnippets) != 0 || len(found.Paths) != 0 {
 				t.Errorf("%s, %s for %s finds %q and %q", when, way, query, found.SubjectSnippets, found.Paths)
 			}
+			note(way, query)
 		}
 		numbered := agent.search(ctx, t, ask, notice13Number)
+		note(way, notice13Number)
 		if _, shown := numbered.SubjectSnippets[self.walkSubject]; shown != mail || (mail && len(numbered.SubjectSnippets) != 1) {
 			t.Errorf("%s, %s for %s shows %q", when, way, notice13Number, numbered.SubjectSnippets)
 		}
 	}
 	if read := self.reads.count.Load() - before; read != 0 {
-		t.Errorf("%s, the desk read messages from the store %d times while its agent only searched", when, read)
+		t.Errorf("%s, the desk read messages from the store %d times while its agent only searched: %q", when, read, readers)
 	}
 }
 
