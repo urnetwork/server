@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -15,8 +16,15 @@ import (
 )
 
 // The RPC code alone denotes any application failure. The ordinary CLI gives
-// the exact code and message together and exits 1.
-const userStore5ExportKeyPending = "ur evs: daemon rpc -32002: gkm unavailable: no generation of the repo is held"
+// the exact code and message together and exits 1. The message ends with why no
+// generation is held: a device just let in has opened none, or none has been
+// delivered to it yet.
+const userStore5ExportKeyPending = "ur evs: daemon rpc -32002: gkm unavailable: no generation of the repo is held: gkm key missing: no generation of the repo is opened"
+
+const userStore5ExportDeliveryPending = "ur evs: daemon rpc -32002: gkm unavailable: no generation of the repo is held: gkm key missing: no delivery of generation 3 reached this device yet"
+
+var userStore5ExportPending = regexp.MustCompile(`^ur evs: daemon rpc -32002: gkm unavailable: no generation of the repo is held: gkm key missing: ` +
+	`(no generation of the repo is opened|no delivery of generation [1-9][0-9]* reached this device yet)$`)
 
 // The shell-facing process exit, including an exec.ExitError wrapped by run.
 type userStore5ExportCliExit interface {
@@ -44,7 +52,7 @@ func waitUserStore5NativeSeed(
 		output, err := run(ctx, "evs", "log", repoId, "--ref="+refName, seedPath)
 		if err != nil {
 			var exit userStore5ExportCliExit
-			if errors.As(err, &exit) && exit.ExitCode() == 1 && strings.TrimSpace(output) == userStore5ExportKeyPending {
+			if errors.As(err, &exit) && exit.ExitCode() == 1 && userStore5ExportPending.MatchString(strings.TrimSpace(output)) {
 				pendingCount++
 				return err
 			}
@@ -86,8 +94,10 @@ func TestStore5NativeSeedWaitsForOnlyTheObservedKeyAvailability(t *testing.T) {
 		if gotCtx != ctx {
 			t.Fatal("readiness changed the caller's context")
 		}
-		if err := check(); err == nil {
-			t.Fatal("the missing generation did not request another read")
+		for range 2 {
+			if err := check(); err == nil {
+				t.Fatal("the missing generation did not request another read")
+			}
 		}
 		return check()
 	}
@@ -97,13 +107,13 @@ func TestStore5NativeSeedWaitsForOnlyTheObservedKeyAvailability(t *testing.T) {
 			t.Fatalf("readiness used another context or command: %v", args)
 		}
 		calls++
-		if calls == 1 {
-			return userStore5ExportKeyPending + "\n", fmt.Errorf("CLI: %w", userStore5TestCliExit{1})
+		if calls <= 2 {
+			return []string{userStore5ExportDeliveryPending, userStore5ExportKeyPending}[calls-1] + "\n", fmt.Errorf("CLI: %w", userStore5TestCliExit{1})
 		}
 		return "version 1 at ref version 1 by sidecar synthetic-signer, 2026-01-02 03:04:05Z, kept\n", nil
 	}
-	if pendingCount, err := waitUserStore5NativeSeed(ctx, wait, run, "synthetic-repo", "main", "start.txt", "synthetic-signer", 1); err != nil || calls != 2 || pendingCount != 1 {
-		t.Fatalf("expected the signed seed after two reads with one pending key: %v (%d, %d)", err, calls, pendingCount)
+	if pendingCount, err := waitUserStore5NativeSeed(ctx, wait, run, "synthetic-repo", "main", "start.txt", "synthetic-signer", 1); err != nil || calls != 3 || pendingCount != 2 {
+		t.Fatalf("expected the signed seed after three reads, two of them with a pending key: %v (%d, %d)", err, calls, pendingCount)
 	}
 }
 
@@ -115,6 +125,7 @@ func TestStore5NativeSeedRefusesOtherAvailabilityAndProcessErrors(t *testing.T) 
 		status int
 	}{
 		{userStore5ExportKeyPending + ": another failure", 1},
+		{"ur evs: daemon rpc -32002: gkm unavailable: no generation of the repo is held: gkm unavailable: the connection was reset", 1},
 		{"ur evs: daemon rpc -32002: authorization denied", 1},
 		{strings.Replace(userStore5ExportKeyPending, "-32002", "-32001", 1), 1},
 		{userStore5ExportKeyPending, 2},

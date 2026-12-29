@@ -322,7 +322,6 @@ func (self *userStart6Team) openLaptop(ctx context.Context, t testing.TB, args *
 	on.SignIn(ctx, t)
 	approveUserStartSelectionDevice(ctx, t, self.desktop, on.Binding, self.cleo.MemberId)
 	on.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
-	on.firstPass(ctx, t)
 	on.startNotes(ctx, t, self.repo.RepoId())
 	return on
 }
@@ -489,17 +488,17 @@ func (self *userOffComputer) unit(ctx context.Context, t testing.TB, act string)
 	}
 }
 
-// Opens the keychain with pass, which ends with exit.
+// Types pass at `ur unlock`, which ends with exit. ur asks for it only where its key store doesn't open the keychain
+// (withoutKeyFile).
 func (self *userOffComputer) unlockWith(ctx context.Context, t testing.TB, exit int, pass string) string {
 	t.Helper()
 	return self.At(ctx, t, exit, []string{"ur", "unlock"}, userOffAnswer{Asked: "pass: ", Typed: pass})
 }
 
-// Gives the laptop's keychain its first pass. Its key store opened it, so there is no current one to type.
-func (self *userOffComputer) firstPass(ctx context.Context, t testing.TB) {
+// Has ur unable to read its key file while act runs, so that the pass is what opens the keychain.
+func (self *userOffComputer) withoutKeyFile(t testing.TB, act func()) {
 	t.Helper()
-	self.At(ctx, t, 0, []string{"ur", "keychain", "pass"}, userOffAnswer{Asked: "current pass: ", Typed: ""},
-		userOffAnswer{Asked: "new pass: ", Typed: userStart6OldPass}, userOffAnswer{Asked: "new pass again: ", Typed: userStart6OldPass})
+	withoutUserStartReturnKeyFile(t, self.Host(self.State()), act)
 }
 
 // Lets the laptop's time pass with nobody at it until its keychain has locked itself: not in nine idle minutes, and soon
@@ -759,7 +758,7 @@ func (self *userStart6Back) open(ctx context.Context, t testing.TB) *sidecar.Evs
 		t.Fatal(err)
 	}
 	on.unit(ctx, t, "start")
-	on.unlockWith(ctx, t, 0, userStart6OldPass)
+	on.Unlock(ctx, t)
 	const heldWords = "  config:   held at position "
 	screen := on.awaitStatus(ctx, t, "that its clock is wrong", func(screen string) bool { return strings.Contains(screen, userStart6WrongClock) })
 	self.closing.Screens().Showed("Cleo's laptop", "status after the trip", screen)
@@ -818,15 +817,19 @@ func (self *userStart6Back) open(ctx context.Context, t testing.TB) *sidecar.Evs
 	if err := on.SetClockOffset(0); err != nil {
 		t.Fatal(err)
 	}
-	updSays(t, "ur unlock with a wrong pass", on.unlockWith(ctx, t, 1, userStart6NewPass), "pass refused")
-	on.unlockWith(ctx, t, 0, userStart6OldPass)
-	on.At(ctx, t, 0, []string{"ur", "keychain", "pass"}, userOffAnswer{Asked: "current pass: ", Typed: userStart6OldPass},
-		userOffAnswer{Asked: "new pass: ", Typed: userStart6NewPass}, userOffAnswer{Asked: "new pass again: ", Typed: userStart6NewPass})
-	self.world.Settings.Pass = userStart6NewPass
+	on.Unlock(ctx, t)
+	on.Do(ctx, t, 0, "ur", "lock")
+	on.withoutKeyFile(t, func() {
+		updSays(t, "ur unlock with a wrong pass", on.unlockWith(ctx, t, 1, userStart6NewPass), "pass refused")
+		on.unlockWith(ctx, t, 0, userStart6OldPass)
+	})
+	on.changePass(ctx, t, userStart6OldPass, userStart6NewPass)
 	on.Do(ctx, t, 0, "ur", "lock")
 	on.requireRefused(ctx, t, "the locked laptop", "ur", "evs", "log", repoId.String(), userStart6SharedPath)
-	updSays(t, "ur unlock with the old pass", on.unlockWith(ctx, t, 1, userStart6OldPass), "pass refused")
-	on.unlockWith(ctx, t, 0, userStart6NewPass)
+	on.withoutKeyFile(t, func() {
+		updSays(t, "ur unlock with the old pass", on.unlockWith(ctx, t, 1, userStart6OldPass), "pass refused")
+		on.unlockWith(ctx, t, 0, userStart6NewPass)
+	})
 	keychain := []string{"unlock.wrap", "keystore", "net/" + networkId + "/keychain.wrap"}
 	stolen, whole := filepath.Join(self.backups, "stolen"), filepath.Join(self.backups, "whole")
 	on.copyOut(ctx, t, stolen, keychain...)
@@ -839,7 +842,7 @@ func (self *userStart6Back) open(ctx context.Context, t testing.TB) *sidecar.Evs
 	self.world.release = self.next
 	self.cut()
 	on.unit(ctx, t, "restart")
-	on.unlockWith(ctx, t, 0, userStart6NewPass)
+	on.Unlock(ctx, t)
 	screen = on.awaitPosition(ctx, t, heldAt)
 	self.closing.Screens().Showed("Cleo's laptop", "status after the update", screen)
 	updSays(t, "ur status after the update", screen, "version:    "+updRelease3+"\n")
@@ -891,8 +894,6 @@ func (self *userStart6Back) open(ctx context.Context, t testing.TB) *sidecar.Evs
 	on.copyIn(ctx, t, stolen, keychain...)
 	on.unit(ctx, t, "start")
 	terminal := on.Open(ctx, t, "ur", "unlock")
-	on.Expect(ctx, t, terminal, "pass: ")
-	on.Type(t, terminal, userStart6NewPass)
 	stepCtx, stepCancel := userOffStep(ctx)
 	result, err := terminal.Wait(stepCtx)
 	stepCancel()
@@ -909,7 +910,7 @@ func (self *userStart6Back) open(ctx context.Context, t testing.TB) *sidecar.Evs
 	on.unit(ctx, t, "stop")
 	on.copyIn(ctx, t, whole, ".")
 	on.unit(ctx, t, "start")
-	on.unlockWith(ctx, t, 0, userStart6NewPass)
+	on.Unlock(ctx, t)
 	on.AwaitStorage(ctx, t, self.mode)
 	if networks, err := on.networks(ctx); err != nil || networks[0].SidecarId == nil || *networks[0].SidecarId != on.Binding.SidecarId {
 		t.Errorf("the laptop is another device after its keychain's keys turned: %+v, %v", networks, err)

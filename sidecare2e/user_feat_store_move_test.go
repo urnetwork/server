@@ -48,6 +48,9 @@ var featMoveTakeChoice = regexp.MustCompile(`(?m)^\s+([0-9]+)\) take: `)
 // What `ur record attest` says it filed, its entry first.
 var featStatedLine = regexp.MustCompile(`(?m)^stated: reviewed, 1 commits; entry (\S+) of log `)
 
+// How `ur indexer add --store` says that the store another device holds comes over.
+const featStoreComes = "moves here by itself"
+
 // Why a move pauses while the store it goes to still deletes what it gave away before, a while after that move.
 const featMoveStillFreeing = "the store still deletes the copy of this repo it gave away earlier"
 
@@ -230,6 +233,32 @@ func movesFeatStoreUp(ctx context.Context, t testing.TB, native *userVariantNati
 	if words := moveFeatNativeWhole(ctx, t, native); !strings.Contains(words, "done: ") {
 		t.Fatalf("the %s's store on its way up ended with %q\n%s", native.Name, words, native.recentLog())
 	}
+}
+
+// Goes on with moving, the `ur storage migrate` on the NAS that moves its store up, until our servers have its log, and
+// stops the NAS then. It answers what the terminal showed.
+func cutsOffFeatMoveUp(ctx context.Context, t testing.TB, world *userVariantWorld, moving *userVariantTerminal) string {
+	t.Helper()
+	return cutsOffFeatMove(ctx, t, world.Nas, moving, "the hosted service to take the NAS's log", func(ctx context.Context) bool {
+		return 0 < world.HostedTip(ctx, t)
+	})
+}
+
+// Goes on with moving, a move that native's person began at its terminal, until reached, and stops native then. It
+// answers what the terminal showed.
+func cutsOffFeatMove(ctx context.Context, t testing.TB, native *userVariantNative, moving *userVariantTerminal, what string, reached func(ctx context.Context) bool) string {
+	t.Helper()
+	awaitPassiveVaultWithinT3(t, ctx, home4MoveTimeout, what, func(ctx context.Context) (bool, error) {
+		// the wizard may ask once more about what it found
+		if shown := moving.screen()[moving.seen:]; strings.HasSuffix(shown, "[y/N] ") {
+			moving.seen += len(shown)
+			moving.Answer("yes")
+		}
+		return reached(ctx), nil
+	})
+	native.Stop()
+	words, _ := moving.End()
+	return words
 }
 
 // Brings the storage that our servers keep home to native, as its person does once no plan keeps it there: `ur storage
@@ -996,6 +1025,43 @@ func awaitFeatOffer(ctx context.Context, t testing.TB, native *userVariantNative
 	}
 }
 
+// Waits until the network's store has moved to native, which its person named the store indexer and which takes the store
+// once in a case. Their word in the network's log is all the permission the move needs, so native takes the storage by
+// itself and nobody starts it (DESIGN 7.9's home row). Nothing stays behind, and native has no move left to go on with.
+func awaitFeatStoreTaken(ctx context.Context, t testing.TB, native *userVariantNative, what string) {
+	t.Helper()
+	stands := "not begun"
+	defer func() {
+		if t.Failed() {
+			t.Logf("%s was %s\n%s", what, stands, native.recentLogs())
+		}
+	}()
+	var taken *sidecar.DaemonStorageMigration
+	awaitPassiveVaultEveryT3(t, ctx, home3Redial+featMoveFreesTimeout, 250*time.Millisecond, what, func(ctx context.Context) (bool, error) {
+		migrations, err := readHome4Migrations(ctx, native)
+		if err != nil {
+			// its daemon builds its clients again as the store changes places
+			stands = err.Error()
+			return false, nil
+		}
+		for _, migration := range migrations {
+			if migration.Reason == string(sidecar.SidecarMigrationStoreMoved) {
+				taken = migration
+				stands = fmt.Sprintf("%s, %q, %q", migration.State, migration.Error, migration.JobError)
+			}
+		}
+		return taken != nil && taken.State == string(sidecar.SidecarMigrationDone), nil
+	})
+	for _, repo := range taken.Repos {
+		if repo.Step == string(sidecar.SidecarMigrationStepSkipped) {
+			t.Fatalf("%s left a repo behind: %+v", what, repo)
+		}
+	}
+	if open, err := readHome4Moves(ctx, native); err != nil || len(open) != 0 {
+		t.Fatalf("after %s the %s still has a move %q, %v", what, native.Name, open, err)
+	}
+}
+
 // Waits until the device stands after its restart, then until its storage shows mode. A failure tells each thing the
 // daemon said of its configuration on the way, which the wait's own end would otherwise hide behind a call it cut off.
 func awaitFeatStanding(ctx context.Context, t testing.TB, native *userVariantNative, mode sidecar.StorageMode) {
@@ -1330,21 +1396,13 @@ func TestE2eUserHome4StoreMovesToAnotherComputer(t *testing.T) {
 			naming := to.Terminal(ctx, t, "indexer", "add", "--store")
 			naming.Await("[y/N] ")
 			naming.Answer("yes")
-			if words := naming.Finish(); !strings.Contains(words, "ur storage migrate") {
+			if words := naming.Finish(); !strings.Contains(words, featStoreComes) {
 				t.Errorf("naming the %s does not say how the store gets there: %q", to.Name, words)
 			}
-			awaitPassiveVaultT3(t, ctx, "the "+to.Name+" to offer the store's move", func(ctx context.Context) (bool, error) {
-				words, err := to.run(ctx, "storage", "status")
-				return strings.Contains(words, "the newest pending"), err
-			})
-			// named, and nothing moved
-			awaitHolder(to, from)
-			write(from, "Go on before the move to the "+to.Name)
-			write(to, "Go on before the move to the "+to.Name)
-
-			if words := moveFeatNativeWhole(ctx, t, to); !strings.Contains(words, "done: ") {
-				t.Fatalf("the store's move to the %s ended with %q\n%s\n%s", to.Name, words, to.recentLog(), from.recentLog())
-			}
+			// the move begins by itself, and both devices go on writing while it runs
+			write(from, "Go on as the store moves to the "+to.Name)
+			write(to, "Go on as the store moves to the "+to.Name)
+			awaitFeatStoreTaken(ctx, t, to, "the store's move to the "+to.Name)
 			awaitHolder(to, to)
 			awaitHolder(from, to)
 			if run.Chaos {

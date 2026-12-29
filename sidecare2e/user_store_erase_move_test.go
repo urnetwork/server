@@ -190,13 +190,10 @@ func TestE2eUserHome4StoreMovesPastAnErasure(t *testing.T) {
 		naming := laptop.Terminal(ctx, t, "indexer", "add", "--store")
 		naming.Await("[y/N] ")
 		naming.Answer("yes")
-		if words := naming.Finish(); !strings.Contains(words, "ur storage migrate") {
+		if words := naming.Finish(); !strings.Contains(words, featStoreComes) {
 			t.Errorf("naming the laptop does not say how the store gets there: %q", words)
 		}
-		awaitFeatOffer(ctx, t, laptop, "the store's move to the laptop", "the newest pending")
-		if words := moveFeatNativeWhole(ctx, t, laptop); !strings.Contains(words, "done: ") {
-			t.Fatalf("the store's move ended with %q\n%s\n%s", words, laptop.recentLog(), nas.recentLog())
-		}
+		awaitFeatStoreTaken(ctx, t, laptop, "the store's move to the laptop")
 		onLaptop := func(native *userVariantNative) {
 			t.Helper()
 			awaitPassiveVaultT3(t, ctx, "the "+native.Name+" to use the laptop's store", func(ctx context.Context) (bool, error) {

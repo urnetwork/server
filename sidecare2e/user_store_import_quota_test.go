@@ -460,7 +460,7 @@ func (self *userStore3Qualification) report(t testing.TB) {
 
 // Keep the proven private TLS ingress and replace only its un-enrolled
 // export-only process. Native import needs a disk-backed daemon and system
-// Git. Use the same isolated key-file setup as the returning-laptop fixture.
+// Git.
 func startUserStore3DiskDaemon(ctx context.Context, t testing.TB, ingressProfile *s5NativeUr) (*s5NativeUr, string) {
 	t.Helper()
 	ingressProfile.close()
@@ -475,24 +475,12 @@ func startUserStore3DiskDaemon(ctx context.Context, t testing.TB, ingressProfile
 		env: append(environment, "HOME="+t.TempDir(), "XDG_STATE_HOME="+stateHome,
 			"DBUS_SESSION_BUS_ADDRESS=unix:path="+filepath.Join(ingressProfile.dir, "no-session-bus")),
 	}
-	settings := sidecar.DefaultSidecarSettings()
-	hosts, err := sidecar.SidecarHostListV1()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := hosts.ApplyServiceUrls(settings); err != nil {
-		t.Fatal(err)
-	}
-	const pass = "Dana's private import fixture pass"
-	initUserStartReturnPass(t, ctx, state, settings, pass)
 	native := startUserStartSelectionDaemon(ctx, t, profile)
 	t.Cleanup(native.close)
 	if err := native.waitReady(ctx); err != nil {
 		t.Fatalf("the disk-backed native daemon did not start: %v", err)
 	}
-	if err := userStartReturnTerminal(ctx, native, []string{"unlock"}, userStartReturnPrompt{"pass: ", pass}); err != nil {
-		t.Fatalf("unlock the private import keychain: %v", err)
-	}
+	unlockUserStartSelectionKeyFile(ctx, t, native, native.dir)
 	return native, state
 }
 
