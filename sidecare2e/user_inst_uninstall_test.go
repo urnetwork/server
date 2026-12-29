@@ -307,10 +307,13 @@ var (
 	userOffWrittenChange = regexp.MustCompile(`^gone tmp/write-[0-9]+$`)
 	userOffWritingChange = regexp.MustCompile(`^(gone|new) tmp/write-[0-9]+$`)
 	// What a daemon removes of its own as it works: its bridge's older entries and rows, once newer ones stand in their
-	// place, a spool it has sent, a part of the network's log whose files are written, and the changes of a repo's pins and
-	// read records, which an orderly close writes into the whole they were made on (DESIGN-COMPUTE 53.2). The identity, the
-	// keys, the configuration and what Dana keeps never go, whichever program removes them.
-	userOffDaemonDrops = regexp.MustCompile(`^(bridge/[0-9a-f-]+/(entries-[0-9]+|rows-[0-9]+-[0-9]+)|net/[0-9a-f-]+/ingest/spool-epoch(/[0-9a-f-]+)*|net/[0-9a-f-]+/log/[0-9]{20}|net/[0-9a-f-]+/evs/(pins|reads)/[0-9a-f-]+\.[0-9]{20})$`)
+	// place, and a spool it has sent. The identity, the keys, the configuration and what Dana keeps never go, whichever
+	// program removes them.
+	userOffDaemonDrops = regexp.MustCompile(`^(bridge/[0-9a-f-]+/(entries-[0-9]+|rows-[0-9]+-[0-9]+)|net/[0-9a-f-]+/ingest/spool-epoch(/[0-9a-f-]+)*)$`)
+	// A part of the network's log, and a change of a repo's pins or read records beside the whole it was made on. Only a
+	// daemon removes them, once their content stands elsewhere (userOffFolded; DESIGN-COMPUTE 53.2).
+	userOffLogPart      = regexp.MustCompile(`/net/[0-9a-f-]+/log/[0-9]{20}$`)
+	userOffFoldedChange = regexp.MustCompile(`^(.*/net/[0-9a-f-]+/evs/(?:pins|reads)/[0-9a-f-]+)\.[0-9]{20}$`)
 	// ur uninstall retires its records of the harnesses it left, and with the browsers' manifests the launcher that they
 	// named, which is a program of ur's and nothing of Dana's.
 	userOffRetiredChange = regexp.MustCompile(`^gone (harness/(edits/|skills/)?claude\.json|native-host/ur-native-host)$`)
@@ -338,14 +341,14 @@ func lookUserOffState(t testing.TB, on *userOffComputer) *userOffStateLook {
 // The changes of <state> that the kernel saw the daemons make since the look: what another device changes in the
 // network's configuration reaches a computer whenever it does, and its daemon then writes its copy, its keys and its
 // bridge's entries, whatever command runs beside it. A change that no daemon was seen to make stays a fault, and so does
-// a file a daemon removed, but for userOffDaemonDrops and a kept config head that newer ones replaced in after, the files
-// of <state> now.
+// a file a daemon removed, but for userOffDaemonDrops, a kept config head that newer ones replaced in after, the files
+// of <state> now, and what after holds in another file.
 func (self *userOffStateLook) daemonsWrote(on *userOffComputer, after map[string]string) *regexp.Regexp {
 	written, dropped := []string{}, []string{}
 	for _, write := range on.Writes()[self.writeCount:] {
 		if name, inside := strings.CutPrefix(write.Path, on.State()+"/"); inside && self.daemons[write.Pid] && !write.Refused {
 			written = append(written, regexp.QuoteMeta(name))
-			if userOffDaemonDrops.MatchString(name) || write.Kind == "unlink" && userOffHeadReplaced(write.Path, after) {
+			if userOffDaemonDrops.MatchString(name) || write.Kind == "unlink" && (userOffHeadReplaced(write.Path, after) || userOffFolded(write.Path, self.files, after)) {
 				dropped = append(dropped, regexp.QuoteMeta(name))
 			}
 		}
@@ -367,6 +370,26 @@ func userOffHeadReplaced(name string, files map[string]string) bool {
 		}
 	}
 	return sidecar.DefaultEvsConfigHeadSettings().KeptHeadCount <= newer
+}
+
+// Whether name, a path in a computer's <state>, is a file whose content a daemon has moved into another one of after: a
+// change of a repo's pins or read records, whose whole was written again since before, or a part of the network's log,
+// which a later part follows, or none where the daemon stopped in order.
+func userOffFolded(name string, before map[string]string, after map[string]string) bool {
+	if whole := userOffFoldedChange.FindStringSubmatch(name); whole != nil {
+		content, there := after[whole[1]]
+		return there && content != before[whole[1]]
+	}
+	if !userOffLogPart.MatchString(name) {
+		return false
+	}
+	parts := []string{}
+	for file := range after {
+		if userOffLogPart.MatchString(file) && path.Dir(file) == path.Dir(name) {
+			parts = append(parts, file)
+		}
+	}
+	return len(parts) == 0 || name < slices.Max(parts)
 }
 
 // Holds that <state> is as it was but for what its daemons wrote and changes one of allowed names: its identity, keys,
