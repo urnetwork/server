@@ -721,7 +721,7 @@ func (self *userPar11Link) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer self.note(r, answer)
 	w = answer
 	self.stateLock.Lock()
-	cut, delay, restored := self.cut && strings.Contains(r.URL.Path, self.cutRepo), self.delay, self.restored
+	cut, cutRepo, delay, restored := self.cut && strings.Contains(r.URL.Path, self.cutRepo), self.cutRepo, self.delay, self.restored
 	if cut {
 		self.refused += 1
 	} else if 0 < delay {
@@ -729,6 +729,9 @@ func (self *userPar11Link) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	self.stateLock.Unlock()
 	switch {
+	case cut && cutRepo == "":
+		// a device that lost the store gets no answer, which alone lets a session go on (DESIGN-COMPUTE 7.10)
+		panic(http.ErrAbortHandler)
 	case cut:
 		// what a front with nothing behind it answers
 		http.Error(w, "no upstream", http.StatusServiceUnavailable)
@@ -748,7 +751,7 @@ func (self *userPar11Link) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // Sets how the device finds the store from now on, and answers how many of its
-// requests were refused and slowed since the last change.
+// requests were cut off and slowed since the last change.
 func (self *userPar11Link) set(cut bool, delay time.Duration) (refused, slowed int) {
 	return self.change(cut, "", delay)
 }

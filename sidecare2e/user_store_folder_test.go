@@ -1087,7 +1087,7 @@ func (self *userStore2Folder) revokeBetween(ctx context.Context, t testing.TB) {
 	wrote := self.onLaptop.head(ctx, t)
 	self.together = append(self.together, last)
 
-	revoking := self.desktop.Terminal(ctx, t, "devices", "revoke", laptop.Binding.SidecarId.String())
+	revoking := self.desktop.Revoke(ctx, t, laptop.Binding.SidecarId.String(), time.Now())
 	if screen := revoking.Await("Revoke it? [y/N] "); !strings.Contains(screen, laptop.Binding.SidecarId.String()) {
 		t.Fatalf("the desktop asks about another device: %q", screen)
 	}

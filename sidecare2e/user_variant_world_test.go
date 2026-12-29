@@ -1000,6 +1000,29 @@ func (self *userVariantNative) Terminal(ctx context.Context, t testing.TB, argum
 	return terminal
 }
 
+// What `ur devices revoke` asks before it shows its plan: whether the person still has the device, and since when a lost
+// or stolen one is gone (DESIGN-UI D-UI-109).
+const (
+	userRevokeStillHave = "yes or no: "
+	userRevokeGoneSince = "What it did after that no longer counts: "
+)
+
+// Runs `ur devices revoke deviceId` on the device up to its plan. Its person last had the device at lostAt, zero where
+// they still have it: that is the ordinary removal, by which what the device signed stands.
+func (self *userVariantNative) Revoke(ctx context.Context, t testing.TB, deviceId string, lostAt time.Time) *userVariantTerminal {
+	t.Helper()
+	terminal := self.Terminal(ctx, t, "devices", "revoke", deviceId)
+	terminal.Await(userRevokeStillHave)
+	if lostAt.IsZero() {
+		terminal.Answer("yes")
+		return terminal
+	}
+	terminal.Answer("no")
+	terminal.Await(userRevokeGoneSince)
+	terminal.Answer(lostAt.UTC().Format(time.RFC3339Nano))
+	return terminal
+}
+
 // Keeps the terminal's output until its command ends.
 func (self *userVariantTerminal) read() {
 	defer close(self.done)

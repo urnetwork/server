@@ -235,6 +235,23 @@ func movesFeatStoreUp(ctx context.Context, t testing.TB, native *userVariantNati
 	}
 }
 
+// Goes on with moving, the `ur storage migrate` on the NAS that moves its store up, until our servers have its log, and
+// stops the NAS then. It answers what the terminal showed.
+func cutsOffFeatMoveUp(ctx context.Context, t testing.TB, world *userVariantWorld, moving *userVariantTerminal) string {
+	t.Helper()
+	awaitPassiveVaultT3(t, ctx, "the hosted service to take the NAS's log", func(ctx context.Context) (bool, error) {
+		// the wizard may ask once more about what it found
+		if shown := moving.screen()[moving.seen:]; strings.HasSuffix(shown, "[y/N] ") {
+			moving.seen += len(shown)
+			moving.Answer("yes")
+		}
+		return 0 < world.HostedTip(ctx, t), nil
+	})
+	world.Nas.Stop()
+	words, _ := moving.End()
+	return words
+}
+
 // Brings the storage that our servers keep home to native, as its person does once no plan keeps it there: `ur storage
 // home` says what that means and moves it all on a yes. Every repo our servers have a place of has left them then.
 func bringsFeatStoreHome(ctx context.Context, t testing.TB, native *userVariantNative) {
@@ -547,18 +564,19 @@ func TestE2eUserHome3IslandsMoveIn(t *testing.T) {
 			{repo: core.EvsClient().Repo(sidecar.Id(phoneRepoId.Bytes())), path: "note.txt", versions: featVersions("phone", first, second, third)},
 		}, "indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "repo_create by laptop"))
 		closing.finish(ctx, t)
-		store.losePhone(ctx, t, closing, "note.txt", third)
+		store.removePhone(ctx, t, closing, "note.txt", third)
 		run.Complete()
 	})
 }
 
-// Sam loses the phone that moved the notes in. The laptop says yes to its removal, which names nothing that would be
-// lost, signs for what the phone moved in and turns the key that the phone turned last; a name the laptop gives the NAS then lands a base past all of it. The
-// desktop she buys next starts there, takes no removed device's word, and reads the notes whole.
-func (self *home3Store) losePhone(ctx context.Context, t testing.TB, closing *caseClose, path string, text string) {
+// Sam takes out the phone that moved the notes in, which she still has. The laptop says yes to its removal, which names
+// nothing that would be lost, signs for what the phone moved in and turns the key that the phone turned last; a name the
+// laptop gives the NAS then lands a base past all of it. The desktop she buys next starts there, takes no removed
+// device's word, and reads the notes whole.
+func (self *home3Store) removePhone(ctx context.Context, t testing.TB, closing *caseClose, path string, text string) {
 	t.Helper()
 	phoneId := self.core().Identity().SidecarId.String()
-	revoking := self.laptop.Terminal(ctx, t, "devices", "revoke", phoneId)
+	revoking := self.laptop.Revoke(ctx, t, phoneId, time.Time{})
 	if plan := revoking.Await("Revoke it? [y/N] "); strings.Contains(plan, "loses ") {
 		t.Errorf("the laptop can sign for what the phone moved in, and its plan says %q", plan)
 	}

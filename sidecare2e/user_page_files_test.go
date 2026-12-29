@@ -657,7 +657,7 @@ func TestE2eSitePageFiles(t *testing.T) {
 		}
 		self.keep(page)
 		page.RequireNoKey(ctx, t)
-		revoking := self.Laptop.Terminal(ctx, t, "devices", "revoke", self.pageId.String())
+		revoking := self.Laptop.Revoke(ctx, t, self.pageId.String(), time.Time{})
 		revoking.Await("Revoke it?")
 		revoking.Answer("yes")
 		revoking.Finish()
