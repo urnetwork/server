@@ -93,7 +93,7 @@ func TestE2eUserUpd13(t *testing.T) {
 	runUpd(t, run, closing, kit, old, settings, func(ctx context.Context, tb testing.TB, world *userDocWorld) {
 		on := world.LayOut(tb, "debian", computetest.FakeInstallByScript, &computer.Args{ClockMoves: true})
 		updInstall(ctx, tb, on, computer.SudoFree)
-		updJoin(ctx, tb, world, on)
+		updJoinAhead(ctx, tb, world, on)
 		// so that no check of her daemon's meets a fault meant for hers
 		on.Do(ctx, tb, 0, "ur", "update", "--daily", "off")
 		fresh := world.LayOut(tb, "fresh debian", computetest.FakeInstallByScript, &computer.Args{})
