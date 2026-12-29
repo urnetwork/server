@@ -53,6 +53,8 @@ func (self *aloneIndexers) make(ctx context.Context) (*WorldTeam, error) {
 	settings.OwnerDeviceSettings = func(_ string, device *sidecar.SidecarSettings) {
 		device.Enclave = sidecar.DefaultEnclaveSettings()
 		device.Enclave.IndexerMail = true
+		// this world serves the policy at the product's own place (aloneCompute)
+		device.Attest.FetchBaseUrls = sidecar.DefaultAttestSettings().FetchBaseUrls
 	}
 	team, err := self.world.AddTeamNetwork(ctx, settings)
 	if err != nil {
