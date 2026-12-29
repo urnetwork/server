@@ -236,16 +236,28 @@ func TestCreditExpiryNoticesThenLapsesTheUnreserved(t *testing.T) {
 
 // An overrun standing at the date is paid first by the credit about to lapse, as the next lot credited would pay it
 // (§9.4), so settled ends at what the reserves hold, none here, not that less the debt. The overrun is left standing by
-// a reversal under a zero draw bound (OverrunDrawMaxChargeCount, "Not positive draws none"), the bound restored after;
-// the charges' retention is set past the year, since a draw names only charges within it (computeDrawOverrunInTx), and
-// at the default 90 days a year-old debt stays in settled's negative, as §9.4 keeps any overrun it finds no charge for.
+// a reversal under a zero draw bound (OverrunDrawMaxChargeCount, "Not positive draws none"), the bound restored after.
+// A draw names only charges within their retention (computeDrawOverrunInTx), here set past the year.
 func TestCreditExpiryPaysAnOverrunBeforeItLapses(t *testing.T) {
+	testCreditExpiryPaysAnOverrun(t, 2*365*24*time.Hour)
+}
+
+// At the charges' own 90 days no draw finds a year-old one, and the credit about to lapse pays the debt all the same: it
+// was taken off the balance all year, and the person's next purchase does not pay it again.
+func TestCreditExpiryPaysAnOverrunPastItsChargesRetention(t *testing.T) {
+	testCreditExpiryPaysAnOverrun(t, 0)
+}
+
+// The overrun's case with the charges kept for chargeRetention, zero for the settings' own time.
+func testCreditExpiryPaysAnOverrun(t *testing.T, chargeRetention time.Duration) {
 	runComputeT3(t, func(t3 *computeT3) {
 		t := t3.t
 		start := computeT3Midday(time.Now().UTC())
 		clocked := newComputeT3Clocked(t3, start)
 		clocked.termsAt(start.AddDate(-2, 0, 0))
-		clocked.settings.ChargeRetention = 2 * 365 * 24 * time.Hour
+		if 0 < chargeRetention {
+			clocked.settings.ChargeRetention = chargeRetention
+		}
 		networkId := server.NewId()
 		// a minute apart, so the charge draws the older lot first
 		paid := clocked.purchase(networkId, computeT3Usd(5), nil)
