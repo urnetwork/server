@@ -342,11 +342,10 @@ func (self *userTeeOffers) requireNothingCreated(ctx context.Context, when strin
 	if err != nil || len(machines) != 0 {
 		t.Fatalf("%s: the broker runs %d machines, %v", when, len(machines), err)
 	}
-	// a create that the broker refused after it was asked shows as failed, and each one here did; no other stands
+	// a create that the broker refused made nothing, which whoever asked heard from it, so no card stays of it
 	encoded, err := self.dana.app.Enclaves().List()
 	cards := []*sidecar.EnclaveSummary{}
-	if err != nil || json.Unmarshal([]byte(encoded), &cards) != nil || len(cards) != requests ||
-		slices.ContainsFunc(cards, func(card *sidecar.EnclaveSummary) bool { return card.State != sidecar.EnclaveStartFailed }) {
+	if err != nil || json.Unmarshal([]byte(encoded), &cards) != nil || len(cards) != 0 {
 		t.Fatalf("%s: the app shows the enclaves %s, %v", when, encoded, err)
 	}
 	self.stateLock.Lock()
