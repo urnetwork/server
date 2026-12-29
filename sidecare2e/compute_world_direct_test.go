@@ -753,6 +753,19 @@ func (self directFixtureMarks) BindingMarks(_ context.Context, binding *sidecar.
 	return nil, nil
 }
 
+func (self directFixtureMarks) RunSession(_ context.Context, runId sidecar.Id) (sidecar.Id, error) {
+	runs, err := self.device.Runs()
+	if err != nil {
+		return sidecar.Id{}, err
+	}
+	return runs.Session(runId)
+}
+
+func (self directFixtureMarks) BindingLimitedSessions(ctx context.Context, binding *sidecar.InferBinding) ([]sidecar.Id, error) {
+	_, err := self.BindingMarks(ctx, binding)
+	return nil, err
+}
+
 // Returns only the synthetic hotkey the fixture provider trusts.
 func (self *directFixtureSigner) Hotkey(provider computeservice.ComputeProviderId) (*computeservice.ComputeHotkey, error) {
 	key := self.keyOf(provider)
