@@ -148,7 +148,7 @@ func (self *userTerminal) startSignIn(t testing.TB, ctx context.Context, args ..
 	if err != nil {
 		t.Fatal(err)
 	}
-	go sayYesToAnInvitation(screen)
+	go answerTerminalSignIn(screen)
 	signIn := &userTerminalSignIn{output: output.Name(), kill: func() { command.Process.Kill() }, done: make(chan struct{})}
 	go func() {
 		signIn.ended = command.Wait()
@@ -162,15 +162,22 @@ func (self *userTerminal) startSignIn(t testing.TB, ctx context.Context, args ..
 	return signIn
 }
 
-// The person at the terminal joins the team that the invitation is for. Any other question stays without an answer.
-func sayYesToAnInvitation(screen *os.File) {
+// The person at the terminal joins the team that the invitation is for, and wants nothing of what a login offers at its
+// end. Any other question stays without an answer.
+func answerTerminalSignIn(screen *os.File) {
+	questionAnswers := map[string]string{"Join this team with your URnetwork sign-in?": "y\n"}
+	for _, offer := range userOffLoginOffers {
+		questionAnswers[offer] = "n\n"
+	}
 	shown, buffer := "", make([]byte, 1024)
 	for {
 		n, err := screen.Read(buffer)
 		shown += string(buffer[:n])
-		if _, rest, asked := strings.Cut(shown, "Join this team with your URnetwork sign-in? [y/N] "); asked {
-			io.WriteString(screen, "y\n")
-			shown = rest
+		for question, answer := range questionAnswers {
+			if _, rest, asked := strings.Cut(shown, question+userOffNoQuestion); asked {
+				io.WriteString(screen, answer)
+				shown = rest
+			}
 		}
 		if err != nil {
 			return
