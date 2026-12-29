@@ -179,6 +179,8 @@ func (self *userTeeOffers) Run(ctx context.Context, review sidecar.EnclaveLaunch
 	if copy(request.Authorization.EffectKey[:], effectKey) != len(request.Authorization.EffectKey) {
 		return nil, sidecar.ErrSidecarEffectNotDone
 	}
+	// as the device's own host says before it asks the broker
+	sidecar.EnclaveSellerAsked(ctx)
 	if _, err := self.rooms.rooms.Create(ctx, request); err != nil {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
