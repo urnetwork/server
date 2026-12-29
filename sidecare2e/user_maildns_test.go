@@ -419,18 +419,31 @@ func TestE2eUserMaildns3(t *testing.T) {
 		})
 
 		// 5. Sam burns the one that replied. DNS refuses its mail from then on, for good (section 15.9; owner decision 1301).
-		// Its selector goes once it retired, with the copy below the label. The label keeps its own beside the null MX, so
+		// The null MX is a record of the label's own, so the wildcard answers nothing below the label any more and the copy
+		// there goes with its write; the selector goes once it retired. The label keeps its own copy beside the null MX, so
 		// that all but its MX is still the wildcard's (section 12.7), and the check expects none of it.
+		replied := set.serial(ctx, t)
 		if err := sam.mail.Burn(ctx, replying.Address); err != nil {
 			t.Fatal(err)
 		}
 		awaitBurnedNullMx(ctx, t, set.world, replyingDomain)
-		burned := set.serial(ctx, t)
 		sam.expireSelector(ctx, t, selector, replyingDomain)
-		ended := set.journal(ctx, t, burned, sam.apex)
-		if len(ended) != 1 || len(ended[0].Upserts) != 0 || len(ended[0].Deletes) != len(wrote[0].Upserts)-1 ||
-			slices.ContainsFunc(ended[0].Deletes, func(key dnsservice.DnsRecordKey) bool { return key.Owner == replyingApex }) {
-			t.Errorf("the selector's end wrote %s, not one row without what the first reply wrote below the label, %+v", maildnsSetRows(ended), wrote[0].Upserts)
+		ended := set.journal(ctx, t, replied, sam.apex)
+		below, gone := map[dnsservice.DnsRecordKey]bool{}, map[dnsservice.DnsRecordKey]bool{}
+		for _, record := range wrote[0].Upserts {
+			if record.Owner != replyingApex {
+				below[record.Key()] = true
+			}
+		}
+		for _, row := range ended {
+			for _, key := range row.Deletes {
+				gone[key] = true
+			}
+		}
+		if len(ended) != 2 || len(ended[0].Upserts) != 1 || ended[0].Upserts[0].Owner != replyingApex || ended[0].Upserts[0].Type != dns.TypeMX ||
+			len(ended[1].Upserts) != 0 || len(ended[1].Deletes) != 1 || !maps.Equal(gone, below) {
+			t.Errorf("the burn and the selector's end wrote %s, not the null MX and then no row, without what the first reply wrote below the label, %+v",
+				maildnsSetRows(ended), wrote[0].Upserts)
 		}
 		checkBurnedDnsRecords(ctx, t, set.root(), sam.network, replyingDomain)
 		set.elapse(ctx, t, settings.DailyCheck)

@@ -424,6 +424,8 @@ func (self *userWeb1World) checkRefusedPublishes(ctx context.Context, t testing.
 	if screen := self.publishesNothing(ctx, t, long, userWeb1RefuseHost); strings.Contains(screen, "approval pending") {
 		t.Fatalf("a publish for eight days was filed for Dana's yes: %s", screen)
 	}
+	// another publish of the name ends the grant that the refused one left, before it is looked at (DESIGN.md 13.10)
+	self.closing.withdrew(self.Laptop.Name)
 	if self.run.Variant == userVariantHosted {
 		return
 	}
