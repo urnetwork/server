@@ -500,6 +500,11 @@ func (self *caseClose) join(settings *WorldSettings) {
 func (self *caseClose) listen(sidecarSettings *sidecart3.T3SidecarSettings) {
 	surprises := self.Surprises()
 	sidecarSettings.ErrorTee = func(name string, line string) { surprises.Error(name, line) }
+	// each world device's log from its first entry, however many bases land before the close
+	sidecarSettings.FollowerTee = func(name string, client *sidecar.ConfigClient) {
+		client.AddEntryCallback(func(*sidecar.SidecarAuthorityEntry) { self.keepLog(client, client.Pin().GetVersion()) })
+		self.keepLog(client, client.Pin().GetVersion())
+	}
 	// a case may listen to its devices' events too
 	heard := sidecarSettings.EventTee
 	sidecarSettings.EventTee = func(name string, event sidecar.SidecarEvent) {
@@ -1121,7 +1126,8 @@ type caseHeardEntry struct {
 }
 
 // Keeps what client holds of its network's log. A client lets go of the entries before its previous base as a new one
-// lands (ConfigLog.retainBase), so a case whose network saves its configuration more than once calls this between.
+// lands (ConfigLog.retainBase), so a case whose network saves its configuration more than once calls this between for a
+// client that is no world device's own: those are kept as their entries land (listen).
 func (self *caseClose) hearLog(ctx context.Context, client *sidecar.ConfigClient) error {
 	ended := func() bool {
 		self.stateLock.Lock()
@@ -1133,7 +1139,16 @@ func (self *caseClose) hearLog(ctx context.Context, client *sidecar.ConfigClient
 			return err
 		}
 	}
-	read := client.BridgeEntries(1, client.Pin().GetVersion())
+	self.keepLog(client, client.Pin().GetVersion())
+	return nil
+}
+
+// Keeps what client holds now of its log through tip, unless it was heard that far already. It asks nobody.
+func (self *caseClose) keepLog(client *sidecar.ConfigClient, tip uint64) {
+	if self.heardThrough(client, tip) {
+		return
+	}
+	read := client.BridgeEntries(1, tip)
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	if self.heardLogs == nil {
@@ -1151,7 +1166,13 @@ func (self *caseClose) hearLog(ctx context.Context, client *sidecar.ConfigClient
 			}
 		}
 	}
-	return nil
+}
+
+// Whether client's entry at tip was heard. One is heard with every entry before it that the client still held.
+func (self *caseClose) heardThrough(client *sidecar.ConfigClient, tip uint64) bool {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return self.heardLogs[client][tip] != nil
 }
 
 // Hears client's log whole for the last time before the case takes it from the service client reads: the close holds what
