@@ -98,9 +98,10 @@ func newUserBot5TeamSession(ctx context.Context, t testing.TB, world *World, spa
 
 	registerUserBot5DaemonKey(ctx, t, self.desktop.Sidecar())
 	registerUserBot5DaemonKey(ctx, t, laptop.Sidecar())
+	// an endpoint opens for no device while the network's log moves on, which the desktop's own bridge waits out
+	self.sync(ctx, t)
 	self.link = newUserBot5Link(ctx, t, self.desktop.Sidecar())
 	laptop.Sidecar().UseDeviceSshDialForTest(t, self.link.dial(laptop.Sidecar().Identity().SidecarId))
-	self.sync(ctx, t)
 	return self
 }
 
