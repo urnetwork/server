@@ -324,7 +324,7 @@ func TestE2eUserDue22(t *testing.T) {
 
 		started := due22Children(t)
 		self.checkConsole(ctx, t, desk, engine, private)
-		self.app.openSessions(ctx, t, self.desktop)
+		self.app.openSessions(ctx, t, self.laptop, self.desktop)
 		self.checkHeavySteps(ctx, t, hosts)
 		self.checkTargets(ctx, t, private)
 		qualification.dropLinks(t, world, self.desktop, func() { self.app.manage(t, self.desktop) })
@@ -754,7 +754,7 @@ func (self *due22Case) checkReturn(ctx context.Context, t testing.TB, private fu
 	calls := self.desktop.model.Calls()
 	self.world.checkRecord(ctx, t, self.laptop.record, self.desktop, agent, calls[len(calls)-2:], back)
 
-	view.openSessions(ctx, t, self.laptop)
+	view.openSessions(ctx, t, self.desktop, self.laptop)
 	view.forgetTasks(t)
 	scouts := view.openScouts(ctx, t, self.desktop, "sam-desk-pages", []*dueHostDevice{self.laptop, self.desktop}, dueScoutStep("away", 30))
 	self.read(ctx, t, self.desktop, func(sample *sidecar.HarnessHostSample) { sample.Load = 1 })

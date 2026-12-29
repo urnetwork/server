@@ -18,6 +18,7 @@ import (
 	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 )
 
 const (
@@ -73,10 +74,17 @@ func runUserFind1(t *testing.T, run *userVariantRun) {
 		world.privacy.Check(ctx, t)
 		closing.Screens().Says(userVariantPhone, "an opened hit", "The harbor master counts boats", "The fee for the harbors rises in May")
 		closing.Screens().Says(userFindDeskName, "its agent's work", "agents must publish the keys")
-		statements := append(world.statements("docs", "code"), "repo_create(mailcfg) by phone", "repo_create(mailbox) by phone",
-			// the laptop became an admin of the mailbox as mail was turned on there, and its app one of the vault with the
-			// first erasure Dana confirmed in it (DESIGN §8.8)
-			"repo_admin by "+userVariantLaptop, "repo_admin by "+userFindDeskName)
+		// each became an admin on its own time: the laptop of the mailbox that it reads, and its app of the vault, in which
+		// Dana confirmed the erasure there (DESIGN §8.8, §11.12)
+		config := world.phone.core.ConfigFollower().Client()
+		mailboxId, _ := worldMailboxIdIn(world.phone.core.ConfigFollower(), world.phone.core.Identity())
+		if !slices.ContainsFunc(config.State().Repo(mailboxId).GetAdmins(), func(admin *protocol.AclRepoAdminRow) bool {
+			return bytes.Equal(admin.GetSidecarId(), world.Laptop.Binding.SidecarId.Bytes()) && sidecar.AclRepoAdminStands(admin)
+		}) {
+			t.Error("the laptop is no admin of the mailbox that it reads")
+		}
+		requireVaultAdmin(t, config, userFindDeskName, world.desk.core.Identity().SidecarId)
+		statements := append(world.statements("docs", "code"), "repo_create(mailcfg) by phone", "repo_create(mailbox) by phone")
 		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{journey.docs, journey.code}, statements: statements})
 		run.Complete()
 	})

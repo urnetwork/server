@@ -489,11 +489,11 @@ func (self *userSite3) written(t testing.TB) []*userSite3Written {
 func (self *userSite3) openPage(ctx context.Context, t testing.TB, settings *sitePageSettings) {
 	t.Helper()
 	self.page = newSitePage(ctx, t, self.userVariantWorld, settings)
+	self.page.SignIn(ctx, t, self.mailbox.address, self.mailbox.password)
 	self.page.Open(ctx, t, "chat")
 	if refused := self.page.Call(ctx, t, "chat", "approvalsPending"); refused.Ok {
 		t.Fatalf("a browser nobody admitted shows requests: %s", refused.raw)
 	}
-	self.page.SignIn(ctx, t, self.mailbox.address, self.mailbox.password)
 	self.page.Enroll(ctx, t, "chat")
 	admitted := self.page.ApproveOn(ctx, t, "chat", self.Laptop)
 	var err error

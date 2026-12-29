@@ -143,13 +143,13 @@ func TestE2eUserSite5(t *testing.T) {
 
 		// Ben signs in on ur.io and picks his team, and his phone admits the browser
 		console := newSitePage(ctx, t, world, benSettings)
+		signInSite5(ctx, t, console, team.ben, sidecar.Id(team.NetworkId))
 		if hello := console.Open(ctx, t, "team"); !hello.MemberDevice || !hello.BrowserStorageClear {
 			t.Errorf("the page does not say what a browser device is: %+v", hello)
 		}
 		if view := console.Request(ctx, t, "team", "config_view", nil); view.Ok {
 			t.Fatalf("a browser nobody admitted reads the team: %s", view.raw)
 		}
-		signInSite5(ctx, t, console, team.ben, sidecar.Id(team.NetworkId))
 		console.Enroll(ctx, t, "team")
 		benPage := approveSite5(ctx, t, console, "team", team.ben.phone, sidecar.BrowserAdmissionMemberPage)
 		team.requireDevice(ctx, t, benPage, team.ben, team.ben.phone.Sidecar().Identity().SidecarId, 0)
@@ -198,8 +198,8 @@ func TestE2eUserSite5(t *testing.T) {
 
 		// what his phone may approve, the page may: Ben admits his other browser on it
 		other := newSitePage(ctx, t, world, secondSettings)
-		other.Open(ctx, t, "team")
 		signInSite5(ctx, t, other, team.ben, sidecar.Id(team.NetworkId))
+		other.Open(ctx, t, "team")
 		other.Enroll(ctx, t, "team")
 		otherPage := team.approveOnPage(ctx, t, console, other)
 		team.requireDevice(ctx, t, otherPage, team.ben, benPage, 0)
@@ -208,15 +208,16 @@ func TestE2eUserSite5(t *testing.T) {
 		// it to read alone
 		reader := newSitePage(ctx, t, world, cleoSettings)
 		reader.block(ctx, t, true)
+		signInSite5(ctx, t, reader, team.cleo, sidecar.Id(team.NetworkId))
+		signedIn := strings.Count(world.recentCalls(cleoSettings.Name), "/auth/")
 		if code := reader.refusedOpen(ctx, t, "blocked", sidecar.Id(team.NetworkId)); code != "failed" {
 			t.Errorf("a browser that blocks storage opened the page with %q", code)
 		}
-		if calls := world.recentCalls(cleoSettings.Name); strings.Contains(calls, "/auth/") {
+		if calls := world.recentCalls(cleoSettings.Name); strings.Count(calls, "/auth/") != signedIn {
 			t.Errorf("a browser that keeps nothing went on to enroll:\n%s", calls)
 		}
 		reader.block(ctx, t, false)
 		reader.Open(ctx, t, "team")
-		signInSite5(ctx, t, reader, team.cleo, sidecar.Id(team.NetworkId))
 		reader.Enroll(ctx, t, "team")
 		cleoPage := approveSite5(ctx, t, reader, "team", team.cleo.phone, sidecar.BrowserAdmissionPage)
 		team.requireDevice(ctx, t, cleoPage, team.cleo, team.cleo.phone.Sidecar().Identity().SidecarId, uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_READ_ONLY))
@@ -273,7 +274,7 @@ func TestE2eUserSite5(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		requireSite5Unverified(ctx, t, world)
+		requireSite5Unverified(ctx, t, world, team)
 		privacy.Check(ctx, t)
 
 		screens := closing.Screens()
@@ -934,6 +935,7 @@ func (self *site5Team) openPersonal(ctx context.Context, t testing.TB, page *sit
 		t.Fatal(err)
 	}
 	const tab = "home"
+	signInSite5(ctx, t, page, self.ben, sidecar.Id(network.NetworkId))
 	opened := struct {
 		Ok    bool
 		Hello *sitePageHello
@@ -945,7 +947,6 @@ func (self *site5Team) openPersonal(ctx context.Context, t testing.TB, page *sit
 	if reply := page.Request(ctx, t, tab, "config_view", nil); reply.Ok {
 		t.Fatalf("a tab of another network reads the team: %s", reply.raw)
 	}
-	signInSite5(ctx, t, page, self.ben, sidecar.Id(network.NetworkId))
 	page.Enroll(ctx, t, tab)
 	home := approveSite5(ctx, t, page, tab, devices[0], sidecar.BrowserAdmissionMemberPage)
 	self.home, self.homeComputer, self.homePage = network, devices[0], home
@@ -1025,7 +1026,7 @@ func (self *site5Team) requireRevoked(ctx context.Context, t testing.TB, page *s
 }
 
 // A build of the page Worker that is not the one the key origin's loader names never starts.
-func requireSite5Unverified(ctx context.Context, t testing.TB, world *userVariantWorld) {
+func requireSite5Unverified(ctx context.Context, t testing.TB, world *userVariantWorld, team *site5Team) {
 	t.Helper()
 	folder, err := os.MkdirTemp("", "ur-altered-")
 	if err != nil {
@@ -1045,6 +1046,7 @@ func requireSite5Unverified(ctx context.Context, t testing.TB, world *userVarian
 	settings := DefaultSitePageSettings()
 	settings.Name, settings.Address, settings.KeyOrigin = "a browser given an altered build", "127.0.0.31:8084", folder
 	page := newSitePage(ctx, t, world, settings)
+	signInSite5(ctx, t, page, team.ben, sidecar.Id(team.NetworkId))
 	if code := page.refusedOpen(ctx, t, "altered", world.NetworkId()); code != "unverified" {
 		t.Errorf("an altered build of the Worker opened with %q", code)
 	}

@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -56,6 +57,16 @@ type notice13Reads struct {
 	path     string
 	deviceId string
 	count    atomic.Int64
+	// each counted request, for a failure's words
+	askedLock sync.Mutex
+	asked     []string
+}
+
+// The requests counted since the first count of them, as the store saw each.
+func (self *notice13Reads) askedSince(count int64) []string {
+	self.askedLock.Lock()
+	defer self.askedLock.Unlock()
+	return slices.Clone(self.asked[min(int(count), len(self.asked)):])
 }
 
 // Counts a read and passes every request on.
@@ -69,6 +80,10 @@ func (self *notice13Reads) ServeHTTP(writer http.ResponseWriter, request *http.R
 			if err != nil || proto.Unmarshal(body, asked) != nil || slices.ContainsFunc(asked.GetPaths(), func(path *protocol.EvsReadPath) bool {
 				return slices.ContainsFunc(path.GetTokenPaths(), func(tokens *protocol.EvsSourcePath) bool { return len(tokens.GetTokenPath()) == 4 })
 			}) {
+				self.askedLock.Lock()
+				self.asked = append(self.asked, fmt.Sprintf("%s: %d paths, fresh %t, %d parts, %d ranges", time.Now().UTC().Format("15:04:05.000"),
+					len(asked.GetPaths()), asked.GetFresh(), len(asked.GetPushes()), len(asked.GetRanges())))
+				self.askedLock.Unlock()
 				self.count.Add(1)
 			}
 		}
@@ -319,7 +334,7 @@ func (self *notice13World) checkAgent(ctx context.Context, t testing.TB, when st
 	agent := openNotice13Agent(ctx, t, self.desk)
 	defer agent.leave()
 	agent.linkShown = sight.SignInAllowed
-	before := self.reads.count.Load()
+	began, before := time.Now(), self.reads.count.Load()
 	wants := map[string]string{}
 	for subject, words := range self.subjectWords {
 		wants[subject] = ""
@@ -360,7 +375,8 @@ func (self *notice13World) checkAgent(ctx context.Context, t testing.TB, when st
 		}
 	}
 	if read := self.reads.count.Load() - before; read != 0 {
-		t.Errorf("%s, the desk read messages from the store %d times while its agent only searched", when, read)
+		t.Errorf("%s, the desk read messages from the store %d times while its agent only searched, from %s on: %q", when, read,
+			began.UTC().Format("15:04:05.000"), self.reads.askedSince(before))
 	}
 }
 
