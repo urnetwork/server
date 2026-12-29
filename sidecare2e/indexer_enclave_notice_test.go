@@ -324,6 +324,11 @@ func TestE2eIndexerEnclaveTellsAnotherMember(t *testing.T) {
 			device.Enclave = sidecar.DefaultEnclaveSettings()
 			device.Enclave.IndexerMail = true
 		}
+		// as every app and ur daemon are built: a device that takes an indexer's answer adds its provider, which asks
+		// api's compute service
+		settings.MemberDeviceSettings = func(_ string, device *sidecar.SidecarSettings) {
+			device.Infer.ComputeServiceUrl = world.T3().Api().ServiceOrigin(worldBlockComputeLedger)
+		}
 		team, err := world.AddTeamNetwork(ctx, settings)
 		if err != nil {
 			world.FailProgress(t, "the Team", err, nil)
