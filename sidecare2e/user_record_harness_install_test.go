@@ -134,8 +134,10 @@ func installUserRecordHarness(ctx, lifetime context.Context, t testing.TB, execu
 	if err != nil || want[skillPath].bytes != wantedSkill {
 		t.Fatalf("%s installed a different published skill: %v", label, err)
 	}
-	if _, err := os.Stat(filepath.Join(skillDirectory, "skills", sidecar.SupportSkillName, "SKILL.md")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("%s installed a skill for the disabled support surface: %v", label, err)
+	// the support skill is there exactly when the release has support on
+	offered := slices.ContainsFunc(sidecar.SkillSet(sidecar.DefaultSidecarSettings()), func(skill *sidecar.SidecarSkill) bool { return skill.Name == sidecar.SupportSkillName })
+	if _, err := os.Stat(filepath.Join(skillDirectory, "skills", sidecar.SupportSkillName, "SKILL.md")); err != nil && !errors.Is(err, os.ErrNotExist) || (err == nil) != offered {
+		t.Fatalf("a release that offers the support skill (%t) left %s with it otherwise: %v", offered, label, err)
 	}
 	return &userRecordHarnessInstall{harness: harness, adapter: adapter, label: label, skillPath: skillPath}
 }
