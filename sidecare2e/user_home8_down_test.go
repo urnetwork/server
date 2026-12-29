@@ -489,6 +489,8 @@ func TestE2eUserHome8TeamOnCredits(t *testing.T) {
 		teamSettings := DefaultWorldTeamSettings()
 		teamSettings.Name, teamSettings.OwnerDeviceCount = "acme", 1
 		teamSettings.SidecarLimits["config_bases_per_min"] = 6000
+		// as the world's other plans, so that the credit pays for every byte
+		teamSettings.SidecarLimits["storage"] = 0
 		team, err := world.AddTeamNetwork(ctx, teamSettings)
 		if err != nil {
 			t.Fatal(err)
@@ -511,17 +513,18 @@ func TestE2eUserHome8TeamOnCredits(t *testing.T) {
 		if err != nil || grant == nil {
 			t.Fatalf("grant Ben the shared repo: %v", err)
 		}
-		teamLimits := requireUserHomeDowngradeLimits(ctx, t, world.World, ben.Devices()[0], model.NetworkTierTeam)
 		awaitWorldRepoKeys(t, ctx, world.World, team.WorldNetwork, repoId)
 		if _, err := worldKeysAwaitGeneration(ctx, ben.Devices()[0], repoId, 1, defaultWorldKeysSettings()); err != nil {
 			t.Fatalf("Ben's device receives the shared repo's key: %v", err)
 		}
+		const bought = 20 * computeLedgerCredit
+		world.credit(ctx, networkId, computemodel.ComputeLotKindPurchase, bought)
+		awaitEvsHeardOfCredit(ctx, t, world.usage, networkId)
+		teamLimits := requireUserHomeDowngradeLimits(ctx, t, world.World, ben.Devices()[0], model.NetworkTierTeam)
 		library := world.write(ctx, ana.laptop, repoId, "library", 1, 8)
 		noteText := closing.currentCapture().CanaryText("library note")
 		requireUserHomeDowngradeWrite(ctx, t, userHomeDowngradeRepo(t, ana.laptop, repoId), "note.txt", noteText)
 		world.scale(world.count(ctx, networkId), 41)
-		const bought = 20 * computeLedgerCredit
-		world.credit(ctx, networkId, computemodel.ComputeLotKindPurchase, bought)
 		journey := newUserHome8Journey(ctx, t, world.World, closing)
 		defer journey.jobs.close()
 		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
