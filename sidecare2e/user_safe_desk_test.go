@@ -1120,7 +1120,7 @@ func (self *safeDeskAgent) told(ctx context.Context, t testing.TB, name string, 
 	self.desk.sendFromSpare(ctx, t, name, body)
 	client := userBotAgentsClient(t, self.desk.laptop)
 	awaitPassiveVaultT3(t, ctx, name+"'s message to wait for it", func(ctx context.Context) (bool, error) {
-		untaken, err := client.Untaken(ctx, &sidecar.AgentUntakenArgs{Agent: name})
+		untaken, err := client.Untaken(ctx, &sidecar.AgentUntakenArgs{Agent: sidecar.AgentName(name)})
 		return len(untaken) == 1, err
 	})
 	if now := len(self.desk.model.Calls()); now != calls || self.harness.Running() {
