@@ -149,15 +149,11 @@ func requireUserBot7PlanOnce(t testing.TB, name string, calls []computetest.Fake
 // What the company was sent of a request: the names of its tools, and whether it opens as a weak harness does.
 func readUserBot7PlanRequest(t testing.TB, request computetest.FakePlanRequest) (tools []string, weak bool) {
 	t.Helper()
-	body := struct {
-		Tools []struct {
-			Name string `json:"name"`
-		} `json:"tools"`
-	}{}
-	if err := json.Unmarshal(request.Body, &body); err != nil {
+	declared, err := userPlanTools(request.Body)
+	if err != nil {
 		t.Fatalf("read the request the company took: %v", err)
 	}
-	for _, tool := range body.Tools {
+	for _, tool := range declared {
 		tools = append(tools, tool.Name)
 	}
 	slices.Sort(tools)
