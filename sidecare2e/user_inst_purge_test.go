@@ -124,10 +124,13 @@ func (self *userOffComputer) Export(ctx context.Context, t testing.TB, offered [
 	terminal := self.Open(ctx, t, "ur", "storage", "import", folder)
 	self.Expect(ctx, t, terminal, userOffNoQuestion)
 	self.Type(t, terminal, "yes")
-	self.Expect(ctx, t, terminal, "checked whole: "+exported[2]+", network "+self.World.NetworkId().String()+fmt.Sprintf(", %d repos, %s objects", len(kinds), exported[1]))
-	// it is a copy of the store in use, which stays as it is
-	if result, err := terminal.Wait(ctx); err != nil || result.Exit == 0 || !strings.Contains(result.Stdout, "the export checked whole, but bringing it back over the store this device uses") {
-		t.Fatalf("%s: ur does not turn down a copy of the store in use: %v\n%+v", self.Name, err, result)
+	// it is a copy of the store in use: ur reads it whole, lists what it has, and finds all of it there already
+	result, err := terminal.Wait(ctx)
+	if err != nil || result.Exit != 0 || !strings.Contains(result.Stdout, "Made on ") || !strings.Contains(result.Stdout, userHome6AllThere) {
+		t.Fatalf("%s: ur does not find a copy of the store in use whole and all there: %v\n%+v", self.Name, err, result)
+	}
+	if count := strings.Count(result.Stdout, "  already in your storage"); count == 0 || len(kinds) < count {
+		t.Fatalf("%s: ur finds %d of the export's %d repos in the storage it was made of:\n%s", self.Name, count, len(kinds), result.Stdout)
 	}
 	return exported[2]
 }

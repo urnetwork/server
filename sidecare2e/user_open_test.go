@@ -39,8 +39,8 @@ const (
 	userOpenEditableWithin = 300 * time.Millisecond
 	// What the editor says of files it only shows.
 	userOpenPastLimit = "Read only: past 4 MiB"
-	userOpenNotUtf8   = "Not UTF-8: can't be edited here yet"
-	userOpenNotHere   = "Can't be edited here yet"
+	userOpenNotUtf8   = "Not UTF-8: can't be edited here"
+	userOpenNotHere   = "Can't be edited here"
 )
 
 // The strong local models the case's agents run on.
@@ -799,7 +799,7 @@ func TestE2eUserOpen4(t *testing.T) {
 		theirs[last-1] = "Bring a cheque"
 		version = writeUserOpen(ctx, t, other, repoId, userOpenPath, text(theirs), version)
 		editors.tell(ctx, t, console, fmt.Sprintf("line %d Bring tokens", last), "save", "quit")
-		console.awaitText(ctx, t, "the choices", "Changed while you edited · ", "> Keep mine", "  Take theirs", "  Save mine as a copy", "  Resolve here")
+		console.awaitText(ctx, t, "the choices", "Changed while you edited by you", "> Keep mine", "  Take theirs", "  Save mine as a copy", "  Resolve here")
 		stored(userOpenPath, version, other.Identity().SidecarId, text(theirs))
 		console.press(t, userPar12Enter)
 		lines[last-1], version = "Bring tokens", version+1

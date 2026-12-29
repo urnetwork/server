@@ -1339,7 +1339,8 @@ func TestE2eUserSafe3(t *testing.T) {
 			if directory == nil || directory.GetRepoId() == nil || directory.GetRepoId().String() != team.DirectoryId().String() {
 				t.Fatalf("after %s ana's app shows another directory than acme's", after)
 			}
-			if output, err := laptopTerminal.command(ctx, laptopTerminal.executable, "admin", "delegations").CombinedOutput(); err != nil || strings.TrimSpace(string(output)) != "no Delegation" {
+			if output, err := laptopTerminal.command(ctx, laptopTerminal.executable, "admin", "delegations").CombinedOutput(); err != nil ||
+				len(userDelegationsBeside(string(output), appCore.Identity().SidecarId)) != 0 {
 				t.Fatalf("ur admin delegations after %s: %v\n%s", after, err, output)
 			}
 		}
@@ -1637,8 +1638,16 @@ func safeDelegationsMethod(running *sidecar.Sidecar) *sidecar.DaemonMethod {
 		}
 		items := []map[string]any{}
 		for _, state := range states {
-			items = append(items, map[string]any{"delegation_id": hex.EncodeToString(state.DelegationId), "at": state.At,
-				"key_dropped_at": state.KeyDroppedAt, "ended_at": state.EndedAt, "admissions_left": state.AdmissionsLeft})
+			item := map[string]any{"delegation_id": hex.EncodeToString(state.DelegationId), "at": state.At,
+				"key_dropped_at": state.KeyDroppedAt, "ended_at": state.EndedAt, "admissions_left": state.AdmissionsLeft}
+			if len(state.ForwardSidecarId) != 0 {
+				forwardSidecarId, err := sidecar.IdFromBytes(state.ForwardSidecarId)
+				if err != nil {
+					return nil, err
+				}
+				item["forward_sidecar_id"], item["superseded_at"] = forwardSidecarId, state.SupersededAt
+			}
+			items = append(items, item)
 		}
 		return map[string]any{"items": items}, nil
 	}}

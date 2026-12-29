@@ -188,6 +188,7 @@ func withParRemote(t *testing.T, closing *caseClose, timeout time.Duration, open
 		stack.vaultId = remote.caller.vaultId
 		stack.workspace = t.TempDir()
 		stack.harness(t).SetHost(userBotFileWorkspace(stack.workspace))
+		stack.workspace = stack.harness(t).WorkspaceParentForTest()
 		stack.methods = append(sidecar.DaemonInferMethods(&sidecar.DaemonInferArgs{Ctx: ctx}), sidecar.DaemonComputeDisclosureMethods(nil)...)
 		stack.openDesktop(ctx, t, gitBinary, executable, binDir)
 		defer stack.reportRuns(t)
@@ -452,7 +453,7 @@ func parSellerNames(ctx context.Context, t testing.TB, sellers *parSellers) {
 	}
 	name := "--alternate=" + parEngyModel + "="
 	sellers.refuseModels(ctx, t, "inference:saygm", name+parSaygmModel)
-	sellers.refuseModels(ctx, t, "with the same label and effort", name+parTeeModel)
+	sellers.refuseModels(ctx, t, "with the same label, tier and effort", name+parTeeModel)
 	sellers.refuseModels(ctx, t, "a different remote provider", name+"engy-"+directFixtureOther+"-off")
 	sellers.acknowledge(ctx, t, "inference:saygm")
 

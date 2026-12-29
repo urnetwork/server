@@ -63,6 +63,8 @@ type userTeeOffers struct {
 	stateLock sync.Mutex
 	// The provider the broker names in place of the picked one, empty for none.
 	instead string
+	// The hash of each request her phone showed her, which her answer to it names.
+	shown map[sidecar.Id]string
 	// What the broker answered each create it was sent.
 	refusals []error
 }
@@ -267,7 +269,7 @@ func (self *userTeePerson) openOffers(ctx context.Context) *userTeeOffers {
 		t.Fatal(err)
 	}
 	offers := &userTeeOffers{
-		dana: self, gate: gate, filed: make(chan sidecar.Id), decided: make(chan struct{}),
+		dana: self, gate: gate, filed: make(chan sidecar.Id), decided: make(chan struct{}), shown: map[sidecar.Id]string{},
 		phone: approver.WithDisclosureLines(enclaveFixtureDisclosureLines{registry: registry}).ForHost(sidecar.ApprovalHostAppLocal),
 		rooms: newPayEnclavesOfShape(self.world.computeLedgerWorld, self.device, userTeeOfferShape, userTeeOfferHourNanoUsd/2),
 	}
@@ -305,6 +307,9 @@ func (self *userTeeOffers) card(ctx context.Context, approvalId sidecar.Id) stri
 			return false, fmt.Errorf("the phone shows a request of kind %d", kind)
 		}
 		card = items[index].Render.Text()
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.shown[approvalId] = items[index].RequestSha256
 		return true, nil
 	})
 	return card
@@ -314,7 +319,10 @@ func (self *userTeeOffers) card(ctx context.Context, approvalId sidecar.Id) stri
 func (self *userTeeOffers) answer(ctx context.Context, approvalId sidecar.Id, decision string) {
 	t := self.dana.world.t
 	t.Helper()
-	if err := self.phone.Decide(ctx, approvalId, &sidecar.SidecarRequestDecision{Decision: decision}, sidecar.SidecarActConfirmed, nil); err != nil {
+	self.stateLock.Lock()
+	shown := self.shown[approvalId]
+	self.stateLock.Unlock()
+	if err := self.phone.Decide(ctx, approvalId, &sidecar.SidecarRequestDecision{Decision: decision, RequestSha256: shown}, sidecar.SidecarActConfirmed, nil); err != nil {
 		t.Fatalf("Dana answers %s on her phone: %v", decision, err)
 	}
 	answers, err := self.dana.network.Clients[1].Sidecar().Record()

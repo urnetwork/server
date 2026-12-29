@@ -96,15 +96,20 @@ func TestE2eUserHome6OlderThanTheLaptopRead(t *testing.T) {
 		importing := laptop.Terminal(ctx, t, "storage", "import", disk)
 		importing.Await("[y/N] ")
 		importing.Answer("yes")
-		if words := importing.Finish(); !strings.Contains(words, "ur login --recover") {
-			t.Fatalf("the import does not ask for the words: %q", words)
+		if asked := importing.Await("recovery code (12 words): "); !strings.Contains(asked, "Enter the 12 recovery words you had when it was made.") {
+			t.Fatalf("the import does not say which words it asks for: %q", asked)
 		}
-		if printed, err := enterUserStart5Native(t, ctx, laptop.s5NativeUr, words); err != nil {
-			t.Fatalf("the words did not open the export: %v\n%s", err, printed)
+		importing.Answer(string(words))
+		listed := importing.Await("or Enter to stop: ")
+		if strings.Contains(listed, string(words)) {
+			t.Fatal("a recovery phrase was echoed")
 		}
-		awaitFeatOffer(ctx, t, laptop, "the export's notes", "the newest pending")
-		if words := moveFeatNative(ctx, t, laptop); !strings.Contains(words, "done: ") {
-			t.Fatalf("the export's move ended with %q", words)
+		if !strings.Contains(listed, "Made on ") || !strings.Contains(listed, notes.name+"  not in your storage") {
+			t.Fatalf("the import does not list the notes, which the laptop's storage lacks: %q", listed)
+		}
+		importing.Answer("all")
+		if words := importing.Finish(); !strings.Contains(words, "the files are back") {
+			t.Fatalf("bringing the export's notes back ended with %q", words)
 		}
 		if run.Chaos {
 			laptop.Stop()
@@ -123,7 +128,7 @@ func TestE2eUserHome6OlderThanTheLaptopRead(t *testing.T) {
 		})
 		closing.Screens().Showed("laptop", "ur storage status", status)
 		closing.Screens().Says("laptop", "ur storage status", "came back from the export of", "what was made after it is not in it")
-		listed, err := laptop.run(ctx, "storage", "left")
+		listed, err = laptop.run(ctx, "storage", "left")
 		if err != nil || !strings.Contains(listed, "main") {
 			t.Fatalf("ur storage left lists %q, %v", listed, err)
 		}

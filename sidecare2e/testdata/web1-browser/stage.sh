@@ -19,6 +19,10 @@ mkdir -p "$work/astro/src/pages" "$work/react" "$work/sdk" "$work/tmp" "$stage/s
 
 cp -R "$2/ur.io/astro/package.json" "$2/ur.io/astro/scripts" "$work/astro/"
 cp "$2/ur.io/astro/src/pages/authorize.astro" "$work/astro/src/pages/"
+# what the page reads beside itself, as mmm's built-pages.mjs copies it
+for name in components config content layouts lib styles; do
+    cp -R "$2/ur.io/astro/src/$name" "$work/astro/src/"
+done
 cp -R "$2/ur.io/react/package.json" "$2/ur.io/react/src" "$work/react/"
 cp -R "$3/js/package.json" "$3/js/src" "$work/sdk/"
 cp "$recipe/astro.config.mjs" "$work/astro/"

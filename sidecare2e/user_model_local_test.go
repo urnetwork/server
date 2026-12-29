@@ -147,11 +147,12 @@ func TestE2eUserModel1(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		workspace = agentFoldersParent(t, phone.Core())
 		agentId, err := harness.NewAgent(fmt.Sprintf(`{"name":"sam-local","model":%q,"tools":["read"],"budget":{"day":0.000000001,"month":0.000000001,"run":0.000000001}}`, userLocalModel))
 		if err != nil {
 			t.Fatal(err)
 		}
-		entries, err := os.ReadDir(workspace)
+		entries, err := agentFolders(workspace)
 		if err != nil || len(entries) != 1 || !entries[0].IsDir() {
 			t.Fatalf("the app did not create one private workspace: %v", err)
 		}

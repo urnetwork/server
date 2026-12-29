@@ -157,7 +157,7 @@ func (self *prog2Paid) schedule(ctx context.Context, t testing.TB, runNanoUsd ui
 		}
 	}
 	sayUserReview(prog2Phone, "the card of "+prog2PaidName, card.Render.Text(), says...)
-	if err := self.approvals.approvals.Decide(ctx, *pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove}, sidecar.SidecarActConfirmed, nil); err != nil {
+	if err := self.approvals.approvals.Decide(ctx, *pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: card.RequestSha256}, sidecar.SidecarActConfirmed, nil); err != nil {
 		t.Fatalf("approve the schedule on the phone: %v", err)
 	}
 	if err := phone.Flush(ctx); err != nil {

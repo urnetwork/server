@@ -437,7 +437,7 @@ func runUserWeb4HostedWorkers(t *testing.T, stock *web4StockRun) {
 				stock.checkRead(ctx, t, world, approvingWorker, vault.RepoId(), requesterIdentity.SidecarId, entry)
 			}
 		}
-		if err := canApprove.Decide(ctx, approvalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove}, sidecar.SidecarActConfirmed, nil); err != nil {
+		if err := canApprove.Decide(ctx, approvalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: stored.Sha256Hex()}, sidecar.SidecarActConfirmed, nil); err != nil {
 			t.Fatal(err)
 		}
 		if err := decisionRecord.Flush(ctx); err != nil {
@@ -878,18 +878,18 @@ func TestE2eWeb4HostedApprovedListenExpires(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		found := false
+		found, requestSha256 := false, ""
 		for _, item := range items {
 			if item.ApprovalId == pending.ApprovalId && item.LogId == vault.RepoId() && item.Render != nil &&
 				item.Render.Kind == sidecar.SidecarActionListen && item.Channel == protocol.ApprovalChannel_APPROVAL_CHANNEL_DEVICE {
-				found = true
+				found, requestSha256 = true, item.RequestSha256
 				break
 			}
 		}
 		if !found {
 			t.Fatal("the separate device did not receive the bound listen request")
 		}
-		if err := canApprove.Decide(ctx, pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove}, sidecar.SidecarActConfirmed, nil); err != nil {
+		if err := canApprove.Decide(ctx, pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: requestSha256}, sidecar.SidecarActConfirmed, nil); err != nil {
 			t.Fatal(err)
 		}
 		if err := decisionRecord.Flush(ctx); err != nil {

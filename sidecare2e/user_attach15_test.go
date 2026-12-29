@@ -330,6 +330,7 @@ func attach15Compactions(ctx context.Context, t testing.TB, stack *parStack, run
 	if err != nil {
 		t.Fatal(err)
 	}
+	parent = agentFoldersParent(t, stack.phone.app.Core())
 	events := watchParEvents(t, view)
 	harness, err := core.Harness()
 	if err != nil {
@@ -388,7 +389,7 @@ func attach15Compactions(ctx context.Context, t testing.TB, stack *parStack, run
 // The directories in parent, one for each open session.
 func attach15Directories(t testing.TB, parent string) []string {
 	t.Helper()
-	entries, err := os.ReadDir(parent)
+	entries, err := agentFolders(parent)
 	if err != nil {
 		t.Fatal(err)
 	}

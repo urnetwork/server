@@ -140,6 +140,7 @@ func TestE2eUserBot5(t *testing.T) {
 		}
 		workspace := t.TempDir()
 		harness.SetHost(userBotFileWorkspace(workspace))
+		workspace = harness.WorkspaceParentForTest()
 		agent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{
 			Name: userBot5AgentName, Model: computetest.ScriptedModelDefaultName,
 			Tools: []string{"read", sidecar.HarnessToolEvsWrite}, MaxTurnCount: userBot5TurnLimit,
@@ -537,7 +538,7 @@ func scriptUserBot5Turns(t testing.TB, model *computetest.ScriptedModel, repoId 
 // Seeds one harmless local file for the desktop's ordinary read tool.
 func writeUserBot5WorkspaceNote(t testing.TB, directory string) {
 	t.Helper()
-	entries, err := os.ReadDir(directory)
+	entries, err := agentFolders(directory)
 	if err != nil || len(entries) != 1 || !entries[0].IsDir() {
 		t.Fatalf("find the desktop's allocated agent workspace: %v", err)
 	}
@@ -972,6 +973,8 @@ func refuseUserBot5Stream(ctx context.Context, t testing.TB, link *userBot5Link,
 // manages it nor attaches to its run, by their exact ids.
 func refuseUserBot5Member(ctx context.Context, t testing.TB, member *sidecar.Sidecar, harness string, runId sidecar.Id, when string) {
 	t.Helper()
+	// as Ben's app asks: his laptop's core alone would refuse for its own reason, whoever the desktop's owner is
+	defer member.UseMemberReplicaForTest(t)()
 	list, err := member.RemoteHarnessSnapshot(ctx, "", false)
 	if err != nil || len(list.Harnesses) != 0 {
 		t.Fatalf("%s another member's device lists Dana's desktop: %+v, %v", when, list, err)
@@ -1038,8 +1041,8 @@ func approveUserBot5Management(ctx context.Context, t testing.TB, phone *sdk.Sid
 		return false, nil
 	})
 	shown := awaitUserRecordApprovalItem(ctx, t, phone.GetApprovals(), approvalId)
-	if shown.Kind != sdk.SidecarApprovalKindRequest || shown.Uses != 1 || !strings.Contains(shown.Text, "manage existing agents") ||
-		!strings.Contains(shown.Text, "cannot launch agents") {
+	if shown.Kind != sdk.SidecarApprovalKindRequest || shown.Uses != 1 || !strings.Contains(shown.Text, "manage existing sessions") ||
+		!strings.Contains(shown.Text, "cannot start sessions") {
 		t.Fatalf("Dana's phone did not show what Ben asks for: %+v", shown)
 	}
 	s12SdkResult(ctx, t, "let Ben manage the desktop's agents", func(callback sdk.SidecarResultCallback) {
@@ -1231,6 +1234,8 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 			!strings.Contains(said, "agent "+agent.Id().String()) || strings.Contains(said, userBot5AgentName) {
 			t.Fatalf("Ben's terminal shows Dana's approval as: %v\n%s", err, said)
 		}
+		closeApp := ben.UseMemberReplicaForTest(t)
+		defer closeApp()
 		view, err := ben.OpenHarnessManagement(ctx, phoneView.harness)
 		if err != nil {
 			t.Fatalf("manage Dana's desktop with her approval: %v", err)
@@ -1261,6 +1266,7 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 			t.Fatalf("the view Ben had open still answers: %+v", agents)
 		}
 		view.Close()
+		closeApp()
 		refuseUserBot5Member(ctx, t, ben, phoneView.harness, runId, "after Dana took it back")
 		if said, err := askUserBot5Management(ctx, t, ur, device, "--status"); err == nil || !strings.Contains(said, "you have no request for device") {
 			t.Fatalf("Ben's terminal shows what Dana took back as: %v\n%s", err, said)
@@ -1277,7 +1283,7 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 		})
 		plantUserBotWords(closing, map[string][]string{"an agent's name": {userBot5AgentName}})
 		showUserBotAgents(closing, "desktop", "Dana's own agents", []string{agent.Name()}, userBot5AgentName)
-		showUserBotOutput(closing, "phone", "what Ben asks for", card, "manage existing agents", "cannot launch agents", strings.ReplaceAll(link.desktopId.String(), "-", ""))
+		showUserBotOutput(closing, "phone", "what Ben asks for", card, "manage existing sessions", "cannot start sessions", strings.ReplaceAll(link.desktopId.String(), "-", ""))
 		closing.finish(ctx, t)
 		run.Complete()
 	})

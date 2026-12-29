@@ -612,11 +612,12 @@ func openUserModelTerminalHarness(t testing.TB, ctx context.Context, terminal *u
 	}
 	workspace := t.TempDir()
 	harness.SetHost(userModelTerminalWorkspace(workspace))
+	workspace = harness.WorkspaceParentForTest()
 	agent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: name, Model: userLocalModel, Tools: []string{"read"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	entries, err := os.ReadDir(workspace)
+	entries, err := agentFolders(workspace)
 	if err != nil || len(entries) != 1 || !entries[0].IsDir() {
 		t.Fatalf("the terminal agent did not open its private workspace: %v", err)
 	}

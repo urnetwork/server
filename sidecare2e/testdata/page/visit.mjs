@@ -33,15 +33,18 @@ const browser = await chromium.launch({
   args: ["--disable-background-networking", "--disable-quic", "--host-resolver-rules=MAP * ~NOTFOUND"],
 });
 
-// Stands in for Apple's script, in the one window that may run it: it draws Apple's button, and a click on it answers
-// the sign-in with a synthetic token.
-const appleScript = "https://appleid.cdn-apple.com/appleauth/static/jsapi/appleid/1/en_US/appleid.auth.js";
-const appleStandIn = `window.AppleID = {auth: {init({state}) {
-  const button = document.createElement("button");
-  button.textContent = "Sign in with Apple";
-  button.onclick = () => document.dispatchEvent(new CustomEvent("AppleIDSignInOnSuccess", {detail: {authorization: {state, id_token: "synthetic.apple.token"}}}));
-  document.getElementById("appleid-signin").append(button);
-}}};`;
+// Stands in for Apple's own page, which opens in a window of its own, and for the api that Apple posts its answer to: a
+// click there comes back to ur.io's callback page with the request's state and a synthetic token for its nonce.
+const applePage = "https://appleid.apple.com/auth/authorize";
+const appleAsked = {};
+const appleStandIn = (url) => {
+  const asked = new URL(url).searchParams;
+  const part = (claims) => Buffer.from(JSON.stringify(claims)).toString("base64url");
+  appleAsked.return = asked.get("redirect_uri");
+  appleAsked.given = [part({ alg: "none" }), part({ iss: "https://appleid.apple.com", aud: asked.get("client_id"), sub: "synthetic", nonce: asked.get("nonce") }), "synthetic"].join(".");
+  const back = `${site}/auth/apple/callback#${new URLSearchParams({ state: asked.get("state"), id_token: appleAsked.given })}`;
+  return `<!doctype html><title>Apple</title><a href="${back.replaceAll("&", "&amp;")}">Continue</a>`;
+};
 
 const computer = { viewport: { width: 1280, height: 800 } };
 const phone = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 };
@@ -58,10 +61,11 @@ const open = async (device, url) => {
   }
   const context = await browser.newContext({ ...device, locale: "en-US", serviceWorkers: "block" });
   const outside = [], refused = [];
+  let page;
   await context.route("**/*", async (route) => {
     const request = route.request();
-    if (request.url() === appleScript && request.frame().url().startsWith(site + "/auth/apple/start")) {
-      return route.fulfill({ contentType: "text/javascript", body: appleStandIn });
+    if (request.url().split("?")[0] === applePage && request.isNavigationRequest() && request.frame().page() !== page) {
+      return route.fulfill({ contentType: "text/html", body: appleStandIn(request.url()) });
     }
     if (!served.has(new URL(request.url()).hostname)) {
       outside.push({ url: request.url().split("?")[0], type: request.resourceType() });
@@ -72,7 +76,7 @@ const open = async (device, url) => {
   await context.addInitScript(() => {
     document.addEventListener("securitypolicyviolation", (event) => console.error("securitypolicyviolation " + event.effectiveDirective + " " + event.blockedURI));
   });
-  const page = await context.newPage();
+  page = await context.newPage();
   page.on("console", (message) => { if (message.text().startsWith("securitypolicyviolation ")) refused.push(message.text().slice("securitypolicyviolation ".length)); });
   const response = await page.goto(url, { waitUntil: "load" });
   return { context, page, status: response.status(), policy: response.headers()["content-security-policy"] ?? "", outside, refused, hops };
@@ -101,19 +105,19 @@ try {
 
   const app = await open(computer, site + "/app");
   const signedOut = await part(app.page, "app-signed-out");
-  // the release and the key's fingerprint come after the page
-  await signedOut.locator("code").nth(1).waitFor({ timeout: 60_000 });
+  // the install command shows once the page has read that there is a release
+  await signedOut.locator('[data-acceptance="app-signed-out-cli"][data-ready]').waitFor({ state: "visible", timeout: 60_000 });
   said.app = {
     text: words(await signedOut.innerText()), codes: await signedOut.locator("code").allInnerTexts(), links: await links(signedOut),
     scripts: await app.page.locator("script[src]").evaluateAll((every) => every.map((each) => each.src)),
   };
-  await signedOut.getByRole("button", { name: "Sign in or create an account" }).click();
+  await signedOut.getByRole("button", { name: "Sign in with URnetwork" }).click();
   const dialog = app.page.locator('[data-acceptance="connect-dialog"]');
   await dialog.waitFor({ timeout: 60_000 });
   await app.page.waitForLoadState("networkidle");
   said.app = { ...said.app, dialog: words(await dialog.innerText()), ...report(app) };
-  // Sign in with Apple, whose script the web app does not run: a window of its own hands the page Apple's token, which
-  // the page signs in with
+  // Sign in with Apple, whose script the web app does not run: Apple's own page, in a window of its own, comes back to
+  // ur.io, which hands the web app Apple's token, and the web app signs in with it
   const signIn = app.page.waitForRequest((request) => request.method() === "POST" && new URL(request.url()).pathname === "/auth/login", { timeout: 60_000 });
   // awaited last: a step before it that fails closes the browser, and its error is the one to show
   signIn.catch(() => {});
@@ -123,12 +127,12 @@ try {
   const closed = apple.waitForEvent("close", { timeout: 60_000 });
   closed.catch(() => {});
   // the window closes itself on the sign-in, at times before the click has returned
-  await apple.getByRole("button", { name: "Sign in with Apple" }).click().catch((error) => {
+  await apple.getByRole("link", { name: "Continue" }).click().catch((error) => {
     if (!apple.isClosed()) throw error;
   });
   await closed;
   const { auth_jwt_type, auth_jwt } = JSON.parse((await signIn).postData());
-  said.app.apple = { type: auth_jwt_type, token: auth_jwt };
+  said.app.apple = { ...appleAsked, type: auth_jwt_type, token: auth_jwt };
   await app.context.close();
 
   // a step from the web app to another page of the site loads that page under its own headers

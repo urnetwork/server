@@ -75,14 +75,14 @@ func checkUserPay2AgentRedeem(ctx context.Context, t testing.TB, native *s5Nativ
 	t.Helper()
 	agent := &userPay2Agent{native: native}
 	agent.refused(ctx, t, "Redeem the promotion code …"+code[len(code)-4:], "for this network? [y/N] ",
-		"a promotion code is redeemed by a person, never under a harness process", "redeem", code)
+		"only a person redeems a promotion code, not a program that an agent started", "redeem", code)
 }
 
 // Holds that an agent cannot accept the web search terms in its person's place.
 func checkUserPay2AgentTerms(ctx context.Context, t testing.TB, native *s5NativeUr, text, prompt string) {
 	t.Helper()
 	agent := &userPay2Agent{native: native, calls: 1}
-	agent.refused(ctx, t, text, prompt, "the web search clause is accepted by a person, never under a harness process", "terms", "accept")
+	agent.refused(ctx, t, text, prompt, "only a person accepts the terms of web search, not a program that an agent started", "terms", "accept")
 }
 
 // Holds that an agent cannot refund a lot.
@@ -90,7 +90,7 @@ func checkUserPay2AgentRefund(ctx context.Context, t testing.TB, native *s5Nativ
 	t.Helper()
 	agent := &userPay2Agent{native: native, calls: 2}
 	agent.refused(ctx, t, fmt.Sprintf("Refund what is unspent of lot %s to its card? What it paid for stays charged.", lotId), "[y/N] ",
-		"a purchase is refunded by a person, never under a harness process", "refund", lotId.String())
+		"a purchase is refunded by a person, not by a program that an agent started", "refund", lotId.String())
 }
 
 // The agent process itself.

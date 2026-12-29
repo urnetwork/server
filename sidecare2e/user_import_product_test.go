@@ -161,8 +161,14 @@ func TestE2eUserImp4(t *testing.T) {
 				t.Errorf("a review with a setup of %s minutes:\n%s%s", minutes, output, errorOutput)
 			}
 		}
-		if review := world.review(ctx, t, probe.Repo, "--harness", "claude"); review.Reference.Fields.SetupMinutes != 20 {
+		review := world.review(ctx, t, probe.Repo, "--harness", "claude")
+		if review.Reference.Fields.SetupMinutes != 20 {
 			t.Errorf("the review's setup has %d minutes", review.Reference.Fields.SetupMinutes)
+		}
+		// and it names the download of the harness, with its version, host and size
+		harness := sidecar.ProgramImportPackagesForTest()[0]
+		if says := "Setup downloads " + harness.Label + "."; !slices.Contains(review.Notices, says) {
+			t.Errorf("the review does not say %q: %q", says, review.Notices)
 		}
 		// a setup that needs longer gets it on the review, and she signs it with the other values
 		const setupMinutes = 45
@@ -198,6 +204,7 @@ func TestE2eUserImp4(t *testing.T) {
 			t.Errorf("the page says the setup reached %v and was refused %q", reached, refused)
 		}
 		requireUserImportLines(t, log, "fetch: Fetched "+page.Reference.Fields.Source+" at "+page.Reference.Fields.Commit+". Its files match the digest you reviewed.",
+			"setup: Downloaded "+harness.Label+". Its digest is the one this release names.",
 			fmt.Sprintf("setup: Reached registry.npmjs.org: %d bytes.", reached["registry.npmjs.org"]),
 			"setup: Tried to reach "+computetest.FakePackUnnamedHost+", which the review does not name. It got no address.",
 			"snapshot: Sealed the installed import in your vault, SHA-256 "+page.Reference.Snapshot+".")

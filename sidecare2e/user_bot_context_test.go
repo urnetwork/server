@@ -1124,6 +1124,8 @@ type userBot4CrashReceipt struct {
 	RunId     sidecar.Id
 	AgentId   sidecar.Id
 	KeyValues map[string]string
+	// Where the app made its agent's folder.
+	Folders string
 }
 
 // Stops the fixture app between two turns, then waits for the native open-run
@@ -1167,11 +1169,11 @@ func userBot4Crash(ctx context.Context, t testing.TB, phone *userSdkPhone, phone
 	_, before := userBot4Rebuild(ctx, t, witness, vaultId, receipt.RunId, phoneId, bot4PhoneModel, 1)
 	userBot4CallContains(t, before[0], []string{bot4CrashPrompt}, nil)
 	// the killed app could not remove its agent's folder, which holds nothing of Dana's
-	left, err := filepath.Glob(filepath.Join(input.WorkspaceDir, "*"))
+	left, err := agentFolders(receipt.Folders)
 	if err != nil || len(left) != 1 {
 		t.Fatalf("the killed app left the folders %q: %v", left, err)
 	}
-	if entries, err := os.ReadDir(left[0]); err != nil || len(entries) != 0 {
+	if entries, err := os.ReadDir(filepath.Join(receipt.Folders, left[0].Name())); err != nil || len(entries) != 0 {
 		t.Fatalf("the killed app's agent left %v in its folder: %v", entries, err)
 	}
 
@@ -1283,7 +1285,8 @@ func runUserBot4CrashChild(t *testing.T) {
 	if model.Remaining() != 0 {
 		t.Fatal("the interrupted process had no committed model turn")
 	}
-	receipt := userBot4CrashReceipt{RunId: agent.Run().Id(), AgentId: agent.Id(), KeyValues: userBot4PlatformKeys(keys)}
+	receipt := userBot4CrashReceipt{RunId: agent.Run().Id(), AgentId: agent.Id(), KeyValues: userBot4PlatformKeys(keys),
+		Folders: agentFoldersParent(t, core)}
 	file, err := os.OpenFile(input.ReceiptPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		t.Fatal("create the interruption receipt in the private fixture directory")

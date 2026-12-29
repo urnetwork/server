@@ -57,7 +57,7 @@ func TestE2eUserPay4Laptop(t *testing.T) {
 			{sidecar.ComputeBudgetNameCeiling, device, day}: 50, {sidecar.ComputeBudgetNameDevice, device, day}: 20,
 			{sidecar.ComputeBudgetNameDevice, device, month}: 200,
 		})
-		if output, err := laptop.native.run(ctx, "compute", "budget", "raise", agentId.String(), "--day=4"); err == nil || !strings.Contains(output, "a raise is above the budget's $5.00") {
+		if output, err := laptop.native.run(ctx, "compute", "budget", "raise", agentId.String(), "--day=4"); err == nil || !strings.Contains(output, "the agent's budget for a day is $5.00 already: ask for more than that") {
 			t.Fatalf("ur filed a raise under the agent's $5: %v\n%s", err, output)
 		}
 		// An agent's tools have no raise over MCP, whatever it asks.
@@ -85,17 +85,19 @@ func TestE2eUserPay4Laptop(t *testing.T) {
 			}
 			return false, nil
 		})
-		// The laptop that asked shows its raise and answers it nowhere: not in its app, nor to a script, nor to a yes at
-		// its terminal, which has no key to show who typed it.
+		// The laptop that asked shows its raise, since Dana asked for it there, and takes a yes to it only with the
+		// computer's own unlock (owner decision 1151): not from a script, nor by a yes typed at its terminal, which says
+		// nothing of who typed it. Nobody unlocks this computer.
 		raise := fmt.Sprintf("Raise agent %x's budget to $10.00 a day, from $5.00", agentId.Bytes())
-		if item := awaitUserRecordApprovalItem(ctx, t, laptop.app.GetApprovals(), id); item.Refused != "" || !strings.Contains(item.Text, raise) || item.Decisions.Len() != 0 {
-			t.Fatalf("the desktop app does not show %q as another device's to answer: %+v", raise, item)
+		if item := awaitUserRecordApprovalItem(ctx, t, laptop.app.GetApprovals(), id); item.Refused != "" || !strings.Contains(item.Text, raise) || !item.AsksUnlock {
+			t.Fatalf("the desktop app does not show %q as one that this computer's unlock answers: %+v", raise, item)
 		}
 		if output, err := runUserCliWithoutTty(laptop.native.command(ctx, "approve", approvalId)); err == nil {
 			t.Fatalf("the raise was approved with no person at the terminal:\n%s", output)
 		}
-		if output, err := answerUserCliPrompt(t, laptop.native.command(ctx, "approve", approvalId), raise, "approve it? [y/N] ", "yes", nil); err == nil {
-			t.Fatalf("the laptop that asked for the raise approved it:\n%s", output)
+		if output, err := answerUserCliPrompt(t, laptop.native.command(ctx, "approve", approvalId), raise, "Unlock only if the prompt shows that code.", "yes", nil); err == nil ||
+			!strings.Contains(err.Error(), "nothing was approved") {
+			t.Fatalf("the laptop that asked for the raise approved it with no unlock: %v\n%s", err, output)
 		}
 		requireComputeBudgetRaiseCount(ctx, t, world.env, networkId, 0)
 		run.at(1, restartBroker)
@@ -130,7 +132,7 @@ func TestE2eUserPay4Laptop(t *testing.T) {
 			{sidecar.ComputeBudgetNameAgent, agentId, day}:   10, {sidecar.ComputeBudgetNameAgent, agentId, month}: 50,
 		}
 		requireUserPay4Budgets(ctx, laptop, want)
-		if output, err := laptop.native.run(ctx, "compute", "budget", "raise", agentId.String(), "--day=10"); err == nil || !strings.Contains(output, "a raise is above the budget's $10.00") {
+		if output, err := laptop.native.run(ctx, "compute", "budget", "raise", agentId.String(), "--day=10"); err == nil || !strings.Contains(output, "the agent's budget for a day is $10.00 already: ask for more than that") {
 			t.Fatalf("ur filed the same raise twice: %v\n%s", err, output)
 		}
 		requireComputeBudgetRaiseCount(ctx, t, world.env, networkId, 1)

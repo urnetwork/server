@@ -248,7 +248,7 @@ func (self *due27Run) attach(ctx context.Context, t testing.TB) *due26Terminal {
 	terminal.awaitText(ctx, t, `on enclave "build1"`)
 	terminal.enter(t, "y")
 	if self.build.launched != 1 {
-		terminal.awaitText(ctx, t, "Enter the agent id to attach to: ")
+		terminal.awaitText(ctx, t, "Enter the id to attach to: ")
 		terminal.enter(t, self.id)
 	}
 	terminal.awaitText(ctx, t, "Attached to remote agent "+self.id)

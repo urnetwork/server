@@ -220,6 +220,8 @@ func runPar15Remote(t *testing.T, stock *parDeskStock) {
 		shown, closeShown := desk.watch(t, ctx, agent)
 		defer closeShown()
 
+		// it is the laptop's app that opens it
+		defer laptop.Sidecar().UseMemberReplicaForTest(t)()
 		view, err := laptop.Sidecar().OpenHarnessManagement(ctx, "device:"+desktopId.String())
 		if err != nil {
 			t.Fatalf("open the desktop's Harness from the laptop: %v", err)

@@ -120,7 +120,7 @@ func TestE2eImp3Share(t *testing.T) {
 		const line = "My team's docs helpers, <b>tansy</b>."
 		// a typed credential is scanned out as any is
 		typed := line + " Ask with " + userImportShareToken
-		options, err := json.Marshal(map[string]string{"description": typed})
+		options, err := json.Marshal(map[string]string{"description": typed, "audience": sidecar.ProgramShareAudienceNameAnyone})
 		if err != nil {
 			t.Fatal(err)
 		}

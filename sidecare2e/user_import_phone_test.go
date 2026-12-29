@@ -232,18 +232,9 @@ func TestE2eUserImp1(t *testing.T) {
 				t.Fatalf("Continue on %s: %v", id, err)
 			}
 		}
-		// the app as it ships files no approval of its own: Get asks nobody, makes nothing and says where to do it
-		if _, err := phone.Programs().Get(get); !errors.Is(err, sidecar.ErrApprovalNoState) || !strings.Contains(err.Error(), "on your computer") {
-			t.Fatalf("Get on a phone with no approval gate: %v", err)
-		}
 		world.takeCards(t)
-		if page, rooms := world.onPhone(t, stack.Name), len(world.enclaves.rooms.all()); page != nil || rooms != 0 {
-			t.Fatalf("a Get nobody could be asked about left %d rooms and the page %+v", rooms, page)
-		}
-		// the rest is with a gate the fixture puts on the phone, as ur daemon does on a computer
-		_, ungate := gateUserDecPhone(ctx, t, phone.Core())
-		defer ungate()
 		// the phone approves its own request, so it asks for her face or fingerprint (DESIGN 16.6)
+		awaitUserAppGate(ctx, t, phone.Core())
 		(&userHumanWorld{phone: world.phone, owner: world.network.Owner(), person: face}).registerPresence(ctx, t)
 
 		world.whileCardWaits(func() error {

@@ -47,15 +47,7 @@ var upd11Checked = regexp.MustCompile(`\[x\] (\w+)`)
 func upd11SetUp(ctx context.Context, t testing.TB, on *userOffComputer) string {
 	t.Helper()
 	terminal := on.Open(ctx, t, "ur", "setup")
-	on.Expect(ctx, t, terminal, "Approve only if the page shows this code:\r\n\r\n")
-	on.Expect(ctx, t, terminal, "\r\n")
-	prompt := userDocLoginPrompt.FindStringSubmatch(terminal.Screen())
-	if prompt == nil {
-		t.Fatalf("%s: ur setup shows no page and code: %q", on.Name, terminal.Screen())
-	}
-	if page := answerInst7Consent(ctx, t, on.World.userVariantWorld, on.Name, prompt[1], on.World.Credential, true); page != prompt[2] {
-		t.Fatalf("%s: the page shows the code %q and the terminal %q", on.Name, page, prompt[2])
-	}
+	on.answerLogin(ctx, t, terminal, true)
 	const title = "ur install found 2 harnesses on this computer. Pick the ones to set up:"
 	on.Expect(ctx, t, terminal, title)
 	on.Expect(ctx, t, terminal, "Enter go on")
@@ -139,7 +131,7 @@ func TestE2eUserUpd11(t *testing.T) {
 	pair := kit.pair(t, 1)
 	releases := []*computetest.FakeRelease{}
 	for _, version := range []string{updRelease2, updRelease3, updRelease4} {
-		program, err := kit.Ur.Program(&computetest.FakeReleaseUrArgs{Version: version, Pair: pair, ChromeIds: []string{userDocExtension}})
+		program, err := kit.Ur.Program(&computetest.FakeReleaseUrArgs{Version: version, Pair: pair, Spare: kit.pair(t, 2), ChromeIds: []string{userDocExtension}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -251,7 +243,7 @@ func upd12GoodAt(t testing.TB, on *userOffComputer) time.Time {
 	return state.GoodAt
 }
 
-// UPD-12. ur.io is out of Dana's reach for eight days, with an update cut off, its statement expired since, and Codex's
+// UPD-12. GitHub is out of Dana's reach for eight days, with an update cut off, its statement expired since, and Codex's
 // entry on a release's own folder. ur doctor names each, mends the entry on her yes and prints the sudo command for the
 // rest. uninstall.sh then takes both kept releases away with her update state, and leaves the administrator's file.
 func TestE2eUserUpd12(t *testing.T) {
@@ -311,13 +303,13 @@ func TestE2eUserUpd12(t *testing.T) {
 			tb.Fatalf("the cut-off update left other than its copy: %q", slices.Sorted(maps.Keys(userOffFiles(tb, on, "/usr/local/lib/ur", nil))))
 		}
 
-		// 1. eight days with ur.io out of reach: its name leads to an address where nothing listens
+		// 1. eight days with GitHub out of reach: its name leads to an address where nothing listens
 		reached, err := on.ReadFile("/etc/hosts")
 		if err != nil {
 			tb.Fatal(err)
 		}
 		if strings.Count(string(reached), kit.Address+"\t") == 0 {
-			tb.Fatalf("the computer finds ur.io another way:\n%s", reached)
+			tb.Fatalf("the computer finds GitHub another way:\n%s", reached)
 		}
 		if err := on.WriteFile("/etc/hosts", []byte(strings.ReplaceAll(string(reached), kit.Address+"\t", "127.0.0.254\t")), 0o644); err != nil {
 			tb.Fatal(err)
@@ -344,7 +336,7 @@ func TestE2eUserUpd12(t *testing.T) {
 				}
 				return nil
 			})
-			if !strings.HasPrefix(state.Result, "cannot download latest.json: ") {
+			if !strings.HasPrefix(state.Result, "cannot download ur-release.json: ") {
 				tb.Errorf("the check at %s says %q", state.CheckedAt, state.Result)
 			}
 		}
@@ -353,7 +345,7 @@ func TestE2eUserUpd12(t *testing.T) {
 			tb.Errorf("%d checks ran in %d days, want one a day at least", failed, days)
 		}
 		if now := upd12GoodAt(tb, on); !now.Equal(good) || len(kit.Site.RequestsSince(asked)) != 0 {
-			tb.Errorf("with ur.io out of reach the last good check moved from %s to %s, and %d requests came", good, now, len(kit.Site.RequestsSince(asked)))
+			tb.Errorf("with GitHub out of reach the last good check moved from %s to %s, and %d requests came", good, now, len(kit.Site.RequestsSince(asked)))
 		}
 		if err := on.SetClockOffset(0); err != nil {
 			tb.Fatal(err)

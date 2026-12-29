@@ -9,6 +9,7 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -585,6 +586,22 @@ func net4Yes(ctx context.Context, t testing.TB, native *userVariantNative, quest
 	return terminal.End()
 }
 
+// Tries a code on the device that offers it nothing: the look before the yes (§17.9) is refused, so the command ends with
+// nothing shown and nothing asked. An error says which of that did not hold, with what the command printed.
+func net4Unread(ctx context.Context, t testing.TB, native *userVariantNative, code string) (string, error) {
+	t.Helper()
+	words, err := native.Terminal(ctx, t, "bridge", "accept-invite", code).End()
+	switch {
+	case err == nil:
+		return words, errors.New("the code was taken")
+	case strings.Contains(words, "from       network ") || strings.Contains(words, "Accept this invite?") || strings.Contains(words, "Accepted."):
+		return words, errors.New("the code still offers something")
+	case !strings.Contains(words, "the invite was not read"):
+		return words, fmt.Errorf("refused for another reason: %w", err)
+	}
+	return words, nil
+}
+
 // NET-4, stack leg: Ana lends Globex one port of Acme's build server and takes it back. What Globex's laptops reach
 // through it, whom Acme's hook sees and who pays is TestE2eUserNet4Traffic's.
 func TestE2eUserNet4(t *testing.T) {
@@ -651,7 +668,16 @@ func TestE2eUserNet4(t *testing.T) {
 		if early, err := laptop.Terminal(ctx, t, "bridge", "activate", shareId).End(); err == nil || !strings.Contains(early, "the other network has not accepted the invite yet") {
 			t.Fatalf("activate an invite nobody accepted: %v %q", err, early)
 		}
-		words, err = net4Yes(ctx, t, hals, accepts, "bridge", "accept-invite", code)
+		// Hal is shown what the code offers before he says yes to it (§17.9): whose it is, and each address with its host.
+		accepting := hals.Terminal(ctx, t, "bridge", "accept-invite", code)
+		offer := accepting.Await(accepts)
+		for _, part := range []string{"from       network " + acme.networkId().String(), "target 0   " + address[1] + "/32 tcp 443 on host " + build.Binding.SidecarId.String(), "expires    "} {
+			if !strings.Contains(offer, part) {
+				t.Errorf("the offer does not say %q: %q", part, offer)
+			}
+		}
+		accepting.Answer("yes")
+		words, err = accepting.End()
 		alias, key := net4AliasLine.FindStringSubmatch(words), net4KeyLine.FindStringSubmatch(words)
 		if err != nil || alias == nil || key == nil || !strings.Contains(words, "share      "+shareId) ||
 			!strings.Contains(words, "from       network "+acme.networkId().String()) || strings.Contains(words, address[1]) {
@@ -660,14 +686,14 @@ func TestE2eUserNet4(t *testing.T) {
 		showUserNet(closing, hals.Name, "accept", words, shareId, alias[1])
 		_, accepted, _ := strings.Cut(words, "share      "+shareId)
 
-		// Also: a third network has the code, which Globex used.
-		if words, err := net4Yes(ctx, t, peters, accepts, "bridge", "accept-invite", code); err == nil || strings.Contains(words, "Accepted.") {
-			t.Fatalf("a third network accepted Globex's invite: %q", words)
+		// Also: a third network has the code, which Globex used. It is shown nothing, so there is nothing to say yes to.
+		if words, err := net4Unread(ctx, t, peters, code); err != nil {
+			t.Fatalf("a third network reads Globex's invite: %v %q", err, words)
 		}
 
 		// Ana sees who accepted, compares the key Hal reads to her, and activates that.
 		activating := laptop.Terminal(ctx, t, "bridge", "activate", shareId)
-		preview := activating.Await("Activate this share?")
+		preview := activating.Await("Activate this share for 7d? Network " + globex.networkId().String() + " then reaches each target above")
 		for _, part := range []string{
 			"network    " + globex.networkId().String() + " accepted the invite", address[1] + "/32 tcp 443 on host " + build.Binding.SidecarId.String(),
 			"alias " + alias[1] + " of that network's block", "share key  " + key[1],
@@ -714,9 +740,9 @@ func TestE2eUserNet4(t *testing.T) {
 
 		// Ana ends the share: its grant is revoked. Hal gives up the alias, which frees its place, and then neither
 		// side has a share to end.
-		const ends = "End share "
-		words, err = net4Yes(ctx, t, laptop, ends, "bridge", "close", shareId)
-		if err != nil || !strings.Contains(words, "revoking grant "+activated[3]) {
+		const ends = "End this share for both networks, at once?"
+		words, err = net4Yes(ctx, t, laptop, ends, "bridge", "end", shareId)
+		if err != nil || !strings.Contains(words, "ended      share "+shareId+", revoking its grants (1)") {
 			t.Fatalf("Ana ends the share: %v %q\n%s", err, words, laptop.recentLogs())
 		}
 		// From then on api binds the two networks by nothing: Globex reads no identity of Acme's devices, nor Acme of
@@ -725,16 +751,16 @@ func TestE2eUserNet4(t *testing.T) {
 			model.GetSidecarIdentity(ctx, acme.team.NetworkId, server.Id(hals.Binding.SidecarId), 0) != nil {
 			t.Fatal("a share that ended still shows one network the other's devices")
 		}
-		words, err = net4Yes(ctx, t, hals, ends, "bridge", "close", shareId)
-		if err != nil || !strings.Contains(words, "releasing its aliases (1)") {
+		words, err = net4Yes(ctx, t, hals, ends, "bridge", "end", shareId)
+		if err != nil || !strings.Contains(words, "ended      share "+shareId+", releasing its aliases (1)") {
 			t.Fatalf("Hal gives up the alias: %v %q\n%s", err, words, hals.recentLogs())
 		}
-		if words, err := net4Yes(ctx, t, hals, ends, "bridge", "close", shareId); err == nil || !strings.Contains(words, "the share was not ended") {
+		if words, err := net4Yes(ctx, t, hals, ends, "bridge", "end", shareId); err == nil || !strings.Contains(words, "this network has no such share") {
 			t.Fatalf("Hal ends a share he no longer holds: %v %q", err, words)
 		}
-		// The code ended with the share: Hal, whom it answered while he held the share, takes no new one with it.
-		if words, err := net4Yes(ctx, t, hals, accepts, "bridge", "accept-invite", code); err == nil || strings.Contains(words, "Accepted.") {
-			t.Fatalf("Hal accepted an invite whose share ended: %q", words)
+		// The code ended with the share: Hal, whom it answered while he held the share, is shown nothing by it now.
+		if words, err := net4Unread(ctx, t, hals, code); err != nil {
+			t.Fatalf("Hal reads an invite whose share ended: %v %q", err, words)
 		}
 		if _, conns := page.Conns(); conns != 0 {
 			t.Fatalf("the build page took %d connections nobody made", conns)

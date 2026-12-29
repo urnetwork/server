@@ -430,6 +430,53 @@ func TestDnsAliasChangeRetiresTheOld(t *testing.T) {
 	})
 }
 
+// A network that keeps its name takes its released alias back while it retires: the alias is live again and no longer
+// under the CAA that kept every authority from it, takes a challenge and a certificate, and no pass ends it.
+func TestDnsAliasOfItsOwnNetworkComesBack(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		world, name := newTestDnsAliasWorld(t, ctx, sidecar.AbuseStandingStandard, true)
+		if _, err := DnsSetMailRecords(ctx, world.networkId, world.root, true); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := world.claimAlias(ctx, name); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := DnsAliasCertified(ctx, world.root, world.networkId, name, server.NowUtc()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := world.releaseAlias(ctx, name); err != nil {
+			t.Fatal(err)
+		}
+		alias := name + "." + world.root
+		view, healthy := world.view(t, ctx)
+		requireDnsViewAnswer(t, view, healthy, alias, dns.TypeCAA, dns.RcodeSuccess, `0 issue ";"`)
+
+		before := world.serial(t, ctx)
+		back, err := world.claimAlias(ctx, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if back.State != sidecar.DnsAliasStateLive || back.TombstoneTime != nil {
+			t.Fatalf("the claim of the network's own released alias answered %+v", back)
+		}
+		requireDnsSerial(t, ctx, world.root, before+1)
+		view, healthy = world.view(t, ctx)
+		rcode, issues := testDnsViewAnswer(t, view, healthy, world.apex, dns.TypeCAA)
+		requireDnsViewAnswer(t, view, healthy, alias, dns.TypeCAA, rcode, issues...)
+		requireDnsViewAnswer(t, view, healthy, alias, dns.TypeMX, dns.RcodeSuccess, "10 mx."+alias)
+		if _, err := DnsPutChallenge(ctx, &DnsChallengeArgs{Root: world.root, Name: alias, Values: []string{"again"}}); err != nil {
+			t.Errorf("the alias took no challenge: %v", err)
+		}
+		if _, err := DnsAliasCertified(ctx, world.root, world.networkId, name, server.NowUtc()); err != nil {
+			t.Errorf("the alias took no certificate: %v", err)
+		}
+		if count, _, err := TombstoneRetiredDnsAliases(ctx, server.NowUtc().Add(91*24*time.Hour)); err != nil || count != 0 {
+			t.Fatalf("a pass ended %d aliases, %v", count, err)
+		}
+	})
+}
+
 // A network's deletion tombstones its retiring alias at once, and the next pass takes the CAA the release had
 // written at its apex.
 func TestDnsAliasNetworkDeletionLeavesNoCaa(t *testing.T) {

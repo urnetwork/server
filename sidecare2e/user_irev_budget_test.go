@@ -222,7 +222,7 @@ func declineUserReviewRaise(t testing.TB, ctx context.Context, closing *caseClos
 	closing.Screens().Showed("dana's phone", "the raise", item.Render.Text())
 	closing.Screens().Says("dana's phone", "the raise", irevRaise, "$10.00")
 	refused := qualification.disturb(t, world, userLostPushOf(approver.Sidecar().Identity().ClientId, sidecar.Id{}, nil))
-	if err := approvals.Decide(ctx, *pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionDeny}, sidecar.SidecarActConfirmed, nil); err != nil {
+	if err := approvals.Decide(ctx, *pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionDeny, RequestSha256: item.RequestSha256}, sidecar.SidecarActConfirmed, nil); err != nil {
 		t.Fatalf("refuse the raise: %v", err)
 	}
 	if err := records[1].Flush(ctx); err != nil {
@@ -305,6 +305,7 @@ func TestE2eUserIrev9(t *testing.T) {
 		}
 		workspace := t.TempDir()
 		harness.SetHost(userBotFileWorkspace(workspace))
+		workspace = harness.WorkspaceParentForTest()
 		desk := newUserReviewTerminal(t, ctx, directory, "dana-budget", core)
 		// opens the agent in the app, its reviewer chosen in the terminal first and
 		// the counts in its folder, and brings its day to what is left

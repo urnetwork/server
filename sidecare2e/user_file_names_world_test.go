@@ -91,7 +91,7 @@ func (self *userFileReach) gitRemote(app *userFileRepo) string {
 
 // The files an agent works in, and the tools it is given: none starts a process.
 func (self *userFileReach) workspaces() string {
-	return filepath.Join(filepath.Dir(self.desk.cli.home), "work")
+	return self.desk.harness.WorkspaceParentForTest()
 }
 
 // Clones app into the root of the agent's workspace, so its paths are the repo's.

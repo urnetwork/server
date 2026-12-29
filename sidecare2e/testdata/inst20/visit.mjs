@@ -12,16 +12,18 @@ const [mode, address, playwright, executablePath] = process.argv.slice(2);
 const asked = JSON.parse(readFileSync(0, "utf8"));
 const [hostname, port] = address.split(":");
 
-// What a part of a page shows: its text, its commands and its links. The part is everything from the element with id up
-// to the next heading of the guide's rank, or the element itself where whole is set.
+// What a part of a page shows: its text, its commands, a line of a code box each, and its links. The part is the guide
+// from the heading with id to its end, or the element itself where whole is set.
 const words = (text) => text.replace(/\s+/g, " ").trim();
+const lines = (text) => text.split("\n").map(words).filter((line) => line !== "");
 const named = { amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'", nbsp: " " };
-const decoded = (html) => words(html.replace(/<(script|style)\b[\s\S]*?<\/\1>/g, " ").replace(/<[^>]+>/g, "")
+const plain = (html) => html.replace(/<(script|style)\b[\s\S]*?<\/\1>/g, " ").replace(/<[^>]+>/g, "")
   .replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, (all, name) => named[name] ??
-    (name[0] === "#" ? String.fromCodePoint(name[1].toLowerCase() === "x" ? parseInt(name.slice(2), 16) : Number(name.slice(1))) : all)));
+    (name[0] === "#" ? String.fromCodePoint(name[1].toLowerCase() === "x" ? parseInt(name.slice(2), 16) : Number(name.slice(1))) : all));
+const decoded = (html) => words(plain(html));
 const shown = (html) => ({
   text: decoded(html),
-  commands: Array.from(html.matchAll(/<code\b[^>]*translate="no"[^>]*>([\s\S]*?)<\/code>/g), ([, code]) => decoded(code)),
+  commands: Array.from(html.matchAll(/<code\b[^>]*translate="no"[^>]*>([\s\S]*?)<\/code>/g), ([, code]) => lines(plain(code))).flat(),
   links: Array.from(html.matchAll(/<a\b[^>]*href="([^"]*)"[^>]*>([\s\S]*?)<\/a>/g), ([, href, text]) => ({ href: decoded(href), text: decoded(text) })),
 });
 
@@ -39,7 +41,7 @@ const request = (path, locale) => new Promise((resolve, reject) => {
 const visitWithNode = async () => {
   const guide = async (locale) => {
     const { status, body } = await request(asked.guide, locale);
-    const part = body.split(/<h2 id="uninstall"/)[1]?.split(/<h2\b|<\/article>/)[0] ?? "";
+    const part = body.split(/<h2\b[^>]*\bid="uninstall"/)[1]?.split(/<a\b[^>]*\bclass="cta-primary"/)[0] ?? "";
     return { status, path: asked.guide, lang: body.match(/<html\b[^>]*\blang="([^"]*)"/)?.[1] ?? "", dir: body.match(/<html\b[^>]*\bdir="([^"]*)"/)?.[1] ?? "", ...shown("<h2 " + part) };
   };
   const scripts = {};
@@ -69,13 +71,14 @@ const visitWithBrowser = async () => {
     // runs in the page
     const part = ([id, whole]) => {
       const start = document.getElementById(id);
+      // a guide's heading stands in a section of its own
       const held = [];
-      for (let at = start; at && (at === start || !(at.matches("h2") || at.matches(".cta-primary"))); at = whole ? null : at.nextElementSibling) held.push(at);
+      for (let at = whole ? start : start?.closest("section"); at; at = whole ? null : at.nextElementSibling) held.push(at);
       const every = (selector) => held.flatMap((at) => [...(at.matches(selector) ? [at] : []), ...at.querySelectorAll(selector)]);
       const text = (at) => at.textContent.replace(/\s+/g, " ").trim();
       return {
         lang: document.documentElement.lang, dir: document.documentElement.dir, text: held.map(text).join(" "),
-        commands: every('code[translate="no"]').map(text), links: every("a[href]").map((at) => ({ href: at.getAttribute("href"), text: text(at) })),
+        commands: every('code[translate="no"]').flatMap((at) => at.textContent.split("\n").map((line) => line.replace(/\s+/g, " ").trim()).filter((line) => line !== "")), links: every("a[href]").map((at) => ({ href: at.getAttribute("href"), text: text(at) })),
         seen: held.length !== 0 && held.every((at) => at.checkVisibility()),
       };
     };
@@ -99,7 +102,7 @@ const visitWithBrowser = async () => {
       page.on("download", (download) => downloads.push(download.url()));
       const [answer] = await Promise.all([
         page.waitForResponse((response) => new URL(response.url()).pathname === path),
-        page.locator(`h2#uninstall ~ p a[href="${path}"]`).first().click(),
+        page.locator(`section:has(h2#uninstall) ~ section p a[href="${path}"]`).first().click(),
       ]);
       await page.waitForURL(origin + path);
       const headers = answer.headers();

@@ -50,6 +50,7 @@ func withDue9AttachedDesk(t *testing.T, closing *caseClose, run func(testing.TB,
 		}
 		desk.record = prepareUserBotFileRecord(ctx, t, desk.core)
 		desk.harness.SetHost(userBotFileWorkspace(desk.folder))
+		desk.folder = desk.harness.WorkspaceParentForTest()
 		desk.startDaemon(ctx, t, par.cli.executable)
 		claude, closeClaude := par.open(ctx, t, 73, &userPar12Harness{binary: "claude", client: "claude-code", version: "2.1.334", project: "notes"})
 		closeClaude = sync.OnceFunc(closeClaude)

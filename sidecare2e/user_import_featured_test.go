@@ -818,8 +818,9 @@ func TestE2eUserImp23Signature(t *testing.T) {
 		t.Helper()
 		return kit.release(t, version, func(args *computetest.FakeReleaseArgs) {
 			args.Break = fault
-			program, err := kit.Ur.Program(&computetest.FakeReleaseUrArgs{Version: version, Pair: args.Pair,
-				Featured: &computetest.FakeFeaturedRelease{Json: lists[index], Identities: release.identities}})
+			built := kit.built(t, version)
+			built.Featured = &computetest.FakeFeaturedRelease{Json: lists[index], Identities: release.identities}
+			program, err := kit.Ur.Program(built)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -839,6 +840,10 @@ func TestE2eUserImp23Signature(t *testing.T) {
 		t.Fatalf("the first release's ur carries list %d", carried)
 	}
 	for _, fault := range computetest.FakeReleaseBreaks() {
+		if fault == computetest.FakeReleaseOtherInstallNamespace {
+			// in the signature that install.sh alone reads, which refuses it (TestE2eReleaseKitRefusesABrokenRelease)
+			continue
+		}
 		kit.promote(t, carrying(releaseKitSecond, 1, fault))
 		result, err := on.Ur(ctx, "update", "--yes")
 		if err != nil || result.Exit == 0 || result.Exit == 2 {

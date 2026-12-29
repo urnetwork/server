@@ -248,7 +248,7 @@ func TestE2eUserMail4(t *testing.T) {
 							t.Fatalf("the phone displayed a different request for %v: %+v", kind, item)
 						}
 						if err := approver.Decide(approveCtx, pending.ApprovalId, &sidecar.SidecarRequestDecision{
-							Decision: sidecar.SidecarDecisionApprove,
+							Decision: sidecar.SidecarDecisionApprove, RequestSha256: item.RequestSha256,
 						}, sidecar.SidecarActConfirmed, nil); err != nil {
 							t.Fatalf("approve the phone's displayed request for %v: %v", kind, err)
 						}
