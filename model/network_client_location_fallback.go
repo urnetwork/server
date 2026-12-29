@@ -10,9 +10,9 @@
 // candidate to the request's ExcludeClientIds (targetsExcluded), or had every
 // candidate refused by one rule or another (targetsUnusable), such as a target
 // whose providers are all older than the modern rule every lookup carries. A
-// target that lost one to ExcludeDestinations is not climbed past, since the
-// asking window may hold that exit, nor is one with missing, partial or unread
-// cache evidence. A level never leaves the target's country.
+// target with a candidate of ExcludeDestinations is not climbed past, since the
+// asking window may hold that exit, whatever rule refused it, nor is one with
+// missing, partial or unread cache evidence. A level never leaves the target's country.
 //
 // Each level is one more attempt over the same request, so the request's IP
 // family, rank mode, exclusions, network-only access, capability filters,

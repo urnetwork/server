@@ -647,9 +647,9 @@ the request, as when the client itself has ruled out every one. The rules:
   modern rule every lookup carries, a hard exclusion, network access, the
   address family, a capability), with the same proof, while the request has no
   answer yet: a provider it names there is an answer from the place;
-- nothing else climbs: not a target that lost a candidate to
-  `exclude_destinations` (the window may hold that exit), nor one with missing
-  or partial cache evidence;
+- nothing else climbs: not a target with a candidate the request names in
+  `exclude_destinations`, whatever rule refused it there (the window may hold
+  that exit), nor one with missing or partial cache evidence;
 - a level never leaves the target's country, and its parents come from the
   location directory;
 - each level is one more pass of the same discovery, so every filter of the

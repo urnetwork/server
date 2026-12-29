@@ -1075,6 +1075,7 @@ func findProviders2WithSelect(
 
 			filterPool := func(requestFilter clientScoreRequestFilter, clientScores map[server.Id]*ClientScore, mode RankMode, hardExcludedClientIds map[server.Id]bool) {
 				observation.enter("filter")
+				observation.noteDestinations(clientScores, requestFilter.excludedClientIds)
 				now := filterTime
 				for _, clientScore := range clientScores {
 					if !clientScore.urlEvidenceCurrent(now) {

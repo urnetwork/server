@@ -7549,6 +7549,7 @@ func findProviders2Answer(
 			// changed clone.
 			filterPool := func(clientScores map[server.Id]*ClientScore, mode RankMode, hardExcludedClientIds map[server.Id]bool) {
 				observation.enter("filter")
+				observation.noteDestinations(clientScores, requestFilter.excludedClientIds)
 				now := filterTime
 				for _, clientScore := range clientScores {
 					// the evidence rank reads the same expiry at the same instant
