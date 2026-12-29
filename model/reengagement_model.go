@@ -227,14 +227,14 @@ func AdvanceNetworkReengagementInTx(tx server.PgTx, ctx context.Context, network
 		ctx,
 		`
 			UPDATE network_reengagement SET
-			last_step = $2,
-			last_sent_at = COALESCE($3, last_sent_at),
-			next_step = $4,
-			next_send_at = $5,
-			exit_reason = CASE WHEN $6 = '' THEN exit_reason ELSE $6 END,
-			exited_at = COALESCE($7, exited_at),
-			send_failures = 0,
-			last_send_error = ''
+				last_step = $2,
+				last_sent_at = COALESCE($3, last_sent_at),
+				next_step = $4,
+				next_send_at = $5,
+				exit_reason = CASE WHEN $6 = '' THEN exit_reason ELSE $6 END,
+				exited_at = COALESCE($7, exited_at),
+				send_failures = 0,
+				last_send_error = ''
 			WHERE network_id = $1 AND next_step = $2 AND exited_at IS NULL
 		`,
 		networkId,
@@ -256,7 +256,7 @@ func ExitNetworkReengagement(ctx context.Context, networkId server.Id, reason st
 				UPDATE network_reengagement
 				SET exit_reason = $2, exited_at = $3, next_step = '', next_send_at = NULL
 				WHERE network_id = $1 AND exited_at IS NULL
-		`,
+			`,
 			networkId,
 			reason,
 			now,
