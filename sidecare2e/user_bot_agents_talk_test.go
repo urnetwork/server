@@ -1,7 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// BOT-3's own agents at work: two that answer each other until the wake limit, and another member's agent writing to
-// Dana's. Every message reaches a run through the product's own delivery, never the test's.
+// BOT-3's own agents at work: two that write to each other, which starts neither, until the wake limit, and another
+// member's agent writing to Dana's. Every message reaches a run through the product's own delivery, never the test's.
 package sidecare2e
 
 import (
@@ -33,11 +33,18 @@ const (
 	userBot3LimitedActivity = "Messages wait for you: too many messages from one sender this hour"
 )
 
+// How the person's own message to an agent opens for its reader.
+const userBot3PersonNotice = "Your person wrote to your inbox by hand"
+
+// The thread a send went to, as its result says it.
+var userBot3SentIn = regexp.MustCompile(` of thread ([0-9a-f]+)`)
+
 // The header an inbox message shows its reader.
 var userBot3InboxHeader = regexp.MustCompile(`thread ([0-9a-f]+), (?:message|reply) \d+, from \S+ \(`)
 
-// A model that answers what its inbox shows it: each message from another agent gets one reply in its thread, and the
-// person's ask opens a thread with peer. It is the scripted model, given each turn as it is read.
+// A model that answers what its inbox shows it: each message from another agent gets one reply in its thread. The
+// person's ask opens a thread with peer, and goes on in it when they ask again. It is the scripted model, given each turn
+// as it is read.
 type userBot3Talker struct {
 	*computetest.ScriptedModel
 	// the agent the person's ask is about, "" where the person only chats
@@ -48,7 +55,9 @@ type userBot3Talker struct {
 	stateLock sync.Mutex
 	planned   bool
 	sent      int
-	heard     []string
+	// the thread it opened with peer, "" before
+	opened string
+	heard  []string
 	// the sends the model still owes, each agent_send's arguments but its body, oldest first
 	owed []map[string]any
 	// what the tool call of each id must answer for the model to go on
@@ -104,12 +113,16 @@ func (self *userBot3Talker) script(fresh []string, last *sidecar.InferMessage) e
 	defer self.stateLock.Unlock()
 	self.heard = append(self.heard, fresh...)
 	for _, text := range fresh {
-		if strings.Contains(text, userBot3AskNext) {
-			// each prompt of the person's plans before its first write
+		if strings.Contains(text, userBot3Ask) || strings.Contains(text, userBot3AskNext) || strings.Contains(text, userBot3PersonNotice) {
+			// each word of the person's plans before its first write
 			self.planned = false
 		}
 		if self.peer != "" && strings.Contains(text, userBot3Ask) {
-			self.owed = append(self.owed, map[string]any{"to": self.peer})
+			if self.opened == "" {
+				self.owed = append(self.owed, map[string]any{"to": self.peer})
+			} else {
+				self.owed = append(self.owed, map[string]any{"thread": self.opened})
+			}
 		} else if header := userBot3InboxHeader.FindStringSubmatch(text); header != nil {
 			// a reply goes back to its message's sender, whichever member's agent that is
 			self.owed = append(self.owed, map[string]any{"thread": header[1]})
@@ -120,6 +133,9 @@ func (self *userBot3Talker) script(fresh []string, last *sidecar.InferMessage) e
 		// a call that failed ends the model's turn with an error, whatever came after it
 		if result := self.results[last.ToolCallId]; result == "" || !strings.Contains(last.Text(), result) {
 			return fmt.Errorf("the talker's call %s was answered %q, not %q", last.ToolCallId, last.Text(), result)
+		}
+		if in := userBot3SentIn.FindStringSubmatch(last.Text()); in != nil && self.peer != "" && self.opened == "" {
+			self.opened = in[1]
 		}
 		turn.Match.AfterToolCallId = last.ToolCallId
 	} else if 0 < len(fresh) {
@@ -205,6 +221,24 @@ func TestUserBot3TalkerAnswersEachMessageOnce(t *testing.T) {
 	if talker.sentCount() != 2 || talker.Remaining() != 0 {
 		t.Fatalf("the talker sent %d and left %d turns", talker.sentCount(), talker.Remaining())
 	}
+
+	// asked twice, it goes on in the thread it opened, and each word of its person's gets a plan
+	talker, history = newUserBot3Talker(t, "tester"), nil
+	hears(sidecar.InferRoleUser, "", userBot3Ask)
+	expect("talk-plan-1", "Agree the release date")
+	hears(sidecar.InferRoleTool, "talk-plan-1", "Work plan updated.")
+	expect("talk-1", `"to":"tester"`)
+	hears(sidecar.InferRoleTool, "talk-1", "Sent, message 1 of thread bb01, to tester.")
+	expect("", "Asked.")
+	hears(sidecar.InferRoleUser, "", userBot3PersonNotice+", from a device of theirs.\n"+userBot3Ask)
+	expect("talk-plan-2", "Agree the release date")
+	hears(sidecar.InferRoleTool, "talk-plan-2", "Work plan updated.")
+	expect("talk-2", `"thread":"bb01"`)
+	hears(sidecar.InferRoleTool, "talk-2", "Sent, message 2 of thread bb01, to tester.")
+	expect("", "Asked.")
+	if talker.sentCount() != 2 || talker.Remaining() != 0 {
+		t.Fatalf("the talker that asks sent %d and left %d turns", talker.sentCount(), talker.Remaining())
+	}
 }
 
 // One open agent on its own host, answering through talker.
@@ -270,6 +304,29 @@ func (self *userBot3Agent) awaitTurn(ctx context.Context, t testing.TB, what str
 	}
 }
 
+// Has the agent read the count messages that others wrote to it. None of them starts a turn of it (owner decision 1477;
+// DESIGN-COMPUTE 20.7): they wait until its person speaks to it. One that its run hears of only after that turn's last
+// request is read in the turn of their next word.
+func (self *userBot3Agent) reads(ctx context.Context, t testing.TB, what string, count int) {
+	t.Helper()
+	heard := len(self.talker.texts())
+	awaitPassiveVaultT3(t, ctx, what+", waiting for its reader", func(ctx context.Context) (bool, error) {
+		return len(self.waiting(ctx, t)) == count, nil
+	})
+	if now := self.talker.texts(); len(now) != heard || self.agent.Running() {
+		t.Fatalf("%s: a message of nobody's but an agent started the %s's turn: %q", what, self.card.Name, now[heard:])
+	}
+	awaitPassiveVaultT3(t, ctx, what, func(ctx context.Context) (bool, error) {
+		if err := self.agent.Prompt(ctx, userBot3AskNext, nil); err != nil {
+			return false, err
+		}
+		if err := self.agent.WaitForIdle(ctx); err != nil {
+			return false, err
+		}
+		return len(self.waiting(ctx, t)) == 0, nil
+	})
+}
+
 // The agent's messages no run of its took, and its status line, both as its own host reads them.
 func (self *userBot3Agent) waiting(ctx context.Context, t testing.TB) []*sidecar.AgentMessageRead {
 	t.Helper()
@@ -280,8 +337,9 @@ func (self *userBot3Agent) waiting(ctx context.Context, t testing.TB) []*sidecar
 	return untaken
 }
 
-// Dana asks one agent to agree with another. Each answer wakes the other in the same thread until the wake limit; the
-// message past it waits, the status says so, and Dana's next word hands it on.
+// Dana asks one agent to agree with another, and asks again. What it writes the other starts no turn there: it waits, past
+// the wake limit in the inbox, and the status says so. Dana's word to the other hands on all of it, and what that one
+// answers waits for the first in the same way, in the same thread.
 func TestE2eUserBot3Conversation(t *testing.T) {
 	run := newUserVariantRun(t, "BOT-3", "hosted")
 	requireUserSdkFixture(t)
@@ -323,21 +381,25 @@ func TestE2eUserBot3Conversation(t *testing.T) {
 		}
 
 		phoneAgents := phone.app.Agents()
-		// a chaos run loses evs's answer to the thread's first message or to the parser's last, the sixth. Each must still
-		// come once and in its place. Between them the reply overtakes the resend and joins the run its sender is still in,
-		// which wakes nobody
+		// a chaos run loses evs's answer to Dana's first message or to the parser's last, the sixth. Each must still come
+		// once and in its place
 		disturbed := run.Disturb(t, world, 0, 1, userLostPush(1+5*int(run.Seed%2), parser.card.InboxRepoId, tester.card.InboxRepoId))
-		asked := readUserBotAgentsJson[sidecar.DaemonAgentsSendReply](t, func() (string, error) {
-			return phoneAgents.Send(fmt.Sprintf(`{"to":"parser","body":%q}`, userBot3Ask))
-		})
-		// the parser hears Dana and then the tester twice; the tester hears the parser twice
-		for range userBot3TalkWakes {
-			parser.awaitTurn(ctx, t, "the parser's turn")
-			tester.awaitTurn(ctx, t, "the tester's turn")
+		// one message of the parser's more than the tester may be handed from one sender
+		const each = userBot3TalkWakes + 1
+		var asked *sidecar.DaemonAgentsSendReply
+		for index := range each {
+			// Dana's own message to the parser starts its turn, each one
+			sent := readUserBotAgentsJson[sidecar.DaemonAgentsSendReply](t, func() (string, error) {
+				return phoneAgents.Send(fmt.Sprintf(`{"to":"parser","body":%q}`, userBot3Ask))
+			})
+			if index == 0 {
+				asked = sent
+			}
+			parser.awaitTurn(ctx, t, "the parser's turn on Dana's message")
 		}
-		parser.awaitTurn(ctx, t, "the parser's last turn")
 		disturbed()
-		limited := func(agent *userBot3Agent, sent int) *sidecar.AgentMessageRead {
+		// the messages of the other agent that wait for the agent, the last of them past the limit, in the order of their thread
+		limited := func(agent *userBot3Agent, sent int) []*sidecar.AgentMessageRead {
 			t.Helper()
 			var waiting []*sidecar.AgentMessageRead
 			awaitPassiveVaultT3(t, ctx, "the wake limit in "+string(agent.card.Name)+"'s status", func(ctx context.Context) (bool, error) {
@@ -346,39 +408,48 @@ func TestE2eUserBot3Conversation(t *testing.T) {
 				if at < 0 {
 					return false, errors.New("the phone's feed lost the agent")
 				}
-				return list.Agents[at].Activity == userBot3LimitedActivity, nil
+				waiting = agent.waiting(ctx, t)
+				return list.Agents[at].Activity == userBot3LimitedActivity && len(waiting) == each, nil
 			})
-			waiting = agent.waiting(ctx, t)
-			if len(waiting) != 1 || agent.agent.Running() || agent.talker.sentCount() != sent {
-				t.Fatalf("past the wake limit the %s holds %d messages and sent %d, wanted 1 and %d", agent.card.Name, len(waiting), agent.talker.sentCount(), sent)
+			if agent.agent.Running() || agent.talker.sentCount() != sent {
+				t.Fatalf("with %d messages waiting the %s runs %t and sent %d, wanted none and %d", len(waiting), agent.card.Name,
+					agent.agent.Running(), agent.talker.sentCount(), sent)
 			}
-			return waiting[0]
+			slices.SortFunc(waiting, func(a, b *sidecar.AgentMessageRead) int { return int(a.Message.Seq) - int(b.Message.Seq) })
+			return waiting
 		}
-		held := limited(tester, userBot3TalkWakes)
-		if held.Message.Seq != 2*userBot3TalkWakes+1 || held.Trust.Class != sidecar.AgentMessageTrustMemberRun {
-			t.Fatalf("the message past the limit is %d in its thread, of trust %s", held.Message.Seq, held.Trust.Class)
+		waiting := limited(tester, 0)
+		held := waiting[each-1]
+		for index, message := range waiting {
+			if message.Message.Seq != uint64(index+1) || message.Message.Thread != held.Message.Thread || message.Trust.Class != sidecar.AgentMessageTrustMemberRun {
+				t.Fatalf("message %d that waits for the tester is %d in its thread, of trust %s", index+1, message.Message.Seq, message.Trust.Class)
+			}
 		}
-		// Dana's own word starts the tester's counts again, and hands on the one message that waited
-		if err := tester.agent.Prompt(ctx, userBot3AskNext, nil); err != nil {
-			t.Fatal(err)
+		if heard := tester.talker.texts(); len(heard) != 0 {
+			t.Fatalf("the parser's messages started the tester: %q", heard)
 		}
-		for tester.talker.sentCount() == userBot3TalkWakes {
-			tester.awaitTurn(ctx, t, "the tester's turn after Dana's")
+		// Dana's own word starts the tester's counts again, and hands on all that waited
+		tester.reads(ctx, t, "the tester's turn after Dana's word", each)
+		// what it answered waits for the parser, which her messages started once each and nothing else did
+		for index, message := range limited(parser, each) {
+			if message.Message.Seq != uint64(each+index+1) || message.Message.Thread != held.Message.Thread {
+				t.Fatalf("message %d that waits for the parser is %d in its thread", index+1, message.Message.Seq)
+			}
 		}
-		if waiting := limited(parser, userBot3TalkWakes+1); waiting.Message.Seq != 2*userBot3TalkWakes+2 {
-			t.Fatalf("the parser's waiting message is %d in its thread", waiting.Message.Seq)
+		if heard := parser.talker.texts(); strings.Count(strings.Join(heard, "\n"), userBot3Ask) != each {
+			t.Fatalf("the parser read Dana's %d messages as %q", each, heard)
 		}
 
 		thread := readUserBotAgentsJson[sidecar.AgentPersonInbox](t, func() (string, error) {
 			return phoneAgents.Inbox(fmt.Sprintf(`{"thread":%q}`, held.Message.Thread.String()))
 		})
-		if len(thread.Threads) != 1 || len(thread.Threads[0].Messages) != 2*userBot3TalkWakes+2 || thread.More != 0 {
+		if len(thread.Threads) != 1 || len(thread.Threads[0].Messages) != 2*each || thread.More != 0 {
 			t.Fatalf("Dana's phone does not show the agents' thread whole: %+v", thread)
 		}
 		messages := thread.Threads[0].Messages
 		seen := map[string]bool{}
 		for index, message := range messages {
-			from := []string{"parser", "tester"}[index%2]
+			from := []string{"parser", "tester"}[index/each]
 			if message.From != from || message.Seq != uint64(index+1) || !message.FromVerified || seen[message.Id] ||
 				message.Trust != string(sidecar.AgentMessageTrustMemberRun) {
 				t.Fatalf("message %d of the agents' thread: %+v", index+1, message)
@@ -390,19 +461,25 @@ func TestE2eUserBot3Conversation(t *testing.T) {
 		for _, edge := range [][2]string{{"parser", "tester"}, {"tester", "parser"}} {
 			if !slices.ContainsFunc(graph.Edges, func(drawn *sidecar.AgentsGraphEdge) bool {
 				return drawn.Kind == sidecar.AgentsGraphEdgeConversation && drawn.Thread == held.Message.Thread.String() && drawn.Trusted &&
-					drawn.From == edge[0] && drawn.To == edge[1] && drawn.Messages == len(messages)/2
+					drawn.From == edge[0] && drawn.To == edge[1] && drawn.Messages == each
 			}) {
 				t.Fatalf("the phone's graph does not draw the %s's half of the agents' thread: %s", edge[0], userBot4Json(t, graph.Edges))
 			}
 		}
-		// each message reached its reader's model once, between the untrusted-data markers
+		// each message reached its reader's model once, between the untrusted-data markers, and none the parser's yet
 		for _, agent := range []*userBot3Agent{parser, tester} {
 			if agent.agent.Run().Tainted() {
 				t.Fatalf("Dana's own agents tainted the %s", agent.card.Name)
 			}
 			heard := strings.Join(agent.talker.texts(), "\n")
-			for index, message := range messages {
-				if message.From == string(agent.card.Name) || index == len(messages)-1 {
+			for _, message := range messages {
+				if message.From == string(agent.card.Name) {
+					continue
+				}
+				if agent == parser {
+					if strings.Contains(heard, message.Body) {
+						t.Fatalf("the parser's model read %q, which waits for Dana's next word", message.Body)
+					}
 					continue
 				}
 				if strings.Count(heard, message.Body) != 1 || !strings.Contains(heard, sidecar.HarnessUntrustedBegin+" (from "+message.From+")") {
