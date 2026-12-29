@@ -27,6 +27,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/api/handlers"
 	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
@@ -332,8 +333,9 @@ func (self *tierDesk) lastPaidSubscription() string {
 	return body.Data.Object.Parent.SubscriptionDetails.Subscription
 }
 
-// The six plans every surface answers, in the plan sheet's order (§48.4).
+// The six plans every surface answers, in the plan sheet's order (§48.4), with the storage that pro.yml gives them.
 func tierStoresSheet() []*sidecar.ComputePlan {
+	config := model.Pro()
 	sheet := []*sidecar.ComputePlan{
 		{Plan: "community", Name: "Community"},
 		{Plan: "network_pro", Name: "Pro", MonthNanoUsd: 5 * computeLedgerCredit, YearNanoUsd: 40 * computeLedgerCredit},
@@ -342,9 +344,14 @@ func tierStoresSheet() []*sidecar.ComputePlan {
 		sheet = append(sheet, &sidecar.ComputePlan{
 			Plan: plan.tier, Name: plan.name, MonthNanoUsd: plan.cents * computeLedgerCredit / 100, Tier: plan.tier,
 			ComputeCredits: plan.credits, GrantNanoUsd: plan.grantNanoUsd, AppStoreProductId: plan.productId, PlayProductId: plan.productId,
+			StorageByteCount: config.ProStorageByteCount(),
 		})
 	}
-	return append(sheet, &sidecar.ComputePlan{Plan: "team", Name: "Team", MonthNanoUsd: 10 * computeLedgerCredit, YearNanoUsd: 80 * computeLedgerCredit})
+	return append(sheet, &sidecar.ComputePlan{
+		Plan: "team", Name: "Team", MonthNanoUsd: 10 * computeLedgerCredit, YearNanoUsd: 80 * computeLedgerCredit,
+		IncludedSeats: 3, SeatMonthNanoUsd: 10 * computeLedgerCredit, SeatYearNanoUsd: 80 * computeLedgerCredit,
+		StorageByteCount: config.TeamSeatStorageByteCount(),
+	})
 }
 
 // Holds the plans to the sheet the stores sell by.
@@ -376,6 +383,7 @@ func TestE2eUserTier7(t *testing.T) {
 		}
 		defer stores.install(sold...)()
 		world.publishCatalog(ctx, 1)
+		defer tierInstallPlanPrices()()
 
 		// Sam's iPhone is in Germany, Ivo's phone in Japan and Dana pays on the web.
 		open := func(name string, configure func(string, *sidecar.SidecarSettings)) *WorldNetwork {

@@ -88,24 +88,28 @@ func (self *tierDesk) ageProRows(ctx context.Context, networkId server.Id, age t
 
 // What a network's owner sees of Pro at one moment.
 type tierProView struct {
-	tier    model.NetworkTier
-	limits  map[string]int64
-	markets []string
+	tier   model.NetworkTier
+	limits map[string]int64
+	// By which rule the store is where it is, where the plan alone does not say so.
+	storageRule string
+	markets     []string
 	// The data of the Pro grants the balance holds, and when each ends.
 	proByteCount model.ByteCount
 }
 
-// Whether the view's caps are caps, but for where the network stores: a compute
-// plan's store is hosted on its credits with no quota, and Pro's and
-// Community's are on their own devices (§48.11).
+// Whether the view's caps are caps, and by which rule the network stores: a
+// compute plan's store is hosted on its credits (§48.11). Our servers hold
+// these networks' logs, so without such a plan their storage stays where it is
+// until their person moves it home (owner decision 1188). Neither has a quota.
 func (self *tierProView) keeps(caps map[string]int64, hosted bool) bool {
 	const storage = "storage"
 	want := maps.Clone(caps)
-	want[storage] = 0
+	want[storage] = -1
+	rule := sidecar.QuotaStorageRuleStays
 	if hosted {
-		want[storage] = -1
+		rule = ""
 	}
-	return maps.Equal(self.limits, want)
+	return maps.Equal(self.limits, want) && self.storageRule == rule
 }
 
 // Shows network as its owner's device and app read it at instant.
@@ -121,7 +125,7 @@ func (self *tierDesk) viewPro(ctx context.Context, device *sidecart3.T3Device, n
 	if err != nil || status != http.StatusOK || json.Unmarshal(body, limits) != nil || limits.Tier != string(view.tier) {
 		t.Fatalf("the device's limits at %s: HTTP %d, tier %q beside %q, %v", instant, status, limits.Tier, view.tier, err)
 	}
-	view.limits = limits.Limits
+	view.limits, view.storageRule = limits.Limits, limits.StorageRule
 	status, body, err = self.t3.Api().Call(ctx, http.MethodGet, "/subscription/balance", bearer, nil)
 	balance := &controller.SubscriptionBalanceResult{}
 	if err != nil || status != http.StatusOK || json.Unmarshal(body, balance) != nil {
@@ -291,7 +295,7 @@ func TestE2eUserTier8(t *testing.T) {
 			t.Fatalf("before any plan Sam has %+v and Dana %+v", community, caps)
 		}
 		if !caps.keeps(caps.limits, false) || !community.keeps(community.limits, false) || maps.Equal(community.limits, caps.limits) {
-			t.Fatalf("before any plan Pro's caps are %v and Community's %v", caps.limits, community.limits)
+			t.Fatalf("before any plan Pro's caps are %v, storage %q, and Community's %v, storage %q", caps.limits, caps.storageRule, community.limits, community.storageRule)
 		}
 		for _, network := range []*WorldNetwork{dana, sam, mia} {
 			if lots := world.lots(ctx, network.Owner(), began); len(lots) != 0 {

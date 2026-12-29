@@ -157,9 +157,6 @@ type userVariantNative struct {
 
 // Dana's network on one variant: hosted, or with its store on a device of hers.
 type userVariantWorld struct {
-	// when devices were let in at the NAS (paceApprovals)
-	approvedAt []time.Time
-
 	World    *World
 	Space    *sdk.NetworkSpace
 	Settings *userVariantSettings
@@ -374,8 +371,9 @@ func (self *userVariantWorld) AddNative(ctx context.Context, t testing.TB, name 
 
 // Joins native to the NAS's store as a person does it, a terminal open on each device: `ur storage join` on one names
 // what to run on the other, both show one number, and each gets its yes. A join that kept the person waiting longer than
-// userVariantJoinPatience says how long each step took, with what both daemons logged.
-func (self *userVariantWorld) JoinNative(ctx context.Context, t testing.TB, native *userVariantNative) {
+// userVariantJoinPatience says how long each step took, with what both daemons logged. It answers what the join showed:
+// what native keeps of its own comes along by the same yes (DESIGN 11.13.1, owner decision 1593).
+func (self *userVariantWorld) JoinNative(ctx context.Context, t testing.TB, native *userVariantNative) string {
 	t.Helper()
 	started, steps := time.Now(), []string{}
 	last := started
@@ -412,6 +410,7 @@ func (self *userVariantWorld) JoinNative(ctx context.Context, t testing.TB, nati
 	}
 	native.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 	step("the storage")
+	return screen + words
 }
 
 // How long a join may take before it says where its time went. No bound of a case's.
@@ -423,24 +422,8 @@ var userVariantApproveLine = regexp.MustCompile(`ur approve device ([0-9a-f-]{36
 // `ur approve device` on the NAS up to its question, with the number it shows.
 func (self *userVariantWorld) previewAdmission(ctx context.Context, t testing.TB, sidecarId string) (*userVariantTerminal, string) {
 	t.Helper()
-	self.paceApprovals(ctx, t)
 	approving := self.Nas.Terminal(ctx, t, "approve", "device", sidecarId)
 	return approving, userVariantNumber(t, approving.Await("[y/N] "))
-}
-
-// Waits until the NAS takes one more yes: a computer asks for its unlock only so often within a minute
-// (sidecar.PersonUnlockSettings), and says to wait after that. One is left for what else the case asks there.
-func (self *userVariantWorld) paceApprovals(ctx context.Context, t testing.TB) {
-	t.Helper()
-	settings := sidecar.DefaultPersonUnlockSettings()
-	if most := settings.PromptMaxCount - 1; most <= len(self.approvedAt) {
-		select {
-		case <-time.After(time.Until(self.approvedAt[len(self.approvedAt)-most].Add(settings.PromptWindow))):
-		case <-ctx.Done():
-			t.Fatalf("wait to let one more device in: %v", ctx.Err())
-		}
-	}
-	self.approvedAt = append(self.approvedAt, time.Now())
 }
 
 // One group of a safety number, which stands by itself: a page's address on the same screen can have a port of five

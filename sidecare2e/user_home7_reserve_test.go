@@ -182,8 +182,8 @@ func TestE2eUserHome7ReserveFails(t *testing.T) {
 		expected := photos.caseNetwork(append(notes.caseFiles("phone", notesFiles), photos.caseFiles("phone", photosFiles)...),
 			"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone",
 			"repo_create by phone", "repo_grant by phone",
-			// the log says that the storage comes from the NAS, and once all of it has arrived that nothing does any more
-			"indexer_set by nas", "indexer_set by nas")
+			// the log says that the storage comes from the NAS. That nothing does any more it says once the copy there is deleted
+			"indexer_set by nas")
 		expected.community, expected.reached = false, true
 		requireVaultAdmins(t, expected.client, nas)
 		closing.expect(expected)
@@ -303,8 +303,8 @@ func TestE2eUserHome7TeamMovesUp(t *testing.T) {
 		privacy.Check(ctx, t)
 		expected := notes.caseNetwork(notes.caseFiles("phone", files), "indexer_set by nas", "sidecar_admit by nas",
 			"sidecar_admit by nas", "repo_create by phone", "repo_grant by phone",
-			// the log says that the storage comes from the NAS, and once all of it has arrived that nothing does any more
-			"indexer_set by nas", "indexer_set by nas")
+			// the log says that the storage comes from the NAS. That nothing does any more it says once the copy there is deleted
+			"indexer_set by nas")
 		expected.community, expected.reached = false, true
 		requireVaultAdmins(t, expected.client, nas)
 		closing.expect(expected)

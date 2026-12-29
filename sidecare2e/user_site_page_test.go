@@ -6,8 +6,8 @@
 // Nginx rules. A test does what the person does and reads what the page shows:
 //
 //	page := newSitePage(ctx, t, world, DefaultSitePageSettings())
-//	page.Open(ctx, "tab")
 //	page.SignIn(ctx, address, password)
+//	page.Open(ctx, "tab")
 //	page.Enroll(ctx, "tab")
 //	page.ApproveOn(ctx, "tab", world.Laptop)
 //
@@ -535,6 +535,7 @@ func (self *sitePage) ask(ctx context.Context, request map[string]any) (json.Raw
 		defer self.stateLock.Unlock()
 		self.asked += 1
 		request["id"] = self.asked
+		request["sign_in"] = self.Session
 		self.waiting[self.asked] = answer
 	}()
 	text, err := json.Marshal(request)
@@ -569,7 +570,8 @@ func (self *sitePage) mustAsk(ctx context.Context, t testing.TB, what string, re
 	return reply
 }
 
-// Opens ur.io/app in a tab, whose page frames the key origin for the signed-in network.
+// Opens ur.io/app in a tab, whose page frames the key origin. The key origin asks api whose the page's sign-in is and opens
+// that person's sidecar, so she signs in first.
 func (self *sitePage) Open(ctx context.Context, t testing.TB, tab string) *sitePageHello {
 	t.Helper()
 	opened := struct {
@@ -582,8 +584,8 @@ func (self *sitePage) Open(ctx context.Context, t testing.TB, tab string) *siteP
 	if err := json.Unmarshal(reply, &opened); err != nil || !opened.Ok || opened.Hello == nil {
 		t.Fatalf("%s did not open: %s (%v)\n%s", tab, reply, err, self.diagnosis())
 	}
-	if opened.Frame != sitePageKeyOrigin+"/v1/" {
-		t.Fatalf("%s frames %q", tab, opened.Frame)
+	if opened.Frame != sitePageKeyOrigin+"/v1/" || opened.Hello.NetworkId != self.world.NetworkId().String() {
+		t.Fatalf("%s frames %q for the network %s", tab, opened.Frame, opened.Hello.NetworkId)
 	}
 	return opened.Hello
 }
@@ -931,10 +933,10 @@ func TestE2eSitePageBecomesADevice(t *testing.T) {
 		ctx, cancel := world.World.StepContext(t.Context(), 4*time.Minute)
 		defer cancel()
 		page := newSitePage(ctx, t, world, pageSettings)
+		page.SignIn(ctx, t, world.mailbox.address, world.mailbox.password)
 		if hello := page.Open(ctx, t, "first"); hello.State != "locked" && hello.State != "unenrolled" {
 			t.Errorf("a new browser opens %+v", hello)
 		}
-		page.SignIn(ctx, t, world.mailbox.address, world.mailbox.password)
 		page.Enroll(ctx, t, "first")
 		admitted := page.ApproveOn(ctx, t, "first", world.Laptop)
 		if hello := page.Open(ctx, t, "second"); hello.State != "relay" {

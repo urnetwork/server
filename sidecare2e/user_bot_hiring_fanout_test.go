@@ -48,8 +48,8 @@ func TestE2eUserBot2HostedFanout(t *testing.T) {
 			settings.Harness.RetryCount = 1
 			// a run on a desktop has 200 at work (DESIGN-COMPUTE §53.7, Q-MANY-8), more than there are children here, so
 			// Dana's takes the 32 of every other device, and those past them wait their turn
-			settings.Harness.AgentDesktopConcurrentCount = 0
 			limit = settings.Harness.AgentConcurrentCount
+			settings.Harness.AgentDesktopConcurrentCount = limit
 		})
 		if err != nil {
 			t.Fatal(err)

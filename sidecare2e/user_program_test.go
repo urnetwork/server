@@ -1092,16 +1092,16 @@ func TestE2eUserProg2(t *testing.T) {
 		defer stop()
 		digest.Agents[0].Spec.Instructions = prog2EditedTask
 		sam.put(ctx, t, digest, &version)
-		held := func(when string) {
+		held := func(when string, outcome string, reason string) {
 			t.Helper()
-			if row := sam.schedule(t, digest); row.State != "paused" || !row.Paused || row.WaitsOn != "approval" || row.LastOutcome != sidecar.ProgramScheduleSkippedLate {
+			if row := sam.schedule(t, digest); row.State != "paused" || !row.Paused || row.WaitsOn != "approval" || row.LastOutcome != outcome || row.LastReason != reason {
 				t.Fatalf("%s the changed digest's schedule is %+v", when, row)
 			}
 			if made := len(sam.engine.Calls()); made != calls {
 				t.Fatalf("%s the changed digest made %d model calls", when, made-calls)
 			}
 		}
-		held("before its morning")
+		held("before its morning", sidecar.ProgramScheduleSkippedLate, "")
 		select {
 		case <-refused:
 		default:
@@ -1112,7 +1112,8 @@ func TestE2eUserProg2(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatalf("the runner never refused the changed digest: %v; %s", ctx.Err(), sam.standing())
 		}
-		held("on its morning")
+		// that morning is the schedule's last now, held for his approval
+		held("on its morning", sidecar.ProgramScheduleStopped, sidecar.ProgramScheduleReasonApproval)
 		if listed = sam.ur(ctx, t, travel, "program", "ls", "--scheduled"); !strings.Contains(listed, "paused: approval") {
 			t.Fatalf("ur program ls does not say what the changed digest waits for:\n%s", listed)
 		}

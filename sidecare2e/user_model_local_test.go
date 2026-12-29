@@ -493,7 +493,7 @@ func (self userModelHarnessListener) OnEvent(line string) { self(line) }
 // Checks the tool result and answer through the app listener, including settlement.
 func awaitUserModelTurn(ctx context.Context, t testing.TB, events <-chan string, text string, host *userLocalModelHost, tool bool) {
 	t.Helper()
-	answer, read := false, false
+	answer, read, said := false, false, ""
 	for {
 		select {
 		case line := <-events:
@@ -502,6 +502,9 @@ func awaitUserModelTurn(ctx context.Context, t testing.TB, events <-chan string,
 				ToolName string                   `json:"toolName"`
 				IsError  bool                     `json:"isError"`
 				Aborted  bool                     `json:"aborted"`
+				Message  struct {
+					ErrorMessage string `json:"errorMessage"`
+				} `json:"message"`
 			}
 			if err := json.Unmarshal([]byte(line), &event); err != nil {
 				t.Fatal(err)
@@ -516,9 +519,13 @@ func awaitUserModelTurn(ctx context.Context, t testing.TB, events <-chan string,
 				read = true
 			case sidecar.HarnessEventMessageEnd:
 				answer = answer || strings.Contains(line, text)
+				if event.Message.ErrorMessage != "" {
+					said = event.Message.ErrorMessage
+				}
 			case sidecar.HarnessEventAgentSettled:
 				if event.Aborted || !answer || read != tool {
-					t.Fatalf("the local turn settled without its answer or tool result: answer=%t read=%t aborted=%t", answer, read, event.Aborted)
+					t.Fatalf("the local turn settled without its answer or tool result: answer=%t read=%t aborted=%t, its error %q",
+						answer, read, event.Aborted, said)
 				}
 				return
 			}

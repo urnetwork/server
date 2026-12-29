@@ -99,12 +99,22 @@ func awaitUserPlanGone(t testing.TB, ctx context.Context, device *userPlanDevice
 }
 
 // The person's devices learn that they were removed, by the hint that each one's connection hands on. A login is in its
-// device's own state alone (DESIGN-COMPUTE 30.6), so no store refuses it to one that has not heard.
+// device's own state alone (DESIGN-COMPUTE 30.6), so no store refuses it to one that has not heard. The team's directory
+// ends a removed member's clients before the admin's device signs the removal, so a device can be refused before there is
+// anything signed to read: it says that it is out, and never that a removal it did not read says so (DESIGN 5.6,
+// D-CORE-29).
 func (self *userPlanPerson) hearRemoval(t testing.TB, ctx context.Context) {
 	t.Helper()
 	for _, device := range self.devices {
-		if verified, err := device.Sidecar().VerifyRevocationClaim(ctx); err != nil || !verified {
-			t.Fatalf("%s did not verify its own removal: %v", device.Name, err)
+		core := device.Sidecar()
+		verified, err := core.VerifyRevocationClaim(ctx)
+		if err != nil {
+			t.Fatalf("%s did not judge its own removal: %v", device.Name, err)
+		}
+		status := core.Status()
+		if isOut := !verified && status.State == sidecar.SidecarStateUnenrolled && status.Reason == sidecar.SidecarReasonRefused; !isOut &&
+			(!verified || status.State != sidecar.SidecarStateRevoked) {
+			t.Fatalf("%s stands at %s (%s) after its removal, verified: %t", device.Name, status.State, status.Reason, verified)
 		}
 	}
 }

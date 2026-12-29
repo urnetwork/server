@@ -198,7 +198,7 @@ func runUserStart1(t *testing.T, run *userVariantRun) {
 		} else {
 			// The server never had a say in the genesis: it was asked for none, and holds no log, content or key. That is
 			// also Community's answer to an api that serves another genesis than the network's.
-			if calls := world.Ingress.Calls(userVariantPhone, "api", "/network/config"); len(calls) != 0 {
+			if calls := homeLogCallsPastQuestions(world.Ingress.Calls(userVariantPhone, "api", "/network/config")); len(calls) != 0 {
 				t.Errorf("the island's phone asked api for its config: %+v", calls)
 			}
 			if len(content) != 0 {

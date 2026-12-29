@@ -5,9 +5,11 @@ package sidecare2e
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 )
 
@@ -29,6 +31,22 @@ func awaitUserVaultReady(ctx context.Context, t testing.TB, device *sidecar.Side
 		err := record.VaultReady()
 		return err == nil, err
 	})
+}
+
+// Begins the chat that args asks for in view, and answers its agent's id. One begun while the vault that keeps it is still
+// being made, or while what the device wrote before then still waits to be sealed, is refused, saying so: the person tries
+// again in a moment.
+func beginUserChat(ctx context.Context, t testing.TB, view *sdk.SidecarHarness, args string) (string, error) {
+	t.Helper()
+	agentId, err := view.NewAgent(args)
+	if err == nil || !strings.Contains(err.Error(), sidecar.ErrSessionJournalSpooled.Error()) {
+		return agentId, err
+	}
+	userRecoveryWait(ctx, t, "a chat to begin once the person's storage is set up", func() (bool, error) {
+		agentId, err = view.NewAgent(args)
+		return err == nil || !strings.Contains(err.Error(), sidecar.ErrSessionJournalSpooled.Error()), err
+	})
+	return agentId, err
 }
 
 // The same wait for a phase whose own delays need longer.

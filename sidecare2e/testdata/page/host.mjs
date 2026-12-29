@@ -50,6 +50,9 @@ const {Typing} = await import(pathToFileURL(join(settings.files, "fileText.js"))
 const {applySnapshot} = await import(pathToFileURL(join(settings.files, "snapshot.js")));
 const connect = Object.values(stagedConfig.urls);
 
+// The page's own stored sign-in, its network token, which each tab of ur.io reads. It comes with every request, "" for nobody.
+let signedIn = "";
+
 // The profile: the key origin's databases by name, each {version, stores: name -> key -> value}, its locks, and whether
 // the person's setting refuses the key origin its storage.
 const databases = new Map();
@@ -523,7 +526,7 @@ class Tab {
       createElement: (kind) => Object.assign(new PageElement(kind), {contentWindow: kind === "iframe" ? contentWindow : undefined, remove: () => this.unmount()}),
       body,
     };
-    this.client = new MemberSidecarClient({window: this.window, document: this.window.document, keyOrigin: settings.key_origin, networkId});
+    this.client = new MemberSidecarClient({window: this.window, document: this.window.document, keyOrigin: settings.key_origin, signIn: () => signedIn, networkId});
     this.client.watchHarness((event) => tell({event: {tab: name, value: event}}));
   }
 
@@ -560,6 +563,7 @@ class Tab {
 
 const tabs = new Map();
 async function answer(input) {
+  if (input.sign_in !== undefined) signedIn = input.sign_in;
   if (input.open) {
     const tab = new Tab(input.tab, input.open);
     tabs.set(input.tab, tab);

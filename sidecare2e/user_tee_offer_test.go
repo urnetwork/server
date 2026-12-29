@@ -722,6 +722,8 @@ func TestE2eUserTee6CloudRegions(t *testing.T) {
 			return nil
 		}
 
+		// the machine's own disks, which each region sells for the same
+		const disks = (sidecar.CloudAwsBootDiskGiB + sidecar.CloudEnclaveScratchGiB) * 100_000
 		// the cheaper region at each distance from her, and the one the wizard preselects, empty for none
 		for _, step := range []struct {
 			cheaper   time.Duration
@@ -743,7 +745,7 @@ func TestE2eUserTee6CloudRegions(t *testing.T) {
 				region string
 				hour   uint64
 				trip   time.Duration
-			}{{region: cheaper, hour: 23_000_000, trip: step.cheaper}, {region: dearer, hour: 25_200_000, trip: step.dearer}} {
+			}{{region: cheaper, hour: 23_000_000 + disks, trip: step.cheaper}, {region: dearer, hour: 25_200_000 + disks, trip: step.dearer}} {
 				offer := offers[index]
 				if offer.Region != want.region || offer.HourNanoUsd != want.hour || offer.Preferred != (want.region == step.preselect) ||
 					time.Duration(offer.RoundTripMicros)*time.Microsecond < want.trip || want.trip+time.Microsecond <= time.Duration(offer.RoundTripMicros)*time.Microsecond ||
@@ -882,11 +884,12 @@ func TestE2eUserTee6OwnCloudRow(t *testing.T) {
 		own.connect(ctx, sidecar.CloudAws, clouds.aws.Account(), userEnc5AwsRegion)
 		world.cutAt(ctx, 0, 1, dana)
 
-		// the release's dated price: the machine, AWS's tenth for SEV-SNP, and ten GiB of disk
+		// the release's dated price: the machine, AWS's tenth for SEV-SNP, ten GiB of disk beside the machine's own, and its address
 		own.requireRow(ctx, "cpu-2", sidecar.CloudEnclaveOffer{
 			Cloud: sidecar.CloudAws, Region: userEnc5AwsRegion, Shape: "cpu-2", Label: sidecar.ComputeLabelAp, Holder: "AWS",
-			Disclosure:  "AWS, and whoever holds this AWS account, could change what it boots without your devices seeing",
-			HourNanoUsd: userEnc5AwsSmallNanoUsd + userEnc5AwsSmallNanoUsd/10 + 10*userEnc5AwsDiskNanoUsd,
+			Disclosure: "AWS, and whoever holds this AWS account, could change what it boots without your devices seeing",
+			HourNanoUsd: userEnc5AwsSmallNanoUsd + userEnc5AwsSmallNanoUsd/10 +
+				(10+sidecar.CloudAwsBootDiskGiB+sidecar.CloudEnclaveScratchGiB)*userEnc5AwsDiskNanoUsd + userEnc5AwsAddressNanoUsd,
 		})
 
 		// a policy that no longer admits AWS's enclaves takes the row away

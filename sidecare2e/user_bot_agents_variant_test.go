@@ -275,7 +275,8 @@ func runUserBot3Variant(t *testing.T, run *userVariantRun) {
 			return phoneAgents.Inbox(fmt.Sprintf(`{"thread":%q}`, broadcast.Thread))
 		})
 		showUserBotOutput(closing, "phone", "the broadcast", userBot4Json(t, told), notice)
-		parser.awaitTurn(ctx, t, "the parser's turn on the broadcast")
+		// a line to all puts no agent to work (owner decision 1477): the parser reads it once Dana speaks to it
+		parser.reads(ctx, t, "the parser's turn after the broadcast", 1)
 		journey.checkpoint(ctx, t, userBot3OfflineBroadcast, broadcast.Thread)
 		laptop.Start(ctx, t)
 		awaitUserBot3LaptopAgents(ctx, t, laptop, reviewer.Name)

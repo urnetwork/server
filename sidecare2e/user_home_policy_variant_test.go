@@ -467,6 +467,10 @@ func requireUserHome10Cut(t testing.TB, what string, stream userHomeStream) {
 	}
 }
 
+// What `ur devices revoke` says where the device it removed goes on at api, which takes no removal of another device from
+// a computer that came by an auth key (DESIGN 7.10, owner decision 1592).
+const userRevokedStaysSignedIn = "it is still signed in to URnetwork, which this computer may not end: remove it in a URnetwork app or at ur.io too"
+
 // Sam removes the phone from his devices with his own sign-in, as ur.io and the apps' list of devices do.
 func removeUserHome10SignIn(ctx context.Context, t testing.TB, world *userVariantWorld, phone *userSdkPhone) {
 	t.Helper()
@@ -603,7 +607,7 @@ func runUserHome10Island(t *testing.T, run *userVariantRun) {
 		if !strings.Contains(words, "device "+tabletId.String()+" revoked at entry ") {
 			t.Errorf("ur devices revoke does not say the tablet is gone: %q", words)
 		}
-		if !strings.Contains(words, "it is still signed in to URnetwork, which this computer may not end: remove it in a URnetwork app or at ur.io too") {
+		if !strings.Contains(words, userRevokedStaysSignedIn) {
 			t.Errorf("ur devices revoke does not say that the tablet's sign-in goes on: %q", words)
 		}
 		requireUserHome10Cut(t, "the removed tablet's stream to the laptop", tabletWorkshop)

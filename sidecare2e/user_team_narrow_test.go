@@ -1280,7 +1280,9 @@ func (self *userTeam4Narrow) checkLeftSignature(ctx context.Context, t testing.T
 	userRecoveryWait(ctx, t, "Ana's proposal on Ben's laptop", func() (bool, error) {
 		return strings.Contains(self.benLaptop.Terminal(ctx, t, "approve").Finish(), proposalId), nil
 	})
+	// ur names whom the change is about by the team's member list, which Ben lets it read
 	approving := self.benLaptop.Terminal(ctx, t, "approve", proposalId)
+	self.letReadMembers(ctx, t, approving)
 	words := approving.Await("[y/N] ")
 	// or api's answer to Ben's signature is lost: his terminal says so, and Fay is no admin all the same
 	done, lost := "proposal "+proposalId+": approved at entry ", func() {}

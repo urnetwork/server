@@ -936,8 +936,8 @@ func (self *rec5World) erasePersonal(ctx context.Context, t testing.TB, fix *rec
 	}
 
 	erase("vault", self.VaultId, vaulted)
-	// a consented device that did not make the vault becomes its admin with its person's first erasure there
-	self.statements = append(self.statements, [2]string{"repo_admin", "by laptop"})
+	// a consented device that did not make the vault is an admin of it, which its person's erasure there took
+	requireVaultAdmins(t, self.Owner.Follower().Client(), self.Laptop.userVariantNative)
 	self.erased = map[sidecar.Id]bool{}
 	for _, entry := range vaulted {
 		self.erased[entry.EntryId] = true

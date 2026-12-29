@@ -337,39 +337,35 @@ func TestE2eUserRec3HostedInterruptions(t *testing.T) {
 			t.Fatal(err)
 		}
 		released = true
-		var applied *userRestoreReply
+		// Nobody can read Dana's model rule while her store is away, so the restore runs and its session hears only that:
+		// what it did is for later, by the same preview (DESIGN 16.7, DESIGN-COMPUTE 47.6).
+		const ranAway = "the restore ran, and what it did is not returned"
 		select {
 		case result := <-appliedReplies:
-			if result.err != nil {
-				t.Fatalf("apply the held preview with both hosted data services stopped: %v", result.err)
+			if result.reply != nil || result.err == nil || !strings.Contains(result.err.Error(), ranAway) {
+				t.Fatalf("apply the held preview with both hosted data services stopped: %+v, %v", result.reply, result.err)
 			}
-			applied = result.reply
 		case <-applyCtx.Done():
 			t.Fatalf("the local restore did not complete offline: %v", applyCtx.Err())
 		}
 		restoredPaths := slices.DeleteFunc(slices.Clone(directPaths), func(path string) bool {
 			return path == rec3SharedPath || path == rec3MovedPath
 		})
-		if applied == nil || applied.Status != "applied" || applied.PreviewId != preview.PreviewId ||
-			!slices.Equal(applied.Restored, restoredPaths) || len(applied.Conflicts) != 2 {
-			t.Fatal("offline apply did not restore the ten attributable paths and report both concurrent changes")
-		}
-		for index, want := range []struct {
+		conflictReasons := []struct {
 			path   string
 			reason string
 		}{
 			{path: rec3SharedPath, reason: mcp.RestoreConflictChanged},
 			{path: rec3MovedPath, reason: mcp.RestoreConflictDeleted},
-		} {
-			conflict := applied.Conflicts[index]
-			if conflict.Path != want.path || conflict.Reason != want.reason || len(conflict.Copies) != 1 {
-				t.Fatalf("the conflict for %s did not report %q and an original copy", want.path, want.reason)
+		}
+		savedCopies := map[string]string{}
+		for _, want := range conflictReasons {
+			copies, err := filepath.Glob(filepath.Join(repo, want.path+".ur-restored-*"))
+			if err != nil || len(copies) != 1 {
+				t.Fatalf("the original of %s was saved beside the changed path %d times: %v", want.path, len(copies), err)
 			}
-			copyPath := conflict.Copies[0]
-			if filepath.Base(copyPath) != copyPath || !strings.HasPrefix(copyPath, want.path+".ur-restored-") {
-				t.Fatalf("the original copy of %s was not saved beside the changed path", want.path)
-			}
-			userRestoreCheckFile(t, repo, copyPath, headContents[want.path])
+			savedCopies[want.path] = filepath.Base(copies[0])
+			userRestoreCheckFile(t, repo, savedCopies[want.path], headContents[want.path])
 		}
 		userRestoreCheckFile(t, repo, rec3SharedPath, humanEdit)
 		userRestoreCheckFile(t, repo, rec3MovedTo, editedContents[rec3MovedPath])
@@ -385,16 +381,8 @@ func TestE2eUserRec3HostedInterruptions(t *testing.T) {
 		checkUserRec3ShellFiles(t, repo, false)
 		const laterWorking = "Dana edits the working file after restoration.\n"
 		userRestoreWriteFile(t, repo, rec3WorkingPath, laterWorking)
-		replay, err := run.call(ctx, apply)
-		if err != nil || replay == nil || replay.Status != "applied" || replay.PreviewId != preview.PreviewId ||
-			!slices.Equal(replay.Restored, restoredPaths) || len(replay.Conflicts) != len(applied.Conflicts) {
-			t.Fatalf("retry the same saved apply offline: %v", err)
-		}
-		for index, conflict := range replay.Conflicts {
-			original := applied.Conflicts[index]
-			if conflict.Path != original.Path || conflict.Reason != original.Reason || !slices.Equal(conflict.Copies, original.Copies) {
-				t.Fatal("the replay changed a saved conflict outcome")
-			}
+		if replay, err := run.call(ctx, apply); replay != nil || err == nil || !strings.Contains(err.Error(), ranAway) {
+			t.Fatalf("retry the same saved apply offline: %+v, %v", replay, err)
 		}
 		userRestoreCheckFile(t, repo, rec3WorkingPath, laterWorking)
 		for _, name := range []string{WorldBlockEvs, WorldBlockGkm} {
@@ -410,6 +398,28 @@ func TestE2eUserRec3HostedInterruptions(t *testing.T) {
 		if evs.RunCount() != evsRuns+1 || gkm.RunCount() != gkmRuns+1 {
 			t.Fatal("both storage services must return on the same stores after the cut")
 		}
+		// the same preview answers what it did once the rule can be read, and moves nothing again
+		var applied *userRestoreReply
+		awaitPassiveVaultT3(t, ctx, "the restore's own answer after the cut", func(ctx context.Context) (bool, error) {
+			reply, err := run.call(ctx, apply)
+			if err != nil && strings.Contains(err.Error(), "model_refused: ") {
+				return false, nil
+			}
+			applied = reply
+			return err == nil, err
+		})
+		if applied == nil || applied.Status != "applied" || applied.PreviewId != preview.PreviewId ||
+			!slices.Equal(applied.Restored, restoredPaths) || len(applied.Conflicts) != len(conflictReasons) {
+			t.Fatalf("the offline apply did not restore the ten attributable paths and report both concurrent changes: %+v", applied)
+		}
+		for index, want := range conflictReasons {
+			conflict := applied.Conflicts[index]
+			if conflict.Path != want.path || conflict.Reason != want.reason || !slices.Equal(conflict.Copies, []string{savedCopies[want.path]}) {
+				t.Fatalf("the conflict for %s reports %q and the copies %q, not %q and %q", want.path, conflict.Reason, conflict.Copies,
+					want.reason, savedCopies[want.path])
+			}
+		}
+		userRestoreCheckFile(t, repo, rec3WorkingPath, laterWorking)
 		if err := writer.Flush(ctx); err != nil {
 			t.Fatalf("upload the one signed restore recorded during the cut: %v", err)
 		}

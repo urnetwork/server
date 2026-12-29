@@ -164,6 +164,7 @@ func TestE2eUserStart4(t *testing.T) {
 			removed = words
 		}
 		closing.Screens().Says("laptop", "removal", world.identity.SidecarId.String()+" as compromise, from entry ")
+		world.endSignIn(ctx, t, removed)
 		world.awaitRefused(ctx, t, time.Now().Add(userStart4CloseTimeout))
 
 		// 2. The phone comes back, and the tablet, which was in the same place, goes on
@@ -366,6 +367,7 @@ func TestE2eUserStart4ClosesWhatThePhoneHadOpen(t *testing.T) {
 		closing.Screens().Showed("laptop", "removal", words)
 		closing.Screens().Says("laptop", "removal", phoneId)
 		deadline := time.Now().Add(userStart4CloseTimeout)
+		world.endSignIn(ctx, t, words)
 		if run.Picks(0, 2) {
 			run.AddFaults(world.loseStore(ctx, t))
 		}
@@ -471,6 +473,20 @@ func (self *userStart4World) registerWake(ctx context.Context) (int, error) {
 	return status, err
 }
 
+// Dana ends the phone's sign-in too, once the laptop's removal of it answered words. With a hosted log api reads the
+// removal there. With the NAS's it hears of it from the device that signed it, and takes it from no computer that came by
+// an auth key: ur says that the phone is still signed in, and Dana ends that with her own sign-in.
+func (self *userStart4World) endSignIn(ctx context.Context, t testing.TB, words string) {
+	t.Helper()
+	atHome := self.Settings.Variant == userVariantStore
+	if atHome != strings.Contains(words, userRevokedStaysSignedIn) {
+		t.Errorf("the laptop says of the phone's sign-in: %q", words)
+	}
+	if atHome {
+		removeUserHome10SignIn(ctx, t, self.userVariantWorld, self.stolen)
+	}
+}
+
 // Waits until api refuses the phone's credential, by deadline.
 func (self *userStart4World) awaitRefused(ctx context.Context, t testing.TB, deadline time.Time) {
 	t.Helper()
@@ -481,8 +497,13 @@ func (self *userStart4World) awaitRefused(ctx context.Context, t testing.TB, dea
 		return err == nil && (status == http.StatusUnauthorized || status == http.StatusForbidden), fmt.Errorf("HTTP %d: %w", status, err)
 	})
 	checker := self.World.revocations()
+	kind, subjectId := sidecar.RevocationKindSidecar, self.identity.SidecarId
+	if self.Settings.Variant == userVariantStore {
+		// api was told of the sign-in that ended, and reads no log that says whose device it was
+		kind, subjectId = sidecar.RevocationKindClient, self.identity.ClientId
+	}
 	userRevokeWait(ctx, t, "the revocation record that every edge reads", func() (bool, error) {
-		revocation, err := checker.Revocation(ctx, self.NetworkId(), sidecar.RevocationKindSidecar, self.identity.SidecarId)
+		revocation, err := checker.Revocation(ctx, self.NetworkId(), kind, subjectId)
 		return err == nil && revocation != nil && revocation.Voids(self.issuedAt), err
 	})
 }
