@@ -151,8 +151,9 @@ func TestE2eUserSite5(t *testing.T) {
 			t.Fatalf("a browser nobody admitted reads the team: %s", view.raw)
 		}
 		console.Enroll(ctx, t, "team")
+		// the team's record says that this device of his runs in a browser (owner decision 1436)
 		benPage := approveSite5(ctx, t, console, "team", team.ben.phone, sidecar.BrowserAdmissionMemberPage)
-		team.requireDevice(ctx, t, benPage, team.ben, team.ben.phone.Sidecar().Identity().SidecarId, 0)
+		team.requireDevice(ctx, t, benPage, team.ben, team.ben.phone.Sidecar().Identity().SidecarId, uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_BROWSER))
 
 		// he reads the team there, though one call of his browser to the vault host is refused, or its answer lost
 		disturbed := run.DisturbDevice(t, world, 0, 1, userVariantFault{Device: benSettings.Name, Service: "evs"})
@@ -202,7 +203,7 @@ func TestE2eUserSite5(t *testing.T) {
 		other.Open(ctx, t, "team")
 		other.Enroll(ctx, t, "team")
 		otherPage := team.approveOnPage(ctx, t, console, other)
-		team.requireDevice(ctx, t, otherPage, team.ben, benPage, 0)
+		team.requireDevice(ctx, t, otherPage, team.ben, benPage, uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_BROWSER))
 
 		// Cleo's browser blocks storage. The page says it cannot open, and opens once she allows it. Her phone then admits
 		// it to read alone
