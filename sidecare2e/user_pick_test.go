@@ -2005,7 +2005,7 @@ func TestE2eUserPick10(t *testing.T) {
 		for _, id := range view.Recommendations {
 			order = append(order, view.Entry(id))
 		}
-		order = append(order, view.Rows...)
+		order = append(order, userPickByTier(view)...)
 		last := slices.IndexFunc(order, func(row *sidecar.InferPickerRow) bool { return row.Id == userPickQwen })
 		if last < 0 {
 			t.Fatalf("Files and data lists %v", userPickIds(view.Rows))

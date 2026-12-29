@@ -560,7 +560,7 @@ func TestE2eUserHstr2(t *testing.T) {
 		window.open(ctx, t, "Model")
 		laptop.awaitFor(t, ctx, window, sidecar.PickerChat)
 		order := []string{userPickQwen, userPickAstra}
-		if ids := userPickIds(laptop.picker(t, sidecar.PickerChat, false).Rows); slices.Index(ids, userPickAstra) < slices.Index(ids, userPickQwen) {
+		if ids := userPickIds(userPickByTier(laptop.picker(t, sidecar.PickerChat, false))); slices.Index(ids, userPickAstra) < slices.Index(ids, userPickQwen) {
 			slices.Reverse(order)
 		}
 		for _, id := range order {
