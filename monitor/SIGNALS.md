@@ -12666,7 +12666,7 @@ ordinary requests in five minutes, at least half of them answered empty from a
 city or region without admitted supply. It keeps a supply gap at product scale
 visible without calling it a selection failure. The owner-approved producer
 policy now tries the region, then the country, for a city or region that is
-published empty or that the client's own `ExcludeClientIds` emptied, by default;
+published empty or holds no provider that can serve the request, by default;
 `Strict` or `egress_index.location_fallback=false` preserves the exact target. This signal does not widen requests or change that policy.
 
 `provider-count-narrow-target-excluded` is a nonpaging WARN: the cohort would
@@ -12708,7 +12708,10 @@ three online whenever it has connected providers that only the bar keeps
 out; the same export publishes them as
 `urnetwork_client_score_country_floor_providers` (`country`, `decision`) and
 its `_fleet` totals, and a supply that rests on them is still supply to the
-probe.
+probe. Since the country reserve (FP2FIX.md, 2026-12-29) it also includes the
+providers a country with fewer than three offers although the reliability rule holds
+them: `urnetwork_client_score_country_reserve_providers` (`country`), and the number
+of such countries, `urnetwork_client_score_country_reserve_countries`.
 That is about 100 countries times three families, with no client, network,
 provider or location identity. A measurement is published for an hour after
 the export that made it, and only by the taskworker holding the newest one
@@ -13362,10 +13365,10 @@ This supplements §2.9a without changing its scarcity thresholds or interpreting
 the location picker (§2.9b). Rank-bucket `FindProviders2` backfill reads the
 **same location/group at the current geographic level** in the other rank
 mode. Separate geographic fallback can then climb a published-empty city or
-region, or one whose every provider the client's own `ExcludeClientIds` removed,
-within its country, preserving the request's filters and gates; missing, partial
-or unread source evidence and candidates any other filter exhausted do not
-justify a climb. Native-source counters count visited tiers; final answer/backfill metrics
+region, or one that holds no provider that can serve the request, within its
+country, preserving the request's filters and gates; missing, partial or unread
+source evidence and an exit the asking window may hold there do not justify a
+climb. Native-source counters count visited tiers; final answer/backfill metrics
 and completed-response cohorts are not a denominator of geographic attempts.
 A large global online pool or a successful best-available control therefore
 does not establish supply for the selected target. The roughly four-percent

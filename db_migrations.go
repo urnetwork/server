@@ -12588,6 +12588,11 @@ var migrations = []any{
 	// (db_provider_egress_country_trial.go).
 	providerEgressCountryTrialMigration,
 
+	// The providers held in reserve for the countries with too few
+	// (provider_country_reserve_schema.go): one new, empty table. A running release
+	// does not read it. Apply before deploying the taskworker, the api and connect.
+	newSqlMigration(providerCountryReserveSchemaSql),
+
 	// The last destination catalog that loaded (provider_egress_catalog_schema.go),
 	// served while a deployment's qualityprobe.yml is missing or refused: one new
 	// empty table of at most one row, created only when absent, under a five-second
