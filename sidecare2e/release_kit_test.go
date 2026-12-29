@@ -687,6 +687,7 @@ func TestE2eReleaseKitUninstallsWhatItInstalled(t *testing.T) {
 	}{
 		{method: computetest.FakeInstallByScript, family: "", left: []string{"/usr/local/bin/ur", "/usr/local/bin/git-remote-ur", "/usr/local/bin/git-credential-ur", "/usr/local/lib/ur"}, step: "rm "},
 		{method: computetest.FakeInstallByApt, family: "", left: packaged, step: "apt-get remove"},
+		{method: computetest.FakeInstallByDpkg, family: "", left: packaged, step: "dpkg -r"},
 		{method: computetest.FakeInstallByDnf, family: "", left: packaged, step: "dnf remove"},
 		{method: computetest.FakeInstallByRpm, family: "", left: packaged, step: "rpm -e"},
 		{method: computetest.FakeInstallByPacman, family: "", left: packaged, step: "pacman -R"},
