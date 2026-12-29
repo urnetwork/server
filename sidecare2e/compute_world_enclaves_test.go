@@ -437,9 +437,6 @@ type enclaveWorldAuthority struct {
 	// The enrolled member of each sponsor device, whose account its rooms are charged to.
 	members  map[sidecar.Id]sidecar.Id
 	refusals []string
-	// The broker's own rule for a start that a person's device asks for with its shipped source, which tells this stand-in
-	// nothing. Nil in a world without such a device.
-	shipped *computeservice.ComputeEnclaveAuthority
 }
 
 // Records the member a sponsor device is enrolled under.
@@ -454,13 +451,6 @@ func (self *enclaveWorldAuthority) confirmStart(key [32]byte) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.starts[key] = true
-}
-
-// Takes the starts that shipped's rule allows, beside those a stand-in source confirmed.
-func (self *enclaveWorldAuthority) admitShipped(shipped *computeservice.ComputeEnclaveAuthority) {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	self.shipped = shipped
 }
 
 func (self *enclaveWorldAuthority) refuse(reason string) error {
@@ -480,14 +470,8 @@ func (self *enclaveWorldAuthority) AuthorizeEnclave(ctx context.Context, caller 
 	if mode := launch.GetStartAuthority(); mode != 0 {
 		key, err := sidecar.EnclaveStartEffectKey(mode, launch.GetBootstrap())
 		self.stateLock.Lock()
-		confirmed, shipped := self.starts[key], self.shipped
+		confirmed := self.starts[key]
 		self.stateLock.Unlock()
-		if err == nil && !confirmed && shipped != nil {
-			if err := shipped.AuthorizeEnclave(ctx, caller, check); err != nil {
-				return self.refuse(err.Error())
-			}
-			return ctx.Err()
-		}
 		if err != nil || key != check.EffectKey || !confirmed {
 			return self.refuse("no device confirmed this start")
 		}

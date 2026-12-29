@@ -213,11 +213,6 @@ func (self *computeEnclaveWorld) addShippedSponsor(ctx context.Context, name str
 		self.configureEnclaveDevice(name, settings)
 		settings.Enclave.Client.Provision = sidecar.EnclaveBrokerProvision
 	})
-	shipped, err := computeservice.NewComputeEnclaveAuthority(func(context.Context, sidecar.Id) (string, error) { return "pro", nil }, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	self.authority.admitShipped(shipped)
 	self.paidLot(ctx, sidecar.Id(network.NetworkId), 20*computeLedgerCredit)
 	self.awaitProjection(ctx, "broker", self.callers, network.Clients[len(network.Clients)-1])
 	approval := newComputeBudgetApproval(ctx, self.computeLedgerWorld, network)
