@@ -31,7 +31,7 @@ import (
 
 const (
 	life6EvsOlderServer = "c2dd71f2b928f7daf84f85cfeb225b9f27c6e1ea"
-	life6EvsNewerServer = "076022f9cf6b22d7b2250d03ecd26c60b02d0193"
+	life6EvsNewerServer = "8de5f3da0aee740e130585c31496ec476420c7ba"
 )
 
 // Replaces one stock EVS process at a time. Each completed process leaves its acknowledged versions readable.
