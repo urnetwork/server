@@ -1035,13 +1035,25 @@ func (self *maildnsSet) on(apex string, reports string, scope bool) maildnsSetRe
 }
 
 // What answers with mail off at the names that mail on alone writes: the wildcard's SPF where a TXT is asked, and
-// nothing for a key. Their addresses are the edge's, as every name's of the zone.
+// nothing for a key, unless mail was on before (maildnsSetKept). Their addresses are the edge's, as every name's of the zone.
 func maildnsSetGone(apex string) maildnsSetRecords {
 	none := maildnsSetTxt("v=spf1 -all")
 	return maildnsSetRecords{
 		"_smtp._tls." + apex + " TXT": none, "_mta-sts." + apex + " TXT": none, "selector._domainkey." + apex + " TXT": none,
 		"_25._tcp.mx." + apex + " TLSA": {}, "b." + apex + " MX": {"0 ."}, "b." + apex + " TXT": none,
 	}
+}
+
+// What on's records keep once mail is off again (DESIGN sections 12.7, 15.6; owner decision 1166): the keys that the
+// network's devices published, their TLSA and their DKIM selectors, for mail on its way and for mail turned on again.
+func maildnsSetKept(on maildnsSetRecords) maildnsSetRecords {
+	kept := maildnsSetRecords{}
+	for key, values := range on {
+		if strings.HasSuffix(key, " TLSA") || strings.Contains(key, "._domainkey.") {
+			kept[key] = values
+		}
+	}
+	return kept
 }
 
 // Changes the network's own row at owner outside the product's writers, as a wrong hand at the database would: the
