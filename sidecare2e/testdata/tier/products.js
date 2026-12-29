@@ -33,15 +33,21 @@ window.tierPage = (() => {
     for (let i = 0; i < count; i++) await new Promise((resolve) => requestAnimationFrame(resolve));
   };
 
+  // Whether the live read of the plans and prices has ended, with an answer or without one, and every app screen of
+  // the stack has loaded: until then the page holds the places of both.
+  const settled = () =>
+    !one("table[aria-busy]", one("#comparison").closest("section")) && all(".uiwrap").every((screen) => screen.childElementCount > 0);
+
   const rowsOf = (table) =>
     all("tbody tr", table).map((row) => ({
-      name: flat(one("th", row)),
+      name: parts(one("th", row)),
       cells: all("td", row).map((cell) => flat(cell) || (one("svg", cell) ? "yes" : "")),
     }));
 
   // The hero, the plan cards, the comparison and the words about paying.
   const plans = () => {
-    const cards = [...one("#free-trial-panel").previousElementSibling.children].map((card) => ({
+    const plansOf = one("#free-trial-panel").parentElement;
+    const cards = [...plansOf.firstElementChild.children].map((card) => ({
       name: flat(one("h3", card)),
       words: flat(card),
       lines: all("li", card).map(flat),
@@ -53,6 +59,7 @@ window.tierPage = (() => {
     return {
       heading: flat(one("h1")),
       cards,
+      notice: flat(one('[role="status"]', plansOf)),
       columns: all("thead th", table).slice(1).map((th) => ({ name: flat(th.firstChild), price: flat(one("small", th)) })),
       rows: rowsOf(table),
       encryption: flat(encryption),
@@ -63,16 +70,17 @@ window.tierPage = (() => {
     };
   };
 
-  // "What credits buy", with its raw columns open or shut, and the comparison with frontier models.
+  // "What credits buy", with its raw columns open or shut, and the comparison with frontier models. A page without the
+  // price list has no table of models.
   const prices = () => {
     const section = one("#what-credits-buy").closest("section");
     const models = one("[data-open]", section);
     const cells = (row) => all("td", row).map(flat);
-    const local = one("[data-local-model]", models);
+    const local = models && one("[data-local-model]", models);
     const card = one("#frontier-comparison")?.closest("section");
     return {
-      open: models.dataset.open === "true",
-      columns: all("thead th", models).map(flat),
+      open: models?.dataset.open === "true",
+      columns: models ? all("thead th", models).map(flat) : [],
       local: local && {
         name: local.dataset.localModel,
         row: parts(one("th", local)),
@@ -81,7 +89,7 @@ window.tierPage = (() => {
         context: flat(one("[data-local-context]", models)),
         remote: flat(one("[data-local-remote]", models)),
       },
-      models: all("[data-model]", models).map((row) => ({ name: row.dataset.model, words: parts(one("th", row)), cells: cells(row) })),
+      models: (models ? all("[data-model]", models) : []).map((row) => ({ name: row.dataset.model, words: parts(one("th", row)), cells: cells(row) })),
       shapes: all("[data-shape]", section).map((row) => ({ name: row.dataset.shape, words: parts(one("th", row)), cells: cells(row) })),
       storage: flat(one('[data-item="storage"] td', section)),
       search: flat(one('[data-item="search"] td', section)),
@@ -111,9 +119,11 @@ window.tierPage = (() => {
   // tilted camera moves up or down.
   const height = (key) => center(one(`[data-layer="${key}"]`))[1];
 
-  // A selection's picture: each layer's height, each leader's two ends, and what stands at the face of the layer.
+  // A selection's picture: each layer's height, each leader's two ends, and what stands at the face of the layer, an app
+  // screen or its drawing.
   const layers = (key) => {
-    const face = one(`[data-layer="${key}"] svg g[class]`);
+    const screen = one(`[data-layer="${key}"][data-screen] .uiwrap`);
+    const face = screen ?? one(`[data-layer="${key}"] svg g[class]`);
     face?.scrollIntoView({ block: "center", behavior: "instant" });
     const row = one("[data-stage-row]").getBoundingClientRect();
     const state = { heights: {}, chassis: center(one("[data-anch-chassis]").parentElement)[1], leaders: [], face: [] };
@@ -133,8 +143,18 @@ window.tierPage = (() => {
     }
     if (face) {
       const b = face.getBoundingClientRect();
+      // The plate leans, so a corner of the box round a screen lies beside it: a point of the screen is where a mark
+      // laid on it comes out.
+      const place = (u, v) => {
+        if (!screen) return [b.left + b.width * u, b.top + b.height * v];
+        const mark = screen.appendChild(document.createElement("i"));
+        mark.style.cssText = `position:absolute;left:${u * 100}%;top:${v * 100}%`;
+        const { x, y } = mark.getBoundingClientRect();
+        mark.remove();
+        return [x, y];
+      };
       for (const [u, v] of [[0.5, 0.5], [0.25, 0.3], [0.75, 0.3], [0.25, 0.7], [0.75, 0.7]]) {
-        const el = document.elementFromPoint(b.left + b.width * u, b.top + b.height * v);
+        const el = document.elementFromPoint(...place(u, v));
         state.face.push(el?.closest("[data-layer]")?.dataset.layer ?? "");
       }
     }
@@ -264,5 +284,5 @@ window.tierPage = (() => {
     }) };
   };
 
-  return { flat, all, one, until, frames, plans, prices, captions, select, beam, still, tabs, scroll };
+  return { flat, all, one, until, frames, settled, plans, prices, captions, select, beam, still, tabs, scroll };
 })();
