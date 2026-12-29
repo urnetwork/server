@@ -265,7 +265,7 @@ func TestE2eUserEnc3(t *testing.T) {
 		}
 		tailor.Close()
 		moved := desk.cli.converse(ctx, []userFlAnswer{{question: "in enclave \"" + name + "\"", reply: "y"}}, "harness", "continue", tailor.Run().Id().String(), "--enclave="+name)
-		runs := regexp.MustCompile(`agent "[^"]*" \(([0-9a-f-]+)\) runs ([0-9a-f-]+) in enclave`).FindStringSubmatch(moved.output)
+		runs := regexp.MustCompile(`session "[^"]*" \(([0-9a-f-]+)\) runs ([0-9a-f-]+) in enclave`).FindStringSubmatch(moved.output)
 		if moved.err != nil || runs == nil {
 			t.Fatalf("continue the run in the enclave: %v\n%s", moved.err, moved.output)
 		}
@@ -299,7 +299,7 @@ func TestE2eUserEnc3(t *testing.T) {
 			t.Fatalf("read the enclave's run at the desk: %v", err)
 		}
 		back := desk.cli.converse(ctx, []userFlAnswer{{question: "Start a new run here", reply: "y"}}, "harness", "continue", runs[2], "--at="+last.NodeId.String())
-		home := regexp.MustCompile(`agent (\S+) \(([0-9a-f-]+)\) runs ([0-9a-f-]+), continuing`).FindStringSubmatch(back.output)
+		home := regexp.MustCompile(`session (\S+) \(([0-9a-f-]+)\) runs ([0-9a-f-]+), continuing`).FindStringSubmatch(back.output)
 		if back.err != nil || home == nil {
 			t.Fatalf("continue the enclave's run at the desk: %v\n%s", back.err, back.output)
 		}

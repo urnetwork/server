@@ -403,7 +403,7 @@ func openUserEncCommands(t testing.TB, desk *userToolDesk) {
 			return nil, err
 		}),
 		userTeeOfferMethod("harness.list", false, func(ctx context.Context, params *userEncListed) (any, error) {
-			return core.RemoteHarnessSnapshot(ctx, params.Enclave, params.Live)
+			return core.DaemonHarnessSnapshot(ctx, params.Enclave, params.Live)
 		}),
 		userTeeOfferMethod("enclave.indexer_shape", false, func(ctx context.Context, _ *userEncNamed) (any, error) {
 			launcher, err := core.EnclaveLauncher()
