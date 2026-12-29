@@ -173,10 +173,10 @@ func TestE2eUserModel4(t *testing.T) {
 		world.recoverCharges(ctx)
 		world.requireNothingSent(ctx, dana.caller, sent, "the answer under another key")
 
-		// The policy's freshness ticket lapses with no newer one, then a new
-		// policy no longer names the seller, though the catalog still does. The
-		// next names no TEE provider at all.
-		world.clock.Advance(15 * 24 * time.Hour)
+		// The policy's freshness ticket lapses with no newer one, a day after
+		// the last of its batch, then a new policy no longer names the seller,
+		// though the catalog still does. The next names no TEE provider at all.
+		world.clock.Advance(sidecar.DefaultAttestSettings().TicketBatchMaxLifetime + 24*time.Hour)
 		dana.refused(ctx, chat, sent, "the policy's ticket lapsed", "freshness ticket lapsed")
 		withdrawUserModelTeePolicy(t, world.directComputeWorld, dana.caller.policyDevice, world.clock, 2, func(policy *sidecar.ComputePolicy) {
 			world.evidence.ApplyPolicy(policy)
