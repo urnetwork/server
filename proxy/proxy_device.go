@@ -1400,6 +1400,9 @@ func DefaultProxyDeviceSettingsWithBufferSize(bufferSize int) *ProxyDeviceSettin
 		// again for its jitter and the exit's own work
 		ResolverNamedTlsConnectMultiple: 1.5,
 		ResolverDialTimeout:             8 * time.Second,
+		// the connect, that wait, and the connect and handshake of the dial
+		// without the name
+		ResolverDialConnectMultiple: 4.5,
 	}
 }
 
@@ -1488,6 +1491,11 @@ type ProxyDeviceSettings struct {
 	// silent goes on over another server while the request still waits.
 	// Nonpositive leaves the connect and the handshakes to their own bounds.
 	ResolverDialTimeout time.Duration
+	// Over an exit on a slow link a connection that stands may take at least
+	// this multiple of its connect (connect
+	// TunSettings.DohDialTlsConnectMultiple). Nonpositive leaves
+	// ResolverDialTimeout as it is.
+	ResolverDialConnectMultiple float64
 	// Chooses the edge each of the device's windows dials (see
 	// ProxyDeviceManagerSettings). Nil resolves the platform host.
 	PlatformPlacement  connect.PlatformPlacement
@@ -1875,6 +1883,7 @@ func proxyDeviceTunSettings(settings *ProxyDeviceSettings) *connect.TunSettings 
 	tunSettings.DohNamedTlsTimeout = settings.ResolverNamedTlsTimeout
 	tunSettings.DohNamedTlsConnectMultiple = settings.ResolverNamedTlsConnectMultiple
 	tunSettings.DohDialTlsTimeout = settings.ResolverDialTimeout
+	tunSettings.DohDialTlsConnectMultiple = settings.ResolverDialConnectMultiple
 	return tunSettings
 }
 

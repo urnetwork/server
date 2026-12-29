@@ -17,9 +17,10 @@ func TestHostedResolverDialEndsInsideARequestsBudget(t *testing.T) {
 	if tunSettings.DohNamedTlsTimeout != 1500*time.Millisecond || tunSettings.DohDialTlsTimeout != 8*time.Second {
 		t.Errorf("a hosted tun's resolver has a named handshake wait of %s and a dial bound of %s, want 1.5s and 8s", tunSettings.DohNamedTlsTimeout, tunSettings.DohDialTlsTimeout)
 	}
-	// the hello comes a round trip after the connect, as the connect did
-	if tunSettings.DohNamedTlsConnectMultiple != 1.5 {
-		t.Errorf("the named handshake waits for %v times its connect, want 1.5", tunSettings.DohNamedTlsConnectMultiple)
+	// the hello takes the round trip that the connect took; after a wait for
+	// one that never came, the dial without the name takes two more
+	if named, dial := tunSettings.DohNamedTlsConnectMultiple, tunSettings.DohDialTlsConnectMultiple; named != 1.5 || dial < 1+named+2 {
+		t.Errorf("over a slow exit a connection has %v times its connect for the named hello and %v in all, want 1.5 and at least 4.5", named, dial)
 	}
 	// more than one connection fits in the dial budget
 	if tunSettings.DialTimeout < 2*tunSettings.DohDialTlsTimeout {
@@ -32,8 +33,9 @@ func TestHostedResolverDialEndsInsideARequestsBudget(t *testing.T) {
 	settings.ResolverNamedTlsTimeout = 0
 	settings.ResolverNamedTlsConnectMultiple = 0
 	settings.ResolverDialTimeout = 0
+	settings.ResolverDialConnectMultiple = 0
 	tunSettings = proxyDeviceTunSettings(settings)
-	if tunSettings.DohNamedTlsTimeout != 0 || tunSettings.DohNamedTlsConnectMultiple != 0 || tunSettings.DohDialTlsTimeout != 0 {
-		t.Errorf("a tun without the bounds has %s, %v and %s", tunSettings.DohNamedTlsTimeout, tunSettings.DohNamedTlsConnectMultiple, tunSettings.DohDialTlsTimeout)
+	if tunSettings.DohNamedTlsTimeout != 0 || tunSettings.DohNamedTlsConnectMultiple != 0 || tunSettings.DohDialTlsTimeout != 0 || tunSettings.DohDialTlsConnectMultiple != 0 {
+		t.Errorf("a tun without the bounds has %s, %v, %s and %v", tunSettings.DohNamedTlsTimeout, tunSettings.DohNamedTlsConnectMultiple, tunSettings.DohDialTlsTimeout, tunSettings.DohDialTlsConnectMultiple)
 	}
 }
