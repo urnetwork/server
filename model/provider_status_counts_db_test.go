@@ -118,6 +118,42 @@ func TestProviderStatusCountsAreTheTallyOfTheStatuses(t *testing.T) {
 	})
 }
 
+// The evidence of a count is read in the count's own transaction, the country
+// reserve's too: it holds what only that transaction has written, and a read
+// with a connection of its own doesn't. A read that takes a second connection
+// inside the transaction would hold two at once.
+func TestProviderStatusCountReadsItsEvidenceInItsTransaction(t *testing.T) {
+	useSyntheticIpDb(t)
+
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		clientId := server.NewId()
+		clientIds := []server.Id{clientId}
+		server.Tx(ctx, func(tx server.PgTx) {
+			expireTime := server.NowUtc().Add(time.Hour)
+			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO provider_country_reserve (client_id, serving, expire_time) VALUES ($1, true, $2)`, clientId, expireTime))
+			server.RaisePgResult(tx.Exec(ctx, `
+				INSERT INTO provider_zero_carry (client_id, create_time, expire_time, contract_count, network_count, carried_byte_count)
+				VALUES ($1, $2, $3, 1, 1, 0)
+			`, clientId, server.NowUtc(), expireTime))
+			db := func(ctx context.Context, read func(conn server.PgCanQuery)) {
+				read(tx)
+			}
+			inTx := newProviderCommonFilterForClientsIn(ctx, db, clientIds)
+			if !inTx.countryReserve[clientId] {
+				t.Errorf("the country reserve wasn't read in the count's transaction")
+			}
+			if !inTx.zeroCarry[clientId] {
+				t.Errorf("the zero carry findings weren't read in the count's transaction")
+			}
+			apart := newProviderCommonFilterForClients(ctx, clientIds)
+			if apart.countryReserve[clientId] || apart.zeroCarry[clientId] {
+				t.Errorf("a read apart from the transaction saw what it hasn't committed: %v, %v", apart.countryReserve, apart.zeroCarry)
+			}
+		})
+	})
+}
+
 // A provider the client limit just closed is not connected in the counts as in
 // its own status, while the rollup still says connected, and the others keep
 // their codes.
