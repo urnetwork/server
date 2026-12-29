@@ -453,6 +453,7 @@ func (self *userTeam3Role) awaitOnPhone(ctx context.Context, t testing.TB, phone
 	t.Helper()
 	page := phone.app.OpenTeamRolesViewController(phone.space.GetApi())
 	defer page.Close()
+	page.Start()
 	key := ""
 	userRecoveryWait(ctx, t, "the role on Ana's phone", func() (bool, error) {
 		snapshot := page.GetSnapshot()
@@ -484,6 +485,7 @@ func (self *userTeam3Role) addOnPhone(ctx context.Context, t testing.TB, phone *
 	t.Helper()
 	page := phone.app.OpenTeamGroupViewController(phone.space.GetApi(), roleKey)
 	defer page.Close()
+	page.Start()
 	await := func(what string, shows func(page *sdk.SidecarTeamGroupSnapshot) bool) *sdk.SidecarTeamGroupSnapshot {
 		t.Helper()
 		var snapshot *sdk.SidecarTeamGroupSnapshot
