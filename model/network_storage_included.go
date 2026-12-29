@@ -76,6 +76,23 @@ func Testing_SetNetworkStorageIncluded(byteCount int64, noPlanByteCount int64) f
 	}
 }
 
+// What storage costs, as the hourly charge has it.
+var networkStorageLedgerSettings = sidecarmodel.DefaultComputeLedgerSettings
+
+// Has a GB of storage be gbByteCount bytes wherever a network's credit is measured against what it stores, returning a
+// restore function. For tests that store a few MB as so many GB, whose charge counts them so too.
+func Testing_SetNetworkStorageGb(gbByteCount int64) func() {
+	prev := networkStorageLedgerSettings
+	networkStorageLedgerSettings = func() *sidecarmodel.ComputeLedgerSettings {
+		ledger := prev()
+		ledger.StorageGbByteCount = gbByteCount
+		return ledger
+	}
+	return func() {
+		networkStorageLedgerSettings = prev
+	}
+}
+
 // ----- the amount -----
 
 // network_log_arrival's state of a log that api took over from the network's own device.
@@ -271,7 +288,7 @@ func ReadNetworkStorageCredit(ctx context.Context, networkId server.Id, addByteC
 	if addByteCount < 0 || seatCount < 0 {
 		return nil, fmt.Errorf("network storage credit: %d more bytes for %d seats", addByteCount, seatCount)
 	}
-	ledger := sidecarmodel.DefaultComputeLedgerSettings()
+	ledger := networkStorageLedgerSettings()
 	if r := server.HandleError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
 			credit = &NetworkStorageCredit{}
@@ -344,7 +361,7 @@ func ReadNetworkStorageBundle(ctx context.Context, networkId server.Id) (bundle 
 			return
 		}
 		read.HeldByteCount = max(0, read.HeldByteCount)
-		ledger := sidecarmodel.DefaultComputeLedgerSettings()
+		ledger := networkStorageLedgerSettings()
 		read.MonthNanoUsd = ledger.StorageNanoUsd(read.IncludedByteCount, ledger.StorageMonthTime)
 		bundle = read
 	}); r != nil {
@@ -452,7 +469,7 @@ func getQuotaStorageUnpaid(ctx context.Context) map[server.Id]*sidecar.QuotaRefu
 		return nil
 	}
 	settings := networkQuotaStateSettings
-	ledger := sidecarmodel.DefaultComputeLedgerSettings()
+	ledger := networkStorageLedgerSettings()
 	refusals := map[server.Id]*sidecar.QuotaRefusal{}
 	var after *server.Id
 	for {
