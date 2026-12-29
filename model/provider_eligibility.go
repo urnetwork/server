@@ -219,13 +219,32 @@ func getProviderReliabilityUnchecked(ctx context.Context, conn server.PgConn, ba
 // the reserve is judged on the checks.
 func providerUrlProbeAdmissionSql(rollupAlias string) string {
 	return fmt.Sprintf(
-		`NOT %s.arin_risk AND ((%s AND %s) OR %s OR %s)`,
+		`NOT %s.arin_risk AND ((%s AND %s) OR %s)`,
 		rollupAlias,
 		providerReliabilityWitnessSql(rollupAlias+".client_id"),
 		providerReliabilityEligibilitySql(rollupAlias+".client_id"),
-		providerIntentProbePrioritySql(rollupAlias+".client_id"),
-		providerCountryReserveSql(rollupAlias+".client_id", false),
+		providerProbeWithoutHistorySql(rollupAlias+".client_id"),
 	)
+}
+
+// True for a provider the website checks admit without reliability history: one in its
+// qualification grace (providerIntentProbePrioritySql) or in its country's reserve, on
+// offer from it or not (providerCountryReserveSql).
+//
+// One EXISTS over both tables, not one for each. The planner takes every EXISTS beside
+// an OR for half of the fleet, however small its table is, so another one raises its
+// estimate of the admitted providers by nearly a third, and the reads of the whole fleet
+// change their joins with it.
+func providerProbeWithoutHistorySql(clientIdExpression string) string {
+	return fmt.Sprintf(`EXISTS (
+		SELECT 1 FROM (
+			SELECT intent_priority.client_id FROM provider_intent_probe_priority AS intent_priority
+			UNION ALL
+			SELECT country_reserve.client_id FROM provider_country_reserve AS country_reserve
+			WHERE country_reserve.expire_time > (now() AT TIME ZONE 'UTC')
+		) AS without_history
+		WHERE without_history.client_id = %s
+	)`, clientIdExpression)
 }
 
 // Public-mode changes already own a client transaction. Read only that client's

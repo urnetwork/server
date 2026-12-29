@@ -42,6 +42,7 @@ type countryReserveTestPlanNode struct {
 	Hit          float64                      `json:"Shared Hit Blocks"`
 	Read         float64                      `json:"Shared Read Blocks"`
 	Rows         float64                      `json:"Actual Rows"`
+	PlannedRows  float64                      `json:"Plan Rows"`
 	Plans        []countryReserveTestPlanNode `json:"Plans"`
 }
 
@@ -69,6 +70,17 @@ func (self *countryReserveTestPlanNode) reads(relation string, inSubplan bool) (
 	return
 }
 
+// The rows the planner expects of each read of the relation.
+func (self *countryReserveTestPlanNode) plannedRows(relation string) (plannedRows []float64) {
+	if self.RelationName == relation {
+		plannedRows = append(plannedRows, self.PlannedRows)
+	}
+	for i := range self.Plans {
+		plannedRows = append(plannedRows, self.Plans[i].plannedRows(relation)...)
+	}
+	return
+}
+
 func countryReserveTestExplain(ctx context.Context, t testing.TB, query string, args []any) countryReserveTestPlan {
 	t.Helper()
 	plans := []countryReserveTestPlan{}
@@ -82,8 +94,10 @@ func countryReserveTestExplain(ctx context.Context, t testing.TB, query string, 
 }
 
 // Every read costs what it did before the reserve: the same reliability rule joined, not
-// checked per provider, and no more than a fifth more pages. The times are logged, since
-// a shared machine's don't decide a test.
+// checked per provider, and no more than a fifth more pages. The census checks the rule
+// per provider, and the planner expects as many admitted providers of it as before, so it
+// joins them as before. The times are logged, since a shared machine's don't decide a
+// test.
 func TestCountryReserveKeepsTheFleetReadsCheap(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -130,6 +144,8 @@ func TestCountryReserveKeepsTheFleetReadsCheap(t *testing.T) {
 			args   []any
 			// the rule is one the planner can join
 			joined bool
+			// the planner's estimate of the fleet's rows stays
+			estimated bool
 		}
 		reads := []read{}
 		except := " AND NOT " + providerCountryReserveSql("provider_reliability.client_id", false)
@@ -148,13 +164,14 @@ func TestCountryReserveKeepsTheFleetReadsCheap(t *testing.T) {
 			t.Fatalf("the due list sent %d statements with the reliability rule, want 4", len(reads))
 		}
 		census := providerUrlProbeFleetSql(1)
-		or := " OR " + providerCountryReserveSql("provider.client_id", false)
-		connect.AssertEqual(t, strings.Count(census, or), 1)
+		withoutHistory := providerProbeWithoutHistorySql("provider.client_id")
+		connect.AssertEqual(t, strings.Count(census, withoutHistory), 1)
 		reads = append(reads, read{
-			name:   "census",
-			after:  census,
-			before: strings.Replace(census, or, "", 1),
-			args:   []any{now, ProvideModePublic, ProviderUrlProbeRunTarget, now.Add(-ProviderEgressProbeRefreshAge)},
+			name:      "census",
+			after:     census,
+			before:    strings.Replace(census, withoutHistory, providerIntentProbePrioritySql("provider.client_id"), 1),
+			args:      []any{now, ProvideModePublic, ProviderUrlProbeRunTarget, now.Add(-ProviderEgressProbeRefreshAge)},
+			estimated: true,
 		})
 
 		for _, read := range reads {
@@ -181,6 +198,12 @@ func TestCountryReserveKeepsTheFleetReadsCheap(t *testing.T) {
 			)
 			if read.joined && (subplans != 0 || joins == 0) {
 				t.Errorf("%s reads the scores in %d subplans and %d joins, want joins alone", read.name, subplans, joins)
+			}
+			if read.estimated {
+				const fleet = "network_client_location_reliability"
+				if beforeRows, afterRows := before.Plan.plannedRows(fleet), after.Plan.plannedRows(fleet); len(afterRows) != 1 || !slices.Equal(beforeRows, afterRows) {
+					t.Errorf("%s expects %v providers with the reserve and %v without it", read.name, afterRows, beforeRows)
+				}
 			}
 			if 1.2*beforePages+100 < afterPages {
 				t.Errorf("%s reads %.0f pages with the reserve and %.0f without it", read.name, afterPages, beforePages)
