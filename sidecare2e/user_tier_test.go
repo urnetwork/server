@@ -40,6 +40,7 @@ import (
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 )
 
@@ -163,8 +164,9 @@ func TestE2eUserTier16(t *testing.T) {
 			t.Fatalf("ur compute paygo printed %q, %v", text, err)
 		}
 
-		// No app and no command sets it: ur's grammar has no such word, the SDK's
-		// checkout takes no renewal, and the route answers ur.io's session alone.
+		// Only the person's own full sign-in sets it, on ur.io's page or in an app or ur, which name no site (owner
+		// decision 1478): ur sets nothing before that sign-in, the SDK's checkout takes no renewal, and the route takes
+		// neither a device's sign-in nor a word from another site's page.
 		for _, args := range [][]string{{"compute", "paygo", "on"}, {"compute", "paygo", "--cap=40"}, {"compute", "auto-renew", "threshold", "--below=5", "--pack=10"}} {
 			if output, err := laptop.ur(ctx, args...); err == nil {
 				t.Fatalf("ur %s took a pay as you go setting: %q", strings.Join(args, " "), output)
@@ -172,9 +174,14 @@ func TestE2eUserTier16(t *testing.T) {
 		}
 		requirePay3LegacyRefused(ctx, world.computeLedgerStripeFixture, world.client(dana.Owner()), 10, tierBlock)
 		on := map[string]any{"on": true}
+		limited := session.NewByJwt(dana.NetworkId, dana.OwnerUserId, dana.Name, false, false)
+		limited.Limited = true
 		for label, caller := range map[string]struct{ bearer, origin string }{
-			"the app's own device":         {dana.Owner().Bearer(), tierWebOrigin()},
-			"a session from another place": {web, ""},
+			"a limited sign-in, naming no site":    {"Bearer " + limited.Testing_Sign(), ""},
+			"the app's own device":                 {dana.Owner().Bearer(), tierWebOrigin()},
+			"the app's own device, naming no site": {dana.Owner().Bearer(), ""},
+			"another site's page":                  {web, "https://elsewhere.example"},
+			"a page that hides its site":           {web, "null"},
 		} {
 			if status, page := world.webPaygo(ctx, caller.bearer, caller.origin, on); status != http.StatusForbidden || page.CheckoutUrl != "" {
 				t.Fatalf("%s set pay as you go: HTTP %d, %+v", label, status, page)
