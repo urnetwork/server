@@ -444,6 +444,7 @@ func (self *userTeam5People) removeCleo(ctx context.Context, t testing.TB, quali
 		!slices.Equal(planned.Plan.AgentIds, []string{self.agentId.String()}) || !slices.Contains(planned.Plan.ReposRotating, repoId.String()) {
 		t.Fatalf("Ana's app plans Cleo's removal as %s, %v", answer, err)
 	}
+	request = userTeamShownRemoval(t, self.cleo.MemberId, answer)
 	self.closing.Screens().Showed("ana's phone", "remove Cleo", planned.Plan.KeepsNote)
 	self.closing.Screens().Says("ana's phone", "remove Cleo", "nothing new from this network", "keep what they had already downloaded")
 

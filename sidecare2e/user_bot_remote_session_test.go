@@ -376,9 +376,11 @@ func TestE2eUserBot5DeskSession(t *testing.T) {
 		typed, answered := []string{bot5TypedPrompt, bot5TypedNext, bot5BranchPrompt}, []string{bot5TypedAnswer, bot5TypedReply, bot5BranchReply}
 		plantUserBotWords(closing, map[string][]string{"a prompt": typed, "an answer": answered})
 		showUserBotAgents(closing, "desk", "Dana's terminal", slices.Concat(first.shown, again.shown, unused.shown), slices.Concat(typed, answered)...)
-		// a session of no name is the device's own agent's, which has one repo however many sessions it has
+		// a session of no name takes the first of agent, agent-2, ... that no open one has, and each name has a repo
+		// (DESIGN-COMPUTE 20.5): the first session, its fork and the unused one were open at once
 		expectUserBotNetwork(closing, network, answered, map[sidecar.Id]string{desk.Identity().SidecarId: "desk"},
-			"repo_create(vault) by desk", "repo_create(agents) by desk", "repo_create(agent) by desk")
+			"repo_create(vault) by desk", "repo_create(agents) by desk", "repo_create(agent) by desk", "repo_create(agent) by desk",
+			"repo_create(agent) by desk")
 		closing.finish(ctx, t)
 		run.Complete()
 	})

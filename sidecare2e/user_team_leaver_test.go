@@ -675,10 +675,10 @@ type userTeam2Removal struct {
 }
 
 // The company leaves its provider, and no other takes its place. Dee can't take it away. Ana can: the team's last provider
-// takes the rule that everybody uses it with it (DESIGN 7.6). Its removal leaves nothing that would end Dee's access, had
-// the provider ended her unseen: the plan names her to Ana, with the end she had, and changes nothing. The removal names
-// her again, and so does the team's log, which is where Ana reads it when the removal's answer is lost. The directory's
-// bearer goes with it.
+// takes the rule that everybody uses it with it (DESIGN 7.6). Its removal leaves nothing that would end the access of who
+// signs in there, had the provider ended them unseen: the plan names Dee to Ana, and Ana herself, who came in through it
+// before she required it, each with the end they had, and changes nothing. The removal names them again, and so does the
+// team's log, which is where Ana reads it when the removal's answer is lost. The directory's bearer goes with it.
 func (self *userTeam2Leaver) leaveProvider(ctx context.Context, t testing.TB, dee *userTeam1AppPerson, qualification *userTeamQualification) {
 	t.Helper()
 	request := fmt.Sprintf(`{"idp_id":%q}`, self.idpId)
@@ -691,10 +691,17 @@ func (self *userTeam2Leaver) leaveProvider(ctx context.Context, t testing.TB, de
 		}
 		return decoded
 	}
-	deeId := server.Id(dee.member.MemberId)
-	bound := model.GetNetworkMember(ctx, deeId)
-	if bound == nil || bound.ReauthDeadline == nil {
-		t.Fatal("Dee's sign-in at the provider has no end")
+	// the longest away from the provider first
+	bounds := []*model.NetworkMember{}
+	for _, member := range []*WorldTeamMember{self.team.Owner, dee.member} {
+		bound := model.GetNetworkMember(ctx, server.Id(member.MemberId))
+		if bound == nil || bound.ReauthDeadline == nil {
+			t.Fatalf("%s's sign-in at the provider has no end", member.Name)
+		}
+		bounds = append(bounds, bound)
+	}
+	if !bounds[0].ReauthDeadline.Before(*bounds[1].ReauthDeadline) {
+		t.Fatalf("Ana signed in before Dee, and their access ends at %s and %s", bounds[0].ReauthDeadline, bounds[1].ReauthDeadline)
 	}
 	for _, required := range []bool{false, true} {
 		answer, err := self.phone.Team().SetSsoRequired(fmt.Sprintf(`{"required":%t}`, required))
@@ -709,18 +716,24 @@ func (self *userTeam2Leaver) leaveProvider(ctx context.Context, t testing.TB, de
 	named := func(what string, answer *userTeam2Removal, removed bool) {
 		t.Helper()
 		// the rule stands as long as the provider does
-		if !answer.Ok || answer.Removed != removed || answer.SsoRequired == removed || (len(answer.Providers) == 0) != removed || !answer.ScimRemoved || answer.OpenCount != 1 || len(answer.Members) != 1 ||
-			answer.Members[0].MemberId != deeId || !strings.EqualFold(answer.Members[0].Email, dee.Email) || answer.Members[0].Access != model.NetworkIdpRemoveAccessOpen ||
-			answer.Members[0].ReauthDeadlineMillis != bound.ReauthDeadline.UnixMilli() {
+		if !answer.Ok || answer.Removed != removed || answer.SsoRequired == removed || (len(answer.Providers) == 0) != removed || !answer.ScimRemoved || answer.OpenCount != len(bounds) || len(answer.Members) != len(bounds) {
 			t.Fatalf("%s: %+v", what, answer)
+		}
+		for i, bound := range bounds {
+			if member := answer.Members[i]; member.MemberId != bound.MemberId || !strings.EqualFold(member.Email, []string{self.team.Owner.Email, dee.Email}[i]) ||
+				member.Access != model.NetworkIdpRemoveAccessOpen || member.ReauthDeadlineMillis != bound.ReauthDeadline.UnixMilli() {
+				t.Fatalf("%s names %+v at %d", what, member, i)
+			}
 		}
 	}
 	named("Ana's plan", act("Ana's plan", self.phone.Team().PlanRemoveIdp), false)
 	if _, err := self.scim.Users(ctx); err != nil {
 		t.Errorf("the directory after a plan: %v", err)
 	}
-	if held := model.GetNetworkMember(ctx, deeId); held == nil || held.ReauthDeadline == nil || !held.ReauthDeadline.Equal(*bound.ReauthDeadline) {
-		t.Error("a plan moved the end of Dee's access")
+	for _, bound := range bounds {
+		if held := model.GetNetworkMember(ctx, bound.MemberId); held == nil || held.ReauthDeadline == nil || !held.ReauthDeadline.Equal(*bound.ReauthDeadline) {
+			t.Errorf("a plan moved the end of %s's access", bound.MemberId)
+		}
 	}
 	if qualification.falls() {
 		// api takes the provider away and its answer is lost: her phone does not say that it stayed
@@ -736,8 +749,10 @@ func (self *userTeam2Leaver) leaveProvider(ctx context.Context, t testing.TB, de
 	if _, err := self.scim.Users(ctx); sidecartest.ScimStatusOf(err) != http.StatusUnauthorized {
 		t.Errorf("the directory's bearer after the provider's removal: %v", err)
 	}
-	if held := model.GetNetworkMember(ctx, deeId); held == nil || held.ReauthDeadline != nil {
-		t.Error("Dee's access still ends with a provider nobody can sign in at")
+	for _, bound := range bounds {
+		if held := model.GetNetworkMember(ctx, bound.MemberId); held == nil || held.ReauthDeadline != nil {
+			t.Errorf("%s's access still ends with a provider nobody can sign in at", bound.MemberId)
+		}
 	}
 	if again := act("Ana's second removal", self.phone.Team().RemoveIdp); again.Ok || again.Code != sdk.SidecarTeamErrorProviderGone {
 		t.Errorf("Ana's second removal: %+v", again)
@@ -748,10 +763,11 @@ func (self *userTeam2Leaver) leaveProvider(ctx context.Context, t testing.TB, de
 		return err == nil && strings.Contains(shown, `"connected":false`) && !strings.Contains(shown, self.idpId) && !strings.Contains(shown, `"sso_required":true`)
 	})
 	log, events := self.adminEvents(t)
-	last := events[max(len(events)-4, 0):]
-	if len(last) != 4 || last[0].Action != model.AdminEventActionIdpRemove || last[1].Action != model.AdminEventActionScimTokenRemove ||
-		last[2].Action != model.AdminEventActionMemberReauthClear || last[2].TargetId != deeId || last[3].Action != model.AdminEventActionSsoRequiredOff {
-		t.Errorf("the team's log does not end with the removal, the bearer's end, Dee's name and the rule's end: %+v", last)
+	last := events[max(len(events)-5, 0):]
+	if len(last) != 5 || last[0].Action != model.AdminEventActionIdpRemove || last[1].Action != model.AdminEventActionScimTokenRemove ||
+		last[2].Action != model.AdminEventActionMemberReauthClear || last[2].TargetId != bounds[0].MemberId ||
+		last[3].Action != model.AdminEventActionMemberReauthClear || last[3].TargetId != bounds[1].MemberId || last[4].Action != model.AdminEventActionSsoRequiredOff {
+		t.Errorf("the team's log does not end with the removal, the bearer's end, Ana's and Dee's names and the rule's end: %+v", last)
 	}
 	self.closing.Screens().Showed("ana's phone", "the team's log", log)
 	self.closing.Screens().Says("ana's phone", "the team's log", model.AdminEventActionIdpRemove)
