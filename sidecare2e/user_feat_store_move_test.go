@@ -1442,8 +1442,8 @@ func resumeFeatPlan(ctx context.Context, t testing.TB, networkId server.Id, peri
 // store is with our servers and her plan ends, Pro with it. Nothing moves until she runs `ur storage home` on the NAS,
 // which takes the storage and its log home whole: the repo opens there with its history, both devices go on in it, and
 // api's log stays where it stopped. She takes the plan again, moves the store up from the NAS once more with `ur storage
-// migrate`, and api goes on past the entries the NAS had added meanwhile. Each way the NAS joins the admins of what her
-// laptop made.
+// migrate`, and api goes on past the entries the NAS had added meanwhile. Each way up the NAS joins the admins of what
+// her laptop made.
 func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-7", userHome7StoreToHosted)
 	git, err := exec.LookPath("git")
@@ -1551,7 +1551,7 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 		nas.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 		bringsFeatStoreHome(ctx, t, nas)
 		arrives(sidecar.StorageModeNetwork)
-		// the NAS's joining the admins of the laptop's repo is the last that api's log took
+		// api's log took its last entry before the NAS stopped it
 		stopped := world.HostedTip(ctx, t)
 		holds("at home", sidecar.StorageModeNetwork)
 		awaitFeatStated(ctx, t, []*userVariantNative{nas, laptop}, stated)
@@ -1604,11 +1604,13 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 		closing.expect(featHostedNetwork(world, core, files, "indexer_set by nas", "sidecar_admit by nas", "repo_create by nas",
 			// up: the log says that the storage comes from the NAS. That nothing does any more it says once the copy there is
 			// deleted, or as the next move up begins
-			"repo_create(vault) by laptop", "indexer_set by nas",
-			// home: it is the network's store by name already, and joins the admins of the repo the laptop made meanwhile
-			"repo_create by laptop", "repo_admin by nas",
-			// up again, with the repo the laptop made at home
-			"repo_create by laptop", "repo_admin by nas", "indexer_set by nas",
+			"indexer_set by nas",
+			// home: it is the network's store by name already, and administers the repo the laptop made meanwhile by the rule
+			// that every network without a document has (DESIGN 8.5), so it takes no right for it (owner decision 1619)
+			"repo_create by laptop",
+			// up again: her yes makes the NAS an admin of both repos that the laptop made since, before the log says where the
+			// storage comes from
+			"repo_create by laptop", "repo_admin by nas", "repo_admin by nas", "indexer_set by nas",
 			"repo_create by laptop", "sidecar_admit by nas"))
 		closing.finish(ctx, t)
 		run.Complete()
