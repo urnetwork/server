@@ -348,11 +348,11 @@ func loginUserStart2Laptop(ctx context.Context, t testing.TB, world *userVariant
 	t.Helper()
 	native := world.NewNative(ctx, t, name)
 	words := world.LoginNative(ctx, t, native)
-	_, waits, waiting := strings.Cut(words, "This device waits for approval")
-	if !strings.Contains(words, "enrolled: generation 1") || !waiting {
+	words = strings.ReplaceAll(words, "\r", "")
+	if !userTerminalEnrolled(words, sidecar.Id(world.Network.NetworkId)) || !strings.HasSuffix(words, userTerminalWaitsWay) {
 		t.Fatalf("the %s's login does not say it is enrolled and waits: %q", name, words)
 	}
-	return native, userVariantNumber(t, waits)
+	return native, userTerminalSafetyNumber(t, words, userTerminalWaits)
 }
 
 // requireUserStart2Nothing, and that the device's follower stands on no config and the services gave it no content and

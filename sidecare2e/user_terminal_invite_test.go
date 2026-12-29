@@ -20,6 +20,8 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -216,21 +218,37 @@ func userTerminalSafetyNumber(t testing.TB, text string, mark string) string {
 	return digits.String()
 }
 
+// What ur login and ur status say of a computer that waits for its person's own yes: the line over the safety number's
+// three, and where the person gives that yes (cli/cmd_status_standing.go).
+const (
+	userTerminalWaits    = "  waiting:  this device waits to be let in. Its safety number:\n"
+	userTerminalWaitsWay = "Let it in on another of your devices, if that one shows the same number: in the app, or with ur devices and ur approve device\n"
+)
+
+// Whether a line of said says that this device's first generation is in the network, by the network's id and by the name
+// it signed in with (cli/cmd_connect.go).
+func userTerminalEnrolled(said string, networkId sidecar.Id) bool {
+	return slices.ContainsFunc(strings.Split(strings.ReplaceAll(said, "\r", ""), "\n"), func(line string) bool {
+		name, end, named := strings.Cut(strings.TrimPrefix(line, "enrolled in network "), " (")
+		_, err := strconv.Unquote(name)
+		return strings.HasPrefix(line, "enrolled in network ") && named && err == nil && end == networkId.String()+"): generation 1"
+	})
+}
+
 // The number the computer shows while it waits to be let in.
 func (self *userTerminal) awaitWaiting(t testing.TB, ctx context.Context) string {
 	t.Helper()
-	const mark = "Its safety number:\n"
 	shown := ""
 	if err := s5Wait(ctx, func() error {
 		shown = self.run(t, ctx, "status")
-		if !strings.Contains(shown, mark) {
+		if !strings.Contains(shown, userTerminalWaits) {
 			return fmt.Errorf("ur status shows no number to compare: %q", shown)
 		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return userTerminalSafetyNumber(t, shown, mark)
+	return userTerminalSafetyNumber(t, shown, userTerminalWaits)
 }
 
 // The approval that ur approve lists for a person's device, once it lists one.
