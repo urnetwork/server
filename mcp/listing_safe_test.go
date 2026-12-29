@@ -10,11 +10,16 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"net/http"
 
+	"github.com/modelcontextprotocol/go-sdk/auth"
+	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/oauth"
 )
 
@@ -227,4 +232,33 @@ func TestListingSafeContext(t *testing.T) {
 	if listingSafeContext(context.Background()) {
 		t.Fatal("a request with no token is listing-safe")
 	}
+}
+
+// buy in an agent-only network: a store's client is told where the network's owner buys, and of no wallet that the agent
+// pays with; an open client is told of its own.
+func TestListingSafeClientIsToldOfNoWalletByBuy(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer oauth.Testing_SetListingSafeClients(listingSafeTestStoreClient)()
+		networkId := server.NewId()
+		model.AddNetworkAgent(t.Context(), networkId, false, server.NowUtc())
+		for clientId, want := range map[string]string{listingSafeTestStoreClient: MsgBuyListingSafe, listingSafeTestOpenClient: MsgBuyAgent} {
+			ctx := fetchTestTokenContext(t, t.Context(), &auth.TokenInfo{
+				Scopes: []string{oauth.ScopeMcpRead}, Expiration: time.Now().Add(time.Hour),
+				Extra: map[string]any{"network_id": networkId, "client_id": clientId},
+			})
+			result, err := buyToolHandler(ctx, &mcpsdk.CallToolRequest{Params: &mcpsdk.CallToolParamsRaw{Name: "buy", Arguments: json.RawMessage(`{"sku":"pro_1month"}`)}})
+			if err != nil || !result.IsError || len(result.Content) != 1 {
+				t.Fatalf("%s: %+v, %v", clientId, result, err)
+			}
+			text := result.Content[0].(*mcpsdk.TextContent).Text
+			if text != want {
+				t.Errorf("%s is told %q, want %q", clientId, text, want)
+			}
+			for _, word := range listingSafeTestForbidden {
+				if clientId == listingSafeTestStoreClient && strings.Contains(text, word) {
+					t.Errorf("a store client is told %q: %s", word, text)
+				}
+			}
+		}
+	})
 }

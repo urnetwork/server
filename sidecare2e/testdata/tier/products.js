@@ -35,13 +35,17 @@ window.tierPage = (() => {
 
   const rowsOf = (table) =>
     all("tbody tr", table).map((row) => ({
-      name: flat(one("th", row)),
+      // A row's note stands under its name.
+      name: flat(one("th", row).firstChild),
       cells: all("td", row).map((cell) => flat(cell) || (one("svg", cell) ? "yes" : "")),
     }));
 
+  // Why the page has no live prices, and the way to read them again: under the cards, empty while they are there.
+  const notice = () => one("#free-trial-panel").previousElementSibling;
+
   // The hero, the plan cards, the comparison and the words about paying.
   const plans = () => {
-    const cards = [...one("#free-trial-panel").previousElementSibling.children].map((card) => ({
+    const cards = [...one("#free-trial-panel").parentElement.firstElementChild.children].map((card) => ({
       name: flat(one("h3", card)),
       words: flat(card),
       lines: all("li", card).map(flat),
@@ -59,20 +63,23 @@ window.tierPage = (() => {
       audit: flat(audit),
       auditPath: audit && one("a", audit).getAttribute("href"),
       auditInside: !!audit && encryption.contains(audit),
+      notice: flat(notice()),
       words: flat(document.body),
     };
   };
 
-  // "What credits buy", with its raw columns open or shut, and the comparison with frontier models.
+  // "What credits buy", with its raw columns open or shut, and the comparison with frontier models. The table of the
+  // models is there once the list is read; before that, and without the list, the page has no model and no price.
   const prices = () => {
     const section = one("#what-credits-buy").closest("section");
     const models = one("[data-open]", section);
     const cells = (row) => all("td", row).map(flat);
-    const local = one("[data-local-model]", models);
+    const local = models && one("[data-local-model]", models);
     const card = one("#frontier-comparison")?.closest("section");
     return {
-      open: models.dataset.open === "true",
-      columns: all("thead th", models).map(flat),
+      listed: !!models,
+      open: models?.dataset.open === "true",
+      columns: models ? all("thead th", models).map(flat) : [],
       local: local && {
         name: local.dataset.localModel,
         row: parts(one("th", local)),
@@ -81,7 +88,7 @@ window.tierPage = (() => {
         context: flat(one("[data-local-context]", models)),
         remote: flat(one("[data-local-remote]", models)),
       },
-      models: all("[data-model]", models).map((row) => ({ name: row.dataset.model, words: parts(one("th", row)), cells: cells(row) })),
+      models: all("[data-model]", section).map((row) => ({ name: row.dataset.model, words: parts(one("th", row)), cells: cells(row) })),
       shapes: all("[data-shape]", section).map((row) => ({ name: row.dataset.shape, words: parts(one("th", row)), cells: cells(row) })),
       storage: flat(one('[data-item="storage"] td', section)),
       search: flat(one('[data-item="search"] td', section)),
@@ -111,9 +118,11 @@ window.tierPage = (() => {
   // tilted camera moves up or down.
   const height = (key) => center(one(`[data-layer="${key}"]`))[1];
 
-  // A selection's picture: each layer's height, each leader's two ends, and what stands at the face of the layer.
+  // A selection's picture: each layer's height, each leader's two ends, and what stands at the face of the layer, an app
+  // screen or a drawing.
   const layers = (key) => {
-    const face = one(`[data-layer="${key}"] svg g[class]`);
+    const screen = one(`[data-layer="${key}"][data-screen] .uiwrap`);
+    const face = screen ?? one(`[data-layer="${key}"] svg g[class]`);
     face?.scrollIntoView({ block: "center", behavior: "instant" });
     const row = one("[data-stage-row]").getBoundingClientRect();
     const state = { heights: {}, chassis: center(one("[data-anch-chassis]").parentElement)[1], leaders: [], face: [] };
@@ -133,8 +142,18 @@ window.tierPage = (() => {
     }
     if (face) {
       const b = face.getBoundingClientRect();
+      // The plate leans, so a corner of the box around it lies beside it: a point of a screen is where a mark laid on the
+      // screen comes out.
+      const place = (u, v) => {
+        if (!screen) return [b.left + b.width * u, b.top + b.height * v];
+        const mark = screen.appendChild(document.createElement("i"));
+        mark.style.cssText = `position: absolute; left: ${u * 100}%; top: ${v * 100}%;`;
+        const { x, y } = mark.getBoundingClientRect();
+        mark.remove();
+        return [x, y];
+      };
       for (const [u, v] of [[0.5, 0.5], [0.25, 0.3], [0.75, 0.3], [0.25, 0.7], [0.75, 0.7]]) {
-        const el = document.elementFromPoint(b.left + b.width * u, b.top + b.height * v);
+        const el = document.elementFromPoint(...place(u, v));
         state.face.push(el?.closest("[data-layer]")?.dataset.layer ?? "");
       }
     }
@@ -256,7 +275,8 @@ window.tierPage = (() => {
     const start = one("[data-scrub]").value;
     document.documentElement.style.scrollBehavior = "auto";
     const r = one("[data-stage]").getBoundingClientRect();
-    window.scrollTo(0, r.bottom + window.scrollY - 500);
+    // Where the last layer is reached; beyond it the camera goes down to the horizon.
+    window.scrollTo(0, Math.ceil(r.bottom + window.scrollY - 0.92 * window.innerHeight));
     await until(() => one("[data-scrub]").value === "1000" && selected().join() === "route");
     return { start, rising: await until(() => {
       const rings = document.getAnimations().filter((a) => a.effect?.target?.matches?.("[data-ring]") && a.playState === "running").length;
@@ -264,5 +284,8 @@ window.tierPage = (() => {
     }) };
   };
 
-  return { flat, all, one, until, frames, plans, prices, captions, select, beam, still, tabs, scroll };
+  // The person asks for another try where the prices couldn't be read.
+  const again = () => one("button", notice()).click();
+
+  return { flat, all, one, until, frames, plans, prices, again, captions, select, beam, still, tabs, scroll };
 })();

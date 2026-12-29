@@ -320,7 +320,9 @@ type tierPagePlans struct {
 	Audit       string
 	AuditPath   string
 	AuditInside bool
-	Words       string
+	// Why the page has no live prices; empty while it has them.
+	Notice string
+	Words  string
 }
 
 // One model as the page lists it.
