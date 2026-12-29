@@ -158,7 +158,9 @@ class DriverTest(unittest.TestCase):
         suite, needs = SuiteSource(), worker.read_needs()
         for name in make_inputs.GIVEN:
             self.assertIn(name, suite.variables(), "no test asks for it, or the suite sets it itself")
-        everywhere = {*worker.FIXTURE_ENVIRONMENT, *program("go").UR_VARIABLES, *make_inputs.GIVEN}
+        # set by hand by whoever looks for the cause of a stall, and unset in every pass
+        diagnostic = {"UR_E2E_APPROVE_STACKS"}
+        everywhere = {*worker.FIXTURE_ENVIRONMENT, *program("go").UR_VARIABLES, *make_inputs.GIVEN, *diagnostic}
         built = {"release-ur": "UR_E2E_RELEASE_UR", "model-ur": worker.MODEL_ENVIRONMENT, "site": worker.SITE_ENVIRONMENT,
                  "unlock": worker.UNLOCK_ENVIRONMENT,
                  "lan-address": "UR_E2E_LAN_ADDRESS"}
