@@ -79,7 +79,8 @@ func (self *userPlanWorld) requireNoLogin(t testing.TB, ctx context.Context, dev
 	}
 }
 
-// Waits until device, whose person ended its login or was removed, uses none: it lists none, or may hold none any more.
+// Waits until device, whose person ended its login or was removed, uses none: it lists none, or may hold none any more. A
+// device that was removed has no state left to list one by.
 func awaitUserPlanGone(t testing.TB, ctx context.Context, device *userPlanDevice) {
 	t.Helper()
 	userRecoveryWait(ctx, t, device.Name+" without a login", func() (bool, error) {
@@ -87,11 +88,25 @@ func awaitUserPlanGone(t testing.TB, ctx context.Context, device *userPlanDevice
 		if errors.Is(err, sidecar.ErrConnectionRefused) || errors.Is(err, sidecar.ErrDeviceSealRefused) {
 			return true, nil
 		}
+		if err != nil && device.Sidecar().Status().State == sidecar.SidecarStateRevoked {
+			return true, nil
+		}
 		if logins := userPlanLogins(views); err == nil && len(logins) != 0 {
 			err = errors.New(userPlanText(logins))
 		}
 		return err == nil, err
 	})
+}
+
+// The person's devices learn that they were removed, by the hint that each one's connection hands on. A login is in its
+// device's own state alone (DESIGN-COMPUTE 30.6), so no store refuses it to one that has not heard.
+func (self *userPlanPerson) hearRemoval(t testing.TB, ctx context.Context) {
+	t.Helper()
+	for _, device := range self.devices {
+		if verified, err := device.Sidecar().VerifyRevocationClaim(ctx); err != nil || !verified {
+			t.Fatalf("%s did not verify its own removal: %v", device.Name, err)
+		}
+	}
 }
 
 // device, a page or one that nobody signed in to ChatGPT on, asks OpenAI nothing and is given no answer.
