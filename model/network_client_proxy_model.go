@@ -1,6 +1,7 @@
 package model
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha1"
@@ -27,6 +28,7 @@ import (
 	"github.com/urnetwork/proxy"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/yamlerror"
 )
 
 func base32Encoder() *base32.Encoding {
@@ -77,14 +79,22 @@ type ServerProxyConfigWg struct {
 }
 
 var LoadServerProxyConfig = sync.OnceValue(func() ServerProxyConfig {
-	proxyConfigBytes := server.Vault.RequireBytes("proxy.yml")
-	var proxyConfig ServerProxyConfig
-	err := yaml.Unmarshal(proxyConfigBytes, &proxyConfig)
+	proxyConfig, err := decodeServerProxyConfig(server.Vault.RequireBytes("proxy.yml"))
 	if err != nil {
 		panic(err)
 	}
 	return proxyConfig
 })
+
+// The error names the file and the line, and nothing of the file, which holds
+// secrets.
+func decodeServerProxyConfig(proxyConfigBytes []byte) (ServerProxyConfig, error) {
+	var proxyConfig ServerProxyConfig
+	if err := yaml.Unmarshal(proxyConfigBytes, &proxyConfig); err != nil {
+		return ServerProxyConfig{}, yamlerror.Decode("proxy.yml", proxyConfigBytes, &proxyConfig, err)
+	}
+	return proxyConfig, nil
+}
 
 // the signed proxy id is intended to use in the proxy hostname,
 // to make it hard to guess a proxy id (160 bits of entropy),
@@ -223,6 +233,11 @@ type ProxyDeviceConfig struct {
 
 type ProxyDeviceState struct {
 	Location *sdk.ConnectLocation `json:"location"`
+	// StrictLocation keeps the proxy's exits in Location: its device's local
+	// authority makes every discovery strict (FindProviders2Args.Strict), so a
+	// city or region is never answered from the level above it. Unset, as
+	// every proxy before the field, allows it.
+	StrictLocation bool `json:"strict_location,omitempty"`
 
 	PerformanceProfile *sdk.PerformanceProfile `json:"performance_profile"`
 
@@ -608,6 +623,7 @@ func GetProxyDeviceConfig(ctx context.Context, proxyId server.Id) *ProxyDeviceCo
 	// the hosted proxy device applies this config's initial state at every
 	// creation
 	proxyDeviceConfig.normalizeStoredPerformanceProfile()
+	proxyDeviceConfig.normalizeStoredLocation(ctx)
 	return &proxyDeviceConfig
 }
 
@@ -645,6 +661,7 @@ func GetProxyDeviceConfigForClient(ctx context.Context, clientId server.Id, inst
 		return nil
 	}
 	proxyDeviceConfig.normalizeStoredPerformanceProfile()
+	proxyDeviceConfig.normalizeStoredLocation(ctx)
 	return &proxyDeviceConfig
 }
 
@@ -659,17 +676,33 @@ type connectCountry struct {
 // caches are.
 func init() {
 	server.OnReset(func() {
-		countryCodeConnectCountries = sync.OnceValue(loadCountryCodeConnectCountries)
+		countryCodeConnectCountries = onceRead(loadCountryCodeConnectCountries)
 	})
 }
 
+// Keeps the value of the first read that succeeds. sync.OnceValue keeps a read
+// that panicked too, and panics again at every later call. A read runs under
+// its caller's context, so it ends when that caller's time does.
+func onceRead[T any](read func(context.Context) T) func(context.Context) T {
+	var stateLock sync.Mutex
+	var value T
+	done := false
+	return func(ctx context.Context) T {
+		stateLock.Lock()
+		defer stateLock.Unlock()
+		if !done {
+			value = read(ctx)
+			done = true
+		}
+		return value
+	}
+}
+
 // county code is lower
-var countryCodeConnectCountries = sync.OnceValue(loadCountryCodeConnectCountries)
+var countryCodeConnectCountries = onceRead(loadCountryCodeConnectCountries)
 
 // Reads every country location, keyed by its lowercase country code.
-func loadCountryCodeConnectCountries() map[string]*connectCountry {
-	ctx := context.Background()
-
+func loadCountryCodeConnectCountries(ctx context.Context) map[string]*connectCountry {
 	m := map[string]*connectCountry{}
 
 	server.Db(ctx, func(conn server.PgConn) {
@@ -703,7 +736,7 @@ func loadCountryCodeConnectCountries() map[string]*connectCountry {
 
 func GetConnectLocationForCountryCode(ctx context.Context, countryCode string) *sdk.ConnectLocation {
 	normalCountryCode := strings.ToLower(countryCode)
-	c, ok := countryCodeConnectCountries()[normalCountryCode]
+	c, ok := countryCodeConnectCountries(ctx)[normalCountryCode]
 	if !ok {
 		return nil
 	}
@@ -758,16 +791,78 @@ func connectLocationOfLocation(location *Location) *sdk.ConnectLocation {
 	return connectLocation
 }
 
-// The location a proxy request names: its location, or the country its country
-// code names. nil when it names neither.
+// The location a proxy request names: the place its location names
+// (proxyLocationPlace), or the country its country code names. nil when it
+// names neither, and when its location names a place that is not found.
 func proxyConfigLocation(ctx context.Context, proxyConfig *ProxyConfig) *sdk.ConnectLocation {
 	if proxyConfig == nil || proxyConfig.InitialDeviceState == nil {
 		return nil
 	}
-	if location := proxyConfig.InitialDeviceState.Location; location != nil {
-		return location
+	if place, named := proxyLocationPlace(ctx, proxyConfig.InitialDeviceState.Location); named {
+		return place
 	}
 	return GetConnectLocationForCountryCode(ctx, proxyConfig.InitialDeviceState.CountryCode)
+}
+
+// The place a proxy's location names, as a location a device connects to: a
+// device finds providers by the connect location id alone. A location that has
+// one is returned as it is. One without it names the place of its city, region
+// or country location id, by its location type, else the country of its
+// country code. A city or region that comes without its id is not widened to
+// its country. named is whether the location names a place at all, and place is
+// nil when the place it names is not found.
+func proxyLocationPlace(ctx context.Context, location *sdk.ConnectLocation) (place *sdk.ConnectLocation, named bool) {
+	if location == nil {
+		return nil, false
+	}
+	if id := location.ConnectLocationId; id != nil &&
+		(id.ClientId != nil || id.LocationId != nil || id.LocationGroupId != nil || id.BestAvailable) {
+		return location, true
+	}
+
+	var placeId *sdk.Id
+	country := false
+	switch location.LocationType {
+	case sdk.LocationTypeCity:
+		placeId = location.CityLocationId
+	case sdk.LocationTypeRegion:
+		placeId = location.RegionLocationId
+	case sdk.LocationTypeCountry:
+		placeId = location.CountryLocationId
+		country = true
+	default:
+		placeId = cmp.Or(location.CityLocationId, location.RegionLocationId, location.CountryLocationId)
+		country = location.City == "" && location.Region == ""
+	}
+
+	if placeId != nil {
+		if stored := GetLocation(ctx, server.RequireIdFromBytes(placeId.Bytes())); stored != nil {
+			place = connectLocationOfLocation(stored)
+		}
+	} else if country {
+		if location.CountryCode == "" {
+			return nil, location.Name != "" || location.Country != ""
+		}
+		place = GetConnectLocationForCountryCode(ctx, location.CountryCode)
+	}
+	if place != nil {
+		place.Stable = location.Stable
+		place.StrongPrivacy = location.StrongPrivacy
+		place.ExcludeLocationIds = location.ExcludeLocationIds
+	}
+	return place, true
+}
+
+// Reads back a stored initial location as the place it names, so that the
+// device connects to it. A location whose place is not found reads back as it
+// is. The stored config is not rewritten.
+func (self *ProxyDeviceConfig) normalizeStoredLocation(ctx context.Context) {
+	if self.InitialDeviceState == nil {
+		return
+	}
+	if place, _ := proxyLocationPlace(ctx, self.InitialDeviceState.Location); place != nil {
+		self.InitialDeviceState.Location = place
+	}
 }
 
 type ProxyClient struct {
@@ -823,7 +918,8 @@ func (self ProxyClient) GoString() string {
 // A WireGuard config. The answer that makes it has every field; a config
 // without a secret also keeps them in the proxy's json, which the proxies list
 // shows. Of a config with a secret the list shows the public fields only.
-// Printed, it names its peer and no key that opens it.
+// The list's port is 0 when proxy.yml no longer has the proxy's host. Printed,
+// it names its peer and no key that opens it.
 type WgConfig struct {
 	WgProxyPort      int        `json:"wg_proxy_port"`
 	ClientPrivateKey string     `json:"client_private_key"`

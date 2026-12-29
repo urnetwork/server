@@ -600,11 +600,11 @@ func upsertClientReliabilityStatsBlock(
 		return strings.Compare(a.clientIdStr, b.clientIdStr)
 	})
 
-	// the latency split's stored shares (subnet_latency_split_ab.go), for the
-	// block's valid rows of the subnets it applies to; every other row keeps
-	// 1/k. The block is final, so its valid rows are all here.
+	// the latency split's stored shares (subnet_latency_split_drain.go), for
+	// the block's valid rows of the subnets it applies to; every other row
+	// keeps 1/k. The block is final, so its valid rows are all here.
 	keySharePpbs := map[rowKey]int64{}
-	settings := DefaultSubnetLatencySplitAbSettings()
+	settings := DefaultSubnetLatencySplitDrainSettings()
 	func() {
 		drainRows := []subnetLatencyDrainRow{}
 		drainKeys := []rowKey{}
@@ -631,9 +631,8 @@ func upsertClientReliabilityStatsBlock(
 			})
 			drainKeys = append(drainKeys, key)
 		}
-		blockTime := reliabilityBlockTime(blockNumber)
 		snapshot := subnetLatencySplitSnapshots.current(ctx, server.NowUtc(), settings)
-		sharePpbs, outcome := subnetLatencySplitDrainShares(drainRows, blockTime, snapshot, settings.Split)
+		sharePpbs, outcome := subnetLatencySplitDrainShares(drainRows, snapshot, settings.Split)
 		for i, ppb := range sharePpbs {
 			keySharePpbs[drainKeys[i]] = ppb
 		}
@@ -1111,6 +1110,10 @@ func ClientReliabilityRollupSynced(ctx context.Context, now time.Time) (synced b
 // of another classification forward.
 const reliabilityDegradedClassificationVersion = 2
 
+// What the monitor reads (SIGNALS.md §5.7): a window whose marker carries
+// another classification is rebuilt, whatever its age.
+const ReliabilityDegradedClassificationVersion = reliabilityDegradedClassificationVersion
+
 // A maintenance operation that has already run this long is established work,
 // not a momentary catalog sample. Starting the optional multi-partition
 // reliability re-anchor beside it creates avoidable I/O contention and an old
@@ -1387,7 +1390,7 @@ func writeReliabilityRunningWindow(
 // reliability aggregate over the block range [$1, $2) excluding degraded blocks
 // $3: ind = COUNT of the client's valid rows, rel = SUM of each row's share of
 // its subnet's block: the latency share the drain stored for it
-// (latency_share_ppb, subnet_latency_split_ab.go), else 1/valid_client_count,
+// (latency_share_ppb, subnet_latency_split_drain.go), else 1/valid_client_count,
 // where valid_client_count is the number of valid clients sharing the row's
 // (block_number, client_address_hash). A stored share is written once, so it is
 // as immutable as the block's counts. This is the SAME inner aggregation #1/#3

@@ -6,6 +6,7 @@ import (
 	"maps"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/urnetwork/connect"
@@ -134,19 +135,42 @@ func TestAuthenticatedUseIsAGuestUseDay(t *testing.T) {
 		deferred.NetworkId: {},
 		stored.NetworkId:   {},
 	}}
-	previous := guestUseDayRecords
-	t.Cleanup(func() { guestUseDayRecords = previous })
-	guestUseDayRecords = store.recorder()
+	previous := guestUseDayRecords.Swap(store.recorder())
+	t.Cleanup(func() { guestUseDayRecords.Store(previous) })
 
 	ctx := context.Background()
 	(&ClientSession{Ctx: ctx, ClientAddress: "192.0.2.1:443", ByJwt: request}).ObserveAuthenticatedUse()
 	NewDeferredClientSession(ctx, deferred).ObserveAuthenticatedUse()
 	NewLocalClientSessionWithAddressHash(ctx, [32]byte{1}, 443, stored).ObserveAuthenticatedUse()
 	(&ClientSession{Ctx: ctx, ClientAddress: "192.0.2.1:443"}).ObserveAuthenticatedUse()
-	guestUseDayRecords.pending.Wait()
+	guestUseDayRecords.Load().pending.Wait()
 
 	connect.AssertEqual(t, store.writes, 1)
 	connect.AssertEqual(t, store.days[request.NetworkId].IsZero(), false)
+}
+
+// With the record in memory the first use in a process, a second one and one after
+// the next read is due leave no goroutine behind. The bubble's end checks that: the
+// pool that the process's own record opens would outlive it.
+func TestGuestUseDaysInMemoryLeaveNothingBehind(t *testing.T) {
+	own := guestUseDayRecords.Load()
+	restore := Testing_SetGuestUseDaysInMemory()
+	synctest.Test(t, func(t *testing.T) {
+		credential := &ByJwt{NetworkId: server.NewId(), UserId: server.NewId()}
+		for _, wait := range []time.Duration{0, time.Second, 2 * defaultGuestUseDayRecorderSettings().loadInterval} {
+			time.Sleep(wait)
+			(&ClientSession{Ctx: t.Context(), ClientAddress: "192.0.2.1:443", ByJwt: credential}).ObserveAuthenticatedUse()
+		}
+		synctest.Wait()
+		records := guestUseDayRecords.Load()
+		records.stateLock.Lock()
+		defer records.stateLock.Unlock()
+		if records == own || records.days == nil || len(records.days) != 0 || records.loading {
+			t.Errorf("own record %t, days %v, loading %t, want an empty record in memory", records == own, records.days, records.loading)
+		}
+	})
+	restore()
+	connect.AssertEqual(t, guestUseDayRecords.Load() == own, true)
 }
 
 // A use changes the day of an account that is on record, never to an earlier one, and

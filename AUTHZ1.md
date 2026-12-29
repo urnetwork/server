@@ -540,9 +540,6 @@ shipped client that calls it with a client token (call sites); the verdict.
 | `POST /onboarding/click` | `handlers.OnboardingClick` → `controller.OnboardingClick` | WrapWithInputNoAuth | — (no by_jwt) | Public | — | unchanged |
 | `GET /onboarding/feedback/([^/]+)` | `handlers.OnboardingFeedbackToken` | WrapNoAuth | — (no by_jwt) | Public | — | unchanged |
 | `POST /client/events` | `handlers.ClientEventsSend` → `controller.ClientEventsSend` | WrapWithInputRequireAuth | yes | Client | — | unchanged |
-| `GET /admin/onboarding/results` | `handlers.AdminOnboardingResults` → `func` | WrapNoAuth | — (no by_jwt) | Public | — | unchanged |
-| `GET /admin/onboarding/email-tracker` | `handlers.AdminOnboardingEmailTracker` → `func` | WrapNoAuth | — (no by_jwt) | Public | — | unchanged |
-| `GET /admin/onboarding/experiments` | `handlers.AdminOnboardingExperiments` → `controller.AdminOnboardingExperiments` | WrapNoAuth | — (no by_jwt) | Public | — | unchanged |
 | `POST /subscription/stripe/payment-sheet` | `handlers.StripePaymentSheet` → `controller.StripePaymentSheet` | WrapWithInputRequireAuth | yes | App admin | apple StripeBillingClient.swift:163, android StripeSheetRequest.kt:38, windows BalanceSheets.cpp:1209, linux UpgradeSheet.cpp:746 | **FIXED** for Embed networks (403) since 2026-12-15 (§12); ordinary networks: decision 1 |
 | `POST /subscription/stripe/trial-answer` | `handlers.StripeTrialAnswer` → `controller.StripeTrialAnswer` | WrapWithInputRequireAuth | yes | App admin | the apps and ur.io, after a refused trial | new: as the payment sheet, whose card it charges |
 | `GET /subscription/stripe/prices` | `handlers.StripePrices` | WrapRequireAuth | yes | Client | — | unchanged |

@@ -1686,6 +1686,11 @@ func NewProxyDevice(
 	// discovery the device makes requires the class, set before the device
 	// exists, so its first window already draws under the lock
 	localControl.SetExitClass(proxyDeviceConfig.ExitClass)
+	// a proxy created to stay in its location: every discovery the device
+	// makes answers that location only, from its first window on
+	if initialDeviceState := proxyDeviceConfig.InitialDeviceState; initialDeviceState != nil {
+		localControl.SetStrictLocation(initialDeviceState.StrictLocation)
+	}
 	deviceLocal, err := sdk.NewPlatformDeviceLocal(
 		nil,
 		networkSpace,

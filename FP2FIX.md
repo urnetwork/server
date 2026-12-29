@@ -1,5 +1,12 @@
 # FindProviders2 supply and quality-probe repair plan
 
+Update, 2026-12-25: the modern provider gate described below is gone from the
+code, with its switch, its shadow counts and its monitor signal. Every lookup
+answers only modern providers since 2026-12-09, and no setting moves a provider
+out of a bucket for want of modern evidence
+([FP2-MODERN.md](FP2-MODERN.md), "The gate is retired"). Its sections stay as
+history.
+
 Latest owner decision, 2026-11-13 ~22:30 UTC, "accepted": **keep the 80%
 URL-probe bar, but never let a country go empty. Always admit each country's
 best few providers even below the bar.** The bar and every rule below keep
@@ -626,13 +633,19 @@ This is the one exception to "never widen the requested target" above. A
 city target whose every read was published without an admitted provider is
 answered from its region, then from its country if the region has none
 either; a region target from its country
-(`model/network_client_location_fallback.go`). The rules:
+(`model/network_client_location_fallback.go`). Since 2026-12-29 (owner
+decision) so is a city or region whose every provider the client itself has
+ruled out. The rules:
 
-- only a lack of supply climbs: the request climbs while every target it read
+- a lack of supply climbs: the request climbs while every target it read
   was published empty, the cache_empty boundary of the selection
-  observation. A target whose admitted providers the request's own
-  exclusions or filters removed is not widened (a window refill already
-  holds them), nor is one with missing or partial cache evidence;
+  observation;
+- the client's own exclusions climb: `exclude_client_ids` removed every
+  candidate, and every page of the targets was read. A traversal that ended
+  at its row allowance proves nothing of what it left, so it does not climb;
+- nothing else climbs: not a target that lost a candidate to
+  `exclude_destinations` (the window may hold that exit) or to another filter
+  of the request, nor one with missing or partial cache evidence;
 - a level never leaves the target's country, and its parents come from the
   location directory;
 - each level is one more pass of the same discovery, so every filter of the
@@ -641,19 +654,25 @@ either; a region target from its country
   once, ahead of discovery;
 - a provider a level answers carries `match`, `region` or `country`. An
   answer that did not climb is byte-identical on the wire;
-- `strict` keeps the exact answer. Older clients send none, so they get the
-  fallback. `egress_index.location_fallback: false` in provider.yml is the
+- `strict` keeps the exact answer: it is the client's one opt-out of every
+  climb. Older clients send none, so they get the fallback. A hosted proxy
+  created with `initial_device_state.strict_location` sends it on every
+  discovery. `egress_index.location_fallback: false` in provider.yml is the
   kill switch;
-- `urnetwork_findproviders2_location_fallback_total{target_kind, level}`
-  counts each answer to a city or region target that could climb, by the
-  level that answered, or `none`. The outcome counters count the final
-  answer, so a fallback answer is not an empty one there;
+- `urnetwork_findproviders2_location_fallback_total{target_kind, level,
+  cause}` counts each answer that left its city or region target, by the
+  level that answered, or `none`, and by why it first left: `no_supply`,
+  `excluded` (the client's own exclusions) or `short` (the payout rule left
+  the answer short). The outcome counters count the final answer, so a
+  fallback answer is not an empty one there;
 - an empty answer after a climb means the city, its region and its country
   were all empty. `urnetwork_findproviders2_empty_outcomes_total` records it
   under the level it read last, `country` (or `region` where the climb ended
   there), with that country's `target_country`, so the provider-count probe
   judges it by the country's admitted supply as it judges an empty country
-  request. The selection metric keeps the requested kind.
+  request. After a climb past the client's own exclusions it keeps the
+  requested kind, since they explain it at every level. The selection metric
+  keeps the requested kind.
 
 ### The country floor (2026-11-13)
 

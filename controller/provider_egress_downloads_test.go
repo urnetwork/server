@@ -1,11 +1,17 @@
 package controller
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/push"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+
+	"github.com/urnetwork/server"
 
 	"github.com/urnetwork/server/qualityprobe/download"
 )
@@ -72,5 +78,25 @@ func TestQualityprobeCatalogLeavesOutDownloadsAtRest(t *testing.T) {
 	}
 	if awake := downloadsNotAtRest(targets, nil); len(awake) != 3 {
 		t.Errorf("without a rest: %+v", awake)
+	}
+}
+
+func TestProviderDownloadRestMetricCanBePushed(t *testing.T) {
+	providerDownloadSiteAtRest.WithLabelValues("push-test.example").Set(1)
+	t.Cleanup(func() { providerDownloadSiteAtRest.DeleteLabelValues("push-test.example") })
+	registry := prometheus.NewPedanticRegistry()
+	registry.MustRegister(providerDownloadSiteAtRest)
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer receiver.Close()
+	pusher := push.New(receiver.URL, "api").Gatherer(registry)
+	for _, label := range server.StatsPushReservedLabelNames() {
+		if label != "job" {
+			pusher.Grouping(label, "test")
+		}
+	}
+	if err := pusher.Push(); err != nil {
+		t.Fatal(err)
 	}
 }

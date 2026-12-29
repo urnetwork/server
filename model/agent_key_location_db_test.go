@@ -77,6 +77,14 @@ func TestAgentKeyOpensProxiesAtItsLocations(t *testing.T) {
 		opensAt(germany, countryCode("DE"), berlin.CountryLocationId)
 		opensAt(germany, &ProxyConfig{}, berlin.CountryLocationId)
 		opensAt(germany, at(&sdk.ConnectLocationId{LocationId: sdkId(berlin.LocationId)}, nil), berlin.LocationId)
+		countryIn := func(countryCode string) *ProxyConfig {
+			state := ProxyDeviceState{Location: &sdk.ConnectLocation{CountryCode: countryCode}}
+			return &ProxyConfig{InitialDeviceState: &ExtendedProxyDeviceState{ProxyDeviceState: state}}
+		}
+		opensAt(germany, countryIn("DE"), berlin.CountryLocationId)
+		refused(germany, countryIn("us"))
+		// a place that is not found is not replaced by the key's
+		refused(germany, countryIn("zz"))
 		refused(germany, countryCode("us"))
 		refused(germany, countryCode("US"))
 		refused(germany, countryCode("zz"))

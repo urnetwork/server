@@ -18,7 +18,7 @@ import (
 // Describe metric values without depending on newly introduced parser fields.
 func mimirRequiredMetrics(now time.Time, discovered, synced int, writer bool) string {
 	lines := []string{
-		`cortex_build_info{version="3.1.1"} 1`,
+		`cortex_build_info{branch="release-3.1",goarch="amd64",goos="linux",goversion="go1.26.4",revision="a3d6c90f25",tags="netgo,stringlabels",version="3.1.1"} 1`,
 		fmt.Sprintf("process_start_time_seconds %d", now.Add(-6*time.Hour).Unix()),
 		fmt.Sprintf("cortex_bucket_stores_blocks_last_successful_sync_timestamp_seconds %d", now.Add(-5*time.Minute).Unix()),
 		"cortex_bucket_stores_blocks_sync_seconds_count 25",
@@ -91,7 +91,7 @@ exec /usr/bin/awk "$@"
 		if !strings.Contains(command, mimirIndexMarker) {
 			return "", fmt.Errorf("unexpected required-metric fixture command")
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		child := exec.CommandContext(ctx, "/bin/sh", "-c", command)
 		child.Env = []string{

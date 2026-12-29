@@ -73,13 +73,13 @@ func TestHostedExitDrawsTakeOnlyModernProviders(t *testing.T) {
 		for _, clientId := range fixture.NonModernClientIds() {
 			admitted[clientId] = true
 		}
-		supply, err := findProvidersExitClassSupply(modernRuleTestSession(ctx, server.NewId()), specs, ExitClassResidential)
+		supply, err := findProvidersExitClassSupply(modernRuleTestSession(ctx, server.NewId()), specs, ExitClassResidential, false)
 		connect.AssertEqual(t, err, nil)
 		if supply {
 			t.Fatal("the residential supply check counted residential providers that are not modern")
 		}
 		admitted[fixture.ModernNativeClientId] = true
-		supply, err = findProvidersExitClassSupply(modernRuleTestSession(ctx, server.NewId()), specs, ExitClassResidential)
+		supply, err = findProvidersExitClassSupply(modernRuleTestSession(ctx, server.NewId()), specs, ExitClassResidential, false)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, supply, true)
 	})

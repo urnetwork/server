@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/urnetwork/server/yamlerror"
 )
 
 // The public edge inventory of the active vault `services.yml` version: each
@@ -212,7 +214,7 @@ func ActiveEdgeLbInterfaces(
 func ParseServicesLbInventory(servicesYamlBytes []byte) (*ServicesLbInventory, error) {
 	var services servicesLbInventoryYaml
 	if err := yaml.Unmarshal(servicesYamlBytes, &services); err != nil {
-		return nil, fmt.Errorf("services.yml: %w", err)
+		return nil, yamlerror.Decode("services.yml", servicesYamlBytes, &services, err)
 	}
 	if len(services.Versions) == 0 {
 		return nil, fmt.Errorf("services.yml: no active version")

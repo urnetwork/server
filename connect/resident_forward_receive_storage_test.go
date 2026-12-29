@@ -26,7 +26,12 @@ type privateForwardStoragePair struct {
 // Both variants run the actual constructor, framing and joined connection owner.
 // Only the carrier is a local pipe; the peer always uses the unchanged settings.
 func privateOpenForwardStorage(op ExchangeOp, size int, mode string, payloads [][]byte) (*privateForwardStoragePair, error) {
-	settings := DefaultExchangeSettingsWithBufferSize(size)
+	return privateOpenForwardStorageWithSettings(op, DefaultExchangeSettingsWithBufferSize(size), mode, payloads)
+}
+
+// The caller's settings carry the queue depths; the timeouts and the dial are
+// the fixture's.
+func privateOpenForwardStorageWithSettings(op ExchangeOp, settings *ExchangeSettings, mode string, payloads [][]byte) (*privateForwardStoragePair, error) {
 	settings.ExchangePingTimeout = time.Hour
 	settings.ExchangeReadTimeout = time.Minute
 	settings.ExchangeReadHeaderTimeout = time.Second

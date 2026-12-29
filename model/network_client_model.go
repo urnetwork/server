@@ -1013,22 +1013,15 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 				// is dark, this cap is not enforced and no count runs at all (see
 				// pro.yml). Provisioning must never be refused while dark. A
 				// provider install (provide intent) is exempt and is not counted:
-				// it never becomes a peer (NetworkPeerCategoryProvider). A hosted
-				// proxy is neither counted nor capped here: its own cap and create
-				// rate govern it (owner decision 2026-11-08). The limit is per
-				// network: an Embed plan raises it (see
-				// network_client_limit_model.go); the peer valve keeps the constant.
+				// it never becomes a peer (NetworkPeerCategoryProvider). A provider
+				// from before the install records is not counted either
+				// (recordlessProviderSql). A hosted proxy is neither counted nor
+				// capped here: its own cap and create rate govern it (owner
+				// decision 2026-11-08). The limit is per network: an Embed plan
+				// raises it (see network_client_limit_model.go); the peer valve
+				// keeps the constant.
 				if Pro().EnforceConcurrentClients && !authClient.ProvideIntent && authClient.ProxyConfig == nil {
-					topLevelClientLimit := networkTopLevelClientLimitInTx(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId)
-					// the count stops at the limit since only the threshold matters
-					topLevelClientCount := countNetworkActiveTopLevelClients(
-						clientSession.Ctx,
-						tx,
-						clientSession.ByJwt.NetworkId,
-						topLevelClientLimit+1,
-						topLevelClientCountExamineBudget,
-					)
-					if topLevelClientLimit <= topLevelClientCount {
+					if networkTopLevelClientCapReached(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId) {
 						authClientResult = &AuthNetworkClientResult{
 							Error: &AuthNetworkClientError{
 								ClientLimitExceeded: true,
@@ -2962,6 +2955,12 @@ type NetworkClientsResult struct {
 	// whole list
 	NextCursor *string `json:"next_cursor,omitempty"`
 
+	// in the first page of the devices list of an app whose network has more
+	// clients than an app can read (network_client_list_newest.go): the clients
+	// are its newest devices, its providers are left out, and no page follows.
+	// Absent otherwise
+	NewestDevicesOnly bool `json:"newest_devices_only,omitempty"`
+
 	// what the network's plan does with the Pro-only proxy features, in the
 	// proxies list only (GetNetworkProxies)
 	Plan *NetworkProxiesPlan `json:"plan,omitempty"`
@@ -3086,8 +3085,9 @@ type networkClientListFilter struct {
 	clientId *server.Id
 
 	// the listed clients by id, in client id order: the proxies list's ids
-	// from its previous read at an unchanged revision (getNetworkProxyList).
-	// Each still passes every test of the list.
+	// from its previous read at an unchanged revision (getNetworkProxyList),
+	// or a large network's newest devices (newestNetworkDeviceClientIds). Each
+	// still passes every test of the list. Empty lists none.
 	clientIds []server.Id
 
 	afterClientId *server.Id
@@ -3096,7 +3096,9 @@ type networkClientListFilter struct {
 
 // The devices list of GetNetworkClients one device or a page at a time, so an
 // answer is bounded however many devices the network has. A page's
-// `next_cursor` is absent on the last page. An invalid `client_id`, `limit` or
+// `next_cursor` is absent on the last page. An app's first page of a network
+// with more clients than the app can read holds the newest devices alone
+// (network_client_list_newest.go). An invalid `client_id`, `limit` or
 // `cursor`, or a `client_id` with either of the others, is a 400.
 func ListNetworkClients(listNetworkClients *ListNetworkClientsArgs, clientSession *session.ClientSession) (*NetworkClientsResult, error) {
 	filter := &networkClientListFilter{}
@@ -3120,6 +3122,17 @@ func ListNetworkClients(listNetworkClients *ListNetworkClientsArgs, clientSessio
 		}
 		filter.afterClientId = afterClientId
 		filter.limit = limit
+		if afterClientId == nil && appReadsNetworkClientList(clientSession) {
+			if newestClientIds, newestOnly := newestNetworkDeviceClientIds(clientSession.Ctx, clientSession.ByJwt.NetworkId, limit); newestOnly {
+				result, err := getNetworkClientList(clientSession, networkClientListDevices, &networkClientListFilter{
+					clientIds: newestClientIds,
+				})
+				if result != nil {
+					result.NewestDevicesOnly = true
+				}
+				return result, err
+			}
+		}
 	}
 	return getNetworkClientList(clientSession, networkClientListDevices, filter)
 }

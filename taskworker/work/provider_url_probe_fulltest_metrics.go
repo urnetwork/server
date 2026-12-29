@@ -25,14 +25,14 @@ var urlProbeFullTestsNotTestedTotal = prometheus.NewCounterVec(prometheus.Counte
 
 var urlProbeDownloadsBySiteTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Name: "urnetwork_url_probe_downloads_by_site_total",
-	Help: "The full tests' downloads by the site (host) of the file (qualityprobe.yml downloads) and how they ended. Each turn draws its site at random, so a site that fails or refuses more than the others is at fault itself",
-}, []string{"host", "outcome"})
+	Help: "The full tests' downloads by the site (site_host) of the file (qualityprobe.yml downloads) and how they ended. Each turn draws its site at random, so a site that fails or refuses more than the others is at fault itself",
+}, []string{"site_host", "outcome"})
 
 var urlProbeDownloadBytesPerSecond = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 	Name:    "urnetwork_url_probe_download_bytes_per_second",
-	Help:    "The measured downloads' speed from the body's first byte to its last, by the site (host) of the file. Each turn draws its site at random, so a site whose middle is under the others' is slow itself",
+	Help:    "The measured downloads' speed from the body's first byte to its last, by the site (site_host) of the file. Each turn draws its site at random, so a site whose middle is under the others' is slow itself",
 	Buckets: []float64{125_000, 250_000, 500_000, 1_000_000, 2_000_000, 4_000_000, 8_000_000},
-}, []string{"host"})
+}, []string{"site_host"})
 
 var urlProbeDownloadRoundTrips = prometheus.NewHistogramVec(prometheus.HistogramOpts{
 	Name:    "urnetwork_url_probe_download_round_trips",

@@ -1,0 +1,50 @@
+[
+	{
+		"description": "Synthetic proxy",
+		"device_spec": "Synthetic spec",
+		"proxy_config": {
+			"enable_wg": true,
+			"initial_device_state": {
+				"country_code": "us",
+				"performance_profile": {
+					"window_type": "quality"
+				}
+			}
+		}
+	},
+	{
+		"client_id": "00000000-0000-4000-8000-000000000001",
+		"source_client_id": "00000000-0000-4000-8000-000000000002",
+		"description": "Synthetic proxy",
+		"device_spec": "Synthetic spec",
+		"proxy_config": {
+			"enable_wg": true,
+			"lock_caller_ip": true,
+			"lock_ip_list": ["192.0.2.1", "198.51.100.0/24"],
+			"https_require_auth": true,
+			"initial_device_state": {
+				"location": {
+					"connect_location_id": {
+						"client_id": "00000000-0000-4000-8000-000000000003",
+						"location_id": "00000000-0000-4000-8000-000000000004",
+						"location_group_id": "00000000-0000-4000-8000-000000000005",
+						"best_available": true
+					},
+					"name": "Synthetic place",
+					"location_type": "city"
+				},
+				"performance_profile": {
+					"window_type": "speed",
+					"window_size": {
+						"window_size_min": 2,
+						"window_size_max": 4,
+						"window_size_hard_max": 6,
+						"window_size_reconnect_scale": 0.5,
+						"keep_healthiest_count": 1,
+						"ulimit": 8
+					}
+				}
+			}
+		}
+	}
+]

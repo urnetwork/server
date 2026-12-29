@@ -98,8 +98,8 @@ func TestUpdateClientScoresWritesTypedPagesOnlyWithTypedScorePages(t *testing.T)
 			config string
 			typed  bool
 		}{
-			{config: "enable_egress_test: false\n", typed: false},
-			{config: "enable_egress_test: false\negress_index:\n  typed_score_pages: true\n", typed: true},
+			{config: "{}\n", typed: false},
+			{config: "egress_index:\n  typed_score_pages: true\n", typed: true},
 		} {
 			// only this export's documents: the first export also writes
 			// every caller's duplicate payloads, which outlive it

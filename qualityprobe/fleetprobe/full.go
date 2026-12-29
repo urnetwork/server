@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"math/rand/v2"
 	"net/http"
 	"sync"
 	"time"
@@ -254,7 +253,7 @@ func NewFullProber(options FullOptions) *prober.Prober {
 			// and one it makes a country check in, that site
 			var countryCheck *urlProbeCountryCheck
 			if options.UrlProbe && provider.CountryCheck && !provider.FullTest && !provider.PostQuantum {
-				countryCheck = newUrlProbeCountryCheck(pool, provider.Place, provider.IpFamily.Normalize(), DefaultUrlProbeCountryCheckSettings(), rand.New(rand.NewPCG(rand.Uint64(), rand.Uint64())))
+				countryCheck = newUrlProbeCountryCheck(pool, provider.Place, provider.IpFamily.Normalize(), DefaultUrlProbeCountryCheckSettings(), connect.NewSecureRand())
 			}
 			if countryCheck != nil {
 				hosts = append(hosts, countryCheck.hosts()...)

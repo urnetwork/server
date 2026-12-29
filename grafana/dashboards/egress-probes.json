@@ -7815,13 +7815,13 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "topk(15, sum by (host) (increase(urnetwork_url_probe_downloads_by_site_total{env=\"$env\",service=\"taskworker\",instance!=\"\",outcome=~\"failed|refused_by_site\"}[1h])) / (sum by (host) (increase(urnetwork_url_probe_downloads_by_site_total{env=\"$env\",service=\"taskworker\",instance!=\"\",outcome!=\"not_tested\"}[1h])) >= 20))",
-          "legendFormat": "{{host}}"
+          "expr": "topk(15, sum by (site_host) (increase(urnetwork_url_probe_downloads_by_site_total{env=\"$env\",service=\"taskworker\",instance!=\"\",outcome=~\"failed|refused_by_site\"}[1h])) / (sum by (site_host) (increase(urnetwork_url_probe_downloads_by_site_total{env=\"$env\",service=\"taskworker\",instance!=\"\",outcome!=\"not_tested\"}[1h])) >= 20))",
+          "legendFormat": "{{site_host}}"
         },
         {
           "refId": "B",
-          "expr": "max by (host) (urnetwork_provider_download_site_at_rest{env=\"$env\",service=\"taskworker\",instance!=\"\"}) == 1",
-          "legendFormat": "{{host}} rests"
+          "expr": "max by (site_host) (urnetwork_provider_download_site_at_rest{env=\"$env\",service=\"taskworker\",instance!=\"\"}) == 1",
+          "legendFormat": "{{site_host}} rests"
         }
       ],
       "interval": "5m"

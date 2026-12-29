@@ -129,7 +129,7 @@ func TestUniqueExitSupplyDrawableFollowsTheBucketDecision(t *testing.T) {
 		{name: "not modern", facts: providerEgressFacts{egressQuality: &passing, qualityRunsMet: true, speedRunsMet: true, modernOutcome: ProviderModernOutcomeNotPostQuantum}, drawable: false},
 	} {
 		facts := c.facts
-		if drawable := uniqueExitSupplyDrawable(decideProviderEgress(&facts, true)); drawable != c.drawable {
+		if drawable := uniqueExitSupplyDrawable(decideProviderEgress(&facts)); drawable != c.drawable {
 			t.Errorf("%s: drawable %t, want %t", c.name, drawable, c.drawable)
 		}
 	}
@@ -240,7 +240,7 @@ func TestUniqueExitResidentialUsableSupplyCountsWhatALockedDrawCouldTake(t *test
 				case notModern:
 					facts.modernOutcome = ProviderModernOutcomeNotPostQuantum
 				}
-				decisions[member.clientId] = decideProviderEgress(&facts, true)
+				decisions[member.clientId] = decideProviderEgress(&facts)
 			}
 			return decisions
 		})()
