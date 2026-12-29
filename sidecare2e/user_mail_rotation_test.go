@@ -262,7 +262,8 @@ func runUserMail3Rotation(ctx context.Context, t testing.TB, closing *caseClose,
 		t.Error("a burned address was taken back")
 	}
 	checkBurnerDkimRetirement(ctx, t, world, notebook.route, notebook.selector, newRoute, newSelector, home.settings)
-	checkBurnerDnsRecords(ctx, t, zone.Root, home.network, notebook.route.Domain, false)
+	checkBurnedDnsRecords(ctx, t, zone.Root, home.network, notebook.route.Domain)
+	awaitBurnedNullMx(ctx, t, world, notebook.route.Domain)
 	checkBurnerDnsRecords(ctx, t, zone.Root, home.network, newRoute.Domain, true)
 	cut.point(t)
 
