@@ -12,7 +12,7 @@ import (
 )
 
 // The stored copy of an upload whose one log is content.
-func testingScrubbedFeedbackLog(t testing.TB, content string) string {
+func testingScrubbedFeedbackLog(t *testing.T, content string) string {
 	t.Helper()
 	directory := t.TempDir()
 	const name = "app/urnetwork.host.user.log.INFO.20261208-120000.101"
@@ -30,20 +30,13 @@ func testingScrubbedFeedbackLog(t testing.TB, content string) string {
 }
 
 // The stored copy of an upload holds none of the secrets that the sdk's masks take:
-// the lines are the ones that the sdk's tests read (connect/logsecretlines).
+// the lines are the ones that the sdk's tests read (connect/logsecretlines). Each is a
+// log of its own, as a line that begins a private key takes the next ones with it.
 func TestScrubFeedbackLogMasksEachSecretThatALineNames(t *testing.T) {
-	content := &strings.Builder{}
-	lines := logsecretlines.WithSecret()
-	for _, c := range lines {
-		content.WriteString(strings.TrimRight(c.Line, "\r\n") + "\n")
-	}
-	storedLines := strings.Split(testingScrubbedFeedbackLog(t, content.String()), "\n")
-	if len(storedLines) != len(lines)+1 {
-		t.Fatalf("%d lines are stored as %d", len(lines), len(storedLines)-1)
-	}
-	for i, c := range lines {
-		if strings.Contains(storedLines[i], c.Secret) || strings.Count(storedLines[i], "<secret:") != 1 {
-			t.Errorf("%q\n  is stored as %q", c.Line, storedLines[i])
+	for _, c := range logsecretlines.WithSecret() {
+		stored := testingScrubbedFeedbackLog(t, strings.TrimRight(c.Line, "\r\n")+"\n")
+		if strings.Contains(stored, c.Secret) || strings.Count(stored, "<secret:") != 1 {
+			t.Errorf("%q\n  is stored as %q", c.Line, stored)
 		}
 	}
 }
