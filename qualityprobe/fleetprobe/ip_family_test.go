@@ -54,11 +54,12 @@ func TestProviderFamilyReachesTheTunnel(t *testing.T) {
 }
 
 // The health run of a probe carries its provider's families from the claim,
-// and the UDP setting of the country it is published under.
+// and the UDP setting and turn share of the country it is published under.
 func TestProviderFamilyAndCountryUdpSettingReachTheLoads(t *testing.T) {
 	pool := smallPool()
 	disabled := false
 	pool.CountrySettings = map[string]egresshealth.CountrySettings{"ru": {UdpProbes: &disabled}}
+	pool.CountryLists = map[string]egresshealth.CountryList{"ru": {TurnShare: 0.2, Destinations: []egresshealth.Destination{{Name: "ru-site", Class: egresshealth.ClassSite, Url: "https://ru-site.example/"}}}}
 	options := FullOptions{UrlProbe: true, ProbeTimeout: time.Minute, Pool: func() *egresshealth.Pool { return pool }}
 	state := &probeState{pool: pool, ipFamily: egresshealth.IpFamilyDualstack}
 	for _, c := range []struct {
@@ -75,6 +76,13 @@ func TestProviderFamilyAndCountryUdpSettingReachTheLoads(t *testing.T) {
 		opts, err := fullHealthOptions(options, c.state, c.place)
 		if err != nil {
 			t.Fatal(err)
+		}
+		share := egresshealth.DefaultCountryTurnShare
+		if c.udpDisabled {
+			share = 0.2
+		}
+		if opts.CountryTurnShare != share || (len(opts.CountryDestinations) == 1) != c.udpDisabled {
+			t.Fatalf("%+v: country sites %v at turn share %v, want %v", c.place, opts.CountryDestinations, opts.CountryTurnShare, share)
 		}
 		if opts.ProviderIpFamily != c.family || opts.UdpProbesDisabled != c.udpDisabled || !opts.UrlProbe {
 			t.Fatalf("%+v: family %q udp disabled %t", c.place, opts.ProviderIpFamily, opts.UdpProbesDisabled)

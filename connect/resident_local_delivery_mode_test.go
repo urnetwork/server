@@ -42,7 +42,7 @@ var localDeliveryTestModes = []localDeliveryTestMode{localDeliveryTestTcp, local
 //   - in_process turns both ceilings on with every block allowed and reads a
 //     fixed control in place of Redis, so neither a missing Redis nor a control
 //     left in the test Redis can turn it off;
-//   - control turns both ceilings on with the production defaults (off) and
+//   - control turns both ceilings on with the production defaults (all) and
 //     reads the Redis control, as the connect service does.
 func (self localDeliveryTestMode) apply(settings *ExchangeSettings) {
 	defaults := DefaultExchangeLocalTransportSettings()

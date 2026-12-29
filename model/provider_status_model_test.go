@@ -97,7 +97,7 @@ func testingProviderStatusModern(facts *providerStatusFacts, countFilter *provid
 // testing minimums, returning the evaluation and the wire status.
 func testingProviderStatus(facts *providerStatusFacts, countFilter providerCountFilter) (*providerStatusEvaluation, *ProviderStatus) {
 	settings := DefaultEgressIndexSettings()
-	evaluation := evaluateProviderStatus(facts, countFilter, settings, false, testingProviderStatusMinimums)
+	evaluation := evaluateProviderStatus(facts, countFilter, settings, testingProviderStatusMinimums)
 	return evaluation, newProviderStatus(facts, evaluation, countFilter, settings, testingProviderStatusMinimums, testingProviderStatusNow)
 }
 
@@ -138,6 +138,23 @@ func TestProviderStatusReasonOrder(t *testing.T) {
 			f.connected = false
 			c.arinRisk[f.clientId] = true
 		}, reason: ProviderStatusReasonNotConnected, code: "not_connected"},
+		{name: "closed at the client limit", modify: func(f *providerStatusFacts, c *providerCountFilter) {
+			f.connected = false
+			f.clientLimited = true
+			c.arinRisk[f.clientId] = true
+		}, reason: ProviderStatusReasonClientLimit, code: "not_connected"},
+		{name: "over the client limit before it ever connected", modify: func(f *providerStatusFacts, c *providerCountFilter) {
+			f.hasRollup = false
+			f.connected = false
+			f.valid = false
+			f.clientLimited = true
+		}, reason: ProviderStatusReasonClientLimit, code: "not_connected"},
+		{name: "not providing, whatever the limit", modify: func(f *providerStatusFacts, c *providerCountFilter) {
+			f.providePublic = false
+			f.provideNetwork = false
+			f.connected = false
+			f.clientLimited = true
+		}, reason: ProviderStatusReasonNotProviding, code: "not_providing"},
 		{name: "two addresses", modify: func(f *providerStatusFacts, c *providerCountFilter) {
 			f.valid = false
 		}, reason: ProviderStatusReasonLocationInvalid, code: "location_invalid"},

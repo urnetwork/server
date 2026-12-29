@@ -226,7 +226,7 @@ func TestUrlProbeSecurityPoolGetsEqualProbability(t *testing.T) {
 		rng := rand.New(rand.NewPCG(uint64(seed), 0))
 		if rng.IntN(2) != 0 {
 			expected = "general"
-			if rng.IntN(2) == 1 {
+			if rng.Float64() < DefaultCountryTurnShare {
 				expected = "country"
 			}
 		}

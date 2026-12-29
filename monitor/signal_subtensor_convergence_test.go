@@ -573,6 +573,36 @@ func TestSubtensorConvergenceGenerationRejectsYoungCompleteHour(t *testing.T) {
 	}
 }
 
+// The published Finney archive runs in subtensor-mainnet and its metrics carry
+// the job subtensor. Beside the container of that name the job is ambiguous.
+func TestSubtensorConvergenceReadsThePublishedArchiveUnderItsMetricsJob(t *testing.T) {
+	now := time.Date(2099, 2, 3, 4, 5, 6, 0, time.UTC)
+	settings := subtensorConvergenceGenerationTestSettings(nil, now)
+	subtensor := settings.Hosts[1].Subtensor
+	subtensor.Nodes = []SubtensorNodeSettings{{Name: "archive", SyncMode: "full", ContainerName: "subtensor"}}
+	payload := subtensorConvergenceGenerationTestPayload(t, now, settings, subtensorConvergenceGenerationTestHealthyFixture())
+	subtensor.Nodes[0].ContainerName = "subtensor-mainnet"
+	identity := subtensorConvergenceGenerationTestIdentity(t, now.Add(-2*time.Hour))
+	source, capture := subtensorConvergenceGenerationTestTransport(now, payload, func(HostSettings, string, int) string { return identity })
+	settings.Source = source
+	alerts, err := NewSubtensorConvergenceSignal().Run(context.Background(), settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(alerts) != 0 {
+		t.Fatalf("the archive's own metrics were not accepted: %+v", alerts)
+	}
+	if calls := capture.helperCallKVs["subtensor.example.test\x00subtensor-mainnet"]; calls != 2 {
+		t.Fatalf("the archive's container was qualified %d times, want 2", calls)
+	}
+	_, err = subtensorConvergenceTargets([]*host{{name: "subtensor.example.test", subtensor: &SubtensorHostSettings{Nodes: []SubtensorNodeSettings{
+		{Name: "archive", ContainerName: "subtensor-mainnet"}, {Name: "testnet", ContainerName: "subtensor"},
+	}}}})
+	if err == nil {
+		t.Fatal("two containers under one metrics job were accepted")
+	}
+}
+
 func TestSubtensorConvergenceGenerationRejectsChangeAcrossQuery(t *testing.T) {
 	now := time.Date(2099, 2, 3, 4, 5, 6, 0, time.UTC)
 	settings := subtensorConvergenceGenerationTestSettings(nil, now)
@@ -969,8 +999,9 @@ func TestSubtensorConvergenceGenerationRejectsUnsupportedContainerWithoutContact
 func TestSubtensorConvergenceGenerationQualifiesTheMainnetArchiveContainer(t *testing.T) {
 	now := time.Date(2099, 2, 3, 4, 5, 6, 0, time.UTC)
 	settings := subtensorConvergenceGenerationTestSettings(nil, now)
-	settings.Hosts[1].Subtensor.Nodes[0].ContainerName = "subtensor-mainnet"
+	// The archive's metrics carry the job subtensor, not its container's name.
 	payload := subtensorConvergenceGenerationTestPayload(t, now, settings, subtensorConvergenceGenerationTestHealthyFixture())
+	settings.Hosts[1].Subtensor.Nodes[0].ContainerName = "subtensor-mainnet"
 	identity := subtensorConvergenceGenerationTestIdentity(t, now.Add(-2*time.Hour))
 	source, capture := subtensorConvergenceGenerationTestTransport(now, payload, func(HostSettings, string, int) string { return identity })
 	settings.Source = source

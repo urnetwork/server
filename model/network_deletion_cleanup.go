@@ -278,6 +278,8 @@ var deletedNetworkTables = []*deletedNetworkTable{
 	{table: "network_referral_referee", keyColumn: "network_id", keyColumns: []string{"network_id"}},
 	{table: "network_referral_app_day", keyColumn: "network_id", keyColumns: []string{"network_id", "day"}},
 	{table: "network_mail_context", keyColumn: "network_id", keyColumns: []string{"network_id"}},
+	// the day a guest account was last used (guest_use_day_model.go)
+	{table: "guest_use_day", keyColumn: "network_id", keyColumns: []string{"network_id"}},
 	// where the sign-up came from (network_acquisition_model.go)
 	{table: "network_acquisition", keyColumn: "network_id", keyColumns: []string{"network_id"}},
 	{table: "network_onboarding", keyColumn: "network_id", keyColumns: []string{"network_id"}},
@@ -1342,7 +1344,8 @@ func removeDeletedNetworkClients(
 		lockedIdStrings := idStrings(lockedClientIds)
 
 		// the provider work journal's endpoint fences, before the connection
-		// rows its trigger journals (as the prober shard reap)
+		// rows its trigger journals (as the prober shard reap); none without a
+		// session signer
 		providerWorkLockCurrentSessionMutationInTx(ctx, tx, lockedClientIds...)
 
 		statements := []*deletedNetworkStatement{

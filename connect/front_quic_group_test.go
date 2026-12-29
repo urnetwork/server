@@ -14,6 +14,7 @@ package connect
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -25,6 +26,8 @@ import (
 
 	quic "github.com/urnetwork/quic-go"
 	"github.com/urnetwork/quic-go/http3"
+
+	"github.com/urnetwork/server/nginx"
 )
 
 // An h3 api client of the front through dial, every connection it makes
@@ -301,6 +304,225 @@ func TestFrontCloseSendsEachApiConnectionsCloseThroughItsSockets(t *testing.T) {
 			t.Fatalf("the api connection was closed with %#x, want H3_NO_ERROR", code)
 		}
 	}
+}
+
+// An api connection the front accepted hears of the forced close at once
+// wherever its dispatch is, as one its h3 server serves does: accepted only, or
+// admitted and not yet handed to its h3 server. Otherwise the client would
+// learn of the close only from its own idle timeout.
+func TestFrontCloseReachesEachApiConnectionNotYetServed(t *testing.T) {
+	for _, step := range []string{"accepted", "admitted"} {
+		for _, portKind := range []string{frontPortQuic, frontPortWhodis} {
+			t.Run(step+" on "+portKind, func(t *testing.T) {
+				code, arrived := testFrontCloseWhileHeld(t, portKind, testFrontApiName, []string{http3.NextProtoH3}, func(env *testFrontEnv, hold func()) {
+					switch step {
+					case "accepted":
+						env.settings.dispatchObserverForTest = func(string, nginx.NameClass) {
+							hold()
+						}
+					case "admitted":
+						env.settings.connectionResultObserverForTest = func(_ string, _ string, result string, _ string, _ string) {
+							if result == frontQuicResultApi {
+								hold()
+							}
+						}
+					}
+				})
+				// a connection only accepted may not have completed its
+				// handshake at the front, and such a close carries no code
+				// (RFC 9000 §10.2.3)
+				if step == "admitted" && !arrived {
+					t.Fatal("the connection was closed without its application code")
+				}
+				if arrived && code != quic.ApplicationErrorCode(http3.ErrCodeNoError) {
+					t.Fatalf("the api connection was closed with %#x, want H3_NO_ERROR", code)
+				}
+			})
+		}
+	}
+}
+
+// A connect connection the front accepted hears of the forced close at once
+// before its dispatch hands it on, as one connect serves does
+// (TestConnectH3FailureFrontCloseEndsEveryStep).
+func TestFrontCloseReachesEachConnectConnectionNotYetServed(t *testing.T) {
+	for _, portKind := range []string{frontPortQuic, frontPortWhodis} {
+		t.Run(portKind, func(t *testing.T) {
+			code, arrived := testFrontCloseWhileHeld(t, portKind, testFrontConnectName, nil, func(env *testFrontEnv, hold func()) {
+				env.settings.dispatchObserverForTest = func(string, nginx.NameClass) {
+					hold()
+				}
+			})
+			if arrived && code != 0 {
+				t.Fatalf("the connect connection was closed with %#x, want 0", code)
+			}
+		})
+	}
+}
+
+// Api and connect connections that were ready when the front stopped accepting
+// hear of its close at once too. They connect here between the last accept and
+// the transport's close, so none is ever accepted for serving.
+func TestFrontCloseReachesEachConnectionNotAccepted(t *testing.T) {
+	const connectionCount = 8
+	for _, portKind := range []string{frontPortQuic, frontPortWhodis} {
+		t.Run(portKind, func(t *testing.T) {
+			stopped := make(chan struct{})
+			release := make(chan struct{})
+			var stoppedOnce, releaseOnce sync.Once
+			defer releaseOnce.Do(func() { close(release) })
+			env := newTestFrontEnv(t, func(env *testFrontEnv) {
+				env.settings.quicTransportServeEndObserverForTest = func(key frontSocketKey) {
+					if key.portKind == portKind && key.interfaceName == testFrontInterfaceA && key.family == frontFamilyIpv4 {
+						stoppedOnce.Do(func() { close(stopped) })
+						<-release
+					}
+				}
+				env.settings.dispatchObserverForTest = func(serverName string, _ nginx.NameClass) {
+					t.Errorf("a connection to %s was served", serverName)
+				}
+			})
+			closed := make(chan struct{})
+			go func() {
+				defer close(closed)
+				env.frontServer.close()
+			}()
+			testFrontWait(t, stopped, "the last accept")
+
+			address, _ := env.address(testFrontInterfaceA, frontFamilyIpv4)
+			closes := make(chan error, connectionCount)
+			for i := range connectionCount {
+				serverName, nextProtos, wantCode := testFrontConnectName, []string(nil), quic.ApplicationErrorCode(0)
+				if i%2 == 0 {
+					serverName, nextProtos, wantCode = testFrontApiName, []string{http3.NextProtoH3}, quic.ApplicationErrorCode(http3.ErrCodeNoError)
+				}
+				conn, err := env.dialQuic(address, portKind, serverName, nextProtos)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer conn.CloseWithError(0, "")
+				go func() {
+					code, arrived, err := testFrontCloseCode(conn, nil)
+					// one the listener had not made ready yet is refused
+					var transportErr *quic.TransportError
+					switch {
+					case errors.As(err, &transportErr) && transportErr.Remote && transportErr.ErrorCode == quic.ConnectionRefused:
+						closes <- nil
+					case err != nil:
+						closes <- fmt.Errorf("%s: %w", serverName, err)
+					case arrived && code != wantCode:
+						closes <- fmt.Errorf("%s: closed with %#x, want %#x", serverName, code, wantCode)
+					default:
+						closes <- nil
+					}
+				}()
+			}
+			releaseOnce.Do(func() { close(release) })
+			testFrontWait(t, closed, "the front's close")
+			for range connectionCount {
+				if err := <-closes; err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+}
+
+// A front's transport keeps an api or a connect connection only while it is
+// open: one that ended leaves its set, on the quic and the whodis ports, so a
+// front that runs for long holds, and at its close tells, only live ones.
+func TestFrontForgetsEachConnectionThatEnded(t *testing.T) {
+	const connectionCount = 8
+	env := newTestFrontEnv(t, nil)
+	address, _ := env.address(testFrontInterfaceA, frontFamilyIpv4)
+	for _, portKind := range []string{frontPortQuic, frontPortWhodis} {
+		var run *frontQuicRun
+		for _, group := range env.frontServer.quicGroups {
+			if group.key.portKind == portKind && group.key.address == address {
+				run = group.currentRun()
+			}
+		}
+		if run == nil {
+			t.Fatalf("%s: no transport", portKind)
+		}
+		waitHeld := func(want int) {
+			t.Helper()
+			for deadline := time.Now().Add(testFrontProgressTimeout); ; time.Sleep(time.Millisecond) {
+				held := 0
+				for _, conns := range []*quicConns{run.apiConns, run.connectConns} {
+					func() {
+						conns.stateLock.Lock()
+						defer conns.stateLock.Unlock()
+						held += len(conns.conns)
+					}()
+				}
+				if held == want {
+					return
+				}
+				if deadline.Before(time.Now()) {
+					t.Fatalf("%s: the transport holds %d connections, want %d", portKind, held, want)
+				}
+			}
+		}
+		conns := []*quic.Conn{}
+		for i := range connectionCount {
+			serverName, nextProtos := testFrontConnectName, []string(nil)
+			if i%2 == 0 {
+				serverName, nextProtos = testFrontApiName, []string{http3.NextProtoH3}
+			}
+			conn, err := env.dialQuic(address, portKind, serverName, nextProtos)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.CloseWithError(0, "")
+			conns = append(conns, conn)
+		}
+		waitHeld(connectionCount)
+		// one of each kind at a time
+		for i := 0; i < connectionCount; i += 2 {
+			conns[i].CloseWithError(0, "")
+			conns[i+1].CloseWithError(0, "")
+			waitHeld(connectionCount - i - 2)
+		}
+	}
+}
+
+// Closes the front while the dispatch of one connection stands still where
+// configure has it call hold, and returns how the front closed the connection
+// (testFrontCloseCode).
+func testFrontCloseWhileHeld(
+	t *testing.T,
+	portKind string,
+	serverName string,
+	nextProtos []string,
+	configure func(env *testFrontEnv, hold func()),
+) (quic.ApplicationErrorCode, bool) {
+	t.Helper()
+	reached := make(chan struct{})
+	release := make(chan struct{})
+	var reachedOnce, releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+	env := newTestFrontEnv(t, func(env *testFrontEnv) {
+		configure(env, func() {
+			reachedOnce.Do(func() { close(reached) })
+			<-release
+		})
+	})
+	address, _ := env.address(testFrontInterfaceA, frontFamilyIpv4)
+	conn, err := env.dialQuic(address, portKind, serverName, nextProtos)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseWithError(0, "")
+	testFrontWait(t, reached, "the connection's dispatch")
+
+	env.frontServer.close()
+	releaseOnce.Do(func() { close(release) })
+	code, arrived, err := testFrontCloseCode(conn, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return code, arrived
 }
 
 // A QUIC socket lost while the drain shuts its api connections down

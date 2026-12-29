@@ -556,18 +556,12 @@ func defaultAuthVerifyEffects() authVerifyEffects {
 		},
 		syncProductUpdates: func(verifiedSession *session.ClientSession) {
 			// the preference the sign-up form asked for was persisted by
-			// NetworkCreate; completing verification syncs it, it never
-			// overrides an opt-out with a default
-			productUpdates := true
-			if preferences := model.AccountPreferencesGet(verifiedSession); preferences != nil {
-				productUpdates = preferences.ProductUpdates
-			}
-			AccountPreferencesSet(
-				&model.AccountPreferencesSetArgs{
-					ProductUpdates: productUpdates,
-				},
-				verifiedSession,
-			)
+			// NetworkCreate; completing verification syncs it, and writes
+			// only a missing one, so it never takes back a choice
+			server.Tx(verifiedSession.Ctx, func(tx server.PgTx) {
+				model.AddAccountPreferencesInTx(tx, verifiedSession.Ctx, verifiedSession.ByJwt.NetworkId, true)
+				ScheduleSyncProductUpdatesForUser(verifiedSession, verifiedSession.ByJwt.UserId, tx)
+			})
 		},
 	}
 }
@@ -912,7 +906,15 @@ type RemoveAuthError struct {
 	Message string `json:"message"`
 }
 
+const removeAuthOwnerOnlyMessage = "Only the network's own sign-in can remove a sign-in method."
+
 func RemoveAuth(args RemoveAuthArgs, clientSession *session.ClientSession) (*RemoveAuthResult, error) {
+	// An API key or an application's token acts as the network but is not its
+	// owner (accountOwnerSession). A guest's own token still may remove: a
+	// guest that added sign-ins holds it until its next sign-in.
+	if clientSession.ApiKeyAuthenticated || clientSession.UnsignedIdentity {
+		return &RemoveAuthResult{Error: &RemoveAuthError{Message: removeAuthOwnerOnlyMessage}}, nil
+	}
 	err := model.RemoveAuth(clientSession.Ctx, clientSession.ByJwt.UserId, args.AuthType)
 	if err != nil {
 		// Every other refusal keeps the spec'd 200 + RemoveAuthResult.error

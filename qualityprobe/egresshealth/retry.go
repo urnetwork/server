@@ -377,6 +377,13 @@ func (self *run) loadAll(ctx context.Context, dests []Destination) []CheckResult
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
+			if self.opts.ContainPanic {
+				defer func() {
+					if r := recover(); r != nil {
+						results[i] = CheckResult{Name: dests[i].Name, Class: dests[i].Class, NotMeasured: true, FailureStage: "run_ended", Err: fmt.Sprintf("the load panicked: %v", r)}
+					}
+				}()
+			}
 			results[i] = self.load(ctx, dests[i])
 		}(i)
 	}

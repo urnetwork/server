@@ -62,6 +62,10 @@ type Client struct {
 	// The server took a run only without its URL evidence's DNS phases
 	// (SubmitEgressHealth).
 	dnsEvidenceRefused atomic.Bool
+	// The same for the evidence's full test.
+	fullTestEvidenceRefused atomic.Bool
+	// The same for the evidence's country check.
+	countryCheckEvidenceRefused atomic.Bool
 }
 
 // The wire body of a location submission, and the arguments an in-process

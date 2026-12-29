@@ -84,6 +84,13 @@ func (self *gammaDbFixture) autoNow() {
 	gammaAutoLock.Unlock()
 }
 
+// gammaDbTestNetwork is cryptoDbTestNetwork with the network's own sign-in,
+// which codes and gifts take. That one's is a device's.
+func gammaDbTestNetwork(t testing.TB, ctx context.Context, name string) (server.Id, string, *session.ClientSession) {
+	networkId, adminEmail, device := cryptoDbTestNetwork(t, ctx, name)
+	return networkId, adminEmail, session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: networkId, UserId: device.ByJwt.UserId})
+}
+
 func gammaDbIntent(t testing.TB, clientSession *session.ClientSession, args *CreateGammaPaymentIntentArgs) *GammaPaymentIntentResult {
 	cryptoTestResetLimiters()
 	result, err := CreateGammaPaymentIntent(args, clientSession)
@@ -644,7 +651,7 @@ func TestGammaRenewsTopsUpAndUpgradesAutomatically(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
-		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "gammaauto")
+		networkId, _, clientSession := gammaDbTestNetwork(t, ctx, "gammaauto")
 		f.run()
 		coldkey := gammaTestAccount(t, gammaTestColdkey)
 

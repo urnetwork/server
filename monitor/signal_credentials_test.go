@@ -149,15 +149,11 @@ providers:
     enabled: true
     mode: api
     protocol: rest
-  yandex_webmaster:
-    enabled: true
-    mode: api
 sites:
   - name: synthetic
     origin: synthetic-origin
     properties:
       google_search_console: synthetic-property
-      yandex_host_id: synthetic-property
 `))
 	defer pop()
 
@@ -171,8 +167,6 @@ sites:
 	}
 	want := []string{
 		"google_search_console.service_account_json",
-		"yandex_webmaster.oauth_token",
-		"yandex_webmaster.user_id",
 	}
 	if !reflect.DeepEqual(names, want) {
 		t.Fatalf("credential fields = %v, want %v", names, want)

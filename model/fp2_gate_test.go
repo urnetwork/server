@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// A missing, stale or ordinarily failing probe preserves online supply in both rollout states.
+// A missing, stale or ordinarily failing probe preserves online supply.
 func TestFp2ClarifiedProbeGates(t *testing.T) {
 	index := 0
 	passing, failing := true, false
@@ -26,11 +26,9 @@ func TestFp2ClarifiedProbeGates(t *testing.T) {
 		{name: "probe country observation", facts: providerEgressFacts{countryMismatch: true, egressIndex: &index, egressQuality: &passing, qualityRunsMet: true, speedRunsMet: true}, quality: true, speed: true},
 	}
 	for _, c := range cases {
-		for _, flag := range []bool{false, true} {
-			decision := decideProviderEgress(&c.facts, flag)
-			if decision.hardExcluded || decision.quality != c.quality || decision.speed != c.speed || !decision.online || !decision.counted {
-				t.Errorf("%s flag=%t: got %+v; want quality=%t speed=%t online=counted=true", c.name, flag, decision, c.quality, c.speed)
-			}
+		decision := decideProviderEgress(&c.facts)
+		if decision.hardExcluded || decision.quality != c.quality || decision.speed != c.speed || !decision.online || !decision.counted {
+			t.Errorf("%s: got %+v; want quality=%t speed=%t online=counted=true", c.name, decision, c.quality, c.speed)
 		}
 	}
 }
@@ -69,7 +67,7 @@ func TestFp2UrlSuccessRatio(t *testing.T) {
 		}
 		// the runs behind each ratio meet the native URL-run minimums, so the
 		// ratio alone decides
-		decision := decideProviderEgress(&providerEgressFacts{egressQuality: index.QualityVerdict(), qualityRunsMet: true, speedRunsMet: true}, false)
+		decision := decideProviderEgress(&providerEgressFacts{egressQuality: index.QualityVerdict(), qualityRunsMet: true, speedRunsMet: true})
 		if decision.quality != c.quality || decision.speed != c.quality || !decision.online || !decision.counted || decision.hardExcluded {
 			t.Errorf("%d/%d: shared ratio gate changed bucket membership: %+v", c.ok, c.total, decision)
 		}
@@ -89,7 +87,7 @@ func TestFp2CommonAndArinQualityGates(t *testing.T) {
 		{facts: providerEgressFacts{reliabilityFailed: true, egressQuality: &passing, qualityRunsMet: true, speedRunsMet: true}},
 		{facts: providerEgressFacts{tlsAuthenticationFailed: true, egressQuality: &passing, qualityRunsMet: true, speedRunsMet: true}},
 	} {
-		decision := decideProviderEgress(&c.facts, false)
+		decision := decideProviderEgress(&c.facts)
 		if decision.quality != c.quality || decision.speed != c.speed || decision.online != c.online || decision.counted != c.online {
 			t.Errorf("facts=%+v decision=%+v", c.facts, decision)
 		}

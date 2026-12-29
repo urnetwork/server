@@ -213,6 +213,7 @@ func TestStripeDeletionDiscoversEveryPageAndCancelsMetadataOnlySubscriptions(t *
 	if err := stripeCancelDeletionSubscriptions(
 		context.Background(),
 		deletions,
+		func() {},
 		func(invoiceId string) error {
 			closed = append(closed, invoiceId)
 			return nil

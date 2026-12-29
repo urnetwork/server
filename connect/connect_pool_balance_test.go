@@ -123,6 +123,8 @@ func testExchangeRelayPoolBalance(t testing.TB, delivery localDeliveryTestMode, 
 	// --- exchange + connect handler + http server ---
 	exchangeSettings := DefaultExchangeSettings()
 	exchangeSettings.ExchangeBufferSize = 0
+	exchangeSettings.ToClientBufferSize = 0
+	exchangeSettings.FromClientBufferSize = 0
 	exchangeSettings.ForwardBufferSize = 0
 	// Only the owned sender worker waits; Client callback admission stays zero-wait.
 	exchangeSettings.ForwardTimeout = exchangeSettings.WriteTimeout

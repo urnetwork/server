@@ -45,9 +45,21 @@ const (
 	VerifyPurchaseStatusWrongNetwork    = "wrong_network"
 )
 
+// VerifyPurchaseReasonAccountUsedLately is why a restore was refused when the purchase
+// is on a guest account with no sign-in that was used in the last 30 days
+// (model.UnreachableGuestIdleTime). If the person no longer has its device, a restore
+// from VerifyStorePurchaseResult.RetryDay on moves the purchase to them.
+const VerifyPurchaseReasonAccountUsedLately = "account_used_lately"
+
 type VerifyStorePurchaseResult struct {
 	Status     string     `json:"status"`
 	ExpiryTime *time.Time `json:"expiry_time,omitempty"`
+	// Why a wrong_network answer may change by itself
+	// (VerifyPurchaseReasonAccountUsedLately), and the first day on which a new
+	// report can move the purchase, YYYY-MM-DD: a calendar day that counts from its
+	// first hour in every time zone. Both are empty on every other answer.
+	Reason   string `json:"reason,omitempty"`
+	RetryDay string `json:"retry_day,omitempty"`
 	// Why the purchase will never credit, beside status invalid, when the app
 	// has something to say about it: a Stripe trial whose card failed its
 	// check when it was attached (PurchaseErrorCodeIncorrectCvc; the buyer
@@ -62,6 +74,10 @@ type VerifyStorePurchaseResult struct {
 	// credit on, which the app's purchase events carry as their store_ref.
 	// Empty on every other answer and from the other verify endpoints.
 	InvoiceId string `json:"invoice_id,omitempty"`
+	// Beside status invalid and an error that says why the free trial did not
+	// start (PurchaseErrorCodeTrialUsed): what the customer is asked, while the
+	// question is open. POST /subscription/stripe/trial-answer takes the answer.
+	TrialQuestion *StripeTrialQuestion `json:"trial_question,omitempty"`
 }
 
 func verifyStatusResult(status string) *VerifyStorePurchaseResult {
@@ -411,7 +427,8 @@ type VerifyAppleTransactionArgs struct {
 //	                                                           wrong_network
 //	                                                           while that account
 //	                                                           can be reached
-//	refunded or revoked (a revocationDate)                  -> invalid
+//	refunded or revoked (a revocationDate, or a refund on
+//	record that Apple didn't take back)                     -> invalid
 //	upgraded (isUpgraded: it went on as another transaction) -> invalid
 //	ledger insert landed                                    -> credited
 //	transaction already in the ledger                       -> already_credited
@@ -503,6 +520,11 @@ func VerifyAppleTransactionClaims(
 
 	if credited {
 		model.UpdateProNetwork(clientSession.Ctx, transaction.networkId)
+	}
+	if transaction.revoked {
+		// the credit gate knows a refund these claims are older than
+		glog.Infof("[sub]verify apple transaction %s: refunded since\n", transaction.transactionId)
+		return NewVerifyStorePurchaseInvalid(), nil
 	}
 
 	expiryTime := transaction.expiresTime

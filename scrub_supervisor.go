@@ -54,8 +54,7 @@ package server
 //
 // A main's signals arrive at the parent. docker's stop and kill, and an init
 // such as tini, signal the first process alone; a shell's job control and a
-// supervisor's kill(-pgid) (competition_preparation_adapter.go,
-// competition_controller.go) signal the parent's process group, which the
+// supervisor's kill(-pgid) signal the parent's process group, which the
 // child is not in. The parent forwards each signal a main can be sent to the
 // child's group, so the main gets it once however it was sent. ^Z stops the
 // parent's group: the parent stops the child's group, then itself, and

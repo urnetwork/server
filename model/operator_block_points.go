@@ -115,13 +115,20 @@ const operatorBlockPointsLockKey = "operator-block-points/v1"
 const OperatorBlockPointsSettleTime = 2 * time.Hour
 
 // An award run's claim bound (controller.AwardOperatorBlockPoints). A block's
-// reads take about an hour on Main, and a run that catches up several blocks
-// takes longer, so a run can still be reading this long after it started.
+// reads take hours, and a run that catches up several blocks takes longer, so a
+// run can still be reading this long after it started.
 const OperatorBlockPointsMaxTime = 12 * time.Hour
 
-// The traffic of a block is read in statements of this much sweep time: about
-// 300k sweeps and 6 s on Main (2026-10-20).
+// The traffic of a block is read in statements of this much sweep time, each
+// far shorter than its timeouts.
 var operatorBlockPointsSweepReadDuration = 30 * time.Minute
+
+// Ends one of the award's statements that would otherwise run without end. An
+// award keeps nothing until it is whole, so one that stops here reads the block
+// again from its start, and the limit has to be far above the slowest statement
+// that still finishes: it is measured against an award's whole claim bound
+// (OperatorBlockPointsMaxTime), not against the seconds a statement takes.
+const operatorBlockPointsSweepReadTimeout = time.Hour
 
 // Client locations are read in batches of this many clients.
 const operatorBlockPointsLocationBatchSize = 10000
@@ -419,6 +426,19 @@ func (self *operatorBlockTraffic) add(row *operatorBlockSweepRow) {
 // that settled at or after the cutoff, with a sweep time in [$1, $2), per
 // provider network. Neither the funding balance, whether it was paid, nor the
 // sweep's revenue is read: the bytes alone weigh the points.
+//
+// Each sweep's contract is looked up by its id, in the one day partition that
+// holds it, and by every parallel worker for the sweeps it reads. The id in an
+// array of one is what keeps both: an array comparison can be a lookup in the
+// contracts' key but no hash or merge join, so the planner has no other way to
+// join. With `=` it chooses between the lookups and a read of every contract
+// of every partition, and it prices a lookup over all partitions: one old day
+// whose contracts are nearly all deleted, with its index still at full size,
+// then makes the read of every contract look cheaper. A lookup in a subquery
+// of its own (LATERAL with OFFSET 0) can't move the plan either, but the
+// workers then hand every sweep to the session's own process, which looks up
+// all the contracts alone. A contract id is the table's primary key, so a
+// sweep finds at most one contract.
 var operatorBlockPointsSweepSql = `
 	SELECT
 		sweep.network_id,
@@ -427,7 +447,7 @@ var operatorBlockPointsSweepSql = `
 		COUNT(*)
 	FROM transfer_escrow_sweep AS sweep
 	INNER JOIN transfer_contract AS contract ON
-		contract.contract_id = sweep.contract_id
+		contract.contract_id = ANY(ARRAY[sweep.contract_id])
 	WHERE
 		$1 <= sweep.sweep_time AND
 		sweep.sweep_time < $2 AND
@@ -438,10 +458,43 @@ var operatorBlockPointsSweepSql = `
 	GROUP BY sweep.network_id
 `
 
-// Reads the window's traffic in bounded read-only statements. Like every read
-// of an award, each is a statement of its own, outside any transaction, so a
-// slow client is never idle in a transaction while it drains a result (see
+// Reads the sweeps with a sweep time in [start, end), per provider network, in
+// one read-only statement that ends after timeout, with an error then. Like
+// every read of an award it is a statement of its own, outside any transaction,
+// so a slow client is never idle in a transaction while it drains a result (see
 // readPaymentPlanReliabilityPartials).
+func readOperatorBlockSweeps(
+	ctx context.Context,
+	start time.Time,
+	end time.Time,
+	cutoff time.Time,
+	timeout time.Duration,
+) (rows []*operatorBlockSweepRow, returnErr error) {
+	defer recoverOperatorBlockPointsError(&returnErr)
+	readCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	server.MaintenanceDb(readCtx, func(conn server.PgConn) {
+		rows = nil
+		result, err := conn.Query(readCtx, operatorBlockPointsSweepSql, start, end, cutoff)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				row := &operatorBlockSweepRow{}
+				server.Raise(result.Scan(
+					&row.payeeNetworkId,
+					&row.payoutByteCount,
+					&row.minSweepTime,
+					&row.sweepCount,
+				))
+				rows = append(rows, row)
+			}
+		})
+		boundedReadDone("traffic")
+	})
+	return rows, nil
+}
+
+// Reads the window's traffic in bounded read-only statements
+// (readOperatorBlockSweeps).
 func readOperatorBlockTraffic(ctx context.Context, start time.Time, end time.Time, cutoff time.Time) (*operatorBlockTraffic, error) {
 	traffic := newOperatorBlockTraffic()
 	for chunkStart := start; chunkStart.Before(end); {
@@ -449,24 +502,10 @@ func readOperatorBlockTraffic(ctx context.Context, start time.Time, end time.Tim
 			return nil, err
 		}
 		chunkEnd := server.MinTime(chunkStart.Add(operatorBlockPointsSweepReadDuration), end)
-		var rows []*operatorBlockSweepRow
-		server.MaintenanceDb(ctx, func(conn server.PgConn) {
-			rows = nil
-			result, err := conn.Query(ctx, operatorBlockPointsSweepSql, chunkStart, chunkEnd, cutoff)
-			server.WithPgResult(result, err, func() {
-				for result.Next() {
-					row := &operatorBlockSweepRow{}
-					server.Raise(result.Scan(
-						&row.payeeNetworkId,
-						&row.payoutByteCount,
-						&row.minSweepTime,
-						&row.sweepCount,
-					))
-					rows = append(rows, row)
-				}
-			})
-			boundedReadDone("traffic")
-		})
+		rows, err := readOperatorBlockSweeps(ctx, chunkStart, chunkEnd, cutoff, operatorBlockPointsSweepReadTimeout)
+		if err != nil {
+			return nil, err
+		}
 		for _, row := range rows {
 			traffic.add(row)
 		}

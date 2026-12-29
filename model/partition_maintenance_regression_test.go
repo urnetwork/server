@@ -124,6 +124,7 @@ func testProviderWorkSessionRetentionChain(t *testing.T, options providerWorkSes
 			t.Fatalf("retention discarded a live admission: %v", err)
 		}
 		server.Tx(ctx, func(tx server.PgTx) {
+			journalConnectionWritesInTx(ctx, tx)
 			if options.replaceAdmission {
 				server.RaisePgResult(tx.Exec(ctx, `UPDATE network_client_connection SET extender_id=$2 WHERE connection_id=$1`, connectionId, server.NewId()))
 			} else {
@@ -139,6 +140,7 @@ func testProviderWorkSessionRetentionChain(t *testing.T, options providerWorkSes
 		if !options.replaceAdmission {
 			server.Tx(ctx, func(tx server.PgTx) {
 				server.RaisePgResult(tx.Exec(ctx, `UPDATE network_client SET network_id=$2 WHERE client_id=$1`, clientId, networkId))
+				journalConnectionWritesInTx(ctx, tx)
 				server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_client_connection
 				(client_id,connection_id,connect_time,connection_host,connection_service,connection_block,client_address_hash,client_address_port,handler_id)
 				VALUES ($1,$2,$3,'synthetic.example','test','test',$4,10001,$5)`, clientId, server.NewId(), now, make([]byte, 32), server.NewId()))

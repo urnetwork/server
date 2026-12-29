@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/netip"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -49,7 +50,13 @@ func (grafanaIngressProbe) check(ctx context.Context, env *probeEnv) ([]finding,
 	hostname := environment + "-grafana." + domain
 
 	tasks := []grafanaIngressResult{}
+	grafanaHosts := env.cfg.logServiceHosts["grafana"]
 	for _, target := range env.cfg.hosts {
+		// An edge without Grafana answers its name with 404 by design. A
+		// missing or empty placement is no evidence of that: ask every edge.
+		if 0 < len(grafanaHosts) && !slices.Contains(grafanaHosts, target.name) {
+			continue
+		}
 		for _, configured := range target.edgeIPv6 {
 			tasks = append(tasks, grafanaIngressResult{host: target, configured: configured})
 		}
@@ -275,7 +282,7 @@ func grafanaIngressFinding(result grafanaIngressResult, diagnosis string) *findi
 		class: class, target: target, frame: frame, sustain: 2,
 		symptom:   symptom,
 		mechanism: mechanism,
-		baseline:  "Every enabled edge address returns HTTP 200 from main-grafana /api/health; DNS rotation must never select an edge with a broken observability upstream.",
+		baseline:  "Every address of an enabled edge that runs Grafana returns HTTP 200 from Grafana's /api/health; DNS rotation must never select an edge with a broken observability upstream.",
 		observed: fmt.Sprintf(
 			"address=%s interface=%s http_code=%s curl_exit=%s remote_ip=%s total_seconds=%s%s",
 			result.configured.Address,

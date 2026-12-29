@@ -37,13 +37,11 @@
 # and Redis only at the endpoints attested against this launcher
 # (WARP_TEST_ENV_ATTESTED_ADDRS, enforced by test_env_dial_guard.go) for its
 # whole run, and never follows the names to loopback. test-env.sh exports them
-# for tests, and local/local-env.sh for the cli/*/run-local.sh services,
-# bringyourctl/run-local.sh and connect/sim-latency/run-local.sh, after checking
-# this launcher's lock, live owner, readiness record and hosts block and that
-# each name resolves only to LOCAL_HOST_IP. A local process without the
-# attestation refuses every dial and names this script, and sim-latency's reset
-# (TRUNCATE ... CASCADE and FLUSHALL) also refuses any unattested or loopback
-# endpoint before it sends anything. With the stack down an attested process
+# for tests, and local/local-env.sh for the cli/*/run-local.sh services and
+# bringyourctl/run-local.sh, after checking this launcher's lock, live owner,
+# readiness record and hosts block and that each name resolves only to
+# LOCAL_HOST_IP. A local process without the attestation refuses every dial and
+# names this script. With the stack down an attested process
 # still dials LOCAL_HOST_IP, which without this launcher's alias leaves the
 # machine by the default route and normally times out rather than being
 # refused. Processes in any other WARP_ENV, production included, are
@@ -277,7 +275,7 @@ verify_reachable() { # confirm the dedicated address actually serves the DBs
 
 # A connection is identified by its local/remote address+port tuple. The Linux
 # default range (commonly 32768-60999) contains only 28,232 source ports, but a
-# full sim-latency run can hold 30,000 Redis connections to one destination.
+# full-scale load run can hold 30,000 Redis connections to one destination.
 # Widen the range while the local environment is active, then restore exactly
 # what was present when the script started.
 EPHEMERAL_PORT_LOW="${LOCAL_EPHEMERAL_PORT_LOW:-10240}"

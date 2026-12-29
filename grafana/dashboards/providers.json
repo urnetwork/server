@@ -944,8 +944,8 @@
     },
     {
       "id": 926,
-      "title": "quality candidates: modern",
-      "description": "Share of quality candidates that meet the modern-provider threshold: probe-verified post-quantum encryption and resizable receive windows, with evidence newer than seven days. The denominator includes every modern-gate outcome among providers admitted by the other quality rules, including missing and stale evidence; this is not a percentage of all online providers. Device app versions do not establish capability. Uses one latest taskworker source snapshot younger than 30 minutes; an empty or unavailable denominator shows no data.",
+      "title": "quality members: modern",
+      "description": "Share of the quality members the URL probe has shown to be modern: end-to-end post-quantum encryption and resizable receive windows, with evidence newer than seven days. Every lookup answers only modern providers, so this is the most of quality a lookup can answer from. The denominator is every quality member, missing and stale evidence included; this is not a percentage of all online providers. Device app versions do not establish capability. Uses one latest taskworker source snapshot younger than 30 minutes; an empty or unavailable denominator shows no data.",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -981,7 +981,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(max by (outcome) (urnetwork_stats_provider_modern_gate_shadow{env=\"$env\",service=\"taskworker\",bucket=\"quality\",outcome=\"modern\"} and on (env, service, host, block, instance) topk(1, (max by (env, service, host, block, instance) (urnetwork_stats_provider_egress_source_started_seconds{env=\"$env\",service=\"taskworker\"}) > time() - 1800) and (max by (env, service, host, block, instance) (urnetwork_stats_provider_egress_source_started_seconds{env=\"$env\",service=\"taskworker\"}) <= time() + 30)))) / sum(max by (outcome) (urnetwork_stats_provider_modern_gate_shadow{env=\"$env\",service=\"taskworker\",bucket=\"quality\"} and on (env, service, host, block, instance) topk(1, (max by (env, service, host, block, instance) (urnetwork_stats_provider_egress_source_started_seconds{env=\"$env\",service=\"taskworker\"}) > time() - 1800) and (max by (env, service, host, block, instance) (urnetwork_stats_provider_egress_source_started_seconds{env=\"$env\",service=\"taskworker\"}) <= time() + 30))))",
+          "expr": "sum(max by (outcome) (urnetwork_stats_provider_modern_members{env=\"$env\",service=\"taskworker\",bucket=\"quality\",outcome=\"modern\"} and on (env, service, host, block, instance) topk(1, (max by (env, service, host, block, instance) (urnetwork_stats_provider_egress_source_started_seconds{env=\"$env\",service=\"taskworker\"}) > time() - 1800) and (max by (env, service, host, block, instance) (urnetwork_stats_provider_egress_source_started_seconds{env=\"$env\",service=\"taskworker\"}) <= time() + 30)))) / sum(max by (outcome) (urnetwork_stats_provider_modern_members{env=\"$env\",service=\"taskworker\",bucket=\"quality\"} and on (env, service, host, block, instance) topk(1, (max by (env, service, host, block, instance) (urnetwork_stats_provider_egress_source_started_seconds{env=\"$env\",service=\"taskworker\"}) > time() - 1800) and (max by (env, service, host, block, instance) (urnetwork_stats_provider_egress_source_started_seconds{env=\"$env\",service=\"taskworker\"}) <= time() + 30))))",
           "instant": true,
           "range": false,
           "legendFormat": "modern"
@@ -990,8 +990,8 @@
     },
     {
       "id": 927,
-      "title": "speed candidates: modern",
-      "description": "Share of speed candidates that meet the modern-provider threshold: probe-verified post-quantum encryption and resizable receive windows, with evidence newer than seven days. The denominator includes every modern-gate outcome among providers admitted by the other speed rules, including missing and stale evidence; this is not a percentage of all online providers. Device app versions do not establish capability. Uses one latest taskworker source snapshot younger than 30 minutes; an empty or unavailable denominator shows no data.",
+      "title": "speed members: modern",
+      "description": "Share of the speed members the URL probe has shown to be modern, read as the quality panel beside it: every lookup answers only modern providers, so this is the most of speed a lookup can answer from. The denominator is every speed member, missing and stale evidence included; this is not a percentage of all online providers. Uses one latest taskworker source snapshot younger than 30 minutes; an empty or unavailable denominator shows no data.",
       "type": "stat",
       "datasource": {
         "type": "prometheus",
@@ -1027,7 +1027,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(max by (outcome) (urnetwork_stats_provider_modern_gate_shadow{env=\"$env\",service=\"taskworker\",bucket=\"speed\",outcome=\"modern\"} and on (env, service, host, block, instance) topk(1, (max by (env, service, host, block, instance) (urnetwork_stats_provider_egress_source_started_seconds{env=\"$env\",service=\"taskworker\"}) > time() - 1800) and (max by (env, service, host, block, instance) (urnetwork_stats_provider_egress_source_started_seconds{env=\"$env\",service=\"taskworker\"}) <= time() + 30)))) / sum(max by (outcome) (urnetwork_stats_provider_modern_gate_shadow{env=\"$env\",service=\"taskworker\",bucket=\"speed\"} and on (env, service, host, block, instance) topk(1, (max by (env, service, host, block, instance) (urnetwork_stats_provider_egress_source_started_seconds{env=\"$env\",service=\"taskworker\"}) > time() - 1800) and (max by (env, service, host, block, instance) (urnetwork_stats_provider_egress_source_started_seconds{env=\"$env\",service=\"taskworker\"}) <= time() + 30))))",
+          "expr": "sum(max by (outcome) (urnetwork_stats_provider_modern_members{env=\"$env\",service=\"taskworker\",bucket=\"speed\",outcome=\"modern\"} and on (env, service, host, block, instance) topk(1, (max by (env, service, host, block, instance) (urnetwork_stats_provider_egress_source_started_seconds{env=\"$env\",service=\"taskworker\"}) > time() - 1800) and (max by (env, service, host, block, instance) (urnetwork_stats_provider_egress_source_started_seconds{env=\"$env\",service=\"taskworker\"}) <= time() + 30)))) / sum(max by (outcome) (urnetwork_stats_provider_modern_members{env=\"$env\",service=\"taskworker\",bucket=\"speed\"} and on (env, service, host, block, instance) topk(1, (max by (env, service, host, block, instance) (urnetwork_stats_provider_egress_source_started_seconds{env=\"$env\",service=\"taskworker\"}) > time() - 1800) and (max by (env, service, host, block, instance) (urnetwork_stats_provider_egress_source_started_seconds{env=\"$env\",service=\"taskworker\"}) <= time() + 30))))",
           "instant": true,
           "range": false,
           "legendFormat": "modern"
@@ -2765,7 +2765,7 @@
           "legendFormat": "total"
         }
       ],
-      "description": "Every provider left out of at least one bucket, each counted once under the first rule that holds, in the order reliability, arin_risk, tls, zero_carry, no_success, low_success, then unprobed with no evidence or health, then not_modern, then unprobed while warming up (passing URL checks on too few runs), then arin_non_quality. Blackhole and country are legacy labels that stay zero."
+      "description": "Every provider left out of at least one bucket, each counted once under the first rule that holds, in the order reliability, arin_risk, tls, zero_carry, no_success, low_success, then unprobed with no evidence or health, then unprobed while warming up (passing URL checks on too few runs), then arin_non_quality. Blackhole and country are legacy labels that stay zero."
     },
     {
       "id": 45,
@@ -2824,7 +2824,7 @@
           "legendFormat": "{{reason}}"
         }
       ],
-      "description": "The providers each rule leaves out over time. Reliability, arin_risk, tls and zero_carry remove a provider from everything; no_success and low_success (only while online_url_success_ratio is on) from every bucket and the counts while their probes continue; health, unprobed with no evidence and not_modern (only while the modern provider gate is on) from quality and speed; unprobed while warming up (passing URL checks on too few runs) from quality, and from speed below 2 runs; arin_non_quality from quality alone. Every reason is published every refresh, zero included."
+      "description": "The providers each rule leaves out over time. Reliability, arin_risk, tls and zero_carry remove a provider from everything; no_success and low_success (only while online_url_success_ratio is on) from every bucket and the counts while their probes continue; health and unprobed with no evidence from quality and speed; unprobed while warming up (passing URL checks on too few runs) from quality, and from speed below 2 runs; arin_non_quality from quality alone. Every reason is published every refresh, zero included."
     },
     {
       "id": 46,
@@ -3537,293 +3537,6 @@
       "description": "The providers without a URL success, and while online_url_success_ratio is on those below it, the rule keeps online because their country is exempt, over time; the providers it excludes are the no_success and low_success reasons beside the backfill. A country entering the exempt set is a probe failing there, not its providers; raise online_success_country_floor to exempt more countries, or set online_requires_url_success: false in provider.yml to turn the rule off."
     },
     {
-      "id": 67,
-      "type": "stat",
-      "title": "out of quality and speed: not modern",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "warp-mimir"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 0,
-        "y": 113
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "decimals": 0,
-          "min": 0,
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "#ff9f1c"
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "orientation": "auto",
-        "colorMode": "value",
-        "graphMode": "area",
-        "justifyMode": "center",
-        "textMode": "value",
-        "wideLayout": true
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "warp-mimir"
-          },
-          "expr": "max(urnetwork_stats_provider_excluded{env=\"$env\",reason=\"not_modern\"})",
-          "refId": "A",
-          "legendFormat": "not_modern"
-        }
-      ],
-      "description": "Providers the modern provider gate takes out of quality and speed: the URL probe has not shown end-to-end post-quantum encryption with resizable transfer windows on their sessions in the last seven days. They stay online and counted, and probes, force_minimum and an explicit client id still reach them. Zero unless provider.yml sets quality_speed_requires_modern_provider: true, the only way the gate turns on since modern-first priority within each band replaced it (FP2-MODERN.md); the shadow beside it says what the gate would take out."
-    },
-    {
-      "id": 68,
-      "type": "stat",
-      "title": "modern gate shadow: quality not modern",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "warp-mimir"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 6,
-        "y": 113
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "decimals": 0,
-          "min": 0,
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "#ff9f1c"
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "orientation": "auto",
-        "colorMode": "value",
-        "graphMode": "area",
-        "justifyMode": "center",
-        "textMode": "value",
-        "wideLayout": true
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "warp-mimir"
-          },
-          "expr": "sum(max by (outcome) (urnetwork_stats_provider_modern_gate_shadow{env=\"$env\",bucket=\"quality\",outcome!=\"modern\"}))",
-          "refId": "A",
-          "legendFormat": "not modern"
-        }
-      ],
-      "description": "Of the providers the other rules admit to quality, those the modern provider gate would take out: no probe evidence, evidence older than seven days, or a latest observation without post-quantum encryption or without resizable windows. The same whether the gate is on or off; review it before setting quality_speed_requires_modern_provider: true, the only way the gate turns on since modern-first priority within each band replaced it (FP2-MODERN.md)."
-    },
-    {
-      "id": 69,
-      "type": "stat",
-      "title": "modern gate shadow: speed not modern",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "warp-mimir"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 12,
-        "y": 113
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "decimals": 0,
-          "min": 0,
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "#ff9f1c"
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "orientation": "auto",
-        "colorMode": "value",
-        "graphMode": "area",
-        "justifyMode": "center",
-        "textMode": "value",
-        "wideLayout": true
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "warp-mimir"
-          },
-          "expr": "sum(max by (outcome) (urnetwork_stats_provider_modern_gate_shadow{env=\"$env\",bucket=\"speed\",outcome!=\"modern\"}))",
-          "refId": "A",
-          "legendFormat": "not modern"
-        }
-      ],
-      "description": "Of the providers the other rules admit to speed, those the modern provider gate would take out, for the same reasons as quality. The same whether the gate is on or off."
-    },
-    {
-      "id": 70,
-      "type": "stat",
-      "title": "modern gate shadow: modern share of quality",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "warp-mimir"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 6,
-        "x": 18,
-        "y": 113
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "percentunit",
-          "decimals": 1,
-          "min": 0,
-          "max": 1,
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "#2ec4b6"
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "orientation": "auto",
-        "colorMode": "value",
-        "graphMode": "area",
-        "justifyMode": "center",
-        "textMode": "value",
-        "wideLayout": true
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "warp-mimir"
-          },
-          "expr": "max(urnetwork_stats_provider_modern_gate_shadow{env=\"$env\",bucket=\"quality\",outcome=\"modern\"}) / sum(max by (outcome) (urnetwork_stats_provider_modern_gate_shadow{env=\"$env\",bucket=\"quality\"}))",
-          "refId": "A",
-          "legendFormat": "share"
-        }
-      ],
-      "description": "The share of the providers the other rules admit to quality that the probe has shown to be modern, which is the share of quality the gate would keep. Rises as probes that report the evidence measure the fleet; no value while quality is empty."
-    },
-    {
-      "id": 73,
-      "type": "stat",
-      "title": "modern gate: on",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "warp-mimir"
-      },
-      "gridPos": {
-        "h": 4,
-        "w": 8,
-        "x": 0,
-        "y": 117
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "none",
-          "decimals": 0,
-          "min": 0,
-          "max": 1,
-          "color": {
-            "mode": "fixed",
-            "fixedColor": "#ff9f1c"
-          },
-          "mappings": [
-            {
-              "type": "value",
-              "options": {
-                "0": {
-                  "text": "off",
-                  "index": 0
-                },
-                "1": {
-                  "text": "on",
-                  "index": 1
-                }
-              }
-            }
-          ]
-        },
-        "overrides": []
-      },
-      "options": {
-        "reduceOptions": {
-          "calcs": [
-            "lastNotNull"
-          ],
-          "fields": "",
-          "values": false
-        },
-        "orientation": "auto",
-        "colorMode": "value",
-        "graphMode": "area",
-        "justifyMode": "center",
-        "textMode": "value",
-        "wideLayout": true
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "warp-mimir"
-          },
-          "expr": "max(urnetwork_stats_provider_modern_gate_on{env=\"$env\"})",
-          "refId": "A",
-          "legendFormat": "on"
-        }
-      ],
-      "description": "Whether the modern provider gate holds quality and speed to modern providers under the taskworkers' own provider.yml, as their stats collector last read it: on only with quality_speed_requires_modern_provider: true, and off with it false or absent, since modern-first priority within each band replaced the gate (FP2-MODERN.md). The largest of the taskworkers, so a config rollout reads on as soon as one has flipped; the monitor's readiness signal (SIGNALS.md §2.29) checks that they agree."
-    },
-    {
       "id": 77,
       "type": "stat",
       "title": "rank measured first: on",
@@ -3833,9 +3546,9 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 8,
-        "x": 16,
-        "y": 117
+        "w": 12,
+        "x": 12,
+        "y": 125
       },
       "fieldConfig": {
         "defaults": {
@@ -3905,16 +3618,16 @@
     {
       "id": 71,
       "type": "timeseries",
-      "title": "modern gate shadow: quality by outcome",
+      "title": "quality members by modern outcome",
       "datasource": {
         "type": "prometheus",
         "uid": "warp-mimir"
       },
       "gridPos": {
-        "h": 8,
+        "h": 12,
         "w": 12,
         "x": 0,
-        "y": 121
+        "y": 113
       },
       "fieldConfig": {
         "defaults": {
@@ -3954,26 +3667,26 @@
             "type": "prometheus",
             "uid": "warp-mimir"
           },
-          "expr": "max by (outcome) (urnetwork_stats_provider_modern_gate_shadow{env=\"$env\",bucket=\"quality\"})",
+          "expr": "max by (outcome) (urnetwork_stats_provider_modern_members{env=\"$env\",bucket=\"quality\"})",
           "refId": "A",
           "legendFormat": "{{outcome}}"
         }
       ],
-      "description": "The providers the other rules admit to quality, by what the modern provider gate decides for them: modern (kept), not_post_quantum and no_resizable_windows (measured without the capability), no_evidence (never measured with the evidence) and stale_evidence (last measured over seven days ago). no_evidence falls as probes report the evidence; a rise in not_post_quantum or no_resizable_windows is providers on older or custom builds."
+      "description": "The quality members by what the latest probe evidence says of them: modern, not_post_quantum and no_resizable_windows (measured without the capability), no_evidence (never measured) and stale_evidence (last measured over seven days ago). Every lookup answers only the modern ones. A rise in not_post_quantum or no_resizable_windows is providers on older or custom builds."
     },
     {
       "id": 72,
       "type": "timeseries",
-      "title": "modern gate shadow: speed by outcome",
+      "title": "speed members by modern outcome",
       "datasource": {
         "type": "prometheus",
         "uid": "warp-mimir"
       },
       "gridPos": {
-        "h": 8,
+        "h": 12,
         "w": 12,
         "x": 12,
-        "y": 121
+        "y": 113
       },
       "fieldConfig": {
         "defaults": {
@@ -4013,12 +3726,12 @@
             "type": "prometheus",
             "uid": "warp-mimir"
           },
-          "expr": "max by (outcome) (urnetwork_stats_provider_modern_gate_shadow{env=\"$env\",bucket=\"speed\"})",
+          "expr": "max by (outcome) (urnetwork_stats_provider_modern_members{env=\"$env\",bucket=\"speed\"})",
           "refId": "A",
           "legendFormat": "{{outcome}}"
         }
       ],
-      "description": "The providers the other rules admit to speed, by what the modern provider gate decides for them, with the outcomes of the quality panel beside it."
+      "description": "The speed members by what the latest probe evidence says of them, with the outcomes of the quality panel beside it."
     },
     {
       "id": 55,
@@ -5489,9 +5202,9 @@
       },
       "gridPos": {
         "h": 4,
-        "w": 8,
-        "x": 8,
-        "y": 117
+        "w": 12,
+        "x": 0,
+        "y": 125
       },
       "fieldConfig": {
         "defaults": {
@@ -5610,12 +5323,12 @@
             "type": "prometheus",
             "uid": "warp-mimir"
           },
-          "expr": "max by (outcome) (urnetwork_stats_provider_modern_gate_shadow{env=\"$env\",bucket=\"online\"})",
+          "expr": "max by (outcome) (urnetwork_stats_provider_modern_members{env=\"$env\",bucket=\"online\"})",
           "refId": "A",
           "legendFormat": "{{outcome}}"
         }
       ],
-      "description": "The Online members by the outcome their capability evidence gives: the supply modern-only requests and modern-first priority draw from in the Online fallback. Online is no gate bucket, so this is no gate's shadow (FP2-MODERN.md)."
+      "description": "The online members by what the latest probe evidence says of them: the supply lookups draw from in the Online fallback, of which they answer only the modern ones (FP2-MODERN.md)."
     },
     {
       "id": 933,

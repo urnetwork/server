@@ -32,28 +32,37 @@ func authCodeLoginSession(args *AuthCodeLoginArgs, clientSession *session.Client
 		var status string
 		var saved []byte
 		var fingerprint string
-		server.Db(ctx, func(conn server.PgConn) {
-			err := conn.QueryRow(ctx, `SELECT network_id,credential,status,result,fingerprint FROM auth_code_redemption WHERE request_id=$1`, requestId).Scan(&networkId, &encoded, &status, &saved, &fingerprint)
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				server.Raise(err)
-			}
-		})
-		if fingerprint != "" && fingerprint != codeHash {
-			return nil, &session.SessionError{Code: "request_id_conflict", Status: 409}
-		}
 		var credential *session.ByJwt
-		if len(encoded) > 0 {
-			credential = &session.ByJwt{}
-			server.Raise(json.Unmarshal(encoded, credential))
-		}
-		if status == "consumed" {
-			if err := session.ValidateByJwtState(ctx, credential, false); err != nil {
-				return nil, err
+		// Reads what this request id redeemed so far. Answered when that decides
+		// the request: another code's id is refused, and a redemption that
+		// committed gives the session it minted.
+		readRedemption := func() (result *AuthCodeLoginResult, answered bool, returnErr error) {
+			server.Db(ctx, func(conn server.PgConn) {
+				err := conn.QueryRow(ctx, `SELECT network_id,credential,status,result,fingerprint FROM auth_code_redemption WHERE request_id=$1`, requestId).Scan(&networkId, &encoded, &status, &saved, &fingerprint)
+				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+					server.Raise(err)
+				}
+			})
+			if fingerprint != "" && fingerprint != codeHash {
+				return nil, true, &session.SessionError{Code: "request_id_conflict", Status: 409}
 			}
-			result := &AuthCodeLoginResult{}
+			if len(encoded) > 0 {
+				credential = &session.ByJwt{}
+				server.Raise(json.Unmarshal(encoded, credential))
+			}
+			if status != "consumed" {
+				return nil, false, nil
+			}
+			if err := session.ValidateByJwtState(ctx, credential, false); err != nil {
+				return nil, true, err
+			}
+			result = &AuthCodeLoginResult{}
 			server.Raise(json.Unmarshal(saved, result))
 			clientSession.WithByJwt(credential).ObserveAuthenticatedUse()
-			return result, nil
+			return result, true, nil
+		}
+		if result, answered, err := readRedemption(); answered {
+			return result, err
 		}
 		if credential == nil {
 			var userId server.Id
@@ -72,6 +81,12 @@ func authCodeLoginSession(args *AuthCodeLoginArgs, clientSession *session.Client
 				found = true
 			})
 			if !found {
+				// A copy of this request can redeem the code between the two reads.
+				// The last use takes the code and records the redemption in one
+				// commit, so a code taken that way has its redemption by now.
+				if result, answered, err := readRedemption(); answered {
+					return result, err
+				}
 				return &AuthCodeLoginResult{Error: &AuthCodeLoginError{Message: refusal}}, nil
 			}
 			credential = session.NewByJwtWithCreateTime(networkId, userId, name, lineage, false, IsProFresh(ctx, &networkId))

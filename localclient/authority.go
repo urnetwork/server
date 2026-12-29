@@ -60,6 +60,9 @@ type Authority struct {
 	// The exit class every discovery through this authority requires
 	// (SetExitClass); unset or empty requires none.
 	exitClass atomic.Pointer[string]
+	// whether every discovery through this authority answers the requested
+	// location only (SetStrictLocation)
+	strictLocation atomic.Bool
 
 	// Nil in production. Tests hold an admitted contract creation here, with
 	// its slot taken, before its credential is read.
@@ -81,6 +84,23 @@ func (self *Authority) SetExitClass(exitClass string) {
 func (self *Authority) withExitClass(args *model.FindProviders2Args) {
 	if exitClass := self.exitClass.Load(); exitClass != nil && *exitClass != "" {
 		args.ExitClass = *exitClass
+	}
+}
+
+// SetStrictLocation makes every find-providers2 request through this authority
+// strict (model.FindProviders2Args.Strict), whatever the request carries: a
+// hosted proxy created to stay in its location sets it at construction
+// (model.ProxyDeviceState.StrictLocation), before it discovers. False leaves
+// each request as its device sends it.
+func (self *Authority) SetStrictLocation(strict bool) {
+	self.strictLocation.Store(strict)
+}
+
+// The request made strict where this authority is, which a request cannot
+// undo.
+func (self *Authority) withStrictLocation(args *model.FindProviders2Args) {
+	if self.strictLocation.Load() {
+		args.Strict = true
 	}
 }
 
@@ -455,6 +475,7 @@ func (self *Authority) FindProviders2(ctx context.Context, token string, args *c
 			return nil, err
 		}
 		self.withExitClass(request)
+		self.withStrictLocation(request)
 		// the Quality pool follows the plan of the network that owns the
 		// hosted proxy (owner, 2026-12-09: "Yes, Pro proxies use Quality"),
 		// and only modern providers are answered, whatever the device's
@@ -637,6 +658,7 @@ func (self *Authority) Post(ctx context.Context, requestUrl string, body []byte,
 			var args model.FindProviders2Args
 			if err = json.Unmarshal(body, &args); err == nil {
 				self.withExitClass(&args)
+				self.withStrictLocation(&args)
 				result, err = model.FindProviders2(model.FindProviders2ForLookup(&args, s, model.FindProviders2LookupHosted), s)
 			}
 		case "/network/find-provider-locations":

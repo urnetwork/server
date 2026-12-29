@@ -14,12 +14,12 @@ import (
 )
 
 // The contract of the journal's current custody, at its computed version:
-// the head retention guard's, which republishes the provider append's, the
-// legacy drop guard's, the horizon drop guard's and the partition
-// preparation's.
+// the opt-in's, which republishes the head retention guard's, the provider
+// append's, the legacy drop guard's, the horizon drop guard's and the
+// partition preparation's.
 func migrationProviderWorkSessionPartitionTestContract(t testing.TB) snMainnetMigrationContract {
 	t.Helper()
-	return migrationCurrentSuffixTestContract(t, server.ProviderWorkSessionHeadRetentionGuardMigrationVersion())
+	return migrationCurrentSuffixTestContract(t, server.ProviderWorkSessionMutationOptInMigrationVersion())
 }
 
 // The partition preparation's contract ends at the horizon drop guard, whose
@@ -107,7 +107,8 @@ func TestMigrationsProviderWorkSessionProviderAppendContract(t *testing.T) {
 
 // The provider append's contract ends at the head retention guard, whose
 // contract republishes the same custody with only the head guard's body
-// replaced, by the v776 body with the retention clause, and is not superseded.
+// replaced, by the v776 body with the retention clause, until the journal's
+// opt-in supersedes it.
 func TestMigrationsProviderWorkSessionHeadRetentionGuardContract(t *testing.T) {
 	version := server.ProviderWorkSessionHeadRetentionGuardMigrationVersion()
 	providerAppend := server.ProviderWorkSessionProviderAppendMigrationVersion()
@@ -115,7 +116,7 @@ func TestMigrationsProviderWorkSessionHeadRetentionGuardContract(t *testing.T) {
 		t.Fatalf("head retention guard version %d, provider append version %d", version, providerAppend)
 	}
 	contract := migrationCurrentSuffixTestContract(t, version)
-	if contract.artifact.removedVersion != 0 || contract.artifact.rowColumn != version-589 {
+	if contract.artifact.removedVersion != server.ProviderWorkSessionMutationOptInMigrationVersion() || contract.artifact.rowColumn != version-589 {
 		t.Fatalf("head retention guard contract %+v", contract.artifact)
 	}
 	retentionGuard := server.ProviderWorkSessionHeadRetentionGuardBodySql()
@@ -128,6 +129,32 @@ func TestMigrationsProviderWorkSessionHeadRetentionGuardContract(t *testing.T) {
 	providerAppendQuery := migrationCurrentSuffixTestContract(t, providerAppend).query
 	if strings.ReplaceAll(contract.query, snMainnetMigrationLiteral(retentionGuard), snMainnetMigrationLiteral(snMainnetProviderHeadBody)) != providerAppendQuery {
 		t.Fatal("the head retention contract differs from the provider append's beyond the head guard's body")
+	}
+}
+
+// The head retention guard's contract ends at the journal's opt-in, whose
+// contract republishes the same custody with only the trigger's body replaced,
+// by the v776 body with the opt-in clause, and is not superseded.
+func TestMigrationsProviderWorkSessionMutationOptInContract(t *testing.T) {
+	version := server.ProviderWorkSessionMutationOptInMigrationVersion()
+	headRetention := server.ProviderWorkSessionHeadRetentionGuardMigrationVersion()
+	if version == 0 || version <= headRetention {
+		t.Fatalf("opt-in version %d, head retention guard version %d", version, headRetention)
+	}
+	contract := migrationCurrentSuffixTestContract(t, version)
+	if contract.artifact.removedVersion != 0 || contract.artifact.rowColumn != version-589 {
+		t.Fatalf("opt-in contract %+v", contract.artifact)
+	}
+	optIn := server.ProviderWorkSessionMutationOptInBodySql()
+	if server.ProviderWorkSessionMutationBodySql() != snMainnetProviderSessionMutationBody {
+		t.Fatal("the monitor's v776 trigger body differs from the server's")
+	}
+	if !strings.Contains(contract.query, snMainnetMigrationLiteral(optIn)) || strings.Contains(contract.query, snMainnetMigrationLiteral(snMainnetProviderSessionMutationBody)) {
+		t.Fatal("the opt-in contract does not pin the opt-in body")
+	}
+	headRetentionQuery := migrationCurrentSuffixTestContract(t, headRetention).query
+	if strings.ReplaceAll(contract.query, snMainnetMigrationLiteral(optIn), snMainnetMigrationLiteral(snMainnetProviderSessionMutationBody)) != headRetentionQuery {
+		t.Fatal("the opt-in contract differs from the head retention guard's beyond the trigger's body")
 	}
 }
 

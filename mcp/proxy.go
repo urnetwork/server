@@ -109,6 +109,7 @@ func hostedProxyUpgradeRequired(clientSession *session.ClientSession) *upgradeRe
 	if refusal == nil {
 		return nil
 	}
+	model.CountHostedProxyRefusal(model.HostedProxyRefusedFetch, refusal)
 	return newUpgradeRequired(refusal)
 }
 
@@ -141,9 +142,10 @@ func hostedProxyEndStep(plan *model.HostedProxiesPlan, listingSafe bool) string 
 		keep = "buy a Team month by x402 (POST /x402/purchase, sku_id " + model.TeamX402SkuMonth + "), or " + keep
 	}
 	return fmt.Sprintf(
-		"The network's plan has no hosted proxies from %s, when this proxy stops. To keep it, %s For many proxies, ask about the Embed plan at https://ur.io/embed.",
+		"The network's plan has no hosted proxies from %s, when this proxy stops. To keep it, %s %s",
 		plan.HostedProxiesEndTime.UTC().Format("2006-01-02 15:04 UTC"),
 		keep,
+		model.HostedProxySpecialNeedsMessage,
 	)
 }
 
@@ -365,12 +367,16 @@ func reuseLocationProxy(
 }
 
 // Maps a free-text location query to a connect location. An empty query means
-// no preference, which connects to the best available provider.
+// no preference, which connects to the best available provider, or for an agent
+// key with one location to that location.
 func resolveLocation(
 	clientSession *session.ClientSession,
 	locationQuery string,
 ) (*sdk.ConnectLocation, string, error) {
 	if locationQuery == "" {
+		if location := model.AgentKeyDefaultLocation(clientSession); location != nil {
+			return location, location.Name, nil
+		}
 		return &sdk.ConnectLocation{
 			ConnectLocationId: &sdk.ConnectLocationId{
 				BestAvailable: true,

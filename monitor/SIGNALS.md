@@ -289,6 +289,8 @@ active missing capability and must not be read as green.
 | 2.11b | Coverage gap | `pgbouncer-backlog` (§26.1) implements replacement backlog and oldest-wait bands without a server-count gate; the original server-gated saturation proposal is superseded, and an exported average-wait read remains missing |
 | 2.11c | Coverage gap | `pgbouncer-stalls` checks that 6432 accepts a connection; the listener-count, per-worker balance, overflow and hop-latency reads are missing |
 | 2.14 | Runbook | Retired 2026-11-13 with USDC provider payouts: no Taskworker submits a Circle transfer. `credentials` checks the Circle API token that customer wallets still use. |
+| 2.19g | Coverage gap | `url-probe-coverage` watches the probe that writes the evidence; a read of the evidence's own age is missing (Grafana rules read it) |
+| 2.29 | Runbook | Retired 2026-12-25 with the modern provider gate: no setting is left to disagree about. `url-probe-coverage` watches the probe that writes the evidence lookups read. |
 | 3.3d | Coverage gap | `key-families` watches family growth and `redis-cluster` node state; a keyspace-collapse, control-key and ACL deny-list read is missing |
 | 3.8 | Coverage gap | `redis-pool` and `jwt-rejections` see the Redis dependency and refused tokens; the unchecked-acceptance and session-journal read is missing (Grafana rules read both) |
 | 5.1 | Runbook | `contract-rate`, `provider-connections`, `task-canaries`, `redis-cluster`, `connection-rate`, `log-errors` |
@@ -1229,8 +1231,8 @@ FROM failures GROUP BY task;
   increasing task error count intact. Only after the entire bounded batch has
   completed, with every successful sibling independently terminal-verified and
   stream-cleaned and every failure exclusively either an underfunded dispute
-  freshly verified still nonfinal or an exact escrow rejection whose existing
-  no-payout quarantine this attempt successfully claimed, fully posted, and
+  freshly verified still nonfinal or an exact escrow rejection whose fallback
+  close this attempt successfully claimed, fully posted, and
   independently terminal-verified/stream-cleaned, may the owning target request an explicit
   retry delay on that same pending task. An acknowledged raw cursor or sweep
   continuation selects a 2–4 second retry so healthy due rows beyond the completed
@@ -1238,8 +1240,9 @@ FROM failures GROUP BY task;
   selects 2–4 seconds; fewer, including zero, retains the existing 1–5 minute idle
   cadence. A scan continuation is bounded remaining work, not a terminal close.
   Selected candidates and unresolved rejected rows do not count as terminal
-  progress. Verified no-payout quarantines do count as terminal progress
-  but have their own `quarantined_accounting` count; they are never reported as
+  progress. Verified fallback closes do count as terminal progress: a contract
+  with a reservation is charged as at its deadline, one without has nothing to
+  pay. They have their own `quarantined_accounting` count; they are never reported as
   successful financial settlements. A dispute created during checkpoint finalization gets only one
   additional fresh state read after the exact typed escrow guard; healthy
   settlement adds no read and no financial operation is retried. Missing,
@@ -8966,8 +8969,10 @@ declares one, so an insert past its last partition fails. The registry's
 runway task (`maintain_partition_runway`, every 10 minutes) creates each
 family's ranges ahead, apart from any archive work, and catches up at once
 after downtime. This probe watches every registered family whose declaration
-names no dedicated probe (`RunwaySignal`): today `client_reliability` and
-`provider_egress_health_history`. The contract tables name §2.4h and
+names no dedicated probe (`RunwaySignal`): today `client_reliability`,
+`provider_egress_health_history` and `provider_egress_country_trial_tally`,
+whose insert without a partition loses the pair of a country site's trial and
+never the turn. The contract tables name §2.4h and
 `network_ping` names §2.19c. A family added to the registry is watched here
 without a monitor change.
 
@@ -9027,8 +9032,9 @@ drops through that task. Size is bounded only by those drops. This probe
 watches every registered family that drops ranges and names no dedicated probe
 (`RetentionSignal`): today `client_reliability` (10 days,
 `ClientReliabilityRetention`, the same cutoff §2.4g's
-`partition-retention-stuck` judges) and `provider_egress_health_history` (7
-days). The contract tables name §2.4i and
+`partition-retention-stuck` judges), `provider_egress_health_history` (7
+days) and `provider_egress_country_trial_tally` (7 days). The contract tables
+name §2.4i and
 `network_ping` names §2.19c.
 
 Check, on the §2.4p catalog read: a partition of the registry's own naming
@@ -9687,10 +9693,9 @@ broad suite green or excuse a distinct conservation/custody failure.
 
 Update 2026-11-11: settlement no longer queues the provider-total projection
 (server BILLING-SPLIT.md). Nothing in production read `account_balance.provided_*`
-or its Redis deltas. The drain and the per-task reader stay only to consume the
-rows already queued and those older binaries queue during a rollout, so the
-provider totals drain panels fall to zero once those are gone. Tests now assert
-that settlement produces no provider totals.
+or its Redis deltas. Tests assert that settlement produces no provider totals.
+The drain and the per-task reader stayed only until the queued rows were gone;
+both are removed now, with their metrics and panels.
 
 The outcome trigger refuses an old writer after an intent has been accepted;
 the worker deletes its locked intent inside the financial transaction before
@@ -10131,33 +10136,6 @@ or a quiet log is not proof of complete projection, and failed or unsupported
 owners must retain their recovery payloads until applied. Explicit task deletion
 or retiring the target before that point is unsafe. Existing insufficient-escrow,
 dispute, reservation and payout-attribution holds remain unchanged.
-
-Provider-total drain (2026-11-01): the per-task reader could not keep up. A
-provider's rows apply one cohort at a time (one claim group key, at most 64
-members), and each cohort is a chain of serialized round trips, so its rate
-follows the primary's latency. On Main on 2026-11-01 four providers had 82% of
-27M queued rows; a provider took a cohort about every 85 ms with 6 to 18
-members; the reader applied 440 to 915 rows a second with edge-2 CPU under 0.5
-and 46 to 485 at 0.55 and above (hourly correlation -0.90), against about 450
-to 850 a second produced. The oldest-first claim window then filled with the
-hot providers' rows, other claims came back empty and slept their poll timeout,
-and the queue's oldest row reached about 10 hours. `controller.ProviderIntentCheck`
-rows waited behind it just as long.
-
-The fleet-wide `drain_legacy_provider_totals` chain
-(model/subscription_provider_totals_drain.go) now consumes the rows in task id
-order, up to 1,024 per pass, credit and removal in one transaction under the
-complete account owner, at most `rows_per_second` (default 4,000) removed rows.
-Producers schedule each row 5 minutes ahead, so the per-task reader only takes
-rows the drain has not; it stays the fallback. `provider_totals.yml`
-(`drain.enabled`, `drain.rows_per_second`) pauses or paces the drain without a
-deploy. Watch `urnetwork_provider_totals_drain_rows_total{outcome}`,
-`urnetwork_provider_totals_drain_passes_total{result="error"}` and
-`urnetwork_provider_totals_drain_position_timestamp_seconds` (now minus it is the
-drain's lag; it stays at least a minute behind by design). Drained rows are
-deleted, not moved to `finished_task`, so task finishes per second fall below
-submissions without any task being lost. A persistent `left` count with an old
-queue head means rows the per-task reader still holds or cannot apply.
 
 A normalized `panic` log class is not proof of an uncaught worker failure.
 `server.HandleError` recovers a raised error, emits `Unexpected error` unless it
@@ -12416,11 +12394,8 @@ rank, location, sampled provider, or API release.
   the migration before deploying either schema-dependent artifact. This is a
   software integrity boundary plus provider/network remediation, not a
   hardware-capacity alert.
-- EGRESS-CONFIG DISCRIMINATOR: locate `provider.yml` in the DEPLOYED taskworker
-  with `find /srv/warp/config -maxdepth 2 -type f -name provider.yml -print`
-  (normally `/srv/warp/config/<version>/provider.yml`) and inspect the newest
-  resolver-visible file. Missing or `enable_egress_test: false` means egress
-  health/location evidence MUST NOT gate the export. When true, compare the two
+- EGRESS-EVIDENCE DISCRIMINATOR: a provider without health or location evidence
+  stays in the export's online bucket; no setting changes that. Compare the two
   egress table counts above; zero rows means the pipeline is uninitialized, not
   that every connected provider independently failed a test.
 - UPSTREAM EMPTY: normal and ForceMinimum both decode to 0. Investigate the
@@ -12639,27 +12614,37 @@ outcome counter's `0` band again, under the same request-class labels
 location fallback within one qualified target country, it is the last region
 or country level read; an empty climbed country uses the country-supply rule
 below rather than the original city's narrow-target explanation. Strict,
-disabled or nonclimbable requests, and targets spanning countries, retain the
-requested kind. The §2.9c selection counter keeps the requested kind and final
+disabled or nonclimbable requests, targets spanning countries, and climbs past
+a place the request itself excluded whole, retain the requested kind. The §2.9c selection counter keeps the requested kind and final
 reason. Completed outcomes count the final returned list once, not each level
 read; a successful climb supplies no zero-band or empty-explanation event.
 The probe reads both outcome counters in one
 query at one instant, the explanations tagged `monitor_part="empty"`, and joins
-them on those labels. Two explanations take zeros out of the judgment. The
+them on those labels. Three explanations take zeros out of the judgment. The
 request's own: `filtered_destinations` and `intentional_zero` (every candidate
 was a destination the request excluded, and the standard window excludes there
 only the healthy exits it already holds, so the answer is a refill that found
-nothing new; or it asked for zero). `ExcludeClientIds` also carries the
-client's runtime removals of providers that failed it, so `filtered_client_ids`,
-`filtered_explicit_mixed` and `filtered_explicit` still count: such a zero can
-be a user left with nothing. Target supply:
+nothing new; or it asked for zero). `filtered_capability` still counts: the
+platform asks for modern exits on every lookup, also when the request didn't,
+so it can be our own proof of modern that failed. The request's own exclusions
+of a narrow target: `filtered_client_ids` and `filtered_explicit_mixed` for a
+`city` or `region` target (`ExcludeClientIds`, alone or with
+`ExcludeDestinations`, removed every admitted provider the lookup read; it
+reads only modern exits, so the target can still hold older ones).
+`ExcludeClientIds` also carries the client's runtime removals of providers that
+failed it, so such a zero can be a user left with nothing, but a city or region
+holds few providers and one client can exclude them all: they warn (below) and
+never page. For a country, group, best-available, mixed or unknown target the
+same two reasons still count, and the schema-1 `filtered_explicit` still counts
+for every target, since it doesn't name the list that removed the candidates.
+Target supply:
 `cache_empty` for a `city` or `region` target (the score export published the
 target without an admitted provider, so it has connected source rows that fail
 the shared reliability, URL and hard-exclusion gates, or it lost its last
 provider within the cache ttl; most cities hold one or two providers), except a
 region whose country lost all of its supply (country supply, below). Explained
 zeros leave the denominator as well as the zero count, so the effective-empty
-PAGE and both small-list WARNs judge only the answers neither explains, and
+PAGE and both small-list WARNs judge only the answers none of them explains, and
 refill traffic cannot dilute a real platform empty below the ratio. A country,
 group, best-available, mixed or unknown target the export wrote empty still
 counts toward the PAGE unless a country's own admitted supply explains it
@@ -12673,15 +12658,30 @@ used them reports `zero_explanations=joined`. An explanation is clamped to the
 zeros it explains. An explained cohort's requests are evidence of its own
 recovery (recovery authority, below), never of another cohort's.
 Findings report `zero_explained_by_request`, `zero_explained_by_target_supply`,
-`zero_unexplained` and `considered_requests`.
+`zero_explained_by_own_exclusions`, `zero_unexplained` and
+`considered_requests`.
 
 `provider-count-target-supply-empty` is a nonpaging WARN: at least 50 completed
 ordinary requests in five minutes, at least half of them answered empty from a
 city or region without admitted supply. It keeps a supply gap at product scale
 visible without calling it a selection failure. The owner-approved producer
-policy now tries the region, then the country, for a published-empty city or
-region by default; `Strict` or `egress_index.location_fallback=false` preserves
-the exact target. This signal does not widen requests or change that policy.
+policy now tries the region, then the country, for a city or region that is
+published empty or that the client's own `ExcludeClientIds` emptied, by default;
+`Strict` or `egress_index.location_fallback=false` preserves the exact target. This signal does not widen requests or change that policy.
+
+`provider-count-narrow-target-excluded` is a nonpaging WARN: the cohort would
+have met the effective-empty PAGE's own threshold if the cities and regions
+counted whose every provider the requests excluded, alone or together with
+countries without supply (country supply, below). One client that keeps asking
+for one city can raise it. It says that a user may be left without an exit, not
+that supply or selection failed: since 2026-12-29 the location fallback answers
+such a request from the region, then the country, so what remains empty is a
+strict request, one whose window may hold an exit there, a place too large to
+read whole, or a client that ruled out the whole country. The metric names
+neither the target nor the number of clients, and it cannot tell a user's
+removal from a client's removal after a failure. When several caller countries
+warn together, look for the reason clients exclude providers in route success
+and provider health.
 
 The case that motivated this, Main 2026-10-25 04:15 UTC to 10-31: the chronic
 `any/location/au/quality` and `any/location/au/speed` PAGEs were about 21
@@ -13112,8 +13112,8 @@ installed Main client or explain a particular canceled request. A client
 deadline can also appear only as cancellation at the server. Require the
 owning client attempt's terminal reason and elapsed time, with its API artifact
 and ingress/dependency evidence, to distinguish replacement/closure or a
-successful sibling from giveup after downstream wait. Keep error counts and
-thresholds unchanged; cancellation is neither dependency-failure proof nor a
+successful sibling from giveup after downstream wait. Keep canceled requests
+in the error counts; cancellation is neither dependency-failure proof nor a
 health result.
 
 Picker latency is a distinct boundary from empty results. The owning model
@@ -13208,8 +13208,13 @@ positive-subset findings. Global service-placement configuration remains intact.
 - PAGE `provider-picker-effective-empty`: at least 20 successful initial GET
   outcomes in five minutes, at least 80% with no rendered initial rows.
 - WARN `provider-picker-read-or-request-error`: any positive observed model
-  returned-error or read-error delta; PAGE when at least 20 model error outcomes
-  occur in that window. These counters do not establish delivered HTTP responses
+  returned-error or read-error delta; PAGE when one surface (initial, search or
+  direct) has at least 20 model error outcomes in that window and they are at
+  least 10% of its outcomes. Canceled requests count as errors, so a small share
+  isn't a failure and stays a WARN. The share is of the whole fleet: one failing
+  API process of many only warns, and `api-route-errors` (§25.3)
+  judges the fleet's routes as a whole too.
+  These counters do not establish delivered HTTP responses
   or app failures, typed error, or caller intent. Cancellation is not excluded
   from the counters or thresholds.
   This separate denominator prevents surfaced errors from looking like recovery
@@ -13357,9 +13362,10 @@ This supplements §2.9a without changing its scarcity thresholds or interpreting
 the location picker (§2.9b). Rank-bucket `FindProviders2` backfill reads the
 **same location/group at the current geographic level** in the other rank
 mode. Separate geographic fallback can then climb a published-empty city or
-region within its country, preserving the request's filters and gates; missing
-or partial source evidence and filter-exhausted candidates do not justify a
-climb. Native-source counters count visited tiers; final answer/backfill metrics
+region, or one whose every provider the client's own `ExcludeClientIds` removed,
+within its country, preserving the request's filters and gates; missing, partial
+or unread source evidence and candidates any other filter exhausted do not
+justify a climb. Native-source counters count visited tiers; final answer/backfill metrics
 and completed-response cohorts are not a denominator of geographic attempts.
 A large global online pool or a successful best-available control therefore
 does not establish supply for the selected target. The roughly four-percent
@@ -14132,6 +14138,57 @@ ACTION: find which admission input moved: probe evidence (§2.19f, §17.8),
 reliability scores (§2.15, §2.15a) or the IP database (§2.9d). Re-run the
 reliability pass only after its input recovers. VERIFY: the ratio above 0.8
 for two reads.
+
+### 2.9g Residential share of provider egress — the class a locked proxy draws from
+Probe: `residential-share`
+
+WHAT: the share of fresh provider egress addresses that are classified
+residential, against its usual value. A proxy locked to residential
+exits draws from these addresses alone, and an unlocked customer gets one about
+as often as their share. §2.9f watches the size of the pool and
+`urnetwork_proxy_unique_exit_residential_usable_keys` what a locked draw could
+take now; neither says that the mix changed.
+
+The taskworker's unique-exit sweep counts the distinct addresses the egress
+probes saw in the last 24 hours, every 10 minutes and on any one replica:
+`urnetwork_proxy_unique_exit_supply_class_keys{country,region,class}`.
+`residential` is an address whose class a probe confirmed within a day and
+whose provider has neither ARIN flag; `other` is every other one, those with no
+known class included. A replica keeps the values it set last, so the query
+takes only replicas whose snapshot was younger than 25 minutes. It reads now
+and the same hour of the last seven days, in totals by class:
+
+```promql
+label_replace(sum by (class) (max by (country,region,class) (urnetwork_proxy_unique_exit_supply_class_keys{env="main",job="taskworker"} offset 1d and on (host,block,instance) (timestamp(urnetwork_proxy_unique_exit_supply_class_snapshot_timestamp_seconds{env="main",job="taskworker"} offset 1d) - urnetwork_proxy_unique_exit_supply_class_snapshot_timestamp_seconds{env="main",job="taskworker"} offset 1d < 1500))),"monitor_day","1","","")
+```
+
+Healthy: the share holds close to the median of the same hour on the days
+before, also while the number of addresses rises or falls.
+
+- LOW (`provider-residential-share-low`, WARN, two runs 30 minutes apart): the
+  share is under 0.75 of the median of the earlier days, at least three of
+  them with 1,000 addresses.
+- UNOBSERVABLE (`provider-residential-share-unobservable`, WARN, two runs): no
+  replica has a fresh count of at least 1,000 addresses, fewer than three
+  earlier days have one, or a sample cannot be read. A missing residential
+  series beside a counted `other` one is a measured zero, because the gauge has
+  none while no address is residential.
+
+False-positive qualifiers: a large group of providers of another class that
+joins lowers the share with nothing broken; an ARIN database release or a
+slower prober moves the class without any provider leaving. False-negative
+qualifiers: a slow decline takes the median with it, and one country can lose
+its residential supply while the total holds.
+
+ACTION: compare both counts with their usual values, which the alert carries.
+Residential down and other up by about as much: the classification moved
+(§2.9d, §2.19f). Residential down alone: providers left or their class aged
+out. Other up alone: providers joined, which is a question of supply and not a
+fault. VERIFY: the share above 0.75 of its usual value for two runs, or its new
+level explained.
+
+Implementation convention: SIGNALS.md §2.9g (`residential-share`) maps to
+`signal_residential_share.go` and `signal_residential_share_test.go`.
 
 ### 2.10 Payment-completion retention fan-out — retired
 
@@ -20274,9 +20331,28 @@ generation-linked draw evidence stay an explicit, alerted coverage defect
 (`egress-country-provenance-missing`), never healthy country coverage.
 
 The URL-only contract in `FP2FIX.md` supersedes the historical full-run 13/13
-batch: normal draws use equal general/country sampling when both compatible
-pools are available. A missing country list is **not** provider failure or a
-new FP2 admission gate; general URL measurements remain valid while the
+batch: normal draws take a scored site of the country's list with at most the
+country's turn share (half, or the `turn_share` of its `country_lists` entry, in
+proportion to the scored sites) and the general list otherwise when both
+compatible pools are available; a post-quantum turn always draws the
+general list and is counted apart (`general_post_quantum`). A country site on
+probation is never drawn in place of a general one: a provider judged by fewer
+scored checks falls under the Online bar, or passes it, more easily by chance. A
+turn of the ordinary schedule loads one beside its own general load instead, with
+the same share as the chance (`urnetwork_url_probe_country_checks_total`); that
+load is no outcome, no history row and no part of the rolling quota, and is paired
+with the turn's general outcome in `provider_egress_country_trial_tally`, in a
+transaction of its own after the outcome's. The daily judgement counts a
+network's providers on its busiest day, never more than the week's distinct ones,
+so a site near the twenty it needs can graduate later, and a scored one can be
+demoted as worse later; a collapse and a TLS fault do not wait for that number.
+Only while `settings.country_checks`
+of the catalog is true are sites on probation loaded; while it is false or absent,
+nobody loads them and no turn is marked, so a country whose sites are all on
+probation counts its normal draws as `general_country_unavailable`. A check that
+goes wrong on the server costs the check alone and counts in
+`urnetwork_egress_country_check_step_failures_total`, by step. A missing country
+list is **not** provider failure or a new FP2 admission gate; general URL measurements remain valid while the
 country coverage gap stays visible. While TLS failures remain, 50% of draws
 come from the failed-URL pool; the normal half retains the general/country
 split. Security rechecks must not be miscounted as country sampling failures.
@@ -20304,7 +20380,7 @@ Alert PAGE if a country with an advertised usable list and due URL work has
 in two distinct consecutive probe cadences (advancing attempt ids or counters,
 not the same retained skip observed twice), or if generation-linked receipt
 evidence proves the implemented normal draw rule cannot produce the configured
-equal split. Do not call finite random imbalance a deterministic violation. Keep
+split. Do not call finite random imbalance a deterministic violation. Keep
 `source-unavailable` distinct from `stale` and from `unobservable`: some
 territories may have no defensible country-ranked data, but that is an
 explicit coverage gap, never invented sites. An unreadable manifest,
@@ -20341,8 +20417,9 @@ Implementation (15-minute cadence; `signal_egress_country_sites.go` and
   read-only query (`location_type = 'country'`, at most 512 codes);
 - the aggregate URL-draw receipts:
   `sum by (source) (increase(urnetwork_url_probe_sources_total{job="taskworker"}[6h]))`
-  for `general`, `country`, `general_country_unavailable` and
-  `security_recheck`, through one loopback Mimir read evaluated two minutes
+  for `general`, `country`, `general_country_unavailable`,
+  `security_recheck` and, from a Taskworker that reports it,
+  `general_post_quantum`, through one loopback Mimir read evaluated two minutes
   behind now, with per-slot freshness of the counter on every desired
   Taskworker slot. A disabled URL workflow (`provider_egress_probe.yml`) has no
   receipts to read.
@@ -20365,7 +20442,11 @@ codes and counts are rendered):
   global part stays as a guard and repeats within a list are what remain;
 - `egress-country-draw-split`: at least 400 country-eligible normal draws
   (`general` plus `country`) whose country share is six or more standard
-  deviations from an even split. Finite random imbalance stays quiet;
+  deviations above the largest turn share of the listed countries (the counter
+  carries no country, and only scored sites are drawn, so any smaller share, none
+  included, is as designed). Finite random imbalance stays quiet. A share lowered
+  in `qualityprobe.yml` fires it until the window holds only draws under the new
+  one;
 - `egress-country-provenance-missing`: the standing producer gap, emitted
   whenever the catalog reads: no source identity, source period, curation or
   load-verification time per list, and no pool-generation or per-country draw
@@ -22058,20 +22139,17 @@ or gains. Publishing candidate MMDB bytes is itself a serving change on current
 binaries, independently of the subscriber request-guard switch; keep shadow
 resources separate until every activation gate is reviewed.
 
-### 2.19g Modern provider evidence — the capability probe must keep measuring
-Probe: `capability-probe`
+### 2.19g Modern provider evidence — the URL probe must keep measuring
 
-**Status 2026-12-20: the capability probe is retired; read this entry as
-history (P2).** Server a253a22c9 (2026-11-12) deleted `server/capprobe` and
-`work.CapabilityProbe` after `capability_probe.yml` had switched them off.
-URL-probe turns that measure post-quantum now write
-`provider_modern_evidence` (FP2-PROTOCOL.md §12.2 and §12.4,
-`qualityprobe/egresshealth/url_e2e.go`), so "the URL probe writes no evidence"
-below no longer holds, and the `urnetwork_capability_probe_*` series are gone.
-The `capability-probe` signal stays registered: it reports the switched-off
-probe as healthy without reading metrics, so it no longer watches the
-evidence. Grafana rules read the evidence's freshness (warp
-`modern-evidence.yml`, 7 rules) on `urnetwork_url_probe_e2e_outcomes_total`,
+URL-probe turns that measure post-quantum write `provider_modern_evidence`
+(FP2-PROTOCOL.md §12.2 and §12.4, `qualityprobe/egresshealth/url_e2e.go`), the
+evidence a provider is modern by: modern-first priority and modern-only
+requests read it (FP2-MODERN.md). The capability probe that wrote it before was
+retired on 2026-11-12, and the monitor's signal that watched its chain is gone
+too.
+
+Grafana rules read the evidence's freshness (warp `modern-evidence.yml`, 7
+rules) on `urnetwork_url_probe_e2e_outcomes_total`,
 `urnetwork_stats_provider_capability_evidence_age` and
 `urnetwork_stats_provider_post_quantum`:
 
@@ -22080,284 +22158,16 @@ max by (env) (urnetwork_stats_provider_capability_evidence_age{job="taskworker",
   / sum by (env) (max by (env, age) (urnetwork_stats_provider_capability_evidence_age{job="taskworker",env="main",age=~"1d|3d|7d|stale"}))
 ```
 
-Measured 0.982 on 2026-12-20. Bands (the Grafana rules): the one-day share
-under 0.8 for 30 minutes WARN (ModernEvidenceAging), under 0.5 PAGE
-(ModernEvidenceAgingCritical); positives under 0.2 of their median, or none in
-4 hours, WARN; the modern share under 0.7 of its median WARN, under 0.5
-absolute PAGE; the fresh share under 0.6 WARN. False-positive qualifier: a
-provider without fresh evidence is not modern by definition, so a fleet-wide
-URL-probe stall (§2.19f) shows here as a share collapse. False-negative
-qualifier: the share reads the online bucket only. Follow-up for the monitor:
-point `capability-probe` at these series, or retire it.
+Bands (the Grafana rules): the one-day share under 0.8 for 30 minutes WARN
+(ModernEvidenceAging), under 0.5 PAGE (ModernEvidenceAgingCritical); positives
+under 0.2 of their median, or none in 4 hours, WARN; the modern share under 0.7
+of its median WARN, under 0.5 absolute PAGE; the fresh share under 0.6 WARN.
+False-positive qualifier: a provider without fresh evidence is not modern by
+definition, so a fleet-wide URL-probe stall (§2.19f) shows here as a share
+collapse. False-negative qualifier: the share reads the online bucket only.
 
-WHAT: `provider_modern_evidence`, the evidence a provider is modern by, has
-one writer, the capability probe: the recurring taskworker task
-`work.CapabilityProbe` (`server/capprobe`), one pass at a time fleet-wide,
-each provider measured in a short tunnel of its own whose clients attempt
-opportunistic end-to-end sessions. The URL probe writes no evidence.
-Modern-first priority (`rank_modern_first`, on by default) and modern-only
-requests (`require_modern_provider`) read it through each exported score's
-`Modern` (FP2-MODERN.md), and so does the FP2 modern provider gate (FP2FIX.md,
-"Modern provider gate") while an explicit switch holds it on. The probe
-measures every Online provider, judged with the score export's Online inputs:
-each provider's published country and the URL-success guard the export last
-published. A stopped probe ages every provider's evidence toward
-`stale_evidence` within seven days: priority then draws as it did before it,
-modern-only requests answer empty, and with the gate on Quality and Speed
-lose the providers that are modern. Every series below is per taskworker
-process (`urnetwork_capability_probe_*`, egress probes dashboard, capability
-probe row); sum across the env's taskworkers and remember a process restart
-resets counters.
-
-The probe ships switched off (sn-55) and then schedules nothing: no task
-row, no prober shard, no pass, so every series stays at zero. It is
-switched on by `enabled: true` in `capability_probe.yml` and a restart of
-the taskworkers, whose containers keep the config they started with
-(capprobe/README.md, "Switching it on"). Until then nothing below applies,
-and silence is not a finding.
-
-Healthy shape:
-
-- `passes_total{result="measured"}` advances after every pass of a sweep
-  under way, a few seconds apart when nothing is due and a few minutes apart
-  while providers are measured; between sweeps, which start
-  `min_sweep_interval_minutes` (360) after the last one started,
-  `result="waiting"` advances every ten minutes, reading nothing. So
-  `last_pass_timestamp_seconds` is never older than a pass's
-  `max_time_seconds` (900) plus a few seconds.
-- `in_flight` stays at or under `concurrency` (16 by default; FP2-MODERN.md's
-  starting experiment sets 32, with `limit` 128) on one taskworker at a time.
-- `providers_total` is mostly `recorded_*`: `recorded_not_post_quantum`
-  dominates while most providers run the custom lineage.
-- `measure_seconds` p95 is about 61-65 s (a provider without the end-to-end
-  responder takes the whole establishment window after its first
-  acknowledgement) and never above `measure_timeout_seconds` (120); modern
-  providers read in seconds.
-- `selection_total` in steady state: `scanned` far above `due`. `eligible`
-  counts Online providers, about 1.8 times the Quality and Speed providers
-  the probe selected before FP2-MODERN.md (capprobe/README.md, "Capacity").
-  During the first sweep after deployment, about two days, `due` and
-  `eligible` are close to `scanned` and the shadow's `no_evidence` is large,
-  and the first sweep after the probe widens to Online finds most Online-only
-  providers due; neither is a finding then. `stage="unguarded"` counts
-  passes, not providers: a pass that judged eligibility without a trusted
-  URL-success guard (none published, or one older than 60 minutes), when every
-  country is exempt and the providers the score export keeps out of every
-  bucket for want of URL success (`no_success`, `low_success`) are measured
-  too. It stays flat while the export publishes its guard; each such pass logs
-  one `[capprobe]` line, and the model logs the guard's absence when it begins
-  and ends (`[egress]online url-success guard`).
-- `breaker_trips_total` flat, but for the odd small pass at a sweep's tail
-  whose few providers all lack the responder; `downgrades_total` low, a
-  `held` now and then that the next sweep mostly answers with a modern
-  reading rather than a `confirmed` one; `readiness_failures_total` and
-  `shard_cleanup_errors_total` flat.
-- `chain_restarts_total` flat. Each count is a taskworker with the probe
-  switched on that found the chain without its task row, ended by a pass on
-  a taskworker with an older config or by maintenance, and scheduled a pass
-  due at once, which starts a new sweep. A count right after maintenance is
-  expected; counts while `capability-probe-disabled-pass` holds are its
-  stale taskworker ending the chain again.
-
-Signals:
-
-- `capability-probe-stalled` — WARN when no taskworker has finished a
-  measured or waiting pass for 30 minutes while `capability_probe.yml`
-  enables the probe (`time() - max(urnetwork_capability_probe_last_pass_timestamp_seconds) > 1800`),
-  PAGE after six hours while the evidence is in use (FP2-MODERN.md), when any
-  of these holds:
-  - modern-first priority is on in any running reader:
-    `max(urnetwork_findproviders2_rank_modern_first_enabled{job=~"api|alt|proxy"})`
-    is 1, each reader publishing its effective `rank_modern_first` (every
-    process that links the model publishes the gauge, so the readers are
-    named);
-  - modern requests were answered in the last day:
-    `sum(increase(urnetwork_findproviders2_outcomes_total{capability=~"modern.*"}[24h])) > 0`,
-    from whichever process answered them;
-  - the gate is on: on any running taskworker as their stats collectors
-    publish it (`max(urnetwork_stats_provider_modern_gate_on)`), which is what
-    is deployed; while no taskworker publishes it, by the desired provider.yml
-    as the model's own decoder reads it at the monitor's clock, which once
-    FP2-MODERN.md retires the gate's start is an explicit
-    `quality_speed_requires_modern_provider: true`.
-
-  A priority or outcome series that no process publishes arms nothing: no
-  reader then runs priority or has answered a modern request. The finding
-  names `priority`, `modern_requests_24h` (`unknown` for a series nothing
-  publishes, never a measured zero), `gate` and its `gate_source`. Evidence
-  stays fresh for seven days after its measurement, so a shorter stall,
-  planned database maintenance included, takes no provider out and only
-  warns. The newest pass is read over six hours (`max_over_time`), so a pass
-  of a process that exited since counts; a fleet whose taskworkers all started after it, as the
-  switch-on restart starts them, is given the 30 minutes from its oldest
-  process's start (`process_start_time_seconds`), since the first pass can
-  take its whole `max_time_seconds`. Running taskworkers that export no
-  probe series (`taskworkers_exporting=0`) run an image without the probe.
-  Read
-  `passes_total{result="failed"}` and the taskworker log's `[capprobe]` and
-  task error lines: unreadable or invalid settings, the URL probe's
-  included, whose `shard_count` past 255 would reach the capability probe's
-  prober shard slot 255; shard allocation, identity or funding readiness
-  (`readiness_failures_total{step}`, the capability probe's own, never the
-  URL probe's pass errors); a page read; or an evidence write. A failed pass
-  retries the same sweep page after a minute, so a persistent failure
-  repeats once a minute. A `passes_total{result="disabled"}` pass is the last
-  of a chain that `enabled: false` ended, deliberately or not; nothing runs
-  after it until a taskworker with the probe switched on schedules the
-  chain again, at its start or within ten minutes after
-  (`chain_restarts_total`), so check the deployed `capability_probe.yml`
-  before reading the silence as a stall.
-- `capability-probe-disabled-pass` — WARN on any disabled pass while
-  `capability_probe.yml` enables the probe: an increase of
-  `passes_total{result="disabled"}` over 30 minutes, or a running
-  taskworker whose total is above zero, which also shows a pass it ran
-  before its first scrape. A taskworker container keeps the config it
-  started with, so one that started before the switch-on, or before its
-  host published the new config, reads the probe as off and ends the chain
-  at each pass it claims; the taskworkers that read it as on schedule the
-  chain again within ten minutes, and its sweep starts over. Find the
-  taskworkers whose disabled total is above zero, confirm their hosts
-  publish the current config (`WARP_CONFIG_VERSION`) and restart them.
-  The disabled-result current counter is initialized when a taskworker
-  registers its metrics, even before a pass. With the desired probe enabled,
-  an absent current aggregate is unknown (`cannot-observe`), never a measured
-  zero, unless either disabled arm independently proves a positive finding.
-  A positive current total or retained 30-minute increase remains WARN when
-  the counterpart is absent; its observed value says `unknown`, not zero.
-  Current zero with absent range increase remains a narrow healthy control:
-  `increase` can lack two samples after startup. It does not prove that no
-  exited process ran a disabled pass, nor that every fleet exporter was
-  scraped. Recent last-pass history cannot substitute for the initialized
-  current counter. Missing current evidence cannot grant notifier recovery;
-  corrected measured zero must satisfy the normal complete-run clear policy.
-  Invalid, repeated, nonfinite, negative or stale-evaluation samples retain
-  their existing refusal; unsupported payload clocks leave stall age unknown
-  while an independent positive disabled count remains visible. Desired-off
-  still skips the query. Aggregate absence identifies no host or process,
-  and this qualifier asserts no production omission or incident.
-- `capability-probe-no-evidence` — WARN when measurements finish for an hour
-  and none records (`providers_total` rising with every `recorded_*` flat).
-  The outcome says where: `tunnel_failed` is the probe's own setup (shard
-  credentials, local control, control plane); `no_ack` everywhere is the
-  probe's tunnels reaching no provider, so compare §2.19's URL probe health
-  before suspecting the fleet; `e2e_not_attempted` means the send path
-  accepted no ClientHello of the probe's while the provider acknowledged its
-  pings, so the probe client's sessions are off, a code or settings
-  regression in which every reading would be wrong, never something to
-  record around; `e2e_pending` means setup ate the measurement's margin over
-  the 60 s window; `tunnel_lost` means the tunnel's path went away, or its
-  window client was replaced, before the reading concluded, so a provider
-  that drops its connection shows it, and a share rising fleet-wide points at
-  the probe's windows or the platform rather than at providers;
-  `negative_withheld` everywhere is `capability-probe-breaker`;
-  `record_failed` is the database write, and fails the pass.
-- `capability-probe-breaker` — WARN when `breaker_trips_total` rises on most
-  passes for an hour, PAGE after two hours while the evidence is in use (as
-  for `capability-probe-stalled`: priority on in a reader, modern requests
-  answered in the last day, or the gate on): the
-  probe negotiates no end-to-end session with any provider, so its negative
-  readings are all withheld (`providers_total{outcome="negative_withheld"}`)
-  and its evidence ages toward `stale_evidence`. That is a fault on the
-  probe's side, the probe client's sessions or key registration, a connect or
-  settings change, or its tunnels reaching the wrong peers; the fleet cannot
-  lose its responders at once. `readings_total{capability="e2e"}` then shows
-  only `no_responder`, `pending` and `not_tested`. Fix the probe; never
-  record around the breaker. A trip on the odd small tail pass of a sweep is
-  not a finding.
-- `capability-probe-downgrades` — INFO for the shadow review, WARN when
-  `downgrades_total{result="confirmed"}` over a day exceeds 5% of the
-  `recorded_modern` measurements: a negative reading of a provider whose
-  modern evidence was fresh is held for a later sweep (`held`), and only a
-  second negative reading there records the downgrade (`confirmed`). Held
-  ones that the next sweep answers with a modern reading were transient.
-  Confirmed ones in bulk mean modern providers turned legacy, a downgrading
-  release, or a probe fault the breaker does not see, such as windows read
-  as missing; compare `readings_total{capability="window"}` before
-  attributing it to the fleet.
-- `capability-probe-unsealed-share` — INFO for the shadow review, WARN above
-  10% over a day: of the negotiated post-quantum readings
-  (`readings_total{capability="e2e",reading=~"post_quantum_.*"}`), the share
-  `post_quantum_unsealed`. Those providers negotiated the hybrid group but
-  the probe could not verify their identity proof within the seal grace (no
-  published provider key, or the probe's key read failing). The model counts
-  them post-quantum, so understand the share before the switch goes on.
-- `capability-probe-staleness-risk` — WARN when
-  `last_sweep_seconds` exceeds the seven-day staleness window less
-  `modern_refresh_hours` and the sweep interval (about 3.75 days at the
-  defaults), or when the shadow's
-  `urnetwork_stats_provider_modern_gate_shadow{outcome="stale_evidence"}`
-  rises for a day: the probe no longer refreshes evidence before priority,
-  modern-only requests and the gate read it as stale. Across the Online
-  population a 72-hour refresh needs at least about 690 measurements an hour,
-  a floor rather than a forecast, since evidence that stays missing or
-  inconclusive is measured again every sweep (capprobe/README.md,
-  "Capacity"). Raise `concurrency` and `limit` or find what fails first; never
-  lengthen the staleness window to hide it.
-- `capability-probe-teardown-errors` — WARN while
-  `close_errors_total` rises for an hour: capability tunnels fail to retire
-  their derived clients, which the prober reaper then owns. Cross-check
-  §2.25's derived-client retirement before attributing it. The capability
-  probe mints and retires its derived clients through the URL probe's
-  in-process credential owner, so
-  `urnetwork_egress_probe_internal_credentials_total` counts both probes;
-  this counter is the capability probe's own. `shard_cleanup_errors_total`
-  rising is a pass's prober shard whose drain or reap failed afterwards: the
-  pass stands, and the prober reaper retries the cleanup, so read the
-  reaper's progress on slot 255 before anything else.
-
-Not signals: a large `no_evidence` share in the first two days after the
-first deployment; `not_post_quantum` dominating the shadow; a provider that
-gives no evidence being measured again only by the next sweep (that is the
-probe's retry spacing, by design); `waiting` passes between sweeps; a
-modern provider's downgrade showing a sweep after its first negative
-reading (the hold, by design).
-
-Do not backfill evidence rows by hand, route evidence through URL probe
-runs, or switch the gate on while the first sweep is incomplete or
-`capability-probe-stalled` or `capability-probe-breaker` holds. A
-measurement records only when both capabilities read conclusively; a
-capability that was not tested is never recorded as a negative, and neither
-is a negative reading a pass withheld or a sweep holds, so "missing
-negatives" are not a defect to repair.
-
-Implementation convention: `signal_capability_probe.go` (probe
-`taskworker/capability-probe`) implements `capability-probe-stalled` and
-`capability-probe-disabled-pass` from fleet aggregates in Mimir, read
-against the desired `capability_probe.yml` and `provider.yml`; the stall's
-page also reads the readers' `rank_modern_first` gauge and the modern
-requests answered over a day. While the config switches the probe off, both
-are healthy. Query evaluation timestamps
-must remain within five minutes of the monitor clock. Independently, the
-`last_pass` and `oldest_start` timestamp payloads must be finite, nonnegative
-and no later than the monitor clock; exactly now is valid and zero means
-absent. There is no supported payload clock-lead allowance. An invalid or
-future payload, including a huge finite timestamp, makes stall age
-`cannot-observe`, while independently observed disabled passes still alert.
-Neither a fresh evaluation timestamp nor a future payload proves a recent pass.
-
-If an owner starts live and ends while a desired configuration or metrics
-read returns, keep its cancellation/deadline verdict and returned source error
-graph;
-no retired capability finding is published. Generic visibility may retain
-finite local admission/execution proof, never the source text, body or private
-identity. A nil source adds no proof, and no later gateway is contacted. A live
-owner keeps the existing local unavailable finding. Legacy pre-canceled local
-behavior remains unchanged. Local proof does not establish remote completion,
-a stopped capability chain, failed provider measurement or recovery; missing
-source/phase/outcome authority remains unknown and cannot be backfilled.
-
-False-positive qualifiers: clock skew can cause unknown age without proving
-a failed clock, stalled chain or outage. Ordinary thirty-minute startup grace
-does not prove a stalled chain; exactly thirty minutes remains
-healthy and exactly six hours remains WARN. Desired-off skips this observation.
-False-negative qualifiers: the six-hour maximum retains a future pass until
-it expires or the monitor clock catches up; rejecting it establishes unknown
-age, not a real stall or recovery. An accepted aggregate pass does not prove
-every taskworker generation is configured correctly or provider evidence is
-complete. No runtime payload skew is established by these source controls.
-
-The other classes are dashboard reads of the series above, and a probe for
-them belongs in the same file with the class names here.
+Do not backfill evidence rows by hand: a measurement records only what it read
+conclusively, so a missing negative is not a defect to repair.
 
 ### 2.19h Destination pool availability and catalog refusals
 Probe: `egress-destination-pool`
@@ -23088,8 +22898,9 @@ establish:
   reconciliation never repairs their Pro window, so the alert says so: find
   the later write that ended or removed the window, and restore it only through
   an authorized repair with the owner's go.
-- `payment-renewal-orphan` (WARN): an in-window Apple, Google, Stripe, or
-  gamma supporter renewal belongs to a deleted network. The count is distinct
+- `payment-renewal-orphan` (WARN): an in-window Apple, Stripe, or gamma
+  supporter renewal belongs to a deleted network. Google Play's is a note in
+  the monitor's log, not a finding (below). The count is distinct
   deleted owners, not physical renewal rows; sequential windows for one owner
   remain one lifecycle boundary. It is deliberately excluded from
   paying-account and Pro-repair counts: recreating a deleted account from
@@ -23107,8 +22918,15 @@ establish:
   provider/local-close failure. Google deletion stops future Play payments
   before removal and rechecks the same store snapshot under the deletion lock;
   a failed cancellation or newly credited, unchecked renewal retains the
-  network. Successful cancellation preserves paid local history, so this WARN
-  alone cannot establish a Google billing failure. The Apple and Google store
+  network. Successful cancellation preserves paid local history, so every
+  account deleted inside a paid window or a trial would raise this WARN, and
+  it could not tell a charge from history: for Google it is the note
+  `deleted accounts with an in-window Google Play renewal` alone. A Play charge
+  for a deleted account is recorded as `credit_unfulfillable`
+  (`destination_deleted`) and raises `payment-credit-unfulfillable`. That event
+  is written once per purchase token and read for 24 hours, so later charges
+  of the same purchase raise nothing, and it needs Google's notification: the
+  scheduled poll ends quietly for a deleted account. The Apple and Google store
   workflows remain separate from Stripe cancellation. A gamma plan renews
   through our own biller, not a store. Before server commit `57f98311f`,
   account deletion neither refused nor cancelled it, the account's
@@ -23444,11 +23262,13 @@ deployment. Repair or deploy only where the required capability is absent.
 A successful Google cancellation stops future payments without cutting short
 the paid period or erasing local renewal history. This is the healthy control
 for the same orphan aggregate, so neither a new local orphan nor a nonzero
-count proves failed cancellation. Retain the WARN and establish each deleted
+count proves failed cancellation. The review kept the WARN, to establish each deleted
 owner's provider-side disposition through authorized tooling. Software closure
 requires attributable cancellation and snapshot safeguards plus no new
 unresolved provider disposition through two reconciliation/deletion windows;
-confirmed canceled history may remain until expiry. Renewal start ages cannot
+confirmed canceled history may remain until expiry. Since 2026-12-25 the Google
+count is a note instead of this WARN, because the WARN could not see a charge;
+an uncredited charge raises `payment-credit-unfulfillable`. Renewal start ages cannot
 date deletion, and natural expiry cannot prove causal closure. This probe has
 no provider status or cancellation receipt and covers only in-window local
 renewals: missing local metadata, future or expired windows, an unavailable
@@ -23539,9 +23359,9 @@ Implementation convention: SIGNALS.md §2.22 (`payment-failures`) maps to
 `signal_payment_failures.go` and `signal_payment_failures_test.go`. Synthetic
 tests cover every durable class, healthy zero rows, strict allowlists and
 numeric validation, privacy boundaries, severity, and Markdown rendering.
-Google orphan controls also retain the warning for canceled paid history,
-require the implemented deletion capabilities, reject healthy inference from
-unavailable/partial evidence, and keep other markets' guidance separate.
+Google orphan controls hold that deleted accounts' Play history raises
+nothing, that an uncredited Play charge and the other markets' orphans still
+do, and that unavailable, partial or malformed evidence stays an error.
 
 Grafana rules beside this entry (2026-12-20, P3): PaymentUnfulfillable and
 PaymentsUncredited (warp `payment-delivery.yml`); PaymentsUncredited has been
@@ -23828,8 +23648,7 @@ query against the migrated schema.
 Probe: `apple-offer-codes`
 
 An App Store reader redeems the welcome offer only with a one-time App Store
-offer code from the pool `network_onboarding_apple_offer_code` (or the custom
-code `onboarding.yml` `offer.apple_custom_offer_code`, when one is set). A
+offer code from the pool `network_onboarding_apple_offer_code`. A
 reader whose offer finds no code sees no discount in the App Store app. Every
 offer used to draw a code whatever its reader, and step E4b drew one at the
 send: on 2026-11-12, 451 of the 509 codes drawn went to Android and web
@@ -24833,111 +24652,20 @@ warns at over 0.25 refused over 6 hours with at least 40 events (ios read
 a stopped intake and refused names. Refused events are lost and the funnel
 goes blind, so read them before trusting this entry's progress counts.
 
-### 2.29 Modern provider gate readiness — an explicit switch must be decided alike across the fleet
-Probe: `modern-gate-readiness`
+### 2.29 Modern provider gate — retired, no rule left to watch
 
-The modern provider gate (server/FP2FIX.md, model/egress_modern_provider.go)
-takes every provider the capability probe has not shown to be modern out of
-Quality and Speed under the `not_modern` reason, keeping it Online. Owner
-decision 2026-10-28 (server/FP2-MODERN.md): modern-first priority within each
-FindProviders2 band replaces the gate, which is retired. It no longer turns on
-by itself: only `quality_speed_requires_modern_provider: true` in provider.yml
-turns it on, and `false` or an absent switch keeps it off at every instant,
-2026-11-11 00:00 UTC included. `quality_speed_modern_provider_start` is retired
-and ignored, and `urnetwork_stats_provider_modern_gate_start_seconds` is no
-longer published. So this signal has no start windows any more: the verdict
-on the gate's shadow before a start (`modern-gate-not-ready`) and on a bucket
-that fell after it (`modern-gate-flip-drop`) went with the start. What remains
-watches an explicit switch: that every taskworker decides the gate alike, and
-that the desired provider.yml's switch can be read.
+The modern provider gate took every provider the probe had not shown to be
+modern out of Quality and Speed. Modern-first priority replaced it on
+2026-10-28, and since 2026-12-09 every lookup answers only modern providers
+(`model/network_client_location_modern_rule.go`), so its switch, its gauges and
+the monitor's `modern-gate-readiness` signal are gone. No setting can move a
+provider out of a bucket for want of modern evidence any more, and a
+provider.yml that still carries `quality_speed_requires_modern_provider`
+changes nothing.
 
-HOW: one Mimir instant query every five minutes, at the monitor's clock,
-through a services gateway, reads six labelled parts from the configured
-environment, over job `taskworker`: the `count` of
-`urnetwork_stats_provider_modern_gate_on` and of `process_start_time_seconds`
-over every process, and over the settled processes, those whose
-`process_start_time_seconds` is older than five minutes (`< time() - 300`), the
-`count` of those processes and the `count`, `min` and `max` of the gate,
-matched to them by `and on(instance)`. Each taskworker's stats collector
-publishes the gate from its own provider.yml at every refresh: whether it
-holds Quality and Speed now. Read per settled process against the settled
-processes, it shows a fleet that does not agree: one on an older config
-decides the gate the other way, which the `min` catches where the `max` would
-hide it, and one still on code from before the retirement, with the switch
-absent, turns the gate on by itself at its old start. Only settled processes
-are compared because each push carries a random per-process `instance`: a new
-process registers the gate at its stats collector's first refresh, a minute
-or two after it starts, and a drained process's series stay readable for
-Mimir's five-minute lookback, so over every process a restart alone would
-read as a taskworker without the gate. The verdict reads no clock: there is
-no start to judge against.
-
-- `modern-gate-fleet-disagrees` (sustain 2, WARN), judged on the settled
-  processes: they decide the gate differently (`min` below `max`), or fewer
-  publish the gate than run while it is on somewhere, since one without it
-  decides it off. A taskworker without the gate beside a gate off everywhere
-  agrees, as in a rollout from code before the gate. While they disagree,
-  Quality and Speed follow whichever taskworker ran the last score export.
-- `modern-gate-schedule-unreadable` (frame `provider.yml`, sustain 1, WARN,
-  an unknown state): the deployment's desired provider.yml, as the
-  monitor's own copy of the decoder reads it
-  (`model.GetModernProviderGateFailure`), holds the gate off by a failure: a
-  switch that cannot be read, is given twice or has no value, or a
-  provider.yml that cannot be read. Each reads as `false`, as an absent
-  switch does, though a switch was most likely meant: a `true` that failed
-  leaves the gate off, and the fleet agrees on that. The finding names the
-  failure as a fixed text, never the value given. The retired start is never
-  a failure, whatever it holds. It is read apart from Mimir, beside
-  `cannot-observe` when Mimir cannot be read.
-
-A read that fails, an answer with a part the query does not ask for, or a
-sample that is not a count is `cannot-observe`, never quiet, at any time:
-the fleet's agreement is then unknown, and the run is no evidence that a
-disagreement has cleared. With the start windows, a failed read outside them
-stayed quiet.
-
-ACTION: find the taskworkers whose `urnetwork_stats_provider_modern_gate_on`
-is missing or differs (by host and block), confirm each runs the current
-build and its host publishes the current config (WARP_CONFIG_VERSION), and
-restart or redeploy those that differ. The gate is on only while provider.yml
-sets `quality_speed_requires_modern_provider: true`; `false`, or no switch at
-all, keeps it off, and the next score export restores the buckets. A change
-is a config release through the config-updater and a restart of every
-taskworker and API block, since a running container keeps the config version
-it was created with (the same procedure as server/capprobe/README.md,
-"Switching it on"). Confirm the switch with `bringyourctl provider inspect`
-after the restart, which prints it and the effective `rank_modern_first`. For
-`modern-gate-schedule-unreadable`, correct the key in provider.yml and
-release it the same way.
-
-False positive: a config release that sets or clears the switch makes the
-fleet disagree until its last taskworker has restarted and the drained
-processes' series have gone stale, up to five minutes after each drain; the
-sustain of 2 carries a short rollout. A restart alone does not fire, since a
-process is compared only once settled. False negative: API, alt and proxy
-processes decide the gate for their own readers but publish no gauge, so a
-reader on an older config is not seen, and a fleet that agrees on the gate
-on, by an explicit `true`, is healthy here. A taskworker still on code from
-before the retirement, with the switch absent, publishes the gate off and its
-old start until 2026-11-11 00:00 UTC; this signal reads no start, so it is
-seen only once it flips. FP2-MODERN.md's Rollout step 0 sets the switch
-`false` everywhere before then.
-
-Implementation convention: SIGNALS.md §2.29 (`modern-gate-readiness`) maps to
-`signal_modern_gate_readiness.go` and `signal_modern_gate_readiness_test.go`,
-registered by `NewModernGateReadinessSignal`. Pure tests with synthetic gauge
-values cover a fleet that agrees with the gate off or on everywhere, one that
-decides it differently, one without the gate while it is on and while it is
-off, and one where none publishes it. Synthetic Mimir answers, built from
-taskworker processes as the query reads them, drive the signal's own query
-at instants before, at and after the former start of 2026-11-11 and inside
-its former windows: an agreeing fleet stays quiet and a disagreeing one
-WARNs, never PAGEs; a restart is not judged until its process has settled; a
-rollout from code before the gate stays quiet; failed and invalid reads, the
-retired start part among them, are observation errors; and a switch that
-cannot be read WARNs beside a Mimir that answers and one that cannot be read,
-and through the model's own decoder of the desired provider.yml, where the
-retired start, in any form, is no failure.
+What a lookup can answer from is `urnetwork_stats_provider_modern_members`
+with `outcome="modern"`, per bucket; the other outcomes say why a member is not
+answered. The evidence behind it is watched as §2.19g describes.
 
 2026-10-22 addendum, the miss: the gate turned on by itself at 2026-10-21
 00:00Z. The score export kept 1 of 146 admitted Quality providers and 203 of
@@ -24973,12 +24701,10 @@ Rules added:
   identity churn, then §2.30 contract latency and PgBouncer queueing from
   14:00Z.
 
-2026-10-28 note: the gate is retired (server/FP2-MODERN.md), so no start is
-left to be unknown before, and the rules above that key on a scheduled start,
+2026-10-28 note: the gate no longer turned on by itself, so no start is left to
+be unknown before, and the rules above that key on a scheduled start,
 `modern-gate-readiness-unknown`, `modern-gate-decision-missing` and the fail
-safe, have nothing left to act on. The fail safe's aim now holds by
-construction: the gate turns on only with an explicit
-`quality_speed_requires_modern_provider: true`.
+safe, have nothing left to act on.
 
 ### 2.30 Contract-creation stage latency — the database reaching the data plane
 Probe: `contract-stage-latency`
@@ -25500,8 +25226,9 @@ native `INFO keyspace` command and a valid Keyspace section. A successful empty
 section without `db0` is a genuine zero; error text, failed or timed-out commands,
 missing/duplicate sections or fields, unknown schema, and inconsistent or
 out-of-int64 counts are unavailable. Accept exactly one `db0` row with `keys`,
-`expires`, and `avg_ttl`, or an empty section; this cluster-only contract fails
-closed on a different database/schema. Carriage returns are removed only at
+`expires`, `avg_ttl`, and at most one `subexpiry` (Redis 7.4 and later), or an
+empty section; this cluster-only contract fails closed on a different
+database/schema. Carriage returns are removed only at
 line ends, and native errors never enter the aggregate projection or alerts.
 
 At the 15-minute cadence, absence of residue requires every configured port
@@ -26010,6 +25737,9 @@ same boot, PID and start-time ticks. User and system counters must each remain
 nondecreasing. Each process's measured interval must be 1–3 seconds, each
 complete census must finish within 250 ms, and the two census starts must also
 be 1–3 seconds apart. The emitted evidence includes the actual interval.
+A census that a busy host disturbed is taken again, at most three times in all:
+one that ran past the 250 ms, or in which a process ended between the listing
+and the read of its stat. Nothing else is retried.
 `ps %CPU` is a process-lifetime average and cannot establish this current
 pressure contract: a historical 250% average with zero interval CPU is healthy
 for this arm, while a long-idle process newly using 250% is a current breach.
@@ -26042,8 +25772,8 @@ The read-only collector requires Python 3, Linux procfs and its native
 8,192 process PIDs and 512 Redis processes per census; each stat read is capped
 at 4,097 bytes, with the final byte serving only as an overflow sentinel.
 Oversize or slow censuses remain unknown. The collector has a five-second
-command deadline and a one-second kill grace, requests no retries and retains
-only bounded numeric fields plus a generation hash. Process arguments and raw
+command deadline and a one-second kill grace, retries only a disturbed census
+and retains only bounded numeric fields plus a generation hash. Process arguments and raw
 boot IDs are not emitted. VIRT and RES are contextual values from the second
 stat read, not separate memory alerts or evidence of the CPU cause.
 
@@ -27240,7 +26970,7 @@ failure attribution remains unknown without a final-query outcome boundary.
 `[family]dial tag=doh observable=v1 path=<host|caller|tun|unknown>
 attempted_family=<4|6|unknown> result=<finite-result>
 resolver_owner=<host|caller|tun|unknown> resolver_scope=<address|forward|oneshot|unknown>
-resolver_outcome=<pending|answer|authoritative_empty|stale|failed|canceled|timeout|unknown>`.
+resolver_outcome=<pending|answer|authoritative_empty|stale|failed|canceled|timeout|capped|unknown>`.
 The attempted family comes from the literal dial input even when no socket was
 created. A hostname remains unknown; policy, record type, and another successful
 socket do not substitute for this evidence. Only the owning `Tun` marks a path as
@@ -27274,6 +27004,12 @@ call. The complete cache result includes configured fallbacks and stale serving.
 An empty authoritative answer is not a resolver transport failure. Counter
 snapshots are observation records, not a repeated new error when an old failure
 total remains nonzero; the monitor must not turn them into `novel` alerts.
+Connect commit `47b59975` appends `capped=...` after `timeout`. Every counter
+is an unsigned 64-bit integer. Older v1 snapshots end at `timeout` and leave
+the capped count unknown. A `capped` increment counts an unanswered resolver
+call that reached the owner's fan-out cap while the caller's context was still
+live. A detached dial can report `resolver_outcome=capped` for that call. Its
+own `result` determines how the monitor classifies the dial.
 Finite `result=refused` dials retain the existing `connection-refused` threshold,
 and `result=error` retains the unknown-error novelty safety net. Cancellation and
 unsupported-family observations must not be miscounted as dial timeouts.
@@ -27452,11 +27188,17 @@ For `UpdateReliabilities`, duration is only the trigger for the direct phase
 diagnostic from §1.2. A recognized `rolling-*` phase falsifies the old
 repeating-full-anchor explanation for that attempt. A recognized
 `full-anchor-*` phase still needs its marker reason: missing state,
-classification version/token repair, backward bounds, or the quiet four-hour
-boundary are mandatory/current behaviors, while artifact ancestry is required
-before claiming the obsolete 20-minute cadence is deployed. Evaluate that
-four-hour boundary against the current rollup target, not the last committed
+classification version/token repair, backward bounds, or a client window past
+its re-anchor interval are mandatory/current behaviors, while artifact ancestry
+is required before claiming the obsolete 20-minute cadence is deployed.
+Evaluate that interval against the current rollup target, not the last committed
 window head; report the responsible lookback and classification-guard state.
+The probe takes the current classification version
+(`model.ReliabilityDegradedClassificationVersion`) and the interval
+(`ClientReanchorInterval`) from the server's own source, and reads the client
+windows only. The seven-day network window has a task and an interval of its
+own, below; both tasks run statements of the same shape, so establish which one
+an active statement belongs to.
 A cached-statement cleanup error proves an exact connection/deadline boundary,
 not the interrupted SQL phase or rollback scope. On 2026-09-03 the
 task was running `rolling-leave` for more than 2,600s even though its historical
@@ -27472,6 +27214,24 @@ worker losses; it does not accelerate or cancel this incident's existing
 backend. A redeploy solely for the already-present cadence/checkpoint changes,
 larger MaxTime, query cancel, or database restart is not the repair for this
 variant.
+
+`UpdateNetworkReliabilities` keeps the seven-day network window in a run of its
+own. Most runs only add and remove the blocks since the previous run and are
+short; once the window's marker is `NetworkReanchorInterval` old, one run reads
+all seven days again. That daily rebuild is far longer than the median-tail
+guard by design, and too rare for the duration history to show it. The guard
+therefore reads the marker (lookback 1000 of `client_reliability_running_window`)
+once such a run crosses it, and allows three quarters of the task's own limit
+when the rebuild was due as the run began, or when the marker is missing,
+revoked or of another classification version. A run stores the marker of a
+rebuilt window first and computes the scores after that, so a marker no older
+than the run itself, less the drain's permitted lag, is the live run's own
+rebuild and gets the same allowance. An earlier run's marker is at least half
+an hour older. `network_window_rebuild_due=false` means a run that should have
+been short is not; `true` means a rebuild, or the scores after it, that will
+probably reach the task's limit; what is not stored by then starts again. An
+unread marker is unknown, never an overrun or health. Only the networks' own
+reliability charts wait for this task.
 
 Task-family variants:
 
@@ -29184,7 +28944,7 @@ Tier-0 (page):
 | log-shipper-journal-read-loss | host | §11.14 bounded Fluent Bit unit journal | any exact `sd_journal_next()` loss event in ten minutes; immediate | privacy-reduced total and errno-74 counts only; live unit state cannot clear it |
 | minio-drive-capacity / minio-drive-offline / minio-bucket-quota / minio-write-errors | Mimir MinIO v3 metrics | §11.6a fresh per-drive free/total/health, erasure-set write tolerance, bucket usage against the hard quota and its five-minute minimum, five-minute write-API 5xx | set free space minus 1 GiB at or under 1% of the set total, immediate; worst drive under 5% free for 2 probes (warn under 15%); any offline drive for 2 probes, immediate once write tolerance is negative (healing warns); usage at or over the quota or its five-minute minimum, immediate (warn at 90%); write 5xx at least 5% and 10 per five minutes for 2 probes (warn at 1%) | per-drive free/total, set floor, offline/healing drives, bucket usage/quota/quota minimum and usage snapshot age, request and error counts |
 | host-cpu-saturation / host-io-saturation | Mimir node metrics | §8.14 fresh normalized load plus five-minute CPU-mode ratios | non-idle/non-I/O-wait execution >=90% or I/O wait >=20%, respectively, with load1/logical CPUs >=1.25 for 2 probes | exact host; load/core, CPU execution, I/O wait, and memory-available ratios |
-| service-runtime-runaway | Mimir process metrics | §8.15 fresh exact host/service/block/instance runtime tuple | 16GiB RSS plus bounded CPU/goroutine/allocation pressure, or a 64GiB/500k-goroutine/1GiB-s hard ceiling for 2 probes | process age, same-block generation count, RSS/heap/objects/goroutines and five-minute CPU/allocation/GC rates |
+| service-runtime-runaway | Mimir process metrics | §8.15 fresh exact host/service/block/instance runtime tuple | 16GiB RSS plus bounded CPU/goroutine/allocation pressure, or a 64GiB/500k-goroutine/1GiB-s hard ceiling for 2 probes; Connect's CPU limit is a quarter of the host and its goroutine limits follow its residents | process age, same-block generation count, RSS/heap/objects/goroutines and five-minute CPU/allocation/GC rates |
 | connect-resident-ingress-capability-unobservable | Mimir process metrics | §8.15 executable-owned lazy resident-forward-ingress gauge joined to each newest fresh Connect process | any configured newest Connect generation is absent/unselectable, lacks the gauge, or reports a value other than exactly one; immediate | fleet counts only; provenance remains independent |
 | connect-resident-cost-unobservable | Mimir process metrics | §8.15 identity-free resident count joined to each newest fresh Connect process | absent/stale, duplicate, invalid, or unselectable newest-generation denominator; immediate WARN | fixed fleet counts; zero residents is valid with undefined ratios; raw runtime PAGE is independent |
 | egress-scheduler-capability-unobservable | Mimir process metrics | §2.19/§8.15 API executable-owned earliest-deadline scheduler gauge joined to each newest fresh API process | absent/unselectable, missing, or non-one gauge; immediate WARN | fixed fleet counts only; unknown does not prove legacy scheduler behavior or clear deadline-prefix findings |
@@ -29430,7 +29190,6 @@ Catalog rows from this incident, none implemented when it closed on 2026-10-22; 
 | contract-partition-runway / contract-partition-retention-blocked / contract-partition-cutover-pending | pg catalog | §2.4h–§2.4j, added 2026-10-23 for the contract partition cutover, daily since 2026-11-17 | runway PAGE under 2 covered future days; retention WARN past 13 + 2 weeks; cutover WARN within 24 h of its day |
 | contract-stage-latency / contract-stage-latency-unobservable | Mimir | §2.30 total mean, implemented by `contract-stage-latency` | WARN over 250 ms, PAGE over 1 s, 10 min held in Mimir |
 | identity-churn / identity-churn-loop / identity-churn-unobservable | Mimir proxy metrics + pg | §14.8, implemented by `identity-churn` | WARN on per-device mints, retire/mint ratio, refusals, unresolved discovery or short-lived identities; PAGE when combined with PgBouncer waiting over 500 or §2.30 over 1 s |
-| modern-gate-readiness-unknown / modern-gate-decision-missing | Mimir + alert log | §2.29 addendum | PAGE |
 
 ### 2026-10-26 customer-impact rows
 
@@ -32530,7 +32289,7 @@ Probe: `provenance`
 
 A desired version, a healthy route, and a source checkout do not prove which
 executable a running process contains. Query Mimir once per minute for the
-newest actual-scrape-fresh `api`, `connect`, `competitionworker`, `proxy`, and
+newest actual-scrape-fresh `api`, `connect`, `proxy`, and
 `taskworker` identity in each `(job, host, block)`. Join these four families on
 exact `env`, `job`, `host`, `block`, and `instance` labels:
 
@@ -34056,6 +33815,16 @@ process has:
   1–4 cores), 250,000 goroutines, or 256 MiB/s allocation; or
 - an unconditional alert shape of at least 64 GiB RSS, 500,000 goroutines, or
   1 GiB/s allocation.
+
+Connect has two limits of its own, because one process serves many residents and
+its goroutines grow with them. Its CPU limit is 25% of host CPUs (bounded to 1–24 cores).
+Its goroutine limits are the fixed ones or 80 for each resident, whichever is
+higher; ordinary work holds about 40 for each resident. A missing, mixed or
+invalid resident count leaves the fixed goroutine limits. The memory and
+allocation limits stay the same, so a process that keeps its goroutine ratio but
+holds too much memory or allocates too fast still pages. The ratio can't see
+residents that are never removed: goroutines and residents then grow together,
+and only the memory and allocation limits page.
 
 These are monitor PAGE thresholds, not enforced Go or service ceilings. Do not
 add a process-wide hard limit to Main services to silence this signal: retain
@@ -35874,8 +35643,11 @@ old generation.
 Probe: `grafana-ingress`
 
 Pin `https://<env>-grafana.<domain>/api/health` to every enabled edge IPv6
-address from the active `services.yml` version. HTTP 200 is the only healthy
-response. Transport refusal/timeout remains owned by `edge-ipv6` (§18.1); this
+address from the active `services.yml` version, on the edges where that version
+places Grafana. An edge without Grafana answers its name with 404 and is not
+asked; with a missing or empty placement every edge is asked. Not covered here:
+DNS that gives out the address of an edge without Grafana. HTTP 200 is the only
+healthy response. Transport refusal/timeout remains owned by `edge-ipv6` (§18.1); this
 signal does not duplicate those interface tickets. Its `grafana-edge-upstream`
 class covers observed 502/503/504 responses; `grafana-edge-response` covers the
 other unsuccessful health-request outcomes, including TLS/SNI failures. Both
@@ -36100,7 +35872,13 @@ Listener and build-info acquisition must finish successfully before identifying
 or excluding a child. Native `ss`, its selector, and sorting have independent
 completion checks; a failed empty census is `cannot-observe`, not
 `mimir-child-missing`. A nonzero build-info curl with a valid application prefix
-leaves discovery incomplete. Complete known children retain their per-process
+leaves discovery incomplete. A failed read whose bytes don't name Mimir is not a
+gap: the bundle's gRPC and gossip ports listen on loopback too and never answer
+HTTP. If no port names itself as Mimir, whether it is mute or absent, the host
+pages `mimir-child-missing`. Build info is a small fixed answer, so a Mimir that
+needs more than two seconds for it in two rounds counts as mute; after a host's
+restart that can be one that is still starting. Not covered: a mute child beside an answering one,
+which only an overlap of two generations has. Complete known children retain their per-process
 gateway findings, but unknown discovery cannot establish empty/healthy shared
 writer state or an authoritative fleet maximum. Successful empty discovery
 retains the existing child-missing finding. False-positive qualifier: failure to observe is not proof of child absence or
@@ -36270,7 +36048,14 @@ Listener discovery requires successful native `ss`, listener selection, and
 sorting before either an empty or nonempty census can be used. A failed empty
 read is `cannot-observe`, never `loki-tail-child-missing`. Each metrics curl and
 its projection must also finish successfully: a valid gauge prefix followed by
-nonzero curl status supplies no measurement. Incomplete per-port discovery
+nonzero curl status supplies no measurement. Loki is identified by
+`loki_build_info`, which comes early in its answer; the tail gauges come late. A
+failed read without it is not a gap, because the bundle's gRPC and gossip ports
+listen on loopback too and never answer HTTP. A complete answer without the tail
+gauges, as while Loki starts, is `loki-tail-accounting-invalid`. If no port shows
+the build info, whether Loki is mute or absent, the host pages
+`loki-tail-child-missing`. Not covered: a mute
+child beside an answering one. Incomplete per-port discovery
 emits `cannot-observe`, withholds host health and child-absence claims, and keeps
 independently completed negative-gauge observations on the same host. A complete
 empty census still reports the existing child-missing finding; complete finite
@@ -37236,15 +37021,17 @@ close the unavailable member or historical window.
 Probe: `cardinality`
 
 Run this WARN-tier probe every five minutes through the first reachable
-enabled services gateway. The loopback Mimir instant query contains five
-fixed, source-reviewed partitions: all current environment series, exact
+enabled services gateway. The loopback Mimir instant query contains four
+fixed, source-reviewed partitions: exact
 Taskworker egress-health classic buckets, exact Taskworker egress-health
 sum series, exact Taskworker egress-health count series, and the combined exact
 Redis INFO latencystats percentile, sum, and count families. `label_replace`
 gives each aggregate a fixed monitor
 partition name. The parser requires one non-negative integral value for every
 partition and rejects missing, duplicate, unexpected, non-integral, or
-malformed results. Only the five counts and the serving configured host leave
+malformed results. It doesn't count all series: on a full fleet that passes
+Mimir's chunk limit for one query, and the refusal took the four counts with it.
+§11.20a reads the total from the children. Only the four counts and the serving configured host leave
 the query boundary; metric labels and samples are discarded. One failed
 gateway falls through to another. No reachable gateway or an invalid response
 is observation loss, never a healthy zero.
@@ -40879,8 +40666,11 @@ routes and all policy rules were gone. Check this explicitly:
 systemctl show -p ExecMainStartTimestamp systemd-networkd.service \
   warp-main-lb-<public-interface>.service
 ip -4 route show table <rttable>; ip -6 route show table <rttable>
-ip -4 rule show; ip -6 rule show
+ip -4 rule show table <rttable>; ip -6 rule show table <rttable>
 ```
+Let `ip` select the rules by the table's number: in its output it prints the
+name that `/etc/iproute2/rt_tables` gives the table, not the number.
+
 If networkd is newer than a still-running transparent LB and that table is
 partial, classify it as routing-state drift, not a proxy/container failure.
 On Crisp, `apt-daily-upgrade.service` invoked post-upgrade service restarts at
@@ -45580,6 +45370,10 @@ responses, and keep partial-host qualification intact. The deterministic
 all-qualified short-history test in `signal_subtensor_convergence_test.go`
 guards this false-negative boundary.
 
+The metrics job is the container's name, except for the published Finney
+archive: its container `subtensor-mainnet` is scraped as the job `subtensor`,
+like the archive it replaced.
+
 Generation qualification is separate from count and freshness. The exact
 configured `container_name` must return complete `container_started`, image,
 and sole-data-mount identity through the existing restricted read-only helper
@@ -46793,7 +46587,7 @@ both five-minute edges within 30 seconds with no interior gap above 45 seconds;
 these are explicit observation-policy bounds, not new application caps.
 
 Desired JWT-producer slots are active `services.yml` placements for Server API,
-Connect, Alt, Proxy, Taskworker and Competitionworker roles, when deployed.
+Connect, Alt, Proxy and Taskworker roles, when deployed.
 This is an explicit source-family scope, not a dynamically inferred denominator.
 An absent Alt or an explicit empty Alt placement creates no requirement; missing
 placement metadata for a declared required service stays unknown. Inventory
@@ -50297,6 +50091,7 @@ lapsed (§22.9a).
 
 ```promql
 min by (wallet) (urnetwork_st_close_runway_epochs{env="main"})
+min by (wallet) (urnetwork_st_close_runway_highest_fee_epochs{env="main"})
 min by (authority) (urnetwork_st_close_horizon_remaining_epochs{env="main"})
 ```
 
@@ -50304,7 +50099,9 @@ Measured 2026-12-20: the USDC close wallet 0.149 epochs (inside the page
 line, silenced); the deposit signer 4.04, the root signer 26.6 and the SOL
 wallet 28.7 epochs; the campaign deposit cap 50 epochs. Thresholds (the
 Grafana rules): runway WARN under 3 epochs for an hour, PAGE under 1.5 for 10
-minutes, WARN unread for 6 hours after a reading in the last 3 days; horizons
+minutes, both also when a signer covers less than one epoch at the highest
+fees its transactions could charge, WARN unread for 6 hours after a reading in
+the last 3 days; horizons
 WARN within 60 days of lapsing, at a quarter of the cap left or 8 or fewer
 epochs, PAGE within 14 days, a twentieth of the cap or 2 or fewer epochs;
 treasury approval WARN within 60 days, PAGE within 14; make-up WARN on any
@@ -50313,6 +50110,9 @@ more failures in 2 hours.
 
 False-positive qualifier: runway is "at the current burn", so a one-off large
 deposit lowers it until the next reading; compare with the deposit schedule.
+The USDC wallet is priced at the newest swap, so a new swap moves it without a
+payment. A signer whose receipts no endpoint returns counts them at their
+highest fee, which the taskworker logs as `count at their highest fee`.
 False-negative qualifier: a wallet that never reported has no series, and the
 unread rule needs a reading in the last 3 days. Funding decisions are the
 owner's; the alert reports and does not decide.
@@ -51600,7 +51400,8 @@ Every minute, eight bounded Mimir range reads end at the evaluation clock
 days. Each range evaluates a 30-minute rate at one-minute steps. The numerator
 is the change in a cumulative counter and the denominator is the elapsed time
 between the gateway receipts of its two process pushes. The eight reads share
-a 50-second budget. Each response is bounded to 1 MiB and 4,096 range points. The default policy requires 16 qualifying endpoints for WARN
+a budget of two minutes, the sum of their own limits; it also covers the waits
+for a run slot and the host. Each response is bounded to 1 MiB and 4,096 range points. The default policy requires 16 qualifying endpoints for WARN
 and 11 for PAGE. Recovery requires all 16 endpoints at or above the WARN
 floor. Mixed history holds the incident open. A complete PAGE interval can
 still alert beside an earlier gap in the longer WARN interval.
@@ -51611,7 +51412,8 @@ independently of its bytes. An extra observed historical slot, an excluded
 or absent configured slot, overlapping publishers or a process change within
 a half-hour disqualifies that service's interval. A matching nonce and start
 and fresh, co-stamped counter endpoints must cover every expected cell. Each
-Connect socket process exposes 18 current cells and local delivery exposes
+Connect socket process exposes 54 current cells (operation, direction, frame
+kind and peer) and local delivery exposes
 12, including the eagerly initialized zeros. The proxy requires all four
 HTTP/SOCKS direction cells. A counter reset, lazy or older schema, partial
 reference or zero reference median leaves the comparison unknown. A measured
@@ -51642,7 +51444,7 @@ denominator before they page.
 
 ### 25.5 Synthetic customer journey from outside the datacenter
 
-Status: the full two-vantage probe is missing. Planetoid supplies the off-site hosted setup observation in §25.5a. Other partial observations include the
+Status: the full two-vantage probe is missing. One off-site runner supplies the hosted setup observation in §25.5a. Other partial observations include the
 egress prober inside the datacenter (`egress-outcomes`, and the
 `urnetwork_egress_probe_attempts_total{result}` ok share in Mimir), the app
 location picker (`provider-picker`, §2.9b) and the hosted proxy's public path
@@ -51715,22 +51517,25 @@ services, so never roll back for it.
 
 Probe: `hosted-proxy-setup`
 
-The existing `tests/proxy-test` runner creates a hosted proxy from off-site
-Planetoid and waits for the proxy to return an HTTP 200 trace containing a
+The existing `tests/proxy-test` runner creates a hosted proxy from one
+off-site machine and waits for the proxy to return an HTTP 200 trace containing a
 nonempty location. The round robin schedules available countries. The US
 lane runs probe-only from the same machine. The clock starts at the attempt
 that created the proxy. Each readiness timeout contributes its elapsed
 setup time. Creation failures and canceled runs have no setup measurement.
 The producer counts exit-country mismatches separately.
 
-The monitor reads a bounded ten-minute raw Mimir matrix from the Main node
-publisher on Planetoid. The active unit start comes from a single read of
-`proxy-test.service` on the inventoried observer. The source is
-`tests/proxy-test/metrics.go` and the deployment is
-`xops/main/ansible/playbook-proxy-test.yml`. The writer and scrape must be
-within 120 seconds of evaluation. The p90, count, timeout count and oldest
-age must share the writer's scrape timestamp. All 100 observations must
-belong to the running unit and fall within the past day. Each lane must
+The monitor reads a bounded ten-minute raw Mimir matrix and needs no login on
+any host. Each series names the runner's place in `site`; `host` names only
+the host that publishes the copied metrics file. All series of one read must
+have one site and one publisher, and series without a `site` are never read,
+since they may have been measured from another place. The
+runner's start comes from the same write, in
+`urnetwork_proxy_test_start_timestamp_seconds`. The source is
+`tests/proxy-test/metrics.go`. The writer and scrape must be
+within 120 seconds of evaluation. The start, p90, count, timeout count and
+oldest age must share the writer's scrape timestamp. All 100 observations must
+belong to the running process and fall within the past day. Each lane must
 show an increase in a measured setup outcome during the last ten minutes.
 An unchanged count window can survive indefinitely in an actively written
 file. These freshness limits qualify the measurement available to the monitor.
@@ -51739,8 +51544,10 @@ WARN `hosted-proxy-setup-slow` when nearest-rank p90 exceeds 7 seconds for
 the round robin or 3 seconds for the US lane on 100 measured setups, the
 targets in `proxy/P90SPEED.md` §10. A full advancing cohort at or below its
 target recovers that lane. WARN `hosted-proxy-setup-unobservable` when the
-observer, current unit, clocks, paired values, full cohort or recent
-activity cannot qualify it. Mixed, stale, stopped, reset or warming evidence
+source, runner start, clocks, paired values, full cohort or recent
+activity cannot qualify it. The runner leaves a run out of its metrics when
+its own direct requests around the run failed or were slow, so a busy runner
+or a bad line shows as missing activity, not as a slow proxy. Mixed, stale, stopped, reset or warming evidence
 holds the lane's prior slow finding. Each lane recovers independently.
 
 The observer, trace destination and provider mix can affect the result.
@@ -53783,14 +53590,16 @@ Each resolver is asked the way a client asks it (connect
 `net_extender_network.go` `resolveDnsTxt`, `net_http_doh.go`):
 
 - DoH first: an RFC 8484 GET of a question with id 0, recursion desired and
-  an EDNS(0) OPT record of 1232 bytes. A client reads 16 KiB of the body
+  an EDNS(0) OPT record of 1232 bytes. A client takes only a body that is a
+  response to its question, whole or marked truncated
+  (`net_http_doh_answer.go`). It reads 16 KiB of the body
   (`maxDohResponseBytes`, a `LimitReader`), keeps the TXT records it parsed
   before a record the cut broke (`parseDohWire`), and keeps nothing of an
   answer that carries a policy extended DNS error (every DoH server the sdk
   names is a built-in endpoint, so that guard applies). The probe reads the
   body on to 64 KiB to count what the cut cost. A test runs connect's own
   `DohQueryTxt` against the same server and requires the same records, under
-  16 KiB and over it.
+  16 KiB and over it, and of a body that is no answer.
 - Plain DNS only when the client would fall back: when no DoH server of the
   region yields a TXT value. UDP, then TCP when truncated.
 - A region's resolvers are asked with the resolver's own /24 as the EDNS
@@ -53846,7 +53655,8 @@ Each (country, resolver) is judged on its own:
   it, or one with a value that does not decode, is judged as any other;
 - unreachable from here: no answer (to the TXT question nor, from a plain
   resolver, to the A question asked after it), a refusal, a server failure,
-  an HTTP or TLS failure. Some regional resolvers refuse foreign questions
+  an HTTP or TLS failure, or a DoH body that is no answer to the question
+  (`malformed`). Some regional resolvers refuse foreign questions
   (Electro on 11-12), so this is visibility only, never a fault. The resolver's
   identities hold their state (a clear hold), it is listed as
   `path_unreachable` in its region's alerts, and a region none of whose

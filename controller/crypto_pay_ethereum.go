@@ -45,7 +45,7 @@ type ethereumWallet struct {
 	*cryptoCoinbaseAddresses
 	cryptoAddressWatch
 	network     string
-	rpc         *cryptoRpcClient
+	rpc         cryptoRpcCaller
 	webhookId   string
 	notifyToken string
 
@@ -60,9 +60,13 @@ func newEthereumWallet(settings *cryptoWalletSettings, assetConfig *CryptoPayAss
 	return &ethereumWallet{
 		cryptoCoinbaseAddresses: newCryptoCoinbaseAddresses(model.CryptoAssetEth, settings, cryptoEthereumAddressCanonical),
 		network:                 assetConfig.Network,
-		rpc:                     newCryptoRpcClient(settings.ChainRpcUrl, "", "", cryptoRpcAuthNone, "2.0", cryptoRpcSettingsFunc()),
-		webhookId:               settings.AlchemyWebhookId,
-		notifyToken:             settings.AlchemyNotifyToken,
+		// a read answered with 429 is sent again (crypto_rpc_pace.go)
+		rpc: newPacedCryptoRpc(
+			newCryptoRpcClient(settings.ChainRpcUrl, "", "", cryptoRpcAuthNone, "2.0", cryptoRpcSettingsFunc()),
+			newCryptoRpcPace(cryptoScanRpcPaceSettingsFunc()),
+		),
+		webhookId:   settings.AlchemyWebhookId,
+		notifyToken: settings.AlchemyNotifyToken,
 	}
 }
 

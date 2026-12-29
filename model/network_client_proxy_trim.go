@@ -19,19 +19,18 @@ import (
 // over the cap"; `bringyourctl network trim-proxies`).
 //
 // The cap (network_client_proxy_limit.go) refuses a network's next proxy but
-// leaves the ones it already holds usable. On 11-05 the free network `hidden`
-// held 123,295 active hosted proxies, and crisp and fireside stayed near 99%
-// CPU with ~91k installed devices after every proxy block restarted: clients
-// rotate across a network's proxy ids, and each id they touch installs a device
-// for 45 minutes. A trim deactivates a free network's active hosted proxies
-// beyond its newest `keep` (the free cap), through the deactivation
-// /network/remove-clients uses, so the revocation records refuse each removed
-// client and the post-commit removed notice reaches connect and the proxy
-// hosts, which close what they hold.
+// leaves the ones it already holds usable. A free network that created very many
+// before the cap kept them all, and restarting the proxy blocks did not relieve
+// the proxy hosts: clients rotate across a network's proxy ids, and each id
+// they touch installs a device for 45 minutes. A trim deactivates a free
+// network's active hosted proxies beyond its newest `keep` (the free cap),
+// through the deactivation /network/remove-clients uses, so the revocation
+// records refuse each removed client and the post-commit removed notice reaches
+// connect and the proxy hosts, which close what they hold.
 //
 // Never trimmed: Pro networks (listed when over the Pro cap) and networks with
-// an Embed client allowance (their row is their cap, and the disposablenetwork
-// customer was told on 11-05 that its existing proxies keep working).
+// an Embed client allowance (their row is their cap, and the proxies they
+// already hold keep working).
 //
 // The one exception is a Pro network the trim names and opts in with
 // IncludePro (owner, 2026-11-14, support item 8327: the 2026.10.27 browser

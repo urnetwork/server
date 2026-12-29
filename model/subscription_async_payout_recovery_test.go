@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/task"
 )
 
 // Make one byte of eligible service worth one nano-cent, with synthetic owners.
@@ -44,7 +43,7 @@ func asyncPayoutRecoveryState(t testing.TB, ctx context.Context, contractId serv
 			(SELECT count(*) FROM transfer_escrow_sweep WHERE contract_id=$1),
 			(SELECT count(*) FROM pending_task WHERE function_name=$2 AND args_json::jsonb->>'contract_id'=$1::text),
 			COALESCE((SELECT sum(payout_byte_count) FROM transfer_escrow_sweep WHERE contract_id=$1),0),
-			COALESCE((SELECT sum(payout_net_revenue_nano_cents) FROM transfer_escrow_sweep WHERE contract_id=$1),0)`, contractId, task.NewTaskTarget(ApplyLegacyProviderTotals).TargetFunctionName()).
+			COALESCE((SELECT sum(payout_net_revenue_nano_cents) FROM transfer_escrow_sweep WHERE contract_id=$1),0)`, contractId, removedProviderTotalsFunctionName).
 			Scan(&terminal, &journals, &sweeps, &owners, &earned, &revenue))
 	})
 	return
@@ -56,7 +55,7 @@ func asyncPayoutRecoveryRequireNoProjection(t testing.TB, ctx context.Context, c
 	t.Helper()
 	var owners int
 	server.Db(ctx, func(conn server.PgConn) {
-		server.Raise(conn.QueryRow(ctx, `SELECT count(*) FROM pending_task WHERE function_name=$2 AND args_json::jsonb->>'contract_id'=$1::text`, contractId, task.NewTaskTarget(ApplyLegacyProviderTotals).TargetFunctionName()).Scan(&owners))
+		server.Raise(conn.QueryRow(ctx, `SELECT count(*) FROM pending_task WHERE function_name=$2 AND args_json::jsonb->>'contract_id'=$1::text`, contractId, removedProviderTotalsFunctionName).Scan(&owners))
 	})
 	if owners != 0 {
 		t.Fatal("settlement queued a provider owner", owners)
@@ -224,7 +223,8 @@ func TestRedisSettlementRollbackKeepsPayoutAndProjectionAtomic(t *testing.T) {
 	})
 }
 
-// An actual over-capacity report retains all liability while a neighbor settles.
+// A contract its reservation does not cover retains all liability while a
+// neighbor settles.
 // Both closes run in the fresh read-committed no-retry server transaction
 // every production settlement caller uses, so the owner reaches the escrow
 // sufficiency decision instead of refusing ownership first.
@@ -233,6 +233,9 @@ func TestRedisSettlementInsufficientEscrowRetainsLiabilityAndNeighbor(t *testing
 		f := asyncPayoutRecoveryFixture(t, ctx)
 		held := createRedisAdmissionTest(ctx, f, 64)
 		neighbor := createRedisAdmissionTest(ctx, f, 37)
+		server.Tx(ctx, func(tx server.PgTx) {
+			server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_contract SET transfer_byte_count=80 WHERE contract_id=$1`, held.ContractId))
+		})
 		asyncPayoutRecoveryReports(ctx, held.ContractId, 80)
 		asyncPayoutRecoveryReports(ctx, neighbor.ContractId, 11)
 		reports := contractCloseTestReports(ctx, held.ContractId)

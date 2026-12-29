@@ -58,7 +58,7 @@ var catalogChangeOperatorFiles = []string{
 
 // Packages that no service runs, or that only name such statements in messages
 // and compare them with the catalog.
-var catalogChangeSkippedDirectories = []string{"bringyourctl", "connect/sim-latency", "monitor", "stmonitor", "third_party", "tools"}
+var catalogChangeSkippedDirectories = []string{"bringyourctl", "monitor", "stmonitor", "third_party", "tools"}
 
 // The start of a statement that changes the catalog.
 var catalogChangeStatement = regexp.MustCompile(`(?:^|;)\s*(?:(?:CREATE|ALTER|DROP)\s+(?:OR\s+REPLACE\s+)?(?:TEMP|TEMPORARY|UNLOGGED|TABLE|UNIQUE|INDEX|MATERIALIZED|VIEW|FUNCTION|TRIGGER|TYPE|SEQUENCE|STATISTICS)\b|(?:TRUNCATE|ANALYZE|REINDEX)\s)`)

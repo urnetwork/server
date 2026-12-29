@@ -241,8 +241,8 @@ type SubscriptionMetricsSettings struct {
 	// The USDC amount under which a recorded Solana payment is dust, not a
 	// purchase, and is not counted as uncredited: address poisoning transfers
 	// and wallet tests, under every quote the server makes (the reconcile's
-	// receiver and amount legs pass over the same dust, and support does not
-	// list it). Zero counts every recorded payment.
+	// amount and reference legs pass over the same, and support does not list
+	// it). Zero counts every recorded payment.
 	UncreditedSolanaDustUsd float64
 	// The Pro price tiers the revenue values a plan at, the first the default
 	// (for a window with no tier or one pro.yml no longer names). Nil reads
@@ -280,7 +280,7 @@ func DefaultSubscriptionMetricsSettings() *SubscriptionMetricsSettings {
 		// the webhook, the scanner and the reconcile's legs have had their
 		// turn
 		UncreditedMinAge: 30 * time.Minute,
-		// as the reconcile's Solana legs (DustUsd): every quote is more
+		// as the reconcile's amount and reference legs: every quote is more
 		UncreditedSolanaDustUsd: 0.5,
 		// six two-week trial cohorts: enough trials per store for a steady
 		// rate, recent enough to follow the funnel's changes

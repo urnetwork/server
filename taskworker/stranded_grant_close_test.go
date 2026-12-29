@@ -72,22 +72,20 @@ func (self *payerDueCloseNetworks) seedStrandedGrantContracts(t testing.TB, ctx 
 	return ids
 }
 
-// Production shape (support inbox 7830, network kayceleow, 2026-10-29): the
-// contracts that a proxy payer's senders closed unused before the zero-final
-// rule (2026-10-28) stayed open for ten days on daily grants that had ended,
-// 5,334 a day or more past their deadline. Its contracts came from the hosted
-// proxy, its app's clients last authenticated on 10-20 and its current grants
-// had room, so neither request of the payer drain fired: no balance read
+// Production shape (support inbox 7830): the contracts that a proxy payer's
+// senders closed unused before the zero-final rule (2026-10-28) stayed open for
+// days on daily grants that had ended, long past their deadline. They came from
+// the hosted proxy, the payer's apps had not signed in for days and its current
+// grants had room, so neither request of the payer drain fired: no balance read
 // showed the stranded Pending and no admission was refused. Most of them had
 // a sender's zero final and no receiver report, the unused contracts the
 // zero-final rule now settles as their finals arrive; the rule does not reach
 // finals that arrived before it. The contract-ordered passes were days
-// behind: the deadline pass's retry span at contracts minted on 10-22 and the
-// expiry sweep at 10-18. This test runs the taskworker's recurring schedule
-// with those passes stalled, as on Main, keeping only the closers that serve a
-// payer wherever its contracts sit in contract order. On the unchanged server
-// none of them reached a payer that neither reads its balance nor is refused,
-// and the contracts stayed open.
+// behind, the deadline pass's retry span as well as the expiry sweep. This test
+// runs the taskworker's recurring schedule with those passes stalled, as on
+// Main, keeping only the closers that serve a payer wherever its contracts sit
+// in contract order. On the unchanged server none of them reached a payer that
+// neither reads its balance nor is refused, and the contracts stayed open.
 func TestStrandedGrantContractsCloseWithoutThePayersActivity(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
