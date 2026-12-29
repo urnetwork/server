@@ -64,9 +64,6 @@ type sitePageSettings struct {
 	Roots []byte
 	// The release that build stands for, whose policy and featured skills it reads; nil for one that carries neither.
 	Release *sitePageRelease
-	// Whether the key origin's frame can draw, so the person can answer its private input dialog there. A frame that
-	// cannot declines each one.
-	Draws bool
 	// In that build, the room the browser keeps files' names in, in place of its 32 MiB. Zero leaves it.
 	NamesByteCount int64
 	// How long one request may take, a tab's opening among them: it compiles the page's whole build.
@@ -91,8 +88,38 @@ type sitePageReply struct {
 	Message   string             `json:"message"`
 	Admission *sitePageAdmission `json:"admission"`
 	SignOut   *sitePageSignOut   `json:"sign_out"`
+	// How the key origin's own sheet ended, which is all the page hears of it.
+	Sheet *struct {
+		Outcome string `json:"outcome"`
+	} `json:"sheet"`
+	// Of a Press, and no part of what the page was told: what stood in front of the person at each press, and how often
+	// they touched the browser's passkey.
+	Shown   []*sitePageSheet `json:"shown"`
+	Touches int              `json:"touches"`
 
 	raw json.RawMessage
+}
+
+// What stands on the key origin's sheet over the page, or in a window of its own, with no field's value.
+type sitePageSheet struct {
+	Words  string `json:"words"`
+	Fields []struct {
+		Type     string `json:"type"`
+		Masked   bool   `json:"masked"`
+		Filled   bool   `json:"filled"`
+		Checked  bool   `json:"checked"`
+		Disabled bool   `json:"disabled"`
+	} `json:"fields"`
+	Buttons []string `json:"buttons"`
+}
+
+// What the person read, of all the sheets that came.
+func (self *sitePageReply) read() string {
+	words := []string{}
+	for _, sheet := range self.Shown {
+		words = append(words, sheet.Words)
+	}
+	return strings.Join(words, "\n")
 }
 
 // Reads the reply's other fields into value.
@@ -274,9 +301,6 @@ func newSitePage(ctx context.Context, t testing.TB, world *userVariantWorld, set
 			test["release"] = settings.Release
 		}
 		host["test"] = test
-	}
-	if settings.Draws {
-		host["draws"] = true
 	}
 	chosen, err := json.Marshal(host)
 	if err != nil {
@@ -590,6 +614,46 @@ func (self *sitePage) Request(ctx context.Context, t testing.TB, tab string, ope
 func (self *sitePage) Call(ctx context.Context, t testing.TB, tab string, method string, arguments ...any) *sitePageReply {
 	t.Helper()
 	return self.reply(t, method, self.mustAsk(ctx, t, method, map[string]any{"tab": tab, "call": method, "args": arguments}))
+}
+
+// One method of the page's client that has the key origin ask the person in its own sheets (DESIGN.md §18.8, owner decision
+// 1441). They press each of presses in its turn once they have read what stands there, and the last again where a sheet asks
+// for it again. A request that is refused before anybody is asked shows no sheet.
+func (self *sitePage) Press(ctx context.Context, t testing.TB, tab string, method string, presses []string, arguments ...any) *sitePageReply {
+	t.Helper()
+	return self.reply(t, method, self.mustAsk(ctx, t, method, map[string]any{"tab": tab, "call": method, "args": arguments, "presses": presses}))
+}
+
+// The person says that the store of number is the one that the device which holds it shows. They say so in the key origin's
+// sheet, which has the number and the device from the Worker. A yes of the page's own is refused.
+func (self *sitePage) MatchStore(ctx context.Context, t testing.TB, tab string, number string, holder sidecar.Id) {
+	t.Helper()
+	if reply := self.Request(ctx, t, tab, "store_join", map[string]any{"safety_number": number, "decision": "same"}); reply.Ok {
+		t.Fatalf("%s takes a store on the page's own word: %s", tab, reply.raw)
+	}
+	said := self.Press(ctx, t, tab, "askStore", []string{"Numbers match"}, map[string]any{"number": number, "language": "en", "theme": "dark"})
+	if !said.Ok || said.Sheet == nil || said.Sheet.Outcome != "same" || len(said.Shown) != 1 {
+		t.Fatalf("%s does not take the person's word on the store: %s\n%s", tab, said.raw, self.diagnosis())
+	}
+	if shown := said.read(); !strings.Contains(sitePageDigits(shown), sitePageDigits(number)) || !strings.Contains(shown, holder.String()) {
+		t.Fatalf("the sheet asks about another store than %s on %s:\n%s", number, holder, shown)
+	}
+}
+
+// A number as every screen has it, whatever stands between its groups.
+func sitePageDigits(text string) string {
+	return strings.Map(func(letter rune) rune {
+		if letter < '0' || '9' < letter {
+			return -1
+		}
+		return letter
+	}, text)
+}
+
+// Puts tab behind another one, or in front again.
+func (self *sitePage) Behind(ctx context.Context, t testing.TB, tab string, isBehind bool) {
+	t.Helper()
+	self.mustAsk(ctx, t, "another tab in front of "+tab, map[string]any{"tab": tab, "behind": isBehind})
 }
 
 // Reads the page's answer to what.

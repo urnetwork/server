@@ -330,7 +330,7 @@ func (self *userTeam2Leaver) admitDee(ctx context.Context, t testing.TB) *userTe
 	self.closing.Screens().Showed("dee's phone", "its number", number)
 	self.closing.Screens().Says("dee's phone", "its number", number)
 	self.person.approve(ctx, t, "ana's phone", self.phone, &casePersonCard{
-		Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{number, `"joins_as":"member"`},
+		Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{number, `"admit_role":"member"`},
 	})
 	self.signed("member_admit by Ana's phone")
 	self.signed("sidecar_admit by Ana's phone")

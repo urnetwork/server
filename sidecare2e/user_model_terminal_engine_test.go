@@ -43,7 +43,13 @@ type userModelEngineProbe struct {
 	Model   string            `json:"model,omitempty"`
 	Sockets map[string]string `json:"sockets,omitempty"`
 	Files   map[string]string `json:"files,omitempty"`
+	// Its descriptors, and those of them that are sockets.
+	Open        int   `json:"open,omitempty"`
+	OpenSockets []int `json:"open_sockets,omitempty"`
 }
+
+// Past the most descriptors that the engine, which opens its model, its library and its pipes, ever has.
+const userModelEngineDescriptors = 1024
 
 // Tries, from inside the confinement, what the engine must not be able to do.
 func (self *userModelEngineProbe) run(model string) {
@@ -57,6 +63,16 @@ func (self *userModelEngineProbe) run(model string) {
 		return err.Error()
 	}
 	self.Model = model
+	for descriptor := range userModelEngineDescriptors {
+		var state syscall.Stat_t
+		if syscall.Fstat(descriptor, &state) != nil {
+			continue
+		}
+		self.Open += 1
+		if state.Mode&syscall.S_IFMT == syscall.S_IFSOCK {
+			self.OpenSockets = append(self.OpenSockets, descriptor)
+		}
+	}
 	self.Sockets, self.Files = map[string]string{}, map[string]string{}
 	for name, domain := range map[string]int{"inet": syscall.AF_INET, "inet6": syscall.AF_INET6, "unix": syscall.AF_UNIX, "netlink": syscall.AF_NETLINK, "packet": syscall.AF_PACKET} {
 		fd, err := syscall.Socket(domain, syscall.SOCK_DGRAM, 0)
@@ -204,15 +220,13 @@ func checkUserModelEngineReach(t testing.TB, ctx context.Context, terminal *user
 	if err != nil || !bytes.Contains(status, []byte("\nNoNewPrivs:\t1\n")) || !bytes.Contains(status, []byte("\nSeccomp:\t2\n")) {
 		t.Fatalf("the kernel does not hold engine %d confined: %v\n%s", pid, err, status)
 	}
-	descriptors, err := os.ReadDir(fmt.Sprintf("/proc/%d/fd", pid))
-	if err != nil || len(descriptors) == 0 {
-		t.Fatalf("read engine %d's open files: %v", pid, err)
+	// no other program of the person's reads its memory or its open files, which would hold a conversation
+	// (DESIGN-COMPUTE 6.5), so the engine itself says what it has open
+	if descriptors, err := os.ReadDir(fmt.Sprintf("/proc/%d/fd", pid)); !errors.Is(err, os.ErrPermission) {
+		t.Errorf("another program lists engine %d's open files: %d, %v", pid, len(descriptors), err)
 	}
-	for _, descriptor := range descriptors {
-		target, err := os.Readlink(fmt.Sprintf("/proc/%d/fd/%s", pid, descriptor.Name()))
-		if err == nil && strings.HasPrefix(target, "socket:") {
-			t.Errorf("engine %d holds an open socket as descriptor %s", pid, descriptor.Name())
-		}
+	if report.Open < 3 || len(report.OpenSockets) != 0 {
+		t.Errorf("the engine has %d descriptors open, of them as sockets %v", report.Open, report.OpenSockets)
 	}
 	t.Log("the engine reached no socket and no file but its model")
 }

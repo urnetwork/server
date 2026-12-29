@@ -499,35 +499,25 @@ func approveSite5(ctx context.Context, t testing.TB, page *sitePage, tab string,
 	return target
 }
 
-// Ben admits his other browser on the page of the first, which shows the number the other shows and takes his yes to that
-// number alone.
+// Ben admits his other browser on the page of the first, whose card for it has the number the other shows. His yes is to that
+// number alone, and it is the key origin's sheet that asks him for it (owner decision 1441).
 func (self *site5Team) approveOnPage(ctx context.Context, t testing.TB, console *sitePage, other *sitePage) sidecar.Id {
 	t.Helper()
 	waiting := other.awaitNumber(ctx, t, "team")
-	shown := struct {
-		BrowserAdmission struct {
-			SidecarId    string `json:"sidecar_id"`
-			MemberId     string `json:"member_id"`
-			Mode         string `json:"mode"`
-			SafetyNumber string `json:"safety_number"`
-			Confirmation string `json:"confirmation"`
-		} `json:"browser_admission"`
-	}{}
-	asked := map[string]any{"sidecarId": waiting.SidecarId, "memberDevice": true}
-	reply := console.Call(ctx, t, "team", "previewBrowserAdmission", asked)
-	if !reply.Ok {
-		t.Fatalf("Ben's page does not show his other browser: %s\n%s", reply.raw, console.diagnosis())
+	if reply := console.Request(ctx, t, "team", "browser_admission_preview", map[string]any{"target_sidecar_id": waiting.SidecarId, "member_device": true}); reply.Ok {
+		t.Errorf("the page looks at a waiting browser without its card: %s", reply.raw)
 	}
-	reply.into(t, &shown)
-	card := shown.BrowserAdmission
-	if card.SidecarId != waiting.SidecarId || card.MemberId != self.ben.MemberId.String() || card.Mode != sidecar.BrowserAdmissionMemberPage ||
-		card.SafetyNumber != waiting.SafetyNumber || card.Confirmation == "" {
+	card := console.awaitApproval(ctx, t, "team", "card for Ben's other browser", func(item *sitePageApproval) bool {
+		return item.Kind == sidecar.SidecarApprovalAdmission && item.SidecarId == waiting.SidecarId
+	})
+	if card.MemberId != self.ben.MemberId.String() || card.SafetyNumber != waiting.SafetyNumber || card.Confirmation == "" ||
+		!slices.Contains(card.Decisions, sidecar.SidecarDecisionApprove) {
 		t.Fatalf("Ben's page shows %+v for %+v", card, waiting)
 	}
 	before := self.pin(ctx, t)
 	confirm := func(number string, confirmation string) *sitePageReply {
-		return console.Call(ctx, t, "team", "confirmBrowserAdmission", map[string]any{"sidecarId": waiting.SidecarId, "memberDevice": true,
-			"safetyNumber": number, "confirmation": confirmation})
+		return console.Press(ctx, t, "team", "decideApproval", []string{sitePageDecisionButtons[sidecar.SidecarDecisionApprove]}, map[string]any{
+			"approvalId": card.Id, "decision": sidecar.SidecarDecisionApprove, "safetyNumber": number, "confirmation": confirmation})
 	}
 	for what, refused := range map[string]*sitePageReply{
 		"another number":             confirm(strings.Repeat("0", len(card.SafetyNumber)), card.Confirmation),
@@ -541,7 +531,7 @@ func (self *site5Team) approveOnPage(ctx context.Context, t testing.TB, console 
 	if after := self.pin(ctx, t); !proto.Equal(before, after) {
 		t.Error("an approval the page refused moved the team's log")
 	}
-	if reply := confirm(card.SafetyNumber, card.Confirmation); !reply.Ok {
+	if reply := confirm(card.SafetyNumber, card.Confirmation); !reply.Ok || !strings.Contains(sitePageDigits(reply.read()), sitePageDigits(card.SafetyNumber)) {
 		t.Fatalf("Ben's yes on the page: %s\n%s", reply.raw, console.diagnosis())
 	}
 	admitted := other.AwaitAdmission(ctx, t, "team", "admitted")

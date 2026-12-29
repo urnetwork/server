@@ -537,8 +537,8 @@ func (self *pageIsland) joinStore(ctx context.Context, t testing.TB, tab string)
 	}
 	number := alone.Join.Numbers[0].Number
 	self.privacy.Capture.AddSecret("the store's number", []byte(number))
-	if reply := page.Request(ctx, t, tab, "app_storage_join", map[string]any{"number": strings.Repeat("0", 60), "decision": "same", "confirmed": true}); reply.Ok {
-		t.Errorf("the browser takes a store by a number it never showed: %s", reply.raw)
+	if reply := page.Press(ctx, t, tab, "askStore", []string{"Numbers match"}, map[string]any{"number": strings.Repeat("0", 60), "language": "en", "theme": "dark"}); reply.Ok || len(reply.Shown) != 0 {
+		t.Errorf("the browser asks about a store by a number it never showed: %s", reply.raw)
 	}
 
 	// the same number on the NAS, and Sam's yes on both
@@ -549,7 +549,7 @@ func (self *pageIsland) joinStore(ctx context.Context, t testing.TB, tab string)
 	}
 	approving.Answer("yes")
 	approving.Finish()
-	page.Do(ctx, t, tab, "app_storage_join", map[string]any{"number": number, "decision": "same", "confirmed": true}, nil)
+	page.MatchStore(ctx, t, tab, number, world.Nas.Binding.SidecarId)
 	page.AwaitAdmission(ctx, t, tab, "admitted")
 	var joined *pageIslandStorage
 	if err := page.await(ctx, func() bool {

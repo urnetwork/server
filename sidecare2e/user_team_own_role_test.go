@@ -66,6 +66,7 @@ func TestE2eUserTeam3OwnRole(t *testing.T) {
 		})
 		base := newUserVariantBase(t, variant)
 		world := base.World
+		defer installSite1DeviceGrant(t)()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
 		defer cancel()
 		settings := DefaultWorldTeamSettings()

@@ -27,8 +27,8 @@ import (
 )
 
 // Sam is on Pro and his NAS holds his store. His tablet saves eight files there and a new phone fetches them, all over
-// evs/store. His transfer balance pays for the bytes the two moved through the relays, as traffic between his devices,
-// and nothing on the hosted store's meter.
+// evs/store. His transfer balance pays for the bytes that a relay carried for the two, as traffic between his devices, and
+// nothing on the hosted store's meter. What rode a direct path between them costs nothing (owner decision 1593).
 func TestE2eUserTier21StoreIndexer(t *testing.T) {
 	requireUserSdkFixture(t)
 	requireUserTierStorageCli(t)
@@ -206,8 +206,8 @@ func userTierTransferStorePath(index int) string {
 	return fmt.Sprintf("notes-%d.bin", index)
 }
 
-// The network's devices moved at least byteCount through the relays, on contracts between two of its own clients. Its
-// transfer balance fell by those contracts' bytes, all on the relay meter and none on the hosted store's.
+// The network's devices moved at least byteCount on contracts between two of its own clients. Its transfer balance fell by
+// what a relay carried of them, all on the relay meter and none on the hosted store's, and by nothing for a direct path.
 func checkUserTierTransferRelayed(ctx context.Context, t testing.TB, world *userVariantWorld, byteCount int64) {
 	t.Helper()
 	networkId := world.Network.NetworkId
@@ -218,17 +218,22 @@ func checkUserTierTransferRelayed(ctx context.Context, t testing.TB, world *user
 	tick := time.NewTicker(userTierTransferSettleInterval)
 	defer tick.Stop()
 	for {
-		contracts, err := itBridgeRelayedContracts(ctx, networkId)
+		contracts, err := itBridgeNetworkContracts(ctx, networkId)
 		if err != nil {
 			t.Fatal(err)
 		}
 		total, direct, open := int64(0), int64(0), 0
 		for _, contract := range contracts {
-			switch {
-			case contract.Open:
+			if contract.Open {
 				open++
+			}
+			switch {
 			case contract.StreamBound:
-				direct += max(contract.CloseReports[model.ContractPartySource], contract.CloseReports[model.ContractPartyDestination])
+				if contract.RelayDebitByteCount != 0 {
+					t.Fatalf("contract %s rode a direct path and cost %d bytes", contract.ContractId, contract.RelayDebitByteCount)
+				}
+				direct += contract.UsedByteCount()
+			case contract.Open:
 			default:
 				settled[connect.Id(contract.ContractId)] = contract.SettledByteCount()
 			}
@@ -255,14 +260,14 @@ func checkUserTierTransferRelayed(ctx context.Context, t testing.TB, world *user
 			t.Fatalf("the hosted store counted %d bytes moved and %d kept for files on Sam's NAS", evs, ledger.StoredByteCount)
 		}
 		relayed := applied[sidecar.QuotaMeterRelay]
-		if byteCount <= relayed && relayed == total && len(waiting) == 0 && ledger.DebitedByteCount() == relayed {
+		if byteCount <= relayed+direct && 0 < relayed && relayed == total && len(waiting) == 0 && ledger.DebitedByteCount() == relayed {
 			t.Logf("Sam's devices relayed %d bytes over %d contracts, %d of them still open, and sent %d bytes directly", relayed, len(contracts), open, direct)
 			return
 		}
 		last = fmt.Sprintf("%d contracts, %d open, settle %d bytes relayed and %d direct; the balance fell by %d, for %v applied and %v waiting",
 			len(contracts), open, total, direct, ledger.DebitedByteCount(), applied, waiting)
 		for _, contract := range contracts {
-			if contract.Open || contract.SettledByteCount() != contract.RelayDebitByteCount {
+			if contract.Open || contract.SettledByteCount() != contract.RelayDebitByteCount || contract.StreamBound {
 				last += fmt.Sprintf("\n%s from %s: %d granted, open %t, %q, closed at %v with checkpoints %v, %d debited",
 					contract.ContractId, contract.SourceId, contract.TransferByteCount, contract.Open, contract.Outcome,
 					contract.CloseReports, contract.CheckpointReports, contract.RelayDebitByteCount)
