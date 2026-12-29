@@ -472,8 +472,15 @@ func (self *userTeamIdp) changeProvider(t testing.TB, ctx context.Context, team 
 	ana := team.Owner
 	next := newUserTeamIdpForAddress(t, self.world, "next-idp."+userTeamIdpDomain, self.discoveryEmail)
 	next.registerProvider(ctx, t, team)
-	discover := &controller.NetworkSsoDiscoverArgs{Email: self.discoveryEmail}
-	userTeamIdpApi(t, ctx, self.world, http.MethodPost, "/auth/sso-discover", "", discover, http.StatusBadGateway, nil)
+	discover := &controller.NetworkSsoDiscoverArgs{
+		Email: self.discoveryEmail, State: base64.RawURLEncoding.EncodeToString([]byte(`{"platform":"android"}`)),
+		CodeChallenge: controller.NetworkSsoCodeChallenge(server.NewId().String()),
+	}
+	var unreached controller.NetworkSsoDiscoverResult
+	userTeamIdpApi(t, ctx, self.world, http.MethodPost, "/auth/sso-discover", "", discover, http.StatusOK, &unreached)
+	if unreached.AuthorizationUrl != "" || unreached.Error == nil || unreached.Error.Code != controller.NetworkSsoErrorProviderUnavailable {
+		t.Fatalf("the domain of a team whose first provider is closed led to %q, %v", unreached.AuthorizationUrl, unreached.Error)
+	}
 
 	read := func() *model.NetworkTeamIdpState {
 		t.Helper()

@@ -98,14 +98,16 @@ func TestE2eUserTeam1DesktopJoins(t *testing.T) {
 		device := newUserStartSelectionDesktop(ctx, t, teamSpace, root)
 		defer closeUserStartSelectionDesktop(t, device)
 		s12SdkResult(ctx, t, "join the team by the daemon", func(callback sdk.SidecarResultCallback) { app.EnrollWithDevice(device, callback) })
-		if userTeam1KeepsLink(keys, invite.Link) {
-			t.Error("the desktop app keeps the link its daemon joined by")
-		}
 		joinedId, err := sidecar.ParseId(app.GetSidecarId().String())
 		if err != nil {
 			t.Fatal(err)
 		}
-		number := awaitUserTeam1Number(ctx, t, app, "Dee's desktop")
+		// the app has the team's sign-in now
+		space.GetApi().SetByJwt(strings.TrimPrefix(root, "Bearer "))
+		number := awaitUserTeam1Number(ctx, t, app, space.GetApi(), "Dee's desktop")
+		if userTeam1KeepsLink(keys, invite.Link) {
+			t.Error("the desktop app keeps the link its daemon joined by")
+		}
 		closing.Screens().Showed("Dee's desktop", "its number", number)
 		closing.Screens().Says("Dee's desktop", "its number", number)
 		observer := ana.Follower().Client()

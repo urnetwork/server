@@ -420,10 +420,11 @@ func joinUserTeam1Phone(ctx context.Context, t testing.TB, world *World, team *W
 		t.Fatalf("%s's app stopped and holds no link to join by", person.Name)
 	}
 	person.phone, person.close = openUserTeam1TeamPhone(ctx, t, world, root, keys)
+	number := awaitUserTeam1Number(ctx, t, person.phone.app, person.phone.space.GetApi(), person.Name+"'s phone")
 	if userTeam1KeepsLink(keys, invite.Link) {
 		t.Errorf("%s's phone keeps the link it joined by", person.Name)
 	}
-	admit(awaitUserTeam1Number(ctx, t, person.phone.app, person.Name+"'s phone"), person.phone.app.Core().Identity().SidecarId)
+	admit(number, person.phone.app.Core().Identity().SidecarId)
 	person.config = userTeam1PhoneConfig(ctx, t, person)
 	requireUserTeam1Joined(ctx, t, team, person, invite)
 	if admission := readUserTeam1Admission(t, person.phone.app); !admission.Admitted || admission.Waiting || admission.SafetyNumber != "" {
@@ -450,9 +451,20 @@ func readUserTeam1Admission(t testing.TB, app *sdk.Sidecar) *userTeam1Admission 
 	return admission
 }
 
-// The number a new device's app shows while it waits to be let in.
-func awaitUserTeam1Number(ctx context.Context, t testing.TB, app *sdk.Sidecar, device string) string {
+// The number a new device's app shows while it waits to be let in. The page it shows meanwhile asks by the invitation
+// that the app kept (DESIGN-UI.md's D-UI-83), and only then does the inviting person's device hear of it.
+func awaitUserTeam1Number(ctx context.Context, t testing.TB, app *sdk.Sidecar, api *sdk.Api, device string) string {
 	t.Helper()
+	page := app.OpenTeamAskViewController(api)
+	defer page.Close()
+	page.Start()
+	userRecoveryWait(ctx, t, device+" to ask to be let in", func() (bool, error) {
+		snapshot := page.GetSnapshot()
+		if snapshot.DeviceId == sdk.SidecarTeamAskIn {
+			return false, errors.New(device + " is in the team before anybody answered")
+		}
+		return snapshot.DeviceId == sdk.SidecarTeamAskWaits, fmt.Errorf("the page says %q, %+v", snapshot.DeviceId, snapshot.Read)
+	})
 	number := ""
 	userRecoveryWait(ctx, t, "the number "+device+" shows while it waits", func() (bool, error) {
 		admission := readUserTeam1Admission(t, app)
