@@ -13,6 +13,9 @@ package model
 //	          of its own and resolves only through * (§13.9). A scope host, <host>.<scope>, a glob host included,
 //	          sets its scope's * when the state lists the scope, and a bare * sets every scope's too, since dns:*
 //	          takes every host (§8.4). No grant spells a scope's @, so a scope's apex answers no address
+//	verified  in a network that holds network_verified, * and every scope's * stand without a grant too: for the program
+//	          pages of its members, unless the policy's programs.share is off, and for the computers that may serve
+//	          assistants (owner decision 1597). Neither host has a grant or a row of its own, and @ stays the grants'
 //	scopes    each Team scope the state lists (sidecar.ConfigState.TeamScopeLabels: the verified projection, never
 //	          a hostname or a grant, §12.5) repeats the zone's set under <scope>.<net>.<root> (DnsScopeRecords)
 //	          once the zone exists: its * by the grants, its mail the zone's own flag read under the zone's lock,
