@@ -298,6 +298,22 @@ func (self *notice13World) settleDesk(ctx context.Context, t testing.TB) {
 	})
 }
 
+// Waits until the desk owes the mailbox no first index build. Its mail component makes that build by itself once it
+// administers the mailbox, reading every message, so one that still ran would be counted against the searches. The
+// call here is the component's own: it answers nothing once a whole build stands, which it makes where none does, and
+// it is refused while the component holds the index's lock.
+func (self *notice13World) awaitDeskMailIndex(ctx context.Context, t testing.TB) {
+	t.Helper()
+	evs, err := self.desk.EvsClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	userRecoveryWait(ctx, t, "the desk's first build of the mail index", func() (bool, error) {
+		built, err := sidecar.MailIndexBuildOnce(ctx, &sidecar.MailIndexBuildArgs{Repo: evs.Repo(self.home.mailboxId)})
+		return err == nil && built == nil, err
+	})
+}
+
 // What an agent may see at one time.
 type notice13Sight struct {
 	// Her mcp_mail switch, which the search tool follows.
@@ -316,6 +332,7 @@ type notice13Sight struct {
 func (self *notice13World) checkAgent(ctx context.Context, t testing.TB, when string, sight *notice13Sight) {
 	t.Helper()
 	self.settleDesk(ctx, t)
+	self.awaitDeskMailIndex(ctx, t)
 	agent := openNotice13Agent(ctx, t, self.desk)
 	defer agent.leave()
 	agent.linkShown = sight.SignInAllowed
