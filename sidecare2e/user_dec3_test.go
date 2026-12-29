@@ -459,7 +459,7 @@ func runUserDec3(ctx context.Context, world *computeLedgerStripeFixture, storeCl
 			draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
 			statements: []string{
 				"repo_create(directory) by Ana's desktop", "sidecar_admit by Ana's desktop",
-				"member_admit by Ana's desktop", "admin_set by Ana's desktop", "sidecar_admit by Ana's desktop",
+				"member_admit by Ana's desktop", "sidecar_admit by Ana's desktop", "admin_set by Ana's desktop",
 				"member_admit by Ana's desktop", "sidecar_admit by Ben's phone",
 				"member_admit by Ana's desktop", "sidecar_admit by Ana's desktop",
 			},
