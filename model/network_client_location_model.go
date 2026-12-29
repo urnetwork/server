@@ -5315,11 +5315,13 @@ type FindProviders2Args struct {
 	// (network_client_post_quantum_identity.go); the modern rule's flag on
 	// every other lookup is not such a request.
 	RequirePostQuantumIdentity bool `json:"require_post_quantum_identity,omitempty"`
-	// Strict answers the requested targets only. Unset, as every client
-	// before the field sends, a city or region target the score export
-	// published without an admitted provider is answered from its region,
-	// then its country, and each provider found there carries its
-	// FindProvidersProvider.Match (network_client_location_fallback.go).
+	// Strict answers the requested targets only: the client's opt-out of
+	// every widening below. Unset, as every client before the field sends, a
+	// city or region target the score export published without an admitted
+	// provider, or whose every provider ExcludeClientIds removed, is answered
+	// from its region, then its country, and each provider found there
+	// carries its FindProvidersProvider.Match
+	// (network_client_location_fallback.go).
 	Strict bool `json:"strict"`
 	// The capabilities the requesting window wants (FP2-PROTOCOL.md §5.1).
 	// Absent or null is legacy mode, today's answer exactly: the hard gate,
@@ -7167,9 +7169,9 @@ func findProviders2Answer(
 		homeBorrowedCount := 0
 
 		// The request's own targets first. While every target read was
-		// published without an admitted provider, a city or region target is
-		// answered from its region, then its country
-		// (network_client_location_fallback.go). Each level is one more
+		// published without an admitted provider, or the client has ruled out
+		// every one, a city or region target is answered from its region, then
+		// its country (network_client_location_fallback.go). Each level is one more
 		// attempt under every filter of the request, and match is its level,
 		// "" for the request's own targets. A best-available request's US
 		// fill is one more level, after the levels of its own targets.
@@ -8158,17 +8160,23 @@ func findProviders2Answer(
 			}
 
 			// Climbs a level while every target read was published without an
-			// admitted provider. The named providers were read and answered with
-			// the request's own targets, so a level reads none.
-			if !findProviders2.Strict && requestSettings.LocationFallback && 0 < count && observation.targetsWithoutSupply() {
-				if fallback == nil {
-					fallback = newFindProviders2LocationFallback(locationIds, directory)
-				}
-				if level, ok := fallback.nextLevel(); ok {
-					locationIds, locationGroupIds, match = level.locationIds, map[server.Id]bool{}, level.match
-					observation.fallbackLevel = match
-					specClientIds = nil
-					continue
+			// admitted provider, or the client itself has ruled out every one.
+			// The named providers were read and answered with the request's own
+			// targets, so a level reads none.
+			if !findProviders2.Strict && requestSettings.LocationFallback && 0 < count {
+				if cause := observation.climbCause(); cause != "" {
+					if fallback == nil {
+						fallback = newFindProviders2LocationFallback(locationIds, directory, cause)
+					}
+					if level, ok := fallback.nextLevel(); ok {
+						locationIds, locationGroupIds, match = level.locationIds, map[server.Id]bool{}, level.match
+						observation.fallbackLevel = match
+						if cause == findProviders2LocationFallbackExcluded {
+							observation.climbedPastExcluded = true
+						}
+						specClientIds = nil
+						continue
+					}
 				}
 			}
 
@@ -8195,7 +8203,7 @@ func findProviders2Answer(
 			if !findProviders2.Strict && requestSettings.LocationFallback && 0 < count {
 				if shortfall := payoutRule.levelShortfall(count - len(clientIds) - len(borrowedClientIds)); 0 < shortfall {
 					if fallback == nil {
-						fallback = newFindProviders2LocationFallback(locationIds, directory)
+						fallback = newFindProviders2LocationFallback(locationIds, directory, findProviders2LocationFallbackShort)
 					}
 					if level, ok := fallback.nextLevel(); ok {
 						recordAnsweredModern()

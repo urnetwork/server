@@ -16,6 +16,7 @@ func TestReusableProxyLocationMatches(t *testing.T) {
 	connect.AssertEqual(t, reusableProxyLocationMatches(`{"initial_device_state":{"location":{"connect_location_id":{"best_available":true},"name":"Best"}}}`, bestAvailableJson), true)
 	connect.AssertEqual(t, reusableProxyLocationMatches(`{"initial_device_state":{"location":{"connect_location_id":{"best_available":true}}}}`, bestAvailableJson), true)
 	connect.AssertEqual(t, reusableProxyLocationMatches(`{"initial_device_state":{"location":{"connect_location_id":{"location_id":"01a1a8fc-c420-0000-0000-000000000000"}}}}`, bestAvailableJson), false)
+	connect.AssertEqual(t, reusableProxyLocationMatches(`{"initial_device_state":{"location":{"connect_location_id":{"best_available":true}},"strict_location":true}}`, bestAvailableJson), false)
 	connect.AssertEqual(t, reusableProxyLocationMatches(`{"initial_device_state":null}`, bestAvailableJson), false)
 	connect.AssertEqual(t, reusableProxyLocationMatches(`not json`, bestAvailableJson), false)
 }

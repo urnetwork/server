@@ -12614,8 +12614,8 @@ outcome counter's `0` band again, under the same request-class labels
 location fallback within one qualified target country, it is the last region
 or country level read; an empty climbed country uses the country-supply rule
 below rather than the original city's narrow-target explanation. Strict,
-disabled or nonclimbable requests, and targets spanning countries, retain the
-requested kind. The §2.9c selection counter keeps the requested kind and final
+disabled or nonclimbable requests, targets spanning countries, and climbs past
+a place the request itself excluded whole, retain the requested kind. The §2.9c selection counter keeps the requested kind and final
 reason. Completed outcomes count the final returned list once, not each level
 read; a successful climb supplies no zero-band or empty-explanation event.
 The probe reads both outcome counters in one
@@ -12665,17 +12665,19 @@ Findings report `zero_explained_by_request`, `zero_explained_by_target_supply`,
 ordinary requests in five minutes, at least half of them answered empty from a
 city or region without admitted supply. It keeps a supply gap at product scale
 visible without calling it a selection failure. The owner-approved producer
-policy now tries the region, then the country, for a published-empty city or
-region by default; `Strict` or `egress_index.location_fallback=false` preserves
-the exact target. This signal does not widen requests or change that policy.
+policy now tries the region, then the country, for a city or region that is
+published empty or that the client's own `ExcludeClientIds` emptied, by default;
+`Strict` or `egress_index.location_fallback=false` preserves the exact target. This signal does not widen requests or change that policy.
 
 `provider-count-narrow-target-excluded` is a nonpaging WARN: the cohort would
 have met the effective-empty PAGE's own threshold if the cities and regions
 counted whose every provider the requests excluded, alone or together with
 countries without supply (country supply, below). One client that keeps asking
 for one city can raise it. It says that a user may be left without an exit, not
-that supply or selection failed: the location fallback climbs only from a target
-published without supply, never from one the request emptied. The metric names
+that supply or selection failed: since 2026-12-29 the location fallback answers
+such a request from the region, then the country, so what remains empty is a
+strict request, one whose window may hold an exit there, a place too large to
+read whole, or a client that ruled out the whole country. The metric names
 neither the target nor the number of clients, and it cannot tell a user's
 removal from a client's removal after a failure. When several caller countries
 warn together, look for the reason clients exclude providers in route success
@@ -13360,9 +13362,10 @@ This supplements §2.9a without changing its scarcity thresholds or interpreting
 the location picker (§2.9b). Rank-bucket `FindProviders2` backfill reads the
 **same location/group at the current geographic level** in the other rank
 mode. Separate geographic fallback can then climb a published-empty city or
-region within its country, preserving the request's filters and gates; missing
-or partial source evidence and filter-exhausted candidates do not justify a
-climb. Native-source counters count visited tiers; final answer/backfill metrics
+region, or one whose every provider the client's own `ExcludeClientIds` removed,
+within its country, preserving the request's filters and gates; missing, partial
+or unread source evidence and candidates any other filter exhausted do not
+justify a climb. Native-source counters count visited tiers; final answer/backfill metrics
 and completed-response cohorts are not a denominator of geographic attempts.
 A large global online pool or a successful best-available control therefore
 does not establish supply for the selected target. The roughly four-percent
