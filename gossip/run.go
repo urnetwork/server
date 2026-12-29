@@ -46,16 +46,6 @@ import (
 	"github.com/urnetwork/server/router"
 )
 
-const (
-	// Connection manager watermarks of the operator node. D1 sizes a member at
-	// 8/16 and an extender at 16/32; the operator is neither, and those numbers
-	// would have it trimming the very links it exists to serve. It is the hub
-	// every member and extender dials, so it keeps as many as a single replica
-	// can afford and lets the manager trim only far above that.
-	connManagerLowWater  = 512
-	connManagerHighWater = 1024
-)
-
 type RunOptions struct {
 	Port int
 	// A composed operator owns the single process metrics publisher.
@@ -148,22 +138,15 @@ func newDirectory(ctx context.Context, config *operatorConfig) *connect.Extender
 // The operator node: a websocket listener, no extender listener, no operator
 // address and no peer target. The role is the member default because connect
 // names only member and extender (D1) and the operator is neither; nothing
-// here reads it, and the settings above are what actually shape the node.
+// here reads it, and the settings below are what actually shape the node.
 func newNode(
 	ctx context.Context,
 	config *operatorConfig,
 	directory *connect.ExtenderDirectory,
 	listenAddrs []ma.Multiaddr,
 ) (*connectgossip.Node, error) {
-	settings := connectgossip.DefaultNodeSettings(connectgossip.NodeRoleMember)
-	settings.NetworkHost = config.networkHost
-	settings.Directory = directory
-	settings.IdentityKeySeed = config.identityKeySeed
-	settings.AllowedInboundPeers = config.allowedInboundPeers
-	settings.ListenAddrs = listenAddrs
-	settings.PeerTarget = 0
-	settings.ConnManagerLowWater = connManagerLowWater
-	settings.ConnManagerHighWater = connManagerHighWater
+	capacity := newLinkCapacity(DefaultLinkCapacitySettings(), processMemoryLimit())
+	settings := newNodeSettings(config, directory, listenAddrs, capacity)
 	node, err := connectgossip.NewNode(ctx, settings)
 	if err != nil {
 		return nil, err
@@ -172,6 +155,30 @@ func newNode(
 	// ends (mesh_metrics.go)
 	gossipMeshMetrics.observe(ctx, node.Status, settings.ConnManagerLowWater, settings.ConnManagerHighWater)
 	return node, nil
+}
+
+// The settings of the operator node. D1 sizes a member's connection manager at
+// 8/16 and an extender's at 16/32; the operator is neither, and those numbers
+// would have it close the very links it exists to serve. It is the hub every
+// member and extender dials, so it holds as many as its process can carry
+// (link_capacity.go).
+func newNodeSettings(
+	config *operatorConfig,
+	directory *connect.ExtenderDirectory,
+	listenAddrs []ma.Multiaddr,
+	capacity *linkCapacity,
+) *connectgossip.NodeSettings {
+	settings := connectgossip.DefaultNodeSettings(connectgossip.NodeRoleMember)
+	settings.NetworkHost = config.networkHost
+	settings.Directory = directory
+	settings.IdentityKeySeed = config.identityKeySeed
+	settings.AllowedInboundPeers = config.allowedInboundPeers
+	settings.ListenAddrs = listenAddrs
+	settings.PeerTarget = 0
+	settings.ConnManagerLowWater = capacity.lowWater
+	settings.ConnManagerHighWater = capacity.highWater
+	settings.ResourceLimits = capacity.resourceLimits
+	return settings
 }
 
 // Run serves the production gossip module until ctx is canceled.
