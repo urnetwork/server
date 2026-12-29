@@ -82,13 +82,14 @@ func TestE2eUserDec14(t *testing.T) {
 		world.reached("the draws")
 
 		// 2. and 3. The policy the next sitting would sign, held to the operator's registry and to its readers. The seller's
-		// machines have a GPU each by then, as the pipeline asks of what it signs, and its text says what no check shows of them.
+		// machines have a GPU each by then, as the pipeline asks of what it signs, and its text says what no check shows of them
+		// and, as those of the direct provider and the enclaves do, that its external audit is pending.
 		world.listSoundGpuMachines("sitting")
 		world.publishPolicy(func(policy *sidecar.ComputePolicy) {
 			provider := policy.Provider(world.seller.service.Slug())
 			provider.Profiles = slices.DeleteFunc(provider.Profiles, func(profile *sidecar.ComputePolicyProfile) bool { return profile.GpuCount == 0 })
 			text := policy.Disclosure(userTeeDisclosure).English()
-			text.Exposed = append(text.Exposed, userTeeGpuPlacementLine)
+			text.Exposed = append(text.Exposed, userTeeGpuPlacementLine, sidecar.ComputePolicyExternalAuditLine)
 		})
 		operator := newUserDec14Operator(world)
 		closing.Plant(closing.currentCapture(), marker, operator.marker)
@@ -235,7 +236,10 @@ func newUserDec14Operator(world *userTeeWorld) *userDec14Operator {
 		_, slug, _ := strings.Cut(disclosure.Id, ":")
 		names = append(names, slug)
 	}
-	self.release = &sidecar.ComputePolicyProductionRelease{DenyIdentifiers: self.registry, ApprovedIdentities: names, ExternalAuditPassed: true}
+	self.release = &sidecar.ComputePolicyProductionRelease{
+		DenyIdentifiers: self.registry, ApprovedIdentities: names,
+		ExternalAuditPassed: sidecar.ComputePolicyExternalAuditPassed, EnclaveAuditPassed: sidecar.ComputePolicyEnclaveAuditPassed,
+	}
 	return self
 }
 

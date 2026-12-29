@@ -1389,7 +1389,6 @@ var userFlTrainingFacts = map[string][]string{
 	"harness:copilot":   {"unless \"Allow GitHub to use my data for AI model training\" is set to Disabled, in your Copilot settings"},
 	"plan:chatgpt":      {"while \"Improve the model for everyone\" is on, under Settings › Data controls, as it is by default", "doesn't say whether that covers apps that use your plan"},
 	"plan:grok":         {"\"Improve the model\", under Settings › Data Controls", "doesn't say whether that starts on"},
-	"plan:google":       {"Unless you turn off Enable Telemetry in Antigravity's settings", "staff and contractors may read them"},
 	"support:urnetwork": {"ones that URnetwork runs itself, on its own machines, so what you send goes to no other company for it"},
 	"inference:saygm":   {"may keep or train on what it is sent, as its terms allow"},
 }
