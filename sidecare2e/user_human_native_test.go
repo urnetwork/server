@@ -53,10 +53,8 @@ func TestE2eUserHuman5NoEnclave(t *testing.T) {
 		binding := enrollUserStartSelectionNetwork(ctx, t, native, world, network, bearer)
 		approveUserStartSelectionDevice(ctx, t, network.Owner(), binding, network.MemberId())
 		awaitUserStartSelectionNetworks(ctx, t, native, binding)
-		vaultId, err := createWorldMemberVault(ctx, network)
-		if err != nil {
-			t.Fatal(err)
-		}
+		// her laptop makes her vault as it stands
+		vaultId := awaitWorldMemberVault(ctx, t, network.Owner().Follower(), network.MemberId())
 		awaitWorldRepoKeys(t, ctx, world, network, vaultId)
 
 		marker, refusals := filepath.Join(t.TempDir(), "ran"), []string{}

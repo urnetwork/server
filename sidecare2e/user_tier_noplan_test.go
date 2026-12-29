@@ -7,14 +7,18 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -263,12 +267,18 @@ func requireUserTierRows(ctx context.Context, t testing.TB, terminal *userGatewa
 	if err != nil {
 		t.Fatalf("ur compute plan: %v\n%s", err, output)
 	}
+	// each compute plan includes Pro and so its storage with URnetwork (owner decisions 1341 and 1365; DESIGN-COMPUTE.md 48.4)
+	storage := model.Pro().ProStorageByteCount()
+	if storage <= 0 {
+		t.Fatal("the world's Pro includes no storage with URnetwork, which the plans' lines name")
+	}
+	includes := fmt.Sprintf(", %s GB of storage with URnetwork", strconv.FormatFloat(math.Round(float64(storage)/1e8)/10, 'f', -1, 64))
 	rows := strings.Split(strings.TrimRight(string(output), "\n"), "\n")
 	for index, want := range []struct{ name, price, adds string }{
 		{name: "Community"}, {name: "Pro"},
-		{name: "Compute Mini", price: "$14.99 a month", adds: "Includes Pro, a mail enclave and 5 compute credits a month"},
-		{name: "Compute Pro", price: "$29.99 a month", adds: "Includes Pro, a mail enclave and 15 compute credits a month"},
-		{name: "Compute Ultra", price: "$99.99 a month", adds: "Includes Pro, a mail enclave and 70 compute credits a month"},
+		{name: "Compute Mini", price: "$14.99 a month", adds: "Includes Pro, a mail enclave and 5 compute credits a month" + includes},
+		{name: "Compute Pro", price: "$29.99 a month", adds: "Includes Pro, a mail enclave and 15 compute credits a month" + includes},
+		{name: "Compute Ultra", price: "$99.99 a month", adds: "Includes Pro, a mail enclave and 70 compute credits a month" + includes},
 		{name: "Team"},
 	} {
 		marker := "  "

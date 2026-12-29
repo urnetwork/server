@@ -366,6 +366,10 @@ func rotateUserStart5Native(t testing.TB, ctx context.Context, native *s5NativeU
 		userStart5NativePrompt{"rotate the recovery code?", []byte("y"), false})
 	defer clear(terminal)
 	defer clear(stdio)
+	if err != nil && !bytes.Contains(terminal, []byte(userStart5NativeCodeHeader)) {
+		// nothing private was shown, so what it says may be told
+		t.Fatalf("the native rotation bound nothing: %v\n%s", err, stdio)
+	}
 	_, section, found := bytes.Cut(terminal, []byte(userStart5NativeCodeHeader+"\r\n\r\n"))
 	if err != nil || !found || bytes.Count(terminal, []byte(userStart5NativeCodeHeader)) != 1 ||
 		!bytes.Contains(terminal, []byte("The binding landed at position ")) ||

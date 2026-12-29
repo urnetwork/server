@@ -132,14 +132,12 @@ func TestE2eUserMerge5(t *testing.T) {
 		network.remove(ctx, t, again)
 		network.requireSessions(ctx, t, "with the last client removed", 1, 0, 0)
 
-		// the sign-in alone fills the next cap, which no client that serves no egress meets
+		// the sign-in alone fills the next cap, which no client that serves no egress meets. It is a device like any other,
+		// though, and the network has room for one that is connected (owner decision 1515)
 		popCap()
 		popCap = merge5SetCap(1)
-		popLimit, err := worldSetNetworkLimit(ctx, network.networkId, "sidecar_clients", 1)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer popLimit()
+		popLimit := merge5SetDevices(1)
+		defer func() { popLimit() }()
 		if _, refusal := network.apiKeyClient(ctx, t, apiKey, "exit", false); refusal != "session_limit_reached" {
 			t.Errorf("a client that serves egress, with the cap full, was answered %q", refusal)
 		}
@@ -161,9 +159,11 @@ func TestE2eUserMerge5(t *testing.T) {
 			t.Fatal(err)
 		}
 		if err := network.enroll(ctx, t, secondSidecar, false); !controlPlaneClientsRefusedFull(err, 1) {
-			t.Errorf("a second no-egress client past sidecar_clients 1 was answered %v", err)
+			t.Errorf("a second no-egress client past one connected device was answered %v", err)
 		}
 		network.requireSessions(ctx, t, "after the refused client", 1, 1, 1)
+		popLimit()
+		popLimit = func() {}
 
 		// one of two early closes passes its deadline
 		peer, refusal := network.apiKeyClient(ctx, t, apiKey, "peer", true)
@@ -224,6 +224,15 @@ func merge5SetCap(live int) (pop func()) {
 	return session.Testing_SetSessionCapPolicy(session.SessionCapPolicy{
 		Live: live, Retained: session.DefaultNetworkSessionSettings().RetainedLimit, Enforce: true,
 	})
+}
+
+// How many devices a network of her plan may have connected at once, enforced (owner decision 1515).
+func merge5SetDevices(count int) (pop func()) {
+	popEnforced, popLimit := model.Testing_SetEnforceConcurrentClients(true), model.Testing_SetConcurrentClientsLimit(count, 0)
+	return func() {
+		popLimit()
+		popEnforced()
+	}
 }
 
 // Cleo's network, with her signed in by her password and no app.

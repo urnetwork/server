@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	// the company the authored first version names
+	// the company the first version names
 	notice10Company = "Anthropic"
 
 	notice10First  = "The tide table opens on last week's page."
@@ -35,27 +35,26 @@ const (
 // and has an AI agent's help.
 var notice10Readers = []string{"a person runs and reviews support every day", "is copied on every message", "an AI agent helping sort and answer"}
 
-// The authored first version and the second in QD-1762's words, both over the one company. The first opens with the
-// sentence agents' readers are approved with, the one summary a recorded route takes; its own summary is held here.
+// A first version from the time when a company read for support, which it names as the signed list does, and the second in
+// QD-1762's words, both over the one company. The text authored today names none, since support runs on URnetwork's own
+// models (owner decision 1420), so the first is written here. It opens with the sentence agents' readers are approved
+// with, the one summary a recorded route takes.
 func readNotice10Routes(t *testing.T) (first *userFlSupportRoute, second *userFlSupportRoute) {
 	t.Helper()
-	disclosures := readSafetyDisclosures(t)
-	i := slices.IndexFunc(disclosures, func(disclosure *sidecar.ComputePolicyDisclosure) bool {
-		return disclosure.Id == sidecar.SupportDisclosureId
-	})
-	if i < 0 {
-		t.Fatal("no support notice is authored")
+	first, second = userDec7Notices()
+	for i, text := range first.exposed {
+		first.exposed[i] = strings.ReplaceAll(text, first.company, notice10Company)
 	}
-	authored, words := disclosures[i], disclosures[i].English()
-	first = &userFlSupportRoute{
-		version: authored.Version, revision: authored.Revision, company: notice10Company,
-		summary: userFlTriageReads, exposed: append([]string{words.Summary}, words.Exposed...), private: words.Private,
+	first.company, second.company = notice10Company, notice10Company
+	if first.version != 1 || !strings.Contains(strings.Join(first.exposed, "\n"), notice10Company) {
+		t.Fatalf("the first version does not name %s in its list: %+v", notice10Company, first)
 	}
-	if first.version != 1 || !strings.Contains(words.Summary, notice10Company) || !strings.Contains(strings.Join(words.Exposed, "\n"), notice10Company) {
-		t.Fatalf("the authored first version does not name %s in its summary and its list: %+v", notice10Company, first)
+	for _, disclosure := range readSafetyDisclosures(t) {
+		if words := disclosure.English(); disclosure.Id == sidecar.SupportDisclosureId &&
+			strings.Contains(strings.Join(append([]string{words.Summary}, words.Exposed...), "\n"), notice10Company) {
+			t.Fatalf("the authored support notice names %s, which reads nothing for support: %+v", notice10Company, words)
+		}
 	}
-	_, second = userDec7Notices()
-	second.company = notice10Company
 	return first, second
 }
 

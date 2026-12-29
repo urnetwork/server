@@ -153,13 +153,9 @@ func attach13Declarations(ctx context.Context, t testing.TB, world *userToolWorl
 	defer network.clients.close()
 	apiKey := network.apiKey(ctx, t)
 	network.requireSessions(ctx, t, "after the sign-in", 1, 0, 0)
-	// her sign-in alone fills the session cap, and one sidecar fills the allowance
+	// her sign-in alone fills the session cap, and one connected device fills her plan (owner decision 1515)
 	defer merge5SetCap(1)()
-	popLimit, err := worldSetNetworkLimit(ctx, network.networkId, "sidecar_clients", 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer popLimit()
+	defer merge5SetDevices(1)()
 
 	// whoever asks, the declaration alone is refused by name, and not for the full cap
 	for caller, bearer := range map[string]string{"her sign-in": network.bearer, "her API key": "Bearer " + apiKey} {
@@ -213,7 +209,7 @@ func attach13Declarations(ctx context.Context, t testing.TB, world *userToolWorl
 		t.Fatal(err)
 	}
 	if err := network.enroll(ctx, t, second, false); !controlPlaneClientsRefusedFull(err, 1) {
-		t.Errorf("a second one, past an allowance of one sidecar, was answered %v", err)
+		t.Errorf("a second one, past one connected device, was answered %v", err)
 	}
 	network.requireSessions(ctx, t, "after the second one", 1, 1, 1)
 

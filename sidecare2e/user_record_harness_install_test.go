@@ -98,8 +98,8 @@ func installUserRecordHarness(ctx, lifetime context.Context, t testing.TB, execu
 	cli := *harness.cli
 	cli.home = directory
 	cli.confirm(t, ctx, "write these changes", args...)
-	if !maps.Equal(want, snapshotUserRecordHarnessFiles(t, harness)) {
-		t.Fatalf("%s did not apply exactly the planned project and home edits", label)
+	if installed := snapshotUserRecordHarnessFiles(t, harness); !maps.Equal(want, installed) {
+		t.Fatalf("%s did not apply exactly the planned project and home edits:\n%s", label, userRecordHarnessDifference(want, installed))
 	}
 	if !strings.Contains(want[relayPath].bytes, "/usr/bin/false") || adapter == "claude" &&
 		!strings.Contains(want[hookPath].bytes, personal) || adapter == "codex" && !strings.Contains(want[relayPath].bytes, personal) {
@@ -218,6 +218,34 @@ func snapshotUserRecordHarnessFiles(t testing.TB, harness *userRecordHarness) ma
 		}
 	}
 	return files
+}
+
+// Which files of got are not those of want, a line each, with the first line that differs.
+func userRecordHarnessDifference(want map[string]userRecordHarnessFile, got map[string]userRecordHarnessFile) string {
+	lines := []string{}
+	for path, planned := range want {
+		file, ok := got[path]
+		if !ok {
+			lines = append(lines, path+" is missing")
+			continue
+		}
+		if file == planned {
+			continue
+		}
+		plannedLines, fileLines := strings.Split(planned.bytes, "\n"), strings.Split(file.bytes, "\n")
+		i := 0
+		for i < min(len(plannedLines), len(fileLines))-1 && plannedLines[i] == fileLines[i] {
+			i++
+		}
+		lines = append(lines, fmt.Sprintf("%s has mode %o, planned %o; line %d reads %q, planned %q", path, file.mode, planned.mode, i+1, fileLines[i], plannedLines[i]))
+	}
+	for path := range got {
+		if _, ok := want[path]; !ok {
+			lines = append(lines, path+" was not planned")
+		}
+	}
+	slices.Sort(lines)
+	return strings.Join(lines, "\n")
 }
 
 // Drives the configured hook at the recognized event boundary.
