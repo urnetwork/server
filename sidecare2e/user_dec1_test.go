@@ -403,13 +403,13 @@ func TestE2eUserDec1(t *testing.T) {
 			t.Fatal("the app names the device whose keys it lost")
 		}
 		lost := home.startOverFiles(t, false)
-		// the app offers the recovery code first; it stands in for a lost store item, and hers still has its item, so
-		// the code cannot bring back a keychain that is gone
+		// the app offers the recovery code first; it opens a keychain whose store item is lost, and hers is itself gone, so
+		// she is told that no code brings it back
 		answers := make(chan *sdk.SidecarResult, 1)
 		home.app.UnlockWithRecoveryCode(words, s12SdkCallback(func(result *sdk.SidecarResult, err error) { answers <- result }))
 		select {
 		case result := <-answers:
-			if result == nil || result.Ok || result.Code != sdk.SidecarCodeRecoveryUnlockUnavailable {
+			if result == nil || result.Ok || result.Code != sdk.SidecarCodeRecoveryUnlockKeychainLost {
 				t.Errorf("the recovery code answered %+v for a keychain that is gone", result)
 			}
 		case <-ctx.Done():
@@ -446,31 +446,43 @@ func TestE2eUserDec1(t *testing.T) {
 			t.Fatal("an attempt that was refused changed the lost network's files")
 		}
 
-		// 2. The app stops once the old files have moved and before the phone has written that the device is gone. Its
-		// receipt goes first (DESIGN.md 5.9), so what fails is what follows the move: the directory the files go to takes
-		// them and can't be opened, so the phone can't tell that their move is kept, and the start over ends there.
-		retainedParent := filepath.Dir(home.retainedDirectory())
-		if err := os.MkdirAll(retainedParent, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(retainedParent, 0o300); err != nil {
-			t.Fatal(err)
-		}
-		restored := false
-		restore := func() {
-			if !restored {
-				restored = true
-				if err := os.Chmod(retainedParent, 0o700); err != nil {
-					t.Errorf("give the phone the old device's directory back: %v", err)
+		// 2. The phone writes the start over's receipt, moves the old device's files and then writes that the device is gone
+		// (DESIGN.md 5.9). The app stops once before the move, where the directory the files go to can't be opened, and once
+		// after it, where the state directory takes no new file. The receipt of the first try stands by then, so the move is
+		// all that the second one still does.
+		interrupt := func(what string, directory string, mode os.FileMode) {
+			t.Helper()
+			if err := os.MkdirAll(directory, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(directory, mode); err != nil {
+				t.Fatal(err)
+			}
+			restored := false
+			restore := func() {
+				if !restored {
+					restored = true
+					if err := os.Chmod(directory, 0o700); err != nil {
+						t.Errorf("give the phone its directory back: %v", err)
+					}
 				}
 			}
+			defer restore()
+			if result := home.startOver(ctx, t); result.Ok || result.Code != sdk.SidecarCodeStartOverStoreFailed {
+				t.Fatalf("the start over interrupted %s answered %+v", what, result)
+			}
+			home.stop(ctx, t)
+			restore()
 		}
-		defer restore()
-		if result := home.startOver(ctx, t); result.Ok || result.Code != sdk.SidecarCodeStartOverStoreFailed {
-			t.Fatalf("the interrupted start over answered %+v", result)
+		interrupt("before the old files moved", filepath.Dir(home.retainedDirectory()), 0o300)
+		if left := userDecFiles(t, home.networkDirectory()); !userDecSameFiles(sealed, left) {
+			t.Fatalf("a start over that moved nothing changed the old device's files: %s", userDecFileChanges(sealed, left))
 		}
-		home.stop(ctx, t)
-		restore()
+		if kept := userDecFiles(t, home.retainedDirectory()); len(kept) != 0 {
+			t.Fatalf("the start over moved %d files before it was stopped", len(kept))
+		}
+		home.open(ctx, t, sidecar.SidecarStateUnenrolled, sidecar.SidecarReasonKeystoreLost)
+		interrupt("once the old files had moved", filepath.Join(home.settings.StateDir, "tmp"), 0o500)
 		home.requireRetained(t, sealed)
 		if left := userDecFiles(t, home.networkDirectory()); len(left) != 0 {
 			t.Fatalf("the start over left %d files in the live network", len(left))
