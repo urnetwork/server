@@ -179,7 +179,7 @@ TestE2eReleaseKitGoesThroughAProxy	release-ur	store5
 TestE2eReleaseKitInstallsAndUpdatesByEveryMethod	release-ur	store5
 TestE2eReleaseKitRefusesABrokenRelease	release-ur	store5
 TestE2eReleaseKitSurvivesACutUpdate	release-ur	store5
-TestE2eReleaseKitChangesItsKeys	release-ur	store5
+TestE2eReleaseKitTakesASpareKey	release-ur	store5
 TestE2eReleaseKitReplaysExpiresAndSendsWithoutEnd	release-ur	store5
 TestE2eReleaseKitServesARegistryToNpm	release-ur	store5
 TestE2eReleaseKitFindsAHomesHarnesses	release-ur	store5
