@@ -672,6 +672,10 @@ func (self *caseClose) hearDaemon(path string) (logPath string, read func(), ret
 // The routes of api's that a device's order for a certificate carries its service token to.
 var caseCertRoutes = regexp.MustCompile(`^(GET|POST) /tls/(certs|cert-order|cert-register|custom-(claim|progress|account|challenge))[/?\n]`)
 
+// The one route whose request carries an invitation's bearer in its head: `ur` accepts with a command, whose body the
+// consent page shows (DESIGN 7.5).
+var caseInviteAcceptRoute = regexp.MustCompile(`^POST /network/member-invite-accept[?\n]`)
+
 // The routes of the DNS API that a service of the platform carries its class's bearer to (owner decision 417).
 var caseDnsInternalRoutes = regexp.MustCompile(`^[A-Z]+ /dns/internal/`)
 
@@ -703,8 +707,9 @@ func (self *caseClose) watchNet(t testing.TB, net *sidecartest.Net, secretAnswer
 	// a caller's bearer is in the head of a request to the server that checks it; a secret api mints is in api's own
 	// traffic, its answer and then the exchange that spends it, and in no other server's; and a service token is in
 	// the answer that mints it and then a bearer. The compute block, which a compute world adds, checks one as the
-	// others do. A member invite's bearer is in api's answer that mints it and the body that joins by it; its join
-	// secret, which only the two people hold, is in neither and is a kind of its own
+	// others do. A member invite's bearer is in api's answer that mints it and the body that reads it or joins by it,
+	// and in the head of the accept of `ur` alone (below); its join secret, which only the two people hold, is in none
+	// and is a kind of its own
 	expected := [][2]string{
 		{"a bearer sent to ", "api "}, {"service_token", "api response body"},
 		{"member_invite", "api response body"}, {"member_invite", "api request body"},
@@ -731,6 +736,7 @@ func (self *caseClose) watchNet(t testing.TB, net *sidecartest.Net, secretAnswer
 	// of a service on its internal ones
 	if err := errors.Join(
 		capture.ExpectCredentialAt("service_token", sidecartest.PrivacyClassHandler, "api request head", caseCertRoutes),
+		capture.ExpectCredentialAt("member_invite", sidecartest.PrivacyClassHandler, "api request head", caseInviteAcceptRoute),
 		capture.ExpectCredentialAt("dns_internal_credential", sidecartest.PrivacyClassHandler, WorldBlockDns+" request head", caseDnsInternalRoutes),
 	); err != nil {
 		t.Fatal(err)

@@ -29,6 +29,8 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 		families = append(families, &sidecartest.CaseRedisFamily{Pattern: regexp.MustCompile(`^` + pattern + `$`), Row: row, Says: says})
 	}
 	covered("api-3", "under POST /auth/sso-discover's own key prefix", `sso_discover\.\{address_`+caseRedisHash+`\}\.address`)
+	covered("api-3", "per caller address hash and per invitation id under POST /network/member-invite-read's own key prefix",
+		`network_invite_read\.\{(invite_`+caseRedisId+`\}\.(global|address\.`+caseRedisHash+`)|address_`+caseRedisHash+`\}\.address)`)
 	covered("api-11", "Redis enrollment attempt histories",
 		`network_enroll\.\{(enroll_key_`+caseRedisId+`\}\.(global|address\.`+caseRedisHash+`)|address_`+caseRedisHash+`\}\.address)`)
 	covered("api-11", "{dpop_<client_id>} (proof jti)", `\{dpop_`+caseRedisId+`\}[A-Za-z0-9_-]+`)
