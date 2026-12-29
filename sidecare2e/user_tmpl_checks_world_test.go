@@ -84,6 +84,8 @@ type tmplChecksWorld struct {
 	paid *tmplPaidModel
 	// The case's shared close, which its world joins. Nil for a case that checks its end by itself.
 	closing *caseClose
+	// Each of Dana's devices names a source of enclaves, as an installed ur does: the console's gallery asks for it first.
+	provides bool
 }
 
 // What a Harness reported of its scheduled runs and installs.
@@ -311,6 +313,9 @@ func (self *tmplChecksWorld) configure(_ string, settings *sidecar.SidecarSettin
 	}
 	self.link.configure(settings)
 	self.paid.configure(settings)
+	if self.provides {
+		nameUserEnclaveSource(settings)
+	}
 }
 
 // Gives a device its Harness with the local model, and the host. A paid model's router comes first, since the Harness

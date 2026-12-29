@@ -330,5 +330,5 @@ func TestE2eUserTmpl18(t *testing.T) {
 		tmplRecord(closing, "Sam's vault", sam.vault, nil, nil, sam.writer)
 		world.closes(ctx, t, 1, slices.Concat(tmplApproved, []tmplEntry{tmplAsked, tmplAnswered}), map[string]string{"the repository": web, words: strings.TrimSpace(tmpl18Sams)})
 		qualification.finish(t)
-	})
+	}, func(_ testing.TB, world *tmplChecksWorld) { world.provides = true })
 }

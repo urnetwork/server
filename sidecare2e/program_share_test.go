@@ -127,6 +127,12 @@ func captureProgramShareApi(capture *sidecartest.PrivacyCapture) func(*WorldSett
 // close does to join it.
 func withProgramShareWorldOn(t *testing.T, models func(testing.TB), body func(testing.TB, context.Context, *World, *programShareWorld), configure ...func(*WorldSettings)) {
 	t.Helper()
+	withProgramShareDesktops(t, models, func(*sidecar.SidecarSettings) {}, body, configure...)
+}
+
+// The same with desktop's change to the settings of each of the two desktops.
+func withProgramShareDesktops(t *testing.T, models func(testing.TB), desktop func(*sidecar.SidecarSettings), body func(testing.TB, context.Context, *World, *programShareWorld), configure ...func(*WorldSettings)) {
+	t.Helper()
 	requireUserSdkFixture(t)
 	// a front's issuer client reads the process's system roots once, so the fixture's authority needs a process of its own
 	if !inComputeTlsChild(t) {
@@ -147,7 +153,13 @@ func withProgramShareWorldOn(t *testing.T, models func(testing.TB), body func(te
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
 		stack := startDnsCertsOnWorld(t, defaultDnsCertsSettings(), world)
-		runProgramShareWorld(ctx, t, stack, space, newProgramShareMember, body)
+		member := func(ctx context.Context, t testing.TB, stack *dnsCertsStack, device func(string, *sidecar.SidecarSettings)) *programShareMember {
+			return newProgramShareMember(ctx, t, stack, func(name string, settings *sidecar.SidecarSettings) {
+				device(name, settings)
+				desktop(settings)
+			})
+		}
+		runProgramShareWorld(ctx, t, stack, space, member, body)
 	})
 }
 
