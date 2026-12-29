@@ -163,6 +163,10 @@ func merge10CommunitySite(ctx context.Context, t testing.TB, world *mergeTlsWorl
 	record := world.keepsRecord(name+"'s network", network.Owner().Follower().Client(), names)
 	record.Holds("sidecar_admit", "by desktop")
 	record.Holds("grant_activate", "by desktop")
+	// api lets go of its copy next (merge10ForgetHead), and answers no read of it from there
+	if err := world.closing.endLog(ctx, network.Owner().Follower().Client()); err != nil {
+		t.Fatalf("read the log of %s's network while api has it: %v", name, err)
+	}
 	return publisher.serve(ctx, t, publish, result, service), world.account(ctx, t, name, network.OwnerUserId, network.NetworkId)
 }
 

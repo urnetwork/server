@@ -226,7 +226,9 @@ type caseClose struct {
 	// what each native daemon logged, once it has ended, and how many were started
 	daemonLogs []*sidecartest.PrivacyItem
 	// what the case's clients held of their logs, by position (hearLog)
-	heardLogs   map[*sidecar.ConfigClient]map[uint64]*caseHeardEntry
+	heardLogs map[*sidecar.ConfigClient]map[uint64]*caseHeardEntry
+	// those whose log the case took from the service, which answers them no more (endLog)
+	endedLogs   map[*sidecar.ConfigClient]bool
 	daemonCount int
 	// whether a device has reached the exchange, whose frames the scan must then hold
 	exchangeReached bool
@@ -1108,8 +1110,15 @@ type caseHeardEntry struct {
 // Keeps what client holds of its network's log. A client lets go of the entries before its previous base as a new one
 // lands (ConfigLog.retainBase), so a case whose network saves its configuration more than once calls this between.
 func (self *caseClose) hearLog(ctx context.Context, client *sidecar.ConfigClient) error {
-	if err := client.CatchUp(ctx); err != nil {
-		return err
+	ended := func() bool {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		return self.endedLogs[client]
+	}()
+	if !ended {
+		if err := client.CatchUp(ctx); err != nil {
+			return err
+		}
 	}
 	read := client.BridgeEntries(1, client.Pin().GetVersion())
 	self.stateLock.Lock()
@@ -1129,6 +1138,21 @@ func (self *caseClose) hearLog(ctx context.Context, client *sidecar.ConfigClient
 			}
 		}
 	}
+	return nil
+}
+
+// Hears client's log whole for the last time before the case takes it from the service client reads: the close holds what
+// client verified until then, and whatever it still took by itself.
+func (self *caseClose) endLog(ctx context.Context, client *sidecar.ConfigClient) error {
+	if err := self.hearLog(ctx, client); err != nil {
+		return err
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.endedLogs == nil {
+		self.endedLogs = map[*sidecar.ConfigClient]bool{}
+	}
+	self.endedLogs[client] = true
 	return nil
 }
 
