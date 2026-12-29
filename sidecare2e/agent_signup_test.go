@@ -181,9 +181,15 @@ func plantAgentSignupSources(t testing.TB, closing *caseClose, capture *sidecart
 // A wallet_auth over a fresh challenge.
 func (self *agentSignupCaller) walletAuth(ctx context.Context, t testing.TB) *model.WalletAuthArgs {
 	t.Helper()
+	return self.walletAuthFor(ctx, t, "", nil)
+}
+
+// The same over a challenge for purpose, issued to the network of credential.
+func (self *agentSignupCaller) walletAuthFor(ctx context.Context, t testing.TB, credential string, purpose *string) *model.WalletAuthArgs {
+	t.Helper()
 	blockchain := "solana"
 	challenge := &model.WalletAuthChallengeResult{}
-	self.require(ctx, t, "/auth/wallet-challenge", &model.WalletAuthChallengeArgs{WalletAddress: &self.address, Blockchain: &blockchain}, challenge)
+	self.requireAs(ctx, t, "/auth/wallet-challenge", credential, &model.WalletAuthChallengeArgs{WalletAddress: &self.address, Blockchain: &blockchain, Purpose: purpose}, challenge)
 	if challenge.MessageTemplate == "" || !challenge.DoubleKey {
 		t.Fatalf("the challenge says it takes a double key: %v", challenge.DoubleKey)
 	}
@@ -237,7 +243,13 @@ func (self *agentSignupCaller) call(ctx context.Context, t testing.TB, path stri
 // A call with no credential that api answers, read into result.
 func (self *agentSignupCaller) require(ctx context.Context, t testing.TB, path string, body any, result any) {
 	t.Helper()
-	status, answer := self.call(ctx, t, path, "", body)
+	self.requireAs(ctx, t, path, "", body, result)
+}
+
+// The same with credential.
+func (self *agentSignupCaller) requireAs(ctx context.Context, t testing.TB, path string, credential string, body any, result any) {
+	t.Helper()
+	status, answer := self.call(ctx, t, path, credential, body)
 	if status != http.StatusOK {
 		t.Fatalf("POST %s: status %d", path, status)
 	}
@@ -249,6 +261,8 @@ func (self *agentSignupCaller) require(ctx context.Context, t testing.TB, path s
 // Asks each way in by the wallet, and requires each refused with want and no token in the answer.
 func (self *agentSignupCaller) requireRefused(ctx context.Context, t testing.TB, who string, credential string, want string) {
 	t.Helper()
+	// a wallet is added over a challenge issued for that to the account that adds it
+	add := model.WalletAuthChallengePurposeAddSignIn
 	for _, way := range []struct {
 		path       string
 		credential string
@@ -256,7 +270,7 @@ func (self *agentSignupCaller) requireRefused(ctx context.Context, t testing.TB,
 	}{
 		{path: "/auth/login", body: &model.AuthLoginArgs{WalletAuth: self.walletAuth(ctx, t)}},
 		{path: "/auth/network-create", body: &model.NetworkCreateArgs{NetworkName: "mallorysnetwork", Terms: true, WalletAuth: self.walletAuth(ctx, t)}},
-		{path: "/auth/add-auth", credential: credential, body: &model.AddAuthMethod{WalletAuth: self.walletAuth(ctx, t)}},
+		{path: "/auth/add-auth", credential: credential, body: &model.AddAuthMethod{WalletAuth: self.walletAuthFor(ctx, t, credential, &add)}},
 	} {
 		status, answer := self.call(ctx, t, way.path, way.credential, way.body)
 		if strings.Contains(string(answer), "by_jwt") || !strings.Contains(string(answer), want) {
