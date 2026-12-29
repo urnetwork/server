@@ -2,12 +2,14 @@
 
 // SITE-4: Sam's browser extension beside the laptop's daemon. The test speaks native messaging to the shipped
 // `ur native-host` as a browser does for URnetwork's extension, one process a browser profile, while the desktop app on
-// the same laptop and the phone use the vault: a burner made for a new form shows on the phone, and its login, code and
-// passkey come from the laptop's daemon.
+// the same laptop and the phone use the vault: a burner made for a new form shows on the phone, whose app holds the vault
+// itself, so that Sam makes the shop's passkey there and signs in with it.
 //
-// The extension's own fill is not built: the native host relays no vault method (nativeHostRelayedMethods; DESIGN §18.8,
-// D-SDK-30) and extension/src has no fill, so what holds here is that the extension gets no secret at all.
-// TestE2eUserSite4Fill names what is missing.
+// The laptop's daemon gives a login's password, code, notes and passkey only to Sam's own app, and only once Sam
+// unlocked the computer for that one use (owner decision 1102; DESIGN §15.8). The worker has no part that asks for an
+// unlock (cli/unlock_linux.go: ur's packages install it), so what holds here is that nothing secret leaves the daemon
+// without one, whoever asks: the desktop app, or the extension, which may ask to be paired (owner decision 1593; DESIGN
+// §18.8) and gets nothing before Sam allows it. TestE2eUserSite4Fill names what the fill itself needs.
 //
 // The release's `ur` embeds the published extension's ids (sidecar/nativehost/ids.json). UR_SITE4_UR names one built with
 // the test's in their place (testdata/native_host/build.sh), and the stock one refuses those.
@@ -307,11 +309,9 @@ type siteShopVault struct {
 	entryId  string
 	password string
 	secret   []byte
-	// the relying party's key of Sam's passkey
-	key *ecdsa.PublicKey
 }
 
-// Sam saves the shop's password and code in the desktop app and makes a passkey there, all in the laptop's daemon.
+// Sam saves the shop's password and code in the desktop app, which hands them to the laptop's daemon.
 func saveSiteShop(ctx context.Context, t testing.TB, native *userVariantNative, entryId string) *siteShopVault {
 	t.Helper()
 	self := &siteShopVault{entryId: entryId, password: "a synthetic shop password " + sidecar.NewId().String(), secret: []byte("12345678901234567890")}
@@ -321,46 +321,91 @@ func saveSiteShop(ctx context.Context, t testing.TB, native *userVariantNative, 
 	}, nil); err != nil {
 		t.Fatalf("save the shop's login: %v", err)
 	}
-	made := struct {
-		RpId      string `json:"rp_id"`
-		PublicKey []byte `json:"public_key"`
-	}{}
-	if err := native.callConfirmed(ctx, "mail.vault.passkey.create", map[string]any{
-		"entry_id": entryId, "rp_id": userSite4RpId, "user_handle": []byte("sam"), "user_name": "sam",
-		"challenge": []byte("a synthetic shop challenge"), "origin": "https://" + userSite4RpId, "user_verified": true,
-	}, &made); err != nil {
-		t.Fatalf("make the shop's passkey: %v", err)
-	}
-	key, err := x509.ParsePKIXPublicKey(made.PublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var ok bool
-	if self.key, ok = key.(*ecdsa.PublicKey); !ok || made.RpId != userSite4RpId {
-		t.Fatalf("the shop's passkey is a %T for %s", key, made.RpId)
-	}
 	return self
 }
 
-// The laptop's daemon signs the shop in with the passkey, and no other name: a look-alike's page gets no signature.
-func (self *siteShopVault) checkPasskey(ctx context.Context, t testing.TB, native *userVariantNative) {
+// What the app answers a site's passkey request (sdk/sidecar_mail_passkeys.go), as far as the shop reads it. Each text is
+// base64url without padding.
+type sitePasskeyAnswer struct {
+	Ok           bool                   `json:"ok"`
+	Code         string                 `json:"code"`
+	Message      string                 `json:"message"`
+	Registration *sitePasskeyCredential `json:"registration"`
+	Assertion    *sitePasskeyCredential `json:"assertion"`
+}
+
+// The credential of either answer.
+type sitePasskeyCredential struct {
+	Response struct {
+		ClientDataJson    string `json:"clientDataJSON"`
+		AuthenticatorData string `json:"authenticatorData"`
+		PublicKey         string `json:"publicKey"`
+		Signature         string `json:"signature"`
+	} `json:"response"`
+}
+
+// Asks app with one of its passkey calls for the shop's entry.
+func (self *siteShopVault) askApp(t testing.TB, call func(requestJson string) (string, error), rpId string, origin string, more map[string]any) *sitePasskeyAnswer {
 	t.Helper()
-	signed := struct {
-		AuthenticatorData []byte `json:"authenticator_data"`
-		ClientDataJson    []byte `json:"client_data_json"`
-		Signature         []byte `json:"signature"`
-	}{}
-	ask := func(rpId string, origin string) error {
-		return native.callConfirmed(ctx, "mail.vault.passkey.assert", map[string]any{
-			"entry_id": self.entryId, "rp_id": rpId, "challenge": []byte("another synthetic challenge"), "origin": origin, "user_verified": true,
-		}, &signed)
+	request := map[string]any{
+		"entry_id": self.entryId, "rp_id": rpId, "origin": origin, "user_verified": true,
+		"challenge": base64.RawURLEncoding.EncodeToString([]byte("a synthetic shop challenge " + sidecar.NewId().String())),
 	}
-	if err := ask(userSite4RpId, "https://"+userSite4RpId); err != nil {
-		t.Fatalf("sign in to the shop with the passkey: %v", err)
+	for name, value := range more {
+		request[name] = value
 	}
-	client := sha256.Sum256(signed.ClientDataJson)
-	digest := sha256.Sum256(slices.Concat(signed.AuthenticatorData, client[:]))
-	if !ecdsa.VerifyASN1(self.key, digest[:], signed.Signature) {
+	encoded, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := call(string(encoded))
+	if err != nil {
+		t.Fatalf("ask the app for %s's passkey: %v", rpId, err)
+	}
+	answer := &sitePasskeyAnswer{}
+	if err := json.Unmarshal([]byte(text), answer); err != nil {
+		t.Fatalf("the app answers a passkey request with %s: %v", text, err)
+	}
+	return answer
+}
+
+// The bytes that text spells.
+func sitePasskeyBytes(t testing.TB, text string) []byte {
+	t.Helper()
+	decoded, err := base64.RawURLEncoding.DecodeString(text)
+	if err != nil || len(decoded) == 0 {
+		t.Fatalf("a passkey's answer holds %q: %v", text, err)
+	}
+	return decoded
+}
+
+// Sam makes the shop's passkey on the phone and signs in with it there. No other name gets one: a look-alike's page gets
+// no signature.
+func (self *siteShopVault) usePasskey(t testing.TB, phone *sdk.Sidecar) {
+	t.Helper()
+	book, shop := phone.GetMail().Book(), "https://"+userSite4RpId
+	made := self.askApp(t, book.CreatePasskey, userSite4RpId, shop, map[string]any{
+		"user_handle": base64.RawURLEncoding.EncodeToString([]byte("sam")), "user_name": "sam",
+	})
+	if !made.Ok || made.Registration == nil {
+		t.Fatalf("make the shop's passkey: %s %s", made.Code, made.Message)
+	}
+	parsed, err := x509.ParsePKIXPublicKey(sitePasskeyBytes(t, made.Registration.Response.PublicKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, ok := parsed.(*ecdsa.PublicKey)
+	if !ok {
+		t.Fatalf("the shop's passkey is a %T", parsed)
+	}
+	signed := self.askApp(t, book.GetPasskeyAssertion, userSite4RpId, shop, nil)
+	if !signed.Ok || signed.Assertion == nil {
+		t.Fatalf("sign in to the shop with the passkey: %s %s", signed.Code, signed.Message)
+	}
+	response := signed.Assertion.Response
+	client := sha256.Sum256(sitePasskeyBytes(t, response.ClientDataJson))
+	digest := sha256.Sum256(slices.Concat(sitePasskeyBytes(t, response.AuthenticatorData), client[:]))
+	if !ecdsa.VerifyASN1(key, digest[:], sitePasskeyBytes(t, response.Signature)) {
 		t.Fatal("the shop does not take the passkey's signature")
 	}
 	for _, other := range []struct{ rpId, origin string }{
@@ -368,10 +413,149 @@ func (self *siteShopVault) checkPasskey(ctx context.Context, t testing.TB, nativ
 		{userSite4RpId, "https://look-alike.example"},
 		{"books.example", "https://books.example"},
 	} {
-		signed.Signature = nil
-		if err := ask(other.rpId, other.origin); err == nil || signed.Signature != nil {
-			t.Errorf("%s got a signature of the shop's passkey as %s", other.origin, other.rpId)
+		if refused := self.askApp(t, book.GetPasskeyAssertion, other.rpId, other.origin, nil); refused.Ok || refused.Assertion != nil || refused.Code == "" {
+			t.Errorf("%s got a signature of the shop's passkey as %s: %+v", other.origin, other.rpId, refused)
 		}
+	}
+}
+
+// What the laptop's daemon answers a call for one of a login's secrets: why it gave none, and whatever it gave.
+type siteSecretReply struct {
+	Refused   string `json:"refused"`
+	Value     []byte `json:"value"`
+	Signature []byte `json:"signature"`
+}
+
+// The laptop's own app of Sam's asks the daemon for the shop's password, its code and a sign-in with its passkey. Each
+// takes the computer's unlock, which this computer can't ask for, so it gets none; and what it reads without one names no
+// secret.
+func (self *siteShopVault) checkUnlocks(ctx context.Context, t testing.TB, native *userVariantNative, scope *sidecar.MemberReviewScope) {
+	t.Helper()
+	entryId, err := sidecar.ParseId(self.entryId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, ask := range map[string]struct {
+		method string
+		params any
+	}{
+		"password": {sidecar.DaemonMethodMailSecretReveal, &sidecar.DaemonMailSecretRevealParams{MemberReviewScope: *scope, EntryId: entryId, Field: sidecar.MailSecretPassword}},
+		"code":     {sidecar.DaemonMethodMailSecretReveal, &sidecar.DaemonMailSecretRevealParams{MemberReviewScope: *scope, EntryId: entryId, Field: sidecar.MailSecretCode}},
+		"passkey": {sidecar.DaemonMethodMailPasskeyAssert, &sidecar.DaemonMailPasskeyAssertParams{
+			MemberReviewScope: *scope, EntryId: entryId, RpId: userSite4RpId,
+			DaemonMailPasskeyClient: sidecar.DaemonMailPasskeyClient{Challenge: []byte("another synthetic challenge"), Origin: "https://" + userSite4RpId},
+		}},
+	} {
+		reply := &siteSecretReply{}
+		if err := native.callConfirmed(ctx, ask.method, ask.params, reply); err != nil {
+			t.Fatalf("ask the laptop's daemon for the shop's %s: %v", name, err)
+		}
+		if reply.Refused != string(sidecar.PersonUnlockNotInstalled) || len(reply.Value) != 0 || len(reply.Signature) != 0 {
+			t.Errorf("without an unlock the laptop's daemon answers for the shop's %s %+v", name, reply)
+		}
+	}
+	for method, params := range map[string]map[string]any{"mail.vault.get": {"entry_id": self.entryId}, "mail.vault.ls": {}, "mail.codes": {}} {
+		reply := json.RawMessage{}
+		if err := native.callConfirmed(ctx, method, params, &reply); err != nil {
+			t.Fatalf("%s: %v", method, err)
+		}
+		// mail.codes answers the codes that mail brought, none of a login's own
+		if method != "mail.codes" && !bytes.Contains(reply, []byte(self.entryId)) || method == "mail.codes" && bytes.Contains(reply, []byte(self.entryId)) {
+			t.Errorf("%s answers of the shop's login %s", method, reply)
+		}
+		if bytes.Contains(reply, []byte(self.password)) || bytes.Contains(reply, []byte(base64.StdEncoding.EncodeToString(self.secret))) {
+			t.Errorf("%s answers with a secret of the shop's login", method)
+		}
+	}
+}
+
+// Asks one of Burner's calls for the browser, whose refusal is a reply too.
+func (self *siteExtension) askBurner(method string, request *sidecar.MailBrowserRequest, reply any) {
+	self.t.Helper()
+	answer := self.ask(method, request)
+	if answer.Error != nil {
+		self.t.Fatalf("%s: %+v", method, answer.Error)
+	}
+	if err := json.Unmarshal(answer.Result, reply); err != nil {
+		self.t.Fatalf("%s answers %s: %v", method, answer.Result, err)
+	}
+}
+
+// Every way to fill the shop's page gets the browser browserId a refusal of code, and nothing else: no login's name, no
+// password, code or passkey, and no new address.
+func (self *siteExtension) fillsNothing(shop *siteShopVault, browserId string, code string) {
+	self.t.Helper()
+	entryId, err := sidecar.ParseId(shop.entryId)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	origin := "https://" + userSite4RpId
+	for name, ask := range map[string]struct {
+		method  string
+		request *sidecar.MailBrowserRequest
+	}{
+		"its logins":    {sidecar.DaemonMethodMailBrowserLogins, &sidecar.MailBrowserRequest{}},
+		"a password":    {sidecar.DaemonMethodMailBrowserFill, &sidecar.MailBrowserRequest{EntryId: entryId, Field: sidecar.MailBrowserPassword}},
+		"a code":        {sidecar.DaemonMethodMailBrowserFill, &sidecar.MailBrowserRequest{EntryId: entryId, Field: sidecar.MailBrowserCode}},
+		"an address":    {sidecar.DaemonMethodMailBrowserAddress, &sidecar.MailBrowserRequest{}},
+		"a passkey":     {sidecar.DaemonMethodMailBrowserPasskeyGet, &sidecar.MailBrowserRequest{EntryId: entryId, RpId: userSite4RpId, Challenge: []byte("a page's challenge")}},
+		"a new passkey": {sidecar.DaemonMethodMailBrowserPasskeyCreate, &sidecar.MailBrowserRequest{RpId: userSite4RpId, Challenge: []byte("a page's challenge"), UserHandle: []byte("sam"), UserName: "sam", Algorithms: []int64{-7}}},
+	} {
+		ask.request.BrowserId, ask.request.Origin = browserId, origin
+		reply := map[string]any{}
+		self.askBurner(ask.method, ask.request, &reply)
+		refused := reply["refused"]
+		// the sentence that the person reads
+		delete(reply, "refused")
+		delete(reply, "text")
+		if refused != code || len(reply) != 0 {
+			self.t.Errorf("the shop's page asked for %s and got %v with %v, want %s alone", name, refused, reply, code)
+		}
+	}
+}
+
+// The browser asks to be paired and shows a number, and Sam's app shows the same one. Allowing it takes the computer's
+// unlock, so here it stays unanswered and no page gets anything; and Sam turns it down.
+func checkSitePairing(ctx context.Context, t testing.TB, native *userVariantNative, profile *siteExtension, shop *siteShopVault, scope *sidecar.MemberReviewScope) {
+	t.Helper()
+	browsers := func(method string, id string) *sidecar.DaemonMailBrowsersReply {
+		reply := &sidecar.DaemonMailBrowsersReply{}
+		if err := native.callConfirmed(ctx, method, &sidecar.DaemonMailBrowsersParams{MemberReviewScope: *scope, Id: id}, reply); err != nil {
+			t.Fatalf("%s: %v", method, err)
+		}
+		return reply
+	}
+	state := func(browserId string) *sidecar.MailBrowserState {
+		reply := &sidecar.MailBrowserState{}
+		profile.askBurner(sidecar.DaemonMethodMailBrowserState, &sidecar.MailBrowserRequest{BrowserId: browserId}, reply)
+		return reply
+	}
+	if before := state(""); before.State != sidecar.MailBrowserUnpaired || before.Action != sidecar.MailBrowserActionPair || before.Offers {
+		t.Errorf("a browser that nobody paired shows %+v", before)
+	}
+	profile.fillsNothing(shop, "", sidecar.MailBrowserRefusedUnpaired)
+	asked := &sidecar.MailBrowserState{}
+	profile.askBurner(sidecar.DaemonMethodMailBrowserPair, &sidecar.MailBrowserRequest{}, asked)
+	if asked.State != sidecar.MailBrowserWaiting || asked.BrowserId == "" || len(asked.Code) != len("123 456") {
+		t.Fatalf("a browser that asks to be paired shows %+v", asked)
+	}
+	shown := browsers(sidecar.DaemonMethodMailBrowsers, "")
+	if len(shown.Browsers) != 0 || len(shown.Waiting) != 1 || shown.Waiting[0].Id != asked.BrowserId || shown.Waiting[0].Code != asked.Code || shown.Waiting[0].Name == "" {
+		t.Fatalf("the browser shows %s and Sam's app %+v", asked.Code, shown)
+	}
+	allowed := browsers(sidecar.DaemonMethodMailBrowsersAllow, asked.BrowserId)
+	if allowed.Refused != sidecar.PersonUnlockNotInstalled || len(allowed.Browsers) != 0 || len(allowed.Waiting) != 1 {
+		t.Errorf("without an unlock a browser was allowed: %+v", allowed)
+	}
+	if waits := state(asked.BrowserId); waits.State != sidecar.MailBrowserWaiting || waits.Code != asked.Code || waits.Offers {
+		t.Errorf("a browser that Sam did not unlock for shows %+v", waits)
+	}
+	profile.fillsNothing(shop, asked.BrowserId, sidecar.MailBrowserRefusedUnpaired)
+	if refused := browsers(sidecar.DaemonMethodMailBrowsersRefuse, asked.BrowserId); len(refused.Waiting) != 0 || len(refused.Browsers) != 0 {
+		t.Errorf("a browser that Sam turned down still asks: %+v", refused)
+	}
+	if after := state(asked.BrowserId); after.State != sidecar.MailBrowserUnpaired {
+		t.Errorf("a browser that Sam turned down shows %+v", after)
 	}
 }
 
@@ -432,7 +616,7 @@ func runUserSite4(t testing.TB, run *userVariantRun, closing *caseClose, stock s
 	shop := saveSiteShop(ctx, t, laptop, burner.EntryId.String())
 	userRecoveryWait(ctx, t, "the shop's new entry on the phone", func() (bool, error) {
 		entry, err := siteVaultEntry(ctx, phone, shop.entryId)
-		if err != nil || entry == nil || entry.Address != burner.Address || entry.Password != shop.password || !entry.HasTotp || !entry.HasPasskey || entry.Urls == nil {
+		if err != nil || entry == nil || entry.Address != burner.Address || entry.Password != shop.password || !entry.HasTotp || entry.Urls == nil {
 			return false, err
 		}
 		closing.Screens().Showed(userVariantPhone, "the shop's entry", strings.Join([]string{entry.Address, entry.Password, entry.Urls.Get(0)}, "\n"))
@@ -440,22 +624,27 @@ func runUserSite4(t testing.TB, run *userVariantRun, closing *caseClose, stock s
 	})
 	undisturb()
 	closing.Screens().Says(userVariantPhone, "the shop's entry", burner.Address, shop.password, userSite4Shop)
-	if entry, err := siteVaultEntry(ctx, desktop, shop.entryId); err != nil || entry == nil || entry.Password != shop.password {
-		t.Fatalf("the desktop app reads no login of the shop's from the daemon: %v", err)
+	shop.usePasskey(t, phone)
+	userRecoveryWait(ctx, t, "the shop's passkey in the desktop app", func() (bool, error) {
+		entry, err := siteVaultEntry(ctx, desktop, shop.entryId)
+		if err != nil || entry == nil || !entry.HasPasskey {
+			return false, err
+		}
+		if !entry.HasPassword || !entry.HasTotp || entry.PasskeyRpId != userSite4RpId || entry.Password != "" {
+			t.Fatalf("the desktop app shows the shop's login with a password: %t, a code: %t, a passkey of %q, the password itself: %t",
+				entry.HasPassword, entry.HasTotp, entry.PasskeyRpId, entry.Password != "")
+		}
+		return true, nil
+	})
+	scope := &sidecar.MemberReviewScope{
+		Network: laptop.Binding.NetworkId.String(), SidecarId: laptop.Binding.SidecarId, Generation: laptop.Binding.Generation, MemberId: world.Network.MemberId(),
 	}
-	codes := struct {
-		Codes []struct {
-			Code    string `json:"code"`
-			EntryId string `json:"entry_id"`
-		} `json:"codes"`
-	}{}
-	if err := laptop.callConfirmed(ctx, "mail.codes", map[string]any{}, &codes); err != nil || len(codes.Codes) == 0 || codes.Codes[0].EntryId != shop.entryId || len(codes.Codes[0].Code) != 6 {
-		t.Fatalf("the daemon gives the shop's code as %+v: %v", codes.Codes, err)
-	}
-	shop.checkPasskey(ctx, t, laptop)
+	shop.checkUnlocks(ctx, t, laptop, scope)
+	checkSitePairing(ctx, t, laptop, first, shop, scope)
 
 	// The extension's host relays none of it, whoever asks and however.
 	for _, method := range []string{"mail.vault.ls", "mail.vault.get", "mail.vault.put", "mail.codes", "mail.vault.passkey.create", "mail.vault.passkey.assert",
+		sidecar.DaemonMethodMailSecretReveal, sidecar.DaemonMethodMailBrowsers, sidecar.DaemonMethodMailBrowsersAllow,
 		"burner.create", "approvals.decide", "login", "logout", "unlock"} {
 		params := map[string]any{"entry_id": shop.entryId}
 		if reply := first.ask(method, params); reply.Error == nil || reply.Error.Code != userSite4NotRelayed || len(reply.Result) != 0 {
@@ -543,14 +732,23 @@ func runUserSite4(t testing.TB, run *userVariantRun, closing *caseClose, stock s
 	}
 	for method, params := range map[string]map[string]any{
 		"mail.vault.get": {"entry_id": shop.entryId},
-		"mail.vault.passkey.assert": {"entry_id": shop.entryId, "rp_id": userSite4RpId, "challenge": []byte("a challenge after the loss"),
-			"origin": "https://" + userSite4RpId, "user_verified": true},
+		sidecar.DaemonMethodMailSecretReveal: {"network": scope.Network, "sidecar_id": scope.SidecarId, "generation": scope.Generation, "member_id": scope.MemberId,
+			"entry_id": shop.entryId, "field": sidecar.MailSecretPassword},
+		sidecar.DaemonMethodMailPasskeyAssert: {"network": scope.Network, "sidecar_id": scope.SidecarId, "generation": scope.Generation, "member_id": scope.MemberId,
+			"entry_id": shop.entryId, "rp_id": userSite4RpId, "challenge": []byte("a challenge after the loss"), "origin": "https://" + userSite4RpId},
 	} {
-		if err := laptop.callConfirmed(ctx, method, params, nil); err == nil {
-			t.Errorf("a revoked laptop still answers %s", method)
+		reply := json.RawMessage{}
+		if err := laptop.callConfirmed(ctx, method, params, &reply); err == nil {
+			t.Errorf("a revoked laptop still answers %s with %s", method, reply)
 		}
 		if reply := second.ask(method, params); reply.Error == nil || len(reply.Result) != 0 {
 			t.Errorf("the extension on a revoked laptop got %s", reply.Result)
+		}
+	}
+	if state := second.ask(sidecar.DaemonMethodMailBrowserState, nil); state.Error == nil {
+		shows := &sidecar.MailBrowserState{}
+		if err := json.Unmarshal(state.Result, shows); err != nil || shows.State != sidecar.MailBrowserUnpaired || shows.Offers {
+			t.Errorf("the extension on a revoked laptop shows %s", state.Result)
 		}
 	}
 	if err := second.close(); err != nil {
@@ -735,8 +933,9 @@ func checkSiteHostInstall(ctx context.Context, t testing.TB, native *userVariant
 	}
 }
 
-// What SITE-4 asks of the extension itself: a page's login, code and passkey filled, and a burner made on its form.
+// What SITE-4 asks of the extension itself: a page's login, code and passkey filled, and a burner made on its form. ur's half
+// stands (sidecar/mail_browser.go, whose own tests fill with a scripted unlock).
 func TestE2eUserSite4Fill(t *testing.T) {
-	t.Skip("not run: URnetwork's extension has no fill. extension/src opens no native port and has no vault, code, passkey or burner code, " +
-		"and ur native-host relays no vault method to it (sidecar/cli/cmd_native_host.go's nativeHostRelayedMethods; DESIGN.md 18.8, D-SDK-30)")
+	t.Skip("not run: a pairing and each fill take the computer's unlock (owner decisions 1102, 1593; DESIGN.md 18.8), which on Linux polkit and " +
+		"ur's installed helper ask with the account's password. This worker has none of the three, and the extension checkout beside it opens no native port")
 }
