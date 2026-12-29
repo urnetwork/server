@@ -267,8 +267,14 @@ func TestColdStartTrialLeavesDevicesOut(t *testing.T) {
 		t.Error("a new proxy's device drew nothing")
 	}
 
-	now = now.Add(10 * time.Minute)
-	if _, device := trial.open(coldStartTestConfig(), networkId); device == nil || device.payers != "largest" {
+	// The next window. A proxy made just now is ten minutes old there, the age
+	// where a new one's open becomes a reopen, so the old proxy opens, and its
+	// kind takes part again.
+	now = now.Add(trial.settings.PayersWindow)
+	trial.settings.Opens = []string{proxyOpenReopen}
+	if _, device := trial.open(reopened, networkId); device == nil {
+		t.Error("a device that opens again drew nothing in the next window")
+	} else if device.payers != "largest" {
 		t.Error("devices that drew nothing made another customer the largest")
 	}
 }
