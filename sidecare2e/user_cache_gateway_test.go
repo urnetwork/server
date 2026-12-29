@@ -548,10 +548,11 @@ func installCache11Gateway(t testing.TB, ctx context.Context, world *cacheStackW
 		func() { requireUserDirectCalls(t, world.directComputeWorld, 0) }); err != nil {
 		t.Fatalf("acknowledge the provider's disclosure: %q, %v", output, err)
 	}
-	// the install also asks for the web search's disclosure, which these sessions have no use for: Dana says not now
+	// the install also asks for the disclosure of each of the policy's two search engines (owner decision 1557), which these
+	// sessions have no use for: Dana says not now to both
+	later := userGateAnswer{prompt: fmt.Sprintf("type %q", sidecar.HarnessDisclosureAcknowledgment), answer: "not now"}
 	shown := (&userGateDesk{t: t, ctx: ctx, cli: cli}).converse([]userGateAnswer{
-		{prompt: fmt.Sprintf("type %q", sidecar.HarnessDisclosureAcknowledgment), answer: "not now"},
-		{prompt: "write these changes", answer: "y"},
+		later, later, {prompt: "write these changes", answer: "y"},
 	}, "install", "claude", "--gateway")
 	if !strings.Contains(shown, "run ur claude") {
 		t.Fatalf("the install named no way to start Claude Code: %s", shown)

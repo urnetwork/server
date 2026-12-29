@@ -6,9 +6,11 @@
 package sidecare2e
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
@@ -67,30 +70,55 @@ func runUserStart4Agree(t *testing.T, run *userVariantRun, closing *caseClose, l
 				})
 			}
 		}
-		since := time.Now()
-		laptop := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId)
-		defer func() { laptop.close(t) }()
-		userFindAdmitPhone(ctx, t, desktop, laptop.app)
-		laptopId, laptopClientId := laptop.app.Core().Identity().SidecarId, laptop.app.Core().Identity().ClientId
-		agree(laptop, "as the laptop is added", since)
-		// Dana's vault, which the first of her devices to stand makes, is the last entry that adding the laptop leaves
-		awaitWorldMemberVault(ctx, t, desktop.Follower(), network.MemberId())
-		// A device counts another as a witness at the pin it holds itself (DESIGN.md 6.4), so an app that closes before it
-		// read the newest entry is no witness as it opens again until it caught up. None of the starts below is one.
-		level := func(laptop *userSdkPhone, when string) {
+		// A device counts another as a witness at the pin it holds itself (DESIGN.md 6.4), and compares again an hour later:
+		// one that is behind, or that writes an entry meanwhile, is none until then. Dana's devices write of themselves, the
+		// first to stand her vault, and each app that it is an admin of it (11.12). None of the starts below is within that.
+		vaultId := awaitWorldMemberVault(ctx, t, desktop.Follower(), network.MemberId())
+		settled := func(when string, devices ...*userSdkPhone) {
 			t.Helper()
-			userRevokeWait(ctx, t, "Dana's devices to hold the same log "+when, func() (bool, error) {
-				newest := desktop.Follower().Status().Pin
-				for _, device := range []*userSdkPhone{phone, laptop} {
-					if pin := device.app.Core().ConfigFollower().Status().Pin; newest == nil || !proto.Equal(newest, pin) {
+			userRevokeWait(ctx, t, "Dana's devices to hold the same log, with nothing left to write "+when, func() (bool, error) {
+				newest, admins := desktop.Follower().Status().Pin, desktop.Follower().Client().State().Repo(vaultId).GetAdmins()
+				for _, device := range devices {
+					core := device.app.Core()
+					if pin := core.ConfigFollower().Status().Pin; newest == nil || !proto.Equal(newest, pin) {
 						return false, fmt.Errorf("the desktop holds %v and an app %v", newest, pin)
+					}
+					if !slices.ContainsFunc(admins, func(admin *protocol.AclRepoAdminRow) bool {
+						return bytes.Equal(admin.GetSidecarId(), core.Identity().SidecarId.Bytes())
+					}) {
+						return false, fmt.Errorf("the vault's admins are %v, without %s", admins, core.Identity().SidecarId)
 					}
 				}
 				return true, nil
 			})
 		}
+		settled("before the laptop is added", phone)
+
+		since := time.Now()
+		laptop := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId)
+		defer func() { laptop.close(t) }()
+		laptopId, laptopClientId := laptop.app.Core().Identity().SidecarId, laptop.app.Core().Identity().ClientId
+		// the phone hears of the laptop first, and the laptop writes nothing before they compared
+		hold := func(method string, path string) *sidecart3.T3ApiFaultRun {
+			t.Helper()
+			held, err := world.T3().Api().AddFault(sidecart3.T3ApiFault{Method: method, PathPrefix: path, Status: http.StatusServiceUnavailable, Match: userAskedBy(laptopClientId)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return held
+		}
+		reads, writes := hold(http.MethodGet, "/network/config/projection"), hold(http.MethodPost, "/network/config/delta")
+		admittedAt := desktop.Follower().Status().Pin.GetVersion() + 1
+		go func() {
+			// ends with ctx too, and the laptop then stands no sooner
+			_, _ = phone.app.Core().ConfigFollower().Client().WaitFor(ctx, admittedAt)
+			reads.Stop()
+		}()
+		userFindAdmitPhone(ctx, t, desktop, laptop.app)
+		agree(laptop, "as the laptop is added", since)
+		writes.Stop()
 		for start := range laptopStartCount {
-			level(laptop, fmt.Sprintf("before the laptop's app closes (%d)", start+1))
+			settled(fmt.Sprintf("before the laptop's app closes (%d)", start+1), phone, laptop)
 			if err := laptop.app.CloseAndWait(ctx); err != nil {
 				t.Fatalf("close the laptop's app: %v", err)
 			}

@@ -502,7 +502,10 @@ func awaitUserModelTurn(ctx context.Context, t testing.TB, events <-chan string,
 				ToolName string                   `json:"toolName"`
 				IsError  bool                     `json:"isError"`
 				Aborted  bool                     `json:"aborted"`
-				Message  struct {
+				// of agent_settled: why the turn ended
+				StopReason   string `json:"stopReason"`
+				ErrorMessage string `json:"errorMessage"`
+				Message      struct {
 					ErrorMessage string `json:"errorMessage"`
 				} `json:"message"`
 			}
@@ -524,8 +527,8 @@ func awaitUserModelTurn(ctx context.Context, t testing.TB, events <-chan string,
 				}
 			case sidecar.HarnessEventAgentSettled:
 				if event.Aborted || !answer || read != tool {
-					t.Fatalf("the local turn settled without its answer or tool result: answer=%t read=%t aborted=%t, its error %q",
-						answer, read, event.Aborted, said)
+					t.Fatalf("the local turn settled without its answer or tool result: answer=%t read=%t aborted=%t, its error %q; it stopped at %s, %q",
+						answer, read, event.Aborted, said, event.StopReason, event.ErrorMessage)
 				}
 				return
 			}

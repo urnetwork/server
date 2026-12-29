@@ -1316,6 +1316,8 @@ func TestE2eUserTier19Team(t *testing.T) {
 		// longer than the 31 days, by the worker's clock too
 		settings.GrantPeriod = 60 * 24 * time.Hour
 		settings.SidecarLimits["config_bases_per_min"] = 6000
+		// as the world's other plans, so that the credit pays for every byte
+		settings.SidecarLimits["storage"] = 0
 		team, err := world.AddTeamNetwork(ctx, settings)
 		if err != nil {
 			t.Fatal(err)

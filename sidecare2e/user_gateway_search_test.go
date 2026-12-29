@@ -37,8 +37,6 @@ import (
 	"github.com/urnetwork/server/sidecarhost"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
-	"github.com/urnetwork/sidecar/handler"
-	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/searchsigner"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -94,6 +92,7 @@ func startUserGateSearch(t testing.TB, ctx context.Context, world *directCompute
 	}
 	payer := sidecar.WebSearchAddressOfKey(payerKey.PubKey())
 	search.base.Fund(computetest.FakeEvmAddress(payer), big.NewInt(userGateSearchFloat))
+	world.openSearchEngine(ctx, search.db)
 	line, err := sidecar.WebSearchPolicyLineJson(&sidecar.WebSearchPolicyLine{
 		Network: search.base.Network(), ChainId: search.base.ChainId(),
 		Asset: sidecar.WebSearchAddress(search.base.Usdc()), AssetName: computetest.FakeBaseUsdcName, AssetVersion: computetest.FakeBaseUsdcVersion,
@@ -125,9 +124,7 @@ func startUserGateSearch(t testing.TB, ctx context.Context, world *directCompute
 		}
 		deps.SearchRecoveryHeld = func(context.Context) bool { return false }
 	}
-	world.closes = append(world.closes, handler.InstallComputeTermsPublicationForTest(world.computeLedgerWorld.settings, computemodel.ComputeTermsClauseText{
-		Clause: computemodel.ComputeTermsClauseWebSearch, Version: 1, Text: userGateSearchTerms,
-	}))
+	world.closes = append(world.closes, installWorldSearchTerms(world.computeLedgerWorld.settings, userGateSearchTerms))
 	return search
 }
 
