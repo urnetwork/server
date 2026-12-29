@@ -454,11 +454,16 @@ func TestE2eUserHome8TeamOnCredits(t *testing.T) {
 		teamSettings := DefaultWorldTeamSettings()
 		teamSettings.Name, teamSettings.OwnerDeviceCount = "acme", 1
 		teamSettings.SidecarLimits["config_bases_per_min"] = 6000
+		// the Team's own plan stores nothing either, so the credit pays for every byte (newUserTierStorageWorld), from the
+		// first one on
+		teamSettings.SidecarLimits["storage"] = 0
 		team, err := world.AddTeamNetwork(ctx, teamSettings)
 		if err != nil {
 			t.Fatal(err)
 		}
 		networkId := team.NetworkId
+		const bought = 20 * computeLedgerCredit
+		world.credit(ctx, networkId, computemodel.ComputeLotKindPurchase, bought)
 		ben := addUserPay6Member(ctx, t, team, "ben", bridge.MemberRole_MEMBER_ROLE_MEMBER, 1)
 		if err := team.AwaitServerRole(ctx, ben, model.NetworkMemberRoleMember); err != nil {
 			t.Fatal(err)
@@ -485,8 +490,6 @@ func TestE2eUserHome8TeamOnCredits(t *testing.T) {
 		noteText := closing.currentCapture().CanaryText("library note")
 		requireUserHomeDowngradeWrite(ctx, t, userHomeDowngradeRepo(t, ana.laptop, repoId), "note.txt", noteText)
 		world.scale(world.count(ctx, networkId), 41)
-		const bought = 20 * computeLedgerCredit
-		world.credit(ctx, networkId, computemodel.ComputeLotKindPurchase, bought)
 		journey := newUserHome8Journey(ctx, t, world.World, closing)
 		defer journey.jobs.close()
 		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
