@@ -155,7 +155,9 @@ window.tierPage = (() => {
       };
       for (const [u, v] of [[0.5, 0.5], [0.25, 0.3], [0.75, 0.3], [0.25, 0.7], [0.75, 0.7]]) {
         const el = document.elementFromPoint(...place(u, v));
-        state.face.push(el?.closest("[data-layer]")?.dataset.layer ?? "");
+        // Between two cards of a screen the scene that holds the layer takes the pointer, and nothing covers the plate.
+        const holds = el?.contains(one(`[data-layer="${key}"]`));
+        state.face.push(el?.closest("[data-layer]")?.dataset.layer ?? (holds ? key : ""));
       }
     }
     return state;

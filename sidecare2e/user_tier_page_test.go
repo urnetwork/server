@@ -220,7 +220,9 @@ func (self *tierSite) open(width int, height int, reducedMotion bool) *tierPage 
 	}
 	page.call("Emulation.setEmulatedMedia", map[string]any{"features": []map[string]string{{"name": "prefers-reduced-motion", "value": motion}}}, nil)
 	page.call("Page.enable", nil, nil)
-	page.call("Page.addScriptToEvaluateOnNewDocument", map[string]string{"source": `window.tierPageErrors = [];
+	// A browser in a namespace with loopback alone calls itself offline, and the page then asks for no price.
+	page.call("Page.addScriptToEvaluateOnNewDocument", map[string]string{"source": `Object.defineProperty(Navigator.prototype, "onLine", { get: () => true });
+		window.tierPageErrors = [];
 		addEventListener("error", (event) => tierPageErrors.push(String(event.message)));
 		addEventListener("unhandledrejection", (event) => tierPageErrors.push(String(event.reason)));`}, nil)
 	var nav struct{ ErrorText string }
