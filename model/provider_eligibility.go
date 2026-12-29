@@ -171,9 +171,14 @@ func providerReliabilityUncheckedSql(clientScoped bool) string {
 // (providerReliabilityUncheckedSql), of each batch of client ids, or of the
 // fleet when batches is nil. required is false, and none is held, while no
 // client has a witness score (providerReliabilityWitnessRequiredSql).
-func getProviderReliabilityUnchecked(ctx context.Context, conn server.PgConn, batches [][]server.Id) (required bool, unchecked map[server.Id]bool) {
+func getProviderReliabilityUnchecked(ctx context.Context, conn server.PgCanQuery, batches [][]server.Id) (required bool, unchecked map[server.Id]bool) {
 	unchecked = map[server.Id]bool{}
-	server.Raise(conn.QueryRow(ctx, `SELECT `+providerReliabilityWitnessRequiredSql()).Scan(&required))
+	result, err := conn.Query(ctx, `SELECT `+providerReliabilityWitnessRequiredSql())
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&required))
+		}
+	})
 	if !required {
 		return
 	}

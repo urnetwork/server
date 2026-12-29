@@ -67,11 +67,16 @@ func providerCountryReserveSql(clientIdExpression string, serving bool) string {
 // when clientIds is nil. The filter reads it with its other evidence
 // (providerCountFilter.countryReserve).
 func getProviderCountryReserveClientIds(ctx context.Context, clientIds []server.Id, now time.Time) map[server.Id]bool {
+	return getProviderCountryReserveClientIdsIn(ctx, providerEvidenceOwnDb, clientIds, now)
+}
+
+// The same read on db.
+func getProviderCountryReserveClientIdsIn(ctx context.Context, db providerEvidenceDb, clientIds []server.Id, now time.Time) map[server.Id]bool {
 	reserveClientIds := map[server.Id]bool{}
 	if clientIds != nil && len(clientIds) == 0 {
 		return reserveClientIds
 	}
-	server.Db(ctx, func(conn server.PgConn) {
+	db(ctx, func(conn server.PgCanQuery) {
 		read := func(query string, args ...any) {
 			rows, err := conn.Query(ctx, query, args...)
 			server.WithPgResult(rows, err, func() {

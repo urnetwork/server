@@ -498,6 +498,19 @@ type ProviderStatusesResult struct {
 	Provided *ProviderStatusNetworkProvided `json:"provided,omitempty"`
 }
 
+// Runs reads of provider evidence on a connection: each on one of its own
+// (providerEvidenceOwnDb), or every read of a count's batch in the batch's
+// transaction (provider_status_counts.go). read may run again after a lost
+// connection, so it only fills what its caller holds.
+type providerEvidenceDb func(ctx context.Context, read func(conn server.PgCanQuery))
+
+// Takes a connection from the pool for each read.
+func providerEvidenceOwnDb(ctx context.Context, read func(conn server.PgCanQuery)) {
+	server.Db(ctx, func(conn server.PgConn) {
+		read(conn)
+	})
+}
+
 // The common SQL of providerCountFilterCommonSql scoped to the client ids in
 // $1. One builder writes both, so a scoped map holds exactly the fleet map's
 // entries for those providers.
@@ -508,9 +521,14 @@ func providerCountFilterClientSql() string {
 // newProviderCountFilter for only clientIds: every map holds what the fleet
 // filter holds for those providers and nothing for any other.
 func newProviderCountFilterForClients(ctx context.Context, clientIds []server.Id) providerCountFilter {
-	f := newProviderCommonFilterForClients(ctx, clientIds)
+	return newProviderCountFilterForClientsIn(ctx, providerEvidenceOwnDb, clientIds)
+}
+
+// The same filter read on db.
+func newProviderCountFilterForClientsIn(ctx context.Context, db providerEvidenceDb, clientIds []server.Id) providerCountFilter {
+	f := newProviderCommonFilterForClientsIn(ctx, db, clientIds)
 	if len(clientIds) != 0 {
-		f.healthCounts, f.healthWindowEnd = getProviderEgressHealthCountsSnapshot(ctx, clientIds)
+		f.healthCounts, f.healthWindowEnd = getProviderEgressHealthCountsSnapshotIn(ctx, db, clientIds)
 	}
 	return f
 }
@@ -520,6 +538,11 @@ func newProviderCountFilterForClients(ctx context.Context, clientIds []server.Id
 // existing fleet-wide SourceMap health census; other consumers load only
 // their own clients' accepted health window.
 func newProviderCommonFilterForClients(ctx context.Context, clientIds []server.Id) providerCountFilter {
+	return newProviderCommonFilterForClientsIn(ctx, providerEvidenceOwnDb, clientIds)
+}
+
+// The same filter read on db.
+func newProviderCommonFilterForClientsIn(ctx context.Context, db providerEvidenceDb, clientIds []server.Id) providerCountFilter {
 	// In the underlying evidence readers nil means the entire fleet. An empty
 	// consumer cohort must not accidentally request that unbounded history.
 	if len(clientIds) == 0 {
@@ -549,13 +572,13 @@ func newProviderCommonFilterForClients(ctx context.Context, clientIds []server.I
 		arinRisk:                map[server.Id]bool{},
 		arinNonQuality:          map[server.Id]bool{},
 		reliabilityFailed:       map[server.Id]bool{},
-		tlsAuthenticationFailed: getProviderEgressTlsAuthenticationFailedClientIds(ctx, clientIds),
-		zeroCarry:               getProviderZeroCarryClientIds(ctx, clientIds, now),
-		countryReserve:          getProviderCountryReserveClientIds(ctx, clientIds, now),
-		countryCodes:            getProviderEgressCountryCodes(ctx, clientIds),
-		modernEvidence:          getProviderModernEvidenceRecords(ctx, clientIds),
+		tlsAuthenticationFailed: getProviderEgressTlsAuthenticationFailedClientIdsIn(ctx, db, clientIds),
+		zeroCarry:               getProviderZeroCarryClientIdsIn(ctx, db, clientIds, now),
+		countryReserve:          getProviderCountryReserveClientIdsIn(ctx, db, clientIds, now),
+		countryCodes:            getProviderEgressCountryCodesIn(ctx, db, clientIds),
+		modernEvidence:          getProviderModernEvidenceRecordsIn(ctx, db, clientIds),
 	}
-	server.Db(ctx, func(conn server.PgConn) {
+	db(ctx, func(conn server.PgCanQuery) {
 		// Bound planner input even for a large export cohort. Each batch can
 		// return at most two rows per client, rather than fleet history.
 		const batchSize = 1024
@@ -638,8 +661,13 @@ func providerStatusNeutralLookbacks() map[int]providerStatusLookback {
 
 // Loads each of clientIds that belongs to networkId, in clientIds order.
 func loadProviderStatusFacts(ctx context.Context, networkId server.Id, clientIds []server.Id) []*providerStatusFacts {
+	return loadProviderStatusFactsIn(ctx, providerEvidenceOwnDb, networkId, clientIds)
+}
+
+// The same read on db.
+func loadProviderStatusFactsIn(ctx context.Context, db providerEvidenceDb, networkId server.Id, clientIds []server.Id) []*providerStatusFacts {
 	clientFacts := map[server.Id]*providerStatusFacts{}
-	server.Db(ctx, func(conn server.PgConn) {
+	db(ctx, func(conn server.PgCanQuery) {
 		result, err := conn.Query(
 			ctx,
 			`
@@ -784,6 +812,27 @@ type providerStatusEvaluation struct {
 	capability providerCapabilityClassification
 }
 
+// The cause the facts decide without any evidence, the first rules of a
+// status. ok is false when the evidence decides. Every status and every count
+// apply the rules here, so a count reads no evidence for these providers and
+// still tells the reason their own status gives.
+func (self *providerStatusFacts) decidedCause() (cause string, ok bool) {
+	switch {
+	case !self.providePublic && !self.provideNetwork:
+		return providerStatusCauseNotProviding, true
+	case (!self.hasRollup || !self.connected) && self.clientLimited:
+		return providerStatusCauseClientLimit, true
+	case !self.hasRollup || !self.connected:
+		return providerStatusCauseNotConnected, true
+	case !self.valid:
+		return providerStatusCauseLocationInvalid, true
+	case !self.providePublic:
+		return providerStatusCauseNetworkOnly, true
+	default:
+		return "", false
+	}
+}
+
 // Decides one provider with the rules and ranking of UpdateClientScores.
 func evaluateProviderStatus(
 	facts *providerStatusFacts,
@@ -851,17 +900,10 @@ func evaluateProviderStatus(
 		),
 	}
 
+	factsCause, decidedByFacts := facts.decidedCause()
 	switch {
-	case !facts.providePublic && !facts.provideNetwork:
-		evaluation.cause = providerStatusCauseNotProviding
-	case (!facts.hasRollup || !facts.connected) && facts.clientLimited:
-		evaluation.cause = providerStatusCauseClientLimit
-	case !facts.hasRollup || !facts.connected:
-		evaluation.cause = providerStatusCauseNotConnected
-	case !facts.valid:
-		evaluation.cause = providerStatusCauseLocationInvalid
-	case !facts.providePublic:
-		evaluation.cause = providerStatusCauseNetworkOnly
+	case decidedByFacts:
+		evaluation.cause = factsCause
 	case decision.reason == ProviderExcludedReliability || !evaluation.passesReliability:
 		shortWeight, observed := weights[providerStatusShortLookbackIndex]
 		if !facts.hasReliabilityHistory || !observed || minIndependentReliabilityWeights[providerStatusShortLookbackIndex] <= shortWeight {
@@ -1173,12 +1215,7 @@ func GetProviderStatuses(ctx context.Context, networkId server.Id, clientIds []s
 	for _, facts := range allFacts {
 		factClientIds = append(factClientIds, facts.clientId)
 	}
-	intentStates := getProviderIntentStates(ctx, networkId, factClientIds)
-	intentSettings := DefaultProviderIntentSettings()
-	intentTime := server.NowUtc()
-	for _, facts := range allFacts {
-		facts.setIntentState(intentStates[facts.clientId], intentTime, intentSettings)
-	}
+	addProviderIntentStates(ctx, networkId, allFacts)
 
 	egressSettings := egressIndexSettings()
 	minimums := providerReliabilityMinimums()

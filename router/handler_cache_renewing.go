@@ -15,8 +15,8 @@ import (
 // How long a renewing key's last published value stays answerable after its
 // own lifetime ends. A miss whose refresh is slower than its wait, or that
 // falls in a fence, answers with it instead of 503 (cacheJsonWithRenewingFill);
-// the provider list's created_time says how old the answer is. Only the
-// provider lists renew their fills, so this is their lifetime alone.
+// the provider list's created_time says how old the answer is, and the provider
+// status counts' evaluate_time. Only those renew their fills.
 //
 // It outlasts a peak's worth of failing fills. On 2026-12-11 from 19 to 22Z,
 // with Main's primary at 62 to 70 busy cores, no fill of the two largest
@@ -111,8 +111,9 @@ type handlerCacheRenewingAttempt struct {
 	valueTtl     time.Duration
 	fillTimeout  time.Duration
 	fillDuration time.Duration
-	// whether this attempt's fill ran to the end of its budget, which fences
-	// the key for renewingHandlerCacheBudgetFenceTtl (fence)
+	// whether this attempt's fill ran to the end of its budget, or to a bound
+	// of its own (NewCacheFillEndedError), which fences the key for
+	// renewingHandlerCacheBudgetFenceTtl (fence)
 	fillBudgetEnded bool
 }
 
@@ -273,6 +274,10 @@ func renewingHandlerCacheFill[R any](
 	if renewalErr != nil {
 		return nil, &handlerCacheUnavailableError{}
 	}
+	var unavailable *handlerCacheUnavailableError
+	if errors.As(fillErr, &unavailable) && unavailable.fillEnded {
+		attempt.fillBudgetEnded = true
+	}
 	return value, fillErr
 }
 
@@ -412,6 +417,22 @@ func runRenewingHandlerCacheAttempt[R any](
 	outcome.value, outcome.err = cacheJson(ctx, attempt, key, ttl, func() (*R, error) {
 		return renewingHandlerCacheFill(ctx, attempt, fillTimeout, fill)
 	})
+}
+
+// What a renewing fill returns when it could not run now, as when every slot
+// for such fills is taken. The key's last good value answers, or 503 without
+// one, and the key may fill again after the short failure fence.
+func NewCacheFillUnavailableError() error {
+	return &handlerCacheUnavailableError{}
+}
+
+// What a renewing fill returns when it gave up at a bound of its own, as at a
+// statement's timeout. It counts as a fill that ran its whole budget: the last
+// good value answers, or 503 without one, and the key is fenced for
+// renewingHandlerCacheBudgetFenceTtl, so polls do not start the same costly
+// work again every few seconds.
+func NewCacheFillEndedError() error {
+	return &handlerCacheUnavailableError{fillEnded: true}
 }
 
 // An attempt that ended without an answer: a fence, a lost lease or a Redis
