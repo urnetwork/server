@@ -443,6 +443,67 @@ func TestMailDirectMxRemovalDropsTheReceiversAddress(t *testing.T) {
 	})
 }
 
+// A receiver removed while abuse suspends the zone, or the mail host alone, is not in the direct MX that the lift serves
+// (§12.9, I-15): mx answers with the other receiver, then with the routers once none is left.
+func TestMailDirectMxRemovalDuringASuspensionOutlastsTheLift(t *testing.T) {
+	for name, host := range map[string]string{"the zone": "", "the mail host": "mx"} {
+		t.Run(name, func(t *testing.T) {
+			server.DefaultTestEnv().Run(t, func(t testing.TB) {
+				ctx := context.Background()
+				world := newTestMailDirectMxWorld(t, ctx)
+				defer Testing_SetDnsUserRoot(world.root)()
+				routers := testDirectMxRows(t, ctx, world.testDnsRecordsWorld)
+				if _, err := NameMailDirectMx(ctx, world.networkId, []*MailDirectMxReceiver{
+					{ReceiverSidecarId: world.first, Address: testDirectMxFirst}, {ReceiverSidecarId: world.second, Address: testDirectMxSecond},
+				}); err != nil {
+					t.Fatal(err)
+				}
+				store := NewMxDirectMxStore(world.root, &testMailDirectMxApiGate{root: world.root})
+				for _, receiverId := range []server.Id{world.first, world.second} {
+					if err := store.RecordDirectMxProbe(ctx, world.listed(t, ctx, receiverId), true); err != nil {
+						t.Fatal(err)
+					}
+				}
+				removeWhileSuspended := func(receiverId server.Id) map[uint16]string {
+					t.Helper()
+					var err error
+					if host == "" {
+						err = SuspendZone(ctx, world.networkId, "case", nil)
+					} else {
+						err = SuspendHost(ctx, world.networkId, host)
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					removal := &Removal{Subjects: []*RemovalSubject{{NetworkId: world.networkId, Kind: sidecar.RevocationKindSidecar, SubjectId: receiverId}}}
+					if err := dnsCatchRefusal(func() {
+						server.Tx(ctx, func(tx server.PgTx) {
+							if err := applyMailDirectMxRemovalEffectInTx(ctx, tx, removal); err != nil {
+								panic(dnsWriteRefusal{err: err})
+							}
+						}, server.TxReadCommitted)
+					}); err != nil {
+						t.Fatal(err)
+					}
+					if rows := testDirectMxRows(t, ctx, world.testDnsRecordsWorld); rows[1] != "" {
+						t.Errorf("the removal served mx of what is suspended: %v", rows)
+					}
+					if err := Restore(ctx, world.networkId, host); err != nil {
+						t.Fatal(err)
+					}
+					return testDirectMxRows(t, ctx, world.testDnsRecordsWorld)
+				}
+				if rows := removeWhileSuspended(world.first); strings.Contains(rows[1], testDirectMxFirst.String()) || !strings.Contains(rows[1], testDirectMxSecond.String()) {
+					t.Errorf("mx after the lift, the first receiver removed: %v", rows)
+				}
+				if rows := removeWhileSuspended(world.second); !maps.Equal(rows, routers) {
+					t.Errorf("mx after the lift, both receivers removed: %v, routers %v", rows, routers)
+				}
+			})
+		})
+	}
+}
+
 // Only a Team's Owner or Admin names a direct MX: a member, a pending admin and a client token are refused.
 func TestMailDirectMxCallerIsAnAdmin(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
