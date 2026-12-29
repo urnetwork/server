@@ -234,6 +234,7 @@ func TestE2eUserMail4Agent(t *testing.T) {
 			t.Fatalf("Dana's own copy of %q reads %+v, %v", second.Subject, own, err)
 		}
 		closing.Screens().Showed("Dana's laptop", "what her agent sent", own.Read.Text)
+		closing.Screens().Says("Dana's laptop", "what her agent sent", second.Text)
 
 		// Dana takes it back at her desk, and the agent asks again.
 		forget := []string{"mail", "recipients", "rm", alias.Address, recipient}
