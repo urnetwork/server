@@ -486,7 +486,16 @@ func TestE2eUserInst6(t *testing.T) {
 		if err := os.Chmod(locked, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		laptop.Install(ctx, t, inst1Codex)
+		// what the stopped install left is put back first, with Dana's yes, but for the file that codex wrote to since
+		terminal = laptop.Terminal(ctx, t, "install", inst1Codex)
+		if left := terminal.Shown("Put this back, then go on with the install? [y/N] "); !strings.Contains(left, "ur's install in Codex stopped before its end.\n") ||
+			!strings.Contains(left, "  remove      ~/.codex/hooks.json (ur made it)\n") || !strings.Contains(left, "  leave       ~/.codex/config.toml (changed since)\n") {
+			t.Fatalf("the stopped install is not named before the next: %s", left)
+		}
+		terminal.Answer("y")
+		terminal.Await("[y/N] ")
+		terminal.Answer("y")
+		terminal.Exit(0)
 		laptop.CheckSealed(t, inst1Claude, inst1Codex)
 		laptop.CheckConfig(ctx, t, inst1Codex, false)
 		session(inst1Codex, inst1Codex, false)

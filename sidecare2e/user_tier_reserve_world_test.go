@@ -87,6 +87,7 @@ type tierReserveWorld struct {
 	qualification *tierQualification
 	seed          uint64
 	jobs          *tierReserveEvsJobs
+	usage         *sidecart3.EvsUsageRecorder
 	// writes made, which seed each one's content
 	writeCount uint64
 	// the count the hourly charge reads, the hours run so far, and the one whose count a chaos run loses
@@ -106,7 +107,9 @@ func newTierReserveWorld(t testing.TB, args *tierReserveArgs) *tierReserveWorld 
 		tierReserveDeleted: "the case ends every store's copy of it, so no device opens it again",
 		tierReserveRefused: "no store took it, so no device but its writer's has it",
 	})
+	usage := sidecart3.NewEvsUsageRecorder(nil)
 	shared, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+		settings.EvsUsage = usage
 		args.closing.join(settings)
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, args.yaml...)
 		settings.EvsUsageWindow = tierReserveUsageWindow
@@ -114,7 +117,7 @@ func newTierReserveWorld(t testing.TB, args *tierReserveArgs) *tierReserveWorld 
 	})
 	world := &tierReserveWorld{
 		computeLedgerWorld: attachComputeLedgerWorld(t, shared), space: space, closing: args.closing, qualification: args.qualification,
-		seed: seed, outageHour: seed % args.hours,
+		seed: seed, outageHour: seed % args.hours, usage: usage,
 	}
 	world.storedCount = computetest.RecordStoredCount(userTierStorageSampler{}, world.clock)
 	if args.gbByteCount != 0 {

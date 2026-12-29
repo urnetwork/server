@@ -46,6 +46,8 @@ func TestE2eUserHome7ReserveFails(t *testing.T) {
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
 		tier := attachFeatTierLedger(t, world, usage)
+		// see attachFeatPlans
+		userVariantCleanup(t, tierInstallPlanPrices())
 		// a plan includes far more than the case stores, and with nothing included his credit pays for every byte
 		userVariantCleanup(t, model.Testing_SetNetworkStorageIncluded(0, 0))
 		world.SignUp(ctx, t)
@@ -190,10 +192,11 @@ func TestE2eUserHome7ReserveFails(t *testing.T) {
 	})
 }
 
-// HOME-7's "or creates a Team". Sam's NAS holds the store of his Community network, with a file of his phone's. He makes
-// the network a Team in the app, which moves nothing by itself: his phone goes on with the NAS, whose terminal alone can
-// move the store. He moves it there, and the Team's hosted storage goes on with the NAS's own log: his phone and laptop
-// open the file there, the NAS off.
+// HOME-7's "or creates a Team". Sam's NAS holds the store of his Community network, with a file of his phone's. A Team's
+// settings are kept at our servers, so while the NAS holds his no Team is made, and the app says why. He runs `ur storage
+// migrate` at the NAS, which alone can move the store: his settings go over, and his files stay with everything as before
+// until he has paid. He makes the Team in the app then, and the files follow. The Team's hosted storage goes on with the
+// NAS's own log: his phone and laptop open the file there, the NAS off.
 func TestE2eUserHome7TeamMovesUp(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-7", userHome7StoreToHosted)
 	closing := newCaseClose(t, "HOME-7", nil)
@@ -201,8 +204,9 @@ func TestE2eUserHome7TeamMovesUp(t *testing.T) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.TerminalTimeout = featMoveWholeTimeout
-		settings.Configure = append(settings.Configure, closing.join, opensFeatMoveUp)
+		settings.Configure = append(settings.Configure, closing.join, opensFeatMoveUp, configureFeatPlans)
 		world := newUserVariantBase(t, settings)
+		attachFeatPlans(t, world)
 		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
 		world.SignUp(ctx, t)
@@ -211,43 +215,64 @@ func TestE2eUserHome7TeamMovesUp(t *testing.T) {
 		laptop.AwaitConfig(ctx, t, world.NameDevice(ctx, t, nas.Binding.SidecarId, "nas"))
 		notes, files := makeHome4Repo(ctx, t, world, run, privacy, privacy.Capture.CanaryText("the notes' name"), "notes on the phone", 2, 0)
 
-		// he makes his network a Team in the app, and its plan starts
+		// while the NAS holds his settings no Team is made, and nothing of his waits to move
 		networkId := server.Id(world.NetworkId())
 		world.signInPhone(t)
-		answer, err := phone.app.Team().CreateTeam(`{"network_name":"sams-team"}`)
-		created := struct {
-			userDecTeamAnswer
-			NetworkId server.Id `json:"network_id"`
-		}{}
-		if err != nil || json.Unmarshal([]byte(answer), &created) != nil || !created.Ok || created.NetworkId != networkId {
-			t.Fatalf("Sam makes his network a Team in the app: %s, %v", answer, err)
+		makesTeam := func() (made *userDecTeamAnswer, madeId server.Id) {
+			t.Helper()
+			answer, err := phone.app.Team().CreateTeam(`{"network_name":"sams-team"}`)
+			made = userDecTeamAct(t, "make his network a Team", answer, err)
+			created := struct {
+				NetworkId server.Id `json:"network_id"`
+			}{}
+			if err := json.Unmarshal([]byte(answer), &created); err != nil {
+				t.Fatalf("%s: %v", answer, err)
+			}
+			return made, created.NetworkId
+		}
+		if made, _ := makesTeam(); made.Ok || made.Code != model.NetworkPlanSaleRefusalOwnStorage || !strings.Contains(made.Message, "You were not charged.") {
+			t.Fatalf("a Team of a network whose NAS holds its settings: %+v", made)
+		}
+		if model.GetNetworkTeam(ctx, networkId) != nil {
+			t.Fatal("the refused Team was made")
+		}
+		if bar := home3Bar(ctx, t, phone.app); bar.Kind != "none" {
+			t.Errorf("nobody moved the store and the phone's bar reads %+v", bar)
+		}
+		awaitFeatWords(ctx, t, laptop, "can move it. Open URnetwork there and choose Team", "storage", "migrate")
+
+		// his settings go first, from the NAS's terminal
+		awaitFeatWords(ctx, t, nas, "For a Team, your storage moves to URnetwork first.", "storage", "migrate")
+		if tip := world.HostedTip(ctx, t); tip != 0 {
+			t.Fatalf("api adopted a log to %d that nobody moved", tip)
+		}
+		if words := moveFeatNativeWhole(ctx, t, nas); !strings.Contains(words, "Your settings and your list of devices are with URnetwork now.") ||
+			!strings.Contains(words, "until you've paid for the Team") {
+			t.Fatalf("the NAS's move before the Team ended with %q\n%s", words, nas.recentLogs())
+		}
+		if tip := world.HostedTip(ctx, t); tip == 0 {
+			t.Fatal("api holds no log once his settings went over")
+		}
+		if held := userHome7HostedByteCount(ctx, t, world); held != 0 {
+			t.Fatalf("the hosted store holds %d bytes of a Team that nobody paid", held)
+		}
+		for path, text := range files {
+			notes.awaitOpen(ctx, t, phone.app, path, text)
+		}
+
+		// the Team is made and paid, and the files follow
+		if made, madeId := makesTeam(); !made.Ok || madeId != networkId {
+			t.Fatalf("Sam makes his network a Team in the app: %+v of %s", made, madeId)
 		}
 		userVariantCleanup(t, worldInstallTeamData(1024*1024*1024))
 		if err := worldGrantTeamTier(ctx, networkId, settings.PlanDuration); err != nil {
 			t.Fatal(err)
 		}
-		// a device hears of a new plan as it starts, and the NAS goes on serving the store until the move
-		for _, native := range []*userVariantNative{nas, laptop} {
-			native.Stop()
-			native.Start(ctx, t)
-			native.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
-		}
-		for path, text := range files {
-			notes.awaitOpen(ctx, t, phone.app, path, text)
-		}
-		if tip := world.HostedTip(ctx, t); tip != 0 {
-			t.Fatalf("api adopted a log to %d that nobody moved", tip)
-		}
-
-		// nothing waits to move on any of his devices, and each of the computers says where he can move it
-		if bar := home3Bar(ctx, t, phone.app); bar.Kind != "none" {
-			t.Errorf("nobody moved the store and the phone's bar reads %+v", bar)
-		}
-		awaitFeatWords(ctx, t, laptop, "can move it. Open URnetwork there", "storage", "migrate")
 		if run.Chaos {
-			// the NAS goes off once our servers have its log, goes on by itself as it is back, and he follows it to its end
-			moving := nas.Terminal(ctx, t, "storage", "migrate")
-			cutOff := cutsOffFeatMoveUp(ctx, t, world, moving)
+			// the NAS goes off once a part of them has arrived, and goes on by itself as it is back
+			cutOff := cutsOffFeatMove(ctx, t, nas, nas.Terminal(ctx, t, "storage", "migrate"), "a part of the files to arrive", func(ctx context.Context) bool {
+				return 0 < userHome7HostedByteCount(ctx, t, world)
+			})
 			nas.Start(ctx, t)
 			run.AddFaults(1)
 			nas.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
@@ -256,8 +281,8 @@ func TestE2eUserHome7TeamMovesUp(t *testing.T) {
 					t.Fatalf("the move the NAS was cut off in went on with %q\n%s\nafter %s", resumed, words, cutOff)
 				}
 			}
-		} else {
-			movesFeatStoreUp(ctx, t, nas)
+		} else if words := moveFeatNativeWhole(ctx, t, nas); !strings.Contains(words, "done: ") {
+			t.Fatalf("the files' move once the Team is paid ended with %q\n%s", words, nas.recentLogs())
 		}
 		if state, words := userHome5NasStatus(ctx, t, nas); state.Migration != string(sidecar.SidecarMigrationDone) {
 			t.Fatalf("after its move the NAS shows %+v\n%s", state, words)

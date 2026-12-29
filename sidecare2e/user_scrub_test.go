@@ -463,12 +463,13 @@ func TestE2eUserScrub3(t *testing.T) {
 		// a hosted vault takes no entry dated a week ahead of it.
 		const eightDays = 8 * 24 * time.Hour
 		dana.checkMoney(ctx, t)
+		dana.publish(ctx, t)
 		dana.days.Advance(eightDays)
 		stands("eight days later")
 		if terminal := dana.terminal(ctx, t, values); !strings.Contains(terminal, card) {
 			t.Errorf("eight days later ur redactions shows:\n%s", terminal)
 		}
-		if later := dana.asked(ctx, t, title); later.Default != "" || later.Count != 2 || later.Id != row.Id {
+		if later := dana.stillAsked(ctx, t, title); later.Default != "" || later.Count != 2 || later.Id != row.Id {
 			t.Errorf("eight days later the review's question is %s, counts %d and has the default %q", later.Id, later.Count, later.Default)
 		}
 		dana.days.Advance(-eightDays)
