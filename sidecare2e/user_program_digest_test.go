@@ -558,12 +558,25 @@ func (self *prog2Sam) opens(ctx context.Context, t testing.TB, text string) {
 // Waits until the desktop tells Sam that program reached its goal, and shows him that once.
 func (self *prog2Sam) tells(ctx context.Context, t testing.TB, program *sidecar.Program) {
 	t.Helper()
+	self.told(ctx, t, program, sidecar.ProgramFinishReasonGoalDone)
+}
+
+// Waits until the desktop tells Sam that a scheduled run of program failed, the first since one that did not, and shows
+// him that once.
+func (self *prog2Sam) tellsFailed(ctx context.Context, t testing.TB, program *sidecar.Program) {
+	t.Helper()
+	self.told(ctx, t, program, sidecar.ProgramFinishReasonScheduleFailed)
+}
+
+// Waits until the desktop tells Sam of program for reason and of nothing before it, and shows him that once.
+func (self *prog2Sam) told(ctx context.Context, t testing.TB, program *sidecar.Program, reason sidecar.ProgramFinishReason) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, self.settings.StepTimeout)
 	defer cancel()
 	select {
 	case notice := <-self.finished:
-		if notice.ProgramId != program.Id || notice.Reason != sidecar.ProgramFinishReasonGoalDone {
-			t.Fatalf("the desktop told Sam of %+v", notice)
+		if notice.ProgramId != program.Id || notice.Reason != reason {
+			t.Fatalf("the desktop told Sam of %+v, not of %s for %s", notice, program.Name, reason)
 		}
 		notifier, err := self.core.ProgramFinishNotifier()
 		if err != nil {
@@ -577,7 +590,7 @@ func (self *prog2Sam) tells(ctx context.Context, t testing.TB, program *sidecar.
 		}
 	case <-ctx.Done():
 		page := self.page(t, program.Id)
-		t.Fatalf("the desktop never told Sam that %s finished: %v\nits plan stands at %+v and it at %+v\n%s", program.Name, ctx.Err(), page.Work,
+		t.Fatalf("the desktop never told Sam of %s for %s: %v\nits plan stands at %+v and it at %+v\n%s", program.Name, reason, ctx.Err(), page.Work,
 			page.Status, dueModelTrail(self.engine))
 	}
 }
