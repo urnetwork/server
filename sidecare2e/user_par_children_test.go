@@ -630,15 +630,19 @@ func parChildrenTrust(ctx context.Context, t testing.TB, stack *parStack) {
 	}
 }
 
-// Sends an open child, held in the middle of its turn, a note from an agent outside the Harness. It comes to an agent
-// at work by itself, so it is in the child's queue before the held turn goes on.
+// Sends an open child, held in the middle of its turn, a note from an agent outside the Harness. The child's next request
+// reads it, so the laptop holds it for the child's run before the held turn goes on (DESIGN-COMPUTE 20.7).
 func (self *parStack) tell(ctx context.Context, t testing.TB, outside *mcpclient.ClientSession, name, note string) {
 	t.Helper()
+	core := self.laptop.Sidecar()
+	before, err := sidecar.HarnessHeldMessageCountForTest(core)
+	if err != nil {
+		t.Fatal(err)
+	}
 	readUserRecordMcp(ctx, t, outside, sidecar.AgentToolSend, map[string]any{"to": name, "subject": "A note", "body": note}, new(map[string]any))
-	self.events.await(ctx, t, "the outside note in "+name+"'s queue", self.child(t, name).Id(), 1, func(event *sidecar.HarnessEvent) bool {
-		steering := []string{}
-		return event.Type == sidecar.HarnessEventQueueUpdate && event.Decode("steering", &steering) &&
-			slices.ContainsFunc(steering, func(text string) bool { return strings.Contains(text, note) })
+	awaitPassiveVaultWithinT3(t, ctx, 45*time.Second, "the outside note held for "+name, func(context.Context) (bool, error) {
+		held, err := sidecar.HarnessHeldMessageCountForTest(core)
+		return held == before+1, err
 	})
 }
 
