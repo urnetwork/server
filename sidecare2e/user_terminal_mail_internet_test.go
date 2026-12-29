@@ -13,11 +13,14 @@ package sidecare2e
 // and the account and its mail are aged in the test's own database, not by waiting 7 days and 24 hours.
 
 import (
+	"bufio"
 	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/mail"
@@ -244,7 +247,8 @@ func userTerminalArrived(shop *worldInternetSender, address string, to string, s
 	return nil
 }
 
-// Serves the world's signed DNS to the test's ur over HTTP on loopback, and names it and its root in ur's environment.
+// Serves the world's signed DNS to the test's ur over HTTP on loopback, and names it, its root and the way to its name
+// servers in ur's environment.
 func userTerminalDns(t testing.TB, world *World) []string {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -271,5 +275,51 @@ func userTerminalDns(t testing.TB, world *World) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return []string{"UR_E2E_DOH=" + server.URL, "UR_E2E_DNS_ANCHOR=" + hex.EncodeToString(anchor[:length])}
+	return []string{
+		"UR_E2E_DOH=" + server.URL, "UR_E2E_DNS_ANCHOR=" + hex.EncodeToString(anchor[:length]),
+		"UR_E2E_DNS_AUTHORITY=" + userTerminalAuthority(t, world),
+	}
+}
+
+// A relay on loopback to the world's name servers, which ur asks whether they serve its own signing key: each connection
+// names in one line the network and the endpoint ur would dial, and is then worldDnssec.DialAuthority's connection. A
+// datagram is one write each way, at most 512 octets.
+func userTerminalAuthority(t testing.TB, world *World) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	relay := func(conn net.Conn) {
+		defer conn.Close()
+		reader := bufio.NewReader(conn)
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			return
+		}
+		network, endpoint, _ := strings.Cut(strings.TrimSpace(line), " ")
+		dialCtx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		authority, err := world.dnssec.DialAuthority(dialCtx, network, endpoint)
+		cancel()
+		if err != nil {
+			return
+		}
+		defer authority.Close()
+		go func() {
+			defer authority.Close()
+			io.Copy(authority, reader)
+		}()
+		io.Copy(conn, authority)
+	}
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go relay(conn)
+		}
+	}()
+	return listener.Addr().String()
 }

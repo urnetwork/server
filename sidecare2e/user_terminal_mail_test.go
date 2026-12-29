@@ -132,7 +132,7 @@ func testE2eUserTerminalMailInsideTheNetwork(t *testing.T, settings *userTermina
 			t.Fatalf("the answer lacks its text or the text it answers: %q", read)
 		}
 
-		terminal.mail(t, ctx, "delete", message)
+		terminal.enter(t, ctx, nil, "mail", "delete", message)
 		if listed := terminal.mail(t, ctx, "ls"); strings.Contains(listed, message) {
 			t.Fatalf("a deleted message is still listed: %q", listed)
 		}
@@ -200,6 +200,10 @@ func newUserTerminalWorld(t testing.TB, terminalSettings *userTerminalSettings) 
 	settings.Hosts.DnsRoot = client.UserRoot + "."
 	settings.Hosts.TlsEdgeRoot = client.UserRoot
 	settings.T3 = sidecart3.DefaultT3WorldSettings()
+	if !terminalSettings.pro {
+		// an account that signs up has no plan (the world gives each one a compute plan by itself)
+		settings.T3.NetworkStore = sidecart3.T3WorldStoreLocal
+	}
 	settings.T3.Domain = strings.TrimPrefix(api.Host, "api.")
 	settings.T3.Sidecar.ApiOrigin = client.ApiUrl
 	settings.T3.Sidecar.AuthOrigin = client.AuthUrl
