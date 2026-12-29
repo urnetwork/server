@@ -219,7 +219,10 @@ func (self *tierSite) open(width int, height int, reducedMotion bool) *tierPage 
 	}
 	page.call("Emulation.setEmulatedMedia", map[string]any{"features": []map[string]string{{"name": "prefers-reduced-motion", "value": motion}}}, nil)
 	page.call("Page.enable", nil, nil)
+	// The container has no network but its own loopback, so Chromium calls itself offline there, and a page that is offline
+	// reads no prices. The visitor is online.
 	page.call("Page.addScriptToEvaluateOnNewDocument", map[string]string{"source": `window.tierPageErrors = [];
+		Object.defineProperty(Navigator.prototype, "onLine", { get: () => true, configurable: true });
 		addEventListener("error", (event) => tierPageErrors.push(String(event.message)));
 		addEventListener("unhandledrejection", (event) => tierPageErrors.push(String(event.reason)));`}, nil)
 	var nav struct{ ErrorText string }
