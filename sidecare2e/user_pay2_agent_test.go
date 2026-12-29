@@ -70,19 +70,21 @@ func (self *userPay2Agent) refused(ctx context.Context, t testing.TB, displayed,
 	}
 }
 
-// An agent may neither redeem the code, accept the clause nor refund the pack, and each reads as before.
+// An agent may neither redeem the code, accept the clause nor refund the pack, and each reads as before. The daemon's
+// dispatch refuses each of the three as the person's alone, before the act is asked for (DESIGN 5.8, 16.6; owner
+// decision 47).
 func checkUserPay2AgentRedeem(ctx context.Context, t testing.TB, native *s5NativeUr, code string) {
 	t.Helper()
 	agent := &userPay2Agent{native: native}
 	agent.refused(ctx, t, "Redeem the promotion code …"+code[len(code)-4:], "for this network? [y/N] ",
-		"only a person redeems a promotion code, not a program that an agent started", "redeem", code)
+		sidecar.ErrDaemonMethodPersonOnly.Error(), "redeem", code)
 }
 
 // Holds that an agent cannot accept the web search terms in its person's place.
 func checkUserPay2AgentTerms(ctx context.Context, t testing.TB, native *s5NativeUr, text, prompt string) {
 	t.Helper()
 	agent := &userPay2Agent{native: native, calls: 1}
-	agent.refused(ctx, t, text, prompt, "only a person accepts the terms of web search, not a program that an agent started", "terms", "accept")
+	agent.refused(ctx, t, text, prompt, sidecar.ErrDaemonMethodPersonOnly.Error(), "terms", "accept")
 }
 
 // Holds that an agent cannot refund a lot.
@@ -90,7 +92,7 @@ func checkUserPay2AgentRefund(ctx context.Context, t testing.TB, native *s5Nativ
 	t.Helper()
 	agent := &userPay2Agent{native: native, calls: 2}
 	agent.refused(ctx, t, fmt.Sprintf("Refund what is unspent of lot %s to its card? What it paid for stays charged.", lotId), "[y/N] ",
-		"a purchase is refunded by a person, not by a program that an agent started", "refund", lotId.String())
+		sidecar.ErrDaemonMethodPersonOnly.Error(), "refund", lotId.String())
 }
 
 // The agent process itself.
