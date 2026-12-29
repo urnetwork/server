@@ -112,7 +112,12 @@ func newWasm14Builder(t *testing.T) *wasm14Builder {
 	if err != nil {
 		t.Fatalf("locate Sidecar's source: %v", err)
 	}
-	self := &wasm14Builder{root: strings.TrimSpace(string(root))}
+	// the go command knows a folder by its real path, and passes over an overlay that names another
+	resolved, err := filepath.EvalSymlinks(strings.TrimSpace(string(root)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	self := &wasm14Builder{root: resolved}
 	if _, err := self.compile(t.Context(), []byte(wasm14Source("The first build."))); err != nil {
 		t.Fatal(err)
 	}
