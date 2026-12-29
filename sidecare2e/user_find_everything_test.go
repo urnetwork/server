@@ -280,10 +280,18 @@ func (self *userFind1Journey) searchBlind(ctx context.Context, t testing.TB) {
 	}
 	count := func() int { return len(calls()) }
 	listings := func() map[string]int { return map[string]int{userVariantPhone: userFindListings(calls())} }
+	mailboxId, ok := worldMailboxIdIn(self.phone.app.Core().ConfigFollower(), self.phone.app.Core().Identity())
+	if !ok {
+		t.Fatal("the phone names no mailbox")
+	}
+	// Whatever a search's words are, it reads which messages are spam or trash again where the last read of that is older
+	// than the interval, so the first of a pair may have that read alone. The next pair lies within the interval of it.
+	flagsRead := "POST /evs/v1/repos/" + sidecar.EvsKeyId(mailboxId) + "/read "
+	flagsInterval, flagsReadAt := sidecar.DefaultMailSearchSettings().RefreshInterval, time.Time{}
 	own := &userFindPasses{}
 	for {
 		awaitUserFindStill(ctx, t, userFindStill, count)
-		expired, listed := self.expiredCount, listings()
+		expired, listed, startedAt := self.expiredCount, listings(), time.Now()
 		first, second := trace("harbor master"), trace("tide")
 		asked := count()
 		if awaitUserFindStill(ctx, t, userFindStill, count); count() != asked || self.expiredCount != expired {
@@ -297,6 +305,13 @@ func (self *userFind1Journey) searchBlind(ctx context.Context, t testing.TB) {
 			continue
 		}
 		if !slices.Equal(first, second) {
+			alone := (len(first) == 0) != (len(second) == 0) && !slices.ContainsFunc(append(first, second...), func(request string) bool {
+				return !strings.HasPrefix(request, flagsRead)
+			})
+			if alone && (flagsReadAt.IsZero() || flagsInterval <= startedAt.Sub(flagsReadAt)) {
+				flagsReadAt = startedAt
+				continue
+			}
 			t.Fatalf("two searches caused different requests to evs: %q and %q", first, second)
 		}
 		return

@@ -463,8 +463,11 @@ func (self *World) AwaitMailDelivery(ctx context.Context, delivery *WorldMailDel
 // device's member's mailbox in its verified state: the mailbox repo owned by the member device is a device of, false
 // before one stands.
 func worldMemberMailboxId(device *sidecart3.T3Device) (sidecar.Id, bool) {
-	follower := device.Follower()
-	identity := device.Sidecar().Identity()
+	return worldMailboxIdIn(device.Follower(), device.Sidecar().Identity())
+}
+
+// worldMemberMailboxId of the device identity, whose follower verified the state.
+func worldMailboxIdIn(follower *sidecar.SidecarConfigFollower, identity *sidecar.SidecarIdentity) (sidecar.Id, bool) {
 	if follower == nil || identity == nil {
 		return sidecar.Id{}, false
 	}
