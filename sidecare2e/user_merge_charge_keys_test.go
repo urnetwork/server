@@ -166,9 +166,13 @@ func merge10CommunitySite(ctx context.Context, t testing.TB, world *mergeTlsWorl
 	return publisher.serve(ctx, t, publish, result, service), world.account(ctx, t, name, network.OwnerUserId, network.NetworkId)
 }
 
-// Takes away the head row api kept of owner's network, whose log is in their own store.
-func merge10ForgetHead(ctx context.Context, t testing.TB, owner *mergeTlsVisitor) {
+// Leaves api with nothing of owner's network's log, as once their own app has brought it home: api's record that it did, and
+// no head row.
+func merge10LogGoesHome(ctx context.Context, t testing.TB, owner *mergeTlsVisitor) {
 	t.Helper()
+	if moved, err := model.SetNetworkLogMoved(ctx, owner.networkId, server.NowUtc()); err != nil || !moved {
+		t.Fatalf("%s's log is recorded as brought home %t: %v", owner.name, moved, err)
+	}
 	server.Tx(ctx, func(tx server.PgTx) {
 		server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_acl_head WHERE network_id = $1`, owner.networkId))
 	})
@@ -182,10 +186,10 @@ func merge10Community(ctx context.Context, t testing.TB, world *mergeTlsWorld) {
 	t.Helper()
 	home, sam := merge10CommunitySite(ctx, t, world, "sam", &sidecar.TlsPublishSettings{Host: "home", SignIn: true, Audience: sidecar.TlsPublishAudienceMembers, VisitorPays: "required"})
 	shed, bea := merge10CommunitySite(ctx, t, world, "bea", &sidecar.TlsPublishSettings{Host: "shed", SignIn: true, Audience: sidecar.TlsPublishAudienceMembers})
-	// both published through api's copy of their logs, as before Community's logs moved home: api holds none from here
-	defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
-	merge10ForgetHead(ctx, t, sam)
-	merge10ForgetHead(ctx, t, bea)
+	// both published while our servers still held their logs, which stay there until the person brings them home (owner
+	// decisions 1188 and 1493). Sam and Bea do now
+	merge10LogGoesHome(ctx, t, sam)
+	merge10LogGoesHome(ctx, t, bea)
 
 	browser := world.browser(t, sam.credential, "203.0.113.70")
 	login := world.login(t, browser.visit(ctx, t, home.origin+"/"), home.origin)
