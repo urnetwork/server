@@ -302,10 +302,10 @@ func askUserTeam1Invite(t testing.TB, app *sdk.Sidecar, invitee *WorldPerson, ro
 	t.Helper()
 	answer, err := app.Team().Invite(`{"email":"` + invitee.Email + `","role":"` + role + `"}`)
 	invited := userDecTeamAct(t, "the invitation of "+invitee.Name, answer, err)
-	if !invited.Ok || invited.Link == "" {
+	if !invited.Ok || invited.Invite == "" {
 		t.Fatalf("the app's invitation of %s answered code %q: %s", invitee.Name, invited.Code, invited.Message)
 	}
-	return keepUserTeam1Invite(t, invitee, bridgeRole, invited.Link)
+	return keepUserTeam1Invite(t, invitee, bridgeRole, invited.Invite)
 }
 
 // A link as the test holds it, whole.
