@@ -252,7 +252,7 @@ func attachComputeEnclaveWorld(t testing.TB, world *computeLedgerWorld, apiOrigi
 	rand.Read(self.image.PayloadRootSha256[:])
 	self.rooms = &enclaveRooms{world: self, rooms: map[string]*enclaveRoom{}}
 	self.closes = append(self.closes, self.rooms.close)
-	self.authority = &enclaveWorldAuthority{world: self, starts: map[[32]byte]bool{}, members: map[sidecar.Id]sidecar.Id{}}
+	self.authority = &enclaveWorldAuthority{world: self, starts: map[[32]byte]bool{}, members: map[sidecar.Id]sidecar.Id{}, hosted: map[sidecar.Id]bool{}}
 	return self
 }
 
@@ -432,7 +432,9 @@ type enclaveWorldAuthority struct {
 	stateLock sync.Mutex
 	starts    map[[32]byte]bool
 	// The enrolled member of each sponsor device, whose account its rooms are charged to.
-	members  map[sidecar.Id]sidecar.Id
+	members map[sidecar.Id]sidecar.Id
+	// The sponsor devices with the source their host ships (shipped).
+	hosted   map[sidecar.Id]bool
 	refusals []string
 }
 
@@ -441,6 +443,28 @@ func (self *enclaveWorldAuthority) enroll(device *sidecart3.T3Device) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.members[device.Sidecar().Identity().SidecarId] = device.MemberId
+}
+
+// Has the deployment's own rule decide the starts of a device with the source its host ships: such a device tells a
+// broker nothing of its person's yes beside the request itself.
+func (self *enclaveWorldAuthority) shipped(device *sidecart3.T3Device) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.hosted[device.Sidecar().Identity().SidecarId] = true
+}
+
+// See computeservice.ComputeEnclaveAuthority, whose check of a start needs neither a tier nor an installation.
+func (self *enclaveWorldAuthority) authorizeShippedStart(ctx context.Context, caller *computeservice.ComputeCaller, check computeservice.EnclaveBrokerCheck) error {
+	rule, err := computeservice.NewComputeEnclaveAuthority(func(context.Context, sidecar.Id) (string, error) {
+		return "", errors.New("a start's check asks no tier")
+	}, nil)
+	if err == nil {
+		err = rule.AuthorizeEnclave(ctx, caller, check)
+	}
+	if err != nil {
+		return self.refuse(err.Error())
+	}
+	return nil
 }
 
 // Records a start its sponsor device confirmed for exactly this effect key.
@@ -458,7 +482,8 @@ func (self *enclaveWorldAuthority) refuse(reason string) error {
 }
 
 // See computeservice.EnclaveBrokerAuthority: a launch needs the kind 19 action with one device's decision on it, or a
-// start its device confirmed. Every other route rests on the broker's own rules.
+// start its device confirmed, a shipped device's by the deployment's own rule. Every other route rests on the broker's
+// own rules.
 func (self *enclaveWorldAuthority) AuthorizeEnclave(ctx context.Context, caller *computeservice.ComputeCaller, check computeservice.EnclaveBrokerCheck) error {
 	launch := check.Launch
 	if launch == nil {
@@ -467,8 +492,11 @@ func (self *enclaveWorldAuthority) AuthorizeEnclave(ctx context.Context, caller 
 	if mode := launch.GetStartAuthority(); mode != 0 {
 		key, err := sidecar.EnclaveStartEffectKey(mode, launch.GetBootstrap())
 		self.stateLock.Lock()
-		confirmed := self.starts[key]
+		confirmed, hosted := self.starts[key], self.hosted[caller.SidecarId]
 		self.stateLock.Unlock()
+		if hosted {
+			return self.authorizeShippedStart(ctx, caller, check)
+		}
 		if err != nil || key != check.EffectKey || !confirmed {
 			return self.refuse("no device confirmed this start")
 		}

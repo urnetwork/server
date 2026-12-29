@@ -1333,7 +1333,7 @@ func (self *T3Device) buildKeys() error {
 	}
 	device := self
 	if !network.world.settings.FakeGkm {
-		keys, err := newT3WorldKeys(running.Sidecar(), running.Settings.Log, func(ctx context.Context, signedType bridge.SignedType, body proto.Message) error {
+		keys, err := newT3WorldKeys(running.Sidecar(), running.Settings.Log, network.world.api.Settings().EvsClock, func(ctx context.Context, signedType bridge.SignedType, body proto.Message) error {
 			_, err := network.FileStatement(ctx, device, signedType, body)
 			return err
 		})
@@ -1897,6 +1897,9 @@ func (self *T3Device) EvsClient() (*sidecar.EvsClient, error) {
 	args, err := self.Sidecar().EvsClientArgs(self.Gkm, config, fileStatement)
 	if err != nil {
 		return nil, err
+	}
+	if clock := self.Network.world.api.Settings().EvsClock; clock != nil {
+		args.Clock = clock
 	}
 	client, err := sidecar.NewEvsClient(args)
 	if err != nil {

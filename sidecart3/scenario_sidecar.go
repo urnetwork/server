@@ -86,6 +86,9 @@ type T3SidecarSettings struct {
 	// device whose clock moved reads api's time from it and signs a refused proof once more (§7.4, QD-757). False sends
 	// no Date, for a world whose log runs on the device clock: its devices date statements by api's time once they know it.
 	DateAnswers bool
+	// Optional clock of each device's client of evs. A case that moves DeviceClock by days gives it real time: evs keeps
+	// that time, and takes no push dated ahead of it. nil leaves the client the device's own clock.
+	EvsClock sidecar.Clock
 	// Optional store medium for each device. A nil result keeps the memory backend.
 	StoreBackendForDevice func(name string) (sidecar.SidecarStoreBackend, error)
 	// How each sidecar's requests to the compute service travel, given the api that serves the service's origin. nil, or a

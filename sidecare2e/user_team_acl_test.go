@@ -250,7 +250,19 @@ func userTeam4HostedSockets(t *testing.T, qualification *userTeam4Qualification)
 			world.FailProgress(t, "lift the suspension by two signatures", fmt.Errorf("pin %v after %d: %v", grant, lift.GetVersion(), err), nil)
 		}
 		userTeam4CheckStanding(t, grant, fayId, false, ana, fay, cleo)
-		fayReturn := openUserTeam4Socket(grantCtx, t, fay, build, buildName)
+		var fayReturn *userTeam4SocketFlow
+		// the service may still be on the way to the lift, for as long as a server's gate has (§8.9): its ticket then names
+		// the earlier position it was judged at, and Ana's laptop lets Fay in by its own reading of the newer one
+		userRecoveryWait(grantCtx, t, fmt.Sprintf("Fay's ticket at the lift's position %d", grant.GetVersion()), func() (bool, error) {
+			flow := openUserTeam4Socket(grantCtx, t, fay, build, buildName)
+			if position := flow.listener.Ticket().GetPolicyVersion(); position < grant.GetVersion() {
+				flow.dialer.Close()
+				flow.listener.Close()
+				return false, fmt.Errorf("the service judged Fay at position %d", position)
+			}
+			fayReturn = flow
+			return true, nil
+		})
 		restoredGrantId := userTeam4BuildGrant(t, ana, fay, buildName)
 		restoredTicket := userTeam4VerifiedTicket(t, ana, fayJoin.member.Name, fayReturn, fayBinding, grant, restoredGrantId)
 		if !bytes.Equal(restoredGrantId, grantId) || restoredTicket == fayTicket || restoredTicket == cleoTicket {
@@ -523,7 +535,8 @@ func userTeam4VerifiedTicket(t testing.TB, ana *sidecart3.T3Device, peerName str
 		!bytes.Equal(ticket.GetListenerClientId(), ana.Sidecar().Identity().ClientId.Bytes()) ||
 		ticket.GetPolicyVersion() < pin.GetVersion() || !bytes.Equal(ticket.GetGrantId(), grantId) ||
 		ticket.GetName() != "" || len(ticket.GetNameToken()) == 0 {
-		t.Fatalf("%s's accepted ticket did not bind the invited client, listener and authored build rule: %v", peerName, err)
+		t.Fatalf("%s's accepted ticket at position %d, for position %d, did not bind the invited client, listener and authored build rule: %v",
+			peerName, ticket.GetPolicyVersion(), pin.GetVersion(), err)
 	}
 	return ticketId
 }
