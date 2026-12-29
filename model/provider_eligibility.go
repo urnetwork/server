@@ -33,14 +33,14 @@ func providerReliabilityEligibilitySql(clientIdExpression string) string {
 	return providerReliabilityEligibilityExceptSql(clientIdExpression, "")
 }
 
-// The same, true too for a provider in its country's reserve, or with serving for one
-// on offer from there (provider_country_reserve.go). The exception stands beside the
-// failing score, not beside the whole rule: the rule stays one NOT EXISTS, which the
-// planner joins, and the reserve is read for the few providers with such a score.
-func providerReliabilityOrReserveEligibilitySql(clientIdExpression string, serving bool) string {
+// The same, true too for a provider on offer from its country's reserve
+// (provider_country_reserve.go). The exception stands beside the failing score, not
+// beside the whole rule: the rule stays one NOT EXISTS, and the reserve is read for the
+// few providers with such a score.
+func providerReliabilityOrReserveEligibilitySql(clientIdExpression string) string {
 	return providerReliabilityEligibilityExceptSql(
 		clientIdExpression,
-		" AND NOT "+providerCountryReserveSql("provider_reliability.client_id", serving),
+		" AND NOT "+providerCountryReserveSql("provider_reliability.client_id", true),
 	)
 }
 
@@ -62,7 +62,7 @@ func providerEgressEligibilitySql(rollupAlias string) string {
 	return fmt.Sprintf(
 		`NOT %s.arin_risk AND %s AND NOT (%s)`,
 		rollupAlias,
-		providerReliabilityOrReserveEligibilitySql(rollupAlias+".client_id", true),
+		providerReliabilityOrReserveEligibilitySql(rollupAlias+".client_id"),
 		providerHasUrlSecurityExclusionSql(rollupAlias+".client_id"),
 	)
 }
@@ -106,13 +106,8 @@ func providerHasUrlSecurityRecheckSql(clientExpression string) string {
 }
 
 // Security quarantine affects serving traffic but must remain eligible for a clean recheck.
-// The checks of a provider in its country's reserve go on while its reliability fails.
 func providerProbeEligibilitySql(rollupAlias string) string {
-	return fmt.Sprintf(
-		`NOT %s.arin_risk AND %s`,
-		rollupAlias,
-		providerReliabilityOrReserveEligibilitySql(rollupAlias+".client_id", false),
-	)
+	return fmt.Sprintf(`NOT %s.arin_risk AND %s`, rollupAlias, providerReliabilityEligibilitySql(rollupAlias+".client_id"))
 }
 
 // The one hour lookback (ClientLookbacks index 1) witnesses current history.
