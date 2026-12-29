@@ -564,18 +564,19 @@ func TestE2eUserHome3IslandsMoveIn(t *testing.T) {
 			{repo: core.EvsClient().Repo(sidecar.Id(phoneRepoId.Bytes())), path: "note.txt", versions: featVersions("phone", first, second, third)},
 		}, "indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "repo_create by laptop"))
 		closing.finish(ctx, t)
-		store.losePhone(ctx, t, closing, "note.txt", third)
+		store.removePhone(ctx, t, closing, "note.txt", third)
 		run.Complete()
 	})
 }
 
-// Sam loses the phone that moved the notes in. The laptop says yes to its removal, which names nothing that would be
-// lost, signs for what the phone moved in and turns the key that the phone turned last; a name the laptop gives the NAS then lands a base past all of it. The
-// desktop she buys next starts there, takes no removed device's word, and reads the notes whole.
-func (self *home3Store) losePhone(ctx context.Context, t testing.TB, closing *caseClose, path string, text string) {
+// Sam takes out the phone that moved the notes in, which she still has. The laptop says yes to its removal, which names
+// nothing that would be lost, signs for what the phone moved in and turns the key that the phone turned last; a name the
+// laptop gives the NAS then lands a base past all of it. The desktop she buys next starts there, takes no removed
+// device's word, and reads the notes whole.
+func (self *home3Store) removePhone(ctx context.Context, t testing.TB, closing *caseClose, path string, text string) {
 	t.Helper()
 	phoneId := self.core().Identity().SidecarId.String()
-	revoking := self.laptop.Terminal(ctx, t, "devices", "revoke", phoneId)
+	revoking := self.laptop.Revoke(ctx, t, phoneId, time.Time{})
 	if plan := revoking.Await("Revoke it? [y/N] "); strings.Contains(plan, "loses ") {
 		t.Errorf("the laptop can sign for what the phone moved in, and its plan says %q", plan)
 	}

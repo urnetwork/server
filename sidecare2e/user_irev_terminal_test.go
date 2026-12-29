@@ -231,7 +231,8 @@ func userPresenceApprovalMethods(core *sidecar.Sidecar, presence func() sidecar.
 	})
 }
 
-// Opens the agent of this name in the app, or starts it on model.
+// Opens the agent of this name in the app, or starts it on model. A chat begun while the vault that keeps it is still being
+// made is refused, saying so: the person tries again once it is finished.
 func (self *userReviewTerminal) open(t testing.TB, name, model string) sidecar.HarnessAgent {
 	t.Helper()
 	raw, err := json.Marshal(map[string]string{"name": name, "model": model})
@@ -239,6 +240,10 @@ func (self *userReviewTerminal) open(t testing.TB, name, model string) sidecar.H
 		t.Fatal(err)
 	}
 	id, err := self.view.NewAgent(string(raw))
+	if err != nil && strings.Contains(err.Error(), sidecar.ErrSessionJournalSpooled.Error()) {
+		awaitUserVaultReady(t.Context(), t, self.core)
+		id, err = self.view.NewAgent(string(raw))
+	}
 	if err != nil {
 		t.Fatalf("open %s in the app: %v", name, err)
 	}

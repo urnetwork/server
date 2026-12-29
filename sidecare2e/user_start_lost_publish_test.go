@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/miekg/dns"
 
@@ -70,9 +71,9 @@ func TestE2eUserStart4EndsWhatTheDesktopServed(t *testing.T) {
 
 		desktopId := desktop.Binding.SidecarId.String()
 		expectUserStart4Unsent(t, world, desktop)
-		removing := laptop.Terminal(ctx, t, "devices", "revoke", desktopId)
+		removing := laptop.Revoke(ctx, t, desktopId, time.Now())
 		shown := removing.Await("Revoke it? [y/N] ")
-		if !strings.Contains(shown, desktopId+" as lost") {
+		if !strings.Contains(shown, desktopId+" as compromise, from entry ") {
 			t.Fatalf("the laptop does not show which device goes: %q", shown)
 		}
 		// with chaos api takes the removal and its answer is lost: the laptop says so, and sends the same statements again,

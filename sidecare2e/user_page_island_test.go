@@ -599,7 +599,7 @@ func TestE2eUserSite3Community(t *testing.T) {
 		self.privacy.Check(ctx, t)
 		self.keep(page)
 		page.RequireNoKey(ctx, t)
-		revoking := world.Nas.Terminal(ctx, t, "devices", "revoke", self.id.String())
+		revoking := world.Nas.Revoke(ctx, t, self.id.String(), time.Time{})
 		revoking.Await("Revoke it?")
 		revoking.Answer("yes")
 		revoking.Finish()

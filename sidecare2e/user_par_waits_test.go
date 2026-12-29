@@ -198,7 +198,8 @@ func (self *userParStack) meetStoreAndJob(ctx context.Context, t testing.TB, age
 		read <- struct{}{}
 		return userParText("Now it reads like the guide.")
 	})
-	if err := self.world.Stop(WorldBlockEvs); err != nil {
+	back, err := self.world.CutRoute(WorldBlockEvs)
+	if err != nil {
 		t.Fatal(err)
 	}
 	self.prompt(ctx, t, agent, prompt)
@@ -209,8 +210,8 @@ func (self *userParStack) meetStoreAndJob(ctx context.Context, t testing.TB, age
 	self.runOut(ctx, t, self.waits.start(ctx, t, "K-21", "read-guide"))
 	self.runOut(ctx, t, self.waits.start(ctx, t, "K-24", "await-guide"))
 	userProgramIdle(ctx, t, agent)
-	if err := self.world.Start(WorldBlockEvs); err != nil {
-		t.Fatal(err)
+	if back() == 0 {
+		t.Fatal("nobody asked the store for anything while no route led to it")
 	}
 	self.clock.Advance(self.harness.Settings().StoreRetryInterval)
 	if end := self.waits.end(ctx, t, store); end.Ended != sidecar.HarnessWaitDone {

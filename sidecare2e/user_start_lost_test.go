@@ -125,6 +125,7 @@ func TestE2eUserStart4(t *testing.T) {
 		}
 
 		// 1. The phone is offline with a change of its own. On Community it waits for the NAS, on hosted for nothing.
+		stolenAt := time.Now()
 		world.Ingress.SetOffline(userVariantPhone, true)
 		callback, unsent := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)
 		files.Write(repoId, userStart4ThiefPath, []byte("written while the phone was offline"), "", callback)
@@ -139,16 +140,17 @@ func TestE2eUserStart4(t *testing.T) {
 			}
 		}
 
-		// Dana looks at the phone on her laptop, keeps it for a moment, and then removes it as lost
+		// Dana looks at the phone on her laptop, keeps it for a moment, and then removes it as stolen: what it signs from the
+		// theft on counts for nothing
 		config := tablet.Core().ConfigFollower().Client()
 		if output, err := laptop.run(ctx, "devices"); err != nil || !strings.Contains(output, world.identity.SidecarId.String()) {
 			t.Fatalf("ur devices on the laptop: %v\n%s", err, output)
 		}
 		removed := ""
 		for _, answer := range []string{"no", "yes"} {
-			terminal := laptop.Terminal(ctx, t, "devices", "revoke", world.identity.SidecarId.String())
+			terminal := laptop.Revoke(ctx, t, world.identity.SidecarId.String(), stolenAt)
 			shown := terminal.Await("Revoke it? [y/N] ")
-			if !strings.Contains(shown, world.identity.SidecarId.String()+" as lost") || !strings.Contains(shown, "key     ") {
+			if !strings.Contains(shown, world.identity.SidecarId.String()+" as compromise, from entry ") || !strings.Contains(shown, "key     ") {
 				t.Fatalf("the laptop does not show which phone goes and the key it registered: %q", shown)
 			}
 			closing.Screens().Showed("laptop", "removal", shown)
@@ -161,7 +163,7 @@ func TestE2eUserStart4(t *testing.T) {
 			closing.Screens().Showed("laptop", "removal answered "+answer, words)
 			removed = words
 		}
-		closing.Screens().Says("laptop", "removal", world.identity.SidecarId.String()+" as lost")
+		closing.Screens().Says("laptop", "removal", world.identity.SidecarId.String()+" as compromise, from entry ")
 		world.awaitRefused(ctx, t, time.Now().Add(userStart4CloseTimeout))
 
 		// 2. The phone comes back, and the tablet, which was in the same place, goes on
@@ -354,7 +356,7 @@ func TestE2eUserStart4ClosesWhatThePhoneHadOpen(t *testing.T) {
 			t.Fatalf("the tablet holds %d socket keys before the removal: %v", len(oldPaths), err)
 		}
 
-		removing := laptop.Terminal(ctx, t, "devices", "revoke", phoneId)
+		removing := laptop.Revoke(ctx, t, phoneId, time.Now())
 		removing.Await("Revoke it? [y/N] ")
 		removing.Answer("yes")
 		words := removing.Finish()

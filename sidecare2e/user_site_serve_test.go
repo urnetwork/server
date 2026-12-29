@@ -20,7 +20,8 @@ import (
 // ur.io and its key origin as mmm's image serves them: its own Nginx rules over staged files, on loopback and plain
 // HTTP, as the load balancer in front asks for them. A client picks the site by its Host.
 type siteServer struct {
-	// Holds nginx.conf.j2 and mime.types, and with ur.io's pages their ur-io-csp-hashes.conf.
+	// Holds nginx.conf.j2 and mime.types, and with ur.io's pages their ur-io-csp-hashes.conf. Where it has no
+	// ur-io-agent-twins.conf no page has an agent version, so everyone gets the page.
 	Rules string
 	// The host and port to listen on.
 	Address string
@@ -34,6 +35,12 @@ type siteServer struct {
 	// where ur.io's tree stands once it is served
 	root string
 }
+
+// Agent mode's include for pages with no agent version: the four maps mmm's image build writes, empty.
+const siteNoAgentTwins = "map $analytics_path $ur_agent_twin { default \"\"; }\n" +
+	"map $ur_agent_twin $ur_agent_twin_html { default \"\"; }\n" +
+	"map $analytics_path $ur_twin_html { default \"\"; }\n" +
+	"map $analytics_path $ur_twin_page { default \"\"; }\n"
 
 // Starts it for the test's time. Only where things are changes: the port, the folders, the brotli module, and
 // add_header_inherit, which the worker's older Nginx has not and siteInheritedHeaders writes out.
@@ -74,6 +81,11 @@ func (self *siteServer) serve(t testing.TB) {
 		hashes = filepath.Join(work, "no-pages-csp-hashes.conf")
 		write(hashes, []byte("map $host $ur_io_script_hashes { default \"\"; }\n"))
 	}
+	twins := filepath.Join(self.Rules, "ur-io-agent-twins.conf")
+	if _, err := os.Stat(twins); err != nil {
+		twins = filepath.Join(work, "no-agent-twins.conf")
+		write(twins, []byte(siteNoAgentTwins))
+	}
 	rules, err := os.ReadFile(filepath.Join(self.Rules, "nginx.conf.j2"))
 	if err != nil {
 		t.Fatal(err)
@@ -90,6 +102,7 @@ func (self *siteServer) serve(t testing.TB) {
 		{"http {\n", "http {\n" + temporary},
 		{"/etc/nginx/mime.types", filepath.Join(self.Rules, "mime.types")},
 		{"/etc/nginx/ur-io-csp-hashes.conf", hashes},
+		{"/etc/nginx/ur-io-agent-twins.conf", twins},
 		{"brotli_static on;", ""},
 		{"add_header_inherit merge;", ""},
 		{"listen 80 default_server;", "listen " + self.Address + " default_server;"},

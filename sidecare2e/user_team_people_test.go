@@ -332,7 +332,7 @@ func (self *userTeam5People) loseTablet(ctx context.Context, t testing.TB, quali
 
 	tabletId := self.cleoTablet.Sidecar().Identity().SidecarId
 	self.team.Retire(self.cleoTablet)
-	revoking := self.cleoTerminal.Terminal(ctx, t, "devices", "revoke", tabletId.String())
+	revoking := self.cleoTerminal.Revoke(ctx, t, tabletId.String(), time.Now())
 	plan := revoking.Await("Revoke it?")
 	self.closing.Screens().Showed("cleo's laptop", "ur devices revoke", plan)
 	self.closing.Screens().Says("cleo's laptop", "ur devices revoke", tabletId.String(), "keeps what it had already downloaded")
