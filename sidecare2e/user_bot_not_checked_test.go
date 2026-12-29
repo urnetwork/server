@@ -209,6 +209,7 @@ func TestE2eUserBot4NotChecked(t *testing.T) {
 		})
 		taken := userBot4Agent(t, phone.harness, page.GetSnapshot().OpenAgentId)
 		defer taken.Close()
+		showUserBotAgent(t, closing, "phone", "the new conversation", taken, bot4ContinueReply)
 		say(phone, taken, bot4ContinuePrompt)
 		takenRunId := taken.Run().Id()
 		takenView, calls := userBot4Rebuild(ctx, t, phone.record, dana.VaultId, takenRunId, phoneId, bot4PhoneModel, 1)
