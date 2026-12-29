@@ -1207,6 +1207,15 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 						mayKind, of = caseVaultAdminKind, signerId.String()+" in "+repoId.String()
 					}
 				}
+			case bridge.SignedType_SIGNED_DELEGATION:
+				delegation := &protocol.Delegation{}
+				if err := proto.Unmarshal(signed.GetBody(), delegation); err != nil {
+					return nil, fmt.Errorf("entry %d's delegation: %w", each.N, err)
+				}
+				// a pre-approved auth key's has no forward scope
+				if forward := delegation.GetForward(); forward != nil && bytes.Equal(forward.GetForwardSidecarId(), signed.GetSignerId()) {
+					mayKind, of = caseForwardingDelegationKind, signerId.String()
+				}
 			case bridge.SignedType_SIGNED_RECOVERY_BIND, bridge.SignedType_SIGNED_RECOVERY_REBIND:
 				// a rebind's fields up to the key are a bind's, by number
 				bind := &protocol.RecoveryBind{}
@@ -1264,6 +1273,8 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 		"device turned mail on (DESIGN 15.7), and a short case ends before")
 	record.MayHold(caseVaultAdminKind, "each consented device files its own RepoAdmin of its member's vault once it holds the vault's key, "+
 		"whichever device made it (DESIGN 11.12), and a short case ends before")
+	record.MayHold(caseForwardingDelegationKind, "each app's device delegates to its own VPN component, whose forwarding runs from the first "+
+		"launch (DESIGN 18.6), and a short case ends before")
 	record.MayHold("repo_create(vault)", "the app that decides a member's requests makes the member's vault where none stands, so that a request "+
 		"of ur on a computer reaches it, and a short case ends before")
 	return record
@@ -1292,6 +1303,9 @@ const caseMailboxAdminKind = "repo_admin(mailbox)"
 
 // The kind the close takes a device's own RepoAdmin of its member's vault by, as it does a mailbox's.
 const caseVaultAdminKind = "repo_admin(vault)"
+
+// The kind the close takes a device's Delegation to its own VPN component by.
+const caseForwardingDelegationKind = "delegation(forwarding)"
 
 // The purpose a statement of the authorization log is signed for, by its type (§6.11).
 func caseStatementPurpose(signed *bridge.Signed) (string, error) {
