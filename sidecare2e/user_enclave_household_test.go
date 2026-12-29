@@ -246,7 +246,9 @@ func TestE2eUserEnc3(t *testing.T) {
 
 		// Nothing of hers is in the container: not in its files, nor in what its programs are given.
 		identity := guest.Identity()
-		secrets := []string{"hyssop canary", userCalendarPassword, userTool3Path, computetest.FakeCalendarCaldavHost, sidecar.EvsKeyId(identity.SidecarId)}
+		// a program is given an id as its run's is, with dashes, and a path names one in hex
+		secrets := []string{"hyssop canary", userCalendarPassword, userTool3Path, computetest.FakeCalendarCaldavHost,
+			identity.SidecarId.String(), sidecar.EvsKeyId(identity.SidecarId)}
 		if found := room.holding(t, secrets...); len(found) != 0 {
 			t.Errorf("Dana's data and links stand in the container's %q", found)
 		}

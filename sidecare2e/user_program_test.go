@@ -1024,6 +1024,7 @@ func TestE2eUserProg2(t *testing.T) {
 		calls := len(sam.engine.Calls())
 		sam.clock.advanceTo(t, parked.Expires)
 		sam.comesTo(ctx, t, mailed, sidecar.ProgramSchedulePausedTimeout, morning(1))
+		sam.tellsFailed(ctx, t, mailed)
 		if count := sam.delivered(ctx, t, sam.mailbox.Address, unanswered); count != 0 || len(sam.engine.Calls()) != calls {
 			t.Fatalf("the unanswered send left %d summaries and %d more model calls", count, len(sam.engine.Calls())-calls)
 		}
@@ -1128,6 +1129,7 @@ func TestE2eUserProg2(t *testing.T) {
 		sam.clock.advanceTo(t, before.Add(7*time.Hour))
 		// the morning that waited for his approval all this time passed its pause limit, and starts no more
 		sam.givesUp(ctx, t, digest)
+		sam.tellsFailed(ctx, t, digest)
 		if made := len(sam.engine.Calls()); made != calls {
 			t.Fatalf("the changed digest made %d model calls past its pause limit", made-calls)
 		}
@@ -1212,12 +1214,13 @@ func TestE2eUserProg2Disclosure(t *testing.T) {
 			return fmt.Sprintf("acknowledging disclosure %s version %d for these runs alone", directFixtureDisclosure, version)
 		}
 
-		// the budget covers the first call's worst case, and what that call left of it not a second one's
+		// the budget covers the first call's worst case, and what that call left of it not a second one's: the run stops
+		// there, and the schedule waits until Sam gives it more
 		sam.schedule(ctx, t, prog2PaidNarrowNanoUsd, acknowledges(1), "Budget $0.02 a run and $1.00 a month")
 		// the lb refuses the run's first authorization: his laptop asks again, and the run makes one call within its budget
 		authorized := qualification.disturb(t, sam.world.World, userRefusedAuthorization())
 		sam.script(t, "narrow", 1)
-		sam.morning(ctx, t, 0, sidecar.ProgramScheduleStopped, 1)
+		sam.morning(ctx, t, 0, sidecar.ProgramScheduleStopped, sidecar.ProgramScheduleReasonBudget, 1)
 		authorized()
 		if stops := sam.stopped(); len(stops) != 1 || !strings.HasPrefix(stops[0], sidecar.HarnessStopError+": ") || !strings.Contains(stops[0], "the run's budget has") {
 			t.Fatalf("the run ended as %q, want it to stop at its budget", stops)
@@ -1229,7 +1232,7 @@ func TestE2eUserProg2Disclosure(t *testing.T) {
 		// Sam gives it more, and the next one ends its work
 		sam.schedule(ctx, t, prog2PaidWideNanoUsd, acknowledges(1), "Budget $0.20 a run and $1.00 a month")
 		sam.script(t, "wide", 2)
-		sam.morning(ctx, t, 1, sidecar.ProgramScheduleCompleted, 2)
+		sam.morning(ctx, t, 1, sidecar.ProgramScheduleCompleted, "", 2)
 		if stops := sam.stopped(); len(stops) != 1 || !strings.HasPrefix(stops[0], sidecar.HarnessStopEnded+":") {
 			t.Fatalf("the run ended as %q", stops)
 		}
@@ -1237,9 +1240,9 @@ func TestE2eUserProg2Disclosure(t *testing.T) {
 			t.Fatalf("the digest was written without the notes: %s", body)
 		}
 
-		// the provider says it keeps what it is sent now, so the next run sends it nothing
+		// the provider says it keeps what it is sent now, so the next run sends it nothing, and the schedule waits for Sam
 		sam.outside.publish(t, ctx, sam.world, sam.par15Laptop, 2, directFixtureDisclosure)
-		sam.morning(ctx, t, 2, sidecar.ProgramScheduleStopped, 0)
+		sam.morning(ctx, t, 2, sidecar.ProgramScheduleStopped, sidecar.ProgramScheduleReasonModel, 0)
 		if stops := sam.stopped(); 1 < len(stops) || len(stops) == 1 && !strings.HasPrefix(stops[0], sidecar.HarnessStopDisclosureRequired+":") {
 			t.Fatalf("the run ended as %q, want it to stop at the disclosure", stops)
 		}
@@ -1249,7 +1252,7 @@ func TestE2eUserProg2Disclosure(t *testing.T) {
 		sam.schedule(ctx, t, prog2PaidWideNanoUsd, acknowledges(2))
 		accepted()
 		sam.script(t, "acknowledged", 2)
-		sam.morning(ctx, t, 3, sidecar.ProgramScheduleCompleted, 2)
+		sam.morning(ctx, t, 3, sidecar.ProgramScheduleCompleted, "", 2)
 		if refused := sam.world.provider.Refusals(); len(refused) != 0 {
 			t.Fatalf("the provider refused %d calls", len(refused))
 		}

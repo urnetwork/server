@@ -284,10 +284,14 @@ func (self *userScrub18Audit) check(ctx context.Context, t testing.TB, desk *use
 	if bytes.Contains(bytes.ToLower(body), []byte("redact")) {
 		t.Error("the Team's hosted audit speaks of a redaction")
 	}
+	// its JSON would have a hash in hex or in base64, which the capture's scan looks for beside the bytes
+	audit := sidecartest.NewPrivacyCapture()
 	for label, value := range secrets {
-		if bytes.Contains(body, value) {
-			t.Errorf("the Team's hosted audit holds %s", label)
-		}
+		audit.Forbid(label, value)
+	}
+	audit.Add(sidecartest.PrivacyClassHandler, "the Team's hosted audit", body)
+	for _, finding := range audit.Scan() {
+		t.Errorf("the Team's hosted audit holds %s as %s", finding.Needle, finding.Form)
 	}
 
 	// Dana's vault is not his to read

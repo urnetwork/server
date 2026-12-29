@@ -113,6 +113,9 @@ type safeDeskArgs struct {
 
 // See the file comment.
 type safeDesk struct {
+	// what the check left to Dana, as the history that was read last shows it
+	shownAsked map[sidecar.Id]*sidecar.SafetyHistoryItem
+
 	settings *SafeDeskSettings
 	world    *World
 	network  *WorldNetwork

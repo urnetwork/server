@@ -17,7 +17,8 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 )
 
-// The automatic approvals Dana's terminal shows, by approval; the app shows the same bytes.
+// The automatic approvals Dana's terminal shows, by approval; the app shows the same bytes. What the check left to her, and
+// why, is there too: it stands in shownAsked.
 func (self *safeDesk) history(ctx context.Context, t testing.TB) map[sidecar.Id]*sidecar.SafetyHistoryItem {
 	t.Helper()
 	if err := self.laptopRecord.Flush(ctx); err != nil {
@@ -50,14 +51,26 @@ func (self *safeDesk) history(ctx context.Context, t testing.TB) map[sidecar.Id]
 	if itemsOf(terminal) != itemsOf(app) {
 		t.Fatalf("the terminal shows\n%s\nwhere the app shows\n%s", output, shown)
 	}
-	items := map[sidecar.Id]*sidecar.SafetyHistoryItem{}
-	for _, item := range terminal.Items {
-		if items[item.ApprovalId] != nil {
+	automatic, asked := safeHistoryItems(t, terminal)
+	self.shownAsked = asked
+	return automatic
+}
+
+// The automatic approvals of history and what the check left to the person, each by approval.
+func safeHistoryItems(t testing.TB, history *sidecar.SafetyHistory) (automatic, asked map[sidecar.Id]*sidecar.SafetyHistoryItem) {
+	t.Helper()
+	automatic, asked = map[sidecar.Id]*sidecar.SafetyHistoryItem{}, map[sidecar.Id]*sidecar.SafetyHistoryItem{}
+	for _, item := range history.Items {
+		if automatic[item.ApprovalId] != nil || asked[item.ApprovalId] != nil {
 			t.Fatalf("the history shows the approval %s twice", item.ApprovalId)
 		}
-		items[item.ApprovalId] = item
+		if item.Asked {
+			asked[item.ApprovalId] = item
+		} else {
+			automatic[item.ApprovalId] = item
+		}
 	}
-	return items
+	return automatic, asked
 }
 
 // Each decision and verdict of Dana's vault as her phone verified it.
@@ -114,7 +127,7 @@ func safeId(t testing.TB, raw []byte) sidecar.Id {
 }
 
 // Holds one of Dana's own decisions in the ledger to the signature of the device she made it on, her phone or her spare
-// computer, and the history to not showing it.
+// computer, and the history that was read last to showing it as left to her, with a reason, where the check read it.
 func (self *safeDesk) checkPerson(t testing.TB, ledger *safeDeskLedger, history map[sidecar.Id]*sidecar.SafetyHistoryItem, approvalId sidecar.Id) {
 	t.Helper()
 	decisions, signer := ledger.decisions[approvalId], self.phone.app.Core().Identity().SidecarId
@@ -128,6 +141,11 @@ func (self *safeDesk) checkPerson(t testing.TB, ledger *safeDeskLedger, history 
 	}
 	if history[approvalId] != nil {
 		t.Fatalf("the history of automatic approvals shows Dana's own decision of %s", approvalId)
+	}
+	item, verdict := self.shownAsked[approvalId], ledger.verdicts[approvalId]
+	left := verdict.GetVerdict() == uint32(sidecar.SafetyVerdictAsk) && verdict.GetReason() != uint32(sidecar.SafetyReasonNotAcknowledged)
+	if (item != nil) != left || left && (len(item.Notes) == 0 || item.Verdict != "held") {
+		t.Fatalf("the history shows %s, which Dana decided herself, as %+v by the check's %v", approvalId, item, verdict)
 	}
 }
 

@@ -392,7 +392,7 @@ func approveUserTeam1InTheApp(ctx context.Context, t testing.TB, closing *caseCl
 	t.Helper()
 	// an Admin's membership is signed as a member's first, and the AdminSet makes the Admin
 	newCasePerson(closing, name, nil).approve(ctx, t, name+"'s phone", app, &casePersonCard{
-		Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{number, `"joins_as":"member"`},
+		Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{number, `"admit_role":"member"`},
 	})
 }
 
