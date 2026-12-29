@@ -242,6 +242,8 @@ type caseClose struct {
 	// how often each client connected to the exchange, by its network: the first connection of a start, and each one made
 	// again for one that was lost. server keeps no row of a connection that closed
 	networkIdClientIdConnectionCounts map[server.Id]map[server.Id]int
+	// when each client was there, by its connections to the exchange and its requests (case_close_gone_test.go)
+	presence casePresence
 	// the commands the person typed, for the case's example (case_example_test.go)
 	typedCommands map[*exec.Cmd]*caseTypedCommand
 	// the auth keys that may still admit a device at the case's end, by reason
@@ -432,14 +434,17 @@ func (self *caseClose) listenServices(t testing.TB) {
 		sidecartest.CaseSurpriseError, `\[compute-models\]config does not hold [0-9a-f]{64} \([^()]+\), which a release asks for$`, 0, 64); err != nil {
 		t.Fatal(err)
 	}
+	surprises.Explain(self.presence.explain)
 	surprises.Collect(func(ctx context.Context) error {
 		log, err := self.readServiceLog()
 		if err != nil {
 			return fmt.Errorf("the services' log: %w", err)
 		}
+		now := time.Now()
 		for _, line := range strings.Split(string(log), "\n") {
 			if line != "" {
 				surprises.LogLine("services", line)
+				self.presence.serviceLine(line, sidecartest.CaseLogLineTime(line, now))
 			}
 		}
 		return nil
@@ -561,12 +566,14 @@ const caseExchangeName = "exchange"
 func (self *caseClose) wrapExchange(handler http.Handler) http.Handler {
 	if self.settings.DropTraffic {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			self.countConnection(r)
+			_, end := self.countConnection(r)
+			defer end()
 			handler.ServeHTTP(w, r)
 		})
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		self.countConnection(r)
+		signedIn, end := self.countConnection(r)
+		defer end()
 		capture := self.currentCapture()
 		if capture == nil {
 			http.Error(w, "the case's capture does not stand yet", http.StatusServiceUnavailable)
@@ -577,7 +584,7 @@ func (self *caseClose) wrapExchange(handler http.Handler) http.Handler {
 			defer self.stateLock.Unlock()
 			self.exchangeReached = true
 		}()
-		capture.WrapExchange(caseExchangeName, handler, self.countStart).ServeHTTP(w, r)
+		capture.WrapExchange(caseExchangeName, handler, signedIn).ServeHTTP(w, r)
 	})
 }
 
