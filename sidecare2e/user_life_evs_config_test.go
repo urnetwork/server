@@ -33,6 +33,19 @@ import (
 // networks. Today's reads purge and drop alone.
 const life6EvsFormat2Line = "  format2: {enabled: true, percent: 100, purge: on, drop: on}"
 
+// The authorization features that the older builds of LIFE-6 implement at most: the pinned EVS revisions and each `ur`.
+// None of them can judge the log of a network that has another one on: such an evs answers it 503.
+const life6OlderAuthFeatures = sidecar.AuthFeatureAgentRepos | sidecar.AuthFeatureComputePolicy | sidecar.AuthFeatureListeners |
+	sidecar.AuthFeatureEnclaves | sidecar.AuthFeatureImplicitTagOwners
+
+// Has what this process starts until the test's end, its devices and its services, implement no feature that came after
+// the older builds. A feature goes on only once every service knows it (DESIGN-COMPUTE §16.6), so a network that such
+// builds serve was made without the later ones. Before the world's settings, which say what the services implement.
+func useLife6OlderAuthFeatures(t testing.TB) {
+	t.Helper()
+	t.Cleanup(sidecar.RemoveAuthFeaturesImplementedForTest(sidecar.AuthFeaturesImplemented() &^ life6OlderAuthFeatures))
+}
+
 type life6EvsProcessFixture struct {
 	home         string
 	env          []string

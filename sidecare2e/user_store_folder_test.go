@@ -540,7 +540,7 @@ func (self *userStore2Folder) serveOverHttp(ctx context.Context, t testing.TB) {
 
 // Where `ur mount add` says git's ssh serves the folder, and the host key it says to expect there.
 var (
-	userStore2SshAddress = regexp.MustCompile(`over ssh it is ssh://ur@(127\.0\.0\.1|<this computer's address>):(\d+)(/\S+), (on this computer alone|for the network's devices whose registered SSH key may use the repo)`)
+	userStore2SshAddress = regexp.MustCompile(`over ssh it is ssh://ur@(127\.0\.0\.1|<this computer's address>):(\d+)(/\S+), (on this computer alone|for your network's devices whose registered SSH key may use the repo)`)
 	userStore2SshHostKey = regexp.MustCompile(`its ssh host key is (\S+ \S+)`)
 )
 
@@ -1087,7 +1087,7 @@ func (self *userStore2Folder) revokeBetween(ctx context.Context, t testing.TB) {
 	wrote := self.onLaptop.head(ctx, t)
 	self.together = append(self.together, last)
 
-	revoking := self.desktop.Terminal(ctx, t, "devices", "revoke", laptop.Binding.SidecarId.String())
+	revoking := self.desktop.Revoke(ctx, t, laptop.Binding.SidecarId.String(), time.Now())
 	if screen := revoking.Await("Revoke it? [y/N] "); !strings.Contains(screen, laptop.Binding.SidecarId.String()) {
 		t.Fatalf("the desktop asks about another device: %q", screen)
 	}

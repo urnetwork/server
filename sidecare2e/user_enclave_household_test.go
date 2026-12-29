@@ -265,7 +265,7 @@ func TestE2eUserEnc3(t *testing.T) {
 		}
 		tailor.Close()
 		moved := desk.cli.converse(ctx, []userFlAnswer{{question: "in enclave \"" + name + "\"", reply: "y"}}, "harness", "continue", tailor.Run().Id().String(), "--enclave="+name)
-		runs := regexp.MustCompile(`agent "[^"]*" \(([0-9a-f-]+)\) runs ([0-9a-f-]+) in enclave`).FindStringSubmatch(moved.output)
+		runs := regexp.MustCompile(`session "[^"]*" \(([0-9a-f-]+)\) runs ([0-9a-f-]+) in enclave`).FindStringSubmatch(moved.output)
 		if moved.err != nil || runs == nil {
 			t.Fatalf("continue the run in the enclave: %v\n%s", moved.err, moved.output)
 		}
@@ -299,7 +299,7 @@ func TestE2eUserEnc3(t *testing.T) {
 			t.Fatalf("read the enclave's run at the desk: %v", err)
 		}
 		back := desk.cli.converse(ctx, []userFlAnswer{{question: "Start a new run here", reply: "y"}}, "harness", "continue", runs[2], "--at="+last.NodeId.String())
-		home := regexp.MustCompile(`agent (\S+) \(([0-9a-f-]+)\) runs ([0-9a-f-]+), continuing`).FindStringSubmatch(back.output)
+		home := regexp.MustCompile(`session (\S+) \(([0-9a-f-]+)\) runs ([0-9a-f-]+), continuing`).FindStringSubmatch(back.output)
 		if back.err != nil || home == nil {
 			t.Fatalf("continue the enclave's run at the desk: %v\n%s", back.err, back.output)
 		}
@@ -400,8 +400,9 @@ func TestE2eUserEnc3(t *testing.T) {
 	})
 }
 
-// The rule of a policy document by which each person's own devices go into that person's enclaves (DESIGN-COMPUTE §12.5).
-const userEncSshGrant = `{"src": ["autogroup:member"], "dst": ["autogroup:self"], "allow": ["ssh"], "users": ["agent"]}`
+// The rule of a policy document by which each person's own devices reach the agents of that person's enclaves
+// (DESIGN-COMPUTE §7.10).
+const userEncAttachRule = `{"src": ["autogroup:member"], "dst": ["autogroup:self"], "allow": ["attach"]}`
 
 // A run in Dana's enclave reads her letter, and gets no shell after it. Another builds there, and may not read the letter.
 // Mail comes with a policy document, so her phone reaches the enclave's agents only once a rule of it says so.
@@ -429,11 +430,11 @@ func TestE2eUserEnc3Mailbox(t *testing.T) {
 		// Her policy has no rule for it, so her phone is told which one is missing, until she saves it.
 		phone := world.phoneBy(ctx, t, room, name)
 		world.hear(t, room)
-		const missing = "no ssh rule of the network's policy names it for this device and this user"
+		const missing = "the network's policy doesn't let this person open their own sessions; an Owner or Admin adds the rule " + userEncAttachRule
 		if err := phone.view.Manage(phone.harness); err == nil || !strings.Contains(err.Error(), missing) {
 			t.Fatalf("manage %s under a policy without its rule: %v, link states %v, relayed %s", phone.harness, err, phone.shown(), phone.relay.told())
 		}
-		version := world.saveMailPolicy(ctx, t, userEncSshGrant)
+		version := world.saveMailPolicy(ctx, t, userEncAttachRule)
 		if _, err := room.room.guest.Sidecar().ConfigFollower().Client().WaitFor(ctx, version); err != nil {
 			t.Fatalf("follow the network's policy at the enclave: %v", err)
 		}

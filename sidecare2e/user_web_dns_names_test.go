@@ -88,7 +88,7 @@ type web6Publisher struct {
 	leaf       []byte
 }
 
-// A host is suspended and comes back, an alias is released for good, and a lost name is reclaimed.
+// A host is suspended and comes back, an alias is released, taken back and released again, and a lost name is reclaimed.
 func TestE2eUserWeb6Names(t *testing.T) {
 	run := newUserVariantRun(t, "WEB-6", userVariantHosted)
 	closing := newCaseClose(t, "WEB-6", defaultPebbleCaseCloseSettings("WEB-6"))
@@ -300,7 +300,8 @@ func (self *web6NamesWorld) requireCase(ctx context.Context, t testing.TB, caseI
 }
 
 // Dana's network name becomes a public alias of her zone, and she releases it. From then on no authority may issue for
-// it, and nobody takes it again: not Dana, and not Kai.
+// it, and Kai can't take it. Dana, whose network still has the name, takes it back while it retires (DESIGN-NAMES.md S6),
+// which lets authorities issue again, and releases it once more: its 90 days start anew.
 func (self *web6NamesWorld) releaseAlias(ctx context.Context, t testing.TB) {
 	t.Helper()
 	name := self.networkName(ctx, t, self.dana.network.NetworkId)
@@ -322,16 +323,37 @@ func (self *web6NamesWorld) releaseAlias(ctx context.Context, t testing.TB) {
 		}
 	}
 	self.awaitSerial(ctx, t, before+1)
-	if refusal := self.call(ctx, t, self.dana, sidecar.NetworkDnsAliasClaimPath, &sidecar.DnsAliasClaimRequest{Name: name}, http.StatusConflict, nil); !strings.Contains(refusal, "never reassigned") {
-		t.Fatalf("Dana's second claim of %s was refused with %s", full, refusal)
-	}
 	self.call(ctx, t, self.kai, sidecar.NetworkDnsAliasClaimPath, &sidecar.DnsAliasClaimRequest{Name: name}, http.StatusConflict, nil)
-	var again sidecar.DnsAliasAnswer
-	self.call(ctx, t, self.dana, sidecar.NetworkDnsAliasReleasePath, &sidecar.DnsAliasReleaseRequest{Name: name}, http.StatusOK, &again)
-	if again.State != sidecar.DnsAliasStateRetiring || again.TombstoneTime == nil || !again.TombstoneTime.Equal(*released.TombstoneTime) {
-		t.Fatalf("a second release of %s answered %+v, not the first's end %v", full, again, released.TombstoneTime)
+	releasedAgain := func(first *time.Time) {
+		t.Helper()
+		var again sidecar.DnsAliasAnswer
+		self.call(ctx, t, self.dana, sidecar.NetworkDnsAliasReleasePath, &sidecar.DnsAliasReleaseRequest{Name: name}, http.StatusOK, &again)
+		if again.State != sidecar.DnsAliasStateRetiring || again.TombstoneTime == nil || !again.TombstoneTime.Equal(*first) {
+			t.Fatalf("a second release of %s answered %+v, not the first's end %v", full, again, first)
+		}
 	}
-	t.Logf("released, %s lets no authority issue for it, and neither Dana nor Kai may claim it, its end standing at %v", full, released.TombstoneTime)
+	releasedAgain(released.TombstoneTime)
+
+	before = self.serial
+	var back sidecar.DnsAliasAnswer
+	self.call(ctx, t, self.dana, sidecar.NetworkDnsAliasClaimPath, &sidecar.DnsAliasClaimRequest{Name: name}, http.StatusOK, &back)
+	if back.Name != full || back.State != sidecar.DnsAliasStateLive || back.TombstoneTime != nil {
+		t.Fatalf("Dana's claim of her own released %s: %+v", full, back)
+	}
+	self.awaitSerial(ctx, t, before+1)
+	self.awaitAnswer(ctx, t, full+".", dns.TypeCAA, 0)
+	self.call(ctx, t, self.kai, sidecar.NetworkDnsAliasClaimPath, &sidecar.DnsAliasClaimRequest{Name: name}, http.StatusConflict, nil)
+
+	before = self.serial
+	var last sidecar.DnsAliasAnswer
+	self.call(ctx, t, self.dana, sidecar.NetworkDnsAliasReleasePath, &sidecar.DnsAliasReleaseRequest{Name: name}, http.StatusOK, &last)
+	if last.State != sidecar.DnsAliasStateRetiring || last.TombstoneTime == nil || !released.TombstoneTime.Before(*last.TombstoneTime) {
+		t.Fatalf("the release after %s was taken back answered %+v, its first end %v", full, last, released.TombstoneTime)
+	}
+	self.awaitSerial(ctx, t, before+1)
+	self.awaitAnswer(ctx, t, full+".", dns.TypeCAA, 1)
+	releasedAgain(last.TombstoneTime)
+	t.Logf("released, %s lets no authority issue for it and Kai can't claim it, its end standing at %v", full, last.TombstoneTime)
 }
 
 // The database is one restored from before Dana's label: the replay of the certificate log finds the name again, held
@@ -411,7 +433,7 @@ func (self *web6NamesWorld) reclaimLostName(ctx context.Context, t testing.TB) {
 		}
 	}
 	for action, want := range map[string]int{
-		model.AdminEventActionDnsRecords: 2, model.AdminEventActionDnsAliasClaim: 1, model.AdminEventActionDnsAliasRelease: 1, model.AdminEventActionDnsLabelReclaim: 1,
+		model.AdminEventActionDnsRecords: 2, model.AdminEventActionDnsAliasClaim: 2, model.AdminEventActionDnsAliasRelease: 2, model.AdminEventActionDnsLabelReclaim: 1,
 	} {
 		if actions[action] != want {
 			t.Errorf("Dana's admin events hold %d of %s, want %d", actions[action], action, want)

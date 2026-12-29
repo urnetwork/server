@@ -113,6 +113,7 @@ func (self *dueDesktop) openChoice(ctx context.Context, t testing.TB, choice *du
 		t.Fatal(err)
 	}
 	harness.SetHost(userBotFileWorkspace(parent))
+	parent = harness.WorkspaceParentForTest()
 	view, err := self.app.NewHarness("{}")
 	if err != nil {
 		t.Fatal(err)

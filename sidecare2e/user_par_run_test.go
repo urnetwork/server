@@ -153,6 +153,7 @@ func withParStack(t *testing.T, settings *parStackSettings, run func(t testing.T
 		}
 		stack.workspace = t.TempDir()
 		stack.harness(t).SetHost(userBotFileWorkspace(stack.workspace))
+		stack.workspace = stack.harness(t).WorkspaceParentForTest()
 		stack.openDesktop(ctx, t, gitBinary, executable, binDir)
 		defer stack.reportRuns(t)
 		stack.turnReviewOff(ctx, t)

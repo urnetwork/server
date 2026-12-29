@@ -492,6 +492,7 @@ func TestE2eUserModel7Leave(t *testing.T) {
 		if _, err := team.RemoveMember(ctx, team.Owner, team.Owner.Devices()[0], cleo.member); err != nil {
 			t.Fatal(err)
 		}
+		cleo.hearRemoval(t, ctx)
 		for _, device := range cleo.devices {
 			awaitUserPlanGone(t, ctx, device)
 			if _, err := device.ask(ctx, userPlanChatGptModel, asked); err == nil {
@@ -729,6 +730,7 @@ func newUserPlanChat(t testing.TB, ctx context.Context, app *sdk.Sidecar, device
 	}
 	parent := t.TempDir()
 	harness.SetHost(userBotFileWorkspace(parent))
+	parent = harness.WorkspaceParentForTest()
 	view, err := app.NewHarness("{}")
 	if err != nil {
 		t.Fatal(err)

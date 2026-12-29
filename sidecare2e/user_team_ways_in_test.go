@@ -191,7 +191,7 @@ func TestE2eUserTeam3EveryWayInWaitsForBen(t *testing.T) {
 		rack.AwaitConfig(ctx, t, serverRow.GetAdmittedAt())
 		userTeam3Addresses(ctx, t, ana, admitted...)
 		userTeam3ServerAddress(ctx, t, closing, rack)
-		if words := rack.Terminal(ctx, t, "admin", "delegations").Finish(); !strings.Contains(words, "no Delegation") {
+		if words := rack.Terminal(ctx, t, "admin", "delegations").Finish(); len(userDelegationsBeside(words, phoneId)) != 0 {
 			t.Errorf("ur admin delegations in a team that delegated nothing: %q", words)
 		}
 

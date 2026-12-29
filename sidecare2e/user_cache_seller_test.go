@@ -433,6 +433,7 @@ func (self *userCacheFormsDevice) newAgent(t testing.TB, name string, model *use
 	t.Helper()
 	parent := t.TempDir()
 	self.harness.SetHost(userBotFileWorkspace(parent))
+	parent = self.harness.WorkspaceParentForTest()
 	spec := map[string]any{"name": name, "model": model.name()}
 	if 0 < len(tools) {
 		spec["tools"] = tools
@@ -446,7 +447,7 @@ func (self *userCacheFormsDevice) newAgent(t testing.TB, name string, model *use
 		t.Fatalf("start %s from the app: %v", name, err)
 	}
 	agent := userBotFileAgent(t, self.device.Sidecar(), idText)
-	entries, err := os.ReadDir(parent)
+	entries, err := agentFolders(parent)
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("%s has %d workspaces: %v", name, len(entries), err)
 	}

@@ -186,6 +186,20 @@ func (self *logMoveTest) requireServed(served bool) {
 	}
 }
 
+// The device that moves a network's log holds each device that api lists to the log's row of it. Both name the key by one
+// hash, or every other device of the network counts as one that nobody let in, and no log can move here.
+func TestNetworkLogMoveDevicesKeyIsNamedAsInTheLog(t *testing.T) {
+	key, err := bridge.NewSigningKey(bytes.Repeat([]byte{7}, bridge.SigningKeySeedSize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := bridge.SigningKeyHash(key.PublicKey())
+	listed := listedNetworkLogMoveDevice(&model.NetworkLogDevice{SidecarId: server.NewId(), ClientId: server.NewId(), IdentityPublicKey: key.PublicKey()})
+	if !bytes.Equal(listed.IdentityKeySha256, row[:]) {
+		t.Fatalf("api names the key %x, and the log's row %x", listed.IdentityKeySha256, row)
+	}
+}
+
 func TestNetworkLogMoves(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -193,7 +207,7 @@ func TestNetworkLogMoves(t *testing.T) {
 
 		// before the person agreed, nothing of the log is asked for
 		look := move.must(&NetworkConfigAdoptArgs{Step: NetworkLogMoveStepCheck, ByteCount: 1 << 20, SeatCount: 3})
-		keySha256 := sha256.Sum256(move.world.OwnerIdentityPublicKey())
+		keySha256 := bridge.SigningKeyHash(move.world.OwnerIdentityPublicKey())
 		if look.N != 0 || len(look.Devices) != 1 || look.Devices[0].SidecarId != move.sidecarId || look.Devices[0].ClientId != *move.clientSession.ByJwt.ClientId ||
 			!bytes.Equal(look.Devices[0].IdentityKeySha256, keySha256[:]) || look.MonthNanoUsdPerGb <= 0 {
 			t.Errorf("the first look: %+v", look)

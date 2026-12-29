@@ -70,7 +70,7 @@ func runUserMentorReview(t testing.TB, ctx context.Context, stack *userBot7Stack
 	if err := view.SetReviewer(name, "", target, preview.Quote, true); err != nil {
 		t.Fatal(err)
 	}
-	before, err := os.ReadDir(workspace)
+	before, err := agentFolders(workspace)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +84,7 @@ func runUserMentorReview(t testing.TB, ctx context.Context, stack *userBot7Stack
 		}
 	}()
 	agent := userBotFileAgent(t, stack.app.Core(), id)
-	after, err := os.ReadDir(workspace)
+	after, err := agentFolders(workspace)
 	if err != nil {
 		t.Fatal(err)
 	}

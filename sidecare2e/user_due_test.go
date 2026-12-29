@@ -4316,6 +4316,7 @@ func (self *dueStack) openPhoneChoice(ctx context.Context, t testing.TB, choice 
 	if err != nil {
 		t.Fatal(err)
 	}
+	parent = agentFoldersParent(t, self.phone.Core())
 	return self.openAgent(ctx, t, view, self.phone.Core(), parent, choice)
 }
 

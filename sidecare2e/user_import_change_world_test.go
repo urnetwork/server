@@ -401,9 +401,7 @@ func (self *userImportRoomWorld) signInDesk(ctx context.Context, t testing.TB) {
 		t.Fatal(err)
 	}
 	t.Setenv("XDG_RUNTIME_DIR", directory)
-	api := self.space.GetApi()
-	previous := api.GetByJwt()
-	defer api.SetByJwt(previous)
+	api := ownUserDesktopApi(t, self.space)
 	api.SetByJwt(session.NewByJwt(self.network.NetworkId, self.network.OwnerUserId, self.network.Name, false, false).Testing_Sign())
 	signedIn, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{DeviceDescription: "a laptop", DeviceSpec: "synthetic laptop"})
 	if err != nil || signedIn == nil || signedIn.Error != nil || signedIn.ByClientJwt == "" {

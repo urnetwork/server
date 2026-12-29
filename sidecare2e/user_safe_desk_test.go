@@ -483,9 +483,7 @@ func (self *safeDesk) startDaemon(ctx context.Context, t testing.TB, executable 
 // The desktop app on Dana's laptop, signed in as she is and opened on her network at the laptop's daemon.
 func (self *safeDesk) openDesktop(ctx context.Context, t testing.TB, space *sdk.NetworkSpace) *sdk.Sidecar {
 	t.Helper()
-	api := space.GetApi()
-	previous := api.GetByJwt()
-	defer api.SetByJwt(previous)
+	api := ownUserDesktopApi(t, space)
 	api.SetByJwt(self.root)
 	signedIn, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{DeviceDescription: "Dana's laptop", DeviceSpec: "synthetic laptop"})
 	if err != nil || signedIn == nil || signedIn.Error != nil || signedIn.ByClientJwt == "" {

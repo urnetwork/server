@@ -607,9 +607,7 @@ func openUserHstr8App(ctx context.Context, t testing.TB, world *dueHostWorld, la
 	if err := os.Symlink(desk.cli.instance+".sock", filepath.Join(desk.cli.home, "ur", sdk.DefaultSidecarSettings().Instance+".sock")); err != nil {
 		t.Fatal(err)
 	}
-	api := world.space.GetApi()
-	previous := api.GetByJwt()
-	defer api.SetByJwt(previous)
+	api := ownUserDesktopApi(t, world.space)
 	api.SetByJwt(session.NewByJwt(world.network.NetworkId, world.network.OwnerUserId, "dana", false, false).Testing_Sign())
 	signedIn, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{DeviceDescription: "Dana's laptop", DeviceSpec: "synthetic laptop"})
 	if err != nil || signedIn == nil || signedIn.Error != nil || signedIn.ByClientJwt == "" {

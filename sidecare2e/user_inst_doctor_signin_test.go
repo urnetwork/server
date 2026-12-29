@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"net"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -25,8 +24,6 @@ import (
 
 // The host of the table that Dana's laptop cannot reach.
 const userDocLostHost = "dns.store-five.example"
-
-var userDocLoginPrompt = regexp.MustCompile(`If it does not open, open:\n\n  (\S+)\n\nApprove only if the page shows this code:\n\n  (\S+)\n`)
 
 // Waits until the instance's one network is in state, for reason where that is not empty, as ur status shows it.
 func (self *userOffComputer) AwaitState(ctx context.Context, t testing.TB, state sidecar.SidecarState, reason sidecar.SidecarStateReason) {
@@ -96,16 +93,7 @@ func (self *userOffComputer) SetUpAgain(ctx context.Context, t testing.TB) strin
 	terminal := self.Open(ctx, t, self.urCommand("setup")...)
 	self.Expect(ctx, t, terminal, "start over as a new device? [y/N] ")
 	self.Type(t, terminal, "y")
-	self.Expect(ctx, t, terminal, "Approve only if the page shows this code:\r\n\r\n")
-	self.Expect(ctx, t, terminal, "\r\n")
-	prompt := userDocLoginPrompt.FindStringSubmatch(terminal.Screen())
-	if prompt == nil {
-		t.Fatalf("%s: ur setup shows no page and code: %q", self.Name, terminal.Screen())
-	}
-	if page := answerInst7Consent(ctx, t, self.World.userVariantWorld, self.Name, prompt[1], self.World.Credential, true); page != prompt[2] {
-		t.Fatalf("%s: the page shows the code %q and the terminal %q", self.Name, page, prompt[2])
-	}
-	return self.finishLogin(ctx, t, terminal)
+	return self.login(ctx, t, terminal)
 }
 
 // Dana's laptop has a locked instance, one whose keys are gone, a state folder others may open, a clock three minutes
@@ -149,7 +137,7 @@ func TestE2eUserInst24(t *testing.T) {
 			"The clock is 3 minutes ahead of the API's time. Check system time settings.",
 			"Cannot reach " + userDocLostHost + ". Check the network or proxy.",
 			"This instance is locked. Run ur unlock.",
-			"This device is no longer enrolled in network " + networkId + " (keystore_lost). Run ur --instance=work setup.",
+			"This computer lost its keys to a network. Run ur --instance=work keychain recover with your recovery code, or ur --instance=work keychain start-over without it.",
 		}
 		fails := []string{named[0], named[1], named[2], open[0], open[1], named[3]}
 		var screen string
@@ -244,7 +232,9 @@ func TestE2eUserInst24(t *testing.T) {
 		if err := on.WriteFile(on.Home()+store, []byte(`{"version":1,"by_jwt":"`+secret+`"}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		const update = "Update the app holding a readable network credential."
+		const update = "A URnetwork app on this computer keeps your account's sign-in where other programs can read it. " +
+			"Update the app and open it once while online, or remove the app. " +
+			"An account that has no way to sign in yet needs one first: add it in the app's account settings."
 		screen = on.DoctorIdle(ctx, t, 1)
 		requireUserDocFails(t, on, screen, update, update)
 		if strings.Contains(screen, secret) {

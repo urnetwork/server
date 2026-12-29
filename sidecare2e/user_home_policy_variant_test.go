@@ -577,7 +577,7 @@ func runUserHome10Island(t *testing.T, run *userVariantRun) {
 		api := world.World.T3().Api()
 		bearer := "Bearer " + api.ClientToken(tablet.app.Core().Identity().ClientId)
 		requireUserLife4Identity(ctx, t, api, tabletId, bearer, true)
-		removing := laptop.Terminal(ctx, t, "devices", "revoke", tabletId.String())
+		removing := laptop.Revoke(ctx, t, tabletId.String(), time.Now())
 		removing.Await("Revoke it? [y/N] ")
 		removing.Answer("yes")
 		words := removing.Finish()

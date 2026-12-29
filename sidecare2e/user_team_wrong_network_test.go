@@ -312,17 +312,11 @@ func (self *userTeam1Crossed) requireNamed(t testing.TB, terminal *userVariantTe
 	}
 }
 
-// Ben allows the terminal's one command, at path, on the page its `ur` opened, with his browser signed in to side's Team.
+// Ben allows the terminal's one command, at path, by its code, with his browser signed in to side's Team.
 func (self *userTeam1Crossed) approve(ctx context.Context, t testing.TB, terminal *userVariantTerminal, side *userTeam1Side, path string) {
 	t.Helper()
-	prompt := userTeam4CommandPrompt.FindStringSubmatch(terminal.Await("Approve only if the page shows this code:\r\n\r\n") + terminal.Await("\r\n\r\n"))
-	if prompt == nil {
-		t.Fatalf("%s shows no page and code: %q", terminal.name, terminal.screen())
-	}
-	self.requireNamed(t, terminal)
-	if code := answerUserCommandConsent(ctx, t, self.base, userTeam1CrossedLaptop, prompt[1], side.signIn(), path, true); code != prompt[2] {
-		t.Fatalf("the page shows the code %s and %s %s", code, terminal.name, prompt[2])
-	}
+	browser, userCode, shown := self.typeCode(t, terminal, side)
+	browser.consentDevice(ctx, t, userTeam1CrossedLaptop, userCode, shown, func(command *oauth.UrcliConsent) bool { return command.Path == path })
 }
 
 // Ben's browser, signed in to side's Team, at the page where he types the terminal's code, with the code and the one that
@@ -377,15 +371,18 @@ func (self *userTeam1Crossed) requireInvited(ctx context.Context, t testing.TB, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(inviteIds) != 1 || !strings.Contains(words, "invite "+inviteIds[0].String()+" for "+userTeam1CrossedEmail) {
+	if len(inviteIds) != 1 {
 		t.Fatalf("the harbor's Team has the invitations %v of Gus, and Ben's terminal says:\n%s", inviteIds, words)
 	}
-	_, after, linked := strings.Cut(words, "its link, for the person alone, shown once: ")
+	_, after, linked := strings.Cut(words, "Send this link to them and to nobody else. It isn't shown again:\r\n\r\n")
 	if lost {
-		if linked || !strings.Contains(words, "its bearer was in an answer that was lost: invite the person again") {
+		if linked || !strings.Contains(words, "the invite was made, but the answer with its link was lost. Invite "+userTeam1CrossedEmail+" again. The lost one ends unused") {
 			t.Fatalf("an invitation whose answer was lost:\n%s", words)
 		}
 		return
+	}
+	if !strings.Contains(words, userTeam1CrossedEmail+" is invited as member, until ") {
+		t.Errorf("Ben's terminal does not say whom he invited, and as what:\n%s", words)
 	}
 	link, _, _ := strings.Cut(after, "\r\n")
 	invite, err := sidecar.ParseMemberInvite(link, nil)

@@ -193,11 +193,13 @@ func userAttach7Limit(ctx context.Context, t testing.TB, desk *userAttachDesk, c
 			return held < grown
 		})
 	}
-	if card := desk.card(ctx, t, run, "says that it works", func(card *sidecar.DaemonRunCard) bool { return card.LastWords != "" }); card.LastWords != "still working" ||
+	// that it still works says nothing of what it does: the card stays started, with no tool and no words (DESIGN-UI.md's
+	// T19)
+	if card := desk.card(ctx, t, run, "is there", func(*sidecar.DaemonRunCard) bool { return true }); card.LastWords != "" ||
 		card.Tool != "" || card.State != "started" || card.Result != "" {
 		t.Errorf("the working task's card reads %+v", card)
 	}
-	desk.show(ctx, t, "a working task", run, run, "still working")
+	desk.show(ctx, t, "a working task", run, run, "started")
 	// one place is left, which no later word of its work may take
 	for range 2 {
 		desk.clock.advance(userAttach7Interval)

@@ -235,6 +235,7 @@ func (self *dueStack) openDesk(ctx context.Context, t testing.TB, executable str
 		t.Fatal(err)
 	}
 	desk.harness.SetHost(userModelTerminalWorkspace(desk.workspace))
+	desk.workspace = desk.harness.WorkspaceParentForTest()
 
 	home := t.TempDir()
 	desk.daemon, err = sidecar.NewDaemon(ctx, &sidecar.DaemonSettings{Instance: self.settings.Instance, Home: home, StateDirectory: home,
@@ -511,7 +512,7 @@ func (self *dueDesk) knows(ctx context.Context, t testing.TB, models ...string) 
 // Puts a file of Dana's in the folder of the laptop's only agent.
 func (self *dueDesk) put(t testing.TB, path, text string) {
 	t.Helper()
-	folders, err := os.ReadDir(self.workspace)
+	folders, err := agentFolders(self.workspace)
 	if err != nil || len(folders) != 1 {
 		t.Fatalf("the laptop's agents have %d folders: %v", len(folders), err)
 	}
@@ -527,7 +528,7 @@ func (self *dueDesk) put(t testing.TB, path, text string) {
 // What the file at path reads in each agent's folder that has one.
 func (self *dueDesk) files(t testing.TB, path string) []string {
 	t.Helper()
-	folders, err := os.ReadDir(self.workspace)
+	folders, err := agentFolders(self.workspace)
 	if err != nil {
 		t.Fatal(err)
 	}

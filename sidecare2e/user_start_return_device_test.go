@@ -210,13 +210,7 @@ func (self *userStart6Laptop) loginAgain(ctx context.Context, t testing.TB, exit
 	if exit == 0 {
 		return self.login(ctx, t, terminal)
 	}
-	self.Expect(ctx, t, terminal, "Approve only if the page shows this code:\r\n\r\n")
-	self.Expect(ctx, t, terminal, "\r\n")
-	prompt := userOffLoginPrompt.FindStringSubmatch(terminal.Screen())
-	if prompt == nil {
-		t.Fatalf("the %s's login shows no page and codes: %q", self.Name, terminal.Screen())
-	}
-	self.World.ConsentLogin(ctx, t, self.Name, prompt[2], prompt[3])
+	self.answerLogin(ctx, t, terminal, true)
 	return self.Finish(ctx, t, terminal, exit)
 }
 

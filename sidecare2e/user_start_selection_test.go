@@ -1314,7 +1314,7 @@ func (self userStartSelectionSearch) reportRunningIndex(ctx context.Context, t t
 	readCtx, stop := context.WithTimeout(ctx, 5*time.Second)
 	defer stop()
 	client, err := sidecar.DialDaemon(readCtx, filepath.Join(native.dir, "ur", "s5.sock"), &sidecar.DaemonHello{
-		UrLocal: 1, Version: sidecar.Version, Mode: sidecar.DaemonModeControl, Pid: int64(os.Getpid()), Cwd: native.dir,
+		UrLocal: 1, Version: cmp.Or(native.version, sidecar.Version), Mode: sidecar.DaemonModeControl, Pid: int64(os.Getpid()), Cwd: native.dir,
 	})
 	if err != nil {
 		t.Logf("the daemon's search status socket answered %v", err)
@@ -1368,7 +1368,7 @@ func logUserStart7Daemon(t testing.TB, path string) {
 func (self userStartSelectionSearch) check(ctx context.Context, t testing.TB, native *s5NativeUr, cwd string) {
 	t.Helper()
 	control, err := sidecar.DialDaemon(ctx, filepath.Join(native.dir, "ur", "s5.sock"), &sidecar.DaemonHello{
-		UrLocal: 1, Version: sidecar.Version, Mode: sidecar.DaemonModeControl, Pid: int64(os.Getpid()), Cwd: cwd,
+		UrLocal: 1, Version: cmp.Or(native.version, sidecar.Version), Mode: sidecar.DaemonModeControl, Pid: int64(os.Getpid()), Cwd: cwd,
 	})
 	if err != nil {
 		t.Fatalf("open the project's control session: %v", err)
@@ -1700,7 +1700,7 @@ func unlockUserStartSelectionKeyFile(ctx context.Context, t testing.TB, native *
 		t.Fatalf("native unlock with a key file: %v (%s)", err, output)
 	}
 	client, err := sidecar.DialDaemon(callCtx, filepath.Join(native.dir, "ur", "s5.sock"), &sidecar.DaemonHello{
-		UrLocal: 1, Version: sidecar.Version, Mode: sidecar.DaemonModeControl, Pid: int64(os.Getpid()), Cwd: native.dir,
+		UrLocal: 1, Version: cmp.Or(native.version, sidecar.Version), Mode: sidecar.DaemonModeControl, Pid: int64(os.Getpid()), Cwd: native.dir,
 	})
 	if err != nil {
 		t.Fatal(err)

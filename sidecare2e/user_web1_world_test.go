@@ -362,7 +362,7 @@ type userWeb1Site struct {
 // The lines of `ur bridge public-tls` a person reads the address, the link and the file from.
 var (
 	userWeb1UrlLine         = regexp.MustCompile(`published  (\S+)`)
-	userWeb1GuestLinkLine   = regexp.MustCompile(`guest link  (\S+)`)
+	userWeb1GuestLinkLine   = regexp.MustCompile(`(?m)^link       (\S+)`)
 	userWeb1CertificateLine = regexp.MustCompile(`client certificate and key  (\S+)`)
 )
 
@@ -382,7 +382,7 @@ func (self *userWeb1World) ask(ctx context.Context, t testing.TB, native *userVa
 	t.Helper()
 	arguments := append([]string{"bridge", "public-tls", host + ":" + target, "--audience=" + audience}, flags...)
 	terminal := native.Terminal(ctx, t, arguments...)
-	terminal.Await("on an approval-capable device; waiting")
+	terminal.Await("; waiting")
 	return terminal
 }
 

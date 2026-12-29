@@ -367,13 +367,13 @@ func (self *upd6Way) require(ctx context.Context, t testing.TB, kit *releaseKit)
 			t.Errorf("%s: ur update asked for %s %s", on.Name, write.Kind, write.Path)
 		}
 	}
-	requests := kit.Site.RequestsSince(asked)
+	requests, public := kit.Site.FilesRead(asked), updReads(updRelease3)[:4]
 	if (len(requests) == 0) != built {
 		t.Errorf("%s: ur update sent %d requests", on.Name, len(requests))
 	}
-	for _, request := range requests {
-		if !strings.HasPrefix(request.Address(), computetest.FakeReleaseStatementUrl+"/") {
-			t.Errorf("%s: ur update fetched %s", on.Name, request.Address())
+	for _, name := range requests {
+		if !slices.Contains(public, name) {
+			t.Errorf("%s: ur update fetched %s", on.Name, name)
 		}
 	}
 	if err := kit.Site.CheckAnonymous(asked, "dana"); err != nil {
@@ -459,5 +459,5 @@ func TestE2eUserUpd6(t *testing.T) {
 // UPD-6's device leg: a Mac with install.sh's ur.app and a Windows computer with the zip's folder. The Linux worker has
 // neither; TestE2eUserUpd6 runs what ur does on a computer laid out as a Mac.
 func TestE2eUserUpd6Devices(t *testing.T) {
-	t.Skip("not run: UPD-6's device leg needs a Mac with install.sh's signed ur.app and a Windows computer with the release's zip, each reaching the stand-in for ur.io, and a signed test release of both systems")
+	t.Skip("not run: UPD-6's device leg needs a Mac with install.sh's signed ur.app and a Windows computer with the release's zip, each reaching the stand-in for GitHub, and a signed test release of both systems")
 }

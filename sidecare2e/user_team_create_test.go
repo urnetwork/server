@@ -713,17 +713,12 @@ func admitUserTeam1Phone(ctx context.Context, t testing.TB, team *WorldTeam, mem
 	if err := core.TrustFirstUse(otherGenesis); !errors.Is(err, sidecar.ErrSidecarAnchorMismatch) {
 		t.Fatalf("%s's sidecar did not refuse a different genesis after pinning: %v", member.Name, err)
 	}
-	admit := &protocol.SidecarAdmit{
-		NetworkId:         join.NetworkId.Bytes(),
-		SidecarId:         join.SidecarId.Bytes(),
-		IdentityPublicKey: join.IdentityPublicKey,
-		IdentityAlg:       model.SidecarIdentityAlgDouble,
-		MemberId:          join.MemberId.Bytes(),
-		Capabilities:      uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED),
-	}
-	pin, err := team.FileStatement(ctx, invite.Inviter, bridge.SignedType_SIGNED_SIDECAR_ADMIT, admit)
+	pin, err := team.LetInByInvite(ctx, member, invite, member.Name+"'s first phone", core)
 	if err != nil {
-		t.Fatalf("the Owner admits %s's first phone: %v", member.Name, err)
+		t.Fatal(err)
+	}
+	if err := team.Sync(ctx, pin.GetVersion()); err != nil {
+		t.Fatal(err)
 	}
 	config, err := core.ConfigFollower().WaitStanding(ctx)
 	if err != nil {

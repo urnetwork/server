@@ -36,7 +36,7 @@ const (
 	userPolicyOtherDirect  = "engy-" + directFixtureOther + "-off"
 	userPolicyFloorText    = "below the network's assurance floor AP"
 	userPolicyProviderText = "its provider is not among the network's allowed providers"
-	userPolicyTeeOnlyText  = "tee_only allows TEE models alone"
+	userPolicyTeeOnlyText  = "Not private is off in your model settings"
 	userPolicyAllowText    = "no glob of allow matches it"
 )
 
@@ -169,7 +169,7 @@ func TestE2eUserModel5(t *testing.T) {
 		surfaces.checkListed(t, ctx, listed)
 		surfaces.checkRefused(t, ctx, directFixtureModel, userPolicyTeeOnlyText)
 		surfaces.checkRunner(t, ctx, directFixtureModel, userPolicyOtherDirect, userPolicyTee)
-		surfaces.checkAgentRefused(t, ctx, "TEE only is on")
+		surfaces.checkAgentRefused(t, ctx, "Not private is off")
 		assertUserPolicyUnavailable(t, listed, directFixtureModel, userPolicyTeeOnlyText)
 		assertUserPolicyUnavailable(t, listed, userPolicyTee, userPolicyAllowText)
 		assertUserModelPolicyRefusal(t, ctx, cli, device.Router, directFixtureModel, "", sidecar.ComputeModelRuleTeeOnly, userPolicyTeeOnlyText)

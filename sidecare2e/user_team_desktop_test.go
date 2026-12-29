@@ -98,6 +98,9 @@ func TestE2eUserTeam1DesktopJoins(t *testing.T) {
 		device := newUserStartSelectionDesktop(ctx, t, teamSpace, root)
 		defer closeUserStartSelectionDesktop(t, device)
 		s12SdkResult(ctx, t, "join the team by the daemon", func(callback sdk.SidecarResultCallback) { app.EnrollWithDevice(device, callback) })
+		teamSpace.GetApi().SetByJwt(root)
+		app.Team().SetApi(teamSpace.GetApi())
+		askUserTeam1ByKeptLink(ctx, t, app, teamSpace.GetApi())
 		if userTeam1KeepsLink(keys, invite.Link) {
 			t.Error("the desktop app keeps the link its daemon joined by")
 		}

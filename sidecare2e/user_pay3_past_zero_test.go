@@ -18,6 +18,7 @@ import (
 
 	"github.com/urnetwork/connect"
 
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
 	computemodel "github.com/urnetwork/sidecar/model"
@@ -46,6 +47,9 @@ func TestE2eUserPay3PastZero(t *testing.T) {
 	clock := newParClock()
 	settings.ConfigureComputer = userPay3ScheduleClock(clock)
 	runUserToolSearchWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld, search *userToolSearch) {
+		// What her plan includes with us needs no credit, whatever her account's state is (owner decision 1341), and she stores
+		// far less than that here: with nothing included, all of it is above, as a longer history of hers would be.
+		defer model.Testing_SetNetworkStorageIncluded(0, 0)()
 		desk, computer, networkId := world.desk, world.network.Owner(), world.network.NetworkId
 		addUserTool2Sites(world.public)
 		// The rules that opened her mail replaced her network's first ones, which let each member search.
@@ -64,8 +68,8 @@ func TestE2eUserPay3PastZero(t *testing.T) {
 			}
 		}
 
-		// A suspended account's hosted store is read-only until a top-up (DESIGN-COMPUTE §48.11), from evs's next read of
-		// who may add nothing.
+		// What a suspended account stores above its plan's own is read-only until a top-up (DESIGN-COMPUTE §48.11), from
+		// evs's next read of who may add nothing.
 		awaitStore := func(readOnly bool) {
 			t.Helper()
 			storeCtx, cancel := context.WithTimeout(ctx, userToolTurnTimeout)
@@ -84,7 +88,7 @@ func TestE2eUserPay3PastZero(t *testing.T) {
 		agent := desk.newAgent(ctx, "lantern-keeper", "read", sidecar.HarnessToolMailList, sidecar.HarnessToolMailRead,
 			sidecar.WebFetchToolName, sidecar.WebSearchToolName)
 		// Dana puts her notes in the agent's own folder.
-		folder := checkUserBotFileWorkspace(t, filepath.Join(filepath.Dir(desk.cli.home), "work"), true)
+		folder := checkUserBotFileWorkspace(t, desk.harness.WorkspaceParentForTest(), true)
 		if err := os.WriteFile(filepath.Join(folder, userPay3NotesFile), []byte(userPay3Notes+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}

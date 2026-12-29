@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,8 @@ type userReviewCompanies struct {
 	code, browser *computetest.FakePlanIssuer
 	grok, chat    *computetest.FakePlanApi
 	name          string
+	// what the signed definition says of every model of OpenAI's, whose list gives a name alone
+	chatDefaults sidecar.PlanModelDefaults
 }
 
 // Authorize exactly two signed models. The additional invisible row has
@@ -65,7 +68,25 @@ func newUserPlanCompanies(t testing.TB, world *directComputeWorld, models func(c
 	}
 	people.code, people.grok = issuer(computetest.FakePlanGrok, nil)
 	people.browser, people.chat = issuer(computetest.FakePlanChatGpt, people.code)
+	people.chatDefaults = userPlanChatDefaults(models(computetest.FakePlanChatGpt))
 	return people
+}
+
+// What holds for all the models the person is offered: the least window, and the efforts of the first of them.
+func userPlanChatDefaults(models []computetest.FakePlanModel) sidecar.PlanModelDefaults {
+	defaults := sidecar.PlanModelDefaults{ContextWindow: 65536, MaxOutput: 4096}
+	offered := slices.DeleteFunc(slices.Clone(models), func(model computetest.FakePlanModel) bool { return !model.Visible })
+	for index, model := range offered {
+		if index == 0 || model.ContextWindow < defaults.ContextWindow {
+			defaults.ContextWindow = model.ContextWindow
+		}
+	}
+	if 0 < len(offered) {
+		for _, effort := range offered[0].Efforts {
+			defaults.Efforts = append(defaults.Efforts, sidecar.InferEffort(effort))
+		}
+	}
+	return defaults
 }
 
 // Give each issuer its own disclosure and exact case-sensitive maker
@@ -128,8 +149,8 @@ func (self *userReviewCompanies) addPlans(t testing.TB, world *directComputeWorl
 			"model_families": families(id),
 		}
 		if id == sidecar.PlanIdChatGpt {
-			// its list names no windows
-			line["model_defaults"] = map[string]any{"context_window": 65536, "max_output": 4096}
+			// its list names no windows and no efforts
+			line["model_defaults"] = self.chatDefaults
 		}
 		lines = append(lines, line)
 	}

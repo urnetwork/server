@@ -109,7 +109,7 @@ func approveHarnessRun(ctx context.Context, t testing.TB, phone *sidecart3.T3Dev
 			t.Fatalf("the approval does not show %q:\n%s", text, item.Render.Text())
 		}
 	}
-	if err := approver.Decide(ctx, item.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove},
+	if err := approver.Decide(ctx, item.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: item.RequestSha256},
 		sidecar.SidecarActConfirmed, nil); err != nil {
 		t.Fatalf("approve the run on the phone: %v", err)
 	}

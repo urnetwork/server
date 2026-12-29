@@ -46,7 +46,7 @@ func TestE2eUserOpen10Site(t *testing.T) {
 		self.page.Files(ctx, t, "chat", "back")
 		opened = self.page.OpenFile(ctx, t, "chat", self.notes.url+"/"+sitePageFilesLog, "")
 		closing.Plant(closing.currentCapture(), "a line of the log", log)
-		closing.Screens().Showed("ur.io", "the log", opened.Revision.ReadOnly+"\n"+opened.Text[:min(len(opened.Text), 4*len(open10LogLine))])
+		closing.Screens().Showed("ur.io", "the log", opened.File.ReadOnly+"\n"+opened.Text[:min(len(opened.Text), 4*len(open10LogLine))])
 		closing.Screens().Says("ur.io", "the log", userOpenPastLimit, log)
 		self.page.Files(ctx, t, "chat", "back")
 		closing.finish(ctx, t)
