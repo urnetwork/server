@@ -450,8 +450,8 @@ func openUserDec10Browser(t testing.TB, closing *caseClose, windowCount int) (*u
 func (self *userDec10Browser) openPage(ctx context.Context, t testing.TB, settings *sitePageSettings) {
 	t.Helper()
 	self.page = newSitePage(ctx, t, self.userVariantWorld, settings)
-	self.page.Open(ctx, t, userDec10PageTab)
 	self.page.SignIn(ctx, t, self.mailbox.address, self.mailbox.password)
+	self.page.Open(ctx, t, userDec10PageTab)
 	self.page.Enroll(ctx, t, userDec10PageTab)
 	self.page.ApproveOn(ctx, t, userDec10PageTab, self.Laptop)
 }
