@@ -251,13 +251,19 @@ func (self *userHstrRequest) say(role, text string) {
 
 // Reads a Responses request, whose head is a developer's message.
 func readUserHstrPlanRequest(body []byte) (*userHstrRequest, error) {
+	type function struct {
+		Name       string
+		Parameters json.RawMessage
+	}
 	sent := struct {
 		Model     string
 		Input     []json.RawMessage
 		Reasoning *struct{ Effort string }
 		Tools     []struct {
-			Name       string
-			Parameters json.RawMessage
+			function
+			// a ChatGPT plan's functions stand in one namespace
+			Type  string
+			Tools []function
 		}
 	}{}
 	if err := json.Unmarshal(body, &sent); err != nil {
@@ -285,7 +291,13 @@ func readUserHstrPlanRequest(body []byte) (*userHstrRequest, error) {
 		}
 	}
 	for _, tool := range sent.Tools {
-		request.head.Tools = append(request.head.Tools, &sidecar.InferTool{Name: tool.Name, Schema: tool.Parameters})
+		functions := []function{tool.function}
+		if tool.Type == "namespace" {
+			functions = tool.Tools
+		}
+		for _, function := range functions {
+			request.head.Tools = append(request.head.Tools, &sidecar.InferTool{Name: function.Name, Schema: function.Parameters})
+		}
 	}
 	return request, nil
 }
