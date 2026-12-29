@@ -104,14 +104,15 @@ const openInMemory = (name, version, upgrade) => new Promise((resolve, reject) =
 });
 globalThis.indexedDB = {
   open(name, version) {
-    const request = {result: undefined, error: null, onsuccess: null, onerror: null, onupgradeneeded: null, onblocked: null};
+    const request = {result: undefined, error: null, transaction: null, onsuccess: null, onerror: null, onupgradeneeded: null, onblocked: null};
     (async () => {
       if (!control.databases.has(name)) {
         const kept = await ask("read", {database: name});
         if (kept.stores) {
-          await openInMemory(name, kept.version, (opening) => {
+          const filling = await openInMemory(name, kept.version, (opening) => {
             for (const store of kept.stores.keys()) opening.result.createObjectStore(store);
           });
+          filling.close();
           for (const [store, records] of kept.stores) {
             for (const [key, value] of records) control.setRaw(name, store, key, value);
           }
@@ -119,13 +120,17 @@ globalThis.indexedDB = {
       }
       request.result = await openInMemory(name, version, (opening, event) => {
         request.result = opening.result;
+        // the page ends an upgrade that would make a database it only asked for: none is made then, here or in the host
+        request.transaction = opening.transaction;
         request.onupgradeneeded?.({target: request, oldVersion: event.oldVersion, newVersion: event.newVersion});
+        request.transaction = null;
       });
       const {stores} = control.databases.get(name);
       parentPort.postMessage({host: "stores", database: name, version: control.databases.get(name).version, stores: Array.from(stores.keys())});
       observe(name);
       request.onsuccess?.({target: request});
     })().catch((error) => {
+      request.result = undefined;
       request.error = error;
       request.onerror?.({target: request});
     });
