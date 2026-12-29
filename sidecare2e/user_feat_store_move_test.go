@@ -51,6 +51,9 @@ var featStatedLine = regexp.MustCompile(`(?m)^stated: reviewed, 1 commits; entry
 // How `ur indexer add --store` says that the store another device holds comes over.
 const featStoreComes = "moves here by itself"
 
+// What git says on the device that holds the store while the store goes to another one, where nothing holds the push.
+const featStoreMoving = "storage is moving to another device: push again once ur storage status shows it there"
+
 // Why a move pauses while the store it goes to still deletes what it gave away before, a while after that move.
 const featMoveStillFreeing = "the store still deletes the copy of this repo it gave away earlier"
 
@@ -1046,6 +1049,13 @@ func awaitFeatOffer(ctx context.Context, t testing.TB, native *userVariantNative
 // itself and nobody starts it (DESIGN 7.9's home row). Nothing stays behind, and native has no move left to go on with.
 func awaitFeatStoreTaken(ctx context.Context, t testing.TB, native *userVariantNative, what string) {
 	t.Helper()
+	awaitFeatMoveEnds(ctx, t, native, what, sidecar.SidecarMigrationStoreMoved)
+}
+
+// Waits until the one move that native makes for reason has ended by itself, with nothing left behind and no other left to
+// go on with.
+func awaitFeatMoveEnds(ctx context.Context, t testing.TB, native *userVariantNative, what string, reason sidecar.SidecarMigrationReason) {
+	t.Helper()
 	stands := "not begun"
 	defer func() {
 		if t.Failed() {
@@ -1061,7 +1071,7 @@ func awaitFeatStoreTaken(ctx context.Context, t testing.TB, native *userVariantN
 			return false, nil
 		}
 		for _, migration := range migrations {
-			if migration.Reason == string(sidecar.SidecarMigrationStoreMoved) {
+			if migration.Reason == string(reason) {
 				taken = migration
 				stands = fmt.Sprintf("%s, %q, %q", migration.State, migration.Error, migration.JobError)
 			}
@@ -1075,6 +1085,29 @@ func awaitFeatStoreTaken(ctx context.Context, t testing.TB, native *userVariantN
 	}
 	if open, err := readHome4Moves(ctx, native); err != nil || len(open) != 0 {
 		t.Fatalf("after %s the %s still has a move %q, %v", what, native.Name, open, err)
+	}
+}
+
+// Holds that each of natives is an admin of the vault of the person whose device it is, as client's log has it. A device
+// makes itself one once it has the vault's key, whichever device made the vault (DESIGN 11.12), so the row's place in the log
+// is nobody's to say.
+func requireVaultAdmins(t testing.TB, client *sidecar.ConfigClient, natives ...*userVariantNative) {
+	t.Helper()
+	state := client.State()
+	acl, err := state.Acl()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, native := range natives {
+		isAdmin := slices.ContainsFunc(acl.RepoIds(), func(repoId sidecar.Id) bool {
+			repo := state.Repo(repoId)
+			return repo.GetKind() == protocol.RepoKind_REPO_KIND_VAULT && slices.ContainsFunc(repo.GetAdmins(), func(admin *protocol.AclRepoAdminRow) bool {
+				return bytes.Equal(admin.GetSidecarId(), native.Binding.SidecarId.Bytes()) && sidecar.AclRepoAdminStands(admin)
+			})
+		})
+		if !isAdmin {
+			t.Errorf("the %s is no admin of its person's vault", native.Name)
+		}
 	}
 }
 
@@ -1345,10 +1378,10 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 			list.repo = core.EvsClient().Repo(repoId)
 			files = append(files, list)
 		}
+		requireVaultAdmins(t, core.ConfigFollower().Client(), nas)
 		closing.expect(featHostedNetwork(world, core, files, "indexer_set by nas", "sidecar_admit by nas", "repo_create by nas",
-			// up: the NAS joins the admins of the record that the laptop made her, the log says that the storage comes from
-			// the NAS, and once all of it has arrived that nothing does any more
-			"repo_create(vault) by laptop", "repo_admin by nas", "indexer_set by nas", "indexer_set by nas",
+			// up: the log says that the storage comes from the NAS, and once all of it has arrived that nothing does any more
+			"repo_create(vault) by laptop", "indexer_set by nas", "indexer_set by nas",
 			// home: it is the network's store by name already, and joins the admins of the repo the laptop made meanwhile
 			"repo_create by laptop", "repo_admin by nas",
 			// up again, with the repo the laptop made at home
@@ -1385,12 +1418,17 @@ func TestE2eUserHome4StoreMovesToAnotherComputer(t *testing.T) {
 		journeys := map[*userVariantNative]*userStore1Journey{}
 		clones := map[*userVariantNative]*userStore1Clone{}
 		texts, files := map[*userVariantNative]string{}, map[*userVariantNative]*caseRepoFile{}
-		write := func(native *userVariantNative, line string) {
+		commits := func(native *userVariantNative, line string) {
 			t.Helper()
 			texts[native] += privacy.Capture.CanaryText(line+" on the "+native.Name) + "\n"
 			files[native].versions = append(files[native].versions, featVersions(native.Name, texts[native])...)
 			clones[native].commit(ctx, t, "notes.txt", texts[native], line)
-			clones[native].run(ctx, t, "push", "origin", "HEAD:refs/heads/main")
+		}
+		push := []string{"push", "origin", "HEAD:refs/heads/main"}
+		write := func(native *userVariantNative, line string) {
+			t.Helper()
+			commits(native, line)
+			clones[native].run(ctx, t, push...)
 		}
 		for _, native := range []*userVariantNative{nas, laptop} {
 			journey := &userStore1Journey{world: world, run: run, git: git, tools: userStore1Tools(t, world.binary), author: "Sam", holder: nas}
@@ -1416,12 +1454,20 @@ func TestE2eUserHome4StoreMovesToAnotherComputer(t *testing.T) {
 			if words := naming.Finish(); !strings.Contains(words, featStoreComes) {
 				t.Errorf("naming the %s does not say how the store gets there: %q", to.Name, words)
 			}
-			// the move begins by itself, and both devices go on writing while it runs
-			write(from, "Go on as the store moves to the "+to.Name)
+			// the move begins by itself, and both devices go on writing while it runs. The one that gives the store away
+			// holds no push for the next holder: where the push meets the move, git says so and she pushes again after it
+			commits(from, "Go on as the store moves to the "+to.Name)
+			words, refused := clones[from].try(ctx, push...)
+			if refused != nil && !strings.Contains(words, "("+featStoreMoving+")") {
+				t.Fatalf("git push on the %s as its store moves: %v\n%s\n%s", from.Name, refused, words, from.recentLogs())
+			}
 			write(to, "Go on as the store moves to the "+to.Name)
 			awaitFeatStoreTaken(ctx, t, to, "the store's move to the "+to.Name)
 			awaitHolder(to, to)
 			awaitHolder(from, to)
+			if refused != nil {
+				clones[from].run(ctx, t, push...)
+			}
 			if run.Chaos {
 				for _, native := range []*userVariantNative{to, from} {
 					native.Stop()
@@ -1457,10 +1503,11 @@ func TestE2eUserHome4StoreMovesToAnotherComputer(t *testing.T) {
 		for native, file := range files {
 			file.repo = store.core().EvsClient().Repo(sidecar.Id(journeys[native].repoId.Bytes()))
 		}
+		requireVaultAdmins(t, store.core().ConfigFollower().Client(), nas, laptop)
 		closing.expect(store.caseNetwork([]*caseRepoFile{files[nas], files[laptop]}, "indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas",
 			"repo_create by nas", "repo_create by laptop",
-			// each way: the device is named for the store, joins the admins of the record it did not make, and holds the store
-			"indexer_set by laptop", "indexer_set by laptop", "repo_admin by laptop", "indexer_set by nas", "indexer_set by nas", "repo_admin by nas"))
+			// each way: the device is named for the store, and holds it
+			"indexer_set by laptop", "indexer_set by laptop", "indexer_set by nas", "indexer_set by nas"))
 		closing.finish(ctx, t)
 		run.Complete()
 	})

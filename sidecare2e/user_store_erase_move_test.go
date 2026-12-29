@@ -250,10 +250,11 @@ func TestE2eUserHome4StoreMovesPastAnErasure(t *testing.T) {
 		}
 		privacy.Check(ctx, t)
 		store := &home3Store{world: world, run: run, laptop: laptop, repoId: repoId}
+		requireVaultAdmins(t, store.core().ConfigFollower().Client(), laptop)
 		closing.expect(store.caseNetwork(files, "indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas",
 			"repo_create by phone", "repo_grant by phone", "repo_admin by phone",
-			// the laptop is named for the store and holds it, and then is an admin of the repo in it
-			"indexer_set by laptop", "indexer_set by laptop", "repo_admin by laptop"))
+			// the laptop is named for the store and holds it
+			"indexer_set by laptop", "indexer_set by laptop"))
 		closing.finish(ctx, t)
 		run.Complete()
 	})
