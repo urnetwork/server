@@ -54,6 +54,9 @@ type sitePageApproval struct {
 	Action       string                       `json:"action"`
 	Channel      string                       `json:"channel"`
 	Text         string                       `json:"text"`
+	SidecarId    string                       `json:"sidecar_id"`
+	MemberId     string                       `json:"member_id"`
+	SafetyNumber string                       `json:"safety_number"`
 	Decisions    []string                     `json:"decisions"`
 	Confirmation string                       `json:"confirmation"`
 	Presence     string                       `json:"presence"`
@@ -92,43 +95,134 @@ func (self *sitePage) AwaitApproval(ctx context.Context, t testing.TB, tab strin
 	return found
 }
 
-// What the browser's own passkey prompt comes to: one touch for each ceremony the page's Worker asks, until it is done.
-func (self *sitePage) touch(ctx context.Context, t testing.TB, tab string, what string, reply *sitePageReply) {
+// A sheet of the key origin's own over a tab's page, as the person in front of it has it (testdata/page/host.mjs's Sheet).
+// Every yes and every passkey of ur.io is asked for in one, and the page hears the outcome (owner decision 1441).
+type sitePageSheet struct {
+	// confirm for the sheet about an act or an approval, or loader.js's own name of another.
+	Name string `json:"name"`
+	// What it is for, which the page has no part in: the act or the card that it says.
+	Args struct {
+		Approval *sitePageApproval `json:"approval"`
+		Decision string            `json:"decision"`
+		Act      *struct {
+			Save  string                  `json:"save"`
+			Facts []*sidecar.ApprovalLine `json:"facts"`
+		} `json:"act"`
+	} `json:"args"`
+	// What a sheet about a store says of it.
+	Snapshot struct {
+		Number   string `json:"number"`
+		HolderId string `json:"holder_id"`
+		Opens    string `json:"opens"`
+	} `json:"snapshot"`
+	// How it ended, empty while it lies there, and how often the person touched the browser's passkey for it.
+	Outcome string `json:"outcome"`
+	Touches int    `json:"touches"`
+}
+
+// The sheet over tab's page, nil for none. act is what the person does with it: they press the button named press, empty
+// for its main one, or leave it; without either they look.
+func (self *sitePage) sheet(ctx context.Context, t testing.TB, tab string, act map[string]any) *sitePageSheet {
 	t.Helper()
-	for touches := 0; ; touches += 1 {
-		answer := struct {
-			Step *struct {
-				SessionId string          `json:"session_id"`
-				Ceremony  json.RawMessage `json:"ceremony"`
-				Done      bool            `json:"done"`
-			} `json:"presence_step"`
-		}{}
-		reply.into(t, &answer)
-		if !reply.Ok || answer.Step == nil {
-			t.Fatalf("%s on %s: %s\n%s", what, tab, reply.raw, self.diagnosis())
-		}
-		if answer.Step.Done {
-			if touches == 0 {
-				t.Fatalf("%s took no touch of the browser's passkey", what)
-			}
-			return
-		}
-		step := map[string]any{"session_id": answer.Step.SessionId, "ceremony": answer.Step.Ceremony}
-		reply = self.reply(t, what, self.mustAsk(ctx, t, what, map[string]any{"tab": tab, "presence": step}))
+	shown := struct {
+		Sheet *sitePageSheet `json:"sheet"`
+	}{}
+	self.reply(t, "the key origin's sheet", self.mustAsk(ctx, t, "the key origin's sheet", map[string]any{"tab": tab, "sheet": act})).into(t, &shown)
+	return shown.Sheet
+}
+
+// Waits until a sheet lies over tab's page.
+func (self *sitePage) AwaitSheet(ctx context.Context, t testing.TB, tab string, what string) *sitePageSheet {
+	t.Helper()
+	var sheet *sitePageSheet
+	if err := self.await(ctx, func() bool {
+		sheet = self.sheet(ctx, t, tab, map[string]any{})
+		return sheet != nil
+	}); err != nil {
+		t.Fatalf("no sheet asks on %s to %s: %v\n%s", tab, what, err, self.diagnosis())
 	}
+	return sheet
+}
+
+// The person's press on the sheet over tab's page, its main button where button is empty, and their touch of the browser's
+// passkey for each ceremony after it.
+func (self *sitePage) PressSheet(ctx context.Context, t testing.TB, tab string, button string) *sitePageSheet {
+	t.Helper()
+	sheet := self.sheet(ctx, t, tab, map[string]any{"press": button})
+	if sheet == nil {
+		t.Fatalf("the sheet over %s was gone before the person pressed on it\n%s", tab, self.diagnosis())
+	}
+	return sheet
+}
+
+// The person leaves the sheet over tab's page.
+func (self *sitePage) LeaveSheet(ctx context.Context, t testing.TB, tab string) {
+	t.Helper()
+	if sheet := self.sheet(ctx, t, tab, map[string]any{"leave": true}); sheet == nil {
+		t.Fatalf("the sheet over %s was gone before the person left it\n%s", tab, self.diagnosis())
+	}
+}
+
+// What the page was told by a method of its client that ends once the person answered a sheet.
+type sitePageCalled struct {
+	raw json.RawMessage
+	err error
+}
+
+// Calls a method of the page's client that waits for the person.
+func (self *sitePage) callAway(ctx context.Context, tab string, method string, argument any) <-chan *sitePageCalled {
+	answers := make(chan *sitePageCalled, 1)
+	go func() {
+		raw, err := self.ask(ctx, map[string]any{"tab": tab, "call": method, "args": []any{argument}})
+		answers <- &sitePageCalled{raw: raw, err: err}
+	}()
+	return answers
+}
+
+// One method of the page's client that has the key origin ask the person: read holds the sheet to what it has to say before
+// they press button. Answers what the page was told, and the sheet as it ended.
+func (self *sitePage) CallAsked(ctx context.Context, t testing.TB, tab string, method string, argument any, button string, read func(sheet *sitePageSheet)) (*sitePageReply, *sitePageSheet) {
+	t.Helper()
+	answers := self.callAway(ctx, tab, method, argument)
+	var told *sitePageCalled
+	var sheet *sitePageSheet
+	if err := self.await(ctx, func() bool {
+		select {
+		case told = <-answers:
+			return true
+		default:
+		}
+		sheet = self.sheet(ctx, t, tab, map[string]any{})
+		return sheet != nil
+	}); err != nil {
+		t.Fatalf("%s on %s asks the person nothing: %v\n%s", method, tab, err, self.diagnosis())
+	}
+	if told != nil {
+		t.Fatalf("%s on %s ended before the person was asked: %s %v\n%s", method, tab, told.raw, told.err, self.diagnosis())
+	}
+	read(sheet)
+	sheet = self.PressSheet(ctx, t, tab, button)
+	select {
+	case told = <-answers:
+	case <-ctx.Done():
+		t.Fatalf("%s on %s was not told how the sheet ended: %v\n%s", method, tab, ctx.Err(), self.diagnosis())
+	}
+	if told.err != nil {
+		t.Fatalf("%s in the browser: %v\n%s", method, told.err, self.diagnosis())
+	}
+	return self.reply(t, method, told.raw), sheet
 }
 
 // Sam makes this browser's passkey, which decides what the page itself asks.
 func (self *sitePage) EnrollPresence(ctx context.Context, t testing.TB, tab string) {
 	t.Helper()
-	status := struct {
-		Presence struct {
-			State        string `json:"state"`
-			Confirmation string `json:"confirmation"`
-		} `json:"presence"`
-	}{}
 	read := func(want string) {
 		t.Helper()
+		status := struct {
+			Presence struct {
+				State string `json:"state"`
+			} `json:"presence"`
+		}{}
 		reply := self.Call(ctx, t, tab, "presenceStatus")
 		reply.into(t, &status)
 		if !reply.Ok || status.Presence.State != want {
@@ -136,20 +230,41 @@ func (self *sitePage) EnrollPresence(ctx context.Context, t testing.TB, tab stri
 		}
 	}
 	read(sidecar.PagePresenceEnroll)
-	self.touch(ctx, t, tab, "make the browser's passkey",
-		self.Call(ctx, t, tab, "enrollPresence", map[string]any{"confirmation": status.Presence.Confirmation}))
+	reply, sheet := self.CallAsked(ctx, t, tab, "showSheet", map[string]any{"sheet": "passkey", "language": "en", "theme": "dark"}, "", func(sheet *sitePageSheet) {
+		if sheet.Name != "passkey" {
+			t.Fatalf("%s asks for the browser's passkey with %+v", tab, sheet)
+		}
+	})
+	// one touch makes it, and another proves it
+	if !reply.Ok || sheet.Outcome != "added" || sheet.Touches < 2 {
+		t.Fatalf("the browser's passkey on %s: %s after %d touches, %s\n%s", tab, reply.raw, sheet.Touches, sheet.Outcome, self.diagnosis())
+	}
 	read(sidecar.PagePresenceReady)
 }
 
-// Sam's decision on a card the page showed, signed by the browser's passkey.
+// Sam's decision on a card the page showed. The page's press only has the key origin ask him, whose sheet says the card,
+// and his press there decides, signed by the browser's passkey where the card takes it.
 func (self *sitePage) Decide(ctx context.Context, t testing.TB, tab string, item *sitePageApproval, decision string, selected []uint32) {
 	t.Helper()
 	if !slices.Contains(item.Decisions, decision) {
 		t.Fatalf("%s offers %v, not %s", tab, item.Decisions, decision)
 	}
-	self.touch(ctx, t, tab, decision, self.Call(ctx, t, tab, "decideApproval", map[string]any{
-		"approvalId": item.Id, "decision": decision, "confirmation": item.Confirmation, "selected": selected,
-	}))
+	asked := map[string]any{"approvalId": item.Id, "decision": decision, "confirmation": item.Confirmation}
+	if selected != nil {
+		asked["selected"] = selected
+	}
+	if item.SafetyNumber != "" {
+		asked["safetyNumber"] = item.SafetyNumber
+	}
+	reply, sheet := self.CallAsked(ctx, t, tab, "decideApproval", asked, "", func(sheet *sitePageSheet) {
+		if card := sheet.Args.Approval; sheet.Name != "confirm" || sheet.Args.Decision != decision || card == nil || card.Id != item.Id ||
+			card.Confirmation != item.Confirmation || card.Text != item.Text || card.SafetyNumber != item.SafetyNumber {
+			t.Fatalf("the sheet over %s asks %+v for %+v", tab, sheet, item)
+		}
+	})
+	if !reply.Ok || sheet.Outcome != "confirmed" || item.Presence != "" && sheet.Touches == 0 {
+		t.Fatalf("%s on %s: %s after %d touches, %s\n%s", decision, tab, reply.raw, sheet.Touches, sheet.Outcome, self.diagnosis())
+	}
 }
 
 // The page's Harness, as a tab shows one of its agents.
@@ -484,11 +599,11 @@ func (self *userSite3) written(t testing.TB) []*userSite3Written {
 func (self *userSite3) openPage(ctx context.Context, t testing.TB, settings *sitePageSettings) {
 	t.Helper()
 	self.page = newSitePage(ctx, t, self.userVariantWorld, settings)
+	self.page.SignIn(ctx, t, self.mailbox.address, self.mailbox.password)
 	self.page.Open(ctx, t, "chat")
 	if refused := self.page.Call(ctx, t, "chat", "approvalsPending"); refused.Ok {
 		t.Fatalf("a browser nobody admitted shows requests: %s", refused.raw)
 	}
-	self.page.SignIn(ctx, t, self.mailbox.address, self.mailbox.password)
 	self.page.Enroll(ctx, t, "chat")
 	admitted := self.page.ApproveOn(ctx, t, "chat", self.Laptop)
 	var err error
@@ -761,7 +876,7 @@ func (self *userSite3) revokePage(ctx context.Context, t testing.TB) {
 	if refused := page.Call(ctx, t, "again", "approvalsPending"); refused.Ok {
 		t.Errorf("a revoked browser still shows Sam's requests: %s", refused.raw)
 	}
-	if refused := page.Call(ctx, t, "again", "enrollPresence", map[string]any{"confirmation": "0"}); refused.Ok {
+	if refused := page.Call(ctx, t, "again", "showSheet", map[string]any{"sheet": "passkey", "language": "en", "theme": "dark"}); refused.Ok {
 		t.Errorf("a revoked browser still makes a passkey: %s", refused.raw)
 	}
 	// the bot is asked again, and whatever it answers nothing leaves for the calendar

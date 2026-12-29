@@ -41,8 +41,8 @@ func TestE2eUserNotice1AttachedSessionsPage(t *testing.T) {
 		defer cancel()
 		page := newSitePage(ctx, t, world, pageSettings)
 		const tab = "runs"
-		page.Open(ctx, t, tab)
 		page.SignIn(ctx, t, world.mailbox.address, world.mailbox.password)
+		page.Open(ctx, t, tab)
 		page.Enroll(ctx, t, tab)
 		page.ApproveOn(ctx, t, tab, world.Laptop)
 
