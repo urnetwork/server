@@ -1131,12 +1131,12 @@ func freesFeatStoreLeft(ctx context.Context, t testing.TB, native *userVariantNa
 func requireVaultAdmins(t testing.TB, client *sidecar.ConfigClient, natives ...*userVariantNative) {
 	t.Helper()
 	for _, native := range natives {
-		requireRepoAdmin(t, client, protocol.RepoKind_REPO_KIND_VAULT, native.Name, native.Binding.SidecarId)
+		requireVaultAdmin(t, client, native.Name, native.Binding.SidecarId)
 	}
 }
 
-// Holds that the device name is an admin of a repo of kind, by client's log.
-func requireRepoAdmin(t testing.TB, client *sidecar.ConfigClient, kind protocol.RepoKind, name string, sidecarId sidecar.Id) {
+// requireVaultAdmins of the one device sidecarId, which the case calls name.
+func requireVaultAdmin(t testing.TB, client *sidecar.ConfigClient, name string, sidecarId sidecar.Id) {
 	t.Helper()
 	state := client.State()
 	acl, err := state.Acl()
@@ -1145,11 +1145,11 @@ func requireRepoAdmin(t testing.TB, client *sidecar.ConfigClient, kind protocol.
 	}
 	if !slices.ContainsFunc(acl.RepoIds(), func(repoId sidecar.Id) bool {
 		repo := state.Repo(repoId)
-		return repo.GetKind() == kind && slices.ContainsFunc(repo.GetAdmins(), func(admin *protocol.AclRepoAdminRow) bool {
+		return repo.GetKind() == protocol.RepoKind_REPO_KIND_VAULT && slices.ContainsFunc(repo.GetAdmins(), func(admin *protocol.AclRepoAdminRow) bool {
 			return bytes.Equal(admin.GetSidecarId(), sidecarId.Bytes()) && sidecar.AclRepoAdminStands(admin)
 		})
 	}) {
-		t.Errorf("the %s is no admin of a repo of kind %s", name, kind)
+		t.Errorf("the %s is no admin of its person's vault", name)
 	}
 }
 

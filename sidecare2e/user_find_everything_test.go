@@ -77,8 +77,13 @@ func runUserFind1(t *testing.T, run *userVariantRun) {
 		// each became an admin on its own time: the laptop of the mailbox that it reads, and its app of the vault, in which
 		// Dana confirmed the erasure there (DESIGN §8.8, §11.12)
 		config := world.phone.core.ConfigFollower().Client()
-		requireRepoAdmin(t, config, protocol.RepoKind_REPO_KIND_MAILBOX, userVariantLaptop, world.Laptop.Binding.SidecarId)
-		requireRepoAdmin(t, config, protocol.RepoKind_REPO_KIND_VAULT, userFindDeskName, world.desk.core.Identity().SidecarId)
+		mailboxId, _ := worldMailboxIdIn(world.phone.core.ConfigFollower(), world.phone.core.Identity())
+		if !slices.ContainsFunc(config.State().Repo(mailboxId).GetAdmins(), func(admin *protocol.AclRepoAdminRow) bool {
+			return bytes.Equal(admin.GetSidecarId(), world.Laptop.Binding.SidecarId.Bytes()) && sidecar.AclRepoAdminStands(admin)
+		}) {
+			t.Error("the laptop is no admin of the mailbox that it reads")
+		}
+		requireVaultAdmin(t, config, userFindDeskName, world.desk.core.Identity().SidecarId)
 		statements := append(world.statements("docs", "code"), "repo_create(mailcfg) by phone", "repo_create(mailbox) by phone")
 		world.finish(ctx, t, closing, &userFindClose{repos: []*userFindRepo{journey.docs, journey.code}, statements: statements})
 		run.Complete()
