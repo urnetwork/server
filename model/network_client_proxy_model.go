@@ -78,6 +78,35 @@ type ServerProxyConfigWg struct {
 	PrivateKey string `yaml:"private_key"`
 }
 
+// BlockServicePorts gives the ports, service -> port, of a (host, block) that
+// proxy clients already have. Hosts says where new proxies go, so a host that
+// takes no more of them is not in it, though it still runs, or another host
+// serves its clients under its name (ProxyAliasHosts). A block has the same
+// ports on every host, so for a (host, block) that is not listed they are those
+// of the listed hosts with the block. A service whose port differs between
+// those hosts is left out, since nothing says which one is right. Empty when no
+// listed host has the block. It does not say that the host runs: its own word
+// does (AnnounceProxyWgSecretCapability, AnnounceProxyOpenVpnCapability).
+func (self *ServerProxyConfig) BlockServicePorts(proxyHost string, block string) map[string]int {
+	if servicePorts, ok := self.Hosts[proxyHost][block]; ok {
+		return servicePorts
+	}
+	blockServicePorts := map[string]int{}
+	differing := map[string]bool{}
+	for _, hostBlocks := range self.Hosts {
+		for service, port := range hostBlocks[block] {
+			if blockPort, ok := blockServicePorts[service]; ok && blockPort != port {
+				differing[service] = true
+			}
+			blockServicePorts[service] = port
+		}
+	}
+	for service := range differing {
+		delete(blockServicePorts, service)
+	}
+	return blockServicePorts
+}
+
 var LoadServerProxyConfig = sync.OnceValue(func() ServerProxyConfig {
 	proxyConfig, err := decodeServerProxyConfig(server.Vault.RequireBytes("proxy.yml"))
 	if err != nil {
@@ -895,8 +924,8 @@ type ProxyClient struct {
 	// the rows of proxy_client_openvpn_profile, for a proxy host, from the
 	// same read as wgPeers; never part of any json
 	openvpnProfiles []*ProxyOpenVpnProfileKey
-	// whether the read loaded them: a read that did not (GetActiveProxyWgClients)
-	// says nothing about the proxy's profiles
+	// whether the read loaded them: a read that did not says nothing about the
+	// proxy's profiles
 	openvpnProfilesLoaded bool
 	// the profile a create made, every field, for its answer only
 	createdOpenVpnProfile *OpenVpnProfile
@@ -918,8 +947,9 @@ func (self ProxyClient) GoString() string {
 // A WireGuard config. The answer that makes it has every field; a config
 // without a secret also keeps them in the proxy's json, which the proxies list
 // shows. Of a config with a secret the list shows the public fields only.
-// The list's port is 0 when proxy.yml no longer has the proxy's host. Printed,
-// it names its peer and no key that opens it.
+// The list's port is 0 when proxy.yml doesn't tell the port of the proxy's host
+// (serverProxyConfigOfHost). Printed, it names its peer and no key that opens
+// it.
 type WgConfig struct {
 	WgProxyPort      int        `json:"wg_proxy_port"`
 	ClientPrivateKey string     `json:"client_private_key"`
@@ -1124,7 +1154,7 @@ func createProxyClientInTx(
 	// set exactly for a config with a secret
 	sealedPresharedKey := ""
 	if opts.EnableWg {
-		clientIpv4 := allocateProxyClientIpv4InTx(ctx, tx, proxyAliasHosts, proxyHost, block)
+		clientIpv4 := allocateProxyClientIpv4InTx(ctx, tx, serverProxyConfig, proxyAliasHosts, proxyHost, block)
 		wgConfig, err := newProxyWgConfig(
 			proxyHost,
 			wgPort,
@@ -1342,24 +1372,46 @@ func GetProxyClientsSince(
 	return
 }
 
-// GetActiveProxyWgClients reads the WireGuard proxy clients of a (host,
-// block): the rows with a client ipv4 whose client is active. A host serving
-// an alias (ProxyAliasHosts) reads the alias's clients with it. An alias takes
-// no new clients, so its whole set is read instead of its change rows, which
-// also hold every client without WireGuard. The read uses the
-// (proxy_host, block, client_ipv4) unique index.
-func GetActiveProxyWgClients(
+// GetActiveProxyTunnelClients reads the WireGuard and OpenVPN proxy clients of a
+// (host, block): the rows with a client ipv4 or a profile whose client is
+// active. A host serving an alias (ProxyAliasHosts) reads the alias's clients
+// with it, instead of its change rows, which also hold every client without
+// either. The read uses the (proxy_host, block, client_ipv4) unique index and
+// the profiles' (proxy_host, block) index. maxChangeId is the (host, block)'s
+// newest change from before the clients were read, 0 without one:
+// GetProxyClientsSince from there has the changes the read may have missed. As
+// in a host's reads of its own changes, one is left out: a change with a smaller
+// id whose transaction was still open. The next read of all clients has it.
+func GetActiveProxyTunnelClients(
 	ctx context.Context,
 	proxyHost string,
 	block string,
 ) (
 	proxyClients map[server.Id]*ProxyClient,
+	maxChangeId int64,
 	returnErr error,
 ) {
 	proxyClients = map[server.Id]*ProxyClient{}
 	server.Db(ctx, func(conn server.PgConn) {
-		readTime := server.NowUtc()
+		// the end of the primary key's (proxy_host, block) range
 		result, err := conn.Query(
+			ctx,
+			`
+			SELECT COALESCE(MAX(change_id), 0)
+			FROM proxy_client_change
+			WHERE proxy_host = $1 AND block = $2
+			`,
+			proxyHost,
+			block,
+		)
+		server.WithPgResult(result, err, func() {
+			if result.Next() {
+				server.Raise(result.Scan(&maxChangeId))
+			}
+		})
+
+		readTime := server.NowUtc()
+		result, err = conn.Query(
 			ctx,
 			`
 			SELECT
@@ -1373,6 +1425,22 @@ func GetActiveProxyWgClients(
 				proxy_client.proxy_host = $1 AND
 				proxy_client.block = $2 AND
 				proxy_client.client_ipv4 IS NOT NULL
+			UNION ALL
+			SELECT
+				proxy_client.proxy_id,
+				proxy_client.proxy_client_json
+			FROM proxy_client
+			INNER JOIN network_client ON
+				network_client.client_id = proxy_client.client_id AND
+				network_client.active
+			WHERE
+				proxy_client.proxy_id IN (
+					SELECT proxy_client_openvpn_profile.proxy_id
+					FROM proxy_client_openvpn_profile
+					WHERE
+						proxy_client_openvpn_profile.proxy_host = $1 AND
+						proxy_client_openvpn_profile.block = $2
+				)
 			`,
 			proxyHost,
 			block,
@@ -1393,6 +1461,7 @@ func GetActiveProxyWgClients(
 			}
 		})
 		setProxyClientWgPeers(proxyClients, loadBlockProxyWgPeersInConn(ctx, conn, proxyHost, block), readTime)
+		setProxyClientOpenVpnProfiles(proxyClients, loadBlockProxyOpenVpnProfilesInConn(ctx, conn, proxyHost, block))
 	})
 	return
 }

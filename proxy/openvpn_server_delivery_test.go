@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -252,6 +253,44 @@ func TestOpenVpnListenerLossEndsAnnouncement(t *testing.T) {
 	case <-announced:
 	case <-time.After(5 * time.Second):
 		t.Fatal("losing the listener left its announcement running")
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Root cause: the block announced its own names alone, so an alias host's proxies
+// got no OpenVPN profiles once the alias's own process had ended, although this
+// block serves them.
+func TestOpenVpnAnnouncesAliasHosts(t *testing.T) {
+	setTestAliasEnv(t)
+	previousAliasHosts := hostProxyAliasHosts
+	hostProxyAliasHosts = func() []string { return []string{testAliasHost, testAliasServingHost} }
+	defer func() { hostProxyAliasHosts = previousAliasHosts }()
+
+	s := newOpenVpnTestServer(t, newOpenVpnTestPki(t))
+	udp, tcp, _ := listenOpenVpnApiTestPort(t)
+	done := make(chan error, 1)
+	go func() { done <- s.openVpnProxy.Serve([]*net.UDPConn{udp}, []net.Listener{tcp}) }()
+
+	want := []string{testAliasServingShortHost, testAliasServingHost, testAliasHost}
+	announced := []string{}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	s.announceCapability(ctx, func(ctx context.Context, host string, block string, fingerprints []string, ttl time.Duration) {
+		if block != testAliasBlock {
+			t.Errorf("announced block %s", block)
+		}
+		announced = append(announced, host)
+		if len(announced) == len(want) {
+			cancel()
+		}
+	})
+	if !slices.Equal(announced, want) {
+		t.Errorf("announced %v, want %v", announced, want)
+	}
+	if err := tcp.Close(); err != nil {
+		t.Fatal(err)
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)

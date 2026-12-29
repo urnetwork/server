@@ -228,8 +228,9 @@ func TestCreateProxyClientSkipsAliasTunnelAddresses(t *testing.T) {
 }
 
 // The WireGuard clients of a (host, block) that a serving host loads for an
-// alias: rows with a tunnel address whose client is active, and no others.
-func TestGetActiveProxyWgClients(t *testing.T) {
+// alias: rows with a tunnel address whose client is active, and no others of a
+// block without OpenVPN profiles.
+func TestGetActiveProxyTunnelClients(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		setTestProxyAliasIpv4Pool(t, ctx, "10.253.0.1", 64)
@@ -278,8 +279,10 @@ func TestGetActiveProxyWgClients(t *testing.T) {
 			))
 		})
 
-		proxyClients, err := GetActiveProxyWgClients(ctx, testProxyAliasHost, testProxyAliasBlock)
+		proxyClients, maxChangeId, err := GetActiveProxyTunnelClients(ctx, testProxyAliasHost, testProxyAliasBlock)
 		connect.AssertEqual(t, err, nil)
+		// the newest change of the host and block, whose client is not in the set
+		connect.AssertEqual(t, maxChangeId, testLatestProxyClientChangeId(ctx, deactivated.ProxyId))
 		proxyIds := []server.Id{}
 		for proxyId, proxyClient := range proxyClients {
 			connect.AssertEqual(t, proxyId, proxyClient.ProxyId)
@@ -297,8 +300,44 @@ func TestGetActiveProxyWgClients(t *testing.T) {
 		connect.AssertEqual(t, proxyClients[wgA.ProxyId].WgConfig.ClientIpv4, wgA.WgConfig.ClientIpv4)
 
 		// an alias with no clients in the block
-		proxyClients, err = GetActiveProxyWgClients(ctx, "proxy-e.local.test", testProxyAliasBlock)
+		proxyClients, maxChangeId, err = GetActiveProxyTunnelClients(ctx, "proxy-e.local.test", testProxyAliasBlock)
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, len(proxyClients), 0)
+		connect.AssertEqual(t, maxChangeId, int64(0))
+	})
+}
+
+// Root cause: a serving host's read of an alias's clients had the WireGuard ones
+// alone, so an alias's OpenVPN profiles were refused on the serving host. The
+// read must have the proxies with a profile, each with its profiles.
+func TestGetActiveProxyTunnelClientsHaveOpenVpnProfiles(t *testing.T) {
+	runTestOpenVpn(t, func(t testing.TB, ctx context.Context) {
+		hostBlock := requireTestProxyWgHostBlock(t, LoadServerProxyConfig().Hosts)
+		setTestProxyWgHost(t, ctx, hostBlock)
+		_, userSession := authClientTestNetwork(ctx, "test")
+		openVpn := createTestOpenVpnProxy(t, userSession, &ProxyConfig{EnableOpenVpn: true})
+		wg := createTestWgProxy(t, userSession, true)
+		// neither WireGuard nor OpenVPN
+		createTestOpenVpnProxy(t, userSession, &ProxyConfig{})
+
+		proxyClients, _, err := GetActiveProxyTunnelClients(ctx, hostBlock.host, hostBlock.block)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, len(proxyClients), 2)
+		now := server.NowUtc()
+		openVpnClient := proxyClients[openVpn.ProxyConfigResult.ProxyId]
+		if openVpnClient == nil || !openVpnClient.OpenVpnProfilesLoaded() {
+			t.Fatal("the read lacks the OpenVPN proxy's profiles")
+		}
+		profiles := openVpnClient.HostOpenVpnProfiles(now)
+		if len(profiles) != 1 || profiles[0].ProfileId != openVpn.ProxyConfigResult.OpenVpnProfile.ProfileId {
+			t.Fatalf("the read has %d profiles of the OpenVPN proxy, want its own", len(profiles))
+		}
+		connect.AssertEqual(t, len(openVpnClient.HostWgPeers(now)), 0)
+		wgClient := proxyClients[wg.ProxyConfigResult.ProxyId]
+		if wgClient == nil {
+			t.Fatal("the read lacks the WireGuard proxy")
+		}
+		connect.AssertEqual(t, len(wgClient.HostWgPeers(now)), 1)
+		connect.AssertEqual(t, len(wgClient.HostOpenVpnProfiles(now)), 0)
 	})
 }

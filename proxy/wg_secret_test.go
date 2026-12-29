@@ -432,3 +432,31 @@ func TestWgServerAnnouncesSecretCapability(t *testing.T) {
 		}
 	})
 }
+
+// Root cause: a process gave the word for its own hosts alone, so the clients of
+// an alias host, which connect here, got no new configs once the alias's own
+// process had ended. The word must be given for the aliases of the block too.
+func TestWgServerAnnouncesSecretCapabilityForAliasHosts(t *testing.T) {
+	if testing.Short() {
+		return
+	}
+	env := server.DefaultTestEnv()
+	env.RerunCount = 0
+	env.Run(t, func(t testing.TB) {
+		setProxyTestEnv()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		wg := &wgServer{ctx: ctx}
+		wg.setAliasHosts([]string{testAliasHost, "proxy-c.local.test"})
+		go wg.AnnounceSecretCapability(ctx)
+		block := server.RequireBlock()
+		for _, host := range append(proxyOwnHosts(), testAliasHost, "proxy-c.local.test") {
+			waitFor(t, 15*time.Second, "the block's word for "+host, func() bool {
+				return model.Testing_ProxyWgSecretCapable(context.Background(), host, block)
+			})
+		}
+		if model.Testing_ProxyWgSecretCapable(context.Background(), "proxy-d.local.test", block) {
+			t.Fatal("the word covers a host that is no alias")
+		}
+	})
+}
