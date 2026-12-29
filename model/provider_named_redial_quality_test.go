@@ -204,6 +204,7 @@ func TestFindProviders2NamedQualityKeepsCommonExclusions(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		enableSubscriberQualityPolicy(t)
 		ctx := t.Context()
+		egressTestCountryReserveOff(t)
 		city := egressTestCity(ctx, "Gate City", "Gate Region", "United States", "us")
 		control := egressTestConnect(ctx, t, city, egressTestFast, nil, namedRedialTestNonQuality())
 		floors := providerReliabilityMinimums()
