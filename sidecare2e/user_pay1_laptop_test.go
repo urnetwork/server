@@ -195,7 +195,7 @@ func (self *userPay1Laptop) checkWhereItWent(ctx context.Context, dana *sidecar.
 
 // Dana's plan renews in a phone's store, and the desktop app sells her one all the same (DESIGN-COMPUTE 48.6, across
 // markets): it opens one page to pay, the same one when she asks again, and until she pays, which she doesn't here, the
-// store's plan stays the network's as it was.
+// store's plan stays the network's as it was, and so does the one her other phone's store sold beside it.
 func (self *userPay1Laptop) checkPlanBesideTheStores() {
 	t := self.t
 	t.Helper()
@@ -215,8 +215,9 @@ func (self *userPay1Laptop) checkPlanBesideTheStores() {
 		t.Fatalf("the desktop app opened no page to pay for a plan beside the store's: %q, %v", page, err)
 	}
 	after := read()
-	if !reflect.DeepEqual(before.Period, after.Period) || after.OtherPlan != nil {
-		t.Fatalf("a page nobody paid changed the plan: before %+v, after %+v beside %+v", before.Period, after.Period, after.OtherPlan)
+	if !reflect.DeepEqual(before.Period, after.Period) || !reflect.DeepEqual(before.OtherPlan, after.OtherPlan) {
+		t.Fatalf("a page nobody paid changed the plan: before %+v beside %+v, after %+v beside %+v",
+			before.Period, before.OtherPlan, after.Period, after.OtherPlan)
 	}
 	if again, err := compute.Subscribe("mini"); err != nil || again != page {
 		t.Fatalf("the desktop app opened a second page to pay for one plan: %q after %q, %v", again, page, err)
