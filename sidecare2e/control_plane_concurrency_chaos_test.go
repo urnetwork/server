@@ -23,9 +23,9 @@
 // What must hold, after each chaos and its retry where the sender has one: nothing acknowledged is lost, and nothing is
 // applied twice. An accept whose answer was lost made one membership, which its retry is answered with (§7.5: a spent
 // invite, asked again by its person); an accept lost unseen made none, and its retry makes one; an invite whose answer
-// was lost is a row nobody holds the bearer of, since api keeps only its secret's hash (§7.5), left to expire beside
+// was lost is a row nobody holds the bearer of, since api keeps only its secret's hash (§7.5), open beside
 // the one the inviter makes again, as the invite route says of a lost answer (model's network_invite_model.go), and the
-// person joins once by the one it holds; a removal whose answer was lost denied the member once, the retry refused as
+// person joins once by the one it holds, which ends the other; a removal whose answer was lost denied the member once, the retry refused as
 // finding no such member, and one lost unseen denies it at the retry, one denial logged either way, and the admin
 // device's MemberRevoke lands once; a statement whose answer was lost stands once, and the same signed bytes posted
 // again are refused as a replay or answered at the entry already holding them, never a second entry; a statement a
@@ -310,8 +310,8 @@ func (self *controlPlaneCase) joinTeam(ctx context.Context, name string) (*World
 }
 
 // An invite's create under chaos kind at api (the file's header): the inviter, its answer lost, invites again, and the
-// person accepts the invite it holds and joins once. acted leaves api's first invite unspent beside it, a row nobody
-// holds the bearer of, left to expire; lost leaves none but the retry's, which the accept spends.
+// person accepts the invite it holds and joins once. acted leaves api's first invite open beside it, a row nobody holds
+// the bearer of, which that join ends (DESIGN 7.5); lost leaves none but the retry's, which the accept spends.
 func (self *controlPlaneCase) chaosInviteCreate(ctx context.Context, chaos *controlPlaneApiChaos, name string, kind int) {
 	t := self.t
 	team := self.team
@@ -356,10 +356,10 @@ func (self *controlPlaneCase) chaosInviteCreate(ctx context.Context, chaos *cont
 	if memberIds, err := worldNetworkMembersOfUser(ctx, team.NetworkId, person.UserId); err != nil || len(memberIds) != 1 {
 		t.Errorf("%s holds %d memberships of the team after one accept (%v)", name, len(memberIds), err)
 	}
-	// the accept spent its own invite; acted's lost one stays unspent, its bearer held by nobody
+	// joining by one invite ends the team's other open invites to that person (DESIGN 7.5), acted's lost one among them
 	left, err := worldNetworkInviteIds(ctx, team.NetworkId, person.Email)
-	if err != nil || len(left) != made || slices.Contains(left, server.Id(invite.InviteId)) {
-		t.Errorf("api holds invites %v of %s after the accept, not the %d whose answer was lost (%v)", left, name, made, err)
+	if err != nil || len(left) != 0 {
+		t.Errorf("api holds invites %v of %s after the accept, not none (%v)", left, name, err)
 	}
 	if _, err := team.AdmitMember(ctx, ownerDevice, member); err != nil {
 		t.Errorf("%s's MemberAdmit after api's restart: %v", name, err)
@@ -370,7 +370,7 @@ func (self *controlPlaneCase) chaosInviteCreate(ctx context.Context, chaos *cont
 			t.Errorf("%s's state names no member %s after the chaos", device.Name, name)
 		}
 	}
-	t.Logf("the chaos at %s's invite (kind %d): %d invites left unspent, one membership %s, admitted", name, kind, len(left), member.MemberId)
+	t.Logf("the chaos at %s's invite (kind %d): %d invites left open, one membership %s, admitted", name, kind, len(left), member.MemberId)
 }
 
 // A member's removal under chaos kind at api (the file's header): acted denied the member before its answer was lost,

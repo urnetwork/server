@@ -24,13 +24,17 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"google.golang.org/protobuf/proto"
 
@@ -45,8 +49,10 @@ const (
 	sitePageFilesNote = "notes/123.md"
 	sitePageFilesLog  = "notes/measures.txt"
 	sitePageFilesBig  = "notes/ledger.txt"
-	// An image, which ur's editor can't take: its card alone shows it (DESIGN-COMPUTE 39.14).
+	// A picture, which opens in ur's editor in its own form (DESIGN-COMPUTE D-OPEN-4; owner decision 1593).
 	sitePageFilesChart = "notes/chart.png"
+	// A text that isn't UTF-8, which no one changes here: its card has Share and Export (DESIGN-COMPUTE 39.14).
+	sitePageFilesLetter = "notes/letter.txt"
 	// A record's destination of a file a browser downloaded.
 	sitePageToDownload = 3
 	// What a Worker's memory may grow by while it saves one file: its whole heap's budget (DESIGN 18.4), which the
@@ -236,11 +242,20 @@ func openSitePageFiles(t testing.TB, configure ...func(settings *WorldSettings))
 	self.reader = userBot4Record(t, core)
 	self.openPage(ctx, t, pageSettings)
 
+	var chart bytes.Buffer
+	if err := png.Encode(&chart, image.NewGray(image.Rect(0, 0, 4, 3))); err != nil {
+		t.Fatal(err)
+	}
+	letter := []byte{0xff, 0xfe}
+	for _, unit := range utf16.Encode([]rune("Grüße aus Köln\nBis bald\n")) {
+		letter = binary.LittleEndian.AppendUint16(letter, unit)
+	}
 	self.texts = map[string]string{
-		sitePageFilesNote:  strings.Join([]string{"# This week", "Buy oats and coffee", "Water the plants", "Call the printer on Friday.", "Fix the gate", "Oil the hinge"}, "\r\n") + "\r\n",
-		sitePageFilesBig:   strings.Repeat("Paid the ferry, one crossing.\n", 4*1024*1024/30-40),
-		sitePageFilesLog:   strings.Repeat(open10LogLine, 10*1024*1024/len(open10LogLine)+1),
-		sitePageFilesChart: "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01",
+		sitePageFilesNote:   strings.Join([]string{"# This week", "Buy oats and coffee", "Water the plants", "Call the printer on Friday.", "Fix the gate", "Oil the hinge"}, "\r\n") + "\r\n",
+		sitePageFilesBig:    strings.Repeat("Paid the ferry, one crossing.\n", 4*1024*1024/30-40),
+		sitePageFilesLog:    strings.Repeat(open10LogLine, 10*1024*1024/len(open10LogLine)+1),
+		sitePageFilesChart:  chart.String(),
+		sitePageFilesLetter: string(letter),
 	}
 	self.app = self.repo(ctx, t, userFile9Launch, nil)
 	self.docs = self.repo(ctx, t, userFile9Handover, nil)
@@ -604,19 +619,39 @@ func (self *sitePageFiles) shares(ctx context.Context, t testing.TB) {
 	self.awaitTold(ctx, t, self.notes, sitePageFilesLog, log, held.Version, sitePageToDownload)
 	page.Files(ctx, t, "chat", "back")
 
-	chart, picture := self.notes.url+"/"+sitePageFilesChart, self.texts[sitePageFilesChart]
-	_, drawn := self.read(ctx, t, self.notes, sitePageFilesChart)
-	if card := page.Files(ctx, t, "chat", "show", chart, "", true).card(t, chart); !card.HandOver || card.Kind != "image/png" || card.ReadOnly != userOpenNotHere {
-		t.Fatalf("the image's card is %+v", card)
+	// A text that isn't UTF-8 leaves from its card, and no editor stays open for it.
+	letter, words := self.notes.url+"/"+sitePageFilesLetter, self.texts[sitePageFilesLetter]
+	_, posted := self.read(ctx, t, self.notes, sitePageFilesLetter)
+	if card := page.Files(ctx, t, "chat", "show", letter, "", true).card(t, letter); !card.HandOver || card.ReadOnly != userOpenNotUtf8 {
+		t.Fatalf("the letter's card is %+v", card)
 	}
 	page.ShareSheet(ctx, t, "chat", "share")
-	checkSitePageKept(t, "Share from the card", page.Files(ctx, t, "chat", "handOver", chart, true), "share", "chart.png", picture)
-	left := page.Files(ctx, t, "chat", "handOver", chart, false)
-	checkSitePageKept(t, "Export from the card", left, "download", "chart.png", picture)
+	checkSitePageKept(t, "Share from the card", page.Files(ctx, t, "chat", "handOver", letter, true), "share", "letter.txt", words)
+	left := page.Files(ctx, t, "chat", "handOver", letter, false)
+	checkSitePageKept(t, "Export from the card", left, "download", "letter.txt", words)
 	if left.File != nil || left.Handoff {
-		t.Errorf("the image left an editor behind: %s", left)
+		t.Errorf("the letter left an editor behind: %s", left)
 	}
+	self.awaitTold(ctx, t, self.notes, sitePageFilesLetter, words, posted.Version, open10ToSheet, sitePageToDownload)
+
+	// A picture opens in its own form, and leaves whole from the editor's menu.
+	chart, picture := self.notes.url+"/"+sitePageFilesChart, self.texts[sitePageFilesChart]
+	_, drawn := self.read(ctx, t, self.notes, sitePageFilesChart)
+	if card := page.Files(ctx, t, "chat", "show", chart, "", true).card(t, chart); card.HandOver || card.Kind != "image/png" || card.ReadOnly != "" {
+		t.Fatalf("the picture's card is %+v", card)
+	}
+	opened := page.Files(ctx, t, "chat", "choose", chart)
+	if opened.File == nil || opened.File.Path != chart || opened.File.ReadOnly != "" || opened.Document == nil || opened.Document.ReadOnlyId != "" ||
+		opened.Document.KindId != sdk.FileDocumentPicture || opened.Document.ShowsId != sdk.FileDocumentShowsPicture {
+		t.Fatalf("the page opened the picture as %s, its document %+v", opened, opened.Document)
+	}
+	if shown := opened.Document.Picture; shown == nil || shown.FormatId != "png" || shown.Width != 4 || shown.Height != 3 {
+		t.Errorf("the page draws the picture as %+v", shown)
+	}
+	checkSitePageKept(t, "Share of the picture", page.Files(ctx, t, "chat", "export", true), "share", "chart.png", picture)
+	checkSitePageKept(t, "Export of the picture", page.Files(ctx, t, "chat", "export", false), "download", "chart.png", picture)
 	self.awaitTold(ctx, t, self.notes, sitePageFilesChart, picture, drawn.Version, open10ToSheet, sitePageToDownload)
+	page.Files(ctx, t, "chat", "back")
 }
 
 // ur.io's Worker saves a file as large as its editor takes within its heap's budget (owner decision 815).

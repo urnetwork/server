@@ -150,8 +150,8 @@ func NetworkMemberInviteJoin(args *model.NetworkMemberInviteJoinArgs, clientSess
 
 // Prompts the devices that may let sidecarId in, once it is bound for the first time or asks to join by an invite
 // (invited), to read the core topic: its member's, a team's Owners' and Admins' while self_admit is off or for one that
-// asks to join, and then the inviter's too. A device the listing leaves out, a tagged or ephemeral client's or a
-// browser's, prompts none.
+// asks to join, and then the inviter's too. A browser of theirs is prompted as their phone is, and a device however long
+// ago it was set up. A device the listing leaves out, a tagged or ephemeral client's or a browser's, prompts none.
 func hintSidecarMemberDevices(ctx context.Context, byJwt *session.ByJwt, sidecarId server.Id, invited bool) {
 	settings := model.DefaultSidecarMemberDevicesSettings()
 	ctx, cancel := context.WithTimeout(ctx, settings.ListTimeout)
@@ -163,7 +163,6 @@ func hintSidecarMemberDevices(ctx context.Context, byJwt *session.ByJwt, sidecar
 		if err != nil || standing == nil {
 			return
 		}
-		var devices []*model.SidecarMemberDevice
 		of := &model.SidecarMemberDevicesOf{
 			MemberId: standing.memberId,
 			Admins:   standing.state != nil && (invited || !standing.state.SelfAdmit()),
@@ -171,20 +170,23 @@ func hintSidecarMemberDevices(ctx context.Context, byJwt *session.ByJwt, sidecar
 		if invited {
 			of.InviterOf = &sidecarId
 		}
-		devices, err = model.GetSidecarMemberDevices(ctx, settings, byJwt.NetworkId, of, server.NowUtc())
+		var listed, told []*model.SidecarMemberDevice
+		listed, err = model.GetSidecarMemberDevices(ctx, settings, byJwt.NetworkId, of, server.NowUtc())
+		if err != nil || !slices.ContainsFunc(listed, func(device *model.SidecarMemberDevice) bool { return device.SidecarId == sidecarId }) {
+			return
+		}
+		of.Told = true
+		told, err = model.GetSidecarMemberDevices(ctx, settings, byJwt.NetworkId, of, server.NowUtc())
 		if err != nil {
 			return
 		}
-		waiting := false
 		clientIds := []server.Id{}
-		for _, device := range devices {
-			if device.SidecarId == sidecarId {
-				waiting = true
-				continue
+		for _, device := range told {
+			if device.SidecarId != sidecarId {
+				clientIds = append(clientIds, device.ClientId)
 			}
-			clientIds = append(clientIds, device.ClientId)
 		}
-		if waiting && 0 < len(clientIds) {
+		if 0 < len(clientIds) {
 			err = model.SidecarHint(ctx, clientIds, &sidecar.ClientHint{
 				Topic:   sidecar.PushTopicCore,
 				Version: sidecarSyncCoreClock(),

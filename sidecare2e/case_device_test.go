@@ -95,15 +95,23 @@ func (self *casePhone) awaitPaused(ctx context.Context, t testing.TB, paused boo
 	t.Helper()
 	wait, cancel := context.WithTimeout(ctx, self.settings.StateTimeout)
 	defer cancel()
+	if !self.readsPaused(wait, paused) {
+		t.Fatalf("%s's app did not read paused=%t: %v", self.name, paused, wait.Err())
+	}
+}
+
+// Whether the app says so before ctx ends.
+func (self *casePhone) readsPaused(ctx context.Context, paused bool) bool {
 	poll := time.NewTicker(self.settings.StateInterval)
 	defer poll.Stop()
 	for self.app.GetPaused() != paused {
 		select {
 		case <-poll.C:
-		case <-wait.Done():
-			t.Fatalf("%s's app did not read paused=%t: %v", self.name, paused, wait.Err())
+		case <-ctx.Done():
+			return false
 		}
 	}
+	return true
 }
 
 // Opens the phone's app with its core on the phone's own link and clock: the core dials with settings of its own, and
@@ -297,8 +305,9 @@ func TestE2eCaseDeviceSleepsWakesAndMoves(t *testing.T) {
 			t.Fatalf("the sleeping phone opened a connection: %+v before the write, %+v after it", asleep, beforeWindow)
 		}
 		phone.wakeWindow(ctx, t, sidecar.SidecarWindowWake, 3*time.Second, func(ctx context.Context) {
-			if phone.app.GetPaused() {
-				t.Error("the app stayed paused in a push's window")
+			// an app that is still ending what it ran before it paused takes up nothing new until that has ended
+			if !phone.readsPaused(ctx, false) {
+				t.Error("the app stayed paused through a push's window")
 			}
 			<-ctx.Done()
 		})
