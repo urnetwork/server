@@ -244,7 +244,7 @@ func TestE2eUserMail4Agent(t *testing.T) {
 		}
 		// a record is a person's to remove, so an agent's shell cannot, whatever it types (owner decision 280)
 		output, err := answerUserCliPrompt(t, harness.cli.command(ctx, executable, forget...), recipient, "without an approval? [y/N] ", "yes", nil)
-		if err == nil || !strings.Contains(string(output), sidecar.ErrDaemonMethodPersonOnly.Error()) {
+		if err == nil || !strings.Contains(err.Error(), sidecar.ErrDaemonMethodPersonOnly.Error()) {
 			t.Errorf("an approved recipient removed from the agent's shell: %v\n%s", err, output)
 		}
 		output, err = answerUserCliPrompt(t, terminal.command(ctx, executable, forget...), recipient, "without an approval? [y/N] ", "yes", nil)

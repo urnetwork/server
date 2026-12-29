@@ -7,6 +7,7 @@ package sidecare2e
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -374,6 +375,11 @@ func TestE2eUserBot5TeamSession(t *testing.T) {
 		})
 		// what Dana shows is the Team's to read, and what she doesn't is hers alone
 		plantUserBotWords(closing, map[string][]string{"a session that Dana doesn't show": {userBot5HiddenName}})
+		closing.Screens().Reads("desktop", "Dana's own sessions", func(ctx context.Context) (string, error) {
+			states, err := json.Marshal(harness.AgentStates(ctx))
+			return string(states), err
+		})
+		closing.Screens().Says("desktop", "Dana's own sessions", userBot5ShownName, userBot5HiddenName)
 		showUserBotOutput(closing, "phone", "what Ben asks for", card, "works or waits", "nothing of what it works on")
 		showUserBotOutput(closing, "laptop", "Ben's request at his terminal", said, userBot5ShownName, "You could see whether it's working")
 		showUserBotOutput(closing, "laptop", "Dana's session at his terminal", looked, userBot5ShownName, "it waits for a task")

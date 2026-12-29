@@ -21,6 +21,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -620,7 +622,20 @@ func TestE2eUserSite3Community(t *testing.T) {
 		revoking := world.Nas.Revoke(ctx, t, self.id.String(), time.Time{})
 		revoking.Await("Revoke it?")
 		revoking.Answer("yes")
-		revoking.Finish()
+		// the NAS came by an auth key, so api takes no removal from it and ur says so. Sam ends the browser's sign-in with
+		// her own (DESIGN 7.10, owner decision 1592)
+		if words := revoking.Finish(); !strings.Contains(words, userRevokedStaysSignedIn) {
+			t.Errorf("the NAS says of the removed browser's sign-in: %q", words)
+		}
+		bound := model.GetSidecarIdentity(ctx, world.Network.NetworkId, server.Id(self.id), 0)
+		if bound == nil {
+			t.Fatal("api holds no identity of the browser")
+		}
+		binding, err := sidecar.VerifySidecarIdentityBinding(bound.Binding)
+		if err != nil {
+			t.Fatalf("the browser's binding: %v", err)
+		}
+		removeUserSignIn(ctx, t, world, server.Id(binding.ClientId))
 		if err := page.await(ctx, func() bool {
 			reply := page.Call(ctx, t, "again", "admissionStatus")
 			return !reply.Ok || reply.Admission == nil || reply.Admission.State != "admitted"
