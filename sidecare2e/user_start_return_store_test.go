@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
@@ -149,7 +150,7 @@ func (self *userStart6Store) revoke(ctx context.Context, t testing.TB, sidecarId
 	if words := revoking.Finish(); !strings.Contains(words, userRevokedStaysSignedIn) {
 		t.Errorf("the NAS says of the removed device's sign-in: %q", words)
 	}
-	endUserDeviceSignIn(ctx, t, self.world.userVariantWorld, clientId)
+	removeUserSignIn(ctx, t, self.world.userVariantWorld, server.Id(clientId))
 }
 
 // Switches the NAS off and on, on a chaos run.
