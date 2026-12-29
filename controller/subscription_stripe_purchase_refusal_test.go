@@ -32,9 +32,8 @@ func requireStripePurchaseRefusal(t testing.TB, name string, refusal *stripePurc
 }
 
 // Every refusal of a purchase start says which limit refused it, the free trial's or
-// one for every card purchase, and when to try again. Before, a client had only an
-// English sentence, so ur.io showed "Could not start checkout" to a buyer whose free
-// trial was refused, beside the button that pays at once.
+// one for every card purchase, and when to try again, so that a client can word it in
+// the reader's language and time.
 func TestStripePurchaseRefusalNamesItsLimitAndTheTime(t *testing.T) {
 	ctx := context.Background()
 	installStripePurchaseTestAddresses(t)
