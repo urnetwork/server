@@ -410,9 +410,7 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 	extension := &directComputeExtension{
 		policy: func(policy *sidecar.ComputePolicy) {
 			self.enclaves.pinRooms(policy)
-			if self.settings.Shipped {
-				self.pinImports(policy)
-			}
+			self.pinImports(policy)
 			// what a person reads before their first import, and Cathedral's notice as it is once its rooms are offered
 			for id, version := range map[string]uint32{userImportRoomDisclosure: 1, userImportRoomProviderText: 2} {
 				policy.Disclosures = slices.DeleteFunc(policy.Disclosures, func(line *sidecar.ComputePolicyDisclosure) bool { return line.Id == id })
@@ -836,11 +834,14 @@ func (self *userImportRoomWorld) expectRoomEndsOf(closing *caseClose, deviceCoun
 		}
 		ids = append(ids, clientId.String())
 	}
-	// Every sidecar compares its log's head with others' as it starts (DESIGN 6.4), so each device and each other enclave may
-	// hold two sequences to a room, for what it asks and for what it answers, and each ends once. The line stands behind the
-	// header of a log of the services' where the device runs in their process.
+	// Every sidecar compares its log's head with others' as it starts (DESIGN 6.4) and keeps a session with each that it
+	// reaches directly (FS-126), so each device and each other enclave holds sequences to a room for what it asks, what it
+	// answers and the session's own controls. Each gives up after its 30 seconds, and the one that opens a handshake needs a
+	// second 30: four from each, as expectUserNetUnsent has it. The line stands behind the header of a log of the services'
+	// where the device runs in their process.
+	const sequenceEnds = 4
 	peerCount := deviceCount + len(self.enclaves.rooms.all()) - 1
-	gone, mostCount := "("+strings.Join(ids, "|")+")", 2*peerCount*len(rooms)
+	gone, mostCount := "("+strings.Join(ids, "|")+")", sequenceEnds*peerCount*len(rooms)
 	for _, end := range [][2]string{
 		{"a device or another enclave still had something to send an enclave that stopped or was removed",
 			`(^|\] )\[s\]` + caseRedisId + `->\[\]\.\.\.` + gone + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
@@ -851,32 +852,42 @@ func (self *userImportRoomWorld) expectRoomEndsOf(closing *caseClose, deviceCoun
 	}
 }
 
-// Accounts for a device that asked an enclave for a session once the enclave had ended, which nobody answers. Only a room
-// that was deleted counts: one that still runs must answer. The test's log has when each was deleted.
+// Accounts for whoever asked an enclave for a session once the enclave had ended, which nobody answers: a device, or an
+// enclave that ran on. Each asks for two at most, its own and the companion of the other side's. Only a room that was
+// deleted counts: one that still runs must answer. The test's log has when each was deleted.
 func (self *userImportRoomWorld) expectUnanswered(t testing.TB, closing *caseClose, rooms ...*userImportRoom) {
 	t.Helper()
-	gone := []string{}
+	deletedAt := func(room *userImportRoom) time.Time {
+		room.room.stateLock.Lock()
+		defer room.room.stateLock.Unlock()
+		return room.room.deletedAt
+	}
+	gone, askerCount := []string{}, 0
 	for _, room := range rooms {
-		deletedAt := func() time.Time {
-			room.room.stateLock.Lock()
-			defer room.room.stateLock.Unlock()
-			return room.room.deletedAt
-		}()
+		endedAt := deletedAt(room)
 		room.stateLock.Lock()
 		clientId := room.clientId
 		room.stateLock.Unlock()
-		if deletedAt.IsZero() || clientId == (sidecar.Id{}) {
+		if endedAt.IsZero() || clientId == (sidecar.Id{}) {
 			continue
 		}
-		t.Logf("%s, whose client was %s, was deleted at %s", room.room.id, clientId, deletedAt.UTC().Format("15:04:05.000"))
+		t.Logf("%s, whose client was %s, was deleted at %s", room.room.id, clientId, endedAt.UTC().Format("15:04:05.000"))
 		gone = append(gone, clientId.String())
+		// each person's two devices, and the enclaves that had not ended before it
+		askerCount += 2 * (1 + len(self.people))
+		for _, other := range self.everyRoom() {
+			if otherEndedAt := deletedAt(other); other != room && (otherEndedAt.IsZero() || endedAt.Before(otherEndedAt)) {
+				askerCount++
+			}
+		}
 	}
 	if len(gone) == 0 {
 		return
 	}
+	// behind the header of a log of the services' where the device runs in their process, as the phone does
 	if err := closing.Surprises().Expect("a device asked an enclave that had ended for a session", sidecartest.CaseSurpriseError,
-		`^\[tls\]`+caseRedisId+` client c=false (`+strings.Join(gone, "|")+`)`+caseHandshakeUnanswered,
-		0, 2*len(gone)*(1+len(self.people))); err != nil {
+		`(^|\] )\[tls\]`+caseRedisId+` client c=(true|false) (`+strings.Join(gone, "|")+`)`+caseHandshakeUnanswered,
+		0, 2*askerCount); err != nil {
 		t.Fatal(err)
 	}
 }
