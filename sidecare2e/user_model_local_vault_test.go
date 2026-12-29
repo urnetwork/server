@@ -42,7 +42,7 @@ func TestE2eUserModel1ExistingVaultOffline(t *testing.T) {
 		chats.leaveNote(t)
 		runId := chats.agent(t, agentId).Run().Id()
 
-		mirror.offline.Store(true)
+		phone.setOffline(true)
 		chats.turn(ctx, t, agentId, host.prompt, "I read the workspace note.", true)
 		if host.loads.Load() != 1 || host.calls.Load() != 2 || mirror.offlineStorageRequests.Load() == 0 {
 			t.Fatalf("the offline turn made %d model loads and %d engine calls, and %d reads met the outage",
@@ -50,7 +50,7 @@ func TestE2eUserModel1ExistingVaultOffline(t *testing.T) {
 		}
 		t.Log("the open chat read its note and answered with the phone offline")
 
-		mirror.offline.Store(false)
+		phone.setOffline(false)
 		landed := stock.Disturb(t, phone.world, 1, 2, userLostPush(1, phone.vaultId))
 		chats.turn(ctx, t, agentId, host.second, "I can still answer.", false)
 		if host.loads.Load() != 1 || host.calls.Load() != 3 || mirror.inferenceRequests.Load() != 0 {
@@ -65,7 +65,7 @@ func TestE2eUserModel1ExistingVaultOffline(t *testing.T) {
 		if err := chats.view.Close(agentId); err != nil {
 			t.Fatalf("close the local Harness agent: %v", err)
 		}
-		mirror.offline.Store(true)
+		phone.setOffline(true)
 		newId := chats.begin(t, "sam-new-offline")
 		newRunId := chats.agent(t, newId).Run().Id()
 		chats.turn(ctx, t, newId, host.third, "I began without a network.", false)
@@ -73,7 +73,7 @@ func TestE2eUserModel1ExistingVaultOffline(t *testing.T) {
 			t.Fatalf("the new chat brought the engine to %d calls, with %d remote requests", host.calls.Load(), mirror.inferenceRequests.Load())
 		}
 		t.Log("a new chat began and answered with the phone offline")
-		mirror.offline.Store(false)
+		phone.setOffline(false)
 		phone.awaitCard(ctx, t, "sam-new-offline")
 		landUserModelRun(ctx, t, phone.app.Core(), newRunId)
 		desk, err := phone.network.Owner().Sidecar().Record()

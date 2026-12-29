@@ -1,13 +1,14 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // Sam's phone of MODEL-1 for the cases that lose the network: enrolled, with his vault and a model to install, and the chats its app
-// draws. One switch takes api and the vault's services away from it (userModelMirror.offline).
+// draws. One switch takes its whole network away: api, the vault's services and the platform (setOffline).
 
 package sidecare2e
 
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -26,6 +28,8 @@ type userModelVaultPhone struct {
 	world   *World
 	network *WorldNetwork
 	mirror  *userModelMirror
+	// what every connection of the phone to the platform goes over, its app's in a process of its own too
+	link    *userPlatformLink
 	privacy *sidecartest.PrivacyCapture
 	vaultId sidecar.Id
 	host    *userLocalModelHost
@@ -38,14 +42,27 @@ type userModelVaultPhone struct {
 // Opens the phone of name's network, which has a vault and no local model yet.
 func openUserModelVaultPhone(ctx context.Context, t testing.TB, closing *userModelClose, name string) *userModelVaultPhone {
 	t.Helper()
-	world, space := newUserSdkWorld(t, closing.join)
-	self := &userModelVaultPhone{world: world, privacy: closing.currentCapture(), shared: space}
+	world, shared := newUserSdkWorld(t, closing.join)
+	self := &userModelVaultPhone{world: world, privacy: closing.currentCapture(), shared: shared}
 	opened := false
 	defer func() {
 		if !opened {
 			self.close(t)
 		}
 	}()
+	platform, err := url.Parse(world.T3().Exchange().PlatformUrl())
+	if err != nil {
+		t.Fatal(err)
+	}
+	self.link = newUserPlatformLink(t, platform.Host)
+	platform.Host = self.link.address
+	strategy := connect.DefaultClientStrategySettings()
+	strategy.EnableResilient = false
+	space := sdk.NewNetworkSpaceWithUrls(t.Context(), shared.GetApiUrl(), platform.String(), strategy)
+	t.Cleanup(space.Close)
+	// the world's own space goes to the platform past the link
+	shared.Close()
+	self.shared = space
 	self.mirror = newUserModelMirror(ctx, t, world)
 	gateUserModelStorage(t, world, self.mirror, self.privacy)
 	network, err := world.AddNetwork(ctx, name, 1, nil)
@@ -82,11 +99,18 @@ func (self *userModelVaultPhone) install(ctx context.Context, t testing.TB) {
 	}
 }
 
+// Takes the phone's network away, or gives it back. The app reads "offline" by its connection to the platform alone, so a phone that
+// only lost api and the vault's services would still say "online".
+func (self *userModelVaultPhone) setOffline(offline bool) {
+	self.mirror.offline.Store(offline)
+	self.link.set(offline, 0)
+}
+
 // Ends the app, its space and the world.
 func (self *userModelVaultPhone) close(t testing.TB) {
 	t.Helper()
-	if self.mirror != nil {
-		self.mirror.offline.Store(false)
+	if self.mirror != nil && self.link != nil {
+		self.setOffline(false)
 	}
 	if self.userSdkPhone != nil {
 		self.userSdkPhone.close(t)
