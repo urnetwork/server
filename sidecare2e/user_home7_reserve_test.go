@@ -239,9 +239,19 @@ func TestE2eUserHome7TeamMovesUp(t *testing.T) {
 			t.Fatalf("api adopted a log to %d that nobody moved", tip)
 		}
 
-		// nothing waits to move on any of his devices, and each of the computers says where he can move it
-		if bar := home3Bar(ctx, t, phone.app); bar.Kind != "none" {
-			t.Errorf("nobody moved the store and the phone's bar reads %+v", bar)
+		// the plan recorded no move, the storage's page offers one on his phone and on the NAS (DESIGN 20.5, owner decision
+		// 1593), and the laptop says where he can move it
+		awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the phone's page to offer the move", func(ctx context.Context) (bool, error) {
+			// he takes the phone out to look: an app reads its plan again as it comes to the front
+			phone.app.SetForeground(false)
+			phone.app.SetForeground(true)
+			return homeStorageStatus(ctx, t, phone.app).CanMoveToHosted, nil
+		})
+		if moves := home4Migrations(ctx, t, phone.app); moves == nil || moves.Len() != 0 {
+			t.Errorf("nobody moved the store and the phone lists the moves %+v", moves)
+		}
+		if state, words := userHome5NasStatus(ctx, t, nas); !state.CanMoveToHosted || state.Migrations != 0 {
+			t.Errorf("the NAS offers no move, or has one that nobody asked for: %+v\n%s", state, words)
 		}
 		awaitFeatWords(ctx, t, laptop, "can move it. Open URnetwork there", "storage", "migrate")
 		if run.Chaos {
