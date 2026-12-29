@@ -67,6 +67,8 @@ func attachFeatTierLedger(t testing.TB, world *userVariantWorld, usage *sidecart
 	// as in newUserTierStorageWorld: a plan's own storage comes before the credit (owner decision 1341), and a case stores
 	// far less than any plan includes
 	userVariantCleanup(t, model.Testing_SetNetworkStorageIncluded(0, 0))
+	// evs refuses by the ledger's own price of a gigabyte, the case's
+	userVariantCleanup(t, model.Testing_SetNetworkStorageLedger(tier.settings))
 	return tier
 }
 
