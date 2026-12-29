@@ -196,6 +196,15 @@ func startUserToolSearch(ctx context.Context, t testing.TB, world *computeLedger
 		t.Fatal(err)
 	}
 	keys := fmt.Appendf(nil, "payer_key: %s\nsigner_key: %s\n", hex.EncodeToString(payerKey.Serialize()), hex.EncodeToString(signerBytes))
+	// the engine's gate, as an operator records its pass: until then no network searches with it (owner decision 1498)
+	gate, known := computeservice.ComputeProviderGateOf(computeservice.ComputeProviderIdParallel)
+	if !known {
+		t.Fatal("the search engine has no gate")
+	}
+	if _, err := computeservice.NewComputeProviderStore(self.db, nil).RecordGate(ctx, computeservice.ComputeProviderIdParallel,
+		&computeservice.ComputeProviderGateResult{Gate: gate, Passed: true, By: "fixture operator"}, world.clock.Now()); err != nil {
+		t.Fatalf("open the search engine: %v", err)
+	}
 	self.startSigner(ctx, keys)
 	self.publishCatalog(ctx)
 	self.startBroker(ctx)

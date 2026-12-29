@@ -39,7 +39,9 @@ func TestE2eUserHome8Mail(t *testing.T) {
 	settings.NetworkCount, settings.ClientsPerNetwork = 3, 3
 	settings.Aliases, settings.Groups = []string{"inbox"}, nil
 	settings.SenderTiming.RetryFirstTimeout = 4 * time.Second
-	settings.SenderTiming.RetryMaxTimeout = 8 * time.Second
+	// two letters wait through every step of the clock, and each try of one writes its claim, its start and its answer in
+	// the store, which each step's evacuation carries
+	settings.SenderTiming.RetryMaxTimeout = 16 * time.Second
 	settings.SenderTiming.RetryUnitsPerMessagePerDay = 60
 	settings.CaseTimeout = 9 * time.Minute
 	settings.SidecarSettings = func(_ string, settings *sidecar.SidecarSettings) {

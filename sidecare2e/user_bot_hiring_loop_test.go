@@ -1,7 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// BOT-2's child that loops on messages: it writes to the lead that launched it, and each answers the other for as long
-// as it is woken. The wake limit ends it, with nothing lost and nobody asked.
+// BOT-2's child that loops on messages: it writes to the lead that launched it, and each answers the other whenever its
+// own work or its person has it run. The wake limit ends it, with nothing lost and nobody asked.
 package sidecare2e
 
 import (
@@ -34,8 +34,10 @@ func (self *userBot2Pair) Generate(ctx context.Context, call *sidecar.InferCall,
 	return self.child.Generate(ctx, call, emit)
 }
 
-// The lead launches a child that asks it about a date. Each answer wakes the other until the wake limit, where the
-// child's next message waits in the lead's inbox, both are idle, and the lead's status says why.
+// The lead launches a child that asks it about a date. What the child writes starts no turn of the lead, and the lead's
+// reply none of the child (owner decision 1477): the lead reads in the turn that the child's end brings it, the child once
+// Dana has it go on. She does until the wake limit, where the child's next message waits in the lead's inbox, both are
+// idle, and the lead's status says why.
 func TestE2eUserBot2ChildLoop(t *testing.T) {
 	run := newUserVariantRun(t, "BOT-2", "default")
 	closing := newCaseClose(t, "BOT-2", nil)
@@ -103,8 +105,25 @@ func TestE2eUserBot2ChildLoop(t *testing.T) {
 		// the child wrote first, so the limit holds its third message from the lead
 		var waiting []*sidecar.AgentMessageRead
 		awaitPassiveVaultT3(t, ctx, "the wake limit to hold the child's message", func(ctx context.Context) (bool, error) {
-			waiting, err = client.Untaken(ctx, &sidecar.AgentUntakenArgs{Agent: userBot2LoopLead})
-			return len(waiting) == 1 && pair.child.sentCount() == userBot3TalkWakes+1 && !lead.Running() && !child.Running(), err
+			if err := child.WaitForIdle(ctx); err != nil {
+				return false, err
+			}
+			heard := len(pair.child.texts())
+			// each turn of the child ends in one of the lead, its own work, which reads what the child wrote
+			if err := lead.WaitForIdle(ctx); err != nil {
+				return false, err
+			}
+			if texts := pair.child.texts(); child.Running() || len(texts) != heard {
+				return false, fmt.Errorf("what the lead wrote started the child: %q", texts[heard:])
+			}
+			var err error
+			if waiting, err = client.Untaken(ctx, &sidecar.AgentUntakenArgs{Agent: userBot2LoopLead}); err != nil {
+				return false, err
+			}
+			if len(waiting) == 1 && pair.child.sentCount() == userBot3TalkWakes+1 && pair.lead.sentCount() == userBot3TalkWakes {
+				return true, nil
+			}
+			return false, child.Prompt(ctx, userBot3AskNext, nil)
 		})
 		disturbed()
 		if waiting[0].Message.Seq != 2*userBot3TalkWakes+1 || waiting[0].Trust.Class != sidecar.AgentMessageTrustMemberRun ||
