@@ -103,6 +103,11 @@ func (self *userTierSheets) startSearch(ctx context.Context) *userTierSearch {
 		deps.AdmissionsPersistence = func(context.Context) (*computeservice.ComputeRedisPersistence, error) {
 			return &computeservice.ComputeRedisPersistence{}, nil
 		}
+		// as the host reads the binary's markers: without the ledger's group the broker answers no seller, and a device
+		// searches only once the broker says that its network's searches are open
+		deps.GroupLinked = func(group computeservice.ComputeMigrationGroup) bool {
+			return group == computeservice.ComputeMigrationGroupC1 && server.SidecarMgC1Linked()
+		}
 	})
 	return search
 }

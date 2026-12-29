@@ -234,8 +234,15 @@ func (self *userGateClaudeDay) searchWeb(ctx context.Context, t testing.TB) {
 		} `json:"data"`
 	}
 	if err := json.Unmarshal([]byte(found.Body), &envelope); err != nil || found.Status != http.StatusOK || envelope.Trust != mcp.McpTrustUntrusted ||
-		!strings.HasPrefix(envelope.Data.Text, mcp.McpUntrustedBegin) || envelope.Data.Results == 0 || envelope.Data.PriceNanoUsd != userGateSearchPrice {
+		envelope.Data.Results == 0 || envelope.Data.PriceNanoUsd != userGateSearchPrice {
 		t.Fatalf("the MCP search answered %s: %v", found.Body, err)
+	}
+	// ahead of the mark stands one line of our own words alone, which names who answered (DESIGN-COMPUTE 21.6), and every
+	// result stands behind it
+	fenced, named := strings.CutPrefix(envelope.Data.Text, "Searched with Parallel.\n"+mcp.McpUntrustedBegin+"\n[1] ")
+	fenced, ended := strings.CutSuffix(fenced, "\n"+mcp.McpUntrustedEnd)
+	if !named || !ended || strings.Contains(fenced, mcp.McpUntrustedBegin) || strings.Contains(fenced, mcp.McpUntrustedEnd) {
+		t.Fatalf("the MCP search's text is not our own line and then its results between the marks: %q", envelope.Data.Text)
 	}
 	if run, err := runs.Get(runId); err != nil || !run.Tainted || !slices.Contains(run.TaintReasons, sidecar.RunTaintWebTool) {
 		t.Fatalf("the session's run after its search is %+v: %v", run, err)
@@ -251,7 +258,7 @@ func (self *userGateClaudeDay) searchWeb(ctx context.Context, t testing.TB) {
 	request.turns = (&userGateMessageAnswer{calls: []*userGateMessageCall{{id: "toolu_search_1", name: "mcp__ur__web_search", input: string(arguments)}}}).turns(found.Body)
 	self.answer(t, self.claude.call(request.order(t)), "Use what you found.")
 	const excerpt = "Synthetic excerpt"
-	if !strings.Contains(envelope.Data.Text, excerpt) {
+	if !strings.Contains(fenced, excerpt) {
 		t.Fatalf("the search found no page's excerpt: %s", envelope.Data.Text)
 	}
 	self.answered[len(self.answered)-1].searched = excerpt
