@@ -100,7 +100,7 @@ func checkPay3NativeNoEnclaveWallet(ctx context.Context, world *computeLedgerStr
 	if err := native.waitReady(ctx); err != nil {
 		t.Fatalf("start the stock wallet daemon: %v", err)
 	}
-	runUserStartSelectionTerminal(ctx, t, native, profile.dir, "unlock", "pass: ", "pay3-fixture-passphrase")
+	unlockUserStartSelectionKeyFile(ctx, t, native, profile.dir)
 	binding := enrollUserStartSelectionNetwork(ctx, t, native, world.World, team.WorldNetwork, team.Owner.Root)
 	run.at(0, func() { world.restartBlock(worldBlockComputeLedger) })
 	approveUserStartSelectionDevice(ctx, t, owner, binding, team.Owner.MemberId)

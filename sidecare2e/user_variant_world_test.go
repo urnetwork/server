@@ -89,7 +89,8 @@ type userVariantSettings struct {
 	// How long opening every device may take, and one answer on a terminal.
 	OpenTimeout     time.Duration
 	TerminalTimeout time.Duration
-	// The pass of each `ur` device's keychain.
+	// The pass that a person gives the keychain of their computer (userOffComputer.SignIn). A laptop and a NAS of this world
+	// have none until a case sets one: their key file opens the keychain.
 	Pass string
 	// How long a statement the phone files may take to land.
 	StatementLife time.Duration
@@ -728,7 +729,7 @@ func (self *userVariantNative) Start(ctx context.Context, t testing.TB) {
 	if err := self.waitReady(ctx); err != nil {
 		t.Fatalf("the %s's daemon did not start: %v\n%s", self.Name, err, self.recentLog())
 	}
-	runUserStartSelectionTerminal(ctx, t, self.s5NativeUr, self.dir, "unlock", "pass: ", self.world.Settings.Pass)
+	unlockUserStartSelectionKeyFile(ctx, t, self.s5NativeUr, self.dir)
 }
 
 // Stops the daemon, as a person quitting it or shutting the device down does. Its disk stays. A `ur` command or a git
@@ -1209,7 +1210,16 @@ func (self *userVariantWorld) savePolicy(ctx context.Context, t testing.TB, poli
 		words := ""
 		for {
 			pushing := native.Terminal(ctx, t, "acl", "push", path)
-			pushing.Await("[y/N] ")
+			for asked := pushing.Await("[y/N] "); !strings.HasSuffix(asked, "sign and save this policy as the network's? [y/N] "); asked = pushing.Await("[y/N] ") {
+				// what the policy takes away asks for a yes of its own first, as Community's first policy takes publish from her
+				question := asked[strings.LastIndex(asked, "\n")+1:]
+				if !strings.HasPrefix(question, "You lose access that you have now.") &&
+					!strings.HasPrefix(question, "No Owner, Admin or Network admin reaches these any more: ") {
+					t.Fatalf("ur acl push on the %s asks Dana a question that this policy has no reason for: %q", native.Name, asked)
+				}
+				t.Logf("Dana answers yes on the %s: %s", native.Name, question)
+				pushing.Answer("yes")
+			}
 			pushing.Answer("yes")
 			said, err := pushing.End()
 			if err != nil && strings.Contains(said, "Run the ACL preview again") && ctx.Err() == nil {

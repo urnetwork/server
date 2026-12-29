@@ -38,6 +38,10 @@ func (self *userPlanWorld) signInEach(t testing.TB, ctx context.Context, planId 
 // Signs person in to planId in app: they take what the company receives, and answer its page in their own browser.
 func (self *userPlanWorld) signInApp(t testing.TB, ctx context.Context, app *sdk.Sidecar, planId, person string) {
 	t.Helper()
+	// the app takes their yes only to a text it has shown them
+	if notice := safetyRouteView(t, app, sidecar.PlanDisclosureId(planId)); notice.Summary == "" {
+		t.Fatalf("the app's notice for %s says nothing: %+v", planId, notice)
+	}
 	if err := app.AckDisclosure(sidecar.PlanDisclosureId(planId)); err != nil {
 		t.Fatalf("take %s's disclosure: %v", planId, err)
 	}

@@ -256,8 +256,7 @@ func runUserStartSelection(t *testing.T, end userStart7End, qualification *userS
 		if err := native.waitReady(ctx); err != nil {
 			t.Fatal(err)
 		}
-		const devicePass = "cleo-fixture-device-pass"
-		runUserStartSelectionTerminal(ctx, t, native, neutralProject, "unlock", "pass: ", devicePass)
+		unlockUserStartSelectionKeyFile(ctx, t, native, neutralProject)
 		t.Log("Cleo opened the native daemon's keychain on its terminal")
 		personalBinding := enrollUserStartSelectionNetwork(ctx, t, native, world, personal, cleo.PersonalRoot)
 		approveUserStartSelectionDevice(ctx, t, personal.Owner(), personalBinding, personal.MemberId())
@@ -285,7 +284,7 @@ func runUserStartSelection(t *testing.T, end userStart7End, qualification *userS
 		closing.Screens().Says("Cleo's laptop", "work note", strings.TrimSpace(workBody))
 		t.Log("the two .ur files selected distinct signed notes, and the unconfigured folder asked which network to use")
 		if end == userStart7Removed {
-			away, after := runUserStart7Removed(ctx, t, closing, native, profile, neutralProject, devicePass, personalSide, workSide, func() {
+			away, after := runUserStart7Removed(ctx, t, closing, native, profile, neutralProject, personalSide, workSide, func() {
 				if cut != nil {
 					cut(world)
 				}
@@ -466,7 +465,7 @@ func runUserStartSelection(t *testing.T, end userStart7End, qualification *userS
 			if err := restarted.waitReady(ctx); err != nil {
 				t.Fatalf("start the returning laptop's private daemon: %v", err)
 			}
-			runUserStartSelectionTerminal(ctx, t, restarted, neutralProject, "unlock", "pass: ", devicePass)
+			unlockUserStartSelectionKeyFile(ctx, t, restarted, neutralProject)
 		}
 		awaitUserStartSelectionNetworks(ctx, t, restarted, personalBinding)
 		userStartSelectionMcpRefusal(ctx, t, restarted, workProject, "no network of this client goes by that name: one of", personalLabel)
@@ -1679,8 +1678,9 @@ func checkUserStartSelectionRepoContent(ctx context.Context, t testing.TB, nativ
 	return read.Content
 }
 
-// Opens a new laptop's keychain with ur unlock on a terminal. The profile has no session bus and so no desktop keyring,
-// where ur keeps its key in a key file and has no pass to ask for (DESIGN.md 5.9): a question here fails the case.
+// Opens a laptop's keychain with ur unlock on a terminal. The profile has no session bus and so no desktop keyring, where
+// ur keeps its key in a key file. That opens the keychain at the first start and at each later one, whether a pass is set
+// or not (DESIGN.md 5.9), so there is nothing to ask: a question here fails the case.
 func unlockUserStartSelectionKeyFile(ctx context.Context, t testing.TB, native *s5NativeUr, cwd string) {
 	t.Helper()
 	callCtx, cancel := context.WithTimeout(ctx, 25*time.Second)

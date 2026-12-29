@@ -89,8 +89,6 @@ type userPayDoors struct {
 	closes  []func()
 }
 
-const userPayDoorsPass = "pay-doors-fixture-passphrase"
-
 // The signed-in session of the owner of a network of one person.
 func userPayOwnerRoot(network *WorldNetwork) string {
 	return "Bearer " + session.NewByJwt(network.NetworkId, network.OwnerUserId, network.Name, false, false).Testing_Sign()
@@ -111,7 +109,7 @@ func newUserPayDoors(ctx context.Context, world *computeLedgerStripeFixture, bin
 		self.close()
 		t.Fatalf("start the stock ur daemon: %v", err)
 	}
-	runUserStartSelectionTerminal(ctx, t, self.native, profile.dir, "unlock", "pass: ", userPayDoorsPass)
+	unlockUserStartSelectionKeyFile(ctx, t, self.native, profile.dir)
 	self.binding = enrollUserStartSelectionNetwork(ctx, t, self.native, world.World, network, root)
 	approver := network.Owner()
 	approveUserStartSelectionDevice(ctx, t, approver, self.binding, approver.MemberId)
@@ -161,7 +159,7 @@ func (self *userPayDoors) restart(ctx context.Context) {
 	if err := self.native.waitReady(ctx); err != nil {
 		self.t.Fatalf("restart the stock ur daemon: %v", err)
 	}
-	runUserStartSelectionTerminal(ctx, self.t, self.native, self.profile.dir, "unlock", "pass: ", userPayDoorsPass)
+	unlockUserStartSelectionKeyFile(ctx, self.t, self.native, self.profile.dir)
 	awaitUserStartSelectionNetworks(ctx, self.t, self.native, self.binding)
 }
 

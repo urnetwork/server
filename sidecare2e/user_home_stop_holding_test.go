@@ -44,6 +44,21 @@ func readHome4Storage(ctx context.Context, native *userVariantNative) (*sidecar.
 
 // The moves of its storage a device has not ended, as `ur storage migrate` lists them there: why each and how far it is.
 func readHome4Moves(ctx context.Context, native *userVariantNative) ([][2]string, error) {
+	migrations, err := readHome4Migrations(ctx, native)
+	if err != nil {
+		return nil, err
+	}
+	open := [][2]string{}
+	for _, migration := range migrations {
+		if migration.State != string(sidecar.SidecarMigrationDone) {
+			open = append(open, [2]string{migration.Reason, migration.State})
+		}
+	}
+	return open, nil
+}
+
+// Every move native lists, the ones that ended among them.
+func readHome4Migrations(ctx context.Context, native *userVariantNative) ([]*sidecar.DaemonStorageMigration, error) {
 	client, err := native.dial(ctx)
 	if err != nil {
 		return nil, err
@@ -53,13 +68,7 @@ func readHome4Moves(ctx context.Context, native *userVariantNative) ([][2]string
 	if err := client.Call(ctx, sidecar.DaemonMethodStorageMigrations, &sidecar.DaemonStorageMigrationsParams{}, false, reply); err != nil {
 		return nil, err
 	}
-	open := [][2]string{}
-	for _, migration := range reply.Migrations {
-		if migration.State != string(sidecar.SidecarMigrationDone) {
-			open = append(open, [2]string{migration.Reason, migration.State})
-		}
-	}
-	return open, nil
+	return reply.Migrations, nil
 }
 
 // How long a device takes to go on with storage of its own once the network's went back to another: the redial of a
@@ -177,13 +186,6 @@ func finishesHome4Move(ctx context.Context, t testing.TB, native *userVariantNat
 	}); err != nil {
 		t.Fatalf("%s: %v\n%s", what, err, native.recentLog())
 	}
-}
-
-// Runs the move native offers to its end.
-func movesHome4Store(ctx context.Context, t testing.TB, native *userVariantNative, what string) {
-	t.Helper()
-	awaitFeatOffer(ctx, t, native, what, "the newest pending")
-	finishesHome4Move(ctx, t, native, what)
 }
 
 // Expects what the others log of a device that is killed or out of reach, and of its return: sessions it never answers,
@@ -398,7 +400,7 @@ func TestE2eUserHome4RemovalGivenUp(t *testing.T) {
 			}
 		}
 		takesHome4Store(ctx, t, laptop)
-		movesHome4Store(ctx, t, laptop, "the store's move to the laptop")
+		awaitFeatStoreTaken(ctx, t, laptop, "the store's move to the laptop")
 		allUse(laptop)
 		notes.write(ctx, t, "Go on at the laptop")
 		// the NAS has read all it wants of the laptop, so what the laptop sends from here on is the store it gives
@@ -546,7 +548,7 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 			stopped = world.HostedTip(ctx, t)
 		} else {
 			takesHome4Store(ctx, t, laptop)
-			movesHome4Store(ctx, t, laptop, "the store's move to the laptop")
+			awaitFeatStoreTaken(ctx, t, laptop, "the store's move to the laptop")
 		}
 		reached("the storage at the " + holder.Name)
 		for _, native := range []*userVariantNative{nas, laptop} {
