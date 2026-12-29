@@ -220,6 +220,7 @@ func (self *computeEnclaveWorld) addShippedSponsor(ctx context.Context, name str
 		t.Fatal(err)
 	}
 	self.authority.enroll(approval.requester)
+	self.authority.ship(approval.requester)
 	core := approval.requester.Sidecar()
 	policy, err := self.policy.NewDevice(&computetest.FakePolicyDeviceArgs{Release: self.signed, Sources: []sidecar.ComputePolicySource{self.tickets}})
 	if err != nil {
