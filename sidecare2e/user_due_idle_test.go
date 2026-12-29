@@ -302,7 +302,7 @@ func TestE2eUserDue21(t *testing.T) {
 		desk := build1.openDesk(ctx, t, "due21")
 		seat := newDueHostView(t, "build1", desk.app)
 		seat.registerKey(t)
-		seat.openSessions(ctx, t, world.hosts["build2"], world.hosts["build3"])
+		seat.openSessions(ctx, t, build1, world.hosts["build2"], world.hosts["build3"])
 		seat.forgetTasks(t)
 		self := &due21Case{world: world, build1: build1, app: app, shell: shell}
 

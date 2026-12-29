@@ -91,7 +91,7 @@ func TestE2eUserDue22Target(t *testing.T) {
 		desk.skipReview(ctx, t)
 		app := newDueHostView(t, "laptop", desk.app)
 		app.registerKey(t)
-		app.openSessions(ctx, t, desktop)
+		app.openSessions(ctx, t, laptop, desktop)
 		app.forgetTasks(t)
 		both := []*dueHostDevice{laptop, desktop}
 

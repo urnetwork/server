@@ -350,16 +350,22 @@ func requireUserStart2Nothing(ctx context.Context, t testing.TB, world *userVari
 	if err != nil {
 		return
 	}
-	// a device that keeps a storage of its own begins a network's log of its own there, whose first device it is. Its list
-	// then names the phone as one that waits to be let in there, which our server says of each device of hers that no log
-	// it holds admits (owner decision 1232; DESIGN.md 5.9), and nothing of the phone's own network
-	lines := strings.Split(output, "\n")
-	isAlone := slices.ContainsFunc(lines, func(line string) bool {
-		return strings.HasPrefix(line, sidecarId.String()) && strings.Contains(line, "this device") && strings.Contains(line, "the network's first device")
-	})
-	for _, line := range lines {
-		if strings.Contains(line, world.Phone.app.GetSidecarId().String()) && !(isAlone && strings.Contains(line, "waits to be let in")) {
+	// a device that keeps a storage of its own begins a log of its own there. What it lists then is that log's one device,
+	// itself, who signed its genesis, and never Dana's: hers is another's and has no row of this device. Beside it stand
+	// her devices as ones that wait to be let in there, which our server says of each of a person's devices that no log it
+	// holds admits (owner decision 1232; DESIGN.md 5.9), and nothing else of them
+	if bytes.Equal(state.Genesis().GetOwnerSidecarId(), sidecarId.Bytes()) {
+		t.Fatalf("the %s signed the genesis of Dana's network", native.Name)
+	}
+	for _, line := range strings.Split(output, "\n") {
+		if strings.Contains(line, "admitted ") && !(strings.HasPrefix(line, sidecarId.String()) && strings.Contains(line, "this device") &&
+			strings.HasSuffix(line, "the network's first device")) {
 			t.Fatalf("the %s reads the config of a network that did not admit it:\n%s", native.Name, output)
+		}
+		for _, id := range state.SidecarIds() {
+			if strings.Contains(line, id.String()) && !strings.Contains(line, "waits to be let in") {
+				t.Fatalf("the %s reads the config of a network that did not admit it:\n%s", native.Name, output)
+			}
 		}
 	}
 }

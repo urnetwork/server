@@ -378,9 +378,13 @@ func TestE2eUserNotice8(t *testing.T) {
 			if open != (area.Reason == "") {
 				t.Errorf("the app shows %s as %s for the reason %q", area.Area, area.State, area.Reason)
 			}
-			// this app runs no mail, and nothing it has can open storage
-			if (area.Area == sidecar.SidecarAreaBurner || area.Area == sidecar.SidecarAreaStorage) && open {
+			// this app runs no mail, so nothing it has can open the burners' area
+			if area.Area == sidecar.SidecarAreaBurner && open {
 				t.Errorf("the app shows %s open with nothing behind it", area.Area)
+			}
+			// each app has the pages of its storage, whatever it runs
+			if area.Area == sidecar.SidecarAreaStorage && !open {
+				t.Errorf("the app shows %s as %s for the reason %q", area.Area, area.State, area.Reason)
 			}
 			if area.Area == sidecar.SidecarAreaTeam && !open {
 				t.Errorf("the app shows Team as %s: %s", area.State, area.Reason)
