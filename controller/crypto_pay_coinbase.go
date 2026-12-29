@@ -93,7 +93,9 @@ func newCryptoCoinbaseReceiver(settings *cryptoCoinbaseSettings) *cryptoCoinbase
 	}
 }
 
-// The coins' wallet ids, per process.
+// The coins' wallet ids, per process, by the key that read them and the
+// currency (accountKey): coinbase.yml is read again for every refill, and
+// another key's wallets are other ones.
 type cryptoCoinbaseAccount struct {
 	accountId string
 	fetchedAt time.Time
@@ -215,12 +217,19 @@ func cryptoCoinbaseCurrencyCode(raw json.RawMessage) string {
 	return ""
 }
 
+// accountKey is where a currency's wallet id is cached for this key. The key's
+// name is no secret.
+func (self *cryptoCoinbaseReceiver) accountKey(currency string) string {
+	return self.settings.KeyName + "/" + currency
+}
+
 // accountId is the id of our Coinbase wallet for a currency, cached for an
 // hour. errCryptoCoinbaseNoAccount when the account has none.
 func (self *cryptoCoinbaseReceiver) accountId(ctx context.Context, currency string) (string, error) {
 	now := time.Now()
+	accountKey := self.accountKey(currency)
 	cryptoCoinbaseAccountsLock.Lock()
-	cached, ok := cryptoCoinbaseAccounts[currency]
+	cached, ok := cryptoCoinbaseAccounts[accountKey]
 	cryptoCoinbaseAccountsLock.Unlock()
 	if ok && now.Sub(cached.fetchedAt) < cryptoCoinbaseAccountTtl {
 		return cached.accountId, nil
@@ -242,7 +251,7 @@ func (self *cryptoCoinbaseReceiver) accountId(ctx context.Context, currency stri
 		return "", fmt.Errorf("coinbase answered another account than the %s wallet", currency)
 	}
 	cryptoCoinbaseAccountsLock.Lock()
-	cryptoCoinbaseAccounts[currency] = &cryptoCoinbaseAccount{accountId: account.Id, fetchedAt: now}
+	cryptoCoinbaseAccounts[accountKey] = &cryptoCoinbaseAccount{accountId: account.Id, fetchedAt: now}
 	cryptoCoinbaseAccountsLock.Unlock()
 	return account.Id, nil
 }
