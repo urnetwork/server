@@ -10,7 +10,9 @@ package controller
 // readers cache; and the next epoch's root on the first root's accounts. Each
 // build with its publication must fit its share of one hour, well inside the
 // 1,200-block commit window. Wall time and peak memory of each phase are
-// logged. Run with -tags scale in its own release-gate shard.
+// logged. Run with -tags scale in its own release-gate shard: sn's
+// scripts/test-release-1.0-local.sh runs every TestStV2Scale of this package
+// and of model.
 
 import (
 	"context"

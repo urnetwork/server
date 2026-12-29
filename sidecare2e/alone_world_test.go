@@ -58,7 +58,7 @@ func TestAloneWorld(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), aloneWorldTimeout)
 		defer cancel()
-		settings := &userTerminalSettings{internet: os.Getenv(userTerminalProofCheckEnv) != "", rootKey: aloneRootKey(t),
+		settings := &userTerminalSettings{internet: os.Getenv(e2eProofCheckEnv) != "", rootKey: aloneRootKey(t),
 			// Sidecar is open for everybody, and an earlier sign-in is a limited one, as at the release (session/AUTH.md,
 			// section 4). The storage format is the release's only one (owner decision 1583): with the earlier one no secret,
 			// calendar or provider key can be saved on our storage. What was replaced is deleted for real from the first day
@@ -97,6 +97,9 @@ func TestAloneWorld(t *testing.T) {
 			t.Cleanup(publishAloneSearchTerms())
 		}
 		// with the real check of mail proofs where its program was built
+		if settings.internet {
+			settings.proofVerifier = e2eProofVerifier(t)
+		}
 		aloneWebAddresses(t)
 		world, client, listener := newUserTerminalWorld(t, settings)
 		listener = &aloneHomeListener{Listener: listener}

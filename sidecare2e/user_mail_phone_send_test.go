@@ -26,7 +26,7 @@ func (userMailAskingGate) Authorize(context.Context, *sidecar.SidecarAction, *br
 	return &sidecar.ApprovalPendingError{ApprovalId: sidecar.NewId()}
 }
 
-func TestE2eUserPhoneMailsTheInternet(t *testing.T) {
+func TestE2ePhoneMailsTheInternet(t *testing.T) {
 	requireUserSdkFixture(t)
 	verifier := e2eProofVerifier(t)
 	smoke := defaultWorldSmokeMailSettings()

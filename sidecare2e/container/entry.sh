@@ -50,6 +50,12 @@ for address in /binaries/lan-address/*; do
     fi
 done
 
+# A case that answers this computer's unlock is asked for the account's password, which is made for this campaign.
+# Its shard holds such cases alone (needs.tsv, unlock.sh).
+if [[ -f /binaries/unlock/password ]]; then
+    bash /binaries/unlock/unlock.sh /binaries/unlock /receipts/unlock.log < /binaries/unlock/password || exit 69
+fi
+
 set -a
 . /work/stores.env
 set +a
