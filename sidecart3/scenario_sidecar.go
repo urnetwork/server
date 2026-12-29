@@ -366,6 +366,14 @@ func (self *t3ApiTransport) serve(request *http.Request) (*http.Response, error)
 	if self.api.ctx.Err() != nil {
 		return nil, fmt.Errorf("%s %s: the api closed with its world", request.Method, request.URL.Path)
 	}
+	if err := request.Context().Err(); err != nil {
+		// net/http's transport sends nothing for a caller that has given up already, as a block's last calls have once it is
+		// closed: api's own gate would answer them, after the world took its stand-in away
+		if request.Body != nil {
+			request.Body.Close()
+		}
+		return nil, err
+	}
 	settings := self.api.settings
 	if handler := self.api.serviceHandler(request); handler != nil {
 		if bearer, ok := strings.CutPrefix(request.Header.Get("Authorization"), "Bearer "); ok {
