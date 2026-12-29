@@ -160,17 +160,22 @@ func (self *home4Notes) write(ctx context.Context, t testing.TB, line string) {
 // Waits until native uses the network's storage, which holder holds.
 func usesHome4Store(ctx context.Context, t testing.TB, native *userVariantNative, holder *userVariantNative) {
 	t.Helper()
-	var state *sidecar.DaemonStorageState
-	var err error
-	defer func() {
-		if t.Failed() {
-			t.Logf("the %s's storage last read %+v, %v", native.Name, state, err)
+	what := "the " + native.Name + " to use the " + holder.Name + "'s store"
+	limit := time.Now().Add(home3Redial)
+	awaitPassiveVaultWithinT3(t, ctx, home3Redial+30*time.Second, what, func(ctx context.Context) (bool, error) {
+		state, err := readHome4Storage(ctx, native)
+		if err != nil {
+			return false, err
 		}
-	}()
-	awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the "+native.Name+" to use the "+holder.Name+"'s store", func(ctx context.Context) (bool, error) {
-		state, err = readHome4Storage(ctx, native)
-		return err == nil && state != nil && state.Mode == string(sidecar.StorageModeNetwork) && state.HolderId != nil &&
-			*state.HolderId == holder.Binding.SidecarId, err
+		if state != nil && state.Mode == string(sidecar.StorageModeNetwork) && state.HolderId != nil && *state.HolderId == holder.Binding.SidecarId {
+			return true, nil
+		}
+		if limit.Before(time.Now()) {
+			// where its pass stands says what it waits for: its log alone names no step that has not ended
+			said, _ := json.Marshal(state)
+			t.Fatalf("waiting for %s, it is %s:\n%s\n%s", what, said, native.recentLog(), home4MoveStacks(t, native))
+		}
+		return false, nil
 	})
 	native.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 }
