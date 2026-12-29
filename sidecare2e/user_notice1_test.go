@@ -47,13 +47,18 @@ const (
 )
 
 // A row of the plan's index of cases: its id and its milestone.
-var noticePlanRow = regexp.MustCompile(`(?m)^\| \[([A-Z0-9]+-\d+)\]\(#[^)]*\) \| .* \| P\d \| (.*?) \| .*? \|$`)
+var noticePlanRow = regexp.MustCompile(`(?m)^\| \[([A-Z0-9-]+-\d+)\]\(#[^)]*\) \| .* \| P\d \| (.*?) \| .*? \|$`)
+
+// How a milestone begins, by section 10.7: version 0's cases name one or say that they are this release's, and every other says
+// what the case gates instead.
+var noticePlanFirst = regexp.MustCompile(`^(M\d+[ab]?|this release)([,; ]|$)`)
+var noticePlanLater = regexp.MustCompile(`^(second pass|third pass|before launch|with the (feature|new products page|part it tests))(,|$)`)
 
 // The plan's own count of version 0's cases.
 var noticePlanCount = regexp.MustCompile(`Version 0 ships when its (\d+) tests`)
 
 // Where a case's section begins, and where it ends.
-var noticePlanCase = regexp.MustCompile(`(?m)^##### ([A-Z0-9]+-\d+)\. `)
+var noticePlanCase = regexp.MustCompile(`(?m)^##### ([A-Z0-9-]+-\d+)\. `)
 var noticePlanEnd = regexp.MustCompile(`(?m)^#+ |^<a id`)
 
 // One piece of the work the owner deferred from version 1.
@@ -534,11 +539,17 @@ func readNoticeVersionZero(t testing.TB, plan string) map[string]string {
 	}
 	cases := map[string]string{}
 	for _, row := range noticePlanRow.FindAllStringSubmatch(plan, -1) {
-		if strings.Contains(row[2], "second pass") {
+		if section := sections[row[1]]; section == "" {
+			t.Errorf("the plan lists %s and never tells it", row[1])
+		} else if !strings.Contains(section, " · "+row[2]+" · ") {
+			t.Errorf("the plan lists %s at %q, and its section says another milestone", row[1], row[2])
+		}
+		if noticePlanLater.MatchString(row[2]) {
 			continue
 		}
-		if sections[row[1]] == "" {
-			t.Errorf("the plan lists %s and never tells it", row[1])
+		// a mark that section 10.7 doesn't know leaves the case among version 0's
+		if !noticePlanFirst.MatchString(row[2]) {
+			t.Errorf("the plan lists %s at %q, which doesn't say whether version 0 waits for it", row[1], row[2])
 		}
 		cases[row[1]] = sections[row[1]]
 	}
