@@ -553,6 +553,7 @@ func TestE2eUserTier10(t *testing.T) {
 	runTierDesk(t, "TIER-10", nil, func(ctx context.Context, world *tierDesk) {
 		t := world.t
 		home := openTierMonth(ctx, world, "acme-mail")
+		home.turnMailOn(ctx)
 		const day = 24 * time.Hour
 		const name = "mail-indexer"
 		// Credits sell in steps of $5, so her $6 are what is left of $10.

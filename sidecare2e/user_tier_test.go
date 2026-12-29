@@ -420,7 +420,16 @@ func TestE2eUserTier17(t *testing.T) {
 		world.publishCatalog(ctx, 1)
 		ben := addUserPay6Member(ctx, t, team, "ben", bridge.MemberRole_MEMBER_ROLE_MEMBER, 1)
 		cleo := addUserPay6Member(ctx, t, team, "cleo", bridge.MemberRole_MEMBER_ROLE_MEMBER, 1)
-		dee := addUserPay6Member(ctx, t, team, "dee", bridge.MemberRole_MEMBER_ROLE_BILLING_ADMIN, 0)
+		deePerson, err := world.NewPerson(ctx, "dee")
+		if err != nil {
+			t.Fatal(err)
+		}
+		// her first device joins by the invite's link, which her laptop below still has
+		deeInvite, err := team.Invite(ctx, team.Owner, team.Owner.Devices()[0], deePerson.Email, bridge.MemberRole_MEMBER_ROLE_BILLING_ADMIN)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dee := enrollUserPay6Member(ctx, t, team, deePerson, deeInvite, 0)
 		if err := team.AwaitServerRole(ctx, dee, model.NetworkMemberRoleBillingAdmin); err != nil {
 			t.Fatal(err)
 		}
@@ -428,7 +437,7 @@ func TestE2eUserTier17(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := team.AdmitMemberDevices(ctx, dee, nil, deeDevices); err != nil {
+		if err := team.AdmitMemberDevices(ctx, dee, deeInvite, deeDevices); err != nil {
 			t.Fatal(err)
 		}
 		workers := slices.Concat(team.Owner.Devices(), ben.Devices(), cleo.Devices())
@@ -1656,6 +1665,8 @@ func TestE2eUserTier24(t *testing.T) {
 	qualification := readUserTierStorageQualification(t, "TIER-24")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := defaultUserTierStorageSettings()
+		// the days of the window bring log pages, which count once evacuation packs them: about 100 KB
+		settings.FileByteCount = 16 * 1024 * 1024
 		settings.Configure = func(worldSettings *WorldSettings) {
 			closing.join(worldSettings)
 		}
@@ -1679,6 +1690,9 @@ func TestE2eUserTier24(t *testing.T) {
 		world.remove(ctx, dana.laptop, studioId, renderPath)
 		world.remove(ctx, dana.laptop, clientId, masterPath)
 		world.scale(world.count(ctx, networkId), 100)
+		// 140 GB is 6.904 credits, so near the next hundredth that the log's own pages would reach it: a GB is a thousandth
+		// larger here, and the files' own bytes are held to the byte below
+		world.settings.StorageGbByteCount += world.settings.StorageGbByteCount / 1000
 		balance := dana.balance()
 		balance.hour(ctx)
 		if userTierStorageCredits(balance.reserveNanoUsd) != "4.93" {
@@ -1717,6 +1731,7 @@ func TestE2eUserTier24(t *testing.T) {
 		if window := cutoff.Sub(time.Now()); window < 7*24*time.Hour-world.storage.CaseTimeout || 7*24*time.Hour < window {
 			t.Fatalf("the drop can be cancelled for %s, not 7 days", window)
 		}
+		files := world.lastStored[networkId].SegmentByteCount
 		for day := range 7 {
 			// the ledger's clock runs ahead of the drops' own, so each day is counted back from the window's end
 			world.clock.AdvanceTo(cutoff.Add(-time.Duration(6-day)*24*time.Hour - 90*time.Minute))
@@ -1729,6 +1744,9 @@ func TestE2eUserTier24(t *testing.T) {
 			balance.hour(ctx)
 			if userTierStorageCredits(balance.reserveNanoUsd) != "6.90" {
 				t.Fatalf("day %d of the window: the reserve moved to %d nano-USD", day+1, balance.reserveNanoUsd)
+			}
+			if now := world.lastStored[networkId].SegmentByteCount; now != files || files < int64(14*settings.FileByteCount) {
+				t.Fatalf("day %d of the window: the network's files went from %d bytes to %d", day+1, files, now)
 			}
 		}
 		qualification.outage(t, world)
@@ -1916,8 +1934,9 @@ func runUserTier25(t *testing.T, missedHourCount int) {
 			t.Fatalf("storage came to %d nano-USD with %d drawn from the reserve and %d absorbed", amount, reserve.DrawnNanoUsd, absorbed)
 		}
 
-		// 7. acme adds credit. The next hour sets aside what the settings that stayed need, and gives the rest back.
-		const topUp = computeLedgerCredit
+		// 7. acme adds credit. The next hour sets aside what the settings that stayed need, and gives the rest back. Under
+		// $5 an account is low (DESIGN-COMPUTE 9.9), so she adds more than that.
+		const topUp = 10 * computeLedgerCredit
 		world.tierTopUp(ctx, networkId, "tier-25-after", topUp)
 		runPay3NativeWalletJob(ctx, t, work.ComputeJobSuspend)
 		world.passHour(ctx, networkId)

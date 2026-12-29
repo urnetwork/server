@@ -371,7 +371,7 @@ func TestE2eUserLife5SiteLossPastAnErasure(t *testing.T) {
 		site.step(ctx, t, sidecarrestore.StepOps)
 		site.byHand(t, sidecarrestore.StepAbuse, "no abuse mail since the dump")
 		site.byHand(t, sidecarrestore.StepDns, "no zone in this story")
-		site.step(ctx, t, sidecarrestore.StepApi)
+		site.apiStep(ctx, t)
 		site.setGates(false, true)
 		for _, name := range blocks {
 			if err := world.Start(name); err != nil {

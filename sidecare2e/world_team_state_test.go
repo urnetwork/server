@@ -434,22 +434,35 @@ func (self *worldNightlyCount) close() {
 // lengths its head windows and log pages give for versions still in batches, over every metadata cluster. An error for
 // a cluster the pass did not count whole.
 func (self *worldNightlyCount) storedByteCount(ctx context.Context, networkId server.Id) (int64, error) {
-	pass, err := evsservice.NewNightlyPass(self.host, &evsservice.NightlyPassDeps{})
+	stored, err := self.stored(ctx, networkId)
 	if err != nil {
 		return 0, err
 	}
-	total := int64(0)
+	return stored.StoredByteCount(), nil
+}
+
+// storedByteCount by what the bytes are.
+func (self *worldNightlyCount) stored(ctx context.Context, networkId server.Id) (*evsservice.NightlyBytes, error) {
+	pass, err := evsservice.NewNightlyPass(self.host, &evsservice.NightlyPassDeps{})
+	if err != nil {
+		return nil, err
+	}
+	total := &evsservice.NightlyBytes{}
 	for _, clusterId := range self.host.Blobs.MetadataClusterIds() {
 		for _, shard := range pass.Settings().Shards() {
 			result, err := pass.Run(ctx, clusterId, shard, "")
 			if err != nil {
-				return 0, fmt.Errorf("the nightly pass of %s: %w", clusterId, err)
+				return nil, fmt.Errorf("the nightly pass of %s: %w", clusterId, err)
 			}
 			if !result.Complete || result.More {
-				return 0, fmt.Errorf("the nightly pass of %s did not count it whole: complete %t, more %t", clusterId, result.Complete, result.More)
+				return nil, fmt.Errorf("the nightly pass of %s did not count it whole: complete %t, more %t", clusterId, result.Complete, result.More)
 			}
 			if bytes, ok := result.NetworkBytes[sidecar.Id(networkId)]; ok {
-				total += bytes.StoredByteCount()
+				total.SegmentByteCount += bytes.SegmentByteCount
+				total.PackByteCount += bytes.PackByteCount
+				total.ParcelByteCount += bytes.ParcelByteCount
+				total.BatchRecordByteCount += bytes.BatchRecordByteCount
+				total.RepoCount += bytes.RepoCount
 			}
 		}
 	}

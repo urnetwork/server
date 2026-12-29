@@ -72,7 +72,7 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	earlier("model/peer_model.go and model/provider_intent_model.go: a network's connected peers",
 		`\{np_`+caseRedisId+`\}(connected|connected_provider|connected_proxy|disconnected|eid|meta|(mr|mv|p):.*|pi|pi_exempt|pi_expire|pi_present)`)
 	earlier("session: a network's sessions, each one's row, last use and revocation, and when the next of them is due",
-		`\{ns_`+caseRedisId+`\}((s|u|r|op):`+caseRedisId+`|[a-z_]+)|\{nsi_[0-9]{2}\}(z|r:`+caseRedisId+`)?|\{ca_`+caseRedisId+`\}[hz]|\{rv_`+caseRedisId+`_[0-9]+\}|jwt_network_id_[cu]_`+caseRedisId)
+		`\{ns_`+caseRedisId+`\}((s|u|r|op):`+caseRedisId+`|[a-z_]+)|\{nsi_[0-9]{2}\}(z|r:`+caseRedisId+`)?|\{ca_`+caseRedisId+`\}[hrz]|\{rv_`+caseRedisId+`_[0-9]+\}|jwt_network_id_[cu]_`+caseRedisId)
 	earlier("model/client_close_model.go: a client removed, or asked to close its contracts", `\{`+caseRedisId+`\}c_(removed|close)`)
 	earlier("model/provider_liveness_lease.go: when each provider was last heard, and the processes that write it",
 		`\{provider_live(:[0-9]{2}|_writers:2)\}`)
@@ -98,6 +98,8 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	earlier("model/stream_model.go: the streams two devices' contracts share, by the raw ids of the path, each contract's stream, "+
 		"each device's hops and the count of their changes, and a pair's streams",
 		`\{(?s:.{16,256})\}s2_sk_(sid|cs)|\{`+caseRedisId+`\}s2_(ct_(sk|sid)|c_(hops|eid))|\{`+caseRedisId+`\.`+caseRedisId+`\}s2_pk`)
+	earlier("model/stream_authorization_model.go: whom a stream's connections may carry, by its id: its participants, their binding "+
+		"and the fence that ends it", `\{sa_`+caseRedisId+`\}[bpr]`)
 	// the platform's main has each of these three and none of Sidecar
 	earlier("router/idempotency_store.go: an answer, sealed, under a peppered digest of its caller and key until the key expires",
 		`http_idempotency:\{`+caseRedisHash+`\}`)

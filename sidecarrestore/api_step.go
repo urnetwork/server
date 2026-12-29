@@ -82,6 +82,8 @@ var (
 	// The restored database holds sidecar_push_token and this binary does not link MG8, so it cannot raise the rows:
 	// the step must run from a sidecarctl that links MG8, or each restored row's next apply is refused as stale.
 	ErrPushTokensUnlinked = errors.New("the restored database holds MG8's sidecar_push_token, which this binary does not link")
+	// The caller left out a part that the step cannot do without, which a restore has to hear before anything moves.
+	ErrApiStepDeps = errors.New("the api step lacks a part")
 )
 
 // The table §19.10's raise lifts, in schema public.
@@ -124,8 +126,35 @@ type ApiStepDeps struct {
 	Settings *ApiStepSettings
 }
 
-// The api step (see the file header) under run's incident.
+// Refuses deps without a part that has no default, by the part's name.
+func (self *ApiStepDeps) check() error {
+	if self == nil {
+		return fmt.Errorf("%w: all of them", ErrApiStepDeps)
+	}
+	parts := []struct {
+		name    string
+		present bool
+	}{
+		{name: "Sequencer", present: self.Sequencer != nil},
+		{name: "FirstCluster", present: self.FirstCluster != nil},
+		{name: "RestoreHeld", present: self.RestoreHeld != nil},
+		{name: "RestoredSince", present: self.RestoredSince != nil},
+		{name: "Now", present: self.Now != nil},
+	}
+	for _, part := range parts {
+		if !part.present {
+			return fmt.Errorf("%w: %s", ErrApiStepDeps, part.name)
+		}
+	}
+	return nil
+}
+
+// The api step (see the file header) under run's incident. A caller that lacks a part is refused before anything moves:
+// the step's last parts would find it missing only with the heads advanced and the removals applied.
 func RunApiStep(ctx context.Context, deps *ApiStepDeps, run *StepRun) error {
+	if err := deps.check(); err != nil {
+		return err
+	}
 	settings := deps.Settings
 	if settings == nil {
 		settings = DefaultApiStepSettings()

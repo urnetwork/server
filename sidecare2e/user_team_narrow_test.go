@@ -524,15 +524,20 @@ func (self *userTeam4Narrow) saveAs(ctx context.Context, t testing.TB, admin *si
 	return pin
 }
 
-// `ur acl push` of source on Ben's laptop. The rules name people by email, so ur first asks to read the team's members,
-// which he approves at the page it names, signed in there as himself, once he typed his terminal's code and the page shows
-// the other one.
+// `ur acl push` of source on Ben's laptop. The rules name people by email, so ur first asks to read the team's members.
 func (self *userTeam4Narrow) push(ctx context.Context, t testing.TB, name string, source string) *userVariantTerminal {
 	t.Helper()
 	pushing := self.benLaptop.Terminal(ctx, t, "acl", "push", self.file(t, name, source))
-	signIn := strings.TrimPrefix(worldTeamCredential(self.team.NetworkId, self.team.networkName, self.ben.UserId, server.Id(self.ben.MemberId)), "Bearer ")
-	self.base.consentCommand(ctx, t, "ben's laptop", pushing, signIn, "/network/members")
+	self.letReadMembers(ctx, t, pushing)
 	return pushing
+}
+
+// Ben lets the command in terminal read the team's members: he approves it at the page it names, signed in there as
+// himself, once he typed his terminal's code and the page shows the other one.
+func (self *userTeam4Narrow) letReadMembers(ctx context.Context, t testing.TB, terminal *userVariantTerminal) {
+	t.Helper()
+	signIn := strings.TrimPrefix(worldTeamCredential(self.team.NetworkId, self.team.networkName, self.ben.UserId, server.Id(self.ben.MemberId)), "Bearer ")
+	self.base.consentCommand(ctx, t, "ben's laptop", terminal, signIn, "/network/members")
 }
 
 // Leaves a file of rules on Ben's laptop, and returns its path.
@@ -1335,12 +1340,14 @@ func (self *userTeam4Narrow) checkLeftSignature(ctx context.Context, t testing.T
 	self.closing.Effects().Refused(userTeam4SavedEffect, "fay opens it again")
 
 	// A role outside the admin set takes one admin's signature. Ben gives it to Fay at his laptop.
+	// ur says whose rights grow by the team's member list, which Ben lets it read.
 	making := self.benLaptop.Terminal(ctx, t, "admin", "members", "role", self.fay.MemberId.String(), "auditor")
+	self.letReadMembers(ctx, t, making)
 	made := making.Await("[y/N] ")
 	making.Answer("yes")
 	made += making.Finish()
-	if !strings.Contains(made, fmt.Sprintf("change member %s from member to auditor", self.fay.MemberId)) ||
-		!strings.Contains(made, fmt.Sprintf("member %s is auditor, at entry ", self.fay.MemberId)) {
+	if !strings.Contains(made, fmt.Sprintf("%s, member %s: Member now, Auditor then", self.fay.Email, self.fay.MemberId)) ||
+		!strings.Contains(made, "Signed. In force from ") {
 		t.Fatalf("ur admin members role: %q", made)
 	}
 	self.closing.Screens().Showed("ben's laptop", "ur admin members role", made)
