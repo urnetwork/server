@@ -3821,12 +3821,14 @@ func (self *dueScouts) finish(ctx context.Context, t testing.TB, app *dueHostVie
 // Dana has a session open on each of hosts from her computer from, where self's
 // app runs, which is what lets the Harness there place its own work on them.
 //
-// The computer's own core attaches, as an app that runs the core itself does.
-// Through ur daemon a person's link to another device of theirs is theirs alone:
-// it gives the Harness no host, since any program there could use one (the
-// controller's personOnly).
+// The computer's own core attaches, and has a member replica from here on, as
+// the core has that an app runs itself: no other core opens the person's other
+// devices by itself, or gives its Harness a host there. Through ur daemon a
+// person's link to another device of theirs is theirs alone, since any program
+// there could use one (the controller's personOnly).
 func (self *dueHostView) openSessions(ctx context.Context, t testing.TB, from *dueHostDevice, hosts ...*dueHostDevice) {
 	t.Helper()
+	t.Cleanup(from.device.Sidecar().UseMemberReplicaForTest(t))
 	for _, host := range hosts {
 		prompt := "Stand by on " + host.name + "."
 		turn := &dueCapacityTurn{text: "Standing by."}
