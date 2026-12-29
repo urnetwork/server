@@ -271,7 +271,13 @@ func TestE2eUserPar6(t *testing.T) {
 	// forty children beside four other runs, which a busy host takes over seven minutes for, inside 10.3's ten
 	settings.Timeout = 9*time.Minute + 30*time.Second
 	clock := newParClock()
-	settings.Laptop = parHarnessClock(clock)
+	harnessClock := parHarnessClock(clock)
+	settings.Laptop = func(core *sidecar.SidecarSettings) {
+		harnessClock(core)
+		// a run on a desktop has 200 at work (DESIGN-COMPUTE 53.7), more than there are children here, so Dana's takes the
+		// 32 of every other device, and those past them wait for a place
+		core.Harness.AgentDesktopConcurrentCount = 0
+	}
 	withParStack(t, settings, func(t testing.TB, ctx context.Context, stack *parStack) {
 		parChildrenAnswer(ctx, t, stack, run)
 		parBackstop(ctx, t, stack, run)
