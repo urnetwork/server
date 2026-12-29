@@ -369,8 +369,8 @@ func (self *t3WorldKeys) verifiedConfig() sidecar.GkmAuthView {
 }
 
 // The device's EvsClient, built at the first call over the key client, judging statements at the follower's newest
-// verified state, with its evs component on the Sidecar's generations, format 2 and the prefix rules bound as the
-// daemon binds them.
+// verified state, with its evs component on the Sidecar's generations, bound to the Sidecar with the prefix rules as the
+// daemon binds it: its writes ask what they set aside, and it applies the drops it reads as executed.
 func (self *t3WorldKeys) evsClient() (*sidecar.EvsClient, error) {
 	self.evsLock.Lock()
 	defer self.evsLock.Unlock()
@@ -393,6 +393,7 @@ func (self *t3WorldKeys) evsClient() (*sidecar.EvsClient, error) {
 	if err != nil {
 		return nil, err
 	}
+	self.running.BindEvs(client)
 	client.EnablePrefixRules(self.running.EvsPrefixRulesArgs())
 	if _, err := self.running.AddComponent(sidecar.NewEvsComponent(client)); err != nil {
 		client.Close()
