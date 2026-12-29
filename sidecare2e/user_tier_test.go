@@ -1735,20 +1735,32 @@ func TestE2eUserTier24(t *testing.T) {
 		}
 		// What the files hold is counted, and set aside for, to the byte all the while. Their records, which evacuation packs
 		// meanwhile, are not: a night may count some twice (§20.7). They are a few KB for each file, which here stands for
-		// 10 GB.
+		// 10 GB. Nor is a small file without versions, as her devices write for each other: it rides in its push's
+		// record until evacuation writes it to the store as a segment (§11.13's staged row). Nothing else adds one.
+		files := func() map[string]int64 {
+			held := userStoreRetentionSegments(ctx, t, &retention.host, studioId)
+			maps.Copy(held, userStoreRetentionSegments(ctx, t, &retention.host, clientId))
+			return held
+		}
+		windowFiles, stagedCount := files(), 0
 		windowReserveNanoUsd, window, recordsMax := balance.reserveNanoUsd, world.storedByFamily(ctx, networkId), world.reservePrice(int64(world.storage.FileByteCount)/16)
 		for day := range 7 {
 			// the ledger's clock runs ahead of the drops' own, so each day is counted back from the window's end
 			world.clock.AdvanceTo(cutoff.Add(-time.Duration(6-day)*24*time.Hour - 90*time.Minute))
-			retention.evacuate(ctx, studioId)
+			stagedCount += retention.evacuate(ctx, studioId).StagedWrittenCount
 			for _, repoId := range []sidecar.Id{studioId, clientId} {
 				if early := retention.runDrops(ctx, repoId); early.Ended || len(early.Moved) != 0 {
 					t.Fatalf("day %d of the window: the drop job already moved %+v", day+1, early)
 				}
 			}
 			balance.hour(ctx)
-			if stored := world.storedByFamily(ctx, networkId); stored.SegmentByteCount != window.SegmentByteCount {
-				t.Fatalf("day %d of the window: the files hold %d bytes, not the %d they had", day+1, stored.SegmentByteCount, window.SegmentByteCount)
+			if held := files(); !maps.Equal(held, windowFiles) {
+				t.Fatalf("day %d of the window: the files hold the segments %v, not the %v they had", day+1, held, windowFiles)
+			}
+			added := world.storedByFamily(ctx, networkId).SegmentByteCount - window.SegmentByteCount
+			if added < 0 || int64(stagedCount)*sidecar.EvsStagedSegmentMaxByteCount < added {
+				t.Fatalf("day %d of the window: the network's segments hold %d bytes more than the %d they had, with %d small files written out of their records",
+					day+1, added, window.SegmentByteCount, stagedCount)
 			}
 			if moved := balance.reserveNanoUsd - windowReserveNanoUsd; moved < 0 || recordsMax < moved {
 				t.Fatalf("day %d of the window: the reserve moved from %d to %d nano-USD", day+1, windowReserveNanoUsd, balance.reserveNanoUsd)

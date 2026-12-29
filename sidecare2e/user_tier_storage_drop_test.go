@@ -75,7 +75,7 @@ func (self *userTierStorageRetention) hostNow() *sidecar.ServiceHost {
 }
 
 // One evacuation pass over the repo's cluster at the case's time, as the worker makes through the day.
-func (self *userTierStorageRetention) evacuate(ctx context.Context, repoId sidecar.Id) {
+func (self *userTierStorageRetention) evacuate(ctx context.Context, repoId sidecar.Id) *evsservice.EvacuationResult {
 	self.t.Helper()
 	clusterId, err := self.worker.repoClusterId(ctx, repoId)
 	if err != nil {
@@ -85,9 +85,11 @@ func (self *userTierStorageRetention) evacuate(ctx context.Context, repoId sidec
 	if err != nil {
 		self.t.Fatal(err)
 	}
-	if result, err := evacuator.Run(ctx, clusterId); err != nil || result == nil {
+	result, err := evacuator.Run(ctx, clusterId)
+	if err != nil || result == nil {
 		self.t.Fatalf("evacuate the store's batches: %+v, %v", result, err)
 	}
+	return result
 }
 
 // One run of the repo's drop job at the case's time.
