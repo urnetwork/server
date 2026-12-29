@@ -23,11 +23,9 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/api"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/reengagement"
-	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/sidecar"
 )
 
@@ -194,7 +192,7 @@ func TestE2eUserNotice3(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer restore()
-		apiRoutes := router.NewRouter(ctx, api.Routes())
+		apiRoutes := newNoticeApi(ctx, t)
 		device := func(reader *noticeReader, spec string) {
 			model.Testing_CreateDevice(ctx, reader.networkId, server.NewId(), server.NewId(), "synthetic phone", spec)
 		}

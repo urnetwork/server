@@ -24,11 +24,9 @@ import (
 	"time"
 
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/api"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/reengagement"
-	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/task"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
@@ -81,7 +79,7 @@ type noticeSite struct {
 func openNoticeSite(t testing.TB, ctx context.Context) *noticeSite {
 	t.Helper()
 	bundle := requireTierSite(t)
-	self := &noticeSite{tierSite: &tierSite{t: t, files: readTierSite(t, bundle), api: router.NewRouter(ctx, api.Routes())}}
+	self := &noticeSite{tierSite: &tierSite{t: t, files: readTierSite(t, bundle), api: newNoticeApi(ctx, t)}}
 	listener := httptest.NewTLSServer(self)
 	t.Cleanup(listener.Close)
 	self.browser = startSiteBrowser(t, listener, noticeSiteTimeout, tierSiteHost+":443", tierSiteApiHost+":443")

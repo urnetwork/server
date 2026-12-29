@@ -157,6 +157,9 @@ type userVariantNative struct {
 
 // Dana's network on one variant: hosted, or with its store on a device of hers.
 type userVariantWorld struct {
+	// when devices were let in at the NAS (paceApprovals)
+	approvedAt []time.Time
+
 	World    *World
 	Space    *sdk.NetworkSpace
 	Settings *userVariantSettings
@@ -420,8 +423,24 @@ var userVariantApproveLine = regexp.MustCompile(`ur approve device ([0-9a-f-]{36
 // `ur approve device` on the NAS up to its question, with the number it shows.
 func (self *userVariantWorld) previewAdmission(ctx context.Context, t testing.TB, sidecarId string) (*userVariantTerminal, string) {
 	t.Helper()
+	self.paceApprovals(ctx, t)
 	approving := self.Nas.Terminal(ctx, t, "approve", "device", sidecarId)
 	return approving, userVariantNumber(t, approving.Await("[y/N] "))
+}
+
+// Waits until the NAS takes one more yes: a computer asks for its unlock only so often within a minute
+// (sidecar.PersonUnlockSettings), and says to wait after that. One is left for what else the case asks there.
+func (self *userVariantWorld) paceApprovals(ctx context.Context, t testing.TB) {
+	t.Helper()
+	settings := sidecar.DefaultPersonUnlockSettings()
+	if most := settings.PromptMaxCount - 1; most <= len(self.approvedAt) {
+		select {
+		case <-time.After(time.Until(self.approvedAt[len(self.approvedAt)-most].Add(settings.PromptWindow))):
+		case <-ctx.Done():
+			t.Fatalf("wait to let one more device in: %v", ctx.Err())
+		}
+	}
+	self.approvedAt = append(self.approvedAt, time.Now())
 }
 
 // One group of a safety number, which stands by itself: a page's address on the same screen can have a port of five

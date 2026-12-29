@@ -77,7 +77,7 @@ func userDec7Notices() (first *userFlSupportRoute, second *userFlSupportRoute) {
 func (self *userFlSupporter) requireUserDec7Notice(t testing.TB, route *userFlSupportRoute, acknowledged uint32, covered bool) string {
 	t.Helper()
 	view := safetySupportView(t, self.phone.app)
-	if view.Version != route.version || view.Summary != route.summary || !slices.Equal(view.Exposed, route.exposed) || !slices.Equal(view.Private, route.private) ||
+	if view.Version != route.version || view.Summary != route.summary || !slices.Equal(view.Exposed, route.signedExposed()) || !slices.Equal(view.Private, route.private) ||
 		!view.Asks || view.GraceDays != 0 || view.Acknowledged != acknowledged || view.Covered != covered {
 		t.Fatalf("the phone shows %+v for version %d, accepted %d, covered %t", view, route.version, acknowledged, covered)
 	}
@@ -346,7 +346,9 @@ func TestE2eUserDec7(t *testing.T) {
 		}
 		refuse("after a tap on the first version's text")
 		notice := cleo.requireUserDec7Notice(t, second, 1, false)
-		if !strings.Contains(notice, dec7DailyReview) || !strings.Contains(notice, dec7ModelReads) || strings.Contains(notice, dec7Company) {
+		// the words are generic about the model's provider, which the policy's own line for a company alone names
+		if !strings.Contains(notice, dec7DailyReview) || !strings.Contains(notice, dec7ModelReads) ||
+			strings.Count(notice, dec7Company) != 1 || !strings.Contains(notice, second.companyLine()) {
 			t.Errorf("the second version reads %q", notice)
 		}
 		screens.Showed("Cleo's phone", "the second notice", notice)

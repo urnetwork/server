@@ -601,7 +601,7 @@ func TestE2eUserNotice14(t *testing.T) {
 			t.Fatal("a search on the tablet waits for no sync")
 		}
 		laptopId, tabletId := laptop.Sidecar().Identity().SidecarId, tablet.Sidecar().Identity().SidecarId
-		// The laptop makes her vault first: an app makes the one its member lacks.
+		// Her tablet may have made her vault as it stood (DESIGN 11.12); else the laptop makes it, before her phone's app.
 		writer, err := laptop.EvsClient()
 		if err != nil {
 			t.Fatal(err)
@@ -610,11 +610,13 @@ func TestE2eUserNotice14(t *testing.T) {
 			t.Fatal(err)
 		}
 		memberId := team.Owner.MemberId
-		vault, err := writer.CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true})
+		vaultId, err := createDeviceMemberVault(ctx, laptop.Sidecar(), memberId)
 		if err != nil {
 			t.Fatalf("create Dana's vault: %v", err)
 		}
-		vaultId := vault.RepoId()
+		if _, err := worldKeysAwaitGeneration(ctx, laptop, vaultId, 1, defaultWorldKeysSettings()); err != nil {
+			t.Fatalf("the laptop never got the key of Dana's vault: %v", err)
+		}
 		phone := openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(team.Owner.Root, "Bearer "), sdk.SidecarComponentEvs)
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, laptop, phone.app)
@@ -728,7 +730,7 @@ func TestE2eUserNotice14(t *testing.T) {
 			awaitPassiveVaultT3(t, ctx, "the erasure on the phone", func(context.Context) (bool, error) { return holds(sidecar.RecordEntryErased, erased), nil })
 		}, vaultId)
 		closing.Effects().Read("a run erased", func(ctx context.Context) ([]string, error) {
-			marks, err := vault.ReadErasures(ctx, 0)
+			marks, err := writer.Repo(vaultId).ReadErasures(ctx, 0)
 			keys := []string{}
 			for _, mark := range marks {
 				if !mark.Completion {
