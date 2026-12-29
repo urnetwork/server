@@ -1167,7 +1167,8 @@ func startUserCiRunner(ctx context.Context, t testing.TB, binary string, templat
 		if err := core.Enroll(ctx, &sidecar.SidecarEnrollCredential{AuthKey: params.AuthKey, Ephemeral: true, Anchor: anchor}); err != nil {
 			return nil, err
 		}
-		return map[string]int64{"generation": core.BoundGeneration()}, nil
+		// as ur's own daemon answers (urEnrollReply): the network by its id and the name its token gives, and the generation
+		return map[string]any{"generation": core.BoundGeneration(), "network_id": core.NetworkId(), "network": core.TokenNetworkName()}, nil
 	}}); err != nil {
 		t.Fatal(err)
 	}
