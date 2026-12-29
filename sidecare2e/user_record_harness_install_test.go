@@ -9,7 +9,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -59,12 +58,15 @@ func installUserRecordHarness(ctx, lifetime context.Context, t testing.TB, execu
 	directory := newUserRestoreWorktree(ctx, t, git, map[string]string{"personal.txt": "Dana's separate project notes.\n"})
 	harness := newUserRecordHarness(lifetime, t, executable, directory, git, laptop)
 	root := harness.cli.home
+	// the built ur is this release, which has support on (owner decision 1196), whatever release the case gives its apps
+	release := sidecar.DefaultSidecarSettings()
+	release.Support.ServiceEnabled = true
 	installArgs := &mcp.HarnessInstallArgs{
 		Harness: adapter, Agent: label, Instance: harness.cli.instance, Home: harness.cli.home, UrPath: executable,
 		StateDirectory: filepath.Join(filepath.Dir(harness.cli.home), "state", "ur", harness.cli.instance),
-		Ingest:         sidecar.DefaultSidecarSettings().Ingest,
+		Ingest:         release.Ingest,
 	}
-	installArgs.SetSkills(sidecar.DefaultSidecarSettings())
+	installArgs.SetSkills(release)
 	args := []string{"install", adapter, "--agent=" + label}
 	if project {
 		root = directory
@@ -130,12 +132,12 @@ func installUserRecordHarness(ctx, lifetime context.Context, t testing.TB, execu
 		harness.config.hookCommands[event] = groups[0].Hooks[0].Command
 	}
 	skillPath := filepath.Join(skillDirectory, "skills", sidecar.SkillName, "SKILL.md")
-	wantedSkill, err := sidecar.SkillTextForSet(sidecar.SkillProfileInstalled, sidecar.SkillSet(sidecar.DefaultSidecarSettings()))
+	wantedSkill, err := sidecar.SkillTextForSet(sidecar.SkillProfileInstalled, sidecar.SkillSet(release))
 	if err != nil || want[skillPath].bytes != wantedSkill {
 		t.Fatalf("%s installed a different published skill: %v", label, err)
 	}
-	if _, err := os.Stat(filepath.Join(skillDirectory, "skills", sidecar.SupportSkillName, "SKILL.md")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("%s installed a skill for the disabled support surface: %v", label, err)
+	if support := want[filepath.Join(skillDirectory, "skills", sidecar.SupportSkillName, "SKILL.md")].bytes; !strings.Contains(support, "\nname: "+sidecar.SupportSkillName+"\n") {
+		t.Fatalf("%s installed no support skill, which this release has: %q", label, support)
 	}
 	return &userRecordHarnessInstall{harness: harness, adapter: adapter, label: label, skillPath: skillPath}
 }
