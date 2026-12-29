@@ -268,10 +268,10 @@ class FileOutlet {
 // ur.io's file screen on a tab (mmm's areas/bot/files), over the page's own client. The Worker's controller fileEditor has the file,
 // its history and its drafts, and the page has what a snapshot says, by its own applySnapshot and Typing. The person's acts are
 // its methods, each over once the controller rests. A copy that the controller made meanwhile is shared or downloaded as
-// useFileText.js does it.
+// useFileText.js does it: a download starts once the controller says that the record has it.
 class FileScreen {
   constructor(tab) {
-    Object.assign(this, {tab, id: "", snapshot: null, given: "", late: null, wake: null});
+    Object.assign(this, {tab, id: "", snapshot: null, given: "", download: null, late: null, wake: null});
     tab.client.watchViews(({id, from, snapshot, ended}) => {
       if (id !== this.id) return;
       // null where one was missed, which rest reads
@@ -304,6 +304,12 @@ class FileScreen {
         if (kind === "late") return;
         await this.act("copied", {file: copy.file, kind});
         this.snapshot = null;
+      } else if (copy?.recorded && this.download?.file === copy.file) {
+        const {file, name, blob} = this.download;
+        this.download = null;
+        await this.tab.outlet.keep("download", name, blob);
+        await this.act("copied", {file, kind: "started"});
+        this.snapshot = null;
       } else if (view.closed || !(view.busy || view.reading)) {
         if (view.file) this.typing.take({text_revision: view.text_revision, text: this.snapshot.text ?? ""});
         return;
@@ -314,7 +320,7 @@ class FileScreen {
     }
   }
 
-  // What became of a copy: share, download, "" for neither, or late where the browser wants another tap for its sheet.
+  // What becomes of a copy: share, download, "" for neither, or late where the browser wants another tap for its sheet.
   async give({file, name, share}, view) {
     const {ok, blob} = await this.tab.client.takeFile({file});
     if (!ok) return "";
@@ -333,7 +339,7 @@ class FileScreen {
         }
       }
     }
-    await outlet.keep("download", name, blob);
+    this.download = {file, name, blob};
     return "download";
   }
 
