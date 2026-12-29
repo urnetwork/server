@@ -37,9 +37,11 @@ type syntheticFastNativeProvider struct {
 	strategy *clientconnect.ClientStrategy
 }
 
-// A full endpoint tuple owns one upstream socket until its exact Close.
+// A full endpoint tuple owns one upstream socket until its exact Close. It embeds the
+// system's connection, not a net.Conn, so that the NAT finds the socket below it and
+// writes several packets at once, as it does to a site.
 type syntheticFastNativeOriginConn struct {
-	net.Conn
+	*net.TCPConn
 	fixture   *syntheticFastNativeFixture
 	tuple     sdkBrowsingOriginTuple
 	provider  int
@@ -47,15 +49,10 @@ type syntheticFastNativeOriginConn struct {
 	closeErr  error
 }
 
-// The NAT half-closes the origin after the application's FIN (closeOriginWrite).
-func (self *syntheticFastNativeOriginConn) CloseWrite() error {
-	return closeOriginWrite(self.Conn)
-}
-
 // Close cannot remove a later socket that happens to reuse this tuple.
 func (self *syntheticFastNativeOriginConn) Close() error {
 	self.closeOnce.Do(func() {
-		self.closeErr = self.Conn.Close()
+		self.closeErr = self.TCPConn.Close()
 		self.fixture.stateLock.Lock()
 		if self.fixture.originOwners[self.tuple] == self {
 			delete(self.fixture.originOwners, self.tuple)
@@ -711,12 +708,13 @@ func (self *syntheticFastNativeFixture) dialProvider(ctx context.Context, ordina
 	if network != "tcp" && network != "tcp4" {
 		return nil, errors.New("synthetic Fast origin requires TCP")
 	}
-	connection, err := (&net.Dialer{}).DialContext(ctx, "tcp4", net.JoinHostPort("127.0.0.1", fmt.Sprint(originPort)))
+	dialed, err := (&net.Dialer{}).DialContext(ctx, "tcp4", net.JoinHostPort("127.0.0.1", fmt.Sprint(originPort)))
 	if err != nil {
 		return nil, err
 	}
+	connection := dialed.(*net.TCPConn)
 	tuple := sdkBrowsingOriginTuple{sourceAddr: connection.LocalAddr().String(), destinationAddr: connection.RemoteAddr().String()}
-	owned := &syntheticFastNativeOriginConn{Conn: connection, fixture: self, tuple: tuple, provider: ordinal}
+	owned := &syntheticFastNativeOriginConn{TCPConn: connection, fixture: self, tuple: tuple, provider: ordinal}
 	self.stateLock.Lock()
 	if self.originOwners[tuple] != nil {
 		self.stateLock.Unlock()
