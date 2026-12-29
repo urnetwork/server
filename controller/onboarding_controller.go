@@ -840,13 +840,18 @@ func writeServerEventOnce(clientSession *session.ClientSession, networkId server
 			tier = model.Pro().PriceTierForCountry(code).Name
 		}
 	}
-	return writeServerEvent(ctx, networkId, eventId, name, props, platform, tier)
+	return writeServerEvent(ctx, networkId, eventId, name, props, platform, tier, server.NowUtc())
 }
 
 // WriteServerEventWithContext is WriteServerEvent for callers that have no
 // client session (store notification handlers, the nightly rollup). The tier is
 // the one the network's onboarding row kept when there is one.
 func WriteServerEventWithContext(ctx context.Context, networkId server.Id, name string, props map[string]any, platform string) bool {
+	return writeServerEventWithContextAt(ctx, networkId, name, props, platform, server.NowUtc())
+}
+
+// WriteServerEventWithContext for an event that happened at `at`.
+func writeServerEventWithContextAt(ctx context.Context, networkId server.Id, name string, props map[string]any, platform string, at time.Time) bool {
 	tier := ""
 	if row := model.GetNetworkOnboarding(ctx, networkId); row != nil && row.PriceTier != "" {
 		tier = row.PriceTier
@@ -854,10 +859,10 @@ func WriteServerEventWithContext(ctx context.Context, networkId server.Id, name 
 			platform = row.Platform
 		}
 	}
-	return writeServerEvent(ctx, networkId, server.Id{}, name, props, platform, tier)
+	return writeServerEvent(ctx, networkId, server.Id{}, name, props, platform, tier, at)
 }
 
-func writeServerEvent(ctx context.Context, networkId server.Id, eventId server.Id, name string, props map[string]any, platform string, tier string) bool {
+func writeServerEvent(ctx context.Context, networkId server.Id, eventId server.Id, name string, props map[string]any, platform string, tier string, at time.Time) bool {
 	defer func() {
 		if r := recover(); r != nil {
 			glog.Errorf("[onboarding]could not write %s for network %s: %v\n", name, networkId, r)
@@ -868,20 +873,19 @@ func writeServerEvent(ctx context.Context, networkId server.Id, eventId server.I
 		glog.Errorf("[onboarding]refusing server event: %s\n", err)
 		return false
 	}
-	now := server.NowUtc()
 	event := &model.OnboardingEvent{
 		EventId:    eventId,
 		NetworkId:  networkId,
 		Name:       name,
-		At:         now,
-		ReceivedAt: now,
+		At:         at,
+		ReceivedAt: server.NowUtc(),
 		Platform:   platform,
 		Tier:       tier,
 		Path:       model.OnboardingPathForNetwork(model.GetOnboardingOffer(ctx, networkId)),
 		Props:      validated,
 	}
 	if step, ok := validated["step"].(string); ok && step != "" {
-		if a := model.Onboarding().AssignmentForSurface(networkId, "email."+step, now); a != nil {
+		if a := model.Onboarding().AssignmentForSurface(networkId, "email."+step, at); a != nil {
 			event.Experiment = a.ExperimentId
 			event.Variant = a.Variant
 		}
