@@ -1283,8 +1283,8 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 		"whichever device made it (DESIGN 11.12), and a short case ends before")
 	record.MayHold(caseForwardDelegationKind, "each app delegates its forwarding to its own VPN component once it has enrolled, with nobody asked "+
 		"(DESIGN 18.6, owner decision 197), and a short case ends before")
-	record.MayHold("repo_create(vault)", "the app that decides a member's requests makes the member's vault where none stands, so that a request "+
-		"of ur on a computer reaches it, and a short case ends before")
+	record.MayHold("repo_create(vault)", "the first of a member's devices to stand, an app or ur's daemon, makes the member's vault (DESIGN 11.12), "+
+		"whichever that is, and a short case ends before")
 	return record
 }
 
