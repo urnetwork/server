@@ -26,6 +26,8 @@ type T3ApiFault struct {
 	// What the lb answers in the service's place, which never sees the request. 0: the service serves it whole and its
 	// answer is lost on the way back.
 	Status int
+	// The device has no route to the service: its dial fails, and no one answers. Status is 0 then.
+	Unreachable bool
 	// Which of the matching requests it acts on first, counted from 1; 0 is the first.
 	Nth int
 	// How many it acts on from there: 0 is every one until Stop.
@@ -50,6 +52,9 @@ type T3ApiFaultRun struct {
 func (self *T3Api) AddFault(fault T3ApiFault) (*T3ApiFaultRun, error) {
 	if fault.Status != 0 && (fault.Status < 400 || 599 < fault.Status) {
 		return nil, fmt.Errorf("a fault answers an error status, not %d", fault.Status)
+	}
+	if fault.Unreachable && fault.Status != 0 {
+		return nil, fmt.Errorf("a service that no dial reaches answers no status, not %d", fault.Status)
 	}
 	if fault.Nth < 0 || fault.Count < 0 {
 		return nil, fmt.Errorf("a fault counts its requests from 1: nth %d, count %d", fault.Nth, fault.Count)
@@ -135,6 +140,9 @@ func (self *T3Api) WithFaults(service string, next http.Handler) (http.Handler, 
 			http.Error(writer, "no upstream", fault.Status)
 			return
 		}
+		if fault.Unreachable {
+			panic(http.ErrAbortHandler)
+		}
 		next.ServeHTTP(httptest.NewRecorder(), request)
 		// the service has done all of it, and its connection ends without the answer
 		panic(http.ErrAbortHandler)
@@ -143,6 +151,12 @@ func (self *T3Api) WithFaults(service string, next http.Handler) (http.Handler, 
 
 // Carries request to serve as fault has it.
 func (self *T3ApiFault) carry(request *http.Request, serve func() (*http.Response, error)) (*http.Response, error) {
+	if self.Unreachable {
+		if request.Body != nil {
+			request.Body.Close()
+		}
+		return nil, errServiceUnreachable
+	}
 	if self.Status != 0 {
 		if request.Body != nil {
 			request.Body.Close()
@@ -163,6 +177,9 @@ func (self *T3ApiFault) carry(request *http.Request, serve func() (*http.Respons
 	response.Body.Close()
 	return nil, errAnswerLost
 }
+
+// A dial that finds no route, in the form net/http gives it.
+var errServiceUnreachable error = &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ENETUNREACH}
 
 // An answer lost on its way back, in the form net/http gives it of a connection that its peer reset. A client tells such
 // a loss from a host it never reached by that form, and asks again for a read lost so (sidecar's storeAnswerLost).
