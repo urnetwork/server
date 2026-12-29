@@ -374,7 +374,9 @@ func userParPlan(t testing.TB, callId, goal string) *computetest.ScriptedToolCal
 type userParWaits struct {
 	stateLock sync.Mutex
 	records   []*sidecar.HarnessWaitRecord
-	changed   chan struct{}
+	// how the runs ended, for a failure's words: a run that is over waits for nothing any more
+	ends    []string
+	changed chan struct{}
 }
 
 // A log of waits that has heard none yet.
@@ -384,6 +386,10 @@ func newUserParWaits() *userParWaits {
 
 // Keeps a wait event and wakes whoever awaits one.
 func (self *userParWaits) take(event *sidecar.HarnessEvent) {
+	if event.Type == sidecar.HarnessEventAgentEnd || event.Type == sidecar.HarnessEventAgentSettled {
+		self.ended(event)
+		return
+	}
 	record := event.Wait()
 	if record == nil {
 		return
@@ -393,6 +399,25 @@ func (self *userParWaits) take(event *sidecar.HarnessEvent) {
 	self.records = append(self.records, record)
 	close(self.changed)
 	self.changed = make(chan struct{})
+}
+
+// Keeps the last words of a run's end.
+func (self *userParWaits) ended(event *sidecar.HarnessEvent) {
+	const width = 600
+	data, err := event.Json()
+	if err != nil {
+		data = []byte(err.Error())
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.ends = append(self.ends, string(data[max(0, len(data)-width):]))
+}
+
+// How each run ended so far.
+func (self *userParWaits) allEnds() []string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.ends)
 }
 
 // Every wait so far.
@@ -422,7 +447,7 @@ func (self *userParWaits) await(ctx context.Context, t testing.TB, what string, 
 			for _, record := range self.all() {
 				seen = append(seen, record.Row+" "+record.Phase)
 			}
-			t.Fatalf("no wait event for %s: %v; seen %v", what, ctx.Err(), seen)
+			t.Fatalf("no wait event for %s: %v; seen %v; the runs ended with %q", what, ctx.Err(), seen, self.allEnds())
 		}
 	}
 }
