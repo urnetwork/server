@@ -38,6 +38,9 @@ type redisPublicationCommitQueryKey struct{}
 
 // Only marked callers contribute counts. Releases are joined by connection
 // identity because pgxpool's release callback does not carry a context.
+// Any creation may find the process's data-cap snapshot past its few seconds
+// and take one more connection to reload it (redisAdmissionRefusal). That is
+// no part of the request, so capReloads counts it apart.
 type redisPublicationObserver struct {
 	stateLock     sync.Mutex
 	acquisitions  int
@@ -48,6 +51,7 @@ type redisPublicationObserver struct {
 	queryErrors   int
 	custodyReads  int
 	fences        int
+	capReloads    int
 	activeConnKVs map[*pgx.Conn]bool
 	loseCommit    bool
 	lostCommit    bool
@@ -95,6 +99,8 @@ func (self *redisPublicationObserver) TraceQueryStart(ctx context.Context, _ *pg
 		self.fences++
 	} else if strings.Contains(sql, "JOIN transfer_escrow e USING(contract_id)") && strings.Contains(sql, "FROM transfer_debit_journal") && strings.Contains(sql, "NOT applied") {
 		self.custodyReads++
+	} else if strings.HasPrefix(sql, "SELECT client_id, network_id FROM network_client_data_cap WHERE total_capped OR ") {
+		self.capReloads++
 	}
 	self.stateLock.Unlock()
 	return context.WithValue(ctx, redisPublicationCommitQueryKey{}, sql == "commit")
@@ -135,12 +141,17 @@ func (self *redisPublicationObserver) activeCount() int {
 	return len(self.activeConnKVs)
 }
 
+// The connections taken for the request itself.
+func (self *redisPublicationObserver) requestAcquisitionsWithLock() int {
+	return self.acquisitions - self.capReloads
+}
+
 func (self *redisPublicationObserver) require(t testing.TB, acquisitions, custodyReads int) {
 	t.Helper()
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	if self.acquisitions != acquisitions || self.custodyReads != custodyReads || self.fences != custodyReads {
-		t.Fatalf("publication recovery counts acquisitions=%d custody=%d fences=%d; want %d/%d/%d", self.acquisitions, self.custodyReads, self.fences, acquisitions, custodyReads, custodyReads)
+	if self.requestAcquisitionsWithLock() != acquisitions || self.custodyReads != custodyReads || self.fences != custodyReads {
+		t.Fatalf("publication recovery counts acquisitions=%d custody=%d fences=%d; want %d/%d/%d", self.requestAcquisitionsWithLock(), self.custodyReads, self.fences, acquisitions, custodyReads, custodyReads)
 	}
 	if self.acquireErrors != 0 || self.releases != self.acquisitions || len(self.activeConnKVs) != 0 || self.queryStarts != self.queryEnds || self.queryErrors != 0 {
 		t.Fatalf("publication owner did not join: acquire_errors=%d acquisitions=%d releases=%d active=%d starts=%d ends=%d query_errors=%d", self.acquireErrors, self.acquisitions, self.releases, len(self.activeConnKVs), self.queryStarts, self.queryEnds, self.queryErrors)
@@ -449,7 +460,7 @@ func TestRedisConfirmedPublicationAvoidsRetainedTransaction(t *testing.T) {
 			t.Fatal("acknowledgement changed the token lease")
 		}
 		observer.stateLock.Lock()
-		acquisitions := observer.acquisitions
+		acquisitions := observer.requestAcquisitionsWithLock()
 		observer.stateLock.Unlock()
 		if acquisitions != 1+redisPublicationDiscoveryAcquisitions {
 			t.Fatalf("acknowledged request reacquired PostgreSQL for its own retained marker: got %d want %d", acquisitions, 1+redisPublicationDiscoveryAcquisitions)

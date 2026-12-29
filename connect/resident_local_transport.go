@@ -25,10 +25,11 @@
 //     of it. An oversized message ends the link (max_message_len) with the
 //     batch returned, as a failed exchange write ends its connection;
 //   - a zero-length message is a ping: it is returned and counts as activity;
-//   - a batch has WriteTimeout from its start. A delivery that would block
-//     waits on a timer made for the rest of that budget, and a batch that
-//     cannot finish in it ends the link (write_timeout), as the exchange write
-//     deadline ends a socket. A healthy batch keeps its whole budget;
+//   - a batch has WriteTimeout from its start, or clientStallTimeout toward
+//     the client. A delivery that would block waits on a timer made for the
+//     rest of that budget, and a batch that cannot finish in it ends the link
+//     (write_timeout), as the exchange write deadline ends a socket. A healthy
+//     batch keeps its whole budget;
 //   - a delivered batch is resident activity.
 //
 // A socket's read deadline, pings and keepalive detect a dead peer process or
@@ -49,7 +50,9 @@
 // The switch is the code ceiling EnableLocalTransport and the Redis move
 // control's `localTransport` (model/connect_move_control.go), which chooses
 // blocks and never widens past the ceiling. LocalTransportDefault applies while
-// the control sets none, and ships off. Each exchange reads the control every
+// the control sets none, and ships all, so an absent, empty or unreadable
+// control leaves delivery on and the field is the way to turn it off. Each
+// exchange reads the control every
 // LocalTransportControlRefreshInterval and keeps its last good read. When the
 // control turns this block off, new attaches take TCP and live links detach,
 // LocalTransportDisableDetachRate per second, each redialing its resident over
@@ -303,8 +306,9 @@ type ExchangeLocalTransportSettings struct {
 	EnableLocalTransport bool
 	// The blocks that deliver in process while the Redis control sets no
 	// `localTransport`, in the control's syntax: "off", "all", or blocks
-	// separated by commas or spaces. Not a ceiling: an operator widens it with
-	// the control, up to EnableLocalTransport. "off" ships the code dark.
+	// separated by commas or spaces. "all" by default: the control turns
+	// blocks off. Not a ceiling: a control that names blocks chooses them
+	// whatever this is.
 	LocalTransportDefault string
 	// The code ceiling for forwards, as EnableLocalTransport is for
 	// transports. False: every forward dials its destination's resident over
@@ -313,8 +317,8 @@ type ExchangeLocalTransportSettings struct {
 	// alt keep it off.
 	EnableLocalForward bool
 	// The blocks that deliver forwards in process while the control sets no
-	// `localForward`, in the control's syntax. Not a ceiling, as
-	// LocalTransportDefault. "off" ships the code dark.
+	// `localForward`, in the control's syntax. "all" by default, and not a
+	// ceiling, as LocalTransportDefault.
 	LocalForwardDefault string
 	// How often the exchange reads the control's `localTransport` and
 	// `localForward`, so a change reaches each process within about this long.
@@ -341,9 +345,9 @@ type ExchangeLocalTransportSettings struct {
 func DefaultExchangeLocalTransportSettings() *ExchangeLocalTransportSettings {
 	return &ExchangeLocalTransportSettings{
 		EnableLocalTransport:                 false,
-		LocalTransportDefault:                model.ConnectLocalTransportOff,
+		LocalTransportDefault:                model.ConnectLocalTransportAll,
 		EnableLocalForward:                   false,
-		LocalForwardDefault:                  model.ConnectLocalTransportOff,
+		LocalForwardDefault:                  model.ConnectLocalTransportAll,
 		LocalTransportControlRefreshInterval: 10 * time.Second,
 		LocalTransportControlReadTimeout:     5 * time.Second,
 		LocalTransportDisableDetachRate:      500,
@@ -878,6 +882,8 @@ type localTransportPump struct {
 	direction   localTransportDirection
 	source      pooledMessageSource
 	destination pooledMessageDestination
+	// the limit of one batch, from its start
+	writeTimeout time.Duration
 	// the receive queue boundary that counts the messages this pump drops
 	dropBoundary string
 	// ends the link when the source queue is closed
@@ -920,7 +926,7 @@ func (self *localTransportPump) run() {
 }
 
 // Gathers the ready messages after first, checks the batch, and delivers it
-// in order within WriteTimeout of its start. Returns whether the link
+// in order within writeTimeout of its start. Returns whether the link
 // continues. Each message of the batch ends with one owner: its destination,
 // or the pool.
 func (self *localTransportPump) deliverBatch(first []byte) bool {
@@ -974,8 +980,8 @@ func (self *localTransportPump) deliverBatch(first []byte) bool {
 		}
 	}
 
-	// The whole batch has WriteTimeout from its start, as one exchange write.
-	deadline := time.Now().Add(settings.WriteTimeout)
+	// The whole batch has its write timeout from its start, as one exchange write.
+	deadline := time.Now().Add(self.writeTimeout)
 	op := link.local.metricOp()
 	var timer *time.Timer
 	dataFrameCount := 0
@@ -1100,6 +1106,7 @@ func (self *ResidentTransport) runLocal(link *localTransportLink) (reason localT
 		direction:    localTransportDirectionResident,
 		source:       link.routeSend,
 		destination:  self.receive,
+		writeTimeout: link.settings.clientStallTimeout(),
 		dropBoundary: receiveQueueBoundaryLocalTransportReceive,
 		sourceClosed: func() {
 			link.detach(localTransportDetachResidentDone)
@@ -1116,6 +1123,7 @@ func (self *ResidentTransport) runLocal(link *localTransportLink) (reason localT
 		direction:    localTransportDirectionClient,
 		source:       self.send,
 		destination:  link.routeReceive,
+		writeTimeout: link.settings.WriteTimeout,
 		dropBoundary: receiveQueueBoundaryLocalTransportSend,
 		sourceClosed: func() {
 			// a closed send queue closes the transport, as it does an

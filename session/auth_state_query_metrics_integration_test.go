@@ -51,6 +51,9 @@ func sessionObservedCounter(t testing.TB, name string, want map[string]string) f
 // An inherited source or client-controlled header cannot misattribute the API.
 // One request emits one query event, regardless of its controller operation.
 func TestSessionStateQueryMetricUsesActualApiCaller(t *testing.T) {
+	// the process's read of the guest accounts' days, beside its first request, takes
+	// a connection of its own
+	defer session.Testing_SetGuestUseDaysInMemory()()
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := session.WithStateQuerySource(t.Context(), session.StateQueryProberControl)
 		networkId, userId, deviceId, clientId := server.NewId(), server.NewId(), server.NewId(), server.NewId()

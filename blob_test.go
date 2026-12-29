@@ -69,8 +69,8 @@ func TestLiveBlobStoreContentAddressedCanary(t *testing.T) {
 	}
 }
 
-// Prove the configured competition archive has every immutable-retention
-// property required by the production readiness gate. This is intentionally
+// Prove the configured blob store has every immutable-retention
+// property of a retained archive. This is intentionally
 // opt-in because it interrogates the live MinIO bucket policy.
 func TestLiveBlobStoreRetentionProtection(t *testing.T) {
 	if os.Getenv("SIM_TESTNET_LIVE_BLOB") != "1" {

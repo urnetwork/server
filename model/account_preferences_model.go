@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/urnetwork/server"
@@ -50,40 +51,60 @@ func AccountPreferencesSet(
 	session *session.ClientSession,
 ) (*AccountPreferencesSetResult, error) {
 	server.Tx(session.Ctx, func(tx server.PgTx) {
-		// a network with no preferences row reads as off
-		wasOn := false
-		preferencesResult, err := tx.Query(
-			session.Ctx,
-			`SELECT product_updates FROM account_preferences WHERE network_id = $1 FOR UPDATE`,
-			session.ByJwt.NetworkId,
-		)
-		server.WithPgResult(preferencesResult, err, func() {
-			if preferencesResult.Next() {
-				server.Raise(preferencesResult.Scan(&wasOn))
-			}
-		})
-		if wasOn != preferencesSet.ProductUpdates {
-			recordAccountChangeInTx(session.Ctx, tx, session.ByJwt.NetworkId, AccountChangeTrail{
-				Change:   AccountChangeProductUpdatesEmail,
-				Previous: accountChangeSwitch(wasOn),
-				New:      accountChangeSwitch(preferencesSet.ProductUpdates),
-			})
-		}
-		_, err = tx.Exec(
-			session.Ctx,
-			`
-				INSERT INTO account_preferences (network_id, product_updates)
-				VALUES ($1, $2)
-				ON CONFLICT (network_id) DO UPDATE SET product_updates = $2
-			`,
-			session.ByJwt.NetworkId,
-			preferencesSet.ProductUpdates,
-		)
-		server.Raise(err)
+		AccountPreferencesSetInTx(tx, session.Ctx, session.ByJwt.NetworkId, preferencesSet.ProductUpdates)
 	})
 
 	result := &AccountPreferencesSetResult{}
 	return result, nil
+}
+
+// AccountPreferencesSetInTx is AccountPreferencesSet in the caller's
+// transaction.
+func AccountPreferencesSetInTx(tx server.PgTx, ctx context.Context, networkId server.Id, productUpdates bool) {
+	// a network with no preferences row reads as off
+	wasOn := false
+	result, err := tx.Query(
+		ctx,
+		`SELECT product_updates FROM account_preferences WHERE network_id = $1 FOR UPDATE`,
+		networkId,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&wasOn))
+		}
+	})
+	if wasOn != productUpdates {
+		recordAccountChangeInTx(ctx, tx, networkId, AccountChangeTrail{
+			Change:   AccountChangeProductUpdatesEmail,
+			Previous: accountChangeSwitch(wasOn),
+			New:      accountChangeSwitch(productUpdates),
+		})
+	}
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			INSERT INTO account_preferences (network_id, product_updates)
+			VALUES ($1, $2)
+			ON CONFLICT (network_id) DO UPDATE SET product_updates = $2
+		`,
+		networkId,
+		productUpdates,
+	))
+}
+
+// AddAccountPreferencesInTx writes the product-updates preference of a network
+// that has none, and leaves any other as it is.
+func AddAccountPreferencesInTx(tx server.PgTx, ctx context.Context, networkId server.Id, productUpdates bool) {
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			INSERT INTO account_preferences (network_id, product_updates)
+			VALUES ($1, $2)
+			ON CONFLICT (network_id) DO NOTHING
+		`,
+		networkId,
+		productUpdates,
+	))
 }
 
 // AccountPreferencesSetForNetwork writes the product-updates preference for a
@@ -104,50 +125,25 @@ func AccountPreferencesSetForNetwork(ctx context.Context, networkId server.Id, p
 	})
 }
 
-func AccountProductUpdatesSetForEmail(ctx context.Context, userEmail string, productUpdates bool) {
-	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`
-			INSERT INTO account_preferences (network_id, product_updates)
-			SELECT
-				network.network_id,
-				$2::boolean AS product_updates
-			FROM (
-				SELECT
-					user_id
-				FROM network_user_auth_sso
-				WHERE
-					user_auth = $1
-
-				UNION ALL
-
-				SELECT
-					user_id
-				FROM network_user_auth_password
-				WHERE
-					user_auth = $1
-			) t
-			INNER JOIN network ON network.admin_user_id = t.user_id
-			ON CONFLICT (network_id) DO UPDATE
-			SET
-				product_updates = $2
-			`,
-			userEmail,
-			productUpdates,
-		))
-	})
-
-}
-
 // AccountProductUpdatesUnsubscribeForEmail turns product updates off for
 // every network the address signs in to, recording the unsubscribe as the
-// preference's source (the campaigns' consent evidence).
-func AccountProductUpdatesUnsubscribeForEmail(ctx context.Context, userEmail string, now time.Time) {
+// preference's source (the campaigns' consent evidence). Returns the networks.
+func AccountProductUpdatesUnsubscribeForEmail(ctx context.Context, userEmail string, now time.Time) (networkIds []server.Id) {
 	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(
-			ctx,
-			`
+		networkIds = AccountProductUpdatesUnsubscribeForEmailInTx(tx, ctx, userEmail, now)
+	})
+	return
+}
+
+// AccountProductUpdatesUnsubscribeForEmailInTx is
+// AccountProductUpdatesUnsubscribeForEmail in the caller's transaction. An
+// address can sign in to one network in several ways (a password and a
+// provider, or two providers); the network counts once. Sign-ins are kept in
+// lower case (NormalUserAuth), and a report may spell the address otherwise.
+func AccountProductUpdatesUnsubscribeForEmailInTx(tx server.PgTx, ctx context.Context, userEmail string, now time.Time) (networkIds []server.Id) {
+	result, err := tx.Query(
+		ctx,
+		`
 			INSERT INTO account_preferences (network_id, product_updates, product_updates_source, product_updates_source_time)
 			SELECT
 				network.network_id,
@@ -155,9 +151,9 @@ func AccountProductUpdatesUnsubscribeForEmail(ctx context.Context, userEmail str
 				'unsubscribe',
 				$2::timestamp
 			FROM (
-				SELECT user_id FROM network_user_auth_sso WHERE user_auth = $1
-				UNION ALL
-				SELECT user_id FROM network_user_auth_password WHERE user_auth = $1
+				SELECT user_id FROM network_user_auth_sso WHERE user_auth IN ($1::text, lower($1::text))
+				UNION
+				SELECT user_id FROM network_user_auth_password WHERE user_auth IN ($1::text, lower($1::text))
 			) t
 			INNER JOIN network ON network.admin_user_id = t.user_id
 			ON CONFLICT (network_id) DO UPDATE
@@ -165,11 +161,38 @@ func AccountProductUpdatesUnsubscribeForEmail(ctx context.Context, userEmail str
 				product_updates = false,
 				product_updates_source = 'unsubscribe',
 				product_updates_source_time = $2::timestamp
-			`,
-			userEmail,
-			now,
-		))
+			RETURNING network_id
+		`,
+		strings.TrimSpace(userEmail),
+		now,
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			var networkId server.Id
+			server.Raise(result.Scan(&networkId))
+			networkIds = append(networkIds, networkId)
+		}
 	})
+	return
+}
+
+// UnsubscribeNetworkProductUpdatesInTx turns the network's product updates off
+// with an unsubscribe as the source.
+func UnsubscribeNetworkProductUpdatesInTx(tx server.PgTx, ctx context.Context, networkId server.Id, now time.Time) {
+	server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+			INSERT INTO account_preferences (network_id, product_updates, product_updates_source, product_updates_source_time)
+			VALUES ($1, false, 'unsubscribe', $2)
+			ON CONFLICT (network_id) DO UPDATE
+			SET
+				product_updates = false,
+				product_updates_source = 'unsubscribe',
+				product_updates_source_time = $2
+		`,
+		networkId,
+		now,
+	))
 }
 
 type AccountPreferencesGetResult struct {

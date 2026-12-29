@@ -292,10 +292,9 @@ old set needs security updates.
 - **Headless shell:** 157.0.8103.78 was Stable when pinned. Later fixes arrive
   only by moving the pin, which is as slow as any package update, while Stable
   moves every few weeks.
-- **Scope:** the scratch Competitionworker image adds no OS packages. The root
-  development Dockerfile and `connect/sim-latency/evaluator/container` have
-  separate moving toolchain/package inputs; they are not qualified by this service
-  lock and must not be represented as covered production recipes.
+- **Scope:** the root development Dockerfile has separate moving
+  toolchain/package inputs; it is not qualified by this service lock and must
+  not be represented as a covered production recipe.
 - **Image reproducibility:** BuildKit/frontend/toolchain identity, target
   manifests, prebuilt application bytes, the source epoch, package maintainer
   behavior and export metadata remain separate inputs. Future package changes

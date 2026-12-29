@@ -62,7 +62,7 @@
 // The switch is the code ceiling EnableLocalForward and the Redis move
 // control's `localForward`, read every LocalTransportControlRefreshInterval
 // beside `localTransport` and never wider than the ceiling;
-// LocalForwardDefault ships off. When the control turns this block off, new
+// LocalForwardDefault ships all. When the control turns this block off, new
 // attaches dial, and live links detach LocalForwardDisableDetachRate per
 // second, each dialing its destination with its next message.
 package connect
@@ -116,6 +116,7 @@ func (self *ResidentForward) runLocal(link *localTransportLink, pending *[]byte,
 		direction:    localTransportDirectionForward,
 		source:       self.send,
 		destination:  link.routeReceive,
+		writeTimeout: link.settings.WriteTimeout,
 		dropBoundary: receiveQueueBoundaryLocalForwardSend,
 		sourceClosed: func() {
 			// a closed send queue ends the forward, as it ends its socket's

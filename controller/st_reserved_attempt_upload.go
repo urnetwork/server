@@ -79,7 +79,9 @@ func (self *StReservedAttemptUploadConfig) UnmarshalYAML(node *yaml.Node) error 
 	decoder := yaml.NewDecoder(bytes.NewReader(encoded))
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&value); err != nil {
-		return err
+		// the decoder's lines are those of the block as encoded above, not of
+		// the file; the file's reader finds the line for an error without one
+		return errors.New("reserved upload YAML does not decode")
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
 		return errors.New("reserved upload YAML has trailing documents")

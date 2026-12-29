@@ -321,7 +321,7 @@ func TestServiceMainsChooseTheirPgBouncerPath(t *testing.T) {
 	if !reflect.DeepEqual(calls, want) {
 		t.Errorf("path choices:\n%v\nwant:\n%v", calls, want)
 	}
-	// bringyourctl, the cli tools and the competition binaries among them
+	// bringyourctl and the cli tools among them
 	if len(mainDirs) < 20 {
 		t.Fatal("found only", len(mainDirs), "main packages")
 	}

@@ -161,7 +161,8 @@ deterministic. Production keeps 10ms.
 **zero/aggressive settings** so that any head-of-line blocking or ordering bug
 surfaces as a hang instead of being absorbed by a buffer:
 
-- `ExchangeBufferSize = 0`, `ForwardBufferSize = 0`
+- `ExchangeBufferSize = 0`, `ForwardBufferSize = 0`, `ToClientBufferSize = 0`,
+  `FromClientBufferSize = 0`
 - `SendBufferSettings.SequenceBufferSize = 0`, `AckBufferSize = 0`
 - `ReceiveBufferSettings.SequenceBufferSize = 0`
 - `ForwardBufferSettings.SequenceBufferSize = 0`
@@ -233,6 +234,13 @@ These shipped on the same branch; understand them before touching the IO path:
   of delivering them*, so testing a busy connection blackholes live traffic and
   triggers resend storms. Busy connections prove speed passively and are never
   disrupted; idle ones still get tested.
+- **Repeats of a connection test** (`transport_announce_measurement_pace.go`): a
+  finished test repeats on its ordinary schedule. One without a result waits a pause
+  that doubles from `TestRetryTimeout`, and after `MaxUnfinishedTestCount` in a row
+  the ordinary schedule's; its late result still counts. Over all of its connections
+  a client is sent at most `MaxClientUnfinishedSpeedCount` unfinished speed tests per
+  `ClientUnfinishedSpeedTimeout` (redis). `urnetwork_connect_connection_tests_total`
+  and `urnetwork_connect_connection_speed_test_bytes_total` count them.
 
 ### Observability — Prometheus drop counters
 `urnetwork_connect_forward_dropped_messages` (peer-forward queue full),

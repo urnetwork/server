@@ -45,7 +45,7 @@ func TestCapabilityProbesDashboardReadsOneFreshCensus(t *testing.T) {
 		"urnetwork_stats_provider_capability_evidence_age{",
 		"urnetwork_stats_provider_capability_key_exchanges{",
 		"urnetwork_stats_provider_capabilities_observed_at_seconds{",
-		"urnetwork_stats_provider_modern_gate_shadow{",
+		"urnetwork_stats_provider_modern_members{",
 	} {
 		if !strings.Contains(joined, metric) {
 			t.Errorf("capability probes dashboard does not read %s", metric)
@@ -80,7 +80,7 @@ func TestCapabilityProbesDashboardReadsOneFreshCensus(t *testing.T) {
 			t.Errorf("%q renders in %q, want percentunit", title, unit)
 		}
 	}
-	if !strings.Contains(capabilityProbesPanel(t, dashboard, "modern share of the gated buckets").Description, "Not a share of the whole fleet") {
+	if !strings.Contains(capabilityProbesPanel(t, dashboard, "modern share of quality and speed").Description, "Not a share of the whole fleet") {
 		t.Error("the gated bucket share lost its explicit candidate denominator")
 	}
 }

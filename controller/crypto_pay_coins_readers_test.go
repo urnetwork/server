@@ -198,6 +198,34 @@ func TestCryptoCoinbaseMakesANamedAddressPerInvoice(t *testing.T) {
 	connect.AssertEqual(t, strings.Contains(fmt.Sprint(err), keyPem), false)
 }
 
+// The wallet a key found is that key's alone: after coinbase.yml names another
+// key, the next address is made in the new key's wallet, not asked of the old
+// one's id for the hour the cache keeps it.
+func TestCryptoCoinbaseAnotherKeyUsesItsOwnWallet(t *testing.T) {
+	fake, settings := cryptoTestCoinbase(t)
+	canonical := func(address string) (string, error) { return address, nil }
+	addresses := newCryptoCoinbaseAddresses(model.CryptoAssetBtc, &cryptoWalletSettings{Coinbase: settings}, canonical)
+	_, _, err := addresses.NewNamedAddress(context.Background(), server.NewId().String())
+	connect.AssertEqual(t, err, nil)
+
+	// the file names another key, whose account has its own wallet
+	key, keyPem := cryptoTestCoinbaseKey(t)
+	fake.stateLock.Lock()
+	fake.publicKey = &key.PublicKey
+	fake.keyName = "organizations/synthetic/apiKeys/synthetic-2"
+	fake.accounts = map[string]string{"BTC": "22222222-2222-2222-2222-222222222222"}
+	fake.uris = nil
+	fake.stateLock.Unlock()
+	nextSettings := &cryptoCoinbaseSettings{Host: fake.host, KeyName: fake.keyName, PrivateKey: keyPem}
+	next := newCryptoCoinbaseAddresses(model.CryptoAssetBtc, &cryptoWalletSettings{Coinbase: nextSettings}, canonical)
+	_, _, err = next.NewNamedAddress(context.Background(), server.NewId().String())
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, fake.uris, []string{
+		"GET api.coinbase.test/v2/accounts/BTC",
+		"POST api.coinbase.test/v2/accounts/22222222-2222-2222-2222-222222222222/addresses",
+	})
+}
+
 // ----- the chain clock -----
 
 func cryptoTestChainClock(t testing.TB, now time.Time) {

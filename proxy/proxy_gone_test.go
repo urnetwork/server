@@ -84,7 +84,7 @@ func proxyGoneTestDeviceRpcRequests(signedProxyId string) map[string]*http.Reque
 // about 2.7 requests a second each for minutes.
 func TestDeviceRpcRefusesGoneProxy(t *testing.T) {
 	configureProxyGoneTest(t)
-	for _, goneErr := range []error{session.ErrByJwtInactive, errProxyDeviceNotFound} {
+	for _, goneErr := range []error{session.ErrClientInactive, errProxyDeviceNotFound} {
 		manager := proxyGoneTestManager(t, goneErr)
 		handler := NewDeviceRpcHandler(manager, DefaultProxySettings())
 		signedProxyId := model.SignProxyId(server.NewId())
@@ -116,7 +116,7 @@ func TestDeviceRpcOtherOpenFailureIsUnavailable(t *testing.T) {
 // server error, 500, with the session's message as the body.
 func TestWarmupRefusesGoneProxy(t *testing.T) {
 	configureProxyGoneTest(t)
-	for _, goneErr := range []error{session.ErrByJwtInactive, errProxyDeviceNotFound} {
+	for _, goneErr := range []error{session.ErrClientInactive, errProxyDeviceNotFound} {
 		manager := proxyGoneTestManager(t, goneErr)
 		api := &apiServer{
 			ctx:                manager.ctx,
@@ -140,7 +140,7 @@ func TestFlowTraceRefusesGoneProxy(t *testing.T) {
 			return owner, nil
 		},
 		open: func(server.Id) (*ProxyDevice, error) {
-			return nil, session.ErrByJwtInactive
+			return nil, session.ErrClientInactive
 		},
 		lookup: func(server.Id) *ProxyDevice {
 			return nil

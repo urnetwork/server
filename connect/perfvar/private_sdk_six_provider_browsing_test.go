@@ -18,6 +18,7 @@ import (
 	"github.com/urnetwork/connect/protocol"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/connect/perfvardevice"
 	"github.com/urnetwork/server/internal/loopbackexittest"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
@@ -188,6 +189,11 @@ func (self *privateSdkBrowsingConn) Write(buffer []byte) (int, error) {
 	n, err := self.Conn.Write(buffer)
 	self.provider.ownedWriteBytes.Add(uint64(n))
 	return n, err
+}
+
+// The NAT half-closes the origin after the application's FIN (closeOriginWrite).
+func (self *privateSdkBrowsingConn) CloseWrite() error {
+	return closeOriginWrite(self.Conn)
 }
 
 // Exact connection ownership, not a TTL, releases the source-port mapping.
@@ -610,14 +616,15 @@ func (self *privateSdkBrowsingFixture) captureProviderReports(lateAbsent bool) e
 }
 
 // Each SDK device owns the required generated instance, like the mobile host.
-// Keep post-quantum encryption off for comparison with the baseline, which
-// used the app default before 2026-11-24.
-func privateSdkBrowsingNewDevice(space *sdk.NetworkSpace, byJwt string, settings *sdk.DeviceLocalSettings) (*sdk.DeviceLocal, error) {
+func privateSdkBrowsingNewDevice(space *sdk.NetworkSpace, byJwt string, settings *sdk.DeviceLocalSettings, encryption phoneEncryption) (*sdk.DeviceLocal, error) {
 	device, err := sdk.NewDeviceLocal(space, byJwt, "sdk browsing device", "synthetic sdk browsing device", "perfvar", sdk.NewId(), settings)
 	if err != nil {
 		return nil, err
 	}
-	device.SetPerformanceProfile(&sdk.PerformanceProfile{WindowType: sdk.WindowTypeAuto})
+	if err := encryption.apply(device); err != nil {
+		device.Close()
+		return nil, err
+	}
 	return device, nil
 }
 
@@ -1223,8 +1230,6 @@ func newPrivateSdkProductionReadinessFixture(t testing.TB, plan *nativeBrowsingP
 	fixture.deviceCarrier, fixture.deviceStrategy = fixture.environment.newClientNodeWithProfileAt(false, plan.profile, fixture.environment.deviceEdgeName)
 	strategySettings := routeClientStrategySettings()
 	strategySettings.EnableResilient = false
-	strategySettings.MinNextConnectDelay = 0
-	strategySettings.MaxNextConnectDelay = 0
 	strategySettings.ConnectSettings = *fixture.deviceStrategy.ConnectSettings()
 	apiUrl := fmt.Sprintf("http://%s:%d", fixture.environment.edgeAddress, fixture.environment.apiPort)
 	platformUrl := fmt.Sprintf("wss://%s:%d", fixture.environment.edgeAddress, fixture.environment.h1Port)
@@ -1249,7 +1254,11 @@ func newPrivateSdkProductionReadinessFixture(t testing.TB, plan *nativeBrowsingP
 	settings.DefaultTunnelStarted = true
 	settings.GeneratorFunc = nil
 	settings.ProviderDiscovery = &privateSdkBrowsingDiscovery{providers: &fixture.providers, strategy: fixture.deviceStrategy, apiUrl: apiUrl}
-	device, err := privateSdkBrowsingNewDevice(fixture.space, jwt, settings)
+	encryption, err := choosePhoneEncryptionOfTheBaselines()
+	if err != nil {
+		return nil, err
+	}
+	device, err := privateSdkBrowsingNewDevice(fixture.space, jwt, settings, encryption)
 	if err != nil {
 		return nil, err
 	}
@@ -1286,7 +1295,9 @@ func newPrivateSdkProductionReadinessFixture(t testing.TB, plan *nativeBrowsingP
 		_, _ = appTun.WriteBatch(packets)
 	})
 	fixture.startNativeBridge(plan.resources)
-	if err := readiness.wait(fixture); err != nil {
+	err = readiness.wait(fixture)
+	encryption.log(t, perfvardevice.DescribePhone(device), sdk.TransportModeH1)
+	if err != nil {
 		return nil, err
 	}
 	if settings.SendBufferSettings.ApplicationPacing || settings.GeneratorFunc != nil {

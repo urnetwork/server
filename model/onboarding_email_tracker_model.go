@@ -3,54 +3,11 @@ package model
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/onboarding"
 )
-
-// OnboardingEmailTrackerRow is one privacy-safe send cohort. Every count is a
-// distinct network with the outcome, not a count of webhook retries or client
-// events. The raw network and message identifiers never leave the source
-// tables.
-type OnboardingEmailTrackerRow struct {
-	SendDay              time.Time `json:"-"`
-	SendDayStr           string    `json:"send_day"`
-	Step                 string    `json:"step"`
-	Template             string    `json:"template"`
-	Variant              string    `json:"variant"`
-	Experiment           string    `json:"experiment"`
-	ExperimentVariant    string    `json:"experiment_variant"`
-	Platform             string    `json:"platform"`
-	Path                 string    `json:"path"`
-	Sent                 int64     `json:"sent"`
-	Delivered            int64     `json:"delivered"`
-	Opened               int64     `json:"opened"`
-	Clicked              int64     `json:"clicked"`
-	LandingClicked       int64     `json:"landing_clicked"`
-	AppOpened            int64     `json:"app_opened"`
-	Connected            int64     `json:"connected"`
-	WidgetAdded          int64     `json:"widget_added"`
-	FeedbackSubmitted    int64     `json:"feedback_submitted"`
-	ProStarted           int64     `json:"pro_started"`
-	Engaged              int64     `json:"engaged"`
-	Bounced              int64     `json:"bounced"`
-	Unsubscribed         int64     `json:"unsubscribed"`
-	Complained           int64     `json:"complained"`
-	AttributionAmbiguous int64     `json:"attribution_ambiguous"`
-	ComputedAt           time.Time `json:"computed_at"`
-}
-
-func (r *OnboardingEmailTrackerRow) Key() onboarding.EmailTrackerKey {
-	return onboarding.EmailTrackerKey{
-		SendDay: r.SendDayStr, Step: r.Step, Template: r.Template,
-		Variant: r.Variant, Experiment: r.Experiment,
-		ExperimentVariant: r.ExperimentVariant, Platform: r.Platform, Path: r.Path,
-	}
-}
 
 // OnboardingEmailTrackerTotals is the bounded Prometheus projection of the
 // detailed daily rows.
@@ -320,94 +277,6 @@ func RebuildOnboardingEmailTracker(ctx context.Context, from time.Time, to time.
 		tag := server.RaisePgResult(tx.Exec(ctx, onboardingEmailTrackerRebuildSql, from, to.Add(24*time.Hour), computedAt))
 		rows = tag.RowsAffected()
 	}, server.TxReadCommitted)
-	return
-}
-
-const onboardingEmailTrackerSelect = `
-	SELECT
-		send_day, step, template, variant, experiment, experiment_variant,
-		platform, path, sent, delivered, opened, clicked, landing_clicked,
-		app_opened, connected, widget_added, feedback_submitted, pro_started,
-		engaged, bounced, unsubscribed, complained, attribution_ambiguous,
-		computed_at
-	FROM onboarding_email_tracker_daily
-`
-
-func scanOnboardingEmailTrackerRow(result pgx.Rows) *OnboardingEmailTrackerRow {
-	r := &OnboardingEmailTrackerRow{}
-	server.Raise(result.Scan(
-		&r.SendDay, &r.Step, &r.Template, &r.Variant, &r.Experiment,
-		&r.ExperimentVariant, &r.Platform, &r.Path, &r.Sent, &r.Delivered,
-		&r.Opened, &r.Clicked, &r.LandingClicked, &r.AppOpened, &r.Connected,
-		&r.WidgetAdded, &r.FeedbackSubmitted, &r.ProStarted, &r.Engaged,
-		&r.Bounced, &r.Unsubscribed, &r.Complained, &r.AttributionAmbiguous,
-		&r.ComputedAt,
-	))
-	r.SendDayStr = r.SendDay.UTC().Format(cohortDayLayout)
-	return r
-}
-
-type OnboardingEmailTrackerFilter struct {
-	From       time.Time
-	To         time.Time
-	Step       string
-	Experiment string
-	Platform   string
-	Path       string
-	MinSent    int
-	After      *onboarding.EmailTrackerKey
-	Limit      int
-}
-
-// ListOnboardingEmailTracker pages aggregate rows in stable key order.
-func ListOnboardingEmailTracker(ctx context.Context, filter OnboardingEmailTrackerFilter) (rows []*OnboardingEmailTrackerRow, next *onboarding.EmailTrackerKey) {
-	limit := filter.Limit
-	if limit <= 0 || 2000 < limit {
-		limit = 500
-	}
-	rows = []*OnboardingEmailTrackerRow{}
-	server.Db(ctx, func(conn server.PgConn) {
-		args := []any{onboarding.CohortDay(filter.From), onboarding.CohortDay(filter.To), filter.MinSent}
-		where := []string{"send_day >= $1", "send_day <= $2", "sent >= $3"}
-		add := func(column string, value string) {
-			if value == "" {
-				return
-			}
-			args = append(args, value)
-			where = append(where, column+" = $"+itoa(len(args)))
-		}
-		add("step", filter.Step)
-		add("experiment", filter.Experiment)
-		add("platform", filter.Platform)
-		add("path", filter.Path)
-		if filter.After != nil {
-			day, err := time.Parse(cohortDayLayout, filter.After.SendDay)
-			server.Raise(err)
-			args = append(args, day, filter.After.Step, filter.After.Template,
-				filter.After.Variant, filter.After.Experiment,
-				filter.After.ExperimentVariant, filter.After.Platform, filter.After.Path)
-			n := len(args)
-			where = append(where,
-				"(send_day, step, template, variant, experiment, experiment_variant, platform, path) > ("+
-					"$"+itoa(n-7)+", $"+itoa(n-6)+", $"+itoa(n-5)+", $"+itoa(n-4)+", "+
-					"$"+itoa(n-3)+", $"+itoa(n-2)+", $"+itoa(n-1)+", $"+itoa(n)+")")
-		}
-		args = append(args, limit+1)
-		query := onboardingEmailTrackerSelect + " WHERE " + strings.Join(where, " AND ") +
-			" ORDER BY send_day, step, template, variant, experiment, experiment_variant, platform, path" +
-			" LIMIT $" + itoa(len(args))
-		result, err := conn.Query(ctx, query, args...)
-		server.WithPgResult(result, err, func() {
-			for result.Next() {
-				rows = append(rows, scanOnboardingEmailTrackerRow(result))
-			}
-		})
-	})
-	if limit < len(rows) {
-		rows = rows[:limit]
-		key := rows[len(rows)-1].Key()
-		next = &key
-	}
 	return
 }
 

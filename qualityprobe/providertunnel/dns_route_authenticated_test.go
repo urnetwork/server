@@ -62,9 +62,10 @@ func TestProviderDnsWaitsForAuthenticatedRoute(t *testing.T) {
 					monitor := connect.NewRemoteUserNatMultiClientMonitorWithDefaults()
 					ready := make(chan struct{})
 					admit := func() {
+						// before the event: it wakes the resolver, which may dial at once
+						close(ready)
 						id := connect.NewId()
 						monitor.AddProviderEvent(id, connect.ProviderStateAdded, id, nil, connect.IpFamilyV4Only)
-						close(ready)
 					}
 					if tc.admitAfter == 0 {
 						admit()
@@ -100,6 +101,10 @@ func TestProviderDnsWaitsForAuthenticatedRoute(t *testing.T) {
 					settings := connect.DefaultDohSettings()
 					settings.Log = connect.NewNoopLogger()
 					settings.IpVersion = 4
+					// the tunnel's own (newTunnelDohCache), longer than any wave: the
+					// default is as long as the first wave, and the two then end at the
+					// same instant of the bubble's clock, in either order
+					settings.RequestTimeout = connect.DefaultTunSettings().DohRequestTimeout
 					settings.DnsResolverSettings = &connect.DnsResolverSettings{
 						EnableRemoteDoh: true,
 						RemoteDohUrlsIpv4: []string{

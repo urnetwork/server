@@ -30,6 +30,8 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"gopkg.in/yaml.v3"
 
+	"github.com/urnetwork/server/yamlerror"
+
 	"github.com/urfoundation/sn/amendment"
 )
 
@@ -98,13 +100,14 @@ type stCtfFile struct {
 }
 
 // stCtfSelect selects the profile's capture the flag block. A block that is
-// refused leaves capture the flag off, says why in CtfConfigError and alerts;
-// the rest of st keeps running.
+// refused leaves capture the flag off, says why in CtfConfigError, and alerts
+// and counts like every other alert of the driver; the rest of st keeps running.
 func stCtfSelect(cfg *StConfig, profile string, node *yaml.Node) {
 	ctf, err := stCtfParse(cfg, node)
 	if err != nil {
 		cfg.Ctf = StCtfConfig{Mode: StCtfModeOff}
 		cfg.CtfConfigError = fmt.Sprintf("st.yml %s ctf block refused, capture the flag is off: %s", profile, err)
+		stCtfAlerts.WithLabelValues(StCtfAlertConfig).Inc()
 		stLedgerV2AlertSink(StCtfAlertConfig, profile, cfg.CtfConfigError)
 		return
 	}
@@ -118,7 +121,7 @@ func stCtfParse(cfg *StConfig, node *yaml.Node) (StCtfConfig, error) {
 	}
 	var file stCtfFile
 	if err := node.Decode(&file); err != nil {
-		return ctf, err
+		return ctf, yamlerror.Decode("st.yml", nil, &file, err)
 	}
 	switch StCtfMode(file.Mode) {
 	case "", StCtfModeOff:

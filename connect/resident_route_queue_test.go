@@ -458,10 +458,8 @@ const residentChannelRouteByteCountForTest = 3 * 4096 * 24
 func TestResidentIdleTransportAndForwardHoldFewBytes(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	settings := DefaultExchangeSettings()
-	if settings.ExchangeBufferSize != 4096 {
-		t.Fatalf("exchange buffer size %d, want the production 4096", settings.ExchangeBufferSize)
-	}
+	// the depth of the channels
+	settings := DefaultExchangeSettingsWithBufferSize(4096)
 	resident := newResidentCallbackLifecycleFixture(t, ctx, settings)
 	defer func() {
 		resident.Cancel()
@@ -551,5 +549,58 @@ func TestRouteSendQueueTailIsItsLastSlot(t *testing.T) {
 		if small.tailMessages != nil || small.routeQueue() != nil || cap(small.route()) != bound || small.capacity() != bound {
 			t.Fatalf("bound %d: a send route below bound 3 is not its channel queue", bound)
 		}
+	}
+}
+
+// A write without waiting stays behind the message in a full send route's
+// tail, also when the receiver takes from head, which needs no lock, between
+// the write's admit and its look at the room. The write is not refused either:
+// the take left a place, as in a channel.
+func TestRouteSendQueueTrySendKeepsOrderWhenHeadIsTakenMidway(t *testing.T) {
+	warmLocalTransportPool()
+	const bound = 4
+	queue := newRouteSendQueue(bound)
+	routeQueue := queue.routeQueue()
+	for i := range bound {
+		if !routeQueue.TrySend(newLocalTransportTestMessage(i, 64)) {
+			t.Fatalf("send %d refused below the bound", i)
+		}
+	}
+	if len(queue.tailMessages) != 1 {
+		t.Fatalf("tail %d, want the last message in it", len(queue.tailMessages))
+	}
+
+	order := []int{}
+	head := queue.head()
+	queue.afterTrySendAdmitForTest = func() {
+		queue.afterTrySendAdmitForTest = nil
+		select {
+		case message := <-head:
+			order = append(order, localTransportTestMessageIndex(message))
+			clientconnect.MessagePoolReturn(message)
+		default:
+			t.Error("the full route's head is empty")
+		}
+	}
+	message := newLocalTransportTestMessage(bound, 64)
+	if !routeQueue.TrySend(message) {
+		clientconnect.MessagePoolReturn(message)
+		t.Error("a write was refused while the route had room")
+	}
+	if queue.afterTrySendAdmitForTest != nil {
+		t.Fatal("the write did not reach the step under test")
+	}
+	queue.received()
+
+	for {
+		message, result := queue.tryReceive()
+		if result != messageQueueReceived {
+			break
+		}
+		order = append(order, localTransportTestMessageIndex(message))
+		clientconnect.MessagePoolReturn(message)
+	}
+	if want := []int{0, 1, 2, 3, 4}; !slices.Equal(order, want) {
+		t.Fatalf("the route's messages left in the order %v, want %v", order, want)
 	}
 }

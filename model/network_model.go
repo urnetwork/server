@@ -777,6 +777,10 @@ func networkCreateWithSeedphraseSettings(
 	} else if networkCreate.AuthJwt != nil && networkCreate.AuthJwtType != nil {
 		// user is creating a network via social login
 
+		if message := ssoAuthOffMessage(AuthType(*networkCreate.AuthJwtType)); message != "" {
+			return &NetworkCreateResult{Error: &NetworkCreateResultError{Message: message}}, nil
+		}
+
 		authJwt := parseSsoAuthJwt("network create", *networkCreate.AuthJwt, AuthType(*networkCreate.AuthJwtType))
 
 		if authJwt != nil {
@@ -1908,14 +1912,13 @@ func Testing_CreateNetwork(
 		server.RaisePgResult(tx.Exec(
 			ctx,
 			`
-				INSERT INTO network_user (user_id, user_name, auth_type, user_auth, verified, password_hash, password_salt)
-				VALUES ($1, $2, $3, $4, $5, $6, $7)
+				INSERT INTO network_user (user_id, user_name, auth_type, user_auth, password_hash, password_salt)
+				VALUES ($1, $2, $3, $4, $5, $6)
 			`,
 			adminUserId,
 			"test",
 			AuthTypePassword,
 			userAuth,
-			true,
 			passwordHash,
 			passwordSalt,
 		))
@@ -1989,13 +1992,12 @@ func Testing_CreateNetworkByWallet(
 		server.RaisePgResult(tx.Exec(
 			ctx,
 			`
-				INSERT INTO network_user (user_id, user_name, auth_type, verified, wallet_address, wallet_blockchain)
-				VALUES ($1, $2, $3, $4, $5, $6)
+				INSERT INTO network_user (user_id, user_name, auth_type, wallet_address, wallet_blockchain)
+				VALUES ($1, $2, $3, $4, $5)
 			`,
 			adminUserId,
 			"test",
 			AuthTypeSolana,
-			true,
 			publicKey,
 			AuthTypeSolana,
 		))
@@ -2027,13 +2029,12 @@ func Testing_CreateGuestNetwork(
 		server.RaisePgResult(tx.Exec(
 			ctx,
 			`
-				INSERT INTO network_user (user_id, user_name, auth_type, verified)
-				VALUES ($1, $2, $3, $4)
+				INSERT INTO network_user (user_id, user_name, auth_type)
+				VALUES ($1, $2, $3)
 			`,
 			adminUserId,
 			"test",
 			AuthTypeGuest,
-			false,
 		))
 
 	})
@@ -2062,13 +2063,12 @@ func Testing_CreateNetworkSso(
 		server.RaisePgResult(tx.Exec(
 			ctx,
 			`
-				INSERT INTO network_user (user_id, user_name, auth_type, verified)
-				VALUES ($1, $2, $3, $4)
+				INSERT INTO network_user (user_id, user_name, auth_type)
+				VALUES ($1, $2, $3)
 			`,
 			userId,
 			"user_name",
 			AuthTypeGoogle,
-			true,
 		))
 
 		addSsoAuth(

@@ -526,8 +526,7 @@ func TestScrubbingParentCountChild(t *testing.T) {
 }
 
 // A signal to the scrubbing parent's process group reaches the main once, as
-// a supervisor's kill(-pgid) sends it (competition_preparation_adapter.go,
-// competition_controller.go): the main runs in a group of its own, to which
+// a supervisor's kill(-pgid) sends it: the main runs in a group of its own, to which
 // the parent forwards. In the parent's group, the main got the group's copy
 // and the parent's.
 func TestScrubbingParentDeliversAGroupSignalOnce(t *testing.T) {
@@ -642,8 +641,7 @@ func TestScrubbingParentDeliversASystemdStopSafely(t *testing.T) {
 
 // Below a systemd unit, whose processes all inherit INVOCATION_ID, a SIGTERM
 // sent to the scrubbing parent alone reaches the main, as a supervisor in the
-// unit stops a main it started (sim-latency source_supervisor_process.go) so
-// that the main runs its cleanup. The parent used to drop SIGTERM under
+// unit stops a main it started so that the main runs its cleanup. The parent used to drop SIGTERM under
 // systemd, and the main was killed later without its cleanup.
 func TestScrubbingParentForwardsSIGTERMBelowASystemdUnit(t *testing.T) {
 	child := testingScrubChild(t, "TestScrubbingParentCountChild", true,
@@ -765,8 +763,8 @@ func TestScrubbingParentDeathChild(t *testing.T) {
 }
 
 // When the scrubbing parent dies first, as when a supervisor ends a main that
-// did not stop with a SIGKILL to the parent's group
-// (competition_preparation_adapter.go), the main and the processes it started
+// did not stop with a SIGKILL to the parent's group, the main and the processes
+// it started
 // end too: what they wrote would reach nothing that scrubs. In the parent's
 // group they ended with it; in their own, the main ends its group.
 func TestScrubbingParentsDeathEndsTheMainsGroup(t *testing.T) {

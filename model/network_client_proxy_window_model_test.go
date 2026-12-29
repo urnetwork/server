@@ -1,11 +1,14 @@
 package model
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/connect/protocol"
 	"github.com/urnetwork/server"
 )
 
@@ -119,5 +122,62 @@ func TestProxyWindowIdentitiesRestorableForTwoHoursAfterClose(t *testing.T) {
 		connect.AssertEqual(t, identity.ClientId, identities[0].ClientId)
 		connect.AssertEqual(t, "jwt-a", identities[0].ByJwt)
 		connect.AssertEqual(t, identity.InstanceId, identities[0].InstanceId)
+	})
+}
+
+// After an update of the hosted proxy, pages load right away again: each
+// client comes back with the keys it had, stored and removed with its
+// sign-in. An earlier version reads the same snapshot without them, and one
+// it wrote loads here without them.
+func TestProxyWindowIdentitiesKeepTheClientsKeys(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		proxyId := server.NewId()
+		identity := &ProxyWindowClientIdentity{
+			ClientId:       server.NewId(),
+			ByJwt:          "jwt-a",
+			InstanceId:     server.NewId(),
+			DestinationIds: []server.Id{server.NewId()},
+			ProvideSecretKeys: map[protocol.ProvideMode][]byte{
+				protocol.ProvideMode_Network: bytes.Repeat([]byte{3}, 32),
+				protocol.ProvideMode_Stream:  bytes.Repeat([]byte{4}, 32),
+			},
+		}
+		SetProxyWindowIdentities(ctx, proxyId, []*ProxyWindowClientIdentity{identity})
+		identities := GetProxyWindowIdentities(ctx, proxyId)
+		connect.AssertEqual(t, 1, len(identities))
+		connect.AssertEqual(t, len(identity.ProvideSecretKeys), len(identities[0].ProvideSecretKeys))
+		for provideMode, provideSecretKey := range identity.ProvideSecretKeys {
+			connect.AssertEqual(t, true, bytes.Equal(provideSecretKey, identities[0].ProvideSecretKeys[provideMode]))
+		}
+
+		// as an earlier version reads it, and writes it back
+		type earlierIdentity struct {
+			ClientId       server.Id   `json:"client_id"`
+			ByJwt          string      `json:"by_jwt"`
+			InstanceId     server.Id   `json:"instance_id"`
+			DestinationIds []server.Id `json:"destination_ids"`
+		}
+		server.Redis(ctx, func(r server.RedisClient) {
+			identitiesJson, err := r.Get(ctx, proxyWindowIdentityKey(proxyId)).Bytes()
+			server.Raise(err)
+			var earlierIdentities []*earlierIdentity
+			server.Raise(json.Unmarshal(identitiesJson, &earlierIdentities))
+			connect.AssertEqual(t, 1, len(earlierIdentities))
+			connect.AssertEqual(t, identity.ClientId, earlierIdentities[0].ClientId)
+			connect.AssertEqual(t, "jwt-a", earlierIdentities[0].ByJwt)
+			identitiesJson, err = json.Marshal(earlierIdentities)
+			server.Raise(err)
+			server.Raise(r.Set(ctx, proxyWindowIdentityKey(proxyId), string(identitiesJson), time.Minute).Err())
+		})
+		identities = GetProxyWindowIdentities(ctx, proxyId)
+		connect.AssertEqual(t, 1, len(identities))
+		connect.AssertEqual(t, "jwt-a", identities[0].ByJwt)
+		connect.AssertEqual(t, 0, len(identities[0].ProvideSecretKeys))
+
+		SetProxyWindowIdentities(ctx, proxyId, nil)
+		connect.AssertEqual(t, 0, len(GetProxyWindowIdentities(ctx, proxyId)))
 	})
 }

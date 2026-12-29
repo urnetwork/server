@@ -1177,17 +1177,40 @@ func testProxyHttp(t testing.TB, h *proxyTestHarness) {
 // testProxyHttps drives the https proxy (the proxy connection itself is TLS).
 func testProxyHttps(t testing.TB, h *proxyTestHarness) {
 	fmt.Printf("[progress]https leg\n")
+	requireProxyGet(t, h, "https", proxyHttpsTransport(t, h))
+}
+
+// requireProxyHttpsFirstTry loads the harness target through the https proxy
+// once, where testProxyHttps tries again for up to two minutes.
+func requireProxyHttpsFirstTry(t testing.TB, h *proxyTestHarness) {
+	t.Helper()
+	client := &http.Client{
+		Transport: proxyHttpsTransport(t, h),
+		Timeout:   60 * time.Second,
+	}
+	defer client.CloseIdleConnections()
+	resp, err := client.Get(h.targetUrl)
+	if err != nil {
+		t.Fatalf("the first page did not load at the first try: %v", err)
+	}
+	defer resp.Body.Close()
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("the first page did not load at the first try: status %d, %v", resp.StatusCode, err)
+	}
+}
+
+func proxyHttpsTransport(t testing.TB, h *proxyTestHarness) *http.Transport {
+	t.Helper()
 	proxyUrl, err := url.Parse(fmt.Sprintf("https://%s:x@127.0.0.1:%d", h.signedProxyId, h.httpsPort))
 	if err != nil {
 		t.Fatalf("https: parse proxy url: %v", err)
 	}
-	transport := &http.Transport{
+	return &http.Transport{
 		Proxy: http.ProxyURL(proxyUrl),
 		// the proxy presents a self-signed cert; this also relaxes the target's
 		// tls (acceptable for the https-proxy leg).
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 	}
-	requireProxyGet(t, h, "https", transport)
 }
 
 // testProxySocks drives the socks5 proxy.

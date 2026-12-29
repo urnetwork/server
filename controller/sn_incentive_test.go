@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"testing"
@@ -191,7 +192,8 @@ func TestSnReadIncentiveSeesAHotkeyThatJustRegistered(t *testing.T) {
 // nearly passed, then checks only the head and SubnetEpochIndex until the
 // index advances, stores the census once, and waits after a failure. The
 // census reads the holder of every bound fleet's UID, so a binding whose
-// hotkey holds its UID is live with its registration block.
+// hotkey holds its UID is live with its registration block, and one that
+// starts later is known to have kept or lost its UID meanwhile.
 func TestSnReadIncentiveReadsOncePerTempo(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -205,15 +207,22 @@ func TestSnReadIncentiveReadsOncePerTempo(t *testing.T) {
 		rows := map[uint16][]stmetagraphtest.Weight{1: {{Uid: 3, Value: 65535}}}
 		chain.Subnet(25, 100, incentive, lastUpdate, permits, trust, rows)
 
-		// a fleet bound to UID 3 under its holder's hotkey, valid 40..50
+		// a fleet bound to UID 3 under its holder's hotkey, valid 40..50, and one
+		// bound to UID 6 that starts far later
 		model.SetStEpochSummaryCache(ctx, deploymentKey, &model.StEpochSummary{Epoch: 42}, time.Hour)
-		boundHotkey := stmetagraphtest.Hotkey(3)
-		data, _ := json.Marshal(model.StFleetBoundEventData{
-			ClientId: "0x51000000000000000000000000000000", FleetId: "0x" + common.Bytes2Hex(common.LeftPadBytes([]byte{0x61}, 32)),
-			Hotkey: "0x" + common.Bytes2Hex(boundHotkey[:]), Uid: "3", Generation: "1", ValidFromEpoch: "40", ValidToEpoch: "50",
-		})
-		bound := &model.StChainEvent{BlockNumber: 500, BlockHash: common.Hash{0x05}.Hex(), LogIndex: 0, TxHash: common.Hash{0x0f}.Hex(), Kind: model.StFleetBoundEventKind, DataJson: string(data)}
-		if err := model.ApplySnFleetBindingRange(ctx, deploymentKey, []*model.StChainEvent{bound}, model.SnFleetBindingCheckpoint{NextBlock: 501, BlockHash: common.Hash{0x05}.Hex()}); err != nil {
+		bounds := []*model.StChainEvent{}
+		for i, binding := range []struct {
+			uid      byte
+			from, to string
+		}{{uid: 3, from: "40", to: "50"}, {uid: 6, from: "9000", to: "9010"}} {
+			boundHotkey := stmetagraphtest.Hotkey(uint16(binding.uid))
+			data, _ := json.Marshal(model.StFleetBoundEventData{
+				ClientId: fmt.Sprintf("0x5%d000000000000000000000000000000", i+1), FleetId: "0x" + common.Bytes2Hex(common.LeftPadBytes([]byte{0x61 + byte(i)}, 32)),
+				Hotkey: "0x" + common.Bytes2Hex(boundHotkey[:]), Uid: fmt.Sprint(binding.uid), Generation: "1", ValidFromEpoch: binding.from, ValidToEpoch: binding.to,
+			})
+			bounds = append(bounds, &model.StChainEvent{BlockNumber: 500, BlockHash: common.Hash{0x05}.Hex(), LogIndex: i, TxHash: common.Hash{0x0f, byte(i)}.Hex(), Kind: model.StFleetBoundEventKind, DataJson: string(data)})
+		}
+		if err := model.ApplySnFleetBindingRange(ctx, deploymentKey, bounds, model.SnFleetBindingCheckpoint{NextBlock: 501, BlockHash: common.Hash{0x05}.Hex()}); err != nil {
 			t.Fatal(err)
 		}
 
@@ -234,6 +243,9 @@ func TestSnReadIncentiveReadsOncePerTempo(t *testing.T) {
 		}
 		if row, ok := stored.IncentiveFor(3, stmetagraphtest.Hotkey(3)); !ok || row.BlockAtRegistration != 1003 {
 			t.Fatal("the bound UID's holder was not read", row, ok)
+		}
+		if row, ok := stored.IncentiveFor(6, stmetagraphtest.Hotkey(6)); !ok || row.BlockAtRegistration != 1006 {
+			t.Fatal("the holder of a UID bound from a later epoch was not read", row, ok)
 		}
 		if len(stored.ValidatorRows) != 2 || !slices.Equal(stored.ValidatorRows[0].Row, []model.SnWeightEntry{{Uid: 3, Value: 65535}}) {
 			t.Fatal("validator rows", stored.ValidatorRows)

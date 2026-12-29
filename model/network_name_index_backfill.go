@@ -25,7 +25,7 @@ package model
 //   - stale: it has entries, and they are not those: indexed;
 //   - missing: it has no entry and none of the classes below applies: indexed;
 //   - guest: it has no entry, and its admin user is a guest, as the retired
-//     guest sign-up, lag.dev's guests and the sim-latency fleet make them, or
+//     guest sign-up and lag.dev's guests make them, or
 //     it has no admin user: no path indexes these, and a run leaves them as
 //     they are;
 //   - drawn: it has no entry, its admin user is a seedphrase account, and its

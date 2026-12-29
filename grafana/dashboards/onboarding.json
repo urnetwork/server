@@ -63,7 +63,7 @@
       },
       "options": {
         "mode": "markdown",
-        "content": "**Onboarding** (mmm/onboarding/PLAN.md). Server-driven emails E1\u2013E5 go through Brevo, one scheduled task per network and flow step, re-evaluated at send time. The live counters below explain campaign execution. The durable **email tracker** further counts distinct networks sent each flow step and their later behavior; it refreshes every 15 minutes and exports one bounded 28-day snapshot. `engaged` means click, landing click, attributed app open, connection, widget, feedback, or Pro start; an open alone is excluded because mailbox privacy prefetch can manufacture opens. E3 and E5 may share a template, so new events carry a separate exact `flow_step`; historical shared-template events are reported as `attribution_ambiguous`, never guessed. Detailed privacy-safe daily dimensions are available to the research loop at `GET /admin/onboarding/email-tracker`; raw network and message identifiers never enter Grafana or that endpoint. The nightly results rollup (02:00 UTC, `OnboardingResultsRollup`) remains the account-cohort experiment and retention source at `GET /admin/onboarding/results`."
+        "content": "**Onboarding** (mmm/onboarding/PLAN.md). Server-driven emails E1\u2013E5 go through Brevo, one scheduled task per network and flow step, re-evaluated at send time. The live counters below explain campaign execution. The durable **email tracker** further counts distinct networks sent each flow step and their later behavior; it refreshes every 15 minutes and exports one bounded 28-day snapshot. `engaged` means click, landing click, attributed app open, connection, widget, feedback, or Pro start; an open alone is excluded because mailbox privacy prefetch can manufacture opens. E3 and E5 may share a template, so new events carry a separate exact `flow_step`; historical shared-template events are reported as `attribution_ambiguous`, never guessed. The detailed daily dimensions are in the table `onboarding_email_tracker_daily`; raw network and message identifiers never enter it or Grafana. The nightly results rollup (02:00 UTC, `OnboardingResultsRollup`) remains the account-cohort experiment and retention source, in `onboarding_results_daily`."
       }
     },
     {
@@ -762,7 +762,7 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 12,
+        "w": 24,
         "x": 0,
         "y": 39
       },
@@ -802,58 +802,6 @@
           "expr": "sum by (experiment, variant, guardrail) (increase(urnetwork_onboarding_guardrail_breaches_total{env=\"$env\"}[1d]))",
           "refId": "A",
           "legendFormat": "{{experiment}}/{{variant}} {{guardrail}}"
-        }
-      ]
-    },
-    {
-      "type": "timeseries",
-      "title": "admin results requests / h by endpoint and result",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "warp-mimir"
-      },
-      "gridPos": {
-        "h": 8,
-        "w": 12,
-        "x": 12,
-        "y": 39
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "custom": {
-            "drawStyle": "line",
-            "lineWidth": 1,
-            "fillOpacity": 8,
-            "showPoints": "never",
-            "stacking": {
-              "mode": "normal"
-            }
-          },
-          "min": 0
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "list",
-          "placement": "bottom",
-          "showLegend": true
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "datasource": {
-            "type": "prometheus",
-            "uid": "warp-mimir"
-          },
-          "expr": "sum by (endpoint, result) (increase(urnetwork_onboarding_admin_requests_total{env=\"$env\"}[1h]))",
-          "refId": "A",
-          "legendFormat": "{{endpoint}} {{result}}"
         }
       ]
     },
@@ -1135,7 +1083,7 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 12,
+        "w": 8,
         "x": 0,
         "y": 64
       },
@@ -1188,8 +1136,8 @@
       },
       "gridPos": {
         "h": 8,
-        "w": 12,
-        "x": 12,
+        "w": 8,
+        "x": 8,
         "y": 64
       },
       "fieldConfig": {
@@ -1237,6 +1185,59 @@
           "expr": "sum(increase(urnetwork_brevo_webhook_requests_total{env=\"$env\",result!=\"accepted\"}[1h]))",
           "refId": "B",
           "legendFormat": "refused"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "addresses Brevo takes no contact for / h",
+      "description": "Add-contact calls Brevo refused because of the address (400 invalid_parameter), by the service that sent them. The hourly pass of the initial product-updates sync asks once for each such address, so an even line is about their number. They stay pending, and everybody else's address goes on. If most new addresses are refused, the sync's task fails: look at the key, the account and the contacts API.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 8,
+        "x": 16,
+        "y": 64
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (service) (increase(urnetwork_brevo_refused_contacts_total{env=\"$env\"}[1h]))",
+          "refId": "A",
+          "legendFormat": "{{service}}"
         }
       ]
     },
@@ -1424,7 +1425,7 @@
     },
     {
       "type": "text",
-      "title": "tracker definitions and research source",
+      "title": "tracker definitions and source",
       "gridPos": {
         "h": 5,
         "w": 24,
@@ -1433,7 +1434,7 @@
       },
       "options": {
         "mode": "markdown",
-        "content": "Each send is deduplicated by network + flow step. Delivery corrections are accepted for 30 days. Product engagement belongs to the most recent preceding email until the next send, capped at 14 days. All charts select exactly one fresh taskworker snapshot; a missing or stale exporter remains **no data**, not a false zero. Open-only activity is shown but is not `engaged`. `attribution_ambiguous` is the number of networks with historical template-only evidence that could belong to more than one flow step. Research clients use the authenticated aggregate endpoint `GET /admin/onboarding/email-tracker?from=YYYY-MM-DD&to=YYYY-MM-DD` with optional `step`, `experiment`, `platform`, `path`, `cursor`, and `limit`."
+        "content": "Each send is deduplicated by network + flow step. Delivery corrections are accepted for 30 days. Product engagement belongs to the most recent preceding email until the next send, capped at 14 days. All charts select exactly one fresh taskworker snapshot; a missing or stale exporter remains **no data**, not a false zero. Open-only activity is shown but is not `engaged`. `attribution_ambiguous` is the number of networks with historical template-only evidence that could belong to more than one flow step. The rows by day, step, experiment, platform and path are in `onboarding_email_tracker_daily`."
       }
     },
     {
@@ -1947,7 +1948,7 @@
     {
       "type": "stat",
       "title": "re-engagement results rows (last rollup)",
-      "description": "Rows of reengagement_results_daily the last completed nightly rollup (02:45 UTC) wrote over its cohort window (reengagement.results.rollup_days, 120 by default). GET /admin/reengagement/results serves them.",
+      "description": "Rows of reengagement_results_daily the last completed nightly rollup (02:45 UTC) wrote over its cohort window (reengagement.results.rollup_days, 120 by default).",
       "datasource": {
         "type": "prometheus",
         "uid": "warp-mimir"
@@ -2126,7 +2127,7 @@
     {
       "type": "timeseries",
       "title": "re-engagement results episodes by stream and first send (rollup window)",
-      "description": "Episodes in the last completed rollup's cohort window, by stream and first send: real (mailed) or virtual (the holdout, logged on the same clock and never mailed). The experiment readout compares the two arms in GET /admin/reengagement/results.",
+      "description": "Episodes in the last completed rollup's cohort window, by stream and first send: real (mailed) or virtual (the holdout, logged on the same clock and never mailed). The experiment readout compares the two arms in reengagement_results_daily.",
       "datasource": {
         "type": "prometheus",
         "uid": "warp-mimir"
@@ -2455,6 +2456,233 @@
           "expr": "sum by (platform) ((increase(urnetwork_onboarding_client_events_total{env=\"$env\",outcome=\"rejected\",instance!=\"\"}[6h]) and urnetwork_onboarding_client_events_total{env=\"$env\",outcome=\"rejected\",instance!=\"\"} offset 6h) or urnetwork_onboarding_client_events_total{env=\"$env\",outcome=\"rejected\",instance!=\"\"}) / sum by (platform) ((increase(urnetwork_onboarding_client_events_total{env=\"$env\",instance!=\"\"}[6h]) and urnetwork_onboarding_client_events_total{env=\"$env\",instance!=\"\"} offset 6h) or urnetwork_onboarding_client_events_total{env=\"$env\",instance!=\"\"})",
           "refId": "A",
           "legendFormat": "{{platform}}"
+        }
+      ]
+    },
+    {
+      "type": "row",
+      "title": "unsubscribes kept by Brevo (daily pass)",
+      "gridPos": {
+        "h": 1,
+        "w": 24,
+        "x": 0,
+        "y": 169
+      },
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 104,
+      "type": "stat",
+      "title": "last whole pass, age",
+      "description": "A pass runs daily at 01:30 UTC and half an hour after a taskworker starts. A pass that cannot read everything from Brevo fails, counts nothing here and is run again.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 6,
+        "x": 0,
+        "y": 170
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 129600
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "time() - (max(urnetwork_brevo_unsubscribe_sync_timestamp_seconds{env=\"$env\",service=\"taskworker\"}) > 0)",
+          "instant": true,
+          "range": false,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 105,
+      "type": "bargauge",
+      "title": "what the last whole pass counted",
+      "description": "blocked and blacklisted: the contacts Brevo keeps from single emails and from newsletters. The others are networks of those addresses with product updates on, by how the setting compares with the unsubscribe: applies (turned on before it), turned_on_again (turned on after it), newer_network (made after it), unclear (nothing says which came first), and unexplained contacts, for which Brevo names no unsubscribe. A pass turns off applies and unclear; turned_off is what it changed. recent: those whose unsubscribe is at most two days old. Brevo's webhook normally turns them off first, so it is 0 while the webhook works.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 18,
+        "x": 6,
+        "y": 170
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "displayMode": "basic",
+        "showUnfilled": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (count) (urnetwork_brevo_unsubscribe_sync_count{env=\"$env\",service=\"taskworker\"} and on(env,service,block,host,instance) topk(1, urnetwork_brevo_unsubscribe_sync_timestamp_seconds{env=\"$env\",service=\"taskworker\"}))",
+          "instant": true,
+          "range": false,
+          "refId": "A",
+          "legendFormat": "{{count}}"
+        }
+      ]
+    },
+    {
+      "id": 106,
+      "type": "timeseries",
+      "title": "whole passes / day by result",
+      "description": "written: every network an unsubscribe turns off was turned off. held: they were more than one pass may turn off, so none was. Look at what the pass counted before raising the limit (server controller/brevo_unsubscribe_sync.go, MaxTurnedOff).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 178
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum by (result) (increase(urnetwork_brevo_unsubscribe_sync_passes_total{env=\"$env\"}[1d]))",
+          "refId": "A",
+          "legendFormat": "{{result}}"
+        }
+      ]
+    },
+    {
+      "id": 107,
+      "type": "timeseries",
+      "title": "recent unsubscribes the passes applied / day",
+      "description": "Accounts that a pass found with product updates on although their unsubscribe is at most two days old. Brevo's webhook normally does it first, so this is 0 while the webhook works. The alert BrevoUnsubscribeWebhookLeaves reads it. If it grows, look at the results of POST /updates/brevo.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "warp-mimir"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 178
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 8,
+            "showPoints": "never",
+            "stacking": {
+              "mode": "normal"
+            }
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "warp-mimir"
+          },
+          "expr": "sum(increase(urnetwork_brevo_unsubscribe_sync_recent_total{env=\"$env\",service=\"taskworker\"}[1d]))",
+          "refId": "A",
+          "legendFormat": "recent"
         }
       ]
     }

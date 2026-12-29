@@ -2,7 +2,7 @@ package model
 
 // The sign-up budgets of a known extender (network_create_extender_limit.go). An
 // extender carries many people's sign-ups from one address: it may make
-// server.ExtenderLimitFanOut times as many accounts a day as another address,
+// server.ExtenderAccountDailyLimit accounts a day, more than another address,
 // the extenders of one source network and those of one owner have a budget
 // together, and one that is withdrawn is an ordinary address again with what it
 // made counted. The directory's snapshot is synthetic, but for the ban's test,
@@ -84,29 +84,30 @@ func extenderSignupTestLongCount(t testing.TB, ctx context.Context, tag string, 
 }
 
 // The root cause: the sixth person of a day who signed up behind an extender was
-// refused for the five before. With the production budgets a known extender's
-// address makes 100 accounts a day, in one hour too, and is then refused with the
-// 429 any address gets. Another address of its /24 has its own five, and so has a
-// stranger.
-func TestNetworkCreateThroughAnExtenderHasTheFanOut(t *testing.T) {
+// refused for the five before, and then the fan-out of the limits on connections
+// set how many may. With the production budgets a known extender's address makes
+// the 20 accounts a day of its own number, in one hour too, and is then refused
+// with the 429 any address gets. Another address of its /24 has its own five, and
+// so has a stranger.
+func TestNetworkCreateThroughAnExtenderHasItsOwnNumber(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer testKnownExtenders("192.0.2.10", "2001:db8:80::10")()
 		settings := DefaultNetworkCreateSourceLimitSettings()
 		testSignupsEach(t, ctx, extenderSignupTestTime, settings, []extenderSignupTestCase{
-			{what: "an extender", ip: "192.0.2.10", max: 200, want: 100, text: extenderSignupAddressText},
+			{what: "an extender", ip: "192.0.2.10", max: 200, want: 20, text: extenderSignupAddressText},
 			{what: "another address of its /24", ip: "192.0.2.100", max: 200, want: NetworkCreateDailyLimit, text: extenderSignupAddressText},
-			{what: "a temporary address of an ipv6 extender", ip: "2001:db8:80::9e:1", max: 200, want: 100, text: extenderSignupAddressText},
+			{what: "a temporary address of an ipv6 extender", ip: "2001:db8:80::9e:1", max: 200, want: 20, text: extenderSignupAddressText},
 			{what: "a stranger", ip: "198.51.100.10", max: 200, want: NetworkCreateDailyLimit, text: extenderSignupAddressText},
 		})
-		if count := networkCreateAttemptRowCount(t, ctx); count != 210 {
-			t.Errorf("%d sign-ups recorded, want the 210 admitted", count)
+		if count := networkCreateAttemptRowCount(t, ctx); count != 50 {
+			t.Errorf("%d sign-ups recorded, want the 50 admitted", count)
 		}
 	})
 }
 
-// Without a fan-out an extender is an address as any other.
-func TestNetworkCreateWithoutAFanOutTakesAnExtenderForAnAddress(t *testing.T) {
+// With the number of an ordinary address an extender is an address as any other.
+func TestNetworkCreateWithTheOrdinaryNumberTakesAnExtenderForAnAddress(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		defer testKnownExtenders("192.0.2.10")()
@@ -246,6 +247,9 @@ func TestNetworkCreateCountsWhatAnExtenderMadeOnceItIsWithdrawn(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		settings := DefaultNetworkCreateSourceLimitSettings()
+		settings.ExtenderAddressLimit = 40
+		settings.ExtenderShortLimit = 40
+		settings.ExtenderLongLimit = 40
 		restore := testKnownExtenders("192.0.2.10", "192.0.2.18")
 		testSignupsEach(t, ctx, extenderSignupTestTime, settings, []extenderSignupTestCase{
 			{what: "a busy extender", ip: "192.0.2.10", max: 30, want: 30},

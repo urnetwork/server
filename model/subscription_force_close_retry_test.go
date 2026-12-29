@@ -83,9 +83,9 @@ func TestForceCloseAccountingRejectionReportsZeroProgress(t *testing.T) {
 	})
 }
 
-// A known escrow rejection already quarantined and independently verified
-// terminal cannot park the unrelated sweep behind its old error count. Keep
-// its diagnostic and unpaid accounting distinct from a successful settlement.
+// A known escrow rejection already closed with what its reservation pays and
+// independently verified terminal cannot park the unrelated sweep behind its
+// old error count. Keep its diagnostic distinct from a successful settlement.
 func TestForceCloseVerifiedQuarantineDoesNotParkAccountingBatch(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -105,19 +105,20 @@ func TestForceCloseVerifiedQuarantineDoesNotParkAccountingBatch(t *testing.T) {
 		}
 		var accounting *ForceCloseAccountingError
 		if !errors.As(err, &accounting) || accounting.QuarantinedAccountingRejectionCount() != 1 {
-			t.Fatal("no-payout quarantine was counted as ordinary settlement")
+			t.Fatal("a refused close was counted as ordinary settlement")
 		}
 		if strings.Count(err.Error(), errContractInsufficientEscrow.Error()) != 2 || !strings.Contains(err.Error(), "contract remained non-final") {
 			t.Fatal("verified quarantine hid either original accounting failure")
 		}
 		quarantined := malformed.state(t, ctx)
 		if quarantined.outcome != ContractOutcomeSettled || quarantined.dispute || quarantined.open || quarantined.streamFound ||
-			quarantined.escrowSettled || quarantined.escrowPayoutByteCount != malformedBefore.escrowPayoutByteCount ||
-			quarantined.payerBalanceByteCount != malformedBefore.payerBalanceByteCount ||
-			quarantined.providerPayoutByteCount != malformedBefore.providerPayoutByteCount || quarantined.netEscrowByteCount != 0 ||
+			!quarantined.escrowSettled || quarantined.escrowPayoutByteCount != escrow ||
+			quarantined.payerBalanceByteCount != malformedBefore.payerBalanceByteCount || quarantined.providerEarnedByteCount != escrow ||
+			quarantined.providerPayoutByteCount != malformedBefore.providerPayoutByteCount || quarantined.netEscrowByteCount != escrow ||
 			quarantined.sourceByteCount != malformedBefore.sourceByteCount || quarantined.destinationByteCount != malformedBefore.destinationByteCount {
-			t.Fatal("verified quarantine changed the existing no-payout accounting policy")
+			t.Fatal("the refused close did not charge its reservation or changed its reports", quarantined)
 		}
+		requireForceCloseDebitJournal(t, ctx, malformed, 1, escrow)
 		pending := good.state(t, ctx)
 		if pending.outcome != ContractOutcomeSettled || pending.dispute || pending.open || pending.streamFound ||
 			pending.escrowSettled || pending.escrowPayoutByteCount != 0 || pending.providerEarnedByteCount != 1024 ||
@@ -235,7 +236,7 @@ func TestForceCloseAccountingDatabaseFailureKeepsOrdinaryError(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		const escrow = ByteCount(32 * 1024 * 1024)
-		bad := newForceCloseDisputeFixture(t, ctx, false, false, 0, 4*escrow, escrow)
+		bad := newForceCloseDisputeFixture(t, ctx, true, true, 2*escrow, 2*escrow, escrow)
 		before := bad.state(t, ctx)
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `
@@ -250,8 +251,11 @@ func TestForceCloseAccountingDatabaseFailureKeepsOrdinaryError(t *testing.T) {
             `))
 		})
 		selected, err := ForceCloseOpenContractIds(ctx, bad.cutoff, 10, 1, 1, 0)
+		after := bad.state(t, ctx)
+		// the refused close may have finalized the reports it was given
+		before.sourceCheckpoint, before.destinationCheckpoint = after.sourceCheckpoint, after.destinationCheckpoint
 		if selected != 1 || err == nil || !strings.Contains(err.Error(), "synthetic quarantine database failure") ||
-			!strings.Contains(err.Error(), errContractInsufficientEscrow.Error()) || bad.state(t, ctx) != before {
+			!strings.Contains(err.Error(), errContractInsufficientEscrow.Error()) || after != before {
 			t.Fatal("mixed database/accounting failure or protected state was lost")
 		}
 		var progress forceCloseAccountingProgress

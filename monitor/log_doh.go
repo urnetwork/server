@@ -9,7 +9,7 @@ import (
 )
 
 var dohDialObservationRe = regexp.MustCompile(
-	`\[family\]dial tag=doh observable=v1 path=(unknown|host|caller|tun) attempted_family=(unknown|4|6) result=(success|canceled|timeout|unsupported_family|refused|error) resolver_owner=(unknown|host|caller|tun) resolver_scope=(unknown|address|forward|oneshot) resolver_outcome=(unknown|pending|answer|authoritative_empty|stale|failed|canceled|timeout)(?: err=(i/o timeout|connect: connection refused|address family not supported by protocol|context canceled|dial error))?[[:space:]]*$`,
+	`\[family\]dial tag=doh observable=v1 path=(unknown|host|caller|tun) attempted_family=(unknown|4|6) result=(success|canceled|timeout|unsupported_family|refused|error) resolver_owner=(unknown|host|caller|tun) resolver_scope=(unknown|address|forward|oneshot) resolver_outcome=(unknown|pending|answer|authoritative_empty|stale|failed|canceled|timeout|capped)(?: err=(i/o timeout|connect: connection refused|address family not supported by protocol|context canceled|dial error))?[[:space:]]*$`,
 )
 
 // A fixed legacy suffix is optional for compatible producers, but when present
@@ -41,16 +41,20 @@ func parseDohDialObservation(line string) []string {
 }
 
 var dohResolverObservationRe = regexp.MustCompile(
-	`\[doh\]resolver observable=v1 owner_path=(unknown|host|caller|tun) scope=(address|forward|oneshot) answer=([0-9]{1,20}) authoritative_empty=([0-9]{1,20}) stale=([0-9]{1,20}) failed=([0-9]{1,20}) canceled=([0-9]{1,20}) timeout=([0-9]{1,20})[[:space:]]*$`,
+	`\[doh\]resolver observable=v1 owner_path=(unknown|host|caller|tun) scope=(address|forward|oneshot) answer=([0-9]{1,20}) authoritative_empty=([0-9]{1,20}) stale=([0-9]{1,20}) failed=([0-9]{1,20}) canceled=([0-9]{1,20}) timeout=([0-9]{1,20})(?: capped=([0-9]{1,20}))?[[:space:]]*$`,
 )
 
 // Producer counters are unsigned 64-bit values, not arbitrary numeric text.
 func dohResolverObserved(line string) bool {
 	match := dohResolverObservationRe.FindStringSubmatch(line)
-	if len(match) != 9 {
+	if match == nil {
 		return false
 	}
 	for _, counter := range match[3:] {
+		if counter == "" {
+			// Only the trailing capped field can be absent in v1.
+			continue
+		}
 		if _, err := strconv.ParseUint(counter, 10, 64); err != nil {
 			return false
 		}

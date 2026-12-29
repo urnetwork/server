@@ -6,8 +6,7 @@ package model
 // loaded candidate pool (after redis shard sub-sampling, with the weights the
 // selection actually used) in scaled-weight order, and the chosen client ids.
 // Together with the call args this replays the sampling, sorting, and
-// selection so the matchmaking can be traced end to end (SIM-LATENCY.md goal
-// 9).
+// selection so the matchmaking can be traced end to end.
 //
 // It is best-effort and off the hot path: it runs only when the process has
 // stats enabled (disabled by default), the candidate list is capped, and the

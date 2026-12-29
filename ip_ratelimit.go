@@ -53,7 +53,10 @@ type RateLimitResult struct {
 // Configures a sliding caller-address history and an optional global identity
 // history. Exclusions remove only the address history.
 type IpRateLimitAttemptSettings struct {
-	KeyPrefix       string
+	KeyPrefix string
+	// names the global history in place of KeyPrefix when set, so that attempts
+	// whose address histories are apart can share one global history
+	GlobalKeyPrefix string
 	AddressLookback time.Duration
 	AddressLimit    int
 	GlobalLookback  time.Duration
@@ -471,6 +474,13 @@ func CheckIpRateLimitAttempt(
 		globalHashTag,
 		client.clientIpHashHex,
 	)
+	if settings.GlobalKeyPrefix != "" {
+		_, globalRedisKey = IpRateLimitAttemptRedisKeys(
+			settings.GlobalKeyPrefix,
+			globalHashTag,
+			client.clientIpHashHex,
+		)
+	}
 	if client.excluded {
 		addressRedisKey = ""
 	}

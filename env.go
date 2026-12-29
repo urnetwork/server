@@ -18,6 +18,7 @@ import (
 	"maps"
 
 	"github.com/urnetwork/glog"
+	"github.com/urnetwork/server/yamlerror"
 
 	"github.com/coreos/go-semver/semver"
 	"gopkg.in/yaml.v3"
@@ -731,6 +732,48 @@ func (self *Resolver) ResourcePaths(relPath string) ([]string, error) {
 	return slices.Clone(resolution.paths), nil
 }
 
+// Every name under relPath in the places ResourcePaths looks for a path below
+// it: each home, and each version directory on the way. What a name resolves
+// to, if anything, only ResourcePaths decides. A place that isn't there or
+// can't be read has no names. Nothing is cached, and pushed overrides, which
+// have no directory, are not seen.
+func (self *Resolver) resourceDirectoryNames(relPath string) map[string]bool {
+	names := map[string]bool{}
+	root := self.homeRoot()
+	env, _ := Env()
+	if self.mountType == MOUNT_TYPE_VAULT && testing.Testing() {
+		scope, err := selectTestVaultScope(root, env, relPath)
+		if err != nil {
+			return names
+		}
+		root, env = scope.root, scope.env
+	}
+
+	filesystem := resolverFilesystem{}
+	var collect func(directory string, path []string)
+	collect = func(directory string, path []string) {
+		// what was read before an error counts
+		entries, _ := filesystem.readDir(directory)
+		for _, entry := range entries {
+			if len(path) == 0 {
+				names[entry.Name()] = true
+			} else if entry.Name() == path[0] {
+				collect(filepath.Join(directory, path[0]), path[1:])
+			}
+			// as in versionLookup, a version is a directory, never a link to one
+			if _, err := semver.NewVersion(entry.Name()); err == nil && entry.IsDir() {
+				collect(filepath.Join(directory, entry.Name()), path)
+			}
+		}
+	}
+	for _, home := range filesystem.resolveMultiHomeObserved(root, env) {
+		if home.err == nil {
+			collect(home.path, strings.Split(relPath, "/"))
+		}
+	}
+	return names
+}
+
 // Identifies the current resolution and override of relPath, including a
 // stable absence. Equal versions name the same resolution of unchanged
 // filesystem entries and the same pushed override, so a value derived from the
@@ -753,37 +796,41 @@ func (self *Resolver) resolution(relPath string) *resolverResolution {
 		panic("Resource path must be relative.")
 	}
 
-	var root string
+	root := self.homeRoot()
 	env, _ := Env()
-	switch self.mountType {
-	case MOUNT_TYPE_VAULT:
-		root = VaultHomeRoot()
-		if testing.Testing() {
-			// checked before the cache, so a refusal is never cached, and an
-			// opt-in or a launcher attestation that is withdrawn takes effect at
-			// the next lookup
-			scope, err := selectTestVaultScope(root, env, relPath)
-			if err != nil {
+	if self.mountType == MOUNT_TYPE_VAULT && testing.Testing() {
+		// checked before the cache, so a refusal is never cached, and an
+		// opt-in or a launcher attestation that is withdrawn takes effect at
+		// the next lookup
+		scope, err := selectTestVaultScope(root, env, relPath)
+		if err != nil {
+			return &resolverResolution{err: err, generation: resolverGeneration.Add(1)}
+		}
+		resolution := self.homeResolution(scope.root, scope.env, relPath)
+		if resolution.err == nil {
+			// what the lookup selected, cached or not, must stay inside its
+			// scope and, from the launcher, name the attestation just read
+			if err := scope.requireSelected(relPath, resolution.paths); err != nil {
 				return &resolverResolution{err: err, generation: resolverGeneration.Add(1)}
 			}
-			resolution := self.homeResolution(scope.root, scope.env, relPath)
-			if resolution.err == nil {
-				// what the lookup selected, cached or not, must stay inside its
-				// scope and, from the launcher, name the attestation just read
-				if err := scope.requireSelected(relPath, resolution.paths); err != nil {
-					return &resolverResolution{err: err, generation: resolverGeneration.Add(1)}
-				}
-			}
-			return resolution
 		}
+		return resolution
+	}
+	return self.homeResolution(root, env, relPath)
+}
+
+// The root of the mount, which holds the homes of every lookup.
+func (self *Resolver) homeRoot() string {
+	switch self.mountType {
+	case MOUNT_TYPE_VAULT:
+		return VaultHomeRoot()
 	case MOUNT_TYPE_CONFIG:
-		root = ConfigHomeRoot()
+		return ConfigHomeRoot()
 	case MOUNT_TYPE_SITE:
-		root = SiteHomeRoot()
+		return SiteHomeRoot()
 	default:
 		panic(fmt.Sprintf("Unknown mount type %s", self.mountType))
 	}
-	return self.homeResolution(root, env, relPath)
 }
 
 // The resolution of relPath below root and env: the cached one when every
@@ -959,8 +1006,9 @@ func (self *Resolver) SimpleResource(relPath string) (*SimpleResource, error) {
 		path = resolution.paths[0]
 	}
 	return &SimpleResource{
-		path:     path,
-		override: override.value,
+		path:        path,
+		override:    override.value,
+		quoteErrors: self.mountType == MOUNT_TYPE_CONFIG,
 		version: ResourceVersion{
 			resolution: resolution.generation,
 			override:   override.serial,
@@ -977,10 +1025,13 @@ func (self *Resolver) RequireSimpleResource(relPath string) *SimpleResource {
 }
 
 type SimpleResource struct {
-	path      string
-	override  []byte
-	version   ResourceVersion
-	parsedObj map[string]any
+	path     string
+	override []byte
+	// a decode error quotes the content: a config file's, never a vault file's
+	// (yamlerror.Decode)
+	quoteErrors bool
+	version     ResourceVersion
+	parsedObj   map[string]any
 }
 
 // The resolution and override this resource was selected by (see
@@ -1014,7 +1065,7 @@ func (self *SimpleResource) ParseE() (map[string]any, error) {
 	}
 	obj := map[string]any{}
 	if err := yaml.Unmarshal(bytes, &obj); err != nil {
-		return nil, fmt.Errorf("%s: %w", self.path, err)
+		return nil, self.decodeError(bytes, &obj, err)
 	}
 	self.parsedObj = obj
 	return obj, nil
@@ -1052,9 +1103,17 @@ func (self *SimpleResource) UnmarshalYamlE(value any) error {
 		return err
 	}
 	if err := yaml.Unmarshal(bytes, value); err != nil {
-		return fmt.Errorf("%s: %w", self.path, err)
+		return self.decodeError(bytes, value, err)
 	}
 	return nil
+}
+
+// The error for content that did not decode into value.
+func (self *SimpleResource) decodeError(raw []byte, value any, err error) error {
+	if self.quoteErrors {
+		return fmt.Errorf("%s: %w", self.path, err)
+	}
+	return yamlerror.Decode(self.path, raw, value, err)
 }
 
 func (self *SimpleResource) UnmarshalYaml(value any) {

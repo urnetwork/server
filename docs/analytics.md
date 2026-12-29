@@ -12,36 +12,16 @@ or raw referrer. The raw referrer is reduced in request memory to a fixed
 The recurring taskworker imports aggregate search data from:
 
 - Google Search Console (service-account JSON);
-- Bing Webmaster JSON/HTTP (API key);
-- Yandex Webmaster v4 (OAuth token and user id);
-- Baidu Search Resource Platform (manual CSV inbox).
+- Bing Webmaster JSON/HTTP (API key).
 
-DuckDuckGo, OpenAI, Anthropic, Gemini, Copilot, Perplexity, xAI, Meta AI,
-You.com, and Poe currently contribute referral attribution only. No supported
-webmaster query API is assumed for those sources.
+Yandex, Baidu, DuckDuckGo, OpenAI, Anthropic, Gemini, Copilot, Perplexity, xAI,
+Meta AI, You.com, and Poe contribute referral attribution only: how often a
+page shows up in their results isn't imported.
 
 The task target in `taskworker/work` calls `controller.RunWebSearchAnalytics`.
-Provider HTTP/manual-import handling lives in `controller/analytics_controller.go`;
+Provider HTTP handling lives in `controller/analytics_controller.go`;
 shared configuration, row/state objects, persistence, and cleanup live in
 `model/analytics_model.go`.
-
-## Baidu delivery path
-
-Upload UTF-8 CSV files to:
-
-`<minio.prefix>/<env>/analytics/search/baidu/*.csv`
-
-With the default main configuration this is
-`blob/main/analytics/search/baidu/*.csv`. The object-store credentials already
-mounted into taskworker are used; Baidu credentials are not required. Imports
-are keyed by object name and SHA-256 content hash, so polling is idempotent and
-a corrected file at the same name is processed when its content changes.
-
-Required columns are `site,date,query,clicks,impressions`. Optional columns are
-`path,region,device,search_type,position`. Dates may be `YYYY-MM-DD` or RFC3339.
-Accepted site values are the configured names (`ur.io` and `ur.xyz`). Common
-export aliases such as `keyword`, `shows`, `landing_page`, and `avg_position`
-are accepted.
 
 ## Cardinality and retention
 

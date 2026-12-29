@@ -1444,14 +1444,17 @@ fi
 for port in $ports; do
   build_info=$(curl -fsS --max-time 2 "http://${loopback_address}:${port}/api/v1/status/buildinfo" 2>/dev/null)
   build_info_status=$?
-  if [ "$build_info_status" -ne 0 ]; then
-    source_incomplete=1
-    continue
-  fi
+  # The bundle's gRPC and gossip ports listen here too and never answer HTTP.
+  # A failed read is a gap only when its bytes are the child's; a host where no
+  # port identifies itself has no child to observe.
   case "$build_info" in
     *'"application":"Grafana Mimir"'*) ;;
     *) continue ;;
   esac
+  if [ "$build_info_status" -ne 0 ]; then
+    source_incomplete=1
+    continue
+  fi
 
   discard_absence_source=$(printf '%s\n' "$build_info" | awk \
     -v version="$lazy_family_version" \

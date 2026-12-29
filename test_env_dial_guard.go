@@ -13,13 +13,12 @@
 // so a resolver change mid-run can only fail closed. A connection that is
 // already open is not re-checked; its peer cannot change.
 //
-// Every local process is guarded: tests, the cli/*/run-local.sh services,
-// bringyourctl and sim-latency alike, with WARP_ENV=local in any case or a
-// local vault home and no WARP_ENV (testEnvLocalEnvironment). The attestation is
+// Every local process is guarded: tests, the cli/*/run-local.sh services and
+// bringyourctl alike, with WARP_ENV=local in any case or a local vault home and
+// no WARP_ENV (testEnvLocalEnvironment). The attestation is
 // WARP_TEST_ENV_ATTESTED_ADDRS, which test-env.sh exports after validating the
 // launcher; local/local-env.sh exports the same attestation for a process that
-// is not a test, and the sim-latency evaluator container attests its own
-// Compose services. A local process without a valid attestation refuses every
+// is not a test. A local process without a valid attestation refuses every
 // guarded dial. Every other process, production included, has a nil guard, and
 // a nil guard returns the caller's own dial and lookup functions, so those dial
 // paths are unchanged.
@@ -28,8 +27,7 @@
 // guard once at startup: a later environment change (a test's t.Setenv, or a
 // write in main) can neither remove a local guard nor install one in a
 // WARP_ENV=main process. Only a binary that starts without WARP_ENV chooses at
-// its first guarded construction: its main may still default WARP_ENV=local,
-// as sim-latency does after package initialization.
+// its first guarded construction: its main may still default WARP_ENV=local.
 //
 // Only real I/O entry points consult the process guard: the pool constructors,
 // the fixture's own probe, lease and owner connections, connections that tools
@@ -247,7 +245,7 @@ func newTestEnvProcessDialGuard() *testEnvDialGuard {
 func chooseTestEnvStartupDialGuard(testBinary bool, warpEnv string, newGuard func() *testEnvDialGuard) *testEnvDialGuardChoice {
 	guard := newGuard()
 	if guard == nil && !testBinary && warpEnv == "" {
-		// main may still default WARP_ENV=local (sim-latency)
+		// main may still default WARP_ENV=local
 		return nil
 	}
 	return &testEnvDialGuardChoice{guard: guard}
@@ -632,7 +630,7 @@ type testEnvServiceEndpoint struct {
 	authority string
 }
 
-// Refuses a destructive local operation, such as sim-latency's reset
+// Refuses a destructive local operation, such as emptying the local databases
 // (TRUNCATE ... CASCADE and FLUSHALL), unless this is a local process with a
 // valid launcher attestation and every PostgreSQL and Redis endpoint its pools
 // dial resolves only to attested endpoints. A loopback endpoint is refused

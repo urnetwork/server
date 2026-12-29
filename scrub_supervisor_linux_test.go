@@ -25,7 +25,7 @@ import (
 
 // The scrubbing parent's child runs the image the parent runs, by its inode,
 // not whatever its path names by then. A supervisor that verified an inode
-// runs it as /proc/self/fd/3 (competition_preparation_adapter.go), and the
+// runs it as /proc/self/fd/3, and the
 // path can be swapped after the check. The parent used to start its path
 // (os.Executable) again, here a script in the verified image's place.
 func TestScrubbingParentRunsItsOwnImage(t *testing.T) {

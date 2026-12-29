@@ -5,8 +5,8 @@ package server
 // an episode's first real or virtual send), experiment, variant, stream,
 // platform and price tier, with the episode counts. The nightly
 // ReengagementResultsRollup rewrites the last `reengagement.results.rollup_days`
-// cohort days; GET /admin/reengagement/results reads it. A new table keyed by
-// its primary key only, with constant defaults.
+// cohort days. A new table keyed by its primary key only, with
+// constant defaults.
 const reengagementResultsDailySchemaSql = `
 		CREATE TABLE reengagement_results_daily (
 			cohort_day timestamp NOT NULL,

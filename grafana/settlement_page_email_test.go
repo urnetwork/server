@@ -340,19 +340,16 @@ func TestAlertRoutingSettingsReadTheSettlementPageEmailFromMonitorVault(t *testi
 }
 
 // The repo is public and the address private: the routing code names no
-// address beyond the public competition contact. A fixed address in code
-// would also bypass the vault.
+// address. A fixed address in code would also bypass the vault.
 func TestAlertRoutingNamesNoPrivateAddress(t *testing.T) {
 	addressPattern := regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}`)
-	for _, path := range []string{"alert_routing.go", "competition_routing_validation.go", "../bringyourctl/grafana.go"} {
+	for _, path := range []string{"alert_routing.go", "../bringyourctl/grafana.go"} {
 		body, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, address := range addressPattern.FindAllString(string(body), -1) {
-			if address != CompetitionIncidentContact {
-				t.Errorf("%s names the address %q; settlement page addresses belong in vault monitor.yml", path, address)
-			}
+			t.Errorf("%s names the address %q; settlement page addresses belong in vault monitor.yml", path, address)
 		}
 	}
 }

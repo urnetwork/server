@@ -221,7 +221,6 @@ func runProvenanceFixture(t testing.TB, now time.Time, payload string) Alerts {
 			"process_start_time_seconds",
 			"urnetwork_build_info",
 			"urnetwork_source_info",
-			"competitionworker",
 			"timestamp%28label_replace",
 			"monitor_metric",
 		} {

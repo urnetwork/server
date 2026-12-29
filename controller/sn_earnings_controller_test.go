@@ -127,9 +127,6 @@ func TestSnHeadRankingSplitAdjusted(t *testing.T) {
 	if ranking.floor() != 0 {
 		t.Fatalf("fewer than %d fleets: floor must be 0, got %f", SnHeadCutoff, ranking.floor())
 	}
-	if len(ranking.liveClients[networkA]) != 2 || !ranking.liveClients[networkB][clientB] {
-		t.Fatalf("live clients: %+v", ranking.liveClients)
-	}
 	// with a full tier the floor is the last score inside the cutoff and an
 	// equal score ranks inside it
 	big := &snHeadRanking{sorted: make([]float64, SnHeadCutoff+5)}

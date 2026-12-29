@@ -1,7 +1,8 @@
 // The session journal for provider clients only (server
 // db_provider_work_session_providers.go) through the real provide and
 // connection owners: SetProvide, ConnectNetworkClient and
-// DisconnectNetworkClient, with no signer.
+// DisconnectNetworkClient, with a signer, which alone journals
+// (db_provider_work_session_opt_in.go).
 package model
 
 import (
@@ -72,12 +73,12 @@ func connectAndDisconnectProviderWorkSessionClient(t testing.TB, ctx context.Con
 // disconnects through the real owners. A client with no key, with Stream only
 // (a device that does not provide), or with Network and Stream (a hosted
 // window client) gets no event and no head; a friends and family or a public
-// provider gets an admit and a retire with its network.
+// provider gets a baseline, an admit and a retire with its network.
 func TestProviderWorkSessionJournalsOnlyProvidersThroughRealOwners(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
-		ctx := t.Context()
+		ctx := WithProviderWorkSessionSource(t.Context(), newProviderWorkSessionTestSource(t))
 		key := make([]byte, 32)
 		for index, test := range []struct {
 			name    string
@@ -96,7 +97,7 @@ func TestProviderWorkSessionJournalsOnlyProvidersThroughRealOwners(t *testing.T)
 			events, head := providerWorkSessionProvidersJournal(t, ctx, clientId)
 			want, wantHead := []string(nil), int64(0)
 			if test.journal {
-				want, wantHead = []string{"admit@" + networkId.String(), "retire@" + networkId.String()}, 2
+				want, wantHead = []string{"baseline@" + networkId.String(), "admit@" + networkId.String(), "retire@" + networkId.String()}, 3
 			}
 			if strings.Join(events, ",") != strings.Join(want, ",") || head != wantHead {
 				t.Fatalf("%s: journal %v head %d, want %v head %d", test.name, events, head, want, wantHead)
@@ -113,7 +114,7 @@ func TestProviderWorkSessionPausedProviderRetiresItsAdmittedConnection(t *testin
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
 	env.Run(t, func(t testing.TB) {
-		ctx := t.Context()
+		ctx := WithProviderWorkSessionSource(t.Context(), newProviderWorkSessionTestSource(t))
 		key := make([]byte, 32)
 		providing := map[ProvideMode][]byte{ProvideModePublic: key, ProvideModeFriendsAndFamily: key, ProvideModeNetwork: key, ProvideModeStream: key}
 		paused := map[ProvideMode][]byte{ProvideModeNetwork: key, ProvideModeStream: key}
@@ -132,9 +133,9 @@ func TestProviderWorkSessionPausedProviderRetiresItsAdmittedConnection(t *testin
 		connectAndDisconnectProviderWorkSessionClient(t, ctx, clientId, handlerId, "192.0.2.52:10001")
 		events, head := providerWorkSessionProvidersJournal(t, ctx, clientId)
 		network := "@" + networkId.String()
-		want := []string{"admit" + network, "retire" + network, "admit" + network, "retire" + network}
-		if strings.Join(events, ",") != strings.Join(want, ",") || head != 4 {
-			t.Fatalf("journal %v head %d, want %v head 4", events, head, want)
+		want := []string{"baseline" + network, "admit" + network, "retire" + network, "admit" + network, "retire" + network}
+		if strings.Join(events, ",") != strings.Join(want, ",") || head != 5 {
+			t.Fatalf("journal %v head %d, want %v head 5", events, head, want)
 		}
 	})
 }

@@ -174,7 +174,7 @@ func TestGammaSellsNoDataPackWithoutADuration(t *testing.T) {
 	env.Run(t, func(t testing.TB) {
 		f := newGammaDbFixture(t)
 		ctx := f.ctx
-		networkId, _, clientSession := cryptoDbTestNetwork(t, ctx, "gammanoduration")
+		networkId, _, clientSession := gammaDbTestNetwork(t, ctx, "gammanoduration")
 		f.run()
 
 		// a pack bought as a code: the account pays with gamma, its deposit

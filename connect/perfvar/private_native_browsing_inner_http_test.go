@@ -321,6 +321,7 @@ func (self *nativeBrowsingInnerRequest) clientTrace(navigation *nativeBrowsingHt
 					self.trace.report.MultiplexedConnections++
 				}
 			}
+			self.trace.changed.NotifyAll()
 		},
 	}
 }
@@ -391,6 +392,27 @@ func (self *nativeBrowsingInnerHttpTrace) wrapHandler(handler http.Handler) http
 		}
 		handler.ServeHTTP(writer, request)
 	})
+}
+
+// Waits until every request the server received is recorded as written. The
+// HTTP/2 transport reports a written request from the stream's own goroutine,
+// with nothing that orders the report before the response: a control that
+// counts overlapping requests answers only after this.
+func (self *nativeBrowsingInnerHttpTrace) waitRequestsWritten(ctx context.Context) error {
+	for {
+		self.stateLock.Lock()
+		changed := self.changed.NotifyChannel()
+		written := self.report.ServerRequests <= self.report.RequestWrites
+		self.stateLock.Unlock()
+		if written {
+			return nil
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 // The unchanged driver join deadline bounds these observer-owned dial/socket
@@ -553,6 +575,9 @@ func (self *nativeBrowsingInnerControl) fetch(t *testing.T, path, expected strin
 // Real independent h2 streams share one authenticated TCP connection. Canceling
 // the held child must reach its server context while healthy and later requests
 // complete on that same connection, without releasing the held handler first.
+// The server answers a request only once the trace has it as written, so the
+// overlap of the held and the healthy stream is counted in every order the
+// goroutines run in.
 func TestPrivateSdkInnerHttp2MultiplexesCancellationAndReuse(t *testing.T) {
 	entered, canceled, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	release := make(chan struct{})
@@ -560,9 +585,15 @@ func TestPrivateSdkInnerHttp2MultiplexesCancellationAndReuse(t *testing.T) {
 	var serverLock sync.Mutex
 	heldAddress := ""
 	sameConnection := true
-	control := newNativeBrowsingInnerControl(t, true, true, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+	var control *nativeBrowsingInnerControl
+	control = newNativeBrowsingInnerControl(t, true, true, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.URL.Path == "/asset/0/2" {
 			defer close(finished)
+		}
+		if control.trace.waitRequestsWritten(request.Context()) != nil {
+			return
+		}
+		if request.URL.Path == "/asset/0/2" {
 			serverLock.Lock()
 			heldAddress = request.RemoteAddr
 			serverLock.Unlock()
@@ -630,7 +661,7 @@ func TestPrivateSdkInnerHttp2MultiplexesCancellationAndReuse(t *testing.T) {
 	}
 	control.close(t)
 	if err := control.trace.verdict(); err != nil {
-		t.Fatal("actual h2 protocol/ownership proof was incomplete")
+		t.Fatalf("actual h2 protocol/ownership proof was incomplete: %v", err)
 	}
 	report := control.trace.snapshot()
 	if report.OpenedConnections != 1 || report.ClosedConnections != 1 || report.Responses != 3 || report.ServerRequests != 3 || report.MultiplexedConnections != 1 || report.MaximumConcurrentStreams < 2 {

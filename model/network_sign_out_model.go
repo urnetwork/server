@@ -180,10 +180,9 @@ func (self *NetworkSignOutPlan) SessionBoundClientCount() int {
 // The canonical census text the digest covers, one line each. A name or
 // identifier is quoted, so no field can add a line. Of the clients it covers
 // the top-level ones, the devices: a running device creates and ends child
-// clients all the time (network primary of support inbox 7881 had about 10k
-// active and 136k ended), so a digest over them would refuse almost every
-// commit. A new device changes the digest; --remove-clients deactivates the
-// children active at the commit.
+// clients all the time (a busy network has very many, active and ended), so a
+// digest over them would refuse almost every commit. A new device changes the
+// digest; --remove-clients deactivates the children active at the commit.
 func (self *NetworkSignOutPlan) digestLines() []string {
 	lines := []string{
 		networkSignOutDigestVersion,

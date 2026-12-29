@@ -18,9 +18,11 @@ import (
 // indexes at a scale where a window is far larger than a chunk: 660,008
 // contracts, 1,520,014 closes and 524,288 unrelated open contracts. Every
 // chunk of the narrow (about 40,000 contracts, NULL outcomes included) and
-// dense (600,000 contracts) days must read at most one chunk of contracts and
-// destination closes in both custom and generic plans, and the chunks must add
-// up to the single-statement totals.
+// dense (600,000 contracts) days must read at most one chunk of contracts, by
+// their close times and again by their ids for their sizes, and of destination
+// closes in both custom and generic plans, and the chunks must add up to the
+// single-statement totals. The narrow day has two closes above their contracts'
+// size.
 func TestTransferCloseByteChunkWorkIsBounded(t *testing.T) {
 	if testing.Short() {
 		t.Skip("transfer close chunk query-work population")
@@ -63,7 +65,7 @@ func TestTransferCloseByteChunkWorkIsBounded(t *testing.T) {
 				end   string
 				want  int64
 			}{
-				{start: "2026-10-06", end: "2026-10-07", want: 280716},
+				{start: "2026-10-06", end: "2026-10-07", want: 280700},
 				{start: "2026-09-01", end: "2026-09-02", want: 4059300},
 			} {
 				for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
@@ -123,8 +125,8 @@ func TestTransferCloseByteChunkWorkIsBounded(t *testing.T) {
 								inspect(plans[0].Plan)
 								maxContractReads = max(maxContractReads, contractReads)
 								// a merge of two index branches may read one look-ahead key per branch
-								if transferCloseByteChunkSize+2 < contractReads || transferCloseByteChunkSize < reportReads {
-									t.Fatalf("%s %s chunk %d read %.0f contracts and %.0f closes, more than one chunk of %d",
+								if 2*transferCloseByteChunkSize+2 < contractReads || transferCloseByteChunkSize < reportReads {
+									t.Fatalf("%s %s chunk %d read %.0f contracts and %.0f closes, more than one chunk of %d contracts twice and closes once",
 										window.start, mode, chunk, contractReads, reportReads, transferCloseByteChunkSize)
 								}
 							}

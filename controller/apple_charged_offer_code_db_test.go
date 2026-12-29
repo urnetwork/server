@@ -29,15 +29,20 @@ import (
 func chargedOfferCodeTestNetwork(t testing.TB, ctx context.Context, name string) (*session.ClientSession, server.Id) {
 	t.Helper()
 	clientSession, networkId := verifyTestSession(ctx, t, name)
+	added, err := model.LoadAppleOfferCodePool(ctx, []*model.AppleOfferCode{
+		{Code: "SYNTHETIC-EXPIRED-" + networkId.String(), ExpiresAt: server.NowUtc().Add(30 * 24 * time.Hour)},
+	})
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, added, 1)
 	_, created, err := model.IssueOnboardingOffer(ctx, &model.IssueOnboardingOfferArgs{
-		NetworkId:      networkId,
-		IssuedBy:       model.OnboardingOfferIssuedByInApp,
-		Surface:        model.OnboardingOfferSurfaceEmailLink,
-		Tier:           "standard",
-		PercentOff:     25,
-		MonthsFree:     3,
-		Validity:       5 * 24 * time.Hour,
-		AppleOfferCode: "SYNTHETIC-EXPIRED",
+		NetworkId:          networkId,
+		IssuedBy:           model.OnboardingOfferIssuedByInApp,
+		Surface:            model.OnboardingOfferSurfaceEmailLink,
+		Tier:               "standard",
+		PercentOff:         25,
+		MonthsFree:         3,
+		Validity:           5 * 24 * time.Hour,
+		AppleOfferCodePool: true,
 	})
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, created, true)

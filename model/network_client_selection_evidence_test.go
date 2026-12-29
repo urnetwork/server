@@ -63,10 +63,6 @@ func evidenceTestExportedPool(
 ) (map[server.Id]*ClientScore, map[server.Id]string) {
 	t.Helper()
 	settings := DefaultEgressIndexSettings()
-	// these fixtures rank providers the modern provider gate has no say
-	// over, so it is held off explicitly
-	modernGateOff := false
-	settings.QualitySpeedRequiresModernProvider = &modernGateOff
 	countFilter := providerCountFilter{
 		now:                     now,
 		arinRisk:                map[server.Id]bool{},
@@ -152,7 +148,6 @@ func evidenceTestExportedPool(
 		egress := targetMaps.clientIdEgresses[clientId]
 		decision := decideProviderEgress(
 			countFilter.egressFacts(clientId, egress.publishedCountryCode, egress.egressIndex, egress.egressQuality, settings),
-			false,
 		)
 		rankClientScore(clientScore, decision, countFilter, settings, minimums)
 	}
@@ -212,9 +207,9 @@ func evidenceTestNames(clientIds []server.Id, names map[server.Id]string) []stri
 
 // Main's provider.yml on 2026-10-15, then with the setting on.
 const (
-	evidenceTestMainConfig            = "subscriber_quality_policy_version: 2\nenable_egress_test: false\negress_index: {min_scored_loads: 26, native_reader_enabled: true}\n"
-	evidenceTestMainConfigRankingOn   = "subscriber_quality_policy_version: 2\nenable_egress_test: false\negress_index: {min_scored_loads: 26, native_reader_enabled: true, rank_measured_first: true}\n"
-	evidenceTestMainConfigRankingOff  = "subscriber_quality_policy_version: 2\nenable_egress_test: false\negress_index: {min_scored_loads: 26, native_reader_enabled: true, rank_measured_first: false}\n"
+	evidenceTestMainConfig            = "subscriber_quality_policy_version: 2\negress_index: {min_scored_loads: 26, native_reader_enabled: true}\n"
+	evidenceTestMainConfigRankingOn   = "subscriber_quality_policy_version: 2\negress_index: {min_scored_loads: 26, native_reader_enabled: true, rank_measured_first: true}\n"
+	evidenceTestMainConfigRankingOff  = "subscriber_quality_policy_version: 2\negress_index: {min_scored_loads: 26, native_reader_enabled: true, rank_measured_first: false}\n"
 	evidenceTestRankingUnreadableBool = "egress_index: {native_reader_enabled: true, rank_measured_first: soon}\n"
 )
 

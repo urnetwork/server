@@ -1,5 +1,5 @@
 // Additive provider guards retain original review authority and the scheduled
-// opening boundary. Optional SQL verification uses only an isolated fixture.
+// opening boundary.
 package server
 
 import (
@@ -35,29 +35,3 @@ func TestCompetitionWinnerProviderMigrationPreservesAuthority(t *testing.T) {
 		t.Fatal("historical winner-review migration was relabeled")
 	}
 }
-
-// Both original and new policies pass the complete source/winner checks in
-// one disposable database; cross-policy and missing provenance fail closed.
-func TestCompetitionWinnerProviderDatabaseGuards(t *testing.T) {
-	miniAssertions := strings.NewReplacer("elected_winner_sol61max_v1", "elected_winner_gpt54mini_xhigh_v1", "gpt-6.1-sol", "gpt-5.4-mini").Replace(winnerReviewSqlAssertions)
-	assertions := "BEGIN;\n" + winnerReviewSqlAssertions + "\nROLLBACK;\n" + winnerProviderSqlAssertions + miniAssertions
-	testCompetitionWinnerReviewDatabaseGuards(t, competitionWinnerReviewMigration()+competitionWinnerReviewProviderMigration(), assertions)
-}
-
-const winnerProviderSqlAssertions = `
-DO $test_provider$
-BEGIN
- IF NOT competition_v2_winner_review_provider('elected_winner_sol61max_v1','gpt-6.1-sol','max')
-  OR NOT competition_v2_winner_review_provider('elected_winner_gpt54mini_xhigh_v1','gpt-5.4-mini','xhigh')
-  OR competition_v2_winner_review_provider('elected_winner_sol61max_v1','gpt-5.4-mini','xhigh')
-  OR competition_v2_winner_review_provider('elected_winner_gpt54mini_xhigh_v1','gpt-6.1-sol','max')
-  OR competition_v2_winner_review_provider('elected_winner_gpt54mini_xhigh_v1','gpt-5.4-mini','max')
-  OR competition_v2_winner_review_provider('elected_winner_gpt54mini_xhigh_v1','gpt-5.4','xhigh')
-  OR competition_v2_winner_review_provider(NULL,'gpt-5.4-mini','xhigh')
-  OR competition_v2_winner_review_provider('unknown','gpt-5.4-mini','xhigh') THEN
-  RAISE EXCEPTION 'review provider provenance was missing or cross-policy';
- END IF;
-END $test_provider$;
-UPDATE competition_round SET policy_json=jsonb_set(policy_json,'{automation_policy,winner_review_policy}',to_jsonb('elected_winner_gpt54mini_xhigh_v1'::text));
-UPDATE competition_integrity_review SET review_json=jsonb_set(jsonb_set(review_json,'{request,reviewer_model}',to_jsonb('gpt-5.4-mini'::text)),'{request,reviewer_reasoning}',to_jsonb('xhigh'::text));
-`
