@@ -1041,6 +1041,10 @@ func requireSite5Unverified(ctx context.Context, t testing.TB, world *userVarian
 	if err != nil {
 		t.Fatal(err)
 	}
+	// a new file, since the staged one is a link to the input
+	if err := os.Remove(name); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(name, append(build, 0), 0o600); err != nil {
 		t.Fatal(err)
 	}

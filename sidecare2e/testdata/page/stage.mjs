@@ -5,8 +5,8 @@
 //
 // The inputs are UR_E2E_PAGE's (container/README.md): sidecar.ur.io, wasm_exec.js, either sidecar.wasm and the programs
 // beside it. It prints the staged config.
-import {mkdirSync, readFileSync, renameSync, rmdirSync} from "node:fs";
-import {dirname, join} from "node:path";
+import {copyFileSync, linkSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync} from "node:fs";
+import {basename, dirname, join} from "node:path";
 import {pathToFileURL} from "node:url";
 
 const [inputs, wasmPath, hostTable, output] = process.argv.slice(2);
@@ -17,6 +17,18 @@ const programs = [...memberPrograms, wholeProgram].map((name) => join(inputs, `s
 mkdirSync(dirname(output), {recursive: true});
 const staged = output + ".staged";
 const config = stage(staged, wasmPath, join(inputs, "wasm_exec.js"), hostTable, "world", {environments: {world}}, programs);
+// The programs go in byte for byte, half a gigabyte of them. Each is a link to its input instead of a second copy, so a
+// worker's disk keeps the room that the world's stores ask for before they take a write.
+for (const [input, name] of [[wasmPath, "sidecar.wasm"], ...programs.map((path) => [path, basename(path)])]) {
+  const served = join(staged, "v1", name);
+  rmSync(served);
+  try {
+    linkSync(input, served);
+  } catch (error) {
+    if (error.code !== "EXDEV") throw error;
+    copyFileSync(input, served);
+  }
+}
 renameSync(join(staged, "v1"), output);
 rmdirSync(staged);
 console.log(JSON.stringify(config));
