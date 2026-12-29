@@ -234,6 +234,14 @@ func userTeam4HostedSockets(t *testing.T, qualification *userTeam4Qualification)
 		checkUserTeam4Socket(t, ana, cleo, buildName, true)
 		denyUserTeam4Socket(ctx, t, fay, buildName)
 		awaitUserTeam4SuspensionAtApi(ctx, t, team, ana, fay, denial)
+		// api voids every service token from before the suspension and from the moments after it (§7.8), one signed for Fay
+		// anew among them. The lift comes later than that: her laptop still holds its old token for the sockets service
+		// then, and her first dial goes through on a new one.
+		select {
+		case <-time.After(model.DefaultSidecarRevSettings().NotBeforeMargin + time.Second):
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
 
 		lift, liftId := proposeUserTeam4Authority(ctx, t, team, ben, bridge.SignedType_SIGNED_UNSUSPEND, &bridge.Unsuspend{
 			Subject: fayId.Bytes(), SuspendId: suspendId.Bytes(),
