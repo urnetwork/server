@@ -1323,6 +1323,7 @@ user stack default sidecare2e TestE2eUserHstr17ParityTainted tags=sidecar_testho
 user stack default sidecare2e TestE2eUserHstr17WebSearch tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHstr18 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserHstr19 tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserWasm14 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserThr10
 user stack default sidecare2e TestE2eUserThr11
 user stack default sidecare2e TestE2eUserHstr11
