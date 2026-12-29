@@ -242,6 +242,9 @@ func (self *rec7World) openVm(ctx context.Context, t testing.TB, name string) *r
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the last calls of %s:\n%s", name, self.recentCalls(name))
+			// nobody reads the stderr of a daemon that a hook started, so its own log says how it ended: one that names no
+			// end crashed or was killed (cli/daemon_log_file.go)
+			t.Logf("the last lines of its daemon's log:\n%s", vm.recentDaemonLog())
 		}
 		vm.kill(t)
 	})
@@ -262,6 +265,16 @@ func (self *rec7World) openVm(ctx context.Context, t testing.TB, name string) *r
 
 	vm.bundle = self.leaveKey(ctx, t, name)
 	return vm
+}
+
+// The last lines that the daemon of the VM's sessions kept in its state, for a failure's message.
+func (self *rec7Vm) recentDaemonLog() string {
+	kept, err := os.ReadFile(filepath.Join(self.State, "log", "ur.log"))
+	if err != nil {
+		return err.Error()
+	}
+	lines := strings.Split(strings.TrimSpace(string(kept)), "\n")
+	return strings.Join(lines[max(0, len(lines)-60):], "\n")
 }
 
 // Dana makes the key of the VM called name on her phone, for one device of the tag's that is gone with its session, and
