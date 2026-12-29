@@ -173,8 +173,13 @@ func TestE2eUserTerminalDevicePage(t *testing.T) {
 			if !strings.HasPrefix(view.Said, "Allowed") {
 				t.Fatalf("the page after a yes: %q", view.Said)
 			}
-			if printed, err := login.end(t); err != nil || !strings.Contains(printed, "enrolled in network ") || !strings.Contains(printed, ": generation ") {
+			printed, err := login.end(t)
+			if err != nil || !strings.Contains(printed, "enrolled in network ") || !strings.Contains(printed, ": generation ") {
 				t.Fatalf("ur login after a yes: %v: %q", err, printed)
+			}
+			// the account's first device is in at once, and its person has no recovery code
+			if asked := login.wordsOffered.Load(); asked != 1 || !strings.Contains(printed, "you have no 12 words yet: ur keychain recovery-rotate makes them") {
+				t.Fatalf("ur login offers the 12 words %d times, want once and how to get them later: %q", asked, printed)
 			}
 			// base 1 is what the first device writes to found its network
 			if err := s5Wait(ctx, func() error { return terminal.ur.status(ctx, 1) }); err != nil {
