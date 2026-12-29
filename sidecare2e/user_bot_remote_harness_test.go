@@ -1195,7 +1195,10 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 			t.Fatal("Dana's phone attached to her desktop under a policy that turns it off")
 		}
 		// Ben asks from his own terminal, and only there
-		ur := newUserModelPolicyCli(t, ctx, executable, ben, userCacheRunHarnessMethods(ben)...)
+		ur, benDaemon := newUserModelPolicyDaemon(t, ctx, executable, ben, userCacheRunHarnessMethods(ben)...)
+		// Ben gives his computer's unlock for the first link to another device, which his daemon asks (DESIGN-COMPUTE 7.10)
+		atBens := &dueHostPerson{}
+		benDaemon.SetPersonUnlock(atBens)
 		device := "--device=" + link.desktopId.String()
 		if output, err := runUserCliWithoutTty(ur.command(ctx, ur.executable, "harness", "request", device)); err == nil {
 			t.Fatalf("a script asked for Ben: %s", output)
@@ -1250,6 +1253,9 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 		if said, err := askUserBot5Management(ctx, t, ur, device); err != nil || !strings.Contains(said, "you may manage the agents on device "+link.desktopId.String()) ||
 			!strings.Contains(said, "agent "+agent.Id().String()) || strings.Contains(said, userBot5AgentName) {
 			t.Fatalf("Ben's terminal shows Dana's approval as: %v\n%s", err, said)
+		}
+		if linked := atBens.linked(); len(linked) != 1 {
+			t.Fatalf("Ben was asked for his computer's unlock for the devices %q, not for Dana's desktop once", linked)
 		}
 		closeApp := ben.UseMemberReplicaForTest(t)
 		defer closeApp()

@@ -346,8 +346,21 @@ func requireUserStart2Nothing(ctx context.Context, t testing.TB, world *userVari
 	if output, err := native.run(ctx, "evs", "ls", repoId.String()); err == nil {
 		t.Fatalf("the %s lists a repo of a network that did not admit it:\n%s", native.Name, output)
 	}
-	if output, err := native.run(ctx, "devices"); err == nil && strings.Contains(output, world.Phone.app.GetSidecarId().String()) {
-		t.Fatalf("the %s reads the config of a network that did not admit it:\n%s", native.Name, output)
+	output, err := native.run(ctx, "devices")
+	if err != nil {
+		return
+	}
+	// a device that keeps a storage of its own begins a network's log of its own there, whose first device it is. Its list
+	// then names the phone as one that waits to be let in there, which our server says of each device of hers that no log
+	// it holds admits (owner decision 1232; DESIGN.md 5.9), and nothing of the phone's own network
+	lines := strings.Split(output, "\n")
+	isAlone := slices.ContainsFunc(lines, func(line string) bool {
+		return strings.HasPrefix(line, sidecarId.String()) && strings.Contains(line, "this device") && strings.Contains(line, "the network's first device")
+	})
+	for _, line := range lines {
+		if strings.Contains(line, world.Phone.app.GetSidecarId().String()) && !(isAlone && strings.Contains(line, "waits to be let in")) {
+			t.Fatalf("the %s reads the config of a network that did not admit it:\n%s", native.Name, output)
+		}
 	}
 }
 

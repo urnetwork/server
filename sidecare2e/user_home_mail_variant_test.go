@@ -691,7 +691,10 @@ func (self *userHome9) finds(t testing.TB, device *bwApp, letter *userHome9Lette
 	t.Helper()
 	self.await(self.ctx, t, "the "+device.Name+"'s search to find a message", func() error {
 		answer := struct {
-			userMailInboxAnswer
+			Ok      bool
+			Code    string
+			Message string
+			Hits    []*sidecar.MailFindHit
 			// the receiver is away, so only what this device kept was searched
 			Kept bool
 		}{}
@@ -701,8 +704,8 @@ func (self *userHome9) finds(t testing.TB, device *bwApp, letter *userHome9Lette
 		if !answer.Ok {
 			return errors.New(answer.Code + " " + answer.Message)
 		}
-		if len(answer.Messages) != 1 || answer.Messages[0].Subject != letter.Subject || answer.Kept != kept {
-			return fmt.Errorf("it finds %d messages, of what it kept alone: %t; %s", len(answer.Messages), answer.Kept, self.searchState(t, letter.Word))
+		if len(answer.Hits) != 1 || answer.Hits[0].Subject != letter.Subject || answer.Kept != kept {
+			return fmt.Errorf("it finds %d messages, of what it kept alone: %t; %s", len(answer.Hits), answer.Kept, self.searchState(t, letter.Word))
 		}
 		return nil
 	})

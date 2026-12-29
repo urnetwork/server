@@ -199,8 +199,9 @@ func runUserTierCredits(t *testing.T) {
 		if sheet := openUserTierSheet(t, cleoApp, sidecar.ComputeActionModel, userTierDirectMac); sheet.Sheet != "request" {
 			t.Fatalf("Cleo's sheet is %+v, want Ask your admin", sheet)
 		}
-		if text, err := cleoApp.Compute().BuyCredits(5, "card"); err == nil || !strings.Contains(err.Error(), "may_not_buy") {
-			t.Fatalf("Cleo's purchase answered %q, %v", text, err)
+		text, err := cleoApp.Compute().BuyCredits(5, "card")
+		if code := tierRailRefusal(t, "Cleo's purchase", text, err); code != "may_not_buy" {
+			t.Fatalf("Cleo's purchase was refused as %s", code)
 		}
 		if _, err := world.client(cleoDevice).Checkout(ctx, &sidecar.ComputeCheckoutArgs{Credits: 5}); err == nil {
 			t.Fatal("the checkout route sold Cleo credits")
