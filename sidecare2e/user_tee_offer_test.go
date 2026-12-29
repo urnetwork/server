@@ -985,18 +985,21 @@ func TestE2eUserTee6CustodianRow(t *testing.T) {
 		own.connect(ctx, sidecar.CloudGcp, userEnc5Project, userEnc5GcpRegion)
 		world.cutAt(ctx, 0, 1, own.dana)
 
-		// a vCPU, four GiB of memory and the confidential fee on both for each vCPU, and ten GiB of disk
+		// a vCPU, four GiB of memory and the confidential fee on both for each vCPU; and for the machine ten GiB of disk
+		// beside its own, and its address
 		const vcpuNanoUsd = sidecartest.FakeGcpCoreNanoUsd + sidecartest.FakeGcpConfidentialCoreNanoUsd +
 			4*(sidecartest.FakeGcpRamNanoUsd+sidecartest.FakeGcpConfidentialRamNanoUsd)
+		gcp := sidecar.DefaultCloudGcpSettings()
+		machineNanoUsd := uint64((10+gcp.BootDiskGiB+sidecar.CloudEnclaveScratchGiB)*sidecartest.FakeGcpDiskNanoUsd + gcp.PriceAddressNanoUsdPerHour)
 		asked := len(clouds.gcp.Calls())
 		own.requireRow(ctx, "cpu-2", sidecar.CloudEnclaveOffer{
 			Cloud: sidecar.CloudGcp, Region: userEnc5GcpRegion, Shape: "cpu-2", Label: sidecar.ComputeLabelAp, Holder: "Google Cloud",
 			Disclosure:  "Your devices check its chip's report and its firmware. " + checksReport,
-			HourNanoUsd: 2*vcpuNanoUsd + 10*sidecartest.FakeGcpDiskNanoUsd,
+			HourNanoUsd: 2*vcpuNanoUsd + machineNanoUsd,
 		})
 		own.requireRow(ctx, "cpu-4", sidecar.CloudEnclaveOffer{
 			Cloud: sidecar.CloudGcp, Region: userEnc5GcpRegion, Shape: "cpu-4", Label: sidecar.ComputeLabelA1, Holder: "Google Cloud",
-			Disclosure: checksAll, HourNanoUsd: 4*vcpuNanoUsd + 10*sidecartest.FakeGcpDiskNanoUsd,
+			Disclosure: checksAll, HourNanoUsd: 4*vcpuNanoUsd + machineNanoUsd,
 		})
 		if calls := len(clouds.gcp.Calls()); calls != asked {
 			world.t.Fatalf("pricing her own cloud asked Google %d times", calls-asked)
