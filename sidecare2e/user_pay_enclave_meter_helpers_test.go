@@ -20,13 +20,19 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
+// A pass of the server's billing job. It asks the broker whether credit is sold and waits for the answer as the API does
+// (computeSellerClock): on the case's own clock, which stands, that wait would never end.
+func (self *computeLedgerWorld) billingPass(ctx context.Context, cursor *operator.Id) (*computeledger.ComputeAutoRenewRunResult, error) {
+	return computeledger.ComputeAutoRenewRun(operator.GlobalEnv(), ctx, self.settings, cursor)
+}
+
 // The isolated worker must visit just this account once across all pages.
 func runPayMockTopupWorker(ctx context.Context, world *computeLedgerStripeFixture, outcome string) {
 	world.t.Helper()
 	count := 0
 	var cursor *operator.Id
 	for {
-		result, err := computeledger.ComputeAutoRenewRun(world.env, ctx, world.settings, cursor)
+		result, err := world.billingPass(ctx, cursor)
 		if err != nil || result == nil || result.NetworkCount != result.Results[outcome] {
 			world.t.Fatalf("meter worker outcome %q: %+v, %v", outcome, result, err)
 		}
