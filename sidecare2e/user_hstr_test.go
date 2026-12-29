@@ -1012,8 +1012,8 @@ func TestE2eUserHstr4(t *testing.T) {
 	args := &userHstrArgs{name: "dana-efforts", closing: closing, tee: seller,
 		plan: []computetest.FakePlanModel{
 			{Id: userHstrLunaId, Visible: true, ContextWindow: userHstrPlanWindow, Efforts: []string{"low", "medium", "high"}},
-			{Id: userHstrPlainId, Visible: true, ContextWindow: userHstrPlanWindow},
 		},
+		grokPlan: []computetest.FakePlanModel{{Id: userHstrPlainId, Visible: true, ContextWindow: userHstrPlanWindow}},
 		planModels: []*sidecar.PlanModelStrength{{ModelId: userHstrLunaId, HarnessStrength: sidecar.HarnessStrengthStrong, Measured: true, MeasuredOn: userHstrDay,
 			HarnessSettings: &sidecar.HarnessModelSettings{MeasuredOn: userHstrDay, Effort: sidecar.InferEffortHigh}}}}
 	runUserHstr(t, args, func(ctx context.Context, t testing.TB, dana *userHstrDana) {
@@ -1036,7 +1036,7 @@ func TestE2eUserHstr4(t *testing.T) {
 			{name: "dana-default", asked: userTeeProvider + "-" + userHstrQwenId, model: userHstrTeeName(userHstrQwenId, "medium"), effort: "medium"},
 			// A model whose only effort is off sends none.
 			{name: "dana-off", asked: strings.TrimSuffix(teeWorldModel, "-off"), model: teeWorldModel, effort: "none"},
-			{name: "dana-plain", asked: sidecar.PlanIdChatGpt + "-" + userHstrPlainId, model: userHstrPlanName(userHstrPlainId, sidecar.InferEffortOff), silent: true},
+			{name: "dana-plain", asked: sidecar.PlanIdGrok + "-" + userHstrPlainId, model: sidecar.PlanIdGrok + "-" + userHstrPlainId + "-" + string(sidecar.InferEffortOff), silent: true},
 		} {
 			run := dana.start(t, map[string]any{"name": row.name, "model": row.asked}, row.model, sidecar.HarnessStrengthStrong)
 			closing.Plant(closing.currentCapture(), "the prompt of "+row.name, run.prompt(1))

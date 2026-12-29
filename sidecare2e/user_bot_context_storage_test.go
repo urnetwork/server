@@ -66,7 +66,9 @@ func userBot4SharePrompt(random *rand.Rand, index int, byteCount int) string {
 func userBot4ShareRun(ctx context.Context, t testing.TB, harness *sidecar.Harness, view *sdk.SidecarHarness, model *computetest.ScriptedModel,
 	random *rand.Rand, index int, promptCount int, promptByteCount int) sidecar.Id {
 	t.Helper()
-	agentId, err := view.NewAgent(userBot4Json(t, map[string]string{"name": fmt.Sprintf("dana-log-%d", index), "model": bot4PhoneModel}))
+	// one tool: the list of all that a phone has is longer than a node (16 KiB), so past the share its text would be kept
+	// by its hash and size too, and no call of a run rebuilt exactly (DESIGN-COMPUTE §24.5, §24.10)
+	agentId, err := view.NewAgent(userBot4Json(t, map[string]any{"name": fmt.Sprintf("dana-log-%d", index), "model": bot4PhoneModel, "tools": []string{"read"}}))
 	if err != nil {
 		t.Fatal(err)
 	}

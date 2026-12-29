@@ -360,7 +360,7 @@ func makeHome4Repo(ctx context.Context, t testing.TB, world *userVariantWorld, r
 // on each time. She signs the phone's name into the NAS's settings, and everything she moved opens on her laptop too,
 // the kept-both repo under the phone's name. The bar stays for what she left, in quieter words.
 //
-// On a compute plan the NAS's own store goes up, driven from the phone and the laptop (moveHome4IntoPlan).
+// On a compute plan the NAS's own store goes up, started at the NAS and shown on the phone and the laptop (moveHome4IntoPlan).
 func TestE2eUserHome4(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-4", userVariantStore, userVariantHosted)
 	closing := newCaseClose(t, "HOME-4", nil)
@@ -783,11 +783,11 @@ func TestE2eUserHome4RoomRunsOut(t *testing.T) {
 }
 
 // HOME-4 into the plan's storage. Sam's NAS holds her network's store, with a git repo of her laptop's and her phone's
-// photos. She starts a compute plan, and each of her devices shows the one move that waits, with the same count. She
-// starts it on her phone, lets the NAS move what the phone and the laptop made, and her app is then killed; the NAS goes
-// on by itself. It restarts under the move, and she goes on from the laptop; it loses its network, and she goes on at the
-// NAS. With chaos evs then leaves one repo's cut-over unconfirmed, which the NAS repeats. The laptop pushes meanwhile, and
-// what it pushed is in the hosted store with the rest. No device's bar is left.
+// photos. On her compute plan nothing moves by itself and no device shows a move. She starts it at the NAS's terminal and
+// closes her phone's app, and the NAS goes off once the hosted service has its log: the laptop's app and the phone's, open
+// again, each show the NAS's move, which neither of them may start. The NAS goes on by itself as it is back, and again after
+// it lost its network. With chaos evs then leaves one repo's cut-over unconfirmed, which the NAS repeats. The laptop pushes
+// meanwhile, and what it pushed is in the hosted store with the rest. No device's bar is left.
 func moveHome4IntoPlan(t *testing.T, run *userVariantRun, closing *caseClose) {
 	git, err := exec.LookPath("git")
 	if err != nil {
@@ -796,8 +796,10 @@ func moveHome4IntoPlan(t *testing.T, run *userVariantRun, closing *caseClose) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(userVariantStore)
-		settings.Configure = append(settings.Configure, closing.join)
+		settings.TerminalTimeout = featMoveWholeTimeout
+		settings.Configure = append(settings.Configure, closing.join, opensFeatMoveUp, configureFeatPlans)
 		world := newUserVariantBase(t, settings)
+		attachFeatPlans(t, world)
 		ctx, cancel := world.World.StepContext(t.Context(), 12*time.Minute)
 		defer cancel()
 		world.SignUp(ctx, t)
@@ -827,14 +829,13 @@ func moveHome4IntoPlan(t *testing.T, run *userVariantRun, closing *caseClose) {
 		if err := sidecart3.GrantComputePlan(ctx, server.Id(world.NetworkId()), settings.PlanDuration); err != nil {
 			t.Fatal(err)
 		}
-		// a device hears of a new plan as it starts
+		// a device hears of a new plan as it starts, and the NAS goes on holding the store
 		for _, native := range []*userVariantNative{nas, laptop} {
 			native.Stop()
 			native.Start(ctx, t)
-			native.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+			native.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 		}
 
-		// the same line on each device
 		apps := map[string]*sdk.Sidecar{"phone": world.Phone.app, "laptop": openHomeDesktop(ctx, t, laptop), "nas": openHomeDesktop(ctx, t, nas)}
 		bars := func() map[string]*home3BarLine {
 			lines := map[string]*home3BarLine{}
@@ -849,120 +850,101 @@ func moveHome4IntoPlan(t *testing.T, run *userVariantRun, closing *caseClose) {
 			}
 			return lines
 		}
-		var lines map[string]*home3BarLine
-		defer func() {
-			if t.Failed() && lines != nil {
-				listed, err := sidecar.NewStorageMigrationJobs(ctx, nil).List(ctx, world.Phone.app.Core())
-				current, inUse := world.Phone.app.Core().StorageStoreRefs()
-				t.Logf("the bars read %+v on the NAS, %+v on the phone, %+v on the laptop; the phone lists %+v, %v, its store %+v, in use %+v",
-					lines["nas"], lines["phone"], lines["laptop"], listed, err, current, inUse)
+
+		// the plan alone moves nothing, and no device shows a move that nobody started
+		for device, bar := range bars() {
+			if bar.Kind != "none" {
+				t.Errorf("before she moves the store the %s's bar reads %+v", device, bar)
 			}
-		}()
-		// the phone's app was open as the NAS started again, and dials it again within the wait
-		awaitPassiveVaultWithinT3(t, ctx, home3Redial, "one line on every device", func(ctx context.Context) (bool, error) {
-			lines = bars()
-			return lines["nas"].Kind == "waiting" && 0 < lines["nas"].RepoCount && *lines["nas"] == *lines["phone"] && *lines["nas"] == *lines["laptop"], nil
-		})
-		awaitPassiveVaultT3(t, ctx, "ur storage status on the NAS to say that its store waits to move", func(ctx context.Context) (bool, error) {
-			words, err := nas.run(ctx, "storage", "status")
-			return strings.Contains(words, "migrations: 1, the newest pending"), err
-		})
-		walk := newHome4Walk(ctx, t, "phone", func() *sdk.Sidecar { return world.Phone.app })
-		if offered := walk.last; offered.Reason != string(sidecar.SidecarMigrationUpgrade) || !offered.HeldElsewhere || !offered.Driver || offered.MovedByteCount != 0 ||
-			walk.repo(t, photos.repoId).ByteCount <= 0 {
-			walk.log(t)
-			t.Errorf("the phone offers %+v", offered)
+			if migrations := home4Migrations(ctx, t, apps[device]); migrations.Len() != 0 {
+				t.Errorf("before she moves the store the %s lists %d moves, the first %+v", device, migrations.Len(), migrations.Get(0))
+			}
+		}
+		awaitFeatWords(ctx, t, nas, "Your storage can move to URnetwork.", "storage", "migrate")
+		if state, words := userHome5NasStatus(ctx, t, nas); state.Migration != "" {
+			t.Fatalf("the NAS has a move that nobody started:\n%s", words)
 		}
 		if tip := world.HostedTip(ctx, t); tip != 0 {
 			t.Fatalf("api holds a log to %d that nobody moved", tip)
 		}
 
-		// the wizard says that the NAS joins the admins of her vault, which her phone made
-		if joins := home4HolderJoins(walk.last); len(joins) != 1 || joins[0].Kind != protocol.RepoKind_REPO_KIND_VAULT.String() {
-			walk.log(t)
-			t.Errorf("the wizard says that the NAS joins the admins of %d repos", len(joins))
-		}
-
-		// she starts it on the phone, whose app is killed: the NAS goes on, and the laptop pushes to it meanwhile
-		walk.start(ctx, t, "start the NAS's move on the phone")
-		// the wizard shows what moves, and she starts it again with that read
-		review := walk.settles(ctx, t, "the review of what moves", sidecar.SidecarMigrationPaused)
-		if !review.NeedsReview || review.Reviewed || review.MovedByteCount != 0 ||
-			walk.repo(t, photos.repoId).ByteCount < 12*home4FileByteCount {
-			walk.log(t)
-			t.Fatalf("the wizard's review reads %+v", review)
-		}
-		walk.requireNoQuestion(t, review)
-		walk.start(ctx, t, "start the reviewed move")
+		// she starts it at the NAS and closes the phone's app, and the NAS goes off once the hosted service has its log
+		moving := nas.Terminal(ctx, t, "storage", "migrate")
+		moving.Await("[y/N] ")
 		closeTime := time.Now()
 		if err := world.Phone.app.CloseAndWait(ctx); err != nil {
 			t.Fatalf("close the app: %v", err)
 		}
-		atNas := newHome4Walk(ctx, t, "nas", func() *sdk.Sidecar { return apps["nas"] })
-		awaitPassiveVaultWithinT3(t, ctx, home4MoveTimeout, "the hosted service to take the NAS's log", func(ctx context.Context) (bool, error) {
-			if 0 < world.HostedTip(ctx, t) {
-				return true, nil
-			}
-			if stands := atNas.read(ctx, t); !stands.Running && stands.State != string(sidecar.SidecarMigrationRunning) {
-				atNas.log(t)
-				t.Fatalf("the NAS's move stopped before its log left:\n%s", nas.recentLog())
-			}
-			return false, nil
-		})
-		write("Go on while the store moves")
-
-		// the NAS restarts under it, and she goes on from the laptop
-		notOver := func(when string) {
-			t.Helper()
-			if state, words := userHome5NasStatus(ctx, t, nas); state.Migration == string(sidecar.SidecarMigrationDone) || state.MigrationBytes == 0 {
-				t.Fatalf("%s the move was over already:\n%s", when, words)
-			}
-		}
+		moving.Answer("yes")
 		if err := apps["nas"].CloseAndWait(ctx); err != nil {
 			t.Fatalf("close the NAS's app: %v", err)
 		}
-		nas.Stop()
-		nas.Start(ctx, t)
-		apps["nas"] = openHomeDesktop(ctx, t, nas)
-		notOver("once the NAS had restarted")
-		goesOn := func(walk *home4Walk) {
-			t.Helper()
-			walk.await(ctx, t, "the "+walk.device+" to reach the NAS's move", func(migration *sdk.SidecarMigration) bool { return !migration.Running })
-			walk.resume(ctx, t, "go on from the "+walk.device)
-		}
-		// the laptop's app was open as the NAS started again, and dials it again within the wait
-		awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the laptop to reach the store's holder", func(ctx context.Context) (bool, error) {
-			return home4Migrations(ctx, t, apps["laptop"]).Len() == 1, nil
-		})
-		goesOn(newHome4Walk(ctx, t, "laptop", func() *sdk.Sidecar { return apps["laptop"] }))
-		write("Go on from the laptop")
+		cutOff := cutsOffFeatMoveUp(ctx, t, world, moving)
 
-		// the NAS loses its network, and she goes on at the NAS
-		world.Ingress.SetOffline(userVariantNas, true)
-		awaitHome4NasMove(ctx, t, nas, home3Redial, "the NAS's move to stop without a network", func(state *sidecar.DaemonStorageState) bool {
-			return state.Migration == string(sidecar.SidecarMigrationPaused)
-		})
-		notOver("without a network")
-		world.Ingress.SetOffline(userVariantNas, false)
-		// with chaos evs refuses the next repo's cut-over once, or makes it and its answer is lost: the NAS asks again by
-		// itself, and the move does not stop
-		disturbed := run.DisturbDevice(t, world, 0, 1, userVariantFault{
-			Device: userVariantNas, Service: "evs", Method: http.MethodPost, PathPrefix: "/evs/v1/repos/", PathSuffix: "/activate"})
-		goesOn(newHome4Walk(ctx, t, "nas", func() *sdk.Sidecar { return apps["nas"] }))
-		awaitHome4NasMove(ctx, t, nas, home4MoveTimeout, "the NAS's store to be moved", func(state *sidecar.DaemonStorageState) bool {
-			return state.Migration == string(sidecar.SidecarMigrationDone)
-		})
-		disturbed()
-
-		// the phone's app, open again, finds the hosted store. Before its log is there a phone that starts has none to stand
-		// on: it keeps the tail of a log alone and reads the rest again from its store
+		// the phone's app, open again, finds the network's log at the hosted service. Before it is there a phone that starts
+		// has none to stand on: it keeps the tail of a log alone and reads the rest again from its store
 		world.Phone.app = openUserSdkApp(t, world.Phone)
 		s12SdkResult(ctx, t, "unlock the app", func(callback sdk.SidecarResultCallback) { world.Phone.app.Unlock("", callback) })
 		awaitUserSdkState(ctx, t, world.Phone.app, sidecar.SidecarStateOnline, "")
 		apps["phone"] = world.Phone.app
+
+		// both of her other devices show the one move, by the NAS's name, and leave it to the NAS
+		shown := map[string]*sdk.SidecarMigration{}
+		for _, device := range []string{"laptop", "phone"} {
+			awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the NAS's move on the "+device, func(ctx context.Context) (bool, error) {
+				migrations := home4Migrations(ctx, t, apps[device])
+				if migrations.Len() != 1 {
+					return false, nil
+				}
+				shown[device] = migrations.Get(0)
+				return true, nil
+			})
+			if move := shown[device]; move.DriverName != "nas" || move.Driver || move.State != string(sidecar.SidecarMigrationRunning) ||
+				move.Source != sdk.SidecarStorageStoreNetwork || move.Destination != sdk.SidecarStorageStoreHosted {
+				t.Errorf("the %s shows the NAS's move as %+v", device, move)
+			}
+		}
+		if laptops, phones := shown["laptop"].MigrationId.String(), shown["phone"].MigrationId.String(); laptops != phones {
+			t.Errorf("the laptop shows move %s and the phone %s", laptops, phones)
+		}
+
+		// back on, the NAS goes on by itself, and the laptop pushes meanwhile
+		notOver := func(when string) {
+			t.Helper()
+			if state, words := userHome5NasStatus(ctx, t, nas); state.Migration == string(sidecar.SidecarMigrationDone) || state.Migration == "" {
+				t.Fatalf("%s the move was over already:\n%s\nthe terminal ended with %s", when, words, cutOff)
+			}
+		}
+		// evs answers no cut-over until the NAS has lost its network, so that the move is under way then
+		held := world.Ingress.AddFault(userVariantFault{Device: userVariantNas, Service: "evs", Method: http.MethodPost,
+			PathPrefix: "/evs/v1/repos/", PathSuffix: "/activate", Status: http.StatusServiceUnavailable})
+		nas.Start(ctx, t)
+		apps["nas"] = openHomeDesktop(ctx, t, nas)
+		notOver("once the NAS had restarted")
+		awaitPassiveVaultWithinT3(t, ctx, home4MoveTimeout, "the NAS to go on with its move by itself", func(ctx context.Context) (bool, error) {
+			return 0 < held.Acted(), nil
+		})
+
+		// it loses its network, and goes on by itself with it back, while the laptop pushes
+		world.Ingress.SetOffline(userVariantNas, true)
+		held.Stop()
+		notOver("without a network")
+		// with chaos evs refuses the next repo's cut-over once, or makes it and its answer is lost: the NAS asks again by
+		// itself, and the move does not stop
+		disturbed := run.DisturbDevice(t, world, 0, 1, userVariantFault{
+			Device: userVariantNas, Service: "evs", Method: http.MethodPost, PathPrefix: "/evs/v1/repos/", PathSuffix: "/activate"})
+		world.Ingress.SetOffline(userVariantNas, false)
+		write("Go on while the store moves")
+		awaitHome4NasMove(ctx, t, nas, home4MoveTimeout, "the NAS's store to be moved", func(state *sidecar.DaemonStorageState) bool {
+			return state.Migration == string(sidecar.SidecarMigrationDone)
+		})
+		disturbed()
+		nas.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+		laptop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+		write("Go on from the laptop")
+
 		// The NAS opens a session with the phone as its daemon starts again, and an app that is back within the handshake's
-		// minute answers it. The app is closed for longer where the NAS lost its network in the middle of a repo's copy: it
-		// sends the same request again 40 times, a second apart (EvsSettings.PushRetryCount), before the move pauses.
+		// minute answers it.
 		if time.Minute <= time.Since(closeTime) {
 			if err := closing.Surprises().Expect("the phone's app was closed for the whole minute that the NAS, started again meanwhile, may have waited for it",
 				sidecartest.CaseSurpriseError, `\[tls\]`+nas.Binding.ClientId.String()+` client c=false `+
@@ -1003,7 +985,9 @@ func moveHome4IntoPlan(t *testing.T, run *userVariantRun, closing *caseClose) {
 		}
 		// the hosted store goes on with the NAS's log, and the NAS makes the phone's photos the network's
 		expected := photos.caseNetwork(append(photos.caseFiles("phone", photosFiles), notes), "indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas",
-			"repo_create by laptop", "repo_create by phone", "repo_grant by phone", "repo_admin by nas")
+			"repo_create by laptop", "repo_create by phone", "repo_grant by phone", "repo_admin by nas",
+			// the log says that the storage comes from the NAS, and once all of it has arrived that nothing does any more
+			"indexer_set by nas", "indexer_set by nas")
 		expected.community, expected.reached = false, true
 		closing.expect(expected)
 		closing.finish(ctx, t)

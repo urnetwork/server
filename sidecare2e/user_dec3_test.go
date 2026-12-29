@@ -65,11 +65,11 @@ func (self *userDecTeam) keyNames() map[string]string {
 
 // What a Team action answers.
 type userDecTeamAnswer struct {
-	Ok          bool   `json:"ok"`
-	Code        string `json:"code"`
-	Message     string `json:"message"`
+	Ok      bool   `json:"ok"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	// An invitation's link: its bearer, with the half after the # that no server sees.
 	Invite      string `json:"invite"`
-	Link        string `json:"link"`
 	AuthKeyId   string `json:"auth_key_id"`
 	AuthKey     string `json:"auth_key"`
 	NameUnsaved string `json:"name_unsaved"`
@@ -415,7 +415,7 @@ func runUserDec3(ctx context.Context, world *computeLedgerStripeFixture, storeCl
 	if err != nil {
 		t.Fatal(err)
 	}
-	letInUserByInvite(ctx, t, newCasePerson(closing, "ben", nil), "Ben's phone", benPhone.app, invited.Link, cleo, devices[0].Sidecar())
+	letInUserByInvite(ctx, t, newCasePerson(closing, "ben", nil), "Ben's phone", benPhone.app, invited.Invite, cleo, devices[0].Sidecar())
 	if err := team.FollowMemberDevice(ctx, cleo, devices[0]); err != nil {
 		t.Fatal(err)
 	}

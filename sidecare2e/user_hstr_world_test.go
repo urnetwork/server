@@ -27,8 +27,8 @@ const (
 	userHstrAstraId = "gpt-6.2-astra"
 	userHstrSolId   = "gpt-6.2-sol"
 	userHstrLunaId  = "gpt-6-luna"
-	// a model of the plan's with no reasoning, which its list gives no effort
-	userHstrPlainId = "gpt-6-plain"
+	// a model of the plan's with no reasoning, which xAI's list gives no effort
+	userHstrPlainId = "grok-4.5-plain"
 	userHstrQwenId  = "qwen3.8-27b-tee"
 
 	userHstrDay  = "2026-12-14"
@@ -69,6 +69,9 @@ type userHstrArgs struct {
 	plan []computetest.FakePlanModel
 	// What the first signed policy says of them, a row for each it marks or measured.
 	planModels []*sidecar.PlanModelStrength
+	// The models xAI's API lists to Dana's login beside OpenAI's, each with its own efforts: OpenAI's list says none, and
+	// the policy's defaults hold for all its models (30.7). None leaves her signed in to ChatGPT alone.
+	grokPlan []computetest.FakePlanModel
 	// See userBot7Args.
 	outputNanoUsd  uint64
 	fundingNanoUsd int64
@@ -116,15 +119,17 @@ func (self *userHstrDana) joinPlan(ctx context.Context, t testing.TB, args *user
 		if kind == computetest.FakePlanChatGpt {
 			return args.plan
 		}
-		return []computetest.FakePlanModel{}
+		return append([]computetest.FakePlanModel{}, args.grokPlan...)
 	})
 	self.revise(ctx, t, func(policy *sidecar.ComputePolicy) {
 		companies.addPlans(t, world, policy, func(id string) []sidecar.PlanModelFamily {
 			families := []sidecar.PlanModelFamily{}
-			if id == sidecar.PlanIdChatGpt {
-				for _, model := range args.plan {
-					families = append(families, sidecar.PlanModelFamily{ModelId: model.Id, Family: "gpt"})
-				}
+			models, family := args.plan, "gpt"
+			if id == sidecar.PlanIdGrok {
+				models, family = args.grokPlan, "grok"
+			}
+			for _, model := range models {
+				families = append(families, sidecar.PlanModelFamily{ModelId: model.Id, Family: family})
 			}
 			return families
 		})
@@ -139,13 +144,20 @@ func (self *userHstrDana) joinPlan(ctx context.Context, t testing.TB, args *user
 	if err := seat.connectChatGpt(t, ctx); err != nil {
 		t.Fatalf("sign Dana in to ChatGPT: %v", err)
 	}
-	awaitPassiveVaultT3(t, ctx, "Dana's plan to list its models", func(context.Context) (bool, error) {
+	if len(args.grokPlan) != 0 {
+		if err := seat.connectGrok(t, ctx); err != nil {
+			t.Fatalf("sign Dana in to Grok: %v", err)
+		}
+	}
+	awaitPassiveVaultT3(t, ctx, "Dana's plans to list their models", func(context.Context) (bool, error) {
 		listed := self.catalog(t)
-		for _, model := range args.plan {
-			if !slices.ContainsFunc(listed.Entries, func(entry *sidecar.InferModelsEntry) bool {
-				return entry.Kind == sidecar.InferCatalogKindPlan && entry.Alias == sidecar.PlanIdChatGpt+"-"+model.Id
-			}) {
-				return false, fmt.Errorf("the app lists no %s, and says %q", model.Id, listed.RemoteUnavailable)
+		for id, models := range map[string][]computetest.FakePlanModel{sidecar.PlanIdChatGpt: args.plan, sidecar.PlanIdGrok: args.grokPlan} {
+			for _, model := range models {
+				if !slices.ContainsFunc(listed.Entries, func(entry *sidecar.InferModelsEntry) bool {
+					return entry.Kind == sidecar.InferCatalogKindPlan && entry.Alias == id+"-"+model.Id
+				}) {
+					return false, fmt.Errorf("the app lists no %s, and says %q", model.Id, listed.RemoteUnavailable)
+				}
 			}
 		}
 		return true, nil
@@ -322,17 +334,25 @@ func (self *userHstrRequest) lead(text string) {
 	self.head.Messages = []*sidecar.InferMessage{{Role: sidecar.InferRoleSystem, Parts: []*sidecar.InferPart{{Kind: sidecar.InferPartText, Text: text}}}}
 }
 
+// The company's API that answers for the plan.
+func (self *userHstrDana) planApi(id string) *computetest.FakePlanApi {
+	if id == sidecar.PlanIdGrok {
+		return self.plans.companies.grok
+	}
+	return self.plans.companies.chat
+}
+
 // Every request the plan's company took, oldest first.
-func (self *userHstrDana) planRequests(t testing.TB) []*userHstrRequest {
+func (self *userHstrDana) planRequests(t testing.TB, id string) []*userHstrRequest {
 	t.Helper()
 	if self.plans == nil {
 		return nil
 	}
 	requests := []*userHstrRequest{}
-	for _, call := range userPlanCalls(t, self.plans.companies.chat) {
+	for _, call := range userPlanCalls(t, self.planApi(id)) {
 		request, err := readUserHstrPlanRequest(call.Body)
 		if err != nil {
-			t.Fatalf("a request OpenAI's API took: %v", err)
+			t.Fatalf("a request the API of %s took: %v", id, err)
 		}
 		requests = append(requests, request)
 	}
@@ -353,10 +373,10 @@ func (self *userHstrDana) teeRequests(t testing.TB) []*userHstrRequest {
 	return requests
 }
 
-// The requests of both sellers so far.
+// The requests of every seller so far.
 func (self *userHstrDana) requests(t testing.TB) []*userHstrRequest {
 	t.Helper()
-	return slices.Concat(self.planRequests(t), self.teeRequests(t))
+	return slices.Concat(self.planRequests(t, sidecar.PlanIdChatGpt), self.planRequests(t, sidecar.PlanIdGrok), self.teeRequests(t))
 }
 
 // One of Dana's agents.
@@ -383,24 +403,29 @@ func (self *userHstrDana) start(t testing.TB, spec map[string]any, model string,
 	spec["hedge"] = sidecar.HarnessHedgeOff
 	agent, folder := self.open(t, spec)
 	run := &userHstrRun{agent: agent, name: name, model: model, strength: strength, folder: folder}
-	if !run.plan() {
+	if run.plan() == "" {
 		run.script = self.script(t, model, name)
 		run.script.strong = strength == sidecar.HarnessStrengthStrong
 	}
 	return run
 }
 
-// Whether the agent's model is the plan's.
-func (self *userHstrRun) plan() bool {
-	return strings.HasPrefix(self.model, sidecar.PlanIdChatGpt+"-")
+// The plan the agent's model is of, empty for another seller's.
+func (self *userHstrRun) plan() string {
+	for _, id := range []string{sidecar.PlanIdChatGpt, sidecar.PlanIdGrok} {
+		if strings.HasPrefix(self.model, id+"-") {
+			return id
+		}
+	}
+	return ""
 }
 
 // Every request the run's kind of model was sent, oldest first.
 func (self *userHstrDana) sent(t testing.TB, run *userHstrRun) []*userHstrRequest {
 	t.Helper()
 	switch {
-	case run.plan():
-		return self.planRequests(t)
+	case run.plan() != "":
+		return self.planRequests(t, run.plan())
 	case !strings.HasPrefix(run.model, "local-"):
 		return self.teeRequests(t)
 	}
@@ -464,14 +489,14 @@ func (self *userHstrDana) count(ctx context.Context, t testing.TB, run *userHstr
 	}
 	calls := append(slices.Clone(beside), userBot7Call(t, read, "read", map[string]any{"path": userHstrJarsFile}))
 	before := len(self.sent(t, run))
-	if run.plan() {
+	if run.plan() != "" {
 		planned := []computetest.FakePlanToolCall{}
 		for _, call := range calls {
 			planned = append(planned, computetest.FakePlanToolCall{Id: call.Id, Name: call.Name, Arguments: call.Arguments})
 		}
 		usage := computetest.FakeInferenceUsage{InputTokens: userBot7InputTokens, CachedInputTokens: userBot7CachedTokens, OutputTokens: userBot7OutputTokens}
 		modelId := self.planModelId(t, run.model)
-		if err := self.plans.companies.chat.Script(
+		if err := self.planApi(run.plan()).Script(
 			computetest.FakePlanTurn{Model: modelId, ToolCalls: planned, Usage: usage},
 			computetest.FakePlanTurn{Model: modelId, TextDeltas: []string{userHstrAnswer}, Usage: usage},
 		); err != nil {
@@ -486,7 +511,7 @@ func (self *userHstrDana) count(ctx context.Context, t testing.TB, run *userHstr
 	shown := self.prompt(ctx, t, run.agent, prompt, sidecar.HarnessStopEnded)
 	if run.script != nil {
 		run.script.requireDone()
-	} else if left := self.plans.companies.chat.Remaining(); left != 0 {
+	} else if left := self.planApi(run.plan()).Remaining(); left != 0 {
 		t.Fatalf("%s left %d of its model's answers unasked", run.name, left)
 	}
 	run.take(shown)
@@ -508,11 +533,11 @@ func (self *userHstrDana) graded(ctx context.Context, t testing.TB, run *userHst
 	t.Helper()
 	read := userBot7Call(t, run.name+"-read-named", "read", map[string]any{"path": userHstrJarsFile})
 	usage := computetest.FakeInferenceUsage{InputTokens: userBot7InputTokens, CachedInputTokens: userBot7CachedTokens, OutputTokens: userBot7OutputTokens}
-	modelId, before := self.planModelId(t, run.model), len(self.planRequests(t))
+	modelId, before := self.planModelId(t, run.model), len(self.planRequests(t, run.plan()))
 	if err := os.WriteFile(filepath.Join(run.folder, userHstrJarsFile), []byte("blue\ngreen\namber\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := self.plans.companies.chat.Script(
+	if err := self.planApi(run.plan()).Script(
 		computetest.FakePlanTurn{Model: modelId, ToolCalls: []computetest.FakePlanToolCall{{Id: read.Id, Name: read.Name, Arguments: read.Arguments}}, Usage: usage},
 		computetest.FakePlanTurn{Model: modelId, TextDeltas: []string{userHstrAnswer}, Usage: usage},
 		computetest.FakePlanTurn{Model: modelId, TextDeltas: []string{"[]"}, Usage: usage},
@@ -522,8 +547,8 @@ func (self *userHstrDana) graded(ctx context.Context, t testing.TB, run *userHst
 	prompt := fmt.Sprintf("Count the jars in %s for %s.", userHstrJarsFile, run.name)
 	self.sends(prompt)
 	self.prompt(ctx, t, run.agent, prompt, sidecar.HarnessStopEnded)
-	requests := self.planRequests(t)[before:]
-	if left := self.plans.companies.chat.Remaining(); left != 0 || len(requests) != 3 || !strings.Contains(requests[2].body, userHstrGrade) {
+	requests := self.planRequests(t, run.plan())[before:]
+	if left := self.planApi(run.plan()).Remaining(); left != 0 || len(requests) != 3 || !strings.Contains(requests[2].body, userHstrGrade) {
 		t.Fatalf("%s's answer from a named file made %d requests and left %d, want a grade as the third", run.name, len(requests), left)
 	}
 	return requests
