@@ -402,7 +402,7 @@ func TestE2eUserRec3HostedInterruptions(t *testing.T) {
 		var applied *userRestoreReply
 		awaitPassiveVaultT3(t, ctx, "the restore's own answer after the cut", func(ctx context.Context) (bool, error) {
 			reply, err := run.call(ctx, apply)
-			if err != nil && strings.Contains(err.Error(), sidecar.ErrModelRefused.Error()) {
+			if err != nil && strings.Contains(err.Error(), "model_refused: ") {
 				return false, nil
 			}
 			applied = reply
