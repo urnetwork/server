@@ -1076,8 +1076,8 @@ func TestE2eUserGate4(t *testing.T) {
 		}
 		desk.checkLedger(0, 0)
 		desk.checkPrivacy(map[string]string{"a plan's prompt": "With the switch on.", "a plan's answer": userGatePlanAnswer})
-		// the logins of her two plans stand each in a secret repo
-		desk.finish(closing, []string{"repo_create(secret)", "repo_create(secret)"}, "With the switch on.", userGatePlanAnswer)
+		// the logins of her two plans stay in the laptop's own sealed state (owner decision 1594), so no repo is made for them
+		desk.finish(closing, nil, "With the switch on.", userGatePlanAnswer)
 		run.Complete()
 	})
 }
