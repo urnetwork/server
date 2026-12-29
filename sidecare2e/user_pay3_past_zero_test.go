@@ -47,9 +47,6 @@ func TestE2eUserPay3PastZero(t *testing.T) {
 	clock := newParClock()
 	settings.ConfigureComputer = userPay3ScheduleClock(clock)
 	runUserToolSearchWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld, search *userToolSearch) {
-		// What her plan includes with us needs no credit, whatever her account's state is (owner decision 1341), and she stores
-		// far less than that here: with nothing included, all of it is above, as a longer history of hers would be.
-		defer model.Testing_SetNetworkStorageIncluded(0, 0)()
 		desk, computer, networkId := world.desk, world.network.Owner(), world.network.NetworkId
 		addUserTool2Sites(world.public)
 		// The rules that opened her mail replaced her network's first ones, which let each member search.
@@ -59,6 +56,10 @@ func TestE2eUserPay3PastZero(t *testing.T) {
 		}
 		world.awaitApiProjection(ctx, computer)
 		search.open(ctx, world)
+		// What her plan includes with us needs no credit, whatever her account's state is (owner decision 1341), and she stores
+		// far less than that here: with nothing included, all of it is above, as a longer history of hers would be. She has
+		// credit by now: before that, evs may count her store as unpaid and refuse what she accepts, until it reads again.
+		defer model.Testing_SetNetworkStorageIncluded(0, 0)()
 		requireState := func(state sidecar.ComputeAccountState, balance int64) {
 			t.Helper()
 			shown := &sidecar.ComputeBalance{}
