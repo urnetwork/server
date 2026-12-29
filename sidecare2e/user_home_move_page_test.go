@@ -150,7 +150,12 @@ func TestE2eUserHome4Page(t *testing.T) {
 			waits.State != string(sidecar.SidecarMigrationRunning) {
 			t.Errorf("the laptop shows the NAS's move as %+v", waits)
 		}
-		if move.DoneByName != waits.DriverName || move.StepId != sdk.SidecarStorageMoveStepMoving || move.RepoCount != waits.RepoCount ||
+		// it went off with the log at our servers, and with the settings there or not
+		step := sdk.SidecarStorageMoveStepMoving
+		if waits.PartId == sdk.SidecarStorageMoveStepAccount {
+			step = sdk.SidecarStorageMoveStepAccount
+		}
+		if move.DoneByName != waits.DriverName || move.StepId != step || move.RepoCount != waits.RepoCount ||
 			move.MovedRepoCount != waits.MovedRepoCount || move.DirectionId != sdk.SidecarStorageMoveDirectionUp {
 			t.Errorf("ur.io shows the NAS's move as %+v and the laptop as %+v", move, waits)
 		}

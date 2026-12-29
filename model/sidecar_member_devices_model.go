@@ -64,21 +64,25 @@ type SidecarMemberDevicesOf struct {
 	InvitedByOwn bool
 	// The devices of the member whose invite this sidecar asks to join by, beside MemberId's own; nil for none.
 	InviterOf *server.Id
+	// Those that are told of a waiting device, in place of those that may wait themselves: a person may let one in on
+	// a browser too (owner decision 1476), and on a device however long ago it was set up.
+	Told bool
 }
 
 // The newest lasting, untagged devices bound in networkId for the members of names, at most ReadDeviceCount, newest
-// first. None in a binary that does not link MG1.
+// first: those bound within BoundAge and no browser's, or with of.Told browsers' and older ones too. None in a binary
+// that does not link MG1.
 func GetSidecarMemberDevices(ctx context.Context, settings *SidecarMemberDevicesSettings, networkId server.Id, of *SidecarMemberDevicesOf, now time.Time) (devices []*SidecarMemberDevice, returnErr error) {
 	if !server.SidecarMg0Linked() || !server.SidecarMg1Linked() {
 		return nil, nil
 	}
-	args := []any{networkId, SidecarIdentityStatusActive, now.Add(-settings.BoundAge), of.EveryMember, of.MemberId, settings.ReadDeviceCount}
+	args := []any{networkId, SidecarIdentityStatusActive, now.Add(-settings.BoundAge), of.EveryMember, of.MemberId, settings.ReadDeviceCount, of.Told}
 	admins := "false"
 	if of.Admins && server.SidecarMg6Linked() {
 		admins = `EXISTS (
 			SELECT 1 FROM network_member
 			WHERE network_member.member_id = holder.member_id AND network_member.network_id = $1 AND
-				NOT network_member.pending AND network_member.role IN ($7, $8)
+				NOT network_member.pending AND network_member.role IN ($8, $9)
 		)`
 		args = append(args, string(NetworkMemberRoleOwner), string(NetworkMemberRoleAdmin))
 	}
@@ -134,11 +138,11 @@ func GetSidecarMemberDevices(ctx context.Context, settings *SidecarMemberDevices
 					WHERE
 						sidecar_identity.network_id = $1 AND
 						sidecar_identity.status = $2 AND
-						sidecar_identity.create_time >= $3 AND
+						($7 OR sidecar_identity.create_time >= $3) AND
 						network_client.active AND
 						NOT holder.tagged AND
 						NOT holder.ephemeral AND
-						(holder.auth_key_id IS NOT NULL OR network_client.source_client_id IS NOT NULL) AND
+						($7 OR holder.auth_key_id IS NOT NULL OR network_client.source_client_id IS NOT NULL) AND
 						COALESCE(holder.member_id, holder.owner_user_id) IS NOT NULL AND
 						($4 OR COALESCE(holder.member_id, holder.owner_user_id) = $5 OR `+admins+` OR `+invited+`)
 					ORDER BY sidecar_identity.create_time DESC, sidecar_identity.sidecar_id
