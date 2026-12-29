@@ -47,11 +47,21 @@ const appleStandIn = (url) => {
 };
 
 const computer = { viewport: { width: 1280, height: 800 } };
-const phone = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 };
+// The site goes by the system a browser names, and never by its window's width (DESIGN-UI.md, D-UI-106).
+const small = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 };
+const phones = {
+  iphone: { ...small, userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1" },
+  android: { ...small, userAgent: "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36" },
+};
+const phone = phones.iphone;
+// an iPad that asks for desktop pages: it says that it is a Mac, and has the touch that no Mac has
+const tablet = { viewport: { width: 1024, height: 1366 }, hasTouch: true, touchPoints: 5,
+  userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15" };
 
 // Opens an address and answers its page, the hosts outside ur.io it asked for, and what its policy refused. The
-// redirects before the page are followed here, since Playwright answers no request that a redirect led to.
-const open = async (device, url) => {
+// redirects before the page are followed here, since Playwright answers no request that a redirect led to. A visit in
+// kept, the context of one before, is a new tab of the same browser.
+const open = async ({ touchPoints, blocked, ...device }, url, kept) => {
   const hops = [];
   for (;;) {
     const { status, headers } = await answer({ method: "GET", url, headers: {} });
@@ -59,9 +69,21 @@ const open = async (device, url) => {
     hops.push({ status, to: headers.location });
     url = new URL(headers.location, url).href;
   }
-  const context = await browser.newContext({ ...device, locale: "en-US", serviceWorkers: "block" });
   const outside = [], refused = [];
   let page;
+  if (kept) {
+    page = await kept.newPage();
+    const response = await page.goto(url, { waitUntil: "load" });
+    return { context: kept, page, status: response.status(), policy: response.headers()["content-security-policy"] ?? "", outside, refused, hops };
+  }
+  const context = await browser.newContext({ ...device, locale: "en-US", serviceWorkers: "block" });
+  if (touchPoints) await context.addInitScript((points) => Object.defineProperty(Navigator.prototype, "maxTouchPoints", { get: () => points }), touchPoints);
+  // the person's setting that refuses a site its storage
+  if (blocked) await context.addInitScript(() => {
+    for (const area of ["localStorage", "sessionStorage"]) {
+      Object.defineProperty(window, area, { get() { throw new DOMException("The operation is insecure.", "SecurityError"); } });
+    }
+  });
   await context.route("**/*", async (route) => {
     const request = route.request();
     if (request.url().split("?")[0] === applePage && request.isNavigationRequest() && request.frame().page() !== page) {
@@ -89,22 +111,37 @@ const part = async (page, name) => {
   await shown.waitFor({ state: "visible", timeout: 60_000 });
   return shown;
 };
+// The web app's first page. A computer is offered its desktop app before it (sidecar's owner decision 1138), whose words are
+// kept as suggested, and goes on with the web app.
+const webApp = async (opened, remember = false) => {
+  const choice = await part(opened.page, "app-desktop-choice");
+  opened.suggested = words(await choice.innerText());
+  if (remember) await choice.getByRole("checkbox", { name: "Remember my choice" }).check();
+  await choice.getByRole("button", { name: "Use the web app" }).click();
+  return part(opened.page, "app-signed-out");
+};
+// Which of its first pages the web app shows.
+const firstPage = async (page, timeout = 60_000) => {
+  const shown = page.locator(["app-desktop-choice", "app-signed-out", "app-phone"].map((name) => `[data-acceptance="${name}"]`).join(", ")).first();
+  await shown.waitFor({ state: "visible", timeout });
+  return shown.getAttribute("data-acceptance");
+};
 const links = (shown) => shown.locator("a[href]").evaluateAll((every) => every.map((each) => ({ href: each.href, text: each.textContent.trim() })));
-const report = ({ page, status, policy, outside, refused, hops }) => ({ status, at: page.url(), policy, outside, refused, hops });
+const report = ({ page, status, policy, outside, refused, hops, suggested }) => ({ status, at: page.url(), policy, outside, refused, hops, suggested });
 
 try {
   const said = { old: {} };
   for (const old of asked.old) {
     for (const [name, device] of Object.entries({ computer, phone })) {
       const opened = await open(device, old);
-      await part(opened.page, name === "phone" ? "app-phone" : "app-signed-out");
+      await (name === "phone" ? part(opened.page, "app-phone") : webApp(opened));
       (said.old[old] ??= {})[name] = report(opened);
       await opened.context.close();
     }
   }
 
   const app = await open(computer, site + "/app");
-  const signedOut = await part(app.page, "app-signed-out");
+  const signedOut = await webApp(app);
   // the install command shows once the page has read that there is a release
   await signedOut.locator('[data-acceptance="app-signed-out-cli"][data-ready]').waitFor({ state: "visible", timeout: 60_000 });
   said.app = {
@@ -138,14 +175,41 @@ try {
   // a step from the web app to another page of the site loads that page under its own headers
   const leaving = await open(computer, site + "/app");
   const reached = leaving.page.waitForResponse((response) => response.request().isNavigationRequest() && new URL(response.url()).pathname === "/install", { timeout: 60_000 });
-  await (await part(leaving.page, "app-signed-out")).locator('a[href="/install"]').click();
+  await (await webApp(leaving)).locator('a[href="/install"]').click();
   said.app.left = (await reached).headers()["content-security-policy"] ?? "";
   await leaving.context.close();
 
-  const handset = await open(phone, site + "/app");
-  const phoneApp = await part(handset.page, "app-phone");
-  said.phone = { text: words(await phoneApp.innerText()), links: await links(phoneApp), signIn: await handset.page.locator('[data-acceptance="app-signed-out"]').count(), ...report(handset) };
-  await handset.context.close();
+  // the suggestion comes again at a new visit, until the person has "Remember my choice" ticked
+  const asks = await open(computer, site + "/app");
+  await webApp(asks);
+  const again = await open(computer, site + "/app", asks.context);
+  said.suggestion = { again: await firstPage(again.page) };
+  await webApp(again, true);
+  said.suggestion.remembered = await firstPage((await open(computer, site + "/app", asks.context)).page);
+  await asks.context.close();
+  // who else gets it, and which addresses never ask
+  for (const [name, [device, path]] of Object.entries({
+    narrow: [{ viewport: small.viewport }, "/app"], tablet: [tablet, "/app"],
+    signIn: [computer, "/app?code=synthetic&state=synthetic"], invitation: [computer, "/app#ur-invite=synthetic"],
+  })) {
+    const opened = await open(device, site + path);
+    said.suggestion[name] = await firstPage(opened.page);
+    await opened.context.close();
+  }
+  const blocked = await open({ ...computer, blocked: true }, site + "/app");
+  await part(blocked.page, "app-desktop-choice");
+  await blocked.page.getByRole("button", { name: "Use the web app" }).click();
+  // "" for a page with none of them, which is the case's to judge and ends no other visit
+  said.suggestion.blocked = await firstPage(blocked.page, 20_000).catch(() => "");
+  await blocked.context.close();
+
+  said.phones = {};
+  for (const [name, device] of Object.entries(phones)) {
+    const handset = await open(device, site + "/app");
+    const shown = await part(handset.page, "app-phone");
+    said.phones[name] = { text: words(await shown.innerText()), links: await links(shown), signIn: await handset.page.locator('[data-acceptance="app-signed-out"]').count(), ...report(handset) };
+    await handset.context.close();
+  }
 
   // the landing page's first screen, in both sizes: what is between its headline and its one button
   said.home = {};

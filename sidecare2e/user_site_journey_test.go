@@ -50,6 +50,8 @@ type siteVisited struct {
 	Refused []string
 	// The redirects before it.
 	Hops []siteHop
+	// What a computer's browser was shown of its desktop app before the web app.
+	Suggested string
 }
 
 // One answer on the way to a page: its status, and where it sent the browser.
@@ -92,7 +94,10 @@ type siteVisit struct {
 		// The policy of the page a step out of the web app loads.
 		Left string
 	}
-	Phone *struct {
+	// The first page of the web app, by who asks for it (requireSiteSuggestion).
+	Suggestion map[string]string
+	// The page for a phone, by the phone.
+	Phones map[string]*struct {
 		siteVisited
 		Text   string
 		Links  []siteLink
@@ -136,7 +141,7 @@ func visitSite(t *testing.T, site string, address string) *siteVisit {
 		t.Fatalf("the visitor: %v\n%s", err, said)
 	}
 	visit := &siteVisit{}
-	if err := json.Unmarshal(output, visit); err != nil || visit.App == nil || visit.Phone == nil || visit.Install == nil {
+	if err := json.Unmarshal(output, visit); err != nil || visit.App == nil || visit.Install == nil {
 		t.Fatalf("the visitor said %v: %.2000s", err, output)
 	}
 	return visit
@@ -174,6 +179,40 @@ func requireSiteOwnScripts(t testing.TB, name string, visited *siteVisited) {
 	}
 }
 
+// Holds a computer's browser to the page before the web app, which suggests the system's desktop app and leaves the web app one
+// press away (owner decision 1138). The visitor's machine is a Linux one.
+func requireSiteDesktopSuggested(t testing.TB, name string, visited *siteVisited) {
+	t.Helper()
+	for _, words := range []string{"URnetwork for Linux", "Remember my choice", "Get the Linux app", "Use the web app"} {
+		if !strings.Contains(visited.Suggested, words) {
+			t.Errorf("%s does not say %q of the desktop app before the web app: %q", name, words, visited.Suggested)
+		}
+	}
+}
+
+// Holds the page that suggests the desktop app to whom it comes and to whom it doesn't (owner decision 1138; D-UI-106, D-UI-114).
+func requireSiteSuggestion(t testing.TB, seen map[string]string) {
+	t.Helper()
+	const suggested, webApp, phone = "app-desktop-choice", "app-signed-out", "app-phone"
+	for _, asked := range []struct {
+		who  string
+		says string
+		want string
+	}{
+		{who: "again", says: "a new visit after an answer that isn't remembered", want: suggested},
+		{who: "remembered", says: "a new visit after an answer that is", want: webApp},
+		{who: "narrow", says: "a computer's narrow window", want: suggested},
+		{who: "tablet", says: "an iPad that asks for desktop pages", want: phone},
+		{who: "signIn", says: "the way back from a sign-in", want: webApp},
+		{who: "invitation", says: "an invitation's link", want: webApp},
+		{who: "blocked", says: "the web app in a browser that refuses the site its storage", want: webApp},
+	} {
+		if seen[asked.who] != asked.want {
+			t.Errorf("%s gets the page %q, want %q", asked.says, seen[asked.who], asked.want)
+		}
+	}
+}
+
 // What a computer's browser and a phone's see before anyone signs in.
 func requireSiteVisit(t testing.TB, visit *siteVisit) {
 	t.Helper()
@@ -184,10 +223,14 @@ func requireSiteVisit(t testing.TB, visit *siteVisit) {
 				slices.ContainsFunc(visited.Hops, func(hop siteHop) bool { return hop.Status != http.StatusMovedPermanently }) {
 				t.Errorf("%s on a %s does not lead to ur.io/app: %+v", address, device, visited)
 			}
+			if visited != nil && device == "computer" {
+				requireSiteDesktopSuggested(t, address, visited)
+			}
 		}
 	}
 
 	app := visit.App
+	requireSiteDesktopSuggested(t, "ur.io/app", &app.siteVisited)
 	for _, words := range []string{"Sign in or create an account to use URnetwork in your browser.", "Install the ur command line"} {
 		if !strings.Contains(app.Text, words) {
 			t.Errorf("the web app does not say %q: %s", words, app.Text)
@@ -203,15 +246,24 @@ func requireSiteVisit(t testing.TB, visit *siteVisit) {
 		t.Errorf("Sign in with Apple's window handed the web app %+v", app.Apple)
 	}
 
-	phone := visit.Phone
-	stores := []string{}
-	for _, link := range phone.Links {
-		if parsed, err := url.Parse(link.Href); err == nil && slices.Contains([]string{"apps.apple.com", "play.google.com"}, parsed.Host) {
-			stores = append(stores, parsed.Host+" "+link.Text)
+	requireSiteSuggestion(t, visit.Suggestion)
+
+	// each phone's own store, by the system the phone names (DESIGN-UI.md, D-UI-106)
+	for name, want := range map[string]string{"iphone": "apps.apple.com", "android": "play.google.com"} {
+		phone := visit.Phones[name]
+		if phone == nil {
+			t.Errorf("the visitor saw no page for the phone %s", name)
+			continue
 		}
-	}
-	if want := []string{"apps.apple.com App Store", "play.google.com Google Play"}; !slices.Equal(stores, want) || phone.SignIn != 0 {
-		t.Errorf("a phone is sent to %q with %d sign-in screens, want %q and none", stores, phone.SignIn, want)
+		stores := []string{}
+		for _, link := range phone.Links {
+			if parsed, err := url.Parse(link.Href); err == nil && slices.Contains([]string{"apps.apple.com", "play.google.com"}, parsed.Host) {
+				stores = append(stores, parsed.Host)
+			}
+		}
+		if !slices.Equal(stores, []string{want}) || phone.SignIn != 0 || !strings.Contains(phone.Text, "Already have it? Open URnetwork") {
+			t.Errorf("an %s is sent to %q with %d sign-in screens, want its own store %q and none: %s", name, stores, phone.SignIn, want, phone.Text)
+		}
 	}
 
 	for _, device := range []string{"computer", "phone"} {
@@ -230,7 +282,11 @@ func requireSiteVisit(t testing.TB, visit *siteVisit) {
 	if app.Left != visit.Install.Policy {
 		t.Errorf("a step from the web app to the install page keeps the headers %q, not that page's %q", app.Left, visit.Install.Policy)
 	}
-	for name, visited := range map[string]*siteVisited{"the web app": &app.siteVisited, "the web app on a phone": &phone.siteVisited, "the install page": &visit.Install.siteVisited} {
+	pages := map[string]*siteVisited{"the web app": &app.siteVisited, "the install page": &visit.Install.siteVisited}
+	for name, phone := range visit.Phones {
+		pages["the web app on an "+name] = &phone.siteVisited
+	}
+	for name, visited := range pages {
 		if slices.Contains(sitePolicySources(visited.Policy, "frame-src"), sitePageKeyOrigin) {
 			requireSiteOwnScripts(t, name, visited)
 		}
