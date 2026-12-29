@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -102,6 +103,12 @@ const day = 24 * time.Hour
 // The scan runs once a day, after the 02:00 onboarding rollup.
 const reengagementScanHour, reengagementScanMinute = 2, 30
 
+// The scan reads every stream's candidates one network at a time, stream after
+// stream, so its time follows their number and one that is cut off leaves the
+// last streams without their day's episodes. A scan that takes longer than
+// this is retried and continues with the networks it has not opened yet.
+const reengagementScanMaxTime = 30 * time.Minute
+
 // NextReengagementScanAt is the next 02:30 UTC after `now`.
 func NextReengagementScanAt(now time.Time) time.Time {
 	at := time.Date(now.Year(), now.Month(), now.Day(), reengagementScanHour, reengagementScanMinute, 0, 0, time.UTC)
@@ -132,7 +139,50 @@ func ScheduleReengagementScan(clientSession *session.ClientSession, tx server.Pg
 		clientSession,
 		task.RunOnce("reengagement_scan"),
 		task.RunAt(at),
+		task.MaxTime(reengagementScanMaxTime),
 	)
+}
+
+// The scan's last group, after the streams.
+const reengagementScanLiftGroup = "lift_suppressions"
+
+// reengagementScanProgress is how far a scan came through its groups, so that a
+// scan that stops early, at its time limit or on an error, names the groups
+// that got nothing.
+type reengagementScanProgress struct {
+	// the group the scan is in, "" before the first
+	group string
+	// the groups after it, in the scan's order
+	rest []string
+}
+
+// The groups a scan visits: the enabled streams in their order and, unless it is
+// a dry run, the suppressions to lift.
+func newReengagementScanProgress(cfg *model.ReengagementConfig, dryRun bool) *reengagementScanProgress {
+	progress := &reengagementScanProgress{}
+	for _, stream := range []string{
+		reengagement.StreamLapsed,
+		reengagement.StreamNeverActivated,
+		reengagement.StreamFix,
+		reengagement.StreamWinback,
+		reengagement.StreamTrial,
+	} {
+		if cfg.StreamEnabled(stream) {
+			progress.rest = append(progress.rest, stream)
+		}
+	}
+	if !dryRun {
+		progress.rest = append(progress.rest, reengagementScanLiftGroup)
+	}
+	return progress
+}
+
+// The scan enters group, one of the rest.
+func (self *reengagementScanProgress) enter(group string) {
+	self.group = group
+	if i := slices.Index(self.rest, group); 0 <= i {
+		self.rest = self.rest[i+1:]
+	}
 }
 
 // ReengagementScan opens the day's episodes for every enabled stream and lifts
@@ -151,6 +201,15 @@ func ReengagementScan(args *ReengagementScanArgs, clientSession *session.ClientS
 	limit := cfg.BatchLimit()
 	catchUp := time.Duration(cfg.CatchUpDays()-1) * day
 	today := dayStart(now)
+
+	progress := newReengagementScanProgress(cfg, result.DryRun)
+	finished := false
+	defer func() {
+		if !finished {
+			glog.Errorf("[reengagement]scan stopped in %q after %s, groups not reached: %v; candidates %v, opened %v\n",
+				progress.group, server.NowUtc().Sub(now).Round(time.Second), progress.rest, result.Candidates, result.Opened)
+		}
+	}()
 
 	open := func(stream string, candidate *model.ReengagementCandidate, firstStep string, lastConnect *time.Time) {
 		result.Candidates[stream]++
@@ -174,6 +233,7 @@ func ReengagementScan(args *ReengagementScanArgs, clientSession *session.ClientS
 	}
 
 	if cfg.StreamEnabled(reengagement.StreamLapsed) {
+		progress.enter(reengagement.StreamLapsed)
 		// the last connection day exactly DormantDays ago (and the days a
 		// missed scan left behind); networks idle longer are never opened
 		lastDay := today.Add(-time.Duration(s.DormantDays) * day)
@@ -183,6 +243,7 @@ func ReengagementScan(args *ReengagementScanArgs, clientSession *session.ClientS
 		}
 	}
 	if cfg.StreamEnabled(reengagement.StreamNeverActivated) {
+		progress.enter(reengagement.StreamNeverActivated)
 		signupDay := today.Add(-time.Duration(s.NeverActiveDay) * day)
 		// the stream's gates (owner, 2026-11-30; reengagement_never_activated.go)
 		gates := neverActivatedScanGates(ctx, cfg, now, result.DryRun)
@@ -198,6 +259,7 @@ func ReengagementScan(args *ReengagementScanArgs, clientSession *session.ClientS
 		gates.log()
 	}
 	if cfg.StreamEnabled(reengagement.StreamFix) {
+		progress.enter(reengagement.StreamFix)
 		answeredAfter := now.Add(-time.Duration(s.FixWindowDays) * day)
 		for _, row := range model.ListPendingReengagementFixes(ctx, answeredAfter, limit) {
 			platform := row.FixPlatform
@@ -211,6 +273,7 @@ func ReengagementScan(args *ReengagementScanArgs, clientSession *session.ClientS
 		}
 	}
 	if cfg.StreamEnabled(reengagement.StreamWinback) {
+		progress.enter(reengagement.StreamWinback)
 		// W1 goes after Pro actually stopped and no store can still be
 		// retrying the renewal (Schedule.WinbackAfterDays)
 		for _, grace := range []bool{true, false} {
@@ -229,9 +292,13 @@ func ReengagementScan(args *ReengagementScanArgs, clientSession *session.ClientS
 			}
 		}
 	}
-	reengagementScanTrials(ctx, cfg, now, today, catchUp, limit, open)
+	if cfg.StreamEnabled(reengagement.StreamTrial) {
+		progress.enter(reengagement.StreamTrial)
+		reengagementScanTrials(ctx, cfg, now, today, catchUp, limit, open)
+	}
 
 	if !result.DryRun {
+		progress.enter(reengagementScanLiftGroup)
 		// a connection renews the relationship a "switched" answer ended
 		liftable := reengagement.LiftableSuppressions()
 		for _, networkId := range model.ListLiftableSuppressedNetworksConnectedOn(ctx, today.Add(-day), today.Add(day), liftable, limit) {
@@ -240,6 +307,7 @@ func ReengagementScan(args *ReengagementScanArgs, clientSession *session.ClientS
 			}
 		}
 	}
+	finished = true
 	glog.Infof("[reengagement]scan: candidates %v, opened %v, refused %v, lifted %d, dry run %t\n",
 		result.Candidates, result.Opened, result.Refused, result.Lifted, result.DryRun)
 	return result, nil
