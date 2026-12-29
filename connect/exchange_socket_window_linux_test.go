@@ -59,10 +59,14 @@ func TestExchangeResidentHoldsUnsentWhatItsSettingSays(t *testing.T) {
 		})
 		return limit
 	}
-	for _, byteCount := range []ByteCount{0, 24 * 1024} {
-		if got := unsentLimitWith(byteCount); got != int(byteCount) {
-			t.Errorf("the resident's socket holds %d bytes unsent, want %d", got, byteCount)
-		}
+	// Without a limit of its own a socket says 0, or -1 when it was accepted by a
+	// multipath listener, as Go's are where the system has them.
+	if got := unsentLimitWith(0); got != 0 && got != -1 {
+		t.Errorf("the resident's socket holds %d bytes unsent, want the system's amount", got)
+	}
+	const byteCount = 24 * 1024
+	if got := unsentLimitWith(byteCount); got != byteCount {
+		t.Errorf("the resident's socket holds %d bytes unsent, want %d", got, byteCount)
 	}
 }
 
