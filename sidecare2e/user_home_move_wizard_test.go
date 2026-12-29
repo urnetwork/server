@@ -156,9 +156,10 @@ func (self *home4Walk) resolve(ctx context.Context, t testing.TB, id *sdk.Id, ch
 	})
 }
 
-// Merges the phone's list of what listens on it into the store's, where the wizard asks: a device makes one by itself ten
-// seconds in (DESIGN-COMPUTE 26.6), which on a slow machine is before it moves, and of what a network has one of the
-// wizard asks (DESIGN 11.12). It answers whether it asked.
+// Answers for the phone's list of what listens on it, where the wizard asks: a device makes one by itself ten seconds in
+// (DESIGN-COMPUTE 26.6), which on a slow machine is before it moves, and of what a network has one of the wizard asks
+// (DESIGN 11.12). Sam merges it where that is offered, and else leaves it, which is all that is offered into a store with
+// a log of its own: each device writes its own list again there. It answers whether the wizard asked.
 func (self *home4Walk) mergesListeners(ctx context.Context, t testing.TB) bool {
 	t.Helper()
 	for i := range self.last.Clashes.Len() {
@@ -166,12 +167,18 @@ func (self *home4Walk) mergesListeners(ctx context.Context, t testing.TB) bool {
 		if clash.Kind != protocol.RepoKind_REPO_KIND_LISTENERS.String() {
 			continue
 		}
-		if !clash.Open || clash.Reason != sidecar.SidecarMigrationClashSingleton || clash.Choices.Len() != 2 {
-			self.log(t)
-			t.Fatalf("the wizard asks about the lists of what listens %+v", clash)
+		choices := []string{}
+		for j := range clash.Choices.Len() {
+			choices = append(choices, clash.Choices.Get(j))
 		}
-		if answer := self.resolve(ctx, t, clash.ClashId, sidecar.SidecarMigrationMerge); !answer.Ok {
-			t.Fatalf("merge the lists of what listens: %+v", answer)
+		merge, skip := string(sidecar.SidecarMigrationMerge), string(sidecar.SidecarMigrationSkip)
+		if !clash.Open || clash.Reason != sidecar.SidecarMigrationClashSingleton ||
+			!slices.Equal(choices, []string{skip}) && !slices.Equal(choices, []string{merge, skip}) {
+			self.log(t)
+			t.Fatalf("the wizard asks about the lists of what listens %+v with %v", clash, choices)
+		}
+		if answer := self.resolve(ctx, t, clash.ClashId, sidecar.SidecarMigrationResolution(choices[0])); !answer.Ok {
+			t.Fatalf("%s the lists of what listens: %+v", choices[0], answer)
 		}
 		return true
 	}

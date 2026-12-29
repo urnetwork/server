@@ -310,8 +310,8 @@ func TestE2eUserHome2PairedAgent(t *testing.T) {
 		}
 		terminal.Answer("/quit")
 		terminal.End()
-		finishHome2Reach(ctx, t, islands, closing, "key_register by phone", "delegation by phone", "sidecar_admit by phone",
-			"sidecar_revoke by phone")
+		// the app delegated its forwarding once it had enrolled, before or after the key: the close takes that wherever it stands
+		finishHome2Reach(ctx, t, islands, closing, "key_register by phone", "sidecar_admit by phone", "sidecar_revoke by phone")
 	})
 	run.Complete()
 }
