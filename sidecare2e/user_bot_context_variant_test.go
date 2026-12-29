@@ -32,7 +32,7 @@ func (self *userBot4VariantApp) id() sidecar.Id {
 	return self.phone.app.Core().Identity().SidecarId
 }
 
-// Takes the running app's record and Harness, once the app holds the vault's key.
+// Takes the running app's record and Harness, once the app holds the keys of the vault and of the Team's logs it writes.
 func (self *userBot4VariantApp) open(ctx context.Context, t testing.TB, vaultId sidecar.Id) {
 	t.Helper()
 	core := self.phone.app.Core()
@@ -48,9 +48,15 @@ func (self *userBot4VariantApp) open(ctx context.Context, t testing.TB, vaultId 
 		t.Fatalf("wait for the vault's key: %v", err)
 	}
 	self.record = userBot4Record(t, core)
-	if err := self.record.PrepareDirectWrites(ctx); err != nil {
-		t.Fatal(err)
-	}
+	// each log has keys of its own, and one may come after the vault's. The app's record looks again by itself and keeps
+	// what it has for that log until then, so nothing but a key on its way is waited for
+	userRecoveryWait(ctx, t, "the keys of the logs the app writes", func() (bool, error) {
+		err := self.record.PrepareDirectWrites(ctx)
+		if err != nil && !errors.Is(err, sidecar.ErrGkmKeyMissing) {
+			t.Fatal(err)
+		}
+		return err == nil, err
+	})
 	self.harness = userBot4Harness(t, core, self.model)
 	self.view = userBot4PhoneView(t, self.phone.app)
 }
