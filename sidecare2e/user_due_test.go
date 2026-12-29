@@ -3218,8 +3218,8 @@ func (self *dueCapacityTurn) split() []*dueCapacityTurn {
 	return turns
 }
 
-// One drive's writes pay for less than 500 helpers' folds, so the store has the
-// drives of a small cluster.
+// One drive's writes pay for less than the folds of hundreds of helpers, so the
+// store has the drives of a small cluster.
 func (self *dueHostWorld) fundWrites(t testing.TB) {
 	t.Helper()
 	self.world.AllotWrites(t, worldWriteBudgetOf(16))
@@ -3228,7 +3228,7 @@ func (self *dueHostWorld) fundWrites(t testing.TB) {
 // DUE-18, steps 1 to 4. Dana gives an agent on build1, her 32-core enclave, 200
 // test shards and a build. The host's own load, memory and storage decide what
 // starts, each wait says what it is for, and the fixed counts only cap it. Its
-// 500 helpers are in TestE2eUserDue18Helpers.
+// helpers are in TestE2eUserDue18Helpers.
 func TestE2eUserDue18(t *testing.T) {
 	const gib = int64(1024 * 1024 * 1024)
 	const cores, shardCount, targetCount = 32, 200, 64
@@ -3501,11 +3501,15 @@ func TestE2eUserDue18(t *testing.T) {
 	})
 }
 
-// DUE-18, step 5. An agent on build1 launches 500 helpers at once. As many work
-// as build1 has cores, and the others wait for a free agent.
+// DUE-18, step 5, over the whole stack. An agent on build1 launches 200 helpers
+// at once. As many work as build1 has cores, and the others wait for a free
+// agent. Its launches go one after another, each with its writes to the
+// network's store, so the step's 500 take over three minutes to launch and don't
+// fit a P0 test: TestHarnessLaunchesFiveHundredHelpers, in sidecar, has them in
+// the Harness alone.
 func TestE2eUserDue18Helpers(t *testing.T) {
 	const gib = int64(1024 * 1024 * 1024)
-	const cores, helperCount = 32, 500
+	const cores, helperCount = 32, 200
 	qualification := readDueCapacityQualification(t, "DUE-18")
 	closing := newDueCaseClose(t, "DUE-18")
 	build := defaultDueHostSettings("build1")
@@ -3524,7 +3528,7 @@ func TestE2eUserDue18Helpers(t *testing.T) {
 			settings.Harness.AgentDesktopConcurrentCount = cores
 		}
 	}
-	// 500 helpers journal some ten thousand entries. Dana's daemons send them while the helpers work, not all at once when
+	// 200 helpers journal some thousands of entries. Dana's daemons send them while the helpers work, not all at once when
 	// she reads the run.
 	settings.RunRecords = true
 	runDueHostWorld(t, settings, func(t testing.TB, ctx context.Context, world *dueHostWorld) {
@@ -3558,7 +3562,7 @@ func TestE2eUserDue18Helpers(t *testing.T) {
 		planned := duePlanTurn(t, "Ask the helpers", "Every helper answers", "Launch the helpers", 40)
 		starts := launches.split()
 		turns := slices.Concat([]*dueCapacityTurn{planned}, starts, []*dueCapacityTurn{helpersWait, end})
-		prompt := "Ask 500 helpers at once. " + world.private("DUE-18 helpers prompt")
+		prompt := "Ask 200 helpers at once. " + world.private("DUE-18 helpers prompt")
 		scriptDueCapacityTurns(t, build1.model, "due18-helpers", prompt, turns)
 		var held []*computetest.ScriptedStall
 		for _, helper := range helpers {
@@ -3588,11 +3592,11 @@ func TestE2eUserDue18Helpers(t *testing.T) {
 			}()
 		}
 		for _, turn := range starts {
-			turn.await(ctx, t, "its 500 helpers")
+			turn.await(ctx, t, "its helpers")
 			turn.release()
 		}
 		helpersWait.await(ctx, t, "the wait for its helpers")
-		logTime("all 500 helpers launched")
+		logTime("all helpers launched")
 		helpersWait.release()
 		working := func(count int) []int {
 			t.Helper()
