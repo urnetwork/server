@@ -264,6 +264,9 @@ func bringUserStorageHome(ctx context.Context, t testing.TB, phone *userSdkPhone
 	}
 	account, signOut := openUserSdkAccountApi(ctx, t, phone.space, root)
 	defer signOut()
+	// the phone is on Wi-Fi, as its app says at its start (SidecarAppHost.SetMetered): on mobile data, or where nothing was said,
+	// the page has its person wait or press for it
+	phone.app.Core().SetMetered(false)
 	page := phone.app.OpenStorageMoveViewController(account)
 	defer page.Close()
 	page.LookForHome()
