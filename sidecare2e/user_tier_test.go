@@ -751,21 +751,20 @@ func TestE2eUserTier20(t *testing.T) {
 		dana := ledger.addNetwork(ctx, "dana", 1, nil)
 		note := closing.tierNote(ctx, t, dana)
 		laptop := openTierLaptop(ctx, t, dana.Owner())
+		defer controller.Testing_UseComputeTierLocalRelease(t, []byte(tierDesignLocalRelease))()
 		world := newTierPriceWorld(t, ctx, ledger)
 		table := func() []*tierPriceModel {
 			world.seller.stateLock.Lock()
 			defer world.seller.stateLock.Unlock()
 			return slices.Clone(world.seller.models)
 		}
-		const gemma = "E2B on phones · E4B on laptops · 12B or 26B A4B on desktops"
-
 		// The first hour lists the design's prices of 2026-12-16.
 		start := world.jobClock.Now()
 		world.hour(ctx)
 		first := world.read(ctx, laptop)
 		before := table()
 		first.requireModels(t, "the first list", before, nil)
-		first.requireLocal(t, "Gemma 4", "32K–128K", gemma, false)
+		first.requireLocal(t, "Gemma 4", tierDesignWindow, tierDesignDevices, false)
 		first.requireRates(t)
 		first.requireCard(t, "the first list", start, before)
 		if devices := first.list.LocalModel.Devices; len(devices) != 3 || devices[1].DeviceClass != "laptop" || devices[1].MemoryGib != 16 ||
@@ -844,7 +843,7 @@ func TestE2eUserTier20(t *testing.T) {
 		restore := controller.Testing_UseComputeTierLocalRelease(t, []byte(tierOtherLocalRelease))
 		world.read(ctx, laptop).requireLocal(t, "Juniper 2", "32K–96K", "S on phones · M on laptops · L on desktops", true)
 		restore()
-		world.read(ctx, laptop).requireLocal(t, "Gemma 4", "32K–128K", gemma, false)
+		world.read(ctx, laptop).requireLocal(t, "Gemma 4", tierDesignWindow, tierDesignDevices, false)
 
 		// A refreshed score that no longer supports a Good for line flags it.
 		data, err := computemodel.ComputeFrontierReleaseData()
@@ -863,7 +862,7 @@ func TestE2eUserTier20(t *testing.T) {
 		}
 		closing.expect(tierSoloNetwork(dana, note))
 		closing.tierUrSays("laptop", laptop, []string{"compute", "plan", "--prices"},
-			append(world.read(ctx, laptop).names(), "Gemma 4  Local · free", gemma)...)
+			append(world.read(ctx, laptop).names(), "Gemma 4  Local · free", tierDesignDevices)...)
 		closing.finish(ctx, t)
 	})
 
@@ -1042,6 +1041,7 @@ func TestE2eUserTier20Page(t *testing.T) {
 		dana := ledger.addNetwork(ctx, "dana", 1, nil)
 		note := closing.tierNote(ctx, t, dana)
 		laptop := openTierLaptop(ctx, t, dana.Owner())
+		defer controller.Testing_UseComputeTierLocalRelease(t, []byte(tierDesignLocalRelease))()
 		world := newTierPriceWorld(t, ctx, ledger)
 		start := world.jobClock.Now()
 		world.hour(ctx)
@@ -1061,10 +1061,7 @@ func TestE2eUserTier20Page(t *testing.T) {
 			qualification.faults++
 		}
 
-		const (
-			gemma    = "E2B on phones · E4B on laptops · 12B or 26B A4B on desktops"
-			contexts = "Context: phones and 16 GB laptops 32K · desktops up to 128K"
-		)
+		const contexts = "Context: phones and 16 GB laptops 32K · desktops up to 128K"
 		show := func(label string) (*tierPriceReading, *tierPage) {
 			reading := world.read(ctx, laptop)
 			reads, _ := site.feedReads()
@@ -1085,11 +1082,11 @@ func TestE2eUserTier20Page(t *testing.T) {
 		plans.requirePlans(t)
 		shut := page.prices(t, false, "")
 		shut.requireRates(t)
-		shut.requireLocal(t, "Gemma 4", gemma, "32K–128K", contexts, false)
+		shut.requireLocal(t, "Gemma 4", tierDesignDevices, tierDesignWindow, contexts, false)
 		shut.requireCard(t, reading, start)
 		open := page.prices(t, true, `[data-open] thead button`)
 		open.requireModels(t, reading)
-		open.requireLocal(t, "Gemma 4", gemma, "32K–128K", contexts, false)
+		open.requireLocal(t, "Gemma 4", tierDesignDevices, tierDesignWindow, contexts, false)
 		// A tap on a price shuts them again.
 		page.prices(t, false, `[data-model] button`).requireModels(t, reading)
 		page.close()
