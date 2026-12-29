@@ -1114,7 +1114,7 @@ func TestE2eUserProg2(t *testing.T) {
 		}
 		// that morning ended without starting, and he is told once: its schedule waits for his approval (DESIGN-COMPUTE 29.10)
 		held("on its morning", sidecar.ProgramScheduleStopped, sidecar.ProgramScheduleReasonApproval)
-		sam.tellsFailed(ctx, t, digest)
+		sam.tellsPaused(ctx, t, digest)
 		if listed = sam.ur(ctx, t, travel, "program", "ls", "--scheduled"); !strings.Contains(listed, prog2WaitsApproval) {
 			t.Fatalf("ur program ls does not say what the changed digest waits for:\n%s", listed)
 		}

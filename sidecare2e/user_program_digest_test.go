@@ -552,6 +552,13 @@ func (self *prog2Sam) tellsFailed(ctx context.Context, t testing.TB, program *si
 	self.told(ctx, t, program, sidecar.ProgramFinishReasonScheduleFailed)
 }
 
+// Waits until the desktop tells Sam that program's schedule stopped until he changes something, which its page says, and
+// shows him that once.
+func (self *prog2Sam) tellsPaused(ctx context.Context, t testing.TB, program *sidecar.Program) {
+	t.Helper()
+	self.told(ctx, t, program, sidecar.ProgramFinishReasonSchedulePaused)
+}
+
 // Waits until the desktop tells Sam of program for reason and of nothing before it, and shows him that once.
 func (self *prog2Sam) told(ctx context.Context, t testing.TB, program *sidecar.Program, reason sidecar.ProgramFinishReason) {
 	t.Helper()
