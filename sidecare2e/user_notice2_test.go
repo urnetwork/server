@@ -47,6 +47,9 @@ const (
 	noticeServerFetch   = "fetch"
 	noticeLocationsTool = "providerLocations"
 
+	noticeConsentPage = "ur.io/react/src/components/OauthConsent.jsx"
+	noticeConsentKey  = "site_consent_scope_mcp_fetch"
+
 	noticePageHost = "herbarium.example"
 	noticePagePath = "/beds/lavender"
 	noticePageUrl  = "https://" + noticePageHost + noticePagePath
@@ -151,13 +154,14 @@ var noticePublished = []noticeSurface{
 		reads:  "reads the page and its cookies",
 		ends:   "fetch will be retired when Bot launches",
 	},
-	{
-		// what the page that asks for the scope says of it
-		path:   "ur.io/react/src/components/OauthConsent.jsx",
-		server: "URnetwork's server loads each page for the agent",
-		reads:  "reads it and its cookies",
-		ends:   "This tool will be retired when Bot launches",
-	},
+}
+
+// What the page that asks for the scope says of it, in the site's English words: noticeConsentKey in the file named.
+var noticeConsent = noticeSurface{
+	path:   "ur.io/react/src/i18n/app/en.json",
+	server: "URnetwork's server loads each page for the agent",
+	reads:  "reads it and its cookies",
+	ends:   "This tool will be retired when Bot launches",
 }
 
 // The site's own six translations of the reviewed source line.
@@ -534,6 +538,15 @@ func holdNoticeSurfaces(t testing.TB, surfaces map[string]string) {
 		surface.hold(t, surface.path, surfaces[surface.path])
 		held[surface.path] = true
 	}
+	words := map[string]string{}
+	if err := json.Unmarshal([]byte(surfaces[noticeConsent.path]), &words); err != nil {
+		t.Fatalf("%s: %v", noticeConsent.path, err)
+	}
+	if !strings.Contains(surfaces[noticeConsentPage], fmt.Sprintf("%q: %q", oauth.ScopeMcpFetch, noticeConsentKey)) {
+		t.Errorf("%s does not say %s of the scope %s", noticeConsentPage, noticeConsentKey, oauth.ScopeMcpFetch)
+	}
+	noticeConsent.hold(t, noticeConsent.path+"'s "+noticeConsentKey, words[noticeConsentKey])
+	held[noticeConsentPage], held[noticeConsent.path] = true, true
 	for _, guide := range noticeGuides {
 		names := []string{"ur.io/docs/i18n/" + guide.path + "/MCP.md", "ur.io/react/public/docs-md/" + guide.path + "/mcp.md", "ur.io/astro/public/docs-md/" + guide.path + "/mcp.md"}
 		if guide.path == "en" {
@@ -545,9 +558,9 @@ func holdNoticeSurfaces(t testing.TB, surfaces map[string]string) {
 		}
 	}
 	for name, text := range surfaces {
-		// a page that names the tool in passing sends its reader to the guide
-		if !held[name] && noticeNamesFetch.MatchString(text) && !strings.Contains(text, "/docs/mcp") {
-			t.Errorf("%s names the server's fetch and neither discloses it nor links the guide", name)
+		// a page that names the tool in passing sends its reader to the guide, or to the agents' one, which is held above
+		if !held[name] && noticeNamesFetch.MatchString(text) && !strings.Contains(text, "/docs/mcp") && !strings.Contains(text, "(https://ur.io/agents.md)") {
+			t.Errorf("%s names the server's fetch and neither discloses it nor links a guide", name)
 		}
 		if strings.Contains(noticeReads(text), "servers see neither the URL nor the page") {
 			t.Errorf("%s gives the server's fetch the device's privacy", name)
