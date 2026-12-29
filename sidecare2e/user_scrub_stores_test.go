@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
@@ -140,9 +141,15 @@ func (self *scrubSession) checkStores(t testing.TB, when, marker string) {
 
 // The rows a screen shows for the session's files in state, each with "Redact there too" where it is offered.
 func (self *scrubSession) rows(state, reason string) []sdk.SidecarPrivacyStore {
+	// the sentence that the screen says of a file in that state
+	statusId := map[string]string{
+		sidecar.RedactionStoreOffered:  sdk.SidecarPrivacyStoreFound,
+		sidecar.RedactionStoreWaiting:  sdk.SidecarPrivacyStoreInUse,
+		sidecar.RedactionStoreRedacted: sdk.SidecarPrivacyStoreRedacted,
+	}[state]
 	rows := []sdk.SidecarPrivacyStore{}
 	for _, store := range self.stores {
-		rows = append(rows, sdk.SidecarPrivacyStore{Harness: self.name, Kind: store.kind, Path: store.path,
+		rows = append(rows, sdk.SidecarPrivacyStore{Harness: self.name, Kind: store.kind, Path: store.path, StatusId: statusId,
 			Count: bytes.Count(store.written, []byte(scrubPrintedToken)), State: state, Reason: reason, CanRedact: state == sidecar.RedactionStoreOffered})
 	}
 	return rows
@@ -167,7 +174,11 @@ func (self *scrubStoresScreen) check(t testing.TB, when string, want ...[]sdk.Si
 	shown := []sdk.SidecarPrivacyStore{}
 	for index := range snapshot.Stores.Len() {
 		store := *snapshot.Stores.Get(index)
-		store.Version = 0
+		// a tap names the file by its place in the list, and none of these has more to say than its sentence
+		if store.Index != index || store.NoteIds == nil || store.NoteIds.Len() != 0 {
+			t.Errorf("%s, the file %s stands at %d and says that it is %d, with the notes %+v", when, store.Path, index, store.Index, store.NoteIds)
+		}
+		store.Version, store.Index, store.NoteIds = 0, 0, nil
 		shown = append(shown, store)
 	}
 	byPath := func(a, b sdk.SidecarPrivacyStore) int { return strings.Compare(a.Path, b.Path) }
@@ -240,6 +251,7 @@ func TestE2eUserScrub8(t *testing.T) {
 
 		run.pass(t, desk.world, 0)
 		// 1. both transcripts are in the record with the token as written, and Dana is asked once
+		desk.awaitTranscripts(ctx, t, scrubPrintedToken, claude, codex)
 		list := scrubList(t, desk.desktop)
 		if len(list.Entries) != 1 || len(list.Asks) != 1 || !list.Asks[0].Open() || list.Asks[0].RunId == nil || *list.Asks[0].RunId != claude.runId {
 			t.Fatalf("Dana is asked %d questions about %d values, not one about the token", len(list.Asks), len(list.Entries))
@@ -313,6 +325,7 @@ func TestE2eUserScrub8(t *testing.T) {
 			store(sidecar.RedactionStoreTranscript, ".claude/projects/app/claude-goes-on.jsonl", scrubClaudeRemote+"%s",
 				"claude-goes-on", fmt.Sprintf(scrubClaudeTurns, "claude-goes-on", repo, false, scrubPrintedToken)))
 		later.hook(t, "Stop", map[string]any{})
+		desk.awaitTranscripts(ctx, t, marker, later)
 		// in Settings, Privacy, where the token's row looks through the files again
 		settings := &scrubStoresScreen{view: desk.desktop.OpenPrivacyViewController()}
 		defer settings.view.Close()
@@ -479,6 +492,30 @@ func (self *scrubDesk) checkIndexErased(ctx context.Context, t testing.TB) {
 		t.Errorf("%d CUTs for %d erasures: the long chat's did not go out in parts", len(cuts.Versions), len(erasures))
 	}
 	t.Logf("SCRUB-8: %d erasures in %d CUTs", len(erasures), len(cuts.Versions))
+}
+
+// Waits until the record holds a transcript with text of each session. A harness's hook is answered before what it
+// brought is captured (DESIGN 16.7), and a long chat takes a moment.
+func (self *scrubDesk) awaitTranscripts(ctx context.Context, t testing.TB, text string, sessions ...*scrubSession) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	for {
+		entries := self.records(ctx, t)
+		if !slices.ContainsFunc(sessions, func(session *scrubSession) bool {
+			return !slices.ContainsFunc(entries, func(entry *sidecar.RecordReadEntry) bool {
+				return entry.Kind() == sidecar.RecordKindTranscript && bytes.Equal(entry.Header.Header.GetRunId(), session.runId.Bytes()) &&
+					bytes.Contains(scrubEntryBody(entry), []byte(text))
+			})
+		}) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("the record holds no transcript with the token of each of %d sessions: %v", len(sessions), ctx.Err())
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
 }
 
 // Holds that the record keeps each session's transcript, in one entry for each time it is named, with text where its
