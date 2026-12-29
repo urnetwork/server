@@ -375,7 +375,7 @@ func (self *userVariantWorld) AddNative(ctx context.Context, t testing.TB, name 
 // what native keeps of its own comes along by the same yes (DESIGN 11.13.1, owner decision 1593).
 func (self *userVariantWorld) JoinNative(ctx context.Context, t testing.TB, native *userVariantNative) string {
 	t.Helper()
-	started, steps := time.Now(), []string{}
+	started, steps, said := time.Now(), []string{}, ""
 	last := started
 	step := func(name string) {
 		now := time.Now()
@@ -383,7 +383,7 @@ func (self *userVariantWorld) JoinNative(ctx context.Context, t testing.TB, nati
 	}
 	defer func() {
 		if took := time.Since(started); userVariantJoinPatience < took {
-			t.Logf("%s joined the NAS in %s: %s\n%s's log:\n%s\nthe NAS's log:\n%s", native.Name, took.Round(time.Second), strings.Join(steps, ", "),
+			t.Logf("%s joined the NAS in %s: %s\nits terminal said %q\n%s's log:\n%s\nthe NAS's log:\n%s", native.Name, took.Round(time.Second), strings.Join(steps, ", "), said,
 				native.Name, native.recentLog(), self.Nas.recentLog())
 		}
 	}()
@@ -404,13 +404,14 @@ func (self *userVariantWorld) JoinNative(ctx context.Context, t testing.TB, nati
 	step("the NAS's yes")
 	joining.Answer("yes")
 	words := joining.Finish()
+	said = screen + words
 	step("the yes")
 	if !strings.Contains(words, self.Nas.Binding.SidecarId.String()) {
 		t.Fatalf("%s's join does not say which device holds the store: %q", native.Name, words)
 	}
 	native.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 	step("the storage")
-	return screen + words
+	return said
 }
 
 // How long a join may take before it says where its time went. No bound of a case's.
