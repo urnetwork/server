@@ -829,68 +829,37 @@ func (self *userImportRoomWorld) ownRoom(ctx context.Context, t testing.TB, name
 	return room
 }
 
-// Accounts, in the close of the case that is running, for what the end of an enclave leaves in the logs of the devices
-// that knew it, the other enclaves among them: one that still had something to send it gets no contract for it. Call it
-// while rooms run, or once noteClient kept their clients, and once the enclaves that ran beside them are made.
+// Holds that each enclave has the identity its sessions go by: what its end leaves in the logs of the devices that knew
+// it, the other enclaves among them, the close takes for the end of a peer that went away, by that client's connections
+// (case_close_gone_test.go). Call it while rooms run, or once noteClient kept their clients.
 func (self *userImportRoomWorld) expectRoomEnds(closing *caseClose, rooms ...*userImportRoom) {
 	self.t.Helper()
-	// each person's two devices
-	self.expectRoomEndsOf(closing, 2*(1+len(self.people)), rooms...)
-}
-
-// expectRoomEnds for a network of deviceCount devices that knew the rooms.
-func (self *userImportRoomWorld) expectRoomEndsOf(closing *caseClose, deviceCount int, rooms ...*userImportRoom) {
-	self.t.Helper()
-	ids := []string{}
 	for _, room := range rooms {
 		clientId := room.noteClient()
 		if clientId == (sidecar.Id{}) {
 			self.t.Fatalf("the room %s has no identity to know its sessions by", room.room.id)
 		}
-		ids = append(ids, clientId.String())
-	}
-	// Every sidecar compares its log's head with others' as it starts (DESIGN 6.4), so each device and each other enclave may
-	// hold two sequences to a room, for what it asks and for what it answers, and each ends once. The line stands behind the
-	// header of a log of the services' where the device runs in their process.
-	peerCount := deviceCount + len(self.enclaves.rooms.all()) - 1
-	gone, mostCount := "("+strings.Join(ids, "|")+")", 2*peerCount*len(rooms)
-	for _, end := range [][2]string{
-		{"a device or another enclave still had something to send an enclave that stopped or was removed",
-			`(^|\] )\[s\]` + caseRedisId + `->\[\]\.\.\.` + gone + ` s\([0-9a-f-]+\) exit could not create contract\.$`},
-	} {
-		if err := closing.Surprises().Expect(end[0], sidecartest.CaseSurpriseError, end[1], 0, mostCount); err != nil {
-			self.t.Fatal(err)
-		}
+		closing.Log().Add("rooms", "knows", fmt.Sprintf("%s by client %s", room.room.id, clientId), nil)
 	}
 }
 
-// Accounts for a device that asked an enclave for a session once the enclave had ended, which nobody answers. Only a room
-// that was deleted counts: one that still runs must answer. The test's log has when each was deleted.
-func (self *userImportRoomWorld) expectUnanswered(t testing.TB, closing *caseClose, rooms ...*userImportRoom) {
+// The test's log has when each enclave that ended was deleted, beside the close's findings on its client.
+func (self *userImportRoomWorld) logRoomEnds(t testing.TB, rooms ...*userImportRoom) {
 	t.Helper()
-	gone := []string{}
 	for _, room := range rooms {
 		deletedAt := func() time.Time {
 			room.room.stateLock.Lock()
 			defer room.room.stateLock.Unlock()
 			return room.room.deletedAt
 		}()
-		room.stateLock.Lock()
-		clientId := room.clientId
-		room.stateLock.Unlock()
-		if deletedAt.IsZero() || clientId == (sidecar.Id{}) {
-			continue
+		clientId := func() sidecar.Id {
+			room.stateLock.Lock()
+			defer room.stateLock.Unlock()
+			return room.clientId
+		}()
+		if !deletedAt.IsZero() {
+			t.Logf("%s, whose client was %s, was deleted at %s", room.room.id, clientId, deletedAt.UTC().Format("15:04:05.000"))
 		}
-		t.Logf("%s, whose client was %s, was deleted at %s", room.room.id, clientId, deletedAt.UTC().Format("15:04:05.000"))
-		gone = append(gone, clientId.String())
-	}
-	if len(gone) == 0 {
-		return
-	}
-	if err := closing.Surprises().Expect("a device asked an enclave that had ended for a session", sidecartest.CaseSurpriseError,
-		`^\[tls\]`+caseRedisId+` client c=false (`+strings.Join(gone, "|")+`)`+caseHandshakeUnanswered,
-		0, 2*len(gone)*(1+len(self.people))); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -908,7 +877,7 @@ func (self *userImportRoomWorld) finishClose(ctx context.Context, t testing.TB, 
 	for _, name := range made(rooms) {
 		closing.Effects().Did("enclave", name)
 	}
-	self.expectUnanswered(t, closing, rooms...)
+	self.logRoomEnds(t, rooms...)
 	closing.Effects().Read("enclave", func(context.Context) ([]string, error) { return made(self.everyRoom()), nil })
 	self.expectEnrollmentKeys(t)
 	if !closing.LeftOut(sidecartest.CaseCheckMoney) {

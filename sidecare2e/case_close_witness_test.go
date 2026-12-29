@@ -18,7 +18,9 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sidecar"
@@ -171,14 +173,23 @@ func caseWitnessReading(contracts []*ItBridgeRelayedContract, mostByteCounts map
 }
 
 // Counts a client's connection to the exchange, by whom the token its request sent names. A page can send none there: its
-// first message signs it in, and the case's capture tells countStart.
-func (self *caseClose) countConnection(request *http.Request) {
-	_, token, _ := strings.Cut(request.Header.Get("Authorization"), " ")
-	byJwt, err := connect.ParseByJwtUnverified(token)
-	if err != nil || byJwt.ClientId == (connect.Id{}) {
-		return
+// first message signs it in, and the case's capture tells signedIn. end is called as the exchange is done with it.
+func (self *caseClose) countConnection(request *http.Request) (signedIn func(byJwt *connect.ByJwt), end func()) {
+	var connection atomic.Pointer[caseConnection]
+	signedIn = func(byJwt *connect.ByJwt) {
+		self.countStart(byJwt)
+		connection.Store(self.presence.start(byJwt, time.Now()))
 	}
-	self.countStart(byJwt)
+	end = func() {
+		if ended := connection.Load(); ended != nil {
+			self.presence.end(ended, time.Now())
+		}
+	}
+	_, token, _ := strings.Cut(request.Header.Get("Authorization"), " ")
+	if byJwt, err := connect.ParseByJwtUnverified(token); err == nil && byJwt.ClientId != (connect.Id{}) {
+		signedIn(byJwt)
+	}
+	return signedIn, end
 }
 
 // Counts a connection to the platform by its network and client, before anything can relay for it.
