@@ -2825,8 +2825,9 @@ func closeContract(opts docopt.Opts) {
 // source of truth, clearing accumulated drift that causes spurious
 // "Insufficient balance" errors, and prints the drift per network so the
 // accumulated error can be tracked. With --network_id it targets a single
-// network; without it, it sweeps every active balance. With --dry-run it only
-// measures and prints the drift without writing anything.
+// network; without it, it sweeps every current balance and every other balance
+// that still owns open escrow, which the scheduled task leaves out. With
+// --dry-run it only measures and prints the drift without writing anything.
 //
 // Drift is the signed difference (current counter minus the true reserved
 // value). Positive drift is over-reservation: it starves the available balance

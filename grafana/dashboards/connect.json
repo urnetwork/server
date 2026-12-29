@@ -2061,7 +2061,7 @@
             "id": 55,
             "type": "timeseries",
             "title": "provider intent qualification / s",
-            "description": "Qualification events by class, and slot decisions for intent clients that failed qualification (group_exempt: one of the first failed clients of its network in its address group; normal_slot; over_limit), enforced or computed in shadow mode. Kept slots: kept as a failed provider's connection ended, and what it found when it returned in time (returned, or lost to an ordinary client).",
+            "description": "Qualification events by class, and slot decisions for intent clients that failed qualification (group_exempt: one of the first failed clients of its network in its address group; normal_slot; over_limit), enforced or computed in shadow mode. Kept slots: kept as a failed provider's connection ended, and what it found when it returned in time (returned, or lost to an ordinary client). A trial past its hour is counted at each check, every 15 minutes: as grace_extended while no probe has reached the provider, so many of them at once mean a probe fault, and as probe_awaited when one failed probe is not yet enough to judge it. A re-check with only one failed probe is counted as recheck_extended: it is judged once more half an hour later, as recheck_passed or recheck_failed.",
             "gridPos": {
                 "h": 8,
                 "w": 12,

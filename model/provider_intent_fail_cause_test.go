@@ -16,6 +16,7 @@ func TestProviderIntentFailCause(t *testing.T) {
 	attemptTime := now.Add(-providerIntentGraceTimeout)
 	pending := &ProviderIntentState{Status: ProviderIntentStatusPending, AttemptTime: attemptTime, GraceEndTime: now, CheckTime: now}
 	qualified := &ProviderIntentState{Status: ProviderIntentStatusQualified, AttemptTime: attemptTime, GraceEndTime: now, CheckTime: now}
+	extended := &ProviderIntentState{Status: ProviderIntentStatusQualified, AttemptTime: attemptTime, GraceEndTime: now, CheckTime: now, RecheckTime: now.Add(-settings.RecheckExtendTimeout)}
 	for _, testCase := range []struct {
 		name     string
 		state    *ProviderIntentState
@@ -25,27 +26,31 @@ func TestProviderIntentFailCause(t *testing.T) {
 	}{
 		{
 			name: "trial without a passed check", state: pending, status: ProviderIntentStatusNormal, cause: ProviderIntentFailCauseNetworkChecks,
-			evidence: &providerIntentEvidence{PublicProvider: true, ProbeAttempted: true, ClientCreateTime: created, ReliabilityWeight: weight(1), ReliabilityMinimum: 0.5},
+			evidence: &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 2, ClientCreateTime: created, ReliabilityWeight: weight(1), ReliabilityMinimum: 0.5},
 		},
 		{
 			name: "trial of an unsteady client", state: pending, status: ProviderIntentStatusNormal, cause: ProviderIntentFailCauseReliability,
-			evidence: &providerIntentEvidence{PublicProvider: true, ProbeAttempted: true, ProbePassed: true, ClientCreateTime: created, ReliabilityWeight: weight(0.1), ReliabilityMinimum: 0.5},
+			evidence: &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 2, ProbePassed: true, ClientCreateTime: created, ReliabilityWeight: weight(0.1), ReliabilityMinimum: 0.5},
 		},
 		{
 			name: "trial that fails on both", state: pending, status: ProviderIntentStatusNormal, cause: ProviderIntentFailCauseNetworkChecks,
-			evidence: &providerIntentEvidence{PublicProvider: true, ProbeAttempted: true, ClientCreateTime: created, ReliabilityWeight: weight(0.1), ReliabilityMinimum: 0.5},
+			evidence: &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 2, ClientCreateTime: created, ReliabilityWeight: weight(0.1), ReliabilityMinimum: 0.5},
 		},
 		{
 			name: "trial of a client that provides to nobody", state: pending, status: ProviderIntentStatusNormal,
-			evidence: &providerIntentEvidence{ProbeAttempted: true, ClientCreateTime: created},
+			evidence: &providerIntentEvidence{ProbeAttemptCount: 2, ClientCreateTime: created},
 		},
 		{
 			name: "passed trial", state: pending, status: ProviderIntentStatusQualified,
-			evidence: &providerIntentEvidence{PublicProvider: true, ProbeAttempted: true, ProbePassed: true, ClientCreateTime: created, ReliabilityWeight: weight(1), ReliabilityMinimum: 0.5},
+			evidence: &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 2, ProbePassed: true, ClientCreateTime: created, ReliabilityWeight: weight(1), ReliabilityMinimum: 0.5},
 		},
 		{
 			name: "re-check without a passed check", state: qualified, status: ProviderIntentStatusNormal, cause: ProviderIntentFailCauseNetworkChecks,
-			evidence: &providerIntentEvidence{PublicProvider: true, ProbeAttempted: true, ClientCreateTime: created, ReliabilityWeight: weight(1), ReliabilityMinimum: 0.5},
+			evidence: &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 2, ClientCreateTime: created, ReliabilityWeight: weight(1), ReliabilityMinimum: 0.5},
+		},
+		{
+			name: "extended re-check without a second check", state: extended, status: ProviderIntentStatusNormal, cause: ProviderIntentFailCauseNetworkChecks,
+			evidence: &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 1, ClientCreateTime: created, ReliabilityWeight: weight(1), ReliabilityMinimum: 0.5},
 		},
 		{
 			name: "re-check without a check, of an unsteady client", state: qualified, status: ProviderIntentStatusNormal, cause: ProviderIntentFailCauseReliability,

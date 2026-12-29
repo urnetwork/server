@@ -8,9 +8,10 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// The second pass must retain every kind of live reservation, including rows
-// whose exact legacy sum is zero. Closed contracts and settled escrow are not
-// witnesses even when a best-effort settled post left old rows behind.
+// The operator's second pass must retain every kind of live reservation,
+// including rows whose exact legacy sum is zero. Closed contracts and settled
+// escrow are not witnesses even when a best-effort settled post left old rows
+// behind.
 func TestNetEscrowNoncurrentCandidateClassifiesLastWitnesses(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -71,13 +72,12 @@ func TestNetEscrowNoncurrentCandidateClassifiesLastWitnesses(t *testing.T) {
 		})
 		got := map[server.Id]bool{}
 		server.Db(ctx, func(conn server.PgConn) {
-			rows, err := conn.Query(ctx, netEscrowNoncurrentOpenBalancePageSQL, now, server.Id{}, 10000, nil)
+			rows, err := conn.Query(ctx, netEscrowNoncurrentOpenBalancePageSQL, now, server.Id{}, 10000)
 			server.WithPgResult(rows, err, func() {
 				for rows.Next() {
 					var id, networkId server.Id
-					var endTime time.Time
 					var hasOpen bool
-					server.Raise(rows.Scan(&id, &networkId, &endTime, &hasOpen))
+					server.Raise(rows.Scan(&id, &networkId, &hasOpen))
 					if networkId != f.sourceNetworkId {
 						t.Fatal("candidate changed network ownership")
 					}
