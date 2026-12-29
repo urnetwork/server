@@ -14,9 +14,10 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// The newest devices read a bounded number of the network's active clients,
-// child clients included, from the client id index backward with no sort, and
-// look up provider evidence for a bounded number of them.
+// Either read of the newest devices looks up provider evidence for a bounded
+// number of clients. The one from the newest clients reads a bounded number of
+// the network's active clients, child clients included, from the client id index
+// backward with no sort.
 func TestNewestNetworkDevicesReadABoundedNumberOfClients(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithCancel(context.Background())
@@ -24,36 +25,37 @@ func TestNewestNetworkDevicesReadABoundedNumberOfClients(t *testing.T) {
 
 		network := newDataCapTestNetworkWithoutEmbed(ctx, "device-list-bounds")
 		providerIds := createTestRecordlessClients(ctx, network.networkId, testOldProviders(400))
-		explain := func() (evidenceCount int, clientCount int) {
-			const examineLimit, evidenceLimit = 60, 25
-			evidenceCount, clientCount, root := testExplainDeviceQuery(
-				t, ctx, newestNetworkDevicesSessionSettings, newestNetworkDevicesSql,
+		const examineLimit, evidenceLimit = 60, 25
+		explain := func(topLevelClientsSql string, settings []string) (evidenceCount int, clientCount int, root *testPlanNode) {
+			return testExplainDeviceQuery(
+				t, ctx, settings, newestNetworkDevicesSql(topLevelClientsSql),
 				network.networkId, 5, examineLimit, evidenceLimit, ProvideModePublic, providerInstallRecordsSince,
 			)
+		}
+		explainNewest := func() (evidenceCount int, clientCount int) {
+			evidenceCount, clientCount, root := explain(newestDevicesNewestClientsSql, newestClientsSessionSettings)
 			root.walk(func(node *testPlanNode) {
 				if node.NodeType == "Sort" {
 					t.Error("the plan sorts the network's clients")
 				}
 			})
-			if examineLimit < clientCount {
-				t.Errorf("read %d clients, more than %d", clientCount, examineLimit)
-			}
-			if evidenceLimit < evidenceCount {
-				t.Errorf("%d lookups of provider evidence, more than %d", evidenceCount, evidenceLimit)
-			}
 			return
 		}
-		evidenceCount, _ := explain()
-		connect.AssertEqual(t, evidenceCount, 25)
+		evidenceCount, clientCount := explainNewest()
+		connect.AssertEqual(t, evidenceCount, evidenceLimit)
+		if examineLimit < clientCount {
+			t.Errorf("read %d clients, more than %d", clientCount, examineLimit)
+		}
+		evidenceCount, _, _ = explain(newestDevicesTopLevelClientsSql, networkClientListSessionSettings)
+		connect.AssertEqual(t, evidenceCount, evidenceLimit)
 
-		// the newest clients are child clients: they are read and are no device
-		childIds := createTestRecordlessClients(ctx, network.networkId, testRecordlessClients{count: 300, createTime: server.NowUtc()})
-		server.Tx(ctx, func(tx server.PgTx) {
-			server.RaisePgResult(tx.Exec(ctx, `UPDATE network_client SET source_client_id = $2 WHERE client_id = ANY($1::uuid[])`, childIds, providerIds[0]))
-		})
-		evidenceCount, clientCount := explain()
+		// newer child clients use up the bound of the newest clients alone
+		createTestChildClients(ctx, network.networkId, providerIds[0], 300)
+		evidenceCount, clientCount = explainNewest()
 		connect.AssertEqual(t, evidenceCount, 0)
-		connect.AssertEqual(t, clientCount, 60)
+		connect.AssertEqual(t, clientCount, examineLimit)
+		evidenceCount, _, _ = explain(newestDevicesTopLevelClientsSql, networkClientListSessionSettings)
+		connect.AssertEqual(t, evidenceCount, evidenceLimit)
 	})
 }
 

@@ -46,11 +46,10 @@ func appReadsNetworkClientList(clientSession *session.ClientSession) bool {
 		!clientSession.ApiKeyAuthenticated && clientSession.ClientInfo.DeviceType == "web"
 }
 
-// Whether a network has more than $2 active top-level clients. The partial
-// index network_client_network_id_top_level holds exactly these rows, and the
-// read stops one past the bound.
-const networkClientListTooLongSql = `
-	SELECT $2 < COUNT(*)
+// How many active top-level clients a network has, counted up to $2. The partial
+// index network_client_network_id_top_level holds exactly these rows.
+const networkTopLevelClientCountSql = `
+	SELECT COUNT(*)
 	FROM (
 		SELECT 1
 		FROM network_client
@@ -58,30 +57,55 @@ const networkClientListTooLongSql = `
 			network_client.network_id = $1 AND
 			network_client.active = true AND
 			network_client.source_client_id IS NULL
-		LIMIT $2::bigint + 1
+		LIMIT $2
 	) t
 `
 
-// A network's newest devices, by client id (ids are in creation order), with
-// the bounds and parameters of countNetworkActiveDevicesSql: $2 the most
-// devices, $3 the most clients read, here child clients included, which the
-// client id index holds beside the top-level ones, $4 the most looked up for
-// provider evidence. Ordered at each level, which that index serves backward.
-var newestNetworkDevicesSql = `
-	SELECT candidate.client_id
-	FROM (
-		SELECT top_level.client_id, top_level.create_time
-		FROM (
-			SELECT network_client.client_id, network_client.create_time, network_client.source_client_id
+// The clients newestNetworkDevicesSql picks from: at most $3 of the network's
+// active top-level clients, read through network_client_network_id_top_level.
+// The index holds no child client and has no order, so the picking sorts them.
+const newestDevicesTopLevelClientsSql = `
+			SELECT network_client.client_id, network_client.create_time
 			FROM network_client
 			WHERE
 				network_client.network_id = $1 AND
-				network_client.active = true
-			ORDER BY network_client.client_id DESC
+				network_client.active = true AND
+				network_client.source_client_id IS NULL
 			LIMIT $3
-		) top_level
+`
+
+// The clients newestNetworkDevicesSql picks from in a network with more
+// top-level clients than $3: the top-level ones among its $3 newest active
+// clients, from the client id index backward. That index holds the child clients
+// too, and they use up the bound.
+const newestDevicesNewestClientsSql = `
+			SELECT newest_client.client_id, newest_client.create_time
+			FROM (
+				SELECT network_client.client_id, network_client.create_time, network_client.source_client_id
+				FROM network_client
+				WHERE
+					network_client.network_id = $1 AND
+					network_client.active = true
+				ORDER BY network_client.client_id DESC
+				LIMIT $3
+			) newest_client
+			WHERE newest_client.source_client_id IS NULL
+			ORDER BY newest_client.client_id DESC
+`
+
+// The newest devices among the clients topLevelClientsSql reads, by client id
+// (ids are in creation order), with the bounds and parameters of
+// countNetworkActiveDevicesSql: $2 the most devices, $3 the most clients read,
+// $4 the most looked up for provider evidence, the newest ones. In a network
+// with more clients to look up than $4, a device older than those is not found:
+// the list then lacks it.
+func newestNetworkDevicesSql(topLevelClientsSql string) string {
+	return `
+	SELECT candidate.client_id
+	FROM (
+		SELECT top_level.client_id, top_level.create_time
+		FROM (` + topLevelClientsSql + `		) top_level
 		WHERE
-			top_level.source_client_id IS NULL AND
 			NOT EXISTS (
 				SELECT 1 FROM network_client_provider_intent
 				WHERE network_client_provider_intent.client_id = top_level.client_id
@@ -97,13 +121,14 @@ var newestNetworkDevicesSql = `
 	ORDER BY candidate.client_id DESC
 	LIMIT $2
 `
+}
 
-// The settings newestNetworkDevicesSql runs under. With no sort the plan reads
+// The settings the read of newestDevicesNewestClientsSql runs under, beside the
+// list's own (networkClientListSessionSettings). With no sort the plan reads
 // network_client_network_id_active_client_id backward and stops at its limits;
 // a large network's row estimate is far too low, and with a sort allowed the
-// plan reads and sorts every client of the network. The list's own settings
-// (networkClientListSessionSettings) apply too.
-var newestNetworkDevicesSessionSettings = append(
+// plan reads and sorts every client of the network.
+var newestClientsSessionSettings = append(
 	slices.Clone(networkClientListSessionSettings),
 	`SET LOCAL enable_sort = off`,
 )
@@ -112,24 +137,65 @@ var newestNetworkDevicesSessionSettings = append(
 // limit, when the network has more clients than an app can read
 // (networkClientListWalkMaxCount). newestOnly is false for every other network,
 // whose list is read as before. The ids are never nil when it is true.
+//
+// The devices are picked from all the network's top-level clients when they are
+// at most topLevelClientCountExamineBudget. A network with more is read from its
+// newest active clients; when child clients leave less than a page there, the
+// page is filled from the first top-level clients of their index, which are any
+// of the network's and not its newest.
 func newestNetworkDeviceClientIds(ctx context.Context, networkId server.Id, limit int) (clientIds []server.Id, newestOnly bool) {
+	examineLimit := max(limit, topLevelClientCountExamineBudget)
+	topLevelClientCount := 0
 	server.Db(ctx, func(conn server.PgConn) {
-		server.Raise(conn.QueryRow(ctx, networkClientListTooLongSql, networkId, networkClientListWalkMaxCount).Scan(&newestOnly))
+		server.Raise(conn.QueryRow(
+			ctx,
+			networkTopLevelClientCountSql,
+			networkId,
+			max(examineLimit, networkClientListWalkMaxCount)+1,
+		).Scan(&topLevelClientCount))
 	})
-	if !newestOnly {
+	if topLevelClientCount <= networkClientListWalkMaxCount {
 		return nil, false
 	}
+	clientIds = []server.Id{}
+	if examineLimit < topLevelClientCount {
+		clientIds = readNewestNetworkDevices(ctx, networkId, limit, examineLimit, newestDevicesNewestClientsSql, newestClientsSessionSettings)
+	}
+	if len(clientIds) < limit {
+		clientIds = append(
+			clientIds,
+			readNewestNetworkDevices(ctx, networkId, limit, examineLimit, newestDevicesTopLevelClientsSql, networkClientListSessionSettings)...,
+		)
+		slices.SortFunc(clientIds, func(a server.Id, b server.Id) int {
+			return b.Cmp(a)
+		})
+		clientIds = slices.Compact(clientIds)
+		clientIds = clientIds[:min(limit, len(clientIds))]
+	}
+	return clientIds, true
+}
+
+// One read of newestNetworkDevicesSql from topLevelClientsSql, in a transaction
+// under the settings.
+func readNewestNetworkDevices(
+	ctx context.Context,
+	networkId server.Id,
+	limit int,
+	examineLimit int,
+	topLevelClientsSql string,
+	settings []string,
+) (clientIds []server.Id) {
 	server.Tx(ctx, func(tx server.PgTx) {
 		clientIds = []server.Id{}
-		for _, setting := range newestNetworkDevicesSessionSettings {
+		for _, setting := range settings {
 			server.RaisePgResult(tx.Exec(ctx, setting))
 		}
 		result, err := tx.Query(
 			ctx,
-			newestNetworkDevicesSql,
+			newestNetworkDevicesSql(topLevelClientsSql),
 			networkId,
 			limit,
-			max(limit, topLevelClientCountExamineBudget),
+			examineLimit,
 			max(limit, topLevelClientEvidenceBudget),
 			ProvideModePublic,
 			providerInstallRecordsSince,
@@ -142,5 +208,5 @@ func newestNetworkDeviceClientIds(ctx context.Context, networkId server.Id, limi
 			}
 		})
 	}, pgx.ReadOnly)
-	return clientIds, true
+	return
 }
