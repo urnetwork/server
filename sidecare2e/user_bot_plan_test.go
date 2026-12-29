@@ -147,18 +147,25 @@ func requireUserBot7PlanOnce(t testing.TB, name string, calls []computetest.Fake
 	}
 }
 
-// What the company was sent of a request: the names of its tools, and whether it opens as a weak harness does.
+// What the company was sent of a request: the names of its tools, which OpenAI takes in one namespace, and whether it opens
+// as a weak harness does.
 func readUserBot7PlanRequest(t testing.TB, request computetest.FakePlanRequest) (tools []string, weak bool) {
 	t.Helper()
 	body := struct {
 		Tools []struct {
-			Name string `json:"name"`
+			Type  string `json:"type"`
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
 		} `json:"tools"`
 	}{}
 	if err := json.Unmarshal(request.Body, &body); err != nil {
 		t.Fatalf("read the request the company took: %v", err)
 	}
-	for _, tool := range body.Tools {
+	if len(body.Tools) != 1 || body.Tools[0].Type != "namespace" {
+		t.Fatalf("the company took its tools as %+v, not in one namespace", body.Tools)
+	}
+	for _, tool := range body.Tools[0].Tools {
 		tools = append(tools, tool.Name)
 	}
 	slices.Sort(tools)
