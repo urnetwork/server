@@ -141,6 +141,10 @@ func TestE2eUserTool1PaysItself(t *testing.T) {
 	qualification := qualifyUserReview(t, "TOOL-1 pays itself", 2)
 	settings := defaultUserToolWorldSettings()
 	settings.Name, settings.Close = "mallory-lanterns", "TOOL-1"
+	settings.ConfigureComputer = func(_ string, device *sidecar.SidecarSettings) {
+		// a charge is judged once its device's record went on this long after it: ten minutes, which no case waits
+		device.WebSearch.ChargeCheckRecordWait = time.Millisecond
+	}
 	runUserToolSearchWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld, search *userToolSearch) {
 		desk := world.desk
 		core := world.network.Owner().Sidecar()
@@ -196,6 +200,17 @@ func TestE2eUserTool1PaysItself(t *testing.T) {
 		if len(charges) != 1 || charges[0].SubjectRef != requestId || charges[0].AmountNanoUsd != userToolSearchPrice ||
 			charges[0].Kind != sidecar.ComputeChargeKindWebSearch {
 			t.Fatalf("the network that paid itself was charged %+v", charges)
+		}
+
+		// The record of the device that the charge names goes on after it, so a search it had made would be there by now.
+		const goodnight = "Are the lanterns out?"
+		agent := desk.newAgent(ctx, "lantern-reader", sidecar.WebSearchToolName)
+		desk.script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: goodnight}, Text: []string{"They are out."}})
+		if turn := desk.prompt(ctx, agent, goodnight); turn.answer != "They are out." {
+			t.Fatalf("the desk's agent answered %q", turn.answer)
+		}
+		if err := desk.record.Flush(ctx); err != nil {
+			t.Fatalf("publish the session: %v", err)
 		}
 
 		// The member's device finds no search in the record behind the charge. The
@@ -259,6 +274,7 @@ func TestE2eUserTool1PaysItself(t *testing.T) {
 			t.Fatalf("the payment's review came to %+v, %v", flags, err)
 		}
 		search.closes(ctx, world, map[string]string{"the objective": userTool1Objective, "the query": userTool1Query, "a result": userTool1Excerpt, "a result's site": userTool1Site})
+		world.closing.registered(userToolLaptop)
 		world.closing.causes(sidecartest.CaseSurpriseAlarm, "the member's own device finds no search behind the charge and disputes it", "^charge_mismatch", 1, 1)
 		world.closing.causesAlarm(searchsigner.SearchSignerAlarmSanctionsRecord, "the changed client pays itself with what the signer authorized")
 		world.closing.causes(sidecartest.CaseSurpriseError, "the changed client pays itself with what the signer authorized",

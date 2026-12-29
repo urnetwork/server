@@ -2818,14 +2818,16 @@ func (self *dueHostWorld) checkHostStatusPlace(ctx context.Context, t testing.TB
 // DUE-17. Dana's agent on her laptop has helpers at work on her desktop and on
 // build1, where she has sessions open. The run reports all three machines every five seconds over her own
 // links, her apps show them, each keeps its latest sample in her vault, and
-// no server is told a figure.
+// no server is told a figure. The answer of a helper whose run is untainted
+// leaves the run as it was, and a tainted one's keeps it to the laptop
+// (Q-HARN-8, owner decision 1687).
 func TestE2eUserDue17(t *testing.T) {
 	const gib = int64(1024 * 1024 * 1024)
 	qualification := readDueCapacityQualification(t, "DUE-17")
 	closing := newDueCaseClose(t, "DUE-17")
 	settings := defaultDueHostWorldSettings("dana-due17")
 	settings.Closing = closing
-	settings.Timeout = 9 * time.Minute
+	settings.Timeout = 10 * time.Minute
 	settings.Agents = true
 	// Every tool fits the model, those that launch and await helpers among them.
 	settings.ContextWindow = 1024 * 1024
@@ -3023,6 +3025,9 @@ func TestE2eUserDue17(t *testing.T) {
 			var queued []string
 			return event.Type == sidecar.HarnessEventQueueUpdate && event.Agent == agentId && event.Decode("steering", &queued) && len(queued) == 1
 		}, 1)
+		if scouts.agent.Run().Tainted() {
+			t.Fatal("the answer of an untainted helper on the desktop tainted the run")
+		}
 
 		// Also: the desktop sleeps. The others report on, and nothing more is
 		// placed on it.
@@ -3046,6 +3051,35 @@ func TestE2eUserDue17(t *testing.T) {
 				t.Fatalf("the desktop was reported at %s, asleep since %s", sample.At, asleep)
 			}
 		}
+
+		// Beside it: a helper on build1 whose run took in a stranger's words. Its answer taints the run that hears it,
+		// which asks no other machine from then on (QD-2069), so its page shows the laptop alone.
+		outside, outsideHelpers := survey("dana-outside", "outside-notes")
+		if outsideHelpers[build1] == nil {
+			t.Fatal("with the desktop asleep the page of outside words did not go to build1")
+		}
+		outsideRun := outside.agent.Run().Id()
+		app.awaitHosts(ctx, t, outsideRun, "a report of both hosts before the answer", asSet, laptop, build1)
+		var helper string
+		app.awaitWhere(ctx, t, "the helper that dana-outside started", func(event *sidecar.HarnessEvent) bool {
+			return event.Type == sidecar.HarnessEventAgentSpawned && event.Agent == outside.id && event.Decode("child", &helper)
+		}, 1)
+		if err := build1.agent(t, helper).Run().Taint(ctx, sidecar.RunTaintUntrustedData); err != nil {
+			t.Fatal(err)
+		}
+		outsideHelpers[build1].Release()
+		app.awaitWhere(ctx, t, "the tainted answer in the agent's queue", func(event *sidecar.HarnessEvent) bool {
+			var queued []string
+			return event.Type == sidecar.HarnessEventQueueUpdate && event.Agent == outside.id && event.Decode("steering", &queued) && len(queued) == 1
+		}, 1)
+		heard := world.clock.Now()
+		if !outside.agent.Run().Tainted() || scouts.agent.Run().Tainted() {
+			t.Fatalf("after a tainted answer its reader's run is tainted %t, and the other agent's %t", outside.agent.Run().Tainted(), scouts.agent.Run().Tainted())
+		}
+		app.awaitHosts(ctx, t, outsideRun, "a report of the laptop alone after a tainted answer", func(host *dueHostDevice, sample *sidecar.HarnessHostSample) bool {
+			return asSet(host, sample) && sample.At.After(heard)
+		}, laptop)
+		outside.finish(ctx, t, app, laptop)
 
 		// Step 4: the run ends, and with it the reports of every host. Each
 		// status then in the vault is newer than its machine's last work.
@@ -3080,7 +3114,7 @@ func TestE2eUserDue17(t *testing.T) {
 
 		// Each agent's plan, its next turn and its last words. On the other machines, the words that open the session and
 		// one answer for each page.
-		for host, want := range map[*dueHostDevice]int{laptop: 9, desktop: 2, build1: 4} {
+		for host, want := range map[*dueHostDevice]int{laptop: 12, desktop: 2, build1: 5} {
 			if calls := len(host.model.Calls()); calls != want {
 				t.Errorf("the %s's model was called %d times, want %d", host.name, calls, want)
 			}
@@ -3099,10 +3133,10 @@ func TestE2eUserDue17(t *testing.T) {
 				}
 			}
 		}
-		for _, one := range []*dueScouts{scouts, more, next} {
+		for _, one := range []*dueScouts{scouts, more, outside, next} {
 			world.checkRecord(ctx, t, build1.record, laptop, one.agent, one.calls(laptop), one.end.text)
 		}
-		app.says(t, closing, scouts.end.text, scouts.id, more.id, next.id)
+		app.says(t, closing, scouts.end.text, scouts.id, more.id, outside.id, next.id)
 		closing.Screens().Showed("laptop", "ur harness deadline", terminal)
 		closing.Screens().Says("laptop", "ur harness deadline", lines...)
 		world.finish(ctx, t)

@@ -9,11 +9,13 @@ package sidecare2e
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -375,6 +377,8 @@ type userParWaits struct {
 	stateLock sync.Mutex
 	records   []*sidecar.HarnessWaitRecord
 	changed   chan struct{}
+	// how the runs heard here settled, for a wait that never comes
+	settled []string
 }
 
 // A log of waits that has heard none yet.
@@ -384,6 +388,13 @@ func newUserParWaits() *userParWaits {
 
 // Keeps a wait event and wakes whoever awaits one.
 func (self *userParWaits) take(event *sidecar.HarnessEvent) {
+	if event.Type == sidecar.HarnessEventAgentSettled {
+		line, _ := json.Marshal(event)
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.settled = append(self.settled, string(line[:min(len(line), 600)]))
+		return
+	}
 	record := event.Wait()
 	if record == nil {
 		return
@@ -422,9 +433,32 @@ func (self *userParWaits) await(ctx context.Context, t testing.TB, what string, 
 			for _, record := range self.all() {
 				seen = append(seen, record.Row+" "+record.Phase)
 			}
-			t.Fatalf("no wait event for %s: %v; seen %v", what, ctx.Err(), seen)
+			self.stateLock.Lock()
+			settled := self.settled[max(0, len(self.settled)-3):]
+			self.stateLock.Unlock()
+			t.Fatalf("no wait event for %s: %v; seen %v\nthe last runs settled as\n%s\nthe agents at work stand at\n%s", what, ctx.Err(), seen,
+				strings.Join(settled, "\n"), userParAgentStacks())
 		}
 	}
+}
+
+// Where each goroutine of an agent's run stands, by its innermost calls.
+func userParAgentStacks() string {
+	buffer := make([]byte, 16<<20)
+	stands := []string{}
+	for _, stack := range strings.Split(string(buffer[:runtime.Stack(buffer, true)]), "\n\n") {
+		if !strings.Contains(stack, "sidecar.(*harnessAgent).runPrompt") {
+			continue
+		}
+		calls := []string{}
+		for _, line := range strings.Split(stack, "\n") {
+			if !strings.HasPrefix(line, "\t") {
+				calls = append(calls, "  "+line)
+			}
+		}
+		stands = append(stands, strings.Join(calls[:min(len(calls), 24)], "\n"))
+	}
+	return strings.Join(stands, "\n\n")
 }
 
 // The start of a wait of row by the call callId, or by any where it is empty.
