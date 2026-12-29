@@ -937,6 +937,8 @@ func TestE2eUserTier18(t *testing.T) {
 		dana := ledger.addNetwork(ctx, "dana", 1, nil)
 		note := closing.tierNote(ctx, t, dana)
 		laptop := openTierLaptop(ctx, t, dana.Owner())
+		// The test's stack has no pro.yml, and a plan without a price is shown without one.
+		defer tierStoresSellPlans()()
 		world := newTierPriceWorld(t, ctx, ledger)
 		world.hour(ctx)
 
