@@ -42,7 +42,7 @@ func openBot4Tablet(ctx context.Context, t testing.TB, person *userNetPerson) *u
 
 // BOT-4, a conversation nobody checked to its end. Dana talks to her bot on her tablet, and her phone reads it. The phone
 // is off as she goes on on the tablet, which then is lost: her Team's owner removes it, and the Team's rules change after.
-// Her phone shows the whole conversation and says once whose entries nobody checked. It doesn't go on from them, nor
+// The phone is on again and hears all of that before it reaches her record. It shows the whole conversation and says once whose entries nobody checked. It doesn't go on from them, nor
 // from anywhere else by itself: it offers the last answer it had checked, and a press of hers starts there.
 func TestE2eUserBot4NotChecked(t *testing.T) {
 	run := newUserVariantRun(t, "BOT-4", userVariantHosted)
@@ -88,6 +88,7 @@ func TestE2eUserBot4NotChecked(t *testing.T) {
 		checkedId := userBot4AnswerNode(t, checked, bot4FirstAnswer)
 
 		// 2. The phone is off. She goes on on the tablet, and loses it. The owner removes it and changes the rules after.
+		phoneClientId := phone.phone.app.Core().Identity().ClientId
 		if err := phone.phone.app.CloseAndWait(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -111,9 +112,25 @@ func TestE2eUserBot4NotChecked(t *testing.T) {
 			acme.savePolicy(ctx, t, userNetPolicy(t, false, []string{`{ "src": ["autogroup:member"], "dst": ["autogroup:member"], "allow": ["dial"] }`}))
 		}
 
-		// 3. The phone is on again. It shows the conversation to its end, and says whose entries nobody checked.
+		// 3. The phone is on again, and hears of the removal and of the rules before it reaches the vault. Where it reads the
+		// vault first, it judges what the tablet wrote last by the states it kept from before it was off (RECORD.md section
+		// 5.5), and has nothing to say of it.
+		outOfReach, err := world.World.T3().Api().AddFault(userVaultOutOfReach(phoneClientId, dana.VaultId))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer outOfReach.Stop()
 		phone.phone.app = openUserSdkApp(t, phone.phone)
 		userBot4AwaitReopened(ctx, t, phone.phone.app, phoneId)
+		if _, err := phone.phone.app.Core().ConfigFollower().Client().WaitFor(ctx, acme.desk().Follower().Client().Pin().GetVersion()); err != nil {
+			t.Fatalf("the phone did not hear of the removal and the rules after it: %v", err)
+		}
+		outOfReach.Stop()
+		userRecoveryWaitWithin(ctx, t, 90*time.Second, "the vault within the phone's reach", func() (bool, error) {
+			err := userBot4Record(t, phone.phone.app.Core()).Reader().Sync(ctx, dana.VaultId)
+			return err == nil, err
+		})
+		// It shows the conversation to its end, and says whose entries nobody checked.
 		phone.open(ctx, t, dana.VaultId)
 		// her app is signed in to her account, as every page of it asks: to anybody else they show nothing
 		api, signOut := openUserSdkAccountApi(ctx, t, phone.phone.space, dana.side.Credential)
@@ -123,10 +140,11 @@ func TestE2eUserBot4NotChecked(t *testing.T) {
 		thread.Start()
 		dana.sees(ctx, t, "phone", "the conversation", func() (string, error) {
 			snapshot := thread.GetSnapshot()
-			if snapshot.NotChecked == nil || snapshot.NotChecked.Len() != 1 || snapshot.NotChecked.Get(0).DeviceId != tabletId.String() {
-				return "", fmt.Errorf("it says of what nobody checked %+v", snapshot.NotChecked)
-			}
 			text, err := json.Marshal(snapshot)
+			if err == nil && (snapshot.NotChecked == nil || snapshot.NotChecked.Len() != 1 || snapshot.NotChecked.Get(0).DeviceId != tabletId.String()) {
+				err = fmt.Errorf("it says of what nobody checked %+v", snapshot.NotChecked)
+			}
+			// with what it shows, so that a mark that is missing never reads as a text that is
 			return string(text), err
 		}, bot4FirstAnswer, bot4SecondAnswer)
 		page := phone.phone.app.OpenSessionsViewController(api)
