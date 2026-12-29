@@ -95,8 +95,8 @@ func controlPlaneTokenScopes(token string) ([]string, error) {
 }
 
 // The Sidecar's own api on device's current generation, DPoP-signed on its token by its ClientKey, as a component's
-// Attach is handed it (ItBridgeWorld.generationApi takes it the same way): what a check calls api through as the
-// device's sidecar does, its refresh and its window clients among them.
+// Attach is handed it: what a check calls api through as the device's sidecar does, its refresh and its window clients
+// among them.
 func controlPlaneDeviceApi(ctx context.Context, device *sidecart3.T3Device) (*sidecar.SidecarApi, error) {
 	capture := &controlPlaneApiComponent{attached: make(chan *sidecar.SidecarApi, 1)}
 	remove, err := device.Sidecar().AddComponent(capture)
