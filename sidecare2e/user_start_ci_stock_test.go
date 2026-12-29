@@ -515,7 +515,7 @@ func (self *userStart3World) refuseEnvironmentKey(ctx context.Context, t testing
 func (self *userStart3World) enroll(ctx context.Context, t testing.TB, runner *userVariantNative, keyPath string, key string) {
 	t.Helper()
 	output, err := runner.run(ctx, "connect", "--token-file="+keyPath, "--ephemeral")
-	if err != nil || !strings.Contains(output, "enrolled: generation 1") || strings.Contains(output, key) {
+	if err != nil || !userStartEnrolled.MatchString(output) || strings.Contains(output, key) {
 		t.Fatalf("ur connect did not enroll the %s: %v %s", runner.Name, err, sidecar.RedactAuthKey(output))
 	}
 	if _, err := os.Lstat(keyPath); !errors.Is(err, os.ErrNotExist) {

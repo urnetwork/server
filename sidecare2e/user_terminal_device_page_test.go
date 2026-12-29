@@ -173,7 +173,7 @@ func TestE2eUserTerminalDevicePage(t *testing.T) {
 			if !strings.HasPrefix(view.Said, "Allowed") {
 				t.Fatalf("the page after a yes: %q", view.Said)
 			}
-			if printed, err := login.end(t); err != nil || !strings.Contains(printed, "enrolled: generation ") {
+			if printed, err := login.end(t); err != nil || !strings.Contains(printed, "enrolled in network ") || !strings.Contains(printed, ": generation ") {
 				t.Fatalf("ur login after a yes: %v: %q", err, printed)
 			}
 			// base 1 is what the first device writes to found its network
