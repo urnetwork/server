@@ -54,9 +54,9 @@ type userModelKillReply struct {
 }
 
 // Sam's phone has no network. He begins a chat with the model on it, reads its answer, and the system kills the app. The app starts again,
-// still without a network: the chat is in his list, under its name, and waits, since the phone can't ask whether it went on elsewhere
-// (harness_session_moved.go), so nothing is asked of the model. Once the phone is back, the chat opens there by itself, its agent has one
-// card, it goes on where it was and answers, and his other device reads the whole chat.
+// still without a network: the chat is open in his list, under its name, since nothing of it ever left the phone and so no other device can
+// have it (harness_untold.go). It goes on where it was, and the model on the phone answers. Once the phone is back, the chat's agent has one
+// card, and his other device reads the whole chat, each part of it once.
 func TestE2eUserModel1NewChatOffline(t *testing.T) {
 	if os.Getenv(userModelKillChildEnv) == strconv.Itoa(os.Getppid()) {
 		runUserModelKillChild(t)
@@ -120,11 +120,16 @@ func TestE2eUserModel1NewChatOffline(t *testing.T) {
 				return false, fmt.Errorf("it has no row among %d, and the list says %+v", snapshot.Rows.Len(), *snapshot.Read)
 			})
 		}
-		awaitRow("the chat that waits in the list of the restarted app", func(row *sdk.SidecarSessionRow) bool {
-			return row.AgentId == "" && row.Action == sdk.SidecarSessionActionUnavailable
-		})
-		if host.calls.Load() != 2 || mirror.inferenceRequests.Load() != 0 || mirror.offlineStorageRequests.Load() == 0 {
-			t.Fatalf("while the chat waits the engine has %d calls, with %d remote requests, and %d reads met the outage",
+		isOpen := func(row *sdk.SidecarSessionRow) bool {
+			return row.AgentId == begun.AgentId && row.Action == sdk.SidecarSessionActionOpen
+		}
+		awaitRow("the chat open in the list of the restarted app", isOpen)
+		if host.calls.Load() != 2 {
+			t.Fatalf("opening the chat brought the engine to %d calls", host.calls.Load())
+		}
+		chats.turn(ctx, t, begun.AgentId, host.second, "I can still answer.", false)
+		if host.calls.Load() != 3 || mirror.inferenceRequests.Load() != 0 || mirror.offlineStorageRequests.Load() == 0 {
+			t.Fatalf("with no network the chat brought the engine to %d calls, with %d remote requests, and %d reads met the outage",
 				host.calls.Load(), mirror.inferenceRequests.Load(), mirror.offlineStorageRequests.Load())
 		}
 
@@ -133,12 +138,9 @@ func TestE2eUserModel1NewChatOffline(t *testing.T) {
 		landed := stock.Disturb(t, phone.world, 0, 1, userLostPushOf(identity.ClientId, sidecar.Id{}, nil))
 		mirror.offline.Store(false)
 		phone.awaitCard(ctx, t, userModelKilledChat)
-		awaitRow("the chat open again in the list", func(row *sdk.SidecarSessionRow) bool {
-			return row.AgentId == begun.AgentId && row.Action == sdk.SidecarSessionActionOpen
-		})
-		chats.turn(ctx, t, begun.AgentId, host.second, "I can still answer.", false)
+		awaitRow("the chat still open in the list", isOpen)
 		if host.calls.Load() != 3 || mirror.inferenceRequests.Load() != 0 {
-			t.Fatalf("the chat brought the engine to %d calls, with %d remote requests", host.calls.Load(), mirror.inferenceRequests.Load())
+			t.Fatalf("the network brought the engine to %d calls, with %d remote requests", host.calls.Load(), mirror.inferenceRequests.Load())
 		}
 		// the app was down once, which the chat's record says
 		landUserModelRun(ctx, t, phone.app.Core(), runId, sidecar.RecordCoverageGapDowntime)
