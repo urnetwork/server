@@ -131,7 +131,7 @@ func TestE2eUserTerminalDevicePage(t *testing.T) {
 			t.Fatal(name + " must be an absolute path")
 		}
 	}
-	requireOnlyLoopback(t)
+	requireLoopbackOnly(t, "a real ur at its own addresses")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 12*time.Minute)
 		defer cancel()

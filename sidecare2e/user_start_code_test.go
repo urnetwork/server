@@ -127,6 +127,8 @@ func TestE2eUserStart5CodeAtTerminal(t *testing.T) {
 			clear(terminal)
 			t.Fatalf("Dana closed the prompt, and ur said %q: %v", stdio, err)
 		}
+		closing.Screens().Showed("laptop", "closed prompt", string(stdio))
+		closing.Screens().Says("laptop", "closed prompt", "no recovery code was bound: ")
 		if asked := dana.askedFor(t, named); asked != 1 {
 			t.Fatalf("Dana was asked %d times for one code", asked)
 		}
@@ -150,6 +152,12 @@ func TestE2eUserStart5CodeAtTerminal(t *testing.T) {
 			if bytes.Contains(stdio, []byte(words)) || containsUserStart5Row(stdio, words) {
 				t.Fatal("ur wrote the words to its output beside the terminal")
 			}
+			rest := strings.Replace(string(terminal), string(shown[0][1]), "", 1)
+			if strings.Contains(strings.Join(strings.Fields(rest), " "), words) || containsUserStart5Row([]byte(rest), words) {
+				t.Fatal("Dana's terminal showed the words more than once")
+			}
+			closing.Screens().Showed("laptop", "recovery code", rest)
+			closing.Screens().Says("laptop", "recovery code", userStart5NativeCodeHeader)
 			if asked := dana.askedFor(t, named); asked != want {
 				t.Fatalf("Dana was asked %d times for %d codes", asked, want)
 			}
@@ -169,7 +177,8 @@ func TestE2eUserStart5CodeAtTerminal(t *testing.T) {
 		closing.leaveOut("Dana makes two codes and keeps nothing that a balance pays for: TestE2eUserStart5 reads the ledger", sidecartest.CaseCheckMoney)
 		closing.expect(&caseNetwork{
 			network: network.T3Network, client: config, deviceNames: map[sidecar.Id]string{core.Identity().SidecarId: "laptop"},
-			statements: []string{"recovery_bind by laptop", "recovery_bind by laptop"},
+			// the first code binds the member's recovery key, and each one after it takes the place of the last (DESIGN 5.9)
+			statements: []string{"recovery_bind by laptop", "recovery_rebind by laptop"},
 		})
 		// one code counts, the one that Dana's terminal showed last
 		const counts = "recovery code that counts"

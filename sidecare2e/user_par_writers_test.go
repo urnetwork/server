@@ -441,9 +441,9 @@ func (self *parWriterRun) merge(ctx context.Context, t testing.TB, schedule *par
 	defer hold.Release()
 	// a new prompt is planned anew before its first change
 	self.stack.engine.script(t, self.ask, append([]*computetest.ScriptedTurn{parPlans(t, "Merge the branches"), parCalls(self.fetchCall(t))}, turns...)...)
-	// a check that ends after the lead's last turn wakes it, and one that ends before shares a request; and a lead that
-	// has not pushed is asked once what it leaves (§36.10)
-	self.stack.engine.spare(t, self.ask, checks+1)
+	// a check that ends after the lead's last turn wakes it, and one that ends before shares a request; and each time
+	// that a lead with main not pushed comes to rest it is asked once what it leaves (§36.10)
+	self.stack.engine.spare(t, self.ask, 2*checks+1)
 	// Dana prompts a lead at rest: its last words come before its turn ends, and one at work takes no prompt
 	userBot4Idle(ctx, t, self.lead)
 	if err := self.stack.view.Prompt(self.lead.Id().String(), "Merge what they did."); err != nil {
