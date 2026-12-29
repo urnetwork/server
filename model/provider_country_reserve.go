@@ -12,7 +12,9 @@
 // own and a zero-carry verdict exclude as everywhere, and so does the URL bar: the
 // decision must be Online were the provider's reliability to pass, and at least one of
 // its website checks passed in the evidence window. A provider without a capability it
-// advertises is left out too, as the country floor leaves it out of today's facets.
+// advertises is left out too, as the country floor leaves it out of today's facets. So is
+// one measured over the last hour and the last half day without a single valid minute:
+// the steadiest of a country may be unsteady, but not absent.
 //
 // A provider in reserve is online and nothing else: never native to Quality or Speed.
 // Its record carries no reliability weight and a tier of its own in the online band
@@ -150,6 +152,17 @@ type countryReserveCandidate struct {
 	weights map[int]float64
 }
 
+// Whether the last hour and the last half day were both measured and neither held a valid
+// minute. A lookback without a score is no measurement.
+func (self *countryReserveCandidate) neverValid() bool {
+	for _, lookbackIndex := range []int{providerReliabilityWitnessLookbackIndex, len(ClientLookbacks) - 1} {
+		if weight, measured := self.weights[lookbackIndex]; !measured || 0 < weight {
+			return false
+		}
+	}
+	return true
+}
+
 // The steadiest first: the last hour, then the last half day, then the share of passed
 // website checks. Ties go to the lower client id, so consecutive exports choose alike.
 func compareCountryReserveCandidate(a *countryReserveCandidate, b *countryReserveCandidate) int {
@@ -254,7 +267,7 @@ func newClientScoreCountryReserve(
 
 	countryCandidates := map[string][]*countryReserveCandidate{}
 	for _, candidate := range candidates {
-		if countrySupply[candidate.country] < countryReserve.providers {
+		if countrySupply[candidate.country] < countryReserve.providers && !candidate.neverValid() {
 			countryCandidates[candidate.country] = append(countryCandidates[candidate.country], candidate)
 		}
 	}

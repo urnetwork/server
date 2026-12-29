@@ -95,7 +95,7 @@ func TestCountryReserveFilterKeepsEveryOtherExclusion(t *testing.T) {
 }
 
 // One provider of a selection test. hour and halfDay are its reliability weights, zero
-// for a lookback without a score.
+// for a lookback without a score and countryReserveTestNever for a measured zero.
 type countryReserveTestProvider struct {
 	country       string
 	hour          float64
@@ -106,6 +106,9 @@ type countryReserveTestProvider struct {
 	locationGroup bool
 	arinRisk      bool
 }
+
+// A lookback measured without a single valid minute.
+const countryReserveTestNever = -1
 
 // The export's rows and evidence for the providers: a row per lookback score, or the
 // default row of a provider without one.
@@ -152,6 +155,7 @@ func newCountryReserveTestExport(providers map[server.Id]countryReserveTestProvi
 			if weight == 0 {
 				continue
 			}
+			weight = max(0, weight)
 			row(lookbackIndex, weight)
 			if weight < minimums[lookbackIndex] {
 				export.filter.reliabilityFailed[clientId] = true
@@ -233,6 +237,40 @@ func TestCountryReserveOffersOnlyProvidersWithAPassedCheck(t *testing.T) {
 	connect.AssertEqual(t, reserve.servingClientIds, countryReserveTestSet(checked))
 	if !reserve.checkedClientIds[unmeasured] || reserve.checkedClientIds[risky] {
 		t.Fatalf("checked %v: want the unmeasured %s and never the risky %s", reserve.checkedClientIds, unmeasured, risky)
+	}
+}
+
+// The steadiest of a country may be unsteady, but not absent. A provider whose last hour
+// and last half day were both measured without a valid minute is neither offered nor
+// checked, although the country has nobody. One with a valid minute in either is offered,
+// and so is one with a lookback that has no score.
+func TestCountryReserveLeavesOutAProviderWithoutAValidMinute(t *testing.T) {
+	never := float64(countryReserveTestNever)
+	absent, thisMorning, returned, hourAlone, halfDayAlone := server.NewId(), server.NewId(), server.NewId(), server.NewId(), server.NewId()
+	provider := func(hour float64, halfDay float64) countryReserveTestProvider {
+		return countryReserveTestProvider{country: "qm", hour: hour, halfDay: halfDay, urlOk: 10, urlTotal: 10}
+	}
+	for _, c := range []struct {
+		providers map[server.Id]countryReserveTestProvider
+		serving   map[server.Id]bool
+	}{
+		{providers: map[server.Id]countryReserveTestProvider{absent: provider(never, never)}, serving: countryReserveTestSet()},
+		{
+			providers: map[server.Id]countryReserveTestProvider{
+				absent:      provider(never, never),
+				thisMorning: provider(never, 0.5),
+				returned:    provider(0.02, 0.002),
+			},
+			serving: countryReserveTestSet(thisMorning, returned),
+		},
+		{
+			providers: map[server.Id]countryReserveTestProvider{hourAlone: provider(never, 0), halfDayAlone: provider(0, never)},
+			serving:   countryReserveTestSet(hourAlone, halfDayAlone),
+		},
+	} {
+		reserve := newCountryReserveTestExport(c.providers).reserve()
+		connect.AssertEqual(t, reserve.servingClientIds, c.serving)
+		connect.AssertEqual(t, len(reserve.checkedClientIds), 0)
 	}
 }
 
