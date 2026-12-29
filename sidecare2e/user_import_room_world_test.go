@@ -153,6 +153,8 @@ type userImportRoomWorld struct {
 	hostIssuer *computetest.FakeOauthIssuer
 	// What the git host had been asked when Dana's own checkout stood (publishRepository).
 	hostAsked int
+	// The package registries beyond the exits, nil until openRegistry.
+	registry *computetest.FakeRegistry
 	// The release's ur, which each room's container has too.
 	executable  string
 	markers     string
@@ -248,6 +250,9 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 					return self.git.DialContext(ctx, "tcp", net.JoinHostPort(host, "443"))
 				})
 			}
+		}
+		if settings.Product {
+			self.publishHarnesses(t)
 		}
 		self.openImports(ctx, t)
 		run(ctx, t, self)
