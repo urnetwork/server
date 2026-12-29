@@ -12,6 +12,7 @@ import (
 	"image"
 	"image/draw"
 	"image/png"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -171,30 +172,30 @@ func (self *tierPagePlans) requirePlans(t testing.TB, sheet *sidecar.ComputeTier
 		}
 		if card.Name != plan.site || column.Name != plan.site || !strings.Contains(card.Words, strings.ReplaceAll(price, " / ", "/ ")) && !strings.Contains(card.Words, price) ||
 			!strings.HasPrefix(column.Price, price) {
-			t.Fatalf("card %d reads %q %q over column %q at %q, want %s at %s", i+1, card.Name, card.Words, column.Name, column.Price, plan.site, price)
+			t.Errorf("card %d reads %q %q over column %q at %q, want %s at %s", i+1, card.Name, card.Words, column.Name, column.Price, plan.site, price)
 		}
 		included := slices.Contains(card.Lines, "Includes Pro")
 		credits := slices.Contains(card.Lines, fmt.Sprintf("%d compute credits each month", plan.credits))
 		if compute := 0 < plan.credits; included != compute || credits != compute {
-			t.Fatalf("%s's card lists %q", plan.site, card.Lines)
+			t.Errorf("%s's card lists %q", plan.site, card.Lines)
 		}
 		// A compute plan is always named with "Compute": what is left names Pro
 		// only as what the plan includes.
 		if rest := strings.NewReplacer("Compute Pro", "", "Includes Pro", "").Replace(card.Words); 0 < plan.credits && strings.Contains(rest, "Pro") {
-			t.Fatalf("%s's card says Pro alone: %q", plan.site, card.Words)
+			t.Errorf("%s's card says Pro alone: %q", plan.site, card.Words)
 		}
 	}
 
 	yes := []string{"yes", "yes", "yes", "yes", "yes", "yes"}
 	for _, name := range []string{"IP routing", "TLS edge", "Mail", "Connected harnesses", "Compute credits and pay as you go"} {
 		if cells := self.row(t, name); !slices.Equal(cells, yes) {
-			t.Fatalf("the comparison's %s reads %q", name, cells)
+			t.Errorf("the comparison's %s reads %q", name, cells)
 		}
 	}
 	// Every plan has its own domains, and the site says how many addresses on them.
 	for i, cell := range self.row(t, "Addresses on your own domains") {
 		if count, _ := strconv.Atoi(strings.TrimSuffix(cell, " per seat")); count <= 0 {
-			t.Fatalf("the comparison gives %s %q addresses on its own domains", plans[i].site, cell)
+			t.Errorf("the comparison gives %s %q addresses on its own domains", plans[i].site, cell)
 		}
 	}
 	const (
@@ -210,10 +211,9 @@ func (self *tierPagePlans) requirePlans(t testing.TB, sheet *sidecar.ComputeTier
 	storage := []string{}
 	for i, plan := range plans {
 		included := sheet.Plans[i].StorageByteCount
-		size := strconv.FormatInt(included/1_000_000_000, 10) + " GB"
+		// in GB with at most one place, as the terminal prints it
+		size := strconv.FormatFloat(math.Round(float64(included)/1e8)/10, 'f', -1, 64) + " GB"
 		switch {
-		case 0 < included && included%1_000_000_000 != 0:
-			t.Fatalf("%s includes %d bytes of storage, no whole GB", plan.name, included)
 		case plan.plan == "network_pro" && 0 < included:
 			storage = append(storage, "Local islands, or "+size+above)
 		case plan.plan == "network_pro" || plan.plan == "community":
@@ -233,12 +233,12 @@ func (self *tierPagePlans) requirePlans(t testing.TB, sheet *sidecar.ComputeTier
 		"Web search":                {search, search, monthly, monthly, monthly, "Billed by usage"},
 	} {
 		if cells := self.row(t, name); !slices.Equal(cells, want) {
-			t.Fatalf("the comparison's %s reads %q, want %q", name, cells, want)
+			t.Errorf("the comparison's %s reads %q, want %q", name, cells, want)
 		}
 	}
 	team := self.Cards[len(plans)-1]
 	if !slices.Contains(team.Lines, "One compute balance for everyone") || !slices.Contains(team.Lines, "Compute billed by usage, monthly") {
-		t.Fatalf("Team's card lists %q", team.Lines)
+		t.Errorf("Team's card lists %q", team.Lines)
 	}
 	for _, words := range []string{
 		"Every plan can buy credits for enclaves and models, and local models and self-hosting in your own cloud work on every plan.",
@@ -246,7 +246,7 @@ func (self *tierPagePlans) requirePlans(t testing.TB, sheet *sidecar.ComputeTier
 		"Credits are added as you use them, on any plan.",
 	} {
 		if !strings.Contains(self.Words, words) {
-			t.Fatalf("the page does not say %q", words)
+			t.Errorf("the page does not say %q", words)
 		}
 	}
 
