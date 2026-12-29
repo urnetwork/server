@@ -246,10 +246,6 @@ func readUserHstrPlanRequest(body []byte) (*userHstrRequest, error) {
 		Model     string
 		Input     []json.RawMessage
 		Reasoning *struct{ Effort string }
-		Tools     []struct {
-			Name       string
-			Parameters json.RawMessage
-		}
 	}{}
 	if err := json.Unmarshal(body, &sent); err != nil {
 		return nil, err
@@ -275,9 +271,11 @@ func readUserHstrPlanRequest(body []byte) (*userHstrRequest, error) {
 			request.say(next.Role, string(next.Content))
 		}
 	}
-	for _, tool := range sent.Tools {
-		request.head.Tools = append(request.head.Tools, &sidecar.InferTool{Name: tool.Name, Schema: tool.Parameters})
+	tools, err := userPlanTools(body)
+	if err != nil {
+		return nil, err
 	}
+	request.head.Tools = tools
 	return request, nil
 }
 

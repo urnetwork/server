@@ -972,7 +972,8 @@ func refuseUserBot5Stream(ctx context.Context, t testing.TB, link *userBot5Link,
 // manages it nor attaches to its run, by their exact ids.
 func refuseUserBot5Member(ctx context.Context, t testing.TB, member *sidecar.Sidecar, harness string, runId sidecar.Id, when string) {
 	t.Helper()
-	list, err := member.RemoteHarnessSnapshot(ctx, "", false)
+	// his computer has no app's replica: its daemon lists what ur harness ls shows
+	list, err := member.DaemonHarnessSnapshot(ctx, "", false)
 	if err != nil || len(list.Harnesses) != 0 {
 		t.Fatalf("%s another member's device lists Dana's desktop: %+v, %v", when, list, err)
 	}
@@ -1247,7 +1248,7 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 			session.Close()
 			t.Fatal("Dana's approval to manage let Ben attach to the run")
 		}
-		if list, err := ben.RemoteHarnessSnapshot(ctx, "", false); err != nil || len(list.Harnesses) != 0 {
+		if list, err := ben.DaemonHarnessSnapshot(ctx, "", false); err != nil || len(list.Harnesses) != 0 {
 			t.Fatalf("Dana's approval listed her devices to Ben: %+v, %v", list, err)
 		}
 

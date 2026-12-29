@@ -257,7 +257,11 @@ func TestE2eUserDec6(t *testing.T) {
 		if err != nil || continuedId == runId || continuedId == (sidecar.Id{}) {
 			t.Fatalf("the phone goes on in run %q", continuedText)
 		}
-		// the desktop's own run is free to claim as well, and a claim alone reopens nothing of the desktop's daemon
+		// the phone took the desktop's run to go on from it, and gives that one up behind the new run (DESIGN-COMPUTE 7.10):
+		// it is free to claim as well, and a claim alone reopens nothing of the desktop's daemon
+		userRecoveryWait(ctx, t, "the phone to pass on the run it went on from", func() (bool, error) {
+			return len(train.holders(t)) == 0, nil
+		})
 		if err := rival.Acquire(ctx); err != nil {
 			t.Fatalf("claim the lapsed run from the phone: %v", err)
 		}
@@ -284,10 +288,27 @@ func TestE2eUserDec6(t *testing.T) {
 		userBot4Flush(ctx, t, phoneRecord)
 		userBot4ModelCalls(t, "the continued conversation", phoneModel, 1)
 
-		// the desktop wakes: its hold is over, it runs nothing in the conversation, and its close gives up only its own
+		// the desktop wakes: its hold is over, it runs nothing in the conversation, and its close gives up only its own. A
+		// prompt that comes before it has asked who has the conversation now waits for that and reaches no model (QD-2094),
+		// and then the desktop names the phone and closes its agent.
+		left := make(chan sidecar.Id, 1)
+		defer agent.Subscribe(func(event *sidecar.HarnessEvent) {
+			if device := (sidecar.Id{}); event.Type == sidecar.HarnessEventSessionLeft && event.Decode("device", &device) {
+				left <- device
+			}
+		})()
 		desktopClock.Advance(2 * term)
-		if err := agent.Prompt(ctx, bot4SecondPrompt, nil); !errors.Is(err, sidecar.ErrSessionClaimUnavailable) {
-			t.Errorf("the woken desktop took a prompt in a conversation it no longer holds: %v", err)
+		if err := agent.Prompt(ctx, bot4SecondPrompt, nil); err != nil && !errors.Is(err, sidecar.ErrSessionClaimUnavailable) &&
+			!errors.Is(err, sidecar.ErrHarnessAgentClosed) {
+			t.Errorf("the woken desktop's prompt in a conversation it no longer holds: %v", err)
+		}
+		select {
+		case device := <-left:
+			if device != phoneId {
+				t.Errorf("the woken desktop says that %s has the conversation, not the phone %s", device, phoneId)
+			}
+		case <-ctx.Done():
+			t.Fatalf("the woken desktop never said that the conversation went on elsewhere: %v", ctx.Err())
 		}
 		agent.Close()
 		userBot4ModelCalls(t, "the desktop", desktopModel, 1)

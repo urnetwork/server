@@ -81,11 +81,8 @@ type userModelMirror struct {
 // Uses the real public model routes over the real store, and puts their one file in a made-up config.
 func newUserModelMirror(ctx context.Context, t testing.TB, world *World) *userModelMirror {
 	t.Helper()
-	pattern := []byte("Synthetic model bytes for checksum verification.\n")
-	data := bytes.Repeat(pattern, userLocalModelFileSize/len(pattern)+1)
-	data = data[:userLocalModelFileSize]
 	files := &userModelFiles{}
-	index := files.seed(ctx, t, data)
+	index := files.seed(ctx, t, userLocalModelData())
 	mirror := &userModelMirror{
 		files:    files,
 		index:    index,
@@ -98,6 +95,22 @@ func newUserModelMirror(ctx context.Context, t testing.TB, world *World) *userMo
 	return mirror
 }
 
+// The synthetic model file, the same in every process.
+func userLocalModelData() []byte {
+	pattern := []byte("Synthetic model bytes for checksum verification.\n")
+	return bytes.Repeat(pattern, userLocalModelFileSize/len(pattern)+1)[:userLocalModelFileSize]
+}
+
+// The chunk index of a model file.
+func userLocalModelIndex(t testing.TB, data []byte) *sidecar.InferModelIndex {
+	t.Helper()
+	index, err := sidecar.InferModelIndexBuild(bytes.NewReader(data), userLocalModelChunkSize, sidecar.DefaultInferSettings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return index
+}
+
 // The made-up config's model files, as the manifests the api's model store reads.
 type userModelFiles struct {
 	manifests []string
@@ -106,10 +119,7 @@ type userModelFiles struct {
 // Puts one model's file in the config, beside those that are there.
 func (self *userModelFiles) seed(ctx context.Context, t testing.TB, data []byte) *sidecar.InferModelIndex {
 	t.Helper()
-	index, err := sidecar.InferModelIndexBuild(bytes.NewReader(data), userLocalModelChunkSize, sidecar.DefaultInferSettings())
-	if err != nil {
-		t.Fatal(err)
-	}
+	index := userLocalModelIndex(t, data)
 	manifest, err := json.Marshal(map[string]any{"files": []map[string]any{{
 		"name": "model.litertlm", "bytes": index.ByteCount(), "sha256": index.FileSha256(), "index_sha256": index.IndexSha256(),
 	}}})
@@ -181,7 +191,8 @@ func (self *userModelMirror) observe(request *http.Request, serve func() (*http.
 		self.inferenceRequests.Add(1)
 	}
 	if self.offline.Load() {
-		return nil, errors.New("the fixture phone is offline")
+		// the connection ends with no answer: any answer that isn't the claim's stops a session (owner decision 1142)
+		return nil, http.ErrAbortHandler
 	}
 	if path == userLocalModelPublisherPath {
 		self.publisherRequests.Add(1)
@@ -265,8 +276,7 @@ func gateUserModelStorage(t testing.TB, world *World, mirror *userModelMirror, p
 		gated := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 			if mirror.offline.Load() {
 				mirror.offlineStorageRequests.Add(1)
-				http.Error(w, "the fixture phone is offline", http.StatusServiceUnavailable)
-				return
+				panic(http.ErrAbortHandler)
 			}
 			capture.ServeHTTP(w, request)
 		})
@@ -283,8 +293,10 @@ type userLocalModelHost struct {
 	prompt string
 	note   string
 	second string
-	loads  atomic.Int32
-	calls  atomic.Int32
+	// what the person asks a chat that begins later, "" where none does
+	third string
+	loads atomic.Int32
+	calls atomic.Int32
 }
 
 // Reports the fake phone's memory through the app engine ABI.
@@ -308,7 +320,7 @@ func (self *userLocalModelHost) Load(path string, _ string) (int64, error) {
 	return 1, nil
 }
 
-// Answers a real local workspace read, then a separate prompt.
+// Answers a real local workspace read, then a separate prompt, then the first of another chat.
 func (self *userLocalModelHost) Generate(handle int64, request string, listener sdk.SidecarLocalInferenceListener) error {
 	if handle != 1 {
 		return errors.New("the app gave the fake engine an unknown model handle")
@@ -335,6 +347,11 @@ func (self *userLocalModelHost) Generate(handle int64, request string, listener 
 			return errors.New("the second request lost the person's prompt")
 		}
 		events = append(events, &sidecar.InferEvent{Kind: sidecar.InferEventText, Text: "I can still answer."})
+	case 4:
+		if self.third == "" || !strings.Contains(request, self.third) {
+			return errors.New("the new chat's request isn't its own first prompt")
+		}
+		events = append(events, &sidecar.InferEvent{Kind: sidecar.InferEventText, Text: "I began without a network."})
 	default:
 		return errors.New("the fake engine received an unscripted call")
 	}

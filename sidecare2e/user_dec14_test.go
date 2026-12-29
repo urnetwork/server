@@ -43,7 +43,7 @@ func TestE2eUserDec14(t *testing.T) {
 	// the seller says one machine is idle and every other full. It answers first too, so it wins the pairs it is in.
 	var closing *caseClose
 	const marker = "the operator's staging-only name"
-	runUserTeeCaseOf(t, "DEC-14", &userTeeWorldArgs{Instances: machines, GpuModel: "h100", Evidence: userTeeGpuEvidence(t), FirstTokenP95: time.Millisecond, FirstTokenWaits: true, Close: func(made *caseClose) {
+	runUserTeeCaseOf(t, "DEC-14", &userTeeWorldArgs{Instances: machines, GpuModel: "h100", Evidence: userTeeGpuEvidence(t), FirstTokenP95: time.Millisecond, FirstTokenWaits: true, PendingAudits: true, Close: func(made *caseClose) {
 		closing = made
 		leaveUserTeeChecks(closing, userTeeRecorded)
 		closing.settings.Privacy.UnshownKindReasons[marker] = "no output may show it, and each refusal is held to naming its line alone"

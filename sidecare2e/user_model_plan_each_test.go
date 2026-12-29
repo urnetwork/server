@@ -79,6 +79,17 @@ func (self *userPlanWorld) requireNoLogin(t testing.TB, ctx context.Context, dev
 	}
 }
 
+// Hands each of devices the hint that its member was removed, as its connection does. The device reads the signed removal
+// itself, by our servers' refusal of its credential, and only that ends what it may use here.
+func hearUserPlanRemoval(t testing.TB, ctx context.Context, devices ...*userPlanDevice) {
+	t.Helper()
+	for _, device := range devices {
+		if verified, err := device.Sidecar().VerifyRevocationClaim(ctx); err != nil || !verified {
+			t.Fatalf("%s did not verify its member's removal: %v", device.Name, err)
+		}
+	}
+}
+
 // Waits until device, whose person ended its login or was removed, uses none: it lists none, or may hold none any more.
 func awaitUserPlanGone(t testing.TB, ctx context.Context, device *userPlanDevice) {
 	t.Helper()

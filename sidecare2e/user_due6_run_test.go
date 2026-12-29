@@ -361,7 +361,8 @@ func (self *due6Desk) startDaemon(ctx context.Context, t testing.TB, executable 
 		daemon.Close()
 		t.Fatal(err)
 	}
-	for _, method := range daemon.HarnessMethods() {
+	// a console and ur threads count what waits for the person's yes too, and say nothing of it where they can't
+	for _, method := range append(daemon.HarnessMethods(), sidecar.DaemonApprovalsAppMethods()...) {
 		if err := daemon.RegisterMethod(method); err != nil {
 			daemon.Close()
 			t.Fatal(err)
