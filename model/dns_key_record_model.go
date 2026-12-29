@@ -403,7 +403,7 @@ func DnsDeleteTlsaInTx(ctx context.Context, tx server.PgTx, networkId server.Id,
 			}
 		}
 		for _, host := range hosts {
-			if _, err := DnsPutTlsaInTx(ctx, tx, networkId, root, host, nil); err != nil && !IsDnsZoneWaiting(err) {
+			if _, err := DnsPutTlsaInTx(ctx, tx, networkId, root, host, nil); err != nil && !isRemovalZoneWaiting(err) {
 				return err
 			}
 		}

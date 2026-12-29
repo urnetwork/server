@@ -556,11 +556,11 @@ func applySmtpDkimRemovalEffectInTx(ctx context.Context, tx server.PgTx, removal
 
 // Takes every selector of the sending sidecar sidecarId of networkId, its client's to the routes, out of DNS in
 // tx, the removal's own, and marks its rows removed at removeTime, kept 30 days for late reports (§14.14).
-// Returns how many left DNS. A zone that takes no write now, restoring or suspended, keeps that selector's record:
-// its row is marked retired as of DkimRetiredKeepTimeout before removeTime, so key expiry takes it out at its next
-// run once the zone takes writes, and the removal still commits (I-15 never waits on a zone). A row that the device had
-// not retired itself has the same retire_time and remove_time from here on: that is how the device, signed in again, is
-// known to have it back (republishSmtpDkimKeyInTx).
+// Returns how many left DNS. A zone that takes no write there now, restoring, or suspended whole or at a burner's host,
+// keeps that selector's record: its row is marked retired as of DkimRetiredKeepTimeout before removeTime, so key expiry
+// takes it out at its next run once the zone takes writes, and the removal still commits (I-15 never waits on a zone).
+// A row that the device had not retired itself has the same retire_time and remove_time from here on: that is how the
+// device, signed in again, is known to have it back (republishSmtpDkimKeyInTx).
 func DeleteSmtpDkimKeysForClientInTx(ctx context.Context, tx server.PgTx, networkId server.Id, sidecarId server.Id, removeTime time.Time) (removedCount int, returnErr error) {
 	if !server.SidecarMg2Linked() || !server.SidecarMg5Linked() || !server.SidecarMg9Linked() {
 		return 0, nil
@@ -609,7 +609,7 @@ func DeleteSmtpDkimKeysForClientInTx(ctx context.Context, tx server.PgTx, networ
 				removeTime.UTC(),
 			))
 			removedCount += 1
-		case IsDnsZoneWaiting(err):
+		case isRemovalZoneWaiting(err):
 			server.RaisePgResult(tx.Exec(
 				ctx,
 				`

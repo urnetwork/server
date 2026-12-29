@@ -202,6 +202,14 @@ func ApplyRemovalEffectsInTx(ctx context.Context, tx server.PgTx, removal *Remov
 	return nil
 }
 
+// Whether err is a refusal of a zone's that no removal waits for (I-15): the
+// zone is restoring or suspended, or the record is at or below a suspended host
+// (§12.9). A removal that failed on it would leave the removed device its
+// access for as long as the suspension lasts, so the effect leaves the record.
+func isRemovalZoneWaiting(err error) bool {
+	return IsDnsZoneWaiting(err) || errors.Is(err, ErrDnsHostSuspended)
+}
+
 // The name the chain's own rev/ effect registers under.
 const RemovalEffectRev = "rev"
 

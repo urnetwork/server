@@ -467,6 +467,53 @@ func TestSmtpDkimKeysComeBackAfterARemovalFromASuspendedZone(t *testing.T) {
 	})
 }
 
+// A removal waits for no suspended host either (§12.9, I-15): a person's removal of a device whose burner's host is
+// suspended ends the device's access as any other does, and its selector there goes with key expiry once the host is back.
+// What the zone holds elsewhere goes at once.
+func TestARemovalPassesASuspendedHost(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		world := newSmtpApiWorld(t, ctx)
+		now := server.NowUtc()
+		record := testSidecarBindingRecord(t, world.networkId, world.caller.SidecarId, testSidecarKey(t), 1)
+		if outcome, _ := BindSidecarIdentity(ctx, record, now); outcome != SidecarBindAppended {
+			t.Fatalf("bind: %s", outcome)
+		}
+		const burnerLabel = "maple-1234"
+		held, burner := smtpTestSelector(), smtpTestSelector()
+		if _, err := world.call(ctx, []string{held}, world.domain, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := world.call(ctx, []string{burner}, burnerLabel+"."+world.domain, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := SuspendHost(ctx, world.networkId, burnerLabel); err != nil {
+			t.Fatal(err)
+		}
+		if err := dnsCatchRefusal(func() {
+			server.Tx(ctx, func(tx server.PgTx) {
+				if err := ApplyRemovalEffectsInTx(ctx, tx, NewClientRemoval(world.networkId, []server.Id{record.ClientId}, sidecar.RevocationReasonRemoved, now.Add(time.Minute))); err != nil {
+					panic(dnsWriteRefusal{err: err})
+				}
+			}, server.TxReadCommitted)
+		}); err != nil {
+			t.Fatalf("the removal of a device whose burner's host is suspended: %v", err)
+		}
+		if smtpTestServed(t, ctx, world.root, held+"._domainkey."+world.apex) {
+			t.Error("the removal left the selector at the network's own name")
+		}
+		if err := Restore(ctx, world.networkId, burnerLabel); err != nil {
+			t.Fatal(err)
+		}
+		if expired := ExpireSmtpDkimKeys(ctx, now.Add(time.Hour), DefaultSmtpRetentionSettings()); expired.FailedCount != 0 {
+			t.Errorf("key expiry once the host is back: %+v", expired)
+		}
+		if smtpTestServed(t, ctx, world.root, burner+"._domainkey."+burnerLabel+"."+world.apex) {
+			t.Error("the removed device's selector stands at its burner's host")
+		}
+	})
+}
+
 // A selector the zone lost, or holds with another key, comes back when its own device publishes it again (§15.9.1): one
 // journal write, no second row, for a burner's as for the network's own, and the fault the check found reads as the
 // device's fix until the next check. Another sidecar's publish of it writes nothing.

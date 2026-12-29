@@ -308,11 +308,11 @@ func applyMailDirectMxRemovalEffectInTx(ctx context.Context, tx server.PgTx, rem
 			continue
 		}
 		for _, root := range getNetworkDnsRootsInTx(ctx, tx, subject.NetworkId) {
-			if err := mailDirectMxRepointInTx(ctx, tx, subject.NetworkId, root); err == nil || IsDnsZoneWaiting(err) {
+			if err := mailDirectMxRepointInTx(ctx, tx, subject.NetworkId, root); err == nil || isRemovalZoneWaiting(err) {
 				continue
 			}
 			if _, clearErr := DnsClearDirectMxInTx(ctx, tx, subject.NetworkId, root, nil); clearErr != nil &&
-				!errors.Is(clearErr, ErrDnsUnlinked) && !IsDnsZoneWaiting(clearErr) {
+				!errors.Is(clearErr, ErrDnsUnlinked) && !isRemovalZoneWaiting(clearErr) {
 				return clearErr
 			}
 		}
