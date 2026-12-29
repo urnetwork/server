@@ -938,6 +938,7 @@ func TestE2eUserTier18(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ledger := newTierLedgerWorld(t, closing)
 		defer ledger.Close()
+		defer tierInstallPlanPrices()()
 		ctx, cancel := ledger.StepContext(t.Context(), tierSiteTimeout)
 		defer cancel()
 		dana := ledger.addNetwork(ctx, "dana", 1, nil)
