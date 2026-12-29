@@ -204,7 +204,12 @@ func testE2eMailUnderRealProofs(t *testing.T, mode sidecar.SmtpMode, script *sid
 				return nil, err
 			}
 			result, err := world.AwaitMailSendResult(ctx, sender, client, sent.SendId, func(result *sidecar.SmtpSendResult) bool {
-				return len(result.Domains) == 1 && result.Domains[0].Outcome != sidecar.SmtpOutcomeQueued
+				if len(result.Domains) != 1 || result.Domains[0].Outcome == sidecar.SmtpOutcomeQueued {
+					return false
+				}
+				// the edge holds a network's first preamble while its gate loads, and the send goes on by itself
+				domain := result.Domains[0]
+				return domain.Outcome != sidecar.SmtpOutcomeDeferred || domain.TlsLevel != sidecar.SmtpTlsLevelUnreached
 			}, &mailSettings)
 			if err != nil {
 				return nil, err
