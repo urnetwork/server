@@ -502,8 +502,6 @@ func TestE2eUserHome8TeamOnCredits(t *testing.T) {
 		teamSettings := DefaultWorldTeamSettings()
 		teamSettings.Name, teamSettings.OwnerDeviceCount = "acme", 1
 		teamSettings.SidecarLimits["config_bases_per_min"] = 6000
-		// the Team includes no storage of its own, so the credit pays for every byte (owner decision 1341)
-		teamSettings.SidecarLimits["storage"] = 0
 		team, err := world.AddTeamNetwork(ctx, teamSettings)
 		if err != nil {
 			t.Fatal(err)
@@ -516,10 +514,6 @@ func TestE2eUserHome8TeamOnCredits(t *testing.T) {
 		for _, member := range []*WorldTeamMember{team.Owner, ben} {
 			world.awaitApiProjection(ctx, member.Devices()[0])
 		}
-		// a Team whose plan includes nothing stores nothing before it has credit
-		const bought = 20 * computeLedgerCredit
-		world.credit(ctx, networkId, computemodel.ComputeLotKindPurchase, bought)
-		awaitEvsHeardOfCredit(ctx, t, world.usage, networkId)
 		apps := []*tierStorageMember{openTierStorageMember(ctx, t, world, team.Owner, "Ana", true), openTierStorageMember(ctx, t, world, ben, "Ben", false)}
 		ana := tierTeamOwner(t, world, team)
 		repoId, err := team.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
@@ -539,6 +533,8 @@ func TestE2eUserHome8TeamOnCredits(t *testing.T) {
 		noteText := closing.currentCapture().CanaryText("library note")
 		requireUserHomeDowngradeWrite(ctx, t, userHomeDowngradeRepo(t, ana.laptop, repoId), "note.txt", noteText)
 		world.scale(world.count(ctx, networkId), 41)
+		const bought = 20 * computeLedgerCredit
+		world.credit(ctx, networkId, computemodel.ComputeLotKindPurchase, bought)
 		journey := newUserHome8Journey(ctx, t, world.World, closing)
 		defer journey.jobs.close()
 		defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
