@@ -333,7 +333,7 @@ func TestE2eUserSite6Community(t *testing.T) {
 			t.Errorf("the laptop does not say that a no changed nothing: %q", said)
 		}
 		sam.requireNoGrant(ctx, t, first.SidecarId)
-		if reply := sam.page.Call(ctx, t, "burner", "answerBurnerStore", strings.Repeat("0", 60), "same"); reply.Ok {
+		if reply := sam.page.Call(ctx, t, "burner", "askStore", map[string]any{"number": strings.Repeat("0", 60), "language": "en", "theme": "dark"}); reply.Ok {
 			t.Errorf("the page takes a store by a number it never showed: %s", reply.raw)
 		}
 		sam.requireShut(ctx, t, "burner")
@@ -508,8 +508,15 @@ func (self *site6Sam) join(ctx context.Context, t testing.TB, tab string, shown 
 	}
 	// admitted there, and still nothing until he says that the numbers match
 	self.requireShut(ctx, t, tab)
-	if reply := self.page.Call(ctx, t, tab, "answerBurnerStore", shown.SafetyNumber, "same"); !reply.Ok {
-		t.Fatalf("the page does not take Sam's word on the store: %s", reply.raw)
+	reply, sheet := self.page.CallAsked(ctx, t, tab, "askStore", map[string]any{"number": shown.SafetyNumber, "language": "en", "theme": "dark"}, "same",
+		func(sheet *sitePageSheet) {
+			// the key origin's own sheet says the number that Sam compares, not one of the page's (owner decision 1441)
+			if sheet.Name != "store" || sheet.Snapshot.Number != shown.SafetyNumber {
+				t.Fatalf("the sheet about the store asks %+v for %s", sheet, shown.SafetyNumber)
+			}
+		})
+	if !reply.Ok || sheet.Outcome != "same" {
+		t.Fatalf("the page does not take Sam's word on the store: %s, %s", reply.raw, sheet.Outcome)
 	}
 	if view := self.await(ctx, t, tab, "Sam's mailbox", func(view *site6Burner) bool { return view.State == site6Admitted }); view.MailboxRepoId != self.mailbox.String() {
 		t.Fatalf("the page shows the mailbox %s, not %s", view.MailboxRepoId, self.mailbox)

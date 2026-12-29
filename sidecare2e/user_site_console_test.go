@@ -143,16 +143,18 @@ func TestE2eUserSite5(t *testing.T) {
 
 		// Ben signs in on ur.io and picks his team, and his phone admits the browser
 		console := newSitePage(ctx, t, world, benSettings)
+		signInSite5(ctx, t, console, team.ben, sidecar.Id(team.NetworkId))
 		if hello := console.Open(ctx, t, "team"); !hello.MemberDevice || !hello.BrowserStorageClear {
 			t.Errorf("the page does not say what a browser device is: %+v", hello)
 		}
 		if view := console.Request(ctx, t, "team", "config_view", nil); view.Ok {
 			t.Fatalf("a browser nobody admitted reads the team: %s", view.raw)
 		}
-		signInSite5(ctx, t, console, team.ben, sidecar.Id(team.NetworkId))
 		console.Enroll(ctx, t, "team")
 		benPage := approveSite5(ctx, t, console, "team", team.ben.phone, sidecar.BrowserAdmissionMemberPage)
-		team.requireDevice(ctx, t, benPage, team.ben, team.ben.phone.Sidecar().Identity().SidecarId, 0)
+		// a full device of his, marked as one that runs in a browser (owner decision 1436)
+		browser := uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_BROWSER)
+		team.requireDevice(ctx, t, benPage, team.ben, team.ben.phone.Sidecar().Identity().SidecarId, browser)
 
 		// he reads the team there, though one call of his browser to the vault host is refused, or its answer lost
 		disturbed := run.DisturbDevice(t, world, 0, 1, userVariantFault{Device: benSettings.Name, Service: "evs"})
@@ -196,27 +198,29 @@ func TestE2eUserSite5(t *testing.T) {
 			t.Error("a request the page refused moved the team's log")
 		}
 
-		// what his phone may approve, the page may: Ben admits his other browser on it
+		// what his phone may approve, the page may: Ben admits his new laptop on it, and his other browser on the phone
+		team.requireDevice(ctx, t, team.approveOnPage(ctx, t, console), team.ben, benPage, 0)
 		other := newSitePage(ctx, t, world, secondSettings)
-		other.Open(ctx, t, "team")
 		signInSite5(ctx, t, other, team.ben, sidecar.Id(team.NetworkId))
+		other.Open(ctx, t, "team")
 		other.Enroll(ctx, t, "team")
-		otherPage := team.approveOnPage(ctx, t, console, other)
-		team.requireDevice(ctx, t, otherPage, team.ben, benPage, 0)
+		otherPage := approveSite5(ctx, t, other, "team", team.ben.phone, sidecar.BrowserAdmissionMemberPage)
+		team.requireDevice(ctx, t, otherPage, team.ben, team.ben.phone.Sidecar().Identity().SidecarId, browser)
 
 		// Cleo's browser blocks storage. The page says it cannot open, and opens once she allows it. Her phone then admits
 		// it to read alone
 		reader := newSitePage(ctx, t, world, cleoSettings)
+		signInSite5(ctx, t, reader, team.cleo, sidecar.Id(team.NetworkId))
+		signedIn := len(world.Ingress.Calls(cleoSettings.Name, "api", "/auth/"))
 		reader.block(ctx, t, true)
 		if code := reader.refusedOpen(ctx, t, "blocked", sidecar.Id(team.NetworkId)); code != "failed" {
 			t.Errorf("a browser that blocks storage opened the page with %q", code)
 		}
-		if calls := world.recentCalls(cleoSettings.Name); strings.Contains(calls, "/auth/") {
-			t.Errorf("a browser that keeps nothing went on to enroll:\n%s", calls)
+		if len(world.Ingress.Calls(cleoSettings.Name, "api", "/auth/")) != signedIn || len(world.Ingress.Calls(cleoSettings.Name, "api", "/network/auth-client")) != 0 {
+			t.Errorf("a browser that keeps nothing went on to enroll:\n%s", world.recentCalls(cleoSettings.Name))
 		}
 		reader.block(ctx, t, false)
 		reader.Open(ctx, t, "team")
-		signInSite5(ctx, t, reader, team.cleo, sidecar.Id(team.NetworkId))
 		reader.Enroll(ctx, t, "team")
 		cleoPage := approveSite5(ctx, t, reader, "team", team.cleo.phone, sidecar.BrowserAdmissionPage)
 		team.requireDevice(ctx, t, cleoPage, team.cleo, team.cleo.phone.Sidecar().Identity().SidecarId, uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_READ_ONLY))
@@ -224,8 +228,8 @@ func TestE2eUserSite5(t *testing.T) {
 		team.requireNotes(ctx, t, reader)
 		before = team.pin(ctx, t)
 		for operation, fields := range map[string]map[string]any{
-			"approvals_pending":         nil,
-			"browser_admission_preview": {"target_sidecar_id": otherPage.String(), "member_device": true},
+			"approvals_pending": nil,
+			"approval_decide":   {"approval_id": otherPage.String(), "decision": sidecar.SidecarDecisionApprove, "confirmation": strings.Repeat("0", 64)},
 		} {
 			if reply := reader.Request(ctx, t, "team", operation, fields); reply.Ok {
 				t.Errorf("a browser that only reads was asked to approve by %s: %s", operation, reply.raw)
@@ -273,7 +277,7 @@ func TestE2eUserSite5(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		requireSite5Unverified(ctx, t, world)
+		requireSite5Unverified(ctx, t, team)
 		privacy.Check(ctx, t)
 
 		screens := closing.Screens()
@@ -291,7 +295,7 @@ func TestE2eUserSite5(t *testing.T) {
 			{"sidecar_admit", "by ana's computer"}, {"repo_create", "by ana's computer"}, {"repo_grant", "by ana's computer"},
 			{"repo_grant", "by ana's computer"}, {"sidecar_admit", "by ben's phone"}, {"owner_confirm", "by ben's phone"},
 			{"evs_share", "by cleo's phone"}, {"evs_share", "by cleo's phone"}, {"sidecar_admit", "by ben's browser"},
-			{"owner_confirm", "by ben's browser"}, {"sidecar_admit", "by cleo's phone"}, {"owner_confirm", "by cleo's phone"},
+			{"sidecar_admit", "by ben's phone"}, {"owner_confirm", "by ben's phone"}, {"sidecar_admit", "by cleo's phone"}, {"owner_confirm", "by cleo's phone"},
 			{"sidecar_admit", "by cleo's phone"}, {"owner_confirm", "by cleo's phone"}, {"sidecar_revoke", "by cleo's changed page"},
 			{"sidecar_revoke", "by ana's phone"}, {"sidecar_revoke", "by cleo's browser"},
 		} {
@@ -499,55 +503,71 @@ func approveSite5(ctx context.Context, t testing.TB, page *sitePage, tab string,
 	return target
 }
 
-// Ben admits his other browser on the page of the first, which shows the number the other shows and takes his yes to that
-// number alone.
-func (self *site5Team) approveOnPage(ctx context.Context, t testing.TB, console *sitePage, other *sitePage) sidecar.Id {
+// Ben admits his new laptop on his browser's page. The page shows the laptop's own number, and only has the key origin ask
+// him: his press on its sheet, which says that very card, lets the laptop in, and to that number alone (owner decision
+// 1441). No script of ur.io's admits anything by itself.
+func (self *site5Team) approveOnPage(ctx context.Context, t testing.TB, console *sitePage) sidecar.Id {
 	t.Helper()
-	waiting := other.awaitNumber(ctx, t, "team")
-	shown := struct {
-		BrowserAdmission struct {
-			SidecarId    string `json:"sidecar_id"`
-			MemberId     string `json:"member_id"`
-			Mode         string `json:"mode"`
-			SafetyNumber string `json:"safety_number"`
-			Confirmation string `json:"confirmation"`
-		} `json:"browser_admission"`
-	}{}
-	asked := map[string]any{"sidecarId": waiting.SidecarId, "memberDevice": true}
-	reply := console.Call(ctx, t, "team", "previewBrowserAdmission", asked)
-	if !reply.Ok {
-		t.Fatalf("Ben's page does not show his other browser: %s\n%s", reply.raw, console.diagnosis())
+	devices, err := self.EnrollMemberDevices(ctx, self.ben.WorldTeamMember, 1, "ben-laptop")
+	if err != nil {
+		t.Fatal(err)
 	}
-	reply.into(t, &shown)
-	card := shown.BrowserAdmission
-	if card.SidecarId != waiting.SidecarId || card.MemberId != self.ben.MemberId.String() || card.Mode != sidecar.BrowserAdmissionMemberPage ||
-		card.SafetyNumber != waiting.SafetyNumber || card.Confirmation == "" {
-		t.Fatalf("Ben's page shows %+v for %+v", card, waiting)
+	anchor, err := self.ana.Sidecar().Anchor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	laptop := devices[0].Sidecar()
+	if err := laptop.TrustFirstUse(anchor.GenesisSha256); err != nil {
+		t.Fatal(err)
+	}
+	number, err := laptop.SafetyNumber()
+	if err != nil {
+		t.Fatalf("Ben's laptop shows no number to compare: %v", err)
+	}
+	target := laptop.Identity().SidecarId
+	var card *sitePageApproval
+	if err := console.await(ctx, func() bool {
+		items := console.Approvals(ctx, t, "team")
+		if index := slices.IndexFunc(items, func(item *sitePageApproval) bool {
+			return item.Kind == sidecar.SidecarApprovalAdmission && item.SidecarId == target.String()
+		}); 0 <= index {
+			card = items[index]
+		}
+		return card != nil
+	}); err != nil {
+		t.Fatalf("Ben's page does not ask about his laptop: %v\n%s", err, console.diagnosis())
+	}
+	if card.MemberId != self.ben.MemberId.String() || card.SafetyNumber != sidecar.FormatSafetyNumber(number) || card.Confirmation == "" ||
+		!slices.Contains(card.Decisions, sidecar.SidecarDecisionApprove) {
+		t.Fatalf("Ben's page shows %+v, and his laptop %q", card, sidecar.FormatSafetyNumber(number))
 	}
 	before := self.pin(ctx, t)
-	confirm := func(number string, confirmation string) *sitePageReply {
-		return console.Call(ctx, t, "team", "confirmBrowserAdmission", map[string]any{"sidecarId": waiting.SidecarId, "memberDevice": true,
-			"safetyNumber": number, "confirmation": confirmation})
+	for _, operation := range []string{"browser_admission_preview", "browser_admission_confirm", "presence_enroll"} {
+		if reply := console.Request(ctx, t, "team", operation, map[string]any{"target_sidecar_id": target.String(), "member_device": true}); reply.Ok || reply.Code != "refused" {
+			t.Errorf("a script of ur.io's got %s from the key origin: %s", operation, reply.raw)
+		}
 	}
-	for what, refused := range map[string]*sitePageReply{
-		"another number":             confirm(strings.Repeat("0", len(card.SafetyNumber)), card.Confirmation),
-		"a confirmation of no card":  confirm(card.SafetyNumber, strings.Repeat("0", len(card.Confirmation))),
-		"a card with no safe number": confirm("", card.Confirmation),
-	} {
-		if refused.Ok {
-			t.Errorf("the page admitted a browser on %s: %s", what, refused.raw)
+	if reply := console.Call(ctx, t, "team", "decideApproval", map[string]any{"approvalId": card.Id, "decision": sidecar.SidecarDecisionApprove,
+		"confirmation": strings.Repeat("0", len(card.Confirmation)), "safetyNumber": card.SafetyNumber}); reply.Ok {
+		t.Errorf("the page admitted a device on a confirmation of no card: %s", reply.raw)
+	}
+	for what, number := range map[string]string{"another number": strings.Repeat("0", len(card.SafetyNumber)), "no number": ""} {
+		reply, sheet := console.CallAsked(ctx, t, "team", "decideApproval", map[string]any{"approvalId": card.Id, "decision": sidecar.SidecarDecisionApprove,
+			"confirmation": card.Confirmation, "safetyNumber": number}, "", func(sheet *sitePageSheet) {
+			if sheet.Args.Approval == nil || sheet.Args.Approval.SafetyNumber != card.SafetyNumber {
+				t.Errorf("the sheet about %s shows %+v", what, sheet.Args)
+			}
+		})
+		if reply.Ok || sheet.Outcome != "refused" {
+			t.Errorf("the page admitted a device on %s: %s, %s", what, reply.raw, sheet.Outcome)
 		}
 	}
 	if after := self.pin(ctx, t); !proto.Equal(before, after) {
 		t.Error("an approval the page refused moved the team's log")
 	}
-	if reply := confirm(card.SafetyNumber, card.Confirmation); !reply.Ok {
-		t.Fatalf("Ben's yes on the page: %s\n%s", reply.raw, console.diagnosis())
-	}
-	admitted := other.AwaitAdmission(ctx, t, "team", "admitted")
-	target, err := sidecar.ParseId(admitted.SidecarId)
-	if err != nil || admitted.Mode != sidecar.BrowserAdmissionMemberPage {
-		t.Fatalf("Ben's other browser shows %+v", admitted)
+	console.Decide(ctx, t, "team", card, sidecar.SidecarDecisionApprove, nil)
+	if err := self.Follow(ctx, devices); err != nil {
+		t.Fatalf("Ben's laptop after his yes on the page: %v", err)
 	}
 	return target
 }
@@ -918,7 +938,7 @@ func (self *sitePage) refusedOpen(ctx context.Context, t testing.TB, tab string,
 		Ok   bool
 		Code string
 	}{}
-	if err := json.Unmarshal(self.mustAsk(ctx, t, "open "+tab, map[string]any{"tab": tab, "open": networkId.String()}), &opened); err != nil || opened.Ok {
+	if err := json.Unmarshal(self.mustAsk(ctx, t, "open "+tab, map[string]any{"tab": tab, "open": networkId.String(), "by_jwt": self.Session}), &opened); err != nil || opened.Ok {
 		t.Fatalf("%s opened: %v", tab, err)
 	}
 	return opened.Code
@@ -944,18 +964,18 @@ func (self *site5Team) openPersonal(ctx context.Context, t testing.TB, page *sit
 		t.Fatal(err)
 	}
 	const tab = "home"
+	signInSite5(ctx, t, page, self.ben, sidecar.Id(network.NetworkId))
 	opened := struct {
 		Ok    bool
 		Hello *sitePageHello
 	}{}
-	raw := page.mustAsk(ctx, t, "open "+tab, map[string]any{"tab": tab, "open": network.NetworkId.String()})
+	raw := page.mustAsk(ctx, t, "open "+tab, map[string]any{"tab": tab, "open": network.NetworkId.String(), "by_jwt": page.Session})
 	if err := json.Unmarshal(raw, &opened); err != nil || !opened.Ok || opened.Hello.NetworkId != network.NetworkId.String() || opened.Hello.State == "relay" {
 		t.Fatalf("Ben's own network opened as %s: %v", raw, err)
 	}
 	if reply := page.Request(ctx, t, tab, "config_view", nil); reply.Ok {
 		t.Fatalf("a tab of another network reads the team: %s", reply.raw)
 	}
-	signInSite5(ctx, t, page, self.ben, sidecar.Id(network.NetworkId))
 	page.Enroll(ctx, t, tab)
 	home := approveSite5(ctx, t, page, tab, devices[0], sidecar.BrowserAdmissionMemberPage)
 	self.home, self.homeComputer, self.homePage = network, devices[0], home
@@ -1016,14 +1036,14 @@ func (self *site5Team) requireRevoked(ctx context.Context, t testing.TB, page *s
 		t.Errorf("the removed browser is unenrolled, and api never refused it\n%s", page.diagnosis())
 	}
 	for operation, fields := range map[string]map[string]any{
-		"config_view":               nil,
-		"directory_view":            nil,
-		"approvals_pending":         nil,
-		"read_view":                 {"repo_id": self.repoId.String(), "path": site5NotesPath},
-		"record_view":               {"log_id": archive.vault.RepoId().String()},
-		"drop_states":               {"repo_id": self.repoId.String()},
-		"search":                    {"query": "agenda"},
-		"browser_admission_preview": {"target_sidecar_id": sidecar.NewId().String(), "member_device": true},
+		"config_view":       nil,
+		"directory_view":    nil,
+		"approvals_pending": nil,
+		"read_view":         {"repo_id": self.repoId.String(), "path": site5NotesPath},
+		"record_view":       {"log_id": archive.vault.RepoId().String()},
+		"drop_states":       {"repo_id": self.repoId.String()},
+		"search":            {"query": "agenda"},
+		"approval_decide":   {"approval_id": sidecar.NewId().String(), "decision": sidecar.SidecarDecisionApprove, "confirmation": strings.Repeat("0", 64)},
 	} {
 		if reply := page.Request(ctx, t, "team", operation, fields); reply.Ok {
 			t.Errorf("the removed browser still answers %s: %.300s", operation, reply.raw)
@@ -1035,7 +1055,7 @@ func (self *site5Team) requireRevoked(ctx context.Context, t testing.TB, page *s
 }
 
 // A build of the page Worker that is not the one the key origin's loader names never starts.
-func requireSite5Unverified(ctx context.Context, t testing.TB, world *userVariantWorld) {
+func requireSite5Unverified(ctx context.Context, t testing.TB, team *site5Team) {
 	t.Helper()
 	folder, err := os.MkdirTemp("", "ur-altered-")
 	if err != nil {
@@ -1054,8 +1074,9 @@ func requireSite5Unverified(ctx context.Context, t testing.TB, world *userVarian
 	}
 	settings := DefaultSitePageSettings()
 	settings.Name, settings.Address, settings.KeyOrigin = "a browser given an altered build", "127.0.0.31:8084", folder
-	page := newSitePage(ctx, t, world, settings)
-	if code := page.refusedOpen(ctx, t, "altered", world.NetworkId()); code != "unverified" {
+	page := newSitePage(ctx, t, team.world, settings)
+	signInSite5(ctx, t, page, team.ben, sidecar.Id(team.NetworkId))
+	if code := page.refusedOpen(ctx, t, "altered", sidecar.Id(team.NetworkId)); code != "unverified" {
 		t.Errorf("an altered build of the Worker opened with %q", code)
 	}
 }
