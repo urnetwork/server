@@ -218,6 +218,8 @@ type caseClose struct {
 	communities []*sidecartest.SchemaGuardCommunityNetwork
 	// a network left the hosted store for one of its devices' own
 	storeCameHome bool
+	// whose network's log our servers no longer hold, once logLeaves has read it to its end
+	logsLeft map[weak.Pointer[sidecar.ConfigClient]]bool
 	// takes each device's own store once the device has stopped
 	heldStores *sidecartest.CaseHeldStores
 	// what the stores' last scan read and could not
@@ -1188,14 +1190,37 @@ func (self *caseClose) heardEntries(pin *bridge.AuthPin) ([]*caseHeardEntry, err
 	return entries, nil
 }
 
+// Reads client's log to its end for its record, right before the case takes the log from our servers with no store at home
+// that client could read on from. They answer it nothing after that, and take no entry more (409 local_store).
+func (self *caseClose) logLeaves(ctx context.Context, client *sidecar.ConfigClient) error {
+	self.followLog(client)
+	if err := client.CatchUp(ctx); err != nil {
+		return err
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.logsLeft == nil {
+		self.logsLeft = map[weak.Pointer[sidecar.ConfigClient]]bool{}
+	}
+	self.logsLeft[weak.Make(client)] = true
+	return nil
+}
+
 // The network's authorization log as client verified it, oldest first: every signed statement, by its type, a created
 // repo's kind where it is not a general one, and its signer. What each entry proves is worked out again from its bytes: the chain from the entry before it to the one the
 // client holds, and the signature under the key of a sidecar the verified state admits.
 func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient, signerNames map[sidecar.Id]string) *sidecartest.CaseRecord {
 	self.followLog(client)
 	record := self.Records().Add(name, func(ctx context.Context) ([]*sidecartest.CaseRecordEntry, error) {
-		if err := client.CatchUp(ctx); err != nil {
-			return nil, err
+		left := func() bool {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			return self.logsLeft[weak.Make(client)]
+		}()
+		if !left {
+			if err := client.CatchUp(ctx); err != nil {
+				return nil, err
+			}
 		}
 		pin := client.Pin()
 		self.followLog(client)
