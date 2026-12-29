@@ -255,6 +255,7 @@ func TestSitePageModelManifest(t *testing.T) {
 // the volunteers whose exits lead there.
 type userSite3 struct {
 	*userVariantWorld
+	compute  *computeLedgerWorld
 	run      *userVariantRun
 	closing  *caseClose
 	public   *userPublicNet
@@ -383,11 +384,11 @@ func openUserSite3(t testing.TB, run *userVariantRun, closing *caseClose, config
 	self.userVariantWorld = newUserVariantBase(t, settings)
 	ctx, cancel := self.World.StepContext(t.Context(), 8*time.Minute)
 	userVariantCleanup(t, cancel)
-	compute := attachComputeLedgerWorld(t, self.World)
+	self.compute = attachComputeLedgerWorld(t, self.World)
 	public.start(ctx, self.World)
 	userVariantCleanup(t, public.close)
 	public.expectWindowEnds(closing, siteWindowCount)
-	if err := compute.Start(worldBlockComputeLedger); err != nil {
+	if err := self.compute.Start(worldBlockComputeLedger); err != nil {
 		t.Fatal(err)
 	}
 	self.SignUp(ctx, t)

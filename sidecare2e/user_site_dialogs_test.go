@@ -629,6 +629,8 @@ func TestE2eUserImp1Page(t *testing.T) {
 // IMP-1's featured packs on the page. See the file's comment.
 func runUserImp1Page(t testing.TB, run *userVariantRun, closing *caseClose, featured *computetest.FakeFeaturedRelease) {
 	self, ctx, pageSettings := openUserSite3(t, run, closing)
+	// the price list that the phone reads each card's price from sells no computer, so its cards have none, as the page's
+	self.compute.publishTierCatalog(ctx)
 	app, core := self.Phone.app, self.Phone.app.Core()
 	self.public.awaitPolicy(ctx, core)
 	policies, err := computetest.NewFakeComputePolicy(&computetest.FakeComputePolicyArgs{Clock: sidecar.RealClock{}, Seed: t.Name()})
