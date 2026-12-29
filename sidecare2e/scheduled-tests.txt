@@ -45,7 +45,7 @@ full stack - sidecare2e TestE2eHostsVerifyServiceTokensUnderTheirInjectedKeys
 full stack - sidecare2e TestE2eEvsConcurrency
 full stack - sidecare2e TestE2eGkmConcurrency TestE2eGkmConcurrencyReform TestE2eGkmConcurrencySecondDevice TestE2eGkmConcurrencyExactRaceHoldsEachRotatorToWhatItRacedFor
 full stack - sidecare2e TestE2eBlogger TestE2eBloggerChangeAfterTheReadersOwnRead
-full stack - sidecare2e TestE2eItBridge TestE2eItBridgeStatic TestE2eItBridgeRouteGrants TestE2eItBridgeShares TestE2eItBridgeLinksPastSidecarClients
+full stack - sidecare2e TestE2eItBridge TestE2eItBridgeStatic TestE2eItBridgeRouteGrants TestE2eItBridgeShares TestE2eItBridgeLinksPastSidecarClients TestE2eItBridgeNeverDirect
 full stack - sidecare2e TestE2eMailConcurrency TestE2eMailReportSeal TestE2eMailInternetSenderVerdicts
 full stack - sidecare2e TestE2eOutsidePartiesMailReports tags=sidecar_testhooks
 full stack - sidecare2e TestE2eDnsCertsConcurrency
@@ -73,7 +73,7 @@ full stack - sidecare2e TestWorldBurstSeedOverride TestWorldTierIndexerFixture T
 # Not scheduled: TestLogout, for it is a line of the repository that TestE2eUserDue27 makes, and no test.
 full stack - sidecare2e TestBw6FiledTellsADoneFromWhatComesOnItsOwnTime TestUserBot3TalkerAnswersEachMessageOnce TestUserFindOwnPassIsToldFromASearch tags=sidecar_testhooks
 # What the programs of the sdk's one-app journeys (cgo/alone) are built with is what their server signs with.
-full stack - sidecare2e TestAloneHomeOfACaller TestAloneWorldAuthorityIsThePages TestAloneWorldCloudReleaseIsTheAppsRelease TestAloneWorldPolicyIsTheAppsPolicy TestAloneWorldRootIsTheAppsRoot tags=sidecar_testhooks
+full stack - sidecare2e TestAloneDoorNamesSupportAsTheExchangeDoes TestAloneHomeOfACaller TestAloneWorldAuthorityIsThePages TestAloneWorldCloudReleaseIsTheAppsRelease TestAloneWorldPolicyIsTheAppsPolicy TestAloneWorldRootIsTheAppsRoot tags=sidecar_testhooks
 # Not scheduled: TestAloneWorld, for it is the server that the sdk's one-app journeys (cgo/alone) start for themselves.
 # Not scheduled: TestAloneReleasePolicy, for it writes the policy that the journeys' programs are built with, and checks nothing.
 full stack - sidecare2e TestUserVariantIngressBoundsItsLog TestUserVariantIngressCutsADeviceWhileItSends TestUserVariantIngressCutsAnswers TestUserVariantIngressCutsOnceTheTransferBegan TestUserVariantIngressFaultsCountWhereTheyActed TestUserVariantIngressForgetsAPlatformSocketThatEnded TestUserVariantIngressHoldsACallNobodyAnswers TestUserVariantIngressNamesTheDeviceOfEachCall TestUserVariantIngressRefusesAnotherOrigin TestUserVariantIngressTakesOneDeviceOffline TestUserVariantPathNamesNoId tags=sidecar_testhooks
