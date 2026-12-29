@@ -328,7 +328,8 @@ func TestE2eUserLife6FormatTurnOn(t *testing.T) {
 
 		// 5. Both are updated, on what they kept, and go on.
 		laptop.Stop()
-		laptop.profile.binary = current
+		// the ur of today opens the keychain by its key file, though a pass is set (DESIGN.md 5.9)
+		laptop.profile.binary, laptop.pass = current, ""
 		laptop.Start(ctx, t)
 		laptop.AwaitConfig(ctx, t, onAt)
 		if status, err := laptop.run(ctx, "status"); err != nil || strings.Contains(status, "which this ur does not know") {
