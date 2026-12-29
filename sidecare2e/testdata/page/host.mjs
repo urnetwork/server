@@ -5,14 +5,13 @@
 //
 //   node --liftoff-only host.mjs <the settings as JSON>
 //
-// Settings: page_origin, key_origin, address (where the key origin is served), client (sidecar-client.js), files (ur.io's
-// fileEditor.js, or none), indexed_db (sdk/js's stand-in), work (a folder of the test's, whose files/ is the key origin's
+// Settings: page_origin, key_origin, address (where the key origin is served), client (sidecar-client.js), files (the folder
+// of ur.io's fileText.js and snapshot.js), indexed_db (sdk/js's stand-in), work (a folder of the test's, whose files/ is the key origin's
 // private file system). NODE_EXTRA_CA_CERTS and the proxy variables say how it reaches the services. Each line of stdin
 // is one request with an id; each line of stdout answers one by its id, or tells an event, a refusal of the page's
 // policy, a console line, a message that crossed between the page and the key origin, or, where settings hold test, a
 // call of the page's local model, which a line of stdin with no id answers. With draws the key origin's frame has a
 // document it can draw in, where the person answers its private input dialog (frame_dom.mjs).
-import {resolveObjectURL} from "node:buffer";
 import {createHash, generateKeyPairSync, randomBytes, sign} from "node:crypto";
 import {mkdirSync, rmSync, writeFileSync} from "node:fs";
 import {createInterface} from "node:readline";
@@ -40,7 +39,8 @@ for (const name of ["", "loader.js", "worker.js"]) {
 }
 const {SidecarFrame, stagedConfig} = await import(pathToFileURL(join(settings.work, "loader.mjs")));
 const {MemberSidecarClient, SidecarClientError} = await import(pathToFileURL(settings.client));
-const {FileEditor, browserPlatform} = settings.files ? await import(pathToFileURL(settings.files)) : {};
+const {Typing} = await import(pathToFileURL(join(settings.files, "fileText.js")));
+const {applySnapshot} = await import(pathToFileURL(join(settings.files, "snapshot.js")));
 const connect = Object.values(stagedConfig.urls);
 
 // The profile: the key origin's databases by name, each {version, stores: name -> key -> value}, its locks, and whether
@@ -195,7 +195,7 @@ function sendBeacon(url, body) {
 }
 
 // What the browser does with a file its page shares or downloads. sheet says what the person does with the share sheet:
-// share, cancel, late for a tap that no longer counts, once, or empty for a browser with none.
+// share, cancel, or empty for a browser with none.
 class FileOutlet {
   constructor() { Object.assign(this, {sheet: "", kept: []}); }
 
@@ -210,38 +210,143 @@ class FileOutlet {
       share: async ({files}) => {
         const {sheet} = this;
         if (sheet === "cancel") throw new DOMException("Share canceled", "AbortError");
-        if (sheet === "late") {
-          this.sheet = "share";
-          throw new DOMException("Must be handling a user gesture", "NotAllowedError");
-        }
         await this.keep("share", files[0].name, files[0]);
       },
     };
   }
 
-  // A link the page makes and clicks to download.
-  link() {
-    const link = {click: () => { this.saving = this.keep("download", link.download, resolveObjectURL(link.href)); }};
-    return link;
+}
+
+// ur.io's file screen on a tab (mmm's areas/bot/files), over the page's own client. The Worker's controller fileEditor has the file,
+// its history and its drafts, and the page has what a snapshot says, by its own applySnapshot and Typing. The person's acts are
+// its methods, each over once the controller rests. A copy that the controller made meanwhile is shared or downloaded as
+// useFileText.js does it.
+class FileScreen {
+  constructor(tab) {
+    Object.assign(this, {tab, id: "", snapshot: null, given: "", names: null, wake: null});
+    tab.client.watchViews(({id, from, snapshot, ended}) => {
+      if (id !== this.id) return;
+      // null where one was missed, which rest reads
+      if (this.snapshot !== null) this.snapshot = ended ? null : applySnapshot(this.snapshot, snapshot, from);
+      this.wake?.();
+    });
+  }
+
+  async ask(op, fields) {
+    const reply = await this.tab.client.request(op, fields);
+    if (reply.ok !== true) throw Object.assign(new Error(`${op} ${fields.action ?? ""}: ${reply.code}`), {code: reply.code});
+    return reply;
+  }
+
+  async act(action, args) {
+    await this.ask("view_act", {view: this.id, controller: "fileEditor", action, args});
+    return {ok: true};
+  }
+
+  // Reads what the act that was taken left, and again at each change until nothing is under way.
+  async rest() {
+    this.snapshot = null;
+    for (;;) {
+      if (this.snapshot === null) this.snapshot = applySnapshot(null, (await this.ask("view_read", {view: this.id})).view.snapshot);
+      const {view, copy} = this.snapshot;
+      if (copy && copy.file !== this.given) {
+        this.given = copy.file;
+        await this.act("copied", {file: copy.file, kind: await this.give(copy, view)});
+        this.snapshot = null;
+      } else if (view.closed || !(view.busy || view.reading)) {
+        if (view.file) this.typing.take({text_revision: view.text_revision, text: this.snapshot.text ?? ""});
+        return;
+      } else {
+        await new Promise((resolve) => { this.wake = resolve; });
+        this.wake = null;
+      }
+    }
+  }
+
+  async give({file, name, share}, view) {
+    const {ok, blob} = await this.tab.client.takeFile({file});
+    if (!ok) return "";
+    const {outlet} = this.tab;
+    const files = [new File([blob], name, {type: view.document?.media_type || (view.file ? "text/plain" : "application/octet-stream")})];
+    const navigator = outlet.navigator();
+    if (share && navigator.canShare?.({files})) {
+      try {
+        await navigator.share({files});
+        return "share";
+      } catch (error) {
+        if (error.name === "AbortError") return "";
+      }
+    }
+    await outlet.keep("download", name, blob);
+    return "download";
+  }
+
+  // A screen opens a controller of its own, which ends with it.
+  async leave() {
+    const {id} = this;
+    this.id = "";
+    this.names = null;
+    if (id) await this.ask("view_close", {view: id});
+  }
+
+  // exact: words are a file's address, as of a card or a run's link
+  async show(words, agent = "", exact = false) {
+    await this.leave();
+    this.id = (await this.ask("view_open", {controller: "fileEditor", args: {}})).view.id;
+    this.typing = new Typing((action, args) => this.act(action, args));
+    await this.act("show", {words, agent, exact});
+    await this.rest();
+  }
+
+  async choose(path, draft = "") {
+    await this.act("choose", {path, draft_id: draft});
+    await this.rest();
+  }
+
+  // Asks for the names that this browser put away too, which the screen has nothing to press for.
+  async searchMore() {
+    const reply = await this.tab.client.findFiles({query: this.snapshot.view.words, more: true});
+    if (reply.ok !== true) throw new Error("find more: " + reply.code);
+    this.names = reply.files.find;
+  }
+
+  async edit(text, cursor) {
+    this.typing.type(text, cursor);
+    await this.typing.flush();
+    await this.rest();
+  }
+
+  async save(choice = "") {
+    await this.act("save", {choice});
+    await this.rest();
+  }
+
+  async back(discard = false) {
+    await this.act("back", {discard});
+    await this.rest();
+  }
+
+  async export(share) {
+    await this.act("export", {share});
+    await this.rest();
+  }
+
+  async handOver(path, share) {
+    await this.act("handOver", {path, share});
+    await this.rest();
+  }
+
+  shown() {
+    const {view = {}, copy = null} = this.snapshot ?? {};
+    return {...view, text: view.file ? this.typing.text : "", handoff: copy !== null, names: this.names};
   }
 }
 
-// ur.io's file screen on a tab (fileEditor.js), over the page's own client. The person's acts are its methods.
 async function fileScreen(tab, {method, args = [], sheet}) {
   if (sheet !== undefined) tab.outlet.sheet = sheet;
-  Object.defineProperty(tab.window, "navigator", {value: {...tab.navigator, ...tab.outlet.navigator()}, configurable: true});
-  tab.files ??= new FileEditor({
-    request: async (op, fields) => {
-      const reply = await tab.client.request(op, fields);
-      if (reply.ok !== true) throw Object.assign(new Error(), {code: reply.code, reason: reply.reason});
-      return reply;
-    },
-    platform: browserPlatform(tab.window), window: tab.window, changed() {},
-  });
+  tab.files ??= new FileScreen(tab);
   if (method) await tab.files[method](...args);
-  await tab.outlet.saving;
-  const {handoff, ...view} = tab.files.view();
-  return {view: {...view, handoff: handoff !== null}, kept: tab.outlet.kept.splice(0)};
+  return {view: tab.files.shown(), kept: tab.outlet.kept.splice(0)};
 }
 
 // One open tab.
@@ -313,7 +418,6 @@ class Tab {
     this.window.document = {
       visibilityState: "visible", addEventListener() {}, removeEventListener() {},
       createElement: (kind) => {
-        if (kind === "a") return this.outlet.link();
         const events = new Map();
         const element = {contentWindow, setAttribute() {}, ...on(events), remove: () => this.unmount()};
         element.loaded = () => fire(events, "load", {});
@@ -389,7 +493,8 @@ async function answer(input) {
     return {ok: true, private_input: tab.private ?? null, shown: tab.drawn.act(input.private_input)};
   }
   if (input.files) return fileScreen(tab, input.files);
-  if (input.memory) return {memory: await Promise.all(Array.from(tab.threads, memoryOf))};
+  // of its Worker and of those that a program runs in alone
+  if (input.memory) return {memory: (await Promise.all(Array.from(tab.threads, memoryOf))).reduce((sum, byteCount) => sum + byteCount, 0)};
   if (input.presence) return tab.client.answerPresence(input.presence, new PageEvent("click", tab.window.document));
   if (input.export) {
     // the storage screen's Export: into the folder the person picks, or part by part, each saved there as they click it

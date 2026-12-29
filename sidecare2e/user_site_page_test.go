@@ -262,7 +262,8 @@ func newSitePage(ctx context.Context, t testing.TB, world *userVariantWorld, set
 	self := &sitePage{settings: settings, world: world, site: site, work: work, done: make(chan struct{}), waiting: map[int]chan *sitePageLine{}, changed: make(chan struct{}),
 		credentials: map[string]bool{}, calls: map[[2]int]context.CancelFunc{}}
 	host := map[string]any{"page_origin": sitePageOrigin, "key_origin": sitePageKeyOrigin, "address": settings.Address, "work": work,
-		"client": filepath.Join(inputs, "sidecar.ur.io", "client", "sidecar-client.js"), "indexed_db": filepath.Join(inputs, "fake_indexeddb.mjs")}
+		"client": filepath.Join(inputs, "sidecar.ur.io", "client", "sidecar-client.js"), "indexed_db": filepath.Join(inputs, "fake_indexeddb.mjs"),
+		"files": filepath.Join(inputs, "files")}
 	if settings.Model != nil {
 		device, err := settings.Model.Capabilities(ctx)
 		if err != nil {
@@ -276,9 +277,6 @@ func newSitePage(ctx context.Context, t testing.TB, world *userVariantWorld, set
 	}
 	if settings.Draws {
 		host["draws"] = true
-	}
-	if files := filepath.Join(inputs, "fileEditor.mjs"); userSitePageHas(files) {
-		host["files"] = files
 	}
 	chosen, err := json.Marshal(host)
 	if err != nil {
@@ -351,12 +349,6 @@ func (self *sitePage) PublishPolicy(t testing.TB, signed *computetest.FakeSigned
 	const place = "compute/policy/v1/"
 	self.site.publish(t, place+sidecar.ComputePolicySignatureFileName(signed.Version), signed.Signature)
 	self.site.publish(t, place+sidecar.ComputePolicyFileName(signed.Version), signed.Document)
-}
-
-// Whether the page's inputs hold the file at path, which an older build of them may not.
-func userSitePageHas(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
 }
 
 // The page's Go build: the release's, or the one that asks the test for its model.
