@@ -249,6 +249,7 @@ func newUserPay7Payer(ctx context.Context, world *directComputeWorld) *userPay7P
 	if err != nil {
 		t.Fatalf("make the signer's tables: %v", err)
 	}
+	world.openSearchEngine(ctx, db)
 	redis, err := world.env.Redis()
 	if err != nil {
 		t.Fatal(err)

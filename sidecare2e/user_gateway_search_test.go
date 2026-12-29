@@ -94,6 +94,7 @@ func startUserGateSearch(t testing.TB, ctx context.Context, world *directCompute
 	}
 	payer := sidecar.WebSearchAddressOfKey(payerKey.PubKey())
 	search.base.Fund(computetest.FakeEvmAddress(payer), big.NewInt(userGateSearchFloat))
+	world.openSearchEngine(ctx, search.db)
 	line, err := sidecar.WebSearchPolicyLineJson(&sidecar.WebSearchPolicyLine{
 		Network: search.base.Network(), ChainId: search.base.ChainId(),
 		Asset: sidecar.WebSearchAddress(search.base.Usdc()), AssetName: computetest.FakeBaseUsdcName, AssetVersion: computetest.FakeBaseUsdcVersion,
