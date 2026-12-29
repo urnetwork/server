@@ -103,14 +103,13 @@ func TestE2eUserHome2DaemonBinding(t *testing.T) {
 		if err != nil || signIn == nil || ownerSession == "" {
 			t.Fatalf("open Sam's existing account session: %v", err)
 		}
-		const devicePass = "sam-fixture-device-pass"
 		profile := newUserStartSelectionProfile(t, binary, world, clientSettings, t.TempDir())
 		native := startUserStartSelectionDaemon(ctx, t, profile)
 		defer native.close()
 		if err := native.waitReady(ctx); err != nil {
 			t.Fatal(err)
 		}
-		runUserStartSelectionTerminal(ctx, t, native, native.dir, "unlock", "pass: ", devicePass)
+		unlockUserStartSelectionKeyFile(ctx, t, native, native.dir)
 
 		space := home2PairNetworkSpace(t, world, apiOrigin)
 		defer space.Close()
@@ -280,7 +279,7 @@ func TestE2eUserHome2DaemonBinding(t *testing.T) {
 		if err := restarted.waitReady(ctx); err != nil {
 			t.Fatalf("start the returning workshop client: %v", err)
 		}
-		runUserStartSelectionTerminal(ctx, t, restarted, restarted.dir, "unlock", "pass: ", devicePass)
+		unlockUserStartSelectionKeyFile(ctx, t, restarted, restarted.dir)
 		awaitUserStartSelectionNetworks(ctx, t, restarted, independent)
 		over()
 		if err := s5Wait(ctx, func() error { return restarted.status(ctx, pin) }); err != nil {

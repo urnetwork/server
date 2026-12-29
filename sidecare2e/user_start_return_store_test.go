@@ -57,7 +57,6 @@ func openUserStart6Store(ctx context.Context, t testing.TB, world *userOffWorld,
 	granted := world.Grant(ctx, t, made, world.Network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
 	self.repo = self.phone.EvsClient().Repo(sidecar.Id(made.Bytes()))
 	self.on.awaitPosition(ctx, t, granted)
-	self.on.firstPass(ctx, t)
 	self.on.startNotes(ctx, t, self.repo.RepoId())
 	return self
 }
@@ -289,12 +288,9 @@ func (self *userOffComputer) joinNas(ctx context.Context, t testing.TB) {
 	self.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 }
 
-// Switches the NAS on again, whose keychain keeps the pass it had whatever the laptop's became.
+// Switches the NAS on again.
 func (self *userOffWorld) startNas(ctx context.Context, t testing.TB) {
 	t.Helper()
-	pass := self.Settings.Pass
-	self.Settings.Pass = userStart6OldPass
-	defer func() { self.Settings.Pass = pass }()
 	self.Nas.EndSpawned(ctx, t)
 	self.Nas.Start(ctx, t)
 	self.Nas.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)

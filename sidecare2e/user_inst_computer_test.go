@@ -409,8 +409,8 @@ func (self *userOffComputer) AwaitKeys(ctx context.Context, t testing.TB) {
 var userOffLoginPrompt = regexp.MustCompile(`open:\n\n  (\S+)\n\nand enter the code:\n\n  ([A-Z]{4}-[A-Z]{4})\n\n` +
 	`Or on another terminal of yours, where ur runs: ur approve login [A-Z]{4}-[A-Z]{4}\n\nApprove only if it shows this code:\n\n  (\S+)\n`)
 
-// Installs the daemon's unit, opens the keychain and signs in: `ur install-daemon`, `ur unlock` and `ur login --device`
-// with options, with the person's yes in their browser.
+// Installs the daemon's unit, opens the keychain, gives it a pass and signs in: `ur install-daemon`, `ur unlock`,
+// `ur keychain pass` and `ur login --device` with options, with the person's yes in their browser.
 func (self *userOffComputer) SignIn(ctx context.Context, t testing.TB, options ...string) {
 	t.Helper()
 	self.Do(ctx, t, 0, self.urCommand("install-daemon")...)
@@ -424,14 +424,35 @@ func (self *userOffComputer) SignIn(ctx context.Context, t testing.TB, options .
 		t.Fatalf("the %s's daemon did not start from its unit: %v", self.Name, err)
 	}
 	self.Unlock(ctx, t)
+	self.changePass(ctx, t, "", self.World.Settings.Pass)
 	self.SignedIn = self.login(ctx, t, self.Open(ctx, t, self.urCommand(append([]string{"login", "--device"}, options...)...)...))
 	self.Binding = awaitUserStartSelectionBinding(ctx, t, self.networks, self.World.Network.NetworkId, self.Name)
 }
 
-// Opens the instance's keychain with the person's pass.
+// Opens the instance's keychain with `ur unlock`. The computer's key store holds the key, a key file where it has no
+// desktop's, so there is nothing to ask, whether a pass is set or not (DESIGN.md 5.9): a question here fails the case.
 func (self *userOffComputer) Unlock(ctx context.Context, t testing.TB) {
 	t.Helper()
-	self.At(ctx, t, 0, self.urCommand("unlock"), userOffAnswer{Asked: "pass: ", Typed: self.World.Settings.Pass})
+	if screen := self.At(ctx, t, 0, self.urCommand("unlock")); strings.Contains(screen, "pass") {
+		t.Fatalf("%s: ur unlock speaks of a pass where the key store opens the keychain:\n%s", self.Name, screen)
+	}
+	var status struct {
+		KeyStore string `json:"key_store"`
+	}
+	want := "key_file"
+	if self.Keys != nil {
+		want = "secret_service"
+	}
+	if err := self.call(ctx, "status", struct{}{}, &status); err != nil || status.KeyStore != want {
+		t.Fatalf("%s: ur's key is in %q, want its %s: %v", self.Name, status.KeyStore, want, err)
+	}
+}
+
+// Gives the instance's keychain the pass next with `ur keychain pass`. current is the one it has, empty for none.
+func (self *userOffComputer) changePass(ctx context.Context, t testing.TB, current string, next string) {
+	t.Helper()
+	self.At(ctx, t, 0, self.urCommand("keychain", "pass"), userOffAnswer{Asked: "current pass: ", Typed: current},
+		userOffAnswer{Asked: "new pass: ", Typed: next}, userOffAnswer{Asked: "new pass again: ", Typed: next})
 }
 
 // Finishes a sign-in that shows its page and codes at terminal, with the person's yes in their browser. Answers the screen.

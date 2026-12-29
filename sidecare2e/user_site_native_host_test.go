@@ -406,6 +406,9 @@ func runUserSite4(t testing.TB, run *userVariantRun, closing *caseClose, stock s
 		t.Fatal("Sam has no address")
 	}
 
+	// the laptop's keychain has a pass, which neither the extension nor a server may come to know
+	changeUserStartReturnPass(ctx, t, laptop.s5NativeUr, "", world.Settings.Pass)
+
 	// Sam installs the extension: the browsers learn of ur's host and of no caller but URnetwork's extension.
 	checkSiteHostInstall(ctx, t, laptop, stock)
 	first := openSiteExtension(ctx, t, laptop, "chrome-extension://"+userSite4Chrome+"/")
