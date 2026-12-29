@@ -295,6 +295,7 @@ user stack hosted sidecare2e TestE2eUserBot4Terminal
 user stack hosted sidecare2e TestE2eUserBot4DesktopApp
 user stack hosted sidecare2e TestE2eUserBot4Storage
 user stack hosted sidecare2e TestE2eUserBot4OtherWriter
+user stack hosted sidecare2e TestE2eUserBot4NotChecked tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBot4 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserBot4 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBot3
@@ -605,6 +606,7 @@ user stack store sidecare2e TestE2eUserStore2 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet3 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserNet3 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet3Database
+user stack hosted sidecare2e TestE2eUserNet3Access tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserModel5
 user stack default sidecare2e TestE2eUserModel5ProviderLeaves
 user stack island sidecare2e TestE2eUserHome9 tags=sidecar_native_s5
@@ -1289,6 +1291,7 @@ user stack hosted sidecare2e TestE2eUserTeam3OwnRole tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserTeam1DesktopJoins tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserTeam1SignsInToTheOtherTeam tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserTeam4NarrowsAContractor tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserTeam4RulesTaken tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserScope1
 user stack default sidecare2e TestE2eUserScope2 TestE2eUserScope2EveryModel
 user stack default sidecare2e TestE2eUserScope3
