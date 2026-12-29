@@ -193,7 +193,17 @@ func bringsFeatApp(ctx context.Context, t testing.TB, world *userVariantWorld, t
 		awaitPassiveVaultWithinT3(t, ctx, 3*time.Minute, what, func(ctx context.Context) (bool, error) {
 			snapshot = page.GetSnapshot()
 			move := snapshot.Move
-			if move == nil || snapshot.ActId != sdk.SidecarStorageMoveActNone {
+			if snapshot.ActId != sdk.SidecarStorageMoveActNone {
+				return false, nil
+			}
+			if move == nil || move.From == nil || !move.From.ThisDevice {
+				// the page goes on showing the move that the phone followed until she presses her phone's own
+				for i := range snapshot.Moves.Len() {
+					if row := snapshot.Moves.Get(i); row.From != nil && row.From.ThisDevice {
+						page.Choose(row.Key)
+						break
+					}
+				}
 				return false, nil
 			}
 			switch move.StepId {
@@ -201,7 +211,7 @@ func bringsFeatApp(ctx context.Context, t testing.TB, world *userVariantWorld, t
 				t.Fatalf("the phone's move is at %s: %s %q", move.StepId, move.ErrorId, move.ErrorText)
 			case sdk.SidecarStorageMoveStepAsk:
 				if move.CanStart {
-					if move.From == nil || !move.From.ThisDevice || move.To == nil || move.To.StoreId != sdk.SidecarStorageStoreHosted {
+					if move.To == nil || move.To.StoreId != sdk.SidecarStorageStoreHosted {
 						t.Fatalf("the phone asks about a move from %+v to %+v", move.From, move.To)
 					}
 					page.Press(move.PlanVersion, move.Key, sdk.SidecarStorageActionStart)
