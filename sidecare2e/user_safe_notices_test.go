@@ -57,6 +57,8 @@ type safeNoticeDesk struct {
 	session  *userEnc3McpRelay
 	services json.RawMessage
 	search   json.RawMessage
+	// the search engine Dana chose last, empty while the policy's order stands
+	engine string
 	// the notices as the newest policy that verified carries them, and that policy
 	notices []*sidecar.ComputePolicyDisclosure
 	signed  *computetest.FakeSignedPolicy
@@ -133,7 +135,10 @@ func openSafeNoticeDesk(ctx context.Context, t testing.TB, world *directComputeW
 		t.Fatal(err)
 	}
 	if desk.search, err = sidecar.WebSearchPolicyLineJson(&sidecar.WebSearchPolicyLine{
-		Engines: []*sidecar.WebSearchPolicyEngine{{Engine: sidecar.WebSearchEngineParallel, Host: "search-first-use.example", CeilingAmount: 10_000}},
+		Engines: []*sidecar.WebSearchPolicyEngine{
+			{Engine: sidecar.WebSearchEngineBrave, Host: "brave-first-use.example", CeilingAmount: 5_000, Payees: []sidecar.WebSearchAddress{{3}}},
+			{Engine: sidecar.WebSearchEngineParallel, Host: "search-first-use.example", CeilingAmount: 10_000},
+		},
 		Network: "eip155:84532", ChainId: 84532, Asset: sidecar.WebSearchAddress{1},
 		Payer: sidecar.WebSearchAddress{2}, AssetName: "Fixture USDC", AssetVersion: "2", SignerKey: key.PublicKey(),
 	}); err != nil {
@@ -374,6 +379,13 @@ func (self *safeNoticeDesk) use(ctx context.Context, t testing.TB, id string) er
 	case id == directFixtureDisclosure:
 		return self.handTask(ctx, t)
 	case family == "search":
+		// each engine has a notice of its own (owner decision 1557), and is asked alone where Dana chose it
+		if self.engine != slug {
+			if _, err := core.InferSetModels(ctx, &sidecar.InferModelsChange{SearchEngine: &slug}); err != nil {
+				t.Fatalf("Dana has her searches go to %s: %v", slug, err)
+			}
+			self.engine = slug
+		}
 		_, err := self.call(ctx, "web_search", map[string]any{"queries": []string{"kiln firing schedule"}})
 		if err == nil {
 			t.Fatal("a search answered with no search provider in this world")

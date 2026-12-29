@@ -430,6 +430,13 @@ func awaitUserHelp(t testing.TB, ctx context.Context, phase string, ready func()
 
 func userHelpPolicy(t testing.TB) (*sidecar.ComputePolicyStore, *sidecar.ComputeDisclosureRegistry) {
 	t.Helper()
+	device, registry := userHelpPolicyDevice(t)
+	return device.Store, registry
+}
+
+// The same with the policy's gate, for a case that gives one of its devices the policy.
+func userHelpPolicyDevice(t testing.TB) (*computetest.FakePolicyDevice, *sidecar.ComputeDisclosureRegistry) {
+	t.Helper()
 	release, err := computetest.NewFakeComputePolicy(&computetest.FakeComputePolicyArgs{Seed: "user-help", Clock: sidecar.RealClock{}})
 	if err != nil {
 		t.Fatal(err)
@@ -459,7 +466,7 @@ func userHelpPolicy(t testing.TB) (*sidecar.ComputePolicyStore, *sidecar.Compute
 	if err != nil {
 		t.Fatal(err)
 	}
-	return device.Store, registry
+	return device, registry
 }
 
 func userHelpDisclosure(t testing.TB, device *sidecart3.T3Device, registry *sidecar.ComputeDisclosureRegistry) (*sidecar.ComputeDisclosureAcks, *sidecar.ComputeDisclosureCheck) {
