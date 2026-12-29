@@ -49,7 +49,12 @@ var netEscrowAggregateRe = regexp.MustCompile(
 )
 
 const (
-	netEscrowReconcileRunLimit             = 2 * time.Minute
+	// A healthy run starts pages for seven minutes, and its last page may take
+	// its two-minute statement timeout (server/model NetEscrowReconcileSettings).
+	netEscrowReconcileRunLimit = 9 * time.Minute
+	// A run that failed is an incident well before a healthy one has ended.
+	netEscrowFailedRunLimit                = 2 * time.Minute
+	netEscrowReservationPageLimit          = 2 * time.Minute
 	netEscrowTaskAttemptLimit              = 10 * time.Minute
 	netEscrowCompletionCompatibilityWindow = 2 * time.Minute
 	netEscrowIncidentLookback              = 45 * time.Minute
@@ -181,7 +186,7 @@ func (self *netEscrowProbe) check(ctx context.Context, env *probeEnv) ([]finding
 	terminalRun := parseTaskTerminalRunAtLeast(
 		lifecycleLog,
 		"ReconcileNetEscrow",
-		netEscrowReconcileRunLimit,
+		netEscrowFailedRunLimit,
 	)
 	retryActiveRun := parseTaskActiveRunForID(lifecycleLog, "ReconcileNetEscrow", terminalRun.taskID)
 
@@ -198,7 +203,7 @@ func (self *netEscrowProbe) check(ctx context.Context, env *probeEnv) ([]finding
 			       round(extract(epoch FROM now()-run_end_time))::int AS age_s,
 			       extract(epoch FROM run_end_time)::bigint AS completed_unix_s,
 			       run_end_time,
-			       run_end_time-run_start_time >= interval '120 seconds' AS is_overrun
+			       run_end_time-run_start_time >= interval '%d seconds' AS is_overrun
 			FROM finished_task
 			WHERE split_part(function_name,'.',3) = 'ReconcileNetEscrow'
 			  AND run_end_time > now() - interval '45 minutes'
@@ -236,7 +241,7 @@ func (self *netEscrowProbe) check(ctx context.Context, env *probeEnv) ([]finding
 		SELECT 'reservation-page'::text, active_count, oldest_s, ''::text, 0::bigint
 		FROM active_reservation_pages
 		WHERE oldest_s >= 120;
-	`, activeTaskIDLiteral, terminalTaskIDLiteral))
+	`, int(netEscrowReconcileRunLimit/time.Second), activeTaskIDLiteral, terminalTaskIDLiteral))
 	if interrupted := pgGroupedInterruptedSourceError(ctx, err); interrupted != nil {
 		return nil, interrupted
 	}
@@ -382,7 +387,7 @@ func (self *netEscrowProbe) check(ctx context.Context, env *probeEnv) ([]finding
 	activeAttemptEnded := !activeRun.observedAt.IsZero() &&
 		!terminalRun.observedAt.IsZero() &&
 		!terminalRun.observedAt.Before(activeRun.observedAt)
-	terminalIsNewestIncident := terminalRun.seconds >= int(netEscrowReconcileRunLimit/time.Second) &&
+	terminalIsNewestIncident := terminalRun.seconds >= int(netEscrowFailedRunLimit/time.Second) &&
 		(!hasCompletedOverrun || terminalRun.observedAt.IsZero() || completedOverrun.unixSeconds == 0 ||
 			completedOverrun.unixSeconds <= terminalRun.observedAt.Unix())
 	failedPrecursorToActive := terminalIsNewestIncident &&
@@ -412,7 +417,7 @@ func (self *netEscrowProbe) check(ctx context.Context, env *probeEnv) ([]finding
 		findings = append(findings, cannotObserveFinding(target, lifecycleLogErr))
 	}
 
-	if int(netEscrowReconcileRunLimit/time.Second) <= oldestReservationPageSeconds {
+	if int(netEscrowReservationPageLimit/time.Second) <= oldestReservationPageSeconds {
 		probeID := "pg/netescrow-reservation-overrun"
 		class := "netescrow-reservation-overrun"
 		mechanism := "The database page exceeded the two-minute server execution fence target. While it remains within the enclosing 10-minute task attempt, this sample proves an access-path or missing-fence overrun but does not by itself prove the page is detached from its task."
@@ -426,14 +431,14 @@ func (self *netEscrowProbe) check(ctx context.Context, env *probeEnv) ([]finding
 		findings = append(findings, finding{
 			probeId: probeID, tier: tierWarn,
 			class: class, target: target, frame: "bounded-lateral reservation page", sustain: 1,
-			symptom:   fmt.Sprintf("%d NetEscrow reservation pages remain active; oldest is %ds (safe band < %ds)", activeReservationPages, oldestReservationPageSeconds, int(netEscrowReconcileRunLimit/time.Second)),
+			symptom:   fmt.Sprintf("%d NetEscrow reservation pages remain active; oldest is %ds (safe band < %ds)", activeReservationPages, oldestReservationPageSeconds, int(netEscrowReservationPageLimit/time.Second)),
 			mechanism: mechanism,
 			baseline:  "Reservation pages normally complete below one second; after the fenced Taskworker deploy, PostgreSQL cancels every page before 120 seconds.",
-			observed:  fmt.Sprintf("active_reservation_pages=%d oldest_reservation_page_s=%d server_timeout_s=%d task_attempt_limit_s=%d", activeReservationPages, oldestReservationPageSeconds, int(netEscrowReconcileRunLimit/time.Second), int(netEscrowTaskAttemptLimit/time.Second)),
+			observed:  fmt.Sprintf("active_reservation_pages=%d oldest_reservation_page_s=%d server_timeout_s=%d task_attempt_limit_s=%d", activeReservationPages, oldestReservationPageSeconds, int(netEscrowReservationPageLimit/time.Second), int(netEscrowTaskAttemptLimit/time.Second)),
 			evidence:  "The current pg_stat_activity query text matches the bounded-lateral NetEscrow reservation shape and excludes the monitor query itself. Correlate its plan with §2.3 before attributing the original slowdown.",
 			context:   context,
 			action:    "Repair the §2.3 access path, then deploy Taskworker with the transaction-local two-minute statement_timeout. Let existing copies drain after planner recovery; do not raise the task deadline or blindly terminate backends.",
-			verify:    "No new bounded-lateral reservation page exceeds 120 seconds after every Taskworker block runs the fenced build, old copies drain without replacement, and recurring reconciliations return below 120 seconds.",
+			verify:    "No new bounded-lateral reservation page exceeds 120 seconds after every Taskworker block runs the fenced build, old copies drain without replacement, and recurring reconciliation runs end within nine minutes.",
 			playbook:  "SIGNALS.md §5.11",
 		})
 	}
@@ -472,7 +477,7 @@ func (self *netEscrowProbe) check(ctx context.Context, env *probeEnv) ([]finding
 					previous.identity.container,
 				)
 			}
-			mechanism = "Adjacent scheduled passes moved nearly the same >=256GiB quantity in opposite directions. Independent lost writes do not repair as a matched inverse: one reconciliation wrote a stale reservation view and the next pass restored it. A legacy executor can do this with its fleet-wide absolute snapshot. On the current additive executor, each PostgreSQL statement fixes its page snapshot before running; live creates or settlements can update PostgreSQL and Redis while a slow reservation query is still executing, then the later Redis GET sees the newer mirror and the additive correction moves it back toward the older PostgreSQL snapshot. This can happen within the nominal 120s duration band, although multi-second pages make the window much larger."
+			mechanism = "Adjacent scheduled passes moved nearly the same >=256GiB quantity in opposite directions. Independent lost writes do not repair as a matched inverse: one reconciliation wrote a stale reservation view and the next pass restored it. A legacy executor can do this with its fleet-wide absolute snapshot. On the current additive executor, each PostgreSQL statement fixes its page snapshot before running; live creates or settlements can update PostgreSQL and Redis while a slow reservation query is still executing, then the later Redis GET sees the newer mirror and the additive correction moves it back toward the older PostgreSQL snapshot. This can happen within the nominal duration band, although multi-second pages make the window much larger."
 			evidence = "The adjacent aggregate pair identifies a reconciliation-created stale write. Exact source executor version plus legacy-ANY, historical bounded-lateral, or unsettled-partial statement timing identifies which race was possible. Negative counters can remain zero when no settlement decrements the overwritten mirror before the corrective successor runs."
 		} else if windowBoundary && !aggregateCoverageComplete {
 			observed += " matched_reversal=unknown_incomplete_source"
@@ -495,7 +500,7 @@ func (self *netEscrowProbe) check(ctx context.Context, env *probeEnv) ([]finding
 			evidence:  evidence,
 			context:   "This is reservation-mirror integrity, not Redis capacity. A short task and zero negative-counter lines do not clear a large aggregate correction; the adjacent pass determines whether it is a matched reversal. Source host/generation/container identify the exact executor, so a fast pass elsewhere cannot erase this pass's evidence. Additive INCRBY preserves mirror writes after Redis GET; it cannot preserve a write that became visible before GET but was absent from the earlier PostgreSQL statement snapshot.",
 			action:    "Do not manually re-run reconciliation. Confirm the exact source executor, reservation statement shape, page timing, and atomic release clamp. For a legacy absolute executor, deploy the page-local additive path. For a current additive executor with slow legacy-ANY or historical bounded-lateral pages, apply migration 601 and deploy the unsettled-partial query to shrink the PostgreSQL-snapshot-to-Redis-GET window. If matched reversals remain on fast unsettled-partial pages, treat the remaining cross-store window as a sequencing defect that requires durable per-balance fencing/versioning, not another blind rerun.",
-			verify:    "Every active taskworker generation uses unsettled-partial reservation pages below 1s, scheduled reconciliations remain below 120s, recurring aggregates stay below 256GiB in the tens-of-GiB band, already-correct mirrors receive no rewrite, and all negative-counter emitters remain at zero for a full interval.",
+			verify:    "Every active taskworker generation uses unsettled-partial reservation pages below 1s, scheduled reconciliation runs end within nine minutes, recurring aggregates stay below 256GiB in the tens-of-GiB band, already-correct mirrors receive no rewrite, and all negative-counter emitters remain at zero for a full interval.",
 			playbook:  "SIGNALS.md §5.11",
 		})
 	}
@@ -515,6 +520,10 @@ func (self *netEscrowProbe) check(ctx context.Context, env *probeEnv) ([]finding
 		return findings, nil
 	}
 	phaseWithArticle := "a " + phase
+	runLimit := netEscrowReconcileRunLimit
+	if phase == "failed" {
+		runLimit = netEscrowFailedRunLimit
+	}
 	incidentContext := "A proven completed overrun remains visible for 45 minutes so a quick follow-up run cannot erase the incident precursor."
 	evidence := "Taskworker eval-active is the live elapsed-time source; eval-error retains rescheduled failed attempts that never become a finished duration; finished_task retains completed duration. Correlate the exact run with its `[sm]reconcile net escrow` aggregate. A netescrow-negative line without matching aggregate drift remains separate aftermath evidence, not proof of the duration mechanism."
 	if lifecycleLogSource == "host-journal-fallback" {
@@ -625,7 +634,7 @@ func (self *netEscrowProbe) check(ctx context.Context, env *probeEnv) ([]finding
 
 	mechanism := "Reconciliation has exceeded its freshness band. On the current page-local additive path, migration catch-up, index warmup, storage contention, or a large dirty page set can lengthen the bounded walk. On an older absolute-snapshot path, the same duration also expands stale-snapshot exposure and rewrites every mirror. Duration alone cannot identify which algorithm ran; correlate the exact executor version with the matching aggregate and negative-counter evidence."
 	action := "Do not manually re-run reconciliation. Confirm the exact executor has the balance_id index and page-local additive reconciler. Retain those fixes where present and roll them out only where version or code evidence says they are absent; if they are present, treat repeated overruns as a page-walk or storage regression and profile that phase. Observe recurring scheduled runs because one fast run does not prove fleet convergence."
-	verify := "Every active taskworker generation keeps scheduled reconciliations below 120s, already-correct mirrors receive no rewrite, aggregate drift converges, and no new netescrow-negative lines appear for a full reconciliation interval."
+	verify := "Every active taskworker generation ends scheduled reconciliation runs within nine minutes, already-correct mirrors receive no rewrite, aggregate drift converges, and no new netescrow-negative lines appear for a full reconciliation interval."
 	profile, profileErr := self.statementProfile(ctx, env)
 	if interrupted := pgGroupedInterruptedSourceError(ctx, profileErr); interrupted != nil {
 		return nil, interrupted
@@ -669,10 +678,10 @@ func (self *netEscrowProbe) check(ctx context.Context, env *probeEnv) ([]finding
 			"ReconcileNetEscrow has %s run lasting %ds (safe band < %ds)",
 			phaseWithArticle,
 			durationSeconds,
-			int(netEscrowReconcileRunLimit/time.Second),
+			int(runLimit/time.Second),
 		),
 		mechanism: mechanism,
-		baseline:  "Recurring reconciliation finishes in under 120s; production's normal band was approximately 15-55s.",
+		baseline:  "A scheduled run starts pages for at most seven minutes and ends within nine. A round over the current balances may take several runs.",
 		observed:  observed,
 		evidence:  evidence,
 		context:   incidentContext + " pending_task.run_at is only the due time, so it is deliberately not misreported as live execution duration.",

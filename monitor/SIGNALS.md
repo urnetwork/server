@@ -28505,7 +28505,9 @@ page after seven minutes. It then logs
 `[sm]net escrow round: the run's time ended after N balances` and hands its
 position to the next run. The aggregate line counts the balances of its own run,
 not of the round. A repeated position line means that a round takes longer than
-one run; it is not a failure.
+one run; it is not a failure. A run ends within nine minutes, its last page's
+statement timeout included. `netescrow-reconcile-overrun` therefore counts a
+completed or active run from nine minutes on, and a failed one from two.
 
 A current-artifact recurrence at `04:07:03Z` on 2026-09-09 proves that the
 fast unsettled-partial path narrows, but does not close, the cross-store race.
@@ -29070,7 +29072,7 @@ Tier-1 (warn):
 | migration-schema-drift / migration-behind / cannot-observe | pg | §8.9 successful `migration_audit` head cross-checked against every source-known durable identity and published schema artifact | page on immutable catalog faults or incompatible required live artifacts at a source-known head; warn when behind, and retain visibility unknown when the database head is newer than this source tree |
 | reliability-index-drift | pg catalog | §8.10 exact `client_reliability` parent/partition covering-index shape | warn while the old index remains, the desired index is absent/mis-shaped/invalid, or any partition child is absent/invalid |
 | warpctl-provenance-invalid | local + managed-host executables | §8.13 exact Warpctl local-checkout base revision plus Boolean modified identity | missing/malformed revision or modified label; `modified=true` is valid; immediate |
-| netescrow-reconcile-overrun | task logs+pg | 5.11 live heartbeat, retained evaluator failure, or completed ReconcileNetEscrow duration | >= 120s; retain the latest failed/completed precursor 45 min and correlate exact-id retry recovery |
+| netescrow-reconcile-overrun | task logs+pg | 5.11 live heartbeat, retained evaluator failure, or completed ReconcileNetEscrow duration | a completed or active run >= 9m, a failed one >= 120s; retain the latest failed/completed precursor 45 min and correlate exact-id retry recovery |
 | netescrow-reservation-overrun | pg | 5.11 current bounded-lateral reservation page count and oldest query age | any page >= 120s and <= 10m; slow/missing-fence warning, not detached attribution |
 | netescrow-reservation-detached | pg | 5.11 current bounded-lateral reservation page count and oldest query age | any page > 10m task maximum; detached attribution without task/session correlation |
 | netescrow-large-drift | task logs | 5.11 reconcile aggregate over/under-reserved correction | either direction >= 256GiB in the last 15 min; payload labels an adjacent opposite-direction quantity within 20% as a matched reversal |
