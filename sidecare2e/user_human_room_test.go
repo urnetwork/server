@@ -362,11 +362,10 @@ for otp in "$@"; do :; done
 echo "+ demo-package@1.0.0 with $otp"
 `
 
-// Sam's recorded Claude Code session publishes from build1 through ur bash in its own shell. The dialog opens on the
+// HUMAN-6: Sam's recorded Claude Code session publishes from build1 through ur bash in its own shell. The dialog opens on the
 // device the session runs on and names the session's agent, the code goes to build1 alone, and the shell's output, the
-// transcript and the record hold the stand-in and a marker. A cancelled one publishes nothing. TestE2eUserHuman6 keeps
-// the dialog on Sam's phone.
-func TestE2eUserHuman6UrBash(t *testing.T) {
+// transcript and the record hold the stand-in and a marker. A cancelled one publishes nothing.
+func TestE2eUserHuman6(t *testing.T) {
 	stock := readUserHumanStock(t, "HUMAN-6")
 	t.Cleanup(func() { stock.report(t) })
 	runUserHumanRoom(t, "HUMAN-6", "sam-human6", func(ctx context.Context, t testing.TB, sam *userHumanRoom) {

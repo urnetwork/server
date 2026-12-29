@@ -132,7 +132,7 @@ func TestE2eUserInst27(t *testing.T) {
 		requireUserDocFails(t, on, on.DoctorIdle(ctx, t, 0))
 
 		// a sign-in that Dana declines in her browser is a failed step too
-		terminal := clean.Open(ctx, t, "ur", "setup")
+		terminal := clean.OpenAtScreen(ctx, t, "ur", "setup")
 		clean.Expect(ctx, t, terminal, "Approve only if the page shows this code:\r\n\r\n")
 		clean.Expect(ctx, t, terminal, "\r\n")
 		prompt := userDocLoginPrompt.FindStringSubmatch(terminal.Screen())

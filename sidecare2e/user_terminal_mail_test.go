@@ -206,7 +206,9 @@ func newUserTerminalWorld(t testing.TB, terminalSettings *userTerminalSettings) 
 	settings.NetworkCount = 0
 	settings.SidecarYamlLines = terminalSettings.sidecarYamlLines
 	settings.Hosts.DnsRoot = client.UserRoot + "."
-	settings.Hosts.TlsEdgeRoot = client.UserRoot
+	// the mail edges take the networks' names under the root the DNS gives them
+	settings.Hosts.TlsEdgeRoot, settings.Hosts.MxRouteRoot = client.UserRoot, client.UserRoot
+	settings.Hosts.MxPlatformRoot, settings.Hosts.SmtpRoot = client.UserRoot, client.UserRoot
 	settings.T3 = sidecart3.DefaultT3WorldSettings()
 	settings.T3.Domain = strings.TrimPrefix(api.Host, "api.")
 	settings.T3.Sidecar.ApiOrigin = client.ApiUrl
@@ -401,6 +403,7 @@ func (self *userTerminal) run(t testing.TB, ctx context.Context, args ...string)
 	var stderr bytes.Buffer
 	command.Stderr = &stderr
 	stdout, err := command.Output()
+	casePrinted(command, string(stdout)+stderr.String())
 	if err != nil {
 		t.Fatalf("ur %s: %v: %s", strings.Join(args, " "), err, stderr.String())
 	}
@@ -478,6 +481,7 @@ func (self *userTerminal) enter(t testing.TB, ctx context.Context, answers []use
 	if strings.Contains(shown, self.password) {
 		t.Fatal("the terminal showed the password")
 	}
+	casePrinted(command, shown+output.String())
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {
 		t.Fatalf("run ur %s: %v", strings.Join(args, " "), err)

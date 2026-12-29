@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strings"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/miekg/dns"
@@ -33,6 +34,8 @@ import (
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 )
 
@@ -199,6 +202,15 @@ func (self *World) EnableMail(ctx context.Context, device *sidecart3.T3Device, c
 			return nil, fmt.Errorf("%s's mail stayed unbound: %w (%w)", device.Name, err, ctx.Err())
 		case <-time.After(settings.RetryInterval):
 		}
+	}
+}
+
+// Turns the mail of a network on at api alone, with no mailbox and no receiver, for a case that is about something else
+// and meets a rule that asks for it: a network whose mail is off is offered no mail indexer.
+func turnWorldMailOn(ctx context.Context, t testing.TB, networkId sidecar.Id) {
+	t.Helper()
+	if _, err := model.EnableMail(ctx, server.Id(networkId), model.DnsUserRoot()); err != nil {
+		t.Fatalf("turn the network's mail on: %v", err)
 	}
 }
 

@@ -104,7 +104,8 @@ func maildns17Listing(output string) map[string]*maildns17Section {
 	for line := range strings.Lines(output) {
 		fields := strings.Fields(line)
 		if strings.HasPrefix(line, "  ") {
-			if section != nil && len(fields) == 3 {
+			// a record's line has its value to set after its state; what is found there instead stands deeper
+			if section != nil && !strings.HasPrefix(line, "   ") && 3 <= len(fields) {
 				section.states[fields[1]+" "+fields[0]] = fields[2]
 			}
 		} else if 2 <= len(fields) {
@@ -187,6 +188,7 @@ func (self *maildns17Terminal) run(ctx context.Context, t testing.TB, args ...st
 	if command.ProcessState == nil {
 		t.Fatalf("ur %v did not run: %v", args, err)
 	}
+	casePrinted(command, string(output))
 	self.fix.closing.Screens().Showed(maildns17Laptop, "ur "+strings.Join(args, " "), string(output))
 	return string(output), command.ProcessState.ExitCode()
 }

@@ -229,6 +229,7 @@ Usage:
     bringyourctl crash-reports list [--since=<since>] [--limit=<n>]
     bringyourctl crash-reports get <report_id>
     bringyourctl services remove-requests --email=<email> [--commit]
+    bringyourctl bash missing-commands [--from=<from>] [--to=<to>]
     bringyourctl feedback-logs list [--since=<since>] [--limit=<n>]
     bringyourctl feedback-logs get <feedback_id> [--out=<path>]
     bringyourctl log id-hash [--at=<at>] <identifier>...
@@ -735,6 +736,10 @@ func main() {
 	} else if services, _ := opts.Bool("services"); services {
 		if removeRequests, _ := opts.Bool("remove-requests"); removeRequests {
 			os.Exit(servicesRemoveRequestsCommand(opts, os.Stdout, os.Stderr))
+		}
+	} else if bash, _ := opts.Bool("bash"); bash {
+		if missingCommands, _ := opts.Bool("missing-commands"); missingCommands {
+			os.Exit(bashMissingCommandsCommand(opts, os.Stdout, os.Stderr))
 		}
 	} else if feedbackLogs, _ := opts.Bool("feedback-logs"); feedbackLogs {
 		os.Exit(feedbackLogsCommand(opts, defaultFeedbackLogsSettings(), os.Stdout, os.Stderr))

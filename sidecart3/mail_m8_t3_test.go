@@ -30,7 +30,7 @@ import (
 )
 
 func TestT3MailM8IndexerPathsTakeMailAndEndThePrompt(t *testing.T) {
-	(&server.TestEnv{ApplyDbMigrations: false}).Run(t, func(tb testing.TB) {
+	testEnv().Run(t, func(tb testing.TB) {
 		net := NewNet(t, nil)
 		t.Cleanup(net.Close)
 		for _, host := range mailworld.M8IndexerHosts() {

@@ -32,6 +32,14 @@ func testDnsEdgeNetwork(ctx context.Context) server.Id {
 	return networkId
 }
 
+// Has the network's log at our servers, as a compute plan's is: its zone's edge records are what its log grants. One that
+// keeps its own log has them by its verification (dnsZoneVerificationWithQuery).
+func testDnsLogHere(ctx context.Context, networkId server.Id) {
+	server.Tx(ctx, func(tx server.PgTx) {
+		holdNetworkLogInTx(ctx, tx, networkId, server.NowUtc())
+	})
+}
+
 // The zone's edge flags in root, nil for no zone.
 func testDnsEdgeState(ctx context.Context, root string, networkId server.Id) (state *DnsZoneState) {
 	server.Db(ctx, func(conn server.PgConn) {
@@ -94,6 +102,7 @@ func TestSyncDnsEdgeRecordsWritesEachTransitionOnce(t *testing.T) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
 		networkId := testDnsEdgeNetwork(ctx)
+		testDnsLogHere(ctx, networkId)
 		result, err := SyncDnsEdgeRecords(ctx, networkId, root, DnsEdgeGrants{})
 		if err != nil || result != nil {
 			t.Fatalf("no grant wrote %+v, %v", result, err)
@@ -183,6 +192,7 @@ func TestSyncDnsEdgeRecordsAtTipFollowsTheSequencersState(t *testing.T) {
 		world := sidecartest.NewConfigLogSuiteWorld(ctx, cluster)
 		networkId := server.Id(world.NetworkId())
 		Testing_CreateNetwork(ctx, networkId, "edge-"+strings.ReplaceAll(networkId.String()[24:], "-", ""), server.NewId())
+		testDnsLogHere(ctx, networkId)
 		settings := DefaultConfigLogSettings()
 		settings.Clock = world.Clock()
 		sequencer := NewConfigLogSequencer(cluster, settings, nil)

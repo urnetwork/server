@@ -79,6 +79,8 @@ func TestE2eUserHome8MoveDown(t *testing.T) {
 		journey.requirePlanEnd(ctx, sam, true, journey.looked)
 		journey.requirePlanEnd(ctx, dana, false, journey.looked)
 		journey.requireNoGrace(ctx, sam, dana)
+		// the first mails arrive the day the plans end: a mail that nobody delivered yet holds the reminder after it back
+		journey.requireMails(ctx)
 		cli := newUserPay2CliOf(t, ctx, binary, dana.Owner().Sidecar(), nil)
 		for _, method := range sidecar.DaemonStorageMethods(cli.daemon) {
 			if err := cli.daemon.RegisterMethod(method); err != nil {
@@ -210,7 +212,7 @@ func (self *userHome8Journey) moveHome(ctx context.Context, network *userHome8Ne
 	}
 	genesis := bridge.GenesisChain(hosted.SignedGenesis)
 	repoId := network.repo.RepoId()
-	if moved := bringUserStorageHome(ctx, t, phone, who); !featMoved(moved, userHome8SdkId(t, repoId)) {
+	if moved := bringUserStorageHome(ctx, t, phone, userSdkOwnerRoot(network.NetworkId, network.OwnerUserId), who); !featMoved(moved, userHome8SdkId(t, repoId)) {
 		t.Fatalf("%s's move ended as %+v", who, moved)
 	}
 	phoneId := core.Identity().SidecarId
@@ -253,20 +255,23 @@ func (self *userHome8Journey) moveHome(ctx context.Context, network *userHome8Ne
 }
 
 // Brings a network's storage home on the app's page, as a person does: the page offers the phone they hold, they start it,
-// and go on where it shows what it found. Answers the move once it is done.
-func bringUserStorageHome(ctx context.Context, t testing.TB, phone *userSdkPhone, who string) (done *sdk.SidecarMigration) {
+// and go on where it shows what it found. root is their sign-in to the account, which the page is shown to. Answers the move
+// once it is done.
+func bringUserStorageHome(ctx context.Context, t testing.TB, phone *userSdkPhone, root string, who string) (done *sdk.SidecarMigration) {
 	t.Helper()
 	if offered := home4Migrations(ctx, t, phone.app); offered.Len() != 0 {
 		t.Fatalf("%s moves a storage that our servers may keep before anybody asked: %+v", who, offered.Get(0))
 	}
-	page := phone.app.OpenStorageMoveViewController(phone.space.GetApi())
+	account, signOut := openUserSdkAccountApi(ctx, t, phone.space, root)
+	defer signOut()
+	page := phone.app.OpenStorageMoveViewController(account)
 	defer page.Close()
 	page.LookForHome()
 	page.Start()
 	var snapshot *sdk.SidecarStorageMoveSnapshot
 	defer func() {
 		if t.Failed() && snapshot != nil {
-			t.Logf("%s's page shows %+v, with the notice %q %q", who, snapshot.Move, snapshot.NoticeId, snapshot.NoticeText)
+			t.Logf("%s's page shows %+v, read as %+v, with the notice %q %q", who, snapshot.Move, snapshot.Read, snapshot.NoticeId, snapshot.NoticeText)
 		}
 	}()
 	offered := false

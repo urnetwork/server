@@ -5,7 +5,7 @@ package api_test
 // authorization log is model.ConfigLogSequencer, as fs98_db_test.go runs the CLI case's. A phone's app signs in process
 // under its presence signer and a desktop app in remote mode by the daemon's two calls, server's check judges each
 // countersigned statement at the tip, and the suite's readers apply what server sequenced, compared after every
-// entry. The log's half of T3, which needs no private store, as fs98_db_test.go says; the sdk's adapters are §18's T4.
+// entry. The log's half of T3, which needs the test database and no object store, as fs98_db_test.go says; the sdk's adapters are §18's T4.
 
 import (
 	"testing"

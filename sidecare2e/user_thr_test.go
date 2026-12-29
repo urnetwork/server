@@ -1191,7 +1191,7 @@ func thr5Withdrawn(ctx context.Context, t testing.TB, desk *due6Desk) {
 		return false, err
 	})
 	refused := make(chan bool, 1)
-	desk.phone.phone.app.GetApprovals().Decide(card.ApprovalId, sdk.SidecarDecisionApprove, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
+	userDecideShown(desk.phone.phone.app.GetApprovals(), card, sdk.SidecarDecisionApprove, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
 		refused <- err != nil || result == nil || !result.Ok
 	}))
 	select {

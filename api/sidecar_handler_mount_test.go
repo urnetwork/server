@@ -144,6 +144,8 @@ func TestComputeApiCallerResolvesTheSidecar(t *testing.T) {
 	setComputeApiRead(t, &computeApiNetworkBilling, func(ctx context.Context, billingNetworkId server.Id) model.ComputeNetworkBilling {
 		return model.ComputeNetworkBilling{Team: team}
 	})
+	// a network whose log and storage are hosted; Community's callers are sidecar_handler_mount_community_test.go's
+	setComputeApiRead(t, &computeApiNetworkCommunity, func(ctx context.Context, localNetworkId server.Id) bool { return false })
 	mount := &computeApiMount{settings: DefaultComputeApiMountSettings()}
 	callerOf := func(byJwt *session.ByJwt, edit func(clientSession *session.ClientSession)) (*handler.ComputeApiCaller, *computeApiMountRefusal) {
 		clientSession := session.Testing_CreateClientSession(context.Background(), byJwt)

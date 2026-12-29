@@ -13,6 +13,7 @@ import (
 	"errors"
 	"math/big"
 	"net"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,6 +23,7 @@ import (
 
 	operator "github.com/urnetwork/operator-core"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	computeledger "github.com/urnetwork/sidecar/controller"
@@ -209,6 +211,18 @@ func newUserPay7Payer(ctx context.Context, world *directComputeWorld) *userPay7P
 	self := &userPay7Payer{t: t, world: world, base: base, parallel: parallel, address: sidecar.WebSearchAddressOfKey(payerKey.PubKey()),
 		settings: searchsigner.DefaultSearchSignerSettings(), metrics: sidecartest.NewFakeMetrics(nil)}
 	self.settings.Enabled = true
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		// why searches are closed for a network stands in the broker's log alone: the API and the device say only that they are
+		for _, line := range world.serviceLog.Bodies(sidecartest.PrivacyClassLog, "compute") {
+			if text := string(line); strings.Contains(text, "a network cannot spend credit on "+computeservice.ComputeSalesWebSearch) ||
+				strings.Contains(text, "a seller's question got no answer") {
+				t.Logf("the broker said: %s", text)
+			}
+		}
+	})
 	base.Fund(computetest.FakeEvmAddress(self.address), big.NewInt(1_000_000_000))
 	line, err := sidecar.WebSearchPolicyLineJson(&sidecar.WebSearchPolicyLine{
 		Engines: []*sidecar.WebSearchPolicyEngine{{Engine: sidecar.WebSearchEngineParallel, Host: computetest.FakeParallelHost, CeilingAmount: 15_000}},
@@ -314,7 +328,7 @@ func newUserPay7Payer(ctx context.Context, world *directComputeWorld) *userPay7P
 	return self
 }
 
-// Adds search's price to the newest catalog.
+// Adds search's price to the newest catalog and passes the gateway's gate.
 func (self *userPay7Payer) publishPrice(ctx context.Context) {
 	t := self.t
 	t.Helper()
@@ -322,6 +336,7 @@ func (self *userPay7Payer) publishPrice(ctx context.Context) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	passUserSearchGate(t, ctx, db, self.world.clock.Now())
 	store := computeservice.NewComputeCatalogStore(db, self.world.settings.Broker)
 	versions, err := store.Newest(ctx, 1)
 	if err != nil || len(versions) != 1 {
@@ -424,18 +439,23 @@ func (self *userPay7Payer) requireRefused(ctx context.Context) {
 
 // Dana takes the web search clause as it stands, and her search client opens.
 func (self *userPay7Payer) admitSearch(ctx context.Context, caller *directComputeCaller) *sidecar.WebSearchClient {
-	t, world := self.t, self.world
+	self.t.Helper()
+	self.world.acceptSearchClause(self.t, ctx, caller.device)
+	return self.openSearch(caller)
+}
+
+// The network's Owner accepts the web search clause on device, without which no search of the network leaves a device.
+func (self *directComputeWorld) acceptSearchClause(t testing.TB, ctx context.Context, device *sidecart3.T3Device) {
 	t.Helper()
+	settings := self.computeLedgerWorld.settings
 	clause := computemodel.ComputeTermsClauseText{Clause: computemodel.ComputeTermsClauseWebSearch, Version: 1, Text: "Synthetic web search clause."}
-	t.Cleanup(handler.InstallComputeTermsPublicationForTest(world.computeLedgerWorld.settings, clause))
-	networkId := caller.device.Sidecar().Identity().NetworkId
-	if _, err := computeledger.ComputeRebuild(world.env, ctx, world.computeLedgerWorld.settings, networkId, world.inferenceBudgets); err != nil {
+	t.Cleanup(handler.InstallComputeTermsPublicationForTest(settings, clause))
+	if _, err := computeledger.ComputeRebuild(self.env, ctx, settings, device.Sidecar().Identity().NetworkId, self.inferenceBudgets); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := world.client(caller.device).AcceptTerms(ctx, clause.Version); err != nil {
+	if _, err := self.client(device).AcceptTerms(ctx, clause.Version); err != nil {
 		t.Fatalf("accept the web search clause: %v", err)
 	}
-	return self.openSearch(caller)
 }
 
 // Dana's own web search client on her enrolled device, which reads the policy it verified, asks the real broker and

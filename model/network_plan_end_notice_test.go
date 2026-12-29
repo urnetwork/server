@@ -9,6 +9,7 @@ package model
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -398,7 +399,10 @@ func TestNetworkPlanEndMoveKeepsTheDayAway(t *testing.T) {
 		day := mails.plan().DeleteTime
 		at := day.Add(-planEndLead(14))
 		mails.run(at)
-		mails.send(14, at.Add(time.Hour))
+		// in time to the minute: a later one would move the day out itself
+		mails.send(14, at)
+		mails.run(at.Add(time.Minute))
+		mails.requireTold(14)
 		at = day.Add(-planEndLead(7))
 		mails.run(at)
 		mails.send(7, at)
@@ -566,5 +570,35 @@ func TestListNetworkPlanEndStandings(t *testing.T) {
 			}
 		}
 		connect.AssertEqual(t, got, want)
+	})
+}
+
+// A person whose network became a Team in place has that Team as their own: the day's mail is in its language, and an
+// address that sent a campaign's mail back counts as returned there too.
+func TestNetworkPlanEndMailOfAConvertedOwner(t *testing.T) {
+	testingPlanEndMailsRun(t, func(t testing.TB) {
+		ctx := t.Context()
+		network := newTestConvertNetwork(t, ctx, "planendowner")
+		requireOwn := func() {
+			t.Helper()
+			if networkId := GetNetworkIdOfSignInAddress(ctx, network.userAuth); networkId == nil || *networkId != network.networkId {
+				t.Fatalf("the address's own network is %v, want %s", networkId, network.networkId)
+			}
+		}
+		requireOwn()
+		network.convert(t, ctx, testNetworkTeams(server.NowUtc))
+		requireOwn()
+
+		returned := func() (returned bool) {
+			server.Tx(ctx, func(tx server.PgTx) {
+				returned = returnedMailAddressesInTx(ctx, tx, []string{network.userAuth})[strings.ToLower(network.userAuth)]
+			})
+			return
+		}
+		connect.AssertEqual(t, returned(), false)
+		server.Tx(ctx, func(tx server.PgTx) {
+			SuppressNetworkMarketingInTx(tx, ctx, network.networkId, onboarding.ExitBounced, server.NowUtc())
+		})
+		connect.AssertEqual(t, returned(), true)
 	})
 }

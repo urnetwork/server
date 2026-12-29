@@ -157,6 +157,8 @@ func TestE2eUserDay4(t *testing.T) {
 		teamSettings.Name = "rehearsal-day"
 		teamSettings.OwnerDeviceCount = 2
 		teamSettings.OwnerDeviceSettings = providerWorld.configureDirectDevice
+		// the two agents claim files in the Team's directory, which holds every agent's runs until the Team shows them
+		teamSettings.MemberDeviceSettings = turnOnUserTeamDirectory
 		teamSettings.Tags = nil
 		teamSettings.SidecarLimits["config_bases_per_min"] = settings.ConfigBasesPerMinute
 		team, err := world.AddTeamNetwork(ctx, teamSettings)

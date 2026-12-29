@@ -52,6 +52,11 @@ type userTierSearch struct {
 func (self *userTierSheets) startSearch(ctx context.Context) *userTierSearch {
 	t := self.t
 	t.Helper()
+	db, err := self.env.Db()
+	if err != nil {
+		t.Fatal(err)
+	}
+	passUserSearchGate(t, ctx, db, self.broker.clock.Now())
 	base, err := computetest.NewFakeBase(&computetest.FakeBaseArgs{Clock: self.broker.clock, Seed: t.Name()})
 	if err != nil {
 		t.Fatal(err)

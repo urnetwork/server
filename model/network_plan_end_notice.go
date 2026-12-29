@@ -812,7 +812,8 @@ func (self *networkPlanEnd) contentByteCount() int64 {
 }
 
 // Which of the addresses, in lower case, sent our mail back. The one bounce that our servers hear of is that of a mail
-// that a campaign sent, which stops the marketing to its network.
+// that a campaign sent, which stops the marketing to its network: one that the address's person owns, or the team that
+// theirs converted into in place, whose Owner they are and whose owner of record is nobody.
 func returnedMailAddressesInTx(ctx context.Context, tx server.PgTx, userAuths []string) map[string]bool {
 	addresses := []string{}
 	for _, userAuth := range userAuths {
@@ -822,8 +823,12 @@ func returnedMailAddressesInTx(ctx context.Context, tx server.PgTx, userAuths []
 	result, err := tx.Query(ctx, `
 		SELECT network_user.user_auth
 		FROM network_user
-		INNER JOIN network ON network.admin_user_id = network_user.user_id
-		INNER JOIN account_preferences ON account_preferences.network_id = network.network_id
+		CROSS JOIN LATERAL (
+			SELECT network_id FROM network WHERE admin_user_id = network_user.user_id
+			UNION ALL
+			SELECT `+NetworkOfOwnSignInSql("network_user.user_id")+`
+		) own_network
+		INNER JOIN account_preferences ON account_preferences.network_id = own_network.network_id
 		WHERE
 			network_user.user_auth = ANY($1::varchar[]) AND
 			account_preferences.marketing_suppressed_at IS NOT NULL AND
@@ -839,15 +844,15 @@ func returnedMailAddressesInTx(ctx context.Context, tx server.PgTx, userAuths []
 	return returned
 }
 
-// The network of its own that the person who signs in with the address has, nil for none.
+// The network of its own that the person who signs in with the address has, the team it converted into in place among
+// them, nil for none.
 func GetNetworkIdOfSignInAddress(ctx context.Context, userAuth string) (networkId *server.Id) {
 	server.Db(ctx, func(conn server.PgConn) {
 		result, err := conn.Query(ctx, `
-			SELECT network.network_id
+			SELECT `+NetworkOfOwnSignInSql("network_user.user_id")+` AS own_network_id
 			FROM network_user
-			INNER JOIN network ON network.admin_user_id = network_user.user_id
 			WHERE network_user.user_auth = lower($1)
-			ORDER BY network.network_id
+			ORDER BY own_network_id
 			LIMIT 1
 		`, userAuth)
 		server.WithPgResult(result, err, func() {

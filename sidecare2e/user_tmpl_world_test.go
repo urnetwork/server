@@ -302,7 +302,7 @@ func (self *tmplWorld) approveOnPhone(ctx context.Context, t testing.TB, approva
 	}
 	self.shows(tmplPhone, "the card of "+approvalId.String(), shown.Text, words...)
 	s12SdkResult(ctx, t, "approve the template's schedule", func(callback sdk.SidecarResultCallback) {
-		approvals.Decide(shown.ApprovalId, sdk.SidecarDecisionApprove, callback)
+		userDecideShown(approvals, shown, sdk.SidecarDecisionApprove, callback)
 	})
 	if err := self.answers.Flush(ctx); err != nil {
 		t.Fatal(err)
@@ -530,7 +530,7 @@ func (self *tmplWorld) nothingLocal(ctx context.Context, t testing.TB, runCount 
 	}
 }
 
-// Waits until the enclave refused a start of schedule, which it tells its daemon and no view shows.
+// Waits until the enclave refused a start of schedule, which it tells its daemon.
 func (self *tmplWorld) awaitRefused(ctx context.Context, t testing.TB, schedule sidecar.Id) {
 	t.Helper()
 	ctx, cancel := self.StepContext(ctx, 2*time.Minute)

@@ -161,6 +161,8 @@ func (self *indexerWhole) configure(_ string, device *sidecar.SidecarSettings) {
 	device.Infer.ComputeServiceUrl = self.world.T3().Api().ServiceOrigin(worldBlockComputeLedger)
 	device.Attest.FetchBaseUrls = nil
 	device.Enclave = sidecar.DefaultEnclaveSettings()
+	// as ur daemon and the apps install it: without it a device makes rooms with no provider
+	device.Enclave.Client.Provision = sidecar.EnclaveBrokerProvision
 	device.Enclave.IndexerMail = true
 	device.Enclave.ReadinessPollInterval = time.Second
 	device.Enclave.IndexerTeamReceptionDelay = time.Second

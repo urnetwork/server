@@ -33,8 +33,8 @@ func dohTerminalLineageIdentity() error {
 	want := perfvarTrace{Version: 1, RunIndex: 12,
 		IdentityHash:            "b7ada904b8faac6d4434c7d0b3794acd5df2e4d7841ad123aa4ceb1445e5a153",
 		ApplicationOrDirectSeed: 696083066762885142, ProviderSeed: 5102027271804518564, InternalSeed: 5808160214881301211}
-	if err != nil || trace != want || tcpRecoveryHash(scenario) != "6f78cd9ad3aba000dbd7a57ff94054840436fd9f9ee43e4e4a4954a969b21876" ||
-		tcpRecoveryHash([]networkProfile{scenario.DeviceAccess, scenario.ProviderAccess}) != "026c4846e64bd349dd97cf5819edcd953c85fc1d5f253a6aef62bf0c688dbb30" {
+	if err != nil || trace != want || tcpRecoveryHash(scenario) != "6f461a995abe277052e74e8f7d654732d6225cfe383203031325cc42a3d50516" ||
+		tcpRecoveryHash([]networkProfile{scenario.DeviceAccess, scenario.ProviderAccess}) != "fbeb1c06b373ed90830db330c14d6eec98aa0c574c0742202ba3ac3ff9351608" {
 		return fmt.Errorf("exact terminal failure identity changed: %v", err)
 	}
 	return nil

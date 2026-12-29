@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path"
 	"runtime"
@@ -35,12 +36,12 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// The releases the cases name, as their files spell them: 0.4.2 to 0.4.5, each its first build.
+// The releases the cases name, as their files spell them: 2026.4.2 to 2026.4.5, each its first build.
 const (
-	updRelease2 = "0.4.2-1"
-	updRelease3 = "0.4.3-1"
-	updRelease4 = "0.4.4-1"
-	updRelease5 = "0.4.5-1"
+	updRelease2 = "2026.4.2-1"
+	updRelease3 = "2026.4.3-1"
+	updRelease4 = "2026.4.4-1"
+	updRelease5 = "2026.4.5-1"
 )
 
 // Where install.sh puts ur, the unit of the daemon it starts, and Dana's password as sudo asks for it.
@@ -95,12 +96,18 @@ func updModels(t *testing.T) []byte {
 // program, or the real ur of the version where it is nil. change may alter what it is made from.
 func updMake(t *testing.T, kit *releaseKit, pair *computetest.FakeReleasePair, version string, program *computetest.FakeReleaseProgram, change func(args *computetest.FakeReleaseArgs)) *computetest.FakeRelease {
 	t.Helper()
+	return updMakeSpare(t, kit, pair, nil, version, program, change)
+}
+
+// The same, whose real ur pins spare beside pair; nil pins no other.
+func updMakeSpare(t *testing.T, kit *releaseKit, pair *computetest.FakeReleasePair, spare *computetest.FakeReleasePair, version string, program *computetest.FakeReleaseProgram, change func(args *computetest.FakeReleaseArgs)) *computetest.FakeRelease {
+	t.Helper()
 	name := releaseKitArchive(version)
-	key := fmt.Sprintf("%s %d %t", name, pair.Number, program == nil)
+	key := fmt.Sprintf("%s %s %t", name, releaseKitPins(pair, spare), program == nil)
 	if kit.artifacts[key] == nil {
 		var err error
 		if program == nil {
-			if program, err = kit.Ur.Program(&computetest.FakeReleaseUrArgs{Version: version, Pair: pair, Models: updModels(t)}); err != nil {
+			if program, err = kit.Ur.Program(&computetest.FakeReleaseUrArgs{Version: version, Pair: pair, Spare: spare, Models: updModels(t)}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -120,6 +127,42 @@ func updMake(t *testing.T, kit *releaseKit, pair *computetest.FakeReleasePair, v
 		t.Fatal(err)
 	}
 	return release
+}
+
+// The files of a release that a check of ur's reads, in its order: the statement, the sums and their two signature files.
+var updChecked = []string{"ur-release.json", "SHA256SUMS", "SHA256SUMS.sig", "SHA256SUMS.sigs"}
+
+// Whether a request is the first of a check: GitHub is asked for the newest release's statement, and sends ur on from
+// there.
+func updChecks(request *computetest.FakeFileRequest) bool {
+	return request.Address() == computetest.FakeReleaseLatestUrl
+}
+
+// Every address a check may ask for while one of releases is the newest.
+func updCheckAddresses(releases ...*computetest.FakeRelease) []string {
+	addresses := []string{computetest.FakeReleaseLatestUrl}
+	for _, release := range releases {
+		for _, name := range updChecked {
+			addresses = append(addresses, computetest.FakeReleaseArtifactUrl+"/v"+release.Version+"/"+name, computetest.FakeReleaseObjectUrl+"/v"+release.Version+"/"+name)
+		}
+	}
+	return addresses
+}
+
+// The files that requests were answered with, by name and in order, and those that were missing, "<name> 404"; a redirect
+// is a step on the way to one.
+func updAnswered(requests []*computetest.FakeFileRequest) []string {
+	answered := []string{}
+	for _, request := range requests {
+		switch name := path.Base(request.Path); {
+		case request.Status/100 == 3:
+		case request.Status == http.StatusOK:
+			answered = append(answered, name)
+		default:
+			answered = append(answered, fmt.Sprintf("%s %d", name, request.Status))
+		}
+	}
+	return answered
 }
 
 // Dana's computer with ur from install.sh, signed in to her network, and ur in each of its harnesses.

@@ -228,6 +228,7 @@ func TestPostConfigReseedAdoptsWhatTwoMembersDevicesUpload(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		owner := newClientOwnerFixture(t)
 		t.Cleanup(server.Testing_PushSidecarConfig(fmt.Sprintf("sidecar:\n  preview_networks: [%q]\n  reseed: true\n", owner.networkId)))
+		connect.AssertEqual(t, Testing_HoldNetworkLog(owner.ctx, owner.networkId), nil)
 		self := newReseedWorldFor(t, owner.networkId, owner.userId, true)
 		clientSession := func(clientId *server.Id) *session.ClientSession {
 			return session.Testing_CreateClientSession(owner.ctx, &session.ByJwt{NetworkId: owner.networkId, UserId: owner.userId, ClientId: clientId})

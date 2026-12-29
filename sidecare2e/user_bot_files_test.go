@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"os/exec"
@@ -109,6 +110,11 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		defer cancel()
 		network := userStoreNetwork(ctx, t, world, 1)
 		laptop := network.Owner()
+		// a direct way between the two opens and closes sockets of its own at any time, and the case holds the process's own
+		// against each other while the phone's agent works: the devices keep to the relay from before there are two
+		if err := laptop.Sidecar().SetDirectLinks(ctx, false, sidecar.SidecarActConfirmed); err != nil {
+			t.Fatalf("turn direct links off: %v", err)
+		}
 		phone := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId, sdk.SidecarComponentEvs)
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, laptop, phone.app)
@@ -178,6 +184,7 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		if err != nil {
 			t.Fatal(err)
 		}
+		phoneWorkspace = userWorkspaceParent(t, phoneCore)
 		modelName := computetest.ScriptedModelDefaultName
 		checkUserBotFileWorkspace(t, phoneWorkspace, false)
 		tools := userBot1Tools()
@@ -289,6 +296,7 @@ func testUserBotFiles(t *testing.T, verifyRecord bool, stock *userBotFileStockRu
 		}
 		desktopWorkspace := t.TempDir()
 		desktopHarness.SetHost(userBotFileWorkspace(desktopWorkspace))
+		desktopWorkspace = userWorkspaceParent(t, laptopCore)
 		if refused, err := desktopHarness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: "dana-files-refused", Model: modelName,
 			Tools: []string{"read", userBot1Shell}}); !errors.Is(err, sidecar.ErrHarnessToolOutsideProfile) || refused != nil {
 			t.Fatalf("the desktop started an agent with a shell: %v", err)
@@ -591,18 +599,18 @@ func userBotFileAgent(t testing.TB, core *sidecar.Sidecar, agentId string) sidec
 	return agent
 }
 
-// The open run's own directory under parent, or, with open false, that no run left one.
+// The open run's own directory under parent, or, with open false, that no run left one, nor a lock file.
 func checkUserBotFileWorkspace(t testing.TB, parent string, open bool) string {
 	t.Helper()
-	entries, err := os.ReadDir(parent)
-	if err != nil {
-		t.Fatal(err)
+	if open {
+		workspace, err := userOneWorkspace(parent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return workspace
 	}
-	if open && len(entries) == 1 && entries[0].IsDir() {
-		return filepath.Join(parent, entries[0].Name())
-	}
-	if open || len(entries) != 0 {
-		t.Fatalf("workspace parent has %d entries after open=%t", len(entries), open)
+	if entries, err := os.ReadDir(parent); err != nil && !errors.Is(err, fs.ErrNotExist) || len(entries) != 0 {
+		t.Fatalf("the closed runs left %d entries: %v", len(entries), err)
 	}
 	return ""
 }

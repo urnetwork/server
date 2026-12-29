@@ -245,8 +245,9 @@ func (self *dueStack) openDesk(ctx context.Context, t testing.TB, executable str
 	if err := desk.daemon.AddSidecar(core.Identity().NetworkId, core); err != nil {
 		t.Fatal(err)
 	}
-	methods := append(desk.daemon.HarnessMethods(), sidecar.ProgramDaemonMethods(desk.daemon)...)
-	for _, method := range append(methods, sidecar.ProgramScheduleDaemonMethods(desk.daemon)...) {
+	for _, method := range slices.Concat(desk.daemon.HarnessMethods(), sidecar.ProgramDaemonMethods(desk.daemon), sidecar.ProgramScheduleDaemonMethods(desk.daemon),
+		// ur threads and a bare ur count what waits for the person's yes, and say so where they can't
+		sidecar.DaemonApprovalsAppMethods()) {
 		if err := desk.daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}
@@ -451,6 +452,7 @@ func dueTyped(ctx context.Context, t testing.TB, cli *userGatewayCli, args ...st
 	defer terminal.Close()
 	output, readErr := io.ReadAll(terminal)
 	text := strings.ReplaceAll(string(output), "\r\n", "\n")
+	casePrinted(command, text)
 	// a Linux terminal ends with EIO once its last process has gone
 	if err := command.Wait(); err != nil || readErr != nil && !errors.Is(readErr, syscall.EIO) {
 		t.Fatalf("ur %v: %v, %v\n%s", args, err, readErr, text)
@@ -511,11 +513,11 @@ func (self *dueDesk) knows(ctx context.Context, t testing.TB, models ...string) 
 // Puts a file of Dana's in the folder of the laptop's only agent.
 func (self *dueDesk) put(t testing.TB, path, text string) {
 	t.Helper()
-	folders, err := os.ReadDir(self.workspace)
-	if err != nil || len(folders) != 1 {
-		t.Fatalf("the laptop's agents have %d folders: %v", len(folders), err)
+	folder, err := userOneWorkspace(self.workspace)
+	if err != nil {
+		t.Fatalf("the laptop's agents have %v", err)
 	}
-	path = filepath.Join(self.workspace, folders[0].Name(), filepath.FromSlash(path))
+	path = filepath.Join(folder, filepath.FromSlash(path))
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -527,13 +529,9 @@ func (self *dueDesk) put(t testing.TB, path, text string) {
 // What the file at path reads in each agent's folder that has one.
 func (self *dueDesk) files(t testing.TB, path string) []string {
 	t.Helper()
-	folders, err := os.ReadDir(self.workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
 	texts := []string{}
-	for _, folder := range folders {
-		data, err := os.ReadFile(filepath.Join(self.workspace, folder.Name(), filepath.FromSlash(path)))
+	for _, folder := range userWorkspaces(t, self.workspace) {
+		data, err := os.ReadFile(filepath.Join(folder, filepath.FromSlash(path)))
 		if err == nil {
 			texts = append(texts, string(data))
 		} else if !errors.Is(err, fs.ErrNotExist) {

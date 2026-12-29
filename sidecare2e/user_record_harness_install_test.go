@@ -9,7 +9,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
@@ -64,7 +63,10 @@ func installUserRecordHarness(ctx, lifetime context.Context, t testing.TB, execu
 		StateDirectory: filepath.Join(filepath.Dir(harness.cli.home), "state", "ur", harness.cli.instance),
 		Ingest:         sidecar.DefaultSidecarSettings().Ingest,
 	}
-	installArgs.SetSkills(sidecar.DefaultSidecarSettings())
+	// the built ur is its release's, whose support is on, whichever manifest the case gives the devices of this process
+	release := sidecar.DefaultSidecarSettings()
+	release.Support.ServiceEnabled = true
+	installArgs.SetSkills(release)
 	args := []string{"install", adapter, "--agent=" + label}
 	if project {
 		root = directory
@@ -98,8 +100,8 @@ func installUserRecordHarness(ctx, lifetime context.Context, t testing.TB, execu
 	cli := *harness.cli
 	cli.home = directory
 	cli.confirm(t, ctx, "write these changes", args...)
-	if !maps.Equal(want, snapshotUserRecordHarnessFiles(t, harness)) {
-		t.Fatalf("%s did not apply exactly the planned project and home edits", label)
+	if after := snapshotUserRecordHarnessFiles(t, harness); !maps.Equal(want, after) {
+		t.Fatalf("%s did not apply exactly the planned project and home edits:\n%s", label, userRecordHarnessDifferences(want, after))
 	}
 	if !strings.Contains(want[relayPath].bytes, "/usr/bin/false") || adapter == "claude" &&
 		!strings.Contains(want[hookPath].bytes, personal) || adapter == "codex" && !strings.Contains(want[relayPath].bytes, personal) {
@@ -130,12 +132,12 @@ func installUserRecordHarness(ctx, lifetime context.Context, t testing.TB, execu
 		harness.config.hookCommands[event] = groups[0].Hooks[0].Command
 	}
 	skillPath := filepath.Join(skillDirectory, "skills", sidecar.SkillName, "SKILL.md")
-	wantedSkill, err := sidecar.SkillTextForSet(sidecar.SkillProfileInstalled, sidecar.SkillSet(sidecar.DefaultSidecarSettings()))
+	wantedSkill, err := sidecar.SkillTextForSet(sidecar.SkillProfileInstalled, sidecar.SkillSet(release))
 	if err != nil || want[skillPath].bytes != wantedSkill {
 		t.Fatalf("%s installed a different published skill: %v", label, err)
 	}
-	if _, err := os.Stat(filepath.Join(skillDirectory, "skills", sidecar.SupportSkillName, "SKILL.md")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("%s installed a skill for the disabled support surface: %v", label, err)
+	if want[filepath.Join(skillDirectory, "skills", sidecar.SupportSkillName, "SKILL.md")].bytes == "" {
+		t.Fatalf("%s installed no skill for support, which the release has", label)
 	}
 	return &userRecordHarnessInstall{harness: harness, adapter: adapter, label: label, skillPath: skillPath}
 }
@@ -192,6 +194,32 @@ func checkUserRecordHarnessRelay(t testing.TB, adapter, label, executable string
 type userRecordHarnessFile struct {
 	mode  fs.FileMode
 	bytes string
+}
+
+// Each file that is not as planned, with the first line that differs.
+func userRecordHarnessDifferences(want, got map[string]userRecordHarnessFile) string {
+	differences := &strings.Builder{}
+	paths := maps.Clone(want)
+	maps.Copy(paths, got)
+	for _, path := range slices.Sorted(maps.Keys(paths)) {
+		planned, isPlanned := want[path]
+		held, isHeld := got[path]
+		switch {
+		case planned == held && isPlanned == isHeld:
+		case !isPlanned:
+			fmt.Fprintf(differences, "%s, %s, is in no plan: %.300q\n", path, held.mode, held.bytes)
+		case !isHeld:
+			fmt.Fprintf(differences, "%s was not written\n", path)
+		default:
+			plannedLines, heldLines := strings.Split(planned.bytes, "\n"), strings.Split(held.bytes, "\n")
+			at := 0
+			for at < min(len(plannedLines), len(heldLines))-1 && plannedLines[at] == heldLines[at] {
+				at++
+			}
+			fmt.Fprintf(differences, "%s, %s for %s, line %d: %.300q, planned %.300q\n", path, held.mode, planned.mode, at+1, heldLines[at], plannedLines[at])
+		}
+	}
+	return differences.String()
 }
 
 // Captures the complete visible install footprint, including unrelated files.

@@ -37,7 +37,7 @@ package api
 //     client with no member, role or consent. It reads the balance and its own overruns, and can send the provider
 //     choice authorized by the device's signed policy (§44.7). The owner's sign-in carries the Community mark, by which the frame lets it
 //     read the spend view when it is the personal owner's sign-in. The personal owner's id is also the member id
-//     used for billing. For the charges, the statement and the spend view a sidecar that this owner's own sign-in
+//     used for billing. For the charges, the statement, the spend view and the balance's period a sidecar that this owner's own sign-in
 //     brought (model.ClientOfOwnSignIn) carries CommunityOwnerDevice, and reads there what the sign-in reads;
 //     - an admin token of one command, which `ur compute` presents for the owner of such a network: the owner's sign-in, for
 //     that read alone (compute_view_command.go) or that one act (compute_act_command.go);
@@ -63,6 +63,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -319,7 +320,7 @@ func (self *computeApiMount) handler(method string, path string) http.HandlerFun
 			self.writeRefusal(w, refusal)
 			return
 		}
-		if computeApiPersonReads(method, path) {
+		if computeApiPersonReads(method, path) || computeApiPeriodRead(method, path, r.URL.Query()) {
 			if refusal := self.ownerDevice(clientSession, caller); refusal != nil {
 				self.writeRefusal(w, refusal)
 				return
@@ -372,7 +373,7 @@ func (self *computeApiMount) handler(method string, path string) http.HandlerFun
 				answer = computeApiSheetWith(answer, map[string]any{"storage_stays": true})
 			}
 		}
-		if path == "/compute/balance" && answer != nil && answer.Status == http.StatusOK && r.URL.Query().Get("with") == handler.ComputeBalanceWithPeriod {
+		if answer != nil && answer.Status == http.StatusOK && computeApiPeriodRead(method, path, r.URL.Query()) {
 			bundle, err := computeApiStorageBundle(clientSession.Ctx, caller.NetworkId)
 			if err != nil {
 				glog.Errorf("[compute-api][%s]%s\n", caller.NetworkId, err)
@@ -564,6 +565,12 @@ var computeApiOwnerClient = model.ClientOfOwnSignIn
 // What a person alone reads of the network's money: its charges, a month's statement with the credits, the spend view.
 func computeApiPersonReads(method string, path string) bool {
 	return method == http.MethodGet && (path == "/compute/charges" || path == "/compute/statement" || path == "/compute/spend")
+}
+
+// The balance as the apps' bar reads it, with what the network used in the period, which the spend view shows too. Every
+// admitted sidecar reads the balance alone.
+func computeApiPeriodRead(method string, path string, query url.Values) bool {
+	return method == http.MethodGet && path == "/compute/balance" && query.Get("with") == handler.ComputeBalanceWithPeriod
 }
 
 // Marks the sidecar of a network that keeps its own storage as the owner's own device, where their sign-in brought it.

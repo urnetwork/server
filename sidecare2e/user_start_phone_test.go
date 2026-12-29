@@ -34,11 +34,11 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// START-1: Dana signs up in the app and her phone is the network's first device, which signs the genesis and holds the
-// only keys. On hosted api keeps the log and the services keep her sealed content; on Community her phone keeps both on
-// an island of its own. With chaos the answers to both requests of her enrollment are lost once. The app sends the mint
-// again by itself, as it does each request of a device's to api (connect's HttpSerial), and api answers it with the client
-// it made; the binding fails her tap, and her next one posts the same.
+// START-1: Dana signs up in the app and her phone is the network's first device, which signs the genesis once she
+// presses "Set up", and holds the only keys. On hosted api keeps the log and the services keep her sealed content; on
+// Community her phone keeps both on an island of its own. With chaos the answers to both requests of her enrollment are
+// lost once. The app sends the mint again by itself, as it does each request of a device's to api (connect's
+// HttpSerial), and api answers it with the client it made; the binding fails her tap, and her next one posts the same.
 func runUserStart1(t *testing.T, run *userVariantRun) {
 	t.Helper()
 	cuts := []string{}
@@ -93,6 +93,8 @@ func runUserStart1(t *testing.T, run *userVariantRun) {
 		want := userEnrollmentCount{identities: 1, bindings: 1, children: 1}
 		requireUserEnrollmentCount(ctx, t, networkId, want)
 		world.StandPhone(ctx, t)
+		want = userStart1StandingCount(run.Variant)
+		requireUserEnrollmentCount(ctx, t, networkId, want)
 		core := phone.app.Core()
 		original := core.Identity()
 		binding := requireUserStart1Genesis(ctx, t, world, phone)
@@ -241,6 +243,8 @@ func runUserStart1(t *testing.T, run *userVariantRun) {
 			t.Fatalf("close the app before its key store loses the key: %v", err)
 		}
 		phone.keyStore = &s12SdkKeyStore{values: map[string]string{}}
+		// a recovery code opens the sidecar of the person who is signed in, and of nobody else
+		phone.signPersonIn(t, world.Credential)
 		phone.app = openUserSdkApp(t, phone)
 		awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateUnenrolled, sidecar.SidecarReasonKeystoreLost)
 		if phone.app.GetSidecarId() != nil {
@@ -315,6 +319,7 @@ func TestE2eUserStart1EnrollmentResumesAfterEachCut(t *testing.T) {
 		// the mint and the binding each fail a tap; what the app reads before them may fail one more each
 		taps := enrollUserStart1Phone(ctx, t, phone, tapMaxCount)
 		awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
+		world.StartRetries = tapMaxCount
 		world.StandPhone(ctx, t)
 		cut := cuts.Stop()
 		lost := map[string]bool{}
@@ -335,7 +340,7 @@ func TestE2eUserStart1EnrollmentResumesAfterEachCut(t *testing.T) {
 			}
 			run.AddFaults(1)
 		}
-		requireUserEnrollmentCount(ctx, t, world.Network.NetworkId, userEnrollmentCount{identities: 1, bindings: 1, children: 1})
+		requireUserEnrollmentCount(ctx, t, world.Network.NetworkId, userStart1StandingCount(variant))
 		requireUserStart1Genesis(ctx, t, world, phone)
 		closeUserStart1Note(ctx, t, closing, world, phone)
 		run.Complete()
@@ -424,7 +429,7 @@ func TestE2eUserStart1RefusesAnotherGenesis(t *testing.T) {
 		if identity := core.Identity(); identity.SidecarId != original.SidecarId || identity.ClientId != original.ClientId {
 			t.Error("the other genesis changed the phone's identity")
 		}
-		requireUserEnrollmentCount(ctx, t, world.Network.NetworkId, userEnrollmentCount{identities: 1, bindings: 1, children: 1})
+		requireUserEnrollmentCount(ctx, t, world.Network.NetworkId, userStart1StandingCount(userVariantHosted))
 
 		// the api is honest again
 		if err := phone.app.CloseAndWait(ctx); err != nil {
@@ -582,6 +587,16 @@ func enrollUserStart1Phone(ctx context.Context, t testing.TB, phone *userSdkPhon
 	}
 }
 
+// What api keeps of the phone once its network stands. On hosted the phone started the network on a client of the account's
+// own, which it bound after its app's child, and it is a child again since (owner decision 1148). An island starts on the
+// client the phone has.
+func userStart1StandingCount(variant string) userEnrollmentCount {
+	if variant == userVariantHosted {
+		return userEnrollmentCount{identities: 1, bindings: 3, children: 2}
+	}
+	return userEnrollmentCount{identities: 1, bindings: 1, children: 1}
+}
+
 // The genesis the phone follows names it as the network's first device and Dana as its owner, under the phone's own key;
 // api knows the phone's one binding.
 func requireUserStart1Genesis(ctx context.Context, t testing.TB, world *userVariantWorld, phone *userSdkPhone) *model.SidecarCurrentClient {
@@ -601,7 +616,7 @@ func requireUserStart1Genesis(ctx context.Context, t testing.TB, world *userVari
 		t.Fatal(err)
 	}
 	binding := bindings[server.Id(identity.SidecarId)]
-	if binding == nil || binding.Generation != 1 || binding.ClientId != server.Id(identity.ClientId) {
+	if binding == nil || binding.Generation != int64(userStart1StandingCount(world.Settings.Variant).bindings) || binding.ClientId != server.Id(identity.ClientId) {
 		t.Fatalf("api's binding of the phone: %+v", binding)
 	}
 	return binding
@@ -673,13 +688,9 @@ func makeUserStart1Address(ctx context.Context, t testing.TB, app *sdk.Sidecar, 
 	for {
 		select {
 		case approvalId := <-approvals:
-			id, err := sdk.ParseId(approvalId)
-			if err != nil {
-				t.Fatal(err)
-			}
-			awaitUserStart1Approval(ctx, t, app, approvalId)
+			item := awaitUserStart1Approval(ctx, t, app, approvalId)
 			userVariantResult(ctx, t, "approve the address", func(callback sdk.SidecarResultCallback) {
-				app.GetApprovals().Decide(id, sdk.SidecarDecisionApprove, callback)
+				userDecideShown(app.GetApprovals(), item, sdk.SidecarDecisionApprove, callback)
 			})
 		case answer := <-results:
 			if answer.Error != nil || answer.Result == nil || !answer.Result.Ok || !strings.HasPrefix(answer.Result.Value, localPart+"@") {
@@ -694,8 +705,9 @@ func makeUserStart1Address(ctx context.Context, t testing.TB, app *sdk.Sidecar, 
 }
 
 // Waits until the app lists the request, which is when a person can say yes to it.
-func awaitUserStart1Approval(ctx context.Context, t testing.TB, app *sdk.Sidecar, approvalId string) {
+func awaitUserStart1Approval(ctx context.Context, t testing.TB, app *sdk.Sidecar, approvalId string) *sdk.SidecarApprovalItem {
 	t.Helper()
+	var shown *sdk.SidecarApprovalItem
 	userRecoveryWait(ctx, t, "the app's request for the address", func() (bool, error) {
 		items := app.GetApprovals().GetPending()
 		if items == nil {
@@ -703,6 +715,7 @@ func awaitUserStart1Approval(ctx context.Context, t testing.TB, app *sdk.Sidecar
 		}
 		for i := range items.Len() {
 			if item := items.Get(i); item.ApprovalId != nil && item.ApprovalId.String() == approvalId {
+				shown = item
 				return true, nil
 			}
 		}
@@ -713,6 +726,7 @@ func awaitUserStart1Approval(ctx context.Context, t testing.TB, app *sdk.Sidecar
 		}
 		return false, err
 	})
+	return shown
 }
 
 // The id of the approval an act of the app waits for.

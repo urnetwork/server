@@ -50,7 +50,7 @@ type rec6Settings struct {
 
 // Long enough for all six harnesses on a loaded machine.
 func defaultRec6Settings() *rec6Settings {
-	return &rec6Settings{CaseTimeout: 9 * time.Minute, ListenDuration: 20 * time.Minute, ApprovalInterval: time.Second, Release: "0.4.2-1", Update: "0.4.3-1"}
+	return &rec6Settings{CaseTimeout: 9 * time.Minute, ListenDuration: 20 * time.Minute, ApprovalInterval: time.Second, Release: "2026.4.2-1", Update: "2026.4.3-1"}
 }
 
 // Dana's laptop and phone, and the policy a listen needs her approval under.
@@ -112,8 +112,8 @@ func runRec6Case(t *testing.T, about *rec6Case, installed []*computetest.FakeHom
 			world.skills = append(world.skills, skill.Name)
 		}
 		slices.Sort(world.skills)
-		if slices.Contains(world.skills, sidecar.SupportSkillName) || !slices.Contains(world.skills, rec6EditedSkill) {
-			t.Fatalf("the release sets up the skills %v: support is off and %s is not", world.skills, rec6EditedSkill)
+		if !slices.Contains(world.skills, sidecar.SupportSkillName) || !slices.Contains(world.skills, rec6EditedSkill) {
+			t.Fatalf("the release sets up the skills %v: support and %s are on", world.skills, rec6EditedSkill)
 		}
 		executable, err := os.Executable()
 		if err != nil {
@@ -754,8 +754,8 @@ func TestE2eUserRec6(t *testing.T) {
 				t.Errorf("ur status does not say %q:\n%s", line, output)
 			}
 		}
-		if strings.Contains(output, sidecar.SupportSkillName) {
-			t.Errorf("ur status names a skill that is off:\n%s", output)
+		if !strings.Contains(output, sidecar.SupportSkillName) {
+			t.Errorf("ur status doesn't name support's skill, which this release has:\n%s", output)
 		}
 
 		// `ur uninstall <binary>` puts each file back as it was, the shared skills with the last harness that reads them

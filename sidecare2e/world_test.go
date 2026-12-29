@@ -551,6 +551,7 @@ func NewWorld(t testing.TB, settings *WorldSettings) *World {
 		evsUsage:       settings.EvsUsage,
 		evsRequests:    newWorldEvsRequests(),
 	}
+	useWorldPlaces(t)
 	t.Cleanup(self.Close)
 	if self.evsUsage == nil && settings.CaseClose != nil {
 		// a case's close holds what each network drew to what evs says crossed it

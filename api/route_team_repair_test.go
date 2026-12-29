@@ -76,6 +76,7 @@ func TestATeamsRepairIsACredentialOnNoRoute(t *testing.T) {
 		if _, err := session.ParseByJwtUnverified(ctx, given.Token); err == nil {
 			t.Fatal("a repair reads as a token's claims")
 		}
+		defer openSwitchedRoutes(team.networkId)()
 		walked, asking := 0, 0
 		for _, route := range Routes() {
 			key := routeAccessKey(route)

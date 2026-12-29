@@ -206,6 +206,12 @@ func computeProvidersFamily() *computeFamily {
 				"a direct provider served another model than the call declared",
 				"review the call's compute_direct_mismatch row: the network's own, which stands against its direct calls, or the provider's substitution or no fault, which is dismissed",
 			),
+			computeAlarmWarnRule(
+				"compute-chutes-uncounted",
+				[]string{"chutes_usage"},
+				"an answer from Chutes came without its count, so the device got none of it and it cost nothing",
+				"one app may ask for an answer that hides its count; where every Chutes answer fails, Chutes changed the form of its count: compare a call's answer with the broker's reading of it, and close the provider until the broker reads the new form (sidecarctl compute provider gate, result fail)",
+			),
 			computeProviderGaugeRule("compute-reconcile-gap", computeMetricReconcileGap,
 				func(settings *ComputeMonitorSettings) float64 { return settings.ReconcileGapShare }, false,
 				"a reconciliation gap passes 1%",

@@ -209,7 +209,7 @@ func TestRemoveNetworkIdpLeadsTheDomainToTheNext(t *testing.T) {
 
 		// the way on for a member: its own account's sign-in through the next IdP
 		server.Tx(ctx, func(tx server.PgTx) {
-			login, err := ResolveNetworkSsoLoginInTx(ctx, tx, GetNetworkIdp(ctx, nextId), &NetworkOidcIdentity{Sub: "synthetic-next-subject"}, &member.ByJwt.UserId, now, DefaultNetworkIdpSettings())
+			login, err := ResolveNetworkSsoLoginInTx(ctx, tx, GetNetworkIdp(ctx, nextId), &NetworkOidcIdentity{Sub: "synthetic-next-subject", Email: "member@team.example"}, &member.ByJwt.UserId, now, DefaultNetworkIdpSettings())
 			server.Raise(err)
 			if !login.Linked || login.Pending {
 				t.Errorf("the member's sign-in through the next IdP: %+v", login)
@@ -495,6 +495,8 @@ func TestRemoveNetworkIdpWaitsForASignInUnderWay(t *testing.T) {
 		ctx := t.Context()
 		networkId, ownerSession := newTestDomainTeam(t, ctx)
 		idp := GetNetworkIdp(ctx, testSsoRequiredIdp(ctx, networkId))
+		// a first sign-in needs an address in a domain of the team's
+		testSsoRequiredDomain(ctx, networkId, "team.example", server.NowUtc())
 		memberSession := newTestTeamMemberSession(t, ctx, networkId, NetworkMemberRoleMember, false)
 		userId := memberSession.ByJwt.UserId
 		var remove sync.Once
@@ -502,7 +504,7 @@ func TestRemoveNetworkIdpWaitsForASignInUnderWay(t *testing.T) {
 		var removeErr error
 		done := make(chan struct{})
 		server.Tx(ctx, func(tx server.PgTx) {
-			_, err := ResolveNetworkSsoLoginInTx(ctx, tx, idp, &NetworkOidcIdentity{Sub: "synthetic-first-subject"}, &userId, server.NowUtc(), DefaultNetworkIdpSettings())
+			_, err := ResolveNetworkSsoLoginInTx(ctx, tx, idp, &NetworkOidcIdentity{Sub: "synthetic-first-subject", Email: "member@team.example"}, &userId, server.NowUtc(), DefaultNetworkIdpSettings())
 			server.Raise(err)
 			var pid int32
 			server.Raise(tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pid))

@@ -326,7 +326,7 @@ func TestE2eUserScope5Desktops(t *testing.T) {
 	closing := newCaseClose(t, "SCOPE-5", nil)
 	settings := newUserEncSettings("dana-scope5")
 	settings.ConfigureWorld = closing.join
-	settings.Timeout, settings.ComputerCount = 8*time.Minute, 2
+	settings.Timeout, settings.ComputerCount, settings.SaysRoomImage = 8*time.Minute, 2, true
 	settings.Computer = func(device *sidecar.SidecarSettings) {
 		device.Listeners = sidecar.DefaultListenersSettings()
 		device.Listeners.PublishDelay, device.Listeners.PublishMinInterval = 100*time.Millisecond, time.Second

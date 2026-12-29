@@ -153,7 +153,8 @@ func TestE2eUserEnc1(t *testing.T) {
 		}
 
 		// Over SSH: a command of hers in the agents' container, her shell, and one of root's outside it after its own
-		// warning. The key was registered with the enclave, so no terminal ever asks about it.
+		// warning, for which she unlocks her desk. The key was registered with the enclave, so no terminal ever asks about
+		// it.
 		world.measure(ctx, t, room)
 		par15RegisterSsh(t, ctx, desk.core)
 		world.reach(ctx, t, room, desk.core)
@@ -161,13 +162,18 @@ func TestE2eUserEnc1(t *testing.T) {
 		if os.Getuid() == 0 {
 			prompt = "# "
 		}
+		const rootCommand = "echo iris-$((40+2)); pwd"
+		unlock := &userDeskUnlock{}
+		desk.daemon.SetPersonUnlock(unlock)
+		unlocked := unlock.logsIn(name, rootCommand)
 		sessions := map[string]*userFlTerminal{
 			"command": desk.cli.converse(ctx, []userFlAnswer{{question: "Connect as agent to", reply: "y"}}, "ssh", name, "echo orchid-$((40+2)); pwd"),
 			"shell": desk.cli.converseSized(ctx, &pty.Winsize{Rows: 40, Cols: 100}, []userFlAnswer{{question: "Connect as agent to", reply: "y"},
 				{until: prompt, reply: "echo lily-$((40+2)) >lily; cat lily"}, {until: prompt, reply: "exit"}}, "enclave", "ssh", name),
 			"root": desk.cli.converse(ctx, []userFlAnswer{{question: "Root can change the measured guest outside the agents’ container.", reply: "y"}},
-				"ssh", "--user=root", name, "echo iris-$((40+2)); pwd"),
+				"ssh", "--user=root", name, rootCommand),
 		}
+		unlocked()
 		for session, word := range map[string]string{"command": "orchid-42", "shell": "lily-42", "root": "iris-42"} {
 			ended := sessions[session]
 			if ended.err != nil || !strings.Contains(ended.output, word) {
@@ -188,6 +194,11 @@ func TestE2eUserEnc1(t *testing.T) {
 		declined := desk.cli.converse(ctx, []userFlAnswer{{question: "Connect as root to", reply: "n"}}, "ssh", "--user=root", name, "echo iris-again")
 		if declined.err == nil || len(room.system.rootRuns()) != 1 {
 			t.Errorf("root ran without Dana: %v, %v", declined.err, room.system.rootRuns())
+		}
+		// a yes that is typed is not hers yet: whoever types it, her desk asks her, and she turns this one down
+		typed := desk.cli.converse(ctx, []userFlAnswer{{question: "Connect as root to", reply: "y"}}, "ssh", "--user=root", name, "echo iris-again")
+		if typed.err == nil || !strings.Contains(typed.output, "no login as root") || len(room.system.rootRuns()) != 1 || len(unlock.unasked()) != 1 {
+			t.Errorf("root ran on a typed yes alone: %v, %v, asked %q\n%s", typed.err, room.system.rootRuns(), unlock.unasked(), typed.output)
 		}
 
 		// Its agent, from her phone, installs a package and pushes a repo, in the container alone.
@@ -814,7 +825,7 @@ func TestE2eUserEnc1MapsListener(t *testing.T) {
 		device.Listeners.PublishDelay, device.Listeners.PublishMinInterval = 100*time.Millisecond, time.Second
 		device.Listeners.AskMinInterval, device.Listeners.AcknowledgmentRecheckInterval = 100*time.Millisecond, time.Second
 	}
-	settings.Timeout, settings.Computer, settings.Guest = 8*time.Minute, listens, listens
+	settings.Timeout, settings.Computer, settings.Guest, settings.SaysRoomImage = 8*time.Minute, listens, listens, true
 	runUserEncWorld(t, settings, func(ctx context.Context, t testing.TB, world *userEncWorld) {
 		const name, publish = "atlas-bench", "Publish this device's list to the network?"
 		desk := world.desk

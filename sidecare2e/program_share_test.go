@@ -45,6 +45,8 @@ const (
 	programShareName         = "Shelf check"
 	programShareDescription  = "Counts the synthetic shelf and drafts a note."
 	programShareInstructions = "Count the synthetic shelf, canary-6f0b2d, and hand the count to the checker."
+	// what the phone's card says of a share for any account
+	programShareAnyoneLine = "Anyone signed in with a URnetwork account, in any network, sees the graph and the file"
 )
 
 // One of the member's desktops, which serves their shares while server is set.
@@ -69,6 +71,25 @@ type programShareWorld struct {
 	// The one share's page: https://<host> and /<share id>.
 	origin string
 	page   string
+	// The person's app on the first desktop, nil before the first use: see app.
+	programs *sdk.SidecarPrograms
+}
+
+// The person's app on the first desktop, open on that computer's ur daemon, where they share a program and export one: the
+// computer's own core holds no replica of its member's, whose place in the network the daemon tells for it.
+func (self *programShareWorld) app(ctx context.Context, t testing.TB) *sdk.SidecarPrograms {
+	t.Helper()
+	if self.programs == nil {
+		self.open(t, newUserReviewTerminal(t, ctx, userReviewRuntimeDirectory(t), "share", self.desktops[0].device.Sidecar()))
+	}
+	return self.programs
+}
+
+// app's, over a desktop that is open already.
+func (self *programShareWorld) open(t testing.TB, desktop *userReviewTerminal) {
+	t.Helper()
+	desktop.serve(t, sidecar.ProgramShareDaemonMethods(desktop.daemon), sidecar.ProgramExportDaemonMethods(desktop.daemon))
+	self.programs = desktop.app.Programs()
 }
 
 // Runs body on a share world of its own, whose desktops know one model.
@@ -343,18 +364,19 @@ func (self *programShareWorld) share(ctx context.Context, t testing.TB) (*sideca
 	if err != nil {
 		t.Fatal(err)
 	}
-	review, err := shares.Review(ctx, &sidecar.ProgramShareArgs{ProgramId: program.Id}, true)
-	if err != nil {
-		t.Fatalf("review the share: %v", err)
-	}
+	app := self.app(ctx, t)
+	// its visitors are of other networks, so the person picks any account, where a share is for the network's members alone
+	raw, err := app.ReviewShare(program.Id.String(), `{"audience":"anyone"}`)
+	review := userReviewJson[sidecar.ProgramShareReview](t, raw, err)
 	link, err := url.Parse(review.Link)
 	if err != nil || link.Scheme != "https" || !strings.HasPrefix(link.Host, "programs-") || !strings.HasSuffix(link.Host, "."+userStoreLabelRoot) ||
 		link.Path != "/"+review.ShareId || review.Audience != "anyone" || review.History || len(review.Agents) != len(program.Agents) {
 		t.Fatalf("the share sheet: %+v", review)
 	}
-	pending, err := shares.Share(ctx, review.ReviewId, true)
-	if err != nil || pending.State != sidecar.ProgramShareStatePending || pending.ApprovalId == nil {
-		t.Fatalf("the share did not wait for the person: %+v, %v", pending, err)
+	raw, err = app.Share(review.ReviewId)
+	pending := userReviewJson[sidecar.ProgramShareResult](t, raw, err)
+	if pending.State != sidecar.ProgramShareStatePending || pending.ApprovalId == nil {
+		t.Fatalf("the share did not wait for the person: %+v", pending)
 	}
 	if active, err := shares.Shares(ctx, program.Id); err != nil || len(active) != 0 {
 		t.Fatalf("%d active shares before the approval, %v", len(active), err)
@@ -366,15 +388,15 @@ func (self *programShareWorld) share(ctx context.Context, t testing.TB) (*sideca
 		t.Fatal(err)
 	}
 	shown := self.desk.decide(ctx, t, *pending.ApprovalId, sidecar.SidecarActionProgramShare, sidecar.Id{}, sdk.SidecarDecisionApprove)
-	for _, want := range []string{review.Link, "anyone signed in with a URnetwork account"} {
+	for _, want := range []string{review.Link, programShareAnyoneLine} {
 		if !strings.Contains(shown.Text, want) {
 			t.Fatalf("the phone's card does not name %q: %s", want, shown.Text)
 		}
 	}
-	sayUserReview(irevPhone, irevNeedsYou, shown.Text, review.Link, "anyone signed in with a URnetwork account")
-	shared, err := shares.Share(ctx, review.ReviewId, true)
-	if err != nil || shared.State != sidecar.ProgramShareStateShared || shared.Link != review.Link || shared.EntryId == nil {
-		t.Fatalf("the approved share: %+v, %v", shared, err)
+	sayUserReview(irevPhone, irevNeedsYou, shown.Text, review.Link, programShareAnyoneLine)
+	raw, err = app.Share(review.ReviewId)
+	if shared := userReviewJson[sidecar.ProgramShareResult](t, raw, err); shared.State != sidecar.ProgramShareStateShared || shared.Link != review.Link || shared.EntryId == nil {
+		t.Fatalf("the approved share: %+v", shared)
 	}
 	if err := self.desk.writer.Flush(ctx); err != nil {
 		t.Fatal(err)

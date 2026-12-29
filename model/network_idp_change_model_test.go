@@ -24,9 +24,11 @@ import (
 // A team with an Owner, a second Owner, an Admin and members, and two IdPs, the
 // first of which it uses.
 type idpChangeFixture struct {
-	ctx           context.Context
-	networkId     server.Id
-	owner         *session.ClientSession
+	ctx       context.Context
+	networkId server.Id
+	owner     *session.ClientSession
+	// the domain that this team alone holds verified
+	domain        string
 	first, second *NetworkIdp
 }
 
@@ -35,8 +37,9 @@ func newIdpChangeFixture(t testing.TB) *idpChangeFixture {
 	ctx := t.Context()
 	networkId, owner := newTestIdpTeam(t, ctx)
 	t.Cleanup(Testing_SetNetworkIdpSecretKey(bytes.Repeat([]byte{5}, 32)))
-	testWriteTeamDomain(ctx, networkId, "team.example")
-	self := &idpChangeFixture{ctx: ctx, networkId: networkId, owner: owner}
+	domain := "team-" + networkId.String() + ".example"
+	testWriteTeamDomain(ctx, networkId, domain)
+	self := &idpChangeFixture{ctx: ctx, networkId: networkId, owner: owner, domain: domain}
 	add := func(issuer string) *NetworkIdp {
 		created, err := CreateNetworkIdp(&CreateNetworkIdpArgs{Issuer: issuer, ClientId: "c", ClientAuth: NetworkIdpClientAuthClientSecret, ClientSecret: "first-secret"}, owner)
 		if err != nil || created.Error != nil {
@@ -63,7 +66,7 @@ func (self *idpChangeFixture) person(t testing.TB, role NetworkMemberRole) (user
 // Signs the user in through the IdP at a time, linking them.
 func (self *idpChangeFixture) signIn(idp *NetworkIdp, userId server.Id, at time.Time) {
 	server.Tx(self.ctx, func(tx server.PgTx) {
-		_, err := ResolveNetworkSsoLoginInTx(self.ctx, tx, idp, &NetworkOidcIdentity{Sub: userId.String(), Email: "person@team.example", EmailVerified: true}, &userId, at, DefaultNetworkIdpSettings())
+		_, err := ResolveNetworkSsoLoginInTx(self.ctx, tx, idp, &NetworkOidcIdentity{Sub: userId.String(), Email: "person@" + self.domain, EmailVerified: true}, &userId, at, DefaultNetworkIdpSettings())
 		server.Raise(err)
 	})
 }
@@ -123,7 +126,7 @@ func TestAnOwnerChangesTheTeamsProviders(t *testing.T) {
 		if used := usedOf(renewed.Idp); !slices.Equal(used, []server.Id{self.first.IdpId}) || len(renewed.Idp.Providers) != 2 {
 			t.Fatalf("the used IdPs are %v of %d", used, len(renewed.Idp.Providers))
 		}
-		if at := NetworkSsoIdpOfEmail(ctx, "person@team.example"); at == nil || *at != self.first.IdpId {
+		if at := NetworkSsoIdpOfEmail(ctx, "person@"+self.domain); at == nil || *at != self.first.IdpId {
 			t.Fatal("the team's sign-ins go to another IdP than its page says")
 		}
 		if wire, err := json.Marshal(renewed); err != nil || strings.Contains(string(wire), "secret\":") || strings.Contains(string(wire), "ciphertext") {
@@ -444,7 +447,7 @@ func TestATeamsRepairDoesEachChangeOnce(t *testing.T) {
 
 		removed := run(&NetworkTeamRepairArgs{Token: token, Action: NetworkTeamRepairRemove, IdpId: &self.first.IdpId}, "")
 		wire, err := json.Marshal(removed)
-		if err != nil || strings.Contains(string(wire), lateMemberId.String()) || strings.Contains(string(wire), "late") || strings.Contains(string(wire), "team.example") {
+		if err != nil || strings.Contains(string(wire), lateMemberId.String()) || strings.Contains(string(wire), "late") || strings.Contains(string(wire), self.domain) {
 			t.Fatalf("the repair's answer tells of the team's people: %s", wire)
 		}
 		run(&NetworkTeamRepairArgs{Token: token, Action: NetworkTeamRepairRemove, IdpId: &self.second.IdpId}, NetworkTeamRepairErrorUsed)

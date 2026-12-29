@@ -748,6 +748,7 @@ func (self *userSite3) revokePage(ctx context.Context, t testing.TB) {
 	self.keep(page)
 	page.RequireNoKey(ctx, t)
 	revoking := self.Laptop.Terminal(ctx, t, "devices", "revoke", self.pageId.String())
+	revoking.AnswerOrdinaryRemoval()
 	revoking.Await("Revoke it?")
 	revoking.Answer("yes")
 	revoking.Finish()

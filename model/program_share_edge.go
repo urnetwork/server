@@ -2,8 +2,12 @@
 package model
 
 import (
+	"context"
 	"strings"
 
+	"github.com/urnetwork/connect"
+
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/sidecar"
 )
 
@@ -11,6 +15,17 @@ import (
 func isProgramShareHost(host string) bool {
 	_, _, ok := sidecar.ParseProgramShareHost(host)
 	return ok
+}
+
+// Whether a device serves a program page at host, as a registration names it, now: the sockets service let it, by the
+// member's evidence, and ends the lease with that evidence (DESIGN-COMPUTE §29.11). It says no more than that a page
+// stands there.
+func ProgramSharePageStands(ctx context.Context, networkId server.Id, host string) (bool, error) {
+	if !isProgramShareHost(host) {
+		return false, nil
+	}
+	listeners, err := NewSocketStore(nil, nil).ListListeners(ctx, connect.Id(networkId), []byte(socketLiveTlsPrefix+"443/"+host))
+	return 0 < len(listeners), err
 }
 
 // The socket store contains names only. No path, query, share id or

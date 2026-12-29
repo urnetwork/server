@@ -401,9 +401,9 @@ func sessionMemberKeys(networkId, sid server.Id) []string {
 const NetworkSsoSessionKind = "sso"
 
 // AuthenticatedWithTeamIdp checks the original Team sign-in, and that the team
-// still has an IdP that knows the user (teamIdpKnowsWithQuery). Older tracked
-// sessions predate the signed claim and retain the method of their first mint in
-// Redis.
+// still has an IdP that knows the user (teamIdpKnowsWithQuery): what a team that
+// asks for its IdP takes. Never the question whether a sign-in is the person's
+// own, which GivenByTeamIdp answers.
 func (credential *ByJwt) AuthenticatedWithTeamIdp(ctx context.Context) (bool, error) {
 	if credential == nil || credential.MemberId == nil || !server.SidecarMg6Linked() {
 		return false, nil
@@ -413,6 +413,18 @@ func (credential *ByJwt) AuthenticatedWithTeamIdp(ctx context.Context) (bool, er
 		known = teamIdpKnowsWithQuery(ctx, conn, credential.NetworkId, credential.UserId)
 	})
 	if !known {
+		return false, nil
+	}
+	return credential.GivenByTeamIdp(ctx)
+}
+
+// GivenByTeamIdp says whether a team's IdP gave this sign-in, which is then the
+// person's in that team alone (team_sign_in.go). It stays so whatever becomes of
+// the IdP: a team that removes it, or unlinks the person, makes no sign-in of
+// the person's own out of it. Older tracked sessions predate the signed claim
+// and retain the method of their first mint in Redis.
+func (credential *ByJwt) GivenByTeamIdp(ctx context.Context) (bool, error) {
+	if credential == nil || credential.MemberId == nil {
 		return false, nil
 	}
 	if credential.TeamSso {

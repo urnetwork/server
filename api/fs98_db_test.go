@@ -7,10 +7,10 @@ package api_test
 // devices methods do, server's check judges it at the tip, and the suite's reference, new devices, gates and writer
 // follower apply what server sequenced, compared after every entry.
 //
-// This is the log's half of T3, which needs no private store: these Nets name no sidecar tier, so the Sidecars enroll
-// through sidecartest's fake api and their clients ride its platform. The whole T3 run, on sidecart3's Nets over the
-// local stack, is sidecart3's TestT3Rows and fs98_test.go, whose Sidecars enroll through server's api and run on its
-// exchange by the Net's sidecar tier (sidecart3/sidecar_tier.go, TEST-M1-08).
+// This is the log's half of T3, which needs the test database and no object store: these Nets name no sidecar tier, so
+// the Sidecars enroll through sidecartest's fake api and their clients ride its platform. The whole T3 run, on
+// sidecart3's Nets over the local stack, is sidecart3's TestT3Rows and fs98_test.go, whose Sidecars enroll through
+// server's api and run on its exchange by the Net's sidecar tier (sidecart3/sidecar_tier.go, TEST-M1-08).
 
 import (
 	"testing"
@@ -18,6 +18,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/fault"
 
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/sidecart3"
 )
 
@@ -32,6 +33,7 @@ func fs98SequencerNetSettings() *sidecartest.NetSettings {
 // A registered case under every rule its row takes, on server's sequencer.
 func fs98SequencerRow(t *testing.T, rowId string, caseName string) {
 	t.Helper()
+	server.DefaultTestEnv().Start(t)
 	registration := fault.Lookup(rowId, caseName, fault.TierT2)
 	if registration == nil {
 		t.Fatalf("%s %q has no builder registered", rowId, caseName)
@@ -53,6 +55,7 @@ func fs98SequencerRow(t *testing.T, rowId string, caseName string) {
 // One named clause's schedule, fixed, on server's sequencer.
 func fs98SequencerClause(t *testing.T, builder fault.Builder) {
 	t.Helper()
+	server.DefaultTestEnv().Start(t)
 	net := sidecartest.NewNet(t.Context(), fs98SequencerNetSettings())
 	defer net.Close()
 	result := fault.Run(t.Context(), builder(net), net)
@@ -101,6 +104,7 @@ func TestFs124CliRecoveryRotateOnServersSequencer(t *testing.T) {
 // §22.7's revocation suite with X revoked by its own member as lost and as a compromise, CORE's check judging each way
 // on server's sequencer.
 func TestRevocationSuiteOwnDeviceFormOnServersSequencer(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	settings := sidecartest.DefaultRevocationSuiteSettings()
 	settings.Net = fs98SequencerNetSettings()
 	settings.Checks = []*sidecartest.RevocationCheck{fault.Fs98RevocationCheck}

@@ -490,7 +490,8 @@ func startUserStore3DiskDaemon(ctx context.Context, t testing.TB, ingressProfile
 	if err := native.waitReady(ctx); err != nil {
 		t.Fatalf("the disk-backed native daemon did not start: %v", err)
 	}
-	if err := userStartReturnTerminal(ctx, native, []string{"unlock"}, userStartReturnPrompt{"pass: ", pass}); err != nil {
+	// the key file holds the key, so no pass is asked (DESIGN.md 5.9)
+	if err := userStartReturnTerminal(ctx, native, []string{"unlock"}); err != nil {
 		t.Fatalf("unlock the private import keychain: %v", err)
 	}
 	return native, state

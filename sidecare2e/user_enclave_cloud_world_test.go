@@ -54,6 +54,8 @@ const (
 	userEnc5AwsSmallNanoUsd = 86_400_000
 	userEnc5AwsLargeNanoUsd = 172_800_000
 	userEnc5AwsDiskNanoUsd  = 109_589
+	// a public address, by the hour
+	userEnc5AwsAddressNanoUsd = 5_000_000
 )
 
 // The code a cloud refusal carries, wherever its error or result passed through.
@@ -203,6 +205,7 @@ func (self *userEnc5Sam) configure(settings *sidecar.SidecarSettings) {
 			"m6a.large": userEnc5AwsSmallNanoUsd, "m6a.xlarge": userEnc5AwsLargeNanoUsd,
 		}},
 		DiskGibNanoUsdPerHour: map[string]int64{userEnc5AwsRegion: userEnc5AwsDiskNanoUsd},
+		AddressNanoUsdPerHour: map[string]int64{userEnc5AwsRegion: userEnc5AwsAddressNanoUsd},
 	}
 	cloud.ConsolePollInterval = 200 * time.Millisecond
 	cloud.SetTransportsForTest(self.gcp.Transport(), self.gcp.MtlsTransport, self.aws.Transport())
@@ -948,7 +951,7 @@ func (self *userEnc5Device) approve(ctx context.Context, t testing.TB, vm *userE
 				t.Fatalf("the VM's card on Sam's %s shows another number, or came after its admission", self.name)
 			}
 			s12SdkResult(ctx, t, "approve the VM on Sam's "+self.name, func(callback sdk.SidecarResultCallback) {
-				approvals.Decide(item.ApprovalId, sdk.SidecarDecisionApprove, callback)
+				userDecideShown(approvals, item, sdk.SidecarDecisionApprove, callback)
 			})
 			self.sam.notes.admit(vm.id, vm.device.Name)
 			self.sam.notes.sign("sidecar_admit", self.name)
@@ -959,7 +962,11 @@ func (self *userEnc5Device) approve(ctx context.Context, t testing.TB, vm *userE
 		select {
 		case <-time.After(100 * time.Millisecond):
 		case <-ctx.Done():
-			t.Fatalf("Sam's %s shows no card for the VM: %v", self.name, ctx.Err())
+			waitingCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			waiting, err := self.core.WaitingDevices(waitingCtx)
+			t.Fatalf("Sam's %s shows no card for the VM, of %d items: %v. Of the devices that wait, the VM %s among them, it reads %d (%v)",
+				self.name, pending.Len(), ctx.Err(), vm.id, len(waiting), err)
 		}
 	}
 }

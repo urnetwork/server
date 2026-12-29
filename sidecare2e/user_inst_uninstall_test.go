@@ -127,7 +127,7 @@ func (self *userOffWorld) WriteNote(ctx context.Context, t testing.TB, privacy *
 func (self *userOffWorld) Admit(ctx context.Context, t testing.TB, on *userOffComputer) {
 	t.Helper()
 	// what ur login says after the line, since the address before it has a port of five digits too
-	_, shown, waits := strings.Cut(on.SignedIn, "only if every digit of this safety number matches:\n")
+	_, shown, waits := strings.Cut(on.SignedIn, userVariantWaitsWords+"\n")
 	if !waits {
 		t.Fatalf("the %s's ur login does not say that it waits for an approval, and by which number:\n%s", on.Name, on.SignedIn)
 	}

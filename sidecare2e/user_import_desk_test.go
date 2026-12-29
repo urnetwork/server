@@ -53,7 +53,7 @@ func runUserImportDesk(t *testing.T, caseId string, settings *userImportWorldSet
 		t.Fatal("the desk's provider sets its own price, and its close joins the world")
 	}
 	closing := newCaseClose(t, caseId, nil)
-	settings.ConfigureWorld = closing.join
+	settings.ConfigureWorld, settings.OwnProvider = closing.join, true
 	runUserImportWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportWorld) {
 		defer func() {
 			if t.Failed() {

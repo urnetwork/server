@@ -23,9 +23,9 @@ import (
 
 const (
 	// The second seller, which the policy names and the broker lists but does not buy from, the name its text gives it,
-	// and its disclosure.
+	// which is what the apps call a seller they have no other name for, and its disclosure.
 	userTeepOther           = "ptest"
-	userTeepOtherName       = "Ptest"
+	userTeepOtherName       = userTeepOther
 	userTeepOtherModel      = userTeepOther + "-" + userTeeModelPart + "-off"
 	userTeepOtherDisclosure = "inference:" + userTeepOther
 )
@@ -37,11 +37,20 @@ func userTeepArgs(args *userTeeWorldArgs, says ...string) *userTeeWorldArgs {
 		leaveUserTeeChecks(closing, userTeeRecorded)
 		closing.Screens().Says(userTeeLaptop, userTeeView, says...)
 	}
+	args.PendingAudits = true
 	args.Broker = func(settings *computeservice.ComputeEngineSettings) {
 		settings.Providers.StatusMaxAge, settings.Broker.CatalogCacheMaxAge = 0, 0
 	}
 	args.Infer = func(settings *sidecar.InferSettings) { settings.RemoteCatalogMaxAge = time.Second }
 	return args
+}
+
+// The same for a world whose policies the production pipeline signs: each of its sellers' machines has a GPU, since the
+// pipeline signs no line for one that names none.
+func userTeepRotaArgs(t testing.TB, args *userTeeWorldArgs, says ...string) *userTeeWorldArgs {
+	t.Helper()
+	args.Instances, args.GpuModel, args.Evidence = userTeeOnGpus(userTeeSlug, args.Instances), "h100", userTeeGpuEvidence(t)
+	return userTeepArgs(args, says...)
 }
 
 // See the file header.

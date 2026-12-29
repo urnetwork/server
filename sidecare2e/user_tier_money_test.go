@@ -259,8 +259,19 @@ func (self *tierLaptop) ur(ctx context.Context, args ...string) (string, error) 
 	command.WaitDelay = 10 * time.Second
 	var output, problem bytes.Buffer
 	command.Stdout, command.Stderr = &output, &problem
-	if err := command.Run(); err != nil {
-		return output.String(), fmt.Errorf("ur %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(problem.String()))
+	defer func() { casePrinted(command, output.String()+problem.String()) }()
+	// where the process stands, the laptop's daemon in it, once the command has taken longer than any here does
+	stands := make(chan string, 1)
+	late := time.AfterFunc(2*time.Minute, func() { stands <- userTeeStacks() })
+	defer late.Stop()
+	if err := caseTyped(command).Run(); err != nil {
+		stood := ""
+		select {
+		case stood = <-stands:
+			stood = "; after two minutes the process stood at\n" + stood
+		default:
+		}
+		return output.String(), fmt.Errorf("ur %s: %w: %s%s", strings.Join(args, " "), err, strings.TrimSpace(output.String()+problem.String()), stood)
 	}
 	return output.String(), nil
 }

@@ -247,34 +247,40 @@ func newStClientKeyHistoryControllerFixtureWithoutBlobStore(t testing.TB) (*stCl
 	})
 	networkID, userID, clientID, deviceID := server.NewId(), server.NewId(), server.NewId(), server.NewId()
 	model.Testing_CreateNetwork(t.Context(), networkID, "key-history-"+networkID.String(), userID)
-	createStClientKeyHistoryDevice(t.Context(), networkID, deviceID, clientID)
+	createStClientKeyHistoryTestDevice(t.Context(), networkID, deviceID, clientID)
 	credential := session.NewByJwt(networkID, userID, "key-history", false, false).Client(deviceID, clientID)
 	return fixture, credential, cfg
 }
 
-// The device and its client in the columns that the schema has. A test may pin one from before a client's ACL subject,
-// which a binary with the sidecar's migrations writes otherwise.
-func createStClientKeyHistoryDevice(ctx context.Context, networkID server.Id, deviceID server.Id, clientID server.Id) {
-	hasSubject := false
-	server.Tx(ctx, func(tx server.PgTx) {
-		server.Raise(tx.QueryRow(ctx, `
+// A device and its client on the schema the test stands at. One from before the
+// client's subject (D-ACL-3) takes the row as the binary of that time wrote it,
+// so a migration of populated history runs over real older clients.
+func createStClientKeyHistoryTestDevice(ctx context.Context, networkID server.Id, deviceID server.Id, clientID server.Id) {
+	subject := false
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(ctx, `
 			SELECT EXISTS (
-				SELECT 1 FROM information_schema.columns
-				WHERE table_name = 'network_client' AND column_name = 'acl_subject_client_id'
+				SELECT 1
+				FROM information_schema.columns
+				WHERE table_schema = current_schema() AND table_name = 'network_client' AND column_name = 'acl_subject_client_id'
 			)
-		`).Scan(&hasSubject))
-		if hasSubject {
-			return
-		}
-		createTime := server.NowUtc()
-		server.RaisePgResult(tx.Exec(ctx, `INSERT INTO device (device_id,network_id,device_name,device_spec,create_time)
-			VALUES ($1,$2,'key-history','test',$3)`, deviceID, networkID, createTime))
-		server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_client (client_id,network_id,device_id,description,create_time,auth_time)
-			VALUES ($1,$2,$3,'key-history',$4,$4)`, clientID, networkID, deviceID, createTime))
+		`).Scan(&subject))
 	})
-	if hasSubject {
+	if subject {
 		model.Testing_CreateDevice(ctx, networkID, deviceID, clientID, "key-history", "test")
+		return
 	}
+	server.Tx(ctx, func(tx server.PgTx) {
+		now := server.NowUtc()
+		server.RaisePgResult(tx.Exec(ctx, `
+			INSERT INTO device (device_id, network_id, device_name, device_spec, create_time)
+			VALUES ($1, $2, 'key-history', 'test', $3)
+		`, deviceID, networkID, now))
+		server.RaisePgResult(tx.Exec(ctx, `
+			INSERT INTO network_client (client_id, network_id, device_id, description, create_time, auth_time)
+			VALUES ($1, $2, $3, 'key-history', $4, $4)
+		`, clientID, networkID, deviceID, now))
+	})
 }
 
 // The real validator HTTP reader consumes exact independently signed bytes

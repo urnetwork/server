@@ -575,29 +575,13 @@ func (self *userBot7Dana) open(t testing.TB, spec map[string]any) (sidecar.Harne
 func (self *userBot7Dana) openedFolder(t testing.TB, open func()) string {
 	t.Helper()
 	workspaces := filepath.Join(filepath.Dir(self.desk.cli.home), "work")
-	folders := func() map[string]bool {
-		entries, err := os.ReadDir(workspaces)
-		if err != nil {
-			t.Fatal(err)
-		}
-		names := map[string]bool{}
-		for _, entry := range entries {
-			names[entry.Name()] = true
-		}
-		return names
-	}
-	before := folders()
+	before := userWorkspaces(t, workspaces)
 	open()
-	opened := []string{}
-	for name := range folders() {
-		if !before[name] {
-			opened = append(opened, name)
-		}
+	opened, err := userOneWorkspace(workspaces, before...)
+	if err != nil {
+		t.Fatalf("the agent opened %v", err)
 	}
-	if len(opened) != 1 {
-		t.Fatalf("the agent opened %d folders", len(opened))
-	}
-	return filepath.Join(workspaces, opened[0])
+	return opened
 }
 
 // What the app showed of agent from event from until its run settled with stop. Where the run's budget ends it, Dana

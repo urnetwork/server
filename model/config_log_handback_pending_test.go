@@ -22,8 +22,8 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
-// Pays for a compute plan through the real model while the hosted copy is on a grace. Paid gates immediately see the
-// old hosted head.
+// Pays for a compute plan through the real model while the hosted copy is on a grace. The network goes on keeping its own
+// storage until its log is back (requireConfigLogAway).
 func payForConfigLogHandback(t testing.TB, test *configLogAdoptRenewalTest) {
 	t.Helper()
 	ctx := t.Context()
@@ -52,10 +52,7 @@ func payForConfigLogHandback(t testing.TB, test *configLogAdoptRenewalTest) {
 	if grace, err := model.GetNetworkDowngradeGrace(ctx, networkId); err != nil || grace != nil {
 		t.Fatalf("payment retained the financial grace: %v (%v)", grace, err)
 	}
-	heads, err := model.GetNetworkAclHeads(ctx)
-	if head := heads[networkId]; err != nil || head == nil || head.Version != test.adopted.GetVersion() {
-		t.Fatalf("paid gates did not get the frozen head: %v (%v)", head, err)
-	}
+	requireConfigLogAway(t, networkId)
 	if frozen, err := model.NetworkAclLogFrozenInGrace(ctx, networkId); err != nil || !frozen {
 		t.Fatalf("tick task can publish before hand-back: %v (%v)", frozen, err)
 	}
@@ -63,6 +60,40 @@ func payForConfigLogHandback(t testing.TB, test *configLogAdoptRenewalTest) {
 		t.Fatal("hosted tick took the log before hand-back")
 	} else if _, code := configLogAdoptRefusal(err); code != model.ConfigLogCodeLocalStore {
 		t.Fatalf("hosted tick refusal: %v", err)
+	}
+}
+
+// Fails unless the paid network's storage is still its own, its log not being back: a new device may restore it, and the
+// gates are not given the stopped copy's head.
+func requireConfigLogAway(t testing.TB, networkId server.Id) {
+	t.Helper()
+	ctx := t.Context()
+	if local, inGrace, err := model.NetworkLogLocal(ctx, networkId); err != nil || !local || !inGrace {
+		t.Fatalf("the log that went home reads local %t, in a grace %t, %v", local, inGrace, err)
+	}
+	limits, _ := model.NetworkDeviceQuotaLimits(ctx, networkId)
+	if limits.StorageHosted == nil || *limits.StorageHosted || limits.StorageRule != sidecar.QuotaStorageRuleReleased {
+		t.Fatalf("its devices read hosted storage before the log is back: %+v", limits)
+	}
+	if heads, err := model.GetNetworkAclHeads(ctx); err != nil || heads[networkId] != nil {
+		t.Fatalf("the gates are given the stopped copy's head: %v (%v)", heads[networkId], err)
+	}
+}
+
+// Fails unless the network's storage is hosted at once, its log being back up to pin.
+func requireConfigLogBack(t testing.TB, networkId server.Id, pin *bridge.AuthPin) {
+	t.Helper()
+	ctx := t.Context()
+	if local, _, err := model.NetworkLogLocal(ctx, networkId); err != nil || local {
+		t.Fatalf("the log that is back reads local %t, %v", local, err)
+	}
+	limits, _ := model.NetworkDeviceQuotaLimits(ctx, networkId)
+	if limits.StorageHosted == nil || !*limits.StorageHosted || limits.StorageRule != "" {
+		t.Fatalf("its devices read a store of their own though the log is back: %+v", limits)
+	}
+	heads, err := model.GetNetworkAclHeads(ctx)
+	if head := heads[networkId]; err != nil || head == nil || head.Version != pin.GetVersion() {
+		t.Fatalf("the gates are not given the log that is back: %v (%v)", head, err)
 	}
 }
 
@@ -121,9 +152,12 @@ func TestConfigLogAdoptPaidRenewal(t *testing.T) {
 		} else if status, code := configLogAdoptRefusal(err); status != http.StatusConflict || code != model.ConfigLogCodeAdopted {
 			t.Fatalf("the changed hand-back was refused as %v", err)
 		}
+		// only the log that holds our copy's last entry changes who keeps the storage, and does so as soon as it is here
+		requireConfigLogAway(t, test.networkId)
 		if pin, err := test.adopt(request, test.caller()); err != nil || !proto.Equal(pin, want) {
 			t.Fatalf("the exact retry in the same process returned %v (%v)", pin, err)
 		}
+		requireConfigLogBack(t, test.networkId, want)
 		test.restart()
 		if pin, err := test.adopt(request, test.caller()); err != nil || !proto.Equal(pin, want) {
 			t.Fatalf("the retry after completion returned %v (%v)", pin, err)
@@ -160,6 +194,7 @@ func TestConfigLogAdoptPaidRenewalEmptyPin(t *testing.T) {
 		if pin, err := test.adopt(request, test.caller()); err != nil || !proto.Equal(pin, test.adopted) {
 			t.Fatalf("the Owner's empty hand-back returned %v (%v)", pin, err)
 		}
+		requireConfigLogBack(t, test.networkId, test.adopted)
 		if _, err := test.adopt(test.renewal(test.past), test.caller()); err == nil {
 			t.Fatal("a later continuation reopened a consumed hand-back")
 		}
@@ -231,7 +266,7 @@ func TestConfigLogReleaseStopsTheLogForItsNewStore(t *testing.T) {
 		}
 		standing("on Pro, its own store having taken it,", true, true)
 		computePlan(sidecarmodel.ComputeTierStateActive)
-		standing("on a compute plan that waits for it back,", false, true)
+		standing("on a compute plan that waits for it back,", true, true)
 		if pin, err := test.adopt(&model.ConfigLogAdoption{Pin: test.adopted}, test.caller()); err != nil || !proto.Equal(pin, test.adopted) {
 			t.Fatalf("the log handed back to the compute plan answered %v (%v)", pin, err)
 		}
@@ -418,6 +453,55 @@ func TestConfigLogReleaseGoesOnFromAStopCutShort(t *testing.T) {
 		payForConfigLogRelease(ctx, test.networkId)
 		if back, err := test.adopt(&model.ConfigLogAdoption{Pin: pin}, test.caller()); err != nil || !proto.Equal(back, pin) {
 			t.Fatalf("the hand-back after it answered %v (%v)", back, err)
+		}
+	})
+}
+
+// The device that takes the storage home from our servers is the one that has it from then on, whoever did before. The same call
+// again is taken from it, and from no other device while the one that has the storage stands.
+func TestConfigLogReleaseWritesWhoHasTheStorage(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		test := newConfigLogReleaseTest(t)
+		callerId, otherId := server.Id(test.caller().SidecarId), server.NewId()
+		write := func(sql string, args ...any) {
+			t.Helper()
+			server.Tx(ctx, func(tx server.PgTx) { server.RaisePgResult(tx.Exec(ctx, sql, args...)) })
+		}
+		for _, sidecarId := range []server.Id{callerId, otherId} {
+			write(`
+				INSERT INTO sidecar_identity (sidecar_id, network_id, identity_public_key, identity_alg, status, create_time)
+				VALUES ($1, $2, $3, 'mldsa65-ed25519', 'active', $4)
+				ON CONFLICT (sidecar_id) DO NOTHING
+			`, sidecarId, test.networkId, make([]byte, 32), server.NowUtc())
+		}
+		holderId := func() (holderId server.Id) {
+			t.Helper()
+			server.Db(ctx, func(conn server.PgConn) {
+				server.Raise(conn.QueryRow(ctx, `
+					SELECT sidecar_id FROM sidecar_identity WHERE network_id = $1 AND storage_holder_n IS NOT NULL ORDER BY storage_holder_n DESC LIMIT 1
+				`, test.networkId).Scan(&holderId))
+			})
+			return holderId
+		}
+		// from before the storage came to our servers
+		write(`UPDATE sidecar_identity SET storage_holder_n = 7 WHERE sidecar_id = $1`, otherId)
+		for range 2 {
+			if pin, err := test.sequencer.Release(ctx, test.networkId, test.adopted, test.caller().SidecarId); err != nil || !proto.Equal(pin, test.adopted) {
+				t.Fatalf("the release answered %v (%v)", pin, err)
+			}
+			if holderId() != callerId {
+				t.Fatal("the device that took the storage home doesn't have it")
+			}
+		}
+		write(`UPDATE sidecar_identity SET storage_holder_n = 9 WHERE sidecar_id = $1`, otherId)
+		_, err := test.sequencer.Release(ctx, test.networkId, test.adopted, test.caller().SidecarId)
+		if status, code := configLogAdoptRefusal(err); status != http.StatusConflict || code != model.RemoveClientSignedCodeStorageTaken || holderId() != otherId {
+			t.Fatalf("our servers' copy went to a second device: %d %q (%v)", status, code, err)
+		}
+		write(`UPDATE sidecar_identity SET status = 'revoked' WHERE sidecar_id = $1`, otherId)
+		if _, err := test.sequencer.Release(ctx, test.networkId, test.adopted, test.caller().SidecarId); err != nil || holderId() != callerId {
+			t.Fatalf("after the other device was removed: %v", err)
 		}
 	})
 }

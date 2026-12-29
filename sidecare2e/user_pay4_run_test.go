@@ -339,7 +339,7 @@ func (self *userPay4Devices) answerOnPhone(ctx context.Context, approvalId, agen
 		t.Fatalf("Dana's phone does not show %q for her answer: %+v", raise, shown)
 	}
 	s12SdkResult(ctx, t, "answer the raise on the phone", func(callback sdk.SidecarResultCallback) {
-		approvals.Decide(shown.ApprovalId, decision, callback)
+		userDecideShown(approvals, shown, decision, callback)
 	})
 	self.approval.deliver(ctx)
 	return stored.Action

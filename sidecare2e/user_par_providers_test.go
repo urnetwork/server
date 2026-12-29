@@ -452,7 +452,7 @@ func parSellerNames(ctx context.Context, t testing.TB, sellers *parSellers) {
 	}
 	name := "--alternate=" + parEngyModel + "="
 	sellers.refuseModels(ctx, t, "inference:saygm", name+parSaygmModel)
-	sellers.refuseModels(ctx, t, "with the same label and effort", name+parTeeModel)
+	sellers.refuseModels(ctx, t, "with the same label, tier and effort", name+parTeeModel)
 	sellers.refuseModels(ctx, t, "a different remote provider", name+"engy-"+directFixtureOther+"-off")
 	sellers.acknowledge(ctx, t, "inference:saygm")
 
@@ -474,7 +474,7 @@ func parSellerNames(ctx context.Context, t testing.TB, sellers *parSellers) {
 		t.Fatal(err)
 	}
 	underHarness.send(t, "y")
-	underHarness.await(ctx, t, "never under a harness process")
+	underHarness.await(ctx, t, sidecar.ErrDaemonMethodPersonOnly.Error())
 	underHarness.fails(ctx, t)
 	if named := sellers.alternates(t); len(named) != 0 {
 		t.Fatalf("a refused change named the alternates %v", named)

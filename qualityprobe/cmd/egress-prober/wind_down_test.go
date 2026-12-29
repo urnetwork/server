@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strings"
 	"syscall"
 	"testing"
@@ -53,7 +54,13 @@ func TestWindDownOutlastsACopyOfSIGTERM(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := child.Start(); err != nil {
+		// a program run in a shell's background ignores SIGINT and hands that on;
+		// a signal caught here is the child's default, as at a terminal
+		interrupts := make(chan os.Signal, 1)
+		signal.Notify(interrupts, syscall.SIGINT)
+		err = child.Start()
+		signal.Stop(interrupts)
+		if err != nil {
 			t.Fatal(err)
 		}
 		reader := bufio.NewReader(stderr)

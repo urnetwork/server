@@ -22,15 +22,14 @@ func h1Static1MLoadedDownloadRun1Scenario(t testing.TB) perfvarScenario {
 	if err != nil || len(scenarios) != 1 {
 		t.Fatalf("H1 static 1m scenario count=%d err=%v", len(scenarios), err)
 	}
-	scenario := scenarios[0]
 	// This is an explicit historical1100 replay with frozen identity, not an ordinary product default.
-	scenario.ApplicationMtu = 1100
+	scenario := recordedReplayScenario(scenarios[0])
 	hash, err := scenario.hash()
 	if err != nil || hash != "7261c32e05be5f5361bc72ec03be471f9c0f67023d3c7bbb844b9e5943a6a08d" {
 		t.Fatalf("H1 static 1m scenario changed: %s %v", hash, err)
 	}
 	profile, err := scenario.profilesHash()
-	if err != nil || profile != "581284ba3d969056e028082f06cf8b15e52713a886914dd5c5178a53c9a079e0" {
+	if err != nil || profile != "1bcb16016ef4466fbe485da3742b072d43b11bf897e0b0ddc5f0ae92fbd96d7c" {
 		t.Fatalf("H1 static 1m profile changed: %s %v", profile, err)
 	}
 	trace, err := perfvarTraceForRun(scenario, 1)

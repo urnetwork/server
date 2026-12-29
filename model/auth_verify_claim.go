@@ -11,7 +11,9 @@ package model
 //     account; so does any caller when the account already holds the address
 //     by an Apple or Google sign-in. The address is verified and nothing else
 //     changes, except that a sign-up's own password, set by whoever signed up,
-//     is retired unless this client proved it.
+//     is retired unless this client proved it: its network did before the code
+//     was sent, or the app sends the password again with the code
+//     (auth_verify_password.go).
 //   - An email or phone sign-up verified by anyone else is the verifier's from
 //     then on: its earlier credentials stop working (its password, every
 //     session, its sign-in codes and API keys, and every other sign-in
@@ -58,7 +60,7 @@ type authVerifyProof struct {
 	// the caller presented a live credential of the account
 	signedIn bool
 	// the code was sent right after this client network proved the account's
-	// password
+	// password, or the right password of a sign-up came with the code
 	password bool
 	// the code was sent right after another client network proved the
 	// account's password
@@ -123,7 +125,7 @@ func authVerifyHoldInTx(ctx context.Context, tx server.PgTx, userId server.Id, u
 	result, err := tx.Query(
 		ctx,
 		`
-			SELECT user_auth, verified, create_time
+			SELECT user_auth, verified, create_time, password_hash
 			FROM network_user_auth_password
 			WHERE user_id = $1
 			FOR UPDATE
@@ -135,11 +137,13 @@ func authVerifyHoldInTx(ctx context.Context, tx server.PgTx, userId server.Id, u
 			var rowUserAuth string
 			var verified bool
 			var createTime time.Time
-			server.Raise(result.Scan(&rowUserAuth, &verified, &createTime))
+			var passwordHash []byte
+			server.Raise(result.Scan(&rowUserAuth, &verified, &createTime, &passwordHash))
 			if rowUserAuth == userAuth {
 				hold.passwordRow = true
 				hold.passwordVerified = verified
 				hold.passwordCreateTime = createTime
+				hold.passwordHash = passwordHash
 			} else {
 				otherUserAuths = append(otherUserAuths, rowUserAuth)
 				if verified {

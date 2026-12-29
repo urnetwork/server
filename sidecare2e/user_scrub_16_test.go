@@ -159,7 +159,7 @@ func serveUserScrub(ctx context.Context, t testing.TB, machine *userParMachine, 
 	} else {
 		jwt = session.NewByJwt(desk.network.NetworkId, desk.network.OwnerUserId, "dana", false, false).Testing_Sign()
 	}
-	return openUserScrubApp(ctx, t, desk.space.GetApi(), jwt, machine.core, machine.cli.home, machine.cli.instance)
+	return openUserScrubApp(ctx, t, desk.space, jwt, machine.core, machine.cli.home, machine.cli.instance)
 }
 
 // Runs the record's component on Dana's second device, which takes her list and confirms each redaction there.
@@ -172,7 +172,7 @@ func confirmUserScrub(t testing.TB, desk *userParDesk) {
 
 // The person's app as her desktop has it: signed in by jwt, and opened on her network at running's daemon, whose socket
 // is instance's under directory. Her list belongs to one network, so an app that only dials a daemon may not touch it.
-func openUserScrubApp(ctx context.Context, t testing.TB, api *sdk.Api, jwt string, running *sidecar.Sidecar, directory, instance string) *sdk.Sidecar {
+func openUserScrubApp(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, jwt string, running *sidecar.Sidecar, directory, instance string) *sdk.Sidecar {
 	t.Helper()
 	// the installed app looks for the daemon of the default instance, where this system keeps its sockets
 	if err := os.Symlink(instance+".sock", filepath.Join(directory, "ur", sdk.DefaultSidecarSettings().Instance+".sock")); err != nil {
@@ -181,15 +181,7 @@ func openUserScrubApp(ctx context.Context, t testing.TB, api *sdk.Api, jwt strin
 	const variable = "XDG_RUNTIME_DIR"
 	defer t.Setenv(variable, os.Getenv(variable))
 	t.Setenv(variable, directory)
-	previous := api.GetByJwt()
-	defer api.SetByJwt(previous)
-	api.SetByJwt(jwt)
-	signedIn, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{DeviceDescription: "Dana's computer", DeviceSpec: "synthetic computer"})
-	if err != nil || signedIn == nil || signedIn.Error != nil || signedIn.ByClientJwt == "" {
-		t.Fatalf("sign Dana's app in: %+v, %v", signedIn, err)
-	}
-	api.SetByJwt(signedIn.ByClientJwt)
-	app := api.OpenDesktopSidecar(nil)
+	app := openUserSignedInApi(ctx, t, space, jwt, "Dana's computer", "synthetic computer").OpenDesktopSidecar(nil)
 	if app == nil {
 		t.Fatalf("Dana's signed-in app does not open the daemon, whose device is %+v and enrolled as %+v", running.Status(), running.Enrollment())
 	}

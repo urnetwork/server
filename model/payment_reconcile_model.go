@@ -143,7 +143,8 @@ const (
 	// Apple reversed a refund (REFUND_REVERSED), the way a won dispute gives
 	// the money back (apple_refund_reversal_controller.go). Evidence is the
 	// transaction; details say whether the paid window the refund ended came
-	// back, and if not, why.
+	// back, and if not, why. Of a Team's payment it is written only when its
+	// period runs again (team_store_model.go).
 	PaymentReconcileActionRefundReversed = "refund_reversed"
 	// A paid Stripe invoice was not credited because its payment went back
 	// before its credit landed: the stripe_refund ledger holds a refund that

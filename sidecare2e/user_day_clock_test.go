@@ -125,6 +125,7 @@ func userDay4ClockWriter(t testing.TB, device *sidecart3.T3Device, clock sidecar
 	if err != nil {
 		t.Fatal(err)
 	}
+	running.BindEvs(client)
 	client.EnablePrefixRules(running.EvsPrefixRulesArgs())
 	return client
 }

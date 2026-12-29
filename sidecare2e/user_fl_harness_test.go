@@ -352,6 +352,7 @@ func (self *userGatewayCli) converseSized(ctx context.Context, size *pty.Winsize
 		}
 	}
 	err = cmd.Wait()
+	casePrinted(cmd, output.String())
 	if 0 < len(answers) {
 		problems = append(problems, fmt.Errorf("ur %v never asked %q", args, answers[0].question))
 	}
@@ -373,6 +374,16 @@ func (self *userGatewayCli) setModels(t testing.TB, ctx context.Context, args ..
 	}
 }
 
+// The person's reply to the web search's two notices, Brave's and then Parallel's. A gateway's session may search the web,
+// so its install asks each once while the person is there to read it.
+func userSearchNoticeAnswers(reply string) []userFlAnswer {
+	answers := []userFlAnswer{}
+	for _, id := range []string{"search:brave", "search:parallel"} {
+		answers = append(answers, userFlAnswer{question: id + " · version 1 · asks before the first search", until: "or anything else for Not now: ", reply: reply})
+	}
+	return answers
+}
+
 // Installs ur into a harness from the terminal, confirming the one preview.
 func (self *userFlLaptop) install(t testing.TB, ctx context.Context, binary string, more ...string) string {
 	t.Helper()
@@ -380,9 +391,7 @@ func (self *userFlLaptop) install(t testing.TB, ctx context.Context, binary stri
 	defer cancel()
 	answers := []userFlAnswer{{question: "write these changes to " + binary + "'s files and record its config seal?", reply: "y"}}
 	if slices.Contains(more, "--gateway") {
-		// a gateway's session may search the web, which asks once while the person is there to read it
-		answers = append([]userFlAnswer{{question: "search:parallel · version 1 · asks before the first search", until: "or anything else for Not now: ",
-			reply: sidecar.HarnessDisclosureAcknowledgment}}, answers...)
+		answers = append(userSearchNoticeAnswers(sidecar.HarnessDisclosureAcknowledgment), answers...)
 	}
 	ended := self.cli.converse(ctx, answers, append([]string{"install", binary}, more...)...)
 	if ended.err != nil || !strings.Contains(ended.output, "installed in "+binary+"; its config is sealed as ") {

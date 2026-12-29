@@ -601,7 +601,8 @@ func TestE2eUserNotice14(t *testing.T) {
 			t.Fatal("a search on the tablet waits for no sync")
 		}
 		laptopId, tabletId := laptop.Sidecar().Identity().SidecarId, tablet.Sidecar().Identity().SidecarId
-		// The laptop makes her vault first: an app makes the one its member lacks.
+		// An app makes the vault that its member lacks, and the tablet's may do so in the same moment as the laptop here. The
+		// earliest in the network's log is hers on every device, and a second one takes nothing.
 		writer, err := laptop.EvsClient()
 		if err != nil {
 			t.Fatal(err)
@@ -610,11 +611,19 @@ func TestE2eUserNotice14(t *testing.T) {
 			t.Fatal(err)
 		}
 		memberId := team.Owner.MemberId
-		vault, err := writer.CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true})
-		if err != nil {
-			t.Fatalf("create Dana's vault: %v", err)
+		if err := laptop.Follower().Client().CatchUp(ctx); err != nil {
+			t.Fatal(err)
 		}
-		vaultId := vault.RepoId()
+		if _, ok := sidecar.NewRecordAuthView(laptop.Follower().Client().State()).Vault(memberId); !ok {
+			if _, err := writer.CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true}); err != nil {
+				t.Fatalf("create Dana's vault: %v", err)
+			}
+		}
+		vaultId := awaitWorldMemberVault(ctx, t, laptop.Follower(), memberId)
+		if _, err := worldKeysAwaitGeneration(ctx, laptop, vaultId, 1, defaultWorldKeysSettings()); err != nil {
+			t.Fatalf("the laptop holds no key of Dana's vault: %v", err)
+		}
+		vault := writer.Repo(vaultId)
 		phone := openUserSdkPhoneWithRoot(ctx, t, space, strings.TrimPrefix(team.Owner.Root, "Bearer "), sdk.SidecarComponentEvs)
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, laptop, phone.app)

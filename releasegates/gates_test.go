@@ -22,6 +22,8 @@ import (
 var closedInMain = map[string]string{
 	GateSearch: "search_letters",
 	GateHolds:  "counsel_holds",
+	// it only observes until its own step of the release, once every host takes files home before it deletes
+	GateGrace: "new_servers",
 	// open with the second file of release day (Fill)
 	GateEnroll: "limited_sign_in",
 }
@@ -59,10 +61,16 @@ func mainFacts(t *testing.T, text string) *Facts {
 	return facts
 }
 
-// config/main as release day sends it to everybody, with everything there.
+// config/main as release day sends it to everybody, with everything there and the deletion after a plan's end on, as its
+// own step turns it on.
 func readyMain(t *testing.T) string {
 	t.Helper()
+	const observes, deletes = "  downgrade_grace: {mode: observe}\n", "  downgrade_grace: {mode: on}\n"
 	text := mainSidecar(t)
+	if strings.Count(text, observes) != 1 {
+		t.Fatalf("no line %q", observes)
+	}
+	text = strings.Replace(text, observes, deletes, 1)
 	text, err := Fill(text, mainFacts(t, text), time.Date(2027, 1, 31, 12, 0, 0, 0, time.UTC))
 	if err != nil {
 		t.Fatal(err)
@@ -121,6 +129,10 @@ func TestTheReleasesConfigOpensEverything(t *testing.T) {
 	}
 	noGates := []string{"auth_features", "reseed", "drained", "preview_networks", "sockets_control_qps", "urnetwork_edge", "file_clusters", "place_new", "full_sign_ins_since", "restore_hold"}
 	for _, key := range facts.Keys {
+		if key == "format2" {
+			// its purge and drop are the gate
+			key = GateDeletion
+		}
 		if GateOf(key) == nil && !slices.Contains(noGates, key) {
 			t.Errorf("sidecar.yml's %s is not in the list of gates", key)
 		}

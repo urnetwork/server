@@ -775,7 +775,7 @@ func checkScope10Hidden(t testing.TB, name string, page []byte, words ...string)
 func (self *scope10Desk) share(ctx context.Context, t testing.TB, shares *programShareWorld, id sidecar.Id) *sidecar.ProgramShareReview {
 	t.Helper()
 	programs := self.terminal.app.Programs()
-	raw, err := programs.ReviewShare(id.String(), `{"history":true}`)
+	raw, err := programs.ReviewShare(id.String(), `{"history":true,"audience":"anyone"}`)
 	review := userReviewJson[sidecar.ProgramShareReview](t, raw, err)
 	host, path, ok := strings.Cut(strings.TrimPrefix(review.Link, "https://"), "/")
 	if !ok || !strings.HasPrefix(host, "programs-") || path != review.ShareId || review.Name != scope10Name || review.Description != scope10Description || !review.History ||

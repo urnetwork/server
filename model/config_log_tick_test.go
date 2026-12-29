@@ -28,6 +28,7 @@ import (
 // api appends only a tick its verifier takes at the tip: every reaped id an ephemeral admission, every
 // activation an open proposal's whose window ran; a refused tick appends nothing.
 func TestConfigLogTickIsCheckedAtTheTip(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	cluster := testConfigLogFakeCluster(t)
 	world := sidecartest.NewConfigLogSuiteWorld(t.Context(), cluster)
 	settings := DefaultConfigLogSettings()
@@ -204,6 +205,7 @@ func TestConfigLogRetentionDeletesOnlyPastThePoint(t *testing.T) {
 
 // A network whose log holds only base 1 keeps everything: its retention point is 1.
 func TestConfigLogRetentionKeepsASingleBase(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	cluster := testConfigLogFakeCluster(t)
 	world := sidecartest.NewConfigLogSuiteWorld(t.Context(), cluster)
 	settings := DefaultConfigLogSettings()
@@ -233,6 +235,7 @@ func TestConfigLogRetentionKeepsASingleBase(t *testing.T) {
 // Once two bases are long past their keep, the entries before the retention point go, and the log is the same to who
 // starts afterwards: the next process of api, and a reader that api gives what is left.
 func TestConfigLogAfterRetentionStartsAtItsBase(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	cluster := testConfigLogFakeCluster(t)
 	world := sidecartest.NewConfigLogSuiteWorld(t.Context(), cluster)
 	settings := DefaultConfigLogSettings()
@@ -453,6 +456,7 @@ func (self *testConfigLogActivationNet) proposeAdmin(key *sidecartest.AdmissionR
 // refuses the early, vetoed, voided and repeated ones, a new device and a gate at each base agreeing after
 // every entry.
 func TestConfigLogSequencerPassesTheRecoveryWindowRow(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	suiteSettings := sidecartest.DefaultAdmissionSuiteSettings()
 	suiteSettings.ForgedAppends = false
 	sidecartest.RunAdmissionRow(t, "the recovery window", &sidecartest.AdmissionTier{
@@ -471,6 +475,7 @@ func TestConfigLogSequencerPassesTheRecoveryWindowRow(t *testing.T) {
 // window's end; the run at it appends one ApiTick naming the proposal, which every reader takes; a run after
 // that does nothing. A tick naming it a millisecond early is refused at api and appends nothing.
 func TestARecoveryAdmissionActivatesAtItsWindowsEnd(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	net := newTestConfigLogActivationNet(t)
 	networkId := server.Id(net.NetworkId())
 	key := net.ownerKey()
@@ -548,6 +553,7 @@ func TestARecoveryAdmissionActivatesAtItsWindowsEnd(t *testing.T) {
 // A task that runs after its proposal closed does nothing: a veto an hour before the window's end, a
 // RecoveryRebind of the subject, the proposal's own not_after, and a proposal this log never held.
 func TestAnActivationTaskAfterItsProposalClosedDoesNothing(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	net := newTestConfigLogActivationNet(t)
 	owner := net.Owner()
 	key := net.ownerKey()
@@ -607,6 +613,7 @@ func TestAnActivationTaskAfterItsProposalClosedDoesNothing(t *testing.T) {
 // end; a run before the k-th signature finds the tip taking no activation and looks again an hour on; and a
 // veto after the recovery cosign wins.
 func TestALaterSignatureMovesTheActivation(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	net := newTestConfigLogActivationNet(t)
 	owner := net.Owner()
 	memberB := net.AdmitMember(owner, "admin b", bridge.MemberRole_MEMBER_ROLE_MEMBER)
@@ -684,6 +691,7 @@ func TestALaterSignatureMovesTheActivation(t *testing.T) {
 // task's tick; a third, due inside the same minute, is put off to the minute's end and activates there; and a
 // tick appended through AppendTickSpaced under a minute after the newest is refused with the time it may go.
 func TestActivationTicksKeepAMinuteApart(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	net := newTestConfigLogActivationNet(t)
 	networkId := server.Id(net.NetworkId())
 	owner := net.Owner()
@@ -735,6 +743,7 @@ func TestActivationTicksKeepAMinuteApart(t *testing.T) {
 // Of an Owner's recoveries that wait together the newest goes in, by their code alone, and closes the others (owner
 // decision 1343): the older one's task waits on while the newest does, activates nothing, and ends once it is closed.
 func TestAnOwnersNewestRecoveryClosesTheOlder(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	net := newTestConfigLogActivationNet(t)
 	owner := net.Owner()
 	key := net.ownerKey()
@@ -763,6 +772,7 @@ func TestAnOwnersNewestRecoveryClosesTheOlder(t *testing.T) {
 // proposal landed through the first, activates that proposal from the store's entries; and the first, which
 // never saw the second's tick, finds it when its own task reads, and keeps its next tick a minute from it.
 func TestAnActivationTaskReadsTheStoresTip(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	net := newTestConfigLogActivationNet(t)
 	networkId := server.Id(net.NetworkId())
 	owner := net.Owner()
@@ -812,6 +822,7 @@ func TestAnActivationTaskReadsTheStoresTip(t *testing.T) {
 // activating tick, which the effects read names with that device, removed, while the proposal's own entry and
 // a tick 71 h on that api refuses carry none.
 func TestAnActivationTicksEffectsAreRead(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	net := newTestConfigLogActivationNet(t)
 	networkId := server.Id(net.NetworkId())
 	owner := net.Owner()

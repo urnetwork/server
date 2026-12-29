@@ -268,6 +268,10 @@ func createProxy(
 		return proxy, nil, nil
 	}
 
+	if err := nameTokenMembership(clientSession); err != nil {
+		return nil, nil, err
+	}
+
 	// no ip lock: the proxy is used from this service, and locking to the
 	// calling agent's ip would refuse our own egress connection
 	authClientResult, err := model.AuthNetworkClient(

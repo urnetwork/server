@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -98,7 +99,7 @@ func (self *dueDesk) decide(ctx context.Context, t testing.TB, text, decision st
 	}
 	self.keepsText(due26Phone, due26CardView, shown.Text)
 	s12SdkResult(ctx, t, decision+" on Dana's phone", func(callback sdk.SidecarResultCallback) {
-		approvals.Decide(shown.ApprovalId, decision, callback)
+		userDecideShown(approvals, shown, decision, callback)
 	})
 	if err := self.phoneRecord.Flush(ctx); err != nil {
 		t.Fatal(err)
@@ -129,7 +130,9 @@ func (self *dueStack) openMail(ctx context.Context, t testing.TB) (mail *sidecar
 	if err := self.world.VerifyNetwork(ctx, self.network, true, nil); err != nil {
 		t.Fatal(err)
 	}
-	policy := strings.TrimSuffix(worldAclPolicy(settings.AclGrants...), "}") + `, "evidenceDefault":["device"]}`
+	// a written policy lets people open their runs on their own other devices only by its rule (owner decision 1144)
+	grants := append(slices.Clone(settings.AclGrants), `{"src": ["autogroup:member"], "dst": ["autogroup:self"], "allow": ["attach"]}`)
+	policy := strings.TrimSuffix(worldAclPolicy(grants...), "}") + `, "evidenceDefault":["device"]}`
 	if _, err := self.world.SaveAclPolicy(ctx, self.network, self.laptop, policy); err != nil {
 		t.Fatal(err)
 	}

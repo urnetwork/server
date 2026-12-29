@@ -302,10 +302,10 @@ func askUserTeam1Invite(t testing.TB, app *sdk.Sidecar, invitee *WorldPerson, ro
 	t.Helper()
 	answer, err := app.Team().Invite(`{"email":"` + invitee.Email + `","role":"` + role + `"}`)
 	invited := userDecTeamAct(t, "the invitation of "+invitee.Name, answer, err)
-	if !invited.Ok || invited.Link == "" {
+	if !invited.Ok || invited.Invite == "" {
 		t.Fatalf("the app's invitation of %s answered code %q: %s", invitee.Name, invited.Code, invited.Message)
 	}
-	return keepUserTeam1Invite(t, invitee, bridgeRole, invited.Link)
+	return keepUserTeam1Invite(t, invitee, bridgeRole, invited.Invite)
 }
 
 // A link as the test holds it, whole.
@@ -960,6 +960,11 @@ func requireUserTeam1Table(ctx context.Context, t testing.TB, admins map[string]
 	}
 }
 
+// What an app asks once its person confirmed the removal of memberId whose plan it showed.
+func userTeamPlannedRemoval(memberId sidecar.Id, planId string) string {
+	return fmt.Sprintf(`{"member_id":%q,"plan_id":%q}`, memberId, planId)
+}
+
 // Ben reads what the removal ends, and confirms it.
 func removeUserTeam1InTheApp(ctx context.Context, t testing.TB, closing *caseClose, ben, cleo *userTeam1AppPerson) {
 	t.Helper()
@@ -967,6 +972,7 @@ func removeUserTeam1InTheApp(ctx context.Context, t testing.TB, closing *caseClo
 	planned := struct {
 		userDecTeamAnswer
 		Plan *struct {
+			PlanId     string   `json:"plan_id"`
 			Role       string   `json:"role"`
 			AdminSet   bool     `json:"admin_set"`
 			Signatures int      `json:"signatures"`
@@ -974,7 +980,7 @@ func removeUserTeam1InTheApp(ctx context.Context, t testing.TB, closing *caseClo
 		} `json:"plan"`
 	}{}
 	answer, err := ben.phone.app.Team().PlanRemoveMember(request)
-	if err != nil || json.Unmarshal([]byte(answer), &planned) != nil || !planned.Ok || planned.Plan == nil {
+	if err != nil || json.Unmarshal([]byte(answer), &planned) != nil || !planned.Ok || planned.Plan == nil || planned.Plan.PlanId == "" {
 		t.Fatalf("the app plans Cleo's removal: %s, %v", answer, err)
 	}
 	if plan := planned.Plan; plan.Role != "auditor" || plan.AdminSet || plan.Signatures != 1 || len(plan.DeviceIds) != 1 ||
@@ -990,7 +996,7 @@ func removeUserTeam1InTheApp(ctx context.Context, t testing.TB, closing *caseClo
 			Pending      bool   `json:"pending"`
 		} `json:"revocation"`
 	}{}
-	answer, err = ben.phone.app.Team().RemoveMember(request)
+	answer, err = ben.phone.app.Team().RemoveMember(userTeamPlannedRemoval(cleo.member.MemberId, planned.Plan.PlanId))
 	if err != nil || json.Unmarshal([]byte(answer), &removed) != nil || !removed.Ok || !removed.Denied ||
 		removed.Revocation == nil || removed.Revocation.EntryVersion == 0 {
 		t.Fatalf("Ben removes Cleo in the app: %s, %v", answer, err)

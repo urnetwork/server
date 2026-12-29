@@ -81,7 +81,9 @@ func newAlonePlay(t testing.TB, stores *computetest.FakeStores) *alonePlay {
 	settings := computetest.DefaultFakePlaySettings()
 	t.Cleanup(controller.Testing_UseComputePlayFixture(t, stores.Play.Url(), stores.Play.TokenInfoUrl(), settings.PackageName, stores.Play.AccessToken()))
 	t.Cleanup(server.Vault.PushSimpleResource("google.yml",
-		fmt.Appendf(nil, "webhook:\n  publisher_email: %q\n  audience: %q\n  package_name: %q\n", settings.PublisherEmail, settings.Audience, settings.PackageName)))
+		// the made-up sign-in is never used, since the world gives the token, but without one our server doesn't ask what renews
+		fmt.Appendf(nil, "webhook:\n  publisher_email: %q\n  audience: %q\n  package_name: %q\noauth:\n  client_id: journeys\n  client_secret: journeys\n  refresh_token: journeys\n",
+			settings.PublisherEmail, settings.Audience, settings.PackageName)))
 	t.Cleanup(server.Config.PushSimpleResource("play.yml", []byte("skus:\n  supporter: {fee_fraction: 0.15, supporter: true}\n")))
 	return &alonePlay{fake: stores.Play, packageName: settings.PackageName, bought: map[string]*alonePlayPurchase{}}
 }

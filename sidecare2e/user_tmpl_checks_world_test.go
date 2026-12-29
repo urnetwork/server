@@ -91,7 +91,9 @@ type tmplChecksReports struct {
 	stateLock sync.Mutex
 	notices   []sidecar.ProgramScheduleNotice
 	// What the installs of the test's own host came to, apart from the runs that came due.
-	installs  []sidecar.ProgramScheduleNotice
+	installs []sidecar.ProgramScheduleNotice
+	// What Dana is told of them, once a run of failures or a pause (owner decision 1256): of a run, never its end.
+	tells     []sidecar.ProgramScheduleNotice
 	installed func(result *sidecar.ProgramScheduleResult, err error) bool
 	noticed   chan struct{}
 }
@@ -100,7 +102,9 @@ type tmplChecksReports struct {
 func (self *tmplChecksReports) add(notice sidecar.ProgramScheduleNotice) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	if notice.Result.Outcome != "" && self.installed(&notice.Result, notice.Err) {
+	if notice.Tell != "" {
+		self.tells = append(self.tells, notice)
+	} else if notice.Result.Outcome != "" && self.installed(&notice.Result, notice.Err) {
 		self.installs = append(self.installs, notice)
 	} else {
 		self.notices = append(self.notices, notice)
@@ -126,6 +130,9 @@ func (self *tmplChecksReports) words() (string, bool) {
 			}
 		}
 		refused = refused || notice.ScheduleId != (sidecar.Id{}) && notice.Result.Outcome == "" && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused)
+	}
+	for _, notice := range self.tells {
+		words = append(words, fmt.Sprintf("%s: Dana is told %s of run %s, %s", notice.ScheduleId, notice.Tell, notice.Result.RunId, notice.Result.Reason))
 	}
 	return strings.Join(words, "\n"), refused
 }
@@ -166,14 +173,16 @@ func (self *tmplChecksReports) forget() {
 	self.notices = nil
 }
 
-// Waits until build1 reports that it refused schedule before any run of it began.
+// Waits until build1 reports that a time of schedule ended with nothing run, since no approval covers it as it is now, which
+// pauses the schedule (owner decision 1256).
 func (self *tmplChecksReports) awaitRefused(ctx context.Context, t testing.TB, schedule sidecar.Id) {
 	t.Helper()
 	refused := func() bool {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		return slices.ContainsFunc(self.notices, func(notice sidecar.ProgramScheduleNotice) bool {
-			return notice.ScheduleId == schedule && notice.Result.Outcome == "" && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused)
+			return notice.ScheduleId == schedule && notice.Result.Outcome == sidecar.ProgramScheduleStopped && notice.Result.Paused &&
+				notice.Result.Reason == sidecar.ProgramScheduleReasonApproval && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused)
 		})
 	}
 	for !refused() {
@@ -566,7 +575,7 @@ func (self *tmplChecksWorld) shows(device, surface, text string, parts ...string
 func (self *tmplChecksWorld) allow(ctx context.Context, t testing.TB, shown *sdk.SidecarApprovalItem) {
 	t.Helper()
 	s12SdkResult(ctx, t, "approve the template's schedule", func(callback sdk.SidecarResultCallback) {
-		self.phone.app.GetApprovals().Decide(shown.ApprovalId, sdk.SidecarDecisionApprove, callback)
+		userDecideShown(self.phone.app.GetApprovals(), shown, sdk.SidecarDecisionApprove, callback)
 	})
 	if err := self.answers.Flush(ctx); err != nil {
 		t.Fatal(err)

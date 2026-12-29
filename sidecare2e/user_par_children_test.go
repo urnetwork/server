@@ -416,10 +416,13 @@ func parWaitSets(ctx context.Context, t testing.TB, stack *parStack, clock *parC
 	}
 }
 
+// How many of a run's agents are at work at once in PAR-6.
+const parBackstopCount = 32
+
 // Step 6: forty children launch at once, those past the backstop queue as waits on an agent, and none is refused.
 func parBackstop(ctx context.Context, t testing.TB, stack *parStack, run *parStockRun) {
 	t.Helper()
-	const count, backstop = 40, 32
+	const count, backstop = 40, parBackstopCount
 	ask := stack.canary("PAR-6 fan-out prompt")
 	launches := []*computetest.ScriptedToolCall{}
 	models := []*computetest.ScriptedModel{}
@@ -630,15 +633,19 @@ func parChildrenTrust(ctx context.Context, t testing.TB, stack *parStack) {
 	}
 }
 
-// Sends an open child, held in the middle of its turn, a note from an agent outside the Harness. It comes to an agent
-// at work by itself, so it is in the child's queue before the held turn goes on.
+// Sends an open child, held in the middle of its turn, a note from an agent outside the Harness, and waits until it is in
+// the child's inbox. What another agent wrote steers no turn and starts none (owner decision 1477): the run reads it
+// before its next request, or with agent_inbox, which each script calls.
 func (self *parStack) tell(ctx context.Context, t testing.TB, outside *mcpclient.ClientSession, name, note string) {
 	t.Helper()
 	readUserRecordMcp(ctx, t, outside, sidecar.AgentToolSend, map[string]any{"to": name, "subject": "A note", "body": note}, new(map[string]any))
-	self.events.await(ctx, t, "the outside note in "+name+"'s queue", self.child(t, name).Id(), 1, func(event *sidecar.HarnessEvent) bool {
-		steering := []string{}
-		return event.Type == sidecar.HarnessEventQueueUpdate && event.Decode("steering", &steering) &&
-			slices.ContainsFunc(steering, func(text string) bool { return strings.Contains(text, note) })
+	client, err := self.laptop.Sidecar().AgentsClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitPassiveVaultT3(t, ctx, "the outside note in "+name+"'s inbox", func(ctx context.Context) (bool, error) {
+		waiting, err := client.Untaken(ctx, &sidecar.AgentUntakenArgs{Agent: sidecar.AgentName(name)})
+		return len(waiting) == 1 && waiting[0].Message.Body == note && waiting[0].Trust.Taints(), err
 	})
 }
 

@@ -280,8 +280,9 @@ func (self *userStore4Laptops) previewEverywhere(ctx context.Context, t testing.
 		if err != nil {
 			t.Fatalf("ur history drop --dry-run: %v\n%s", err, preview)
 		}
-		for path, count := range map[string]int{userStore4PlanPath: len(self.versions[userStore4PlanPath]), userStore4NotesPath: len(self.versions[userStore4NotesPath])} {
-			if line := fmt.Sprintf("%s: %d older version(s) dropped, its head stays", path, count); !strings.Contains(preview, line) {
+		for _, path := range []string{userStore4PlanPath, userStore4NotesPath} {
+			// the one that stands is no older version
+			if line := fmt.Sprintf("%s: %d older version(s) dropped, its head stays", path, len(self.versions[path])-1); !strings.Contains(preview, line) {
 				t.Errorf("the dry run does not list %q:\n%s", line, preview)
 			}
 		}

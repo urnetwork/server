@@ -398,7 +398,7 @@ func admitUserBot5Page(ctx context.Context, t testing.TB, phone, page *sdk.Sidec
 		t.Fatal("the phone did not show the pending device and its matching safety number")
 	}
 	s12SdkResult(ctx, t, "approve Dana's compared second device on the phone", func(callback sdk.SidecarResultCallback) {
-		approvals.Decide(item.ApprovalId, sdk.SidecarDecisionApprove, callback)
+		userDecideShown(approvals, item, sdk.SidecarDecisionApprove, callback)
 	})
 	if _, err := core.ConfigFollower().WaitStanding(ctx); err != nil {
 		t.Fatalf("the phone-approved device did not follow Dana's signed Team: %v", err)
@@ -537,11 +537,11 @@ func scriptUserBot5Turns(t testing.TB, model *computetest.ScriptedModel, repoId 
 // Seeds one harmless local file for the desktop's ordinary read tool.
 func writeUserBot5WorkspaceNote(t testing.TB, directory string) {
 	t.Helper()
-	entries, err := os.ReadDir(directory)
-	if err != nil || len(entries) != 1 || !entries[0].IsDir() {
+	workspace, err := userOneWorkspace(directory)
+	if err != nil || workspace == "" {
 		t.Fatalf("find the desktop's allocated agent workspace: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(directory, entries[0].Name(), "checklist.txt"), []byte("fixture checklist\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(workspace, "checklist.txt"), []byte("fixture checklist\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -837,7 +837,7 @@ func approveUserBot5Change(ctx context.Context, t testing.TB, phone, page *sdk.S
 		t.Fatal("the two devices read different signed approvals")
 	}
 	s12SdkResult(ctx, t, "sign the shared rehearsal note approval in the browser representative", func(callback sdk.SidecarResultCallback) {
-		page.GetApprovals().Decide(pageItem.ApprovalId, sdk.SidecarDecisionApprove, callback)
+		userDecideShown(page.GetApprovals(), pageItem, sdk.SidecarDecisionApprove, callback)
 	})
 	if err := pageRecord.Flush(ctx); err != nil {
 		t.Fatal(err)
@@ -1038,12 +1038,12 @@ func approveUserBot5Management(ctx context.Context, t testing.TB, phone *sdk.Sid
 		return false, nil
 	})
 	shown := awaitUserRecordApprovalItem(ctx, t, phone.GetApprovals(), approvalId)
-	if shown.Kind != sdk.SidecarApprovalKindRequest || shown.Uses != 1 || !strings.Contains(shown.Text, "manage existing agents") ||
-		!strings.Contains(shown.Text, "cannot launch agents") {
+	if shown.Kind != sdk.SidecarApprovalKindRequest || shown.Uses != 1 || !strings.Contains(shown.Text, "manage existing sessions") ||
+		!strings.Contains(shown.Text, "cannot start sessions") {
 		t.Fatalf("Dana's phone did not show what Ben asks for: %+v", shown)
 	}
 	s12SdkResult(ctx, t, "let Ben manage the desktop's agents", func(callback sdk.SidecarResultCallback) {
-		phone.GetApprovals().Decide(shown.ApprovalId, sdk.SidecarDecisionApprove, callback)
+		userDecideShown(phone.GetApprovals(), shown, sdk.SidecarDecisionApprove, callback)
 	})
 	if err := record.Flush(ctx); err != nil {
 		t.Fatalf("publish Dana's decision: %v", err)
@@ -1277,7 +1277,7 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 		})
 		plantUserBotWords(closing, map[string][]string{"an agent's name": {userBot5AgentName}})
 		showUserBotAgents(closing, "desktop", "Dana's own agents", []string{agent.Name()}, userBot5AgentName)
-		showUserBotOutput(closing, "phone", "what Ben asks for", card, "manage existing agents", "cannot launch agents", strings.ReplaceAll(link.desktopId.String(), "-", ""))
+		showUserBotOutput(closing, "phone", "what Ben asks for", card, "manage existing sessions", "cannot start sessions", strings.ReplaceAll(link.desktopId.String(), "-", ""))
 		closing.finish(ctx, t)
 		run.Complete()
 	})

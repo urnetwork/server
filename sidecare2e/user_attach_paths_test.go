@@ -1,7 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
-// ATTACH-4 (INTEGRATION.md): the addresses of ur.io and its web app under the site's own rules, and the release files
-// that installers and updates read there.
+// ATTACH-4 (INTEGRATION.md): the addresses of ur.io and its web app under the site's own rules, the scripts, the release key
+// and the copy of the newest release's statement there, and where installers and updates read a release.
 
 package sidecare2e
 
@@ -14,8 +14,6 @@ import (
 	"maps"
 	"net"
 	"net/http"
-	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -23,6 +21,7 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/mcp"
+	"github.com/urnetwork/sidecar/sidecartest/computer"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -41,22 +40,91 @@ type attach4Site struct {
 	files map[string][]byte
 }
 
-// The maintainer's build of ur.io's release files from the checkout, the release promoted into folder/ur: folder is app
-// in the shipped configuration and the old one in the fixture that forgot the move.
-func newAttach4Site(t *testing.T, frontend, name, address, folder string, script []byte, release *computetest.FakeRelease) *attach4Site {
+// Every file of a release that ur.io's build takes for the key origin's folder, as mmm's promoted.py lists them.
+var siteReleaseFiles = []string{"index.html", "loader.js", "worker.js", "sidecar.wasm", "sidecar-store.wasm", "sidecar-proof.wasm",
+	"sidecar-tuning.wasm", "sidecar-cloud.wasm", "sidecar-whole.wasm", "cloud-return.html", "cloud-return.js"}
+
+// The computer ur.io's image is built on: its own ur, which reaches GitHub, and mmm's promoted.py, which copies the newest
+// signed release into what ur.io and its key origin serve, and nothing that ur does not find signed.
+type siteBuilder struct {
+	*computetest.FakeReleaseComputer
+	release *computetest.FakeRelease
+}
+
+// A builder that fetched the kit's newest release. frontend is mmm's checkout, or a copy of its sidecar.ur.io.
+func newSiteBuilder(t *testing.T, kit *releaseKit, frontend string) *siteBuilder {
+	t.Helper()
+	self := &siteBuilder{FakeReleaseComputer: kit.computer(t, computetest.FakeInstallByScript, nil), release: kit.Site.Latest()}
+	if result, err := self.Install(t.Context(), self.release); err != nil {
+		t.Fatalf("the builder's ur: %v\n%+v", err, result)
+	}
+	if err := self.WriteFile(self.Home()+"/promoted.py", site1Read(t, filepath.Join(frontend, "sidecar.ur.io", "promoted.py")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if exit, words := self.promoted(t, "--fetch"); exit != 0 {
+		t.Fatalf("the builder did not fetch the release:\n%s", words)
+	}
+	// a release changed after its download is not installed
+	worker := self.Home() + "/releases/ur-site/release/worker.js"
+	if err := self.WriteFile(worker, append(bytes.Clone(self.release.Files["worker.js"]), '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exit, words := self.promoted(t, "--output", self.Home()+"/changed", "--latest", self.Home()+"/changed-pages/app/ur/latest.json")
+	if exit == 0 || !strings.Contains(words, "refused: worker.js does not match its signed sum") || !strings.Contains(words, "cannot copy ur's release: the fetched release does not verify") ||
+		self.Exists(self.Home()+"/changed") || self.Exists(self.Home()+"/changed-pages") {
+		t.Fatalf("a changed Worker was taken for the released one: exit %d\n%s", exit, words)
+	}
+	if err := self.WriteFile(worker, self.release.Files["worker.js"], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return self
+}
+
+// Runs promoted.py as the image's build does and answers how it ended.
+func (self *siteBuilder) promoted(t *testing.T, arguments ...string) (int, string) {
+	t.Helper()
+	result, err := self.Run(t.Context(), &computer.Command{Dir: self.Home(), Env: self.UrEnviron(),
+		Argv: append([]string{"python3", "-I", self.Home() + "/promoted.py", self.UrPath(), self.Home() + "/releases"}, arguments...)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return result.Exit, result.Stdout + result.Stderr
+}
+
+// Stages the fetched release for an image whose pages keep the statement's copy in folder/ur, and answers the key
+// origin's folder and that copy.
+func (self *siteBuilder) stage(t *testing.T, folder string) (string, []byte) {
+	t.Helper()
+	origin, latest := self.Home()+"/origin-"+folder, self.Home()+"/pages-"+folder+"/"+folder+"/ur/latest.json"
+	if exit, words := self.promoted(t, "--output", origin, "--latest", latest); exit != 0 {
+		t.Fatalf("the builder did not stage the release:\n%s", words)
+	}
+	for _, name := range siteReleaseFiles {
+		if data, err := self.ReadFile(origin + "/v1/" + name); err != nil || !bytes.Equal(data, self.release.Files[name]) {
+			t.Errorf("the key origin's %s is not the release's: %v", name, err)
+		}
+	}
+	statement, err := self.ReadFile(latest)
+	if err != nil || !bytes.Equal(statement, self.release.Statement) {
+		t.Fatalf("the served latest.json is not the release's statement: %v\n%s", err, statement)
+	}
+	return self.Host(origin + "/v1"), statement
+}
+
+// The maintainer's build of ur.io's files from the checkout, with the copy of the release's statement in folder/ur: folder
+// is app in the shipped configuration and the old one in the fixture that forgot the move.
+func newAttach4Site(t *testing.T, frontend, name, address, folder string, script []byte, builder *siteBuilder) *attach4Site {
 	t.Helper()
 	published := filepath.Join(frontend, "ur.io", "astro", "public", "app")
+	_, statement := builder.stage(t, folder)
 	self := &attach4Site{name: name, address: address, files: map[string][]byte{
-		"app/install.sh":        script,
-		"app/uninstall.sh":      site1Read(t, filepath.Join(published, "uninstall.sh")),
-		"app/uninstall.ps1":     site1Read(t, filepath.Join(published, "uninstall.ps1")),
-		"app/hosts/v1.json":     site1Read(t, filepath.Join(published, "hosts", "v1.json")),
-		"app/release-key.pub":   []byte(release.Pair.RsaLine() + " ur-release\n"),
-		"app/release-key.mldsa": []byte(release.Pair.MldsaLine() + " ur-release\n"),
+		"app/install.sh":           script,
+		"app/uninstall.sh":         site1Read(t, filepath.Join(published, "uninstall.sh")),
+		"app/uninstall.ps1":        site1Read(t, filepath.Join(published, "uninstall.ps1")),
+		"app/hosts/v1.json":        site1Read(t, filepath.Join(published, "hosts", "v1.json")),
+		"app/release-key.pub":      []byte(builder.release.Pair.PublicLine() + "\n"),
+		folder + "/ur/latest.json": statement,
 	}}
-	for path, content := range attach4Tree(release) {
-		self.files[folder+"/ur/"+path] = content
-	}
 	stage := t.TempDir()
 	rules := filepath.Join(frontend, "mmm", "nginx")
 	site1Write(t, filepath.Join(stage, "dist", "404.html"), []byte("<!doctype html><title>Not found</title>\n"))
@@ -67,16 +135,6 @@ func newAttach4Site(t *testing.T, frontend, name, address, folder string, script
 	site1Write(t, filepath.Join(stage, "ur-io-csp-hashes.conf"), []byte("map $host $ur_io_script_hashes {\n    default \"\";\n}\n"))
 	serveInst20Site(t, stage, address, self.files)
 	return self
-}
-
-// The release tree a promotion publishes: latest.json, and the version's sums beside their two signatures.
-func attach4Tree(release *computetest.FakeRelease) map[string][]byte {
-	return map[string][]byte{
-		"latest.json":                         release.Statement,
-		release.Version + "/SHA256SUMS":       release.Sums,
-		release.Version + "/SHA256SUMS.sig":   release.RsaSignature,
-		release.Version + "/SHA256SUMS.mldsa": release.MldsaSignature,
-	}
 }
 
 // What the site answers one request, following no redirect.
@@ -158,37 +216,11 @@ func (self *attach4Site) checkRedirects(t *testing.T) {
 	}
 }
 
-// The site's own check of what an image serves, mmm's promoted.py, over a build whose release tree is at folder/ur: nil
-// where the served metadata is the promotion's.
-func attach4CheckBuild(t *testing.T, frontend, folder string, release *computetest.FakeRelease) (string, error) {
-	t.Helper()
-	work := t.TempDir()
-	promotion, served := filepath.Join(work, "promotion"), filepath.Join(work, "build")
-	for path, content := range attach4Tree(release) {
-		site1Write(t, filepath.Join(promotion, path), content)
-		site1Write(t, filepath.Join(served, folder, "ur", path), content)
-	}
-	key := filepath.Join(work, "RELEASE-KEY.pub")
-	site1Write(t, key, []byte(release.Pair.RsaLine()+" ur-release\n"))
-	releases := filepath.Join(work, "releases")
-	for _, name := range []string{"index.html", "loader.js", "worker.js", "sidecar.wasm"} {
-		site1Write(t, filepath.Join(releases, release.Version, "ur-browser", "v1", name), release.Files[name])
-	}
-	output := filepath.Join(work, "origin")
-	command := exec.CommandContext(t.Context(), "python3", "-I", filepath.Join(frontend, "sidecar.ur.io", "promoted.py"),
-		promotion, key, releases, "--output", output, "--served", filepath.Join(served, "app", "ur"))
-	command.Dir = work
-	answer, err := command.CombinedOutput()
-	if _, unstaged := os.Stat(output); (err == nil) != (unstaged == nil) {
-		t.Errorf("the check of a build at %s/ur answers %v and leaves the staged files %v", folder, err, unstaged)
-	}
-	return string(answer), err
-}
-
-// A web maintainer runs the site's rules over two local builds, the shipped one and one that left the release tree at
-// its old address. The apex goes to the web app from both. The shipped build answers every address the install script,
-// ur update and the release's verification read. The other's mismatch is found by the site's own build check, by its
-// missing addresses, and by an installer that refuses and installs nothing.
+// A web maintainer runs the site's rules over two local builds, the shipped one and one that left the copy of the release's
+// statement at its old address. The apex goes to the web app from both. The shipped build answers every address of
+// ur.io's that a person or a tool is sent to, and an installer and ur update take the release itself from GitHub and
+// nothing but the script from ur.io. The other's mismatch is found by its missing address, and an installer that still
+// reads the old one refuses and installs nothing.
 func TestE2eUserAttach4(t *testing.T) {
 	run := newUserVariantRun(t, "ATTACH-4", "default")
 	frontend := site1Input(t, "UR_SITE1_FRONTEND_ROOT")
@@ -207,46 +239,37 @@ func TestE2eUserAttach4(t *testing.T) {
 	if err := errors.Join(kit.Site.PutScript("install.sh", script), kit.Site.Absent("https://ur.io/"+attach4OldFolder+"/")); err != nil {
 		t.Fatal(err)
 	}
-	current := newAttach4Site(t, frontend, "the shipped configuration", net.JoinHostPort(kit.Address, "8080"), "app", script, release)
-	old := newAttach4Site(t, frontend, "the old configuration", net.JoinHostPort(kit.Address, "8081"), attach4OldFolder, script, release)
+	builder := newSiteBuilder(t, kit, frontend)
+	current := newAttach4Site(t, frontend, "the shipped configuration", net.JoinHostPort(kit.Address, "8080"), "app", script, builder)
+	old := newAttach4Site(t, frontend, "the old configuration", net.JoinHostPort(kit.Address, "8081"), attach4OldFolder, script, builder)
 
 	// 1. Every method and path of the apex, on both.
 	current.checkRedirects(t)
 	old.checkRedirects(t)
 
-	// 2. A person installs ur and asks for updates. Each address of ur.io that took is one the shipped build answers,
-	// with the same bytes, and one it hasn't is no page.
+	// 2. A person installs ur and asks for updates. Of ur.io that takes the script alone, and the rest comes from GitHub.
 	on := kit.computer(t, computetest.FakeInstallByScript, nil)
 	kit.cutInstall(t, run, on, release)
+	index := len(kit.Site.Requests())
 	if result, err := on.Install(t.Context(), release); err != nil {
 		t.Fatalf("install from the current paths: %v\n%+v", err, result)
 	}
 	if words := releaseKitUr(t, on, 0, "update", "--check"); !strings.Contains(words, releaseKitFirst) {
 		t.Fatalf("ur update --check says %q", words)
 	}
+	asked := []string{}
+	for _, request := range kit.Site.RequestsSince(index) {
+		if request.Host == "ur.io" {
+			asked = append(asked, fmt.Sprintf("%s %s?%s %d", request.Method, request.Path, request.RawQuery, request.Status))
+		} else if !slices.Contains(releaseKitHosts, request.Host+":443") {
+			t.Errorf("installing and updating asked for %s", request.Address())
+		}
+	}
+	if want := []string{"GET /app/install.sh? 200"}; !slices.Equal(asked, want) {
+		t.Errorf("installing and updating asked ur.io for %q, want %q", asked, want)
+	}
 	wants := map[string][]byte{}
-	for _, asked := range kit.Site.Requests() {
-		if asked.Host != "ur.io" {
-			continue
-		}
-		if !strings.HasPrefix(asked.Path, "/app/") || asked.RawQuery != "" || asked.Method != http.MethodGet {
-			t.Fatalf("installing and updating asked ur.io for %s %s?%s", asked.Method, asked.Path, asked.RawQuery)
-		}
-		if asked.Status == http.StatusOK {
-			wants[asked.Path] = current.files[strings.TrimPrefix(asked.Path, "/")]
-			continue
-		}
-		if response, body := current.request(t, http.MethodGet, "ur.io", asked.Path); asked.Status != http.StatusNotFound ||
-			response.StatusCode != http.StatusNotFound || !strings.HasPrefix(response.Header.Get("Content-Type"), "text/plain") {
-			t.Fatalf("the site answered %d for %s, which ur.io's rules answer with %s and %q", asked.Status, asked.Path, response.Status, body)
-		}
-	}
-	for path := range attach4Tree(release) {
-		if wants["/app/ur/"+path] == nil {
-			t.Errorf("neither the installer nor ur update read /app/ur/%s: they read %v", path, slices.Sorted(maps.Keys(wants)))
-		}
-	}
-	// beside what a computer reads, what a person or a verifier opens
+	// what a computer, a person, a tool or a page of the web app opens
 	for path, content := range current.files {
 		wants["/"+path] = content
 	}
@@ -270,37 +293,30 @@ func TestE2eUserAttach4(t *testing.T) {
 	if response, body := current.request(t, http.MethodGet, "ur.io", "/app/smtpproof/keys/00/keyset.json"); response.StatusCode != http.StatusNotFound || bytes.Contains(body, []byte("<")) {
 		t.Errorf("a key set nobody published reads %s and %q", response.Status, body)
 	}
-	if answer, err := attach4CheckBuild(t, frontend, "app", release); err != nil {
-		t.Errorf("the site's check refuses the shipped build: %v\n%s", err, answer)
+	// what else a release holds is on GitHub alone
+	for _, name := range []string{"SHA256SUMS", "SHA256SUMS.sig", "SHA256SUMS.sigs", "SHA256SUMS.sshsig"} {
+		if response, body := current.request(t, http.MethodGet, "ur.io", "/app/ur/"+release.Version+"/"+name); response.StatusCode != http.StatusNotFound || bytes.Contains(body, []byte("<")) {
+			t.Errorf("ur.io answers for the release's %s with %s and %q", name, response.Status, body)
+		}
 	}
 
-	// The build that kept the old path: the site's check refuses it, and exactly the release tree is missing.
-	answer, err := attach4CheckBuild(t, frontend, attach4OldFolder, release)
-	var ended *exec.ExitError
-	if !errors.As(err, &ended) || !strings.Contains(answer, "image's published ur metadata differs from the selected promotion") {
-		t.Errorf("the site's check takes a build with its release tree at the old path: %v\n%s", err, answer)
-	}
-	missing := []string{}
-	for path := range attach4Tree(release) {
-		missing = append(missing, "/app/ur/"+path)
-	}
-	slices.Sort(missing)
-	if wrong := old.mismatches(t, wants); !slices.Equal(wrong, missing) {
+	// The build that kept the old path: exactly the statement's copy is missing.
+	if wrong, missing := old.mismatches(t, wants), []string{"/app/ur/latest.json"}; !slices.Equal(wrong, missing) {
 		t.Errorf("the old build misses %v, want %v", wrong, missing)
 	}
 
 	// An install script built with the old path installs nothing.
-	const base = "    release_base=" + attach4App + "/ur\n"
+	const base = "    releases_base=" + computetest.FakeReleaseUrl + "\n"
 	if bytes.Count(script, []byte(base)) != 1 {
-		t.Fatalf("install.sh does not read its release from %s/ur in one line", attach4App)
+		t.Fatalf("install.sh does not read its release from %s in one line", computetest.FakeReleaseUrl)
 	}
-	stale := bytes.Replace(script, []byte(base), fmt.Appendf(nil, "    release_base=https://ur.io/%s/ur\n", attach4OldFolder), 1)
+	stale := bytes.Replace(script, []byte(base), fmt.Appendf(nil, "    releases_base=https://ur.io/%s/ur\n", attach4OldFolder), 1)
 	if err := kit.Site.PutScript("install.sh", stale); err != nil {
 		t.Fatal(err)
 	}
 	late := kit.computer(t, computetest.FakeInstallByScript, nil)
 	bare := releaseKitInstalled(t, late)
-	index := len(kit.Site.Requests())
+	index = len(kit.Site.Requests())
 	result, err := late.Install(t.Context(), release)
 	if !errors.Is(err, computetest.ErrFakeReleaseInstall) || result == nil || !strings.Contains(result.Stderr, "nothing was installed") {
 		t.Fatalf("an installer with the old path answers %v\n%+v", err, result)

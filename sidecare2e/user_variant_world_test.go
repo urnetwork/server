@@ -89,7 +89,7 @@ type userVariantSettings struct {
 	// How long opening every device may take, and one answer on a terminal.
 	OpenTimeout     time.Duration
 	TerminalTimeout time.Duration
-	// The pass of each `ur` device's keychain.
+	// The pass of each `ur` device's keychain that has one: a key file opens its own without a question.
 	Pass string
 	// How long a statement the phone files may take to land.
 	StatementLife time.Duration
@@ -172,6 +172,9 @@ type userVariantWorld struct {
 	Nas *userVariantNative
 	// The clock of the device or service that keeps the network's log.
 	Now func() time.Time
+	// How often Dana may press again what her phone says has failed as it starts its hosted network, for a case that cuts
+	// the start's calls. Elsewhere a press that fails is a fault.
+	StartRetries int
 
 	binary  string
 	mailbox *userStart1SignupMailbox
@@ -401,6 +404,13 @@ func (self *userVariantWorld) previewAdmission(ctx context.Context, t testing.TB
 	return approving, userVariantNumber(t, approving.Await("[y/N] "))
 }
 
+// What `ur login` and `ur status` say of a device nobody let in yet: the number under the first line, and then who may
+// let it in.
+const (
+	userVariantWaitsWords = "this device waits to be let in. Its safety number:"
+	userVariantLetInWords = "same number"
+)
+
 // One group of a safety number, which stands by itself: a page's address on the same screen can have a port of five
 // digits.
 var userVariantNumberGroup = regexp.MustCompile(`(?:^|\s)([0-9]{5})\b`)
@@ -412,7 +422,12 @@ func userVariantNumber(t testing.TB, screen string) string {
 	for _, group := range groups {
 		number += group[1]
 	}
-	if len(groups) != 12 || !strings.Contains(strings.ReplaceAll(screen, "\r", ""), sidecar.FormatSafetyNumber(number)) {
+	// a line may stand in from the edge, as under ur login's "waiting:"
+	lines := strings.Split(strings.ReplaceAll(screen, "\r", ""), "\n")
+	for index, line := range lines {
+		lines[index] = strings.TrimLeft(line, " ")
+	}
+	if len(groups) != 12 || !strings.Contains(strings.Join(lines, "\n"), sidecar.FormatSafetyNumber(number)) {
 		t.Fatalf("the screen shows no safety number: %q", screen)
 	}
 	return number
@@ -520,9 +535,112 @@ func (self *userVariantWorld) standApp(ctx context.Context, t testing.TB, phone 
 	self.standAppOn(ctx, t, phone, self.mode())
 }
 
+// Waits until the app keeps its own store and follows that store's log, which its person starts there once: "Set up" on
+// the app's set-up page, on their account's sign-in. No app starts it unasked.
+func (self *userVariantWorld) startIsland(ctx context.Context, t testing.TB, phone *userSdkPhone) {
+	t.Helper()
+	core := phone.app.Core()
+	if err := s5Wait(ctx, func() error {
+		if mode := core.StorageMode(); mode != sidecar.StorageModeIsland || core.ConfigFollower() == nil {
+			return fmt.Errorf("its storage is %q", mode)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the app's own store: %v", err)
+	}
+	if _, err := core.Anchor(); errors.Is(err, sidecar.ErrSidecarStoreAbsent) {
+		self.pressSetUp(ctx, t, phone, true)
+	}
+	if _, err := core.ConfigFollower().WaitStanding(ctx); err != nil {
+		t.Fatalf("the app's own island did not stand: %v", err)
+	}
+}
+
+// Has the first device of a hosted network start its log, which no app does unasked (owner decision 1148): its person
+// presses "Set up" on their account's sign-in. The start goes on a client of the account's own, and then the app's host
+// enrolls the device's child again. A device whose network has a log already starts nothing.
+func (self *userVariantWorld) startHosted(ctx context.Context, t testing.TB, phone *userSdkPhone) {
+	t.Helper()
+	core := phone.app.Core()
+	absent := func() bool { return core.NetworkStart() == sidecar.SidecarNetworkStartAbsent }
+	if err := s5Wait(ctx, func() error {
+		if _, err := core.Anchor(); err != nil && !absent() {
+			return err
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the phone never learned whether its network has a log: %v", err)
+	}
+	if !absent() {
+		return
+	}
+	self.pressSetUp(ctx, t, phone, false)
+	if start := core.NetworkStart(); start != sidecar.SidecarNetworkStartReturn {
+		t.Fatalf("the phone that started its network stands at %q, not on the client made for the start", start)
+	}
+	enrollUserStart1Phone(ctx, t, phone, 1+self.StartRetries)
+	if err := s5Wait(ctx, func() error {
+		start, identity := core.NetworkStart(), core.Identity()
+		if start != sidecar.SidecarNetworkStartNone || !core.Paired() || identity == nil || identity.Generation != core.BoundGeneration() {
+			return fmt.Errorf("it stands at %q on %+v", start, identity)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the phone is not its app's own client again after the start: %v", err)
+	}
+	awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateOnline, "")
+}
+
+// Dana's press, and the page's word that her network is set up: its store is the app's own where ownStore says so, and
+// elsewhere the page shows her a recovery code first, which she leaves for later. What the page says has failed she
+// presses again only where a case cuts the start's calls (StartRetries).
+func (self *userVariantWorld) pressSetUp(ctx context.Context, t testing.TB, phone *userSdkPhone, ownStore bool) {
+	t.Helper()
+	strategy := connect.DefaultClientStrategySettings()
+	strategy.EnableResilient = false
+	account := sdk.NewNetworkSpaceWithUrls(ctx, self.Space.GetApiUrl(), self.Space.GetPlatformUrl(), strategy)
+	defer account.Close()
+	account.GetApi().SetByJwt(self.Credential)
+	page := phone.app.OpenSetUpViewController(account.GetApi())
+	defer page.Close()
+	// as an app does when it shows the page, which reads nothing before
+	page.Start()
+	pressed, failures := "", 0
+	if err := s5Wait(ctx, func() error {
+		shown := page.GetSnapshot()
+		if shown.StateId == sdk.SidecarSetUpDone {
+			return nil
+		}
+		if shown.StateId == sdk.SidecarSetUpIntro && shown.ErrorId != "" && pressed != "" {
+			if failures += 1; self.StartRetries < failures {
+				t.Fatalf("the set-up page says that the start failed: %+v", shown)
+			}
+			pressed = ""
+		}
+		switch {
+		case shown.StateId == pressed:
+		case shown.StateId == sdk.SidecarSetUpIntro:
+			if shown.OwnStore != ownStore {
+				t.Fatalf("the set-up page says of a store that is the app's own, %t: %+v", ownStore, shown)
+			}
+			pressed = shown.StateId
+			page.SetUp()
+		case shown.StateId == sdk.SidecarSetUpWords:
+			pressed = shown.StateId
+			page.Later()
+		}
+		return fmt.Errorf("it shows %q %q", shown.StateId, shown.ErrorId)
+	}); err != nil {
+		t.Fatalf("the app's set-up page: %v", err)
+	}
+}
+
 // Waits until the app the phone runs now has verified its configuration on a store of mode want.
 func (self *userVariantWorld) standAppOn(ctx context.Context, t testing.TB, phone *userSdkPhone, want sidecar.StorageMode) {
 	t.Helper()
+	if want == sidecar.StorageModeIsland {
+		self.startIsland(ctx, t, phone)
+	}
 	core := phone.app.Core()
 	// an app just opened has no follower until its replica starts
 	var follower *sidecar.SidecarConfigFollower
@@ -533,6 +651,10 @@ func (self *userVariantWorld) standAppOn(ctx context.Context, t testing.TB, phon
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+	if want == sidecar.StorageModeHosted {
+		self.startHosted(ctx, t, phone)
+		follower = core.ConfigFollower()
 	}
 	if _, err := follower.WaitStanding(ctx); err != nil {
 		t.Fatalf("the phone's verified configuration did not stand: %v", err)
@@ -701,7 +823,21 @@ func writeUserVariantServiceManager(t testing.TB, dir string) string {
 			t.Fatal(err)
 		}
 	}
+	// a browser that opens and shows nothing: the case answers the page at the address the terminal shows
+	if err := os.WriteFile(filepath.Join(commands, "xdg-open"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	return commands
+}
+
+// Terminal at the device's own screen, where `ur` opens a browser to sign in. With no screen it shows a code for another
+// device instead.
+func (self *userVariantNative) DesktopTerminal(ctx context.Context, t testing.TB, arguments ...string) *userVariantTerminal {
+	t.Helper()
+	native := *self.s5NativeUr
+	native.env = append(slices.Clone(native.env), "DISPLAY=:0")
+	seen := &userVariantNative{s5NativeUr: &native, Name: self.Name, Binding: self.Binding, world: self.world, profile: self.profile}
+	return seen.Terminal(ctx, t, arguments...)
 }
 
 // What the device's `ur` asked of its service manager, oldest first.
@@ -728,7 +864,7 @@ func (self *userVariantNative) Start(ctx context.Context, t testing.TB) {
 	if err := self.waitReady(ctx); err != nil {
 		t.Fatalf("the %s's daemon did not start: %v\n%s", self.Name, err, self.recentLog())
 	}
-	runUserStartSelectionTerminal(ctx, t, self.s5NativeUr, self.dir, "unlock", "pass: ", self.world.Settings.Pass)
+	unlockUserStartSelectionKeyFile(ctx, t, self.s5NativeUr, self.dir)
 }
 
 // Stops the daemon, as a person quitting it or shutting the device down does. Its disk stays. A `ur` command or a git
@@ -991,6 +1127,7 @@ func (self *userVariantTerminal) read() {
 				self.waitErr = err
 			}
 			self.stateLock.Unlock()
+			casePrinted(self.command, self.screen())
 			self.waitErr = errors.Join(self.waitErr, self.command.Wait())
 			self.file.Close()
 			return
@@ -1047,6 +1184,14 @@ func (self *userVariantTerminal) Answer(line string) {
 	if _, err := self.file.WriteString(line + "\n"); err != nil {
 		self.t.Fatalf("%s: type an answer: %v\n%s", self.name, err, self.screen())
 	}
+}
+
+// Answers ur devices revoke that the device goes the ordinary way.
+func (self *userVariantTerminal) AnswerOrdinaryRemoval() {
+	self.t.Helper()
+	self.Await(userRevokeAsks)
+	self.Await(userRevokeAnswers)
+	self.Answer("yes")
 }
 
 // Waits for the command to end well, and answers what it showed after the last Await.
@@ -1170,7 +1315,7 @@ func (self *userVariantWorld) AllowMail(ctx context.Context, t testing.TB) {
 }
 
 // The starting policy as a Community document may say it: its first grant names every action but publish, which a
-// standing rule takes on Pro and Team alone, and no rule names another network (acl_network_shares is 0).
+// standing rule takes on Pro and Team alone, and no rule names another network.
 func userVariantCommunityPolicy(t testing.TB, implicit string) string {
 	t.Helper()
 	const everything = `"dst": ["*"], "allow": ["*"] }`
@@ -1261,7 +1406,7 @@ func (self *userVariantWorld) savePolicy(ctx context.Context, t testing.TB, poli
 				}
 				continue
 			}
-			if errors.Is(err, sidecar.ErrAclSaveStale) && ctx.Err() == nil {
+			if controlPlaneHeadMoved(err) && ctx.Err() == nil {
 				// her app makes her vault in its own time after she signs up, and a save beside it asks her to look again
 				continue
 			}

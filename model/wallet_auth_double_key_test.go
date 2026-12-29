@@ -84,6 +84,13 @@ func (self *walletDoubleKeySigner) walletAuth(t testing.TB, ctx context.Context)
 	return signWalletDoubleKey(t, walletAuth, self.doubleKey, self.address, walletAuth.Message)
 }
 
+// Both signatures over a challenge that adds the wallet to the account of networkId.
+func (self *walletDoubleKeySigner) addWalletAuth(t testing.TB, ctx context.Context, networkId server.Id) *WalletAuthArgs {
+	t.Helper()
+	walletAuth := signedAddWalletChallengeForTest(t, ctx, self.acceptanceWalletSigner, networkId)
+	return signWalletDoubleKey(t, walletAuth, self.doubleKey, self.address, walletAuth.Message)
+}
+
 // One wallet_auth and what a sign-in answers to it.
 type walletDoubleKeyCase struct {
 	name       string
@@ -275,40 +282,46 @@ func TestWalletDoubleKeyStaysOnTheWalletsSignatureAlone(t *testing.T) {
 		if err != nil || created.Error != nil {
 			t.Fatal(err, created)
 		}
-		alone := func() *WalletAuthArgs {
-			return signedAcceptanceWalletChallenge(t, ctx, signer.acceptanceWalletSigner)
+		alone := func(walletAuth *WalletAuthArgs) *WalletAuthArgs {
+			return walletAuth
 		}
-		replaced := func() *WalletAuthArgs {
-			walletAuth := alone()
+		replaced := func(walletAuth *WalletAuthArgs) *WalletAuthArgs {
 			return signWalletDoubleKey(t, walletAuth, newWalletDoubleKeySigner(t).doubleKey, signer.address, walletAuth.Message)
 		}
 
 		walletAuths, err := getWalletAuthsByAddress(ctx, signer.address)
 		connect.AssertEqual(t, err, nil)
-		ownerUserId := *walletAuths[0].UserId
+		ownerNetworkId, ownerUserId := created.Network.NetworkId, *walletAuths[0].UserId
 		otherNetworkId, otherUserId := server.NewId(), server.NewId()
 		Testing_CreateNetwork(ctx, otherNetworkId, "double-key-taker", otherUserId)
 
 		for _, test := range []struct {
-			walletAuth func() *WalletAuthArgs
-			want       error
+			signed func(walletAuth *WalletAuthArgs) *WalletAuthArgs
+			want   error
 		}{
-			{walletAuth: alone, want: errWalletDoubleSignatureRequired},
-			{walletAuth: replaced, want: errWalletDoubleSignature},
+			{signed: alone, want: errWalletDoubleSignatureRequired},
+			{signed: replaced, want: errWalletDoubleSignature},
 		} {
 			// a second network, a wallet added to another account, and the same wallet added again to its own
-			result, err := NetworkCreate(NetworkCreateArgs{NetworkName: "double-key-second", Terms: true, WalletAuth: test.walletAuth()}, clientSession)
+			signIn := func() *WalletAuthArgs {
+				return test.signed(signedAcceptanceWalletChallenge(t, ctx, signer.acceptanceWalletSigner))
+			}
+			result, err := NetworkCreate(NetworkCreateArgs{NetworkName: "double-key-second", Terms: true, WalletAuth: signIn()}, clientSession)
 			if err != nil || result.Network != nil || result.Error == nil || result.Error.Message != test.want.Error() {
 				t.Fatalf("a second network = %+v, %v, want %q", result, err, test.want)
 			}
-			for _, userId := range []server.Id{otherUserId, ownerUserId} {
-				err := addWalletAuth(&AddWalletAuthArgs{UserId: userId, WalletAuth: test.walletAuth()}, ctx)
+			for _, account := range []struct {
+				networkId server.Id
+				userId    server.Id
+			}{{otherNetworkId, otherUserId}, {ownerNetworkId, ownerUserId}} {
+				walletAuth := test.signed(signedAddWalletChallengeForTest(t, ctx, signer.acceptanceWalletSigner, account.networkId))
+				err := addWalletAuth(&AddWalletAuthArgs{NetworkId: account.networkId, UserId: account.userId, WalletAuth: walletAuth}, ctx)
 				if err == nil || err.Error() != test.want.Error() {
-					t.Fatalf("add to %s = %v, want %q", userId, err, test.want)
+					t.Fatalf("add to %s = %v, want %q", account.userId, err, test.want)
 				}
 			}
 			// and any other use of the challenge, such as a payout wallet's
-			walletAuth := test.walletAuth()
+			walletAuth := signIn()
 			use, err := UseWalletAuthChallenge(&UseWalletAuthChallengeArgs{
 				Blockchain: walletAuth.Blockchain, PublicKey: walletAuth.PublicKey, Message: walletAuth.Message, Signature: walletAuth.Signature,
 				DoublePublicKey: walletAuth.DoublePublicKey, DoubleSignature: walletAuth.DoubleSignature,
@@ -322,7 +335,7 @@ func TestWalletDoubleKeyStaysOnTheWalletsSignatureAlone(t *testing.T) {
 		}
 
 		// with both signatures the wallet's own account may add it again, which changes nothing
-		if err := addWalletAuth(&AddWalletAuthArgs{UserId: ownerUserId, WalletAuth: signer.walletAuth(t, ctx)}, ctx); err != nil {
+		if err := addWalletAuth(&AddWalletAuthArgs{NetworkId: ownerNetworkId, UserId: ownerUserId, WalletAuth: signer.addWalletAuth(t, ctx, ownerNetworkId)}, ctx); err != nil {
 			t.Fatal(err)
 		}
 		if !bytes.Equal(heldWalletDoubleKey(t, ctx, signer.address), signer.doubleKey.PublicKey()) {
@@ -338,7 +351,7 @@ func TestWalletDoubleKeyRegistersWithAnAddedWallet(t *testing.T) {
 		networkId, userId := server.NewId(), server.NewId()
 		Testing_CreateNetwork(ctx, networkId, "double-key-added", userId)
 		signer := newWalletDoubleKeySigner(t)
-		if err := addWalletAuth(&AddWalletAuthArgs{UserId: userId, WalletAuth: signer.walletAuth(t, ctx)}, ctx); err != nil {
+		if err := addWalletAuth(&AddWalletAuthArgs{NetworkId: networkId, UserId: userId, WalletAuth: signer.addWalletAuth(t, ctx, networkId)}, ctx); err != nil {
 			t.Fatal(err)
 		}
 		if result, err := handleLoginWallet(signedAcceptanceWalletChallenge(t, ctx, signer.acceptanceWalletSigner), ctx); err == nil || err.Error() != errWalletDoubleSignatureRequired.Error() {

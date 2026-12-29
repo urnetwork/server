@@ -126,7 +126,7 @@ func TestE2eUserDue25(t *testing.T) {
 		private := world.private
 		laptop := world.hosts["laptop"]
 		desk := laptop.openDesk(ctx, t, "due25")
-		app := newDueHostView(t, "laptop", desk.app)
+		app := newDueDeskView(t, "laptop", desk)
 		app.registerKey(t)
 		world.links.join(t, laptop.device.Sidecar())
 		_, phone := world.openPhone(ctx, t)

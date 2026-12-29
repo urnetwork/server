@@ -479,16 +479,17 @@ func TestFetchX402PaymentRequiredPayRetrySucceeds(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		defer restoreSigner()
 		connectAgent := func(networkId server.Id, userId server.Id) (*mcpsdk.ClientSession, func()) {
-			accessToken, _, err := oauth.MintAccessToken(&oauth.MintAccessTokenArgs{
-				UserId:    userId,
-				NetworkId: networkId,
-				ClientId:  fetchTestOAuthClientId,
-				Audience:  McpResource,
-				Scopes:    []string{oauth.ScopeMcpRead, oauth.ScopeMcpFetch},
-			})
-			connect.AssertEqual(t, err, nil)
 			return connectFetchTestClient(t, ctx, stack, fetchTestClientOptions{
 				connect: func(serverUrl string, cleanupServer func()) *mcpsdk.ClientSession {
+					// minted here, by the signer that connectFetchTestClient installs
+					accessToken, _, err := oauth.MintAccessToken(&oauth.MintAccessTokenArgs{
+						UserId:    userId,
+						NetworkId: networkId,
+						ClientId:  fetchTestOAuthClientId,
+						Audience:  McpResource,
+						Scopes:    []string{oauth.ScopeMcpRead, oauth.ScopeMcpFetch},
+					})
+					connect.AssertEqual(t, err, nil)
 					return connectTestClientWithToken(t, ctx, serverUrl, accessToken)
 				},
 			})

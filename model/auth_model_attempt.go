@@ -577,6 +577,35 @@ func SetUserAuthAttemptSuccess(
 	}
 }
 
+// SetUserAuthAttemptSuccess for a verification that has committed, which is
+// answered whatever the clear does (verifyCodeAddress.clearCommitted).
+func setUserAuthAttemptSuccessCommitted(ctx context.Context, userAuthAttemptId UserAuthAttemptId) {
+	clearCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), server.TxPostCommitTimeout)
+	defer cancel()
+	server.HandleError(func() {
+		SetUserAuthAttemptSuccess(clearCtx, userAuthAttemptId, true)
+	})
+}
+
+// Gives back what the codes sent to the account and entered for it spent at the
+// caller's address, after a right code: one that is refused later (a session
+// cap) is entered again as often as needed. The sign-ins there and the
+// account's count from anywhere stay until the code is used up.
+func giveBackUserAuthCodeAttempts(userAuth *string, clientSession *session.ClientSession) {
+	rateLimitClient, ok := userAuthRateLimitClient(clientSession)
+	if !ok {
+		return
+	}
+	for _, kind := range []userAuthAttemptKind{userAuthAttemptCodeSend, userAuthAttemptCodeTry} {
+		server.Raise(server.ClearIpRateLimitAttempt(
+			clientSession.Ctx,
+			server.IpRateLimitAttemptId{
+				AddressRedisKey: userAuthAttemptHistories(kind, userAuth, rateLimitClient).AddressRedisKey,
+			},
+		))
+	}
+}
+
 // Clears the histories of every kind of `userAuths`, every email and phone one
 // account signs in with, at the caller's address and from anywhere, after a
 // password reset that proved the account's address (AuthPasswordSet): the

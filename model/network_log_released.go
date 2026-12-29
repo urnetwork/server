@@ -16,6 +16,20 @@ import (
 // network's own that holds the tip named with it is the one that writes the log; one that doesn't is from before.
 const NetworkLogReleasedState = "released"
 
+// Whether the log of the network that the SQL expression networkId names went home and has not come back, as SQL: the
+// person moved it (networkLogMovedSql), and its hand-back waits. It says so of any plan, and whether the device that has it
+// answers or not.
+func networkLogReleasedSql(networkId string) string {
+	if !configLogHandbackEnabled() {
+		return `false`
+	}
+	return `(` + networkLogMovedSql(networkId) + ` AND EXISTS (
+		SELECT 1
+		FROM network_config_handback released
+		WHERE released.network_id = ` + networkId + ` AND released.adopted_version IS NULL
+	))`
+}
+
 // Whether the network's log went on at a store of its own, read fresh.
 func NetworkLogReleased(ctx context.Context, networkId server.Id) (released bool, returnErr error) {
 	if !configLogHandbackEnabled() {

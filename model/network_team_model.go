@@ -24,9 +24,11 @@ package model
 //	          addresses and storage: nothing keyed by the network or the
 //	          person's member moves. The owner's untagged clients whose owner
 //	          rows name no member name the membership, as a team's untagged
-//	          devices do, so a removal ends them; the network's legacy API keys,
-//	          which name no creator, name the person, as a team key's acts as
-//	          its creator's membership
+//	          devices do, so a removal ends them; the owner's hosted proxies,
+//	          which have no owner row, name the person who opened them, as one
+//	          opened in a team does; the network's legacy API keys, which name
+//	          no creator, name the person, as a team key's acts as its
+//	          creator's membership
 //	tokens    every credential minted before, which names the person and no
 //	          member, is that membership's: the state check takes it as the
 //	          Owner's membership and the session renewed from it carries the
@@ -489,7 +491,7 @@ func (self *networkTeams) convert(args *CreateNetworkTeamArgs, clientSession *se
 // which the revocation record names before the change commits; network_team;
 // userId's membership as the first Owner under its own id; and, under MG0, the
 // owner's member-less untagged clients and creator-less API keys named for that
-// membership. Both conversions run it: team-create's and an agent-only network's
+// membership, and its hosted proxies named for userId. Both conversions run it: team-create's and an agent-only network's
 // first Team month bought by x402 (team_x402_model.go). recordErr, with
 // nothing written, when the revocation record could not be written.
 func convertNetworkToTeamWritesInTx(ctx context.Context, tx server.PgTx, networkId server.Id, userId server.Id) (member *NetworkMember, recordErr error) {
@@ -555,6 +557,24 @@ func convertNetworkToTeamWritesInTx(ctx context.Context, tx server.PgTx, network
 					network_client_owner.owner_user_id = $2 AND
 					network_client_owner.member_id IS NULL AND
 					NOT network_client_owner.tagged
+			`,
+			networkId,
+			userId,
+		))
+		// a personal network's hosted proxies have no owner row. In a team each
+		// names who opened it and no membership, as one opened there does
+		// (mintNetworkClient), so the owner's keep working and end with them
+		server.RaisePgResult(tx.Exec(
+			ctx,
+			`
+				INSERT INTO network_client_owner (client_id, owner_user_id)
+				SELECT network_client.client_id, $2::uuid
+				FROM network_client
+				WHERE
+					network_client.network_id = $1 AND
+					network_client.active AND
+					EXISTS (SELECT 1 FROM proxy_device_config WHERE proxy_device_config.client_id = network_client.client_id) AND
+					NOT EXISTS (SELECT 1 FROM network_client_owner WHERE network_client_owner.client_id = network_client.client_id)
 			`,
 			networkId,
 			userId,

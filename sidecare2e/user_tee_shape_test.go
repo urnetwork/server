@@ -329,7 +329,13 @@ type userTeeEnclaves struct {
 // The agents' image and the evidence its enclaves give.
 func newUserTeeEnclaves(t testing.TB) *userTeeEnclaves {
 	t.Helper()
-	self := &userTeeEnclaves{image: &computetest.FakeEnclaveImage{Version: enclaveWorldImage, Payload: []byte("TEE-13's agents' image")}}
+	return newUserTeeEnclavesOf(t, enclaveWorldImage)
+}
+
+// The same with the image of that version.
+func newUserTeeEnclavesOf(t testing.TB, version string) *userTeeEnclaves {
+	t.Helper()
+	self := &userTeeEnclaves{image: &computetest.FakeEnclaveImage{Version: version, Payload: []byte("TEE-13's agents' image")}}
 	evidence := computetest.DefaultFakeTeeEvidenceSettings()
 	// the vendors' own names, which a phone's own fetch asks for and the stand-in answers on loopback
 	released := sidecar.DefaultAttestSettings()

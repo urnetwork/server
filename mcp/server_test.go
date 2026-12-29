@@ -720,7 +720,8 @@ func TestLiveFetchToolAndScopeAreUnchanged(t *testing.T) {
 		connect.AssertEqual(t, err, nil)
 		connect.AssertEqual(t, tokenInfo.Scopes, []string{oauth.ScopeMcpRead, oauth.ScopeMcpFetch})
 
-		connect.AssertEqual(t, protectedResourceMetadataScopes(t, settings), []string{oauth.ScopeMcpRead, oauth.ScopeMcpFetch, oauth.ScopeMcpEnclave})
+		// the enclave tools name their scope themselves (oauth.McpResourceScopes)
+		connect.AssertEqual(t, protectedResourceMetadataScopes(t, settings), []string{oauth.ScopeMcpRead, oauth.ScopeMcpFetch})
 	})
 }
 
@@ -761,7 +762,8 @@ func TestRetiredFetchScopeIsReadAsAbsent(t *testing.T) {
 		connect.AssertEqual(t, tokenInfo.Scopes, []string{oauth.ScopeMcpRead})
 		connect.AssertEqual(t, oauth.HasScope(tokenInfo.Scopes, oauth.ScopeMcpFetch), false)
 
-		connect.AssertEqual(t, protectedResourceMetadataScopes(t, settings), []string{oauth.ScopeMcpRead, oauth.ScopeMcpEnclave})
+		// the enclave tools name their scope themselves (oauth.McpResourceScopes)
+		connect.AssertEqual(t, protectedResourceMetadataScopes(t, settings), []string{oauth.ScopeMcpRead})
 	})
 }
 

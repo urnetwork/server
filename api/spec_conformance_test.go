@@ -205,6 +205,8 @@ func registry() []specEndpoint {
 		// the public Services contact form (EMBED1.md)
 		{method: "POST", path: "/services/contact-sales", argType: rt(model.ServicesContactSalesArgs{}), resultType: rt(model.ServicesContactSalesResult{})},
 		{method: "POST", path: "/friends/apply", argType: rt(model.FriendsApplyArgs{}), resultType: rt(model.FriendsApplyResult{})},
+		// what `ur bash` didn't have, by name alone (sidecar DESIGN-COMPUTE §61.4)
+		{method: "POST", path: "/bash/missing-commands", argType: rt(controller.MissingCommandsArgs{}), resultType: rt(controller.MissingCommandsResult{})},
 
 		{"POST", "/preferences/set-preferences", rt(model.AccountPreferencesSetArgs{}), rt(model.AccountPreferencesSetResult{})},
 		{"GET", "/preferences", nil, rt(model.AccountPreferencesGetResult{})},
@@ -283,6 +285,7 @@ func registry() []specEndpoint {
 		{"POST", "/network/member-invite-read", rt(model.ReadNetworkMemberInviteArgs{}), rt(model.ReadNetworkMemberInviteResult{})},
 		{"POST", "/network/member-invite-revoke", rt(model.RevokeNetworkMemberInviteArgs{}), rt(model.RevokeNetworkMemberInviteResult{})},
 		{"POST", "/sidecar/let-in", rt(model.SidecarLetInArgs{}), rt(controller.SidecarLetInResult{})},
+		{"POST", "/sidecar/storage-holder", rt(model.SidecarStorageHolderArgs{}), rt(model.SidecarStorageHolderResult{})},
 		{"POST", "/sidecar/waiting-refuse", rt(controller.SidecarWaitingRefuseArgs{}), rt(controller.SidecarWaitingRefuseResult{})},
 		{"POST", "/sidecar/removal-preview", rt(controller.SidecarRemovalPreviewArgs{}), rt(controller.SidecarRemovalPreviewResult{})},
 		{"GET", "/network/scim-changes", nil, rt(model.GetNetworkScimChangesResult{})},

@@ -1774,16 +1774,31 @@ func getNetworkIdForClient(ctx context.Context, clientId server.Id) (networkId s
 	return
 }
 
-// A team network's client has no owner credential to stand for: its
-// admin_user_id is a synthetic owner of record (D-TEAM-2), so a credential
-// built from it would pass as the owner. Such a client is refused until a
-// member-aware load lands (TEAM-M6-02's audit).
+// Refused: a team's client whose owner row names nobody who opened it, a tagged
+// client among them, which is the team's. There is no person to load it for,
+// and the owner of record never stands in.
+var errTeamClientNamesNobody = errors.New("A team's client that names nobody who opened it has no credential.")
+
+// Refused for now: who opened the team's client is in the team and is not
+// admitted, suspended, waiting for an admission or a seat, or past their
+// reauth_deadline. An admission lets the client load again, so this is not
+// ErrByJwtInactive, which says that the client is gone.
+var errTeamClientOpenerNotAdmitted = errors.New("The person who opened this client has no access to the team now.")
+
+// The credential of a client whose owner presents none, a hosted proxy's: a
+// personal network's client is its owner's. A team's is whoever opened it, as
+// the membership they have now (teamClientOpenerWithQuery), never its
+// admin_user_id, a synthetic owner of record that nobody signs in as
+// (D-TEAM-2). So the client may do what that person's role may, and nothing
+// once they are out of the team.
 func LoadByJwtFromClientId(ctx context.Context, clientId server.Id) (byJwt *ByJwt, returnErr error) {
 	teamColumn := "false"
 	if server.SidecarMg6Linked() {
 		teamColumn = "EXISTS (SELECT 1 FROM network_team WHERE network_team.network_id = network.network_id)"
 	}
 	server.Db(ctx, func(conn server.PgConn) {
+		byJwt, returnErr = nil, nil
+		team := false
 		result, err := conn.Query(
 			ctx,
 			`
@@ -1820,7 +1835,6 @@ func LoadByJwtFromClientId(ctx context.Context, clientId server.Id) (byJwt *ByJw
 				var deviceId server.Id
 				var principal string
 				var pro bool
-				var team bool
 				server.Raise(result.Scan(
 					&networkId,
 					&userId,
@@ -1830,11 +1844,6 @@ func LoadByJwtFromClientId(ctx context.Context, clientId server.Id) (byJwt *ByJw
 					&pro,
 					&team,
 				))
-				if team {
-					returnErr = fmt.Errorf("A team network's client has no owner credential.")
-					return
-				}
-
 				guestMode := false
 
 				byJwt = NewByJwt(
@@ -1852,6 +1861,16 @@ func LoadByJwtFromClientId(ctx context.Context, clientId server.Id) (byJwt *ByJw
 
 		if byJwt == nil {
 			return
+		}
+		if team {
+			userId, memberId, err := teamClientOpenerWithQuery(ctx, conn, byJwt.NetworkId, clientId)
+			if err != nil {
+				byJwt, returnErr = nil, err
+				return
+			}
+			// the subject names the user too, and a token whose two differ is refused
+			byJwt.UserId, byJwt.Subject = userId, userId.String()
+			byJwt.MemberId = &memberId
 		}
 
 		result, err = conn.Query(
@@ -1872,6 +1891,60 @@ func LoadByJwtFromClientId(ctx context.Context, clientId server.Id) (byJwt *ByJw
 		})
 	})
 	return
+}
+
+// Who opened the team's client, by its owner row, and the membership they have
+// of the team now: a client of a membership that ended is not the next one's.
+// ErrByJwtInactive once they have none.
+func teamClientOpenerWithQuery(ctx context.Context, query server.PgCanQuery, networkId server.Id, clientId server.Id) (userId server.Id, memberId server.Id, err error) {
+	if !server.SidecarMg0Linked() {
+		// no owner rows
+		return userId, memberId, errTeamClientNamesNobody
+	}
+	var openerMemberId *server.Id
+	var admitted bool
+	err = errTeamClientNamesNobody
+	result, queryErr := query.Query(
+		ctx,
+		`
+			SELECT
+				network_client_owner.owner_user_id,
+				network_member.member_id,
+				COALESCE(
+					NOT network_member.pending AND
+					(network_member.reauth_deadline IS NULL OR $3 < network_member.reauth_deadline),
+					false
+				)
+			FROM network_client_owner
+			LEFT JOIN network_member ON
+				network_member.network_id = $2 AND
+				network_member.user_id = network_client_owner.owner_user_id AND
+				(network_client_owner.member_id IS NULL OR network_client_owner.member_id = network_member.member_id)
+			WHERE
+				network_client_owner.client_id = $1 AND
+				network_client_owner.owner_user_id IS NOT NULL AND
+				NOT network_client_owner.tagged
+		`,
+		clientId,
+		networkId,
+		server.NowUtc(),
+	)
+	server.WithPgResult(result, queryErr, func() {
+		if !result.Next() {
+			return
+		}
+		server.Raise(result.Scan(&userId, &openerMemberId, &admitted))
+		switch {
+		case openerMemberId == nil:
+			err = ErrByJwtInactive
+		case !admitted:
+			err = errTeamClientOpenerNotAdmitted
+		default:
+			memberId = *openerMemberId
+			err = nil
+		}
+	})
+	return userId, memberId, err
 }
 
 // Signs with the keyring's signing key (see byJwtKeyring).

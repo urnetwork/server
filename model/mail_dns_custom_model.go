@@ -143,6 +143,20 @@ func (self *mailDnsCustom) poll(ctx context.Context, tx server.PgTx, now time.Ti
 	`, self.networkId, self.root, now))
 }
 
+// A domain that was just shown to be the network's is checked at once and for a while, not first on the day's round: its mail
+// can't be set up before a check says who takes it now.
+func pollVerifiedMailDomainInTx(ctx context.Context, tx server.PgTx, networkId server.Id, domain string, now time.Time) {
+	if !server.SidecarMailDnsLinked() {
+		return
+	}
+	server.RaisePgResult(tx.Exec(ctx, `
+		UPDATE network_domain SET mail_poll_until = $3 WHERE network_id = $1 AND domain = $2
+	`, networkId, domain, now.Add(DefaultMailDnsSettings().PollDuration)))
+	server.RaisePgResult(tx.Exec(ctx, `
+		UPDATE network_dns_zone SET mail_records_due = $2 WHERE network_id = $1 AND (mail_records_due IS NULL OR $2 < mail_records_due)
+	`, networkId, now))
+}
+
 // Require both administrative and policy permission in the transaction making the change.
 func mailDnsAuthorizesChange(ctx context.Context, tx server.PgTx, clientSession *session.ClientSession) bool {
 	who := clientSession.ByJwt
@@ -476,11 +490,17 @@ func (self *MailDnsConnectHost) Connect(args *MailDnsConnectArgs, clientSession 
 			if slices.Contains(groups, "managed") && custom.management != "managed" {
 				panic(dnsWriteRefusal{err: ErrMailDnsRefused})
 			}
-			if slices.Contains(groups, "mx") && (custom.mx == nil || custom.mx.lastCheck.After(now) ||
-				now.Sub(custom.mx.lastCheck) > DefaultMailDnsSettings().StaleAfter ||
-				custom.mx.Want != "10 mx."+custom.apex ||
-				!slices.Contains([]string{"ok", "missing"}, custom.mx.State)) {
-				panic(dnsWriteRefusal{err: ErrMailDnsRefused})
+			if slices.Contains(groups, "mx") {
+				if custom.mx == nil || !custom.mx.lastCheck.After(now) && now.Sub(custom.mx.lastCheck) > DefaultMailDnsSettings().StaleAfter {
+					// nobody has looked yet, or not lately, who takes the domain's mail: that comes first
+					pending = true
+					custom.poll(ctx, tx, now)
+					return
+				}
+				if custom.mx.lastCheck.After(now) || custom.mx.Want != "10 mx."+custom.apex ||
+					!slices.Contains([]string{"ok", "missing"}, custom.mx.State) {
+					panic(dnsWriteRefusal{err: ErrMailDnsRefused})
+				}
 			}
 			if delegate && len(strict) != 0 && !snapshot.strictCopy(domain, strict, now) ||
 				provider == nil && slices.Contains(groups, "dmarc") && custom.management == "off" && !custom.dmarc.currentDmarc(now) {

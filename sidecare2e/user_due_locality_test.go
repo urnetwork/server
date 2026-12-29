@@ -68,10 +68,10 @@ func TestE2eUserDue24(t *testing.T) {
 		}
 		desk := laptop.openDesk(ctx, t, "due24-laptop")
 		desk.skipReview(ctx, t)
-		dana := newDueHostView(t, "laptop", desk.app)
+		dana := newDueDeskView(t, "laptop", desk)
 		dana.registerKey(t)
 		dana.manage(t, build1)
-		app := newDueHostView(t, "build1", build1.openDesk(ctx, t, "due24").app)
+		app := newDueDeskView(t, "build1", build1.openDesk(ctx, t, "due24"))
 		app.registerKey(t)
 		app.openSessions(ctx, t, build2)
 		app.forgetTasks(t)

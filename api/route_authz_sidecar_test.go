@@ -221,6 +221,7 @@ var sidecarAllowlist = []string{
 	// §5.15's (CORE-M1-06)
 	"POST /sidecar/bind",
 	"POST /sidecar/let-in",
+	"POST /sidecar/storage-holder",
 	"POST /sidecar/cloud-invite",
 	"POST /sidecar/enclave-invite",
 	"GET /sidecar/identity/([^/]+)",

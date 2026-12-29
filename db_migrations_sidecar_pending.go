@@ -66,6 +66,7 @@ func sidecarPendingMigrations() []any {
 		sidecarPlanEndNoticeMigrations(),
 		// the network names' group (db_migrations_network_names_pending.go)
 		networkNamesMigrations(),
+		missingCommandMigrations(),
 	)
 }
 
@@ -113,13 +114,14 @@ func sidecarMg0Migrations() []any {
 		`),
 
 		// §7.4: the key a code descends from, NULL for a code a key had no part in,
-		// and whether a limited sign-in made it (session/limited_sign_in.go), NULL
-		// for no. Bounded as above.
+		// and whether a limited sign-in (session/limited_sign_in.go) or a team's IdP's
+		// (session/team_sign_in.go) made it, NULL for no. Bounded as above.
 		newSqlMigration(`
 			SET LOCAL lock_timeout = '2s';
 			ALTER TABLE auth_code
 				ADD COLUMN api_key_id uuid NULL,
-				ADD COLUMN limited bool NULL
+				ADD COLUMN limited bool NULL,
+				ADD COLUMN team_sso bool NULL
 		`),
 		// removing a key deletes its codes (§2.8 api-11)
 		newRestartableOnlineSqlMigration(
@@ -162,6 +164,10 @@ func sidecarMg1CoreMigrations() []any {
 		// reaped, deleted only with its network. No foreign key to
 		// network_client, whose rows the reaper removes. status is active or
 		// revoked, a candidate a client verifies against the config (§5.6).
+		// storage_holder_n is set on a device that had the network's own
+		// storage since its first move, and the highest of a network is on the
+		// one that has it; storage_enclave_id beside it names the enclave whose
+		// start it is (model/network_client_remove_signed_storage.go).
 		newSqlMigration(`
 			CREATE TABLE sidecar_identity (
 				sidecar_id uuid NOT NULL,
@@ -171,6 +177,8 @@ func sidecarMg1CoreMigrations() []any {
 				status varchar(16) NOT NULL,
 				create_time timestamp NOT NULL,
 				revoke_time timestamp NULL,
+				storage_holder_n bigint NULL,
+				storage_enclave_id uuid NULL,
 
 				PRIMARY KEY (sidecar_id)
 			)
@@ -220,10 +228,24 @@ func sidecarMg1CoreMigrations() []any {
 				park_time timestamp NULL,
 				confirm_n bigint NOT NULL DEFAULT 0,
 				confirm_signer_sidecar_id uuid NULL,
+				consented boolean NOT NULL DEFAULT false,
+				limited boolean NULL,
+				limited_n bigint NOT NULL DEFAULT 0,
 
 				PRIMARY KEY (sidecar_id)
 			);
 			CREATE INDEX sidecar_let_in_network_id_user_id ON sidecar_let_in (network_id, user_id);
+			CREATE TABLE sidecar_enclave_let_in (
+				sidecar_id uuid NOT NULL,
+				network_id uuid NOT NULL,
+				member_id uuid NOT NULL,
+				signer_sidecar_id uuid NOT NULL,
+				let_in_time timestamp NOT NULL,
+				not_after timestamp NOT NULL,
+
+				PRIMARY KEY (sidecar_id)
+			);
+			CREATE INDEX sidecar_enclave_let_in_network_id ON sidecar_enclave_let_in (network_id);
 			CREATE TABLE sidecar_presence_key (
 				sidecar_id uuid NOT NULL,
 				key_id bytea NOT NULL,
@@ -2193,6 +2215,44 @@ func sidecarMg6ClientListMigrations() []any {
 	}
 }
 
+// MG6's §17 part, the last of its steps: what each network of a share signed of it (model/network_share_statement_model.go;
+// owner decision 1593). One row for each side of a share, and one for each of that network's devices the statement names,
+// so the contract gate asks a pair with one indexed read. Ids, times and the signed bytes alone: which networks share,
+// which of their devices do and until when. Both go with the share's row. Nothing reads them unless the binary links MG6
+// (server.SidecarMg6Linked).
+func sidecarMg6ShareStatementMigrations() []any {
+	return []any{
+		// network_id is the side's own network: the sharing one where given, else the invited one
+		newSqlMigration(`
+			CREATE TABLE network_bridge_share_statement (
+				share_id uuid NOT NULL REFERENCES network_bridge_share (share_id) ON DELETE CASCADE,
+				given bool NOT NULL,
+				network_id uuid NOT NULL,
+				signer_sidecar_id uuid NOT NULL,
+				log_version bigint NOT NULL,
+				issue_time timestamp NOT NULL,
+				statement bytea NOT NULL,
+
+				PRIMARY KEY (share_id, given)
+			)
+		`),
+		newSqlMigration(`
+			CREATE INDEX network_bridge_share_statement_network_id ON network_bridge_share_statement (network_id, share_id)
+		`),
+		newSqlMigration(`
+			CREATE TABLE network_bridge_share_device (
+				share_id uuid NOT NULL,
+				given bool NOT NULL,
+				sidecar_id uuid NOT NULL,
+				end_time timestamp NOT NULL,
+
+				PRIMARY KEY (share_id, given, sidecar_id),
+				FOREIGN KEY (share_id, given) REFERENCES network_bridge_share_statement (share_id, given) ON DELETE CASCADE
+			)
+		`),
+	}
+}
+
 // MG6's §20 part, in §19.7's order: transfer_balance.tier, transfer_balance's
 // team_credit index, built concurrently, stripe_meter_report and
 // team_subscription (QUOTA's tasks).
@@ -2963,12 +3023,14 @@ func sidecarWalletDoubleKeyMigrations() []any {
 
 // The SCIM user id the team's IdP was answered for the person an invitation is to (§7.6): the join it admits takes it as
 // its member_id, so that what the IdP says of that id later is said of the member. The queue keeps a provisioning 7 days
-// and an invitation lives up to 30. Null for a person no IdP provisioned, and for every row written before the column.
+// and an invitation lives up to 30. A membership that was there first has a member_id of its own and keeps the IdP's id
+// beside it. Null for a person no IdP provisioned, and for every row written before the column.
 func sidecarInviteScimUserMigrations() []any {
 	return []any{
 		newSqlMigration(`
 			SET LOCAL lock_timeout = '2s';
-			ALTER TABLE network_invite ADD COLUMN scim_user_id uuid NULL
+			ALTER TABLE network_invite ADD COLUMN scim_user_id uuid NULL;
+			ALTER TABLE network_member ADD COLUMN scim_user_id uuid NULL
 		`),
 		newCodeMigration(sidecarInviteScimUserMigrationId, func(ctx context.Context) {}),
 	}
@@ -3092,5 +3154,26 @@ func servicesInquiryMigrations() []any {
 		`),
 		// the group's marker (ServicesInquiryLinked); it changes nothing
 		newCodeMigration(servicesInquiryMigrationId, func(ctx context.Context) {}),
+	}
+}
+
+// The commands that scripts asked `ur bash` for and that it doesn't have (model/missing_command_model.go; sidecar
+// DESIGN-COMPUTE §61.4), by day: how often each was missing, and in how many reports. command_name is one from the
+// public list of known commands, or "other" for every name that isn't on it. No row says who reported, or when in the
+// day.
+func missingCommandMigrations() []any {
+	return []any{
+		newSqlMigration(`
+			CREATE TABLE missing_command_tally (
+				tally_day date NOT NULL,
+				command_name text NOT NULL,
+				missing_count bigint NOT NULL,
+				report_count bigint NOT NULL,
+
+				PRIMARY KEY (tally_day, command_name)
+			)
+		`),
+		// the group's marker (MissingCommandLinked); it changes nothing
+		newCodeMigration(missingCommandMigrationId, func(ctx context.Context) {}),
 	}
 }

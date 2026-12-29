@@ -258,7 +258,7 @@ func TestE2eUserHuman3ConsoleEscape(t *testing.T) {
 // fills the call only after her touch, which a refused one shows. Over SSH the console opens no field, offers neither
 // Submit nor Cancel and names the laptop, where Cancel then ends that call alone. No console paints a value, and each
 // run counts what it asked.
-func TestE2eUserHuman7Console(t *testing.T) {
+func TestE2eUserHuman7(t *testing.T) {
 	stock := readUserHumanStock(t, "HUMAN-7")
 	t.Cleanup(func() { stock.report(t) })
 	closing := newCaseClose(t, "HUMAN-7", nil)
@@ -443,13 +443,9 @@ func (self *userHumanDesk) schedule(ctx context.Context, t testing.TB, name, tas
 	}
 	userBot4Flush(ctx, t, self.dana.reader)
 	approvals := self.dana.phone.app.GetApprovals()
-	awaitUserRecordApprovalItem(ctx, t, approvals, *pending.ApprovalId)
-	approvalId, err := sdk.ParseId(pending.ApprovalId.String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	card := awaitUserRecordApprovalItem(ctx, t, approvals, *pending.ApprovalId)
 	s12SdkResult(ctx, t, "approve the schedule on Dana's phone", func(callback sdk.SidecarResultCallback) {
-		approvals.Decide(approvalId, sdk.SidecarDecisionApprove, callback)
+		userDecideShown(approvals, card, sdk.SidecarDecisionApprove, callback)
 	})
 	userRecoveryWait(ctx, t, "the approved schedule on the laptop", func() (bool, error) {
 		filed := readUserBotAgentsJson[sidecar.ProgramPageScheduleFiled](t, func() (string, error) { return app.Programs().Schedule(review.ReviewId) })
@@ -460,7 +456,7 @@ func (self *userHumanDesk) schedule(ctx context.Context, t testing.TB, name, tas
 // HUMAN-9 with the schedule on Dana's laptop, whose daemon hosts it. Nobody is at the laptop when the run meets its
 // stand-in: the call waits under K-100 with the run at rest and nothing sent. The console she opens later shows it
 // under Needs you, whatever that window's own agent is, and her answer fills the scheduled run's one push.
-func TestE2eUserHuman9Schedule(t *testing.T) {
+func TestE2eUserHuman9(t *testing.T) {
 	stock := readUserHumanStock(t, "HUMAN-9")
 	t.Cleanup(func() { stock.report(t) })
 	closing := newCaseClose(t, "HUMAN-9", nil)

@@ -7,7 +7,9 @@ package model
 // signed removal of a device and a member act.
 
 import (
+	"bytes"
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -76,6 +78,14 @@ func (self *testLetInTeam) mustPost(device *testRemoveSignedDevice, letIn *Sidec
 func (self *testLetInTeam) admission(signer *testRemoveSignedDevice, device *testRemoveSignedDevice, member *NetworkMember, capabilities uint32) []byte {
 	self.t.Helper()
 	return testRemoveSignedSign(self.t, signer.sidecarId, signer.identityKey, bridge.SignedType_SIGNED_SIDECAR_ADMIT, self.admit(device, member, capabilities))
+}
+
+// admission as signer signed it at position at of the log.
+func (self *testLetInTeam) admissionAt(signer *testRemoveSignedDevice, device *testRemoveSignedDevice, member *NetworkMember, capabilities uint32, at uint64) []byte {
+	self.t.Helper()
+	admit := self.admit(device, member, capabilities)
+	admit.Header.At = &bridge.AuthPin{Version: at, Chain: make([]byte, 32)}
+	return testRemoveSignedSign(self.t, signer.sidecarId, signer.identityKey, bridge.SignedType_SIGNED_SIDECAR_ADMIT, admit)
 }
 
 func (self *testLetInTeam) admit(device *testRemoveSignedDevice, member *NetworkMember, capabilities uint32) *protocol.SidecarAdmit {
@@ -586,7 +596,7 @@ func TestTheLogsDevicesCountWhenItMovesHome(t *testing.T) {
 		owner, ownerSignIn := self.person(NetworkMemberRoleOwner)
 		member, memberSignIn := self.person(NetworkMemberRoleMember)
 		stood, browser, thief, theirs := self.device(ownerSignIn), self.device(ownerSignIn), self.device(ownerSignIn), self.device(memberSignIn)
-		parked, earlier := self.device(ownerSignIn), self.device(ownerSignIn)
+		parked, earlier, paired := self.device(ownerSignIn), self.device(ownerSignIn), self.device(ownerSignIn)
 		if _, err := AdvanceNetworkAclHead(self.ctx, self.networkId, 3, make([]byte, 32), false); err != nil {
 			t.Fatal(err)
 		}
@@ -605,9 +615,10 @@ func TestTheLogsDevicesCountWhenItMovesHome(t *testing.T) {
 			})
 		}
 		// a device that api has no row of is none
-		seed(5, &sidecarLetInSeed{sidecarId: stood.sidecarId, keys: []*bridge.KeyRow{row}}, &sidecarLetInSeed{sidecarId: browser.sidecarId, browser: true},
+		seed(5, &sidecarLetInSeed{sidecarId: stood.sidecarId, consented: true, keys: []*bridge.KeyRow{row}}, &sidecarLetInSeed{sidecarId: browser.sidecarId, browser: true},
 			&sidecarLetInSeed{sidecarId: server.NewId()}, &sidecarLetInSeed{sidecarId: earlier.sidecarId})
 		self.wantLetIn("stood in the log", true, stood, browser, earlier)
+		self.wantServe("the log named one as its person's own", map[*testRemoveSignedDevice]*NetworkMember{stood: owner})
 		if refusal := self.post(thief, &SidecarLetInArgs{Stands: true, Began: true}, self.now.Add(30*24*time.Hour)); refusal != SidecarLetInWait {
 			t.Errorf("the thief says that they began the team: %q", refusal)
 		}
@@ -617,7 +628,8 @@ func TestTheLogsDevicesCountWhenItMovesHome(t *testing.T) {
 		self.wantEnds("one that stood", stood, chip, member, theirs, "", "")
 
 		// it was api's again and the key was gone there when it came home
-		seed(9, &sidecarLetInSeed{sidecarId: stood.sidecarId}, &sidecarLetInSeed{sidecarId: parked.sidecarId, parked: true}, &sidecarLetInSeed{sidecarId: browser.sidecarId, parked: true})
+		seed(9, &sidecarLetInSeed{sidecarId: stood.sidecarId, consented: true}, &sidecarLetInSeed{sidecarId: parked.sidecarId, parked: true}, &sidecarLetInSeed{sidecarId: browser.sidecarId, parked: true},
+			&sidecarLetInSeed{sidecarId: paired.sidecarId, parked: true, limited: true})
 		if device, _ := self.letIn(stood); device == nil || len(device.Keys) != 0 {
 			t.Errorf("after the second move: %+v", device)
 		}
@@ -629,7 +641,9 @@ func TestTheLogsDevicesCountWhenItMovesHome(t *testing.T) {
 		self.mustPost(stood, &SidecarLetInArgs{Signed: self.confirm(stood, parked, 8)})
 		self.wantLetIn("confirmed before the move", false, parked)
 		self.mustPost(stood, &SidecarLetInArgs{Signed: self.confirm(stood, parked, 9)})
-		self.wantLetIn("confirmed at home", true, parked)
+		self.mustPost(stood, &SidecarLetInArgs{Signed: self.confirm(stood, paired, 9)})
+		self.wantLetIn("confirmed at home", true, parked, paired)
+		self.wantServe("confirmed at home, one of them paired in the log", map[*testRemoveSignedDevice]*NetworkMember{stood: owner, parked: owner})
 		// what was parked before the move and lifted in the log since isn't parked by the old removal
 		self.mustPost(stood, &SidecarLetInArgs{Signed: self.compromise(stood, thief, 7), Cascade: testCascade([]*testRemoveSignedDevice{parked})})
 		self.wantLetIn("an old removal", true, parked)
@@ -642,5 +656,171 @@ func TestTheLogsDevicesCountWhenItMovesHome(t *testing.T) {
 				t.Errorf("after the network's end: %d devices, %d keys", rows, keys)
 			}
 		})
+	})
+}
+
+// Which of devices the listen facts name as serving their person's program pages, each by its own person and key.
+func (self *testLetInTeam) wantServe(name string, devices map[*testRemoveSignedDevice]*NetworkMember) {
+	self.t.Helper()
+	facts, err := GetTlsListenFacts(self.ctx, self.networkId, self.now)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	found := map[server.Id]bool{}
+	for _, served := range facts.ProgramShareDevices {
+		found[server.Id(served.SidecarId)] = true
+		known := false
+		for device, member := range devices {
+			known = known || device.sidecarId == server.Id(served.SidecarId) && member.MemberId == server.Id(served.MemberId) &&
+				bytes.Equal(device.identityKey.PublicKey(), served.IdentityPublicKey)
+		}
+		if !known {
+			self.t.Errorf("%s: %s of %s serves", name, served.SidecarId, served.MemberId)
+		}
+	}
+	for device, member := range devices {
+		if !found[device.sidecarId] {
+			self.t.Errorf("%s: %s of %s doesn't serve", name, device.sidecarId, member.MemberId)
+		}
+	}
+}
+
+// A person's program pages are served by the devices that the person's own let in, an invited person's first among them, and
+// by nobody's that an Owner put under their name, came by itself or only reads. Removing one as compromised ends what it let
+// in, until one of the person's own confirms it (DESIGN-COMPUTE §29.11, QD-1984).
+func TestWhichDevicesServeTheirPersonsPages(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestLetInTeam(t)
+		owner, ownerSignIn := self.person(NetworkMemberRoleOwner)
+		member, memberSignIn := self.person(NetworkMemberRoleMember)
+		laptop, phone, tablet, reader, thief := self.device(ownerSignIn), self.device(ownerSignIn), self.device(ownerSignIn), self.device(ownerSignIn), self.device(ownerSignIn)
+		members, membersNew, planted := self.device(memberSignIn), self.device(memberSignIn), self.device(memberSignIn)
+		lapseTestTeam(self.ctx, self.networkId)
+		// the log went home after the plan, so the team takes new devices still
+		server.Tx(self.ctx, func(tx server.PgTx) {
+			Testing_SetNetworkLogMovedInTx(self.ctx, tx, self.networkId, self.now)
+		})
+		serve := map[*testRemoveSignedDevice]*NetworkMember{}
+		self.wantServe("nobody was let in", serve)
+		self.mustPost(laptop, &SidecarLetInArgs{Stands: true, Began: true})
+		self.mustPost(laptop, &SidecarLetInArgs{Signed: self.admission(laptop, phone, owner, 0)})
+		self.mustPost(phone, &SidecarLetInArgs{Signed: self.admission(phone, tablet, owner, 0)})
+		self.mustPost(laptop, &SidecarLetInArgs{Signed: self.admission(laptop, reader, owner, uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_READ_ONLY))})
+		serve[laptop], serve[phone], serve[tablet] = owner, owner, owner
+		self.wantServe("the Owner's own", serve)
+
+		invited := uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED)
+		self.mustPost(laptop, &SidecarLetInArgs{Signed: self.admission(laptop, members, member, invited)})
+		self.mustPost(members, &SidecarLetInArgs{Signed: self.admission(members, membersNew, member, 0)})
+		self.mustPost(laptop, &SidecarLetInArgs{Signed: self.admission(laptop, planted, member, invited)})
+		self.wantLetIn("all of them", true, laptop, phone, tablet, reader, members, membersNew, planted)
+		serve[members], serve[membersNew] = member, member
+		self.wantServe("an invited person's first, and what it let in", serve)
+		if refusal := self.post(thief, &SidecarLetInArgs{Stands: true}, self.now.Add(30*24*time.Hour)); refusal != "" && refusal != SidecarLetInWait {
+			t.Errorf("one that waits: %q", refusal)
+		}
+		self.wantServe("one that waited", serve)
+
+		// late is one whose admission nobody handed in before the removal parked it
+		late, lateReader := self.device(ownerSignIn), self.device(ownerSignIn)
+		self.mustPost(laptop, &SidecarLetInArgs{Signed: self.compromise(laptop, phone, 5), Cascade: testCascade([]*testRemoveSignedDevice{tablet, reader, late, lateReader})})
+		delete(serve, phone)
+		delete(serve, tablet)
+		self.wantServe("after a compromise", serve)
+		for _, device := range []*testRemoveSignedDevice{tablet, reader, late, lateReader} {
+			self.mustPost(laptop, &SidecarLetInArgs{Signed: self.confirm(laptop, device, 6)})
+		}
+		self.wantLetIn("confirmed", true, tablet, reader, late, lateReader)
+		serve[tablet] = owner
+		self.wantServe("confirmed by the person's own, but for one that only reads or may", serve)
+		self.mustPost(laptop, &SidecarLetInArgs{Signed: self.admission(laptop, late, owner, 0)})
+		self.mustPost(laptop, &SidecarLetInArgs{Signed: self.admission(laptop, lateReader, owner, uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_PAIRED))})
+		serve[late] = owner
+		self.wantServe("the admission of each handed in after", serve)
+		self.mustPost(laptop, &SidecarLetInArgs{Signed: self.admission(laptop, reader, owner, 0)})
+		self.wantServe("limited, and an admission that doesn't say when it was signed", serve)
+		self.mustPost(laptop, &SidecarLetInArgs{Signed: self.admissionAt(laptop, reader, owner, 0, 7)})
+		self.wantServe("limited by one that doesn't say when it was signed", serve)
+
+		// paired, let in whole under the same id, left by the store and paired again: the one signed last counts, whichever
+		// comes here last
+		paired := uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_PAIRED)
+		joined := self.device(ownerSignIn)
+		for _, said := range []struct {
+			name         string
+			capabilities uint32
+			at           uint64
+			serves       bool
+		}{
+			{name: "paired", capabilities: paired, at: 7},
+			{name: "let in whole later", at: 8, serves: true},
+			{name: "the old pairing once more", capabilities: paired, at: 7, serves: true},
+			{name: "paired after the store left it", capabilities: paired, at: 10},
+			{name: "the old admission once more", at: 8},
+			{name: "both at one position", at: 10},
+			{name: "let in whole again", at: 12, serves: true},
+		} {
+			self.mustPost(laptop, &SidecarLetInArgs{Signed: self.admissionAt(laptop, joined, owner, said.capabilities, said.at)})
+			delete(serve, joined)
+			if said.serves {
+				serve[joined] = owner
+			}
+			self.wantServe(said.name, serve)
+		}
+
+		laptop.remove(t, laptop.sidecarRevoke(t, self.networkId, membersNew.sidecarId, bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_REMOVED))
+		delete(serve, membersNew)
+		self.wantServe("after a removal", serve)
+	})
+}
+
+// An agents' enclave serves its person's pages from the word of a device of theirs until its end, stands for nothing else,
+// and goes with the device that let it in once that is removed as compromised.
+func TestAPersonsEnclaveServesTheirPages(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestLetInTeam(t)
+		owner, ownerSignIn := self.person(NetworkMemberRoleOwner)
+		member, memberSignIn := self.person(NetworkMemberRoleMember)
+		laptop, phone, members := self.device(ownerSignIn), self.device(ownerSignIn), self.device(memberSignIn)
+		// whose sign-in the enclave's client came from says nothing
+		enclave, second := self.device(ownerSignIn), self.device(ownerSignIn)
+		lapseTestTeam(self.ctx, self.networkId)
+		self.mustPost(laptop, &SidecarLetInArgs{Stands: true, Began: true})
+		self.mustPost(laptop, &SidecarLetInArgs{Signed: self.admission(laptop, phone, owner, 0)})
+		self.mustPost(laptop, &SidecarLetInArgs{Signed: self.admission(laptop, members, member, 0)})
+		admission := func(signer *testRemoveSignedDevice, device *testRemoveSignedDevice, member *NetworkMember, until time.Time) *SidecarLetInArgs {
+			admit := self.admit(device, member, uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_ENCLAVE))
+			admit.NotAfter = until.UnixMilli()
+			for _, tagId := range []sidecar.Id{sidecar.EnclaveTagAtom(), sidecar.EnclaveIdTagAtom(sidecar.NewId())} {
+				admit.TagIds = append(admit.TagIds, tagId.Bytes())
+			}
+			slices.SortFunc(admit.TagIds, bytes.Compare)
+			return &SidecarLetInArgs{Signed: testRemoveSignedSign(t, signer.sidecarId, signer.identityKey, bridge.SignedType_SIGNED_SIDECAR_ADMIT, admit)}
+		}
+		end := self.now.Add(24 * time.Hour)
+		if refusal := self.post(members, admission(members, enclave, member, end), self.now); refusal != SidecarLetInForbidden {
+			t.Errorf("by a device that its person's own didn't let in: %q", refusal)
+		}
+		if refusal := self.post(laptop, admission(laptop, enclave, member, end), self.now); refusal == "" {
+			t.Error("another person's enclave was taken")
+		}
+		unknown := *enclave
+		unknown.sidecarId = server.NewId()
+		if refusal := self.post(laptop, admission(laptop, &unknown, owner, end), self.now); refusal != SidecarLetInNoSubject {
+			t.Errorf("one that api doesn't know: %q", refusal)
+		}
+		self.mustPost(laptop, admission(laptop, enclave, owner, end))
+		self.mustPost(phone, admission(phone, second, owner, end))
+		serve := map[*testRemoveSignedDevice]*NetworkMember{laptop: owner, phone: owner, enclave: owner, second: owner}
+		self.wantServe("both enclaves", serve)
+		self.wantLetIn("an enclave for anything else", false, enclave, second)
+
+		self.mustPost(laptop, &SidecarLetInArgs{Signed: self.compromise(laptop, phone, 5), Cascade: testCascade(nil)})
+		delete(serve, phone)
+		delete(serve, second)
+		self.wantServe("after a compromise", serve)
+		self.now = end
+		delete(serve, enclave)
+		self.wantServe("at its end", serve)
 	})
 }

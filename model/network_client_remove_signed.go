@@ -19,7 +19,8 @@ package model
 //	           bind it and remove the owner's devices. So on a network that ever had Embed no app removes one here,
 //	           and the person does it with their own sign-in (/network/remove-clients). One that came by an auth key
 //	           removes itself alone (caller_auth_key): whoever has the key has such a client before anybody let its
-//	           device in, which on Community api can't see
+//	           device in, which on Community api can't see. Where it names the device that goes on with the storage, it
+//	           hears besides which other device has it by now (storage_taken), and nothing is removed either way
 //	network    one whose log is in a local store (NetworkLogLocal), a downgrade's grace included, since api's frozen
 //	           copy takes no revocation either; a network whose log is api's applies its revocations from that log
 //	           (config_log_effects.go) and refuses one here
@@ -41,6 +42,9 @@ package model
 //	kept       the admin event alone, its request id derived from the statement's id (sidecar.StatementId), never
 //	           the statement: a retry of the same bytes, which the device sends until api answers, finds the event
 //	           and applies nothing twice
+//	storage    one that removes the device with the network's own storage may name the device that goes on with it, in the
+//	           same transaction and before anything is removed: only an Owner's does, while our servers don't have the storage
+//	           themselves, and only where no other device has it by now (network_client_remove_signed_storage.go)
 //	restored   an event from after the backup that the database was restored from (sidecar.yml's restored_since) may
 //	           come from a newer dump than the one that holds the sessions' ends. So a removal with such an event is
 //	           judged as a new one and ends its sign-ins again, with no second event. The rows show which devices it
@@ -99,6 +103,11 @@ const (
 	RemoveClientSignedCodeNotLetIn = "not_let_in"
 	// The subject is not of the caller's member, and no presence key of the caller's device confirmed the removal.
 	RemoveClientSignedCodePresence = "presence"
+	// Another device than the subject has the network's own storage by now (successor_id).
+	RemoveClientSignedCodeStorageTaken = "storage_taken"
+	// The device that is to go on with the storage is no other active device of the network, or the statement removes no
+	// device.
+	RemoveClientSignedCodeStorageTo = "storage_to"
 )
 
 // The admin event of a signed removal, its actor the signer's sidecar and its target the subject sidecar or member.
@@ -583,6 +592,16 @@ func removeNetworkClientSigned(
 	if !local {
 		return removeClientSignedRefusal(RemoveClientSignedCodeNotLocal, "A signed removal is taken only for a network whose log is in a local store."), nil
 	}
+	if removeClient.StorageTo != nil {
+		atHome, err := networkStorageAtHome(ctx, networkId)
+		if err != nil {
+			glog.Infof("[nc]network %s: a signed removal could not read whether the storage is with our servers: %s\n", networkId, err)
+			return nil, fmt.Errorf("%d The network's log is unavailable.", http.StatusServiceUnavailable)
+		}
+		if !atHome {
+			return removeClientSignedRefusal(RemoveClientSignedCodeNotLocal, "The network's storage is with our servers."), nil
+		}
+	}
 	var caller *removeClientSignedCaller
 	server.Db(ctx, func(conn server.PgConn) {
 		caller = readRemoveClientSignedCaller(ctx, conn, networkId, *callerClientId, false)
@@ -595,6 +614,11 @@ func removeNetworkClientSigned(
 		return removeClientSignedRefusal(code, message), nil
 	}
 	if caller.authKey && (statement.sidecarId == nil || *statement.sidecarId != caller.sidecarId) {
+		if statement.sidecarId != nil && removeClient.StorageTo != nil {
+			if other := readStorageHolderForAuthKey(ctx, networkId, caller, *statement.sidecarId, *removeClient.StorageTo); other != nil {
+				return storageTakenRefusal(other), nil
+			}
+		}
 		return removeClientSignedRefusal(RemoveClientSignedCodeCallerAuthKey, "A device that came by an auth key removes no other: remove it in an app or at ur.io."), nil
 	}
 
@@ -627,7 +651,8 @@ func removeNetworkClientSigned(
 			"remove-client-signed:"+networkId.String()+":"+requestId.String(),
 		))
 		eventTime := readRemoveClientSignedEventTimeInTx(ctx, tx, networkId, requestId)
-		if eventTime != nil && !networkLogRemovalSinceBackup(eventTime.UnixMilli(), restoredSince) {
+		removedBefore := eventTime != nil && !networkLogRemovalSinceBackup(eventTime.UnixMilli(), restoredSince)
+		if removedBefore && removeClient.StorageTo == nil {
 			return
 		}
 		ownerId, found := lockRemoveClientSignedNetworkInTx(ctx, tx, networkId)
@@ -643,7 +668,15 @@ func removeNetworkClientSigned(
 		} else {
 			subjectSidecarIds = readRemoveClientSignedMemberSidecarsInTx(ctx, tx, networkId, *statement.memberId, nil)
 		}
-		known, active := lockRemoveClientSignedIdentitiesInTx(ctx, tx, networkId, append(subjectSidecarIds, caller.sidecarId))
+		lockedSidecarIds := append(slices.Clone(subjectSidecarIds), caller.sidecarId)
+		var present *storageHolder
+		if removeClient.StorageTo != nil {
+			lockedSidecarIds = append(lockedSidecarIds, *removeClient.StorageTo)
+			if present = lockStorageHolderInTx(ctx, tx, networkId); present != nil {
+				lockedSidecarIds = append(lockedSidecarIds, present.sidecarId)
+			}
+		}
+		known, active := lockRemoveClientSignedIdentitiesInTx(ctx, tx, networkId, lockedSidecarIds)
 		current := readRemoveClientSignedCaller(ctx, tx, networkId, *callerClientId, true)
 		if !slices.Contains(active, caller.sidecarId) || current == nil || current.sidecarId != caller.sidecarId || current.ownerUserId != caller.ownerUserId ||
 			current.memberId != caller.memberId || current.identityAlg != caller.identityAlg || current.authKey != caller.authKey ||
@@ -689,6 +722,22 @@ func removeNetworkClientSigned(
 			}
 			if device.CheckPresence(statement.signed, statement.purpose, server.NowUtc()) != nil {
 				result = removeClientSignedRefusal(RemoveClientSignedCodePresence, "Your device didn't ask you to confirm this. Please try again.")
+				return
+			}
+		}
+		if removeClient.StorageTo != nil {
+			if role != NetworkMemberRoleOwner {
+				result = removeClientSignedRefusal(RemoveClientSignedCodeForbidden, "Only an Owner says which device goes on with the storage.")
+				return
+			}
+			if statement.sidecarId == nil {
+				result = removeClientSignedRefusal(RemoveClientSignedCodeStorageTo, "The storage goes on from one device alone.")
+				return
+			}
+			if result = takeStorageHolderInTx(ctx, tx, networkId, present, active, *statement.sidecarId, *removeClient.StorageTo); result.Error != nil {
+				return
+			}
+			if removedBefore {
 				return
 			}
 		}

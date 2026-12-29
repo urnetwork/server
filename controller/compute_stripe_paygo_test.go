@@ -51,7 +51,8 @@ func newTestComputePaygoStand(tb testing.TB, team bool) *testComputePaygoStand {
 		tb.Fatal(err)
 	}
 	clock := sidecartest.NewFakeClock(serviceClock.Now().Add(-time.Hour))
-	stores, err := computetest.NewFakeStores(&computetest.FakeStoresArgs{Seed: "paygo", Clock: clock})
+	// Stripe's ids are never the same twice, and one database holds several stands
+	stores, err := computetest.NewFakeStores(&computetest.FakeStoresArgs{Seed: "paygo-" + server.NewId().String(), Clock: clock})
 	if err != nil {
 		tb.Fatal(err)
 	}

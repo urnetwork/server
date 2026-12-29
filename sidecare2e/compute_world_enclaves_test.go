@@ -247,7 +247,7 @@ func attachComputeEnclaveWorld(t testing.TB, world *computeLedgerWorld, apiOrigi
 	self.cathedral = computeservice.DefaultCathedralEnclaveProviderSettings()
 	self.cathedral.ApiBaseUrl = "https://" + enclaveWorldApiHost
 	self.cathedral.DedicatedHotel, self.cathedral.ChipId = enclaveWorldHotel, enclaveWorldChip
-	self.cathedral.RoomImages[enclaveWorldImage] = "registry.example/ur-enclave@sha256:" + strings.Repeat("4a", 32)
+	self.cathedral.RoomImages[enclaveWorldImage] = fmt.Sprintf("registry.example/ur-enclave@sha256:%x", sha256.Sum256([]byte(enclaveWorldImage)))
 	self.image = sidecar.EnclaveRoomImage{Version: enclaveWorldImage, ProfileExpiresMs: time.Now().Add(30 * 24 * time.Hour).UnixMilli()}
 	rand.Read(self.image.PayloadRootSha256[:])
 	self.rooms = &enclaveRooms{world: self, rooms: map[string]*enclaveRoom{}}
@@ -1530,6 +1530,13 @@ func (self *enclaveSponsor) Quote(ctx context.Context, review sidecar.EnclaveLau
 	}, ctx.Err()
 }
 
+// The newest incarnation the broker holds, 0 for none, as the device's own source of the broker answers it: a start the
+// broker refused is made again under its number.
+func (self *enclaveSponsor) LatestIncarnation(ctx context.Context, enclaveId sidecar.Id) (uint64, error) {
+	view, err := self.view(ctx, enclaveId)
+	return view.GetIncarnation(), err
+}
+
 func (self *enclaveSponsor) RoomImage(ctx context.Context, review sidecar.EnclaveLaunchReview) (sidecar.EnclaveRoomImage, error) {
 	return self.world.image, ctx.Err()
 }
@@ -1561,12 +1568,13 @@ func (self *enclaveSponsor) Decide(ctx context.Context, canonical []byte) (*brid
 	if err != nil {
 		return nil, err
 	}
-	if !slices.ContainsFunc(items, func(item *sidecar.SidecarRequestItem) bool {
+	index := slices.IndexFunc(items, func(item *sidecar.SidecarRequestItem) bool {
 		return item.ApprovalId == pending.ApprovalId && item.Render != nil && slices.Contains(item.Decisions, sidecar.SidecarDecisionApprove)
-	}) {
+	})
+	if index < 0 {
 		return nil, errors.New("the other device cannot approve the request")
 	}
-	if err := approvals.Decide(ctx, pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove}, sidecar.SidecarActConfirmed, nil); err != nil {
+	if err := approvals.Decide(ctx, pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: items[index].RequestSha256}, sidecar.SidecarActConfirmed, nil); err != nil {
 		return nil, fmt.Errorf("approve on the other device: %w", err)
 	}
 	if err := flushCaseRecord(ctx, self.approves); err != nil {

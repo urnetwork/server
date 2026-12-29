@@ -537,12 +537,13 @@ func (self *userScope1) removeFresh(ctx context.Context) {
 	var planned struct {
 		Ok   bool `json:"ok"`
 		Plan struct {
+			PlanId    string   `json:"plan_id"`
 			DeviceIds []string `json:"device_ids"`
 			Notice    string   `json:"notice"`
 		} `json:"plan"`
 	}
 	answer, err := benPhone.app.Team().PlanRemoveMember(request)
-	if err != nil || json.Unmarshal([]byte(answer), &planned) != nil || !planned.Ok || len(planned.Plan.DeviceIds) != 2 {
+	if err != nil || json.Unmarshal([]byte(answer), &planned) != nil || !planned.Ok || planned.Plan.PlanId == "" || len(planned.Plan.DeviceIds) != 2 {
 		t.Fatalf("Ben's app planned Cleo's removal as %s: %v", answer, err)
 	}
 	for _, want := range []string{"Google and Microsoft are not told", "Google after six months", "Microsoft after 90 days"} {
@@ -564,7 +565,7 @@ func (self *userScope1) removeFresh(ctx context.Context) {
 			ProposalId string `json:"proposal_id"`
 		} `json:"revocation"`
 	}
-	answer, err = benPhone.app.Team().RemoveMember(request)
+	answer, err = benPhone.app.Team().RemoveMember(userTeamPlannedRemoval(cleo.MemberId, planned.Plan.PlanId))
 	if err != nil || json.Unmarshal([]byte(answer), &removed) != nil || !removed.Ok || !removed.Denied || removed.Revocation == nil || removed.Revocation.ProposalId != "" {
 		t.Fatalf("Ben's app removed Cleo as %s: %v", answer, err)
 	}

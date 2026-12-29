@@ -207,7 +207,7 @@ func TestE2eUserTmpl17(t *testing.T) {
 			t.Fatalf("reading an update changed %+v to %+v", counts, after)
 		}
 
-		// until she approves, Monday's run waits at its start
+		// until she approves, Monday's run ends with nothing done and the schedule waits for her
 		// evs has her Update, and her laptop never heard so: one card waits
 		asked := qualification.disturb(t, world.World, tmplLostPush(world.laptop.core, 1))
 		filed, card := world.ask(ctx, t, request, preview)
@@ -311,7 +311,7 @@ func TestE2eUserTmpl18(t *testing.T) {
 		// her no is one too where her phone sends it twice
 		denied := qualification.disturb(t, world.World, tmplLostPush(world.phone.core, 1))
 		s12SdkResult(ctx, t, "turn the request down", func(callback sdk.SidecarResultCallback) {
-			world.phone.app.GetApprovals().Decide(shown.ApprovalId, sdk.SidecarDecisionDeny, callback)
+			userDecideShown(world.phone.app.GetApprovals(), shown, sdk.SidecarDecisionDeny, callback)
 		})
 		if err := world.answers.Flush(ctx); err != nil {
 			t.Fatal(err)

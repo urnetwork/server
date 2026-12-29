@@ -1,8 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks
 
 // SCRUB-10 to SCRUB-14 (DESIGN-COMPUTE §37.6 to §37.12): Dana redacts a value no rule finds, and what her devices, her
-// Team and a new release then do with it. What a case asks of a place that has no redaction yet is named where its test
-// skips, and the test beside it holds the rest. SCRUB-12 across her devices is in user_scrub_share_test.go.
+// Team and a new release then do with it. SCRUB-10 with ur.io beside her phone is in user_site_redact_test.go, and
+// SCRUB-12 across her devices in user_scrub_share_test.go.
 package sidecare2e
 
 import (
@@ -35,13 +35,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// SCRUB-10 has the phone and ur.io follow one redaction.
-func TestE2eUserScrub10(t *testing.T) {
-	t.Skip("SCRUB-10 requires a redaction on ur.io: the sdk's SidecarRedactions is not in the js build and the site has no run view that redacts " +
-		"(DESIGN-COMPUTE 37.11 and 37.12); TestE2eUserScrub10Phone holds the phone's half")
-}
-
-// The phone's half of the case: Dana selects a key no rule finds, the sheet counts its places before she says yes, the
+// SCRUB-10 on the phone alone. TestE2eUserScrub10 has ur.io beside it (user_site_redact_test.go). Dana selects a key no rule finds, the sheet counts its places before she says yes, the
 // app draws what it holds again with the marker, and a later result reaches the model and the app as the marker. Once
 // her laptop has confirmed, neither device's copy of her record holds the key.
 func TestE2eUserScrub10Phone(t *testing.T) {

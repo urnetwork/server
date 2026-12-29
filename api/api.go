@@ -296,6 +296,10 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// sales channel
 		router.NewRoute("POST", "/friends/apply", handlers.FriendsApply),
 
+		// the names of the commands that `ur bash` didn't have, from devices whose person turned it on (sidecar
+		// DESIGN-COMPUTE §61.4)
+		router.NewRoute("POST", "/bash/missing-commands", handlers.BashMissingCommands),
+
 		router.NewRoute("POST", "/preferences/set-preferences", handlers.AccountPreferencesSet),
 		router.NewRoute("POST", "/team-launch/notice", handlers.TeamLaunchNotice),
 		router.NewRoute("GET", "/preferences", handlers.AccountPreferencesGet),
@@ -615,6 +619,7 @@ func routesWithReservedAttemptUpload(reserved handlers.SnReservedAttemptUploadLa
 		// §5.15's sidecar identities: the binding log and its lookups (CORE-M1-06)
 		router.NewRoute("POST", "/sidecar/bind", handlers.SidecarBind),
 		router.NewRoute("POST", "/sidecar/let-in", handlers.SidecarLetIn),
+		router.NewRoute("POST", "/sidecar/storage-holder", handlers.SidecarStorageHolder),
 		// QD-2030's single-use enrollment invite for an ordinary VM of this member.
 		router.NewRoute("POST", "/sidecar/cloud-invite", handlers.CreateCloudInvite),
 		// DESIGN-COMPUTE 11.10's single-use enrollment key of an indexer enclave that this device started.

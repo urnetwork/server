@@ -119,12 +119,20 @@ func TestPlanStorageStaysHomeWithTheLog(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		now := server.NowUtc()
-		noDevice, atHome := server.NewId(), server.NewId()
-		for _, networkId := range []server.Id{noDevice, atHome} {
+		noDevice, atHome, wentHome, here := server.NewId(), server.NewId(), server.NewId(), server.NewId()
+		for _, networkId := range []server.Id{noDevice, atHome, wentHome, here} {
 			Testing_CreateNetwork(ctx, networkId, "plan-home-"+networkId.String(), server.NewId())
 		}
 		testNetworkLogLocalSidecar(t, ctx, atHome, now.Add(-time.Hour))
-		for networkId, want := range map[server.Id]bool{noDevice: false, atHome: true} {
+		chain := sha256.Sum256([]byte("a hosted log"))
+		for _, networkId := range []server.Id{wentHome, here} {
+			if _, err := AdvanceNetworkAclHead(ctx, networkId, 3, chain[:], false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		testingLogMoved(t, ctx, wentHome)
+		server.Tx(ctx, func(tx server.PgTx) { recordConfigLogHandbackInTx(ctx, tx, wentHome) })
+		for networkId, want := range map[server.Id]bool{noDevice: false, atHome: true, wentHome: true, here: false} {
 			if stays, err := NetworkPlanStorageStaysHome(ctx, networkId); err != nil || stays != want {
 				t.Errorf("stays %t, want %t, %v", stays, want, err)
 			}

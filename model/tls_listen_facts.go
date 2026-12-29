@@ -18,7 +18,10 @@ package model
 //     hosts a reviewer allowed, its screen_allow actions not lifted (ABUSE-M5-08). A network that keeps its own log
 //     (NetworkLogLocal; owner decision 816) has no projection here: its facts say that its labels are not known
 //     (TlsListenFacts.ScopeLabelsLocal), its own devices judge its scopes, and no server point serves one of them
-//     (ErrDnsScopeUnknown, and the gates' Community view). Any other network with no verified labels has no facts yet.
+//     (ErrDnsScopeUnknown, and the gates' Community view). Any other network with no verified labels has no facts yet;
+//   - of a network that keeps its own log, the devices and agents' enclaves that may serve their person's program pages, by
+//     that person's own yes (readSidecarShareDevices; DESIGN-COMPUTE §29.11, QD-1984), with the key that each one's
+//     statement verifies under. Of any other network the log says it, and these facts say nothing.
 //
 // A network that does not exist is an error, never empty facts, so the hooks keep it undecided. A table the binary
 // does not link holds no row here: no certificate, no mail_network row, no binding. Nothing here is on a
@@ -60,6 +63,9 @@ type TlsListenFactsSettings struct {
 	// The most live certificate rows one read takes. A network past it is an error, which keeps its tls/ entries
 	// undecided rather than judging them on part of its rows.
 	CertMaxCount int
+	// The most devices of a network that these facts name as serving their person's program pages, those that came last
+	// first: each is 2 KB of key. One past it serves none.
+	ShareDeviceMaxCount int
 }
 
 // §20.7's 14 days, and room for every device and scope of a large Team twice over.
@@ -67,6 +73,8 @@ func DefaultTlsListenFactsSettings() *TlsListenFactsSettings {
 	return &TlsListenFactsSettings{
 		DowngradeGrace: DefaultNetworkDowngradeSettings().DowngradeGrace,
 		CertMaxCount:   4096,
+
+		ShareDeviceMaxCount: 128,
 	}
 }
 
@@ -116,17 +124,27 @@ func GetTlsListenFactsWithSettings(ctx context.Context, networkId server.Id, now
 	if !found {
 		return nil, ErrTlsListenFactsNetworkNotFound
 	}
+	local, _, err := NetworkLogLocal(ctx, networkId)
+	if err != nil {
+		return nil, fmt.Errorf("where the network's log is: %w", err)
+	}
 	scopeLabels, known := dnsNetworkScopeLabels(ctx, networkId)
-	if !known {
-		// no log here to read them from, or one not read yet: a read that fails is neither
-		local, _, err := NetworkLogLocal(ctx, networkId)
-		if err != nil {
-			return nil, fmt.Errorf("where the network's log is: %w", err)
+	if !known && !local {
+		return nil, ErrDnsScopeUnknown
+	}
+	// no log here to read them from, or one not read yet
+	facts.ScopeLabelsLocal = !known
+	if local {
+		var devices []*sidecarShareDevice
+		server.Db(ctx, func(conn server.PgConn) {
+			devices = readSidecarShareDevices(ctx, conn, networkId, now, settings.ShareDeviceMaxCount)
+		})
+		for _, device := range devices {
+			facts.ProgramShareDevices = append(facts.ProgramShareDevices, &socketsservice.TlsListenShareDevice{
+				SidecarId: connect.Id(device.sidecarId), MemberId: connect.Id(device.memberId),
+				IdentityPublicKey: device.identityPublicKey, NotAfter: device.notAfter,
+			})
 		}
-		if !local {
-			return nil, ErrDnsScopeUnknown
-		}
-		facts.ScopeLabelsLocal = true
 	}
 	facts.ScopeLabels = scopeLabels
 	tier := NetworkTierOf(ctx, networkId)

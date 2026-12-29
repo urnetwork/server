@@ -44,6 +44,9 @@ const (
 // Names the file in which the image's `ur gateway token` notes, for each token it gives, the time and when it ends.
 const userImportRoomTimesEnv = "UR_IMPORT_ROOM_TOKEN_TIMES"
 
+// Names, to the container's end of the git pipe, the folder that is the container's root.
+const userImportRoomRootEnv = "UR_IMPORT_ROOM_ROOT"
+
 // The image's ur: the release's own, but for the two commands only the image's build has.
 const userImportRoomUr = `#!/bin/sh
 case "$1" in
@@ -273,6 +276,9 @@ func (self *userImportRoomSystem) Run(_ context.Context, command *sidecar.Enclav
 		// the image's read-only ur, whose worker this test binary is (user_import_repository_test.go)
 		argv = append([]string{userImportRoomUrName}, argv[1:]...)
 		found, err = filepath.Join(self.bin, userImportRoomUrName), nil
+		worker := *command
+		worker.Env = append(slices.Clone(command.Env), userImportRoomRootEnv+"="+self.root)
+		command = &worker
 	}
 	if err != nil {
 		return nil, err

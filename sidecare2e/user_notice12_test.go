@@ -632,9 +632,7 @@ func TestE2eUserNotice12(t *testing.T) {
 		dana.checkSends(ctx, t, "after a send that failed")
 
 		// 2. An older app: a press leaves the message waiting, and a yes changes nothing until she presses Send again.
-		gate, ungate := gateUserDecPhone(ctx, t, home.phone.app.Core())
-		endGate := sync.OnceFunc(ungate)
-		defer endGate()
+		gate := awaitAppGate(ctx, t, "Dana's phone", home.phone.app.Core())
 		asked := run.Disturb(t, world, 0, 1, userLostPush(1+int(run.Seed%2)))
 		outbox.press(plans, false)
 		if answer := outbox.awaitAnswer(ctx, t, plans); plans.stage != notice12Waiting {
@@ -682,7 +680,6 @@ func TestE2eUserNotice12(t *testing.T) {
 		dana.sent = append(dana.sent, plans.Subject)
 		outbox.checkRow(t, "after the second press", 1, notice12OnWay)
 		dana.checkSends(ctx, t, "after the second press")
-		endGate()
 
 		// 3. The app of today: the card says what a yes does, and one yes sends the message, once.
 		invite := outbox.keep(&notice12Letter{

@@ -556,6 +556,7 @@ func (self *home3Store) losePhone(ctx context.Context, t testing.TB, closing *ca
 	t.Helper()
 	phoneId := self.core().Identity().SidecarId.String()
 	revoking := self.laptop.Terminal(ctx, t, "devices", "revoke", phoneId)
+	revoking.AnswerOrdinaryRemoval()
 	if plan := revoking.Await("Revoke it? [y/N] "); strings.Contains(plan, "loses ") {
 		t.Errorf("the laptop can sign for what the phone moved in, and its plan says %q", plan)
 	}

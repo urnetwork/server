@@ -335,22 +335,20 @@ func attach15Compactions(ctx context.Context, t testing.TB, stack *parStack, run
 	if err != nil {
 		t.Fatal(err)
 	}
+	opened := []string{}
 	open := func(name string, turnCount int) *parLongTask {
-		before := attach15Directories(t, parent)
 		agent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: name, Model: parModelName, Tools: []string{"read"}, MaxTurnCount: turnCount})
 		if err != nil {
 			t.Fatalf("open the session %s on the phone: %v", name, err)
 		}
 		task := &parLongTask{ask: stack.canary("ATTACH-15 " + name + " prompt"), summary: stack.canary("ATTACH-15 " + name + " summary"),
 			view: view, events: events, record: stack.phoneRecord, agent: agent}
-		for _, directory := range attach15Directories(t, parent) {
-			if !slices.Contains(before, directory) {
-				task.writePages(t, stack, directory, name, 1, 2048)
-			}
-		}
-		if len(task.pages) != 1 {
+		workspace := userAgentWorkspace(t, core, agent.Id())
+		if slices.Contains(opened, workspace) {
 			t.Fatalf("the session %s opened no workspace of its own", name)
 		}
+		opened = append(opened, workspace)
+		task.writePages(t, stack, workspace, name, 1, 2048)
 		return task
 	}
 	answered, cut := open("answered", 0), open("cut", 1)
@@ -383,20 +381,6 @@ func attach15Compactions(ctx context.Context, t testing.TB, stack *parStack, run
 		}
 		return kept, nil
 	})
-}
-
-// The directories in parent, one for each open session.
-func attach15Directories(t testing.TB, parent string) []string {
-	t.Helper()
-	entries, err := os.ReadDir(parent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	directories := []string{}
-	for _, entry := range entries {
-		directories = append(directories, filepath.Join(parent, entry.Name()))
-	}
-	return directories
 }
 
 // Dana asks a session to read its page, and it comes to rest for the reason given.

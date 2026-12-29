@@ -216,6 +216,15 @@ func par17Meter(t testing.TB, events *parDeskEvents) (int, uint64) {
 	return 0, 0
 }
 
+// Waits until the run shows that it waits for its held delivery consult. An answer that is there at once is no wait.
+func par17DeliveryWait(t testing.TB, events *parDeskEvents) {
+	t.Helper()
+	events.until(t, "the delivery consult's wait", func(event *sidecar.HarnessEvent) bool {
+		wait := event.Wait()
+		return event.Type == sidecar.HarnessEventWait && wait != nil && wait.Row == "K-92" && wait.Phase == sidecar.HarnessWaitPhaseStart
+	})
+}
+
 // The steers that carry advice, each between markers naming the mentor.
 func par17Steers(events *parDeskEvents, advice string) int {
 	count := 0
@@ -378,10 +387,7 @@ func runPar17Beside(t testing.TB, ctx context.Context, laptop *par17Laptop, stoc
 	if len(asked) != 5 || !strings.Contains(par17Text(asked[4]), par17Checks) {
 		t.Fatalf("the delivery consult was consult %d or lacked the checks' results", len(asked))
 	}
-	events.until(t, "the delivery consult's wait", func(event *sidecar.HarnessEvent) bool {
-		wait := event.Wait()
-		return event.Type == sidecar.HarnessEventWait && wait != nil && wait.Row == "K-92" && wait.Phase == sidecar.HarnessWaitPhaseStart
-	})
+	par17DeliveryWait(t, events)
 	if slices.ContainsFunc(events.seen, func(event *sidecar.HarnessEvent) bool { return event.Type == sidecar.HarnessEventAgentEnd }) {
 		t.Fatal("the run ended before its delivery consult")
 	}
@@ -508,7 +514,7 @@ func runPar17Stuck(t testing.TB, ctx context.Context, laptop *par17Laptop) {
 	saturday := func(try int) *computetest.ScriptedToolCall {
 		return parDeskCall(t, fmt.Sprintf("saturday-%d", try), "read", map[string]string{"path": "notes/saturday.md"})
 	}
-	consult, beside := computetest.NewScriptedStall(0), computetest.NewScriptedStall(0)
+	consult, beside, delivery := computetest.NewScriptedStall(0), computetest.NewScriptedStall(0), computetest.NewScriptedStall(0)
 	held := parDeskCalls(after("read-friday"), par17Read(t, "monday"))
 	held.Stall = beside
 	first := len(laptop.stack.model.Calls())
@@ -520,7 +526,7 @@ func runPar17Stuck(t testing.TB, ctx context.Context, laptop *par17Laptop) {
 		parDeskCalls(&computetest.ScriptedMatch{Model: par17Plain, UserText: "Repeated calls to read"}, par17Read(t, "friday")),
 		held,
 		parDeskText(&computetest.ScriptedMatch{Model: par17Plain, UserText: advice}, answer),
-		par17Review(advice, consult), par17Review("PASS", nil),
+		par17Review(advice, consult), par17Review("PASS", delivery),
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -538,6 +544,8 @@ func runPar17Stuck(t testing.TB, ctx context.Context, laptop *par17Laptop) {
 	consult.Release()
 	parDeskAwait(t, ctx, "the stuck consult's advice", laptop.findings)
 	beside.Release()
+	par17DeliveryWait(t, events)
+	delivery.Release()
 	if reason, message := events.settled(t); reason != sidecar.HarnessStopEnded {
 		t.Fatalf("the stuck run ended as %q: %s", reason, message)
 	}

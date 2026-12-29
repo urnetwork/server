@@ -110,6 +110,61 @@ func TestTxStoppedRetryRetainsDatabaseCause(t *testing.T) {
 	}
 }
 
+// A caller that left while its rolled-back work waited to run again is no unexpected error. One whose time ran out is, and
+// so is a commit that the database refused, and any refusal that no rerun answers.
+func TestDbStoppedRerunIsExpectedRecovery(t *testing.T) {
+	for name, test := range map[string]struct {
+		code    string
+		commit  bool
+		expired bool
+		want    bool
+	}{
+		"another caller stored the row first": {code: "23505", want: true},
+		"serialization":                       {code: "40001", want: true},
+		"its time ran out":                    {code: "40001", expired: true},
+		"a refused commit":                    {code: "40001", commit: true},
+		"no rerun answers it":                 {code: "23502"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			stop := cancel
+			if test.expired {
+				expiring, end := context.WithTimeout(t.Context(), 50*time.Millisecond)
+				defer end()
+				ctx, stop = expiring, func() { <-expiring.Done() }
+			}
+			_, pool := newPgPoolWireFixture(t, nil, func(context.Context, pgxpool.ShouldPingParams) bool { return false }, func(fixture *pgPoolWireFixture, _ *pgxpool.Config) {
+				fixture.queryError = func(_ int, query string) *pgproto3.ErrorResponse {
+					if test.commit && query == "commit" {
+						stop()
+						return &pgproto3.ErrorResponse{Severity: "ERROR", Code: test.code, Message: "synthetic commit refusal"}
+					}
+					return nil
+				}
+			})
+			calls := 0
+			recovered := captureDbErrorPanic(func() {
+				txWithPool(ctx, pool, func(PgTx) {
+					calls++
+					if !test.commit {
+						stop()
+						panic(&pgconn.PgError{Code: test.code, Message: "synthetic body refusal"})
+					}
+				})
+			})
+			var database *pgconn.PgError
+			err, _ := recovered.(error)
+			if !errors.As(err, &database) || database.Code != test.code || calls != 1 {
+				t.Fatalf("the stop lost the database's refusal, or ran the work again: %v after %d calls", err, calls)
+			}
+			if got := IsDoneError(recovered); got != test.want {
+				t.Fatalf("an expected stop: %t, want %t: %v", got, test.want, err)
+			}
+		})
+	}
+}
+
 // A stopped real Redis PING never admits the callback and retains the exact
 // context cause instead of returning only the shared historical done marker.
 func TestRedisStoppedPingRetainsContextCause(t *testing.T) {

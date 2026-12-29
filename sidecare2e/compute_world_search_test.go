@@ -215,7 +215,8 @@ func (self *computeSearchWorld) signPolicy() {
 	self.fakePolicy, self.policy, self.tickets = fakePolicy, signed, tickets
 }
 
-// Publishes a catalog whose search section prices every mode alike, through the broker's own store.
+// Publishes a catalog whose search section prices every mode alike, through the broker's own store, and records that the
+// gateway's gate passed, as an operator does: a broker admits an engine's searches only after that.
 func (self *computeSearchWorld) publishCatalog(ctx context.Context) {
 	self.t.Helper()
 	section := &protocol.WebSearchCatalogSection{}
@@ -233,6 +234,7 @@ func (self *computeSearchWorld) publishCatalog(ctx context.Context) {
 		self.t.Fatal(err)
 	}
 	now := self.clock.Now()
+	passUserSearchGate(self.t, ctx, db, now)
 	err = computeservice.NewComputeCatalogStore(db, nil).Publish(ctx, &computeservice.ComputeCatalogVersion{
 		Version: 1, PublishedTime: now, ExposureTime: now,
 		Answer: &protocol.InferCatalogAnswer{Version: 1, PublishedMs: now.UnixMilli(), Sections: []*protocol.InferCatalogSection{
@@ -930,7 +932,7 @@ func (self *searchFixtureDevice) authorize(ctx context.Context, amount uint64) (
 	}
 	payTo := sidecar.WebSearchAddress(searchFixtureBytes("payee " + hex.EncodeToString(nonce))[:len(sidecar.WebSearchAddress{})])
 	sealed, answerKey, err := sidecar.WebSearchSealPayee(line.SignerKey, &protocol.SearchPayee{PayTo: payTo[:], Nonce: nonce},
-		&sidecar.WebSearchSealBinding{Amount: amount, Asset: line.Asset, Network: line.Network}, settings)
+		&sidecar.WebSearchSealBinding{Engine: sidecar.WebSearchEngineParallel, Amount: amount, Asset: line.Asset, Network: line.Network}, settings)
 	if err != nil {
 		return nil, err
 	}
@@ -938,7 +940,7 @@ func (self *searchFixtureDevice) authorize(ctx context.Context, amount uint64) (
 	answer := &protocol.ComputeSearchAuthorizeResponse{}
 	err = self.broker.client.Post(ctx, "/v1/search/authorize", &protocol.ComputeSearchAuthorizeRequest{
 		CatalogVersion: 1, RequestId: requestId.Bytes(), Attempt: 1, AgentId: self.agentId.Bytes(), SealedPayee: sealed,
-		Amount: amount, Asset: line.Asset[:], Network: line.Network,
+		Engine: sidecar.WebSearchEngineParallel, Amount: amount, Asset: line.Asset[:], Network: line.Network,
 	}, answer, 0)
 	if err != nil {
 		return nil, err

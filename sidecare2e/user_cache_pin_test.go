@@ -23,7 +23,7 @@ func runUserCacheTeeCase(t *testing.T, args *userTeeWorldArgs, run func(context.
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		seller := newUserTeeSeller(t, args)
-		ingress := newUserTeeIngress(t, seller)
+		ingress := newUserTeeIngress(t)
 		ledger := newComputeLedgerWorldOnDomain(t, ingress.domain)
 		defer ledger.Close()
 		ingress.start(ledger)

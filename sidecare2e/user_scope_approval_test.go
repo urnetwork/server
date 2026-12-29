@@ -181,7 +181,7 @@ func (self *scope9Approvals) deviceOnly(ctx context.Context, t testing.TB) {
 			t.Errorf("the laptop's daemon took %s: %v", each.name, err)
 		}
 		// and one that another daemon filed all the same shows refused on the phone, with nothing to decide
-		approvalId := self.forge(ctx, t, generic(each.device), request)
+		forged := self.forge(ctx, t, generic(each.device), request)
 		item := self.awaitRefused(ctx, t, each.why)
 		self.closing.Screens().Showed(scope9Phone, "a refused card", item.Refused)
 		if item.ApprovalId != nil || item.Text != "" || len(scope9Decisions(item)) != 0 {
@@ -191,10 +191,10 @@ func (self *scope9Approvals) deviceOnly(ctx context.Context, t testing.TB) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := approver.Decide(ctx, approvalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove}, sidecar.SidecarActConfirmed, nil); err == nil {
+		if err := approver.Decide(ctx, forged.ApprovalId(), &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: forged.Sha256Hex()}, sidecar.SidecarActConfirmed, nil); err == nil {
 			t.Errorf("the phone signed an approval of %s", each.name)
 		}
-		self.refused = append(self.refused, approvalId)
+		self.refused = append(self.refused, forged.ApprovalId())
 	}
 	self.closing.Screens().Says(scope9Phone, "a refused card", "body_sha256 does not match")
 
@@ -430,9 +430,13 @@ func (self *scope9Approvals) shownAsAutomatic(ctx context.Context, t testing.TB)
 		if strings.Count(output, sidecar.SafetyAutoDecisionText) < len(self.automatic) || strings.Contains(strings.ToLower(output), "dana") {
 			t.Errorf("ur approvals --auto on %s says\n%s", name, output)
 		}
+		// what the check left to her stands there as that, and nothing else she decided does
 		for _, approvalId := range self.person {
-			if strings.Contains(output, approvalId.String()) {
-				t.Errorf("ur approvals --auto on %s shows Dana's own decision of %s", name, approvalId)
+			_, entry, listed := strings.Cut(output, "  approval "+approvalId.String()+"\n")
+			verdict := ledger.verdicts[approvalId]
+			left := verdict != nil && verdict.GetVerdict() == uint32(sidecar.SafetyVerdictAsk) && verdict.GetReason() != uint32(sidecar.SafetyReasonNotAcknowledged)
+			if listed != left || listed && !strings.HasPrefix(entry, "  it came to you:\n") {
+				t.Errorf("ur approvals --auto on %s shows Dana's own decision of %s (listed %t) with the verdict %v", name, approvalId, listed, verdict)
 			}
 		}
 	}
@@ -561,7 +565,7 @@ func (self *scope9Approvals) approve(ctx context.Context, t testing.TB, asked *s
 
 // Files canonical for Dana to approve as a daemon that checks nothing would, on her laptop's own signed record and like
 // its honest request in all else. No field of the action is checked here.
-func (self *scope9Approvals) forge(ctx context.Context, t testing.TB, canonical *protocol.CanonicalAction, honest *sidecar.StoredApprovalRequest) sidecar.Id {
+func (self *scope9Approvals) forge(ctx context.Context, t testing.TB, canonical *protocol.CanonicalAction, honest *sidecar.StoredApprovalRequest) *sidecar.StoredApprovalRequest {
 	t.Helper()
 	stored, err := proto.MarshalOptions{Deterministic: true}.Marshal(canonical)
 	if err != nil {
@@ -576,14 +580,14 @@ func (self *scope9Approvals) forge(ctx context.Context, t testing.TB, canonical 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := self.laptopRecord.Approvals().FileRequest(&sidecar.StoredApprovalRequest{Request: request, Bytes: encoded,
-		Action: &sidecar.StoredCanonicalAction{Action: canonical, Bytes: stored}}); err != nil {
+	forged := &sidecar.StoredApprovalRequest{Request: request, Bytes: encoded, Action: &sidecar.StoredCanonicalAction{Action: canonical, Bytes: stored}}
+	if _, err := self.laptopRecord.Approvals().FileRequest(forged); err != nil {
 		t.Fatalf("file the forged request: %v", err)
 	}
 	if err := flushCaseRecord(ctx, self.laptopRecord); err != nil {
 		t.Fatal(err)
 	}
-	return approvalId
+	return forged
 }
 
 // The request Dana's phone shows as refused for why.
@@ -652,17 +656,15 @@ func (self *scope9Approvals) phoneHistory(t testing.TB) map[sidecar.Id]*sidecar.
 	if shown, err := self.phone.app.AutoApprovals().History(); err != nil || json.Unmarshal([]byte(shown), history) != nil || !history.Complete {
 		t.Fatalf("the phone's history of automatic approvals: %v\n%s", err, shown)
 	}
-	items := map[sidecar.Id]*sidecar.SafetyHistoryItem{}
-	for _, item := range history.Items {
-		items[item.ApprovalId] = item
-	}
-	return items
+	return safeHistoryApprovals(t, history).approved
 }
 
 // What ur prints for args in terminal.
 func (self *scope9Approvals) ur(ctx context.Context, t testing.TB, terminal *userGatewayCli, args ...string) string {
 	t.Helper()
-	output, err := terminal.command(ctx, terminal.executable, args...).Output()
+	command := terminal.command(ctx, terminal.executable, args...)
+	output, err := command.Output()
+	casePrinted(command, string(output))
 	if err != nil {
 		t.Fatalf("ur %s: %v\n%s", strings.Join(args, " "), err, output)
 	}

@@ -77,6 +77,7 @@ func testFeatureBaseHeader(t testing.TB, world *sidecartest.ConfigLogSuiteWorld,
 func testFeatureNetwork(t testing.TB, ctx context.Context, label string) (*session.ClientSession, server.Id, *sidecartest.ConfigLogSuiteWorld, []byte, []byte, *NetworkConfigPinResult) {
 	t.Helper()
 	clientSession, userId := newSidecarBindTestClient(t, ctx, label)
+	holdTestNetworkLog(t, ctx, clientSession.ByJwt.NetworkId)
 	keys := newSidecarBindTestKeys(t)
 	if _, err := SidecarBind(&SidecarBindArgs{Binding: keys.bind(t, clientSession, 1)}, clientSession); err != nil {
 		t.Fatal(err)
@@ -107,6 +108,7 @@ func TestConfigProjectionRefusesUnsupportedFeature(t *testing.T) {
 
 		// base 1 turning a feature on: no service names it, so it is refused before any log exists, with no tip
 		clientSession, userId := newSidecarBindTestClient(t, ctx, "config-log-feature-base-one")
+		holdTestNetworkLog(t, ctx, clientSession.ByJwt.NetworkId)
 		keys := newSidecarBindTestKeys(t)
 		if _, err := SidecarBind(&SidecarBindArgs{Binding: keys.bind(t, clientSession, 1)}, clientSession); err != nil {
 			t.Fatal(err)

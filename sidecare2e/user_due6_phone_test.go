@@ -257,7 +257,7 @@ func (self *due6Phone) approve(ctx context.Context, t testing.TB, id sidecar.Id)
 	t.Helper()
 	shown := self.approval(ctx, t, id)
 	s12SdkResult(ctx, t, "approve the laptop's call", func(callback sdk.SidecarResultCallback) {
-		self.phone.app.GetApprovals().Decide(shown.ApprovalId, sdk.SidecarDecisionApprove, callback)
+		userDecideShown(self.phone.app.GetApprovals(), shown, sdk.SidecarDecisionApprove, callback)
 	})
 	if err := self.record.Flush(ctx); err != nil {
 		t.Fatalf("publish the phone's answer: %v", err)

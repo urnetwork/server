@@ -81,11 +81,11 @@ func TestE2eUserModel1ExistingVaultOffline(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		entries, err := os.ReadDir(workspace)
-		if err != nil || len(entries) != 1 || !entries[0].IsDir() {
+		opened, err := userOneWorkspace(userWorkspaceParent(t, phone.Core()))
+		if err != nil {
 			t.Fatalf("the app did not create one private workspace: %v", err)
 		}
-		if err := os.WriteFile(filepath.Join(workspace, entries[0].Name(), "note.txt"), []byte(host.note), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(opened, "note.txt"), []byte(host.note), 0600); err != nil {
 			t.Fatal(err)
 		}
 		harness, err := phone.Core().Harness()

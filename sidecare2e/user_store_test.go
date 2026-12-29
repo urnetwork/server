@@ -1405,14 +1405,18 @@ func userStoreCoreLabel(ctx context.Context, t testing.TB, running *sidecar.Side
 func (self *userStoreGitDevice) command(args ...string) *exec.Cmd {
 	command := exec.CommandContext(self.ctx, self.gitBinary, args...)
 	command.Env = self.environment
+	// no checkout around the tests is theirs
+	command.Dir = filepath.Dir(self.cloneDir)
 	command.WaitDelay = 5 * time.Second
-	return command
+	return caseTyped(command)
 }
 
 // Run a stock Git command outside the working directory.
 func (self *userStoreGitDevice) run(args ...string) string {
 	self.t.Helper()
-	output, err := self.command(args...).CombinedOutput()
+	command := self.command(args...)
+	output, err := command.CombinedOutput()
+	casePrinted(command, string(output))
 	if err != nil {
 		self.t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, output)
 	}

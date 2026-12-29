@@ -32,10 +32,10 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// The private stores, a database of the test's own, and no migrations: nothing here reads server's
-// schema.
+// The private stores and a database of the test's own with server's schema: a Net's authorization log asks there
+// whether its network keeps its own storage.
 func testEnv() *server.TestEnv {
-	return &server.TestEnv{ApplyDbMigrations: false}
+	return &server.TestEnv{ApplyDbMigrations: true}
 }
 
 // A key no other run shares.

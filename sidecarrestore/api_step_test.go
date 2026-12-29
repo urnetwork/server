@@ -68,6 +68,8 @@ type testLogWorld struct {
 	world       *sidecartest.ConfigLogSuiteWorld
 	sequencer   *model.ConfigLogSequencer
 	tip         *bridge.AuthPin
+	// whether the network is on the team tier, without which its log takes no directory
+	teamTier bool
 }
 
 // A log at base 1 for networkId, owned by ownerUserId, on cluster.
@@ -76,8 +78,18 @@ func newTestLogWorld(t testing.TB, ctx context.Context, cluster sidecar.BlobClus
 	world := sidecartest.NewConfigLogSuiteWorldFor(ctx, cluster, sidecar.Id(networkId), sidecar.Id(ownerUserId), sidecar.NewId())
 	settings := model.DefaultConfigLogSettings()
 	settings.Clock = world.Clock()
-	self := &testLogWorld{t: t, ctx: ctx, networkId: networkId, ownerUserId: ownerUserId, world: world, sequencer: model.NewConfigLogSequencer(cluster, settings, nil)}
+	// api dates a create's deadline in real time, which a store on a test's own clock, moved to a deletion's time and
+	// past it, would find past
+	settings.AppendPutTimeout = 0
+	self := &testLogWorld{t: t, ctx: ctx, networkId: networkId, ownerUserId: ownerUserId, world: world}
+	settings.TeamTier = func(ctx context.Context, networkId server.Id) bool { return self.teamTier }
+	self.sequencer = model.NewConfigLogSequencer(cluster, settings, nil)
 	if err := world.Start(testWorldSequencer{sequencer: self.sequencer}); err != nil {
+		// the answer's message leaves its cause to the log
+		configLogError := &model.ConfigLogError{}
+		if errors.As(err, &configLogError) {
+			t.Fatalf("%v: %v", err, configLogError.Err)
+		}
 		t.Fatal(err)
 	}
 	tip, err := self.sequencer.Tip(ctx, networkId)

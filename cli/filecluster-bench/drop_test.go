@@ -137,7 +137,7 @@ func TestDropBenchRunsEachWindowAndComputesTheRow(t *testing.T) {
 	measurement := &DropBenchMeasurement{RowHeader: RowHeader{CommitSet: fixtureCommitSet(), Settings: map[string]string{}}}
 	prefix := "filecluster-bench/0123456789abcdef/"
 	var runErr error
-	runOnClock(t, clock, 50*time.Millisecond, func() {
+	advanceUntil(t, clock, 50*time.Millisecond, func() {
 		runErr = RunDropBench(context.Background(), segment, metadata, settings, prefix, measurement)
 	})
 	if runErr != nil {

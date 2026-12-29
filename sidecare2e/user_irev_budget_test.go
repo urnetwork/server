@@ -159,7 +159,7 @@ func (self *userReviewTerminal) agentDay(t testing.TB, ctx context.Context, name
 	if index < 0 {
 		t.Fatalf("ur compute budget lists no day of %s: %s", name, raw)
 	}
-	line := fmt.Sprintf("agent    %s  $5.00 a day, %s left  %s\n", rows[index].SubjectId, left, name)
+	line := fmt.Sprintf("agent %s (%s): $5.00 a day, %s left\n", rows[index].SubjectId, name, left)
 	if text := self.run(t, ctx, "compute", "budget"); !strings.Contains(text, line) {
 		t.Fatalf("ur compute budget does not show %q:\n%s", line, text)
 	}
@@ -222,7 +222,7 @@ func declineUserReviewRaise(t testing.TB, ctx context.Context, closing *caseClos
 	closing.Screens().Showed("dana's phone", "the raise", item.Render.Text())
 	closing.Screens().Says("dana's phone", "the raise", irevRaise, "$10.00")
 	refused := qualification.disturb(t, world, userLostPushOf(approver.Sidecar().Identity().ClientId, sidecar.Id{}, nil))
-	if err := approvals.Decide(ctx, *pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionDeny}, sidecar.SidecarActConfirmed, nil); err != nil {
+	if err := approvals.Decide(ctx, *pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionDeny, RequestSha256: item.RequestSha256}, sidecar.SidecarActConfirmed, nil); err != nil {
 		t.Fatalf("refuse the raise: %v", err)
 	}
 	if err := records[1].Flush(ctx); err != nil {

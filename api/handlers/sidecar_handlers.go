@@ -23,6 +23,11 @@ func SidecarLetIn(w http.ResponseWriter, r *http.Request) {
 	router.WrapWithInputRequireClient(controller.SidecarLetIn, w, r)
 }
 
+// POST /sidecar/storage-holder: a client token only, an Owner's device that says which device has the network's own storage.
+func SidecarStorageHolder(w http.ResponseWriter, r *http.Request) {
+	router.WrapWithInputRequireClient(controller.SidecarStorageHolder, w, r)
+}
+
 // GET /sidecar/identity/<sidecar_id>[?before_generation=<g>].
 func GetSidecarIdentity(w http.ResponseWriter, r *http.Request) {
 	pathValues := router.GetPathValues(r)

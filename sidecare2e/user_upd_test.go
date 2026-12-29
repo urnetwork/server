@@ -23,9 +23,9 @@ import (
 )
 
 // What a statement older than one seen before is refused with.
-const updOlderStatement = "refused: ur.io sent an older release statement than one already seen"
+const updOlderStatement = "refused: GitHub sent an older release statement than one already seen"
 
-// UPD-1. The daemon finds 0.4.3 at the minute it drew; Dana reads one preview, answers y and types her password; and
+// UPD-1. The daemon finds 2026.4.3 at the minute it drew; Dana reads one preview, answers y and types her password; and
 // everything that starts ur, a Claude Code session among them, carries on through the switch, with none of the session's
 // events missing from her record. Sam's daemon on the same computer takes the release at its own idle minute.
 func TestE2eUserUpd1(t *testing.T) {
@@ -72,14 +72,13 @@ func TestE2eUserUpd1(t *testing.T) {
 		if late := checked.CheckedAt.Sub(due); time.Minute < late || checked.Floor != updRelease3 || !checked.NextCheckAt.After(checked.CheckedAt) {
 			tb.Errorf("the check ran %s after its minute, and left %+v", late, checked)
 		}
-		read := []string{}
-		for _, request := range kit.Site.RequestsSince(asked) {
-			read = append(read, path.Base(request.Path))
+		if read := updAnswered(kit.Site.RequestsSince(asked)); !slices.Equal(read, updChecked) {
+			tb.Errorf("the daily check read %q, want %q", read, updChecked)
 		}
-		slices.Sort(read)
-		// the last asks whether another pair of release keys follows the one ur has, and none does (§45.7)
-		if want := []string{"SHA256SUMS", "SHA256SUMS.mldsa", "SHA256SUMS.sig", "latest.json", "release-keys-2.json"}; !slices.Equal(read, want) {
-			tb.Errorf("the daily check read %q, want %q", read, want)
+		for _, request := range kit.Site.RequestsSince(asked) {
+			if !slices.Contains(updCheckAddresses(next), request.Address()) {
+				tb.Errorf("the daily check asked for %s", request.Address())
+			}
 		}
 		if err := kit.Site.CheckAnonymous(asked, "dana", on.Binding.SidecarId.String()); err != nil {
 			tb.Error(err)
@@ -202,7 +201,7 @@ func TestE2eUserUpd1(t *testing.T) {
 }
 
 // UPD-2. A release with any one check failing is refused by that check's name before anything is unpacked or run, and an
-// archive changed after the first check fails the second. What ur.io publishes as its keys is never read.
+// archive changed after the first check fails the second. What ur.io publishes as its key is never read.
 func TestE2eUserUpd2(t *testing.T) {
 	run := newUserVariantRun(t, "UPD-2", "default")
 	closing := newCaseClose(t, "UPD-2", nil)
@@ -216,14 +215,14 @@ func TestE2eUserUpd2(t *testing.T) {
 	}
 	refusals := []*refusal{}
 	for _, broken := range []computetest.FakeReleaseBreak{
-		computetest.FakeReleaseNoMldsaSignature, computetest.FakeReleaseOtherRsaKey, computetest.FakeReleaseOtherMldsaContext, computetest.FakeReleaseOtherStatement, computetest.FakeReleaseOtherArtifacts,
+		computetest.FakeReleaseNoMldsaSignature, computetest.FakeReleaseOtherEd25519Key, computetest.FakeReleaseOtherMldsaContext, computetest.FakeReleaseOtherStatement, computetest.FakeReleaseOtherArtifacts,
 	} {
 		refusals = append(refusals, &refusal{what: string(broken),
 			release: updMake(t, kit, pair, updRelease3, nil, func(args *computetest.FakeReleaseArgs) { args.Break = broken }),
 			words:   strings.ReplaceAll(releaseKitRefusals[broken], releaseKitSecond, updRelease3)})
 	}
 	stub := computetest.FakeReleaseStub(&computetest.FakeReleaseStubArgs{Version: updRelease3})
-	refusals = append(refusals, &refusal{what: "the published keys replaced", release: updMake(t, kit, attacker, updRelease3, stub, nil), words: "signed by release keys this ur can't reach from its own"})
+	refusals = append(refusals, &refusal{what: "the published key replaced", release: updMake(t, kit, attacker, updRelease3, stub, nil), words: releaseKitUnsigned("bad", "missing")})
 	good := updMake(t, kit, pair, updRelease3, nil, nil)
 	runUpd(t, run, closing, kit, old, DefaultUserVariantSettings(userVariantHosted), func(ctx context.Context, tb testing.TB, world *userDocWorld) {
 		on := updComputer(ctx, tb, world, &computer.Args{})
@@ -233,7 +232,7 @@ func TestE2eUserUpd2(t *testing.T) {
 
 		for _, test := range refusals {
 			if test.release.Pair == attacker {
-				if err := kit.Site.PublishKeys(attacker); err != nil {
+				if err := kit.Site.PublishKey(attacker); err != nil {
 					tb.Fatal(err)
 				}
 			}
@@ -309,7 +308,7 @@ func TestE2eUserUpd2(t *testing.T) {
 		on.AwaitListed(ctx, tb, true)
 		on.RequireLive(tb)
 
-		// only the breaks were refused: the same release, whole, is taken, whatever ur.io publishes as its keys
+		// only the breaks were refused: the same release, whole, is taken, whatever ur.io publishes as its key
 		updShown(closing, on, updScreen+", a changed copy", screen, "nothing in use changed")
 		screen = on.At(ctx, tb, 0, []string{"ur", "update"}, yes)
 		updSays(tb, "the whole release", screen, "ur is "+updRelease3+" now.")
@@ -339,7 +338,7 @@ func TestE2eUserUpd3(t *testing.T) {
 	pair := kit.pair(t, 1)
 	const day = 24 * time.Hour
 	now := time.Now().UTC().Truncate(time.Second)
-	// the computer's clock starts a day before 0.4.5's statement expires, which was signed more than 90 days ago, so a
+	// the computer's clock starts a day before 2026.4.5's statement expires, which was signed more than 90 days ago, so a
 	// clock 90 days back is behind and not yet before the signing; the statements the case only serves have no archive
 	// of their own
 	signed := func(at time.Duration, until time.Duration) func(args *computetest.FakeReleaseArgs) {
@@ -369,7 +368,7 @@ func TestE2eUserUpd3(t *testing.T) {
 			}
 		}
 
-		// 1. 0.4.5's statement, and then 0.4.4's again: refused, after a restart and a reboot too
+		// 1. 2026.4.5's statement, and then 2026.4.4's again: refused, after a restart and a reboot too
 		for _, release := range []*computetest.FakeRelease{oldest, older, newest} {
 			kit.promote(t, release)
 		}
@@ -406,7 +405,7 @@ func TestE2eUserUpd3(t *testing.T) {
 		}
 		updRuns(ctx, tb, on, updRelease3)
 
-		// 3. the clock passes 0.4.5's expiry, and nothing newer came: named, and still installed
+		// 3. the clock passes 2026.4.5's expiry, and nothing newer came: named, and still installed
 		clock(0)
 		serve(updRelease5)
 		expired := "The newest release statement ur can find expired on " + newest.Expires.Format(time.DateOnly) + ", so ur can't confirm it's up to date."
@@ -452,7 +451,7 @@ func TestE2eUserUpd3(t *testing.T) {
 		// each distance is shown in whole days, and a few minutes pass between a move and the next look
 		at("90 days back", -90*day-10*time.Minute, []string{expired, behind(90) + "."}, nil)
 
-		// also: the holders promote 0.4.5 again with a fresh expiry, and the warning clears
+		// also: the holders promote 2026.4.5 again with a fresh expiry, and the warning clears
 		clock(0)
 		fresh, err := newest.Refresh(now.Add(-57*day), nil)
 		if err != nil {
@@ -542,7 +541,7 @@ func TestE2eUserUpd4(t *testing.T) {
 			updKeeps(tb, on, updRelease2, updRelease4)
 		}
 
-		// 1. 0.4.3 exits at its start
+		// 1. 2026.4.3 exits at its start
 		kit.promote(t, bad)
 		screen, _ := update(updRelease2, updRelease3, 1)
 		updShown(closing, on, updScreen+" to a bad release", screen, "so ur went back to "+updRelease2+" at once")
@@ -551,7 +550,7 @@ func TestE2eUserUpd4(t *testing.T) {
 		updKeeps(tb, on, updRelease2)
 		watch.Named(tb, updRelease2, updRelease3, updRelease2)
 
-		// 2. 0.4.4, killed after the copy, and, from 0.4.2 once more, after the unpack
+		// 2. 2026.4.4, killed after the copy, and, from 2026.4.2 once more, after the unpack
 		kit.promote(t, good)
 		updLosesFile(ctx, tb, world, on, 0, 1, updReads(updRelease4)...)
 		folder, incoming := updFolder+updRelease4, updIncoming(updRelease4)
@@ -579,13 +578,13 @@ func TestE2eUserUpd4(t *testing.T) {
 			tb.Error(err)
 		}
 
-		// 3. back to 0.4.2, and 0.4.4 again
+		// 3. back to 2026.4.2, and 2026.4.4 again
 		rollback()
 		updSays(tb, "the check after the rollback", on.Do(ctx, tb, 2, "ur", "update", "--check"), "ur "+updRelease4+" is out (this is "+updRelease2+")")
 		finish("the rollback", folder)
 		watch.Named(tb, updRelease4, updRelease2, updRelease4)
 
-		// also: the disk fills while 0.4.5 unpacks, and then there is room
+		// also: the disk fills while 2026.4.5 unpacks, and then there is room
 		kit.promote(t, later)
 		installed := userOffFiles(tb, on, "/usr/local", nil)
 		full, err := on.Refuse(&computer.Refusal{Path: updFolder + updRelease5 + "/", Error: "ENOSPC"})

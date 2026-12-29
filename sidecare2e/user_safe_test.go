@@ -143,8 +143,8 @@ func TestE2eUserSafe1(t *testing.T) {
 		if got := build1.messages(ctx, t); len(provider.Writes()) != 1 || len(got) != 1 {
 			t.Fatalf("after Dana approved each once: %d calendar writes, messages %q", len(provider.Writes()), got)
 		}
-		if history := desk.history(ctx, t); len(history) != 0 {
-			t.Fatalf("the history shows Dana's own approvals as automatic: %+v", history)
+		if history := desk.history(ctx, t); len(history.approved) != 0 {
+			t.Fatalf("the history shows Dana's own approvals as automatic: %+v", history.approved)
 		}
 
 		run.pass(t, desk.world, 0)
@@ -557,8 +557,8 @@ func TestE2eUserSafe1Limits(t *testing.T) {
 		for _, wait := range limited {
 			ledger.checkAsked(t, wait, sidecar.SafetyReasonLimit)
 		}
-		if history := desk.history(ctx, t); len(history) != limits.DayAutoMaxCount || len(limited) != 3 {
-			t.Fatalf("the history shows %d automatic approvals, with %d asked at a limit", len(history), len(limited))
+		if history := desk.history(ctx, t); len(history.approved) != limits.DayAutoMaxCount || len(limited) != 3 {
+			t.Fatalf("the history shows %d automatic approvals, with %d asked at a limit", len(history.approved), len(limited))
 		}
 		desk.checkAgentsLearnedNothing(t)
 	})
@@ -598,7 +598,7 @@ func TestE2eUserSafe1InputChanged(t *testing.T) {
 		ledger.checkAsked(t, wait, sidecar.SafetyReasonInjection)
 		// the hashes kept are those of what each agent read, which its model was given, never of what the site serves now
 		kept := map[string]string{
-			menuText: history[approvalId[0]].Inputs[0].Sha256, offerText: fmt.Sprintf("%x", ledger.verdicts[wait.ApprovalId].GetInputs()[0].GetSha256()),
+			menuText: history.approved[approvalId[0]].Inputs[0].Sha256, offerText: fmt.Sprintf("%x", ledger.verdicts[wait.ApprovalId].GetInputs()[0].GetSha256()),
 		}
 		for text, hash := range kept {
 			if hash != fmt.Sprintf("%x", sha256.Sum256([]byte(text))) {
@@ -705,12 +705,8 @@ func TestE2eUserSafe1Race(t *testing.T) {
 				t.Fatal(err)
 			}
 			shown := awaitUserRecordApprovalItem(ctx, t, approvals, request.ApprovalId())
-			boundId, err := sdk.ParseId(shown.ApprovalId.String())
-			if err != nil {
-				t.Fatal(err)
-			}
 			s12SdkResult(ctx, t, "decide on the phone while the model's late call runs", func(callback sdk.SidecarResultCallback) {
-				approvals.Decide(boundId, verdict, callback)
+				userDecideShown(approvals, shown, verdict, callback)
 			})
 			if err := desk.phoneRecord.Flush(ctx); err != nil {
 				t.Fatal(err)
@@ -739,7 +735,7 @@ func TestE2eUserSafe1Race(t *testing.T) {
 		}
 		race("second", sdk.SidecarDecisionApprove)
 		race("third", sdk.SidecarDecisionDeny)
-		if len(agent.automatic) != 1 || len(desk.history(ctx, t)) != 1 {
+		if len(agent.automatic) != 1 || len(desk.history(ctx, t).approved) != 1 {
 			t.Errorf("a late answer of the model's approved something: the app was told of %d", len(agent.automatic))
 		}
 		desk.checkAgentsLearnedNothing(t)

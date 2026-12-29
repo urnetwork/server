@@ -188,15 +188,35 @@ func TestNetworkNameReportAndItsInterim(t *testing.T) {
 	})
 }
 
-// A name that is frozen under an open case can't be renamed away from it, and a case holds an X claim back.
+// A name that is frozen under an open case takes no address and goes to nobody by an X claim. Its holder may still rename
+// away from it (DESIGN-NAMES.md section 3), and no other network has it then either.
 func TestNetworkNameFreezeHoldsTheName(t *testing.T) {
 	runTestNetworkNames(t, func(t testing.TB, names *testNetworkNames) {
 		caseId := names.fileRights(t)
 		requireNoNetworkNameError(t, "freezing", RestrictNetworkName(names.ctx, testNetworkNameAgent, caseId, NetworkNameRestrictionFreeze, names.now))
 		renamer := testNetworkRenamer(func() time.Time { return names.now })
-		if result := renamer.rename(names.holderSession, &RenameNetworkArgs{NewName: "away-from-it"}); result.Error == nil {
-			t.Fatal("a frozen name was renamed")
+		requireFrozen := func() {
+			t.Helper()
+			server.Db(names.ctx, func(conn server.PgConn) {
+				if !networkNameFrozenInTx(names.ctx, conn, names.holderId, "ravenwood") {
+					t.Fatal("the name's address may change under an open case")
+				}
+			})
+			if result := renamer.rename(names.claimantSession, &RenameNetworkArgs{NewName: "ravenwood"}); result.Error == nil {
+				t.Fatal("another network took a frozen name")
+			}
 		}
-		names.requireNames(t, "ravenwood", "claimant-network")
+		requireFrozen()
+		if offer := OfferNetworkNameClaim(names.ctx, names.proof(testNetworkNameXId, "ravenwood"), names.now); offer.Outcome != NetworkNameOfferPerson || offer.Reason != NetworkNameReasonOpenCase {
+			t.Fatalf("a frozen name's offer is %q for %q", offer.Outcome, offer.Reason)
+		}
+		if result := renamer.rename(names.holderSession, &RenameNetworkArgs{NewName: "away-from-it"}); result.Error != nil {
+			t.Fatalf("the holder may not rename away: %+v", result.Error)
+		}
+		requireFrozen()
+		if offer := OfferNetworkNameClaim(names.ctx, names.proof(testNetworkNameXId, "ravenwood"), names.now); offer.Outcome != NetworkNameOfferNo || offer.Reason != NetworkNameReasonReleased {
+			t.Fatalf("the offer for a frozen name that was let go is %q for %q", offer.Outcome, offer.Reason)
+		}
+		names.requireNames(t, "away-from-it", "claimant-network")
 	})
 }

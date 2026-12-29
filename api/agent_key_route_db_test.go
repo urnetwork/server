@@ -8,6 +8,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -106,6 +107,23 @@ var agentKeyRefusalOwnShapeRoutes = map[string]bool{
 	"POST /oauth/device_approve":              true,
 }
 
+// Opens every switch and service gate that has a route answer 503 before it
+// asks who calls, so that the route itself judges the credential: the wake and
+// push switches, the dns and mail services, and a dns root. The answer puts
+// back what stood before.
+func openSwitchedRoutes(networkId server.Id) (restore func()) {
+	restoreConfig := server.Testing_PushSidecarConfig(fmt.Sprintf(
+		"sidecar:\n  preview_networks: [%[1]q]\n  wake: {enabled: true}\n  push: {enabled: true}\n"+
+			"  dns: {enabled: true, networks: [%[1]q]}\n  mxedge: {enabled: true, networks: [%[1]q]}\n",
+		networkId,
+	))
+	restoreRoot := model.Testing_SetDnsUserRoot(fmt.Sprintf("s%s.example.", strings.ReplaceAll(networkId.String(), "-", "")[20:]))
+	return func() {
+		restoreRoot()
+		restoreConfig()
+	}
+}
+
 // Every admin route but the key's own answers the agent key 403, and the
 // network is as it was.
 func TestRealAgentKeyIsRefusedOnEveryAdminRoute(t *testing.T) {
@@ -114,6 +132,7 @@ func TestRealAgentKeyIsRefusedOnEveryAdminRoute(t *testing.T) {
 		defer cancel()
 		self := newAgentKeyDbFixture(t, ctx, agentKeyDbTestCaps())
 		victimClientId, _ := self.mintClient(t, self.root(), nil)
+		defer openSwitchedRoutes(self.networkId)()
 
 		requests := routeAccessAdminRequests(self.routeAccessDbFixture, victimClientId)
 		// the consent page answers a request that can never be approved before

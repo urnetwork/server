@@ -111,6 +111,9 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	"controller/reengagement_suppress.go": {
 		"SuppressNetworksMarketing": {count: 1, class: adminUserIdOwner, why: "the account's marketing mail, suppressed"},
 	},
+	"controller/network_storage_devices_controller.go": {
+		"NetworkStorageMoveGetDevices": {count: 1, class: adminUserIdMember, why: "the names of the devices go to a personal network's owner alone; a team answers no member with them, since none is its owner of record"},
+	},
 	"db_migrations.go": {
 		"<decl>": {count: 5, class: adminUserIdOwner, why: "the column and its indexes"},
 	},
@@ -170,6 +173,9 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	"model/email_unsubscribe_model.go": {
 		"GetNetworkAdminUserIdAndUserAuth": {count: 3, class: adminUserIdOwner, why: "the network account that receives mail and its login address"},
 	},
+	"model/hosted_proxy_plan.go": {
+		"<decl>": {count: 3, class: adminUserIdOwner, why: "when the network's account got its first address, for the time a free network keeps its hosted proxies; a team's owner of record has none, and a team pays for its proxies"},
+	},
 	"model/lag_guest_model.go": {
 		"CreateLagGuestNetwork": {count: 1, class: adminUserIdOwner, why: "a guest network's creation"},
 		"removeExpiredLagGuest": {count: 1, class: adminUserIdOwner, why: "a guest network's removal"},
@@ -223,6 +229,12 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 	"model/network_name_index_backfill.go": {
 		"ApplyNetworkNameIndexBackfill": {count: 1, class: adminUserIdOwner, why: "the backfill rechecks the owning account and its sign-in kind before indexing a name"},
 		"CensusNetworkNameIndex":        {count: 1, class: adminUserIdOwner, why: "the census classifies names by the owning account's presence and sign-in kind"},
+	},
+	"model/network_names_model.go": {
+		"networkNameActs": {count: 1, class: adminUserIdMember, why: "who may change the name: a personal network's owner; in a team its live Owner or Admin (memberRenamesNetwork), never the owner of record, who signs in nowhere"},
+	},
+	"model/network_plan_end_notice.go": {
+		"returnedMailAddressesInTx": {count: 1, class: adminUserIdNetwork, why: "the networks a mail's reader owns, and by NetworkOfOwnSignInSql the team that theirs converted into, whose campaign mail came back"},
 	},
 	"model/network_rename_model.go": {
 		"networkRenamer.rename": {count: 1, class: adminUserIdMember, why: "a personal network's owner renames it; in a team, whose owner of record no member's user is, a live member whose role holds the Admin permission does, read from network_member"},
@@ -322,16 +334,13 @@ var adminUserIdReads = map[string]map[string]adminUserIdRead{
 		"CreateX402AgentNetwork": {count: 1, class: adminUserIdOwner, why: "a personal network's creation"},
 	},
 	"session/by_jwt.go": {
-		"LoadByJwtFromClientId":   {count: 1, class: adminUserIdMember, why: "a client's owner credential: refused for a team's client"},
+		"LoadByJwtFromClientId":   {count: 1, class: adminUserIdMember, why: "a client's owner credential: a team's client takes the membership of whoever opened it (teamClientOpenerWithQuery), or is refused"},
 		"getNetworkIdForUser":     {count: 1, class: adminUserIdNetwork, why: "a legacy credential's repair; never a member credential; a network converted into a team is no longer its first Owner's own, so its credentials with no network_id stay refused"},
 		"validateByJwtStateQuery": {count: 4, class: adminUserIdMember, why: "an owner's credential, which in a team the owner of record's change time refuses but for a client credential of a tagged lineage (QD-1194); a member credential takes validateMemberByJwtStateQuery, and one minted before its network converted into a team, whose user is no longer the network's admin, is read in the same query as its first Owner's membership and adopted as it (convertedOwnerMemberSql), never as the owner"},
 	},
 	"session/revocation_record.go": {
 		"RotateCredentialRecordsInTx": {count: 1, class: adminUserIdOwner, why: "the owner's records; member credentials stay on the query"},
 		"queryRevocationRecordFacts":  {count: 1, class: adminUserIdMember, why: "an owner's record covers only a tagged client on a team (QD-1194). Member credentials, including the converted network's first Owner, use the membership query"},
-	},
-	"session/session_mint.go": {
-		"MintHostedSession": {count: 1, class: adminUserIdOwner, why: "main's hosted proxy lineage follows the account's credential cutoff past a password reset (main's owner decision 4); a timestamp, never an identity"},
 	},
 	"session/session_operation.go": {
 		"EnforceSessionOperation": {count: 1, class: adminUserIdMember, why: "an owner's operation: a member actor is cancelled, failing closed"},

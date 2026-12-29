@@ -92,6 +92,9 @@ type userImportRoomWorldSettings struct {
 	// The signed policy says what a room's image holds for imports and the catalog lists its machine, so a device with a
 	// release's own launch source offers imports too, as the phone's app then does.
 	Shipped bool
+	// The signed policy says the payload root and the end of the rooms' image, as it does before the first room is made.
+	// Without them a device opens no session in a room that gives no report (user_scope4_test.go).
+	SaysRoomImage bool
 	// The world also signs its networks' names and certificates and serves their shared programs' pages, so an import that
 	// Dana got can be shared (user_import_shared_test.go). It needs a process of its own.
 	Shares bool
@@ -149,6 +152,8 @@ type userImportRoomWorld struct {
 	sponsor  *enclaveSponsor
 	tee      *userModelTeePath
 	git      *computetest.FakeGitHost
+	// The package registries, nil until openRegistry.
+	registry *computetest.FakeRegistry
 	// Signs people in at the git host; nil without HostsRepository.
 	hostIssuer *computetest.FakeOauthIssuer
 	// What the git host had been asked when Dana's own checkout stood (publishRepository).
@@ -248,6 +253,9 @@ func runUserImportRoomWorld(t *testing.T, settings *userImportRoomWorldSettings,
 					return self.git.DialContext(ctx, "tcp", net.JoinHostPort(host, "443"))
 				})
 			}
+		}
+		if settings.Product {
+			self.publishHarnesses(t)
 		}
 		self.openImports(ctx, t)
 		run(ctx, t, self)
@@ -405,6 +413,9 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 	extension := &directComputeExtension{
 		policy: func(policy *sidecar.ComputePolicy) {
 			self.enclaves.pinRooms(policy)
+			if self.settings.SaysRoomImage {
+				self.enclaves.sayRoomImage(policy)
+			}
 			if self.settings.Shipped {
 				self.pinImports(policy)
 			}
@@ -425,6 +436,13 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 			if self.settings.Measured != nil {
 				self.settings.Measured.provider.ApplyPolicy(policy)
 				self.settings.Measured.evidence.ApplyPolicy(policy)
+				// their provider's own text, without which none of its enclaves takes a new agent (DESIGN-COMPUTE §59.5)
+				if policy.Disclosure(enclaveFixtureDisclosureId) == nil {
+					policy.Disclosures = append(policy.Disclosures, &sidecar.ComputePolicyDisclosure{Id: enclaveFixtureDisclosureId, Version: 1, GraceDays: 14,
+						SinceMs: policy.Disclosures[0].SinceMs, Locales: []*sidecar.ComputePolicyDisclosureText{{Locale: "en",
+							Summary: "Synthetic text of the measured enclaves' provider.", Exposed: []string{"What their provider could see."},
+							Private: []string{"What the enclaves keep private."}}}})
+				}
 			}
 		},
 		settings: func(settings *computeservice.ComputeEngineSettings) {
@@ -952,7 +970,7 @@ func (self *userImportRoomWorld) decideOnPhone(ctx context.Context, id sidecar.I
 		}
 	}
 	answer := make(chan error, 1)
-	self.phone.app.GetApprovals().Decide(item.ApprovalId, verdict, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
+	userDecideShown(self.phone.app.GetApprovals(), item, verdict, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
 		if err == nil && (result == nil || !result.Ok) {
 			err = fmt.Errorf("the phone's decision: %+v", result)
 		}

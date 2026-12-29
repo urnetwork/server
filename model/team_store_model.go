@@ -134,6 +134,10 @@ func creditTeamStorePeriodInTx(ctx context.Context, tx server.PgTx, period *Team
 	}
 	start, end := period.StartTime.UTC(), period.EndTime.UTC()
 	graceEndTime := end.Add(TeamStoreSeatGrace)
+	if reversed && (seat == nil || seat.PeriodStartTime.Before(start)) {
+		// before the renewal, which settles the Pro days that the period covers
+		addTeamStoreRefundReversedInTx(ctx, tx, period.NetworkId, period.Market, period.TransactionId)
+	}
 	if err := AddSubscriptionRenewalInTx(tx, ctx, &SubscriptionRenewal{
 		NetworkId:          period.NetworkId,
 		SubscriptionType:   SubscriptionTypeTeam,
@@ -339,25 +343,75 @@ func teamStoreMarkets() []SubscriptionMarket {
 	return []SubscriptionMarket{SubscriptionMarketApple, SubscriptionMarketGoogle}
 }
 
-// Puts on file, once, that the store gave the payment's money back, whether or not it was credited yet
-// and whichever network it was for, nil where none is known. Pro's record of a voided Google Play
-// order is the same event (play_voided_order_model.go). The caller names a Team's payment, and records
-// it before it ends what the payment gave (RefundTeamStoreTransaction).
+// Puts on file, once until the store takes it back, that the store gave the payment's money back, whether
+// or not it was credited yet and whichever network it was for, nil where none is known. Pro's record of a
+// voided Google Play order is the same event (play_voided_order_model.go). The caller names a Team's
+// payment, and records it before it ends what the payment gave (RefundTeamStoreTransaction).
 // Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
 func AddTeamStoreRefundInConn(connOwner server.PgConn, ctx context.Context, market SubscriptionMarket, transactionId string, networkId *server.Id, reason string) (added bool) {
 	if !server.SidecarMg6Linked() || transactionId == "" {
 		return false
 	}
 	server.TxInConn(ctx, connOwner, func(tx server.PgTx) {
-		added = AddPaymentReconciliationEventOnceInTx(tx, ctx, &PaymentReconciliationEvent{
-			RunId: server.NewId(), Store: market, NetworkId: networkId, Action: PaymentReconcileActionRefunded, Evidence: transactionId,
-			Details: map[string]any{"reason": reason, "leg": "team"},
-		})
+		if added = !teamStoreRefundStandsInTx(ctx, tx, market, transactionId); added {
+			server.Raise(AddPaymentReconciliationEventInTx(tx, ctx, &PaymentReconciliationEvent{
+				RunId: server.NewId(), Store: market, NetworkId: networkId, Action: PaymentReconcileActionRefunded, Evidence: transactionId,
+				Details: map[string]any{"reason": reason, "leg": "team"},
+			}))
+		}
 	}, server.TxReadCommitted)
 	return
 }
 
-// Whether AddTeamStoreRefundInConn put the payment's refund on file.
+// Of a payment_reconciliation_event named event: a refund that the store didn't take back since.
+const refundStandsSql = `
+	event.action = '` + PaymentReconcileActionRefunded + `' AND
+	NOT event.dry_run AND
+	NOT EXISTS (
+		SELECT 1
+		FROM payment_reconciliation_event reversal
+		WHERE
+			reversal.store = event.store AND
+			reversal.action = '` + PaymentReconcileActionRefundReversed + `' AND
+			reversal.evidence = event.evidence AND
+			NOT reversal.dry_run AND
+			event.event_time <= reversal.event_time
+	)
+`
+
+func teamStoreRefundStandsInTx(ctx context.Context, tx server.PgTx, market SubscriptionMarket, transactionId string) (stands bool) {
+	server.Raise(tx.QueryRow(
+		ctx,
+		`
+			SELECT EXISTS (
+				SELECT 1
+				FROM payment_reconciliation_event event
+				WHERE event.store = $1 AND event.evidence = $2 AND `+refundStandsSql+`
+			)
+		`,
+		market,
+		transactionId,
+	).Scan(&stands))
+	return
+}
+
+// Puts on file that the store took its refund of the payment back and the period runs again. The seats
+// say so only until the next period has them (teamProPeriodsInTx).
+func addTeamStoreRefundReversedInTx(ctx context.Context, tx server.PgTx, networkId server.Id, market SubscriptionMarket, transactionId string) {
+	if !teamStoreRefundStandsInTx(ctx, tx, market, transactionId) {
+		return
+	}
+	server.Raise(AddPaymentReconciliationEventInTx(tx, ctx, &PaymentReconciliationEvent{
+		RunId:     server.NewId(),
+		Store:     market,
+		NetworkId: &networkId,
+		Action:    PaymentReconcileActionRefundReversed,
+		Evidence:  transactionId,
+		Details:   map[string]any{"leg": "team"},
+	}))
+}
+
+// Whether AddTeamStoreRefundInConn put a refund of the payment on file, taken back since or not.
 // Reuse the caller's PostgreSQL session; nil selects the outer acquisition boundary.
 func TeamStorePaymentRefundedInConn(connOwner server.PgConn, ctx context.Context, market SubscriptionMarket, transactionId string) (refunded bool) {
 	server.DbInConn(ctx, connOwner, func(conn server.PgConn) {
@@ -526,6 +580,7 @@ func RestoreTeamStoreTransactionInConn(connOwner server.PgConn, ctx context.Cont
 				endTime,
 			) {
 				if restored = restoreTeamStoreSeatInTx(ctx, tx, seat, endTime, renews, now); restored {
+					addTeamStoreRefundReversedInTx(ctx, tx, networkId, market, transactionId)
 					settleTeamProDaysInTx(tx, ctx, networkId, now)
 					// a transaction pays for one subscription
 					return

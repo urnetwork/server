@@ -121,7 +121,7 @@ func newMcpServerWith(settings *McpServerSettings, deps *McpEnclaveDependencies,
 	// their rows' own answers (enclave_create, enclave_status, enclave_stop
 	// and disclosure_ack)
 	if McpCatalogListed() {
-		registerEnclaveTools(mcpServer, deps)
+		registerEnclaveTools(mcpServer, deps, listingSafe)
 	}
 
 	return mcpServer

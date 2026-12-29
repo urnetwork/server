@@ -71,7 +71,15 @@ func newInternalGateTestBearer(t *testing.T) (string, string) {
 	return bearer, hex.EncodeToString(digest[:])
 }
 
-// A personal network at base 1 and memberAdmitCount statements after it, its sequencer reading pageCount entries a
+// Has our servers hold the network's log, as a hosted plan's: any other network keeps its own (409).
+func holdInternalGateTestLog(t *testing.T, ctx context.Context, networkId server.Id) {
+	t.Helper()
+	if err := model.Testing_HoldNetworkLog(ctx, networkId); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A network whose log our servers hold, at base 1 and memberAdmitCount statements after it, its sequencer reading pageCount entries a
 // page, served to connect's, sockets' and evs's bearers.
 func newInternalGateTestWorld(t *testing.T, memberAdmitCount int, pageCount int) *internalGateTestWorld {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -82,6 +90,7 @@ func newInternalGateTestWorld(t *testing.T, memberAdmitCount int, pageCount int)
 		t.Fatal(err)
 	}
 	networkId := server.NewId()
+	holdInternalGateTestLog(t, ctx, networkId)
 	world := sidecartest.NewConfigLogSuiteWorldFor(ctx, cluster, sidecar.Id(networkId), sidecar.NewId(), sidecar.NewId())
 	settings := model.DefaultConfigLogSettings()
 	settings.Clock = world.Clock()
@@ -175,6 +184,7 @@ func (self *internalGateTestWorld) source(caller server.InternalGateCaller) *sid
 // connect's source reads the genesis, every entry page by page and a base's rows held to their hash from the real
 // routes, and a gate cache over it loads the network at the log's tip.
 func TestInternalGateProjectionServesAGateSource(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	world := newInternalGateTestWorld(t, 4, 2)
 	source := world.source(server.InternalGateCallerConnect)
 	networkId := sidecar.Id(world.networkId)
@@ -244,6 +254,7 @@ func TestInternalGateProjectionServesAGateSource(t *testing.T) {
 // A page starts at the retention point when the position asked is before it: the entries the store no longer holds
 // are skipped, the genesis still comes with a read from 0, and the pages follow on to the tip.
 func TestInternalGateProjectionPagesFromTheRetentionPoint(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	world := newInternalGateTestWorld(t, 4, 2)
 	for _, n := range []uint64{1, 2} {
 		if err := world.cluster.Delete(world.ctx, sidecar.ConfigEntryKey(sidecar.Id(world.networkId), n)); err != nil {
@@ -279,6 +290,7 @@ func TestInternalGateProjectionPagesFromTheRetentionPoint(t *testing.T) {
 		t.Errorf("a read after a dropped position: %d entries, tip %+v", len(none.Entries), none.Tip)
 	}
 	empty := server.NewId()
+	holdInternalGateTestLog(t, world.ctx, empty)
 	status, body := world.get(sidecar.AclGateApiProjectionPath+empty.String(), authorization)
 	if status != http.StatusOK || string(body) == "" {
 		t.Fatalf("a network with no log answered %d", status)
@@ -292,6 +304,7 @@ func TestInternalGateProjectionPagesFromTheRetentionPoint(t *testing.T) {
 // Every request without a gate host's bearer, a malformed id, position or hash, and a process with no sequencer, each
 // answered before or without a read.
 func TestInternalGateProjectionRefusals(t *testing.T) {
+	server.DefaultTestEnv().Start(t)
 	world := newInternalGateTestWorld(t, 1, 8)
 	stranger, strangerDigest := newInternalGateTestBearer(t)
 	connect := "Bearer " + world.bearers[server.InternalGateCallerConnect]
@@ -311,6 +324,8 @@ func TestInternalGateProjectionRefusals(t *testing.T) {
 			t.Errorf("%s with connect's bearer answered %d", path, status)
 		}
 	}
+	emptyNetworkId := server.NewId()
+	holdInternalGateTestLog(t, world.ctx, emptyNetworkId)
 	cases := []struct {
 		path   string
 		status int
@@ -321,7 +336,8 @@ func TestInternalGateProjectionRefusals(t *testing.T) {
 		{path: projection + "?after=x", status: http.StatusBadRequest},
 		{path: sidecar.AclGateApiRowsPath + world.networkId.String() + "/" + hex.EncodeToString(rowsSha256[:16]), status: http.StatusBadRequest},
 		{path: sidecar.AclGateApiRowsPath + world.networkId.String() + "/" + "AB" + hex.EncodeToString(rowsSha256[1:]), status: http.StatusBadRequest},
-		{path: sidecar.AclGateApiRowsPath + server.NewId().String() + "/" + hex.EncodeToString(rowsSha256[:]), status: http.StatusNotFound},
+		{path: sidecar.AclGateApiRowsPath + emptyNetworkId.String() + "/" + hex.EncodeToString(rowsSha256[:]), status: http.StatusNotFound},
+		{path: sidecar.AclGateApiRowsPath + server.NewId().String() + "/" + hex.EncodeToString(rowsSha256[:]), status: http.StatusConflict},
 	}
 	for _, c := range cases {
 		if status, _ := world.get(c.path, connect); status != c.status {

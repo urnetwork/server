@@ -1822,6 +1822,7 @@ func SetContractStream(
 			// stream changed after the read before the creation transaction
 			var payerNetworkId, companionContractId *server.Id
 			var sourceNetworkId, destinationNetworkId server.Id
+			var sourceId, destinationId server.Id
 			var transferByteCount ByteCount
 			var createTime time.Time
 			changed := false
@@ -1835,7 +1836,7 @@ func SetContractStream(
 						stream_id IS DISTINCT FROM $2 AND
 						(stream_id IS NULL OR stream_id = $3)
 					RETURNING payer_network_id, source_network_id, destination_network_id,
-						transfer_byte_count, companion_contract_id, create_time
+						transfer_byte_count, companion_contract_id, create_time, source_id, destination_id
 				`,
 				contractId,
 				streamId,
@@ -1845,17 +1846,19 @@ func SetContractStream(
 				for rows.Next() {
 					changed = true
 					server.Raise(rows.Scan(&payerNetworkId, &sourceNetworkId, &destinationNetworkId,
-						&transferByteCount, &companionContractId, &createTime))
+						&transferByteCount, &companionContractId, &createTime, &sourceId, &destinationId))
 				}
 			})
 			// DESIGN.md 20.6: a relayed contract later bound to a P2P stream
-			// returns all of its reservation, after the commit
+			// returns all of its reservation, after the commit, and counts what
+			// our relay carries of it from here on
 			if changed && relayedContractCandidate(payerNetworkId, sourceNetworkId, destinationNetworkId, transferByteCount, companionContractId) {
 				var hasEscrow bool
 				server.Raise(tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM transfer_escrow WHERE contract_id = $1)`, contractId).Scan(&hasEscrow))
 				if !hasEscrow {
 					payer, created := *payerNetworkId, createTime
 					releaseRelayed = func() {
+						openRelayCarried(ctx, contractId, sourceId, destinationId)
 						releaseRelayedContractReservations(ctx, contractId, payer, created)
 					}
 				}
@@ -3288,11 +3291,12 @@ func CreateContractNoEscrowWithExpiration(
 	// (contract_stream_binding.go)
 	resolveContractStreamBinding(ctx)
 	return createContractNoEscrowResolved(ctx, sourceNetworkId, sourceId, destinationNetworkId, destinationId,
-		contractTransferByteCount, usageOriginIsSource)
+		contractTransferByteCount, usageOriginIsSource, nil)
 }
 
 // CreateContractNoEscrowWithExpiration once its stream binding is resolved, for a caller that read
-// it to decide the path (ReserveRelayedContract).
+// it to decide the path (ReserveRelayedContract). payerNetworkId is a relayed contract's payer, nil
+// for none.
 func createContractNoEscrowResolved(
 	ctx context.Context,
 	sourceNetworkId server.Id,
@@ -3301,10 +3305,11 @@ func createContractNoEscrowResolved(
 	destinationId server.Id,
 	contractTransferByteCount ByteCount,
 	usageOriginIsSource bool,
+	payerNetworkId *server.Id,
 ) (contractId server.Id, expirationTime time.Time, returnErr error) {
 	leaveTransaction := server.EnterContractCreationStage(ctx, server.ContractStageTransaction)
 	server.Tx(ctx, func(tx server.PgTx) {
-		contractId, expirationTime, returnErr = createContractNoEscrowInTx(
+		contractId, expirationTime, returnErr = createContractNoEscrowForPayerInTx(
 			ctx,
 			tx,
 			sourceNetworkId,
@@ -3313,6 +3318,7 @@ func createContractNoEscrowResolved(
 			destinationId,
 			contractTransferByteCount,
 			usageOriginIsSource,
+			payerNetworkId,
 		)
 	}, server.TxReadCommitted)
 	leaveTransaction()
@@ -3339,6 +3345,23 @@ func createContractNoEscrowInTx(
 	destinationId server.Id,
 	contractTransferByteCount ByteCount,
 	usageOriginIsSource bool,
+) (contractId server.Id, expirationTime time.Time, returnErr error) {
+	return createContractNoEscrowForPayerInTx(ctx, tx, sourceNetworkId, sourceId, destinationNetworkId, destinationId,
+		contractTransferByteCount, usageOriginIsSource, nil)
+}
+
+// createContractNoEscrowInTx's with a payer in the row, which is what names a relayed contract
+// (relayedContractCandidate). Nil for none.
+func createContractNoEscrowForPayerInTx(
+	ctx context.Context,
+	tx server.PgTx,
+	sourceNetworkId server.Id,
+	sourceId server.Id,
+	destinationNetworkId server.Id,
+	destinationId server.Id,
+	contractTransferByteCount ByteCount,
+	usageOriginIsSource bool,
+	payerNetworkId *server.Id,
 ) (contractId server.Id, expirationTime time.Time, returnErr error) {
 	ctx = providerWorkSessionContext(ctx)
 	// A shard-owned probe always pays from its private grant. Ordinary network
@@ -3378,12 +3401,13 @@ func createContractNoEscrowInTx(
                     usage_origin_is_source,
                     create_time,
                     expiration_time,
-                    stream_id
+                    stream_id,
+                    payer_network_id
                 )
 	            SELECT
 	                $1, $2, $3, $4, $5, $6, $7,
 	                create_time, LEAST(date_trunc('milliseconds', create_time) + $8 * INTERVAL '1 millisecond', $10::timestamp),
-	                $9
+	                $9, $11
 	            FROM creation_clock
 	            RETURNING expiration_time
 	        `,
@@ -3397,6 +3421,7 @@ func createContractNoEscrowInTx(
 		DefaultContractExpiration.Milliseconds(),
 		streamId,
 		deadline,
+		payerNetworkId,
 	).Scan(&expirationTime))
 	readContractExtenderEndpointsInTx(ctx, tx, sourceId, destinationId).insertInTx(ctx, tx, contractId)
 	server.AddTxCommitCount(tx, &contractOpenedCounter, 1)

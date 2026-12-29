@@ -452,7 +452,7 @@ func prog1Share(ctx context.Context, t testing.TB, shares *programShareWorld, de
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: prog1Goal}, ToolCalls: []*computetest.ScriptedToolCall{{Id: "prog1-manifest", Name: "program_manifest", Arguments: "{}"}}},
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: "prog1-manifest"}, ToolCalls: []*computetest.ScriptedToolCall{{Id: "prog1-propose", Name: "program_propose", Arguments: proposal}}},
 	)
-	terminal := openTmplTerminal(ctx, t, desktop.terminal.command(ctx, desktop.terminal.executable, "program", "share", program.Id.String(), "--goal="+prog1Goal))
+	terminal := openTmplTerminal(ctx, t, desktop.terminal.command(ctx, desktop.terminal.executable, "program", "share", program.Id.String(), "--goal="+prog1Goal, "--audience=anyone"))
 	terminal.awaits(t, "the question on the history", "Let the editor model read this program's projected history?")
 	terminal.keys(t, "n\n")
 	terminal.awaits(t, "the editor's model and goal", "Editor model "+prog1Model("stage"), "Goal "+prog1Goal, "Model may read history false", "Send this goal and the program to this model")
@@ -1013,7 +1013,7 @@ func TestE2eUserProg2(t *testing.T) {
 		sam.comesTo(ctx, t, digest, sidecar.ProgramScheduleCompleted, morning(1))
 		sam.requireRead(t, "first-mail")
 		sam.opens(ctx, t, firstDigest)
-		sam.tells(ctx, t, digest)
+		sam.tells(ctx, t, digest, sidecar.ProgramFinishReasonGoalDone)
 		sayUserReview(prog2Desktop, "ur program show", sam.showsGoal(ctx, t, digest), prog2DigestTask, prog2Goal)
 		sam.comesTo(ctx, t, mailed, sidecar.ProgramScheduleRunning, morning(1))
 		if count := sam.delivered(ctx, t, sam.mailbox.Address, unanswered); count != 0 {
@@ -1031,6 +1031,8 @@ func TestE2eUserProg2(t *testing.T) {
 			t.Fatalf("ur program ls does not say why the mailed digest ended:\n%s", listed)
 		}
 		sayUserReview(prog2Desktop, prog2List, listed, stopped)
+		// the first time that fails is told once, and the schedule goes on (owner decision 1256)
+		sam.tells(ctx, t, mailed, sidecar.ProgramFinishReasonScheduleFailed)
 		sam.settle(unanswered, false)
 		qualification.checkpoint(t, sam.world)
 
@@ -1046,7 +1048,7 @@ func TestE2eUserProg2(t *testing.T) {
 		sam.settle(answered, true)
 		sam.comesTo(ctx, t, digest, sidecar.ProgramScheduleCompleted, morning(2))
 		sam.opens(ctx, t, secondDigest)
-		sam.tells(ctx, t, digest)
+		sam.tells(ctx, t, digest, sidecar.ProgramFinishReasonGoalDone)
 
 		// it is off from then until eight hours past the third morning, which is gone for good
 		calls = len(sam.engine.Calls())
@@ -1077,44 +1079,28 @@ func TestE2eUserProg2(t *testing.T) {
 		if off := sam.schedule(t, mailed); off.State != "off" || !off.NextRun.IsZero() {
 			t.Fatalf("the mailed digest's schedule is %+v after Sam turned it off", off)
 		}
-		refused := make(chan struct{}, 1)
-		stop, err := sam.core.WatchProgramStatus(func() {
-			select {
-			case refused <- struct{}{}:
-			default:
-			}
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer stop()
 		digest.Agents[0].Spec.Instructions = prog2EditedTask
 		sam.put(ctx, t, digest, &version)
-		held := func(when string) {
+		held := func(when, outcome string) {
 			t.Helper()
-			if row := sam.schedule(t, digest); row.State != "paused" || !row.Paused || row.WaitsOn != "approval" || row.LastOutcome != sidecar.ProgramScheduleSkippedLate {
+			if row := sam.schedule(t, digest); row.State != "paused" || !row.Paused || row.WaitsOn != "approval" || row.LastOutcome != outcome {
 				t.Fatalf("%s the changed digest's schedule is %+v", when, row)
 			}
 			if made := len(sam.engine.Calls()); made != calls {
 				t.Fatalf("%s the changed digest made %d model calls", when, made-calls)
 			}
 		}
-		held("before its morning")
-		select {
-		case <-refused:
-		default:
-		}
+		held("before its morning", sidecar.ProgramScheduleSkippedLate)
+		// that morning ends with nothing run, and the desktop tells him that the schedule waits for him
 		sam.clock.advanceTo(t, morning(3))
-		select {
-		case <-refused:
-		case <-ctx.Done():
-			t.Fatalf("the runner never refused the changed digest: %v; %s", ctx.Err(), sam.standing())
-		}
-		held("on its morning")
-		if listed = sam.ur(ctx, t, travel, "program", "ls", "--scheduled"); !strings.Contains(listed, "paused: approval") {
+		sam.pauses(ctx, t, digest)
+		sam.tells(ctx, t, digest, sidecar.ProgramFinishReasonSchedulePaused)
+		held("on its morning", sidecar.ProgramScheduleStopped)
+		const uncovered = "Paused: your approval no longer covers this program"
+		if listed = sam.ur(ctx, t, travel, "program", "ls", "--scheduled"); !strings.Contains(listed, uncovered) {
 			t.Fatalf("ur program ls does not say what the changed digest waits for:\n%s", listed)
 		}
-		sayUserReview(prog2Desktop, prog2List, listed, "paused: approval")
+		sayUserReview(prog2Desktop, prog2List, listed, uncovered)
 		qualification.checkpoint(t, sam.world)
 
 		// he lives in New York by the day before the clocks move there, and approves the digest as it now is
@@ -1125,17 +1111,13 @@ func TestE2eUserProg2(t *testing.T) {
 		moved := prog2SavingsMorning(t, savings, sam.clock.Now())
 		before := time.Date(moved.Year(), moved.Month(), moved.Day()-1, 7, 0, 0, 0, savings)
 		sam.clock.advanceTo(t, before.Add(7*time.Hour))
-		// the morning that waited for his approval all this time passed its pause limit, and starts no more
-		sam.givesUp(ctx, t, digest)
-		if made := len(sam.engine.Calls()); made != calls {
-			t.Fatalf("the changed digest made %d model calls past its pause limit", made-calls)
-		}
+		// the schedule waits for him however long he takes, and no morning since came due
+		held("months later", sidecar.ProgramScheduleStopped)
 		sam.scheduleAtTerminal(ctx, t, digest, prog2SavingsZone)
-		// The mornings at home that went by while the change waited passed with that one, and his approval starts later ones
-		// alone. His record signs it by the real clock, though, months behind the schedules' own, so New York's seven o'clock
-		// of that day counts as missed too where home's came before it. Home is where it is evening as the case runs.
-		approved := sidecar.ProgramSchedulePausedTimeout
-		if prog2Morning(sam.home, sam.clock.Now().Add(-24*time.Hour), 0).Before(before) {
+		// His approval starts later mornings alone. His record signs it by the real clock, though, months behind the
+		// schedules' own, so New York's mornings since the one that ended count as missed, up to that day's.
+		approved := sidecar.ProgramScheduleStopped
+		if morning(3).Before(before) {
 			approved = sidecar.ProgramScheduleSkippedLate
 		}
 		sam.comesTo(ctx, t, digest, approved, moved)
@@ -1147,7 +1129,7 @@ func TestE2eUserProg2(t *testing.T) {
 		after := time.Date(moved.Year(), moved.Month(), moved.Day()+1, 7, 0, 0, 0, savings)
 		sam.comesTo(ctx, t, digest, sidecar.ProgramScheduleCompleted, after)
 		sam.opens(ctx, t, lastDigest)
-		sam.tells(ctx, t, digest)
+		sam.tells(ctx, t, digest, sidecar.ProgramFinishReasonGoalDone)
 		if edited := dueText(sam.engine.Calls()[calls].Request); !strings.Contains(edited, prog2EditedTask) {
 			t.Fatalf("the approved digest runs by other words than Sam's:\n%s", edited)
 		}
@@ -1216,7 +1198,7 @@ func TestE2eUserProg2Disclosure(t *testing.T) {
 		// the lb refuses the run's first authorization: his laptop asks again, and the run makes one call within its budget
 		authorized := qualification.disturb(t, sam.world.World, userRefusedAuthorization())
 		sam.script(t, "narrow", 1)
-		sam.morning(ctx, t, 0, sidecar.ProgramScheduleStopped, 1)
+		sam.morning(ctx, t, 0, sidecar.ProgramScheduleStopped, sidecar.ProgramScheduleReasonBudget, 1)
 		authorized()
 		if stops := sam.stopped(); len(stops) != 1 || !strings.HasPrefix(stops[0], sidecar.HarnessStopError+": ") || !strings.Contains(stops[0], "the run's budget has") {
 			t.Fatalf("the run ended as %q, want it to stop at its budget", stops)
@@ -1228,7 +1210,7 @@ func TestE2eUserProg2Disclosure(t *testing.T) {
 		// Sam gives it more, and the next one ends its work
 		sam.schedule(ctx, t, prog2PaidWideNanoUsd, acknowledges(1), "Budget $0.20 a run and $1.00 a month")
 		sam.script(t, "wide", 2)
-		sam.morning(ctx, t, 1, sidecar.ProgramScheduleCompleted, 2)
+		sam.morning(ctx, t, 1, sidecar.ProgramScheduleCompleted, "", 2)
 		if stops := sam.stopped(); len(stops) != 1 || !strings.HasPrefix(stops[0], sidecar.HarnessStopEnded+":") {
 			t.Fatalf("the run ended as %q", stops)
 		}
@@ -1238,7 +1220,7 @@ func TestE2eUserProg2Disclosure(t *testing.T) {
 
 		// the provider says it keeps what it is sent now, so the next run sends it nothing
 		sam.outside.publish(t, ctx, sam.world, sam.par15Laptop, 2, directFixtureDisclosure)
-		sam.morning(ctx, t, 2, sidecar.ProgramScheduleStopped, 0)
+		sam.morning(ctx, t, 2, sidecar.ProgramScheduleStopped, sidecar.ProgramScheduleReasonModel, 0)
 		if stops := sam.stopped(); 1 < len(stops) || len(stops) == 1 && !strings.HasPrefix(stops[0], sidecar.HarnessStopDisclosureRequired+":") {
 			t.Fatalf("the run ended as %q, want it to stop at the disclosure", stops)
 		}
@@ -1248,7 +1230,7 @@ func TestE2eUserProg2Disclosure(t *testing.T) {
 		sam.schedule(ctx, t, prog2PaidWideNanoUsd, acknowledges(2))
 		accepted()
 		sam.script(t, "acknowledged", 2)
-		sam.morning(ctx, t, 3, sidecar.ProgramScheduleCompleted, 2)
+		sam.morning(ctx, t, 3, sidecar.ProgramScheduleCompleted, "", 2)
 		if refused := sam.world.provider.Refusals(); len(refused) != 0 {
 			t.Fatalf("the provider refused %d calls", len(refused))
 		}

@@ -107,7 +107,7 @@ type bwApp struct {
 	disk *bwStoreDisk
 	// every act on the device waits for its person's answer, making an address among them, as in an app of its own
 	asks bool
-	// the device's approval gate, and what takes it down again
+	// the approval gate the device's app hosts, and what takes Dana's own taps from before it
 	stock  *sidecar.ApprovalGate
 	ungate func()
 }
@@ -272,12 +272,7 @@ func (self *bwHome) senderResolver() (*sidecar.MailSenderResolver, error) {
 func (self *bwApp) becomeStore(ctx context.Context, t testing.TB) {
 	t.Helper()
 	core := self.app.Core()
-	self.home.await(ctx, t, "the "+self.Name+"'s own island", func() error {
-		if follower := core.ConfigFollower(); core.StorageMode() != sidecar.StorageModeIsland || follower == nil || follower.VerifiedState() == nil {
-			return fmt.Errorf("its storage is %s", core.StorageMode())
-		}
-		return nil
-	})
+	self.home.startIsland(ctx, t, self.userSdkPhone)
 	self.home.await(ctx, t, "the "+self.Name+"'s designation as the store", func() error {
 		// refused until the device has heard the network's tier
 		return core.DesignateStoreIndexer(ctx, &sidecar.DaemonStorageDesignateParams{}, sidecar.SidecarActConfirmed)
@@ -324,38 +319,18 @@ func (self *bwApp) admit(ctx context.Context, t testing.TB, joining *bwApp) {
 	})
 }
 
-// Puts the approval gate on the device, as ur daemon does on a computer, with Dana's tap standing for her decision on
+// Waits for the approval gate the device's app hosts, and puts Dana's tap before it, which stands for her decision on
 // bwOwnActs alone, and for none where the device asks. Every other act that needs her waits for her answer in an app.
 func (self *bwApp) takeActs(ctx context.Context, t testing.TB) {
 	t.Helper()
 	core := self.app.Core()
-	follower := core.ConfigFollower()
-	client := follower.Client()
-	stock, remove, err := core.InstallApprovalGateIfAbsent(&sidecar.ApprovalGateSources{
-		Grants: follower.AclEngine(),
-		States: func() (sidecar.ApprovalStates, error) { return follower.ApprovalStates(client) },
-	})
-	if err != nil || stock == nil {
-		t.Fatalf("install the %s's approval gate: %v", self.Name, err)
-	}
-	if _, err := stock.Reconcile(ctx); err != nil {
-		remove()
-		t.Fatalf("reconcile the %s's approval gate: %v", self.Name, err)
-	}
-	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	var running sync.WaitGroup
-	running.Go(func() { stock.Inbox().Run(runCtx) })
-	self.stock = stock
-	removeOwn := func() {}
+	stock := awaitAppGate(ctx, t, "the "+self.Name, core)
+	self.stock, self.ungate = stock, func() {}
 	if !self.asks {
-		removeOwn = core.InstallGate(&worldDeviceGate{next: stock, approved: bwOwnActs()})
+		core.InstallGate(&worldDeviceGate{next: stock, approved: bwOwnActs()})
+		// the app takes its own gate down as it closes
+		self.ungate = sync.OnceFunc(func() { core.InstallGate(stock) })
 	}
-	self.ungate = sync.OnceFunc(func() {
-		removeOwn()
-		cancel()
-		running.Wait()
-		remove()
-	})
 }
 
 // The device's mail as its core runs it, once the app has attached and bound it.
@@ -1034,7 +1009,8 @@ func (self *bwCase) close(ctx context.Context, t testing.TB) {
 	} else {
 		statements = append(statements, "indexer_set by laptop")
 	}
-	statements = append(statements, "key_register by laptop", "repo_create(mailcfg) by laptop", "repo_create(mailbox) by laptop")
+	// the laptop's app writes forwarding's Delegation by itself as it opens
+	statements = append(statements, "delegation by laptop", "key_register by laptop", "repo_create(mailcfg) by laptop", "repo_create(mailbox) by laptop")
 	if self.Handset != nil {
 		deviceNames[self.Handset.sidecarId] = "phone"
 		admits := "laptop"

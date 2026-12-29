@@ -68,7 +68,7 @@ func (self *userTeeWorld) refusalCount(status int) int {
 }
 
 // Whether every script was taken and no call found none: the app made the calls the case names and no other, and gave up
-// canceledCount of them before an answer, as it does a hedge's loser. The seller refused none but for a machine's room,
+// canceledCount of them before an answer, which the seller sees where no broker reads on. It refused none but for a machine's room,
 // and goneCount for a machine it had taken down.
 func (self *userTeeWorld) requireScriptSpent(canceledCount int) {
 	self.t.Helper()
@@ -272,6 +272,7 @@ func TestE2eUserTee1(t *testing.T) {
 		// second is asked too.
 		first, second := service.Instance(pair.First.InstanceId), service.Instance(pair.Second.InstanceId)
 		base = len(service.Calls())
+		loser := base
 		first.SetFirstToken(time.Hour)
 		opened := make(chan struct{})
 		world.scriptTurn(&computetest.FakeTeeTurn{Text: "Too late.", OnOpen: func([]byte) { close(opened) }})
@@ -388,7 +389,8 @@ func TestE2eUserTee1(t *testing.T) {
 			world.t.Fatalf("the seller answered %d calls that a machine is gone and served %d", gone, len(service.Calls())-base)
 		}
 		world.reached("the machine taken down")
-		world.requireScriptSpent(1)
+		// her device left the hedge's loser, and the broker reads on for what was made of it: the seller sees nobody go
+		world.requireScriptSpent(0)
 
 		runInstances := map[string]bool{}
 		for _, call := range world.requireServedRecorded(ctx, dana) {
@@ -400,8 +402,11 @@ func TestE2eUserTee1(t *testing.T) {
 			replaced.First.InstanceId: true}); !maps.Equal(runInstances, kept) {
 			world.t.Fatalf("the record names machines %v for the run, which kept %v", runInstances, kept)
 		}
-		// the broker's recovery comes round to the refused calls and the hedge's loser
+		// the broker's recovery comes round to the refused calls, and the hedge's loser answers: she pays for that copy too
 		world.clock.Advance(time.Hour)
+		awaitPassiveVaultT3(world.t, ctx, "the end of the hedge's loser", func(context.Context) (bool, error) {
+			return service.Calls()[loser].Usage != nil, nil
+		})
 		world.requireLedger(ctx, directFixtureFunding, dana)
 		world.requirePrivate(map[string]string{"TEE-1 prompt": "Juniper canary", "TEE-1 answer": "Maple canary", "TEE-1 file": "Cedar canary"})
 		world.reached("the record, the ledger and the captures")

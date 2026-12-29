@@ -118,6 +118,8 @@ func openBw6Team(ctx context.Context, t testing.TB, bw *bwCase, world *userVaria
 	self.statements = append(self.statements, "repo_create(mailcfg) by first device", "repo_create(mailbox) by first device")
 
 	self.Receiver = self.addApp(ctx, t, "laptop", sdk.SidecarHostClassDesktop, settings.LaptopReceives)
+	// the laptop's app writes forwarding's Delegation by itself as it opens
+	self.statements = append(self.statements, "delegation by laptop")
 	self.Phone = self.Receiver.userSdkPhone
 	self.Receiver.takeActs(ctx, t)
 	self.Address = self.makeAddress(ctx, t, home.LocalPart)

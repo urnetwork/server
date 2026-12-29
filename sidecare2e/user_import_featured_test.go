@@ -154,6 +154,26 @@ func (self *imp23Release) candidate(ctx context.Context, skill *computetest.Fake
 	return candidate
 }
 
+// The reader's judgment again, of what the scanner finds in what candidate turns on now.
+func (self *imp23Release) judge(ctx context.Context, candidate *sidecar.ProgramFeaturedCandidate) {
+	self.t.Helper()
+	archive, err := self.archive(ctx, candidate.Skill.Repo, candidate.Skill.Commit, 64*1024*1024)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	found, err := sidecar.ScanProgramFeatured(candidate.Skill, archive)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	digest, err := found.Sha256()
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	for i := range candidate.Scans {
+		candidate.Scans[i].FindingsSha256 = digest
+	}
+}
+
 // Has this process's devices read list as their release's, until the test ends or another is installed.
 func (self *imp23Release) install(list []byte) {
 	self.t.Helper()
@@ -709,6 +729,8 @@ func TestE2eUserImp23Panel(t *testing.T) {
 	source := &imp23Source{}
 	settings := defaultUserImportRoomWorldSettings()
 	settings.ConfigureWorld = closing.join
+	// the policy its holders update is a whole one: their builder signs none whose room image says no payload root
+	settings.SaysRoomImage = true
 	settings.DeskPolicySource = func(host sidecar.ComputePolicySource) sidecar.ComputePolicySource {
 		source.host = host
 		return source

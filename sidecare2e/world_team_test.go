@@ -798,6 +798,12 @@ func (self *WorldTeam) AdmitMemberDevices(ctx context.Context, member *WorldTeam
 // with the proof that it makes from the link, and the inviting device reads the joins that wait, checks this one's proof
 // against the secret it kept and approves it. The approval signs member's MemberAdmit too where the log holds none yet.
 func (self *WorldTeam) joinByInvite(ctx context.Context, member *WorldTeamMember, invite *WorldTeamInvite, first *sidecart3.T3Device) error {
+	return self.joinCoreByInvite(ctx, member, invite, first.Name, first.Sidecar())
+}
+
+// joinByInvite for a first device that the world doesn't run, as a person's phone in the app: core is what it runs, and
+// name what the case calls it.
+func (self *WorldTeam) joinCoreByInvite(ctx context.Context, member *WorldTeamMember, invite *WorldTeamInvite, name string, core *sidecar.Sidecar) error {
 	if invite == nil {
 		return fmt.Errorf("%s's first device joins by an invite", member.Name)
 	}
@@ -805,8 +811,8 @@ func (self *WorldTeam) joinByInvite(ctx context.Context, member *WorldTeamMember
 	if err != nil {
 		return err
 	}
-	if err := first.Sidecar().AskToJoin(ctx, link, member.MemberId, false); err != nil {
-		return fmt.Errorf("%s asks to join: %w", first.Name, err)
+	if err := core.AskToJoin(ctx, link, member.MemberId, false); err != nil {
+		return fmt.Errorf("%s asks to join: %w", name, err)
 	}
 	inviter := invite.Inviter.Sidecar()
 	joins, err := func() ([]*sidecar.SidecarMemberJoinResult, error) {
@@ -817,16 +823,16 @@ func (self *WorldTeam) joinByInvite(ctx context.Context, member *WorldTeamMember
 	if err != nil {
 		return fmt.Errorf("%s reads who asks to join: %w", invite.Inviter.Name, err)
 	}
-	sidecarId := first.Sidecar().Identity().SidecarId
+	sidecarId := core.Identity().SidecarId
 	index := slices.IndexFunc(joins, func(join *sidecar.SidecarMemberJoinResult) bool { return join.SidecarId == sidecarId })
 	if index < 0 {
-		return fmt.Errorf("api lists no join of %s to %s", first.Name, invite.Inviter.Name)
+		return fmt.Errorf("api lists no join of %s to %s", name, invite.Inviter.Name)
 	}
 	if err := joins[index].Err; err != nil {
-		return fmt.Errorf("%s's join at %s: %w", first.Name, invite.Inviter.Name, err)
+		return fmt.Errorf("%s's join at %s: %w", name, invite.Inviter.Name, err)
 	}
 	if err := inviter.DecideApproval(ctx, *joins[index].ApprovalId, sidecar.SidecarDecisionApprove, sidecar.SidecarActConfirmed, nil); err != nil {
-		return fmt.Errorf("%s's admission by %s: %w", first.Name, invite.Inviter.Name, err)
+		return fmt.Errorf("%s's admission by %s: %w", name, invite.Inviter.Name, err)
 	}
 	return nil
 }

@@ -26,7 +26,7 @@ func runUserTeep8(t *testing.T) {
 	const image = "rolled"
 	const prompt, answer = "Juniper canary: file the harbor's lease.", "Maple canary: filed."
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	args := userTeepArgs(&userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, GateTime: now.Add(-interval)},
+	args := userTeepRotaArgs(t, &userTeeWorldArgs{Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, GateTime: now.Add(-interval)},
 		answer, "Filed too.", "Filed as well.", unmatched, "The lease is renewed.", "Filed again.")
 	runUserTeeCaseOf(t, "TEEP-8", args, func(ctx context.Context, world *userTeeWorld) {
 		t := world.t
@@ -156,6 +156,7 @@ func runUserTeep8(t *testing.T) {
 			if pinned.Profile(profile.Id) != nil {
 				t.Fatalf("the rolled image matches the reviewed profile %s", profile.Id)
 			}
+			world.seller.evidence.GpuFloor(profile)
 			changes.Profiles = append(changes.Profiles, &sidecar.ComputePolicyProfileChange{Provider: userTeeSlug, Profile: profile})
 		}
 		rota.publish(ctx, changes, dana)

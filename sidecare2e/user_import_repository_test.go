@@ -43,7 +43,7 @@ func init() {
 	if filepath.Base(os.Args[0]) != userImportRoomUrName || !sidecar.GitContainerWorkerCommandForTest(os.Args) {
 		return
 	}
-	if err := sidecar.ServeGitContainerWorkerForTest(os.Args); err != nil {
+	if err := sidecar.ServeGitContainerWorkerForTest(os.Args, os.Getenv(userImportRoomRootEnv)); err != nil {
 		os.Exit(1)
 	}
 	os.Exit(0)

@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -55,7 +54,7 @@ func TestE2eUserScope10Island(t *testing.T) {
 		defer cancel()
 		dana := openScope10App(ctx, t, home, scope10DanaHost, engine)
 		home.AllowPhoneApprovals(ctx, t)
-		dana.host(ctx, t)
+		awaitAppGate(ctx, t, scope10DanaHost, dana.terminal.core)
 		// api hands its mail to the mailbox made last, so Cleo's waits until Dana has signed up
 		away := &userVariantWorld{World: home.World, Space: home.Space, Settings: DefaultUserVariantSettings(userVariantIsland), Ingress: home.Ingress,
 			Now: home.Now, binary: home.binary, mailbox: newUserStart1SignupMailbox(t)}
@@ -177,35 +176,6 @@ func openScope10App(ctx context.Context, t testing.TB, world *userVariantWorld, 
 	return &scope10Desk{name: name, terminal: terminal, writer: writer, vault: vaultId, engine: engine}
 }
 
-// Gives the island host its approval gate, as `ur daemon` does on a computer. A phone's app has none but for its own mail
-// (QD-2025), so only a computer shares a program.
-func (self *scope10Desk) host(ctx context.Context, t testing.TB) {
-	t.Helper()
-	core := self.terminal.core
-	follower := core.ConfigFollower()
-	engine, client := follower.StandingPolicy()
-	if engine == nil {
-		t.Fatalf("%s follows no configuration to gate its actions by", self.name)
-	}
-	gate, remove, err := core.InstallApprovalGateIfAbsent(&sidecar.ApprovalGateSources{Grants: engine, States: func() (sidecar.ApprovalStates, error) {
-		return follower.ApprovalStates(client)
-	}})
-	if err != nil || gate == nil {
-		t.Fatalf("install the approval gate of %s: %v", self.name, err)
-	}
-	runCtx, cancel := context.WithCancel(ctx)
-	var running sync.WaitGroup
-	t.Cleanup(func() {
-		cancel()
-		running.Wait()
-		remove()
-	})
-	if _, err := gate.Reconcile(ctx); err != nil {
-		t.Fatalf("reconcile the approval gate of %s: %v", self.name, err)
-	}
-	running.Go(func() { gate.Inbox().Run(runCtx) })
-}
-
 // Dana prompts a new agent in her app, which answers without a helper: one program at once, and her star a
 // version of its own.
 func (self *scope10Desk) prompt(ctx context.Context, t testing.TB) sidecar.Id {
@@ -300,22 +270,19 @@ func (self *scope10Desk) shareFromIsland(ctx context.Context, t testing.TB, id s
 	if !ok || !strings.HasPrefix(host, "programs-") || path != review.ShareId || review.Name != scope10Name || review.History != history || !slices.Equal(scope10SheetNames(review.Agents), scope10Names(scope10EditedAgents())) {
 		t.Fatalf("the share sheet: %+v", review)
 	}
-	if review.Warning != sidecar.ProgramCommunityServingProofRequired || len(review.Serving) != 0 {
+	// her island's host is proved by her own device, and no device of hers runs what serves a share
+	if review.Warning != sidecar.ProgramCommunityServingNone || !review.UntilIndexer || len(review.Serving) != 0 {
 		t.Fatalf("the share sheet of an island warns %q and names %d serving devices", review.Warning, len(review.Serving))
 	}
-	sayUserReview(self.name, "the share sheet", raw, scope10Name, scope10Description, string(sidecar.ProgramCommunityServingProofRequired))
+	sayUserReview(self.name, "the share sheet", raw, scope10Name, scope10Description, string(sidecar.ProgramCommunityServingNone))
 	raw, err = programs.Share(review.ReviewId)
 	pending := userReviewJson[sidecar.ProgramShareResult](t, raw, err)
 	if pending.State != sidecar.ProgramShareStatePending || pending.ApprovalId == nil {
 		t.Fatalf("the share did not wait for Dana: %+v", pending)
 	}
-	awaitUserStart1Approval(ctx, t, self.terminal.app, pending.ApprovalId.String())
-	approvalId, err := sdk.ParseId(pending.ApprovalId.String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	item := awaitUserStart1Approval(ctx, t, self.terminal.app, pending.ApprovalId.String())
 	userVariantResult(ctx, t, "approve the share", func(callback sdk.SidecarResultCallback) {
-		self.terminal.app.GetApprovals().Decide(approvalId, sdk.SidecarDecisionApprove, callback)
+		userDecideShown(self.terminal.app.GetApprovals(), item, sdk.SidecarDecisionApprove, callback)
 	})
 	var shared *sidecar.ProgramShareResult
 	userRecoveryWait(ctx, t, "the approved share", func() (bool, error) {
@@ -326,7 +293,7 @@ func (self *scope10Desk) shareFromIsland(ctx context.Context, t testing.TB, id s
 		shared = userReviewJson[sidecar.ProgramShareResult](t, raw, err)
 		return shared.State == sidecar.ProgramShareStateShared, nil
 	})
-	if shared.Link != review.Link || shared.Warning != sidecar.ProgramCommunityServingProofRequired {
+	if shared.Link != review.Link || shared.Warning != sidecar.ProgramCommunityServingNone {
 		t.Fatalf("the approved share: %+v", shared)
 	}
 
@@ -335,7 +302,8 @@ func (self *scope10Desk) shareFromIsland(ctx context.Context, t testing.TB, id s
 		t.Fatal(err)
 	}
 	at := slices.IndexFunc(listed, func(share *sidecar.ProgramShareView) bool { return share.ShareId == review.ShareId })
-	if at < 0 || listed[at].History != history || listed[at].Warning != sidecar.ProgramCommunityServingProofRequired {
+	// the list warns only of a host that no device of hers can prove
+	if at < 0 || listed[at].History != history || listed[at].Warning != "" {
 		t.Fatalf("Dana's shares have no %s as she shared it: %+v", review.ShareId, listed)
 	}
 	label, _, _ := strings.Cut(host, ".")
@@ -343,7 +311,7 @@ func (self *scope10Desk) shareFromIsland(ctx context.Context, t testing.TB, id s
 		t.Fatalf("Dana's share is of %s at %s, the sheet of %s at %s", listed[at].AgentxSha256, listed[at].Host, review.AgentxSha256, label)
 	}
 	if endpoint := oauth.CommunityEdgeEndpoint(label, 443); endpoint != nil {
-		t.Fatalf("the sign-in gives a visitor of an unproved host the audience %v", endpoint.Audience)
+		t.Fatalf("the sign-in gives a visitor of a share nobody serves the audience %v", endpoint.Audience)
 	}
 	return review
 }

@@ -131,7 +131,7 @@ func runTestMix(t *testing.T, target MixTarget, byteRate float64) (*Measurement,
 	}
 	measurement := &Measurement{BlockByteCount: 1024, DataShardCount: 4, Settings: map[string]string{}}
 	var runErr error
-	runOnClock(t, clock, 100*time.Millisecond, func() {
+	advanceUntil(t, clock, 100*time.Millisecond, func() {
 		runErr = RunMix(context.Background(), bench, target, &fakeMixObserver{clock: clock, start: clock.Now()}, testMixSettings(), measurement)
 	})
 	if runErr != nil {

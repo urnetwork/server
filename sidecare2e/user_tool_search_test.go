@@ -256,13 +256,11 @@ func runUserTool1(t *testing.T, qualification *userToolQualification) {
 		if len(turn.ended) != 1 || turn.ended[0].Id != waiting.parked[0].Id {
 			t.Fatalf("the acknowledged search did not end once: %+v", turn.ended)
 		}
-		if told := desk.lastRead(); !strings.Contains(told, sidecar.WebSearchCodeSearchOff) || len(parallel.Settlements()) != 0 {
+		if told := desk.lastRead(); !strings.Contains(told, sidecar.WebSearchCodeTermsRequired) || len(parallel.Settlements()) != 0 {
 			t.Fatalf("a search ran before the clause was accepted: %s", told)
 		}
-		if exchanges := search.wire.admissions(); len(exchanges) != 1 || !bytes.Contains(exchanges[0].answer, []byte(computeservice.ComputeSearchOffReasonClause)) {
-			t.Fatalf("the broker did not name the clause in %d answers", len(exchanges))
-		}
-		if len(parallel.Requests()) != 0 || len(search.wire.authorizations()) != 0 {
+		// The first request to the gateway carries the question, so the device asks nobody until the clause is accepted.
+		if len(parallel.Requests()) != 0 || len(search.wire.admissions()) != 0 || len(search.wire.authorizations()) != 0 {
 			t.Fatal("the query left before the clause was accepted")
 		}
 

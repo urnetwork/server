@@ -212,6 +212,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /network/embed/accept":                    routeAccessNetwork,   // accept the offered Embed terms; the model takes the sign-in token only
 	"POST /services/contact-sales":                  routeAccessPublic,
 	"POST /friends/apply":                           routeAccessPublic,
+	"POST /bash/missing-commands":                   routeAccessPublic,   // names on a public list and counts, from nobody we could name
 	"POST /preferences/set-preferences":             routeAccessAppAdmin, // account email preferences
 	"POST /team-launch/notice":                      routeAccessNetwork,  // the account administrator alone, checked again at commit
 	"POST /preferences/confirm-email":               routeAccessPublic,   // the product-updates email's confirmation link; the token is the proof
@@ -463,6 +464,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /sidecar/enclave-invite":                  routeAccessClient,   // an Owner's or Admin's proved device, for the indexer enclave it started (DESIGN-COMPUTE 11.10)
 	"POST /sidecar/bind":                            routeAccessClient,   // appends the bearer's own client generation (§5.15)
 	"POST /sidecar/let-in":                          routeAccessClient,   // what the bearer's own device signed of who is let in (§7.10)
+	"POST /sidecar/storage-holder":                  routeAccessClient,   // which device has the network's own storage, signed by an Owner's (§7.9)
 	"GET /sidecar/identity/([^/]+)":                 routeAccessClient,   // a sidecar of the caller's network (§5.15)
 	"GET /sidecar/identity":                         routeAccessClient,   // ?client_id=: the sidecar a client of the caller's network binds
 	"GET /sidecar/signing-key/([^/]+)":              routeAccessClient,   // a signing key the caller's network names, by its hash (§5.15)
@@ -663,7 +665,7 @@ var routeAccessByRoute = map[string]routeAccess{
 	"POST /names/case-act":            routeAccessPublic,
 }
 
-// The routes that read no credential at all: public routes serving public bytes to every caller alike, in front of
+// The routes that read no credential at all: public routes answering every caller alike, in front of
 // which no gate reads a bearer, so a token sent there is never decoded, verified or counted, and the route learns an
 // address and never a member. The strict_exp, forwarding client and lag.dev guest gates, which every other public
 // route keeps, refuse a credential only after reading it, so these routes go without them; being public, they carry
@@ -673,7 +675,8 @@ var routeAccessByRoute = map[string]routeAccess{
 // but never a member" (§6.5). GET /hello is the one connect's client strategy asks, with the bearer of the request it
 // goes beside, to learn that api answers: refused, each of a sidecar's requests was one more refusal on the count that
 // watches for a sidecar's token where it has no business (HOME-10). GET /skills/pack names the files that a device then
-// takes by the model routes (DESIGN-COMPUTE §60.4), so it too never says who asks.
+// takes by the model routes (DESIGN-COMPUTE §60.4), so it too never says who asks. POST /bash/missing-commands takes a
+// report that says nothing of who sends it, so that a token sent with one by mistake doesn't either (§61.4, CO-235).
 var credentialUnreadRoutes = map[string]bool{
 	"GET /hello":                                  true,
 	"GET /skills/pack":                            true,
@@ -681,6 +684,7 @@ var credentialUnreadRoutes = map[string]bool{
 	"HEAD /compute/models/([^/]+)/index":          true,
 	"GET /compute/models/([^/]+)/chunks/([^/]+)":  true,
 	"HEAD /compute/models/([^/]+)/chunks/([^/]+)": true,
+	"POST /bash/missing-commands":                 true,
 }
 
 // The only routes a lag.dev guest's client token is accepted on
@@ -717,6 +721,7 @@ var strictExpRoutes = map[string]bool{
 	// §5.15's sidecar routes (CORE-M1-06)
 	"POST /sidecar/bind":               true,
 	"POST /sidecar/let-in":             true,
+	"POST /sidecar/storage-holder":     true,
 	"POST /sidecar/cloud-invite":       true,
 	"POST /sidecar/enclave-invite":     true,
 	"GET /sidecar/identity/([^/]+)":    true,

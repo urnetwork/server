@@ -77,6 +77,7 @@ func TestAForwardingDelegationsHostClientIsCheckedAtApi(t *testing.T) {
 		// the app device's client, another client of the network, and the sidecar's own client
 		sidecarSession, userId := newSidecarBindTestClient(t, ctx, "forwarding-host")
 		networkId := sidecarSession.ByJwt.NetworkId
+		holdTestNetworkLog(t, ctx, networkId)
 		hostSession := newForwardingHostTestClient(t, ctx, networkId, userId, "forwarding-host")
 		otherSession := newForwardingHostTestClient(t, ctx, networkId, userId, "forwarding-host")
 		sidecarClientId, hostClientId, otherClientId := *sidecarSession.ByJwt.ClientId, *hostSession.ByJwt.ClientId, *otherSession.ByJwt.ClientId

@@ -102,7 +102,8 @@ func TestTlsCommunityListenFactsCarryTlsEndpoints(t *testing.T) {
 			t.Fatalf("at Pro with its own storage the facts answered %+v, %v; want Pro's 20 and labels kept elsewhere", facts, err)
 		}
 
-		// with a compute plan, its standing read failing again
+		// with a compute plan and its log here, its standing read failing again
+		defer Testing_SetNetworkLogHasGenesis(func(context.Context, server.Id) (bool, error) { return true, nil })()
 		testDnsScopeSource(t, networkId)
 		standingErr = errors.New("the standing could not be read")
 		Testing_SetNetworkComputePlan(ctx, networkId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, now.Add(-time.Hour))

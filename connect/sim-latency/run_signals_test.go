@@ -42,6 +42,11 @@ func TestRunTeardownOutlastsACopyOfSIGTERM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// a program that a script runs in its background has SIGINT ignored, and so would the children: a signal that this
+	// program takes is one that they start with as the system has it
+	taken := make(chan os.Signal, 1)
+	signal.Notify(taken, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(taken)
 	for _, second := range []syscall.Signal{syscall.SIGTERM, syscall.SIGINT} {
 		child := exec.Command(executable, "-test.run=^TestRunTeardownChild$", "-test.count=1")
 		child.Env = []string{

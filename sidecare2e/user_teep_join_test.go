@@ -42,8 +42,9 @@ const (
 	userTeepTestSpend = 5 * userTeepDollar
 	// What the venue, the chain's fee and the pool may take of a top-up, in basis points.
 	userTeepTopupLoss = 30
-	// How Chutes' own refusal of an account that is empty reads on her device.
-	userTeepUnpaid = "the provider is at capacity: 402"
+	// How Chutes' own refusal of an account that is empty reads on her device: the broker tells a status about
+	// URnetwork's account there as a full instance, since she can do nothing about it.
+	userTeepUnpaid = "every verified instance the call was sent to answered at capacity"
 	// How her device says that the evidence endpoint answers no more reads for now.
 	userTeepEvidenceRate = "the device's TEE evidence reads are past their rate"
 	// How her device refuses a model that no catalog of hers lists.
@@ -84,7 +85,7 @@ func (self *userTeepTreasury) args(t testing.TB, says ...string) *userTeeWorldAr
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := userTeepArgs(&userTeeWorldArgs{
+	args := userTeepRotaArgs(t, &userTeeWorldArgs{
 		Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, SharedClock: true, Ungated: true, GammaHost: origin.Hostname(),
 	}, says...)
 	args.Deps, args.Harness = self.install, userTeepLongClaim

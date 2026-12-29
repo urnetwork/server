@@ -99,6 +99,7 @@ func (self *userFlTypedCommand) finish(t testing.TB) (string, error) {
 		t.Fatalf("read %s: %v", self.command, err)
 	}
 	self.ended = true
+	casePrinted(self.cmd, self.text())
 	err := self.cmd.Wait()
 	self.cancel()
 	self.file.Close()
@@ -125,6 +126,7 @@ func runUserFlScript(ctx context.Context, cli *userGatewayCli, args ...string) (
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
+	casePrinted(cmd, stdout.String()+stderr.String())
 	return stdout.String(), stderr.String(), err
 }
 

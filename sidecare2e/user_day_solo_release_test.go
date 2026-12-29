@@ -502,7 +502,7 @@ func createUserDay1SenderAlias(ctx context.Context, t testing.TB, client *sideca
 		t.Fatal("the phone's signed sender alias action differed from the requester's pending action")
 	}
 	s12SdkResult(ctx, t, "confirm Dana's new address", func(callback sdk.SidecarResultCallback) {
-		approvals.Decide(item.ApprovalId, sdk.SidecarDecisionApprove, callback)
+		userDecideShown(approvals, item, sdk.SidecarDecisionApprove, callback)
 	})
 	if err := phoneRecord.Flush(ctx); err != nil {
 		t.Fatalf("flush the phone's signed sender alias decision: %v", err)

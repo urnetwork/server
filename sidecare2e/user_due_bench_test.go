@@ -546,7 +546,7 @@ func (self *due29Bench) trial(ctx context.Context, trial harnessbench.DeadlineTr
 		return outcome, err
 	}
 	if workspace == "" {
-		if workspace, err = due29Workspace(directory); err != nil {
+		if workspace, err = userOneWorkspace(directory); err != nil {
 			return outcome, err
 		}
 	}
@@ -606,18 +606,6 @@ func (self *due29Bench) trial(ctx context.Context, trial harnessbench.DeadlineTr
 func due29Enclave(taskId string) bool {
 	number, _ := strconv.Atoi(strings.TrimPrefix(taskId, "HB-"))
 	return 13 <= number && number <= 22 || number == 41
-}
-
-// The one folder a new local agent works in.
-func due29Workspace(directory string) (string, error) {
-	entries, err := os.ReadDir(directory)
-	if err != nil {
-		return "", err
-	}
-	if len(entries) != 1 || !entries[0].IsDir() {
-		return "", fmt.Errorf("the agent's folder is not alone: %v", entries)
-	}
-	return filepath.Join(directory, entries[0].Name()), nil
 }
 
 // Whether a file holds the key's answer.

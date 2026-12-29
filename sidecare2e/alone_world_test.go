@@ -63,9 +63,10 @@ func TestAloneWorld(t *testing.T) {
 			// section 4). The services read the features that the apps' first record turns on, without which no network whose
 			// storage is with us starts. The storage format is the release's only one (owner decision 1583): with the earlier
 			// one no secret, calendar or provider key can be saved on our storage. What was replaced is deleted for real from
-			// the first day (owner decision 1585)
+			// the first day (owner decision 1585). A network may move its storage to our servers, without which no Team is sold to
+			// one that keeps it on a phone or a Mac, and files are deleted after a plan's end, as at the release
 			sidecarYamlLines: []string{worldAuthFeaturesForBuild(), "  availability: {enabled: true}", "  wake: {enabled: true}", "  escrow_draw_order: {enabled: true}",
-				"  format2: {purge: on, drop: on}",
+				"  format2: {purge: on, drop: on}", "  storage_move: {enabled: true}", "  downgrade_grace: {mode: on}",
 				"  full_sign_ins_since: " + server.NowUtc().Add(-time.Hour).Format(time.RFC3339)}}
 		// Teams are sold only while that order holds (DESIGN.md 20.9). On a server that runs for days it has held for
 		// longer than the 90 s that credit waits for; this one forgets the wait, and the world's own sidecar.yml says on

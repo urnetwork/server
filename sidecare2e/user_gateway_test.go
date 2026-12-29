@@ -1219,7 +1219,7 @@ func buildUserGatewayUr(t *testing.T) string {
 		t.Fatalf("locate the paired Sidecar source: %v", err)
 	}
 	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", path, ".")
-	cmd.Dir, cmd.Env = filepath.Join(strings.TrimSpace(string(moduleDirectory)), "cli"), env
+	cmd.Dir, cmd.Env = filepath.Join(strings.TrimSpace(string(moduleDirectory)), "cli", "ur"), env
 	if data, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build the workspace ur CLI: %v\n%s", err, data)
 	}
@@ -1340,7 +1340,7 @@ func newUserGatewayCli(t testing.TB, ctx context.Context, executable string, run
 func (self *userGatewayCli) command(ctx context.Context, path string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Dir, cmd.Env = self.home, self.env
-	return cmd
+	return caseTyped(cmd)
 }
 
 // Sends Dana's response through the CLI's controlling terminal once it displays the expected prompt.
@@ -1377,6 +1377,7 @@ func (self *userGatewayCli) confirm(t testing.TB, ctx context.Context, prompt st
 			break
 		}
 	}
+	casePrinted(cmd, output.String())
 	if err := cmd.Wait(); err != nil || !replied {
 		t.Fatalf("ur %v did not complete its terminal confirmation: %v\n%s", args, err, output.String())
 	}

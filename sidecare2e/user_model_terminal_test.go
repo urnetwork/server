@@ -616,11 +616,11 @@ func openUserModelTerminalHarness(t testing.TB, ctx context.Context, terminal *u
 	if err != nil {
 		t.Fatal(err)
 	}
-	entries, err := os.ReadDir(workspace)
-	if err != nil || len(entries) != 1 || !entries[0].IsDir() {
+	opened, err := userOneWorkspace(userWorkspaceParent(t, running))
+	if err != nil {
 		t.Fatalf("the terminal agent did not open its private workspace: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(workspace, entries[0].Name(), "terminal-note.txt"), []byte(userModelTerminalNote), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(opened, "terminal-note.txt"), []byte(userModelTerminalNote), 0600); err != nil {
 		t.Fatal(err)
 	}
 	settings := sdk.DefaultSidecarSettings()

@@ -1188,7 +1188,8 @@ func (self *userCiRunner) connect(ctx context.Context, path string, extraEnv ...
 	command.Dir = self.dir
 	command.Env = append([]string{"HOME=" + self.dir, "XDG_RUNTIME_DIR=" + self.dir, "XDG_CONFIG_HOME=" + self.dir,
 		"XDG_STATE_HOME=" + self.dir, "UR_INSTANCE=ci", "TERM=dumb"}, extraEnv...)
-	output, err := command.CombinedOutput()
+	output, err := caseTyped(command).CombinedOutput()
+	casePrinted(command, string(output))
 	return string(output), err
 }
 

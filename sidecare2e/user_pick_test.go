@@ -962,7 +962,7 @@ func TestE2eUserPick5(t *testing.T) {
 
 const (
 	userPickTeamFloor  = "Your team allows models in a TEE or on your device"
-	userPickTeeOnly    = "TEE only is on"
+	userPickTeeOnly    = "Not private is off"
 	userPickSignInGrok = "Sign in to Grok to use it"
 	// what the terminal asks before it saves a choice of models, and before a pick, which it names the task type of
 	userPickSetPrompt = "set the models key?"
@@ -1450,12 +1450,19 @@ func TestE2eUserPick7(t *testing.T) {
 			t.Errorf("Dana's picks became %v", picks)
 		}
 
-		// Step 4: Dana signs out of Grok, whose model backs her pick up. The next run asks before it calls anything.
-		if err := desktop.app.Plans().Disconnect(sidecar.PlanIdGrok); err != nil {
-			t.Fatalf("sign out of Grok: %v", err)
-		}
+		// Step 4: Dana signs out of Grok, whose model backs her pick up, on each device, since a login is its device's own.
+		// The next run there asks before it calls anything.
 		calls := len(world.chutes.Calls())
 		for _, seat := range []*userPickSeat{desktop, phone} {
+			if row := seat.picker(t, sidecar.PickerHardBug, false).Entry(backed); row == nil || row.Disabled != "" {
+				t.Errorf("%s has Dana's pick as %+v before she signs out there", seat.name, row)
+			}
+			told := userPlanGrokRequests(world.userPlanWorld)
+			if err := seat.app.Plans().Disconnect(sidecar.PlanIdGrok); err != nil {
+				t.Fatalf("sign out of Grok on %s: %v", seat.name, err)
+			}
+			// what the company hears of a sign-out is no request of a run
+			plans += userPlanGrokRequests(world.userPlanWorld) - told
 			awaitUserHelp(t, ctx, seat.name+"'s picker without Grok", func() bool {
 				row := seat.picker(t, sidecar.PickerHardBug, false).Entry(backed)
 				return row != nil && row.Disabled == userPickSignInGrok && row.Connect == sidecar.PlanIdGrok
@@ -1533,7 +1540,7 @@ func (self *userPickSeat) checkHarnessCannotPick(t testing.TB, ctx context.Conte
 			t.Fatal(err)
 		}
 	}, userHumanPrompt{prompt: "ready", answer: "go"}, userHumanPrompt{prompt: userPickAsks + "Chat? [y/N] ", answer: "y"})
-	if err != nil || !strings.Contains(shown, "ur ended ") || strings.Contains(shown, "ur ended 0") || !strings.Contains(shown, "never under a harness process") {
+	if err != nil || !strings.Contains(shown, "ur ended ") || strings.Contains(shown, "ur ended 0") || !strings.Contains(shown, sidecar.ErrDaemonMethodPersonOnly.Error()) {
 		t.Errorf("under a harness ur %v: %v\n%s", args, err, shown)
 	}
 	session, _, _, closeMcp := userCalendarMcp(ctx, t, self.device.T3Device)

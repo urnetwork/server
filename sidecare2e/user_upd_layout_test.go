@@ -46,7 +46,7 @@ var upd11Checked = regexp.MustCompile(`\[x\] (\w+)`)
 // and says yes to the one preview. Answers all that ur setup says.
 func upd11SetUp(ctx context.Context, t testing.TB, on *userOffComputer) string {
 	t.Helper()
-	terminal := on.Open(ctx, t, "ur", "setup")
+	terminal := on.OpenAtScreen(ctx, t, "ur", "setup")
 	on.Expect(ctx, t, terminal, "Approve only if the page shows this code:\r\n\r\n")
 	on.Expect(ctx, t, terminal, "\r\n")
 	prompt := userDocLoginPrompt.FindStringSubmatch(terminal.Screen())
@@ -311,18 +311,18 @@ func TestE2eUserUpd12(t *testing.T) {
 			tb.Fatalf("the cut-off update left other than its copy: %q", slices.Sorted(maps.Keys(userOffFiles(tb, on, "/usr/local/lib/ur", nil))))
 		}
 
-		// 1. eight days with ur.io out of reach: its name leads to an address where nothing listens
+		// 1. eight days with GitHub out of reach: its name leads to an address where nothing listens
 		reached, err := on.ReadFile("/etc/hosts")
 		if err != nil {
 			tb.Fatal(err)
 		}
 		if strings.Count(string(reached), kit.Address+"\t") == 0 {
-			tb.Fatalf("the computer finds ur.io another way:\n%s", reached)
+			tb.Fatalf("the computer finds GitHub another way:\n%s", reached)
 		}
 		if err := on.WriteFile("/etc/hosts", []byte(strings.ReplaceAll(string(reached), kit.Address+"\t", "127.0.0.254\t")), 0o644); err != nil {
 			tb.Fatal(err)
 		}
-		// her daemon takes 0.4.3 at its idle minute
+		// her daemon takes 2026.4.3 at its idle minute
 		daemon := updService(on, "", "pid")
 		updPass(ctx, tb, on, 2*time.Minute, func() error {
 			if now := updService(on, "", "pid"); now == "" || now == daemon {
@@ -344,7 +344,7 @@ func TestE2eUserUpd12(t *testing.T) {
 				}
 				return nil
 			})
-			if !strings.HasPrefix(state.Result, "cannot download latest.json: ") {
+			if !strings.HasPrefix(state.Result, "cannot download ur-release.json: ") {
 				tb.Errorf("the check at %s says %q", state.CheckedAt, state.Result)
 			}
 		}
@@ -353,7 +353,7 @@ func TestE2eUserUpd12(t *testing.T) {
 			tb.Errorf("%d checks ran in %d days, want one a day at least", failed, days)
 		}
 		if now := upd12GoodAt(tb, on); !now.Equal(good) || len(kit.Site.RequestsSince(asked)) != 0 {
-			tb.Errorf("with ur.io out of reach the last good check moved from %s to %s, and %d requests came", good, now, len(kit.Site.RequestsSince(asked)))
+			tb.Errorf("with GitHub out of reach the last good check moved from %s to %s, and %d requests came", good, now, len(kit.Site.RequestsSince(asked)))
 		}
 		if err := on.SetClockOffset(0); err != nil {
 			tb.Fatal(err)

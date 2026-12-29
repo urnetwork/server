@@ -21,6 +21,29 @@ func (self *dbCanceledSocketStop) Error() string { return self.cause.Error() }
 // Consumers still see the original socket error, stop sentinel and context.
 func (self *dbCanceledSocketStop) Unwrap() error { return self.cause }
 
+// The database asked for another run of work that it had rolled back, and the caller was canceled while the work waited
+// for that run. Another device that stored the same row first is such a cause. Nothing failed: Unwrap preserves all
+// evidence.
+type dbCanceledRerunStop struct {
+	cause error
+}
+
+func (self *dbCanceledRerunStop) Error() string { return self.cause.Error() }
+
+func (self *dbCanceledRerunStop) Unwrap() error { return self.cause }
+
+// The cause of a caller's stop in the wait before a rerun, where original is the refusal that the rerun answers. Only the
+// two waits of a rolled-back body ask it: a commit without an answer may have landed, and stays an unexpected error. A
+// caller whose time ran out isn't one that went away.
+func dbRerunStopCause(ctx context.Context, original error) error {
+	contextErr := ctx.Err()
+	cause := errors.Join(DbContextDoneError, original, contextErr)
+	if contextErr != context.Canceled {
+		return cause
+	}
+	return &dbCanceledRerunStop{cause: cause}
+}
+
 // The original physical failure and caller stop remain independently visible.
 // This changes no decision about whether a statement or transaction can replay.
 func dbContextDoneCause(ctx context.Context, original error) error {

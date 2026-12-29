@@ -144,6 +144,7 @@ func (self *userStart6Store) rotateAndWrite(ctx context.Context, t testing.TB, p
 func (self *userStart6Store) revoke(ctx context.Context, t testing.TB, sidecarId sidecar.Id) {
 	t.Helper()
 	revoking := self.world.Nas.Terminal(ctx, t, "devices", "revoke", sidecarId.String())
+	revoking.AnswerOrdinaryRemoval()
 	revoking.Await("Revoke it?")
 	revoking.Answer("yes")
 	revoking.Finish()
@@ -289,12 +290,9 @@ func (self *userOffComputer) joinNas(ctx context.Context, t testing.TB) {
 	self.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 }
 
-// Switches the NAS on again, whose keychain keeps the pass it had whatever the laptop's became.
+// Switches the NAS on again, whose key file opens its keychain whatever the laptop's pass became.
 func (self *userOffWorld) startNas(ctx context.Context, t testing.TB) {
 	t.Helper()
-	pass := self.Settings.Pass
-	self.Settings.Pass = userStart6OldPass
-	defer func() { self.Settings.Pass = pass }()
 	self.Nas.EndSpawned(ctx, t)
 	self.Nas.Start(ctx, t)
 	self.Nas.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)

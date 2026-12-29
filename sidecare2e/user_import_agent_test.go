@@ -39,8 +39,8 @@ func (self *caseClose) showsImportCard(card *sdk.SidecarApprovalItem, texts ...s
 
 // IMP-6: an import runs on Claude Code or Codex over its container's loopback gateway alone, its review says which model
 // at what price and labels Claude Code on it, and a harness that joins in a later release is refused by name with
-// nothing made.
-func TestE2eUserImp6Gateway(t *testing.T) {
+// nothing made. Those two run imports at launch, and Grok Build and Copilot follow (Q-IMP-28), which step 4 waits for.
+func TestE2eUserImp6(t *testing.T) {
 	qualification := readUserToolQualification(t, "IMP-6")
 	settings := defaultUserImportRoomWorldSettings()
 	closing := newCaseClose(t, "IMP-6", nil)
@@ -152,12 +152,6 @@ func TestE2eUserImp6Gateway(t *testing.T) {
 		world.finishClose(ctx, t, closing, made...)
 		qualification.hold()
 	})
-}
-
-// IMP-6's step 4 and its Also import into the harnesses of a later release.
-func TestE2eUserImp6(t *testing.T) {
-	t.Skip("not run: no release has a gateway installer or a conformance run for Grok Build, GitHub Copilot CLI or Antigravity " +
-		"(mcp.PlanHarnessInstall takes claude and codex alone). TestE2eUserImp6Gateway has Codex, Claude Code and the refusals by name")
 }
 
 // Fails unless Dana was charged for exactly this many model calls of the import's enclave, each on the import's own budget

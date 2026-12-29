@@ -208,6 +208,7 @@ func testE2eNativeCliPublicTls(t *testing.T, initializeBridge bool) {
 			cancelWait(nil)
 		}()
 		var approvalId sidecar.Id
+		var requestSha256 string
 		if err := s5Wait(waitCtx, func() error {
 			items, err := approver.Pending(waitCtx)
 			if err != nil {
@@ -219,7 +220,7 @@ func testE2eNativeCliPublicTls(t *testing.T, initializeBridge bool) {
 					slices.ContainsFunc(item.Render.Fields, func(field *sidecar.ApprovalRenderField) bool {
 						return field.Name == "host" && field.Value == host
 					}) {
-					approvalId = item.ApprovalId
+					approvalId, requestSha256 = item.ApprovalId, item.RequestSha256
 					return nil
 				}
 			}
@@ -235,7 +236,7 @@ func testE2eNativeCliPublicTls(t *testing.T, initializeBridge bool) {
 			t.Fatalf("before approval, %s has %d listener leases, want zero: %v", socketName, len(listeners), err)
 		}
 		t.Logf("before approval, %s has no listener leases", socketName)
-		if err := approver.Decide(waitCtx, approvalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove}, sidecar.SidecarActConfirmed, nil); err != nil {
+		if err := approver.Decide(waitCtx, approvalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: requestSha256}, sidecar.SidecarActConfirmed, nil); err != nil {
 			t.Fatal(errors.Join(err, context.Cause(waitCtx)))
 		}
 		order := awaitS5CertOrder(t, waitCtx, binding)
@@ -374,11 +375,13 @@ func (self *s5NativeUr) command(ctx context.Context, args ...string) *exec.Cmd {
 	cmd.Env = self.env
 	cmd.Dir = self.dir
 	cmd.WaitDelay = 10 * time.Second
-	return cmd
+	return caseTyped(cmd)
 }
 
 func (self *s5NativeUr) run(ctx context.Context, args ...string) (string, error) {
-	output, err := self.command(ctx, args...).CombinedOutput()
+	command := self.command(ctx, args...)
+	output, err := command.CombinedOutput()
+	casePrinted(command, string(output))
 	if err != nil {
 		return string(output), fmt.Errorf("%s: %w", strings.TrimSpace(string(output)), err)
 	}
@@ -688,6 +691,8 @@ func startS5PlatformProxy(t testing.TB, world *World, settings *sidecar.SidecarS
 	return startS5PlatformProxyWithIngress(t, world, settings, dir, nil)
 }
 
+// listener is the ingress on the port that the host table names, for a case whose own clients dial it too. With none the
+// ingress takes any port, and only what goes through the proxy reaches it, whatever port the table names.
 func startS5PlatformProxyWithIngress(t testing.TB, world *World, settings *sidecar.SidecarSettings, dir string, listener net.Listener) (string, string) {
 	t.Helper()
 	hosts := map[string]bool{}
@@ -716,9 +721,6 @@ func startS5PlatformProxyWithIngress(t testing.TB, world *World, settings *sidec
 			t.Fatalf("invalid native service TLS origin %q", origin)
 		}
 		port := parsed.Port()
-		if listener == nil && port != "" {
-			t.Fatalf("native service origin %q needs a private ingress listener", origin)
-		}
 		if port == "" {
 			port = "443"
 		}
@@ -761,6 +763,12 @@ func startS5PlatformProxyWithIngress(t testing.TB, world *World, settings *sidec
 		if compute != "" && host == compute {
 			// over loopback, since a tunnel changes its connection's protocol and api's transport is in memory
 			(&worldLb{block: world.Block(worldBlockComputeLedger)}).ServeHTTP(w, r)
+			return
+		}
+		r, err := withSupportsPort(listener, r)
+		if err != nil {
+			// the caller went away while it asked
+			http.Error(w, "local platform error", http.StatusBadGateway)
 			return
 		}
 		request, err := caseIngressRequest(w, r)

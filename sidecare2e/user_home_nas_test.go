@@ -91,11 +91,8 @@ func openHome3Islands(ctx context.Context, t testing.TB, world *userVariantWorld
 	world.Laptop.AwaitStorage(ctx, t, sidecar.StorageModeIsland)
 	phone := world.NewPhone(ctx, t)
 	enrollUserSdkPhone(ctx, t, phone)
-	core := phone.app.Core()
-	if _, err := core.ConfigFollower().WaitStanding(ctx); err != nil {
-		t.Fatalf("the phone's own island did not stand: %v", err)
-	}
-	if mode := core.StorageMode(); mode != sidecar.StorageModeIsland {
+	world.startIsland(ctx, t, phone)
+	if mode := phone.app.Core().StorageMode(); mode != sidecar.StorageModeIsland {
 		t.Fatalf("a phone with no store indexer keeps its files on %s", mode)
 	}
 }
@@ -755,19 +752,14 @@ func (self *home3Store) serversHoldNothing(ctx context.Context, t testing.TB) {
 	if tip := world.HostedTip(ctx, t); tip != 0 {
 		t.Errorf("api holds a log to %d", tip)
 	}
-	contracts, err := itBridgeRelayedContracts(ctx, server.Id(world.Network.NetworkId))
+	contracts, err := itBridgeDeviceContracts(ctx, server.Id(world.Network.NetworkId))
 	if err != nil {
 		t.Fatal(err)
 	}
-	direct := 0
-	for _, contract := range contracts {
-		if contract.StreamBound {
-			direct++
-		}
-	}
-	// owner decision 296: a sidecar opens no direct path to another until the owner turns those on
-	if len(contracts) == 0 || direct != 0 {
-		t.Errorf("the devices reached the store over %d relayed and %d direct contracts", len(contracts)-direct, direct)
+	// owner decisions 296 and 1593: a network's devices reach each other directly where they can, unless it turns that off,
+	// so its contracts may ride a stream
+	if len(contracts) == 0 {
+		t.Error("the devices reached the store over no contract of their own")
 	}
 }
 
