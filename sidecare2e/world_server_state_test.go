@@ -69,29 +69,6 @@ func worldNameHostedStore(ctx context.Context, networkId server.Id, named bool) 
 	return worldNameHostedStoreOver(ctx, networkId, named, model.NetworkTierFree)
 }
 
-// Records that the person of a network of AddNetworkBeforeMove moved its log home. Until then a log that our servers hold
-// stays with them whatever its plan (owner decision 1188), and the network names no store indexer.
-func worldMoveLogHome(ctx context.Context, networkId server.Id) (returnErr error) {
-	server.HandleError(func() {
-		server.Tx(ctx, func(tx server.PgTx) {
-			tag, err := tx.Exec(ctx, `
-				UPDATE network_log_hosted SET moved_time = $2 WHERE network_id = $1 AND moved_time IS NULL
-			`, networkId, server.NowUtc())
-			server.Raise(err)
-			if tag.RowsAffected() != 1 {
-				returnErr = fmt.Errorf("network %s has no hosted log to move home", networkId)
-			}
-		}, server.TxReadCommitted)
-		model.Testing_ExpireNetworkStorageHosting(networkId)
-		if returnErr == nil && !model.NetworkKeepsOwnStorageFresh(ctx, networkId) {
-			returnErr = fmt.Errorf("network %s keeps no storage of its own with its log home", networkId)
-		}
-	}, func(err error) {
-		returnErr = fmt.Errorf("moving the log home: %w", err)
-	})
-	return
-}
-
 // See worldNameHostedStore: for a network that is on tier without the compute plan.
 func worldNameHostedStoreOver(ctx context.Context, networkId server.Id, named bool, tier model.NetworkTier) (returnErr error) {
 	reference := "fixture-join-" + networkId.String()

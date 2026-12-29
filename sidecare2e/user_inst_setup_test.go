@@ -323,19 +323,19 @@ func TestE2eUserInst9Invite(t *testing.T) {
 		answer, err := ben.app.Team().Invite(`{"email":"` + sam.Email + `","role":"member"}`)
 		invited := &struct {
 			userDecTeamAnswer
-			Link     string `json:"link"`
-			Fragment bool   `json:"fragment"`
+			InviteId sidecar.Id `json:"invite_id"`
+			Fragment bool       `json:"fragment"`
 		}{}
 		if err != nil || json.Unmarshal([]byte(answer), invited) != nil || !invited.Ok || !invited.Fragment {
 			t.Fatalf("Ben's phone makes no invitation link: code %q, %s, %v", invited.Code, invited.Message, err)
 		}
 		// the half after the # is Ben's phone's and Sam's desktop's: it reaches no server, in a request or in what one keeps
-		bearer, secret, found := strings.Cut(invited.Link, "#")
-		if !found || secret == "" || bearer != invited.Invite {
+		bearer, secret, found := strings.Cut(invited.Invite, "#")
+		if !found || secret == "" || !strings.HasPrefix(bearer, "ur-invite-"+invited.InviteId.String()+"-") {
 			t.Fatal("the link is not the invitation's bearer with a half of its own after the #")
 		}
 		world.closing.Plant(world.closing.currentCapture(), "the invitation's half after the #", secret)
-		world.closing.Screens().Showed("Ben's phone", "the invitation", invited.Link)
+		world.closing.Screens().Showed("Ben's phone", "the invitation", invited.Invite)
 		world.closing.Screens().Says("Ben's phone", "the invitation", bearer)
 
 		// 2 and 3. Sam's new desktop, which has OpenCode alone, and his browser, signed in to his own network.
@@ -343,11 +343,11 @@ func TestE2eUserInst9Invite(t *testing.T) {
 		desktop := newInst7Laptop(t, side, "desktop", &computetest.FakeHomeHarness{Name: "opencode", Form: computetest.FakeHomeOnPath, Version: "1.9.0", Configured: true})
 		files := desktop.harnessFiles(t)
 		disturbed := world.run.DisturbDevice(t, side, 0, 1, userVariantFault{Device: desktop.Name, Service: "evs"})
-		terminal := desktop.Terminal(ctx, t, "setup", "--invite", invited.Link)
+		terminal := desktop.Terminal(ctx, t, "setup", "--invite", invited.Invite)
 		terminal.Await(inst8Intro + inst8StepOne)
 		var memberId sidecar.Id
 		_, number := desktop.signInWaitingWith(ctx, t, terminal, func() string {
-			code, joined := acceptInst9Invitation(ctx, t, world, team, desktop, sam, invited.Link)
+			code, joined := acceptInst9Invitation(ctx, t, world, team, desktop, sam, invited.Invite)
 			memberId = joined
 			return code
 		})

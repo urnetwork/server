@@ -516,12 +516,29 @@ func newUserTierStorageOwner(ctx context.Context, t testing.TB, world *userTierS
 	world.awaitApiProjection(ctx, laptop)
 	world.credit(ctx, network.NetworkId, computemodel.ComputeLotKindSubscription, world.storage.GrantNanoUsd)
 	world.credit(ctx, network.NetworkId, computemodel.ComputeLotKindPurchase, world.storage.PurchaseNanoUsd)
+	awaitEvsHeardOfCredit(ctx, t, world.usage, network.NetworkId)
 	return &userTierStorageOwner{
 		t: t, world: world, network: network, laptop: laptop, phone: phone,
 		cli: newUserPay2CliOf(t, ctx, binary, laptop.Sidecar(), &sidecar.DaemonComputeBackends{
 			Personal: func(context.Context, *sidecar.DaemonCall) bool { return true },
 		}),
 		credits: world.storage.GrantNanoUsd + world.storage.PurchaseNanoUsd,
+	}
+}
+
+// Waits until evs has read since then a list of the networks out of credit without networkId in it. A network with nothing
+// included is on it for its first bytes, from before its credit came, and evs reads it anew every few seconds.
+func awaitEvsHeardOfCredit(ctx context.Context, t testing.TB, usage *sidecart3.EvsUsageRecorder, networkId server.Id) {
+	t.Helper()
+	_, before := usage.StorageRefusal(connect.Id(networkId))
+	heardCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if err := worldAwaitEvsUsage(heardCtx, usage, func() bool {
+		refusal, reads := usage.StorageRefusal(connect.Id(networkId))
+		return refusal == nil && before < reads
+	}); err != nil {
+		refusal, reads := usage.StorageRefusal(connect.Id(networkId))
+		t.Fatalf("after its credit evs refuses the network with %+v, %d lists on: %v", refusal, reads-before, err)
 	}
 }
 

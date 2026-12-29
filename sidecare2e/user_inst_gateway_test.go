@@ -23,6 +23,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -133,15 +134,20 @@ func (self *inst7Gateway) grokRan() string {
 	return filepath.Join(filepath.Dir(self.laptop.project), "grok-ran")
 }
 
-// The seals of the laptop's instance, by harness.
+// The seals of the laptop's instance, by harness. The telemetry pair beside them is every harness's, sealed by the first
+// install that exports its model calls and kept for the next (DESIGN 16.7).
 func (self *inst7Gateway) seals(t testing.TB) []string {
 	t.Helper()
-	paths, err := filepath.Glob(filepath.Join(filepath.Dir(self.laptop.project), "state", "ur", userFlInstance, "harness", "*.json"))
+	state := filepath.Join(filepath.Dir(self.laptop.project), "state", "ur", userFlInstance)
+	paths, err := filepath.Glob(filepath.Join(state, "harness", "*.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	names := []string{}
 	for _, path := range paths {
+		if path == mcp.HarnessTelemetryPath(state) {
+			continue
+		}
 		names = append(names, strings.TrimSuffix(filepath.Base(path), ".json"))
 	}
 	return names

@@ -184,7 +184,13 @@ func (self *userTeam1Crossed) open(ctx context.Context, t testing.TB) *WorldTeam
 		self.laptop = handles.openNative(ctx, t, "ben-laptop")
 		// ur's own sign-in is an OAuth client, which trusts Go's system roots alone
 		self.laptop.trustIngress()
-		approveUserStartSelectionDevice(ctx, t, side.owner, self.laptop.Binding, side.ben.MemberId)
+		// the laptop is his first device there: it asks by the invitation, and Ana's device that made it lets it in
+		if _, err := side.team.LetInAsked(ctx, side.ben, invite, self.laptop.Name, self.laptop.Binding.SidecarId, func() error {
+			return self.laptop.callConfirmed(ctx, sidecar.DaemonMethodMembersJoinAsk,
+				&sidecar.DaemonMembersJoinAskParams{Link: invite.Link, MemberId: side.ben.MemberId}, nil)
+		}); err != nil {
+			t.Fatal(err)
+		}
 		self.laptop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 	})
 	self.lighthouse = self.join(ctx, t, "lighthouse", person, func(side *userTeam1Side, invite *WorldTeamInvite) {

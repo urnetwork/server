@@ -371,13 +371,19 @@ func thrLeftOf(t testing.TB, app *sdk.Sidecar) *sidecar.ThreadReview {
 // Waits until an app's review holds.
 func awaitThrLeft(ctx context.Context, t testing.TB, app *sdk.Sidecar, what string, holds func(*sidecar.ThreadReview) bool) *sidecar.ThreadReview {
 	t.Helper()
+	return awaitThrLeftWithin(ctx, t, 30*time.Second, app, what, holds)
+}
+
+// The same wait for work whose own size needs longer.
+func awaitThrLeftWithin(ctx context.Context, t testing.TB, limit time.Duration, app *sdk.Sidecar, what string, holds func(*sidecar.ThreadReview) bool) *sidecar.ThreadReview {
+	t.Helper()
 	var review *sidecar.ThreadReview
 	defer func() {
 		if t.Failed() && review != nil {
 			t.Logf("the review when %s was waited for:\n%s\nand what ran then:\n%s", what, thrLeftText(review), thrRunning())
 		}
 	}()
-	awaitPassiveVaultT3(t, ctx, what, thrPaced(func(context.Context) (bool, error) {
+	awaitPassiveVaultWithinT3(t, ctx, limit, what, thrPaced(func(context.Context) (bool, error) {
 		review = thrLeftOf(t, app)
 		return holds(review), nil
 	}))
