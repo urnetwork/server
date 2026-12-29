@@ -16,10 +16,12 @@ import (
 	"time"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/api"
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/onboarding"
 	"github.com/urnetwork/server/reengagement"
+	"github.com/urnetwork/server/router"
 	"github.com/urnetwork/server/session"
 )
 
@@ -131,6 +133,14 @@ type noticeCampaign struct {
 type noticeReader struct {
 	networkId server.Id
 	email     string
+}
+
+// api's routes for a case that runs them with no world, with the pepper of the keyed requests' records, which api's vault
+// holds in every environment and a world's too (router's idempotency.yml).
+func newNoticeApi(ctx context.Context, t testing.TB) *router.Router {
+	t.Helper()
+	t.Cleanup(server.Vault.PushSimpleResource("idempotency.yml", []byte("idempotency_pepper: synthetic-notice-pepper\n")))
+	return router.NewRouter(ctx, api.Routes())
 }
 
 // Turns the program on with the named templates live in every one of the locales, each campaign under its own
