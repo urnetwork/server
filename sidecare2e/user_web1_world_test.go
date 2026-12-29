@@ -377,12 +377,13 @@ func userWeb1Audience(t testing.TB, audience string) string {
 	return fmt.Sprintf("audience: %d (%s)", value, strings.ToLower(name))
 }
 
-// Dana's `ur bridge public-tls <host>:<target>` on the device, up to the approval it waits for.
+// Dana's `ur bridge public-tls <host>:<target>` on the device, up to the approval it waits for, whose line says where she
+// gives it (owner decision 1151).
 func (self *userWeb1World) ask(ctx context.Context, t testing.TB, native *userVariantNative, host, target, audience string, flags ...string) *userVariantTerminal {
 	t.Helper()
 	arguments := append([]string{"bridge", "public-tls", host + ":" + target, "--audience=" + audience}, flags...)
 	terminal := native.Terminal(ctx, t, arguments...)
-	terminal.Await("; waiting")
+	awaitUserNetPending(t, terminal)
 	return terminal
 }
 

@@ -250,10 +250,10 @@ func (self *userTeam6Terminals) ask(ctx context.Context, t testing.TB, qualifica
 	self.shows(ctx, t, self.anaTerminal, []string{readId + " pending", writeId + " pending", fmt.Sprintf("untrusted reason: %q", userTeam6TerminalReason)}, incoming...)
 	self.piped(ctx, t, self.anaTerminal, readId+" pending", userTeam6TerminalReason, incoming...)
 	watch := watchUserTeam6Grant(t, self.benLaptop.Follower().Client())
-	// what Ana reads before each yes: who asks for what, and Ben's words as his
+	// what Ana reads before each yes: who asks for what and on which device, and Ben's words as his
 	decides := func(requestId string, role string) []string {
-		return []string{fmt.Sprintf("Request %s: member ", requestId), self.benId.String(), fmt.Sprintf("asks for %s access to repo:%s", role, self.repoId),
-			fmt.Sprintf("Their words: %q", userTeam6TerminalReason)}
+		return []string{fmt.Sprintf("Request %s: member ", requestId), self.benId.String(), " on sidecar ", self.benTerminal.Binding.SidecarId.String(),
+			fmt.Sprintf(" asks for %s access to repo:%s", role, self.repoId), fmt.Sprintf("Their words: %q", userTeam6TerminalReason)}
 	}
 	// a chaos run loses api's answer to the grant she signs, or evs's to the push of her no: neither is done twice
 	granting := qualification.disturb(t, self.world, userLostStatement(self.anaTerminal.Binding.ClientId))
