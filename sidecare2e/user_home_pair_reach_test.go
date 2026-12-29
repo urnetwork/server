@@ -372,9 +372,6 @@ func home2LaptopModel(ctx context.Context, t testing.TB, laptop *userVariantNati
 	return model
 }
 
-// The body of a device's question where its network's log stands (NetworkLogMoveStepState), which names no log and no move.
-const homeLogStateQuestion = `{"step":"state","entries":null,"rows":null}`
-
 // Those of api's calls that tell it something of a network whose log is in a store of its own, or get a log from it. Two
 // may be made and do neither: a VPN component's read of the network's log, as on any plan, where api's refusal is what
 // tells it that the network is on Community (DESIGN.md 18.6), and the question whether the hosted store took this
@@ -384,8 +381,8 @@ func homeLogCallsPastQuestions(calls []userVariantCall) []userVariantCall {
 		switch call.Path {
 		case "/network/config/projection":
 			return call.Method == http.MethodGet && (call.Status == http.StatusConflict || call.Status == 0)
-		case "/network/config/adopt":
-			return call.Method == http.MethodPost && call.ByteCount == int64(len(homeLogStateQuestion))
+		case userVariantLogMovePath:
+			return call.Method == http.MethodPost && call.LogQuestion
 		}
 		return false
 	})
