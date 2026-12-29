@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/urnetwork/connect"
@@ -116,6 +117,44 @@ func TestStoredProxyLocationIsReadAgainAfterAFailedRead(t *testing.T) {
 	}()
 	stored.normalizeStoredLocation(ctx)
 	connect.AssertEqual(t, *stored.InitialDeviceState.Location.ConnectLocationId, sdk.ConnectLocationId{LocationId: server.ToSdkId(germany.LocationId)})
+}
+
+// On the database: a proxy created to stay in its location reads back so, from
+// the mirror and from the row, and one created without the field does not, its
+// stored settings unchanged by it.
+func TestProxyKeepsItsStrictLocation(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		defer Testing_LiftProxyClientLimits()()
+		_, userSession := authClientTestNetwork(ctx, "test")
+		berlin := &Location{LocationType: LocationTypeCity, City: "Berlin", Region: "Berlin", Country: "Germany", CountryCode: "de"}
+		CreateLocation(ctx, berlin)
+
+		for _, body := range []struct {
+			field  string
+			strict bool
+		}{
+			{field: "", strict: false},
+			{field: `,"strict_location":false`, strict: false},
+			{field: `,"strict_location":true`, strict: true},
+		} {
+			args := &AuthNetworkClientArgs{}
+			err := json.Unmarshal([]byte(`{"description":"proxy","device_spec":"proxy","proxy_config":{"initial_device_state":{"location":{"connect_location_id":{"location_id":"`+berlin.LocationId.String()+`"}}`+body.field+`}}}`), args)
+			connect.AssertEqual(t, err, nil)
+			result, err := AuthNetworkClient(args, userSession)
+			connect.AssertEqual(t, err, nil)
+			if result.Error != nil {
+				t.Fatalf("%q is refused: %s", body.field, result.Error.Message)
+			}
+			config := GetProxyDeviceConfig(ctx, result.ProxyConfigResult.ProxyId)
+			connect.AssertEqual(t, config.InitialDeviceState.StrictLocation, body.strict)
+			row := GetProxyDeviceConfigForClient(ctx, config.ClientId, config.InstanceId)
+			connect.AssertEqual(t, row.InitialDeviceState.StrictLocation, body.strict)
+			configJson, err := json.Marshal(row)
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, strings.Contains(string(configJson), "strict_location"), body.strict)
+		}
+	})
 }
 
 // On the database: a proxy is created at the place its location names, and one

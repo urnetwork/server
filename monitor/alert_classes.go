@@ -633,6 +633,7 @@ var alertClassKinds = map[string]alertClassKind{
 	"provider-count-country-unsupplied":                   incidentAlertClass,
 	"provider-count-direct-unclassified":                  incidentAlertClass,
 	"provider-count-effective-empty":                      incidentAlertClass,
+	"provider-count-narrow-target-excluded":               incidentAlertClass,
 	"provider-count-small-list":                           incidentAlertClass,
 	"provider-count-small-list-unclassified":              incidentAlertClass,
 	"provider-count-target-supply-empty":                  incidentAlertClass,

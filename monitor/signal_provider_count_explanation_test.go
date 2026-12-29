@@ -102,9 +102,10 @@ func TestProviderCountExplainedNarrowTargetCohortDoesNotPage(t *testing.T) {
 
 // Zeros the explanations do not account for still page: missing cache
 // metadata, a country, group or best-available target the export wrote
-// empty, filters other than a window refill's, client-ID exclusions, which can
-// be the client's own removals of providers that failed it, and the capability
-// filter, which can be the platform's own rule that every exit is modern.
+// empty, filters other than a window refill's, client-ID exclusions that
+// emptied more than a city or region, exclusions of an unknown kind, and the
+// capability filter, which can be the platform's own rule that every exit is
+// modern.
 func TestProviderCountUnexplainedZerosStillPage(t *testing.T) {
 	now := time.Date(2026, 10, 31, 3, 30, 0, 0, time.UTC)
 	for _, explanation := range []providerCountExplanation{
@@ -115,9 +116,11 @@ func TestProviderCountUnexplainedZerosStillPage(t *testing.T) {
 		{targetKind: "country", reason: "no_drawable_candidates", value: 20},
 		{"city", "filtered_hard", 20},
 		{"city", "filtered_mixed", 20},
-		{"city", "filtered_client_ids", 20},
-		{"city", "filtered_explicit_mixed", 20},
 		{"city", "filtered_explicit", 20},
+		{"country", "filtered_client_ids", 20},
+		{"country", "filtered_explicit_mixed", 20},
+		{"location_unknown", "filtered_client_ids", 20},
+		{"mixed", "filtered_client_ids", 20},
 		{"country", "cache_empty", 20},
 		{"country", "filtered_capability", 20},
 		{"city", "filtered_capability", 20},
@@ -138,6 +141,105 @@ func TestProviderCountUnexplainedZerosStillPage(t *testing.T) {
 		payload = providerCountJoinedControlFixtures(t, outcomes, providerCountExplanationFixture(t, now, kind.locationKind, "us", providerCountExplanation{kind.targetKind, "filtered_capability", 20}))
 		if classes := providerCountFindingClasses(providerCountExplainedFindings(t, now, payload)); len(classes) != 1 || classes[0] != "provider-count-effective-empty" {
 			t.Fatalf("%s target without a modern exit: classes %v, want the effective-empty PAGE", kind.targetKind, classes)
+		}
+		payload = providerCountJoinedControlFixtures(t, outcomes, providerCountExplanationFixture(t, now, kind.locationKind, "us", providerCountExplanation{kind.targetKind, "filtered_client_ids", 20}))
+		if classes := providerCountFindingClasses(providerCountExplainedFindings(t, now, payload)); len(classes) != 1 || classes[0] != "provider-count-effective-empty" {
+			t.Fatalf("%s target the request excluded whole: classes %v, want the effective-empty PAGE", kind.targetKind, classes)
+		}
+	}
+}
+
+// One client can exclude every provider of a city or region, so the cohort
+// that would have paged with those zeros warns under a class of its own.
+func TestProviderCountOwnExclusionsOfNarrowTargetOnlyWarn(t *testing.T) {
+	now := time.Date(2026, 10, 31, 3, 30, 0, 0, time.UTC)
+	for _, explanations := range [][]providerCountExplanation{
+		{{"city", "filtered_client_ids", 20}},
+		{{"region", "filtered_client_ids", 20}},
+		{{"city", "filtered_explicit_mixed", 20}},
+		{{"city", "filtered_client_ids", 12}, {"region", "filtered_explicit_mixed", 8}},
+	} {
+		alerts, err := NewProviderCountSignal().Run(context.Background(), providerCountSyntheticSettings(t, now,
+			providerCountExplainedPayload(t, now, "au", map[string]float64{"0": 20, "10+": 1}, explanations...)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if classes := providerCountAlertClasses(alerts); len(classes) != 1 || classes[0] != "provider-count-narrow-target-excluded" {
+			t.Fatalf("exclusions %+v: classes %v, want only the excluded WARN", explanations, classes)
+		}
+		alert := alerts[0]
+		if alert.Severity != SeverityWarn || alert.Frame != "any/location/au/quality" {
+			t.Fatalf("exclusions %+v: severity=%s frame=%s", explanations, alert.Severity, alert.Frame)
+		}
+		for _, want := range []string{"completed_requests=21", "zero=20", "zero_explained_by_own_exclusions=20", "zero_unexplained=0", "considered_requests=1"} {
+			if !strings.Contains(alert.Observed, want) {
+				t.Errorf("observed lost %q: %s", want, alert.Observed)
+			}
+		}
+		for _, want := range []string{"filtered_client_ids", "not a selection or cache failure", "Do not ignore exclusions", "SIGNALS.md §2.9a"} {
+			if !strings.Contains(alert.Markdown(), want) {
+				t.Errorf("markdown lost %q", want)
+			}
+		}
+	}
+}
+
+// Below the PAGE's own shape the exclusions raise nothing: too few requests,
+// or enough of the cohort's requests answered.
+func TestProviderCountOwnExclusionsBelowThePageShapeStaySilent(t *testing.T) {
+	now := time.Date(2026, 10, 31, 3, 30, 0, 0, time.UTC)
+	for _, bands := range []map[string]float64{{"0": 19}, {"0": 40, "10+": 11}} {
+		findings := providerCountExplainedFindings(t, now, providerCountExplainedPayload(t, now, "au", bands, providerCountExplanation{"city", "filtered_client_ids", bands["0"]}))
+		if classes := providerCountFindingClasses(findings); len(classes) != 0 {
+			t.Fatalf("bands %v raised %v", bands, classes)
+		}
+	}
+}
+
+// Excluded answers leave the denominator, so they cannot dilute the platform
+// zeros of the same cohort below the PAGE ratio, and the PAGE stands alone.
+func TestProviderCountOwnExclusionsCannotHideAPlatformEmpty(t *testing.T) {
+	now := time.Date(2026, 10, 31, 3, 30, 0, 0, time.UTC)
+	alerts, err := NewProviderCountSignal().Run(context.Background(), providerCountSyntheticSettings(t, now,
+		providerCountExplainedPayload(t, now, "us", map[string]float64{"0": 100, "10+": 5},
+			providerCountExplanation{"city", "filtered_client_ids", 65}, providerCountExplanation{"country", "cache_missing", 35})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if classes := providerCountAlertClasses(alerts); len(classes) != 1 || classes[0] != "provider-count-effective-empty" || alerts[0].Severity != SeverityPage {
+		t.Fatalf("classes %v, want only the effective-empty PAGE", classes)
+	}
+	for _, want := range []string{"zero_explained_by_own_exclusions=65", "zero_unexplained=35", "considered_requests=40"} {
+		if !strings.Contains(alerts[0].Observed, want) {
+			t.Errorf("observed lost %q: %s", want, alerts[0].Observed)
+		}
+	}
+}
+
+// Exclusions and countries without supply that reach the PAGE's shape only
+// together still warn, once; countries without supply that reach it alone keep
+// their own WARN.
+func TestProviderCountOwnExclusionsJoinCountriesWithoutSupply(t *testing.T) {
+	now := providerCountSupplyNow
+	for _, test := range []struct {
+		excluded, unsupplied float64
+		want                 string
+	}{
+		{10, 10, "provider-count-narrow-target-excluded"},
+		{2, 20, "provider-count-country-unsupplied"},
+	} {
+		zeros := test.excluded + test.unsupplied
+		alerts := providerCountSupplyAlerts(t, now,
+			providerCountSupplyCohort(t, now, "any", "us", "country", "bj", map[string]float64{"0": zeros, "10+": 1}, test.unsupplied),
+			providerCountExplanationFixture(t, now, "location", "us", providerCountExplanation{"city", "filtered_client_ids", test.excluded}),
+			providerCountSupplyFixture(t, now, providerCountSupplied(now, "any", "bj", 0, 0, 30000, 31000)))
+		if classes := providerCountAlertClasses(alerts); len(classes) != 1 || classes[0] != test.want || alerts[0].Severity != SeverityWarn {
+			t.Fatalf("excluded=%.0f unsupplied=%.0f: classes %v, want only %s", test.excluded, test.unsupplied, classes, test.want)
+		}
+		for _, want := range []string{fmt.Sprintf("zero_explained_by_own_exclusions=%.0f", test.excluded), fmt.Sprintf("zero_explained_by_country_supply=%.0f", test.unsupplied)} {
+			if !strings.Contains(alerts[0].Observed, want) {
+				t.Errorf("observed lost %q: %s", want, alerts[0].Observed)
+			}
 		}
 	}
 }
@@ -280,7 +382,10 @@ func TestMonitorDocumentationProviderCountEmptyExplanations(t *testing.T) {
 		"`urnetwork_findproviders2_empty_outcomes_total`",
 		"`provider-count-target-supply-empty`",
 		"`filtered_destinations` and `intentional_zero`",
-		"`filtered_client_ids`, `filtered_explicit_mixed` and `filtered_explicit` still count",
+		"`filtered_client_ids` and `filtered_explicit_mixed` for a `city` or `region` target",
+		"`provider-count-narrow-target-excluded`",
+		"For a country, group, best-available, mixed or unknown target the same two reasons still count",
+		"`filtered_explicit` still counts",
 		"`cache_empty` for a `city` or `region` target",
 		"leave the denominator",
 		"A country, group, best-available, mixed or unknown target the export wrote empty still counts toward the PAGE",

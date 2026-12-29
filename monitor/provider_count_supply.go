@@ -243,7 +243,7 @@ func (self providerCountSupplyEvidence) verdict(key providerCountSupplyKey) (str
 // little or no admitted supply in its family: expected, never a page.
 func providerCountCountryUnsuppliedFinding(cohort providerCountCohort, metricHost string) finding {
 	counts := newProviderCountCounts(cohort, metricHost)
-	_, _, unsupplied := cohort.explained()
+	_, _, unsupplied, _ := cohort.explained()
 	return finding{
 		probeId: "mimir/provider-count", tier: tierWarn, class: "provider-count-country-unsupplied",
 		target: "api-fleet", frame: cohort.key.frame(), sustain: 1,

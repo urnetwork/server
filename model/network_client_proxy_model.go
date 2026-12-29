@@ -233,6 +233,11 @@ type ProxyDeviceConfig struct {
 
 type ProxyDeviceState struct {
 	Location *sdk.ConnectLocation `json:"location"`
+	// StrictLocation keeps the proxy's exits in Location: its device's local
+	// authority makes every discovery strict (FindProviders2Args.Strict), so a
+	// city or region is never answered from the level above it. Unset, as
+	// every proxy before the field, allows it.
+	StrictLocation bool `json:"strict_location,omitempty"`
 
 	PerformanceProfile *sdk.PerformanceProfile `json:"performance_profile"`
 

@@ -123,6 +123,9 @@ type providerCountCohort struct {
 	// the cohort's zeros from a country whose admitted supply in the
 	// cohort's family is below the well-supplied floor and was not lost
 	unsupplied float64
+	// the cohort's zeros from a city or region whose every candidate the
+	// request's own exclusions removed, at least one through ExcludeClientIds
+	excluded float64
 	// how the response's explanations were read: absent, joined or invalid
 	explanations string
 	// how the response's supply was read: absent, joined, invalid or stale
@@ -146,13 +149,20 @@ type providerCountSupplyTarget struct {
 // the request itself explains. filtered_destinations: ExcludeDestinations
 // removed every candidate, and the standard window passes there only the
 // healthy exits it already holds, so the answer is a refill finding nothing
-// new. intentional_zero: it asked for zero. ExcludeClientIds also carries the
-// client's runtime removals of providers that failed it, so a zero it explains
-// (filtered_client_ids, or filtered_explicit_mixed and the schema-1
-// filtered_explicit with it) can be a user who has nothing and still counts.
-// So does filtered_capability: every lookup requires modern exits, also when
-// the request didn't, so it can be a lack of ours.
+// new. intentional_zero: it asked for zero. filtered_capability still counts:
+// every lookup requires modern exits, also when the request didn't, so it can
+// be a lack of ours.
 var providerCountRequestExplainedReasons = []string{"filtered_destinations", "intentional_zero"}
+
+// The reasons of a zero whose every candidate the request's own exclusions
+// removed, at least one through ExcludeClientIds. That list also carries the
+// client's runtime removals of providers that failed it, so the user can be
+// left with nothing. A city or region holds few providers, and one client can
+// exclude them all: there the zeros warn and never page. A country, group,
+// best-available, mixed or unknown target is too large for that, so its zeros
+// still count. So does the schema-1 filtered_explicit, which doesn't say which
+// exclusions removed the candidates.
+var providerCountOwnExclusionReasons = []string{"filtered_client_ids", "filtered_explicit_mixed"}
 
 // A city's or region's cache_empty zero is target supply, not a platform
 // empty: most cities and regions hold one or two providers, so the export
@@ -170,19 +180,20 @@ var providerCountTargetKinds = []string{"none", "location_unknown", "country", "
 // The cohort's explained zeros, clamped to its zeros: each explanation was
 // counted at the same response as a zero, so their sum cannot exceed the
 // zeros, but increase() extrapolates the two counters apart slightly.
-func (self providerCountCohort) explained() (requestExplained, targetSupply, unsupplied float64) {
+func (self providerCountCohort) explained() (requestExplained, targetSupply, unsupplied, excluded float64) {
 	zero := self.bands["0"]
 	requestExplained = min(self.requestExplained, zero)
 	targetSupply = min(self.targetSupply, zero-requestExplained)
 	unsupplied = min(self.unsupplied, zero-requestExplained-targetSupply)
+	excluded = min(self.excluded, zero-requestExplained-targetSupply-unsupplied)
 	return
 }
 
 // The cohort's answers the thresholds judge, of its total, and the zeros among
 // them: every answer but the explained zeros.
 func (self providerCountCohort) considered(total float64) (considered, unexplained float64) {
-	requestExplained, targetSupply, unsupplied := self.explained()
-	explained := requestExplained + targetSupply + unsupplied
+	requestExplained, targetSupply, unsupplied, excluded := self.explained()
+	explained := requestExplained + targetSupply + unsupplied + excluded
 	return total - explained, self.bands["0"] - explained
 }
 
@@ -266,17 +277,29 @@ func (self *providerCountProbe) assess(ctx context.Context, cohorts []providerCo
 				cohortFindings = append(cohortFindings, providerCountFinding(cohort, tierWarn, metricHost, "small-list-unclassified"))
 				unclassified = true
 			}
-			_, targetSupply, unsupplied := cohort.explained()
+			_, targetSupply, unsupplied, excluded := cohort.explained()
 			// Explained supply gaps never page, but one at product scale
 			// stays visible: at the WARN floor a single client's refill loop,
 			// four requests a minute per rank mode, cannot raise it.
 			if cohort.key.locationKind != "direct" && total >= providerCountWarnMin && targetSupply/total >= .5 {
 				cohortFindings = append(cohortFindings, providerCountTargetSupplyFinding(cohort, metricHost))
 			}
+			// Whether the cohort would page if these explained zeros counted.
+			wouldPage := func(zeros float64) bool {
+				judged := considered + zeros
+				return 0 < zeros && providerCountPageMin <= judged && (unexplained+zeros)/judged >= .8
+			}
 			// A cohort that would page if its countries without supply
 			// counted warns instead, carrying their supply.
-			if withUnsupplied := considered + unsupplied; 0 < unsupplied && providerCountPageMin <= withUnsupplied && (unexplained+unsupplied)/withUnsupplied >= .8 {
+			unsuppliedPages := wouldPage(unsupplied)
+			if unsuppliedPages {
 				cohortFindings = append(cohortFindings, providerCountCountryUnsuppliedFinding(cohort, metricHost))
+			}
+			// So does one that would page if the cities and regions its
+			// requests excluded every provider of counted, alone or on top
+			// of the countries without supply.
+			if wouldPage(excluded) || !unsuppliedPages && wouldPage(unsupplied+excluded) {
+				cohortFindings = append(cohortFindings, providerCountNarrowTargetExcludedFinding(cohort, metricHost))
 			}
 		}
 		findings = append(findings, cohortFindings...)
@@ -364,10 +387,10 @@ func newProviderCountCounts(cohort providerCountCohort, metricHost string) provi
 	counts.small = counts.zero + cohort.bands["1-2"]
 	counts.zeroPercent = 100 * counts.zero / counts.total
 	counts.smallPercent = 100 * counts.small / counts.total
-	requestExplained, targetSupply, unsupplied := cohort.explained()
+	requestExplained, targetSupply, unsupplied, excluded := cohort.explained()
 	considered, unexplained := cohort.considered(counts.total)
 	counts.considered = considered
-	counts.observed = fmt.Sprintf("completed_requests=%.0f zero=%.0f zero_percent=%.1f zero_or_1_2=%.0f zero_or_1_2_percent=%.1f ip_family=%s location_kind=%s caller_country=%s rank_mode=%s force_minimum=false range=%s metrics_gateway=%s zero_explained_by_request=%.0f zero_explained_by_target_supply=%.0f zero_explained_by_country_supply=%.0f zero_unexplained=%.0f considered_requests=%.0f zero_explanations=%s country_supply=%s", counts.total, counts.zero, counts.zeroPercent, counts.small, counts.smallPercent, cohort.key.ipFamily, cohort.key.locationKind, cohort.key.callerCountry, cohort.key.rankMode, providerCountRange, metricHost, requestExplained, targetSupply, unsupplied, unexplained, considered, cohort.explanations, cohort.supply)
+	counts.observed = fmt.Sprintf("completed_requests=%.0f zero=%.0f zero_percent=%.1f zero_or_1_2=%.0f zero_or_1_2_percent=%.1f ip_family=%s location_kind=%s caller_country=%s rank_mode=%s force_minimum=false range=%s metrics_gateway=%s zero_explained_by_request=%.0f zero_explained_by_target_supply=%.0f zero_explained_by_country_supply=%.0f zero_explained_by_own_exclusions=%.0f zero_unexplained=%.0f considered_requests=%.0f zero_explanations=%s country_supply=%s", counts.total, counts.zero, counts.zeroPercent, counts.small, counts.smallPercent, cohort.key.ipFamily, cohort.key.locationKind, cohort.key.callerCountry, cohort.key.rankMode, providerCountRange, metricHost, requestExplained, targetSupply, unsupplied, excluded, unexplained, considered, cohort.explanations, cohort.supply)
 	if targets := cohort.supplyTargetSummary(); targets != "" {
 		counts.observed += " country_supply_targets=" + targets
 	}
@@ -448,10 +471,10 @@ func providerCountFinding(cohort providerCountCohort, tier, metricHost, class st
 		target: "api-fleet", frame: cohort.key.frame(), sustain: 1,
 		symptom:   symptom,
 		mechanism: "This counts the final FindProviders2 connection-selection response after network-only, IP-family, and explicit-destination exclusion filters. A nonempty Redis score cache can therefore remain healthy while the product-visible list is empty or materially small for this request cohort. The app location picker uses different endpoints and is independently covered by provider-picker (§2.9b); this counter cannot prove picker health.",
-		baseline:  "At least 20 ordinary discovery requests in five minutes with 80% zero providers is an effective-empty page; this absolute page does not require a learned baseline. Zeros explained by a window refill (filtered_destinations), a zero-count request or an empty city or region target leave both counts first.",
+		baseline:  "At least 20 ordinary discovery requests in five minutes with 80% zero providers is an effective-empty page; this absolute page does not require a learned baseline. Zeros explained by a window refill (filtered_destinations), a zero-count request, an empty city or region target or a city or region whose every provider the request excluded leave both counts first.",
 		observed:  observed,
 		evidence:  "Mimir aggregates only the API counter's fixed-vocabulary request class and result-count bands, joined on the same labels to the empty answers' fixed target kind and selection reason. Both are incremented at the completed response boundary; no client, network, provider, location ID, address, request identifier, or provider list leaves the API.",
-		context:   "Direct explicit-destination cohorts are reported separately as request-intent unknown, and ForceMinimum diagnostics are excluded. A refill zero whose every candidate was an exit the window already holds, a zero-count request, or a city or region the score export holds no admitted provider for does not count; a country, group, best-available, mixed or unknown target the export wrote empty still does, and so does a zero ExcludeClientIds explains, which can be the client's own removals of providers that failed it. Network-only access outside its network and restrictive location or group requests can still legitimately make a discovery cohort small. A returned candidate can still fail later, so pair this with missing-origin, stale-destination, egress admission, and end-to-end connection success. Missing outcome telemetry is a cannot-observe condition, never a healthy zero, and absent or untrusted explanations explain nothing.",
+		context:   "Direct explicit-destination cohorts are reported separately as request-intent unknown, and ForceMinimum diagnostics are excluded. A refill zero whose every candidate was an exit the window already holds, a zero-count request, or a city or region the score export holds no admitted provider for does not count; a country, group, best-available, mixed or unknown target the export wrote empty still does. A zero ExcludeClientIds explains, which can be the client's own removals of providers that failed it, counts for those targets too; for a city or region it warns instead (provider-count-narrow-target-excluded). Network-only access outside its network and restrictive location or group requests can still legitimately make a discovery cohort small. A returned candidate can still fail later, so pair this with missing-origin, stale-destination, egress admission, and end-to-end connection success. Missing outcome telemetry is a cannot-observe condition, never a healthy zero, and absent or untrusted explanations explain nothing.",
 		action:    "Treat repeated empty connection-selection lists as a product availability failure. Identify whether the reported screen is the location picker (§2.9b) or FindProviders2; caller country is not selected target country, and ForceCount/requested Count and exclusions remain unobserved. Correlate the same cohort with §2.9 cache population, §2.15 reliability integrity, §2.19a egress admission, and §2.17/§2.18 lifecycle failures. Restore the owning selection or lifecycle boundary; do not clear score keys, relax gates, or fabricate requests to make the list count recover.",
 		verify:    "Two consecutive complete five-minute windows show every materially used ordinary cohort below the alert band, §2.9 current cache documents remain complete, and successful provider routes recover without manual state changes.",
 		playbook:  "SIGNALS.md §2.9a and §5.9",
@@ -471,7 +494,7 @@ func providerCountFinding(cohort providerCountCohort, tier, metricHost, class st
 // admitted supply: a supply gap, not a selection failure, and never a page.
 func providerCountTargetSupplyFinding(cohort providerCountCohort, metricHost string) finding {
 	counts := newProviderCountCounts(cohort, metricHost)
-	_, targetSupply, _ := cohort.explained()
+	_, targetSupply, _, _ := cohort.explained()
 	return finding{
 		probeId: "mimir/provider-count", tier: tierWarn, class: "provider-count-target-supply-empty",
 		target: "api-fleet", frame: cohort.key.frame(), sustain: 1,
@@ -483,6 +506,27 @@ func providerCountTargetSupplyFinding(cohort providerCountCohort, metricHost str
 		context:   "Most cities and regions hold one or two providers, so a target can lose all of its admitted supply while every country around it keeps answering; caller country is not the requested target's country. A country, group, best-available, mixed or unknown target the export wrote empty is not this class and still counts toward the effective-empty PAGE.",
 		action:    "Check whether the requested targets are still offered to users (§2.9b picker) and why their providers fail admission: §2.15 reliability and §2.19a egress admission. Whether an app or the platform should fall back to the target's region or country is a product decision. Do not relax gates, clear score keys or widen targets to make answers nonempty.",
 		verify:    "The cohort's share of empty answers from narrow targets without supply falls below half for two consecutive complete five-minute windows, or the targets' providers are admitted again.",
+		playbook:  "SIGNALS.md §2.9a and §5.9",
+	}
+}
+
+// A cohort that would page if the cities and regions counted whose every
+// provider the requests themselves excluded: one client can exclude them all,
+// so it warns and never pages.
+func providerCountNarrowTargetExcludedFinding(cohort providerCountCohort, metricHost string) finding {
+	counts := newProviderCountCounts(cohort, metricHost)
+	_, _, _, excluded := cohort.explained()
+	return finding{
+		probeId: "mimir/provider-count", tier: tierWarn, class: "provider-count-narrow-target-excluded",
+		target: "api-fleet", frame: cohort.key.frame(), sustain: 1,
+		symptom:   fmt.Sprintf("Requests excluded every provider the lookup read for their city or region in %s: %.0f of %.0f completed ordinary requests answered empty that way", cohort.key.frame(), excluded, counts.total),
+		mechanism: "These empty answers carry the selection reason filtered_client_ids or filtered_explicit_mixed for a city or region target: the lookup read admitted providers of the target, and the request's own ExcludeClientIds, alone or with ExcludeDestinations, removed every one it read. The lookup reads only modern exits, so the target can still hold older ones. ExcludeClientIds holds the user's own removals, the client's exclusion policy and its runtime removals of providers that failed it. FindProviders2 answered correctly for the request; this is not a selection or cache failure, and these zeros are left out of the effective-empty PAGE that would otherwise fire.",
+		baseline:  "The effective-empty PAGE's own threshold, at least 20 completed requests in five minutes with 80% zero, met only by counting these answers, alone or with those of countries without admitted supply. Most cities and regions hold few providers, so one client that keeps asking can meet it by itself. The same reasons for a country, group, best-available, mixed or unknown target still page.",
+		observed:  counts.observed,
+		evidence:  "urnetwork_findproviders2_empty_outcomes_total counts each empty answer again under the outcome counter's request-class labels with its fixed target kind and selection reason. No target identity, client, network, provider, exclusion list, address or request identifier leaves the API, so neither the targets nor the number of clients is known here.",
+		context:   "The location fallback answers such a request from the target's region, then its country, so what remains here is a strict request, one whose window may hold an exit there, a place too large to read whole, or a client that ruled out the whole country: the user can be left without an exit until the exclusions change. The API cannot tell a user's removal from a client's removal after a failure, and caller country is not the requested target's country. Providers that fail widely make many clients exclude them; that shows as countries that page, in route success and in provider health, not in this class alone.",
+		action:    "Compare the cohort's request volume over time: steady volume that stops and returns as a whole is one or a few clients. When several caller countries warn together, check provider health and route success (§2.17, §2.18) for why clients exclude. urnetwork_findproviders2_location_fallback_total counts how often the fallback answers instead, by level and cause; a fallback that stopped answering shows there. Do not ignore exclusions, relax gates or clear score keys to make the answers nonempty.",
+		verify:    "The cohort falls below the page threshold with these answers counted for two consecutive complete five-minute windows. Silence is not recovery.",
 		playbook:  "SIGNALS.md §2.9a and §5.9",
 	}
 }
@@ -567,6 +611,8 @@ func parseProviderCountCohorts(raw string, now time.Time) ([]providerCountCohort
 			switch {
 			case slices.Contains(providerCountRequestExplainedReasons, explanation.reason):
 				cohort.requestExplained += value
+			case slices.Contains(providerCountOwnExclusionReasons, explanation.reason) && (explanation.targetKind == "city" || explanation.targetKind == "region"):
+				cohort.excluded += value
 			case explanation.reason != "cache_empty":
 			case explanation.targetKind == "city":
 				cohort.targetSupply += value
