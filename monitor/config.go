@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
+	"github.com/urnetwork/server/yamlerror"
 	"gopkg.in/yaml.v3"
 )
 
@@ -490,11 +490,7 @@ func loadSignalSettingsSnapshot() (SignalSettings, error) {
 func decodeMonitorYaml(data []byte) (monitorYaml, error) {
 	var y monitorYaml
 	if err := yaml.Unmarshal(data, &y); err != nil {
-		lines := regexp.MustCompile(`line \d+`).FindAllString(err.Error(), 8)
-		if len(lines) == 0 {
-			return monitorYaml{}, errors.New("monitor.yml: invalid YAML")
-		}
-		return monitorYaml{}, fmt.Errorf("monitor.yml: invalid YAML (%s)", strings.Join(lines, ", "))
+		return monitorYaml{}, yamlerror.Decode("monitor.yml", data, &y, err)
 	}
 	return y, nil
 }
@@ -1074,7 +1070,7 @@ func enabledAnalyticsCredentialFields() ([]credentialFieldSpec, error) {
 		}
 		return false
 	}
-	fields := make([]credentialFieldSpec, 0, 4)
+	fields := make([]credentialFieldSpec, 0, 2)
 	if provider := config.Providers.Google; provider.Enabled && provider.Mode == "api" &&
 		hasSiteProperty(func(properties model.AnalyticsSiteProperties) string { return properties.GoogleSearchConsole }) {
 		fields = append(fields, credentialFieldSpec{
@@ -1086,13 +1082,6 @@ func enabledAnalyticsCredentialFields() ([]credentialFieldSpec, error) {
 		fields = append(fields, credentialFieldSpec{
 			name: "bing_webmaster.api_key", path: []string{"bing_webmaster", "api_key"},
 		})
-	}
-	if provider := config.Providers.Yandex; provider.Enabled && provider.Mode == "api" &&
-		hasSiteProperty(func(properties model.AnalyticsSiteProperties) string { return properties.YandexHostID }) {
-		fields = append(fields,
-			credentialFieldSpec{name: "yandex_webmaster.oauth_token", path: []string{"yandex_webmaster", "oauth_token"}},
-			credentialFieldSpec{name: "yandex_webmaster.user_id", path: []string{"yandex_webmaster", "user_id"}},
-		)
 	}
 	return fields, nil
 }

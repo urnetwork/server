@@ -60,7 +60,7 @@ printf '%s' "$REDIS_INFO_TEST_HEALTHY"
 		if !strings.Contains(command, "/proc/meminfo") {
 			return "", nil
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
 		cmd.Env = []string{

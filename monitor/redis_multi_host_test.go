@@ -837,7 +837,7 @@ func TestRedisSignalsTwoHostsJudgeTheReadableHostWhenOneIsUnreachable(t *testing
 	latencyTracking := func(host HostSettings, command string) (string, error) {
 		if host.Name == "metrics.invalid" {
 			return metricCardinalityFixture(map[string]int{
-				"total": 70_000, "egress_buckets": 0, "egress_sums": 625, "egress_counts": 625, "redis_latency": 0,
+				"egress_buckets": 0, "egress_sums": 625, "egress_counts": 625, "redis_latency": 0,
 			}, ""), nil
 		}
 		nodes := len(host.RedisNodePorts)
@@ -990,7 +990,7 @@ func TestRedisSignalsTwoHostsFailWhenNoHostIsReadable(t *testing.T) {
 	source := &syntheticSource{hostFn: func(host HostSettings, command string) (string, error) {
 		if host.Name == "metrics.invalid" {
 			return metricCardinalityFixture(map[string]int{
-				"total": 70_000, "egress_buckets": 0, "egress_sums": 625, "egress_counts": 625, "redis_latency": 0,
+				"egress_buckets": 0, "egress_sums": 625, "egress_counts": 625, "redis_latency": 0,
 			}, ""), nil
 		}
 		return "", redisTestUnreachable(host.Name)
@@ -1082,7 +1082,7 @@ func TestRedisProbesTwoHostsWithholdClusterHealthWhileAHostIsUnread(t *testing.T
 	}
 
 	// the latency-tracking census counts an unread host's nodes unreachable
-	sample := metricCardinalitySample{totalSeries: 70_000, egressHealthSumSeries: 625, egressHealthCountSeries: 625}
+	sample := metricCardinalitySample{egressHealthSumSeries: 625, egressHealthCountSeries: 625}
 	for _, test := range []struct {
 		source  redisLatencyTrackingObservation
 		healthy bool

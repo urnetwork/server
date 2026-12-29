@@ -19,6 +19,7 @@ import (
 var egressCountrySiteRefreshTestCatalog = []byte(`schema_version: 1
 settings:
   country_sites_may_graduate: true
+  country_checks: true
 destinations:
   - name: general-one
     class: site
@@ -75,6 +76,21 @@ func describeEgressCountrySiteTestState(state *model.ProviderEgressCountrySite) 
 // One URL outcome of clientId on the named destination, submitted through the
 // operator ingest exactly as the prober submits it.
 func submitEgressCountrySiteRefreshTestOutcome(t testing.TB, ctx context.Context, clientId server.Id, at time.Time, name string, ok bool) {
+	submitEgressCountrySiteRefreshTestEvidence(t, ctx, clientId, egressCountrySiteRefreshTestEvidence(at, name, ok), ok)
+}
+
+// One general outcome of clientId that passed, with a country check of the named
+// site beside it, submitted the same way.
+func submitEgressCountrySiteRefreshTestCheck(t testing.TB, ctx context.Context, clientId server.Id, at time.Time, name string, ok bool) {
+	evidence := egressCountrySiteRefreshTestEvidence(at, "general-one", true)
+	evidence.CountryCheck = &egresshealth.UrlProbeCountryCheckEvidence{TotalCount: 1, Evidence: egressCountrySiteRefreshTestEvidence(at, name, ok)}
+	if ok {
+		evidence.CountryCheck.OkCount = 1
+	}
+	submitEgressCountrySiteRefreshTestEvidence(t, ctx, clientId, evidence, true)
+}
+
+func egressCountrySiteRefreshTestEvidence(at time.Time, name string, ok bool) *egresshealth.UrlProbeEvidence {
 	destination := egresshealth.Destination{Name: name, Class: egresshealth.ClassSite, Url: "https://" + name + ".example/"}
 	evidence := &egresshealth.UrlProbeEvidence{
 		PolicyVersion: egresshealth.UrlProbePolicyVersion, Policy: egresshealth.DefaultUrlProbePolicy(),
@@ -84,11 +100,18 @@ func submitEgressCountrySiteRefreshTestOutcome(t testing.TB, ctx context.Context
 		RequestWritten: true, FirstByteReceived: true, TtfbMillis: 10, BodyMillis: 1, BodyBitsPerSecond: 248000,
 		ContentClassification: "content", PerformanceClassification: "insufficient_sample",
 	}
-	okCount, failedNames := 1, ""
 	if !ok {
 		evidence.ContentClassification = "captcha"
 		evidence.PerformanceClassification = ""
 		evidence.FailureStage = "response_content"
+	}
+	return evidence
+}
+
+func submitEgressCountrySiteRefreshTestEvidence(t testing.TB, ctx context.Context, clientId server.Id, evidence *egresshealth.UrlProbeEvidence, ok bool) {
+	name := evidence.Destination.Name
+	okCount, failedNames := 1, ""
+	if !ok {
 		okCount, failedNames = 0, name
 	}
 	err := controller.SubmitProviderEgressHealth(ctx, &controller.SubmitProviderEgressHealthArgs{
@@ -109,8 +132,7 @@ func submitEgressCountrySiteRefreshTestOutcome(t testing.TB, ctx context.Context
 // the refresh first saw the country list, a site that did as well as the
 // general catalog for the same providers, measured by enough networks two
 // weeks old, scores; a worse site, a site too few networks measured and a
-// site failing TLS stay on probation, recorded and unscored. Before automatic
-// graduation no country site ever scored.
+// site failing TLS stay on probation, recorded and unscored.
 func TestEgressCountrySitesGraduateOnPairedEvidence(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -123,7 +145,8 @@ func TestEgressCountrySitesGraduateOnPairedEvidence(t *testing.T) {
 		}
 
 		// ten networks a month old, of two providers each: every general
-		// outcome passes, so a site as good as the general catalog passes too
+		// outcome passes, so a site as good as the general catalog passes too.
+		// A site on trial is loaded beside a general one
 		const networks, providersPerNetwork, loadsPerSite = 10, 2, 26
 		at := now.Add(-50 * time.Minute)
 		next := func() time.Time {
@@ -141,11 +164,11 @@ func TestEgressCountrySitesGraduateOnPairedEvidence(t *testing.T) {
 					submitEgressCountrySiteRefreshTestOutcome(t, ctx, clientId, next(), "general-one", true)
 				}
 				for load := range loadsPerSite {
-					submitEgressCountrySiteRefreshTestOutcome(t, ctx, clientId, next(), "de-equal", true)
-					submitEgressCountrySiteRefreshTestOutcome(t, ctx, clientId, next(), "de-worse", load%2 == 0)
-					submitEgressCountrySiteRefreshTestOutcome(t, ctx, clientId, next(), "de-tls", true)
+					submitEgressCountrySiteRefreshTestCheck(t, ctx, clientId, next(), "de-equal", true)
+					submitEgressCountrySiteRefreshTestCheck(t, ctx, clientId, next(), "de-worse", load%2 == 0)
+					submitEgressCountrySiteRefreshTestCheck(t, ctx, clientId, next(), "de-tls", true)
 					if network < 4 {
-						submitEgressCountrySiteRefreshTestOutcome(t, ctx, clientId, next(), "de-thin", true)
+						submitEgressCountrySiteRefreshTestCheck(t, ctx, clientId, next(), "de-thin", true)
 					}
 				}
 			}

@@ -158,6 +158,10 @@ type ProviderEgressSites struct {
 	// CountryTurnShares are the shares of the lists that have one of their own
 	// (country_lists); every other list has egresshealth.DefaultCountryTurnShare.
 	CountryTurnShares map[string]float64
+	// The country sites the refresh graduated into scoring, read for one served
+	// pool; none is what a parse holds. Only these are drawn in place of a
+	// general destination (servedCountryLists).
+	scoredCountrySites map[model.ProviderEgressCountrySiteKey]bool
 	// Profile is the served request profile; the prober module's default when
 	// the file names none.
 	Profile        egresshealth.RequestProfile
@@ -694,8 +698,8 @@ func downloadsNotAtRest(targets []download.Target, atRest map[string]bool) []dow
 
 var providerDownloadSiteAtRest = prometheus.NewGaugeVec(prometheus.GaugeOpts{
 	Name: "urnetwork_provider_download_site_at_rest",
-	Help: "Whether a site (host) of the full tests' downloads (qualityprobe.yml downloads) was left out of the pool this process built last (1) or served (0). A site rests for a day once it refuses or fails too many downloads of an hour, and until the next UTC day once it carried its day's bytes",
-}, []string{"download_host"})
+	Help: "Whether a site (site_host) of the full tests' downloads (qualityprobe.yml downloads) was left out of the pool this process built last (1) or served (0). A site rests for a day once it refuses or fails too many networks within four hours, and until the next UTC day once it carried its day's bytes",
+}, []string{"site_host"})
 
 func init() {
 	prometheus.MustRegister(providerDownloadSiteAtRest)
@@ -799,7 +803,54 @@ func GetProviderEgressDestinationPool(ctx context.Context) (*egresshealth.Pool, 
 		}
 		sites.Downloads = downloadsNotAtRest(sites.Downloads, atRest)
 	}
+	sites.loadScoredCountrySites(ctx)
 	return sites.servePool(model.GetProviderEgressDestinations(ctx), server.NowUtc(), nil)
+}
+
+// Serves each country's sites by whether they are scored. A scored site is drawn
+// in place of a general destination, since its outcome counts like one's. A site
+// on probation is only loaded beside a turn's general load
+// (egresshealth.Pool.CountryChecks): in its place it would cost the provider a
+// scored check. While country checks are off (settings.country_checks) it is not
+// served at all. Each part keeps the list's turn share in proportion to its sites,
+// so a site's requests do not depend on how many of the others are scored.
+//
+// A list whose sites are all scored and that has no share of its own is served
+// under countries; every other scored part has a share, and is served where a
+// prober that predates shares does not look.
+func (self *ProviderEgressSites) servedCountryLists(countries map[string][]egresshealth.Destination, pool *egresshealth.Pool) {
+	pool.Countries = map[string][]egresshealth.Destination{}
+	for country, destinations := range countries {
+		scored, unscored := []egresshealth.Destination{}, []egresshealth.Destination{}
+		for _, destination := range destinations {
+			if self.scoredCountrySites[model.ProviderEgressCountrySiteKey{Name: destination.Name, CountryCode: country}] {
+				scored = append(scored, destination)
+			} else {
+				unscored = append(unscored, destination)
+			}
+		}
+		share, own := self.CountryTurnShares[country]
+		if !own {
+			share = egresshealth.DefaultCountryTurnShare
+		}
+		part := func(sites []egresshealth.Destination) egresshealth.CountryList {
+			return egresshealth.CountryList{TurnShare: share * float64(len(sites)) / float64(len(destinations)), Destinations: sites}
+		}
+		if len(unscored) == 0 && !own {
+			pool.Countries[country] = scored
+		} else if 0 < len(scored) {
+			if pool.CountryLists == nil {
+				pool.CountryLists = map[string]egresshealth.CountryList{}
+			}
+			pool.CountryLists[country] = part(scored)
+		}
+		if 0 < len(unscored) && self.Settings.CountryChecks {
+			if pool.CountryChecks == nil {
+				pool.CountryChecks = map[string]egresshealth.CountryList{}
+			}
+			pool.CountryChecks[country] = part(unscored)
+		}
+	}
 }
 
 // The pool served over the stored rows: the general pool of the configured
@@ -829,18 +880,7 @@ func (self *ProviderEgressSites) servePool(stored []*model.ProviderEgressDestina
 	}
 	countries, dropped := self.servedCountries(pool.Destinations)
 	RecordProviderEgressCatalogRefusals(ProviderEgressRefusalStageServe, dropped)
-	pool.Countries = countries
-	for country, share := range self.CountryTurnShares {
-		// a list with a share is served apart, where a prober that predates
-		// shares does not look
-		if destinations := countries[country]; 0 < len(destinations) {
-			if pool.CountryLists == nil {
-				pool.CountryLists = map[string]egresshealth.CountryList{}
-			}
-			pool.CountryLists[country] = egresshealth.CountryList{TurnShare: share, Destinations: destinations}
-			delete(countries, country)
-		}
-	}
+	self.servedCountryLists(countries, pool)
 	pool.UrlProbePolicy = &self.UrlProbePolicy
 	if 0 < len(self.CountrySettings) {
 		pool.CountrySettings = self.CountrySettings
@@ -858,8 +898,9 @@ func (self *ProviderEgressSites) servePool(stored []*model.ProviderEgressDestina
 		UrlProbePolicy  egresshealth.UrlProbePolicy             `json:"url_probe_policy"`
 		CountrySettings map[string]egresshealth.CountrySettings `json:"country_settings,omitempty"`
 		CountryLists    map[string]egresshealth.CountryList     `json:"country_lists,omitempty"`
+		CountryChecks   map[string]egresshealth.CountryList     `json:"country_checks,omitempty"`
 		Downloads       []download.Target                       `json:"downloads,omitempty"`
-	}{GeneralVersion: pool.Version, Countries: pool.Countries, UrlProbePolicy: self.UrlProbePolicy, CountrySettings: pool.CountrySettings, CountryLists: pool.CountryLists, Downloads: pool.Downloads})
+	}{GeneralVersion: pool.Version, Countries: pool.Countries, UrlProbePolicy: self.UrlProbePolicy, CountrySettings: pool.CountrySettings, CountryLists: pool.CountryLists, CountryChecks: pool.CountryChecks, Downloads: pool.Downloads})
 	if err != nil {
 		return nil, err
 	}

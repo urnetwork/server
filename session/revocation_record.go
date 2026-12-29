@@ -689,9 +689,20 @@ if ttl<tonumber(ARGV[3]) then redis.call('PEXPIRE',KEYS[1],tonumber(ARGV[3])) en
 return 1
 `
 
+// A record call the store did not answer, under the store's name: the route
+// whose change it stops is answered 503 with a retry hint (router.ServeHTTP).
+// The caller's own stop stays as it is.
+func revocationRecordStoreError(ctx context.Context, err error) error {
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	return errors.Join(ErrSessionStoreUnavailable, err)
+}
+
 // Writes tombstones for the given fields of each key, every call before any
 // result is trusted. One failure fails the whole write.
-func writeRevocationTombstones(ctx context.Context, keyFields map[string][]string) error {
+func writeRevocationTombstones(ctx context.Context, keyFields map[string][]string) (returnErr error) {
+	defer func() { returnErr = revocationRecordStoreError(ctx, returnErr) }()
 	if len(keyFields) == 0 {
 		return nil
 	}
@@ -981,13 +992,28 @@ func RotateCredentialRecordsInTx(ctx context.Context, tx server.PgCanQuery, user
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	return writeRevocationNetworkFields(ctx, networkIds, "cred", strconv.FormatInt(cutoff.UnixMicro(), 10))
+	return revocationRecordStoreError(ctx, writeRevocationNetworkFields(ctx, networkIds, "cred", strconv.FormatInt(cutoff.UnixMicro(), 10)))
+}
+
+// Asks the master of every record of the network for an answer, the ones
+// RetireNetworkRecords writes to: for a change that acts outside the database
+// before its transaction. A later write can still fail.
+func CheckNetworkRecordStore(ctx context.Context, networkId server.Id) error {
+	return revocationRecordStoreError(ctx, server.RedisAuth(ctx, func(ctx context.Context, r server.RedisClient) error {
+		_, err := r.Pipelined(ctx, func(pipe redis.Pipeliner) error {
+			for _, key := range revocationRecordNetworkKeys(networkId) {
+				pipe.Exists(ctx, key)
+			}
+			return nil
+		})
+		return err
+	}))
 }
 
 // Marks every record of a network deleted, before the deletion commits.
 func RetireNetworkRecords(ctx context.Context, networkId server.Id) (returnErr error) {
 	defer func() { observeRevocationRecordWrite("network", returnErr) }()
-	return writeRevocationNetworkFields(ctx, []server.Id{networkId}, "del", "1")
+	return revocationRecordStoreError(ctx, writeRevocationNetworkFields(ctx, []server.Id{networkId}, "del", "1"))
 }
 
 // Testing_RevocationRecordField reads one field of a record key, for tests

@@ -1040,8 +1040,6 @@ type PlaySubscriptionPurchaseLineItem struct {
 	// OfferDetails names the base plan and offer the purchase was made under;
 	// the welcome offer is recognized by its offer tag
 	OfferDetails *PlayOfferDetails `json:"offerDetails,omitempty"`
-	// SignupPromotion is set when a Play promotion code was applied at signup
-	SignupPromotion *PlaySignupPromotion `json:"signupPromotion,omitempty"`
 	// OfferPhase is the phase of the offer the item is in now, when Play
 	// reports it; read by the sales notice only
 	OfferPhase *PlayOfferPhase `json:"offerPhase,omitempty"`
@@ -1076,17 +1074,6 @@ func playJsonPresent(raw json.RawMessage) bool {
 // testPurchase is whether the purchase is a license tester's.
 func (self *PlaySubscription) testPurchase() bool {
 	return playJsonPresent(self.TestPurchase)
-}
-
-// PlaySignupPromotion is exactly one of oneTimeCode (a single-use code; the
-// API reports no identifier for it) or vanityCode (a custom code, named).
-type PlaySignupPromotion struct {
-	OneTimeCode *struct{}       `json:"oneTimeCode,omitempty"`
-	VanityCode  *PlayVanityCode `json:"vanityCode,omitempty"`
-}
-
-type PlayVanityCode struct {
-	PromotionCode string `json:"promotionCode,omitempty"`
 }
 
 type PlayOfferDetails struct {

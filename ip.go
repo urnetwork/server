@@ -442,7 +442,7 @@ type geoLite2Names struct {
 //
 // `ip_overrides` in settings (config or site settings.yml) defines subnets
 // whose ip info is served from configuration instead of the packaged mmdb
-// databases. Local simulation environments (e.g. sim-latency) use this to
+// databases. Local simulation environments use this to
 // give fake testing subnets a location; production settings do not define
 // the key, so the packaged databases serve every lookup.
 //

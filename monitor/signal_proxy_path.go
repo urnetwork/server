@@ -428,11 +428,12 @@ EOF
   fi
   case "$count" in ''|*[!0-9]*) count=invalid ;; esac
   printf 'v%%s_routes=%%s|%%s\n' "$family" "$status" "$count"
-  rules=$(ip "-$family" rule show 2>/dev/null)
+  # ip prints a named table's name in its rules, so ip itself selects by number
+  rules=$(ip "-$family" rule show table %d 2>/dev/null)
   status=$?
   count=invalid
   if [ "$status" -eq 0 ]; then
-    count=$(awk -v table=%d '{ for (i=1; i<NF; i++) if ($i == "lookup" && $(i+1) == table) { count++; break } } END { print count+0 }' 2>/dev/null <<EOF
+    count=$(awk 'NF { count++ } END { print count+0 }' 2>/dev/null <<EOF
 $rules
 EOF
     )

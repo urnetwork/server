@@ -14,8 +14,13 @@ package controller
 // (MicrosoftSignInConfigured), X once x.yml has its client
 // (XSignInConfigured). An api without this route (before 2026-12-06) is
 // answered by the sdk with Google and Apple only.
+//
+// A provider that config switched off (model.SsoAuthOff) is in `off` instead,
+// so an app can say so to the people who sign in with it, where one that is
+// just not configured shows nothing.
 
 import (
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 )
 
@@ -29,6 +34,9 @@ const (
 type SignInMethodsResult struct {
 	// in the stack's order
 	Methods []string `json:"methods"`
+	// the providers switched off for now, in the stack's order; none of them is
+	// in Methods
+	Off []string `json:"off,omitempty"`
 }
 
 // signInMethodConfigured answers whether a provider's server configuration is
@@ -56,12 +64,19 @@ var signInMethodOrder = []string{
 
 func SignInMethods(clientSession *session.ClientSession) (*SignInMethodsResult, error) {
 	methods := []string{}
+	off := []string{}
 	for _, method := range signInMethodOrder {
-		if signInMethodConfigured(method) {
+		if !signInMethodConfigured(method) {
+			continue
+		}
+		if model.SsoAuthOff(model.SsoAuthType(method)) {
+			off = append(off, method)
+		} else {
 			methods = append(methods, method)
 		}
 	}
 	return &SignInMethodsResult{
 		Methods: methods,
+		Off:     off,
 	}, nil
 }

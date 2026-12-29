@@ -22,17 +22,10 @@ need rg "./monitor"
 need shasum "./monitor"
 need python3 "./monitor"
 need timeout "./monitor"
-need jq "./connect/sim-latency"
-need perl "./connect/sim-latency"
-case "$(uname -s)" in
-    Linux)
-        need flock "./connect/sim-latency"
-        ;;
-    Darwin)
-        need gstat "the root package"
-        need gsha256sum "the root package"
-        ;;
-esac
+if [[ "$(uname -s)" == Darwin ]]; then
+    need gstat "the root package"
+    need gsha256sum "the root package"
+fi
 
 psql="${MONITOR_PG_TAIL_REAL_PSQL:-}"
 if [[ "$psql" != /* || ! -f "$psql" || ! -x "$psql" ]]; then

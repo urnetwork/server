@@ -375,7 +375,8 @@ func (self *safePgPool) open() *pgxpool.Pool {
 		// Logger().Printf("Db url %s\n", postgresUrl)
 		config, err := pgxpool.ParseConfig(postgresUrl)
 		if err != nil {
-			panic(fmt.Sprintf("Unable to parse url: %s", err))
+			// the url holds the password, and the parser's error parts of the url
+			panic(fmt.Sprintf("%s: user, password, authority and db do not make a database url with the options above", dbKeys.path))
 		}
 		configurePgPoolReadOnly(config)
 		configurePgPoolReadOnlyBounds(config)

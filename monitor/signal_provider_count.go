@@ -150,6 +150,8 @@ type providerCountSupplyTarget struct {
 // client's runtime removals of providers that failed it, so a zero it explains
 // (filtered_client_ids, or filtered_explicit_mixed and the schema-1
 // filtered_explicit with it) can be a user who has nothing and still counts.
+// So does filtered_capability: every lookup requires modern exits, also when
+// the request didn't, so it can be a lack of ours.
 var providerCountRequestExplainedReasons = []string{"filtered_destinations", "intentional_zero"}
 
 // A city's or region's cache_empty zero is target supply, not a platform

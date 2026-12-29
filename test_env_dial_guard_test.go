@@ -1415,15 +1415,14 @@ func testEnvPortableEnvironment(attestation string) map[string]string {
 }
 
 // The environments the local entry points that are not tests run with: the
-// cli/*/run-local.sh services, bringyourctl/run-local.sh, sim-latency's own
-// defaults, and a bare WARP_ENV=local.
+// cli/*/run-local.sh services, bringyourctl/run-local.sh, and a bare
+// WARP_ENV=local.
 var testEnvLocalServiceEnvironments = []map[string]string{
 	{"WARP_ENV": "local", "WARP_SERVICE": "api", "WARP_BLOCK": "local", "WARP_HOST": "127.0.0.1"},
 	{"WARP_ENV": "local", "WARP_SERVICE": "connect", "WARP_BLOCK": "local", "WARP_HOST": "127.0.0.1"},
 	{"WARP_ENV": "local", "WARP_SERVICE": "taskworker", "WARP_BLOCK": "local", "WARP_HOST": "127.0.0.1"},
 	{"WARP_ENV": "local", "WARP_SERVICE": "proxy", "WARP_BLOCK": "local", "WARP_DOMAIN": "bringyour.com"},
 	{"WARP_ENV": "local", "WARP_SERVICE": "bringyourctl", "WARP_BLOCK": "local", "WARP_HOST": "127.0.0.1"},
-	{"WARP_ENV": "local", "WARP_SERVICE": "sim", "WARP_BLOCK": "sim", "WARP_HOST": "127.0.0.1"},
 	{"WARP_ENV": "local"},
 }
 
@@ -1567,8 +1566,8 @@ func TestProductionServiceLocksNilGuardAtStartup(t *testing.T) {
 	}
 }
 
-// sim-latency sets WARP_ENV=local in main, after package initialization, when
-// it is started without one. A service binary therefore defers its choice, and
+// A main may set WARP_ENV=local itself, after package initialization, when it
+// is started without one. A service binary therefore defers its choice, and
 // its first pool open, after main, must be guarded; the choice then holds for
 // the rest of the run.
 func TestServiceBinaryChoosesGuardAfterMainSetsLocalEnvironment(t *testing.T) {
@@ -1579,8 +1578,8 @@ func TestServiceBinaryChoosesGuardAfterMainSetsLocalEnvironment(t *testing.T) {
 	var choice atomic.Pointer[testEnvDialGuardChoice]
 	choice.Store(chooseTestEnvStartupDialGuard(false, values["WARP_ENV"], newGuard))
 
-	// main's defaults (sim-latency setDefaultEnv)
-	values["WARP_ENV"], values["WARP_SERVICE"], values["WARP_BLOCK"] = "local", "sim", "sim"
+	// main's defaults
+	values["WARP_ENV"], values["WARP_SERVICE"], values["WARP_BLOCK"] = "local", "synthetic", "local"
 	guard := chooseTestEnvDialGuard(&choice, newGuard)
 	if guard == nil {
 		t.Fatal("a service binary that main put in the local environment opened its pools without a guard")
@@ -1667,7 +1666,7 @@ func TestTestEnvDialGuardRefusesLoopbackOnProductionTunnelPortsInEveryMode(t *te
 	}
 }
 
-// A destructive local operation (sim-latency's reset) runs only in a local
+// A destructive local operation runs only in a local
 // process with a valid attestation: production and every other environment
 // are refused, and so is a local process that was never attested.
 func TestDestructiveLocalEndpointsRequireAttestedLocalProcess(t *testing.T) {
@@ -1819,7 +1818,7 @@ func TestConfigureLocalPgDialPinsOnlyLocalProcesses(t *testing.T) {
 
 // The destructive check trusts only the attestation. A loopback listener a test
 // admitted is dialable through the guard, but it never qualifies an endpoint
-// for a destructive operation such as sim-latency's reset.
+// for a destructive operation.
 func TestDestructiveLocalEndpointsIgnoreAdmittedListeners(t *testing.T) {
 	guard := newTestEnvDialGuard(testEnvManagedEnvironment(testEnvFixtureAttestation), testEnvUnusedResolver(t))
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

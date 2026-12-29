@@ -147,6 +147,7 @@ func (self *connectH1Writer) run(ctx context.Context) {
 			if write(chunkCopy, true) != nil {
 				return
 			}
+			connectionSpeedTestSentBytesCounter.Add(float64(len(chunk)))
 			speedTestChunksRemaining -= 1
 			if speedTestChunksRemaining == 0 {
 				stopMessage := connect.MessagePoolGet(5)

@@ -463,6 +463,35 @@ func (self *providerFullTestInputs) stageClientIds(stage ProviderFullTestStage) 
 	return self.offerClientIds
 }
 
+// Reads a set of client ids by unix time into clientIdTimes, in pages, and
+// counts the entries that cannot be read.
+func scanProviderFullTestTimes(ctx context.Context, r server.RedisClient, key string, clientIdTimes map[server.Id]time.Time, settings *ProviderFullTestSettings) (malformedCount int, returnErr error) {
+	for cursor := uint64(0); ; {
+		// each member and its score
+		page, nextCursor, err := r.ZScan(ctx, key, cursor, "", int64(settings.PageCount)).Result()
+		if err != nil {
+			return 0, err
+		}
+		for i := 0; i+1 < len(page); i += 2 {
+			clientId, err := server.ParseId(page[i])
+			if err != nil {
+				malformedCount += 1
+				continue
+			}
+			unixSeconds, err := strconv.ParseFloat(page[i+1], 64)
+			if err != nil {
+				malformedCount += 1
+				continue
+			}
+			clientIdTimes[clientId] = time.Unix(int64(unixSeconds), 0).UTC()
+		}
+		if nextCursor == 0 {
+			return
+		}
+		cursor = nextCursor
+	}
+}
+
 func readProviderFullTestInputs(ctx context.Context, now time.Time, settings *ProviderFullTestSettings) (inputs *providerFullTestInputs, returnErr error) {
 	inputs = &providerFullTestInputs{
 		clientIdTestTimes:   map[server.Id]time.Time{},
@@ -483,27 +512,10 @@ func readProviderFullTestInputs(ctx context.Context, now time.Time, settings *Pr
 				{providerFullTestTestedKey, inputs.clientIdTestTimes},
 				{providerFullTestFigureKey, inputs.clientIdFigureTimes},
 			} {
-				for cursor := uint64(0); ; {
-					// each member and its score
-					page, nextCursor, err := r.ZScan(ctx, last.key, cursor, "", int64(settings.PageCount)).Result()
-					if err != nil {
-						return err
-					}
-					for i := 0; i+1 < len(page); i += 2 {
-						clientId, err := server.ParseId(page[i])
-						if err != nil {
-							return err
-						}
-						unixSeconds, err := strconv.ParseFloat(page[i+1], 64)
-						if err != nil {
-							return err
-						}
-						last.clientIdTimes[clientId] = time.Unix(int64(unixSeconds), 0).UTC()
-					}
-					if nextCursor == 0 {
-						break
-					}
-					cursor = nextCursor
+				if malformedCount, err := scanProviderFullTestTimes(ctx, r, last.key, last.clientIdTimes, settings); err != nil {
+					return err
+				} else if 0 < malformedCount {
+					return fmt.Errorf("%d entries of %s cannot be read", malformedCount, last.key)
 				}
 			}
 			// a scan may return a member twice

@@ -40,6 +40,9 @@ type Provider struct {
 	// app's speed test, once its URL's result is fixed (fleetprobe
 	// url_fulltest.go).
 	FullTest bool
+	// The claim lets this turn load a site of the provider's country that is
+	// not scored yet, beside its own load (fleetprobe url_country_check.go).
+	CountryCheck bool
 }
 
 // Opens a tunnel to one provider and returns an http.Client that

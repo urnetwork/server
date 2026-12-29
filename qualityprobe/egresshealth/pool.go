@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -56,6 +57,11 @@ type Pool struct {
 	// shares ignores it, and so never draws half of the turns of a country with
 	// very many providers from such a list, which would load its sites too much.
 	CountryLists map[string]CountryList `json:"country_lists,omitempty"`
+	// The country sites that are not scored yet. They are never drawn in place
+	// of a destination: a turn the claim marked for it loads one beside its own
+	// load, with the list's turn share as the chance (url_country_check.go). A
+	// prober that predates the field loads none of them.
+	CountryChecks map[string]CountryList `json:"country_checks,omitempty"`
 	// What every request carries. An empty UserAgent means the
 	// default (see RequestProfile.orDefault).
 	Profile        RequestProfile  `json:"profile"`
@@ -111,7 +117,7 @@ func (self *Pool) CountryList(country string) ([]Destination, float64) {
 	return self.Countries[country], DefaultCountryTurnShare
 }
 
-// Every country site the pool serves, by country, of both fields.
+// Every country site the pool serves, by country, scored or not.
 func (self *Pool) CountrySites() map[string][]Destination {
 	sites := map[string][]Destination{}
 	if self == nil {
@@ -120,6 +126,9 @@ func (self *Pool) CountrySites() map[string][]Destination {
 	maps.Copy(sites, self.Countries)
 	for country, list := range self.CountryLists {
 		sites[country] = list.Destinations
+	}
+	for country, list := range self.CountryChecks {
+		sites[country] = slices.Concat(sites[country], list.Destinations)
 	}
 	return sites
 }
@@ -227,6 +236,16 @@ func ValidateDestinations(dests []Destination) error {
 	return nil
 }
 
+// The country's sites that are not scored yet, and the share of its providers'
+// marked turns that load one of them; no list draws nothing.
+func (self *Pool) CountryCheckList(country string) ([]Destination, float64) {
+	if self == nil {
+		return nil, 0
+	}
+	list := self.CountryChecks[strings.ToLower(strings.TrimSpace(country))]
+	return list.Destinations, list.TurnShare
+}
+
 // Whether a country key is one the prober matches a provider's country to: a
 // lower-case ISO 3166-1 alpha-2 code.
 func CountryCodeValid(country string) bool {
@@ -268,6 +287,17 @@ func ValidatePool(pool *Pool) error {
 		}
 		if !CountryTurnShareValid(list.TurnShare) {
 			return fmt.Errorf("country %s: turn_share %v must be above 0 and at most %v", country, list.TurnShare, DefaultCountryTurnShare)
+		}
+	}
+	for country, list := range pool.CountryChecks {
+		if !CountryTurnShareValid(list.TurnShare) {
+			return fmt.Errorf("country %s: turn_share %v of its unscored sites must be above 0 and at most %v", country, list.TurnShare, DefaultCountryTurnShare)
+		}
+		scored, _ := pool.CountryList(country)
+		for _, destination := range list.Destinations {
+			if slices.ContainsFunc(scored, func(other Destination) bool { return other.Name == destination.Name }) {
+				return fmt.Errorf("country %s: %q is both scored and not", country, destination.Name)
+			}
 		}
 	}
 	for country, destinations := range pool.CountrySites() {

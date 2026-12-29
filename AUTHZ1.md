@@ -540,9 +540,6 @@ shipped client that calls it with a client token (call sites); the verdict.
 | `POST /onboarding/click` | `handlers.OnboardingClick` → `controller.OnboardingClick` | WrapWithInputNoAuth | — (no by_jwt) | Public | — | unchanged |
 | `GET /onboarding/feedback/([^/]+)` | `handlers.OnboardingFeedbackToken` | WrapNoAuth | — (no by_jwt) | Public | — | unchanged |
 | `POST /client/events` | `handlers.ClientEventsSend` → `controller.ClientEventsSend` | WrapWithInputRequireAuth | yes | Client | — | unchanged |
-| `GET /admin/onboarding/results` | `handlers.AdminOnboardingResults` → `func` | WrapNoAuth | — (no by_jwt) | Public | — | unchanged |
-| `GET /admin/onboarding/email-tracker` | `handlers.AdminOnboardingEmailTracker` → `func` | WrapNoAuth | — (no by_jwt) | Public | — | unchanged |
-| `GET /admin/onboarding/experiments` | `handlers.AdminOnboardingExperiments` → `controller.AdminOnboardingExperiments` | WrapNoAuth | — (no by_jwt) | Public | — | unchanged |
 | `POST /subscription/stripe/payment-sheet` | `handlers.StripePaymentSheet` → `controller.StripePaymentSheet` | WrapWithInputRequireAuth | yes | App admin | apple StripeBillingClient.swift:163, android StripeSheetRequest.kt:38, windows BalanceSheets.cpp:1209, linux UpgradeSheet.cpp:746 | **FIXED** for Embed networks (403) since 2026-12-15 (§12); ordinary networks: decision 1 |
 | `POST /subscription/stripe/trial-answer` | `handlers.StripeTrialAnswer` → `controller.StripeTrialAnswer` | WrapWithInputRequireAuth | yes | App admin | the apps and ur.io, after a refused trial | new: as the payment sheet, whose card it charges |
 | `GET /subscription/stripe/prices` | `handlers.StripePrices` | WrapRequireAuth | yes | Client | — | unchanged |
@@ -1033,6 +1030,12 @@ No app calls the Gamma routes, and the sdk has no method for them. The apps
 that call the payment sheet keep working on an ordinary network; on an Embed
 network the operator's own app users are refused it, as on the other App
 admin routes.
+
+Codes and gifts leave the account, so on both Gamma routes the controller
+refuses them to every client token, an ordinary network's too, with a 200 and
+`sign_in_required` (`gammaCodesDeviceRefusal`, `controller/gamma_controller.go`;
+tests in `controller/gamma_codes_device_db_test.go`). A plan and data for the
+account itself take an ordinary network's client token as before.
 
 **Tests** (`api/embed_pay_route_authz_db_test.go`, DB, through the routes the
 API serves with their gates and the database's Embed state):

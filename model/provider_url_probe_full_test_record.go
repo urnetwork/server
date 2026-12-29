@@ -23,6 +23,11 @@ func recordProviderEgressHealthFullTest(ctx context.Context, health *ProviderEgr
 		return
 	}
 	server.HandleError(func() {
+		if download, ok := providerDownloadOf(health, result); ok {
+			if err := recordProviderDownload(ctx, health.ClientId, download, DefaultProviderFullTestSettings()); err != nil {
+				glog.Warningf("[egress]a provider's download was not kept: %s\n", err)
+			}
+		}
 		if err := recordProviderFullTest(ctx, health.ClientId, health.MeasuredAt, result, DefaultProviderFullTestSettings()); err != nil {
 			glog.Warningf("[egress]a provider's full test was not counted: %s\n", err)
 		}

@@ -25,7 +25,7 @@ import (
 // nothing. Returns the refresh's result and the candidates it host-checked.
 func testRefreshWithACollidingCandidate(t testing.TB, ctx context.Context) (*RefreshEgressDestinationsResult, []string) {
 	t.Helper()
-	t.Cleanup(server.Config.PushSimpleResource(model.ProviderEgressSitesResourceName, []byte(testRefreshCatalog+testRefreshCatalogSize+`
+	t.Cleanup(server.Config.PushSimpleResource(model.ProviderEgressSitesResourceName, []byte(testRefreshCatalog+testRefreshCatalogSize+`  country_checks: true
 candidates:
   - {name: news-a-colliding, class: site, category: news, url: "https://www.spiegel.example/robots.txt", revision: 1}
   - {name: news-b-clean, class: site, category: news, url: "https://clean-news.example/robots.txt", revision: 1}
@@ -109,8 +109,8 @@ func TestRefreshEgressDestinationsHoldsBackACandidateCollidingWithACountrySite(t
 		if served["news-a-colliding"] || !served["news-b-clean"] {
 			t.Fatalf("served pool holds news-a-colliding=%t news-b-clean=%t", served["news-a-colliding"], served["news-b-clean"])
 		}
-		if len(pool.Countries["fr"]) != 2 || len(pool.Countries["de"]) == 0 {
-			t.Fatalf("served countries = de:%d fr:%d, want both lists served", len(pool.Countries["de"]), len(pool.Countries["fr"]))
+		if countries := pool.CountrySites(); len(countries["fr"]) != 2 || len(countries["de"]) == 0 {
+			t.Fatalf("served countries = de:%d fr:%d, want both lists served", len(countries["de"]), len(countries["fr"]))
 		}
 		if err := egresshealth.ValidatePool(pool); err != nil {
 			t.Fatalf("the prober refuses the served pool: %v", err)

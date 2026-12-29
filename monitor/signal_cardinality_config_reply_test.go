@@ -43,7 +43,7 @@ type cardinalityConfigNativeFixture struct {
 
 // The Mimir response is independent of the live Redis source reduction.
 func cardinalityConfigMetrics(positive bool) string {
-	values := map[string]int{"total": 70000, "egress_sums": 625, "egress_counts": 625}
+	values := map[string]int{"egress_sums": 625, "egress_counts": 625}
 	if positive {
 		values["egress_buckets"], values["redis_latency"] = 8100, 9000
 	}

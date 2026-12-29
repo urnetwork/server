@@ -50,6 +50,31 @@ type UrlProbeDownloadEvidence struct {
 	BodyMillis      float64 `json:"body_ms"`
 	// 0 unless measured.
 	BitsPerSecond float64 `json:"bits_per_second"`
+	// How the prober carries a download: a number that goes up with every
+	// change of its own, or of the connect version it runs, that makes the same
+	// path measure another speed. Figures of two methods are never compared.
+	// Absent for the first (DownloadMethod). A server that predates the field
+	// refuses the document, so a prober sends a higher number only to servers
+	// that have it.
+	Method int `json:"method,omitempty"`
+}
+
+// The first download method, which a document names by leaving it out.
+const UrlProbeDownloadMethodFirst = 1
+
+// The time the whole part takes at the download's speed, 0 for none. A read
+// that is cut off is measured too, and its own time says nothing of how much
+// came.
+func (self UrlProbeDownloadEvidence) PartMillis() float64 {
+	if self.Outcome != download.OutcomeMeasured || self.ByteCount <= 0 {
+		return 0
+	}
+	return self.BodyMillis * float64(download.DefaultSettings().ByteCount) / float64(self.ByteCount)
+}
+
+// The method the download was carried by.
+func (self UrlProbeDownloadEvidence) DownloadMethod() int {
+	return max(UrlProbeDownloadMethodFirst, self.Method)
 }
 
 // One /ping of the app's speed test (package speedtest).
@@ -85,6 +110,32 @@ func fullTestMillis(duration time.Duration) float64 {
 	return float64(duration) / float64(time.Millisecond)
 }
 
+// Where a turn's round trip comes from.
+const (
+	UrlProbeRoundTripSpeedTest = "speed_test"
+	UrlProbeRoundTripUrl       = "url"
+)
+
+// The turn's round trip from the prober to the provider and where it comes
+// from, 0 for none: the shorter of two connects. The provider answers the speed
+// test's address itself. It answers a URL's connect only once its own to the
+// site stands, so that one is longer than the round trip a download follows,
+// but every full test has it.
+func (self *UrlProbeEvidence) RoundTripMillis() (millis float64, source string) {
+	if self == nil {
+		return 0, ""
+	}
+	if 0 < self.TcpMillis {
+		millis, source = self.TcpMillis, UrlProbeRoundTripUrl
+	}
+	if self.FullTest != nil {
+		if connectMillis := self.FullTest.SpeedTest.ConnectMillis; 0 < connectMillis && (millis == 0 || connectMillis < millis) {
+			millis, source = connectMillis, UrlProbeRoundTripSpeedTest
+		}
+	}
+	return
+}
+
 func (self *UrlProbeFullTestEvidence) validate() error {
 	if self == nil {
 		return nil
@@ -99,6 +150,9 @@ func (self *UrlProbeFullTestEvidence) validate() error {
 	if (self.Download.Reason != "" && self.Download.Outcome != download.OutcomeNotTested) || (self.SpeedTest.Reason != "" && self.SpeedTest.Outcome != speedtest.OutcomeNotTested) ||
 		64 < len(self.Download.Reason) || 64 < len(self.SpeedTest.Reason) {
 		return fmt.Errorf("URL full test: a reason belongs to a part that was not tested")
+	}
+	if self.Download.Method < 0 || 255 < self.Download.Method {
+		return fmt.Errorf("URL full test: the download's method is out of range")
 	}
 	if 253 < len(self.Download.Host) {
 		return fmt.Errorf("URL full test: the download's host is too long")

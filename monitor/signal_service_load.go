@@ -15,18 +15,26 @@ import (
 )
 
 const (
-	serviceLoadFreshness                   = 90 * time.Second
-	serviceLoadRSSFloorBytes               = float64(16 << 30)
-	serviceLoadRSSHardBytes                = float64(64 << 30)
-	serviceLoadGoroutineFloor              = float64(250_000)
-	serviceLoadGoroutineHard               = float64(500_000)
-	serviceLoadAllocationFloor             = float64(256 << 20)
-	serviceLoadAllocationHard              = float64(1 << 30)
-	serviceLoadMinimumCPUCoreRate          = 1.0
-	serviceLoadMaximumCPUCoreRate          = 4.0
-	serviceLoadHostCPUFraction             = 0.0625
-	serviceLoadLazyForwardCommit           = "2425b71e71bff58448b6e26c84a0188871364409"
-	serviceLoadLazyForwardCapabilityCommit = "7ed9a3065bb2e62653d0681b26527f56fb4001fe"
+	serviceLoadFreshness          = 90 * time.Second
+	serviceLoadRSSFloorBytes      = float64(16 << 30)
+	serviceLoadRSSHardBytes       = float64(64 << 30)
+	serviceLoadGoroutineFloor     = float64(250_000)
+	serviceLoadGoroutineHard      = float64(500_000)
+	serviceLoadAllocationFloor    = float64(256 << 20)
+	serviceLoadAllocationHard     = float64(1 << 30)
+	serviceLoadMinimumCPUCoreRate = 1.0
+	serviceLoadMaximumCPUCoreRate = 4.0
+	serviceLoadHostCPUFraction    = 0.0625
+	// Connect's blocks are there to fill a host between them. One is hot only
+	// when it uses a quarter of the host's processors.
+	serviceLoadConnectMaximumCPUCoreRate = 24.0
+	serviceLoadConnectHostCPUFraction    = 0.25
+	// Connect holds about 40 goroutines for each resident in ordinary work.
+	// Above the fixed goroutine limits it is judged by twice that ratio, which
+	// can't see residents that are never removed.
+	serviceLoadConnectGoroutinesPerResident = 80.0
+	serviceLoadLazyForwardCommit            = "2425b71e71bff58448b6e26c84a0188871364409"
+	serviceLoadLazyForwardCapabilityCommit  = "7ed9a3065bb2e62653d0681b26527f56fb4001fe"
 	// A service-load vector has a fixed metric set and bounded identities.  Do
 	// not permit one unhealthy Mimir response to retain an unbounded body in
 	// the serial monitor runner before JSON validation.
@@ -222,24 +230,49 @@ func safeServiceLoadLabel(value string) bool {
 		!strings.ContainsAny(value, "\x00\r\n/\\")
 }
 
-func serviceLoadCPUThreshold(hostCores float64) float64 {
-	threshold := hostCores * serviceLoadHostCPUFraction
-	if threshold < serviceLoadMinimumCPUCoreRate {
-		return serviceLoadMinimumCPUCoreRate
+// The limits one process is judged by. The memory and allocation limits are the
+// same for every process.
+type serviceLoadLimits struct {
+	hostCPUFraction    float64
+	maximumCPUCoreRate float64
+	goroutineFloor     float64
+	goroutineHard      float64
+}
+
+// Only an available resident count raises the goroutine limits. A missing,
+// mixed or invalid one leaves the fixed limits.
+func serviceLoadProcessLimits(process *serviceLoadMetrics) serviceLoadLimits {
+	limits := serviceLoadLimits{
+		hostCPUFraction:    serviceLoadHostCPUFraction,
+		maximumCPUCoreRate: serviceLoadMaximumCPUCoreRate,
+		goroutineFloor:     serviceLoadGoroutineFloor,
+		goroutineHard:      serviceLoadGoroutineHard,
 	}
-	if threshold > serviceLoadMaximumCPUCoreRate {
-		return serviceLoadMaximumCPUCoreRate
+	if process.service != "connect" {
+		return limits
 	}
-	return threshold
+	limits.hostCPUFraction = serviceLoadConnectHostCPUFraction
+	limits.maximumCPUCoreRate = serviceLoadConnectMaximumCPUCoreRate
+	if serviceLoadResidentCostStatus(process) == "available" {
+		residentGoroutines := serviceLoadConnectGoroutinesPerResident * process.residents.value
+		limits.goroutineFloor = max(limits.goroutineFloor, residentGoroutines)
+		limits.goroutineHard = max(limits.goroutineHard, residentGoroutines)
+	}
+	return limits
+}
+
+func (self serviceLoadLimits) cpuThreshold(hostCores float64) float64 {
+	return min(max(hostCores*self.hostCPUFraction, serviceLoadMinimumCPUCoreRate), self.maximumCPUCoreRate)
 }
 
 func serviceLoadRunaway(process *serviceLoadMetrics, hostCores float64) bool {
-	cpuHot := process.mask&serviceLoadMetricCPU != 0 && process.cpu >= serviceLoadCPUThreshold(hostCores)
+	limits := serviceLoadProcessLimits(process)
+	cpuHot := process.mask&serviceLoadMetricCPU != 0 && process.cpu >= limits.cpuThreshold(hostCores)
 	allocationHot := process.mask&serviceLoadMetricAllocation != 0 && process.allocation >= serviceLoadAllocationFloor
 	largeShape := process.rss >= serviceLoadRSSFloorBytes &&
-		(cpuHot || process.goroutines >= serviceLoadGoroutineFloor || allocationHot)
+		(cpuHot || process.goroutines >= limits.goroutineFloor || allocationHot)
 	return largeShape || process.rss >= serviceLoadRSSHardBytes ||
-		process.goroutines >= serviceLoadGoroutineHard ||
+		process.goroutines >= limits.goroutineHard ||
 		(process.mask&serviceLoadMetricAllocation != 0 && process.allocation >= serviceLoadAllocationHard)
 }
 
@@ -502,13 +535,14 @@ func (serviceLoadProbe) check(ctx context.Context, env *probeEnv) ([]finding, er
 		}
 		findings = append(findings, healthyFinding("runtime/service-runaway", tierWarn, "service-runtime-metrics-incomplete", target))
 
+		limits := serviceLoadProcessLimits(process)
 		cores, capacityKnown := hostCores[process.host]
 		capacityObservation := fmt.Sprintf("host_logical_cpus=%.0f host_capacity_status=valid", cores)
 		if !capacityKnown {
 			// A CPU positive at the policy maximum needs no host denominator.
 			// The calculation below is a threshold bound, not measured capacity.
-			cores = serviceLoadMaximumCPUCoreRate / serviceLoadHostCPUFraction
-			capacityObservation = fmt.Sprintf("host_logical_cpus=unknown host_capacity_status=unobservable cpu_threshold_upper_bound_cores=%.2f", serviceLoadMaximumCPUCoreRate)
+			cores = limits.maximumCPUCoreRate / limits.hostCPUFraction
+			capacityObservation = fmt.Sprintf("host_logical_cpus=unknown host_capacity_status=unobservable cpu_threshold_upper_bound_cores=%.2f", limits.maximumCPUCoreRate)
 		}
 		if !serviceLoadRunaway(process, cores) {
 			if capacityKnown {
@@ -533,7 +567,7 @@ func (serviceLoadProbe) check(ctx context.Context, env *probeEnv) ([]finding, er
 			}
 			observedCapability = " resident_lazy_forward_ingress_capability=" + capability + " " + serviceLoadResidentCostEvidence(process)
 			contextText += " Server commit " + serviceLoadLazyForwardCommit + " replaces the eager sixteen-shard worker/queue multiplier with first-destination construction, and commit " + serviceLoadLazyForwardCapabilityCommit + " exports its executable-owned capability gauge. A capability value of one proves that behavior in the exact executable; an absent value is unknown under a modified build and does not by itself prove legacy code."
-			contextText += " Resident-normalized RSS, heap, and goroutines describe this exact generation's total process cost divided by its current resident population; they do not isolate resident allocations, establish a leak or causal call site, or change the PAGE thresholds. Compare matched controls and traffic before distinguishing population growth from inflated per-resident cost; zero residents leaves ratios undefined while process state remains real."
+			contextText += " Resident-normalized RSS, heap, and goroutines describe this exact generation's total process cost divided by its current resident population; they do not isolate resident allocations, or establish a leak or causal call site. An available resident count raises only the goroutine limits; memory, allocation and CPU are judged without it. Compare matched controls and traffic before distinguishing population growth from inflated per-resident cost; zero residents leaves ratios undefined while process state remains real."
 			actionText = "Use the fleet capability finding and §8.12 provenance first. Deploy Connect from an intentional checkout containing behavior commit " + serviceLoadLazyForwardCommit + " and capability commit " + serviceLoadLazyForwardCapabilityCommit + " only to newest artifacts that do not prove the capability. If the exact runaway generation reports capability=enabled, retain it long enough for a bounded aggregate profile and locate the remaining resident, transport, forward, or retained-generation owner before changing limits. Do not infer source ancestry from an unavailable modified base, reboot the host, or kill the current owner blindly."
 			verifyText = "Every newest Connect identity reports resident_lazy_forward_ingress_capability=enabled, then two consecutive runs place every process below the runtime band and §8.14 returns healthy while resident count, service traffic, and rollout convergence remain healthy."
 		}
@@ -542,7 +576,7 @@ func (serviceLoadProbe) check(ctx context.Context, env *probeEnv) ([]finding, er
 			class: "service-runtime-runaway", target: target, frame: process.instance, sustain: 2,
 			symptom:   "One managed-service process has a runaway runtime shape capable of saturating its host.",
 			mechanism: "A large live process combined with multi-core CPU, extreme allocation, or hundreds of thousands of goroutines creates scheduler and garbage-collector pressure. During a rollout, an old generation can amplify the same load while its replacement accepts work.",
-			baseline:  fmt.Sprintf("rss_bytes < %.0f or cpu_cores_5m < %.2f, goroutines < %.0f, and alloc_bytes_per_s_5m < %.0f; hard ceilings rss_bytes < %.0f, goroutines < %.0f, alloc_bytes_per_s_5m < %.0f", serviceLoadRSSFloorBytes, serviceLoadCPUThreshold(cores), serviceLoadGoroutineFloor, serviceLoadAllocationFloor, serviceLoadRSSHardBytes, serviceLoadGoroutineHard, serviceLoadAllocationHard),
+			baseline:  fmt.Sprintf("rss_bytes < %.0f or cpu_cores_5m < %.2f, goroutines < %.0f, and alloc_bytes_per_s_5m < %.0f; hard ceilings rss_bytes < %.0f, goroutines < %.0f, alloc_bytes_per_s_5m < %.0f", serviceLoadRSSFloorBytes, limits.cpuThreshold(cores), limits.goroutineFloor, serviceLoadAllocationFloor, serviceLoadRSSHardBytes, limits.goroutineHard, serviceLoadAllocationHard),
 			observed: fmt.Sprintf(
 				"rss_bytes=%.0f heap_bytes=%.0f heap_objects=%.0f goroutines=%.0f cpu_cores_5m=%.3f alloc_bytes_per_s_5m=%.0f gc_cycles_per_s_5m=%.4f process_age_s=%.0f %s same_block_generations=%d",
 				process.rss,

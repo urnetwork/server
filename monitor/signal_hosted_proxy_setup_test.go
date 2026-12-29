@@ -6,9 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -28,6 +25,8 @@ func hostedTestFrame() hostedSetupFrame {
 	}
 	put("", "heartbeat_timestamp_seconds", now-301, now-151, now-11)
 	put("", "up", 1, 1, 1)
+	started := float64(hostedTestNow().Add(-48 * time.Hour).Unix())
+	put("", "start_timestamp_seconds", started, started, started)
 	for _, lane := range hostedSetupLanes {
 		put(lane.name, "all_setup_window_samples", 100, 100, 100)
 		put(lane.name, "all_setup_window_timeouts", 1, 1, 1)
@@ -48,7 +47,7 @@ func hostedTestRows(frame hostedSetupFrame) []map[string]any {
 	var rows []map[string]any
 	for lane, fields := range frame {
 		for key, points := range fields {
-			labels := map[string]string{"env": "main", "host": "planetoid", "job": "node", "__name__": "urnetwork_proxy_test_" + key}
+			labels := map[string]string{"env": "main", "host": "synthetic-publisher", "job": "node", "site": "synthetic-site", "__name__": "urnetwork_proxy_test_" + key}
 			if lane != "" {
 				labels["lane"] = lane
 			}
@@ -82,7 +81,7 @@ func hostedTestState(t testing.TB, findings []finding, lane, slow, visibility st
 	t.Helper()
 	var states []string
 	for _, f := range findings {
-		if f.target != "planetoid/"+lane {
+		if f.target != "proxy-test/"+lane {
 			continue
 		}
 		state := "firing"
@@ -134,38 +133,46 @@ func TestHostedProxySetupWindowAuthority(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			frame := hostedTestFrame()
 			tc.change(frame)
-			results := (hostedProxySetupProbe{}).findings(parseHostedSetup(hostedTestPayload(t, hostedTestRows(frame), nil), now), float64(now.Add(-48*time.Hour).Unix()), now, "")
+			results := (hostedProxySetupProbe{}).findings(parseHostedSetup(hostedTestPayload(t, hostedTestRows(frame), nil), now), now, "")
 			hostedTestState(t, results, "us_probe", tc.slow, tc.unknown)
 			hostedTestState(t, results, "round_robin", "healthy", "healthy")
 		})
 	}
 	f := hostedTestFrame()
 	f["round_robin"]["all_setup_window_seconds"][2].value = 7.01
-	hostedTestState(t, (hostedProxySetupProbe{}).findings(f, float64(now.Add(-48*time.Hour).Unix()), now, ""), "round_robin", "firing", "healthy")
+	hostedTestState(t, (hostedProxySetupProbe{}).findings(f, now, ""), "round_robin", "firing", "healthy")
 }
 
 func TestHostedProxySetupWriterAndFrameAuthority(t *testing.T) {
 	now := hostedTestNow()
-	start := float64(now.Add(-48 * time.Hour).Unix())
+	restart := func(ago time.Duration) func(hostedSetupFrame) {
+		return func(f hostedSetupFrame) {
+			f[""]["start_timestamp_seconds"][2].value = float64(now.Add(-ago).Unix())
+		}
+	}
 	for _, tc := range []struct {
-		name  string
-		fn    func(hostedSetupFrame)
-		start float64
+		name string
+		fn   func(hostedSetupFrame)
 	}{
-		{"stopped", func(f hostedSetupFrame) { f[""]["up"][2].value = 0 }, start},
+		{"stopped", func(f hostedSetupFrame) { f[""]["up"][2].value = 0 }},
 		{"stale file repeatedly scraped", func(f hostedSetupFrame) {
 			f[""]["heartbeat_timestamp_seconds"][2].value = float64(now.Add(-121 * time.Second).Unix())
-		}, start},
+		}},
 		{"future writer", func(f hostedSetupFrame) {
 			f[""]["heartbeat_timestamp_seconds"][2].value = float64(now.Add(time.Second).Unix())
-		}, start},
-		{"old window from former unit", func(hostedSetupFrame) {}, float64(now.Add(-time.Hour).Unix())},
-		{"former unit file after restart", func(hostedSetupFrame) {}, float64(now.Add(-5 * time.Second).Unix())},
+		}},
+		{"old window from former process", restart(time.Hour)},
+		{"start after the last write", restart(5 * time.Second)},
+		{"no start", func(f hostedSetupFrame) { delete(f[""], "start_timestamp_seconds") }},
+		// the middle write is another process's, with an older start, so every
+		// write is younger than the last write's start
+		{"two runners take turns at the file", func(f hostedSetupFrame) { f[""]["start_timestamp_seconds"][1].value -= 3600 }},
+		{"start from another scrape", func(f hostedSetupFrame) { f[""]["start_timestamp_seconds"][2].at -= 1 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := hostedTestFrame()
 			tc.fn(f)
-			results := (hostedProxySetupProbe{}).findings(f, tc.start, now, "")
+			results := (hostedProxySetupProbe{}).findings(f, now, "")
 			for _, lane := range hostedSetupLanes {
 				hostedTestState(t, results, lane.name, "hold", "firing")
 			}
@@ -179,11 +186,19 @@ func TestHostedProxySetupWriterAndFrameAuthority(t *testing.T) {
 		t.Fatal("duplicate envelope accepted")
 	}
 	labels := rows[0]["metric"].(map[string]string)
-	labels["host"] = "foreign"
-	if parseHostedSetup(hostedTestPayload(t, rows, nil), now) != nil {
-		t.Fatal("foreign host accepted")
+	// a second place, a second publisher, or a series from before the site
+	// label is never read as part of this one
+	for _, foreign := range []struct{ label, value string }{{"site", "another-site"}, {"host", "another-publisher"}, {"site", ""}} {
+		kept := labels[foreign.label]
+		labels[foreign.label] = foreign.value
+		if parseHostedSetup(hostedTestPayload(t, rows, nil), now) != nil {
+			t.Fatalf("another %s accepted", foreign.label)
+		}
+		labels[foreign.label] = kept
 	}
-	labels["host"] = "planetoid"
+	if parseHostedSetup(hostedTestPayload(t, rows, nil), now) == nil {
+		t.Fatal("one site rejected")
+	}
 	labels["unexpected"] = "private"
 	if parseHostedSetup(hostedTestPayload(t, rows, nil), now) != nil {
 		t.Fatal("unexpected labels accepted")
@@ -205,7 +220,7 @@ func TestHostedProxySetupRegisteredRead(t *testing.T) {
 	f := hostedTestFrame()
 	f["us_probe"]["all_setup_window_seconds"][2].value = 4
 	payload := hostedTestPayload(t, hostedTestRows(f), nil)
-	calls, units := 0, 0
+	calls := 0
 	source := &providerHttpsTestSource{syntheticSource: &syntheticSource{}}
 	source.do = func(req *http.Request) (*http.Response, error) {
 		calls++
@@ -214,73 +229,38 @@ func TestHostedProxySetupRegisteredRead(t *testing.T) {
 		}
 		return providerHttpsTestResponse(payload), nil
 	}
-	source.hostFn = func(h HostSettings, command string) (string, error) {
-		units++
-		if h.Name != hostedSetupHost || command != hostedSetupUnitCommand {
-			t.Fatal("unexpected observer unit request")
-		}
-		return fmt.Sprintf("proxy-test-unit-v1 %d %d", now.Add(-48*time.Hour).Unix(), now.Unix()), nil
+	source.hostFn = func(HostSettings, string) (string, error) {
+		t.Fatal("the read needs no host")
+		return "", nil
 	}
 	settings := syntheticSettings(source)
 	settings.Environment = "main"
 	settings.Now = hostedTestNow
-	settings.Hosts = []HostSettings{{Name: hostedSetupHost}}
 	providerHttpsTestCredentials(t, &settings)
 	alerts, err := signal.Run(context.Background(), settings)
-	if err != nil || len(alerts) != 1 || calls != 1 || units != 1 {
-		t.Fatalf("registered read: alerts=%d http=%d unit=%d err=%v", len(alerts), calls, units, err)
+	if err != nil || len(alerts) != 1 || calls != 1 {
+		t.Fatalf("registered read: alerts=%d http=%d err=%v", len(alerts), calls, err)
 	}
 	alert := requireAlertClass(t, alerts, hostedSetupSlow)
-	if alert.Target != "planetoid/us_probe" || !strings.Contains(alert.Observed, "p90_seconds=4.000") {
+	if alert.Target != "proxy-test/us_probe" || !strings.Contains(alert.Observed, "p90_seconds=4.000") {
 		t.Fatal("lost lane or value")
 	}
-	source.hostFn = func(HostSettings, string) (string, error) { return "private output", errors.New("private error") }
+	source.do = func(*http.Request) (*http.Response, error) { return nil, errors.New("private error") }
 	alerts, err = signal.Run(context.Background(), settings)
 	if err != nil || len(alerts) != 2 {
-		t.Fatal("failed native observation did not retain both lane gaps")
+		t.Fatal("a failed read did not retain both lane gaps")
 	}
 	for _, alert := range alerts {
 		if alert.Class != hostedSetupUnknown {
-			t.Fatal("unit error opened incident")
+			t.Fatal("a failed read opened an incident")
 		}
 		requireAlertOmits(t, alert, "private")
 	}
-	settings, err = ExcludeHosts(settings, hostedSetupHost)
-	if err != nil {
-		t.Fatal(err)
-	}
-	before := calls
-	alerts, err = signal.Run(context.Background(), settings)
-	if err != nil || calls != before {
-		t.Fatal("excluded observer was read")
-	}
-	requireAlertClass(t, alerts, "monitor-host-scope-partial")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	alerts, err = signal.Run(ctx, settings)
-	if !errors.Is(err, context.Canceled) || len(alerts) != 0 || calls != before {
+	if !errors.Is(err, context.Canceled) || len(alerts) != 0 {
 		t.Fatal("cancellation was not terminal")
-	}
-}
-
-func TestHostedProxySetupNativeUnit(t *testing.T) {
-	dir := t.TempDir()
-	command := filepath.Join(dir, "systemctl")
-	err := os.WriteFile(command, []byte("#!/bin/sh\nprintf '%s\\n' 'LoadState=loaded' 'ActiveState=active' 'SubState=running' 'MainPID=55' 'ExecMainStartTimestamp=2026-01-01 00:00:00 UTC'\n"), 0700)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command("sh", "-c", hostedSetupUnitCommand)
-	cmd.Env = append(os.Environ(), "PATH="+dir+":/usr/bin:/bin")
-	begin := time.Now()
-	out, err := cmd.Output()
-	if err != nil || hostedSetupStart(string(out), begin, time.Now()) != float64(time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Unix()) {
-		t.Fatal("native unit read lost its start or source clock")
-	}
-	for _, row := range []string{"private", "proxy-test-unit-v1 0 1", fmt.Sprintf("proxy-test-unit-v1 99 %d", begin.Unix()+50)} {
-		if hostedSetupStart(row, begin, time.Now()) != 0 {
-			t.Fatal("accepted invalid unit frame")
-		}
 	}
 }
 
@@ -290,15 +270,16 @@ func TestHostedProxySetupPromqlEngine(t *testing.T) {
 	runCatalogPromqlScript(t, func() string {
 		return fmt.Sprintf(`clear
 load 1m
-  urnetwork_proxy_test_up{env="main",job="node",host="planetoid"} 1+0x10
-  urnetwork_proxy_test_all_setup_window_seconds{env="main",job="node",host="planetoid",lane="us_probe",stat="p90"} 3+0x10
-  urnetwork_proxy_test_lane_runs_total{env="main",job="node",host="planetoid",lane="round_robin",outcome="ok"} 50+1x10
-  urnetwork_proxy_test_lane_runs_total{env="main",job="node",host="planetoid",lane="round_robin",outcome="create_error"} 9+1x10
-  urnetwork_proxy_test_all_setup_window_seconds{env="main",job="node",host="planetoid",lane="us_probe",stat="p50"} 1+0x10
-  urnetwork_proxy_test_up{env="main",job="node",host="another-observer"} 1+0x10
+  urnetwork_proxy_test_up{env="main",job="node",host="synthetic-publisher",site="synthetic-site"} 1+0x10
+  urnetwork_proxy_test_all_setup_window_seconds{env="main",job="node",host="synthetic-publisher",site="synthetic-site",lane="us_probe",stat="p90"} 3+0x10
+  urnetwork_proxy_test_lane_runs_total{env="main",job="node",host="synthetic-publisher",site="synthetic-site",lane="round_robin",outcome="ok"} 50+1x10
+  urnetwork_proxy_test_lane_runs_total{env="main",job="node",host="synthetic-publisher",site="synthetic-site",lane="round_robin",outcome="create_error"} 9+1x10
+  urnetwork_proxy_test_all_setup_window_seconds{env="main",job="node",host="synthetic-publisher",site="synthetic-site",lane="us_probe",stat="p50"} 1+0x10
+  urnetwork_proxy_test_start_timestamp_seconds{env="main",job="node",host="synthetic-publisher",site="synthetic-site"} 7+0x10
+  urnetwork_proxy_test_up{env="main",job="node",host="synthetic-publisher"} 1+0x10
 
 eval instant at 10m sum(count_over_time(%s))
-  {} 30
+  {} 40
 `, hostedSetupQuery)
 	})
 }
