@@ -32,6 +32,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/gorilla/websocket"
 	"github.com/prometheus/client_golang/prometheus"
@@ -225,9 +226,12 @@ type caseClose struct {
 	wakeVendors []*sidecartest.FakeWakeVendor
 	// what each native daemon logged, once it has ended, and how many were started
 	daemonLogs []*sidecartest.PrivacyItem
-	// what the case's clients held of their logs, by position (hearLog)
-	heardLogs   map[*sidecar.ConfigClient]map[uint64]*caseHeardEntry
-	daemonCount int
+	// what the clients the case hears held of their logs, each entry by the chain through it, which no other log has
+	// (keepLog)
+	heardLogs map[string]*caseHeardEntry
+	// how far each client that the case hears was read; a device that starts again leaves its old one to go
+	heardClients map[weak.Pointer[sidecar.ConfigClient]]uint64
+	daemonCount  int
 	// whether a device has reached the exchange, whose frames the scan must then hold
 	exchangeReached bool
 	// the networks whose exits' contracts the transfer ledger lists
@@ -476,6 +480,7 @@ func (self *caseClose) join(settings *WorldSettings) {
 func (self *caseClose) listen(sidecarSettings *sidecart3.T3SidecarSettings) {
 	surprises := self.Surprises()
 	sidecarSettings.ErrorTee = func(name string, line string) { surprises.Error(name, line) }
+	sidecarSettings.ConfigTee = func(_ string, client *sidecar.ConfigClient) { self.followLog(client) }
 	// a case may listen to its devices' events too
 	heard := sidecarSettings.EventTee
 	sidecarSettings.EventTee = func(name string, event sidecar.SidecarEvent) {
@@ -1094,62 +1099,114 @@ type caseHeardEntry struct {
 	chain []byte
 }
 
-// Keeps what client holds of its network's log. A client lets go of the entries before its previous base as a new one
-// lands (ConfigLog.retainBase), so a case whose network saves its configuration more than once calls this between.
+// Hears client's log from now on: what it holds, then each entry as it lands, before the client goes on to the next page.
+// A client lets go of the entries before min(its previous base, its newest base's fold + 1) (§7.9's retention row), and a
+// policy's save folds through the tip where somebody joined since the last fold, so a close that read the log only at the
+// end would find its first entries gone. The world's own devices are heard as they start to follow (listen), and an app
+// as it says that it stands (hearCaseApp).
+func (self *caseClose) followLog(client *sidecar.ConfigClient) {
+	first := func() bool {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		if _, heard := self.heardClients[weak.Make(client)]; heard {
+			return false
+		}
+		if self.heardClients == nil {
+			self.heardClients = map[weak.Pointer[sidecar.ConfigClient]]uint64{}
+			self.heardLogs = map[string]*caseHeardEntry{}
+		}
+		self.heardClients[weak.Make(client)] = 0
+		return true
+	}()
+	if first {
+		client.AddEntryCallback(func(*sidecar.SidecarAuthorityEntry) { self.keepLog(client) })
+	}
+	self.keepLog(client)
+}
+
+// Keeps what client, which followLog hears, holds of its log past what was read of it before.
+func (self *caseClose) keepLog(client *sidecar.ConfigClient) {
+	through := func() uint64 {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		return self.heardClients[weak.Make(client)]
+	}()
+	version := client.Pin().GetVersion()
+	if version <= through {
+		return
+	}
+	entries := []*caseHeardEntry{}
+	for _, entry := range client.BridgeEntries(through+1, version) {
+		if chain, held := client.ChainAt(entry.N); held {
+			entries = append(entries, &caseHeardEntry{BridgeConfigEntry: entry, chain: chain})
+		}
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	for _, entry := range entries {
+		if self.heardLogs[string(entry.chain)] == nil {
+			self.heardLogs[string(entry.chain)] = entry
+		}
+		self.heardClients[weak.Make(client)] = max(self.heardClients[weak.Make(client)], entry.N)
+	}
+}
+
+// Keeps what client holds of its log once it has caught up, for a case that reads the log before its close: the close
+// needs no such call (followLog).
 func (self *caseClose) hearLog(ctx context.Context, client *sidecar.ConfigClient) error {
 	if err := client.CatchUp(ctx); err != nil {
 		return err
 	}
-	read := client.BridgeEntries(1, client.Pin().GetVersion())
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	if self.heardLogs == nil {
-		self.heardLogs = map[*sidecar.ConfigClient]map[uint64]*caseHeardEntry{}
-	}
-	heard := self.heardLogs[client]
-	if heard == nil {
-		heard = map[uint64]*caseHeardEntry{}
-		self.heardLogs[client] = heard
-	}
-	for _, entry := range read {
-		if heard[entry.N] == nil {
-			if chain, held := client.ChainAt(entry.N); held {
-				heard[entry.N] = &caseHeardEntry{BridgeConfigEntry: entry, chain: bytes.Clone(chain)}
-			}
-		}
-	}
+	self.followLog(client)
 	return nil
 }
 
-// The entries of client's log from the first through tip, as far as none is missing.
-func (self *caseClose) heardEntries(client *sidecar.ConfigClient, tip uint64) []*caseHeardEntry {
+// The entries of the log that a client verified through pin, oldest first: each is the one that the next entry's
+// prev_chain names, down from the chain the client holds at pin, whichever client of the case held it. Those before one
+// that nobody heard are left out.
+func (self *caseClose) heardEntries(pin *bridge.AuthPin) ([]*caseHeardEntry, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	entries := []*caseHeardEntry{}
-	for n := uint64(1); n <= tip; n += 1 {
-		entry := self.heardLogs[client][n]
-		if entry == nil {
+	chain := pin.GetChain()
+	for n := pin.GetVersion(); 0 < n; n -= 1 {
+		heard := self.heardLogs[string(chain)]
+		if heard == nil {
 			break
 		}
-		entries = append(entries, entry)
+		entry := &bridge.AuthEntry{}
+		if err := proto.Unmarshal(heard.EntryBytes, entry); err != nil {
+			return nil, fmt.Errorf("entry %d: %w", n, err)
+		}
+		if heard.N != n || entry.GetN() != n {
+			return nil, fmt.Errorf("entry %d says that it is entry %d", n, entry.GetN())
+		}
+		entries = append(entries, heard)
+		chain = entry.GetPrevChain()
 	}
-	return entries
+	slices.Reverse(entries)
+	return entries, nil
 }
 
 // The network's authorization log as client verified it, oldest first: every signed statement, by its type, a created
 // repo's kind where it is not a general one, and its signer. What each entry proves is worked out again from its bytes: the chain from the entry before it to the one the
 // client holds, and the signature under the key of a sidecar the verified state admits.
 func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient, signerNames map[sidecar.Id]string) *sidecartest.CaseRecord {
+	self.followLog(client)
 	record := self.Records().Add(name, func(ctx context.Context) ([]*sidecartest.CaseRecordEntry, error) {
-		if err := self.hearLog(ctx, client); err != nil {
+		if err := client.CatchUp(ctx); err != nil {
 			return nil, err
 		}
+		pin := client.Pin()
+		self.followLog(client)
 		state := client.State()
-		tip := client.Pin().GetVersion()
 		entries := []*sidecartest.CaseRecordEntry{}
-		read := self.heardEntries(client, tip)
-		if uint64(len(read)) != tip {
-			return nil, fmt.Errorf("the client kept the first %d entries of a log of %d", len(read), tip)
+		read, err := self.heardEntries(pin)
+		if err != nil {
+			return nil, err
+		}
+		if tip := pin.GetVersion(); uint64(len(read)) != tip {
+			return nil, fmt.Errorf("no client of the case was heard to hold entry %d of a log of %d", tip-uint64(len(read)), tip)
 		}
 		// each member's recovery key as the entries so far bind it: the log's own statement, itself an entry verified here
 		recoveryKeySha256s := map[sidecar.Id][]byte{}

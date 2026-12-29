@@ -30,6 +30,7 @@ func hearCaseApp(t testing.TB, app *sdk.Sidecar) {
 	surprises.Listen(name, false)
 	subscription := app.AddEventListener(userSdkEventListener(func(event *sdk.SidecarEvent) {
 		surprises.Listen(name, true)
+		closing.followAppLog(app)
 		if closing.alarms(sidecar.SidecarEventKind(event.Kind)) {
 			repoId, peerId := "", ""
 			if event.RepoId != nil {
@@ -44,8 +45,22 @@ func hearCaseApp(t testing.TB, app *sdk.Sidecar) {
 	}))
 	// read once the listener is there, so whatever changes after this read is raised to it
 	start := caseAppStandingOf(app)
+	closing.followAppLog(app)
 	t.Cleanup(func() { surprises.Listen(name, caseAppStandingOf(app) == start) })
 	t.Cleanup(subscription.Close)
+}
+
+// Hears the log of app's network (followLog) once its core stands in one. An app of a daemon has no core of its own.
+func (self *caseClose) followAppLog(app *sdk.Sidecar) {
+	core := app.Core()
+	if core == nil {
+		return
+	}
+	if follower := core.ConfigFollower(); follower != nil {
+		if client := follower.Client(); client != nil {
+			self.followLog(client)
+		}
+	}
 }
 
 // Where an app stands, as its person sees it: enrolled or not, and its state with the reason.
