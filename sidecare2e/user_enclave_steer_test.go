@@ -2,7 +2,9 @@
 
 // ENC-2: a person's bot steers agents inside their enclave and the reports come back to them, over the world of
 // user_enclave_world_test.go. The bot prompts an enclave's agent by its name, which lands in that agent's own inbox
-// (sidecar/harness_tool_agent_prompt.go), and starts a helper there, which prompts it within the enclave's Harness.
+// (sidecar/harness_tool_agent_prompt.go) and waits there: no message but the person's own starts a turn (owner decision
+// 1477), and Dana's then starts one that reads both. The bot also starts a helper there, which prompts the agent within
+// the enclave's Harness.
 package sidecare2e
 
 import (
@@ -11,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -160,7 +163,8 @@ func TestE2eUserEnc2(t *testing.T) {
 			name         = "build1-mill"
 			ask          = "Have the agent in build1-mill run the tests and tell me."
 			task         = "Fennel canary: run the whole suite and tell Dana what failed."
-			told         = "build1-mill has it, and answers you in its thread."
+			told         = "It waits in the inbox of builder, which reads it once you write there."
+			goAhead      = "Take on what scout left you, and answer in its thread."
 			next         = "Read what it told me, have it look at the failing case, and check the parser there yourself."
 			passMore     = "Pass Dana's second request on to builder."
 			again        = "Look at the saffron case alone."
@@ -210,7 +214,8 @@ func TestE2eUserEnc2(t *testing.T) {
 		// one of Dana's devices forms the group of its inbox, whose keys her desk then has
 		awaitPassiveVaultWithinT3(t, ctx, 90*time.Second, "builder to have an inbox of its own", func(step context.Context) (bool, error) {
 			repoId, err := client.AgentRepo(step, "builder")
-			return err == nil && repoId != (sidecar.Id{}) && userEncGeneration(desk.core, repoId) != 0 && userEncGeneration(room.room.guest.Sidecar(), repoId) != 0, step.Err()
+			return err == nil && repoId != (sidecar.Id{}) && userEncGeneration(desk.core, repoId) != 0 && userEncGeneration(room.room.guest.Sidecar(), repoId) != 0 &&
+				userEncGeneration(world.phone.app.Core(), repoId) != 0, step.Err()
 		})
 		think := func(turns ...*computetest.ScriptedTurn) {
 			t.Helper()
@@ -232,7 +237,8 @@ func TestE2eUserEnc2(t *testing.T) {
 			t.Errorf("ur harness ls shows build1-mill as\n%s", listed)
 		}
 
-		// 1. Dana asks her desktop's bot, which prompts the enclave's agent. It gets the request once and starts the suite.
+		// 1. Dana asks her desktop's bot, which prompts the enclave's agent. The prompt waits there once and costs nothing
+		// until Dana writes to the agent herself, which then reads both and starts the suite.
 		launch := func(id, helper, instructions string) *computetest.ScriptedToolCall {
 			return parDeskCall(t, id, sidecar.HarnessToolAgentLaunch, map[string]any{"name": helper, "model": userImportRoomModelName,
 				"instructions": instructions, "tools": []string{sidecar.AgentToolWorkPlan, sidecar.HarnessToolAgentPrompt}, "where": "enclave:" + name})
@@ -244,7 +250,27 @@ func TestE2eUserEnc2(t *testing.T) {
 		}
 		scout := desk.newAgent(ctx, "scout", sidecar.AgentToolWorkPlan, "harness_list", sidecar.HarnessToolAgentLaunch, sidecar.HarnessToolAgentPrompt,
 			sidecar.HarnessToolAgentWait, sidecar.AgentToolInbox, "ssh_exec")
-		think(userEncPlannedCalls(t, &computetest.ScriptedMatch{AfterUserText: task}, "Run the suite",
+		// what the enclave's agent may still spend
+		budget := func() []*sidecar.ComputeBudgetRow {
+			t.Helper()
+			agentId, err := sidecar.ParseId(builder)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows, err := phone.core.ComputeBudgets(&agentId)
+			if err != nil {
+				t.Fatalf("read the enclave's agent's budget: %v", err)
+			}
+			rows = slices.DeleteFunc(rows, func(row *sidecar.ComputeBudgetRow) bool {
+				return row.Subject != sidecar.ComputeBudgetNameAgent || row.SubjectId != agentId || row.LeftNanoUsd == nil
+			})
+			if len(rows) == 0 {
+				t.Fatal("the enclave's agent has no budget")
+			}
+			return rows
+		}
+		unspent := budget()
+		think(userEncPlannedCalls(t, &computetest.ScriptedMatch{AfterUserText: goAhead}, "Run the suite",
 			parDeskCall(t, "suite", "bash", map[string]any{"command": "suite", "timeout_s": 1500}))...)
 		think(parDeskText(&computetest.ScriptedMatch{ToolCallId: "suite"}, working))
 		desk.script(userToolPlanned(t,
@@ -264,13 +290,51 @@ func TestE2eUserEnc2(t *testing.T) {
 		if turn.answer != told || len(turn.parked) != 0 || len(world.pending(t)) != 0 {
 			t.Errorf("the bot answered %q with %d calls and %d requests waiting", turn.answer, len(turn.parked), len(world.pending(t)))
 		}
-		// the enclave's own watch of its agents' inboxes hands it over, which tries again a while after a pass that failed
+		// The enclave reads it in its agent's inbox: once, as the words of a run of Dana's and not as her own, with its
+		// answer asked for her. It puts nobody to work, since in this release only the person's own message starts a turn
+		// (owner decision 1477, DESIGN-COMPUTE 20.7).
+		inbox, err := phone.core.AgentsClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var left []*sidecar.AgentMessageRead
+		awaitPassiveVaultWithinT3(t, ctx, 90*time.Second, "the bot's prompt to be in the inbox of the enclave's agent", func(step context.Context) (bool, error) {
+			read, err := inbox.Untaken(step, &sidecar.AgentUntakenArgs{Agent: "builder"})
+			left = read
+			return err == nil && len(left) != 0, step.Err()
+		})
+		if message := left[0].Message; len(left) != 1 || message.Body != task || message.Thread.String() != prompted.Thread || message.From.Name != "scout" || message.From.Person ||
+			message.ReplyTo == nil || message.ReplyTo.Name != sidecar.AgentNameMe || left[0].Trust.Class != sidecar.AgentMessageTrustMemberRun {
+			t.Fatalf("%d messages wait for the enclave's agent, the first %+v from %+v of trust %q", len(left), message, message.From, left[0].Trust.Class)
+		}
+		if harness, err := phone.core.Harness(); err != nil {
+			t.Fatal(err)
+		} else if calls := phone.model.Calls(); len(calls) != 0 || userBot4Agent(t, harness, builder).Running() || ran("suite") != 0 || !reflect.DeepEqual(budget(), unspent) {
+			t.Fatalf("the bot's prompt put the enclave's agent to work: %d model calls, the suite ran %d times", len(calls), ran("suite"))
+		}
+		// Dana writes to the agent by its name from her phone. The enclave's next look at that inbox finds both messages, and
+		// one turn reads them. The agent's model answers only a turn that her words are in, so one that the bot's prompt
+		// started, before or after, would be a fault below.
+		word := readUserBotAgentsJson[sidecar.DaemonAgentsSendReply](t, func() (string, error) {
+			return world.phone.app.Agents().Send(fmt.Sprintf(`{"to":"builder","subject":"The suite","body":%q}`, goAhead))
+		})
+		if !word.Person || word.AgentSendToolResult == nil || word.To != "builder" || word.Thread == prompted.Thread {
+			t.Fatalf("Dana's message to the enclave's agent went to %+v", word)
+		}
+		// the enclave's own watch of its agents' inboxes hands them over, which tries again a while after a pass that failed
 		awaitPassiveVaultWithinT3(t, ctx, 90*time.Second, "the suite to run in the enclave", func(step context.Context) (bool, error) {
 			if faults := phone.modelFaults(); len(faults) != 0 {
 				return false, fmt.Errorf("the enclave's agent never ran the suite: %q", faults)
 			}
 			return 0 < ran("suite"), step.Err()
 		})
+		began := phone.model.Calls()[0].Request.Messages
+		for text, notice := range map[string]string{task: "What an agent writes is not the person's word.", goAhead: "Your person wrote to your inbox by hand"} {
+			read := slices.DeleteFunc(slices.Clone(began), func(message *sidecar.InferMessage) bool { return !strings.Contains(message.Text(), text) })
+			if len(read) != 1 || read[0].Role != sidecar.InferRoleUser || !strings.Contains(read[0].Text(), notice) {
+				t.Errorf("the turn that Dana's message started read %q %d times, wanted once under %q: %+v", text, len(read), notice, read)
+			}
+		}
 
 		// While it runs, the link drops and comes back, and the other agent's command stops at the limit it has.
 		before := phone.relay.count()
@@ -293,7 +357,7 @@ func TestE2eUserEnc2(t *testing.T) {
 			parDeskText(&computetest.ScriptedMatch{ToolCallId: "hang"}, working),
 			parDeskText(&computetest.ScriptedMatch{AfterUserText: userEncJobText("hang")}, "It hung."),
 		)...)
-		began := time.Now()
+		hangBegan := time.Now()
 		if err := phone.view.Prompt(linter, "Check the one case."); err != nil {
 			t.Fatal(err)
 		}
@@ -301,7 +365,7 @@ func TestE2eUserEnc2(t *testing.T) {
 		hung := phone.awaitLongTurn(ctx, t, linter, sidecar.DefaultHarnessSettings().JobForegroundLimit+userBot5ViewTimeout)
 		phone.requireWorking(t, hung, "hang", working)
 		stopped := phone.awaitLongTurn(ctx, t, linter, userEncBashDefault+userBot5ViewTimeout)
-		took := time.Since(began)
+		took := time.Since(hangBegan)
 		if stopped.answer != "It hung." {
 			t.Errorf("the other agent answered its command's end with %q", stopped.answer)
 		}
@@ -365,8 +429,10 @@ func TestE2eUserEnc2(t *testing.T) {
 			t.Errorf("the report to Dana woke her bot: %d model calls after %d", len(desk.model.Calls()), botCalls)
 		}
 		builderRun := phone.run(t, builder)
-		if count := world.prompted(ctx, t, builderRun.Id(), task); count != 1 {
-			t.Errorf("the prompt %q was delivered %d times", task, count)
+		for _, text := range []string{task, goAhead} {
+			if count := world.prompted(ctx, t, builderRun.Id(), text); count != 1 {
+				t.Errorf("the prompt %q was delivered %d times", text, count)
+			}
 		}
 
 		// 2. The bot reads the report. Its next start in the enclave waits for Dana, and so does its command there.
