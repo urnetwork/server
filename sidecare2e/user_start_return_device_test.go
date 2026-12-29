@@ -250,7 +250,8 @@ func TestE2eUserStart6OtherHardware(t *testing.T) {
 		updSays(t, "ur login on the restored state", screen, asks)
 		on.AwaitState(ctx, t, sidecar.SidecarStateUnenrolled, "")
 
-		on.loginAgain(ctx, t, 0, "--replace")
+		// it is in at once, and Cleo has no recovery code
+		on.RequireWordsOffered(t, on.loginAgain(ctx, t, 0, "--replace"))
 		on.AwaitStorage(ctx, t, place.mode)
 		on.Binding = awaitUserStartSelectionBinding(ctx, t, on.networks, networkId, on.Name)
 		if on.Binding.SidecarId != laptop.Binding.SidecarId || on.Binding.Generation != laptop.Binding.Generation+1 || on.Binding.ClientId == laptop.Binding.ClientId {

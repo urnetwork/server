@@ -44,6 +44,7 @@ func TestE2eUserInst26(t *testing.T) {
 		island := func(name string) *userOffComputer {
 			on := world.NewComputer(ctx, t, name, computetest.FakeInstallByScript, nil, "claude")
 			on.SignIn(ctx, t)
+			on.RequireWordsOffered(t, on.SignedIn)
 			on.AwaitStorage(ctx, t, sidecar.StorageModeIsland)
 			world.names[on.Binding.SidecarId] = name
 			on.Do(ctx, t, 0, "ur", "install", "--yes", "claude")

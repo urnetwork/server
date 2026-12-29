@@ -37,9 +37,12 @@ const userOffUninstall = "curl -fsSL " + computetest.FakeReleaseScriptUrl + "/un
 
 const userOffNoQuestion = " [y/N] "
 
-// What ur login may offer once the device is in: a recovery code's binding on an island's first device, and a presence
-// key where the computer has an authenticator.
-var userOffLoginOffers = []string{"bind your existing recovery code?", "Register a presence key on this host, so approvals here need biometry, a passcode or a touch?"}
+// What ur login asks a person who has no recovery code, on a device that is in: whether they get their 12 words now.
+const userOffWordsOffer = "get your 12 words now?"
+
+// What ur login may offer once the device is in: a recovery code's binding on an island's first device, the 12 words, and a
+// presence key where the computer has an authenticator.
+var userOffLoginOffers = []string{"bind your existing recovery code?", userOffWordsOffer, "Register a presence key on this host, so approvals here need biometry, a passcode or a touch?"}
 
 // What ur opens a page in the person's browser with. Where a case brings none of its own, it opens and shows nothing.
 const userOffBrowser = "/usr/bin/xdg-open"
@@ -453,6 +456,16 @@ func (self *userOffComputer) Unlock(ctx context.Context, t testing.TB) {
 	t.Helper()
 	if screen := self.At(ctx, t, 0, self.urCommand("unlock")); !strings.Contains(screen, userOffUnlocked) {
 		t.Errorf("the %s's ur unlock says %q", self.Name, screen)
+	}
+}
+
+// Holds that the sign-in that showed screen offered the person their 12 words, once, and said after their no how they get
+// them later.
+func (self *userOffComputer) RequireWordsOffered(t testing.TB, screen string) {
+	t.Helper()
+	asked := strings.Split(screen, userOffWordsOffer+userOffNoQuestion)
+	if len(asked) != 2 || !strings.Contains(asked[1], "you have no 12 words yet: ur keychain recovery-rotate makes them") {
+		t.Errorf("the %s's ur login offers the 12 words %d times, want once and how to get them later:\n%s", self.Name, len(asked)-1, screen)
 	}
 }
 
