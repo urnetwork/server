@@ -1347,6 +1347,10 @@ func TestE2eUserTier19Team(t *testing.T) {
 		for _, member := range []*WorldTeamMember{team.Owner, dee, ben} {
 			world.awaitApiProjection(ctx, member.Devices()[0])
 		}
+		// a Team whose plan includes nothing stores nothing before it has credit
+		const bought = 20 * computeLedgerCredit
+		world.credit(ctx, networkId, computemodel.ComputeLotKindPurchase, bought)
+		awaitEvsHeardOfCredit(ctx, t, world.usage, networkId)
 		people := []*tierStorageMember{
 			openTierStorageMember(ctx, t, world, team.Owner, "Ana", true),
 			openTierStorageMember(ctx, t, world, dee, "Dee", true),
@@ -1368,8 +1372,6 @@ func TestE2eUserTier19Team(t *testing.T) {
 		world.scale(held, 300)
 
 		// The hour is charged on the Team's shared balance, and what is left of it goes on models.
-		const bought = 20 * computeLedgerCredit
-		world.credit(ctx, networkId, computemodel.ComputeLotKindPurchase, bought)
 		world.hour(ctx, networkId)
 		hour, reserve := world.hourPrice(held), world.reservePrice(held)
 		if got := tierFineCredits(hour); got != "0.02055" {
