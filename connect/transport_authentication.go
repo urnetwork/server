@@ -58,6 +58,24 @@ func connectClientAuthentication(ctx context.Context, byJwt *session.ByJwt, inst
 	return instanceId, 0, nil
 }
 
+// Counts a connection's sign-in among those with an old token, by the status
+// its authentication ended with: 0 admitted it, and an unavailable dependency
+// answered nothing about its client. Nothing for a token the parse refused
+// (nil).
+func countConnectOldToken(byJwt *session.ByJwt, status int) {
+	if byJwt == nil {
+		return
+	}
+	outcome := session.OldTokenRefused
+	switch status {
+	case 0:
+		outcome = session.OldTokenAccepted
+	case http.StatusServiceUnavailable:
+		outcome = session.OldTokenUnchecked
+	}
+	session.CountOldToken(byJwt, session.OldTokenPlaceConnection, outcome)
+}
+
 // Only the pre-admission checks cross this boundary. Db reports exhausted
 // dependency work by panic, but H1+ must reject it before writing its 101.
 // Unexpected panics still belong to the router's internal-error handling,

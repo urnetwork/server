@@ -60,7 +60,9 @@ const CryptoReceiptStateReturned = "returned"
 // reconcile leg never records the payment again (they insert ON CONFLICT DO
 // NOTHING), and no leg credits it (they read no_intent and underpaid only).
 // Neither the uncredited gauge nor any alert counts it. Its reason before is in
-// its returned event.
+// its returned event. A transfer that is not a customer's payment
+// (bringyourctl crypto not-a-payment) is closed with it too; its not_a_payment
+// event tells the two apart.
 const SolanaUnfulfilledReasonReturned = "returned"
 
 // The events of the returns, in payment_reconciliation_event.
@@ -71,6 +73,9 @@ const (
 	// destination, the amount and why it was held. Not a refund: it granted
 	// nothing.
 	PaymentReconcileActionReturned = "returned"
+	// An operator closed an unfulfilled USDC transfer as not a customer's
+	// payment. Evidence is its signature. No customer's coins went back.
+	PaymentReconcileActionNotAPayment = "not_a_payment"
 	// A renewal window a crypto refund covers, ended by it or over already.
 	// Store is the window's market and evidence its transaction id as the
 	// window holds it; the unlinks carry it to the window's new id. The
@@ -86,6 +91,8 @@ const (
 const (
 	PaymentReconcileLegOperatorRefund = "operator_refund"
 	PaymentReconcileLegOperatorReturn = "operator_return"
+	// bringyourctl crypto not-a-payment
+	PaymentReconcileLegOperatorNotAPayment = "operator_not_a_payment"
 )
 
 // ----- the unlink pointer -----

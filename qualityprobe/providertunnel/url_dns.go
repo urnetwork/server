@@ -400,6 +400,8 @@ type providerUrlDnsPhase struct {
 	recorder *qualityprobe.UrlDnsRecorder
 	wire     *providerDnsWire
 	start    time.Time
+	// the phase's first end was called
+	finishing atomic.Bool
 
 	stateLock sync.Mutex
 	ended     bool
@@ -545,8 +547,10 @@ func (self *providerUrlDnsPhase) received(packet providerDnsPacket, at time.Time
 
 // Ends the phase, its outcome outcome (qualityprobe.UrlDnsOutcome*) or, when
 // that is empty, its last wave's, and records it in its request's recorder.
+// Only the first end counts: a phase whose lookups are observed past its limit
+// (UrlDnsLongLimit) ended at the limit.
 func (self *providerUrlDnsPhase) finish(outcome string) {
-	if self == nil {
+	if self == nil || !self.finishing.CompareAndSwap(false, true) {
 		return
 	}
 	self.wire.end(self)

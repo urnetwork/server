@@ -555,6 +555,10 @@ func GetContractHorizonControl(ctx context.Context, settings *ContractHorizonSet
 
 // Sets control fields, keeping the others. For operator tools and tests.
 // ctx must carry a deadline.
+//
+// Lengthen the horizon in steps of at most transferAuditRollupReaperMargin, each
+// as many days after the last, or while the transfer rollup is up to date
+// (TransferAuditRollupResumeDay).
 func SetContractHorizonControl(ctx context.Context, fields map[string]string) error {
 	if len(fields) == 0 {
 		return nil

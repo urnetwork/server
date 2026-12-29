@@ -128,10 +128,10 @@ func TestSetSsoJwkKeysVerifiesWithoutTheLiveKeySets(t *testing.T) {
 
 		googleJwt, err := ParseGoogleJwt(testingSsoSignJwt(t, gojwt.SigningMethodRS256, key, testingGoogleClaims()))
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, googleJwt.UserAuth, "xcolwell@gmail.com")
+		connect.AssertEqual(t, googleJwt.UserAuth, "sample.person@example.com")
 		appleJwt, err := ParseAppleJwt(testingSsoSignJwt(t, gojwt.SigningMethodRS256, key, testingAppleClaims()))
 		connect.AssertEqual(t, err, nil)
-		connect.AssertEqual(t, appleJwt.UserAuth, "xcolwell@gmail.com")
+		connect.AssertEqual(t, appleJwt.UserAuth, "sample.person@example.com")
 
 		// a token signed by any other key is refused as with the live keys
 		otherKey := testingSsoKey(t)

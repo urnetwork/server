@@ -19,7 +19,6 @@ func TestSettlementTaskFactoriesDeclareActualQueueScope(t *testing.T) {
 	}{
 		{actual: NewTransferDebitTaskTarget(), plain: task.NewTaskTarget(FlushTransferDebits)},
 		{actual: model.NewLegacyNetEscrowMirrorTaskTarget(), plain: task.NewTaskTarget(model.ApplyLegacyNetEscrowMirror)},
-		{actual: model.NewLegacyProviderTotalsTaskTarget(), plain: task.NewTaskTarget(model.ApplyLegacyProviderTotals)},
 		{actual: NewScheduledContractClosureTaskTarget(), plain: task.NewTaskTarget(CloseScheduledContract)},
 	} {
 		if pair.actual.TargetFunctionName() != pair.plain.TargetFunctionName() {

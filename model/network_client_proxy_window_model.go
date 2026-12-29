@@ -8,6 +8,7 @@ import (
 
 	"github.com/redis/go-redis/v9"
 
+	"github.com/urnetwork/connect/protocol"
 	"github.com/urnetwork/server"
 )
 
@@ -18,8 +19,8 @@ import (
 // ids; the egress providers' NAT flows are keyed by those ids, so a process
 // restart that mints fresh ids orphans every established inner flow. The
 // device persists its live (window identity, destination) pairs here, and
-// the recreated device reuses them — same client id, jwt, and instance id
-// against the same provider — so the flows resume.
+// the recreated device reuses them — same client id, jwt, instance id and
+// provide secret keys against the same provider — so the flows resume.
 //
 // The same snapshot lets a proxy whose device closed for idleness reopen on
 // the exits it had (P90SPEED.md §4.1, fix 4): a restored identity needs no
@@ -58,6 +59,11 @@ type ProxyWindowClientIdentity struct {
 	// DestinationIds is the multi-hop destination (intermediaries + final
 	// provider client id) this identity dials.
 	DestinationIds []server.Id `json:"destination_ids"`
+	// ProvideSecretKeys are the client's own, so pages load right away after
+	// an update of the hosted proxy (connect
+	// WindowClientIdentity.ProvideSecretKeys). Absent from a snapshot of an
+	// earlier version, which ignores them in one of this version.
+	ProvideSecretKeys map[protocol.ProvideMode][]byte `json:"provide_secret_keys,omitempty"`
 }
 
 // SetProxyWindowIdentities stores the device's live window identity

@@ -99,7 +99,7 @@ func DefaultSolanaUnfulfilledAmountMatchSettings() *SolanaUnfulfilledAmountMatch
 		MemoGrace: 10 * time.Minute,
 		// the amount reservation's hold past an intent's expiry
 		MaxAge: model.SolanaUniqueAmountHold,
-		// as the receiver leg's: every quote is more
+		// every quote is more
 		DustUsd: 0.5,
 	}
 }
@@ -121,7 +121,7 @@ func reconcileSolanaUnfulfilledByAmount(run *paymentReconcileRun) {
 	if !ok {
 		return
 	}
-	rpc := newPaymentReconcileLegRpc(run, store, solanaChainRpcFor(rpcUrl), nil)
+	rpc := run.solanaLegRpc(store, rpcUrl, nil)
 	lookups := solanaChainLookupsFor(run)
 	memoGrace := max(settings.MemoGrace, 0)
 

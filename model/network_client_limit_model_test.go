@@ -418,11 +418,15 @@ func TestNetworkTopLevelClientLimitInTx(t *testing.T) {
 
 		network := newDataCapTestNetwork(ctx, "embed")
 		server.Tx(ctx, func(tx server.PgTx) {
-			connect.AssertEqual(t, networkTopLevelClientLimitInTx(ctx, tx, network.networkId), LimitTopLevelClientIdsPerNetwork)
+			limit, override := readNetworkTopLevelClientLimit(ctx, tx, network.networkId)
+			connect.AssertEqual(t, limit, LimitTopLevelClientIdsPerNetwork)
+			connect.AssertEqual(t, override, false)
 		})
 		connect.AssertEqual(t, SetNetworkTopLevelClientLimit(ctx, network.networkId, 250), nil)
 		server.Tx(ctx, func(tx server.PgTx) {
-			connect.AssertEqual(t, networkTopLevelClientLimitInTx(ctx, tx, network.networkId), 250)
+			limit, override := readNetworkTopLevelClientLimit(ctx, tx, network.networkId)
+			connect.AssertEqual(t, limit, 250)
+			connect.AssertEqual(t, override, true)
 		})
 	})
 }

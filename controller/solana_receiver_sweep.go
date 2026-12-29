@@ -47,7 +47,8 @@ package controller
 // first on the next run. A panic is that transaction's error event
 // (paymentReconcileRun.isolatePurchase), and the store's other legs go on. A
 // read that failed transiently is sent once more first
-// (paymentReconcileLegRpc), the retry one of the leg's calls.
+// (paymentReconcileLegRpc), the retry one of the leg's calls. The reads are
+// paced (crypto_rpc_pace.go).
 
 import (
 	"context"
@@ -65,9 +66,11 @@ type SolanaReceiverSweepSettings struct {
 	// A transaction younger than this is left to the webhook for now. Zero
 	// examines every finalized transaction at once.
 	MinAge time.Duration
-	// A transfer of less USDC than this is not examined: address-poisoning
-	// dust and wallet tests. The default is under every quote the server
-	// makes; zero examines every transfer.
+	// A transfer of less USDC than this is not examined, and the webhook does
+	// not record it when it names no intent: address-poisoning dust. The
+	// default is far under every quote the server makes, so a payment that
+	// arrives short of a small one is still on record. Zero examines and
+	// records every transfer.
 	DustUsd float64
 	// A token account with no cursor yet is read back to this time; its
 	// earlier history was swept by hand (2026-11-12). The zero time reads the
@@ -94,9 +97,8 @@ func DefaultSolanaReceiverSweepSettings() *SolanaReceiverSweepSettings {
 	return &SolanaReceiverSweepSettings{
 		// past the webhook's own delivery and retries
 		MinAge: 30 * time.Minute,
-		// the hand sweep of 2026-11-12 classed every transfer under 0.5 USDC
-		// as dust or a test; every quote is 5 USDC or more
-		DustUsd: 0.5,
+		// a fraction of the smallest quote, and far over poisoning dust
+		DustUsd: 0.1,
 		// the end of the hand sweep's day
 		SweepFrom: time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC),
 		PageSize:  1000,
@@ -221,7 +223,7 @@ func reconcileSolanaReceivers(run *paymentReconcileRun) {
 		callCount += 1
 		return true
 	}
-	rpc := newPaymentReconcileLegRpc(run, store, solanaChainRpcFor(rpcUrl), retrySpend)
+	rpc := run.solanaLegRpc(store, rpcUrl, retrySpend)
 	fail := func(evidence string, err error) {
 		run.record(store, model.PaymentReconcileActionError, nil, evidence, map[string]any{
 			"error": err.Error(),

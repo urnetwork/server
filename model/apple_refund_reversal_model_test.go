@@ -1,7 +1,9 @@
 package model
 
 import (
+	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect"
 )
@@ -37,5 +39,18 @@ func TestAppleRefundEndedEventCountsOnlyARefundsEnd(t *testing.T) {
 		connect.AssertEqual(t, appleRefundEndedEvent(c.action, c.details), c.ended)
 		refund, _ := appleRefundEvent(c.action, c.details)
 		connect.AssertEqual(t, refund, c.refund)
+	}
+}
+
+// A refund's or a reversal's event has the time Apple signed its notification; one
+// that names none has its own.
+func TestAppleRefundEventTime(t *testing.T) {
+	eventTime := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	signedTime := time.Date(2026, 11, 14, 9, 30, 0, 250_000_000, time.UTC)
+	details, err := json.Marshal(map[string]any{"notification_type": "REFUND", "signed_date": signedTime})
+	connect.AssertEqual(t, err, nil)
+	connect.AssertEqual(t, appleRefundEventTime(string(details), eventTime).Equal(signedTime), true)
+	for _, details := range []string{`{"notification_type":"REFUND"}`, `{"status":5}`, `{}`, ``} {
+		connect.AssertEqual(t, appleRefundEventTime(details, eventTime), eventTime)
 	}
 }

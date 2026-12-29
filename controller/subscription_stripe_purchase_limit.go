@@ -73,6 +73,8 @@ const (
 	stripePurchaseEntryPayData = "pay_data"
 	// POST /pay/gift/checkout
 	stripePurchaseEntryGift = "gift"
+	// POST /subscription/stripe/trial-answer, a yes
+	stripePurchaseEntryTrialAnswer = "trial_answer"
 )
 
 // Why a card purchase start was refused (the reason label).
@@ -101,6 +103,7 @@ var (
 		stripePurchaseEntryPaymentIntent,
 		stripePurchaseEntryPayData,
 		stripePurchaseEntryGift,
+		stripePurchaseEntryTrialAnswer,
 	}
 	stripePurchaseRefusalReasons = []string{
 		stripePurchaseRefusalHoldNetwork,
@@ -118,7 +121,7 @@ var stripePurchaseRefusalsTotal = prometheus.NewCounterVec(prometheus.CounterOpt
 	Namespace: "urnetwork",
 	Subsystem: "subscription",
 	Name:      "stripe_purchase_refusals_total",
-	Help:      "Card purchase starts refused before Stripe made anything, by entry (checkout, payment_sheet, payment_intent, pay_data, gift) and reason (hold_network, hold_address: a burst of declined cards held the network or the address for 24 hours; network_hourly: 10 purchase starts of the network an hour; trial_network, trial_address: 3 free trials of the network and 10 of the address a day; address: 20 card purchase starts of the address a day; busy: another start held the budgets)",
+	Help:      "Card purchase starts refused before Stripe made anything, by entry (checkout, payment_sheet, payment_intent, pay_data, gift, trial_answer) and reason (hold_network, hold_address: a burst of declined cards held the network or the address for 24 hours; network_hourly: 10 purchase starts of the network an hour; trial_network, trial_address: 3 free trials of the network and 10 of the address a day; address: 20 card purchase starts of the address a day; busy: another start held the budgets)",
 }, []string{"entry", "reason"})
 
 // Registers the metric, every series from the start so the first refusal is

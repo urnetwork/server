@@ -299,20 +299,6 @@ func LoadSegmentDir(dir string, onFrame func(frame []byte) error) error {
 	return LoadSegments(paths, onFrame)
 }
 
-// LoadStreamTyped reads every frame under dir and unmarshals each into a fresh
-// message from newMessage, calling onMessage. A generic typed convenience over
-// LoadSegmentDir. The message is reused only if newMessage returns the same
-// pointer; return a fresh one to retain.
-func LoadStreamTyped[T proto.Message](dir string, newMessage func() T, onMessage func(T) error) error {
-	return LoadSegmentDir(dir, func(frame []byte) error {
-		message := newMessage()
-		if err := proto.Unmarshal(frame, message); err != nil {
-			return err
-		}
-		return onMessage(message)
-	})
-}
-
 // Close drains every accepted frame, durably finalizes each stream's open
 // segment, and stops the writers. A non-nil error means the resulting corpus
 // is incomplete and must not be scored.

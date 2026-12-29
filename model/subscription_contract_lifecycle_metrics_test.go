@@ -95,7 +95,6 @@ func TestContractLifecycleCountersRedisCreateReuseCloseReplay(t *testing.T) {
 		if credit != 1000 || pending != 1 || applied != 0 {
 			t.Fatal("terminal counter was confused with completed payer debit", credit, pending, applied)
 		}
-		projectLegacyProviderTotalsForTest(t, ctx)
 		requireLegacyProviderDurability(t, ctx, fixture, contract.ContractId, 11)
 		count, released, busy, err := flushTransferDebitBalance(ctx, fixture.balanceId)
 		if err != nil || busy || count != 1 || released != 1 {
@@ -135,14 +134,12 @@ func TestContractLifecycleCountersLegacyCreateFinancialCloseReplay(t *testing.T)
 		fixture, id := legacySettlementTestContract(t, ctx)
 		requireContractLifecycleCounterTestDelta(t, before, 1, 1)
 		legacyMirrorTestRun(t, ctx, fixture.balanceId)
-		projectLegacyProviderTotalsForTest(t, ctx)
 		requireLegacySettlementTestState(t, ctx, fixture, id, true, 989, 0)
 		requireLegacyProviderDurability(t, ctx, fixture, id, 11)
 		if err := CloseContract(ctx, id, fixture.destinationId, 11, false); !errors.Is(err, errContractAlreadySettled) {
 			t.Fatal("settled legacy contract accepted a replayed final", err)
 		}
 		legacyMirrorTestRun(t, ctx, fixture.balanceId)
-		projectLegacyProviderTotalsForTest(t, ctx)
 		requireLegacySettlementTestState(t, ctx, fixture, id, true, 989, 0)
 		requireLegacyProviderDurability(t, ctx, fixture, id, 11)
 		requireContractLifecycleCounterTestDelta(t, before, 1, 1)
@@ -277,12 +274,13 @@ func TestContractLifecycleCountersMalformedQuarantineClosesOnce(t *testing.T) {
 		}
 		quarantined := fixture.state(t, ctx)
 		if quarantined.outcome != ContractOutcomeSettled || quarantined.dispute || quarantined.open || quarantined.streamFound ||
-			quarantined.escrowSettled || quarantined.escrowPayoutByteCount != original.escrowPayoutByteCount ||
+			!quarantined.escrowSettled || quarantined.escrowPayoutByteCount != escrow ||
 			quarantined.payerBalanceByteCount != original.payerBalanceByteCount ||
-			quarantined.providerEarnedByteCount != original.providerEarnedByteCount ||
-			quarantined.providerPayoutByteCount != original.providerPayoutByteCount || quarantined.netEscrowByteCount != 0 {
-			t.Fatal("terminal quarantine changed its no-payout accounting policy")
+			quarantined.providerEarnedByteCount != original.providerEarnedByteCount+escrow ||
+			quarantined.providerPayoutByteCount != original.providerPayoutByteCount || quarantined.netEscrowByteCount != escrow {
+			t.Fatal("the refused close did not charge its reservation", quarantined)
 		}
+		requireForceCloseDebitJournal(t, ctx, fixture, 1, escrow)
 		requireContractLifecycleCounterTestDelta(t, before, 1, 1)
 		selected, err = ForceCloseOpenContractIds(ctx, fixture.cutoff, 10, 1, 1, 0)
 		if selected != 0 || err != nil || fixture.state(t, ctx) != quarantined {

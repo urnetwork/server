@@ -77,6 +77,9 @@ func TestSchemaMigrationVersionsNameTheirMigrations(t *testing.T) {
 		{name: "the side tables of a HOT contract close", sql: contractHotCloseSchemaSql, version: ContractHotCloseMigrationVersion},
 		{name: "a Gamma purchase that waits for another one", sql: gammaSecondPurchaseSchemaSql, version: GammaSecondPurchaseSchemaMigrationVersion},
 		{name: "Google Play purchases moved from accounts that are gone", sql: playPurchaseMoveSchemaSql, version: PlayPurchaseMoveSchemaMigrationVersion},
+		{name: "merged location ids", sql: locationMergeSchemaSql, version: LocationMergeSchemaMigrationVersion},
+		{name: "the day a guest account was last used", sql: guestUseDaySchemaSql, version: GuestUseDaySchemaMigrationVersion},
+		{name: "provider session journal opt-in", sql: providerWorkSessionMutationOptInSql, version: ProviderWorkSessionMutationOptInMigrationVersion},
 	} {
 		registered := 0
 		for _, migration := range migrations {

@@ -4,7 +4,8 @@ package model
 // chunks.
 //
 // The daily transfer audit rollup and the block-9 clock backfill both sum the
-// destination party's contract_close bytes over the transfer_contract rows
+// destination party's contract_close bytes, each at most its contract's size
+// (contract_counted_byte_count.go), over the transfer_contract rows
 // whose close_time falls in a window. One UTC day on Main is about seven
 // million contracts. Read by one statement, that sum kept one snapshot open
 // for 5 to 58 minutes, and the rollup ran it inside its write transaction.
@@ -197,7 +198,7 @@ func transferCloseByteChunkSql(marker string, terminalOnly bool, resume bool) st
             last_key.contract_id,
             (SELECT COUNT(*) FROM chunk),
             (
-                SELECT COALESCE(SUM(contract_close.used_transfer_byte_count), 0)::bigint
+                SELECT COALESCE(SUM(%s), 0)::bigint
                 FROM chunk
                 INNER JOIN contract_close ON
                     contract_close.contract_id = chunk.contract_id AND
@@ -209,5 +210,5 @@ func transferCloseByteChunkSql(marker string, terminalOnly bool, resume bool) st
             ORDER BY close_time DESC, contract_id DESC
             LIMIT 1
         ) last_key
-    `, marker, keys)
+    `, marker, keys, contractCountedByteCountSql("contract_close.used_transfer_byte_count", contractSizeSql("contract_close.contract_id")))
 }

@@ -21,8 +21,9 @@ package controller
 //	mac   = HMAC-SHA256(key, version || stream || network id || 0 || address)[:16]
 //
 // The key is derived from the vault's JWT signing keys for this purpose alone
-// (session.DerivedKeys), so it never sits in code, config or logs, and an
-// email signed with a key the deployment still holds keeps a working link.
+// (session.DerivedKeyEmailUnsubscribe), so it never sits in code, config or
+// logs. After another key takes over signing, the links that are out keep
+// working for a year.
 // The POST reads the network's admin login, and only a token minted for that
 // address and that stream verifies: a token from one email cannot stop
 // another stream, or the same stream for another address. Nothing in a token
@@ -58,9 +59,6 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 )
-
-// Labels the HMAC key derived from the JWT signing keys.
-const emailUnsubscribeTokenKeyPurpose = "urnetwork-email-unsubscribe-v1"
 
 const emailUnsubscribeTokenVersion byte = 1
 
@@ -101,11 +99,18 @@ var emailUnsubscribeStreamLabels = map[EmailUnsubscribeStream]string{
 	EmailUnsubscribeStreamEpochEarnings:  "URnetwork epoch earnings emails",
 }
 
-// The keys a token is signed and verified with, the signing key first.
-type emailUnsubscribeKeys func() [][]byte
+// The key a token is signed with.
+type emailUnsubscribeSigningKey func() ([]byte, error)
 
-func defaultEmailUnsubscribeKeys() [][]byte {
-	return session.DerivedKeys(emailUnsubscribeTokenKeyPurpose)
+func defaultEmailUnsubscribeSigningKey() ([]byte, error) {
+	return session.DerivedSigningKey(session.DerivedKeyEmailUnsubscribe)
+}
+
+// Whether a key that may sign tokens matches.
+type emailUnsubscribeVerifyKey func(matches func(key []byte) bool) bool
+
+func defaultEmailUnsubscribeVerifyKey(matches func(key []byte) bool) bool {
+	return session.VerifyDerived(session.DerivedKeyEmailUnsubscribe, matches)
 }
 
 func emailUnsubscribeMac(key []byte, payload []byte, userAuth string) []byte {
@@ -179,30 +184,27 @@ func parseEmailUnsubscribeToken(token string) (stream EmailUnsubscribeStream, ne
 
 // Whether the token was signed, with one of the keys, for its stream, its
 // network and this address.
-func verifyEmailUnsubscribeToken(keys [][]byte, payload []byte, mac []byte, userAuth string) bool {
+func verifyEmailUnsubscribeToken(verifyKey emailUnsubscribeVerifyKey, payload []byte, mac []byte, userAuth string) bool {
 	if strings.TrimSpace(userAuth) == "" {
 		return false
 	}
-	for _, key := range keys {
-		if hmac.Equal(emailUnsubscribeMac(key, payload, userAuth), mac) {
-			return true
-		}
-	}
-	return false
+	return verifyKey(func(key []byte) bool {
+		return hmac.Equal(emailUnsubscribeMac(key, payload, userAuth), mac)
+	})
 }
 
 // The link for the stream, the network and the address:
 // https://api.<WARP_DOMAIN>/email/unsubscribe/<token>.
-func emailUnsubscribeUrl(keys emailUnsubscribeKeys, stream EmailUnsubscribeStream, networkId server.Id, userAuth string) (string, error) {
+func emailUnsubscribeUrl(signingKey emailUnsubscribeSigningKey, stream EmailUnsubscribeStream, networkId server.Id, userAuth string) (string, error) {
 	domain, err := server.Domain()
 	if err != nil {
 		return "", fmt.Errorf("an unsubscribe link needs the API's domain: %w", err)
 	}
-	signingKeys := keys()
-	if len(signingKeys) == 0 {
-		return "", errors.New("no unsubscribe signing key")
+	key, err := signingKey()
+	if err != nil {
+		return "", fmt.Errorf("an unsubscribe link needs its key: %w", err)
 	}
-	token, err := signEmailUnsubscribeToken(signingKeys[0], stream, networkId, userAuth)
+	token, err := signEmailUnsubscribeToken(key, stream, networkId, userAuth)
 	if err != nil {
 		return "", err
 	}
@@ -265,10 +267,10 @@ func EmailUnsubscribeGet(token string) *EmailUnsubscribeResponse {
 // answers with a short page (a mailbox provider ignores it). A link that does
 // not verify changes nothing.
 func EmailUnsubscribePost(ctx context.Context, token string) *EmailUnsubscribeResponse {
-	return emailUnsubscribePost(ctx, token, defaultEmailUnsubscribeKeys, server.NowUtc())
+	return emailUnsubscribePost(ctx, token, defaultEmailUnsubscribeVerifyKey, server.NowUtc())
 }
 
-func emailUnsubscribePost(ctx context.Context, token string, keys emailUnsubscribeKeys, now time.Time) *EmailUnsubscribeResponse {
+func emailUnsubscribePost(ctx context.Context, token string, verifyKey emailUnsubscribeVerifyKey, now time.Time) *EmailUnsubscribeResponse {
 	invalid := &EmailUnsubscribeResponse{
 		StatusCode: 400,
 		Html:       emailUnsubscribePage("This link isn't valid", "This unsubscribe link isn't valid. If you keep getting email you don't want, write to support@ur.io.", ""),
@@ -290,13 +292,7 @@ func emailUnsubscribePost(ctx context.Context, token string, keys emailUnsubscri
 		if !ok || !strings.Contains(userAuth, "@") {
 			return false, errEmailUnsubscribeTokenInvalid
 		}
-		verified := verifyEmailUnsubscribeToken(keys(), payload, mac, userAuth)
-		if !verified {
-			// a key version the vault gained after this process read its keys
-			session.RereadKeys()
-			verified = verifyEmailUnsubscribeToken(keys(), payload, mac, userAuth)
-		}
-		if !verified {
+		if !verifyEmailUnsubscribeToken(verifyKey, payload, mac, userAuth) {
 			return false, errEmailUnsubscribeTokenInvalid
 		}
 		switch stream {

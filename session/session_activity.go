@@ -77,7 +77,12 @@ func (self *ClientSession) LastUsedObservation(now time.Time) *SessionLastUsed {
 // Called after successful admission and after owned SQL connections are released.
 // A failed optional sample cannot convert valid authentication into a rejection.
 func (self *ClientSession) ObserveAuthenticatedUse() {
-	if self.ByJwt == nil || self.ByJwt.SessionId == nil || self.clientAddressHash != nil || self.deferred {
+	if self.ByJwt == nil || self.clientAddressHash != nil || self.deferred {
+		return
+	}
+	// also a sign-in from before each one had a session
+	guestUseDayRecords.Load().observe(self.ByJwt.NetworkId, server.NowUtc())
+	if self.ByJwt.SessionId == nil {
 		return
 	}
 	defer func() {

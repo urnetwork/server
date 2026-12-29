@@ -28,12 +28,14 @@ const redisKeyspaceInfoShell = `redis_keyspace_info() {
       if(section!=1 || $0 !~ /^db0:/ || db++) {bad=1;next}
       sub(/^db0:/, "")
       n=split($0, fields, ",")
-      if(n!=3) {bad=1;next}
+      # subexpiry, the keys with expiring hash fields, exists since Redis 7.4
+      if(n!=3 && n!=4) {bad=1;next}
       for(i=1;i<=n;i++) {
         if(split(fields[i], pair, "=")!=2 || !valid_number(pair[2])) {bad=1;continue}
         if(pair[1]=="keys" && !k++)keys=pair[2]
         else if(pair[1]=="expires" && !e++)expires=pair[2]
         else if(pair[1]=="avg_ttl" && !a++)avg=pair[2]
+        else if(pair[1]=="subexpiry" && !s++)continue
         else bad=1
       }
       if(k!=1 || e!=1 || a!=1 || greater(expires, keys))bad=1

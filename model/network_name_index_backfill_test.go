@@ -53,8 +53,8 @@ func renameNetworkByOldPath(ctx context.Context, networkId server.Id, networkNam
 }
 
 // A network whose admin user has the auth type and no sign-in rows: shaped as
-// the seedphrase sign-up and the prober make theirs (seedphrase), and the
-// sim-latency fleet its own (guest), as far as the backfill's class reads them.
+// the seedphrase sign-up and the prober make theirs (seedphrase), or as a guest,
+// as far as the backfill's class reads them.
 func createNetworkWithAdminAuthType(ctx context.Context, networkId server.Id, networkName string, authType AuthType) (userId server.Id) {
 	userId = server.NewId()
 	server.Tx(ctx, func(tx server.PgTx) {
@@ -391,8 +391,8 @@ func TestNetworkNameIndexBackfillWritesTheRenamesRows(t *testing.T) {
 }
 
 // The networks no path indexes stay as they are: guests (the retired guest
-// sign-up, lag.dev's guests, the sim-latency fleet's networks), a seedphrase
-// sign-up on the name it drew, and a prober's machine network. The same forms
+// sign-up, lag.dev's guests), a seedphrase sign-up on the name it drew, and a
+// prober's machine network. The same forms
 // where a path did name or index the network are indexed: a chosen name of the
 // drawn form, a seedphrase network named for another network's id, and a
 // seedphrase network on a drawn name with an entry under another name.

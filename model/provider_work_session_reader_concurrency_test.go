@@ -61,6 +61,7 @@ func TestProviderWorkSessionContractReadersPreserveOriginals(t *testing.T) {
 				legacy, err := other.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 				server.Raise(err)
 				defer rollbackCloseReportTestTransaction(ctx, legacy)
+				journalConnectionWritesInTx(ctx, legacy)
 				_, err = legacy.Exec(ctx, "UPDATE network_client_connection SET connected=false WHERE connection_id=$1", f.destinationConnectionId)
 				var pgErr *pgconn.PgError
 				if !errors.As(err, &pgErr) || pgErr.Code != "40001" {

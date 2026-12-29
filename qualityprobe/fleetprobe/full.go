@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -183,6 +182,11 @@ type probeState struct {
 	// the end-to-end session of a turn the claim marked for post-quantum,
 	// nil for every other
 	e2e *urlProbeE2eObservation
+	// the full test of a turn the claim marked for it, nil for every other
+	fullTest *urlProbeFullTest
+	// the country check of a turn the claim marked for it that drew one, nil
+	// for every other
+	countryCheck *urlProbeCountryCheck
 }
 
 // Finds a probe's state from the client the prober hands its
@@ -235,9 +239,25 @@ func NewFullProber(options FullOptions) *prober.Prober {
 				return nil, nil, egresshealth.ErrNoDestinations
 			}
 			destinations := append([]egresshealth.Destination(nil), pool.Destinations...)
-			destinations = append(destinations, pool.Countries[strings.ToLower(provider.Place.Country)]...)
+			countryDestinations, _ := pool.CountryList(provider.Place.Country)
+			destinations = append(destinations, countryDestinations...)
 			destinations = append(destinations, provider.SecurityDestinations...)
 			hosts := egresshealth.HostsOf(destinations)
+			// a turn the claim marked for the full test may also dial the one
+			// site its download loads
+			var fullTest *urlProbeFullTest
+			if options.UrlProbe && provider.FullTest {
+				fullTest = newUrlProbeFullTest(pool, options.LocalStall)
+				hosts = append(hosts, fullTest.hosts()...)
+			}
+			// and one it makes a country check in, that site
+			var countryCheck *urlProbeCountryCheck
+			if options.UrlProbe && provider.CountryCheck && !provider.FullTest && !provider.PostQuantum {
+				countryCheck = newUrlProbeCountryCheck(pool, provider.Place, provider.IpFamily.Normalize(), DefaultUrlProbeCountryCheckSettings(), connect.NewSecureRand())
+			}
+			if countryCheck != nil {
+				hosts = append(hosts, countryCheck.hosts()...)
+			}
 			tunnelConfig := options.TunnelConfig
 			// URL probes evaluate the selected provider by resolving DNS and
 			// loading the URL. Other full probes keep their selection pings.
@@ -262,7 +282,8 @@ func NewFullProber(options FullOptions) *prober.Prober {
 			}
 			client, _ := path.Current()
 			state := &probeState{path: path, pool: pool, outcomeCount: provider.OutcomeCount,
-				securityDestinations: provider.SecurityDestinations, ipFamily: provider.IpFamily.Normalize()}
+				securityDestinations: provider.SecurityDestinations, ipFamily: provider.IpFamily.Normalize(),
+				fullTest: fullTest, countryCheck: countryCheck}
 			if recorder != nil {
 				state.e2e = &urlProbeE2eObservation{
 					read: func() (connect.PeerCapabilityObservation, bool) {
@@ -285,11 +306,20 @@ func NewFullProber(options FullOptions) *prober.Prober {
 			}, nil
 		},
 		Health: func(ctx context.Context, client *http.Client, place egresshealth.Place) (*egresshealth.Result, error) {
-			opts, err := fullHealthOptions(options, probes.get(client), place)
+			state := probes.get(client)
+			opts, err := fullHealthOptions(options, state, place)
 			if err != nil {
 				return nil, err
 			}
-			return egresshealth.Check(ctx, client, opts)
+			deadline := time.Now().Add(opts.RunBudget(1))
+			result, err := egresshealth.Check(ctx, client, opts)
+			if err == nil && state != nil && state.fullTest != nil {
+				state.fullTest.measure(ctx, state.path, result, deadline)
+			}
+			if err == nil && state != nil && state.countryCheck != nil {
+				state.countryCheck.measure(ctx, state.path, result, opts, deadline)
+			}
+			return result, err
 		},
 		Submit:        options.Submit,
 		Attempts:      options.Attempts,
@@ -331,7 +361,9 @@ func fullHealthOptions(options FullOptions, state *probeState, place egresshealt
 	}
 	opts.Destinations = pool.Destinations
 	opts.UrlProbePolicy = pool.UrlProbePolicy
-	opts.CountryDestinations = pool.Countries[strings.ToLower(place.Country)]
+	opts.CountryDestinations, opts.CountryTurnShare = pool.CountryList(place.Country)
+	countryChecks, _ := pool.CountryCheckList(place.Country)
+	opts.CountryChecked = 0 < len(countryChecks)
 	// a country whose national firewall drops QUIC runs no UDP leg
 	// (qualityprobe.yml country_settings udp_probes: false)
 	opts.UdpProbesDisabled = pool.UdpProbesDisabled(place.Country)

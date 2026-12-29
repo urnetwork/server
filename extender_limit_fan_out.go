@@ -20,11 +20,11 @@ import (
 // One value serves every place that knows extenders:
 //   - connect's admission (ConnectionRateLimitSettings.ExtenderLimitFanOut);
 //   - the public front (nginx.LimitSettings.ExtenderLimitFanOut);
-//   - the sign-in and code limits of an address (model.UserAuthAttempt,
-//     model.AuthVerify);
-//   - how many accounts an address creates (model.checkNetworkCreateRateLimit),
-//     where the extenders of one address range, and those of one owner, have a
-//     limit together too.
+//   - the limits of an address on sign-ins, on attempts to sign up and on codes
+//     (model.UserAuthAttempt, model.AuthVerify).
+//
+// How many accounts an address creates in a day has its own number
+// (extender_account_limit.go).
 //
 // The limits of one account and of one client are the same behind an extender
 // as anywhere, and so are the limits on purchases.
@@ -36,10 +36,10 @@ import (
 //	limit_fan_out: 20
 //
 // The resource and the key are optional: without either the fan-out is
-// DefaultExtenderLimitFanOut. One is no fan-out, the ordinary limits for
-// everyone. A value that is no whole number from 1 to MaxExtenderLimitFanOut, or
-// a resource that can't be read or parsed, keeps the default and is logged as an
-// error.
+// DefaultExtenderLimitFanOut. One is no fan-out, the ordinary ones of these
+// limits for everyone. A value that is no whole number from 1 to
+// MaxExtenderLimitFanOut, or a resource that can't be read or parsed, keeps the
+// default and is logged as an error.
 //
 // A process reads it once, at its first use, logs it and exports it
 // (urnetwork_extender_limit_fan_out). A container mounts one config version, so
@@ -100,26 +100,47 @@ func readExtenderLimitFanOut() int {
 	return fanOut
 }
 
-// The fan-out of one lookup of the config resource: the resource, or the error
-// that it could not be found or read. An error is a value that was not used,
-// with the default.
+// The fan-out of one lookup of the config resource (extenderConfigNumber).
 func extenderLimitFanOutFromConfig(resource *SimpleResource, err error) (int, error) {
+	return extenderConfigNumber(
+		resource,
+		err,
+		"limit_fan_out",
+		func(config *extenderLimitFanOutConfigYaml) *float64 { return config.LimitFanOut },
+		DefaultExtenderLimitFanOut,
+		MaxExtenderLimitFanOut,
+	)
+}
+
+// The number one key of the config resource sets, in one lookup of it: the
+// resource, or the error that it could not be found or read. T is the key alone,
+// so that a mistake in another key of the resource doesn't matter here. An error
+// is a value that was not used, with the default.
+func extenderConfigNumber[T any](
+	resource *SimpleResource,
+	err error,
+	key string,
+	configNumber func(config *T) *float64,
+	defaultNumber int,
+	maxNumber int,
+) (int, error) {
 	if errors.Is(err, ErrResourceNotFound) && !errors.Is(err, ErrResourceUnavailable) {
-		return DefaultExtenderLimitFanOut, nil
+		return defaultNumber, nil
 	}
 	if err != nil {
-		return DefaultExtenderLimitFanOut, fmt.Errorf("%s could not be read: %w", extenderLimitFanOutConfigResourceName, err)
+		return defaultNumber, fmt.Errorf("%s could not be read: %w", extenderLimitFanOutConfigResourceName, err)
 	}
-	var config extenderLimitFanOutConfigYaml
+	var config T
 	if err := resource.UnmarshalYamlE(&config); err != nil {
-		return DefaultExtenderLimitFanOut, fmt.Errorf("%s could not be parsed: %w", extenderLimitFanOutConfigResourceName, err)
+		return defaultNumber, fmt.Errorf("%s could not be parsed: %w", extenderLimitFanOutConfigResourceName, err)
 	}
-	if config.LimitFanOut == nil {
-		return DefaultExtenderLimitFanOut, nil
+	value := configNumber(&config)
+	if value == nil {
+		return defaultNumber, nil
 	}
-	fanOut := int(*config.LimitFanOut)
-	if float64(fanOut) != *config.LimitFanOut || fanOut < 1 || MaxExtenderLimitFanOut < fanOut {
-		return DefaultExtenderLimitFanOut, fmt.Errorf("limit_fan_out %v is not a whole number from 1 to %d", *config.LimitFanOut, MaxExtenderLimitFanOut)
+	number := int(*value)
+	if float64(number) != *value || number < 1 || maxNumber < number {
+		return defaultNumber, fmt.Errorf("%s %v is not a whole number from 1 to %d", key, *value, maxNumber)
 	}
-	return fanOut, nil
+	return number, nil
 }

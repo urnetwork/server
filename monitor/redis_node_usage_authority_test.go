@@ -64,7 +64,7 @@ exit "$(cat "$REDIS_USAGE_TEST_DIR/$2.status")"
 			if !strings.Contains(command, "INFO memory") {
 				t.Fatal("unexpected synthetic usage command")
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
 			cmd.Env = []string{

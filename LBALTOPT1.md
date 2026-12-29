@@ -395,12 +395,13 @@ Deployed 2026-11-20 in connect `2026.11.20-outerwerld+1103971130` (§8).
 1. Read the block's port from `urnetwork_connect_pprof_port{host="<host>", block="<block>"}`. During a deploy's drain a block has two processes, each with its own `instance` and port; the newer has the later `process_start_time_seconds`. Without Mimir, the block's log says `[connect]loopback pprof on port <port>`.
 2. On the edge, for 30 s of CPU: `curl -s 'http://127.0.0.1:<port>/debug/pprof/profile?seconds=30' -o /tmp/connect.cpu`. `seconds` is cut to 60.
 3. A heap snapshot the same way: `curl -s 'http://127.0.0.1:<port>/debug/pprof/heap' -o /tmp/connect.heap`, or `allocs`, `mutex` or `block`. Read the files with `go tool pprof`.
+4. Which timers set off the runtime's heap walks (`runtime.(*timers).adjust` in a CPU profile): `curl -s 'http://127.0.0.1:<port>/debug/timercensus?seconds=30'`, the same time as a CPU profile when both are started together. The answer is a table of the sites that move timers, those that would have a heap walked soonest first (`timer_census_report.go`). It names sites, horizons and rates, nothing of a client. The census runs only for the request.
 
 What it serves and refuses:
-- GET only: `profile`, `heap`, `allocs`, `mutex` and `block`.
+- GET only: `profile`, `heap`, `allocs`, `mutex` and `block`, and on connect `/debug/timercensus`.
 - 404 for the rest: `goroutine`, whose dump of about 4 million goroutines stops the world, `trace`, `cmdline`, `symbol`, `threadcreate` and the index.
 - A snapshot takes `debug=1` for text but no `seconds`. For the allocations over a window, take two `allocs` snapshots and compare them with `go tool pprof -base <first> <second>`.
-- One CPU profile at a time in a process (a second gets 409), and at most two requests at once (a third gets 503).
+- One CPU profile and one timer census at a time in a process (a second gets 409), each cut to 60 seconds, and at most two requests at once (a third gets 503).
 - The mutex and block profiles are empty: their sampling stays off.
 - The kill switch: `CONNECT_PPROF=0` in connect's services.yml `env_vars`. A process started with it binds nothing and logs that the listener is off.
 - A CPU profile at peak can also replace `cli/connect/default.pgo`, the build's profile-guided optimization input.

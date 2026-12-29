@@ -15,9 +15,9 @@ import (
 )
 
 // SIGNALS.md §2.19d maps to signal_egress_country_sites.go and
-// signal_egress_country_sites_test.go. The url-only scheduler draws half of
-// its normal url turns from the provider's country list when one is served,
-// so the measurement system needs a usable list for every country. This
+// signal_egress_country_sites_test.go. The url-only scheduler draws a
+// share of its normal url turns from the provider's country list when one is
+// served, so the measurement system needs a usable list for every country. This
 // signal monitors the measurement system, not the countries or their
 // providers. It reads the configured qualityprobe.yml catalog (the global
 // destinations and the per-country lists the api publishes with the pool
@@ -52,7 +52,8 @@ type EgressCountrySitesSettings struct {
 	TargetSites int
 	// url-draw receipts are read over ReceiptWindow; the general/country split
 	// is judged once MinSplitDraws country-eligible normal draws arrive, and
-	// alerts only beyond SplitSigma standard deviations of an equal split
+	// alerts only beyond SplitSigma standard deviations of the listed
+	// countries' turn shares
 	ReceiptWindow time.Duration
 	MinSplitDraws float64
 	SplitSigma    float64
@@ -91,6 +92,29 @@ func DefaultEgressCountrySitesSettings() *EgressCountrySitesSettings {
 type egressCountryCatalog struct {
 	globalUrls []string
 	countries  map[string][]egressCountrySite
+	// the share of a listed country's normal turns drawn from its list, by
+	// country; a country without an entry has the default share
+	turnShares map[string]float64
+}
+
+// The largest share of country draws the lists can give the receipts, which carry
+// no country. There is no smallest one: only the scored sites of a list are drawn
+// in place of a general destination, with the list's share in proportion to them,
+// and the catalog does not say which are scored. A site on probation is loaded
+// beside a general draw (egresshealth.Pool.CountryChecks).
+func (self *egressCountryCatalog) maxTurnShare() float64 {
+	high := 0.0
+	for country := range self.countries {
+		share, ok := self.turnShares[country]
+		if !ok {
+			share = egresshealth.DefaultCountryTurnShare
+		}
+		high = max(high, share)
+	}
+	if high == 0 {
+		return egresshealth.DefaultCountryTurnShare
+	}
+	return high
 }
 
 type egressCountrySite struct {
@@ -105,7 +129,7 @@ func loadEgressCountryCatalog() (*egressCountryCatalog, error) {
 	if err != nil {
 		return nil, err
 	}
-	catalog := &egressCountryCatalog{countries: map[string][]egressCountrySite{}}
+	catalog := &egressCountryCatalog{countries: map[string][]egressCountrySite{}, turnShares: sites.CountryTurnShares}
 	for _, destination := range sites.Destinations {
 		catalog.globalUrls = append(catalog.globalUrls, destination.Url)
 	}
@@ -177,6 +201,17 @@ type egressCountryReceipts struct {
 	gateway  string
 }
 
+// Whether every source a binary reports is there. general_post_quantum is not
+// asked for: a binary that predates it draws those turns like any other.
+func (self *egressCountryReceipts) complete() bool {
+	for _, source := range []string{"general", "country", "general_country_unavailable", egresshealth.UrlSourceSecurityRecheck} {
+		if _, ok := self.sources[source]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
 func (self egressCountrySitesProbe) check(ctx context.Context, env *probeEnv) ([]finding, error) {
 	settings := self.settings
 	if settings == nil {
@@ -239,7 +274,7 @@ func (self egressCountrySitesProbe) check(ctx context.Context, env *probeEnv) ([
 			}
 			source := sample.labels["source"]
 			switch source {
-			case "general", "country", "general_country_unavailable", "security_recheck":
+			case "general", "country", "general_country_unavailable", egresshealth.UrlSourceGeneralPostQuantum, egresshealth.UrlSourceSecurityRecheck:
 			default:
 				reasons = append(reasons, "unrecognized_draw_source")
 				continue
@@ -254,7 +289,7 @@ func (self egressCountrySitesProbe) check(ctx context.Context, env *probeEnv) ([
 			}
 			receipts.sources[source] = sample.value
 		}
-		if len(receipts.sources) != 4 {
+		if !receipts.complete() {
 			reasons = append(reasons, "draw_sources_incomplete")
 		}
 		if !receipts.coverage.full() {
@@ -289,21 +324,22 @@ func evaluateEgressCountrySites(
 	} else if receipts != nil {
 		general, country := receipts.sources["general"], receipts.sources["country"]
 		unavailable, security := receipts.sources["general_country_unavailable"], receipts.sources["security_recheck"]
-		normal := general + country + unavailable
+		postQuantum := receipts.sources[egresshealth.UrlSourceGeneralPostQuantum]
+		normal := general + country + unavailable + postQuantum
 		fallback := "unknown"
 		if 0 < normal {
 			fallback = strconv.FormatFloat(100*unavailable/normal, 'f', 1, 64) + "%"
 		}
-		receiptText = fmt.Sprintf("receipt_window=%s general_draws=%.0f country_draws=%.0f country_unavailable_draws=%.0f security_recheck_draws=%.0f normal_country_fallback_share=%s metrics_gateway=%s",
-			settings.ReceiptWindow, general, country, unavailable, security, fallback, receipts.gateway)
+		receiptText = fmt.Sprintf("receipt_window=%s general_draws=%.0f country_draws=%.0f country_unavailable_draws=%.0f general_post_quantum_draws=%.0f security_recheck_draws=%.0f normal_country_fallback_share=%s metrics_gateway=%s",
+			settings.ReceiptWindow, general, country, unavailable, postQuantum, security, fallback, receipts.gateway)
 	}
 	findings := []finding{}
 	countryFinding := func(class string, symptom string, observed string) finding {
 		return finding{
 			probeId: egressCountrySitesProbeId, tier: tierWarn, class: class, target: target, sustain: 1,
 			symptom:   symptom,
-			mechanism: "The URL-only scheduler draws half of a provider's normal URL turns from its country's list when the served pool has a compatible one, and falls back to the general list when it has none (general_country_unavailable). A missing, short or overlapping list therefore narrows or duplicates what is measured in that country. This is a pool-quality and coverage finding about the measurement system, not a provider or country fault, and not an FP2 admission gate: general URL measurements remain valid.",
-			baseline:  fmt.Sprintf("Every GeoLite2 country has a list of at least %d compatible sites, the global list holds at least %d, no country site shares a registrable domain with the global list or another site of its list, and country-eligible normal draws split evenly between general and country.", settings.TargetSites, settings.TargetSites),
+			mechanism: "The URL-only scheduler loads the sites of a provider's country's list in a share of its normal URL turns (half, or the turn_share of its country_lists entry): a scored site in place of a general one, a site on probation beside it. Without a compatible list it loads general sites alone (general_country_unavailable). A missing, short or overlapping list therefore narrows or duplicates what is measured in that country. This is a pool-quality and coverage finding about the measurement system, not a provider or country fault, and not an FP2 admission gate: general URL measurements remain valid.",
+			baseline:  fmt.Sprintf("Every GeoLite2 country has a list of at least %d compatible sites, the global list holds at least %d, no country site shares a registrable domain with the global list or another site of its list, and no more country-eligible normal draws take a country site in place of a general one than the listed countries' turn shares allow.", settings.TargetSites, settings.TargetSites),
 			observed:  observed + " " + receiptText,
 			evidence:  "The configured qualityprobe.yml catalog through the API's own parser, the location table's GeoLite2-derived country rows as the denominator, and the Taskworker urnetwork_url_probe_sources_total increases by draw source. Registrable domains use the Public Suffix List. Only country codes and counts leave the monitor.",
 			context:   "Some territories have no defensible country-ranked data; that is an explicit coverage gap, never invented sites. Region-specific hard exclusions can leave a provider few compatible sites even when its country has a full list. A site that is country-ranked but inaccessible from the prober host is a curation candidate, not proof of provider failure. Security rechecks are counted apart and are not country sampling failures.",
@@ -410,16 +446,19 @@ func evaluateEgressCountrySites(
 		provenance.verify = "The catalog carries provenance for every list and receipts carry country and pool generation; this class then gives way to the freshness bands."
 		findings = append(findings, provenance)
 	}
-	if receipts != nil && receipts.enabled && len(receipts.sources) == 4 {
+	if catalog != nil && receipts != nil && receipts.enabled && receipts.complete() {
 		general, country := receipts.sources["general"], receipts.sources["country"]
 		eligible := general + country
 		if settings.MinSplitDraws <= eligible {
-			deviation := math.Abs(country-eligible/2) / math.Sqrt(eligible/4)
+			// the receipts carry no country, so any share up to the largest
+			// listed one is as designed
+			high := catalog.maxTurnShare()
+			deviation := (country - eligible*high) / math.Sqrt(eligible*high*(1-high))
 			if settings.SplitSigma <= deviation {
 				split := countryFinding("egress-country-draw-split",
-					"Country-eligible normal URL draws do not split evenly between the general and country lists",
-					fmt.Sprintf("country_share=%.1f%% deviation_sigma=%.1f split_sigma=%.0f", 100*country/eligible, deviation, settings.SplitSigma))
-				split.mechanism = "When a provider's country has a compatible list, the normal half of its URL turns is an even coin between the general and country lists. Receipts this far from an even split over this many draws are not finite random imbalance: the draw rule, the served pool or the receipt counter is wrong. The aggregate counter has no pool-generation label, so a mixed rollout of the draw rule cannot be told apart from a defect."
+					"More country-eligible normal URL draws take a country site in place of a general one than the configured shares allow",
+					fmt.Sprintf("country_share=%.1f%% largest_configured_share=%.1f%% deviation_sigma=%.1f split_sigma=%.0f", 100*country/eligible, 100*high, deviation, settings.SplitSigma))
+				split.mechanism = "When a provider's country has scored sites, a normal URL turn draws one of them in place of a general destination with at most the country's turn share; a post-quantum turn always draws the general list and is counted apart. A site on probation is only loaded beside a general draw, so it never lowers the number of scored checks a provider is judged by. Receipts this far above every configured share over this many draws are not finite random imbalance: the draw rule, the served pool or the receipt counter is wrong, and providers lose scored checks to it. The aggregate counter has no pool-generation label, so a mixed rollout of the draw rule, or a share lowered within the window, cannot be told apart from a defect."
 				split.action = "Compare the running Taskworker artifact's URL draw rule with the catalog contract, and check that the served pool carries the country lists; do not resample or reweight to hide the split."
 				split.verify = "A later receipt window of the same size falls within the split bound."
 				findings = append(findings, split)

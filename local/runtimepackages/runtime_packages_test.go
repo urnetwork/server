@@ -336,9 +336,6 @@ func TestRuntimePackagesJoinAllServiceRecipes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if role == "competitionworker" && strings.HasPrefix(string(raw), "FROM scratch\n") {
-			continue
-		}
 		if _, exists := lock.Services[role]; !exists {
 			t.Fatalf("unreviewed service Dockerfile %s", role)
 		}

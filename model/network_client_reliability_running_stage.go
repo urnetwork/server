@@ -274,25 +274,27 @@ const reliabilityRunningValidReadSql = `
 `
 
 // The observed aggregate (reliabilityRunningObservedAggSql) of a block range:
-// valid rows as above plus invalid observations, which count only presence.
+// a client's valid blocks, its valid rows' shares as above, and all its rows.
+// A read holds whole blocks, so the valid blocks of the reads add.
 const reliabilityRunningObservedReadSql = `
 	SELECT
 		observations.client_id,
 		observations.network_id,
-		SUM(observations.valid_row_count)::bigint,
+		SUM(observations.valid_count)::bigint,
 		SUM(observations.reliability_sum),
 		SUM(observations.observed_row_count)::bigint
 	FROM (
 		SELECT
 			valid_counts.network_id,
 			valid_counts.client_id,
-			COUNT(*) AS valid_row_count,
+			COUNT(DISTINCT valid_counts.block_number) AS valid_count,
 			SUM(COALESCE(valid_counts.latency_share_ppb / 1000000000.0, 1.0/valid_counts.valid_client_count)) AS reliability_sum,
 			COUNT(*) AS observed_row_count
 		FROM (
 			SELECT
 				network_id,
 				client_id,
+				block_number,
 				latency_share_ppb,
 				COUNT(*) OVER (PARTITION BY block_number, client_address_hash) AS valid_client_count
 			FROM client_reliability
@@ -335,7 +337,7 @@ type reliabilityRunningPartialKey struct {
 
 // A client's exact totals over the blocks of a range read so far.
 type reliabilityRunningPartial struct {
-	validRowCount    int64
+	validCount       int64
 	reliabilitySum   reliabilityExactSum
 	observedRowCount int64
 }
@@ -360,7 +362,7 @@ func readReliabilityRunningPartials(
 		maxBlockNumber := min(minBlockNumber+reliabilityRunningChunkBlockCount, blockRange.maxBlockNumber)
 		type read struct {
 			key              reliabilityRunningPartialKey
-			validRowCount    int64
+			validCount       int64
 			reliabilitySum   pgtype.Numeric
 			observedRowCount int64
 		}
@@ -372,7 +374,7 @@ func readReliabilityRunningPartials(
 			server.WithPgResult(result, err, func() {
 				for result.Next() {
 					var r read
-					server.Raise(result.Scan(&r.key.clientId, &r.key.networkId, &r.validRowCount, &r.reliabilitySum, &r.observedRowCount))
+					server.Raise(result.Scan(&r.key.clientId, &r.key.networkId, &r.validCount, &r.reliabilitySum, &r.observedRowCount))
 					reads = append(reads, r)
 				}
 			})
@@ -383,7 +385,7 @@ func readReliabilityRunningPartials(
 				partial = &reliabilityRunningPartial{}
 				partials[r.key] = partial
 			}
-			partial.validRowCount += r.validRowCount
+			partial.validCount += r.validCount
 			partial.reliabilitySum.add(r.reliabilitySum)
 			partial.observedRowCount += r.observedRowCount
 		}
@@ -406,18 +408,18 @@ func reliabilityRunningPartialArguments(partials map[reliabilityRunningPartialKe
 	})
 	clientIds := make([]server.Id, 0, len(keys))
 	networkIds := make([]server.Id, 0, len(keys))
-	validRowCounts := make([]int64, 0, len(keys))
+	validCounts := make([]int64, 0, len(keys))
 	reliabilitySums := make([]pgtype.Numeric, 0, len(keys))
 	observedRowCounts := make([]int64, 0, len(keys))
 	for _, key := range keys {
 		partial := partials[key]
 		clientIds = append(clientIds, key.clientId)
 		networkIds = append(networkIds, key.networkId)
-		validRowCounts = append(validRowCounts, partial.validRowCount)
+		validCounts = append(validCounts, partial.validCount)
 		reliabilitySums = append(reliabilitySums, partial.reliabilitySum.numeric())
 		observedRowCounts = append(observedRowCounts, partial.observedRowCount)
 	}
-	return []any{clientIds, networkIds, validRowCounts, reliabilitySums, observedRowCounts}
+	return []any{clientIds, networkIds, validCounts, reliabilitySums, observedRowCounts}
 }
 
 // The totals of one range, bound as $2-$6, in the columns and float8
@@ -426,11 +428,11 @@ const reliabilityRunningPartialAggSql = `
 	SELECT
 		partial.network_id,
 		partial.client_id,
-		partial.valid_row_count::float8 AS ind,
+		partial.valid_count::float8 AS ind,
 		partial.reliability_sum::float8 AS rel,
 		partial.observed_row_count
 	FROM unnest($2::uuid[], $3::uuid[], $4::bigint[], $5::numeric[], $6::bigint[])
-		AS partial(client_id, network_id, valid_row_count, reliability_sum, observed_row_count)
+		AS partial(client_id, network_id, valid_count, reliability_sum, observed_row_count)
 `
 
 // Publishes the planned step when its previous window is still applied, with

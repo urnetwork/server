@@ -251,7 +251,7 @@ func TestStripeTrialCardCheckPaymentSheet(t *testing.T) {
 		addStripeCardCheckTrial(fake, retry, "retrybad", true, "fail")
 		deliverStripeCardCheckEvent(t, ctx, "setup_intent.succeeded", stripeCardCheckSetupIntent(retry.customerId, "pm_retrybad"))
 		connect.AssertEqual(t, fake.metadata("sub_retrybad")["card_check"], "cvc_failed")
-		connect.AssertEqual(t, stripeCustomerSubscriptionBills(retry.customerId), false)
+		connect.AssertEqual(t, stripeCustomerSubscriptionGoesOn(retry.customerId), false)
 		connect.AssertEqual(t, stripeNewSubscriptionRefusal(retry.clientSession, retry.customerId), "")
 		// StripePaymentSheet replaces the abandoned sheet before it makes the new one
 		stripeCancelPendingPaymentSheetSubscriptions(retry.customerId, retry.networkId, "")
@@ -419,7 +419,9 @@ func TestStripeTrialCardCheckReconcileAndCreditedWindows(t *testing.T) {
 		// a second run does nothing more
 		reconcile(false)
 		updatesAfter, detachedAfter, canceledAfter := fake.writes()
-		connect.AssertEqual(t, len(updatesAfter), 1)
+		started, refusedUpdates := splitStripeFirstTrials(updatesAfter)
+		connect.AssertEqual(t, started, []string{"sub_recgood"})
+		connect.AssertEqual(t, len(refusedUpdates), 1)
 		connect.AssertEqual(t, len(detachedAfter), 1)
 		connect.AssertEqual(t, len(canceledAfter), 1)
 		// the day-old invoice was never read, its trial never touched

@@ -62,7 +62,6 @@ func setAppleOfferTestConfig(t testing.TB, apple model.OnboardingAppleOfferCodes
 	config.Offer.PercentOff = 25
 	config.Offer.MonthsFree = 3
 	config.Offer.ValidityDays = 5
-	config.Offer.AppleCustomOfferCode = ""
 	config.Offer.Apple = apple
 }
 
@@ -82,7 +81,6 @@ func issueTestWelcomeOffer(t testing.TB, ctx context.Context) *model.OnboardingO
 		Validity:           cfg.OfferValidity(),
 		StripeCouponId:     cfg.Offer.StripeCouponId,
 		PlayOfferTag:       cfg.Offer.PlayOfferTag,
-		AppleOfferCode:     cfg.Offer.AppleCustomOfferCode,
 		AppleOfferCodePool: true,
 	})
 	if err != nil || !created || offer == nil {

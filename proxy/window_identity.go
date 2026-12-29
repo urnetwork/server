@@ -61,7 +61,7 @@ func newWindowIdentityRestoreGate(held bool) *windowIdentityRestoreGate {
 	}
 }
 
-// Owns a shallow copy; identity values contain immutable strings and value IDs.
+// Owns a shallow copy; the copies share the key map, which is never changed.
 func cloneWindowClientIdentities(identities []*connect.WindowClientIdentity) []*connect.WindowClientIdentity {
 	cloned := make([]*connect.WindowClientIdentity, 0, len(identities))
 	for _, identity := range identities {
@@ -214,10 +214,11 @@ func (self *windowIdentityStore) storeNow(identities []*connect.WindowClientIden
 			destinationIds = append(destinationIds, server.Id(destinationId))
 		}
 		modelIdentities = append(modelIdentities, &model.ProxyWindowClientIdentity{
-			ClientId:       server.Id(identity.ClientId),
-			ByJwt:          identity.ByJwt,
-			InstanceId:     server.Id(identity.InstanceId),
-			DestinationIds: destinationIds,
+			ClientId:          server.Id(identity.ClientId),
+			ByJwt:             identity.ByJwt,
+			InstanceId:        server.Id(identity.InstanceId),
+			DestinationIds:    destinationIds,
+			ProvideSecretKeys: identity.ProvideSecretKeys,
 		})
 	}
 	if r := server.HandleError(func() {
@@ -265,10 +266,11 @@ func (self *windowIdentityStore) LoadWindowClientIdentitiesContext(ctx context.C
 			continue
 		}
 		identities = append(identities, &connect.WindowClientIdentity{
-			ClientId:    connect.Id(modelIdentity.ClientId),
-			ByJwt:       modelIdentity.ByJwt,
-			InstanceId:  connect.Id(modelIdentity.InstanceId),
-			Destination: destination,
+			ClientId:          connect.Id(modelIdentity.ClientId),
+			ByJwt:             modelIdentity.ByJwt,
+			InstanceId:        connect.Id(modelIdentity.InstanceId),
+			Destination:       destination,
+			ProvideSecretKeys: modelIdentity.ProvideSecretKeys,
 		})
 	}
 	if 0 < len(identities) {

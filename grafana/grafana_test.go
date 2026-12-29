@@ -578,7 +578,8 @@ func TestDefaultDashboardDocumentsAreValid(t *testing.T) {
 
 		seenPanelIds := map[int]string{}
 		for panelIndex, panel := range dashboard.Panels {
-			if panel.Type == "" || panel.Title == "" {
+			// a text panel can be its own words alone
+			if panel.Type == "" || panel.Title == "" && panel.Type != "text" {
 				t.Errorf("%s panel %d must have a type and title", entry.Name(), panelIndex)
 			}
 			if panel.GridPos.X < 0 || panel.GridPos.Y < 0 || panel.GridPos.W <= 0 || panel.GridPos.H <= 0 || 24 < panel.GridPos.X+panel.GridPos.W {
@@ -689,7 +690,7 @@ func TestOnboardingDashboardUsesFreshPrivacySafeEmailTracker(t *testing.T) {
 	for _, required := range []string{
 		"urnetwork_onboarding_email_tracker_networks",
 		"urnetwork_onboarding_email_tracker_snapshot_timestamp_seconds",
-		"/admin/onboarding/email-tracker",
+		"onboarding_email_tracker_daily",
 		"attribution_ambiguous",
 		"landing_clicked", "app_opened", "connected", "widget_added",
 		"feedback_submitted", "pro_started", "bounced", "unsubscribed", "complained",
@@ -2232,7 +2233,6 @@ func inventoryApplicationMetrics(root string) ([]string, error) {
 	for _, name := range strings.Split(string(output), "\x00") {
 		if name == "" || strings.HasSuffix(name, "_test.go") ||
 			strings.HasPrefix(name, "proxy/acceptance/") || strings.HasPrefix(name, "proxy/cmd/acceptance-main/") ||
-			strings.HasPrefix(name, "connect/sim-latency/eval-") ||
 			strings.HasPrefix(name, "vendor/") || strings.Contains(name, "/vendor/") {
 			continue
 		}
@@ -2375,9 +2375,6 @@ func TestProxyDashboardCoversPrivateDeviceMemoryTargets(t *testing.T) {
 }
 
 // Requires each application family to have an authenticated dashboard query.
-// The metrics of the ended sim-latency competition, which no dashboard reads.
-const retiredCompetitionMetricPrefix = "urnetwork_competition_"
-
 func TestInternalDashboardsCoverEveryApplicationMetric(t *testing.T) {
 	entries, err := dashboardsFs.ReadDir("dashboards")
 	if err != nil {
@@ -2400,12 +2397,6 @@ func TestInternalDashboardsCoverEveryApplicationMetric(t *testing.T) {
 		t.Fatal("did not find any registered application metrics")
 	}
 	for _, metric := range metrics {
-		// The sim-latency competition ended on 2026-12-21 and its dashboards
-		// were removed. Its code stays for audits and the competition
-		// developer's own worker, which alone may still export these.
-		if strings.HasPrefix(metric, retiredCompetitionMetricPrefix) {
-			continue
-		}
 		if !strings.Contains(queries, metric) {
 			t.Errorf("custom application metric %s is absent from the internal dashboards", metric)
 		}

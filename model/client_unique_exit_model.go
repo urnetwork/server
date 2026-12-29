@@ -175,15 +175,16 @@ func clientExitInactive() *ClientExitResult {
 
 // clientExitSpecs is what a device's exit is drawn from, as it is kept: its
 // location or group, or best available as itself, never the caller's
-// country. A location that names no location is a 400.
+// country. A location whose row was merged away is kept as the one it was
+// merged into, and one that names no location is a 400.
 func clientExitSpecs(ctx context.Context, args *ClientExitArgs) ([]*ProviderSpec, error) {
 	switch {
 	case args.LocationId != nil:
-		if location, ok := GetLocations(ctx, []server.Id{*args.LocationId})[*args.LocationId]; !ok || location == nil {
+		location := GetLocation(ctx, *args.LocationId)
+		if location == nil {
 			return nil, errors.New("400 location_id names no location.")
 		}
-		locationId := *args.LocationId
-		return []*ProviderSpec{{LocationId: &locationId}}, nil
+		return []*ProviderSpec{{LocationId: &location.LocationId}}, nil
 	case args.LocationGroupId != nil:
 		locationGroupId := *args.LocationGroupId
 		return []*ProviderSpec{{LocationGroupId: &locationGroupId}}, nil
@@ -443,6 +444,8 @@ func SetClientExit(args *ClientExitArgs, clientSession *session.ClientSession) (
 	var current *proxyExitAssignment
 	if config != nil && config.NetworkId == networkId {
 		current = loadLiveProxyExitAssignment(ctx, clientId)
+		// a place that was merged since it was kept is the one this set names
+		config.Specs = getKeptLocationSpecs(ctx, config.Specs)
 	}
 	if current != nil && config.ExitClass == args.ExitClass && sameClientExitDraw(clientExitKeptSpecs(config, current), specs, drawSpecs, current) {
 		if config.ReplaceMode != replaceMode || config.SpecsInExitCountry || !sameClientExitSpecs(config.Specs, specs) {
