@@ -351,7 +351,8 @@ func (self *due6Desk) startDaemon(ctx context.Context, t testing.TB, executable 
 		daemon.Close()
 		t.Fatal(err)
 	}
-	for _, method := range daemon.HarnessMethods() {
+	// ur threads and the console ask after the messages that wait for the person's yes too (owner decision 1273)
+	for _, method := range slices.Concat(daemon.HarnessMethods(), sidecar.DaemonApprovalsAppMethods()) {
 		if err := daemon.RegisterMethod(method); err != nil {
 			daemon.Close()
 			t.Fatal(err)

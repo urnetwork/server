@@ -783,10 +783,10 @@ func TestE2eUserHome4RoomRunsOut(t *testing.T) {
 }
 
 // HOME-4 into the plan's storage. Sam's NAS holds her network's store, with a git repo of her laptop's and her phone's
-// photos. On her compute plan nothing moves by itself and no device shows a move. She starts it at the NAS's terminal and
-// closes her phone's app, and the NAS goes off once the hosted service has its log: the laptop's app and the phone's, open
-// again, each show the NAS's move, which neither of them may start. The NAS goes on by itself as it is back, and again after
-// it lost its network. With chaos evs then leaves one repo's cut-over unconfirmed, which the NAS repeats. The laptop pushes
+// photos. On her compute plan nothing moves by itself: each device offers the move of what the NAS holds, and none shows a
+// move. She starts it at the NAS's terminal and closes her phone's app, and the NAS goes off once the hosted service has
+// its log: the laptop's app and the phone's, open again, each show the NAS's move, which neither of them may start. The NAS
+// goes on by itself as it is back, and again after it lost its network. With chaos evs then leaves one repo's cut-over unconfirmed, which the NAS repeats. The laptop pushes
 // meanwhile, and what it pushed is in the hosted store with the rest. No device's bar is left.
 func moveHome4IntoPlan(t *testing.T, run *userVariantRun, closing *caseClose) {
 	git, err := exec.LookPath("git")
@@ -798,6 +798,7 @@ func moveHome4IntoPlan(t *testing.T, run *userVariantRun, closing *caseClose) {
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.TerminalTimeout = featMoveWholeTimeout
 		settings.Configure = append(settings.Configure, closing.join, opensFeatMoveUp, configureFeatPlans)
+		asksHome7Plan(settings)
 		world := newUserVariantBase(t, settings)
 		attachFeatPlans(t, world)
 		ctx, cancel := world.World.StepContext(t.Context(), 12*time.Minute)
@@ -851,15 +852,8 @@ func moveHome4IntoPlan(t *testing.T, run *userVariantRun, closing *caseClose) {
 			return lines
 		}
 
-		// the plan alone moves nothing, and no device shows a move that nobody started
-		for device, bar := range bars() {
-			if bar.Kind != "none" {
-				t.Errorf("before she moves the store the %s's bar reads %+v", device, bar)
-			}
-			if migrations := home4Migrations(ctx, t, apps[device]); migrations.Len() != 0 {
-				t.Errorf("before she moves the store the %s lists %d moves, the first %+v", device, migrations.Len(), migrations.Get(0))
-			}
-		}
+		// the plan alone moves nothing: every device offers it (DESIGN-UI ST13), and none shows a move that nobody started
+		awaitHome7Offer(ctx, t, world, apps)
 		awaitFeatWords(ctx, t, nas, "Your storage can move to URnetwork.", "storage", "migrate")
 		if state, words := userHome5NasStatus(ctx, t, nas); state.Migration != "" {
 			t.Fatalf("the NAS has a move that nobody started:\n%s", words)
@@ -986,6 +980,8 @@ func moveHome4IntoPlan(t *testing.T, run *userVariantRun, closing *caseClose) {
 		// the hosted store goes on with the NAS's log, and the NAS makes the phone's photos the network's
 		expected := photos.caseNetwork(append(photos.caseFiles("phone", photosFiles), notes), "indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas",
 			"repo_create by laptop", "repo_create by phone", "repo_grant by phone",
+			// her yes to the move made the NAS an admin of what her laptop and her phone made (owner decision 1619)
+			"repo_admin by nas", "repo_admin by nas",
 			// the log says that the storage comes from the NAS. That nothing does any more it says once the copy there is deleted
 			"indexer_set by nas")
 		expected.community, expected.reached = false, true

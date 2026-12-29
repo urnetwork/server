@@ -65,8 +65,9 @@ type userTeeOffers struct {
 	instead string
 	// The hash of each request her phone showed her, which her answer to it names.
 	shown map[sidecar.Id]string
-	// What the broker answered each create it was sent.
-	refusals []error
+	// What the broker answered each create it was sent, and the name each was to have.
+	refusals     []error
+	refusedNames []string
 }
 
 // What the provider asks for an hour.
@@ -182,6 +183,7 @@ func (self *userTeeOffers) Run(ctx context.Context, review sidecar.EnclaveLaunch
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		self.refusals = append(self.refusals, err)
+		self.refusedNames = append(self.refusedNames, review.Name)
 		return nil, errors.Join(sidecar.ErrSidecarEffectNotDone, err)
 	}
 	return review.EnclaveId.Bytes(), nil
@@ -337,7 +339,8 @@ func (self *userTeeOffers) answer(ctx context.Context, approvalId sidecar.Id, de
 	}
 }
 
-// Nothing waits on her phone, no machine runs, no card stands, and the broker was sent requests creates.
+// Nothing waits on her phone, no machine runs, and the broker was sent requests creates. The app shows each of those as
+// failed, which it does for ten minutes, and no other enclave.
 func (self *userTeeOffers) requireNothingCreated(ctx context.Context, when string, requests int) {
 	t := self.dana.world.t
 	t.Helper()
@@ -349,11 +352,26 @@ func (self *userTeeOffers) requireNothingCreated(ctx context.Context, when strin
 	if err != nil || len(machines) != 0 {
 		t.Fatalf("%s: the broker runs %d machines, %v", when, len(machines), err)
 	}
-	if cards, err := self.dana.app.Enclaves().List(); err != nil || cards != "[]" {
-		t.Fatalf("%s: the app shows the enclaves %s, %v", when, cards, err)
+	listed, err := self.dana.app.Enclaves().List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cards []*sidecar.EnclaveSummary
+	if err := json.Unmarshal([]byte(listed), &cards); err != nil {
+		t.Fatal(err)
 	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
+	names := []string{}
+	for _, card := range cards {
+		if card.State != sidecar.EnclaveStartFailed || card.SidecarId != nil {
+			t.Errorf("%s: the app shows %s as %s", when, card.Name, card.State)
+		}
+		names = append(names, card.Name)
+	}
+	if !slices.Equal(names, self.refusedNames) {
+		t.Fatalf("%s: the app shows the enclaves %s, wanted %q", when, listed, self.refusedNames)
+	}
 	if len(self.refusals) != requests {
 		t.Fatalf("%s: the broker was sent %d creates, wanted %d: %v", when, len(self.refusals), requests, self.refusals)
 	}

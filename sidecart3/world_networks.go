@@ -685,7 +685,7 @@ func newT3WorldReportKeySource(cache *sidecar.AclGateCache, api *T3Api, clock si
 	if err != nil {
 		glog.Errorf("[t3]gkm's origin %s cannot be used, so every network's reports are sealed to none: %v\n", api.ServiceOrigin("gkm"), err)
 	}
-	return controller.NewSmtpReportKeySource(controller.SmtpReportKeyStatesOf(cache), gkm, clock, nil)
+	return controller.NewSmtpReportKeySourceOfCache(cache, gkm, clock)
 }
 
 // The world's issuer at origin and its three signer keys, throwaways made here, until the returned pop: the svc- key,

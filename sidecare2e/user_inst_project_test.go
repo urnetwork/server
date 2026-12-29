@@ -100,6 +100,10 @@ func TestE2eUserInst12(t *testing.T) {
 			t.Helper()
 			found := []string{}
 			for path, content := range files {
+				// the telemetry pair beside the seals is the instance's, for every harness that exports its model calls
+				if path == mcp.HarnessTelemetryPath(filepath.Join("ur", "s5")) {
+					continue
+				}
 				if filepath.Dir(path) != filepath.Join("ur", "s5", "harness") || !strings.HasSuffix(path, ".json") {
 					continue
 				}

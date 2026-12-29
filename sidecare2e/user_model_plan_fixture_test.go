@@ -466,6 +466,8 @@ type userPlanDevice struct {
 	infer    *sidecar.EnrolledDirectInferTest
 	policy   *computetest.FakePolicyDevice
 	leaf     *userPlanLeaf
+	// the device's app while it is open: see app
+	opened *sdk.Sidecar
 }
 
 // The device's core.
@@ -678,9 +680,13 @@ func (self *userPlanWorld) heard(device string, terminal *userGatewayCli) *userG
 	return terminal
 }
 
-// The device's app: the SDK over its own daemon.
+// The device's app: the SDK over its own daemon. The first call opens it, for as long as t runs, and the next ones answer
+// the same: one daemon hosts a device, and a second one is refused (Daemon.AddSidecar).
 func (self *userPlanDevice) app(t testing.TB, ctx context.Context) *sdk.Sidecar {
 	t.Helper()
+	if self.opened != nil {
+		return self.opened
+	}
 	// The daemon knows its network, so it can tell the person's own act from a harness's.
 	hosted := func() []sidecar.DaemonNetwork {
 		return []sidecar.DaemonNetwork{{NetworkId: self.Sidecar().Identity().NetworkId, Sidecar: self.Sidecar()}}
@@ -690,6 +696,8 @@ func (self *userPlanDevice) app(t testing.TB, ctx context.Context) *sdk.Sidecar 
 	if self.world.closing != nil {
 		hearCaseApp(t, app)
 	}
+	self.opened = app
+	t.Cleanup(func() { self.opened = nil })
 	return app
 }
 

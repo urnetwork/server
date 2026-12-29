@@ -377,6 +377,12 @@ func newApiSmtpReportKeySource(cache sidecar.AclContractStateSource, gkmUrl stri
 	} else {
 		gkm = reader
 	}
+	return NewSmtpReportKeySourceOfCache(cache, gkm, clock)
+}
+
+// The source over a gate cache of networks of every kind: one that keeps its own log, which the cache never loads, has
+// no key, rather than one not known yet (§14.8). clock and gkm as NewSmtpReportKeySource takes them.
+func NewSmtpReportKeySourceOfCache(cache sidecar.AclContractStateSource, gkm SmtpReportDropKeyReader, clock sidecar.Clock) *SmtpReportKeySource {
 	source := NewSmtpReportKeySource(SmtpReportKeyStatesOf(cache), gkm, clock, nil)
 	source.logAtHome = func(ctx context.Context, networkId sidecar.Id) (bool, error) {
 		states, err := model.NetworkLogStates(ctx, server.Id(networkId), cache)
