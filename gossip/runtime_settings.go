@@ -59,7 +59,6 @@ type RuntimeSettings struct {
 	// process's memory to everything but their receive windows. It isn't
 	// reserved: the heap grows with the links a replica holds, and up to a live
 	// heap of about 1.6 GiB the collector runs no more often than GOGC 400 asks.
-	// The gossip containers have no memory cap.
 	MemoryLimit int64
 }
 

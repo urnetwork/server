@@ -141,7 +141,7 @@ func TestGossipLinkCapacityFollowsTheMemoryLimit(t *testing.T) {
 	}
 }
 
-// Whatever the limit, the windows that peers can fill take at most half of the
+// Whatever the limit, the windows of all links take at most half of the
 // process's memory, and the replica accepts at most a quarter more connections
 // than it keeps.
 func TestGossipLinkCapacityLeavesHalfOfTheMemory(t *testing.T) {
