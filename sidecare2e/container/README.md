@@ -82,7 +82,6 @@ It reads the checkouts beside this one, writes nothing into them and downloads n
 | `go-release` | `UR_E2E_GO_ROOT` | this host's Go release for the worker's platform (`testdata/due27/build.sh`) | the toolchain |
 | `tmux` | `UR_E2E_TMUX` | Debian's packages of tmux and of the one library it needs that the image lacks, by the checksums in `testdata/tmux/packages.sha256`. SCRUB-12 unpacks them in the worker | the folder that `--debian` names |
 | `life6-older`, `life6-newer` | `UR_LIFE6_OLDER_BINARY`, `UR_LIFE6_EVS_OLDER_BINARY`, `UR_LIFE6_EVS_OLDER_SHA256` and the same for `NEWER` | the `ur` and the evs of the two releases that LIFE-6 goes between | the commits in `testdata/life6-stock/workspaces.tsv` |
-| `life6-before-format` | `UR_LIFE6_BEFORE_FORMAT_BINARY` | the last `ur` without the `enclaves` feature | the same table's commits |
 | `older-git` | `UR_E2E_OLDER_GIT` | a stock git older than the worker's, with its own commands and templates (`older-git.sh`), made only with `--older-git` | the package that `--older-git` names |
 | `promtool` | `URNETWORK_PROMTOOL` | promtool 3.5.0, with which OVR-7 evaluates the dashboard's panels | the file that `--promtool` names |
 | `ripgrep` | `UR_E2E_RIPGREP` | ripgrep 15.2.0, to which FIND-3, FIND-4 and FILE-8 hold `ur rg`, made only with `--ripgrep` | the file that `--ripgrep` names |

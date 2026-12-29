@@ -37,7 +37,8 @@ MODEL_BUILD = HOST_TABLES / "native_model/build.sh"
 MODEL_ENVIRONMENT = "UR_SITE3_UR"
 DEFAULT_HOST_TABLE = "store5"
 HOST_TABLE_WORDS = "requires binaries built with a host table"  # what a test says that was built without one
-PLATFORM = {"GOOS": "linux", "GOARCH": "arm64", "CGO_ENABLED": "0"}
+# The worker is arm64 unless UR_E2E_GOARCH names the architecture of the host that runs it.
+PLATFORM = {"GOOS": "linux", "GOARCH": os.environ.get("UR_E2E_GOARCH") or "arm64", "CGO_ENABLED": "0"}
 PAGE_PLATFORM = {"GOOS": "js", "GOARCH": "wasm", "CGO_ENABLED": "0"}
 GO_FLAGS = "-mod=readonly -trimpath"
 LINK_FLAGS = "-s -w"
@@ -236,7 +237,7 @@ class Build:
         self.given = inputs or {}
         self.go_flags = " ".join([GO_FLAGS, *(f"'-gcflags=github.com/urnetwork/{name}=-N'" for name in LARGE_PACKAGES
                                               if unoptimized)])
-        self.manifest = {"go_version": output([go, "version"]).split()[2], "platform": "linux/arm64", "go_flags": self.go_flags,
+        self.manifest = {"go_version": output([go, "version"]).split()[2], "platform": f"linux/{PLATFORM['GOARCH']}", "go_flags": self.go_flags,
                          "link_flags": LINK_FLAGS, "tests": [], "inputs": {}}
         self.files = {}  # served name: path on this host
         self.hosts = []
