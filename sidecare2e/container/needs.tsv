@@ -354,6 +354,7 @@ TestE2eUserPar11	host-table	store5
 TestE2eUserHome2PairedService	host-table	store5
 TestE2eUserHome2PairedAgent	host-table	store5
 TestE2eUserHome2PairedAgent	model-ur	store5
+=======
 TestE2eMailUnderRealProofsToAServerOnTls12WithDataAlone	program	UR_E2E_PROOF_CHECK=sidecar/smtpproof/cmd/smtpproofcheck
 TestE2eMailUnderRealProofsToAServerOnTls13WithChunking	program	UR_E2E_PROOF_CHECK=sidecar/smtpproof/cmd/smtpproofcheck
 TestE2ePhoneMailsTheInternet	program	UR_E2E_PROOF_CHECK=sidecar/smtpproof/cmd/smtpproofcheck
