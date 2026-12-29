@@ -6,6 +6,7 @@ package sidecare2e
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -89,14 +90,14 @@ func TestE2eUserModel1ExistingVaultOffline(t *testing.T) {
 	})
 }
 
-// Sends what the phone holds of a run to the member's vault, whole and without a gap.
-func landUserModelRun(ctx context.Context, t testing.TB, core *sidecar.Sidecar, runId sidecar.Id) {
+// Sends what the phone holds of a run to the member's vault, whole and with gaps alone.
+func landUserModelRun(ctx context.Context, t testing.TB, core *sidecar.Sidecar, runId sidecar.Id, gaps ...string) {
 	t.Helper()
 	runs, err := core.Runs()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saved, err := runs.Get(runId); err != nil || saved == nil || len(saved.Gaps) != 0 {
+	if saved, err := runs.Get(runId); err != nil || saved == nil || !slices.Equal(saved.Gaps, gaps) {
 		t.Fatalf("the chat's record on the phone: %+v, %v", saved, err)
 	}
 	record, err := core.Record()
