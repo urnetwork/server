@@ -622,7 +622,8 @@ func (self *programShareBrowser) open(ctx context.Context, t testing.TB, path st
 	return self.navigate(ctx, t, self.world.origin+path, "same-origin")
 }
 
-// What the issuer's path answers the browser's account about login, the sign-in a front asked for.
+// What the issuer's path answers the browser's account about login, the sign-in a front asked for, whose audience the
+// sign-in page passes on as it stands.
 func (self *programShareBrowser) ask(ctx context.Context, t testing.TB, login *url.URL, path string) (int, []byte) {
 	t.Helper()
 	query := login.Query()
@@ -630,6 +631,7 @@ func (self *programShareBrowser) ask(ctx context.Context, t testing.TB, login *u
 		ClientId: query.Get("client_id"), RedirectUri: query.Get("redirect_uri"), ResponseType: query.Get("response_type"),
 		Scope: query.Get("scope"), State: query.Get("state"), Nonce: query.Get("nonce"),
 		CodeChallenge: query.Get("code_challenge"), CodeChallengeMethod: query.Get("code_challenge_method"),
+		UrAudience: query.Get("ur_audience"),
 	})
 	if err != nil {
 		t.Fatal(err)
