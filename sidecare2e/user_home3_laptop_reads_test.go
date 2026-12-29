@@ -160,7 +160,8 @@ func TestE2eUserHome3LaptopReadsOn(t *testing.T) {
 
 		journey := &userStore1Journey{world: world, run: run, git: git, tools: userStore1Tools(t, world.binary), author: "Sam", holder: nas}
 		store := &home3Store{world: world, run: run, laptop: laptop, repoId: journey.makeRepo(ctx, t, laptop, privacy.Capture.CanaryText("repo name"))}
-		plan := privacy.Capture.CanaryText("the plan") + "\n"
+		// the close looks for the plan too, in what each service heard, and at the laptop's own terminal
+		plan := privacy.Canary("the plan") + "\n"
 		if status := store.write(ctx, t, laptop, home3Plan, plan, 0); status != "written" {
 			t.Fatalf("a write with the NAS on is %s", status)
 		}
@@ -172,7 +173,7 @@ func TestE2eUserHome3LaptopReadsOn(t *testing.T) {
 
 		nas.Stop()
 		store.awaitLaptopAway(ctx, t)
-		changed := plan + privacy.Capture.CanaryText("the laptop's line") + "\n"
+		changed := plan + privacy.Canary("the laptop's line") + "\n"
 		if status := store.write(ctx, t, laptop, home3Plan, changed, base.Version); status != "queued" {
 			t.Fatalf("with the NAS off the laptop's plan is %s", status)
 		}
