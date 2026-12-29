@@ -634,8 +634,8 @@ city target whose every read was published without an admitted provider is
 answered from its region, then from its country if the region has none
 either; a region target from its country
 (`model/network_client_location_fallback.go`). Since 2026-12-29 (owner
-decision) so is a city or region whose every provider the client itself has
-ruled out. The rules:
+decision) so is a city or region that holds providers of which none can serve
+the request, as when the client itself has ruled out every one. The rules:
 
 - a lack of supply climbs: the request climbs while every target it read
   was published empty, the cache_empty boundary of the selection
@@ -643,9 +643,13 @@ ruled out. The rules:
 - the client's own exclusions climb: `exclude_client_ids` removed every
   candidate, and every page of the targets was read. A traversal that ended
   at its row allowance proves nothing of what it left, so it does not climb;
+- so does a target whose every candidate one rule or another refused (the
+  modern rule every lookup carries, a hard exclusion, network access, the
+  address family, a capability), with the same proof, while the request has no
+  answer yet: a provider it names there is an answer from the place;
 - nothing else climbs: not a target that lost a candidate to
-  `exclude_destinations` (the window may hold that exit) or to another filter
-  of the request, nor one with missing or partial cache evidence;
+  `exclude_destinations` (the window may hold that exit), nor one with missing
+  or partial cache evidence;
 - a level never leaves the target's country, and its parents come from the
   location directory;
 - each level is one more pass of the same discovery, so every filter of the
@@ -662,8 +666,8 @@ ruled out. The rules:
 - `urnetwork_findproviders2_location_fallback_total{target_kind, level,
   cause}` counts each answer that left its city or region target, by the
   level that answered, or `none`, and by why it first left: `no_supply`,
-  `excluded` (the client's own exclusions) or `short` (the payout rule left
-  the answer short). The outcome counters count the final answer, so a
+  `excluded` (the client's own exclusions), `unusable` (no provider there can
+  serve the request) or `short` (the payout rule left the answer short). The outcome counters count the final answer, so a
   fallback answer is not an empty one there;
 - an empty answer after a climb means the city, its region and its country
   were all empty. `urnetwork_findproviders2_empty_outcomes_total` records it

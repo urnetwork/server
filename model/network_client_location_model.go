@@ -5318,9 +5318,10 @@ type FindProviders2Args struct {
 	// Strict answers the requested targets only: the client's opt-out of
 	// every widening below. Unset, as every client before the field sends, a
 	// city or region target the score export published without an admitted
-	// provider, or whose every provider ExcludeClientIds removed, is answered
-	// from its region, then its country, and each provider found there
-	// carries its FindProvidersProvider.Match
+	// provider, or that holds none that can serve the request, as when
+	// ExcludeClientIds removed every one, is answered from its region, then
+	// its country, and each provider found there carries its
+	// FindProvidersProvider.Match
 	// (network_client_location_fallback.go).
 	Strict bool `json:"strict"`
 	// The capabilities the requesting window wants (FP2-PROTOCOL.md §5.1).
@@ -7169,8 +7170,8 @@ func findProviders2Answer(
 		homeBorrowedCount := 0
 
 		// The request's own targets first. While every target read was
-		// published without an admitted provider, or the client has ruled out
-		// every one, a city or region target is answered from its region, then
+		// published without an admitted provider, or holds none that can serve
+		// the request, a city or region target is answered from its region, then
 		// its country (network_client_location_fallback.go). Each level is one more
 		// attempt under every filter of the request, and match is its level,
 		// "" for the request's own targets. A best-available request's US
@@ -8160,11 +8161,11 @@ func findProviders2Answer(
 			}
 
 			// Climbs a level while every target read was published without an
-			// admitted provider, or the client itself has ruled out every one.
+			// admitted provider, or holds none that can serve the request.
 			// The named providers were read and answered with the request's own
 			// targets, so a level reads none.
 			if !findProviders2.Strict && requestSettings.LocationFallback && 0 < count {
-				if cause := observation.climbCause(); cause != "" {
+				if cause := observation.climbCause(len(providers)); cause != "" {
 					if fallback == nil {
 						fallback = newFindProviders2LocationFallback(locationIds, directory, cause)
 					}
