@@ -25,6 +25,7 @@ import (
 	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computer"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -378,6 +379,11 @@ func TestE2eUserInst22Team(t *testing.T) {
 		acme := &userDocWorld{userOffWorld: &userOffWorld{userVariantWorld: side, kit: world.kit, release: world.release, t: world.t}, closing: world.closing}
 		on := acme.NewRecorded(ctx, t, "desktop", "codex")
 		on.SignIn(ctx, t)
+		// Sam's laptop warns him of the desktop that Ben lets in, as of any device under his name that none of his own let in
+		if err := world.closing.Surprises().Expect("Sam's laptop warns of the desktop that Ben let in under his name, which none of his own signed (DESIGN.md 5.6)",
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventAdmissionAlarm)+" peer "+on.Binding.SidecarId.String()+"$", 1, 1); err != nil {
+			t.Fatal(err)
+		}
 		bens := *side
 		bens.Phone = ben
 		bens.FileStatement(ctx, t, bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
