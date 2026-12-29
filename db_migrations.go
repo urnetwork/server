@@ -12587,6 +12587,11 @@ var migrations = []any{
 	// turn's general load, and the comparison each site's trial began under
 	// (db_provider_egress_country_trial.go).
 	providerEgressCountryTrialMigration,
+
+	// The providers held in reserve for the countries with too few
+	// (provider_country_reserve_schema.go): one new, empty table. A running release
+	// does not read it. Apply before deploying the taskworker, the api and connect.
+	newSqlMigration(providerCountryReserveSchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

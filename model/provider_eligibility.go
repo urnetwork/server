@@ -41,8 +41,15 @@ func providerReliabilityEligibilitySql(clientIdExpression string) string {
 
 // The caller enforces active identity, connected/valid location and provide-key scope.
 // Non-quality and ordinary probe failures do not exclude URL probes or online supply.
+// A provider on offer from its country's reserve needs no reliability.
 func providerEgressEligibilitySql(rollupAlias string) string {
-	return fmt.Sprintf(`%s AND NOT (%s)`, providerProbeEligibilitySql(rollupAlias), providerHasUrlSecurityExclusionSql(rollupAlias+".client_id"))
+	return fmt.Sprintf(
+		`NOT %s.arin_risk AND (%s OR %s) AND NOT (%s)`,
+		rollupAlias,
+		providerReliabilityEligibilitySql(rollupAlias+".client_id"),
+		providerCountryReserveSql(rollupAlias+".client_id", true),
+		providerHasUrlSecurityExclusionSql(rollupAlias+".client_id"),
+	)
 }
 
 // The legacy snapshot's unidentified finding still holds: the health row's
@@ -84,8 +91,14 @@ func providerHasUrlSecurityRecheckSql(clientExpression string) string {
 }
 
 // Security quarantine affects serving traffic but must remain eligible for a clean recheck.
+// The checks of a provider in its country's reserve go on while its reliability fails.
 func providerProbeEligibilitySql(rollupAlias string) string {
-	return fmt.Sprintf(`NOT %s.arin_risk AND %s`, rollupAlias, providerReliabilityEligibilitySql(rollupAlias+".client_id"))
+	return fmt.Sprintf(
+		`NOT %s.arin_risk AND (%s OR %s)`,
+		rollupAlias,
+		providerReliabilityEligibilitySql(rollupAlias+".client_id"),
+		providerCountryReserveSql(rollupAlias+".client_id", false),
+	)
 }
 
 // The one hour lookback (ClientLookbacks index 1) witnesses current history.
@@ -187,14 +200,17 @@ func getProviderReliabilityUnchecked(ctx context.Context, conn server.PgConn, ba
 // An intent provider in its qualification grace is admitted without history
 // (provider_intent_model.go): the grace is judged on probes, and a new
 // provider's 12 hour weight stays under the floor for hours. Serving waits for
-// the witness too (providerReliabilityUncheckedSql), with no grace.
+// the witness too (providerReliabilityUncheckedSql), with no grace. A provider in
+// its country's reserve (provider_country_reserve.go) is admitted without either:
+// the reserve is judged on the checks.
 func providerUrlProbeAdmissionSql(rollupAlias string) string {
 	return fmt.Sprintf(
-		`NOT %s.arin_risk AND ((%s AND %s) OR %s)`,
+		`NOT %s.arin_risk AND ((%s AND %s) OR %s OR %s)`,
 		rollupAlias,
 		providerReliabilityWitnessSql(rollupAlias+".client_id"),
 		providerReliabilityEligibilitySql(rollupAlias+".client_id"),
 		providerIntentProbePrioritySql(rollupAlias+".client_id"),
+		providerCountryReserveSql(rollupAlias+".client_id", false),
 	)
 }
 

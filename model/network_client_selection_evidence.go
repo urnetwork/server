@@ -340,6 +340,10 @@ func onlineFallbackSpeedTiers(clientIds []server.Id, clientScores map[server.Id]
 // would lend every answer the same providers, since measured providers' keys
 // rarely tie; the draw spreads the answers over each tier in proportion to the
 // key, and the tiers are few enough that the spread survives.
+//
+// A provider without a reliability weight is on offer from its country's reserve
+// (provider_country_reserve.go). It is taken once every provider with one was,
+// whatever its facet, evidence and tier.
 func selectOnlineClientScores(
 	candidateClientScores map[server.Id]*ClientScore,
 	facets []ipFamilyFacet,
@@ -347,6 +351,24 @@ func selectOnlineClientScores(
 	evidence func(*ClientScore) clientScoreEvidenceRank,
 	uniform func() float64,
 ) []server.Id {
+	reserveClientScores := map[server.Id]*ClientScore{}
+	for clientId, clientScore := range candidateClientScores {
+		if clientScore.ReliabilityWeight == 0 {
+			reserveClientScores[clientId] = clientScore
+		}
+	}
+	// nearly every request has nobody from a reserve among its candidates
+	if 0 < len(reserveClientScores) && len(reserveClientScores) < len(candidateClientScores) {
+		weightedClientScores := map[server.Id]*ClientScore{}
+		for clientId, clientScore := range candidateClientScores {
+			if reserveClientScores[clientId] == nil {
+				weightedClientScores[clientId] = clientScore
+			}
+		}
+		clientIds := selectOnlineClientScores(weightedClientScores, facets, n, evidence, uniform)
+		return append(clientIds, selectOnlineClientScores(reserveClientScores, facets, n-len(clientIds), evidence, uniform)...)
+	}
+
 	compare := func(a server.Id, b server.Id) int {
 		return compareOnlineFallback(candidateClientScores[a], candidateClientScores[b])
 	}
