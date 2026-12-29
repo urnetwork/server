@@ -443,8 +443,9 @@ func (self *userStart7Side) readRecord(ctx context.Context, t testing.TB, closin
 }
 
 // What the network's devices signed and its members read: the head's files under their paths, the rows the verified log
-// folds into, each of the log's entries, and each push that brought the note to its newest version.
-func (self *userStart7Side) signedTexts(ctx context.Context, t testing.TB) map[string][]byte {
+// folds into, each of the log's entries, and each push that brought the note to its newest version. The entries are those
+// that closing heard: a client lets the first ones go as its network saves its rules again (caseClose.followLog).
+func (self *userStart7Side) signedTexts(ctx context.Context, t testing.TB, closing *caseClose) map[string][]byte {
 	t.Helper()
 	config := self.reader.Follower().Client()
 	if err := config.CatchUp(ctx); err != nil {
@@ -465,10 +466,11 @@ func (self *userStart7Side) signedTexts(ctx context.Context, t testing.TB) map[s
 	if texts["the log's rows"], err = proto.Marshal(state.Rows()); err != nil {
 		t.Fatal(err)
 	}
-	tip := config.Pin().GetVersion()
-	entries := config.BridgeEntries(1, tip)
-	if uint64(len(entries)) != tip {
-		t.Fatalf("%s's log has %d of its %d entries", self.name, len(entries), tip)
+	pin := config.Pin()
+	closing.followLog(config)
+	entries, err := closing.heardEntries(pin)
+	if err != nil || uint64(len(entries)) != pin.GetVersion() {
+		t.Fatalf("the case heard %d of the %d entries of %s's log: %v", len(entries), pin.GetVersion(), self.name, err)
 	}
 	for _, entry := range entries {
 		texts[fmt.Sprintf("the log's entry %d", entry.N)] = entry.EntryBytes
@@ -515,9 +517,9 @@ func (self *userStart7Side) signedMarks(t testing.TB) map[string][][]byte {
 }
 
 // Finds no key, id, address or name of the other network in what this one's devices signed and its members read.
-func (self *userStart7Side) checkLog(ctx context.Context, t testing.TB, other *userStart7Side) {
+func (self *userStart7Side) checkLog(ctx context.Context, t testing.TB, closing *caseClose, other *userStart7Side) {
 	t.Helper()
-	texts := self.signedTexts(ctx, t)
+	texts := self.signedTexts(ctx, t, closing)
 	holding := func(forms ...[]byte) []string {
 		places := []string{}
 		for where, text := range texts {
