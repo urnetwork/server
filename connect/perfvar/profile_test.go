@@ -87,6 +87,9 @@ type networkProfile struct {
 	// How the platform sends, where it does so in another way than the host at
 	// its link's other end. Empty is as TcpCongestionControl.
 	PlatformTcpCongestionControl string `json:"platform_tcp_congestion_control,omitempty"`
+	// Whether the platform's connections, to clients over H1 (platformSocketListener) and
+	// between its servers, are TCP sockets of the system, as in production.
+	PlatformSystemSockets bool `json:"platform_system_sockets,omitempty"`
 }
 
 // A live event changes one or both directions after time or byte progress.

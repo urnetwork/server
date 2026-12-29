@@ -593,6 +593,7 @@ func runWithManyNamesPageFixtureOnLinks(t *testing.T, processConfig *sdkDevicePr
 	// grows while the receiver's limit holds the sender.
 	profile.TcpCongestionControl, providerProfile.TcpCongestionControl = "cubic", "cubic"
 	profile.PlatformTcpCongestionControl = manyNamesPagePlatformCongestionControl
+	profile.PlatformSystemSockets = true
 	environment := &server.TestEnv{ApplyDbMigrations: true, RerunCount: 0}
 	environment.Run(t, func(t testing.TB) {
 		encryption, err := choosePhoneEncryption(nil)

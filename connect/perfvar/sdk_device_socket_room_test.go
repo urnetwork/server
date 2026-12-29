@@ -8,10 +8,10 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 )
 
-// What the connections of the device's process have sent. The emulated stack does
-// not say what it still holds unsent, but every packet of the phone passes the
-// network, so their numbers say what has left. Until it has, the next waits in the
-// device's own socket (carrySdkDeviceDial).
+// What the connections of the device's process, or of the platform, have sent. The
+// emulated stack does not say what it still holds unsent, but every packet of theirs
+// passes the network, so their numbers say what has left. Until it has, the next waits
+// in the system's socket (carrySdkDeviceDial).
 type sdkDeviceSockets struct {
 	stateLock   sync.Mutex
 	connections map[sdkDeviceSocketAddresses]*sdkDeviceSocketSent
@@ -35,7 +35,7 @@ func newSdkDeviceSockets() *sdkDeviceSockets {
 	return &sdkDeviceSockets{connections: map[sdkDeviceSocketAddresses]*sdkDeviceSocketSent{}}
 }
 
-// Notes one packet that leaves the phone, one after the other, from the SYN on.
+// Notes one packet that leaves the host, one after the other, from the SYN on.
 func (self *sdkDeviceSockets) packetLeft(packet []byte) {
 	ip := header.IPv4(packet)
 	if len(packet) < header.IPv4MinimumSize || header.IPVersion(packet) != header.IPv4Version || ip.TransportProtocol() != header.TCPProtocolNumber ||
@@ -50,7 +50,12 @@ func (self *sdkDeviceSockets) packetLeft(packet []byte) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	if tcp.Flags()&header.TCPFlagSyn != 0 {
-		sent := &sdkDeviceSocketSent{firstNumber: tcp.SequenceNumber() + 1, more: make(chan struct{}, 1)}
+		firstNumber := tcp.SequenceNumber() + 1
+		if sent := self.connections[addresses]; sent != nil && sent.firstNumber == firstNumber {
+			// sent again
+			return
+		}
+		sent := &sdkDeviceSocketSent{firstNumber: firstNumber, more: make(chan struct{}, 1)}
 		sent.nextNumber.Store(sent.firstNumber)
 		self.connections[addresses] = sent
 		return
