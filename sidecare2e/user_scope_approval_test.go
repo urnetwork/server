@@ -431,8 +431,9 @@ func (self *scope9Approvals) shownAsAutomatic(ctx context.Context, t testing.TB)
 			t.Errorf("ur approvals --auto on %s says\n%s", name, output)
 		}
 		for _, approvalId := range self.person {
-			if strings.Contains(output, approvalId.String()) {
-				t.Errorf("ur approvals --auto on %s shows Dana's own decision of %s", name, approvalId)
+			// what the check read and left to her is there as that, and what it never read isn't
+			if _, after, shown := strings.Cut(output, "approval "+approvalId.String()+"\n"); shown && !strings.HasPrefix(after, "  it came to you:\n") {
+				t.Errorf("ur approvals --auto on %s shows Dana's own decision of %s as\n%s", name, approvalId, after)
 			}
 		}
 	}
@@ -652,11 +653,8 @@ func (self *scope9Approvals) phoneHistory(t testing.TB) map[sidecar.Id]*sidecar.
 	if shown, err := self.phone.app.AutoApprovals().History(); err != nil || json.Unmarshal([]byte(shown), history) != nil || !history.Complete {
 		t.Fatalf("the phone's history of automatic approvals: %v\n%s", err, shown)
 	}
-	items := map[sidecar.Id]*sidecar.SafetyHistoryItem{}
-	for _, item := range history.Items {
-		items[item.ApprovalId] = item
-	}
-	return items
+	automatic, _ := safeHistoryItems(t, history)
+	return automatic
 }
 
 // What ur prints for args in terminal.
