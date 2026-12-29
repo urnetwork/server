@@ -320,6 +320,37 @@ type dueHostDesk struct {
 	cli *userGatewayCli
 	// The host's daemon, for a case that serves more from it.
 	daemon *sidecar.Daemon
+	// Who sits at the host and is asked for its unlock.
+	person *dueHostPerson
+}
+
+// The person at a host. Its daemon asks for the computer's unlock before the first link to another device of theirs
+// (DESIGN-COMPUTE 7.10), and they give it to that alone.
+type dueHostPerson struct {
+	stateLock sync.Mutex
+	// the devices they gave it for, by name, in order
+	devices []string
+	// what else they were asked for, which no case here has a reason for
+	refused []sidecar.PersonUnlockPurpose
+}
+
+// Answers the prompt.
+func (self *dueHostPerson) Unlock(ctx context.Context, prompt *sidecar.PersonUnlockPrompt) error {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if prompt.Purpose != sidecar.PersonUnlockDeviceLink || prompt.Device == "" {
+		self.refused = append(self.refused, prompt.Purpose)
+		return &sidecar.PersonUnlockRefusal{Reason: sidecar.PersonUnlockFailed}
+	}
+	self.devices = append(self.devices, prompt.Device)
+	return nil
+}
+
+// The devices the person gave their unlock for.
+func (self *dueHostPerson) linked() []string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.devices)
 }
 
 // Start the daemon `ur daemon` runs for this device, then open both surfaces.
@@ -347,6 +378,15 @@ func (self *dueHostDevice) openDesk(ctx context.Context, t testing.TB, instance 
 	if err != nil {
 		t.Fatal(err)
 	}
+	person := &dueHostPerson{}
+	daemon.SetPersonUnlock(person)
+	t.Cleanup(func() {
+		person.stateLock.Lock()
+		defer person.stateLock.Unlock()
+		if len(person.refused) != 0 {
+			t.Errorf("the %s's daemon asked the person to unlock for %v, which no step here does", self.name, person.refused)
+		}
+	})
 	core := self.device.Sidecar()
 	if err := daemon.AddSidecar(core.Identity().NetworkId, core); err != nil {
 		t.Fatal(err)
@@ -372,7 +412,7 @@ func (self *dueHostDevice) openDesk(ctx context.Context, t testing.TB, instance 
 		t.Fatal(err)
 	}
 	t.Cleanup(app.Close)
-	return &dueHostDesk{app: app, daemon: daemon, cli: &userGatewayCli{executable: executable, home: directory, instance: instance, env: []string{
+	return &dueHostDesk{app: app, daemon: daemon, person: person, cli: &userGatewayCli{executable: executable, home: directory, instance: instance, env: []string{
 		"HOME=" + directory, "XDG_RUNTIME_DIR=" + directory, "XDG_STATE_HOME=" + filepath.Join(directory, "state"),
 		"XDG_CONFIG_HOME=" + directory, "UR_INSTANCE=" + instance, "TERM=dumb",
 	}}}
@@ -897,7 +937,7 @@ func (self *dueHostView) attach(ctx context.Context, t testing.TB, host *dueHost
 func (self *dueHostView) manage(t testing.TB, host *dueHostDevice) string {
 	t.Helper()
 	name := "device:" + host.id().String()
-	if err := self.view.Manage(name); err != nil {
+	if err := self.view.ManageForMember(host.device.MemberId.String(), name); err != nil {
 		t.Fatalf("manage the %s from the %s: %v", host.name, self.name, err)
 	}
 	if err := self.view.Watch(name, `{"level":"all"}`); err != nil {
