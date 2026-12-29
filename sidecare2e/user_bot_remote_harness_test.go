@@ -973,6 +973,8 @@ func refuseUserBot5Stream(ctx context.Context, t testing.TB, link *userBot5Link,
 // manages it nor attaches to its run, by their exact ids.
 func refuseUserBot5Member(ctx context.Context, t testing.TB, member *sidecar.Sidecar, harness string, runId sidecar.Id, when string) {
 	t.Helper()
+	// as Ben's app asks: his laptop's core alone would refuse for its own reason, whoever the desktop's owner is
+	defer member.UseMemberReplicaForTest(t)()
 	list, err := member.RemoteHarnessSnapshot(ctx, "", false)
 	if err != nil || len(list.Harnesses) != 0 {
 		t.Fatalf("%s another member's device lists Dana's desktop: %+v, %v", when, list, err)
@@ -1232,6 +1234,8 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 			!strings.Contains(said, "agent "+agent.Id().String()) || strings.Contains(said, userBot5AgentName) {
 			t.Fatalf("Ben's terminal shows Dana's approval as: %v\n%s", err, said)
 		}
+		closeApp := ben.UseMemberReplicaForTest(t)
+		defer closeApp()
 		view, err := ben.OpenHarnessManagement(ctx, phoneView.harness)
 		if err != nil {
 			t.Fatalf("manage Dana's desktop with her approval: %v", err)
@@ -1262,6 +1266,7 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 			t.Fatalf("the view Ben had open still answers: %+v", agents)
 		}
 		view.Close()
+		closeApp()
 		refuseUserBot5Member(ctx, t, ben, phoneView.harness, runId, "after Dana took it back")
 		if said, err := askUserBot5Management(ctx, t, ur, device, "--status"); err == nil || !strings.Contains(said, "you have no request for device") {
 			t.Fatalf("Ben's terminal shows what Dana took back as: %v\n%s", err, said)
