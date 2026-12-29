@@ -3013,7 +3013,9 @@ func TestE2eUserDue17(t *testing.T) {
 		for _, host := range byWrite {
 			world.clock.AdvanceTo(kept[host].Add(sidecar.DefaultHarnessSettings().Hosts.WriteInterval))
 			status := world.awaitHostStatus(ctx, t, laptop, host, kept[host].Add(time.Nanosecond))
-			if since := status.At.Sub(kept[host]); since < sidecar.DefaultHarnessSettings().Hosts.WriteInterval || status.Load != loads[host] {
+			// The five minutes lie between the writes. Each holds a read that took a moment longer or shorter to begin, and the
+			// read before this one is a whole sample interval earlier.
+			if since := status.At.Sub(kept[host]); since < sidecar.DefaultHarnessSettings().Hosts.WriteInterval-late || status.Load != loads[host] {
 				t.Errorf("the %s's status followed after %s at load %v", host.name, since, status.Load)
 			}
 		}
