@@ -69,7 +69,7 @@ func testingProviderIntentUrlTurn(t testing.TB, ctx context.Context, clientId se
 // A provider whose every turn in its grace was a probe miss, one of each
 // class, is not judged when the grace ends: nothing was measured, so it stays
 // pending and exempt, as a provider the probe never reached does. A turn that
-// ends with no tunnel is no miss, and closes the grace without a pass.
+// ends with no tunnel is no miss: the second closes the grace without a pass.
 func TestProviderIntentGraceOutlivesProbeMisses(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		defer Testing_SetProviderIntentShadowSampling(true)()
@@ -106,10 +106,54 @@ func TestProviderIntentGraceOutlivesProbeMisses(t *testing.T) {
 		connect.AssertEqual(t, testutil.ToFloat64(graceExtended), graceExtendedBefore+1)
 		connect.AssertEqual(t, testingProviderIntentProbePriority(ctx, clientId), true)
 
+		// the misses do not count: this is the first of the two probes on which
+		// the trial may fail
+		testingProviderIntentUrlTurn(t, ctx, clientId, extended.Add(-5*time.Minute), prober.FailureTunnel)
+		extended = checkProviderIntentAt(ctx, networkId, clientId, *extended)
+		connect.AssertEqual(t, getProviderIntentStateAt(ctx, networkId, clientId, *extended).Status, ProviderIntentStatusPending)
+
 		testingProviderIntentUrlTurn(t, ctx, clientId, extended.Add(-5*time.Minute), prober.FailureTunnel)
 		failedCheckTime := checkProviderIntentAt(ctx, networkId, clientId, *extended)
 		connect.AssertEqual(t, getProviderIntentStateAt(ctx, networkId, clientId, *extended).Status.Failed(), true)
 		connect.AssertEqual(t, failedCheckTime.Equal(start.Add(DefaultProviderIntentSettings().AttemptAllowance)), true)
+	})
+}
+
+// The evidence counts each turn that is no probe miss once: a turn with no
+// tunnel leaves a completed run alone, a measured one leaves a completed run
+// and an outcome, and a miss is none.
+func TestProviderIntentEvidenceCountsEachTurnOnce(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		networkId := testingProviderIntentNetwork(ctx)
+		clientId := testingProviderIntentUrlProvider(t, ctx, networkId)
+		since := server.NowUtc().Add(time.Second).Truncate(time.Microsecond)
+		now := since.Add(time.Hour)
+		turns := []struct {
+			failure      string
+			measured     bool
+			attemptCount int
+		}{
+			{prober.FailureNotMeasured, false, 0},
+			{prober.FailureTunnel, false, 1},
+			{"", true, 2},
+			{ProbeRunBatchGuardClass, false, 2},
+			{"", true, 3},
+		}
+		for i, turn := range turns {
+			// each check of a pending trial makes the provider due again
+			setProviderIntentProbePriority(ctx, clientId, since)
+			claimAt := since.Add(time.Duration(i+1) * 10 * time.Minute)
+			testingProviderIntentUrlTurn(t, ctx, clientId, claimAt, turn.failure)
+			if turn.measured {
+				testingProviderIntentUrlProbe(ctx, clientId, claimAt.Add(time.Minute), false)
+			}
+			evidence := getProviderIntentEvidence(ctx, clientId, since, now)
+			if evidence.ProbeAttemptCount != turn.attemptCount {
+				t.Fatalf("turn %d: attempts = %d, want %d", i+1, evidence.ProbeAttemptCount, turn.attemptCount)
+			}
+			connect.AssertEqual(t, evidence.ProbePassed, false)
+		}
 	})
 }
 

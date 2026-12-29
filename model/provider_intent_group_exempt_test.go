@@ -469,6 +469,7 @@ func TestProviderIntentCheckFailureDecidesTheGroupExemption(t *testing.T) {
 				checkTime = checkProviderIntentAt(ctx, networkId, clientId, *checkTime)
 			}
 			testingProviderIntentUrlProbe(ctx, clientId, start.Add(10*time.Minute), false)
+			testingProviderIntentUrlProbe(ctx, clientId, start.Add(40*time.Minute), false)
 			checkProviderIntentAt(ctx, networkId, clientId, *checkTime)
 
 			state := getProviderIntentStateAt(ctx, networkId, clientId, *checkTime)
