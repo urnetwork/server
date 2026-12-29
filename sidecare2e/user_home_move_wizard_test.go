@@ -67,6 +67,12 @@ func awaitHome4NasMove(ctx context.Context, t testing.TB, nas *userVariantNative
 // Ends the device's daemon and answers what each of its goroutines in a store or a move was doing.
 func home4MoveStacks(t testing.TB, device *userVariantNative) string {
 	t.Helper()
+	return deviceStacks(t, device, "/storage_")
+}
+
+// Ends the device's daemon and answers what each of its goroutines was doing that stood in a file of named.
+func deviceStacks(t testing.TB, device *userVariantNative, named string) string {
+	t.Helper()
 	if err := device.process.Signal(syscall.SIGQUIT); err != nil {
 		return err.Error()
 	}
@@ -76,7 +82,7 @@ func home4MoveStacks(t testing.TB, device *userVariantNative) string {
 		return err.Error()
 	}
 	stacks := slices.DeleteFunc(strings.Split(string(kept), "\n\n"), func(stack string) bool {
-		return !strings.HasPrefix(stack, "goroutine ") || !strings.Contains(stack, "/storage_")
+		return !strings.HasPrefix(stack, "goroutine ") || !strings.Contains(stack, named)
 	})
 	return strings.Join(stacks, "\n\n")
 }
