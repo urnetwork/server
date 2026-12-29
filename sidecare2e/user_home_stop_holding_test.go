@@ -12,7 +12,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -203,8 +202,9 @@ func expectHome4Away(t testing.TB, closing *caseClose, name string, clientId fmt
 
 // Starts the removal asked for on the NAS and gives it up once it is under way: the laptop, which gives its store, is cut
 // off with some of it sent and killed, and the move waits for it. She names the NAS the network's store indexer again.
-// The laptop has the store's log, so her word waits for it on the NAS, goes ahead of the move's own steps once the laptop
-// is back, and what was begun ends by itself as any move does, with no device let go.
+// The laptop has the store's log, and no naming waits for it (DESIGN 7.10: a revocation alone does), so the NAS says that
+// the laptop does not answer and to ask again. She has the question open once more as the laptop comes back: her word goes
+// ahead of the move's last steps, and what was begun ends by itself as any move does, with no device let go.
 func givesUpHome4StopHolding(ctx context.Context, t testing.TB, world *userVariantWorld) {
 	t.Helper()
 	nas, laptop := world.Nas, world.Laptop
@@ -257,11 +257,19 @@ func givesUpHome4StopHolding(ctx context.Context, t testing.TB, world *userVaria
 		})
 	}
 	reaches(false, "the NAS to learn that the laptop is gone")
-	if words := takesHome4Store(ctx, t, nas); !strings.Contains(words, "sends it again by itself") {
-		t.Fatalf("the laptop has the storage's log and is gone, and naming the NAS says %q", words)
+	early := nas.Terminal(ctx, t, "indexer", "add", "--store")
+	early.Await("[y/N] ")
+	early.Answer("yes")
+	if words, err := early.End(); err == nil || !strings.Contains(words, "does not answer: turn it on, and ask again") {
+		t.Fatalf("the laptop has the storage's log and is gone, and naming the NAS says %q, %v", words, err)
 	}
 	world.Ingress.SetOffline(laptop.Name, false)
 	laptop.Start(ctx, t)
+	naming := nas.Terminal(ctx, t, "indexer", "add", "--store")
+	naming.Await("[y/N] ")
+	reaches(true, "the NAS to reach the laptop again")
+	naming.Answer("yes")
+	naming.Finish()
 	awaitFeatStoreTaken(ctx, t, nas, "the move of a removal given up")
 }
 
@@ -567,28 +575,7 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 		// the objects of the laptop's repo that the laptop's own disk holds
 		laptopHolds := func() int {
 			t.Helper()
-			held := 0
-			for _, family := range []string{"slot", "head", "log", "seg"} {
-				repos, err := filepath.Glob(filepath.Join(laptop.dir, "ur", "s5", "store", "*", family, sidecar.EvsKeyId(sidecar.Id(journey.repoId.Bytes()))))
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, repo := range repos {
-					// one deleted while it is listed is gone
-					if err := filepath.WalkDir(repo, func(_ string, entry fs.DirEntry, err error) error {
-						if err == nil && entry.Type().IsRegular() {
-							held += 1
-						}
-						if errors.Is(err, fs.ErrNotExist) {
-							return nil
-						}
-						return err
-					}); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
-			return held
+			return featHeldObjectCount(t, laptop, sidecar.EvsKeyId(sidecar.Id(journey.repoId.Bytes())))
 		}
 		if held := laptopHolds(); (0 < held) == hosted {
 			t.Fatalf("the laptop holds %d objects of the repo while the %s holds the storage", held, holder.Name)

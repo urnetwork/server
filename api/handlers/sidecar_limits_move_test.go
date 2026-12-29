@@ -6,11 +6,14 @@ package handlers
 // they wait for. A log that has always been with us, and a move that isn't through, say nothing of it.
 
 import (
+	"context"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sidecar"
+	sidecarmodel "github.com/urnetwork/sidecar/model"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -61,6 +64,48 @@ func TestSidecarLimitsRouteSaysWhatAMoveWaitsFor(t *testing.T) {
 		arrival(model.NetworkLogArrivalAdopted)
 		if move := read().Move; move == nil || move.Files || move.Wait != sidecar.QuotaStorageMoveWaitPayment {
 			t.Errorf("a moved log of a network without a plan: %+v", move)
+		}
+	})
+}
+
+// Once a network has a compute plan and its own devices still hold its log, the answer says that the plan's storage is
+// there to move to; on Pro alone the storage stays on those devices, though a Team's move could begin (DESIGN-UI ST13).
+func TestSidecarLimitsRouteOffersThePlansStorage(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		defer model.Testing_SetNetworkLogHasGenesis(func(context.Context, server.Id) (bool, error) {
+			return false, nil
+		})()
+		defer server.Testing_PushSidecarConfig("sidecar:\n  storage_move: {enabled: true}\n")()
+		now := server.NowUtc()
+		for _, computePlan := range []bool{false, true} {
+			networkId, userId, deviceId, clientId := server.NewId(), server.NewId(), server.NewId(), server.NewId()
+			model.Testing_CreateNetwork(ctx, networkId, "offer-"+networkId.String(), userId)
+			model.Testing_CreateDevice(ctx, networkId, deviceId, clientId, "daemon", "limits")
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `
+					INSERT INTO sidecar_identity (sidecar_id, network_id, identity_public_key, identity_alg, status, create_time)
+					VALUES ($1, $2, $3, 'mldsa65-ed25519', 'active', $4)
+				`, server.NewId(), networkId, make([]byte, 32), now.Add(-3*time.Hour)))
+			})
+			model.AddTransferBalance(ctx, &model.TransferBalance{
+				NetworkId: networkId, StartTime: now.Add(-time.Hour), EndTime: now.AddDate(0, 1, 0),
+				StartBalanceByteCount: 1024, BalanceByteCount: 1024, Pro: true,
+			})
+			if computePlan {
+				model.Testing_SetNetworkComputePlan(ctx, networkId, sidecarmodel.ComputeTierLevelMini, sidecarmodel.ComputeTierStateActive, now.Add(-time.Hour))
+			}
+			connect.AssertEqual(t, model.NetworkTierOfFresh(ctx, networkId), model.NetworkTierPro)
+
+			bearer := "Bearer " + session.NewByJwt(networkId, userId, "offer", false, false).Client(deviceId, clientId).Testing_Sign()
+			status, limits, fields := testSidecarLimitsCall(t, ctx, bearer)
+			connect.AssertEqual(t, status, http.StatusOK)
+			if limits.StorageHosted == nil || *limits.StorageHosted || !limits.StorageMoveOpen {
+				t.Fatalf("with a compute plan %t its devices do not hold its storage: %+v", computePlan, limits)
+			}
+			if offered := string(fields["storage_offered"]) == "true"; offered != computePlan {
+				t.Errorf("with a compute plan %t the answer offers the plan's storage: %t", computePlan, offered)
+			}
 		}
 	})
 }

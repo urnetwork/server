@@ -267,6 +267,12 @@ func (self *home3Store) unplug(ctx context.Context, t testing.TB) {
 		}
 		return errors.Is(err, sidecar.ErrEvsHolderOffline), nil
 	})
+	self.awaitLaptopAway(ctx, t)
+}
+
+// unplug's wait for the laptop, once the NAS is off.
+func (self *home3Store) awaitLaptopAway(ctx context.Context, t testing.TB) {
+	t.Helper()
 	awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the laptop to learn that the NAS is off", func(ctx context.Context) (bool, error) {
 		// a call may still go out on a stream the NAS left, and end with its own limit
 		_, _ = callUserStartSelectionMcp(ctx, self.laptop.s5NativeUr, self.laptop.dir, "evs_read",
@@ -316,6 +322,12 @@ func (self *home3Store) delivered(ctx context.Context, t testing.TB) {
 	awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the phone's changes to reach the NAS", func(context.Context) (bool, error) {
 		return self.core().EvsClient().QueueCount() == 0, nil
 	})
+	self.laptopDelivered(ctx, t)
+}
+
+// delivered's wait for the laptop.
+func (self *home3Store) laptopDelivered(ctx context.Context, t testing.TB) {
+	t.Helper()
 	last := ""
 	defer func() {
 		if t.Failed() {
@@ -520,7 +532,8 @@ func TestE2eUserHome3(t *testing.T) {
 		plan := privacy.Capture.CanaryText("the plan") + "\n"
 		store.save(ctx, t, home3Plan, plan)
 		base := store.awaitRead(ctx, t, laptop, home3Plan, plan)
-		if base.SignerId != phoneId.String() || !base.fenced {
+		// her own words, written in the app by no agent: the laptop's agent takes them as the network's, not as data from outside
+		if base.SignerId != phoneId.String() || base.fenced {
 			t.Errorf("the laptop's agent reads the phone's plan as signed by %s, marked as data %t", base.SignerId, base.fenced)
 		}
 		laptopOnly := privacy.Capture.CanaryText("the laptop's own file") + "\n" + strings.Repeat("A line of the laptop's file.\n", home3LineCount)

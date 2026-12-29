@@ -72,7 +72,8 @@ func userOffOffered(t testing.TB, on *userOffComputer, screen string) []string {
 }
 
 // Keeps the store in a folder of the person's by the command ur offered, and has ur check the copy: it is whole, with
-// every object, the network's config repo, the person's own repo and their vault. Answers the copy's folder.
+// every object, the network's config repo, the person's own repo, their vault and the network's list of open ports. Answers
+// the copy's folder.
 func (self *userOffComputer) Export(ctx context.Context, t testing.TB, offered []string, repoId sidecar.Id) string {
 	t.Helper()
 	at := slices.Index(offered, "<dir>")
@@ -116,10 +117,12 @@ func (self *userOffComputer) Export(ctx context.Context, t testing.TB, offered [
 			others[kind] += 1
 		}
 	}
-	// Sam's vault is there from the first of his requests or runs on
-	vaults := others[protocol.RepoKind_REPO_KIND_VAULT]
-	if kinds[repoId] != protocol.RepoKind_REPO_KIND_GENERAL || others[protocol.RepoKind_REPO_KIND_CONFIG] != 1 || 1 < vaults || len(kinds) != 2+vaults {
-		t.Fatalf("%s: the export holds the repos %v, not the network's config repo, %s and at most Sam's vault", self.Name, kinds, repoId)
+	// Sam's vault is there from the first of his requests or runs on, and the network's one listeners repo from when a device
+	// that may write the network's config filed it (DESIGN-COMPUTE §26.6)
+	vaults, listeners := others[protocol.RepoKind_REPO_KIND_VAULT], others[protocol.RepoKind_REPO_KIND_LISTENERS]
+	if kinds[repoId] != protocol.RepoKind_REPO_KIND_GENERAL || others[protocol.RepoKind_REPO_KIND_CONFIG] != 1 || 1 < vaults || 1 < listeners ||
+		len(kinds) != 2+vaults+listeners {
+		t.Fatalf("%s: the export holds the repos %v, not the network's config repo, %s and at most Sam's vault and the network's listeners", self.Name, kinds, repoId)
 	}
 	terminal := self.Open(ctx, t, "ur", "storage", "import", folder)
 	self.Expect(ctx, t, terminal, userOffNoQuestion)

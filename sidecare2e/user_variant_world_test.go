@@ -153,6 +153,8 @@ type userVariantNative struct {
 	profile *s5NativeUr
 	// the machine's clock since the daemon last started, nil for a device that is not ClockGuarded
 	clockWatch *userVariantClockWatch
+	// what opens its keychain (userVariantWorld.pass)
+	pass string
 }
 
 // Dana's network on one variant: hosted, or with its store on a device of hers.
@@ -176,6 +178,9 @@ type userVariantWorld struct {
 
 	binary  string
 	mailbox *userStart1SignupMailbox
+	// The pass Dana gives a new laptop whose ur is of the time before the key file, which asks for one at each start
+	// (owner decision 1133); empty where ur opens its keychain by itself.
+	pass string
 }
 
 // Gives the world's api the process Env its own main sets before it serves (core.SetProcessEnv), which the compute routes
@@ -375,7 +380,7 @@ func (self *userVariantWorld) AddNative(ctx context.Context, t testing.TB, name 
 // what native keeps of its own comes along by the same yes (DESIGN 11.13.1, owner decision 1593).
 func (self *userVariantWorld) JoinNative(ctx context.Context, t testing.TB, native *userVariantNative) string {
 	t.Helper()
-	started, steps := time.Now(), []string{}
+	started, steps, shown := time.Now(), []string{}, ""
 	last := started
 	step := func(name string) {
 		now := time.Now()
@@ -383,12 +388,13 @@ func (self *userVariantWorld) JoinNative(ctx context.Context, t testing.TB, nati
 	}
 	defer func() {
 		if took := time.Since(started); userVariantJoinPatience < took {
-			t.Logf("%s joined the NAS in %s: %s\n%s's log:\n%s\nthe NAS's log:\n%s", native.Name, took.Round(time.Second), strings.Join(steps, ", "),
-				native.Name, native.recentLog(), self.Nas.recentLog())
+			t.Logf("%s joined the NAS in %s: %s\nits terminal showed:\n%s\n%s's log:\n%s\nthe NAS's log:\n%s", native.Name, took.Round(time.Second), strings.Join(steps, ", "),
+				shown, native.Name, native.recentLog(), self.Nas.recentLog())
 		}
 	}()
 	joining := native.Terminal(ctx, t, "storage", "join")
 	screen := joining.Await("[y/N] ")
+	shown = screen
 	named := userVariantApproveLine.FindStringSubmatch(screen)
 	if named == nil || named[1] != native.Binding.SidecarId.String() || !strings.Contains(screen, self.Nas.Binding.SidecarId.String()) {
 		t.Fatalf("%s's join does not name the store's device and the command to run there: %q", native.Name, screen)
@@ -396,14 +402,15 @@ func (self *userVariantWorld) JoinNative(ctx context.Context, t testing.TB, nati
 	step("the question")
 	approving, number := self.previewAdmission(ctx, t, named[1])
 	step("the NAS's question")
-	if shown := userVariantNumber(t, screen); shown != number {
-		t.Fatalf("%s shows %s and the NAS %s", native.Name, shown, number)
+	if own := userVariantNumber(t, screen); own != number {
+		t.Fatalf("%s shows %s and the NAS %s", native.Name, own, number)
 	}
 	approving.Answer("yes")
 	approving.Finish()
 	step("the NAS's yes")
 	joining.Answer("yes")
 	words := joining.Finish()
+	shown += words
 	step("the yes")
 	if !strings.Contains(words, self.Nas.Binding.SidecarId.String()) {
 		t.Fatalf("%s's join does not say which device holds the store: %q", native.Name, words)
@@ -423,8 +430,19 @@ var userVariantApproveLine = regexp.MustCompile(`ur approve device ([0-9a-f-]{36
 func (self *userVariantWorld) previewAdmission(ctx context.Context, t testing.TB, sidecarId string) (*userVariantTerminal, string) {
 	t.Helper()
 	approving := self.Nas.Terminal(ctx, t, "approve", "device", sidecarId)
+	if wait, err := time.ParseDuration(os.Getenv(userVariantApproveStacksEnv)); err == nil {
+		// what the daemon waits for shows in its stacks alone, and taking them ends it
+		stalled := time.AfterFunc(wait, func() {
+			logFeatStacks(t, self.Nas, "approvals", "Approval", "Admission", "DaemonCall", "sync.(*Mutex).Lock", "sync.(*RWMutex)")
+		})
+		defer stalled.Stop()
+	}
 	return approving, userVariantNumber(t, approving.Await("[y/N] "))
 }
+
+// Set to a duration by whoever looks for the cause of a stall: a NAS that shows no question of `ur approve device` for as long
+// logs what its daemon waits for, which ends the daemon and so the case. Unset in every pass.
+const userVariantApproveStacksEnv = "UR_E2E_APPROVE_STACKS"
 
 // One group of a safety number, which stands by itself: a page's address on the same screen can have a port of five
 // digits.
@@ -676,7 +694,7 @@ func (self *userVariantWorld) NewNative(ctx context.Context, t testing.TB, name 
 	if gitBinary := self.Settings.GitBinaries[name]; gitBinary != "" {
 		path = userStoreGitPath(gitBinary)
 	}
-	native := &userVariantNative{Name: name, world: self, profile: &s5NativeUr{binary: self.binary, dir: dir, log: filepath.Join(dir, "daemon.log"), env: []string{
+	native := &userVariantNative{Name: name, world: self, pass: self.pass, profile: &s5NativeUr{binary: self.binary, dir: dir, log: filepath.Join(dir, "daemon.log"), env: []string{
 		"PATH=" + writeUserVariantServiceManager(t, dir) + string(os.PathListSeparator) + path, "HOME=" + t.TempDir(), "TMPDIR=" + dir, "UR_INSTANCE=s5",
 		"XDG_RUNTIME_DIR=" + dir, "XDG_STATE_HOME=" + dir, "XDG_CONFIG_HOME=" + dir, "XDG_CACHE_HOME=" + dir,
 		"HTTPS_PROXY=" + self.Ingress.proxyFor(t, name), connect.ExtraRootCAFileEnv + "=" + self.Ingress.RootPath,
@@ -753,7 +771,11 @@ func (self *userVariantNative) Start(ctx context.Context, t testing.TB) {
 	if err := self.waitReady(ctx); err != nil {
 		t.Fatalf("the %s's daemon did not start: %v\n%s", self.Name, err, self.recentLog())
 	}
-	unlockUserStartSelectionKeyFile(ctx, t, self.s5NativeUr, self.dir)
+	if self.pass == "" {
+		unlockUserStartSelectionKeyFile(ctx, t, self.s5NativeUr, self.dir)
+	} else if err := userStartReturnTerminal(ctx, self.s5NativeUr, []string{"unlock"}, userStartReturnPrompt{prompt: "pass: ", answer: self.pass}); err != nil {
+		t.Fatalf("open the %s's keychain by its pass: %v\n%s", self.Name, err, self.recentLog())
+	}
 }
 
 // Stops the daemon, as a person quitting it or shutting the device down does. Its disk stays. A `ur` command or a git

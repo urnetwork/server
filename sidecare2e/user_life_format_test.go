@@ -160,7 +160,7 @@ func TestE2eUserLife6FormatTurnOn(t *testing.T) {
 		// Dana's first computer founds the network and lets the laptop in. It isn't updated in this story.
 		world.Owner = bootstrapUserStart1(ctx, t, world.Network)
 		current := world.binary
-		world.binary = older
+		world.binary, world.pass = older, "dana-fixture-device-pass"
 		laptop := world.AddNative(ctx, t, userVariantLaptop)
 		world.Laptop = laptop
 		laptopId := laptop.Binding.SidecarId

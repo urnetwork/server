@@ -65,8 +65,9 @@ type userTeeOffers struct {
 	instead string
 	// The hash of each request her phone showed her, which her answer to it names.
 	shown map[sidecar.Id]string
-	// What the broker answered each create it was sent.
-	refusals []error
+	// What the broker answered each create it was sent, and the name each was to have.
+	refusals     []error
+	refusedNames []string
 }
 
 // What the provider asks for an hour.
@@ -182,6 +183,7 @@ func (self *userTeeOffers) Run(ctx context.Context, review sidecar.EnclaveLaunch
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		self.refusals = append(self.refusals, err)
+		self.refusedNames = append(self.refusedNames, review.Name)
 		return nil, errors.Join(sidecar.ErrSidecarEffectNotDone, err)
 	}
 	return review.EnclaveId.Bytes(), nil
@@ -337,7 +339,8 @@ func (self *userTeeOffers) answer(ctx context.Context, approvalId sidecar.Id, de
 	}
 }
 
-// Nothing waits on her phone, no machine runs, no card stands, and the broker was sent requests creates.
+// Nothing waits on her phone, no machine runs, and the broker was sent requests creates. The app shows each of those as
+// failed, which it does for ten minutes, and no other enclave.
 func (self *userTeeOffers) requireNothingCreated(ctx context.Context, when string, requests int) {
 	t := self.dana.world.t
 	t.Helper()
@@ -349,11 +352,26 @@ func (self *userTeeOffers) requireNothingCreated(ctx context.Context, when strin
 	if err != nil || len(machines) != 0 {
 		t.Fatalf("%s: the broker runs %d machines, %v", when, len(machines), err)
 	}
-	if cards, err := self.dana.app.Enclaves().List(); err != nil || cards != "[]" {
-		t.Fatalf("%s: the app shows the enclaves %s, %v", when, cards, err)
+	listed, err := self.dana.app.Enclaves().List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cards []*sidecar.EnclaveSummary
+	if err := json.Unmarshal([]byte(listed), &cards); err != nil {
+		t.Fatal(err)
 	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
+	names := []string{}
+	for _, card := range cards {
+		if card.State != sidecar.EnclaveStartFailed || card.SidecarId != nil {
+			t.Errorf("%s: the app shows %s as %s", when, card.Name, card.State)
+		}
+		names = append(names, card.Name)
+	}
+	if !slices.Equal(names, self.refusedNames) {
+		t.Fatalf("%s: the app shows the enclaves %s, wanted %q", when, listed, self.refusedNames)
+	}
 	if len(self.refusals) != requests {
 		t.Fatalf("%s: the broker was sent %d creates, wanted %d: %v", when, len(self.refusals), requests, self.refusals)
 	}
@@ -664,6 +682,8 @@ func (self *userTeeWorld) publishAwsEnclaves() {
 		root := sha256.Sum256([]byte("user-tee enclave payload"))
 		profile := evidence.SnpProfile("aws-snp-enclave", evidence.SnpImage("user-tee enclave"))
 		profile.PayloadRootSha256 = hex.EncodeToString(root[:])
+		self.cloudRelease = newUserCloudRelease(self.t, evidence)
+		self.cloudRelease.list(sidecar.CloudAws, profile)
 		policy.Providers = append(policy.Providers, &sidecar.ComputePolicyProvider{
 			Id: sidecar.EnclaveProviderAws, Cpus: []string{sidecar.ComputePolicyCpuSnp}, Label: sidecar.ComputeLabelAp,
 			Schemes: []string{sidecar.ComputePolicySchemeEnclave, sidecar.ComputePolicySchemeEnclaveSession, sidecar.ComputePolicySchemeEnclaveSshSetup},
@@ -736,6 +756,9 @@ func TestE2eUserTee6CloudRegions(t *testing.T) {
 		} {
 			trips.set(cheaper, step.cheaper)
 			trips.set(dearer, step.dearer)
+			// the first look has the signed release of the enclaves' image read in the background, and no region offers
+			// an enclave until then (sidecar/cloud_enclave_offer.go)
+			awaitPassiveVaultT3(t, ctx, "the regions on her phone", func(context.Context) (bool, error) { return read().Ok, nil })
 			reply := read()
 			offers := []*sidecar.CloudRegionOffer{}
 			if err := json.Unmarshal(reply.Data, &offers); !reply.Ok || err != nil || len(offers) != 2 {
@@ -828,6 +851,11 @@ func (self *userTeeOwnCloud) requireNoRow(ctx context.Context, when string) {
 // a field the row does not have.
 func (self *userTeeOwnCloud) requireRow(ctx context.Context, size string, want sidecar.CloudEnclaveOffer) {
 	self.world.t.Helper()
+	// the first look finds the signed release of the enclaves' image unread and has it read in the background, and no
+	// enclave has a price until then (sidecar/cloud_enclave_offer.go)
+	awaitPassiveVaultT3(self.world.t, ctx, "her phone's first price of an enclave in her cloud", func(ctx context.Context) (bool, error) {
+		return self.read(ctx, sidecar.CloudKindAgentsEnclave, size).Ok, nil
+	})
 	for _, kind := range []string{sidecar.CloudKindAgentsEnclave, sidecar.CloudKindIndexerEnclave} {
 		reply := self.read(ctx, kind, size)
 		offers := []sidecar.CloudEnclaveOffer{}
@@ -908,10 +936,8 @@ func TestE2eUserTee6OwnCloudRow(t *testing.T) {
 func (self *userTeeWorld) publishGoogleEnclaves() {
 	self.t.Helper()
 	evidence := self.seller.evidence
-	google, err := evidence.NewGce(nil)
-	if err != nil {
-		self.t.Fatal(err)
-	}
+	self.cloudRelease = newUserCloudRelease(self.t, evidence)
+	google := self.cloudRelease.google
 	self.publishPolicy(func(policy *sidecar.ComputePolicy) {
 		root := sha256.Sum256([]byte("user-tee enclave payload"))
 		profiles := []*sidecar.ComputePolicyProfile{
@@ -920,6 +946,7 @@ func (self *userTeeWorld) publishGoogleEnclaves() {
 		for _, profile := range profiles {
 			profile.PayloadRootSha256 = hex.EncodeToString(root[:])
 		}
+		self.cloudRelease.list(sidecar.CloudGcp, profiles...)
 		policy.Providers = append(policy.Providers, &sidecar.ComputePolicyProvider{
 			Id: sidecar.EnclaveProviderGcp, Cpus: []string{sidecar.ComputePolicyCpuTdx, sidecar.ComputePolicyCpuSnp}, Label: sidecar.ComputeLabelA1,
 			Schemes: []string{sidecar.ComputePolicySchemeEnclave, sidecar.ComputePolicySchemeEnclaveSession, sidecar.ComputePolicySchemeEnclaveSshSetup},

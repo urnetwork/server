@@ -32,6 +32,8 @@ const (
 	inst8StepOne  = "Step 1 of 2: ur login\r\n"
 	inst8StepTwo  = "Step 2 of 2: ur install\r\n"
 	inst10NoNames = "No terminal for the checklist: name the harnesses, or use --all --yes."
+	// what ur asks of an invitation before it uses a sign-in (DESIGN §7.5; cli/cmd_login_invite_review.go)
+	userInviteQuestion = "Join this team with your URnetwork sign-in? [y/N] "
 	// step 2 on a computer with OpenCode alone
 	inst9NoHarness = inst8StepTwo + "No harness this release sets up was found.\r\n" +
 		"Also found: opencode. ur install doesn't set them up. To use ur's models in them:\r\nur gateway config opencode\r\n"
@@ -136,6 +138,18 @@ func inst9Team(ctx context.Context, t testing.TB, world *inst7World) (*WorldTeam
 	return team, phone
 }
 
+// The team's Admin, Ben, whose phone writes the invitations.
+func inst9Admin(t testing.TB, team *WorldTeam) *WorldTeamMember {
+	t.Helper()
+	for _, member := range team.Members() {
+		if member.Role == bridge.MemberRole_MEMBER_ROLE_ADMIN {
+			return member
+		}
+	}
+	t.Fatal("the team has no Admin")
+	return nil
+}
+
 // A person's own side of the world: their session, which root signs in, in the Team's network.
 func inst9Side(world *inst7World, team *WorldTeam, root string) *userVariantWorld {
 	side := *world.userVariantWorld
@@ -173,6 +187,7 @@ func TestE2eUserInst9(t *testing.T) {
 		files := desktop.harnessFiles(t)
 		terminal = desktop.Terminal(ctx, t, "setup", "--invite", invite.Link)
 		terminal.Await(inst8Intro + inst8StepOne)
+		desktop.acceptInvite(t, terminal, team, inst9Admin(t, team).WorldPerson, invite.Link, true)
 		_, number := desktop.signInWaiting(ctx, t, terminal)
 		world.signInCount += 1
 		if words := terminal.Finish(); words != inst9NoHarness {
@@ -290,6 +305,33 @@ func acceptInst9Invitation(ctx context.Context, t testing.TB, world *inst7World,
 	return answerInst7Consent(ctx, t, desktop.world, desktop.Name, page, switched.ByJwt, true), sidecar.Id(*accepted.MemberId)
 }
 
+// Sam reads what the invitation of link is for, and says yes. ur names the team, the role, who invites him, and until
+// when he can accept it or that he has, shows no part of the link, and opens no browser before his answer.
+func (self *inst7Laptop) acceptInvite(t testing.TB, terminal *userVariantTerminal, team *WorldTeam, inviter *WorldPerson, link string, accepted bool) {
+	t.Helper()
+	words := terminal.Await(userInviteQuestion)
+	says := []string{"an invitation to the team " + team.networkName + ", as member\r\n", "  from " + inviter.Email + "\r\n"}
+	if accepted {
+		says = append(says, "  you've accepted it: this signs in one more device\r\n")
+	} else {
+		says = append(says, "  until ")
+	}
+	for _, says := range says {
+		if !strings.Contains(words, says) {
+			t.Fatalf("ur does not say %q of the invitation before it asks: %q", says, words)
+		}
+	}
+	bearer, secret, _ := strings.Cut(link, "#")
+	if strings.Contains(words, bearer) || strings.Contains(words, secret) {
+		t.Fatal("ur shows a part of the invitation's link")
+	}
+	if _, err := os.Stat(self.address); !os.IsNotExist(err) {
+		t.Fatalf("ur opened a browser before Sam's yes to the invitation: %v", err)
+	}
+	self.showed("ur setup --invite", words, "an invitation to the team "+team.networkName+", as member", "from "+inviter.Email)
+	terminal.Answer("y")
+}
+
 // The request of a device that waits, once the phone's approvals list shows it by itself.
 func awaitInst9Request(ctx context.Context, t testing.TB, app *sdk.Sidecar, sidecarId sidecar.Id) *sdk.SidecarApprovalItem {
 	t.Helper()
@@ -346,6 +388,7 @@ func TestE2eUserInst9Invite(t *testing.T) {
 		disturbed := world.run.DisturbDevice(t, side, 0, 1, userVariantFault{Device: desktop.Name, Service: "evs"})
 		terminal := desktop.Terminal(ctx, t, "setup", "--invite", invited.Invite)
 		terminal.Await(inst8Intro + inst8StepOne)
+		desktop.acceptInvite(t, terminal, team, inst9Admin(t, team).WorldPerson, invited.Invite, false)
 		var memberId sidecar.Id
 		_, number := desktop.signInWaitingWith(ctx, t, terminal, func() string {
 			code, joined := acceptInst9Invitation(ctx, t, world, team, desktop, sam, invited.Invite)

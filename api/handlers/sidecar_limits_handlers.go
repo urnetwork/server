@@ -25,6 +25,9 @@ type sidecarLimitsResult struct {
 	TeamSeats *model.TeamSeatRoom `json:"team_seats,omitempty"`
 	// Once the database was restored, since when it lacks what was written, in unix milliseconds; left out otherwise.
 	RestoredSinceMs int64 `json:"restored_since_ms,omitempty"`
+	// The plan has storage here and the network's own devices still hold what it has, whose move they offer
+	// (model.NetworkStorageOffered, DESIGN-UI.md ST13); left out otherwise.
+	StorageOffered bool `json:"storage_offered,omitempty"`
 }
 
 // GET /sidecar/limits (DESIGN.md 20.7, 20.14): the caller's network's QuotaLimits, its
@@ -59,6 +62,7 @@ func GetSidecarLimits(w http.ResponseWriter, r *http.Request) {
 			GraceReason:    graceReason,
 
 			RestoredSinceMs: model.DatabaseRestoredSinceMs(),
+			StorageOffered:  model.NetworkStorageOffered(clientSession.Ctx, networkId),
 		}
 		if r.URL.Query().Get("team_seats") == "true" {
 			result.TeamSeats = model.TeamSeatRoomForClient(clientSession.Ctx, networkId, clientSession.ByJwt.ClientId)

@@ -1191,11 +1191,14 @@ func requireUserFlReaderTables(t *testing.T, visit *userFlSiteVisit) {
 				t.Errorf("%s's row %q says what On your device says: %q", what, row[0], row)
 			}
 		}
-		for index, readers := range map[int][]string{plans: {"OpenAI", "xAI", "Google"}, harnesses: {"Anthropic", "OpenAI", "SpaceXSI", "Google", "GitHub"}} {
+		for index, readers := range map[int][]string{plans: {"OpenAI", "xAI"}, harnesses: {"Anthropic", "OpenAI", "SpaceXSI", "Google", "GitHub"}} {
 			for _, reader := range readers {
 				if !strings.Contains(rows[index][2], reader) {
 					t.Errorf("%s's row %q does not name %s: %q", what, rows[index][0], reader, rows[index][2])
 				}
+			}
+			if index == plans && strings.Contains(strings.Join(rows[index], " "), "Google") {
+				t.Errorf("%s's row %q names Google, whose plan nobody connects (owner decision 1599): %q", what, rows[index][0], rows[index])
 			}
 			if !strings.Contains(rows[index][1], "TEE") {
 				t.Errorf("%s's row %q does not say what TEE only does to it: %q", what, rows[index][0], rows[index][1])
@@ -1218,7 +1221,7 @@ func requireUserFlReaderTables(t *testing.T, visit *userFlSiteVisit) {
 		if !userFlStaysHere.MatchString(strings.Join(rows[0], " ")) {
 			t.Errorf("%s does not say the prompt stays on the device: %q", what, rows[0])
 		}
-		if !strings.Contains(rows[plans][1], "TEE only blocks this route.") || !strings.Contains(rows[harnesses][1], "TEE only blocks both routes.") {
+		if !strings.HasSuffix(rows[plans][1], "TEE only stops it.") || !strings.HasSuffix(rows[harnesses][1], "TEE only stops both.") {
 			t.Errorf("%s's personal rows do not say TEE only stops them: %q", what, rows[plans:harnesses+1])
 		}
 	}

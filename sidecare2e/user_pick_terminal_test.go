@@ -40,10 +40,23 @@ func addUserPickFigures(t *testing.T, task sidecar.PickerTask, figures ...userPi
 	t.Cleanup(func() { userPickFigures[task] = shared })
 }
 
-// The words of a row at a terminal, in their order: its name, price basis, privacy and combination, then its tag or why it
-// can't be picked.
+// A picker's rows as a terminal lists them: by their privacy tier, in each as the app's view has them (DESIGN-COMPUTE 59.3).
+func userPickByTier(view *sidecar.InferPicker) []*sidecar.InferPickerRow {
+	rows := []*sidecar.InferPickerRow{}
+	for _, tier := range sidecar.ModelTiersAll() {
+		for _, row := range view.Rows {
+			if row.Tier == tier {
+				rows = append(rows, row)
+			}
+		}
+	}
+	return rows
+}
+
+// The words of a row at a terminal, in their order: its name, privacy tier, price basis, privacy and combination, then its
+// tag or why it can't be picked.
 func userPick13Line(row *sidecar.InferPickerRow) string {
-	parts := []string{row.Name, row.Price, row.Privacy}
+	parts := []string{row.Name, row.Tier.Words(), row.Price, row.Privacy}
 	if row.Id != row.Name {
 		parts = append(parts, row.Id)
 	}
@@ -157,7 +170,7 @@ func TestE2eUserPick13(t *testing.T) {
 		}
 		window.press(t, userPar12Down)
 		window.await(ctx, t, "the desktop's own model with its detail at the foot", func(screen *userPar12Screen) bool {
-			return screen.holds("› Recommended · "+userPickGemma26b+" · "+userPickLocalPrice) && screen.holds("Free: no charge, electricity only")
+			return screen.holds("› Recommended · "+userPickGemma26b+" · "+sidecar.ModelTierEnterprise.Words()+" · "+userPickLocalPrice) && screen.holds("Free: no charge, electricity only")
 		})
 		window.press(t, userPar12Enter)
 		window.await(ctx, t, "the pick is saved for new runs", func(screen *userPar12Screen) bool { return screen.holds("Saved for new Files and data runs.") })
@@ -235,11 +248,11 @@ func TestE2eUserPick13(t *testing.T) {
 				words := slices.DeleteFunc([]string{view.Reviewer.Text, view.Reviewer.Figure, view.Reviewer.Cost}, func(word string) bool { return word == "" })
 				lines = append(lines, strings.Join(words, " · "))
 			}
-			group := ""
-			for _, row := range view.Rows {
-				if row.Group != group {
-					group = row.Group
-					lines = append(lines, group)
+			var tier sidecar.ModelTier
+			for _, row := range userPickByTier(view) {
+				if row.Tier != tier {
+					tier = row.Tier
+					lines = append(lines, tier.Words())
 				}
 				mark := "  "
 				if row.Id == view.Pick {
@@ -253,8 +266,8 @@ func TestE2eUserPick13(t *testing.T) {
 		if want := printed(view); listed != want {
 			t.Errorf("ur models prints\n%s\nwhere the app shows\n%s", listed, want)
 		}
-		for _, want := range []string{"Recommended for Files and data\n", "\n" + userPickOnDevice + "\n✓ " + userPickGemma26b + " · " + userPickLocalPrice + " · on this device · 35×" + userPickProjected + "\n",
-			"\n" + userPickInTee + "\n", "  " + userPickQwen + " · per token · $0.03 in / $1.25 out per M · In a TEE at chutes · AP · anonymous holder · 20×" + userPickProjected + "\n",
+		for _, want := range []string{"Recommended for Files and data\n", "\n" + sidecar.ModelTierEnterprise.Words() + "\n✓ " + userPickGemma26b + " · " + sidecar.ModelTierEnterprise.Words() + " · " + userPickLocalPrice + " · on this device · 35×" + userPickProjected + "\n",
+			"\n" + sidecar.ModelTierLight.Words() + "\n", "  " + userPickQwen + " · " + sidecar.ModelTierLight.Words() + " · per token · $0.03 in / $1.25 out per M · In a TEE at chutes · AP · anonymous holder · 20×" + userPickProjected + "\n",
 			"On your plans · Uses your Grok plan"} {
 			if !strings.Contains(listed, want) {
 				t.Errorf("ur models does not print %q:\n%s", want, listed)
@@ -265,7 +278,7 @@ func TestE2eUserPick13(t *testing.T) {
 		if want := printed(whole); all != want {
 			t.Errorf("ur models --all prints\n%s\nwhere the app shows\n%s", all, want)
 		}
-		if strings.Contains(listed, userPickLuna) || !strings.Contains(all, userPickLuna+" · On your ChatGPT plan · OpenAI sees it · Sign in to ChatGPT to use it") {
+		if strings.Contains(listed, userPickLuna) || !strings.Contains(all, userPickLuna+" · "+sidecar.ModelTierNotPrivate.Words()+" · On your ChatGPT plan · OpenAI sees it · Sign in to ChatGPT to use it") {
 			t.Errorf("--all adds no reason for %s:\n%s", userPickLuna, all)
 		}
 		read := &sidecar.InferPicker{}
@@ -320,7 +333,7 @@ func TestE2eUserPick13(t *testing.T) {
 					t.Fatal(err)
 				}
 			}}}, slices.Concat([]string{"-c", `echo "harness $$"; "$0" "$@"; exit $?`, cli.executable, "models", "set"}, write.change)...)
-			if err == nil || !strings.Contains(refused, "never under a harness process") {
+			if err == nil || userPersonOnlyRefusals(refused) == 0 {
 				t.Errorf("a harness's ur models set %v: %v\n%s", write.change, err, refused)
 			}
 			if now := settings(); now != held {
