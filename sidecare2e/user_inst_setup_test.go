@@ -331,8 +331,9 @@ func TestE2eUserInst9Invite(t *testing.T) {
 		}
 		// the half after the # is Ben's phone's and Sam's desktop's: it reaches no server, in a request or in what one keeps
 		bearer, secret, found := strings.Cut(invited.Invite, "#")
-		if !found || secret == "" || !strings.HasPrefix(bearer, "ur-invite-"+invited.InviteId.String()+"-") {
-			t.Fatal("the link is not the invitation's bearer with a half of its own after the #")
+		link, err := sidecar.ParseMemberInvite(invited.Invite, nil)
+		if err != nil || !found || secret == "" || link.Bearer() != bearer || link.InviteId() != invited.InviteId {
+			t.Fatalf("the link is not the invitation's bearer with a half of its own after the #: %v", err)
 		}
 		world.closing.Plant(world.closing.currentCapture(), "the invitation's half after the #", secret)
 		world.closing.Screens().Showed("Ben's phone", "the invitation", invited.Invite)
