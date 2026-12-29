@@ -1,6 +1,6 @@
 //go:build sidecar_e2e && sidecar_pending && sidecar_localstack
 
-// What the person of a case types at a terminal, for the case's public example (sidecartest/caseexample). Every fixture
+// What the person of a case types at a terminal, for the case's public example (sidecar/caseexample). Every fixture
 // that builds a person's command passes it through caseTyped, and one that reads what the command left on the terminal
 // passes that through casePrinted. The case's close hears both beside what the devices show, and writes them as it ends
 // where the run asks for records. Neither changes the command, and neither fails.
