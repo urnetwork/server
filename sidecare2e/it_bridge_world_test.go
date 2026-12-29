@@ -978,11 +978,10 @@ func (self *ItBridgeWorld) newFiler(device *itBridgeDevice) (*sidecar.BridgeFile
 	})
 }
 
-// device's config writer as a daemon's filer saves heads through it (sidecar.BridgeHeadWriter): each SaveHead makes a
-// writer over the ref device's follower holds for confirmed saves, which keeps the network's block as the follower's
-// writers do (sidecar.WithBridgeBlock), saves through it and closes it, its base published through the device's own
-// api, and then syncs the network at the base. A base api refuses 429, past §7.9's config_bases_per_min, is saved
-// again once its retry_after has passed, within the World's RateLimitWaitTimeout.
+// device's config writer as a daemon's filer saves heads through it (sidecar.BridgeHeadWriter): the one its follower keeps
+// for confirmed saves, which holds the network's block and folds the bridge ledger where the follower's judge opens its
+// bodies; each act through it then syncs the network at its base. A base api refuses 429, past §7.9's
+// config_bases_per_min, is saved again once its retry_after has passed, within the World's RateLimitWaitTimeout.
 type itBridgeHeadWriter struct {
 	world  *ItBridgeWorld
 	device *itBridgeDevice
@@ -1006,31 +1005,10 @@ func (self *itBridgeHeadWriter) RenewShareSigner(ctx context.Context, shareId si
 func (self *itBridgeHeadWriter) publish(ctx context.Context, act func(ctx context.Context, writer *sidecar.ConfigWriter) (*bridge.AuthPin, error)) (*bridge.AuthPin, error) {
 	device := self.device
 	follower := device.t3.Follower()
-	provider, ok := follower.Heads().(sidecar.ConfirmedAclConfigRefProvider)
-	if !ok {
-		return nil, fmt.Errorf("%s's follower holds no ref for confirmed saves", device.name)
+	writer := follower.Client().ConfirmedWriter()
+	if writer == nil {
+		return nil, fmt.Errorf("%s's follower holds no writer for confirmed saves", device.name)
 	}
-	api, err := self.world.generationApi(ctx, device)
-	if err != nil {
-		return nil, err
-	}
-	running := device.t3.Sidecar()
-	writer, err := sidecar.NewConfigWriter(ctx, &sidecar.ConfigWriterArgs{
-		SidecarId: running.Identity().SidecarId,
-		Sign: func(purpose string, signedType bridge.SignedType, body []byte) (*bridge.Signed, error) {
-			return running.Sign(purpose, signedType, body, nil)
-		},
-		Client:    follower.Client(),
-		Heads:     provider.ConfirmedAclConfigRef(),
-		Publisher: api,
-		// §17.4 and QD-1205, as the follower's writers take it: a head that holds no block gets one, and a block whose
-		// signer no longer stands is signed again
-		BridgeBlock: sidecar.WithBridgeBlock,
-	})
-	if err != nil {
-		return nil, err
-	}
-	defer writer.Close()
 	waitCtx, cancel := context.WithTimeout(ctx, self.world.world.Settings().RateLimitWaitTimeout)
 	defer cancel()
 	for {
@@ -1053,44 +1031,6 @@ func (self *itBridgeHeadWriter) publish(ctx context.Context, act func(ctx contex
 		}
 	}
 }
-
-// The Sidecar's own api on device's current generation, which a component's Attach is handed: what its base
-// publishes go through, DPoP-signed on its token.
-func (self *ItBridgeWorld) generationApi(ctx context.Context, device *itBridgeDevice) (*sidecar.SidecarApi, error) {
-	capture := &itBridgeApiComponent{attached: make(chan *sidecar.SidecarApi, 1)}
-	remove, err := device.t3.Sidecar().AddComponent(capture)
-	if err != nil {
-		return nil, err
-	}
-	defer remove()
-	select {
-	case api := <-capture.attached:
-		return api, nil
-	case <-ctx.Done():
-		return nil, fmt.Errorf("%s's generation attached no component: %w", device.name, ctx.Err())
-	}
-}
-
-// A component that takes the generation's api at its Attach and holds nothing else.
-type itBridgeApiComponent struct {
-	attached chan *sidecar.SidecarApi
-}
-
-func (self *itBridgeApiComponent) Name() string {
-	return "itb-api"
-}
-
-func (self *itBridgeApiComponent) Attach(env *sidecar.SidecarEnv) error {
-	if env.SidecarApi != nil {
-		select {
-		case self.attached <- env.SidecarApi:
-		default:
-		}
-	}
-	return nil
-}
-
-func (self *itBridgeApiComponent) Close() {}
 
 // The document's source (the file's header's grant matrix).
 func (self *ItBridgeWorld) policySource() (string, error) {

@@ -64,6 +64,9 @@ func TestE2eUserNet4Traffic(t *testing.T) {
 		acmeSettings.World.AclContractGate = true
 		acmeSettings.World.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockDns}
 		acmeSettings.World.T3 = sidecart3.DefaultT3WorldSettings()
+		// the head's ledger names the device that took the share, which alone may renew its signer: a writer folds the
+		// aliases it opens
+		acmeSettings.World.T3.FollowerBridgeBodyJudge = true
 		acmeSettings.World.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = 6000
 		acmeSettings.World.ProSidecarLimits["config_bases_per_min"] = 6000
 
