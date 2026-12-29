@@ -807,10 +807,12 @@ providers leave its maps:
 - **Who.** Connected, valid, public, and with at least one passed website check in
   the evidence window. The steadiest first: the last hour's weight, then half a
   day's, then the share of passed checks; ties go to the lower client id.
-- **Reserve means last.** Online only, never native to Quality or Speed, and
-  without a reliability weight: an answer takes such a provider after every online
-  one that passes, whatever its tier or evidence (`selectOnlineClientScores`). It
-  sits in its country, region and city, never in a location group.
+- **Reserve means last.** Online only, never native to Quality or Speed. Every
+  draw of an answer takes such a provider after all that pass, in every mode,
+  `force_minimum` and the equal chances of an online request included
+  (`selectClientScoresModernFirst`), and gives it the last tier of its band, so a
+  client uses it last too. It sits in its country, region and city, never in a
+  location group.
 - **It ends by itself.** Every export decides it anew. The first one that finds
   three without the reserve drops it.
 - **The checks go on.** The website checks of a held provider stop, and with them

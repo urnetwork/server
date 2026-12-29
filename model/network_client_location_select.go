@@ -1470,7 +1470,7 @@ func findProviders2WithSelect(
 				}
 				answerNative := func(clientId server.Id) {
 					clientScore := clientScores[clientId]
-					answer(clientScore, rankMode, clientScore.Tiers[rankMode], "native")
+					answer(clientScore, rankMode, clientScore.answerTier(rankMode), "native")
 				}
 				for _, clientId := range payoutRule.draw(providers, nativeClientScores, n, selectNative) {
 					answerNative(clientId)
@@ -1549,7 +1549,7 @@ func findProviders2WithSelect(
 					answerFallback := func(clientId server.Id) {
 						clientScore := onlineClientScores[clientId]
 						findProviders2OnlineFallbackEvidence.WithLabelValues(rankMode, clientScoreEvidence(clientScore, filterTime).String()).Inc()
-						answer(clientScore, RankModeSpeed, 2*backfillTierOffset, "online")
+						answer(clientScore, RankModeSpeed, 2*backfillTierOffset+clientScore.Tiers[RankModeOnline], "online")
 						clientIdAnswers[clientScore.ClientId].fallback = true
 					}
 					for _, clientId := range payoutRule.draw(providers, onlineClientScores, remainingCount(), selectOnlineUniformly) {
@@ -1706,7 +1706,7 @@ func findProviders2WithSelect(
 				answerOnline := func(clientId server.Id) {
 					clientScore := onlineClientScores[clientId]
 					findProviders2OnlineFallbackEvidence.WithLabelValues(rankMode, clientScoreEvidence(clientScore, filterTime).String()).Inc()
-					answer(clientScore, RankModeSpeed, 2*backfillTierOffset, "online")
+					answer(clientScore, RankModeSpeed, 2*backfillTierOffset+clientScore.Tiers[RankModeOnline], "online")
 				}
 				for _, clientId := range payoutRule.draw(providers, onlineClientScores, remainingCount(), selectOnline) {
 					answerOnline(clientId)

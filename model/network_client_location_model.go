@@ -5599,8 +5599,8 @@ type ClientScore struct {
 	// lends every member there.
 	countryFloor bool
 	// Whether the score is online from its country's reserve
-	// (provider_country_reserve.go). Unexported, so never encoded: its weight
-	// puts it after the others there.
+	// (provider_country_reserve.go). Unexported, so never encoded: a reader
+	// knows it by its online tier (inCountryReserve).
 	countryReserve bool
 }
 
@@ -6874,7 +6874,7 @@ func findProvidersProviderFromClientScore(
 ) *FindProvidersProvider {
 	return &FindProvidersProvider{
 		ClientId:                   clientScore.ClientId,
-		Tier:                       clientScore.Tiers[rankMode],
+		Tier:                       clientScore.answerTier(rankMode),
 		EstimatedBytesPerSecond:    clientScore.MaxBytesPerSecond,
 		HasEstimatedBytesPerSecond: clientScore.HasSpeedTest,
 		NetworkOnly:                clientScore.NetworkOnly,
@@ -8012,7 +8012,7 @@ func findProviders2Answer(
 					for _, clientId := range payoutRule.draw(providers, onlineClientScores, remainingCount(), postQuantumIdentityDraws.listedOnly(selectOnlineUniformly)) {
 						clientScore := onlineClientScores[clientId]
 						findProviders2OnlineFallbackEvidence.WithLabelValues(rankMode, clientScoreEvidence(clientScore, filterTime).String()).Inc()
-						borrow(clientScore, RankModeSpeed, 2*backfillTierOffset, true)
+						borrow(clientScore, RankModeSpeed, 2*backfillTierOffset+clientScore.Tiers[RankModeOnline], true)
 						onlineFallbackClientIds[clientScore.ClientId] = true
 					}
 					return nil
@@ -8179,7 +8179,7 @@ func findProviders2Answer(
 						for _, clientId := range payoutRule.draw(providers, onlineClientScores, remainingCount(), postQuantumIdentityDraws.listedOnly(selectOnline)) {
 							clientScore := onlineClientScores[clientId]
 							findProviders2OnlineFallbackEvidence.WithLabelValues(rankMode, clientScoreEvidence(clientScore, filterTime).String()).Inc()
-							borrow(clientScore, RankModeSpeed, 2*backfillTierOffset, true)
+							borrow(clientScore, RankModeSpeed, 2*backfillTierOffset+clientScore.Tiers[RankModeOnline], true)
 						}
 					}
 				}
