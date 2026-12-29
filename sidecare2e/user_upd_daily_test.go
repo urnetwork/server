@@ -223,7 +223,7 @@ func TestE2eUserUpd8(t *testing.T) {
 		on := world.LayOut(tb, "debian", computetest.FakeInstallByScript, &computer.Args{Others: []string{"sam"}, ClockMoves: true})
 		updInstall(ctx, tb, on, computer.SudoFree)
 		clock, asked := &upd8Clock{}, len(kit.Site.Requests())
-		updJoin(ctx, tb, world, on)
+		updJoinAhead(ctx, tb, world, on)
 		on.Do(ctx, tb, 0, "ur", "--instance=work", "install-daemon")
 		// also: her model calls leave by her network's exit home, and by nothing else
 		if _, made := world.vault(ctx, tb); !made {

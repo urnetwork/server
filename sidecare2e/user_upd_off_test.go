@@ -67,7 +67,7 @@ func TestE2eUserUpd9(t *testing.T) {
 		updInstall(ctx, tb, on, computer.SudoFree)
 		clock, installed := &upd8Clock{}, len(kit.Site.Requests())
 		clock.moved(on)
-		updJoin(ctx, tb, world, on)
+		updJoinAhead(ctx, tb, world, on)
 		on.Do(ctx, tb, 0, "ur", "--instance=work", "install-daemon")
 		proxy, err := kit.Site.Proxy("127.0.0.1:0")
 		if err != nil {
