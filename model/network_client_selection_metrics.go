@@ -402,14 +402,38 @@ func (self *findProviders2SelectionObservation) targetsExcluded() bool {
 		self.load.everyPageRead()
 }
 
+// Whether the targets the request has read hold providers and none can serve
+// it: each was refused, by the modern rule without a read, or by a hard
+// exclusion, network access, the address family, a capability or the
+// request's ExcludeClientIds, and every page was read. One that
+// ExcludeDestinations refused may be an exit the asking window holds, so the
+// target serves the client already.
+func (self *findProviders2SelectionObservation) targetsUnusable() bool {
+	refused := self.load.unreadNonModernRows
+	for _, dropped := range self.dropped {
+		refused += dropped
+	}
+	return 0 < refused &&
+		self.explicitSources&2 == 0 &&
+		self.load.missingPages == 0 &&
+		self.load.missingTargets == 0 &&
+		!self.backfillUnavailable &&
+		!self.passedRequestFilters &&
+		self.load.everyPageRead()
+}
+
 // Why the location fallback leaves the targets the request has read for the
-// level above them, or "" when it stays.
-func (self *findProviders2SelectionObservation) climbCause() string {
+// level above them, or "" when it stays. answeredCount is how many providers
+// the request has: a named one its target holds counts among the refused, as
+// it is not drawn again, and is an answer from the target.
+func (self *findProviders2SelectionObservation) climbCause(answeredCount int) string {
 	switch {
 	case self.targetsWithoutSupply():
 		return findProviders2LocationFallbackNoSupply
 	case self.targetsExcluded():
 		return findProviders2LocationFallbackExcluded
+	case answeredCount == 0 && self.targetsUnusable():
+		return findProviders2LocationFallbackUnusable
 	default:
 		return ""
 	}

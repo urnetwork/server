@@ -1780,10 +1780,10 @@ func findProviders2WithSelect(
 			observation.primaryClientScores = mainClientScores
 
 			// climbs a level only while every pool the level read was
-			// published without an admitted provider, or the client itself has
-			// ruled out every one
+			// published without an admitted provider, or holds none that can
+			// serve the request
 			if !findProviders2.Strict && requestSettings.LocationFallback && 0 < count {
-				if cause := observation.climbCause(); cause != "" {
+				if cause := observation.climbCause(len(providers)); cause != "" {
 					if fallback == nil {
 						fallback = newFindProviders2LocationFallback(locationIds, directory, cause)
 					}

@@ -3,15 +3,16 @@
 //
 // A city target the score export published without an admitted provider is
 // answered from its region, then from its country if the region has none
-// either; a region target from its country. So is a target whose every
-// provider the client itself has ruled out. The request climbs while every
-// target it has read was published empty, which is the cache_empty boundary of
-// the selection observation (targetsWithoutSupply), or lost every candidate to
-// the request's ExcludeClientIds (targetsExcluded). A target that lost one to
-// ExcludeDestinations is not climbed past, since the asking window may hold
-// that exit, nor is one that lost a candidate to any other filter, or one with
-// missing, partial or unread cache evidence. A level never leaves the target's
-// country.
+// either; a region target from its country. So is a target that holds
+// providers of which none can serve the request. The request climbs while
+// every target it has read was published empty, which is the cache_empty
+// boundary of the selection observation (targetsWithoutSupply), lost every
+// candidate to the request's ExcludeClientIds (targetsExcluded), or had every
+// candidate refused by one rule or another (targetsUnusable), such as a target
+// whose providers are all older than the modern rule every lookup carries. A
+// target that lost one to ExcludeDestinations is not climbed past, since the
+// asking window may hold that exit, nor is one with missing, partial or unread
+// cache evidence. A level never leaves the target's country.
 //
 // Each level is one more attempt over the same request, so the request's IP
 // family, rank mode, exclusions, network-only access, capability filters,
@@ -42,7 +43,7 @@ import (
 // with providers is not an empty one there.
 var findProviders2LocationFallbackTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 	Name: "urnetwork_findproviders2_location_fallback_total",
-	Help: "FindProviders2 answers that left their city or region targets for the level above, by requested target kind, the level that answered (region, country, or none when no level had a provider for the request) and why the targets were left (no_supply: published without an admitted provider; excluded: the request's exclude_client_ids removed every one; short: the payout rule left the answer short)",
+	Help: "FindProviders2 answers that left their city or region targets for the level above, by requested target kind, the level that answered (region, country, or none when no level had a provider for the request) and why the targets were left (no_supply: published without an admitted provider; excluded: the request's exclude_client_ids removed every one; unusable: no provider there can serve the request; short: the payout rule left the answer short)",
 }, []string{"target_kind", "level", "cause"})
 
 // The level label of an answer no level had a provider for.
@@ -52,10 +53,11 @@ const findProviders2LocationFallbackNone = "none"
 const (
 	findProviders2LocationFallbackNoSupply = "no_supply"
 	findProviders2LocationFallbackExcluded = "excluded"
+	findProviders2LocationFallbackUnusable = "unusable"
 	findProviders2LocationFallbackShort    = "short"
 )
 
-var findProviders2LocationFallbackCauses = []string{findProviders2LocationFallbackNoSupply, findProviders2LocationFallbackExcluded, findProviders2LocationFallbackShort}
+var findProviders2LocationFallbackCauses = []string{findProviders2LocationFallbackNoSupply, findProviders2LocationFallbackExcluded, findProviders2LocationFallbackUnusable, findProviders2LocationFallbackShort}
 
 func init() {
 	prometheus.MustRegister(findProviders2LocationFallbackTotal)
