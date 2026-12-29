@@ -321,10 +321,29 @@ func getSmtpDkimKeyRowInTx(ctx context.Context, tx server.PgTx, selector string,
 	return
 }
 
+// Publishes a selector again that its device's removal took out of dns, at now: the device's client was removed and the
+// device signed in again, which a revoked one can't. False for one that the device had retired before, which stays gone.
+func republishSmtpDkimKeyInTx(ctx context.Context, tx server.PgTx, selector string, domain string, now time.Time) bool {
+	tag := server.RaisePgResult(tx.Exec(
+		ctx,
+		`
+		UPDATE smtp_dkim_key
+		SET state = $3, publish_time = $5, retire_time = NULL, remove_time = NULL
+		WHERE selector = $1 AND domain = $2 AND state = $4 AND retire_time = remove_time
+		`,
+		selector,
+		domain,
+		SmtpDkimKeyStatePublished,
+		SmtpDkimKeyStateRemoved,
+		now.UTC(),
+	))
+	return tag.RowsAffected() == 1
+}
+
 // POST /smtp/dkim-keys's write (see the file header), at now. In one transaction: each retirement of a selector
 // the caller holds marks it retired, kept in DNS 7 days, and one it does not hold, or already retired, is no
 // error; each publish of a selector the caller published with the same key is no error and puts back a record the zone
-// lost or holds another key in, and any other stored
+// lost or holds another key in, or that the caller's own removal took out before it signed in again, and any other stored
 // selector is refused; each new one past the network's dns_dkim_selectors device selectors, burners' never
 // counted, refuses the whole call with the quota's refusal; each new one is a smtp_dkim_key row and its record,
 // with its admin event, through §12's writers. The answer echoes every selector published and retired.
@@ -425,19 +444,22 @@ func PublishSmtpDkimKeys(
 			sidecarId := caller.SidecarId
 			for _, publish := range args.Publish {
 				row, networkId := getSmtpDkimKeyRowInTx(ctx, tx, publish.Selector, publish.Domain)
-				if row != nil {
-					if networkId != caller.NetworkId || row.sidecarId != caller.SidecarId || row.state != SmtpDkimKeyStatePublished || string(row.publicKey) != string(publish.PublicKey) {
-						refuse(smtpApiRefusal(http.StatusConflict, SmtpApiCodeSelectorTaken, "A selector is stored under another key, another sidecar, or retired."))
-					}
+				isHeld := row != nil && networkId == caller.NetworkId && row.sidecarId == caller.SidecarId && string(row.publicKey) == string(publish.PublicKey)
+				isBack := isHeld && row.state == SmtpDkimKeyStateRemoved
+				if row != nil && !isBack && (!isHeld || row.state != SmtpDkimKeyStatePublished) {
+					refuse(smtpApiRefusal(http.StatusConflict, SmtpApiCodeSelectorTaken, "A selector is stored under another key, another sidecar, or retired."))
 				}
 				burnerLabel := targets[publish.Selector]
-				if row == nil {
-					if burnerLabel == "" {
-						if err := CheckCapacityInTx(ctx, tx, caller.NetworkId, SmtpDkimSelectorsLimitKey, publishedDeviceCount); err != nil {
-							refuse(err)
-						}
-						publishedDeviceCount += 1
+				if burnerLabel == "" && (row == nil || isBack) {
+					if err := CheckCapacityInTx(ctx, tx, caller.NetworkId, SmtpDkimSelectorsLimitKey, publishedDeviceCount); err != nil {
+						refuse(err)
 					}
+					publishedDeviceCount += 1
+				}
+				if isBack && !republishSmtpDkimKeyInTx(ctx, tx, publish.Selector, publish.Domain, now) {
+					refuse(smtpApiRefusal(http.StatusConflict, SmtpApiCodeSelectorTaken, "A selector is stored under another key, another sidecar, or retired."))
+				}
+				if row == nil {
 					key := &smtpedgeservice.SmtpDkimKey{
 						Selector:  publish.Selector,
 						Domain:    publish.Domain,
@@ -500,19 +522,17 @@ func init() {
 }
 
 // The removal effect (I-15; §14.6: removal deletes the sidecar's selectors in the same write): each removed
-// sidecar's selectors, in network then sidecar order so two removals lock alike. Idempotent: a removed key's row
-// is never published again, so a second run, §19.10's replay among them, writes nothing.
+// sidecar's selectors, a removed client's among them (removedSidecarsInTx), in network then sidecar order so two
+// removals lock alike. Idempotent: a removed key's row is published again by its own device alone, which has to be
+// signed in again for it, so a second run, §19.10's replay among them, writes nothing.
 func applySmtpDkimRemovalEffectInTx(ctx context.Context, tx server.PgTx, removal *Removal) error {
 	if !server.SidecarMg2Linked() || !server.SidecarMg5Linked() || !server.SidecarMg9Linked() {
 		return nil
 	}
-	subjects := slices.Clone(removal.SubjectsOf(sidecar.RevocationKindSidecar))
-	slices.SortFunc(subjects, func(a *RemovalSubject, b *RemovalSubject) int {
-		if order := a.NetworkId.Cmp(b.NetworkId); order != 0 {
-			return order
-		}
-		return a.SubjectId.Cmp(b.SubjectId)
-	})
+	subjects, err := removedSidecarsInTx(ctx, tx, removal)
+	if err != nil {
+		return err
+	}
 	at := removal.Time
 	if at.IsZero() {
 		at = server.NowUtc()

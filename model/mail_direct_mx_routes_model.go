@@ -295,7 +295,11 @@ func applyMailDirectMxRemovalEffectInTx(ctx context.Context, tx server.PgTx, rem
 	if !server.SidecarMg7Linked() {
 		return nil
 	}
-	for _, subject := range removal.SubjectsOf(sidecar.RevocationKindSidecar) {
+	subjects, err := removedSidecarsInTx(ctx, tx, removal)
+	if err != nil {
+		return err
+	}
+	for _, subject := range subjects {
 		removedCount, err := RemoveMailDirectMxReceiverInTx(ctx, tx, subject.NetworkId, subject.SubjectId)
 		if err != nil {
 			return err
