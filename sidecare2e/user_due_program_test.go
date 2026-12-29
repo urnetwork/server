@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -129,7 +130,8 @@ func (self *dueStack) openMail(ctx context.Context, t testing.TB) (mail *sidecar
 	if err := self.world.VerifyNetwork(ctx, self.network, true, nil); err != nil {
 		t.Fatal(err)
 	}
-	policy := strings.TrimSuffix(worldAclPolicy(settings.AclGrants...), "}") + `, "evidenceDefault":["device"]}`
+	// under a policy her phone opens the laptop's runs by a rule of it (DESIGN-COMPUTE 7.10, owner decision 1144)
+	policy := strings.TrimSuffix(worldAclPolicy(append(slices.Clone(settings.AclGrants), userEncAttachRule)...), "}") + `, "evidenceDefault":["device"]}`
 	if _, err := self.world.SaveAclPolicy(ctx, self.network, self.laptop, policy); err != nil {
 		t.Fatal(err)
 	}

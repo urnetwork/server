@@ -1450,9 +1450,16 @@ func TestE2eUserPick7(t *testing.T) {
 			t.Errorf("Dana's picks became %v", picks)
 		}
 
-		// Step 4: Dana signs out of Grok, whose model backs her pick up. The next run asks before it calls anything.
+		// Step 4: Dana signs out of Grok, whose model backs her pick up, on both of her devices: a login is one device's own
+		// (owner decision 1594), and her phone's stays as her desktop's ends. The next run asks before it calls anything.
 		if err := desktop.app.Plans().Disconnect(sidecar.PlanIdGrok); err != nil {
-			t.Fatalf("sign out of Grok: %v", err)
+			t.Fatalf("sign out of Grok on the desktop: %v", err)
+		}
+		if row := phone.picker(t, sidecar.PickerHardBug, false).Entry(backed); row == nil || row.Disabled != "" {
+			t.Errorf("with the desktop signed out of Grok the phone's pick is %+v", row)
+		}
+		if err := phone.app.Plans().Disconnect(sidecar.PlanIdGrok); err != nil {
+			t.Fatalf("sign out of Grok on the phone: %v", err)
 		}
 		calls := len(world.chutes.Calls())
 		for _, seat := range []*userPickSeat{desktop, phone} {
