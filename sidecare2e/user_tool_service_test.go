@@ -387,10 +387,11 @@ func connectUserTool4ByCard(ctx context.Context, t testing.TB, world *userToolWo
 	if refreshes := userTool4Refreshes(services.google); len(refreshes) != 0 {
 		t.Fatalf("Google was given its refresh token %d times before the store held it", len(refreshes))
 	}
-	if err := phone.app.Connections().Answer(card.RequestId, `{"answer":"connected","label":"google"}`); err != nil {
-		t.Fatalf("answer the agent's card: %v", err)
-	}
+	// her sign-in is the card's answer, so the agent goes on and nothing is left for her to press
 	turn := phone.awaitTurn(ctx, agent, from)
+	if err := phone.app.Connections().Answer(card.RequestId, `{"answer":"connected","label":"google"}`); !errors.Is(err, sidecar.ErrConnectionRequestNotFound) {
+		t.Fatalf("the agent's card still waited after her sign-in: %v", err)
+	}
 	answered := &sidecar.ConnectionRequestResult{}
 	if err := json.Unmarshal(turn.call(t, "ask-google").details, answered); err != nil || answered.Status != "connected" || answered.Connection != "google" {
 		t.Fatalf("the agent was told %+v: %v", answered, err)
