@@ -518,7 +518,15 @@ func (self *userSite3) readAtUrIo(ctx context.Context, t testing.TB, bot *sitePa
 	}
 	accepted := maps.Clone(shown)
 	accepted["confirmed"] = true
-	page.Do(ctx, t, "chat", sidecar.DisclosurePageOpAck, accepted, nil)
+	// later runs go to the service without asking, so the key origin's own sheet takes his passkey for the acceptance and says
+	// whose text it is, and the whole of it (owner decision 1186)
+	said := page.PressRequest(ctx, t, "chat", sidecar.DisclosurePageOpAck, accepted, []string{siteDialogConfirm})
+	if !said.Ok || said.Touches == 0 {
+		t.Fatalf("Sam's yes to the text at ur.io: %s\n%s", said.raw, page.diagnosis())
+	}
+	if _, provider, _ := strings.Cut(item.Id, ":"); !strings.Contains(said.read(), words) || !strings.Contains(strings.ToLower(said.read()), provider) {
+		t.Errorf("the sheet that takes Sam's yes to %s says:\n%s", item.Id, said.read())
+	}
 	userRecoveryWait(ctx, t, "the text Sam accepted at ur.io, on his phone", func() (bool, error) {
 		view := safetyRouteView(t, app, siteDialogDisclosure)
 		return view.Acknowledged == version && view.Covered, nil
