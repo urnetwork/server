@@ -435,6 +435,7 @@ func TestDnsAliasChangeRetiresTheOld(t *testing.T) {
 func TestDnsAliasOfItsOwnNetworkComesBack(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
+		t.Cleanup(Testing_SetDnsChallengesPerNameHour(10))
 		world, name := newTestDnsAliasWorld(t, ctx, sidecar.AbuseStandingStandard, true)
 		if _, err := DnsSetMailRecords(ctx, world.networkId, world.root, true); err != nil {
 			t.Fatal(err)
