@@ -382,7 +382,7 @@ func (self *aloneCompute) servePolicy(t testing.TB, chip *computetest.FakeTeeEvi
 	for _, ticket := range batch.Tickets {
 		files[sidecar.ComputePolicyTicketFileName(ticket.Day())] = ticket.File
 	}
-	base, err := url.Parse(sidecar.DefaultAttestSettings().FetchBaseUrls[0])
+	base, err := url.Parse(sidecar.ComputePolicyServingUrlForTest())
 	if err != nil {
 		t.Fatal(err)
 	}

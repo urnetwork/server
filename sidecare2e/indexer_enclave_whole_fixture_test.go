@@ -9,7 +9,8 @@
 //	               (Sidecar.StartEnclaveIndexer) on a device of the world, as `ur enclave boot` composes them. It gives no
 //	               evidence of what runs in it, and no text calls it genuine, checked, verified or secure
 //	the broker     computehost's, over the world's stores, with a policy of the test's keys
-//	the people     the Owner on a laptop, who starts it, and on a phone, which says yes; Cleo, a member
+//	the people     the Owner on a laptop, who starts it, and on a phone, which says yes; Cleo, a member. The phone uses no
+//	               compute of its own, so it holds no policy until it is asked, and then fetches it by itself
 
 package sidecare2e
 
@@ -86,6 +87,8 @@ type indexerWhole struct {
 	gate   *sidecar.ApprovalGate
 	// how many requests the phone said yes to
 	answered atomic.Int64
+	// whether the phone was asked anything yet
+	phoneAsked atomic.Bool
 	// a computer that was let in and named for nothing, once there is one
 	unnamedId sidecar.Id
 
@@ -465,19 +468,25 @@ func (self *indexerWhole) addTeam(ctx context.Context) {
 	tickets := self.signer.NewTicketHost()
 	tickets.Publish(self.signed)
 	tickets.Sit(batch)
-	// the laptop's to plan and launch with, and the phone's for the provider's line that opens the request's card,
-	// without which a device may only refuse it
-	for _, holder := range []*sidecart3.T3Device{self.laptop, self.phone} {
-		device, err := self.signer.NewDevice(&computetest.FakePolicyDeviceArgs{Release: self.signed, Clock: sidecar.RealClock{}, Sources: []sidecar.ComputePolicySource{tickets}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := device.Fetcher.Fetch(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if err := sidecar.InstallComputePolicyForTest(holder.Sidecar(), device.Store, device.Gate); err != nil {
-			t.Fatal(err)
-		}
+	// the laptop's to plan and launch with
+	device, err := self.signer.NewDevice(&computetest.FakePolicyDeviceArgs{Release: self.signed, Clock: sidecar.RealClock{}, Sources: []sidecar.ComputePolicySource{tickets}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := device.Fetcher.Fetch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := sidecar.InstallComputePolicyForTest(self.laptop.Sidecar(), device.Store, device.Gate); err != nil {
+		t.Fatal(err)
+	}
+	// the phone gets no policy, only the place to fetch it from: it lacks the provider's line that opens the request's
+	// card until it is asked (yes)
+	verifier, err := self.signer.Verifier(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sidecar.InstallComputePolicySourcesForTest(self.phone.Sidecar(), verifier, nil, nil, tickets); err != nil {
+		t.Fatal(err)
 	}
 
 	if self.gate, err = world.InstallApprovalGate(ctx, self.laptop); err != nil {
@@ -533,7 +542,9 @@ func (self *indexerWhole) acknowledge(ctx context.Context) {
 	}
 }
 
-// The phone's yes to what the laptop asks for, as the laptop's screen waits for it (sidecar.EnclaveAsk).
+// The phone's yes to what the laptop asks for, as the laptop's screen waits for it (sidecar.EnclaveAsk). The first request
+// finds a phone with no policy: its card takes a no alone, the phone fetches the policy for it, and only the event that says
+// so has the card read again, which then takes a yes.
 func (self *indexerWhole) yes(ctx context.Context, approvalId sidecar.Id, requestSha256 string) error {
 	flush := func(device *sidecart3.T3Device) error {
 		record, err := device.Sidecar().Record()
@@ -549,12 +560,47 @@ func (self *indexerWhole) yes(ctx context.Context, approvalId sidecar.Id, reques
 	if err != nil {
 		return err
 	}
+	policies, err := self.phone.Sidecar().ComputePolicyStore()
+	if err != nil {
+		return err
+	}
+	first := !self.phoneAsked.Swap(true)
+	if first && policies.Newest() != nil {
+		return errors.New("the phone held a policy before anything asked for it")
+	}
+	fetched := make(chan struct{}, 1)
+	defer self.phone.Sidecar().AddEventCallback(func(event sidecar.SidecarEvent) {
+		if event.Kind == sidecar.SidecarEventComputePolicyChanged {
+			select {
+			case fetched <- struct{}{}:
+			default:
+			}
+		}
+	})()
+	undisclosed := false
 	for {
 		items, err := approver.Pending(ctx)
-		if err == nil && slices.ContainsFunc(items, func(item *sidecar.SidecarRequestItem) bool {
-			return item.ApprovalId == approvalId && item.RequestSha256 == requestSha256 && slices.Contains(item.Decisions, sidecar.SidecarDecisionApprove)
-		}) {
+		at := -1
+		if err == nil {
+			at = slices.IndexFunc(items, func(item *sidecar.SidecarRequestItem) bool {
+				return item.ApprovalId == approvalId && item.RequestSha256 == requestSha256
+			})
+		}
+		if 0 <= at && slices.Contains(items[at].Decisions, sidecar.SidecarDecisionApprove) {
+			if first && !undisclosed {
+				return errors.New("a phone with no policy offered a yes to a card without its provider's line")
+			}
 			break
+		}
+		look := time.After(200 * time.Millisecond)
+		if first && 0 <= at && items[at].Render != nil && items[at].Render.Compute != nil {
+			undisclosed = undisclosed || slices.ContainsFunc(items[at].Render.Compute.Withheld, func(note *sidecar.ApprovalNote) bool {
+				return note.Id == sidecar.ApprovalNoteDisclosureMissing
+			})
+			if items[at].Render.AwaitsDisclosure() {
+				// nothing else keeps the yes away, so the event has to come
+				look = nil
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -568,9 +614,13 @@ func (self *indexerWhole) yes(ctx context.Context, approvalId sidecar.Id, reques
 					}
 				}
 			}
-			self.t.Logf("the phone could not say yes: %d requests, %s, %v", len(items), shown, err)
+			self.t.Logf("the phone could not say yes: %d requests, %s, it holds a policy: %t, %v", len(items), shown, policies.Newest() != nil, err)
+			if undisclosed {
+				return fmt.Errorf("the phone's own fetch of the policy that opens the request: %w", errors.Join(ctx.Err(), err))
+			}
 			return fmt.Errorf("the request doesn't reach the phone: %w", errors.Join(ctx.Err(), err))
-		case <-time.After(200 * time.Millisecond):
+		case <-fetched:
+		case <-look:
 		}
 	}
 	if err := approver.Decide(ctx, approvalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: requestSha256},
