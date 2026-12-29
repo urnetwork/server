@@ -453,6 +453,21 @@ func closeFeatPhone(ctx context.Context, t testing.TB, world *userVariantWorld, 
 	return phone.app.Core()
 }
 
+// Waits until the phone, which has just been let in, reads each of files by its own hand: it asks for a repo's key as
+// it first opens it, and a device that has the key answers.
+func awaitFeatPhoneReads(ctx context.Context, t testing.TB, files []*caseRepoFile) {
+	t.Helper()
+	for _, file := range files {
+		awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the phone to read "+file.path, func(ctx context.Context) (bool, error) {
+			_, err := file.repo.History(ctx, &sidecar.EvsReadArgs{Path: file.path, Fresh: true})
+			if errors.Is(err, sidecar.ErrGkmKeyMissing) {
+				return false, nil
+			}
+			return err == nil, err
+		})
+	}
+}
+
 // The network of a case whose store ended hosted, by the phone's own reading of it. Its devices reached the NAS's store over
 // their sockets before it moved.
 func featHostedNetwork(world *userVariantWorld, core *sidecar.Sidecar, files []*caseRepoFile, statements ...string) *caseNetwork {
@@ -741,10 +756,12 @@ func TestE2eUserHome7HeldStoreMovesUp(t *testing.T) {
 		// her phone joins the hosted store last, and its app opens what the NAS wrote at home and since
 		core := closeFeatPhone(ctx, t, world, run, closing, journey.repoId, "notes.txt", text+"and more\nand more\n")
 		privacy.Check(ctx, t)
-		closing.expect(featHostedNetwork(world, core, []*caseRepoFile{
+		files := []*caseRepoFile{
 			{repo: core.EvsClient().Repo(sidecar.Id(journey.repoId.Bytes())), path: "notes.txt", versions: featVersions("nas", text, text+"and more\n", text+"and more\nand more\n")},
 			{repo: core.EvsClient().Repo(sidecar.Id(own.repoId.Bytes())), path: "list.txt", versions: featVersions("laptop", list)},
-		}, "indexer_set by nas", "sidecar_admit by nas", "repo_create by nas",
+		}
+		awaitFeatPhoneReads(ctx, t, files)
+		closing.expect(featHostedNetwork(world, core, files, "indexer_set by nas", "sidecar_admit by nas", "repo_create by nas",
 			// the log says that the storage comes from the NAS. That nothing does any more it says once the copy there is deleted
 			"indexer_set by nas", "repo_create by laptop", "sidecar_admit by nas"))
 		closing.finish(ctx, t)
@@ -1430,6 +1447,7 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 			list.repo = core.EvsClient().Repo(repoId)
 			files = append(files, list)
 		}
+		awaitFeatPhoneReads(ctx, t, files)
 		requireVaultAdmins(t, core.ConfigFollower().Client(), nas)
 		closing.expect(featHostedNetwork(world, core, files, "indexer_set by nas", "sidecar_admit by nas", "repo_create by nas",
 			// up: the log says that the storage comes from the NAS. That nothing does any more it says once the copy there is
