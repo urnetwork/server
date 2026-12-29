@@ -810,7 +810,9 @@ providers leave its maps:
   capability it advertises.
 - **Who.** Connected, valid, public, and with at least one passed website check in
   the evidence window. The steadiest first: the last hour's weight, then half a
-  day's, then the share of passed checks; ties go to the lower client id.
+  day's, then the share of passed checks; ties go to the lower client id. One
+  measured over both without a single valid minute is left out: it is absent, not
+  unsteady.
 - **Reserve means last.** Online only, never native to Quality or Speed. Every
   draw of an answer takes such a provider after all that pass, in every mode,
   `force_minimum` and the equal chances of an online request included

@@ -262,3 +262,48 @@ func TestCountryReserveKeepsTheChecksRunning(t *testing.T) {
 		countryReserveTestServes(ctx, t, thin, nil, []server.Id{held, unmeasured}, nil)
 	})
 }
+
+// What the tests of the reliability rule say with the reserve off
+// (TestFindProviders2NamedQualityKeepsCommonExclusions,
+// TestFp2ReliabilityWriterPreservesObservedZero), said with it on, in a country with one
+// passing provider. A redial that names a provider under the rule's floor is answered in
+// Quality while the provider is on offer from the reserve. One measured over the last
+// hour and the last half day without a valid minute is not on offer, not in reach of a
+// redial and not checked, and with the reserve off neither is the other.
+func TestCountryReserveAnswersANamedRedialUnderTheFloor(t *testing.T) {
+	useSyntheticIpDb(t)
+
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		enableSubscriberQualityPolicy(t)
+		ctx := t.Context()
+		city := egressTestCity(ctx, "Redial City", "Redial Region", "Redial Country", "qs")
+		resetCountryCodeLocationIds()
+
+		connected := func(hour float64, halfDay float64) *egressTestProvider {
+			provider := egressTestConnect(ctx, t, city, egressTestFast, nil, nil)
+			egressTestHealth(ctx, provider.clientId, server.NowUtc(), 10, 0)
+			egressTestReliability(ctx, provider.clientId, providerReliabilityWitnessLookbackIndex, hour, hour)
+			egressTestReliability(ctx, provider.clientId, len(ClientLookbacks)-1, halfDay, halfDay)
+			return provider
+		}
+		passing := connected(1, 1)
+		unsteady := connected(0.1, 0.01)
+		absent := connected(0, 0)
+		checks := func(provider *egressTestProvider) bool {
+			return testingReadHistoryAdmissionCycle(t, ctx, provider.clientId).eligible
+		}
+
+		egressTestPasses(ctx, t)
+		countryReserveTestServes(ctx, t, city, []server.Id{passing.clientId}, []server.Id{unsteady.clientId}, []server.Id{absent.clientId})
+		assertNamedRedialAnswered(ctx, t, unsteady, "a provider on offer from its country's reserve", nil, nil)
+		assertNamedRedialRefused(ctx, t, absent, "a provider without a valid minute in half a day", nil, nil)
+		connect.AssertEqual(t, checks(unsteady), true)
+		connect.AssertEqual(t, checks(absent), false)
+
+		egressTestCountryReserveOff(t)
+		egressTestPasses(ctx, t)
+		countryReserveTestServes(ctx, t, city, []server.Id{passing.clientId}, nil, []server.Id{unsteady.clientId, absent.clientId})
+		assertNamedRedialRefused(ctx, t, unsteady, "a provider under the reliability floor", nil, nil)
+		connect.AssertEqual(t, checks(unsteady), false)
+	})
+}
