@@ -291,8 +291,10 @@ func (self *userTeam2Leaver) admitDee(ctx context.Context, t testing.TB) *userTe
 	if err := self.oidc.issuer.AddUser(&computetest.FakeOauthUserArgs{Name: "dee-email-alone", Subject: "synthetic-other-subject", Email: dee.Email}); err != nil {
 		t.Fatal(err)
 	}
-	if alone := self.oidc.signIn(t, ctx, "dee-email-alone", ""); alone.Error == nil || alone.Error.Message != model.ErrNetworkSsoLinkRequired.Error() || alone.Linked || alone.ByJwt != "" {
-		t.Errorf("an email alone signed in: %v", alone.Error)
+	if alone := self.oidc.signIn(t, ctx, "dee-email-alone", ""); alone.Error != nil || !alone.LinkRequired || alone.LinkCode == "" {
+		t.Errorf("an email alone isn't offered to link its account: %v", alone.Error)
+	} else if alone.Linked || alone.Pending || alone.ByJwt != "" || model.GetNetworkMemberOfUser(ctx, self.team.NetworkId, dee.UserId) != nil {
+		t.Error("an email alone signed in")
 	}
 	self.oidc.assertPending(t, ctx, self.team, self.ana, dee.WorldPerson)
 	waiting := model.GetNetworkMemberOfUser(ctx, self.team.NetworkId, dee.UserId)
@@ -327,9 +329,7 @@ func (self *userTeam2Leaver) admitDee(ctx context.Context, t testing.TB) *userTe
 	}
 	self.closing.Screens().Showed("dee's phone", "its number", number)
 	self.closing.Screens().Says("dee's phone", "its number", number)
-	self.person.approve(ctx, t, "ana's phone", self.phone, &casePersonCard{
-		Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{number, `"joins_as":"member"`},
-	})
+	self.person.approve(ctx, t, "ana's phone", self.phone, userTeam1AdmissionCard(t, number, invite.Role))
 	self.signed("member_admit by Ana's phone")
 	self.signed("sidecar_admit by Ana's phone")
 	dee.config = userTeam1PhoneConfig(ctx, t, dee)

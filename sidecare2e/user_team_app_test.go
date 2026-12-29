@@ -383,17 +383,28 @@ func joinUserTeam1InTheApp(ctx context.Context, t testing.TB, world *World, clos
 	joinUserTeam1Phone(ctx, t, world, team, person, invite, func(number string, _ sidecar.Id) {
 		closing.Screens().Showed(device, "its number", number)
 		closing.Screens().Says(device, "its number", number)
-		approveUserTeam1InTheApp(ctx, t, closing, "Ana", ana.phone.app, number)
+		approveUserTeam1InTheApp(ctx, t, closing, "Ana", ana.phone.app, number, invite.Role)
 	})
 }
 
-// The person's yes on the phone that made the link, once they have read there the number the new phone shows.
-func approveUserTeam1InTheApp(ctx context.Context, t testing.TB, closing *caseClose, name string, app *sdk.Sidecar, number string) {
+// The person's yes on the phone that made the link, once they have read there the number the new phone shows, the role
+// the link invites to and what their yes gives.
+func approveUserTeam1InTheApp(ctx context.Context, t testing.TB, closing *caseClose, name string, app *sdk.Sidecar, number string, invited bridge.MemberRole) {
 	t.Helper()
-	// an Admin's membership is signed as a member's first, and the AdminSet makes the Admin
-	newCasePerson(closing, name, nil).approve(ctx, t, name+"'s phone", app, &casePersonCard{
-		Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{number, `"joins_as":"member"`},
-	})
+	newCasePerson(closing, name, nil).approve(ctx, t, name+"'s phone", app, userTeam1AdmissionCard(t, number, invited))
+}
+
+// The card that asks for an invited person's first device: the number it shows, the role that its invitation names, and
+// the one a yes gives. An Admin's membership is signed as a member's first, and the AdminSet makes the Admin.
+func userTeam1AdmissionCard(t testing.TB, number string, invited bridge.MemberRole) *casePersonCard {
+	t.Helper()
+	role, ok := worldTeamServerRole(invited)
+	if !ok {
+		t.Fatalf("no word for the role %s", invited)
+	}
+	return &casePersonCard{
+		Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{number, `"role":"` + string(role) + `"`, `"admit_role":"member"`},
+	}
 }
 
 // joinUserTeam1InTheApp's steps on the invitee's phone. admit is the inviting person's answer on the device that made
