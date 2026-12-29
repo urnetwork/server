@@ -10,8 +10,10 @@
 package sidecare2e
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -541,6 +543,55 @@ func (self *notice14Tablet) exceedTheWait(ctx context.Context, t testing.TB, run
 	self.checkWhole(t, "once the sync had ended", awaitNotice14(ctx, t, "the answer once the sync had ended", self.read(ctx, after)), runCount)
 }
 
+// What Dana's devices signed for her vault, and the laptop's admission of phoneId among it, as the log has them. Her
+// tablet makes the vault as it stands and the laptop as the case asks for one: of two that file one at once, the earlier
+// stands, and the other's maker takes its own away again (DESIGN 11.12).
+func notice14VaultSigned(ctx context.Context, t testing.TB, client *sidecar.ConfigClient, deviceNames map[sidecar.Id]string, phoneId sidecar.Id) []string {
+	t.Helper()
+	if err := client.CatchUp(ctx); err != nil {
+		t.Fatal(err)
+	}
+	state, err := client.State().Acl()
+	if err != nil {
+		t.Fatal(err)
+	}
+	phone := client.State().SidecarRow(phoneId)
+	if phone == nil {
+		t.Fatal("the log admits no phone")
+	}
+	signed := map[uint64]string{phone.GetAdmittedAt(): "sidecar_admit by laptop"}
+	sign := func(at uint64, statement string, signer []byte) {
+		signerId, err := sidecar.IdFromBytes(signer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signed[at] = statement + " by " + deviceNames[signerId]
+	}
+	standing := 0
+	for _, repoId := range state.RepoIds() {
+		repo := state.Repo(repoId)
+		if repo.GetKind() != protocol.RepoKind_REPO_KIND_VAULT {
+			continue
+		}
+		// the repo's first admin row is of the statement that made it, and its signer the maker
+		first := slices.MinFunc(repo.GetAdmins(), func(a, b *protocol.AclRepoAdminRow) int { return cmp.Compare(a.GetAt(), b.GetAt()) })
+		sign(first.GetAt(), "repo_create(vault)", first.GetSigner())
+		if deletion := repo.GetDeletion(); deletion != nil {
+			sign(deletion.GetDeletedAt(), "repo_delete", deletion.GetSigner())
+		} else {
+			standing += 1
+		}
+	}
+	if standing != 1 {
+		t.Errorf("Dana has %d vaults", standing)
+	}
+	statements := []string{}
+	for _, at := range slices.Sorted(maps.Keys(signed)) {
+		statements = append(statements, signed[at])
+	}
+	return statements
+}
+
 // Enrolls a second device of Dana's with settings, and admits it from the laptop once it follows her network by itself.
 func joinNotice14Tablet(ctx context.Context, t testing.TB, team *WorldTeam, laptop *sidecart3.T3Device,
 	settings func(name string, settings *sidecar.SidecarSettings)) (*sidecart3.T3Device, *sidecar.MemberReplica) {
@@ -840,18 +891,19 @@ func TestE2eUserNotice14(t *testing.T) {
 		closing.Plant(capture, "erased run", titles[2])
 		closing.Plant(capture, "file", folderText)
 		closing.Plant(capture, "folder's name", "Marshland instruments")
+		deviceNames := map[sidecar.Id]string{laptopId: "laptop", tabletId: "tablet", phoneId: "phone"}
 		closing.expect(&caseNetwork{
-			network: team.T3Network, client: laptop.Follower().Client(),
-			deviceNames: map[sidecar.Id]string{laptopId: "laptop", tabletId: "tablet", phoneId: "phone"},
+			network: team.T3Network, client: laptop.Follower().Client(), deviceNames: deviceNames,
 			// the tablet asks the laptop on a stream of theirs
 			reached: true,
 			files: []*caseRepoFile{{
 				repo: folder, path: folderPath, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(folderText)}},
 			}},
-			statements: []string{
-				"repo_create(directory) by laptop", "sidecar_admit by laptop", "repo_create(vault) by laptop", "sidecar_admit by laptop",
-				"repo_create by laptop", "repo_grant by laptop", "repo_revoke by laptop", "indexer_set by laptop",
-			},
+			statements: slices.Concat(
+				[]string{"repo_create(directory) by laptop", "sidecar_admit by laptop"},
+				notice14VaultSigned(ctx, t, laptop.Follower().Client(), deviceNames, phoneId),
+				[]string{"repo_create by laptop", "repo_grant by laptop", "repo_revoke by laptop", "indexer_set by laptop"},
+			),
 		})
 		closing.finish(ctx, t)
 		run.Complete()
