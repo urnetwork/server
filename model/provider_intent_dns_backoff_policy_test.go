@@ -17,7 +17,7 @@ import (
 
 // A trial whose every measured URL probe failed at the DNS step, none passing.
 func testingProviderIntentDnsOnlyEvidence() *providerIntentEvidence {
-	return &providerIntentEvidence{PublicProvider: true, ProbeAttempted: true, ProbeDnsFailureOnly: true}
+	return &providerIntentEvidence{PublicProvider: true, ProbeAttemptCount: 2, ProbeDnsFailureOnly: true}
 }
 
 // Without the spread the waits are the settings' steps exactly: the allowance
@@ -227,7 +227,7 @@ func TestProviderIntentEvidenceReadsDnsStepFailures(t *testing.T) {
 		none := newClient()
 		connect.AssertEqual(t, dnsFailureOnly(none), false)
 		testingProviderIntentCompletedRun(ctx, none, since.Add(time.Minute))
-		connect.AssertEqual(t, getProviderIntentEvidence(ctx, none, since, now).ProbeAttempted, true)
+		connect.AssertEqual(t, getProviderIntentEvidence(ctx, none, since, now).ProbeAttemptCount, 1)
 		connect.AssertEqual(t, dnsFailureOnly(none), false)
 
 		dns := newClient()
