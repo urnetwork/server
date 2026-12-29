@@ -526,7 +526,7 @@ func (self *userTeamIdp) changeProvider(t testing.TB, ctx context.Context, team 
 		t.Fatal("the removal moved the end of Riley's access")
 	}
 
-	if err := next.issuer.AddUser(&computetest.FakeOauthUserArgs{Name: "riley", Subject: "synthetic-riley-next-subject", Email: riley.Email}); err != nil {
+	if err := next.issuer.AddUser(&computetest.FakeOauthUserArgs{Name: "riley", Subject: "synthetic-riley-next-subject", Email: "riley@" + userTeamIdpStaffDomain}); err != nil {
 		t.Fatal(err)
 	}
 	signedIn := next.signIn(t, ctx, "riley", riley.PersonalRoot)
@@ -994,11 +994,12 @@ func (self *userTeamIdp) assertPending(t testing.TB, ctx context.Context, team *
 }
 
 // The Owner's own first sign-in through the provider, which links her subject to
-// the membership she has.
+// the membership she has. The provider knows her by her address at the company:
+// an identity of an address outside the team's verified domains begins nothing.
 func (self *userTeamIdp) signInOwner(t testing.TB, ctx context.Context, team *WorldTeam) {
 	t.Helper()
 	owner := team.Owner
-	if err := self.issuer.AddUser(&computetest.FakeOauthUserArgs{Name: "owner", Subject: "synthetic-owner-subject", Email: owner.Email}); err != nil {
+	if err := self.issuer.AddUser(&computetest.FakeOauthUserArgs{Name: "owner", Subject: "synthetic-owner-subject", Email: "owner@" + userTeamIdpStaffDomain}); err != nil {
 		t.Fatal(err)
 	}
 	signedIn := self.signIn(t, ctx, "owner", owner.PersonalRoot)

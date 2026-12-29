@@ -218,13 +218,15 @@ func (self *userTeam2Leaver) connect(ctx context.Context, t testing.TB) {
 	userTeamIdpDesignateSigner(t, ctx, self.team, self.ana)
 }
 
-// A person of the company the provider knows, by a subject that is not their email.
+// A person of the company the provider knows, by a subject that is not their email. Their email is the one the company
+// gave them, in the domain the team verified, and not the one of their own account.
 func (self *userTeam2Leaver) newPerson(ctx context.Context, t testing.TB, name string) *WorldPerson {
 	t.Helper()
 	person, err := self.world.NewPerson(ctx, name)
 	if err != nil {
 		t.Fatal(err)
 	}
+	person.Email = name + "@" + userTeamIdpStaffDomain
 	if err := self.oidc.issuer.AddUser(&computetest.FakeOauthUserArgs{Name: name, Subject: "synthetic-" + name + "-subject", Email: person.Email}); err != nil {
 		t.Fatal(err)
 	}
@@ -265,7 +267,7 @@ func (self *userTeam2Leaver) admitDee(ctx context.Context, t testing.TB) *userTe
 	if err := self.oidc.issuer.AddUser(&computetest.FakeOauthUserArgs{Name: "dee-email-alone", Subject: "synthetic-other-subject", Email: dee.Email}); err != nil {
 		t.Fatal(err)
 	}
-	if alone := self.oidc.signIn(t, ctx, "dee-email-alone", ""); alone.Error == nil || alone.Error.Message != model.ErrNetworkSsoLinkRequired.Error() || alone.Linked || alone.ByJwt != "" {
+	if alone := self.oidc.signIn(t, ctx, "dee-email-alone", ""); alone.Error != nil || !alone.LinkRequired || alone.Pending || alone.Linked || alone.ByJwt != "" {
 		t.Errorf("an email alone signed in: %v", alone.Error)
 	}
 	self.oidc.assertPending(t, ctx, self.team, self.ana, dee.WorldPerson)
