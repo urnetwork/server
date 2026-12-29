@@ -148,7 +148,7 @@ func TestANewDevicePromptsItsPersonsOldPhoneAndBrowser(t *testing.T) {
 				WHERE client_id IN (SELECT client_id FROM sidecar_identity_binding WHERE sidecar_id = $1)
 			`,
 		} {
-			networkId, root := newAdminRefusedClaimNetwork(t, ctx, "prompted-device", session.ByJwt{})
+			networkId, root := newAdminRefusedClaimNetwork(t, ctx, strings.ReplaceAll(name, " ", "-"), session.ByJwt{})
 			if err := model.Testing_HoldNetworkLog(ctx, networkId); err != nil {
 				t.Fatal(err)
 			}
@@ -182,7 +182,7 @@ func TestANewDevicePromptsItsPersonsOldPhoneAndBrowser(t *testing.T) {
 				continue
 			}
 
-			_, browserSession := mintAdminRefusedClaimClient(t, ctx, root, &model.AuthNetworkClientArgs{Description: "browser", DeviceSpec: "synthetic"})
+			_, browserSession := mintAdminRefusedClaimClient(t, ctx, root, &model.AuthNetworkClientArgs{Description: "browser", DeviceSpec: "synthetic", AdminRefused: true, StrictExp: true})
 			if _, err := SidecarBind(&SidecarBindArgs{Binding: newSidecarBindTestKeys(t).bind(t, browserSession, 1)}, browserSession); err != nil {
 				t.Fatal(err)
 			}
@@ -202,7 +202,7 @@ func TestAPromptReachesThePhoneBeforeTheBrowsers(t *testing.T) {
 		phoneKeys, _ := newBoundAppSidecarForTest(t, ctx, root, "phone")
 		newest := server.Id{}
 		for i := range 3 {
-			_, browserSession := mintAdminRefusedClaimClient(t, ctx, root, &model.AuthNetworkClientArgs{Description: "browser", DeviceSpec: "synthetic"})
+			_, browserSession := mintAdminRefusedClaimClient(t, ctx, root, &model.AuthNetworkClientArgs{Description: "browser", DeviceSpec: "synthetic", AdminRefused: true, StrictExp: true})
 			keys := newSidecarBindTestKeys(t)
 			if _, err := SidecarBind(&SidecarBindArgs{Binding: keys.bind(t, browserSession, 1)}, browserSession); err != nil {
 				t.Fatal(err)
