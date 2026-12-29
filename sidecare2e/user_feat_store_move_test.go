@@ -466,6 +466,12 @@ func closeFeatPhone(ctx context.Context, t testing.TB, world *userVariantWorld, 
 	approving.Answer("yes")
 	approving.Finish()
 	awaitHome7Hosted(ctx, t, phone.app)
+	defer func() {
+		if t.Failed() {
+			// the phone reads nothing before a device that has the network's key gives it on
+			t.Logf("the key's flows on her other devices:\n%s\n%s\n%s", world.Laptop.recentLogs(), deviceStacks(t, world.Nas, "/gkm_"), deviceStacks(t, world.Laptop, "/gkm_"))
+		}
+	}()
 	(&home3Store{world: world, run: run, laptop: world.Laptop, repoId: repoId}).shows(ctx, t, closing, "phone", phone.app, path, text)
 	return phone.app.Core()
 }
