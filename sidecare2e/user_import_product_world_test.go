@@ -86,16 +86,16 @@ install)
 esac
 exit 2
 `,
-	userFlClaude: userImportHarnessProgram,
-	userFlCodex:  userImportHarnessProgram,
 }
 
-// A harness's `plugin` command, or its session, which this test binary is under the harness's own name.
+// The program that a harness's publisher has at the registry (publishHarnesses): its `plugin` command, or its session,
+// which this test binary is under the harness's own name, beside the image's programs.
 const userImportHarnessProgram = `#!/bin/sh
+programs="${` + userImportRootEnv + `%/*}/programs"
 if [ "$1" = plugin ]; then
-	exec "${0%/*}/` + userImportPluginName + `" "${0##*/}" "$@"
+	exec "$programs/` + userImportPluginName + `" "${0##*/}" "$@"
 fi
-exec "${0%/*}/session/${0##*/}" "$@"
+exec "$programs/session/${0##*/}" "$@"
 `
 
 // Has node look names up at the container's resolver, by datagrams, where curl asks over a stream.
@@ -485,7 +485,7 @@ func (self *userImportRoom) prepareProduct(target sidecar.EnclaveLifecycleTarget
 	self.env = []string{
 		"HOME=" + self.path("home"), "XDG_RUNTIME_DIR=" + self.path("run"), "XDG_STATE_HOME=" + self.path("home/.local/state"),
 		"XDG_CONFIG_HOME=" + self.path("home/.config"), "UR_INSTANCE=" + userImportRoomInstance,
-		"PATH=" + programs + ":/usr/local/bin:/usr/bin:/bin", "TERM=dumb", userImportRoomTimesEnv + "=" + filepath.Join(base, "token-times"),
+		"PATH=" + self.searchPath(), "TERM=dumb", userImportRoomTimesEnv + "=" + filepath.Join(base, "token-times"),
 		userImportRootEnv + "=" + root, "UR_IMPORT_ROOM_RESOLVER=" + resolver.String(), "CURL_CA_BUNDLE=" + roots, "NODE_EXTRA_CA_CERTS=" + roots,
 		"NODE_OPTIONS=--require=" + filepath.Join(programs, "resolver.js"), "npm_config_prefix=" + filepath.Join(root, "usr/local"),
 		"npm_config_update_notifier=false",

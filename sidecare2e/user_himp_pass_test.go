@@ -1010,8 +1010,8 @@ func testHimp3(t *testing.T) {
 			name, refusal string
 			policy        *computetest.FakeSignedPolicy
 		}{
-			{name: "the bench's own policy", refusal: "certified by a key this build does not pin", policy: benched},
-			{name: "a policy changed after its signing", refusal: "the signature does not verify", policy: &altered},
+			{name: "the bench's own policy", refusal: "not signed by both keys of one signer", policy: benched},
+			{name: "a policy changed after its signing", refusal: "the signature is for other bytes", policy: &altered},
 		} {
 			dana.world.tickets.Publish(foreign.policy)
 			err := dana.caller.policyDevice.Fetcher.Fetch(ctx)

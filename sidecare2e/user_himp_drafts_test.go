@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -46,6 +47,12 @@ const (
 	himp7Sealed = "no way out of here"
 	// The plan's line on Dana's phone, up to its price.
 	himp7Plan = "Measure " + himp7File + ": %d tasks, 3 arms and 3 runs of each, %d runs in all, about $"
+)
+
+// How a drafting session is told of a run.
+var (
+	himp7PassedRun = regexp.MustCompile(`(?m)^Run \d+: passed$`)
+	himp7FailedRun = regexp.MustCompile(`(?m)^Run \d+: failed$`)
 )
 
 // acme/web: a TypeScript package whose one rule is its whole AGENTS.md.
@@ -201,11 +208,11 @@ func (self *himp7Suite) arms(t testing.TB, rule string, count int) {
 // Scripts the two drafting sessions' answers.
 func (self *himp7Suite) drafts(t testing.TB, agents, needs string) {
 	t.Helper()
-	turn := func(scope, answer string) *computetest.ScriptedTurn {
-		return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: himp7DraftPick, AfterUserText: "Edit the rule for " + scope + ","}, Text: []string{answer},
+	turn := func(asked, answer string) *computetest.ScriptedTurn {
+		return &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{Model: himp7DraftPick, AfterUserText: asked}, Text: []string{answer},
 			Usage: &sidecar.InferUsage{InputTokens: himp7DraftInputTokens, OutputTokens: himp7DraftOutputTokens}}
 	}
-	if err := self.model.Script(turn(himp7Agents, agents), turn(himp7Needs, needs)); err != nil {
+	if err := self.model.Script(turn("Improve how the agents work: ", agents), turn("Improve what they know of this repository: ", needs)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -221,7 +228,8 @@ func himp7Drawn(request string, count int) []himp7Part {
 	return drawn
 }
 
-// Holds that the drafting sessions read three runs of each drawn part, both the same, and nothing of a test or a result.
+// Holds that the drafting sessions read three runs of each drawn part, both the same, with whether each passed and the
+// failed ones first, and nothing of a test, its output or a verdict (DESIGN-COMPUTE 54.5).
 func (self *himp7Suite) checkSessions(t testing.TB, count int) []himp7Part {
 	t.Helper()
 	self.stateLock.Lock()
@@ -234,6 +242,10 @@ func (self *himp7Suite) checkSessions(t testing.TB, count int) []himp7Part {
 	if len(drawn) != count/4 || !slices.Equal(drawn, himp7Drawn(sessions[1], count)) {
 		t.Fatalf("the sessions read runs of %v and %v, a quarter of %d tasks", drawn, himp7Drawn(sessions[1], count), count)
 	}
+	passed := 0
+	for _, part := range drawn {
+		passed += himp7Passes(int(part))
+	}
 	for _, request := range sessions {
 		if !strings.Contains(request, strings.TrimSpace(himp7Written)) {
 			t.Errorf("a drafting session was not shown the rule:\n%.2000s", request)
@@ -245,10 +257,14 @@ func (self *himp7Suite) checkSessions(t testing.TB, count int) []himp7Part {
 			}
 		}
 		// past the Harness's own words
-		_, shown, _ := strings.Cut(request, "Below are runs of agents")
+		_, shown, _ := strings.Cut(request, "Below are their runs, the failed ones first.")
+		if passes, fails := himp7PassedRun.FindAllStringIndex(shown, -1), himp7FailedRun.FindAllStringIndex(shown, -1); len(passes) != passed || len(fails) != 3*len(drawn)-passed ||
+			passes[0][0] < fails[len(fails)-1][0] {
+			t.Errorf("a drafting session was shown %d passed and %d failed runs, want %d and %d with the failed ones first", len(passes), len(fails), passed, 3*len(drawn)-passed)
+		}
 		for _, secret := range []string{".test.ts", "expect(", "toBe(", "fullName", "retryCount", "verdict", "success"} {
 			if shown == "" || strings.Contains(shown, secret) {
-				t.Errorf("a drafting session read %q, a test or a result", secret)
+				t.Errorf("a drafting session read %q, a test or a verdict", secret)
 			}
 		}
 	}
@@ -363,10 +379,11 @@ func testHimp7(t *testing.T) {
 	const count = 36
 	qualification := qualifyUserReview(t, "HIMP-7", 3)
 	withHimp7Suite(t, "dana-himp-drafts", count, func(ctx context.Context, t testing.TB, world *himp7Suite, closing *caseClose) {
-		// Step 1. the preview says what the drafts' arms add to a run's cost: two sessions at $0.31, and 180 runs at $0.0465
-		// for the most tasks a draft is ever measured on. The run's budget stands at Dana's ceiling already
-		const extra = 2*310_000*himp7DraftNanoUsd + 180*310_000*himp7WorkerNanoUsd
-		preview, installed := world.install(ctx, t, himp7DraftPick, "Drafts use "+himp7DraftPick+" (", "Two private sessions and comparisons add up to $8.99 per run.")
+		// Step 1. the preview says the most that the drafts' arms add to a run's cost: two sessions, each of which may write
+		// its draft a second time (DESIGN-COMPUTE 54.5), so four at $0.31, and 180 runs at $0.0465 for the most tasks a draft
+		// is ever measured on. The run's budget stands at Dana's ceiling already
+		const extra = 4*310_000*himp7DraftNanoUsd + 180*310_000*himp7WorkerNanoUsd
+		preview, installed := world.install(ctx, t, himp7DraftPick, "Drafts use "+himp7DraftPick+" (", "Two private sessions and comparisons add up to $9.61 per run.")
 		if preview.Drafts.Model != himp7DraftPick || preview.Drafts.ExtraNanoUsd != extra || preview.RunNanoUsd != himp7RunCap {
 			t.Fatalf("the preview prices the drafts as %+v in a run of %d", preview.Drafts, preview.RunNanoUsd)
 		}
@@ -399,7 +416,7 @@ func testHimp7(t *testing.T) {
 
 		// the cost passes the run's budget, and Dana raises it once
 		before, pushes := world.files(ctx, t, himp7Repository), len(world.git.Pushes())
-		world.raise(ctx, t, count, " a run, from $10.00", "about $24.10. Smallest detectable effect: 67 points. $8.99 of it is up to two drafts")
+		world.raise(ctx, t, count, " a run, from $10.00", "about $24.72. Smallest detectable effect: 67 points. $9.61 of it is up to two drafts")
 
 		// Step 4. what helps waits for her tap, and until then nothing left build1
 		shown := world.parked(ctx, t, "Open pull request: Eval suite: 1 change to a rule in "+himp7Repository)
@@ -556,13 +573,13 @@ func TestE2eUserHimp7Keeps(t *testing.T) {
 		// on, for a rule she just edited, which is due again
 		dana := &himp7Dana{tmplChecksWorld: world.tmplChecksWorld, program: installed.Program}
 		approved := qualification.disturb(t, world.World, userLostPushBy(world.phone.core.Identity().ClientId, world.vault))
-		dana.choose(ctx, t, himp7DraftPick, "Drafts use "+himp7DraftPick+" (", "Two private sessions and comparisons add up to $8.99 per run.")
+		dana.choose(ctx, t, himp7DraftPick, "Drafts use "+himp7DraftPick+" (", "Two private sessions and comparisons add up to $9.61 per run.")
 		approved()
 		edited := strings.Replace(himp7Written, "Run `npm test`", "Always run `npm test`", 1)
 		world.commit(ctx, t, himp7Repository, "Say when the tests run", map[string]string{himp7File: edited})
 		world.arms(t, edited, count)
 		world.drafts(t, "Keep the rule as it is.", "keep the rule as it is")
-		world.raise(ctx, t, count, " a run, from $10.00", "$8.99 of it is up to two drafts")
+		world.raise(ctx, t, count, " a run, from $10.00", "$9.61 of it is up to two drafts")
 		// the first week's runs gave the spread, 0.178 over the 8 tasks' differences of 1/3 and 0: 2.8 of it over the root of
 		// their 4 modules is what 80 weeks in 100 would show
 		measured(3, 2, "it may help or hurt by up to 25 points")

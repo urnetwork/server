@@ -27,9 +27,12 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// Opens npm's and PyPI's registries beyond the exits, with nothing published yet.
+// The world's npm and PyPI registries beyond the exits, opened with nothing published where it had none.
 func (self *userImportRoomWorld) openRegistry(t testing.TB) *computetest.FakeRegistry {
 	t.Helper()
+	if self.registry != nil {
+		return self.registry
+	}
 	// the seed fixes its authority, whose root the process has read (useUserPublicNetRoots)
 	site, err := computetest.NewFakeFileSite(&computetest.FakeFileSiteArgs{Seed: userPublicNetSeed})
 	if err != nil {
@@ -46,7 +49,30 @@ func (self *userImportRoomWorld) openRegistry(t testing.TB) *computetest.FakeReg
 			return site.DialContext(ctx, "tcp", net.JoinHostPort(host, "443"))
 		})
 	}
+	self.registry = registry
 	return registry
+}
+
+// Publishes each harness where the release has it from, and pins what the registry then sends: an import's enclave
+// downloads its harness itself, since no image holds one (DESIGN-COMPUTE 43.9, 43.19).
+func (self *userImportRoomWorld) publishHarnesses(t testing.TB) {
+	t.Helper()
+	registry := self.openRegistry(t)
+	for _, released := range sidecar.ProgramImportPackagesForTest() {
+		name, file, _ := strings.Cut(strings.TrimPrefix(released.Address, computetest.FakeRegistryNpmUrl+"/"), "/-/")
+		version := strings.TrimSuffix(strings.TrimPrefix(file, path.Base(name)+"-"), ".tgz")
+		// a package of npm's holds its files below package
+		program := strings.TrimPrefix(path.Join(released.Folder, released.Program), "package/")
+		artifact, err := registry.Publish(&computetest.FakeRegistryPackage{Channel: computetest.FakeRegistryNpm, Name: name, Version: version,
+			Files: computetest.FakePackFiles{program: {Data: []byte(userImportHarnessProgram), Executable: true}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if artifact.Address != released.Address {
+			t.Fatalf("the registry has %s at %s, and the release at %s", released.Harness, artifact.Address, released.Address)
+		}
+		sidecar.PinProgramImportPackageForTest(t, released.Harness, artifact.Body)
+	}
 }
 
 // Publishes what the featured stackpack's signed steps install, and answers the steps.

@@ -19,6 +19,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -247,7 +248,9 @@ func attachComputeEnclaveWorld(t testing.TB, world *computeLedgerWorld, apiOrigi
 	self.cathedral = computeservice.DefaultCathedralEnclaveProviderSettings()
 	self.cathedral.ApiBaseUrl = "https://" + enclaveWorldApiHost
 	self.cathedral.DedicatedHotel, self.cathedral.ChipId = enclaveWorldHotel, enclaveWorldChip
-	self.cathedral.RoomImages[enclaveWorldImage] = "registry.example/ur-enclave@sha256:" + strings.Repeat("4a", 32)
+	// a digest that reads as measured, as the policy's builder takes no other
+	digest := sha256.Sum256([]byte("the published image of " + enclaveWorldImage))
+	self.cathedral.RoomImages[enclaveWorldImage] = "registry.example/ur-enclave@sha256:" + hex.EncodeToString(digest[:])
 	self.image = sidecar.EnclaveRoomImage{Version: enclaveWorldImage, ProfileExpiresMs: time.Now().Add(30 * 24 * time.Hour).UnixMilli()}
 	rand.Read(self.image.PayloadRootSha256[:])
 	self.rooms = &enclaveRooms{world: self, rooms: map[string]*enclaveRoom{}}
@@ -373,7 +376,7 @@ func (self *computeEnclaveWorld) runBroker(ctx context.Context, listeners *world
 	}()
 	settings := worldComputeHostSettings()
 	settings.Compute.Providers = self.providers
-	return computehost.RunHost(ctx, settings, &computehost.HostDeps{
+	return computehost.RunHost(ctx, settings, worldComputeAdmissions(&computehost.HostDeps{
 		AuthState: computeservice.NewComputeAuthState(cache, self.revocations(), sidecar.RealClock{}),
 		Clusters:  self.clusters(), Env: self.env, Abuse: standings,
 		SecretFile: func(name string) ([]byte, error) {
@@ -387,7 +390,7 @@ func (self *computeEnclaveWorld) runBroker(ctx context.Context, listeners *world
 		Enclaves:           self.installation(),
 		RegionLookup:       self.callerRegion(),
 		ServiceTokens:      self.t3.ServiceTokens(), StatusListener: listeners.status, WarpStatus: &router.WarpStatusState{},
-	}, 0)
+	}), 0)
 }
 
 // What the broker's host installs for its enclave routes.
