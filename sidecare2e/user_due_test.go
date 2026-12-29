@@ -3024,26 +3024,41 @@ func TestE2eUserDue17(t *testing.T) {
 			return event.Type == sidecar.HarnessEventQueueUpdate && event.Agent == agentId && event.Decode("steering", &queued) && len(queued) == 1
 		}, 1)
 
+		answered := world.clock.Now()
+		// The words of another machine taint the run (DESIGN-COMPUTE §7.10), and a tainted run asks no other machine
+		// (QD-2069), so its page shows the laptop alone from here on.
+		app.awaitHosts(ctx, t, run, "a report of the laptop alone after the desktop's answer", func(host *dueHostDevice, sample *sidecar.HarnessHostSample) bool {
+			return asSet(host, sample) && sample.At.After(answered)
+		}, laptop)
+
+		// A second agent's page goes to build1, as the desktop is full too, and its run reports all three.
+		loadDesktop := func(load float64) {
+			desktop.host.set(func(sample *sidecar.HarnessHostSample) { sample.Load = load })
+		}
+		loadDesktop(full)
+		more, moreHelpers := survey("dana-more", "more-notes")
+		if moreHelpers[build1] == nil {
+			t.Fatal("with the laptop and the desktop full the next page did not go to build1")
+		}
+		loadDesktop(loads[desktop])
+		moreRun := more.agent.Run().Id()
+		app.awaitHosts(ctx, t, moreRun, "the second run's report of all three hosts", asSet, all...)
+
 		// Also: the desktop sleeps. The others report on, and nothing more is
 		// placed on it.
 		desktop.host.sleep(true)
 		world.links.sleep(desktop.id(), true)
 		asleep := world.clock.Now()
 		before := len(desktop.model.Calls())
-		app.awaitHosts(ctx, t, run, "a report without the desktop", func(host *dueHostDevice, sample *sidecar.HarnessHostSample) bool {
+		app.awaitHosts(ctx, t, moreRun, "a report without the desktop", func(host *dueHostDevice, sample *sidecar.HarnessHostSample) bool {
 			return asSet(host, sample) && sample.At.After(asleep.Add(interval))
 		}, laptop, build1)
-		more, moreHelpers := survey("dana-more", "more-notes")
-		if moreHelpers[build1] == nil {
-			t.Fatal("with the desktop asleep the next page did not go to build1")
-		}
 		more.finish(ctx, t, app, laptop)
-		if calls := len(desktop.model.Calls()); calls != before {
-			t.Fatalf("the sleeping desktop's model was called %d times", calls-before)
-		}
-		for _, samples := range app.hostReports(run) {
-			if sample := dueHostSample(samples, desktop); sample != nil && sample.At.After(asleep.Add(late)) {
-				t.Fatalf("the desktop was reported at %s, asleep since %s", sample.At, asleep)
+		for _, id := range []sidecar.Id{run, moreRun} {
+			for _, samples := range app.hostReports(id) {
+				if sample := dueHostSample(samples, desktop); sample != nil && sample.At.After(asleep.Add(late)) {
+					t.Fatalf("the desktop was reported at %s, asleep since %s", sample.At, asleep)
+				}
 			}
 		}
 
@@ -3064,6 +3079,9 @@ func TestE2eUserDue17(t *testing.T) {
 		next, nextHelpers := survey("dana-recheck", "notes-again")
 		if nextHelpers[build1] == nil {
 			t.Fatal("the next run's page did not go to build1")
+		}
+		if calls := len(desktop.model.Calls()); calls != before {
+			t.Fatalf("the sleeping desktop's model was called %d times", calls-before)
 		}
 		app.awaitHosts(ctx, t, next.agent.Run().Id(), "the next run's report of both hosts", asSet, laptop, build1)
 		for _, host := range []*dueHostDevice{laptop, build1} {
