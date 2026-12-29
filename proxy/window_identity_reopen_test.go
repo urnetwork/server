@@ -13,6 +13,7 @@ package proxy
 // pins those ttls against Redis.
 
 import (
+	"bytes"
 	"context"
 	"sync"
 	"sync/atomic"
@@ -23,6 +24,7 @@ import (
 	gojwt "github.com/golang-jwt/jwt/v5"
 
 	"github.com/urnetwork/connect"
+	"github.com/urnetwork/connect/protocol"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -311,6 +313,38 @@ func TestReopenWithinTwoHoursRestoresWindowClientsWithoutMinting(t *testing.T) {
 			}
 		}
 		third.close()
+	})
+}
+
+// A reopened proxy's window clients come back with the keys they had, so its
+// pages load right away again.
+func TestReopenedWindowClientsKeepTheirKeys(t *testing.T) {
+	// the process-wide message pool worker must not start inside the bubble
+	connect.GetMessagePoolAggregateStats()
+	synctest.Test(t, func(t *testing.T) {
+		proxy := newReopenTestProxy(t)
+		first := proxy.openDevice()
+		first.dial(reopenTestDestinations(2))
+		stored := map[server.Id]map[protocol.ProvideMode][]byte{}
+		for _, identity := range proxy.persistence.load(t.Context(), proxy.proxyId) {
+			stored[identity.ClientId] = identity.ProvideSecretKeys
+		}
+		first.close()
+
+		second := proxy.openDevice()
+		restored := second.store.LoadWindowClientIdentitiesContext(t.Context())
+		if len(restored) != 2 {
+			t.Fatalf("%d window clients came back, want 2", len(restored))
+		}
+		for _, identity := range restored {
+			provideSecretKeys := stored[server.Id(identity.ClientId)]
+			for _, provideMode := range []protocol.ProvideMode{protocol.ProvideMode_Network, protocol.ProvideMode_Stream} {
+				if len(provideSecretKeys[provideMode]) == 0 || !bytes.Equal(provideSecretKeys[provideMode], identity.ProvideSecretKeys[provideMode]) {
+					t.Errorf("a window client came back without its %s key", provideMode)
+				}
+			}
+		}
+		second.close()
 	})
 }
 
