@@ -22,7 +22,7 @@ func keepRuntimeSettings(t *testing.T) {
 
 // The gossip service's start (cli/gossip main,
 // TestGossipMainAppliesRuntimeSettings) leaves the process on 8 processors at
-// GOGC 400 under a 4 GiB soft memory limit. Before 2026-12-18 every gossip
+// GOGC 400 under an 8 GiB soft memory limit. Before 2026-12-18 every gossip
 // process ran on all 72-96 processors of its host at GOGC 100 with no limit:
 // work stealing and the collector's contention were a fifth of gossip's CPU
 // (server CPUOPT20.md, taskworker, mcp and gossip 1). The host here may have
@@ -45,10 +45,10 @@ func TestApplyRuntimeSettingsSetsGossipRuntime(t *testing.T) {
 	if got := readGCPercent(); got != 400 {
 		t.Errorf("runtime GOGC = %d, want 400", got)
 	}
-	if got := debug.SetMemoryLimit(-1); got != 4*1024*1024*1024 {
-		t.Errorf("runtime memory limit = %d bytes, want 4 GiB", got)
+	if got := debug.SetMemoryLimit(-1); got != 8*1024*1024*1024 {
+		t.Errorf("runtime memory limit = %d bytes, want 8 GiB", got)
 	}
-	want := AppliedRuntimeSettings{MaxProcs: 8, GCPercent: 400, MemoryLimit: 4 * 1024 * 1024 * 1024}
+	want := AppliedRuntimeSettings{MaxProcs: 8, GCPercent: 400, MemoryLimit: 8 * 1024 * 1024 * 1024}
 	if applied != want {
 		t.Errorf("applied = %+v, want %+v", applied, want)
 	}

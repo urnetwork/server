@@ -2,6 +2,7 @@ package monitor
 
 import (
 	"context"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ type gossipMeshTestSeries struct {
 	fds    map[string][]float64
 	high   map[string][]float64
 	heap   map[string][]float64
+	limit  map[string][]float64
 	totals map[string][]float64
 }
 
@@ -58,7 +60,7 @@ func gossipMeshTestOldBuild() gossipMeshTestSeries {
 func gossipMeshTestResponse(t *testing.T, series gossipMeshTestSeries) string {
 	t.Helper()
 	synthetic := []stormSyntheticSeries{}
-	for part, byHost := range map[string]map[string][]float64{"peers": series.peers, "fds": series.fds, "high": series.high, "heap": series.heap} {
+	for part, byHost := range map[string]map[string][]float64{"peers": series.peers, "fds": series.fds, "high": series.high, "heap": series.heap, "limit": series.limit} {
 		for host, values := range byHost {
 			synthetic = append(synthetic, stormSyntheticSeries{part: part, labels: map[string]string{"host": host}, values: values})
 		}
@@ -103,6 +105,22 @@ func TestGossipMeshJudgesCapacityLinksAndHeap(t *testing.T) {
 	heap := gossipMeshTestHealthy()
 	heap.heap["by-us-fmt-5-edge-3"] = stormRepeat(5.4e9, gossipMeshTestPoints)
 
+	// the same heap under the replica's own limits: 5.4 GB is over three
+	// quarters of 4 GiB, and under three quarters of 8 GiB
+	heapOverLimit := gossipMeshTestHealthy()
+	heapOverLimit.heap["by-us-fmt-5-edge-3"] = stormRepeat(5.4e9, gossipMeshTestPoints)
+	heapOverLimit.heap["by-us-fmt-5-edge-0"] = stormRepeat(5.4e9, gossipMeshTestPoints)
+	heapOverLimit.limit = map[string][]float64{
+		"by-us-fmt-5-edge-3": stormRepeat(4*1024*1024*1024, gossipMeshTestPoints),
+		"by-us-fmt-5-edge-0": stormRepeat(8*1024*1024*1024, gossipMeshTestPoints),
+	}
+
+	// a process without a limit exports the largest int64, and is judged as
+	// one that exports none
+	heapWithoutLimit := gossipMeshTestHealthy()
+	heapWithoutLimit.heap["by-us-fmt-5-edge-3"] = stormRepeat(5.4e9, gossipMeshTestPoints)
+	heapWithoutLimit.limit = map[string][]float64{"by-us-fmt-5-edge-3": stormRepeat(float64(math.MaxInt64), gossipMeshTestPoints)}
+
 	// 10:35Z: the fleet left, links 3,296 of 15,576 for twenty minutes
 	departed := gossipMeshTestOldBuild()
 	departed.totals["fds_total"] = gossipMeshTestStep(15576, 3296, 10)
@@ -141,6 +159,12 @@ func TestGossipMeshJudgesCapacityLinksAndHeap(t *testing.T) {
 		{name: "a replica's heap", series: heap, want: map[string]string{
 			edge3Heap: "warn", edge0Heap: "healthy", edge3Saturated: "healthy",
 		}},
+		{name: "a replica's heap against its limit", series: heapOverLimit, want: map[string]string{
+			edge3Heap: "warn", edge0Heap: "healthy",
+		}},
+		{name: "a replica's heap without a limit", series: heapWithoutLimit, want: map[string]string{
+			edge3Heap: "warn", edge0Heap: "healthy",
+		}},
 		{name: "the fleet left", series: departed, want: map[string]string{
 			dropped: "warn", edge3Saturated: "healthy",
 		}},
@@ -164,7 +188,7 @@ func TestGossipMeshAlertsNameTheirSources(t *testing.T) {
 	settings := DefaultGossipMeshSettings()
 	if settings.DefaultHighWater != 1024 || settings.NearShare != 0.9 || settings.NearHold != 30*time.Minute || settings.OverHold != 10*time.Minute ||
 		settings.DropShare != 0.5 || settings.DropWindow != 3*time.Hour || settings.DropHold != 15*time.Minute ||
-		settings.HeapMaxBytes != 4*1024*1024*1024 || settings.HeapHold != 30*time.Minute {
+		settings.HeapLimitShare != 0.75 || settings.HeapMaxBytes != 4*1024*1024*1024 || settings.HeapHold != 30*time.Minute {
 		t.Fatalf("§28.4 policy changed: %+v", settings)
 	}
 	query := gossipMeshQuery("main", settings)
@@ -173,6 +197,7 @@ func TestGossipMeshAlertsNameTheirSources(t *testing.T) {
 		`max by (host) (process_open_fds{env="main",service="gossip"})`,
 		`max by (host) (urnetwork_gossip_conn_manager_watermark{env="main",service="gossip",level="high"})`,
 		`max by (host) (go_memstats_heap_inuse_bytes{env="main",service="gossip"})`,
+		`max by (host) (go_gc_gomemlimit_bytes{env="main",service="gossip"})`,
 		`max_over_time(sum(max by (host) (urnetwork_gossip_peers{env="main",service="gossip"}))[3h:1m])`,
 	} {
 		if !strings.Contains(query, want) {
@@ -196,7 +221,7 @@ func TestGossipMeshAlertsNameTheirSources(t *testing.T) {
 			found[alert.Class] = alert.Target == "main/gossip-mesh/by-us-fmt-5-edge-3" &&
 				strings.Contains(alert.Observed, "links=3894 links_source=open_fds high_water=1024 share=3.80 trimming=yes")
 		case "gossip-heap-high":
-			found[alert.Class] = strings.Contains(alert.Observed, "heap_inuse_bytes=5400000000")
+			found[alert.Class] = strings.Contains(alert.Observed, "heap_inuse_bytes=5400000000 heap_max_bytes=4294967296")
 		case "gossip-mesh-links-dropped":
 			found[alert.Class] = strings.Contains(alert.Observed, "links=3296 peak_links=15576 share=0.21 links_source=open_fds")
 		}

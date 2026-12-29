@@ -10,9 +10,10 @@ package gossip
 // many peers there are. They are what the process can carry, taken from its
 // own memory limit, and they follow that limit without a setting of their own.
 //
-// Memory is what links use up first. A link is one descriptor, a handful of
-// goroutines, and the state of its websocket, noise and yamux sessions and of
-// its topic streams.
+// What links may hold is bounded first, and the number of links follows from
+// it. The receive windows of all links together take at most half of the
+// process's memory limit. The other half is for everything else: the links
+// themselves, the directory and the collector.
 
 import (
 	"math"
@@ -22,22 +23,22 @@ import (
 )
 
 type LinkCapacitySettings struct {
-	// The process memory set aside for one link, in bytes: the high watermark
-	// is the process's soft memory limit divided by it. The live heap and the
-	// stacks of a link are about a third of the default; the rest is the
-	// collector's headroom and everything else the process holds. Must be
-	// positive.
-	LinkMemoryByteCount int64
-	// The stream windows the links may reserve together, in bytes per link of
-	// the high watermark. yamux reserves the 256 KiB opening window of every
-	// stream, whether or not it carries anything, and a link keeps two topic
-	// streams open, one each way: 512 KiB. The default is twice that. A window
-	// may grow only while less than half of the bound is reserved, so growth
-	// never takes the room that opening windows need. Must be positive.
+	// The receive windows set aside for one link, in bytes: the high watermark
+	// is the windows of the whole process divided by it. yamux reserves the 256
+	// KiB opening window of every stream, whether or not it carries anything,
+	// and a link keeps two topic streams open, one each way: 512 KiB. The
+	// default is twice that, for the short streams of links that arrive
+	// together and for windows that grow. A window may grow only while less
+	// than half of the windows are reserved, so growth never takes the room
+	// that opening windows need. Must be positive.
 	LinkWindowByteCount int64
-	// The high watermark of a process whose memory limit gives a lower one.
-	// Non-positive sets no floor.
-	MinHighWater int
+	// The share of the process's memory limit that the receive windows of all
+	// links together may reserve, over 0 and at most a half.
+	WindowMemoryShare float64
+	// The connections the replica accepts, as a multiple of the high
+	// watermark: over 1, so links that arrive together are accepted before the
+	// next trim, and little over it, so its memory follows the watermark.
+	ConnShare float64
 	// The low watermark's share of the high one, over 0 and under 1. A replica
 	// over its high watermark closes the links above its low one, so a share
 	// near 1 costs few of the working links.
@@ -47,9 +48,9 @@ type LinkCapacitySettings struct {
 // A new instance on every call.
 func DefaultLinkCapacitySettings() *LinkCapacitySettings {
 	return &LinkCapacitySettings{
-		LinkMemoryByteCount: 512 * 1024,
 		LinkWindowByteCount: 1024 * 1024,
-		MinHighWater:        1024,
+		WindowMemoryShare:   0.5,
+		ConnShare:           1.25,
 		LowWaterShare:       0.875,
 	}
 }
@@ -64,11 +65,13 @@ type linkCapacity struct {
 
 // The capacity of a process under `memoryLimit` bytes.
 func newLinkCapacity(settings *LinkCapacitySettings, memoryLimit int64) *linkCapacity {
-	highWater := max(int(memoryLimit/settings.LinkMemoryByteCount), settings.MinHighWater)
-	// the counts scale with the high watermark; the windows are bounded here,
-	// since connect's default sizes them for a node of a few links
+	windowByteCount := int64(float64(memoryLimit) * settings.WindowMemoryShare)
+	// 16 links are what connect's limits take as the smallest node, and a
+	// connection manager with a watermark of zero never trims
+	highWater := max(int(windowByteCount/settings.LinkWindowByteCount), 16)
 	resourceLimits := connectgossip.DefaultNodeResourceLimits(highWater)
-	resourceLimits.MemoryByteCount = int64(highWater) * settings.LinkWindowByteCount
+	resourceLimits.MemoryByteCount = windowByteCount
+	resourceLimits.ConnCount = int(float64(highWater) * settings.ConnShare)
 	return &linkCapacity{
 		lowWater:       int(float64(highWater) * settings.LowWaterShare),
 		highWater:      highWater,
@@ -78,12 +81,14 @@ func newLinkCapacity(settings *LinkCapacitySettings, memoryLimit int64) *linkCap
 
 // The soft memory limit in effect, in bytes: the gossip service's own
 // (ApplyRuntimeSettings) or the one its environment names. A process that runs
-// without a limit, such as an operator with every service in one process, is
-// sized as the gossip service is by default.
+// without a limit is sized as the gossip service is by default. An operator
+// with every service in one process has one limit for all of them, so a limit
+// set there is not gossip's alone, and the windows of the links may take half
+// of what the services share.
 func processMemoryLimit() int64 {
 	// a negative limit reads the limit without changing it
 	memoryLimit := debug.SetMemoryLimit(-1)
-	if memoryLimit == math.MaxInt64 {
+	if memoryLimit <= 0 || memoryLimit == math.MaxInt64 {
 		return DefaultRuntimeSettings().MemoryLimit
 	}
 	return memoryLimit

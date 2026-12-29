@@ -53908,7 +53908,9 @@ Source, per gossip host:
   replica's stats push from gossip/mesh_metrics.go, and nothing at all
   before the node exists or after its run ends;
 - `process_open_fds{service="gossip"}`;
-- `go_memstats_heap_inuse_bytes{service="gossip"}`.
+- `go_memstats_heap_inuse_bytes{service="gossip"}`;
+- `go_gc_gomemlimit_bytes{service="gossip"}`: the replica's soft memory
+  limit.
 
 The replicas' links summed over hosts are also read against their 3-hour
 peak.
@@ -53919,6 +53921,7 @@ max by (host) (urnetwork_gossip_peers{env="main",service="gossip"})
 sum(max by (host) (urnetwork_gossip_peers{env="main",service="gossip"}))
   / max_over_time(sum(max by (host) (urnetwork_gossip_peers{env="main",service="gossip"}))[3h:1m])
 max by (host) (go_memstats_heap_inuse_bytes{env="main",service="gossip"})
+  / max by (host) (go_gc_gomemlimit_bytes{env="main",service="gossip"})
 ```
 
 Healthy:
@@ -53927,8 +53930,8 @@ Healthy:
   watermark of links. Above it, every 10 seconds, it closes the links older
   than their 60-second grace period down to the low watermark, and the
   members it closed redial at once. The watermarks follow the process's soft
-  memory limit (gossip/link_capacity.go): one link for every 512 KiB of it,
-  and seven eighths of that for the low one. Older builds had constants,
+  memory limit (gossip/link_capacity.go): one link for every 2 MiB of it, and
+  seven eighths of that for the low one. Older builds had constants,
   1,024 and 512. A healthy replica stays under the high watermark: after the
   fleet left on 11-11 they held 660–1,010 open fds each.
 - **Heap.** It was under 0.1 GB after the 22:15Z restart.
@@ -53948,8 +53951,10 @@ Thresholds (each judged at every one-minute evaluation of its hold):
   recovers in a minute or two, and the 11-11 22:09–22:15Z restarts of all
   four did not trip it.
 - WARN `gossip-heap-high`, per replica (target `<env>/gossip-heap/<host>`):
-  heap in use above 4 GiB for 30 minutes. Edge-4 crossed it by about 11-01
-  22Z and edge-3 by about 11-02 02Z. Both held 4.3–6.4 GB until the restart.
+  heap in use above 75% of the replica's soft memory limit for 30 minutes, or
+  above 4 GiB on a build that exports no limit or runs without one. Edge-4
+  crossed 4 GiB by about 11-01 22Z and edge-3 by about 11-02 02Z. Both held
+  4.3–6.4 GB until the restart.
 - `gossip-mesh-unobservable`: the read failed, a placed gossip host
   exported nothing at an evaluation, or a series was ambiguous.
 
@@ -53962,16 +53967,16 @@ False-negative qualifiers:
 - **Demand is not measured.** A member that cannot link at all (the lb's
   per-address connection cap, a failed hello) is not counted as wanting a
   link.
-- **The heap threshold is absolute.** A slow leak under 4 GiB is visible
-  only on the dashboard.
+- **The heap threshold is a share of the limit.** A slow leak under it is
+  visible only on the dashboard.
 
 ACTION:
 
 - **Saturated.** Raise the gossip process's soft memory limit
   (gossip/runtime_settings.go, or the service's `memory_limit`), which its
   watermarks follow, or add gossip replicas. A replica that exports a high
-  watermark of 1,024 at a larger limit runs a build whose watermarks were
-  constants: deploy the current one. Deploy gossip one host at a time. The
+  watermark of 1,024 under a limit over 2 GiB runs a build whose watermarks
+  were constants: deploy the current one. Deploy gossip one host at a time. The
   fleet's demand is the replicas' links summed; the capacity is the replicas
   times the high watermark.
 - **Links dropped.** Read §28.3 first: `provider-fleet-departure` in the same

@@ -1,8 +1,9 @@
 package gossip
 
-// The gossip service's Go runtime: 8 processors and GOGC 400 under a 4 GiB
-// soft memory limit (server CPUOPT20.md, taskworker, mcp and gossip 1; owner go
-// 2026-12-18).
+// The gossip service's Go runtime: 8 processors and GOGC 400 (server
+// CPUOPT20.md, taskworker, mcp and gossip 1; owner go 2026-12-18) under an
+// 8 GiB soft memory limit, which also sizes the links a replica holds
+// (link_capacity.go).
 //
 // At the runtime's defaults a gossip process ran on every processor of its
 // host (72-96) at GOGC 100. In CPUOPT20's second window, work stealing between
@@ -50,9 +51,15 @@ type RuntimeSettings struct {
 	// Sizing on 2026-12-18: in the 7 days before, the largest heap goal of a
 	// gossip process at GOGC 100 was 0.74 GB (go_memstats_next_gc_bytes), a
 	// live heap and roots of about 0.37 GB, and the largest resident set 0.92
-	// GB. At GOGC 400 that peak goal is about 1.85 GB. 4 GiB stays above it,
-	// and up to a live heap of about 0.8 GiB the collector runs no more often
-	// than GOGC 400 asks.
+	// GB. At GOGC 400 that peak goal is about 1.85 GB, which a 4 GiB limit
+	// covered.
+	//
+	// The limit is what a replica's links follow (link_capacity.go), and that
+	// sets it since 2026-12-29: 8 GiB carries 4096 links and leaves half of the
+	// process's memory to everything but their receive windows. It isn't
+	// reserved: the heap grows with the links a replica holds, and up to a live
+	// heap of about 1.6 GiB the collector runs no more often than GOGC 400 asks.
+	// The gossip containers have no memory cap.
 	MemoryLimit int64
 }
 
@@ -61,7 +68,7 @@ func DefaultRuntimeSettings() *RuntimeSettings {
 	return &RuntimeSettings{
 		MaxProcs:    8,
 		GCPercent:   400,
-		MemoryLimit: 4 * 1024 * 1024 * 1024,
+		MemoryLimit: 8 * 1024 * 1024 * 1024,
 	}
 }
 
