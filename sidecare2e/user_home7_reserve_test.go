@@ -17,6 +17,7 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	computemodel "github.com/urnetwork/sidecar/model"
+	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/model"
@@ -171,7 +172,7 @@ func TestE2eUserHome7ReserveFails(t *testing.T) {
 
 		// it is all in the hosted store, with the NAS off
 		awaitHome7Hosted(ctx, t, app)
-		nas.Stop()
+		stopsHome7Nas(t, closing, nas)
 		for store, texts := range files {
 			for path, text := range texts {
 				store.shows(ctx, t, closing, "phone", app, path, text)
@@ -297,7 +298,7 @@ func TestE2eUserHome7TeamMovesUp(t *testing.T) {
 		}
 		reopenHomePhone(ctx, t, world, sidecar.StorageModeHosted)
 		awaitHome7Hosted(ctx, t, phone.app)
-		nas.Stop()
+		stopsHome7Nas(t, closing, nas)
 		for path, text := range files {
 			notes.shows(ctx, t, closing, "phone", phone.app, path, text)
 		}
@@ -315,6 +316,17 @@ func TestE2eUserHome7TeamMovesUp(t *testing.T) {
 		closing.finish(ctx, t)
 		run.Complete()
 	})
+}
+
+// Switches the NAS off for the rest of the case. The app that has just opened, or the laptop, may be opening a session with
+// it right then, which nobody answers any more.
+func stopsHome7Nas(t testing.TB, closing *caseClose, nas *userVariantNative) {
+	t.Helper()
+	if err := closing.Surprises().Expect("a device was still opening a session with the NAS as it was switched off", sidecartest.CaseSurpriseError,
+		`\[tls\]`+caseRedisId+` client c=false `+nas.Binding.ClientId.String()+caseHandshakeUnanswered, 0, 2); err != nil {
+		t.Fatal(err)
+	}
+	nas.Stop()
 }
 
 // Waits until the phone's app uses the hosted store, with nothing left to move.
