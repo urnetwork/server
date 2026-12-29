@@ -134,7 +134,13 @@ func newTierReserveWorld(t testing.TB, args *tierReserveArgs) *tierReserveWorld 
 	world.jobs = jobs
 	// as in newUserTierStorageWorld: a plan's own storage comes before the credit (owner decision 1341), and a case stores
 	// far less than any plan includes
-	world.restoreIncluded = model.Testing_SetNetworkStorageIncluded(0, 0)
+	restoreIncluded := model.Testing_SetNetworkStorageIncluded(0, 0)
+	// evs refuses by the ledger's own price of a gigabyte, the case's
+	restoreLedger := model.Testing_SetNetworkStorageLedger(world.settings)
+	world.restoreIncluded = func() {
+		restoreLedger()
+		restoreIncluded()
+	}
 	return world
 }
 
