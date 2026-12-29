@@ -51,21 +51,20 @@ import (
 
 // What the team calls things in its rules, which no server may read, and the ports of build1.
 const (
-	userTeam4Contractors  = "contractors-north"
-	userTeam4Host         = "build1"
-	userTeam4PortRule     = "contractors-reach-build1"
-	userTeam4PortNote     = "Shell and preview for the northern contractors"
-	userTeam4ShellSocket  = "build1-shell-console"
-	userTeam4NotesSocket  = "build1-release-notes"
-	userTeam4DemoHost     = "cleo-demo"
-	userTeam4DocsHost     = "cleo-docs"
-	userTeam4ShellPort    = 22
-	userTeam4PreviewPort  = 8080
-	userTeam4DesktopPort  = 3389
-	userTeam4Message      = "message-1.txt"
-	userTeam4SavedEffect  = "rule change"
-	userTeam4ActsWithin   = 5 * time.Second
-	userTeam4PushQuestion = "sign and save this policy as the network's?"
+	userTeam4Contractors = "contractors-north"
+	userTeam4Host        = "build1"
+	userTeam4PortRule    = "contractors-reach-build1"
+	userTeam4PortNote    = "Shell and preview for the northern contractors"
+	userTeam4ShellSocket = "build1-shell-console"
+	userTeam4NotesSocket = "build1-release-notes"
+	userTeam4DemoHost    = "cleo-demo"
+	userTeam4DocsHost    = "cleo-docs"
+	userTeam4ShellPort   = 22
+	userTeam4PreviewPort = 8080
+	userTeam4DesktopPort = 3389
+	userTeam4Message     = "message-1.txt"
+	userTeam4SavedEffect = "rule change"
+	userTeam4ActsWithin  = 5 * time.Second
 )
 
 // One change of the team's rules takes four open flows from Cleo within five seconds and leaves the four beside them
@@ -98,8 +97,7 @@ func TestE2eUserTeam4NarrowsAContractor(t *testing.T) {
 		// Two admins save at once: Ben has his preview on the screen while Ana saves, so his yes signs nothing.
 		tip := narrow.ana.Follower().Client().Pin().GetVersion()
 		pushing := narrow.push(ctx, t, "ben-first.hujson", narrow.document(t, &userTeam4Rules{}))
-		pushing.Await(userTeam4PushQuestion)
-		pushing.Await("[y/N] ")
+		awaitUserPolicySave(t, pushing)
 		anaPin := narrow.saveAs(ctx, t, narrow.ana, &userTeam4Rules{open: true, desktop: true})
 		narrow.saved(t, anaPin.GetVersion(), "ana lets operators reach the desktop port")
 		if anaPin.GetVersion() <= tip {
@@ -123,7 +121,7 @@ func TestE2eUserTeam4NarrowsAContractor(t *testing.T) {
 
 		// A preview Ben declines changes nothing either.
 		declined := narrow.push(ctx, t, "ben-declined.hujson", narrow.document(t, &userTeam4Rules{desktop: true}))
-		declined.Await("[y/N] ")
+		awaitUserPolicySave(t, declined)
 		declined.Answer("no")
 		if words := declined.Finish(); !strings.Contains(words, "nothing changed") {
 			t.Fatalf("Ben's declined save said %q", words)
@@ -134,7 +132,7 @@ func TestE2eUserTeam4NarrowsAContractor(t *testing.T) {
 		// the same from the version that his ur acl log then shows.
 		ends := flows.watch()
 		narrowing := narrow.push(ctx, t, "ben-second.hujson", narrow.document(t, &userTeam4Rules{desktop: true}))
-		narrowing.Await("[y/N] ")
+		awaitUserPolicySave(t, narrowing)
 		var landed time.Time
 		var version uint64
 		if qualification.falls() {

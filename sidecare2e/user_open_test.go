@@ -750,7 +750,8 @@ func TestE2eUserOpen4(t *testing.T) {
 		stored(userOpenPath, version, laptopId, text(lines))
 		checkUserOpenGone(t, temp, private)
 
-		// 3. Her other computer changes another part meanwhile. The two merge without a question.
+		// 3. Her other computer changes another part meanwhile. The two merge without a question. The change is her own, and
+		// the network's config has no name of that computer to say, so the line says whose it is and never an id.
 		other := desk.witness.Sidecar()
 		window, _ = open("")
 		lines[0] = "# Trip to the lake"
@@ -758,7 +759,7 @@ func TestE2eUserOpen4(t *testing.T) {
 		editors.tell(ctx, t, window, "add Bring cash", "save", "quit")
 		window.ended(ctx, t)
 		lines, version = append(lines, "Bring cash"), version+1
-		if said := regexp.MustCompile(fmt.Sprintf(`Merged with .+'s change of \d\d:\d\d · Saved notes/123\.md · version %d · \+1`, version)); !said.MatchString(window.painted()) {
+		if said := regexp.MustCompile(fmt.Sprintf(`Merged with your change of \d\d:\d\d · Saved notes/123\.md · version %d · \+1`, version)); !said.MatchString(window.painted()) {
 			t.Fatalf("the merge ended with %q, want %s", window.painted(), said)
 		}
 		stored(userOpenPath, version, laptopId, text(lines))
