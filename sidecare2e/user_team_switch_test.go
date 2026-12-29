@@ -262,7 +262,7 @@ func TestE2eUserTeam1SwitchesBack(t *testing.T) {
 		number := awaitUserTeam1Number(ctx, t, handset.phone.app, "Ben's phone")
 		closing.Screens().Showed("Ben's phone", "its number", number)
 		closing.Screens().Says("Ben's phone", "its number", number)
-		approveUserTeam1OnLaptop(ctx, t, laptop.Sidecar(), number, joined.SidecarId)
+		approveUserTeam1OnLaptop(ctx, t, world, laptop, number, joined.SidecarId)
 		userRecoveryWait(ctx, t, "Ben's phone to find itself in the team", func() (bool, error) {
 			return readUserTeam1Admission(t, handset.phone.app).Admitted, nil
 		})

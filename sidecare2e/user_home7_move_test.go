@@ -36,8 +36,9 @@ func TestE2eUserHome7Move(t *testing.T) {
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Phone = false
 		settings.TerminalTimeout = featMoveWholeTimeout
-		settings.Configure = append(settings.Configure, closing.join, opensFeatMoveUp)
+		settings.Configure = append(settings.Configure, closing.join, opensFeatMoveUp, configureFeatPlans)
 		world := newUserVariantBase(t, settings)
+		attachFeatPlans(t, world)
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
 		world.SignUp(ctx, t)
