@@ -235,6 +235,23 @@ func movesFeatStoreUp(ctx context.Context, t testing.TB, native *userVariantNati
 	}
 }
 
+// Goes on with moving, the `ur storage migrate` on the NAS that moves its store up, until our servers have its log, and
+// stops the NAS then. It answers what the terminal showed.
+func cutsOffFeatMoveUp(ctx context.Context, t testing.TB, world *userVariantWorld, moving *userVariantTerminal) string {
+	t.Helper()
+	awaitPassiveVaultT3(t, ctx, "the hosted service to take the NAS's log", func(ctx context.Context) (bool, error) {
+		// the wizard may ask once more about what it found
+		if shown := moving.screen()[moving.seen:]; strings.HasSuffix(shown, "[y/N] ") {
+			moving.seen += len(shown)
+			moving.Answer("yes")
+		}
+		return 0 < world.HostedTip(ctx, t), nil
+	})
+	world.Nas.Stop()
+	words, _ := moving.End()
+	return words
+}
+
 // Brings the storage that our servers keep home to native, as its person does once no plan keeps it there: `ur storage
 // home` says what that means and moves it all on a yes. Every repo our servers have a place of has left them then.
 func bringsFeatStoreHome(ctx context.Context, t testing.TB, native *userVariantNative) {
