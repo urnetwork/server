@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"slices"
 	"sync"
 	"testing"
@@ -72,12 +73,29 @@ func TestE2eUserStore4OlderNames(t *testing.T) {
 			seed += 1
 			return version
 		}
+		// a letter and terms that begin with Dana's own words, which no service may ever hold in the clear
+		capture := world.T3().Net().Capture()
+		letterText, termsText := capture.CanaryText("dropped letter"), capture.CanaryText("kept terms")
+		writeText := func(path string, text string) userStoreRetentionVersion {
+			t.Helper()
+			rest := make([]byte, userStore4NamesByteCount)
+			if _, err := rand.NewChaCha8([32]byte{seed}).Read(rest); err != nil {
+				t.Fatal(err)
+			}
+			seed += 1
+			body := append([]byte(text+"\n"), rest...)
+			written, err := repo.Write(ctx, &sidecar.EvsWriteArgs{Path: path, Content: bytes.NewReader(body), Size: int64(len(body))})
+			if err != nil || written == nil {
+				t.Fatalf("write %s: %+v, %v", path, written, err)
+			}
+			return userStoreRetentionVersion{path: path, body: body, written: written}
+		}
 		var plan, draft, list []userStoreRetentionVersion
 		for range userStore4NamesPlanCount {
 			plan = append(plan, write(userStore4NamesPlanPath))
 		}
-		draft = append(draft, write(userStore4NamesDraftPath), write(userStore4NamesDraftPath))
-		terms := write(userStore4NamesTermsPath)
+		draft = append(draft, writeText(userStore4NamesDraftPath, letterText), write(userStore4NamesDraftPath))
+		terms := writeText(userStore4NamesTermsPath, termsText)
 
 		network.Retire(tablet)
 		pin, err := network.FileStatement(ctx, laptop, bridge.SignedType_SIGNED_SIDECAR_REVOKE, &bridge.SidecarRevoke{
@@ -105,6 +123,9 @@ func TestE2eUserStore4OlderNames(t *testing.T) {
 			if version := answer.version; answer.err != nil || answer.info.PushId != version.written.PushId || answer.info.SignerSidecarId != laptopId ||
 				answer.info.Drop != nil || !bytes.Equal(answer.content, version.body) {
 				t.Errorf("the desktop does not open version %d of %s: %d bytes, %+v, %v", version.written.PathVersion, version.path, len(answer.content), answer.info, answer.err)
+			}
+			if answer.version.written.PushId == draft[0].written.PushId {
+				showUserStore4Text(closing, "desktop", "the letter's first version", answer.content, letterText)
 			}
 		}
 		for path, count := range map[string]int{userStore4NamesPlanPath: len(plan), userStore4NamesDraftPath: len(draft)} {
@@ -154,6 +175,7 @@ func TestE2eUserStore4OlderNames(t *testing.T) {
 				t.Errorf("the %s's plan after the drop: %+v, %v", name, info, err)
 			}
 			userStoreRetentionRead(ctx, t, reader, terms, laptopId)
+			showUserStore4Text(closing, name, "the terms", readUserStore4AtOnce(ctx, reader, []userStoreRetentionVersion{terms})[0].content, termsText)
 		}
 
 		closing.expect(&caseNetwork{
@@ -162,7 +184,7 @@ func TestE2eUserStore4OlderNames(t *testing.T) {
 				laptopId: "laptop", tablet.Sidecar().Identity().SidecarId: "tablet",
 				network.Devices()[2].Sidecar().Identity().SidecarId: "desktop", network.Devices()[3].Sidecar().Identity().SidecarId: "phone",
 			},
-			files: []*caseRepoFile{{repo: phone, path: terms.path, versions: []*caseFileWrite{{"laptop", userStore4NamesByteCount}}}},
+			files: []*caseRepoFile{{repo: phone, path: terms.path, versions: []*caseFileWrite{{"laptop", len(terms.body)}}}},
 			statements: []string{
 				"sidecar_admit by laptop", "repo_create by laptop", "repo_grant by laptop", "sidecar_revoke by laptop",
 				"sidecar_admit by laptop", "sidecar_admit by laptop",
@@ -259,6 +281,13 @@ func readUserStore4AtOnce(ctx context.Context, repo *sidecar.EvsRepo, versions [
 	}
 	group.Wait()
 	return answers
+}
+
+// Tells the close the first line of what a device read there, and what it has to say.
+func showUserStore4Text(closing *caseClose, device string, screen string, content []byte, text string) {
+	line, _, _ := bytes.Cut(content, []byte("\n"))
+	closing.Screens().Showed(device, screen, string(line))
+	closing.Screens().Says(device, screen, text)
 }
 
 // Drops the history of paths with no window, while the worker answers its dry run, and gives the drop's id.
