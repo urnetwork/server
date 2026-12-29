@@ -305,6 +305,9 @@ func decodeSafeNoticeAnswer(t testing.TB, result *mcpclient.CallToolResult, data
 	}
 }
 
+// What an agent is told whose run can't be recorded yet (sidecar/mcp's errMcpStorageWaits).
+const safeNoticeStorageWaits = "the storage that keeps this device's work is not ready yet"
+
 // The session hands a whole task to a model without a TEE and waits for its answer.
 func (self *safeNoticeDesk) handTask(ctx context.Context, t testing.TB) error {
 	t.Helper()
@@ -323,7 +326,19 @@ func (self *safeNoticeDesk) handTask(ctx context.Context, t testing.TB) error {
 			}
 		}
 	})()
-	result, err := self.call(ctx, "harness_run", map[string]any{"harness": "ur", "model": directFixtureModel, "task": directFixturePrompt})
+	var result *mcpclient.CallToolResult
+	run := func() (err error) {
+		result, err = self.call(ctx, "harness_run", map[string]any{"harness": "ur", "model": directFixtureModel, "task": directFixturePrompt})
+		return err
+	}
+	// her storage may still be set up when the first task comes, and the answer says to send the same call again
+	waits := func(err error) bool { return err != nil && strings.Contains(err.Error(), safeNoticeStorageWaits) }
+	if err = run(); waits(err) {
+		userRecoveryWait(ctx, t, "a task to start once her storage is set up", func() (bool, error) {
+			err = run()
+			return !waits(err), err
+		})
+	}
 	if err != nil {
 		return err
 	}
