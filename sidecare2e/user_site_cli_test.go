@@ -397,7 +397,7 @@ func checkSite7Page(t *testing.T, what string, page *site7Read, tag *sidecar.Pic
 
 	// what each name in "Works with" is
 	works := []site7Group{
-		{Title: "Models", Names: []site7Name{{Text: "OpenAI"}, {Text: "Grok"}, {Text: "Antigravity"}, {Text: "Claude", Note: "* API plans only"}}},
+		{Title: "Models", Names: []site7Name{{Text: "OpenAI"}, {Text: "Grok"}, {Text: "Antigravity", Note: "* API plans only"}, {Text: "Claude", Note: "* API plans only"}}},
 		{Title: "Enclaves", Names: []site7Name{{Text: "AWS"}, {Text: "GCP"}}},
 		{Title: "Private decentralized infrastructure", Names: []site7Name{
 			{Text: "Cathedral · enclaves", Note: "Cathedral: URnetwork and Cathedral can run commands inside."},
