@@ -419,7 +419,7 @@ func checkBw6Team(ctx context.Context, t testing.TB, team *bw6Team, indexer *bw6
 	checkBw5Set(t, "the network's indexer", set, blocked, nil)
 	keyPath := sidecar.MailBlockKeyPathForTest()
 	key := func(client *sidecar.EvsClient) error {
-		_, err := client.Repo(mailboxId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: keyPath, Fresh: true}, &bytes.Buffer{})
+		_, err := client.Repo(mailboxId).ReadHead(sidecar.MailBlockKeyContextForTest(ctx), &sidecar.EvsReadArgs{Path: keyPath, Fresh: true}, &bytes.Buffer{})
 		return err
 	}
 	if err := key(phone.app.Core().EvsClient()); err != nil {
