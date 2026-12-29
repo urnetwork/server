@@ -6,7 +6,8 @@
 //	the computer   worldIndexerRoom, in place of the seller's: the core's own guest (EnclaveGuest) and daemon
 //	               (EnclaveDaemon) on a device of the world, as a room that gives no evidence. It makes its own keys, waits
 //	               for its bundle, enrolls with it, follows the log and answers EVIDENCE over the network's own links
-//	the broker     the room's side of it alone, in memory: B, one nonce, and the bundle that the Owner's device sealed
+//	the broker     the room's side of it, in memory: B, one nonce, and the bundle that the Owner's device sealed; and
+//	               its one word to a member's device, of where the computer of that B runs
 //	the Owner      lets the answered key in and seals the bundle by the core's EnclaveAdmitter, and names the enclave
 //	               as the network's indexer by DesignateIndexerSidecar
 //
@@ -312,6 +313,15 @@ func TestE2eIndexerEnclaveTellsAnotherMember(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		worldSettings := DefaultWorldSettings()
 		worldSettings.NetworkCount = 0
+		// a member's device reads where the computer runs from our broker, at its own origin
+		if worldSettings.T3 == nil {
+			worldSettings.T3 = sidecart3.DefaultT3WorldSettings()
+		}
+		if worldSettings.T3.Sidecar == nil {
+			worldSettings.T3.Sidecar = sidecart3.DefaultT3SidecarSettings()
+		}
+		worldSettings.T3.Sidecar.ServiceNames = append(worldSettings.T3.Sidecar.ServiceNames, worldBlockComputeLedger)
+		worldSettings.T3.Sidecar.ComputeTransport = func(api *sidecart3.T3Api) http.RoundTripper { return api.Transport() }
 		world := NewWorld(t, worldSettings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), 8*time.Minute)
@@ -363,6 +373,30 @@ func TestE2eIndexerEnclaveTellsAnotherMember(t *testing.T) {
 		}
 		defer room.boot(ctx, t)()
 		roomId := room.device.Sidecar().Identity().SidecarId
+
+		// The broker's word of this computer, which a check holds to its B before it takes the computer's own answer.
+		bootstrap := &protocol.EnclaveBootstrap{}
+		if err := proto.Unmarshal(room.bootstrap, bootstrap); err != nil {
+			t.Fatal(err)
+		}
+		bootstrapHash := sidecar.EnclaveBootstrapSha256(room.bootstrap)
+		view, err := proto.Marshal(&protocol.EnclaveView{
+			EnclaveId: enclaveId.Bytes(), Incarnation: bootstrap.GetIncarnation(), State: protocol.EnclaveState_ENCLAVE_STATE_RUNNING,
+			Role: protocol.EnclaveRole_ENCLAVE_ROLE_INDEXER, Provider: sidecar.EnclaveProviderCathedral, BootstrapSha256: bootstrapHash[:],
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := world.T3().Api().ServeService(worldBlockComputeLedger, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+			if request.Method != http.MethodGet || request.URL.Path != "/v1/enclaves/"+sidecar.EvsKeyId(enclaveId) {
+				http.NotFound(writer, request)
+				return
+			}
+			writer.Header().Set("Content-Type", "application/x-protobuf")
+			writer.Write(view)
+		})); err != nil {
+			t.Fatal(err)
+		}
 
 		// let in, and not the network's indexer yet: there is nothing to tell and nothing to ask
 		if notice, err := cleo.Sidecar().EnclaveIndexerNotice(ctx); err != nil || notice != nil {

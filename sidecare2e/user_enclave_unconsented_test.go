@@ -145,6 +145,12 @@ func TestE2eUserEnc3Unconsented(t *testing.T) {
 		core := tablet.device.Sidecar()
 		tabletId := core.Identity().SidecarId
 		tablet.relay = world.reach(ctx, t, room, core)
+		// the person's screen is an app's, and an app opens its copy of the Team before it shows anything of theirs
+		replica, err := core.OpenMemberReplica(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer replica.Close()
 		tablet.control = core.NewHarnessRemoteControl(ctx)
 		defer tablet.control.Close()
 		consented := func(at *sidecar.Sidecar) bool {
