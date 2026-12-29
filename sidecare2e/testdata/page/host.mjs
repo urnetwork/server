@@ -239,7 +239,7 @@ function sendBeacon(url, body) {
 }
 
 // What the browser does with a file its page shares or downloads. sheet says what the person does with the share sheet:
-// share, cancel, or empty for a browser with none.
+// share, cancel, late for a tap that no longer counts, once, or empty for a browser with none.
 class FileOutlet {
   constructor() { Object.assign(this, {sheet: "", kept: []}); }
 
@@ -254,6 +254,10 @@ class FileOutlet {
       share: async ({files}) => {
         const {sheet} = this;
         if (sheet === "cancel") throw new DOMException("Share canceled", "AbortError");
+        if (sheet === "late") {
+          this.sheet = "share";
+          throw new DOMException("Must be handling a user gesture", "NotAllowedError");
+        }
         await this.keep("share", files[0].name, files[0]);
       },
     };
@@ -264,10 +268,10 @@ class FileOutlet {
 // ur.io's file screen on a tab (mmm's areas/bot/files), over the page's own client. The Worker's controller fileEditor has the file,
 // its history and its drafts, and the page has what a snapshot says, by its own applySnapshot and Typing. The person's acts are
 // its methods, each over once the controller rests. A copy that the controller made meanwhile is shared or downloaded as
-// useFileText.js does it.
+// useFileText.js does it: a download starts once the controller says that the record has it.
 class FileScreen {
   constructor(tab) {
-    Object.assign(this, {tab, id: "", snapshot: null, given: "", names: null, wake: null});
+    Object.assign(this, {tab, id: "", snapshot: null, given: "", download: null, late: null, wake: null});
     tab.client.watchViews(({id, from, snapshot, ended}) => {
       if (id !== this.id) return;
       // null where one was missed, which rest reads
@@ -295,7 +299,16 @@ class FileScreen {
       const {view, copy} = this.snapshot;
       if (copy && copy.file !== this.given) {
         this.given = copy.file;
-        await this.act("copied", {file: copy.file, kind: await this.give(copy, view)});
+        const kind = await this.give(copy, view);
+        // the page says that the file is ready, and waits for one more tap
+        if (kind === "late") return;
+        await this.act("copied", {file: copy.file, kind});
+        this.snapshot = null;
+      } else if (copy?.recorded && this.download?.file === copy.file) {
+        const {file, name, blob} = this.download;
+        this.download = null;
+        await this.tab.outlet.keep("download", name, blob);
+        await this.act("copied", {file, kind: "started"});
         this.snapshot = null;
       } else if (view.closed || !(view.busy || view.reading)) {
         if (view.file) this.typing.take({text_revision: view.text_revision, text: this.snapshot.text ?? ""});
@@ -307,6 +320,7 @@ class FileScreen {
     }
   }
 
+  // What becomes of a copy: share, download, "" for neither, or late where the browser wants another tap for its sheet.
   async give({file, name, share}, view) {
     const {ok, blob} = await this.tab.client.takeFile({file});
     if (!ok) return "";
@@ -319,9 +333,13 @@ class FileScreen {
         return "share";
       } catch (error) {
         if (error.name === "AbortError") return "";
+        if (error.name === "NotAllowedError") {
+          this.late = {file, files};
+          return "late";
+        }
       }
     }
-    await outlet.keep("download", name, blob);
+    this.download = {file, name, blob};
     return "download";
   }
 
@@ -329,7 +347,7 @@ class FileScreen {
   async leave() {
     const {id} = this;
     this.id = "";
-    this.names = null;
+    this.late = null;
     if (id) await this.ask("view_close", {view: id});
   }
 
@@ -347,11 +365,12 @@ class FileScreen {
     await this.rest();
   }
 
-  // Asks for the names that this browser put away too, which the screen has nothing to press for.
+  // The tap on Search more, which the screen has while the controller takes it.
   async searchMore() {
-    const reply = await this.tab.client.findFiles({query: this.snapshot.view.words, more: true});
-    if (reply.ok !== true) throw new Error("find more: " + reply.code);
-    this.names = reply.files.find;
+    const {away_count: away, can_search_more: can} = this.snapshot.view;
+    if (!(away > 0 && can)) throw new Error(`the screen has no Search more to tap: ${away} repos away`);
+    await this.act("searchMore", {});
+    await this.rest();
   }
 
   async edit(text, cursor) {
@@ -375,6 +394,15 @@ class FileScreen {
     await this.rest();
   }
 
+  // The tap that a file waits for which was read too late for the first one.
+  async finishShare() {
+    const {file, files} = this.late;
+    this.late = null;
+    await this.tab.outlet.navigator().share({files});
+    await this.act("copied", {file, kind: "share"});
+    await this.rest();
+  }
+
   async handOver(path, share) {
     await this.act("handOver", {path, share});
     await this.rest();
@@ -382,7 +410,7 @@ class FileScreen {
 
   shown() {
     const {view = {}, copy = null} = this.snapshot ?? {};
-    return {...view, text: view.file ? this.typing.text : "", handoff: copy !== null, names: this.names};
+    return {...view, text: view.file ? this.typing.text : "", handoff: copy !== null};
   }
 }
 

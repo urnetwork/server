@@ -160,7 +160,7 @@ func TestE2eUserLife6FormatTurnOn(t *testing.T) {
 		// Dana's first computer founds the network and lets the laptop in. It isn't updated in this story.
 		world.Owner = bootstrapUserStart1(ctx, t, world.Network)
 		current := world.binary
-		world.binary = older
+		world.binary, world.pass = older, "dana-fixture-device-pass"
 		laptop := world.AddNative(ctx, t, userVariantLaptop)
 		world.Laptop = laptop
 		laptopId := laptop.Binding.SidecarId
@@ -328,7 +328,8 @@ func TestE2eUserLife6FormatTurnOn(t *testing.T) {
 
 		// 5. Both are updated, on what they kept, and go on.
 		laptop.Stop()
-		laptop.profile.binary = current
+		// the ur of today opens the keychain by its key file, though a pass is set (DESIGN.md 5.9)
+		laptop.profile.binary, laptop.pass = current, ""
 		laptop.Start(ctx, t)
 		laptop.AwaitConfig(ctx, t, onAt)
 		if status, err := laptop.run(ctx, "status"); err != nil || strings.Contains(status, "which this ur does not know") {

@@ -334,6 +334,10 @@ func TestE2eUserSite1(t *testing.T) {
 			args.Files[name] = data
 		}
 	}))
+	// the release holds them now, and the worker's disk is small
+	if err := os.RemoveAll(staged); err != nil {
+		t.Fatal(err)
+	}
 	publicKey, err := release.Pair.InstallKeyLine()
 	if err != nil {
 		t.Fatal(err)

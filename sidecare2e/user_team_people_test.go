@@ -244,7 +244,7 @@ func (self *userTeam5People) shareReport(ctx context.Context, t testing.TB) {
 		t.Fatalf("Cleo's phone filed no request: %v", err)
 	}
 	approvals := self.anaPhone.GetApprovals()
-	item := awaitUserRecordApprovalItem(ctx, t, approvals, requestId)
+	item := awaitUserTeam6AskedItem(ctx, t, approvals, requestId, "Cleo's request on Ana's phone")
 	if asked := item.AccessRequest; item.Kind != sdk.SidecarApprovalKindAccessRequest || asked == nil || asked.RepoId == nil || asked.RepoId.String() != repoId.String() ||
 		asked.Access != "writer" || !asked.SubjectIsMember || asked.SubjectId == nil || asked.SubjectId.String() != self.cleo.MemberId.String() {
 		t.Fatalf("Ana's phone shows Cleo's request as %+v", item.AccessRequest)

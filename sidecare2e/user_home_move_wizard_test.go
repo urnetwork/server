@@ -156,6 +156,35 @@ func (self *home4Walk) resolve(ctx context.Context, t testing.TB, id *sdk.Id, ch
 	})
 }
 
+// Answers for the phone's list of what listens on it, where the wizard asks: a device makes one by itself ten seconds in
+// (DESIGN-COMPUTE 26.6), which on a slow machine is before it moves, and of what a network has one of the wizard asks
+// (DESIGN 11.12). Sam merges it where that is offered, and else leaves it, which is all that is offered into a store with
+// a log of its own: each device writes its own list again there. It answers whether the wizard asked.
+func (self *home4Walk) mergesListeners(ctx context.Context, t testing.TB) bool {
+	t.Helper()
+	for i := range self.last.Clashes.Len() {
+		clash := self.last.Clashes.Get(i)
+		if clash.Kind != protocol.RepoKind_REPO_KIND_LISTENERS.String() {
+			continue
+		}
+		choices := []string{}
+		for j := range clash.Choices.Len() {
+			choices = append(choices, clash.Choices.Get(j))
+		}
+		merge, skip := string(sidecar.SidecarMigrationMerge), string(sidecar.SidecarMigrationSkip)
+		if !clash.Open || clash.Reason != sidecar.SidecarMigrationClashSingleton ||
+			!slices.Equal(choices, []string{skip}) && !slices.Equal(choices, []string{merge, skip}) {
+			self.log(t)
+			t.Fatalf("the wizard asks about the lists of what listens %+v with %v", clash, choices)
+		}
+		if answer := self.resolve(ctx, t, clash.ClashId, sidecar.SidecarMigrationResolution(choices[0])); !answer.Ok {
+			t.Fatalf("%s the lists of what listens: %+v", choices[0], answer)
+		}
+		return true
+	}
+	return false
+}
+
 // What the wizard shows, for a test that failed.
 func (self *home4Walk) log(t testing.TB) {
 	t.Helper()
@@ -429,6 +458,9 @@ func TestE2eUserHome4(t *testing.T) {
 		var settingsId *sdk.Id
 		for i := range clashed.Clashes.Len() {
 			clash := clashed.Clashes.Get(i)
+			if clash.Kind == protocol.RepoKind_REPO_KIND_LISTENERS.String() {
+				continue
+			}
 			choices, want := []string{}, []string{"keep-both", "merge", "skip"}
 			for j := range clash.Choices.Len() {
 				choices = append(choices, clash.Choices.Get(j))
@@ -446,7 +478,11 @@ func TestE2eUserHome4(t *testing.T) {
 				t.Errorf("the wizard asks %+v with %v, not %v", clash, choices, want)
 			}
 		}
-		if settingsId == nil || clashed.Clashes.Len() != len(answers)+1 || clashed.MovedByteCount != 0 {
+		asked := len(answers) + 1
+		if walk.mergesListeners(ctx, t) {
+			asked += 1
+		}
+		if settingsId == nil || clashed.Clashes.Len() != asked || clashed.MovedByteCount != 0 {
 			walk.log(t)
 			t.Fatalf("the wizard asks %d questions, about the settings: %t", clashed.Clashes.Len(), settingsId != nil)
 		}
@@ -670,6 +706,7 @@ func TestE2eUserHome4RoomRunsOut(t *testing.T) {
 		}
 		walk.start(ctx, t, "go on without the films")
 		walk.settles(ctx, t, "the question about the notes", sidecar.SidecarMigrationClashed)
+		walk.mergesListeners(ctx, t)
 
 		// the laptop fills the room while the question stands, until the NAS takes no more of it
 		filled, fillers := 0, map[string]string{}
@@ -783,10 +820,10 @@ func TestE2eUserHome4RoomRunsOut(t *testing.T) {
 }
 
 // HOME-4 into the plan's storage. Sam's NAS holds her network's store, with a git repo of her laptop's and her phone's
-// photos. On her compute plan nothing moves by itself and no device shows a move. She starts it at the NAS's terminal and
-// closes her phone's app, and the NAS goes off once the hosted service has its log: the laptop's app and the phone's, open
-// again, each show the NAS's move, which neither of them may start. The NAS goes on by itself as it is back, and again after
-// it lost its network. With chaos evs then leaves one repo's cut-over unconfirmed, which the NAS repeats. The laptop pushes
+// photos. On her compute plan nothing moves by itself: each device offers the move of what the NAS holds, and none shows a
+// move. She starts it at the NAS's terminal and closes her phone's app, and the NAS goes off once the hosted service has
+// its log: the laptop's app and the phone's, open again, each show the NAS's move, which neither of them may start. The NAS
+// goes on by itself as it is back, and again after it lost its network. With chaos evs then leaves one repo's cut-over unconfirmed, which the NAS repeats. The laptop pushes
 // meanwhile, and what it pushed is in the hosted store with the rest. No device's bar is left.
 func moveHome4IntoPlan(t *testing.T, run *userVariantRun, closing *caseClose) {
 	git, err := exec.LookPath("git")
@@ -798,6 +835,7 @@ func moveHome4IntoPlan(t *testing.T, run *userVariantRun, closing *caseClose) {
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.TerminalTimeout = featMoveWholeTimeout
 		settings.Configure = append(settings.Configure, closing.join, opensFeatMoveUp, configureFeatPlans)
+		asksHome7Plan(settings)
 		world := newUserVariantBase(t, settings)
 		attachFeatPlans(t, world)
 		ctx, cancel := world.World.StepContext(t.Context(), 12*time.Minute)
@@ -851,15 +889,8 @@ func moveHome4IntoPlan(t *testing.T, run *userVariantRun, closing *caseClose) {
 			return lines
 		}
 
-		// the plan alone moves nothing, and no device shows a move that nobody started
-		for device, bar := range bars() {
-			if bar.Kind != "none" {
-				t.Errorf("before she moves the store the %s's bar reads %+v", device, bar)
-			}
-			if migrations := home4Migrations(ctx, t, apps[device]); migrations.Len() != 0 {
-				t.Errorf("before she moves the store the %s lists %d moves, the first %+v", device, migrations.Len(), migrations.Get(0))
-			}
-		}
+		// the plan alone moves nothing: every device offers it (DESIGN-UI ST13), and none shows a move that nobody started
+		awaitHome7Offer(ctx, t, world, apps)
 		awaitFeatWords(ctx, t, nas, "Your storage can move to URnetwork.", "storage", "migrate")
 		if state, words := userHome5NasStatus(ctx, t, nas); state.Migration != "" {
 			t.Fatalf("the NAS has a move that nobody started:\n%s", words)
@@ -986,6 +1017,8 @@ func moveHome4IntoPlan(t *testing.T, run *userVariantRun, closing *caseClose) {
 		// the hosted store goes on with the NAS's log, and the NAS makes the phone's photos the network's
 		expected := photos.caseNetwork(append(photos.caseFiles("phone", photosFiles), notes), "indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas",
 			"repo_create by laptop", "repo_create by phone", "repo_grant by phone",
+			// her yes to the move made the NAS an admin of what her laptop and her phone made (owner decision 1619)
+			"repo_admin by nas", "repo_admin by nas",
 			// the log says that the storage comes from the NAS. That nothing does any more it says once the copy there is deleted
 			"indexer_set by nas")
 		expected.community, expected.reached = false, true

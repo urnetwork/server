@@ -5,13 +5,14 @@
     "zeroWaits": true,
     "noWorkLeftBehind": true,
     "secretsStaySecret": true,
+    "outsideMail": false,
     "guidesPublished": true
   },
   "definitions": [
     {
       "claim": "value",
       "id": "value",
-      "version": 1,
+      "version": 2,
       "measure": "how much finished work you get for what you spend and how long it takes",
       "denominator": "the same tasks finished by the baseline",
       "baseline": "Opus 5.5 working alone in sidecar",
@@ -20,12 +21,29 @@
   ],
   "evidence": [
     {
-      "id": "value-projected-75a12d03019c",
+      "id": "files-gemma-4-26b-luna-projected-2026-12-08",
+      "claim": "value",
+      "status": "approved",
+      "approval": "the owner, 2026-12-24",
+      "definitionId": "mentor-pair-value",
+      "definitionVersion": 1,
+      "basis": "projected",
+      "taskType": "files",
+      "work": "file work",
+      "figure": 36,
+      "pair": "Gemma 4 26B on your own 48 GiB desktop, reviewed by GPT-6 Luna on a ChatGPT plan",
+      "baseline": "Opus 5.5 working alone in the same Harness",
+      "pricesDate": "December 8, 2026",
+      "source": "DESIGN-COMPUTE §40.4, the table of 2026-12-08, Files and data; its parts from §40.16's footnote",
+      "footnote": "Projected, not yet measured: how much finished work you get for what you spend and how long it takes, for work with files and data, compared with Opus 5.5 working alone in the same Harness. The pair is Gemma 4 26B on your own 48 GiB desktop, reviewed by GPT-6 Luna on a ChatGPT plan, at prices of December 8, 2026. It's mostly price: the worker is local and free, and a finished task costs about 1/158 as much. The pair finishes fewer tasks, 72% against 91%, and takes about 4 times as long. On your ChatGPT plan there's no charge per task within its limits."
+    },
+    {
+      "id": "value-projected-cb50d77b2628",
       "claim": "value",
       "status": "approved",
       "approval": "SITE-7's fixture",
       "definitionId": "value",
-      "definitionVersion": 1,
+      "definitionVersion": 2,
       "basis": "projected",
       "taskType": "files",
       "work": "file work",
@@ -34,9 +52,14 @@
       "pair": "Gemma 4 26B on a 48 GiB desktop with GPT-6 Luna on a ChatGPT plan as its mentor",
       "baseline": "Opus 5.5 working alone in sidecar",
       "pricesDate": "Dec 8",
-      "source": "projections.json of release pick-fixture, SHA-256 c584f20362570db1e2953a5f64a07a17890ce483fd9a7fda2509fb137f4f1784",
+      "source": "projections.json of release pick-fixture, SHA-256 8c502dfda2cb8ad80692c0cb56988c6cb11281778f6fba406e21804535fd9aa0",
       "footnote": "Projected, not yet measured: how much finished work you get for what you spend and how long it takes, against Opus 5.5 working alone in sidecar, for Gemma 4 26B on a 48 GiB desktop with GPT-6 Luna on a ChatGPT plan as its mentor, at prices of Dec 8. Mostly price: the worker local and free, about 1/158 the cost per finished task; finishes fewer, 72% against 91%, and takes about 4 times as long. On your ChatGPT plan, no charge per task within its limits."
     }
   ],
-  "withdrawals": []
+  "withdrawals": [
+    {
+      "evidenceId": "files-gemma-4-26b-luna-projected-2026-12-08",
+      "reason": "replaced by value-projected-cb50d77b2628"
+    }
+  ]
 }

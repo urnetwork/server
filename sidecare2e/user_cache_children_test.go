@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -76,7 +77,7 @@ func requireUserCache7Read(t testing.TB, name string, call *computetest.FakeTeeC
 	}
 }
 
-// Dana's agent on a TEE model, with a larger one as its mentor: a lost answer is asked for again, two failed checks take
+// Dana's agent on a TEE model, with a larger one as its mentor: a lost answer is asked for again on her Retry, two failed checks take
 // a fresh attempt, and that attempt launches two children and asks its mentor three times.
 func TestE2eUserCache7(t *testing.T) {
 	requireUserSdkFixture(t)
@@ -159,19 +160,37 @@ func TestE2eUserCache7(t *testing.T) {
 		}
 
 		stock.at(0, 2, func() { world.cut(ctx, dana) })
-		turn := agent.prompt(ctx, userCache7Task)
+		after := agent.send(userCache7Task)
+		// a call that may have been paid is never made again by itself (decision 1246): Dana is told so, and says Retry
+		cut := dana.events.until(ctx, agent.id, after, sidecar.HarnessEventUiRequest)
+		asked := cut[len(cut)-1].UiRequest()
+		if asked == nil || asked.Facts == nil || !asked.Facts.MaybeCharged || !strings.Contains(asked.Message, sidecar.HarnessUiMaybeChargedText) ||
+			!slices.Contains(asked.Options, sidecar.HarnessFailureRetry) || losing.Load() {
+			t.Fatalf("the app asks Dana about the lost answer with %+v", asked)
+		}
+		again, err := json.Marshal(map[string]string{"value": sidecar.HarnessFailureRetry})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := dana.view.RespondUi(asked.Id, string(again)); err != nil {
+			t.Fatalf("Dana's Retry from the app: %v", err)
+		}
+		turn := agent.await(ctx, after)
 		if turn.failure != "" || turn.answer != "The two piers hold five boats." || world.seller.service.Remaining() != 0 {
 			calls := world.seller.service.Calls()
 			t.Fatalf("the run ended with %q, %q and %d answers unasked, its last call\n%s", turn.answer, turn.failure, world.seller.service.Remaining(), calls[len(calls)-1].Body)
 		}
-		retries := 0
+		asks := 0
 		for _, event := range turn.events {
-			if event.Type == sidecar.HarnessEventAutoRetryStart {
-				retries++
+			switch event.Type {
+			case sidecar.HarnessEventAutoRetryStart:
+				t.Fatal("a call that may have been paid was made again by itself")
+			case sidecar.HarnessEventUiRequest:
+				asks++
 			}
 		}
-		if retries != 1 || losing.Load() {
-			t.Fatalf("the app showed %d retries of one lost answer", retries)
+		if asks != 1 {
+			t.Fatalf("the app asked Dana %d times about one lost answer", asks)
 		}
 
 		calls := map[string][]*computetest.FakeTeeCall{}
@@ -265,9 +284,10 @@ func TestE2eUserCache7(t *testing.T) {
 		// what the calls held and paid stands on the broker's stores alone
 		stock.at(1, 2, func() { world.cut(ctx, dana) })
 		dana.events.settled(ctx, agent.agent.Id().String(), 0)
-		closing.Screens().Says(userTeeLaptop, userTeeView, "The two piers hold five boats.", string(sidecar.HarnessEventAutoRetryStart), "Two boats at the right pier.")
-		// each answered turn of the agent's and its children's, and each consult; the reviewer's call is in its verdict
-		world.finish(ctx, closing, dana, len(workers)-retries+len(consults), map[string]string{"the task": userCache7Task,
+		closing.Screens().Says(userTeeLaptop, userTeeView, "The two piers hold five boats.", sidecar.HarnessUiMaybeChargedText, "Two boats at the right pier.")
+		// each answered turn of the agent's and its children's, the lost one not among them, and each consult; the reviewer's
+		// call is in its verdict
+		world.finish(ctx, closing, dana, len(workers)-1+len(consults), map[string]string{"the task": userCache7Task,
 			"a brief": userCache7Left, "a question": questions[0], "a file": "three boats at the left pier", "advice": "Look at pier 1 again."}, nil)
 		stock.finish(t)
 	})

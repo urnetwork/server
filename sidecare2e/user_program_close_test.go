@@ -43,6 +43,8 @@ const (
 	prog2Laptop  = "Sam's laptop"
 	prog2Phone   = "Sam's phone"
 	prog2List    = "ur program ls"
+	// what ur says of a schedule that waits for the approval of a changed program (owner decision 1256)
+	prog2WaitsApproval = "Paused: your approval no longer covers this program, for example because the program has changed. To go on, set the schedule again: ur program schedule "
 
 	// Cleo's two messages
 	prog1BeforeTrust = "Stage time, before trust"

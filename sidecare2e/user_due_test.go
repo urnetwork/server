@@ -3512,6 +3512,13 @@ func TestE2eUserDue18Helpers(t *testing.T) {
 	// The close holds the case to a P0 test's five minutes, as in TestE2eUserDue18.
 	settings.Timeout = 9 * time.Minute
 	settings.Hosts = append(settings.Hosts, build)
+	settings.Configure = func(host string, core *sidecar.SidecarSettings) {
+		if host == build.Name {
+			// her enclave's run has 32 at work, or half its logical cores (DESIGN-COMPUTE 34.8). This core of it runs as a
+			// desktop's does, whose 200 are not its own
+			core.Harness.AgentDesktopConcurrentCount = 1
+		}
+	}
 	settings.ContextWindow = 1024 * 1024
 	// 500 helpers journal some ten thousand entries. Dana's daemons send them while the helpers work, not all at once when
 	// she reads the run.
@@ -3821,11 +3828,14 @@ func (self *dueScouts) finish(ctx context.Context, t testing.TB, app *dueHostVie
 // Dana has a session open on each of hosts from her computer from, where self's
 // app runs, which is what lets the Harness there place its own work on them.
 //
-// The computer's own core attaches, as its ur daemon does for whoever asks it.
-// The app can't ask: ur daemon opens another device for no app that doesn't say
-// whose it is, and Attach has no way to say it, as Manage and Join have.
+// The computer's own core attaches, and has a member replica from here on, as
+// the core has that an app runs itself: no other core opens the person's other
+// devices by itself, or gives its Harness a host there. Through ur daemon a
+// person's link to another device of theirs is theirs alone, since any program
+// there could use one (the controller's personOnly).
 func (self *dueHostView) openSessions(ctx context.Context, t testing.TB, from *dueHostDevice, hosts ...*dueHostDevice) {
 	t.Helper()
+	t.Cleanup(from.device.Sidecar().UseMemberReplicaForTest(t))
 	for _, host := range hosts {
 		prompt := "Stand by on " + host.name + "."
 		turn := &dueCapacityTurn{text: "Standing by."}

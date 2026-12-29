@@ -108,7 +108,9 @@ func runRec6Case(t *testing.T, about *rec6Case, installed []*computetest.FakeHom
 			settings: settings, harness: about.Harnesses, dana: newCasePerson(closing, "dana", nil)}
 		ctx, cancel := world.World.StepContext(t.Context(), settings.CaseTimeout)
 		defer cancel()
-		for _, skill := range sidecar.SkillSet(sidecar.DefaultSidecarSettings()) {
+		release := sidecar.DefaultSidecarSettings()
+		release.Support.ServiceEnabled = false
+		for _, skill := range sidecar.SkillSet(release) {
 			world.skills = append(world.skills, skill.Name)
 		}
 		slices.Sort(world.skills)
@@ -138,14 +140,27 @@ func rec6Phone(settings *userVariantSettings) {
 	settings.PhoneComponents = append(settings.PhoneComponents, sdk.SidecarComponentSockets)
 }
 
-// The `ur` of a release that offers all six harnesses.
+// The `ur` of a release that offers all six harnesses and whose support switch is off, so that one skill's feature is off:
+// this tree's release has them all on (owner decision 1196).
 func rec6ReleaseUr(t testing.TB, version string) string {
 	t.Helper()
 	names := []string{}
 	for _, harness := range rec6Harnesses() {
 		names = append(names, harness.name)
 	}
-	return inst1ReleaseUr(t, "agy, gemini and copilot need the ur of a release that offers them", &computetest.FakeReleaseUrArgs{Version: version, Harnesses: names})
+	manifest, err := sidecar.InferReleaseManifest(sidecar.DefaultInferSettings())
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest.Support = false
+	models, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if read, err := sidecar.ParseInferManifest(models, sidecar.DefaultInferSettings()); err != nil || read.Support {
+		t.Fatalf("a release with support off has no such manifest: %v", err)
+	}
+	return inst1ReleaseUr(t, "agy, gemini and copilot need the ur of a release that offers them", &computetest.FakeReleaseUrArgs{Version: version, Models: models, Harnesses: names})
 }
 
 // The skill the case edits.

@@ -112,8 +112,9 @@ type notice7Team struct {
 	ownerOfRecord server.Id
 }
 
-// Makes a Team of Ana's with Ben in it.
-func (self *notice7World) newTeam(ctx context.Context, t testing.TB, name string, benDeviceCount int) *notice7Team {
+// Makes a Team of Ana's with Ben as its second Owner. He has a device in it: nobody becomes an Owner before one of their
+// own stands (sidecar's config_owner.go; owner decisions 1315, 1338).
+func (self *notice7World) newTeam(ctx context.Context, t testing.TB, name string) *notice7Team {
 	t.Helper()
 	settings := DefaultWorldTeamSettings()
 	settings.Name = name
@@ -131,7 +132,7 @@ func (self *notice7World) newTeam(ctx context.Context, t testing.TB, name string
 	if networks := notice7Networks(ctx, team.ana.UserId); len(networks) != 0 || team.ownerOfRecord == team.ana.UserId {
 		t.Fatalf("%s's first Owner still has networks of her own: %v", name, networks)
 	}
-	team.ben = self.addMember(ctx, t, team, name+"-ben", benDeviceCount)
+	team.ben = self.addMember(ctx, t, team, name+"-ben", 1)
 	if _, err := team.FileStatement(ctx, team.anaDevice, bridge.SignedType_SIGNED_ADMIN_SET, &protocol.AdminSet{
 		Owners: [][]byte{team.ana.MemberId.Bytes(), team.ben.MemberId.Bytes()}, Threshold: 1,
 	}); err != nil {
@@ -446,8 +447,6 @@ func (self *notice7World) requireGivenNetwork(ctx context.Context, t testing.TB,
 // One way a Team's first Owner loses her membership by another's act.
 type notice7Removal struct {
 	how string
-	// a device of Ben's signs it
-	signed bool
 	// asks once, and says whether the server did it
 	ask func(ctx context.Context, t testing.TB, world *notice7World, team *notice7Team) bool
 }
@@ -455,8 +454,7 @@ type notice7Removal struct {
 // Every way a device's access to a network ends.
 func newNotice7Removals() []*notice7Removal {
 	return []*notice7Removal{{
-		how:    "the Owner's removal",
-		signed: true,
+		how: "the Owner's removal",
 		ask: func(ctx context.Context, t testing.TB, world *notice7World, team *notice7Team) bool {
 			return team.DenyMember(ctx, team.ben, team.ana) == nil
 		},
@@ -481,8 +479,7 @@ func newNotice7Removals() []*notice7Removal {
 		},
 	}, {
 		// Ana is an ordinary member by then
-		how:    "the signed removal",
-		signed: true,
+		how: "the signed removal",
 		ask: func(ctx context.Context, t testing.TB, world *notice7World, team *notice7Team) bool {
 			t.Helper()
 			benDevice := team.ben.Devices()[0]
@@ -536,7 +533,7 @@ func TestE2eUserNotice7(t *testing.T) {
 		defer session.Testing_SetSessionCreationEnabled(true)()
 
 		// 1. Cleo has a network of her own beside the Team, Ana's own network is the Team, and Uri knows none of them.
-		team := world.newTeam(ctx, t, "notice-fields", 1)
+		team := world.newTeam(ctx, t, "notice-fields")
 		ana, ben := team.ana, team.ben
 		cleo := world.addMember(ctx, t, team, "notice-cleo", 0)
 		// step 2 removes Dov, who joins now: Ana's new password signs out the laptop she admits people on
@@ -655,11 +652,7 @@ func TestE2eUserNotice7(t *testing.T) {
 
 		// 2. Each way another person's act ends the first Owner's membership, each in a Team of its own.
 		for i, removal := range newNotice7Removals() {
-			benDeviceCount := 0
-			if removal.signed {
-				benDeviceCount = 1
-			}
-			old := world.newTeam(ctx, t, fmt.Sprintf("notice-left-%d", i), benDeviceCount)
+			old := world.newTeam(ctx, t, fmt.Sprintf("notice-left-%d", i))
 			anaId, anaMember := old.anaDevice.Sidecar().Identity().SidecarId, server.Id(old.ana.MemberId)
 			// a note of the Team's, which her laptop opens while she belongs to it
 			notes, err := old.CreateRepo(ctx, old.anaDevice, protocol.RepoKind_REPO_KIND_GENERAL)

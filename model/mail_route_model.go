@@ -979,7 +979,11 @@ func applyMailHostKeyRemovalEffectInTx(ctx context.Context, tx server.PgTx, remo
 	if !server.SidecarMg7Linked() {
 		return nil
 	}
-	for _, subject := range removal.SubjectsOf(sidecar.RevocationKindSidecar) {
+	subjects, err := removedSidecarsInTx(ctx, tx, removal)
+	if err != nil {
+		return err
+	}
+	for _, subject := range subjects {
 		if _, err := RetireMailHostKeysInTx(ctx, tx, subject.NetworkId, subject.SubjectId); err != nil {
 			return err
 		}

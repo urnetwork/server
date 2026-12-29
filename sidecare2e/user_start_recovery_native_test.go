@@ -432,6 +432,12 @@ func enterUserStart5Native(t testing.TB, ctx context.Context, native *s5NativeUr
 // recovery phrase on stdin nor its output mixed with stdout or stderr.
 func runUserStart5NativeTerminal(ctx context.Context, t testing.TB, native *s5NativeUr, args []string, prompts ...userStart5NativePrompt) ([]byte, []byte, error) {
 	t.Helper()
+	return runUserStart5OnTerminal(ctx, t, func(ctx context.Context) *exec.Cmd { return native.command(ctx, args...) }, prompts...)
+}
+
+// The same for the command that made answers.
+func runUserStart5OnTerminal(ctx context.Context, t testing.TB, made func(ctx context.Context) *exec.Cmd, prompts ...userStart5NativePrompt) ([]byte, []byte, error) {
+	t.Helper()
 	step, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	master, slave, err := pty.Open()
@@ -440,7 +446,7 @@ func runUserStart5NativeTerminal(ctx context.Context, t testing.TB, native *s5Na
 	}
 	defer master.Close()
 	defer slave.Close()
-	command := native.command(step, args...)
+	command := made(step)
 	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 3}
 	command.ExtraFiles = []*os.File{slave}
 	command.Stdin = strings.NewReader("non-terminal input cannot contain the recovery code\n")

@@ -411,22 +411,19 @@ func DnsDeleteTlsaInTx(ctx context.Context, tx server.PgTx, networkId server.Id,
 	return nil
 }
 
-// The removal effect: each removed sidecar's TLSA (I-15). Every removed receiver's lock comes first, in id order, so a
+// The removal effect: each removed sidecar's TLSA (I-15), a removed client's among them (removedSidecarsInTx). Every removed receiver's lock comes first, in id order, so a
 // removal of several never holds a zone's lock while it waits on a receiver's write that needs that zone, and two
 // removals take their receivers' locks in one order.
 func applyDnsTlsaRemovalEffectInTx(ctx context.Context, tx server.PgTx, removal *Removal) error {
-	subjects := removal.SubjectsOf(sidecar.RevocationKindSidecar)
-	if server.SidecarMg2Linked() && server.SidecarMg5Linked() && server.SidecarMg7Linked() {
-		ordered := slices.Clone(subjects)
-		slices.SortFunc(ordered, func(a *RemovalSubject, b *RemovalSubject) int {
-			if order := a.NetworkId.Cmp(b.NetworkId); order != 0 {
-				return order
-			}
-			return a.SubjectId.Cmp(b.SubjectId)
-		})
-		for _, subject := range ordered {
-			lockMailHostReceiverInTx(ctx, tx, subject.NetworkId, subject.SubjectId)
-		}
+	if !server.SidecarMg2Linked() || !server.SidecarMg5Linked() || !server.SidecarMg7Linked() {
+		return nil
+	}
+	subjects, err := removedSidecarsInTx(ctx, tx, removal)
+	if err != nil {
+		return err
+	}
+	for _, subject := range subjects {
+		lockMailHostReceiverInTx(ctx, tx, subject.NetworkId, subject.SubjectId)
 	}
 	for _, subject := range subjects {
 		if err := DnsDeleteTlsaInTx(ctx, tx, subject.NetworkId, subject.SubjectId); err != nil {

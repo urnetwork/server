@@ -336,7 +336,7 @@ func TestE2eUserIrev9(t *testing.T) {
 		refusesStart := func(turn *userReviewTurn, calls int32) {
 			t.Helper()
 			if turn.reason != sidecar.HarnessStopCheckFailed || turn.starts != 0 || turn.checks != 0 || path.calls.Load() != calls ||
-				!strings.Contains(turn.message, "Raise the budget (kind 21) or turn off independent review") {
+				!strings.Contains(turn.message, "Raise the budget or turn off independent review: compute budget exceeded: the agent budget for the day has $0.10 left") {
 				t.Fatalf("the short day started, or lost the choice: %s, %q, %d starts, %d checks", turn.reason, turn.message, turn.starts, turn.checks)
 			}
 		}

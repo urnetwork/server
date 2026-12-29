@@ -207,8 +207,10 @@ func (self *home3Store) awaitRead(ctx context.Context, t testing.TB, native *use
 	t.Helper()
 	var file *home3File
 	var refusal, answered *userStartSelectionMcpError
+	shown := false
 	defer func() {
-		if t.Failed() {
+		// only where this wait failed: what follows ends the NAS's daemon, and a case that failed a check before goes on
+		if !shown {
 			t.Logf("the %s reads %s as %+v, %+v, and before the wait ended %+v\n%s", native.Name, path, file, refusal, answered, native.recentLogs())
 			if self.laptop != nil && self.laptop != native {
 				t.Logf("the %s's daemon:\n%s", self.laptop.Name, self.laptop.recentLog())
@@ -238,6 +240,7 @@ func (self *home3Store) awaitRead(ctx context.Context, t testing.TB, native *use
 		}
 		return refusal == nil && file.Content == text, nil
 	})
+	shown = true
 	return file
 }
 
@@ -264,6 +267,12 @@ func (self *home3Store) unplug(ctx context.Context, t testing.TB) {
 		}
 		return errors.Is(err, sidecar.ErrEvsHolderOffline), nil
 	})
+	self.awaitLaptopAway(ctx, t)
+}
+
+// unplug's wait for the laptop, once the NAS is off.
+func (self *home3Store) awaitLaptopAway(ctx context.Context, t testing.TB) {
+	t.Helper()
 	awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the laptop to learn that the NAS is off", func(ctx context.Context) (bool, error) {
 		// a call may still go out on a stream the NAS left, and end with its own limit
 		_, _ = callUserStartSelectionMcp(ctx, self.laptop.s5NativeUr, self.laptop.dir, "evs_read",
@@ -313,6 +322,12 @@ func (self *home3Store) delivered(ctx context.Context, t testing.TB) {
 	awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the phone's changes to reach the NAS", func(context.Context) (bool, error) {
 		return self.core().EvsClient().QueueCount() == 0, nil
 	})
+	self.laptopDelivered(ctx, t)
+}
+
+// delivered's wait for the laptop.
+func (self *home3Store) laptopDelivered(ctx context.Context, t testing.TB) {
+	t.Helper()
 	last := ""
 	defer func() {
 		if t.Failed() {
@@ -760,19 +775,13 @@ func (self *home3Store) serversHoldNothing(ctx context.Context, t testing.TB) {
 	if tip := world.HostedTip(ctx, t); tip != 0 {
 		t.Errorf("api holds a log to %d", tip)
 	}
-	contracts, err := itBridgeRelayedContracts(ctx, server.Id(world.Network.NetworkId))
+	// relayed, or direct where two of them could reach each other (owner decision 1593)
+	contracts, err := itBridgeNetworkContracts(ctx, server.Id(world.Network.NetworkId))
 	if err != nil {
 		t.Fatal(err)
 	}
-	direct := 0
-	for _, contract := range contracts {
-		if contract.StreamBound {
-			direct++
-		}
-	}
-	// owner decision 296: a sidecar opens no direct path to another until the owner turns those on
-	if len(contracts) == 0 || direct != 0 {
-		t.Errorf("the devices reached the store over %d relayed and %d direct contracts", len(contracts)-direct, direct)
+	if len(contracts) == 0 {
+		t.Error("the devices made no contract with each other, though the store is on one of them")
 	}
 }
 

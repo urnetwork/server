@@ -606,7 +606,7 @@ func TestE2eUserMerge14(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		reviewed, err := component.Review(ctx, &sidecar.ProgramShareArgs{ProgramId: program.Id}, true)
+		reviewed, err := first.review(ctx, program.Id, "")
 		if err != nil || reviewed.Audience != "team" {
 			t.Fatalf("a share's sheet under team: %+v, %v", reviewed, err)
 		}
@@ -617,10 +617,10 @@ func TestE2eUserMerge14(t *testing.T) {
 		for _, path := range []string{"", "/graph", "/program.agentx"} {
 			merge14Gone(ctx, t, teammate, shares.page+path)
 		}
-		if _, err := component.Review(ctx, &sidecar.ProgramShareArgs{ProgramId: program.Id}, true); !errors.Is(err, sidecar.ErrProgramsShareOff) {
+		if _, err := first.review(ctx, program.Id, ""); !errors.Is(err, sidecar.ErrProgramsShareOff) {
 			t.Fatalf("a new share's sheet under off: %v", err)
 		}
-		if _, err := component.Share(ctx, reviewed.ReviewId, true); !errors.Is(err, sidecar.ErrProgramsShareOff) {
+		if _, err := first.share(ctx, reviewed.ReviewId); !errors.Is(err, sidecar.ErrProgramsShareOff) {
 			t.Fatalf("a share reviewed before off: %v", err)
 		}
 		shares.awaitWithdrawn(ctx, t)

@@ -417,13 +417,24 @@ func checkBw6Team(ctx context.Context, t testing.TB, team *bw6Team, indexer *bw6
 	set, took := awaitBw5Set(ctx, t, "the network's indexer", indexer.mail, mailboxId, last.Version)
 	t.Logf("the indexer held set %d %s after it was asked for", set.Version, took)
 	checkBw5Set(t, "the network's indexer", set, blocked, nil)
-	keyPath := sidecar.MailBlockKeyPathForTest()
-	key := func(client *sidecar.EvsClient) error {
+	// The key stands in her vault/ family. Her phone's vault opens it, the one the sets carry, and no read by its path does,
+	// on her own phone either (DESIGN 11.12, 15.8).
+	keyPath, phoneEvs := sidecar.MailBlockKeyPathForTest(), phone.app.Core().EvsClient()
+	if key, err := phone.Mail(ctx, t).BlockKeyForTest(ctx); err != nil || !bytes.Equal(key, set.Key) {
+		t.Errorf("the vault on Dana's own phone opens another block key than the sets carry: %v", err)
+	}
+	keyHistory := func(client *sidecar.EvsClient) (*sidecar.EvsHistory, error) {
+		return client.Repo(mailboxId).History(ctx, &sidecar.EvsReadArgs{Path: keyPath, Fresh: true})
+	}
+	readKey := func(client *sidecar.EvsClient) error {
 		_, err := client.Repo(mailboxId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: keyPath, Fresh: true}, &bytes.Buffer{})
 		return err
 	}
-	if err := key(phone.app.Core().EvsClient()); err != nil {
-		t.Errorf("Dana's own phone cannot read her block key: %v", err)
+	if history, err := keyHistory(phoneEvs); err != nil || len(history.Versions) == 0 || history.Versions[0].Removed {
+		t.Errorf("Dana's own phone finds no block key at its path: %+v, %v", history, err)
+	}
+	if err := readKey(phoneEvs); !errors.Is(err, sidecar.ErrMailVaultClosed) {
+		t.Errorf("a read of the block key by its path on Dana's own phone: %v", err)
 	}
 
 	ana, anaLaptop := enrollUserTeam4Member(ctx, t, team.World, team.team, team.Owner, "ana", bridge.MemberRole_MEMBER_ROLE_MEMBER)
@@ -493,9 +504,12 @@ func checkBw6Team(ctx context.Context, t testing.TB, team *bw6Team, indexer *bw6
 		checkBw5Set(t, "the file as the indexer opens it", opened, blocked, nil)
 	}
 
-	// The key is in her vault/ family, which none of the three reads.
+	// None of the three finds the key, nor reads it.
 	for name, client := range map[string]*sidecar.EvsClient{"the network's indexer": indexer.Sidecar().EvsClient(), "Ana's sidecar": anaEvs, "the audit reader": auditEvs} {
-		if err := key(client); err == nil {
+		if history, err := keyHistory(client); err == nil {
+			t.Errorf("%s found Dana's block key, in %d versions", name, len(history.Versions))
+		}
+		if err := readKey(client); err == nil {
 			t.Errorf("%s read Dana's block key", name)
 		}
 	}

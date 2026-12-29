@@ -412,7 +412,12 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 			self.enclaves.pinRooms(policy)
 			self.pinImports(policy)
 			// what a person reads before their first import, and Cathedral's notice as it is once its rooms are offered
-			for id, version := range map[string]uint32{userImportRoomDisclosure: 1, userImportRoomProviderText: 2} {
+			notices := map[string]uint32{userImportRoomDisclosure: 1, userImportRoomProviderText: 2}
+			if self.settings.Measured != nil {
+				// new work in an enclave is refused where the policy has no notice of its provider (DESIGN-COMPUTE §59.5)
+				notices[par15RoomDisclosure] = 1
+			}
+			for id, version := range notices {
 				policy.Disclosures = slices.DeleteFunc(policy.Disclosures, func(line *sidecar.ComputePolicyDisclosure) bool { return line.Id == id })
 				policy.Disclosures = append(policy.Disclosures, &sidecar.ComputePolicyDisclosure{Id: id, Version: version, GraceDays: 14,
 					SinceMs: policy.Disclosures[0].SinceMs, Locales: []*sidecar.ComputePolicyDisclosureText{{Locale: "en",

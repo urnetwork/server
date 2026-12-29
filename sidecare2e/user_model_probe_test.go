@@ -412,7 +412,13 @@ func TestE2eUserModel10Probe(t *testing.T) {
 			t.Fatal(err)
 		}
 		decide(kept, userModel10Keeper, changed(userModel10Keeper))
-		if _, err := sidecar.NewComputePolicyBuilder(&sidecar.ComputePolicyBuilderArgs{Clock: world.clock}).Build(&sidecar.ComputePolicyBuildArgs{
+		// this release reads a probe, so its sittings sign one; the setting is off beside a release that does not
+		older := sidecar.DefaultComputePolicyBuildSettings()
+		if !older.HarnessProbeSignable {
+			t.Fatal("this release's sitting signs no probe, though the release reads one")
+		}
+		older.HarnessProbeSignable = false
+		if _, err := sidecar.NewComputePolicyBuilder(&sidecar.ComputePolicyBuilderArgs{Settings: older, Clock: world.clock}).Build(&sidecar.ComputePolicyBuildArgs{
 			Previous: world.policy.Policy, Changes: &sidecar.ComputePolicyChangeSet{Direct: line}}); err == nil || !strings.Contains(err.Error(), "HarnessProbeSignable") {
 			t.Fatalf("a release signed a probe before every reader takes one: %v", err)
 		}

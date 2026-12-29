@@ -52,8 +52,11 @@ var featStatedLine = regexp.MustCompile(`(?m)^stated: reviewed, 1 commits; entry
 // How `ur indexer add --store` says that the store another device holds comes over.
 const featStoreComes = "moves here by itself"
 
-// What git says on the device that holds the store while the store goes to another one, where nothing holds the push.
-const featStoreMoving = "storage is moving to another device: push again once ur storage status shows it there"
+// What git says on the device that holds the store while the store goes elsewhere, where nothing holds the push.
+const featStoreMoving = "storage is moving: push again once ur storage status shows it at its new place"
+
+// What git says of a push that the store took, on a device that could not read it back in time.
+const featPushTaken = "committed remotely, local update pending"
 
 // Why a move pauses while the store it goes to still deletes what it gave away before, a while after that move.
 const featMoveStillFreeing = "the store still deletes the copy of this repo it gave away earlier"
@@ -1042,12 +1045,58 @@ func awaitFeatMoveEnds(ctx context.Context, t testing.TB, native *userVariantNat
 	}
 }
 
-// Has native's store delete the last of the copies it gave away, which its daemon does ten minutes after a move at the
-// earliest, over the files of the stopped daemon and by a clock of its own. No repo comes back into a store before that, and
-// the move that brings it waits (DESIGN 11.13.1's again row), which sidecartest's
-// TestStorageWholeMoveComesBackIntoItsTombstone holds: a case of ten minutes can't.
+// How many objects native's stores hold of the repo that repoKey names (sidecar.EvsKeyId), or of any repo for "*", as its
+// disk has them. One deleted while it is listed is gone.
+func featHeldObjectCount(t testing.TB, native *userVariantNative, repoKey string) int {
+	t.Helper()
+	held := 0
+	for _, family := range []string{"slot", "head", "log", "seg"} {
+		repos, err := filepath.Glob(filepath.Join(native.dir, "ur", "s5", "store", "*", family, repoKey))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, repo := range repos {
+			if err := filepath.WalkDir(repo, func(_ string, entry fs.DirEntry, err error) error {
+				if err == nil && entry.Type().IsRegular() {
+					held += 1
+				}
+				if errors.Is(err, fs.ErrNotExist) {
+					return nil
+				}
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return held
+}
+
+// Waits until native's daemon has deleted what its store held of the repos it gave away, all of them by now, which it does
+// by itself soon after each one's move (DESIGN 11.12's shred, steps 2 to 5).
+func awaitFeatStoreEmptied(ctx context.Context, t testing.TB, native *userVariantNative) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, home3Redial+featMoveFreesTimeout)
+	defer cancel()
+	if err := s5WaitEvery(ctx, time.Second, func() error {
+		if held := featHeldObjectCount(t, native, "*"); held != 0 {
+			return fmt.Errorf("the %s still holds %d objects of the storage it gave away", native.Name, held)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("%v\n%s", err, native.recentLogs())
+	}
+}
+
+// Waits for the daemon's own deletes of the copies that native gave away, then has its store make the last pass over them,
+// which its daemon does ten minutes after the first at the earliest, over the files of the stopped daemon and by a clock of
+// its own: a case of ten minutes can't wait for it. By then that pass finds a mark of each repo and nothing else. No repo
+// comes back into a store before it, and the move that brings it waits (DESIGN 11.13.1's again row), which sidecartest's
+// TestStorageWholeMoveComesBackIntoItsTombstone holds. That a device makes the last pass too, and then leaves the emptied
+// store, is held by cli's TestAPhonesStorageMovesWholeWithAKillAtEveryBarrier, over the same engine on a clock it steps.
 func freesFeatStoreLeft(ctx context.Context, t testing.TB, native *userVariantNative) {
 	t.Helper()
+	awaitFeatStoreEmptied(ctx, t, native)
 	native.Stop()
 	directory := filepath.Join(native.dir, "ur", "s5", "store")
 	disk, err := sidecar.NewStorageOsFs(directory)
@@ -1103,6 +1152,13 @@ func freesFeatStoreLeft(ctx context.Context, t testing.TB, native *userVariantNa
 					}
 					if object.GetState() != protocol.EvsRepoState_EVS_REPO_MOVED {
 						continue
+					}
+					switch object.GetMovedFrees() {
+					case protocol.EvsMovedFrees_EVS_MOVED_FREES_DONE:
+						freed += 1
+						continue
+					case protocol.EvsMovedFrees_EVS_MOVED_FREES_UNSPECIFIED:
+						t.Fatalf("the %s's daemon began no deletes of repo %s, which it gave away", native.Name, repoId)
 					}
 					migrationId, err := sidecar.IdFromBytes(object.GetMigrationId())
 					if err != nil {
@@ -1500,10 +1556,11 @@ func TestE2eUserHome4StoreMovesToAnotherComputer(t *testing.T) {
 				t.Errorf("naming the %s does not say how the store gets there: %q", to.Name, words)
 			}
 			// the move begins by itself, and both devices go on writing while it runs. The one that gives the store away
-			// holds no push for the next holder: where the push meets the move, git says so and she pushes again after it
+			// holds no push for the next holder: where the push meets the move, git says so, or that the store took it and
+			// this device's own copy follows (section 11.11's two answers), and she pushes again after it
 			commits(from, "Go on as the store moves to the "+to.Name)
 			words, refused := clones[from].try(ctx, push...)
-			if refused != nil && !strings.Contains(words, "("+featStoreMoving+")") {
+			if refused != nil && !strings.Contains(words, "("+featStoreMoving+")") && !strings.Contains(words, "("+featPushTaken+")") {
 				t.Fatalf("git push on the %s as its store moves: %v\n%s\n%s", from.Name, refused, words, from.recentLogs())
 			}
 			write(to, "Go on as the store moves to the "+to.Name)

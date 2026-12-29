@@ -412,6 +412,21 @@ func (self *userTeam3Role) change(ctx context.Context, t testing.TB, names bool,
 	}
 	shown := terminal.Await("[y/N] ")
 	terminal.Answer("yes")
+	// the team has no other rule, so the end of the role's asks about that by itself
+	for ended := false; !ended; {
+		if asked := terminal.screen()[terminal.seen:]; strings.HasSuffix(asked, "[y/N] ") {
+			if !strings.HasSuffix(asked, "No rule is left, so nobody reaches anything. Go on? [y/N] ") {
+				t.Fatalf("%s asks a question that its change has no reason for: %q", terminal.name, asked)
+			}
+			shown += terminal.Await("[y/N] ")
+			terminal.Answer("yes")
+		}
+		select {
+		case <-terminal.changed:
+		case <-terminal.done:
+			ended = true
+		}
+	}
 	did, err := terminal.End()
 	return shown + did, err
 }

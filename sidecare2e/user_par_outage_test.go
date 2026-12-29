@@ -483,6 +483,8 @@ func (self *par15Laptop) orders(t testing.TB, ctx context.Context, world *direct
 // Signs in to Google as Dana does, then takes its API away.
 func (self *par15Laptop) connectGoogle(t testing.TB, ctx context.Context, outside *par15Outside) {
 	t.Helper()
+	// what the sign-in yields is sealed to the laptop's own key, which gkm takes some two seconds after it enrolled
+	awaitPassiveVaultT3(t, ctx, "gkm to take the laptop's ReaderKey", func(context.Context) (bool, error) { return self.device.HoldsReaderKey(), nil })
 	connector, err := self.core.Connector()
 	if err != nil {
 		t.Fatal(err)

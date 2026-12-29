@@ -37,8 +37,16 @@ var teePlacementPhrases []byte
 // Longer phrases that hold a prohibited one and say something else: a news
 // post on the EU's AI Act calls its ban the first "anywhere in the democratic
 // world". In English no prohibited phrase is part of that, as in Arabic and
-// Chinese one is.
-var teeOtherPhrases = []string{"في أي مكان في العالم الديمقراطي", "民主世界任何地方"}
+// Chinese one is. After it the products page's words on the network, which the
+// owner chose (DESIGN-UI Q-UI-157, UI-170): they say where a person's browsing
+// is hidden, not where a model runs.
+var teeOtherPhrases = []string{"في أي مكان في العالم الديمقراطي", "民主世界任何地方",
+	"A network that encrypts your device’s data end to end across it, and hides who you are from the sites you visit, anywhere in the world.",
+	"شبكة تشفّر بيانات جهازك من طرف إلى طرف طوال مرورها عبرها، وتخفي هويتك عن المواقع التي تزورها، في أي مكان في العالم.",
+	"Ein Netzwerk, das die Daten deines Geräts auf dem ganzen Weg Ende zu Ende verschlüsselt und vor den Websites, die du besuchst, verbirgt, wer du bist, überall auf der Welt.",
+	"Una red que cifra los datos de tu dispositivo de extremo a extremo mientras la atraviesan y oculta quién eres a los sitios que visitas, en cualquier parte del mundo.",
+	"Сеть, которая шифрует данные вашего устройства сквозным образом на всём пути через неё и скрывает от сайтов, которые вы посещаете, кто вы, в любой точке мира.",
+}
 
 // Ignore punctuation, case, format characters and line wraps when looking
 // for a prohibited promise. Check the approved sentence before normalizing.
@@ -437,7 +445,7 @@ func TestTeeLatePlacementClaims(t *testing.T) {
 			t.Error(err)
 		}
 	}
-	for _, text := range []string{"Egal wo", "Egal womit du zahlst, egal wo.", "世界任何地方运行", teeOtherPhrases[0] + "، في أي مكان في العالم.", teeOtherPhrases[1] + "，世界任何地方运行", strings.TrimSuffix(teeVerifiedSellers, "."), teeVerifiedSellers + " Verified sellers compete.", "It DOESN’T\u200b matter\n where."} {
+	for _, text := range []string{"Egal wo", "Egal womit du zahlst, egal wo.", "世界任何地方运行", teeOtherPhrases[0] + "، في أي مكان في العالم.", teeOtherPhrases[1] + "，世界任何地方运行", teeOtherPhrases[2] + " Models run anywhere in the world.", strings.TrimSuffix(teeVerifiedSellers, "."), teeVerifiedSellers + " Verified sellers compete.", "It DOESN’T\u200b matter\n where."} {
 		if err := teeCheckWords(phrases, text); err == nil {
 			t.Errorf("accepted %q", text)
 		}

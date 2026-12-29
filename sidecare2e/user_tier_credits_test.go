@@ -220,6 +220,16 @@ func runUserTierCredits(t *testing.T) {
 		}
 		qualification.checkpoint(ctx, world.computeLedgerWorld, userTierCreditsRefused, dana, nil)
 
+		// The next purchase first tells Sam that the payment he made on the last one's page is in, and buys nothing by
+		// itself (owner decision 1184)
+		output, err = ur("compute", "buy", "5")
+		if err == nil || !strings.Contains(output, "10 compute credits: the payment is in") || !strings.Contains(output, "run it again to buy it as well") {
+			t.Fatalf("ur compute buy after a payment answered %q, %v", output, err)
+		}
+		if opened := world.stripe.RequestCount(userTierCheckoutRoute) - sessions; opened != 0 {
+			t.Fatalf("the word that a payment is in opened %d checkouts", opened)
+		}
+
 		// Sam's network and card are new: $100 in its first UTC day and $200 in its first 7
 		buy := func(usd int64) {
 			t.Helper()

@@ -466,7 +466,7 @@ func TestE2eUserDue12(t *testing.T) {
 
 		// a changed window holds from the next run, and keeps the rest of what she approved
 		if shown := desk.urYes(ctx, t, "program", "schedule", digestId.String(), "daily 07:00 due 07:20", "--zone="+time.Local.String()); !strings.Contains(shown, "Scheduled program "+digestId.String()) ||
-			!strings.Contains(shown, "Tools: read, work_plan, write") || !strings.Contains(shown, "Up to 1000000 nano-USD per run and 100000000 per month.") {
+			!strings.Contains(shown, "Tools: read, work_plan, write") || !strings.Contains(shown, "Budget $0.001 a run and $0.10 a month") {
 			t.Fatalf("ur program schedule printed\n%s", shown)
 		}
 		next := role.due12Short(t)

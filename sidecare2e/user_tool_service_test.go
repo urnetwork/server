@@ -309,7 +309,7 @@ func openUserToolTablet(ctx context.Context, t testing.TB, world *userToolWorld)
 	return openUserSdkPhone(ctx, t, space, world.network.NetworkId, world.network.OwnerUserId, sdk.SidecarComponentEvs)
 }
 
-// The agent's request on the phone, answered by a sign-in there. Before it,
+// The agent's request on the phone, answered by a sign-in there, which itself is the answer. Before it,
 // one whose redirect names another issuer, one whose redirect brings another
 // state and one whose ID token carries another nonce each connect nothing. It
 // answers the codes no device may redeem.
@@ -317,14 +317,19 @@ func connectUserTool4ByCard(ctx context.Context, t testing.TB, world *userToolWo
 	t.Helper()
 	const ask = "Which colour did I note for the shutters?"
 	agent := phone.openAgent("errands", append([]string{sidecar.ServiceToolConnectionRequest}, userTool4Tools...)...)
+	// the agent's next step waits here, so that nothing uses the new connection before the checks below
+	told := computetest.NewScriptedStall(0)
+	defer told.Release()
+	shutters := userTool4Call(t, &computetest.ScriptedMatch{ToolCallId: "ask-google", ToolResultText: "connected"}, "shutters", "google", http.MethodGet,
+		userTool4GoogleOrigin+"/v1/notes/note-1", nil)
+	shutters.Stall = told
 	phone.script(
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: ask}, ToolCalls: []*computetest.ScriptedToolCall{
 			userToolScriptedCall(t, "ask-google", sidecar.ServiceToolConnectionRequest, map[string]any{
 				"service": "google", "features": []string{"notes"}, "reason": "Your notes are kept with Google.",
 			}),
 		}},
-		userTool4Call(t, &computetest.ScriptedMatch{ToolCallId: "ask-google", ToolResultText: "connected"}, "shutters", "google", http.MethodGet,
-			userTool4GoogleOrigin+"/v1/notes/note-1", nil),
+		shutters,
 		userTool4Answered("shutters", "Green for the shutters.", "You noted green."),
 	)
 	from := phone.send(ctx, agent, ask)
@@ -377,6 +382,11 @@ func connectUserTool4ByCard(ctx context.Context, t testing.TB, world *userToolWo
 			refused[attempt.browser.redirects[0].Code] = true
 		}
 	}
+	select {
+	case <-told.Reached():
+		t.Fatal("a sign-in that connected nothing answered the agent's card")
+	default:
+	}
 	ended := services.connectInApp(ctx, phone.app, browser, request, "")
 	if ended.Refusal != nil || ended.Connection == nil || ended.Connection.Label != "google" || ended.Connection.Account != "dana@oauth.example" {
 		t.Fatalf("Google ended as %+v in the app", ended)
@@ -387,9 +397,12 @@ func connectUserTool4ByCard(ctx context.Context, t testing.TB, world *userToolWo
 	if refreshes := userTool4Refreshes(services.google); len(refreshes) != 0 {
 		t.Fatalf("Google was given its refresh token %d times before the store held it", len(refreshes))
 	}
-	if err := phone.app.Connections().Answer(card.RequestId, `{"answer":"connected","label":"google"}`); err != nil {
-		t.Fatalf("answer the agent's card: %v", err)
+	// her sign-in on this device is her answer to the card, so the agent goes on without another tap, which finds no card
+	waitUserBot5Stall(ctx, t, told, "the agent that her sign-in answered")
+	if err := phone.app.Connections().Answer(card.RequestId, `{"answer":"connected","label":"google"}`); !errors.Is(err, sidecar.ErrConnectionRequestNotFound) {
+		t.Fatalf("the card was answered again after her sign-in: %v", err)
 	}
+	told.Release()
 	turn := phone.awaitTurn(ctx, agent, from)
 	answered := &sidecar.ConnectionRequestResult{}
 	if err := json.Unmarshal(turn.call(t, "ask-google").details, answered); err != nil || answered.Status != "connected" || answered.Connection != "google" {
