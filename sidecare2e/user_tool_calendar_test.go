@@ -383,10 +383,10 @@ func reconcileUserTool3(ctx context.Context, t testing.TB, sam *userTool3, agent
 	if turn := desk.prompt(ctx, agent, again); len(turn.parked) != 0 {
 		t.Fatal("a second write to an event Sam must settle was filed")
 	}
-	terminal := startUserToolTerminal(t, desk.cli.command(ctx, desk.cli.executable, "calendar", "reconcile", parked.ApprovalId.String(), "0", "--applied"))
+	terminal := startUserToolTerminal(t, desk.cli.command(ctx, desk.cli.executable, "calendar", "reconcile", parked.ApprovalId.String(), "1", "--applied"))
 	terminal.expect("record it as written, as you saw it in your calendar? [y/N] ")
 	terminal.answer("y")
-	if screen, err := terminal.wait(); err != nil || !strings.Contains(screen, "event 0   done") {
+	if screen, err := terminal.wait(); err != nil || !strings.Contains(screen, "event 1   done") {
 		t.Fatalf("ur calendar reconcile: %v\n%s", err, screen)
 	}
 	if writes := sam.services.calendar.Writes()[before:]; len(writes) != 1 || !sam.events()[userTool3Dentist].Start.Equal(days.at(1, 15, 15)) {
