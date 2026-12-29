@@ -226,6 +226,7 @@ func givesUpHome4StopHolding(ctx context.Context, t testing.TB, world *userVaria
 		t.Fatalf("the laptop is gone and the storage's way back to the NAS stands at %q, %v: %q\n%s", open, err, words, nas.recentLog())
 	}
 	said := "nothing"
+	var wayBackId sidecar.Id
 	defer func() {
 		if t.Failed() {
 			t.Logf("the storage's way back to the NAS stood last as: %s", said)
@@ -241,6 +242,7 @@ func givesUpHome4StopHolding(ctx context.Context, t testing.TB, world *userVaria
 				continue
 			}
 			said = fmt.Sprintf("%s, %s, waiting for %q", migration.Reason, migration.State, migration.WaitsFor)
+			wayBackId = migration.MigrationId
 			if migration.Reason != string(sidecar.SidecarMigrationStoreRemoved) || migration.State != string(sidecar.SidecarMigrationRunning) {
 				t.Fatalf("the laptop is gone and the storage's way back stands as %s\n%s", said, nas.recentLog())
 			}
@@ -271,6 +273,21 @@ func givesUpHome4StopHolding(ctx context.Context, t testing.TB, world *userVaria
 	reaches(true, "the NAS to reach the laptop again")
 	naming.Answer("yes")
 	naming.Finish()
+	// the NAS keeps a move of its own from before, which ended: what it brought after the storage as the laptop took it. The
+	// way back is the one that ends here, once it is a move by its name
+	awaitPassiveVaultEveryT3(t, ctx, home3Redial+featMoveFreesTimeout, 250*time.Millisecond, "the way back to the NAS to go on as a move", func(ctx context.Context) (bool, error) {
+		migrations, err := readHome4Migrations(ctx, nas)
+		if err != nil {
+			// its daemon builds its clients again as the store changes places
+			return false, nil
+		}
+		at := slices.IndexFunc(migrations, func(migration *sidecar.DaemonStorageMigration) bool { return migration.MigrationId == wayBackId })
+		if at < 0 {
+			t.Fatalf("the NAS keeps nothing of the storage's way back\n%s", nas.recentLog())
+		}
+		said = fmt.Sprintf("%s, %s, waiting for %q", migrations[at].Reason, migrations[at].State, migrations[at].WaitsFor)
+		return migrations[at].Reason == string(sidecar.SidecarMigrationStoreMoved), nil
+	})
 	awaitFeatStoreTaken(ctx, t, nas, "the move of a removal given up")
 }
 
