@@ -226,7 +226,7 @@ func (self *userHome8Journey) moveHome(ctx context.Context, network *userHome8Ne
 		t.Fatalf("%s uses %+v after the move, and names %+v, not the network's store on itself with the log that began as %x: %v", who, inUse, current, genesis, err)
 	}
 	// the phone took the log over where api has it now, and api takes no entry after that one
-	stopped := self.requireOnlyForwardingSince(ctx, network, phoneId, before)
+	stopped := self.requireOnlyTheMoveSince(ctx, network, phoneId, before)
 	if state := self.jobs.repo(ctx, network).GetState(); slices.Contains([]protocol.EvsRepoState{
 		protocol.EvsRepoState_EVS_REPO_KEYING, protocol.EvsRepoState_EVS_REPO_ACTIVE, protocol.EvsRepoState_EVS_REPO_MOVING,
 	}, state) {
@@ -258,9 +258,11 @@ func (self *userHome8Journey) moveHome(ctx context.Context, network *userHome8Ne
 	}
 }
 
-// Where the network's log at api ends, which went on from before only by the phone's Delegation to its own VPN component:
-// its forwarding is set up whenever the component is ready, which may be while the storage moves (DESIGN 18.6).
-func (self *userHome8Journey) requireOnlyForwardingSince(ctx context.Context, network *userHome8Network, phoneId sidecar.Id, before *bridge.AuthPin) *bridge.AuthPin {
+// Where the network's log at api ends. It went on from before by the phone's word that it holds the network's store, which
+// has to stand there before the phone takes the log over (DESIGN 7.9, storage_home_mover.go), and by nothing else but the
+// phone's Delegation to its own VPN component: its forwarding is set up whenever the component is ready, which may be
+// while the storage moves (DESIGN 18.6).
+func (self *userHome8Journey) requireOnlyTheMoveSince(ctx context.Context, network *userHome8Network, phoneId sidecar.Id, before *bridge.AuthPin) *bridge.AuthPin {
 	t := self.t
 	t.Helper()
 	sequencer, err := model.CurrentConfigLogSequencer()
@@ -271,23 +273,34 @@ func (self *userHome8Journey) requireOnlyForwardingSince(ctx context.Context, ne
 	if err != nil {
 		t.Fatalf("read %s's log at api after entry %d: %v", network.Name, before.GetVersion(), err)
 	}
+	taken := map[bridge.SignedType]int{}
 	for index, entryBytes := range read.Entries {
-		entry, signed, delegation := &bridge.AuthEntry{}, &bridge.Signed{}, &protocol.Delegation{}
+		entry, signed := &bridge.AuthEntry{}, &bridge.Signed{}
 		if err := errors.Join(proto.Unmarshal(entryBytes, entry), proto.Unmarshal(entry.GetBody(), signed)); err != nil {
 			t.Fatalf("entry %d after %d of %s's log: %v", index+1, before.GetVersion(), network.Name, err)
 		}
-		kind := bridge.SignedType(signed.GetType())
-		if kind == bridge.SignedType_SIGNED_DELEGATION {
+		kind, own := bridge.SignedType(signed.GetType()), false
+		switch kind {
+		case bridge.SignedType_SIGNED_INDEXER_SET:
+			named := &protocol.IndexerSet{}
+			if err := proto.Unmarshal(signed.GetBody(), named); err != nil {
+				t.Fatal(err)
+			}
+			own = bytes.Equal(named.GetSidecarId(), phoneId.Bytes()) && named.GetScope() == protocol.IndexerScope_INDEXER_SCOPE_NETWORK && named.GetStore() && !named.GetRetire()
+		case bridge.SignedType_SIGNED_DELEGATION:
+			delegation := &protocol.Delegation{}
 			if err := proto.Unmarshal(signed.GetBody(), delegation); err != nil {
 				t.Fatal(err)
 			}
+			own = bytes.Equal(delegation.GetForward().GetForwardSidecarId(), phoneId.Bytes())
 		}
-		if index != 0 || !bytes.Equal(signed.GetSignerId(), phoneId.Bytes()) || !bytes.Equal(delegation.GetForward().GetForwardSidecarId(), phoneId.Bytes()) {
-			t.Fatalf("while %s's storage moved home api took a %s of %x, not only the phone's one Delegation to its VPN component", network.Name, kind, signed.GetSignerId())
+		taken[kind] += 1
+		if !own || !bytes.Equal(signed.GetSignerId(), phoneId.Bytes()) || 1 < taken[kind] {
+			t.Fatalf("while %s's storage moved home api took a %s of %x, not only the phone's word that it holds the store and one Delegation to its VPN component", network.Name, kind, signed.GetSignerId())
 		}
 	}
-	if len(read.Entries) == 0 {
-		return before
+	if taken[bridge.SignedType_SIGNED_INDEXER_SET] != 1 {
+		t.Fatalf("%s's log at api does not name the phone as the store's holder before the phone took it over", network.Name)
 	}
 	return read.Tip
 }

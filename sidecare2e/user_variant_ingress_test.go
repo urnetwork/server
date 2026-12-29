@@ -719,6 +719,13 @@ func (self *userVariantIngress) ServeHTTP(writer http.ResponseWriter, request *h
 		call.Fault = "lost"
 		panic(http.ErrAbortHandler)
 	}
+	if request.Context().Err() != nil {
+		// The device went away while api worked on its call. api's route then ends and writes nothing, which reads as an
+		// empty 200 here, where api answers through a recorder and no connection that breaks.
+		if count, _ := io.CopyN(io.Discard, reply.Body, 1); count == 0 {
+			panic(http.ErrAbortHandler)
+		}
+	}
 	call.Status = reply.StatusCode
 	for name, values := range reply.Header {
 		writer.Header()[name] = values

@@ -653,17 +653,6 @@ func TestE2eUserBot3Team(t *testing.T) {
 		if stub := inbox.Threads[0].Messages[0]; !stub.Withheld || !stub.Taints || stub.Body != "" || stub.Subject != "" || stub.Id != sent.Message.Id.String() {
 			t.Fatalf("Ben's text was not withheld: %+v", stub)
 		}
-		// the person's turn takes it: tainted first, once, as Ben's agent's data
-		handed := make(chan struct{}, 1)
-		t.Cleanup(parser.agent.Subscribe(func(event *sidecar.HarnessEvent) {
-			steering := []string{}
-			if event.Type == sidecar.HarnessEventQueueUpdate && event.Decode("steering", &steering) && strings.Contains(strings.Join(steering, "\n"), outside) {
-				select {
-				case handed <- struct{}{}:
-				default:
-				}
-			}
-		}))
 		sends := make(chan *sidecar.HarnessEvent, 16)
 		t.Cleanup(parser.agent.Subscribe(func(event *sidecar.HarnessEvent) {
 			if event.Type == sidecar.HarnessEventCallParked || event.Type == sidecar.HarnessEventCallResumed {
@@ -673,25 +662,9 @@ func TestE2eUserBot3Team(t *testing.T) {
 				}
 			}
 		}))
-		if err := parser.agent.Prompt(ctx, userBot3AskNext, nil); err != nil {
-			t.Fatal(err)
-		}
-		select {
-		case <-handed:
-		case <-ctx.Done():
-			t.Fatalf("Dana's turn did not take Ben's message: %v", ctx.Err())
-		}
-		if err := parser.agent.WaitForIdle(ctx); err != nil {
-			t.Fatal(err)
-		}
-		if parser.talker.sentCount() == 0 {
-			if err := parser.agent.Prompt(ctx, userBot3AskNext, nil); err != nil {
-				t.Fatal(err)
-			}
-			if err := parser.agent.WaitForIdle(ctx); err != nil {
-				t.Fatal(err)
-			}
-		}
+		// the person's turn takes it: tainted first, once, as Ben's agent's data. Her word is what hands it on (owner decision
+		// 1477; DESIGN-COMPUTE 20.7), so a turn that is over before it comes leaves it to the turn of her next word
+		parser.reads(ctx, t, "Dana's turn that takes Ben's message", 1)
 		heard := strings.Join(parser.talker.texts(), "\n")
 		if strings.Count(heard, outside) != 1 || !strings.Contains(heard, sidecar.HarnessUntrustedBegin) || !parser.agent.Run().Tainted() {
 			t.Fatalf("Dana's agent read Ben's message %d times, its run tainted %t", strings.Count(heard, outside), parser.agent.Run().Tainted())

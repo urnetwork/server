@@ -532,7 +532,8 @@ func TestE2eUserHome3(t *testing.T) {
 		plan := privacy.Capture.CanaryText("the plan") + "\n"
 		store.save(ctx, t, home3Plan, plan)
 		base := store.awaitRead(ctx, t, laptop, home3Plan, plan)
-		if base.SignerId != phoneId.String() || !base.fenced {
+		// her own words, written in the app by no agent: the laptop's agent takes them as the network's, not as data from outside
+		if base.SignerId != phoneId.String() || base.fenced {
 			t.Errorf("the laptop's agent reads the phone's plan as signed by %s, marked as data %t", base.SignerId, base.fenced)
 		}
 		laptopOnly := privacy.Capture.CanaryText("the laptop's own file") + "\n" + strings.Repeat("A line of the laptop's file.\n", home3LineCount)

@@ -425,7 +425,13 @@ func (self *userOffComputer) SignIn(ctx context.Context, t testing.TB, options .
 	}
 	self.Unlock(ctx, t)
 	self.changePass(ctx, t, "", self.World.Settings.Pass)
-	self.SignedIn = self.login(ctx, t, self.Open(ctx, t, self.urCommand(append([]string{"login", "--device"}, options...)...)...))
+	terminal := self.Open(ctx, t, self.urCommand(append([]string{"login", "--device"}, options...)...)...)
+	if slices.ContainsFunc(options, func(option string) bool { return strings.HasPrefix(option, "--invite=") }) {
+		// ur says which team it is for, and signs in to it on the person's yes alone
+		self.Expect(ctx, t, terminal, userInviteQuestion)
+		self.Type(t, terminal, "y")
+	}
+	self.SignedIn = self.login(ctx, t, terminal)
 	self.Binding = awaitUserStartSelectionBinding(ctx, t, self.networks, self.World.Network.NetworkId, self.Name)
 }
 
