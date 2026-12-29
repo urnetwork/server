@@ -9,6 +9,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -41,14 +42,15 @@ func promoteSitePage(t *testing.T, kit *releaseKit, inputs string, release *comp
 	}
 	releaseKitSite(t, builder, inputs, 0, "--fetch")
 	releaseKitSite(t, builder, inputs, 0, stage...)
+	// taken from the builder and not copied: the page's programs are 550 MB, and the worker's disk has 3 GB
 	origin := filepath.Join(t.TempDir(), "v1")
+	if err := os.Rename(builder.Host(build+"/sidecar.ur.io/v1"), origin); err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range siteKeyOriginFiles {
-		data, err := builder.ReadFile(build + "/sidecar.ur.io/v1/" + name)
-		if err != nil {
+		if _, err := os.Stat(filepath.Join(origin, name)); err != nil {
 			t.Errorf("the site's build does not serve the release's %s: %v", name, err)
-			continue
 		}
-		site1Write(t, filepath.Join(origin, name), data)
 	}
 	statement, err := builder.ReadFile(build + "/preview.ur.io/app/ur/latest.json")
 	if err != nil {
