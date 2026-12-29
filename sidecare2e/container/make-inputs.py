@@ -48,7 +48,8 @@ NOTICE_FILES = (
     ("skill", "skill/", (".",)),
     ("mmm", "", ("ur.io/docs/MCP.md", "ur.io/docs/OVERVIEW.md", "ur.io/docs/i18n/*MCP.md", "ur.io/docs/i18n/*OVERVIEW.md",
                  "ur.io/*/public/docs-md/*mcp.md", "ur.io/*/public/docs-md/*overview.md", "ur.io/*/public/agents.md",
-                 "ur.io/*/public/llms*.txt", "ur.io/react/src/components/OauthConsent.jsx")),
+                 "ur.io/*/public/llms*.txt", "ur.io/react/src/components/OauthConsent.jsx",
+                 "ur.io/react/src/i18n/app/en.json")),
     ("localizations", "localizations/", ("keys/open_source_transparent.yaml",)),
     ("sidecar", "sidecar/", ("INTEGRATION.md",)),
 )
