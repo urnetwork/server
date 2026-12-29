@@ -352,7 +352,7 @@ func TestProviderIntentRecheckIsExtendedOnceForAnotherProbe(t *testing.T) {
 	connect.AssertEqual(t, err, nil)
 	connect.AssertEqual(t, stored.RecheckTime.Equal(now), true)
 	connect.AssertEqual(t, strings.Contains(state.record(), "recheck_time"), false)
-	reconnected, started, _ := nextProviderIntentConnectState(extended, "2.0.0", now.Add(time.Minute), DefaultProviderIntentSettings())
+	reconnected, started, _ := nextProviderIntentConnectState(extended, "2.0.0", "", "", false, now.Add(time.Minute), DefaultProviderIntentSettings())
 	connect.AssertEqual(t, started, false)
 	connect.AssertEqual(t, reconnected.RecheckTime, now)
 
