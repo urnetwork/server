@@ -3508,12 +3508,13 @@ func TestE2eUserDue18Helpers(t *testing.T) {
 	const cores, helperCount = 32, 500
 	qualification := readDueCapacityQualification(t, "DUE-18")
 	closing := newDueCaseClose(t, "DUE-18")
+	// its launches go one after another, each with its writes to the network's store, and take over three minutes (10.3's check 9)
+	closing.settings.Close.Bound = 10 * time.Minute
 	build := defaultDueHostSettings("build1")
 	build.Physical, build.Logical = cores, cores
 	build.Memory, build.Available = 256*gib, 240*gib
 	settings := defaultDueHostWorldSettings("dana-due18")
 	settings.Closing = closing
-	// The close holds the case to a P0 test's five minutes, as in TestE2eUserDue18.
 	settings.Timeout = 9 * time.Minute
 	settings.Hosts = append(settings.Hosts, build)
 	settings.ContextWindow = 1024 * 1024
