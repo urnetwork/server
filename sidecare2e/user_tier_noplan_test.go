@@ -117,10 +117,6 @@ func runUserTierNoPlan(t *testing.T) {
 		mac.requireNotNeeded(ctx, t, sidecar.ComputeActionSearch)
 		// it asks for a web search, which is not free
 		chat.answered(ctx, t, question)
-		mac.requireNeeded(ctx, t, sidecar.ComputeActionSearch)
-		if sheet := openUserTierSheet(t, mac.app, sidecar.ComputeActionSearch, userTierDirectMac); sheet.Sheet != "tiers" || sheet.Plan != "mini" {
-			t.Fatalf("after the search Dana's Mac shows %+v, want the plans with Compute Mini chosen", sheet)
-		}
 		asked := local.Calls()
 		seen, err := json.Marshal(asked[len(asked)-1].Request)
 		if err != nil {
@@ -128,6 +124,10 @@ func runUserTierNoPlan(t *testing.T) {
 		}
 		if len(asked) != 3 || !strings.Contains(string(seen), string(sidecar.WebSearchCodeInsufficientQuota)) {
 			t.Fatalf("after %d local calls the model was given %s", len(asked), seen)
+		}
+		mac.requireNeeded(ctx, t, sidecar.ComputeActionSearch)
+		if sheet := openUserTierSheet(t, mac.app, sidecar.ComputeActionSearch, userTierDirectMac); sheet.Sheet != "tiers" || sheet.Plan != "mini" {
+			t.Fatalf("after the search Dana's Mac shows %+v, want the plans with Compute Mini chosen", sheet)
 		}
 		requireNoPlanText(t, "the model whose search was refused", string(seen))
 		search.requireUnpaid()

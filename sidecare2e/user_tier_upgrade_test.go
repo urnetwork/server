@@ -196,6 +196,10 @@ func runUserTierUpgrade(t *testing.T) {
 		world.spendTo(ctx, laptop, 0)
 		samBot := laptop.openBot(ctx, t, "sam-bot", localName, nil, sidecar.WebSearchToolName)
 		samBot.answered(ctx, t, question)
+		asked := local.Calls()
+		if seen, err := json.Marshal(asked[len(asked)-1].Request); err != nil || !strings.Contains(string(seen), string(sidecar.WebSearchCodeInsufficientQuota)) {
+			t.Fatalf("the model whose search was refused was given %s, %v", seen, err)
+		}
 		laptop.requireNeeded(ctx, t, sidecar.ComputeActionSearch)
 		if sheet := openUserTierSheet(t, laptop.app, sidecar.ComputeActionSearch, userTierLinux); sheet.Sheet != "upgrade" || sheet.Plan != "ultra" {
 			t.Fatalf("after the search Sam's laptop shows %+v, want the move to Compute Ultra", sheet)
