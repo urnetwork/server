@@ -451,6 +451,9 @@ func TestE2eUserHome4(t *testing.T) {
 		var settingsId *sdk.Id
 		for i := range clashed.Clashes.Len() {
 			clash := clashed.Clashes.Get(i)
+			if clash.Kind == protocol.RepoKind_REPO_KIND_LISTENERS.String() {
+				continue
+			}
 			choices, want := []string{}, []string{"keep-both", "merge", "skip"}
 			for j := range clash.Choices.Len() {
 				choices = append(choices, clash.Choices.Get(j))
@@ -468,7 +471,11 @@ func TestE2eUserHome4(t *testing.T) {
 				t.Errorf("the wizard asks %+v with %v, not %v", clash, choices, want)
 			}
 		}
-		if settingsId == nil || clashed.Clashes.Len() != len(answers)+1 || clashed.MovedByteCount != 0 {
+		asked := len(answers) + 1
+		if walk.mergesListeners(ctx, t) {
+			asked += 1
+		}
+		if settingsId == nil || clashed.Clashes.Len() != asked || clashed.MovedByteCount != 0 {
 			walk.log(t)
 			t.Fatalf("the wizard asks %d questions, about the settings: %t", clashed.Clashes.Len(), settingsId != nil)
 		}
