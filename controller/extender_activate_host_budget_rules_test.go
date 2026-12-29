@@ -663,7 +663,7 @@ func TestExtenderActivateBudgetRetryAfterIsJitteredWithinAMinute(t *testing.T) {
 	shortest := moment + time.Minute
 	longest := moment
 	for range 10000 {
-		retryAfter := service.budgetRetryAfter(moment)
+		retryAfter := service.budgetRetryAfter(moment, settings.BudgetRetryAfterJitter)
 		if retryAfter < moment || moment+time.Minute < retryAfter {
 			t.Fatalf("a budget refusal asked for %s, outside %s to %s", retryAfter, moment, moment+time.Minute)
 		}
@@ -674,6 +674,6 @@ func TestExtenderActivateBudgetRetryAfterIsJitteredWithinAMinute(t *testing.T) {
 		t.Errorf("the budget waits ranged only %s to %s past the moment", shortest-moment, longest-moment)
 	}
 
-	settings.BudgetRetryAfterJitter = 0
-	connect.AssertEqual(t, newExtenderActivateService(settings).budgetRetryAfter(moment), moment)
+	connect.AssertEqual(t, service.budgetRetryAfter(moment, 0), moment)
+	connect.AssertEqual(t, service.budgetRetryAfter(moment, -time.Second), moment)
 }
