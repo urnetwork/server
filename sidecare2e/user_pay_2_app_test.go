@@ -132,7 +132,8 @@ func TestE2eUserPay2App(t *testing.T) {
 		// credits go on sale once something of hers can spend them (Q-BAL-13)
 		computeledger.RegisterComputeSpendableService("pay-2-app-"+networkId.String(), computeLedgerStripeBuyer{networkId: networkId})
 
-		// The phone's own token names no person here, so api refuses it each act and reads it no terms.
+		// The phone's own token names no person here, so api refuses it each act. The clause it reads, as each device of a
+		// network that keeps its own storage does, and may not accept (DESIGN-COMPUTE 14.3).
 		compute, api := world.Phone.app.Compute(), world.Space.GetApi()
 		version := strconv.FormatInt(clause.Version, 10)
 		balance := func(label string) *sidecar.ComputeBalance {
@@ -148,7 +149,6 @@ func TestE2eUserPay2App(t *testing.T) {
 			code string
 			run  func() (string, error)
 		}{
-			{name: "terms", code: handler.ComputeApiRefusalCredentialRefused, run: compute.Terms},
 			{name: "acceptance", code: handler.ComputeApiRefusalRoleRequired, run: func() (string, error) { return "", compute.AcceptTerms(version) }},
 			{name: "checkout", code: handler.ComputeApiRefusalMayNotBuy, run: func() (string, error) { return compute.Checkout(`{"credits":10}`) }},
 			{name: "redemption", code: handler.ComputeApiRefusalMayNotBuy, run: func() (string, error) { return compute.Redeem(promo.Code) }},
@@ -160,14 +160,18 @@ func TestE2eUserPay2App(t *testing.T) {
 		if count := stripe.RequestCount(userTierCheckoutRoute); count != 0 {
 			t.Errorf("a refused purchase opened %d checkouts", count)
 		}
-		checkUserPay2AppViews(t, world)
-
-		// She reads the clause whole, may accept it, and accepts it once.
 		terms := func(label string) *sidecar.ComputeTerms {
 			t.Helper()
 			word, err := compute.Terms()
 			return tierDecode[sidecar.ComputeTerms](t, label, word, err)
 		}
+		if read := terms("the terms before the sign-in"); read.WebSearchClause == nil || read.WebSearchClause.Text != clause.Text || read.MayAccept ||
+			read.SearchAccepted || len(read.Accepted) != 0 {
+			t.Errorf("the phone alone reads the terms as %+v", read)
+		}
+		checkUserPay2AppViews(t, world)
+
+		// She reads the clause whole, may accept it, and accepts it once.
 		if read := terms("the terms"); read.WebSearchClause == nil || read.WebSearchClause.Text != clause.Text || !read.MayAccept || read.SearchAccepted {
 			t.Fatalf("the app shows Dana the terms %+v", read)
 		}
