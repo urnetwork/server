@@ -70,9 +70,11 @@ func TestE2eUserModel1NewChatOffline(t *testing.T) {
 		defer phone.close(t)
 		mirror, host, workspace := phone.mirror, phone.host, t.TempDir()
 		phone.install(ctx, t)
-		// Sam looks at the model in his lists while he still has a network, which reads his settings. A phone that never read them begins no
-		// chat without one (DESIGN-COMPUTE.md §7.10), and what this app read is there for the next one that starts.
-		userModelRecommendation(t, phone.app, sidecar.InferPullFileWhole, mirror.index.ByteCount())
+		// Sam opens no list of models and no chat before he loses his network. The install's end alone reads his settings, without which no
+		// chat begins offline (DESIGN-COMPUTE.md §7.10), and the app ends only once this phone keeps them.
+		userRecoveryWait(ctx, t, "the phone's own copy of Sam's settings", func() (bool, error) {
+			return phone.app.Core().KeepsSettingsForTest(ctx), nil
+		})
 
 		begun := phone.killAfterFirstTurn(ctx, t, workspace)
 		for _, line := range begun.Lines {
