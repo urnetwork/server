@@ -590,17 +590,19 @@ func (self *userStore5Swarm) expectNasRestart(t testing.TB) {
 // after the session began, so two repeats miss a daemon killed within 14 s of it. Their sender gives up after its minute,
 // and the run that starts later is handed them without what came before, which only the killed run had. It logs so once a
 // minute has passed. Nobody waits for them: their session ended with the killed run. A device that speaks with the new
-// run within the minute replaces them, and none is logged. The NAS speaks with each at once and has no part in this. A
-// start asks HeadCheckRoundPeerCount devices, so an agent has as many such sessions at most.
+// run within the minute replaces them, and none is logged. The NAS spoke with each killed run and has itself started anew
+// before the agents do, so what its first run wrote last to a killed one comes without its beginning too. A start asks
+// HeadCheckRoundPeerCount devices, so an agent has as many such sessions at most, and the NAS's two beside them, for what
+// it asks and what it answers.
 func (self *userStore5Swarm) expectKilledStart(t testing.TB, killed []*userStore5Agent, stayed []*userStore5Agent) {
 	t.Helper()
-	senders := []string{self.world.Laptop.Binding.ClientId.String(), self.world.Phone.app.Core().Identity().ClientId.String()}
+	senders := []string{self.world.Nas.Binding.ClientId.String(), self.world.Laptop.Binding.ClientId.String(), self.world.Phone.app.Core().Identity().ClientId.String()}
 	for _, agent := range stayed {
 		senders = append(senders, agent.native.Binding.ClientId.String())
 	}
 	for _, agent := range killed {
-		self.expectLateWords(t, agent, senders, "'s new run is handed the last a device that stayed on wrote to the run that was killed",
-			sidecar.DefaultSidecarProtocolSettings().HeadCheckRoundPeerCount)
+		self.expectLateWords(t, agent, senders, "'s new run is handed the last that another device wrote to the run that was killed",
+			2+sidecar.DefaultSidecarProtocolSettings().HeadCheckRoundPeerCount)
 	}
 }
 

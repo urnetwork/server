@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -543,30 +544,49 @@ func siteDialogHolds(text string) bool {
 }
 
 // What Sam typed is in no message to ur.io's page, no line of the browser's console and no call of the bot's model,
-// which read the stand-in, and the page's word of a dialog is its state alone.
+// which read the stand-in, and the page is told of a request what the sdk's view says of it, which has no value.
 func (self *userSite3) requireCodeUnseen(t testing.TB, calls []*computetest.ScriptedCall) {
 	t.Helper()
 	page := self.page
 	page.stateLock.Lock()
 	shown, console := slices.Clone(page.shown), strings.Join(page.console, "\n")
 	page.stateLock.Unlock()
-	told := map[string]bool{}
+	// what the sdk's view of a request says, which has no field for a value
+	says := map[string]json.RawMessage{}
+	if view, err := json.Marshal(&sdk.SidecarHumanInputSnapshot{}); err != nil {
+		t.Fatal(err)
+	} else if err := json.Unmarshal(view, &says); err != nil {
+		t.Fatal(err)
+	}
+	asked := map[string]bool{}
 	for _, message := range shown {
 		if siteDialogHolds(string(message)) {
 			t.Errorf("ur.io's page was sent what Sam typed")
 		}
-		word := struct {
-			Private map[string]json.RawMessage `json:"private_input"`
+		told := struct {
+			View struct {
+				Snapshot map[string]json.RawMessage `json:"snapshot"`
+			} `json:"view"`
 		}{}
-		if err := json.Unmarshal(message, &word); err != nil {
+		// a message with another kind of view tells nothing of a request
+		if json.Unmarshal(message, &told) != nil || told.View.Snapshot["request_id"] == nil || told.View.Snapshot["request_version"] == nil {
+			continue
+		}
+		for name := range told.View.Snapshot {
+			if says[name] == nil {
+				t.Errorf("ur.io's page was told %q of a request: %.600s", name, message)
+			}
+		}
+		requestId := ""
+		if err := json.Unmarshal(told.View.Snapshot["request_id"], &requestId); err != nil {
 			t.Fatal(err)
 		}
-		for name := range word.Private {
-			told[name] = true
+		if requestId != "" {
+			asked[requestId] = true
 		}
 	}
-	if !maps.Equal(told, map[string]bool{"state": true, "waiting": true, "step": true}) {
-		t.Errorf("ur.io's page was told %v of the dialogs", slices.Sorted(maps.Keys(told)))
+	if len(asked) != 2 {
+		t.Errorf("ur.io's page was told of the requests %q, not of the two that the bot made", slices.Sorted(maps.Keys(asked)))
 	}
 	if siteDialogHolds(console) {
 		t.Errorf("the browser's console shows what Sam typed")
