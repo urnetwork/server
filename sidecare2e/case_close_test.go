@@ -343,6 +343,10 @@ func (self *caseClose) captureServiceLog(t testing.TB, reporter sidecartest.Case
 	}
 	self.logDir = logDir
 	flagValues := map[string]string{"logtostderr": "false", "alsologtostderr": "true"}
+	// a run that looks into one case may ask for more of some files' lines: SIDECAR_E2E_VMODULE=connect_controller=2
+	if vmodule := os.Getenv("SIDECAR_E2E_VMODULE"); vmodule != "" {
+		flagValues["vmodule"] = vmodule
+	}
 	previousValues := map[string]string{}
 	for name := range flagValues {
 		known := flag.Lookup(name)
