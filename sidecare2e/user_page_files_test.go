@@ -60,8 +60,6 @@ type sitePageFileScreen struct {
 	Text string `json:"text"`
 	// A copy waits for what the browser did with it.
 	Handoff bool `json:"handoff"`
-	// What Search more found, until another screen opens.
-	Names *sidecar.FileFindResult `json:"names"`
 	// The files the browser shared or downloaded in this act.
 	Kept []*sitePageKeptFile `json:"-"`
 }
@@ -109,18 +107,15 @@ func (self *sitePageFileScreen) conflictText() string {
 
 // Short enough for a failure.
 func (self *sitePageFileScreen) String() string {
-	cards, names, file := []string{}, []string{}, "none"
+	cards, file := []string{}, "none"
 	for _, card := range self.cards() {
 		cards = append(cards, fmt.Sprintf("%s: %+v", card.Key, *card))
-	}
-	if self.Names != nil {
-		names = append(userFoundPaths(self.Names), self.Names.Coverage...)
 	}
 	if self.File != nil {
 		file = fmt.Sprintf("%s of %s, read only %q", self.File.State, self.File.Path, self.File.ReadOnly)
 	}
-	return fmt.Sprintf("failed %q, %d cards %.900q, not looked in %q, names %.600q, file %s with %d characters, dirty %t, conflict %t", self.Failed, len(cards),
-		cards, self.coverage(), names, file, len(self.Text), self.Dirty, self.Conflict != nil)
+	return fmt.Sprintf("failed %q, %d cards %.900q, not looked in %q, %d repos away, file %s with %d characters, dirty %t, conflict %t", self.Failed, len(cards),
+		cards, self.coverage(), self.AwayCount, file, len(self.Text), self.Dirty, self.Conflict != nil)
 }
 
 // A file the browser shared or downloaded for the page.
@@ -158,7 +153,8 @@ func (self *sitePage) Files(ctx context.Context, t testing.TB, tab string, metho
 	return screen
 }
 
-// What the person does with the browser's share sheet from now on: share, cancel, or empty for a browser with none.
+// What the person does with the browser's share sheet from now on: share, cancel, late (the first tap no longer
+// counts), or empty for a browser with none.
 func (self *sitePage) ShareSheet(ctx context.Context, t testing.TB, tab string, does string) {
 	t.Helper()
 	self.askFiles(ctx, t, tab, map[string]any{"sheet": does})
@@ -398,16 +394,18 @@ func (self *sitePageFiles) finds(ctx context.Context, t testing.TB) {
 	const notSearched = "1 repo not searched in this browser: Search more"
 	invoice := self.notes.url + "/" + userFile9Path(userFile9Invoice, 0)
 	shown := page.Files(ctx, t, "chat", "show", "invoice-heron-000")
-	if !slices.Contains(shown.coverage(), notSearched) || slices.ContainsFunc(shown.cards(), func(card *sdk.FileEditorCard) bool { return card.Key == invoice }) {
+	if !slices.Contains(shown.coverage(), notSearched) || shown.AwayCount != 1 || shown.AwayLine != notSearched || !shown.CanSearchMore ||
+		slices.ContainsFunc(shown.cards(), func(card *sdk.FileEditorCard) bool { return card.Key == invoice }) {
 		t.Errorf("without the third repo's names the page shows %s", shown)
 	}
 	more := page.Files(ctx, t, "chat", "searchMore")
-	if more.Names == nil || !slices.Contains(userFoundPaths(more.Names), invoice) || slices.Contains(more.Names.Coverage, notSearched) {
+	if more.card(t, invoice).Name == "" || more.File != nil || more.Failed != "" || more.AwayCount != 0 || slices.Contains(more.coverage(), notSearched) {
 		t.Errorf("Search more shows %s", more)
 	}
-	if found := page.Files(ctx, t, "chat", "show", invoice, "", true); found.card(t, invoice).Name == "" || found.File != nil {
-		t.Errorf("the name Search more found shows %s", found)
+	if found := page.Files(ctx, t, "chat", "choose", invoice); found.File == nil || found.File.Path != invoice {
+		t.Errorf("the card Search more found opens %s", found)
 	}
+	page.Files(ctx, t, "chat", "back")
 }
 
 // Her note on ur.io: a run's link and `/open` lead to its card, ur's own editor saves what she writes with its line
@@ -469,6 +467,12 @@ func (self *sitePageFiles) edits(ctx context.Context, t testing.TB) {
 	if body != wanted || info.Version != held.Version+1 || info.SignerSidecarId != self.pageId || info.Provenance == nil || info.Provenance.AgentId != nil || info.Provenance.Tainted {
 		t.Fatalf("the store holds %q at %+v, provenance %+v", body, info, info.Provenance)
 	}
+	// the run says so, with the new version's number and the one line that changed
+	page.AwaitEvent(ctx, t, "her save in the run", func(event *sitePageEvent) bool {
+		told := &sidecar.HarnessEvent{}
+		return event.Tab == "chat" && event.Agent == bot.Agent && event.Type == string(sidecar.HarnessEventFile) && json.Unmarshal(event.Raw, told) == nil && told.File() != nil &&
+			told.File().Line() == fmt.Sprintf("Saved %s · version %d · +1 −1", sitePageFilesNote, held.Version+1)
+	})
 	var links []*userOpenLink
 	var changes []*userOpenChange
 	awaitPassiveVaultT3(t, ctx, "the page's record of the save", func(ctx context.Context) (bool, error) {
@@ -580,8 +584,11 @@ func (self *sitePageFiles) shares(ctx context.Context, t testing.TB) {
 	if closed := page.Files(ctx, t, "chat", "export", true); len(closed.Kept) != 0 || closed.Handoff {
 		t.Errorf("a closed sheet left %s with %d files", closed, len(closed.Kept))
 	}
-	page.ShareSheet(ctx, t, "chat", "share")
-	checkSitePageKept(t, "Share", page.Files(ctx, t, "chat", "export", true), "share", "123.md", wanted)
+	page.ShareSheet(ctx, t, "chat", "late")
+	if waits := page.Files(ctx, t, "chat", "export", true); !waits.Handoff || len(waits.Kept) != 0 {
+		t.Errorf("a tap that no longer counts left %s with %d files", waits, len(waits.Kept))
+	}
+	checkSitePageKept(t, "Share", page.Files(ctx, t, "chat", "finishShare"), "share", "123.md", wanted)
 	page.ShareSheet(ctx, t, "chat", "")
 	checkSitePageKept(t, "Share with no sheet", page.Files(ctx, t, "chat", "export", true), "download", "123.md", wanted)
 	checkSitePageKept(t, "Export", page.Files(ctx, t, "chat", "export", false), "download", "123.md", wanted)
