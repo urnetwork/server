@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -113,7 +114,7 @@ func TestE2eUserStart5KeptVeto(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		words, key := rotateUserStart5Native(t, ctx, laptop.s5NativeUr)
+		words, key := makeUserStart5Code(ctx, t, laptop.s5NativeUr, network, false)
 		defer clear(words)
 		closing.plantRecoveryCode([]string{string(words)})
 		awaitUserStart5NativeWraps(t, ctx, network, key)
@@ -173,8 +174,16 @@ func TestE2eUserStart5KeptVeto(t *testing.T) {
 			return err == nil && strings.Contains(status, "followed, at position ") && !strings.Contains(status, "stopped before"), err
 		})
 
-		// it signs and seals again: a new code, for the compromise it is
-		fresh, freshKey := rotateUserStart5Native(t, ctx, laptop.s5NativeUr, "--compromise")
+		// it signs and seals again: a repo that Dana makes there
+		git, err := exec.LookPath("git")
+		if err != nil {
+			t.Fatal("requires stock Git")
+		}
+		laptopStore := &userStore1Journey{world: world, git: git}
+		laptopStore.makeRepo(ctx, t, laptop, "notes")
+		// and a new code, for the compromise it is, on the computer that can ask for her
+		awaitUserStart5Revoked(ctx, t, desktop, sequencer, network, thiefId)
+		fresh, freshKey := makeUserStart5Code(ctx, t, laptop.s5NativeUr, network, true)
 		defer clear(fresh)
 		closing.plantRecoveryCode([]string{string(fresh)})
 		if bytes.Equal(key, freshKey) {
@@ -196,8 +205,8 @@ func TestE2eUserStart5KeptVeto(t *testing.T) {
 				desktop.Sidecar().Identity().SidecarId: "desktop", laptop.Binding.SidecarId: "laptop", thiefId: "the thief's phone",
 			},
 			statements: []string{
-				"sidecar_admit by desktop", "recovery_bind by laptop", "authority_proposal by " + caseRecoverySigner, "sidecar_revoke by laptop",
-				"recovery_rebind by laptop",
+				"sidecar_admit by desktop", "recovery_bind by desktop", "authority_proposal by " + caseRecoverySigner, "sidecar_revoke by laptop",
+				"repo_create by laptop", "recovery_rebind by desktop",
 			},
 		})
 		closing.finish(ctx, t)
@@ -285,7 +294,7 @@ func TestE2eUserStart5ToldVeto(t *testing.T) {
 			return !core.Status().WitnessedAt.IsZero(), nil
 		})
 
-		words, key := rotateUserStart5Native(t, ctx, laptop.s5NativeUr)
+		words, key := makeUserStart5Code(ctx, t, laptop.s5NativeUr, network, false)
 		defer clear(words)
 		closing.plantRecoveryCode([]string{string(words)})
 		awaitUserStart5NativeWraps(t, ctx, network, key)
@@ -370,7 +379,7 @@ func TestE2eUserStart5ToldVeto(t *testing.T) {
 				desktop.Sidecar().Identity().SidecarId: "desktop", laptop.Binding.SidecarId: "laptop", phoneId: "phone", thiefId: "the thief's phone",
 			},
 			statements: []string{
-				"sidecar_admit by desktop", "sidecar_admit by desktop", "recovery_bind by laptop", "authority_proposal by " + caseRecoverySigner,
+				"sidecar_admit by desktop", "sidecar_admit by desktop", "recovery_bind by desktop", "authority_proposal by " + caseRecoverySigner,
 				"sidecar_revoke by phone",
 			},
 		})

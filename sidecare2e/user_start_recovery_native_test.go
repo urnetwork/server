@@ -124,7 +124,7 @@ func TestE2eUserStart5Terminal(t *testing.T) {
 		if err != nil {
 			t.Fatalf("write the pre-loss file: %v", err)
 		}
-		words, key := rotateUserStart5Native(t, ctx, donor)
+		words, key := makeUserStart5Code(ctx, t, donor, network, false)
 		defer clear(words)
 		closing.plantRecoveryCode([]string{string(words)})
 		awaitUserStart5NativeWraps(t, ctx, network, key)
@@ -359,50 +359,40 @@ func awaitUserStart5NativeWraps(t testing.TB, ctx context.Context, network *Worl
 
 const userStart5NativeCodeHeader = "Your new recovery code, shown this once. Write it down and keep it apart from this device:"
 
-// Makes a new code with `ur keychain recovery-rotate flags...` and a yes: its words, and its key's hash.
-func rotateUserStart5Native(t testing.TB, ctx context.Context, native *s5NativeUr, flags ...string) ([]byte, []byte) {
+// Dana asks for a new code at native's terminal with `ur keychain recovery-rotate`. A code needs the computer's own unlock
+// (owner decisions 1151 and 1230), which this computer has nothing to ask with: it shows no words, binds nothing and says
+// so. She makes the code on her other computer then. Answers the words and the hash of the key they bind.
+func makeUserStart5Code(ctx context.Context, t testing.TB, native *s5NativeUr, network *WorldNetwork, compromise bool) ([]byte, []byte) {
 	t.Helper()
-	stdio, terminal, err := runUserStart5NativeTerminal(ctx, t, native, append([]string{"keychain", "recovery-rotate"}, flags...),
-		userStart5NativePrompt{"rotate the recovery code?", []byte("y"), false})
-	defer clear(terminal)
-	defer clear(stdio)
-	if err != nil && !bytes.Contains(terminal, []byte(userStart5NativeCodeHeader)) {
-		// nothing private was shown, so what it says may be told
-		t.Fatalf("the native rotation bound nothing: %v\n%s", err, stdio)
-	}
-	_, section, found := bytes.Cut(terminal, []byte(userStart5NativeCodeHeader+"\r\n\r\n"))
-	if err != nil || !found || bytes.Count(terminal, []byte(userStart5NativeCodeHeader)) != 1 ||
-		!bytes.Contains(terminal, []byte("The binding landed at position ")) ||
-		!bytes.Contains(stdio, []byte("recovery code ")) {
-		t.Fatalf("the native rotation did not bind and privately show the recovery code: %v", err)
-	}
-	lines := bytes.SplitN(section, []byte("\r\n"), 4)
-	if len(lines) != 4 {
-		t.Fatal("the terminal did not show three rows of recovery words")
-	}
-	var phrase []byte
-	for _, row := range lines[:3] {
-		fields := bytes.Fields(row)
-		if len(fields) != 4 || bytes.Contains(stdio, bytes.Join(fields, []byte(" "))) {
-			t.Fatal("the four-word row was missing or escaped the terminal")
+	core := network.Owner().Sidecar()
+	config := core.ConfigFollower().Client()
+	bound := func() []byte {
+		if err := config.CatchUp(ctx); err != nil {
+			t.Fatal(err)
 		}
-		if len(phrase) != 0 {
-			phrase = append(phrase, ' ')
+		return config.State().Member(network.MemberId()).GetRecoveryKeySha256()
+	}
+	before := bound()
+	arguments := []string{"keychain", "recovery-rotate"}
+	if compromise {
+		arguments = append(arguments, "--compromise")
+	}
+	stdio, terminal, err := runUserStart5NativeTerminal(ctx, t, native, arguments, userStart5NativePrompt{"rotate the recovery code?", []byte("y"), false})
+	if err == nil || bytes.Contains(terminal, []byte(userStart5NativeCodeHeader)) || bytes.Contains(stdio, []byte(userStart5NativeCodeHeader)) {
+		clear(terminal)
+		clear(stdio)
+		t.Fatal("a computer that can't ask for its person made a recovery code")
+	}
+	for _, want := range []string{"no recovery code was bound: ", "Install it, then get your 12 words: ur keychain recovery-rotate"} {
+		if !bytes.Contains(stdio, []byte(want)) {
+			t.Fatalf("ur does not say %q where it can't ask for the computer's unlock: %v\n%s", want, err, stdio)
 		}
-		phrase = append(phrase, bytes.Join(fields, []byte(" "))...)
 	}
-	code, err := sidecar.ParseRecoveryCode(string(phrase))
-	if err != nil {
-		clear(phrase)
-		t.Fatal("the private terminal did not return a valid recovery code")
+	if after := bound(); !bytes.Equal(before, after) {
+		t.Fatal("a refused rotation changed the code that counts")
 	}
-	keys, err := code.Keys()
-	if err != nil {
-		clear(phrase)
-		t.Fatal("the generated code has no recovery binding key")
-	}
-	defer keys.Erase()
-	return phrase, keys.KeySha256()
+	rotation := rotateUserRecoveryCode(ctx, t, core, network.MemberId(), compromise)
+	return []byte(strings.Join(rotation.Words, " ")), rotation.KeySha256
 }
 
 func assertUserStart5NativeReadHeld(ctx context.Context, t testing.TB, native *s5NativeUr, repo sidecar.Id, destination string) {

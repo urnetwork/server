@@ -967,7 +967,8 @@ func finishUserMail7(ctx context.Context, t testing.TB, run *userVariantRun, hom
 		network: home.Network, client: home.Phone.app.Core().ConfigFollower().Client(), community: community,
 		deviceNames: map[sidecar.Id]string{phoneId: "phone", home.Laptop.Binding.SidecarId: "laptop"},
 	}
-	// the shared close knows the vault the phone makes by itself, wherever it lands among these
+	// the shared close knows the vault the phone makes by itself, wherever it lands among these, and that the laptop makes
+	// itself an admin of that vault and of the mailbox once it has their keys
 	mailRepos := []string{"key_register by phone", "repo_create(mailcfg) by phone", "repo_create(mailbox) by phone"}
 	if community {
 		expected.deviceNames[home.Nas.Binding.SidecarId] = "nas"
@@ -978,39 +979,9 @@ func finishUserMail7(ctx context.Context, t testing.TB, run *userVariantRun, hom
 		// the least a mailbox of a few short messages draws; what they weigh sealed is the store's own
 		expected.draws = map[string]int64{sidecar.QuotaMeterEvs: 1}
 	}
-	if home.laptopIsMailboxAdmin(ctx, t, expected.client) {
-		expected.statements = append(expected.statements, "repo_admin by laptop")
-	}
 	home.Closing.expect(expected)
 	home.Closing.finish(ctx, t)
 	run.Complete()
-}
-
-// Whether `ur mail enable` made the laptop an admin of the mailbox the phone made, so that no erasure waits for the
-// phone (DESIGN 15.7): it does where the mailbox's key has reached the laptop by then.
-func (self *userMail7Home) laptopIsMailboxAdmin(ctx context.Context, t testing.TB, client *sidecar.ConfigClient) bool {
-	t.Helper()
-	mail, err := self.Phone.app.Core().Mail()
-	if err != nil {
-		t.Fatal(err)
-	}
-	aliases, err := mail.Aliases(ctx)
-	if err != nil {
-		t.Fatalf("the phone lists Dana's addresses: %v", err)
-	}
-	for _, alias := range aliases {
-		if alias.Address != self.Address {
-			continue
-		}
-		for _, admin := range client.State().Repo(alias.MailboxRepoId).GetAdmins() {
-			if bytes.Equal(admin.GetSidecarId(), self.Laptop.Binding.SidecarId.Bytes()) && sidecar.AclRepoAdminStands(admin) {
-				return true
-			}
-		}
-		return false
-	}
-	t.Fatalf("the phone lists no address of Dana's among %d", len(aliases))
-	return false
 }
 
 // The guesses of MAIL-7's Also case, by what each may cost: a mail server that answers a guess at once would take a

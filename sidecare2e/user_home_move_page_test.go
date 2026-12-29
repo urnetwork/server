@@ -1,7 +1,7 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
-// HOME-4's wizard on ur.io: the move of a store another device holds, as the page Worker lists and drives it (FS-132,
-// FS-133, D-SDK-33; the browser is SITE-3's, user_page_island_test.go).
+// HOME-4 on ur.io: the move of the store that another device holds, as the storage page's own view shows it (DESIGN 18.10;
+// the browser is SITE-3's, user_page_island_test.go).
 package sidecare2e
 
 import (
@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
@@ -18,70 +17,81 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// One move as ur.io shows it.
+// The move that ur.io's storage page shows.
 type home4PageMove struct {
-	Migration string `json:"migration"`
-	State     string `json:"state"`
-	Running   bool   `json:"running"`
-	Source    struct {
-		Mode string `json:"mode"`
-		Name string `json:"name"`
-	} `json:"source"`
-	Destination *struct {
-		Store string `json:"store"`
-	} `json:"destination"`
-	Choices []struct {
-		Store string `json:"store"`
-	} `json:"choices"`
-	Repos  int   `json:"repos"`
-	Moved  int   `json:"moved"`
-	Bytes  int64 `json:"bytes"`
-	Room   int64 `json:"room"`
-	Review bool  `json:"review"`
-	Failed bool  `json:"failed"`
-	// the repos that wait for her
-	Clashes []*home4PageClash `json:"clashes"`
+	StepId         string `json:"step_id"`
+	DirectionId    string `json:"direction_id"`
+	RepoCount      int64  `json:"repo_count"`
+	ByteCount      int64  `json:"byte_count"`
+	MovedRepoCount int64  `json:"moved_repo_count"`
+	MovedByteCount int64  `json:"moved_byte_count"`
+	// the device that makes it, and what this browser may do with it
+	DoneByName string `json:"done_by_name"`
+	CanStart   bool   `json:"can_start"`
+	CanPause   bool   `json:"can_pause"`
+	CanResume  bool   `json:"can_resume"`
 }
 
-// Two stores that both have something under one name, and what the person may choose.
-type home4PageClash struct {
-	Clash   string   `json:"clash"`
-	Reason  string   `json:"reason"`
-	Choices []string `json:"choices"`
-}
-
-// The move ur.io lists by an id, nil for none.
-func home4PageMoveOf(ctx context.Context, t testing.TB, page *sitePage, tab string, migrationId string) (*home4PageMove, string) {
+// The move that ur.io shows in tab, nil for none, as a person finds it who opens the storage page now and waits until it
+// has read. A page that can't show it yet, as while its store is replaced by the one it moved to, answers false, and why.
+func home4PageMoveOf(ctx context.Context, t testing.TB, page *sitePage, tab string) (*home4PageMove, bool, string) {
 	t.Helper()
-	reply := page.Request(ctx, t, tab, "app_storage_migrations", nil)
-	if !reply.Ok {
-		return nil, string(reply.raw)
-	}
-	listed := struct {
+	opened := struct {
 		View struct {
-			Migrations []*home4PageMove `json:"migrations"`
+			Id string `json:"id"`
 		} `json:"view"`
 	}{}
-	reply.into(t, &listed)
-	for _, move := range listed.View.Migrations {
-		if move.Migration == migrationId {
-			return move, string(reply.raw)
-		}
+	reply := page.Request(ctx, t, tab, "view_open", map[string]any{"controller": "storageMove", "args": map[string]any{}})
+	if !reply.Ok {
+		return nil, false, string(reply.raw)
 	}
-	return nil, string(reply.raw)
+	reply.into(t, &opened)
+	view := map[string]any{"view": opened.View.Id}
+	// a view that the Worker ended itself is closed already
+	defer page.Request(ctx, t, tab, "view_close", view)
+	shown := struct {
+		View struct {
+			Snapshot struct {
+				Read struct {
+					State string `json:"state"`
+					Stale string `json:"stale"`
+				} `json:"read"`
+				Move *home4PageMove `json:"move"`
+			} `json:"snapshot"`
+		} `json:"view"`
+	}{}
+	if err := page.awaitWithin(ctx, home3Redial, func() bool {
+		if reply = page.Request(ctx, t, tab, "view_read", view); !reply.Ok {
+			return true
+		}
+		reply.into(t, &shown)
+		return shown.View.Snapshot.Read.State != sdk.SidecarReadLoading
+	}); err != nil {
+		t.Fatalf("ur.io's storage page is still loading: %v: %s", err, reply.raw)
+	}
+	read := shown.View.Snapshot.Read
+	known := reply.Ok && (read.State == sdk.SidecarReadContent || read.State == sdk.SidecarReadEmpty) && read.Stale == sdk.SidecarStaleNone
+	return shown.View.Snapshot.Move, known, string(reply.raw)
 }
 
-// HOME-4's wizard in the browser. Sam's browser is a device of her network, whose store her NAS holds. She starts a
-// compute plan, and ur.io, still open, lists the NAS's waiting move as her laptop's app does: the same move, repos,
-// bytes, room and destination. She starts it there, answers there what the wizard asks about the repos the browser
-// made, and shuts the tab. The NAS goes on, and ur.io, open again, shows it done and reads her chat from the plan's storage.
+// HOME-4 in the browser. Sam's browser is a device of her network, whose store her NAS holds. She starts a compute plan,
+// which moves nothing by itself, and ur.io shows no move, as her laptop's app doesn't. Only the device that holds the
+// storage can move it (DESIGN 11.13.1): she starts the move at the NAS's terminal, and the NAS goes off on the way. ur.io,
+// still open, shows the move as the laptop does, made by the NAS, with nothing to press, and starts none for whoever asks
+// it. She shuts the tab. The NAS, on again, goes on by itself, and ur.io, open again, has no move left to show and reads her chat from
+// the plan's storage.
 func TestE2eUserHome4Page(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-4", userVariantHosted)
 	closing := newCaseClose(t, "HOME-4", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		self, ctx := openPageIsland(t, closing, userVariantStore, true)
+		self, ctx := openPageIsland(t, closing, userVariantStore, true, func(settings *userVariantSettings) {
+			settings.TerminalTimeout = featMoveWholeTimeout
+			settings.Configure = append(settings.Configure, opensFeatMoveUp, configureFeatPlans)
+		})
 		page, world := self.page, self.world
+		attachFeatPlans(t, world)
 		nas, laptop := world.Nas, world.Laptop
+		laptop.AwaitConfig(ctx, t, world.NameDevice(ctx, t, nas.Binding.SidecarId, "nas"))
 		self.enroll(ctx, t, "first", "admitted")
 		self.joinStore(ctx, t, "first")
 		chat := self.chat(ctx, t, "first", "sam-plans")
@@ -89,65 +99,75 @@ func TestE2eUserHome4Page(t *testing.T) {
 		if err := sidecart3.GrantComputePlan(ctx, server.Id(world.NetworkId()), world.Settings.PlanDuration); err != nil {
 			t.Fatal(err)
 		}
+		// a device hears of a new plan as it starts, and the NAS goes on holding the store
 		for _, native := range []*userVariantNative{nas, laptop} {
 			native.Stop()
 			native.Start(ctx, t)
-			native.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+			native.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 		}
 
-		// she opens ur.io again with the plan on and the store still on her NAS
+		// she opens ur.io again with the plan on and the store still on her NAS, and neither screen shows a move
 		page.Close(ctx, t, "first", true)
 		page.Open(ctx, t, "planned")
 		page.AwaitAdmission(ctx, t, "planned", "admitted")
+		app := openHomeDesktop(ctx, t, laptop)
+		if migrations := home4Migrations(ctx, t, app); migrations.Len() != 0 {
+			t.Errorf("before she moves the store the laptop lists %d moves, the first %+v", migrations.Len(), migrations.Get(0))
+		}
+		if move, known, listed := home4PageMoveOf(ctx, t, page, "planned"); !known || move != nil {
+			t.Errorf("before she moves the store ur.io's storage page reads %s", listed)
+		}
+		if tip := world.HostedTip(ctx, t); tip != 0 {
+			t.Fatalf("api holds a log to %d that nobody moved", tip)
+		}
+
+		// she starts it at the NAS, which goes off once the hosted service has its log
+		moving := nas.Terminal(ctx, t, "storage", "migrate")
+		moving.Await("[y/N] ")
+		moving.Answer("yes")
+		cutOff := cutsOffFeatMoveUp(ctx, t, world, moving)
 
 		// one move on both screens
-		app := openHomeDesktop(ctx, t, laptop)
 		var waits *sdk.SidecarMigration
 		var move *home4PageMove
 		userRecoveryWait(ctx, t, "the NAS's move on the laptop and on ur.io", func() (bool, error) {
 			migrations := home4Migrations(ctx, t, app)
 			if migrations.Len() != 1 {
-				return false, fmt.Errorf("the laptop lists %d moves", migrations.Len())
+				return false, fmt.Errorf("the laptop lists %d moves, and the NAS's terminal ended with %s", migrations.Len(), cutOff)
 			}
 			waits = migrations.Get(0)
-			listed := ""
-			move, listed = home4PageMoveOf(ctx, t, page, "planned", waits.MigrationId.String())
-			return move != nil && 0 < move.Repos && move.Bytes == waits.ByteCount, fmt.Errorf("the laptop lists %+v and ur.io %s", waits, listed)
+			shown, known, listed := home4PageMoveOf(ctx, t, page, "planned")
+			move = shown
+			return known && move != nil && 0 < move.ByteCount && move.ByteCount == waits.ByteCount && move.MovedByteCount == waits.MovedByteCount,
+				fmt.Errorf("the laptop lists %+v and ur.io %s", waits, listed)
 		})
-		if move.State != waits.State || move.Repos != waits.Repos.Len() || move.Room != waits.RoomByteCount || move.Moved != 0 ||
-			move.Running || move.Failed || move.Source.Mode != string(sidecar.StorageModeNetwork) {
+		if waits.DriverName != "nas" || waits.Driver || waits.Source != sdk.SidecarStorageStoreNetwork || waits.Destination != sdk.SidecarStorageStoreHosted ||
+			waits.State != string(sidecar.SidecarMigrationRunning) {
+			t.Errorf("the laptop shows the NAS's move as %+v", waits)
+		}
+		if move.DoneByName != waits.DriverName || move.StepId != sdk.SidecarStorageMoveStepMoving || move.RepoCount != waits.RepoCount ||
+			move.MovedRepoCount != waits.MovedRepoCount || move.DirectionId != sdk.SidecarStorageMoveDirectionUp {
 			t.Errorf("ur.io shows the NAS's move as %+v and the laptop as %+v", move, waits)
 		}
-		if len(home4HolderJoins(waits)) == 0 {
-			t.Errorf("the laptop does not say that the NAS joins the admins of what the browser made: %+v", waits)
-		}
-		if len(move.Choices) != 1 || move.Choices[0].Store != sidecar.StorageDestinationHosted {
-			t.Fatalf("ur.io offers the move %+v", move.Choices)
+		if move.CanStart || move.CanPause || move.CanResume {
+			t.Errorf("ur.io offers to drive the NAS's move: %+v", move)
 		}
 
-		// she starts it there and shuts the tab
-		start := map[string]any{"migration": move.Migration, "destination": move.Choices[0].Store}
+		// nothing asked of ur.io starts it, with her word or without, and she shuts the tab
+		start := map[string]any{"migration": waits.MigrationId.String(), "destination": sidecar.StorageDestinationHosted}
 		if reply := page.Request(ctx, t, "planned", "app_storage_migrate", start); reply.Ok {
 			t.Errorf("ur.io moves a store nobody confirmed: %s", reply.raw)
 		}
 		start["confirmed"] = true
-		page.Do(ctx, t, "planned", "app_storage_migrate", start, nil)
-
-		// ur.io shows what moves, what the browser made with it, and she starts it again with that read
-		wizard := newHome4Walk(ctx, t, "laptop", func() *sdk.Sidecar { return app })
-		review := wizard.settles(ctx, t, "the review of what moves", sidecar.SidecarMigrationPaused)
-		move, listed := home4PageMoveOf(ctx, t, page, "planned", move.Migration)
-		if move == nil || !move.Review || 0 < len(move.Clashes) || !review.NeedsReview || move.State != review.State || move.Repos != review.Repos.Len() || move.Bytes != review.ByteCount {
-			t.Fatalf("ur.io shows the review as %s and the laptop as %+v", listed, review)
+		if reply := page.Request(ctx, t, "planned", "app_storage_migrate", start); reply.Ok {
+			t.Errorf("ur.io moves the store that the NAS holds: %s", reply.raw)
 		}
-		wizard.requireNoQuestion(t, review)
-		page.Do(ctx, t, "planned", "app_storage_migrate", start, nil)
 		page.Close(ctx, t, "planned", true)
-		awaitHome4NasMove(ctx, t, nas, 2*time.Minute, "the NAS's store to be moved", func(state *sidecar.DaemonStorageState) bool {
+
+		nas.Start(ctx, t)
+		awaitHome4NasMove(ctx, t, nas, home4MoveTimeout, "the NAS's store to be moved", func(state *sidecar.DaemonStorageState) bool {
 			// nothing here is hers to answer or to go on with, so a move that stops for either stands until this step's limit
 			if state.Migration == string(sidecar.SidecarMigrationPaused) || state.Migration == string(sidecar.SidecarMigrationClashed) {
-				wizard.read(ctx, t)
-				wizard.log(t)
 				t.Fatalf("the move stopped as %q with nobody pausing it and nothing to ask:\n%s", state.Migration, nas.recentLog())
 			}
 			return state.Migration == string(sidecar.SidecarMigrationDone)
@@ -168,11 +188,14 @@ func TestE2eUserHome4Page(t *testing.T) {
 		page.AwaitAdmission(ctx, t, "again", "admitted")
 		if err := page.await(ctx, func() bool {
 			screen := self.storageNow(ctx, t, "again")
-			after, _ := home4PageMoveOf(ctx, t, page, "again", move.Migration)
-			return screen != nil && screen.Mode == string(sidecar.StorageModeHosted) && (after == nil || after.State == string(sidecar.SidecarMigrationDone))
+			if screen == nil || screen.Mode != string(sidecar.StorageModeHosted) {
+				return false
+			}
+			after, known, _ := home4PageMoveOf(ctx, t, page, "again")
+			return known && (after == nil || after.StepId == sdk.SidecarStorageMoveStepDone)
 		}); err != nil {
-			after, listed := home4PageMoveOf(ctx, t, page, "again", move.Migration)
-			t.Fatalf("ur.io still shows the move %+v in %s, on %+v: %v\n%s", after, listed, self.storageNow(ctx, t, "again"), err, page.diagnosis())
+			_, _, listed := home4PageMoveOf(ctx, t, page, "again")
+			t.Fatalf("ur.io still shows the move %s, on %+v: %v\n%s", listed, self.storageNow(ctx, t, "again"), err, page.diagnosis())
 		}
 		self.awaitRun(ctx, t, "again", chat, "")
 		self.privacy.Check(ctx, t)
