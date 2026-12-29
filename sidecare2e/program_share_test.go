@@ -406,12 +406,13 @@ func (self *programShareWorld) share(ctx context.Context, t testing.TB) (*sideca
 		t.Fatal(err)
 	}
 	shown := self.desk.decide(ctx, t, *pending.ApprovalId, sidecar.SidecarActionProgramShare, sidecar.Id{}, sdk.SidecarDecisionApprove)
-	for _, want := range []string{review.Link, "anyone signed in with a URnetwork account"} {
+	audience := "Anyone signed in with a URnetwork account, in any network, sees the graph and the file"
+	for _, want := range []string{review.Link, audience} {
 		if !strings.Contains(shown.Text, want) {
 			t.Fatalf("the phone's card does not name %q: %s", want, shown.Text)
 		}
 	}
-	sayUserReview(irevPhone, irevNeedsYou, shown.Text, review.Link, "anyone signed in with a URnetwork account")
+	sayUserReview(irevPhone, irevNeedsYou, shown.Text, review.Link, audience)
 	shared, err := desktop.share(ctx, review.ReviewId)
 	if err != nil || shared.State != sidecar.ProgramShareStateShared || shared.Link != review.Link || shared.EntryId == nil {
 		t.Fatalf("the approved share: %+v, %v", shared, err)
