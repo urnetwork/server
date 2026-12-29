@@ -653,10 +653,12 @@ func userTeeUsage(record *computetest.FakeUsageRecord) *computeservice.ComputeUs
 // See the file header.
 type userTeeWorld struct {
 	*directComputeWorld
-	seller    *userTeeSeller
-	args      *userTeeWorldArgs
-	ingress   *userTeeIngress
-	authority *userTeeAuthority
+	seller *userTeeSeller
+	args   *userTeeWorldArgs
+	// The signed release of the enclaves' image that her own cloud offers, nil where the policy admits none there.
+	cloudRelease *userCloudRelease
+	ingress      *userTeeIngress
+	authority    *userTeeAuthority
 	// The model on each person's own laptop, nil without one.
 	local *computetest.ScriptedModel
 	// The policy the broker holds: the newest published, verified as a deployment verifies it.
@@ -1263,6 +1265,9 @@ func (self *userTeeWorld) configureTeeDevice(name string, settings *sidecar.Side
 	}
 	if self.args.Cloud != nil {
 		self.args.Cloud(settings.Cloud)
+	}
+	if self.cloudRelease != nil {
+		self.cloudRelease.install(self.t, settings.Cloud)
 	}
 }
 

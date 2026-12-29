@@ -67,6 +67,7 @@ type due27Cloud struct {
 	*userEnc5Sam
 	closing  *caseClose
 	enclaves *userTeeEnclaves
+	release  *userCloudRelease
 	// her app's cloud setup on the laptop, once its daemon runs
 	setup       *userEnc5Device
 	mobile      *userEnc5Device
@@ -79,11 +80,14 @@ type due27Cloud struct {
 // pins the agents' image on Google's machines.
 func openDue27Cloud(ctx context.Context, t testing.TB, closing *caseClose, world *World, space *sdk.NetworkSpace, notice *sidecar.ComputePolicyDisclosure) *due27Cloud {
 	t.Helper()
+	self := &due27Cloud{closing: closing, enclaves: newUserTeeEnclavesOf(t, userCloudImage)}
+	self.release = newUserCloudRelease(t, self.enclaves.evidence)
+	self.release.listEndorsed(t, self.enclaves.provider.Profiles()...)
 	adjust := func(_ string, settings *sidecar.SidecarSettings) {
 		settings.Attest.FetchBaseUrls = nil
 		settings.Cloud.Clouds[sidecar.CloudGcp].ShapeMachineTypes = map[string]string{due27Shape: due27Machine}
+		self.release.install(t, settings.Cloud)
 	}
-	self := &due27Cloud{closing: closing, enclaves: newUserTeeEnclaves(t)}
 	self.userEnc5Sam = newUserEnc5Sam(ctx, t, world, space, "dana-build", false, adjust)
 	if err := world.VerifyNetwork(ctx, self.network, true, nil); err != nil {
 		t.Fatal(err)
@@ -117,7 +121,7 @@ func (self *due27Cloud) trust(ctx context.Context, t testing.TB, notice *sidecar
 	policy.Providers = append(policy.Providers, &sidecar.ComputePolicyProvider{
 		Id: sidecar.EnclaveProviderGcp, Cpus: []string{self.enclaves.provider.Cpu()}, Label: sidecar.ComputeLabelA1,
 		Schemes: []string{sidecar.ComputePolicySchemeEnclave, sidecar.ComputePolicySchemeEnclaveSession, sidecar.ComputePolicySchemeEnclaveSshSetup},
-		Roots:   []*sidecar.ComputePolicyProviderRoot{}, Models: []*sidecar.ComputePolicyModel{}, Profiles: self.enclaves.provider.Profiles(),
+		Roots:   self.release.google.Roots(), Models: []*sidecar.ComputePolicyModel{}, Profiles: self.release.profiles[sidecar.CloudGcp],
 	})
 	policy.Disclosures = append(slices.DeleteFunc(policy.Disclosures, func(line *sidecar.ComputePolicyDisclosure) bool { return line.Id == notice.Id }), notice)
 	self.enclaves.evidence.ApplyPolicy(policy)
