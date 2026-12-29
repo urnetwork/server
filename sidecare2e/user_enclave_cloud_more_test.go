@@ -358,7 +358,7 @@ func TestE2eUserEnc5SignInHereAws(t *testing.T) {
 }
 
 // Google Cloud's price before Create: what its Billing Catalog, which each device reads with Sam's own sign-in there, says
-// the machine and its disk cost, by the month. With no sign-in there is none and Google is not asked; while the catalog
+// the machine and its disks cost, by the month, and its public address beside them. With no sign-in there is none and Google is not asked; while the catalog
 // has no price for the disk there is none either, rather than a part of one. The machine Sam then makes shows it.
 func TestE2eUserEnc5GooglePrice(t *testing.T) {
 	runUserEnc5(t, "ENC-5 google price", func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock, closing *caseClose) {
@@ -392,6 +392,7 @@ func TestE2eUserEnc5GooglePrice(t *testing.T) {
 		phone.signInGoogle(ctx, t)
 		sam.outage(ctx, t, phone, laptop)
 		var picked *sdk.SidecarCloudPlan
+		gcp := sidecar.DefaultCloudGcpSettings()
 		for _, size := range []struct {
 			shape     string
 			machine   string
@@ -406,9 +407,11 @@ func TestE2eUserEnc5GooglePrice(t *testing.T) {
 			// a vCPU and its four GiB of memory; a plain machine pays no confidential fee
 			shape := size.vcpuCount * (sidecartest.FakeGcpCoreNanoUsd + 4*sidecartest.FakeGcpRamNanoUsd) * 730 / 1000
 			storage := sidecartest.FakeGcpDiskNanoUsd * (picked.Spec.DiskByteCount >> 30) * 730 / 1000
+			boot, address := sidecartest.FakeGcpDiskNanoUsd*gcp.BootDiskGiB*730/1000, gcp.PriceAddressNanoUsdPerHour*730/1000
 			if picked.MachineType != size.machine || picked.Currency != "USD" || picked.ShapeMicros != shape || picked.DiskMicros != storage ||
-				picked.MonthlyMicros != shape+storage || storage == 0 || picked.PricedMillis == 0 {
-				t.Errorf("Google Cloud's price of a %s machine: %+v, want %d and %d micro-USD a month", size.shape, picked, shape, storage)
+				picked.BootDiskMicros != boot || picked.AddressMicros != address || boot == 0 || address == 0 ||
+				picked.MonthlyMicros != shape+storage+boot+address || storage == 0 || picked.PricedMillis == 0 {
+				t.Errorf("Google Cloud's price of a %s machine: %+v, want %d, %d, %d and %d micro-USD a month", size.shape, picked, shape, storage, boot, address)
 			}
 		}
 		if made := sam.gcp.Resources(); len(made) != 0 {
