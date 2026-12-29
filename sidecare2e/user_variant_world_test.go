@@ -1277,7 +1277,7 @@ func awaitUserPolicySave(t testing.TB, pushing *userVariantTerminal) {
 		question := asked[strings.LastIndex(asked, "\n")+1:]
 		if !strings.HasPrefix(question, "You lose access that you have now.") &&
 			!strings.HasPrefix(question, "No Owner, Admin or Network admin reaches these any more: ") {
-			t.Fatalf("%s asks a question that its policy has no reason for: %q", pushing.name, asked)
+			t.Fatalf("%s asks a question that its policy has no reason for: %q\n%s", pushing.name, asked, pushing.native.recentLogs())
 		}
 		t.Logf("%s: yes to %s", pushing.name, question)
 		pushing.Answer("yes")

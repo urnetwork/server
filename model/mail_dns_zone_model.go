@@ -229,9 +229,13 @@ func (self *mailDnsSnapshot) addDeviceRecords(ctx context.Context, tx server.PgT
 			target := self.addTarget("label", self.apex, selector+"._domainkey."+host, "TXT", smtpDkimRecordValue(key))
 			target.Private = private
 			if private {
-				// Only a domain with a posted selector has a durable name.
+				// Only a domain with a posted selector has a durable name. What the zone holds at it stands in place of the
+				// wildcard's (§12.7): its null MX, burned while a device that is off still holds its selector.
 				for _, rrtype := range []uint16{dns.TypeTXT, dns.TypeMX, dns.TypeA, dns.TypeAAAA} {
-					set := self.records[dnsservice.DnsRecordKey{Owner: "*." + self.apex, Type: rrtype}]
+					set := self.records[dnsservice.DnsRecordKey{Owner: host, Type: rrtype}]
+					if set == nil {
+						set = self.records[dnsservice.DnsRecordKey{Owner: "*." + self.apex, Type: rrtype}]
+					}
 					if set != nil {
 						self.addTarget("label", self.apex, host, dns.TypeToString[rrtype], mailDnsValues(set)).Private = true
 					}
