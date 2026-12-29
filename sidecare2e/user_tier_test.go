@@ -1328,6 +1328,10 @@ func TestE2eUserTier19Team(t *testing.T) {
 		settings.Name, settings.OwnerDeviceCount = "acme", 1
 		// longer than the 31 days, by the worker's clock too
 		settings.GrantPeriod = 60 * 24 * time.Hour
+		// the days pass by the worker's clock, and a device asks api for its plan by its own
+		settings.OwnerDeviceSettings = func(_ string, settings *sidecar.SidecarSettings) {
+			settings.Storage.Device.LimitsRefreshInterval = userHome8LimitsInterval
+		}
 		settings.SidecarLimits["config_bases_per_min"] = 6000
 		// as the world's other plans, so that the credit pays for every byte
 		settings.SidecarLimits["storage"] = 0
@@ -1347,6 +1351,10 @@ func TestE2eUserTier19Team(t *testing.T) {
 		for _, member := range []*WorldTeamMember{team.Owner, dee, ben} {
 			world.awaitApiProjection(ctx, member.Devices()[0])
 		}
+		// a Team whose plan includes nothing stores nothing before it has credit
+		const bought = 20 * computeLedgerCredit
+		world.credit(ctx, networkId, computemodel.ComputeLotKindPurchase, bought)
+		awaitEvsHeardOfCredit(ctx, t, world.usage, networkId)
 		people := []*tierStorageMember{
 			openTierStorageMember(ctx, t, world, team.Owner, "Ana", true),
 			openTierStorageMember(ctx, t, world, dee, "Dee", true),
@@ -1368,8 +1376,6 @@ func TestE2eUserTier19Team(t *testing.T) {
 		world.scale(held, 300)
 
 		// The hour is charged on the Team's shared balance, and what is left of it goes on models.
-		const bought = 20 * computeLedgerCredit
-		world.credit(ctx, networkId, computemodel.ComputeLotKindPurchase, bought)
 		world.hour(ctx, networkId)
 		hour, reserve := world.hourPrice(held), world.reservePrice(held)
 		if got := tierFineCredits(hour); got != "0.02055" {
@@ -1440,6 +1446,11 @@ func TestE2eUserTier19Team(t *testing.T) {
 		if object := jobs.repo(ctx, networkId, repoId); object.GetState() != protocol.EvsRepoState_EVS_REPO_SHREDDED {
 			t.Fatalf("the deleted store kept the repo as %s", object.GetState())
 		}
+		// a device takes a deleted repo out of the log only while somebody pays for the storage again, as api last told it
+		// (owner decision 1504)
+		awaitPassiveVaultT3(t, ctx, "Ana's laptop to hear that acme's plan ended", func(context.Context) (bool, error) {
+			return ana.laptop.Sidecar().StorageStatus().PlanEnd != nil, nil
+		})
 		// evs may answer from a repo's state for 5 s. The shred waited that out on the case's clock, which evs does not
 		// run on, so evs starts again, and refuses the store by what became of it.
 		if err := world.Restart(WorldBlockEvs); err != nil {

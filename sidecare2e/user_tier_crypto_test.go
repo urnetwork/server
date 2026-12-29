@@ -394,6 +394,8 @@ func TestE2eUserTier6(t *testing.T) {
 		userFindAdmitPhone(ctx, t, sam.Owner(), phone.app)
 		// not Ivo's: his terminal's purchase is the first that api hears of his network, and it waits for the log
 		world.awaitApiProjection(ctx, sam.Owner())
+		// ur reads the plans before it sells credits, where a payment that is on its way shows, and they name a price list
+		world.publishCatalog(ctx, 1)
 		android := phone.app.Compute()
 		laptop := world.openLaptop(ctx, ivo.Owner())
 		note := world.closing.tierNote(ctx, t, ivo)
