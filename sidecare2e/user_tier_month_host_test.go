@@ -165,7 +165,7 @@ func (self *tierMonthHost) Decide(ctx context.Context, canonical []byte) (*bridg
 		return nil, errors.New("the phone cannot approve the request")
 	}
 	if err := self.approvals.Decide(ctx, pending.ApprovalId, &sidecar.SidecarRequestDecision{
-		Decision: sidecar.SidecarDecisionApprove,
+		Decision: sidecar.SidecarDecisionApprove, RequestSha256: items[index].RequestSha256,
 	}, sidecar.SidecarActConfirmed, nil); err != nil {
 		return nil, fmt.Errorf("approve on the phone: %w", err)
 	}
@@ -474,6 +474,16 @@ func (self *tierMonth) expect() {
 		deviceNames: tierDeviceNames(self.device, map[string]*sidecar.Sidecar{"phone": self.phone.Sidecar()}),
 		statements:  []string{"sidecar_admit by laptop", "repo_create by laptop", "repo_grant by laptop", "repo_create(vault) by laptop"},
 	})
+}
+
+// Turns her network's mail on at the server, as `ur mail enable` ends: a network whose mail is off is offered no mail
+// enclave. The case is about the enclave's money, so no letter and no mailbox stands behind it.
+func (self *tierMonth) turnMailOn(ctx context.Context) {
+	t := self.world.t
+	t.Helper()
+	if _, err := model.EnableMail(ctx, self.network.NetworkId, model.DnsUserRoot()); err != nil {
+		t.Fatalf("turn the network's mail on: %v", err)
+	}
 }
 
 // A person's network whose laptop is always on, with the mail enclave whose months the case moves through.

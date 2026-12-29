@@ -48,7 +48,6 @@ import (
 
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/redis/go-redis/v9"
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/connect"
@@ -445,38 +444,6 @@ func (self *userToolSearch) startBroker(ctx context.Context) {
 	if err := self.world.Start(worldBlockComputeLedger); err != nil {
 		t.Fatalf("start the compute block: %v", err)
 	}
-}
-
-// What the run's Redis keeps, as it says itself.
-func userToolSearchPersistence(ctx context.Context) (*computeservice.ComputeRedisPersistence, error) {
-	persistence := &computeservice.ComputeRedisPersistence{}
-	var returnErr error
-	read := func(ctx context.Context, client redis.Cmdable) error {
-		save, err := client.ConfigGet(ctx, "save").Result()
-		if err != nil {
-			return err
-		}
-		appendOnly, err := client.ConfigGet(ctx, "appendonly").Result()
-		if err != nil {
-			return err
-		}
-		persistence.Snapshots = persistence.Snapshots || strings.TrimSpace(save["save"]) != ""
-		persistence.AppendOnly = persistence.AppendOnly || appendOnly["appendonly"] != "no"
-		return nil
-	}
-	server.Redis(ctx, func(client server.RedisClient) {
-		if cluster, ok := client.(*redis.ClusterClient); ok {
-			var stateLock sync.Mutex
-			returnErr = cluster.ForEachMaster(ctx, func(ctx context.Context, node *redis.Client) error {
-				stateLock.Lock()
-				defer stateLock.Unlock()
-				return read(ctx, node)
-			})
-			return
-		}
-		returnErr = read(ctx, client)
-	})
-	return persistence, returnErr
 }
 
 // Gives the device the signed policy its release would carry, and waits until

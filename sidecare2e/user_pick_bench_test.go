@@ -335,7 +335,7 @@ func (self *userPickBench) run(ctx context.Context, fixture harnessbench.TagFixt
 		return none, err
 	}
 	defer agent.Close()
-	entries, err := os.ReadDir(host.parent)
+	entries, err := agentFolders(host.parent)
 	if err != nil || len(entries) != 1 {
 		return none, fmt.Errorf("the run has %d workspaces: %v", len(entries), err)
 	}

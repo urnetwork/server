@@ -125,17 +125,18 @@ func (self *userNetTeam) join(ctx context.Context, t testing.TB, name string, ro
 		t.Fatalf("admit %s: %v", name, err)
 	}
 	self.statements = append(self.statements, "member_admit by desk")
-	return self.person(ctx, t, name, member)
+	return self.person(ctx, t, name, member, invite)
 }
 
 // The Owner with a phone beside the desk.
 func (self *userNetTeam) owner(ctx context.Context, t testing.TB, name string) *userNetPerson {
 	t.Helper()
-	return self.person(ctx, t, name, self.team.Owner)
+	return self.person(ctx, t, name, self.team.Owner, nil)
 }
 
-// One of the Team's people on a phone of theirs, admitted, able to approve and with a record of their own.
-func (self *userNetTeam) person(ctx context.Context, t testing.TB, name string, member *WorldTeamMember) *userNetPerson {
+// One of the Team's people on a phone of theirs, admitted, able to approve and with a record of their own. A teammate's is
+// their first device, which joins by invite and alone speaks for them until it admits another (§7.5, §8.5).
+func (self *userNetTeam) person(ctx context.Context, t testing.TB, name string, member *WorldTeamMember, invite *WorldTeamInvite) *userNetPerson {
 	t.Helper()
 	side := *self.world
 	side.Network, side.Credential, side.Owner = self.team.WorldNetwork.T3Network, strings.TrimPrefix(member.Root, "Bearer "), self.desk()
@@ -147,12 +148,14 @@ func (self *userNetTeam) person(ctx context.Context, t testing.TB, name string, 
 	t.Cleanup(func() { person.Phone.close(t) })
 	side.Phone = person.Phone
 	identity := person.Phone.app.Core().Identity()
-	// a teammate's phone is the device their invite brings, which alone speaks for them until it admits another (§8.5)
-	capabilities := uint32(0)
-	if member != self.team.Owner {
-		capabilities = uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED)
+	if invite != nil {
+		if _, err := self.team.LetInByInvite(ctx, member, invite, name+"'s phone", person.Phone.app.Core()); err != nil {
+			t.Fatal(err)
+		}
+		self.admitted(ctx, t, self.desk().Sidecar(), name+"'s phone", identity.SidecarId)
+	} else {
+		self.admit(ctx, t, name+"'s phone", member, &sidecar.SidecarIdentityBinding{SidecarId: identity.SidecarId, IdentityPublicKey: identity.IdentityPublicKey})
 	}
-	self.admit(ctx, t, name+"'s phone", member, &sidecar.SidecarIdentityBinding{SidecarId: identity.SidecarId, IdentityPublicKey: identity.IdentityPublicKey}, capabilities)
 	client, err := person.Phone.app.Core().ConfigFollower().WaitStanding(ctx)
 	if err == nil {
 		_, err = client.WaitFor(ctx, self.desk().Follower().Client().Pin().GetVersion())
@@ -171,16 +174,16 @@ func (self *userNetTeam) person(ctx context.Context, t testing.TB, name string, 
 }
 
 // The Owner admits a device of member's on the desk.
-func (self *userNetTeam) admit(ctx context.Context, t testing.TB, name string, member *WorldTeamMember, binding *sidecar.SidecarIdentityBinding, capabilities uint32) {
+func (self *userNetTeam) admit(ctx context.Context, t testing.TB, name string, member *WorldTeamMember, binding *sidecar.SidecarIdentityBinding) {
 	t.Helper()
-	self.admitBy(ctx, t, self.desk().Sidecar(), nil, name, member, binding, capabilities)
+	self.admitBy(ctx, t, self.desk().Sidecar(), nil, name, member, binding)
 }
 
 // The person at admitter, a device the Team knows, admits a device of member's, by check where the device has a passkey.
-func (self *userNetTeam) admitBy(ctx context.Context, t testing.TB, admitter *sidecar.Sidecar, check sidecar.SidecarPresenceCheck, name string, member *WorldTeamMember, binding *sidecar.SidecarIdentityBinding, capabilities uint32) {
+func (self *userNetTeam) admitBy(ctx context.Context, t testing.TB, admitter *sidecar.Sidecar, check sidecar.SidecarPresenceCheck, name string, member *WorldTeamMember, binding *sidecar.SidecarIdentityBinding) {
 	t.Helper()
 	approval, err := admitter.OpenAdmission(&sidecar.SidecarAdmissionRequest{
-		SidecarId: binding.SidecarId, MemberId: member.MemberId, IdentityPublicKey: binding.IdentityPublicKey, Capabilities: capabilities,
+		SidecarId: binding.SidecarId, MemberId: member.MemberId, IdentityPublicKey: binding.IdentityPublicKey,
 	})
 	if err != nil {
 		t.Fatalf("open %s's admission: %v", name, err)
@@ -188,7 +191,13 @@ func (self *userNetTeam) admitBy(ctx context.Context, t testing.TB, admitter *si
 	if err := admitter.DecideApproval(ctx, approval, sidecar.SidecarDecisionApprove, sidecar.SidecarActConfirmed, check); err != nil {
 		t.Fatalf("admit %s: %v", name, err)
 	}
-	self.deviceNames[binding.SidecarId] = name
+	self.admitted(ctx, t, admitter, name, binding.SidecarId)
+}
+
+// Keeps for the close that admitter let the device name in.
+func (self *userNetTeam) admitted(ctx context.Context, t testing.TB, admitter *sidecar.Sidecar, name string, sidecarId sidecar.Id) {
+	t.Helper()
+	self.deviceNames[sidecarId] = name
 	self.statements = append(self.statements, "sidecar_admit by "+self.deviceNames[admitter.Identity().SidecarId])
 	hearUserNetLog(ctx, t, self.closing, self.desk().Follower().Client())
 }
@@ -199,13 +208,13 @@ func (self *userNetPerson) computer(ctx context.Context, t testing.TB, name stri
 	t.Helper()
 	native := self.side.openNative(ctx, t, name)
 	if self.Member == self.team.team.Owner {
-		self.team.admit(ctx, t, name, self.Member, native.Binding, 0)
+		self.team.admit(ctx, t, name, self.Member, native.Binding)
 	} else {
 		person, ok := self.Phone.presence.(*userHumanAuthenticator)
 		if !ok {
 			t.Fatal("the person's phone has no passkey")
 		}
-		self.team.admitBy(ctx, t, self.Phone.app.Core(), person.presenceCheck(), name, self.Member, native.Binding, 0)
+		self.team.admitBy(ctx, t, self.Phone.app.Core(), person.presenceCheck(), name, self.Member, native.Binding)
 	}
 	native.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 	return native
@@ -505,8 +514,9 @@ func userNetFreePort(t testing.TB) int {
 	return listener.Addr().(*net.TCPAddr).Port
 }
 
-// The request a waiting `ur` command names.
-var userNetPendingLine = regexp.MustCompile(`approval pending: run ur approve ([0-9a-f-]{36}) on an approval-capable device; waiting`)
+// The request a waiting `ur` command names, and where the person approves it: the command tries this computer's own
+// unlock first (owner decision 1151), which these computers can't ask for.
+var userNetPendingLine = regexp.MustCompile(`approval pending: run ur approve ([0-9a-f-]{36}) on (?:this computer|another approval-capable device|this computer or another device that can approve it); waiting`)
 
 // Waits until a command says it waits for a person, and answers the request it names.
 func awaitUserNetPending(t testing.TB, terminal *userVariantTerminal) string {

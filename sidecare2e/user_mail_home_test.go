@@ -236,8 +236,7 @@ func (self *userMailHome) deliverDuring(ctx context.Context, t testing.TB, route
 	deliverOfflineMailBeforeDataRetries(t, ctx, self.world, &WorldMailDelivery{Dns: route, From: from, To: []string{address}, Message: message, AfterRcpt: during}, &source)
 }
 
-// A new phone of Sam's, admitted from his laptop, on which he turned on approvals by his face. The answer ends the
-// phone's gate and closes it.
+// A new phone of Sam's, admitted from his laptop, on which he turned on approvals by his face. The answer closes it.
 func (self *userMailHome) openPhone(ctx context.Context, t testing.TB, components ...string) (*userSdkPhone, func()) {
 	t.Helper()
 	face := newUserHumanAuthenticator(t)
@@ -254,13 +253,10 @@ func (self *userMailHome) openPhone(ctx context.Context, t testing.TB, component
 	self.admit(ctx, t, phone)
 	awaitUserMailShopSdkMail(t, ctx, phone.app.Core())
 	awaitUserMailKeys(ctx, t, phone.app.Core())
-	_, ungate := gateUserDecPhone(ctx, t, phone.app.Core())
+	awaitUserAppGate(ctx, t, phone.app.Core())
 	(&userHumanWorld{phone: phone, owner: self.laptop, person: face}).registerPresence(ctx, t)
 	opened = true
-	return phone, func() {
-		ungate()
-		phone.close(t)
-	}
+	return phone, func() { phone.close(t) }
 }
 
 // Waits until a device just admitted holds the keys of its person's mail, which another of their devices sends it. Until

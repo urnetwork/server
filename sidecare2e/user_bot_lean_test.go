@@ -60,6 +60,7 @@ func TestE2eUserBot7HostedRecordAndTaint(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		workspaceParent = agentFoldersParent(t, stack.app.Core())
 		closing.Plant(closing.currentCapture(), "a prompt", promptCanary)
 		closing.Plant(closing.currentCapture(), "a page only she can open", pageCanary)
 		showUserBotView(t, closing, "laptop", "the app's view of the run", harnessView, promptCanary, answer)

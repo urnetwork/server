@@ -113,7 +113,7 @@ func TestE2eUserTeam9OwnerThroughIdp(t *testing.T) {
 		}
 		qualification.checkpoint(t, world, userTeamApi)
 
-		if err := oidc.issuer.AddUser(&computetest.FakeOauthUserArgs{Name: "ben", Subject: "synthetic-ben-subject", Email: person.Email}); err != nil {
+		if err := oidc.issuer.AddUser(&computetest.FakeOauthUserArgs{Name: "ben", Subject: "synthetic-ben-subject", Email: "ben@" + userTeamIdpStaffDomain}); err != nil {
 			t.Fatal(err)
 		}
 		signedIn := oidc.signIn(t, ctx, "ben", person.PersonalRoot)

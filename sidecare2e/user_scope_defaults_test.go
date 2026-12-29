@@ -24,7 +24,6 @@ import (
 	"time"
 
 	"github.com/urnetwork/sdk"
-	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
@@ -72,19 +71,13 @@ func TestE2eUserScope12(t *testing.T) {
 		defer cancel()
 
 		// 1. Ana makes acme, Ben is its Admin, and Sam, whose phone joined by his invitation, adds a desktop from it.
-		team, sam, ben, side := inst9Acme(ctx, t, &inst7World{userVariantWorld: world})
+		team, sam, invite, ben, side := inst9Acme(ctx, t, &inst7World{userVariantWorld: world})
 		ana := team.Owner.Devices()[0]
 		benComputer := userScope12Computer(t, team, ben)
 		phone := openUserSdkPhoneWithRoot(ctx, t, world.Space, strings.TrimPrefix(sam.Root, "Bearer "), sdk.SidecarComponentEvs)
 		t.Cleanup(func() { phone.close(t) })
 		phoneIdentity := phone.app.Core().Identity()
-		if _, err := team.FileStatement(ctx, ana, bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
-			NetworkId: team.NetworkId.Bytes(), SidecarId: phoneIdentity.SidecarId.Bytes(), IdentityPublicKey: phoneIdentity.IdentityPublicKey,
-			IdentityAlg: model.SidecarIdentityAlgDouble, MemberId: sam.MemberId.Bytes(),
-			Capabilities: uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_INVITED),
-		}); err != nil {
-			t.Fatalf("admit Sam's invited phone: %v", err)
-		}
+		letInUserByInvite(ctx, t, newCasePerson(closing, "ben", nil), userScope12Phone, ben.app, invite.Link, sam, phone.app.Core())
 		if _, err := phone.app.Core().ConfigFollower().WaitStanding(ctx); err != nil {
 			t.Fatalf("Sam's phone does not stand: %v", err)
 		}
@@ -217,7 +210,7 @@ func TestE2eUserScope12(t *testing.T) {
 			statements: []string{
 				"repo_create(directory) by " + userScope12Ana, "member_admit by " + userScope12Ana, "sidecar_admit by " + userScope12Ana,
 				"admin_set by " + userScope12Ana, "sidecar_admit by " + userScope12Ben, "repo_create(vault) by " + userScope12Phone,
-				"member_admit by " + userScope12Ana, "sidecar_admit by " + userScope12Ana, "repo_create(vault) by " + userScope12Sam,
+				"member_admit by " + userScope12Ana, "sidecar_admit by " + userScope12Phone, "repo_create(vault) by " + userScope12Sam,
 				"sidecar_admit by " + userScope12Sam, "repo_create by " + userScope12Ana, "repo_grant by " + userScope12Ana,
 			},
 		})

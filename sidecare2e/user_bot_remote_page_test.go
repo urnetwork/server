@@ -496,7 +496,7 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	closing.Screens().Says(userVariantLaptop, "the agent's terminal", userBot5PageSaved)
 
 	// Once Dana takes the browser out, the laptop answers it no more.
-	revoking := laptop.Terminal(ctx, t, "devices", "revoke", self.pageId.String())
+	revoking := laptop.Revoke(ctx, t, self.pageId.String(), time.Time{})
 	revoking.Await("Revoke it?")
 	revoking.Answer("yes")
 	revoking.Finish()

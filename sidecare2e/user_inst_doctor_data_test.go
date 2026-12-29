@@ -138,8 +138,8 @@ func TestE2eUserInst26(t *testing.T) {
 			t.Errorf("the daemon's own log (%v): %s", err, said)
 		}
 
-		// a repair of a path is his command alone, which this release turns down until it has the prefix write rules
-		if words := laptop.Do(ctx, t, 1, "ur", "evs", "repair", repoId); !strings.Contains(words, "prefix write rules are deferred past launch") {
+		// a repair of the repo is his command alone, and there is nothing in it to put back
+		if words := laptop.Do(ctx, t, 0, "ur", "evs", "repair", repoId); words != "0 repair push(es), 0 bytes; 0 journal unit(s) settled\n" {
 			t.Errorf("ur evs repair says %q", words)
 		}
 		if world.Settings.Variant == userVariantStore {

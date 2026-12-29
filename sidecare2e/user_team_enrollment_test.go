@@ -341,7 +341,8 @@ func TestE2eUserTeam3(t *testing.T) {
 		}
 		statements := []string{
 			"repo_create(directory) by Ana's laptop",
-			"member_admit by Ana's laptop", "admin_set by Ana's laptop", "sidecar_admit by Ana's laptop",
+			// Ben's laptop is his first device, which joins by his invite before Ana gives him the Admin role (7.5)
+			"member_admit by Ana's laptop", "sidecar_admit by Ana's laptop", "admin_set by Ana's laptop",
 			"sidecar_admit by Ana's laptop", "owner_confirm by Ben's laptop",
 			// the phone he scanned and his guest's
 			"sidecar_admit by Ben's phone", "sidecar_admit by Ben's phone",

@@ -452,17 +452,18 @@ func prog1Share(ctx context.Context, t testing.TB, shares *programShareWorld, de
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: prog1Goal}, ToolCalls: []*computetest.ScriptedToolCall{{Id: "prog1-manifest", Name: "program_manifest", Arguments: "{}"}}},
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: "prog1-manifest"}, ToolCalls: []*computetest.ScriptedToolCall{{Id: "prog1-propose", Name: "program_propose", Arguments: proposal}}},
 	)
-	terminal := openTmplTerminal(ctx, t, desktop.terminal.command(ctx, desktop.terminal.executable, "program", "share", program.Id.String(), "--goal="+prog1Goal))
+	terminal := openTmplTerminal(ctx, t, desktop.terminal.command(ctx, desktop.terminal.executable, "program", "share", program.Id.String(), "--goal="+prog1Goal, "--audience=anyone"))
 	terminal.awaits(t, "the question on the history", "Let the editor model read this program's projected history?")
 	terminal.keys(t, "n\n")
 	terminal.awaits(t, "the editor's model and goal", "Editor model "+prog1Model("stage"), "Goal "+prog1Goal, "Model may read history false", "Send this goal and the program to this model")
 	terminal.keys(t, "y\n")
 	terminal.awaits(t, "the proposal", "Proposed program "+prog1PieceName, "+ "+prog1PieceDraft, "- "+prog1ScoutTask, "Type accept to save this program")
 	terminal.keys(t, "accept\n")
-	sheet := terminal.awaits(t, "the share sheet", "Description, open to anyone with the link: "+prog1PieceWords, "Agents (2)", "History: not included",
-		"Who sees the graph and the file: anyone signed in with a URnetwork account", "Share this program?")
+	sheet := terminal.awaits(t, "the share sheet", "Description: "+prog1PieceWords, "Agents (2)", "History: not included",
+		"Anyone with the link sees the name, the description", "Who sees the graph and the file: anyone signed in with a URnetwork account",
+		"Share this program? Your approval-capable devices will be asked to approve it.")
 	terminal.keys(t, "y\n")
-	filed := prog1Filed.FindStringSubmatch(terminal.awaits(t, "the approval", "Waiting for approval ", "approval-capable devices.\n"))
+	filed := prog1Filed.FindStringSubmatch(terminal.awaits(t, "the approval", "Waiting for approval ", ": run ur approve ", ".\n"))
 	if filed == nil {
 		t.Fatal("ur filed no approval")
 	}

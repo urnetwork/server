@@ -127,7 +127,8 @@ func TestE2eUserStart4AdminsPhoneNeedsSigners(t *testing.T) {
 		}
 		benCli := newUserRevokeCli(ctx, t, binary, ben.Sidecar())
 		defer benCli.close(t)
-		screen, err := benCli.converse(ctx, t, "Revoke it?", "devices", "revoke", lostId.String())
+		screen, err := benCli.converse(ctx, t, "Revoke it?", "devices", "revoke", lostId.String(), "--compromise",
+			"--since="+time.Now().UTC().Format(time.RFC3339Nano))
 		proposed := userStart4ApproveLine.FindStringSubmatch(screen)
 		if err != nil || proposed == nil || !strings.Contains(screen, "it takes 2 admins") ||
 			!strings.Contains(screen, fmt.Sprintf("authority_pending: device %s is suspended", lostId)) || !userStart4SignedLine.MatchString(screen) {

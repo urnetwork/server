@@ -447,7 +447,7 @@ func approveUserMailDraft(ctx context.Context, t testing.TB, device *sidecar.Sid
 				if request.Render.Kind != sidecar.SidecarActionMail || request.Render.RequesterSidecarId != requesterId || !strings.Contains(request.Render.Preview, draft.Subject) {
 					t.Fatalf("the other device did not show the sender's draft: %+v", request.Render)
 				}
-				if err := approver.Decide(ctx, approvalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove}, sidecar.SidecarActConfirmed, nil); err != nil {
+				if err := approver.Decide(ctx, approvalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: request.RequestSha256}, sidecar.SidecarActConfirmed, nil); err != nil {
 					t.Fatal(err)
 				}
 				said := []string{request.Render.Preview}

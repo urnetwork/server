@@ -627,8 +627,8 @@ func (self *userRevokeCli) command(ctx context.Context, arguments ...string) *ex
 	return command
 }
 
-// A real terminal gives the person's answer only after the exact lost device
-// and confirmation prompt have both appeared.
+// A real terminal says that the person still has the device where it is asked, and gives their answer only after the
+// exact device and confirmation prompt have both appeared.
 func (self *userRevokeCli) terminal(ctx context.Context, t testing.TB, deviceId sidecar.Id, answer string) string {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
@@ -645,12 +645,19 @@ func (self *userRevokeCli) terminal(ctx context.Context, t testing.TB, deviceId 
 	}()
 	var output bytes.Buffer
 	buffer := make([]byte, 4096)
-	answered := false
+	told, answered := false, false
 	for {
 		n, readErr := terminal.Read(buffer)
 		output.Write(buffer[:n])
+		if !told && bytes.Contains(output.Bytes(), []byte(userRevokeStillHave)) {
+			// as her app removes it afterwards: an ordinary removal, by which what the device signed stands
+			if _, err := terminal.WriteString("yes\n"); err != nil {
+				t.Fatal(err)
+			}
+			told = true
+		}
 		if !answered && bytes.Contains(output.Bytes(), []byte("Revoke it?")) {
-			if !bytes.Contains(output.Bytes(), []byte(deviceId.String()+" as lost")) {
+			if !bytes.Contains(output.Bytes(), []byte(deviceId.String()+" as an ordinary removal")) {
 				t.Fatal("the displayed plan did not name the exact lost phone")
 			}
 			if _, err := terminal.WriteString(answer); err != nil {

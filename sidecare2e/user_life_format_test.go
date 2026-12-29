@@ -143,6 +143,7 @@ func TestE2eUserLife6FormatTurnOn(t *testing.T) {
 	closing.leaveOut("the case follows the network's log across the format's own statement, and reads each note back with the laptop that "+
 		"signed it", sidecartest.CaseCheckRecord)
 	e2eTestEnv().Run(t, func(t testing.TB) {
+		useLife6OlderAuthFeatures(t)
 		// everything until update runs is of the release before the format
 		update := sidecar.RemoveAuthFeaturesImplementedForTest(sidecar.AuthFeatureEnclaves)
 		defer update()

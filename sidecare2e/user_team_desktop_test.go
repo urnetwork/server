@@ -98,6 +98,9 @@ func TestE2eUserTeam1DesktopJoins(t *testing.T) {
 		device := newUserStartSelectionDesktop(ctx, t, teamSpace, root)
 		defer closeUserStartSelectionDesktop(t, device)
 		s12SdkResult(ctx, t, "join the team by the daemon", func(callback sdk.SidecarResultCallback) { app.EnrollWithDevice(device, callback) })
+		teamSpace.GetApi().SetByJwt(root)
+		app.Team().SetApi(teamSpace.GetApi())
+		askUserTeam1ByKeptLink(ctx, t, app, teamSpace.GetApi())
 		if userTeam1KeepsLink(keys, invite.Link) {
 			t.Error("the desktop app keeps the link its daemon joined by")
 		}
@@ -118,11 +121,11 @@ func TestE2eUserTeam1DesktopJoins(t *testing.T) {
 		// or api's answer to Ana's yes is lost: her laptop says that it is pending and posts it again, and it admits once
 		if qualification.falls() {
 			lost := qualification.put(t, world, userLostStatement(ana.Sidecar().Identity().ClientId))
-			decideUserTeam1OnLaptop(ctx, t, ana.Sidecar(), number, joinedId, sidecar.ErrSidecarActPending)
+			decideUserTeam1OnLaptop(ctx, t, world, ana, number, joinedId, sidecar.ErrSidecarActPending)
 			lost()
 			userPostAgain(ctx, t, ana.Sidecar())
 		} else {
-			approveUserTeam1OnLaptop(ctx, t, ana.Sidecar(), number, joinedId)
+			approveUserTeam1OnLaptop(ctx, t, world, ana, number, joinedId)
 		}
 		userRecoveryWait(ctx, t, "Dee's desktop to find itself in the team", func() (bool, error) {
 			return readUserTeam1Admission(t, app).Admitted, nil

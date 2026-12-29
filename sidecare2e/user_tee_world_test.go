@@ -1303,6 +1303,7 @@ func (self *userTeePerson) open(ctx context.Context) {
 	}
 	self.workspace = world.t.TempDir()
 	harness.SetHost(userModelTerminalWorkspace(self.workspace))
+	self.workspace = harness.WorkspaceParentForTest()
 	executable := os.Getenv("UR_START3_CLI")
 	if !filepath.IsAbs(executable) {
 		world.t.Fatal("the TEE journeys need the ur binary: an absolute UR_START3_CLI")
@@ -1395,7 +1396,7 @@ func (self *userTeePerson) newAgent(name string, model string, hedge sidecar.Har
 // What stands in the person's workspace.
 func (self *userTeePerson) workspaces() []string {
 	self.world.t.Helper()
-	entries, err := os.ReadDir(self.workspace)
+	entries, err := agentFolders(self.workspace)
 	if err != nil {
 		self.world.t.Fatal(err)
 	}

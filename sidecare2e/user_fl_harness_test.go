@@ -373,6 +373,18 @@ func (self *userGatewayCli) setModels(t testing.TB, ctx context.Context, args ..
 	}
 }
 
+// Accepts the notices of the policy's two search engines, in the order that ur install --gateway asks for them: a
+// session on the gateway may search with either, and each asks once while the person is there to read it (owner decision
+// 1557, DESIGN.md §21.7).
+func userFlSearchNotices() []userFlAnswer {
+	answers := []userFlAnswer{}
+	for _, id := range []string{"search:brave", "search:parallel"} {
+		answers = append(answers, userFlAnswer{question: id + " · version 1 · asks before the first search", until: "or anything else for Not now: ",
+			reply: sidecar.HarnessDisclosureAcknowledgment})
+	}
+	return answers
+}
+
 // Installs ur into a harness from the terminal, confirming the one preview.
 func (self *userFlLaptop) install(t testing.TB, ctx context.Context, binary string, more ...string) string {
 	t.Helper()
@@ -380,9 +392,7 @@ func (self *userFlLaptop) install(t testing.TB, ctx context.Context, binary stri
 	defer cancel()
 	answers := []userFlAnswer{{question: "write these changes to " + binary + "'s files and record its config seal?", reply: "y"}}
 	if slices.Contains(more, "--gateway") {
-		// a gateway's session may search the web, which asks once while the person is there to read it
-		answers = append([]userFlAnswer{{question: "search:parallel · version 1 · asks before the first search", until: "or anything else for Not now: ",
-			reply: sidecar.HarnessDisclosureAcknowledgment}}, answers...)
+		answers = append(userFlSearchNotices(), answers...)
 	}
 	ended := self.cli.converse(ctx, answers, append([]string{"install", binary}, more...)...)
 	if ended.err != nil || !strings.Contains(ended.output, "installed in "+binary+"; its config is sealed as ") {

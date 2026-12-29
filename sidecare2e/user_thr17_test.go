@@ -394,7 +394,7 @@ func (self *thr17Host) run(ctx context.Context, prompt string, prepare func(fold
 		spec.Tools, spec.Test = []string{"bash", sidecar.AgentToolWorkPlan, sidecar.HarnessToolThreadFile}, "test -s /workspace/"+thr17AskFiles[0]
 	}
 	// ur keeps the folder of a closed agent whose branch it could not save
-	kept, err := os.ReadDir(self.parent)
+	kept, err := agentFolders(self.parent)
 	if err != nil {
 		return nil, err
 	}
@@ -404,7 +404,7 @@ func (self *thr17Host) run(ctx context.Context, prompt string, prepare func(fold
 	}
 	run.agent = agent
 	if self.shared == "" {
-		entries, err := os.ReadDir(self.parent)
+		entries, err := agentFolders(self.parent)
 		if err != nil {
 			return nil, err
 		}

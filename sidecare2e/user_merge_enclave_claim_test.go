@@ -143,7 +143,7 @@ func (self *merge7Team) enroll(ctx context.Context, t testing.TB, name string, m
 	t.Helper()
 	args := &sidecart3.T3EnrollArgs{Name: name, Count: 1, Root: member.Root, Tags: tags}
 	if len(tags) == 0 {
-		args.MemberId = member.MemberId
+		args.MemberId, args.Settings = member.MemberId, self.settings.MemberDeviceSettings
 	}
 	devices, err := self.AddSidecarsWith(ctx, args)
 	if err != nil {

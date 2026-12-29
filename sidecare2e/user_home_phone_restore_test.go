@@ -548,6 +548,7 @@ func runUserHome11Island(t *testing.T, run *userVariantRun) {
 
 		// with the switch off a new phone starts an island of its own, with nothing of Sam's
 		bare := phones.setUp(ctx, t, nil, off, 0)
+		setUpUserSdkNetwork(ctx, t, bare)
 		if _, err := bare.app.Core().ConfigFollower().WaitStanding(ctx); err != nil {
 			t.Fatalf("a phone with no island in its backup does not start one: %v", err)
 		}

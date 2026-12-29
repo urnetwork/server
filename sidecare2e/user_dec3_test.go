@@ -65,11 +65,11 @@ func (self *userDecTeam) keyNames() map[string]string {
 
 // What a Team action answers.
 type userDecTeamAnswer struct {
-	Ok          bool   `json:"ok"`
-	Code        string `json:"code"`
-	Message     string `json:"message"`
+	Ok      bool   `json:"ok"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	// An invitation's link: its bearer, with the half after the # that no server sees.
 	Invite      string `json:"invite"`
-	Link        string `json:"link"`
 	AuthKeyId   string `json:"auth_key_id"`
 	AuthKey     string `json:"auth_key"`
 	NameUnsaved string `json:"name_unsaved"`
@@ -410,7 +410,13 @@ func runUserDec3(ctx context.Context, world *computeLedgerStripeFixture, storeCl
 	if _, err := team.AdmitMember(ctx, desktop, cleo); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := team.AddMemberDevices(ctx, cleo, nil, 1); err != nil {
+	// Ben's phone made the invitation, so it alone lets her laptop in
+	devices, err := team.EnrollMemberDevices(ctx, cleo, 1, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	letInUserByInvite(ctx, t, newCasePerson(closing, "ben", nil), "Ben's phone", benPhone.app, invited.Invite, cleo, devices[0].Sidecar())
+	if err := team.FollowMemberDevice(ctx, cleo, devices[0]); err != nil {
 		t.Fatal(err)
 	}
 	dee := addUserDec3SeatBuyer(ctx, world, closing, team, ben, ana, benPhone)
@@ -449,7 +455,7 @@ func runUserDec3(ctx context.Context, world *computeLedgerStripeFixture, storeCl
 			statements: []string{
 				"repo_create(directory) by Ana's desktop", "sidecar_admit by Ana's desktop",
 				"member_admit by Ana's desktop", "admin_set by Ana's desktop", "sidecar_admit by Ana's desktop",
-				"member_admit by Ana's desktop", "sidecar_admit by Ana's desktop",
+				"member_admit by Ana's desktop", "sidecar_admit by Ben's phone",
 				"member_admit by Ana's desktop", "sidecar_admit by Ana's desktop",
 			},
 		},

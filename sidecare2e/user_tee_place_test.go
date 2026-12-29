@@ -294,18 +294,22 @@ func TestE2eUserTee4CustodyEvidence(t *testing.T) {
 // See INTEGRATION.md, TEE-5.
 func TestE2eUserTee5(t *testing.T) {
 	const subject = "Directions to the workshop"
-	const private, protected = "anonymous_private is off for this private run", "anonymous_eu has no verified exception for this network"
+	const private, protected = "the network keeps private runs from a machine whose holder isn't named", "anonymous_eu has no verified exception for this network"
+	const off = "your network turned Privacy light off"
 	runUserTeeCase(t, 5, &userTeeWorldArgs{Instances: userTeeMachines(4), FirstTokenP95: 2 * time.Second, Mail: true, Close: func(closing *caseClose) {
 		leaveUserTeeChecks(closing, userTeeRecorded)
 		// each refusal names the switch that would admit it
-		closing.Screens().Says(userTeeLaptop, userTeeView, subject, string(sidecar.InferErrorTeeUnverified), private, protected, "One message, with directions.")
+		closing.Screens().Says(userTeeLaptop, userTeeView, subject, string(sidecar.InferErrorTeeUnverified), private, protected, off, "One message, with directions.")
 	}}, func(ctx context.Context, world *userTeeWorld) {
 		dana := world.addPerson(ctx, "user-tee-5-dana")
 		plantUserTee("mail subject", subject)
 		dana.receiveMail(ctx, subject, "Cedar canary: the west entrance opens at nine.")
 
-		// A run that has read nothing of hers goes at once.
-		dana.newAgent("plans", userTeeModel, sidecar.HarnessHedgeOff).requireServed(ctx, "Say when you are ready.", "Ready.", userTeeRegion)
+		// Her network said before the privacy tiers that private runs keep to named holders, and its admin has not set the
+		// tiers since (DESIGN-COMPUTE §59.5). A run that has read nothing of hers goes at once.
+		world.saveCompute(ctx, dana, dana.device, `{"anonymous_eu":true,"anonymous_private":false}`)
+		plans := dana.newAgent("plans", userTeeModel, sidecar.HarnessHedgeOff)
+		plans.requireServed(ctx, "Say when you are ready.", "Ready.", userTeeRegion)
 		world.cutAt(ctx, 0, 3, dana)
 
 		// Step 1: the agent asks for her inbox, and what it read never leaves her laptop.
@@ -323,8 +327,12 @@ func TestE2eUserTee5(t *testing.T) {
 		inbox.requireRefused(ctx, "Sum it up then.", sidecar.InferErrorTeeUnverified, private)
 		world.cutAt(ctx, 1, 3, dana)
 
-		// Step 2: her network allows it, and the next such run's calls go, labeled.
-		world.saveCompute(ctx, dana, dana.device, `{"anonymous_eu":true,"anonymous_private":true}`)
+		// With Privacy light off no run goes there, one that has read nothing of hers among them.
+		world.saveCompute(ctx, dana, dana.device, `{"anonymous_eu":true,"tiers":["enterprise"]}`)
+		plans.requireRefused(ctx, "Are the plans in order?", sidecar.InferErrorModelRefused, off)
+
+		// Step 2: the admin turns Privacy light on, and the next such run's calls go, labeled.
+		world.saveCompute(ctx, dana, dana.device, `{"anonymous_eu":true,"tiers":["enterprise","light"]}`)
 		next := dana.newAgent("inbox-again", userTeeModel, sidecar.HarnessHedgeOff)
 		world.scriptTool(sidecar.HarnessToolMailList, struct{}{})
 		turn := next.requireServed(ctx, "What is in my inbox?", "One message, with directions.", userTeeRegion)

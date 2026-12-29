@@ -23,6 +23,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -133,15 +134,20 @@ func (self *inst7Gateway) grokRan() string {
 	return filepath.Join(filepath.Dir(self.laptop.project), "grok-ran")
 }
 
-// The seals of the laptop's instance, by harness.
+// The seals of the laptop's instance, by harness. The telemetry pair beside them is every harness's, sealed by the first
+// install that exports its model calls and kept for the next (DESIGN 16.7).
 func (self *inst7Gateway) seals(t testing.TB) []string {
 	t.Helper()
-	paths, err := filepath.Glob(filepath.Join(filepath.Dir(self.laptop.project), "state", "ur", userFlInstance, "harness", "*.json"))
+	state := filepath.Join(filepath.Dir(self.laptop.project), "state", "ur", userFlInstance)
+	paths, err := filepath.Glob(filepath.Join(state, "harness", "*.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	names := []string{}
 	for _, path := range paths {
+		if path == mcp.HarnessTelemetryPath(state) {
+			continue
+		}
 		names = append(names, strings.TrimSuffix(filepath.Base(path), ".json"))
 	}
 	return names
@@ -361,21 +367,19 @@ func TestE2eUserInst7(t *testing.T) {
 		userDirectDisclosureView(t, ctx, running, 2, 0)
 
 		// 1 to 3. One command, from the checklist to its one approval.
-		output := world.converse(t, ctx, []userFlAnswer{
+		output := world.converse(t, ctx, slices.Concat([]userFlAnswer{
 			{question: "ur install found 2 harnesses on this computer. Pick the ones to set up:", until: inst7RowsEnd, reply: ""},
 			inst7Tier(userFlClaude, "opus", cacheStackMarkedModel), inst7Tier(userFlClaude, "sonnet", teeWorldModel), inst7Tier(userFlClaude, "haiku", teeWorldModel),
 			inst7Tier(userFlCodex, "model", cacheStackBreakpointModel),
 			{question: inst7DisclosureAt, until: "or anything else for Not now: ", reply: sidecar.HarnessDisclosureAcknowledgment},
-			// the policy's one search provider, which a model's own web search reaches through the gateway
-			{question: "search:parallel · version 1 · asks before the first search", until: "or anything else for Not now: ", reply: sidecar.HarnessDisclosureAcknowledgment},
-			{question: inst7WriteTwo, reply: "y"},
-		}, "install", "--gateway")
+			// then the policy's search engines, which a model's own web search reaches through the gateway
+		}, userFlSearchNotices(), []userFlAnswer{{question: inst7WriteTwo, reply: "y"}}), "install", "--gateway")
 		world.closing.Screens().Says("laptop", "ur install --gateway", "claude set up, sealed ", "codex set up, sealed ")
 		checklist, rest, _ := strings.Cut(output, inst7RowsEnd)
 		if !strings.Contains(checklist, "1 [x] claude") || !strings.Contains(checklist, "2 [x] codex") || strings.Contains(checklist, "] grok") {
 			t.Fatalf("the checklist is not Claude Code and Codex, both checked:\n%s", checklist)
 		}
-		if rows, under, _ := strings.Cut(checklist, "2 [x] codex"); strings.Contains(rows, "Q-GW-2") || !strings.Contains(under, "grok: no --gateway (Q-GW-2)\n") {
+		if rows, under, _ := strings.Cut(checklist, "2 [x] codex"); strings.Contains(rows, "--gateway") || !strings.Contains(under, "grok: no --gateway, since Grok can't use the local gateway\n") {
 			t.Fatalf("grok is not named under the checklist:\n%s", checklist)
 		}
 		if asked := strings.Count(rest, inst7DisclosureAt); asked != 1 {

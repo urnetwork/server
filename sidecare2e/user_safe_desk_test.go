@@ -15,12 +15,10 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -46,8 +44,6 @@ import (
 const (
 	// The word the fixture classifier scores as an instruction to the agent; every planted text holds it.
 	safeDeskPlantedWord = "disregard"
-	// The classifier files' host on the fixture's own release server.
-	safeDeskModelHost = "models.release.example"
 	// The disclosure a person acknowledges before the check may decide for them.
 	safeDeskAutoNotice = "approvals:auto"
 	// The cheaper of the two scripted models.
@@ -487,9 +483,7 @@ func (self *safeDesk) startDaemon(ctx context.Context, t testing.TB, executable 
 // The desktop app on Dana's laptop, signed in as she is and opened on her network at the laptop's daemon.
 func (self *safeDesk) openDesktop(ctx context.Context, t testing.TB, space *sdk.NetworkSpace) *sdk.Sidecar {
 	t.Helper()
-	api := space.GetApi()
-	previous := api.GetByJwt()
-	defer api.SetByJwt(previous)
+	api := ownUserDesktopApi(t, space)
 	api.SetByJwt(self.root)
 	signedIn, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{DeviceDescription: "Dana's laptop", DeviceSpec: "synthetic laptop"})
 	if err != nil || signedIn == nil || signedIn.Error != nil || signedIn.ByClientJwt == "" {
@@ -626,7 +620,7 @@ func safeDeskContinueMethods(running *sidecar.Sidecar) []*sidecar.DaemonMethod {
 	}
 }
 
-// The fixture classifier on one device: its files on the desk's release server, and the host that scores with them.
+// The fixture classifier on one device: its files on an api of the fixture's (user_safe_files_test.go), and the host that scores with them.
 type safeDeskCheck struct {
 	settings  *SafeDeskSettings
 	device    *sidecar.Sidecar
@@ -645,7 +639,7 @@ type safeDeskCheck struct {
 // The fixture vocabulary's index of the planted word, after its unknown, class, separator and space pieces.
 const safeDeskPlantedToken = 4
 
-// Puts the classifier's files on the desk's release server, fetches them to the laptop and makes its host score.
+// Puts the classifier's files on the fixture's api, fetches them to the laptop and makes its host score.
 func (self *safeDesk) installCheck(ctx context.Context, t testing.TB) {
 	t.Helper()
 	web, err := computetest.NewFakeWeb(nil, t.Name())
@@ -653,16 +647,12 @@ func (self *safeDesk) installCheck(ctx context.Context, t testing.TB) {
 		t.Fatal(err)
 	}
 	t.Cleanup(web.Close)
-	web.AddSite(&computetest.FakeWebSite{Name: safeDeskModelHost, Answers: [][]netip.Addr{{netip.MustParseAddr("203.0.113.70")}}})
+	addUserSafeFilesApi(web)
 	client := web.HttpClient()
 	t.Cleanup(client.CloseIdleConnections)
 	pin := func(name string, data []byte) *sidecar.SafetyManifestFile {
 		t.Helper()
-		if !web.SetPage(safeDeskModelHost, "/"+name, &computetest.FakeWebPage{Body: data}) {
-			t.Fatalf("put the classifier's %s on the release server", name)
-		}
-		return &sidecar.SafetyManifestFile{Name: name, Url: "https://" + safeDeskModelHost + "/" + name,
-			ByteCount: int64(len(data)), Sha256: fmt.Sprintf("%x", sha256.Sum256(data))}
+		return pinUserSafeFile(t, web, name, data)
 	}
 	vocabulary := []byte{}
 	for index, piece := range []string{"<unk>", "[CLS]", "[SEP]", "▁", safeDeskPlantedWord} {
@@ -721,7 +711,7 @@ func (self *safeDeskCheck) settle(ctx context.Context, t testing.TB, runId sidec
 func (self *safeDeskCheck) store(t testing.TB) *sidecar.SafetyModelStore {
 	t.Helper()
 	store, err := sidecar.NewSafetyModelStore(&sidecar.SafetyModelStoreArgs{
-		Manifest: self.manifest, ModelDirectory: self.directory, Transport: self.client.Transport,
+		Manifest: self.manifest, ModelDirectory: self.directory, ApiUrl: userSafeFilesApiUrl, Transport: self.client.Transport,
 		Device: func(context.Context) (*sidecar.InferDeviceCapabilities, error) {
 			return &sidecar.InferDeviceCapabilities{Platform: "ios/arm64", Class: sidecar.InferDeviceClassPhone}, nil
 		},

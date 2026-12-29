@@ -343,16 +343,17 @@ func runPar17Beside(t testing.TB, ctx context.Context, laptop *par17Laptop, stoc
 		t.Fatalf("the finding read %q", advice)
 	}
 	next[0].Release()
-	evs := laptop.stack.world.Block(WorldBlockEvs)
-	runs, refusals := evs.RunCount(), evs.RefusalCount()
+	var storeBack func() int
 	for index := 1; index <= 3; index++ {
 		parDeskAwait(t, ctx, fmt.Sprintf("the review of step %d", index+1), reviews[index].Reached())
 		parDeskAwait(t, ctx, fmt.Sprintf("the request after step %d", index+1), next[index].Reached())
 		if stock.cutsAt(uint64(index-1), 3) {
 			// a turn waits for the laptop's own journal and never for the store
-			if err := laptop.stack.world.Stop(WorldBlockEvs); err != nil {
+			back, err := laptop.stack.world.CutRoute(WorldBlockEvs)
+			if err != nil {
 				t.Fatal(err)
 			}
+			storeBack = back
 			stock.faults++
 		}
 		reviews[index].Release()
@@ -410,16 +411,8 @@ func runPar17Beside(t testing.TB, ctx context.Context, laptop *par17Laptop, stoc
 		}
 	}
 
-	if _, up := evs.Status(); !up {
-		if err := laptop.stack.world.Start(WorldBlockEvs); err != nil {
-			t.Fatal(err)
-		}
-		if evs.RunCount() != runs+1 {
-			t.Fatal("the store did not come back exactly once")
-		}
-		if evs.RefusalCount() == refusals {
-			t.Fatal("nobody asked the store for anything while it was down")
-		}
+	if storeBack != nil && storeBack() == 0 {
+		t.Fatal("nobody asked the store for anything while no route led to it")
 	}
 	userBot4Flush(ctx, t, laptopRecord)
 	closing.parRunShown(t, "laptop", "the agent's run", events.seen, canary, par17Finding, par17Checks, par17Answer)

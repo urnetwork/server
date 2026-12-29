@@ -167,7 +167,7 @@ type thrWorkAgent struct {
 func openThrWorkAgent(t testing.TB, desk *dueDesk, name, model string, tools []string) *thrWorkAgent {
 	t.Helper()
 	folders := func() []string {
-		entries, err := os.ReadDir(desk.workspace)
+		entries, err := agentFolders(desk.workspace)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -472,8 +472,15 @@ func (self *userTeamIdp) changeProvider(t testing.TB, ctx context.Context, team 
 	ana := team.Owner
 	next := newUserTeamIdpForAddress(t, self.world, "next-idp."+userTeamIdpDomain, self.discoveryEmail)
 	next.registerProvider(ctx, t, team)
-	discover := &controller.NetworkSsoDiscoverArgs{Email: self.discoveryEmail}
-	userTeamIdpApi(t, ctx, self.world, http.MethodPost, "/auth/sso-discover", "", discover, http.StatusBadGateway, nil)
+	// her app hears that the team's provider doesn't answer
+	var discovery controller.NetworkSsoDiscoverResult
+	userTeamIdpApi(t, ctx, self.world, http.MethodPost, "/auth/sso-discover", "", &controller.NetworkSsoDiscoverArgs{Email: self.discoveryEmail,
+		State:         base64.RawURLEncoding.EncodeToString([]byte(`{"platform":"android"}`)),
+		CodeChallenge: controller.NetworkSsoCodeChallenge(server.NewId().String()),
+	}, http.StatusOK, &discovery)
+	if discovery.AuthorizationUrl != "" || discovery.Error == nil || discovery.Error.Code != controller.NetworkSsoErrorProviderUnavailable {
+		t.Fatalf("a sign-in through the closed provider was answered %+v, %+v", discovery, discovery.Error)
+	}
 
 	read := func() *model.NetworkTeamIdpState {
 		t.Helper()
@@ -526,7 +533,7 @@ func (self *userTeamIdp) changeProvider(t testing.TB, ctx context.Context, team 
 		t.Fatal("the removal moved the end of Riley's access")
 	}
 
-	if err := next.issuer.AddUser(&computetest.FakeOauthUserArgs{Name: "riley", Subject: "synthetic-riley-next-subject", Email: riley.Email}); err != nil {
+	if err := next.issuer.AddUser(&computetest.FakeOauthUserArgs{Name: "riley", Subject: "synthetic-riley-next-subject", Email: "riley@" + userTeamIdpStaffDomain}); err != nil {
 		t.Fatal(err)
 	}
 	signedIn := next.signIn(t, ctx, "riley", riley.PersonalRoot)
@@ -994,11 +1001,12 @@ func (self *userTeamIdp) assertPending(t testing.TB, ctx context.Context, team *
 }
 
 // The Owner's own first sign-in through the provider, which links her subject to
-// the membership she has.
+// the membership she has. The provider knows her by her address at the company:
+// an identity of an address outside the team's verified domains begins nothing.
 func (self *userTeamIdp) signInOwner(t testing.TB, ctx context.Context, team *WorldTeam) {
 	t.Helper()
 	owner := team.Owner
-	if err := self.issuer.AddUser(&computetest.FakeOauthUserArgs{Name: "owner", Subject: "synthetic-owner-subject", Email: owner.Email}); err != nil {
+	if err := self.issuer.AddUser(&computetest.FakeOauthUserArgs{Name: "owner", Subject: "synthetic-owner-subject", Email: "owner@" + userTeamIdpStaffDomain}); err != nil {
 		t.Fatal(err)
 	}
 	signedIn := self.signIn(t, ctx, "owner", owner.PersonalRoot)

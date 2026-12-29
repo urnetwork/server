@@ -54,7 +54,7 @@ func (self *userVariantWorld) deviceTerminal(ctx context.Context, t testing.TB, 
 // The code Dana types on the page and the one she matches there, once the terminal shows both.
 func (self *userVariantTerminal) awaitDeviceCodes() (userCode string, shown string) {
 	self.t.Helper()
-	prompt := userVariantLoginPrompt.FindStringSubmatch(self.Await("Approve only if the page shows this code:\r\n\r\n") + self.Await("\r\n\r\n"))
+	prompt := userVariantLoginPrompt.FindStringSubmatch(self.Await(userVariantLoginShows) + self.Await("\r\n\r\n"))
 	if prompt == nil || prompt[1] != oauth.DeviceVerificationUri() {
 		self.t.Fatalf("%s shows no page and codes: %q", self.name, self.screen())
 	}
@@ -108,14 +108,36 @@ func (self *userVariantWorld) RunConsented(ctx context.Context, t testing.TB, na
 // Dana's yes in her browser to the login whose terminal shows both codes: the one she types there and the one she matches.
 func (self *userVariantWorld) ConsentLogin(ctx context.Context, t testing.TB, name string, userCode string, shown string) {
 	t.Helper()
-	self.consentDevice(ctx, t, name, userCode, shown, func(command *oauth.UrcliConsent) bool {
+	self.answerLogin(ctx, t, name, userCode, shown, true)
+}
+
+// Dana's yes or no in her browser to that login.
+func (self *userVariantWorld) answerLogin(ctx context.Context, t testing.TB, name string, userCode string, shown string, approve bool) {
+	t.Helper()
+	self.answerDevice(ctx, t, name, userCode, shown, approve, func(command *oauth.UrcliConsent) bool {
 		var key model.CreateAuthKeyArgs
 		return command.Path == "/network/auth-keys" && json.Unmarshal(command.Body, &key) == nil && key.MaxUses == 1 && key.DurationSeconds == 300
 	})
 }
 
+// The yes of credential's person to the one command at path that name's terminal waits with, at the page where they type
+// the terminal's code: ur's way on a computer that has no browser (cli/urcli_where.go).
+func (self *userVariantWorld) consentCommand(ctx context.Context, t testing.TB, name string, terminal *userVariantTerminal, credential string, path string) {
+	t.Helper()
+	userCode, shown := terminal.awaitDeviceCodes()
+	signedIn := *self
+	signedIn.Credential = credential
+	signedIn.consentDevice(ctx, t, name, userCode, shown, func(command *oauth.UrcliConsent) bool { return command.Path == path })
+}
+
 // Dana's yes in her browser to the command name's terminal shows both codes of, once the page shows the one she expects.
 func (self *userVariantWorld) consentDevice(ctx context.Context, t testing.TB, name string, userCode string, shown string, expected func(command *oauth.UrcliConsent) bool) {
+	t.Helper()
+	self.answerDevice(ctx, t, name, userCode, shown, true, expected)
+}
+
+// consentDevice with her yes or her no.
+func (self *userVariantWorld) answerDevice(ctx context.Context, t testing.TB, name string, userCode string, shown string, approve bool, expected func(command *oauth.UrcliConsent) bool) {
 	t.Helper()
 	api, credential := self.World.T3().Api(), "Bearer "+self.Credential
 	request := &oauth.DeviceConsentRequest{UserCode: userCode}
@@ -125,13 +147,13 @@ func (self *userVariantWorld) consentDevice(ctx context.Context, t testing.TB, n
 	if consent.ReauthenticationRequired || command == nil || command.ConsentCode != shown || !expected(command) {
 		t.Fatalf("Dana's browser shows another command than %s's: %+v", name, command)
 	}
-	request.ConsentReceipt, request.Approve = command.Receipt, true
+	request.ConsentReceipt, request.Approve = command.Receipt, approve
 	var decision struct {
 		Approved bool `json:"approved"`
 	}
 	site1LoginCall(t, ctx, api, http.MethodPost, "/oauth/device_approve", credential, request, &decision)
-	if !decision.Approved {
-		t.Fatal("Dana's consent was not taken")
+	if decision.Approved != approve {
+		t.Fatalf("Dana's answer %t was not taken", approve)
 	}
 }
 
@@ -143,8 +165,13 @@ func (self *userVariantNative) trustIngress() {
 	}
 }
 
+// What a terminal shows before the code that a sign-in by another device's page has the person match. ur signs in so with
+// --device, and by itself on a computer that has no browser in front of the person (cli/urcli_where.go).
+const userVariantLoginShows = "Approve only if it shows this code:\r\n\r\n"
+
 // The page, the code Dana types there and the code she matches, as a terminal shows them.
-var userVariantLoginPrompt = regexp.MustCompile(`open:\r\n\r\n  (\S+)\r\n\r\nand enter the code:\r\n\r\n  ([A-Z]{4}-[A-Z]{4})\r\n\r\nApprove only if the page shows this code:\r\n\r\n  (\S+)\r\n`)
+var userVariantLoginPrompt = regexp.MustCompile(`open:\r\n\r\n  (\S+)\r\n\r\nand enter the code:\r\n\r\n  ([A-Z]{4}-[A-Z]{4})\r\n\r\n` +
+	`Or on another terminal of yours, where ur runs: ur approve login [A-Z]{4}-[A-Z]{4}\r\n\r\nApprove only if it shows this code:\r\n\r\n  (\S+)\r\n`)
 
 // Files a signed statement of the phone's in the network's log, wherever the variant keeps it, and waits until the
 // phone verified it. Answers its position.

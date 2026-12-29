@@ -863,7 +863,7 @@ func (self *himpHost) try(ctx context.Context, task *himpTask, round int) (*himp
 	}
 	defer agent.Close()
 	if workspace == "" {
-		entries, err := os.ReadDir(self.parent)
+		entries, err := agentFolders(self.parent)
 		if err != nil || len(entries) != 1 {
 			return nil, fmt.Errorf("the run has %d workspaces: %v", len(entries), err)
 		}
@@ -1075,7 +1075,17 @@ func (self *himpBench) Draft(ctx context.Context, input search.Session) (search.
 	if err != nil {
 		return search.Proposal{}, err
 	}
-	if files, err := himpFiles(host.parent); err != nil || len(files) != 0 {
+	files, err := himpFiles(host.parent)
+	// the lock file beside an agent's folder is the Harness's own, for as long as the folder stands (DESIGN-COMPUTE 7.5)
+	maps.DeleteFunc(files, func(name string, _ string) bool {
+		folder, locks := strings.CutSuffix(name, ".lock")
+		if !locks || strings.Contains(folder, "/") {
+			return false
+		}
+		stands, err := os.Stat(filepath.Join(host.parent, folder))
+		return err == nil && stands.IsDir()
+	})
+	if err != nil || len(files) != 0 {
 		return search.Proposal{}, fmt.Errorf("the session %s left the files %v: %v", input.Id, slices.Sorted(maps.Keys(files)), err)
 	}
 	recorded, err := himpRecorded(ctx, host, session.runId, himpImproverPrice)

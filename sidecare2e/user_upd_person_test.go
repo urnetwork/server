@@ -117,11 +117,11 @@ func TestE2eUserUpd10(t *testing.T) {
 					tb.Errorf("%s: %s left %s", on.Name, what, name)
 				}
 			}
-			// how often ur.io was asked for its statement, and what else was asked for, since a request
+			// how often GitHub was asked for the newest statement, and what else was asked for, since a request
 			statements := func(from int) (int, []string) {
 				count, others := 0, []string{}
 				for _, request := range kit.Site.RequestsSince(from) {
-					if path.Base(request.Path) == "latest.json" {
+					if request.Address() == computetest.FakeReleaseStatementUrl {
 						count += 1
 					} else {
 						others = append(others, request.Address())
@@ -166,7 +166,7 @@ func TestE2eUserUpd10(t *testing.T) {
 			refused("ur lock && ur update --yes")
 			updUnlock(ctx, tb, on)
 			if count, others := statements(asked); count != 0 || len(others) != 0 {
-				tb.Errorf("%s: the refused agent had ur.io asked %d times, and for %q", on.Name, count, others)
+				tb.Errorf("%s: the refused agent had GitHub asked %d times, and for %q", on.Name, count, others)
 			}
 			if ran := on.Ran(execs, func(exec *computer.Exec) bool { return exec.Root || path.Base(exec.Path) == "sudo" }); len(ran) != 0 {
 				tb.Errorf("%s: for the agent %q ran", on.Name, ran)
@@ -189,7 +189,7 @@ func TestE2eUserUpd10(t *testing.T) {
 			updSays(tb, "sudo ur update", screen, upd10Root)
 			userDocShowed(on, "sudo ur update", screen, upd10Root)
 			if count, others := statements(asked); count != 0 || len(others) != 0 {
-				tb.Errorf("%s: root's ur had ur.io asked %d times, and for %q", on.Name, count, others)
+				tb.Errorf("%s: root's ur had GitHub asked %d times, and for %q", on.Name, count, others)
 			}
 			for _, write := range on.Writes()[writes:] {
 				if write.Root {

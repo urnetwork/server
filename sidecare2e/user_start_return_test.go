@@ -607,7 +607,7 @@ func (self *userStartReturnGit) commit(ctx context.Context, t testing.TB, path s
 func userStartReturnBareDir(t testing.TB, output string) string {
 	t.Helper()
 	for _, line := range strings.Split(output, "\n") {
-		if bare, ok := strings.CutPrefix(strings.TrimSpace(line), "the daemon serves it from "); ok && filepath.IsAbs(bare) {
+		if bare, ok := strings.CutPrefix(strings.TrimSpace(line), "the daemon keeps it in "); ok && filepath.IsAbs(bare) {
 			return bare
 		}
 	}

@@ -247,8 +247,9 @@ type WorldSettings struct {
 	// How long evs's block gathers usage before it reports it (sidecar.QuotaUsageBatcherSettings.WindowTimeout), for a
 	// case that reads the ledger after each of many writes. 0: production's.
 	EvsUsageWindow time.Duration
-	// How long evs's block, as it stops, waits for blobs that fall due (evsservice.PurgerSettings.DrainTimeout), for a
-	// case that reads nothing of what they leave. 0: production's, over a minute.
+	// How long evs's block, as it stops, waits for blobs that fall due (evsservice.PurgerSettings.DrainTimeout). 0:
+	// worldEvsPurgeDrainTimeout, since production's is over a minute and what the purge leaves is the sweep's; a case that
+	// reads what a stopping evs still deletes sets its own.
 	EvsPurgeDrainTimeout time.Duration
 	// What evs's block counts by how long it has taken a network's writes (evsservice.QuotaGateSettings.Clock), for a case
 	// that moves its devices' clock alone past a session claim's term. nil: production's.
@@ -1105,6 +1106,21 @@ func (self *World) Stop(name string) error {
 		return fmt.Errorf("the world runs no %s", name)
 	}
 	return block.stop()
+}
+
+// Takes every device's route to the named block, which runs on, until back gives it back and answers how many requests
+// found none. A device that hears nothing is offline, and its person's sessions go on. Stop's 503 is an answer, at which
+// they stop (DESIGN-COMPUTE 7.10, owner decision 1142).
+func (self *World) CutRoute(name string) (back func() int, err error) {
+	block := self.Block(name)
+	if block == nil {
+		return nil, fmt.Errorf("the world runs no %s", name)
+	}
+	cut, err := self.T3().Api().AddFault(sidecart3.T3ApiFault{Service: block.service, Unreachable: true})
+	if err != nil {
+		return nil, err
+	}
+	return cut.Stop, nil
 }
 
 // Starts the named block again after Stop, on the same stores and new listeners, and waits until it answers as the

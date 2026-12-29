@@ -114,6 +114,7 @@ func runScrubDesk(t *testing.T, scrub *scrubDesk, args *safeDeskArgs, run func(t
 			}
 			scrub.workspaces[computer] = t.TempDir()
 			harness.SetHost(userBotFileWorkspace(scrub.workspaces[computer]))
+			scrub.workspaces[computer] = harness.WorkspaceParentForTest()
 		}
 		run(t, ctx, scrub)
 	})
@@ -238,7 +239,7 @@ func (self *scrubDesk) start(t testing.TB, name, model string) *scrubAgent {
 // The folders in directory.
 func scrubFolders(t testing.TB, directory string) []string {
 	t.Helper()
-	entries, err := os.ReadDir(directory)
+	entries, err := agentFolders(directory)
 	if err != nil {
 		t.Fatal(err)
 	}

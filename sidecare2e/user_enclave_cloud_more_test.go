@@ -25,6 +25,8 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
@@ -623,7 +625,8 @@ func TestE2eUserEnc5Invite(t *testing.T) {
 	})
 }
 
-// On Community Sam's machine is his network's store. Its deletion asks for the store to move first, and even "delete the
+// On Community, his log still with our servers, Sam's machine is his network's store by an older app's statement: today's
+// app names no store there (owner decision 1188). Its deletion asks for the store to move first, and even "delete the
 // store too" waits until its device is removed.
 func TestE2eUserEnc5Store(t *testing.T) {
 	runUserEnc5(t, "ENC-5 store", func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock, closing *caseClose) {
@@ -639,9 +642,16 @@ func TestE2eUserEnc5Store(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		s12SdkResult(ctx, t, "make the machine the store indexer", func(callback sdk.SidecarResultCallback) {
+		if refusal := safeSdkRefusal(ctx, t, func(callback sdk.SidecarResultCallback) {
 			laptop.app.Storage().SetStoreIndexer(vmId, nil, callback)
-		})
+		}); !strings.Contains(refusal, "a store indexer is for networks that keep their own storage") {
+			t.Fatalf("naming a store while our servers hold the log answered %q", refusal)
+		}
+		if _, err := sam.network.FileStatement(ctx, sam.network.Owner(), bridge.SignedType_SIGNED_INDEXER_SET, &protocol.IndexerSet{
+			SidecarId: machine.vm.id.Bytes(), Scope: protocol.IndexerScope_INDEXER_SCOPE_NETWORK, Store: true,
+		}); err != nil {
+			t.Fatalf("an older app's naming of the machine: %v", err)
+		}
 		sam.notes.sign("indexer_set", laptop.name)
 		userEnc5Await(ctx, t, "the network names the machine its store", func() bool {
 			state := laptop.core.ConfigFollower().Client().State()

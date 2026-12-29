@@ -17,13 +17,13 @@ for (const level of ["log", "info", "warn", "error", "debug"]) {
   console[level] = (...words) => parentPort.postMessage({host: "console", text: words.map(String).join(" ")});
 }
 
-// The Go build's linear memory, which never shrinks, so its size is the most the Worker ever took.
-let linear = null;
+// Each Go program's linear memory, which never shrinks, so their sizes are the most the Worker ever took.
+const linear = [];
 for (const name of ["instantiate", "instantiateStreaming"]) {
   const start = WebAssembly[name];
   WebAssembly[name] = async (...args) => {
     const started = await start.apply(WebAssembly, args);
-    linear = (started.instance ?? started).exports.mem;
+    linear.push((started.instance ?? started).exports.mem);
     return started;
   };
 }
@@ -144,7 +144,7 @@ parentPort.on("message", (message) => {
     waiting.get(message.id)?.(message);
     waiting.delete(message.id);
   } else if (message.host === "memory") {
-    parentPort.postMessage({host: "memory", id: message.id, byteCount: linear?.buffer.byteLength ?? 0});
+    parentPort.postMessage({host: "memory", id: message.id, byteCount: linear.reduce((sum, memory) => sum + memory.buffer.byteLength, 0)});
   } else if (message.host === "model") {
     modelCalls.get(message.call)?.(message.line);
   } else {
@@ -154,6 +154,8 @@ parentPort.on("message", (message) => {
 Object.defineProperty(globalThis, "navigator", {value: {locks, onLine: true, storage: originStorage(files, storageBlocked)}, configurable: true});
 globalThis.FileSystemFileHandle = FileHandle;
 globalThis.addEventListener = (kind, listener) => { if (kind === "message") listeners.push(listener); };
+// a program with a Worker of its own ends that Worker
+globalThis.close = () => process.exit();
 globalThis.postMessage = (data, transfer) => parentPort.postMessage({host: "message", data}, transfer);
 const {serveWorker} = await import(workerScript);
 serveWorker(globalThis);

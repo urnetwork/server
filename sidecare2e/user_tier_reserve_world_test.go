@@ -87,12 +87,15 @@ type tierReserveWorld struct {
 	qualification *tierQualification
 	seed          uint64
 	jobs          *tierReserveEvsJobs
+	usage         *sidecart3.EvsUsageRecorder
 	// writes made, which seed each one's content
 	writeCount uint64
 	// the count the hourly charge reads, the hours run so far, and the one whose count a chaos run loses
 	storedCount *computetest.FakeStoredCount
 	hourCount   uint64
 	outageHour  uint64
+	// has every plan include its storage again
+	restoreIncluded func()
 }
 
 // Opens the SDK's world with the compute routes mounted, and the ledger's jobs on the case's price. Its caller closes
@@ -104,7 +107,9 @@ func newTierReserveWorld(t testing.TB, args *tierReserveArgs) *tierReserveWorld 
 		tierReserveDeleted: "the case ends every store's copy of it, so no device opens it again",
 		tierReserveRefused: "no store took it, so no device but its writer's has it",
 	})
+	usage := sidecart3.NewEvsUsageRecorder(nil)
 	shared, space := newUserSdkWorld(t, func(settings *WorldSettings) {
+		settings.EvsUsage = usage
 		args.closing.join(settings)
 		settings.SidecarYamlLines = append(settings.SidecarYamlLines, args.yaml...)
 		settings.EvsUsageWindow = tierReserveUsageWindow
@@ -112,7 +117,7 @@ func newTierReserveWorld(t testing.TB, args *tierReserveArgs) *tierReserveWorld 
 	})
 	world := &tierReserveWorld{
 		computeLedgerWorld: attachComputeLedgerWorld(t, shared), space: space, closing: args.closing, qualification: args.qualification,
-		seed: seed, outageHour: seed % args.hours,
+		seed: seed, outageHour: seed % args.hours, usage: usage,
 	}
 	world.storedCount = computetest.RecordStoredCount(userTierStorageSampler{}, world.clock)
 	if args.gbByteCount != 0 {
@@ -127,11 +132,15 @@ func newTierReserveWorld(t testing.TB, args *tierReserveArgs) *tierReserveWorld 
 		t.Fatalf("prepare taskworker's EVS jobs: %v", err)
 	}
 	world.jobs = jobs
+	// as in newUserTierStorageWorld: a plan's own storage comes before the credit (owner decision 1341), and a case stores
+	// far less than any plan includes
+	world.restoreIncluded = model.Testing_SetNetworkStorageIncluded(0, 0)
 	return world
 }
 
 // Ends what stands beside the ledger's world.
 func (self *tierReserveWorld) release() {
+	self.restoreIncluded()
 	self.jobs.close()
 	self.space.Close()
 }

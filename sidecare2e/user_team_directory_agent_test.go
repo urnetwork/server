@@ -587,6 +587,16 @@ func (self *userTeam6Agents) askToDial(ctx context.Context, t testing.TB, sessio
 		t.Fatal("the agent could ask for a port Ana's worker does not announce")
 	}
 	expires := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	defer func() {
+		// the agent is told only that its tool failed, so a red case says why in the directory's own words
+		if t.Failed() {
+			_, err := self.ben.directory.Request(ctx, &sidecar.DirectoryRequestAsk{
+				Target: &protocol.RequestTarget{SidecarId: anaId.Bytes(), TcpPorts: []uint32{userTeam6PreviewPort}},
+				Role:   uint32(protocol.AclAction_ACL_ACTION_DIAL), GrantExpiresMillis: expires.UnixMilli(), FiledBy: sidecar.DirectoryFiledByAgent,
+			})
+			t.Logf("the directory's answer to the same ask: %v", err)
+		}
+	}()
 	requestId := self.endorsed(ctx, t, session, map[string]any{
 		"target": fmt.Sprintf("worker:%s:%s", anaId, port), "access": "dial", "expires": expires.Format(time.RFC3339),
 	}, fmt.Sprint(userTeam6PreviewPort))

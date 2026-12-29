@@ -44,11 +44,13 @@ var himp12Added = map[string][]string{
 	"event":               {"agent", "seq", "enclave"},
 	"event/agent_end":     {"check", "checkDetail", "asks", "leftOpen"},
 	"event/agent_settled": {"agent", "seq", "enclave", "stopReason"},
-	"message/user":        {"personMessage", "sidecarQuestionStartsPrompt"},
-	"message/assistant":   {"errorMessage", "durationMs", "thinkingLevel", "sidecarUsage"},
-	"message/toolResult":  {"details", "turnMeter"},
-	"entry/session":       {"parentSession"},
-	"entry/model_change":  {"previousModelId", "changedBy", "harnessSource", "harnessStrength"},
+	// the session entry the event was made for, so that a view shows the two as one row (DESIGN-COMPUTE 7.6)
+	"event/message_end":  {"entry", "untrusted"},
+	"message/user":       {"personMessage", "sidecarQuestionStartsPrompt"},
+	"message/assistant":  {"errorMessage", "durationMs", "thinkingLevel", "sidecarUsage"},
+	"message/toolResult": {"details", "turnMeter"},
+	"entry/session":      {"parentSession"},
+	"entry/model_change": {"previousModelId", "changedBy", "harnessSource", "harnessStrength"},
 	// who wrote the text of an entry the run did not trust, which an import reads back
 	"entry/message": {"untrusted"},
 }
@@ -397,7 +399,7 @@ func TestE2eUserHimp12(t *testing.T) {
 		// 2. Nothing runs in the enclave yet, so Dana's own terminal starts her first agent there, on a model of the
 		// enclave's own, and leaves it open.
 		started := desk.cli.converse(ctx, []userFlAnswer{
-			{question: "Attach to an existing agent on enclave", reply: "y"},
+			{question: "Attach to an existing session on enclave", reply: "y"},
 			{question: "No agent is open there. Name one to start", until: "or press Enter to leave: ", reply: "builder"},
 			{question: `Model "` + userImportRoomModelName + `"`, until: "Enter the model to start it on: ", reply: userImportRoomModelName},
 			{question: `Start agent "builder" on model "` + userImportRoomModelName + `" at enclave:` + name + "?", until: "or press Enter to leave: ", reply: "Do what Dana asks of you."},
@@ -429,8 +431,8 @@ func TestE2eUserHimp12(t *testing.T) {
 		}
 		dials := link.count()
 		shown := desk.cli.converse(ctx, []userFlAnswer{
-			{question: "Attach to an existing agent on enclave", reply: "y"},
-			{question: agents["writer"], until: "Enter the agent id to attach to: ", reply: agents["builder"]},
+			{question: "Attach to an existing session on enclave", reply: "y"},
+			{question: agents["writer"], until: "Enter the id to attach to: ", reply: agents["builder"]},
 			{question: "Attached to remote agent " + agents["builder"], until: "Type /help for commands.", reply: ask},
 			{question: answer, until: `"type":"` + string(sidecar.HarnessEventAgentSettled) + `"`, reply: "/quit"},
 		}, "harness", "--enclave="+name, "--json")

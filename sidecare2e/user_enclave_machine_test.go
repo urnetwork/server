@@ -246,7 +246,7 @@ func TestE2eUserEnc1(t *testing.T) {
 			if done.err != nil {
 				t.Fatalf("change the egress to %s: %v\n%s", change.mode, done.err, done.output)
 			}
-			if warned := strings.Contains(done.output, "Direct uses the provider's address."); warned != (change.mode == "direct") {
+			if warned := strings.Contains(done.output, "Direct reaches the internet from this computer's own address. The provider can observe connection metadata."); warned != (change.mode == "direct") {
 				t.Errorf("the change to %s warned of the provider's address %t", change.mode, warned)
 			}
 			var state *sidecar.EnclaveEgressState

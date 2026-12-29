@@ -428,6 +428,7 @@ func (self *userOvrWorld) openDesk(ctx context.Context, name string, memberId si
 		t.Fatal(err)
 	}
 	harness.SetHost(userBotFileWorkspace(desk.folders))
+	desk.folders = harness.WorkspaceParentForTest()
 	if self.payer != nil {
 		if err := running.InstallWebSearchDeploymentForTest(&sidecar.WebSearchDeploymentTestArgs{
 			PolicyStore: caller.policyDevice.Store, PolicyGate: caller.policyDevice.Gate, Pricing: &userPay1Pricing{client: caller.Broker},
@@ -521,7 +522,7 @@ func (self *userOvrDesk) open(name, model string, tools ...string) sidecar.Harne
 func (self *userOvrDesk) workspaces() []string {
 	t := self.world.t
 	t.Helper()
-	entries, err := os.ReadDir(self.folders)
+	entries, err := agentFolders(self.folders)
 	if err != nil {
 		t.Fatal(err)
 	}

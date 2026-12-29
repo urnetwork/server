@@ -144,6 +144,7 @@ func newParDesk(t testing.TB, ctx context.Context, executable string, core *side
 	}
 	workspaces := t.TempDir()
 	harness.SetHost(userBotFileWorkspace(workspaces))
+	workspaces = harness.WorkspaceParentForTest()
 	t.Setenv("XDG_RUNTIME_DIR", directory)
 	settings := sdk.DefaultSidecarSettings()
 	settings.Instance = parDeskInstance
@@ -188,7 +189,7 @@ func (self *parDesk) agent(t testing.TB, spec map[string]any) (sidecar.HarnessAg
 // The workspaces the laptop's agents hold now.
 func (self *parDesk) folders(t testing.TB) []string {
 	t.Helper()
-	entries, err := os.ReadDir(self.workspaces)
+	entries, err := agentFolders(self.workspaces)
 	if err != nil {
 		t.Fatal(err)
 	}

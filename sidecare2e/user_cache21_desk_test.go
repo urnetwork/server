@@ -54,6 +54,7 @@ func newCache21Desk(ctx context.Context, t testing.TB, world *World, executable 
 		t.Fatal(err)
 	}
 	harness.SetHost(userBotFileWorkspace(self.workspaces))
+	self.workspaces = harness.WorkspaceParentForTest()
 	// The daemon knows its networks, so it can tell Dana's own act from a harness's.
 	hosted := func() []sidecar.DaemonNetwork {
 		return []sidecar.DaemonNetwork{{NetworkId: device.Sidecar().Identity().NetworkId, Sidecar: device.Sidecar()}}

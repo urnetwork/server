@@ -183,7 +183,7 @@ func (self *userScrubListDana) openApp(ctx context.Context, t testing.TB) *sdk.S
 		}
 	}
 	jwt := session.NewByJwt(self.network.NetworkId, self.network.OwnerUserId, "dana", false, false).Testing_Sign()
-	return openUserScrubApp(ctx, t, self.space.GetApi(), jwt, self.desk.core, runtime, userToolDeskInstance)
+	return openUserScrubApp(ctx, t, self.space, jwt, self.desk.core, runtime, userToolDeskInstance)
 }
 
 // One model of a seller's outside any TEE, as the case's agents call it.
@@ -539,8 +539,30 @@ func userScrubListReview(app *sdk.Sidecar) (*sidecar.ThreadReview, map[string][]
 	return review, rows, nil
 }
 
-// Waits until both of Dana's devices list one open redaction question, titled title, and no work, and answers its row.
+// Sends all that the desk recorded to its store.
+func (self *userScrubListDana) publish(ctx context.Context, t testing.TB) {
+	t.Helper()
+	if err := self.desk.record.Flush(ctx); err != nil {
+		t.Fatalf("publish the desk's record: %v", err)
+	}
+}
+
+// Waits until both of Dana's devices list one open redaction question, titled title, and no work, while the desk sends
+// what it records, and answers its row.
 func (self *userScrubListDana) asked(ctx context.Context, t testing.TB, title string) *sidecar.ThreadReviewRow {
+	t.Helper()
+	return self.listsQuestion(ctx, t, title, self.desk.record.Flush)
+}
+
+// The same for a question both devices were told of, on a desk whose clock is days ahead of the store's, which takes
+// nothing from it then.
+func (self *userScrubListDana) stillAsked(ctx context.Context, t testing.TB, title string) *sidecar.ThreadReviewRow {
+	t.Helper()
+	return self.listsQuestion(ctx, t, title, func(context.Context) error { return nil })
+}
+
+// The wait of asked and stillAsked, which calls publish before each look.
+func (self *userScrubListDana) listsQuestion(ctx context.Context, t testing.TB, title string, publish func(ctx context.Context) error) *sidecar.ThreadReviewRow {
 	t.Helper()
 	var shown *sidecar.ThreadReviewRow
 	for _, device := range []struct {
@@ -556,7 +578,8 @@ func (self *userScrubListDana) asked(ctx context.Context, t testing.TB, title st
 				}
 			}()
 			awaitPassiveVaultT3(t, ctx, "the question on the "+device.name, func(ctx context.Context) (bool, error) {
-				if err := self.desk.record.Flush(ctx); err != nil {
+				if err := publish(ctx); err != nil {
+					last = "not sent: " + err.Error()
 					return false, err
 				}
 				review, rows, err := userScrubListReview(device.app)
@@ -647,9 +670,7 @@ func (self *userScrubListDana) answered(ctx context.Context, t testing.TB) {
 // each run in runs.
 func (self *userScrubListDana) history(ctx context.Context, t testing.TB, answer string, runs ...sidecar.Id) []*sidecartest.PrivacyItem {
 	t.Helper()
-	if err := self.desk.record.Flush(ctx); err != nil {
-		t.Fatalf("publish the desk's record: %v", err)
-	}
+	self.publish(ctx, t)
 	items := []*sidecartest.PrivacyItem{}
 	for index, runId := range runs {
 		var entries []*userToolEntry
@@ -686,9 +707,7 @@ func (self *userScrubListDana) history(ctx context.Context, t testing.TB, answer
 // What Dana's phone opens of a recorded session's run, by kind, once it holds an entry of each kind.
 func (self *userScrubListDana) recorded(ctx context.Context, t testing.TB, runId sidecar.Id, kinds ...sidecar.RecordKind) map[sidecar.RecordKind]string {
 	t.Helper()
-	if err := self.desk.record.Flush(ctx); err != nil {
-		t.Fatalf("publish the desk's record: %v", err)
-	}
+	self.publish(ctx, t)
 	texts := map[sidecar.RecordKind]string{}
 	reader := self.phoneRecord.Reader()
 	awaitPassiveVaultT3(t, ctx, "the phone to read the recorded session", func(step context.Context) (bool, error) {

@@ -72,7 +72,7 @@ type hstr17Row struct {
 	alone bool
 	// the command answers this one entry of the typed tool's list
 	entry string
-	// the answer lists every agent there is, so only two calls of one response answer alike
+	// the answer lists every agent there is, or sizes all the vault holds, so only two calls of one response answer alike
 	grows bool
 }
 
@@ -272,7 +272,7 @@ func hstr17Rows(days *userTool3Days) []*hstr17Row {
 			hstr17Step: &hstr17Step{command: "harness ls", name: "harness_list", args: map[string]any{}}, grows: true},
 		{line: "ur harness models [model]", tier: read, taints: true, hstr17Step: &hstr17Step{command: "harness models", name: "harness_models", args: map[string]any{}}},
 		{line: "ur harness runs [--agent <label or id>] [--size]", tier: read, alone: true,
-			hstr17Step: &hstr17Step{command: "harness runs --agent {agent}", name: "harness_runs", args: map[string]any{"agent": "{agent}"}}},
+			hstr17Step: &hstr17Step{command: "harness runs --agent {agent}", name: "harness_runs", args: map[string]any{"agent": "{agent}"}}, grows: true},
 		{line: "ur listeners", tier: read, hstr17Step: &hstr17Step{command: "listeners", name: "listeners_list", args: map[string]any{}}},
 		{line: "ur connections ls", tier: read, private: true, hstr17Step: &hstr17Step{command: "connections ls", name: "connections_list", args: map[string]any{}}},
 		{line: "ur jobs read <id> [--from <line>] [--lines <count>]", tier: read, alone: true, first: []*hstr17Step{job}, finds: jobId,

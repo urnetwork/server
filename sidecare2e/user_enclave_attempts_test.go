@@ -728,9 +728,7 @@ func (self *userEnc7Desk) signedInApp(ctx context.Context, t testing.TB) *sdk.Si
 		t.Fatal(err)
 	}
 	t.Setenv("XDG_RUNTIME_DIR", home)
-	api := desk.space.GetApi()
-	previous := api.GetByJwt()
-	defer api.SetByJwt(previous)
+	api := ownUserDesktopApi(t, desk.space)
 	api.SetByJwt(session.NewByJwt(desk.network.NetworkId, desk.network.OwnerUserId, "sam", false, false).Testing_Sign())
 	signedIn, err := api.AuthNetworkClientSyncWithContext(ctx, &sdk.AuthNetworkClientArgs{DeviceDescription: "Sam's laptop", DeviceSpec: "synthetic laptop"})
 	if err != nil || signedIn == nil || signedIn.Error != nil || signedIn.ByClientJwt == "" {

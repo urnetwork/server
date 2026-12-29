@@ -343,13 +343,13 @@ func (self *programShareWorld) share(ctx context.Context, t testing.TB) (*sideca
 	if err != nil {
 		t.Fatal(err)
 	}
-	review, err := shares.Review(ctx, &sidecar.ProgramShareArgs{ProgramId: program.Id}, true)
+	review, err := shares.Review(ctx, &sidecar.ProgramShareArgs{ProgramId: program.Id, Audience: sidecar.ProgramShareAudienceNameAnyone}, true)
 	if err != nil {
 		t.Fatalf("review the share: %v", err)
 	}
 	link, err := url.Parse(review.Link)
 	if err != nil || link.Scheme != "https" || !strings.HasPrefix(link.Host, "programs-") || !strings.HasSuffix(link.Host, "."+userStoreLabelRoot) ||
-		link.Path != "/"+review.ShareId || review.Audience != "anyone" || review.History || len(review.Agents) != len(program.Agents) {
+		link.Path != "/"+review.ShareId || review.Audience != sidecar.ProgramShareAudienceNameAnyone || review.History || len(review.Agents) != len(program.Agents) {
 		t.Fatalf("the share sheet: %+v", review)
 	}
 	pending, err := shares.Share(ctx, review.ReviewId, true)
@@ -608,6 +608,8 @@ func (self *programShareBrowser) ask(ctx context.Context, t testing.TB, login *u
 		ClientId: query.Get("client_id"), RedirectUri: query.Get("redirect_uri"), ResponseType: query.Get("response_type"),
 		Scope: query.Get("scope"), State: query.Get("state"), Nonce: query.Get("nonce"),
 		CodeChallenge: query.Get("code_challenge"), CodeChallengeMethod: query.Get("code_challenge_method"),
+		// who may open this share, which the front asks for and ur.io's page sends on (edgeSignIn.js): members without it
+		UrAudience: query.Get("ur_audience"),
 	})
 	if err != nil {
 		t.Fatal(err)

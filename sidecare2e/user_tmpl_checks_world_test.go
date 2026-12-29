@@ -262,6 +262,8 @@ func runTmplChecksClosed(t *testing.T, closing *caseClose, name string, reposito
 		}
 		awaitWorldRepoKeys(t, ctx, world, self.network, self.vault)
 		laptop, phone := self.network.Owner(), self.network.Clients[1]
+		// what Dana signs in to on the laptop is sealed to its own key
+		awaitPassiveVaultT3(t, ctx, "gkm to take the laptop's ReaderKey", func(context.Context) (bool, error) { return laptop.HoldsReaderKey(), nil })
 		if _, err := phone.Follower().Client().WaitFor(ctx, laptop.Follower().Client().Pin().GetVersion()); err != nil {
 			t.Fatal(err)
 		}

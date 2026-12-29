@@ -143,7 +143,11 @@ func newMerge8PairDesk(ctx context.Context, t testing.TB, world *mergeTlsWorld, 
 		if _, err := worldKeysAwaitGeneration(ctx, device, logId, 1, defaultWorldKeysSettings()); err != nil {
 			t.Fatalf("%s reads its log: %v", device.Name, err)
 		}
-		sidecar.AttachRecordForTest(t, device.Follower(), record)
+		evs, err := device.EvsClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sidecar.AttachRecordForTest(t, device.Follower(), record, evs)
 		return record
 	}
 	approver := func(name string, device *sidecart3.T3Device, logId sidecar.Id) *merge8Approver {
@@ -282,7 +286,7 @@ func (self *merge8Desk) refuses(ctx context.Context, t testing.TB, host string) 
 		return err
 	})
 	self.gone(ctx, t, self.member, id)
-	late := &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove}
+	late := &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: card.RequestSha256}
 	if err := self.member.approver.Decide(ctx, id, late, sidecar.SidecarActConfirmed, nil); err == nil {
 		t.Errorf("Cleo's phone approves %s after Dana declined it", host)
 	}

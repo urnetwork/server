@@ -38,6 +38,14 @@ const (
 	userHome6FileCount = 6
 )
 
+// What `ur storage import` says of a whole export of the store in use, of a folder that holds none, and of somebody
+// else's.
+const (
+	userHome6AllThere       = "All of it that can come back is in your storage already."
+	userHome6NoExport       = "this isn't an export or a takeout, or files are missing"
+	userHome6AnothersExport = "this is another network's export"
+)
+
 // Sam's USB disk.
 type userHome6Disk struct {
 	dir     string
@@ -148,8 +156,8 @@ func exportUserHome6InApp(ctx context.Context, t testing.TB, app *sdk.Sidecar, d
 }
 
 // What the holder says of the export in dir as Sam asks to import it: its words, and whether it checked whole. A whole
-// one is a copy of the very store in use, which is refused here, so the words alone tell it apart. A device that uses
-// another store reads one in: TestE2eUserHome6Restore and TestE2eUserHome6ExportIntoTheStore.
+// one is a copy of the very store in use, so all that it has is there already and nothing of it comes in (owner decision
+// 1593). A device that uses another store reads one in: TestE2eUserHome6Restore and TestE2eUserHome6ExportIntoTheStore.
 func (self *userHome6Holder) check(ctx context.Context, t testing.TB, dir string) (string, bool) {
 	t.Helper()
 	nas := self.world.Nas
@@ -160,22 +168,60 @@ func (self *userHome6Holder) check(ctx context.Context, t testing.TB, dir string
 	importing.Await("[y/N] ")
 	importing.Answer("yes")
 	words, _ := importing.End()
-	whole := strings.Contains(words, "checked whole: ")
-	if whole == strings.Contains(words, sidecar.StorageRefusalExportInvalid) {
+	whole := strings.Contains(words, userHome6AllThere)
+	if refused := strings.Contains(words, userHome6NoExport) || strings.Contains(words, userHome6AnothersExport); whole == refused {
 		t.Fatalf("ur storage import neither checked the export whole nor refused it: %s", words)
 	}
 	return words, whole
 }
 
-// The same in an app, whichever device it runs on.
+// The same in an app, whichever device it runs on: a whole export of the store in use is then on its page "Bring files
+// back", which has nothing of it to choose.
 func checkUserHome6InApp(ctx context.Context, t testing.TB, app *sdk.Sidecar, dir string) (string, bool) {
 	t.Helper()
+	words, whole := importUserHome6InApp(ctx, t, app, dir)
+	if !whole {
+		return words, false
+	}
+	var page *sidecar.StorageBringBackPage
+	awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the app to compare the export with the storage", func(ctx context.Context) (_ bool, err error) {
+		if page, err = app.Core().StorageBringBackPage(ctx); err != nil {
+			return false, err
+		}
+		if page.Error != sidecar.StorageBringBackErrorNone {
+			t.Fatalf("the app stopped comparing a whole export: %+v", page)
+		}
+		return page.Stage == sidecar.StorageBringBackChoose, nil
+	})
+	if !page.Own || page.SourceKind != sidecar.StorageBringBackExport || page.UnknownCount != 0 {
+		t.Errorf("the app takes a copy of the store in use for %+v", page)
+	}
+	for _, part := range page.Parts {
+		if part.CanChoose {
+			t.Errorf("the app would bring back what is there already: %+v", part)
+		}
+	}
+	dropUserHome6InApp(ctx, t, app)
+	return words, true
+}
+
+// Has an app check the export in dir, which is of the store it uses, and answers its words and whether it checked whole.
+func importUserHome6InApp(ctx context.Context, t testing.TB, app *sdk.Sidecar, dir string) (string, bool) {
+	t.Helper()
 	result := userDecAnswer(ctx, t, "import an export", func(callback sdk.SidecarResultCallback) { app.Storage().Import(dir, callback) })
-	whole := result.Code == sidecar.StorageRefusalRefused && strings.Contains(result.Message, "checked whole")
-	if !whole && result.Code != sidecar.StorageRefusalExportInvalid {
+	if result.Ok && result.Value != "" || !result.Ok && result.Code != sidecar.StorageRefusalExportInvalid {
 		t.Fatalf("the app neither checked the export whole nor refused it: %+v", result)
 	}
-	return result.Code + ": " + result.Message, whole
+	return result.Code + ": " + result.Message, result.Ok
+}
+
+// Lets go of what an app had picked to bring back.
+func dropUserHome6InApp(ctx context.Context, t testing.TB, app *sdk.Sidecar) {
+	t.Helper()
+	act := &sidecar.StorageBringBackAct{Act: sidecar.StorageBringBackActGiveUp}
+	if err := app.Core().ActOnStorageBringBack(ctx, act, sidecar.SidecarActConfirmed); err != nil {
+		t.Fatalf("let go of the checked export: %v", err)
+	}
 }
 
 // The holder is switched off and on again.

@@ -503,35 +503,34 @@ func tellUserEnc4Rounds(t testing.TB) {
 	tellUserEncStacks(t, "SearchSync).runRef", "subscribeOnceKeyed", "RunSearchBackgroundSync")
 }
 
+// The answer of `ur search sync` on guest for the mailbox: the round alone, not the policy that a person sets beside it.
+func askUserEnc4Round(ctx context.Context, guest *sidecar.Sidecar, mailbox sidecar.Id) (any, error) {
+	params, err := json.Marshal(&sidecar.DaemonSearchSyncParams{Repo: mailbox.String()})
+	if err != nil {
+		return nil, err
+	}
+	for _, method := range sidecar.DaemonSearchSyncMethods() {
+		if method.Name == sidecar.DaemonMethodSearchSync {
+			return method.Handler(ctx, &sidecar.DaemonCall{Sidecar: guest, Params: params})
+		}
+	}
+	return nil, errors.New("no daemon method syncs the search")
+}
+
 // Asks for a round of the mailbox's index, as `ur search sync` on the indexer would, which first waits for the one under
 // way.
 func syncUserEnc4Round(ctx context.Context, guest *sidecar.Sidecar, mailbox sidecar.Id) error {
-	params, err := json.Marshal(&sidecar.DaemonSearchSyncParams{Repo: mailbox.String()})
-	if err != nil {
-		return err
-	}
-	for _, method := range sidecar.DaemonSearchSyncMethods() {
-		if _, err := method.Handler(ctx, &sidecar.DaemonCall{Sidecar: guest, Params: params}); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err := askUserEnc4Round(ctx, guest, mailbox)
+	return err
 }
 
 // Prints what a round of the mailbox's index answers now, as `ur search sync` on the indexer would: none synced and none
 // failed means the indexer follows no index of it.
 func tellUserEnc4Round(ctx context.Context, t testing.TB, guest *sidecar.Sidecar, mailbox sidecar.Id) {
 	t.Helper()
-	params, err := json.Marshal(&sidecar.DaemonSearchSyncParams{Repo: mailbox.String()})
-	if err != nil {
-		t.Error(err)
-		return
-	}
-	for _, method := range sidecar.DaemonSearchSyncMethods() {
-		reply, err := method.Handler(ctx, &sidecar.DaemonCall{Sidecar: guest, Params: params})
-		answer, _ := json.Marshal(reply)
-		t.Logf("a round of the mailbox's index answers %s, %v", answer, err)
-	}
+	reply, err := askUserEnc4Round(ctx, guest, mailbox)
+	answer, _ := json.Marshal(reply)
+	t.Logf("a round of the mailbox's index answers %s, %v", answer, err)
 }
 
 // Waits until the indexer holds the index of a mailbox it was let into: one asked before that refuses the mailbox, and
