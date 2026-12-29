@@ -520,6 +520,14 @@ func (self *site5Team) approveOnPage(ctx context.Context, t testing.TB, console 
 	}
 	computer := devices[0].Sidecar()
 	target := computer.Identity().SidecarId
+	// it takes the log that it is shown for the team's, and its number says which that is
+	anchor, err := self.ana.Sidecar().Anchor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := computer.TrustFirstUse(anchor.GenesisSha256); err != nil {
+		t.Fatal(err)
+	}
 	number, err := computer.SafetyNumber()
 	if err != nil {
 		t.Fatalf("Ben's computer shows no number: %v", err)
