@@ -374,11 +374,15 @@ func runUserBot5Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 		t.Fatalf("the card offers %v", card.Decisions)
 	}
 	disturbed := run.DisturbFront(t, self.Ingress, 0, 1, userVariantFault{Device: pageSettings.Name, Service: "evs", Method: http.MethodPost, Count: 1})
-	decided := self.page.Call(ctx, t, "chat", "decideApproval", map[string]any{
+	// her yes is on the key origin's sheet, which has the card from the Worker (owner decision 1441, DESIGN.md §18.8)
+	decided := self.page.Press(ctx, t, "chat", "decideApproval", []string{sitePageDecisionButtons[userSite3Approved]}, map[string]any{
 		"approvalId": card.Id, "decision": userSite3Approved, "confirmation": card.Confirmation,
 	})
 	if !decided.Ok {
 		t.Fatalf("the page's yes was refused: %s\n%s", decided.raw, self.page.diagnosis())
+	}
+	if read := decided.read(); !strings.Contains(read, userBot5Path) {
+		t.Errorf("the key origin's sheet does not name the file that Dana's yes changes:\n%s", read)
 	}
 	self.requireDecidedOnPage(ctx, t, card.Id)
 	self.hear(ctx, t, "that the change is written", func(event *sidecar.HarnessEvent, _ bool) bool {

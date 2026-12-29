@@ -41,6 +41,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/server/taskworker/work"
 	"github.com/urnetwork/sidecar"
+	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -55,11 +56,15 @@ const (
 	userPay6FirstInvoice  = "in_fixture_team_first"
 	userPay6IncludedSeats = 3
 	userPay6MonthlyCents  = 1000
-	// What the limits route reports: no hosted quota on Community and Pro, and no plan limit where the hosted store is
-	// the network's own.
-	userPay6NoHostedStorage = 0
-	userPay6HostedStorage   = -1
-	userPay6StoredBytes     = 1024 * 1024
+	// What the limits route reports of storage: no plan limit while our servers hold the network's log, which they do until
+	// its person moved it home (owner decision 1188), and beside it what the plan stores there without credit (owner
+	// decision 1341): Pro's amount, nothing once a plan ended, and no end for a network that never had one.
+	userPay6HostedStorage    = -1
+	userPay6ProStorage       = 1024 * 1024
+	userPay6EndedPlanStorage = 0
+	userPay6NoPlanStorage    = -1
+	// twice what Pro includes
+	userPay6StoredBytes = 2 * userPay6ProStorage
 	// The plans' concurrent_clients: two for Community, and one more for Sam's Pro.
 	userPay6FreeDevices = 2
 	userPay6ProDevices  = 3
@@ -161,14 +166,16 @@ func runUserPay6Plans(ctx context.Context, world *computeLedgerStripeFixture, co
 	companion.stage(userPay6StoreTeam)
 }
 
-// Community and Pro keep their content on Sam's own devices, so Pro lifts his
-// device and transfer limits and still refuses a hosted write, which a compute
-// plan then takes. Each refund brings the limits it lifted back.
+// Our servers hold Sam's log, from before networks kept their own. Pro lifts his
+// device and transfer limits and stores what it includes with us; past that a
+// write is refused, which a compute plan's credit then pays for. Each refund
+// brings the limits it lifted back.
 func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFixture, companion *userPay6Companion) {
 	t := world.t
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
+	defer model.Testing_SetNetworkStorageIncluded(userPay6ProStorage, userPay6EndedPlanStorage)()
 	signingStore := world.markets.AppStore
 	appSettings := computetest.DefaultFakeStoresSettings().AppStore
 	const planId = "supporter_monthly_26"
@@ -214,13 +221,13 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 		notice := signingStore.Notifications().Last("REFUND")
 		for range 2 {
 			postUserHomeDowngradeAppleEvent(ctx, t, world.World, notice)
-			requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierFree, userPay6FreeDevices, userPay6NoHostedStorage)
+			requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierFree, userPay6FreeDevices, userPay6EndedPlanStorage)
 		}
 		requireUserHomeDowngradeExit(ctx, t, sam.NetworkId, model.NetworkTierPro)
 		requireUserPay6TransferEnd(ctx, t, world.World, laptop, phone)
 	}
 
-	requireUserPay6Limits(ctx, t, world.World, laptop, model.NetworkTierFree, userPay6FreeDevices, userPay6NoHostedStorage)
+	requireUserPay6Limits(ctx, t, world.World, laptop, model.NetworkTierFree, userPay6FreeDevices, userPay6NoPlanStorage)
 	repoId, err := sam.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
 	if err != nil {
 		t.Fatal(err)
@@ -252,7 +259,7 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 		appSettings.AppAppleId, appSettings.Environment, planId)
 	defer func() { restoreVerifier() }()
 	plan := subscribe(planId, 9990)
-	requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierPro, userPay6ProDevices, userPay6NoHostedStorage)
+	requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierPro, userPay6ProDevices, userPay6ProStorage)
 	devices, err := sam.AddSidecars(ctx, 1, nil)
 	if err != nil || len(devices) != 1 {
 		t.Fatalf("Pro did not admit a third device (%v)", err)
@@ -266,11 +273,15 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 	}
 	// Feed the real quota writer an exact hosted-byte count, so the fixture meets the limit without storing it.
 	const path, contents = "paid-plan.txt", "Sam's shared synthetic plan notebook."
-	noHosted := &sidecar.QuotaRefusal{LimitKey: "storage", Limit: userPay6NoHostedStorage, Used: userPay6StoredBytes, Upgrade: true}
-	refreshUserPay6Storage(ctx, t, world.World, sam.NetworkId, noHosted)
-	requireUserPay6StorageRefusal(ctx, t, writer, reader, path, noHosted)
+	// Sam has no credit, so nothing is set aside of what the part above Pro's amount costs.
+	unpaid := &sidecar.QuotaRefusal{
+		LimitKey: model.QuotaLimitKeyComputeBalance, Upgrade: true,
+		Limit: computemodel.DefaultComputeLedgerSettings().StorageRetentionTargetNanoUsd(userPay6StoredBytes - userPay6ProStorage),
+	}
+	refreshUserPay6Storage(ctx, t, world.World, sam.NetworkId, unpaid)
+	requireUserPay6StorageRefusal(ctx, t, writer, reader, path, unpaid)
 	refund(plan)
-	t.Log("PAY-6 Pro lifted Sam's device and transfer limits, kept hosted storage refused, and its refund took them back")
+	t.Log("PAY-6 Pro lifted Sam's device and transfer limits, stored what it includes and no more, and its refund took them back")
 	companion.stage(userPay6ProRefund)
 
 	restoreVerifier()
@@ -278,7 +289,7 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 		appSettings.AppAppleId, appSettings.Environment, computePlanId)
 	computePlan := subscribe(computePlanId, 14_990)
 	postUserHomeDowngradeAppleEvent(ctx, t, world.World, signingStore.Notifications().Last("SUBSCRIBED/INITIAL_BUY"))
-	requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierPro, userPay6ProDevices, userPay6HostedStorage)
+	requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierPro, userPay6ProDevices, userPay6ProStorage)
 	// Community's empty allowance marked the network spent, and evs takes no write from a spent network. taskworker's
 	// pass, every minute, takes the mark off once a balance has room (§20.6).
 	passed, err := work.QuotaSpentPass(&work.QuotaSpentPassArgs{}, session.NewLocalClientSession(ctx, "", nil))
@@ -288,7 +299,7 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 	refreshUserPay6Storage(ctx, t, world.World, sam.NetworkId, nil)
 	written := requireUserHomeDowngradeWrite(ctx, t, writer, path, contents)
 	requireUserHomeDowngradeRead(ctx, t, reader, path, contents, written, laptop.Sidecar().Identity().SidecarId)
-	t.Log("PAY-6 a compute plan lifted Sam's hosted storage")
+	t.Log("PAY-6 a compute plan's credit pays for what Sam stores past Pro's amount")
 	companion.stage(userPay6PaidWrite)
 	companion.checkpointAt(ctx, world, userPay6PaidWrite, phone, laptop, reader, path, contents, written, model.NetworkTierPro)
 
@@ -508,17 +519,23 @@ func callUserPay6Control(ctx context.Context, t testing.TB, world *World, device
 
 // Drains stored-byte deltas before setting the fixture count, then starts
 // EVS with the independently checked quota snapshot for the effective tier.
+// At what Pro includes nothing is refused, whatever want is past it.
 func refreshUserPay6Storage(ctx context.Context, t testing.TB, world *World, networkId server.Id, want *sidecar.QuotaRefusal) {
 	t.Helper()
 	if err := world.Stop(WorldBlockEvs); err != nil {
 		t.Fatal(err)
 	}
-	if err := model.SetNetworkStoredByteCount(ctx, networkId, userPay6StoredBytes); err != nil {
-		t.Fatal(err)
-	}
-	refusal, err := worldStorageOverLimit(ctx, networkId)
-	if err != nil || (refusal == nil) != (want == nil) || (refusal != nil && *refusal != *want) {
-		t.Fatalf("storage quota after EVS drained was %+v, want %+v (%v)", refusal, want, err)
+	for _, stored := range []struct {
+		byteCount int64
+		refusal   *sidecar.QuotaRefusal
+	}{{byteCount: userPay6ProStorage}, {byteCount: userPay6StoredBytes, refusal: want}} {
+		if err := model.SetNetworkStoredByteCount(ctx, networkId, stored.byteCount); err != nil {
+			t.Fatal(err)
+		}
+		refusal, err := worldStorageOverLimit(ctx, networkId)
+		if err != nil || (refusal == nil) != (stored.refusal == nil) || (refusal != nil && *refusal != *stored.refusal) {
+			t.Fatalf("storage quota with %d bytes after EVS drained was %+v, want %+v (%v)", stored.byteCount, refusal, stored.refusal, err)
+		}
 	}
 	if err := world.Start(WorldBlockEvs); err != nil {
 		t.Fatal(err)
@@ -543,14 +560,15 @@ func requireUserPay6StorageRefusal(ctx context.Context, t testing.TB, writer, re
 	if details != *want || refused.RetryAfter != 0 {
 		t.Fatalf("EVS storage quota was %+v with retry %s, want %+v", details, refused.RetryAfter, *want)
 	}
-	requireUserPay6Sentence(t, err, &details, "Your network can't add to its storage on URnetwork's servers.")
+	requireUserPay6Sentence(t, err, &details, "Your network's compute balance can't cover more storage on URnetwork's servers.")
 	assertUserHomeUpgradeAbsent(ctx, t, reader, path)
 }
 
 // Reads the actual tier's enforced caps with the enrolled device credential, and that the network's connected devices
-// are counted. The tier and its device cap change with the plan. Where the plan stores is in a snapshot that api keeps
-// for a few seconds (§20.7), so a read that starts after a whole snapshot's life must have it.
-func requireUserPay6Limits(ctx context.Context, t testing.TB, world *World, device *sidecart3.T3Device, tier model.NetworkTier, devices, storage int64) {
+// are counted. The tier and its device cap change with the plan. Our servers hold the network's log on every plan, and
+// included is what the plan stores there without credit, left out for a Team, whose amount follows its seats. Both are in
+// a snapshot that api keeps for a few seconds (§20.7), so a read that starts after a whole snapshot's life must have them.
+func requireUserPay6Limits(ctx context.Context, t testing.TB, world *World, device *sidecart3.T3Device, tier model.NetworkTier, devices int64, included ...int64) {
 	t.Helper()
 	snapshotTtl := model.GetNetworkDowngradeGraceSettings().SnapshotTtl
 	ticker := time.NewTicker(100 * time.Millisecond)
@@ -559,15 +577,18 @@ func requireUserPay6Limits(ctx context.Context, t testing.TB, world *World, devi
 		fresh := snapshotTtl <= time.Since(begin)
 		status, body, err := world.T3().Api().Call(ctx, http.MethodGet, "/sidecar/limits", device.Bearer(), nil)
 		limits := &sidecar.QuotaLimits{}
-		if err != nil || status != http.StatusOK || json.Unmarshal(body, limits) != nil || !limits.Enforced || limits.Tier != string(tier) ||
-			limits.Limits[sidecar.QuotaLimitKeyConcurrentClients] != devices || fresh && limits.Limits["storage"] != storage {
-			t.Fatalf("read %s plan limits (HTTP %d, tier %q, enforced %t, devices %d, storage %d, a snapshot's life after the plan %t, %v)", tier, status,
-				limits.Tier, limits.Enforced, limits.Limits[sidecar.QuotaLimitKeyConcurrentClients], limits.Limits["storage"], fresh, err)
+		if err != nil || status != http.StatusOK || json.Unmarshal(body, limits) != nil {
+			t.Fatalf("read %s plan limits (HTTP %d, %v): %s", tier, status, err, body)
+		}
+		stores := limits.StorageHosted != nil && *limits.StorageHosted && limits.Limits["storage"] == userPay6HostedStorage &&
+			(len(included) == 0 || limits.StorageIncluded == included[0])
+		if !limits.Enforced || limits.Tier != string(tier) || limits.Limits[sidecar.QuotaLimitKeyConcurrentClients] != devices || fresh && !stores {
+			t.Fatalf("read %s plan limits, want %d devices and %d bytes included, a snapshot's life after the plan %t: %s", tier, devices, included, fresh, body)
 		}
 		if limits.DevicesConnected == nil || *limits.DevicesConnected < 1 {
 			t.Fatalf("read %s plan limits with no connected device counted, though %s is", tier, device.Name)
 		}
-		if limits.Limits["storage"] == storage {
+		if stores {
 			return
 		}
 		select {
@@ -658,8 +679,7 @@ func buyUserPay6Team(ctx context.Context, world *computeLedgerStripeFixture, set
 		t.Fatal(err)
 	}
 	owner.devices, team.Clients = clients, clients
-	requireUserPay6Limits(ctx, t, world.World, team.Owner.Devices()[0], model.NetworkTierTeam,
-		userPay6TeamDevices, userPay6HostedStorage)
+	requireUserPay6Limits(ctx, t, world.World, team.Owner.Devices()[0], model.NetworkTierTeam, userPay6TeamDevices)
 	return team
 }
 

@@ -64,7 +64,8 @@ type inst7World struct {
 	notes string
 	// the bytes of the prompts her runs hold, the least evs drew for them
 	recordedByteCount int64
-	// the computers a person signed in with `ur`, each by an auth key of its own
+	// the computers a person signed in with `ur`, each by an auth key of its own that api keeps in its answer. An
+	// invitation's key is in the first answer to its acceptance and kept nowhere (DESIGN 7.5), so that sign-in isn't one.
 	signInCount int
 	// what the case did on another network than hers
 	others []*caseNetwork

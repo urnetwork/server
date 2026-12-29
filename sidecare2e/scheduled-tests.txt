@@ -592,8 +592,9 @@ user stack node sidecare2e TestE2eUserSite2Download
 user stack node sidecare2e TestE2eUserSite3 tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite3Desktop tags=sidecar_native_s5
 user stack fixture sidecare2e TestE2eUserSite4 tags=sidecar_native_s5
-# Not scheduled: TestE2eUserSite4Fill, for URnetwork's extension has no fill, and ur native-host relays no vault method to it (DESIGN.md 18.8, D-SDK-30).
+# Not scheduled: TestE2eUserSite4Fill, for a pairing and each fill take the computer's unlock, which no worker can ask for, and the extension beside it opens no native port (DESIGN.md 18.8, owner decisions 1102 and 1593).
 user stack node sidecare2e TestE2eUserSite5 tags=sidecar_native_s5
+# Not scheduled: TestE2eUserSite5OtherBrowser, for ur.io has no way yet to a browser that waits (DESIGN-UI.md TM3, owner decision 1476).
 user stack node sidecare2e TestE2eUserSite6 tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite6Community tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite3Community tags=sidecar_native_s5

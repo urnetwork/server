@@ -739,7 +739,8 @@ func (self *userSite3) closeMidRun(ctx context.Context, t testing.TB) {
 	if reopened.Running || reopened.StopReason != sidecar.HarnessStopPageClosed || len(self.browser.Calls()) != calls {
 		t.Fatalf("the page opened again with %+v and %d new calls of its model", reopened, len(self.browser.Calls())-calls)
 	}
-	if err := self.browser.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: userSite3Later}, Text: []string{"The letter stopped at its first line."}}); err != nil {
+	// after her words the bot hears that its folder went with the page (owner decision 1168)
+	if err := self.browser.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: userSite3Later}, Text: []string{"The letter stopped at its first line."}}); err != nil {
 		t.Fatal(err)
 	}
 	page.Prompt(ctx, t, "again", reopened, userSite3Later)
