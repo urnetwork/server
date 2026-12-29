@@ -1732,7 +1732,14 @@ func TestE2eUserTier24(t *testing.T) {
 		if window := cutoff.Sub(time.Now()); window < 7*24*time.Hour-world.storage.CaseTimeout || 7*24*time.Hour < window {
 			t.Fatalf("the drop can be cancelled for %s, not 7 days", window)
 		}
-		files := world.lastStored[networkId].SegmentByteCount
+		// the files' own objects: evacuation puts the small segments that waited in the pushes' batches beside them
+		files := map[sidecar.Id]map[string]int64{}
+		for _, repoId := range []sidecar.Id{studioId, clientId} {
+			files[repoId] = userStoreRetentionSegments(ctx, t, &retention.host, repoId)
+		}
+		if stored := world.lastStored[networkId].SegmentByteCount; stored < int64(14*settings.FileByteCount) {
+			t.Fatalf("the network's 14 files take %d bytes of the store", stored)
+		}
 		for day := range 7 {
 			// the ledger's clock runs ahead of the drops' own, so each day is counted back from the window's end
 			world.clock.AdvanceTo(cutoff.Add(-time.Duration(6-day)*24*time.Hour - 90*time.Minute))
@@ -1746,8 +1753,13 @@ func TestE2eUserTier24(t *testing.T) {
 			if userTierStorageCredits(balance.reserveNanoUsd) != "6.90" {
 				t.Fatalf("day %d of the window: the reserve moved to %d nano-USD", day+1, balance.reserveNanoUsd)
 			}
-			if now := world.lastStored[networkId].SegmentByteCount; now != files || files < int64(14*settings.FileByteCount) {
-				t.Fatalf("day %d of the window: the network's files went from %d bytes to %d", day+1, files, now)
+			for repoId, before := range files {
+				now := userStoreRetentionSegments(ctx, t, &retention.host, repoId)
+				for key, byteCount := range before {
+					if now[key] != byteCount || byteCount == 0 {
+						t.Fatalf("day %d of the window: %s of repo %s went from %d bytes to %d", day+1, key, repoId, byteCount, now[key])
+					}
+				}
 			}
 		}
 		qualification.outage(t, world)
