@@ -10,8 +10,9 @@ package controller
 //     was first seen; USDC's is a credited USDC invoice by its credit, since
 //     the rail records a USDC payment (credited by the Helius webhook, the
 //     reconcile or an operator) on its invoice and keeps no receipt of it
-//     (model.GetPayinCreditedTotals). Nothing else is sold: older balances and
-//     anything else the accounts hold stay.
+//     (model.GetPayinCreditedTotals). The invoice was made at or after the
+//     start too. Nothing else is sold: older balances and anything else the
+//     accounts hold stay.
 //   - BTC, ETH, SOL and TAO are received into the exchange account and sold
 //     there. USDC pay-ins land at the rail's Solana Pay receiver: when that is
 //     the destination they are delivered in place; when it is one of the

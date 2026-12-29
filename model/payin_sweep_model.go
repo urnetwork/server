@@ -149,12 +149,15 @@ type PayinCreditedTotal struct {
 //     webhook's cent of float tolerance), and at the USD value it was
 //     credited at. A USDC receipt, which the rail never writes, is not read,
 //     so nothing counts twice.
+//   - An invoice made before since counts nothing, whenever it is paid: it
+//     belongs to the time before the window. When it was made is its
+//     create_time; a new quote keeps the invoice and its address.
 //   - A refunded invoice counts nothing: its coins went back or go back. A gift
 //     order refunded in part counts nothing either. When a refund follows the
 //     sale, the totals fall and the sweep holds back as much of what still
 //     waits.
 //
-// Both times are kept to the day once the invoice is unlinked, so a window
+// These times are kept to the day once the invoice is unlinked, so a window
 // that starts at midnight UTC keeps every pay-in it took in.
 func GetPayinCreditedTotals(ctx context.Context, assets []string, since time.Time, until time.Time) map[string]*PayinCreditedTotal {
 	totals := map[string]*PayinCreditedTotal{}
@@ -198,6 +201,7 @@ func GetPayinCreditedTotals(ctx context.Context, assets []string, since time.Tim
 				) received
 				LEFT JOIN crypto_payment_intent intent ON intent.intent_id = received.intent_id
 				WHERE intent.refunded_at IS NULL
+					AND (intent.intent_id IS NULL OR $3 <= intent.create_time)
 				UNION ALL
 				SELECT asset, amount_atomic, credited_usd_nano_cents, 1
 				FROM crypto_payment_intent
@@ -206,6 +210,7 @@ func GetPayinCreditedTotals(ctx context.Context, assets []string, since time.Tim
 					AND credited_at IS NOT NULL
 					AND refunded_at IS NULL
 					AND $3 <= credited_at
+					AND $3 <= create_time
 					AND ($4::timestamp IS NULL OR credited_at < $4::timestamp)
 			) payin
 			GROUP BY asset
