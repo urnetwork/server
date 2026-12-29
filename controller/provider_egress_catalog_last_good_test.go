@@ -311,15 +311,32 @@ func TestServedPoolStaysTheSameWhileAConfigReleaseIsRefused(t *testing.T) {
 			return stored.ConfigVersion + "\n" + string(stored.Content)
 		}
 
-		older := testCatalogOf(4, "")
+		// a country's sites that are not scored yet are served while the checks are
+		// on, which is a setting of the catalog
+		countrySites := func(pool *egresshealth.Pool) string {
+			sites, _ := pool.CountryCheckList("de")
+			names := []string{}
+			for _, site := range sites {
+				names = append(names, site.Name)
+			}
+			return strings.Join(names, " ")
+		}
+
+		older := testCatalogOf(4, "settings:\n  country_checks: true\n")
 		before := host(testOlderCatalogConfigVersion, older)
+		if names := countrySites(before); names != "de-site" {
+			t.Fatalf("the good file serves the country's sites %q, want de-site", names)
+		}
 		if want := testOlderCatalogConfigVersion + "\n" + older; kept() != want {
 			t.Fatalf("kept %q, want the older release's text", kept())
 		}
 		for range 2 {
 			after := host(testNewerCatalogConfigVersion, testRefusedCatalog)
-			if after.Version != before.Version || len(after.Destinations) != len(before.Destinations) || len(after.Countries["de"]) != 1 {
-				t.Fatalf("a refused file serves pool %d with %d destinations, want %d with %d", after.Version, len(after.Destinations), before.Version, len(before.Destinations))
+			if after.Version != before.Version || len(after.Destinations) != len(before.Destinations) || countrySites(after) != countrySites(before) {
+				t.Fatalf(
+					"a refused file serves pool %d with %d destinations and the country's sites %q, want %d with %d and %q",
+					after.Version, len(after.Destinations), countrySites(after), before.Version, len(before.Destinations), countrySites(before),
+				)
 			}
 			if again := host(testOlderCatalogConfigVersion, older); again.Version != before.Version {
 				t.Fatalf("the older host serves pool %d, want %d", again.Version, before.Version)
