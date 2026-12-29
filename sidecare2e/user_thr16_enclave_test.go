@@ -168,12 +168,21 @@ func (self *thr16Enclave) path(name string) string {
 	return self.room.path(strings.TrimPrefix(name, "/"))
 }
 
-// Runs the runner's own git over the agents' repository.
+// Runs the runner's own git over the agents' repository, which borrows the container's store of it (DESIGN-COMPUTE §52.2)
+// by a path that only the container has.
 func (self *thr16Enclave) git(t testing.TB, args ...string) string {
 	t.Helper()
-	output, err := exec.Command("git", append([]string{"-C", self.path(thr16Garden)}, args...)...).CombinedOutput()
+	stores, err := filepath.Glob(filepath.Join(self.path("/var/lib/ur/git"), "*.git", "objects"))
 	if err != nil {
-		t.Fatalf("git %s in the enclave: %v\n%s", strings.Join(args, " "), err, output)
+		t.Fatal(err)
+	}
+	said := &strings.Builder{}
+	command := exec.Command("git", append([]string{"-C", self.path(thr16Garden)}, args...)...)
+	command.Env = append(os.Environ(), "GIT_ALTERNATE_OBJECT_DIRECTORIES="+strings.Join(stores, string(os.PathListSeparator)))
+	command.Stderr = said
+	output, err := command.Output()
+	if err != nil {
+		t.Fatalf("git %s in the enclave: %v\n%s", strings.Join(args, " "), err, said)
 	}
 	return strings.TrimSpace(string(output))
 }
