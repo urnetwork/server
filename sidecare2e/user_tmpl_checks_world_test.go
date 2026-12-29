@@ -90,19 +90,25 @@ type tmplChecksWorld struct {
 type tmplChecksReports struct {
 	stateLock sync.Mutex
 	notices   []sidecar.ProgramScheduleNotice
+	// What Dana is to be told of a schedule, the first failure in a row or its pause, which comes beside the run's own end
+	// and before or after it (owner decision 1256).
+	tells []sidecar.ProgramScheduleNotice
 	// What the installs of the test's own host came to, apart from the runs that came due.
 	installs  []sidecar.ProgramScheduleNotice
 	installed func(result *sidecar.ProgramScheduleResult, err error) bool
 	noticed   chan struct{}
 }
 
-// Keeps a notice with the installs or with the runs, and wakes who waits for one.
+// Keeps a notice with the installs, with what Dana is told or with the runs, and wakes who waits for one.
 func (self *tmplChecksReports) add(notice sidecar.ProgramScheduleNotice) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	if notice.Result.Outcome != "" && self.installed(&notice.Result, notice.Err) {
+	switch {
+	case notice.Tell != "":
+		self.tells = append(self.tells, notice)
+	case notice.Result.Outcome != "" && self.installed(&notice.Result, notice.Err):
 		self.installs = append(self.installs, notice)
-	} else {
+	default:
 		self.notices = append(self.notices, notice)
 	}
 	select {
@@ -117,6 +123,9 @@ func (self *tmplChecksReports) words() (string, bool) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	words, refused := []string{}, false
+	for _, notice := range self.tells {
+		words = append(words, fmt.Sprintf("%s: Dana is told %s of the run due %s, %s", notice.ScheduleId, notice.Tell, notice.Result.Due.UTC(), notice.Result.Reason))
+	}
 	for _, notice := range slices.Concat(self.installs, self.notices) {
 		words = append(words, fmt.Sprintf("%s: %s due %s, next %s, %v%s", notice.ScheduleId, notice.Result.Outcome, notice.Result.Due.UTC(), notice.Result.Next.UTC(), notice.Err, tmplCauses(notice.Err)))
 		if result := notice.Result.Template; result != nil {
@@ -163,25 +172,33 @@ func tmplCauses(err error) string {
 func (self *tmplChecksReports) forget() {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	self.notices = nil
+	self.notices, self.tells = nil, nil
 }
 
-// Waits until build1 reports that it refused schedule before any run of it began.
-func (self *tmplChecksReports) awaitRefused(ctx context.Context, t testing.TB, schedule sidecar.Id) {
+// Waits until build1 reports that schedule's due run ended before it began and that the schedule paused, since the
+// program changed after its approval (DESIGN-COMPUTE 29.10, Appendix K's K-85; owner decision 1256), and until Dana is to
+// be told of the pause.
+func (self *tmplChecksReports) awaitUncovered(ctx context.Context, t testing.TB, schedule sidecar.Id) {
 	t.Helper()
-	refused := func() bool {
+	uncovered := func() bool {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
+		paused := func(notice sidecar.ProgramScheduleNotice) bool {
+			return notice.ScheduleId == schedule && notice.Result.Outcome == sidecar.ProgramScheduleStopped && notice.Result.Paused &&
+				notice.Result.Reason == sidecar.ProgramScheduleReasonApproval
+		}
 		return slices.ContainsFunc(self.notices, func(notice sidecar.ProgramScheduleNotice) bool {
-			return notice.ScheduleId == schedule && notice.Result.Outcome == "" && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused)
+			return paused(notice) && errors.Is(notice.Err, sidecar.ErrProgramScheduleRefused)
+		}) && slices.ContainsFunc(self.tells, func(notice sidecar.ProgramScheduleNotice) bool {
+			return paused(notice) && notice.Tell == sidecar.ProgramFinishReasonSchedulePaused
 		})
 	}
-	for !refused() {
+	for !uncovered() {
 		select {
 		case <-self.noticed:
 		case <-ctx.Done():
 			words, _ := self.words()
-			t.Fatalf("build1 never refused %s: %v\n%s", schedule, ctx.Err(), words)
+			t.Fatalf("build1 never paused %s for the approval that its program's change needs: %v\n%s", schedule, ctx.Err(), words)
 		}
 	}
 }
