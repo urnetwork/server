@@ -16,6 +16,9 @@ func (self *Exchange) residentClientSettings() *connectcore.ClientSettings {
 	// remove: with tens of thousands of residents a process, that was 13% of
 	// connect's allocation (LBALTOPT2 §3.5, R13).
 	settings.SkipNetworkQualityListener = true
+	// What a client sends its resident is received in order, so one receipt
+	// history is enough.
+	settings.ReceiveBufferSettings.ImmediateHistoryMaxCount = 1
 	return settings
 }
 
