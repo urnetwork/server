@@ -947,8 +947,8 @@ func TestE2eUserTier20(t *testing.T) {
 // terminal read the same six plans in one order, at one price and by one name.
 // The page makes the owner's claims in the owner's words, and its stack opens
 // each layer uncovered, closes on the network, and stands still for a visitor
-// who asked for less motion. A fault run drops the page's first live read, and
-// the plans it was built with stand in.
+// who asked for less motion. A fault run drops the page's live reads, and it
+// shows no price until a press reads them again.
 func TestE2eUserTier18(t *testing.T) {
 	requireUserSdkFixture(t)
 	requireTierSite(t)
@@ -983,25 +983,15 @@ func TestE2eUserTier18(t *testing.T) {
 		requireTierFeed(t, feed, sheet)
 
 		site := openTierSite(t, world.apiOrigin(), world.T3().Api().Transport())
-		requirePlans := func(page *tierPage) {
-			plans := &tierPagePlans{}
-			page.evaluate(`tierPage.plans()`, plans)
-			plans.requirePlans(t)
-		}
 		if qualification.chaos {
-			site.setDown(true)
-			page := site.open(1280, 900, true)
-			requirePlans(page)
-			page.close()
-			site.setDown(false)
-			if answered, dropped := site.feedReads(); answered != 0 || dropped == 0 {
-				t.Fatalf("the page read its plans %d times after %d drops", answered, dropped)
-			}
+			site.requireUnread(t)
 			qualification.faults++
+			site.forget()
 		}
 
+		before, _ := site.feedReads()
 		page := site.open(1280, 900, true)
-		requirePlans(page)
+		page.plans().requirePlans(t, sheet)
 		page.requireStack(t)
 		var tabs struct{ Tabs, Missed []string }
 		page.evaluate(`tierPage.tabs()`, &tabs)
@@ -1009,8 +999,8 @@ func TestE2eUserTier18(t *testing.T) {
 			t.Fatalf("of the phone's tabs %q a press misses %q", tabs.Tabs, tabs.Missed)
 		}
 		page.close()
-		if answered, _ := site.feedReads(); answered != 1 {
-			t.Fatalf("one page read its plans %d times", answered)
+		if answered, _ := site.feedReads(); answered != before+1 {
+			t.Fatalf("one page read its plans %d times", answered-before)
 		}
 
 		for _, width := range []int{1240, 1280, 1440} {
@@ -1056,6 +1046,7 @@ func TestE2eUserTier20Page(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ledger := newTierLedgerWorld(t, closing)
 		defer ledger.Close()
+		defer tierInstallPlanPrices()()
 		ctx, cancel := ledger.StepContext(t.Context(), tierSiteTimeout)
 		defer cancel()
 		dana := ledger.addNetwork(ctx, "dana", 1, nil)
@@ -1067,17 +1058,7 @@ func TestE2eUserTier20Page(t *testing.T) {
 		world.hour(ctx)
 		site := openTierSite(t, world.apiOrigin(), world.T3().Api().Transport())
 		if qualification.chaos {
-			// A page whose live read is lost shows the build's own list, whole.
-			site.setDown(true)
-			page := site.open(1280, 900, true)
-			if kept := page.prices(t, false, ""); len(kept.Models) == 0 || kept.Local == nil || kept.Frontier == nil {
-				t.Fatalf("without its live read the page lists %d models", len(kept.Models))
-			}
-			page.close()
-			site.setDown(false)
-			if answered, dropped := site.feedReads(); answered != 0 || dropped == 0 {
-				t.Fatalf("the page read the price list %d times after %d drops", answered, dropped)
-			}
+			site.requireUnread(t)
 			qualification.faults++
 		}
 
@@ -1097,9 +1078,8 @@ func TestE2eUserTier20Page(t *testing.T) {
 		}
 		reading, page := show("the first list")
 		// The plan comparison beside it says which plan runs what, and what each pays for it.
-		plans := &tierPagePlans{}
-		page.evaluate(`tierPage.plans()`, plans)
-		plans.requirePlans(t)
+		word, err := laptop.compute.Tiers()
+		page.plans().requirePlans(t, tierDecode[sidecar.ComputeTiers](t, "the app's plan sheet", word, err))
 		shut := page.prices(t, false, "")
 		shut.requireRates(t)
 		shut.requireLocal(t, "Gemma 4", tierDesignDevices, tierDesignWindow, contexts, false)
