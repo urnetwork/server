@@ -14,6 +14,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -82,6 +83,10 @@ func newUserSdkWorldAt(t testing.TB, port int, configure ...func(*WorldSettings)
 		}
 		request.URL.Scheme, request.URL.Host = "https", r.Host
 		reply, err := api.RoundTrip(request)
+		if errors.Is(err, http.ErrAbortHandler) {
+			// the service ended the connection before it answered, and so the client gets no answer either
+			panic(http.ErrAbortHandler)
+		}
 		if err != nil {
 			http.Error(w, "fixture request failed", http.StatusBadGateway)
 			return
