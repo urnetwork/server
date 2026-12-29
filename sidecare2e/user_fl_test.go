@@ -1191,7 +1191,7 @@ func requireUserFlReaderTables(t *testing.T, visit *userFlSiteVisit) {
 				t.Errorf("%s's row %q says what On your device says: %q", what, row[0], row)
 			}
 		}
-		for index, readers := range map[int][]string{plans: {"OpenAI", "xAI", "Google"}, harnesses: {"Anthropic", "OpenAI", "SpaceXSI", "Google", "GitHub"}} {
+		for index, readers := range map[int][]string{plans: {"OpenAI", "xAI"}, harnesses: {"Anthropic", "OpenAI", "SpaceXSI", "Google", "GitHub"}} {
 			for _, reader := range readers {
 				if !strings.Contains(rows[index][2], reader) {
 					t.Errorf("%s's row %q does not name %s: %q", what, rows[index][0], reader, rows[index][2])
@@ -1200,6 +1200,10 @@ func requireUserFlReaderTables(t *testing.T, visit *userFlSiteVisit) {
 			if !strings.Contains(rows[index][1], "TEE") {
 				t.Errorf("%s's row %q does not say what TEE only does to it: %q", what, rows[index][0], rows[index][1])
 			}
+		}
+		// no Google AI plan can be connected (owner decision 1599); Google reads only what its own harness is sent
+		if offered := userFlGooglePlan.FindString(strings.Join(rows[plans], " ")); offered != "" {
+			t.Errorf("%s's row %q offers a plan of Google's, %q: %q", what, rows[plans][0], offered, rows[plans])
 		}
 	}
 	english := func(what string, rows [][]string) {
@@ -1218,7 +1222,7 @@ func requireUserFlReaderTables(t *testing.T, visit *userFlSiteVisit) {
 		if !userFlStaysHere.MatchString(strings.Join(rows[0], " ")) {
 			t.Errorf("%s does not say the prompt stays on the device: %q", what, rows[0])
 		}
-		if !strings.Contains(rows[plans][1], "TEE only blocks this route.") || !strings.Contains(rows[harnesses][1], "TEE only blocks both routes.") {
+		if !strings.Contains(rows[plans][1], "TEE only stops it.") || !strings.Contains(rows[harnesses][1], "TEE only stops both.") {
 			t.Errorf("%s's personal rows do not say TEE only stops them: %q", what, rows[plans:harnesses+1])
 		}
 	}
@@ -1247,6 +1251,9 @@ func requireUserFlReaderTables(t *testing.T, visit *userFlSiteVisit) {
 		t.Errorf("the two pages' personal rows differ: %q, %q", bot, security)
 	}
 }
+
+// A plan of Google's by its company, its models or its program, in the scripts of the site's languages.
+var userFlGooglePlan = regexp.MustCompile(`(?i)google|gemini|antigravity|谷歌|гугл|جوجل|غوغل`)
 
 // What only a model on the device may claim.
 var userFlStaysHere = regexp.MustCompile(`(?i)(nothing|never) leaves|(stays|remains) on (your|the) device`)
