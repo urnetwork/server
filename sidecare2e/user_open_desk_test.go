@@ -176,6 +176,7 @@ type userOpenShown struct {
 	Cursor   int                       `json:"cursor"`
 	Matches  int                       `json:"matches"`
 	Busy     bool                      `json:"busy"`
+	Reading  bool                      `json:"reading"`
 	Failed   bool                      `json:"failed"`
 	Dirty    bool                      `json:"dirty"`
 	Editable bool                      `json:"editable"`
@@ -184,8 +185,8 @@ type userOpenShown struct {
 
 // What the screen shows, for a failure, without a long file's text.
 func (self *userOpenShown) String() string {
-	return fmt.Sprintf("cards %+v, revision %.400s, conflict %.400s, text %.200q, busy %t, failed %t, dirty %t, editable %t",
-		self.Cards, fmt.Sprintf("%+v", self.Revision), fmt.Sprintf("%+v", self.Conflict), self.Text, self.Busy, self.Failed, self.Dirty, self.Editable)
+	return fmt.Sprintf("cards %+v, revision %.400s, conflict %.400s, text %.200q, busy %t, reading %t, failed %t, dirty %t, editable %t",
+		self.Cards, fmt.Sprintf("%+v", self.Revision), fmt.Sprintf("%+v", self.Conflict), self.Text, self.Busy, self.Reading, self.Failed, self.Dirty, self.Editable)
 }
 
 // Keeps what the screen on device shows for the case's shared close.
@@ -294,7 +295,8 @@ func (self *userOpenScreen) tried(ctx context.Context, t testing.TB, what string
 		if err := json.Unmarshal([]byte(self.view.GetSnapshot().Json), shown); err != nil {
 			t.Fatalf("read the file screen: %v", err)
 		}
-		if !shown.Busy {
+		// while it reads, what stands is the answer to the press before
+		if !shown.Busy && !shown.Reading {
 			shown.keep(self.on)
 			return shown
 		}

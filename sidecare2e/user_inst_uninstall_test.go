@@ -126,12 +126,8 @@ func (self *userOffWorld) WriteNote(ctx context.Context, t testing.TB, privacy *
 // lists the computer by itself, once api names it among her devices.
 func (self *userOffWorld) Admit(ctx context.Context, t testing.TB, on *userOffComputer) {
 	t.Helper()
-	// what ur login says after the line, since the address before it has a port of five digits too
-	_, shown, waits := strings.Cut(on.SignedIn, "only if every digit of this safety number matches:\n")
-	if !waits {
-		t.Fatalf("the %s's ur login does not say that it waits for an approval, and by which number:\n%s", on.Name, on.SignedIn)
-	}
-	item := self.dana.approve(ctx, t, userOffPhone, self.Phone.app, &casePersonCard{Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{userVariantNumber(t, shown)}})
+	number := userTerminalSafetyNumber(t, on.SignedIn, userTerminalWaits)
+	item := self.dana.approve(ctx, t, userOffPhone, self.Phone.app, &casePersonCard{Kind: sdk.SidecarApprovalKindAdmission, Reads: []string{number}})
 	if item.SidecarId == nil || item.SidecarId.String() != on.Binding.SidecarId.String() {
 		t.Fatalf("the card with the %s's number is another device's: %v", on.Name, item.SidecarId)
 	}

@@ -444,7 +444,7 @@ func inst7Label(ctx context.Context, t testing.TB, world *userVariantWorld) stri
 }
 
 // The person approves the sign-in their terminal shows. Answers what the login said once they were signed in, whose
-// last words are that the computer waits, and the safety number under them.
+// last words are that the computer waits and who lets it in, and the safety number between them.
 func (self *inst7Laptop) signInWaiting(ctx context.Context, t testing.TB, terminal *userVariantTerminal) (string, string) {
 	t.Helper()
 	return self.signInWaitingWith(ctx, t, terminal, func() string { return self.answerConsent(ctx, t, self.world.Credential, true) })
@@ -459,14 +459,9 @@ func (self *inst7Laptop) signInWaitingWith(ctx context.Context, t testing.TB, te
 		t.Fatalf("the page shows the code %q and the %s's terminal %q", page, self.Name, code)
 	}
 	said := terminal.Await("Signed in to network " + inst7Label(ctx, t, self.world) + " on ")
-	said += terminal.Await("This device waits for approval by another of your devices, or by your Team's admin.\r\n")
-	said += terminal.Await("Approve it there only if every digit of this safety number matches:\r\n")
-	groups := ""
-	for range 3 {
-		groups += terminal.Await("\r\n")
-	}
+	said += terminal.Await(strings.ReplaceAll(userTerminalWaitsWay, "\n", "\r\n"))
 	self.Binding = readUserStartSelectionBinding(ctx, t, self.s5NativeUr, self.world.Network.NetworkId, self.Name)
-	return said + groups, userVariantNumber(t, groups)
+	return said, userTerminalSafetyNumber(t, strings.ReplaceAll(said, "\r", ""), userTerminalWaits)
 }
 
 // Dana signs in, then her phone admits the computer by the number both show.
