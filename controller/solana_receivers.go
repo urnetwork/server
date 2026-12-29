@@ -19,9 +19,14 @@ package controller
 // the status reads and the hourly reconcile; and a USDC token account on the
 // chain, which its first transfer makes: the transfer built for a browser
 // wallet (solana_payment_transaction.go) does not make one.
+//
+// A receiver counts from its start (solanaReceiverStartTimes): a transfer to it
+// from before then is no payment, so nothing credits, records or reports it,
+// whichever path reads it.
 
 import (
 	"slices"
+	"time"
 
 	"github.com/solana-foundation/solana-go/v2"
 )
@@ -38,6 +43,23 @@ var solanaReceiverAddresses = solanaWalletAddresses(
 	solanaNextReceiverAddress,
 	"74UNdYRpvakSABaYHSZMQNaXBVtA6eY9Nt8chcqocKe7", // deprecating this
 )
+
+// When a receiver starts to count; one without a start always did. Never after
+// the release that quotes it: a payment from before the start is not seen.
+// Replaceable only by tests.
+var solanaReceiverStartTimes = map[string]time.Time{
+	solanaNextReceiverAddress: time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC),
+}
+
+// Whether a transfer to address in a transaction of this time is one to us. A
+// transaction without a time counts: no payment is left out for want of one.
+func solanaReceives(address string, transaction *SolanaTransaction) bool {
+	if !slices.Contains(solanaReceiverAddresses, address) {
+		return false
+	}
+	startTime, ok := solanaReceiverStartTimes[address]
+	return !ok || transaction.Timestamp == 0 || !time.Unix(transaction.Timestamp, 0).Before(startTime)
+}
 
 // The receiver a client is told to pay: the one every intent result names
 // (SolanaPaymentIntentResult.Recipient, PayDataSolanaIntentResult.Recipient)

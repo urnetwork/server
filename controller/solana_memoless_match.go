@@ -2,7 +2,6 @@ package controller
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -82,12 +81,13 @@ type solanaMemolessTransfer struct {
 }
 
 // solanaReceivedUsdcTransfers lists the USDC transfers to our receiving
-// addresses, the same filter the webhook applies before anything else.
+// addresses, each from its start on (solanaReceives): the filter every path
+// applies before anything else.
 func solanaReceivedUsdcTransfers(transaction *SolanaTransaction) []TokenTransfer {
 	transfers := []TokenTransfer{}
 	for _, tokenTransfer := range transaction.TokenTransfers {
 		if tokenTransfer.Mint == solanaUsdcMint &&
-			slices.Contains(solanaReceiverAddresses, tokenTransfer.ToUserAccount) &&
+			solanaReceives(tokenTransfer.ToUserAccount, transaction) &&
 			0 < tokenTransfer.TokenAmount {
 			transfers = append(transfers, tokenTransfer)
 		}

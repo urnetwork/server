@@ -3513,23 +3513,12 @@ func solanaDecidePaymentMatching(
 	// nothing.
 	//
 	// The amount is checked below, against what they were actually QUOTED.
-	paymentReceived := false
 	var tokenAmountReceived float64
-
-	for _, tokenTransfer := range transaction.TokenTransfers {
-
-		if tokenTransfer.Mint == solanaUsdcMint &&
-			slices.Contains(solanaReceiverAddresses, tokenTransfer.ToUserAccount) &&
-			0 < tokenTransfer.TokenAmount {
-			paymentReceived = true
-			if tokenAmountReceived < tokenTransfer.TokenAmount {
-				tokenAmountReceived = tokenTransfer.TokenAmount
-			}
-		}
-
+	for _, tokenTransfer := range solanaReceivedUsdcTransfers(transaction) {
+		tokenAmountReceived = max(tokenAmountReceived, tokenTransfer.TokenAmount)
 	}
 
-	if !paymentReceived {
+	if tokenAmountReceived <= 0 {
 		glog.Infof("HeliusWebhook: no USDC payment found for transaction: %s", transaction.Signature)
 		return &solanaPaymentDecision{
 			action:      solanaPaymentActionSkip,
@@ -3614,6 +3603,14 @@ func solanaDecidePaymentMatching(
 				decision.tokenAmountUsd,
 			)
 		case solanaPaymentActionRecord:
+			if tokenAmountReceived < DefaultSolanaReceiverSweepSettings().DustUsd {
+				// address poisoning, far less than anything we sell: not
+				// recorded, as the receiver leg passes it over
+				return &solanaPaymentDecision{
+					action:      solanaPaymentActionSkip,
+					skipMessage: "Ignoring a dust transfer",
+				}
+			}
 			glog.Errorf(
 				"HeliusWebhook: no payment intent found for transaction: %s; recording as unfulfilled (%s)\n",
 				transaction.Signature,
