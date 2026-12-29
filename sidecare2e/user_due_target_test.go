@@ -150,10 +150,16 @@ func due22Cgroup(t testing.TB, pid int) string {
 }
 
 // The cgroup delegated to this process's service, as systemd marks the one of a
-// daemon's unit, or "".
+// daemon's unit, or "". A unit is above the group that the process runs in and
+// below the root that the process sees. A container's process runs in that root,
+// which Docker's systemd marks as delegated too: that is the container's own
+// group, with no place in it beside the process for an engine's.
 func due22Unit(t testing.TB) string {
 	t.Helper()
 	unit, mark := path.Dir(due22Cgroup(t, os.Getpid())), make([]byte, 2)
+	if unit == "/" {
+		return ""
+	}
 	if n, err := unix.Getxattr(filepath.Join(due22Cgroups, unit), "user.delegate", mark); err != nil || string(mark[:n]) != "1" {
 		return ""
 	}
@@ -168,7 +174,7 @@ func checkDue22Engine(t testing.TB, engine int) (gone func()) {
 	t.Helper()
 	unit := due22Unit(t)
 	if unit == "" {
-		t.Log("DUE-22 not run: the engine's cgroup. This container delegates no cgroup v2 subtree to its tests, as a daemon's unit does")
+		t.Log("DUE-22 not run: the engine's cgroup. These tests run in no subgroup of a delegated cgroup v2 unit, as a daemon does")
 		return func() {}
 	}
 	group := due22Cgroup(t, engine)
