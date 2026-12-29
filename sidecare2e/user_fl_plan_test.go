@@ -140,7 +140,7 @@ func TestE2eUserFl10Plans(t *testing.T) {
 			"the terminal":        []byte(transcript),
 		})
 		plans.finishClose(ctx, t, map[[2]string][]string{
-			{laptop.Name, userModelTerminalView}: {"Connect your chatgpt plan?", "Connected grok.", "To the terminal."},
+			{laptop.Name, userModelTerminalView}: {userPlanChatGptAsks, "Connected grok.", "To the terminal."},
 			{phone.Name, userModelChatView}:      {"To the app."},
 		})
 		qualification.complete()
