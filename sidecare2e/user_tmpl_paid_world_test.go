@@ -70,6 +70,8 @@ func withTmplSellerWorld(t *testing.T, closing *caseClose, name string, reposito
 func (self *tmplPaidModel) prepare(settings *WorldSettings) {
 	if self != nil {
 		configureComputeLedgerWorld(settings, "")
+		// what evs has yet to purge as it stops, over a minute's wait, is nothing a case here reads
+		settings.EvsPurgeDrainTimeout = time.Second
 	}
 }
 
