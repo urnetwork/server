@@ -7,6 +7,7 @@ package sidecare2e
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -36,7 +37,12 @@ func (self *userBot4VariantApp) open(ctx context.Context, t testing.TB, vaultId 
 	t.Helper()
 	core := self.phone.app.Core()
 	if err := s5Wait(ctx, func() error {
-		_, err := core.EvsClient().Repo(vaultId).RefIdOf(ctx, sidecar.RecordStreamRefName(self.id()))
+		// none before the app's own copy of the network's log holds its admission
+		client := core.EvsClient()
+		if client == nil {
+			return errors.New("the app doesn't know yet that it was let in")
+		}
+		_, err := client.Repo(vaultId).RefIdOf(ctx, sidecar.RecordStreamRefName(self.id()))
 		return err
 	}); err != nil {
 		t.Fatalf("wait for the vault's key: %v", err)
