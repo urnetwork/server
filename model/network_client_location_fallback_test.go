@@ -483,6 +483,41 @@ func TestFindProviders2LocationFallbackExplainsAnExcludedCity(t *testing.T) {
 	})
 }
 
+// The supply check of a residential-locked proxy finds what the proxy's device
+// will: an exit above an empty city, and none when the proxy is kept to it.
+func TestExitClassSupplyFollowsTheProxysStrictLocation(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		places := testing_newFallbackPlaces(ctx, t)
+		// hosted devices draw modern providers only
+		places.aV4.Modern = true
+		for _, mode := range []RankMode{RankModeQuality, RankModeSpeed} {
+			writeOnlineBackfillSample(ctx, t, places.regionAId, mode, false, []*ClientScore{places.aV4})
+			writeOnlineBackfillSample(ctx, t, places.cityA2Id, mode, false, []*ClientScore{places.aV4})
+		}
+		defer Testing_SetResidentialExitRead(func(ctx context.Context, clientIds []server.Id, now time.Time) (map[server.Id]bool, error) {
+			residentialClientIds := map[server.Id]bool{}
+			for _, clientId := range clientIds {
+				residentialClientIds[clientId] = true
+			}
+			return residentialClientIds, nil
+		})()
+		for _, c := range []struct {
+			cityId   server.Id
+			strict   bool
+			supplied bool
+		}{
+			{cityId: places.cityA1Id, supplied: true},
+			{cityId: places.cityA1Id, strict: true},
+			{cityId: places.cityA2Id, strict: true, supplied: true},
+		} {
+			supplied, err := findProvidersExitClassSupply(modernRuleTestSession(ctx, server.NewId()), []*ProviderSpec{{LocationId: &c.cityId}}, ExitClassResidential, c.strict)
+			connect.AssertEqual(t, err, nil)
+			connect.AssertEqual(t, supplied, c.supplied)
+		}
+	})
+}
+
 // strict keeps today's exact answer: an empty city stays empty, explained as
 // cache_empty, and a city with providers answers them unmarked.
 func TestFindProviders2LocationFallbackStrictKeepsTheExactAnswer(t *testing.T) {
