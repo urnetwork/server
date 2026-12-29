@@ -53896,7 +53896,7 @@ Probe: `gossip-mesh`
 Status: added 2026-11-11. On a gossip build that predates
 gossip/mesh_metrics.go, it reads the replicas' open file descriptors in
 place of their links. Those count every link plus a few tens of the
-process's own descriptors, and the probe uses gossip/run.go's 1,024 as the
+process's own descriptors, and the probe uses that build's 1,024 as the
 watermark.
 
 Source, per gossip host:
@@ -53924,11 +53924,13 @@ max by (host) (go_memstats_heap_inuse_bytes{env="main",service="gossip"})
 Healthy:
 
 - **Links.** Each replica's connection manager keeps at most its high
-  watermark of links (1,024). Above it, every 10 seconds, it closes the
-  links older than their 60-second grace period down to the low watermark
-  (512), and the members it closed redial at once. A healthy replica stays
-  under the high watermark: after the fleet left on 11-11 they held 660–1,010
-  open fds each.
+  watermark of links. Above it, every 10 seconds, it closes the links older
+  than their 60-second grace period down to the low watermark, and the
+  members it closed redial at once. The watermarks follow the process's soft
+  memory limit (gossip/link_capacity.go): one link for every 512 KiB of it,
+  and seven eighths of that for the low one. Older builds had constants,
+  1,024 and 512. A healthy replica stays under the high watermark: after the
+  fleet left on 11-11 they held 660–1,010 open fds each.
 - **Heap.** It was under 0.1 GB after the 22:15Z restart.
 
 Thresholds (each judged at every one-minute evaluation of its hold):
@@ -53965,9 +53967,11 @@ False-negative qualifiers:
 
 ACTION:
 
-- **Saturated.** Raise the replicas' watermarks in gossip/run.go
-  (`connManagerLowWater`, `connManagerHighWater`), sized to the member
-  population, or add gossip replicas. Deploy gossip one host at a time. The
+- **Saturated.** Raise the gossip process's soft memory limit
+  (gossip/runtime_settings.go, or the service's `memory_limit`), which its
+  watermarks follow, or add gossip replicas. A replica that exports a high
+  watermark of 1,024 at a larger limit runs a build whose watermarks were
+  constants: deploy the current one. Deploy gossip one host at a time. The
   fleet's demand is the replicas' links summed; the capacity is the replicas
   times the high watermark.
 - **Links dropped.** Read §28.3 first: `provider-fleet-departure` in the same

@@ -29,7 +29,8 @@ import (
 // A replica's links are its exported peer count (urnetwork_gossip_peers),
 // and on a gossip build that predates it, its open file descriptors, which
 // count every link plus a few tens of the process's own. The watermark is the
-// replica's exported one, else gossip/run.go's 1024.
+// replica's exported one, which follows its memory limit
+// (gossip/link_capacity.go), else the 1024 of a build that exports none.
 func NewGossipMeshSignal() Signal {
 	return NewGossipMeshSignalWithSettings(DefaultGossipMeshSettings())
 }
@@ -252,7 +253,7 @@ func (self gossipMeshProbe) check(ctx context.Context, env *probeEnv) ([]finding
 					stormNumber(history.reading("started", host, at), "%.0f"), at),
 				evidence: "One bounded Mimir range read of urnetwork_gossip_peers (else process_open_fds, which counts every link plus the process's own descriptors) and urnetwork_gossip_conn_manager_watermark{level=\"high\"} per gossip host.",
 				context:  "Members link to the replica behind the lb they reach, and nginx sends each lb's gossip to its own host's replica, so one replica can fill while another has room. The fleet's demand is the sum over replicas; the capacity is the replicas times the high watermark.",
-				action:   "Raise the replicas' watermarks (gossip/run.go connManagerLowWater/HighWater, sized to the member population) or add gossip replicas, and deploy gossip one host at a time. Until then, expect the trim loop's closures in the lb's gossip log and a heap that grows with them (gossip-heap-high).",
+				action:   "Raise the gossip process's soft memory limit, which its watermarks follow (gossip/link_capacity.go), or add gossip replicas, and deploy gossip one host at a time. A replica that exports a high watermark of 1024 at a larger limit runs a build whose watermarks were constants: deploy the current one. Until then, expect the trim loop's closures in the lb's gossip log and a heap that grows with them (gossip-heap-high).",
 				verify:   fmt.Sprintf("Every evaluation of a complete %s hold reads the replica at or under %.0f%% of its high watermark.", settings.NearHold, 100*settings.NearShare),
 				playbook: "SIGNALS.md §28.4",
 			}
