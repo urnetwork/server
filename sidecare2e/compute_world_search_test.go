@@ -930,7 +930,7 @@ func (self *searchFixtureDevice) authorize(ctx context.Context, amount uint64) (
 	}
 	payTo := sidecar.WebSearchAddress(searchFixtureBytes("payee " + hex.EncodeToString(nonce))[:len(sidecar.WebSearchAddress{})])
 	sealed, answerKey, err := sidecar.WebSearchSealPayee(line.SignerKey, &protocol.SearchPayee{PayTo: payTo[:], Nonce: nonce},
-		&sidecar.WebSearchSealBinding{Amount: amount, Asset: line.Asset, Network: line.Network}, settings)
+		&sidecar.WebSearchSealBinding{Engine: sidecar.WebSearchEngineParallel, Amount: amount, Asset: line.Asset, Network: line.Network}, settings)
 	if err != nil {
 		return nil, err
 	}
@@ -938,7 +938,7 @@ func (self *searchFixtureDevice) authorize(ctx context.Context, amount uint64) (
 	answer := &protocol.ComputeSearchAuthorizeResponse{}
 	err = self.broker.client.Post(ctx, "/v1/search/authorize", &protocol.ComputeSearchAuthorizeRequest{
 		CatalogVersion: 1, RequestId: requestId.Bytes(), Attempt: 1, AgentId: self.agentId.Bytes(), SealedPayee: sealed,
-		Amount: amount, Asset: line.Asset[:], Network: line.Network,
+		Amount: amount, Asset: line.Asset[:], Network: line.Network, Engine: sidecar.WebSearchEngineParallel,
 	}, answer, 0)
 	if err != nil {
 		return nil, err
