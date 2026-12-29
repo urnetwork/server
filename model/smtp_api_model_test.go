@@ -395,6 +395,78 @@ func TestSmtpDkimClientRemovalDeletesSelectors(t *testing.T) {
 	})
 }
 
+// The zone takes no write while its network is suspended, so a removal then leaves the device's selector in DNS for key
+// expiry. The device that signed in again has it back once the zone takes writes, whether key expiry came first or not,
+// and after a second run of the removal too; one that it had retired itself stays gone.
+func TestSmtpDkimKeysComeBackAfterARemovalFromASuspendedZone(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		for _, each := range []struct {
+			name      string
+			isExpired bool
+			isAgain   bool
+		}{
+			{name: "before key expiry"},
+			{name: "after key expiry", isExpired: true},
+			{name: "after a second removal", isAgain: true},
+		} {
+			world := newSmtpApiWorld(t, ctx)
+			now := server.NowUtc()
+			record := testSidecarBindingRecord(t, world.networkId, world.caller.SidecarId, testSidecarKey(t), 1)
+			if outcome, _ := BindSidecarIdentity(ctx, record, now); outcome != SidecarBindAppended {
+				t.Fatalf("%s: bind: %s", each.name, outcome)
+			}
+			held, retired := smtpTestSelector(), smtpTestSelector()
+			if _, err := world.call(ctx, []string{held, retired}, world.domain, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := world.call(ctx, nil, world.domain, []string{retired}); err != nil {
+				t.Fatal(err)
+			}
+			remove := func(at time.Time) {
+				server.Tx(ctx, func(tx server.PgTx) {
+					server.Raise(ApplyRemovalEffectsInTx(ctx, tx, NewClientRemoval(world.networkId, []server.Id{record.ClientId}, sidecar.RevocationReasonRemoved, at)))
+				}, server.TxReadCommitted)
+			}
+			if err := SuspendZone(ctx, world.networkId, "case", nil); err != nil {
+				t.Fatal(err)
+			}
+			remove(now.Add(time.Minute))
+			if _, err := world.call(ctx, []string{held}, world.domain, nil); !IsDnsZoneWaiting(err) {
+				t.Errorf("%s: published to a suspended zone: %v", each.name, err)
+			}
+			if err := Restore(ctx, world.networkId, ""); err != nil {
+				t.Fatal(err)
+			}
+			if each.isAgain {
+				remove(now.Add(2 * time.Minute))
+			}
+			if each.isExpired {
+				if expired := ExpireSmtpDkimKeys(ctx, now.Add(time.Hour), DefaultSmtpRetentionSettings()); expired.FailedCount != 0 {
+					t.Fatalf("%s: %+v", each.name, expired)
+				}
+			}
+			owner := func(selector string) string { return selector + "._domainkey." + world.apex }
+			if served := smtpTestServed(t, ctx, world.root, owner(held)); served != (!each.isExpired && !each.isAgain) {
+				t.Errorf("%s: the removed device's selector is served: %t", each.name, served)
+			}
+			if _, err := world.call(ctx, []string{retired}, world.domain, nil); err == nil {
+				t.Errorf("%s: the device published a selector again that it had retired", each.name)
+			}
+			if _, err := world.call(ctx, []string{held}, world.domain, nil); err != nil {
+				t.Errorf("%s: the device signed in again can't publish its selector: %v", each.name, err)
+			}
+			if state, removeTime := smtpTestDkimKeyState(ctx, held, world.domain); state != SmtpDkimKeyStatePublished || removeTime != nil || !smtpTestServed(t, ctx, world.root, owner(held)) {
+				t.Errorf("%s: the device's selector is %q, removed at %v", each.name, state, removeTime)
+			}
+			// nothing of the removal is left to take it out again
+			if expired := ExpireSmtpDkimKeys(ctx, now.Add(2*time.Hour), DefaultSmtpRetentionSettings()); expired.FailedCount != 0 || !smtpTestServed(t, ctx, world.root, owner(held)) {
+				t.Errorf("%s: key expiry left %+v", each.name, expired)
+			}
+		}
+	})
+}
+
 // A selector the zone lost, or holds with another key, comes back when its own device publishes it again (§15.9.1): one
 // journal write, no second row, for a burner's as for the network's own, and the fault the check found reads as the
 // device's fix until the next check. Another sidecar's publish of it writes nothing.
