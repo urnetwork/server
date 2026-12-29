@@ -44,11 +44,13 @@ var himp12Added = map[string][]string{
 	"event":               {"agent", "seq", "enclave"},
 	"event/agent_end":     {"check", "checkDetail", "asks", "leftOpen"},
 	"event/agent_settled": {"agent", "seq", "enclave", "stopReason"},
-	"message/user":        {"personMessage", "sidecarQuestionStartsPrompt"},
-	"message/assistant":   {"errorMessage", "durationMs", "thinkingLevel", "sidecarUsage"},
-	"message/toolResult":  {"details", "turnMeter"},
-	"entry/session":       {"parentSession"},
-	"entry/model_change":  {"previousModelId", "changedBy", "harnessSource", "harnessStrength"},
+	// the session entry the event was made for, so that a view shows the two as one row (DESIGN-COMPUTE 7.6)
+	"event/message_end":  {"entry", "untrusted"},
+	"message/user":       {"personMessage", "sidecarQuestionStartsPrompt"},
+	"message/assistant":  {"errorMessage", "durationMs", "thinkingLevel", "sidecarUsage"},
+	"message/toolResult": {"details", "turnMeter"},
+	"entry/session":      {"parentSession"},
+	"entry/model_change": {"previousModelId", "changedBy", "harnessSource", "harnessStrength"},
 	// who wrote the text of an entry the run did not trust, which an import reads back
 	"entry/message": {"untrusted"},
 }
