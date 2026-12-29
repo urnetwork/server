@@ -26,6 +26,7 @@ import (
 	"github.com/urnetwork/server/qualityprobe/providertunnel"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/localoperator"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
