@@ -156,6 +156,28 @@ func (self *home4Walk) resolve(ctx context.Context, t testing.TB, id *sdk.Id, ch
 	})
 }
 
+// Merges the phone's list of what listens on it into the store's, where the wizard asks: a device makes one by itself ten
+// seconds in (DESIGN-COMPUTE 26.6), which on a slow machine is before it moves, and of what a network has one of the
+// wizard asks (DESIGN 11.12). It answers whether it asked.
+func (self *home4Walk) mergesListeners(ctx context.Context, t testing.TB) bool {
+	t.Helper()
+	for i := range self.last.Clashes.Len() {
+		clash := self.last.Clashes.Get(i)
+		if clash.Kind != protocol.RepoKind_REPO_KIND_LISTENERS.String() {
+			continue
+		}
+		if !clash.Open || clash.Reason != sidecar.SidecarMigrationClashSingleton || clash.Choices.Len() != 2 {
+			self.log(t)
+			t.Fatalf("the wizard asks about the lists of what listens %+v", clash)
+		}
+		if answer := self.resolve(ctx, t, clash.ClashId, sidecar.SidecarMigrationMerge); !answer.Ok {
+			t.Fatalf("merge the lists of what listens: %+v", answer)
+		}
+		return true
+	}
+	return false
+}
+
 // What the wizard shows, for a test that failed.
 func (self *home4Walk) log(t testing.TB) {
 	t.Helper()
@@ -670,6 +692,7 @@ func TestE2eUserHome4RoomRunsOut(t *testing.T) {
 		}
 		walk.start(ctx, t, "go on without the films")
 		walk.settles(ctx, t, "the question about the notes", sidecar.SidecarMigrationClashed)
+		walk.mergesListeners(ctx, t)
 
 		// the laptop fills the room while the question stands, until the NAS takes no more of it
 		filled, fillers := 0, map[string]string{}
