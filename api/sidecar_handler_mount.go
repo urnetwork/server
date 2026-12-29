@@ -634,9 +634,9 @@ func (self *computeApiMount) networkCaller(ctx context.Context, byJwt *session.B
 var computeApiFailureLog = glog.Warningf
 
 // Logs why route answered caller internal, where it did: the caller hears that code alone, so this line is where anyone
-// learns why.
+// learns why. A caller who left isn't logged; a call that ran out of the time this server gives it is.
 func computeApiNoteFailure(ctx context.Context, route *handler.ComputeApiRoute, caller *handler.ComputeApiCaller, answer *handler.ComputeApiAnswer) {
-	if answer.Err != nil && ctx.Err() == nil {
+	if answer.Err != nil && !errors.Is(ctx.Err(), context.Canceled) {
 		computeApiFailureLog("[compute-api][%s]%s %s failed: %s\n", caller.NetworkId, route.Method, route.Path, computeApiFailureText(answer.Err))
 	}
 }

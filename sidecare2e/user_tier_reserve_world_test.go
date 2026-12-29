@@ -131,7 +131,15 @@ func newTierReserveWorld(t testing.TB, args *tierReserveArgs) *tierReserveWorld 
 	world.jobs = jobs
 	// a plan's own storage comes before the credit (owner decision 1341): with nothing included, as here, the credit
 	// pays for every byte and reserves for it
-	world.restoreIncluded = model.Testing_SetNetworkStorageIncluded(0, 0)
+	restoreIncluded, restoreGb := model.Testing_SetNetworkStorageIncluded(0, 0), func() {}
+	if args.gbByteCount != 0 {
+		// evs's list measures what is stored by the same GB
+		restoreGb = model.Testing_SetNetworkStorageGb(args.gbByteCount)
+	}
+	world.restoreIncluded = func() {
+		restoreGb()
+		restoreIncluded()
+	}
 	return world
 }
 

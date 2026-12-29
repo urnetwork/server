@@ -118,6 +118,17 @@ func TestSubscriptionDetailsDbListsCancelsAndResumes(t *testing.T) {
 		if !cached.UpdateTime.Equal(details.UpdateTime) {
 			t.Fatal("expected the same cached result")
 		}
+		if details.Pro || cached.Pro {
+			t.Fatal("a subscription alone, without its balance, is no Pro")
+		}
+		// but whether the network has Pro is read for each answer: ur says by it whether a plan's payment came back
+		model.AddTransferBalance(ctx, &model.TransferBalance{
+			NetworkId: networkId, StartTime: now.Add(-time.Hour), EndTime: now.Add(24 * time.Hour), Pro: true,
+			StartBalanceByteCount: 1024, BalanceByteCount: 1024,
+		})
+		if cached, err = SubscriptionDetails(clientSession); err != nil || !cached.Pro || !cached.UpdateTime.Equal(details.UpdateTime) {
+			t.Fatalf("the cached answer after Pro began: %+v %v", cached, err)
+		}
 		env.subscriptions["sub_managesub"]["cancel_at_period_end"] = false
 
 		// cancel: stripe flips cancel_at_period_end, the customer keeps the

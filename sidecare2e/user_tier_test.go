@@ -259,7 +259,7 @@ func TestE2eUserTier16(t *testing.T) {
 					return nil
 				}
 				world.route.beforeForward.Store(&refuse)
-				if _, err := computeledger.ComputeAutoRenewRun(world.env, ctx, world.settings, nil); err == nil {
+				if _, err := world.billingPass(ctx, nil); err == nil {
 					t.Fatal("a dropped meter event read as sent")
 				}
 				world.route.beforeForward.Store(nil)
@@ -1720,6 +1720,10 @@ func TestE2eUserTier24(t *testing.T) {
 		if window := cutoff.Sub(time.Now()); window < 7*24*time.Hour-world.storage.CaseTimeout || 7*24*time.Hour < window {
 			t.Fatalf("the drop can be cancelled for %s, not 7 days", window)
 		}
+		// What the files hold is counted, and set aside for, to the byte all the while. Their records, which evacuation packs
+		// meanwhile, are not: a night may count some twice (§20.7). They are a few KB for each file, which here stands for
+		// 10 GB.
+		windowReserveNanoUsd, window, recordsMax := balance.reserveNanoUsd, world.storedByFamily(ctx, networkId), world.reservePrice(int64(world.storage.FileByteCount)/16)
 		for day := range 7 {
 			// the ledger's clock runs ahead of the drops' own, so each day is counted back from the window's end
 			world.clock.AdvanceTo(cutoff.Add(-time.Duration(6-day)*24*time.Hour - 90*time.Minute))
@@ -1730,8 +1734,11 @@ func TestE2eUserTier24(t *testing.T) {
 				}
 			}
 			balance.hour(ctx)
-			if userTierStorageCredits(balance.reserveNanoUsd) != "6.90" {
-				t.Fatalf("day %d of the window: the reserve moved to %d nano-USD", day+1, balance.reserveNanoUsd)
+			if stored := world.storedByFamily(ctx, networkId); stored.SegmentByteCount != window.SegmentByteCount {
+				t.Fatalf("day %d of the window: the files hold %d bytes, not the %d they had", day+1, stored.SegmentByteCount, window.SegmentByteCount)
+			}
+			if moved := balance.reserveNanoUsd - windowReserveNanoUsd; moved < 0 || recordsMax < moved {
+				t.Fatalf("day %d of the window: the reserve moved from %d to %d nano-USD", day+1, windowReserveNanoUsd, balance.reserveNanoUsd)
 			}
 		}
 		qualification.outage(t, world)

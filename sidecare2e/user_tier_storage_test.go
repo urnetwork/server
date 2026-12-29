@@ -32,6 +32,7 @@ import (
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
+	"github.com/urnetwork/sidecar/evsservice"
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/work"
@@ -186,6 +187,16 @@ func (self *userTierStorageWorld) count(ctx context.Context, networkId server.Id
 		self.t.Fatal(err)
 	}
 	return bytes
+}
+
+// The nightly count by family, stored nowhere.
+func (self *userTierStorageWorld) storedByFamily(ctx context.Context, networkId server.Id) *evsservice.NightlyBytes {
+	self.t.Helper()
+	stored, err := self.nightly.stored(ctx, networkId)
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	return stored
 }
 
 // How long evs gathers usage in a storage case, a second for production's minute, since a case reads the ledger after
