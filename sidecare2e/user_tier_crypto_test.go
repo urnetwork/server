@@ -397,6 +397,8 @@ func TestE2eUserTier6(t *testing.T) {
 		laptop := world.openLaptop(ctx, ivo.Owner())
 		note := world.closing.tierNote(ctx, t, ivo)
 		world.leaveFixturePlan(ctx, sam, ivo)
+		// ur reads the plans before it sells credits (owner decision 1184), and their prices come from the catalog in force.
+		world.publishCatalog(ctx, 1)
 
 		// Every coin is offered, on the chain its wallet pays on.
 		status, body, err := world.t3.Api().Call(ctx, http.MethodGet, "/pay/crypto/assets", tierDeskBearer(sam.NetworkId, sam.OwnerUserId, sam.Name), nil)
