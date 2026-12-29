@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -124,6 +125,27 @@ func (self *userBot5TeamSession) benSees(ctx context.Context, t testing.TB, what
 		return holds(list), nil
 	})
 	return list
+}
+
+// Waits until Dana's phone has read that her desktop shows ref, and by what name. Until then the phone can't name the
+// session of a request, and a device that can't may only refuse it (DESIGN 6.6).
+func (self *userBot5TeamSession) phoneSees(ctx context.Context, t testing.TB, ref sidecar.TeamAgentRef, name string) {
+	t.Helper()
+	phone := self.phone.app.Core()
+	awaitPassiveVaultT3(t, ctx, "what Dana's desktop shows, on her phone", func(ctx context.Context) (bool, error) {
+		directory := phone.Directory()
+		if directory == nil {
+			return false, nil
+		}
+		if err := directory.Sync(ctx); err != nil {
+			return false, err
+		}
+		list, err := phone.TeamAgents(ctx)
+		if err != nil {
+			return false, err
+		}
+		return slices.ContainsFunc(list.Agents, func(agent *sidecar.TeamAgent) bool { return agent.TeamAgentRef == ref && agent.Name == name }), nil
+	})
 }
 
 // The list has ref alone, as the session of Dana's that she shows.
@@ -254,6 +276,7 @@ func TestE2eUserBot5TeamSession(t *testing.T) {
 		}
 		refuseUserBot5Member(ctx, t, ben, phoneHarness, runs[userBot5ShownName], "before Dana answers")
 
+		session.phoneSees(ctx, t, shown, userBot5ShownName)
 		_, card := approveUserBot5Request(ctx, t, session.phone.app, session.phoneRecord, requestId, session.recordId, ben.Identity().SidecarId,
 			"works or waits", "nothing of what it works on", shown.AgentId.String())
 		if err := gate.Inbox().Poll(ctx); err != nil {
