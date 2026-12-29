@@ -560,14 +560,19 @@ func notice14VaultSigned(ctx context.Context, t testing.TB, client *sidecar.Conf
 		t.Fatal("the log admits no phone")
 	}
 	signed := map[uint64]string{phone.GetAdmittedAt(): "sidecar_admit by laptop"}
-	sign := func(at uint64, statement string, signer []byte) {
+	sign := func(at uint64, statement string, signer []byte) string {
 		signerId, err := sidecar.IdFromBytes(signer)
 		if err != nil {
 			t.Fatal(err)
 		}
-		signed[at] = statement + " by " + deviceNames[signerId]
+		name := deviceNames[signerId]
+		if name == "" {
+			t.Fatalf("the log's %s at %d is signed by %s, none of Dana's devices", statement, at, signerId)
+		}
+		signed[at] = statement + " by " + name
+		return name
 	}
-	standing := 0
+	standing, made := 0, map[string]int{}
 	for _, repoId := range state.RepoIds() {
 		repo := state.Repo(repoId)
 		if repo.GetKind() != protocol.RepoKind_REPO_KIND_VAULT {
@@ -575,9 +580,15 @@ func notice14VaultSigned(ctx context.Context, t testing.TB, client *sidecar.Conf
 		}
 		// the repo's first admin row is of the statement that made it, and its signer the maker
 		first := slices.MinFunc(repo.GetAdmins(), func(a, b *protocol.AclRepoAdminRow) int { return cmp.Compare(a.GetAt(), b.GetAt()) })
-		sign(first.GetAt(), "repo_create(vault)", first.GetSigner())
+		maker := sign(first.GetAt(), "repo_create(vault)", first.GetSigner())
+		if made[maker] += 1; 1 < made[maker] {
+			t.Errorf("Dana's %s made %d vaults", maker, made[maker])
+		}
 		if deletion := repo.GetDeletion(); deletion != nil {
-			sign(deletion.GetDeletedAt(), "repo_delete", deletion.GetSigner())
+			// a device takes away its own alone, where another device's stood before it (DESIGN 11.12)
+			if deleter := sign(deletion.GetDeletedAt(), "repo_delete", deletion.GetSigner()); deleter != maker {
+				t.Errorf("Dana's %s deleted the vault that her %s made", deleter, maker)
+			}
 		} else {
 			standing += 1
 		}
