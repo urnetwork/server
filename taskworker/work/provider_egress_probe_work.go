@@ -2027,17 +2027,17 @@ func providerEgressProbeCreditMinimum(args *ProviderEgressProbeArgs) (model.Byte
 	return model.ByteCount(perShard * int64(args.ShardCount)), nil
 }
 
-// The production scoring read: the pool as it stands, and the refresh's
-// settings. A pool that cannot be read scores every load -- the stored counts
-// are then the prober's, which is what they were before the pool existed --
-// and broken settings keep their defaults for the tally, since the refresh
-// itself refuses to run on them.
+// The production scoring read: the pool as it stands, and the settings of the
+// served catalog, the refresh's. A pool that cannot be read scores every load --
+// the stored counts are then the prober's, which is what they were before the
+// pool existed -- and without a catalog the tally keeps the default settings,
+// since the refresh itself does not run without one.
 func loadProviderEgressHealthScoring(ctx context.Context) (scoring *model.ProviderEgressHealthScoring, settings *model.ProviderEgressSiteSettings) {
 	settings = model.DefaultProviderEgressSiteSettings()
-	if loaded, err := model.GetProviderEgressSiteSettings(); err == nil {
-		settings = loaded
+	if sites, err := controller.LoadServedProviderEgressSites(ctx); err == nil {
+		settings = sites.Settings
 	} else {
-		glog.Errorf("[egress]egress site settings are unusable (%s); the site tally uses the defaults\n", err)
+		glog.Errorf("[egress]there is no usable destination catalog (%s); the site tally uses the default settings\n", err)
 	}
 	if r := server.HandleError(func() {
 		scoring = model.GetProviderEgressHealthScoring(ctx)

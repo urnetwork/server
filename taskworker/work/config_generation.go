@@ -14,7 +14,6 @@ import (
 	"os"
 	"time"
 
-	"github.com/coreos/go-semver/semver"
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/urnetwork/server"
@@ -79,32 +78,10 @@ var currentConfigGeneration = func() string {
 	return os.Getenv("WARP_CONFIG_VERSION")
 }
 
-// Whether candidate is a strictly newer config version than reference. An
-// empty or unparsable version on either side has no order. Within a release
-// only build metadata orders versions, as in warp. A docker tag form such as
-// 2026.10.13-host-1071053750 carries the build code in the prerelease
-// instead, so a release without build metadata on either side has no order
-// rather than losing to any version that has it.
+// Whether candidate is a strictly newer config version than reference
+// (server.ConfigVersionNewer).
 func configGenerationNewer(candidate string, reference string) bool {
-	if candidate == "" || reference == "" {
-		return false
-	}
-	candidateVersion, err := semver.NewVersion(candidate)
-	if err != nil {
-		return false
-	}
-	referenceVersion, err := semver.NewVersion(reference)
-	if err != nil {
-		return false
-	}
-	if candidateVersion.Major == referenceVersion.Major && candidateVersion.Minor == referenceVersion.Minor &&
-		candidateVersion.Patch == referenceVersion.Patch {
-		if candidateVersion.Metadata == "" || referenceVersion.Metadata == "" {
-			return false
-		}
-		return referenceVersion.Metadata < candidateVersion.Metadata
-	}
-	return referenceVersion.LessThan(*candidateVersion)
+	return server.ConfigVersionNewer(candidate, reference)
 }
 
 // The stamps of the pending rows under runOnceKeys, read as a plain snapshot

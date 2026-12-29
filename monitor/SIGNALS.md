@@ -19703,9 +19703,8 @@ lowers every provider's index and pushes healthy providers past the
 one-in-ten line of connect/GEOMAP.md §10.3. The pool is therefore data, not
 code: `provider_egress_destination` holds the active sites per class (dns,
 connectivity, cdn, site) with their load contracts, and a candidate list of
-representative sites by category and region, seeded from the prober's
-built-in table and extended in `config/all/egress-sites.yml`; the prober
-fetches the active set at the start of every pass
+representative sites by category and region, both from the deployment's
+`qualityprobe.yml`; the prober fetches the active set at the start of every pass
 (`GET /network/provider-egress-destinations`). A daily task,
 `RefreshEgressDestinations`, judges each active site against exits that are
 known to work and swaps out the ones that fail them (connect/GEOMAP.md §11.4).
@@ -19790,7 +19789,7 @@ Alert, WARN tier, five-minute cadence, when any of these holds:
   and `<class>/candidates-exhausted`): a class's active pool is below
   `SitePoolSize` for that class, or no candidate is left to promote, so the
   next retirement cannot be replaced; candidates listed in
-  `egress-sites.yml` and not yet synced count. These are eligible candidates,
+  `qualityprobe.yml` and not yet synced count. These are eligible candidates,
   not evidence of successful host checks. A pool deficit with a nonempty
   reserve is not candidate exhaustion, and the active count alone does not
   establish a short compatible per-run sample. Preserve the target deficit
@@ -19934,7 +19933,7 @@ only when no eligible candidate remains or bounded candidate host checks
 and place-suitability evidence establish that the reserve cannot fill the
 opening. With eligible candidates, first inspect refresh completion, skip
 reasons, opened vacancies and check outcomes. New candidates belong to that
-class and place in `egress-sites.yml` (a site retired for good returns by
+class and place in `qualityprobe.yml` (a site retired for good returns by
 raising its entry's `revision`); if the fleet-wide share is high,
 check the prober's request profile and capacity before touching the pool,
 because retiring sites during a prober fault empties the pool for nothing —
@@ -19951,7 +19950,7 @@ quality-bucket count of §2.9a stops falling.
 Implementation convention: SIGNALS.md §2.19b (`egress-site-pool`) maps to
 `signal_egress_site_pool.go` and `signal_egress_site_pool_test.go`. The
 thresholds are the refresh task's own (`model.ProviderEgressSiteSettings`,
-the `settings` block of `egress-sites.yml`) beside the signal's
+the `settings` block of `qualityprobe.yml`) beside the signal's
 `EgressSitePoolSettings` (the 24-hour refresh age, the backfill share and
 window, the guard window, the fewest loads a class's share is judged on,
 the unreachable share, the country site tally's slack), so the monitor judges
@@ -22406,14 +22405,22 @@ any destination or candidate, promoted or not, and a candidate must not take
 a destination's name. The registrable-domain key is a function of the
 prober's host key, so a pool disjoint by it is never refused by the prober.
 Each stage keeps a colliding entry out alone rather than refusing the pool:
-the parse refuses the entry and serves the rest of the file (a country entry
-the prober could not run, or a list under a key that is not a lower-case
-country code, is refused the same way, while an unrunnable destination or
-candidate still refuses the whole file); a served pool drops a country site
+the parse refuses the entry and serves the rest of the file (an entry of any
+list the prober could not run, or a list under a key that is not a lower-case
+country code, is refused the same way, but more than one in twenty broken
+destinations, or candidates, refuse the whole file); a served pool drops a
+country site
 that collides with a served general entry; and the daily refresh holds back a
 candidate whose general entry would collide with any country site the file
 lists. Measurement then continues, but what is measured is not the catalog
 that was written, which is what this signal reports.
+
+A file that is missing or refused whole does not stop measurement: the api, the
+ingest and the refresh serve the last catalog that loaded, which the api and the
+taskworker keep in `provider_egress_catalog` (one row, the file's text with its
+config release; only a newer release replaces it, and the text served from it is
+never stored again). A deployment that never loaded a catalog has none: nothing
+is measured until a good file is released. No site is compiled in.
 
 Implementation (5-minute cadence; `signal_egress_destination_pool.go` and
 `signal_egress_destination_pool_test.go`). The signal reads two sources:
@@ -22426,7 +22433,9 @@ Implementation (5-minute cadence; `signal_egress_destination_pool.go` and
   Taskworker built before the rename) and
   `sum by (stage, reason) (increase(urnetwork_egress_site_catalog_refusals_total{stage=~"serve|refresh"}[15m]))`,
   with per-slot freshness of both counters on every desired Taskworker slot
-  and of the refusal counter on every desired api slot (alt when placed).
+  and of the refusal counter on every desired api slot (alt when placed), and
+  `sum by (source) (increase(urnetwork_egress_site_catalog_loads_total[15m]))`
+  (`file`, `last_good`, `none`), which a process built before it does not export.
 
 Classes (all WARN, target `<env>/egress-destination-pool`; only entry names,
 country codes, reasons and counts are rendered, never a URL or website):
@@ -22440,8 +22449,13 @@ country codes, reasons and counts are rendered, never a URL or website):
   of several failing, leave most passes measuring. A share under half is
   read on the egress probes dashboard's destination pool fetches panel and
   never warns or pages; three failed fetches of 243 resolve healthy;
+- `egress-destination-catalog-fallback` (sustain 1): the fleet loaded a catalog
+  that is not the file's. With `last_good` loads alone it warns: measurement goes
+  on, but the change the file was meant to make is not in effect. With `none`
+  loads it pages at once: nothing is measured there;
 - `egress-destination-catalog-refused` (sustain 1): the configured catalog
-  refuses entries (`candidate_name`, `country_conflict`, `country_invalid`),
+  refuses entries (`candidate_name`, `general_invalid`, `country_conflict`,
+  `country_invalid`),
   or the fleet counted serve or refresh refusals over the window. A serve or
   refresh refusal with a clean catalog means the served rows and the parsed
   catalog have come apart;
@@ -31729,7 +31743,7 @@ was gone, the canaries, the classes too thin for the provider's place, and
 the failures ingest left out of the counts; the defaults describe a run with
 none, which is every run before it. Versions 711–713 are the destination pool
 and the two daily tallies the pool refresh judges sites by (§2.19b); the pool
-is seeded from the prober's built-in table on first use and the tallies fill
+is seeded from the catalog's destinations on first use and the tallies fill
 as runs are submitted, so empty tables after a deploy are the transition.
 Adding these columns and tables rewrites nothing. Code that ingests checks
 and health runs, serves or refreshes the pool, or reads the tallies -- the

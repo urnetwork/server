@@ -204,12 +204,16 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // (db_provider_egress_country_trial.go): a new table and a column that the
 // taskworker that ships with it reads with every refresh of the country sites; a
 // head without it fails those statements, so it takes no allowance.
-// Binaries require the full head 1086. Pinned to this list: whoever appends
-// migration 1087 updates this test, and decides there whether binaries with it
+// Then the last destination catalog that loaded, 1087
+// (provider_egress_catalog_schema.go): a new table that the api and the taskworker
+// that ship with it write with every new catalog, and read when theirs is missing or
+// refused; a head without it fails those statements, so it takes no allowance.
+// Binaries require the full head 1087. Pinned to this list: whoever appends
+// migration 1088 updates this test, and decides there whether binaries with it
 // run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1086 || required != 1086 {
-		t.Fatalf("%d migrations require head %d, want 1086 requiring 1086", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1087 || required != 1087 {
+		t.Fatalf("%d migrations require head %d, want 1087 requiring 1087", count, required)
 	}
 }
 

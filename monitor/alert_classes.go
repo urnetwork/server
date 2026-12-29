@@ -434,6 +434,7 @@ var alertClassKinds = map[string]alertClassKind{
 	"egress-country-provenance-missing":                   incidentAlertClass,
 	"egress-country-site-tally-stale":                     incidentAlertClass,
 	"egress-country-unreachable":                          incidentAlertClass,
+	"egress-destination-catalog-fallback":                 incidentAlertClass,
 	"egress-destination-catalog-refused":                  incidentAlertClass,
 	"egress-destination-pool-unavailable":                 incidentAlertClass,
 	"egress-full-capacity":                                incidentAlertClass,

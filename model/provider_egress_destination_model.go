@@ -16,20 +16,19 @@ import (
 // The egress destination pool (connect/GEOMAP.md §11.4) is data, not code: the
 // sites the prober loads, per class, with their load contracts, and the
 // candidates a daily refresh promotes when an active site stops telling one
-// exit from another. The prober's compiled-in table is the seed the pool starts
-// from and its fallback; the operator extends the candidates in
-// egress-sites.yml. This file is the storage: the rows, the per-site load tally
+// exit from another. The sites are the deployment's (qualityprobe.yml): its
+// destinations are the seed the pool starts from, and its candidates what the
+// refresh promotes. This file is the storage: the rows, the per-site load tally
 // the refresh judges sites by, and the reads the pool route, the refresh and
 // the §2.19b monitor share. What the rows mean for a provider's counts is
 // decided at ingest (see ProviderEgressHealthScoring).
 
 // Destination sources: where a row came from.
 const (
-	// ProviderEgressDestinationSourceBuiltin is a row seeded from the prober's
-	// built-in table.
+	// ProviderEgressDestinationSourceBuiltin is a row seeded before the sites
+	// were configuration, and the default of the column.
 	ProviderEgressDestinationSourceBuiltin = "builtin"
-	// ProviderEgressDestinationSourceCandidates is a row synced from
-	// egress-sites.yml.
+	// ProviderEgressDestinationSourceCandidates is a row from qualityprobe.yml.
 	ProviderEgressDestinationSourceCandidates = "candidates"
 )
 
@@ -39,8 +38,8 @@ type ProviderEgressDestinationPlace struct {
 	Country string `json:"country"`
 	Region  string `json:"region,omitempty"`
 	// MarkedAt is when the refresh learned the place from the exits there.
-	// Nil for a place the operator or the built-in table declared, which only
-	// they remove: the refresh unmarks only what it marked.
+	// Nil for a place the operator declared, which only the operator removes:
+	// the refresh unmarks only what it marked.
 	MarkedAt *time.Time `json:"marked_at,omitempty"`
 	// CanaryPassingSince is when the place's canaries began passing again; the
 	// refresh unmarks a learned place once they have passed for
@@ -100,7 +99,7 @@ type ProviderEgressDestination struct {
 	Region       string
 	Incompatible []ProviderEgressDestinationPlace
 	Source       string
-	// Revision is the candidate entry's revision in egress-sites.yml. A higher
+	// Revision is the candidate entry's revision in qualityprobe.yml. A higher
 	// one refreshes the row's contract and clears its retirement history,
 	// which is how the operator re-adds a site retired for good.
 	Revision int
@@ -350,10 +349,8 @@ func setProviderEgressDestination(ctx context.Context, tx server.PgTx, d *Provid
 }
 
 // Fills an empty pool with seed, every row active and scored, and reports
-// whether it did. The seed is the prober's own built-in table, which is what
-// the prober measures when there is no pool, so seeding changes nothing about
-// any provider's counts the day it happens. A pool that has any row is never
-// reseeded: from then on the refresh owns it.
+// whether it did. The seed is the served catalog's destinations. A pool that has
+// any row is never reseeded: from then on the refresh owns it.
 func SeedProviderEgressDestinations(ctx context.Context, seed []*ProviderEgressDestination) bool {
 	seeded := false
 	server.Tx(ctx, func(tx server.PgTx) {
@@ -382,7 +379,7 @@ func SeedProviderEgressDestinations(ctx context.Context, seed []*ProviderEgressD
 	return seeded
 }
 
-// Brings egress-sites.yml into the pool and returns the names it changed: a
+// Brings the catalog's candidates into the pool and returns the names it changed: a
 // new name becomes a candidate, and a file entry whose revision is higher than
 // its row's refreshes the row's load contract and clears its retirement
 // history -- how the operator re-adds a site retired for good, or corrects
@@ -924,15 +921,13 @@ func ValidateProviderEgressDestinationName(name string) error {
 	return nil
 }
 
-// ProviderEgressSitesResourceName is the pool's curation: the refresh settings,
-// the request profile the prober loads sites with, and the candidate list
-// (connect/GEOMAP.md §11.4). It lives in config/all, beside nothing
-// environment-specific, since what makes a site representative does not
-// depend on the deployment.
+// ProviderEgressSitesResourceName is the destination catalog: the sites the
+// prober loads, by list, the refresh settings, and the request profile it loads
+// them with (connect/GEOMAP.md §11.4). It is the only place a site is named.
 const ProviderEgressSitesResourceName = "qualityprobe.yml"
 
 // The pool refresh's rules (connect/GEOMAP.md §11.4). Every field is a
-// setting: the `settings` block of egress-sites.yml overrides it. Durations
+// setting: the `settings` block of qualityprobe.yml overrides it. Durations
 // are whole seconds in the file, like the probe's.
 type ProviderEgressSiteSettings struct {
 	// SiteRefreshIntervalSeconds is the refresh cadence.
@@ -959,8 +954,7 @@ type ProviderEgressSiteSettings struct {
 	// SiteProbationShare is the pass share, over SiteMinSamples healthy exits,
 	// a promoted site needs before its loads count.
 	SiteProbationShare float64 `yaml:"site_probation_share"`
-	// SitePoolSize is the active pool size to keep per class. The defaults are
-	// the built-in table's class sizes, so the seed is a full pool.
+	// SitePoolSize is the active pool size to keep per class.
 	SitePoolSize map[string]int `yaml:"site_pool_size"`
 	// SiteSampleSize is how many sites of each class one run draws (the
 	// prober's sample sizes, egresshealth.SamplePerRun): a place with fewer
@@ -1040,8 +1034,8 @@ func DefaultProviderEgressSiteSettings() *ProviderEgressSiteSettings {
 		SiteRetireShare:            0.5,
 		SiteMinSamples:             200,
 		SiteProbationShare:         0.5,
-		// the built-in table's classes: 7 DoH operators, 14 portal and echo
-		// endpoints, 18 cdn edges and mirrors, 100 sites
+		// DoH operators, portal and echo endpoints, cdn edges and mirrors, and
+		// sites
 		SitePoolSize: map[string]int{
 			"dns":          7,
 			"connectivity": 14,
@@ -1155,7 +1149,7 @@ func (self *ProviderEgressSiteSettings) SiteTallyRetention() time.Duration {
 	return time.Duration(self.SiteTallyRetentionSeconds) * time.Second
 }
 
-// The defaults with the `settings` block of one egress-sites.yml. A block that
+// The defaults with the `settings` block of one qualityprobe.yml. A block that
 // does not validate is refused whole: the refresh retires and promotes on
 // these numbers, and a typo in one of them must stop the refresh rather than
 // retire the pool on it.
@@ -1186,8 +1180,10 @@ func ProviderEgressSiteSettingsFromYaml(unmarshal func(any) error) (*ProviderEgr
 	return settings, nil
 }
 
-// Reads the deployment's settings: the defaults when egress-sites.yml is
-// absent, an error when it is present and unusable.
+// Reads the settings of the deployment's file: the defaults when it is absent,
+// an error when it is present and unusable. What judges by the settings of the
+// served catalog reads that (controller.LoadServedProviderEgressSites); this is
+// for a caller that holds a transaction and only spaces a schedule.
 func GetProviderEgressSiteSettings() (*ProviderEgressSiteSettings, error) {
 	resource, err := server.Config.SimpleResource(ProviderEgressSitesResourceName)
 	if err != nil {
