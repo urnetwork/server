@@ -188,6 +188,10 @@ func bringsFeatApp(ctx context.Context, t testing.TB, world *userVariantWorld, t
 			t.Logf("the phone's page shows %+v, read as %+v, with the notice %q %q", snapshot.Move, snapshot.Read, snapshot.NoticeId, snapshot.NoticeText)
 		}
 	}()
+	// the page says "this phone" of the one source without a name that is a device's own storage
+	ofPhone := func(from *sdk.SidecarStorageMovePlace) bool {
+		return from != nil && from.StoreId == sdk.SidecarStorageStoreIsland && from.Name == ""
+	}
 	reaches := func(what string, stands func(move *sdk.SidecarStorageMove) bool) {
 		t.Helper()
 		awaitPassiveVaultWithinT3(t, ctx, 3*time.Minute, what, func(ctx context.Context) (bool, error) {
@@ -196,10 +200,10 @@ func bringsFeatApp(ctx context.Context, t testing.TB, world *userVariantWorld, t
 			if snapshot.ActId != sdk.SidecarStorageMoveActNone {
 				return false, nil
 			}
-			if move == nil || move.From == nil || !move.From.ThisDevice {
+			if move == nil || !ofPhone(move.From) {
 				// the page goes on showing the move that the phone followed until she presses her phone's own
 				for i := range snapshot.Moves.Len() {
-					if row := snapshot.Moves.Get(i); row.From != nil && row.From.ThisDevice {
+					if row := snapshot.Moves.Get(i); ofPhone(row.From) {
 						page.Choose(row.Key)
 						break
 					}
