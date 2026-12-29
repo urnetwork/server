@@ -886,8 +886,18 @@ func TestE2eUserHome7IslandsFollowTheNasUp(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		// what the phone kept opens where it was
-		notes.awaitOpen(ctx, t, app, "note.txt", second)
+		// what the phone kept opens where it was until she moves it (DESIGN 11.13.1). The case tells a phone that can't open it
+		// and goes on, so that its move is looked at too
+		openCtx, cancelOpen := context.WithTimeout(ctx, home3Redial)
+		if err := s5Wait(openCtx, func() error {
+			if file := notes.open(openCtx, t, app, "note.txt"); !file.Ok || string(file.Data) != second {
+				return fmt.Errorf("the app shows it as ok %t, %q, %s %s", file.Ok, file.Data, file.Code, file.Message)
+			}
+			return nil
+		}); err != nil {
+			t.Errorf("what the phone kept doesn't open before its move: %v", err)
+		}
+		cancelOpen()
 
 		// the laptop goes on in the hosted store, its daemon started again before that where the seed says so
 		if run.Chaos {
