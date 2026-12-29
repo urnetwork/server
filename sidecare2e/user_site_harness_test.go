@@ -747,7 +747,7 @@ func (self *userSite3) revokePage(ctx context.Context, t testing.TB) {
 	writes, dialed := len(provider.Writes()), self.calendarDials()
 	self.keep(page)
 	page.RequireNoKey(ctx, t)
-	revoking := self.Laptop.Terminal(ctx, t, "devices", "revoke", self.pageId.String())
+	revoking := self.Laptop.Revoke(ctx, t, self.pageId.String(), time.Time{})
 	revoking.Await("Revoke it?")
 	revoking.Answer("yes")
 	revoking.Finish()

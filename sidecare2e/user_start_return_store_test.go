@@ -142,7 +142,7 @@ func (self *userStart6Store) rotateAndWrite(ctx context.Context, t testing.TB, p
 // Takes a device out of the network, in a terminal on the NAS.
 func (self *userStart6Store) revoke(ctx context.Context, t testing.TB, sidecarId sidecar.Id) {
 	t.Helper()
-	revoking := self.world.Nas.Terminal(ctx, t, "devices", "revoke", sidecarId.String())
+	revoking := self.world.Nas.Revoke(ctx, t, sidecarId.String(), time.Time{})
 	revoking.Await("Revoke it?")
 	revoking.Answer("yes")
 	revoking.Finish()
