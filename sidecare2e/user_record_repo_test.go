@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -482,15 +483,28 @@ func (self *userRec4) serverAlone(ctx context.Context, t testing.TB, folder, han
 	away := "And that the holder is away. " + self.canary("away prompt")
 	session.prompt(t, away)
 	self.unplugStore(ctx, t, laptop, handoutsId)
-	// the run's own record waits for the store too, so what waits is counted on both sides of the write
+	// What may be read by a model that the laptop doesn't run itself is Dana's setting, which is at the NAS: the harness is
+	// told that nothing says so now, and no repo's name (R-HARN-13, DESIGN-COMPUTE §47.6). Dana reads at her terminal what
+	// waits. The run's own record waits for the store too, so that is counted on both sides of the write.
 	queued := func() int {
 		t.Helper()
-		listed := &userRec4Repos{}
-		readUserRecTool(t, session.tool(t, sidecar.HarnessToolEvsRepos, nil), listed)
-		if listed.Store == nil || listed.Store.Mode != "network" || listed.Store.Reachable {
-			t.Fatalf("with the store away evs_repos tells of it %+v", listed.Store)
+		reply := session.tool(t, sidecar.HarnessToolEvsRepos, nil)
+		if len(reply.Result) != 0 || !strings.Contains(reply.Refusal, "model_refused: cannot verify the current model policy") {
+			t.Fatalf("with the store away evs_repos answers %q, %s", reply.Refusal, reply.Result)
 		}
-		return listed.Store.Queued
+		words, err := laptop.run(ctx, "storage", "status")
+		if err != nil || !strings.Contains(words, ", offline") {
+			t.Fatalf("with the store away ur storage status says: %v\n%s", err, words)
+		}
+		waiting := regexp.MustCompile(`(?m)^queued: +(\d+) changes? waiting for `).FindStringSubmatch(words)
+		if waiting == nil {
+			return 0
+		}
+		count, err := strconv.Atoi(waiting[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return count
 	}
 	before := queued()
 	last := doors + "Bring your own chair.\n"
@@ -500,7 +514,7 @@ func (self *userRec4) serverAlone(ctx context.Context, t testing.TB, folder, han
 		t.Errorf("a write with the store away answers %+v", written)
 	}
 	if after := queued(); after <= before {
-		t.Errorf("evs_repos tells of %d changes that wait for the store, and of %d before the write", after, before)
+		t.Errorf("ur storage status tells of %d changes that wait for the store, and of %d before the write", after, before)
 	}
 	checkout := filepath.Join(folder, "notes")
 	const chairs = "Say to bring a chair"
@@ -542,6 +556,12 @@ func (self *userRec4) serverAlone(ctx context.Context, t testing.TB, folder, han
 		return nil
 	}); err != nil {
 		t.Fatalf("what the harness wrote with the store away did not land: %v\n%s", err, self.recentCalls(laptop.Name))
+	}
+	// the harness reads of the store again, too
+	listed := &userRec4Repos{}
+	readUserRecTool(t, session.tool(t, sidecar.HarnessToolEvsRepos, nil), listed)
+	if listed.Store == nil || listed.Store.Mode != "network" || !listed.Store.Reachable {
+		t.Errorf("with the store back evs_repos tells of it %+v", listed.Store)
 	}
 	session.finish(t)
 	session.show(t, self.closing, asked, away)
