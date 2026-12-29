@@ -23,7 +23,7 @@ import (
 )
 
 // What a statement older than one seen before is refused with.
-const updOlderStatement = "refused: ur.io sent an older release statement than one already seen"
+const updOlderStatement = "refused: GitHub sent an older release statement than one already seen"
 
 // UPD-1. The daemon finds 0.4.3 at the minute it drew; Dana reads one preview, answers y and types her password; and
 // everything that starts ur, a Claude Code session among them, carries on through the switch, with none of the session's
@@ -72,13 +72,8 @@ func TestE2eUserUpd1(t *testing.T) {
 		if late := checked.CheckedAt.Sub(due); time.Minute < late || checked.Floor != updRelease3 || !checked.NextCheckAt.After(checked.CheckedAt) {
 			tb.Errorf("the check ran %s after its minute, and left %+v", late, checked)
 		}
-		read := []string{}
-		for _, request := range kit.Site.RequestsSince(asked) {
-			read = append(read, path.Base(request.Path))
-		}
-		slices.Sort(read)
-		// the last asks whether another pair of release keys follows the one ur has, and none does (§45.7)
-		if want := []string{"SHA256SUMS", "SHA256SUMS.mldsa", "SHA256SUMS.sig", "latest.json", "release-keys-2.json"}; !slices.Equal(read, want) {
+		// the statement, then its own release's sums and both files of their signatures (§45.7)
+		if read, want := kit.Site.FilesRead(asked), []string{"ur-release.json", "SHA256SUMS", "SHA256SUMS.sig", "SHA256SUMS.sigs"}; !slices.Equal(read, want) || kit.Site.StatementsAsked(asked) != 1 {
 			tb.Errorf("the daily check read %q, want %q", read, want)
 		}
 		if err := kit.Site.CheckAnonymous(asked, "dana", on.Binding.SidecarId.String()); err != nil {
@@ -202,7 +197,7 @@ func TestE2eUserUpd1(t *testing.T) {
 }
 
 // UPD-2. A release with any one check failing is refused by that check's name before anything is unpacked or run, and an
-// archive changed after the first check fails the second. What ur.io publishes as its keys is never read.
+// archive changed after the first check fails the second. What ur.io publishes as the release key is never read.
 func TestE2eUserUpd2(t *testing.T) {
 	run := newUserVariantRun(t, "UPD-2", "default")
 	closing := newCaseClose(t, "UPD-2", nil)
@@ -216,14 +211,14 @@ func TestE2eUserUpd2(t *testing.T) {
 	}
 	refusals := []*refusal{}
 	for _, broken := range []computetest.FakeReleaseBreak{
-		computetest.FakeReleaseNoMldsaSignature, computetest.FakeReleaseOtherRsaKey, computetest.FakeReleaseOtherMldsaContext, computetest.FakeReleaseOtherStatement, computetest.FakeReleaseOtherArtifacts,
+		computetest.FakeReleaseNoMldsaSignature, computetest.FakeReleaseOtherEd25519Key, computetest.FakeReleaseOtherMldsaContext, computetest.FakeReleaseOtherStatement, computetest.FakeReleaseOtherArtifacts,
 	} {
 		refusals = append(refusals, &refusal{what: string(broken),
 			release: updMake(t, kit, pair, updRelease3, nil, func(args *computetest.FakeReleaseArgs) { args.Break = broken }),
 			words:   strings.ReplaceAll(releaseKitRefusals[broken], releaseKitSecond, updRelease3)})
 	}
 	stub := computetest.FakeReleaseStub(&computetest.FakeReleaseStubArgs{Version: updRelease3})
-	refusals = append(refusals, &refusal{what: "the published keys replaced", release: updMake(t, kit, attacker, updRelease3, stub, nil), words: "signed by release keys this ur can't reach from its own"})
+	refusals = append(refusals, &refusal{what: "the published key replaced", release: updMake(t, kit, attacker, updRelease3, stub, nil), words: releaseKitUnsigned + "ed25519 bad, ml-dsa-87 missing"})
 	good := updMake(t, kit, pair, updRelease3, nil, nil)
 	runUpd(t, run, closing, kit, old, DefaultUserVariantSettings(userVariantHosted), func(ctx context.Context, tb testing.TB, world *userDocWorld) {
 		on := updComputer(ctx, tb, world, &computer.Args{})
@@ -233,7 +228,7 @@ func TestE2eUserUpd2(t *testing.T) {
 
 		for _, test := range refusals {
 			if test.release.Pair == attacker {
-				if err := kit.Site.PublishKeys(attacker); err != nil {
+				if err := kit.Site.PublishKey(attacker); err != nil {
 					tb.Fatal(err)
 				}
 			}
@@ -309,7 +304,7 @@ func TestE2eUserUpd2(t *testing.T) {
 		on.AwaitListed(ctx, tb, true)
 		on.RequireLive(tb)
 
-		// only the breaks were refused: the same release, whole, is taken, whatever ur.io publishes as its keys
+		// only the breaks were refused: the same release, whole, is taken, whatever ur.io publishes as the release key
 		updShown(closing, on, updScreen+", a changed copy", screen, "nothing in use changed")
 		screen = on.At(ctx, tb, 0, []string{"ur", "update"}, yes)
 		updSays(tb, "the whole release", screen, "ur is "+updRelease3+" now.")
@@ -331,7 +326,8 @@ func TestE2eUserUpd2(t *testing.T) {
 }
 
 // UPD-3. A replayed statement is refused and an older release never offered, whatever the clock says; a statement past
-// its expiry still moves ur forward and is named; and a wrong clock is named by the api's time.
+// its expiry still moves ur forward and is named, until a newer release is out; a wrong clock is named by the api's time;
+// and where GitHub has no release ur says so.
 func TestE2eUserUpd3(t *testing.T) {
 	run := newUserVariantRun(t, "UPD-3", "default")
 	closing := newCaseClose(t, "UPD-3", nil)
@@ -352,6 +348,7 @@ func TestE2eUserUpd3(t *testing.T) {
 	oldest := updMake(t, kit, pair, updRelease2, served(updRelease2), signed(-104*day, -39*day))
 	older := updMake(t, kit, pair, updRelease4, served(updRelease4), signed(-102*day, -41*day-time.Hour))
 	newest := updMake(t, kit, pair, updRelease5, nil, signed(-101*day, -41*day))
+	fresh := updMake(t, kit, pair, updRelease6, served(updRelease6), signed(-57*day, 3*day))
 	runUpd(t, run, closing, kit, first, DefaultUserVariantSettings(userVariantHosted), func(ctx context.Context, tb testing.TB, world *userDocWorld) {
 		on := world.LayOut(tb, "debian", computetest.FakeInstallByScript, &computer.Args{Others: []string{"sam"}, ClockOffset: -42 * day, ClockMoves: true})
 		updInstall(ctx, tb, on, computer.SudoFree)
@@ -394,6 +391,20 @@ func TestE2eUserUpd3(t *testing.T) {
 			updSaysNot(tb, "ur update after "+before.what, screen, userOffNoQuestion)
 		}
 
+		// also: with no release there, sam, who has seen none, reads that none is published, and Dana that there was one
+		gone, err := kit.Site.AddFault(&computetest.FakeFileFault{Kind: computetest.FakeFileWithheld, Address: computetest.FakeReleaseStatementUrl})
+		if err != nil {
+			tb.Fatal(err)
+		}
+		updSays(tb, "sam's check of no release", updAs(ctx, tb, on, "sam", 1, "ur", "update", "--check"),
+			"no release of ur is published yet at github.com/urnetwork/sidecar/releases, so there is nothing to check this ur against")
+		updSays(tb, "Dana's check of no release", on.Do(ctx, tb, 1, "ur", "update", "--check"),
+			"cannot download ur-release.json: GitHub has no newest release of ur now, though ur has seen one before")
+		if gone.Acted() != 2 {
+			tb.Errorf("the statement was withheld %d times, want 2", gone.Acted())
+		}
+		kit.Site.ClearFaults()
+
 		// 2. a release below the one sam runs is not offered
 		serve(updRelease2)
 		for _, command := range [][]string{{"ur", "update", "--check"}, {"ur", "update"}} {
@@ -409,8 +420,9 @@ func TestE2eUserUpd3(t *testing.T) {
 		// 3. the clock passes 0.4.5's expiry, and nothing newer came: named, and still installed
 		clock(0)
 		serve(updRelease5)
-		expired := "The newest release statement ur can find expired on " + newest.Expires.Format(time.DateOnly) + ", so ur can't confirm it's up to date."
-		updSaysNot(tb, "the preview before the expiry", planned.Text+planned.Notes, "expired on")
+		const old = "is too old to rely on"
+		expired := "The newest signed release of ur " + old + " (it was good until " + newest.Expires.Format(time.DateOnly) + "), so ur can't confirm that it's up to date. ur keeps working."
+		updSaysNot(tb, "the preview before the expiry", planned.Text+planned.Notes, old)
 		updSays(tb, "ur status past the expiry", on.Do(ctx, tb, 0, "ur", "status"), "update:     "+expired+"\n", "update:     ur "+updRelease5+" is out (this is "+updRelease3+"): ur update\n")
 		updLosesFile(ctx, tb, world, on, 0, 1, updReads(updRelease5)...)
 		screen := on.At(ctx, tb, 0, []string{"ur", "update"}, userOffAnswer{Asked: updQuestion(updRelease3, updRelease5), Typed: "y"})
@@ -439,7 +451,7 @@ func TestE2eUserUpd3(t *testing.T) {
 			status := on.Do(ctx, tb, 0, "ur", "status")
 			updSays(tb, "ur status "+what, status, words...)
 			updShown(closing, on, "ur status "+what, status, words...)
-			updSaysNot(tb, "ur status "+what, status, append(not, " is out")...)
+			updSaysNot(tb, "ur status "+what, status, not...)
 			// no statement moves ur back, for dana, who has seen a newer one, or for sam, who has not
 			latest := kit.Site.Latest()
 			serve(updRelease4)
@@ -450,20 +462,19 @@ func TestE2eUserUpd3(t *testing.T) {
 			updRuns(ctx, tb, on, updRelease5)
 		}
 		// each distance is shown in whole days, and a few minutes pass between a move and the next look
-		at("90 days back", -90*day-10*time.Minute, []string{expired, behind(90) + "."}, nil)
+		at("90 days back", -90*day-10*time.Minute, []string{expired, behind(90) + "."}, []string{" is out"})
 
-		// also: the holders promote 0.4.5 again with a fresh expiry, and the warning clears
+		// also: 0.4.6 is released, signed 57 days ago, and the warning clears
 		clock(0)
-		fresh, err := newest.Refresh(now.Add(-57*day), nil)
-		if err != nil {
-			tb.Fatal(err)
-		}
 		kit.promote(t, fresh)
-		updSays(tb, "the check of the fresh statement", on.Do(ctx, tb, 0, "ur", "update", "--check"), "ur "+updRelease5+" is the newest")
-		at("with the clock right", 0, []string{"version:    " + updRelease5 + "\n"}, []string{"expired on", "This computer's clock"})
+		out := "ur " + updRelease6 + " is out (this is " + updRelease5 + ")"
+		checked := on.Do(ctx, tb, 2, "ur", "update", "--check")
+		updSays(tb, "the check of the newer release", checked, out)
+		updSaysNot(tb, "the check of the newer release", checked, old)
+		at("with the clock right", 0, []string{"version:    " + updRelease5 + "\n", out}, []string{old, "This computer's clock"})
 		// the statement holds three days more, so by this clock alone it would be expired
-		at("5 days ahead", 5*day+10*time.Minute, []string{ahead}, []string{"expired on"})
-		at("before the signing", -58*day-10*time.Minute, []string{behind(58) + unsigned}, []string{"expired on"})
+		at("5 days ahead", 5*day+10*time.Minute, []string{out, ahead}, []string{old})
+		at("before the signing", -58*day-10*time.Minute, []string{out, behind(58) + unsigned}, []string{old})
 		clock(0)
 		if err := on.CheckRoot(on.RootSteps()...); err != nil {
 			tb.Error(err)
