@@ -110,7 +110,7 @@ func TestE2eUserStart5KeptVeto(t *testing.T) {
 		// the desktop has not spoken to the laptop since the veto, so it follows the log and warns its person
 		expectUserStart5Alarms(t, closing, "Dana's desktop", 1, 1)
 		if err := closing.Surprises().Expect("the laptop's own log says where it stopped and why", sidecartest.CaseSurpriseError,
-			`\[config\]\S+ fork at [0-9]+: a recovery this device holds a valid veto of took effect, and this device goes no further until the log reverses that \([0-9a-f]{16}\)$`, 1, 1); err != nil {
+			`\[config\]\S+ config log fork at [0-9]+: a recovery this device holds a valid veto of took effect, and this device goes no further until the log reverses that \([0-9a-f]{16}\)$`, 1, 1); err != nil {
 			t.Fatal(err)
 		}
 
@@ -282,7 +282,7 @@ func TestE2eUserStart5ToldVeto(t *testing.T) {
 			{reason: "the phone's log stops before the recovery: its follower says so, and what stops its sealing",
 				kind: sidecartest.CaseSurpriseAlarm, pattern: "^" + string(sidecar.SidecarEventHeadAlarm) + " " + string(sidecar.SidecarHeadAlarmFork) + `\b`, minCount: 1, maxCount: 2},
 			{reason: "the laptop's log and the phone's each say where it stopped and why",
-				kind: sidecartest.CaseSurpriseError, pattern: `\[config\]\S+ fork at [0-9]+: a recovery this device holds a valid veto of took effect, and this device goes no further until the log reverses that \([0-9a-f]{16}\)$`, minCount: 2, maxCount: 2},
+				kind: sidecartest.CaseSurpriseError, pattern: `\[config\]\S+ config log fork at [0-9]+: a recovery this device holds a valid veto of took effect, and this device goes no further until the log reverses that \([0-9a-f]{16}\)$`, minCount: 2, maxCount: 2},
 		} {
 			if err := closing.Surprises().Expect(want.reason, want.kind, want.pattern, want.minCount, want.maxCount); err != nil {
 				t.Fatal(err)

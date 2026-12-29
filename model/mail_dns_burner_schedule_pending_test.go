@@ -81,6 +81,66 @@ func TestMailDnsScheduleBurner(t *testing.T) {
 	})
 }
 
+// A replying burner is burned while the device that signs for it is off, so its selector stays published. The check
+// expects at the label what the zone serves there now, its null MX in place of the wildcard's MX, and reads no fault.
+func TestMailDnsBurnedBurnerExpectsItsNullMx(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		sender := newSmtpApiWorld(t, ctx)
+		owner, selector := "maple-1234."+sender.apex, smtpTestSelector()
+		if result, err := sender.call(ctx, []string{selector}, strings.TrimSuffix(owner, "."), nil); err != nil || !slices.Equal(result.Published, []string{selector}) {
+			t.Fatalf("publish %+v, %v", result, err)
+		}
+		zone := &testDnsRecordsWorld{root: sender.root, networkId: sender.networkId, apex: sender.apex}
+		edge := dnsservice.DnsLbInterface{Name: "lb", Ipv4: netip.MustParseAddr("192.0.2.8"), Ipv6: netip.MustParseAddr("2001:db8::8"), Router: true}
+		healthy := dnsservice.NewHealthySet([]dnsservice.DnsLbInterface{edge}, []dnsservice.DnsLbInterface{edge})
+		check := func(when string, wantMx string) {
+			t.Helper()
+			var snapshot *mailDnsSnapshot
+			server.Tx(ctx, func(tx server.PgTx) {
+				var err error
+				if snapshot, err = mailDnsSnapshotInTx(ctx, tx, sender.networkId, sender.root); err != nil || snapshot == nil {
+					t.Fatalf("%s the network has no snapshot: %v", when, err)
+				}
+			}, server.TxReadCommitted)
+			view, _ := zone.view(t, ctx)
+			reader := &mailDnsReader{authorities: []string{"192.0.2.1:53", "192.0.2.2:53"}, validators: [2]string{"127.0.0.1:5301", "[::1]:5302"}}
+			reader.exchange = func(ctx context.Context, query *dns.Msg, endpoint, transport string) (*dns.Msg, error) {
+				reply := dnsservice.Answer(&dnsservice.DnsQuery{Message: query, Tcp: transport == "tcp"}, view, healthy)
+				reply.Authoritative = !slices.Contains(reader.validators[:], endpoint)
+				return reply, nil
+			}
+			read := map[string]string{}
+			for _, target := range snapshot.targets {
+				if target.Owner != owner {
+					continue
+				}
+				read[target.Type] = target.Want
+				if target.Type == "A" || target.Type == "AAAA" {
+					// the edges' own addresses, which the job fills in from the platform's list
+					continue
+				}
+				evidence := reader.ReadMailRecord(ctx, target.MailDnsQuestion)
+				for _, answer := range slices.Concat(evidence.Authorities, evidence.Validators[:]) {
+					if answer.State != "ok" {
+						t.Errorf("%s the check reads %s at the burner as %s, %q where it expects %q", when, target.Type, answer.State, answer.Have, target.Want)
+					}
+				}
+			}
+			if len(read) != 4 || read["MX"] != wantMx || read["TXT"] != "v=spf1 -all" {
+				t.Errorf("%s the check expects %v at the burner, not the MX %q and the wildcard's other records", when, read, wantMx)
+			}
+		}
+		check("before the burn", "10 mx."+sender.apex)
+		device := newTestDnsReceiver(t, ctx, sender.networkId)
+		if _, err := PublishMailBurned(ctx, &MailBurnedCaller{NetworkId: sender.networkId, SidecarId: device.sidecarId},
+			device.burned(t, sender.networkId, "maple-1234"), &testMailBurnedGate{}, sender.root, server.NowUtc(), DefaultMailBurnedSettings()); err != nil {
+			t.Fatal(err)
+		}
+		check("after the burn", dnsNullMx)
+	})
+}
+
 // Compare actual UDP bytes to the TCP retry at each authority. Only the two simulated
 // recursive resolvers receive EDNS. Every query stays within this private view.
 func checkMailDnsBurnerView(t testing.TB, view *dnsservice.ZoneView, owner, apex, keyOwner, value string, published bool) {

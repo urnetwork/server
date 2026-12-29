@@ -297,7 +297,13 @@ func TestE2eUserDec9(t *testing.T) {
 			reviewed.Review.Provider != sidecar.EnclaveProviderCathedral || reviewed.Review.Label != "" || reviewed.Review.DisclosureVersion != offered.Version {
 			t.Errorf("the app's review of a Cathedral room: %s, %v", plan, err)
 		}
-		// The indexer's launch names the mail it opens to them.
+		// An indexer with no mail to receive is refused before its price. With mail on, as Ana's ur mail enable leaves it at
+		// api, the launch names the mail that it opens to them.
+		createIndexer := []string{"enclave", "create", userDec9Indexer, "--shape=" + userPlanEnclaveShape, "--provider=" + sidecar.EnclaveProviderCathedral, "--role=indexer", "--no-reserve-month"}
+		if shown, err := runUserCliWithoutTty(terminal.command(ctx, terminal.executable, createIndexer...)); err == nil || !strings.Contains(string(shown), sidecar.ErrMailReceiveNetworkOff.Error()) {
+			t.Errorf("an indexer of a network whose mail is off is told %v:\n%s", err, shown)
+		}
+		worldTurnMailOn(ctx, t, team.NetworkId)
 		transcript, err = terminal.planConverse(t, ctx, []userPlanStep{{prompt: "Request approval for this launch?", answer: "n", act: func(shown string) {
 			for _, line := range []string{userDec9Badge, userDec9Mail} {
 				if !strings.Contains(shown, line) {
@@ -305,7 +311,7 @@ func TestE2eUserDec9(t *testing.T) {
 				}
 			}
 			requireUserDec9NoClaim(t, "the indexer's question", shown)
-		}}}, "enclave", "create", userDec9Indexer, "--shape="+userPlanEnclaveShape, "--provider="+sidecar.EnclaveProviderCathedral, "--role=indexer", "--no-reserve-month")
+		}}}, createIndexer...)
 		if err != nil || !strings.Contains(transcript, "nothing was started") {
 			t.Fatalf("an indexer Ana declined: %v\n%s", err, transcript)
 		}

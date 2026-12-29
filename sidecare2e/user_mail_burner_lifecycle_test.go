@@ -872,7 +872,8 @@ func checkBurnerDnsRecords(ctx context.Context, t testing.TB, root string, netwo
 	}
 }
 
-// A burned label's zone holds its null MX and nothing else, once its last selector and the copies are gone.
+// A burned label's zone holds its null MX and nothing else, once its last selector is gone, but the copy that every name
+// of the zone holds beside records without an address: all but its MX stays the wildcard's (sections 12.7, 15.9).
 func checkBurnedDnsRecords(ctx context.Context, t testing.TB, root string, network *WorldNetwork, domain string) {
 	t.Helper()
 	zone, err := model.GetDnsZoneView(ctx, root, network.NetworkId)
@@ -880,19 +881,21 @@ func checkBurnedDnsRecords(ctx context.Context, t testing.TB, root string, netwo
 		t.Fatal(err)
 	}
 	owner := dns.CanonicalName(dns.Fqdn(domain))
-	nullMx := false
+	nullMx, copied := false, false
 	for _, record := range zone.RecordSets {
 		name := dns.CanonicalName(dns.Fqdn(record.Name))
-		if !dns.IsSubDomain(owner, name) {
-			continue
-		}
-		if name != owner || record.Type != "MX" || !slices.Equal(record.Values, []string{"0 ."}) {
+		switch {
+		case !dns.IsSubDomain(owner, name):
+		case name == owner && record.Type == "MX" && slices.Equal(record.Values, []string{"0 ."}):
+			nullMx = true
+		case name == owner && record.Kind == string(dnsservice.DnsRecordKindCopy):
+			copied = true
+		default:
 			t.Fatalf("the burned label still has a %s record at %s", record.Type, record.Name)
 		}
-		nullMx = true
 	}
-	if !nullMx {
-		t.Fatal("the burned label has no null MX")
+	if !nullMx || !copied {
+		t.Fatalf("the burned label has its null MX: %t, and a copy of the wildcard's other records: %t", nullMx, copied)
 	}
 }
 

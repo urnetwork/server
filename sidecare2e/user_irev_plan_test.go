@@ -441,7 +441,7 @@ func runUserReviewFamilies(t *testing.T, closing *caseClose, directory string, q
 
 		desk := newUserReviewTerminal(t, ctx, directory, "families", core)
 		const name, held = "april-inventory", irevTeeCost
-		if _, err := desk.view.NewAgent(fmt.Sprintf(`{"name":%q,"model":%q,"mentor":%q,"mentor_label_acknowledged":true}`, name, userPolicyTee, mentor)); err != nil {
+		if _, err := beginUserChat(ctx, t, desk.view, fmt.Sprintf(`{"name":%q,"model":%q,"mentor":%q,"mentor_label_acknowledged":true}`, name, userPolicyTee, mentor)); err != nil {
 			t.Fatalf("open Dana's agent with its mentor: %v", err)
 		}
 		everything := append([]string{mentor, "chatgpt-judge-off", userPolicyTee}, irevTeeOthers...)
