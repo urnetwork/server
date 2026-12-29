@@ -183,6 +183,15 @@ func TestE2eUserModel3Browser(t *testing.T) {
 		dropped.CutAfterDeltas = 1
 		world.provider.Script(dropped, directFixtureTurn())
 		prompt("Say the fixture observatory's hours once more.")
+		// the lost answer may have been charged, so the tab says that and only her Retry asks again (decision 1246)
+		lost := page.chat.await(ctx, t, sidecar.HarnessEventUiRequest)
+		if lost.Method != sidecar.HarnessUiSelect || !slices.Contains(lost.Options, sidecar.HarnessFailureRetry) ||
+			!strings.Contains(lost.line, sidecar.HarnessUiMaybeChargedText) || !strings.Contains(lost.line, `"maybe_charged":true`) {
+			t.Fatalf("the bot tab asks Dana about the lost answer with %s", lost.line)
+		}
+		requireUserDirectCalls(t, world, 4)
+		page.ask(ctx, t, nil, sidecar.HarnessPageOpRespondUi, map[string]any{"agent": opened.Agent,
+			"response": map[string]any{"id": lost.Id, "value": sidecar.HarnessFailureRetry}})
 		answered()
 		calls := world.provider.Calls()
 		if len(calls) != 5 || calls[3].State != computetest.FakeInferenceCallCut || calls[4].State != computetest.FakeInferenceCallFinished {
