@@ -273,6 +273,7 @@ user stack hosted sidecare2e TestE2eUserLife5SiteLossPastAnErasure tags=sidecar_
 user stack fake-engine sidecare2e TestE2eUserModel1
 user stack fake-engine sidecare2e TestE2eUserModel1ExistingVaultOffline
 user stack fake-engine sidecare2e TestE2eUserModel1Interruptions
+user stack fake-engine sidecare2e TestE2eUserModel1NewChatOffline
 user stack fake-engine sidecare2e TestE2eUserModel1PastBudgets
 user stack fake-engine sidecare2e TestE2eUserModel1SecondPhone
 user stack hosted sidecare2e TestE2eUserRec1 tags=sidecar_native_s5
