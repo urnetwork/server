@@ -295,6 +295,8 @@ func userModel4Settings(count int) *teeComputeWorldSettings {
 	settings := defaultTeeComputeWorldSettings()
 	settings.Clock = &directFixtureClock{}
 	settings.ContextWindow, settings.SecondListed = 128*1024, true
+	// Each provider's gate is checked again every 90 days (G-PROV-any), so Chutes' stands past the last ticket of a batch.
+	settings.Authority = &computetest.FakeTeeAuthoritySettings{CheckLifetime: 90 * 24 * time.Hour, QuoteLifetime: 90 * 24 * time.Hour}
 	settings.Instances = nil
 	for range count {
 		settings.Instances = append(settings.Instances, &computetest.FakeTeeInstanceArgs{})

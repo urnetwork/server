@@ -1162,7 +1162,7 @@ func freesFeatStoreLeft(ctx context.Context, t testing.TB, native *userVariantNa
 	if err != nil {
 		t.Fatal(err)
 	}
-	clock := sidecartest.NewFakeClock(time.Now().Add(time.Hour))
+	clock := sidecartest.NewFakeClock(time.Now())
 	freed := 0
 	for _, store := range stores {
 		func() {
@@ -1219,6 +1219,9 @@ func freesFeatStoreLeft(ctx context.Context, t testing.TB, native *userVariantNa
 					if err != nil {
 						t.Fatal(err)
 					}
+					// No further than step 1 of the deletes asks for (DESIGN 11.12's shred): a store takes a repo back at once
+					// where its deletes ended a while ago, as they have after those ten minutes, and one dated ahead has not
+					clock.AdvanceTo(time.UnixMilli(object.GetStateMs()).Add(20 * time.Second))
 					if outcome, err := evsservice.RunShred(ctx, host, deps, evsservice.EvsShredArgs(repoId, migrationId, true)); err != nil || outcome != evsservice.EvsShredFreed {
 						t.Fatalf("the %s's deletes of a copy that it gave away: outcome %d: %v", native.Name, outcome, err)
 					}
