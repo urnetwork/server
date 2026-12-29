@@ -87,9 +87,15 @@ func TestEmbedAllowanceCountsProvidersWithoutInstallRecord(t *testing.T) {
 
 // One node of an EXPLAIN (ANALYZE, FORMAT JSON) plan.
 type testPlanNode struct {
-	RelationName string         `json:"Relation Name"`
-	ActualLoops  float64        `json:"Actual Loops"`
-	Plans        []testPlanNode `json:"Plans"`
+	NodeType      string  `json:"Node Type"`
+	RelationName  string  `json:"Relation Name"`
+	IndexName     string  `json:"Index Name"`
+	ScanDirection string  `json:"Scan Direction"`
+	ActualLoops   float64 `json:"Actual Loops"`
+	ActualRows    float64 `json:"Actual Rows"`
+	// a mean per loop, as Actual Rows
+	RowsRemovedByFilter float64        `json:"Rows Removed by Filter"`
+	Plans               []testPlanNode `json:"Plans"`
 }
 
 func (self *testPlanNode) walk(visit func(node *testPlanNode)) {
@@ -99,22 +105,30 @@ func (self *testPlanNode) walk(visit func(node *testPlanNode)) {
 	}
 }
 
-// Runs a query under EXPLAIN ANALYZE and returns how often it looked at
-// provider_egress_probe_cycle.
-func testExplainEvidenceCount(t testing.TB, ctx context.Context, sql string, args ...any) (evidenceCount int) {
+// Runs a query under EXPLAIN ANALYZE and the settings: how often it looked at
+// provider_egress_probe_cycle, how many rows it read of network_client, the ones
+// its filters dropped included, and its plan.
+func testExplainDeviceQuery(t testing.TB, ctx context.Context, settings []string, sql string, args ...any) (evidenceCount int, clientCount int, root *testPlanNode) {
 	t.Helper()
-	server.Db(ctx, func(conn server.PgConn) {
-		evidenceCount = 0
+	server.Tx(ctx, func(tx server.PgTx) {
+		evidenceCount, clientCount = 0, 0
+		for _, setting := range settings {
+			server.RaisePgResult(tx.Exec(ctx, setting))
+		}
 		var planJson []byte
-		server.Raise(conn.QueryRow(ctx, "EXPLAIN (ANALYZE, FORMAT JSON) "+sql, args...).Scan(&planJson))
+		server.Raise(tx.QueryRow(ctx, "EXPLAIN (ANALYZE, FORMAT JSON) "+sql, args...).Scan(&planJson))
 		var plans []struct {
 			Plan testPlanNode `json:"Plan"`
 		}
 		connect.AssertEqual(t, json.Unmarshal(planJson, &plans), nil)
 		connect.AssertEqual(t, len(plans), 1)
-		plans[0].Plan.walk(func(node *testPlanNode) {
-			if node.RelationName == "provider_egress_probe_cycle" {
+		root = &plans[0].Plan
+		root.walk(func(node *testPlanNode) {
+			switch node.RelationName {
+			case "provider_egress_probe_cycle":
 				evidenceCount += int(node.ActualLoops)
+			case "network_client":
+				clientCount += int((node.ActualRows + node.RowsRemovedByFilter) * node.ActualLoops)
 			}
 		})
 	})
@@ -132,8 +146,8 @@ func TestDeviceLimitReadsABoundedNumberOfClients(t *testing.T) {
 		createTestRecordlessClients(ctx, network.networkId, testOldProviders(400))
 
 		const examineLimit, evidenceLimit = 60, 25
-		evidenceCount := testExplainEvidenceCount(
-			t, ctx, countNetworkActiveDevicesSql,
+		evidenceCount, _, _ := testExplainDeviceQuery(
+			t, ctx, nil, countNetworkActiveDevicesSql,
 			network.networkId, 5, examineLimit, evidenceLimit, ProvideModePublic, providerInstallRecordsSince,
 		)
 		connect.AssertEqual(t, evidenceCount, evidenceLimit)

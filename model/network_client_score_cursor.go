@@ -66,12 +66,15 @@ type clientScoreCursor struct {
 	exitClassRefusedCount       int
 	modernExitClassRefusedCount int
 	lastTakeModern              bool
+	// skipModernPhase left pages unread that nextPage has passed
+	pagesSkipped bool
 }
 
 // Facet priority is unchanged. Within a facet, shuffle once for the whole
 // request so an added read cannot revisit already-rejected pages.
 func newClientScoreCursor(groups []map[string]int, observation *findProviders2LoadObservation) *clientScoreCursor {
 	cursor := &clientScoreCursor{observation: observation}
+	observation.addCursor(cursor)
 	for _, counts := range groups {
 		keys := slices.Collect(maps.Keys(counts))
 		mathrand.Shuffle(len(keys), func(i, j int) { keys[i], keys[j] = keys[j], keys[i] })
@@ -88,6 +91,7 @@ func newClientScoreCursor(groups []map[string]int, observation *findProviders2Lo
 // each group in draw order and shuffled once for the request.
 func newClientScorePhasedCursor(modernGroups []map[string]clientScorePage, otherGroups []map[string]clientScorePage, observation *findProviders2LoadObservation) *clientScoreCursor {
 	cursor := &clientScoreCursor{observation: observation}
+	observation.addCursor(cursor)
 	appendGroups := func(groups []map[string]clientScorePage) {
 		for _, pages := range groups {
 			keys := slices.Collect(maps.Keys(pages))
@@ -109,6 +113,12 @@ func (self *clientScoreCursor) hasMore() bool {
 	return self != nil && self.nextPage < len(self.pages)
 }
 
+// Whether every page of the traversal was read, so that a candidate it did not
+// return is not in it.
+func (self *clientScoreCursor) everyPageRead() bool {
+	return !self.hasMore() && !self.pagesSkipped && !self.sourceIncomplete && self.missingPages == 0
+}
+
 // Whether the next page is in the modern phase.
 func (self *clientScoreCursor) inModernPhase() bool {
 	return self != nil && self.nextPage < self.modernPageCount
@@ -124,6 +134,7 @@ func (self *clientScoreCursor) hasOtherPhase() bool {
 func (self *clientScoreCursor) skipModernPhase() {
 	if self.nextPage < self.modernPageCount {
 		self.nextPage = self.modernPageCount
+		self.pagesSkipped = true
 	}
 }
 

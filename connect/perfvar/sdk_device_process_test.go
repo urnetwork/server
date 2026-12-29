@@ -162,6 +162,7 @@ func startSdkDeviceProcess(t testing.TB, fixture *syntheticFastNativeFixture, co
 		return err
 	}
 	t.Logf("the device's program is built from %s", report.Sources)
+	fixture.encryption.log(t, report.Phone, config.TransportMode)
 	t.Logf("the device's process holds %.1f MiB of heap and stacks before it makes the device, and at most %.1f MiB until its window is full, %d collections",
 		sdkDeviceProcessMib(report.IdleByteCount), sdkDeviceProcessMib(report.HighestByteCount), report.CollectionCount)
 	return nil

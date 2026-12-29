@@ -210,7 +210,6 @@ func sdkSignedControlLiteralTun(t *testing.T, loss sdkSignedControlLoss) {
 
 	settings := routeClientStrategySettings()
 	settings.EnableNormal, settings.EnableResilient = true, false
-	settings.MinNextConnectDelay, settings.MaxNextConnectDelay = 0, 0
 	settings.ConnectSettings.DialContextSettings = &clientconnect.DialContextSettings{DialContext: path.left.DialContext}
 	strategy := clientconnect.NewClientStrategy(ctx, settings)
 	defer strategy.Close()

@@ -18,7 +18,7 @@ func refuseNetworkSockets(transportMode string) error {
 	switch transportMode {
 	case sdk.TransportModeH3, sdk.TransportModeDns, sdk.TransportModeDnsPump:
 		return fmt.Errorf("the device's process has no datagram path for the carrier %s", transportMode)
-	case sdk.TransportModeAuto:
+	case "", sdk.TransportModeAuto:
 		fmt.Fprintln(os.Stderr, "the device's process: on this system nothing refuses it a socket of the network")
 	}
 	return nil

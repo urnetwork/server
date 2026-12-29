@@ -56,15 +56,26 @@ type Config struct {
 	ProviderIds  []string `json:"provider_ids"`
 	QualityCount int      `json:"quality_count"`
 	// the address of the page's files, on port 443
-	PageOrigin    string   `json:"page_origin"`
-	TunAddresses  []string `json:"tun_addresses"`
-	TransportMode string   `json:"transport_mode"`
+	PageOrigin   string   `json:"page_origin"`
+	TunAddresses []string `json:"tun_addresses"`
+	// as NewConsumerDevice takes it
+	TransportMode string `json:"transport_mode"`
 	// the device with the packet tunnel's Go limit and policy; else as in the
 	// test's own process, with no limit
 	IosMemory bool `json:"ios_memory"`
 	// the device has one exit, through the one provider it is given, so that
 	// everything it carries shares that exit (oneExitDiscovery)
 	OneExit bool `json:"one_exit"`
+	// as SetPostQuantumEncryption takes it
+	PostQuantumEncryption *bool `json:"post_quantum_encryption"`
+}
+
+// What a run's times depend on, as the device has it.
+type Phone struct {
+	TransportMode string `json:"transport_mode"`
+	ExitCount     int    `json:"exit_count"`
+	// the post-quantum encryption, on or off
+	Encryption string `json:"encryption"`
 }
 
 // What the device's process answers: once when its window is full, once for
@@ -73,6 +84,7 @@ type Report struct {
 	Error string `json:"error,omitempty"`
 	// what the program is built from (Sources)
 	Sources string `json:"sources"`
+	Phone   Phone  `json:"phone"`
 	// heap objects and stacks before the process made anything
 	IdleByteCount int64 `json:"idle_bytes"`
 	// since the report before: the highest heap objects and stacks, the

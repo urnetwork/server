@@ -5,7 +5,7 @@ package proxy
 // the device is torn down the way a shutdown does it, and the RECREATED
 // device must reuse the SAME window client id against the SAME provider
 // destination — the invariant that keeps provider-side NAT flows resumable —
-// and serve traffic again.
+// and load its first page at the first try.
 
 import (
 	"fmt"
@@ -114,8 +114,9 @@ func TestProxyWindowIdentityReuse(t *testing.T) {
 		})
 		fmt.Printf("[progress]window identity reused across the device recreate\n")
 
-		// and the recreated device serves traffic with the reused identity
-		testProxyHttps(t, h)
+		// and the recreated device serves traffic with the reused identity:
+		// its first page loads at the first try
+		requireProxyHttpsFirstTry(t, h)
 		fmt.Printf("[progress]window identity reuse e2e complete\n")
 	})
 }

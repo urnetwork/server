@@ -79,6 +79,7 @@ type syntheticFastNativeFixture struct {
 	quality         int
 	speed           int
 	target          int64
+	encryption      phoneEncryption
 	providers       []syntheticFastNativeProvider
 	device          *sdk.DeviceLocal
 	// the device's own process, where device and space are nil
@@ -156,12 +157,16 @@ func newSyntheticFastNativeFixture(t testing.TB, target int64, profile, provider
 // Sequential measurements own explicit close/drain defers instead of retaining
 // every completed fixture through the outer test's cleanup callback list.
 func newSyntheticFastNativeFixtureWithCleanup(t testing.TB, target int64, profile, providerProfile networkProfile, registerCleanup func(func())) (fixture *syntheticFastNativeFixture, resultErr error) {
-	return newSyntheticFastNativeFixtureWithDeviceProcess(t, target, profile, providerProfile, registerCleanup, nil)
+	encryption, err := choosePhoneEncryptionOfTheBaselines()
+	if err != nil {
+		return nil, err
+	}
+	return newSyntheticFastNativeFixtureWithDeviceProcess(t, target, profile, providerProfile, registerCleanup, nil, encryption)
 }
 
 // With a device process configuration the consumer runs in a process of its own
 // (sdk_device_process_test.go); nil runs it in this one.
-func newSyntheticFastNativeFixtureWithDeviceProcess(t testing.TB, target int64, profile, providerProfile networkProfile, registerCleanup func(func()), processConfig *sdkDeviceProcessConfig) (fixture *syntheticFastNativeFixture, resultErr error) {
+func newSyntheticFastNativeFixtureWithDeviceProcess(t testing.TB, target int64, profile, providerProfile networkProfile, registerCleanup func(func()), processConfig *sdkDeviceProcessConfig, encryption phoneEncryption) (fixture *syntheticFastNativeFixture, resultErr error) {
 	t.Helper()
 	settings, err := syntheticFastConsumerSettings(target)
 	if err != nil {
@@ -170,7 +175,7 @@ func newSyntheticFastNativeFixtureWithDeviceProcess(t testing.TB, target int64, 
 	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Second)
 	setupCtx, cancelSetup := context.WithTimeout(ctx, 180*time.Second)
 	fixture = &syntheticFastNativeFixture{t: t, ctx: ctx, cancel: cancel, setupCtx: setupCtx, cancelSetup: cancelSetup,
-		profile: profile, providerProfile: providerProfile, target: target, quality: 5, speed: 1,
+		profile: profile, providerProfile: providerProfile, target: target, encryption: encryption, quality: 5, speed: 1,
 		originOwners: make(map[sdkBrowsingOriginTuple]*syntheticFastNativeOriginConn)}
 	if target == 64*1024*1024 {
 		fixture.quality, fixture.speed = 10, 2
@@ -216,10 +221,12 @@ func newSyntheticFastNativeFixtureWithDeviceProcess(t testing.TB, target int64, 
 		constructed = true
 		return fixture, nil
 	}
+	// every row with the device in this process is one of HTTP/1
+	transportMode := sdk.TransportModeH1
 	fixture.space = fixture.newSpace(fixture.deviceStrategy, false)
 	// The isolated carrier has no Internet route. Keep the default resolver
 	// identities/policy and serve those exact endpoints with scoped fixture trust.
-	fixture.device, err = perfvardevice.NewConsumerDevice(fixture.space, settings, byJwt, &syntheticFastNativeDiscovery{fixture: fixture, base: &perfvardevice.ApiDiscovery{
+	fixture.device, err = perfvardevice.NewConsumerDevice(fixture.space, settings, byJwt, transportMode, encryption.postQuantum, &syntheticFastNativeDiscovery{fixture: fixture, base: &perfvardevice.ApiDiscovery{
 		Strategy: fixture.deviceStrategy, ApiUrl: apiUrl}}, fixture.matches, fixture.ownedDoh.settings())
 	if err != nil {
 		return fixture, err
@@ -248,7 +255,9 @@ func newSyntheticFastNativeFixtureWithDeviceProcess(t testing.TB, target int64, 
 		settings.GeneratorFunc != nil || settings.SendBufferSettings.ApplicationPacing || clientconnect.DefaultMultiClientSettings().MaxFlowsPerExit != 16 {
 		return fixture, errors.New("synthetic Fast actual consumer constructor policy changed")
 	}
-	if err := fixture.waitInitial(); err != nil {
+	err = fixture.waitInitial()
+	encryption.log(t, perfvardevice.DescribePhone(fixture.device), transportMode)
+	if err != nil {
 		return fixture, err
 	}
 	constructed = true
@@ -272,6 +281,7 @@ func (self *syntheticFastNativeFixture) startDeviceProcess(t testing.TB, process
 	self.appTun = appTun
 	config := *processConfig
 	config.ApiUrl, config.ByJwt = apiUrl, byJwt
+	config.PostQuantumEncryption = self.encryption.postQuantum
 	config.PlatformUrl = fmt.Sprintf("wss://%s:%d", self.environment.edgeAddress, self.environment.h1Port)
 	config.PlatformCertificate = self.environment.platformTrust[self.environment.deviceEdgeName].h1Certificate
 	config.ResolverCertificate = self.ownedDoh.rootCertificate
@@ -398,7 +408,7 @@ func (self *syntheticFastNativeFixture) windowObservation() syntheticFastWindowO
 		expectedFraction, observation.LimitedLimit = 1, 10
 	}
 	policy := self.device.GetPerformanceProfile()
-	if policy == nil || policy.WindowType != sdk.WindowTypeAuto || policy.WindowSize != nil || policy.AllowDirect || policy.PostQuantumEncryption {
+	if policy == nil || policy.WindowType != sdk.WindowTypeAuto || policy.WindowSize != nil || policy.AllowDirect {
 		return observation
 	}
 	if self.device.GetProvideMode() != sdk.ProvideModeNone || self.device.GetProvideControlMode() != sdk.ProvideControlModeNever ||
