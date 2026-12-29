@@ -312,8 +312,9 @@ func TestE2eAgentSignsUpWithTwoSignatures(t *testing.T) {
 		}
 		requireHeld("after the sign-up")
 
-		// its own key works
-		userTeamIdpApi(t, ctx, world.World, http.MethodGet, "/network/clients", "Bearer "+apiKey, nil, http.StatusOK, nil)
+		// its own key works on the routes that take an agent's key, and on no other of the network's
+		userTeamIdpApi(t, ctx, world.World, http.MethodGet, "/account/usage", "Bearer "+apiKey, nil, http.StatusOK, nil)
+		userTeamIdpApi(t, ctx, world.World, http.MethodGet, "/network/clients", "Bearer "+apiKey, nil, http.StatusForbidden, nil)
 
 		// another computer, with the exported wallet alone
 		second := newAgentSignupComputer(t, world, "the agent's next computer")
