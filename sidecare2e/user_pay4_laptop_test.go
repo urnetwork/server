@@ -177,8 +177,15 @@ func requireUserPay4Budgets(ctx context.Context, laptop *userPayDoors, want map[
 			t.Fatalf("an unspent budget does not have its whole cap left: %+v", row)
 		}
 		got[userPay4BudgetKey{row.Subject, row.SubjectId, row.Period}] = row.CapNanoUsd
-		if line := sidecar.ComputeMoneyText(row.CapNanoUsd) + " a " + row.Period; !strings.Contains(printed, row.SubjectId.String()+"  "+line) {
-			t.Fatalf("ur compute budget does not print %s %s:\n%s", row.Subject, line, printed)
+		// a line says in words whose budget it is, and an agent's by its id (DESIGN-COMPUTE 15.1)
+		whose := map[string]string{
+			sidecar.ComputeBudgetNameCeiling: "this device and all its agents",
+			sidecar.ComputeBudgetNameDevice:  "this device, outside its agents",
+			sidecar.ComputeBudgetNameAgent:   "agent " + row.SubjectId.String(),
+		}[row.Subject]
+		line := fmt.Sprintf("%s: %s a %s, %s left", whose, sidecar.ComputeMoneyText(row.CapNanoUsd), row.Period, sidecar.ComputeMoneyText(row.CapNanoUsd))
+		if whose == "" || !strings.Contains("\n"+printed, "\n"+line) {
+			t.Fatalf("ur compute budget does not print %q for %s:\n%s", line, row.Subject, printed)
 		}
 	}
 	if len(got) != len(rows) || len(got) != len(want) {

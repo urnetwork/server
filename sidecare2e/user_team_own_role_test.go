@@ -410,23 +410,21 @@ func (self *userTeam3Role) change(ctx context.Context, t testing.TB, names bool,
 		signIn := strings.TrimPrefix(worldTeamCredential(self.team.NetworkId, self.team.networkName, owner.UserId, server.Id(owner.MemberId)), "Bearer ")
 		self.base.consentCommand(ctx, t, "ana's laptop", terminal, signIn, "/network/members")
 	}
-	shown := terminal.Await("[y/N] ")
-	terminal.Answer("yes")
-	// the team has no other rule, so the end of the role's asks about that by itself
-	for ended := false; !ended; {
-		if asked := terminal.screen()[terminal.seen:]; strings.HasSuffix(asked, "[y/N] ") {
-			if !strings.HasSuffix(asked, "No rule is left, so nobody reaches anything. Go on? [y/N] ") {
-				t.Fatalf("%s asks a question that its change has no reason for: %q", terminal.name, asked)
+	shown := ""
+	if arguments[0] == "rule" && arguments[1] == "remove" {
+		// Ana has the role's group too by now, and the team has no other rule: ur asks about each by itself before it asks
+		// to save
+		for _, question := range []string{"You lose access that you have now.", "No rule is left, so nobody reaches anything."} {
+			asked := terminal.Await("[y/N] ")
+			if !strings.HasSuffix(asked, question+" Go on? [y/N] ") {
+				t.Fatalf("%s doesn't ask %q first: %q", terminal.name, question, asked)
 			}
-			shown += terminal.Await("[y/N] ")
 			terminal.Answer("yes")
-		}
-		select {
-		case <-terminal.changed:
-		case <-terminal.done:
-			ended = true
+			shown += asked
 		}
 	}
+	shown += terminal.Await("[y/N] ")
+	terminal.Answer("yes")
 	did, err := terminal.End()
 	return shown + did, err
 }

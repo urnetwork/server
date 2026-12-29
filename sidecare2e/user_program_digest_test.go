@@ -386,22 +386,6 @@ func (self *prog2Sam) comesTo(ctx context.Context, t testing.TB, program *sideca
 	}
 }
 
-// Waits until the run of program that waited at its start for Sam's approval ended at its pause limit. Its schedule goes on
-// waiting for him.
-func (self *prog2Sam) givesUp(ctx context.Context, t testing.TB, program *sidecar.Program) {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(ctx, self.settings.StepTimeout)
-	defer cancel()
-	if err := s5Wait(ctx, func() error {
-		if row := self.schedule(t, program); row.LastOutcome != sidecar.ProgramSchedulePausedTimeout || row.State != "paused" || row.WaitsOn != "approval" {
-			return fmt.Errorf("%s is %s, waits on %q and came to %q", program.Name, row.State, row.WaitsOn, row.LastOutcome)
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("%v; %s", err, self.standing())
-	}
-}
-
 // One morning's digest: the plan, the list of the mail, the message, the summary in the vault and the plan done.
 func (self *prog2Sam) scriptDigest(t testing.TB, day, summary string) {
 	t.Helper()
@@ -566,6 +550,13 @@ func (self *prog2Sam) tells(ctx context.Context, t testing.TB, program *sidecar.
 func (self *prog2Sam) tellsFailed(ctx context.Context, t testing.TB, program *sidecar.Program) {
 	t.Helper()
 	self.told(ctx, t, program, sidecar.ProgramFinishReasonScheduleFailed)
+}
+
+// Waits until the desktop tells Sam that program's schedule stopped until he changes something, which its page says, and
+// shows him that once.
+func (self *prog2Sam) tellsPaused(ctx context.Context, t testing.TB, program *sidecar.Program) {
+	t.Helper()
+	self.told(ctx, t, program, sidecar.ProgramFinishReasonSchedulePaused)
 }
 
 // Waits until the desktop tells Sam of program for reason and of nothing before it, and shows him that once.

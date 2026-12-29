@@ -254,6 +254,7 @@ func (self *userTeam4Narrow) open(ctx context.Context, t testing.TB) {
 	}
 	approveUserStartSelectionDevice(ctx, t, self.ana, self.benLaptop.Binding, self.ben.MemberId)
 	self.benLaptop.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+	self.confirmLaptop(ctx, t)
 
 	if _, err := team.FileStatement(ctx, self.ana, bridge.SignedType_SIGNED_ADMIN_SET, self.adminSet(self.ben, self.fay, self.gus)); err != nil {
 		self.world.FailProgress(t, "make Ben, Fay and Gus admins", err, nil)
@@ -528,6 +529,48 @@ func (self *userTeam4Narrow) push(ctx context.Context, t testing.TB, name string
 	pushing := self.benLaptop.Terminal(ctx, t, "acl", "push", self.file(t, name, source))
 	self.letReadMembers(ctx, t, pushing)
 	return pushing
+}
+
+// Ben says on his phone that the laptop is his, which the phone warns of since Ana alone let it in: what it approves
+// counts as his from then on (DESIGN 8.5, 16.6).
+func (self *userTeam4Narrow) confirmLaptop(ctx context.Context, t testing.TB) {
+	t.Helper()
+	phone, laptop := self.benPhone.Sidecar(), self.benLaptop.Binding
+	anchor, err := phone.LogAnchor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	number, err := sidecar.SafetyNumber(anchor.GenesisSha256, bridge.SigningKeyHash(laptop.IdentityPublicKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var warning *sidecar.SidecarApprovalItem
+	awaitPassiveVaultT3(t, ctx, "the warning of Ben's laptop on his phone", func(context.Context) (bool, error) {
+		items, err := phone.PendingApprovals()
+		if err != nil {
+			return false, err
+		}
+		for _, item := range items {
+			if item.Kind == sidecar.SidecarApprovalAdmissionAlarm && item.SidecarId != nil && *item.SidecarId == laptop.SidecarId {
+				warning = item
+				return true, nil
+			}
+		}
+		return false, nil
+	})
+	if warning.SafetyNumber != number {
+		t.Fatalf("Ben's phone shows %q for his laptop, whose number is %q", warning.SafetyNumber, number)
+	}
+	if err := phone.DecideApproval(ctx, warning.ApprovalId, sidecar.SidecarDecisionApprove, sidecar.SidecarActConfirmed, nil); err != nil {
+		t.Fatalf("Ben confirms his laptop on his phone: %v", err)
+	}
+	awaitPassiveVaultT3(t, ctx, "Ben's word for his laptop at Ana's device", func(ctx context.Context) (bool, error) {
+		if err := self.ana.Follower().Client().CatchUp(ctx); err != nil {
+			return false, err
+		}
+		acl, err := self.ana.Follower().Client().State().Acl()
+		return err == nil && acl.ConsentedFor(laptop.SidecarId, self.ben.MemberId), err
+	})
 }
 
 // Ben lets the command in terminal read the team's members: he approves it at the page it names, signed in there as

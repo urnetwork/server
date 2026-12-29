@@ -291,15 +291,20 @@ func runUserDec3(ctx context.Context, world *computeLedgerStripeFixture, storeCl
 	if _, err := team.AdmitMember(ctx, desktop, ben); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := team.SetAdmins(ctx, desktop, []*WorldTeamMember{ben}); err != nil {
+	benPhone, closeBen := openUserDecTeamPhone(ctx, t, world.World, strings.TrimPrefix(ben.Root, "Bearer "))
+	defer closeBen()
+	following, _ := admitUserTeam1Phone(ctx, t, team, ben, benInvite, received, benPhone)
+	// his role comes once his first device is in: an Admin's takes signers who hold no proof of the invite (DESIGN 7.5)
+	promoted, err := team.SetAdmins(ctx, desktop, []*WorldTeamMember{ben})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if _, err := following.WaitFor(ctx, promoted.GetVersion()); err != nil {
+		t.Fatalf("Ben's phone reads that he is an Admin: %v", err)
 	}
 	if err := team.AwaitServerRole(ctx, ben, model.NetworkMemberRoleAdmin); err != nil {
 		t.Fatal(err)
 	}
-	benPhone, closeBen := openUserDecTeamPhone(ctx, t, world.World, strings.TrimPrefix(ben.Root, "Bearer "))
-	defer closeBen()
-	admitUserTeam1Phone(ctx, t, team, ben, benInvite, received, benPhone)
 	admins := map[string]*sdk.Sidecar{"Ana's phone": ana.app, "Ben's phone": benPhone.app}
 
 	// 2. Ana names a key on her phone. Ben's phone shows the name from the config it follows.
@@ -454,7 +459,7 @@ func runUserDec3(ctx context.Context, world *computeLedgerStripeFixture, storeCl
 			draws: map[string]int64{sidecar.QuotaMeterEvs: 1},
 			statements: []string{
 				"repo_create(directory) by Ana's desktop", "sidecar_admit by Ana's desktop",
-				"member_admit by Ana's desktop", "admin_set by Ana's desktop", "sidecar_admit by Ana's desktop",
+				"member_admit by Ana's desktop", "sidecar_admit by Ana's desktop", "admin_set by Ana's desktop",
 				"member_admit by Ana's desktop", "sidecar_admit by Ben's phone",
 				"member_admit by Ana's desktop", "sidecar_admit by Ana's desktop",
 			},
@@ -523,6 +528,8 @@ func addUserDec3SeatBuyer(ctx context.Context, world *computeLedgerStripeFixture
 		t.Fatalf("an Admin asked for a seat's price and for the seat with HTTP %d and %d, and %d charges", quoted, sold, len(store.charged()))
 	}
 
+	// the app writes a purchase down before it sends it, and sells nothing where it can't
+	keepUserSdkSignIn(t, anaPhone)
 	anaPlan := anaPhone.space.GetApi().OpenSidecarTeamPlanViewController()
 	defer anaPlan.Close()
 	anaPlan.Start()

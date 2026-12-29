@@ -1112,8 +1112,9 @@ func TestE2eUserProg2(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatalf("the runner never refused the changed digest: %v; %s", ctx.Err(), sam.standing())
 		}
-		// that morning is the schedule's last now, held for his approval
+		// that morning ended without starting, and he is told once: its schedule waits for his approval (DESIGN-COMPUTE 29.10)
 		held("on its morning", sidecar.ProgramScheduleStopped, sidecar.ProgramScheduleReasonApproval)
+		sam.tellsPaused(ctx, t, digest)
 		if listed = sam.ur(ctx, t, travel, "program", "ls", "--scheduled"); !strings.Contains(listed, prog2WaitsApproval) {
 			t.Fatalf("ur program ls does not say what the changed digest waits for:\n%s", listed)
 		}
@@ -1128,21 +1129,12 @@ func TestE2eUserProg2(t *testing.T) {
 		moved := prog2SavingsMorning(t, savings, sam.clock.Now())
 		before := time.Date(moved.Year(), moved.Month(), moved.Day()-1, 7, 0, 0, 0, savings)
 		sam.clock.advanceTo(t, before.Add(7*time.Hour))
-		// the morning that waited for his approval all this time passed its pause limit, and starts no more
-		sam.givesUp(ctx, t, digest)
-		sam.tellsFailed(ctx, t, digest)
-		if made := len(sam.engine.Calls()); made != calls {
-			t.Fatalf("the changed digest made %d model calls past its pause limit", made-calls)
-		}
+		// none of the mornings since then started, and none stands in its place
+		held("months later", sidecar.ProgramScheduleStopped, sidecar.ProgramScheduleReasonApproval)
 		sam.scheduleAtTerminal(ctx, t, digest, prog2SavingsZone)
-		// The mornings at home that went by while the change waited passed with that one, and his approval starts later ones
-		// alone. His record signs it by the real clock, though, months behind the schedules' own, so New York's seven o'clock
-		// of that day counts as missed too where home's came before it. Home is where it is evening as the case runs.
-		approved := sidecar.ProgramSchedulePausedTimeout
-		if prog2Morning(sam.home, sam.clock.Now().Add(-24*time.Hour), 0).Before(before) {
-			approved = sidecar.ProgramScheduleSkippedLate
-		}
-		sam.comesTo(ctx, t, digest, approved, moved)
+		// His approval starts later mornings alone: those that went by while the change waited are missed, New York's seven
+		// o'clock of this day among them.
+		sam.comesTo(ctx, t, digest, sidecar.ProgramScheduleSkippedLate, moved)
 		if night := moved.Sub(before); night != 23*time.Hour && night != 25*time.Hour {
 			t.Fatalf("the clocks moved, and the mornings are %s apart", night)
 		}
@@ -1162,8 +1154,10 @@ func TestE2eUserProg2(t *testing.T) {
 
 		// he removes the desktop on his phone, which starts nothing more and shows on the phone as waiting for him
 		calls = len(sam.engine.Calls())
-		if err := closing.Surprises().Expect("the setting Sam chose at the desktop ends with it, and his phone says so (DESIGN-COMPUTE 16.6, QD-1392)",
-			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventRecordAlarm)+" "+string(sidecar.SidecarRecordAlarmPathRule)+caseAlarmEnd, 1, 1); err != nil {
+		if err := closing.Surprises().Expect("the setting Sam chose at the desktop ends with it, and his phone says so, which is asked below; the desktop says so too "+
+			"where it reads the setting between its removal in the log and the server's word for it, at which it stops (DESIGN-COMPUTE 16.6, QD-1392)",
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventRecordAlarm)+" "+string(sidecar.SidecarRecordAlarmPathRule)+
+				`( repo \S+)? peer `+sam.core.Identity().SidecarId.String()+"$", 1, 2); err != nil {
 			t.Fatal(err)
 		}
 		revoked := userLifeRevokePhone(ctx, t, sam.app, sam.core.Identity().SidecarId)

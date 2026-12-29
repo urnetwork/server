@@ -370,6 +370,8 @@ func (self *userScope1) replaceElsewhere(ctx context.Context) {
 	closing := self.world.closing
 	closing.sealed(userToolLaptop, userToolLaptop, userToolPhone, userToolPhone)
 
+	// her other devices may be at something for the old laptop as it goes
+	expectUserStartGone(t, closing.caseClose, "her lost old laptop", self.team.old.Sidecar().Identity().ClientId.String())
 	self.team.Retire(self.team.old)
 	lost := self.team.old.Sidecar().Identity().SidecarId
 	userLifeRevokePhone(ctx, t, self.phone.app, lost)

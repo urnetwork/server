@@ -63,7 +63,7 @@ type userTerminalSettings struct {
 	world func(*WorldSettings)
 	// Runs with the started world, before the account and the computer are there; nil does nothing.
 	started func(*World)
-	// more of the world's sidecar.yml (WorldSettings.SidecarYamlLines)
+	// more of the world's sidecar.yml, after its own lines (WorldSettings.SidecarYamlLines)
 	sidecarYamlLines []string
 }
 
@@ -196,7 +196,7 @@ func newUserTerminalWorld(t testing.TB, terminalSettings *userTerminalSettings) 
 
 	settings := DefaultWorldSettings()
 	settings.NetworkCount = 0
-	settings.SidecarYamlLines = terminalSettings.sidecarYamlLines
+	settings.SidecarYamlLines = append(settings.SidecarYamlLines, terminalSettings.sidecarYamlLines...)
 	settings.Hosts.DnsRoot = client.UserRoot + "."
 	settings.Hosts.TlsEdgeRoot = client.UserRoot
 	settings.T3 = sidecart3.DefaultT3WorldSettings()
@@ -276,16 +276,25 @@ func newUserTerminal(t testing.TB, ctx context.Context, binary string, password 
 	return &userTerminal{world: world, network: network, ur: ur, password: password}
 }
 
-// The account's real password sign-in, as the person's browser makes it: its session.
-func signInUserTerminalAccount(t testing.TB, ctx context.Context, world *World, network *WorldNetwork) string {
+// The password of every account that a test signs up (T3.AddNetwork), which is not the computer's (userTerminalPasswordEnv).
+const userTerminalPassword = "password"
+
+// What the account's owner signs in with, beside the password.
+func userTerminalLogin(t testing.TB, ctx context.Context, network *WorldNetwork) string {
 	t.Helper()
 	_, login, ok := model.GetNetworkAdminUserAuth(ctx, network.NetworkId)
 	if !ok {
 		t.Fatal("the account has no owner")
 	}
+	return login
+}
+
+// The account's real password sign-in, as the person's browser makes it: its session.
+func signInUserTerminalAccount(t testing.TB, ctx context.Context, world *World, network *WorldNetwork) string {
+	t.Helper()
 	var signedIn model.AuthLoginWithPasswordResult
 	site1LoginCall(t, ctx, world.T3().Api(), http.MethodPost, "/auth/login-with-password", "",
-		&model.AuthLoginWithPasswordArgs{UserAuth: login, Password: "password"}, &signedIn)
+		&model.AuthLoginWithPasswordArgs{UserAuth: userTerminalLogin(t, ctx, network), Password: userTerminalPassword}, &signedIn)
 	if signedIn.Error != nil || signedIn.Network == nil || signedIn.Network.ByJwt == nil {
 		t.Fatal("the account did not sign in")
 	}

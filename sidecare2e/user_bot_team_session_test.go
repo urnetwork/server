@@ -7,9 +7,11 @@ package sidecare2e
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -97,9 +99,10 @@ func newUserBot5TeamSession(ctx context.Context, t testing.TB, world *World, spa
 
 	registerUserBot5DaemonKey(ctx, t, self.desktop.Sidecar())
 	registerUserBot5DaemonKey(ctx, t, laptop.Sidecar())
+	// an endpoint opens for no device while the network's log moves on, which the desktop's own bridge waits out
+	self.sync(ctx, t)
 	self.link = newUserBot5Link(ctx, t, self.desktop.Sidecar())
 	laptop.Sidecar().UseDeviceSshDialForTest(t, self.link.dial(laptop.Sidecar().Identity().SidecarId))
-	self.sync(ctx, t)
 	return self
 }
 
@@ -124,6 +127,53 @@ func (self *userBot5TeamSession) benSees(ctx context.Context, t testing.TB, what
 		return holds(list), nil
 	})
 	return list
+}
+
+// Waits until Dana's phone has read that her desktop shows ref, and by what name. Until then the phone can't name the
+// session of a request, and a device that can't may only refuse it (DESIGN 6.6).
+func (self *userBot5TeamSession) phoneSees(ctx context.Context, t testing.TB, ref sidecar.TeamAgentRef, name string) {
+	t.Helper()
+	phone := self.phone.app.Core()
+	awaitPassiveVaultT3(t, ctx, "what Dana's desktop shows, on her phone", func(ctx context.Context) (bool, error) {
+		directory := phone.Directory()
+		if directory == nil {
+			return false, nil
+		}
+		if err := directory.Sync(ctx); err != nil {
+			return false, err
+		}
+		list, err := phone.TeamAgents(ctx)
+		if err != nil {
+			return false, err
+		}
+		return slices.ContainsFunc(list.Agents, func(agent *sidecar.TeamAgent) bool { return agent.TeamAgentRef == ref && agent.Name == name }), nil
+	})
+}
+
+// In an app, which runs its own core, Ben's tap is enough to look at the session of ref. It waits, and he may do no more.
+func (self *userBot5TeamSession) benLooks(ctx context.Context, t testing.TB, ref sidecar.TeamAgentRef) {
+	t.Helper()
+	ben := self.laptop.Sidecar()
+	defer ben.UseMemberReplicaForTest(t)()
+	use, err := ben.TeamAgentUse(ctx, ref)
+	if err != nil {
+		t.Fatalf("with Dana's yes Ben's app asked her session: %v", err)
+	}
+	if use.Work != sidecar.TeamAgentWaits || use.CanSend || use.CanStop {
+		t.Fatalf("with Dana's yes her session tells Ben's app %q (he may give it tasks: %t, stop it: %t)", use.Work, use.CanSend, use.CanStop)
+	}
+}
+
+// Nothing of the session of ref is Ben's to use.
+func requireUserBot5NoUse(ctx context.Context, t testing.TB, ben *sidecar.Sidecar, ref sidecar.TeamAgentRef, when string) {
+	t.Helper()
+	use, err := ben.TeamAgentUse(ctx, ref)
+	if err != nil {
+		t.Fatalf("%s: %v", when, err)
+	}
+	if use.Work != sidecar.TeamAgentOver {
+		t.Fatalf("%s: the session tells Ben %q", when, use.Work)
+	}
 }
 
 // The list has ref alone, as the session of Dana's that she shows.
@@ -189,7 +239,8 @@ func TestE2eUserBot5TeamSession(t *testing.T) {
 			return []sidecar.DaemonNetwork{{NetworkId: ben.Identity().NetworkId, Sidecar: ben}}
 		}
 		ur, benDaemon := newUserModelPolicyDaemon(t, ctx, executable, ben, append(userCacheRunHarnessMethods(ben), sidecar.DaemonTeamAgentsMethods(hosted)...)...)
-		benDaemon.SetPersonUnlock(&dueHostPerson{})
+		benPerson := &dueHostPerson{}
+		benDaemon.SetPersonUnlock(benPerson)
 
 		// Dana shows nothing yet: both her sessions are open, and none is named to Ben, who can't ask for one he knows either
 		if list := session.benSees(ctx, t, "Ben's list of the Team's sessions", func(*sidecar.TeamAgents) bool { return true }); len(list.Agents) != 0 || list.Closed {
@@ -249,11 +300,10 @@ func TestE2eUserBot5TeamSession(t *testing.T) {
 			agent.Request.RequestId != requestId || agent.Request.Level != sidecar.TeamAgentLevelLook {
 			t.Fatalf("before Dana answers Ben reads %+v, %+v", agent, agent.Request)
 		}
-		if use, err := ben.TeamAgentUse(ctx, shown); err != nil || use.Work != sidecar.TeamAgentOver {
-			t.Fatalf("before Dana answers her session tells Ben %+v, %v", use, err)
-		}
+		requireUserBot5NoUse(ctx, t, ben, shown, "before Dana answers")
 		refuseUserBot5Member(ctx, t, ben, phoneHarness, runs[userBot5ShownName], "before Dana answers")
 
+		session.phoneSees(ctx, t, shown, userBot5ShownName)
 		_, card := approveUserBot5Request(ctx, t, session.phone.app, session.phoneRecord, requestId, session.recordId, ben.Identity().SidecarId,
 			"works or waits", "nothing of what it works on", shown.AgentId.String())
 		if err := gate.Inbox().Poll(ctx); err != nil {
@@ -266,16 +316,23 @@ func TestE2eUserBot5TeamSession(t *testing.T) {
 			t.Fatalf("Dana gave a look for an hour, and Ben has %+v", given)
 		}
 		session.sync(ctx, t)
-		if use, err := ben.TeamAgentUse(ctx, shown); err != nil || use.Work != sidecar.TeamAgentWaits || use.CanSend || use.CanStop {
-			t.Fatalf("with Dana's yes her session tells Ben %+v, %v", use, err)
+		if devices := benPerson.linked(); len(devices) != 0 {
+			t.Fatalf("Ben's computer asked for his unlock for %q before he used anything", devices)
 		}
+		// he looks at his terminal, whose daemon opens the way to another's device with his computer's unlock alone
+		looked, err := askUserBot5Terminal(ctx, t, ur, "agents", "use", shown.String())
+		if err != nil || !strings.Contains(looked, "it waits for a task") {
+			t.Fatalf("with Dana's yes her session tells Ben at his terminal: %v\n%s", err, looked)
+		}
+		if devices := benPerson.linked(); !slices.Equal(devices, []string{shown.DeviceId.String()}) {
+			t.Fatalf("Ben's computer asked for his unlock for %q, not once for Dana's desktop", devices)
+		}
+		session.benLooks(ctx, t, shown)
 		if err := ben.SendTeamAgentTask(ctx, &sidecar.TeamAgentTaskArgs{Ref: shown, TaskId: sidecar.NewId(), Text: "Go on.", Confirmed: true}); !errors.Is(err, sidecar.ErrTeamAgentLevel) {
 			t.Fatalf("Ben may look, and his task was answered %v", err)
 		}
 		// it is that one session's alone
-		if use, err := ben.TeamAgentUse(ctx, hidden); err != nil || use.Work != sidecar.TeamAgentOver {
-			t.Fatalf("Dana's other session tells Ben %+v, %v", use, err)
-		}
+		requireUserBot5NoUse(ctx, t, ben, hidden, "Dana's other session, which she never gave")
 		requireUserBot5OneManaged(ctx, t, ben, phoneHarness, shown.AgentId)
 		for name, runId := range runs {
 			if attached, err := ben.AttachRemoteHarness(ctx, phoneHarness, runId); err == nil {
@@ -292,9 +349,7 @@ func TestE2eUserBot5TeamSession(t *testing.T) {
 			t.Fatalf("end Ben's access: %v", err)
 		}
 		session.sync(ctx, t)
-		if use, err := ben.TeamAgentUse(ctx, shown); err != nil || use.Work != sidecar.TeamAgentOver {
-			t.Fatalf("after Dana ended it her session tells Ben %+v, %v", use, err)
-		}
+		requireUserBot5NoUse(ctx, t, ben, shown, "after Dana ended it")
 		refuseUserBot5Member(ctx, t, ben, phoneHarness, runs[userBot5ShownName], "after Dana ended it")
 
 		// she stops showing it: what was announced of it leaves Ben's list, and he can't ask for it any more
@@ -320,8 +375,14 @@ func TestE2eUserBot5TeamSession(t *testing.T) {
 		})
 		// what Dana shows is the Team's to read, and what she doesn't is hers alone
 		plantUserBotWords(closing, map[string][]string{"a session that Dana doesn't show": {userBot5HiddenName}})
+		closing.Screens().Reads("desktop", "Dana's own sessions", func(ctx context.Context) (string, error) {
+			states, err := json.Marshal(harness.AgentStates(ctx))
+			return string(states), err
+		})
+		closing.Screens().Says("desktop", "Dana's own sessions", userBot5ShownName, userBot5HiddenName)
 		showUserBotOutput(closing, "phone", "what Ben asks for", card, "works or waits", "nothing of what it works on")
 		showUserBotOutput(closing, "laptop", "Ben's request at his terminal", said, userBot5ShownName, "You could see whether it's working")
+		showUserBotOutput(closing, "laptop", "Dana's session at his terminal", looked, userBot5ShownName, "it waits for a task")
 		closing.finish(ctx, t)
 		run.Complete()
 	})

@@ -22,6 +22,7 @@ func TestTeamTasksAreProductionOnly(t *testing.T) {
 		task.NewTaskTarget(model.CloseSuspendedMemberContracts).TargetFunctionName(),
 		task.NewTaskTarget(model.NoticeNetworkAdminsStanding).TargetFunctionName(),
 		task.NewTaskTarget(work.RemoveExpiredNetworkInviteJoins).TargetFunctionName(),
+		task.NewTaskTarget(model.WriteRemovedMailRecordsTask).TargetFunctionName(),
 		task.NewTaskTarget(work.NetworkAuditWebhookDelivery).TargetFunctionName(),
 	}
 	for _, profile := range []WorkloadProfile{WorkloadProfileProduction, WorkloadProfileSubnetOperator} {

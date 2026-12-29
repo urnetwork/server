@@ -32,7 +32,7 @@ func TestE2eUserUpd7(t *testing.T) {
 	runUpd(t, run, closing, kit, old, DefaultUserVariantSettings(userVariantHosted), func(ctx context.Context, tb testing.TB, world *userDocWorld) {
 		on := world.LayOut(tb, "debian", computetest.FakeInstallByScript, &computer.Args{ClockMoves: true})
 		updInstall(ctx, tb, on, computer.SudoFree)
-		updJoin(ctx, tb, world, on)
+		updJoinAhead(ctx, tb, world, on)
 		// her daemon's own check would read the releases between the case's, at a minute of its choosing
 		on.Do(ctx, tb, 0, "ur", "update", "--daily=off")
 		fresh := world.LayOut(tb, "fresh debian", computetest.FakeInstallByScript, &computer.Args{})

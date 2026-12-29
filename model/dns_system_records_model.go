@@ -213,14 +213,7 @@ func DnsSystemRecords(state *DnsZoneState, ttl *dnsservice.DnsTtlSettings) ([]dn
 		mailHost := dnsMailHostLabel + "." + apex
 		envelope := dnsMailEnvelopeLabel + "." + apex
 		spfInclude := dnsSpfIncludeLabel + "." + strings.TrimSuffix(root, ".")
-		if state.DirectMx == nil {
-			sets = append(sets,
-				dnsservice.DnsRecordSet{Owner: mailHost, Type: dns.TypeA, Ttl: ttl.MxHost, Kind: dnsservice.DnsRecordKindRouter},
-				dnsservice.DnsRecordSet{Owner: mailHost, Type: dns.TypeAAAA, Ttl: ttl.MxHost, Kind: dnsservice.DnsRecordKindRouter},
-			)
-		} else {
-			sets = append(sets, dnsDirectMxRows(mailHost, state.DirectMx, ttl.MxHost)...)
-		}
+		sets = append(sets, dnsMailHostRows(mailHost, state.DirectMx, ttl.MxHost)...)
 		sets = append(sets,
 			dnsservice.DnsRecordSet{Owner: envelope, Type: dns.TypeMX, Ttl: ttl.Mx, Kind: dnsservice.DnsRecordKindSystem, Rdata: mx},
 			dnsSystemTxt(mailHost, dnsSpfNone, ttl.MailPolicy),
@@ -270,6 +263,17 @@ func DnsSystemRecords(state *DnsZoneState, ttl *dnsservice.DnsTtlSettings) ([]dn
 	}
 	sortDnsRecordSets(sets)
 	return sets, nil
+}
+
+// The mail host's A and AAAA: a direct MX's, or the router interfaces with none.
+func dnsMailHostRows(mailHost string, directMx []netip.Addr, ttl uint32) []dnsservice.DnsRecordSet {
+	if directMx != nil {
+		return dnsDirectMxRows(mailHost, directMx, ttl)
+	}
+	return []dnsservice.DnsRecordSet{
+		{Owner: mailHost, Type: dns.TypeA, Ttl: ttl, Kind: dnsservice.DnsRecordKindRouter},
+		{Owner: mailHost, Type: dns.TypeAAAA, Ttl: ttl, Kind: dnsservice.DnsRecordKindRouter},
+	}
 }
 
 // A direct MX's A and AAAA at the mail host, each family's addresses in order,

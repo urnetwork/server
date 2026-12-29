@@ -87,11 +87,21 @@ func moveFeatAppNamed(ctx context.Context, t testing.TB, app *sdk.Sidecar, devic
 // have to resume the move. In any other case a move that stops for its holder is a fault, and is not resumed.
 func walkFeatApp(ctx context.Context, t testing.TB, app *sdk.Sidecar, device string, named sidecar.SidecarMigrationResolution, holderAway bool) *sdk.SidecarMigration {
 	t.Helper()
-	migrations := home4Migrations(ctx, t, app)
-	if migrations.Len() != 1 {
-		t.Fatalf("the %s lists %d migrations", device, migrations.Len())
+	// beside its own the app lists another device's, as our servers tell of it, and its page shows the one that waits for
+	// the person first (sidecarMoveShownOf)
+	own := func(ctx context.Context) *sdk.SidecarMigration {
+		listed, shown := home4Migrations(ctx, t, app), []*sdk.SidecarMigration{}
+		for i := range listed.Len() {
+			if listed.Get(i).Driver {
+				shown = append(shown, listed.Get(i))
+			}
+		}
+		if len(shown) != 1 {
+			t.Fatalf("of the %d migrations that the %s lists %d are its own", listed.Len(), device, len(shown))
+		}
+		return shown[0]
 	}
-	migration := migrations.Get(0)
+	migration := own(ctx)
 	acts := app.Storage().Migrations()
 	start := func(what string) {
 		if state := userVariantResult(ctx, t, what+" the "+device+"'s move", func(callback sdk.SidecarResultCallback) {
@@ -113,7 +123,7 @@ func walkFeatApp(ctx context.Context, t testing.TB, app *sdk.Sidecar, device str
 		}
 	}()
 	awaitPassiveVaultWithinT3(t, ctx, 3*time.Minute, "the "+device+"'s move to end", func(ctx context.Context) (bool, error) {
-		migration = home4Migrations(ctx, t, app).Get(0)
+		migration = own(ctx)
 		if migration.State == "failed" {
 			t.Fatalf("the %s's move failed: %s", device, migration.Message)
 		}
@@ -456,6 +466,21 @@ func closeFeatPhone(ctx context.Context, t testing.TB, world *userVariantWorld, 
 	return phone.app.Core()
 }
 
+// Waits until the phone, which has just been let in, reads each of files by its own hand: it asks for a repo's key as
+// it first opens it, and a device that has the key answers.
+func awaitFeatPhoneReads(ctx context.Context, t testing.TB, files []*caseRepoFile) {
+	t.Helper()
+	for _, file := range files {
+		awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the phone to read "+file.path, func(ctx context.Context) (bool, error) {
+			_, err := file.repo.History(ctx, &sidecar.EvsReadArgs{Path: file.path, Fresh: true})
+			if errors.Is(err, sidecar.ErrGkmKeyMissing) {
+				return false, nil
+			}
+			return err == nil, err
+		})
+	}
+}
+
 // The network of a case whose store ended hosted, by the phone's own reading of it. Its devices reached the NAS's store over
 // their sockets before it moved.
 func featHostedNetwork(world *userVariantWorld, core *sidecar.Sidecar, files []*caseRepoFile, statements ...string) *caseNetwork {
@@ -744,10 +769,12 @@ func TestE2eUserHome7HeldStoreMovesUp(t *testing.T) {
 		// her phone joins the hosted store last, and its app opens what the NAS wrote at home and since
 		core := closeFeatPhone(ctx, t, world, run, closing, journey.repoId, "notes.txt", text+"and more\nand more\n")
 		privacy.Check(ctx, t)
-		closing.expect(featHostedNetwork(world, core, []*caseRepoFile{
+		files := []*caseRepoFile{
 			{repo: core.EvsClient().Repo(sidecar.Id(journey.repoId.Bytes())), path: "notes.txt", versions: featVersions("nas", text, text+"and more\n", text+"and more\nand more\n")},
 			{repo: core.EvsClient().Repo(sidecar.Id(own.repoId.Bytes())), path: "list.txt", versions: featVersions("laptop", list)},
-		}, "indexer_set by nas", "sidecar_admit by nas", "repo_create by nas",
+		}
+		awaitFeatPhoneReads(ctx, t, files)
+		closing.expect(featHostedNetwork(world, core, files, "indexer_set by nas", "sidecar_admit by nas", "repo_create by nas",
 			// the log says that the storage comes from the NAS. That nothing does any more it says once the copy there is deleted
 			"indexer_set by nas", "repo_create by laptop", "sidecar_admit by nas"))
 		closing.finish(ctx, t)
@@ -872,8 +899,18 @@ func TestE2eUserHome7IslandsFollowTheNasUp(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		// what the phone kept opens where it was
-		notes.awaitOpen(ctx, t, app, "note.txt", second)
+		// what the phone kept opens where it was until she moves it (DESIGN 11.13.1). The case tells a phone that can't open it
+		// and goes on, so that its move is looked at too
+		openCtx, cancelOpen := context.WithTimeout(ctx, home3Redial)
+		if err := s5Wait(openCtx, func() error {
+			if file := notes.open(openCtx, t, app, "note.txt"); !file.Ok || string(file.Data) != second {
+				return fmt.Errorf("the app shows it as ok %t, %q, %s %s", file.Ok, file.Data, file.Code, file.Message)
+			}
+			return nil
+		}); err != nil {
+			t.Errorf("what the phone kept doesn't open before its move: %v", err)
+		}
+		cancelOpen()
 
 		// the laptop goes on in the hosted store, its daemon started again before that where the seed says so
 		if run.Chaos {
@@ -1013,6 +1050,14 @@ func awaitFeatStoreTaken(ctx context.Context, t testing.TB, native *userVariantN
 // go on with.
 func awaitFeatMoveEnds(ctx context.Context, t testing.TB, native *userVariantNative, what string, reason sidecar.SidecarMigrationReason) {
 	t.Helper()
+	awaitFeatMoveOfEnds(ctx, t, native, what, func(migration *sidecar.DaemonStorageMigration) bool {
+		return migration.Reason == string(reason)
+	})
+}
+
+// awaitFeatMoveEnds for the move that isIt names.
+func awaitFeatMoveOfEnds(ctx context.Context, t testing.TB, native *userVariantNative, what string, isIt func(migration *sidecar.DaemonStorageMigration) bool) {
+	t.Helper()
 	stands := "not begun"
 	defer func() {
 		if t.Failed() {
@@ -1028,7 +1073,7 @@ func awaitFeatMoveEnds(ctx context.Context, t testing.TB, native *userVariantNat
 			return false, nil
 		}
 		for _, migration := range migrations {
-			if migration.Reason == string(reason) {
+			if isIt(migration) {
 				taken = migration
 				stands = fmt.Sprintf("%s, %q, %q", migration.State, migration.Error, migration.JobError)
 			}
@@ -1478,6 +1523,7 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 			list.repo = core.EvsClient().Repo(repoId)
 			files = append(files, list)
 		}
+		awaitFeatPhoneReads(ctx, t, files)
 		requireVaultAdmins(t, core.ConfigFollower().Client(), nas)
 		closing.expect(featHostedNetwork(world, core, files, "indexer_set by nas", "sidecar_admit by nas", "repo_create by nas",
 			// up: the log says that the storage comes from the NAS. That nothing does any more it says once the copy there is

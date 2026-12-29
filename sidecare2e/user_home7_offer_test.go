@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 
@@ -73,6 +74,20 @@ func requireHome7Unmoved(ctx context.Context, t testing.TB, world *userVariantWo
 	if held := userHome7HostedByteCount(ctx, t, world); held != 0 {
 		t.Fatalf("the hosted store holds %d bytes that nobody moved", held)
 	}
+}
+
+// Pairs app, the desktop app beside native's daemon, as each app does with the ur that it finds: an app that didn't names
+// no network, and its pages stay empty. The daemon goes on under a client of the app's, and its first one ends (DESIGN 5.8).
+func pairsHome7App(ctx context.Context, t testing.TB, closing *caseClose, world *userVariantWorld, native *userVariantNative, app *sdk.Sidecar) {
+	t.Helper()
+	strategy := connect.DefaultClientStrategySettings()
+	strategy.EnableResilient = false
+	space := sdk.NewNetworkSpaceWithUrls(context.WithoutCancel(ctx), world.Space.GetApiUrl(), world.Space.GetPlatformUrl(), strategy)
+	userVariantCleanup(t, space.Close)
+	device := newUserStartSelectionDesktop(ctx, t, space, world.Credential)
+	userVariantCleanup(t, func() { closeUserStartSelectionDesktop(t, device) })
+	expectUserStart7Ended(ctx, t, closing, "the "+native.Name+" before its app paired", native.Binding, world.Network.NetworkId)
+	native.Binding = pairUserStartSelectionRemote(ctx, t, app, device, native.Binding, world.Network.MemberId())
 }
 
 // Takes the plan's offer on the page that the bar opens in app, as its person does: they read what moves and what it
@@ -197,14 +212,30 @@ func TestE2eUserHome7Offer(t *testing.T) {
 		}
 
 		// he takes it in the NAS's app, which says what it costs: the plan includes it
+		pairsHome7App(ctx, t, closing, world, nas, apps[nas.Name])
+		nas.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 		offer := takesHome7Offer(ctx, t, world, apps[nas.Name], func() { requireHome7Unmoved(ctx, t, world, apps) })
-		if offer.DirectionId != sdk.SidecarStorageMoveDirectionUp || offer.PlanId != sdk.SidecarStorageMovePlanPro || offer.From == nil || !offer.From.ThisDevice ||
-			offer.To == nil || offer.To.StoreId != sdk.SidecarStorageStoreHosted {
+		held := int64(3 * home4FileByteCount)
+		if offer.DirectionId != sdk.SidecarStorageMoveDirectionUp || offer.PlanId != sdk.SidecarStorageMovePlanPro ||
+			offer.From == nil || offer.From.StoreId != sdk.SidecarStorageStoreNetwork || offer.To != nil && offer.To.StoreId != sdk.SidecarStorageStoreHosted {
 			t.Errorf("the NAS's app offers %+v from %+v to %+v, not its store's move to our servers", offer, offer.From, offer.To)
 		}
-		if held := int64(3 * home4FileByteCount); offer.ByteCount < held || offer.RepoCount <= 0 || offer.IncludedByteCount < offer.ByteCount || offer.MonthNanoUsd != 0 {
+		if offer.ByteCount < held || offer.RepoCount <= 0 || offer.IncludedByteCount < offer.ByteCount || offer.MonthNanoUsd != 0 {
 			t.Errorf("the offer names %d repos and %d bytes, of which the plan includes %d, for %d nano-USD a month: they hold %d bytes",
 				offer.RepoCount, offer.ByteCount, offer.IncludedByteCount, offer.MonthNanoUsd, held)
+		}
+		// ST13: before the yes the page says how much moves and what the plan holds of it, and it is the NAS that brings it
+		says, brings := false, false
+		for i := 0; i < offer.Lines.Len(); i += 1 {
+			line := offer.Lines.Get(i)
+			says = says || line.WordId == "storage_move_offer_here_pro" && line.ByteCount == offer.ByteCount && line.TotalByteCount == offer.IncludedByteCount
+		}
+		for i := 0; i < offer.Devices.Len(); i += 1 {
+			device := offer.Devices.Get(i)
+			brings = brings || device.ThisDevice && device.ByteCount == offer.ByteCount
+		}
+		if !says || !brings {
+			t.Errorf("the page doesn't say before the yes that the NAS brings %d bytes (a line %t, its device %t)", offer.ByteCount, says, brings)
 		}
 
 		// it is with our servers, and nothing is left to offer

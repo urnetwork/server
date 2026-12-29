@@ -328,7 +328,8 @@ func TestE2eUserLife6FormatTurnOn(t *testing.T) {
 
 		// 5. Both are updated, on what they kept, and go on.
 		laptop.Stop()
-		laptop.profile.binary = current
+		// the ur of today opens the keychain by its key file, though a pass is set (DESIGN.md 5.9)
+		laptop.profile.binary, laptop.pass = current, ""
 		laptop.Start(ctx, t)
 		laptop.AwaitConfig(ctx, t, onAt)
 		if status, err := laptop.run(ctx, "status"); err != nil || strings.Contains(status, "which this ur does not know") {
@@ -336,7 +337,10 @@ func TestE2eUserLife6FormatTurnOn(t *testing.T) {
 		}
 		after := writeLife6Note(ctx, laptop, made, "updated.txt")
 		if !after.acknowledged() {
-			t.Fatalf("the updated laptop could not write: %s", after.refusal)
+			// what a call that no agent makes says of the same repo, and whether the refusal lasts
+			rekeyed, rekeyErr := laptop.run(ctx, "evs", "rekey", made.String(), notes[0].path)
+			again := writeLife6Note(ctx, laptop, made, "updated-again.txt")
+			t.Fatalf("the updated laptop could not write: %s\na second time: %q\nur evs rekey: %v\n%s\n%s", after.refusal, again.refusal, rekeyErr, rekeyed, laptop.recentLogs())
 		}
 		checkLife6Notes(ctx, t, phone, made, laptopId, []*life6Note{after})
 		if words, err := saveLife6Setting(ctx, t, laptop); err != nil || !strings.Contains(words, "mail_strict: on") {

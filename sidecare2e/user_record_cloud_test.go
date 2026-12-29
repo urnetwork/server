@@ -12,16 +12,19 @@ package sidecare2e
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -214,6 +217,11 @@ type rec7Vm struct {
 	// The client-only half of the VM's auth key, which goes to no server.
 	bundle string
 	window *rec6Window
+	// What the daemon that startDaemon started says to its stderr, nil for one that the VM's hook started.
+	words *os.File
+	// Closed once that daemon has ended, with daemonEnd saying how.
+	daemonEnded chan struct{}
+	daemonEnd   string
 }
 
 // A VM as its vendor starts it for a session: Claude Code, git, `ur` and a fresh clone of Dana's repository, the auth key
@@ -245,8 +253,12 @@ func (self *rec7World) openVm(ctx context.Context, t testing.TB, name string) *r
 			// nobody reads the stderr of a daemon that a hook started, so its own log says how it ended: one that names no
 			// end crashed or was killed (cli/daemon_log_file.go)
 			t.Logf("the last lines of its daemon's log:\n%s", vm.recentDaemonLog())
+			t.Logf("what its daemon said to nobody:\n%s", vm.recentDaemonWords())
 		}
 		vm.kill(t)
+		if vm.words != nil {
+			vm.words.Close()
+		}
 	})
 	for _, folder := range []string{filepath.Dir(vm.Project), vm.programs} {
 		if err := os.MkdirAll(folder, 0o755); err != nil {
@@ -275,6 +287,72 @@ func (self *rec7Vm) recentDaemonLog() string {
 	}
 	lines := strings.Split(strings.TrimSpace(string(kept)), "\n")
 	return strings.Join(lines[max(0, len(lines)-60):], "\n")
+}
+
+// Starts the daemon that the VM's first ur would start (cli.spawnDetachedDaemon), to keep what it says and how it ends. One
+// that a hook's ur starts has /dev/null for its stderr, and an ephemeral one keeps no log either, so a crash leaves no word
+// of why. The first VM's is its hook's own.
+func (self *rec7Vm) startDaemon(ctx context.Context, t testing.TB) {
+	t.Helper()
+	words, err := os.Create(filepath.Join(t.TempDir(), "daemon-words"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	daemon := exec.Command(self.profile.binary, "daemon", "--instance", "s5", "--auto-spawned", "--ephemeral")
+	daemon.Dir, daemon.Env, daemon.Stderr = self.Project, sidecar.EnvironmentWithoutAgentMarks(self.profile.env), words
+	daemon.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := daemon.Start(); err != nil {
+		words.Close()
+		t.Fatal(err)
+	}
+	self.words, self.daemonEnded = words, make(chan struct{})
+	go func() {
+		defer close(self.daemonEnded)
+		err := daemon.Wait()
+		self.daemonEnd = fmt.Sprintf("it ended at %s: %v", time.Now().UTC().Format(time.StampMilli), err)
+	}()
+	readyCtx, cancel := context.WithTimeout(ctx, self.settings.CommandTimeout)
+	defer cancel()
+	if err := s5Wait(readyCtx, func() error {
+		client, err := sidecar.DialDaemon(readyCtx, filepath.Join(self.dir, "ur", "s5.sock"), &sidecar.DaemonHello{
+			UrLocal: 1, Version: cmp.Or(self.profile.version, sidecar.Version), Mode: sidecar.DaemonModeControl, Pid: int64(os.Getpid()), Cwd: self.Project,
+		})
+		if err != nil {
+			return err
+		}
+		return client.Close()
+	}); err != nil {
+		t.Fatalf("the daemon of %s does not answer: %v\n%s", self.Name, err, self.recentDaemonWords())
+	}
+}
+
+// How the daemon that startDaemon started ended, and its words from its crash on, or its last ones where it names none.
+func (self *rec7Vm) recentDaemonWords() string {
+	if self.words == nil {
+		return "nothing was kept"
+	}
+	end := "it still runs"
+	select {
+	case <-self.daemonEnded:
+		end = self.daemonEnd
+	default:
+	}
+	info, err := self.words.Stat()
+	if err != nil {
+		return err.Error()
+	}
+	said, err := io.ReadAll(io.NewSectionReader(self.words, 0, info.Size()))
+	if err != nil {
+		return err.Error()
+	}
+	lines := strings.Split(strings.TrimSpace(string(said)), "\n")
+	crash := slices.IndexFunc(lines, func(line string) bool {
+		return strings.HasPrefix(line, "panic: ") || strings.HasPrefix(line, "fatal error: ") || strings.HasPrefix(line, "SIG")
+	})
+	if crash < 0 {
+		return end + "\n" + strings.Join(lines[max(0, len(lines)-60):], "\n")
+	}
+	return end + "\n" + strings.Join(lines[max(0, crash-20):min(len(lines), crash+120)], "\n")
 }
 
 // Dana makes the key of the VM called name on her phone, for one device of the tag's that is gone with its session, and
@@ -465,6 +543,9 @@ func (self *rec7Vm) kill(t testing.TB) {
 		return nil
 	}); err != nil {
 		t.Error(err)
+	}
+	if self.daemonEnded != nil {
+		<-self.daemonEnded
 	}
 }
 
@@ -833,6 +914,7 @@ func TestE2eUserRec7(t *testing.T) {
 
 		// 2. The next session is another VM. It asks for the preview of the site on Dana's laptop.
 		second := world.openVm(ctx, t, "cloud vm 2")
+		second.startDaemon(ctx, t)
 		world.startSession(ctx, t, second)
 		if second.Binding.SidecarId == first.Binding.SidecarId || second.Binding.ClientId == first.Binding.ClientId {
 			t.Fatal("the second VM came back as the first")

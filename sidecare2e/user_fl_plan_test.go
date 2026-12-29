@@ -17,9 +17,9 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// Dana connects ChatGPT and Grok on her laptop and uses both. TEE only, turned on at the laptop's terminal, refuses both
-// there and in the app on her phone, naming the rule, and neither company is sent a word of what she asked. Off again,
-// both answer.
+// Dana connects ChatGPT and Grok on her laptop and on her phone and uses both. TEE only, turned on at the laptop's
+// terminal, refuses both there and in the app on her phone, naming the rule, and neither company is sent a word of what
+// she asked. Off again, both answer.
 func TestE2eUserFl10Plans(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := readUserPlanQualification(t, "FL-10", 2, "default")
@@ -46,7 +46,8 @@ func TestE2eUserFl10Plans(t *testing.T) {
 			t.Fatalf("ur plan connect grok: %v\n%s", err, transcript)
 		}
 		for _, company := range companies {
-			awaitUserPlan(t, ctx, company.id, sidecar.ConnectionStateActive, laptop, phone)
+			// a login stays on the device it was made on (owner decision 1594), so Dana signs in on her phone too
+			plans.signInEach(t, ctx, company.id, laptop, phone)
 			company.chat = newUserPlanChat(t, ctx, app, phone, "phone-"+company.id, company.model)
 		}
 		infer := func(company *userFlPlan, question string) (string, error) {
@@ -94,10 +95,10 @@ func TestE2eUserFl10Plans(t *testing.T) {
 		for _, company := range companies {
 			typed, told, direct := "A private question of the terminal to "+company.id, "A private question of the app to "+company.id, "A private question of the phone to "+company.id
 			asked = append(asked, typed, told, direct)
-			if output, err := infer(company, typed); err == nil || !strings.Contains(output, string(sidecar.ComputeModelRuleTeeOnly)) {
+			if output, err := infer(company, typed); err == nil || !strings.Contains(output, userFlTeeOnlyText) {
 				t.Errorf("under TEE only ur infer with %s: %v\n%s", company.model, err, output)
 			}
-			if said := company.chat.refused(t, ctx, told); !strings.Contains(said, string(sidecar.ComputeModelRuleTeeOnly)) {
+			if said := company.chat.refused(t, ctx, told); !strings.Contains(said, userFlTeeOnlyText) {
 				t.Errorf("under TEE only the app said of %s: %s", company.model, said)
 			}
 			closing.plant(userModelAsked, typed, told)
@@ -139,7 +140,7 @@ func TestE2eUserFl10Plans(t *testing.T) {
 			"the terminal":        []byte(transcript),
 		})
 		plans.finishClose(ctx, t, map[[2]string][]string{
-			{laptop.Name, userModelTerminalView}: {"Connect your chatgpt plan?", "Connected grok.", "To the terminal."},
+			{laptop.Name, userModelTerminalView}: {userPlanChatGptAsks, "Connected grok.", "To the terminal."},
 			{phone.Name, userModelChatView}:      {"To the app."},
 		})
 		qualification.complete()

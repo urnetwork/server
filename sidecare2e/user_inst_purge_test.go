@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/sidecartest/computer"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -29,6 +31,8 @@ const userOffFile = "plan.txt"
 const (
 	userOffLossQuestion    = "of the network's data, for good? [y/N] "
 	userOffSignOutQuestion = "sign instance default out of every network, remove its clients and delete all of its state? [y/N] "
+	// the lines of a daemon's log that a failure's report has
+	userOffLogLineCount = 20
 )
 
 var (
@@ -53,12 +57,46 @@ func (self *userOffComputer) Approve(ctx context.Context, t testing.TB, sidecarI
 func (self *userOffComputer) RequirePushed(ctx context.Context, t testing.TB, address string, folder string, text string) {
 	t.Helper()
 	clone := self.Home() + "/" + folder
+	// git hears that the repo can't be read now, and only the daemon's log says why
+	defer func() {
+		if t.Failed() {
+			t.Logf("the %s's daemon said of its repos and keys:\n%s", self.Name, self.DaemonLog("[storage]", "[evs]", "[gkm]"))
+		}
+	}()
 	self.Do(ctx, t, 0, "git", "clone", "--quiet", address, clone)
 	data, err := self.ReadFile(clone + "/" + userOffFile)
 	if err != nil || string(data) != text+"\n" {
 		t.Fatalf("%s: the store gives back another %s: %v\n%s", self.Name, userOffFile, err, data)
 	}
 	self.Showed(userOffFile, string(data), text)
+}
+
+// Waits until git here reads a repo again that a computer moved into the network's storage and that is out of the network
+// now. What it moved in counts once another device that administers the repo signed for it, which those devices do by
+// themselves, each in its turn, after such a sign-out (DESIGN.md §11.13.1's vouch row); ur says so before it signs out. Until
+// then git hears that the repo can't be read now, and nothing else.
+func (self *userOffComputer) AwaitVouched(ctx context.Context, t testing.TB, address string) {
+	t.Helper()
+	// the phone's turn comes after the computer's own, so the second one is over by then
+	started, bound := time.Now(), 2*sidecar.DefaultEvsSettings().MovedAgainTurnWait
+	ctx, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	if err := s5Wait(ctx, func() error {
+		result, err := self.Run(ctx, &computer.Command{Argv: []string{"git", "ls-remote", "--quiet", address}, Env: self.Env})
+		if err != nil {
+			return err
+		}
+		if result.Exit != 0 && !strings.Contains(result.Stderr, "ur: the repo cannot be read from evs now") {
+			t.Fatalf("%s: git reads what a removed computer moved in with exit %d\n%s\n%s", self.Name, result.Exit, result.Stdout, result.Stderr)
+		}
+		if result.Exit != 0 {
+			return errors.New(strings.TrimSpace(result.Stderr))
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("%s: nobody signed within %s for what the removed computer moved in: %v\nits daemon said:\n%s", self.Name, bound, err, self.DaemonLog("[storage]", "[evs]", "[gkm]"))
+	}
+	t.Logf("%s: git read what the removed computer moved in after %s", self.Name, time.Since(started).Round(time.Millisecond))
 }
 
 // The command on a screen that ur offers to keep the store with, as the person would type it.
@@ -139,14 +177,32 @@ func (self *userOffComputer) Export(ctx context.Context, t testing.TB, offered [
 	for _, line := range strings.Split(result.Stdout, "\n") {
 		line = strings.TrimRight(line, "\r")
 		if strings.HasPrefix(line, "   -  ") && !strings.HasSuffix(line, "  already in your storage") || strings.Contains(line, "made by a newer version") {
-			t.Fatalf("%s: ur leaves out a part of a whole export, %q:\n%s", self.Name, line, result.Stdout)
+			t.Fatalf("%s: ur leaves out a part of a whole export, %q:\n%s\nthe daemon's log of its storage:\n%s", self.Name, line, result.Stdout, self.StorageLog())
 		}
 	}
 	return exported[2]
 }
 
-// Joins the computer to the store holder holds, a terminal open on each. Its own island stays on it until it moves.
-func (self *userOffComputer) Join(ctx context.Context, t testing.TB, holder *userOffComputer) {
+// The newest of what the daemon's log says of storage, for a failure's report.
+func (self *userOffComputer) StorageLog() string {
+	return self.DaemonLog("[storage]")
+}
+
+// The newest lines of the daemon's log that have one of areas, for a failure's report.
+func (self *userOffComputer) DaemonLog(areas ...string) string {
+	said, err := self.ReadFile(self.State() + "/log/ur.log")
+	if err != nil {
+		return err.Error()
+	}
+	lines := slices.DeleteFunc(strings.Split(string(said), "\n"), func(line string) bool {
+		return !slices.ContainsFunc(areas, func(area string) bool { return strings.Contains(line, area) })
+	})
+	return strings.Join(lines[max(0, len(lines)-userOffLogLineCount):], "\n")
+}
+
+// Joins the computer to the store holder holds, a terminal open on each. What its own island held comes along by the same
+// yes (DESIGN 11.13.1, owner decision 1593). It answers what the join showed.
+func (self *userOffComputer) Join(ctx context.Context, t testing.TB, holder *userOffComputer) string {
 	t.Helper()
 	joining := self.Open(ctx, t, "ur", "storage", "join")
 	self.Expect(ctx, t, joining, "[y/N] ")
@@ -161,8 +217,9 @@ func (self *userOffComputer) Join(ctx context.Context, t testing.TB, holder *use
 	}
 	approve()
 	self.Type(t, joining, "yes")
-	self.Finish(ctx, t, joining, 0)
+	screen = self.Finish(ctx, t, joining, 0)
 	self.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
+	return screen
 }
 
 // Installs ur again after an uninstall that kept the data: the same device, with nothing to sign in to.
@@ -212,7 +269,8 @@ func requireUserOffKeptNamed(t testing.TB, on *userOffComputer, screen string) {
 
 // Takes ur and its data off the computer at a terminal: the plan names the store apart with its size, ur says what it
 // holds and how to keep it, and only a typed yes to its loss and one to the sign-out delete it, with ur's item in the
-// key store. args is uninstall.sh's, and answers the ones before ur's own questions.
+// key store. args is uninstall.sh's, and answers the ones before ur's own questions. holds is "" for a computer that
+// holds nothing which isn't in its network's storage: ur names no loss then, and asks about the sign-out alone.
 func (self *userOffComputer) Purge(ctx context.Context, t testing.TB, args string, holds string, keep string, answers ...userOffAnswer) {
 	t.Helper()
 	execs := len(self.Execs())
@@ -221,10 +279,16 @@ func (self *userOffComputer) Purge(ctx context.Context, t testing.TB, args strin
 		self.Expect(ctx, t, terminal, answer.Asked)
 		self.Type(t, terminal, answer.Typed)
 	}
-	self.Expect(ctx, t, terminal, userOffLossQuestion)
+	asked := userOffLossQuestion
+	if holds == "" {
+		asked = userOffSignOutQuestion
+	}
+	self.Expect(ctx, t, terminal, asked)
 	screen := terminal.Screen()
 	size := userOffLossSize.FindStringSubmatch(screen)
-	if size == nil || !strings.Contains(screen, holds+", "+size[1]) || !strings.Contains(screen, keep+" ") || !strings.Contains(screen, "--network="+self.World.NetworkId().String()) {
+	if holds == "" {
+		requireUserOffNoLoss(t, self, screen)
+	} else if size == nil || !strings.Contains(screen, holds+", "+size[1]) || !strings.Contains(screen, keep+" ") || !strings.Contains(screen, "--network="+self.World.NetworkId().String()) {
 		t.Errorf("%s: ur does not name the store with its size and how to keep it:\n%s", self.Name, screen)
 	}
 	if !regexp.MustCompile(`(?m)^  ` + regexp.QuoteMeta(self.Store()) + ` \([0-9.]+[KMG]\)$`).MatchString(screen) {
@@ -233,10 +297,12 @@ func (self *userOffComputer) Purge(ctx context.Context, t testing.TB, args strin
 	if !self.Exists(self.Store()) {
 		t.Fatalf("%s: the store went before the person confirmed it", self.Name)
 	}
-	self.Type(t, terminal, "yes")
-	self.Expect(ctx, t, terminal, userOffSignOutQuestion)
-	if !self.Exists(self.Store()) {
-		t.Fatalf("%s: the store went before the person confirmed the sign-out", self.Name)
+	if holds != "" {
+		self.Type(t, terminal, "yes")
+		self.Expect(ctx, t, terminal, userOffSignOutQuestion)
+		if !self.Exists(self.Store()) {
+			t.Fatalf("%s: the store went before the person confirmed the sign-out", self.Name)
+		}
 	}
 	self.RequireKeys(t, 1)
 	self.Type(t, terminal, "yes")
@@ -250,7 +316,21 @@ func (self *userOffComputer) Purge(ctx context.Context, t testing.TB, args strin
 		t.Errorf("%s: the summary does not say the data went after the sign-out:\n%s", self.Name, screen)
 	}
 	requireUserOffGone(ctx, t, self)
-	self.Showed("uninstall.sh --purge", screen, holds, self.State()+", after this device signed out")
+	says := []string{self.State() + ", after this device signed out"}
+	if holds != "" {
+		says = append(says, holds)
+	}
+	self.Showed("uninstall.sh --purge", screen, says...)
+}
+
+// Holds that a purge's screen names no store that would be lost: all the computer held is in its network's storage.
+func requireUserOffNoLoss(t testing.TB, on *userOffComputer, screen string) {
+	t.Helper()
+	for _, words := range []string{"which has not moved whole", "with no other copy", "To keep it, first run: ", userOffLossQuestion} {
+		if strings.Contains(screen, words) {
+			t.Errorf("%s: all it held is in the network's storage, and ur says %q:\n%s", on.Name, words, screen)
+		}
+	}
 }
 
 // Waits until Dana's list of the account's devices has the computer no more.
@@ -293,8 +373,9 @@ func (self *userOffComputer) ExpectPhoneUnsent(t testing.TB, closing *caseClose)
 // that holds the network's store. No flag deletes a store: the laptop's goes by two typed answers, and the desktop's not
 // at all. What ur offers him to keep the laptop's is run as it stands there.
 //
-// store: the laptop had an island with a repo of Sam's and then joined the desktop's store, so its own island is still on
-// it alone and the phone, which uses that store too, lists it. ur offers its move, which Sam declines. island: the
+// store: the laptop had an island with a repo of Sam's and then joined the desktop's store, which brought the repo along
+// (owner decision 1593). So nothing of it is on the laptop alone: ur names no loss, a no to the sign-out keeps all, and once
+// the laptop is gone the repo is read from the desktop. The phone, which uses that store too, lists the laptop. island: the
 // laptop's island is the store in use, whose export ur offers and Sam makes; each island keeps its own log, so the
 // account's device list is where the phone sees the laptop go.
 func TestE2eUserInst17(t *testing.T) {
@@ -336,42 +417,36 @@ func TestE2eUserInst17(t *testing.T) {
 			laptop := island("laptop")
 			address := laptop.PushRepo(ctx, tb, "notes", userOffFile, text+"\n")
 			laptop.RequirePushed(ctx, tb, address, "again", text)
-			laptop.Join(ctx, tb, desktop)
+			if shown := laptop.Join(ctx, tb, desktop); !strings.Contains(shown, "Comes along: 1 repository, ") || !strings.Contains(shown, "Everything is in your network's storage.") {
+				tb.Fatalf("%s: its join does not bring its repo along:\n%s", laptop.Name, shown)
+			}
 			world.Signed(laptop, "sidecar_admit by desktop")
 			laptop.AwaitShown(ctx, tb, sdk.SidecarDeviceLive)
 
 			laptop.CutUninstall(ctx, tb, run, 0, 1)
 			// Enter keeps the data, and so does a run with no terminal
-			before, left := userOffFiles(tb, laptop, laptop.State(), nil), userOffFiles(tb, laptop, laptop.Store(), nil)
+			before := userOffFiles(tb, laptop, laptop.State(), nil)
 			laptop.OffKept(ctx, tb, before, laptop.At(ctx, tb, 0, []string{"/bin/sh", "-c", userOffUninstall}, remove, keep))
 			laptop.AwaitShown(ctx, tb, sdk.SidecarDeviceLive)
 			laptop.Reinstall(ctx, tb, sidecar.StorageModeNetwork)
 			laptop.OffKept(ctx, tb, before, laptop.Do(ctx, tb, 0, "/bin/sh", "-c", userOffUninstall+" -s -- --yes"))
 
-			// a no to the loss keeps it whatever the flags, and what ur offers there names what would move, and where from
+			// a no keeps it whatever the flags, and ur names nothing there that would be lost
 			laptop.Reinstall(ctx, tb, sidecar.StorageModeNetwork)
-			screen := laptop.At(ctx, tb, 0, []string{"/bin/sh", "-c", userOffUninstall + " -s -- --purge"}, remove, userOffAnswer{Asked: userOffLossQuestion, Typed: "n"})
+			screen := laptop.At(ctx, tb, 0, []string{"/bin/sh", "-c", userOffUninstall + " -s -- --purge"}, remove, userOffAnswer{Asked: userOffSignOutQuestion, Typed: "n"})
+			requireUserOffNoLoss(tb, laptop, screen)
 			laptop.OffKept(ctx, tb, before, screen)
 			laptop.Reinstall(ctx, tb, sidecar.StorageModeNetwork)
-			moving := laptop.At(ctx, tb, 0, userOffOffered(tb, laptop, screen), userOffAnswer{Asked: userOffNoQuestion, Typed: "no"})
-			tb.Logf("%s: ur storage migrate\n%s", laptop.Name, moving)
-			for _, words := range []string{"what moves (", "Nothing is freed until the destination has checked every object. [y/N] ", "stopped; ur storage migrate goes on from here"} {
-				if !strings.Contains(moving, words) {
-					tb.Errorf("%s: ur storage migrate does not say %q:\n%s", laptop.Name, words, moving)
-				}
-			}
-			requireUserOffKept(tb, laptop, before)
-			// nobody has written to the island since he joined, so it is the same to the byte
-			if changes := userOffChanges(left, userOffFiles(tb, laptop, laptop.Store(), nil)); len(left) < 2 || len(changes) != 0 {
-				tb.Errorf("%s: of the island's %d files and folders %q", laptop.Name, len(left), changes)
-			}
+			laptop.RequirePushed(ctx, tb, address, "joined", text)
 
-			// --purge: the island it held before it joined is still on it alone, and is named; then the phone lists it revoked
+			// --purge: the sign-out alone is asked; then the phone lists it revoked, and Sam's file is on the desktop
 			laptop.ExpectPhoneUnsent(tb, closing)
-			laptop.Purge(ctx, tb, " -s -- --purge", "this device still holds the store it used before", "ur storage migrate", remove)
+			laptop.Purge(ctx, tb, " -s -- --purge", "", "", remove)
 			world.Signed(laptop, "sidecar_revoke by laptop")
 			laptop.AwaitShown(ctx, tb, sdk.SidecarDeviceRevoked)
 			laptop.AwaitUnlisted(ctx, tb)
+			desktop.AwaitVouched(ctx, tb, address)
+			desktop.RequirePushed(ctx, tb, address, "from-the-laptop", text)
 
 			requireUserOffStoreAsks(ctx, tb, desktop)
 			if _, err := world.Phone.app.Core().ConfigFollower().WaitStanding(ctx); err != nil {

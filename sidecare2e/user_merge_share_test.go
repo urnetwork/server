@@ -606,21 +606,21 @@ func TestE2eUserMerge14(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		reviewed, err := component.Review(ctx, &sidecar.ProgramShareArgs{ProgramId: program.Id}, true)
+		reviewed, err := first.review(ctx, program.Id, "")
 		if err != nil || reviewed.Audience != "team" {
 			t.Fatalf("a share's sheet under team: %+v, %v", reviewed, err)
 		}
 
-		// off answers 404 at the next request, then holds no listener and no address
+		// off answers 404 at the next request, then holds no listener
 		team.setShare(ctx, t, shares, "off")
 		merge14Gone(ctx, t, anonymous, shares.page)
 		for _, path := range []string{"", "/graph", "/program.agentx"} {
 			merge14Gone(ctx, t, teammate, shares.page+path)
 		}
-		if _, err := component.Review(ctx, &sidecar.ProgramShareArgs{ProgramId: program.Id}, true); !errors.Is(err, sidecar.ErrProgramsShareOff) {
+		if _, err := first.review(ctx, program.Id, ""); !errors.Is(err, sidecar.ErrProgramsShareOff) {
 			t.Fatalf("a new share's sheet under off: %v", err)
 		}
-		if _, err := component.Share(ctx, reviewed.ReviewId, true); !errors.Is(err, sidecar.ErrProgramsShareOff) {
+		if _, err := first.share(ctx, reviewed.ReviewId); !errors.Is(err, sidecar.ErrProgramsShareOff) {
 			t.Fatalf("a share reviewed before off: %v", err)
 		}
 		shares.awaitWithdrawn(ctx, t)
@@ -628,8 +628,11 @@ func TestE2eUserMerge14(t *testing.T) {
 		merge14Refused(ctx, t, tlsSettings, "a desktop that serves its share under off", func(ctx context.Context) (*sidecar.SocketListener, error) {
 			return core.ListenProgramSharePublish(ctx, host, &sidecar.SocketListenSettings{AppMode: "http"}, always)
 		})
+		// the scope's wildcard answers on: a verified network's computers may serve outside assistants at hosts that no grant
+		// names (§13.9; owner decisions 1596 and 1597), and nothing listens at the share's
 		if _, err := world.AwaitDnsAnswer(ctx, dns.Fqdn(name), dns.TypeA, func(answer *dns.Msg) bool {
-			return answer != nil && len(dnsCertsAnswerAddresses(answer, dns.Fqdn(name), dns.TypeA)) == 0
+			addresses := dnsCertsAnswerAddresses(answer, dns.Fqdn(name), dns.TypeA)
+			return len(addresses) != 0 && slices.Equal(addresses, dnsCertsLbAddresses(world, dns.TypeA))
 		}, shares.stack.settings.Dns); err != nil {
 			t.Fatal(err)
 		}

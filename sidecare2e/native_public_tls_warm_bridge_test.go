@@ -353,10 +353,13 @@ type s5NativeUr struct {
 	clockGuarded bool
 	// the daemon logs each collection of its memory (userVariantSettings.CollectorTraced)
 	collectorTraced bool
-	process         *os.Process
-	done            chan struct{}
-	stop            context.CancelFunc
-	err             error
+	// the line that ur may add under any command at a terminal, as the one about a network that needs a newer version
+	// (owner decision 1264), which a case sets once it holds; "" for none
+	stays   string
+	process *os.Process
+	done    chan struct{}
+	stop    context.CancelFunc
+	err     error
 }
 
 func (self *s5NativeUr) close() {

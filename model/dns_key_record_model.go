@@ -35,6 +35,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"errors"
 	"slices"
 	"strings"
 
@@ -294,6 +295,34 @@ func getNetworkLiveAliasesInTx(ctx context.Context, query server.PgCanQuery, net
 	return aliases
 }
 
+// The TLSA values of host's published keys, 3 1 1 a key in hash order.
+func dnsTlsaPublishedValuesInTx(ctx context.Context, tx server.PgTx, networkId server.Id, host string) []string {
+	values := []string{}
+	result, err := tx.Query(
+		ctx,
+		`SELECT spki_sha256 FROM mail_host_key WHERE network_id = $1 AND host = $2 AND state = $3 ORDER BY spki_sha256`,
+		networkId,
+		host,
+		string(MailHostKeyStatePublished),
+	)
+	server.WithPgResult(result, err, func() {
+		for result.Next() {
+			var spkiSha256 []byte
+			server.Raise(result.Scan(&spkiSha256))
+			value := "3 1 1 " + strings.ToUpper(hex.EncodeToString(spkiSha256))
+			if !slices.Contains(values, value) {
+				values = append(values, value)
+			}
+		}
+	})
+	return values
+}
+
+// host's TLSA RRset at owner with values.
+func dnsTlsaRecordSet(owner string, values []string) dnsservice.DnsRecordSet {
+	return dnsservice.DnsRecordSet{Owner: owner, Type: dns.TypeTLSA, Ttl: dnsZoneTtl().Tlsa, Kind: dnsservice.DnsRecordKindKey, Rdata: values}
+}
+
 // Rebuilds host's TLSA RRset in the network's zone in root from every published key of the host, 3 1 1 a key in
 // hash order, or removes it when none is left, in the caller's transaction, which must be read committed: one write
 // through §12.6's path with event, or none when the RRset is already that. Returns the write, nil when nothing was
@@ -313,24 +342,7 @@ func DnsPutTlsaInTx(ctx context.Context, tx server.PgTx, networkId server.Id, ro
 		return nil, err
 	}
 	owner := dnsTlsaOwner(host, label+"."+root)
-	values := []string{}
-	result, err := tx.Query(
-		ctx,
-		`SELECT spki_sha256 FROM mail_host_key WHERE network_id = $1 AND host = $2 AND state = $3 ORDER BY spki_sha256`,
-		networkId,
-		host,
-		string(MailHostKeyStatePublished),
-	)
-	server.WithPgResult(result, err, func() {
-		for result.Next() {
-			var spkiSha256 []byte
-			server.Raise(result.Scan(&spkiSha256))
-			value := "3 1 1 " + strings.ToUpper(hex.EncodeToString(spkiSha256))
-			if !slices.Contains(values, value) {
-				values = append(values, value)
-			}
-		}
-	})
+	values := dnsTlsaPublishedValuesInTx(ctx, tx, networkId, host)
 	held := (*dnsservice.DnsRecordSet)(nil)
 	for _, row := range getDnsZoneRowsInTx(ctx, tx, root, networkId) {
 		if row.set.Owner == owner && row.set.Type == dns.TypeTLSA {
@@ -338,7 +350,6 @@ func DnsPutTlsaInTx(ctx context.Context, tx server.PgTx, networkId server.Id, ro
 			held = &set
 		}
 	}
-	ttl := dnsZoneTtl().Tlsa
 	args := &DnsWriteArgs{Root: root, NetworkId: networkId, AdminEvent: event}
 	switch {
 	case len(values) == 0 && held == nil:
@@ -346,7 +357,7 @@ func DnsPutTlsaInTx(ctx context.Context, tx server.PgTx, networkId server.Id, ro
 	case len(values) == 0:
 		args.Deletes = []dnsservice.DnsRecordKey{held.Key()}
 	default:
-		set := dnsservice.DnsRecordSet{Owner: owner, Type: dns.TypeTLSA, Ttl: ttl, Kind: dnsservice.DnsRecordKindKey, Rdata: values}
+		set := dnsTlsaRecordSet(owner, values)
 		if held != nil && held.Kind == set.Kind && held.Ttl == set.Ttl && dnsTlsaValuesEqual(held.Rdata, values) {
 			return nil, nil
 		}
@@ -375,7 +386,9 @@ func dnsTlsaValuesEqual(first []string, second []string) bool {
 // Retires every key of the network's receiver and rebuilds each TLSA RRset the network's zones hold from the keys
 // still published, in the caller's transaction: the "dns_tlsa" removal effect's work for one receiver (I-15). It
 // takes the receiver's lock first, so a key-record write under way finishes before the keys are read, and the zones'
-// locks root by root in name order. A second run writes nothing.
+// locks root by root in name order. An RRset that a suspension withholds is rebuilt as it is stored, so the lift serves
+// none of the receiver's, and one in a root that is restoring is left to a task (scheduleRemovedMailRecordsInTx). A
+// second run writes nothing.
 func DnsDeleteTlsaInTx(ctx context.Context, tx server.PgTx, networkId server.Id, receiverSidecarId server.Id) error {
 	if !server.SidecarMg2Linked() || !server.SidecarMg5Linked() || !server.SidecarMg7Linked() {
 		return nil
@@ -384,6 +397,16 @@ func DnsDeleteTlsaInTx(ctx context.Context, tx server.PgTx, networkId server.Id,
 	if _, err := RetireMailHostKeysInTx(ctx, tx, networkId, receiverSidecarId); err != nil {
 		return err
 	}
+	owed, err := rebuildDnsTlsaInTx(ctx, tx, networkId)
+	if err == nil && owed {
+		scheduleRemovedMailRecordsInTx(ctx, tx, networkId)
+	}
+	return err
+}
+
+// Rebuilds each TLSA RRset the network's zones hold from the keys still published. owed where a root is restoring, which
+// takes no write: its RRsets stay as they are.
+func rebuildDnsTlsaInTx(ctx context.Context, tx server.PgTx, networkId server.Id) (owed bool, returnErr error) {
 	roots := getNetworkDnsRootsInTx(ctx, tx, networkId)
 	slices.Sort(roots)
 	for _, root := range roots {
@@ -403,12 +426,22 @@ func DnsDeleteTlsaInTx(ctx context.Context, tx server.PgTx, networkId server.Id,
 			}
 		}
 		for _, host := range hosts {
-			if _, err := DnsPutTlsaInTx(ctx, tx, networkId, root, host, nil); err != nil && !IsDnsZoneWaiting(err) {
-				return err
+			_, err := DnsPutTlsaInTx(ctx, tx, networkId, root, host, nil)
+			if err != nil && !isRemovalZoneWaiting(err) {
+				return false, err
+			}
+			owed = owed || errors.Is(err, dnsservice.ErrDnsRestoring)
+			if isRemovalZoneSuspended(err) {
+				owner := dnsTlsaOwner(host, apex)
+				sets := []dnsservice.DnsRecordSet{}
+				if values := dnsTlsaPublishedValuesInTx(ctx, tx, networkId, host); 0 < len(values) {
+					sets = append(sets, dnsTlsaRecordSet(owner, values))
+				}
+				replaceWithheldDnsRowsInTx(ctx, tx, root, networkId, dnsservice.DnsRecordKindKey, []dnsservice.DnsRecordKey{{Owner: owner, Type: dns.TypeTLSA}}, sets)
 			}
 		}
 	}
-	return nil
+	return owed, nil
 }
 
 // The removal effect: each removed sidecar's TLSA (I-15), a removed client's among them (removedSidecarsInTx). Every removed receiver's lock comes first, in id order, so a

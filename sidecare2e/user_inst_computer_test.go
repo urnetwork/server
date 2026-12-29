@@ -426,12 +426,17 @@ func (self *userOffComputer) SignIn(ctx context.Context, t testing.TB, options .
 	self.Unlock(ctx, t)
 	self.changePass(ctx, t, "", self.World.Settings.Pass)
 	terminal := self.Open(ctx, t, self.urCommand(append([]string{"login", "--device"}, options...)...)...)
-	if slices.ContainsFunc(options, func(option string) bool { return strings.HasPrefix(option, "--invite=") }) {
+	if index := slices.IndexFunc(options, func(option string) bool { return strings.HasPrefix(option, "--invite=") }); index < 0 {
+		self.SignedIn = self.login(ctx, t, terminal)
+	} else {
 		// ur says which team it is for, and signs in to it on the person's yes alone
 		self.Expect(ctx, t, terminal, userInviteQuestion)
 		self.Type(t, terminal, "y")
+		link := strings.TrimPrefix(options[index], "--invite=")
+		userCode, shown := self.loginCodes(ctx, t, terminal)
+		self.World.answerDevice(ctx, t, self.Name, userCode, shown, true, func(command *oauth.UrcliConsent) bool { return acceptsUserInvitation(command, link) })
+		self.SignedIn = self.finishLogin(ctx, t, terminal)
 	}
-	self.SignedIn = self.login(ctx, t, terminal)
 	self.Binding = awaitUserStartSelectionBinding(ctx, t, self.networks, self.World.Network.NetworkId, self.Name)
 }
 
@@ -472,13 +477,20 @@ func (self *userOffComputer) login(ctx context.Context, t testing.TB, terminal *
 // --device, and by itself on a computer with no browser (cli/urcli_where.go).
 func (self *userOffComputer) answerLogin(ctx context.Context, t testing.TB, terminal *computer.Terminal, approve bool) {
 	t.Helper()
+	userCode, shown := self.loginCodes(ctx, t, terminal)
+	self.World.answerLogin(ctx, t, self.Name, userCode, shown, approve)
+}
+
+// The code that the person types at the page of the sign-in at terminal, and the one that they match there.
+func (self *userOffComputer) loginCodes(ctx context.Context, t testing.TB, terminal *computer.Terminal) (string, string) {
+	t.Helper()
 	self.Expect(ctx, t, terminal, userVariantLoginShows)
 	self.Expect(ctx, t, terminal, "\r\n")
 	prompt := userOffLoginPrompt.FindStringSubmatch(terminal.Screen())
 	if prompt == nil || prompt[1] != oauth.DeviceVerificationUri() {
 		t.Fatalf("the %s's login shows no page and codes: %q", self.Name, terminal.Screen())
 	}
-	self.World.answerLogin(ctx, t, self.Name, prompt[2], prompt[3], approve)
+	return prompt[2], prompt[3]
 }
 
 // What a sign-in that has its consent still asks, up to its end. Answers the screen.

@@ -11,6 +11,7 @@ package model
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/netip"
 	"slices"
 	"strings"
@@ -198,6 +199,40 @@ func TestDnsDirectMxSetAndClear(t *testing.T) {
 		}
 		if rows := testDirectMxRows(t, ctx, world); rows[dns.TypeA] != "" || rows[dns.TypeAAAA] != "" {
 			t.Fatalf("mail off left mx holding %v", rows)
+		}
+	})
+}
+
+// While abuse suspends the mail host alone, the zone of a direct MX takes writes at its other names, and the lift serves
+// the direct MX again (§12.9). A write at the mail host stays refused.
+func TestDnsDirectMxZoneTakesWritesWhileItsMailHostIsSuspended(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		world := newTestDirectMxWorld(t, ctx)
+		if _, err := testSetDirectMx(ctx, world, testDirectMxFirst, testDirectMxSecond); err != nil {
+			t.Fatal(err)
+		}
+		before := testDirectMxRows(t, ctx, world)
+		if err := SuspendHost(ctx, world.networkId, "mx"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := world.write(ctx, testDnsUpsert("shop."+world.apex, "A", "11.22.33.10")); err != nil {
+			t.Errorf("a record of another name while the mail host is suspended: %v", err)
+		}
+		if _, err := testSetDirectMx(ctx, world, testDirectMxFirst); !errors.Is(err, ErrDnsHostSuspended) {
+			t.Errorf("another direct MX while the mail host is suspended: %v", err)
+		}
+		if _, err := testClearDirectMx(ctx, world); !errors.Is(err, ErrDnsHostSuspended) {
+			t.Errorf("the routers while the mail host is suspended: %v", err)
+		}
+		if rows := testDirectMxRows(t, ctx, world); rows[dns.TypeA] != "" {
+			t.Errorf("mx is served while it is suspended: %v", rows)
+		}
+		if err := Restore(ctx, world.networkId, "mx"); err != nil {
+			t.Fatal(err)
+		}
+		if rows := testDirectMxRows(t, ctx, world); !maps.Equal(rows, before) {
+			t.Errorf("mx after the lift: %v, before the suspension: %v", rows, before)
 		}
 	})
 }

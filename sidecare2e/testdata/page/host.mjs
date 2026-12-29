@@ -268,10 +268,10 @@ class FileOutlet {
 // ur.io's file screen on a tab (mmm's areas/bot/files), over the page's own client. The Worker's controller fileEditor has the file,
 // its history and its drafts, and the page has what a snapshot says, by its own applySnapshot and Typing. The person's acts are
 // its methods, each over once the controller rests. A copy that the controller made meanwhile is shared or downloaded as
-// useFileText.js does it.
+// useFileText.js does it: a download starts once the controller says that the record has it.
 class FileScreen {
   constructor(tab) {
-    Object.assign(this, {tab, id: "", snapshot: null, given: "", late: null, wake: null});
+    Object.assign(this, {tab, id: "", snapshot: null, given: "", download: null, late: null, wake: null});
     tab.client.watchViews(({id, from, snapshot, ended}) => {
       if (id !== this.id) return;
       // null where one was missed, which rest reads
@@ -304,6 +304,12 @@ class FileScreen {
         if (kind === "late") return;
         await this.act("copied", {file: copy.file, kind});
         this.snapshot = null;
+      } else if (copy?.recorded && this.download?.file === copy.file) {
+        const {file, name, blob} = this.download;
+        this.download = null;
+        await this.tab.outlet.keep("download", name, blob);
+        await this.act("copied", {file, kind: "started"});
+        this.snapshot = null;
       } else if (view.closed || !(view.busy || view.reading)) {
         if (view.file) this.typing.take({text_revision: view.text_revision, text: this.snapshot.text ?? ""});
         return;
@@ -314,7 +320,7 @@ class FileScreen {
     }
   }
 
-  // What became of a copy: share, download, "" for neither, or late where the browser wants another tap for its sheet.
+  // What becomes of a copy: share, download, "" for neither, or late where the browser wants another tap for its sheet.
   async give({file, name, share}, view) {
     const {ok, blob} = await this.tab.client.takeFile({file});
     if (!ok) return "";
@@ -333,7 +339,7 @@ class FileScreen {
         }
       }
     }
-    await outlet.keep("download", name, blob);
+    this.download = {file, name, blob};
     return "download";
   }
 
@@ -417,10 +423,11 @@ async function fileScreen(tab, {method, args = [], sheet}) {
 
 // What an agent asks the person to type in private, as ur.io's page has it (mmm's shell/PrivateInput.jsx): the sdk's humanInput
 // controller says that something is asked, and for each request the page has the key origin's own sheet laid over it until it
-// was answered there. While the tab is behind another it lays none.
+// was answered there. While the tab is behind another it lays none. A tab whose Worker only relays to another tab's gets no
+// view (worker.js: a view belongs to the tab that opened it, at the Worker that holds the network), so it has nothing to lay.
 class PrivateInputScreen {
   constructor(tab, language) {
-    Object.assign(this, {tab, language, id: "", snapshot: null, asked: "", outcomes: []});
+    Object.assign(this, {tab, language, id: "", snapshot: null, refused: "", asked: "", outcomes: []});
     tab.client.watchViews(({id, from, snapshot, ended}) => {
       if (id !== this.id) return;
       this.snapshot = ended ? null : applySnapshot(this.snapshot, snapshot, from);
@@ -431,6 +438,10 @@ class PrivateInputScreen {
 
   async open() {
     const reply = await this.tab.client.request("view_open", {controller: "humanInput", args: {}});
+    if (reply.code === "unavailable") {
+      this.refused = reply.code;
+      return;
+    }
     if (reply.ok !== true) throw new Error("the private input's view: " + reply.code);
     this.id = reply.view.id;
     await this.read();
@@ -643,8 +654,8 @@ async function answer(input) {
       await tab.private.open();
     }
     if (dismiss) dismisses = true;
-    const shown = await tab.frame.act(act);
-    return {ok: true, private_input: tab.private.snapshot, outcomes: tab.private.outcomes, shown};
+    const front = await tab.frame.act(act);
+    return {ok: true, private_input: tab.private.snapshot, refused: tab.private.refused, outcomes: tab.private.outcomes, front};
   }
   if (input.files) return fileScreen(tab, input.files);
   // of its Worker and of those that a program runs in alone
@@ -669,7 +680,8 @@ async function answer(input) {
     return {};
   }
   tab.forged = input.forge;
-  return tab.client.request(input.op, input.fields ?? {});
+  const ask = () => tab.client.request(input.op, input.fields ?? {});
+  return input.presses ? tab.pressing(ask, input.presses) : ask();
 }
 
 tell({ready: true, config: stagedConfig});

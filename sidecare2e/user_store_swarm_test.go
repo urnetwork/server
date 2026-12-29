@@ -546,6 +546,7 @@ func (self *userStore5Swarm) disrupt(ctx context.Context, t testing.TB) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
+	self.expectOfflineReturn(t, offline)
 	for _, agent := range offline {
 		ingress.SetOffline(agent.native.Name, false)
 	}
@@ -598,12 +599,36 @@ func (self *userStore5Swarm) expectKilledStart(t testing.TB, killed []*userStore
 		senders = append(senders, agent.native.Binding.ClientId.String())
 	}
 	for _, agent := range killed {
-		if err := self.closing.Surprises().Expect(agent.native.Name+"'s new run is handed the last a device that stayed on wrote to the run that was killed",
-			sidecartest.CaseSurpriseError, `^E \[r\]`+agent.native.Binding.ClientId.String()+`<-(`+strings.Join(senders, "|")+`) s\(`+connect.Id{}.String()+
-				`\) exit gap timeout expected=0 queued=[0-9]+ age=1m\S+ budget=1m0s$`,
-			0, sidecar.DefaultSidecarProtocolSettings().HeadCheckRoundPeerCount); err != nil {
-			t.Fatal(err)
-		}
+		self.expectLateWords(t, agent, senders, "'s new run is handed the last a device that stayed on wrote to the run that was killed",
+			sidecar.DefaultSidecarProtocolSettings().HeadCheckRoundPeerCount)
+	}
+}
+
+// Says that a machine whose network was off for a minute is handed, once it is back, the end of what the others were
+// sending it. An agent forgets a sender it heard nothing of for two minutes, so it asks for what came before, and nobody
+// sends that again: the NAS has started anew meanwhile, and every other sender gave up after its minute. It logs so once
+// a minute has passed, and nobody waits for it: each speaks with the agent in new sessions at once, and the case's next
+// steps hold its branch and its landing. The NAS holds two such sequences to a peer, for what it asks and what it
+// answers, and the other devices are those an agent's own start asked.
+func (self *userStore5Swarm) expectOfflineReturn(t testing.TB, offline []*userStore5Agent) {
+	t.Helper()
+	senders := []string{self.world.Nas.Binding.ClientId.String(), self.world.Laptop.Binding.ClientId.String(), self.world.Phone.app.Core().Identity().ClientId.String()}
+	for _, agent := range self.agents {
+		senders = append(senders, agent.native.Binding.ClientId.String())
+	}
+	for _, agent := range offline {
+		self.expectLateWords(t, agent, senders, " is handed the end of what a device was sending it as its network went",
+			2+sidecar.DefaultSidecarProtocolSettings().HeadCheckRoundPeerCount)
+	}
+}
+
+// Expects up to most ends of what one of senders wrote to agent before, whose beginning nobody sends any more.
+func (self *userStore5Swarm) expectLateWords(t testing.TB, agent *userStore5Agent, senders []string, what string, most int) {
+	t.Helper()
+	if err := self.closing.Surprises().Expect(agent.native.Name+what, sidecartest.CaseSurpriseError,
+		`^E \[r\]`+agent.native.Binding.ClientId.String()+`<-(`+strings.Join(senders, "|")+`) s\(`+connect.Id{}.String()+
+			`\) exit gap timeout expected=0 queued=[0-9]+ age=1m\S+ budget=1m0s$`, 0, most); err != nil {
+		t.Fatal(err)
 	}
 }
 

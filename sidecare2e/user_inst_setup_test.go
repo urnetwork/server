@@ -8,8 +8,11 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -34,6 +37,10 @@ const (
 	inst10NoNames = "No terminal for the checklist: name the harnesses, or use --all --yes."
 	// what ur asks of an invitation before it uses a sign-in (DESIGN §7.5; cli/cmd_login_invite_review.go)
 	userInviteQuestion = "Join this team with your URnetwork sign-in? [y/N] "
+	// who lets an invited person's first computer in, which has no other device of theirs beside it (DESIGN §7.5)
+	inst9InvitedWay = "The person who invited you lets this device in, once you've both compared its safety number.\n"
+	// the same where the network's log names the person as a member already, so ur knows by it who can sign
+	inst9WaitsWay = "An admin lets it in, if their device shows the same number\n" + inst9InvitedWay
 	// step 2 on a computer with OpenCode alone
 	inst9NoHarness = inst8StepTwo + "No harness this release sets up was found.\r\n" +
 		"Also found: opencode. ur install doesn't set them up. To use ur's models in them:\r\nur gateway config opencode\r\n"
@@ -188,8 +195,8 @@ func TestE2eUserInst9(t *testing.T) {
 		terminal = desktop.Terminal(ctx, t, "setup", "--invite", invite.Link)
 		terminal.Await(inst8Intro + inst8StepOne)
 		desktop.acceptInvite(t, terminal, team, inst9Admin(t, team).WorldPerson, invite.Link, true)
-		_, number := desktop.signInWaiting(ctx, t, terminal)
-		world.signInCount += 1
+		// his browser is signed in to the Team, as the member that the invitation has made him
+		_, number := desktop.signInWaitingWith(ctx, t, terminal, inst9WaitsWay, func() string { return acceptInst9Invitation(ctx, t, desktop, side.Credential, invite.Link) })
 		if words := terminal.Finish(); words != inst9NoHarness {
 			t.Fatalf("with no harness to set up, step 2 says %q, not %q", words, inst9NoHarness)
 		}
@@ -273,36 +280,45 @@ func TestE2eUserInst9(t *testing.T) {
 	})
 }
 
-// The Team member's half of the browser sign-in `ur setup --invite` opens (ur.io's OauthConsent.jsx): the page is signed
-// in as the invited person, in the network of their own, and holds the invitation's bearer after its address's #, where
-// no request carries it. They accept it there, and the page answers the command as their membership of the Team, which
-// it switches to for this one consent. Answers the code the page shows, and their membership's id.
-func acceptInst9Invitation(ctx context.Context, t testing.TB, world *inst7World, team *WorldTeam, desktop *inst7Laptop, person *WorldPerson, link string) (string, sidecar.Id) {
+// The person's half of the browser sign-in that `ur setup --invite` opens, signed in there with credential, in a network of
+// their own or in the Team already: the one command it asks for accepts the invitation of link, which the address and the
+// page name by its id and its bearer's hash alone (DESIGN 7.5). Answers the code the page shows.
+func acceptInst9Invitation(ctx context.Context, t testing.TB, desktop *inst7Laptop, credential string, link string) string {
 	t.Helper()
 	address := desktop.openedAddress(ctx, t)
-	bearer, _, _ := strings.Cut(link, "#")
-	page, shown, found := strings.Cut(address, "#")
-	if !found || shown != "invite="+bearer {
-		t.Fatalf("the browser is opened on %q after the #, not on the invitation's bearer alone", shown)
+	bearer, secret, found := strings.Cut(link, "#")
+	if !found || strings.Contains(address, bearer) || strings.Contains(address, secret) {
+		t.Fatal("the address that ur opens the browser on holds a part of the invitation's link")
 	}
-	api := world.World.T3().Api()
-	// the page first reads what is asked, as the person it finds signed in, and offers the invitation beside it
 	var asked oauth.ConsentResult
-	site1LoginCall(t, ctx, api, http.MethodPost, "/oauth/consent", person.PersonalRoot, userCommandConsentRequest(t, page), &asked)
-	if asked.AdminCommand == nil || asked.AdminCommand.Path != "/network/auth-keys" {
-		t.Fatalf("the page is asked for another command than ur login's: %+v", asked.AdminCommand)
+	site1LoginCall(t, ctx, desktop.world.World.T3().Api(), http.MethodPost, "/oauth/consent", "Bearer "+credential, userCommandConsentRequest(t, address), &asked)
+	if !acceptsUserInvitation(asked.AdminCommand, link) {
+		t.Fatalf("the page is asked for another command than the acceptance of the invitation: %+v", asked.AdminCommand)
 	}
-	accepted := &model.AcceptNetworkMemberInviteResult{}
-	site1LoginCall(t, ctx, api, http.MethodPost, "/network/member-invite-accept", person.PersonalRoot, &model.AcceptNetworkMemberInviteArgs{InviteBearer: bearer}, accepted)
-	if accepted.Error != nil || accepted.NetworkId == nil || *accepted.NetworkId != team.NetworkId || accepted.MemberId == nil {
-		t.Fatalf("%s accepts the invitation on the page: %+v", person.Name, accepted.Error)
+	return answerUserCommandConsent(ctx, t, desktop.world, desktop.Name, address, credential, userTerminalAcceptPath, true)
+}
+
+// Whether command is the one that accepts the invitation of link: its body is the invitation's id and its bearer's hash.
+func acceptsUserInvitation(command *oauth.UrcliConsent, link string) bool {
+	invite, err := sidecar.ParseMemberInvite(link, nil)
+	if err != nil || command == nil {
+		return false
 	}
+	hash := sha256.Sum256([]byte(invite.Bearer()))
+	body := map[string]string{}
+	return command.Method == http.MethodPost && command.Path == userTerminalAcceptPath && json.Unmarshal(command.Body, &body) == nil &&
+		maps.Equal(body, map[string]string{"invite_id": invite.InviteId().String(), "bearer_sha256": hex.EncodeToString(hash[:])})
+}
+
+// The person's membership of the Team, as their browser reads it once they open the Team there.
+func inst9Membership(ctx context.Context, t testing.TB, world *inst7World, team *WorldTeam, person *WorldPerson) sidecar.Id {
+	t.Helper()
 	switched := &controller.NetworkSwitchResult{}
-	site1LoginCall(t, ctx, api, http.MethodPost, "/auth/network-switch", person.PersonalRoot, &controller.NetworkSwitchArgs{NetworkId: team.NetworkId}, switched)
-	if switched.Error != nil || switched.ByJwt == "" || switched.MemberId == nil || *switched.MemberId != *accepted.MemberId {
-		t.Fatalf("the page's sign-in to the Team: %+v", switched.Error)
+	site1LoginCall(t, ctx, world.World.T3().Api(), http.MethodPost, "/auth/network-switch", person.PersonalRoot, &controller.NetworkSwitchArgs{NetworkId: team.NetworkId}, switched)
+	if switched.Error != nil || switched.ByJwt == "" || switched.MemberId == nil {
+		t.Fatalf("%s's sign-in to the Team they joined: %+v", person.Name, switched.Error)
 	}
-	return answerInst7Consent(ctx, t, desktop.world, desktop.Name, page, switched.ByJwt, true), sidecar.Id(*accepted.MemberId)
+	return sidecar.Id(*switched.MemberId)
 }
 
 // Sam reads what the invitation of link is for, and says yes. ur names the team, the role, who invites him, and until
@@ -389,13 +405,10 @@ func TestE2eUserInst9Invite(t *testing.T) {
 		terminal := desktop.Terminal(ctx, t, "setup", "--invite", invited.Invite)
 		terminal.Await(inst8Intro + inst8StepOne)
 		desktop.acceptInvite(t, terminal, team, inst9Admin(t, team).WorldPerson, invited.Invite, false)
-		var memberId sidecar.Id
-		_, number := desktop.signInWaitingWith(ctx, t, terminal, func() string {
-			code, joined := acceptInst9Invitation(ctx, t, world, team, desktop, sam, invited.Invite)
-			memberId = joined
-			return code
-		})
-		world.signInCount += 1
+		// a device of acme's signs his membership into the log only after he accepted, so whether ur knows of an admin who can
+		// let him in too depends on which comes first
+		_, number := desktop.signInWaitingWith(ctx, t, terminal, inst9InvitedWay, func() string { return acceptInst9Invitation(ctx, t, desktop, side.Credential, invited.Invite) })
+		memberId := inst9Membership(ctx, t, world, team, sam)
 		if words := terminal.Finish(); words != inst9NoHarness {
 			t.Fatalf("after an invited sign-in, step 2 says %q, not %q", words, inst9NoHarness)
 		}

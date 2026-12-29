@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -129,7 +130,8 @@ func (self *dueStack) openMail(ctx context.Context, t testing.TB) (mail *sidecar
 	if err := self.world.VerifyNetwork(ctx, self.network, true, nil); err != nil {
 		t.Fatal(err)
 	}
-	policy := strings.TrimSuffix(worldAclPolicy(settings.AclGrants...), "}") + `, "evidenceDefault":["device"]}`
+	// under a policy her phone opens the laptop's runs by a rule of it (DESIGN-COMPUTE 7.10, owner decision 1144)
+	policy := strings.TrimSuffix(worldAclPolicy(append(slices.Clone(settings.AclGrants), userEncAttachRule)...), "}") + `, "evidenceDefault":["device"]}`
 	if _, err := self.world.SaveAclPolicy(ctx, self.network, self.laptop, policy); err != nil {
 		t.Fatal(err)
 	}
@@ -466,7 +468,7 @@ func TestE2eUserDue12(t *testing.T) {
 
 		// a changed window holds from the next run, and keeps the rest of what she approved
 		if shown := desk.urYes(ctx, t, "program", "schedule", digestId.String(), "daily 07:00 due 07:20", "--zone="+time.Local.String()); !strings.Contains(shown, "Scheduled program "+digestId.String()) ||
-			!strings.Contains(shown, "Tools: read, work_plan, write") || !strings.Contains(shown, "Up to 1000000 nano-USD per run and 100000000 per month.") {
+			!strings.Contains(shown, "Tools: read, work_plan, write") || !strings.Contains(shown, "Budget $0.001 a run and $0.10 a month") {
 			t.Fatalf("ur program schedule printed\n%s", shown)
 		}
 		next := role.due12Short(t)

@@ -168,6 +168,7 @@ func withTmplWorld(t *testing.T, closing *caseClose, person string, store sideca
 // services' own time after this, which its signed writes and proofs are held to.
 func (self *tmplWorld) configure(_ string, settings *sidecar.SidecarSettings) {
 	settings.Attest.FetchBaseUrls = nil
+	nameEnclaveProvider(settings)
 	if self.calendar != nil {
 		settings.Harness.SetClockForTest(self.calendar)
 		settings.Program.SetScheduleClockForTest(self.calendar)

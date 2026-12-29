@@ -80,6 +80,9 @@ type caseCloseSettings struct {
 	// Keeps no request or answer of api and the blocks, for a case whose traffic is more than its container's memory
 	// holds. Such a case leaves its privacy check out. false.
 	DropTraffic bool
+	// The most lines of one native daemon that a failed case says of two devices of which one waited in vain for a message
+	// of the other (tellGaps). 40.
+	GapLineCount int
 }
 
 // A lease family whose key is a sorted set of holders, each scored by its lease's end in ms.
@@ -175,6 +178,7 @@ func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 		WitnessMostByteCount:     4 * 1024 * 1024,
 		// every page and search answer of a case together is far below it
 		CarriedMostByteCount: 256 * 1024 * 1024,
+		GapLineCount:         40,
 	}
 }
 
@@ -218,6 +222,8 @@ type caseClose struct {
 	communities []*sidecartest.SchemaGuardCommunityNetwork
 	// a network left the hosted store for one of its devices' own
 	storeCameHome bool
+	// whose network's log our servers no longer hold, once logLeaves has read it to its end
+	logsLeft map[weak.Pointer[sidecar.ConfigClient]]bool
 	// takes each device's own store once the device has stopped
 	heldStores *sidecartest.CaseHeldStores
 	// what the stores' last scan read and could not
@@ -317,6 +323,8 @@ func newCaseCloseFor(t testing.TB, reporter sidecartest.CaseReporter, caseId str
 	// after the close said what it found, which it does in a cleanup of its own
 	t.Cleanup(func() { self.sayHandshakes(t) })
 	self.captureServiceLog(t, reporter)
+	// made before the close's own, so it runs once the close has said what it found
+	reporter.Cleanup(func() { self.tellGaps(reporter) })
 	self.sharePath(self.logDir, "the close's own copy of the services' log, which it removes last")
 	self.CaseClose = sidecartest.NewCaseClose(reporter, caseId, settings.Close)
 	self.listenServices(t)
@@ -333,6 +341,42 @@ func (self *caseClose) sharePath(path string, reason string) {
 	for _, root := range leftovers.RootDirectories {
 		if relative, err := filepath.Rel(root, path); err == nil {
 			leftovers.SharedPathReasons[relative] = reason
+		}
+	}
+}
+
+// What connect logs at a device that ends a sequence because an earlier message of it never came: the device, then the one
+// that sent it.
+var caseGapEnd = regexp.MustCompile(`\[r\]([0-9a-f-]{36})<-([0-9a-f-]{36}) s\([0-9a-f-]+\) exit gap timeout`)
+
+// Says in a failed case's log what the native daemons logged last of two devices of which one waited in vain for a message
+// of the other: that end alone does not say what became of the message, and the daemons' files go with the case.
+func (self *caseClose) tellGaps(reporter sidecartest.CaseReporter) {
+	if !reporter.Failed() {
+		return
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	pairs := [][2]string{}
+	for _, item := range self.daemonLogs {
+		for _, match := range caseGapEnd.FindAllStringSubmatch(string(item.Body), -1) {
+			if pair := [2]string{match[1], match[2]}; !slices.Contains(pairs, pair) {
+				pairs = append(pairs, pair)
+			}
+		}
+	}
+	for _, pair := range pairs {
+		for _, item := range self.daemonLogs {
+			lines := []string{}
+			for line := range strings.Lines(string(item.Body)) {
+				if strings.Contains(line, pair[0]) && strings.Contains(line, pair[1]) {
+					lines = append(lines, strings.TrimSpace(line))
+				}
+			}
+			if 0 < len(lines) {
+				lines = lines[max(0, len(lines)-self.settings.GapLineCount):]
+				reporter.Logf("%s of %s and %s, whose message it waited for:\n%s", item.Name, pair[0], pair[1], strings.Join(lines, "\n"))
+			}
 		}
 	}
 }
@@ -692,11 +736,13 @@ func (self *caseClose) watchNet(t testing.TB, net *sidecartest.Net, secretAnswer
 	// a caller's bearer is in the head of a request to the server that checks it; a secret api mints is in api's own
 	// traffic, its answer and then the exchange that spends it, and in no other server's; and a service token is in
 	// the answer that mints it and then a bearer. The compute block, which a compute world adds, checks one as the
-	// others do. A member invite's bearer is in api's answer that mints it and the body that joins by it; its join
-	// secret, which only the two people hold, is in neither and is a kind of its own
+	// others do. A member invite's bearer is in api's answer that mints it and the body that joins by it, or the header
+	// where ur login joins, whose command names its hash alone (§7.5); its join secret, which only the two people hold, is
+	// in none and is a kind of its own
 	expected := [][2]string{
 		{"a bearer sent to ", "api "}, {"service_token", "api response body"},
 		{"member_invite", "api response body"}, {"member_invite", "api request body"},
+		{"member_invite", "api request head"},
 	}
 	for _, name := range append(WorldBlockNames(), worldBlockComputeLedger) {
 		expected = append(expected, [2]string{"a bearer sent to ", name + " request head"}, [2]string{"service_token", name + " request head"})
@@ -1224,14 +1270,37 @@ func (self *caseClose) heardEntries(pin *bridge.AuthPin) ([]*caseHeardEntry, err
 	return entries, nil
 }
 
+// Reads client's log to its end for its record, right before the case takes the log from our servers with no store at home
+// that client could read on from. They answer it nothing after that, and take no entry more (409 local_store).
+func (self *caseClose) logLeaves(ctx context.Context, client *sidecar.ConfigClient) error {
+	self.followLog(client)
+	if err := client.CatchUp(ctx); err != nil {
+		return err
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if self.logsLeft == nil {
+		self.logsLeft = map[weak.Pointer[sidecar.ConfigClient]]bool{}
+	}
+	self.logsLeft[weak.Make(client)] = true
+	return nil
+}
+
 // The network's authorization log as client verified it, oldest first: every signed statement, by its type, a created
 // repo's kind where it is not a general one, and its signer. What each entry proves is worked out again from its bytes: the chain from the entry before it to the one the
 // client holds, and the signature under the key of a sidecar the verified state admits.
 func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient, signerNames map[sidecar.Id]string) *sidecartest.CaseRecord {
 	self.followLog(client)
 	record := self.Records().Add(name, func(ctx context.Context) ([]*sidecartest.CaseRecordEntry, error) {
-		if err := client.CatchUp(ctx); err != nil {
-			return nil, err
+		left := func() bool {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			return self.logsLeft[weak.Make(client)]
+		}()
+		if !left {
+			if err := client.CatchUp(ctx); err != nil {
+				return nil, err
+			}
 		}
 		pin := client.Pin()
 		self.followLog(client)

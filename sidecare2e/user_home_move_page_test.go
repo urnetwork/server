@@ -128,6 +128,11 @@ func TestE2eUserHome4Page(t *testing.T) {
 		cutOff := cutsOffFeatMoveUp(ctx, t, world, moving)
 
 		// one move on both screens
+		defer func() {
+			if t.Failed() {
+				t.Log(laptop.recentLogs())
+			}
+		}()
 		var waits *sdk.SidecarMigration
 		var move *home4PageMove
 		userRecoveryWait(ctx, t, "the NAS's move on the laptop and on ur.io", func() (bool, error) {

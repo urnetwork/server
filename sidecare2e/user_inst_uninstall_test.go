@@ -296,21 +296,27 @@ var (
 	// The daemon writes its logs, its push versions and its bridge's posture for as long as it runs, and, as Dana's phone
 	// writes on in her vault, how far it has read each repo (§11.9's pins, and the reads beside them), which it is
 	// subscribed to, which it ends as it stops, and the map of a ref's names it is making, which it goes on with when it
-	// runs again (evs/epoch).
+	// runs again (evs/epoch). Each write goes first to the end of the network's log (DESIGN-COMPUTE §53.2), a file that the
+	// daemon holds open, so the kernel saw nobody open it.
 	userOffDaemonChange = regexp.MustCompile(`^(gone|changed|new) support-log/[0-9-]+\.seg$|^(gone|changed|new) log/ur\.log(\.[0-9])?$|^(changed|new) net/[0-9a-f-]+/subprotocol/push-versions$|` +
 		`^(gone|changed|new) bridge/[0-9a-f-]+/(posture|state-[0-9]+)$|^(changed|new) net/[0-9a-f-]+/(evs/pins|evs/reads|record/read)(/[0-9a-f-]+)?$|` +
 		`^(gone|changed|new) net/[0-9a-f-]+/evs/epoch(/[0-9a-f-]+){0,2}(/(job|run|part(/[0-9]+)?))?$|` +
-		`^(gone|changed|new) net/[0-9a-f-]+/evs/subscriptions(/[0-9a-f-]+)?$`)
+		`^(gone|changed|new) net/[0-9a-f-]+/evs/subscriptions(/[0-9a-f-]+)?$|^changed net/[0-9a-f-]+/log/[0-9]{20}$`)
 	// A file the daemon is writing stands in tmp/ until it is whole and takes its name: one that stood at the first look is
 	// gone by the second, and beside a daemon that runs on the second look can meet another.
 	userOffWrittenChange = regexp.MustCompile(`^gone tmp/write-[0-9]+$`)
 	userOffWritingChange = regexp.MustCompile(`^(gone|new) tmp/write-[0-9]+$`)
-	// ur uninstall retires its records of the harnesses it left.
 	// What a daemon removes of its own as it works: its bridge's older entries and rows, once newer ones stand in their
-	// place, and a spool it has sent. The identity,
-	// the keys, the configuration and what Dana keeps never go, whichever program removes them.
-	userOffDaemonDrops   = regexp.MustCompile(`^(bridge/[0-9a-f-]+/(entries-[0-9]+|rows-[0-9]+-[0-9]+)|net/[0-9a-f-]+/ingest/spool-epoch(/[0-9a-f-]+)*)$`)
-	userOffRetiredChange = regexp.MustCompile(`^gone harness/(edits/|skills/)?claude\.json$`)
+	// place, and a spool it has sent. The identity, the keys, the configuration and what Dana keeps never go, whichever
+	// program removes them.
+	userOffDaemonDrops = regexp.MustCompile(`^(bridge/[0-9a-f-]+/(entries-[0-9]+|rows-[0-9]+-[0-9]+)|net/[0-9a-f-]+/ingest/spool-epoch(/[0-9a-f-]+)*)$`)
+	// A part of the network's log, and a change of a repo's pins or read records beside the whole it was made on. Only a
+	// daemon removes them, once their content stands elsewhere (userOffFolded; DESIGN-COMPUTE 53.2).
+	userOffLogPart      = regexp.MustCompile(`/net/[0-9a-f-]+/log/[0-9]{20}$`)
+	userOffFoldedChange = regexp.MustCompile(`^(.*/net/[0-9a-f-]+/evs/(?:pins|reads)/[0-9a-f-]+)\.[0-9]{20}$`)
+	// ur uninstall retires its records of the harnesses it left, and with the browsers' manifests the launcher that they
+	// named, which is a program of ur's and nothing of Dana's.
+	userOffRetiredChange = regexp.MustCompile(`^gone (harness/(edits/|skills/)?claude\.json|native-host/ur-native-host)$`)
 	// A config head the daemon keeps for a restart, <version>-<chain> (evs_config_head_kept.go). The next base's takes the
 	// oldest one's place, which only a daemon may remove and only for that (userOffHeadReplaced).
 	userOffKeptHead = regexp.MustCompile(`/net/[0-9a-f-]+/evs/config-heads/[0-9]{20}-[0-9a-f]{16}$`)
@@ -335,14 +341,14 @@ func lookUserOffState(t testing.TB, on *userOffComputer) *userOffStateLook {
 // The changes of <state> that the kernel saw the daemons make since the look: what another device changes in the
 // network's configuration reaches a computer whenever it does, and its daemon then writes its copy, its keys and its
 // bridge's entries, whatever command runs beside it. A change that no daemon was seen to make stays a fault, and so does
-// a file a daemon removed, but for userOffDaemonDrops and a kept config head that newer ones replaced in after, the files
-// of <state> now.
+// a file a daemon removed, but for userOffDaemonDrops, a kept config head that newer ones replaced in after, the files
+// of <state> now, and what after holds in another file.
 func (self *userOffStateLook) daemonsWrote(on *userOffComputer, after map[string]string) *regexp.Regexp {
 	written, dropped := []string{}, []string{}
 	for _, write := range on.Writes()[self.writeCount:] {
 		if name, inside := strings.CutPrefix(write.Path, on.State()+"/"); inside && self.daemons[write.Pid] && !write.Refused {
 			written = append(written, regexp.QuoteMeta(name))
-			if userOffDaemonDrops.MatchString(name) || write.Kind == "unlink" && userOffHeadReplaced(write.Path, after) {
+			if userOffDaemonDrops.MatchString(name) || write.Kind == "unlink" && (userOffHeadReplaced(write.Path, after) || userOffFolded(write.Path, self.files, after)) {
 				dropped = append(dropped, regexp.QuoteMeta(name))
 			}
 		}
@@ -364,6 +370,26 @@ func userOffHeadReplaced(name string, files map[string]string) bool {
 		}
 	}
 	return sidecar.DefaultEvsConfigHeadSettings().KeptHeadCount <= newer
+}
+
+// Whether name, a path in a computer's <state>, is a file whose content a daemon has moved into another one of after: a
+// change of a repo's pins or read records, whose whole was written again since before, or a part of the network's log,
+// which a later part follows, or none where the daemon stopped in order.
+func userOffFolded(name string, before map[string]string, after map[string]string) bool {
+	if whole := userOffFoldedChange.FindStringSubmatch(name); whole != nil {
+		content, there := after[whole[1]]
+		return there && content != before[whole[1]]
+	}
+	if !userOffLogPart.MatchString(name) {
+		return false
+	}
+	parts := []string{}
+	for file := range after {
+		if userOffLogPart.MatchString(file) && path.Dir(file) == path.Dir(name) {
+			parts = append(parts, file)
+		}
+	}
+	return len(parts) == 0 || name < slices.Max(parts)
 }
 
 // Holds that <state> is as it was but for what its daemons wrote and changes one of allowed names: its identity, keys,

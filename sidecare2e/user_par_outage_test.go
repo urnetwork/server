@@ -29,6 +29,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
+	computeledger "github.com/urnetwork/sidecar/controller"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -451,6 +452,20 @@ func par15WidenModels(t testing.TB, ctx context.Context, world *directComputeWor
 	world.awaitBroker(ctx)
 }
 
+// Accepts the network's web search clause, as Dana does before her first search: the device asks for it before a question
+// leaves for the gateway (DESIGN-COMPUTE 21.5).
+func (self *par15Laptop) acceptSearchTerms(t testing.TB, ctx context.Context, world *directComputeWorld) {
+	t.Helper()
+	settings := world.computeLedgerWorld.settings
+	t.Cleanup(installWorldSearchTerms(settings, "Synthetic web search clause."))
+	if _, err := computeledger.ComputeRebuild(world.env, ctx, settings, self.core.Identity().NetworkId, world.inferenceBudgets); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := world.client(self.device).AcceptTerms(ctx, 1); err != nil {
+		t.Fatalf("accept the web search clause: %v", err)
+	}
+}
+
 // Writes the notes both runs read.
 func (self *par15Laptop) note(t testing.TB, ctx context.Context, text string) {
 	t.Helper()
@@ -483,6 +498,8 @@ func (self *par15Laptop) orders(t testing.TB, ctx context.Context, world *direct
 // Signs in to Google as Dana does, then takes its API away.
 func (self *par15Laptop) connectGoogle(t testing.TB, ctx context.Context, outside *par15Outside) {
 	t.Helper()
+	// what the sign-in yields is sealed to the laptop's own key, which gkm takes some two seconds after it enrolled
+	awaitPassiveVaultT3(t, ctx, "gkm to take the laptop's ReaderKey", func(context.Context) (bool, error) { return self.device.HoldsReaderKey(), nil })
 	connector, err := self.core.Connector()
 	if err != nil {
 		t.Fatal(err)
@@ -635,6 +652,7 @@ func runPar15Attended(t *testing.T, stock *parDeskStock) {
 		orders := dana.orders(t, ctx, world, openUserStoreGitDeviceNamed(ctx, t, dana.phone, gitBinary, binDir, gitState, ""), "# Last order\n\n"+par15NotesFact+" "+canary+"\n")
 		dana.connectGoogle(t, ctx, outside)
 		dana.linkCalendar(t, ctx, outside, delivery)
+		dana.acceptSearchTerms(t, ctx, world)
 		// nothing the agent uses is installed here
 		t.Setenv("PATH", t.TempDir())
 

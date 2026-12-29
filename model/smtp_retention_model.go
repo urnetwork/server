@@ -370,7 +370,8 @@ func ExpireSmtpDkimKeys(ctx context.Context, now time.Time, settings *SmtpRetent
 }
 
 // Takes one retired selector out of DNS with its row's move to removed, in a transaction of its own: removed false
-// when a removal or another run took it since the read.
+// when a removal or another run took it since the read. One that its device's removal took stays known as such, for the
+// device to publish again (republishSmtpDkimKeyInTx).
 func expireSmtpDkimKey(ctx context.Context, ref *smtpDkimKeyRef, retiredBefore time.Time, now time.Time) (removed bool, returnErr error) {
 	returnErr = dnsCatchRefusal(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
@@ -398,7 +399,14 @@ func expireSmtpDkimKey(ctx context.Context, ref *smtpDkimKeyRef, retiredBefore t
 			}
 			server.RaisePgResult(tx.Exec(
 				ctx,
-				`UPDATE smtp_dkim_key SET state = $3, remove_time = $4 WHERE selector = $1 AND domain = $2`,
+				`
+				UPDATE smtp_dkim_key
+				SET
+					state = $3,
+					retire_time = CASE WHEN retire_time = remove_time THEN $4::timestamp ELSE retire_time END,
+					remove_time = $4
+				WHERE selector = $1 AND domain = $2
+				`,
 				ref.selector,
 				ref.domain,
 				SmtpDkimKeyStateRemoved,

@@ -932,7 +932,9 @@ func checkUserFlPersonalFloor(t testing.TB, ctx context.Context, world *World, c
 	// Who reads changes after Dana's yes and before the message goes. Her yes
 	// was for other readers, so the message stays. It binds the exact signed
 	// notice and route (QD-2129). After another route the message needs a new
-	// draft, even once the first is back. A revised notice only leaves the yes
+	// draft, even once the first is back. A notice that leaves the company out
+	// is no notice, so a new message has none to go under (owner decision
+	// 1420, DESIGN-COMPUTE 28.13). A revised notice only leaves the yes
 	// without its proof, so the same signed notice lets that message go, once.
 	dana.agent = "planner"
 	changes := []struct {
@@ -942,7 +944,7 @@ func checkUserFlPersonalFloor(t testing.TB, ctx context.Context, world *World, c
 		hold    sidecar.SupportHold
 		resumes bool
 	}{
-		{why: "a route that adds a company its notice does not name", route: userFlSupportRoute{summary: userFlPersonReads, company: userFlTriager, version: 1, unnamed: true}, hold: sidecar.SupportHoldNewDraft},
+		{why: "a route that adds a company its notice does not name", route: userFlSupportRoute{summary: userFlPersonReads, company: userFlTriager, version: 1, unnamed: true}, refusal: sidecar.SupportRefusalDisclosureRequired, hold: sidecar.SupportHoldNewDraft},
 		{why: "a notice revised in place", route: userFlSupportRoute{summary: "A person on URnetwork's support team reads this message.", version: 1, revision: 1}, resumes: true},
 		{why: "a new notice Dana has not accepted", route: userFlSupportRoute{summary: userFlTriageReads, company: userFlTriager, version: 2}, refusal: sidecar.SupportRefusalDisclosureRequired, hold: sidecar.SupportHoldNewDraft},
 	}
@@ -1384,17 +1386,18 @@ const (
 // What each text of a route whose reader is a lab says of the lab's training
 // setting, where it is and how it starts, or that there is none (DESIGN-COMPUTE 47.8).
 var userFlTrainingFacts = map[string][]string{
-	"harness:claude":    {"while \"Help Improve our AI models\" is on, under Settings › Privacy, and keeps them up to 5 years"},
-	"harness:codex":     {"while \"Improve the model for everyone\" is on, under ChatGPT's Settings › Data controls, as it is by default on Free, Plus and Pro"},
-	"harness:grok":      {"\"Improve the model\", under Settings › Data Controls, its default not stated", "doesn't say where Grok Build's choice is"},
-	"harness:agy":       {"Unless you turn off Enable Telemetry, under Antigravity's Settings › Account", "Google doesn't say whether it starts on"},
-	"harness:gemini":    {"On Gemini Code Assist Standard or Enterprise, or a paid API key, Google doesn't train", "a free API key's are used to improve Google's products, and people may read them"},
-	"harness:copilot":   {"unless \"Allow GitHub to use my data for AI model training\" is set to Disabled, in your Copilot settings"},
-	"plan:chatgpt":      {"while \"Improve the model for everyone\" is on, under Settings › Data controls, as it is by default", "doesn't say whether that covers apps that use your plan"},
-	"plan:grok":         {"\"Improve the model\", under Settings › Data Controls", "doesn't say whether that starts on"},
-	"plan:google":       {"Unless you turn off Enable Telemetry in Antigravity's settings", "staff and contractors may read them"},
-	"support:urnetwork": {"URnetwork's agreement with Anthropic bars training on it"},
-	"inference:saygm":   {"may keep or train on what it is sent, as its terms allow"},
+	"harness:claude":  {"while \"Help Improve our AI models\" is on, under Settings › Privacy, and keeps them up to 5 years"},
+	"harness:codex":   {"while \"Improve the model for everyone\" is on, under ChatGPT's Settings › Data controls, as it is by default on Free, Plus and Pro"},
+	"harness:grok":    {"\"Improve the model\", under Settings › Data Controls, its default not stated", "doesn't say where Grok Build's choice is"},
+	"harness:agy":     {"Unless you turn off Enable Telemetry, under Antigravity's Settings › Account", "Google doesn't say whether it starts on"},
+	"harness:gemini":  {"On Gemini Code Assist Standard or Enterprise, or a paid API key, Google doesn't train", "a free API key's are used to improve Google's products, and people may read them"},
+	"harness:copilot": {"unless \"Allow GitHub to use my data for AI model training\" is set to Disabled, in your Copilot settings"},
+	"plan:chatgpt":    {"while \"Improve the model for everyone\" is on, under Settings › Data controls, as it is by default", "doesn't say whether that covers apps that use your plan"},
+	"plan:grok":       {"\"Improve the model\", under Settings › Data Controls", "doesn't say whether that starts on"},
+	// no lab reads for our support: it runs its own models (owner decision 1420, DESIGN-COMPUTE 28.13)
+	"support:urnetwork": {"The agent's models are ones that URnetwork runs itself, on its own machines, so what you send goes to no other company for it",
+		"Before one ever reads it for us, you are told here and asked again"},
+	"inference:saygm": {"may keep or train on what it is sent, as its terms allow"},
 }
 
 // The first task to a harness shows its lab's text whole, though the install

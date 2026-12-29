@@ -208,8 +208,18 @@ func TestE2eUserHome2PairedAgent(t *testing.T) {
 		// a run is claimed in its member's vault, which on an island whose devices all run ur only an install's yes makes
 		installHome1Harness(ctx, t, laptop)
 
-		// Sam registers the phone's key first: the VPN component's setup files a delegation, and a key is reviewed on a
-		// configuration that stands still
+		// Sam registers the phone's key between the two Delegations of the phone's forwarding, since a key is reviewed on a
+		// configuration that stands still: the app files one as it enrolls, and one more for the VPN component that the
+		// case starts then, which holds nothing of the network (DESIGN 18.6)
+		if err := s5Wait(ctx, func() error {
+			core := phone.app.Core()
+			if _, _, ok := core.ConfigFollower().Client().VerifiedState().ForwardingKey(core.Identity().SidecarId); !ok {
+				return errors.New("the phone's app has not delegated its forwarding")
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 		device := newUserBot5Device(ctx, t, phone.app, laptop.Binding.SidecarId)
 		// the app's shell says that the tunnel runs once its VPN component is up: a harness is dialed over no other
 		path := startNet1PhonePath(ctx, t, world)
@@ -310,7 +320,7 @@ func TestE2eUserHome2PairedAgent(t *testing.T) {
 		}
 		terminal.Answer("/quit")
 		terminal.End()
-		finishHome2Reach(ctx, t, islands, closing, "key_register by phone", "delegation by phone", "sidecar_admit by phone",
+		finishHome2Reach(ctx, t, islands, closing, "delegation by phone", "key_register by phone", "sidecar_admit by phone",
 			"sidecar_revoke by phone")
 	})
 	run.Complete()

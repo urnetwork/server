@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/miekg/dns"
 
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/dnsservice"
@@ -206,6 +207,22 @@ func mailDirectMxRepointInTx(ctx context.Context, tx server.PgTx, networkId serv
 	return err
 }
 
+// Points the direct MX that a suspension of root's zone, or of its mail host, withholds at addresses, or at the routers
+// with none left, for the lift to serve.
+func replaceWithheldDirectMxInTx(ctx context.Context, tx server.PgTx, networkId server.Id, root string, addresses []netip.Addr) {
+	apexes := getDnsZoneApexesInTx(ctx, tx, root, networkId)
+	if len(apexes) == 0 {
+		return
+	}
+	if len(addresses) == 0 {
+		addresses = nil
+	}
+	mailHost := dnsMailHostLabel + "." + apexes[0]
+	replaceWithheldDnsRowsInTx(ctx, tx, root, networkId, dnsservice.DnsRecordKindDirect,
+		[]dnsservice.DnsRecordKey{{Owner: mailHost, Type: dns.TypeA}, {Owner: mailHost, Type: dns.TypeAAAA}},
+		dnsMailHostRows(mailHost, addresses, dnsZoneTtl().MxHost))
+}
+
 // One probe's outcome, as api's internal route takes it from mxedge's prober (server.MailDirectMxProbeGateArgs).
 type MailDirectMxProbe struct {
 	NetworkId         server.Id
@@ -289,8 +306,10 @@ const RemovalEffectMailDirectMx = "mail_direct_mx"
 // The removal effect (I-15): each removed sidecar's direct-MX rows go, and in each root the network has a zone in,
 // §12.8's records name its other verified receivers, or the routers with none left, in the deactivation's
 // transaction, whichever process runs it. Idempotent: a removal applied again finds no row and writes nothing. A
-// records write the zone refuses, the tier or mail gone, falls back to the routers, and a zone waiting on its lock
-// is left to its next write, as the TLSA effect leaves it, so a removal never fails on a zone it cannot point.
+// records write the zone refuses, the tier or mail gone, falls back to the routers, and records that a suspension
+// withholds are changed as they are stored, as the TLSA effect changes its own, so the lift never points mx at the
+// removed device again. A removal never fails on a zone it cannot point: one in a root that is restoring is left to a task
+// (scheduleRemovedMailRecordsInTx).
 func applyMailDirectMxRemovalEffectInTx(ctx context.Context, tx server.PgTx, removal *Removal) error {
 	if !server.SidecarMg7Linked() {
 		return nil
@@ -304,20 +323,50 @@ func applyMailDirectMxRemovalEffectInTx(ctx context.Context, tx server.PgTx, rem
 		if err != nil {
 			return err
 		}
-		if removedCount == 0 || !dnsCustomHostLinked() {
+		if removedCount == 0 {
 			continue
 		}
-		for _, root := range getNetworkDnsRootsInTx(ctx, tx, subject.NetworkId) {
-			if err := mailDirectMxRepointInTx(ctx, tx, subject.NetworkId, root); err == nil || IsDnsZoneWaiting(err) {
-				continue
-			}
-			if _, clearErr := DnsClearDirectMxInTx(ctx, tx, subject.NetworkId, root, nil); clearErr != nil &&
-				!errors.Is(clearErr, ErrDnsUnlinked) && !IsDnsZoneWaiting(clearErr) {
-				return clearErr
-			}
+		owed, err := repointRemovedDirectMxInTx(ctx, tx, subject.NetworkId)
+		if err != nil {
+			return err
+		}
+		if owed {
+			scheduleRemovedMailRecordsInTx(ctx, tx, subject.NetworkId)
 		}
 	}
 	return nil
+}
+
+// Points mx at the addresses of the receivers left, or at the routers with none, in each root whose zone of the network
+// holds a direct MX. owed where a root is restoring, which takes no write: its mx stays as it is.
+func repointRemovedDirectMxInTx(ctx context.Context, tx server.PgTx, networkId server.Id) (owed bool, returnErr error) {
+	if !dnsCustomHostLinked() {
+		return false, nil
+	}
+	// a probe that points mx holds this lock to its commit, so what it wrote is read here
+	lockDnsLabelInTx(ctx, tx, networkId)
+	for _, root := range getNetworkDnsRootsInTx(ctx, tx, networkId) {
+		apexes := getDnsZoneApexesInTx(ctx, tx, root, networkId)
+		if len(apexes) == 0 || getDnsDirectMxInTx(ctx, tx, root, networkId, apexes[0]) == nil {
+			continue
+		}
+		err := mailDirectMxRepointInTx(ctx, tx, networkId, root)
+		isPointed := err == nil || isRemovalZoneWaiting(err)
+		if !isPointed {
+			if _, err = DnsClearDirectMxInTx(ctx, tx, networkId, root, nil); err != nil && !errors.Is(err, ErrDnsUnlinked) && !isRemovalZoneWaiting(err) {
+				return false, err
+			}
+		}
+		owed = owed || errors.Is(err, dnsservice.ErrDnsRestoring)
+		if isRemovalZoneSuspended(err) {
+			var addresses []netip.Addr
+			if isPointed {
+				addresses = mailDirectMxPointedInTx(ctx, tx, networkId)
+			}
+			replaceWithheldDirectMxInTx(ctx, tx, networkId, root, addresses)
+		}
+	}
+	return owed, nil
 }
 
 func init() {

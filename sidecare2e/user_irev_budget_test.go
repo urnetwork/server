@@ -333,14 +333,14 @@ func TestE2eUserIrev9(t *testing.T) {
 		if err := desk.view.Prompt(agent.Id().String(), irevGoal); err != nil {
 			t.Fatal(err)
 		}
-		refusesStart := func(turn *userReviewTurn, calls int32) {
+		refusesStart := func(turn *userReviewTurn, calls int32, left string) {
 			t.Helper()
 			if turn.reason != sidecar.HarnessStopCheckFailed || turn.starts != 0 || turn.checks != 0 || path.calls.Load() != calls ||
-				!strings.Contains(turn.message, "Raise the budget (kind 21) or turn off independent review") {
+				!strings.Contains(turn.message, "Raise the budget or turn off independent review: compute budget exceeded: the agent budget for the day has "+left+" left") {
 				t.Fatalf("the short day started, or lost the choice: %s, %q, %d starts, %d checks", turn.reason, turn.message, turn.starts, turn.checks)
 			}
 		}
-		refusesStart(desk.turn(t, ctx, agent), 0)
+		refusesStart(desk.turn(t, ctx, agent), 0, "$0.10")
 		// both things it offered are there to take: a raise a person decides, and
 		// the switch, and neither changed anything by itself
 		day := desk.agentDay(t, ctx, short, "$0.10")
@@ -375,7 +375,7 @@ func TestE2eUserIrev9(t *testing.T) {
 				}
 				lost := ask()
 				desk.agentDay(t, ctx, unheard, "$0.15")
-				refusesStart(ask(), 2)
+				refusesStart(ask(), 2, "$0.15")
 				desk.agentDay(t, ctx, unheard, "$0.15")
 				if err := desk.view.Close(agent.Id().String()); err != nil {
 					t.Fatal(err)

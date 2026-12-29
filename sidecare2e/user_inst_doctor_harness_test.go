@@ -23,6 +23,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest/computer"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -375,7 +376,17 @@ func TestE2eUserInst22Team(t *testing.T) {
 		acme := &userDocWorld{userOffWorld: &userOffWorld{userVariantWorld: side, kit: world.kit, release: world.release, t: world.t}, closing: world.closing}
 		on := acme.NewRecorded(ctx, t, "desktop", "codex")
 		on.SignIn(ctx, t, "--invite="+invite.Link)
-		approveUserJoin(ctx, t, newCasePerson(world.closing, "ben", nil), "Ben's phone", ben.app, on.Binding.IdentityPublicKey)
+		request := approveUserJoin(ctx, t, newCasePerson(world.closing, "ben", nil), "Ben's phone", ben.app, on.Binding.IdentityPublicKey)
+		anchor, err := ben.app.Core().LogAnchor()
+		if err != nil {
+			t.Fatal(err)
+		}
+		number, err := sidecar.SafetyNumber(anchor.GenesisSha256, bridge.SigningKeyHash(on.Binding.IdentityPublicKey))
+		if err != nil {
+			t.Fatal(err)
+		}
+		world.closing.Screens().Showed("Ben's phone", "the request of Sam's desktop", request.SafetyNumber)
+		world.closing.Screens().Says("Ben's phone", "the request of Sam's desktop", number)
 		on.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 		names := map[sidecar.Id]string{ben.app.Core().Identity().SidecarId: "Ben's phone", on.Binding.SidecarId: "Sam's desktop"}
 		for _, member := range team.Members() {

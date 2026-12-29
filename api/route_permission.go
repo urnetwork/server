@@ -374,6 +374,9 @@ type roleCredential struct {
 	scopes []string
 	// A signed person's session may visit a site published by a Team they belong to.
 	signedInPerson bool
+	// it is that sign-in and no team's IdP gave it, so it speaks for the
+	// person beside the team too (session/team_sign_in.go)
+	ownSignIn bool
 }
 
 // The role credential of the request, false for none the gate asks about: no
@@ -418,10 +421,12 @@ func roleCredentialOf(r *http.Request) (*roleCredential, bool) {
 			byJwt.MemberId = &memberId
 		}
 		memberId := *byJwt.MemberId
+		signedInPerson := byJwt.ClientId == nil && byJwt.ApiKeyId == nil && !byJwt.GuestMode
 		return &roleCredential{
 			networkId:      byJwt.NetworkId,
 			memberId:       &memberId,
-			signedInPerson: byJwt.ClientId == nil && byJwt.ApiKeyId == nil && !byJwt.GuestMode,
+			signedInPerson: signedInPerson,
+			ownSignIn:      signedInPerson && !byJwt.TeamSso,
 		}, true
 	case strings.HasPrefix(authorization, "DPoP "):
 		claims := &oauth.AdminTokenClaims{}
@@ -500,6 +505,22 @@ func refuseRolePermission(r *http.Request, routeKey string) bool {
 				}
 			case "POST /oauth/device_consent", "POST /oauth/device_approve":
 				if oauth.IsUrcliOwnLeaveDeviceRequest(r, credential.networkId, *credential.memberId) || oauth.IsUrcliSignInDeviceRequest(r) {
+					return false
+				}
+			}
+		}
+		// And the one that accepts an invitation the person was sent
+		// (oauth/urcli_own_join.go), which is their own account's act and so
+		// never a team's IdP's.
+		if refused && ok && credential.ownSignIn &&
+			model.AccessAndScopesPermit(access, credential.scopes, model.RolePermissionSelf) {
+			switch routeKey {
+			case "POST /oauth/consent", "POST /oauth/authorize":
+				if oauth.IsUrcliInviteAcceptRequest(r) {
+					return false
+				}
+			case "POST /oauth/device_consent", "POST /oauth/device_approve":
+				if oauth.IsUrcliInviteAcceptDeviceRequest(r) {
 					return false
 				}
 			}

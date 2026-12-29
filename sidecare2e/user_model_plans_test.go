@@ -21,6 +21,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -272,6 +273,19 @@ func TestE2eUserModel7(t *testing.T) {
 		if err := issuer.Oauth().EndGrant(issuer.Oauth().Grants()[2].RefreshToken); err != nil {
 			t.Fatal(err)
 		}
+		// The company named no reset, so none of the phone's calls leaves for its plan until Dana tries it again
+		// (DESIGN-COMPUTE 30.9). The laptop has a login of its own, which no limit holds.
+		atLimit = len(userPlanCalls(t, chat))
+		var limited *sidecar.InferError
+		if _, err := phone.ask(ctx, userPlanChatGptModel, "Is my plan back?"); !errors.As(err, &limited) || limited.Code != sidecar.InferErrorPlanLimit || len(userPlanCalls(t, chat)) != atLimit {
+			t.Fatalf("the phone's plan at its limit: %v, after %d more calls to the company", err, len(userPlanCalls(t, chat))-atLimit)
+		}
+		if err := phoneApp.Plans().TryAgain(sidecar.PlanIdChatGpt); err != nil {
+			t.Fatalf("Try again on the phone: %v", err)
+		}
+		if tried := userPlanViews(t, phoneApp); len(tried) != 1 || tried[0].State != sidecar.ConnectionStateActive {
+			t.Fatalf("the phone's plans after Try again: %+v", tried)
+		}
 		askUserModel7Together(t, chat, "after the old phone went", 1, atLaptop, &userModel7Asker{name: "the phone", exit: phone.leaf.device, ask: askUserModel7On(ctx, phone, userPlanChatGptModel)})
 		answered := len(userPlanCalls(t, chat))
 		if _, err := lost.ask(ctx, userPlanChatGptModel, "Is the old login still here?"); err == nil {
@@ -488,6 +502,12 @@ func TestE2eUserModel7Leave(t *testing.T) {
 		closing.settings.Privacy.UnshownKindReasons[refused] = "the call is refused before any screen draws it"
 		closing.plant(refused, asked)
 		// Cleo's removal is Ana's act. It ends no login at the company, and Cleo's devices use none from then on.
+		// The team's directory ends her clients before Ana's device signs, so each may be refused before there is a signature
+		// that says why (DESIGN 5.6, D-CORE-29).
+		if err := closing.Surprises().Expect("Cleo's devices are refused before her removal is signed", sidecartest.CaseSurpriseAlarm,
+			"^"+string(sidecar.SidecarEventRefused)+"$", 0, len(cleo.devices)); err != nil {
+			t.Fatal(err)
+		}
 		requests := len(issuer.Requests()) + len(chat.Requests())
 		if _, err := team.RemoveMember(ctx, team.Owner, team.Owner.Devices()[0], cleo.member); err != nil {
 			t.Fatal(err)

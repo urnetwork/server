@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -87,7 +88,7 @@ func userToolVaultStatements(ctx context.Context, t testing.TB, world *userToolW
 	t.Helper()
 	owner := world.network.Owner()
 	config := owner.Follower().Client()
-	later := ""
+	maker, later := "", ""
 	awaitPassiveVaultT3(t, ctx, "the person to have one vault", func(step context.Context) (bool, error) {
 		if err := config.CatchUp(step); err != nil {
 			return false, err
@@ -102,28 +103,30 @@ func userToolVaultStatements(ctx context.Context, t testing.TB, world *userToolW
 			if repo.GetKind() != protocol.RepoKind_REPO_KIND_VAULT || !bytes.Equal(repo.GetOwnerMemberId(), owner.MemberId.Bytes()) {
 				continue
 			}
+			signer := repo.GetDeletion().GetSigner()
 			if repo.GetDeletion() == nil {
 				standing += 1
-				continue
+				signer = userRepoMade(repo).GetSigner()
 			}
-			signerId, err := sidecar.IdFromBytes(repo.GetDeletion().GetSigner())
+			signerId, err := sidecar.IdFromBytes(signer)
 			if err != nil {
 				return false, err
 			}
-			later = deviceNames[signerId]
+			if repo.GetDeletion() == nil {
+				maker = deviceNames[signerId]
+			} else {
+				later = deviceNames[signerId]
+			}
 		}
 		return standing == 1, nil
 	})
-	// where both devices filed one, the earlier in the log stands and the other's maker took it away again
-	// (createUserToolVault)
-	switch later {
-	case "":
-		return []string{"repo_create(vault) by " + userToolLaptop}
-	case userToolPhone:
-		return []string{"repo_create(vault) by " + userToolLaptop, "repo_create(vault) by " + userToolPhone, "repo_delete by " + userToolPhone}
-	default:
-		return []string{"repo_create(vault) by " + userToolPhone, "repo_create(vault) by " + userToolLaptop, "repo_delete by " + userToolLaptop}
+	// the first of her devices to stand made it, whichever that was (DESIGN 11.12). Where both filed one, the earlier in
+	// the log stands and the other's maker took it away again (createUserToolVault)
+	statements := []string{"repo_create(vault) by " + maker}
+	if later != "" {
+		statements = append(statements, "repo_create(vault) by "+later, "repo_delete by "+later)
 	}
+	return statements
 }
 
 // Another person of the case may have filed a vault from two devices at once. The later one deletes its own before
@@ -138,6 +141,25 @@ func (self *userToolClose) lostVaults(ctx context.Context, t testing.TB, client 
 func lostVaultStatements(ctx context.Context, t testing.TB, client *sidecar.ConfigClient, memberId sidecar.Id, deviceNames map[sidecar.Id]string) []string {
 	t.Helper()
 	statements := []string{}
+	for _, entry := range lostVaultEntries(ctx, t, client, memberId, deviceNames) {
+		statements = append(statements, entry.statement)
+	}
+	return statements
+}
+
+// One statement of a network's log.
+type userLogEntry struct {
+	// "<type> by <device>"
+	statement string
+	// its position in the log
+	n uint64
+}
+
+// The entries of the vaults that lost such a race: the product takes a losing vault away again whenever its device gets
+// to it, beside what the case does meanwhile. No device makes more than one, and each takes away its own.
+func lostVaultEntries(ctx context.Context, t testing.TB, client *sidecar.ConfigClient, memberId sidecar.Id, deviceNames map[sidecar.Id]string) []*userLogEntry {
+	t.Helper()
+	entries := []*userLogEntry{}
 	if err := client.CatchUp(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -145,11 +167,18 @@ func lostVaultStatements(ctx context.Context, t testing.TB, client *sidecar.Conf
 	if err != nil {
 		t.Fatal(err)
 	}
-	standing := 0
+	standing, made := 0, map[sidecar.Id]int{}
 	for _, repoId := range state.RepoIds() {
 		repo := state.Repo(repoId)
 		if repo.GetKind() != protocol.RepoKind_REPO_KIND_VAULT || !bytes.Equal(repo.GetOwnerMemberId(), memberId.Bytes()) {
 			continue
+		}
+		makerId, err := sidecar.IdFromBytes(userRepoMade(repo).GetSigner())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if made[makerId] += 1; 1 < made[makerId] {
+			t.Errorf("a person's %s made %d vaults", deviceNames[makerId], made[makerId])
 		}
 		if repo.GetDeletion() == nil {
 			standing += 1
@@ -159,12 +188,35 @@ func lostVaultStatements(ctx context.Context, t testing.TB, client *sidecar.Conf
 		if err != nil {
 			t.Fatal(err)
 		}
-		statements = append(statements, "repo_create(vault) by "+deviceNames[signerId], "repo_delete by "+deviceNames[signerId])
+		if signerId != makerId {
+			t.Errorf("a person's %s took away the vault that the %s made", deviceNames[signerId], deviceNames[makerId])
+		}
+		entries = append(entries, &userLogEntry{statement: "repo_create(vault) by " + deviceNames[signerId], n: userRepoCreatedAt(repo)},
+			&userLogEntry{statement: "repo_delete by " + deviceNames[signerId], n: repo.GetDeletion().GetDeletedAt()})
 	}
 	if 1 < standing {
 		t.Errorf("a person has %d vaults", standing)
 	}
-	return statements
+	return entries
+}
+
+// Where the log created repo, whose rows keep it as its first admin's.
+func userRepoCreatedAt(repo *protocol.AclRepo) uint64 {
+	if first := userRepoMade(repo); first != nil {
+		return first.GetAt()
+	}
+	return math.MaxUint64
+}
+
+// The row of repo's creation, its first admin's; nil for a repo without one.
+func userRepoMade(repo *protocol.AclRepo) *protocol.AclRepoAdminRow {
+	var first *protocol.AclRepoAdminRow
+	for _, admin := range repo.GetAdmins() {
+		if first == nil || admin.GetAt() < first.GetAt() {
+			first = admin
+		}
+	}
+	return first
 }
 
 // The person is a member of a team that others set up (settings.Person): names is the devices of its other members, and

@@ -2864,6 +2864,9 @@ func TestE2eUserDue17(t *testing.T) {
 		app := newDueHostView(t, "laptop", desk.app)
 		app.registerKey(t)
 		desk.skipReview(ctx, t)
+		// Her agent starts its helpers on the other two as in an app that runs its
+		// own core, for the reason that openSessions gives.
+		t.Cleanup(laptop.device.Sidecar().UseMemberReplicaForTest(t))
 
 		// Dana's list names both machines, and the agent is told to use them.
 		var listed string
@@ -3512,6 +3515,13 @@ func TestE2eUserDue18Helpers(t *testing.T) {
 	// The close holds the case to a P0 test's five minutes, as in TestE2eUserDue18.
 	settings.Timeout = 9 * time.Minute
 	settings.Hosts = append(settings.Hosts, build)
+	settings.Configure = func(host string, core *sidecar.SidecarSettings) {
+		if host == build.Name {
+			// her enclave's run has 32 at work, or half its logical cores (DESIGN-COMPUTE 34.8). This core of it runs as a
+			// desktop's does, whose 200 are not its own
+			core.Harness.AgentDesktopConcurrentCount = 1
+		}
+	}
 	settings.ContextWindow = 1024 * 1024
 	// 500 helpers journal some ten thousand entries. Dana's daemons send them while the helpers work, not all at once when
 	// she reads the run.
