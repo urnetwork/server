@@ -417,11 +417,11 @@ func (self *noticeReleases) deferrals() []*noticeDeferral {
 		},
 		{
 			tracks: []string{"attest-m15-02"}, what: "a device's own check of a machine's GPUs",
-			// machines with eight sound GPUs, which NVIDIA says nothing against: only a check of the device's own would
-			// read from their reports which mode they talk to each other in
+			// machines with sound GPUs while NVIDIA's service gives no answer: only a check of the device's own would take
+			// their measurements for good
 			ready: func(context.Context) {},
 			offered: func(ctx context.Context) string {
-				willing := &userTeeGpuState{name: self.listing("willing"), gpus: userTeeGpuCount, asked: true, claims: []string{}, check: sidecar.AttestCheckGpu}
+				willing := &userTeeGpuState{name: self.listing("willing"), nras: computetest.FakeNrasFaultUnavailable, asked: true, check: sidecar.AttestCheckGpu}
 				if self.held.Load() {
 					return self.teeReached(ctx, willing)
 				}
@@ -611,7 +611,7 @@ func TestE2eUserNotice1(t *testing.T) {
 			closing = made
 			leaveUserTeeChecks(closing, userTeeRecorded)
 		},
-		Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, SharedClock: true, GpuModel: "h100", Evidence: evidence, LocalModel: true,
+		Instances: userTeeMachines(3), FirstTokenP95: 2 * time.Second, SharedClock: true, GpuModel: "b200", Evidence: evidence, LocalModel: true,
 		// a gate's result, a policy and a list are read at the next question, not within minutes of it
 		Broker: func(settings *computeservice.ComputeEngineSettings) {
 			settings.Providers.StatusMaxAge, settings.Broker.CatalogCacheMaxAge = 0, 0
@@ -633,8 +633,8 @@ func TestE2eUserNotice1(t *testing.T) {
 		releases.install(noticeManifest(world.local, false))
 		releases.install(noticeManifest(world.local, true))
 
-		// the policy pins a machine of eight GPUs too, which NVIDIA is asked about
-		world.listGpuMachines(&userTeeGpuState{name: "pinned", gpus: userTeeGpuCount})
+		// the policy pins machines with GPUs, which NVIDIA is asked about
+		world.listGpuMachines(&userTeeGpuState{name: "pinned"})
 		world.publishGpuPolicy(nil)
 		dana := world.addPerson(ctx, "user-notice-1-dana")
 		if err := dana.running.InstallAttestCollateralEgressForTest(userTeeVendorRoute{net: world.seller.net}, world.seller.net.RootCAs()); err != nil {

@@ -850,6 +850,21 @@ func newUserTeeWorld(ctx context.Context, t testing.TB, ledger *computeLedgerWor
 	return self
 }
 
+// Puts service's line in policy, with what it asks of the machines' GPUs. A line that is not Chutes' may not name a driver
+// with a known hole as its lowest (owner decision 1703).
+func (self *userTeeWorld) applySeller(policy *sidecar.ComputePolicy, service *computetest.FakeTeeService) {
+	service.ApplyPolicy(policy)
+	for _, profile := range policy.Provider(service.Slug()).Profiles {
+		if profile.GpuCount == 0 {
+			continue
+		}
+		self.seller.evidence.GpuFloor(profile)
+		if service.Slug() != userTeeSlug && profile.GpuDriverMin == userTeeGpuDriver {
+			profile.GpuDriverMin = computetest.DefaultFakeTeeEvidenceSettings().GpuDriverVersion
+		}
+	}
+}
+
 // Signs and publishes the next policy version, with the seller's line, the machines' measurements and the model's
 // signed first-token time; adjust edits it first. The broker holds it at once, a device at its next fetch.
 func (self *userTeeWorld) publishPolicy(adjust func(*sidecar.ComputePolicy)) {
@@ -857,15 +872,10 @@ func (self *userTeeWorld) publishPolicy(adjust func(*sidecar.ComputePolicy)) {
 	policy := self.fakePolicy.NewPolicy(self.policy.Policy.Version + 1)
 	policy.Direct.Providers = []*sidecar.ComputePolicyDirect{self.provider.PolicyDirect()}
 	self.seller.evidence.ApplyPolicy(policy)
-	self.seller.service.ApplyPolicy(policy)
 	if self.args.GpuModel != "" {
 		self.seller.evidence.ApplyGpuPolicy(policy)
-		for _, profile := range policy.Provider(self.seller.service.Slug()).Profiles {
-			if 0 < profile.GpuCount {
-				self.seller.evidence.GpuFloor(profile)
-			}
-		}
 	}
+	self.applySeller(policy, self.seller.service)
 	if 0 < self.args.FirstTokenP95 {
 		milliseconds := self.args.FirstTokenP95.Milliseconds()
 		policy.Provider(self.seller.service.Slug()).Models[0].HarnessSettings = &sidecar.HarnessModelSettings{

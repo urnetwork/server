@@ -210,22 +210,20 @@ func testComputePolicyMeasured(label string, byteCount int) string {
 	return hex.EncodeToString(value[:byteCount])
 }
 
-// What no check shows of the TEE provider's machines, as its disclosure has to say.
-const testComputePolicyGpuSentence = "We can’t prove that the GPU is in the same machine as the processor we checked. For that we rely on teetest."
-
 // The first policy's change set: a TEE provider with a model and a reproduced profile, a direct provider, two
 // disclosures and the support line, every value synthetic, the TEE provider's disclosure saying the external audit is
-// pending as a production release's must until it passes, and whose word puts the GPU into its machine.
+// pending as a production release's must until it passes.
 const testComputePolicyFirstChanges = `{
   "roots": {"intel_sgx": ["%[2]s"], "amd_arks": [], "nvidia_device": [], "nvidia_nras": ["%[3]s"]},
   "tcb": {"tdx": {"statuses": ["UpToDate"], "advisories": [], "min_tcb_evaluation_data_number": 17},
     "snp": {"min_firmware": [], "policy_bits_set": 0, "policy_bits_clear": 0}, "max_ages": []},
   "providers": [{
     "id": "teetest", "cpus": ["tdx"], "schemes": ["chutes-e2e-v1"], "label": "AP", "roots": [],
-    "models": [{"model": "test-model-27b", "provider_model_id": "chute-test-0001"}],
+    "models": [{"model": "test-model-27b", "provider_model_id": "chute-test-0001", "gpu_count": 1}],
     "profiles": [{"id": "teetest-2026.12.1", "guest_version": "test-1", "cpu": "tdx",
       "mrtd": "%[1]s", "rtmr0": "%[1]s", "rtmr1": "%[1]s", "rtmr2": "%[1]s", "rtmr3": "%[1]s",
-      "xfam": "", "measurement": "", "single_socket": false, "gpu_model": "b200", "gpu_count": 1, "payload_root_sha256": "",
+      "xfam": "", "measurement": "", "single_socket": false, "gpu_model": "b200", "gpu_count": 1, "gpu_topology": "single",
+      "gpu_driver_min": "595.112.13", "gpu_vbios_releases": [{"version": "97.00.AB.00.01", "release": "1.2.1"}], "payload_root_sha256": "",
       "expires_ms": 1830000000000, "replayed": [], "review": "reproduced", "review_list_sha256": ""}]
   }],
   "direct": {"providers": [{"slug": "directtest", "api_host": "api.directtest.example", "receiver_hotkey": "5Ctestreceiver", "netuid": 4201,
@@ -235,7 +233,7 @@ const testComputePolicyFirstChanges = `{
   "support": {"host": "feedback.test.example", "subprocessors": [{"name": "Test triage", "purpose": "reads support's entries for triage", "retention": "30 days", "hosts": ["model.test.example"]}]},
   "disclosures": [
     {"change": "fact", "disclosure": {"id": "inference:teetest", "version": 1, "revision": 0, "grace_days": 14, "since_ms": 0,
-      "locales": [{"locale": "en", "summary": "Synthetic test text one.", "exposed": ["Synthetic exposed one.", "` + testComputePolicyGpuSentence + `", "The external audit of the code on your device that checks the TEE is still pending."], "private": ["Synthetic private one."]}]}},
+      "locales": [{"locale": "en", "summary": "Synthetic test text one.", "exposed": ["Synthetic exposed one.", "The external audit of the code on your device that checks the TEE is still pending."], "private": ["Synthetic private one."]}]}},
     {"change": "fact", "disclosure": {"id": "support:urnetwork", "version": 1, "revision": 0, "grace_days": 0, "since_ms": 0,
       "locales": [{"locale": "en", "summary": "Synthetic support text one.", "exposed": ["Test triage reads it and keeps it 30 days."], "private": ["Synthetic private one."]}]}}
   ]
@@ -917,7 +915,7 @@ func TestComputePolicyProductionReleaseRules(t *testing.T) {
 		disclosure := func(change string, version int, revision int, summary string) string {
 			return fmt.Sprintf(`{"disclosures": [{"change": %q, "disclosure": {"id": "inference:teetest", "version": %d, "revision": %d,
 			  "grace_days": 14, "since_ms": 0, "locales": [{"locale": "en", "summary": %q,
-			  "exposed": ["Synthetic exposed one.", %q], "private": ["Synthetic private one."]}]}}]}`, change, version, revision, summary, testComputePolicyGpuSentence)
+			  "exposed": ["Synthetic exposed one."], "private": ["Synthetic private one."]}]}}]}`, change, version, revision, summary)
 		}
 		words := filepath.Join(world.directory, "work-words.json")
 		if out, err := world.run("build", words, "--previous="+filepath.Join(world.tree, "1.json"),

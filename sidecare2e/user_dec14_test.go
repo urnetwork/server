@@ -43,7 +43,7 @@ func TestE2eUserDec14(t *testing.T) {
 	// the seller says one machine is idle and every other full. It answers first too, so it wins the pairs it is in.
 	var closing *caseClose
 	const marker = "the operator's staging-only name"
-	runUserTeeCaseOf(t, "DEC-14", &userTeeWorldArgs{Instances: machines, GpuModel: "h100", Evidence: userTeeGpuEvidence(t), FirstTokenP95: time.Millisecond, FirstTokenWaits: true, PendingAudits: true, Close: func(made *caseClose) {
+	runUserTeeCaseOf(t, "DEC-14", &userTeeWorldArgs{Instances: machines, GpuModel: "b200", Evidence: userTeeGpuEvidence(t), FirstTokenP95: time.Millisecond, FirstTokenWaits: true, PendingAudits: true, Close: func(made *caseClose) {
 		closing = made
 		leaveUserTeeChecks(closing, userTeeRecorded)
 		closing.settings.Privacy.UnshownKindReasons[marker] = "no output may show it, and each refusal is held to naming its line alone"
@@ -82,14 +82,14 @@ func TestE2eUserDec14(t *testing.T) {
 		world.reached("the draws")
 
 		// 2. and 3. The policy the next sitting would sign, held to the operator's registry and to its readers. The seller's
-		// machines have a GPU each by then, as the pipeline asks of what it signs, and its text says what no check shows of them
-		// and, as those of the direct provider and the enclaves do, that its external audit is pending.
+		// machines have GPUs by then, as the pipeline asks of what it signs, and its text says what is true of them and, as
+		// those of the direct provider and the enclaves do, that its external audit is pending.
 		world.listSoundGpuMachines("sitting")
 		world.publishPolicy(func(policy *sidecar.ComputePolicy) {
 			provider := policy.Provider(world.seller.service.Slug())
 			provider.Profiles = slices.DeleteFunc(provider.Profiles, func(profile *sidecar.ComputePolicyProfile) bool { return profile.GpuCount == 0 })
 			text := policy.Disclosure(userTeeDisclosure).English()
-			text.Exposed = append(text.Exposed, userTeeGpuPlacementLine, sidecar.ComputePolicyExternalAuditLine)
+			text.Exposed = append(text.Exposed, userTeeGpuDriverLine, userTeeGpuSharedLine, sidecar.ComputePolicyExternalAuditLine)
 		})
 		operator := newUserDec14Operator(world)
 		closing.Plant(closing.currentCapture(), marker, operator.marker)

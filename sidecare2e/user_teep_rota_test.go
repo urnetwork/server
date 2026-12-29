@@ -49,7 +49,7 @@ func userTeepArgs(args *userTeeWorldArgs, says ...string) *userTeeWorldArgs {
 // pipeline signs no line for one that names none.
 func userTeepRotaArgs(t testing.TB, args *userTeeWorldArgs, says ...string) *userTeeWorldArgs {
 	t.Helper()
-	args.Instances, args.GpuModel, args.Evidence = userTeeOnGpus(userTeeSlug, args.Instances), "h100", userTeeGpuEvidence(t)
+	args.Instances, args.GpuModel, args.Evidence = userTeeOnGpus(userTeeSlug, args.Instances), "b200", userTeeGpuEvidence(t)
 	return userTeepArgs(args, says...)
 }
 
@@ -224,7 +224,7 @@ func (self *userTeeWorld) addBeside(text *sidecar.ComputePolicyDisclosureText) *
 	self.t.Helper()
 	other := self.addSeller(userTeepOther, 100, userTeeWeights, userTeeBenchScore)
 	self.publishPolicy(func(policy *sidecar.ComputePolicy) {
-		other.service.ApplyPolicy(policy)
+		self.applySeller(policy, other.service)
 		policy.Disclosure(userTeeDisclosure).Locales = []*sidecar.ComputePolicyDisclosureText{text}
 		disclosure := self.fakePolicy.Disclosure(userTeepOtherDisclosure, 1, time.Now().UTC())
 		disclosure.Locales = []*sidecar.ComputePolicyDisclosureText{userTeepNamed(text, userTeepOtherName)}

@@ -70,7 +70,7 @@ func (self *userTeeWorld) pinSellers(others ...*userTeeOtherSeller) {
 		picked := policy.Provider(userTeeSlug).Models[0]
 		picked.Weights, picked.BenchTasks, picked.BenchScore = userTeeWeights, userTeeBenchTasks, &score
 		for _, other := range others {
-			other.service.ApplyPolicy(policy)
+			self.applySeller(policy, other.service)
 			other.prices.PinList(policy.Provider(other.service.Slug()))
 		}
 	})
