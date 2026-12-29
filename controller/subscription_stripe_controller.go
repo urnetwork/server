@@ -213,6 +213,8 @@ type StripeEventChargeObject struct {
 	PaymentIntent  string `json:"payment_intent"`
 	Amount         int    `json:"amount"`
 	AmountRefunded int    `json:"amount_refunded"`
+	// its payment intent's, as they were when the charge was made
+	Metadata map[string]string `json:"metadata"`
 	// embedded on older API versions' charge.refunded payloads; newer
 	// versions omit it and the refunds are listed by charge instead
 	Refunds *StripeEventChargeRefundList `json:"refunds"`
@@ -2128,6 +2130,11 @@ func stripeRestoreWonDisputeInConn(
 				return nil, err
 			}
 		}
+	}
+	if _, own := computeStripeOwnNetworkInConn(connOwner, ctx, charge.PaymentIntent, charge.Invoice); own {
+		// a person's own compute credit, which waits for a review (compute_stripe_reversal.go)
+		handled := computeStripeProcess().disputeWonInConn(connOwner, ctx, dispute.Id, charge.Id, audit)
+		return &stripeDisputeWonOutcome{handled: handled, reason: stripeDisputeReasonComputeReview}, nil
 	}
 	details := map[string]any{
 		"charge":     charge.Id,

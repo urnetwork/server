@@ -21,6 +21,10 @@ package controller
 //	    paid for, or what its Checkout purchase bought; a partial refund
 //	    ends nothing (what the charge bought stays paid for) and is recorded
 //	    with partial for the operator, as the webhook records it
+//	refund or dispute of a person's own compute credit (a pack, a top-up, a
+//	    plan's month, pay as you go), not in the ledger    -> its credit is
+//	    reversed after the run (compute_stripe_reversal.go); one whose credit
+//	    isn't written yet is read again by the next run
 //	refund failed or canceled                              -> nothing: the
 //	    money stayed with us
 //	refund already in the ledger                           -> nothing, and no
@@ -72,6 +76,8 @@ type stripeReconcileRefund struct {
 	Amount        int    `json:"amount"`
 	// pending, requires_action, succeeded, failed or canceled
 	Status string `json:"status"`
+	// names the compute ledger's own refunds
+	Metadata map[string]string `json:"metadata"`
 }
 
 type stripeReconcileRefundList struct {
@@ -292,6 +298,7 @@ func (self *paymentReconcileRun) reconcileStripeRefund(refund *stripeReconcileRe
 		refund.Charge,
 		refund.Amount,
 		model.PaymentReconcileActionRefunded,
+		refund.Metadata[ComputeStripeMetadataRefund] != "",
 	)
 }
 
@@ -314,19 +321,22 @@ func (self *paymentReconcileRun) reconcileStripeDispute(dispute *StripeEventDisp
 		dispute.Charge,
 		dispute.Amount,
 		model.PaymentReconcileActionDisputed,
+		false,
 	)
 }
 
 // Reads the charge a refund or dispute (reversalId) took money back from, and
 // handles the reversal through the webhook's gate (stripeHandleRefundInConn),
 // or in a dry run records what the gate would end. A dispute keeps nothing of
-// the charge; a refund keeps what the charge still holds. false when the
-// budget ran out before anything was acted on.
+// the charge; a refund keeps what the charge still holds. byComputeLedger is a
+// refund the compute ledger made itself. false when the budget ran out before
+// anything was acted on.
 func (self *paymentReconcileRun) reconcileStripeChargeReversal(
 	reversalId string,
 	chargeId string,
 	amount int,
 	action string,
+	byComputeLedger bool,
 ) bool {
 	ctx := self.clientSession.Ctx
 	store := model.SubscriptionMarketStripe
@@ -379,6 +389,16 @@ func (self *paymentReconcileRun) reconcileStripeChargeReversal(
 	}
 	if 0 < amount {
 		details["amount"] = amount
+	}
+
+	if taken, done := self.reconcileStripeComputeOwn(charge, &stripeComputeReversal{
+		charge: charge, reversalId: reversalId, action: action, amount: amount, details: details,
+		own: &computeStripeReversal{
+			ids: []string{reversalId}, chargeId: charge.Id, chargeback: action == model.PaymentReconcileActionDisputed,
+			byLedger: byComputeLedger, partial: keepsPaidAmount,
+		},
+	}); taken || !done {
+		return done
 	}
 
 	if self.dryRun {

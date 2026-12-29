@@ -29,7 +29,8 @@ package controller
 //	                                       reverses nothing
 //	                                       of a pay-as-you-go invoice, which no lot is named for: the blocks it billed
 //	                                       reversed the same way (paygoReversed); a Team's goes on to its own handlers
-//	charge.dispute.closed                  a dispute won alarms for a person's review, who restores what it took
+//	charge.dispute.closed                  a dispute won alarms once for a person's review, who restores what it took;
+//	                                       no event of it reverses anything after that (compute_stripe_reversal.go)
 //	refund.created, refund.updated, charge.refund.updated, charge.dispute.updated, charge.dispute.funds_reinstated
 //	                                       on a compute intent: acknowledged, charge.refunded and the dispute events
 //	                                       doing the work
@@ -174,7 +175,7 @@ func (self *ComputeServerStripe) Webhook(ctx context.Context, event *StripeWebho
 			return answer(self.disputed(ctx, object, intentId))
 		case "charge.dispute.closed":
 			if object.Status == stripeDisputeStatusWon {
-				sidecarcontroller.ComputeRaiseAlarm(self.deps.Env(), ComputeAlarmPurchaseDisputeWon)
+				return answer(self.disputeWonOnce(ctx, object.Id, stripeIdFromRaw(object.Charge)))
 			}
 		}
 		return answer(nil)
@@ -491,27 +492,6 @@ func (self *ComputeServerStripe) canceled(ctx context.Context, intentId string) 
 	return self.release(ctx, client, intent)
 }
 
-// Whether every refund of chargeId is one the ledger made itself: its metadata names compute_refund. A charge with no
-// listed refund has none of the ledger's.
-func (self *ComputeServerStripe) refundsByLedger(ctx context.Context, client *stripe.Client, chargeId string) (bool, error) {
-	params := &stripe.RefundListParams{Charge: stripe.String(chargeId)}
-	params.Limit = stripe.Int64(self.settings.RefundListMaxCount)
-	read := int64(0)
-	for refund, err := range client.V1Refunds.List(ctx, params).All(ctx) {
-		if err != nil {
-			return false, fmt.Errorf("compute stripe: the refunds of %s: %w", chargeId, err)
-		}
-		read += 1
-		if refund.Metadata[ComputeStripeMetadataRefund] == "" {
-			return false, nil
-		}
-		if self.settings.RefundListMaxCount <= read {
-			break
-		}
-	}
-	return 0 < read, nil
-}
-
 // charge.refunded on a compute intent (see the file header).
 func (self *ComputeServerStripe) refunded(ctx context.Context, charge *computeStripeEventObject, intentId string) error {
 	if !self.deps.Active() {
@@ -524,23 +504,7 @@ func (self *ComputeServerStripe) refunded(ctx context.Context, charge *computeSt
 	if err != nil {
 		return err
 	}
-	byLedger, err := self.refundsByLedger(ctx, client, charge.Id)
-	if err != nil {
-		return err
-	}
-	if byLedger {
-		return nil
-	}
-	env := self.deps.Env()
-	if charge.Amount <= 0 || charge.AmountRefunded < charge.Amount {
-		// in part, outside the ledger: a person settles what the lot keeps with an adjustment
-		sidecarcontroller.ComputeRaiseAlarm(env, ComputeAlarmPurchaseRefundPartial)
-		return nil
-	}
-	_, err = sidecarcontroller.ComputeReverseLot(env, ctx, self.deps.Ledger, &sidecarcontroller.ComputeReverseRequest{
-		Market: model.ComputeMarketStripe, MarketRef: intentId,
-	})
-	return err
+	return self.refundedOnce(ctx, client, charge, &computeStripeReversal{intentId: intentId})
 }
 
 // charge.dispute.created or .funds_withdrawn on a compute intent: a chargeback, which reverses the lot; an inquiry
@@ -552,8 +516,8 @@ func (self *ComputeServerStripe) disputed(ctx context.Context, dispute *computeS
 	if !self.deps.Active() {
 		return errComputeStripeInactive
 	}
-	_, err := sidecarcontroller.ComputeReverseLot(self.deps.Env(), ctx, self.deps.Ledger, &sidecarcontroller.ComputeReverseRequest{
-		Market: model.ComputeMarketStripe, MarketRef: intentId, Chargeback: true,
+	_, err := self.reverseOnce(ctx, &computeStripeReversal{
+		ids: []string{dispute.Id}, chargeId: stripeIdFromRaw(dispute.Charge), chargeback: true, intentId: intentId,
 	})
 	return err
 }

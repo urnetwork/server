@@ -159,7 +159,7 @@ func stripeInvoiceIdForPaymentIntent(ctx context.Context, paymentIntentId string
 
 // ----- the reconciliation -----
 
-// A reversal of an invoice that billed compute credit, found by the reconciliation. The compute ledger
+// A reversal of a payment that bought compute credit, found by the reconciliation. The compute ledger
 // takes connections of its own, which the run's pinned session may not, so it is handled once the run has
 // released its lock; the ledger of reversals has it only then, so a run that stops before finds it again.
 type stripeComputeReversal struct {
@@ -171,6 +171,9 @@ type stripeComputeReversal struct {
 	action     string
 	amount     int
 	details    map[string]any
+
+	// a person's own compute credit, nil for a Team's invoice (reconcileStripeComputeOwn)
+	own *computeStripeReversal
 }
 
 // Handles the reversals a run left, through the webhook's gate. One that fails, or panics, leaves the
@@ -180,6 +183,13 @@ func stripeComputeReversalSettle(clientSession *session.ClientSession, runId ser
 		var endedNetworkIds []server.Id
 		var err error
 		server.HandleError(func() {
+			if reversal.own != nil {
+				var outcome computeStripeReversalOutcome
+				if outcome, err = computeStripeProcess().reverseOnce(clientSession.Ctx, reversal.own); outcome.reversed {
+					endedNetworkIds = []server.Id{reversal.networkId}
+				}
+				return
+			}
 			_, endedNetworkIds, err = stripeHandleRefundInConn(
 				nil,
 				clientSession,
