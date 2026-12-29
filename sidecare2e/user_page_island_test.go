@@ -399,8 +399,12 @@ func TestE2eUserHome1BrowserIsland(t *testing.T) {
 		if self.world.Phone.app.Core().ConfigFollower().Client().VerifiedState().SidecarRow(self.id) != nil {
 			t.Error("the phone's island admits the browser")
 		}
-		if listed, err := world.Laptop.run(ctx, "devices"); err != nil || strings.Contains(listed, self.id.String()) {
-			t.Errorf("the laptop's island lists the browser: %q, %v", listed, err)
+		// `ur devices` offers a person's own devices that the log doesn't hold (owner decision 1232), and the browser is no
+		// more than that there
+		if listed, err := world.Laptop.run(ctx, "devices"); err != nil || slices.ContainsFunc(strings.Split(listed, "\n"), func(line string) bool {
+			return strings.Contains(line, self.id.String()) && !strings.Contains(line, "  waits to be let in, ")
+		}) {
+			t.Errorf("the laptop's island holds the browser: %q, %v", listed, err)
 		}
 		if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
 			t.Errorf("an island's content went to the hosted services: %+v", calls)
