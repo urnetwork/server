@@ -55,8 +55,14 @@ func requireUserTeeClaimOnly(t testing.TB, surface string, text string) {
 }
 
 // See INTEGRATION.md, TEE-3.
-func TestE2eUserTee3(t *testing.T) {
-	args := &userTeeWorldArgs{Instances: userTeeMachines(4), FirstTokenP95: 2 * time.Second, LocalModel: true}
+func TestE2eUserTee3(t *testing.T) { runUserTee3(t, false) }
+
+// The same on streamed answers, as a release's seller gives them (userTeeWorldArgs.Streams).
+func TestE2eUserTee3Stream(t *testing.T) { runUserTee3(t, true) }
+
+func runUserTee3(t *testing.T, streams bool) {
+	t.Helper()
+	args := &userTeeWorldArgs{Instances: userTeeMachines(4), FirstTokenP95: 2 * time.Second, LocalModel: true, Streams: streams}
 	// the model with no TEE holds an agent's head too
 	args.Direct = &directComputeExtension{catalog: widenDirectFixtureModel}
 	args.Close = func(closing *caseClose) {
