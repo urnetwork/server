@@ -100,6 +100,7 @@ func TestCryptoRefundAndReturnDryRunProcessesAreReadOnly(t *testing.T) {
 	}{
 		{"crypto_refund.go", "return runCryptoRefund(", "os.Exit(cryptoRefundCommand(opts, os.Stdout, os.Stderr))"},
 		{"crypto_return.go", "return runCryptoReturn(", "os.Exit(cryptoReturnCommand(opts, os.Stdout, os.Stderr))"},
+		{"crypto_not_a_payment.go", "return runCryptoNotAPayment(", "os.Exit(cryptoNotAPaymentCommand(opts, os.Stdout, os.Stderr))"},
 	} {
 		source, err := os.ReadFile(command.file)
 		if err != nil {
