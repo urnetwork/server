@@ -439,7 +439,7 @@ func TestE2eUserUpd3(t *testing.T) {
 		// 4. with a wrong clock ur judges by the api's time, which her daemon has once it is signed in
 		updRestart(ctx, tb, on)
 		world.release = newest
-		updJoin(ctx, tb, world, on)
+		updJoinAhead(ctx, tb, world, on)
 		behind := func(count int) string { return fmt.Sprintf("This computer's clock is %d days behind", count) }
 		const (
 			ahead    = "This computer's clock is 5 days ahead of the api's time, so ur judges by the api's time."
