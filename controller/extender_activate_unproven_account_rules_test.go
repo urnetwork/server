@@ -104,6 +104,7 @@ func TestExtenderActivateAccountPassedRules(t *testing.T) {
 func TestExtenderActivateBudgetRefusalAnswers(t *testing.T) {
 	settings := DefaultExtenderActivateSettings()
 	settings.BudgetRetryAfterJitter = 0
+	settings.AddressRetryAfterJitter = 0
 	service := newExtenderActivateService(settings)
 	now := time.Date(2026, 11, 11, 20, 0, 0, 0, time.UTC)
 	service.now = func() time.Time {
