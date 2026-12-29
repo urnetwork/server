@@ -167,6 +167,30 @@ func worldNetworkActiveClientIds(ctx context.Context, networkId server.Id) (clie
 	return
 }
 
+// The clients that a device's links to others run over, each a window's of its own, as api holds them now.
+func worldActiveWindowClientIds(ctx context.Context, clientId server.Id) (windowIds []server.Id, returnErr error) {
+	server.HandleError(func() {
+		windowIds = []server.Id{}
+		server.Db(ctx, func(conn server.PgConn) {
+			result, err := conn.Query(
+				ctx,
+				`SELECT client_id FROM network_client WHERE source_client_id = $1 AND active ORDER BY client_id`,
+				clientId,
+			)
+			server.WithPgResult(result, err, func() {
+				for result.Next() {
+					var windowId server.Id
+					server.Raise(result.Scan(&windowId))
+					windowIds = append(windowIds, windowId)
+				}
+			})
+		})
+	}, func(err error) {
+		returnErr = err
+	})
+	return
+}
+
 // The team's members as api's rows hold them: each member_id and its role.
 func worldNetworkMemberRoles(ctx context.Context, networkId server.Id) (roles map[server.Id]string, returnErr error) {
 	server.HandleError(func() {

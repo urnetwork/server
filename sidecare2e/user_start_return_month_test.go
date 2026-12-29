@@ -904,8 +904,10 @@ func (self *userStart6Back) open(ctx context.Context, t testing.TB) *sidecar.Evs
 	for _, argv := range [][]string{{"ur", "evs", "log", repoId.String(), "--ref=" + string(self.draftRef), self.draftPath}, {"git", "clone", "--quiet", on.address, on.Home() + "/stolen"}} {
 		on.requireRefused(ctx, t, "with the old keychain", argv...)
 	}
-	if state, _, err := on.networkState(ctx); err != nil || state == string(sidecar.SidecarStateOnline) || state == string(sidecar.SidecarStateOffline) {
-		t.Errorf("with the old keychain the laptop's network is %q: %v", state, err)
+	if state, _, err := on.networkState(ctx); err != nil {
+		t.Errorf("with the old keychain the laptop's daemon doesn't say how its network is: %v\n%s", err, on.waitsFor(ctx))
+	} else if state == string(sidecar.SidecarStateOnline) || state == string(sidecar.SidecarStateOffline) {
+		t.Errorf("with the old keychain the laptop's network is %q", state)
 	}
 	on.unit(ctx, t, "stop")
 	on.copyIn(ctx, t, whole, ".")
@@ -922,6 +924,29 @@ func (self *userStart6Back) open(ctx context.Context, t testing.TB) *sidecar.Evs
 	on.unit(ctx, t, "stop")
 	self.atClose(t, landed)
 	return landed
+}
+
+// What the daemon of the person's own computer does as it doesn't answer: it is ended by SIGQUIT, at which a program writes
+// down where each of its goroutines stands, and its log is the answer.
+func (self *userOffComputer) waitsFor(ctx context.Context) string {
+	const written = "SIGQUIT: quit"
+	pid := strings.TrimSpace(updService(self, "", "pid"))
+	if result, err := self.Run(ctx, &computer.Command{Argv: []string{"kill", "-QUIT", pid}, Env: self.Env}); err != nil || result.Exit != 0 {
+		return fmt.Sprintf("the daemon %s could not be asked: %+v, %v", pid, result, err)
+	}
+	stepCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	log := ""
+	if err := s5Wait(stepCtx, func() error {
+		log = updService(self, "", "log")
+		if at := strings.LastIndex(log, written); at < 0 || !strings.HasSuffix(log, "\n") || !strings.Contains(log[at:], "goroutine 1 ") {
+			return errors.New("the daemon has not written it down yet")
+		}
+		return nil
+	}); err != nil {
+		return fmt.Sprintf("%v\n%s", err, log)
+	}
+	return log
 }
 
 // Holds the close to what the laptop's screens said, and to the one version the draft landed as.

@@ -7360,6 +7360,25 @@
                   "type": "string"
                 }
               },
+              "away": {
+                "type": [
+                  "null",
+                  "object"
+                ],
+                "properties": {
+                  "count": {
+                    "type": "integer"
+                  },
+                  "line": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "count",
+                  "line"
+                ],
+                "additionalProperties": false
+              },
               "private": {
                 "type": "boolean"
               }
