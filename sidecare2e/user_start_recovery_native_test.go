@@ -124,7 +124,7 @@ func TestE2eUserStart5Terminal(t *testing.T) {
 		if err != nil {
 			t.Fatalf("write the pre-loss file: %v", err)
 		}
-		words, key := rotateUserStart5Native(t, ctx, donor)
+		words, key := rotateUserStart5Code(t, ctx, donor, owner.Sidecar(), network.MemberId())
 		defer clear(words)
 		closing.plantRecoveryCode([]string{string(words)})
 		awaitUserStart5NativeWraps(t, ctx, network, key)
@@ -359,50 +359,27 @@ func awaitUserStart5NativeWraps(t testing.TB, ctx context.Context, network *Worl
 
 const userStart5NativeCodeHeader = "Your new recovery code, shown this once. Write it down and keep it apart from this device:"
 
-// Makes a new code with `ur keychain recovery-rotate flags...` and a yes: its words, and its key's hash.
-func rotateUserStart5Native(t testing.TB, ctx context.Context, native *s5NativeUr, flags ...string) ([]byte, []byte) {
+// Dana makes a new code, flags as `ur keychain recovery-rotate` takes them: its words, and its key's hash. The computer of
+// native has no part that can ask her for its password, and didn't start her network, so her yes in its terminal binds
+// nothing there and shows no word (§5.9; owner decisions 1230, 1475). She makes the code on starter, a device of hers that
+// asks for nothing in this case. What `ur` shows of a code that it bound, sidecar/cli's own tests hold.
+func rotateUserStart5Code(t testing.TB, ctx context.Context, native *s5NativeUr, starter *sidecar.Sidecar, memberId sidecar.Id, flags ...string) ([]byte, []byte) {
 	t.Helper()
 	stdio, terminal, err := runUserStart5NativeTerminal(ctx, t, native, append([]string{"keychain", "recovery-rotate"}, flags...),
 		userStart5NativePrompt{"rotate the recovery code?", []byte("y"), false})
 	defer clear(terminal)
 	defer clear(stdio)
-	if err != nil && !bytes.Contains(terminal, []byte(userStart5NativeCodeHeader)) {
-		// nothing private was shown, so what it says may be told
-		t.Fatalf("the native rotation bound nothing: %v\n%s", err, stdio)
+	if bytes.Contains(terminal, []byte(userStart5NativeCodeHeader)) {
+		t.Fatalf("a computer that can't ask for its password shows a new recovery code: %v", err)
 	}
-	_, section, found := bytes.Cut(terminal, []byte(userStart5NativeCodeHeader+"\r\n\r\n"))
-	if err != nil || !found || bytes.Count(terminal, []byte(userStart5NativeCodeHeader)) != 1 ||
-		!bytes.Contains(terminal, []byte("The binding landed at position ")) ||
-		!bytes.Contains(stdio, []byte("recovery code ")) {
-		t.Fatalf("the native rotation did not bind and privately show the recovery code: %v", err)
+	// nothing private was shown, so what it says may be told
+	const refusal = "no recovery code was bound: "
+	const way = "Install it, then get your 12 words: ur keychain recovery-rotate"
+	if exit := (*exec.ExitError)(nil); !errors.As(err, &exit) || !bytes.Contains(stdio, []byte(refusal)) || !bytes.Contains(stdio, []byte(way)) {
+		t.Fatalf("a computer that can't ask for its password does not refuse the new code with what helps: %v\n%s", err, stdio)
 	}
-	lines := bytes.SplitN(section, []byte("\r\n"), 4)
-	if len(lines) != 4 {
-		t.Fatal("the terminal did not show three rows of recovery words")
-	}
-	var phrase []byte
-	for _, row := range lines[:3] {
-		fields := bytes.Fields(row)
-		if len(fields) != 4 || bytes.Contains(stdio, bytes.Join(fields, []byte(" "))) {
-			t.Fatal("the four-word row was missing or escaped the terminal")
-		}
-		if len(phrase) != 0 {
-			phrase = append(phrase, ' ')
-		}
-		phrase = append(phrase, bytes.Join(fields, []byte(" "))...)
-	}
-	code, err := sidecar.ParseRecoveryCode(string(phrase))
-	if err != nil {
-		clear(phrase)
-		t.Fatal("the private terminal did not return a valid recovery code")
-	}
-	keys, err := code.Keys()
-	if err != nil {
-		clear(phrase)
-		t.Fatal("the generated code has no recovery binding key")
-	}
-	defer keys.Erase()
-	return phrase, keys.KeySha256()
+	rotation := rotateUserRecoveryCode(ctx, t, starter, memberId, slices.Contains(flags, "--compromise"))
+	return []byte(strings.Join(rotation.Words, " ")), rotation.KeySha256
 }
 
 func assertUserStart5NativeReadHeld(ctx context.Context, t testing.TB, native *s5NativeUr, repo sidecar.Id, destination string) {
