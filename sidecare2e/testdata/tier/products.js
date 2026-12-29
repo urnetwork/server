@@ -273,17 +273,28 @@ window.tierPage = (() => {
     return { tabs: all("[data-tab]").map((tab) => tab.dataset.tab), missed };
   };
 
-  // A visitor scrolling to the network: the stack opens as it goes and the rings rise.
+  // A visitor scrolling to the network: the stack opens as it goes and the rings rise. Once the network is open and
+  // they scroll on, the camera comes down to the horizon, and the rings give way to it.
   const scroll = async () => {
     const start = one("[data-scrub]").value;
     document.documentElement.style.scrollBehavior = "auto";
-    const r = one("[data-stage]").getBoundingClientRect();
-    window.scrollTo(0, r.bottom + window.scrollY - 500);
-    await until(() => one("[data-scrub]").value === "1000" && selected().join() === "route");
-    return { start, rising: await until(() => {
-      const rings = document.getAnimations().filter((a) => a.effect?.target?.matches?.("[data-ring]") && a.playState === "running").length;
-      return rings >= 4 ? rings : 0;
-    }) };
+    const rings = () => document.getAnimations().filter((a) => a.effect?.target?.matches?.("[data-ring]") && a.playState === "running").length;
+    const opened = () => one("[data-scrub]").value === "1000" && selected().join() === "route";
+    const end = one("[data-stage]").getBoundingClientRect().bottom + window.scrollY - 500;
+    for (let y = window.scrollY; y < end && !opened(); y += 40) {
+      window.scrollTo(0, y);
+      // the stack follows the scroll in its own time
+      for (let still = 0, was = ""; still < 10; await frames(1)) {
+        const now = one("[data-scrub]").value;
+        still = now === was ? still + 1 : 0;
+        was = now;
+      }
+    }
+    await until(opened);
+    const rising = await until(() => (rings() >= 4 ? rings() : 0));
+    window.scrollTo(0, end);
+    await until(() => opened() && one("[data-hold][data-lowered]") && rings() === 0);
+    return { start, rising };
   };
 
   return { flat, all, one, until, frames, settled, plans, prices, captions, select, beam, still, tabs, scroll };
