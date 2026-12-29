@@ -284,7 +284,7 @@ func serve(ctx context.Context, socketPath string, control net.Conn, idleByteCou
 		}
 		discovery = oneExit
 	}
-	device, err := NewConsumerDevice(space, settings, config.ByJwt, discovery,
+	device, err := NewConsumerDevice(space, settings, config.ByJwt, config.TransportMode, config.PostQuantumEncryption, discovery,
 		func(ip net.IP, port int, protocol connect.IpProtocol) bool {
 			return port == 443 && protocol == connect.IpProtocolTcp && ip.Equal(pageOrigin)
 		}, resolverSettings)
@@ -293,7 +293,6 @@ func serve(ctx context.Context, socketPath string, control net.Conn, idleByteCou
 	}
 	defer device.Close()
 	oneExit.device.Store(device)
-	device.SetTransportSettings(&sdk.TransportSettings{Mode: config.TransportMode})
 	tunAddresses := []netip.Addr{}
 	for _, text := range config.TunAddresses {
 		address, err := netip.ParseAddr(text)
@@ -346,6 +345,7 @@ func serve(ctx context.Context, socketPath string, control net.Conn, idleByteCou
 		usage := device.MemoryUsed()
 		report := &Report{
 			Sources:             Sources,
+			Phone:               DescribePhone(device),
 			IdleByteCount:       idleByteCount,
 			RefusedPacketCount:  refusedPacketCount.Swap(0),
 			MemoryDropLines:     log.takeDropLines(),
@@ -358,7 +358,7 @@ func serve(ctx context.Context, socketPath string, control net.Conn, idleByteCou
 		return report
 	}
 	if err := waitWindow(device, len(providerIds), packetsDone); err != nil {
-		return err
+		return fmt.Errorf("the phone %+v: %w", DescribePhone(device), err)
 	}
 	if err := WriteLine(control, report()); err != nil {
 		return err

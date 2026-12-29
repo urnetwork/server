@@ -3,6 +3,7 @@ package perfvardevice
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"slices"
 
@@ -14,7 +15,9 @@ import (
 // What both homes of the consumer share: the test's process and the program.
 
 // The public SDK consumer of a page test, before its destination.
-func NewConsumerDevice(space *sdk.NetworkSpace, settings *sdk.DeviceLocalSettings, byJwt string, discovery connect.NetworkProviderDiscovery,
+// An empty transportMode leaves the sdk's default, automatic, and
+// postQuantumEncryption is as SetPostQuantumEncryption takes it.
+func NewConsumerDevice(space *sdk.NetworkSpace, settings *sdk.DeviceLocalSettings, byJwt string, transportMode sdk.TransportMode, postQuantumEncryption *bool, discovery connect.NetworkProviderDiscovery,
 	matches func(ip net.IP, port int, protocol connect.IpProtocol) bool, resolverSettings *connect.UpgradeMuxSettings) (*sdk.DeviceLocal, error) {
 	settings.AllowProvider, settings.ProvideExtenderEnabled, settings.DefaultProvideExtender, settings.EnableRpc = true, false, false, false
 	settings.DefaultProvideControlMode = sdk.ProvideControlModeNever
@@ -27,14 +30,50 @@ func NewConsumerDevice(space *sdk.NetworkSpace, settings *sdk.DeviceLocalSetting
 	device.SetClientSecurityPolicyGenerator(func(ctx context.Context, stats *connect.SecurityPolicyStatsCollector) connect.SecurityPolicy {
 		return &OriginPolicy{SecurityPolicy: connect.DefaultSecurityPolicyWithStats(ctx, stats), Matches: matches}
 	})
-	device.SetTransportSettings(&sdk.TransportSettings{Mode: sdk.TransportModeH1})
+	if transportMode != "" {
+		device.SetTransportSettings(&sdk.TransportSettings{Mode: transportMode})
+	}
 	device.SetProviderTransportSettings(&sdk.TransportSettings{Mode: sdk.TransportModeH1})
 	device.SetRouteLocal(false)
 	device.SetProvideMode(sdk.ProvideModeNone)
 	device.SetProvidePaused(true)
-	device.SetPerformanceProfile(&sdk.PerformanceProfile{WindowType: sdk.WindowTypeAuto, AllowDirect: false})
+	if err := SetPostQuantumEncryption(device, postQuantumEncryption); err != nil {
+		device.Close()
+		return nil, err
+	}
 	device.SetUpgradeMuxSettings(resolverSettings)
 	return device, nil
+}
+
+// Switches a device's post-quantum encryption on or off. nil leaves it as the
+// sdk starts such a device: on for an app, off for a hosted one. The rest of the
+// profile stays the sdk's default either way.
+func SetPostQuantumEncryption(device *sdk.DeviceLocal, postQuantumEncryption *bool) error {
+	if postQuantumEncryption == nil {
+		return nil
+	}
+	profile := sdk.DefaultPerformanceProfile()
+	profile.PostQuantumEncryption = *postQuantumEncryption
+	device.SetPerformanceProfile(profile)
+	// a hosted device takes no on
+	if hasPostQuantumEncryption(device) != *postQuantumEncryption {
+		return fmt.Errorf("the device does not take post-quantum encryption %t", *postQuantumEncryption)
+	}
+	return nil
+}
+
+func hasPostQuantumEncryption(device *sdk.DeviceLocal) bool {
+	profile := device.GetPerformanceProfile()
+	return profile != nil && profile.PostQuantumEncryption
+}
+
+// What the device has of what a run's times depend on.
+func DescribePhone(device *sdk.DeviceLocal) Phone {
+	phone := Phone{TransportMode: device.GetTransportSettings().Mode, ExitCount: len(liveExits(device)), Encryption: "off"}
+	if hasPostQuantumEncryption(device) {
+		phone.Encryption = "on"
+	}
+	return phone
 }
 
 // The strategy settings of the consumer's network space, on its strategy's
