@@ -412,6 +412,8 @@ func TestFindProviders2LocationFallbackClimbsPastTheClientsExclusions(t *testing
 				for _, score := range c.excluded {
 					args.ExcludeClientIds = append(args.ExcludeClientIds, score.ClientId)
 				}
+				// names the case a failed answer belongs to
+				t.Logf("%s case %d", form.name, i)
 				level := c.match
 				if level != "" {
 					before := testing_fallbackCount(t, c.targetKind, level)
@@ -552,11 +554,11 @@ func TestExitClassSupplyFollowsTheProxysStrictLocation(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		places := testing_newFallbackPlaces(ctx, t)
-		// hosted devices draw modern providers only
+		// hosted devices draw modern providers only, and read none from the
+		// fixture's pages, which carry no modern partition
 		places.aV4.Modern = true
-		for _, mode := range []RankMode{RankModeQuality, RankModeSpeed} {
-			writeOnlineBackfillSample(ctx, t, places.regionAId, mode, false, []*ClientScore{places.aV4})
-			writeOnlineBackfillSample(ctx, t, places.cityA2Id, mode, false, []*ClientScore{places.aV4})
+		for _, locationId := range []server.Id{places.regionAId, places.cityA2Id} {
+			testingPublishUnionLocation(ctx, locationId, []*ClientScore{places.aV4}, nil, time.Minute)
 		}
 		defer Testing_SetResidentialExitRead(func(ctx context.Context, clientIds []server.Id, now time.Time) (map[server.Id]bool, error) {
 			residentialClientIds := map[server.Id]bool{}
@@ -575,8 +577,9 @@ func TestExitClassSupplyFollowsTheProxysStrictLocation(t *testing.T) {
 			{cityId: places.cityA2Id, strict: true, supplied: true},
 		} {
 			supplied, err := findProvidersExitClassSupply(modernRuleTestSession(ctx, server.NewId()), []*ProviderSpec{{LocationId: &c.cityId}}, ExitClassResidential, c.strict)
-			connect.AssertEqual(t, err, nil)
-			connect.AssertEqual(t, supplied, c.supplied)
+			if err != nil || supplied != c.supplied {
+				t.Fatalf("city empty=%t strict=%t: supplied=%t err=%v, want %t", c.cityId == places.cityA1Id, c.strict, supplied, err, c.supplied)
+			}
 		}
 	})
 }
