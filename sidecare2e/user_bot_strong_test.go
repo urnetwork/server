@@ -520,7 +520,8 @@ func checkUserBot8Record(ctx context.Context, t testing.TB, want *userBot8Record
 			}
 		}
 		if len(kept) < len(shown) {
-			return false, nil
+			return false, fmt.Errorf("the record holds %d of the %d meters that the app showed, in %d entries, the last %s", len(kept), len(shown),
+				len(entries), entries[len(entries)-1].entry.Id())
 		}
 		if !slices.Equal(kept, shown) {
 			return false, fmt.Errorf("the record keeps the meters %q, and the app showed %q", kept, shown)
