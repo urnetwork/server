@@ -96,6 +96,8 @@ type sitePagePrivateInput struct {
 		PendingCount int    `json:"pending_count"`
 		Unverified   bool   `json:"unverified"`
 	} `json:"private_input"`
+	// why the page has no view of the requests, empty where it has one
+	Refused string `json:"refused"`
 	// how each sheet that the page had laid ended, which is all it hears of one
 	Outcomes []string       `json:"outcomes"`
 	Shown    *sitePageSheet `json:"front"`
@@ -126,6 +128,11 @@ func (self *sitePage) AwaitPrivateInput(ctx context.Context, t testing.TB, tab s
 // Nothing is asked, and no sheet stands over the page.
 func (self *sitePagePrivateInput) isNone() bool {
 	return self.Told.RequestId == "" && self.Shown.Words == ""
+}
+
+// The page has no view of any request and shows none, as a tab beside the one whose Worker holds the network (D-SDK-18).
+func (self *sitePagePrivateInput) isElsewhere() bool {
+	return self.Told == nil && self.Refused == "unavailable" && self.Shown.Words == "" && len(self.Outcomes) == 0
 }
 
 // The sheet that has the agent's request stands over the page.
@@ -224,9 +231,11 @@ func runUserHuman10Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	self.sealToPage(ctx, t, repoId)
 	page.Open(ctx, t, "beside")
 	page.Behind(ctx, t, "beside", true)
-	for _, tab := range []string{"chat", "beside"} {
-		page.PrivateInput(ctx, t, tab, map[string]any{"watch": "en"})
-		page.AwaitPrivateInput(ctx, t, tab, "no request", (*sitePagePrivateInput).isNone)
+	page.PrivateInput(ctx, t, "chat", map[string]any{"watch": "en"})
+	page.AwaitPrivateInput(ctx, t, "chat", "no request", (*sitePagePrivateInput).isNone)
+	// the Worker of the first tab holds the network, and what it asks is that tab's alone
+	if beside := page.PrivateInput(ctx, t, "beside", map[string]any{"watch": "en"}); !beside.isElsewhere() {
+		t.Fatalf("Sam's other tab has a view of what his bot asks: %+v, %+v", beside, beside.Shown)
 	}
 
 	write := func(id string, match *computetest.ScriptedMatch, title string) *computetest.ScriptedTurn {
@@ -256,7 +265,7 @@ func runUserHuman10Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	if fields := asking.Shown.Fields; len(fields) != 3 || !fields[0].Masked || fields[0].Filled || fields[1].Checked || fields[2].Checked {
 		t.Fatalf("the sheet's fields are %+v", fields)
 	}
-	if beside := page.PrivateInput(ctx, t, "beside", map[string]any{}); beside.Shown.Words != "" || len(beside.Outcomes) != 0 {
+	if beside := page.PrivateInput(ctx, t, "beside", map[string]any{}); !beside.isElsewhere() {
 		t.Errorf("Sam's other tab shows %q", beside.Shown.Words)
 	}
 	for _, tab := range []string{"chat", "beside"} {
@@ -316,8 +325,8 @@ func runUserHuman10Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 		t.Errorf("the page heard its sheets end in %q", view.Outcomes)
 	}
 	page.Behind(ctx, t, "beside", false)
-	if view := page.AwaitPrivateInput(ctx, t, "beside", "no request", (*sitePagePrivateInput).isNone); len(view.Outcomes) != 0 {
-		t.Errorf("Sam's other tab laid sheets that ended in %q", view.Outcomes)
+	if beside := page.PrivateInput(ctx, t, "beside", map[string]any{}); !beside.isElsewhere() {
+		t.Errorf("Sam's other tab, in front, shows %q and laid sheets that ended in %q", beside.Shown.Words, beside.Outcomes)
 	}
 	calls := self.browser.Calls()
 	if declined, err := json.Marshal(calls[len(calls)-1].Request); err != nil || !strings.Contains(string(declined), "declined") ||

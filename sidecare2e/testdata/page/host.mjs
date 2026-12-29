@@ -395,10 +395,11 @@ async function fileScreen(tab, {method, args = [], sheet}) {
 
 // What an agent asks the person to type in private, as ur.io's page has it (mmm's shell/PrivateInput.jsx): the sdk's humanInput
 // controller says that something is asked, and for each request the page has the key origin's own sheet laid over it until it
-// was answered there. While the tab is behind another it lays none.
+// was answered there. While the tab is behind another it lays none. A tab whose Worker only relays to another tab's gets no
+// view (worker.js: a view belongs to the tab that opened it, at the Worker that holds the network), so it has nothing to lay.
 class PrivateInputScreen {
   constructor(tab, language) {
-    Object.assign(this, {tab, language, id: "", snapshot: null, asked: "", outcomes: []});
+    Object.assign(this, {tab, language, id: "", snapshot: null, refused: "", asked: "", outcomes: []});
     tab.client.watchViews(({id, from, snapshot, ended}) => {
       if (id !== this.id) return;
       this.snapshot = ended ? null : applySnapshot(this.snapshot, snapshot, from);
@@ -409,6 +410,10 @@ class PrivateInputScreen {
 
   async open() {
     const reply = await this.tab.client.request("view_open", {controller: "humanInput", args: {}});
+    if (reply.code === "unavailable") {
+      this.refused = reply.code;
+      return;
+    }
     if (reply.ok !== true) throw new Error("the private input's view: " + reply.code);
     this.id = reply.view.id;
     await this.read();
@@ -622,7 +627,7 @@ async function answer(input) {
     }
     if (dismiss) dismisses = true;
     const front = await tab.frame.act(act);
-    return {ok: true, private_input: tab.private.snapshot, outcomes: tab.private.outcomes, front};
+    return {ok: true, private_input: tab.private.snapshot, refused: tab.private.refused, outcomes: tab.private.outcomes, front};
   }
   if (input.files) return fileScreen(tab, input.files);
   // of its Worker and of those that a program runs in alone
