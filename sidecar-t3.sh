@@ -368,6 +368,9 @@ packages() {
   # the evs block: stock git and git-lfs, the push histories, the rollback through the block config and on the pinned
   # build, and then format 2's sweep of every case and clause this package runs, at a merge's seeds
   go_t3 ./evshost -tags "$tags,sidecar_localstack" -run '^(TestFs5OnT3|TestFs5OnT3PushInPartsRidesOutRefusedParts|TestFs10TwinOnT3|TestFs72RollbackThroughTheBlockConfigOnT3|TestFs72RollbackOnThePinnedBuildOnT3|TestFs73OnT3|TestFs91WithinTheWindowOnT3|TestPorcupineHistoriesOnT2|TestPorcupineHistoriesOnT3|TestPorcupineRefusesARefusedPushThatCommits|TestM10Format2SweepOnT3NamesItsCases)$'
+  # the versionless purge's rows with the store's settle rule recorded as passed, so that content is deleted from a real
+  # store (owner decision 1586); the rows' own phase holds these drops back
+  go_t3 ./evshost -tags "$tags,sidecar_localstack" -run '^(TestFs64OnT3|TestFs65OnT3|TestFs66OnT3)$'
   # by itself: it took 56 of ./evshost's 80 minutes on a busy machine, 2026-12-25
   go_t3 ./evshost -tags "$tags,sidecar_localstack" -run '^TestM10Format2SweepOnT3$'
   go_t3 ./sidecarctl -tags "$tags,sidecar_localstack" -run '^TestEvsDropReindexOnTheLocalStack$'
@@ -375,8 +378,9 @@ packages() {
   # what the generic Net runs beside the rows: the schedules registered on T2 alone, single cases of a row, the mail
   # rows' cases, the invariants after every step and the revocation suite
   go_t3 ./sidecart3 -tags "$tags,sidecar_localstack" -run '^(TestCloudInviteMintedAsTheAdminCommandOnT3|TestCloudInviteMintSurvivesALostAnswerOnT3|TestCloudAdminCommandsRefuseOnAClosedTier|TestFs14OnT3|TestFs16OnT3|TestFs16ActivationAcrossFoldsOnT3|TestFs21OnT3|TestFs98CliMemberOnT3|TestFs98CliCompromiseOnT3|TestFs98CliProposalOnT3|TestFs98CliProposalExpiresOnT3|TestFs102ForgedOnT3|TestFs124ForgedOnT3|TestFs124CliApprovalsOnT3|TestFs124CliCosignOnT3|TestFs124CliRecoveryRotateOnT3|TestFs137OnT3|TestFs137OneReceiverOnT3|TestFs137SendOnT3|TestFs137DepositOnT3|TestFs143WizardOnT3|TestFs144KeptCredentialOnT3|TestFs145CloudEnclavesOnT3|TestFs148MailOnT3|TestFs148AppHostOnT3|TestFs148SendOnT3|TestAclReadersRowsEqualTheWritersCompileOnT3|TestAclRowsALyingWriterForksEveryFullReaderOnT3|TestFi11RunsAfterEveryStepOnT3|TestFi12RunsAfterEveryStepOnT3|TestFs1HistoriesLinearizeOnT3|TestFs58HistoriesLinearizeOnT3|TestRevocationSuiteDeviceFormOnT3|TestRevocationSuiteMemberFormOnT3|TestStoreViewDecodesEachFamilyOnT3)$'
-  # the end-to-end tests' T3 world, which only their tag builds: on real keys by default, and evs under bursts
-  go_t3 ./sidecart3 -tags "$tags,sidecar_localstack,sidecar_e2e" -run '^(TestT3WorldRunsOnRealKeysByDefault|TestT3WorldRealKeysBootstrapRefusesWithoutGkmOrEvs|TestT3WorldInstallsTheReportKeySource|TestT3NetworkSyncEndsItsWaitOnADeviceRetiredMeanwhile|TestT3WorldEvsBursts|TestT3WorldEvsBurstsShareEachClient|TestT3WorldEvsReadAnsweredBeforeItsOwnWrite)$'
+  # the end-to-end tests' T3 world, which only their tag builds: on real keys by default, whom a device takes a program
+  # for, and evs under bursts
+  go_t3 ./sidecart3 -tags "$tags,sidecar_localstack,sidecar_e2e" -run '^(TestT3WorldRunsOnRealKeysByDefault|TestT3WorldRealKeysBootstrapRefusesWithoutGkmOrEvs|TestT3WorldInstallsTheReportKeySource|TestT3DeviceTellsTheTestsPersonFromAnAgentsProgram|TestT3NetworkSyncEndsItsWaitOnADeviceRetiredMeanwhile|TestT3WorldEvsBursts|TestT3WorldEvsBurstsShareEachClient|TestT3WorldEvsReadAnsweredBeforeItsOwnWrite)$'
 }
 
 layout_up() {

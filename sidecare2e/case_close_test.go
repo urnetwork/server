@@ -70,8 +70,9 @@ type caseCloseSettings struct {
 	// through it wherever no direct path stands, and relayed bytes of one network draw on its balance (owner decision
 	// 10). A bound on a loop that sends for ever, far above what a case's files come to.
 	RelayMostByteCount int64
-	// What two devices comparing their logs' heads once draw of a relay, both ways, and the most any two of a hosted
-	// network may draw so in a case that says nothing of its own of the relay (case_close_witness_test.go).
+	// What one start of one of two devices sends between them, both ways, its sessions, Hello, head check and tries at a
+	// direct path, and the most any two of a hosted network may draw so in a case that says nothing of its own of the
+	// relay (case_close_witness_test.go).
 	WitnessExchangeByteCount int64
 	WitnessMostByteCount     int64
 	// the most one network's contracts with volunteers' exits may draw
@@ -168,9 +169,14 @@ func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 		RedisFamilies:      defaultCaseRedisFamilies(),
 		Leases:             defaultCaseLeases(),
 		RelayMostByteCount: 256 * 1024 * 1024,
-		// measured with the Hello and the lists of small cases: 38 KB in START-4, 48 KB in STORE-4 and 68,448 bytes in
-		// BW-12, with room for longer lists
-		WitnessExchangeByteCount: 80 * 1024,
+		// About 65 KB by the design for one start of one of the two, of what no companion contract carries: 23 KB of
+		// identity proofs, three of 7.5 KB, each sent once (connect's EncryptionSettings.IdentityProofResendInterval);
+		// 18 KB of a Hello and its answer, 9.1 KB each (DESIGN 6.5); 5 KB of the head check, in two envelopes; 3 KB of
+		// the TLS handshakes and receipts; and 16 KB of direct setups, eight of 2 KB, which is what connect begins in
+		// the first twelve minutes where the two have no direct path (P2pTransportSettings.ReconnectMaxTimeout).
+		// The logs of 28 December agree: a pair that started once each came to 98 KB before the first repeated proof,
+		// and grew by 16 KB a minute at a setup every 15 s of each side, which is where the 2 KB are from.
+		WitnessExchangeByteCount: 64 * 1024,
 		WitnessMostByteCount:     4 * 1024 * 1024,
 		// every page and search answer of a case together is far below it
 		CarriedMostByteCount: 256 * 1024 * 1024,

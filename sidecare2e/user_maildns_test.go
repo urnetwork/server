@@ -418,21 +418,33 @@ func TestE2eUserMaildns3(t *testing.T) {
 			{ReportId: "by-the-tree-walk", Recipient: sam.reports, Receiver: receivers[sidecartest.DmarcRfc9989], Sealed: true},
 		})
 
-		// 5. Sam burns the one that replied. Its records go with its selector, and nothing expects them.
+		// 5. Sam burns the one that replied. Its label gets a null MX of its own (§15.9), so it keeps its copy of the
+		// wildcard's records (QD-1190); the rest of its records go with its selector, and nothing expects them.
 		if err := sam.mail.Burn(ctx, replying.Address); err != nil {
 			t.Fatal(err)
 		}
+		awaitBurnedNullMx(ctx, t, set.world, replyingDomain)
 		burned := set.serial(ctx, t)
 		sam.expireSelector(ctx, t, selector, replyingDomain)
-		if rows := set.journal(ctx, t, burned, sam.apex); len(rows) != 1 || len(rows[0].Upserts) != 0 || len(rows[0].Deletes) != len(wrote[0].Upserts) {
-			t.Errorf("the selector's end wrote %+v, not one row without %+v", rows, wrote[0].Upserts)
+		gone := []dnsservice.DnsRecordKey{}
+		for _, record := range wrote[0].Upserts {
+			if record.Kind != dnsservice.DnsRecordKindCopy || record.Owner != replyingApex {
+				gone = append(gone, record.Key())
+			}
 		}
-		checkBurnerDnsRecords(ctx, t, set.root(), sam.network, replyingDomain, false)
+		if rows := set.journal(ctx, t, burned, sam.apex); len(rows) != 1 || len(rows[0].Upserts) != 0 || len(rows[0].Deletes) != len(gone) ||
+			slices.ContainsFunc(gone, func(key dnsservice.DnsRecordKey) bool { return !slices.Contains(rows[0].Deletes, key) }) {
+			for _, row := range rows {
+				t.Logf("a row: upserts %+v, deletes %+v", row.Upserts, row.Deletes)
+			}
+			t.Errorf("the selector's end wrote %d rows, not one without %+v", len(rows), gone)
+		}
+		checkBurnedDnsRecords(ctx, t, set.root(), sam.network, replyingDomain)
 		set.elapse(ctx, t, settings.DailyCheck)
 		set.check(ctx, t, "the check after the burn", sam)
 		sam.wantScreen(ctx, t, "the check after the burn", sam.domain, "hidden", maildnsSetOk(on))
-		if tables := set.rowsNaming(ctx, t, replying.Label); tables["mail_dns_check"] != 0 || tables["network_dns_record"] != 0 {
-			t.Errorf("the check and the zone still hold a burned burner: %v", tables)
+		if tables := set.rowsNaming(ctx, t, replying.Label); tables["mail_dns_check"] != 0 || tables["network_dns_record"] != 2 {
+			t.Errorf("the check holds a burned burner, or the zone more than its null MX and its copy: %v", tables)
 		}
 
 		// The first burner is still in no row, and no resolver was asked for it. For the second only URnetwork's check

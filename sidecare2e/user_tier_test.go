@@ -923,7 +923,7 @@ func TestE2eUserTier20(t *testing.T) {
 // The page makes the owner's claims in the owner's words, and its stack opens
 // each layer uncovered, closes on the network, and stands still for a visitor
 // who asked for less motion. A fault run drops the page's first live read, and
-// the plans it was built with stand in.
+// the page then says that it has no price.
 func TestE2eUserTier18(t *testing.T) {
 	requireUserSdkFixture(t)
 	requireTierSite(t)
@@ -937,6 +937,8 @@ func TestE2eUserTier18(t *testing.T) {
 		dana := ledger.addNetwork(ctx, "dana", 1, nil)
 		note := closing.tierNote(ctx, t, dana)
 		laptop := openTierLaptop(ctx, t, dana.Owner())
+		// The test's stack has no pro.yml, and a plan without a price is shown without one.
+		defer tierStoresSellPlans()()
 		world := newTierPriceWorld(t, ctx, ledger)
 		world.hour(ctx)
 
@@ -965,7 +967,7 @@ func TestE2eUserTier18(t *testing.T) {
 		if qualification.chaos {
 			site.setDown(true)
 			page := site.open(1280, 900, true)
-			requirePlans(page)
+			page.requireUnread(t)
 			page.close()
 			site.setDown(false)
 			if answered, dropped := site.feedReads(); answered != 0 || dropped == 0 {
@@ -1035,17 +1037,16 @@ func TestE2eUserTier20Page(t *testing.T) {
 		dana := ledger.addNetwork(ctx, "dana", 1, nil)
 		note := closing.tierNote(ctx, t, dana)
 		laptop := openTierLaptop(ctx, t, dana.Owner())
+		// The test's stack has no pro.yml, and the page shows the plans beside the prices.
+		defer tierStoresSellPlans()()
 		world := newTierPriceWorld(t, ctx, ledger)
 		start := world.jobClock.Now()
 		world.hour(ctx)
 		site := openTierSite(t, world.apiOrigin(), world.T3().Api().Transport())
 		if qualification.chaos {
-			// A page whose live read is lost shows the build's own list, whole.
 			site.setDown(true)
 			page := site.open(1280, 900, true)
-			if kept := page.prices(t, false, ""); len(kept.Models) == 0 || kept.Local == nil || kept.Frontier == nil {
-				t.Fatalf("without its live read the page lists %d models", len(kept.Models))
-			}
+			page.requireUnread(t)
 			page.close()
 			site.setDown(false)
 			if answered, dropped := site.feedReads(); answered != 0 || dropped == 0 {

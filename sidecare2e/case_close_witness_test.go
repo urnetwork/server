@@ -4,9 +4,12 @@
 // device compares its log's head with its peers' at every start (DESIGN 6.4), over a relay where no direct path stands,
 // and every relayed byte is debited (owner decision 10). A contract draws as it settles, which most still have not when
 // a case ends, so which case sees such a line is chance. What two devices may draw follows from what the case did: one
-// comparison for each start of either, one for each device or member removed, whose signer asks its peers for a round,
-// and as much again for a repeat. Anything past that is no comparison: a file, a message or a loop that crossed the
-// relay, whether or not its contract has settled.
+// exchange for each start of either, one for each device or member removed, whose signer asks its peers for a round,
+// and as much again for a repeat: a device that was behind compares once more, and one whose first round had no witness
+// starts it again. WitnessExchangeByteCount says what an exchange is made of. Nothing in it goes on for as long as the
+// devices run: a proof is not sent again to a peer that has it, and tries at a direct path pause longer each time.
+// Anything past that is no exchange: a file, a message or a loop that crossed the relay, whether or not its contract
+// has settled.
 
 package sidecare2e
 
