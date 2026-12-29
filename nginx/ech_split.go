@@ -65,6 +65,8 @@ import (
 	"golang.org/x/crypto/cryptobyte"
 
 	"github.com/urnetwork/connect"
+
+	"github.com/urnetwork/server"
 )
 
 // The vault resource of the enclave set.
@@ -88,6 +90,8 @@ const (
 	EchSplitResultMalformed = "malformed"
 	// opened and routed, but tlsedge could not be reached: alert and close
 	EchSplitResultUpstreamFailed = "upstream_failed"
+	// a failure of this program ended the connection, and nothing else
+	EchSplitResultFailed = "failed"
 )
 
 // The kem labels of the split's counts.
@@ -503,7 +507,8 @@ type echSplitListener struct {
 
 func (self *echSplitListener) Accept() (net.Conn, error) {
 	self.startOnce.Do(func() {
-		go self.acceptLoop()
+		// a failure closes the listener, whose owner makes it again
+		go server.HandleError(self.acceptLoop, func() { self.Close() })
 	})
 	select {
 	case accept := <-self.accepted:
@@ -543,7 +548,12 @@ func (self *echSplitListener) acceptLoop() {
 			// net/http stops serving on a lasting error; so does the loop
 			return
 		}
-		go self.handle(conn)
+		go server.HandleError(func() {
+			self.handle(conn)
+		}, func() {
+			self.splitter.count(EchSplitResultFailed, EchSplitKemUnknown)
+			conn.Close()
+		})
 	}
 }
 
@@ -643,7 +653,11 @@ func (self *EchSplitter) split(ctx context.Context, conn net.Conn) (net.Conn, bo
 		return nil, false
 	}
 	self.count(EchSplitResultForwarded, kemLabel)
-	go self.splice(conn, upstream, opened, first.rest)
+	go server.HandleError(func() {
+		self.splice(conn, upstream, opened, first.rest)
+	}, func() {
+		self.count(EchSplitResultFailed, kemLabel)
+	})
 	return nil, false
 }
 
@@ -721,11 +735,11 @@ func (self *EchSplitter) splice(conn net.Conn, upstream net.Conn, opened *echSpl
 	defer conn.Close()
 	defer upstream.Close()
 	done := make(chan struct{})
-	go func() {
+	go server.HandleError(func() {
 		defer close(done)
 		io.Copy(conn, upstream)
 		closeWrite(conn)
-	}()
+	})
 	reader := io.MultiReader(bytes.NewReader(pending), conn)
 	if self.forwardHandshake(reader, upstream, opened) {
 		io.Copy(upstream, reader)

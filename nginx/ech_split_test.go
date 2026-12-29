@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -207,9 +208,14 @@ type echSplitTestRoute struct {
 	address string
 	dials   int
 	lock    sync.Mutex
+	// makes the next EnclaveEndpoint fail by unwinding
+	failNext atomic.Bool
 }
 
 func (self *echSplitTestRoute) EnclaveEndpoint(name string) bool {
+	if self.failNext.CompareAndSwap(true, false) {
+		panic("the test's failure")
+	}
 	return McpEnclaveNetworkLabel(name, []string{"ur.network"}) != ""
 }
 
@@ -583,6 +589,39 @@ func TestEchSplitRefusesAnInnerNameThatIsNoEnclaveEndpoint(t *testing.T) {
 	defer enclave.lock.Unlock()
 	if front.route.dials != 0 || enclave.connections != 0 {
 		t.Fatal("a refused name was forwarded")
+	}
+}
+
+// A failure while one connection's hello is read ends that connection, and the
+// next one is served.
+func TestEchSplitOneConnectionsFailureStaysItsOwn(t *testing.T) {
+	ca := newEchSplitTestCa(t)
+	keySet := echSplitTestKeySet(t, echSplitTestKey(t, connect.EchKemMlkem768X25519, 7, true))
+	enclaveAddress, _ := startEchSplitTestEnclave(t, ca, nil)
+	front := startEchSplitTestFront(t, ca, keySet, enclaveAddress)
+	front.route.failNext.Store(true)
+	config := &tls.Config{
+		ServerName:                     echSplitTestInnerName,
+		RootCAs:                        ca.pool,
+		MinVersion:                     tls.VersionTLS13,
+		EncryptedClientHelloConfigList: keySet.ConfigList(),
+		NextProtos:                     []string{"http/1.1"},
+	}
+	if conn, err := echSplitTestDial(front.address, config); err == nil {
+		conn.Close()
+		t.Fatal("the failed connection made a session")
+	}
+	conn, err := echSplitTestDial(front.address, config)
+	if err != nil {
+		t.Fatalf("the next connection: %v", err)
+	}
+	defer conn.Close()
+	if body := echSplitTestGet(t, conn, echSplitTestInnerName); body != "enclave" {
+		t.Fatalf("body %q, want the enclave's", body)
+	}
+	results, _ := front.observed()
+	if !slices.Equal(results, []string{EchSplitResultFailed, EchSplitResultForwarded}) {
+		t.Fatalf("results %v, want one failed and one forwarded", results)
 	}
 }
 
