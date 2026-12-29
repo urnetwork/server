@@ -167,7 +167,6 @@ func TestE2eUserWeb1SecondListener(t *testing.T) {
 		onDesktop := newUserWeb1App(t, "Dana's desktop", canary, world.run.Seed, 1024)
 		desktop := world.AddNative(ctx, t, "desktop")
 		world.closing.joined(world, desktop)
-		world.trustIssuer(ctx, t, desktop)
 		desktop.AwaitConfig(ctx, t, world.Phone.app.Core().ConfigFollower().Client().Pin().GetVersion())
 		world.openBridge(ctx, t, desktop)
 
