@@ -3,11 +3,10 @@
 // (model/provider_egress_catalog_model.go).
 //
 // The file is the whole of what the probe measures by, and no site is compiled
-// in, so without this one slip in a config release would leave every pass with
-// no pool: nothing is measured, and within the eight-hour window every
-// provider's evidence ages out. The route, the ingest and the refresh read the
-// catalog here, so all three keep to the same one; the monitor reads the file
-// itself (LoadProviderEgressSites), which is what it judges.
+// in, so without an earlier catalog a file that does not load leaves a pass with
+// no pool. The route, the ingest and the refresh read the catalog here, so all
+// three keep to the same one; the monitor reads the file itself
+// (LoadProviderEgressSites), which is what it judges.
 //
 // Only a file that loaded is stored, never the text it fell back to, and only
 // where a pool is built or refreshed: the ingest reads. A deployment that never
