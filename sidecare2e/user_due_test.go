@@ -3740,9 +3740,11 @@ func (self *dueHostView) openScoutsAfter(ctx context.Context, t testing.TB, host
 	scouts.started = &dueCapacityTurn{name: "write", args: `{"path":"pages.json","content":"{}\n"}`}
 	scouts.end = &dueCapacityTurn{text: dueScoutGoal + "."}
 	scriptDueCapacityTurns(t, host.model, name, prompt, slices.Concat(before, []*dueCapacityTurn{scouts.plan, scouts.started}))
-	// The answers come back as messages of the run, after the write's result.
+	// The answers come back as messages of the run, after the write's result. That result tells this agent's last words
+	// from those of another one on this host, whose helpers' answers read the same.
 	scouts.end.stall = computetest.NewScriptedStall(0)
-	if err := host.model.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: "Child answer"}, Text: []string{scouts.end.text},
+	answered := &computetest.ScriptedMatch{AfterToolCallId: scouts.started.calls[0].Id, AfterUserText: "Child answer"}
+	if err := host.model.Script(&computetest.ScriptedTurn{Match: answered, Text: []string{scouts.end.text},
 		Stall: scouts.end.stall, Usage: &sidecar.InferUsage{InputTokens: 40, OutputTokens: 8}}); err != nil {
 		t.Fatal(err)
 	}
