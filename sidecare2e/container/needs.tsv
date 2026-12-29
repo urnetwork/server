@@ -58,6 +58,7 @@ TestE2eUserWeb2MemberRemoval	host-table	web1-browser
 TestE2eUserWeb3Machines	host-table	store5
 TestE2eUserStart3PreApprovedKeyAdmitsItsDevice	host-table	store5
 TestE2eUserStart5Terminal	host-table	web1-browser
+TestE2eUserStart5CodeAtTerminal	host-table	web1-browser
 TestE2eUserStart5KeptVeto	host-table	store5
 TestE2eUserStart5ToldVeto	host-table	store5
 TestE2eUserStart5Thief	host-table	store5
@@ -347,3 +348,5 @@ TestE2eUserPar11	host-table	store5
 TestE2eUserHome2PairedService	host-table	store5
 TestE2eUserHome2PairedAgent	host-table	store5
 TestE2eUserHome2PairedAgent	model-ur	store5
+TestE2eUserHome3LaptopReadsOn	host-table	store5
+TestE2eUserHome3LaptopReadsOn	model-ur	store5
