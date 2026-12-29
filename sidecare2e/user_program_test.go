@@ -1114,10 +1114,10 @@ func TestE2eUserProg2(t *testing.T) {
 		}
 		// that morning is the schedule's last now, held for his approval
 		held("on its morning", sidecar.ProgramScheduleStopped, sidecar.ProgramScheduleReasonApproval)
-		if listed = sam.ur(ctx, t, travel, "program", "ls", "--scheduled"); !strings.Contains(listed, "paused: approval") {
+		if listed = sam.ur(ctx, t, travel, "program", "ls", "--scheduled"); !strings.Contains(listed, prog2WaitsApproval) {
 			t.Fatalf("ur program ls does not say what the changed digest waits for:\n%s", listed)
 		}
-		sayUserReview(prog2Desktop, prog2List, listed, "paused: approval")
+		sayUserReview(prog2Desktop, prog2List, listed, prog2WaitsApproval)
 		qualification.checkpoint(t, sam.world)
 
 		// he lives in New York by the day before the clocks move there, and approves the digest as it now is
