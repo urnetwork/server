@@ -100,6 +100,10 @@ type T3SidecarSettings struct {
 	// Told every event of every run of a sidecar, a restart's included, on the sidecar's own dispatch, so it must not
 	// block: what a world listens to for alarms. nil tells nothing.
 	EventTee func(name string, event sidecar.SidecarEvent)
+	// Told the client of each config follower of a sidecar as it stands, a restart's included, before the device goes on:
+	// what a case hears its network's log by from the first, since a client lets go of its older entries. nil tells
+	// nothing.
+	ConfigTee func(name string, client *sidecar.ConfigClient)
 	// Told each request api served and its answer, head and body, as the caller sent it: what a case scans for its
 	// canaries. nil tells nothing. Called on the caller's goroutine once api has answered.
 	ApiTee func(request *http.Request, body []byte, status int, answer []byte)

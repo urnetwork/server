@@ -362,9 +362,12 @@ func (self *bw6Team) shares(t testing.TB, repoId sidecar.Id) []sidecar.Id {
 func (self *bw6Team) logStatements(ctx context.Context, t testing.TB) []string {
 	t.Helper()
 	self.hearLog(ctx, t)
-	client := self.Owner.Follower().Client()
+	entries, err := self.closing.heardEntries(self.Owner.Follower().Client().Pin())
+	if err != nil {
+		t.Fatal(err)
+	}
 	statements := []string{}
-	for _, read := range self.closing.heardEntries(client, client.Pin().GetVersion()) {
+	for _, read := range entries {
 		entry, signed, create := &bridge.AuthEntry{}, &bridge.Signed{}, &protocol.RepoCreate{}
 		if err := proto.Unmarshal(read.EntryBytes, entry); err != nil {
 			t.Fatalf("entry %d of the Team's log: %v", read.N, err)
