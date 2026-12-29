@@ -283,9 +283,9 @@ func runUserBot4Variant(t *testing.T, run *userVariantRun) {
 		if onStore {
 			deviceNames[world.Nas.Binding.SidecarId], deviceNames[world.Laptop.Binding.SidecarId], deviceNames[desk.id()] = "nas", "laptop", "desk"
 			statements = []string{"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "sidecar_admit by nas",
-				"repo_create(agents) by desk", "repo_create(agent) by desk", "repo_create(agent) by phone", "repo_create(agent) by desk",
-				// the laptop's own admin row of the vault, for its erasure (RECORD.md 8)
-				"repo_admin by laptop"}
+				"repo_create(agents) by desk", "repo_create(agent) by desk", "repo_create(agent) by phone", "repo_create(agent) by desk"}
+			// an admin of the vault erases there (RECORD.md 8)
+			requireVaultAdmins(t, phoneCore.ConfigFollower().Client(), world.Laptop)
 		}
 		closing.expect(&caseNetwork{
 			network: world.Network, client: phoneCore.ConfigFollower().Client(), community: true, deviceNames: deviceNames, statements: statements,

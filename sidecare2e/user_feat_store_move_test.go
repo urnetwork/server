@@ -64,8 +64,7 @@ const featMoveRunAgain = "run ur storage migrate again to resume it"
 // How long a device's own store takes to delete what it gave away, 20 s after its move, a restart in between.
 const featMoveFreesTimeout = 90 * time.Second
 
-// How long one call of ur may follow a store on its way up to our servers or home: the move ends once the old copy is
-// deleted.
+// How long one call of ur may follow a store on its way up to our servers or home.
 const featMoveWholeTimeout = 3 * time.Minute
 
 // Which device `ur storage status` says holds the store in use.
@@ -260,7 +259,8 @@ func pricesFeatPlans(t testing.TB, ledger *computeLedgerWorld) {
 }
 
 // Moves the store that native holds up to our servers, as its person does on a plan that keeps it there: nothing offers
-// it, `ur storage migrate` says what goes and moves it all on a yes, and ends once the copy here is gone.
+// it, `ur storage migrate` says what goes and moves it all on a yes, and ends once all of it is with our servers. The copy
+// here is deleted later, by the daemon.
 func movesFeatStoreUp(ctx context.Context, t testing.TB, native *userVariantNative) {
 	t.Helper()
 	awaitFeatWords(ctx, t, native, "Your storage can move to URnetwork.", "storage", "migrate")
@@ -747,8 +747,8 @@ func TestE2eUserHome7HeldStoreMovesUp(t *testing.T) {
 			{repo: core.EvsClient().Repo(sidecar.Id(journey.repoId.Bytes())), path: "notes.txt", versions: featVersions("nas", text, text+"and more\n", text+"and more\nand more\n")},
 			{repo: core.EvsClient().Repo(sidecar.Id(own.repoId.Bytes())), path: "list.txt", versions: featVersions("laptop", list)},
 		}, "indexer_set by nas", "sidecar_admit by nas", "repo_create by nas",
-			// the log says that the storage comes from the NAS, and once all of it has arrived that nothing does any more
-			"indexer_set by nas", "indexer_set by nas", "repo_create by laptop", "sidecar_admit by nas"))
+			// the log says that the storage comes from the NAS. That nothing does any more it says once the copy there is deleted
+			"indexer_set by nas", "repo_create by laptop", "sidecar_admit by nas"))
 		closing.finish(ctx, t)
 		run.Complete()
 	})
@@ -1123,21 +1123,26 @@ func awaitFeatMoveEnds(ctx context.Context, t testing.TB, native *userVariantNat
 // is nobody's to say.
 func requireVaultAdmins(t testing.TB, client *sidecar.ConfigClient, natives ...*userVariantNative) {
 	t.Helper()
+	for _, native := range natives {
+		requireVaultAdmin(t, client, native.Name, native.Binding.SidecarId)
+	}
+}
+
+// requireVaultAdmins of the one device sidecarId, which the case calls name.
+func requireVaultAdmin(t testing.TB, client *sidecar.ConfigClient, name string, sidecarId sidecar.Id) {
+	t.Helper()
 	state := client.State()
 	acl, err := state.Acl()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, native := range natives {
-		isAdmin := slices.ContainsFunc(acl.RepoIds(), func(repoId sidecar.Id) bool {
-			repo := state.Repo(repoId)
-			return repo.GetKind() == protocol.RepoKind_REPO_KIND_VAULT && slices.ContainsFunc(repo.GetAdmins(), func(admin *protocol.AclRepoAdminRow) bool {
-				return bytes.Equal(admin.GetSidecarId(), native.Binding.SidecarId.Bytes()) && sidecar.AclRepoAdminStands(admin)
-			})
+	if !slices.ContainsFunc(acl.RepoIds(), func(repoId sidecar.Id) bool {
+		repo := state.Repo(repoId)
+		return repo.GetKind() == protocol.RepoKind_REPO_KIND_VAULT && slices.ContainsFunc(repo.GetAdmins(), func(admin *protocol.AclRepoAdminRow) bool {
+			return bytes.Equal(admin.GetSidecarId(), sidecarId.Bytes()) && sidecar.AclRepoAdminStands(admin)
 		})
-		if !isAdmin {
-			t.Errorf("the %s is no admin of its person's vault", native.Name)
-		}
+	}) {
+		t.Errorf("the %s is no admin of its person's vault", name)
 	}
 }
 
@@ -1410,12 +1415,13 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 		}
 		requireVaultAdmins(t, core.ConfigFollower().Client(), nas)
 		closing.expect(featHostedNetwork(world, core, files, "indexer_set by nas", "sidecar_admit by nas", "repo_create by nas",
-			// up: the log says that the storage comes from the NAS, and once all of it has arrived that nothing does any more
-			"repo_create(vault) by laptop", "indexer_set by nas", "indexer_set by nas",
+			// up: the log says that the storage comes from the NAS. That nothing does any more it says once the copy there is
+			// deleted, or as the next move up begins
+			"repo_create(vault) by laptop", "indexer_set by nas",
 			// home: it is the network's store by name already, and joins the admins of the repo the laptop made meanwhile
 			"repo_create by laptop", "repo_admin by nas",
 			// up again, with the repo the laptop made at home
-			"repo_create by laptop", "repo_admin by nas", "indexer_set by nas", "indexer_set by nas",
+			"repo_create by laptop", "repo_admin by nas", "indexer_set by nas",
 			"repo_create by laptop", "sidecar_admit by nas"))
 		closing.finish(ctx, t)
 		run.Complete()

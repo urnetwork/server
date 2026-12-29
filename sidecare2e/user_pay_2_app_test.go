@@ -167,7 +167,7 @@ func TestE2eUserPay2App(t *testing.T) {
 			return tierDecode[sidecar.ComputeTerms](t, label, word, err)
 		}
 		if alone := terms("the terms before the sign-in"); alone.WebSearchClause == nil || alone.WebSearchClause.Text != clause.Text ||
-			alone.MayAccept || !alone.OwnerSignIn || alone.SearchAccepted {
+			alone.MayAccept || !alone.OwnerSignIn || alone.SearchAccepted || len(alone.Accepted) != 0 {
 			t.Errorf("the phone alone reads the terms as %+v", alone)
 		}
 		checkUserPay2AppViews(t, world)

@@ -163,6 +163,10 @@ func (self *home3Store) awaitOpen(ctx context.Context, t testing.TB, app *sdk.Si
 	defer func() {
 		if t.Failed() && file != nil {
 			t.Logf("the app shows %s as ok %t, %q, %s %s", path, file.Ok, file.Data, file.Code, file.Message)
+			if nas := self.world.Nas; nas != nil {
+				// a file may still be where the NAS serves it
+				t.Logf("the NAS's daemon:\n%s", nas.recentLog())
+			}
 		}
 	}()
 	awaitPassiveVaultWithinT3(t, ctx, home3Redial, path+" in the app", func(ctx context.Context) (bool, error) {

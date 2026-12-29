@@ -15,6 +15,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/netip"
@@ -28,6 +29,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
@@ -157,6 +159,27 @@ func (self *due27Cloud) methods() []*sidecar.DaemonMethod {
 	})...)
 }
 
+// Waits for the app to offer an enclave for agents at Google. The first look finds the signed release of the enclaves'
+// image unread and has it read in the background (sidecar/cloud_enclave_offer.go), and the app offers none until then.
+func (self *due27Cloud) awaitEnclaveOffer(ctx context.Context, t testing.TB) {
+	t.Helper()
+	awaitPassiveVaultT3(t, ctx, "the app's offer of an enclave at Google", func(ctx context.Context) (bool, error) {
+		answer, err := userEnc5Answer(ctx, t, self.setup, "the clouds on offer", func(callback connect.ApiCallback[*sdk.SidecarBytes]) {
+			self.setup.app.CloudSetup().Clouds(callback)
+		})
+		if err != nil || !answer.Ok {
+			return false, fmt.Errorf("the app lists no cloud: %+v, %v", answer, err)
+		}
+		offers := []*sidecar.CloudOffer{}
+		if err := json.Unmarshal(answer.Data, &offers); err != nil {
+			return false, err
+		}
+		return slices.ContainsFunc(offers, func(offer *sidecar.CloudOffer) bool {
+			return offer.Cloud == sidecar.CloudGcp && slices.Contains(offer.Kinds, sidecar.CloudKindAgentsEnclave)
+		}), nil
+	})
+}
+
 // Dana reads who runs the machine, signs in to Google, confirms the plan and
 // approves it on her phone. Answers once build1 serves its agents.
 func (self *due27Cloud) launch(ctx context.Context, t testing.TB, desk *due26Desk, system *due27System, model *computetest.ScriptedModel) *due27Guest {
@@ -174,6 +197,7 @@ func (self *due27Cloud) launch(ctx context.Context, t testing.TB, desk *due26Des
 	}
 
 	self.setup.signInGoogle(ctx, t)
+	self.awaitEnclaveOffer(ctx, t)
 	plan := self.setup.plan(ctx, t, &sdk.SidecarCloudSpec{Cloud: sidecar.CloudGcp, Kind: sidecar.CloudKindAgentsEnclave,
 		Region: userEnc5GcpRegion, Size: due27Shape, Name: due27Enclave})
 	if plan.MachineType != due27Machine {
