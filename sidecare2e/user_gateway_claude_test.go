@@ -206,7 +206,7 @@ func (self *userGateClaudeDay) searchWeb(ctx context.Context, t testing.TB) {
 	// the unpaid question for the search's price carries the query, so the clause is asked for before it leaves
 	// (DESIGN-COMPUTE 21.5)
 	refused := self.claude.mcp(server, "web_search", string(arguments))
-	if refused.Status == http.StatusOK || !strings.Contains(refused.Body, "search_off") || !strings.Contains(refused.Body, "ur compute terms accept") ||
+	if refused.Status == http.StatusOK || !strings.Contains(refused.Body, "terms_required") || !strings.Contains(refused.Body, "ur compute terms accept") ||
 		!strings.Contains(refused.Body, "Nothing was sent") {
 		t.Fatalf("a search before Dana accepted its clause was answered HTTP %d: %s", refused.Status, refused.Body)
 	}
