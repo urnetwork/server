@@ -17,9 +17,9 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// Dana connects ChatGPT and Grok on her laptop and uses both. TEE only, turned on at the laptop's terminal, refuses both
-// there and in the app on her phone, naming the rule, and neither company is sent a word of what she asked. Off again,
-// both answer.
+// Dana connects ChatGPT and Grok on her laptop and on her phone and uses both. TEE only, turned on at the laptop's
+// terminal, refuses both there and in the app on her phone, naming the rule, and neither company is sent a word of what
+// she asked. Off again, both answer.
 func TestE2eUserFl10Plans(t *testing.T) {
 	requireUserSdkFixture(t)
 	qualification := readUserPlanQualification(t, "FL-10", 2, "default")
@@ -46,7 +46,8 @@ func TestE2eUserFl10Plans(t *testing.T) {
 			t.Fatalf("ur plan connect grok: %v\n%s", err, transcript)
 		}
 		for _, company := range companies {
-			awaitUserPlan(t, ctx, company.id, sidecar.ConnectionStateActive, laptop, phone)
+			// a login stays on the device it was made on (owner decision 1594), so Dana signs in on her phone too
+			plans.signInEach(t, ctx, company.id, laptop, phone)
 			company.chat = newUserPlanChat(t, ctx, app, phone, "phone-"+company.id, company.model)
 		}
 		infer := func(company *userFlPlan, question string) (string, error) {
