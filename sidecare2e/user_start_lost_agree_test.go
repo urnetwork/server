@@ -108,10 +108,10 @@ func runUserStart4Agree(t *testing.T, run *userVariantRun, closing *caseClose, l
 			return held
 		}
 		reads, writes := hold(http.MethodGet, "/network/config/projection"), hold(http.MethodPost, "/network/config/delta")
-		admittedAt := desktop.Follower().Status().Pin.GetVersion() + 1
+		before := desktop.Follower().Status().Pin.GetVersion()
 		go func() {
-			// ends with ctx too, and the laptop then stands no sooner
-			_, _ = phone.app.Core().ConfigFollower().Client().WaitFor(ctx, admittedAt)
+			// ends with ctx too, and the laptop then stands no sooner. The phone is told of no entry that api doesn't hold yet
+			_, _ = phone.app.Core().ConfigFollower().Client().WaitPast(ctx, before)
 			reads.Stop()
 		}()
 		userFindAdmitPhone(ctx, t, desktop, laptop.app)
