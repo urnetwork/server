@@ -64,6 +64,13 @@ type ProxyWindowClientIdentity struct {
 	// WindowClientIdentity.ProvideSecretKeys). Absent from a snapshot of an
 	// earlier version, which ignores them in one of this version.
 	ProvideSecretKeys map[protocol.ProvideMode][]byte `json:"provide_secret_keys,omitempty"`
+	// LocationMatch is the level discovery found the exit at, region or
+	// country, so that a device that asks for its location only can tell a
+	// restored exit from outside it (connect
+	// WindowClientIdentity.LocationMatch). Absent for an exit in the location,
+	// and from a snapshot of an earlier version, which ignores it in one of
+	// this version.
+	LocationMatch string `json:"location_match,omitempty"`
 }
 
 // SetProxyWindowIdentities stores the device's live window identity
