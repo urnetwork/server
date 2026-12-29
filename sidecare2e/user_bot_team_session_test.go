@@ -140,7 +140,7 @@ func requireUserBot5Shown(t testing.TB, list *sidecar.TeamAgents, ref sidecar.Te
 // her desktop. While she shows none, none is named to Ben, and her whole desktop is nobody's to ask for. She shows one, and
 // Ben sees that one alone and asks to look at it at his own terminal, which gives him nothing until Dana says yes on her
 // phone. Then he learns whether it works, gives it no task, and reaches neither the other session nor the desktop, until
-// Dana ends it.
+// Dana ends it. Once she stops showing it, it is named to him no more.
 func TestE2eUserBot5TeamSession(t *testing.T) {
 	run := newUserVariantRun(t, "BOT-5", "node")
 	requireUserSdkFixture(t)
@@ -296,6 +296,17 @@ func TestE2eUserBot5TeamSession(t *testing.T) {
 			t.Fatalf("after Dana ended it her session tells Ben %+v, %v", use, err)
 		}
 		refuseUserBot5Member(ctx, t, ben, phoneHarness, runs[userBot5ShownName], "after Dana ended it")
+
+		// she stops showing it: what was announced of it leaves Ben's list, and he can't ask for it any more
+		if err := core.ShowTeamAgent(ctx, &sidecar.TeamAgentShowArgs{AgentId: shown.AgentId, Shown: false, Confirmed: true}); err != nil {
+			t.Fatalf("stop showing Dana's session to the Team: %v", err)
+		}
+		if list := session.benSees(ctx, t, "nothing of Dana's", func(list *sidecar.TeamAgents) bool { return len(list.Agents) == 0 }); list.Closed {
+			t.Fatal("asking for a session closed as Dana stopped showing hers")
+		}
+		if err := ask(shown); !errors.Is(err, sidecar.ErrTeamAgentGone) {
+			t.Fatalf("Ben asked for a session that Dana shows no longer: %v", err)
+		}
 
 		const opened = "run opened on the desktop"
 		closing.Effects().Did(opened, userBot5ShownName)
