@@ -63,7 +63,7 @@ type userTerminalSettings struct {
 	world func(*WorldSettings)
 	// Runs with the started world, before the account and the computer are there; nil does nothing.
 	started func(*World)
-	// more of the world's sidecar.yml (WorldSettings.SidecarYamlLines)
+	// more of the world's sidecar.yml, after its own lines (WorldSettings.SidecarYamlLines)
 	sidecarYamlLines []string
 }
 
@@ -196,7 +196,7 @@ func newUserTerminalWorld(t testing.TB, terminalSettings *userTerminalSettings) 
 
 	settings := DefaultWorldSettings()
 	settings.NetworkCount = 0
-	settings.SidecarYamlLines = terminalSettings.sidecarYamlLines
+	settings.SidecarYamlLines = append(settings.SidecarYamlLines, terminalSettings.sidecarYamlLines...)
 	settings.Hosts.DnsRoot = client.UserRoot + "."
 	settings.Hosts.TlsEdgeRoot = client.UserRoot
 	settings.T3 = sidecart3.DefaultT3WorldSettings()
