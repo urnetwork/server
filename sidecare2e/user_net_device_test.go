@@ -452,14 +452,8 @@ func TestE2eUserNet1(t *testing.T) {
 // four from each. The bound is each sender's, as START-4's is: a Team has more devices than four.
 func expectUserNetUnsent(ctx context.Context, t testing.TB, closing *caseClose, who string, gone *userVariantNative, networkIds ...server.Id) {
 	t.Helper()
-	expectClientUnsent(ctx, t, closing, who, gone.Binding.ClientId.String(), networkIds...)
-}
-
-// See expectUserNetUnsent: the same for the client goneId, which is who. It answers the clients that may have been sending.
-func expectClientUnsent(ctx context.Context, t testing.TB, closing *caseClose, who string, goneId string, networkIds ...server.Id) []string {
-	t.Helper()
 	const sequenceEnds = 4
-	senders := []string{}
+	goneId, senders := gone.Binding.ClientId.String(), []string{}
 	for _, networkId := range networkIds {
 		clientIds, err := worldNetworkActiveClientIds(ctx, networkId)
 		if err != nil {
@@ -481,7 +475,6 @@ func expectClientUnsent(ctx context.Context, t testing.TB, closing *caseClose, w
 			t.Fatal(err)
 		}
 	}
-	return senders
 }
 
 // Hosted's and the store's: one network, whose devices share a log.

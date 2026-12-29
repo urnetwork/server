@@ -579,16 +579,23 @@ func runUserStartSelection(t *testing.T, end userStart7End, qualification *userS
 	})
 }
 
-// Accounts for what the other devices of networkId were still sending who, the laptop's client that binding names, as it
-// ended. The bound is each device's own, as expectUserNetUnsent has it: up to three sequences wait side by side, each its
-// 30 seconds once, and a fourth where the session's handshake was still open. A device that called the ended client again
-// after those would be over it.
+// Accounts for what the other devices of networkId were still sending who, the client that binding names, as it ended. The
+// bound is each device's own (expectUserNetUnsent): up to three sequences wait side by side, each its 30 seconds once, and a
+// fourth where the session's handshake was still open. A device that called the ended client again after those would be over
+// it. Call it while the client stands.
 func expectUserStart7Ended(ctx context.Context, t testing.TB, closing *caseClose, who string, binding *sidecar.SidecarIdentityBinding, networkId server.Id) {
 	t.Helper()
-	goneId := binding.ClientId.String()
-	for _, sender := range expectClientUnsent(ctx, t, closing, who, goneId, networkId) {
-		if err := closing.Surprises().Expect("the device "+sender+" was still opening a session with "+who, sidecartest.CaseSurpriseError,
-			`\[tls\]`+sender+` client c=false `+goneId+caseHandshakeUnanswered, 0, 1); err != nil {
+	expectUserNetUnsent(ctx, t, closing, who, &userVariantNative{Binding: binding}, networkId)
+	senders, err := worldNetworkActiveClientIds(ctx, networkId)
+	if err != nil {
+		t.Fatalf("who may still open a session with %s: %v", who, err)
+	}
+	for sender := range senders {
+		if sender == server.Id(binding.ClientId) {
+			continue
+		}
+		if err := closing.Surprises().Expect("the device "+sender.String()+" was still opening a session with "+who, sidecartest.CaseSurpriseError,
+			`\[tls\]`+sender.String()+` client c=false `+binding.ClientId.String()+caseHandshakeUnanswered, 0, 1); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -86,9 +86,8 @@ func pairsHome7App(ctx context.Context, t testing.TB, closing *caseClose, world 
 	userVariantCleanup(t, space.Close)
 	device := newUserStartSelectionDesktop(ctx, t, space, world.Credential)
 	userVariantCleanup(t, func() { closeUserStartSelectionDesktop(t, device) })
-	first := native.Binding
-	native.Binding = pairUserStartSelectionRemote(ctx, t, app, device, first, world.Network.MemberId())
-	expectUserStart7Ended(ctx, t, closing, "the "+native.Name+" before its app paired", first, world.Network.NetworkId)
+	expectUserStart7Ended(ctx, t, closing, "the "+native.Name+" before its app paired", native.Binding, world.Network.NetworkId)
+	native.Binding = pairUserStartSelectionRemote(ctx, t, app, device, native.Binding, world.Network.MemberId())
 }
 
 // Takes the plan's offer on the page that the bar opens in app, as its person does: they read what moves and what it
