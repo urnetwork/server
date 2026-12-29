@@ -52,8 +52,8 @@ var featStatedLine = regexp.MustCompile(`(?m)^stated: reviewed, 1 commits; entry
 // How `ur indexer add --store` says that the store another device holds comes over.
 const featStoreComes = "moves here by itself"
 
-// What git says on the device that holds the store while the store goes to another one, where nothing holds the push.
-const featStoreMoving = "storage is moving to another device: push again once ur storage status shows it there"
+// What git says on the device that holds the store while the store goes elsewhere, where nothing holds the push.
+const featStoreMoving = "storage is moving: push again once ur storage status shows it at its new place"
 
 // What git says of a push that the store took, on a device that could not read it back in time.
 const featPushTaken = "committed remotely, local update pending"
