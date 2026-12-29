@@ -51,7 +51,11 @@ func (self *tierPagePrices) requireModels(t testing.TB, reading *tierPriceReadin
 		t.Fatalf("the page lists %d models under %q, want %d under %q", len(self.Models), self.Columns, len(reading.list.Models), columns)
 	}
 	for i, row := range reading.list.Models {
-		words := row.Model
+		// The model's name as the apps show it, never the seller's id of it.
+		if row.Name == "" || row.Name == row.Model {
+			t.Fatalf("the list names %s/%s only %q", row.Provider, row.Model, row.Name)
+		}
+		words := row.Name
 		if row.CommunityBuild {
 			words += " community build"
 		}
