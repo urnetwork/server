@@ -267,8 +267,8 @@ func (self *noticeReleases) listing(name string) string {
 	return fmt.Sprintf("%s-%d", name, self.listings)
 }
 
-// The deferred work, in the order of DESIGN-COMPUTE.md section 19's table. The two tracks of attached sessions are
-// TestE2eUserNotice1AttachedSessions'; ctest-m15-01 is test code alone, which no release holds.
+// The deferred work, in the order of DESIGN-COMPUTE.md section 19's table. Attached sessions, two of its tracks, are in
+// every build since: user_notice1_attached_test.go. ctest-m15-01 is test code alone, which no release holds.
 func (self *noticeReleases) deferrals() []*noticeDeferral {
 	t, dana := self.t, self.dana
 	setup := noticeSetupHost + ":" + strconv.Itoa(noticeSetupPort)
@@ -707,11 +707,4 @@ func (self *noticeReleases) restartBroker(ctx context.Context) {
 	for _, device := range self.dana.network.Clients {
 		self.awaitCaller(ctx, device)
 	}
-}
-
-// NOTICE-1's two tracks of attached sessions, harn-m11-21 (the SDK) and harn-m13-05 (the web page).
-func TestE2eUserNotice1AttachedSessions(t *testing.T) {
-	t.Skip("missing: a decision. CO-145 and QD-1697 defer the attached-session SDK (harn-m11-21) and web screens (harn-m13-05) from version 1, " +
-		"and since 2026-12-18 every phone and desktop build has Sidecar.HarnessRuns() (sdk/sidecar_attached_runs.go) and ur run, which version 0's " +
-		"BOT-6 also asks for. Only the page's build leaves them out. Either the deferral or the build and BOT-6 have to change.")
 }

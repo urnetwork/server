@@ -403,12 +403,6 @@ func TestE2eUserMail6(t *testing.T) {
 	runUserMail6(t)
 }
 
-// What MAIL-6 asks beyond the rule: the model Sam picks for spam, on its device or in an enclave, with each verdict
-// naming it and how sure it was. DESIGN.md §15.9 keeps it decided ahead of its code.
-func TestE2eUserMail6Model(t *testing.T) {
-	t.Skip("no model can be chosen for spam yet: the sdk's inbox names no model for a verdict (sidecar_mail_inbox.go, B20), and nothing hands a message to a model for one")
-}
-
 // MAIL-7: an ordinary mail client beside the phone, on every variant. The journey is runUserMail7, which needs the stock
 // `ur` a Linux build with tags=sidecar_testhooks,sidecar_native_s5 has.
 func TestE2eUserMail7(t *testing.T) {

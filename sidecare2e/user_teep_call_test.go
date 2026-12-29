@@ -574,7 +574,8 @@ func runUserTeep3(t *testing.T) {
 	})
 }
 
-// See INTEGRATION.md, TEEP-4, on whole answers, the only form a build relays (TestE2eUserTeep4Stream).
+// See INTEGRATION.md, TEEP-4, on whole answers; TestE2eUserTeep4Stream has the streamed ones. No provider's vectors are
+// here to match byte for byte (K-112, QD-1836), and the live leg is Partner P's staging endpoint.
 func runUserTeep4(t *testing.T) {
 	runUserTeeCaseOf(t, "TEEP-4", &userTeeWorldArgs{Instances: userTeeMachines(2), FirstTokenP95: 2 * time.Second, Close: func(closing *caseClose) {
 		leaveUserTeeChecks(closing, userTeeRecorded)
@@ -679,15 +680,6 @@ func runUserTeep4(t *testing.T) {
 		world.requireLedger(ctx, directFixtureFunding, dana)
 		world.requirePrivate(private)
 	})
-}
-
-// TEEP-4's vectors, its stream and the live leg.
-func TestE2eUserTeep4Stream(t *testing.T) {
-	t.Skip("not run: no build streams a sealed answer. The device seals X-E2E-Stream: false and the broker relays each answer whole, as " +
-		"one e2e_buffered event, until Chutes' streamed frames are recorded (QD-1832), so there are no 40 chunks to relay with " +
-		"keepalives, no chunk 7, 12 or 1 to alter, and nothing to cut at the hold; a bill past the hold is never charged " +
-		"(TestE2eUserModel4PastTheHold). No provider's E2E vectors are in testdata to match byte for byte (K-112, QD-1836), and the " +
-		"live leg is Partner P's staging endpoint. Whole answers changed, cut, dropped and replayed are in TestE2eUserTeep4")
 }
 
 // See INTEGRATION.md, TEEP-5.

@@ -448,7 +448,9 @@ user stack hosted sidecare2e TestE2eUserStore3Page tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStore3LfsPrune tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserStore3LfsPrune tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStore3LfsPruneRefuses tags=sidecar_native_s5
-# Not scheduled: TestE2eUserMail6Model, for no model can be chosen for spam yet (B20, DESIGN.md 15.9).
+user stack hosted sidecare2e TestE2eUserMail6Model tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserMail6Model tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserMail6SealedModel tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMail6 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserMail6 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserWeb5
@@ -561,7 +563,7 @@ user stack node sidecare2e TestE2eUserSite2Download
 user stack node sidecare2e TestE2eUserSite3 tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite3Desktop tags=sidecar_native_s5
 user stack fixture sidecare2e TestE2eUserSite4 tags=sidecar_native_s5
-# Not scheduled: TestE2eUserSite4Fill, for URnetwork's extension has no fill, and ur native-host relays no vault method to it (DESIGN.md 18.8, D-SDK-30).
+user stack fixture sidecare2e TestE2eUserSite4Fill tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite5 tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite6 tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite6Community tags=sidecar_native_s5
@@ -926,7 +928,7 @@ user stack default sidecare2e TestE2eUserTee3OwnCloudEnclave
 user stack default sidecare2e TestE2eUserTee4
 # Not scheduled: TestE2eUserTee4CustodyEvidence, for no device accepts custody evidence for a seller's machine yet: the custody verifier is held (DESIGN-COMPUTE.md 19, attest-m15-02).
 user stack default sidecare2e TestE2eUserTee5
-# Not scheduled: TestE2eUserTee5AnyVerifiedSeller, for nothing starts a run at another verified seller (DESIGN-COMPUTE.md 19, infer-m15-02).
+# Not scheduled: TestE2eUserTee5AnyVerifiedSeller, for no reader of a second seller's prices is approved, so no run starts at one (QD-2130; DESIGN-COMPUTE.md 19, infer-m15-02).
 user stack default sidecare2e TestE2eUserTee11
 user stack default sidecare2e TestE2eUserTee11VbiosFloor
 user stack default sidecare2e TestE2eUserTee11GpuBehindTwoHosts
@@ -940,7 +942,7 @@ user stack default sidecare2e TestE2eUserTeep1
 user stack default sidecare2e TestE2eUserTeep2
 user stack default sidecare2e TestE2eUserTeep3
 user stack default sidecare2e TestE2eUserTeep4
-# Not scheduled: TestE2eUserTeep4Stream, for no build streams a sealed answer (QD-1832).
+user stack default sidecare2e TestE2eUserTeep4Stream
 user stack default sidecare2e TestE2eUserTeep5
 # Not scheduled: TestE2eUserTeep5Canary, for the providers' hourly canary is deferred (D-BAL-11).
 user stack default sidecare2e TestE2eUserImp18
@@ -1000,9 +1002,9 @@ user stack default sidecare2e TestE2eUserTee6CloudRegions
 user stack default sidecare2e TestE2eUserTee6OwnCloudRow
 user stack default sidecare2e TestE2eUserTee6CustodianRow
 user stack default sidecare2e TestE2eUserTee7
-# Not scheduled: TestE2eUserTee7CheapestSeller, for nothing starts a run at another verified seller or reads a seller's own price (QD-2130, QD-1836).
+# Not scheduled: TestE2eUserTee7CheapestSeller, for no reader of a second seller's prices is approved, and the broker sells Chutes' machines alone (QD-2130, QD-1836).
 user stack default sidecare2e TestE2eUserTee8
-# Not scheduled: TestE2eUserTee8SellerPrice, for no build reads a seller's own price (QD-2130).
+# Not scheduled: TestE2eUserTee8SellerPrice, for no reader of a seller's own price is approved (QD-2130).
 user stack default sidecare2e TestE2eUserTee9
 # Not scheduled: TestE2eUserTee9CheapestBy, for nothing can offer Cheapest by without a second seller and a reader of its prices (QD-2179, QD-2181).
 user stack default sidecare2e TestE2eUserTee10
@@ -1338,7 +1340,8 @@ user stack default sidecare2e TestE2eUserNotice5
 user stack default sidecare2e TestE2eUserNotice4
 user stack default sidecare2e TestE2eUserNotice3
 user stack default sidecare2e TestE2eUserNotice2
-# Not scheduled: TestE2eUserNotice1AttachedSessions, for CO-145 and QD-1697 defer what every app build and BOT-6 have, and one of the two has to change.
+user stack default sidecare2e TestE2eUserNotice1AttachedSessions
+user stack default sidecare2e TestE2eUserNotice1AttachedSessionsPage tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserNotice1
 user stack default sidecare2e TestE2eUserScope11
 user stack default sidecare2e TestE2eUserScope12 tags=sidecar_native_s5
@@ -1450,7 +1453,8 @@ user stack hosted sidecare2e TestE2eUserBw10 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw10 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw11 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw11 tags=sidecar_native_s5
-# Not scheduled: TestE2eUserBw11Model, for no model can be chosen for spam yet (DESIGN.md 15.9, Q-UI-42).
+user stack hosted sidecare2e TestE2eUserBw11Model tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw11Model tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw12 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw12 tags=sidecar_native_s5
 
