@@ -30,8 +30,11 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
+	"github.com/urnetwork/sidecar/evsservice"
+	"github.com/urnetwork/sidecar/gkmservice"
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // The number of the wizard's answer that leaves a repo where it is.
@@ -1118,6 +1121,89 @@ func awaitFeatMoveEnds(ctx context.Context, t testing.TB, native *userVariantNat
 	}
 }
 
+// Has native's store delete the last of the copies it gave away, which its daemon does ten minutes after a move at the
+// earliest, over the files of the stopped daemon and by a clock of its own. No repo comes back into a store before that, and
+// the move that brings it waits (DESIGN 11.13.1's again row), which sidecartest's
+// TestStorageWholeMoveComesBackIntoItsTombstone holds: a case of ten minutes can't.
+func freesFeatStoreLeft(ctx context.Context, t testing.TB, native *userVariantNative) {
+	t.Helper()
+	native.Stop()
+	directory := filepath.Join(native.dir, "ur", "s5", "store")
+	disk, err := sidecar.NewStorageOsFs(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stores, err := filepath.Glob(filepath.Join(directory, "*", strings.TrimSuffix(sidecar.EvsRepoObjectKeyPrefix, "/")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := sidecartest.NewFakeClock(time.Now().Add(time.Hour))
+	freed := 0
+	for _, store := range stores {
+		func() {
+			backend, err := sidecar.OpenStorageBackend(disk, filepath.Base(filepath.Dir(store)), clock, nil)
+			if err != nil {
+				t.Fatalf("open the store of the %s: %v", native.Name, err)
+			}
+			defer func() {
+				if err := backend.Close(); err != nil {
+					t.Error(err)
+				}
+			}()
+			host := sidecartest.NewFakeHost(ctx, clock, nil, nil, nil).ServiceHost()
+			host.Blobs = backend.BlobStore()
+			cluster, err := host.Blobs.FirstCluster()
+			if err != nil {
+				t.Fatal(err)
+			}
+			deps := &evsservice.EvsShredDeps{
+				ShredGroup: func(ctx context.Context, cluster sidecar.BlobCluster, repoId sidecar.Id, final bool) error {
+					return gkmservice.ShredGroup(ctx, host, cluster, repoId, final, nil)
+				},
+			}
+			for after := ""; ; {
+				repos, truncated, err := cluster.List(ctx, sidecar.EvsRepoObjectKeyPrefix, after, 1000)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, repo := range repos {
+					after = repo.Key
+					idBytes, err := hex.DecodeString(strings.TrimPrefix(repo.Key, sidecar.EvsRepoObjectKeyPrefix))
+					if err != nil {
+						t.Fatal(err)
+					}
+					repoId, err := sidecar.IdFromBytes(idBytes)
+					if err != nil {
+						t.Fatal(err)
+					}
+					object, _, err := sidecar.ReadEvsRepoObject(ctx, cluster, repoId)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if object.GetState() != protocol.EvsRepoState_EVS_REPO_MOVED {
+						continue
+					}
+					migrationId, err := sidecar.IdFromBytes(object.GetMigrationId())
+					if err != nil {
+						t.Fatal(err)
+					}
+					if outcome, err := evsservice.RunShred(ctx, host, deps, evsservice.EvsShredArgs(repoId, migrationId, true)); err != nil || outcome != evsservice.EvsShredFreed {
+						t.Fatalf("the %s's deletes of a copy that it gave away: outcome %d: %v", native.Name, outcome, err)
+					}
+					freed += 1
+				}
+				if !truncated {
+					return
+				}
+			}
+		}()
+	}
+	if freed == 0 {
+		t.Fatalf("the %s gave no repo away", native.Name)
+	}
+	native.Start(ctx, t)
+}
+
 // Holds that each of natives is an admin of the vault of the person whose device it is, as client's log has it. A device
 // makes itself one once it has the vault's key, whichever device made the vault (DESIGN 11.12), so the row's place in the log
 // is nobody's to say.
@@ -1358,6 +1444,8 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 		if have, want := journey.clone(ctx, t, laptop).head(ctx, t), clone.head(ctx, t); have != want {
 			t.Errorf("the storage the plan left with our servers reads at %s, not %s", have, want)
 		}
+		freesFeatStoreLeft(ctx, t, nas)
+		nas.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 		bringsFeatStoreHome(ctx, t, nas)
 		arrives(sidecar.StorageModeNetwork)
 		// the NAS's joining the admins of the laptop's repo is the last that api's log took
@@ -1523,6 +1611,8 @@ func TestE2eUserHome4StoreMovesToAnotherComputer(t *testing.T) {
 		move(nas, laptop)
 		awaitFeatStated(ctx, t, []*userVariantNative{nas, laptop}, stated)
 		stated = append(stated, stateFeatReview(ctx, t, laptop, clones[laptop].head(ctx, t), stated...))
+		freesFeatStoreLeft(ctx, t, nas)
+		awaitHolder(nas, laptop)
 		move(laptop, nas)
 		awaitFeatStated(ctx, t, []*userVariantNative{nas, laptop}, stated)
 
