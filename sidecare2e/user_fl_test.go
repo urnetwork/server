@@ -932,7 +932,9 @@ func checkUserFlPersonalFloor(t testing.TB, ctx context.Context, world *World, c
 	// Who reads changes after Dana's yes and before the message goes. Her yes
 	// was for other readers, so the message stays. It binds the exact signed
 	// notice and route (QD-2129). After another route the message needs a new
-	// draft, even once the first is back. A revised notice only leaves the yes
+	// draft, even once the first is back. A notice that leaves the company out
+	// is no notice, so a new message has none to go under (owner decision
+	// 1420, DESIGN-COMPUTE 28.13). A revised notice only leaves the yes
 	// without its proof, so the same signed notice lets that message go, once.
 	dana.agent = "planner"
 	changes := []struct {
@@ -942,7 +944,7 @@ func checkUserFlPersonalFloor(t testing.TB, ctx context.Context, world *World, c
 		hold    sidecar.SupportHold
 		resumes bool
 	}{
-		{why: "a route that adds a company its notice does not name", route: userFlSupportRoute{summary: userFlPersonReads, company: userFlTriager, version: 1, unnamed: true}, hold: sidecar.SupportHoldNewDraft},
+		{why: "a route that adds a company its notice does not name", route: userFlSupportRoute{summary: userFlPersonReads, company: userFlTriager, version: 1, unnamed: true}, refusal: sidecar.SupportRefusalDisclosureRequired, hold: sidecar.SupportHoldNewDraft},
 		{why: "a notice revised in place", route: userFlSupportRoute{summary: "A person on URnetwork's support team reads this message.", version: 1, revision: 1}, resumes: true},
 		{why: "a new notice Dana has not accepted", route: userFlSupportRoute{summary: userFlTriageReads, company: userFlTriager, version: 2}, refusal: sidecar.SupportRefusalDisclosureRequired, hold: sidecar.SupportHoldNewDraft},
 	}
