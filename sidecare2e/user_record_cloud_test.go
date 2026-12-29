@@ -308,7 +308,8 @@ func (self *rec7Vm) startDaemon(ctx context.Context, t testing.TB) {
 	self.words, self.daemonEnded = words, make(chan struct{})
 	go func() {
 		defer close(self.daemonEnded)
-		self.daemonEnd = fmt.Sprintf("it ended at %s: %v", time.Now().UTC().Format(time.StampMilli), daemon.Wait())
+		err := daemon.Wait()
+		self.daemonEnd = fmt.Sprintf("it ended at %s: %v", time.Now().UTC().Format(time.StampMilli), err)
 	}()
 	readyCtx, cancel := context.WithTimeout(ctx, self.settings.CommandTimeout)
 	defer cancel()
