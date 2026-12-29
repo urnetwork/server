@@ -29,6 +29,8 @@ const userOffFile = "plan.txt"
 const (
 	userOffLossQuestion    = "of the network's data, for good? [y/N] "
 	userOffSignOutQuestion = "sign instance default out of every network, remove its clients and delete all of its state? [y/N] "
+	// the lines of a daemon's log that a failure's report has
+	userOffLogLineCount = 20
 )
 
 var (
@@ -139,10 +141,20 @@ func (self *userOffComputer) Export(ctx context.Context, t testing.TB, offered [
 	for _, line := range strings.Split(result.Stdout, "\n") {
 		line = strings.TrimRight(line, "\r")
 		if strings.HasPrefix(line, "   -  ") && !strings.HasSuffix(line, "  already in your storage") || strings.Contains(line, "made by a newer version") {
-			t.Fatalf("%s: ur leaves out a part of a whole export, %q:\n%s", self.Name, line, result.Stdout)
+			t.Fatalf("%s: ur leaves out a part of a whole export, %q:\n%s\nthe daemon's log of its storage:\n%s", self.Name, line, result.Stdout, self.StorageLog())
 		}
 	}
 	return exported[2]
+}
+
+// The newest of what the daemon's log says of storage, for a failure's report.
+func (self *userOffComputer) StorageLog() string {
+	said, err := self.ReadFile(self.State() + "/log/ur.log")
+	if err != nil {
+		return err.Error()
+	}
+	lines := slices.DeleteFunc(strings.Split(string(said), "\n"), func(line string) bool { return !strings.Contains(line, "[storage]") })
+	return strings.Join(lines[max(0, len(lines)-userOffLogLineCount):], "\n")
 }
 
 // Joins the computer to the store holder holds, a terminal open on each. Its own island stays on it until it moves.
