@@ -804,14 +804,22 @@ func (self *WorldTeam) FollowMemberDevice(ctx context.Context, member *WorldTeam
 // The approval signs member's MemberAdmit too where the log holds none yet. No other device lets a member's first one in.
 // Answers the position in the log that holds the admission.
 func (self *WorldTeam) LetInByInvite(ctx context.Context, member *WorldTeamMember, invite *WorldTeamInvite, name string, first *sidecar.Sidecar) (*bridge.AuthPin, error) {
+	return self.LetInAsked(ctx, member, invite, name, first.Identity().SidecarId, func() error {
+		link, err := sidecar.ParseMemberInvite(invite.Link, nil)
+		if err != nil {
+			return err
+		}
+		return first.AskToJoin(ctx, link, member.MemberId, false)
+	})
+}
+
+// LetInByInvite for a first device whose core is in another process, as a daemon's: ask has it ask to join.
+func (self *WorldTeam) LetInAsked(ctx context.Context, member *WorldTeamMember, invite *WorldTeamInvite, name string, sidecarId sidecar.Id,
+	ask func() error) (*bridge.AuthPin, error) {
 	if invite == nil || invite.Inviter == nil {
 		return nil, fmt.Errorf("%s's first device joins by an invite that a device of the world made", member.Name)
 	}
-	link, err := sidecar.ParseMemberInvite(invite.Link, nil)
-	if err != nil {
-		return nil, err
-	}
-	if err := first.AskToJoin(ctx, link, member.MemberId, false); err != nil {
+	if err := ask(); err != nil {
 		return nil, fmt.Errorf("%s asks to join: %w", name, err)
 	}
 	inviter := invite.Inviter.Sidecar()
@@ -823,7 +831,6 @@ func (self *WorldTeam) LetInByInvite(ctx context.Context, member *WorldTeamMembe
 	if err != nil {
 		return nil, fmt.Errorf("%s reads who asks to join: %w", invite.Inviter.Name, err)
 	}
-	sidecarId := first.Identity().SidecarId
 	index := slices.IndexFunc(joins, func(join *sidecar.SidecarMemberJoinResult) bool { return join.SidecarId == sidecarId })
 	if index < 0 {
 		return nil, fmt.Errorf("api lists no join of %s to %s", name, invite.Inviter.Name)

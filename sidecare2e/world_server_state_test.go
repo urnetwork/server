@@ -69,30 +69,19 @@ func worldNameHostedStore(ctx context.Context, networkId server.Id, named bool) 
 	return worldNameHostedStoreOver(ctx, networkId, named, model.NetworkTierFree)
 }
 
-// Records that the person of a network of AddNetworkBeforeMove moved its log home. Until then a log that our servers hold
-// stays with them whatever its plan (owner decision 1188), and the network names no store indexer.
-func worldMoveLogHome(ctx context.Context, networkId server.Id) (returnErr error) {
-	server.HandleError(func() {
-		server.Tx(ctx, func(tx server.PgTx) {
-			tag, err := tx.Exec(ctx, `
-				UPDATE network_log_hosted SET moved_time = $2 WHERE network_id = $1 AND moved_time IS NULL
-			`, networkId, server.NowUtc())
-			server.Raise(err)
-			if tag.RowsAffected() != 1 {
-				returnErr = fmt.Errorf("network %s has no hosted log to move home", networkId)
-			}
-		}, server.TxReadCommitted)
-		model.Testing_ExpireNetworkStorageHosting(networkId)
-		if returnErr == nil && !model.NetworkKeepsOwnStorageFresh(ctx, networkId) {
-			returnErr = fmt.Errorf("network %s keeps no storage of its own with its log home", networkId)
-		}
-	}, func(err error) {
-		returnErr = fmt.Errorf("moving the log home: %w", err)
+// Whether our servers hold networkId's log and nobody moved it home (owner decision 1188), by the log's own row.
+func worldLogStays(ctx context.Context, networkId server.Id) (stays bool) {
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM network_log_hosted WHERE network_id = $1 AND moved_time IS NULL)
+		`, networkId).Scan(&stays))
 	})
 	return
 }
 
-// See worldNameHostedStore: for a network that is on tier without the compute plan.
+// See worldNameHostedStore: for a network that is on tier without the compute plan. On Pro its storage stays on credits
+// without that plan exactly while our servers hold its log (owner decisions 1329 and 1341; DESIGN-SECOND-PASS.md 48.11),
+// and on Community never.
 func worldNameHostedStoreOver(ctx context.Context, networkId server.Id, named bool, tier model.NetworkTier) (returnErr error) {
 	reference := "fixture-join-" + networkId.String()
 	server.HandleError(func() {
@@ -116,8 +105,11 @@ func worldNameHostedStoreOver(ctx context.Context, networkId server.Id, named bo
 			})
 		}, server.TxReadCommitted)
 		model.Testing_ExpireNetworkTierCache(ctx, networkId)
-		if plan := model.GetNetworkStoragePlan(ctx, networkId); !plan.PlanRules || plan.Tier != tier || plan.Hosted != named || plan.OnCredits != named {
-			returnErr = fmt.Errorf("network %s's storage plan is %+v, want %s and hosted %t", networkId, plan, tier, named)
+		want := model.NetworkStoragePlan{
+			Tier: tier, Hosted: named, OnCredits: named || tier == model.NetworkTierPro && worldLogStays(ctx, networkId), PlanRules: true,
+		}
+		if plan := model.GetNetworkStoragePlan(ctx, networkId); *plan != want {
+			returnErr = fmt.Errorf("network %s's storage plan is %+v, want %+v", networkId, *plan, want)
 		}
 	}, func(err error) {
 		returnErr = fmt.Errorf("naming the hosted store: %w", err)

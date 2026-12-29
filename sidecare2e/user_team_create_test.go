@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -172,7 +173,7 @@ func runUserTeam1HostedInvitations(t *testing.T) {
 			return joined
 		}
 		onLaptop := func(number string, sidecarId sidecar.Id) {
-			approveUserTeam1OnLaptop(ctx, t, ana.Sidecar(), number, sidecarId)
+			approveUserTeam1OnLaptop(ctx, t, world, ana, number, sidecarId)
 		}
 		benApp := join(benPerson, benInvite, onLaptop)
 		defer benApp.close()
@@ -780,17 +781,25 @@ func issueUserTeam1Invite(ctx context.Context, t testing.TB, world *World, team 
 }
 
 // Ana's yes on the laptop that made the link, once it asks her about the new phone by the number that phone shows.
-func approveUserTeam1OnLaptop(ctx context.Context, t testing.TB, laptop *sidecar.Sidecar, number string, sidecarId sidecar.Id) {
+func approveUserTeam1OnLaptop(ctx context.Context, t testing.TB, world *World, laptop *sidecart3.T3Device, number string, sidecarId sidecar.Id) {
 	t.Helper()
-	decideUserTeam1OnLaptop(ctx, t, laptop, number, sidecarId, nil)
+	decideUserTeam1OnLaptop(ctx, t, world, laptop, number, sidecarId, nil)
 }
 
 // approveUserTeam1OnLaptop where the laptop then says told.
-func decideUserTeam1OnLaptop(ctx context.Context, t testing.TB, laptop *sidecar.Sidecar, number string, sidecarId sidecar.Id, told error) {
+func decideUserTeam1OnLaptop(ctx context.Context, t testing.TB, world *World, laptop *sidecart3.T3Device, number string, sidecarId sidecar.Id, told error) {
 	t.Helper()
 	var item *sidecar.SidecarApprovalItem
+	started, unasked := time.Now(), ""
 	userRecoveryWait(ctx, t, "the invited phone on the laptop that made its link", func() (bool, error) {
-		pending, err := laptop.PendingApprovals()
+		if unasked == "" && 25*time.Second < time.Since(started) {
+			unasked = sayUserTeam1Unasked(ctx, world, laptop)
+		}
+		if unasked != "" {
+			// reading the joins may have opened the item, which nobody had to ask for
+			return false, errors.New(unasked)
+		}
+		pending, err := laptop.Sidecar().PendingApprovals()
 		if err != nil {
 			return false, err
 		}
@@ -805,9 +814,21 @@ func decideUserTeam1OnLaptop(ctx context.Context, t testing.TB, laptop *sidecar.
 	if item.SafetyNumber != number || item.Invite == nil || item.Invite.Role != bridge.MemberRole_MEMBER_ROLE_MEMBER {
 		t.Fatalf("the laptop asks about the number %q joining as %+v, and the phone shows %q", item.SafetyNumber, item.Invite, number)
 	}
-	if err := laptop.DecideApproval(ctx, item.ApprovalId, sidecar.SidecarDecisionApprove, sidecar.SidecarActConfirmed, nil); !errors.Is(err, told) {
+	if err := laptop.Sidecar().DecideApproval(ctx, item.ApprovalId, sidecar.SidecarDecisionApprove, sidecar.SidecarActConfirmed, nil); !errors.Is(err, told) {
 		t.Fatalf("Ana lets the invited phone in: %v, want %v", err, told)
 	}
+}
+
+// Why laptop doesn't ask by itself about a device that joins by its invite: what api names to it, and what it makes of
+// the joins that api lists.
+func sayUserTeam1Unasked(ctx context.Context, world *World, laptop *sidecart3.T3Device) string {
+	status, core, err := world.T3().Api().Call(ctx, http.MethodGet, "/sidecar/sync/core", laptop.Bearer(), nil)
+	said := fmt.Sprintf("api's core answers %d %s, %v; its storage is %q; the joins", status, core, err, laptop.Sidecar().StorageMode())
+	joins, err := laptop.Sidecar().ReadMemberJoins(ctx)
+	for _, join := range joins {
+		said += fmt.Sprintf(" %s: item %v, %v;", join.SidecarId, join.ApprovalId, join.Err)
+	}
+	return fmt.Sprintf("%s %v", said, err)
 }
 
 // The Owner's independent follower and the newly enrolled phone both verify

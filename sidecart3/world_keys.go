@@ -324,6 +324,20 @@ func (self *t3WorldKeys) readerPrivateKey(keySha256 []byte) (hpke.PrivateKey, er
 	return upkeep.ReaderPrivateKey(keySha256)
 }
 
+// Whether gkm took a ReaderKey of this device's that is valid now, to which a value may be sealed. Its upkeep uploads the
+// first soon after the device enrolled, and tries again where gkm could not take it yet. False with FakeGkm.
+func (self *T3Device) HoldsReaderKey() bool {
+	if self.keys == nil {
+		return false
+	}
+	upkeep := func() *sidecar.GkmUpkeep {
+		self.keys.stateLock.Lock()
+		defer self.keys.stateLock.Unlock()
+		return self.keys.upkeep
+	}()
+	return upkeep != nil && upkeep.CurrentReaderKeySha256() != nil
+}
+
 // The repos this sidecar reads at the newest state the key client was given: the config repo and each repo of the state's rows whose readers name it; while joining, the config repo alone.
 func (self *t3WorldKeys) readerRepoIds() []sidecar.Id {
 	view, joiningRepoId, confirmed := self.gkm.joiningState()
@@ -369,8 +383,8 @@ func (self *t3WorldKeys) verifiedConfig() sidecar.GkmAuthView {
 }
 
 // The device's EvsClient, built at the first call over the key client, judging statements at the follower's newest
-// verified state, with its evs component on the Sidecar's generations, format 2 and the prefix rules bound as the
-// daemon binds them.
+// verified state, with its evs component on the Sidecar's generations, bound to the Sidecar with the prefix rules as the
+// daemon binds it: its writes ask what they set aside, and it applies the drops it reads as executed.
 func (self *t3WorldKeys) evsClient() (*sidecar.EvsClient, error) {
 	self.evsLock.Lock()
 	defer self.evsLock.Unlock()
@@ -393,6 +407,7 @@ func (self *t3WorldKeys) evsClient() (*sidecar.EvsClient, error) {
 	if err != nil {
 		return nil, err
 	}
+	self.running.BindEvs(client)
 	client.EnablePrefixRules(self.running.EvsPrefixRulesArgs())
 	if _, err := self.running.AddComponent(sidecar.NewEvsComponent(client)); err != nil {
 		client.Close()

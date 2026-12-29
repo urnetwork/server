@@ -120,7 +120,8 @@ func runLife6EvsVersionlessRollback(t *testing.T, qualification *life6Qualificat
 		}
 		fileWriter, fileReader := openRepo()
 		kept := writeLife6FormatFile(ctx, t, fileWriter, fileReader, nil, "retained.txt", "a file whose versions are kept\n", sidecar.EvsVersioningOn)
-		verifyLife6FormatRepo(ctx, t, fileReader, sidecar.EvsRepoFormat2)
+		// both pinned releases place a repo in format 1, and its first versionless write moves it to format 2 for good
+		verifyLife6FormatRepo(ctx, t, fileReader, sidecar.EvsRepoFormat1)
 		verifyLife6FormatFile(ctx, t, fileReader, writer, kept, kept.ack.result.Version)
 		qualification.verifyRead(ctx, t, world, life6AfterOlderWrite, older, fileReader, writer, kept)
 
@@ -132,6 +133,7 @@ func runLife6EvsVersionlessRollback(t *testing.T, qualification *life6Qualificat
 		if versionless.refId == kept.refId || versionless.ack.result.Version != 1 {
 			t.Fatal("the versionless write did not commit the new named ref's first revision")
 		}
+		verifyLife6FormatRepo(ctx, t, fileReader, sidecar.EvsRepoFormat2)
 		verifyLife6FormatFile(ctx, t, fileReader, writer, versionless, versionless.ack.result.Version)
 		t.Log("The owner committed a versionless file through the newer EVS.")
 		qualification.verifyRead(ctx, t, world, life6AfterNewerWrite, newer, fileReader, writer, versionless)

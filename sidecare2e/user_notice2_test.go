@@ -728,7 +728,7 @@ func TestE2eUserNotice2(t *testing.T) {
 		}
 		before := agent.look(ctx, "before the launch")
 		defer before.session.Close()
-		if before.instructions != mcp.McpInstructions {
+		if before.instructions != mcp.McpInstructions+mcp.McpCatalogInstructions {
 			t.Error("the server gave an agent other instructions than its own")
 		}
 		for name, words := range map[string]string{"the server's instructions": before.instructions, "the tool's description": before.tools[noticeServerFetch]} {
@@ -758,7 +758,7 @@ func TestE2eUserNotice2(t *testing.T) {
 		}
 		after := agent.look(ctx, "after the launch, on a token from before it")
 		defer after.session.Close()
-		if after.instructions != mcp.McpInstructionsWithoutFetch || strings.Contains(after.instructions, oauth.ScopeMcpFetch) {
+		if after.instructions != mcp.McpInstructionsWithoutFetch+mcp.McpCatalogInstructions || strings.Contains(after.instructions, oauth.ScopeMcpFetch) {
 			t.Errorf("after the launch the server says: %s", after.instructions)
 		}
 		want := map[string]string{}
