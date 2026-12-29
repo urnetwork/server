@@ -560,7 +560,7 @@ func requireUserPay6StorageRefusal(ctx context.Context, t testing.TB, writer, re
 	if details != *want || refused.RetryAfter != 0 {
 		t.Fatalf("EVS storage quota was %+v with retry %s, want %+v", details, refused.RetryAfter, *want)
 	}
-	requireUserPay6Sentence(t, err, &details, "Your network's compute balance can't cover more storage on URnetwork's servers.")
+	requireUserPay6Sentence(t, err, &details, "Your network's compute balance can't cover more storage on URnetwork's servers. Adding credit lifts this.")
 	assertUserHomeUpgradeAbsent(ctx, t, reader, path)
 }
 
