@@ -10,6 +10,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -551,6 +552,18 @@ type userMail3ReplyApprovals struct {
 	approverRecord *sidecar.SidecarRecord
 }
 
+// What Sam's yes to a reply binds beside its From and recipients: the subject and the text, and the message that it goes to
+// (DESIGN-UI B12), each after its length in eight bytes, with the count of the thread before it. The first byte sets a
+// reply apart from a message of no thread.
+func userMail3ReplySha256(args *sidecar.MailReplyArgs) []byte {
+	framed := []byte{0xfe}
+	for _, value := range []string{args.Subject, args.Text, args.InReplyTo, string(binary.BigEndian.AppendUint64(nil, uint64(len(args.References))))} {
+		framed = append(binary.BigEndian.AppendUint64(framed, uint64(len(value))), value...)
+	}
+	sum := sha256.Sum256(framed)
+	return sum[:]
+}
+
 // The ordinary reply waits for a signed decision on Sam's other device.
 func (self *userMail3ReplyApprovals) submit(ctx context.Context, t testing.TB, sender *sidecar.MailClient,
 	mx *sidecartest.ScriptedMx, args *sidecar.MailReplyArgs, settings *WorldMailSettings) *sidecar.MailSendResult {
@@ -591,10 +604,9 @@ func (self *userMail3ReplyApprovals) submit(ctx context.Context, t testing.TB, s
 	}
 	request := filed[index].Request
 	action := request.Action.Action
-	bodyHash := sha256.Sum256([]byte(args.Subject + "\r\n" + args.Text))
 	if action.GetKind() != uint32(sidecar.SidecarActionMail) || action.GetAlias() != args.From ||
-		!slices.Equal(action.GetRecipients(), args.To) || !bytes.Equal(action.GetBodySha256(), bodyHash[:]) {
-		t.Fatal("the filed action did not bind the exact burner, recipient and draft")
+		!slices.Equal(action.GetRecipients(), args.To) || !bytes.Equal(action.GetBodySha256(), userMail3ReplySha256(args)) {
+		t.Fatal("the filed action did not bind the exact burner, recipient, draft and thread")
 	}
 	if requesterId == approverId {
 		t.Fatal("the signer must be Sam's independent enrolled device")
