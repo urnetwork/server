@@ -138,16 +138,7 @@ func TestE2eUserHome7Move(t *testing.T) {
 			t.Fatalf("the refund of Pro ended the compute plan: %+v", plan)
 		}
 		moving.Answer("yes")
-		awaitPassiveVaultT3(t, ctx, "the hosted service to take the NAS's log", func(ctx context.Context) (bool, error) {
-			// the wizard may ask once more about what it found
-			if shown := moving.screen()[moving.seen:]; strings.HasSuffix(shown, "[y/N] ") {
-				moving.seen += len(shown)
-				moving.Answer("yes")
-			}
-			return 0 < world.HostedTip(ctx, t), nil
-		})
-		nas.Stop()
-		cutOff, _ := moving.End()
+		cutOff := cutsOffFeatMoveUp(ctx, t, world, moving)
 		nas.Start(ctx, t)
 		if run.Chaos {
 			// and once more as it comes back

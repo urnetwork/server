@@ -194,15 +194,17 @@ func TestE2eUserHome7ReserveFails(t *testing.T) {
 }
 
 // HOME-7's "or creates a Team". Sam's NAS holds the store of his Community network, with a file of his phone's. He makes
-// the network a Team in the app, which offers the move on each device and starts none. He moves the store from his phone:
-// the Team's hosted storage goes on with the NAS's own log, and his phone and laptop open the file there, the NAS off.
+// the network a Team in the app, which moves nothing by itself: his phone goes on with the NAS, whose terminal alone can
+// move the store. He moves it there, and the Team's hosted storage goes on with the NAS's own log: his phone and laptop
+// open the file there, the NAS off.
 func TestE2eUserHome7TeamMovesUp(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-7", userHome7StoreToHosted)
 	closing := newCaseClose(t, "HOME-7", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(userVariantStore)
-		settings.Configure = append(settings.Configure, closing.join)
+		settings.TerminalTimeout = featMoveWholeTimeout
+		settings.Configure = append(settings.Configure, closing.join, opensFeatMoveUp)
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
@@ -227,11 +229,11 @@ func TestE2eUserHome7TeamMovesUp(t *testing.T) {
 		if err := worldGrantTeamTier(ctx, networkId, settings.PlanDuration); err != nil {
 			t.Fatal(err)
 		}
-		// a device hears of a new plan as it starts
+		// a device hears of a new plan as it starts, and the NAS goes on serving the store until the move
 		for _, native := range []*userVariantNative{nas, laptop} {
 			native.Stop()
 			native.Start(ctx, t)
-			native.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+			native.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 		}
 		for path, text := range files {
 			notes.awaitOpen(ctx, t, phone.app, path, text)
@@ -240,29 +242,29 @@ func TestE2eUserHome7TeamMovesUp(t *testing.T) {
 			t.Fatalf("api adopted a log to %d that nobody moved", tip)
 		}
 
-		// each device offers it, and he moves it from his phone
-		awaitFeatOffer(ctx, t, nas, "its store's move", "migrations: 1, the newest pending")
-		awaitHome7Offer(ctx, t, phone.app)
-		walk := newHome4Walk(ctx, t, "phone", func() *sdk.Sidecar { return phone.app })
-		walk.start(ctx, t, "start the NAS's move on the phone")
-		walk.settles(ctx, t, "the review of what moves", sidecar.SidecarMigrationPaused)
-		walk.start(ctx, t, "start the reviewed move")
-		if run.Chaos {
-			// the NAS restarts under it, and he goes on
-			nas.Stop()
-			nas.Start(ctx, t)
-			nas.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
-			run.AddFaults(1)
-			awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the phone to reach the NAS again", func(ctx context.Context) (bool, error) {
-				return homeStorageStatus(ctx, t, phone.app).HolderReachable, nil
-			})
-			if state, _ := userHome5NasStatus(ctx, t, nas); state.Migration == string(sidecar.SidecarMigrationPaused) {
-				walk.resume(ctx, t, "go on after the NAS's restart")
-			}
+		// nothing waits to move on any of his devices, and each of the computers says where he can move it
+		if bar := home3Bar(ctx, t, phone.app); bar.Kind != "none" {
+			t.Errorf("nobody moved the store and the phone's bar reads %+v", bar)
 		}
-		awaitHome4NasMove(ctx, t, nas, home4MoveTimeout, "the move's end", func(state *sidecar.DaemonStorageState) bool {
-			return state.Migration == string(sidecar.SidecarMigrationDone)
-		})
+		awaitFeatWords(ctx, t, laptop, "can move it. Open URnetwork there", "storage", "migrate")
+		if run.Chaos {
+			// the NAS goes off once our servers have its log, goes on by itself as it is back, and he follows it to its end
+			moving := nas.Terminal(ctx, t, "storage", "migrate")
+			cutOff := cutsOffFeatMoveUp(ctx, t, world, moving)
+			nas.Start(ctx, t)
+			run.AddFaults(1)
+			nas.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+			if resumed := moveFeatNativeWhole(ctx, t, nas); !strings.Contains(resumed, "done: ") {
+				if state, words := userHome5NasStatus(ctx, t, nas); state.Migration != string(sidecar.SidecarMigrationDone) {
+					t.Fatalf("the move the NAS was cut off in went on with %q\n%s\nafter %s", resumed, words, cutOff)
+				}
+			}
+		} else {
+			movesFeatStoreUp(ctx, t, nas)
+		}
+		if state, words := userHome5NasStatus(ctx, t, nas); state.Migration != string(sidecar.SidecarMigrationDone) {
+			t.Fatalf("after its move the NAS shows %+v\n%s", state, words)
+		}
 		if held := userHome7HostedByteCount(ctx, t, world); held == 0 {
 			t.Error("the Team's hosted storage holds nothing of the moved store")
 		}
@@ -275,7 +277,9 @@ func TestE2eUserHome7TeamMovesUp(t *testing.T) {
 		notes.awaitExport(ctx, t, laptop, files)
 		privacy.Check(ctx, t)
 		expected := notes.caseNetwork(notes.caseFiles("phone", files), "indexer_set by nas", "sidecar_admit by nas",
-			"sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "repo_admin by nas")
+			"sidecar_admit by nas", "repo_create by phone", "repo_grant by phone", "repo_admin by nas",
+			// the log says that the storage comes from the NAS, and once all of it has arrived that nothing does any more
+			"indexer_set by nas", "indexer_set by nas")
 		expected.community, expected.reached = false, true
 		closing.expect(expected)
 		closing.finish(ctx, t)
