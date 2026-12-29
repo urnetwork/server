@@ -1,7 +1,8 @@
 #!/usr/bin/env -S python3 -I -B
 """Builds what the suite's tests take from this host before a campaign, and lists it for worker.py --inputs.
 
-  make-inputs.py OUTPUT [--part PART]... [--jobs N] [--packages MMM_CHECKOUT]
+  make-inputs.py OUTPUT [--part PART]... [--jobs N] [--packages MMM_CHECKOUT] [--older-git GIT_DEB] [--debian FOLDER]
+                 [--powershell ARCHIVE] [--promtool FILE] [--ripgrep FILE]
 
 OUTPUT is a new folder, or one that this command filled before. OUTPUT/inputs.tsv is the list, and OUTPUT/logs holds each
 part's build. Everything is built from the checkouts beside this one, which are only read, and nothing is downloaded. GO can
@@ -30,6 +31,15 @@ LIST = "inputs.tsv"
 RECIPES = worker.HOST_TABLES
 HOST_TABLE = RECIPES / worker.DEFAULT_HOST_TABLE / "api_hosts_v1.json"
 PINS = RECIPES / "life6-stock/workspaces.tsv"
+# Debian's packages of tmux for the worker, which its image lacks, with their checksums in the archive's own index.
+TMUX_PACKAGES = RECIPES / "tmux/packages.sha256"
+# The parts that are made only of a file the command line names: without it no case fails, and each says what it has instead.
+OLDER_GIT, RIPGREP = "older-git", "ripgrep"
+OPTIONAL = (OLDER_GIT, RIPGREP)
+PROMTOOL = "promtool"
+# The parts that are one program of a release. testdata/<part>/release.sha256 has the checksums of the release's archive
+# for the worker's platform, as its publisher gives it, and of the program in it.
+RELEASED = (PROMTOOL, RIPGREP)
 # Recordings that take six times the room of everything else in a pinned tree, and that no build reads.
 PINS_SKIPPED = {"server": "/connect/sim-latency/"}
 SITE_PACKAGES = ("astro", "react")
@@ -55,8 +65,10 @@ def say(words):
 class Host:
     """The checkouts beside this one, this host's tools, and the folder that the parts fill."""
 
-    def __init__(self, go, output, packages=None):
-        self.go, self.output, self.packages = go, output, packages
+    def __init__(self, go, output, packages=None, git_package=None, debian=None, powershell=None, released=None):
+        self.go, self.output, self.packages, self.git_package, self.debian = go, output, packages, git_package, debian
+        self.powershell = powershell
+        self.released = released or {}  # the file that the command line names for each of the RELEASED parts
         self.used = {}  # the checkouts that a part read, by name
 
     def checkout(self, name):
@@ -174,6 +186,20 @@ def notice(host, part):
     return {"UR_NOTICE_SURFACES": folder / "surfaces.tar"}
 
 
+def tmux(host, part):
+    """The packages that the case unpacks in the worker, each as Debian's archive published it."""
+    folder = host.output / part
+    folder.mkdir()
+    for line in TMUX_PACKAGES.read_text(encoding="utf-8").splitlines():
+        digest, name = line.split()
+        if host.debian is None or not (host.debian / name).is_file():
+            raise LeftOut(f"{name} is not at hand: name the folder that holds it with --debian")
+        shutil.copyfile(host.debian / name, folder / name)
+        if worker.sha256(folder / name) != digest:
+            raise LeftOut(f"{host.debian / name} is not the package that {TMUX_PACKAGES} names")
+    return {"UR_E2E_TMUX": folder}
+
+
 def pinned_tree(host, part, leg):
     """Checks out the commits that LIFE-6's leg pins, side by side under OUTPUT, in repositories of their own that borrow
     the checkouts' objects: nothing is written to a checkout, not even the entry that a worktree leaves."""
@@ -239,6 +265,49 @@ def before_format(host, part):
     return {"UR_LIFE6_BEFORE_FORMAT_BINARY": ur}
 
 
+def powershell(host, part):
+    """The PowerShell that INST-19 runs uninstall.ps1 with, unpacked from the release's own archive."""
+    if not host.powershell:
+        raise LeftOut("no --powershell names PowerShell's archive for the worker's platform, powershell-VERSION-linux-ARCH.tar.gz")
+    folder = host.output / part
+    with tarfile.open(host.powershell) as archive:
+        archive.extractall(folder, filter="data")
+    if not (folder / "pwsh").is_file():
+        raise LeftOut(f"{host.powershell} holds no pwsh")
+    # which the archive does not mark as a program
+    (folder / "pwsh").chmod(0o700)
+    return {"UR_E2E_PWSH": f"{folder}/./pwsh"}
+
+
+def older_git(host, part):
+    """The git of a distribution's package, for the laptop of a case whose devices have different ones."""
+    host.tool("docker")
+    folder = host.output / part
+    host.run(part, ["sh", worker.CONTAINER / "older-git.sh", host.git_package, folder], host.output)
+    return {"UR_E2E_OLDER_GIT": folder}
+
+
+def released_program(host, part):
+    """The one program that a part takes from a release: out of the release's own archive, or given by itself."""
+    pins, given = RECIPES / part / "release.sha256", host.released.get(part)
+    (archive_digest, archive), (digest, member) = (line.split() for line in pins.read_text(encoding="utf-8").splitlines())
+    name = Path(member).name
+    if given is None:
+        raise LeftOut(f"no --{part} names {archive}, or the {name} in it")
+    program = host.output / part / name
+    program.parent.mkdir()
+    if worker.sha256(given) == archive_digest:
+        with tarfile.open(given) as release, open(program, "wb") as copy:
+            shutil.copyfileobj(release.extractfile(member), copy)
+    else:
+        shutil.copyfile(given, program)
+    if worker.sha256(program) != digest:
+        program.unlink()
+        raise LeftOut(f"{given} is neither {archive} nor the {name} in it, by the checksums in {pins}")
+    program.chmod(0o755)
+    return program
+
+
 # Each part's builder, whether Go or Node does its work, and the variables it gives. The rows of a variable are those of
 # the tests whose source reads it.
 PARTS = {
@@ -251,12 +320,17 @@ PARTS = {
                     ("UR_LIFE6_EVS_NEWER_BINARY", "UR_LIFE6_EVS_NEWER_SHA256", "UR_LIFE6_NEWER_BINARY")),
     "life6-before-format": (before_format, "go", ("UR_LIFE6_BEFORE_FORMAT_BINARY",)),
     "notice": (notice, "node", ("UR_NOTICE_SURFACES",)),
+    "powershell": (powershell, "node", ("UR_E2E_PWSH",)),
+    "tmux": (tmux, "node", ("UR_E2E_TMUX",)),
     "inst20": (uninstall_site, "node", ("UR_INST20_SITE",)),
     "site1": (journey_site, "node", ("UR_SITE1_SITE",)),
     "site7": (measured_site, "node", ("UR_SITE7_SITE",)),
     "fl10": (bot_site, "node", ("UR_FL10_SITE",)),
     "web1": (sign_in_page, "node", ("UR_WEB1_CHROMIUM_STAGE",)),
     "frontend": (frontend, "node", ("UR_SITE1_FRONTEND_ROOT",)),
+    OLDER_GIT: (older_git, "node", ("UR_E2E_OLDER_GIT",)),
+    PROMTOOL: (lambda host, part: {"URNETWORK_PROMTOOL": released_program(host, part)}, "node", ("URNETWORK_PROMTOOL",)),
+    RIPGREP: (lambda host, part: {"UR_E2E_RIPGREP": released_program(host, part)}, "node", ("UR_E2E_RIPGREP",)),
 }
 GIVEN = {variable for _, _, variables in PARTS.values() for variable in variables}
 
@@ -288,6 +362,11 @@ def listed(path):
     return {variable: value for given in worker.read_inputs(path).values() for variable, value in given.items()}
 
 
+def named(settings, part):
+    """The file that the command line names for a part, with the option of the part's name."""
+    return getattr(settings, part.replace("-", "_"))
+
+
 def main(settings):
     os.umask(0o077)
     settings.output.mkdir(parents=True, exist_ok=True)
@@ -295,7 +374,7 @@ def main(settings):
     path = output / LIST
     if any(output.iterdir()) and not path.is_file():
         raise ValueError(f"{output} is neither empty nor a folder this command filled")
-    chosen = settings.part or list(PARTS)
+    chosen = settings.part or [part for part in PARTS if part not in OPTIONAL or named(settings, part)]
     # The list keeps the parts that are not built again, and is there from the start, so that a run that was cut off can
     # be repeated in the same folder.
     kept = {variable: value for variable, value in (listed(path) if path.is_file() else {}).items()
@@ -306,7 +385,10 @@ def main(settings):
         shutil.rmtree(output / part, ignore_errors=True)
         (output / "logs" / f"{part}.log").unlink(missing_ok=True)
 
-    host = Host(os.environ.get("GO") or "go", output, settings.packages and settings.packages.resolve())
+    host = Host(os.environ.get("GO") or "go", output, settings.packages and settings.packages.resolve(),
+                settings.older_git and settings.older_git.resolve(), settings.debian and settings.debian.resolve(),
+                settings.powershell and settings.powershell.resolve(),
+                {part: named(settings, part).resolve() for part in RELEASED if named(settings, part)})
     host.checkout(worker.SERVER.name)
     places = {"go": threading.Semaphore(settings.jobs), "node": threading.Semaphore(1)}
     with ThreadPoolExecutor(len(chosen)) as pool:
@@ -332,9 +414,23 @@ def options_from_cli():
     parser.add_argument("--jobs", type=int, default=1, help="Go builds side by side (default 1). The largest packages take 11 GB "
                         "to compile, so ask for more only where GO holds compiles back. Site builds run beside them, one at a time.")
     parser.add_argument("--packages", type=Path, help="the mmm checkout whose ur.io packages are installed (default: the one beside this)")
+    parser.add_argument("--older-git", type=Path, metavar="GIT_DEB", help="a distribution's git package for the worker's platform, older "
+                        "than the worker's git. STORE-1 and the cases beside it give it to the laptop; without it every device has the worker's.")
+    parser.add_argument("--debian", type=Path, help="a folder with the Debian packages that testdata/tmux/packages.sha256 names")
+    parser.add_argument("--powershell", type=Path, help="PowerShell's archive for the worker's platform, for the part powershell, "
+                        "which is left out without it: nothing is downloaded")
+    parser.add_argument("--promtool", type=Path, metavar="FILE", help="promtool 3.5.0 for the worker's platform, or the Prometheus release "
+                        "archive that holds it, by testdata/promtool/release.sha256. OVR-7 needs it, and reports `not run` without it.")
+    parser.add_argument("--ripgrep", type=Path, metavar="FILE", help="ripgrep 15.2.0's rg for the worker's platform, or the release archive "
+                        "that holds it, by testdata/ripgrep/release.sha256. FIND-3, FIND-4 and FILE-8 hold ur rg to it; without it, to the worker's.")
     settings = parser.parse_args()
     if settings.jobs < 1:
         parser.error("expected at least one job")
+    for part in (OLDER_GIT, *RELEASED):
+        if named(settings, part) and not named(settings, part).is_file():
+            parser.error(f"there is no file at {named(settings, part)}, which --{part} names")
+        if part in (settings.part or []) and not named(settings, part):
+            parser.error(f"--part {part} needs --{part}")
     return settings
 
 

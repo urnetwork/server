@@ -13,6 +13,20 @@ import (
 	"github.com/urnetwork/server"
 )
 
+// A network and its client in the columns that the pinned schema has. A binary
+// that links the sidecar migrations also writes a client's acl_subject_client_id,
+// which one of those adds long after.
+func createPinnedSchemaPaymentClient(ctx context.Context, networkId server.Id, clientId server.Id) {
+	testingCreatePaymentNetworkRow(ctx, networkId)
+	server.Tx(ctx, func(tx server.PgTx) {
+		deviceId, createTime := server.NewId(), server.NowUtc()
+		server.RaisePgResult(tx.Exec(ctx, `INSERT INTO device (device_id,network_id,device_name,device_spec,create_time)
+			VALUES ($1,$2,'synthetic-payment-client','synthetic',$3)`, deviceId, networkId, createTime))
+		server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_client (client_id,network_id,device_id,description,create_time,auth_time)
+			VALUES ($1,$2,$3,'synthetic-payment-client',$4,$4)`, clientId, networkId, deviceId, createTime))
+	})
+}
+
 // Inspect actual statement-trigger plans, including their transition relations.
 // The historical function scans unrelated unsettled escrow with false-zero
 // partial-index statistics. Both plan modes must retain contract-key bounds
@@ -30,7 +44,7 @@ func TestNetEscrowRevisionTriggerUsesContractKeyAfterUpgrade(t *testing.T) {
 		// The fixture's active-balance reader selects grant_kind, which a
 		// later migration adds (e41e350f). Read the one grant's id with the
 		// same eligibility predicate in SQL valid at the pinned schema.
-		f := addNetEscrowOrderingTestParties(ctx)
+		f := addNetEscrowOrderingTestParties(ctx, createPinnedSchemaPaymentClient)
 		balanceIds := []server.Id{}
 		server.Db(ctx, func(conn server.PgConn) {
 			rows, err := conn.Query(ctx, `SELECT balance_id FROM transfer_balance

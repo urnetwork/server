@@ -54,12 +54,16 @@ type userBot3Talker struct {
 	heard     []string
 	// the thread of the last message another agent sent this model, "" for none
 	thread string
+	// the sends the model still owes, each agent_send's arguments but its body, oldest first
+	owed []map[string]any
+	// what the tool call of each id must answer for the model to go on
+	results map[string]string
 }
 
 // A talker whose send is answered as a message that went out. peer is the agent it opens a thread with.
 func newUserBot3Talker(t testing.TB, peer string) *userBot3Talker {
 	t.Helper()
-	return &userBot3Talker{ScriptedModel: newUserBotFileModel(t, nil), peer: peer, answer: " of thread "}
+	return &userBot3Talker{ScriptedModel: newUserBotFileModel(t, nil), peer: peer, answer: " of thread ", results: map[string]string{}}
 }
 
 // The texts of the person's side the model has read, in order.
@@ -76,71 +80,139 @@ func (self *userBot3Talker) sentCount() int {
 	return self.sent
 }
 
-// Scripts the turns one call begins, then plays the first.
+// Reads what is new in one call, then plays the turn it asks for.
 func (self *userBot3Talker) Generate(ctx context.Context, call *sidecar.InferCall, emit sidecar.InferEmit) error {
 	// a message and a child's answer can arrive between the same two turns
 	fresh := []string{}
+	last := (*sidecar.InferMessage)(nil)
 	for _, message := range slices.Backward(call.Request.Messages) {
+		last = message
 		if message.Role != sidecar.InferRoleUser {
 			break
 		}
 		fresh = append(fresh, message.Text())
 	}
-	if 0 < len(fresh) {
-		slices.Reverse(fresh)
-		if err := self.script(fresh); err != nil {
+	slices.Reverse(fresh)
+	// a call that ends on the model's own words brings nothing to answer, and the scripted model refuses it
+	if 0 < len(fresh) || last != nil && last.Role == sidecar.InferRoleTool {
+		if err := self.script(fresh, last); err != nil {
 			return err
 		}
 	}
 	return self.ScriptedModel.Generate(ctx, call, emit)
 }
 
-// Scripts the turns that answer fresh, the messages the model has not answered yet.
-func (self *userBot3Talker) script(fresh []string) error {
+// Scripts the one turn that follows fresh, the messages the model has not answered yet, and last, the message before
+// them. No turn is scripted ahead of its call: an answer that arrives in between would leave it for a later call.
+func (self *userBot3Talker) script(fresh []string, last *sidecar.InferMessage) error {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.heard = append(self.heard, fresh...)
-	// the scripted model matches a call by its last message
-	text, all := fresh[len(fresh)-1], strings.Join(fresh, "\n")
-	args := map[string]any{}
-	if strings.Contains(all, userBot3AskNext) || strings.Contains(all, userBot3AskAgain) {
-		// each prompt of the person's plans before its first write
-		self.planned = false
+	for _, text := range fresh {
+		if strings.Contains(text, userBot3AskNext) || strings.Contains(text, userBot3AskAgain) {
+			// each prompt of the person's plans before its first write
+			self.planned = false
+		}
+		if self.peer != "" && strings.Contains(text, userBot3Ask) {
+			self.owed = append(self.owed, map[string]any{"to": self.peer})
+		} else if header := userBot3InboxHeader.FindStringSubmatch(text); header != nil {
+			// a reply goes back to its message's sender, whichever member's agent that is
+			self.thread = header[1]
+			self.owed = append(self.owed, map[string]any{"thread": self.thread})
+		} else if self.thread != "" && strings.Contains(text, userBot3AskAgain) {
+			self.owed = append(self.owed, map[string]any{"to": self.peer, "thread": self.thread})
+		}
 	}
-	if self.peer != "" && strings.Contains(all, userBot3Ask) {
-		args = map[string]any{"to": self.peer}
-	} else if header := userBot3InboxHeader.FindStringSubmatch(all); header != nil {
-		// a reply goes back to its message's sender, whichever member's agent that is
-		self.thread = header[1]
-		args = map[string]any{"thread": self.thread}
-	} else if self.thread != "" && strings.Contains(all, userBot3AskAgain) {
-		args = map[string]any{"to": self.peer, "thread": self.thread}
-	} else {
-		return self.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: text}, Text: []string{"Nothing new."}})
+	turn := &computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{}}
+	if last != nil && last.Role == sidecar.InferRoleTool {
+		// a call that failed ends the model's turn with an error, whatever came after it
+		if result := self.results[last.ToolCallId]; result == "" || !strings.Contains(last.Text(), result) {
+			return fmt.Errorf("the talker's call %s was answered %q, not %q", last.ToolCallId, last.Text(), result)
+		}
+		turn.Match.AfterToolCallId = last.ToolCallId
+	} else if 0 < len(fresh) {
+		turn.Match.UserText = fresh[len(fresh)-1]
 	}
-	self.sent += 1
-	args["body"] = fmt.Sprintf("What about the %dth?", self.sent)
-	encoded, err := json.Marshal(args)
-	if err != nil {
-		return err
-	}
-	match := &computetest.ScriptedMatch{UserText: text}
-	turns := []*computetest.ScriptedTurn{}
-	if !self.planned {
+	switch {
+	case len(self.owed) == 0 && len(fresh) == 0:
+		turn.Text = []string{"Asked."}
+	case len(self.owed) == 0:
+		turn.Text = []string{"Nothing new."}
+	case !self.planned:
 		self.planned = true
-		step := userBot1PlanStep(fmt.Sprintf("talk-plan-%d", self.sent), "Agree the release date")
+		step := userBot1PlanStep(fmt.Sprintf("talk-plan-%d", self.sent+1), "Agree the release date")
 		plan, err := json.Marshal(step.args)
 		if err != nil {
 			return err
 		}
-		turns = append(turns, &computetest.ScriptedTurn{Match: match, ToolCalls: []*computetest.ScriptedToolCall{
-			{Id: step.id, Name: step.name, Arguments: string(plan)}}})
-		match = &computetest.ScriptedMatch{ToolCallId: step.id, ToolResultText: step.result}
+		self.results[step.id] = step.result
+		turn.ToolCalls = []*computetest.ScriptedToolCall{{Id: step.id, Name: step.name, Arguments: string(plan)}}
+	default:
+		args := self.owed[0]
+		self.owed = self.owed[1:]
+		self.sent += 1
+		args["body"] = fmt.Sprintf("What about the %dth?", self.sent)
+		encoded, err := json.Marshal(args)
+		if err != nil {
+			return err
+		}
+		id := fmt.Sprintf("talk-%d", self.sent)
+		self.results[id] = self.answer
+		turn.ToolCalls = []*computetest.ScriptedToolCall{{Id: id, Name: sidecar.AgentToolSend, Arguments: string(encoded)}}
 	}
-	id := fmt.Sprintf("talk-%d", self.sent)
-	return self.Script(append(turns,
-		&computetest.ScriptedTurn{Match: match, ToolCalls: []*computetest.ScriptedToolCall{{Id: id, Name: sidecar.AgentToolSend, Arguments: string(encoded)}}},
-		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{ToolCallId: id, ToolResultText: self.answer}, Text: []string{"Asked."}})...)
+	return self.Script(turn)
+}
+
+// A child's answer that comes between a talker's plan and its send, or beside the next message, costs no message its
+// reply: each gets one, wherever the same words came in before.
+func TestUserBot3TalkerAnswersEachMessageOnce(t *testing.T) {
+	const childAnswer = `Child answer {"name":"tour-timekeeper","message":"Asked."}`
+	message := func(thread string) string {
+		return "A message in your inbox.\nthread " + thread + ", message 1, from tour-timekeeper (member_run), to tour-planner"
+	}
+	talker := newUserBot3Talker(t, "")
+	history := []*sidecar.InferMessage{}
+	hears := func(role sidecar.InferRole, toolCallId, text string) {
+		history = append(history, &sidecar.InferMessage{Role: role, ToolCallId: toolCallId, Parts: []*sidecar.InferPart{{Kind: sidecar.InferPartText, Text: text}}})
+	}
+	// asks the model for its next turn and adds it to the history: the call it made, or its words
+	turn := func() (string, string) {
+		t.Helper()
+		words, id, arguments := "", "", ""
+		call := &sidecar.InferCall{Name: computetest.ScriptedModelDefaultName, Request: &sidecar.InferRequest{Messages: slices.Clone(history)}}
+		if err := talker.Generate(t.Context(), call, func(event *sidecar.InferEvent) {
+			words += event.Text
+			if event.ToolCall != nil {
+				id, arguments = event.ToolCall.Id, event.ToolCall.Arguments
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+		hears(sidecar.InferRoleAssistant, "", words)
+		return id, words + arguments
+	}
+	expect := func(wantId, want string) {
+		t.Helper()
+		if id, said := turn(); id != wantId || !strings.Contains(said, want) {
+			t.Fatalf("the talker answered %q %q, not %q %q", id, said, wantId, want)
+		}
+	}
+	hears(sidecar.InferRoleUser, "", message("aa01"))
+	expect("talk-plan-1", "Agree the release date")
+	hears(sidecar.InferRoleTool, "talk-plan-1", "Work plan updated.")
+	hears(sidecar.InferRoleUser, "", childAnswer)
+	expect("talk-1", "aa01")
+	hears(sidecar.InferRoleTool, "talk-1", "Sent, message 2 of thread aa01")
+	expect("", "Asked.")
+	hears(sidecar.InferRoleUser, "", message("aa02"))
+	hears(sidecar.InferRoleUser, "", childAnswer)
+	expect("talk-2", "aa02")
+	hears(sidecar.InferRoleTool, "talk-2", "Sent, message 4 of thread aa02")
+	hears(sidecar.InferRoleUser, "", childAnswer)
+	expect("", "Nothing new.")
+	if talker.sentCount() != 2 || talker.Remaining() != 0 {
+		t.Fatalf("the talker sent %d and left %d turns", talker.sentCount(), talker.Remaining())
+	}
 }
 
 // One open agent on its own host, answering through talker.
@@ -340,8 +412,9 @@ func TestE2eUserBot3Conversation(t *testing.T) {
 		tester.hears(ctx, t, "the tester's turn on what waited", userBot3AskNext, func() bool { return len(tester.waiting(ctx, t)) == 0 })
 		unread := []*sidecar.AgentMessageRead{}
 		awaitPassiveVaultT3(t, ctx, "the tester's answer in the parser's inbox", func(ctx context.Context) (bool, error) {
+			// each message that waited has its own answer, after the tester's first
 			unread = parser.waiting(ctx, t)
-			return 0 < len(unread), nil
+			return 0 < len(unread) && len(unread) == tester.talker.sentCount()-1, nil
 		})
 		disturbed()
 		if unread[0].Message.Seq != heldSeq+1 || parser.agent.Running() || parser.talker.sentCount() != parserCount {

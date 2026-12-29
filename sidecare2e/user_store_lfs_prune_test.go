@@ -78,11 +78,13 @@ func runUserStore3Prune(t *testing.T, run *userVariantRun, window time.Duration,
 	if _, err := exec.LookPath("git-lfs"); err != nil {
 		t.Skip("requires Git LFS")
 	}
+	laptopGit := userStoreLaptopGit(t, git)
 	closing := newCaseClose(t, "STORE-3", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		clock := &userStore3PruneClock{}
 		settings := DefaultUserVariantSettings(run.Variant)
 		settings.Phone, settings.Laptop = true, true
+		settings.GitBinaries = map[string]string{userVariantLaptop: laptopGit}
 		settings.ClockGuarded = []string{userVariantNas}
 		settings.OpenApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 			t.Helper()

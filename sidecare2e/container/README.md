@@ -59,6 +59,13 @@ sidecare2e/container/make-inputs.py /path/to/inputs
 sidecare2e/container/worker.py nightly /path/to/logs --jobs 6 --inputs /path/to/inputs/inputs.tsv
 ```
 
+The parts made of a file that the command line names can be added to inputs that are made already:
+
+```sh
+sidecare2e/container/make-inputs.py /path/to/inputs --part promtool --promtool /path/to/prometheus-3.5.0.linux-arm64.tar.gz \
+  --part ripgrep --ripgrep /path/to/ripgrep-15.2.0-aarch64-unknown-linux-gnu.tar.gz
+```
+
 It reads the checkouts beside this one, writes nothing into them and downloads nothing. Run it again, into the same folder or a new one, when one of them has changed: the head of `inputs.tsv` names their commits.
 
 | Part | Variables | What it is | Taken from |
@@ -67,21 +74,41 @@ It reads the checkouts beside this one, writes nothing into them and downloads n
 | `inst20`, `site1` | `UR_INST20_SITE`, `UR_SITE1_SITE` | ur.io's guides and CLI page, and for SITE-1 the landing page and Apple's sign-in window too (`testdata/inst20/stage.sh`) | `mmm`, `sdk` |
 | `web1` | `UR_WEB1_CHROMIUM_STAGE` | ur.io's sign-in page alone, for the world's issuer (`testdata/web1-browser/stage.sh`) | `mmm`, `sdk` |
 | `site7` | `UR_SITE7_SITE` | ur.io before and after the CLI's number is measured (`testdata/site7/stage.sh`) | `mmm`, `sdk` |
-| `fl10` | `UR_FL10_SITE` | ur.io's Bot and security pages, twice (`testdata/fl10/stage.sh`) | `mmm`, `sdk`, `sidecar` |
+| `fl10` | `UR_FL10_SITE` | ur.io's Bot and security pages (`testdata/fl10/stage.sh`) | `mmm`, `sdk`, `sidecar` |
 | `frontend` | `UR_SITE1_FRONTEND_ROOT` | the site checkout with every built page and text, and the `localizations` checkout beside it (`testdata/frontend/stage.sh`) | `mmm`, `sdk`, `sidecar`, `localizations` |
 | `notice` | `UR_NOTICE_SURFACES` | a tar of the published files that name the MCP server's tools, of the reviewed source line and of the test plan | `skill`, `mmm`, `localizations`, `sidecar` |
+| `powershell` | `UR_E2E_PWSH` | PowerShell for the worker's platform, with which INST-19 runs `uninstall.ps1` | the archive that `--powershell` names |
 | `native-host` | `UR_SITE4_UR` | an `ur` with a test's extension ids (`testdata/native_host/build.sh`) | `sidecar` |
 | `go-release` | `UR_E2E_GO_ROOT` | this host's Go release for the worker's platform (`testdata/due27/build.sh`) | the toolchain |
+| `tmux` | `UR_E2E_TMUX` | Debian's packages of tmux and of the one library it needs that the image lacks, by the checksums in `testdata/tmux/packages.sha256`. SCRUB-12 unpacks them in the worker | the folder that `--debian` names |
 | `life6-older`, `life6-newer` | `UR_LIFE6_OLDER_BINARY`, `UR_LIFE6_EVS_OLDER_BINARY`, `UR_LIFE6_EVS_OLDER_SHA256` and the same for `NEWER` | the `ur` and the evs of the two releases that LIFE-6 goes between | the commits in `testdata/life6-stock/workspaces.tsv` |
 | `life6-before-format` | `UR_LIFE6_BEFORE_FORMAT_BINARY` | the last `ur` without the `enclaves` feature | the same table's commits |
+| `older-git` | `UR_E2E_OLDER_GIT` | a stock git older than the worker's, with its own commands and templates (`older-git.sh`), made only with `--older-git` | the package that `--older-git` names |
+| `promtool` | `URNETWORK_PROMTOOL` | promtool 3.5.0, with which OVR-7 evaluates the dashboard's panels | the file that `--promtool` names |
+| `ripgrep` | `UR_E2E_RIPGREP` | ripgrep 15.2.0, to which FIND-3, FIND-4 and FILE-8 hold `ur rg`, made only with `--ripgrep` | the file that `--ripgrep` names |
 
 The rows come from the suite's source: a test gets a row for each of these variables that its code can read, so a new test needs no list. `test_worker.py` fails when a scheduled test asks for a variable that no part gives, no row of `needs.tsv` builds and the worker does not set. `UR_SITE3_UR`, the desktop whose local model a case scripts, is not among them because the driver builds it from its `model-ur` row.
 
 - The site parts need Node and the installed packages of `ur.io/astro` and `ur.io/react` (`npm ci` in each). `--packages` names another `mmm` checkout that has them.
+- `powershell` needs `--powershell powershell-VERSION-linux-ARCH.tar.gz`, PowerShell's own release archive for the worker's platform, which this command does not fetch. Without it INST-19 reports `not run`.
+- `tmux` needs `--debian FOLDER` with the two packages, from `pool/main` of Debian 13's archive for arm64. Like the rest of this command, it downloads nothing.
+- `promtool` and `ripgrep` each need a file of the release for linux/arm64: its archive as the publisher gives it, `prometheus-3.5.0.linux-arm64.tar.gz` and `ripgrep-15.2.0-aarch64-unknown-linux-gnu.tar.gz`, or the program from it. `testdata/promtool/release.sha256` and `testdata/ripgrep/release.sha256` hold the checksums of both, so another version, another platform's or a cut-off copy is refused. Nothing is started here or downloaded.
+- Without `--promtool` that part is left out and OVR-7 reports `not run`, which fails the campaign. `TestE2eUserOvr7Counters` holds the rest of the case and needs no input. Without `--ripgrep` the cases hold `ur rg` to the image's older ripgrep, no case fails for it, and the logs of FIND-3 and FIND-4 name the release and the searches that were not compared.
 - LIFE-6's commits are checked out under the output folder, in repositories that borrow the checkouts' objects, and removed once they are built. A shallow checkout lacks them.
 - A part that this host cannot build ends with a line that says what is missing, and its rows are left out. The command then exits 1. `--part NAME` builds that part alone afterwards and keeps the others.
 - `--jobs` is how many Go builds run side by side, 1 by default. The largest packages take 11 GB to compile, so raise it only where `GO` names a wrapper that holds compiles back. The site parts run beside them, one at a time.
 - `logs/` in the output folder has each part's build.
+
+### An older git for the laptop
+
+STORE-1 asks for a laptop with the oldest stock git the design serves, 2.34 (`DESIGN.md` 22.9), and a desktop with the current one. The image holds one git. `--older-git` takes a distribution's git package for the worker's platform, which is Ubuntu 22.04's `git_2.34.1-1ubuntu1.20_arm64.deb` for 2.34, and gives the git in it to the laptop of STORE-1, STORE-3, STORE-5 and STORE-2's folder:
+
+```sh
+sidecare2e/container/make-inputs.py /path/to/inputs --older-git /path/to/git_2.34.1-1ubuntu1.20_arm64.deb
+sidecare2e/container/make-inputs.py /path/to/inputs --part older-git --older-git /path/to/git_2.34.1-1ubuntu1.20_arm64.deb
+```
+
+The second line adds it to inputs that are made already. The laptop's `ur`, its daemon and its `git` commands then run that git, and git-lfs stays the image's. The case's log says which git each device has, and the case fails if the one it was given is not older than the image's or takes its commands from elsewhere. Without the package every device has the image's git, no case fails for it, and the log says so. `older-git.sh GIT_DEB FOLDER` makes the folder alone, for a run that hands files in by itself: `UR_E2E_OLDER_GIT` names the folder's place in the container.
 
 ## The image
 

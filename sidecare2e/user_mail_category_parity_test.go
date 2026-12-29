@@ -38,7 +38,7 @@ type mailSenderSight struct {
 	statuses      []moxdkim.Status
 }
 
-func TestE2eUserMailCategoryLooksLikeOrdinaryMail(t *testing.T) {
+func TestE2eMailCategoryLooksLikeOrdinaryMail(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		worldSettings := DefaultWorldSettings()
 		worldSettings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockSmtpedge, WorldBlockDns, WorldBlockDnsedge}

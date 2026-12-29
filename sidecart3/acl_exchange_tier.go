@@ -159,6 +159,9 @@ func (self *aclExchangeTier) network(ctx context.Context, networkId server.Id) (
 	if err := model.AddBasicTransferBalance(self.ctx, networkId, exchangeSettings.NetworkBalanceByteCount, now, now.Add(exchangeSettings.NetworkBalanceDuration)); err != nil {
 		return nil, err
 	}
+	if err := model.SetNetworkTopLevelClientLimit(self.ctx, networkId, exchangeSettings.NetworkClientLimit); err != nil {
+		return nil, err
+	}
 	self.previewIds = append(self.previewIds, networkId)
 	self.pushConfigWithLock()
 	network := &aclExchangeNetwork{

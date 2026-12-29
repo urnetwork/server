@@ -331,7 +331,7 @@ func (self *clusterFaults) hostDown(ctx context.Context, clusterId string, hostI
 	if slices.Contains(self.down(clusterId), hostIndex) {
 		return fmt.Errorf("cluster %s's host %d is down already", clusterId, hostIndex)
 	}
-	host := &server.FileClusterSuiteDockerHost{Container: cluster.Hosts.Containers[hostIndex], Docker: self.settings.Docker}
+	host := server.NewFileClusterSuiteDockerHost(cluster.Hosts.Containers[hostIndex], self.settings.Docker)
 	if err := host.Stop(ctx); err != nil {
 		return err
 	}
@@ -357,7 +357,7 @@ func (self *clusterFaults) hostUp(ctx context.Context, clusterId string, hostInd
 	}
 	// a host returning is where a missed drive heals: its hold ends first
 	releaseErr := self.endDriveMisses(ctx, clusterId)
-	host := &server.FileClusterSuiteDockerHost{Container: cluster.Hosts.Containers[hostIndex], Docker: self.settings.Docker}
+	host := server.NewFileClusterSuiteDockerHost(cluster.Hosts.Containers[hostIndex], self.settings.Docker)
 	if err := host.Start(context.WithoutCancel(ctx)); err != nil {
 		return errors.Join(releaseErr, err)
 	}

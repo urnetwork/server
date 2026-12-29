@@ -17,6 +17,7 @@ import (
 	"time"
 
 	mcpclient "github.com/modelcontextprotocol/go-sdk/mcp"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
@@ -109,6 +110,111 @@ func finishBw6Cleanup(ctx context.Context, t testing.TB, phone *bwApp, before fu
 	}
 }
 
+// The entries of a network's log, by their kinds, but those that come on their own time whatever a Done does, which the
+// close takes wherever they stand (authorityRecord): the service's ticks, a device's listeners repo ten seconds after it
+// knows what it serves, the vault an app makes for its member, and a device's own seat as an admin of the mailbox at
+// mailboxId.
+func bw6Filed(entries []*sidecar.BridgeConfigEntry, mailboxId sidecar.Id) ([]string, error) {
+	filed := []string{}
+	for _, each := range entries {
+		entry, signed := &bridge.AuthEntry{}, &bridge.Signed{}
+		if err := proto.Unmarshal(each.EntryBytes, entry); err != nil {
+			return nil, fmt.Errorf("entry %d: %w", each.N, err)
+		}
+		switch entry.GetKind() {
+		case bridge.AuthEntryKindTick:
+			continue
+		case bridge.AuthEntryKindStatement:
+		default:
+			filed = append(filed, fmt.Sprintf("an entry of kind %d", entry.GetKind()))
+			continue
+		}
+		if err := proto.Unmarshal(entry.GetBody(), signed); err != nil {
+			return nil, fmt.Errorf("entry %d's statement: %w", each.N, err)
+		}
+		signedType := bridge.SignedType(signed.GetType())
+		kind := strings.ToLower(strings.TrimPrefix(signedType.String(), "SIGNED_"))
+		switch signedType {
+		case bridge.SignedType_SIGNED_REPO_CREATE:
+			create := &protocol.RepoCreate{}
+			if err := proto.Unmarshal(signed.GetBody(), create); err != nil {
+				return nil, fmt.Errorf("entry %d's repo: %w", each.N, err)
+			}
+			if create.GetKind() == protocol.RepoKind_REPO_KIND_LISTENERS || create.GetKind() == protocol.RepoKind_REPO_KIND_VAULT {
+				continue
+			}
+			kind += "(" + strings.ToLower(strings.TrimPrefix(create.GetKind().String(), "REPO_KIND_")) + ")"
+		case bridge.SignedType_SIGNED_REPO_ADMIN:
+			admin := &protocol.RepoAdmin{}
+			if err := proto.Unmarshal(signed.GetBody(), admin); err != nil {
+				return nil, fmt.Errorf("entry %d's repo admin: %w", each.N, err)
+			}
+			if admin.GetChange() == protocol.RepoAdminChange_REPO_ADMIN_CHANGE_ADD && bytes.Equal(admin.GetSidecarId(), signed.GetSignerId()) &&
+				bytes.Equal(admin.GetRepoId(), mailboxId.Bytes()) {
+				continue
+			}
+		}
+		filed = append(filed, kind)
+	}
+	return filed, nil
+}
+
+// What comes on its own time beside a Done is told from what the Done files, whichever of them stands first.
+func TestBw6FiledTellsADoneFromWhatComesOnItsOwnTime(t *testing.T) {
+	mailboxId, blockId, phoneId, laptopId := sidecar.NewId(), sidecar.NewId(), sidecar.NewId(), sidecar.NewId()
+	entries := []*sidecar.BridgeConfigEntry{}
+	add := func(kind uint32, body []byte) {
+		entry, err := proto.Marshal(&bridge.AuthEntry{N: uint64(len(entries) + 1), Kind: kind, Body: body})
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries = append(entries, &sidecar.BridgeConfigEntry{N: uint64(len(entries) + 1), EntryBytes: entry})
+	}
+	sign := func(signedType bridge.SignedType, statement proto.Message) {
+		body, err := proto.Marshal(statement)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signed, err := proto.Marshal(&bridge.Signed{Type: uint32(signedType), Body: body, SignerId: phoneId.Bytes()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		add(bridge.AuthEntryKindStatement, signed)
+	}
+	seat := func(repoId sidecar.Id, sidecarId sidecar.Id, change protocol.RepoAdminChange) {
+		sign(bridge.SignedType_SIGNED_REPO_ADMIN, &protocol.RepoAdmin{RepoId: repoId.Bytes(), SidecarId: sidecarId.Bytes(), Change: change})
+	}
+	create := func(kind protocol.RepoKind) {
+		sign(bridge.SignedType_SIGNED_REPO_CREATE, &protocol.RepoCreate{Kind: kind})
+	}
+	check := func(after int, want ...string) {
+		t.Helper()
+		if filed, err := bw6Filed(entries[after:], mailboxId); err != nil || !slices.Equal(filed, want) {
+			t.Errorf("after entry %d of %d the log reads %v %v, not %v", after, len(entries), filed, err, want)
+		}
+	}
+
+	create(protocol.RepoKind_REPO_KIND_SECRET)
+	version := len(entries)
+	check(version)
+	create(protocol.RepoKind_REPO_KIND_LISTENERS)
+	create(protocol.RepoKind_REPO_KIND_VAULT)
+	add(bridge.AuthEntryKindTick, nil)
+	seat(mailboxId, phoneId, protocol.RepoAdminChange_REPO_ADMIN_CHANGE_ADD)
+	check(version)
+	check(0, "repo_create(secret)")
+
+	// a seat in the block set, another device's seat, a seat given up, a second block set, a share and a new base
+	seat(blockId, phoneId, protocol.RepoAdminChange_REPO_ADMIN_CHANGE_ADD)
+	check(version, "repo_admin")
+	seat(mailboxId, laptopId, protocol.RepoAdminChange_REPO_ADMIN_CHANGE_ADD)
+	seat(mailboxId, phoneId, protocol.RepoAdminChange_REPO_ADMIN_CHANGE_REMOVE)
+	create(protocol.RepoKind_REPO_KIND_SECRET)
+	sign(bridge.SignedType_SIGNED_EVS_SHARE, &protocol.RepoCreate{})
+	add(bridge.AuthEntryKindBase, nil)
+	check(version, "repo_admin", "repo_admin", "repo_admin", "repo_create(secret)", "evs_share", "an entry of kind 1")
+}
+
 // BW-6. On Community the store and its one receiver are Dana's own laptop, and the network has one member: what a
 // designated indexer, another member, an audit reader and MCP may read is the Team's part.
 func TestE2eUserBw6(t *testing.T) {
@@ -150,12 +256,12 @@ func TestE2eUserBw6(t *testing.T) {
 		var first *sidecar.MailBlockPublicationForTest
 		var logVersion uint64
 		// the version the network's log is at, read from its service: the device's own follower may be a statement behind
+		logClient := phone.app.Core().ConfigFollower().Client()
 		readLogVersion := func() uint64 {
-			client := phone.app.Core().ConfigFollower().Client()
-			if err := client.CatchUp(ctx); err != nil {
+			if err := logClient.CatchUp(ctx); err != nil {
 				t.Fatal(err)
 			}
-			return client.Pin().GetVersion()
+			return logClient.Pin().GetVersion()
 		}
 		blocked := finishBw6Cleanup(ctx, t, phone, func(batch int) {
 			if batch == 1 {
@@ -172,8 +278,11 @@ func TestE2eUserBw6(t *testing.T) {
 		if mailboxId2 != mailboxId || !slices.Equal(secrets, []sidecar.Id{last.Repo}) || first.Repo != last.Repo || last.Version != first.Version+1 {
 			t.Errorf("Dana has the secret repos %v; her block set moved from version %d to %d", secrets, first.Version, last.Version)
 		}
-		if version := readLogVersion(); version != logVersion {
-			t.Errorf("a Done with no new receiver filed %d statements", version-logVersion)
+		version := readLogVersion()
+		if entries := logClient.BridgeEntries(logVersion+1, version); uint64(len(entries)) != version-logVersion {
+			t.Errorf("the phone holds %d of the log's entries after %d through %d", len(entries), logVersion, version)
+		} else if filed, err := bw6Filed(entries, mailboxId); err != nil || len(filed) != 0 {
+			t.Errorf("a Done with no new receiver filed %v %v", filed, err)
 		}
 		// bw/<shard>/<name>: eight records, each named by tokens alone, and the block key's and its receipt's family
 		records := bw6FileCount(t, "her mailbox", readBw6Pushes(ctx, t, phone, mailboxId, mailboxHead.version), 3)

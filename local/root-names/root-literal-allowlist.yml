@@ -8,13 +8,22 @@
 files:
   connect/blocker/main.go: the feed fetcher's user agent links the root's apex, which redirects to ur.io
   connect/security/main.go: the feed fetcher's user agent links the root's apex, which redirects to ur.io
+  connect/log_domain_scrub.go: URnetwork's own service domains, the names a log keeps readable while it masks every other site
+  connect/log_domain_scrub_test.go: the same service domains, which the scrub leaves as written
   connect/ip_blocker_test.go: the root's apex, which blocker/allowlist.txt keeps unblocked
   connect/net_extender_spoof_test.go: the operator's domains, which no spoof name may carry
   server/test_harness_test.go: test-env.sh's tls resource names, which this lint leaves to test-env.sh
+  server/ctwatch/ctwatch.go: the company's own domains, whose certificates in the public logs it judges by name and issuer
+  server/ctwatch/ctwatch_test.go: the same domains' expected and retired names, which the judge's cases go through
+  server/dnswatch/dnswatch.go: the company's own domains, whose public DNS records it compares with the ones it expects
+  server/dnswatch/dnswatch_test.go: the same domains' records, as served and as expected
   server/controller/extender_activate_family_test.go: a host family parse case on a former platform host
+  server/controller/log_file_scrub_domains_test.go: a platform host under the root, which a stored feedback log keeps as written beside the masked sites
   server/session/intended_network_test.go: a name under the root, refused where only a network id may stand
   server/local/sidecar-gate/trace_test.go: PLAN.md's mail host under the root, which the design gate's fixture quotes
   server/model/network_health_model_test.go: a public status reason naming the root, which the reason rules refuse
+  server/sidecare2e/user_attach_paths_test.go: the root's apex and www host, which the site's own Nginx rules redirect to ur.io
+  server/sidecare2e/user_site_journey_test.go: the root's apex as an old address of the web app, which the site redirects to ur.io
   sidecar/sidecartest/fault/gate_m5.go: M5's exit gate item, which quotes §23.4's row on moving platform names and company MX off the root before the NS switch
   sidecar/sidecartest/fault/gate_m5_test.go: the same gate item's title, which the M5 gate's test names
   connect/log_domain_scrub.go: the platform's own names, which a log line keeps

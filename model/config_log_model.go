@@ -37,10 +37,12 @@ import (
 //	                Owner's signature where a statement makes or removes an
 //	                Owner or gives or takes billing, also while the network's
 //	                readers don't ask for it yet (CheckOwnerSigned, §7.5), and
-//	                config_admissions (AdmissionCap, §20.4); last, the
-//	                removal's effects as owed (OweRemoval, decision 1592)
-//	CheckTick       config_admissions for a tick's activations (ActivationCap),
-//	                and OweRemoval for a removal that a tick activates
+//	                config_admissions (§20.4) and the Team's paid seats for a
+//	                role (§20.9), both by AdmissionCap; last, the removal's
+//	                effects as owed (OweRemoval, decision 1592)
+//	CheckTick       config_admissions and the paid seats for a tick's
+//	                activations (ActivationCap), and OweRemoval for a removal
+//	                that a tick activates
 //	Limiter         §7.9's Redis append limits (config_log_limit.go), and before a base whose network's log api
 //	                holds (ClaimHosted, network_log_hosted.go)
 //	PutContext,     the write budget: every PUT carries P0, and each object
@@ -120,8 +122,9 @@ type ConfigLogSettings struct {
 	// Hints the network's clients on topic team after each entry this instance lands (§7.17). nil hints
 	// nothing.
 	Hint func(ctx context.Context, networkId server.Id, pin *bridge.AuthPin, entryBytes []byte)
-	// §20.4's config_admissions at api's verifier: an error refuses a statement that passed at state, the tip,
-	// sequenced at timeMs; a *QuotaRefusalError is answered as the QuotaRefusal itself. nil limits nothing.
+	// §20.4's config_admissions and §20.9's paid seats at api's verifier: an error refuses a statement that passed
+	// at state, the tip, sequenced at timeMs; a *QuotaRefusalError is answered as the QuotaRefusal itself. nil
+	// limits nothing.
 	AdmissionCap func(ctx context.Context, networkId server.Id, state *sidecar.ConfigState, signed []byte, verdict sidecar.ConfigVerdict, timeMs int64) error
 	// Schedules the network's §7.10 effects task: with intent before an append's first PUT, late enough that the
 	// append's own outcome lands first, and without it after an entry lands, to run at once. Best effort: the
@@ -135,7 +138,7 @@ type ConfigLogSettings struct {
 	// at runAt, the end of its window: called after each statement this instance lands, for each such proposal
 	// the entry signed. Best effort: the task judges the proposal at the tip when it runs. nil schedules nothing.
 	Activation func(ctx context.Context, networkId server.Id, proposalId []byte, runAt time.Time)
-	// §20.4's config_admissions for a tick's activations, which admit where the tick lands: an error refuses a
+	// AdmissionCap's limits for a tick's activations, which take effect where the tick lands: an error refuses a
 	// tick that passed at state, the tip, sequenced at timeMs; a *QuotaRefusalError is answered as the
 	// QuotaRefusal itself. nil limits nothing.
 	ActivationCap func(ctx context.Context, networkId server.Id, state *sidecar.ConfigState, tick *bridge.ApiTick, timeMs int64) error

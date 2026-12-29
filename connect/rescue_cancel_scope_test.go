@@ -188,6 +188,8 @@ func TestResidentForwardConsumerRaiseCancelsResident(t *testing.T) {
 		if ctx.Err() == nil {
 			t.Fatal("a raise in a forward consumer left the resident running without it")
 		}
+		// this resident has no client whose end would end the control consumer
+		resident.endControlIngress()
 		resident.callbackWorkers.Wait()
 		resident.forwardWorkers.Wait()
 	})

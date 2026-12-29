@@ -204,9 +204,9 @@ func TestHddRunStepsToThePlateauThenRunsTheMixUnderAdmission(t *testing.T) {
 		t.Fatal(runErr, measurement.Notes)
 	}
 	// 100, 125, 156, ... operations a second at 16 drive operations each rise toward the 4,000 ceiling, where a step
-	// under 5% above the last ends the search; how many steps that takes depends on how far the fake clock ran past
-	// each window's end while its last reading was taken, so the plateau rule's own steps are hddCapacityPlateau's
-	// test, and this one holds the run's shape
+	// under 5% above the last ends the search; how many steps that takes depends on how far advanceUntil's step
+	// passes each window's end, so the plateau rule's own steps are hddCapacityPlateau's test, and this one holds the
+	// run's shape
 	if len(measurement.CapacitySteps) < 2 {
 		t.Fatalf("%d steps", len(measurement.CapacitySteps))
 	}

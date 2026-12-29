@@ -67,12 +67,15 @@ var _ payinSweepExchange = (*payinCoinbaseClient)(nil)
 // errPayinCoinbaseNoKey: a call that needs the pay-ins key, without it.
 var errPayinCoinbaseNoKey = errors.New("coinbase: this read needs the pay-ins key")
 
-// payinCoinbaseHttpError is a refused request: its status and Coinbase's
-// reason, never what we sent.
+// payinCoinbaseHttpError is a refused request: its status and Coinbase's codes
+// and ids, never its message or what we sent.
 type payinCoinbaseHttpError struct {
 	Kind   string
 	Status int
 	Reason string
+	// the answer, its message included, says that the order's client order id is
+	// taken (payinCoinbaseDuplicateOrder)
+	takenOrderId bool
 }
 
 func (self *payinCoinbaseHttpError) Error() string {
@@ -131,7 +134,10 @@ func (self *payinCoinbaseClient) do(ctx context.Context, kind string, method str
 		return fmt.Errorf("coinbase %s: unreadable answer", kind)
 	}
 	if response.StatusCode < 200 || 300 <= response.StatusCode {
-		return &payinCoinbaseHttpError{Kind: kind, Status: response.StatusCode, Reason: payinCoinbaseReason(raw)}
+		return &payinCoinbaseHttpError{
+			Kind: kind, Status: response.StatusCode, Reason: server.PaymentRefusalBodyText(raw, server.PaymentRequestId(response.Header)),
+			takenOrderId: bytes.Contains(raw, []byte(payinCoinbaseDuplicateOrder)),
+		}
 	}
 	if out == nil {
 		return nil
@@ -140,30 +146,6 @@ func (self *payinCoinbaseClient) do(ctx context.Context, kind string, method str
 		return fmt.Errorf("coinbase %s: undecodable answer", kind)
 	}
 	return nil
-}
-
-// payinCoinbaseReason is the error id and message of a refusal, in either of
-// the APIs' shapes.
-func payinCoinbaseReason(raw []byte) string {
-	var answer struct {
-		Error   string `json:"error"`
-		Message string `json:"message"`
-		Errors  []struct {
-			Id      string `json:"id"`
-			Message string `json:"message"`
-		} `json:"errors"`
-	}
-	if json.Unmarshal(raw, &answer) != nil {
-		return ""
-	}
-	parts := []string{}
-	if answer.Error != "" || answer.Message != "" {
-		parts = append(parts, strings.TrimSpace(answer.Error+": "+answer.Message))
-	}
-	for _, entry := range answer.Errors {
-		parts = append(parts, strings.TrimSpace(entry.Id+": "+entry.Message))
-	}
-	return strings.Join(parts, "; ")
 }
 
 func (self *payinCoinbaseClient) Product(ctx context.Context, productId string) (*payinSweepProduct, error) {
@@ -485,7 +467,8 @@ func (self *payinCoinbaseClient) createOrder(ctx context.Context, clientOrderId 
 			OrderId string `json:"order_id"`
 		} `json:"success_response"`
 		ErrorResponse *struct {
-			Error                 string `json:"error"`
+			Error string `json:"error"`
+			// looked at for a taken client order id, and in no error's text
 			Message               string `json:"message"`
 			PreviewFailureReason  string `json:"preview_failure_reason"`
 			NewOrderFailureReason string `json:"new_order_failure_reason"`
@@ -493,21 +476,25 @@ func (self *payinCoinbaseClient) createOrder(ctx context.Context, clientOrderId 
 	}
 	err := self.do(ctx, "create order", http.MethodPost, "/api/v3/brokerage/orders", nil, body, true, &answer)
 	var refused *payinCoinbaseHttpError
-	if errors.As(err, &refused) && payinCoinbaseRefusal(refused.Status) && !strings.Contains(refused.Reason, payinCoinbaseDuplicateOrder) {
+	if errors.As(err, &refused) && payinCoinbaseRefusal(refused.Status) && !refused.takenOrderId {
 		return "", &errPayinSweepOrderRefused{Reason: refused.Reason}
 	}
 	if err != nil {
 		return "", err
 	}
 	if !answer.Success {
-		reason := answer.FailureReason
+		reasons := []string{answer.FailureReason}
+		message := ""
 		if answer.ErrorResponse != nil {
-			reason = strings.Join([]string{answer.ErrorResponse.Error, answer.ErrorResponse.NewOrderFailureReason, answer.ErrorResponse.PreviewFailureReason, answer.ErrorResponse.Message}, " ")
+			reasons = []string{answer.ErrorResponse.Error, answer.ErrorResponse.NewOrderFailureReason, answer.ErrorResponse.PreviewFailureReason}
+			message = answer.ErrorResponse.Message
 		}
-		if strings.Contains(reason, payinCoinbaseDuplicateOrder) {
+		takenOrderId := strings.Contains(strings.Join(append(reasons, message), " "), payinCoinbaseDuplicateOrder)
+		reason := server.PaymentRefusalText(reasons...)
+		if takenOrderId {
 			return "", errors.New("coinbase create order: the client order id is taken")
 		}
-		return "", &errPayinSweepOrderRefused{Reason: strings.TrimSpace(reason)}
+		return "", &errPayinSweepOrderRefused{Reason: reason}
 	}
 	if answer.SuccessResponse.OrderId == "" {
 		return "", errors.New("coinbase create order: no order id")

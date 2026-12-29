@@ -1,9 +1,9 @@
 package controller
 
 // The x402 routes answer a facilitator, grant or session failure with a fixed
-// message. A facilitator's failure quotes its response body, a grant's quotes
-// its storage error, and a session's quotes the peer address; each stays in
-// the server log.
+// message. A facilitator's failure names the codes of its answer, a grant's
+// quotes its storage error, and a session's quotes the peer address; each stays
+// in the server log.
 
 import (
 	"bytes"

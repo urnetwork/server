@@ -301,7 +301,7 @@ func solanaRpcLatestBlockhash(ctx context.Context) (solana.Hash, error) {
 		return solana.Hash{}, errors.New("getLatestBlockhash: empty response")
 	}
 	if response.Error != nil {
-		return solana.Hash{}, fmt.Errorf("getLatestBlockhash: rpc error %d: %s", response.Error.Code, response.Error.Message)
+		return solana.Hash{}, fmt.Errorf("getLatestBlockhash: rpc error %d", response.Error.Code)
 	}
 	if response.Result == nil {
 		return solana.Hash{}, errors.New("getLatestBlockhash: no result")

@@ -40,7 +40,7 @@ func newAnnounceResidentWaitServer(t testing.TB, ctx context.Context) *announceR
 		map[string]string{"host0": "127.0.0.1"},
 		exchangeSettings,
 	)
-	t.Cleanup(exchange.Close)
+	endExchangeBeforeTeardown(t, exchange)
 	refusing := &atomic.Bool{}
 	refusing.Store(true)
 	exchange.refuseNominationForTest = func(server.Id) bool {
@@ -71,14 +71,14 @@ func newAnnounceResidentWaitServer(t testing.TB, ctx context.Context) *announceR
 	handler := NewConnectHandlerWithPacketConns(ctx, handlerId, exchange, settings, ConnectHandlerPacketConns{
 		H3: h3PacketConn,
 	})
-	t.Cleanup(handler.Close)
+	endBeforeTeardown(t, handler.Close)
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	httpServer := &http.Server{Handler: http.HandlerFunc(handler.Connect)}
 	go httpServer.Serve(listener)
-	t.Cleanup(func() {
+	endBeforeTeardown(t, func() {
 		httpServer.Close()
 	})
 	testServer := &providerIntentTestServer{

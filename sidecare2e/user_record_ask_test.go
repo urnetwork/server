@@ -308,6 +308,9 @@ func (self *userRec2) actAlone(ctx context.Context, t testing.TB) {
 	published := self.publish(ctx, t, session, asked, crash)
 	self.checkPublished(ctx, t, published)
 	crashUserRecDaemon(t, self.laptop)
+	// the harness's own `ur mcp` starts the next daemon. A hook that is quicker finds none, and a run with a missed event
+	// has no yes at the prompt any more (DESIGN 16.7, I-9): this one is to go on clean
+	self.laptop.awaitDaemon(ctx, t)
 	again := self.publish(ctx, t, session, asked, nil)
 	if again.Url != published.Url || again.GrantId != published.GrantId {
 		t.Errorf("after the crash the page is %+v, and it was %+v", again, published)
@@ -770,6 +773,22 @@ func (self *inst7Laptop) approvalRows() (int64, error) {
 		return err
 	})
 	return byteCount, err
+}
+
+// Waits until a daemon of the laptop answers, one that something else starts.
+func (self *inst7Laptop) awaitDaemon(ctx context.Context, t testing.TB) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := s5Wait(ctx, func() error {
+		client, err := self.dial(ctx)
+		if err != nil {
+			return err
+		}
+		return client.Close()
+	}); err != nil {
+		t.Fatalf("no daemon of the %s answers: %v\n%s", self.Name, err, self.recentLogs())
+	}
 }
 
 // Kills the laptop's daemons as a crash does, from any goroutine.

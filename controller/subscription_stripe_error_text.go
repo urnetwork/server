@@ -10,10 +10,12 @@ package controller
 //
 // So the text is cut where the errors come from, not where they are printed:
 // every client of stripeClientForToken answers through stripeQuietBackend, and
-// what stripe-go logs itself goes through stripeQuietLogger. An error keeps its
-// type, its status, its codes and its request id, which name it in Stripe's own
-// dashboard; the objects Stripe answered with it are gone before any caller has
-// it. Errors the code decides by (errors.As to *stripe.Error) work as before.
+// what stripe-go logs itself goes through stripeQuietLogger. An error prints its
+// status, its type, its codes and the ids of its request and payment
+// (PaymentStripeRefusalText), which name it in Stripe's own dashboard, and none
+// of Stripe's words: they can quote what the payer gave (owner, 2026-12-26). The
+// objects Stripe answered with it are gone before any caller has it. Errors the
+// code decides by (errors.As to *stripe.Error) work as before.
 
 import (
 	"bytes"
@@ -44,9 +46,10 @@ func stripeQuietText(text string) string {
 	return stripePaymentMethodIdPattern.ReplaceAllString(text, "${1}_...")
 }
 
-// stripeQuietApiError is a new error with what may be logged of stripeErr: its
-// status, type, codes and request id. An error that is not about a card also
-// keeps the message and the parameter, which say what is wrong with the request.
+// stripeQuietApiError is a new error with what the code may decide by of
+// stripeErr: its status, type, codes and request id. An error that is not about
+// a card also keeps the message and the parameter, which say what is wrong with
+// the request; neither is in the text that stripeQuietError gives it.
 func stripeQuietApiError(stripeErr *stripe.Error) *stripe.Error {
 	quiet := &stripe.Error{
 		Code:           stripeErr.Code,
@@ -62,9 +65,10 @@ func stripeQuietApiError(stripeErr *stripe.Error) *stripe.Error {
 	return quiet
 }
 
-// stripeQuietTextError is an error of stripe-go that no refusal of Stripe's caused
-// (a lost connection, an answer that cannot be read), with its text made quiet.
-// It unwraps to that error, so a caller still tells a deadline from a refusal.
+// stripeQuietTextError is an error of stripe-go with its text made quiet: a
+// refusal of Stripe's, or an error that none caused (a lost connection, an answer
+// that cannot be read). It unwraps to the refusal's quiet error or to that error,
+// so a caller still tells a deadline from a refusal.
 type stripeQuietTextError struct {
 	text string
 	err  error
@@ -78,15 +82,15 @@ func (self *stripeQuietTextError) Unwrap() error {
 	return self.err
 }
 
-// stripeQuietError is err, from stripe-go, with nothing of a card in its text.
-// nil for nil.
+// stripeQuietError is err, from stripe-go, with nothing of a payer or a card in
+// its text. nil for nil.
 func stripeQuietError(err error) error {
 	if err == nil {
 		return nil
 	}
 	var stripeErr *stripe.Error
 	if errors.As(err, &stripeErr) {
-		return stripeQuietApiError(stripeErr)
+		return &stripeQuietTextError{text: PaymentStripeRefusalText(stripeErr), err: stripeQuietApiError(stripeErr)}
 	}
 	text := err.Error()
 	if quietText := stripeQuietText(text); quietText != text {

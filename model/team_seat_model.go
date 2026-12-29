@@ -22,6 +22,10 @@ import (
 //	         admin take none, and agents and tagged clients are no members
 //	waiting  a member who joined while every paid seat was taken: no access, until a seat is
 //	         added or one becomes free, the longest wait first
+//	role     one that takes a seat, given to a member whose own takes none, needs a free one, and
+//	         api refuses the change before it is sequenced (team_seat_role_model.go). What the
+//	         config repo holds is mirrored whatever the seats: a signed role is never overruled,
+//	         and a Team over its seats keeps everyone
 //
 // Each paid seat adds Pro's caps to the pool (ProConfig.TeamTierFor), the monthly transfer among
 // them, which each subscription grants month by month over its own paid period. team_seat_grant
@@ -31,6 +35,9 @@ import (
 // price, its caps and its grants (team_balance_model.go), and nobody waits to join it.
 //
 // Nothing here runs unless the binary links MG6.
+
+// The refusal key of a member's role that the Team's paid seats do not allow (§20.7's Sentences).
+const TeamSeatLimitKey = "team_seats"
 
 // The seats a Team made before seats were sold had in its base price. A fact of what was agreed
 // with it, so no setting changes it.

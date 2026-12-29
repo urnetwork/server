@@ -236,6 +236,67 @@ func TestNetworkSidecarLimitNoRowIssuesNoQuery(t *testing.T) {
 	})
 }
 
+// The load a writer makes after its commit serves the ttl as a background one does: the
+// first read after it starts no second load of the table, one past the ttl does. A load
+// that failed serves nothing, so the next read starts one.
+func TestNetworkSidecarLimitReadAfterAReloadStartsNoSecondOne(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		networkId := server.NewId()
+		settings := &NetworkSidecarLimitSettings{SnapshotTtl: time.Hour, ReloadTimeout: 30 * time.Second}
+		stateOf := func(snapshot *networkSidecarLimitSnapshot) (attemptTime time.Time, reloading bool) {
+			snapshot.stateLock.Lock()
+			defer snapshot.stateLock.Unlock()
+			return snapshot.attemptTime, snapshot.reloading
+		}
+		// Whether a read starts a load, which moves attemptTime before the read returns.
+		// The load has ended by the answer.
+		readStartsLoad := func(snapshot *networkSidecarLimitSnapshot) bool {
+			before, _ := stateOf(snapshot)
+			snapshot.keyValues(ctx, nil, networkId)
+			after, reloading := stateOf(snapshot)
+			waitCtx, cancel := context.WithTimeout(ctx, settings.ReloadTimeout)
+			defer cancel()
+			for reloading {
+				select {
+				case <-waitCtx.Done():
+					t.Fatal("the background load did not end")
+				case <-time.After(time.Millisecond):
+				}
+				_, reloading = stateOf(snapshot)
+			}
+			return !after.Equal(before)
+		}
+
+		loaded := newNetworkSidecarLimitSnapshot(settings)
+		loaded.reload(ctx)
+		if readStartsLoad(loaded) {
+			t.Error("the read after a load started another")
+		}
+		// the ttl on
+		func() {
+			loaded.stateLock.Lock()
+			defer loaded.stateLock.Unlock()
+			loaded.attemptTime = loaded.attemptTime.Add(-settings.SnapshotTtl)
+		}()
+		if !readStartsLoad(loaded) {
+			t.Error("a read past the ttl started no load")
+		}
+		if readStartsLoad(loaded) {
+			t.Error("the read after a background load started another")
+		}
+
+		failed := newNetworkSidecarLimitSnapshot(settings)
+		_, stop := server.DenyPostgresForTest(t)
+		server.HandleError(func() { failed.reload(ctx) })
+		stop()
+		connect.AssertEqual(t, failed.networkIdKeyValues == nil, true)
+		if !readStartsLoad(failed) {
+			t.Error("the read after a failed load started none")
+		}
+	})
+}
+
 // A network's rows leave with it, in its deletion transaction.
 func TestNetworkSidecarLimitsLeaveWithTheirNetwork(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {

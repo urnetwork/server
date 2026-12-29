@@ -332,11 +332,14 @@ type cryptoRpcError struct {
 	reason string
 }
 
+// The call and the code, and why a 429 refused it, in our own words. The message
+// can quote what the call asked for, a payer's address or transaction, so it is
+// in no log (payment_refusal.go).
 func (self *cryptoRpcError) Error() string {
 	if self.StatusCode == http.StatusTooManyRequests {
 		return fmt.Sprintf("%s: rpc error %d (http status %d: %s)", self.Method, self.Code, self.StatusCode, self.reason)
 	}
-	return fmt.Sprintf("%s: rpc error %d: %s", self.Method, self.Code, self.Message)
+	return fmt.Sprintf("%s: rpc error %d", self.Method, self.Code)
 }
 
 // cryptoRpcConnectionLostError is a request whose kept-alive connection was

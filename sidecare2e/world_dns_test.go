@@ -56,14 +56,16 @@ func (self *World) SaveAclPolicy(ctx context.Context, network *WorldNetwork, dev
 
 // Saves a base of a network's configuration. One api refuses 429, past §7.9's config_bases_per_min the world's limits
 // hold (one a minute), is planned and saved again once its retry_after has passed, as a person runs `ur acl push`
-// again, for at most timeout. So is one whose config head moved between its preview and its save, which wrote nothing: a
-// device of the network may sign a statement of its own at any time, as an app does for the vault it makes.
+// again, for at most timeout. So is one refused with nothing written because the head, or what the preview showed, changed
+// between its preview and its save, however far the save came (controlPlaneHeadMoved), which asks for a new preview
+// (DESIGN.md section 7, Native ACL confirmation): a device of the network may sign a statement of its own at any time, as
+// an app does for the vault it makes, and any config writer turns the socket key within a minute of a removal.
 func saveWorldBase(ctx context.Context, timeout time.Duration, save func(ctx context.Context) (*bridge.AuthPin, error)) (*bridge.AuthPin, error) {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	for {
 		pin, err := save(ctx)
-		if worldPreviewMoved(err) && ctx.Err() == nil {
+		if controlPlaneHeadMoved(err) && ctx.Err() == nil {
 			continue
 		}
 		var apiErr *sidecar.SidecarApiError
@@ -76,13 +78,6 @@ func saveWorldBase(ctx context.Context, timeout time.Duration, save func(ctx con
 		case <-time.After(time.Duration(apiErr.RetryAfterMs) * time.Millisecond):
 		}
 	}
-}
-
-// Whether a base wasn't saved since the config head moved after its preview: the save reads that at the head, or before it
-// plans, where the plan isn't the previewed one any more. A test's saves are all confirmed with the digest of their preview,
-// so the second answer has no other cause.
-func worldPreviewMoved(err error) bool {
-	return errors.Is(err, sidecar.ErrAclSaveStale) || errors.Is(err, sidecar.ErrAclSaveUnconfirmed)
 }
 
 // device's dns client writes upsert through dns's api, trying again while the API answers unavailable: its gate's

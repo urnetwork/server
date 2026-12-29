@@ -544,7 +544,8 @@ func appendConfigLogActivationAt(ctx context.Context, sequencer *ConfigLogSequen
 	if err != nil {
 		quotaRefusal := &QuotaRefusalError{}
 		if errors.As(err, &quotaRefusal) {
-			// an admission landed since the read and took the room
+			// an admission landed since the read and took the room, or the
+			// Team has no paid seat free for a role the proposal gives
 			runAt := sequencer.now().Add(settings.ActivationRecheckInterval)
 			return &AppendConfigLogActivationResult{RunAt: &runAt}, nil
 		}

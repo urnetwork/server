@@ -6,8 +6,9 @@ package sidecart3
 // api's requests come from, no TLS state, since the lb ends TLS in front of a block, and its body the client's own,
 // read as the handler reads it and closed once the handler returns.
 //
-// The request's context is the client's, ended too when the handler returns, as net/http ends a served request's, and
-// when the client closes the answer's body before the handler is done, as a closed connection ends it. RoundTrip
+// The request's context is a served request's (t3ServedContext): canceled when the client is gone, when the handler
+// returns, as net/http ends one, and when the client closes the answer's body before the handler is done, as a closed
+// connection ends it. RoundTrip
 // answers once the handler fixes its status: at WriteHeader, its first Write or Flush, or its return. The body then
 // reads what the handler writes through a pipe, unbuffered, so a stream reaches its client as it is written, a handler
 // writing faster than its client reads waits on it as on a connection, and nothing of an answer is kept here. A
@@ -29,13 +30,26 @@ import (
 // What a client that closed its answer early leaves the handler's next write.
 var errServiceAnswerClosed = errors.New("the client closed the answer")
 
+// The context a handler serves a client's call under, until the returned function ends it: canceled once clientCtx ends,
+// whatever ended that. A client's deadline does not cross a connection, and net/http cancels a served request's context
+// when its connection closes; a handler given the client's own context would meet a deadline that no server sees, and
+// report as an error of its own that a client had stopped waiting.
+func t3ServedContext(clientCtx context.Context) (context.Context, context.CancelFunc) {
+	servedCtx, cancel := context.WithCancel(context.WithoutCancel(clientCtx))
+	stop := context.AfterFunc(clientCtx, cancel)
+	return servedCtx, func() {
+		stop()
+		cancel()
+	}
+}
+
 // One request of a service origin's, served by handler in process: see the file's header.
 func serveServiceRequest(handler http.Handler, request *http.Request, remoteAddr string) (*http.Response, error) {
 	body := request.Body
 	if body == nil {
 		body = http.NoBody
 	}
-	handlerCtx, cancel := context.WithCancel(request.Context())
+	handlerCtx, cancel := t3ServedContext(request.Context())
 	served := httptest.NewRequestWithContext(handlerCtx, request.Method, request.URL.RequestURI(), body)
 	served.Header = request.Header.Clone()
 	served.Host = request.URL.Host

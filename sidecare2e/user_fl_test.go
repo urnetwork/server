@@ -563,6 +563,10 @@ func runUserFl4(t testing.TB, ctx context.Context, executable string, qualificat
 		for _, call := range []*userFlToolCall{document.read, message.read, document.search, command} {
 			own.toolRefused(t, call, userFlTeeOnlyText, userFlGatewayRemedy, content.file, content.mail)
 		}
+		// nor does a file or a message come as a resource that she attaches to her turn
+		for _, uri := range []string{document.resource, message.resource} {
+			own.resourceRefused(t, uri, userFlTeeOnlyText, userFlGatewayRemedy, content.file, content.mail)
+		}
 	}
 	refused()
 	place.checkWrite(t, ctx, own)
@@ -572,7 +576,7 @@ func runUserFl4(t testing.TB, ctx context.Context, executable string, qualificat
 	laptop.checkStatus(t, ctx, place.closing, userFlClaude, userFlTeeOnlyText, userFlGatewayRemedy, 1, content.file, content.mail)
 
 	// 3. The same calls from a session started with ur claude.
-	const gatewayCalls = 7
+	const gatewayCalls = 9
 	scriptUserFlTeeCalls(t, world, gatewayCalls)
 	vendorCalls := laptop.vendor.count()
 	gateway := laptop.open(t, ctx, userFlClaude, "dana-gateway", "ur", "claude")
@@ -583,6 +587,8 @@ func runUserFl4(t testing.TB, ctx context.Context, executable string, qualificat
 	if text := message.text(t, gateway); text != content.mail {
 		t.Fatalf("the gateway session read another message: %q", text)
 	}
+	gateway.resourceHolds(t, document.resource, content.file)
+	gateway.resourceHolds(t, message.resource, content.mail)
 	qualification.at(t, ctx, place.store, userFl4Gateway, laptop.device, vaultId, path)
 
 	// Also: a sign-in code stays withheld until Dana allows it.
@@ -616,6 +622,8 @@ func runUserFl4(t testing.TB, ctx context.Context, executable string, qualificat
 	if text := message.text(t, own); text != content.mail {
 		t.Fatalf("the own-plan session read another message: %q", text)
 	}
+	own.resourceHolds(t, document.resource, content.file)
+	own.resourceHolds(t, message.resource, content.mail)
 	laptop.checkStatus(t, ctx, place.closing, userFlClaude, userFlTeeOnlyText, userFlGatewayRemedy, 0)
 	if laptop.vendor.count() != own.asks || !laptop.vendor.saw(0, content.file) || !laptop.vendor.saw(0, content.mail) {
 		t.Fatal("the vendor's API never saw what the lifted rule gives its session")
@@ -1109,10 +1117,9 @@ type userFlSiteVisit struct {
 	}
 }
 
-// Where your words go, on ur.io's Bot page and on its security page: as the
-// release builds them, which holds the two personal rows until the owner
-// approves their copy, and as they stand once that hold is lifted
-// (testdata/fl10/stage.sh stages both).
+// Where your words go, on ur.io's Bot page and on its security page as the
+// release builds them (testdata/fl10/stage.sh): who reads what a person sends
+// to their own plans and harnesses, and what TEE only does to it.
 func TestE2eUserFl10(t *testing.T) {
 	run := newUserVariantRun(t, "FL-10", "node", "headless")
 	site := site1Input(t, "UR_FL10_SITE")
@@ -1125,11 +1132,9 @@ func TestE2eUserFl10(t *testing.T) {
 	if want := slices.Sorted(slices.Values(userFlSiteLanguages)); !slices.Equal(languages, want) {
 		t.Fatalf("ur.io is written in %v, not %v", languages, want)
 	}
-	addresses := map[string]string{"held": "127.0.0.1:8080", "lifted": "127.0.0.1:8081"}
-	for state, folder := range map[string]string{"held": site, "lifted": filepath.Join(site, "lifted")} {
-		serveInst20Site(t, folder, addresses[state], nil)
-		requireUserFlReaderTables(t, state, visitUserFlSite(t, site, run.Variant, addresses[state]))
-	}
+	const address = "127.0.0.1:8080"
+	serveInst20Site(t, site, address, nil)
+	requireUserFlReaderTables(t, visitUserFlSite(t, site, run.Variant, address))
 	run.Complete()
 }
 
@@ -1160,46 +1165,40 @@ func visitUserFlSite(t *testing.T, site string, variant string, address string) 
 	return visit
 }
 
-// Holds the site's tables to what the policy allows in this state, for a crawler and for a person alike.
-func requireUserFlReaderTables(t *testing.T, state string, visit *userFlSiteVisit) {
+// Holds the site's tables to their seven rows and to what each may claim, for a crawler and for a person alike.
+func requireUserFlReaderTables(t *testing.T, visit *userFlSiteVisit) {
 	t.Helper()
-	lifted := state == "lifted"
-	names := []string{"On your device", "In a TEE", "Direct", "Web search", "URnetwork"}
-	if lifted {
-		names = slices.Insert(names, 3, "Your own plans", "Your own harnesses")
-	}
+	names := []string{"On your device", "In a TEE", "Direct", "Your own plans", "Your own harnesses", "Web search", "URnetwork"}
+	const plans, harnesses = 3, 4
 	if visit.Bot.Status != http.StatusOK || visit.Security.Status != http.StatusOK || len(visit.Security.Languages) != len(userFlSiteLanguages) {
-		t.Fatalf("%s: the pages answered %d and %d, with the table in %d languages", state, visit.Bot.Status, visit.Security.Status, len(visit.Security.Languages))
+		t.Fatalf("the pages answered %d and %d, with the table in %d languages", visit.Bot.Status, visit.Security.Status, len(visit.Security.Languages))
 	}
 	if visit.Security.Next != "Create a team" || visit.Security.Button != "Create a team" {
-		t.Fatalf("%s: the security page's table is followed by %q with the button %q", state, visit.Security.Next, visit.Security.Button)
+		t.Fatalf("the security page's table is followed by %q with the button %q", visit.Security.Next, visit.Security.Button)
 	}
 	// a table with a row of three words for each of names, and what every language's must hold
 	check := func(what string, rows [][]string) {
 		t.Helper()
 		if len(rows) != len(names) {
-			t.Fatalf("%s: %s has %d rows, not %d: %q", state, what, len(rows), len(names), rows)
+			t.Fatalf("%s has %d rows, not %d: %q", what, len(rows), len(names), rows)
 		}
 		for index, row := range rows {
 			if len(row) != 3 || slices.Contains(row, "") {
-				t.Fatalf("%s: %s's row %d is %q", state, what, index+1, row)
+				t.Fatalf("%s's row %d is %q", what, index+1, row)
 			}
 			// no row but the first says no one else reads it, in the first's own words
 			if 0 < index && (row[2] == rows[0][2] || row[1] == rows[0][1]) {
-				t.Errorf("%s: %s's row %q says what On your device says: %q", state, what, row[0], row)
+				t.Errorf("%s's row %q says what On your device says: %q", what, row[0], row)
 			}
 		}
-		if !lifted {
-			return
-		}
-		for index, readers := range map[int][]string{3: {"OpenAI", "xAI", "Google"}, 4: {"Anthropic", "OpenAI", "SpaceXSI", "Google", "GitHub"}} {
+		for index, readers := range map[int][]string{plans: {"OpenAI", "xAI", "Google"}, harnesses: {"Anthropic", "OpenAI", "SpaceXSI", "Google", "GitHub"}} {
 			for _, reader := range readers {
 				if !strings.Contains(rows[index][2], reader) {
-					t.Errorf("%s: %s's row %q does not name %s: %q", state, what, rows[index][0], reader, rows[index][2])
+					t.Errorf("%s's row %q does not name %s: %q", what, rows[index][0], reader, rows[index][2])
 				}
 			}
 			if !strings.Contains(rows[index][1], "TEE") {
-				t.Errorf("%s: %s's row %q does not say what TEE only does to it: %q", state, what, rows[index][0], rows[index][1])
+				t.Errorf("%s's row %q does not say what TEE only does to it: %q", what, rows[index][0], rows[index][1])
 			}
 		}
 	}
@@ -1210,17 +1209,17 @@ func requireUserFlReaderTables(t *testing.T, state string, visit *userFlSiteVisi
 		for index, row := range rows {
 			shown = append(shown, row[0])
 			if 0 < index && userFlStaysHere.MatchString(strings.Join(row, " ")) {
-				t.Errorf("%s: %s's row %q says nothing leaves the device: %q", state, what, row[0], row)
+				t.Errorf("%s's row %q says nothing leaves the device: %q", what, row[0], row)
 			}
 		}
 		if !slices.Equal(shown, names) {
-			t.Fatalf("%s: %s lists %q, not %q", state, what, shown, names)
+			t.Fatalf("%s lists %q, not %q", what, shown, names)
 		}
 		if !userFlStaysHere.MatchString(strings.Join(rows[0], " ")) {
-			t.Errorf("%s: %s does not say the prompt stays on the device: %q", state, what, rows[0])
+			t.Errorf("%s does not say the prompt stays on the device: %q", what, rows[0])
 		}
-		if lifted && (!strings.Contains(rows[3][1], "TEE only blocks this route.") || !strings.Contains(rows[4][1], "TEE only blocks both routes.")) {
-			t.Errorf("%s: %s's personal rows do not say TEE only stops them: %q", state, what, rows[3:5])
+		if !strings.Contains(rows[plans][1], "TEE only blocks this route.") || !strings.Contains(rows[harnesses][1], "TEE only blocks both routes.") {
+			t.Errorf("%s's personal rows do not say TEE only stops them: %q", what, rows[plans:harnesses+1])
 		}
 	}
 	english("the Bot page", visit.Bot.Rows)
@@ -1228,7 +1227,7 @@ func requireUserFlReaderTables(t *testing.T, state string, visit *userFlSiteVisi
 	for _, language := range userFlSiteLanguages {
 		tables := visit.Security.Languages[language]
 		if tables == nil {
-			t.Fatalf("%s: the security page has no table in %s", state, language)
+			t.Fatalf("the security page has no table in %s", language)
 		}
 		what := "the security page in " + language
 		if language == "en" {
@@ -1237,15 +1236,15 @@ func requireUserFlReaderTables(t *testing.T, state string, visit *userFlSiteVisi
 			check(what, tables.Picked)
 		}
 		if tables.Linked != nil && !reflect.DeepEqual(tables.Linked, tables.Picked) {
-			t.Errorf("%s: %s shows %q by its link and %q when picked", state, what, tables.Linked, tables.Picked)
+			t.Errorf("%s shows %q by its link and %q when picked", what, tables.Linked, tables.Picked)
 		}
 		first[tables.Picked[0][0]] = true
 	}
 	if len(first) != len(userFlSiteLanguages) {
-		t.Errorf("%s: the languages share a table: %v", state, first)
+		t.Errorf("the languages share a table: %v", first)
 	}
-	if lifted && !reflect.DeepEqual(visit.Bot.Rows[3:5], visit.Security.Languages["en"].Picked[3:5]) {
-		t.Errorf("%s: the two pages' personal rows differ: %q, %q", state, visit.Bot.Rows[3:5], visit.Security.Languages["en"].Picked[3:5])
+	if bot, security := visit.Bot.Rows[plans:harnesses+1], visit.Security.Languages["en"].Picked[plans:harnesses+1]; !reflect.DeepEqual(bot, security) {
+		t.Errorf("the two pages' personal rows differ: %q, %q", bot, security)
 	}
 }
 

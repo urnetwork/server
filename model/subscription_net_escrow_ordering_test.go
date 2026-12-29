@@ -23,7 +23,7 @@ type netEscrowOrderingTestFixture struct {
 // eligibility match the production reservation path.
 func newNetEscrowOrderingTestFixture(t testing.TB, ctx context.Context) netEscrowOrderingTestFixture {
 	t.Helper()
-	f := addNetEscrowOrderingTestParties(ctx)
+	f := addNetEscrowOrderingTestParties(ctx, testingCreatePaymentClient)
 	balances := GetActiveTransferBalances(ctx, f.sourceNetworkId)
 	if len(balances) != 1 {
 		t.Fatalf("payer balances = %d, want one", len(balances))
@@ -34,14 +34,15 @@ func newNetEscrowOrderingTestFixture(t testing.TB, ctx context.Context) netEscro
 
 // Both clients and the payer's one grant, without reading the grant back. The
 // active-balance reader selects columns that later migrations add, so a test
-// pinned to a historical schema reads the grant's id with SQL valid there.
-func addNetEscrowOrderingTestParties(ctx context.Context) netEscrowOrderingTestFixture {
+// pinned to a historical schema reads the grant's id with SQL valid there, and
+// its createClient writes only columns that the schema has.
+func addNetEscrowOrderingTestParties(ctx context.Context, createClient func(ctx context.Context, networkId server.Id, clientId server.Id)) netEscrowOrderingTestFixture {
 	f := netEscrowOrderingTestFixture{
 		sourceNetworkId: server.NewId(), sourceId: server.NewId(),
 		destinationNetworkId: server.NewId(), destinationId: server.NewId(),
 	}
-	testingCreatePaymentClient(ctx, f.sourceNetworkId, f.sourceId)
-	testingCreatePaymentClient(ctx, f.destinationNetworkId, f.destinationId)
+	createClient(ctx, f.sourceNetworkId, f.sourceId)
+	createClient(ctx, f.destinationNetworkId, f.destinationId)
 	// Discovery uses the host clock; publication rechecks the database clock.
 	// Give this already-current fixture grant the same past margin as expiry fixtures.
 	AddBasicTransferBalance(ctx, f.sourceNetworkId, 1000, server.NowUtc().Add(-time.Hour), server.NowUtc().Add(time.Hour))

@@ -53,12 +53,14 @@ func runUserStore5Swarm(t *testing.T, run *userVariantRun) {
 	if err != nil {
 		t.Skip("requires stock git")
 	}
+	laptopGit := userStoreLaptopGit(t, git)
 	closingSettings := defaultCaseCloseSettings("STORE-5")
 	closingSettings.RelayMostByteCount = userStore5RelayMostByteCount
 	closing := newCaseClose(t, "STORE-5", closingSettings)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(run.Variant)
+		settings.GitBinaries = map[string]string{userVariantLaptop: laptopGit}
 		settings.Configure = append(settings.Configure, closing.join)
 		world := newUserVariantWorld(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)

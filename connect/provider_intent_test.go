@@ -451,6 +451,28 @@ type providerIntentTestServer struct {
 	networkName string
 }
 
+// Runs end once the test's callback is over and before its environment goes, the last registered first.
+func endBeforeTeardown(t testing.TB, end func()) {
+	if environment, ok := t.(interface{ BeforeTeardown(end func()) }); ok {
+		environment.BeforeTeardown(end)
+		return
+	}
+	t.Cleanup(end)
+}
+
+// Closes the exchange and joins its residents before the environment goes. A resident takes its records back as it
+// ends: one that outlives its test does so in the next test's Redis.
+func endExchangeBeforeTeardown(t testing.TB, exchange *Exchange) {
+	endBeforeTeardown(t, func() {
+		exchange.Close()
+		waitCtx, waitCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer waitCancel()
+		if !exchange.WaitForIdle(waitCtx) {
+			t.Error("the exchange's residents did not end")
+		}
+	})
+}
+
 // Serves until the test ends, and has ended its connections before what the test
 // registered with Cleanup ahead of it: a plan setting they read goes back after
 // them.
@@ -471,7 +493,7 @@ func newProviderIntentTestServerWithSettings(t testing.TB, ctx context.Context, 
 		map[string]string{"host0": "127.0.0.1"},
 		exchangeSettings,
 	)
-	t.Cleanup(exchange.Close)
+	endExchangeBeforeTeardown(t, exchange)
 
 	h3PacketConn, err := net.ListenPacket("udp4", "127.0.0.1:0")
 	if err != nil {
@@ -495,7 +517,7 @@ func newProviderIntentTestServerWithSettings(t testing.TB, ctx context.Context, 
 	handler := NewConnectHandlerWithPacketConns(ctx, handlerId, exchange, settings, ConnectHandlerPacketConns{
 		H3: h3PacketConn,
 	})
-	t.Cleanup(func() {
+	endBeforeTeardown(t, func() {
 		handler.Close()
 		waitCtx, waitCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer waitCancel()
@@ -512,7 +534,7 @@ func newProviderIntentTestServerWithSettings(t testing.TB, ctx context.Context, 
 		Handler: http.HandlerFunc(handler.Connect),
 	}
 	go httpServer.Serve(listener)
-	t.Cleanup(func() {
+	endBeforeTeardown(t, func() {
 		httpServer.Close()
 	})
 

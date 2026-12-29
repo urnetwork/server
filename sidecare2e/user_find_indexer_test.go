@@ -392,6 +392,15 @@ func (self *userFind2Journey) evsRequests() map[string]int {
 	return counts
 }
 
+// The listings of leases each device made at evs, by device: with the first of them it begins a pass of its own.
+func (self *userFind2Journey) evsListings() map[string]int {
+	counts := map[string]int{}
+	for _, device := range []string{userVariantPhone, userVariantLaptop, userFindAttic} {
+		counts[device] = userFindListings(self.Ingress.Calls(device, "evs", userFindListingPath))
+	}
+	return counts
+}
+
 // What an older search shows: the archived file and message beside the recent file.
 func (self *userFind2Journey) checkOlder(t testing.TB, what string, found *userFindRemote) {
 	t.Helper()
@@ -422,42 +431,59 @@ func (self *userFind2Journey) checkAnswered(ctx context.Context, t testing.TB, w
 	return progress.RemoteBy.SidecarId.String()
 }
 
-// Step 1: Dana types, and nothing leaves her phone. She taps Search older mail, and an indexer answers.
+// Step 1: Dana types, and nothing leaves her phone. She taps Search older mail, and an indexer answers, which reads
+// nothing from evs for it (DESIGN 11.14's remote search). Where a device's own pass fell beside the two, Dana does both
+// again, since that device's requests do not tell what a search asked for.
 func (self *userFind2Journey) searchOlder(ctx context.Context, t testing.TB) {
 	t.Helper()
-	// an index's round the archive's own push asked for is no part of typing, nor is the head that a device reads once
-	// more some time after it subscribed
-	awaitUserFindStill(ctx, t, sidecar.DefaultEvsSettings().SubscribeRereadDelay+userFindStill, func() int {
-		total := 0
-		for _, count := range self.evsRequests() {
-			total += count
-		}
-		return total
-	})
-	before := self.evsRequests()
-	for length := 3; length <= len(userFindWord); length += 1 {
-		typed := searchUserFindRemote(ctx, t, self.phone.app, &sdk.SidecarSearchQuery{
-			Text: userFindWord[:length], RepoIds: self.repoIds(t), Scope: sdk.SidecarSearchScopeLatest,
+	var found *userFindRemote
+	first := ""
+	own, asked := &userFindPasses{}, 0
+	for again := true; again; {
+		// an index's round the archive's own push asked for is no part of typing, nor is the head that a device reads once
+		// more some time after it subscribed
+		awaitUserFindStill(ctx, t, sidecar.DefaultEvsSettings().SubscribeRereadDelay+userFindStill, func() int {
+			total := 0
+			for _, counts := range []map[string]int{self.evsRequests(), self.evsListings()} {
+				for _, count := range counts {
+					total += count
+				}
+			}
+			return total
 		})
-		if !slices.Equal(typed.names, []string{userFindSpringPath}) || typed.progress.Remote != "" || typed.progress.RemoteBy != nil {
-			t.Fatalf("typing %q shows %s", userFindWord[:length], typed)
+		// a pass lists before it reads: its listings are counted before the requests here, and after them below
+		listed := self.evsListings()
+		before := self.evsRequests()
+		for length := 3; length <= len(userFindWord); length += 1 {
+			typed := searchUserFindRemote(ctx, t, self.phone.app, &sdk.SidecarSearchQuery{
+				Text: userFindWord[:length], RepoIds: self.repoIds(t), Scope: sdk.SidecarSearchScopeLatest,
+			})
+			if !slices.Equal(typed.names, []string{userFindSpringPath}) || typed.progress.Remote != "" || typed.progress.RemoteBy != nil {
+				t.Fatalf("typing %q shows %s", userFindWord[:length], typed)
+			}
 		}
-	}
-	if asked := self.opened.askedOf(); len(asked) != 0 {
-		t.Fatalf("typing asked an indexer about %q", asked)
-	}
-	if after := self.evsRequests(); after[userVariantPhone] != before[userVariantPhone] {
-		t.Fatalf("typing made %d requests to evs", after[userVariantPhone]-before[userVariantPhone])
-	}
+		if now := self.opened.askedOf(); len(now) != asked {
+			t.Fatalf("typing asked an indexer about %q", now[asked:])
+		}
+		typed := self.evsRequests()
 
-	before = self.evsRequests()
-	found := self.searchMore(ctx, t, false)
-	after := self.evsRequests()
-	first := self.checkAnswered(ctx, t, "Search older mail", found)
-	for device, count := range after {
-		if count != before[device] {
-			t.Fatalf("a search an indexer answered made %d requests to evs from the %s", count-before[device], device)
+		found = self.searchMore(ctx, t, false)
+		after := self.evsRequests()
+		fell, err := own.between(listed, self.evsListings())
+		if err != nil {
+			t.Fatalf("Search older mail: %v", err)
 		}
+		first = self.checkAnswered(ctx, t, "Search older mail", found)
+		if count := typed[userVariantPhone] - before[userVariantPhone]; count != 0 && !fell[userVariantPhone] {
+			t.Fatalf("typing made %d requests to evs", count)
+		}
+		for device, count := range after {
+			if count != typed[device] && !fell[device] {
+				t.Fatalf("a search an indexer answered made %d requests to evs from the %s", count-typed[device], device)
+			}
+		}
+		asked = len(self.opened.askedOf())
+		again = len(fell) != 0
 	}
 	hit := found.hits[userFindWinterPath]
 	if hit.Version != int64(self.old.Version) {

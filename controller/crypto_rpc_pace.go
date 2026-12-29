@@ -216,7 +216,8 @@ func cryptoRpcRateLimited(err error) (retryAfter time.Duration, limited bool) {
 
 // The error of a read of method made with the server's HTTP helpers
 // (getSignatureStatuses): a 429 as the JSON-RPC client names it, since the
-// helpers' own error quotes the answer's body. Every other error is unchanged.
+// helpers' own error holds the answer's body and says only its codes. Every
+// other error is unchanged.
 func cryptoRpcHttpRefusal(method string, err error) error {
 	var httpErr *server.HttpStatusError
 	if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusTooManyRequests {

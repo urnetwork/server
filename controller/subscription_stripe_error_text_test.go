@@ -273,9 +273,9 @@ func TestEveryWayToStripeAnswersQuietErrors(t *testing.T) {
 	connect.AssertEqual(t, stripeQuietText("card_declined card_decline_rate_limit_exceeded src_a"), "card_declined card_decline_rate_limit_exceeded src_a")
 }
 
-// The functions that write to Stripe without stripe-go: their errors print
-// Stripe's whole answer, so none of them may charge a card. A new one that does
-// goes through stripeClient().
+// The functions that write to Stripe without stripe-go: their errors hold
+// Stripe's whole answer (server.HttpStatusError), so none of them may charge a
+// card. A new one that does goes through stripeClient().
 var stripeErrorTextRawWrites = []string{
 	// a crypto payment's record
 	"x402CreateStripeCryptoPaymentIntent",
@@ -284,6 +284,8 @@ var stripeErrorTextRawWrites = []string{
 	"stripeSetCancelAtPeriodEnd",
 	"stripeCancelSubscriptionNow",
 	"stripeCancelDeletionSubscriptions",
+	// ends a Pro subscription that a Team replaces, and credits its unused time
+	"stripeCreditTeamProSubscription",
 }
 
 // No service file makes a stripe-go client that answers with Stripe's own errors,
@@ -358,7 +360,7 @@ func TestNoServiceFileHasALoudStripeClient(t *testing.T) {
 	connect.AssertEqual(t, clients, []string{"stripeClientForToken New"})
 	for _, name := range writes {
 		if !slices.Contains(stripeErrorTextRawWrites, name) {
-			t.Errorf("%s writes to Stripe without stripeClient(): its errors print Stripe's whole answer", name)
+			t.Errorf("%s writes to Stripe without stripeClient(): its errors hold Stripe's whole answer", name)
 		}
 	}
 	connect.AssertEqual(t, len(writes), len(stripeErrorTextRawWrites))

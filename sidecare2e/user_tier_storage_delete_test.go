@@ -470,6 +470,12 @@ func (self *userTierStorageWorld) runDown(ctx context.Context, owner *userTierSt
 			missed += 1
 			continue
 		}
+		if total == 0 {
+			// evs's own records made the hours dearer, and the reserve ended with the hour before the last: nothing is
+			// left to charge, and the store goes at the next look.
+			self.passSpentHour(ctx, networkId, end.suspendedAt, drawn)
+			continue
+		}
 		before := self.stored(ctx, networkId)
 		self.bookHour(ctx, networkId)
 		reserve, after := self.reserve(ctx, networkId), self.stored(ctx, networkId)
@@ -552,6 +558,28 @@ func (self *userTierStorageWorld) bookHour(ctx context.Context, networkId server
 	self.t.Helper()
 	runPay3NativeWalletJob(ctx, self.t, work.ComputeJobStorage)
 	self.book(ctx, sidecar.Id(networkId), 1)
+}
+
+// An hour of a suspended store with nothing left to pay it: nobody is charged, the balance and the reserve stay at zero,
+// and no such hour lies past the 30 days.
+func (self *userTierStorageWorld) passSpentHour(ctx context.Context, networkId server.Id, suspendedAt time.Time, drawnNanoUsd int64) {
+	self.t.Helper()
+	since := self.clock.Now().Sub(suspendedAt)
+	if 30*24*time.Hour < since {
+		self.t.Fatalf("the store still stands %s after its suspension, with nothing left to pay it", since)
+	}
+	runPay3NativeWalletJob(ctx, self.t, work.ComputeJobStorage)
+	self.book(ctx, sidecar.Id(networkId), 0)
+	balance, err := computeledger.ComputeBalanceOf(self.env, ctx, self.settings, operator.Id(networkId))
+	if err != nil {
+		self.t.Fatal(err)
+	}
+	reserve := self.reserve(ctx, networkId)
+	if balance.BalanceNanoUsd != 0 || reserve == nil || reserve.AmountNanoUsd != 0 || reserve.DrawnNanoUsd != drawnNanoUsd {
+		self.t.Fatalf("%s after the suspension, with nothing left, the balance is %d nano-USD and the reserve %+v; want none of either and %d drawn",
+			since, balance.BalanceNanoUsd, reserve, drawnNanoUsd)
+	}
+	self.t.Logf("%s after the suspension: nothing is left to charge", since)
 }
 
 // Lets one more hour pass, charged and booked.

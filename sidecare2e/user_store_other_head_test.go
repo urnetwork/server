@@ -31,11 +31,13 @@ func TestE2eUserStore1OtherHead(t *testing.T) {
 	if err != nil {
 		t.Skip("requires stock git")
 	}
+	laptopGit := userStoreLaptopGit(t, git)
 	closing := newCaseClose(t, "STORE-1", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(run.Variant)
 		settings.Phone, settings.Laptop = true, true
+		settings.GitBinaries = map[string]string{userVariantLaptop: laptopGit}
 		settings.Configure = append(settings.Configure, closing.join)
 		world := newUserVariantWorld(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 5*time.Minute)

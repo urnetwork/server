@@ -23,7 +23,7 @@ import (
 // the 30 days he is told: his laptop reads them, and our servers take no new one. No window of a move starts. Ada, whose
 // log our servers held before networks kept their own, never paid: no day counts for her and no limit holds, and she
 // writes and reads as before.
-func TestE2eUserHome8LogStays(t *testing.T) {
+func TestE2eHome8LogStays(t *testing.T) {
 	requireUserSdkFixture(t)
 	closing := newCaseClose(t, "HOME-8", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {

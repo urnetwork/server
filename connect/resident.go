@@ -5445,9 +5445,13 @@ type Resident struct {
 	controlIngressAdmission pooledMessageSendAdmission
 	forwardIngressAdmission pooledMessageSendAdmission
 	controlIngress          *residentIngressQueue[[]*protocol.Frame]
-	forwardIngress          []residentForwardIngressShard
-	callbackWorkers         sync.WaitGroup
-	closeOnce               sync.Once
+	// closed once nothing can add to controlIngress: the internal client has
+	// ended, and with it every receive sequence that delivers and acknowledges
+	controlIngressEnded   chan struct{}
+	controlIngressEndOnce sync.Once
+	forwardIngress        []residentForwardIngressShard
+	callbackWorkers       sync.WaitGroup
+	closeOnce             sync.Once
 
 	controlLimiter *limiter
 
@@ -5749,6 +5753,7 @@ func returnReadyResidentForwardIngress(queue *residentIngressQueue[residentForwa
 func (self *Resident) startClientCallbackWorkers() {
 	settings := self.exchange.settings
 	self.controlIngress = newResidentIngressQueue[[]*protocol.Frame](settings.ResidentControlQueueSize)
+	self.controlIngressEnded = make(chan struct{})
 
 	shardCount := max(1, settings.ResidentForwardQueueShardCount)
 	self.forwardIngress = make([]residentForwardIngressShard, shardCount)
@@ -5777,35 +5782,25 @@ func (self *Resident) runClientControlIngress() {
 			}
 		}
 	}
-	drainAccepted := func() {
-		// The receive callback returns after enqueue and the transfer layer
-		// can then ACK. Transport cancellation cannot discard that promise.
-		// Fence and join producers before consuming the finite accepted tail;
-		// CloseAndWait keeps the detached controller alive until this joins.
-		self.controlIngressAdmission.close()
-		self.controlIngressAdmission.wait()
-		for {
-			frames, ok := self.controlIngress.tryReceive()
-			if !ok {
-				return
-			}
-			handle(frames)
-		}
-	}
+	// The receive callback returns after enqueue and the transfer layer can
+	// then ACK. The client's receive sequences still deliver, and ACK, what
+	// they hold after the resident is canceled, so the cancellation does not end
+	// the consumer. Only the end of the client does: CloseAndWait joins it,
+	// fences the producers, and keeps the detached controller alive until this
+	// consumer has applied the finite tail.
 	for {
 		select {
-		case <-self.ctx.Done():
-			drainAccepted()
-			return
-		default:
-		}
-		select {
-		case <-self.ctx.Done():
-			drainAccepted()
-			return
 		case frames := <-self.controlIngress.head():
 			self.controlIngress.received()
 			handle(frames)
+		case <-self.controlIngressEnded:
+			for {
+				frames, ok := self.controlIngress.tryReceive()
+				if !ok {
+					return
+				}
+				handle(frames)
+			}
 		}
 	}
 }
@@ -6567,12 +6562,8 @@ func (self *Resident) handleClientReceive(source connect.TransferPath, frames []
 	if ledger := self.exchange.residentPayloadLedger(); ledger != nil {
 		ledger.update(residentPayloadControl, self.clientId[15], controlPayloadCharge(shared), true)
 	}
-	select {
-	case <-self.ctx.Done():
-		self.releaseControlPayload(shared)
-		return
-	default:
-	}
+	// A canceled resident still takes what its client delivers: the delivery is
+	// acknowledged when this returns, and nobody sends it again.
 	if !self.controlIngress.trySend(shared) {
 		self.releaseControlPayload(shared)
 		recordReceiveQueueDrop(receiveQueueBoundaryResidentClientControl, byteCount)
@@ -6910,7 +6901,8 @@ func (self *Resident) cancelForwards() {
 // Stops admission and requests shutdown without waiting for owned workers.
 func (self *Resident) Close() {
 	self.closeOnce.Do(func() {
-		self.controlIngressAdmission.close()
+		// Control admission and its receive callback stay until CloseAndWait has
+		// joined the client: a frame it delivers meanwhile is acknowledged.
 		self.forwardIngressAdmission.close()
 		self.forwardWorkerLock.Lock()
 		self.forwardWorkersClosed = true
@@ -6921,14 +6913,23 @@ func (self *Resident) Close() {
 			self.residentContractManager.Close()
 		}
 		self.client.Cancel()
-		if self.clientReceiveUnsub != nil {
-			self.clientReceiveUnsub()
-		}
 		if self.clientForwardUnsub != nil {
 			self.clientForwardUnsub()
 		}
 		// self.streamHopListener.Close()
 		self.cancelForwards()
+	})
+}
+
+// Fences and joins the control producers, then lets the consumer end after the
+// tail they left. The client that delivers to them has been joined.
+func (self *Resident) endControlIngress() {
+	self.controlIngressAdmission.close()
+	self.controlIngressAdmission.wait()
+	self.controlIngressEndOnce.Do(func() {
+		if self.controlIngressEnded != nil {
+			close(self.controlIngressEnded)
+		}
 	})
 }
 
@@ -6939,7 +6940,10 @@ func (self *Resident) CloseAndWait(ctx context.Context) error {
 		self.beforeClientCloseJoinForTest()
 	}
 	clientErr := self.client.CloseAndWait(ctx)
-	self.controlIngressAdmission.wait()
+	if self.clientReceiveUnsub != nil {
+		self.clientReceiveUnsub()
+	}
+	self.endControlIngress()
 	self.forwardIngressAdmission.wait()
 	callbackErr := waitForWorkerGroup(ctx, &self.callbackWorkers, "resident callback workers")
 	if callbackErr == nil {

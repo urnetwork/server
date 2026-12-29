@@ -719,6 +719,7 @@ func testConnect(
 		}
 	}
 	clientSettingsA.EncryptionSettings.NewPeerClientPublicKeyFetcher = peerKeyFetcherFor(&clientB)
+	requireTestConnectClientRests(t, clientSettingsA)
 	clientA = connect.NewClient(ctx, connect.Id(clientIdA), Testing_NewControllerOutOfBandControl(ctx, clientIdA, clientSettingsA.ContractManagerSettings), clientSettingsA)
 	// routeManagerA := connect.NewRouteManager(clientA)
 	// contractManagerA := connect.NewContractManagerWithDefaults(clientA)
@@ -758,6 +759,7 @@ func testConnect(
 		}
 	}
 	clientSettingsB.EncryptionSettings.NewPeerClientPublicKeyFetcher = peerKeyFetcherFor(&clientA)
+	requireTestConnectClientRests(t, clientSettingsB)
 	clientB = connect.NewClient(ctx, connect.Id(clientIdB), Testing_NewControllerOutOfBandControl(ctx, clientIdB, clientSettingsB.ContractManagerSettings), clientSettingsB)
 	// routeManagerB := connect.NewRouteManager(clientB)
 	// contractManagerB := connect.NewContractManagerWithDefaults(clientB)
@@ -1011,6 +1013,12 @@ func testConnect(
 			encryptionStates(clientB), statsB.SequenceCount, statsB.WriteCount, statsB.ResendWriteCount)
 		t.Fatalf("%s stalled after %s", phase, progressTimeout)
 	}
+	registerProvideModes := func(name string, register func(ackCallback func(error))) {
+		if err := waitForTestConnectProvideModes(ctx, progressTimeout, register); err != nil {
+			t.Logf("client %s provide modes: %v", name, err)
+			failProgress("client " + name + " provide registration")
+		}
+	}
 
 	if err := waitForTestConnectPlatformTransport(ctx, transportAs, progressTimeout); err != nil {
 		t.Fatalf("client A initial platform transport: %v", err)
@@ -1093,33 +1101,12 @@ func testConnect(
 			provideModes[protocol.ProvideMode_Stream] = true
 		}
 
-		func() {
-			ack := make(chan struct{})
-			clientA.ContractManager().SetProvideModesWithAckCallback(
-				provideModes,
-				func(err error) {
-					close(ack)
-				},
-			)
-			select {
-			case <-ack:
-			case <-time.After(5 * time.Second):
-			}
-		}()
-
-		func() {
-			ack := make(chan struct{})
-			clientB.ContractManager().SetProvideModesWithAckCallback(
-				provideModes,
-				func(err error) {
-					close(ack)
-				},
-			)
-			select {
-			case <-ack:
-			case <-time.After(5 * time.Second):
-			}
-		}()
+		registerProvideModes("A", func(ackCallback func(error)) {
+			clientA.ContractManager().SetProvideModesWithAckCallback(provideModes, ackCallback)
+		})
+		registerProvideModes("B", func(ackCallback func(error)) {
+			clientB.ContractManager().SetProvideModesWithAckCallback(provideModes, ackCallback)
+		})
 
 	case contractTestAsymmetric:
 		// FIXME
@@ -1129,36 +1116,21 @@ func testConnect(
 		// a->b is provide
 		// b->a is a companion
 
-		func() {
-			ack := make(chan struct{})
+		registerProvideModes("A", func(ackCallback func(error)) {
 			clientA.ContractManager().SetProvideModesWithReturnTrafficWithAckCallback(
 				map[protocol.ProvideMode]bool{},
-				func(err error) {
-					close(ack)
-				},
+				ackCallback,
 			)
-			select {
-			case <-ack:
-			case <-time.After(5 * time.Second):
-			}
-		}()
-
-		func() {
-			ack := make(chan struct{})
+		})
+		registerProvideModes("B", func(ackCallback func(error)) {
 			clientB.ContractManager().SetProvideModesWithReturnTrafficWithAckCallback(
 				map[protocol.ProvideMode]bool{
 					protocol.ProvideMode_Network: true,
 					protocol.ProvideMode_Public:  true,
 				},
-				func(err error) {
-					close(ack)
-				},
+				ackCallback,
 			)
-			select {
-			case <-ack:
-			case <-time.After(5 * time.Second):
-			}
-		}()
+		})
 
 	}
 

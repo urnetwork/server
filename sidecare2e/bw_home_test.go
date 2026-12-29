@@ -61,6 +61,9 @@ type bwHomeSettings struct {
 	Opened func(name string, app *sdk.Sidecar)
 	// The address Dana makes, less its domain.
 	LocalPart string
+	// How often a wait for a folder's messages lists the folder. The device that is asked is filing them meanwhile, and
+	// asked as often as other waits ask, the listings were half of its requests.
+	ListInterval time.Duration
 	// How long the case has from its world's start to its close.
 	Timeout time.Duration
 }
@@ -69,7 +72,7 @@ type bwHomeSettings struct {
 func defaultBwHomeSettings(variant string, domains ...string) *bwHomeSettings {
 	return &bwHomeSettings{
 		Variant: variant, Domains: domains, Blocks: userMailWorldBlocks(), Mail: DefaultWorldMailSettings(),
-		Sender: defaultBwMailSettings(), LocalPart: "dana", Timeout: 5 * time.Minute,
+		Sender: defaultBwMailSettings(), LocalPart: "dana", ListInterval: time.Second, Timeout: 5 * time.Minute,
 	}
 }
 
@@ -451,7 +454,9 @@ func (self *bwApp) openAgain(ctx context.Context, t testing.TB) {
 	self.Mail(ctx, t)
 }
 
-// Waits until the device's Inbox and Spam hold inbox and spam messages.
+// Waits until the device's Inbox and Spam hold inbox and spam messages. Dana's devices file her mail one message after
+// another (§15.7's ingest), some thirty requests of evs each, so what a hundred take is up to the machine: a mail step's
+// bound is on the next message, and the case's own bound on them all.
 func (self *bwApp) AwaitMessages(ctx context.Context, t testing.TB, inbox int, spam int) {
 	t.Helper()
 	mail := self.Mail(ctx, t)
@@ -459,13 +464,15 @@ func (self *bwApp) AwaitMessages(ctx context.Context, t testing.TB, inbox int, s
 		folder sidecar.MailFolder
 		want   int
 	}{{folder: sidecar.MailFolderInbox, want: inbox}, {folder: sidecar.MailFolderSpam, want: spam}} {
-		self.home.await(ctx, t, fmt.Sprintf("the %s's mail folder %d", self.Name, folder.folder), func() error {
+		if err := s5WaitGrowing(ctx, self.home.settings.ListInterval, self.home.settings.Mail.Timeout, func(ctx context.Context) (int, error) {
 			entries, err := listBwMessages(ctx, mail, folder.folder)
 			if err == nil && len(entries) != folder.want {
 				err = fmt.Errorf("it holds %d messages, not %d", len(entries), folder.want)
 			}
-			return err
-		})
+			return len(entries), err
+		}); err != nil {
+			t.Fatalf("waiting for the %s's mail folder %d: %v", self.Name, folder.folder, err)
+		}
 	}
 }
 

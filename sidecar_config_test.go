@@ -294,6 +294,33 @@ func TestSidecarConfigRereadsAfterItsInterval(t *testing.T) {
 	}
 }
 
+// Every request of a gate asks for the settings, a contract's among them, so a read that still counts allocates
+// nothing, with live switches and without.
+func TestSidecarConfigFreshReadAllocatesNothing(t *testing.T) {
+	networkId := NewId()
+	for _, live := range []bool{false, true} {
+		reader, _ := newTestSidecarConfigReader(func(previous *SidecarConfig) *SidecarConfig {
+			return &SidecarConfig{parsed: true, previewNetworkIds: map[Id]bool{networkId: true}}
+		})
+		reader.loadSwitches = func(previous *sidecarSwitchesRead) *sidecarSwitchesRead {
+			if !live {
+				return nil
+			}
+			return &sidecarSwitchesRead{}
+		}
+		if !reader.get().PreviewNetwork(networkId) {
+			t.Fatalf("live switches %t: the first read lost the network", live)
+		}
+		var config *SidecarConfig
+		if allocations := testing.AllocsPerRun(200, func() { config = reader.get() }); 0 < allocations {
+			t.Errorf("live switches %t: %v allocations", live, allocations)
+		}
+		if !config.PreviewNetwork(networkId) {
+			t.Fatalf("live switches %t: a later read lost the network", live)
+		}
+	}
+}
+
 // One caller rereads while the others keep the latest read, so a slow read holds
 // up no request.
 func TestSidecarConfigRereadBlocksNoOtherCaller(t *testing.T) {

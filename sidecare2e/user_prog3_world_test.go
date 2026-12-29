@@ -23,6 +23,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/pushservice"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -601,11 +602,9 @@ func (self *prog3World) checkWake(ctx context.Context, t testing.TB, tablet *use
 	if !settled.Acked || settled.Result != pushservice.WakeSettledSent && settled.Result != pushservice.WakeSettledCoalesced {
 		t.Errorf("the tablet's wake for the approval settled as %+v", settled)
 	}
-	wakes := tablet.vendor.Submissions()
-	if len(wakes) == 0 {
-		t.Error("nothing woke the tablet for the approval")
-	}
-	for _, wake := range wakes {
+	tablet.awaitSubmission(ctx, t, "the message that wakes the tablet for the approval", 0,
+		func(*sidecartest.FakeWakeSubmission) bool { return true })
+	for _, wake := range tablet.vendor.Submissions() {
 		if want := fmt.Sprintf(`{"aps":{"content-available":1},"t":%q,"v":%d}`, wake.Payload.TopicClass, wake.Payload.Version); string(wake.Body) != want || wake.Token != tablet.token {
 			t.Errorf("the tablet's vendor was sent %q, want %q", wake.Body, want)
 		}

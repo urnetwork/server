@@ -165,6 +165,8 @@ func TestRepositorySourceGitDiagnosticHelper(t *testing.T) {
 		os.Exit(0)
 	case "signal":
 		_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+		// macOS can let the caller run on for a moment before the signal ends the process
+		time.Sleep(time.Minute)
 		os.Exit(99)
 	case "git":
 		_, _ = fmt.Fprint(os.Stdout, "SYNTHETIC_OPAQUE_STDOUT /synthetic/private-candidate-path.go")

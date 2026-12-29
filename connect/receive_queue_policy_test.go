@@ -583,10 +583,13 @@ func TestResidentClientCallbacksContainOnlyZeroWaitIngressWork(t *testing.T) {
 				"controlIngressAdmission.start()",
 				"shareResidentControlFrames(frames)",
 				"self.controlIngress.trySend(shared)",
-				"default:",
 				"self.Cancel()",
 			},
+			// no channel operation of its own: the queue's trySend never waits, and the resident's end is
+			// no reason to refuse what the client has yet to acknowledge
 			forbidden: []string{
+				"select {",
+				"<-",
 				"controlLimiter.delay()",
 				"HandleControlFrames(",
 				"time.After(",

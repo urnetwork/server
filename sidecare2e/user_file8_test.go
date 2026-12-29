@@ -239,7 +239,7 @@ func checkUserFile8Listing(ctx context.Context, t testing.TB, reach *userFileRea
 	for _, path := range paths {
 		writeUserFile(t, filepath.Join(tree, path), "A file.\n")
 	}
-	command := exec.CommandContext(ctx, "rg", "--no-config", "--sort", "path", "--files", "-g", "*.md", tree)
+	command := exec.CommandContext(ctx, userFindRgOracle(), "--no-config", "--sort", "path", "--files", "-g", "*.md", tree)
 	listing, err := command.Output()
 	if err != nil {
 		t.Fatalf("list the files with ripgrep: %v", err)

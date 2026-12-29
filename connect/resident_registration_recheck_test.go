@@ -88,6 +88,8 @@ func runResidentRecheckFixture(t *testing.T, configure func(settings *ExchangeSe
 			fixture.exchange.stateLock.Unlock()
 			loops.Go(func() { fixture.exchange.runResidentRegistrationRefresh(resident) })
 		}
+		// a loop follows the rechecks that start once it runs
+		synctest.Wait()
 		clientOwner := newResidentCallbackLifecycleFixture(t, parent, settings)
 		clientOwner.exchange = fixture.exchange
 		fixture.addedClient = clientOwner.client

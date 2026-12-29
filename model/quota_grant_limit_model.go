@@ -257,9 +257,13 @@ func CheckGrantActivationLimits(ctx context.Context, networkId server.Id, state 
 	return NewQuotaRefusalError(refusal)
 }
 
-// The sequencer's AdmissionCap: config_admissions, then the grant activation limits.
+// The sequencer's AdmissionCap: config_admissions, then the Team's paid seats (team_seat_role_model.go), then the grant
+// activation limits.
 func CheckConfigAppendLimits(ctx context.Context, networkId server.Id, state *sidecar.ConfigState, signedBytes []byte, verdict sidecar.ConfigVerdict, timeMs int64) error {
 	if err := CheckConfigAdmissionCap(ctx, networkId, state, signedBytes, verdict, timeMs); err != nil {
+		return err
+	}
+	if err := CheckTeamSeatStatement(ctx, networkId, state, signedBytes, verdict); err != nil {
 		return err
 	}
 	return CheckGrantActivationLimits(ctx, networkId, state, signedBytes, verdict, timeMs)

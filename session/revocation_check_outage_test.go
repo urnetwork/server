@@ -147,11 +147,12 @@ func TestRedisDialOutageOnEveryMasterKeepsAuthenticationAccepting(t *testing.T) 
 		}
 	}
 
-	// every admitted transport rechecks now; Redis still does not answer. A
-	// recheck counts its acceptance in the check and itself after it.
+	// every admitted transport rechecks now; Redis still does not answer
 	for _, lease := range leases {
 		lease.Recheck()
 	}
+	// a recheck counts its unchecked acceptance, writes that acceptance's
+	// sample, and only then counts itself as unanswered: wait for both counts
 	rechecked := func() bool {
 		now := counted()
 		return networks <= now["lease client"]-before["lease client"] && networks <= now["lease unanswered"]-before["lease unanswered"]

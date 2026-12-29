@@ -547,7 +547,11 @@ func userOffTree(t testing.TB, on *userOffComputer) map[string]string {
 // asked none and changed nothing. Answers its screen.
 func requireUserOffDry(ctx context.Context, t testing.TB, on *userOffComputer, argv ...string) string {
 	t.Helper()
-	if !on.Exists("/run/user/1000/units/ur@default.service.pid") {
+	unit := "/run/user/1000/units/ur@default.service.pid"
+	if on.windows() {
+		unit = inst19TaskProcess
+	}
+	if !on.Exists(unit) {
 		t.Fatalf("%s: the daemon does not run", on.Name)
 	}
 	screen, state := "", lookUserOffState(t, on)
@@ -572,11 +576,15 @@ func requireUserOffIdle(t testing.TB, on *userOffComputer, what string, act func
 	for _, write := range on.Writes()[writes:] {
 		// rpm asks whose a file is through SQLite, which tries for its two files in the package database and is refused
 		rpm := write.Kind == "open" && write.Refused && (write.Path == "/var/lib/rpm/rpmdb.sqlite-wal" || write.Path == "/var/lib/rpm/rpmdb.sqlite-shm")
-		if !daemons[write.Pid] && !rpm && !userOffUnitAsked(&write) {
+		if !daemons[write.Pid] && !rpm && !userOffUnitAsked(&write) && !on.shellKeeps(write.Path) {
 			t.Errorf("%s: %s asked for %s %s", on.Name, what, write.Kind, write.Path)
 		}
 	}
-	if changes := userOffChanges(tree, userOffTree(t, on)); len(changes) != 0 {
+	changes := slices.DeleteFunc(userOffChanges(tree, userOffTree(t, on)), func(change string) bool {
+		_, name, _ := strings.Cut(change, " ")
+		return on.shellKeeps(name)
+	})
+	if len(changes) != 0 {
 		t.Errorf("%s: %s changed the computer: %q", on.Name, what, changes)
 	}
 }
@@ -587,11 +595,11 @@ func userOffUnitAsked(write *computer.Write) bool {
 	return write.Kind == "open" && strings.HasPrefix(write.Path, "/run/user/1000/units/") && strings.HasSuffix(write.Path, ".lock")
 }
 
-// The programs of the units that run, a Mac's LaunchAgents among them, by process id.
+// The programs of the units that run, a Mac's LaunchAgents and a Windows account's tasks among them, by process id.
 func (self *userOffComputer) daemons(t testing.TB) map[int]bool {
 	t.Helper()
 	pids := map[int]bool{}
-	for _, folder := range []string{"/run/user/1000/units", "/run/user/1000/launchd"} {
+	for _, folder := range []string{"/run/user/1000/units", "/run/user/1000/launchd", path.Dir(inst19TaskProcess)} {
 		units, err := os.ReadDir(self.Host(folder))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			t.Fatal(err)

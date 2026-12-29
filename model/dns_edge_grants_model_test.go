@@ -158,15 +158,19 @@ func TestSyncDnsEdgeRecordsWritesEachTransitionOnce(t *testing.T) {
 	})
 }
 
+// The person whose sign-in the network's verification reads.
+func testDnsNetworkAdminUserId(ctx context.Context, networkId server.Id) (adminUserId server.Id) {
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(ctx, `SELECT admin_user_id FROM network WHERE network_id = $1`, networkId).Scan(&adminUserId))
+	})
+	return
+}
+
 // Takes back the verification of the network's only sign-in, its admin's password, so that no verified network's
 // sharing holds a wildcard and its edge records are its grants' alone.
 func testDnsEndNetworkVerification(t testing.TB, ctx context.Context, networkId server.Id) {
 	t.Helper()
-	var adminUserId server.Id
-	server.Db(ctx, func(conn server.PgConn) {
-		server.Raise(conn.QueryRow(ctx, `SELECT admin_user_id FROM network WHERE network_id = $1`, networkId).Scan(&adminUserId))
-	})
-	testDnsSetPasswordAuthVerified(t, ctx, adminUserId, false)
+	testDnsSetPasswordAuthVerified(t, ctx, testDnsNetworkAdminUserId(ctx, networkId), false)
 	if UpdateNetworkVerified(ctx, networkId) {
 		t.Fatal("verified with its only sign-in's verification taken back")
 	}

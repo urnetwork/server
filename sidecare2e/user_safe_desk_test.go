@@ -274,6 +274,15 @@ func safeDeskUr(t *testing.T) string {
 	return buildUserGatewayUr(t)
 }
 
+// What each device of a desk differs in from the product. A case's agent calls the calendar and the services as fast as
+// this machine goes, which can be more than a device's five calls in one second (DESIGN 23.7 for the calendar); the
+// agent's own limits a minute stay.
+func configureSafeDeskDevice(settings *sidecar.SidecarSettings) {
+	settings.Attest.FetchBaseUrls = nil
+	settings.Calendar.DeviceCallMaxCount = settings.Calendar.AgentCallMaxCount
+	settings.Oauth.DeviceCallMaxCount = settings.Oauth.AgentCallMaxCount
+}
+
 // Enrolls Dana's laptop, spare computer and phone, saves her network's policy and opens her vault on each.
 func (self *safeDesk) enroll(ctx context.Context, t testing.TB, args *safeDeskArgs, space *sdk.NetworkSpace) {
 	t.Helper()
@@ -288,7 +297,7 @@ func (self *safeDesk) enroll(ctx context.Context, t testing.TB, args *safeDeskAr
 		deviceCount, self.grants = 3, slices.Concat(defaultWorldSmokeMailSettings().AclGrants, args.Grants)
 	}
 	network, err := self.world.AddNetwork(ctx, args.Name, deviceCount, func(name string, settings *sidecar.SidecarSettings) {
-		settings.Attest.FetchBaseUrls = nil
+		configureSafeDeskDevice(settings)
 		if args.Device != nil {
 			args.Device(name, settings)
 		}
@@ -342,7 +351,7 @@ func (self *safeDesk) equip(ctx context.Context, t testing.TB, args *safeDeskArg
 // Makes acme, a Team whose Admin is Ben, with Dana a Member of it on a laptop and a spare computer of her own.
 func (self *safeDesk) enrollTeam(ctx context.Context, t testing.TB, args *safeDeskArgs) {
 	t.Helper()
-	configure := func(_ string, settings *sidecar.SidecarSettings) { settings.Attest.FetchBaseUrls = nil }
+	configure := func(_ string, settings *sidecar.SidecarSettings) { configureSafeDeskDevice(settings) }
 	settings := DefaultWorldTeamSettings()
 	settings.Name, settings.OwnerDeviceCount, settings.Tags, settings.OwnerDeviceSettings = args.Name, 1, nil, configure
 	settings.SidecarLimits["config_bases_per_min"] = 6000

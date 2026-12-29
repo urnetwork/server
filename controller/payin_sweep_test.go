@@ -1922,6 +1922,9 @@ func TestPayinCoinbaseClientTellsARefusedOrder(t *testing.T) {
 		{http.StatusOK, `{"success":false,"failure_reason":"DUPLICATE_CLIENT_ORDER_ID"}`, false},
 		{http.StatusBadRequest, `{"error":"INVALID_ARGUMENT","message":"bad size"}`, true},
 		{http.StatusBadRequest, `{"error":"DUPLICATE_CLIENT_ORDER_ID"}`, false},
+		// said in the message alone, which no error's text holds
+		{http.StatusOK, `{"success":false,"error_response":{"error":"UNKNOWN_FAILURE_REASON","message":"DUPLICATE_CLIENT_ORDER_ID: the id is taken"}}`, false},
+		{http.StatusBadRequest, `{"error":"INVALID_ARGUMENT","message":"DUPLICATE_CLIENT_ORDER_ID: the id is taken"}`, false},
 		{http.StatusForbidden, `{}`, true},
 		{http.StatusRequestTimeout, `{}`, false}, {http.StatusConflict, `{}`, false}, {http.StatusTooEarly, `{}`, false},
 		{http.StatusTooManyRequests, `{}`, false}, {http.StatusBadGateway, `{}`, false},

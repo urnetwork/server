@@ -40,8 +40,8 @@ func newFakeMcpEnclaveOrchestrator(providers ...string) *fakeMcpEnclaveOrchestra
 	return &fakeMcpEnclaveOrchestrator{
 		providers:   providers,
 		statuses:    map[server.Id]*McpEnclaveStatus{},
-		address:     "https://mcp.netx.ur.network/mcp",
-		resource:    "https://mcp.netx.ur.network",
+		address:     "https://mcp.netx.ur.example/mcp",
+		resource:    "https://mcp.netx.ur.example",
 		personState: McpEnclaveStateAwaitingApproval,
 	}
 }
@@ -266,9 +266,9 @@ func TestEnclaveOfANetworkWithAPersonIsTheirs(t *testing.T) {
 		}
 	}
 
-	stack.places.set(networkId, &model.AssistantAddresses{Enclave: "https://mcp.netx.ur.network/mcp"})
+	stack.places.set(networkId, &model.AssistantAddresses{Enclave: "https://mcp.netx.ur.example/mcp"})
 	status = callEnclaveTool(t, session, "enclave_status", nil)
-	if status.Enclave.State != McpEnclaveStateRunning || status.Enclave.Address != "https://mcp.netx.ur.network/mcp" || status.Enclave.Resource != status.Enclave.Address {
+	if status.Enclave.State != McpEnclaveStateRunning || status.Enclave.Address != "https://mcp.netx.ur.example/mcp" || status.Enclave.Resource != status.Enclave.Address {
 		t.Fatalf("running: %+v", status)
 	}
 	if again := callEnclaveTool(t, session, "enclave_create", nil); again.Answer != EnclaveAnswerAlreadyExists {
@@ -467,7 +467,7 @@ func TestNothingIsRedirectedToTheEnclave(t *testing.T) {
 	stack := newEnclaveTestStack(t)
 	token, networkId := mintEnclaveTestToken(t, McpResource, oauth.ScopeMcpRead)
 	stack.orchestrator.setRunning(networkId, McpEnclaveProviderAttested)
-	stack.places.set(networkId, &model.AssistantAddresses{Enclave: "https://mcp.netx.ur.network/mcp"})
+	stack.places.set(networkId, &model.AssistantAddresses{Enclave: "https://mcp.netx.ur.example/mcp"})
 	for _, path := range []string{"", "/front"} {
 		response := postEnclaveTestJson(t, stack.url+path, token, enclaveTestInitialize)
 		response.Body.Close()
@@ -544,7 +544,7 @@ func TestPrivateToolsAnswerWithThePersonsAddress(t *testing.T) {
 			t.Errorf("%s says %q", name, text)
 		}
 	}
-	computer, enclave := "https://assistant-abcdefgh23456723.netx.ur.network/mcp", "https://mcp.netx.ur.network/mcp"
+	computer, enclave := "https://assistant-abcdefgh23456723.netx.ur.example/mcp", "https://mcp.netx.ur.example/mcp"
 	stack.places.set(networkId, &model.AssistantAddresses{Computers: []string{computer}, Enclave: enclave})
 	text, result := callPrivateTool(t, session, "evs_read")
 	if len(result.Addresses) != 2 || *result.Addresses[0] != (PrivateToolAddress{Kind: PrivateToolKindComputer, Address: computer}) ||

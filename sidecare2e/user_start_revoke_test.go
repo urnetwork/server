@@ -185,7 +185,7 @@ func runUserHostedRevoke(t *testing.T) {
 		approval.checkRevocation(ctx, t, observer.app.Core().ConfigFollower().Client(), network.NetworkId)
 		const afterLine = "Dana's new private notes after removing the phone"
 		after := strings.Repeat(afterLine+"\n", 2048)
-		latest := fixture.write(t, ctx, path, after)
+		latest := fixture.writeAfterRemoval(t, ctx, world, oldRef, path, after)
 		key, err := worldKeysAwaitGeneration(ctx, laptop, repoId, oldKey.Generation()+1, defaultWorldKeysSettings())
 		if err != nil || key.Cause() != sidecar.GkmCauseRemove || key.GroupId() != oldKey.GroupId() || key.Auth().GetVersion() < revokedAt ||
 			bytes.Equal(key.Commitment(), oldKey.Commitment()) {

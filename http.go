@@ -452,20 +452,28 @@ func HttpResponseRequireStatusOk[R any](responseCallback ResponseCallback[R]) Re
 			StatusCode:   response.StatusCode,
 			Status:       response.Status,
 			ResponseBody: string(responseBodyBytes),
+			RequestId:    PaymentRequestId(response.Header),
 		}
 		var empty R
 		return empty, err
 	}
 }
 
+// An answer that is no success. Most of them are a payment company's refusals.
 type HttpStatusError struct {
-	StatusCode   int
-	Status       string
+	StatusCode int
+	Status     string
+	// The whole answer, for the code that reads it. It can hold the payer's
+	// details, so Error leaves it out, and so must whatever logs or stores it.
 	ResponseBody string
+	// The id the answer's headers give the request, if any.
+	RequestId string
 }
 
+// The status, with the codes and ids of the body (payment_refusal.go) and
+// nothing else of it.
 func (self *HttpStatusError) Error() string {
-	return fmt.Sprintf("Bad status: %s %s", self.Status, self.ResponseBody)
+	return strings.TrimSpace(fmt.Sprintf("Bad status: %s %s", self.Status, PaymentRefusalBodyText([]byte(self.ResponseBody), self.RequestId)))
 }
 
 type HttpServerOptions struct {

@@ -63,7 +63,8 @@ func (self *testDnsCustomHostWorld) strongHost(t testing.TB, ctx context.Context
 }
 
 // The canary is the walk's set plus 0 urcanary "<nonce>", TTL 60, kind canary, written with a copy of *'s
-// records at an owner that held nothing, in one write; its delete takes both in one write; neither is an entry.
+// records at an owner that held nothing, in one write; its delete takes both in one write; neither is an entry
+// beside the custom host's own, which counts one (§12.8, D-DNS-9).
 func TestDnsCaaCanaryWritesItsFormAndCopy(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
@@ -101,7 +102,7 @@ func TestDnsCaaCanaryWritesItsFormAndCopy(t *testing.T) {
 			t.Fatalf("journal %+v", journal)
 		}
 		if count := DnsEntryCount(ctx, world.networkId); count != entryCount {
-			t.Errorf("%d entries with the canary, %d before it", count, entryCount)
+			t.Errorf("%d entries with the canary and its copy, %d before them", count, entryCount)
 		}
 		deleted, err := DnsDeleteCaaCanary(ctx, world.root, owner)
 		if err != nil || deleted.Serial != result.Serial+1 {

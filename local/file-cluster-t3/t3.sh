@@ -3,14 +3,17 @@
 #
 # usage: local/file-cluster-t3/t3.sh build    builds the fork's hooked binary and t3tool for the docker host, and the
 #                                             image sidecar-test-fc-minio:local from them
-#        local/file-cluster-t3/t3.sh up       starts the clusters, waits for each to serve, and makes their buckets
+#        local/file-cluster-t3/t3.sh up       starts the clusters, waits for each to serve and for each host to reach
+#                                             every drive, and makes their buckets
+#        local/file-cluster-t3/t3.sh start    starts the clusters, or the named services alone, and waits for nothing
 #        local/file-cluster-t3/t3.sh suite    runs filecluster-suite on every cluster (-cluster <id> for one)
 #        local/file-cluster-t3/t3.sh down     stops and removes the containers and their drives
 #        local/file-cluster-t3/t3.sh status
 #
 # MINIO_DIR names the fork's checkout (the sibling minio by default), GO the go to build with, and
 # FILECLUSTER_T3_DRIVE_TIMEOUT the drive timeout the hosts run with (5s; 30s is production's, which a Gn-out run of
-# the suite sets). Everything binds to 127.0.0.1 above port 50000 and is named sidecar-test-fc-*. Nothing is
+# the suite sets). FILECLUSTER_T3_UP_POLLS is how often up asks for each thing it waits for, at 10 a second (1200, 2
+# minutes). Everything binds to 127.0.0.1 above port 50000 and is named sidecar-test-fc-*. Nothing is
 # fetched: the image is FROM scratch with the two binaries built here.
 set -euo pipefail
 
@@ -21,6 +24,9 @@ MINIO_DIR=${MINIO_DIR:-$server/../minio}
 export FILECLUSTER_T3_DRIVE_TIMEOUT=${FILECLUSTER_T3_DRIVE_TIMEOUT:-5s}
 compose=(docker compose -f "$here/docker-compose.yml")
 health=(52101 52201 52301)
+# each cluster's drives, then its hosts' control ports
+hooks=("8 52111 52112 52113 52114" "16 52211 52212 52213 52214" "8 52311 52312 52313 52314")
+polls=${FILECLUSTER_T3_UP_POLLS:-1200}
 
 build() {
   local arch context commit release version ldflags
@@ -45,15 +51,46 @@ serves() {
   curl -sf -o /dev/null "http://127.0.0.1:$1/minio/health/cluster"
 }
 
+# Whether the host at control port $1 itself reaches all $2 drives of its cluster. The health check above counts the
+# drives as their own hosts report them, whichever host is asked, and is content with a write quorum. Hosts started
+# together need not reach each other by then: one that came up before another looks for its drives again within a second
+# and after that only every 15, and a read through it meanwhile answers 503 where the drives it reaches do not decide it.
+reaches() {
+  local state
+  state=$(curl -sf --max-time 5 "http://127.0.0.1:$1/state") && [[ $state =~ \"online\":$2[,}] ]]
+}
+
+# The layouts' ports lie above 50000, the floor of localstack's addresses, and so among those the system hands out: a
+# connection of the machine can hold one for a moment, and Docker then starts the others and refuses that host.
+start() {
+  local refused=0
+  until "${compose[@]}" up -d --quiet-pull "$@"; do
+    refused=$((refused + 1))
+    [ $refused -lt 10 ] || return 1
+    sleep 2
+  done
+}
+
 up() {
-  local port waited
-  "${compose[@]}" up -d --quiet-pull
+  local port waited cluster drives ports
+  start
   for port in "${health[@]}"; do
     waited=0
     until serves "$port"; do
       waited=$((waited + 1))
-      [ $waited -lt 1200 ] || { echo "the cluster at 127.0.0.1:$port did not come up" >&2; return 1; }
+      [ $waited -lt "$polls" ] || { echo "the cluster at 127.0.0.1:$port did not come up" >&2; return 1; }
       sleep 0.1
+    done
+  done
+  for cluster in "${hooks[@]}"; do
+    read -r drives ports <<<"$cluster"
+    for port in $ports; do
+      waited=0
+      until reaches "$port" "$drives"; do
+        waited=$((waited + 1))
+        [ $waited -lt "$polls" ] || { echo "the host whose control port is 127.0.0.1:$port does not reach its cluster's $drives drives" >&2; return 1; }
+        sleep 0.1
+      done
     done
   done
   (cd "$server" && "$GO" run ./local/file-cluster-t3/t3tool buckets -clusters "$here/clusters.yml")
@@ -70,8 +107,9 @@ suite() {
 case "${1:-}" in
   build) build ;;
   up) up ;;
+  start) shift; start "$@" ;;
   suite) shift; suite "$@" ;;
   down) "${compose[@]}" down -v --remove-orphans ;;
   status) "${compose[@]}" ps ;;
-  *) echo "usage: $0 build|up|suite [-cluster <id>]|down|status" >&2; exit 64 ;;
+  *) echo "usage: $0 build|up|start [<service>...]|suite [-cluster <id>]|down|status" >&2; exit 64 ;;
 esac

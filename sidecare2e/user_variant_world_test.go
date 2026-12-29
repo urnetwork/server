@@ -99,6 +99,9 @@ type userVariantSettings struct {
 	// The first port of a `ur` device's local services, by the device's name, for a case that reaches one device's while
 	// another's are up: the devices share the container's one loopback, and with it ur's own ports.
 	FirstPorts map[string]int
+	// The git of a `ur` device by its absolute path, by the device's name, for a case whose devices have different ones
+	// (userStoreLaptopGit). A device it does not name has the worker's.
+	GitBinaries map[string]string
 	// The `ur` devices whose daemon may not ask the kernel for its clock's state, as a service under systemd's
 	// ProtectClock may not. The container's kernel runs no time daemon and calls its clock unsynchronized, for which a
 	// store a device holds deletes nothing. A daemon that may not ask watches the clock for steps alone.
@@ -766,8 +769,12 @@ func (self *userVariantWorld) NewNative(ctx context.Context, t testing.TB, name 
 		t.Fatal(err)
 	}
 	userVariantCleanup(t, func() { os.RemoveAll(dir) })
+	path := os.Getenv("PATH")
+	if gitBinary := self.Settings.GitBinaries[name]; gitBinary != "" {
+		path = userStoreGitPath(gitBinary)
+	}
 	native := &userVariantNative{Name: name, world: self, profile: &s5NativeUr{binary: self.binary, dir: dir, log: filepath.Join(dir, "daemon.log"), env: []string{
-		"PATH=" + writeUserVariantServiceManager(t, dir) + string(os.PathListSeparator) + os.Getenv("PATH"), "HOME=" + t.TempDir(), "TMPDIR=" + dir, "UR_INSTANCE=s5",
+		"PATH=" + writeUserVariantServiceManager(t, dir) + string(os.PathListSeparator) + path, "HOME=" + t.TempDir(), "TMPDIR=" + dir, "UR_INSTANCE=s5",
 		"XDG_RUNTIME_DIR=" + dir, "XDG_STATE_HOME=" + dir, "XDG_CONFIG_HOME=" + dir, "XDG_CACHE_HOME=" + dir,
 		"HTTPS_PROXY=" + self.Ingress.proxyFor(t, name), connect.ExtraRootCAFileEnv + "=" + self.Ingress.RootPath,
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=" + filepath.Join(dir, "no-session-bus"),
@@ -1399,7 +1406,7 @@ func (self *userVariantWorld) savePolicy(ctx context.Context, t testing.TB, poli
 				}
 				continue
 			}
-			if worldPreviewMoved(err) && ctx.Err() == nil {
+			if controlPlaneHeadMoved(err) && ctx.Err() == nil {
 				// her app makes her vault in its own time after she signs up, and a save beside it asks her to look again
 				continue
 			}

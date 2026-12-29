@@ -44,6 +44,8 @@ type userModelTeePath struct {
 	invokes  atomic.Int32
 	// what it serves beside userPolicyTee
 	names []string
+	// the request id of the last call it served
+	served atomic.Pointer[sidecar.Id]
 }
 
 // Sets up one fixture instance that can serve two requests and then has no evidence.
@@ -89,15 +91,19 @@ func (self *userModelTeePath) Infer(ctx context.Context, call *sidecar.InferCall
 	evidenceHash := sha256.Sum256(evidence.Document)
 	keyHash := sha256.Sum256([]byte(userTeeKeyLabel))
 	self.invokes.Add(1)
+	// as the shipped path does, it draws the call's own request id, which the call's record names (DESIGN-COMPUTE.md 6.8)
+	requestId := sidecar.NewId()
+	self.served.Store(&requestId)
+	emitOf := func(event *sidecar.InferEvent) { emit(sidecar.InferEventOfRequestForTest(event, requestId)) }
 	emit(&sidecar.InferEvent{Kind: sidecar.InferEventStart})
-	emit(&sidecar.InferEvent{Kind: sidecar.InferEventAttestation, Attest: &protocol.AttestationResult{
+	emitOf(&sidecar.InferEvent{Kind: sidecar.InferEventAttestation, Attest: &protocol.AttestationResult{
 		Provider: provider.Id, Label: string(provider.Label), Scheme: evidence.Scheme, Cpu: profile.Cpu,
 		ProfileId: profile.Id, ProfileReview: profile.Review, PolicyVersion: call.Policy.Version, EvidenceSha256: evidenceHash[:],
 		KeySha256: keyHash[:], InstanceId: userTeeInstance, VerifiedMillis: self.clock.Now().UnixMilli(), Verifier: "fixture",
 		ProviderModelId: provider.ProviderModelId(call.Entry.Model),
 	}})
 	emit(&sidecar.InferEvent{Kind: sidecar.InferEventText, Text: userTeeAnswer})
-	emit(&sidecar.InferEvent{Kind: sidecar.InferEventUsage, Usage: &sidecar.InferUsage{InputTokens: 36, OutputTokens: 6, ChargeNanoUsd: userTeeCharge}})
+	emitOf(&sidecar.InferEvent{Kind: sidecar.InferEventUsage, Usage: &sidecar.InferUsage{InputTokens: 36, OutputTokens: 6, ChargeNanoUsd: userTeeCharge}})
 	return nil
 }
 

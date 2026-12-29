@@ -71,6 +71,7 @@ func TestE2eUserStore1(t *testing.T) {
 	if err != nil {
 		t.Skip("requires stock git")
 	}
+	laptopGit := userStoreLaptopGit(t, gitBinary)
 	binDir := t.TempDir()
 	for _, name := range []string{"ur", "git-remote-ur"} {
 		if err := os.Symlink(urBinary, filepath.Join(binDir, name)); err != nil {
@@ -118,12 +119,12 @@ func TestE2eUserStore1(t *testing.T) {
 				t.Fatalf("%s cannot open the application's repo: %v", device.Name, err)
 			}
 		}
-		laptop := newUserStoreGitDevice(ctx, t, network.Clients[0], gitBinary, binDir)
+		laptop := newUserStoreGitDevice(ctx, t, network.Clients[0], laptopGit, binDir)
 		desktop := newUserStoreGitDevice(ctx, t, network.Clients[1], gitBinary, binDir)
 		if laptop.label != desktop.label {
 			t.Fatal("the two devices received different hosted network labels")
 		}
-		t.Log(laptop.run("--version"))
+		t.Logf("the laptop runs %s and the desktop %s", laptop.run("--version"), desktop.run("--version"))
 		// the app gives the repo its name, which Dana then types in both clones' address
 		callback, named := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)
 		phone.app.GetEvs().SetRepoName(repoId, repoName, callback)
@@ -1362,7 +1363,7 @@ func serveUserStoreGit(ctx context.Context, t testing.TB, device *sidecart3.T3De
 		t: t, ctx: ctx, gitBinary: gitBinary, evs: client, daemon: daemon,
 		cloneDir:       filepath.Join(state, "clone"),
 		committerEmail: sidecar.SidecarCommitterEmail(device.Sidecar().Identity().ClientId),
-		environment: append(environment, "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"),
+		environment: append(environment, "PATH="+binDir+string(os.PathListSeparator)+userStoreGitPath(gitBinary),
 			"GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C"),
 	}
 }

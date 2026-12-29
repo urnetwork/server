@@ -60,12 +60,14 @@ func runUserStore1Native(t *testing.T, run *userVariantRun) {
 	if err != nil {
 		t.Skip("requires stock git")
 	}
+	laptopGit := userStoreLaptopGit(t, git)
 	closing := newCaseClose(t, "STORE-1", nil)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		onHosted, withPhone := run.Variant == userVariantHosted, run.Variant != userVariantIsland
 		privacy := newUserVariantPrivacy(t)
 		settings := DefaultUserVariantSettings(run.Variant)
 		settings.Phone, settings.Laptop = withPhone, true
+		settings.GitBinaries = map[string]string{userVariantLaptop: laptopGit}
 		settings.Configure = append(settings.Configure, closing.join)
 		if onHosted {
 			settings.Configure = append(settings.Configure, userStoreSetUpInSeconds)
@@ -456,8 +458,12 @@ func (self *userStore1Journey) awaitRepo(ctx context.Context, t testing.TB, nati
 
 // The machine's own Git in dir, with ur's helper on its path.
 func (self *userStore1Journey) gitIn(native *userVariantNative, dir string) *userStartReturnGit {
-	return &userStartReturnGit{binary: self.git, dir: dir,
-		env: append(append([]string(nil), native.env...), "PATH="+self.tools+string(os.PathListSeparator)+os.Getenv("PATH"))}
+	binary, path := self.git, os.Getenv("PATH")
+	if own := native.world.Settings.GitBinaries[native.Name]; own != "" {
+		binary, path = own, userStoreGitPath(own)
+	}
+	return &userStartReturnGit{binary: binary, dir: dir,
+		env: append(append([]string(nil), native.env...), "PATH="+self.tools+string(os.PathListSeparator)+path)}
 }
 
 // `git clone ur://…` on a device, by the repo's name where it has one, then `ur mount add` for its committer.

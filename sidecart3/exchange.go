@@ -83,6 +83,9 @@ type ExchangeSettings struct {
 	// What the Net's network holds, so its clients' contracts escrow, and for how long from the platform's start.
 	NetworkBalanceByteCount model.ByteCount
 	NetworkBalanceDuration  time.Duration
+	// How many clients the Net's network may have, whatever pro.yml the run's settings hold: a check's clients all stand
+	// in one network, and its plan's limit is not what it looks at.
+	NetworkClientLimit int
 }
 
 func DefaultExchangeSettings() *ExchangeSettings {
@@ -109,6 +112,7 @@ func DefaultExchangeSettings() *ExchangeSettings {
 		HandlerRebindPollInterval:   20 * time.Millisecond,
 		NetworkBalanceByteCount:     model.ByteCount(1024 * 1024 * 1024 * 1024),
 		NetworkBalanceDuration:      24 * time.Hour,
+		NetworkClientLimit:          1024,
 	}
 }
 
@@ -208,6 +212,9 @@ func newExchangePlatform(ctx context.Context, t testing.TB, settings *ExchangeSe
 	model.Testing_CreateNetwork(cancelCtx, networkId, networkName, userId)
 	now := server.NowUtc()
 	if err := model.AddBasicTransferBalance(cancelCtx, networkId, settings.NetworkBalanceByteCount, now, now.Add(settings.NetworkBalanceDuration)); err != nil {
+		return nil, err
+	}
+	if err := model.SetNetworkTopLevelClientLimit(cancelCtx, networkId, settings.NetworkClientLimit); err != nil {
 		return nil, err
 	}
 	// minted through NewByJwt, so each by-client jwt derived from it carries every claim the transport's auth checks

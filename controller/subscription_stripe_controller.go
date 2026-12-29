@@ -2812,6 +2812,9 @@ func StripeCreatePaymentIntent(
 	}
 	stripeCustomerId := &customerId
 
+	// every other object this request makes carries a key of its own, derived
+	// from the request's: a run again under the request's key gets the same
+	// objects (provider_idempotency.go)
 	ekparams := &stripe.EphemeralKeyParams{
 		Customer:      stripeCustomerId,
 		StripeVersion: stripe.String("2023-08-16"),

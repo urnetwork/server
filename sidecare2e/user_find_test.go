@@ -491,14 +491,29 @@ func exerciseUserFindFiles(ctx context.Context, t testing.TB, world *World, netw
 		showUserFind1Hits(hits...)
 		return hits
 	}
-	start := len(privacy.RequestLog(""))
-	hits := check("kingfish", "kingfish", "", nil)
-	first := privacy.RequestLog("")[start:]
-	start += len(first)
-	check(queryCanary, queryCanary, "", nil)
-	second := privacy.RequestLog("")[start:]
-	if !slices.Equal(first, second) {
-		t.Fatalf("two cached searches caused different EVS request traces (%d and %d requests)", len(first), len(second))
+	var hits []*sdk.SidecarSearchHit
+	own := &userFindPasses{}
+	for {
+		listed := userFindLoggedListings(privacy.RequestLog(""))
+		start := len(privacy.RequestLog(""))
+		hits = check("kingfish", "kingfish", "", nil)
+		first := privacy.RequestLog("")[start:]
+		start += len(first)
+		check(queryCanary, queryCanary, "", nil)
+		second := privacy.RequestLog("")[start:]
+		fell, err := own.between(listed, userFindLoggedListings(privacy.RequestLog("")))
+		if err != nil {
+			t.Fatalf("two cached searches: %v", err)
+		}
+		if len(fell) != 0 {
+			// a device's own pass over the repos it follows fell beside the pair, which counts once that is over
+			awaitUserFindStill(ctx, t, userFindStill, func() int { return len(privacy.RequestLog("")) })
+			continue
+		}
+		if !slices.Equal(first, second) {
+			t.Fatalf("two cached searches caused different EVS request traces (%d and %d requests)", len(first), len(second))
+		}
+		break
 	}
 	check("kingfishers", "kingfishers", "", nil)
 	check("kingfihsers", "kingfishers", "kingfishers", nil)

@@ -38,22 +38,26 @@ func (self *userOffComputer) DoctorWithoutHost(ctx context.Context, t testing.TB
 	t.Logf("%s: ur doctor ran without %s", self.Name, host)
 }
 
-// On a chaos run whose seed picks this point, uninstall.sh is cut half way on its way to Dana's shell. A script the shell
-// has only a part of does nothing, so the computer stays as it was, and the case's own uninstall is her next try.
+// On a chaos run whose seed picks this point, uninstall.sh, or on a Windows account uninstall.ps1, is cut half way on its
+// way to Dana's shell. A script the shell has only a part of does nothing, so the computer stays as it was, and the case's
+// own uninstall is her next try.
 func (self *userOffComputer) CutUninstall(ctx context.Context, t testing.TB, run *userVariantRun, point, count uint64) {
 	t.Helper()
 	if !run.Picks(point, count) {
 		return
 	}
 	site := self.World.kit.Site
-	const name = "uninstall.sh"
+	name, argv := "uninstall.sh", []string{"/bin/sh", "-c", userOffUninstall + " -s -- --yes"}
+	if self.windows() {
+		name, argv = "uninstall.ps1", inst19Shell("& ([scriptblock]::Create((irm "+inst19Script+"))) -Yes")
+	}
 	cut, err := site.AddFault(&computetest.FakeFileFault{
 		Kind: computetest.FakeFileCut, Address: computetest.FakeReleaseScriptUrl + "/" + name, At: int64(len(self.World.release.Files[name]) / 2), Count: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	requireUserOffIdle(t, self, "a cut "+name, func() {
-		result, err := self.Run(ctx, &computer.Command{Argv: []string{"/bin/sh", "-c", userOffUninstall + " -s -- --yes"}, Env: self.Env})
+		result, err := self.Run(ctx, &computer.Command{Argv: argv, Env: self.Env})
 		if err != nil {
 			t.Fatal(err)
 		}

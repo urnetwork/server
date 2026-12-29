@@ -160,7 +160,7 @@ func newUserFindWorld(t testing.TB, run *userVariantRun, settings *userFindSetti
 	if err != nil {
 		t.Skip("requires stock git")
 	}
-	if _, err := exec.LookPath("rg"); err != nil {
+	if _, err := exec.LookPath(userFindRgOracle()); err != nil {
 		t.Skip("requires ripgrep, the oracle of every rg call")
 	}
 	self := &userFindWorld{run: run, privacy: newUserVariantPrivacy(t), git: git}
@@ -182,12 +182,19 @@ func newUserFindWorld(t testing.TB, run *userVariantRun, settings *userFindSetti
 	self.opened = &userFindOpened{barriers: self.World.T3().Net().Barriers()}
 	ctx, cancel := self.World.StepContext(t.Context(), settings.Timeout)
 	t.Cleanup(cancel)
-	version, err := exec.CommandContext(ctx, "rg", "--version").Output()
+	version, err := exec.CommandContext(ctx, userFindRgOracle(), "--version").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
 	self.oracle, _, _ = strings.Cut(string(version), "\n")
-	t.Logf("the oracle is %s", self.oracle)
+	if os.Getenv(userFindRgEnv) == "" {
+		t.Logf("the oracle is the worker's own %s: %s names no %s", self.oracle, userFindRgEnv, userFindRgReference)
+	} else {
+		t.Logf("the oracle is %s, which the run was handed", self.oracle)
+		if !strings.HasPrefix(self.oracle, userFindRgReference) {
+			t.Fatalf("%s names %s, and ur rg follows %s", userFindRgEnv, self.oracle, userFindRgReference)
+		}
+	}
 
 	self.deskPhone = self.AddPhone(ctx, t)
 	owner := self.Phone.app.Core()
@@ -614,6 +621,34 @@ func userFindRenamedStats(text string, added int) string {
 	}))
 }
 
+// The one file of the corpus whose text is shorter than its bytes: UTF-16, which every other search reads as its text.
+const userFindWideText = "fn parse_wide() {}\nwide text\n"
+
+var userFindJsonSearched = regexp.MustCompile(`(?m)^(\{"data":\{"elapsed_total":.*"bytes_searched":)([0-9]+)`)
+
+// want, ripgrep's output for args, with the one number changed that ur rg may count otherwise, where text has it so: the
+// bytes that --json's summary says were searched, in a search of the whole repo that prints nothing of docs/wide.txt.
+// The index rules that file out, and then its bytes count as the tree states them, 31 more than its text has, since only
+// a read tells that they are UTF-16 (DESIGN-COMPUTE §32.4, Narrowing). Nothing else may differ, nor this number in
+// another way.
+func userFindRgCounted(args []string, want string, text string) string {
+	if !slices.Contains(args, "--json") || slices.Contains(args, "-g") || strings.Contains(want, "/docs/wide.txt") {
+		return want
+	}
+	counted := userFindJsonSearched.ReplaceAllStringFunc(want, func(summary string) string {
+		parts := userFindJsonSearched.FindStringSubmatch(summary)
+		count, err := strconv.Atoi(parts[2])
+		if err != nil {
+			return summary
+		}
+		return parts[1] + strconv.Itoa(count+len(userFindUtf16(userFindWideText))-len(userFindWideText))
+	})
+	if strings.TrimSuffix(counted, userFindNoMatch) == strings.TrimSuffix(text, userFindNoMatch) {
+		return counted
+	}
+	return want
+}
+
 // What ur rg printed, apart from the Harness's own lines and --json's timings.
 func userFindRgText(call *userToolCall) (string, []string) {
 	text, notices := strings.Builder{}, []string{}
@@ -819,7 +854,7 @@ func userFindRipgrep(ctx context.Context, t testing.TB, dir string, url string, 
 		// a file a flag names lies in the work tree too
 		args[index] = strings.ReplaceAll(word, url, dir)
 	}
-	command := exec.CommandContext(ctx, "rg", slices.Concat([]string{"--no-config", "--sort", "path"}, args, []string{dir})...)
+	command := exec.CommandContext(ctx, userFindRgOracle(), slices.Concat([]string{"--no-config", "--sort", "path"}, args, []string{dir})...)
 	// a glob with a slash counts from the work tree's root
 	command.Dir = dir
 	var output, errorOutput bytes.Buffer

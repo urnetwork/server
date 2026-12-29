@@ -20,7 +20,8 @@ package server
 //
 // Each host endpoint of a cluster has its own client (fileClusterHost), and a request goes to a host
 // not recently failed. A failed request is surfaced, never re-sent here, since that is the caller's
-// unknown outcome (host_blobs.go); minio-go's own retries are off (MaxRetries 1).
+// unknown outcome (host_blobs.go); minio-go's own retries are off (MaxRetries 1). Only a LIST the store
+// refuses as not surely whole, which has no outcome, is asked again (FileClusterSettings.ListAgainTimeout).
 //
 // The clients of one host, in every cluster of a FileClusters naming it, send through one base
 // transport, which opens at most MaxConnsPerHost connections to the host and keeps as many idle

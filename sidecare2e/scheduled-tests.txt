@@ -10,6 +10,8 @@ nightly stack - sidecare2e TestE2eOutsidePartiesTeam TestE2eOutsidePartiesSuppor
 nightly stack - sidecare2e TestE2eWorldTakesBackAPlanWithADebitWaiting TestE2eCaseRedisFamiliesNameAPayersOverdueClose
 nightly stack - sidecare2e TestE2eWorldGitHost
 nightly stack - sidecare2e TestE2eWorldGitHostConnection tags=sidecar_testhooks
+nightly stack - sidecare2e TestSaveWorldBaseLooksAgainWhereTheHeadMoved
+nightly stack - sidecare2e TestS5WaitGrowingEndsOnlyWhereNothingNewComes
 nightly stack - sidecare2e TestE2eControlPlaneConcurrencyQuota
 nightly stack - sidecare2e TestE2eCaseCloseFindsEachPlantedFault TestE2eCaseCloseWitnessMostIsThePairs TestE2eCaseCloseSaysWhichHeadsAnAlarmHolds TestE2eCaseCloseNamesTheServiceARequestWasFor TestE2eCaseComputerSleepsAndWakes TestE2eCaseIngressAnswersWhileARequestIsStillSent
 nightly stack - sidecare2e TestE2eCaseCloseFindsWhatLeaksOverARelay tags=sidecar_testhooks
@@ -69,6 +71,11 @@ full stack - sidecare2e TestWorldBurstSeedOverride TestWorldTierIndexerFixture T
 # Not scheduled: TestUserPay2AgentProcess, for it is the agent that TestE2eUserPay2 starts as a process of its own.
 # Not scheduled: TestLogin, for it is a line of the repository that TestE2eUserDue27 makes, and no test.
 # Not scheduled: TestLogout, for it is a line of the repository that TestE2eUserDue27 makes, and no test.
+full stack - sidecare2e TestBw6FiledTellsADoneFromWhatComesOnItsOwnTime TestUserBot3TalkerAnswersEachMessageOnce TestUserFindOwnPassIsToldFromASearch tags=sidecar_testhooks
+# What the programs of the sdk's one-app journeys (cgo/alone) are built with is what their server signs with.
+full stack - sidecare2e TestAloneHomeOfACaller TestAloneWorldAuthorityIsThePages TestAloneWorldCloudReleaseIsTheAppsRelease TestAloneWorldPolicyIsTheAppsPolicy TestAloneWorldRootIsTheAppsRoot tags=sidecar_testhooks
+# Not scheduled: TestAloneWorld, for it is the server that the sdk's one-app journeys (cgo/alone) start for themselves.
+# Not scheduled: TestAloneReleasePolicy, for it writes the policy that the journeys' programs are built with, and checks nothing.
 full stack - sidecare2e TestUserVariantIngressBoundsItsLog TestUserVariantIngressCutsADeviceWhileItSends TestUserVariantIngressCutsAnswers TestUserVariantIngressCutsOnceTheTransferBegan TestUserVariantIngressFaultsCountWhereTheyActed TestUserVariantIngressForgetsAPlatformSocketThatEnded TestUserVariantIngressHoldsACallNobodyAnswers TestUserVariantIngressNamesTheDeviceOfEachCall TestUserVariantIngressRefusesAnotherOrigin TestUserVariantIngressTakesOneDeviceOffline TestUserVariantPathNamesNoId tags=sidecar_testhooks
 full stack - sidecare2e TestStore5NativeSeedRefusesAnEmptyOrMismatchedSignedHistory TestStore5NativeSeedRefusesOtherAvailabilityAndProcessErrors TestStore5NativeSeedRespectsCancelledCaseContext TestStore5NativeSeedWaitsForOnlyTheObservedKeyAvailability tags=sidecar_testhooks
 full stack - sidecare2e TestDueClockKeepsWallAndMonotonicTogether TestUserDay3MxPrivacyScope TestUserLife2TlsFleetPrivacyScope TestUserStoreWriteGateDistinctWriters tags=sidecar_testhooks
@@ -102,6 +109,24 @@ full stack - sidecare2e TestE2eTierIndexerPath TestE2eTier12 tags=sidecar_testho
 full stack - sidecare2e TestE2eEvsFileModeAcknowledgedWritesAcrossWriterRestart TestE2eEvsFileModeCheckpointAfterReaderRemoval TestE2eEvsFileModeHintLatency tags=sidecar_testhooks
 full stack - sidecare2e TestE2eEvsDiskFullKeepsAcknowledgedWrites TestLocalBlobStoreCapKeepsCommittedFiles tags=sidecar_testhooks
 full stack - sidecare2e TestE2eFileEraseAndItsHolders TestE2eFileEraseAtATerminal tags=sidecar_testhooks
+full stack - sidecare2e TestE2eMailCategoryLooksLikeOrdinaryMail TestE2eIndexerEnclaveTellsAnotherMember
+full stack - sidecare2e TestE2eIndexerEnclaveReceivesAColleaguesFirstMail TestE2eHome8LogStays TestE2eTool1TermsOpenPaidSearch tags=sidecar_testhooks
+
+# The real programs in the hands of a person, and a real mail server beside them.
+# Not scheduled: TestE2eMailUnderRealProofsToAServerOnTls12WithDataAlone, for no campaign gives it a built smtpproofcheck (UR_E2E_PROOF_CHECK).
+# Not scheduled: TestE2eMailUnderRealProofsToAServerOnTls13WithChunking, for no campaign gives it a built smtpproofcheck (UR_E2E_PROOF_CHECK).
+# Not scheduled: TestE2eUserPhoneMailsTheInternet, for no campaign gives it a built smtpproofcheck (UR_E2E_PROOF_CHECK).
+# Not scheduled: TestE2eUserBounce1, for BOUNCE-1 has no row in user-tests.tsv yet. bounce1-private.sh runs it beside a real Postfix.
+# Not scheduled: TestE2eUserTerminalDevicePage, for no campaign gives it the site's page walk and its node (UR_E2E_DEVICE_PAGE_WALK, UR_E2E_DEVICE_PAGE_NODE).
+# Not scheduled: TestE2eUserTerminalInviteEndsWithItsInviter, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
+# Not scheduled: TestE2eUserTerminalInviteLetsAPersonIn, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
+# Not scheduled: TestE2eUserTerminalMailInsideTheNetworkOnCommunity, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
+# Not scheduled: TestE2eUserTerminalMailInsideTheNetworkOnPro, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
+# Not scheduled: TestE2eUserTerminalMailWithTheInternetAndANameOnCommunity, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
+# Not scheduled: TestE2eUserTerminalMailWithTheInternetOnCommunity, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
+# Not scheduled: TestE2eUserTerminalMailWithTheInternetOnPro, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
+# Not scheduled: TestE2eUserTerminalRepositoriesOnCommunity, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
+# Not scheduled: TestE2eUserTerminalRepositoriesOnPro, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
 
 # The release kit: installing, updating and removing ur by every method.
 full stack - sidecare2e TestE2eReleaseKitInstallsAndUpdatesByEveryMethod TestE2eReleaseKitRefusesABrokenRelease TestE2eReleaseKitSurvivesACutUpdate TestE2eReleaseKitChangesItsKeys TestE2eReleaseKitReplaysExpiresAndSendsWithoutEnd TestE2eReleaseKitServesARegistryToNpm TestE2eReleaseKitFindsAHomesHarnesses TestE2eReleaseKitUninstallsWhatItInstalled
@@ -885,6 +910,7 @@ user stack default sidecare2e TestE2eUserFl8 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserFl9
 user stack node sidecare2e TestE2eUserFl10
 user stack headless sidecare2e TestE2eUserFl10
+user stack default sidecare2e TestE2eUserFl10Plans
 user stack default sidecare2e TestE2eUserCache16
 user stack default sidecare2e TestE2eUserCache17
 user stack default sidecare2e TestE2eUserCache18
@@ -1043,6 +1069,7 @@ user stack default sidecare2e TestE2eUserInst16 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserInst17 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserInst17 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst18 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst19 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst21 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst22 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst22Team tags=sidecar_native_s5
@@ -1054,7 +1081,6 @@ user stack store sidecare2e TestE2eUserInst26 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserInst26 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst27 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst23Gateway
-# Not scheduled: TestE2eUserInst19, for uninstall.ps1 is Windows' own (D-INST-10): the worker has no PowerShell, and a Windows machine is where it runs.
 user stack node sidecare2e TestE2eUserInst20
 user stack headless sidecare2e TestE2eUserInst20
 
@@ -1187,6 +1213,7 @@ user stack default sidecare2e TestE2eUserScrub10 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserScrub10Phone tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserScrub11 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserScrub12Laptop tags=sidecar_testhooks
+user stack default sidecare2e TestE2eUserScrub12Tmux tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserScrub13 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserScrub14 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserScrub14Lists tags=sidecar_testhooks
@@ -1278,7 +1305,9 @@ user stack default sidecare2e TestE2eUserOvr4
 user stack default sidecare2e TestE2eUserOvr4Community tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserOvr5 TestE2eUserOvr5Window
 user stack default sidecare2e TestE2eUserOvr6
-# Not scheduled: TestE2eUserOvr7, for its step 3 needs promtool 3.5.0, which the test image has not. The test below holds the rest.
+# Its step 3 needs URNETWORK_PROMTOOL, promtool 3.5.0 for the worker, which make-inputs.py --promtool hands over.
+user stack default sidecare2e TestE2eUserOvr7
+# It holds all but step 3, and needs no input.
 user stack default sidecare2e TestE2eUserOvr7Counters
 user stack default sidecare2e TestE2eUserOvr8
 user stack default sidecare2e TestE2eUserOvr9

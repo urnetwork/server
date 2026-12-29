@@ -325,19 +325,25 @@ func (self *networkIdpChange) setSsoRequiredInTx(tx server.PgTx, required bool) 
 // Lifts the caller's own window where it has ended, for an Owner whose repair
 // ended the requirement while no other Owner can sign in (the caller of this has
 // asked that in tx). It is a member let in again, in the log and to the others.
+// It reads their role and never writes it: only a landed config log entry does
+// (§7.5, mirrorConfigMemberAccessesInTx).
 func (self *networkIdpChange) readmitOwnerInTx(tx server.PgTx, memberId server.Id) {
 	tag := server.RaisePgResult(tx.Exec(
 		self.ctx,
 		`
+			WITH live_owner AS (
+				SELECT member_id FROM network_member
+				WHERE network_id = $1 AND member_id = $2 AND role = $4
+			)
 			UPDATE network_member
 			SET reauth_deadline = NULL
+			FROM live_owner
 			WHERE
-				network_id = $1 AND
-				member_id = $2 AND
-				user_id = $3 AND
-				role = $4 AND
-				NOT pending AND
-				reauth_deadline <= $5
+				network_member.network_id = $1 AND
+				network_member.member_id = live_owner.member_id AND
+				network_member.user_id = $3 AND
+				NOT network_member.pending AND
+				network_member.reauth_deadline <= $5
 		`,
 		self.networkId,
 		memberId,

@@ -74,6 +74,7 @@ func TestE2eUserStore5(t *testing.T) {
 	if err != nil {
 		t.Skip("requires stock git")
 	}
+	laptopGit := userStoreLaptopGit(t, gitBinary)
 	binDir := t.TempDir()
 	for _, name := range []string{"ur", "git-remote-ur"} {
 		if err := os.Symlink(binary, filepath.Join(binDir, name)); err != nil {
@@ -118,11 +119,11 @@ func TestE2eUserStore5(t *testing.T) {
 			}
 		}
 		origin := newUserStore5Origin(t, world, repoId)
-		laptop := newUserStoreGitDevice(ctx, t, network.Owner(), gitBinary, binDir)
+		laptop := newUserStoreGitDevice(ctx, t, network.Owner(), laptopGit, binDir)
 		readerDevice, nas := devices[userStore5WorkerCount], devices[userStore5WorkerCount+1]
 		reader := newUserStoreGitDevice(ctx, t, readerDevice, gitBinary, binDir)
 		remote := "ur://" + laptop.label + "/id:" + repoId.String()
-		t.Log(laptop.run("--version"))
+		t.Logf("the laptop runs %s, and the agents and the reader %s", laptop.run("--version"), reader.run("--version"))
 		laptop.run("clone", "--quiet", remote, laptop.cloneDir)
 		laptop.mount(repoId, "Dana")
 		mainId, err := laptop.evs.Repo(repoId).RefIdOf(ctx, sidecar.EvsMainRefName)

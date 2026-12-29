@@ -28,10 +28,26 @@ func testCloseBlobs() *sidecartest.FakeBlobs {
 	return sidecartest.NewFakeBlobs(sidecartest.NewFakeClock(sidecartest.DefaultClockStart()), sidecartest.NewFaultQueue(), nil, sidecartest.DefaultFakeBlobsSettings())
 }
 
-// Places repoId on the store's first cluster and writes its repo/ there, as a re-seed's first writes leave it; with
+// Places repoId on the store's first cluster and writes its repo/ there, active, as a re-seed's first calls leave it; with
 // underStatement, a Signed EvsReseed under reseed/<repo>/<ref> too. lostRefIds are the refs evs names there as back
 // without some of their content.
 func testCloseReseedRepo(t testing.TB, ctx context.Context, blobs *sidecartest.FakeBlobs, networkId server.Id, repoId sidecar.Id, underStatement bool, lostRefIds ...sidecar.Id) {
+	t.Helper()
+	testClosePlaceRepo(t, ctx, blobs, networkId, repoId, protocol.EvsRepoState_EVS_REPO_ACTIVE, lostRefIds...)
+	if !underStatement {
+		return
+	}
+	first, err := blobs.FirstCluster()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.PutIfNoneMatch(ctx, evsservice.ReseedKey(repoId, sidecar.NewId()), []byte("a signed EvsReseed"), nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Places repoId on the store's first cluster and writes its repo/ there in state, naming lostRefIds.
+func testClosePlaceRepo(t testing.TB, ctx context.Context, blobs *sidecartest.FakeBlobs, networkId server.Id, repoId sidecar.Id, state protocol.EvsRepoState, lostRefIds ...sidecar.Id) {
 	t.Helper()
 	first, err := blobs.FirstCluster()
 	if err != nil {
@@ -52,7 +68,7 @@ func testCloseReseedRepo(t testing.TB, ctx context.Context, blobs *sidecartest.F
 		RepoId:    repoId.Bytes(),
 		Kind:      protocol.RepoKind_REPO_KIND_GENERAL,
 		NetworkId: sidecar.Id(networkId).Bytes(),
-		State:     protocol.EvsRepoState_EVS_REPO_ACTIVE,
+		State:     state,
 		Format:    sidecar.EvsRepoFormat2,
 
 		LostRefIds: lostRefs,
@@ -62,11 +78,6 @@ func testCloseReseedRepo(t testing.TB, ctx context.Context, blobs *sidecartest.F
 	}
 	if _, err := first.PutIfNoneMatch(ctx, sidecar.EvsRepoObjectKey(repoId), object, nil); err != nil {
 		t.Fatal(err)
-	}
-	if underStatement {
-		if _, err := first.PutIfNoneMatch(ctx, evsservice.ReseedKey(repoId, sidecar.NewId()), []byte("a signed EvsReseed"), nil); err != nil {
-			t.Fatal(err)
-		}
 	}
 }
 
@@ -206,6 +217,44 @@ func TestCloseStepNamesWhatTheRestoreCouldNotBringBack(t *testing.T) {
 	for _, row := range incident.Rows() {
 		connect.AssertEqual(t, strings.Contains(row.Detail, "erased "), false)
 	}
+}
+
+// A device that places a lost repo again and gets no further, its group being gone with the store, brings nothing of it
+// back: the repo stands keying as the list is written, and is named to its network's admins like one nobody placed.
+func TestCloseStepNamesALostRepoThatADeviceOnlyPlacedAgain(t *testing.T) {
+	ctx := t.Context()
+	blobs := testCloseBlobs()
+	networkId := server.NewId()
+	back, placedAgain := sidecar.NewId(), sidecar.NewId()
+	testCloseLogEntry(t, ctx, blobs, networkId)
+	testCloseReseedRepo(t, ctx, blobs, networkId, back, false)
+	testClosePlaceRepo(t, ctx, blobs, networkId, placedAgain, protocol.EvsRepoState_EVS_REPO_KEYING)
+
+	incident := testSiteIncidentPastHardware(t)
+	reseedStart, err := reseedWindowStart(incident)
+	connect.AssertEqual(t, err, nil)
+	told := []server.Id{}
+	deps := &CloseStepDeps{
+		RepoRows: func(ctx context.Context, networkId server.Id) ([]*protocol.AclRepo, bool, error) {
+			return []*protocol.AclRepo{testCloseRepoRow(back, time.Time{}, false), testCloseRepoRow(placedAgain, time.Time{}, false)}, true, nil
+		},
+		Blobs:    blobs,
+		ReseedOn: func() bool { return false },
+		AddEvent: func(ctx context.Context, event *model.AdminEvent) error {
+			connect.AssertEqual(t, event.Action, closeAdminEventActionNotReseeded)
+			told = append(told, *event.TargetId)
+			return nil
+		},
+		Now:        func() time.Time { return reseedStart.Add(31 * 24 * time.Hour) },
+		SkipMarker: true,
+	}
+	connect.AssertEqual(t, RunCloseStep(ctx, deps, &StepRun{Incident: incident, Out: &bytes.Buffer{}}), nil)
+	named := []string{}
+	for _, row := range incident.RowsOfKind(ListKindCloseNotReseeded) {
+		named = append(named, row.RowId)
+	}
+	connect.AssertEqual(t, named, []string{placedAgain.String()})
+	connect.AssertEqual(t, told, []server.Id{server.Id(placedAgain)})
 }
 
 // The close waits for the hardware step's end, which the list must record.

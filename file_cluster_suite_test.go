@@ -4,17 +4,27 @@ package server
 // refusal, a cluster with two pools failing the suite with nothing written; a cluster with no hooks or host control
 // not passing, its FS-114 and host cases not run; a cluster of one host refused before any request (QD-756); a
 // lifecycle rule and an unstamped build each failing; and a report naming settle_passed_build only for a run where
-// every case ran and passed. The cases themselves run on T3's real clusters in file_cluster_suite_t3_test.go.
+// every case ran and passed; and a case's last watch failing a write or DELETE that its client gave up and that lands
+// behind the case's last request; and a case that stopped hosts ending on a whole cluster. The cases themselves run
+// on T3's real clusters in file_cluster_suite_t3_test.go.
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // The fake store's requests through a transport that answers a bucket's lifecycle as lifecycle says, as the fake
@@ -258,6 +268,53 @@ func TestFileClusterSuiteReportNamesItsBuildOnlyWhenWhole(t *testing.T) {
 	}
 }
 
+// A host that is down has given its ports back, and another program can listen there when it is to start: Docker's
+// refusal for that is tried again until the port is free or the time is up. Any other refusal ends the start at once.
+func TestFileClusterSuiteDockerHostStartsAgainOverATakenPort(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the docker of this test is a shell script")
+	}
+	directory := t.TempDir()
+	calls := filepath.Join(directory, "calls")
+	refusals := filepath.Join(directory, "refusals")
+	docker := filepath.Join(directory, "docker")
+	script := "#!/bin/sh\necho \"$*\" >> " + calls + "\nif [ -s " + refusals + " ]; then head -n 1 " + refusals +
+		"; sed 1d " + refusals + " > " + refusals + ".left; mv " + refusals + ".left " + refusals + "; exit 1; fi\n"
+	if err := os.WriteFile(docker, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	host := NewFileClusterSuiteDockerHost("sidecar-test-fc-a", docker)
+	host.StartInterval = time.Millisecond
+	const taken = "Error response from daemon: ports are not available: listen tcp4 127.0.0.1:52103: bind: address already in use\n"
+	const gone = "Error response from daemon: No such container: sidecar-test-fc-a\n"
+	for _, test := range []struct {
+		refusals string
+		timeout  time.Duration
+		starts   int
+		want     string
+	}{
+		{refusals: taken + taken, timeout: time.Hour, starts: 3},
+		{refusals: taken + taken, timeout: 0, starts: 1, want: "address already in use"},
+		{refusals: gone + taken, timeout: time.Hour, starts: 1, want: "No such container"},
+	} {
+		if err := errors.Join(os.WriteFile(refusals, []byte(test.refusals), 0o600), os.WriteFile(calls, nil, 0o600)); err != nil {
+			t.Fatal(err)
+		}
+		host.StartTimeout = test.timeout
+		err := host.Start(t.Context())
+		if (err == nil) != (test.want == "") || err != nil && !strings.Contains(err.Error(), test.want) {
+			t.Errorf("a start refused with %q: %v, want %q", test.refusals, err, test.want)
+		}
+		made, err := os.ReadFile(calls)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := strings.Repeat("start sidecar-test-fc-a\n", test.starts); string(made) != want {
+			t.Errorf("refused with %q docker was asked:\n%swant:\n%s", test.refusals, made, want)
+		}
+	}
+}
+
 // The hosts file names every host's hook and container or none, and its drive timeout reaches the settings.
 func TestFileClusterSuiteHostsFile(t *testing.T) {
 	text := []byte(`clusters:
@@ -301,5 +358,159 @@ func TestFileClusterSuiteHostsFile(t *testing.T) {
 `))
 	if err != nil || len(configs) != 1 || !bytes.Equal([]byte(configs[0].Bucket), []byte("b")) {
 		t.Errorf("the clusters file: %+v %v", configs, err)
+	}
+}
+
+// The fake store's requests, with land run ahead of the HEAD of fileClusterSuiteLateKey numbered landHead: a request
+// that its client had given up reaching the store then.
+type fileClusterSuiteLateTransport struct {
+	base      http.RoundTripper
+	landHead  int64
+	land      func()
+	headCount atomic.Int64
+}
+
+func (self *fileClusterSuiteLateTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if request.Method == http.MethodHead && request.URL.Path == "/"+fileClusterSuiteLateKey && self.headCount.Add(1) == self.landHead {
+		self.land()
+	}
+	return self.base.RoundTrip(request)
+}
+
+// A run on store of the parts a case's last watch uses, land reaching the store ahead of the HEAD numbered landHead.
+func newFileClusterSuiteLateRun(t *testing.T, store *fakeS3, landHead int64, land func()) *fileClusterSuiteRun {
+	t.Helper()
+	clock := sidecartest.NewFakeClock(sidecartest.DefaultClockStart())
+	clusters, err := newFileClusters(t.Context(), fileClusterTestConfigs("host-a.example:9000"), fileClusterTestSettings(clock), func(tls bool) (http.RoundTripper, error) {
+		return &fileClusterSuiteLateTransport{base: store.transport("any"), landHead: landHead, land: land}, nil
+	}, func() *SidecarConfig { return &SidecarConfig{} })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(clusters.Close)
+	awaitFirstCheck(t, clock)
+	settings := DefaultFileClusterSuiteSettings()
+	settings.PollInterval = time.Millisecond
+	cluster := clusters.clusterIdClusters["meta-1"]
+	return &fileClusterSuiteRun{settings: settings, clusters: clusters, cluster: cluster, hostClusters: []*FileCluster{cluster}}
+}
+
+const fileClusterSuiteLateKey = "meta-bucket/late/_"
+
+// Sets the object the store holds at fileClusterSuiteLateKey, nil for none.
+func (self *fakeS3) setLate(object *fakeS3Object) {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if object == nil {
+		delete(self.objects, fileClusterSuiteLateKey)
+	} else {
+		self.objects[fileClusterSuiteLateKey] = object
+	}
+}
+
+// A write that lands behind the case's last DELETE, once every host has answered 404, fails the case.
+func TestFileClusterSuiteFailsAWriteThatComesBackBehindItsDelete(t *testing.T) {
+	store := newFakeS3(1, fileClusterSuiteTestCommit)
+	run := newFileClusterSuiteLateRun(t, store, 3, func() { store.setLate(&fakeS3Object{body: []byte("late"), etag: "late"}) })
+	err := run.expectStaysAbsent(t.Context(), "late/_")
+	if err == nil || !strings.Contains(err.Error(), "came back behind its DELETE") {
+		t.Fatalf("a write behind its DELETE: %v", err)
+	}
+}
+
+// A DELETE that takes the object a case ends with fails the case.
+func TestFileClusterSuiteFailsADeleteGivenUpThatTakesTheObject(t *testing.T) {
+	store := newFakeS3(1, fileClusterSuiteTestCommit)
+	store.setLate(&fakeS3Object{body: []byte("kept"), etag: "kept"})
+	run := newFileClusterSuiteLateRun(t, store, 3, func() { store.setLate(nil) })
+	err := run.expectStays(t.Context(), "late/_", []byte("kept"))
+	if err == nil || !strings.Contains(err.Error(), "may not take") {
+		t.Fatalf("a DELETE given up that took the object: %v", err)
+	}
+}
+
+// A write that replaces the object a case ends with fails the case, though it holds the same bytes.
+func TestFileClusterSuiteFailsAWriteGivenUpThatReplacesTheObject(t *testing.T) {
+	store := newFakeS3(1, fileClusterSuiteTestCommit)
+	store.setLate(&fakeS3Object{body: []byte("kept"), etag: "kept"})
+	run := newFileClusterSuiteLateRun(t, store, 3, func() { store.setLate(&fakeS3Object{body: []byte("kept"), etag: "late"}) })
+	err := run.expectStays(t.Context(), "late/_", []byte("kept"))
+	if err == nil || !strings.Contains(err.Error(), "another object") {
+		t.Fatalf("a write given up that replaced the object: %v", err)
+	}
+}
+
+// The twin: nothing lands, and both watches end well once their time is over.
+func TestFileClusterSuiteWatchEndsWhereNothingLands(t *testing.T) {
+	store := newFakeS3(1, fileClusterSuiteTestCommit)
+	run := newFileClusterSuiteLateRun(t, store, 0, nil)
+	run.settings.GivenUpWatch = 20 * time.Millisecond
+	if err := run.expectStaysAbsent(t.Context(), "late/_"); err != nil {
+		t.Fatal(err)
+	}
+	store.setLate(&fakeS3Object{body: []byte("kept"), etag: "kept"})
+	if err := run.expectStays(t.Context(), "late/_", []byte("kept")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A host's process that a test stops and starts, and its control port: its cluster's other drives are out of its reach
+// for the first shortLooks times the port is asked since the start.
+type fileClusterSuiteRestartedHost struct {
+	driveCount int
+	shortLooks int64
+	startCount atomic.Int64
+	lookCount  atomic.Int64
+	// the drives the port last said the host reaches
+	online atomic.Int64
+}
+
+func (self *fileClusterSuiteRestartedHost) Stop(ctx context.Context) error {
+	self.online.Store(0)
+	return nil
+}
+
+func (self *fileClusterSuiteRestartedHost) Start(ctx context.Context) error {
+	self.startCount.Add(1)
+	self.lookCount.Store(0)
+	return nil
+}
+
+func (self *fileClusterSuiteRestartedHost) ServeHTTP(w http.ResponseWriter, request *http.Request) {
+	online := self.driveCount
+	if self.lookCount.Add(1) <= self.shortLooks {
+		online = self.driveCount / 2
+	}
+	self.online.Store(int64(online))
+	json.NewEncoder(w).Encode(map[string]any{"online": online})
+}
+
+// A case that stopped hosts hands the next one a whole cluster: its restart ends once each host reaches every drive of
+// the cluster again, and not when all of them answer a LIST, which hosts still short of each other's drives do.
+func TestFileClusterSuiteRestartWaitsUntilEveryHostReachesEveryDrive(t *testing.T) {
+	store := newFakeS3(1, fileClusterSuiteTestCommit)
+	run := newFileClusterSuiteLateRun(t, store, 0, nil)
+	run.settings.WaitLimit = 30 * time.Second
+	run.target = &FileClusterSuiteTarget{DrivesPerHost: 2}
+	hosts := []*fileClusterSuiteRestartedHost{}
+	for _, shortLooks := range []int64{0, 3} {
+		host := &fileClusterSuiteRestartedHost{driveCount: 4, shortLooks: shortLooks}
+		control := httptest.NewServer(host)
+		t.Cleanup(control.Close)
+		hosts = append(hosts, host)
+		run.target.Hosts = append(run.target.Hosts, &FileClusterSuiteHost{Control: host})
+		run.hooks = append(run.hooks, &fileClusterSuiteHook{address: control.Listener.Addr().String(), client: control.Client(), settings: run.settings})
+	}
+	restart, err := run.stopHosts(t.Context(), 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := restart(); err != nil {
+		t.Fatal(err)
+	}
+	for index, host := range hosts {
+		if host.startCount.Load() != 1 || host.online.Load() != 4 {
+			t.Errorf("host %d, started %d times, reaches %d of the cluster's 4 drives as the case ends", index, host.startCount.Load(), host.online.Load())
+		}
 	}
 }

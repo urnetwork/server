@@ -44,7 +44,7 @@ const userTool1Terms = "Made-up terms for web search, test only.\n\nWithout them
 // It doesn't run: the notice before a person's first search, `ur web-search`, MCP's web_search and a harness's search
 // (sidecar's own tests), searchsigner's payee screen and watcher (sidecar's searchsigner, server's computet3), nor
 // anything at Parallel itself, which is G-SRCH-parallel's.
-func TestE2eUserTool1TermsOpenPaidSearch(t *testing.T) {
+func TestE2eTool1TermsOpenPaidSearch(t *testing.T) {
 	requireUserSdkFixture(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()

@@ -21,19 +21,20 @@
 // store, keeping its enrollment, keys and anchor, with new key clients and a follower from its kept anchor.
 //
 // What must hold, after each chaos and its retry where the sender has one: nothing acknowledged is lost, and nothing is
-// applied twice. An accept whose answer was lost made one membership, which a retry finds (§7.5: the invite is spent);
-// an accept lost unseen made none, and its retry makes one; an invite whose answer was lost is a row nobody holds the
-// bearer of, since api keeps only its secret's hash (§7.5), left to expire beside the one the inviter makes again, as
-// the invite route says of a lost answer (model's network_invite_model.go), and the person joins once by the one it
-// holds; a removal whose answer was lost denied the member once, the retry refused as finding no such member, and one
-// lost unseen denies it at the retry, one denial logged either way, and the admin device's MemberRevoke lands once; a
-// statement whose answer was lost stands once, and the same signed bytes posted again are refused as a replay or
-// answered at the entry already holding them, never a second entry; a statement a device's own act signed, its post
-// held while the device restarts, lands once from the act's pending records (§5.9: a signed statement is kept before it
-// is posted, and the device's next generation posts the same bytes again), whether or not the held post is then served;
-// a base whose answer was lost, or whose publish was lost unseen or given up by a restarting device, leaves every
-// device of the network converged on one pin whose head holds the saved document, the document saved once more planning
-// no change; and a restarted inviting device still signs, its kept identity's MemberAdmit landing once.
+// applied twice. An accept whose answer was lost made one membership, which its retry is answered with (§7.5: a spent
+// invite, asked again by its person); an accept lost unseen made none, and its retry makes one; an invite whose answer
+// was lost is a row nobody holds the bearer of, since api keeps only its secret's hash (§7.5), left to expire beside
+// the one the inviter makes again, as the invite route says of a lost answer (model's network_invite_model.go), and the
+// person joins once by the one it holds; a removal whose answer was lost denied the member once, the retry refused as
+// finding no such member, and one lost unseen denies it at the retry, one denial logged either way, and the admin
+// device's MemberRevoke lands once; a statement whose answer was lost stands once, and the same signed bytes posted
+// again are refused as a replay or answered at the entry already holding them, never a second entry; a statement a
+// device's own act signed, its post held while the device restarts, lands once from the act's pending records (§5.9: a
+// signed statement is kept before it is posted, and the device's next generation posts the same bytes again), whether
+// or not the held post is then served; a base whose answer was lost, or whose publish was lost unseen or given up by a
+// restarting device, leaves every device of the network converged on one pin whose head holds the saved document, the
+// document saved once more planning no change; and a restarted inviting device still signs, its kept identity's
+// MemberAdmit landing once.
 //
 // The personal network's bases are its later-admitted config writers', the bootstrapping device's second and third
 // devices', and api restarts after each: every restart after the first base loads that network cold at a base a writer
@@ -721,7 +722,7 @@ func (self *controlPlaneCase) chaosSave(ctx context.Context, chaos *controlPlane
 		// may reach the device between that preview and its save, which refuses the save and asks for one more preview.
 		// No other save of the network is under way, so the head moves that way once.
 		_, err := self.world.SaveAclPolicy(ctx, network, device, source)
-		if worldPreviewMoved(err) {
+		if controlPlaneHeadMoved(err) {
 			_, err = self.world.SaveAclPolicy(ctx, network, device, source)
 		}
 		if err != nil {
@@ -798,7 +799,7 @@ func (self *controlPlaneCase) chaosRestartMidSave(ctx context.Context, chaos *co
 	if saveErr != nil {
 		// the held publish, let go, may land between the restarted device's preview and its save, as chaosSave's may
 		_, err := self.world.SaveAclPolicy(ctx, network, device, source)
-		if worldPreviewMoved(err) {
+		if controlPlaneHeadMoved(err) {
 			_, err = self.world.SaveAclPolicy(ctx, network, device, source)
 		}
 		if err != nil {

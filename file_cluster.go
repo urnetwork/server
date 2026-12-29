@@ -129,6 +129,16 @@ type FileClusterSettings struct {
 	// it on its own. A List asks for one key past its limit, to learn whether more follow, so it answers
 	// at most one less than this and stays one request. Below 2, a List answers one key at a time.
 	ListMaxKeyCount int
+	// How long a List goes on asking the store again for a page it refused as not surely whole (§19.6's list
+	// row), measured from its first request, before the refusal is its answer. The build refuses for a moment
+	// what it answers the next: with a host down, a LIST its caller sends while the PUT it was just answered
+	// still lets go of its key's lock, or a drive's walk lost with its host's connection. A LIST has no outcome to
+	// lose, so it is asked again here, each time of the next host, where a write or a request that failed any
+	// other way is not. 2 s: a set truly past its line is refused at every try, and its caller waits only that
+	// much longer to hear so. Non-positive asks once.
+	ListAgainTimeout time.Duration
+	// The wait before a refused LIST is first asked again, doubling at each. 50 ms, past a lock's release.
+	ListAgainWait time.Duration
 	// A host whose request failed is passed over this long while another host is not, so a request
 	// after a failure moves hosts. 30 s.
 	HostFailureHoldoff time.Duration
@@ -157,6 +167,8 @@ func DefaultFileClusterSettings() *FileClusterSettings {
 		MaxConnsPerHost:       64,
 		DeadlineHostMinimum:   1 * time.Second,
 		ListMaxKeyCount:       1000,
+		ListAgainTimeout:      2 * time.Second,
+		ListAgainWait:         50 * time.Millisecond,
 		HostFailureHoldoff:    30 * time.Second,
 		CheckInterval:         30 * time.Second,
 		CheckStaleAfter:       90 * time.Second,
@@ -785,19 +797,49 @@ func (self *FileCluster) Head(ctx context.Context, key string) (*sidecar.BlobInf
 // One LIST: it asks for one key past limit to learn whether more follow, and stops there, so the
 // listing never pages behind the caller. A limit at or past ListMaxKeyCount, S3's 1,000, answers at
 // most one less, with more set, which "at most limit" allows. A store check's LIST, on a ctx
-// sidecar.WithBlobProbe marks, goes outside MaxConnsPerHost.
+// sidecar.WithBlobProbe marks, goes outside MaxConnsPerHost. A page the store refuses as not surely
+// whole is asked again for ListAgainTimeout: the answer is a whole page or the refusal, never less.
 func (self *FileCluster) List(ctx context.Context, keyPrefix string, startAfter string, limit int) ([]*sidecar.BlobInfo, bool, error) {
 	if limit <= 0 {
 		return nil, false, fmt.Errorf("a list limit of %d", limit)
 	}
 	limit = min(limit, max(1, self.clusters.settings.ListMaxKeyCount-1))
-	host := self.picker.pick()
-	requestCtx := withFileClusterDeadline(ctx, self.RequestTimeout())
+	// in real time, as the store's refusal passes in its own, whatever Clock a schedule holds still
+	realClock := sidecar.RealClock{}
+	firstTime := realClock.Now()
+	wait := self.clusters.settings.ListAgainWait
+	for {
+		host := self.picker.pick()
+		requestCtx := withFileClusterDeadline(ctx, self.RequestTimeout())
+		objects, more, err := self.listOnce(ctx, requestCtx, host, keyPrefix, startAfter, limit)
+		if err == nil {
+			return objects, more, nil
+		}
+		if !fileClusterListRefused(err) || self.clusters.settings.ListAgainTimeout < realClock.Now().Sub(firstTime)+wait {
+			self.noteFailure(requestCtx, host, err)
+			return nil, false, fmt.Errorf("blob list failed: %w", err)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, false, ctx.Err()
+		case <-realClock.After(wait):
+		}
+		wait = max(2*wait, time.Millisecond)
+	}
+}
+
+// Whether err is the store's refusal of a LIST it cannot be sure is whole (the fork's SettleListNotWhole).
+func fileClusterListRefused(err error) bool {
+	response, ok := fileClusterErrorResponse(err)
+	return ok && response.StatusCode == http.StatusServiceUnavailable && response.Code == "SlowDownRead"
+}
+
+// One LIST request at host.
+func (self *FileCluster) listOnce(ctx context.Context, requestCtx context.Context, host *fileClusterHost, keyPrefix string, startAfter string, limit int) ([]*sidecar.BlobInfo, bool, error) {
 	listCtx, cancel := context.WithCancel(requestCtx)
 	defer cancel()
 	objects := []*sidecar.BlobInfo{}
 	more := false
-	var listErr error
 	for object := range host.client(ctx, fileClusterRequestHeadOrList).ListObjectsIter(listCtx, self.config.Bucket, minio.ListObjectsOptions{
 		Prefix:     keyPrefix,
 		StartAfter: startAfter,
@@ -805,8 +847,7 @@ func (self *FileCluster) List(ctx context.Context, keyPrefix string, startAfter 
 		Recursive:  true,
 	}) {
 		if object.Err != nil {
-			listErr = object.Err
-			break
+			return nil, false, object.Err
 		}
 		if len(objects) == limit {
 			more = true
@@ -818,10 +859,6 @@ func (self *FileCluster) List(ctx context.Context, keyPrefix string, startAfter 
 			Etag:         object.ETag,
 			LastModified: object.LastModified,
 		})
-	}
-	if listErr != nil {
-		self.noteFailure(requestCtx, host, listErr)
-		return nil, false, fmt.Errorf("blob list failed: %w", listErr)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, false, err
