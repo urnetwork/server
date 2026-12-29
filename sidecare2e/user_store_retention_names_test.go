@@ -188,21 +188,33 @@ func awaitUserStore4OneEpoch(ctx context.Context, t testing.TB, worker *evsConcu
 	if err != nil {
 		t.Fatal(err)
 	}
+	// no plan funds a copy, so its writes wait for what the cluster's loop allots
+	budget, stopBudget := userStoreRetentionBudget(ctx, t, worker)
+	defer stopBudget()
+	host := *worker.host
+	host.Budget = budget
 	settings := evsservice.DefaultEvsSettings()
 	settings.InstanceFormat = sidecar.EvsRepoFormat2
-	heads := evsservice.NewHeadStore(worker.host.ClockOrReal(), nil, nil, settings, sidecar.NewNoopLogger())
+	heads := evsservice.NewHeadStore(host.ClockOrReal(), nil, nil, settings, sidecar.NewNoopLogger())
 	started := time.Now()
-	awaitPassiveVaultWithinT3(t, ctx, 2*time.Minute, "the repo's names in one place", func(ctx context.Context) (bool, error) {
-		if _, err := evsservice.RunPathEpochCopy(ctx, worker.host, &evsservice.EvsEpochCopyDeps{Settings: settings}, evsservice.EvsEpochCopyArgs(repo.RepoId(), refId, epoch)); err != nil {
-			return false, err
-		}
-		head, err := heads.ReadCluster(ctx, cluster, repo.RepoId(), refId)
+	copyCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	if err := s5Wait(copyCtx, func() error {
+		result, err := evsservice.RunPathEpochCopy(copyCtx, &host, &evsservice.EvsEpochCopyDeps{Settings: settings}, evsservice.EvsEpochCopyArgs(repo.RepoId(), refId, epoch))
 		if err != nil {
-			return false, err
+			return fmt.Errorf("the copy's run: %+v, %w", result, err)
 		}
-		names := head.Head.GetPathEpoch()
-		return names.GetCurrent() == epoch && len(names.GetSources()) == 0, fmt.Errorf("they stand at %v", names)
-	})
+		head, err := heads.ReadCluster(copyCtx, cluster, repo.RepoId(), refId)
+		if err != nil {
+			return err
+		}
+		if names := head.Head.GetPathEpoch(); names.GetCurrent() != epoch || len(names.GetSources()) != 0 {
+			return fmt.Errorf("they stand at %v after %+v", names, result)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("the repo's names don't stand in one place: %v", err)
+	}
 	return time.Since(started)
 }
 
