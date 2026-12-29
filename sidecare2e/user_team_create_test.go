@@ -811,7 +811,7 @@ func decideUserTeam1OnLaptop(ctx context.Context, t testing.TB, world *World, la
 		}
 		return item != nil, nil
 	})
-	if item.SafetyNumber != number || item.Invite == nil || item.Invite.Role != bridge.MemberRole_MEMBER_ROLE_MEMBER {
+	if item.SafetyNumber != number || item.Invite == nil || item.Invite.AdmitRole != bridge.MemberRole_MEMBER_ROLE_MEMBER {
 		t.Fatalf("the laptop asks about the number %q joining as %+v, and the phone shows %q", item.SafetyNumber, item.Invite, number)
 	}
 	if err := laptop.Sidecar().DecideApproval(ctx, item.ApprovalId, sidecar.SidecarDecisionApprove, sidecar.SidecarActConfirmed, nil); !errors.Is(err, told) {
