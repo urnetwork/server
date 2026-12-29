@@ -88,7 +88,7 @@ func userToolVaultStatements(ctx context.Context, t testing.TB, world *userToolW
 	t.Helper()
 	owner := world.network.Owner()
 	config := owner.Follower().Client()
-	later := ""
+	maker, later := "", ""
 	awaitPassiveVaultT3(t, ctx, "the person to have one vault", func(step context.Context) (bool, error) {
 		if err := config.CatchUp(step); err != nil {
 			return false, err
@@ -103,28 +103,30 @@ func userToolVaultStatements(ctx context.Context, t testing.TB, world *userToolW
 			if repo.GetKind() != protocol.RepoKind_REPO_KIND_VAULT || !bytes.Equal(repo.GetOwnerMemberId(), owner.MemberId.Bytes()) {
 				continue
 			}
+			signer := repo.GetDeletion().GetSigner()
 			if repo.GetDeletion() == nil {
 				standing += 1
-				continue
+				signer = userRepoMade(repo).GetSigner()
 			}
-			signerId, err := sidecar.IdFromBytes(repo.GetDeletion().GetSigner())
+			signerId, err := sidecar.IdFromBytes(signer)
 			if err != nil {
 				return false, err
 			}
-			later = deviceNames[signerId]
+			if repo.GetDeletion() == nil {
+				maker = deviceNames[signerId]
+			} else {
+				later = deviceNames[signerId]
+			}
 		}
 		return standing == 1, nil
 	})
-	// where both devices filed one, the earlier in the log stands and the other's maker took it away again
-	// (createUserToolVault)
-	switch later {
-	case "":
-		return []string{"repo_create(vault) by " + userToolLaptop}
-	case userToolPhone:
-		return []string{"repo_create(vault) by " + userToolLaptop, "repo_create(vault) by " + userToolPhone, "repo_delete by " + userToolPhone}
-	default:
-		return []string{"repo_create(vault) by " + userToolPhone, "repo_create(vault) by " + userToolLaptop, "repo_delete by " + userToolLaptop}
+	// the first of her devices to stand made it, whichever that was (DESIGN 11.12). Where both filed one, the earlier in
+	// the log stands and the other's maker took it away again (createUserToolVault)
+	statements := []string{"repo_create(vault) by " + maker}
+	if later != "" {
+		statements = append(statements, "repo_create(vault) by "+later, "repo_delete by "+later)
 	}
+	return statements
 }
 
 // Another person of the case may have filed a vault from two devices at once. The later one deletes its own before
