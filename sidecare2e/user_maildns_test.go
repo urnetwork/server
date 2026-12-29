@@ -426,18 +426,14 @@ func TestE2eUserMaildns3(t *testing.T) {
 		awaitBurnedNullMx(ctx, t, set.world, replyingDomain)
 		burned := set.serial(ctx, t)
 		sam.expireSelector(ctx, t, selector, replyingDomain)
-		gone := []dnsservice.DnsRecordKey{}
-		for _, record := range wrote[0].Upserts {
-			if record.Kind != dnsservice.DnsRecordKindCopy || record.Owner != replyingApex {
-				gone = append(gone, record.Key())
-			}
-		}
-		if rows := set.journal(ctx, t, burned, sam.apex); len(rows) != 1 || len(rows[0].Upserts) != 0 || len(rows[0].Deletes) != len(gone) ||
-			slices.ContainsFunc(gone, func(key dnsservice.DnsRecordKey) bool { return !slices.Contains(rows[0].Deletes, key) }) {
+		// The null MX is a record of the label's own, so no wildcard answers below it any more: its write already took
+		// the copies under the label (QD-1190), and the selector's end takes its key alone.
+		key := dnsservice.DnsRecordKey{Owner: selector + "._domainkey." + replyingApex, Type: dns.TypeTXT}
+		if rows := set.journal(ctx, t, burned, sam.apex); len(rows) != 1 || len(rows[0].Upserts) != 0 || !slices.Equal(rows[0].Deletes, []dnsservice.DnsRecordKey{key}) {
 			for _, row := range rows {
 				t.Logf("a row: upserts %+v, deletes %+v", row.Upserts, row.Deletes)
 			}
-			t.Errorf("the selector's end wrote %d rows, not one without %+v", len(rows), gone)
+			t.Errorf("the selector's end wrote %d rows, not one without %+v", len(rows), key)
 		}
 		checkBurnedDnsRecords(ctx, t, set.root(), sam.network, replyingDomain)
 		set.elapse(ctx, t, settings.DailyCheck)

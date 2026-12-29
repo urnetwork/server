@@ -30,7 +30,8 @@ func TestE2eUserMail6SealedModel(t *testing.T) {
 		mailbox := sam.receiveMail(ctx, before, "The wall by the pears leans, and wants looking at.")
 		model := userTeeModel
 		chosen, err := mailbox.Mail.SpamRequest(ctx, &sidecar.MailSpamRequest{Action: "choose", Model: &model})
-		if err != nil || chosen.Model != model || chosen.Refused != "" || chosen.NotHere != "" {
+		// the choice is the model's, whatever effort it was named with, as the rows of the list are and as a verdict names it
+		if err != nil || chosen.Model != name || chosen.Refused != "" || chosen.NotHere != "" {
 			t.Fatalf("the choice of the sealed model stands as %+v: %v", chosen, err)
 		}
 

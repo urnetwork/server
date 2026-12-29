@@ -453,7 +453,7 @@ type notice7Removal struct {
 // Every way a device's access to a network ends.
 func newNotice7Removals() []*notice7Removal {
 	return []*notice7Removal{{
-		how:    "the Owner's removal",
+		how: "the Owner's removal",
 		ask: func(ctx context.Context, t testing.TB, world *notice7World, team *notice7Team) bool {
 			return team.DenyMember(ctx, team.ben, team.ana) == nil
 		},
@@ -478,7 +478,7 @@ func newNotice7Removals() []*notice7Removal {
 		},
 	}, {
 		// Ana is an ordinary member by then
-		how:    "the signed removal",
+		how: "the signed removal",
 		ask: func(ctx context.Context, t testing.TB, world *notice7World, team *notice7Team) bool {
 			t.Helper()
 			benDevice := team.ben.Devices()[0]
