@@ -496,7 +496,7 @@ func (self *userStart7Side) signedMarks(t testing.TB) map[string][][]byte {
 	values := map[string][]byte{
 		"network id": self.networkId.Bytes(), "repo id": self.repo.RepoId().Bytes(), "device id": self.binding.SidecarId.Bytes(),
 		"key group": self.key.GroupId().Bytes(), "key commitment": self.key.Commitment(),
-		"identity key": self.binding.IdentityPublicKey, "identity key's hash": identityKeyHash[:], "client key": self.binding.ClientPublicKey,
+		"identity key": self.binding.IdentityPublicKey, "identity key's hash": identityKeyHash[:],
 	}
 	if self.address != "" {
 		values["mailbox id"] = self.mailboxId.Bytes()
@@ -539,10 +539,17 @@ func (self *userStart7Side) checkLog(ctx context.Context, t testing.TB, other *u
 			t.Errorf("%s holds %s's %s in %q", self.name, other.name, kind, places)
 		}
 	}
-	// no statement has a name or an address in the clear, its own network's neither: readHarness finds those where they are
-	// shown
-	for kind, mark := range map[string]string{"name": other.domain, "address": other.address} {
-		if places := holding([]byte(mark)); mark != "" && len(places) != 0 {
+	// These stand in their own network's texts neither, so nothing here shows that they would be found: a client key is signed
+	// for a device that forwards alone, and requireUserStart7Apart tells the two apart; a name and an address are sealed, and
+	// readHarness finds them where they are shown.
+	for kind, mark := range map[string]string{"client key": string(other.binding.ClientPublicKey), "name": other.domain, "address": other.address} {
+		if mark == "" {
+			if kind != "address" {
+				t.Fatalf("%s has no %s to look for", other.name, kind)
+			}
+			continue
+		}
+		if places := holding([]byte(mark), []byte(hex.EncodeToString([]byte(mark)))); len(places) != 0 {
 			t.Errorf("%s holds %s's %s in %q", self.name, other.name, kind, places)
 		}
 	}
