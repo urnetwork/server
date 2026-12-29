@@ -149,16 +149,22 @@ func due22Cgroup(t testing.TB, pid int) string {
 	return name
 }
 
-// The cgroup delegated to this process's service, as systemd marks the one of a
-// daemon's unit, or "". A unit is above the group that the process runs in and
-// below the root that the process sees. A container's process runs in that root,
-// which Docker's systemd marks as delegated too: that is the container's own
-// group, with no place in it beside the process for an engine's.
+// The cgroup delegated to this process's service, or "". The system's service
+// manager marks one with user.delegate. A person's own leaves theirs without a
+// mark, so there it is a unit that runs this process in the subgroup of a
+// daemon's. A unit is above the group that the process runs in and below the
+// root that the process sees. A container's process runs in that root, which
+// Docker's systemd marks as delegated too: that is the container's own group,
+// with no place in it beside the process for an engine's.
 func due22Unit(t testing.TB) string {
 	t.Helper()
-	unit, mark := path.Dir(due22Cgroup(t, os.Getpid())), make([]byte, 2)
+	group := due22Cgroup(t, os.Getpid())
+	unit, mark := path.Dir(group), make([]byte, 2)
 	if unit == "/" {
 		return ""
+	}
+	if path.Base(group) == sidecar.DaemonCgroup && (strings.HasSuffix(unit, ".service") || strings.HasSuffix(unit, ".scope")) {
+		return unit
 	}
 	if n, err := unix.Getxattr(filepath.Join(due22Cgroups, unit), "user.delegate", mark); err != nil || string(mark[:n]) != "1" {
 		return ""
