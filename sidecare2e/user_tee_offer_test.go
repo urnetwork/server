@@ -704,6 +704,8 @@ func TestE2eUserTee6CloudRegions(t *testing.T) {
 			VmNanoUsdPerHour:      map[string]map[string]int64{cheaper: {"m6a.large": 20_000_000}, dearer: {"m6a.large": 22_000_000}},
 			DiskGibNanoUsdPerHour: map[string]int64{cheaper: 100_000, dearer: 100_000},
 		}
+		// a version makes an AWS machine, and so prices one, once its settings name the release's template
+		settings.Aws.TemplateUrl = userEnc5Template
 		settings.SetRegionConnectForTest(trips.connect)
 	}, Close: func(closing *caseClose) {
 		leaveUserTeeChecks(closing, "comparing regions is a read, which her record takes nothing of")
