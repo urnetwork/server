@@ -138,12 +138,17 @@ func (self *scrubSession) checkStores(t testing.TB, when, marker string) {
 	}
 }
 
-// The rows a screen shows for the session's files in state, each with "Redact there too" where it is offered.
+// The rows a screen shows for the session's files in state, each with the sentence for that state and with "Redact there
+// too" where it is offered.
 func (self *scrubSession) rows(state, reason string) []sdk.SidecarPrivacyStore {
-	rows := []sdk.SidecarPrivacyStore{}
+	rows, statusId := []sdk.SidecarPrivacyStore{}, map[string]string{
+		sidecar.RedactionStoreOffered: sdk.SidecarPrivacyStoreFound, sidecar.RedactionStoreRedacted: sdk.SidecarPrivacyStoreRedacted,
+		sidecar.RedactionStoreWaiting: sdk.SidecarPrivacyStoreInUse,
+	}[state]
 	for _, store := range self.stores {
 		rows = append(rows, sdk.SidecarPrivacyStore{Harness: self.name, Kind: store.kind, Path: store.path,
-			Count: bytes.Count(store.written, []byte(scrubPrintedToken)), State: state, Reason: reason, CanRedact: state == sidecar.RedactionStoreOffered})
+			Count: bytes.Count(store.written, []byte(scrubPrintedToken)), State: state, Reason: reason, StatusId: statusId,
+			CanRedact: state == sidecar.RedactionStoreOffered})
 	}
 	return rows
 }
@@ -153,7 +158,7 @@ type scrubStoresScreen struct {
 	view *sdk.SidecarPrivacyViewController
 }
 
-// Holds that the screen lists the files want names and no other, every known one searched.
+// Holds that the screen lists the files want names and no other, every known one searched, and has no more to say with any.
 func (self *scrubStoresScreen) check(t testing.TB, when string, want ...[]sdk.SidecarPrivacyStore) *sdk.SidecarPrivacySnapshot {
 	t.Helper()
 	snapshot := self.view.GetSnapshot()
@@ -167,7 +172,10 @@ func (self *scrubStoresScreen) check(t testing.TB, when string, want ...[]sdk.Si
 	shown := []sdk.SidecarPrivacyStore{}
 	for index := range snapshot.Stores.Len() {
 		store := *snapshot.Stores.Get(index)
-		store.Version = 0
+		if store.Index != index || store.NoteIds.Len() != 0 {
+			t.Errorf("%s, the file at place %d has the place %d and %d notes: %+v", when, index, store.Index, store.NoteIds.Len(), store)
+		}
+		store.Index, store.NoteIds, store.Version = 0, nil, 0
 		shown = append(shown, store)
 	}
 	byPath := func(a, b sdk.SidecarPrivacyStore) int { return strings.Compare(a.Path, b.Path) }
