@@ -605,6 +605,13 @@ func TestMigrationsCurrentSuffixSchemaFaultsReachSignal(t *testing.T) {
 			sql: `ALTER TABLE guest_use_day DROP CONSTRAINT guest_use_day_pkey`},
 		{name: "guest use day defaults to today", version: server.GuestUseDaySchemaMigrationVersion(),
 			sql: `ALTER TABLE guest_use_day ALTER COLUMN use_day SET DEFAULT now()`},
+		// A provider is in reserve once, and offered only where the export said so.
+		{name: "missing country reserve", version: server.ProviderCountryReserveSchemaMigrationVersion(),
+			sql: `DROP TABLE provider_country_reserve`},
+		{name: "provider twice in reserve", version: server.ProviderCountryReserveSchemaMigrationVersion(),
+			sql: `ALTER TABLE provider_country_reserve DROP CONSTRAINT provider_country_reserve_pkey`},
+		{name: "reserve provider offered by default", version: server.ProviderCountryReserveSchemaMigrationVersion(),
+			sql: `ALTER TABLE provider_country_reserve ALTER COLUMN serving SET DEFAULT true`},
 	}
 	// Current-head fault expectations must name a custodian still active at
 	// that head; inherited guards transfer with the published contract.

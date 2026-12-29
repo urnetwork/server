@@ -12708,7 +12708,10 @@ three online whenever it has connected providers that only the bar keeps
 out; the same export publishes them as
 `urnetwork_client_score_country_floor_providers` (`country`, `decision`) and
 its `_fleet` totals, and a supply that rests on them is still supply to the
-probe.
+probe. Since the country reserve (FP2FIX.md, 2026-12-29) it also includes the
+providers a country with fewer than three offers although the reliability rule holds
+them: `urnetwork_client_score_country_reserve_providers` (`country`), and the number
+of such countries, `urnetwork_client_score_country_reserve_countries`.
 That is about 100 countries times three families, with no client, network,
 provider or location identity. A measurement is published for an hour after
 the export that made it, and only by the taskworker holding the newest one

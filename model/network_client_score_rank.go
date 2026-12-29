@@ -231,6 +231,14 @@ func rankClientScoreWithCounts(
 	}
 	passesReliability := providerReliabilityPasses(weights, minIndependentReliabilityWeights)
 	clientScore.Online = decision.online && passesReliability
+	// Online from its country's reserve (provider_country_reserve.go), which
+	// waives the minimums. Without a weight it comes after every provider that
+	// passes them, also where it has no judged hour and so the default weight.
+	clientScore.countryReserve = decision.countryReserve
+	if decision.countryReserve {
+		clientScore.Online = decision.online
+		clientScore.ReliabilityWeight = 0
+	}
 	// from the probe's evidence for every provider, network-only ones
 	// included (FP2-MODERN.md, "The index flag"); once the post-quantum
 	// marker is set the export replaces it (FP2-PROTOCOL.md §12.4)

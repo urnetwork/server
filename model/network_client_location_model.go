@@ -4104,6 +4104,9 @@ type providerCountFilter struct {
 	// The zero-carry verdicts in force (provider_zero_carry.go): providers
 	// whose contracts from several networks carried nothing.
 	zeroCarry map[server.Id]bool
+	// The providers the last score export offers from their country's reserve
+	// (provider_country_reserve.go), which the reliability gate does not hold.
+	countryReserve map[server.Id]bool
 	// The URL-success rule's country guard with the kill switch and floor it
 	// was decided under, set by each consumer after the filter loads: a fleet
 	// pass counts its own population under its own settings, a scoped reader
@@ -4169,6 +4172,7 @@ func newProviderCountFilter(ctx context.Context, loadEgressEvidence bool) provid
 		reliabilityFailed:       map[server.Id]bool{},
 		tlsAuthenticationFailed: GetAllProviderEgressTLSAuthenticationFailedClientIds(ctx),
 		zeroCarry:               getProviderZeroCarryClientIds(ctx, nil, now),
+		countryReserve:          getProviderCountryReserveClientIds(ctx, nil, now),
 		countryCodes:            GetAllProviderEgressCountryCodes(ctx),
 		modernEvidence:          getProviderModernEvidenceRecords(ctx, nil),
 	}
@@ -4202,8 +4206,13 @@ func (self providerCountFilter) isBlackholed(clientId server.Id) bool {
 
 // A hard exclusion: absent from every result and count, force_minimum and
 // an explicit client id included. The common gates, a zero-carry verdict,
-// and a connected provider without a completed reliability check.
+// and a connected provider without a completed reliability check. For a
+// provider on offer from its country's reserve the reliability gate is waived
+// and every other one holds.
 func (self providerCountFilter) hasHardEgressFailure(clientId server.Id) bool {
+	if self.countryReserve[clientId] {
+		return self.arinRisk[clientId] || self.tlsAuthenticationFailed[clientId] || self.zeroCarry[clientId]
+	}
 	return self.hasCommonGateFailure(clientId) || self.zeroCarry[clientId] || self.reliabilityUnchecked[clientId]
 }
 
@@ -5589,6 +5598,10 @@ type ClientScore struct {
 	// out. Unexported, so never encoded: a reader lends it from Online as it
 	// lends every member there.
 	countryFloor bool
+	// Whether the score is online from its country's reserve
+	// (provider_country_reserve.go). Unexported, so never encoded: its weight
+	// puts it after the others there.
+	countryReserve bool
 }
 
 // A target's public supply, as the score export counted it for the location
@@ -6022,6 +6035,9 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 	})
 
 	countFilter := newProviderCommonFilterForClients(ctx, slices.Collect(maps.Keys(cohort)))
+	// this export decides its own reserve below, and none of what it decides
+	// before reads the last one's
+	countFilter.countryReserve = nil
 	glog.Infof(
 		"[nclm]reliability check: %d connected providers held without a completed one (rule applies: %t)\n",
 		len(countFilter.reliabilityUnchecked),
@@ -6078,6 +6094,15 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 	if err := writeArindbCanaryDecision(ctx, arindbDecision, ttl); err != nil {
 		return fmt.Errorf("publish arindb canary decision: %w", err)
 	}
+
+	// The country reserve (provider_country_reserve.go), before the reliability
+	// gate takes its providers out of the maps: from here on the filter decides
+	// them as every reader of the published reserve does.
+	countryReserve := newClientScoreCountryReserve(pendingScores, countFilter, egressSettings)
+	countFilter.countryReserve = countryReserve.servingClientIds
+	pendingScores = countryReserve.targetRows(pendingScores)
+	setProviderCountryReserve(ctx, countryReserve, server.NowUtc().Add(ttl))
+	glog.Infof("[nclm]country reserve: %s\n", countryReserve.logSummary())
 
 	targetMaps := newClientScoreTargetMaps(pendingScores, knownLocationGroupIds, countFilter.hasHardEgressFailure)
 	locationClientScores := targetMaps.locationClientScores
@@ -6325,6 +6350,7 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 	supply := newClientScoreSupply(manifestTime, locationClientScores, departedTargets, countryCodes)
 	supply.countryFloor = maps.Clone(countryFloor.countryCounts)
 	supply.countryFloorFleet = countryFloor.fleetCounts()
+	supply.countryReserve = maps.Clone(countryReserve.countryCounts)
 	supply.pool = &clientScorePool{
 		onlineCount:            onlineCount + len(countryFloor.strictClientIds),
 		reliabilityFailedCount: countFilter.reliabilityGateFailedCount(),
