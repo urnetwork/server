@@ -45,7 +45,9 @@
 //     meter counts (§20.6's share row: a cross-network share is FriendsAndFamily, escrowed as Public from the dialer's
 //     network, both directions; owner decision 11), the relay meter's debits are exactly each relayed contract's
 //     settled count and each share contract's payout its own, recomputed from its close reports, none overdraws, and
-//     together they cover at least the bytes the clients moved; every network of the case alike.
+//     together with what went between two devices directly, which no meter counts (owner decision 1593), they cover at
+//     least the bytes the clients moved; every network of the case alike. TestE2eItBridgeStatic's network turns its
+//     direct links off, so each byte of it is relayed and paid.
 //
 // What the case found in the product, and where each stands (2026-11-22):
 //
@@ -120,7 +122,8 @@ func TestE2eItBridge(t *testing.T) {
 }
 
 // The case's static half, smaller and with no churn: every subnet and forward joins, and every client reaches exactly
-// what the document grants it, by TCP, UDP and ICMP, in the sweep; then the oracle and the ledgers.
+// what the document grants it, by TCP, UDP and ICMP, in the sweep; then the oracle and the ledgers. The network's
+// direct_links is off, so its links relay every byte, which the network pays.
 func TestE2eItBridgeStatic(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultItBridgeSettings()
@@ -128,6 +131,7 @@ func TestE2eItBridgeStatic(t *testing.T) {
 		settings.ForwardCount = 2
 		settings.ForwardHostCount = 1
 		settings.ClientCount = 3
+		settings.DirectLinksOff = true
 		world := NewItBridgeWorld(t, settings)
 		ctx, cancel := world.world.StepContext(t.Context(), world.world.HostsSettings().CaseTimeout)
 		defer cancel()
@@ -831,7 +835,7 @@ func (self *ItBridgeWorld) settledShareContracts(ctx context.Context, ledgerCtx 
 	}
 }
 
-// The network's relayed contracts once every one closed, or past ledgerCtx's bound the ones that stayed open reported
+// The network's relayed and direct contracts once every one closed, or past ledgerCtx's bound the ones that stayed open reported
 // and left out, with how many did: the ledgers still reconcile the closed ones, since an open contract's reservation
 // debits nothing until it settles. ctx bounds the reads, so the bound never ends one before it can name what is open.
 func (self *ItBridgeWorld) closedContracts(ctx context.Context, ledgerCtx context.Context, t testing.TB) ([]*ItBridgeRelayedContract, int) {
@@ -841,9 +845,9 @@ func (self *ItBridgeWorld) closedContracts(ctx context.Context, ledgerCtx contex
 	stayedOpenCount := 0
 	for {
 		var err error
-		contracts, err = itBridgeRelayedContracts(ctx, networkId)
+		contracts, err = itBridgeNetworkContracts(ctx, networkId)
 		if err != nil {
-			t.Fatalf("%s's relayed contracts: %v", self.settings.NetworkName, err)
+			t.Fatalf("%s's contracts: %v", self.settings.NetworkName, err)
 		}
 		open := 0
 		for _, contract := range contracts {
@@ -858,11 +862,11 @@ func (self *ItBridgeWorld) closedContracts(ctx context.Context, ledgerCtx contex
 		case <-ledgerCtx.Done():
 			for _, contract := range contracts {
 				if contract.Open {
-					t.Errorf("%s's relayed contract %s from %s is still open, close reports %v, checkpoints %v", self.settings.NetworkName,
-						contract.ContractId, contract.SourceId, contract.CloseReports, contract.CheckpointReports)
+					t.Errorf("%s's contract %s from %s, direct %t, is still open, close reports %v, checkpoints %v", self.settings.NetworkName,
+						contract.ContractId, contract.SourceId, contract.Direct, contract.CloseReports, contract.CheckpointReports)
 				}
 			}
-			t.Errorf("%d of %s's %d relayed contracts stayed open past the ledgers' bound of %s: %v", open, self.settings.NetworkName, len(contracts),
+			t.Errorf("%d of %s's %d contracts stayed open past the ledgers' bound of %s: %v", open, self.settings.NetworkName, len(contracts),
 				self.settings.LedgerTimeout, ledgerCtx.Err())
 			stayedOpenCount = open
 		case <-time.After(self.settings.LedgerPollInterval):
@@ -876,23 +880,38 @@ func (self *ItBridgeWorld) closedContracts(ctx context.Context, ledgerCtx contex
 	}), stayedOpenCount
 }
 
-// The network's ledgers against its closed relayed contracts and the case's share contracts (Reconcile), as §20.6
-// bills them: the relay meter exactly what its relayed contracts settle; each share contract it dialed escrowed from
+// The network's ledgers against its closed contracts and the case's share contracts (Reconcile), as §20.6 bills them: the
+// relay meter exactly what its relayed contracts settle, and nothing for a direct one, of which there is none while the
+// network's direct_links is off; each share contract it dialed escrowed from
 // its balances alone, both directions, and paid exactly what the contract settles, with nothing on any meter; the
 // balances lost exactly what its meters debited and what share escrow drew from them, paid or still reserved by a
-// contract that never settled; nothing overdrawn; and its relayed and share contracts covering what its clients moved.
+// contract that never settled; nothing overdrawn; and its relayed, direct and share contracts covering what its clients
+// moved.
 func (self *ItBridgeWorld) reconcileLedgers(t testing.TB, ledgers *WorldLedgers, contracts []*ItBridgeRelayedContract, stayedOpenCount int,
 	shares []*ItBridgeShareContract) {
 	t.Helper()
 	networkId := self.network.NetworkId
 	ledger := ledgers.Networks[networkId]
-	settled := int64(0)
+	settled, relayedCount, direct, directCount := int64(0), 0, int64(0), 0
 	for _, contract := range contracts {
+		if contract.Direct {
+			direct += contract.UsedByteCount()
+			directCount += 1
+			if 0 < contract.RelayDebitRowCount {
+				t.Errorf("direct contract %s cost %d B in %d rows on the relay meter, where bytes between two devices count nothing",
+					contract.ContractId, contract.RelayDebitByteCount, contract.RelayDebitRowCount)
+			}
+			continue
+		}
+		relayedCount += 1
 		settled += contract.SettledByteCount()
 		if contract.RelayDebitByteCount != contract.SettledByteCount() || contract.RelayDebitRowCount == 0 {
 			t.Errorf("relayed contract %s settles %d B from reports %v, and the relay meter journaled %d B in %d rows",
 				contract.ContractId, contract.SettledByteCount(), contract.CloseReports, contract.RelayDebitByteCount, contract.RelayDebitRowCount)
 		}
+	}
+	if self.settings.DirectLinksOff && 0 < directCount {
+		t.Errorf("%d of %s's contracts rode a direct connection, which the network turned off", directCount, self.settings.NetworkName)
 	}
 	// what share escrow drew from this network's balances, on any share contract: what a settled one paid from them, and
 	// what an unsettled one still reserves there
@@ -945,14 +964,14 @@ func (self *ItBridgeWorld) reconcileLedgers(t testing.TB, ledgers *WorldLedgers,
 		}
 	}
 	if 0 < stayedOpenCount+unsettledCount {
-		t.Logf("%s's contracts' cover of the clients' bytes goes unchecked, since %d relayed contracts stayed open and %d share contracts it dialed did not settle",
+		t.Logf("%s's contracts' cover of the clients' bytes goes unchecked, since %d contracts between its devices stayed open and %d share contracts it dialed did not settle",
 			self.settings.NetworkName, stayedOpenCount, unsettledCount)
-	} else if settled+shareSettled < int64(payload) {
-		t.Errorf("%s's relayed contracts settle %d B and the share contracts it dialed %d B, under the %d B of requests and answers the clients moved",
-			self.settings.NetworkName, settled, shareSettled, payload)
+	} else if settled+direct+shareSettled < int64(payload) {
+		t.Errorf("%s's relayed contracts settle %d B, its direct ones carried %d B and the share contracts it dialed settle %d B, under the %d B of requests and answers the clients moved",
+			self.settings.NetworkName, settled, direct, shareSettled, payload)
 	}
-	t.Logf("%s's ledgers: %d relayed contracts settle %d B, the relay meter %d B, every meter %d B; %d share contracts it dialed settle %d B, and share escrow paid %d B from its balances; the balances lost %d B; the clients' reached attempts moved %d B",
-		self.settings.NetworkName, len(contracts), settled, relay, metered, dialedCount, shareSettled, sharePaid, ledger.DebitedByteCount(), payload)
+	t.Logf("%s's ledgers: %d direct contracts carried %d B; %d relayed contracts settle %d B, the relay meter %d B, every meter %d B; %d share contracts it dialed settle %d B, and share escrow paid %d B from its balances; the balances lost %d B; the clients' reached attempts moved %d B",
+		self.settings.NetworkName, directCount, direct, relayedCount, settled, relay, metered, dialedCount, shareSettled, sharePaid, ledger.DebitedByteCount(), payload)
 }
 
 // Logs what the case did: attempts by phase, protocol and outcome, arrivals by destination, and each device's wires.
