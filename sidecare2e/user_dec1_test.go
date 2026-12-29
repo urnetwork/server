@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"maps"
@@ -218,6 +219,24 @@ func userDecSameFiles(before map[string][]byte, after map[string][]byte) bool {
 	return maps.EqualFunc(before, after, bytes.Equal)
 }
 
+// What became of the files of before in after, by name and size alone.
+func userDecFileChanges(before map[string][]byte, after map[string][]byte) string {
+	changes := []string{}
+	for _, path := range slices.Sorted(maps.Keys(before)) {
+		if content, found := after[path]; !found {
+			changes = append(changes, fmt.Sprintf("%s (%d bytes) is gone", path, len(before[path])))
+		} else if !bytes.Equal(before[path], content) {
+			changes = append(changes, fmt.Sprintf("%s went from %d to %d bytes", path, len(before[path]), len(content)))
+		}
+	}
+	for _, path := range slices.Sorted(maps.Keys(after)) {
+		if _, found := before[path]; !found {
+			changes = append(changes, fmt.Sprintf("%s (%d bytes) is new", path, len(after[path])))
+		}
+	}
+	return strings.Join(changes, "; ")
+}
+
 // An attempt the phone refuses with code, and which leaves every file it could have moved as it was.
 func (self *userDecPhone) refuseStartOver(ctx context.Context, t testing.TB, running bool, code string) {
 	t.Helper()
@@ -233,8 +252,8 @@ func (self *userDecPhone) refuseStartOver(ctx context.Context, t testing.TB, run
 // The old device's files are where the start over put them, byte for byte, and none says what the note does.
 func (self *userDecPhone) requireRetained(t testing.TB, sealed map[string][]byte) {
 	t.Helper()
-	if !userDecSameFiles(sealed, userDecFiles(t, self.retainedDirectory())) {
-		t.Fatal("the phone did not keep the old device's sealed files as they were")
+	if kept := userDecFiles(t, self.retainedDirectory()); !userDecSameFiles(sealed, kept) {
+		t.Fatalf("the phone did not keep the old device's sealed files as they were: %s", userDecFileChanges(sealed, kept))
 	}
 	for path, content := range userDecFiles(t, self.settings.StateDir) {
 		if bytes.Contains(content, []byte(self.note)) {
@@ -427,18 +446,22 @@ func TestE2eUserDec1(t *testing.T) {
 			t.Fatal("an attempt that was refused changed the lost network's files")
 		}
 
-		// 2. The app stops once the old files have moved and before the phone has written that they did: the state
-		// directory takes no new file, so the start over ends between the two.
-		temporary := filepath.Join(home.settings.StateDir, "tmp")
-		if err := os.Chmod(temporary, 0o500); err != nil {
+		// 2. The app stops once the old files have moved and before the phone has written that the device is gone. Its
+		// receipt goes first (DESIGN.md 5.9), so what fails is what follows the move: the directory the files go to takes
+		// them and can't be opened, so the phone can't tell that their move is kept, and the start over ends there.
+		retainedParent := filepath.Dir(home.retainedDirectory())
+		if err := os.MkdirAll(retainedParent, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(retainedParent, 0o300); err != nil {
 			t.Fatal(err)
 		}
 		restored := false
 		restore := func() {
 			if !restored {
 				restored = true
-				if err := os.Chmod(temporary, 0o700); err != nil {
-					t.Errorf("give the phone its state directory back: %v", err)
+				if err := os.Chmod(retainedParent, 0o700); err != nil {
+					t.Errorf("give the phone the old device's directory back: %v", err)
 				}
 			}
 		}
@@ -469,7 +492,8 @@ func TestE2eUserDec1(t *testing.T) {
 		home.requireRetained(t, sealed)
 		work.reopen(ctx, t)
 
-		// 3. The new device's enrollment is what removes the old one's files, and it removes nothing of the network.
+		// 3. The old device's files stay through the new one's enrollment, until the network's log shows it let in: until
+		// then the start over can be taken back (DESIGN.md 5.9, owner decision 1175).
 		if qualification.falls() {
 			// api bound the new device and the phone hears nothing of it: it still waits, with the old device's files
 			over := qualification.put(t, world, sidecart3.T3ApiFault{Method: http.MethodPost, PathPrefix: "/sidecar/bind", Count: 1})
@@ -487,9 +511,7 @@ func TestE2eUserDec1(t *testing.T) {
 		if replacement.SidecarId == home.sidecarId {
 			t.Fatal("the phone enrolled as the device whose keys it lost")
 		}
-		if left := userDecFiles(t, filepath.Join(home.settings.StateDir, "retained-net")); len(left) != 0 {
-			t.Fatalf("the phone still keeps %d of the old device's files", len(left))
-		}
+		home.requireRetained(t, sealed)
 		dana := newCasePerson(closing, "dana", nil)
 		oldId, newId, secondId := home.sidecarId.String(), replacement.SidecarId.String(), second.sidecarId.String()
 		dana.sees(ctx, t, "second phone", "devices before the revocation", casePersonDevices(second.app),
@@ -510,6 +532,10 @@ func TestE2eUserDec1(t *testing.T) {
 		if _, err := home.app.Core().ConfigFollower().WaitStanding(ctx); err != nil {
 			t.Fatalf("the approved phone did not verify its network: %v", err)
 		}
+		// what goes is the old device's files, and nothing of the network
+		userRecoveryWait(ctx, t, "the old device's files to go with the new one's admission", func() (bool, error) {
+			return len(userDecFiles(t, filepath.Join(home.settings.StateDir, "retained-net"))) == 0, nil
+		})
 		position := uint64(0)
 		if qualification.falls() {
 			// the revocation is in the network's log, and the phone that signed it hears nothing: Dana is told that it goes

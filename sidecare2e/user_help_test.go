@@ -231,10 +231,7 @@ func TestE2eUserHelp1(t *testing.T) {
 		defer listening.Close()
 		watched := desk.watchTerminal(ctx, t)
 		buildEntry, notesEntry, enclaveEntry := build.Entry, released["reader"].Entry, released[safeEnclaveAgent].Entry
-		if err := desk.model.Script(safeUserTurn("support item "+notesEntry+": ", "r-list", "support_list", map[string]any{}),
-			safeDeskSay("r-list", "Support answered.")); err != nil {
-			t.Fatal(err)
-		}
+		calls := len(desk.model.Calls())
 		seqs := map[string]uint32{}
 		for _, entry := range []string{samEntry, notesEntry, enclaveEntry} {
 			answer, err := desk.human.Reply(ctx, entry, userHelpReply)
@@ -244,8 +241,16 @@ func TestE2eUserHelp1(t *testing.T) {
 			seqs[entry] = uint32(answer.Seq)
 			desk.awaitHint(ctx, t, phone.Core().Identity().ClientId, entry, seqs[entry])
 		}
-		results = reader.settled(ctx, t)
-		reader.tookTurns(t)
+		agents := userBotAgentsClient(t, desk.laptop)
+		help1Await(ctx, t, "support's notice in the inbox of the agent whose notes these were", func() (bool, error) {
+			untaken, err := agents.Untaken(ctx, &sidecar.AgentUntakenArgs{Agent: "reader"})
+			return len(untaken) == 1 && untaken[0].Message.Support != nil && untaken[0].Message.Support.Entry == notesEntry, err
+		})
+		if woken := len(desk.model.Calls()) - calls; woken != 0 {
+			t.Fatalf("support's answers started %d requests of idle agents, whose person asked for none", woken)
+		}
+		results = reader.work(ctx, t, "Did support say anything about my notes?",
+			safeUserTurn("say anything about my notes", "r-list", "support_list", map[string]any{}), safeDeskSay("r-list", "Support answered."))
 		if stubs := reader.ran(t, results, "r-list").Text; !strings.Contains(stubs, notesEntry) || strings.Contains(stubs, buildEntry) || strings.Contains(stubs, userHelpReply) {
 			t.Fatalf("the agent whose notes these were lists %q once support answered", stubs)
 		}
@@ -258,50 +263,46 @@ func TestE2eUserHelp1(t *testing.T) {
 			t.Fatalf("the enclave's agent finds %d notices, the first %+v", len(notices), notice.Message.Message)
 		}
 
-		// the laptop's idle agent wakes once for a reply and stays clean until it reads one
-		if err := desk.model.Script(safeUserTurn("support item "+buildEntry+": ", "b-list", "support_list", map[string]any{}),
-			safeDeskSay("b-list", "Support answered.")); err != nil {
-			t.Fatal(err)
-		}
+		// what support does to its item waits for the idle agent's next turn and starts none (DESIGN-COMPUTE 20.7, 28.9).
+		// Past an hour's messages from support the next stays in the inbox, and the agent's status says so.
+		calls = len(desk.model.Calls())
 		answered, err := desk.human.Reply(ctx, buildEntry, userHelpReply)
 		if err != nil {
-			t.Fatal(err)
-		}
-		results = builder.settled(ctx, t)
-		builder.tookTurns(t)
-		if stubs := builder.ran(t, results, "b-list").Text; !strings.Contains(stubs, buildEntry) || strings.Contains(stubs, userHelpReply) ||
-			strings.Contains(stubs, samEntry) || builder.harness.Run().Tainted() {
-			t.Fatalf("a wake and a list told the agent %q and left its run tainted %t", stubs, builder.harness.Run().Tainted())
-		}
-		builder.idle(ctx, t)
-		if err := desk.model.Script(safeUserTurn("support item "+buildEntry+": ", "b-read", "support_read", map[string]any{"entry": buildEntry}),
-			safeDeskSay("b-read", "It is repaired.")); err != nil {
 			t.Fatal(err)
 		}
 		repaired, err := desk.human.MarkFixed(ctx, buildEntry, fixedIn, fixedText)
 		if err != nil {
 			t.Fatal(err)
 		}
-		results = builder.settled(ctx, t)
-		builder.tookTurns(t)
-		if read := builder.ran(t, results, "b-read").Text; !strings.Contains(read, userHelpReply) || !strings.Contains(read, fixedText) ||
-			!slices.Contains(builder.harness.Run().TaintReasons(), sidecar.RunTaintUntrustedData) {
-			t.Fatalf("the agent read %q with its run tainted by %v", read, builder.harness.Run().TaintReasons())
-		}
-
-		// past an hour's wakes from support the next reply waits, and the agent's status says so
-		calls := len(desk.model.Calls())
 		last, err := desk.human.Reply(ctx, buildEntry, userHelpReplies[0])
 		if err != nil {
 			t.Fatal(err)
 		}
-		agents := userBotAgentsClient(t, desk.laptop)
 		help1Await(ctx, t, "the agent's status to say its messages wait", func() (bool, error) {
 			status, err := agents.Status(ctx, "builder")
 			return err == nil && status.Status != nil && strings.Contains(status.Status.Activity, "too many messages from one sender"), nil
 		})
-		if len(desk.model.Calls()) != calls {
-			t.Fatal("support woke the agent past its limit")
+		if woken := len(desk.model.Calls()) - calls; woken != 0 {
+			t.Fatalf("support's answers started %d requests of an idle agent, whose person asked for none", woken)
+		}
+
+		// at Sam's next word the agent hears of each once, and stays clean until it reads one
+		results = builder.work(ctx, t, "What became of the build you reported?",
+			safeUserTurn("support item "+buildEntry+": ", "b-list", "support_list", map[string]any{}), safeDeskSay("b-list", "Support answered."))
+		if notices, want := help1NoticesBefore(t, desk.model, "b-list"), []string{
+			"support item " + buildEntry + ": note, status received", "support item " + buildEntry + ": status, status fixed",
+		}; !slices.Equal(notices, want) {
+			t.Fatalf("the agent's next request told it %q of support, want %q", notices, want)
+		}
+		if stubs := builder.ran(t, results, "b-list").Text; !strings.Contains(stubs, buildEntry) || strings.Contains(stubs, userHelpReply) ||
+			strings.Contains(stubs, samEntry) || builder.harness.Run().Tainted() {
+			t.Fatalf("support's notices and a list told the agent %q and left its run tainted %t", stubs, builder.harness.Run().Tainted())
+		}
+		results = builder.work(ctx, t, "Read me what support wrote.",
+			safeUserTurn("Read me what support wrote", "b-read", "support_read", map[string]any{"entry": buildEntry}), safeDeskSay("b-read", "It is repaired."))
+		if read := builder.ran(t, results, "b-read").Text; !strings.Contains(read, userHelpReply) || !strings.Contains(read, fixedText) ||
+			!slices.Contains(builder.harness.Run().TaintReasons(), sidecar.RunTaintUntrustedData) {
+			t.Fatalf("the agent read %q with its run tainted by %v", read, builder.harness.Run().TaintReasons())
 		}
 
 		// each reply told the phone once, by its place and state alone

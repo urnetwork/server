@@ -550,6 +550,7 @@ func (self *userScope1) removeFresh(ctx context.Context) {
 			t.Errorf("the removal's notice does not say %q: %s", want, planned.Plan.Notice)
 		}
 	}
+	request = userTeamShownRemoval(t, cleo.MemberId, answer)
 	closing.shows(userScope1Admin, "the removal's notice", planned.Plan.Notice, "Google and Microsoft are not told", "Microsoft after 90 days")
 	func() {
 		cleo.stateLock.Lock()

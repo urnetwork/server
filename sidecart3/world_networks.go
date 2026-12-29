@@ -1486,7 +1486,8 @@ func (self *T3Network) bootstrapByFollower(ctx context.Context, owner *T3Device)
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, self.world.settings.SyncTimeout)
 	defer cancel()
-	if _, err := follower.WaitStanding(waitCtx); err != nil {
+	client, err := follower.WaitStanding(waitCtx)
+	if err != nil {
 		status := follower.Status()
 		follower.Close()
 		return fmt.Errorf("%s's follower did not bootstrap %s (%s: %s): %w", owner.Name, self.Name, status.State, status.Reason, err)
@@ -1513,6 +1514,7 @@ func (self *T3Network) bootstrapByFollower(ctx context.Context, owner *T3Device)
 		defer owner.stateLock.Unlock()
 		owner.follower = follower
 	}()
+	owner.teeConfig(client)
 	func() {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
@@ -1853,15 +1855,26 @@ func (self *T3Device) follow(ctx context.Context, genesis [sha256.Size]byte) err
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	if _, err := follower.WaitStanding(ctx); err != nil {
+	client, err := follower.WaitStanding(ctx)
+	if err != nil {
 		status := follower.Status()
 		follower.Close()
 		return fmt.Errorf("%s's follower did not stand, %s (%s): %w", self.Name, status.State, status.Reason, err)
 	}
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	self.follower = follower
+	func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.follower = follower
+	}()
+	self.teeConfig(client)
 	return nil
+}
+
+// Tells the world's ConfigTee of the client of a follower that stands.
+func (self *T3Device) teeConfig(client *sidecar.ConfigClient) {
+	if configTee := self.t3Settings.ConfigTee; configTee != nil {
+		configTee(self.Name, client)
+	}
 }
 
 // The device's EvsClient, made at the first call as a host makes it (Sidecar.EvsClientArgs): SidecarApi's transport,

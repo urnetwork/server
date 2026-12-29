@@ -209,8 +209,8 @@ func TestE2eUserHome7Move(t *testing.T) {
 		closing.expect(&caseNetwork{
 			network: world.Network, client: core.ConfigFollower().Client(), reached: true, files: []*caseRepoFile{notes},
 			statements: []string{"indexer_set by nas", "sidecar_admit by nas", "repo_create by nas",
-				// the log says that the storage comes from the NAS, and once all of it has arrived that nothing does any more
-				"indexer_set by nas", "indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas"},
+				// the log says that the storage comes from the NAS. That nothing does any more it says once the copy there is deleted
+				"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas"},
 			deviceNames: map[sidecar.Id]string{
 				nas.Binding.SidecarId: "nas", laptop.Binding.SidecarId: "laptop", desktop.Binding.SidecarId: "desktop", core.Identity().SidecarId: "phone",
 			},

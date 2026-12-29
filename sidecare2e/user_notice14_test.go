@@ -111,8 +111,8 @@ func notice14Site(name string, logId sidecar.Id) string {
 }
 
 // Starts a sync of logId by reader, and holds it. who names it apart from any other sync the case holds. The caller
-// releases it before its world closes. A device's own sync of the log can come to the barrier first, which no actor's
-// name tells apart, so the log is held only once this reader has marked it as being read.
+// releases it before its world closes. Another device's sync of the log can come to the barrier first, which no actor's
+// name tells apart, so the log is held only once this reader is the one that reads it.
 func holdNotice14Sync(ctx context.Context, t testing.TB, world *World, who string, reader *sidecar.RecordReader, logId sidecar.Id) *notice14Sync {
 	t.Helper()
 	net := world.T3().Net()
@@ -126,7 +126,7 @@ func holdNotice14Sync(ctx context.Context, t testing.TB, world *World, who strin
 		self := &notice14Sync{barriers: barriers, site: sidecartest.ActorBarrierSite(actor.Name(), site)}
 		self.run = barriers.Start(actor, func() error { return reader.Sync(actor.Context(), logId) })
 		held = barriers.AwaitHeldOrEnded(ctx, site, actor.Name(), self.run)
-		if _, complete := reader.Streams(logId); held == nil && !complete {
+		if held == nil && reader.ReadingForTest(logId) {
 			return self
 		}
 		self.finish(ctx, t)

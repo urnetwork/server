@@ -386,6 +386,41 @@ func TestStorageIncludedWhateverTheAccountOwes(t *testing.T) {
 	})
 }
 
+// What is refused, what the credit is said to lack and what a plan's part is worth all go by the settings' own ledger, as
+// the reserve and the hourly charge do (TIER-27): under one whose gigabyte is a thousandth, a network that stores such a
+// gigabyte above its plan needs the credit of a whole one. By the defaults' price a thousandth of it would do.
+func TestStorageIncludedIsPricedByItsLedger(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := t.Context()
+		testingStorageIncluded(t)
+		ledger := sidecarmodel.DefaultComputeLedgerSettings()
+		target, month := ledger.StorageRetentionTargetNanoUsd(testStorageIncludedGb), ledger.StorageNanoUsd(testStorageIncludedPro, ledger.StorageMonthTime)
+		ledger.StorageGbByteCount /= 1000
+		t.Cleanup(Testing_SetNetworkStorageLedger(ledger))
+		networkId := testingStorageIncludedNetwork(t, ctx)
+		testingStorageIncludedPro(ctx, networkId, true)
+		testingStorageChargeAccount(ctx, networkId, sidecarmodel.ComputeAccountStateActive)
+		testingStorageChargeStored(ctx, networkId, testStorageIncludedPro+testStorageIncludedGb/1000)
+
+		testingStorageChargeSettled(ctx, networkId, target-1)
+		refusal := testingStorageIncludedRead(t, ctx, networkId).refusal
+		if refusal == nil || refusal.Limit != target {
+			t.Fatalf("a nano-USD short of the ledger's price: refused as %+v, want for %d", refusal, target)
+		}
+		credit, err := ReadNetworkStorageCredit(ctx, networkId, 0, 0)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, credit.MissingNanoUsd, int64(1))
+
+		testingStorageChargeSettled(ctx, networkId, target)
+		if refusal := testingStorageIncludedRead(t, ctx, networkId).refusal; refusal != nil {
+			t.Errorf("paid at the ledger's price, and refused as %+v", refusal)
+		}
+		bundle, err := ReadNetworkStorageBundle(ctx, networkId)
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, bundle.MonthNanoUsd, 1000*month)
+	})
+}
+
 // A seat more raises the pool at once. One that is removed counts until its paid time ends; then the pool falls, new
 // files are refused, and what is stored stays.
 func TestStorageIncludedFollowsThePaidSeats(t *testing.T) {

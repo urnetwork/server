@@ -979,6 +979,21 @@ func requireUserTeam1Table(ctx context.Context, t testing.TB, admins map[string]
 	}
 }
 
+// The removal of memberId that a person confirms in their app: it names the plan that the app showed them, whose answer
+// shown is.
+func userTeamShownRemoval(t testing.TB, memberId sidecar.Id, shown string) string {
+	t.Helper()
+	planned := struct {
+		Plan struct {
+			PlanId string `json:"plan_id"`
+		} `json:"plan"`
+	}{}
+	if err := json.Unmarshal([]byte(shown), &planned); err != nil || planned.Plan.PlanId == "" {
+		t.Fatalf("the plan of a removal names none: %s, %v", shown, err)
+	}
+	return fmt.Sprintf(`{"member_id":%q,"plan_id":%q}`, memberId, planned.Plan.PlanId)
+}
+
 // Ben reads what the removal ends, and confirms it.
 func removeUserTeam1InTheApp(ctx context.Context, t testing.TB, closing *caseClose, ben, cleo *userTeam1AppPerson) {
 	t.Helper()
@@ -1001,6 +1016,7 @@ func removeUserTeam1InTheApp(ctx context.Context, t testing.TB, closing *caseClo
 		t.Errorf("the removal's plan reads %s", answer)
 	}
 	closing.Screens().Showed("Ben's phone", "the removal", answer)
+	request = userTeamShownRemoval(t, cleo.member.MemberId, answer)
 	removed := struct {
 		userDecTeamAnswer
 		Denied     bool `json:"denied"`
