@@ -338,6 +338,8 @@ func TestE2eUserSite4Fill(t *testing.T) {
 	}
 	requireUserSdkFixture(t)
 	closing := newCaseClose(t, "SITE-4", nil)
+	// The case holds that each was used: each browser hears its own once.
+	closing.settings.Privacy.UnshownKindReasons["a site's password"] = "it is filled into the page's field, and the unlock's prompt names the site and the account alone"
 	e2eTestEnv().Run(t, func(t testing.TB) { runUserSite4Fill(t, run, closing, binary) })
 	run.Complete()
 }
