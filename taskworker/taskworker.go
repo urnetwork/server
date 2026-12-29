@@ -1078,6 +1078,8 @@ func initTaskWorkerWithSettings(ctx context.Context, settings *task.TaskWorkerSe
 		// §8.6's second close of the contracts of what an entry suspended,
 		// parked or revoked, which those effects schedule
 		task.NewTaskTarget(model.CloseConfigLogSubjectContractsTask),
+		// §7.10's records of a removed mail receiver in a root that was restoring, which its effects schedule
+		task.NewTaskTarget(model.WriteRemovedMailRecordsTask),
 		task.NewTaskTargetWithPost(
 			work.AbuseActionPass,
 			work.AbuseActionPassPost,
