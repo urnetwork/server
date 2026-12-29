@@ -332,6 +332,69 @@ func TestSmtpDkimRemovalDeletesSelectorsInItsOwnWrite(t *testing.T) {
 	})
 }
 
+// A person's removal of a device's client, as at ur.io, takes the device's selectors out of DNS in its own write: where
+// the network keeps its log on its own devices no revocation follows here. The client that the device moved on from takes
+// none, and neither does one that was only deactivated. The device publishes what it held again once it is signed in
+// again, and nobody else does; what it had retired itself stays gone.
+func TestSmtpDkimClientRemovalDeletesSelectors(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		world := newSmtpApiWorld(t, ctx)
+		now := server.NowUtc()
+		identityKey := testSidecarKey(t)
+		clientIds := []server.Id{}
+		for generation := range int64(2) {
+			record := testSidecarBindingRecord(t, world.networkId, world.caller.SidecarId, identityKey, generation+1)
+			if outcome, _ := BindSidecarIdentity(ctx, record, now); outcome != SidecarBindAppended {
+				t.Fatalf("bind generation %d: %s", generation+1, outcome)
+			}
+			clientIds = append(clientIds, record.ClientId)
+		}
+		held, retired := smtpTestSelector(), smtpTestSelector()
+		if _, err := world.call(ctx, []string{held, retired}, world.domain, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := world.call(ctx, nil, world.domain, []string{retired}); err != nil {
+			t.Fatal(err)
+		}
+		owner := func(selector string) string { return selector + "._domainkey." + world.apex }
+		for _, step := range []struct {
+			name     string
+			clientId server.Id
+			reason   sidecar.RevocationReason
+			isServed bool
+		}{
+			{name: "the client it moved on from", clientId: clientIds[0], reason: sidecar.RevocationReasonRemoved, isServed: true},
+			{name: "a rest", clientId: clientIds[1], reason: sidecar.RevocationReasonDeactivated, isServed: true},
+			{name: "its removal", clientId: clientIds[1], reason: sidecar.RevocationReasonRemoved},
+		} {
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.Raise(ApplyRemovalEffectsInTx(ctx, tx, NewClientRemoval(world.networkId, []server.Id{step.clientId}, step.reason, now.Add(time.Minute))))
+			}, server.TxReadCommitted)
+			for _, selector := range []string{held, retired} {
+				if served := smtpTestServed(t, ctx, world.root, owner(selector)); served != step.isServed {
+					t.Fatalf("after %s: %s served %t", step.name, owner(selector), served)
+				}
+			}
+		}
+
+		thief := *world
+		thief.caller = &SmtpDkimKeysCaller{NetworkId: world.networkId, ClientId: server.NewId(), SidecarId: server.NewId()}
+		if _, err := thief.call(ctx, []string{held}, world.domain, nil); err == nil || smtpTestServed(t, ctx, world.root, owner(held)) {
+			t.Fatalf("another device published the removed selector: %v", err)
+		}
+		if _, err := world.call(ctx, []string{retired}, world.domain, nil); err == nil || smtpTestServed(t, ctx, world.root, owner(retired)) {
+			t.Fatalf("the device published a selector again that it had retired: %v", err)
+		}
+		if result, err := world.call(ctx, []string{held}, world.domain, nil); err != nil || !slices.Equal(result.Published, []string{held}) {
+			t.Fatalf("publish again %+v, %v", result, err)
+		}
+		if state, removeTime := smtpTestDkimKeyState(ctx, held, world.domain); state != SmtpDkimKeyStatePublished || removeTime != nil || !smtpTestServed(t, ctx, world.root, owner(held)) {
+			t.Fatalf("the device's selector is %q, removed at %v", state, removeTime)
+		}
+	})
+}
+
 // A selector the zone lost, or holds with another key, comes back when its own device publishes it again (§15.9.1): one
 // journal write, no second row, for a burner's as for the network's own, and the fault the check found reads as the
 // device's fix until the next check. Another sidecar's publish of it writes nothing.

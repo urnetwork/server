@@ -321,6 +321,21 @@ func (self *directComputeWorld) publishCatalog(ctx context.Context) {
 	}
 }
 
+// Records the pass of the search engine's gate, as an operator does: until then the broker takes no search for it (decision
+// 1498).
+func (self *directComputeWorld) openSearchEngine(ctx context.Context, db operator.Db) {
+	self.t.Helper()
+	gate, known := computeservice.ComputeProviderGateOf(computeservice.ComputeProviderIdParallel)
+	if !known {
+		self.t.Fatal("the search engine has no gate")
+	}
+	providers := computeservice.NewComputeProviderStore(db, self.settings.Providers)
+	if _, err := providers.RecordGate(ctx, computeservice.ComputeProviderIdParallel,
+		&computeservice.ComputeProviderGateResult{Gate: gate, Passed: true, By: "fixture operator"}, self.clock.Now()); err != nil {
+		self.t.Fatalf("open the search engine: %v", err)
+	}
+}
+
 // Records a provider's gate, where the build knows it, and answers its models' rows from the policy.
 func (self *directComputeWorld) catalogModels(ctx context.Context, db operator.Db, providerId computeservice.ComputeProviderId) []*protocol.InferCatalogModel {
 	self.t.Helper()

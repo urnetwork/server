@@ -673,6 +673,22 @@ func TestMailHostKeyRemovalEffectIsOneResult(t *testing.T) {
 		if after, err := GetDnsRootState(ctx, root); err != nil || after.Serial != state.Serial {
 			t.Fatalf("a re-registration wrote records: %v", err)
 		}
+
+		// a person who removes the kept receiver's client alone, as at ur.io, ends its key and its TLSA too, and the
+		// receiver publishes the key again once it is signed in again
+		binding := testSidecarBindingRecord(t, networkId, kept.sidecarId, kept.identityKey.PublicKey(), 1)
+		if outcome, _ := BindSidecarIdentity(ctx, binding, server.NowUtc()); outcome != SidecarBindAppended {
+			t.Fatalf("bind the kept receiver's client: %s", outcome)
+		}
+		removal = NewClientRemoval(networkId, []server.Id{binding.ClientId}, sidecar.RevocationReasonRemoved, server.NowUtc())
+		apply(both)
+		if ids, values := published(), testDnsTlsaValues(t, ctx, root, networkId, apex); len(ids) != 0 || len(values) != 0 {
+			t.Fatalf("after the client's removal %v are published, with the TLSA %v", ids, values)
+		}
+		publish(kept)
+		if ids := published(); !slices.Equal(ids, []server.Id{kept.sidecarId}) {
+			t.Fatalf("published after the return: %v", ids)
+		}
 	})
 }
 
