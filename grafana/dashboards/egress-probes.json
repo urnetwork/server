@@ -3885,7 +3885,7 @@
       ]
     },
     {
-      "id": 201,
+      "id": 207,
       "type": "timeseries",
       "title": "catalog loads by where the catalog came from",
       "description": "Loads of the destination catalog by the api, the ingest and the refresh, by source. file: the deployment's qualityprobe.yml. last_good: the last catalog that loaded, served from the database because the file is missing or refused; measurement goes on, but the file's change is not in effect. none: no catalog at all, so nothing is measured there. Anything but file raises egress-destination-catalog-fallback (SIGNALS.md §2.19h).",
@@ -8375,7 +8375,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 576
+        "y": 584
       },
       "panels": []
     },
@@ -8388,7 +8388,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 577
+        "y": 585
       },
       "datasource": {
         "type": "prometheus",
@@ -8430,7 +8430,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 577
+        "y": 585
       },
       "datasource": {
         "type": "prometheus",
@@ -8472,7 +8472,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 585
+        "y": 593
       },
       "datasource": {
         "type": "prometheus",
@@ -8514,7 +8514,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 585
+        "y": 593
       },
       "datasource": {
         "type": "prometheus",
@@ -8561,7 +8561,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 593
+        "y": 601
       },
       "datasource": {
         "type": "prometheus",
