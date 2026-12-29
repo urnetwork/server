@@ -258,6 +258,7 @@ func TestE2eUserTeam1SwitchesBack(t *testing.T) {
 		if joined.SidecarId == own.SidecarId || bytes.Equal(joined.IdentityPublicKey, own.IdentityPublicKey) {
 			t.Error("Ben's phone is the same device in both networks")
 		}
+		askUserTeam1ByKeptLink(ctx, t, handset.phone.app, handset.phone.space.GetApi())
 		number := awaitUserTeam1Number(ctx, t, handset.phone.app, "Ben's phone")
 		closing.Screens().Showed("Ben's phone", "its number", number)
 		closing.Screens().Says("Ben's phone", "its number", number)

@@ -656,6 +656,16 @@ func (self *t3WorldKeysGkm) EnsureWritable(ctx context.Context, repoId sidecar.I
 	return group.EnsureWritable(ctx, repoId)
 }
 
+// The key a device's statement is sealed with, also where the device writes no head of the config: a member's files its
+// requests with it.
+func (self *t3WorldKeysGkm) EnsureSealable(ctx context.Context, configRepoId sidecar.Id) (*sidecar.EvsRepoKey, error) {
+	group, err := self.group()
+	if err != nil {
+		return nil, err
+	}
+	return group.EnsureSealable(ctx, configRepoId)
+}
+
 func (self *t3WorldKeysGkm) DropKey(ctx context.Context, repoId sidecar.Id) (*sidecar.GkmDropKey, error) {
 	group, err := self.group()
 	if err != nil {

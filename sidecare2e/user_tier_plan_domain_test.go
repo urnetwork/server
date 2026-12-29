@@ -457,8 +457,9 @@ func (self *userTierPlanSite) checkMailRecords(ctx context.Context, t testing.TB
 			inDomain = strings.HasPrefix(line, userTierPlanDomain+"  ")
 			continue
 		}
-		if fields := strings.Fields(line); inDomain && len(fields) == 3 {
-			shown[fields[1]+" "+fields[0]] = fields[2]
+		if name, state, _, ok := userMailRecordLine(line); inDomain && ok {
+			owner, kind, _ := strings.Cut(name, " ")
+			shown[kind+" "+owner] = state
 		}
 	}
 	for name, state := range states {
