@@ -804,7 +804,7 @@ func (self *userScrubListDana) harnessRefused(ctx context.Context, t testing.TB,
 			t.Fatalf("record the harness's process: %v", err)
 		}
 	}, append([]userHumanPrompt{{prompt: "ready", answer: "go"}}, answers...)...)
-	if err != nil || !strings.Contains(output, "no harness process among its ancestors") || strings.Contains(output, "ur ended 0") {
+	if err != nil || userPersonOnlyRefusals(output) == 0 || strings.Contains(output, "ur ended 0") {
 		t.Errorf("ur %s in a harness answered %v: %s", strings.Join(args, " "), err, output)
 	}
 }

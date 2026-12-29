@@ -26,6 +26,12 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
+// How many commands' refusals shown holds that say they are the person's alone: the daemon's, whose rules look at who
+// calls (owner decision 1171), or the one of a command that a harness's process runs.
+func userPersonOnlyRefusals(shown string) int {
+	return strings.Count(shown, sidecar.ErrDaemonMethodPersonOnly.Error()) + strings.Count(shown, "no harness process among its ancestors")
+}
+
 // One question a command asks on its terminal, and what the person types.
 type userHumanPrompt struct {
 	prompt string
@@ -174,7 +180,7 @@ func TestE2eUserHuman4SecretsAdd(t *testing.T) {
 		if err != nil || !identity.Known() {
 			t.Fatalf("the harness's shell: %v\n%s", err, shown)
 		}
-		if !strings.Contains(shown, "with no harness process among its ancestors") || strings.Contains(shown, "ur ended 0") ||
+		if userPersonOnlyRefusals(shown) == 0 || strings.Contains(shown, "ur ended 0") ||
 			strings.Contains(shown, "Choose a destination") || strings.Contains(shown, "Value (hidden") {
 			t.Fatalf("ur secrets add under a harness: %s", shown)
 		}
