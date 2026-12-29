@@ -18,9 +18,10 @@ func TestHostedResolverDialEndsInsideARequestsBudget(t *testing.T) {
 		t.Errorf("a hosted tun's resolver has a named handshake wait of %s and a dial bound of %s, want 1.5s and 8s", tunSettings.DohNamedTlsTimeout, tunSettings.DohDialTlsTimeout)
 	}
 	// the hello takes the round trip that the connect took; after a wait for
-	// one that never came, the dial without the name takes two more
-	if named, dial := tunSettings.DohNamedTlsConnectMultiple, tunSettings.DohDialTlsConnectMultiple; named != 1.5 || dial < 1+named+2 {
-		t.Errorf("over a slow exit a connection has %v times its connect for the named hello and %v in all, want 1.5 and at least 4.5", named, dial)
+	// one that never came, the dial without the name takes two more, each with
+	// the same room
+	if named, dial := tunSettings.DohNamedTlsConnectMultiple, tunSettings.DohDialTlsConnectMultiple; named != 1.5 || dial < 1+3*named {
+		t.Errorf("over a slow exit a connection has %v times its connect for the named hello and %v in all, want 1.5 and at least 5.5", named, dial)
 	}
 	// more than one connection fits in the dial budget
 	if tunSettings.DialTimeout < 2*tunSettings.DohDialTlsTimeout {

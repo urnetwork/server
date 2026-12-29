@@ -1400,9 +1400,9 @@ func DefaultProxyDeviceSettingsWithBufferSize(bufferSize int) *ProxyDeviceSettin
 		// again for its jitter and the exit's own work
 		ResolverNamedTlsConnectMultiple: 1.5,
 		ResolverDialTimeout:             8 * time.Second,
-		// the connect, that wait, and the connect and handshake of the dial
-		// without the name
-		ResolverDialConnectMultiple: 4.5,
+		// the connect, that wait, and as long again for each of the connect
+		// and the handshake of the dial without the name
+		ResolverDialConnectMultiple: 5.5,
 	}
 }
 
