@@ -158,13 +158,20 @@ func caseWitnessReading(contracts []*ItBridgeRelayedContract, mostByteCounts map
 	reading := sidecartest.NewCaseReading()
 	reading.Looked("device pairs", len(mostByteCounts))
 	byteCounts := map[caseClientPair]int64{}
+	// each contract of the pair with its bytes, so that a reader sees how many exchanges there were and which way they went
+	carried := map[caseClientPair][]string{}
 	for _, contract := range contracts {
-		byteCounts[caseClientPairOf(contract.SourceId, contract.DestinationId)] += contract.CarriedByteCount()
+		pair, way := caseClientPairOf(contract.SourceId, contract.DestinationId), "relayed"
+		if contract.StreamBound {
+			way = "stream"
+		}
+		byteCounts[pair] += contract.CarriedByteCount()
+		carried[pair] = append(carried[pair], fmt.Sprintf("%s %s %d", contract.CreateTime.UTC().Format("15:04:05"), way, contract.CarriedByteCount()))
 	}
 	for pair, byteCount := range byteCounts {
 		reading.Note(fmt.Sprintf("moved between %s and %s", pair[0], pair[1]), fmt.Sprintf("%d of at most %d bytes", byteCount, mostByteCounts[pair]))
 		if mostByteCounts[pair] < byteCount {
-			reading.Findf("a relay or a direct way carried %d bytes between %s and %s, whose starts account for %d at most", byteCount, pair[0], pair[1], mostByteCounts[pair])
+			reading.Findf("a relay or a direct way carried %d bytes between %s and %s, whose starts account for %d at most: %s", byteCount, pair[0], pair[1], mostByteCounts[pair], strings.Join(carried[pair], ", "))
 		}
 	}
 	return reading
