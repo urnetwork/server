@@ -1210,6 +1210,8 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 		}
 		// each member's recovery key as the entries so far bind it: the log's own statement, itself an entry verified here
 		recoveryKeySha256s := map[sidecar.Id][]byte{}
+		// how many moves to our servers the entries so far named a device for
+		moveUpCount := 0
 		for _, each := range read {
 			entry := &bridge.AuthEntry{}
 			if err := proto.Unmarshal(each.EntryBytes, entry); err != nil {
@@ -1272,6 +1274,18 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 					case protocol.RepoKind_REPO_KIND_VAULT:
 						mayKind, of = caseVaultAdminKind, signerId.String()+" in "+repoId.String()
 					}
+				}
+			case bridge.SignedType_SIGNED_INDEXER_SET:
+				designation := &protocol.IndexerSet{}
+				if err := proto.Unmarshal(signed.GetBody(), designation); err != nil {
+					return nil, fmt.Errorf("entry %d's designation: %w", each.N, err)
+				}
+				switch {
+				case designation.GetScope() != protocol.IndexerScope_INDEXER_SCOPE_HOSTED:
+				case designation.GetRetire():
+					mayKind, of = caseMoveUpEndKind, fmt.Sprintf("move %d", moveUpCount)
+				default:
+					moveUpCount++
 				}
 			case bridge.SignedType_SIGNED_DELEGATION:
 				delegation := &protocol.Delegation{}
@@ -1340,6 +1354,8 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 		"whichever device made it (DESIGN 11.12), and a short case ends before")
 	record.MayHold(caseForwardDelegationKind, "each app delegates its forwarding to its own VPN component once it has enrolled, with nobody asked "+
 		"(DESIGN 18.6, owner decision 197), and a short case ends before")
+	record.MayHold(caseMoveUpEndKind, "a device whose storage moved to our servers says in the log that nothing comes from it any more once it has "+
+		"deleted what it kept, ten minutes after the last repo at the earliest (DESIGN 11.12), and a short case ends before")
 	record.MayHold("repo_create(vault)", "the first of a member's devices to stand, an app or ur's daemon, makes the member's vault (DESIGN 11.12), "+
 		"whichever that is, and a short case ends before")
 	return record
@@ -1372,6 +1388,10 @@ const caseVaultAdminKind = "repo_admin(vault)"
 // The kind the close takes an app's Delegation to its own VPN component by. A pre-approved key's, or one that names
 // another sidecar, is stated as any statement is.
 const caseForwardDelegationKind = "delegation(forwarding)"
+
+// The kind the close takes the end of a device's designation for a move to our servers by, one for each such move. The
+// designation itself is stated as any statement is, and so is an end that the case brings about.
+const caseMoveUpEndKind = "indexer_set(moved up)"
 
 // The purpose a statement of the authorization log is signed for, by its type (§6.11).
 func caseStatementPurpose(signed *bridge.Signed) (string, error) {
