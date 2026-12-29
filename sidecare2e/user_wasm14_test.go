@@ -169,6 +169,17 @@ type wasm14World struct {
 	version uint64
 }
 
+// The turn in which a strong agent files what it understood of prompt. Every prompt that writes, builds or runs anything
+// needs one of its own (DESIGN-COMPUTE §35.6, QD-2024).
+func wasm14Plan(t testing.TB, prompt string) *hstr16Turn {
+	t.Helper()
+	plan, args := userParPlan(t, "", prompt), map[string]any{}
+	if err := json.Unmarshal([]byte(plan.Arguments), &args); err != nil {
+		t.Fatal(err)
+	}
+	return &hstr16Turn{calls: []*hstr16Call{hstr16Tool(plan.Name, args)}}
+}
+
 // One go_run of file by agent, in a turn that starts no program and asks Dana nothing.
 func (self *wasm14World) runsApp(ctx context.Context, t testing.TB, agent *hstr16Agent, prompt string, call *hstr16Call, before ...*hstr16Turn) *userToolCall {
 	t.Helper()
@@ -250,7 +261,8 @@ func TestE2eUserWasm14(t *testing.T) {
 		builds := func(prompt string, before ...*hstr16Turn) (*userToolTurn, string) {
 			t.Helper()
 			build := hstr16Tool(sidecar.HarnessToolGoBuild, folder)
-			turn := agent.runs(ctx, prompt, append(before, &hstr16Turn{calls: []*hstr16Call{build}}, &hstr16Turn{text: "It is built."})...)
+			turns := append([]*hstr16Turn{wasm14Plan(t, prompt)}, before...)
+			turn := agent.runs(ctx, prompt, append(turns, &hstr16Turn{calls: []*hstr16Call{build}}, &hstr16Turn{text: "It is built."})...)
 			result := turn.call(t, build.id)
 			found := wasm14Built.FindStringSubmatch(result.text)
 			if result.failed || found == nil || len(turn.parked) != 0 {
@@ -260,7 +272,7 @@ func TestE2eUserWasm14(t *testing.T) {
 		}
 		refused := func(prompt string, sha256 string, want string) {
 			t.Helper()
-			if result := self.runsApp(ctx, t, agent, prompt, run(sha256)); !result.failed || !strings.Contains(result.text, want) {
+			if result := self.runsApp(ctx, t, agent, prompt, run(sha256), wasm14Plan(t, prompt)); !result.failed || !strings.Contains(result.text, want) {
 				t.Errorf("a run of a file that isn't the source's answers %q, want %q", result.text, want)
 			}
 		}
@@ -274,7 +286,7 @@ func TestE2eUserWasm14(t *testing.T) {
 		if result := turn.call(t, made.id); result.failed || json.Unmarshal(result.details, &written) != nil || written.Version == 0 {
 			t.Fatalf("writing the program answers %q with %s", result.text, result.details)
 		}
-		requireWasm14Said(t, self.runsApp(ctx, t, agent, "Run it.", run(first)), "yes", wasm14Said)
+		requireWasm14Said(t, self.runsApp(ctx, t, agent, "Run it.", run(first), wasm14Plan(t, "Run it.")), "yes", wasm14Said)
 		if agent.Run().Tainted() {
 			t.Error("a Go app that read Dana's own files tainted its agent")
 		}
@@ -282,7 +294,7 @@ func TestE2eUserWasm14(t *testing.T) {
 
 		// 2. With its source changed the old file is refused, before the next build and after it
 		changed := write(wasm14Source(wasm14Again), written.Version)
-		if turn := agent.runs(ctx, "Say that it is new.", &hstr16Turn{calls: []*hstr16Call{changed}}, &hstr16Turn{text: "I changed it."}); turn.call(t, changed.id).failed {
+		if turn := agent.runs(ctx, "Say that it is new.", wasm14Plan(t, "Say that it is new."), &hstr16Turn{calls: []*hstr16Call{changed}}, &hstr16Turn{text: "I changed it."}); turn.call(t, changed.id).failed {
 			t.Fatalf("changing the program answers %q", turn.call(t, changed.id).text)
 		}
 		refused("Run the old one.", first, "the source changed since this file was built")
@@ -292,12 +304,12 @@ func TestE2eUserWasm14(t *testing.T) {
 		}
 		refused("Run the first file.", first, "is another one")
 		self.readCount(ctx, t)
-		requireWasm14Said(t, self.runsApp(ctx, t, agent, "Run the new file.", run(second)), "yes", wasm14Again)
+		requireWasm14Said(t, self.runsApp(ctx, t, agent, "Run the new file.", run(second), wasm14Plan(t, "Run the new file.")), "yes", wasm14Again)
 		self.counted(ctx, t, agent)
 
 		// 3. An agent that may only read runs the same file, which then can't write either
-		reader := self.room.start(ctx, hstr16Strong, sidecar.HarnessToolEvsList, sidecar.HarnessToolEvsRead, sidecar.HarnessToolGoRun)
-		requireWasm14Said(t, self.runsApp(ctx, t, reader, "Count without keeping it.", run(second)), "refused", wasm14Again)
+		reader := self.room.start(ctx, hstr16Strong, sidecar.AgentToolWorkPlan, sidecar.HarnessToolEvsList, sidecar.HarnessToolEvsRead, sidecar.HarnessToolGoRun)
+		requireWasm14Said(t, self.runsApp(ctx, t, reader, "Count without keeping it.", run(second), wasm14Plan(t, "Count without keeping it.")), "refused", wasm14Again)
 		if info := self.readCount(ctx, t); info.Version != self.version {
 			t.Errorf("an agent without a right to write left version %d of the count", info.Version)
 		}
