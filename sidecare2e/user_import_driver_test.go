@@ -46,9 +46,10 @@ const (
 	userImportDrivenTold  = "It stands as it was, rowan."
 	userImportDrivenPaged = "And the hedge, bryony?"
 	userImportDrivenEnded = "The hedge stands too, sorrel."
-	// What an agent of Dana's asks the import in its inbox, and what the stand-in answers.
-	userImportDrivenAsked = "Which page has no limit yet, teasel?"
-	userImportDrivenReply = "The export page has none, mallow."
+	// What an agent of Dana's asks the import in its inbox, what Dana herself writes there, and what the stand-in answers.
+	userImportDrivenAsked   = "Which page has no limit yet, teasel?"
+	userImportDrivenWritten = "Tell the planner what it asks, yarrow."
+	userImportDrivenReply   = "The export page has none, mallow."
 	// How long the room's Harness waits for an answer, in place of its ten minutes.
 	userImportDrivenLimit = 20 * time.Second
 )
