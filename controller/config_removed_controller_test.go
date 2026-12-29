@@ -47,6 +47,7 @@ func TestARemovedDevicesRefusalNamesItsSignedRemovalAlone(t *testing.T) {
 		}
 		ownerJwt, ownerSession, ownerKeys := bound("laptop")
 		phoneJwt, _, phoneKeys := bound("phone")
+		tabletJwt, tabletSession, tabletKeys := bound("old tablet")
 		unboundJwt, unboundSession := mint("tablet")
 
 		blobs := sidecartest.NewFakeBlobs(sidecartest.NewFakeClock(sidecartest.DefaultClockStart()), sidecartest.NewFaultQueue(), nil, sidecartest.DefaultFakeBlobsSettings())
@@ -76,10 +77,12 @@ func TestARemovedDevicesRefusalNamesItsSignedRemovalAlone(t *testing.T) {
 			world.SetTip(&bridge.AuthPin{Version: tip.N, Chain: tip.Chain})
 			return tip.N
 		}
-		post(world.SignAsOwner(bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
-			Header: world.Header(), NetworkId: sidecar.Id(networkId).Bytes(), SidecarId: sidecar.Id(phoneKeys.sidecarId).Bytes(),
-			IdentityPublicKey: phoneKeys.identityPublicKey(t), IdentityAlg: "mldsa65-ed25519", MemberId: sidecar.Id(root.ByJwt.UserId).Bytes(),
-		}))
+		for _, keys := range []*sidecarBindTestKeys{phoneKeys, tabletKeys} {
+			post(world.SignAsOwner(bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
+				Header: world.Header(), NetworkId: sidecar.Id(networkId).Bytes(), SidecarId: sidecar.Id(keys.sidecarId).Bytes(),
+				IdentityPublicKey: keys.identityPublicKey(t), IdentityAlg: "mldsa65-ed25519", MemberId: sidecar.Id(root.ByJwt.UserId).Bytes(),
+			}))
+		}
 
 		read := func(byJwt string) (int, map[string]json.RawMessage) {
 			t.Helper()
@@ -112,29 +115,48 @@ func TestARemovedDevicesRefusalNamesItsSignedRemovalAlone(t *testing.T) {
 		// one more entry, which the removed phone may never read
 		post(world.MemberAdmit())
 
-		status, body := read(phoneJwt)
-		if status != http.StatusUnauthorized || len(body) != 3 {
-			t.Fatalf("the removed phone's read: HTTP %d with %d fields", status, len(body))
+		// the refusal carries the entry at position, as the log holds it, and nothing else
+		named := func(what string, byJwt string, position uint64) {
+			t.Helper()
+			status, body := read(byJwt)
+			if status != http.StatusUnauthorized || len(body) != 3 {
+				t.Fatalf("%s: HTTP %d with %d fields", what, status, len(body))
+			}
+			var code string
+			var entryBytes []byte
+			if err := json.Unmarshal(body["code"], &code); err != nil || code != "sidecar_revoked" {
+				t.Errorf("%s: the refusal's code: %q, %v", what, code, err)
+			}
+			if err := json.Unmarshal(body["revocation"], &entryBytes); err != nil {
+				t.Fatal(err)
+			}
+			entry := &bridge.AuthEntry{}
+			if err := proto.Unmarshal(entryBytes, entry); err != nil || entry.GetN() != position {
+				t.Fatalf("%s: the refusal carries entry %d, not the removal at %d: %v", what, entry.GetN(), position, err)
+			}
+			held, err := NetworkConfigProjection(&NetworkConfigProjectionArgs{After: position - 1}, ownerSession)
+			if err != nil || string(held.Entries[0]) != string(entryBytes) {
+				t.Fatalf("%s: the refusal's entry is not the log's own bytes: %v", what, err)
+			}
 		}
-		var code string
-		var entryBytes []byte
-		if err := json.Unmarshal(body["code"], &code); err != nil || code != "sidecar_revoked" {
-			t.Errorf("the refusal's code: %q, %v", code, err)
-		}
-		if err := json.Unmarshal(body["revocation"], &entryBytes); err != nil {
-			t.Fatal(err)
-		}
-		entry := &bridge.AuthEntry{}
-		if err := proto.Unmarshal(entryBytes, entry); err != nil || entry.GetN() != revokedAt {
-			t.Fatalf("the refusal carries entry %d, not the removal at %d: %v", entry.GetN(), revokedAt, err)
-		}
-		held, err := NetworkConfigProjection(&NetworkConfigProjectionArgs{After: revokedAt - 1}, ownerSession)
-		if err != nil || string(held.Entries[0]) != string(entryBytes) {
-			t.Fatalf("the refusal's entry is not the log's own bytes: %v", err)
-		}
+		named("the removed phone's read", phoneJwt, revokedAt)
 		if status, _ := read(ownerJwt); status != http.StatusOK {
 			t.Errorf("the laptop that stays: HTTP %d", status)
 		}
+
+		// a member's removal ends their clients before an admin's device signs it (§7.10): the refusal names nothing until the
+		// log holds the signature, and names it from then on, before its effects ran
+		if result, err := model.RemoveNetworkClient(&model.RemoveNetworkClientArgs{ClientId: *tabletSession.ByJwt.ClientId}, root); err != nil || result.Error != nil {
+			t.Fatalf("ending the tablet's client: %v %+v", err, result)
+		}
+		plain("a refused tablet whose removal nobody signed yet", tabletJwt)
+		tabletRevokedAt := post(world.SignAsOwner(bridge.SignedType_SIGNED_SIDECAR_REVOKE, &bridge.SidecarRevoke{
+			Header: world.Header(), SidecarId: sidecar.Id(tabletKeys.sidecarId).Bytes(), Reason: bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_LOST,
+		}))
+		if identity := model.GetSidecarIdentityByClient(ctx, networkId, *tabletSession.ByJwt.ClientId); identity == nil || identity.Status == model.SidecarIdentityStatusRevoked {
+			t.Fatalf("the removal's effects ran already: %+v", identity)
+		}
+		named("the tablet's read once its removal is signed", tabletJwt, tabletRevokedAt)
 
 		if result, err := model.RemoveNetworkClient(&model.RemoveNetworkClientArgs{ClientId: *unboundSession.ByJwt.ClientId}, root); err != nil || result.Error != nil {
 			t.Fatalf("removing a client no sidecar binds: %v %+v", err, result)

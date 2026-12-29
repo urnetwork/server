@@ -255,7 +255,7 @@ func (self *userDec15) remove(t testing.TB, ctx context.Context, member *userPla
 		t.Fatal(err)
 	}
 	// the logins are on the devices alone since they stay where she signed in (owner decision 1594), so no refused read of
-	// her vault tells the devices, only the hint
+	// her vault tells the devices, only the removal that the refusal of their credential carries
 	hearUserPlanRemoval(t, ctx, member.devices...)
 }
 

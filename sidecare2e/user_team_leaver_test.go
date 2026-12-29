@@ -511,7 +511,7 @@ func (self *userTeam2Ed) read(ctx context.Context) (string, error) {
 // Ed is out from that request on, and the second one changes nothing more.
 func (self *userTeam2Leaver) deleteEd(ctx context.Context, t testing.TB, dee *userTeam1AppPerson, ed *userTeam2Ed, qualification *userTeamQualification) {
 	t.Helper()
-	identity := ed.device.Sidecar().Identity()
+	identity, edLog := ed.device.Sidecar().Identity(), ed.device.Follower().Client()
 	self.team.Retire(ed.device)
 	self.expectEdGone(t, ed)
 	asksAgain := func() {}
@@ -596,20 +596,17 @@ func (self *userTeam2Leaver) deleteEd(ctx context.Context, t testing.TB, dee *us
 		t.Error("Ed's laptop reads the handbook again after his deletion")
 	}
 
-	// The directory's removal ended his laptop's client before Ana signed, so it cannot read her signature: once connect's
-	// lease lapses it says by itself that it is out, and never that a signature it did not read says so (§5.6)
-	awaitPassiveVaultWithinT3(t, ctx, session.AuthorizationLeaseDuration+35*time.Second, "Ed's laptop to say that it is out", func(context.Context) (bool, error) {
-		state := ed.device.Sidecar().Status().State
-		return state == sidecar.SidecarStateUnenrolled || state == sidecar.SidecarStateRevoked, nil
+	// The directory's removal ended his laptop's client before Ana signed. Once connect's lease lapses the laptop is refused,
+	// and it asks until the refusal carries her signature, which alone tells it that it was removed (§5.6)
+	awaitPassiveVaultWithinT3(t, ctx, session.AuthorizationLeaseDuration+35*time.Second, "Ed's laptop to hold the removal that Ana signed", func(context.Context) (bool, error) {
+		status := ed.device.Sidecar().Status()
+		return status.State == sidecar.SidecarStateRevoked && status.Reason == sidecar.SidecarReasonSigned, nil
 	})
-	verified, err := ed.device.Sidecar().VerifyRevocationClaim(ctx)
-	status := ed.device.Sidecar().Status()
-	t.Logf("Ed's laptop stands at %s (%s), its removal verified: %t, %v", status.State, status.Reason, verified, err)
-	if err != nil || verified != (status.State == sidecar.SidecarStateRevoked) || (verified && status.Reason != sidecar.SidecarReasonSigned) {
-		t.Errorf("Ed's laptop stands at %s (%s) with its removal verified: %t, %v", status.State, status.Reason, verified, err)
+	if verified, err := ed.device.Sidecar().VerifyRevocationClaim(ctx); err != nil || !verified {
+		t.Errorf("Ed's laptop does not bear out its removal: %t, %v", verified, err)
 	}
-	if row := ed.device.Follower().VerifiedState().SidecarRow(identity.SidecarId); verified != (row.GetRevokedAt() != 0) {
-		t.Errorf("Ed's laptop says %t of a signed removal that its log puts at %d", verified, row.GetRevokedAt())
+	if !edLog.Removed(identity.SidecarId) {
+		t.Error("the log of Ed's laptop does not hold the laptop removed")
 	}
 }
 
@@ -618,17 +615,6 @@ func (self *userTeam2Leaver) expectEdGone(t testing.TB, ed *userTeam2Ed) {
 	t.Helper()
 	clientId := ed.device.Sidecar().Identity().ClientId.String()
 	expectUserStartGone(t, self.closing, "Ed's laptop", clientId)
-	for _, surprise := range []struct {
-		reason  string
-		kind    sidecartest.CaseSurpriseKind
-		pattern string
-	}{
-		{"Ed's laptop is refused and has no signature that says why", sidecartest.CaseSurpriseAlarm, "^" + string(sidecar.SidecarEventRefused) + "$"},
-	} {
-		if err := self.closing.Surprises().Expect(surprise.reason, surprise.kind, surprise.pattern, 0, 2); err != nil {
-			t.Fatal(err)
-		}
-	}
 }
 
 // Also: Ana makes a new bearer, and the old one is refused from that answer on. The directory reads Dee under the new
