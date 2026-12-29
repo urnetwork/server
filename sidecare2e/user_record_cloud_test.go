@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -214,6 +215,8 @@ type rec7Vm struct {
 	// The client-only half of the VM's auth key, which goes to no server.
 	bundle string
 	window *rec6Window
+	// What the daemon that the VM's hook starts says to its stderr, nil where the container keeps its /dev/null.
+	words *os.File
 }
 
 // A VM as its vendor starts it for a session: Claude Code, git, `ur` and a fresh clone of Dana's repository, the auth key
@@ -245,8 +248,12 @@ func (self *rec7World) openVm(ctx context.Context, t testing.TB, name string) *r
 			// nobody reads the stderr of a daemon that a hook started, so its own log says how it ended: one that names no
 			// end crashed or was killed (cli/daemon_log_file.go)
 			t.Logf("the last lines of its daemon's log:\n%s", vm.recentDaemonLog())
+			t.Logf("what its daemon said to nobody:\n%s", vm.recentDaemonWords())
 		}
 		vm.kill(t)
+		if vm.words != nil {
+			vm.words.Close()
+		}
 	})
 	for _, folder := range []string{filepath.Dir(vm.Project), vm.programs} {
 		if err := os.MkdirAll(folder, 0o755); err != nil {
@@ -275,6 +282,66 @@ func (self *rec7Vm) recentDaemonLog() string {
 	}
 	lines := strings.Split(strings.TrimSpace(string(kept)), "\n")
 	return strings.Join(lines[max(0, len(lines)-60):], "\n")
+}
+
+// A daemon that a hook starts has /dev/null for its stderr, and an ephemeral one keeps no log either, so one that crashes
+// leaves no word of why. Until the answer is called a plain file stands in the container's /dev/null, which each program
+// started meanwhile opens in its place and holds for as long as it runs.
+func (self *rec7Vm) hearDaemon(t testing.TB) func() {
+	t.Helper()
+	kept, stand := fmt.Sprintf("/dev/ur-rec7-null-%d", time.Now().UnixNano()), fmt.Sprintf("/dev/ur-rec7-words-%d", time.Now().UnixNano())
+	words, err := func() (*os.File, error) {
+		file, err := os.OpenFile(stand, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+		if err != nil {
+			return nil, err
+		}
+		err = file.Chmod(0o666)
+		if err == nil {
+			err = os.Link(os.DevNull, kept)
+		}
+		if err == nil {
+			if err = os.Rename(stand, os.DevNull); err == nil {
+				return file, nil
+			}
+			os.Remove(kept)
+		}
+		file.Close()
+		os.Remove(stand)
+		return nil, err
+	}()
+	if err != nil {
+		t.Logf("what the daemon of %s says is not kept: %v", self.Name, err)
+		return func() {}
+	}
+	self.words = words
+	return func() {
+		if err := os.Rename(kept, os.DevNull); err != nil {
+			t.Fatalf("the container's %s is not back: %v", os.DevNull, err)
+		}
+	}
+}
+
+// The daemon's words from its crash on, or its last ones where it names none.
+func (self *rec7Vm) recentDaemonWords() string {
+	if self.words == nil {
+		return "nothing was kept"
+	}
+	info, err := self.words.Stat()
+	if err != nil {
+		return err.Error()
+	}
+	said, err := io.ReadAll(io.NewSectionReader(self.words, 0, info.Size()))
+	if err != nil {
+		return err.Error()
+	}
+	lines := strings.Split(strings.TrimSpace(string(said)), "\n")
+	crash := slices.IndexFunc(lines, func(line string) bool {
+		return strings.HasPrefix(line, "panic: ") || strings.HasPrefix(line, "fatal error: ") || strings.HasPrefix(line, "SIG")
+	})
+	if crash < 0 {
+		return strings.Join(lines[max(0, len(lines)-60):], "\n")
+	}
+	return strings.Join(lines[max(0, crash-20):min(len(lines), crash+120)], "\n")
 }
 
 // Dana makes the key of the VM called name on her phone, for one device of the tag's that is gone with its session, and
@@ -315,8 +382,11 @@ func (self *rec7World) startSession(ctx context.Context, t testing.TB, vm *rec7V
 	claude := *self.named(t, "claude")
 	claude.gaps = append(slices.Clone(claude.gaps), sidecar.RecordCoverageGapNoVault)
 	// a program the agent runs may have signed the machine in, so its person is told where that goes
-	vm.window = cloud.Open(ctx, t, &claude, rec6Start{Trusted: true, Notice: fmt.Sprintf("URnetwork: this machine was signed in to the network %q (%s). "+
-		"What the agent stores with ur goes there. If you don't know that network, end this session.", self.Network.Name, self.Network.NetworkId)})
+	func() {
+		defer vm.hearDaemon(t)()
+		vm.window = cloud.Open(ctx, t, &claude, rec6Start{Trusted: true, Notice: fmt.Sprintf("URnetwork: this machine was signed in to the network %q (%s). "+
+			"What the agent stores with ur goes there. If you don't know that network, end this session.", self.Network.Name, self.Network.NetworkId)})
+	}()
 	if server := filepath.Join(vm.Project, ".mcp.json"); vm.window.opened.Server != server {
 		t.Fatalf("%s takes ur's server from %q, not %s", vm.Name, vm.window.opened.Server, server)
 	}
