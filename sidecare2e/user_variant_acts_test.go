@@ -91,6 +91,34 @@ func (self *userVariantWorld) RunConsentedAct(ctx context.Context, t testing.TB,
 	return terminal.Finish()
 }
 
+// `ur <arguments>` on the device, which buys for her network once Dana signed in to ur's terminal, as the network's own
+// devices may not where they keep its files. She presses Enter there and signs in on ur.io's page, whose yes lets the
+// terminal ask for its own commands for a quarter of an hour. before is what the terminal asks her first, and question
+// what it asks once she signed in, each "" for nothing. Answers what ur printed after the last of them.
+func (self *userVariantWorld) RunSignedIn(ctx context.Context, t testing.TB, native *userVariantNative, before string, question string, arguments ...string) string {
+	t.Helper()
+	native.trustIngress()
+	terminal := native.Terminal(ctx, t, append(slices.Clone(arguments), "--device")...)
+	if before != "" {
+		terminal.Await(before)
+		terminal.Answer("yes")
+	}
+	terminal.Await("Or press Enter to sign in on ur.io, ")
+	terminal.Await("Sign in: ")
+	terminal.Answer("")
+	userCode, shown := terminal.awaitDeviceCodes()
+	self.consentDevice(ctx, t, native.Name, userCode, shown, func(command *oauth.UrcliConsent) bool {
+		held := map[string]int{}
+		return command.Method == http.MethodPost && command.Path == "/auth/terminal-sign-in" && json.Unmarshal(command.Body, &held) == nil &&
+			maps.Equal(held, map[string]int{"minutes": 15})
+	})
+	if question != "" {
+		terminal.Await(question)
+		terminal.Answer("yes")
+	}
+	return terminal.Finish()
+}
+
 // `ur <arguments>` on the device, which runs one command with Dana's own sign-in: GET of path for her network, with
 // query. She allows it in her browser. Answers what ur printed after it.
 func (self *userVariantWorld) RunConsented(ctx context.Context, t testing.TB, native *userVariantNative, path string, query map[string]string, arguments ...string) string {
