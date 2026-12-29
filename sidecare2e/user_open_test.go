@@ -41,6 +41,8 @@ const (
 	userOpenPastLimit = "Read only: past 4 MiB"
 	userOpenNotUtf8   = "Not UTF-8: can't be edited here"
 	userOpenNotHere   = "Can't be edited here"
+	// of a file that is past what an editor here takes at all, text or not
+	userOpenTooLarge = "Too large to edit here"
 )
 
 // The strong local models the case's agents run on.
@@ -317,7 +319,7 @@ func TestE2eUserOpen2Team(t *testing.T) {
 		address := userOpenAddress(t, desk.laptop.core, repoId, path)
 		card := screen.card(ctx, t, address, agent.id)
 		if card.Name != path || card.Path != address || card.Location != strings.TrimSuffix(address, "/"+path) || card.Preview != strings.TrimSuffix(text, "\n") ||
-			card.Writer != "you" || card.ReadOnly != "" {
+			card.ChangedBy != sidecar.FileChangedByYou || card.Writer != "" || card.ReadOnly != "" {
 			t.Errorf("the address showed %+v", card)
 		}
 		if links, _ := desk.filesOfPerson(ctx, t, desk.laptop.writer); len(links) != 0 {
@@ -1132,8 +1134,12 @@ func TestE2eUserOpen5(t *testing.T) {
 		screen.back(ctx, t)
 		// The 20 MiB log and the picture are a card alone.
 		for path, kind := range map[string]string{log: "", picture: "image/png"} {
+			reason := userOpenNotHere
+			if path == log {
+				reason = userOpenTooLarge
+			}
 			card := screen.card(ctx, t, path, agent.id)
-			if card.ReadOnly != userOpenNotHere || card.Kind != kind || card.Preview != "" || card.Size != uint64(len(pathTexts[path])) {
+			if card.ReadOnly != reason || card.Kind != kind || card.Preview != "" || card.Size != uint64(len(pathTexts[path])) {
 				t.Errorf("the card of %s is %+v", path, card)
 			}
 			if tapped := screen.tried(ctx, t, "tap "+path, func() { screen.view.Choose(card.Path, "") }); tapped.Revision != nil {
