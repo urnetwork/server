@@ -242,6 +242,7 @@ func runUserStart1(t *testing.T, run *userVariantRun) {
 			t.Fatalf("close the app before its key store loses the key: %v", err)
 		}
 		phone.keyStore = &s12SdkKeyStore{values: map[string]string{}}
+		keepUserSdkSignIn(t, phone)
 		phone.app = openUserSdkApp(t, phone)
 		awaitUserSdkState(ctx, t, phone.app, sidecar.SidecarStateUnenrolled, sidecar.SidecarReasonKeystoreLost)
 		if phone.app.GetSidecarId() != nil {
