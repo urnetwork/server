@@ -199,13 +199,13 @@ func (self *userPay1Laptop) checkWhereItWent(ctx context.Context, dana *sidecar.
 	self.askBot(ctx, dana)
 }
 
-// The 30 UTC days that every screen and tool shows, as Dana's device reads them. Their totals and their last week are
-// those of the week the charges were checked against.
+// The 30 UTC days that every screen and tool shows, as Dana's device reads them: the days that the charges were checked
+// against, since the device asks for 30 of them everywhere (DESIGN-COMPUTE 9.13, Q-UI-13).
 func (self *userPay1Laptop) recentSpend(ctx context.Context, dana *sidecar.ComputeClient, by sidecar.ComputeSpendBy) *sidecar.ComputeSpendView {
 	t := self.t
 	t.Helper()
 	const dayCount = 30
-	week, err := dana.Spend(ctx, by)
+	checked, err := dana.Spend(ctx, by)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -217,30 +217,23 @@ func (self *userPay1Laptop) recentSpend(ctx context.Context, dana *sidecar.Compu
 	if err := json.Unmarshal([]byte(answer), recent); err != nil {
 		t.Fatalf("Dana's device read %s: %v", answer, err)
 	}
-	if len(week.Days) != 7 || len(recent.Days) != dayCount {
-		t.Fatalf("Dana's device reads %d days, and %d of its week", len(recent.Days), len(week.Days))
+	if len(checked.Days) != dayCount || len(recent.Days) != dayCount {
+		t.Fatalf("Dana's device reads %d days, and %d of those that the charges were checked against", len(recent.Days), len(checked.Days))
 	}
-	last := func(figures []*sidecar.ComputeSpendFigures) []*sidecar.ComputeSpendFigures {
+	requireDays := func(figures []*sidecar.ComputeSpendFigures) {
+		t.Helper()
 		if len(figures) != dayCount {
 			t.Fatalf("%d of %d days have figures", len(figures), dayCount)
 		}
-		return figures[dayCount-len(week.Days):]
 	}
-	ending := *recent
-	ending.Days, ending.AllDays, ending.WindowStart = recent.Days[dayCount-len(week.Days):], last(recent.AllDays), week.WindowStart
-	ending.Lines = []*sidecar.ComputeSpendViewLine{}
+	requireDays(recent.AllDays)
 	for _, line := range recent.Lines {
-		cut := *line
-		cut.Days, cut.Rows = last(line.Days), []*sidecar.ComputeSpendViewRow{}
+		requireDays(line.Days)
 		for _, view := range line.Rows {
-			row, figures := *view, *view.Row
-			figures.Days = last(figures.Days)
-			row.Row = &figures
-			cut.Rows = append(cut.Rows, &row)
+			requireDays(view.Row.Days)
 		}
-		ending.Lines = append(ending.Lines, &cut)
 	}
-	self.sameJson("the last week of 30 days", &ending, week)
+	self.sameJson("the 30 days", recent, checked)
 	return recent
 }
 
