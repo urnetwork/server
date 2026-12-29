@@ -287,7 +287,9 @@ func givesUpHome4StopHolding(ctx context.Context, t testing.TB, world *userVaria
 		said = fmt.Sprintf("%s, %s, waiting for %q", migrations[at].Reason, migrations[at].State, migrations[at].WaitsFor)
 		return migrations[at].Reason == string(sidecar.SidecarMigrationStoreMoved), nil
 	})
-	awaitFeatStoreTaken(ctx, t, nas, "the move of a removal given up")
+	awaitFeatMoveOfEnds(ctx, t, nas, "the move of a removal given up", func(migration *sidecar.DaemonStorageMigration) bool {
+		return migration.MigrationId == wayBackId
+	})
 }
 
 // The hosted store keeps nothing of a network whose storage went home: each repo it has a place of stands as moved,

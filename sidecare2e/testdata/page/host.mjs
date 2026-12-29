@@ -649,8 +649,8 @@ async function answer(input) {
       await tab.private.open();
     }
     if (dismiss) dismisses = true;
-    const shown = await tab.frame.act(act);
-    return {ok: true, private_input: tab.private.snapshot, outcomes: tab.private.outcomes, shown};
+    const front = await tab.frame.act(act);
+    return {ok: true, private_input: tab.private.snapshot, outcomes: tab.private.outcomes, front};
   }
   if (input.files) return fileScreen(tab, input.files);
   // of its Worker and of those that a program runs in alone

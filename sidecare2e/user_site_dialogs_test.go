@@ -98,7 +98,7 @@ type sitePagePrivateInput struct {
 	} `json:"private_input"`
 	// how each sheet that the page had laid ended, which is all it hears of one
 	Outcomes []string       `json:"outcomes"`
-	Shown    *sitePageSheet `json:"shown"`
+	Shown    *sitePageSheet `json:"front"`
 }
 
 // What the person does at the sheet on tab (frame_dom.mjs's act), or nothing: they look. With watch, a language, the page

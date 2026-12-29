@@ -1013,6 +1013,14 @@ func awaitFeatStoreTaken(ctx context.Context, t testing.TB, native *userVariantN
 // go on with.
 func awaitFeatMoveEnds(ctx context.Context, t testing.TB, native *userVariantNative, what string, reason sidecar.SidecarMigrationReason) {
 	t.Helper()
+	awaitFeatMoveOfEnds(ctx, t, native, what, func(migration *sidecar.DaemonStorageMigration) bool {
+		return migration.Reason == string(reason)
+	})
+}
+
+// awaitFeatMoveEnds for the move that isIt names.
+func awaitFeatMoveOfEnds(ctx context.Context, t testing.TB, native *userVariantNative, what string, isIt func(migration *sidecar.DaemonStorageMigration) bool) {
+	t.Helper()
 	stands := "not begun"
 	defer func() {
 		if t.Failed() {
@@ -1028,7 +1036,7 @@ func awaitFeatMoveEnds(ctx context.Context, t testing.TB, native *userVariantNat
 			return false, nil
 		}
 		for _, migration := range migrations {
-			if migration.Reason == string(reason) {
+			if isIt(migration) {
 				taken = migration
 				stands = fmt.Sprintf("%s, %q, %q", migration.State, migration.Error, migration.JobError)
 			}

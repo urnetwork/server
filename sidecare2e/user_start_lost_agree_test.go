@@ -39,7 +39,13 @@ func runUserStart4Agree(t *testing.T, run *userVariantRun, closing *caseClose, l
 	closing.leaveOut("the case has no effect but the two admissions, which the log's record holds once each", sidecartest.CaseCheckOnce)
 	closing.leaveOut("a device keeps when another agreed with it in its status, which no screen shows until a day has passed without", sidecartest.CaseCheckScreen)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		world, space := newUserSdkWorld(t, closing.join, func(settings *WorldSettings) { settings.NetworkCount = 0 })
+		world, space := newUserSdkWorld(t, closing.join, func(settings *WorldSettings) {
+			settings.NetworkCount = 0
+			if leak != nil {
+				// the case saves a setting right after the network's first base, and api takes one base a minute (DESIGN 7.9)
+				settings.T3.SidecarLimits.LimitKeyValues["config_bases_per_min"] = -1
+			}
+		})
 		defer world.Close()
 		defer space.Close()
 		ctx, cancel := world.StepContext(t.Context(), 4*time.Minute)
