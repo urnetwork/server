@@ -5,9 +5,8 @@
 // the same laptop and the phone use the vault: a burner made for a new form shows on the phone, and its login, code and
 // passkey come from the laptop's daemon.
 //
-// The extension's own fill is not built: the native host relays no vault method (nativeHostRelayedMethods; DESIGN §18.8,
-// D-SDK-30) and extension/src has no fill, so what holds here is that the extension gets no secret at all.
-// TestE2eUserSite4Fill names what is missing.
+// The browser here is not paired with the laptop's Burner, so what holds is that the extension gets no secret at all. What
+// a paired one gets for its pages is TestE2eUserSite4Fill's (user_site_fill_test.go; DESIGN §18.8).
 //
 // A release supplies the extension's ids (nativehost/ids.json), and none is set in this tree. UR_SITE4_UR names a `ur`
 // built with the test's (testdata/native_host/build.sh).
@@ -56,7 +55,6 @@ const (
 // One browser profile's end of native messaging.
 type siteExtension struct {
 	t       testing.TB
-	native  *userVariantNative
 	command *exec.Cmd
 	stdin   io.WriteCloser
 	stdout  *bufio.Reader
@@ -76,7 +74,13 @@ type siteExtensionReply struct {
 // Starts `ur native-host` as a browser starts it for the caller arguments name.
 func openSiteExtension(ctx context.Context, t testing.TB, native *userVariantNative, arguments ...string) *siteExtension {
 	t.Helper()
-	self := &siteExtension{t: t, native: native, command: native.command(ctx, append([]string{"native-host"}, arguments...)...)}
+	return startSiteExtension(t, native.command(ctx, append([]string{"native-host"}, arguments...)...))
+}
+
+// Starts command, which runs the native host, with a browser's pipes to it.
+func startSiteExtension(t testing.TB, command *exec.Cmd) *siteExtension {
+	t.Helper()
+	self := &siteExtension{t: t, command: command}
 	self.command.Stderr = &self.stderr
 	stdin, err := self.command.StdinPipe()
 	if err != nil {
@@ -338,6 +342,13 @@ func saveSiteShop(ctx context.Context, t testing.TB, native *userVariantNative, 
 	return self
 }
 
+// Whether a site that registered key takes the signature.
+func siteTakesPasskey(key *ecdsa.PublicKey, authenticatorData []byte, clientDataJson []byte, signature []byte) bool {
+	client := sha256.Sum256(clientDataJson)
+	digest := sha256.Sum256(slices.Concat(authenticatorData, client[:]))
+	return ecdsa.VerifyASN1(key, digest[:], signature)
+}
+
 // The laptop's daemon signs the shop in with the passkey, and no other name: a look-alike's page gets no signature.
 func (self *siteShopVault) checkPasskey(ctx context.Context, t testing.TB, native *userVariantNative) {
 	t.Helper()
@@ -354,9 +365,7 @@ func (self *siteShopVault) checkPasskey(ctx context.Context, t testing.TB, nativ
 	if err := ask(userSite4RpId, "https://"+userSite4RpId); err != nil {
 		t.Fatalf("sign in to the shop with the passkey: %v", err)
 	}
-	client := sha256.Sum256(signed.ClientDataJson)
-	digest := sha256.Sum256(slices.Concat(signed.AuthenticatorData, client[:]))
-	if !ecdsa.VerifyASN1(self.key, digest[:], signed.Signature) {
+	if !siteTakesPasskey(self.key, signed.AuthenticatorData, signed.ClientDataJson, signed.Signature) {
 		t.Fatal("the shop does not take the passkey's signature")
 	}
 	for _, other := range []struct{ rpId, origin string }{
@@ -726,10 +735,4 @@ func checkSiteHostInstall(ctx context.Context, t testing.TB, native *userVariant
 			t.Errorf("the native host served a caller that is not URnetwork's extension, %v: %q (%v)", caller.arguments, output, err)
 		}
 	}
-}
-
-// What SITE-4 asks of the extension itself: a page's login, code and passkey filled, and a burner made on its form.
-func TestE2eUserSite4Fill(t *testing.T) {
-	t.Skip("not run: URnetwork's extension has no fill. extension/src opens no native port and has no vault, code, passkey or burner code, " +
-		"and ur native-host relays no vault method to it (sidecar/cli/cmd_native_host.go's nativeHostRelayedMethods; DESIGN.md 18.8, D-SDK-30)")
 }

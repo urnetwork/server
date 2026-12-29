@@ -371,6 +371,6 @@ func requireUserTeeReadInbox(t testing.TB, turn *userTeeTurn, subject string) {
 
 // TEE-5, step 1's move to a seller whose custodian is named, with Any verified seller on.
 func TestE2eUserTee5AnyVerifiedSeller(t *testing.T) {
-	t.Skip("not run: nothing starts a run at another verified seller. inferTeeSellerChoice has no constructor outside its tests, so any_seller moves " +
-		"nothing, and no seller's custodian is named while the custody verifier is held (DESIGN-COMPUTE §19: attest-m15-02, infer-m15-02)")
+	t.Skip("not run: no run leaves the seller its model names. The choice is built (sidecar/infer_tee_seller_run.go), and it compares only prices that " +
+		"the device read at the seller: no reader is approved (inferTeeSellerPriceReaders, QD-2130), and no seller's custodian is named while the custody verifier is held (DESIGN-COMPUTE §19: attest-m15-02, infer-m15-02)")
 }
