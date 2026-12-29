@@ -474,11 +474,17 @@ const userRevokedStaysSignedIn = "it is still signed in to URnetwork, which this
 // Sam removes the phone from his devices with his own sign-in, as ur.io and the apps' list of devices do.
 func removeUserHome10SignIn(ctx context.Context, t testing.TB, world *userVariantWorld, phone *userSdkPhone) {
 	t.Helper()
+	endUserDeviceSignIn(ctx, t, world, sidecar.Id(phone.device.GetClientId().Bytes()))
+}
+
+// The network's person removes the device whose client is clientId with their own sign-in.
+func endUserDeviceSignIn(ctx context.Context, t testing.TB, world *userVariantWorld, clientId sidecar.Id) {
+	t.Helper()
 	status, answer, err := world.World.T3().Api().Call(ctx, http.MethodPost, "/network/remove-client", "Bearer "+world.Credential,
-		&model.RemoveNetworkClientArgs{ClientId: server.Id(phone.device.GetClientId().Bytes())})
+		&model.RemoveNetworkClientArgs{ClientId: server.Id(clientId)})
 	removed := &model.RemoveNetworkClientResult{}
 	if err != nil || status != http.StatusOK || json.Unmarshal(answer, removed) != nil || removed.Error != nil {
-		t.Fatalf("Sam's removal of his tablet answered %d %s, %v", status, answer, err)
+		t.Fatalf("the person's removal of a device's sign-in answered %d %s, %v", status, answer, err)
 	}
 }
 

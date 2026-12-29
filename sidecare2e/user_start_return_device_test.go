@@ -67,7 +67,7 @@ func runUserStart6(t *testing.T, host int, act func(ctx context.Context, t testi
 			home := openUserStart6Store(ctx, tb, world, nil)
 			home.cut(ctx, tb, run)
 			place.laptop, place.repo, place.mode, place.remover = home.on, home.repo, sidecar.StorageModeNetwork, "Cleo's NAS"
-			place.remove = func() { home.revoke(ctx, tb, home.on.Binding.SidecarId) }
+			place.remove = func() { home.revoke(ctx, tb, home.on.Binding.SidecarId, home.on.Binding.ClientId) }
 			place.write = func(path string, content string) { home.rotateAndWrite(ctx, tb, path, content) }
 			place.mark = func() { home.mark(ctx, tb) }
 			place.quiet = func(when string) { home.quiet(ctx, tb, when) }

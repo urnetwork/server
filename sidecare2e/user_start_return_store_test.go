@@ -139,13 +139,17 @@ func (self *userStart6Store) rotateAndWrite(ctx context.Context, t testing.TB, p
 	return generation
 }
 
-// Takes a device out of the network, in a terminal on the NAS.
-func (self *userStart6Store) revoke(ctx context.Context, t testing.TB, sidecarId sidecar.Id) {
+// Takes a device out of the network, in a terminal on the NAS. That came by an auth key, so api takes no removal from it: it
+// says that the device is still signed in, and Cleo ends that with her own sign-in (DESIGN 7.10, owner decision 1592).
+func (self *userStart6Store) revoke(ctx context.Context, t testing.TB, sidecarId sidecar.Id, clientId sidecar.Id) {
 	t.Helper()
 	revoking := self.world.Nas.Revoke(ctx, t, sidecarId.String(), time.Time{})
 	revoking.Await("Revoke it?")
 	revoking.Answer("yes")
-	revoking.Finish()
+	if words := revoking.Finish(); !strings.Contains(words, userRevokedStaysSignedIn) {
+		t.Errorf("the NAS says of the removed device's sign-in: %q", words)
+	}
+	endUserDeviceSignIn(ctx, t, self.world.userVariantWorld, clientId)
 }
 
 // Switches the NAS off and on, on a chaos run.
@@ -225,7 +229,7 @@ func runUserStart6Store(t *testing.T, run *userVariantRun, kit *releaseKit, old 
 		}
 		away := map[string]string{"meeting-1.txt": "Notes of the first meeting Cleo missed\n", "meeting-2.txt": "Notes of the second meeting Cleo missed\n"}
 		first := home.rotateAndWrite(ctx, tb, "meeting-1.txt", away["meeting-1.txt"])
-		home.revoke(ctx, tb, oldTabletId)
+		home.revoke(ctx, tb, oldTabletId, oldTablet.ClientId)
 		world.savePolicy(ctx, tb, []byte(userVariantCommunityPolicy(tb, userStart7Policy(tb))))
 		if last := home.rotateAndWrite(ctx, tb, "meeting-2.txt", away["meeting-2.txt"]); last <= first {
 			tb.Fatalf("the notes' key went from generation %d to %d", first, last)
