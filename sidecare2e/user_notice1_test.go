@@ -236,7 +236,7 @@ func noticeEngineManifest(platform string) *sidecar.InferManifest {
 func noticeClassifierManifest(platform string) *sidecar.SafetyManifest {
 	return &sidecar.SafetyManifest{Version: 1, Release: "2026.12.2-notice", Models: []*sidecar.SafetyManifestModel{}, Runtimes: []*sidecar.SafetyManifestRuntime{{
 		Platform: platform, Version: "1.22.0", ApiVersion: 22,
-		Library: &sidecar.SafetyManifestFile{Name: "runtime.bin", Url: "https://engines.example/runtime.bin", ByteCount: 1024 * 1024, Sha256: strings.Repeat("b2", 32)},
+		Library: &sidecar.SafetyManifestFile{Name: "runtime.bin", Url: "https://engines.example/runtime.bin", ByteCount: 1024 * 1024, Sha256: strings.Repeat("b2", 32), IndexSha256: strings.Repeat("c3", 32)},
 	}}}
 }
 
