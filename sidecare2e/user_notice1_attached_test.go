@@ -20,7 +20,7 @@ const noticeAttachedCase = "BOT-6"
 // Dana's phone offers the session open on her laptop, and takes a task to it from the app and from ur run.
 func TestE2eUserNotice1AttachedSessions(t *testing.T) {
 	plan := readNoticeSurfaces(t)[noticePlanPath]
-	if asks := readNoticeVersionZero(t, plan)[noticeAttachedCase]; !strings.Contains(asks, "open harness session, from any device") {
+	if asks := readNoticeVersionZero(t, plan)[noticeAttachedCase]; !strings.Contains(asks, "their own open session, from any device") {
 		t.Errorf("version 0's %s asks for no attached session: %q", noticeAttachedCase, asks)
 	}
 	withUserAttachDesk(t, &userAttachDeskSettings{CaseId: "NOTICE-1", Installed: []string{userFlClaude}}, func(ctx context.Context, t testing.TB, desk *userAttachDesk) {
