@@ -387,12 +387,10 @@ func TestFindProviders2LocationFallbackClimbsPastTheClientsExclusions(t *testing
 		for _, form := range []struct {
 			name     string
 			rankMode RankMode
-			selects  *FindProviders2Select
 		}{
 			{name: "default"},
 			{name: "speed", rankMode: RankModeSpeed},
 			{name: "online", rankMode: RankModeOnline},
-			{name: "selector", selects: &FindProviders2Select{}},
 		} {
 			for i, c := range []struct {
 				targetKind LocationType
@@ -410,7 +408,7 @@ func TestFindProviders2LocationFallbackClimbsPastTheClientsExclusions(t *testing
 				{targetKind: LocationTypeCity, locationId: places.cityA1Id, excluded: []*ClientScore{places.aV4}, match: LocationTypeCountry, answer: []*ClientScore{places.d, places.eV4, places.eDual}},
 			} {
 				args := testing_fallbackArgs(c.locationId)
-				args.RankMode, args.Select = form.rankMode, form.selects
+				args.RankMode = form.rankMode
 				for _, score := range c.excluded {
 					args.ExcludeClientIds = append(args.ExcludeClientIds, score.ClientId)
 				}
@@ -436,7 +434,7 @@ func TestFindProviders2LocationFallbackClimbsPastTheClientsExclusions(t *testing
 			// the whole country ruled out: nothing, and nothing from abroad
 			for _, locationId := range []server.Id{places.cityE3Id, places.usId} {
 				args := testing_fallbackArgs(locationId)
-				args.RankMode, args.Select = form.rankMode, form.selects
+				args.RankMode = form.rankMode
 				for _, score := range us {
 					args.ExcludeClientIds = append(args.ExcludeClientIds, score.ClientId)
 				}
@@ -445,6 +443,71 @@ func TestFindProviders2LocationFallbackClimbsPastTheClientsExclusions(t *testing
 				}
 			}
 		}
+	})
+}
+
+// The same for a request in selector mode, on the pages the score export
+// writes for the capability classes: the fixture of the test above writes
+// none, and a selector request reads no others.
+func TestFindProviders2LocationFallbackClimbsPastTheClientsExclusionsInSelectorMode(t *testing.T) {
+	useSyntheticIpDb(t)
+
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		enableSubscriberQualityPolicy(t)
+		onlineTestFreshSubscriberCache(t)
+		ctx := t.Context()
+		city := egressTestCity(ctx, "Nearby City", "Nearby Region", "United States", "us")
+		neighborCity := egressTestCity(ctx, "Nearby Neighbor City", "Nearby Region", "United States", "us")
+		farCity := egressTestCity(ctx, "Nearby Far City", "Nearby Far Region", "United States", "us")
+		provider := func(location *Location, dualstack bool) server.Id {
+			clientId := capabilityTestConnect(ctx, t, location, dualstack)
+			capabilityTestHealth(ctx, clientId, 10, nil, capabilityTestPqPositive)
+			return clientId
+		}
+		dualstack, ipv4 := provider(city, true), provider(city, false)
+		neighbor := provider(neighborCity, true)
+		far := provider(farCity, false)
+		egressTestPasses(ctx, t)
+		loadLocationDirectory()
+
+		offlineTestForEachReader(t, func(nativeReader bool) {
+			for i, c := range []struct {
+				clientIds    []server.Id
+				destinations []server.Id
+				strict       bool
+				match        LocationType
+				answer       []server.Id
+			}{
+				{answer: []server.Id{dualstack, ipv4}},
+				{clientIds: []server.Id{dualstack}, answer: []server.Id{ipv4}},
+				{clientIds: []server.Id{dualstack, ipv4}, match: LocationTypeRegion, answer: []server.Id{neighbor}},
+				{clientIds: []server.Id{dualstack, ipv4, neighbor}, match: LocationTypeCountry, answer: []server.Id{far}},
+				{clientIds: []server.Id{dualstack, ipv4}, strict: true},
+				// one exit the window may hold, one the client ruled out
+				{clientIds: []server.Id{ipv4}, destinations: []server.Id{dualstack}},
+			} {
+				args := testing_fallbackArgs(city.LocationId)
+				args.Select, args.Strict, args.ExcludeClientIds = &FindProviders2Select{}, c.strict, c.clientIds
+				for _, clientId := range c.destinations {
+					args.ExcludeDestinations = append(args.ExcludeDestinations, []server.Id{clientId})
+				}
+				providers := testing_findFallback(ctx, t, args, server.NewId())
+				answered := map[server.Id]bool{}
+				for _, provider := range providers {
+					answered[provider.ClientId] = true
+					if provider.Match != c.match {
+						t.Fatalf("reader=%t case %d: provider match=%q, want %q", nativeReader, i, provider.Match, c.match)
+					}
+				}
+				want := map[server.Id]bool{}
+				for _, clientId := range c.answer {
+					want[clientId] = true
+				}
+				if len(providers) != len(c.answer) || !maps.Equal(answered, want) {
+					t.Fatalf("reader=%t case %d: answered %d providers, want %d", nativeReader, i, len(providers), len(c.answer))
+				}
+			}
+		})
 	})
 }
 
