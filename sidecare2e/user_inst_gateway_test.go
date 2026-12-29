@@ -133,7 +133,10 @@ func (self *inst7Gateway) grokRan() string {
 	return filepath.Join(filepath.Dir(self.laptop.project), "grok-ran")
 }
 
-// The seals of the laptop's instance, by harness.
+// What names the pair of token and port that Claude Code sends its model calls with, beside the seals.
+const inst7Telemetry = "telemetry"
+
+// The seals of the laptop's instance, by harness, and the pair beside them.
 func (self *inst7Gateway) seals(t testing.TB) []string {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join(filepath.Dir(self.laptop.project), "state", "ur", userFlInstance, "harness", "*.json"))
@@ -404,7 +407,7 @@ func TestE2eUserInst7(t *testing.T) {
 		if world.callCount() != 0 {
 			t.Fatalf("installing made %d paid calls", world.callCount())
 		}
-		if seals := world.seals(t); !slices.Equal(seals, []string{userFlClaude, userFlCodex}) {
+		if seals := world.seals(t); !slices.Equal(seals, []string{userFlClaude, userFlCodex, inst7Telemetry}) {
 			t.Fatalf("the install sealed %v", seals)
 		}
 		world.requireOwnModel(t, userFlClaude, true)
@@ -419,7 +422,7 @@ func TestE2eUserInst7(t *testing.T) {
 		// 4. grok, with everything but the gateway.
 		installed := userFlTree(t, laptop.cli.home)
 		laptop.install(t, ctx, inst7Grok)
-		if seals := world.seals(t); !slices.Equal(seals, []string{userFlClaude, userFlCodex, inst7Grok}) {
+		if seals := world.seals(t); !slices.Equal(seals, []string{userFlClaude, userFlCodex, inst7Grok, inst7Telemetry}) {
 			t.Fatalf("ur install grok sealed %v", seals)
 		}
 		for _, path := range inst7Changed(installed, userFlTree(t, laptop.cli.home)) {

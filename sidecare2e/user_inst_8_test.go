@@ -8,6 +8,7 @@ package sidecare2e
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"os"
 	"regexp"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/sidecartest/computer"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -164,6 +166,33 @@ func inst8HarnessFiles(t testing.TB, on *userOffComputer) map[string]string {
 	return files
 }
 
+// What ur draws for one computer alone, the port and the token that Claude Code sends its model calls with, and the digests
+// of the settings that name them.
+var inst8Drawn = []*regexp.Regexp{
+	regexp.MustCompile(`("telemetry_port": ?)[1-9][0-9]*`), regexp.MustCompile(`("config_sha256": ?)"[0-9a-f]{64}"`),
+	regexp.MustCompile(`(/\.claude/settings\.json",\s*"sha256": ?)"[0-9a-f]{64}"`), regexp.MustCompile(`("seal_sha256": ?)\[[0-9, ]+\]`),
+	regexp.MustCompile(`(/\.claude/settings\.json":\{"created":[a-z]+,"before_sha256":\[[0-9,]+\],"after_sha256":)\[[0-9,]+\]`),
+}
+
+// files of on's, by name, with the pair that ur drew for this computer named and not told, to hold beside another's.
+func inst8AnyComputer(t testing.TB, on *userOffComputer, files map[string]string) map[string]string {
+	t.Helper()
+	pair, err := mcp.ReadHarnessTelemetry(on.Host(on.State()), sidecar.DefaultSidecarSettings().Ingest.HarnessConfigByteCount)
+	if err != nil {
+		t.Fatalf("%s: where Claude Code sends its model calls: %v", on.Name, err)
+	}
+	drawn := strings.NewReplacer(pair.Token, "<token>", pair.Address(), "<address>", fmt.Sprintf(`"port": %d`, pair.Port), `"port": <port>`)
+	shared := map[string]string{}
+	for name, content := range files {
+		content = drawn.Replace(content)
+		for _, one := range inst8Drawn {
+			content = one.ReplaceAllString(content, "$1<drawn>")
+		}
+		shared[name] = content
+	}
+	return shared
+}
+
 // What Dana typed on the computer: every program that no other one started, as she would type it.
 func (self *userOffComputer) typed() []string {
 	commands, seen := []string{}, map[int]bool{}
@@ -276,12 +305,13 @@ func TestE2eUserInst8(t *testing.T) {
 		if second.Binding.SidecarId == laptop.Binding.SidecarId || slices.Equal(second.Binding.IdentityPublicKey, laptop.Binding.IdentityPublicKey) {
 			t.Error("the two laptops share a device")
 		}
-		other := inst8HarnessFiles(t, second)
+		first, firstSeals = inst8AnyComputer(t, laptop, first), inst8AnyComputer(t, laptop, firstSeals)
+		other := inst8AnyComputer(t, second, inst8HarnessFiles(t, second))
 		for _, change := range userOffChanges(first, other) {
 			_, name, _ := strings.Cut(change, " ")
 			t.Errorf("by the two commands %s:\n%s\nby ur setup:\n%s", change, other[name], first[name])
 		}
-		if seals := userDocSeals(t, second); !maps.Equal(seals, firstSeals) {
+		if seals := inst8AnyComputer(t, second, userDocSeals(t, second)); !maps.Equal(seals, firstSeals) {
 			t.Errorf("the two laptops' seals are %q and %q", firstSeals, seals)
 		}
 		for _, settings := range [][]string{{"ur", "models"}, {"ur", "models", "settings"}} {
