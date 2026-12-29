@@ -52,7 +52,7 @@ class DriverTest(unittest.TestCase):
     def test_shards_fit_the_wall_at_the_phases_own_limits(self):
         plan = [phase(f"Test{index}", 10) for index in range(19)] + [{**phase("Test19", 10), "unavailable": "no"}] * 40
         self.assertEqual(3, worker.shard_count(plan, "nightly"))
-        self.assertEqual(4, worker.shard_count(plan, "smoke"))
+        self.assertEqual(5, worker.shard_count(plan, "smoke"))
         self.assertEqual(1, worker.shard_count(plan, "full"))
 
     def test_a_kernel_setting_has_a_shard_of_its_own(self):
@@ -67,6 +67,25 @@ class DriverTest(unittest.TestCase):
             self.assertEqual([], worker.sysctls(shards[0]))
         self.assertEqual([strict], worker.runner.shard_plan([strict], (1, 1)))
         self.assertEqual([], worker.sysctls(plan))
+
+    def test_the_cases_that_answer_an_unlock_share_a_container_with_no_other(self):
+        """Every other case runs on a computer without polkit, and its ur says so."""
+        plan = [phase("TestA", 40), phase("TestAsks", 40, unlock=True), phase("TestStrict", sysctl="x=1"), phase("TestB", 40),
+                phase("TestAsksToo", 40, unlock=True)]
+        self.assertEqual(5, worker.shard_count(plan, "smoke"))
+        for count in range(3, 9):
+            shards = worker.runner.shard_plans(plan, count)
+            self.assertEqual(count, len(shards))
+            self.assertEqual(sorted(row["required"][0] for row in plan), sorted(row["required"][0] for shard in shards for row in shard))
+            self.assertTrue(all(len(worker.runner.container_kinds(shard)) < 2 for shard in shards))
+        # the plan marks them, by their rows in needs.tsv, and no group of the suite's own tests holds another beside them
+        settings = SimpleNamespace(mode="full", leg=None, test=None, variant=None)
+        users = worker.runner.user_inventory(worker.runner.USER_TESTS)
+        needs = worker.read_needs()
+        asking = {name for name, rows in needs.items() if any(need == "unlock" for need, _, _ in rows)}
+        marked = [row for row in worker.runner.campaign_plan(settings, "go", "m", users, *worker.runner.test_selection("full", users), 1)
+                  if "unlock" in row]
+        self.assertEqual(sorted(asking), sorted(name for row in marked for name in row["required"]))
 
     def test_a_phase_its_shard_never_reached_is_a_failure(self):
         plan = [phase("TestE2eUserStart2", case="START-2", leg="stack", variant="hosted", seed="7", chaos=False),
@@ -125,7 +144,7 @@ class DriverTest(unittest.TestCase):
     def test_every_scheduled_test_declares_what_its_source_asks_the_worker_for(self):
         """Without its row a test finds no artifact, and then skips or fails for a reason that is not its own."""
         needs, suite, undeclared = worker.read_needs(), SuiteSource(), []
-        asks = {"release-ur": r"computetest\.FindFakeReleaseUr\b", "model-ur": rf"\b{MODEL_WORDS}\b",
+        asks = {"release-ur": r"computetest\.FindFakeReleaseUr\b", "model-ur": rf"\b{MODEL_WORDS}\b", "mail-ur": r"\buserTerminalSettings\{[^}]*\binternet: true",
                 "site": rf'"{worker.SITE_ENVIRONMENT}"', "source": r"harnessbench\.AuditRelease\(", "js-program": "requires a program built for a page",
                 "module-test": r'\{"test", "-count=1", "-json"|"go", "test", "-count=1", "-json"'}
         for name in sorted(scheduled_tests()):
@@ -143,6 +162,7 @@ class DriverTest(unittest.TestCase):
         diagnostic = {"UR_E2E_APPROVE_STACKS"}
         everywhere = {*worker.FIXTURE_ENVIRONMENT, *program("go").UR_VARIABLES, *make_inputs.GIVEN, *diagnostic}
         built = {"release-ur": "UR_E2E_RELEASE_UR", "model-ur": worker.MODEL_ENVIRONMENT, "site": worker.SITE_ENVIRONMENT,
+                 "unlock": worker.UNLOCK_ENVIRONMENT,
                  "lan-address": "UR_E2E_LAN_ADDRESS"}
         missing = []
         for name in sorted(scheduled_tests()):
@@ -591,6 +611,56 @@ class BuildTest(unittest.TestCase):
         self.build.compiled.clear()
         with mock.patch.object(worker, "MODEL_BUILD", script), self.assertRaisesRegex(ValueError, "was built without .*store5"):
             self.build.model_command_line("store5")
+
+    def test_the_ur_that_mails_the_internet_takes_the_place_of_the_cases_own(self):
+        name = "TestE2eTerminalMailWithTheInternetOnPro"
+        self.build.needs[name] = [("host-table", "store5", ""), ("mail-ur", "store5", "")]
+        script = self.folder / "build.sh"
+        script.write_text('cat "$3" > "$1/ur"\n', encoding="utf-8")
+        with mock.patch.object(worker, "MAIL_BUILD", script):
+            [one] = self.phases(name)
+        built = self.build.manifest["inputs"][name][worker.MAIL_ENVIRONMENT]
+        self.assertEqual({"file": "mail-ur-store5/ur", "sha256": worker.sha256(self.folder / "binaries/mail-ur-store5/ur")}, built)
+        self.assertIn(built["file"], self.build.shard_files([one]))
+        # the go stand-in hands a case its own inputs over the names that every ur goes by
+        self.assertIn(worker.MAIL_ENVIRONMENT, program("go").UR_VARIABLES)
+
+    def test_a_program_is_built_in_the_module_that_holds_it_and_named_to_its_case(self):
+        nested = self.build.paths["sidecar"] / "smtpproof"
+        (nested / "cmd/check").mkdir(parents=True)
+        (nested / "go.mod").write_text("module example.test/smtpproof\n", encoding="utf-8")
+        self.build.needs |= {"TestE2eUserMail1": [("program", "UR_CHECK=sidecar/smtpproof/cmd/check", "")],
+                             "TestE2eUserMail2": [("program", "UR_TEST=sidecar/sidecartest", "")]}
+        plain, one, other = self.phases("TestE2eUserStart2", "TestE2eUserMail1", "TestE2eUserMail2")
+        for phase, variable, name, directory, package in (
+                (one, "UR_CHECK", "program/sidecar/smtpproof/cmd/check", nested, "./cmd/check"),
+                (other, "UR_TEST", "program/sidecar/sidecartest", self.build.paths["sidecar"], "./sidecartest")):
+            built = self.build.manifest["inputs"][phase["required"][0]][variable]
+            self.assertEqual(name, built["file"])
+            self.assertEqual({name}, set(self.build.shard_files([phase])) - set(self.build.shard_files([plain])))
+            self.assertEqual(f"{directory} {package}\n", (self.folder / "binaries" / name).read_text(encoding="utf-8"))
+
+    def test_a_case_that_answers_the_unlock_gets_a_password_that_its_campaign_made(self):
+        helper = self.build.paths["sidecar"] / "cli/ur-unlock"
+        for folder in (helper, self.build.paths["sidecar"] / "sidecartest/cmd/unlockstand"):
+            folder.mkdir(parents=True)
+        for name in ("network.ur.unlock.policy", "network.ur.Unlock1.service"):
+            (helper / name).write_text(name, encoding="utf-8")
+        names = ("TestE2eTerminalInviteLetsAPersonIn", "TestE2eTerminalRepositoriesOnPro")
+        self.build.needs |= {name: [("unlock", "polkit", "")] for name in names}
+        plain, *asked = self.phases("TestE2eUserStart2", *names)
+        served = {"unlock/" + name for name in ("ur-unlock", "unlockstand", "network.ur.unlock.policy", "network.ur.Unlock1.service",
+                                                "unlock.sh", "password")}
+        password = (self.folder / "binaries/unlock/password").read_text(encoding="utf-8").rstrip("\n")
+        self.assertRegex(password, r"\A[0-9a-f]{24}\Z")
+        for one in asked:
+            files = self.build.shard_files([one])
+            self.assertEqual(served, set(files) - set(self.build.shard_files([plain])))
+            self.assertTrue(all(path.is_file() for name, path in files.items() if name in served))
+            self.assertEqual({worker.UNLOCK_ENVIRONMENT: {"value": password}}, self.build.manifest["inputs"][one["required"][0]])
+        self.assertNotIn("TestE2eUserStart2", self.build.manifest["inputs"])
+        # entry.sh gives the account that password before the runner starts
+        self.assertIn("/binaries/unlock/password", (worker.CONTAINER / "entry.sh").read_text(encoding="utf-8"))
 
     def test_a_program_for_a_page_reaches_its_case_with_nodes_runtime(self):
         self.build.needs["TestE2eUserAttach17"] = [("js-program", "UR_VERIFIER=sidecar/sidecartest", "sidecar_page")]

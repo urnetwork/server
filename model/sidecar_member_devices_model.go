@@ -70,8 +70,9 @@ type SidecarMemberDevicesOf struct {
 }
 
 // The newest lasting, untagged devices bound in networkId for the members of names, at most ReadDeviceCount, newest
-// first: those bound within BoundAge and no browser's, or with of.Told browsers' and older ones too. None in a binary
-// that does not link MG1.
+// first: those bound within BoundAge and no browser's, or with of.Told browsers' and older ones too. Each sign-in of a
+// browser is a device, so with of.Told the browsers come last, and MemberId's own devices before the others', or a few
+// people's sign-ins would leave out the phone that somebody looks at. None in a binary that does not link MG1.
 func GetSidecarMemberDevices(ctx context.Context, settings *SidecarMemberDevicesSettings, networkId server.Id, of *SidecarMemberDevicesOf, now time.Time) (devices []*SidecarMemberDevice, returnErr error) {
 	if !server.SidecarMg0Linked() || !server.SidecarMg1Linked() {
 		return nil, nil
@@ -86,6 +87,8 @@ func GetSidecarMemberDevices(ctx context.Context, settings *SidecarMemberDevices
 		)`
 		args = append(args, string(NetworkMemberRoleOwner), string(NetworkMemberRoleAdmin))
 	}
+	// a browser's sign-in mints with neither
+	const lasting = "holder.auth_key_id IS NOT NULL OR network_client.source_client_id IS NOT NULL"
 	inviteId, invited, invitedJoin := "NULL::uuid", "false", ""
 	if server.SidecarMg6Linked() {
 		// a join says itself which invite it is for, so only one that the device's own member accepted counts
@@ -142,10 +145,14 @@ func GetSidecarMemberDevices(ctx context.Context, settings *SidecarMemberDevices
 						network_client.active AND
 						NOT holder.tagged AND
 						NOT holder.ephemeral AND
-						($7 OR holder.auth_key_id IS NOT NULL OR network_client.source_client_id IS NOT NULL) AND
+						($7 OR `+lasting+`) AND
 						COALESCE(holder.member_id, holder.owner_user_id) IS NOT NULL AND
 						($4 OR COALESCE(holder.member_id, holder.owner_user_id) = $5 OR `+admins+` OR `+invited+`)
-					ORDER BY sidecar_identity.create_time DESC, sidecar_identity.sidecar_id
+					ORDER BY
+						($7 AND (`+lasting+`)) DESC,
+						($7 AND COALESCE(holder.member_id, holder.owner_user_id) = $5) DESC,
+						sidecar_identity.create_time DESC,
+						sidecar_identity.sidecar_id
 					LIMIT $6
 				`,
 				args...,

@@ -6,6 +6,9 @@
 # release-ur: the `ur` a test stamps into a release of its own, with testdata/<value>/api_hosts_v1.json; UR_E2E_RELEASE_UR.
 # model-ur: the `ur` of a desktop whose local model the case scripts (testdata/native_model/build.sh), with
 #   testdata/<value>/api_hosts_v1.json; UR_SITE3_UR.
+# mail-ur: the `ur` that asks a case's own DNS for its mail to the internet (testdata/terminalmail/build.sh), with
+#   testdata/<value>/api_hosts_v1.json; UR_S5_NATIVE_BINARY, in place of the case's own `ur`.
+# program: VARIABLE=package. The case runs that main package, built for the worker in the module that holds it, by its path.
 # test-binary: VARIABLE=package. The case runs that package's own test binary, built with these tags, by its path.
 # site: the case opens this web site, a folder beside the server checkout, in the worker's browser.
 # source: a Go file, as <repository>/<path>, that the case reads, or with *.go as its last part all that its folder ships,
@@ -14,6 +17,9 @@
 # lan-address: an IPv4 address beyond loopback that the worker's machine has, which UR_E2E_LAN_ADDRESS names to the case.
 # cgroup: NAME.service, a unit of the worker's own cgroups to run in, delegated to the tests' user as a daemon's is.
 # tun: /dev/net/tun, with the right to make a tunnel device in the worker's own network, for a case that runs `ur tun`.
+# unlock: polkit, for a case that answers `ur`'s unlock at a terminal: the worker's account gets a password, made for the
+#   campaign, which UR_E2E_UNLOCK_PASSWORD names to the case, and stand-ins for the system bus and polkit ask for it (unlock.sh).
+#   Its container is one of such cases alone, since the others run on a computer that has neither.
 TestE2eAgentSignsUpWithTwoSignatures	host-table	store5
 TestE2eUserStore3	host-table	store5
 TestE2eUserStore3Drops	host-table	store5
@@ -350,3 +356,32 @@ TestE2eUserHome2PairedAgent	host-table	store5
 TestE2eUserHome2PairedAgent	model-ur	store5
 TestE2eUserHome3LaptopReadsOn	host-table	store5
 TestE2eUserHome3LaptopReadsOn	model-ur	store5
+TestE2eMailUnderRealProofsToAServerOnTls12WithDataAlone	program	UR_E2E_PROOF_CHECK=sidecar/smtpproof/cmd/smtpproofcheck
+TestE2eMailUnderRealProofsToAServerOnTls13WithChunking	program	UR_E2E_PROOF_CHECK=sidecar/smtpproof/cmd/smtpproofcheck
+TestE2ePhoneMailsTheInternet	program	UR_E2E_PROOF_CHECK=sidecar/smtpproof/cmd/smtpproofcheck
+TestE2eTerminalInviteLetsAPersonIn	host-table	store5
+TestE2eTerminalInviteLetsAPersonIn	unlock	polkit
+TestE2eTerminalInviteEndsWithItsInviter	host-table	store5
+TestE2eTerminalInviteEndsWithItsInviter	unlock	polkit
+TestE2eTerminalMailInsideTheNetworkOnCommunity	host-table	store5
+TestE2eTerminalMailInsideTheNetworkOnCommunity	unlock	polkit
+TestE2eTerminalMailInsideTheNetworkOnPro	host-table	store5
+TestE2eTerminalMailInsideTheNetworkOnPro	unlock	polkit
+TestE2eTerminalRepositoriesOnCommunity	host-table	store5
+TestE2eTerminalRepositoriesOnCommunity	unlock	polkit
+TestE2eTerminalRepositoriesOnPro	host-table	store5
+TestE2eTerminalRepositoriesOnPro	unlock	polkit
+TestE2eTerminalMailWithTheInternetOnCommunity	host-table	store5
+TestE2eTerminalMailWithTheInternetOnCommunity	unlock	polkit
+TestE2eTerminalMailWithTheInternetOnCommunity	program	UR_E2E_PROOF_CHECK=sidecar/smtpproof/cmd/smtpproofcheck
+TestE2eTerminalMailWithTheInternetOnCommunity	mail-ur	store5
+TestE2eTerminalMailWithTheInternetOnPro	host-table	store5
+TestE2eTerminalMailWithTheInternetOnPro	unlock	polkit
+TestE2eTerminalMailWithTheInternetOnPro	program	UR_E2E_PROOF_CHECK=sidecar/smtpproof/cmd/smtpproofcheck
+TestE2eTerminalMailWithTheInternetOnPro	mail-ur	store5
+TestE2eTerminalMailWithTheInternetAndANameOnCommunity	host-table	store5
+TestE2eTerminalMailWithTheInternetAndANameOnCommunity	unlock	polkit
+TestE2eTerminalMailWithTheInternetAndANameOnCommunity	program	UR_E2E_PROOF_CHECK=sidecar/smtpproof/cmd/smtpproofcheck
+TestE2eTerminalMailWithTheInternetAndANameOnCommunity	mail-ur	store5
+TestE2eTerminalDevicePage	host-table	store5
+TestE2eTerminalDevicePage	variable	UR_E2E_DEVICE_PAGE_NODE=/usr/local/bin/node
