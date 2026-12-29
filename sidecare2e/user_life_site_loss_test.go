@@ -168,7 +168,9 @@ type life5Site struct {
 	popGates   func()
 	// What sidecar.yml says since when the database lacks what was written, zero until the operator sets it.
 	restoredSince time.Time
-	out           bytes.Buffer
+	// The operator's record of the clusters' builds, as it stood before the loss (sidecar.yml's file_clusters).
+	fileClustersYaml string
+	out              bytes.Buffer
 	// The close step's clock.
 	now func() time.Time
 }
@@ -187,7 +189,11 @@ func (self *life5Site) setGates(hold bool, reseed bool) {
 		lines = append(lines, "  restored_since: "+self.restoredSince.Format(time.RFC3339))
 	}
 	yaml := worldSidecarYaml(self.world.urnetworkEdge, worldSettings.Push, worldSettings.AclContractGate, lines)
-	pop := server.Testing_PushSidecarConfig(yaml(networkIds))
+	// without the clusters' builds no store deletes
+	if self.fileClustersYaml == "" {
+		self.fileClustersYaml = sidecart3.T3WorldFileClustersYaml(self.world.T3().Net())
+	}
+	pop := server.Testing_PushSidecarConfig(yaml(networkIds) + self.fileClustersYaml)
 	if self.popGates != nil {
 		self.popGates()
 	}
