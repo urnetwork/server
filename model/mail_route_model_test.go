@@ -692,6 +692,74 @@ func TestMailHostKeyRemovalEffectIsOneResult(t *testing.T) {
 	})
 }
 
+// A receiver removed while abuse suspends the zone, or the mail host alone, has no key in the TLSA that the lift serves
+// (§12.9, I-15): another receiver's stays, and none stands once both are gone.
+func TestMailHostKeyRemovalDuringASuspensionOutlastsTheLift(t *testing.T) {
+	for name, host := range map[string]string{"the zone": "", "the mail host": "mx"} {
+		t.Run(name, func(t *testing.T) {
+			server.DefaultTestEnv().Run(t, func(t testing.TB) {
+				ctx := context.Background()
+				root := testDnsRoot(t, ctx)
+				networkId, apex := testDnsNetwork(t, ctx, root)
+				label := strings.TrimSuffix(apex, "."+root)
+				if _, err := EnableMail(ctx, networkId, root); err != nil {
+					t.Fatal(err)
+				}
+				publish := func() (receiver *testDnsReceiver, value string) {
+					t.Helper()
+					before := testDnsTlsaValues(t, ctx, root, networkId, apex)
+					receiver = newTestDnsReceiver(t, ctx, networkId)
+					if _, err := PublishDnsKeyRecord(ctx, &DnsKeyRecord{Root: root, NetworkId: networkId, ReceiverSidecarId: receiver.sidecarId, Request: &sidecar.DnsKeyRecordRequest{
+						Host: "mx", Spki: receiver.spki, Attestation: receiver.attest(t, networkId, root, label, receiver.spki),
+					}}); err != nil {
+						t.Fatal(err)
+					}
+					for _, published := range testDnsTlsaValues(t, ctx, root, networkId, apex) {
+						if !slices.Contains(before, published) {
+							value = published
+						}
+					}
+					return
+				}
+				kept, keptValue := publish()
+				removed, _ := publish()
+				removeWhileSuspended := func(receiver *testDnsReceiver) []string {
+					t.Helper()
+					var err error
+					if host == "" {
+						err = SuspendZone(ctx, networkId, "case", nil)
+					} else {
+						err = SuspendHost(ctx, networkId, host)
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					removal := &Removal{Subjects: []*RemovalSubject{{NetworkId: networkId, Kind: sidecar.RevocationKindSidecar, SubjectId: receiver.sidecarId}}, Time: server.NowUtc()}
+					if err := dnsCatchRefusal(func() {
+						server.Tx(ctx, func(tx server.PgTx) {
+							if err := applyDnsTlsaRemovalEffectInTx(ctx, tx, removal); err != nil {
+								panic(dnsWriteRefusal{err: err})
+							}
+						}, server.TxReadCommitted)
+					}); err != nil {
+						t.Fatal(err)
+					}
+					if err := Restore(ctx, networkId, host); err != nil {
+						t.Fatal(err)
+					}
+					return testDnsTlsaValues(t, ctx, root, networkId, apex)
+				}
+				if values := removeWhileSuspended(removed); keptValue == "" || !slices.Equal(values, []string{keptValue}) {
+					t.Errorf("tlsa after the lift, one receiver removed: %v, want the other's %q", values, keptValue)
+				}
+				if values := removeWhileSuspended(kept); len(values) != 0 {
+					t.Errorf("tlsa after the lift, both receivers removed: %v", values)
+				}
+			})
+		})
+	}
+}
+
 // The effect is registered, so every removal runs it.
 func TestMailHostKeyRemovalEffectIsRegistered(t *testing.T) {
 	removalEffectsLock.Lock()
