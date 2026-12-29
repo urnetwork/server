@@ -136,7 +136,13 @@ func runUserWeb5HostedShare(t *testing.T, binary string, qualification *userWeb5
 				Uses: uses, ExpiresMillis: (24 * time.Hour).Milliseconds(), Token: token, Secret: secret,
 			}
 			reply := &sidecar.DaemonShareAddReply{}
-			if err := control.Call(ctx, sidecar.DaemonMethodShareAdd, params, false, reply); err != nil {
+			// a share takes the person's own yes, and a call without it shares nothing (DESIGN 5.8, owner decision 1171)
+			var refused *sidecar.DaemonRpcError
+			if err := control.Call(ctx, sidecar.DaemonMethodShareAdd, params, false, reply); !errors.As(err, &refused) ||
+				refused.Code != sidecar.DaemonRpcConfirmationRequired {
+				t.Fatalf("a share without the person's yes: %v", err)
+			}
+			if err := control.Call(ctx, sidecar.DaemonMethodShareAdd, params, true, reply); err != nil {
 				t.Fatalf("share the report: %v", err)
 			}
 			if reply.Token != token || reply.SidecarId != network.Owner().Sidecar().Identity().SidecarId ||

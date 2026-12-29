@@ -304,7 +304,7 @@ func cutUserStart(t testing.TB, run *userVariantRun, world *World, block string)
 }
 
 // A thief has Dana's password and the paper her words were on. The recovery he starts shows on her laptop, where she
-// vetoes it, and she makes a new code for a compromise. His admits nothing, the old words are dead, and the new ones work.
+// vetoes it, and she makes a new code for a compromise on her desktop, since the laptop can't ask for its unlock. His admits nothing, the old words are dead, and the new ones work.
 func TestE2eUserStart5Thief(t *testing.T) {
 	run := newUserVariantRun(t, "START-5", userVariantHosted)
 	closing := newCaseClose(t, "START-5", nil)
@@ -325,7 +325,7 @@ func TestE2eUserStart5Thief(t *testing.T) {
 		}
 		expectUserStart5Alarms(t, closing, "Dana's desktop", 1, 1)
 
-		words, key := rotateUserStart5Code(t, ctx, laptop.s5NativeUr, desktop.Sidecar(), memberId)
+		words, key := makeUserStart5Code(ctx, t, laptop.s5NativeUr, network, false)
 		defer clear(words)
 		closing.plantRecoveryCode([]string{string(words)})
 		awaitUserStart5NativeWraps(t, ctx, network, key)
@@ -361,7 +361,7 @@ func TestE2eUserStart5Thief(t *testing.T) {
 		}
 
 		// a new code, for the compromise it is
-		fresh, freshKey := rotateUserStart5Code(t, ctx, laptop.s5NativeUr, desktop.Sidecar(), memberId, "--compromise")
+		fresh, freshKey := makeUserStart5Code(ctx, t, laptop.s5NativeUr, network, true)
 		defer clear(fresh)
 		closing.plantRecoveryCode([]string{string(fresh)})
 		if bytes.Equal(key, freshKey) {
