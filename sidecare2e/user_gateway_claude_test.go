@@ -224,6 +224,8 @@ func (self *userGateClaudeDay) searchWeb(ctx context.Context, t testing.TB) {
 	if run, err := runs.Get(runId); err != nil || run.Tainted {
 		t.Fatalf("the session's run before its search is %+v: %v", run, err)
 	}
+	// the engine that answered stands first, outside the untrusted-data markers (DESIGN-COMPUTE 21.5)
+	const engine = "Searched with Parallel.\n"
 	found := self.claude.mcp(server, "web_search", string(arguments))
 	var envelope struct {
 		Trust mcp.McpTrust `json:"trust"`
@@ -234,7 +236,7 @@ func (self *userGateClaudeDay) searchWeb(ctx context.Context, t testing.TB) {
 		} `json:"data"`
 	}
 	if err := json.Unmarshal([]byte(found.Body), &envelope); err != nil || found.Status != http.StatusOK || envelope.Trust != mcp.McpTrustUntrusted ||
-		!strings.HasPrefix(envelope.Data.Text, mcp.McpUntrustedBegin) || envelope.Data.Results == 0 || envelope.Data.PriceNanoUsd != userGateSearchPrice {
+		!strings.HasPrefix(envelope.Data.Text, engine+mcp.McpUntrustedBegin) || envelope.Data.Results == 0 || envelope.Data.PriceNanoUsd != userGateSearchPrice {
 		t.Fatalf("the MCP search answered %s: %v", found.Body, err)
 	}
 	if run, err := runs.Get(runId); err != nil || !run.Tainted || !slices.Contains(run.TaintReasons, sidecar.RunTaintWebTool) {
