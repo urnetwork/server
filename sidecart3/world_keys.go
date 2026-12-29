@@ -324,6 +324,20 @@ func (self *t3WorldKeys) readerPrivateKey(keySha256 []byte) (hpke.PrivateKey, er
 	return upkeep.ReaderPrivateKey(keySha256)
 }
 
+// Whether gkm took a ReaderKey of this device's that is valid now, to which a value may be sealed. Its upkeep uploads the
+// first soon after the device enrolled, and tries again where gkm could not take it yet. False with FakeGkm.
+func (self *T3Device) HoldsReaderKey() bool {
+	if self.keys == nil {
+		return false
+	}
+	upkeep := func() *sidecar.GkmUpkeep {
+		self.keys.stateLock.Lock()
+		defer self.keys.stateLock.Unlock()
+		return self.keys.upkeep
+	}()
+	return upkeep != nil && upkeep.CurrentReaderKeySha256() != nil
+}
+
 // The repos this sidecar reads at the newest state the key client was given: the config repo and each repo of the state's rows whose readers name it; while joining, the config repo alone.
 func (self *t3WorldKeys) readerRepoIds() []sidecar.Id {
 	view, joiningRepoId, confirmed := self.gkm.joiningState()
