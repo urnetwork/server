@@ -37,6 +37,9 @@ const (
 	inst10NoNames = "No terminal for the checklist: name the harnesses, or use --all --yes."
 	// what ur asks of an invitation before it uses a sign-in (DESIGN §7.5; cli/cmd_login_invite_review.go)
 	userInviteQuestion = "Join this team with your URnetwork sign-in? [y/N] "
+	// who lets an invited person's first computer in, which has no other device of theirs beside it (DESIGN §7.5)
+	inst9WaitsWay = "An admin lets it in, if their device shows the same number\n" +
+		"The person who invited you lets this device in, once you've both compared its safety number.\n"
 	// step 2 on a computer with OpenCode alone
 	inst9NoHarness = inst8StepTwo + "No harness this release sets up was found.\r\n" +
 		"Also found: opencode. ur install doesn't set them up. To use ur's models in them:\r\nur gateway config opencode\r\n"
@@ -192,7 +195,7 @@ func TestE2eUserInst9(t *testing.T) {
 		terminal.Await(inst8Intro + inst8StepOne)
 		desktop.acceptInvite(t, terminal, team, inst9Admin(t, team).WorldPerson, invite.Link, true)
 		// his browser is signed in to the Team, as the member that the invitation has made him
-		_, number := desktop.signInWaitingWith(ctx, t, terminal, func() string { return acceptInst9Invitation(ctx, t, desktop, side.Credential, invite.Link) })
+		_, number := desktop.signInWaitingWith(ctx, t, terminal, inst9WaitsWay, func() string { return acceptInst9Invitation(ctx, t, desktop, side.Credential, invite.Link) })
 		world.signInCount += 1
 		if words := terminal.Finish(); words != inst9NoHarness {
 			t.Fatalf("with no harness to set up, step 2 says %q, not %q", words, inst9NoHarness)
@@ -402,7 +405,7 @@ func TestE2eUserInst9Invite(t *testing.T) {
 		terminal := desktop.Terminal(ctx, t, "setup", "--invite", invited.Invite)
 		terminal.Await(inst8Intro + inst8StepOne)
 		desktop.acceptInvite(t, terminal, team, inst9Admin(t, team).WorldPerson, invited.Invite, false)
-		_, number := desktop.signInWaitingWith(ctx, t, terminal, func() string { return acceptInst9Invitation(ctx, t, desktop, side.Credential, invited.Invite) })
+		_, number := desktop.signInWaitingWith(ctx, t, terminal, inst9WaitsWay, func() string { return acceptInst9Invitation(ctx, t, desktop, side.Credential, invited.Invite) })
 		memberId := inst9Membership(ctx, t, world, team, sam)
 		world.signInCount += 1
 		if words := terminal.Finish(); words != inst9NoHarness {
