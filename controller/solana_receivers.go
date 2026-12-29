@@ -39,8 +39,8 @@ const solanaNextReceiverAddress = "PUT-THE-NEXT-RECEIVER-HERE"
 
 // Replaceable only by tests.
 var solanaReceiverAddresses = solanaWalletAddresses(
-	"4Fj9RCwJqHLdLNK28DwWHunHqWapxKbbzeYZLmreSYCM",
 	solanaNextReceiverAddress,
+	"4Fj9RCwJqHLdLNK28DwWHunHqWapxKbbzeYZLmreSYCM", // quoted before, and still paid
 	"74UNdYRpvakSABaYHSZMQNaXBVtA6eY9Nt8chcqocKe7", // deprecating this
 )
 
