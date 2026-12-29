@@ -1714,8 +1714,9 @@ func TestE2eUserTier24(t *testing.T) {
 		if left := world.lotLeft(ctx, networkId, computemodel.ComputeLotKindPurchase); left != world.storage.PurchaseNanoUsd {
 			t.Fatalf("the hour drew the credits Dana bought: %d left of %d", left, world.storage.PurchaseNanoUsd)
 		}
-		if status := dana.checkBalance(ctx, balance.nanoUsd); !strings.Contains(status, "Storage reserve  6.90") {
-			t.Fatalf("ur compute status does not show 6.90 credits set aside:\n%s", status)
+		aside := tierReserveStatusLine(tierReserveHour{heldBytes: balance.heldByteCount, target: balance.reserveNanoUsd, amount: balance.reserveNanoUsd})
+		if status := dana.checkBalance(ctx, balance.nanoUsd); !strings.Contains(status, aside) {
+			t.Fatalf("ur compute status does not show %q:\n%s", aside, status)
 		}
 
 		// 2 and 3. She drops both files' histories; a hold stands on the second repo.
