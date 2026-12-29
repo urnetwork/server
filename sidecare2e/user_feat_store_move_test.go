@@ -87,11 +87,21 @@ func moveFeatAppNamed(ctx context.Context, t testing.TB, app *sdk.Sidecar, devic
 // have to resume the move. In any other case a move that stops for its holder is a fault, and is not resumed.
 func walkFeatApp(ctx context.Context, t testing.TB, app *sdk.Sidecar, device string, named sidecar.SidecarMigrationResolution, holderAway bool) *sdk.SidecarMigration {
 	t.Helper()
-	migrations := home4Migrations(ctx, t, app)
-	if migrations.Len() != 1 {
-		t.Fatalf("the %s lists %d migrations", device, migrations.Len())
+	// beside its own the app lists another device's, as our servers tell of it, and its page shows the one that waits for
+	// the person first (sidecarMoveShownOf)
+	own := func(ctx context.Context) *sdk.SidecarMigration {
+		listed, shown := home4Migrations(ctx, t, app), []*sdk.SidecarMigration{}
+		for i := range listed.Len() {
+			if listed.Get(i).Driver {
+				shown = append(shown, listed.Get(i))
+			}
+		}
+		if len(shown) != 1 {
+			t.Fatalf("of the %d migrations that the %s lists %d are its own", listed.Len(), device, len(shown))
+		}
+		return shown[0]
 	}
-	migration := migrations.Get(0)
+	migration := own(ctx)
 	acts := app.Storage().Migrations()
 	start := func(what string) {
 		if state := userVariantResult(ctx, t, what+" the "+device+"'s move", func(callback sdk.SidecarResultCallback) {
@@ -113,7 +123,7 @@ func walkFeatApp(ctx context.Context, t testing.TB, app *sdk.Sidecar, device str
 		}
 	}()
 	awaitPassiveVaultWithinT3(t, ctx, 3*time.Minute, "the "+device+"'s move to end", func(ctx context.Context) (bool, error) {
-		migration = home4Migrations(ctx, t, app).Get(0)
+		migration = own(ctx)
 		if migration.State == "failed" {
 			t.Fatalf("the %s's move failed: %s", device, migration.Message)
 		}
