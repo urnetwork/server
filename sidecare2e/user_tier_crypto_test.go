@@ -392,7 +392,11 @@ func TestE2eUserTier6(t *testing.T) {
 		phone := openUserSdkPhone(ctx, t, world.space, sam.NetworkId, sam.OwnerUserId)
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, sam.Owner(), phone.app)
-		world.awaitApiProjection(ctx, sam.Owner())
+		// our servers keep Ivo's storage after his plan too, so api takes his device's purchase by the network's signed log
+		// (owner decision 1188)
+		for _, network := range []*WorldNetwork{sam, ivo} {
+			world.awaitApiProjection(ctx, network.Owner())
+		}
 		android := phone.app.Compute()
 		laptop := world.openLaptop(ctx, ivo.Owner())
 		note := world.closing.tierNote(ctx, t, ivo)

@@ -153,6 +153,8 @@ type userVariantNative struct {
 	profile *s5NativeUr
 	// the machine's clock since the daemon last started, nil for a device that is not ClockGuarded
 	clockWatch *userVariantClockWatch
+	// what opens its keychain (userVariantWorld.pass)
+	pass string
 }
 
 // Dana's network on one variant: hosted, or with its store on a device of hers.
@@ -176,6 +178,9 @@ type userVariantWorld struct {
 
 	binary  string
 	mailbox *userStart1SignupMailbox
+	// The pass Dana gives a new laptop whose ur is of the time before the key file, which asks for one at each start
+	// (owner decision 1133); empty where ur opens its keychain by itself.
+	pass string
 }
 
 // Gives the world's api the process Env its own main sets before it serves (core.SetProcessEnv), which the compute routes
@@ -676,7 +681,7 @@ func (self *userVariantWorld) NewNative(ctx context.Context, t testing.TB, name 
 	if gitBinary := self.Settings.GitBinaries[name]; gitBinary != "" {
 		path = userStoreGitPath(gitBinary)
 	}
-	native := &userVariantNative{Name: name, world: self, profile: &s5NativeUr{binary: self.binary, dir: dir, log: filepath.Join(dir, "daemon.log"), env: []string{
+	native := &userVariantNative{Name: name, world: self, pass: self.pass, profile: &s5NativeUr{binary: self.binary, dir: dir, log: filepath.Join(dir, "daemon.log"), env: []string{
 		"PATH=" + writeUserVariantServiceManager(t, dir) + string(os.PathListSeparator) + path, "HOME=" + t.TempDir(), "TMPDIR=" + dir, "UR_INSTANCE=s5",
 		"XDG_RUNTIME_DIR=" + dir, "XDG_STATE_HOME=" + dir, "XDG_CONFIG_HOME=" + dir, "XDG_CACHE_HOME=" + dir,
 		"HTTPS_PROXY=" + self.Ingress.proxyFor(t, name), connect.ExtraRootCAFileEnv + "=" + self.Ingress.RootPath,
@@ -753,7 +758,11 @@ func (self *userVariantNative) Start(ctx context.Context, t testing.TB) {
 	if err := self.waitReady(ctx); err != nil {
 		t.Fatalf("the %s's daemon did not start: %v\n%s", self.Name, err, self.recentLog())
 	}
-	unlockUserStartSelectionKeyFile(ctx, t, self.s5NativeUr, self.dir)
+	if self.pass == "" {
+		unlockUserStartSelectionKeyFile(ctx, t, self.s5NativeUr, self.dir)
+	} else if err := userStartReturnTerminal(ctx, self.s5NativeUr, []string{"unlock"}, userStartReturnPrompt{prompt: "pass: ", answer: self.pass}); err != nil {
+		t.Fatalf("open the %s's keychain by its pass: %v\n%s", self.Name, err, self.recentLog())
+	}
 }
 
 // Stops the daemon, as a person quitting it or shutting the device down does. Its disk stays. A `ur` command or a git

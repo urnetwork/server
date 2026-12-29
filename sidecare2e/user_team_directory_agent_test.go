@@ -438,12 +438,11 @@ func (self *userTeam6Agents) endorsed(ctx context.Context, t testing.TB, session
 	return requestId
 }
 
-// Ana's answer on her phone, which must show the request as it was asked.
-func (self *userTeam6Agents) decide(ctx context.Context, t testing.TB, requestId sidecar.Id, check func(asked *sdk.SidecarAccessRequest) bool, decision string) {
+// A request for access as the app of somebody who decides it shows it. The app reads the directory at most every 30
+// seconds, however often its person looks (§16.11), so a request filed just after such a read shows with the next one.
+func awaitUserTeam6AskedItem(ctx context.Context, t testing.TB, approvals *sdk.SidecarApprovals, requestId sidecar.Id, what string) *sdk.SidecarApprovalItem {
 	t.Helper()
-	approvals := self.anaPhone.app.GetApprovals()
-	// her app reads the directory at most every 30 seconds, however often she looks
-	awaitPassiveVaultWithinT3(t, ctx, userTeam6DecideTimeout, "the agent's request on Ana's phone", func(context.Context) (bool, error) {
+	awaitPassiveVaultWithinT3(t, ctx, userTeam6DecideTimeout, what, func(context.Context) (bool, error) {
 		items := approvals.GetPending()
 		for i := 0; items != nil && i < items.Len(); i += 1 {
 			if id := items.Get(i).ApprovalId; id != nil && id.String() == requestId.String() {
@@ -452,7 +451,14 @@ func (self *userTeam6Agents) decide(ctx context.Context, t testing.TB, requestId
 		}
 		return false, nil
 	})
-	item := awaitUserRecordApprovalItem(ctx, t, approvals, requestId)
+	return awaitUserRecordApprovalItem(ctx, t, approvals, requestId)
+}
+
+// Ana's answer on her phone, which must show the request as it was asked.
+func (self *userTeam6Agents) decide(ctx context.Context, t testing.TB, requestId sidecar.Id, check func(asked *sdk.SidecarAccessRequest) bool, decision string) {
+	t.Helper()
+	approvals := self.anaPhone.app.GetApprovals()
+	item := awaitUserTeam6AskedItem(ctx, t, approvals, requestId, "the agent's request on Ana's phone")
 	if item.Kind != sdk.SidecarApprovalKindAccessRequest || item.AccessRequest == nil || !check(item.AccessRequest) {
 		t.Fatalf("Ana's phone shows the request as %+v", item.AccessRequest)
 	}

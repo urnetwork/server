@@ -54,6 +54,9 @@ const (
 	tierProGrant  = tierEnclaveMonthNanoUsd + 15*computeLedgerCredit
 
 	tierCent = computeLedgerCredit / 100
+
+	// What ur says where a command waits for the person's own sign-in and no terminal is there to ask for it.
+	tierSignInAtTerminal = "this needs a terminal: ur reads a pass or a confirmation only from /dev/tty"
 )
 
 // What the close holds a network of one laptop to: the note, and no statement but its repo's.
@@ -167,9 +170,19 @@ func TestE2eUserTier16(t *testing.T) {
 		// Only the person's own full sign-in sets it, on ur.io's page or in an app or ur, which name no site (owner
 		// decision 1478): ur sets nothing before that sign-in, the SDK's checkout takes no renewal, and the route takes
 		// neither a device's sign-in nor a word from another site's page.
-		for _, args := range [][]string{{"compute", "paygo", "on"}, {"compute", "paygo", "--cap=40"}, {"compute", "auto-renew", "threshold", "--below=5", "--pack=10"}} {
-			if output, err := laptop.ur(ctx, args...); err == nil {
-				t.Fatalf("ur %s took a pay as you go setting: %q", strings.Join(args, " "), output)
+		for _, refused := range []struct {
+			says string
+			args []string
+		}{
+			// it asks the person for their sign-in at a terminal, and takes none from the device it runs on
+			{tierSignInAtTerminal, []string{"compute", "paygo", "on"}},
+			{tierSignInAtTerminal, []string{"compute", "paygo", "on", "--cap=40"}},
+			// no command of ur's sets a limit by itself, nor the renewal that there was
+			{"Usage:", []string{"compute", "paygo", "--cap=40"}},
+			{"Usage:", []string{"compute", "auto-renew", "threshold", "--below=5", "--pack=10"}},
+		} {
+			if output, err := laptop.ur(ctx, refused.args...); err == nil || output != "" || !strings.Contains(err.Error(), refused.says) {
+				t.Fatalf("ur %s says %q, %v, want %q", strings.Join(refused.args, " "), output, err, refused.says)
 			}
 		}
 		requirePay3LegacyRefused(ctx, world.computeLedgerStripeFixture, world.client(dana.Owner()), 10, tierBlock)
@@ -696,8 +709,8 @@ func TestE2eUserTier17(t *testing.T) {
 		refuseChange("Cleo", cleo.Root, router.RolePermissionRefusedMessage, map[string]any{"on": true, "cap_nano_usd": 500 * computeLedgerCredit})
 		refuseChange("Cleo", cleo.Root, router.RolePermissionRefusedMessage, map[string]any{"on": false})
 		refuseChange("Cleo's device", cleo.Devices()[0].Bearer(), "", map[string]any{"on": false})
-		if output, err := cleoLaptop.ur(ctx, "compute", "paygo", "--cap=500"); err == nil {
-			t.Fatalf("ur took Cleo's cap: %q", output)
+		if output, err := cleoLaptop.ur(ctx, "compute", "paygo", "on", "--cap=500"); err == nil || output != "" || !strings.Contains(err.Error(), tierSignInAtTerminal) {
+			t.Fatalf("ur says of Cleo's cap %q, %v, want %q", output, err, tierSignInAtTerminal)
 		}
 		readPaygo("on", teamCap, 3, true)
 
