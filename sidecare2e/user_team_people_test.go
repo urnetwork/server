@@ -447,6 +447,11 @@ func (self *userTeam5People) removeCleo(ctx context.Context, t testing.TB, quali
 	request = userTeamShownRemoval(t, self.cleo.MemberId, answer)
 	self.closing.Screens().Showed("ana's phone", "remove Cleo", planned.Plan.KeepsNote)
 	self.closing.Screens().Says("ana's phone", "remove Cleo", "nothing new from this network", "keep what they had already downloaded")
+	// the store's client that Cleo's phone holds: once the phone has read that she is out it gives out none
+	phoneFiles := self.cleoPhone.Core().EvsClient()
+	if phoneFiles == nil {
+		t.Fatal("Cleo's phone has no client of the store before she is removed")
+	}
 
 	if err := self.world.Stop(WorldBlockGkm); err != nil {
 		t.Fatal(err)
@@ -530,7 +535,7 @@ func (self *userTeam5People) removeCleo(ctx context.Context, t testing.TB, quali
 		t.Fatal(err)
 	}
 	self.refused(ctx, t, "Cleo's laptop", laptopFiles, version)
-	self.refused(ctx, t, "Cleo's phone", self.cleoPhone.Core().EvsClient(), version)
+	self.refused(ctx, t, "Cleo's phone", phoneFiles, version)
 	for _, core := range []*sidecar.Sidecar{self.cleoLaptop.Sidecar(), self.cleoPhone.Core()} {
 		if core.GkmHeldKey(repoId, key.Generation()) != nil {
 			t.Error("a device of Cleo's holds the generation that leaves her out")

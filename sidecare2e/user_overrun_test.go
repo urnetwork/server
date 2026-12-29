@@ -1369,6 +1369,9 @@ func runUserOvr7(t *testing.T) {
 	var panels *userOvrPanels
 	runUserOvr(t, "OVR-7", settings, func(ctx context.Context, world *userOvrWorld) {
 		t := world.t
+		// the hour's sessions of three networks open within a few seconds of the store's own clock, which is more pushes than
+		// evs is allotted with one drive (DESIGN 11.13)
+		world.AllotWrites(t, worldWriteBudgetOf(16))
 		dana, sam := world.openAlone(ctx, "dana-counted"), world.openAlone(ctx, "sam-counted")
 		acme := world.openTeam(ctx, "acme-counted", &userOvrTeamSettings{})
 		ana, cleo := acme.ana, acme.cleo
