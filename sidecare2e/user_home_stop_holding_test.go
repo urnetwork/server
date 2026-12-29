@@ -233,7 +233,10 @@ func givesUpHome4StopHolding(ctx context.Context, t testing.TB, world *userVaria
 	}
 	var wayBackId sidecar.Id
 	// where the case's time goes, since most of it is this way back
-	defer func() { t.Logf("the storage's way back to the NAS:\n%s", strings.Join(steps, "\n")) }()
+	defer func() {
+		t.Logf("the storage's way back to the NAS:\n%s\nthe NAS's daemon:\n%s\nthe laptop's daemon:\n%s",
+			strings.Join(steps, "\n"), nas.recentLog(), laptop.recentLog())
+	}()
 	awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the storage's way back to the NAS to wait for the laptop", func(ctx context.Context) (bool, error) {
 		migrations, err := readHome4Migrations(ctx, nas)
 		if err != nil {
