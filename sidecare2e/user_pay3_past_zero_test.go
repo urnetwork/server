@@ -18,6 +18,7 @@ import (
 
 	"github.com/urnetwork/connect"
 
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
 	computemodel "github.com/urnetwork/sidecar/model"
@@ -36,6 +37,9 @@ const (
 // See the file's comment.
 func TestE2eUserPay3PastZero(t *testing.T) {
 	run := readUserPayRun(t, "PAY-3", 1)
+	// Her few files are less than any plan includes, which no credit pays for and no suspension stops (owner decision 1341).
+	// Here every byte needs credit, as one above that does.
+	defer model.Testing_SetNetworkStorageIncluded(0, 0)()
 	settings := defaultUserToolWorldSettings()
 	settings.Name, settings.Mail, settings.Timeout, settings.Close = "dana-past-zero", true, 8*time.Minute, "PAY-3"
 	settings.ConfigureWorld = func(world *WorldSettings) {
