@@ -3914,15 +3914,18 @@ func TestE2eUserDue19(t *testing.T) {
 			}, both...)
 		})
 		load(build1, .95)
+		released := world.clock.Now()
 		second.plan.release()
 		at(second, "three", build2)
 		waited := app.awaitWhere(ctx, t, "the end of the wait for build1", func(event *sidecar.HarnessEvent) bool {
 			record := event.Wait()
 			return record != nil && record.RunId == run && record.Row == "K-98" && record.Phase == sidecar.HarnessWaitPhaseEnd
 		}, 1)[0].Wait()
+		// the five seconds count from when the step asked for a host, after its plan was made and before it is shown to wait
 		hold := sidecar.DefaultHarnessSettings().Hosts.LocalityWait
-		if waited.Cause != sidecar.HarnessWaitHost || waited.On != "host "+build1.id().String()+": CPU" || !waited.Deadline.Equal(waited.Started.Add(hold)) {
-			t.Fatalf("the step waited for %+v", waited)
+		if waited.Cause != sidecar.HarnessWaitHost || waited.On != "host "+build1.id().String()+": CPU" ||
+			waited.Deadline.Before(released.Add(hold)) || waited.Deadline.After(waited.Started.Add(hold)) {
+			t.Fatalf("the step waited for %+v, its plan released at %s", waited, released)
 		}
 		load(build1, .1)
 		second.finish(ctx, t, app, build1)
