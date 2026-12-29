@@ -16,11 +16,10 @@ import (
 // The sha256 (hex) of the next receiver, so a changed address changes here too
 // and the address itself stays out of test data. Set with
 // solanaNextReceiverAddress.
-const solanaNextReceiverSha256 = "PUT-ITS-SHA256-HERE"
+const solanaNextReceiverSha256 = "d96e730ffd632873dd96bfe6e08f88d2c616625545a6301eab52b86760f09e04"
 
 // The gate of a release that changes the receiver: the next receiver is set, is
-// a wallet's address, and is received at. It fails while the placeholder
-// stands.
+// a wallet's address, and is received at.
 func TestSolanaNextReceiverIsSet(t *testing.T) {
 	if !slices.Contains(solanaReceiverAddresses, solanaNextReceiverAddress) {
 		t.Fatalf("%q is no wallet address: set solanaNextReceiverAddress before this lands", solanaNextReceiverAddress)

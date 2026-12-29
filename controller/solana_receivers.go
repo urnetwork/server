@@ -31,11 +31,10 @@ import (
 	"github.com/solana-foundation/solana-go/v2"
 )
 
-// The receiver that takes over from the one quoted now. PUT THE ADDRESS HERE,
-// copied and never typed: the form has no checksum. Until it is a wallet's
-// address, nothing is quoted to it or credited from it
-// (solanaWalletAddresses), and TestSolanaNextReceiverIsSet fails.
-const solanaNextReceiverAddress = "PUT-THE-NEXT-RECEIVER-HERE"
+// The receiver that takes over from the one quoted before it. Copied, never
+// typed: the form has no checksum, so TestSolanaNextReceiverIsSet compares it
+// with its sha256.
+const solanaNextReceiverAddress = "4Hvvk6Ax7JXKXUCf8HCosJKMqYyoyNMPMPu4D9x3vTjj"
 
 // Replaceable only by tests.
 var solanaReceiverAddresses = solanaWalletAddresses(
