@@ -370,27 +370,49 @@ func (self *userVariantWorld) AddNative(ctx context.Context, t testing.TB, name 
 }
 
 // Joins native to the NAS's store as a person does it, a terminal open on each device: `ur storage join` on one names
-// what to run on the other, both show one number, and each gets its yes.
+// what to run on the other, both show one number, and each gets its yes. A join that kept the person waiting longer than
+// userVariantJoinPatience says how long each step took, with what both daemons logged.
 func (self *userVariantWorld) JoinNative(ctx context.Context, t testing.TB, native *userVariantNative) {
 	t.Helper()
+	started, steps := time.Now(), []string{}
+	last := started
+	step := func(name string) {
+		now := time.Now()
+		steps, last = append(steps, fmt.Sprintf("%s %s", name, now.Sub(last).Round(10*time.Millisecond))), now
+	}
+	defer func() {
+		if took := time.Since(started); userVariantJoinPatience < took {
+			t.Logf("%s joined the NAS in %s: %s\n%s's log:\n%s\nthe NAS's log:\n%s", native.Name, took.Round(time.Second), strings.Join(steps, ", "),
+				native.Name, native.recentLog(), self.Nas.recentLog())
+		}
+	}()
 	joining := native.Terminal(ctx, t, "storage", "join")
 	screen := joining.Await("[y/N] ")
 	named := userVariantApproveLine.FindStringSubmatch(screen)
 	if named == nil || named[1] != native.Binding.SidecarId.String() || !strings.Contains(screen, self.Nas.Binding.SidecarId.String()) {
 		t.Fatalf("%s's join does not name the store's device and the command to run there: %q", native.Name, screen)
 	}
+	step("the question")
 	approving, number := self.previewAdmission(ctx, t, named[1])
+	step("the NAS's question")
 	if shown := userVariantNumber(t, screen); shown != number {
 		t.Fatalf("%s shows %s and the NAS %s", native.Name, shown, number)
 	}
 	approving.Answer("yes")
 	approving.Finish()
+	step("the NAS's yes")
 	joining.Answer("yes")
-	if words := joining.Finish(); !strings.Contains(words, self.Nas.Binding.SidecarId.String()) {
+	words := joining.Finish()
+	step("the yes")
+	if !strings.Contains(words, self.Nas.Binding.SidecarId.String()) {
 		t.Fatalf("%s's join does not say which device holds the store: %q", native.Name, words)
 	}
 	native.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
+	step("the storage")
 }
+
+// How long a join may take before it says where its time went. No bound of a case's.
+const userVariantJoinPatience = 20 * time.Second
 
 // The command `ur storage join` tells a person to run on the store's device.
 var userVariantApproveLine = regexp.MustCompile(`ur approve device ([0-9a-f-]{36})`)
