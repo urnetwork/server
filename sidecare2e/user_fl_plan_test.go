@@ -95,10 +95,10 @@ func TestE2eUserFl10Plans(t *testing.T) {
 		for _, company := range companies {
 			typed, told, direct := "A private question of the terminal to "+company.id, "A private question of the app to "+company.id, "A private question of the phone to "+company.id
 			asked = append(asked, typed, told, direct)
-			if output, err := infer(company, typed); err == nil || !strings.Contains(output, string(sidecar.ComputeModelRuleTeeOnly)) {
+			if output, err := infer(company, typed); err == nil || !strings.Contains(output, userFlTeeOnlyText) {
 				t.Errorf("under TEE only ur infer with %s: %v\n%s", company.model, err, output)
 			}
-			if said := company.chat.refused(t, ctx, told); !strings.Contains(said, string(sidecar.ComputeModelRuleTeeOnly)) {
+			if said := company.chat.refused(t, ctx, told); !strings.Contains(said, userFlTeeOnlyText) {
 				t.Errorf("under TEE only the app said of %s: %s", company.model, said)
 			}
 			closing.plant(userModelAsked, typed, told)
