@@ -132,7 +132,7 @@ func TestE2eUserMail4Agent(t *testing.T) {
 		harness.hook(ctx, t, sessionId, "UserPromptSubmit", map[string]any{"prompt": "Ask the stage manager to confirm the rehearsal."})
 		session, _ := openUserRecordApprovalRelay(ctx, t, harness)
 		defer session.Close()
-		terminal, _ := safeDeskDaemon(ctx, t, executable, desk.Sidecar())
+		terminal, _ := safeDeskDaemon(ctx, t, executable, desk.Sidecar(), userMail4RecipientsMethod(laptopMail))
 		dana := &userMail4Desk{terminal: terminal, writer: writer, approver: approver, gate: gate, closing: closing}
 
 		var listed struct {
@@ -242,7 +242,12 @@ func TestE2eUserMail4Agent(t *testing.T) {
 		if output, err := runUserCliWithoutTty(harness.cli.command(ctx, executable, forget...)); err == nil {
 			t.Errorf("an approved recipient was removed with nobody at a terminal: %s", output)
 		}
+		// a record is a person's to remove, so an agent's shell cannot, whatever it types (owner decision 280)
 		output, err := answerUserCliPrompt(t, harness.cli.command(ctx, executable, forget...), recipient, "without an approval? [y/N] ", "yes", nil)
+		if err == nil || !strings.Contains(string(output), sidecar.ErrDaemonMethodPersonOnly.Error()) {
+			t.Errorf("an approved recipient removed from the agent's shell: %v\n%s", err, output)
+		}
+		output, err = answerUserCliPrompt(t, terminal.command(ctx, executable, forget...), recipient, "without an approval? [y/N] ", "yes", nil)
 		if err != nil || !strings.Contains(string(output), "waits on a person again") {
 			t.Fatalf("ur %s: %v\n%s", strings.Join(forget, " "), err, output)
 		}
