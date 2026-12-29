@@ -759,19 +759,13 @@ func (self *home3Store) serversHoldNothing(ctx context.Context, t testing.TB) {
 	if tip := world.HostedTip(ctx, t); tip != 0 {
 		t.Errorf("api holds a log to %d", tip)
 	}
-	contracts, err := itBridgeRelayedContracts(ctx, server.Id(world.Network.NetworkId))
+	// relayed, or direct where two of them could reach each other (owner decision 1593)
+	contracts, err := itBridgeNetworkContracts(ctx, server.Id(world.Network.NetworkId))
 	if err != nil {
 		t.Fatal(err)
 	}
-	direct := 0
-	for _, contract := range contracts {
-		if contract.StreamBound {
-			direct++
-		}
-	}
-	// owner decision 296: a sidecar opens no direct path to another until the owner turns those on
-	if len(contracts) == 0 || direct != 0 {
-		t.Errorf("the devices reached the store over %d relayed and %d direct contracts", len(contracts)-direct, direct)
+	if len(contracts) == 0 {
+		t.Error("the devices made no contract with each other, though the store is on one of them")
 	}
 }
 
