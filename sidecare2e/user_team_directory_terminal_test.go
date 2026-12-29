@@ -146,11 +146,13 @@ func (self *userTeam6Terminals) open(ctx context.Context, t testing.TB, base *us
 	}
 }
 
-// `ur directory arguments` at native's terminal, answered yes at question. Answers its last words.
-func (self *userTeam6Terminals) confirm(ctx context.Context, t testing.TB, native *userVariantNative, question string, arguments ...string) string {
+// `ur directory arguments` at native's terminal, answered yes once it says all of question. Answers its last words.
+func (self *userTeam6Terminals) confirm(ctx context.Context, t testing.TB, native *userVariantNative, question []string, arguments ...string) string {
 	t.Helper()
 	command := native.Terminal(ctx, t, append([]string{"directory"}, arguments...)...)
-	command.Await(question)
+	for _, line := range question {
+		command.Await(line)
+	}
 	command.Await("[y/N] ")
 	command.Answer("yes")
 	return command.Finish()
@@ -208,7 +210,7 @@ func (self *userTeam6Terminals) announce(ctx context.Context, t testing.TB) {
 	t.Helper()
 	repo := "repo " + self.repoId.String()
 	self.shows(ctx, t, self.anaTerminal, []string{"no announcement shows"}, "ls", "--kind=repo")
-	words := self.confirm(ctx, t, self.anaTerminal, "Announce "+repo+" in the team directory, its name and description to every member and agent?",
+	words := self.confirm(ctx, t, self.anaTerminal, []string{"Announce "+repo+" in the team directory, its name and description to every member and agent?"},
 		"announce", "repo", self.repoId.String(), "--description="+userTeam6TerminalAbout, "--topics=tides,harbor", "--requests=open")
 	if !strings.Contains(words, repo+" is announced") {
 		t.Fatalf("Ana's ur directory announce: %s", words)
@@ -223,7 +225,7 @@ func (self *userTeam6Terminals) announce(ctx context.Context, t testing.TB) {
 func (self *userTeam6Terminals) request(ctx context.Context, t testing.TB, role string) sidecar.Id {
 	t.Helper()
 	target := "repo:" + self.repoId.String()
-	words := self.confirm(ctx, t, self.benTerminal, "File a request for access to "+target+", signed as your own?",
+	words := self.confirm(ctx, t, self.benTerminal, []string{"File a request for access to " + target + ", signed as your own?"},
 		"request", target, "--role="+role, "--reason="+userTeam6TerminalReason)
 	_, rest, _ := strings.Cut(words, "request ")
 	id, pending, _ := strings.Cut(rest, ": ")
@@ -247,9 +249,14 @@ func (self *userTeam6Terminals) ask(ctx context.Context, t testing.TB, qualifica
 	self.shows(ctx, t, self.anaTerminal, []string{readId + " pending", writeId + " pending", fmt.Sprintf("untrusted reason: %q", userTeam6TerminalReason)}, incoming...)
 	self.piped(ctx, t, self.anaTerminal, readId+" pending", userTeam6TerminalReason, incoming...)
 	watch := watchUserTeam6Grant(t, self.benLaptop.Follower().Client())
+	// what Ana reads before each yes: who asks for what, and Ben's words as his
+	decides := func(requestId string, role string) []string {
+		return []string{fmt.Sprintf("Request %s: member ", requestId), self.benId.String(), fmt.Sprintf("asks for %s access to repo:%s", role, self.repoId),
+			fmt.Sprintf("Their words: %q", userTeam6TerminalReason)}
+	}
 	// a chaos run loses api's answer to the grant she signs, or evs's to the push of her no: neither is done twice
 	granting := qualification.disturb(t, self.world, userLostStatement(self.anaTerminal.Binding.ClientId))
-	self.confirm(ctx, t, self.anaTerminal, fmt.Sprintf("Approve request %s?", readId), "approve", readId)
+	self.confirm(ctx, t, self.anaTerminal, append(decides(readId, "reader"), "A yes gives it to all their devices, until it is taken back.", "Approve it?"), "approve", readId)
 	granting()
 	// her one yes grants Ben once, on all his devices as he asked in person, and her no nothing: the network's log says so
 	self.closing.Effects().Did(userTeam6ReadEffect, self.benId.String()+" reader")
@@ -261,7 +268,7 @@ func (self *userTeam6Terminals) ask(ctx context.Context, t testing.TB, qualifica
 		t.Fatalf("the team's directories are %v: %v", directoryIds, err)
 	}
 	denying := qualification.disturb(t, self.world, userLostPushBy(self.anaTerminal.Binding.ClientId, directoryIds[0]))
-	self.confirm(ctx, t, self.anaTerminal, fmt.Sprintf("Deny request %s?", writeId), "deny", writeId, "--note="+userTeam6TerminalNote)
+	self.confirm(ctx, t, self.anaTerminal, append(decides(writeId, "writer"), "Deny it?"), "deny", writeId, "--note="+userTeam6TerminalNote)
 	denying()
 
 	self.shows(ctx, t, self.benTerminal, []string{readId + " approved", writeId + " denied", fmt.Sprintf("untrusted note: %q", userTeam6TerminalNote)},
@@ -449,7 +456,7 @@ func (self *userTeam6Terminals) optOutRuns(ctx context.Context, t testing.TB) {
 	runs(": off ("+sidecar.SidecarClaimsSourceMember+")", ferries)
 
 	// more only on her yes, for this project alone
-	words := self.confirm(ctx, t, self.anaTerminal, "Announce this project's runs in the team directory under auto, wider than its off now?",
+	words := self.confirm(ctx, t, self.anaTerminal, []string{"Announce this project's runs in the team directory under auto, wider than its off now?"},
 		"runs", "auto", "--project="+folder(tides))
 	if !strings.Contains(words, ": auto (") || strings.Contains(words, "only this computer keeps the value") {
 		t.Errorf("Ana's ur directory runs auto: %s", words)
@@ -492,7 +499,7 @@ func (self *userTeam6Terminals) optOut(ctx context.Context, t testing.TB) {
 
 	self.shows(ctx, t, self.anaTerminal, []string{"worker item: off"}, "worker", "off")
 	repo := "repo " + self.repoId.String()
-	words := self.confirm(ctx, t, self.anaTerminal, "Revoke "+repo+"'s announcement, so the directory stops naming it and its copies are erased?",
+	words := self.confirm(ctx, t, self.anaTerminal, []string{"Revoke "+repo+"'s announcement, so the directory stops naming it and its copies are erased?"},
 		"revoke", self.repoId.String())
 	if !strings.Contains(words, repo+": private marker version") {
 		t.Errorf("Ana's ur directory revoke: %s", words)

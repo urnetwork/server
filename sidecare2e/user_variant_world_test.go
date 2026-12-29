@@ -1210,7 +1210,16 @@ func (self *userVariantWorld) savePolicy(ctx context.Context, t testing.TB, poli
 		words := ""
 		for {
 			pushing := native.Terminal(ctx, t, "acl", "push", path)
-			pushing.Await("[y/N] ")
+			for asked := pushing.Await("[y/N] "); !strings.HasSuffix(asked, "sign and save this policy as the network's? [y/N] "); asked = pushing.Await("[y/N] ") {
+				// what the policy takes away asks for a yes of its own first, as Community's first policy takes publish from her
+				question := asked[strings.LastIndex(asked, "\n")+1:]
+				if !strings.HasPrefix(question, "You lose access that you have now.") &&
+					!strings.HasPrefix(question, "No Owner, Admin or Network admin reaches these any more: ") {
+					t.Fatalf("ur acl push on the %s asks Dana a question that this policy has no reason for: %q", native.Name, asked)
+				}
+				t.Logf("Dana answers yes on the %s: %s", native.Name, question)
+				pushing.Answer("yes")
+			}
 			pushing.Answer("yes")
 			said, err := pushing.End()
 			if err != nil && strings.Contains(said, "Run the ACL preview again") && ctx.Err() == nil {
