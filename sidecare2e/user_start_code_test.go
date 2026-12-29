@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
@@ -97,6 +98,11 @@ func TestE2eUserStart5CodeAtTerminal(t *testing.T) {
 		if len(bound()) != 0 {
 			t.Fatal("Dana has a recovery code before she makes one")
 		}
+		// a prompt names the network as our servers do
+		named := model.GetNetworkNameOf(ctx, network.NetworkId)
+		if named == "" {
+			t.Fatal("Dana's network has no name")
+		}
 
 		ur, daemon := newUserModelPolicyDaemon(t, ctx, binary, core)
 		for _, method := range daemon.RecoveryMethods() {
@@ -121,7 +127,7 @@ func TestE2eUserStart5CodeAtTerminal(t *testing.T) {
 			clear(terminal)
 			t.Fatalf("Dana closed the prompt, and ur said %q: %v", stdio, err)
 		}
-		if asked := dana.askedFor(t, network.Name); asked != 1 {
+		if asked := dana.askedFor(t, named); asked != 1 {
 			t.Fatalf("Dana was asked %d times for one code", asked)
 		}
 		if len(bound()) != 0 {
@@ -144,7 +150,7 @@ func TestE2eUserStart5CodeAtTerminal(t *testing.T) {
 			if bytes.Contains(stdio, []byte(words)) || containsUserStart5Row(stdio, words) {
 				t.Fatal("ur wrote the words to its output beside the terminal")
 			}
-			if asked := dana.askedFor(t, network.Name); asked != want {
+			if asked := dana.askedFor(t, named); asked != want {
 				t.Fatalf("Dana was asked %d times for %d codes", asked, want)
 			}
 			key = userStart5SubmittedKeyHash(t, []byte(words))

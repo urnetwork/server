@@ -39,6 +39,7 @@ import (
 	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // After the native restart, each network has a separately signed note at the same path.
@@ -269,10 +270,10 @@ func runUserStartSelection(t *testing.T, end userStart7End, qualification *userS
 		t.Log("Cleo's native daemon has two independently admitted network identities")
 		personalSide.binding, workSide.binding = personalBinding, workBinding
 		requireUserStart7Apart(t, personalSide, workSide)
-		// at each start the laptop asks its peers for the heads they hold (DESIGN 6.4), and one may still have its answer to
-		// send once she has left acme or the daemon has ended
-		expectUserStartGone(t, closing, "the laptop in acme's network", workBinding.ClientId.String())
-		expectUserStartGone(t, closing, "the laptop in her own network", personalBinding.ClientId.String())
+		// These two clients of the laptop end: a pairing binds a new client, of generation n+1, to the same identity (DESIGN
+		// 5.4, 5.8), and the entry that removes a device ends its client (5.15, D-CORE-29)
+		expectUserStart7Ended(ctx, t, closing, "the laptop in acme's network", workBinding, work.NetworkId)
+		expectUserStart7Ended(ctx, t, closing, "the laptop in her own network", personalBinding, personal.NetworkId)
 
 		// The bare project has no default. Both labelled projects select only
 		// their own repo and file, including the version and signing device.
@@ -360,6 +361,8 @@ func runUserStartSelection(t *testing.T, end userStart7End, qualification *userS
 		defer closeUserStartSelectionRemote(t, workApp)
 		pairedPersonal := pairUserStartSelectionRemote(ctx, t, personalApp, personalDesk, personalBinding, personal.MemberId())
 		pairedWork := pairUserStartSelectionRemote(ctx, t, workApp, workDesk, workBinding, member.MemberId)
+		// this one ends too, with the logout below
+		expectUserStart7Ended(ctx, t, closing, "the paired laptop in acme's network", pairedWork, work.NetworkId)
 		awaitUserStartSelectionNetworks(ctx, t, native, personalBinding, workBinding)
 		personalSearch.checkRemote(ctx, t, personalApp)
 		workSearch.checkRemote(ctx, t, workApp)
@@ -574,6 +577,28 @@ func runUserStartSelection(t *testing.T, end userStart7End, qualification *userS
 		})
 		closing.finish(ctx, t)
 	})
+}
+
+// Accounts for what the other devices of networkId were still sending who, the client that binding names, as it ended. The
+// bound is each device's own (expectUserNetUnsent): up to three sequences wait side by side, each its 30 seconds once, and a
+// fourth where the session's handshake was still open. A device that called the ended client again after those would be over
+// it. Call it while the client stands.
+func expectUserStart7Ended(ctx context.Context, t testing.TB, closing *caseClose, who string, binding *sidecar.SidecarIdentityBinding, networkId server.Id) {
+	t.Helper()
+	expectUserNetUnsent(ctx, t, closing, who, &userVariantNative{Binding: binding}, networkId)
+	senders, err := worldNetworkActiveClientIds(ctx, networkId)
+	if err != nil {
+		t.Fatalf("who may still open a session with %s: %v", who, err)
+	}
+	for sender := range senders {
+		if sender == server.Id(binding.ClientId) {
+			continue
+		}
+		if err := closing.Surprises().Expect("the device "+sender.String()+" was still opening a session with "+who, sidecartest.CaseSurpriseError,
+			`\[tls\]`+sender.String()+` client c=false `+binding.ClientId.String()+caseHandshakeUnanswered, 0, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 // The note she writes once the laptop's daemon is up again.
