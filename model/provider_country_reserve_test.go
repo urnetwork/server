@@ -5,6 +5,9 @@ package model
 
 import (
 	"context"
+	"maps"
+	mathrand "math/rand/v2"
+	"slices"
 	"testing"
 	"time"
 
@@ -295,8 +298,10 @@ func TestCountryReserveStaysOutOfLocationGroups(t *testing.T) {
 }
 
 // The export ranks it online without a native mode and without a weight, also where a
-// lookback fails its minimum, and an answer takes it after a passing provider with less
-// evidence and a worse tier.
+// lookback fails its minimum, and in a tier of its own there. Every draw of an answer
+// takes it after a passing provider with less evidence and a worse tier: the online
+// union's, an online request's equal chances, and a force_minimum pool's equal weights,
+// modern first or not, though the passing provider is not modern.
 func TestCountryReserveComesAfterEveryPassingProvider(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0).UTC()
 	held := server.NewId()
@@ -316,6 +321,13 @@ func TestCountryReserveComesAfterEveryPassingProvider(t *testing.T) {
 	if !clientScore.Online || !clientScore.countryReserve || clientScore.ReliabilityWeight != 0 || len(clientScore.PassesMinimums) != 0 || len(clientScore.ScaledWeights) != 0 {
 		t.Fatalf("ranked %+v, want online alone and without a weight", clientScore)
 	}
+	// its own tiers stay as measured, in its record and in the lookback's
+	connect.AssertEqual(t, clientScore.Tiers, map[string]int{RankModeQuality: 0, RankModeSpeed: 0, RankModeOnline: ClientScoreCutoffTier})
+	connect.AssertEqual(t, clientScore.LookbackClientScores[1].Tiers, map[string]int{RankModeQuality: 0, RankModeSpeed: 0})
+	for _, rankMode := range []RankMode{RankModeQuality, RankModeSpeed, RankModeOnline} {
+		connect.AssertEqual(t, clientScore.answerTier(rankMode), ClientScoreCutoffTier)
+	}
+	clientScore.Modern = true
 
 	facets, err := ipFamilyFacetsForFilter("")
 	if err != nil {
@@ -329,14 +341,33 @@ func TestCountryReserveComesAfterEveryPassingProvider(t *testing.T) {
 			Scores: map[string]int{RankModeSpeed: MaxClientScore}, Tiers: map[string]int{RankModeSpeed: ClientScoreCutoffTier},
 		},
 	}
-	for name, evidence := range map[string]func(*ClientScore) clientScoreEvidenceRank{
-		"evidence off": nil,
-		"evidence on":  func(clientScore *ClientScore) clientScoreEvidenceRank { return clientScoreEvidence(clientScore, now) },
+	connect.AssertEqual(t, candidates[passing].inCountryReserve(), false)
+	equally := func(candidateClientScores map[server.Id]*ClientScore, n int) []server.Id {
+		clientIds := slices.Collect(maps.Keys(candidateClientScores))
+		mathrand.Shuffle(len(clientIds), func(i int, j int) {
+			clientIds[i], clientIds[j] = clientIds[j], clientIds[i]
+		})
+		return clientIds[:min(n, len(clientIds))]
+	}
+	evidence := func(clientScore *ClientScore) clientScoreEvidenceRank { return clientScoreEvidence(clientScore, now) }
+	for name, draw := range map[string]func(map[server.Id]*ClientScore, int) []server.Id{
+		"equal chances": equally,
+		"online": func(candidateClientScores map[server.Id]*ClientScore, n int) []server.Id {
+			return selectOnlineClientScores(candidateClientScores, facets, n, nil, mathrand.Float64)
+		},
+		"online by evidence": func(candidateClientScores map[server.Id]*ClientScore, n int) []server.Id {
+			return selectOnlineClientScores(candidateClientScores, facets, n, evidence, mathrand.Float64)
+		},
 	} {
-		for range 50 {
-			connect.AssertEqual(t, selectOnlineClientScores(candidates, facets, 1, evidence, evidenceTestUniform(1)), []server.Id{passing})
-			if both := selectOnlineClientScores(candidates, facets, 2, evidence, evidenceTestUniform(1)); len(both) != 2 || both[1] != held {
-				t.Fatalf("%s: answered %v, want the reserve %s last", name, both, held)
+		for _, modernFirst := range []bool{false, true} {
+			for range 50 {
+				connect.AssertEqual(t, selectClientScoresModernFirst(candidates, 1, modernFirst, draw), []server.Id{passing})
+				if both := selectClientScoresModernFirst(candidates, 2, modernFirst, draw); len(both) != 2 || both[1] != held {
+					t.Fatalf("%s, modern first %t: answered %v, want the reserve %s last", name, modernFirst, both, held)
+				}
+				// nobody else: the reserve is the answer
+				alone := map[server.Id]*ClientScore{held: clientScore}
+				connect.AssertEqual(t, selectClientScoresModernFirst(alone, 2, modernFirst, draw), []server.Id{held})
 			}
 		}
 	}

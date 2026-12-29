@@ -30,13 +30,29 @@ func providerReliabilityPasses(weights map[int]float64, minimums map[int]float64
 
 // The caller supplies a trusted SQL expression, never request text.
 func providerReliabilityEligibilitySql(clientIdExpression string) string {
+	return providerReliabilityEligibilityExceptSql(clientIdExpression, "")
+}
+
+// The same, true too for a provider in its country's reserve, or with serving for one
+// on offer from there (provider_country_reserve.go). The exception stands beside the
+// failing score, not beside the whole rule: the rule stays one NOT EXISTS, which the
+// planner joins, and the reserve is read for the few providers with such a score.
+func providerReliabilityOrReserveEligibilitySql(clientIdExpression string, serving bool) string {
+	return providerReliabilityEligibilityExceptSql(
+		clientIdExpression,
+		" AND NOT "+providerCountryReserveSql("provider_reliability.client_id", serving),
+	)
+}
+
+// No observed lookback under its minimum, apart from the scores exceptSql leaves out.
+func providerReliabilityEligibilityExceptSql(clientIdExpression string, exceptSql string) string {
 	minimums := providerReliabilityMinimums()
 	return fmt.Sprintf(`NOT EXISTS (
 		SELECT 1 FROM client_connection_reliability_score AS provider_reliability
 		WHERE provider_reliability.client_id = %s
 		AND provider_reliability.independent_reliability_weight < CASE provider_reliability.lookback_index
-			WHEN 1 THEN %g WHEN 2 THEN %g WHEN 3 THEN %g ELSE 0 END
-	)`, clientIdExpression, minimums[1], minimums[2], minimums[3])
+			WHEN 1 THEN %g WHEN 2 THEN %g WHEN 3 THEN %g ELSE 0 END%s
+	)`, clientIdExpression, minimums[1], minimums[2], minimums[3], exceptSql)
 }
 
 // The caller enforces active identity, connected/valid location and provide-key scope.
@@ -44,10 +60,9 @@ func providerReliabilityEligibilitySql(clientIdExpression string) string {
 // A provider on offer from its country's reserve needs no reliability.
 func providerEgressEligibilitySql(rollupAlias string) string {
 	return fmt.Sprintf(
-		`NOT %s.arin_risk AND (%s OR %s) AND NOT (%s)`,
+		`NOT %s.arin_risk AND %s AND NOT (%s)`,
 		rollupAlias,
-		providerReliabilityEligibilitySql(rollupAlias+".client_id"),
-		providerCountryReserveSql(rollupAlias+".client_id", true),
+		providerReliabilityOrReserveEligibilitySql(rollupAlias+".client_id", true),
 		providerHasUrlSecurityExclusionSql(rollupAlias+".client_id"),
 	)
 }
@@ -94,10 +109,9 @@ func providerHasUrlSecurityRecheckSql(clientExpression string) string {
 // The checks of a provider in its country's reserve go on while its reliability fails.
 func providerProbeEligibilitySql(rollupAlias string) string {
 	return fmt.Sprintf(
-		`NOT %s.arin_risk AND (%s OR %s)`,
+		`NOT %s.arin_risk AND %s`,
 		rollupAlias,
-		providerReliabilityEligibilitySql(rollupAlias+".client_id"),
-		providerCountryReserveSql(rollupAlias+".client_id", false),
+		providerReliabilityOrReserveEligibilitySql(rollupAlias+".client_id", false),
 	)
 }
 

@@ -14,9 +14,11 @@
 // its website checks passed in the evidence window. A provider without a capability it
 // advertises is left out too, as the country floor leaves it out of today's facets.
 //
-// A provider in reserve is online and nothing else: never native to Quality or Speed,
-// and without a reliability weight, so an answer takes it after every online provider
-// that passes the rules (selectOnlineClientScores).
+// A provider in reserve is online and nothing else: never native to Quality or Speed.
+// Its record carries no reliability weight and a tier of its own in the online band
+// (markClientScoreCountryReserve), so every answer draws it after the providers that
+// pass the rules (selectClientScoresModernFirst) and tells the client to use it after
+// them (ClientScore.answerTier).
 // It sits in its country, region and city, never in a location group, whose other
 // countries have supply of their own.
 //
@@ -34,6 +36,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -108,6 +111,32 @@ func decideProviderCountryReserve(facts *providerEgressFacts) providerEgressDeci
 		modern:         decision.modern,
 		countryReserve: true,
 	}
+}
+
+// Puts a ranked record in the reserve: online, whatever its reliability, without the
+// weight a provider earns by it, and in the last tier of the online band, where every
+// other provider has none. The tiers of Quality and Speed stay as measured.
+func markClientScoreCountryReserve(clientScore *ClientScore) {
+	clientScore.countryReserve = true
+	clientScore.Online = true
+	clientScore.ReliabilityWeight = 0
+	// the map is the lookback record's
+	tiers := maps.Clone(clientScore.Tiers)
+	if tiers == nil {
+		tiers = map[string]int{}
+	}
+	tiers[RankModeOnline] = ClientScoreCutoffTier
+	clientScore.Tiers = tiers
+}
+
+// Whether the record, as an answer reads it, is on offer from its country's reserve.
+func (self *ClientScore) inCountryReserve() bool {
+	return self.Tiers[RankModeOnline] != 0
+}
+
+// The tier an answer gives the provider in a mode: its own, and at least the reserve's.
+func (self *ClientScore) answerTier(rankMode RankMode) int {
+	return max(self.Tiers[rankMode], self.Tiers[RankModeOnline])
 }
 
 // A provider the reliability rule alone holds, in a country with too few.

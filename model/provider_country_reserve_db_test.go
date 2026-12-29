@@ -9,6 +9,7 @@ import (
 	"github.com/urnetwork/connect"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/session"
 )
 
 // The country reserve against the database: the passes in the order the taskworker runs
@@ -63,6 +64,52 @@ func countryReserveTestServes(ctx context.Context, t testing.TB, city *Location,
 	countryReserveTestRedials(ctx, t, served, held)
 }
 
+// Checks that an answer too short for everyone holds the passing providers alone, with
+// and without selectors and in every mode, a forced minimum included, and that a longer
+// one gives the reserve a later tier than theirs, where a client looks last.
+func countryReserveTestComesLast(ctx context.Context, t testing.TB, location *Location, passing []server.Id, reserve []server.Id) {
+	t.Helper()
+	find := func(rankMode RankMode, forceMinimum bool, selected *FindProviders2Select, count int) []*FindProvidersProvider {
+		clientSession := testingCreateProviderSearchSession(ctx, session.NewByJwt(server.NewId(), server.NewId(), "country-reserve", false, false))
+		result, err := FindProviders2(&FindProviders2Args{
+			Specs: egressTestLocationSpec(location), Count: count, ForceCount: true,
+			RankMode: rankMode, ForceMinimum: forceMinimum, Select: selected,
+		}, clientSession)
+		connect.AssertEqual(t, err, nil)
+		return result.Providers
+	}
+	for _, selected := range []*FindProviders2Select{nil, {}} {
+		for _, rankMode := range []RankMode{RankModeQuality, RankModeSpeed, RankModeOnline} {
+			for _, forceMinimum := range []bool{false, true} {
+				for range 20 {
+					if answered := countryFloorTestSortedIds(egressTestIds(find(rankMode, forceMinimum, selected, len(passing)))); !slices.Equal(answered, countryFloorTestSortedIds(passing)) {
+						t.Fatalf("%s force %t selectors %t: a short answer is %v, want the passing %v", rankMode, forceMinimum, selected != nil, answered, passing)
+					}
+				}
+				lastTier := -1
+				providers := find(rankMode, forceMinimum, selected, len(passing)+len(reserve))
+				for _, provider := range providers {
+					if slices.Contains(passing, provider.ClientId) {
+						lastTier = max(lastTier, provider.Tier)
+					}
+				}
+				reserveCount := 0
+				for _, provider := range providers {
+					if slices.Contains(reserve, provider.ClientId) {
+						reserveCount += 1
+						if provider.Tier < lastTier || provider.Tier == lastTier && lastTier < ClientScoreCutoffTier {
+							t.Fatalf("%s force %t selectors %t: a provider in reserve has tier %d beside a passing one's %d", rankMode, forceMinimum, selected != nil, provider.Tier, lastTier)
+						}
+					}
+				}
+				if reserveCount != len(reserve) {
+					t.Fatalf("%s force %t selectors %t: answered %d of the reserve's %d", rankMode, forceMinimum, selected != nil, reserveCount, len(reserve))
+				}
+			}
+		}
+	}
+}
+
 func countryReserveTestRedials(ctx context.Context, t testing.TB, served []server.Id, held []server.Id) {
 	t.Helper()
 	excluded, err := getProviderHardExclusions(ctx, append(slices.Clone(served), held...))
@@ -97,6 +144,7 @@ func TestCountryReserveServesACountryWithTooFewUntilThreePass(t *testing.T) {
 		unjudged := countryReserveTestConnect(ctx, t, city, egressTestFast, 0, 0)
 		egressTestPasses(ctx, t)
 		countryReserveTestServes(ctx, t, city, []server.Id{passing}, []server.Id{shortHistory, reconnected}, []server.Id{unjudged})
+		countryReserveTestComesLast(ctx, t, city, []server.Id{passing}, []server.Id{shortHistory, reconnected})
 
 		// the same after the next passes
 		egressTestPasses(ctx, t)
