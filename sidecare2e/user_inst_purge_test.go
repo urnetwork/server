@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
+	"github.com/urnetwork/sidecar/sidecartest/computer"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -55,12 +57,46 @@ func (self *userOffComputer) Approve(ctx context.Context, t testing.TB, sidecarI
 func (self *userOffComputer) RequirePushed(ctx context.Context, t testing.TB, address string, folder string, text string) {
 	t.Helper()
 	clone := self.Home() + "/" + folder
+	// git hears that the repo can't be read now, and only the daemon's log says why
+	defer func() {
+		if t.Failed() {
+			t.Logf("the %s's daemon said of its repos and keys:\n%s", self.Name, self.DaemonLog("[storage]", "[evs]", "[gkm]"))
+		}
+	}()
 	self.Do(ctx, t, 0, "git", "clone", "--quiet", address, clone)
 	data, err := self.ReadFile(clone + "/" + userOffFile)
 	if err != nil || string(data) != text+"\n" {
 		t.Fatalf("%s: the store gives back another %s: %v\n%s", self.Name, userOffFile, err, data)
 	}
 	self.Showed(userOffFile, string(data), text)
+}
+
+// Waits until git here reads a repo again that a computer moved into the network's storage and that is out of the network
+// now. What it moved in counts once another device that administers the repo signed for it, which those devices do by
+// themselves, each in its turn, after such a sign-out (DESIGN.md §11.13.1's vouch row); ur says so before it signs out. Until
+// then git hears that the repo can't be read now, and nothing else.
+func (self *userOffComputer) AwaitVouched(ctx context.Context, t testing.TB, address string) {
+	t.Helper()
+	// the phone's turn comes after the computer's own, so the second one is over by then
+	started, bound := time.Now(), 2*sidecar.DefaultEvsSettings().MovedAgainTurnWait
+	ctx, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	if err := s5Wait(ctx, func() error {
+		result, err := self.Run(ctx, &computer.Command{Argv: []string{"git", "ls-remote", "--quiet", address}, Env: self.Env})
+		if err != nil {
+			return err
+		}
+		if result.Exit != 0 && !strings.Contains(result.Stderr, "ur: the repo cannot be read from evs now") {
+			t.Fatalf("%s: git reads what a removed computer moved in with exit %d\n%s\n%s", self.Name, result.Exit, result.Stdout, result.Stderr)
+		}
+		if result.Exit != 0 {
+			return errors.New(strings.TrimSpace(result.Stderr))
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("%s: nobody signed within %s for what the removed computer moved in: %v\nits daemon said:\n%s", self.Name, bound, err, self.DaemonLog("[storage]", "[evs]", "[gkm]"))
+	}
+	t.Logf("%s: git read what the removed computer moved in after %s", self.Name, time.Since(started).Round(time.Millisecond))
 }
 
 // The command on a screen that ur offers to keep the store with, as the person would type it.
@@ -149,11 +185,18 @@ func (self *userOffComputer) Export(ctx context.Context, t testing.TB, offered [
 
 // The newest of what the daemon's log says of storage, for a failure's report.
 func (self *userOffComputer) StorageLog() string {
+	return self.DaemonLog("[storage]")
+}
+
+// The newest lines of the daemon's log that have one of areas, for a failure's report.
+func (self *userOffComputer) DaemonLog(areas ...string) string {
 	said, err := self.ReadFile(self.State() + "/log/ur.log")
 	if err != nil {
 		return err.Error()
 	}
-	lines := slices.DeleteFunc(strings.Split(string(said), "\n"), func(line string) bool { return !strings.Contains(line, "[storage]") })
+	lines := slices.DeleteFunc(strings.Split(string(said), "\n"), func(line string) bool {
+		return !slices.ContainsFunc(areas, func(area string) bool { return strings.Contains(line, area) })
+	})
 	return strings.Join(lines[max(0, len(lines)-userOffLogLineCount):], "\n")
 }
 
@@ -402,6 +445,7 @@ func TestE2eUserInst17(t *testing.T) {
 			world.Signed(laptop, "sidecar_revoke by laptop")
 			laptop.AwaitShown(ctx, tb, sdk.SidecarDeviceRevoked)
 			laptop.AwaitUnlisted(ctx, tb)
+			desktop.AwaitVouched(ctx, tb, address)
 			desktop.RequirePushed(ctx, tb, address, "from-the-laptop", text)
 
 			requireUserOffStoreAsks(ctx, tb, desktop)
