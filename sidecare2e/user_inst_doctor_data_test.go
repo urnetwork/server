@@ -163,11 +163,7 @@ func (self *userOffComputer) Mirror(ctx context.Context, t testing.TB, network s
 	self.awaitStatus(ctx, t, "no indexer mirrors its network", func(screen string) bool { return strings.Contains(screen, alone) })
 	named := strings.Fields(unmirrored[strings.Index(unmirrored, "ur indexer add"):])
 	self.At(ctx, t, 0, named, userOffAnswer{"[y/N] ", "yes"})
-	self.awaitStatus(ctx, t, "it mirrors all of its network", func(screen string) bool {
-		kept := slices.DeleteFunc(strings.Split(screen, "\n"), func(line string) bool { return !strings.HasPrefix(line, "coverage: ") })
-		return len(kept) == 2 && !slices.ContainsFunc(kept, func(line string) bool { return !strings.HasSuffix(line, " full") }) &&
-			!strings.Contains(screen, "unmirrored: ")
-	})
+	self.awaitMirrored(ctx, t)
 	if data := userDocData(self.DoctorIdle(ctx, t, 0)); !slices.Equal(data, others) {
 		t.Errorf("with its network mirrored, ur doctor names the data %q, want %q", data, others)
 	}
@@ -180,24 +176,38 @@ func (self *userOffComputer) Mirror(ctx context.Context, t testing.TB, network s
 	}
 }
 
+// Waits until the computer, designated for its person's network, keeps whole the two repos that a mirror is for: the
+// network's config and the person's vault.
+func (self *userOffComputer) awaitMirrored(ctx context.Context, t testing.TB) {
+	t.Helper()
+	self.awaitStatus(ctx, t, "it mirrors all of its network", func(screen string) bool {
+		kept := slices.DeleteFunc(strings.Split(screen, "\n"), func(line string) bool { return !strings.HasPrefix(line, "coverage: ") })
+		return len(kept) == 2 && !slices.ContainsFunc(kept, func(line string) bool { return !strings.HasSuffix(line, " full") }) &&
+			!strings.Contains(screen, "unmirrored: ")
+	})
+}
+
 // What ur evs repair says once it wrote one path back.
 var userDocRepaired = regexp.MustCompile(`^1 repair push\(es\), [1-9][0-9]* bytes; 1 journal unit\(s\) settled\n$`)
 
 // INST-26's path that waits for its repair. Dana lets her first device change files in one folder alone, and a program on
-// it that keeps to no rule writes over her note, which is in none. The laptop, which mirrors her network, journals that
-// version as ignored; ur doctor names it with its command and leaves it, and ur evs repair writes Dana's note back.
+// it that keeps to no rule writes over her note, which is in none. Claude Code on the laptop reads the note: it gets
+// Dana's text, and the laptop journals the version it passed over as ignored. A mirror keeps her network's config and her
+// vault and no repo of her files (DESIGN.md 11.13), so it is the read that finds it. ur doctor names the path with its
+// command and leaves it, and ur evs repair writes Dana's note back.
 func TestE2eUserInst26Repair(t *testing.T) {
 	const against = "a text written against the rules"
 	unshown := map[string]string{against: "no device of Dana's shows a version that her folder rules don't allow"}
 	runUserDoc(t, &userDocCase{Name: "INST-26-repair", Host: 135, Variants: []string{"default"}, Unshown: unshown, Act: func(ctx context.Context, t testing.TB, world *userDocWorld, privacy *userVariantPrivacy) {
-		laptop := world.SetUp(ctx, t, "laptop", computetest.FakeInstallByScript, "claude")
+		laptop := world.NewRecorded(ctx, t, "laptop", "claude")
+		world.Enroll(ctx, t, laptop, "claude")
+		record := world.Record(ctx, t, laptop)
 		note, phone := world.files[0], world.Phone.app.Core()
 		repo := note.repoId.String()
+		// with her network mirrored, the path is all that ur doctor has to name
 		laptop.At(ctx, t, 0, []string{"ur", "indexer", "add", "--network=" + world.NetworkId().String()}, userOffAnswer{"[y/N] ", "yes"})
 		world.statements = append(world.statements, "indexer_set by "+laptop.Name)
-		laptop.awaitStatus(ctx, t, "it mirrors all of the note's repo", func(screen string) bool {
-			return strings.Contains(screen, "coverage:   repo "+repo+" full\n")
-		})
+		laptop.awaitMirrored(ctx, t)
 		// the lines of ur status about paths that wait
 		waits := func(screen string) []string {
 			return slices.DeleteFunc(strings.Split(screen, "\n"), func(line string) bool { return !strings.HasPrefix(line, "prefix: ") })
@@ -228,6 +238,17 @@ func TestE2eUserInst26Repair(t *testing.T) {
 		if _, err := phone.EvsClient().Repo(note.repoId).ReadHead(ctx, &sidecar.EvsReadArgs{Path: note.path, Fresh: true}, &shown); err != nil || shown.String() != note.text {
 			t.Fatalf("the phone shows %q for the note, %v", shown.String(), err)
 		}
+		// and Claude Code on the laptop, which holds the rule by now, gets Dana's text
+		laptop.awaitPosition(ctx, t, world.Owner.Follower().Client().Pin().GetVersion())
+		script := userDocScript(privacy, "a prompt about the note")
+		script.Tool, script.Args = "evs_read", map[string]any{"repo": repo, "path": note.path}
+		read := string(laptop.Session(ctx, t, "claude", script).Result)
+		world.Ran(script)
+		if !strings.Contains(read, note.text) || strings.Contains(read, text) {
+			t.Fatalf("Claude Code on the laptop reads for the note: %s", read)
+		}
+		userDocShowed(laptop, "the note as Claude Code reads it", read, note.text)
+		record.AwaitRun(ctx, t, "claude", script)
 		screen := laptop.awaitStatus(ctx, t, "a path waits for its repair", func(screen string) bool { return 0 < len(waits(screen)) })
 		waiting := waits(screen)
 		if len(waiting) != 1 || !strings.HasPrefix(waiting[0], "prefix:     repo "+repo+" ref ") ||

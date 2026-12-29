@@ -3,10 +3,12 @@
 // LIFE-5's loss of a site, for files their person erased before it (§11.12's file row, §11.13, §19.10; EVS2-M10-22). The
 // devices' copies bring the repos back, and no copy brings back what she erased:
 //
-//	drawer  Dana's laptop alone keeps a copy, from before the erasure and synced since. It still holds the erased
-//	        files, and sends zeros in their place
+//	drawer  Dana's laptop alone keeps a copy, from before the erasure and synced since. It gave the erased files up at
+//	        the sync after the one that brought the erasures, when the store said that both were done, and sends zeros
+//	        in their place
 //	shelf   her desktop keeps a copy from before the erasure and was off since. It comes back first, so the store
-//	        holds the erased files again, until her laptop brings the erasure and the store's own job takes them
+//	        holds the erased files again, until her laptop, whose copy has heard of the erasures and not yet of their
+//	        end, brings them and the store's own job takes the files
 //
 // Before the loss the case keeps each write's objects as the stores had them. What the stores hold of those afterwards
 // says whether an erased file's bytes are anywhere, whatever object they would lie in. A new copy, taken at the end,
@@ -196,6 +198,12 @@ func life5NewMirror(ctx context.Context, t testing.TB, client *sidecar.EvsClient
 	if result, err := mirror.Sync(ctx); err != nil || result.MissingCount != 0 {
 		t.Fatalf("a new mirror: %+v, %v", result, err)
 	}
+	return life5MirrorObjects(t, mirror)
+}
+
+// Every object of a device's copy, by family.
+func life5MirrorObjects(t testing.TB, mirror *sidecar.EvsMirror) map[string][]byte {
+	t.Helper()
 	objects := map[string][]byte{}
 	for _, family := range []sidecar.EvsMirrorFamily{sidecar.EvsMirrorStatements, sidecar.EvsMirrorLogPages, sidecar.EvsMirrorRecords, sidecar.EvsMirrorSegments, sidecar.EvsMirrorSlots, sidecar.EvsMirrorMapParts} {
 		keys, err := mirror.Store().List(family, nil)
@@ -216,6 +224,19 @@ func life5NewMirror(ctx context.Context, t testing.TB, client *sidecar.EvsClient
 		}
 	}
 	return objects
+}
+
+// The device's next sync after the one that brought the two erasures: the store says that both are done, so the copy gives
+// up what they took and holds none of it.
+func (self *life5ErasureRepo) giveUp(ctx context.Context, t testing.TB, device *life5Device) {
+	t.Helper()
+	mirror := device.mirrors[self.repoId]
+	if synced, err := mirror.Sync(ctx); err != nil || synced.MissingCount != 0 || synced.DropCount != 2 {
+		t.Fatalf("%s's copy of the %s takes the two erasures that are done: %+v, %v", device.Name, self.name, synced, err)
+	}
+	if held := self.heldErased(t, "in "+device.Name+"'s copy, once the erasures were done,", life5MirrorObjects(t, mirror)); len(held) != 0 {
+		t.Errorf("%s's copy still holds %d of the %s's %d erased versions", device.Name, len(held), self.name, len(self.erased))
+	}
 }
 
 // Runs the store's job over the repo until its two erasures are done.
@@ -361,6 +382,7 @@ func TestE2eUserLife5SiteLossPastAnErasure(t *testing.T) {
 		}()
 		// the laptop hears of it, and the desktop is off
 		laptop.mirror(ctx, t, configRepoId, drawer.repoId, shelf.repoId)
+		drawer.giveUp(ctx, t, laptop)
 
 		before := site.lose(ctx, t, blocks, network.NetworkId)
 		for _, device := range []*life5Device{laptop, desktop} {
@@ -397,7 +419,7 @@ func TestE2eUserLife5SiteLossPastAnErasure(t *testing.T) {
 		if held := shelf.heldErased(t, "after the desktop's re-seed", site.objects(ctx, t)); len(held) != len(shelf.erased) {
 			t.Errorf("the desktop's old copy brought back %d of the shelf's %d erased versions, so the case shows nothing of them", len(held), len(shelf.erased))
 		}
-		// The laptop's copies hold the erased files too, and the erasures with them. Its copy of the config repo first
+		// The laptop's copies hold the erasures, and that of the shelf the erased files too. Its copy of the config repo first
 		// takes the head the desktop resumed the log with, as a daemon's mirror does by itself: evs keeps an admin's
 		// statement only of the head it serves.
 		laptop.follows(ctx, t, first.Resumed.GetVersion())

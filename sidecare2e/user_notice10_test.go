@@ -170,8 +170,11 @@ func TestE2eUserNotice10(t *testing.T) {
 				t.Errorf("the second notice does not say that %s: %q", words, replaced)
 			}
 		}
-		if !strings.Contains(second.summary, dec7ModelReads) || strings.Contains(replaced, notice10Company) {
-			t.Errorf("the second notice is not generic about the model's provider: %q", replaced)
+		// the authored words are generic about the model's provider; with a company on the signed list the notice names it,
+		// and the days it keeps what it reads (owner decision 1420)
+		if !strings.Contains(second.summary, dec7ModelReads) || strings.Contains(second.summary, notice10Company) ||
+			!strings.Contains(replaced, notice10Company+" reads it and keeps it 0 days.") {
+			t.Errorf("the second notice does not name the company beside its generic words: %q", replaced)
 		}
 		requireNotice10Company(t, cleo)
 		screens.Showed(notice10Phone, "the second notice", replaced)
