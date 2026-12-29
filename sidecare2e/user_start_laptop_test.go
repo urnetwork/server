@@ -348,7 +348,7 @@ func loginUserStart2Laptop(ctx context.Context, t testing.TB, world *userVariant
 	native := world.NewNative(ctx, t, name)
 	words := world.LoginNative(ctx, t, native)
 	_, waits, waiting := strings.Cut(words, userVariantWaitsWords)
-	if !strings.Contains(words, "enrolled: generation 1") || !waiting {
+	if !userStartEnrolled.MatchString(words) || !waiting {
 		t.Fatalf("the %s's login does not say it is enrolled and waits: %q", name, words)
 	}
 	return native, userVariantNumber(t, waits)

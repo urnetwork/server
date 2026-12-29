@@ -296,7 +296,8 @@ func TestE2eUserImp21(t *testing.T) {
 		}
 		skills := []string{"outline", "proofread"}
 		lines := []string{"Outlines a page.", "Reads a page for mistakes.", "Answer in plain words, and name what you read.", "session-start"}
-		release := sidecar.SkillSet(world.desk.device.Settings)
+		// what `ur install` takes its skills from is the release's settings (36af8ca5f: support is on there), not the desk's
+		release := sidecar.SkillSet(sidecar.DefaultSidecarSettings())
 		started := map[string]int{userImportPrivatePlugin + "/bin/session-start": 1, userImportPrivatePlugin + "/bin/clock": 1}
 		closing.Plant(closing.currentCapture(), "import's source", pack.Repo)
 		for _, line := range lines[:3] {

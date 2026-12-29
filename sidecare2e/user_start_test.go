@@ -182,10 +182,14 @@ type userEnrollmentCount struct {
 }
 
 // The backing store includes every binding and child, including any left by
-// a partial enrollment that does not appear in the client's device view.
+// a partial enrollment that does not appear in the client's device view. A
+// device's own forwarding client, which its app has minted at its own time once
+// the network stands (DESIGN.md 18.6), is no child of want: each identity has
+// one at most.
 func requireUserEnrollmentCount(ctx context.Context, t testing.TB, networkId server.Id, want userEnrollmentCount) {
 	t.Helper()
 	var got userEnrollmentCount
+	var forwarding int
 	var err error
 	server.Db(ctx, func(conn server.PgConn) {
 		err = conn.QueryRow(ctx, `
@@ -193,13 +197,16 @@ func requireUserEnrollmentCount(ctx context.Context, t testing.TB, networkId ser
 				(SELECT count(*) FROM sidecar_identity WHERE network_id = $1),
 				(SELECT count(*) FROM sidecar_identity_binding
 					JOIN sidecar_identity USING (sidecar_id) WHERE network_id = $1),
-				(SELECT count(*) FROM network_client WHERE network_id = $1 AND source_client_id IS NOT NULL)
-		`, networkId).Scan(&got.identities, &got.bindings, &got.children)
+				(SELECT count(*) FROM network_client WHERE network_id = $1 AND source_client_id IS NOT NULL),
+				(SELECT count(*) FROM network_client JOIN network_client_owner USING (client_id)
+					WHERE network_client.network_id = $1 AND source_client_id IS NOT NULL AND network_client_owner.forward_only)
+		`, networkId).Scan(&got.identities, &got.bindings, &got.children, &forwarding)
+		got.children -= forwarding
 	})
 	if err != nil {
 		t.Fatalf("read the network's enrollment counts: %v", err)
 	}
-	if got != want {
-		t.Fatalf("network enrollment counts were %+v, want %+v", got, want)
+	if got != want || got.identities < forwarding {
+		t.Fatalf("network enrollment counts were %+v and %d forwarding clients, want %+v", got, forwarding, want)
 	}
 }

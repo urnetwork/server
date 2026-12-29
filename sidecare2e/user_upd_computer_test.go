@@ -371,8 +371,7 @@ func updRestart(ctx context.Context, t testing.TB, on *userOffComputer) {
 	updAwaitRestart(ctx, t, on, "", before)
 }
 
-// Waits for the daemon the unit started, opens its keychain, which a computer with no key store of its own needs the
-// pass for after each start, and waits for the network.
+// Waits for the daemon the unit started, opens its keychain as a person does after a start, and waits for the network.
 func updUnlock(ctx context.Context, t testing.TB, on *userOffComputer) {
 	t.Helper()
 	if err := s5Wait(ctx, func() error {
@@ -384,7 +383,7 @@ func updUnlock(ctx context.Context, t testing.TB, on *userOffComputer) {
 	}); err != nil {
 		t.Fatalf("%s: the daemon does not answer ur %s: %v", on.Name, on.World.release.Version, err)
 	}
-	on.At(ctx, t, 0, []string{"ur", "unlock"}, userOffAnswer{Asked: "pass: ", Typed: on.World.Settings.Pass})
+	on.Unlock(ctx, t)
 	on.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 }
 

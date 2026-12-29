@@ -1678,6 +1678,9 @@ func checkUserStartSelectionRepoContent(ctx context.Context, t testing.TB, nativ
 	return read.Content
 }
 
+// What ur unlock says on a computer that keeps ur's key.
+const userOffUnlocked = "ur is open. Its key is kept on this computer, so it asks for no pass."
+
 // Opens a laptop's keychain with ur unlock on a terminal, at first or after its daemon has started again. The profile has
 // no session bus and so no desktop keyring, where ur keeps its key in a key file and has no pass to ask for (DESIGN.md
 // 5.9): a question here fails the case.
@@ -1696,7 +1699,7 @@ func unlockUserStartSelectionKeyFile(ctx context.Context, t testing.TB, native *
 	if readErr != nil && !errors.Is(readErr, syscall.EIO) {
 		t.Fatal(readErr)
 	}
-	if err := command.Wait(); err != nil || len(output) != 0 {
+	if err := command.Wait(); err != nil || strings.TrimSpace(string(output)) != userOffUnlocked {
 		t.Fatalf("native unlock with a key file: %v (%s)", err, output)
 	}
 	client, err := sidecar.DialDaemon(callCtx, filepath.Join(native.dir, "ur", "s5.sock"), &sidecar.DaemonHello{

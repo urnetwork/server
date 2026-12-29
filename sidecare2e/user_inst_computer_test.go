@@ -447,10 +447,13 @@ func (self *userOffComputer) SignIn(ctx context.Context, t testing.TB) {
 	self.Binding = awaitUserStartSelectionBinding(ctx, t, self.networks, self.World.Network.NetworkId, self.Name)
 }
 
-// Opens the instance's keychain with the person's pass.
+// Opens the instance's keychain. The computer has no desktop keyring, where ur keeps its key in a key file and has no pass
+// to ask for (DESIGN.md 5.9): a question here fails the case.
 func (self *userOffComputer) Unlock(ctx context.Context, t testing.TB) {
 	t.Helper()
-	self.At(ctx, t, 0, self.urCommand("unlock"), userOffAnswer{Asked: "pass: ", Typed: self.World.Settings.Pass})
+	if screen := self.At(ctx, t, 0, self.urCommand("unlock")); !strings.Contains(screen, userOffUnlocked) {
+		t.Errorf("the %s's ur unlock says %q", self.Name, screen)
+	}
 }
 
 // Finishes a sign-in that shows its page and codes at terminal, with the person's yes in their browser. Answers the screen.
