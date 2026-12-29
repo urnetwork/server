@@ -273,6 +273,19 @@ func TestE2eUserModel7(t *testing.T) {
 		if err := issuer.Oauth().EndGrant(issuer.Oauth().Grants()[2].RefreshToken); err != nil {
 			t.Fatal(err)
 		}
+		// The company named no reset, so none of the phone's calls leaves for its plan until Dana tries it again
+		// (DESIGN-COMPUTE 30.9). The laptop has a login of its own, which no limit holds.
+		atLimit = len(userPlanCalls(t, chat))
+		var limited *sidecar.InferError
+		if _, err := phone.ask(ctx, userPlanChatGptModel, "Is my plan back?"); !errors.As(err, &limited) || limited.Code != sidecar.InferErrorPlanLimit || len(userPlanCalls(t, chat)) != atLimit {
+			t.Fatalf("the phone's plan at its limit: %v, after %d more calls to the company", err, len(userPlanCalls(t, chat))-atLimit)
+		}
+		if err := phoneApp.Plans().TryAgain(sidecar.PlanIdChatGpt); err != nil {
+			t.Fatalf("Try again on the phone: %v", err)
+		}
+		if tried := userPlanViews(t, phoneApp); len(tried) != 1 || tried[0].State != sidecar.ConnectionStateActive {
+			t.Fatalf("the phone's plans after Try again: %+v", tried)
+		}
 		askUserModel7Together(t, chat, "after the old phone went", 1, atLaptop, &userModel7Asker{name: "the phone", exit: phone.leaf.device, ask: askUserModel7On(ctx, phone, userPlanChatGptModel)})
 		answered := len(userPlanCalls(t, chat))
 		if _, err := lost.ask(ctx, userPlanChatGptModel, "Is the old login still here?"); err == nil {

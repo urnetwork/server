@@ -296,20 +296,21 @@ var (
 	// The daemon writes its logs, its push versions and its bridge's posture for as long as it runs, and, as Dana's phone
 	// writes on in her vault, how far it has read each repo (§11.9's pins, and the reads beside them), which it is
 	// subscribed to, which it ends as it stops, and the map of a ref's names it is making, which it goes on with when it
-	// runs again (evs/epoch).
+	// runs again (evs/epoch). Each write goes first to the end of the network's log (DESIGN-COMPUTE §53.2), a file that the
+	// daemon holds open, so the kernel saw nobody open it.
 	userOffDaemonChange = regexp.MustCompile(`^(gone|changed|new) support-log/[0-9-]+\.seg$|^(gone|changed|new) log/ur\.log(\.[0-9])?$|^(changed|new) net/[0-9a-f-]+/subprotocol/push-versions$|` +
 		`^(gone|changed|new) bridge/[0-9a-f-]+/(posture|state-[0-9]+)$|^(changed|new) net/[0-9a-f-]+/(evs/pins|evs/reads|record/read)(/[0-9a-f-]+)?$|` +
 		`^(gone|changed|new) net/[0-9a-f-]+/evs/epoch(/[0-9a-f-]+){0,2}(/(job|run|part(/[0-9]+)?))?$|` +
-		`^(gone|changed|new) net/[0-9a-f-]+/evs/subscriptions(/[0-9a-f-]+)?$`)
+		`^(gone|changed|new) net/[0-9a-f-]+/evs/subscriptions(/[0-9a-f-]+)?$|^changed net/[0-9a-f-]+/log/[0-9]{20}$`)
 	// A file the daemon is writing stands in tmp/ until it is whole and takes its name: one that stood at the first look is
 	// gone by the second, and beside a daemon that runs on the second look can meet another.
 	userOffWrittenChange = regexp.MustCompile(`^gone tmp/write-[0-9]+$`)
 	userOffWritingChange = regexp.MustCompile(`^(gone|new) tmp/write-[0-9]+$`)
 	// ur uninstall retires its records of the harnesses it left.
 	// What a daemon removes of its own as it works: its bridge's older entries and rows, once newer ones stand in their
-	// place, and a spool it has sent. The identity,
-	// the keys, the configuration and what Dana keeps never go, whichever program removes them.
-	userOffDaemonDrops   = regexp.MustCompile(`^(bridge/[0-9a-f-]+/(entries-[0-9]+|rows-[0-9]+-[0-9]+)|net/[0-9a-f-]+/ingest/spool-epoch(/[0-9a-f-]+)*)$`)
+	// place, a spool it has sent, and a part of the network's log whose files are written. The identity, the keys, the
+	// configuration and what Dana keeps never go, whichever program removes them.
+	userOffDaemonDrops   = regexp.MustCompile(`^(bridge/[0-9a-f-]+/(entries-[0-9]+|rows-[0-9]+-[0-9]+)|net/[0-9a-f-]+/ingest/spool-epoch(/[0-9a-f-]+)*|net/[0-9a-f-]+/log/[0-9]{20})$`)
 	userOffRetiredChange = regexp.MustCompile(`^gone harness/(edits/|skills/)?claude\.json$`)
 	// A config head the daemon keeps for a restart, <version>-<chain> (evs_config_head_kept.go). The next base's takes the
 	// oldest one's place, which only a daemon may remove and only for that (userOffHeadReplaced).

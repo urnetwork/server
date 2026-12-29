@@ -947,7 +947,7 @@ func startUserStartSelectionDaemon(ctx context.Context, t testing.TB, profile *s
 	daemonCtx, stop := context.WithCancel(ctx)
 	native := &s5NativeUr{
 		binary: profile.binary, dir: profile.dir, env: profile.env, version: profile.version, log: profile.log, listen: profile.listen,
-		firstPort: profile.firstPort, clockGuarded: profile.clockGuarded, collectorTraced: profile.collectorTraced,
+		firstPort: profile.firstPort, clockGuarded: profile.clockGuarded, collectorTraced: profile.collectorTraced, stays: profile.stays,
 		done: make(chan struct{}), stop: stop,
 	}
 	arguments := []string{"daemon", "--listen=127.0.0.1"}
@@ -1705,7 +1705,8 @@ func checkUserStartSelectionRepoContent(ctx context.Context, t testing.TB, nativ
 
 // Opens a laptop's keychain with ur unlock on a terminal. The profile has no session bus and so no desktop keyring, where
 // ur keeps its key in a key file. That opens the keychain at the first start and at each later one, whether a pass is set
-// or not (DESIGN.md 5.9), so there is nothing to ask: a question here fails the case.
+// or not (DESIGN.md 5.9), so there is nothing to ask: a question here fails the case, and so does any other word than the
+// line that stays (native.stays).
 func unlockUserStartSelectionKeyFile(ctx context.Context, t testing.TB, native *s5NativeUr, cwd string) {
 	t.Helper()
 	callCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
@@ -1721,7 +1722,8 @@ func unlockUserStartSelectionKeyFile(ctx context.Context, t testing.TB, native *
 	if readErr != nil && !errors.Is(readErr, syscall.EIO) {
 		t.Fatal(readErr)
 	}
-	if err := command.Wait(); err != nil || len(output) != 0 {
+	said := strings.ReplaceAll(string(output), "\r\n", "\n")
+	if err := command.Wait(); err != nil || said != "" && said != native.stays {
 		t.Fatalf("native unlock with a key file: %v (%s)", err, output)
 	}
 	client, err := sidecar.DialDaemon(callCtx, filepath.Join(native.dir, "ur", "s5.sock"), &sidecar.DaemonHello{
