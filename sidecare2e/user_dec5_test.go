@@ -284,6 +284,10 @@ func TestE2eUserDec5(t *testing.T) {
 		networkId := sidecar.Id(team.NetworkId)
 		// a Team starts under a document, and the direct admission is for a network whose Owner keeps none
 		saveUserDecFile(ctx, t, team, laptop, sidecar.ConfigHeadPolicyPath, nil)
+		// the case saves another document at its end, and the laptop lets go of the entries before this one then
+		if err := closing.hearLog(ctx, laptop.Follower().Client()); err != nil {
+			t.Fatalf("read the network's log: %v", err)
+		}
 		if acl, err := laptop.Follower().Client().State().Acl(); err != nil || acl.HasDocument() {
 			t.Fatalf("the network still has a policy document: %v", err)
 		}
