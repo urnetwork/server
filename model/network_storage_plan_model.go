@@ -344,6 +344,15 @@ func NetworkKeepsOwnStorage(ctx context.Context, networkId server.Id) bool {
 	)
 }
 
+// Whether the network's plan has storage with our servers while its own devices still hold what it has, its tier and
+// hosting from the caches first: GET /sidecar/limits says it, and its person is offered the move (DESIGN-UI.md ST13).
+// Community and Pro without a compute plan keep their storage on their devices, though a Team's move can begin there.
+func NetworkStorageOffered(ctx context.Context, networkId server.Id) bool {
+	tier, hosting := NetworkTierOf(ctx, networkId), networkStorageHostingOf(ctx, networkId)
+	storageRow := networkStorageRowOf(ctx, nil, networkId)
+	return networkKeepsOwnStorageOf(tier, hosting, storageRow) && !networkPlanKeepsOwnStorageOf(tier, hosting, storageRow)
+}
+
 // NetworkKeepsOwnStorage from the source of truth, refreshing the tier's caches (NetworkTierOfFresh): what decides
 // whether api takes an append to the network's log.
 func NetworkKeepsOwnStorageFresh(ctx context.Context, networkId server.Id) bool {
