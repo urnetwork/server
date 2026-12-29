@@ -141,6 +141,10 @@ func TestE2eUserTool1PaysItself(t *testing.T) {
 	qualification := qualifyUserReview(t, "TOOL-1 pays itself", 2)
 	settings := defaultUserToolWorldSettings()
 	settings.Name, settings.Close = "mallory-lanterns", "TOOL-1"
+	settings.ConfigureComputer = func(_ string, device *sidecar.SidecarSettings) {
+		// a charge is judged by what its device wrote after the payment's own minute
+		device.WebSearch.ChargeCheckRecordWait = time.Minute
+	}
 	runUserToolSearchWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld, search *userToolSearch) {
 		desk := world.desk
 		core := world.network.Owner().Sidecar()
@@ -199,12 +203,30 @@ func TestE2eUserTool1PaysItself(t *testing.T) {
 		}
 
 		// The member's device finds no search in the record behind the charge. The
-		// charge is disputed once however often the device checks, and stands
-		// until a person decides.
+		// device that paid has written nothing since, so a search of its own may
+		// still be on its way there, and the charge waits.
 		check, err := desk.core.WebSearchChargeCheck()
 		if err != nil {
 			t.Fatal(err)
 		}
+		if result, err := check.Check(ctx); err != nil || result.ChargesRead != 1 || result.Unverified != 1 || result.Failed != 0 || len(result.Disputed) != 0 {
+			t.Fatalf("a check before the device wrote again: %+v, %v", result, err)
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(time.Until(charges[0].StartTime.Add(time.Minute + time.Second))):
+		}
+		if _, err := desk.record.Writer().Append(&sidecar.RecordDraft{Kind: sidecar.RecordKindNote, Source: sidecar.RecordSourceObserved, NoSession: true,
+			Body: &protocol.CoordinationBody{Text: "the desk goes on"}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := desk.record.Flush(ctx); err != nil {
+			t.Fatalf("publish the desk's next entry: %v", err)
+		}
+
+		// Now no search of it can be missing. The charge is disputed once however
+		// often the device checks, and stands until a person decides.
 		// A dispute whose answer is lost is raised again by the next check, and the ledger keeps the one it has.
 		if qualification.falls() {
 			raised := qualification.put(t, world.World, sidecart3.T3ApiFault{Service: worldBlockComputeLedger, Method: http.MethodPost, PathPrefix: "/v1/infer/dispute", Count: 1})
