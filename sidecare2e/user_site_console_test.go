@@ -297,12 +297,14 @@ func TestE2eUserSite5(t *testing.T) {
 		}
 		statements := holdSiteNetwork(closing, team.T3Network, team.ana.Follower().Client(), names)
 		for _, signed := range [][2]string{
-			{"repo_create(directory)", "by ana's computer"}, {"repo_create(team_record)", "by ana's computer"}, {"member_admit", "by ana's computer"}, {"admin_set", "by ana's computer"},
-			{"sidecar_admit", "by ana's computer"}, {"member_admit", "by ana's computer"}, {"sidecar_admit", "by ana's computer"},
+			{"repo_create(directory)", "by ana's computer"}, {"repo_create(team_record)", "by ana's computer"}, {"member_admit", "by ana's computer"},
+			// Ben's phone, his first device, comes in by his invite before he is an admin (owner decision 1126)
+			{"sidecar_admit", "by ana's computer"}, {"admin_set", "by ana's computer"}, {"member_admit", "by ana's computer"}, {"sidecar_admit", "by ana's computer"},
 			{"sidecar_admit", "by ana's computer"}, {"repo_create", "by ana's computer"}, {"repo_grant", "by ana's computer"},
 			{"repo_grant", "by ana's computer"}, {"sidecar_admit", "by ben's phone"}, {"owner_confirm", "by ben's phone"},
-			{"evs_share", "by cleo's phone"}, {"evs_share", "by cleo's phone"}, {"sidecar_admit", "by ben's browser"},
-			{"owner_confirm", "by ben's browser"}, {"sidecar_admit", "by ben's phone"}, {"owner_confirm", "by ben's phone"}, {"sidecar_admit", "by cleo's phone"}, {"owner_confirm", "by cleo's phone"},
+			{"evs_share", "by cleo's phone"}, {"evs_share", "by cleo's phone"},
+			// his new computer: only a browser's admission is confirmed as well
+			{"sidecar_admit", "by ben's browser"}, {"sidecar_admit", "by ben's phone"}, {"owner_confirm", "by ben's phone"}, {"sidecar_admit", "by cleo's phone"}, {"owner_confirm", "by cleo's phone"},
 			{"sidecar_admit", "by cleo's phone"}, {"owner_confirm", "by cleo's phone"}, {"sidecar_revoke", "by cleo's changed page"},
 			{"sidecar_revoke", "by ana's phone"}, {"sidecar_revoke", "by cleo's browser"},
 		} {
