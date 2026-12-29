@@ -557,6 +557,16 @@ func TestE2eUserNotice13(t *testing.T) {
 		home.deliverText(ctx, t, "accounts", linkSubject, linkWords+" "+notice13Link+" is yours alone.")
 		home.deliverText(ctx, t, "walks", walkSubject, walkWords+", table "+notice13Number+", at ten.")
 		stored()
+		// One of her devices builds the mailbox's index, once, and reads every message for it. Until then the desk's reads
+		// say nothing of its searches.
+		laptopEvs, err := laptop.EvsClient()
+		if err != nil {
+			t.Fatal(err)
+		}
+		userRecoveryWaitWithin(ctx, t, 2*time.Minute, "the mailbox's index to be built", func() (bool, error) {
+			_, err := sidecar.MailIndexBuildOnce(ctx, &sidecar.MailIndexBuildArgs{Repo: laptopEvs.Repo(home.mailboxId)})
+			return err == nil, err
+		})
 
 		stopIndexer := hostTierIndexer(ctx, t, home.team.WorldNetwork, laptop)
 		defer stopIndexer()
