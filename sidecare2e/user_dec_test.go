@@ -258,7 +258,12 @@ func TestE2eUserDec6(t *testing.T) {
 		if err != nil || continuedId == runId || continuedId == (sidecar.Id{}) {
 			t.Fatalf("the phone goes on in run %q", continuedText)
 		}
-		// the desktop's own run is free to claim as well, and a claim alone reopens nothing of the desktop's daemon
+		// the phone took the desktop's session while its own run started, and gives it up in its own name once that stands,
+		// beside the new run (DESIGN-COMPUTE 7.10, 24.7)
+		awaitPassiveVaultT3(t, ctx, "the phone to give the desktop's session up again", func(context.Context) (bool, error) {
+			return len(train.holders(t)) == 0, nil
+		})
+		// the desktop's own run is free to claim then, and a claim alone reopens nothing of the desktop's daemon
 		if err := rival.Acquire(ctx); err != nil {
 			t.Fatalf("claim the lapsed run from the phone: %v", err)
 		}
