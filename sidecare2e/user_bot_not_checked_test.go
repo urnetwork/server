@@ -115,7 +115,9 @@ func TestE2eUserBot4NotChecked(t *testing.T) {
 		phone.phone.app = openUserSdkApp(t, phone.phone)
 		userBot4AwaitReopened(ctx, t, phone.phone.app, phoneId)
 		phone.open(ctx, t, dana.VaultId)
-		api := phone.phone.space.GetApi()
+		// her app is signed in to her account, as every page of it asks: to anybody else they show nothing
+		api, signOut := openUserSdkAccountApi(ctx, t, phone.phone.space, dana.side.Credential)
+		defer signOut()
 		thread := phone.phone.app.OpenSessionThreadViewController(api, "", runId.String())
 		defer thread.Close()
 		thread.Start()

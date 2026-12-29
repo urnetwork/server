@@ -9,6 +9,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -103,7 +104,9 @@ func TestE2eUserBot4ShownAgain(t *testing.T) {
 		view, _ := userBot4Rebuild(ctx, t, phone.record, dana.VaultId, runId, tabletId, bot4PhoneModel, 2)
 		burntId := userBot4MessageEntry(t, view, bot4FirstPrompt)
 		questionId, answerId := userBot4MessageEntry(t, view, bot4SecondPrompt), userBot4MessageEntry(t, view, bot4SecondAnswer)
-		api := phone.phone.space.GetApi()
+		// her app is signed in to her account, as every page of it asks: to anybody else they show nothing
+		api, signOut := openUserSdkAccountApi(ctx, t, phone.phone.space, dana.side.Credential)
+		defer signOut()
 		whole := phone.phone.app.OpenSessionThreadViewController(api, "", runId.String())
 		whole.Start()
 		dana.sees(ctx, t, "phone", "the conversation before the theft", func() (string, error) {
@@ -261,7 +264,16 @@ func TestE2eUserBot4ShownAgain(t *testing.T) {
 		sheet, hidden = review(questionRow)
 		sheet.KeepErased(hidden.Key, hidden.Review)
 		answered(sheet, sdk.SidecarHiddenTextsNoticeErased)
-		awaitGone(questionId, sdk.SidecarThreadGoneErased)
+		// an erased message has nothing left to erase, so its row names no entry. It stands where the hidden one stood
+		userRecoveryWait(ctx, t, "the question erased in the open conversation", func() (bool, error) {
+			rows := thread.GetSnapshot().Rows
+			for i := range rows.Len() {
+				if row := rows.Get(i); row.Key == questionRow.Key {
+					return row.Gone == sdk.SidecarThreadGoneErased && row.EntryIds == "", fmt.Errorf("its row is %+v", row)
+				}
+			}
+			return false, errors.New("it has no row")
+		})
 		if row := rowOf(answerId); row == nil || row.Gone != "" {
 			t.Fatalf("the answer she brought back reads %+v", row)
 		}
