@@ -739,6 +739,10 @@ func (self *EchSplitter) splice(conn net.Conn, upstream net.Conn, opened *echSpl
 		defer close(done)
 		io.Copy(conn, upstream)
 		closeWrite(conn)
+	}, func() {
+		// ends the copy below too, so neither side keeps half a connection
+		conn.Close()
+		upstream.Close()
 	})
 	reader := io.MultiReader(bytes.NewReader(pending), conn)
 	if self.forwardHandshake(reader, upstream, opened) {
