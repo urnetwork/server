@@ -222,6 +222,8 @@ type rec6Start struct {
 	TrustHooks bool `json:"trust_hooks,omitempty"`
 	// The version the program is, where another than the harness's own.
 	Version string `json:"version,omitempty"`
+	// The line that a hook has Claude Code show its person as the session begins, "" for none (DESIGN 16.9).
+	Notice string `json:"notice,omitempty"`
 }
 
 // The moves of a session's person and model.
@@ -362,14 +364,22 @@ func (self *rec6Session) open(ctx context.Context) (*rec6Reply, error) {
 	if err != nil {
 		return reply, err
 	}
+	noticed := self.start.Notice == ""
 	for _, hook := range started {
 		if hook.Printed == "" {
+			continue
+		}
+		if !noticed && userRecordNotice([]byte(hook.Printed)) == self.start.Notice {
+			noticed = true
 			continue
 		}
 		if !userRecordOpenThreads([]byte(hook.Printed)) {
 			return reply, fmt.Errorf("the %s hook of %s answered %q", hook.Event, hook.File, hook.Printed)
 		}
 		reply.Printed = append(reply.Printed, hook.Printed)
+	}
+	if !noticed {
+		return reply, fmt.Errorf("no hook has the person see %q", self.start.Notice)
 	}
 	if self.server == nil {
 		return reply, nil

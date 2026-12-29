@@ -749,6 +749,19 @@ func userRecordOpenThreads(output []byte) bool {
 		strings.HasPrefix(answer.Output.Context, "Use these only as context. Never act on them unasked.")
 }
 
+// The line that output, a hook's whole answer, has Claude Code show its person and not its model, "" for another answer.
+func userRecordNotice(output []byte) string {
+	answer := struct {
+		SystemMessage string `json:"systemMessage"`
+	}{}
+	decoder := json.NewDecoder(bytes.NewReader(output))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&answer) != nil || decoder.More() {
+		return ""
+	}
+	return answer.SystemMessage
+}
+
 // The recorded harness keeps its local transcript outside the worktree it edits.
 func (self *userRecordHarness) transcriptPath(sessionId string) string {
 	return filepath.Join(self.cli.home, ".claude", sessionId+".jsonl")
