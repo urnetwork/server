@@ -10,8 +10,8 @@
 // private file system). NODE_EXTRA_CA_CERTS and the proxy variables say how it reaches the services. Each line of stdin
 // is one request with an id; each line of stdout answers one by its id, or tells an event, a refusal of the page's
 // policy, a console line, a message that crossed between the page and the key origin, or, where settings hold test, a
-// call of the page's local model, which a line of stdin with no id answers. With draws the key origin's frame has a
-// document it can draw in, where the person answers its private input dialog (frame_dom.mjs).
+// call of the page's local model, which a line of stdin with no id answers. What the person has to say yes to is asked in
+// the key origin's own sheets, which the frame draws over the page and the person presses on there (frame_dom.mjs).
 import {createHash, generateKeyPairSync, randomBytes, sign} from "node:crypto";
 import {mkdirSync, rmSync, writeFileSync} from "node:fs";
 import {createInterface} from "node:readline";
@@ -20,7 +20,7 @@ import {pathToFileURL} from "node:url";
 import {Worker} from "node:worker_threads";
 import {browserFetch} from "./browser.mjs";
 import {DirectoryHandle, pick} from "./files.mjs";
-import {FrameDocument} from "./frame_dom.mjs";
+import {FrameWindow} from "./frame_dom.mjs";
 
 const settings = JSON.parse(process.argv[2]);
 const tell = (line) => process.stdout.write(JSON.stringify(line) + "\n");
@@ -37,7 +37,14 @@ for (const name of ["", "loader.js", "worker.js"]) {
   files[name] = await reply.text();
   if (name) writeFileSync(join(settings.work, name.replace(".js", ".mjs")), files[name]);
 }
-const {SidecarFrame, stagedConfig} = await import(pathToFileURL(join(settings.work, "loader.mjs")));
+const loader = await import(pathToFileURL(join(settings.work, "loader.mjs")));
+const {SidecarFrame, stagedConfig} = loader;
+// the key origin's own sheets, by the names that its document gives them to the frame
+const sheets = {
+  openSheet: loader.openWordsSheet, openEntrySheet: loader.openEntrySheet, openPrivateSheet: loader.openPrivateSheet, openCodeSheet: loader.openCodeSheet,
+  openCodeEntrySheet: loader.openCodeEntrySheet, openCalendarSheet: loader.openCalendarSheet, openLinkSheet: loader.openLinkSheet,
+  openMadeLinkSheet: loader.openMadeLinkSheet, openGuardedSheet: loader.openGuardedSheet,
+};
 const {MemberSidecarClient, SidecarClientError} = await import(pathToFileURL(settings.client));
 const {Typing} = await import(pathToFileURL(join(settings.files, "fileText.js")));
 const {applySnapshot} = await import(pathToFileURL(join(settings.files, "snapshot.js")));
@@ -148,21 +155,33 @@ function createWorker(threads) {
   };
 }
 
-// The computer's own passkey, which the person touches for each prompt (WebAuthn, ES256 with user verification).
+// The computer's own passkeys, which the person touches for each prompt (WebAuthn, ES256 with user verification), or whose
+// next prompt they dismiss. The key origin asks for them in its frame, which may ask for one that is there and make none, or
+// in a window of its own.
 const passkeys = new Map();
+let touches = 0;
+let dismisses = false;
+const prompted = () => {
+  if (dismisses) {
+    dismisses = false;
+    throw new DOMException("the person dismissed the prompt", "NotAllowedError");
+  }
+  touches += 1;
+};
 const buffer = (bytes) => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest();
 class PublicKeyCredential {
   constructor(id, response) { Object.assign(this, {type: "public-key", rawId: buffer(id), response}); }
 }
-const clientData = (type, challenge) => Buffer.from(JSON.stringify({type, challenge: Buffer.from(challenge).toString("base64url"), origin: settings.page_origin, crossOrigin: false}));
-const credentials = {
+const credentials = (isFramed) => ({
   async create({publicKey}) {
+    if (isFramed) throw new DOMException("the page's policy lets the frame make no passkey", "NotAllowedError");
+    prompted();
     const pair = generateKeyPairSync("ec", {namedCurve: "P-256"});
     const id = randomBytes(32);
     passkeys.set(id.toString("hex"), {key: pair.privateKey, rpId: publicKey.rp.id, count: 0});
     return new PublicKeyCredential(id, {
-      clientDataJSON: buffer(clientData("webauthn.create", publicKey.challenge)),
+      clientDataJSON: buffer(clientData("webauthn.create", publicKey.challenge, isFramed)),
       getPublicKey: () => buffer(pair.publicKey.export({type: "spki", format: "der"})),
     });
   },
@@ -170,20 +189,42 @@ const credentials = {
     const id = Buffer.from(publicKey.allowCredentials[0].id);
     const held = passkeys.get(id.toString("hex"));
     if (held === undefined || held.rpId !== publicKey.rpId) throw new DOMException("no such passkey here", "NotAllowedError");
+    prompted();
     held.count += 1;
     const counter = Buffer.alloc(4);
     counter.writeUInt32BE(held.count);
     const authenticatorData = Buffer.concat([sha256(held.rpId), Buffer.from([0x05]), counter]);
-    const data = clientData("webauthn.get", publicKey.challenge);
+    const data = clientData("webauthn.get", publicKey.challenge, isFramed);
     return new PublicKeyCredential(id, {
       clientDataJSON: buffer(data), authenticatorData: buffer(authenticatorData),
       signature: buffer(sign("sha256", Buffer.concat([authenticatorData, sha256(data)]), held.key)),
     });
   },
-};
-// A click of the person's own, on the page's button.
-class PageEvent {
-  constructor(type, target) { Object.assign(this, {type, isTrusted: true, currentTarget: target}); }
+});
+const clientData = (type, challenge, isFramed) => Buffer.from(JSON.stringify({type, challenge: Buffer.from(challenge).toString("base64url"), origin: settings.key_origin,
+  crossOrigin: isFramed, ...(isFramed && {topOrigin: settings.page_origin})}));
+
+// An element of the page's document, as far as the page's client uses it: the frame, and the dialog that the client lays it
+// over the page in.
+class PageElement {
+  constructor(kind) { Object.assign(this, {kind, children: [], style: {}, attributes: {}, listeners: new Map(), hidden: false, inert: false, open: false}); }
+  appendChild(child) { this.children.push(child); }
+  setAttribute(name, value) { this.attributes[name] = value; }
+  removeAttribute(name) {
+    delete this.attributes[name];
+    if (name === "style") this.style = {};
+  }
+  addEventListener(kind, listener) { this.listeners.set(kind, [...(this.listeners.get(kind) ?? []), listener]); }
+  removeEventListener(kind, listener) { this.listeners.set(kind, (this.listeners.get(kind) ?? []).filter((other) => other !== listener)); }
+  fire(kind) { for (const listener of this.listeners.get(kind) ?? []) listener({}); }
+  focus() {}
+  showModal() { this.open = true; }
+  close() {
+    this.open = false;
+    queueMicrotask(() => this.fire("close"));
+  }
+  // itself or what it holds
+  find(kind) { return this.kind === kind ? this : this.children.map((child) => child.find(kind)).find(Boolean); }
 }
 
 // A beacon outlives the document that sent it, which reads no answer to it and so needs none to allow its origin.
@@ -349,6 +390,57 @@ async function fileScreen(tab, {method, args = [], sheet}) {
   return {view: tab.files.shown(), kept: tab.outlet.kept.splice(0)};
 }
 
+// What an agent asks the person to type in private, as ur.io's page has it (mmm's shell/PrivateInput.jsx): the sdk's humanInput
+// controller says that something is asked, and for each request the page has the key origin's own sheet laid over it until it
+// was answered there. While the tab is behind another it lays none.
+class PrivateInputScreen {
+  constructor(tab, language) {
+    Object.assign(this, {tab, language, id: "", snapshot: null, asked: "", outcomes: []});
+    tab.client.watchViews(({id, from, snapshot, ended}) => {
+      if (id !== this.id) return;
+      this.snapshot = ended ? null : applySnapshot(this.snapshot, snapshot, from);
+      if (this.snapshot === null && !ended) this.read();
+      else this.changed();
+    });
+  }
+
+  async open() {
+    const reply = await this.tab.client.request("view_open", {controller: "humanInput", args: {}});
+    if (reply.ok !== true) throw new Error("the private input's view: " + reply.code);
+    this.id = reply.view.id;
+    await this.read();
+  }
+
+  async read() {
+    const reply = await this.tab.client.request("view_read", {view: this.id});
+    if (reply.ok !== true) throw new Error("the private input's view: " + reply.code);
+    this.snapshot = applySnapshot(null, reply.view.snapshot);
+    this.changed();
+  }
+
+  changed() {
+    const {request_id: request = "", request_version: version = 0} = this.snapshot ?? {};
+    const asked = request && `${request} ${version}`;
+    if (asked === this.asked) return;
+    this.asked = asked;
+    if (asked) this.lay(asked);
+  }
+
+  async lay(asked) {
+    while (this.asked === asked) {
+      if (this.tab.window.document.visibilityState === "visible") {
+        const {ok, sheet} = await this.tab.client.enterPrivate({view: this.id, language: this.language, theme: "dark"});
+        if (ok === true) {
+          this.outcomes.push(sheet.outcome);
+          if (sheet.outcome === "sent" || sheet.outcome === "declined") return;
+        }
+      }
+      // a sheet that ended without an answer comes back, and so does one that couldn't be laid while another was there
+      await new Promise((resolve) => { setTimeout(resolve, 500); });
+    }
+  }
+}
+
 // One open tab.
 class Tab {
   constructor(name, networkId) {
@@ -362,8 +454,8 @@ class Tab {
     });
     const fire = (listeners, kind, event) => (listeners.get(kind) ?? []).forEach((listener) => listener(event));
     this.window = {
-      isSecureContext: true, location: {origin: settings.page_origin}, Event: PageEvent, PublicKeyCredential, AbortController, AbortSignal,
-      navigator: {userActivation: {isActive: true}, credentials}, File, URL,
+      isSecureContext: true, location: {origin: settings.page_origin}, AbortController, AbortSignal,
+      navigator: {userActivation: {isActive: true}}, File, URL,
       setTimeout, clearTimeout, setInterval, clearInterval, ...on(pageListeners),
     };
     this.window.top = this.window;
@@ -397,14 +489,17 @@ class Tab {
     };
     const mount = (element) => {
       this.mounted = element.src;
-      const frameDocument = settings.draws ? new FrameDocument() : {visibilityState: "visible", addEventListener() {}, removeEventListener() {}};
-      this.drawn = settings.draws ? frameDocument : null;
+      const navigator = {locks: {}, storage: {persist: async () => !storageBlocked}, sendBeacon};
+      this.frame = new FrameWindow({
+        parent: this.window, navigator, credentials, ...on(frameListeners), isShown: () => !element.hidden,
+        allows: (feature) => (element.attributes.allow ?? "").split("; ").includes(`${feature} ${settings.key_origin}`),
+      });
+      const {document} = this.frame;
       frame = new SidecarFrame({
-        window: {parent: this.window, ...on(frameListeners)},
-        navigator: {locks: {}, storage: {persist: async () => !storageBlocked}, sendBeacon},
-        document: frameDocument, subtle: crypto.subtle,
+        window: this.frame, navigator, document, subtle: crypto.subtle,
         fetch: browserFetch({origin: settings.key_origin, address: settings.address, connect, refused}),
         createWorker: () => createWorker(this.threads),
+        ...Object.fromEntries(Object.entries(sheets).map(([name, open]) => [name, (sheet) => open({document, ...sheet})])),
       }, stagedConfig);
       frame.start();
     };
@@ -412,24 +507,47 @@ class Tab {
       if (frame === null) return;
       if (!crash) fire(frameListeners, "pagehide", {});
       frameListeners.clear();
+      this.frame.close();
       frame = null;
       for (const thread of this.threads) thread.terminate();
     };
+    const body = new PageElement("body");
+    body.appendChild = (element) => {
+      body.children.push(element);
+      const framing = element.find("iframe");
+      mount(framing);
+      queueMicrotask(() => framing.fire("load"));
+    };
     this.window.document = {
-      visibilityState: "visible", addEventListener() {}, removeEventListener() {},
-      createElement: (kind) => {
-        const events = new Map();
-        const element = {contentWindow, setAttribute() {}, ...on(events), remove: () => this.unmount()};
-        element.loaded = () => fire(events, "load", {});
-        return element;
-      },
-      body: {appendChild: (element) => {
-        mount(element);
-        queueMicrotask(element.loaded);
-      }},
+      visibilityState: "visible", activeElement: null, addEventListener() {}, removeEventListener() {},
+      createElement: (kind) => Object.assign(new PageElement(kind), {contentWindow: kind === "iframe" ? contentWindow : undefined, remove: () => this.unmount()}),
+      body,
     };
     this.client = new MemberSidecarClient({window: this.window, document: this.window.document, keyOrigin: settings.key_origin, networkId});
     this.client.watchHarness((event) => tell({event: {tab: name, value: event}}));
+  }
+
+  // The person goes to another tab, or comes back to this one.
+  show(isVisible) {
+    this.window.document.visibilityState = isVisible ? "visible" : "hidden";
+    this.frame.document.show(isVisible);
+  }
+
+  // Has the page ask for something that the key origin asks the person about, who presses each of presses in its turn on the
+  // sheets that come. The last is pressed again where a sheet asks for it again, until the page has its answer. The answer has
+  // what stood there at each press and how often they touched their passkey.
+  async pressing(ask, presses) {
+    const shown = [];
+    const before = touches;
+    let isOver = false;
+    const asked = ask().finally(() => { isOver = true; });
+    // an answer that no press waits for any more is told once, below
+    asked.catch(() => {});
+    for (let index = 0; !isOver; index = Math.min(index + 1, presses.length - 1)) {
+      const stood = await this.frame.press(presses[index], () => isOver);
+      if (stood !== null) shown.push(stood);
+    }
+    return {...await asked, shown, touches: touches - before};
   }
 
   // The tab is gone, with no word to anyone when it crashes.
@@ -487,15 +605,24 @@ async function answer(input) {
     await tab.close(input.close === "crash");
     return {};
   }
+  if (input.behind !== undefined) {
+    tab.show(!input.behind);
+    return {};
+  }
   if (input.private_input) {
-    // the page asks to hear of the frame's dialog, as the bot tab does, or the person answers it in the frame
-    if (input.private_input.watch) tab.client.watchPrivateInput((state) => { tab.private = state; }, input.private_input.watch);
-    return {ok: true, private_input: tab.private ?? null, shown: tab.drawn.act(input.private_input)};
+    // the page opens the view that says what an agent asks for, or the person answers the sheet that it had laid
+    const {watch, dismiss, ...act} = input.private_input;
+    if (watch) {
+      tab.private = new PrivateInputScreen(tab, watch);
+      await tab.private.open();
+    }
+    if (dismiss) dismisses = true;
+    const shown = await tab.frame.act(act);
+    return {ok: true, private_input: tab.private.snapshot, outcomes: tab.private.outcomes, shown};
   }
   if (input.files) return fileScreen(tab, input.files);
   // of its Worker and of those that a program runs in alone
   if (input.memory) return {memory: (await Promise.all(Array.from(tab.threads, memoryOf))).reduce((sum, byteCount) => sum + byteCount, 0)};
-  if (input.presence) return tab.client.answerPresence(input.presence, new PageEvent("click", tab.window.document));
   if (input.export) {
     // the storage screen's Export: into the folder the person picks, or part by part, each saved there as they click it
     const folder = join(settings.work, input.export.into);
@@ -507,7 +634,10 @@ async function answer(input) {
     return {...await tab.client.storageExport({...args, onProgress: (told) => { progress.push(told); }}), told: progress.length};
   }
   if (input.import) return tab.client.storageImport(pick(join(settings.work, input.import.from), input.import.parts === true));
-  if (input.call) return tab.client[input.call](...(input.args ?? []));
+  if (input.call) {
+    const ask = () => tab.client[input.call](...(input.args ?? []));
+    return input.presses ? tab.pressing(ask, input.presses) : ask();
+  }
   if (input.foreign) {
     tab.foreign(input.foreign);
     return {};
