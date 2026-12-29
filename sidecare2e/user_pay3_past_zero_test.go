@@ -37,9 +37,6 @@ const (
 // See the file's comment.
 func TestE2eUserPay3PastZero(t *testing.T) {
 	run := readUserPayRun(t, "PAY-3", 1)
-	// Her few files are less than any plan includes, which no credit pays for and no suspension stops (owner decision 1341).
-	// Here every byte needs credit, as one above that does.
-	defer model.Testing_SetNetworkStorageIncluded(0, 0)()
 	settings := defaultUserToolWorldSettings()
 	settings.Name, settings.Mail, settings.Timeout, settings.Close = "dana-past-zero", true, 8*time.Minute, "PAY-3"
 	settings.ConfigureWorld = func(world *WorldSettings) {
@@ -59,6 +56,10 @@ func TestE2eUserPay3PastZero(t *testing.T) {
 		}
 		world.awaitApiProjection(ctx, computer)
 		search.open(ctx, world)
+		// Her few files are less than any plan includes, which no credit pays for and no suspension stops (owner decision 1341).
+		// From here on every byte needs credit, as one above that does. The world sets its plans' limits as it starts, so this
+		// comes after it, and after her first credit, without which her store would take nothing.
+		defer model.Testing_SetNetworkStorageIncluded(0, 0)()
 		requireState := func(state sidecar.ComputeAccountState, balance int64) {
 			t.Helper()
 			shown := &sidecar.ComputeBalance{}
