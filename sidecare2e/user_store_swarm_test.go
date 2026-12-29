@@ -37,8 +37,10 @@ const (
 	userStore5OfflineTime  = time.Minute
 	// a file whose push is stopped half way: past what a commit carries inline
 	userStore5HalfFileByteCount = 1024 * 1024
-	// What git says on a machine that was removed from the network.
+	// What git says on a machine that knows it was removed from the network, and what it says before: the NAS refuses the
+	// machine from its removal on, which is sooner than the machine can learn why.
 	userStore5RemovedText = "this computer is no longer one of the network's devices"
+	userStore5RefusedText = "the device that keeps this repo doesn't let this computer in"
 	// The most the relay may carry. The case writes some ten files of userStore5HalfFileByteCount, an agent's each on its
 	// branch and on main, and every device fetches both refs from the NAS: 420 to 600 MiB in two runs, past the usual bound.
 	userStore5RelayMostByteCount = 1024 * 1024 * 1024
@@ -98,11 +100,14 @@ func runUserStore5Swarm(t *testing.T, run *userVariantRun) {
 type userStore5Settings struct {
 	// How long a device that lost its store may take to find it again and send what waited.
 	ReturnTimeout time.Duration
+	// How long a removed device may take to learn that it is out: api takes its client out as the removal is made, and
+	// connect closes it within this time (DESIGN 7.10's Community row).
+	RemovalTimeout time.Duration
 }
 
 // The values the case runs with.
 func defaultUserStore5Settings() *userStore5Settings {
-	return &userStore5Settings{ReturnTimeout: 90 * time.Second}
+	return &userStore5Settings{ReturnTimeout: 90 * time.Second, RemovalTimeout: 90 * time.Second}
 }
 
 // Dana's repo on her NAS and the agents that work in it.
@@ -863,10 +868,24 @@ func (self *userStore5Swarm) removeWhilePushing(ctx context.Context, t testing.T
 	t.Logf("STORE-5 git's answer to the removed agent's next push: %v\n%s", err, again)
 	// no store took either and none ever will, so git calls neither done and says why (DESIGN 11.11's queue and fresh rows)
 	for name, push := range map[string]answer{"push under way": last, "next push": {output: again, err: err}} {
-		if push.err == nil || !strings.Contains(push.output, userStore5RemovedText) {
+		if push.err == nil || !strings.Contains(push.output, userStore5RemovedText) && !strings.Contains(push.output, userStore5RefusedText) {
 			t.Errorf("git's answer to the removed agent's %s: %v\n%s", name, push.err, push.output)
 		}
 	}
+	// and once the machine has learned that it is out, git says so there
+	learned, stop := context.WithTimeout(ctx, self.settings.RemovalTimeout)
+	defer stop()
+	removed := time.Now()
+	if err := s5WaitEvery(learned, 5*time.Second, func() error {
+		output, err := agent.clone.try(ctx, "push", "origin", "HEAD:"+userStore5MainRef)
+		if err == nil || !strings.Contains(output, userStore5RemovedText) {
+			return fmt.Errorf("git answers %v\n%s", err, output)
+		}
+		return nil
+	}); err != nil {
+		t.Errorf("the removed agent's git doesn't say that the machine is out: %v", err)
+	}
+	t.Logf("STORE-5 the removed agent's git says that the machine is out %s after its first answers", time.Since(removed).Round(time.Second))
 	self.closing.Effects().Refused("commit", agent.commits[kept].message)
 	agent.commits, agent.bodies, agent.tip = agent.commits[:kept], agent.bodies[:kept], tip
 
