@@ -29,6 +29,8 @@ const (
 	home3ReaderOpen = ". Type to prompt"
 	// what ends the line of a run in ur harness runs that is open on the device asked
 	home3RunOpenHere = ", open here"
+	// Ctrl-D, after which the view says that the run stays open; /quit leaves without a word
+	home3ReaderLeave = "\x04"
 	// what a person is told of a store that another device of theirs holds and that is away
 	home3HolderAway = "the store's holder is offline"
 )
@@ -84,7 +86,7 @@ func (self *home3LaptopReader) visit(ctx context.Context, t testing.TB, when str
 // for the NAS exactly where queued.
 func (self *home3LaptopReader) reads(ctx context.Context, t testing.TB, when string, text string, queued bool, last bool) {
 	t.Helper()
-	leave, left := "/quit", "the run stays open"
+	leave, left := home3ReaderLeave, "the run stays open"
 	if last {
 		leave, left = "/close", ""
 	}
