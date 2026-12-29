@@ -35,8 +35,6 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
-
-	"github.com/urnetwork/server/sidecart3"
 )
 
 const (
@@ -618,10 +616,7 @@ func newUserPar11Rig(ctx context.Context, t testing.TB, world *World, laptop, ph
 }
 
 // Stands between one device and the store's front: every other
-// device's requests pass untouched. A cut device has no route to the store and
-// hears nothing, which alone has the person's own session go on without its
-// claim: any answer, a front's 503 too, stops the turn (DESIGN-COMPUTE 7.10,
-// owner decision 1142).
+// device's requests pass untouched.
 type userPar11Link struct {
 	store    http.Handler
 	deviceId sidecar.Id
@@ -645,8 +640,7 @@ func newUserPar11Link(t testing.TB, world *World, deviceId sidecar.Id, privacy *
 	block := world.Block(WorldBlockEvs)
 	link := &userPar11Link{store: privacy.WrapHandler("evs", &worldLb{block: block}), deviceId: deviceId, restored: make(chan struct{})}
 	api := world.T3().Api()
-	_, err := api.AddFault(sidecart3.T3ApiFault{Service: block.service, Match: link.cutsOff, Unreachable: true})
-	if err := errors.Join(err, api.ServeService(block.service, nil), api.ServeService(block.service, link)); err != nil {
+	if err := errors.Join(api.ServeService(block.service, nil), api.ServeService(block.service, link)); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -717,20 +711,6 @@ func userPar11Device(request *http.Request) string {
 	return claims.SidecarId
 }
 
-// Whether the cut device sends request, which then reaches nothing. It counts each one.
-func (self *userPar11Link) cutsOff(request *http.Request) bool {
-	if userPar11Device(request) != self.deviceId.String() {
-		return false
-	}
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	if !self.cut || self.cutRepo != "" {
-		return false
-	}
-	self.refused += 1
-	return true
-}
-
 // See http.Handler.
 func (self *userPar11Link) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if userPar11Device(r) != self.deviceId.String() {
@@ -741,7 +721,7 @@ func (self *userPar11Link) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer self.note(r, answer)
 	w = answer
 	self.stateLock.Lock()
-	cut, delay, restored := self.cut && self.cutRepo != "" && strings.Contains(r.URL.Path, self.cutRepo), self.delay, self.restored
+	cut, cutRepo, delay, restored := self.cut && strings.Contains(r.URL.Path, self.cutRepo), self.cutRepo, self.delay, self.restored
 	if cut {
 		self.refused += 1
 	} else if 0 < delay {
@@ -749,6 +729,9 @@ func (self *userPar11Link) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	self.stateLock.Unlock()
 	switch {
+	case cut && cutRepo == "":
+		// a device that lost the store gets no answer, which alone lets a session go on (DESIGN-COMPUTE 7.10)
+		panic(http.ErrAbortHandler)
 	case cut:
 		// what a front with nothing behind it answers
 		http.Error(w, "no upstream", http.StatusServiceUnavailable)
@@ -768,7 +751,7 @@ func (self *userPar11Link) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // Sets how the device finds the store from now on, and answers how many of its
-// requests were refused and slowed since the last change.
+// requests were cut off and slowed since the last change.
 func (self *userPar11Link) set(cut bool, delay time.Duration) (refused, slowed int) {
 	return self.change(cut, "", delay)
 }
