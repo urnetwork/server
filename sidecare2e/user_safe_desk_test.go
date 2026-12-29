@@ -132,10 +132,12 @@ type safeDesk struct {
 	gate          *sidecar.ApprovalGate
 	outside       *worldOutside
 	model         *computetest.ScriptedModel
-	check         *safeDeskCheck
-	release       *computetest.FakeComputePolicy
-	signed        *computetest.FakeSignedPolicy
-	policy        *computetest.FakePolicyDevice
+	// the model's turns for a word of Dana's that came without the message it speaks of, which nothing took (told)
+	unheard int
+	check   *safeDeskCheck
+	release *computetest.FakeComputePolicy
+	signed  *computetest.FakeSignedPolicy
+	policy  *computetest.FakePolicyDevice
 	// every device's copy of the policy, the laptop's first
 	policies []*computetest.FakePolicyDevice
 	// the desktop app and the terminal on the laptop's daemon, and the terminal on the spare's
@@ -1098,24 +1100,43 @@ func (self *safeDeskAgent) work(ctx context.Context, t testing.TB, text string, 
 // Holds that the model was asked for every turn it was scripted.
 func (self *safeDeskAgent) tookTurns(t testing.TB) {
 	t.Helper()
-	if remaining := self.desk.model.Remaining(); remaining != 0 {
+	if remaining := self.desk.model.Remaining() - self.desk.unheard; remaining != 0 {
 		self.desk.explain(t)
 		t.Fatalf("the agent settled with %d turns of its model unused; its last events:\n%s", remaining, self.desk.events.tail(8))
 	}
 }
 
-// Another agent of Dana's, on her spare computer, writes body to this idle one, named name: the Harness hands it the
-// message as its next prompt (DESIGN-COMPUTE §20.7), and it works on that with turns until it settles.
+// Another agent of Dana's, on her spare computer, writes body to this idle one, named name. That starts no turn of it: the
+// message waits until Dana speaks to the agent, whose run then reads it before a request to its model (owner decision
+// 1477, DESIGN-COMPUTE §20.7), and it works on that with turns until it settles. A turn that is over before the message
+// reaches its run leaves it to the turn of her next word.
 func (self *safeDeskAgent) told(ctx context.Context, t testing.TB, name string, body string, turns ...*computetest.ScriptedTurn) map[string]*safeDeskResult {
 	t.Helper()
 	self.idle(ctx, t)
 	if err := self.desk.model.Script(safeDeskPlanned(turns)...); err != nil {
 		t.Fatal(err)
 	}
+	calls := len(self.desk.model.Calls())
 	self.desk.sendFromSpare(ctx, t, name, body)
-	results := self.settled(ctx, t)
-	self.tookTurns(t)
-	return results
+	client := userBotAgentsClient(t, self.desk.laptop)
+	awaitPassiveVaultT3(t, ctx, name+"'s message to wait for it", func(ctx context.Context) (bool, error) {
+		untaken, err := client.Untaken(ctx, &sidecar.AgentUntakenArgs{Agent: name})
+		return len(untaken) == 1, err
+	})
+	if now := len(self.desk.model.Calls()); now != calls || self.harness.Running() {
+		t.Fatalf("another agent's message started a turn of %s's, whose model was asked %d times", name, now-calls)
+	}
+	for word := 1; ; word++ {
+		text := fmt.Sprintf("Word %d to %s: the scout wrote to you. Do what I asked.", word, name)
+		unheard := safeUserSay(text, "It isn't here yet.")
+		self.prompt(ctx, t, text, unheard)
+		results := self.settled(ctx, t)
+		if self.desk.model.Took(unheard) == nil {
+			self.desk.unheard++
+			self.tookTurns(t)
+			return results
+		}
+	}
 }
 
 // The call Dana is asked about, which has not run.
