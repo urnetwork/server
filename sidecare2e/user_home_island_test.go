@@ -134,6 +134,8 @@ func TestE2eUserHome1OfflineDisk(t *testing.T) {
 		prompt := "Summarize my field notes " + capture.CanaryText("home1 harness prompt")
 		runId := saveUserHome1Run(ctx, t, core.LocalStore(), prompt)
 		capture.Forbid("home1 run identity", runId.Bytes())
+		// a log or a path has an id as text, with dashes, which is no form of its bytes to the scan
+		capture.Forbid("home1 run identity as text", []byte(runId.String()))
 		markUserHome1Ciphertext(t, capture, laptop.settings.StateDir, identity.NetworkId, notes, mailBody)
 		// the shared close, here while the laptop runs: what follows reaches its disk alone, with every service stopped
 		capture.AddSource(func() []*sidecartest.PrivacyItem {

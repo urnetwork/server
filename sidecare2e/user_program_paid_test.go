@@ -175,15 +175,19 @@ func (self *prog2Paid) schedule(ctx context.Context, t testing.TB, runNanoUsd ui
 	}
 }
 
-// Moves to the morning this many days after the first, when the digest is due, and waits until its run came to outcome.
+// Moves to the morning this many days after the first, when the digest is due, and waits until its run came to outcome. A
+// pausedOn other than "" is what the schedule then waits for Sam to change, with no next run (§29.10, owner decision 1256).
 // The provider must have been asked calls more times.
-func (self *prog2Paid) morning(ctx context.Context, t testing.TB, days int, outcome string, calls int) {
+func (self *prog2Paid) morning(ctx context.Context, t testing.TB, days int, outcome, pausedOn string, calls int) {
 	t.Helper()
 	sheet, err := self.core.ProgramSchedules()
 	if err != nil {
 		t.Fatal(err)
 	}
-	before, next := len(self.world.provider.Calls()), prog2Morning(self.home, self.evening, days+1)
+	before, next, state := len(self.world.provider.Calls()), prog2Morning(self.home, self.evening, days+1), "active"
+	if pausedOn != "" {
+		next, state = time.Time{}, "paused"
+	}
 	self.clock.advanceTo(t, prog2Morning(self.home, self.evening, days))
 	ctx, cancel := context.WithTimeout(ctx, self.settings.StepTimeout)
 	defer cancel()
@@ -192,8 +196,11 @@ func (self *prog2Paid) morning(ctx context.Context, t testing.TB, days int, outc
 		if err != nil {
 			return err
 		}
-		if len(rows) != 1 || rows[0].LastOutcome != outcome || !rows[0].NextRun.Equal(next) {
-			return fmt.Errorf("the digest's schedules are %+v, want one that came to %s and is due next at %s", rows, outcome, next)
+		if len(rows) != 1 {
+			return fmt.Errorf("the digest has %d schedules", len(rows))
+		}
+		if row := rows[0]; row.LastOutcome != outcome || !row.NextRun.Equal(next) || row.State != state || row.LastReason != pausedOn || row.WaitsOn != pausedOn {
+			return fmt.Errorf("the digest's schedule is %+v, want one that is %s on %q, came to %s and is due next at %s", *row, state, pausedOn, outcome, next)
 		}
 		return nil
 	}); err != nil {
