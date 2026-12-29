@@ -31,7 +31,8 @@ func TestE2eUserStart4DevicesAgreeAtEachStart(t *testing.T) {
 	runUserStart4Agree(t, run, newCaseClose(t, "START-4", nil), nil)
 }
 
-// The case, held to its close by closing. leak nil leaves the relay to the devices' own comparisons.
+// The case, held to its close by closing. leak nil leaves the devices to their own comparisons; what any other sends goes
+// over the relay, the network's direct links being off.
 func runUserStart4Agree(t *testing.T, run *userVariantRun, closing *caseClose, leak func(ctx context.Context, t testing.TB, laptop *userSdkPhone, phone *userSdkPhone)) {
 	const laptopStartCount = 3
 	closing.settings.Privacy.NoCanaryReason = "nobody writes anything: Dana opens an app on each of her devices"
@@ -52,6 +53,13 @@ func runUserStart4Agree(t *testing.T, run *userVariantRun, closing *caseClose, l
 		}
 		// the desktop runs no comparison of its own: only the apps answer one
 		desktop := network.Owner()
+		if leak != nil {
+			// the devices of a network reach each other directly unless it turns that off (owner decision 296)
+			off := false
+			if _, err := desktop.Sidecar().SaveServiceSettings(ctx, &sidecar.ServiceSettingsChange{DirectLinks: &off}, sidecar.SidecarActConfirmed); err != nil {
+				t.Fatalf("turn the network's direct links off: %v", err)
+			}
+		}
 		phone := openUserSdkPhone(ctx, t, space, network.NetworkId, network.OwnerUserId)
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, desktop, phone.app)
