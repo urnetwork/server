@@ -160,8 +160,15 @@ func (self *home4Notes) write(ctx context.Context, t testing.TB, line string) {
 // Waits until native uses the network's storage, which holder holds.
 func usesHome4Store(ctx context.Context, t testing.TB, native *userVariantNative, holder *userVariantNative) {
 	t.Helper()
+	var state *sidecar.DaemonStorageState
+	var err error
+	defer func() {
+		if t.Failed() {
+			t.Logf("the %s's storage last read %+v, %v", native.Name, state, err)
+		}
+	}()
 	awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the "+native.Name+" to use the "+holder.Name+"'s store", func(ctx context.Context) (bool, error) {
-		state, err := readHome4Storage(ctx, native)
+		state, err = readHome4Storage(ctx, native)
 		return err == nil && state != nil && state.Mode == string(sidecar.StorageModeNetwork) && state.HolderId != nil &&
 			*state.HolderId == holder.Binding.SidecarId, err
 	})
@@ -477,9 +484,12 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 		settings.Configure = append(settings.Configure, closing.join)
 		if hosted {
 			settings.TerminalTimeout = featMoveWholeTimeout
-			settings.Configure = append(settings.Configure, opensFeatMoveUp)
+			settings.Configure = append(settings.Configure, opensFeatMoveUp, configureFeatPlans)
 		}
 		world := newUserVariantBase(t, settings)
+		if hosted {
+			attachFeatPlans(t, world)
+		}
 		ctx, cancel := world.World.StepContext(t.Context(), 16*time.Minute)
 		defer cancel()
 		world.SignUp(ctx, t)
