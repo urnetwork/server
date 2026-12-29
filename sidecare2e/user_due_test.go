@@ -2864,6 +2864,9 @@ func TestE2eUserDue17(t *testing.T) {
 		app := newDueHostView(t, "laptop", desk.app)
 		app.registerKey(t)
 		desk.skipReview(ctx, t)
+		// Her agent starts its helpers on the other two as in an app that runs its
+		// own core, for the reason that openSessions gives.
+		t.Cleanup(laptop.device.Sidecar().UseMemberReplicaForTest(t))
 
 		// Dana's list names both machines, and the agent is told to use them.
 		var listed string
