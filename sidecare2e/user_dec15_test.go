@@ -248,12 +248,15 @@ func (self *userDec15) requireUnused(t testing.TB, ctx context.Context, devices 
 	}
 }
 
-// Ben removes the member, by his own act on his own device.
+// Ben removes the member, by his own act on his own device, and hers hear of it.
 func (self *userDec15) remove(t testing.TB, ctx context.Context, member *userPlanPerson) {
 	t.Helper()
 	if _, err := self.team.RemoveMember(ctx, self.ben.member, self.ben.devices[0].T3Device, member.member); err != nil {
 		t.Fatal(err)
 	}
+	// the logins are on the devices alone since they stay where she signed in (owner decision 1594), so no refused read of
+	// her vault tells the devices, only the hint
+	hearUserPlanRemoval(t, ctx, member.devices...)
 }
 
 // Waits until none of devices uses a login.
