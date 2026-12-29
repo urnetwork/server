@@ -58,6 +58,9 @@ func TestProviderCountCohortExportQueriesBounded(t *testing.T) {
 	env.ApplyDbMigrations = false
 	env.Run(t, func(t testing.TB) {
 		ctx := t.Context()
+		// the reserve would send the cohort's one provider to the website checks,
+		// whose tables aren't here
+		egressTestCountryReserveOff(t)
 		cohortTestTables(ctx)
 		country := cohortTestId(1000000)
 		cohortTestExec(ctx, `INSERT INTO location VALUES($1,'country','Synthetic',NULL,NULL,NULL,'zz')`, country)

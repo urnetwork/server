@@ -304,6 +304,8 @@ func TestCountryReserveAnswersANamedRedialUnderTheFloor(t *testing.T) {
 		egressTestPasses(ctx, t)
 		countryReserveTestServes(ctx, t, city, []server.Id{passing.clientId}, nil, []server.Id{unsteady.clientId, absent.clientId})
 		assertNamedRedialRefused(ctx, t, unsteady, "a provider under the reliability floor", nil, nil)
+		// the export admits to the checks, and the next location pass ends them
+		egressTestPasses(ctx, t)
 		connect.AssertEqual(t, checks(unsteady), false)
 	})
 }

@@ -15,7 +15,8 @@ import (
 func hardExclusionUnscopedSqlForTest(witnessRequired bool) string {
 	uncheckedSql := ""
 	if witnessRequired {
-		uncheckedSql = ` UNION ` + providerReliabilityUncheckedSql(true)
+		uncheckedSql = ` UNION SELECT unchecked.client_id FROM (` + providerReliabilityUncheckedSql(true) + `) AS unchecked
+			WHERE NOT ` + providerCountryReserveSql("unchecked.client_id", true)
 	}
 	return `SELECT client_id FROM network_client_location_reliability AS provider_location
 		WHERE client_id = ANY($1) AND NOT (` + providerEgressEligibilitySql("provider_location") + `)` + uncheckedSql + `
@@ -246,8 +247,9 @@ func TestProviderHardExclusionsQueryPlanIsCandidateBounded(t *testing.T) {
 				`INSERT INTO provider_egress_health SELECT lpad(to_hex(n),32,'0')::uuid,n%103=0,n%107=0 FROM generate_series(1,125000) AS n`,
 				`INSERT INTO provider_egress_url_security SELECT lpad(to_hex(n),32,'0')::uuid,url::text,n%109=0 FROM generate_series(1,125000) AS n CROSS JOIN generate_series(1,3) AS url`,
 				`INSERT INTO provider_zero_carry SELECT lpad(to_hex(n),32,'0')::uuid,(now() AT TIME ZONE 'UTC') + CASE WHEN n%2=0 THEN interval '1 hour' ELSE interval '-1 hour' END FROM generate_series(1,125000,113) AS n`,
-				// a third of the failing providers, half of those on offer
-				`INSERT INTO provider_country_reserve SELECT lpad(to_hex(n),32,'0')::uuid,n%2=0,(now() AT TIME ZONE 'UTC') + interval '1 hour' FROM generate_series(101,125000,303) AS n`,
+				// every failing provider, half of them on offer: more than the
+				// reserve ever holds, so that a read of the whole table shows
+				`INSERT INTO provider_country_reserve SELECT lpad(to_hex(n),32,'0')::uuid,n%2=0,(now() AT TIME ZONE 'UTC') + interval '1 hour' FROM generate_series(101,125000,101) AS n`,
 				`ANALYZE network_client_location_reliability`, `ANALYZE client_connection_reliability_score`,
 				`ANALYZE provider_egress_health`, `ANALYZE provider_egress_url_security`, `ANALYZE provider_zero_carry`,
 				`ANALYZE provider_country_reserve`,
