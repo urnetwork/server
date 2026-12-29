@@ -80,6 +80,9 @@ type caseCloseSettings struct {
 	// Keeps no request or answer of api and the blocks, for a case whose traffic is more than its container's memory
 	// holds. Such a case leaves its privacy check out. false.
 	DropTraffic bool
+	// The most lines of one native daemon that a failed case says of two devices of which one waited in vain for a message
+	// of the other (tellGaps). 40.
+	GapLineCount int
 }
 
 // A lease family whose key is a sorted set of holders, each scored by its lease's end in ms.
@@ -175,6 +178,7 @@ func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 		WitnessMostByteCount:     4 * 1024 * 1024,
 		// every page and search answer of a case together is far below it
 		CarriedMostByteCount: 256 * 1024 * 1024,
+		GapLineCount:         40,
 	}
 }
 
@@ -315,6 +319,8 @@ func newCaseCloseFor(t testing.TB, reporter sidecartest.CaseReporter, caseId str
 	}
 	self := &caseClose{settings: settings}
 	self.captureServiceLog(t, reporter)
+	// made before the close's own, so it runs once the close has said what it found
+	reporter.Cleanup(func() { self.tellGaps(reporter) })
 	self.sharePath(self.logDir, "the close's own copy of the services' log, which it removes last")
 	self.CaseClose = sidecartest.NewCaseClose(reporter, caseId, settings.Close)
 	self.listenServices(t)
@@ -331,6 +337,42 @@ func (self *caseClose) sharePath(path string, reason string) {
 	for _, root := range leftovers.RootDirectories {
 		if relative, err := filepath.Rel(root, path); err == nil {
 			leftovers.SharedPathReasons[relative] = reason
+		}
+	}
+}
+
+// What connect logs at a device that ends a sequence because an earlier message of it never came: the device, then the one
+// that sent it.
+var caseGapEnd = regexp.MustCompile(`\[r\]([0-9a-f-]{36})<-([0-9a-f-]{36}) s\([0-9a-f-]+\) exit gap timeout`)
+
+// Says in a failed case's log what the native daemons logged last of two devices of which one waited in vain for a message
+// of the other: that end alone does not say what became of the message, and the daemons' files go with the case.
+func (self *caseClose) tellGaps(reporter sidecartest.CaseReporter) {
+	if !reporter.Failed() {
+		return
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	pairs := [][2]string{}
+	for _, item := range self.daemonLogs {
+		for _, match := range caseGapEnd.FindAllStringSubmatch(string(item.Body), -1) {
+			if pair := [2]string{match[1], match[2]}; !slices.Contains(pairs, pair) {
+				pairs = append(pairs, pair)
+			}
+		}
+	}
+	for _, pair := range pairs {
+		for _, item := range self.daemonLogs {
+			lines := []string{}
+			for line := range strings.Lines(string(item.Body)) {
+				if strings.Contains(line, pair[0]) && strings.Contains(line, pair[1]) {
+					lines = append(lines, strings.TrimSpace(line))
+				}
+			}
+			if 0 < len(lines) {
+				lines = lines[max(0, len(lines)-self.settings.GapLineCount):]
+				reporter.Logf("%s of %s and %s, whose message it waited for:\n%s", item.Name, pair[0], pair[1], strings.Join(lines, "\n"))
+			}
 		}
 	}
 }
@@ -683,11 +725,13 @@ func (self *caseClose) watchNet(t testing.TB, net *sidecartest.Net, secretAnswer
 	// a caller's bearer is in the head of a request to the server that checks it; a secret api mints is in api's own
 	// traffic, its answer and then the exchange that spends it, and in no other server's; and a service token is in
 	// the answer that mints it and then a bearer. The compute block, which a compute world adds, checks one as the
-	// others do. A member invite's bearer is in api's answer that mints it and the body that joins by it; its join
-	// secret, which only the two people hold, is in neither and is a kind of its own
+	// others do. A member invite's bearer is in api's answer that mints it and the body that joins by it, or the header
+	// where ur login joins, whose command names its hash alone (§7.5); its join secret, which only the two people hold, is
+	// in none and is a kind of its own
 	expected := [][2]string{
 		{"a bearer sent to ", "api "}, {"service_token", "api response body"},
 		{"member_invite", "api response body"}, {"member_invite", "api request body"},
+		{"member_invite", "api request head"},
 	}
 	for _, name := range append(WorldBlockNames(), worldBlockComputeLedger) {
 		expected = append(expected, [2]string{"a bearer sent to ", name + " request head"}, [2]string{"service_token", name + " request head"})

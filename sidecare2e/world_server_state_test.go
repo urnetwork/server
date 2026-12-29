@@ -106,6 +106,8 @@ func worldNameHostedStoreOver(ctx context.Context, networkId server.Id, named bo
 			})
 		}, server.TxReadCommitted)
 		model.Testing_ExpireNetworkTierCache(ctx, networkId)
+		// a plan's own writers refresh this too, and until then the network would keep the other plan's number of devices
+		model.UpdateProNetwork(ctx, networkId)
 		want := model.NetworkStoragePlan{
 			Tier: tier, Hosted: named, OnCredits: named || tier == model.NetworkTierPro && worldLogStays(ctx, networkId), PlanRules: true,
 		}
