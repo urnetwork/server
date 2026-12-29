@@ -33,7 +33,6 @@ import (
 
 const (
 	thr16Refused  = "choose one folder below the disk root, other than the home folder"
-	thr16Person   = "no harness process among its ancestors"
 	thr16Terminal = "this needs a terminal"
 	thr16Asks     = "Watch this folder for open work?"
 )
@@ -554,7 +553,7 @@ func (self *thr16Work) folders(ctx context.Context, t testing.TB, outside *thrWo
 			t.Fatal(err)
 		}
 	}, userHumanPrompt{prompt: "ready", answer: "go"}, userHumanPrompt{prompt: "[y/N] ", answer: "y"})
-	if err != nil || !strings.Contains(shown, "ur ended ") || strings.Contains(shown, "ur ended 0") || !strings.Contains(shown, thr16Person) {
+	if err != nil || !strings.Contains(shown, "ur ended ") || strings.Contains(shown, "ur ended 0") || !strings.Contains(shown, sidecar.ErrDaemonMethodPersonOnly.Error()) {
 		t.Errorf("ur threads add under a harness: %v\n%s", err, shown)
 	}
 	self.wantFolders(ctx, t, "after every refusal")

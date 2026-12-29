@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -68,7 +69,8 @@ func (self *dueStack) daemonOf(ctx context.Context, t testing.TB, executable str
 	settingsMethods := sidecar.HarnessInstructionsDaemonMethods(func(ctx context.Context, call *sidecar.DaemonCall) bool {
 		return call.Sidecar == nil || call.Hello == nil || call.Sidecar.HarnessAncestor(ctx, int(call.Hello.PeerPid))
 	})
-	for _, method := range append(daemon.HarnessMethods(), settingsMethods...) {
+	// ur threads asks after the messages that wait for the person's yes too (owner decision 1273)
+	for _, method := range slices.Concat(daemon.HarnessMethods(), settingsMethods, sidecar.DaemonApprovalsAppMethods()) {
 		if err := daemon.RegisterMethod(method); err != nil {
 			t.Fatal(err)
 		}
