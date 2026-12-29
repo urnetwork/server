@@ -1001,7 +1001,13 @@ func refuseUserBot5Member(ctx context.Context, t testing.TB, member *sidecar.Sid
 // Ben runs ur harness request at his terminal and says yes where it asks him. What he reads there comes back.
 func askUserBot5Management(ctx context.Context, t testing.TB, ur *userGatewayCli, args ...string) (string, error) {
 	t.Helper()
-	command := ur.command(ctx, ur.executable, append([]string{"harness", "request"}, args...)...)
+	return askUserBot5Terminal(ctx, t, ur, append([]string{"harness", "request"}, args...)...)
+}
+
+// A person runs ur at their terminal and says yes where it asks them. What they read there comes back.
+func askUserBot5Terminal(ctx context.Context, t testing.TB, ur *userGatewayCli, args ...string) (string, error) {
+	t.Helper()
+	command := ur.command(ctx, ur.executable, args...)
 	terminal, err := pty.Start(command)
 	if err != nil {
 		t.Fatal(err)
@@ -1028,6 +1034,13 @@ func askUserBot5Management(ctx context.Context, t testing.TB, ur *userGatewayCli
 func approveUserBot5Management(ctx context.Context, t testing.TB, phone *sdk.Sidecar, record *sidecar.SidecarRecord,
 	approvalId, teamRecordId, requesterId sidecar.Id) (*sidecar.StoredApprovalRequest, string) {
 	t.Helper()
+	return approveUserBot5Request(ctx, t, phone, record, approvalId, teamRecordId, requesterId, "manage existing sessions", "cannot start sessions")
+}
+
+// The same for any request of Ben's, whose card must say each of words.
+func approveUserBot5Request(ctx context.Context, t testing.TB, phone *sdk.Sidecar, record *sidecar.SidecarRecord,
+	approvalId, teamRecordId, requesterId sidecar.Id, words ...string) (*sidecar.StoredApprovalRequest, string) {
+	t.Helper()
 	var request *sidecar.StoredApprovalRequest
 	awaitPassiveVaultT3(t, ctx, "Ben's request on Dana's phone", func(ctx context.Context) (bool, error) {
 		items, err := record.Approvals().Pending(ctx)
@@ -1050,11 +1063,11 @@ func approveUserBot5Management(ctx context.Context, t testing.TB, phone *sdk.Sid
 		return false, nil
 	})
 	shown := awaitUserRecordApprovalItem(ctx, t, phone.GetApprovals(), approvalId)
-	if shown.Kind != sdk.SidecarApprovalKindRequest || shown.Uses != 1 || !strings.Contains(shown.Text, "manage existing sessions") ||
-		!strings.Contains(shown.Text, "cannot start sessions") {
-		t.Fatalf("Dana's phone did not show what Ben asks for: %+v", shown)
+	if shown.Kind != sdk.SidecarApprovalKindRequest || shown.Uses != 1 ||
+		slices.ContainsFunc(words, func(word string) bool { return !strings.Contains(shown.Text, word) }) {
+		t.Fatalf("Dana's phone did not show what Ben asks for, %q: %+v", words, shown)
 	}
-	s12SdkResult(ctx, t, "let Ben manage the desktop's agents", func(callback sdk.SidecarResultCallback) {
+	s12SdkResult(ctx, t, "approve what Ben asks of the desktop's agents", func(callback sdk.SidecarResultCallback) {
 		decideShownApproval(phone.GetApprovals(), shown, sdk.SidecarDecisionApprove, callback)
 	})
 	if err := record.Flush(ctx); err != nil {

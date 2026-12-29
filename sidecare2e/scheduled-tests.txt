@@ -304,6 +304,7 @@ user stack hosted sidecare2e TestE2eUserBot3Team
 user stack node sidecare2e TestE2eUserBot5
 user stack node sidecare2e TestE2eUserBot5Terminal
 user stack node sidecare2e TestE2eUserBot5OtherMember
+user stack node sidecare2e TestE2eUserBot5TeamSession
 user stack node sidecare2e TestE2eUserBot5DeskSession
 user stack node sidecare2e TestE2eUserBot5Page tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMail2
