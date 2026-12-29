@@ -50,12 +50,13 @@ func notice13SecretQueries() []string {
 }
 
 // How the store's requests from one device for the messages of one mailbox are counted. A search may read the mailbox's
-// table again, whole and whatever it asks (I-19), so only a message counts: here it alone is a file in a folder of its
-// month's folders, m/<month>/<h>/<id>, and the store sees a token for each part of its path.
+// table again, whole and whatever it asks (I-19), and its index, whose own files lie as deep (.ur-index/i2/a/m). So only a
+// message counts, m/<month>/<h>/<id>: the store sees a token for each part of its path, and messages is the first's.
 type notice13Reads struct {
 	next     http.Handler
 	path     string
 	deviceId string
+	messages []byte
 	count    atomic.Int64
 	// each counted request, for a failure's words
 	askedLock sync.Mutex
@@ -78,7 +79,9 @@ func (self *notice13Reads) ServeHTTP(writer http.ResponseWriter, request *http.R
 			request.Body = io.NopCloser(bytes.NewReader(body))
 			asked := &protocol.EvsReadRequest{}
 			if err != nil || proto.Unmarshal(body, asked) != nil || slices.ContainsFunc(asked.GetPaths(), func(path *protocol.EvsReadPath) bool {
-				return slices.ContainsFunc(path.GetTokenPaths(), func(tokens *protocol.EvsSourcePath) bool { return len(tokens.GetTokenPath()) == 4 })
+				return slices.ContainsFunc(path.GetTokenPaths(), func(tokens *protocol.EvsSourcePath) bool {
+					return len(tokens.GetTokenPath()) == 4 && bytes.Equal(tokens.GetTokenPath()[0], self.messages)
+				})
 			}) {
 				self.askedLock.Lock()
 				self.asked = append(self.asked, fmt.Sprintf("%s: %d paths, fresh %t, %d parts, %d ranges", time.Now().UTC().Format("15:04:05.000"),
@@ -94,10 +97,23 @@ func (self *notice13Reads) ServeHTTP(writer http.ResponseWriter, request *http.R
 // Counts device's reads of a message in repoId from now on.
 func countNotice13Reads(t testing.TB, world *World, device *sidecart3.T3Device, repoId sidecar.Id) *notice13Reads {
 	t.Helper()
+	repoKey := device.Sidecar().GkmHeldKey(repoId, 1)
+	if repoKey == nil {
+		t.Fatal("the desk holds no key of the mailbox")
+	}
+	pathKey, err := sidecar.NewEvsPathKey(repoKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder, _, _ := strings.Cut(sidecar.MailMessagePath(sidecar.MailYearMonthOf(uint64(time.Now().UnixMilli())), sidecar.NewId()), "/")
+	messages, err := sidecar.EvsPathTokens(pathKey, [][]byte{[]byte(folder)})
+	if err != nil {
+		t.Fatal(err)
+	}
 	block, api := world.Block(WorldBlockEvs), world.T3().Api()
 	self := &notice13Reads{
 		next: &worldLb{block: block}, path: "/evs/v1/repos/" + sidecar.EvsKeyId(repoId) + "/read",
-		deviceId: device.Sidecar().Identity().SidecarId.String(),
+		deviceId: device.Sidecar().Identity().SidecarId.String(), messages: messages[0].Bytes(),
 	}
 	if err := api.ServeService(block.service, nil); err != nil {
 		t.Fatal(err)

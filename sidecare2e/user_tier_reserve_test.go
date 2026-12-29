@@ -483,6 +483,8 @@ func TestE2eUserTier28(t *testing.T) {
 		settings := DefaultWorldTeamSettings()
 		settings.Name, settings.OwnerDeviceCount, settings.OwnerDeviceSettings, settings.Tags = "acme", 1, tierReserveDevice, nil
 		settings.SidecarLimits["config_bases_per_min"] = 6000
+		// as the world's other plans, so that the credit pays for every byte
+		settings.SidecarLimits["storage"] = 0
 		team, err := world.AddTeamNetwork(ctx, settings)
 		if err != nil {
 			t.Fatalf("open acme's Team: %v", err)

@@ -11,7 +11,6 @@ import (
 
 	"github.com/urnetwork/sidecar"
 	computeledger "github.com/urnetwork/sidecar/controller"
-	"github.com/urnetwork/sidecar/handler"
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -34,12 +33,11 @@ func TestE2eUserPay1Used(t *testing.T) {
 		client := world.client(laptop.device)
 
 		// Dana reads what the provider and the search engine see, and accepts the network's search clause.
-		clause := computemodel.ComputeTermsClauseText{Clause: computemodel.ComputeTermsClauseWebSearch, Version: 1, Text: "Synthetic web search clause."}
-		t.Cleanup(handler.InstallComputeTermsPublicationForTest(ledger.settings, clause))
+		t.Cleanup(installWorldSearchTerms(ledger.settings, "Synthetic web search clause."))
 		if _, err := computeledger.ComputeRebuild(world.env, ctx, ledger.settings, networkId, world.inferenceBudgets); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := client.AcceptTerms(ctx, clause.Version); err != nil {
+		if _, err := client.AcceptTerms(ctx, 1); err != nil {
 			t.Fatalf("accept the web search clause: %v", err)
 		}
 		world.confirmDirect(ctx, laptop)
