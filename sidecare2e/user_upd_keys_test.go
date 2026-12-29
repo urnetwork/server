@@ -34,7 +34,10 @@ func TestE2eUserUpd7(t *testing.T) {
 	// signs with one pair's Ed25519 key and another's ML-DSA-87 key
 	signed := func(ed25519 *computetest.FakeReleasePair, mldsa *computetest.FakeReleasePair, broken computetest.FakeReleaseBreak) func(args *computetest.FakeReleaseArgs) {
 		return func(args *computetest.FakeReleaseArgs) {
-			args.Pair = &computetest.FakeReleasePair{Number: ed25519.Number, Ed25519Key: ed25519.Ed25519Key, MldsaKey: mldsa.MldsaKey}
+			// a copy keeps the signer that the pair's Ed25519 key has for SSH
+			mixed := *ed25519
+			mixed.MldsaKey = mldsa.MldsaKey
+			args.Pair = &mixed
 			args.Break = broken
 		}
 	}
