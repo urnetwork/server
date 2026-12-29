@@ -1,9 +1,8 @@
-// The capability probe's sweep page and eligibility against the database.
+// The probes' eligibility against the database.
 package model
 
 import (
 	"context"
-	"slices"
 	"testing"
 	"time"
 
@@ -11,93 +10,6 @@ import (
 
 	"github.com/urnetwork/server"
 )
-
-// A provider row of the sweep's population: a network client with the
-// given activity and parent, a location reliability row connected or not
-// (always valid), and a public provide key when public.
-func capabilityProbeTestProvider(ctx context.Context, clientId server.Id, active bool, sourceClientId *server.Id, connected bool, public bool) {
-	server.Tx(ctx, func(tx server.PgTx) {
-		server.RaisePgResult(tx.Exec(ctx,
-			`INSERT INTO network_client (client_id, network_id, active, source_client_id) VALUES ($1, $2, $3, $4)`,
-			clientId, server.NewId(), active, sourceClientId,
-		))
-		server.RaisePgResult(tx.Exec(ctx,
-			`INSERT INTO network_client_location_reliability (client_id, update_block_number, country_location_id, client_address_hash_count, location_count, connected) VALUES ($1, 0, $2, 1, 1, $3)`,
-			clientId, server.NewId(), connected,
-		))
-		if public {
-			server.RaisePgResult(tx.Exec(ctx,
-				`INSERT INTO provide_key (client_id, provide_mode, secret_key) VALUES ($1, $2, $3)`,
-				clientId, ProvideModePublic, []byte("synthetic-public-secret"),
-			))
-		}
-	})
-}
-
-// The sweep pages the connected, valid providers in client id order after
-// the cursor, every one of them, and marks due exactly the active top-level
-// public providers without evidence, with modern evidence older than the
-// modern refresh time, or with other evidence older than the other refresh
-// time. A short page is the population's end.
-func TestCapabilityProbePageMarksDueProviders(t *testing.T) {
-	server.DefaultTestEnv().Run(t, func(t testing.TB) {
-		ctx := context.Background()
-		now := server.NowUtc().Truncate(time.Microsecond)
-		ids := make([]server.Id, 9)
-		for index := range ids {
-			ids[index] = server.NewId()
-		}
-		slices.SortFunc(ids, func(a server.Id, b server.Id) int { return a.Cmp(b) })
-		unevidenced, freshModern, oldModern, legacy, networkOnly, derived, inactive, disconnected, freshLegacy :=
-			ids[0], ids[1], ids[2], ids[3], ids[4], ids[5], ids[6], ids[7], ids[8]
-		for _, clientId := range []server.Id{unevidenced, freshModern, oldModern, legacy, freshLegacy} {
-			capabilityProbeTestProvider(ctx, clientId, true, nil, true, true)
-		}
-		capabilityProbeTestProvider(ctx, networkOnly, true, nil, true, false)
-		parent := server.NewId()
-		capabilityProbeTestProvider(ctx, derived, true, &parent, true, true)
-		capabilityProbeTestProvider(ctx, inactive, false, nil, true, true)
-		capabilityProbeTestProvider(ctx, disconnected, true, nil, false, true)
-		record := func(clientId server.Id, postQuantum bool, windowResizable bool, age time.Duration) {
-			connect.AssertEqual(t, RecordProviderModernEvidence(ctx, clientId, modernGateTestEvidence(postQuantum, windowResizable, now.Add(-age))), nil)
-		}
-		record(freshModern, true, true, time.Hour)
-		record(oldModern, true, true, 80*time.Hour)
-		record(legacy, false, false, 30*time.Hour)
-		record(freshLegacy, false, true, time.Hour)
-
-		modernRefreshBefore := now.Add(-72 * time.Hour)
-		otherRefreshBefore := now.Add(-24 * time.Hour)
-		page := GetProviderCapabilityProbePage(ctx, server.Id{}, 100, modernRefreshBefore, otherRefreshBefore)
-		want := []ProviderCapabilityProbeCandidate{
-			{ClientId: unevidenced, Due: true},
-			{ClientId: freshModern, Due: false},
-			{ClientId: oldModern, Due: true},
-			{ClientId: legacy, Due: true},
-			{ClientId: networkOnly, Due: false},
-			{ClientId: derived, Due: false},
-			{ClientId: inactive, Due: false},
-			{ClientId: freshLegacy, Due: false},
-		}
-		connect.AssertEqual(t, page, want)
-
-		// non-modern evidence refreshed on the modern schedule is not due yet
-		later := GetProviderCapabilityProbePage(ctx, server.Id{}, 100, modernRefreshBefore, modernRefreshBefore)
-		connect.AssertEqual(t, later[3], ProviderCapabilityProbeCandidate{ClientId: legacy, Due: false})
-
-		// pages continue after the cursor, and a short page is the end
-		first := GetProviderCapabilityProbePage(ctx, server.Id{}, 3, modernRefreshBefore, otherRefreshBefore)
-		connect.AssertEqual(t, first, want[:3])
-		second := GetProviderCapabilityProbePage(ctx, first[len(first)-1].ClientId, 3, modernRefreshBefore, otherRefreshBefore)
-		connect.AssertEqual(t, second, want[3:6])
-		third := GetProviderCapabilityProbePage(ctx, second[len(second)-1].ClientId, 3, modernRefreshBefore, otherRefreshBefore)
-		connect.AssertEqual(t, third, want[6:])
-		connect.AssertEqual(t, len(GetProviderCapabilityProbePage(ctx, third[len(third)-1].ClientId, 3, modernRefreshBefore, otherRefreshBefore)), 0)
-
-		// a page size outside the bounds is clamped, never unbounded
-		connect.AssertEqual(t, len(GetProviderCapabilityProbePage(ctx, server.Id{}, 0, modernRefreshBefore, otherRefreshBefore)), 1)
-	})
-}
 
 // The providers of the eligibility tests below, connected and measured under
 // an Online URL ratio of 0.5. In us, where the probe works, a healthy
@@ -300,7 +212,7 @@ func TestRecordProviderModernEvidenceHoldsAnUnconfirmedDowngrade(t *testing.T) {
 			return getProviderModernEvidenceRecords(ctx, []server.Id{clientId})[clientId]
 		}
 		record := func(clientId server.Id, postQuantum bool, windowResizable bool, observedAt time.Time, confirmed bool) bool {
-			held, err := RecordProviderModernEvidenceHoldingDowngrade(ctx, clientId, modernGateTestEvidence(postQuantum, windowResizable, observedAt), confirmed)
+			held, err := RecordProviderModernEvidenceHoldingDowngrade(ctx, clientId, modernEvidenceTestEvidence(postQuantum, windowResizable, observedAt), confirmed)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -309,7 +221,7 @@ func TestRecordProviderModernEvidenceHoldsAnUnconfirmedDowngrade(t *testing.T) {
 		freshModernAt := now.Add(-80 * time.Hour)
 
 		modern := server.NewId()
-		connect.AssertEqual(t, RecordProviderModernEvidence(ctx, modern, modernGateTestEvidence(true, true, freshModernAt)), nil)
+		connect.AssertEqual(t, RecordProviderModernEvidence(ctx, modern, modernEvidenceTestEvidence(true, true, freshModernAt)), nil)
 		before := read(modern)
 		for _, negative := range []struct {
 			postQuantum     bool
@@ -338,8 +250,8 @@ func TestRecordProviderModernEvidenceHoldsAnUnconfirmedDowngrade(t *testing.T) {
 
 		// stale modern evidence, other evidence and no evidence take the reading
 		staleModern, legacy, unevidenced := server.NewId(), server.NewId(), server.NewId()
-		connect.AssertEqual(t, RecordProviderModernEvidence(ctx, staleModern, modernGateTestEvidence(true, true, now.Add(-ProviderModernEvidenceMaxAge-time.Hour))), nil)
-		connect.AssertEqual(t, RecordProviderModernEvidence(ctx, legacy, modernGateTestEvidence(false, true, freshModernAt)), nil)
+		connect.AssertEqual(t, RecordProviderModernEvidence(ctx, staleModern, modernEvidenceTestEvidence(true, true, now.Add(-ProviderModernEvidenceMaxAge-time.Hour))), nil)
+		connect.AssertEqual(t, RecordProviderModernEvidence(ctx, legacy, modernEvidenceTestEvidence(false, true, freshModernAt)), nil)
 		for _, clientId := range []server.Id{staleModern, legacy, unevidenced} {
 			if record(clientId, false, false, now.Add(-time.Minute), false) {
 				t.Fatal("a reading was held back from evidence that is not fresh and modern")
@@ -352,7 +264,7 @@ func TestRecordProviderModernEvidenceHoldsAnUnconfirmedDowngrade(t *testing.T) {
 		// a conflicting reading at the modern row's own instant is not a
 		// downgrade to hold: each capability keeps the less modern reading
 		sameInstant := server.NewId()
-		connect.AssertEqual(t, RecordProviderModernEvidence(ctx, sameInstant, modernGateTestEvidence(true, true, freshModernAt)), nil)
+		connect.AssertEqual(t, RecordProviderModernEvidence(ctx, sameInstant, modernEvidenceTestEvidence(true, true, freshModernAt)), nil)
 		connect.AssertEqual(t, record(sameInstant, true, false, freshModernAt, false), false)
 		if stored := read(sameInstant); !stored.PostQuantum || stored.WindowResizable || stored.RunCount != 1 {
 			t.Fatalf("a same-instant reading stored %+v", stored)

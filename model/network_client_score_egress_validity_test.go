@@ -14,9 +14,7 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// The export's read of the evidence window, fixed, and before the modern
-// provider gate's default start (2026-11-11), so the gate decides nothing
-// here.
+// The export's read of the evidence window, fixed.
 var egressValidityTestSnapshot = time.Date(2026, time.October, 15, 19, 0, 0, 0, time.UTC)
 
 // One provider's accepted URL outcomes in the evidence window the export read:
@@ -121,7 +119,6 @@ func egressValidityTestExport(
 		egress := targetMaps.clientIdEgresses[clientId]
 		decision := decideProviderEgress(
 			countFilter.egressFacts(clientId, egress.publishedCountryCode, egress.egressIndex, egress.egressQuality, settings),
-			false,
 		)
 		rankClientScore(clientScore, decision, countFilter, settings, minimums)
 	}

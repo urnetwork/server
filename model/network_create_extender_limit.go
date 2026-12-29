@@ -1,5 +1,4 @@
-// The sign-up budgets of a known extender (owner, 2026-12-22: "Yes, 20 times
-// too").
+// The sign-up budgets of a known extender (server.ExtenderAccountDailyLimit).
 //
 // An extender carries many people's sign-ups from one address, so the budgets of
 // a source (network_create_source_limit.go) refused the sixth person of a day

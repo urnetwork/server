@@ -1780,16 +1780,22 @@ func findProviders2WithSelect(
 			observation.primaryClientScores = mainClientScores
 
 			// climbs a level only while every pool the level read was
-			// published without an admitted provider
-			if !findProviders2.Strict && requestSettings.LocationFallback && 0 < count && observation.targetsWithoutSupply() {
-				if fallback == nil {
-					fallback = newFindProviders2LocationFallback(locationIds, directory)
-				}
-				if level, ok := fallback.nextLevel(); ok {
-					locationIds, locationGroupIds, match = level.locationIds, map[server.Id]bool{}, level.match
-					observation.fallbackLevel = match
-					specClientIds = nil
-					continue
+			// published without an admitted provider, or the client itself has
+			// ruled out every one
+			if !findProviders2.Strict && requestSettings.LocationFallback && 0 < count {
+				if cause := observation.climbCause(); cause != "" {
+					if fallback == nil {
+						fallback = newFindProviders2LocationFallback(locationIds, directory, cause)
+					}
+					if level, ok := fallback.nextLevel(); ok {
+						locationIds, locationGroupIds, match = level.locationIds, map[server.Id]bool{}, level.match
+						observation.fallbackLevel = match
+						if cause == findProviders2LocationFallbackExcluded {
+							observation.climbedPastExcluded = true
+						}
+						specClientIds = nil
+						continue
+					}
 				}
 			}
 			discovered := discoveredCount(allDiscovered)
@@ -1801,7 +1807,7 @@ func findProviders2WithSelect(
 			if !findProviders2.Strict && requestSettings.LocationFallback && 0 < count {
 				if shortfall := payoutRule.levelShortfall(count - discovered); 0 < shortfall {
 					if fallback == nil {
-						fallback = newFindProviders2LocationFallback(locationIds, directory)
+						fallback = newFindProviders2LocationFallback(locationIds, directory, findProviders2LocationFallbackShort)
 					}
 					if level, ok := fallback.nextLevel(); ok {
 						count = discovered + shortfall

@@ -13,6 +13,7 @@ import (
 	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/yamlerror"
 )
 
 // Test balance drain lets an acceptance-test account make its OWN available
@@ -74,7 +75,7 @@ type testBalanceDrainConfig struct {
 func parseTestBalanceDrainAllowlist(data []byte) (map[server.Id]bool, error) {
 	var config testBalanceDrainConfig
 	if err := yaml.Unmarshal(data, &config); err != nil {
-		return nil, err
+		return nil, yamlerror.Decode(testBalanceDrainVaultResource, data, &config, err)
 	}
 	allowlist := map[server.Id]bool{}
 	for _, value := range config.NetworkIds {

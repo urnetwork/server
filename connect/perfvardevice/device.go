@@ -13,9 +13,11 @@
 //   - the control: the device's configuration, then the readings of each page;
 //   - the application's packets, in SendPacketBatch's framing, both ways;
 //   - each of the device's dials to the platform and its API, which the test's
-//     process makes from the device's emulated access interface.
+//     process makes from the device's emulated access interface. It answers with
+//     a TCP socket of the system, whose other end it holds.
 //
-// The program opens no socket but these.
+// The program opens no socket but these: on Linux the system refuses it every
+// socket of the network (refuseNetworkSockets).
 package perfvardevice
 
 import (
@@ -49,10 +51,12 @@ const (
 )
 
 // The packet tunnel's memory on iOS: the Go limit its app sets, and the policy
-// the sdk gives an iOS device (sdk applyIosDeviceLocalSettings). Missing here is
-// what only a phone runs: the brake's thresholds on iOS's own count of the
-// process's memory, and the collection after 15 quiet seconds (sdk
-// idle_memory.go).
+// the sdk gives an iOS device (sdk applyIosDeviceLocalSettings). What else a phone
+// runs is on as well (sdk SetPhoneRuntimeForTesting): the collection after 15 quiet
+// seconds (sdk idle_memory.go) and the limit on the apps' packets that the device
+// holds (sdk mobile_packet_pressure.go). Missing here are the brake's thresholds on
+// iOS's own count of the process's memory, and how many addresses and names the
+// device keeps of a block action and of a dns lookup.
 const (
 	iosPacketTunnelSoftLimitByteCount    = 32 * 1024 * 1024
 	iosPacketTunnelReserveByteCount      = 14 * 1024 * 1024
@@ -63,12 +67,17 @@ const (
 	iosPacketTunnelGcPercent = 25
 )
 
-// A dial made by the test's process.
+// A dial made by the test's process, which the program has through a TCP socket of the
+// system (ReceiveSocket): what connect asks of such a socket and sets on it, it asks and
+// sets here too (connect.TcpSocketRoom). The addresses are the dial's own.
 type dialConn struct {
 	net.Conn
 	localAddress  net.Addr
 	remoteAddress net.Addr
 }
+
+// The system's socket, where connect looks for it.
+func (self *dialConn) NetConn() net.Conn { return self.Conn }
 
 func (self *dialConn) LocalAddr() net.Addr  { return self.localAddress }
 func (self *dialConn) RemoteAddr() net.Addr { return self.remoteAddress }
@@ -91,30 +100,29 @@ func dialThroughTest(ctx context.Context, socketPath string, network string, add
 		return nil, err
 	}
 	// a dial given up ends here and in the test's process
+	defer connection.Close()
 	stop := context.AfterFunc(ctx, func() { connection.Close() })
+	defer stop()
 	var result DialResult
-	err = ReadLine(connection, &result)
-	if !stop() && err == nil {
-		err = ctx.Err()
+	if err := ReadLine(connection, &result); err != nil {
+		return nil, errors.Join(ctx.Err(), err)
 	}
-	if err == nil && result.Error != "" {
-		err = errors.New(result.Error)
+	if result.Error != "" {
+		return nil, errors.New(result.Error)
 	}
-	var local, remote netip.AddrPort
-	if err == nil {
-		local, err = netip.ParseAddrPort(result.LocalAddress)
-	}
-	if err == nil {
-		remote, err = netip.ParseAddrPort(result.RemoteAddress)
-	}
-	if err == nil {
-		err = connection.(*net.UnixConn).SetWriteBuffer(DialBufferByteCount)
-	}
+	local, err := netip.ParseAddrPort(result.LocalAddress)
 	if err != nil {
-		connection.Close()
 		return nil, err
 	}
-	return &dialConn{Conn: connection, localAddress: net.TCPAddrFromAddrPort(local), remoteAddress: net.TCPAddrFromAddrPort(remote)}, nil
+	remote, err := netip.ParseAddrPort(result.RemoteAddress)
+	if err != nil {
+		return nil, err
+	}
+	socket, err := ReceiveSocket(connection)
+	if err != nil {
+		return nil, errors.Join(ctx.Err(), err)
+	}
+	return &dialConn{Conn: socket, localAddress: net.TCPAddrFromAddrPort(local), remoteAddress: net.TCPAddrFromAddrPort(remote)}, nil
 }
 
 // The device's log, and the lines that say it drops new flows for its memory
@@ -207,12 +215,17 @@ func serve(ctx context.Context, socketPath string, control net.Conn, idleByteCou
 	if err := ReadLine(control, &config); err != nil {
 		return err
 	}
+	if err := refuseNetworkSockets(config.TransportMode); err != nil {
+		return err
+	}
 	if connect.MemoryBudget() != 0 {
 		return errors.New("the device's process already has a memory limit")
 	}
 	settings := sdk.DefaultLowMemoryDeviceLocalSettings()
 	if config.IosMemory {
 		debug.SetGCPercent(iosPacketTunnelGcPercent)
+		// before the limit, which starts the collection
+		defer sdk.SetPhoneRuntimeForTesting(sdk.SetPhoneRuntimeForTesting(true))
 		sdk.SetMemoryLimit(iosPacketTunnelSoftLimitByteCount)
 		// built again under the limit, as the extension builds them
 		settings = sdk.DefaultLowMemoryDeviceLocalSettings()
@@ -243,9 +256,10 @@ func serve(ctx context.Context, socketPath string, control net.Conn, idleByteCou
 	if err != nil {
 		return err
 	}
+	// the pause between new connections stays the app's, so that a start takes
+	// as long as on a phone
 	strategySettings := connect.DefaultClientStrategySettings()
 	strategySettings.EnableResilient = false
-	strategySettings.MinNextConnectDelay, strategySettings.MaxNextConnectDelay = 0, 0
 	strategySettings.ConnectSettings.TlsConfig = &tls.Config{RootCAs: platformRoots, MinVersion: tls.VersionTLS13}
 	strategySettings.ConnectSettings.DialContextSettings = &connect.DialContextSettings{
 		DialContext: func(dialCtx context.Context, network string, address string) (net.Conn, error) {
@@ -262,8 +276,15 @@ func serve(ctx context.Context, socketPath string, control net.Conn, idleByteCou
 	resolverSettings := connect.DefaultUpgradeMuxSettings()
 	resolverSettings.Dns.Resolver.TlsConfig = &tls.Config{RootCAs: resolverRoots}
 	pageOrigin := net.ParseIP(config.PageOrigin)
-	device, err := NewConsumerDevice(space, settings, config.ByJwt,
-		&PoolDiscovery{ProviderIds: providerIds, QualityCount: config.QualityCount, Base: &ApiDiscovery{Strategy: strategy, ApiUrl: config.ApiUrl}},
+	var discovery connect.NetworkProviderDiscovery = &PoolDiscovery{ProviderIds: providerIds, QualityCount: config.QualityCount, Base: &ApiDiscovery{Strategy: strategy, ApiUrl: config.ApiUrl}}
+	oneExit := &oneExitDiscovery{base: discovery}
+	if config.OneExit {
+		if len(providerIds) != 1 || config.QualityCount != 1 {
+			return fmt.Errorf("one exit needs one quality provider, not %d of %d", config.QualityCount, len(providerIds))
+		}
+		discovery = oneExit
+	}
+	device, err := NewConsumerDevice(space, settings, config.ByJwt, config.TransportMode, config.PostQuantumEncryption, discovery,
 		func(ip net.IP, port int, protocol connect.IpProtocol) bool {
 			return port == 443 && protocol == connect.IpProtocolTcp && ip.Equal(pageOrigin)
 		}, resolverSettings)
@@ -271,7 +292,7 @@ func serve(ctx context.Context, socketPath string, control net.Conn, idleByteCou
 		return err
 	}
 	defer device.Close()
-	device.SetTransportSettings(&sdk.TransportSettings{Mode: config.TransportMode})
+	oneExit.device.Store(device)
 	tunAddresses := []netip.Addr{}
 	for _, text := range config.TunAddresses {
 		address, err := netip.ParseAddr(text)
@@ -324,17 +345,20 @@ func serve(ctx context.Context, socketPath string, control net.Conn, idleByteCou
 		usage := device.MemoryUsed()
 		report := &Report{
 			Sources:             Sources,
+			Phone:               DescribePhone(device),
 			IdleByteCount:       idleByteCount,
 			RefusedPacketCount:  refusedPacketCount.Swap(0),
 			MemoryDropLines:     log.takeDropLines(),
 			RootUsedByteCount:   usage.TransferRootUsedByteCount,
 			RootBudgetByteCount: usage.TransferRootBudgetByteCount,
+			Exits:               liveExits(device),
+			ProviderOfferCount:  oneExit.offerCount.Load(),
 		}
 		sampler.take(report)
 		return report
 	}
 	if err := waitWindow(device, len(providerIds), packetsDone); err != nil {
-		return err
+		return fmt.Errorf("the phone %+v: %w", DescribePhone(device), err)
 	}
 	if err := WriteLine(control, report()); err != nil {
 		return err

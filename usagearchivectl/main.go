@@ -51,6 +51,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/urnetwork/server/usagearchive"
+	"github.com/urnetwork/server/yamlerror"
 )
 
 const usage = `usagearchivectl: export, verify, register and restore weeks of st_provider_usage_archive.
@@ -135,7 +136,7 @@ func connectWith(ctx context.Context, path string, readOnly bool) (*pgx.Conn, er
 	}
 	resource := pgResource{}
 	if err := yaml.Unmarshal(data, &resource); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
+		return nil, yamlerror.Decode(path, data, &resource, err)
 	}
 	if resource.User == "" || resource.Authority == "" || resource.Db == "" {
 		return nil, fmt.Errorf("%s needs user, authority and db", path)

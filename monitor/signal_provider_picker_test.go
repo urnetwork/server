@@ -222,6 +222,29 @@ func TestProviderPickerSignalErrorSeverityUsesUnroundedDelta(t *testing.T) {
 	}
 }
 
+// Errors page by their share of one surface's outcomes: a small share of a busy
+// surface doesn't, a small surface that fails does.
+func TestProviderPickerSignalErrorPageNeedsShareOfOneSurface(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		deltas   map[string]float64
+		severity Severity
+	}{
+		{name: "a small share", deltas: map[string]float64{"initial/nonempty": 950, "initial/error": 50}, severity: SeverityWarn},
+		{name: "below a tenth", deltas: map[string]float64{"initial/nonempty": 901, "initial/error": 100}, severity: SeverityWarn},
+		{name: "a tenth", deltas: map[string]float64{"initial/nonempty": 900, "initial/error": 100}, severity: SeverityPage},
+		{name: "empty answers count as outcomes", deltas: map[string]float64{"initial/nonempty": 500, "initial/empty": 401, "initial/error": 100}, severity: SeverityWarn},
+		{name: "search fails beside a healthy list", deltas: map[string]float64{"initial/nonempty": 1000, "search/error": 20}, severity: SeverityPage},
+		{name: "direct fails beside a healthy list", deltas: map[string]float64{"initial/nonempty": 1000, "direct/error": 20}, severity: SeverityPage},
+		{name: "too few on every surface", deltas: map[string]float64{"initial/nonempty": 20, "initial/error": 19, "search/error": 19, "direct/error": 19}, severity: SeverityWarn},
+	} {
+		alert := requireAlertClass(t, runPickerFixture(t, pickerTestRows(test.deltas)), "provider-picker-read-or-request-error")
+		if alert.Severity != test.severity {
+			t.Errorf("%s: severity %s, want %s", test.name, alert.Severity, test.severity)
+		}
+	}
+}
+
 func TestProviderPickerSignalPartialCoverageKeepsPositive(t *testing.T) {
 	rows := pickerTestRows(map[string]float64{"initial/empty": 20})
 	settings := pickerTestSettings(t, pickerTestPayload(t, rows))

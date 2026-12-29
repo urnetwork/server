@@ -2801,7 +2801,7 @@ func TestUpdateClientScoresExcludesDerivedAndInactiveClients(t *testing.T) {
 		ctx := context.Background()
 		t.Cleanup(server.Config.PushSimpleResource(
 			providerConfigResourceName,
-			[]byte("enable_egress_test: false\n"),
+			[]byte("{}\n"),
 		))
 
 		city := &Location{
@@ -3072,38 +3072,12 @@ func testing_setProviderEgressHealthy(ctx context.Context, clientIds ...server.I
 	}
 }
 
-func testing_enableProviderEgressTest(t testing.TB) {
+func testing_useDefaultProviderConfig(t testing.TB) {
 	t.Helper()
 	t.Cleanup(server.Config.PushSimpleResource(
 		providerConfigResourceName,
-		[]byte("enable_egress_test: true\n"),
+		[]byte("{}\n"),
 	))
-}
-
-func TestProviderEgressTestEnabledConfiguration(t *testing.T) {
-	if providerEgressTestEnabledFromResource(nil, fmt.Errorf("missing provider config")) {
-		t.Fatal("a missing provider.yml enabled the egress-test gate")
-	}
-
-	tests := []struct {
-		name    string
-		config  string
-		enabled bool
-	}{
-		{name: "missing key", config: "unrelated: true\n", enabled: false},
-		{name: "explicit false", config: "enable_egress_test: false\n", enabled: false},
-		{name: "explicit true", config: "enable_egress_test: true\n", enabled: true},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			pop := server.Config.PushSimpleResource(
-				providerConfigResourceName,
-				[]byte(test.config),
-			)
-			defer pop()
-			assert.Equal(t, providerEgressTestEnabled(), test.enabled)
-		})
-	}
 }
 
 // testing_connectQualifyingProviders connects n providers into one location,
@@ -3216,7 +3190,7 @@ func testing_selectableClientScores(
 // with a provider or two in each bucket the country floor would admit the
 // very providers they hold below it, so it is off.
 func testing_healthGateCity(ctx context.Context, t testing.TB) *Location {
-	testing_enableProviderEgressTest(t)
+	testing_useDefaultProviderConfig(t)
 	egressTestCountryFloorOff(t)
 	city := &Location{
 		LocationType: LocationTypeCity,
@@ -3229,13 +3203,13 @@ func testing_healthGateCity(ctx context.Context, t testing.TB) *Location {
 	return city
 }
 
-// The retired rollout flag does not remove online supply with missing or failing evidence.
-func TestUpdateClientScoresDoesNotRequireEgressHealthWhenDisabled(t *testing.T) {
+// Missing or failing evidence does not remove online supply.
+func TestUpdateClientScoresDoesNotRequireEgressHealth(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		t.Cleanup(server.Config.PushSimpleResource(
 			providerConfigResourceName,
-			[]byte("enable_egress_test: false\n"),
+			[]byte("{}\n"),
 		))
 
 		city := &Location{
@@ -3256,21 +3230,21 @@ func TestUpdateClientScoresDoesNotRequireEgressHealthWhenDisabled(t *testing.T) 
 
 		clientScores := testing_selectableClientScores(ctx, t, city, false)
 		if _, ok := clientScores[measuredUnhealthy]; !ok {
-			t.Fatal("a measured-unhealthy provider was gated while enable_egress_test=false")
+			t.Fatal("a measured-unhealthy provider was gated")
 		}
 		if _, ok := clientScores[neverMeasured]; !ok {
-			t.Fatal("a never-measured provider was gated while enable_egress_test=false")
+			t.Fatal("a never-measured provider was gated")
 		}
 	})
 }
 
 // Legacy cheap-check telemetry cannot add a fourth common admission gate.
-func TestUpdateClientScoresLegacyBlackholeRemainsOnlineWhenEgressTestDisabled(t *testing.T) {
+func TestUpdateClientScoresLegacyBlackholeRemainsOnline(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		t.Cleanup(server.Config.PushSimpleResource(
 			providerConfigResourceName,
-			[]byte("enable_egress_test: false\n"),
+			[]byte("{}\n"),
 		))
 
 		city := &Location{
@@ -3301,13 +3275,13 @@ func TestUpdateClientScoresLegacyBlackholeRemainsOnlineWhenEgressTestDisabled(t 
 	})
 }
 
-// The retired rollout flag cannot bypass the persistent security gate.
-func TestUpdateClientScoresExcludesTLSAuthenticationFailureWhenEgressTestDisabled(t *testing.T) {
+// The security gate holds with the default settings.
+func TestUpdateClientScoresExcludesTLSAuthenticationFailure(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		t.Cleanup(server.Config.PushSimpleResource(
 			providerConfigResourceName,
-			[]byte("enable_egress_test: false\n"),
+			[]byte("{}\n"),
 		))
 
 		city := &Location{
@@ -3851,7 +3825,7 @@ func Testing_CreateProviderAtLocation(
 func TestUpdateClientLocationsCountIncludesAllCommonGatePasses(t *testing.T) {
 	(&server.TestEnv{ApplyDbMigrations: true}).Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		testing_enableProviderEgressTest(t)
+		testing_useDefaultProviderConfig(t)
 
 		networkId := server.NewId()
 		countryId := server.NewId()
@@ -3936,13 +3910,13 @@ func TestUpdateClientLocationsCountIncludesAllCommonGatePasses(t *testing.T) {
 	})
 }
 
-// The retired rollout flag does not change online counts.
-func TestUpdateClientLocationsCountIsUngatedWhenEgressTestDisabled(t *testing.T) {
+// A provider without passing evidence still counts online.
+func TestUpdateClientLocationsCountIsUngated(t *testing.T) {
 	(&server.TestEnv{ApplyDbMigrations: true}).Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		t.Cleanup(server.Config.PushSimpleResource(
 			providerConfigResourceName,
-			[]byte("enable_egress_test: false\n"),
+			[]byte("{}\n"),
 		))
 
 		networkId := server.NewId()
@@ -3976,7 +3950,7 @@ func TestUpdateClientLocationsLegacyBlackholeDoesNotChangeCount(t *testing.T) {
 		ctx := context.Background()
 		t.Cleanup(server.Config.PushSimpleResource(
 			providerConfigResourceName,
-			[]byte("enable_egress_test: false\n"),
+			[]byte("{}\n"),
 		))
 
 		networkId := server.NewId()
@@ -3998,12 +3972,12 @@ func TestUpdateClientLocationsLegacyBlackholeDoesNotChangeCount(t *testing.T) {
 	})
 }
 
-func TestUpdateClientLocationsExcludesTLSAuthenticationFailureWhenEgressTestDisabled(t *testing.T) {
+func TestUpdateClientLocationsExcludesTLSAuthenticationFailure(t *testing.T) {
 	(&server.TestEnv{ApplyDbMigrations: true}).Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		t.Cleanup(server.Config.PushSimpleResource(
 			providerConfigResourceName,
-			[]byte("enable_egress_test: false\n"),
+			[]byte("{}\n"),
 		))
 
 		networkId := server.NewId()
@@ -4030,7 +4004,7 @@ func TestUpdateClientLocationsExcludesTLSAuthenticationFailureWhenEgressTestDisa
 func TestUpdateClientLocationsEmptyCountDoesNotRestoreArinRisk(t *testing.T) {
 	(&server.TestEnv{ApplyDbMigrations: true}).Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		testing_enableProviderEgressTest(t)
+		testing_useDefaultProviderConfig(t)
 
 		networkId := server.NewId()
 		countryId := server.NewId()

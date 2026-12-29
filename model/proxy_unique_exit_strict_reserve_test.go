@@ -346,7 +346,7 @@ func TestUniqueExitResidentialUsableSupplyCountsAKeptSlotAsTaken(t *testing.T) {
 			decisions := map[server.Id]providerEgressDecision{}
 			for _, member := range cohort {
 				facts := providerEgressFacts{egressQuality: &passing, qualityRunsMet: true, speedRunsMet: true, modernOutcome: ProviderModernOutcomeModern}
-				decisions[member.clientId] = decideProviderEgress(&facts, true)
+				decisions[member.clientId] = decideProviderEgress(&facts)
 			}
 			return decisions
 		})()

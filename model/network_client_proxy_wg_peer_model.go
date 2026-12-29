@@ -892,8 +892,7 @@ func CreateProxyWgConfig(
 	}
 	// the proxy stays on its host, also when the host takes no new proxies; the
 	// host's word says whether it still runs
-	serverProxyConfig := LoadServerProxyConfig()
-	servicePorts := serverProxyConfig.BlockServicePorts(proxyHost, block)
+	serverProxyConfig, servicePorts := serverProxyConfigOfHost(proxyHost, block)
 	capable := false
 	if 0 < servicePorts["wg"] {
 		capableHosts := proxyWgSecretCapableHosts(ctx, map[string]map[string]map[string]int{
@@ -1297,15 +1296,15 @@ func addProxyWgPeersToClientList(ctx context.Context, result *NetworkClientsResu
 		return
 	}
 	now := proxyWgConfigNow()
-	serverProxyConfig := LoadServerProxyConfig()
 	for proxyId, peers := range proxyIdPeers {
 		proxyClient := proxyClients[proxyId]
+		_, servicePorts := serverProxyConfigOfHost(proxyClient.ProxyHost, proxyClient.Block)
 		proxyClient.WgConfig = nil
 		var previousExpireTime *time.Time
 		for _, peer := range peers {
 			if peer.ExpireTime == nil {
 				proxyClient.WgConfig = &WgConfig{
-					WgProxyPort:     serverProxyConfig.BlockServicePorts(proxyClient.ProxyHost, proxyClient.Block)["wg"],
+					WgProxyPort:     servicePorts["wg"],
 					ClientPublicKey: peer.ClientPublicKey,
 					ProxyPublicKey:  peer.ProxyPublicKey,
 					ClientIpv4:      peer.ClientIpv4,

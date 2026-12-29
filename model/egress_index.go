@@ -31,11 +31,7 @@ import (
 // still reach the provider. A force_minimum online answer is the Online pool,
 // which does not. Online includes every provider past these gates; quality and
 // speed additionally require a passing ratio of accepted URL outcomes within
-// eight hours and, while the modern provider gate is on (only with its
-// switch true in provider.yml, FP2-MODERN.md), probe evidence of end-to-end
-// post-quantum encryption with resizable transfer windows
-// (egress_modern_provider.go), which is bucket membership too. Only
-// quality excludes ARIN non-quality entries. Performance and the success ratio
+// eight hours. Only quality excludes ARIN non-quality entries. Performance and the success ratio
 // order admitted providers, never add gates.
 //
 // The Online URL ratio (egress_online_success.go), off by default, is the one
@@ -56,8 +52,8 @@ import (
 // read the decisions alone.
 
 // The weights of the index and the bounds of its evidence, with the other
-// tunables of the egress rules. The `egress_index` block of provider.yml,
-// beside the rollout flag, overrides any of the index's (egressIndexSettings).
+// tunables of the egress rules. The `egress_index` block of provider.yml
+// overrides any of the index's (egressIndexSettings).
 type EgressIndexSettings struct {
 	// Explicit reader activation after complete native publication is attested.
 	// False keeps union-cache reads while receipt writers and publishers roll out.
@@ -127,12 +123,12 @@ type EgressIndexSettings struct {
 	// other (FP2-MODERN.md): the readers traverse each target's modern pages,
 	// across every requested family, before its other pages, and each band's
 	// draw takes its modern candidates first, so a provider that is not
-	// modern only fills what the band's modern candidates leave. It replaces
-	// the modern provider gate and changes no membership, tier or band order.
-	// The api, alt and the proxy apply it as they answer; the export
-	// partitions the pages whatever it says. True, the default, is on, and
-	// false is the kill switch: a config release and a restart of those
-	// readers, each applying it within RequestSettingsMaxAge.
+	// modern only fills what the band's modern candidates leave. It changes
+	// no membership, tier or band order. The api, alt and the proxy apply it
+	// as they answer; the export partitions the pages whatever it says.
+	// True, the default, is on, and false is the kill switch: a config
+	// release and a restart of those readers, each applying it within
+	// RequestSettingsMaxAge.
 	// urnetwork_findproviders2_rank_modern_first_enabled shows each process's
 	// value. `rank_modern_first` in the block.
 	RankModernFirst bool
@@ -224,15 +220,15 @@ type EgressIndexSettings struct {
 	// `online_url_ratio_country_exemption` in provider.yml, default true; a
 	// value that cannot be read keeps true.
 	OnlineUrlRatioCountryExemption bool
-	// The modern provider gate (egress_modern_provider.go): a provider the
-	// probe has not shown to be modern leaves Quality and Speed, keeping
-	// Online. `quality_speed_requires_modern_provider` in provider.yml, nil
-	// while the key is absent, which is off: modern-first priority within
-	// each band replaced the gate (owner decision 2026-10-28, FP2-MODERN.md),
-	// so only true turns it on, and nothing turns it on by itself. False is
-	// the kill switch, and a switch that is unreadable, given twice or given
-	// without a value is false. RequiresModernProvider applies it.
-	QualitySpeedRequiresModernProvider *bool
+	// Where the Online URL ratio applies, a provider whose newest runs of the
+	// general catalog carried nothing this many times in a row leaves every
+	// bucket until a run carries again (provider_egress_failed_in_a_row.go):
+	// its share of the last eight hours still shows the time before it
+	// stopped. `online_max_failed_in_a_row` in provider.yml, at most
+	// ProviderOnlineMaxFailedInARow. Zero, the default, is off, and so is a
+	// value that cannot be read or is outside that range; the score export
+	// counts the providers either way, behind its lists while it is off.
+	OnlineMaxFailedInARow int
 	// The country floor (network_client_score_country_floor.go, owner
 	// decision 2026-11-13): the fewest public providers each country keeps
 	// online. Where fewer pass the URL bar, the score export admits to
@@ -260,6 +256,10 @@ type EgressIndexSettings struct {
 	// rollback: the next pass writes gob again. False, the default, writes
 	// gob. `typed_score_pages` in the egress_index block.
 	TypedScorePages bool
+	// The speed under which a provider's downloads are slow
+	// (network_client_score_download.go). Zero is none.
+	// `slow_download_bytes_per_second` in the block.
+	SlowDownloadBytesPerSecond ByteCount
 	// The most discovered exits of one payout group that FindProviders2
 	// answers a client's window with (provider_payout_diversity.go), counted
 	// across the request's window destinations and the answer as each pool is
@@ -410,8 +410,7 @@ func DefaultEgressIndexSettings() *EgressIndexSettings {
 		MinScoredLoads:          1,
 		CountryGate:             true,
 		BackfillTierOffset:      ClientScoreCutoffTier + 1 + MaxClientTierDemerit,
-		// modern-first priority replaces the modern provider gate (owner
-		// decision 2026-10-28)
+		// owner decision 2026-10-28 (FP2-MODERN.md)
 		RankModernFirst:       true,
 		RequestSettingsMaxAge: time.Minute,
 		// a city or region without admitted supply answers from its region,
@@ -441,14 +440,13 @@ func DefaultEgressIndexSettings() *EgressIndexSettings {
 		OnlineSuccessOutlierNetworkMinMeasured: 10,
 		OnlineSuccessOutlierNetworkGap:         0.3,
 		OnlineSuccessOutlierQuorumNetworks:     ProviderClientVerdictQuorum,
-		// Shadow first (owner decision 2026-10-14); absent is off, since
-		// modern-first priority replaced the gate (owner decision 2026-10-28)
-		QualitySpeedRequiresModernProvider: nil,
 		// On (owner decision 2026-11-13: keep the 80% URL bar, but never
 		// let a country go empty). Three keeps a country's answers off a
 		// single exit while admitting only its best few below the bar
 		// (FP2FIX.md, "The country floor", "Why three").
 		CountryFloorProviders: 3,
+		// 3.2 Mbit/s
+		SlowDownloadBytesPerSecond: 400_000,
 		// as long as the online url-success guard's reads and writes wait
 		CountryFloorRedisTimeout: 2 * time.Second,
 		// one slot of a window per party (see the field)
@@ -503,41 +501,31 @@ type egressIndexSettingsBlock struct {
 	// non-positive turns the country floor off
 	CountryFloorProviders *int  `yaml:"country_floor_providers"`
 	TypedScorePages       *bool `yaml:"typed_score_pages"`
+	// zero is no bar
+	SlowDownloadBytesPerSecond *int `yaml:"slow_download_bytes_per_second"`
 	// zero turns the payout rule off
 	MaxProvidersPerPayoutGroup *int `yaml:"max_providers_per_payout_group"`
 }
 
-// Whether this process has logged that its provider.yml still carries the
-// retired quality_speed_modern_provider_start. Settings are decoded on every
-// pass and request refresh, so the notice is logged once per process.
-var modernProviderStartIgnoredLogged atomic.Bool
-
-// The defaults with the overrides of provider.yml, read on every call like the
-// rollout flag, so a process applies a changed file at its next pass. A warp
-// container sees only the config version it was created with, so a config
-// release reaches a running service with its restart (capprobe/README.md,
-// "Switching it on"). A missing provider.yml is the defaults, as it is for the
-// rollout flag; an unreadable value, or one out of range, keeps the default and says
-// so, since a typo in one weight must not take the index away from the whole
-// fleet. The file is parsed once, and each top-level key read here is decoded
-// on its own: the egress_index block, the URL-success rule's keys and the
-// modern provider gate's switch beside subscriber_quality_policy_version. A
+// The defaults with the overrides of provider.yml, read on every call, so a
+// process applies a changed file at its next pass. A warp container sees only
+// the config version it was created with, so a config release reaches a
+// running service with its restart (capprobe/README.md, "Switching it on"). A
+// missing provider.yml is the defaults; an unreadable value, or one out of
+// range, keeps the default and says so, since a typo in one weight must not
+// take the index away from the whole fleet. The file is parsed once, and each
+// top-level key read here is decoded on its own: the egress_index block and
+// the URL-success rule's keys beside subscriber_quality_policy_version. A
 // value of the wrong type, or a key the file gives twice, fails only that key;
 // a bad value inside the block fails the block. An unreadable kill switch, or
 // a file that is not yaml at all, disables the rule: it may be an attempt to
 // turn the rule off, and the behaviour before the rule is the one to fall
-// back to. For the same reason an unreadable modern provider switch, one
-// given twice or without a value, or such a file holds that gate off, as an
-// absent switch does; each is logged, and the first is the second result, ""
-// for none. quality_speed_modern_provider_start, the instant an absent switch
-// once turned the gate on at, is retired (FP2-MODERN.md): whatever it holds
-// it is ignored, and the first decode of the process that finds it logs so.
-func decodeEgressIndexSettings() (*EgressIndexSettings, string) {
+// back to.
+func egressIndexSettings() *EgressIndexSettings {
 	settings := DefaultEgressIndexSettings()
-	var modernGateFailure string
 	resource, err := server.Config.SimpleResource(providerConfigResourceName)
 	if err != nil || resource == nil {
-		return settings, modernGateFailure
+		return settings
 	}
 	// Resolve top-level merges before decoding each setting. Keep duplicate
 	// explicit keys local to their setting, including inherited duplicates.
@@ -622,20 +610,10 @@ func decodeEgressIndexSettings() (*EgressIndexSettings, string) {
 		resolved, err := resolveMapping(mapping)
 		return resolved.values, resolved.counts, err
 	}()
-	// holds the modern provider gate off for a failure: the switch set false,
-	// and the first failure kept
-	modernGateFailed := func(failure string) {
-		off := false
-		settings.QualitySpeedRequiresModernProvider = &off
-		if modernGateFailure == "" {
-			modernGateFailure = failure
-		}
-	}
 	if err != nil {
-		glog.Errorf("[egress]provider config is unreadable (%s); the egress index keeps its defaults, the online url-success rule is disabled and the modern provider gate is off\n", err)
+		glog.Errorf("[egress]provider config is unreadable (%s); the egress index keeps its defaults and the online url-success rule is disabled\n", err)
 		settings.OnlineRequiresUrlSuccess = false
-		modernGateFailed("provider.yml cannot be read")
-		return settings, modernGateFailure
+		return settings
 	}
 	// decodes one top-level key into target; an absent key leaves it as it is
 	decode := func(key string, target any) error {
@@ -699,32 +677,27 @@ func decodeEgressIndexSettings() (*EgressIndexSettings, string) {
 	} else if urlRatioCountryExemption != nil {
 		settings.OnlineUrlRatioCountryExemption = *urlRatioCountryExemption
 	}
-	// A switch given without a value (empty, ~ or null) decodes as absent,
-	// which is off too, but it is most likely a switch that was meant, so it
-	// is a failure the monitor reports, as one that cannot be read is.
-	var modernGate *bool
-	if err := decode("quality_speed_requires_modern_provider", &modernGate); err != nil {
-		glog.Errorf("[egress]provider config quality_speed_requires_modern_provider is unreadable (%s); the modern provider gate is off\n", err)
-		modernGateFailed("quality_speed_requires_modern_provider cannot be read")
-	} else if modernGate != nil {
-		settings.QualitySpeedRequiresModernProvider = modernGate
-	} else if 0 < keyCounts["quality_speed_requires_modern_provider"] {
-		glog.Errorf("[egress]provider config quality_speed_requires_modern_provider has no value; the modern provider gate is off\n")
-		modernGateFailed("quality_speed_requires_modern_provider has no value")
+	var maxFailedInARow *int
+	if err := decode("online_max_failed_in_a_row", &maxFailedInARow); err != nil {
+		glog.Errorf("[egress]provider config online_max_failed_in_a_row is unreadable (%s); it is off\n", err)
+	} else if maxFailedInARow != nil {
+		// a run in a row is one of the newest ProviderOnlineMaxFailedInARow; a
+		// higher number could never be reached, and one alone would take a
+		// provider out for a single run
+		if *maxFailedInARow == 0 || (ProviderOnlineMinMeasuredUrlRuns <= *maxFailedInARow && *maxFailedInARow <= ProviderOnlineMaxFailedInARow) {
+			settings.OnlineMaxFailedInARow = *maxFailedInARow
+		} else {
+			glog.Errorf("[egress]provider config online_max_failed_in_a_row = %d is neither 0 nor within [%d, %d]; it is off\n", *maxFailedInARow,
+				ProviderOnlineMinMeasuredUrlRuns, ProviderOnlineMaxFailedInARow)
+		}
 	}
-	// the retired start decides nothing, whatever it holds, and is no
-	// failure; a provider.yml from before the retirement still carries it
-	if 0 < keyCounts["quality_speed_modern_provider_start"] && modernProviderStartIgnoredLogged.CompareAndSwap(false, true) {
-		glog.Infof("[egress]provider config quality_speed_modern_provider_start is retired and ignored; an absent quality_speed_requires_modern_provider is off (FP2-MODERN.md)\n")
-	}
-
 	var overrides *egressIndexSettingsBlock
 	if err := decode("egress_index", &overrides); err != nil {
 		glog.Errorf("[egress]provider config egress_index is unreadable (%s); the egress index keeps its defaults\n", err)
-		return settings, modernGateFailure
+		return settings
 	}
 	if overrides == nil {
-		return settings, modernGateFailure
+		return settings
 	}
 
 	if overrides.NativeReaderEnabled != nil {
@@ -795,12 +768,9 @@ func decodeEgressIndexSettings() (*EgressIndexSettings, string) {
 	if overrides.TypedScorePages != nil {
 		settings.TypedScorePages = *overrides.TypedScorePages
 	}
-	return settings, modernGateFailure
-}
-
-// The settings decodeEgressIndexSettings gives.
-func egressIndexSettings() *EgressIndexSettings {
-	settings, _ := decodeEgressIndexSettings()
+	slowDownloadBytesPerSecond := int(settings.SlowDownloadBytesPerSecond)
+	setInt("slow_download_bytes_per_second", overrides.SlowDownloadBytesPerSecond, 0, &slowDownloadBytesPerSecond)
+	settings.SlowDownloadBytesPerSecond = ByteCount(slowDownloadBytesPerSecond)
 	return settings
 }
 
@@ -859,51 +829,6 @@ func (self *EgressIndexSettings) classWeight(class string) int {
 // index labels.
 func (self *EgressIndexSettings) MaxIndex() int {
 	return min(self.MaxFailureIndex, math.MaxInt16)
-}
-
-// Whether the modern provider gate holds Quality and Speed to modern
-// providers: only while provider.yml sets the switch true. An absent switch is
-// off at every instant, since modern-first priority replaced the gate (owner
-// decision 2026-10-28, FP2-MODERN.md), so the gate never turns on by itself.
-// now is the instant the reader decides at, a pass's or a request's filter
-// time; the decision no longer depends on it.
-func (self *EgressIndexSettings) RequiresModernProvider(now time.Time) bool {
-	return self.QualitySpeedRequiresModernProvider != nil && *self.QualitySpeedRequiresModernProvider
-}
-
-// How provider.yml sets the modern provider gate, for the logs, the
-// inspection and the monitor: the switch as given, or absent, which is off.
-func (self *EgressIndexSettings) ModernProviderGateSchedule() string {
-	if self.QualitySpeedRequiresModernProvider != nil {
-		return fmt.Sprintf("quality_speed_requires_modern_provider: %t", *self.QualitySpeedRequiresModernProvider)
-	}
-	return "quality_speed_requires_modern_provider absent (off)"
-}
-
-// Whether the modern provider gate holds Quality and Speed under this
-// process's provider.yml at now. The stats collector publishes it for the
-// monitor's readiness signal, which checks that the taskworkers decide alike.
-func GetModernProviderGateOn(now time.Time) bool {
-	return egressIndexSettings().RequiresModernProvider(now)
-}
-
-// The egress settings this process's provider.yml sets, decoded as every
-// pass decodes them. The monitor reads the deployment's desired modern
-// provider gate with it (RequiresModernProvider).
-func GetEgressIndexSettings() *EgressIndexSettings {
-	return egressIndexSettings()
-}
-
-// Why this process's provider.yml holds the modern provider gate off by a
-// failure, a fixed text, "" when it does not: a file that cannot be read, or
-// a switch that cannot be read, is given twice or has no value. Each reads
-// as the switch false, as an absent one does, though it is most likely a
-// switch that was meant, so the monitor's readiness signal reports it from
-// the deployment's desired provider.yml (monitor SIGNALS.md §2.29). The
-// retired quality_speed_modern_provider_start is never a failure.
-func GetModernProviderGateFailure() string {
-	_, failure := decodeEgressIndexSettings()
-	return failure
 }
 
 // The part of a provider's latest health run the index reads: its scored
@@ -972,11 +897,10 @@ func providerUrlProbeSuccessWeight(counts ProviderEgressHealthCounts) float64 {
 // bucket but are no common gate: probes, explicit client ids and
 // force_minimum quality or speed answers keep the provider (a force_minimum
 // online answer is the Online pool, which does not).
-// Health/unprobed, not modern (the modern provider gate, while it is on) and
-// ARIN non-quality explain missing native membership while preserving online
-// supply. Unprobed also counts a passing ratio on too few URL runs for a
-// native bucket (egress_native_min_runs.go), out of Quality, and of Speed
-// below its minimum.
+// Health/unprobed and ARIN non-quality explain missing native membership while
+// preserving online supply. Unprobed also counts a passing ratio on too few
+// URL runs for a native bucket (egress_native_min_runs.go), out of Quality,
+// and of Speed below its minimum.
 // Zero carry, a verdict that the provider's contracts from several networks
 // carried nothing (provider_zero_carry.go), excludes like a common gate:
 // every bucket, result and count, explicit client ids and force_minimum
@@ -992,7 +916,6 @@ const (
 	ProviderExcludedArinNonQuality = "arin_non_quality"
 	ProviderExcludedReliability    = "reliability"
 	ProviderExcludedNoSuccess      = "no_success"
-	ProviderExcludedNotModern      = "not_modern"
 	ProviderExcludedLowSuccess     = "low_success"
 	ProviderExcludedZeroCarry      = "zero_carry"
 )
@@ -1000,11 +923,10 @@ const (
 // Every reason label, in the order the labels were added. A provider counts
 // under the first reason decideProviderEgress finds, in this precedence:
 // reliability, arin_risk, tls, zero_carry, no_success, low_success, then
-// unprobed for no evidence or health (exclusive of each other), then
-// not_modern, then unprobed for a passing ratio on too few runs (the native
-// URL-run minimums, egress_native_min_runs.go: the provider status's
-// egress_warming_up), then arin_non_quality. Blackhole and country are never
-// reported any more.
+// unprobed for no evidence or health (exclusive of each other), then unprobed
+// for a passing ratio on too few runs (the native URL-run minimums,
+// egress_native_min_runs.go: the provider status's egress_warming_up), then
+// arin_non_quality. Blackhole and country are never reported any more.
 var ProviderExcludedReasons = []string{
 	ProviderExcludedBlackhole,
 	ProviderExcludedTls,
@@ -1015,7 +937,6 @@ var ProviderExcludedReasons = []string{
 	ProviderExcludedArinNonQuality,
 	ProviderExcludedReliability,
 	ProviderExcludedNoSuccess,
-	ProviderExcludedNotModern,
 	ProviderExcludedLowSuccess,
 	ProviderExcludedZeroCarry,
 }
@@ -1047,13 +968,13 @@ type providerEgressFacts struct {
 	noUrlSuccess bool
 	// the Online URL ratio holds: measured often enough, with a success but
 	// below the filter's guard's ratio, which applies in the published
-	// country
+	// country; or, where the ratio applies, the newest runs one after another
+	// carried nothing (stoppedCarryingIn)
 	lowUrlSuccess bool
-	// the modern provider gate: the outcome the latest probe evidence gives
-	// the provider, "" read as no evidence, and whether the gate holds
-	// Quality and Speed to it at the filter's instant
+	// the outcome the latest probe evidence gives the provider
+	// (egress_modern_provider.go), "" read as no evidence. It decides no
+	// bucket.
 	modernOutcome string
-	modernGate    bool
 }
 
 // What the rules do with one provider.
@@ -1070,13 +991,6 @@ type providerEgressDecision struct {
 	// advertised supply.
 	online  bool
 	counted bool
-	// Native membership in each mode before the modern provider gate, and
-	// the gate's outcome for a provider admitted to either ("" otherwise).
-	// The gate's shadow counts read them, so they read the same whether the
-	// gate is on or off.
-	qualityBeforeModernGate bool
-	speedBeforeModernGate   bool
-	modernOutcome           string
 	// the latest probe evidence classifies the provider modern at the
 	// filter's instant, whatever its buckets; false for a hard exclusion.
 	// Modern-first priority and modern-only requests read it
@@ -1163,10 +1077,9 @@ func (self providerCountFilter) egressFactsWithCounts(
 		// scoped reader
 		noUrlSuccess: providerCarriesNoUrl(onlineCounts, onlineUrlIndex) &&
 			self.onlineSuccessBaseline.noSuccessAppliesIn(publishedCountryCode),
-		lowUrlSuccess: self.onlineSuccessBaseline.belowUrlRatioIn(onlineCounts, onlineUrlIndex, publishedCountryCode),
+		lowUrlSuccess: self.onlineSuccessBaseline.belowUrlRatioIn(onlineCounts, onlineUrlIndex, publishedCountryCode) ||
+			self.onlineSuccessBaseline.stoppedCarryingIn(onlineCounts, onlineUrlIndex, publishedCountryCode),
 		modernOutcome: classifyProviderModernEvidence(self.modernEvidence[clientId], self.now),
-		// at the filter's instant, as every reader decides it
-		modernGate: settings.RequiresModernProvider(self.now),
 	}
 }
 
@@ -1193,9 +1106,9 @@ func (self providerCountFilter) onlineUrlIndex(clientId server.Id, settings *Egr
 	return online, ComputeEgressIndex(&EgressHealthRun{MeasuredAt: online.MeasuredAt, OkCount: online.OKCount, Total: online.Total}, self.now, settings)
 }
 
-// Decides bucket membership once. The historical rollout flag has no authority
-// to admit unmeasured rows or bypass common gates.
-func decideProviderEgress(facts *providerEgressFacts, egressTestEnabled bool) providerEgressDecision {
+// Decides bucket membership once. No setting admits an unmeasured row or
+// bypasses a common gate.
+func decideProviderEgress(facts *providerEgressFacts) providerEgressDecision {
 	switch {
 	case facts.reliabilityFailed:
 		return providerEgressDecision{
@@ -1262,39 +1175,17 @@ func decideProviderEgress(facts *providerEgressFacts, egressTestEnabled bool) pr
 			modern:  modern,
 		}
 	default:
-		modernOutcome := facts.modernOutcome
-		if modernOutcome == "" {
-			modernOutcome = ProviderModernOutcomeNoEvidence
-		}
 		// A passing ratio on too few runs, or for Quality on runs too close
 		// together, is no verdict for that bucket yet (the native URL-run
-		// minimums): online and counted, out of the bucket as unprobed. The
-		// modern provider gate reads only the providers the other rules
-		// admit, so one short for both buckets has no gate outcome and
-		// counts as unprobed; one the gate reads counts as not_modern first.
-		quality := !facts.arinNonQuality && facts.qualityRunsMet
-		speed := facts.speedRunsMet
+		// minimums): online and counted, out of the bucket as unprobed.
 		decision := providerEgressDecision{
-			quality:                 quality,
-			speed:                   speed,
-			online:                  true,
-			counted:                 true,
-			qualityBeforeModernGate: quality,
-			speedBeforeModernGate:   speed,
-			modern:                  modern,
-		}
-		if quality || speed {
-			decision.modernOutcome = modernOutcome
+			quality: !facts.arinNonQuality && facts.qualityRunsMet,
+			speed:   facts.speedRunsMet,
+			online:  true,
+			counted: true,
+			modern:  modern,
 		}
 		switch {
-		case facts.modernGate && decision.modernOutcome != "" && modernOutcome != ProviderModernOutcomeModern:
-			// The probe has not shown end-to-end post-quantum encryption with
-			// resizable transfer windows: out of both native buckets, still
-			// online and counted. Probing goes on, and evidence of both
-			// brings the provider back on the next pass.
-			decision.quality = false
-			decision.speed = false
-			decision.reason = ProviderExcludedNotModern
 		case !facts.qualityRunsMet || !facts.speedRunsMet:
 			// Probing goes on, and the run that meets a minimum brings the
 			// provider into that bucket on the next pass, while its ratio
@@ -1785,14 +1676,11 @@ type ProviderEgressCounts struct {
 	ReasonCounts map[string]int64
 	// the largest index the settings can produce
 	MaxIndex int
-	// the modern provider gate's shadow: native bucket (quality or speed),
-	// then the gate's outcome, to the providers the other rules admit to
-	// the bucket, whether or not the gate is on; every bucket and outcome
-	// present
-	ModernGateShadowCounts map[string]map[string]int64
-	// the Online members by modern outcome, every outcome present
-	// (FP2-MODERN.md, "Observability"); nil in a snapshot written before it
-	ModernOnlineCounts map[string]int64
+	// bucket, then modern outcome (ProviderModernOutcomes), to the members
+	// of the bucket; every bucket and outcome present (FP2-MODERN.md,
+	// "Observability"). Every lookup answers only modern providers, so the
+	// others are members no lookup reaches.
+	ModernCounts map[string]map[string]int64
 	// The classified decision's buckets by capability label
 	// (FP2-PROTOCOL.md §8.1): bucket, then IP label, then protocol label, to
 	// providers; every bucket and label pair present. A provider that is
@@ -1903,19 +1791,17 @@ func (self *ProviderEgressCounts) addCapability(decision providerEgressDecision,
 
 // Decides every connected, valid, active, top-level provider with a Public
 // provide key -- the population the online provider gauge counts -- as the
-// client-score job would, with the rollout flag as it is now.
+// client-score job would.
 func CountProviderEgress(ctx context.Context) *ProviderEgressCounts {
 	settings := egressIndexSettings()
-	egressTestEnabled := providerEgressTestEnabled()
 
 	counts := &ProviderEgressCounts{
-		BucketIndexCounts:      map[string]map[string]int64{},
-		ReasonCounts:           map[string]int64{},
-		MaxIndex:               settings.MaxIndex(),
-		ModernGateShadowCounts: newProviderModernGateShadowCounts(),
-		ModernOnlineCounts:     newProviderModernOnlineCounts(),
-		CapabilityCounts:       newProviderEgressCapabilityCounts(),
-		PostQuantumCounts:      newProviderPostQuantumCounts(),
+		BucketIndexCounts: map[string]map[string]int64{},
+		ReasonCounts:      map[string]int64{},
+		MaxIndex:          settings.MaxIndex(),
+		ModernCounts:      newProviderModernCounts(),
+		CapabilityCounts:  newProviderEgressCapabilityCounts(),
+		PostQuantumCounts: newProviderPostQuantumCounts(),
 	}
 	for _, bucket := range ProviderEgressBuckets {
 		counts.BucketIndexCounts[bucket] = map[string]int64{}
@@ -1982,8 +1868,8 @@ func CountProviderEgress(ctx context.Context) *ProviderEgressCounts {
 	countFilter.onlineSuccessBaseline = newProviderOnlineSuccessBaseline(countFilter, providerCountRowCountryCodes(rows), providerCountRowNetworkIds(rows), settings, readProviderOnlineSuccessPreviousBaseline(ctx, "the dashboard counts"))
 	for _, row := range rows {
 		facts := countFilter.egressFacts(row.clientId, row.claimedCountryCode, row.egressIndex, row.egressQuality, settings)
-		decision := decideProviderEgress(facts, egressTestEnabled)
-		countProviderModernOnline(counts.ModernOnlineCounts, facts, decision)
+		decision := decideProviderEgress(facts)
+		countProviderModern(counts.ModernCounts, facts, decision)
 		// the index as the dashboard labels it
 		indexLabel := ProviderEgressIndexNone
 		if row.egressIndex != nil {
@@ -2001,7 +1887,6 @@ func CountProviderEgress(ctx context.Context) *ProviderEgressCounts {
 		if decision.reason != "" {
 			counts.ReasonCounts[decision.reason] += 1
 		}
-		countProviderModernGateShadow(counts.ModernGateShadowCounts, decision)
 		// the classified decision (FP2-PROTOCOL.md §3.4), which selector-mode
 		// requests draw by; the strict one above stays what the other counts
 		// read
@@ -2010,7 +1895,7 @@ func CountProviderEgress(ctx context.Context) *ProviderEgressCounts {
 		classifiedDecision := decision
 		if classification.downgraded() {
 			classifiedFacts := countFilter.classifiedEgressFacts(row.clientId, row.claimedCountryCode, row.egressIndex, row.egressQuality, settings, classification)
-			classifiedDecision = decideProviderEgress(classifiedFacts, egressTestEnabled)
+			classifiedDecision = decideProviderEgress(classifiedFacts)
 		}
 		signal := providerPostQuantumSignal(healthCounts)
 		counts.addCapability(classifiedDecision, classification, signal)
@@ -2121,16 +2006,11 @@ type ProviderEgressInspection struct {
 	// whether it kept the country exemption
 	OnlineUrlSuccessBaselineRatio          float64
 	OnlineUrlRatioBaselineCountryExemption bool
-	// the modern provider gate: the provider's evidence row, nil without
-	// one, the outcome it gives now, and whether the gate holds Quality and
-	// Speed under Settings at ModernGateTime, the instant this inspection
-	// decided at; the decision below applies the outcome when it does
-	ModernEvidence    *ProviderModernEvidenceRecord
-	ModernOutcome     string
-	ModernGate        bool
-	ModernGateTime    time.Time
-	EgressTestEnabled bool
-	Settings          *EgressIndexSettings
+	// the provider's evidence row (egress_modern_provider.go), nil without
+	// one, and the outcome it gives now, which decides no bucket
+	ModernEvidence *ProviderModernEvidenceRecord
+	ModernOutcome  string
+	Settings       *EgressIndexSettings
 	// the decision, as the client-score job makes it
 	Reason       string
 	HardExcluded bool
@@ -2188,7 +2068,6 @@ func InspectProviderEgress(ctx context.Context, clientId server.Id) *ProviderEgr
 	}
 
 	inspection.Settings = egressIndexSettings()
-	inspection.EgressTestEnabled = providerEgressTestEnabled()
 	countFilter := newProviderQualityFilterForClients(ctx, []server.Id{clientId})
 	// one provider cannot measure its country, so the guard, its kill switch
 	// and floor included, is the score export's
@@ -2202,7 +2081,7 @@ func InspectProviderEgress(ctx context.Context, clientId server.Id) *ProviderEgr
 		inspection.EgressQuality,
 		inspection.Settings,
 	)
-	decision := decideProviderEgress(facts, inspection.EgressTestEnabled)
+	decision := decideProviderEgress(facts)
 	inspection.PublishedCountryCode = normalizeCountryCode(publishedCountryCode)
 	if baseline != nil {
 		inspection.OnlineSuccessBaselineKnown = true
@@ -2235,8 +2114,6 @@ func InspectProviderEgress(ctx context.Context, clientId server.Id) *ProviderEgr
 	inspection.SpeedUrlRunsMet = facts.speedRunsMet
 	inspection.ModernEvidence = countFilter.modernEvidence[clientId]
 	inspection.ModernOutcome = facts.modernOutcome
-	inspection.ModernGate = facts.modernGate
-	inspection.ModernGateTime = countFilter.now
 	inspection.Reason = decision.reason
 	inspection.HardExcluded = decision.hardExcluded
 	inspection.Quality = decision.quality

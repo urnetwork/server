@@ -18,7 +18,7 @@ func postQuantumExpiryCapability(clientId server.Id, now time.Time, positiveAt t
 			MeasuredAt: now, OKCount: 10, Total: 10, PostQuantumPositiveAt: &positiveAt,
 		}},
 		modernEvidence: map[server.Id]*ProviderModernEvidenceRecord{clientId: {MeasuredAt: windowAt, WindowResizable: true}},
-	}, DefaultEgressIndexSettings(), false)
+	}, DefaultEgressIndexSettings())
 }
 
 // Every exact deadline is stale, including modern-window expiry and stalled
@@ -206,7 +206,7 @@ func TestPostQuantumExportCannotOutlivePositive(t *testing.T) {
 			healthCounts: map[server.Id]ProviderEgressHealthCounts{clientId: {
 				MeasuredAt: exportedAt, OKCount: 10, Total: 10, PostQuantumPositiveAt: &positiveAt,
 			}},
-		}, DefaultEgressIndexSettings(), false)
+		}, DefaultEgressIndexSettings())
 	score := clientScoreForTest(clientId, ClientScoreIpFamilyV4)
 	capability.setPostQuantum(score)
 	score.Online = true

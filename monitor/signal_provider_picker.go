@@ -18,6 +18,11 @@ const (
 	providerPickerMaxRows  = 8192
 	providerPickerMaxBytes = 4 * 1024 * 1024
 	providerPickerMaxSlots = 32
+
+	// Canceled requests count as errors, so a small share isn't a failure and a
+	// count alone doesn't page.
+	providerPickerErrorPageCount = 20.0
+	providerPickerErrorPageShare = 0.1
 )
 
 // Endpoint outcomes have their own identity; neither cache size nor HTTP 200
@@ -311,7 +316,7 @@ func providerPickerFindings(e pickerEvidence) []finding {
 	add := func(class, severity, symptom string) {
 		findings = append(findings, finding{probeId: "mimir/provider-picker", tier: severity, class: class, target: "api-fleet", sustain: 1, symptom: symptom, observed: observed,
 			mechanism: "These are initial/search/direct picker model outcomes, not FindProviders2 connection candidates. Initial rows count countries, promoted groups and devices as rendered by the shared SDK; cities/regions alone do not populate the initial picker. Search emptiness can be legitimate. Counts are the paired observed-process subset, not unique users or a complete fleet denominator under partial coverage.",
-			baseline:  "Initial empty PAGE requires 20 successful GET outcomes and 80% empty over five minutes. Any read/request error warns; 20 request errors page. Legitimate empty search/direct responses are not supply failures.",
+			baseline:  "Initial empty PAGE requires 20 successful GET outcomes and 80% empty over five minutes. Any read/request error warns; 20 request errors that are 10% of one surface's outcomes page. Legitimate empty search/direct responses are not supply failures.",
 			evidence:  "Eleven fixed producer children are paired with exact process/start identity, both underlying source clocks and reset/range-presence witnesses. Only finite aggregate counts leave the reducer.",
 			context:   "No caller/target identity or request join is available. Initial emptiness can reflect legitimate country restrictions; source completeness does not prove UI delivery or absence of rejected metric samples.",
 			action:    "Treat repeated empty initial app lists as a product availability failure. Check the initial-location cache and caller filter/alias reads, exact API artifact and request shape without exposing keys, addresses or IDs. Non-missing Redis errors must surface, not become empty successful lists. A read error can be WRONGTYPE, cancellation or decoding, not necessarily Redis outage. Preserve eligibility and country-exclusion guards. See SIGNALS.md §2.9b; selection lists are independently covered by §2.9a.",
@@ -321,16 +326,22 @@ func providerPickerFindings(e pickerEvidence) []finding {
 	if initial >= 20 && e.deltas["initial/empty"]/initial >= .8 {
 		add("provider-picker-effective-empty", tierPage, "App initial location picker is effectively empty")
 	}
-	errors := e.deltas["initial/error"] + e.deltas["search/error"] + e.deltas["direct/error"]
+	errors, failingSurface := 0.0, false
+	for _, surface := range []string{"initial", "search", "direct"} {
+		surfaceErrors := e.deltas[surface+"/error"]
+		surfaceOutcomes := e.deltas[surface+"/nonempty"] + e.deltas[surface+"/empty"] + surfaceErrors
+		errors += surfaceErrors
+		failingSurface = failingSurface || surfaceErrors >= providerPickerErrorPageCount && surfaceErrors >= providerPickerErrorPageShare*surfaceOutcomes
+	}
 	if errors > 0 || e.deltas["read/initial"]+e.deltas["read/filters"] > 0 {
 		severity := tierWarn
-		if errors >= 20 {
+		if failingSurface {
 			severity = tierPage
 		}
 		add("provider-picker-read-or-request-error", severity, "Picker model error outcomes or read errors are observed")
 		errorFinding := &findings[len(findings)-1]
 		errorFinding.mechanism = "These counters measure initial/search/direct picker model error outcomes (including returned errors or absent model results) and overlapping read errors, not delivered HTTP responses or app failures. Counts are the paired observed-process subset, not unique requests or a complete fleet denominator under partial coverage."
-		errorFinding.baseline = "Any positive model error-outcome or read-error delta warns; 20 model error outcomes over five minutes page. Overlapping read errors do not enter that PAGE sum. Cancellation is not excluded from these counters or thresholds."
+		errorFinding.baseline = "Any positive model error-outcome or read-error delta warns; 20 model error outcomes of one surface (initial, search or direct) over five minutes page when they are at least 10% of that surface's outcomes. Overlapping read errors do not enter that PAGE sum. Cancellation is not excluded from these counters or thresholds."
 		errorFinding.context = "Caller intent, typed error and delivered outcome are unknown. Expected SDK request replacement or closure can return cancellation; a still-wanted operation abandoned after delay can also end canceled. These source possibilities do not establish the cause of the observed errors."
 		errorFinding.action = "Keep the error finding open. Establish the serving API and client artifacts, then seek retained same-window evidence for one still-wanted attempt: model phase, typed error and cancellation context, any successful replacement, and an independently delivered HTTP or app outcome or continued wanted-operation giveup. Do not infer empty app lists or Redis outage from these counters, or suppress cancellation without that evidence. Preserve eligibility and country-exclusion guards. See SIGNALS.md §2.9b."
 		errorFinding.verify = "Require two complete fresh five-minute windows with at least 20 successful initial outcomes and zero model error outcomes or read errors to clear the counter finding. Separately verify the reported still-wanted operation's terminal outcome; model return does not prove HTTP delivery or app recovery. Partial coverage cannot establish recovery."

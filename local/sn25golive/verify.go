@@ -121,7 +121,7 @@ func checkVerifyWithServer(encoded []byte, policy *protocol.Policy, policyHash s
 		settings.TrailTtlGrace != second(v.TrailTTLGraceSeconds) || settings.EgressTtl != second(v.EgressTTLSeconds) ||
 		settings.EgressRefreshInterval != second(v.EgressRefreshSeconds) || settings.StatsPeriod != second(v.StatsPeriodSeconds) ||
 		settings.ReliabilityAMin != int64(v.ReliabilityAMin) || settings.EgressHashV4Prefix != v.EgressIPv4Prefix || settings.EgressHashV6Prefix != v.EgressIPv6Prefix ||
-		settings.EgressHashKeyId != v.EgressHashKeyID || settings.SoftLimitsEnabled != v.SoftGuardrailsEnabled ||
+		settings.EgressHashKeyId != v.EgressHashKeyID || v.SoftGuardrailsEnabled ||
 		settings.SeedRateHardLimit != int64(v.HardSeedPerMinutePerSource) || settings.ExtendRateHardLimit != int64(v.HardExtendPerMinutePerSource) ||
 		settings.ActiveTrailsHardLimit != int64(v.HardActiveTrailsPerSource) || !bytes.Equal(settings.EgressHashKey, egressHashKey) {
 		return nil, errors.New("loaded settings differ from the policy's verify section")

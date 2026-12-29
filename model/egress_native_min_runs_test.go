@@ -223,14 +223,12 @@ func TestNativeMinRunsSpanFollowsTheProbePacing(t *testing.T) {
 }
 
 // Providers with enough runs are decided as without the minimums: by the
-// ratio, ARIN non-quality and the modern provider gate.
+// ratio and ARIN non-quality.
 func TestNativeMinRunsKeepMeasuredProvidersUnchanged(t *testing.T) {
 	for _, c := range []struct {
 		name           string
 		counts         ProviderEgressHealthCounts
 		arinNonQuality bool
-		modernGate     bool
-		modern         bool
 		quality, speed bool
 		reason         string
 	}{
@@ -240,11 +238,9 @@ func TestNativeMinRunsKeepMeasuredProvidersUnchanged(t *testing.T) {
 		{name: "a day's runs", counts: nativeMinRunsTestCounts(19, 20, 7*time.Hour), quality: true, speed: true},
 		{name: "three runs over forty minutes", counts: nativeMinRunsTestCounts(3, 3, 40*time.Minute), quality: true, speed: true},
 		{name: "arin non-quality", counts: nativeMinRunsTestCounts(10, 10, 4*time.Hour), arinNonQuality: true, speed: true, reason: ProviderExcludedArinNonQuality},
-		{name: "modern gate, no evidence", counts: nativeMinRunsTestCounts(10, 10, 4*time.Hour), modernGate: true, reason: ProviderExcludedNotModern},
-		{name: "modern gate, modern", counts: nativeMinRunsTestCounts(10, 10, 4*time.Hour), modernGate: true, modern: true, quality: true, speed: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			settings := modernGateTestSettings(c.modernGate)
+			settings := DefaultEgressIndexSettings()
 			clientId := server.NewId()
 			filter := onlineSuccessTestFilter(
 				map[server.Id]ProviderEgressHealthCounts{clientId: c.counts},
@@ -252,69 +248,22 @@ func TestNativeMinRunsKeepMeasuredProvidersUnchanged(t *testing.T) {
 				settings,
 			)
 			filter.arinNonQuality[clientId] = c.arinNonQuality
-			filter.modernEvidence = map[server.Id]*ProviderModernEvidenceRecord{}
-			if c.modern {
-				record := modernGateTestRecord(true, true, 0)
-				record.MeasuredAt = onlineSuccessTestNow.Add(-time.Hour)
-				record.FirstMeasuredAt = onlineSuccessTestNow.Add(-2 * time.Hour)
-				filter.modernEvidence[clientId] = record
-			}
 			decision := onlineSuccessTestDecide(filter, clientId, "us", settings)
 			if decision.quality != c.quality || decision.speed != c.speed || decision.reason != c.reason || !decision.online || !decision.counted || decision.hardExcluded {
 				t.Fatalf("decision %+v, want quality=%t speed=%t reason=%q, online and counted", decision, c.quality, c.speed, c.reason)
-			}
-			// a passing ratio puts it in the gate's population, as before
-			if c.reason != ProviderExcludedHealth && (!decision.speedBeforeModernGate || decision.qualityBeforeModernGate != !c.arinNonQuality || decision.modernOutcome == "") {
-				t.Fatalf("decision %+v, want the modern gate's population as without the minimums", decision)
 			}
 		})
 	}
 }
 
-// The modern provider gate reads only the providers the other rules admit: a
-// provider short for both buckets is outside the gate's population, with no
-// gate outcome, and stays unprobed with the gate on. Two runs admit it to
-// Speed before the gate, and from there the gate reads it like any Speed
-// provider.
-func TestNativeMinRunsComeBeforeTheModernProviderGate(t *testing.T) {
-	settings := modernGateTestSettings(true)
-	single, double, measured := server.NewId(), server.NewId(), server.NewId()
-	filter := onlineSuccessTestFilter(
-		map[server.Id]ProviderEgressHealthCounts{
-			single:   nativeMinRunsTestCounts(1, 1, 0),
-			double:   nativeMinRunsTestCounts(2, 2, 20*time.Minute),
-			measured: nativeMinRunsTestCounts(10, 10, 4*time.Hour),
-		},
-		map[server.Id]string{single: "us", double: "us", measured: "us"},
-		settings,
-	)
-	filter.modernEvidence = map[server.Id]*ProviderModernEvidenceRecord{}
-
-	singleDecision := onlineSuccessTestDecide(filter, single, "us", settings)
-	if singleDecision.reason != ProviderExcludedUnprobed || singleDecision.qualityBeforeModernGate || singleDecision.speedBeforeModernGate || singleDecision.modernOutcome != "" || !singleDecision.online || !singleDecision.counted {
-		t.Fatalf("one run with the gate on: %+v, want unprobed outside the gate's population", singleDecision)
-	}
-	doubleDecision := onlineSuccessTestDecide(filter, double, "us", settings)
-	if doubleDecision.reason != ProviderExcludedNotModern || doubleDecision.qualityBeforeModernGate || !doubleDecision.speedBeforeModernGate || doubleDecision.quality || doubleDecision.speed || doubleDecision.modernOutcome != ProviderModernOutcomeNoEvidence {
-		t.Fatalf("two runs with the gate on and no evidence: %+v, want Speed before the gate, then not_modern", doubleDecision)
-	}
-
-	shadow := newProviderModernGateShadowCounts()
-	for _, clientId := range []server.Id{single, double, measured} {
-		countProviderModernGateShadow(shadow, onlineSuccessTestDecide(filter, clientId, "us", settings))
-	}
-	connect.AssertEqual(t, shadow[RankModeQuality][ProviderModernOutcomeNoEvidence], int64(1))
-	connect.AssertEqual(t, shadow[RankModeSpeed][ProviderModernOutcomeNoEvidence], int64(2))
-}
-
 // The minimums fail closed: facts that say nothing of the URL runs behind a
 // passing ratio, the zero value, admit the provider to neither native bucket.
-// It stays online and counted as unprobed, outside the modern provider gate's
-// population, until a pass gathers runs that meet a minimum.
+// It stays online and counted as unprobed until a pass gathers runs that meet
+// a minimum.
 func TestNativeMinRunsFailClosedWithoutRuns(t *testing.T) {
 	passing := true
-	decision := decideProviderEgress(&providerEgressFacts{egressQuality: &passing}, false)
-	if decision.quality || decision.speed || decision.qualityBeforeModernGate || decision.speedBeforeModernGate || decision.modernOutcome != "" {
+	decision := decideProviderEgress(&providerEgressFacts{egressQuality: &passing})
+	if decision.quality || decision.speed {
 		t.Fatalf("a passing ratio with no runs stated was admitted: %+v", decision)
 	}
 	if decision.reason != ProviderExcludedUnprobed || !decision.online || !decision.counted || decision.hardExcluded {
@@ -326,11 +275,11 @@ func TestNativeMinRunsFailClosedWithoutRuns(t *testing.T) {
 // the provider out of Quality as unprobed, and both met admit both.
 func TestNativeMinRunsEachMinimumAdmitsItsBucket(t *testing.T) {
 	passing := true
-	speedOnly := decideProviderEgress(&providerEgressFacts{egressQuality: &passing, speedRunsMet: true}, false)
+	speedOnly := decideProviderEgress(&providerEgressFacts{egressQuality: &passing, speedRunsMet: true})
 	if speedOnly.quality || !speedOnly.speed || speedOnly.reason != ProviderExcludedUnprobed || !speedOnly.online || !speedOnly.counted {
 		t.Fatalf("the Speed minimum met: %+v, want Speed alone, unprobed", speedOnly)
 	}
-	both := decideProviderEgress(&providerEgressFacts{egressQuality: &passing, qualityRunsMet: true, speedRunsMet: true}, false)
+	both := decideProviderEgress(&providerEgressFacts{egressQuality: &passing, qualityRunsMet: true, speedRunsMet: true})
 	if !both.quality || !both.speed || both.reason != "" || !both.online || !both.counted {
 		t.Fatalf("both minimums met: %+v, want Quality and Speed", both)
 	}

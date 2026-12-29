@@ -3,6 +3,7 @@ package model
 // Where an agent key's proxy may be opened, without a database.
 
 import (
+	"context"
 	"testing"
 
 	"github.com/urnetwork/connect"
@@ -24,7 +25,7 @@ func agentKeyTestCountries(countryCodes ...string) (countryIds map[string]server
 		}
 	}
 	previous := countryCodeConnectCountries
-	countryCodeConnectCountries = func() map[string]*connectCountry { return countries }
+	countryCodeConnectCountries = func(context.Context) map[string]*connectCountry { return countries }
 	return countryIds, func() { countryCodeConnectCountries = previous }
 }
 

@@ -362,7 +362,7 @@ func (self pgSelectionPopulationProbe) check(ctx context.Context, env *probeEnv)
 		observed: fmt.Sprintf("connected=%d raw_supply=%d eligible=%d derived=%d inactive=%d eligibility_ready=%s normal=%d forced=%d egress_health=%s fresh_passing_excluding_tls=%s egress_locations=%s tls_integrity_armed=%t tls_authentication_failures=%d target=%s",
 			connected, rawSupply, eligible, derived, inactive, eligibilityState, normalCount, forcedCount, rows[0].str(5), rows[0].str(6), rows[0].str(7), tlsIntegrityArmed, tlsAuthenticationFailures, targetLocation),
 		evidence: fmt.Sprintf("cache_schema=%s normal_document_bytes=%d forced_document_bytes=%d; stable family markers qualify complete aggregate counts; TLS-integrity evidence is aggregate-only and the compatibility query does not require the pending column to exist", cache.schema, cache.normalBytes, cache.forcedBytes),
-		action:   "Split the score predicates and inspect the deployed provider.yml enable_egress_test value before changing provider connectivity or cache TTLs.",
+		action:   "Split the score predicates before changing provider connectivity or cache TTLs.",
 		verify:   "A fresh UpdateClientScores run produces complete stable-schema documents with a nonzero normal count for the same baseline market. Independently verify eligibility and the owning predicate if a valid zero persists.",
 		playbook: "SIGNALS.md §2.9 and §5.9",
 	})

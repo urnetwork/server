@@ -22,27 +22,11 @@ type ExportStatsArgs struct {
 type ExportStatsResult struct {
 }
 
-// exportStatsDisabled halts the audit stats export loop. Re-enabled
-// 2026-08-08 (user decision) together with the real provider event feed
-// (SweepProviderAuditEvents / STATS3.md): the public /stats/last-90 blob now
-// refreshes continuously instead of requiring a manual
-// `bringyourctl stats export`.
-//
-// The original gating reason was CADENCE, not the export itself:
-// ComputeStats90 runs its 90-day aggregate passes (four, since the
-// extender/packets/superspeed series were removed -- see STATS3.md), and the
-// old loop ran them every 30 SECONDS against the primary (ReplicaDb still
-// lands on the primary until a replica is attached). The series has daily
-// granularity, so the loop now runs every exportStatsInterval instead -- the
-// same load argument that gated it, answered by cadence rather than by
-// disabling.
-const exportStatsDisabled = false
-
-// exportStatsInterval is how often the public stats blob recomputes. Daily
-// granularity data + a 15-minute provider sweep cadence means anything
-// tighter than minutes is waste; hourly keeps the primary load negligible
-// (4 aggregate passes/hour vs the old 30-second loop) while the public feed
-// stays fresh well within a day's resolution.
+// exportStatsInterval is how often the public stats blob (/stats/last-90)
+// recomputes. ComputeStats90 runs four 90-day aggregate passes against the
+// primary (ReplicaDb lands there until a replica is attached), and the series
+// has daily granularity, fed by a 15-minute provider sweep (STATS3.md), so
+// hourly keeps it fresh well within a day's resolution at a negligible load.
 const exportStatsInterval = 1 * time.Hour
 
 // exportStatsMaxTime gives the four 90-day aggregate passes enough headroom
@@ -53,9 +37,6 @@ const exportStatsInterval = 1 * time.Hour
 const exportStatsMaxTime = 10 * time.Minute
 
 func ScheduleExportStats(clientSession *session.ClientSession, tx server.PgTx) {
-	if exportStatsDisabled {
-		return
-	}
 	task.ScheduleTaskInTx(
 		tx,
 		ExportStats,
@@ -71,11 +52,6 @@ func ExportStats(
 	exportStats *ExportStatsArgs,
 	clientSession *session.ClientSession,
 ) (*ExportStatsResult, error) {
-	if exportStatsDisabled {
-		// an already-pending task row runs once as a no-op; the post hook
-		// does not reschedule, which ends the chain
-		return &ExportStatsResult{}, nil
-	}
 	stats := model.ComputeStats90(clientSession.Ctx)
 	model.ExportStats(clientSession.Ctx, stats)
 	return &ExportStatsResult{}, nil

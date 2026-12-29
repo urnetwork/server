@@ -85,19 +85,17 @@ Tests:
 
 - **The sweeps.** Every column but `destination_id` has the readers above.
   They go in phase 2, reader by reader.
-- **The provider totals consumer.** The per-task reader
+- **The provider totals consumer** is gone: the per-task reader
   (`ApplyLegacyProviderTotals`), the drain chain (`drain_legacy_provider_totals`),
-  their claim shares, metrics, dashboard panels and `provider_totals.yml` stay,
-  to consume the rows already queued on Main and the rows older binaries queue
-  while a rollout replaces them. Remove them once every service runs a binary
-  from this change and Main shows none left:
+  their claim shares, metrics, dashboard panels and `provider_totals.yml`
+  stayed only until no queued row was left. A deployment that ran a binary from
+  before 2026-11-11 first runs one from between the two changes until this
+  returns 0, because this version has no reader for the rows:
 
   ```sql
   SELECT count(*) FROM pending_task
   WHERE function_name LIKE '%ApplyLegacyProviderTotals';
   ```
-
-  The drain chain reschedules itself every 5 s while idle.
 - **`account_balance.paid_*`.** Payment completion writes them; only
   `GetAccountBalance` reads them. They belong to the USDC payout path, not the
   split, and go with the USDC retirement.

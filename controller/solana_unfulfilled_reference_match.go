@@ -53,7 +53,7 @@ func DefaultSolanaUnfulfilledReferenceSettings() *SolanaUnfulfilledReferenceSett
 	return &SolanaUnfulfilledReferenceSettings{
 		// twice the thousand the leg read before
 		MaxRecords: 2000,
-		// as the receiver leg's: every quote is more
+		// every quote is more
 		DustUsd: 0.5,
 	}
 }

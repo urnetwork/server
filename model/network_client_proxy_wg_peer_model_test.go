@@ -718,9 +718,13 @@ func TestCreateProxyWgConfigRefusals(t *testing.T) {
 			refuse("a host that cannot set secrets", args, userSession, unavailable)
 		}()
 		func() {
-			loadServerProxyConfig := LoadServerProxyConfig
+			loadServerProxyConfig, readConfig, readAgain := LoadServerProxyConfig, readServerProxyConfig, serverProxyConfigReadAgain
 			LoadServerProxyConfig = func() ServerProxyConfig { return ServerProxyConfig{} }
-			defer func() { LoadServerProxyConfig = loadServerProxyConfig }()
+			readServerProxyConfig = func() (ServerProxyConfig, error) { return ServerProxyConfig{}, nil }
+			serverProxyConfigReadAgain = &serverProxyConfigAgain{}
+			defer func() {
+				LoadServerProxyConfig, readServerProxyConfig, serverProxyConfigReadAgain = loadServerProxyConfig, readConfig, readAgain
+			}()
 			refuse("a host that is gone", args, userSession, unavailable)
 		}()
 

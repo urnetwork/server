@@ -348,12 +348,34 @@ change converges without a permanent duplicate or gap.
 The URL probe's `shard_count` is at most 254: prober shard slot 254 is the
 active bandwidth probe's and slot 255 the capability probe's.
 
+## Full tests
+
+About one URL turn in 18, once every provider is tested every 8 hours, carries a
+full test after its URL check: a download of 1 MiB from an ordinary public site
+and one `/ping` of the app's speed test (FP2-PROTOCOL.md §15). Nothing that ranks
+or selects providers reads the results.
+
+- **The schedule runs itself.** The taskworker with URL shard 0 advances it
+  from the lane's census: from the providers on offer every 24 hours to every
+  admitted provider every 8 hours (§15.1). There is nothing to switch on. The
+  deployment names its download sites in `downloads` of qualityprobe.yml.
+  Without them the speed test runs alone, no provider counts as tested, and
+  the schedule stays at its first stage.
+- **It stops itself** while URL turns fall behind, too many downloads fail or
+  the day's downloads are used up. The row "full test" of the provider quality
+  probes dashboard names the stage and the reason of a stop.
+- **Traffic.** In the 8-hour stages 3 to 3.5 MiB a day for each provider, paid from the shard's
+  credit as the URL checks are.
+- **Redis.** The schedule's state is under `{provider_full_test}`. Deleting it
+  starts at the first stage and tests every provider again, at the same pace.
+
 ## Active bandwidth samples
 
-URL probes are sampled-only (FP2FIX.md): a quality tunnel carries randomized
-destination-pool requests and never a fixed target, so a modified provider
-cannot recognize the prober and serve it better. Provider capacity is sampled
-by a separate task, `ProviderBandwidthProbe`
+URL probes are sampled-only (FP2FIX.md): until a URL turn's result is fixed, its
+tunnel carries randomized destination-pool requests and never a fixed target, so
+a modified provider cannot recognize the prober and serve it better. The full
+test above comes after that. Provider capacity is also sampled by a separate
+task, `ProviderBandwidthProbe`
 (`taskworker/work/provider_bandwidth_probe_work.go`), which measures eight
 parallel 2 MiB streams through a provider's tunnel against Cloudflare's
 public speed test (`qualityprobe/bandwidth`).

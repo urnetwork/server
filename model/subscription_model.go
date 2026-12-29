@@ -216,13 +216,6 @@ type TransferPair struct {
 	B server.Id
 }
 
-func NewTransferPair(sourceId server.Id, destinationId server.Id) TransferPair {
-	return TransferPair{
-		A: sourceId,
-		B: destinationId,
-	}
-}
-
 func NewUnorderedTransferPair(a server.Id, b server.Id) TransferPair {
 	// store in ascending order
 	if a.Less(b) {
@@ -2241,7 +2234,8 @@ func createTransferEscrowInTx(
 	if err := validateProberShardAdmissionDeadlineInTx(ctx, tx, shardDeadline); err != nil {
 		return nil, nil, err
 	}
-	if err := validateCompanionContractExpirationInTx(ctx, tx, companionContractId, shardDeadline); err != nil {
+	companionOriginIsSource, err := validateCompanionContractExpirationInTx(ctx, tx, companionContractId, shardDeadline)
+	if err != nil {
 		return nil, nil, err
 	}
 	pending := make(map[server.Id]netEscrowSnapshot, len(balanceIds))
@@ -2315,9 +2309,10 @@ func createTransferEscrowInTx(
 			retiredContractPriority,
 			DefaultContractExpiration.Milliseconds(),
 			streamId,
+			// a companion serves the endpoint its origin contract serves, and
 			// a normalized same-network companion keeps its destination as
 			// its usage origin (subscription_network_escrow.go)
-			contractUsageOriginInsertArg(ctx, sourceNetworkId, destinationNetworkId, companionContractId),
+			contractUsageOriginInsertArg(ctx, sourceNetworkId, destinationNetworkId, companionContractId, companionOriginIsSource),
 		).QueryRow(func(row pgx.Row) error { return row.Scan(&expirationTime) })
 
 		if 0 < contractTransferByteCount {
@@ -6107,10 +6102,9 @@ func GetContractClose(ctx context.Context, contractId server.Id) (contractClose 
 
 // update 2026-01-30: the net payout byte count and net payout are now tracked in redis
 // update 2026-11-11: settlement no longer writes these counters or
-// account_balance.provided_*. The provided totals are frozen history: only
-// the drain of task rows that older binaries queued still adds to the
-// PostgreSQL columns (subscription_provider_totals_drain.go). GetAccountBalance
-// has no production caller (BILLING-SPLIT.md).
+// account_balance.provided_*. The provided totals are frozen history that
+// nothing adds to. GetAccountBalance has no production caller
+// (BILLING-SPLIT.md).
 
 func accountBalanceNetPayoutByteCountKey(networkId server.Id) string {
 	return fmt.Sprintf("{account_balance_%s}npbc", networkId)

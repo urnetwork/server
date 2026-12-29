@@ -426,7 +426,9 @@ func authNetworkClientWithParentState(authClient *AuthNetworkClientArgs, clientS
 	if refused != nil {
 		return refused, nil
 	}
-	return mintNetworkClient(authClient, clientSession, registration, validateParent, admission, internalProbe...)
+	result, err := mintNetworkClient(authClient, clientSession, registration, validateParent, admission, internalProbe...)
+	countAuthClientHostedProxyRefusal(authClient, result)
+	return result, err
 }
 
 // Parent validation belongs to the transaction that creates the child. Other
@@ -1011,22 +1013,15 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 				// is dark, this cap is not enforced and no count runs at all (see
 				// pro.yml). Provisioning must never be refused while dark. A
 				// provider install (provide intent) is exempt and is not counted:
-				// it never becomes a peer (NetworkPeerCategoryProvider). A hosted
-				// proxy is neither counted nor capped here: its own cap and create
-				// rate govern it (owner decision 2026-11-08). The limit is per
-				// network: an Embed plan raises it (see
-				// network_client_limit_model.go); the peer valve keeps the constant.
+				// it never becomes a peer (NetworkPeerCategoryProvider). A provider
+				// from before the install records is not counted either
+				// (recordlessProviderSql). A hosted proxy is neither counted nor
+				// capped here: its own cap and create rate govern it (owner
+				// decision 2026-11-08). The limit is per network: an Embed plan
+				// raises it (see network_client_limit_model.go); the peer valve
+				// keeps the constant.
 				if Pro().EnforceConcurrentClients && !authClient.ProvideIntent && authClient.ProxyConfig == nil {
-					topLevelClientLimit := networkTopLevelClientLimitInTx(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId)
-					// the count stops at the limit since only the threshold matters
-					topLevelClientCount := countNetworkActiveTopLevelClients(
-						clientSession.Ctx,
-						tx,
-						clientSession.ByJwt.NetworkId,
-						topLevelClientLimit+1,
-						topLevelClientCountExamineBudget,
-					)
-					if topLevelClientLimit <= topLevelClientCount {
+					if networkTopLevelClientCapReached(clientSession.Ctx, tx, clientSession.ByJwt.NetworkId) {
 						authClientResult = &AuthNetworkClientResult{
 							Error: &AuthNetworkClientError{
 								ClientLimitExceeded: true,
@@ -1374,6 +1369,7 @@ func mintNetworkClient(authClient *AuthNetworkClientArgs, clientSession *session
 			if proxyClient != nil {
 				// the next proxies list of the network lists the new proxy
 				bumpNetworkProxyListRevision(clientSession.Ctx, clientSession.ByJwt.NetworkId)
+				countProxyP2pOnlyMinimumCreated(proxyCreateDeviceState)
 				if proxyClient.WgConfig != nil {
 					countProxyWgConfigRequest(proxyWgConfigOpCreate, proxyClient.WgConfig.HasPresharedKey, proxyWgConfigResultOk)
 				}
@@ -2742,13 +2738,23 @@ func RemoveNetworkClients(
 		// same as always -- this path predates the reservation system and
 		// was never gated by the per-network run_once key or the
 		// concurrency cap below either.
+		removed := false
+		// a batch that fails raises: its slot is released all the same, so
+		// the caller's next try reserves it again
+		defer func() {
+			if !removed {
+				server.HandleError(func() {
+					CancelBulkClientRemovalReservation(clientSession.Ctx, reservationId)
+				})
+			}
+		}()
 		_, err := RemoveNetworkClientsBatch(&RemoveNetworkClientsBatchArgs{
 			ClientIds: clientIds,
 		}, clientSession)
 		if err != nil {
-			CancelBulkClientRemovalReservation(clientSession.Ctx, reservationId)
 			return nil, err
 		}
+		removed = true
 		return &RemoveNetworkClientsResult{}, nil
 	}
 
@@ -2949,6 +2955,12 @@ type NetworkClientsResult struct {
 	// whole list
 	NextCursor *string `json:"next_cursor,omitempty"`
 
+	// in the first page of the devices list of an app whose network has more
+	// clients than an app can read (network_client_list_newest.go): the clients
+	// are its newest devices, its providers are left out, and no page follows.
+	// Absent otherwise
+	NewestDevicesOnly bool `json:"newest_devices_only,omitempty"`
+
 	// what the network's plan does with the Pro-only proxy features, in the
 	// proxies list only (GetNetworkProxies)
 	Plan *NetworkProxiesPlan `json:"plan,omitempty"`
@@ -3073,8 +3085,9 @@ type networkClientListFilter struct {
 	clientId *server.Id
 
 	// the listed clients by id, in client id order: the proxies list's ids
-	// from its previous read at an unchanged revision (getNetworkProxyList).
-	// Each still passes every test of the list.
+	// from its previous read at an unchanged revision (getNetworkProxyList),
+	// or a large network's newest devices (newestNetworkDeviceClientIds). Each
+	// still passes every test of the list. Empty lists none.
 	clientIds []server.Id
 
 	afterClientId *server.Id
@@ -3083,7 +3096,9 @@ type networkClientListFilter struct {
 
 // The devices list of GetNetworkClients one device or a page at a time, so an
 // answer is bounded however many devices the network has. A page's
-// `next_cursor` is absent on the last page. An invalid `client_id`, `limit` or
+// `next_cursor` is absent on the last page. An app's first page of a network
+// with more clients than the app can read holds the newest devices alone
+// (network_client_list_newest.go). An invalid `client_id`, `limit` or
 // `cursor`, or a `client_id` with either of the others, is a 400.
 func ListNetworkClients(listNetworkClients *ListNetworkClientsArgs, clientSession *session.ClientSession) (*NetworkClientsResult, error) {
 	filter := &networkClientListFilter{}
@@ -3107,6 +3122,17 @@ func ListNetworkClients(listNetworkClients *ListNetworkClientsArgs, clientSessio
 		}
 		filter.afterClientId = afterClientId
 		filter.limit = limit
+		if afterClientId == nil && appReadsNetworkClientList(clientSession) {
+			if newestClientIds, newestOnly := newestNetworkDeviceClientIds(clientSession.Ctx, clientSession.ByJwt.NetworkId, limit); newestOnly {
+				result, err := getNetworkClientList(clientSession, networkClientListDevices, &networkClientListFilter{
+					clientIds: newestClientIds,
+				})
+				if result != nil {
+					result.NewestDevicesOnly = true
+				}
+				return result, err
+			}
+		}
 	}
 	return getNetworkClientList(clientSession, networkClientListDevices, filter)
 }
@@ -5302,8 +5328,9 @@ func ConnectNetworkClientWithOptions(
 	return
 }
 
-// The exclusive endpoint fence orders retirement; read committed observes its
-// current head after a wait. Conflicts still retry within Tx's existing bound.
+// Deletes the connection's row. With a session signer configured, the exclusive
+// endpoint fence orders retirement and read committed observes its current head
+// after a wait. Conflicts still retry within Tx's existing bound.
 // This is the transport's single final write. When it fails while the
 // handler stays alive, handler expiry never reaches the row; the handler's
 // connection reconcile retires it (RetireNetworkClientHandlerConnection).
@@ -5319,9 +5346,12 @@ func DisconnectNetworkClient(ctx context.Context, connectionId server.Id) error 
 
 	server.Tx(ctx, func(tx server.PgTx) {
 		disconnectErr = nil
+		// only the session journal's signer needs the connection's client
 		var originalClientId *server.Id
-		if err := tx.QueryRow(ctx, `SELECT client_id FROM network_client_connection WHERE connection_id=$1`, connectionId).Scan(&originalClientId); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			server.Raise(err)
+		if providerWorkSessionSourceFromContext(ctx) != nil {
+			if err := tx.QueryRow(ctx, `SELECT client_id FROM network_client_connection WHERE connection_id=$1`, connectionId).Scan(&originalClientId); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				server.Raise(err)
+			}
 		}
 		if originalClientId != nil {
 			providerWorkLockCurrentSessionMutationInTx(ctx, tx, *originalClientId)
@@ -5372,10 +5402,11 @@ func GetConnectedNetworkClientHandlerConnectionIds(ctx context.Context, handlerI
 	return
 }
 
-// Disconnects a row that its live handler no longer holds, with the endpoint
-// fence and session events of DisconnectNetworkClient, but never queues: the
-// shared bridge, the endpoint fence, the session head and the row itself are
-// each taken with a try-lock or SKIP LOCKED, as handler expiry takes them
+// Disconnects a row that its live handler no longer holds, as
+// DisconnectNetworkClient does, but never queues: the row itself, and with a
+// session signer the shared bridge, the endpoint fence and the session head
+// (providerWorkTryLockSessionMutationInTx), are each taken with a try-lock or
+// SKIP LOCKED, as handler expiry takes them
 // (retireNetworkClientHandlerPageInTx). Any one held elsewhere defers the row:
 // deferred is true, and the caller retries it later. A queued retire held a
 // pooled connection, and the caller's whole pass, for as long as the owner
@@ -5413,31 +5444,10 @@ func RetireNetworkClientHandlerConnection(
 			return
 		}
 		server.Raise(errors.Join(err, ctx.Err()))
-		var acquired bool
-		err = tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock_shared(-776::bigint)`).Scan(&acquired)
-		server.Raise(errors.Join(err, ctx.Err()))
-		if !acquired {
+		if !providerWorkTryLockSessionMutationInTx(ctx, tx, clientId) {
 			deferred = true
 			return
 		}
-		err = tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(776,('x'||substr(md5($1::uuid::text),1,8))::bit(32)::int)`, clientId).Scan(&acquired)
-		server.Raise(errors.Join(err, ctx.Err()))
-		if !acquired {
-			deferred = true
-			return
-		}
-		var busy bool
-		err = tx.QueryRow(ctx, `WITH owned AS (
-			 SELECT client_id FROM provider_work_session_head WHERE client_id=$1 FOR UPDATE SKIP LOCKED)
-			 SELECT EXISTS(SELECT 1 FROM provider_work_session_head WHERE client_id=$1)
-			 AND NOT EXISTS(SELECT 1 FROM owned)`, clientId).Scan(&busy)
-		server.Raise(errors.Join(err, ctx.Err()))
-		if busy {
-			deferred = true
-			return
-		}
-		_, err = tx.Exec(ctx, `SELECT set_config('urnetwork.provider_work_cooperating','1',true)`)
-		server.Raise(errors.Join(err, ctx.Err()))
 		// the row itself: its own transport's disconnect or another owner may
 		// hold it, and a row disconnected meanwhile needs nothing
 		var lockedConnectionId server.Id
@@ -5592,16 +5602,20 @@ func RemoveDisconnectedNetworkClients(ctx context.Context, minConnectionTime tim
 	// user out; the reap below hard deletes the row
 	// `NetworkClientReapAfterDeactivate` after deactivate_time. A paid guest's
 	// device is left, since nothing else opens its network (paid_guest_model.go).
-	// Its auth_time moves to now, so the band is not read with it on every run,
-	// and it is looked at again after the next idle time.
+	// Its auth_time stays its last use, which a restore of the plan reads
+	// (unreachable_guest_model.go), so every run finds these few devices again. The
+	// batches after the one that kept them pass over them.
 	markTopLevelBatchCount := 10000
+	paidGuestClientIds := []server.Id{}
 	for {
 		candidateCount := 0
 		var batchCount int64
+		keptClientIds := []server.Id{}
 		server.MaintenanceTx(ctx, func(tx server.PgTx) {
 			// an attempt that does not commit marked nothing
 			candidateCount = 0
 			batchCount = 0
+			keptClientIds = keptClientIds[:0]
 			clientIds := []server.Id{}
 			clientNetworkIds := map[server.Id]server.Id{}
 			result, err := tx.Query(
@@ -5617,7 +5631,8 @@ func RemoveDisconnectedNetworkClients(ctx context.Context, minConnectionTime tim
 							network_client.active = true AND
 							network_client.source_client_id IS NULL AND
 							network_client.auth_time < $1 AND
-							network_client_connection.client_id IS NULL
+							network_client_connection.client_id IS NULL AND
+							NOT (network_client.client_id = ANY($3))
 						ORDER BY network_client.auth_time ASC, network_client.client_id ASC
 						LIMIT $2
 					)
@@ -5637,6 +5652,7 @@ func RemoveDisconnectedNetworkClients(ctx context.Context, minConnectionTime tim
 				`,
 				minTopLevelAuthTime.UTC(),
 				markTopLevelBatchCount,
+				paidGuestClientIds,
 			)
 			server.WithPgResult(result, err, func() {
 				for result.Next() {
@@ -5648,23 +5664,14 @@ func RemoveDisconnectedNetworkClients(ctx context.Context, minConnectionTime tim
 			})
 			candidateCount = len(clientIds)
 			paidGuests := paidGuestNetworkIdsInTx(ctx, tx, slices.Collect(maps.Values(clientNetworkIds)), server.NowUtc())
-			if 0 < len(paidGuests) {
-				keptClientIds := []server.Id{}
-				clientIds = slices.DeleteFunc(clientIds, func(clientId server.Id) bool {
-					if !paidGuests[clientNetworkIds[clientId]] {
-						return false
-					}
-					keptClientIds = append(keptClientIds, clientId)
-					delete(clientNetworkIds, clientId)
-					return true
-				})
-				server.RaisePgResult(tx.Exec(
-					ctx,
-					`UPDATE network_client SET auth_time = $2 WHERE client_id = ANY($1)`,
-					keptClientIds,
-					server.NowUtc(),
-				))
-			}
+			clientIds = slices.DeleteFunc(clientIds, func(clientId server.Id) bool {
+				if !paidGuests[clientNetworkIds[clientId]] {
+					return false
+				}
+				keptClientIds = append(keptClientIds, clientId)
+				delete(clientNetworkIds, clientId)
+				return true
+			})
 			if len(clientIds) == 0 {
 				return
 			}
@@ -5714,6 +5721,7 @@ func RemoveDisconnectedNetworkClients(ctx context.Context, minConnectionTime tim
 		if 0 < batchCount {
 			glog.Infof("[ncm]marked %d abandoned top level clients inactive\n", batchCount)
 		}
+		paidGuestClientIds = append(paidGuestClientIds, keptClientIds...)
 		if candidateCount < markTopLevelBatchCount {
 			break
 		}

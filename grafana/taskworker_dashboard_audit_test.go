@@ -367,14 +367,11 @@ func TestTaskworkerDashboardStepsLongWindowsCoarsely(t *testing.T) {
 }
 
 // Panels whose series a taskworker sets only on an event say so, so No data
-// after a roll reads as the state it is: the provider totals drain sets its
-// position only on a queued row, which settlement stopped queueing; the
-// extender pool gauges only on an epoch's census, build or shadow report; the
-// re-issue cursor only on a page.
+// after a roll reads as the state it is: the extender pool gauges only on an
+// epoch's census, build or shadow report; the re-issue cursor only on a page.
 func TestTaskworkerEventPanelsSayWhenTheyAreEmpty(t *testing.T) {
 	dashboard := readTestDashboard(t, "taskworker.json")
 	for id, part := range map[int]string{
-		68:  "shows No data: the drained state, not a stalled drain",
 		99:  "No data from a restart (every nightly roll)",
 		100: "No data from a restart (every nightly roll)",
 		101: "No data from a restart (every nightly roll)",

@@ -109,6 +109,7 @@ func hostedProxyUpgradeRequired(clientSession *session.ClientSession) *upgradeRe
 	if refusal == nil {
 		return nil
 	}
+	model.CountHostedProxyRefusal(model.HostedProxyRefusedFetch, refusal)
 	return newUpgradeRequired(refusal)
 }
 
@@ -141,9 +142,10 @@ func hostedProxyEndStep(plan *model.HostedProxiesPlan, listingSafe bool) string 
 		keep = "buy a Team month by x402 (POST /x402/purchase, sku_id " + model.TeamX402SkuMonth + "), or " + keep
 	}
 	return fmt.Sprintf(
-		"The network's plan has no hosted proxies from %s, when this proxy stops. To keep it, %s For many proxies, ask about the Embed plan at https://ur.io/embed.",
+		"The network's plan has no hosted proxies from %s, when this proxy stops. To keep it, %s %s",
 		plan.HostedProxiesEndTime.UTC().Format("2006-01-02 15:04 UTC"),
 		keep,
+		model.HostedProxySpecialNeedsMessage,
 	)
 }
 

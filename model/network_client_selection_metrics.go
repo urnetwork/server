@@ -60,6 +60,25 @@ type findProviders2LoadObservation struct {
 	// modern provider (network_client_score_modern.go): refused by
 	// capability without a read
 	unreadNonModernRows int
+	// the traversals the request opened, of every level
+	cursors []*clientScoreCursor
+}
+
+func (self *findProviders2LoadObservation) addCursor(cursor *clientScoreCursor) {
+	if self != nil {
+		self.cursors = append(self.cursors, cursor)
+	}
+}
+
+// Whether every traversal the request opened read all of its pages. One that
+// ended at its row allowance did not, and proves nothing of what it left.
+func (self *findProviders2LoadObservation) everyPageRead() bool {
+	for _, cursor := range self.cursors {
+		if !cursor.everyPageRead() {
+			return false
+		}
+	}
+	return true
 }
 
 // The pools actually offered to positive-quota answer draws in one location
@@ -97,6 +116,7 @@ type findProviders2SelectionObservation struct {
 	targetKind           string
 	targetCountry        string // the one country every location spec resolves to, "" otherwise
 	fallbackLevel        string // the region or country level the location fallback answered from, "" otherwise
+	climbedPastExcluded  bool   // the location fallback left a level the request's own ExcludeClientIds emptied
 	requestClass         string
 	rankMode             string
 	stage                string
@@ -342,8 +362,10 @@ func (self *findProviders2SelectionObservation) complete(resultCount int) {
 // climb ended there, last, so it is explained by that level's supply, not by
 // the narrow target the request named. A climb over targets in more than one
 // country keeps the requested kind, since no one country's supply explains it.
+// So does a climb past a level the request's own exclusions emptied: they
+// explain the answer, whatever the level it ended at.
 func (self *findProviders2SelectionObservation) answeredTargetKind() string {
-	if self.fallbackLevel != "" && clientScoreSupplyCountry(self.targetCountry) {
+	if self.fallbackLevel != "" && !self.climbedPastExcluded && clientScoreSupplyCountry(self.targetCountry) {
 		return self.fallbackLevel
 	}
 	return self.targetKind
@@ -361,6 +383,36 @@ func (self *findProviders2SelectionObservation) targetsWithoutSupply() bool {
 		self.load.missingTargets == 0 &&
 		!self.backfillUnavailable &&
 		self.load.unreadNonModernRows == 0
+}
+
+// Whether the request's own ExcludeClientIds removed every candidate of the
+// targets it has read, the filtered_client_ids boundary of complete with the
+// proof the climb needs: every page of the targets was read, so no candidate
+// was passed over. A candidate ExcludeDestinations removed is not such a one,
+// since the asking window may hold that exit, nor is one any other filter
+// removed. Targets published without a candidate, read before or beside them,
+// change nothing.
+func (self *findProviders2SelectionObservation) targetsExcluded() bool {
+	return 0 < self.loaded &&
+		self.load.missingPages == 0 &&
+		self.load.missingTargets == 0 &&
+		!self.backfillUnavailable &&
+		!self.passedRequestFilters &&
+		self.filterReason() == "filtered_client_ids" &&
+		self.load.everyPageRead()
+}
+
+// Why the location fallback leaves the targets the request has read for the
+// level above them, or "" when it stays.
+func (self *findProviders2SelectionObservation) climbCause() string {
+	switch {
+	case self.targetsWithoutSupply():
+		return findProviders2LocationFallbackNoSupply
+	case self.targetsExcluded():
+		return findProviders2LocationFallbackExcluded
+	default:
+		return ""
+	}
 }
 
 // Classifies actual removed candidates, not the presence of an exclusion

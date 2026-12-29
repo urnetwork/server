@@ -170,22 +170,22 @@ func TestProviderZeroCarryVerdictClearing(t *testing.T) {
 // reason, after the common gates and before the URL-success rule, so a zombie
 // in a country the guard exempts leaves Online as well.
 func TestProviderZeroCarryDecisionIsAHardExclusion(t *testing.T) {
-	decision := decideProviderEgress(&providerEgressFacts{zeroCarry: true, noUrlSuccess: true}, false)
+	decision := decideProviderEgress(&providerEgressFacts{zeroCarry: true, noUrlSuccess: true})
 	if !decision.hardExcluded || decision.reason != ProviderExcludedZeroCarry || decision.online || decision.counted || decision.quality || decision.speed {
 		t.Fatalf("a zero-carry provider decided %+v", decision)
 	}
 	// the exempt country's zombie: no URL success, but the rule does not
 	// apply there, so before the verdict it was online and counted
-	exempt := decideProviderEgress(&providerEgressFacts{egressQuality: new(bool)}, false)
+	exempt := decideProviderEgress(&providerEgressFacts{egressQuality: new(bool)})
 	if !exempt.online || !exempt.counted {
 		t.Fatalf("the exempt country's provider without a verdict decided %+v", exempt)
 	}
-	exempt = decideProviderEgress(&providerEgressFacts{egressQuality: new(bool), zeroCarry: true}, false)
+	exempt = decideProviderEgress(&providerEgressFacts{egressQuality: new(bool), zeroCarry: true})
 	if !exempt.hardExcluded || exempt.online || exempt.counted {
 		t.Fatalf("the exempt country's zombie decided %+v", exempt)
 	}
 	// the common gates keep their own reasons
-	tls := decideProviderEgress(&providerEgressFacts{tlsAuthenticationFailed: true, zeroCarry: true}, false)
+	tls := decideProviderEgress(&providerEgressFacts{tlsAuthenticationFailed: true, zeroCarry: true})
 	if tls.reason != ProviderExcludedTls {
 		t.Fatalf("a TLS quarantine with a verdict counts as %q", tls.reason)
 	}

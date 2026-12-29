@@ -16,11 +16,8 @@ package controller
 //   - a purchase made under the welcome offer this server issued the network
 //     (model.IssueOnboardingOffer) binds through it and redeems it: a line item
 //     whose offer tags carry the configured play_offer_tag (or the tag the
-//     network was issued), or whose signupPromotion names the configured custom
-//     promotion code (onboarding.offer.play_promotion_code; one-time codes
-//     carry no identifier and are never matched), while the offer is
-//     unredeemed and Google's startTime falls inside
-//     [issued_at - 5 min, expires_at);
+//     network was issued), while the offer is unredeemed and Google's startTime
+//     falls inside [issued_at - 5 min, expires_at);
 //   - any other purchase binds to the reporting network as a signed-in report
 //     (model.PlayPurchaseBindingSignedInReport) and redeems nothing, UR Pro and
 //     the data plans alike;
@@ -130,14 +127,12 @@ func playPurchaseOfAnotherNetwork(boundNetworkId server.Id, reason string) playP
 type playWelcomeOfferMatch struct {
 	// offerTag is onboarding.offer.play_offer_tag
 	offerTag string
-	// promotionCode is onboarding.offer.play_promotion_code
-	promotionCode string
 }
 
 // playPurchaseWelcomeOffer names the welcome offer the purchase was made
-// under ("tag:<tag>" or "promotion:<code>"), or "" when it was not: a line
-// item's offer tags carry the configured tag or the tag the network was
-// issued, or its custom promotion code is the configured one.
+// under ("tag:<tag>"), or "" when it was not: a line item's offer tags carry
+// the configured tag or the tag the network was issued. A promotion code
+// replaces the offer, so a purchase made with one is not the welcome offer.
 func playPurchaseWelcomeOffer(sub *PlaySubscription, match playWelcomeOfferMatch, offer *model.OnboardingOffer) string {
 	tags := []string{}
 	if tag := strings.TrimSpace(match.offerTag); tag != "" {
@@ -148,7 +143,6 @@ func playPurchaseWelcomeOffer(sub *PlaySubscription, match playWelcomeOfferMatch
 			tags = append(tags, tag)
 		}
 	}
-	promotionCode := strings.TrimSpace(match.promotionCode)
 	for _, item := range sub.LineItems {
 		if item == nil {
 			continue
@@ -160,11 +154,6 @@ func playPurchaseWelcomeOffer(sub *PlaySubscription, match playWelcomeOfferMatch
 						return "tag:" + tag
 					}
 				}
-			}
-		}
-		if promotionCode != "" && item.SignupPromotion != nil && item.SignupPromotion.VanityCode != nil {
-			if strings.EqualFold(strings.TrimSpace(item.SignupPromotion.VanityCode.PromotionCode), promotionCode) {
-				return "promotion:" + promotionCode
 			}
 		}
 	}
@@ -368,10 +357,8 @@ var playPurchaseBindingRunFunc = func(
 }
 
 var playWelcomeOfferMatchFunc = func() playWelcomeOfferMatch {
-	offer := model.Onboarding().Offer
 	return playWelcomeOfferMatch{
-		offerTag:      offer.PlayOfferTag,
-		promotionCode: offer.PlayPromotionCode,
+		offerTag: model.Onboarding().Offer.PlayOfferTag,
 	}
 }
 

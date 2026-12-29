@@ -379,7 +379,7 @@ func TestAlertRoutingPreservesTheMainPolicyTree(t *testing.T) {
 // operator-owned integration under it remains untouched.
 func TestAlertRoutingPreservesTheHistoricalCompetitionContactName(t *testing.T) {
 	contacts := []grafanaContactPoint{
-		{Uid: "synthetic-other-integration", Name: CompetitionAlertContactName, Type: "email", Settings: map[string]any{"addresses": "operator@notify.example"}},
+		{Uid: "synthetic-other-integration", Name: competitionAlertContactName, Type: "email", Settings: map[string]any{"addresses": "operator@notify.example"}},
 		{Uid: DefaultAlertContactUid, Name: DefaultAlertContactName, Type: "slack", Settings: map[string]any{"url": syntheticSlackWebhookUrl}},
 	}
 	fake, server := newFakeAlertingGrafana(t, contacts, map[string]any{"receiver": DefaultAlertContactName})

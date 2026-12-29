@@ -13,20 +13,27 @@ import (
 	"testing"
 	"time"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/urnetwork/proxy"
 
 	"github.com/urnetwork/server"
 )
 
-// Lists other proxy hosts until restore, with the signing secrets and the
-// WireGuard key as they are.
+// Lists other proxy hosts until restore, for the process and in proxy.yml as it
+// is now, with the signing secrets and the WireGuard key as they are.
 func setTestProxyHosts(hosts map[string]map[string]map[string]int) (restore func()) {
-	loadServerProxyConfig := LoadServerProxyConfig
+	loadServerProxyConfig, readAgain := LoadServerProxyConfig, serverProxyConfigReadAgain
 	serverProxyConfig := loadServerProxyConfig()
 	serverProxyConfig.Hosts = hosts
+	serverProxyConfigBytes, err := yaml.Marshal(&serverProxyConfig)
+	server.Raise(err)
+	pop := server.Vault.PushSimpleResource("proxy.yml", serverProxyConfigBytes)
 	LoadServerProxyConfig = func() ServerProxyConfig { return serverProxyConfig }
+	serverProxyConfigReadAgain = &serverProxyConfigAgain{}
 	return func() {
-		LoadServerProxyConfig = loadServerProxyConfig
+		LoadServerProxyConfig, serverProxyConfigReadAgain = loadServerProxyConfig, readAgain
+		pop()
 	}
 }
 

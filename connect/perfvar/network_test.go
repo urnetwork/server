@@ -42,6 +42,9 @@ type simulatedTunNode struct {
 	tun        *clientconnect.Tun
 	address    netip.Addr
 	deliveries chan []byte
+	// sees each packet that leaves, for the writers to the node's sockets; nil
+	// without any
+	sockets atomic.Pointer[sdkDeviceSockets]
 }
 
 // A diagnostic observer borrows one complete IP packet exactly as it leaves a
@@ -188,6 +191,9 @@ func (self *simulatedIPNetwork) readTun(node *simulatedTunNode) {
 		for _, packetBytes := range packets[:packetCount] {
 			if observer := self.packetObserver.Load(); observer != nil {
 				(*observer)(node.name, packetBytes)
+			}
+			if sockets := node.sockets.Load(); sockets != nil {
+				sockets.packetLeft(packetBytes)
 			}
 			destinationAddress, ok := ipv4Destination(packetBytes)
 			if !ok {
@@ -423,6 +429,19 @@ func (self *simulatedIPNetwork) updateNodeProfiles(
 			}
 		},
 	)
+}
+
+// Has sockets see what leaves the node of tun from now on.
+func (self *simulatedIPNetwork) setSockets(tun *clientconnect.Tun, sockets *sdkDeviceSockets) error {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	for _, node := range self.nodes {
+		if node.tun == tun {
+			node.sockets.Store(sockets)
+			return nil
+		}
+	}
+	return errors.New("the network has no such TUN")
 }
 
 // Construction can recover the stable simulator node identity without relying

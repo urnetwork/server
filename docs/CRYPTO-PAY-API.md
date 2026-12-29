@@ -629,6 +629,8 @@ customer asks for one. Each is a dry run that prints a digest, then a commit of 
   (any reason but `orphaned`) or ignored moves to the receipt state `returned`, an unfulfilled USDC payment to the
   reason `returned`, with the outgoing transaction. Neither counts as uncredited, alerts, holds a gift invoice from
   its unlink, nor can be credited.
+- `bringyourctl crypto not-a-payment` closes the record of an unfulfilled USDC transfer that is not a customer's payment,
+  one signature at a time, with the same effect and a `not_a_payment` event.
 
 ### Alerts and metrics
 

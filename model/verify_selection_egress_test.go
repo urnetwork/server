@@ -11,8 +11,8 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// A singleton set makes every stale-address failure deterministic. None may
-// consume an eligibility token; a subsequent valid connection re-enrolls it.
+// A singleton set makes every stale-address failure deterministic. A subsequent
+// valid connection re-enrolls the provider.
 func TestVerifySelectionRejectsStaleEgressMembership(t *testing.T) {
 	for _, mutation := range []string{"expired-reverse", "missing-reverse", "missing-forward", "ambiguous-forward", "foreign-forward", "multiple-addresses"} {
 		t.Run(mutation, func(t *testing.T) {
@@ -52,13 +52,6 @@ func TestVerifySelectionRejectsStaleEgressMembership(t *testing.T) {
 				if testVerifyEligible(ctx, clientId) {
 					t.Fatal("stale candidate was not evicted")
 				}
-				server.Redis(ctx, func(r server.RedisClient) {
-					count, err := r.Exists(ctx, verifyEligibilityTokenKey(clientId)).Result()
-					server.Raise(err)
-					if count != 0 {
-						t.Fatal("unattributable candidate spent an eligibility token")
-					}
-				})
 			})
 		})
 	}
