@@ -203,8 +203,15 @@ func testE2eMailUnderRealProofs(t *testing.T, mode sidecar.SmtpMode, script *sid
 			if err != nil {
 				return nil, err
 			}
+			// smtpedge knows a network from its first preamble on: until then its gate answers TRY_LATER, and the sender
+			// asks again (DESIGN.md §14.5), so a hold that no refused part made is no end yet
 			result, err := world.AwaitMailSendResult(ctx, sender, client, sent.SendId, func(result *sidecar.SmtpSendResult) bool {
-				return len(result.Domains) == 1 && result.Domains[0].Outcome != sidecar.SmtpOutcomeQueued
+				if len(result.Domains) != 1 {
+					return false
+				}
+				_, refused := prover.counts()
+				outcome := result.Domains[0].Outcome
+				return outcome != sidecar.SmtpOutcomeQueued && (outcome != sidecar.SmtpOutcomeDeferred || refused != 0)
 			}, &mailSettings)
 			if err != nil {
 				return nil, err
