@@ -27,6 +27,7 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/api/handlers"
 	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
@@ -38,6 +39,9 @@ const (
 	tierStoresProGroup   = "urnetwork_pro"
 	tierStoresProMonthly = "supporter_monthly_26"
 	tierStoresProYearly  = "supporter_yearly_26"
+
+	// 10 GB, by owner decision 1341
+	tierStoresStorageByteCount = 10_000_000_000
 )
 
 // One compute plan as every store and Stripe sells it (§48.5).
@@ -332,7 +336,22 @@ func (self *tierDesk) lastPaidSubscription() string {
 	return body.Data.Object.Parent.SubscriptionDetails.Subscription
 }
 
-// The six plans every surface answers, in the plan sheet's order (§48.4).
+// What pro.yml sells Pro and a Team for, and the storage that a paid plan and each seat include, as decided (owner
+// decisions 922 and 1341), until the returned function runs. The test's stack has no pro.yml, and the sheet's prices are
+// those that a checkout charges.
+func tierStoresSellPlans() func() {
+	restorePro := model.Testing_SetProPriceTiers(model.Testing_ProPriceTier(model.PriceTierStandard, 5, 40))
+	restoreTeam := model.Testing_SetTeamPrices(model.Testing_TeamPrices{
+		BaseUsd: 10, BaseYearUsd: 80, SeatUsd: 10, SeatYearUsd: 80, IncludedSeats: 3, TransferTibUsd: 3,
+		SeatQuotas: []string{"storage"}, StorageByteCount: tierStoresStorageByteCount,
+	})
+	return func() {
+		restoreTeam()
+		restorePro()
+	}
+}
+
+// The six plans every surface answers, in the plan sheet's order (§48.4). Pro keeps its storage on its own devices.
 func tierStoresSheet() []*sidecar.ComputePlan {
 	sheet := []*sidecar.ComputePlan{
 		{Plan: "community", Name: "Community"},
@@ -342,9 +361,14 @@ func tierStoresSheet() []*sidecar.ComputePlan {
 		sheet = append(sheet, &sidecar.ComputePlan{
 			Plan: plan.tier, Name: plan.name, MonthNanoUsd: plan.cents * computeLedgerCredit / 100, Tier: plan.tier,
 			ComputeCredits: plan.credits, GrantNanoUsd: plan.grantNanoUsd, AppStoreProductId: plan.productId, PlayProductId: plan.productId,
+			StorageByteCount: tierStoresStorageByteCount,
 		})
 	}
-	return append(sheet, &sidecar.ComputePlan{Plan: "team", Name: "Team", MonthNanoUsd: 10 * computeLedgerCredit, YearNanoUsd: 80 * computeLedgerCredit})
+	return append(sheet, &sidecar.ComputePlan{
+		Plan: "team", Name: "Team", MonthNanoUsd: 10 * computeLedgerCredit, YearNanoUsd: 80 * computeLedgerCredit, IncludedSeats: 3,
+		SeatMonthNanoUsd: 10 * computeLedgerCredit, SeatYearNanoUsd: 80 * computeLedgerCredit, TransferTibNanoUsd: 3 * computeLedgerCredit,
+		StorageByteCount: tierStoresStorageByteCount,
+	})
 }
 
 // Holds the plans to the sheet the stores sell by.
@@ -375,6 +399,7 @@ func TestE2eUserTier7(t *testing.T) {
 			sold = append(sold, plan.productId)
 		}
 		defer stores.install(sold...)()
+		defer tierStoresSellPlans()()
 		world.publishCatalog(ctx, 1)
 
 		// Sam's iPhone is in Germany, Ivo's phone in Japan and Dana pays on the web.
