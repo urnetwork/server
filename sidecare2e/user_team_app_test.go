@@ -490,7 +490,8 @@ func userTeam1KeepsLink(keys *s12SdkKeyStore, link string) bool {
 	return false
 }
 
-// The team's app on a phone whose store an earlier app of the person's left: signed in as root, enrolled and running.
+// The team's app on a phone whose store an earlier app of the person's left: signed in as root, enrolled and running, and
+// it asked to be let in by the link in that store.
 func openUserTeam1TeamPhone(ctx context.Context, t testing.TB, world *World, root string, keys *s12SdkKeyStore) (*userSdkPhone, func()) {
 	t.Helper()
 	space := newUserStart5EntryPhoneSpace(t, world)
@@ -501,10 +502,28 @@ func openUserTeam1TeamPhone(ctx context.Context, t testing.TB, world *World, roo
 	// the phone's own client registered with this space; the person's sign-in is what the Team routes take
 	space.GetApi().SetByJwt(root)
 	phone.app.Team().SetApi(space.GetApi())
+	askUserTeam1ByKeptLink(ctx, t, phone.app, space.GetApi())
 	return phone, func() {
 		phone.close(t)
 		space.Close()
 	}
+}
+
+// The page an app opens on in a team that has yet to let its device in (DESIGN-UI.md's TM2): it asks by the link the app
+// kept when the person joined, and shows the number that whoever invited them compares.
+func askUserTeam1ByKeptLink(ctx context.Context, t testing.TB, app *sdk.Sidecar, api *sdk.Api) {
+	t.Helper()
+	page := app.OpenTeamAskViewController(api)
+	defer page.Close()
+	page.Start()
+	userRecoveryWait(ctx, t, "the app's page to ask by the link it kept", func() (bool, error) {
+		shown := page.GetSnapshot()
+		if shown.DeviceId == sdk.SidecarTeamAskWaits && shown.SafetyNumber.Len() == 12 {
+			return true, nil
+		}
+		words, err := json.Marshal(shown)
+		return false, errors.Join(err, fmt.Errorf("it shows %s", words))
+	})
 }
 
 // The new phone stands in the log the link names, as its person's own first device, let in on the link.

@@ -480,7 +480,7 @@ func TestE2eUserImp7Driven(t *testing.T) {
 		desk.UseEnclaveSshDialForTest(t, deskRelay.dial)
 		terminal := world.desk.cli.converse(ctx, []userFlAnswer{{question: "Attach to an existing session on enclave", reply: "y"},
 			{until: "Type /help for commands.", reply: userImportDrivenTyped}, {until: userImportDrivenTold, reply: "/quit"}}, "harness", "--enclave="+stack, "--plain")
-		if terminal.err != nil || strings.Count(terminal.output, "Agent "+agentId) != 1 || !strings.Contains(terminal.output, runId.String()) ||
+		if terminal.err != nil || strings.Count(terminal.output, "Session "+agentId) != 1 || !strings.Contains(terminal.output, runId.String()) ||
 			!strings.Contains(terminal.output, "Attached to remote agent "+agentId) {
 			t.Fatalf("ur harness --enclave=%s: %v, relayed %s\n%s", stack, terminal.err, deskRelay.told(), terminal.output)
 		}

@@ -129,7 +129,6 @@ type userTeam2Answer struct {
 	userDecTeamAnswer
 	IdpId       string `json:"idp_id"`
 	SsoRequired bool   `json:"sso_required"`
-	Changed     bool   `json:"changed"`
 	ScimBearer  string `json:"scim_bearer"`
 	ScimUrl     string `json:"scim_url"`
 	ScimOn      bool   `json:"scim_on"`
@@ -148,6 +147,27 @@ func userTeam2Act(t testing.TB, what string, answer string, err error) *userTeam
 // Expects one more statement in the team's log.
 func (self *userTeam2Leaver) signed(statement string) {
 	self.statements = append(self.statements, statement)
+}
+
+// An entry of the team's log, as Ana's app lists it.
+type userTeam2AdminEvent struct {
+	Action   string    `json:"action"`
+	TargetId server.Id `json:"target_id"`
+}
+
+// The team's whole log on Ana's phone, oldest entry first, and the answer that held it.
+func (self *userTeam2Leaver) adminEvents(t testing.TB) (string, []*userTeam2AdminEvent) {
+	t.Helper()
+	log, err := self.phone.Team().AdminEvents(`{"after":0,"limit":100}`)
+	page := &struct {
+		userDecTeamAnswer
+		Events []*userTeam2AdminEvent `json:"events"`
+		More   bool                   `json:"more"`
+	}{}
+	if err != nil || json.Unmarshal([]byte(log), page) != nil || !page.Ok || page.More {
+		t.Fatalf("Ana's app does not read the team's log: %d bytes, %v", len(log), err)
+	}
+	return log, page.Events
 }
 
 // 1. The provider, the rule that everybody uses it, and the directory's bearer with two groups.
@@ -187,8 +207,14 @@ func (self *userTeam2Leaver) connect(ctx context.Context, t testing.TB) {
 		t.Errorf("Ana requires a provider she never came in through: ok %t, %s, %q", early.Ok, early.Code, early.Message)
 	}
 	self.oidc.signInOwner(t, ctx, self.team)
-	if required := require(); !required.Ok || !required.SsoRequired || !required.Changed {
+	if required := require(); !required.Ok || !required.SsoRequired {
 		t.Fatalf("Ana requires the provider: %q, %s", required.Code, required.Message)
+	}
+	// this call made the rule: the team's log ends with it, and holds no other
+	_, events := self.adminEvents(t)
+	made := slices.DeleteFunc(slices.Clone(events), func(event *userTeam2AdminEvent) bool { return event.Action != model.AdminEventActionSsoRequiredOn })
+	if len(made) != 1 || events[len(events)-1] != made[0] {
+		t.Fatalf("the team's log holds the rule %d times, among %d entries", len(made), len(events))
 	}
 	shown := ""
 	awaitUserDecTeam(ctx, t, self.phone, "that the team requires its provider", func(*userDecTeam) bool {
@@ -721,19 +747,8 @@ func (self *userTeam2Leaver) leaveProvider(ctx context.Context, t testing.TB, de
 		shown, err := self.phone.Team().State()
 		return err == nil && strings.Contains(shown, `"connected":false`) && !strings.Contains(shown, self.idpId) && !strings.Contains(shown, `"sso_required":true`)
 	})
-	log, err := self.phone.Team().AdminEvents(`{"after":0,"limit":100}`)
-	page := &struct {
-		userDecTeamAnswer
-		Events []*struct {
-			Action   string    `json:"action"`
-			TargetId server.Id `json:"target_id"`
-		} `json:"events"`
-		More bool `json:"more"`
-	}{}
-	if err != nil || json.Unmarshal([]byte(log), page) != nil || !page.Ok || page.More {
-		t.Fatalf("Ana's app does not read the team's log: %d bytes, %v", len(log), err)
-	}
-	last := page.Events[max(len(page.Events)-4, 0):]
+	log, events := self.adminEvents(t)
+	last := events[max(len(events)-4, 0):]
 	if len(last) != 4 || last[0].Action != model.AdminEventActionIdpRemove || last[1].Action != model.AdminEventActionScimTokenRemove ||
 		last[2].Action != model.AdminEventActionMemberReauthClear || last[2].TargetId != deeId || last[3].Action != model.AdminEventActionSsoRequiredOff {
 		t.Errorf("the team's log does not end with the removal, the bearer's end, Dee's name and the rule's end: %+v", last)

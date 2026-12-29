@@ -755,8 +755,13 @@ func awaitUserBot5DesktopEvent(ctx context.Context, t testing.TB, daemon *userBo
 	waitCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	var after uint64
+	// what the run says of its calls and its queue, for a wait that ends without the event
+	told := []string{}
 	for waitCtx.Err() == nil {
 		batch, err := daemon.events(waitCtx, client, after, 250*time.Millisecond)
+		if waitCtx.Err() != nil {
+			break
+		}
 		if err != nil || batch.Gap {
 			t.Fatalf("read the desktop's events for %s: %v", what, err)
 		}
@@ -769,9 +774,13 @@ func awaitUserBot5DesktopEvent(ctx context.Context, t testing.TB, daemon *userBo
 			if match(&event) {
 				return
 			}
+			switch event.Type {
+			case sidecar.HarnessEventQueueUpdate, sidecar.HarnessEventCallParked, sidecar.HarnessEventCallResumed, sidecar.HarnessEventAgentSettled:
+				told = append(told, string(raw))
+			}
 		}
 	}
-	t.Fatalf("the run did not reach %s: %v", what, waitCtx.Err())
+	t.Fatalf("the run did not reach %s: %v\n%s", what, waitCtx.Err(), strings.Join(told, "\n"))
 }
 
 // Finds the real Harness event on the local daemon, then flushes the signed gate request.
@@ -1057,7 +1066,9 @@ func approveUserBot5Management(ctx context.Context, t testing.TB, phone *sdk.Sid
 // In a Team another member tries. The Team's document leaves Dana's own devices to one another until it turns that off
 // (DESIGN-COMPUTE 7.10, QD-2006): her desktop answers her phone, and Ben's laptop never. Once a rule lets members ask, Ben
 // asks with ur harness request, which opens nothing until Dana, whose desktop it is, approves it on her phone. Then Ben
-// sees the agents' ids and states and may launch nothing and attach to nothing (QD-2083), until Dana takes it back.
+// sees the agents' ids and states and may launch nothing and attach to nothing (QD-2083), until Dana takes it back. The
+// Team stands from before agent_requests, which nobody has turned on: with it a person's device is asked for one of its
+// agents and never for all of them (DESIGN 16.6).
 func TestE2eUserBot5OtherMember(t *testing.T) {
 	run := newUserVariantRun(t, "BOT-5", "node")
 	requireUserSdkFixture(t)
@@ -1078,12 +1089,18 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 		settings.OwnerDeviceCount = 1
 		settings.Tags = nil
 		settings.SidecarLimits["config_bases_per_min"] = 6000
+		standing := sidecar.RemoveAuthFeaturesImplementedForTest(sidecar.AuthFeatureAgentRequests)
+		defer standing()
 		team, err := world.AddTeamNetwork(ctx, settings)
 		if err != nil {
 			t.Fatal(err)
 		}
+		standing()
 		desktop := team.Owner.Devices()[0]
 		core := desktop.Sidecar()
+		if state := desktop.Follower().Client().State(); state.AuthFeatureOn(sidecar.AuthFeatureAgentRequests) || !state.AuthFeatureOn(sidecar.AuthFeatureEnclaves) {
+			t.Fatalf("the Team's features are %s", state.AuthFeatures())
+		}
 		phone := openUserBot5Phone(ctx, t, space, strings.TrimPrefix(team.Owner.Root, "Bearer "))
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, desktop, phone.app)

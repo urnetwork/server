@@ -410,6 +410,15 @@ func (self *caseClose) listenServices(t testing.TB) {
 		sidecartest.CaseSurpriseError, `no (Pro )?data amount configured `, 0, 64); err != nil {
 		t.Fatal(err)
 	}
+	// said as a store of config's model files starts, for each file: the api's own once a process, and a case's own
+	released, err := sidecar.InferReleasedModelFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := surprises.Expect("a case's config has its scripted engine's files at most, and the api names each file of a release that it lacks",
+		sidecartest.CaseSurpriseError, `\[compute-models\]config does not hold [0-9a-f]{64} \([^)]+\), which a release asks for`, 0, 8*len(released)); err != nil {
+		t.Fatal(err)
+	}
 	surprises.Collect(func(ctx context.Context) error {
 		log, err := self.readServiceLog()
 		if err != nil {

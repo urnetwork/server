@@ -29,6 +29,8 @@ const programCanary = "ur_sk_70a2f84c10420c892c702d9a34a0fc0d"
 // Reviews program's export and writes it to a file of the test's own.
 func (self *programWorld) export(ctx context.Context, t testing.TB, program sidecar.Id, history bool) (string, *sidecar.ProgramExportReview) {
 	t.Helper()
+	// an export in process is the person's app's, whose core has a member replica; ur daemon's goes by its own methods
+	defer self.core.UseMemberReplicaForTest(t)()
 	exports, err := self.core.ProgramExport()
 	if err != nil {
 		t.Fatal(err)

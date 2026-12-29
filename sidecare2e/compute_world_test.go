@@ -95,6 +95,8 @@ func newComputeLedgerWorldOnDomain(t testing.TB, domain string) *computeLedgerWo
 	settings := DefaultWorldSettings()
 	settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm}
 	settings.CaseClose = caseCloseRunning.Load()
+	// what evs has yet to purge as it stops, over a minute's wait, is nothing a case here reads
+	settings.EvsPurgeDrainTimeout = time.Second
 	configureComputeLedgerWorld(settings, domain)
 	world := attachComputeLedgerWorld(t, NewWorld(t, settings))
 	if err := world.Start(worldBlockComputeLedger); err != nil {

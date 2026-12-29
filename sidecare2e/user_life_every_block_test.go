@@ -179,6 +179,7 @@ func TestE2eUserLife6EveryBlock(t *testing.T) {
 	older := copyLife6EvsArtifact(t, olderPath, olderDigest, life6EvsOlderServer)
 	smoke := defaultWorldSmokeSettings()
 	e2eTestEnv().Run(t, func(t testing.TB) {
+		useLife6OlderAuthFeatures(t)
 		var clusters []*server.FileClusterConfig
 		settings := DefaultWorldSettings()
 		settings.Blocks = slices.DeleteFunc(slices.Clone(settings.Blocks), func(name string) bool { return name == WorldBlockEvs })

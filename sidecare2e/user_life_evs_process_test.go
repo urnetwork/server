@@ -49,6 +49,7 @@ func TestE2eUserLife6HostedEvsProcessRollback(t *testing.T) {
 	older := copyLife6EvsArtifact(t, olderPath, olderDigest, life6EvsOlderServer)
 	newer := copyLife6EvsArtifact(t, newerPath, newerDigest, life6EvsNewerServer)
 	e2eTestEnv().Run(t, func(t testing.TB) {
+		useLife6OlderAuthFeatures(t)
 		var clusters []*server.FileClusterConfig
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockGkm}

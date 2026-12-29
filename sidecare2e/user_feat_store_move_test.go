@@ -239,15 +239,24 @@ func movesFeatStoreUp(ctx context.Context, t testing.TB, native *userVariantNati
 // stops the NAS then. It answers what the terminal showed.
 func cutsOffFeatMoveUp(ctx context.Context, t testing.TB, world *userVariantWorld, moving *userVariantTerminal) string {
 	t.Helper()
-	awaitPassiveVaultT3(t, ctx, "the hosted service to take the NAS's log", func(ctx context.Context) (bool, error) {
+	return cutsOffFeatMove(ctx, t, world.Nas, moving, "the hosted service to take the NAS's log", func(ctx context.Context) bool {
+		return 0 < world.HostedTip(ctx, t)
+	})
+}
+
+// Goes on with moving, a move that native's person began at its terminal, until reached, and stops native then. It
+// answers what the terminal showed.
+func cutsOffFeatMove(ctx context.Context, t testing.TB, native *userVariantNative, moving *userVariantTerminal, what string, reached func(ctx context.Context) bool) string {
+	t.Helper()
+	awaitPassiveVaultWithinT3(t, ctx, home4MoveTimeout, what, func(ctx context.Context) (bool, error) {
 		// the wizard may ask once more about what it found
 		if shown := moving.screen()[moving.seen:]; strings.HasSuffix(shown, "[y/N] ") {
 			moving.seen += len(shown)
 			moving.Answer("yes")
 		}
-		return 0 < world.HostedTip(ctx, t), nil
+		return reached(ctx), nil
 	})
-	world.Nas.Stop()
+	native.Stop()
 	words, _ := moving.End()
 	return words
 }

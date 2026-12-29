@@ -297,6 +297,8 @@ func TestE2eUserLife5SiteLossPastAnErasure(t *testing.T) {
 		if err := network.Sync(ctx, laptop.Follower().Client().Pin().GetVersion()); err != nil {
 			t.Fatal(err)
 		}
+		// as ur's daemon binds the client it opens: what an erasure took goes from every copy the laptop keeps
+		laptop.Sidecar().BindEvs(laptop.evs)
 		phoneEvs := phone.app.Core().EvsClient()
 		// every device holds the repos' keys of generation, a phone's by its own client
 		awaitKeys := func(ctx context.Context, generation uint64) {

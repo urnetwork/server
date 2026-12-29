@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
 )
 
@@ -47,6 +48,19 @@ func (self *tierSheetPlan) price() string {
 		return fmt.Sprintf("$%d", self.cents/100)
 	}
 	return fmt.Sprintf("$%d.%02d", self.cents/100, self.cents%100)
+}
+
+// Gives pro.yml the prices of the plans on either side of the compute plans (owner decision 922), which api's sheet reads
+// there as the checkouts do and which the test stack's pro.yml lacks, until the returned pop.
+func tierInstallPlanPrices() func() {
+	config := model.Pro()
+	pro, team := config.Pro, config.Team
+	config.Pro.PriceMonthlyUsd, config.Pro.PriceYearlyUsd = 5, 40
+	config.Team.PriceBaseUsd, config.Team.PriceBaseYearUsd, config.Team.IncludedSeats = 10, 80, 3
+	config.Team.PriceSeatUsd, config.Team.PriceSeatYearUsd = 10, 80
+	return func() {
+		config.Pro, config.Team = pro, team
+	}
 }
 
 // Holds an app's or the terminal's sheet to the six plans.
