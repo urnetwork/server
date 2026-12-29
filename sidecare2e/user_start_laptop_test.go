@@ -206,7 +206,7 @@ func runUserStart2Hosted(t *testing.T, run *userVariantRun) {
 				{repo: files.Repo(sidecar.Id(journey.repoId.Bytes())), path: userStart2NewPath, versions: []*caseFileWrite{{deviceName: "laptop", byteCount: len(note)}}},
 			},
 			statements: []string{"repo_create by phone", "sidecar_admit by phone", "key_register by laptop", "key_revoke by laptop", "repo_create by laptop",
-				"bridge_address by laptop", "bridge_map by laptop"},
+				"bridge_address by laptop", "bridge_map by laptop", "delegation by phone"},
 		})
 		closing.finish(ctx, t)
 		run.Complete()
