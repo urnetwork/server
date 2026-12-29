@@ -124,7 +124,12 @@ func (self *releaseKit) releaseBy(t *testing.T, pair *computetest.FakeReleasePai
 		// the bundle install.sh puts on a Mac, with this machine's ur in it
 		{goos: "darwin", form: computetest.FakeReleaseTarGz},
 	} {
-		name := computetest.FakeReleaseArtifactName(version, artifact.form, artifact.goos, runtime.GOARCH)
+		goarch := runtime.GOARCH
+		if artifact.goos == "darwin" {
+			// what install.sh asks for there
+			goarch = computer.MacosGoarch
+		}
+		name := computetest.FakeReleaseArtifactName(version, artifact.form, artifact.goos, goarch)
 		key := fmt.Sprintf("%s %s", name, releaseKitPins(pair, spare))
 		if self.artifacts[key] == nil {
 			if program == nil {
@@ -132,7 +137,7 @@ func (self *releaseKit) releaseBy(t *testing.T, pair *computetest.FakeReleasePai
 					t.Fatal(err)
 				}
 			}
-			if self.artifacts[key], err = computetest.NewFakeReleasePackage(t.Context(), &computetest.FakeReleasePackageArgs{Form: artifact.form, Version: version, Goos: artifact.goos, Goarch: runtime.GOARCH, Program: program}); err != nil {
+			if self.artifacts[key], err = computetest.NewFakeReleasePackage(t.Context(), &computetest.FakeReleasePackageArgs{Form: artifact.form, Version: version, Goos: artifact.goos, Goarch: goarch, Program: program}); err != nil {
 				t.Fatal(err)
 			}
 		}

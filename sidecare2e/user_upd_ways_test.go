@@ -395,11 +395,11 @@ func TestE2eUserUpd6(t *testing.T) {
 			t.Fatal(err)
 		}
 		data, err := computetest.NewFakeReleasePackage(t.Context(), &computetest.FakeReleasePackageArgs{
-			Form: computetest.FakeReleaseTarGz, Version: args.Version, Goos: "darwin", Goarch: runtime.GOARCH, Program: program})
+			Form: computetest.FakeReleaseTarGz, Version: args.Version, Goos: "darwin", Goarch: computer.MacosGoarch, Program: program})
 		if err != nil {
 			t.Fatal(err)
 		}
-		args.Files[computetest.FakeReleaseArtifactName(args.Version, computetest.FakeReleaseTarGz, "darwin", runtime.GOARCH)] = data
+		args.Files[computetest.FakeReleaseArtifactName(args.Version, computetest.FakeReleaseTarGz, "darwin", computer.MacosGoarch)] = data
 	})
 	source, err := kit.Ur.Program(&computetest.FakeReleaseUrArgs{})
 	if err != nil {
