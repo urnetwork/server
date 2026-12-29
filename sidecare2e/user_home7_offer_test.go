@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 
@@ -73,6 +74,21 @@ func requireHome7Unmoved(ctx context.Context, t testing.TB, world *userVariantWo
 	if held := userHome7HostedByteCount(ctx, t, world); held != 0 {
 		t.Fatalf("the hosted store holds %d bytes that nobody moved", held)
 	}
+}
+
+// Pairs app, the desktop app beside native's daemon, as each app does with the ur that it finds: an app that didn't names
+// no network, and its pages stay empty. The daemon goes on under a client of the app's, and its first one ends (DESIGN 5.8).
+func pairsHome7App(ctx context.Context, t testing.TB, closing *caseClose, world *userVariantWorld, native *userVariantNative, app *sdk.Sidecar) {
+	t.Helper()
+	strategy := connect.DefaultClientStrategySettings()
+	strategy.EnableResilient = false
+	space := sdk.NewNetworkSpaceWithUrls(context.WithoutCancel(ctx), world.Space.GetApiUrl(), world.Space.GetPlatformUrl(), strategy)
+	userVariantCleanup(t, space.Close)
+	device := newUserStartSelectionDesktop(ctx, t, space, world.Credential)
+	userVariantCleanup(t, func() { closeUserStartSelectionDesktop(t, device) })
+	first := native.Binding
+	native.Binding = pairUserStartSelectionRemote(ctx, t, app, device, first, world.Network.MemberId())
+	expectUserStart7Ended(ctx, t, closing, "the "+native.Name+" before its app paired", first, world.Network.NetworkId)
 }
 
 // Takes the plan's offer on the page that the bar opens in app, as its person does: they read what moves and what it
@@ -197,6 +213,8 @@ func TestE2eUserHome7Offer(t *testing.T) {
 		}
 
 		// he takes it in the NAS's app, which says what it costs: the plan includes it
+		pairsHome7App(ctx, t, closing, world, nas, apps[nas.Name])
+		nas.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 		offer := takesHome7Offer(ctx, t, world, apps[nas.Name], func() { requireHome7Unmoved(ctx, t, world, apps) })
 		if offer.DirectionId != sdk.SidecarStorageMoveDirectionUp || offer.PlanId != sdk.SidecarStorageMovePlanPro || offer.From == nil || !offer.From.ThisDevice ||
 			offer.To == nil || offer.To.StoreId != sdk.SidecarStorageStoreHosted {
