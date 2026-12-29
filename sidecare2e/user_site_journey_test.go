@@ -355,8 +355,9 @@ func TestE2eUserSite1(t *testing.T) {
 	requireSiteVisit(t, visit)
 	served := map[string][]byte{}
 	for _, name := range siteKeyOriginFiles {
-		// the page itself is served at its folder's address alone
-		response, body := getSite(t.Context(), t, address, "sidecar.ur.io", "/v1/"+strings.TrimPrefix(name, "index.html"))
+		// the page itself is served at its folder's address alone, and the one a cloud's sign-in returns to without .html
+		path := strings.TrimSuffix(strings.TrimPrefix(name, "index.html"), ".html")
+		response, body := getSite(t.Context(), t, address, "sidecar.ur.io", "/v1/"+path)
 		if served[name] = body; response.StatusCode != http.StatusOK || !bytes.Equal(body, release.Files[name]) {
 			t.Errorf("the key origin answers %d and other bytes than the signed %s", response.StatusCode, name)
 		}
