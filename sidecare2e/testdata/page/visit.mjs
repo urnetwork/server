@@ -44,7 +44,9 @@ const appleStandIn = (asked) => {
 };
 
 const computer = { viewport: { width: 1280, height: 800 } };
-const phone = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 };
+// ur.io knows a phone by what its browser says of itself, and gives one it can't name both stores
+const phone = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3,
+  userAgent: "Mozilla/5.0 (Mobile; rv:140.0) Gecko/140.0 Firefox/140.0" };
 
 // Opens an address and answers its page, the hosts outside ur.io it asked for, and what its policy refused. The
 // redirects before the page are followed here, since Playwright answers no request that a redirect led to.
@@ -87,6 +89,13 @@ const part = async (page, name) => {
   await shown.waitFor({ state: "visible", timeout: 60_000 });
   return shown;
 };
+// The web app on a computer: ur.io/app suggests the desktop app first (owner decision 1138), and the web app is one press
+// away in the same page.
+const webApp = async (page) => {
+  const asks = await part(page, "app-desktop-choice");
+  await asks.getByRole("button", { name: "Use the web app" }).click();
+  return part(page, "app-signed-out");
+};
 const links = (shown) => shown.locator("a[href]").evaluateAll((every) => every.map((each) => ({ href: each.href, text: each.textContent.trim() })));
 const report = ({ page, status, policy, outside, refused, hops }) => ({ status, at: page.url(), policy, outside, refused, hops });
 
@@ -95,21 +104,21 @@ try {
   for (const old of asked.old) {
     for (const [name, device] of Object.entries({ computer, phone })) {
       const opened = await open(device, old);
-      await part(opened.page, name === "phone" ? "app-phone" : "app-signed-out");
+      await (name === "phone" ? part(opened.page, "app-phone") : webApp(opened.page));
       (said.old[old] ??= {})[name] = report(opened);
       await opened.context.close();
     }
   }
 
   const app = await open(computer, site + "/app");
-  const signedOut = await part(app.page, "app-signed-out");
-  // the release and the key's fingerprint come after the page
-  await signedOut.locator("code").nth(1).waitFor({ timeout: 60_000 });
+  const signedOut = await webApp(app.page);
+  // the install command shows once the page has read that there is a release to install
+  await signedOut.locator('[data-acceptance="app-signed-out-cli"][data-ready] code').waitFor({ timeout: 60_000 });
   said.app = {
     text: words(await signedOut.innerText()), codes: await signedOut.locator("code").allInnerTexts(), links: await links(signedOut),
     scripts: await app.page.locator("script[src]").evaluateAll((every) => every.map((each) => each.src)),
   };
-  await signedOut.getByRole("button", { name: "Sign in or create an account" }).click();
+  await signedOut.getByRole("button", { name: "Sign in with URnetwork" }).click();
   const dialog = app.page.locator('[data-acceptance="connect-dialog"]');
   await dialog.waitFor({ timeout: 60_000 });
   await app.page.waitForLoadState("networkidle");
@@ -136,7 +145,7 @@ try {
   // a step from the web app to another page of the site loads that page under its own headers
   const leaving = await open(computer, site + "/app");
   const reached = leaving.page.waitForResponse((response) => response.request().isNavigationRequest() && new URL(response.url()).pathname === "/install", { timeout: 60_000 });
-  await (await part(leaving.page, "app-signed-out")).locator('a[href="/install"]').click();
+  await (await webApp(leaving.page)).locator('a[href="/install"]').click();
   said.app.left = (await reached).headers()["content-security-policy"] ?? "";
   await leaving.context.close();
 

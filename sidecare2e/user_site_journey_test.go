@@ -206,7 +206,7 @@ func requireSiteVisit(t testing.TB, visit *siteVisit) {
 			stores = append(stores, parsed.Host+" "+link.Text)
 		}
 	}
-	if want := []string{"apps.apple.com App Store", "play.google.com Google Play"}; !slices.Equal(stores, want) || phone.SignIn != 0 {
+	if want := []string{"apps.apple.com Get it on the App Store", "play.google.com Get it on Google Play"}; !slices.Equal(stores, want) || phone.SignIn != 0 {
 		t.Errorf("a phone is sent to %q with %d sign-in screens, want %q and none", stores, phone.SignIn, want)
 	}
 

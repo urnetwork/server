@@ -1883,7 +1883,8 @@ func TestE2eUserPick9(t *testing.T) {
 }
 
 // Waits until the window's picker has row highlighted and says of it at the foot, below every row it lists, what the app
-// does, and nothing more. Where a row has no line, the one before it has left its own there.
+// does, and nothing more: its line, what was measured, and what the check of its machines can't show (owner decision
+// 1684). Where a row has no line, the one before it has left its own there.
 func (self *userPickSeat) awaitFoot(t testing.TB, ctx context.Context, window *userPar12Console, row *sidecar.InferPickerRow) {
 	t.Helper()
 	// a line may break anywhere
@@ -1902,7 +1903,7 @@ func (self *userPickSeat) awaitFoot(t testing.TB, ctx context.Context, window *u
 				foot = append(foot, line)
 			}
 		}
-		return highlighted && joined(foot...) == joined(row.Tag.Detail)
+		return highlighted && joined(foot...) == joined(row.Tag.Detail, row.Tag.Evidence, sidecar.AttestGpuNotesText(row.GpuNotes()))
 	})
 	self.closing.Screens().Showed(self.name, "the console's picker", screen.String())
 }

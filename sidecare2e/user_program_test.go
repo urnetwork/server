@@ -1140,8 +1140,10 @@ func TestE2eUserProg2(t *testing.T) {
 
 		// he removes the desktop on his phone, which starts nothing more and shows on the phone as waiting for him
 		calls = len(sam.engine.Calls())
-		if err := closing.Surprises().Expect("the setting Sam chose at the desktop ends with it, and his phone says so (DESIGN-COMPUTE 16.6, QD-1392)",
-			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventRecordAlarm)+" "+string(sidecar.SidecarRecordAlarmPathRule)+caseAlarmEnd, 1, 1); err != nil {
+		// his phone and the computer that receives his mail each raise one alarm of the version they drop
+		if err := closing.Surprises().Expect("the setting Sam chose at the desktop ends with it, and each of his devices says so (DESIGN-COMPUTE 16.6, QD-1392)",
+			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventRecordAlarm)+" "+string(sidecar.SidecarRecordAlarmPathRule)+
+				` repo \S+ peer `+sam.core.Identity().SidecarId.String()+"$", 2, 2); err != nil {
 			t.Fatal(err)
 		}
 		revoked := userLifeRevokePhone(ctx, t, sam.app, sam.core.Identity().SidecarId)
@@ -1161,12 +1163,18 @@ func TestE2eUserProg2(t *testing.T) {
 			t.Fatalf("Sam's phone shows the removed desktop's schedule as %+v", row)
 		}
 		sayUserReview(prog2Phone, "the digest's page", raw, `"waits_on":"approval"`)
-		config, err := sam.app.Core().MemberHarnessConfig()
-		if err != nil {
-			t.Fatal(err)
+		mail := sam.network.Clients[1].Sidecar()
+		if _, err := mail.ConfigFollower().Client().WaitFor(ctx, revoked); err != nil {
+			t.Fatalf("the computer that receives Sam's mail did not follow the removal: %v", err)
 		}
-		if read, err := config.Read(ctx); err != nil || read.Source != sidecar.MemberHarnessConfigSourceMissing || len(read.PassedOver) != 1 {
-			t.Fatalf("Sam's phone still takes the setting the removed desktop wrote: %+v, %v", read, err)
+		for device, core := range map[string]*sidecar.Sidecar{"phone": sam.app.Core(), "mail computer": mail} {
+			config, err := core.MemberHarnessConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if read, err := config.Read(ctx); err != nil || read.Source != sidecar.MemberHarnessConfigSourceMissing || len(read.PassedOver) != 1 {
+				t.Fatalf("Sam's %s still takes the setting the removed desktop wrote: %+v, %v", device, read, err)
+			}
 		}
 		if made := len(sam.engine.Calls()); made != calls || sam.engine.Remaining() != 0 {
 			t.Fatalf("the removed desktop made %d model calls, with %d scripted turns left", made-calls, sam.engine.Remaining())

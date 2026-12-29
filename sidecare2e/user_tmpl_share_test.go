@@ -55,7 +55,8 @@ func TestE2eUserTmpl18Program(t *testing.T) {
 	}
 	closing := closeTmpl(t, "TMPL-18", defaultPebbleCaseCloseSettings("TMPL-18"))
 	var engine *computetest.ScriptedModel
-	withProgramShareWorldOn(t, func(t testing.TB) { engine = tmplModels(t, "") }, func(t testing.TB, ctx context.Context, world *World, shares *programShareWorld) {
+	// the console's gallery reads a preview only on a computer that names a source of enclaves
+	withProgramShareDesktops(t, func(t testing.TB) { engine = tmplModels(t, "") }, nameUserEnclaveSource, func(t testing.TB, ctx context.Context, world *World, shares *programShareWorld) {
 		// a device's order at api's certs routes carries its service token, and the edge and the certs worker each their own
 		// key at the dns API
 		for kind, source := range map[string]string{"service_token": "api request head", "dns_internal_credential": WorldBlockDns + " request head"} {

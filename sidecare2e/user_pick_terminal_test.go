@@ -157,7 +157,7 @@ func TestE2eUserPick13(t *testing.T) {
 		}
 		window.press(t, userPar12Down)
 		window.await(ctx, t, "the desktop's own model with its detail at the foot", func(screen *userPar12Screen) bool {
-			return screen.holds("› Recommended · "+userPickGemma26b+" · "+userPickLocalPrice) && screen.holds("Free: no charge, electricity only")
+			return screen.holds("› Recommended · "+userPickGemma26b+" · "+sidecar.ModelTierEnterprise.Words()+" · "+userPickLocalPrice) && screen.holds("Free: no charge, electricity only")
 		})
 		window.press(t, userPar12Enter)
 		window.await(ctx, t, "the pick is saved for new runs", func(screen *userPar12Screen) bool { return screen.holds("Saved for new Files and data runs.") })
