@@ -1,3 +1,5 @@
+//go:build sidecar_e2e && sidecar_pending && sidecar_localstack
+
 package sidecare2e
 
 // The second Redis of a world's compute block, which every deployment's block has beside the platform's: it holds the
