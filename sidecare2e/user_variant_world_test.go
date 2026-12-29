@@ -110,6 +110,9 @@ type userVariantSettings struct {
 	// The `ur` devices whose daemon logs each collection of its memory, and what lived past it, as Go's runtime words it,
 	// for a case that holds what a daemon keeps in memory while it works.
 	CollectorTraced []string
+	// each device's daemon has the ingress's private root among the system's from its first start, for what it asks with Go's
+	// ordinary client: a front redeems its visitors' codes at the issuer so
+	NativesTrustIngress bool
 }
 
 // The world of a case on variant, with a phone and, but on an island, a laptop.
@@ -700,6 +703,9 @@ func (self *userVariantWorld) NewNative(ctx context.Context, t testing.TB, name 
 		"HTTPS_PROXY=" + self.Ingress.proxyFor(t, name), connect.ExtraRootCAFileEnv + "=" + self.Ingress.RootPath,
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=" + filepath.Join(dir, "no-session-bus"),
 	}}}
+	if self.Settings.NativesTrustIngress {
+		native.profile.env = append(native.profile.env, "SSL_CERT_FILE="+self.Ingress.RootPath)
+	}
 	native.profile.firstPort, native.profile.clockGuarded = self.Settings.FirstPorts[name], slices.Contains(self.Settings.ClockGuarded, name)
 	native.profile.collectorTraced = slices.Contains(self.Settings.CollectorTraced, name)
 	if caseCloseRunning.Load() != nil {
