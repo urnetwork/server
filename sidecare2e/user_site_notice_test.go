@@ -269,5 +269,8 @@ func (self *userSite3) reopenOn(ctx context.Context, t testing.TB, release *site
 	}); err != nil {
 		t.Fatalf("the page that opened again starts no chat: %v: %s\n%s", err, started.raw, page.diagnosis())
 	}
+	// every page of ur.io's app has this view open, and with the first view a new Worker hears where it asks for the person's
+	// passkey
+	page.Do(ctx, t, "chat", "view_open", map[string]any{"controller": "unsavedWork", "args": map[string]any{}}, nil)
 	return page.Agent(ctx, t, "chat", name)
 }

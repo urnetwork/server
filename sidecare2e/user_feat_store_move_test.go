@@ -87,16 +87,20 @@ func moveFeatAppNamed(ctx context.Context, t testing.TB, app *sdk.Sidecar, devic
 // have to resume the move. In any other case a move that stops for its holder is a fault, and is not resumed.
 func walkFeatApp(ctx context.Context, t testing.TB, app *sdk.Sidecar, device string, named sidecar.SidecarMigrationResolution, holderAway bool) *sdk.SidecarMigration {
 	t.Helper()
-	// beside its own the app lists another device's, as our servers tell of it, and its page shows the one that waits for
-	// the person first (sidecarMoveShownOf)
+	// beside its own the app lists another device's, as our servers tell of it, and the storage's own move that it followed,
+	// which counts as driven from here too (§11.13.1's bar row). Its page shows the one that waits for the person first
+	// (sidecarMoveShownOf)
 	own := func(ctx context.Context) *sdk.SidecarMigration {
 		listed, shown := home4Migrations(ctx, t, app), []*sdk.SidecarMigration{}
 		for i := range listed.Len() {
-			if listed.Get(i).Driver {
+			if listed.Get(i).Driver && !listed.Get(i).HeldElsewhere {
 				shown = append(shown, listed.Get(i))
 			}
 		}
 		if len(shown) != 1 {
+			for i := range listed.Len() {
+				t.Logf("  %+v", listed.Get(i))
+			}
 			t.Fatalf("of the %d migrations that the %s lists %d are its own", listed.Len(), device, len(shown))
 		}
 		return shown[0]
