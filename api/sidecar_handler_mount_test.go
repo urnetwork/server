@@ -249,6 +249,59 @@ func TestComputeApiCallerResolvesTheSidecar(t *testing.T) {
 	}
 }
 
+// TIER-6's purchase from a terminal, the first word of its network to this process since it started: the request waits
+// for the state that it had loaded, for no longer than the settings say, and is refused only past that.
+func TestComputeApiCallerWaitsForItsNetworksState(t *testing.T) {
+	networkId, clientId, sidecarId, memberId := server.NewId(), server.NewId(), server.NewId(), server.NewId()
+	state := &testComputeApiState{
+		sidecars: map[sidecar.Id]*bridge.SidecarRow{sidecarId: {MemberId: memberId.Bytes()}},
+		members:  map[sidecar.Id]*bridge.MemberRow{memberId: {Role: bridge.MemberRole_MEMBER_ROLE_OWNER}},
+	}
+	loaded := false
+	setComputeApiRead(t, &computeApiClientSidecar, func(context.Context, server.Id, server.Id) (server.Id, bool) { return sidecarId, true })
+	setComputeApiRead(t, &computeApiVerifiedState, func(server.Id) (handler.ComputeApiVerifiedState, bool) { return state, loaded })
+	setComputeApiRead(t, &computeApiNetworkCommunity, func(context.Context, server.Id) bool { return false })
+	settings := DefaultComputeApiMountSettings()
+	mount := &computeApiMount{settings: settings}
+	for _, test := range []struct {
+		label  string
+		loaded bool
+		loads  bool
+		wait   time.Duration
+		waits  int
+		status int
+	}{
+		{label: "a network that loads while its device waits", loads: true, wait: time.Minute, waits: 1},
+		{label: "a network that does not load", wait: time.Minute, waits: 1, status: http.StatusServiceUnavailable},
+		{label: "settings that wait for nothing", loads: true, status: http.StatusServiceUnavailable},
+		{label: "a network that is loaded", loaded: true, wait: time.Minute},
+	} {
+		loaded, settings.StateWait = test.loaded, test.wait
+		waits := 0
+		setComputeApiRead(t, &computeApiAwaitState, func(ctx context.Context, awaited server.Id) bool {
+			waits += 1
+			deadline, bounded := ctx.Deadline()
+			if awaited != networkId || !bounded || test.wait < time.Until(deadline) {
+				t.Errorf("%s: waits for %s until %s, %t", test.label, awaited, deadline, bounded)
+			}
+			loaded = test.loads
+			return test.loads
+		})
+		byJwt := session.NewByJwt(networkId, server.NewId(), "compute-api", false, false).Client(server.NewId(), clientId)
+		byJwt.SetStrictExp(true)
+		clientSession := session.Testing_CreateClientSession(t.Context(), byJwt)
+		caller, refusal := mount.callerOf(clientSession)
+		clientSession.Cancel()
+		status := 0
+		if refusal != nil {
+			status = refusal.status
+		}
+		if waits != test.waits || status != test.status || (caller != nil && caller.MayBuy()) != (test.status == 0) {
+			t.Errorf("%s: waited %d times, caller %+v, refusal %+v", test.label, waits, caller, refusal)
+		}
+	}
+}
+
 // While this binary does not link the ledger's tables, each route answers 503 unavailable with a minute's
 // Retry-After, before any credential is read: a credential that would not authenticate gets the same answer.
 func TestComputeApiMountAnswersUnavailableWithoutTheLedger(t *testing.T) {

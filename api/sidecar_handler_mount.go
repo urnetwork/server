@@ -99,6 +99,10 @@ type ComputeApiMountSettings struct {
 	PriceMaxAge time.Duration
 	// The frame's settings, the body's bound among them.
 	Frame *handler.ComputeApiSettings
+	// The longest a device's request waits for its network's verified state where this process has not loaded it, as
+	// after a deploy: 5 s, as the broker's admission waits (sidecar/DESIGN-COMPUTE.md §17.2). A purchase that a person
+	// typed is refused for a moment otherwise. Non-positive waits for nothing.
+	StateWait time.Duration
 	// When a caller asks again after a 503 for a network whose verified state is not loaded, or a credential whose
 	// check could not run: 1 s, by when the load the request started, or the store, may answer. Non-positive sends
 	// no Retry-After.
@@ -113,6 +117,7 @@ func DefaultComputeApiMountSettings() *ComputeApiMountSettings {
 		PaygoOrigin:           "https://ur.io",
 		PriceMaxAge:           5 * time.Minute,
 		Frame:                 handler.DefaultComputeApiSettings(),
+		StateWait:             5 * time.Second,
 		UnavailableRetryAfter: 1 * time.Second,
 		UnlinkedRetryAfter:    60 * time.Second,
 	}
@@ -154,6 +159,12 @@ var computeApiVerifiedState = func(networkId server.Id) (handler.ComputeApiVerif
 		return nil, false
 	}
 	return state, true
+}
+
+// Whether api's gate cache holds networkId's state before ctx ends, which has the cache load it. Tests replace it.
+var computeApiAwaitState = func(ctx context.Context, networkId server.Id) bool {
+	cache := controller.ApiAuthorizationCache()
+	return cache != nil && cache.AwaitVersion(ctx, networkId, 0) == nil
 }
 
 // A member's role and the rights the team's own roles give them in networkId, as network_member mirrors both, false for
@@ -545,6 +556,13 @@ func (self *computeApiMount) callerOf(clientSession *session.ClientSession) (*ha
 		return &handler.ComputeApiCaller{Credential: handler.ComputeApiCredentialSidecar, NetworkId: networkId, SidecarId: &sidecarId, Community: true}, nil
 	}
 	state, loaded := computeApiVerifiedState(networkId)
+	if !loaded && 0 < self.settings.StateWait {
+		waitCtx, cancel := context.WithTimeout(ctx, self.settings.StateWait)
+		if computeApiAwaitState(waitCtx, networkId) {
+			state, loaded = computeApiVerifiedState(networkId)
+		}
+		cancel()
+	}
 	if !loaded {
 		return nil, &computeApiMountRefusal{status: http.StatusServiceUnavailable, code: computeApiRefusalUnavailable, retryAfter: self.settings.UnavailableRetryAfter}
 	}
