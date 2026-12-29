@@ -136,7 +136,8 @@ func newClientScoreNativeCensus(startedAt, completedAt, healthWindowEnd time.Tim
 				if score.PassesMinimums[RankModeSpeed] {
 					members[RankModeSpeed][clientId] = true
 				}
-				if score.Online {
+				// the country reserve's providers pass no rule the census judges
+				if score.Online && !score.countryReserve {
 					members["online"][clientId] = true
 				}
 			}

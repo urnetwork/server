@@ -254,7 +254,8 @@ func decodeCtfPresenceProviders(b []byte) (*CtfPresenceProviders, error) {
 // (rankClientScore), flagged Public unless it is network-only. The country is
 // the one the provider is published under. Online is the URL bar's decision:
 // a membership only the country floor gave (network_client_score_country_floor.go)
-// is no presence, so the floor changes no census.
+// or the country reserve (provider_country_reserve.go) is no presence, so neither
+// changes a census.
 func newCtfPresenceProviders(
 	measuredAt time.Time,
 	locationClientScores map[server.Id]map[server.Id]*ClientScore,
@@ -263,7 +264,7 @@ func newCtfPresenceProviders(
 	online := map[server.Id]*CtfPresenceProvider{}
 	for _, clientScores := range locationClientScores {
 		for clientId, clientScore := range clientScores {
-			if _, ok := online[clientId]; ok || !clientScore.Online || clientScore.countryFloor {
+			if _, ok := online[clientId]; ok || !clientScore.Online || clientScore.countryFloor || clientScore.countryReserve {
 				continue
 			}
 			countryCode := CtfCountryUnknown

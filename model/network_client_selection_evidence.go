@@ -217,12 +217,39 @@ func selectClientScoresByWeight(
 // only fill what the modern leave (FP2-MODERN.md, "Priority within each
 // band"). Off, it is draw itself. Each class keeps the band's own order,
 // facets, evidence ranks and weights.
+//
+// Every draw of an answer runs through here, so the country reserve comes last
+// here: its providers (ClientScore.inCountryReserve) fill what all others leave,
+// in every mode, a force_minimum pool's equal weights included.
 func selectClientScoresModernFirst(
 	candidateClientScores map[server.Id]*ClientScore,
 	n int,
 	modernFirst bool,
 	draw func(map[server.Id]*ClientScore, int) []server.Id,
 ) []server.Id {
+	reserveCount := 0
+	for _, clientScore := range candidateClientScores {
+		if clientScore.inCountryReserve() {
+			reserveCount += 1
+		}
+	}
+	// nearly every request has nobody from a reserve among its candidates
+	if 0 < reserveCount && reserveCount < len(candidateClientScores) {
+		reserveClientScores := map[server.Id]*ClientScore{}
+		otherClientScores := map[server.Id]*ClientScore{}
+		for clientId, clientScore := range candidateClientScores {
+			if clientScore.inCountryReserve() {
+				reserveClientScores[clientId] = clientScore
+			} else {
+				otherClientScores[clientId] = clientScore
+			}
+		}
+		clientIds := selectClientScoresModernFirst(otherClientScores, n, modernFirst, draw)
+		if len(clientIds) < n {
+			clientIds = append(clientIds, selectClientScoresModernFirst(reserveClientScores, n-len(clientIds), modernFirst, draw)...)
+		}
+		return clientIds
+	}
 	if !modernFirst {
 		return draw(candidateClientScores, n)
 	}
