@@ -18,9 +18,11 @@ import (
 	computemodel "github.com/urnetwork/sidecar/model"
 )
 
-// The owner reads that no clause is accepted, reads the clause whole at the terminal and accepts it there, each command
-// with one yes in their browser, which shows the clause's version and nothing else of it. The terms then name the
-// acceptance, once, and `ur` asks for no second one. Its world needs installSite1DeviceGrant.
+// The owner's device reads that no clause is accepted and that the owner's own sign-in accepts it: api reads the terms to
+// a device of a network that keeps its log, and can't tell whose it is. The owner reads the clause whole at the terminal
+// and accepts it there, the read and the acceptance each with one yes in their browser, which shows the clause's version
+// and nothing else of it. The terms then name the acceptance, once, and `ur` asks for no second one. Its world needs
+// installSite1DeviceGrant.
 func checkUserPay2OwnersTerms(ctx context.Context, t testing.TB, world *userVariantWorld) {
 	t.Helper()
 	clause := computemodel.ComputeTermsClauseText{
@@ -28,9 +30,9 @@ func checkUserPay2OwnersTerms(ctx context.Context, t testing.TB, world *userVari
 	}
 	defer handler.InstallComputeTermsPublicationForTest(nil, clause)()
 	const path = "/compute/terms"
-	if words := world.RunConsented(ctx, t, world.Laptop, path, map[string]string{}, "compute", "terms"); !strings.Contains(words, "clause version 4 not accepted") ||
-		!strings.Contains(words, "accept      open to this person") {
-		t.Fatalf("ur compute terms before the clause is accepted says %q", words)
+	if words, err := world.Laptop.run(ctx, "compute", "terms"); err != nil || !strings.Contains(words, "clause version 4 not accepted") ||
+		!strings.Contains(words, "accept      with your own sign-in, as this network's owner: ur compute terms accept") {
+		t.Fatalf("ur compute terms before the clause is accepted says %q, %v", words, err)
 	}
 
 	terminal, userCode, shown := world.deviceTerminal(ctx, t, world.Laptop, "compute", "terms", "accept")
@@ -59,11 +61,11 @@ func checkUserPay2OwnersTerms(ctx context.Context, t testing.TB, world *userVari
 		t.Fatalf("ur compute terms accept says %q", accepted)
 	}
 
-	if words := world.RunConsented(ctx, t, world.Laptop, path, map[string]string{}, "compute", "terms"); strings.Count(words, accepted) != 1 ||
+	if words, err := world.Laptop.run(ctx, "compute", "terms"); err != nil || strings.Count(words, accepted) != 1 ||
 		!strings.Contains(words, "clause version 4 accepted") {
-		t.Fatalf("ur compute terms after %q says %q", accepted, words)
+		t.Fatalf("ur compute terms after %q says %q, %v", accepted, words, err)
 	}
-	if words := world.RunConsented(ctx, t, world.Laptop, path, map[string]string{}, "compute", "terms", "accept"); !strings.Contains(words, "version 4 stands accepted") {
-		t.Fatalf("ur compute terms accept, once more, says %q", words)
+	if words, err := world.Laptop.run(ctx, "compute", "terms", "accept"); err != nil || !strings.Contains(words, "version 4 stands accepted") {
+		t.Fatalf("ur compute terms accept, once more, says %q, %v", words, err)
 	}
 }
