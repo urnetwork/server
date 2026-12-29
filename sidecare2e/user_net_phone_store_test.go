@@ -111,7 +111,7 @@ func TestE2eUserNet1PhoneJoinsAnotherStore(t *testing.T) {
 		}
 		path.close()
 		// the phone joined the store after the server had served its page there
-		closeNet1Pair(ctx, t, world, closing, []string{"sidecar_admit by nas"}, server)
+		closeNet1Pair(ctx, t, world, closing, []string{"sidecar_admit by nas", "delegation by phone"}, server)
 	})
 	run.Complete()
 }

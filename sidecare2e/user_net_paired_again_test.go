@@ -296,7 +296,7 @@ func TestE2eUserNet1PairedAgain(t *testing.T) {
 			t.Errorf("%d contracts were made with the client Dana removed", count)
 		}
 		path.close()
-		closeNet1Pair(ctx, t, world, closing, nil, laptop, desk)
+		closeNet1Pair(ctx, t, world, closing, []string{"delegation by phone"}, laptop, desk)
 	})
 	run.Complete()
 }

@@ -348,7 +348,7 @@ func TestE2eUserNet1Phone(t *testing.T) {
 			t.Errorf("the phone still opens the removed server's page: %d bytes", len(body))
 		}
 		path.close()
-		closeNet1Pair(ctx, t, world, closing, []string{"sidecar_revoke by phone"}, server)
+		closeNet1Pair(ctx, t, world, closing, []string{"delegation by phone", "sidecar_revoke by phone"}, server)
 	})
 	run.Complete()
 }
@@ -402,7 +402,7 @@ func TestE2eUserNet1Desktop(t *testing.T) {
 		}
 		showUserNet(closing, laptop.Name, "the server's page", served.page, served.page)
 		path.close()
-		closeNet1Pair(ctx, t, world, closing, nil, server, laptop)
+		closeNet1Pair(ctx, t, world, closing, []string{"delegation by " + laptop.Name}, server, laptop)
 	})
 	run.Complete()
 }
@@ -427,9 +427,10 @@ func expectNet1Repaired(t testing.TB, closing *caseClose, who string, firstClien
 }
 
 // Ends a case whose server claimed an address and serves two ports, and whose devices then filed statements. Every
-// device joined before the server did either, except those whose admission is among statements. An app's forwarding
-// Delegation, on which its VPN component's connections stand here, is none of them: the app files it as soon as it has
-// enrolled, and the close takes it wherever it stands (DESIGN 18.6, owner decision 197).
+// device joined before the server did either, except those whose admission is among statements. The Delegation among them
+// is the one an app files for the VPN component that the case gives it, which holds nothing of the network yet (DESIGN
+// 18.6). Another, for the component the app came with, is filed as soon as it has enrolled, and the close takes that one
+// wherever it stands (owner decision 197).
 func closeNet1Pair(ctx context.Context, t testing.TB, world *userVariantWorld, closing *caseClose, statements []string, server *userVariantNative, more ...*userVariantNative) {
 	t.Helper()
 	name := server.Name
