@@ -278,7 +278,7 @@ func (self *userTerminal) awaitApproval(t testing.TB, ctx context.Context) strin
 	return approvalId
 }
 
-func TestE2eUserTerminalInviteLetsAPersonIn(t *testing.T) {
+func TestE2eTerminalInviteLetsAPersonIn(t *testing.T) {
 	binary, password := requireUserTerminal(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 12*time.Minute)
@@ -367,7 +367,7 @@ func TestE2eUserTerminalInviteLetsAPersonIn(t *testing.T) {
 }
 
 // Whoever made the link is out of the team before the person takes it: api refuses, and the computer enrolls nowhere.
-func TestE2eUserTerminalInviteEndsWithItsInviter(t *testing.T) {
+func TestE2eTerminalInviteEndsWithItsInviter(t *testing.T) {
 	binary, password := requireUserTerminal(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
