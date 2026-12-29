@@ -1295,9 +1295,6 @@ func (self *T3Network) enroll(ctx context.Context, name string, root string, mem
 		credential = &sidecar.SidecarEnrollCredential{AuthKey: authKey}
 	}
 	sidecarSettings := sidecar.DefaultSidecarSettings()
-	// the product fetches its compute policy from a real host, which no test may reach, once a request that this device is
-	// to approve lacks a disclosure: a world that serves a policy names its place in settings
-	sidecarSettings.Attest.FetchBaseUrls = nil
 	if !self.world.settings.FakeGkm && 0 < self.world.settings.KeyResyncInterval {
 		sidecarSettings.Gkm.ResyncInterval = self.world.settings.KeyResyncInterval
 	}
