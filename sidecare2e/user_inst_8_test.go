@@ -100,9 +100,9 @@ func (self *userOffComputer) browserSignIn(ctx context.Context, t testing.TB, te
 		t.Fatalf("the page shows the code %q and the %s's terminal %q", page, self.Name, code)
 	}
 	after("Signed in to network " + inst7Label(ctx, t, self.World.userVariantWorld) + " on ")
-	// the number is three lines, after which ur setup goes on
-	lines := strings.SplitAfterN(after("Approve it there only if every digit of this safety number matches:\r\n", "\r\n", "\r\n", "\r\n"), "\n", 4)
-	number := userVariantNumber(t, strings.Join(lines[:3], ""))
+	// the number and who lets the computer in, after which ur setup goes on
+	self.Expect(ctx, t, terminal, strings.ReplaceAll(userTerminalWaitsWay, "\n", "\r\n"))
+	number := userTerminalSafetyNumber(t, terminal.Screen(), userTerminalWaits)
 	self.Binding = awaitUserStartSelectionBinding(ctx, t, self.networks, self.World.Network.NetworkId, self.Name)
 	if userStart2Device(self.World.Phone.app, self.Binding.SidecarId) != nil {
 		t.Fatalf("the phone lists the %s before Dana's yes there", self.Name)
