@@ -1088,6 +1088,29 @@ func awaitFeatMoveEnds(ctx context.Context, t testing.TB, native *userVariantNat
 	}
 }
 
+// Holds that each of natives is an admin of the vault of the person whose device it is, as client's log has it. A device
+// makes itself one once it has the vault's key, whichever device made the vault (DESIGN 11.12), so the row's place in the log
+// is nobody's to say.
+func requireVaultAdmins(t testing.TB, client *sidecar.ConfigClient, natives ...*userVariantNative) {
+	t.Helper()
+	state := client.State()
+	acl, err := state.Acl()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, native := range natives {
+		isAdmin := slices.ContainsFunc(acl.RepoIds(), func(repoId sidecar.Id) bool {
+			repo := state.Repo(repoId)
+			return repo.GetKind() == protocol.RepoKind_REPO_KIND_VAULT && slices.ContainsFunc(repo.GetAdmins(), func(admin *protocol.AclRepoAdminRow) bool {
+				return bytes.Equal(admin.GetSidecarId(), native.Binding.SidecarId.Bytes()) && sidecar.AclRepoAdminStands(admin)
+			})
+		})
+		if !isAdmin {
+			t.Errorf("the %s is no admin of its person's vault", native.Name)
+		}
+	}
+}
+
 // Waits until the device stands after its restart, then until its storage shows mode. A failure tells each thing the
 // daemon said of its configuration on the way, which the wait's own end would otherwise hide behind a call it cut off.
 func awaitFeatStanding(ctx context.Context, t testing.TB, native *userVariantNative, mode sidecar.StorageMode) {
@@ -1355,10 +1378,10 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 			list.repo = core.EvsClient().Repo(repoId)
 			files = append(files, list)
 		}
+		requireVaultAdmins(t, core.ConfigFollower().Client(), nas)
 		closing.expect(featHostedNetwork(world, core, files, "indexer_set by nas", "sidecar_admit by nas", "repo_create by nas",
-			// up: the NAS joins the admins of the record that the laptop made her, the log says that the storage comes from
-			// the NAS, and once all of it has arrived that nothing does any more
-			"repo_create(vault) by laptop", "repo_admin by nas", "indexer_set by nas", "indexer_set by nas",
+			// up: the log says that the storage comes from the NAS, and once all of it has arrived that nothing does any more
+			"repo_create(vault) by laptop", "indexer_set by nas", "indexer_set by nas",
 			// home: it is the network's store by name already, and joins the admins of the repo the laptop made meanwhile
 			"repo_create by laptop", "repo_admin by nas",
 			// up again, with the repo the laptop made at home
@@ -1480,10 +1503,11 @@ func TestE2eUserHome4StoreMovesToAnotherComputer(t *testing.T) {
 		for native, file := range files {
 			file.repo = store.core().EvsClient().Repo(sidecar.Id(journeys[native].repoId.Bytes()))
 		}
+		requireVaultAdmins(t, store.core().ConfigFollower().Client(), nas, laptop)
 		closing.expect(store.caseNetwork([]*caseRepoFile{files[nas], files[laptop]}, "indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas",
 			"repo_create by nas", "repo_create by laptop",
-			// each way: the device is named for the store, joins the admins of the record it did not make, and holds the store
-			"indexer_set by laptop", "indexer_set by laptop", "repo_admin by laptop", "indexer_set by nas", "indexer_set by nas", "repo_admin by nas"))
+			// each way: the device is named for the store, and holds it
+			"indexer_set by laptop", "indexer_set by laptop", "indexer_set by nas", "indexer_set by nas"))
 		closing.finish(ctx, t)
 		run.Complete()
 	})

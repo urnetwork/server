@@ -436,13 +436,14 @@ func TestE2eUserHome4RemovalGivenUp(t *testing.T) {
 		store.serversHoldNothing(ctx, t)
 		privacy.Check(ctx, t)
 		notes.file.repo = store.repo(store.core())
+		requireVaultAdmins(t, store.core().ConfigFollower().Client(), laptop, nas)
 		closing.expect(store.caseNetwork(append(photos.caseFiles("phone", photosFiles), notes.file), "indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas",
 			"repo_create by laptop", "repo_create by phone", "repo_grant by phone",
-			// the laptop is named for the store, holds it, and joins the admins of the record it did not make
-			"indexer_set by laptop", "indexer_set by laptop", "repo_admin by laptop",
+			// the laptop is named for the store, and holds it
+			"indexer_set by laptop", "indexer_set by laptop",
 			// the way back names the NAS itself as it begins, and her own word follows once the log goes on. No device is
 			// taken off
-			"indexer_set by nas", "indexer_set by nas", "repo_admin by nas", "indexer_set by nas"))
+			"indexer_set by nas", "indexer_set by nas", "indexer_set by nas"))
 		closing.finish(ctx, t)
 		run.Complete()
 	})
