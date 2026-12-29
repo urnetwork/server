@@ -161,7 +161,15 @@ func newSyntheticFastNativeFixtureWithCleanup(t testing.TB, target int64, profil
 	if err != nil {
 		return nil, err
 	}
-	return newSyntheticFastNativeFixtureWithDeviceProcess(t, target, profile, providerProfile, registerCleanup, nil, encryption)
+	fixture, resultErr = newSyntheticFastNativeFixtureWithDeviceProcess(t, target, profile, providerProfile, registerCleanup, nil, encryption)
+	if resultErr == nil {
+		// Optimize, which an app starts by itself for a new window, downloads
+		// through every exit and may take a slow one out. These rows measure the
+		// rate of a window that keeps all of its exits.
+		fixture.device.SetAutomaticOptimize(false)
+		t.Logf("the phone: starts Optimize by itself %t (the test's choice)", fixture.device.GetAutomaticOptimize())
+	}
+	return fixture, resultErr
 }
 
 // With a device process configuration the consumer runs in a process of its own
