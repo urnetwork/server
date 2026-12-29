@@ -136,7 +136,7 @@ func TestE2eUserModel1NewChatOffline(t *testing.T) {
 		// a chaos run loses evs' answer to the first thing that the phone sends once it is back
 		identity := phone.app.Core().Identity()
 		landed := stock.Disturb(t, phone.world, 0, 1, userLostPushOf(identity.ClientId, sidecar.Id{}, nil))
-		mirror.offline.Store(false)
+		phone.setOffline(false)
 		phone.awaitCard(ctx, t, userModelKilledChat)
 		awaitRow("the chat still open in the list", isOpen)
 		if host.calls.Load() != 3 || mirror.inferenceRequests.Load() != 0 {
@@ -211,7 +211,7 @@ func (self *userModelVaultPhone) killAfterFirstTurn(ctx context.Context, t testi
 		t.Fatal(err)
 	}
 	told("it was open")
-	self.mirror.offline.Store(true)
+	self.setOffline(true)
 	if err := orders.Encode(true); err != nil {
 		t.Fatal(err)
 	}
