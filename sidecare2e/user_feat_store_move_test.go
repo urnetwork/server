@@ -225,6 +225,19 @@ func opensFeatMoveUp(settings *WorldSettings) {
 	settings.SidecarYamlLines = append(settings.SidecarYamlLines, "  storage_move: {enabled: true}")
 }
 
+// Prepares api for attachFeatPlans.
+func configureFeatPlans(settings *WorldSettings) {
+	configureComputeLedgerWorld(settings, "")
+}
+
+// Has api answer which plan a network has. By it ur tells a network whose plan keeps the storage at our servers from one
+// that has to buy a Team first, and without an answer it says the second.
+func attachFeatPlans(t testing.TB, world *userVariantWorld) {
+	t.Helper()
+	attachComputeLedgerWorld(t, world.World)
+	userVariantCleanup(t, tierInstallPlanPrices())
+}
+
 // Moves the store that native holds up to our servers, as its person does on a plan that keeps it there: nothing offers
 // it, `ur storage migrate` says what goes and moves it all on a yes, and ends once the copy here is gone.
 func movesFeatStoreUp(ctx context.Context, t testing.TB, native *userVariantNative) {
@@ -624,8 +637,9 @@ func TestE2eUserHome7HeldStoreMovesUp(t *testing.T) {
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Phone = false
 		settings.TerminalTimeout = featMoveWholeTimeout
-		settings.Configure = append(settings.Configure, closing.join, opensFeatMoveUp)
+		settings.Configure = append(settings.Configure, closing.join, opensFeatMoveUp, configureFeatPlans)
 		world := newUserVariantBase(t, settings)
+		attachFeatPlans(t, world)
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
 		world.SignUp(ctx, t)
@@ -814,7 +828,7 @@ func TestE2eUserHome7IslandsFollowTheNasUp(t *testing.T) {
 		privacy := newUserVariantPrivacy(t)
 		settings := home3Settings()
 		settings.TerminalTimeout = featMoveWholeTimeout
-		settings.Configure = append(settings.Configure, closing.join, opensFeatMoveUp)
+		settings.Configure = append(settings.Configure, closing.join, opensFeatMoveUp, configureFeatPlans)
 		settings.OpenApp = func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 			t.Helper()
 			app, err := sdk.NewSidecarLocalWithCoreSettingsForTest(t, phone.space, phone.keyStore, phone.presence, phone.settings, func(settings *sidecar.SidecarSettings) {
@@ -828,6 +842,7 @@ func TestE2eUserHome7IslandsFollowTheNasUp(t *testing.T) {
 			return app
 		}
 		world := newUserVariantBase(t, settings)
+		attachFeatPlans(t, world)
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
 		world.SignUp(ctx, t)
@@ -1188,8 +1203,9 @@ func TestE2eUserHome7MovesDownAndUpAgain(t *testing.T) {
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Phone = false
 		settings.TerminalTimeout = featMoveWholeTimeout
-		settings.Configure = append(settings.Configure, closing.join, opensFeatMoveUp)
+		settings.Configure = append(settings.Configure, closing.join, opensFeatMoveUp, configureFeatPlans)
 		world := newUserVariantBase(t, settings)
+		attachFeatPlans(t, world)
 		ctx, cancel := world.World.StepContext(t.Context(), 8*time.Minute)
 		defer cancel()
 		world.SignUp(ctx, t)

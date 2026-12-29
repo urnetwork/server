@@ -484,9 +484,12 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 		settings.Configure = append(settings.Configure, closing.join)
 		if hosted {
 			settings.TerminalTimeout = featMoveWholeTimeout
-			settings.Configure = append(settings.Configure, opensFeatMoveUp)
+			settings.Configure = append(settings.Configure, opensFeatMoveUp, configureFeatPlans)
 		}
 		world := newUserVariantBase(t, settings)
+		if hosted {
+			attachFeatPlans(t, world)
+		}
 		ctx, cancel := world.World.StepContext(t.Context(), 16*time.Minute)
 		defer cancel()
 		world.SignUp(ctx, t)
