@@ -25,7 +25,6 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	computeledger "github.com/urnetwork/sidecar/controller"
-	"github.com/urnetwork/sidecar/handler"
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/searchsigner"
@@ -427,13 +426,12 @@ func (self *userPay7Payer) requireRefused(ctx context.Context) {
 func (self *userPay7Payer) admitSearch(ctx context.Context, caller *directComputeCaller) *sidecar.WebSearchClient {
 	t, world := self.t, self.world
 	t.Helper()
-	clause := computemodel.ComputeTermsClauseText{Clause: computemodel.ComputeTermsClauseWebSearch, Version: 1, Text: "Synthetic web search clause."}
-	t.Cleanup(handler.InstallComputeTermsPublicationForTest(world.computeLedgerWorld.settings, clause))
+	t.Cleanup(installWorldSearchTerms(world.computeLedgerWorld.settings, "Synthetic web search clause."))
 	networkId := caller.device.Sidecar().Identity().NetworkId
 	if _, err := computeledger.ComputeRebuild(world.env, ctx, world.computeLedgerWorld.settings, networkId, world.inferenceBudgets); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := world.client(caller.device).AcceptTerms(ctx, clause.Version); err != nil {
+	if _, err := world.client(caller.device).AcceptTerms(ctx, 1); err != nil {
 		t.Fatalf("accept the web search clause: %v", err)
 	}
 	return self.openSearch(caller)
