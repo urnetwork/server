@@ -207,8 +207,10 @@ func (self *home3Store) awaitRead(ctx context.Context, t testing.TB, native *use
 	t.Helper()
 	var file *home3File
 	var refusal, answered *userStartSelectionMcpError
+	shown := false
 	defer func() {
-		if t.Failed() {
+		// only where this wait failed: what follows ends the NAS's daemon, and a case that failed a check before goes on
+		if !shown {
 			t.Logf("the %s reads %s as %+v, %+v, and before the wait ended %+v\n%s", native.Name, path, file, refusal, answered, native.recentLogs())
 			if self.laptop != nil && self.laptop != native {
 				t.Logf("the %s's daemon:\n%s", self.laptop.Name, self.laptop.recentLog())
@@ -238,6 +240,7 @@ func (self *home3Store) awaitRead(ctx context.Context, t testing.TB, native *use
 		}
 		return refusal == nil && file.Content == text, nil
 	})
+	shown = true
 	return file
 }
 

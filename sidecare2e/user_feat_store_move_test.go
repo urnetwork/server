@@ -52,8 +52,11 @@ var featStatedLine = regexp.MustCompile(`(?m)^stated: reviewed, 1 commits; entry
 // How `ur indexer add --store` says that the store another device holds comes over.
 const featStoreComes = "moves here by itself"
 
-// What git says on the device that holds the store while the store goes to another one, where nothing holds the push.
-const featStoreMoving = "storage is moving to another device: push again once ur storage status shows it there"
+// What git says on the device that holds the store while the store goes elsewhere, where nothing holds the push.
+const featStoreMoving = "storage is moving: push again once ur storage status shows it at its new place"
+
+// What git says of a push that the store took, on a device that could not read it back in time.
+const featPushTaken = "committed remotely, local update pending"
 
 // Why a move pauses while the store it goes to still deletes what it gave away before, a while after that move.
 const featMoveStillFreeing = "the store still deletes the copy of this repo it gave away earlier"
@@ -1500,10 +1503,11 @@ func TestE2eUserHome4StoreMovesToAnotherComputer(t *testing.T) {
 				t.Errorf("naming the %s does not say how the store gets there: %q", to.Name, words)
 			}
 			// the move begins by itself, and both devices go on writing while it runs. The one that gives the store away
-			// holds no push for the next holder: where the push meets the move, git says so and she pushes again after it
+			// holds no push for the next holder: where the push meets the move, git says so, or that the store took it and
+			// this device's own copy follows (section 11.11's two answers), and she pushes again after it
 			commits(from, "Go on as the store moves to the "+to.Name)
 			words, refused := clones[from].try(ctx, push...)
-			if refused != nil && !strings.Contains(words, "("+featStoreMoving+")") {
+			if refused != nil && !strings.Contains(words, "("+featStoreMoving+")") && !strings.Contains(words, "("+featPushTaken+")") {
 				t.Fatalf("git push on the %s as its store moves: %v\n%s\n%s", from.Name, refused, words, from.recentLogs())
 			}
 			write(to, "Go on as the store moves to the "+to.Name)

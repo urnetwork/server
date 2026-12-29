@@ -1195,10 +1195,15 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 			t.Fatal("Dana's phone attached to her desktop under a policy that turns it off")
 		}
 		// Ben asks from his own terminal, and only there
-		ur, benDaemon := newUserModelPolicyDaemon(t, ctx, executable, ben, userCacheRunHarnessMethods(ben)...)
+		ur, benDaemon := newUserModelPolicyDaemon(t, ctx, executable, ben)
 		// Ben gives his computer's unlock for the first link to another device, which his daemon asks (DESIGN-COMPUTE 7.10)
 		atBens := &dueHostPerson{}
 		benDaemon.SetPersonUnlock(atBens)
+		for _, method := range benDaemon.HarnessMethods() {
+			if err := benDaemon.RegisterMethod(method); err != nil {
+				t.Fatal(err)
+			}
+		}
 		device := "--device=" + link.desktopId.String()
 		if output, err := runUserCliWithoutTty(ur.command(ctx, ur.executable, "harness", "request", device)); err == nil {
 			t.Fatalf("a script asked for Ben: %s", output)
