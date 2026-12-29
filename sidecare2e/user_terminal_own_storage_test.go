@@ -22,16 +22,16 @@ import (
 	"github.com/urnetwork/server/model"
 )
 
-func TestE2eUserTerminalMailWithTheInternetAndANameOnCommunity(t *testing.T) {
+func TestE2eTerminalMailWithTheInternetAndANameOnCommunity(t *testing.T) {
 	binary, password := requireUserTerminal(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Minute)
 		defer cancel()
 		var edge *aloneEdge
 		terminal := newUserTerminal(t, ctx, binary, password, &userTerminalSettings{
-			internet: true,
-			world:    func(settings *WorldSettings) { settings.Blocks = withoutDnsBlocks(settings.Blocks) },
-			started:  func(world *World) { edge = startAloneEdge(t, world) },
+			internet: true, proofVerifier: e2eProofVerifier(t),
+			world:   func(settings *WorldSettings) { settings.Blocks = withoutDnsBlocks(settings.Blocks) },
+			started: func(world *World) { edge = startAloneEdge(t, world) },
 		})
 		if local, _, err := model.NetworkLogLocal(ctx, terminal.network.NetworkId); err != nil || !local {
 			t.Fatalf("the network's log should be on its own computer: %t, %v", local, err)

@@ -165,6 +165,11 @@ def sign_in_page(host, part):
     return {"UR_WEB1_CHROMIUM_STAGE": folder / "site"}
 
 
+def device_page(host, part):
+    folder = host.stage(part, "device-page", host.checkout("mmm"), host.checkout("sdk"), host.site_packages())
+    return {"UR_E2E_DEVICE_PAGE_WALK": f"{folder}/site/./scripts/device-page-walk.mjs"}
+
+
 def frontend(host, part):
     folder = host.stage(part, "frontend", *(host.checkout(name) for name in ("mmm", "sdk", "sidecar", "localizations")),
                         host.site_packages())
@@ -327,6 +332,7 @@ PARTS = {
     "site7": (measured_site, "node", ("UR_SITE7_SITE",)),
     "fl10": (bot_site, "node", ("UR_FL10_SITE",)),
     "web1": (sign_in_page, "node", ("UR_WEB1_CHROMIUM_STAGE",)),
+    "device-page": (device_page, "node", ("UR_E2E_DEVICE_PAGE_WALK",)),
     "frontend": (frontend, "node", ("UR_SITE1_FRONTEND_ROOT",)),
     OLDER_GIT: (older_git, "node", ("UR_E2E_OLDER_GIT",)),
     PROMTOOL: (lambda host, part: {"URNETWORK_PROMTOOL": released_program(host, part)}, "node", ("URNETWORK_PROMTOOL",)),

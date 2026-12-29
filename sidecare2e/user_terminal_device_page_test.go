@@ -129,7 +129,7 @@ func (self *userDevicePage) visit(t testing.TB, prompt []string, approve bool) *
 	return view
 }
 
-func TestE2eUserTerminalDevicePage(t *testing.T) {
+func TestE2eTerminalDevicePage(t *testing.T) {
 	binary := os.Getenv(nativePublicTlsBinaryEnv)
 	for _, name := range []string{nativePublicTlsBinaryEnv, userDevicePageWalkEnv, userDevicePageNodeEnv} {
 		if path := os.Getenv(name); path == "" {

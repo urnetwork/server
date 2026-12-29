@@ -269,9 +269,18 @@ var releaseKitUpdates = []computetest.FakeInstallMethod{
 // out and takes it: by the link or the manager where it may, and not at all where another updater owns it.
 func TestE2eReleaseKitInstallsAndUpdatesByEveryMethod(t *testing.T) {
 	kit := newReleaseKit(t, 41)
+	// a few computers at a time, each with its own ur: all of them and a second release do not fit the worker's disk
+	for methods := range slices.Chunk(computetest.FakeInstallMethods(), 4) {
+		releaseKitInstallsAndUpdates(t, kit, methods)
+	}
+}
+
+// The computers of methods, from their first install to the newer release.
+func releaseKitInstallsAndUpdates(t *testing.T, kit *releaseKit, methods []computetest.FakeInstallMethod) {
+	t.Helper()
 	first := kit.promote(t, kit.release(t, releaseKitFirst, nil))
 	computers := map[computetest.FakeInstallMethod]*computetest.FakeReleaseComputer{}
-	for _, method := range computetest.FakeInstallMethods() {
+	for _, method := range methods {
 		on := kit.computer(t, method, nil)
 		computers[method] = on
 		if result, err := on.Install(t.Context(), first); err != nil {

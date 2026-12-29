@@ -35,6 +35,9 @@ from suite_source import SuiteSource  # noqa: E402
 HOST_TABLES = CONTAINER.parent / "testdata"
 MODEL_BUILD = HOST_TABLES / "native_model/build.sh"
 MODEL_ENVIRONMENT = "UR_SITE3_UR"
+MAIL_BUILD = HOST_TABLES / "terminalmail/build.sh"
+MAIL_ENVIRONMENT = "UR_S5_NATIVE_BINARY"
+UNLOCK_ENVIRONMENT = "UR_E2E_UNLOCK_PASSWORD"
 DEFAULT_HOST_TABLE = "store5"
 HOST_TABLE_WORDS = "requires binaries built with a host table"  # what a test says that was built without one
 PLATFORM = {"GOOS": "linux", "GOARCH": "arm64", "CGO_ENABLED": "0"}
@@ -121,12 +124,15 @@ NEED_VALUES = {
     "test-binary": r"[A-Z][A-Z0-9_]*=[a-z][a-z0-9_/-]*",
     "release-ur": r"[a-z0-9-]+",
     "model-ur": r"[a-z0-9-]+",
+    "mail-ur": r"[a-z0-9-]+",
+    "program": r"[A-Z][A-Z0-9_]*=[a-z][a-z0-9_/-]*",
     "source": r"[a-z][a-z0-9_/.-]*(\*\.go)?",
     "site": r"[a-z][a-z0-9_/.-]*",
     "variable": r"[A-Z][A-Z0-9_]*=.+",
     "lan-address": r"[0-9]{1,3}(\.[0-9]{1,3}){3}",
     "tun": r"/dev/net/tun",
     "cgroup": r"[a-z][a-z0-9-]*\.service",
+    "unlock": r"polkit",
 }
 
 
@@ -244,6 +250,7 @@ class Build:
         self.sources = set()  # the Go files that the cases read, as <repository>/<path>
         self.compiled = {}
         self.site = None  # the web site the cases open, once built or found missing
+        self.password = None  # of the worker's account, where a case asks for it
         (folder / "go.mod.json").write_text(json.dumps(module, indent=2) + "\n")
         self.files["go.mod.json"] = folder / "go.mod.json"
         self.compile("test2json", SERVER, "build", "cmd/test2json")
@@ -264,7 +271,7 @@ class Build:
 
     def make(self, name, command, directory, target):
         """Runs the command that writes a named file of the build."""
-        (self.folder / name).parent.mkdir(exist_ok=True)
+        (self.folder / name).parent.mkdir(parents=True, exist_ok=True)
         # Go takes a folder's name from PWD, and an overlay replaces nothing under a checkout's other name.
         environment = {**os.environ, "PWD": str(directory), "GOWORK": "off", "GOFLAGS": self.go_flags, **target}
         done = subprocess.run(command, cwd=directory, env=environment, text=True, check=False,
@@ -326,16 +333,47 @@ class Build:
 
     def model_command_line(self, table):
         """The `ur` of a desktop whose local model a case scripts, as the script beside its model builds it."""
-        name = f"model-ur-{table}/ur"
+        return self.scripted_command_line("model-ur", MODEL_BUILD, table)
+
+    def mail_command_line(self, table):
+        """The `ur` that asks a case's own DNS for its mail to the internet, as the script beside those settings builds it."""
+        return self.scripted_command_line("mail-ur", MAIL_BUILD, table)
+
+    def scripted_command_line(self, kind, script, table):
+        name = f"{kind}-{table}/ur"
         if name in self.compiled:
             return self.compiled[name]
-        # build.sh replaces files under the checkout's own name, so its go command must start there
+        # the script replaces files under the checkout's own name, so its go command must start there
         sidecar, table = self.paths["sidecar"].resolve(), HOST_TABLES / table / "api_hosts_v1.json"
-        built = self.make(name, ["sh", str(MODEL_BUILD), str((self.folder / name).parent), str(sidecar), str(table), self.go],
+        built = self.make(name, ["sh", str(script), str((self.folder / name).parent), str(sidecar), str(table), self.go],
                           sidecar / "cli", PLATFORM)
         if table.read_bytes() not in (self.folder / name).read_bytes():
             raise ValueError(f"{name} was built without {table}")
         return built
+
+    def program(self, repository, path):
+        """A program of a checkout for the worker, built in the module that holds it."""
+        root = directory = self.paths[repository]
+        for part in Path(path).parts:
+            directory = directory / part
+            if (directory / "go.mod").is_file():
+                root = directory
+        package = (self.paths[repository] / path).relative_to(root)
+        return self.compile(f"program/{repository}/{path}", root, "build", f"-ldflags={LINK_FLAGS}", f"./{package}")
+
+    def unlock(self):
+        """What lets the worker's own account be asked for its password, which this campaign makes up: ur's root helper
+        with its polkit files, and Sidecar's stand-ins for the system bus and polkit (unlock.sh). Every served name."""
+        if self.password is None:
+            self.password = secrets.token_hex(12)
+            helper = self.paths["sidecar"] / "cli/ur-unlock"
+            for name, where in (("ur-unlock", helper), ("unlockstand", self.paths["sidecar"] / "sidecartest/cmd/unlockstand")):
+                self.compile(f"unlock/{name}", where, "build", f"-ldflags={LINK_FLAGS}", ".")
+            for path in (helper / "network.ur.unlock.policy", helper / "network.ur.Unlock1.service", CONTAINER / "unlock.sh"):
+                self.files[f"unlock/{path.name}"] = path
+            self.files["unlock/password"] = self.folder / "unlock/password"
+            self.files["unlock/password"].write_text(self.password + "\n", encoding="utf-8")
+        return {name for name in self.files if name.startswith("unlock/")}
 
     def release_scripts(self):
         """ur.io's scripts, served beside the release's `ur`, where a test that installs or removes one reads them."""
@@ -439,6 +477,16 @@ class Build:
                 self.manifest["inputs"].setdefault(name, {})[MODEL_ENVIRONMENT] = built
                 names.add(built["file"])
                 continue
+            if need == "mail-ur":
+                built = self.mail_command_line(value)
+                self.manifest["inputs"].setdefault(name, {})[MAIL_ENVIRONMENT] = built
+                names.add(built["file"])
+                continue
+            if need == "unlock":
+                # entry.sh gives the worker's account the password, and runs who asks for it
+                names |= self.unlock()
+                self.manifest["inputs"].setdefault(name, {})[UNLOCK_ENVIRONMENT] = {"value": self.password}
+                continue
             if need == "variable":
                 variable, _, text = value.partition("=")
                 self.manifest["inputs"].setdefault(name, {})[variable] = {"value": text}
@@ -483,6 +531,11 @@ class Build:
                 built = self.js_program(repository, target_path, need_tags)
                 self.manifest["inputs"].setdefault(name, {})[variable] = built
                 names |= {built["file"], self.node_runtime()}
+                continue
+            if need == "program":
+                built = self.program(repository, target_path)
+                self.manifest["inputs"].setdefault(name, {})[variable] = built
+                names.add(built["file"])
                 continue
             built = self.test_binary(repository, target_path, need_tags)
             names.add(built["file"])
@@ -767,10 +820,9 @@ def summary(rows, shards):
 
 
 def shard_count(plan, mode):
-    """The fewest shards whose phases fit the mode's wall at their own time limits, one of them for a kernel setting."""
-    count = 1 + (len({"sysctl" in phase for phase in plan}) == 2)
-    while max(sum(map(runner.phase_minutes, runner.shard_plan(plan, (index, count))))
-              for index in range(1, count + 1)) > runner.WALL_MINUTES[mode]:
+    """The fewest shards whose phases fit the mode's wall at their own time limits, with some for each kind of container."""
+    count = len(runner.container_kinds(plan))
+    while max(sum(map(runner.phase_minutes, shard)) for shard in runner.shard_plans(plan, count)) > runner.WALL_MINUTES[mode]:
         count += 1
     return count
 
@@ -809,8 +861,8 @@ def main(settings):
     if not plan:
         raise ValueError("the selection has no tests")
     count = settings.shards or shard_count(plan, settings.mode)
-    if count == 1 and len({"sysctl" in phase for phase in plan}) == 2:
-        raise ValueError("a test of this selection needs a container of its own: give --shards 2 or more")
+    if count < (kinds := len(runner.container_kinds(plan))):
+        raise ValueError(f"a test of this selection needs a container of its own: give --shards {kinds} or more")
     shards = [index for index in range(1, count + 1) if runner.shard_plan(plan, (index, count))]
     if settings.plan_only:
         for index in shards:
