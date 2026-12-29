@@ -421,6 +421,8 @@ func TestE2eUserInst17(t *testing.T) {
 				tb.Fatalf("%s: its join does not bring its repo along:\n%s", laptop.Name, shown)
 			}
 			world.Signed(laptop, "sidecar_admit by desktop")
+			// the repo that comes along is filed in the network's log by the computer that brings it (DESIGN 11.13.1's create row)
+			world.Signed(laptop, "repo_create by laptop")
 			laptop.AwaitShown(ctx, tb, sdk.SidecarDeviceLive)
 
 			laptop.CutUninstall(ctx, tb, run, 0, 1)

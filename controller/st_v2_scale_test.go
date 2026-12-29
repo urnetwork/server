@@ -7,7 +7,8 @@ package controller
 // reads stay bounded by bindings, not providers. The first read scans the
 // FleetBound history from the deploy block; a later epoch scans only its own
 // blocks. Wall time and peak memory are logged. Run with -tags scale in its
-// own release-gate shard.
+// own release-gate shard: sn's scripts/test-release-1.0-local.sh runs every
+// TestStV2Scale of this package and of model.
 
 import (
 	"context"
