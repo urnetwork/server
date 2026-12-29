@@ -61,8 +61,6 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	computeledger "github.com/urnetwork/sidecar/controller"
-	"github.com/urnetwork/sidecar/handler"
-	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/searchsigner"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -208,10 +206,7 @@ func startUserToolSearch(ctx context.Context, t testing.TB, world *computeLedger
 	self.startSigner(ctx, keys)
 	self.publishCatalog(ctx)
 	self.startBroker(ctx)
-	restore := handler.InstallComputeTermsPublicationForTest(world.settings, computemodel.ComputeTermsClauseText{
-		Clause: computemodel.ComputeTermsClauseWebSearch, Version: 1, Text: userToolSearchTerms,
-	})
-	world.closes = append(world.closes, restore)
+	world.closes = append(world.closes, installWorldSearchTerms(world.settings, userToolSearchTerms))
 	return self
 }
 

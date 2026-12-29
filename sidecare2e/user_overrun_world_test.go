@@ -25,7 +25,6 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	computeledger "github.com/urnetwork/sidecar/controller"
-	"github.com/urnetwork/sidecar/handler"
 	"github.com/urnetwork/sidecar/mcp"
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
@@ -783,12 +782,11 @@ func (self *userOvrWorld) acceptSearchTerms(ctx context.Context, device *sidecar
 	t := self.t
 	t.Helper()
 	settings := self.computeLedgerWorld.settings
-	clause := computemodel.ComputeTermsClauseText{Clause: computemodel.ComputeTermsClauseWebSearch, Version: 1, Text: "Synthetic web search clause."}
-	t.Cleanup(handler.InstallComputeTermsPublicationForTest(settings, clause))
+	t.Cleanup(installWorldSearchTerms(settings, "Synthetic web search clause."))
 	if _, err := computeledger.ComputeRebuild(self.env, ctx, settings, device.Sidecar().Identity().NetworkId, self.inferenceBudgets); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := self.client(device).AcceptTerms(ctx, clause.Version); err != nil {
+	if _, err := self.client(device).AcceptTerms(ctx, 1); err != nil {
 		t.Fatalf("accept the web search clause: %v", err)
 	}
 }
