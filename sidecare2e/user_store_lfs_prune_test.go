@@ -401,6 +401,9 @@ func (self *userStore3Prune) stored(ctx context.Context, t testing.TB) map[strin
 // What a prune's status line says of the case's repo.
 var userStore3PruneLine = regexp.MustCompile(`removed (\d+) of (\d+) objects \(([^)]+)\), (\d+) needed, (\d+) newer than`)
 
+// A line of ur status's count of the storage that names a path, by its history's bytes.
+var userStore3HistoryLine = regexp.MustCompile(`^versionless [0-9a-f-]{36}: +\d+ bytes of history: `)
+
 // Has Dana's app hold the repo's branches, as `ur mount add` has a computer hold them.
 func (self *userStore3Prune) mountOnPhone(ctx context.Context, t testing.TB) {
 	t.Helper()
@@ -604,8 +607,14 @@ func (self *userStore3Prune) readTheStatus(ctx context.Context, t testing.TB) {
 	}
 	t.Logf("STORE-3 %s", said)
 	ran := userStore3PruneLine.FindStringSubmatch(said)
-	if waits := strings.HasPrefix(said, head+"not run yet; next "); !waits && (ran == nil || ran[1] != "0") || strings.Contains(output, ".raw") {
+	if waits := strings.HasPrefix(said, head+"not run yet; next "); !waits && (ran == nil || ran[1] != "0") {
 		t.Errorf("ur status says %q of the laptop's prune", said)
+	}
+	for line := range strings.Lines(output) {
+		// the count of the storage names the paths whose history holds the most of it (§11.7's cli row), and nothing else does
+		if strings.Contains(line, ".raw") && !userStore3HistoryLine.MatchString(line) {
+			t.Errorf("ur status names a file beside the storage's count: %q", line)
+		}
 	}
 	if !strings.Contains(output, self.lineHead(self.masters)+"no mount on this device") {
 		t.Errorf("ur status leaves out that the laptop prunes nothing of the repo it has no folder of:\n%s", output)

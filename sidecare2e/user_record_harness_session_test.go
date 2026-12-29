@@ -222,7 +222,8 @@ type rec6Start struct {
 	TrustHooks bool `json:"trust_hooks,omitempty"`
 	// The version the program is, where another than the harness's own.
 	Version string `json:"version,omitempty"`
-	// The line that a hook has Claude Code show its person as the session begins, "" for none (DESIGN 16.9).
+	// The line that ur's hook has the harness show the person as the session starts, "" for none. A session shows this one
+	// and no other.
 	Notice string `json:"notice,omitempty"`
 }
 
@@ -331,6 +332,19 @@ func (self *rec6Session) serve(ctx context.Context, text string) error {
 	}
 }
 
+// The line a hook's answer has the harness show its person, "" where the answer is anything else or says more.
+func rec6SystemMessage(output []byte) string {
+	answer := struct {
+		Message string `json:"systemMessage"`
+	}{}
+	decoder := json.NewDecoder(bytes.NewReader(output))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&answer) != nil || decoder.More() {
+		return ""
+	}
+	return answer.Message
+}
+
 // Reads the vendor's files, tells the hooks the session began and connects ur's server where a file names one.
 func (self *rec6Session) open(ctx context.Context) (*rec6Reply, error) {
 	reply := &rec6Reply{Skills: map[string]string{}}
@@ -364,22 +378,20 @@ func (self *rec6Session) open(ctx context.Context) (*rec6Reply, error) {
 	if err != nil {
 		return reply, err
 	}
-	noticed := self.start.Notice == ""
+	shown := ""
 	for _, hook := range started {
 		if hook.Printed == "" {
 			continue
 		}
-		if !noticed && userRecordNotice([]byte(hook.Printed)) == self.start.Notice {
-			noticed = true
-			continue
-		}
-		if !userRecordOpenThreads([]byte(hook.Printed)) {
+		if notice := rec6SystemMessage([]byte(hook.Printed)); notice != "" && notice == self.start.Notice && shown == "" {
+			shown = notice
+		} else if !userRecordOpenThreads([]byte(hook.Printed)) {
 			return reply, fmt.Errorf("the %s hook of %s answered %q", hook.Event, hook.File, hook.Printed)
 		}
 		reply.Printed = append(reply.Printed, hook.Printed)
 	}
-	if !noticed {
-		return reply, fmt.Errorf("no hook has the person see %q", self.start.Notice)
+	if shown != self.start.Notice {
+		return reply, fmt.Errorf("no hook of the session's start had the person shown %q", self.start.Notice)
 	}
 	if self.server == nil {
 		return reply, nil

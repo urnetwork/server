@@ -301,10 +301,9 @@ func (self *rec7World) startSession(ctx context.Context, t testing.TB, vm *rec7V
 	// vault, and the run says so
 	claude := *self.named(t, "claude")
 	claude.gaps = append(slices.Clone(claude.gaps), sidecar.RecordCoverageGapNoVault)
-	// an agent's program signed the machine in, so the person is told where to (owner decision 1173)
-	name := maildnsFixRead[string](ctx, t, `SELECT network_name FROM network WHERE network_id = $1`, self.Network.NetworkId)
+	// a program the agent runs may have signed the machine in, so its person is told where that goes
 	vm.window = cloud.Open(ctx, t, &claude, rec6Start{Trusted: true, Notice: fmt.Sprintf("URnetwork: this machine was signed in to the network %q (%s). "+
-		"What the agent stores with ur goes there. If you don't know that network, end this session.", name, self.Network.NetworkId)})
+		"What the agent stores with ur goes there. If you don't know that network, end this session.", self.Network.Name, self.Network.NetworkId)})
 	if server := filepath.Join(vm.Project, ".mcp.json"); vm.window.opened.Server != server {
 		t.Fatalf("%s takes ur's server from %q, not %s", vm.Name, vm.window.opened.Server, server)
 	}
