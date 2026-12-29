@@ -6,7 +6,9 @@
 package sidecare2e
 
 import (
+	"cmp"
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -60,8 +62,9 @@ func userRecordNames(reader *sidecar.RecordReader, vaultId sidecar.Id, kind side
 	}
 }
 
-// What the log of client's network holds of the laptop's vault for its member. Their phone, once open, may file one before
-// it: the earlier stands, and the laptop takes its own away again (createWorldMemberVault).
+// What the log of client's network holds of the vault of its one member: the first of their devices to stand makes it, the
+// laptop's ur or their phone's app (DESIGN 11.12). Of two that file one, the earlier stands, and the other takes its own
+// away again (createWorldMemberVault).
 func userRecordVaultSigned(ctx context.Context, t testing.TB, client *sidecar.ConfigClient, deviceNames map[sidecar.Id]string) []string {
 	t.Helper()
 	if err := client.CatchUp(ctx); err != nil {
@@ -71,21 +74,30 @@ func userRecordVaultSigned(ctx context.Context, t testing.TB, client *sidecar.Co
 	if err != nil {
 		t.Fatal(err)
 	}
-	standing, signed := 0, []string{"repo_create(vault) by laptop"}
+	named := func(signer []byte) string {
+		signerId, err := sidecar.IdFromBytes(signer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if deviceNames[signerId] == "" {
+			t.Errorf("the vault was signed by %s, none of the member's devices", signerId)
+		}
+		return deviceNames[signerId]
+	}
+	standing, signed := 0, []string{}
 	for _, repoId := range state.RepoIds() {
 		repo := state.Repo(repoId)
 		if repo.GetKind() != protocol.RepoKind_REPO_KIND_VAULT {
 			continue
 		}
+		// the repo's first admin row is of the statement that made it, and its signer the maker
+		first := slices.MinFunc(repo.GetAdmins(), func(a, b *protocol.AclRepoAdminRow) int { return cmp.Compare(a.GetAt(), b.GetAt()) })
+		signed = append(signed, "repo_create(vault) by "+named(first.GetSigner()))
 		if repo.GetDeletion() == nil {
 			standing += 1
 			continue
 		}
-		signerId, err := sidecar.IdFromBytes(repo.GetDeletion().GetSigner())
-		if err != nil {
-			t.Fatal(err)
-		}
-		signed = append(signed, "repo_delete by "+deviceNames[signerId])
+		signed = append(signed, "repo_delete by "+named(repo.GetDeletion().GetSigner()))
 	}
 	if standing != 1 {
 		t.Errorf("the member has %d vaults", standing)
