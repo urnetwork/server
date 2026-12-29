@@ -190,8 +190,8 @@ func TestE2eUserMail2StoreSetup(t *testing.T) {
 }
 
 // Turns mail on at the laptop's terminal and waits until its receiver listens. A shipped laptop serves its first key only
-// once the key's record is two of its 300 s TTLs old, so it says "starting" for ten minutes: what a store setup asks of
-// the laptop is its listing and its answer over the pairing, and neither waits for a message from the internet.
+// once the key's record is two of its 300 s TTLs old, so it says "starting" for ten minutes, and when mail comes in: what a
+// store setup asks of the laptop is its listing and its answer over the pairing, and neither waits for a message from the internet.
 func enableUserMail2Laptop(ctx context.Context, t testing.TB, native *userVariantNative) {
 	t.Helper()
 	terminal := native.Terminal(ctx, t, "mail", "enable")
@@ -206,7 +206,7 @@ func enableUserMail2Laptop(ctx context.Context, t testing.TB, native *userVarian
 		if err != nil {
 			return false, err
 		}
-		listens := strings.Contains(shown, "receiver:   starting\n") || strings.Contains(shown, "receiver:   receiving\n")
+		listens := strings.Contains(shown, "receiver:   starting: mail comes in from ") || strings.Contains(shown, "receiver:   receiving\n")
 		return listens && strings.Contains(shown, "mail:       on"), fmt.Errorf("ur mail status shows %q", shown)
 	})
 }
