@@ -220,7 +220,7 @@ func (self *ProxyWgPeer) SecretUnreadable() bool {
 // HostWgPeers lists the peers a proxy host adds for the proxy at now: the live
 // ones of its table rows, or, for a proxy that has no row, the one its json
 // names. Nil for a proxy without WireGuard. The proxy client must come from a
-// read that loads the rows (GetProxyClientsSince, GetActiveProxyWgClients,
+// read that loads the rows (GetProxyClientsSince, GetActiveProxyTunnelClients,
 // GetProxyClient); for any other it is nil, and the host adds nothing.
 func (self *ProxyClient) HostWgPeers(now time.Time) []*ProxyWgPeer {
 	if self.wgPeersReadTime.IsZero() {
@@ -485,6 +485,7 @@ func Testing_AnnounceProxyWgSecretCapability(ctx context.Context, ttl time.Durat
 func allocateProxyClientIpv4InTx(
 	ctx context.Context,
 	tx server.PgTx,
+	serverProxyConfig ServerProxyConfig,
 	proxyAliasHosts ProxyAliasHosts,
 	proxyHost string,
 	block string,
@@ -518,9 +519,11 @@ func allocateProxyClientIpv4InTx(
 	}
 	// A host that also serves alias hosts (ProxyAliasHosts) holds its own
 	// and its aliases' clients in one WireGuard peer table keyed by tunnel
-	// address, so a new client of the host takes only an address no alias
-	// uses in the block. A host without aliases runs the plain query.
-	if aliasHosts := proxyAliasHosts.HostAliasHosts(proxyHost, ""); 0 < len(aliasHosts) {
+	// address, so a new client of any of them takes only an address none of the
+	// others uses in the block. The peers are asked for by one list of hosts:
+	// with the host itself behind an OR, the index is searched without the host.
+	// A host that shares with none runs the plain query.
+	if sharedHosts := proxyTunnelAddressHosts(serverProxyConfig, proxyAliasHosts, proxyHost, block); 0 < len(sharedHosts) {
 		query = `
 		SELECT
 			proxy_client_ipv4.client_ipv4
@@ -544,14 +547,14 @@ func allocateProxyClientIpv4InTx(
 				SELECT 1
 				FROM proxy_client_wg_peer
 				WHERE
-					(proxy_client_wg_peer.proxy_host = $1 OR proxy_client_wg_peer.proxy_host = ANY($4)) AND
+					proxy_client_wg_peer.proxy_host = ANY(array_append($4, $1)) AND
 					proxy_client_wg_peer.block = $2 AND
 					proxy_client_wg_peer.client_ipv4 = proxy_client_ipv4.client_ipv4
 			)
 		ORDER BY proxy_client_ipv4.sequence_id
 		LIMIT 1
 		`
-		args = append(args, aliasHosts)
+		args = append(args, sharedHosts)
 	}
 
 	result, err := tx.Query(ctx, query, args...)
@@ -563,6 +566,28 @@ func allocateProxyClientIpv4InTx(
 		}
 	})
 	return
+}
+
+// The other hosts whose tunnel addresses a new config of the (host, block)
+// leaves alone: those that share a peer table with the host now
+// (ProxyAliasHosts), and, for a host that is not listed, every listed host with
+// the block, since any of them may serve its clients later.
+func proxyTunnelAddressHosts(
+	serverProxyConfig ServerProxyConfig,
+	proxyAliasHosts ProxyAliasHosts,
+	proxyHost string,
+	block string,
+) []string {
+	hosts := proxyAliasHosts.SharedHosts(proxyHost)
+	if _, listed := serverProxyConfig.Hosts[proxyHost][block]; !listed {
+		for host, blockServicePorts := range serverProxyConfig.Hosts {
+			if _, ok := blockServicePorts[block]; ok && host != proxyHost {
+				hosts = append(hosts, host)
+			}
+		}
+	}
+	slices.Sort(hosts)
+	return slices.Compact(hosts)
 }
 
 // newProxyWgConfig makes a client's key pair, and a secret when asked, and the
@@ -865,9 +890,11 @@ func CreateProxyWgConfig(
 			Message:     "New WireGuard configs are turned off right now. The config you have keeps working.",
 		}), nil
 	}
-	serverProxyConfig, servicePorts, hostKnown := serverProxyConfigOfHost(proxyHost, block)
+	// the proxy stays on its host, also when the host takes no new proxies; the
+	// host's word says whether it still runs
+	serverProxyConfig, servicePorts := serverProxyConfigOfHost(proxyHost, block)
 	capable := false
-	if hostKnown {
+	if 0 < servicePorts["wg"] {
 		capableHosts := proxyWgSecretCapableHosts(ctx, map[string]map[string]map[string]int{
 			proxyHost: {block: servicePorts},
 		})
@@ -985,10 +1012,10 @@ func replaceProxyWgPeerInTx(
 	}
 	peers := loadProxyWgPeersInConn(ctx, tx, false, []server.Id{proxyId})[proxyId]
 
-	clientIpv4 := allocateProxyClientIpv4InTx(ctx, tx, proxyAliasHosts, proxyHost, block)
+	clientIpv4 := allocateProxyClientIpv4InTx(ctx, tx, serverProxyConfig, proxyAliasHosts, proxyHost, block)
 	wgConfig, returnErr = newProxyWgConfig(
 		proxyHost,
-		serverProxyConfig.Hosts[proxyHost][block]["wg"],
+		serverProxyConfig.BlockServicePorts(proxyHost, block)["wg"],
 		serverProxyConfig.Wg.PublicKey,
 		clientIpv4,
 		true,
@@ -1271,8 +1298,7 @@ func addProxyWgPeersToClientList(ctx context.Context, result *NetworkClientsResu
 	now := proxyWgConfigNow()
 	for proxyId, peers := range proxyIdPeers {
 		proxyClient := proxyClients[proxyId]
-		// no ports for a host that proxy.yml no longer has
-		_, servicePorts, _ := serverProxyConfigOfHost(proxyClient.ProxyHost, proxyClient.Block)
+		_, servicePorts := serverProxyConfigOfHost(proxyClient.ProxyHost, proxyClient.Block)
 		proxyClient.WgConfig = nil
 		var previousExpireTime *time.Time
 		for _, peer := range peers {

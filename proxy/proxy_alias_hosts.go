@@ -39,7 +39,7 @@ func init() {
 	prometheus.MustRegister(wgAliasCollisionsGauge)
 }
 
-// The hosts whose WireGuard clients this host also serves, its aliases
+// The hosts whose WireGuard and OpenVPN clients this host also serves, its aliases
 // (model.ProxyAliasHosts): the vault proxy_sizing.yml alias_hosts entry for
 // this host, keyed like its go_memory_limit. Read once, when the process
 // starts, as the Go memory limit is, so a change applies at each block's next

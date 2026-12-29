@@ -57,18 +57,19 @@ func TestServerProxyConfigOfAHostThatJoinedLater(t *testing.T) {
 		started := ServerProxyConfig{Hosts: testServerProxyConfigHosts(map[string]int{"old": 1001}), Wg: ServerProxyConfigWg{PublicKey: "started"}}
 		joined := ServerProxyConfig{Hosts: testServerProxyConfigHosts(map[string]int{"old": 2001, "new": 2002}), Wg: ServerProxyConfigWg{PublicKey: "joined"}}
 		setTestServerProxyConfigs(t, started, joined)
-		require := func(proxyHost string, wantKnown bool, wantPort int, wantKey string) {
+		require := func(proxyHost string, wantPort int, wantKey string) {
 			t.Helper()
-			proxyConfig, servicePorts, known := serverProxyConfigOfHost(proxyHost, "g1")
-			if known != wantKnown || servicePorts["wg"] != wantPort || known && proxyConfig.Wg.PublicKey != wantKey {
-				t.Fatalf("%s: known %t, port %d, key %q; want %t, %d, %q", proxyHost, known, servicePorts["wg"], proxyConfig.Wg.PublicKey, wantKnown, wantPort, wantKey)
+			proxyConfig, servicePorts := serverProxyConfigOfHost(proxyHost, "g1")
+			if servicePorts["wg"] != wantPort || proxyConfig.Wg.PublicKey != wantKey {
+				t.Fatalf("%s: port %d, key %q; want %d, %q", proxyHost, servicePorts["wg"], proxyConfig.Wg.PublicKey, wantPort, wantKey)
 			}
 		}
 
 		// what the process started with stands for the hosts it has
-		require("old", true, 1001, "started")
-		require("new", true, 2002, "joined")
-		require("gone", false, 0, "")
+		require("old", 1001, "started")
+		require("new", 2002, "joined")
+		// the hosts have different ports, so nothing tells this one's
+		require("gone", 0, "joined")
 		if _, ok := LoadServerProxyConfig().Hosts["new"]; ok {
 			t.Fatal("the process creates proxies on a host that joined after it started")
 		}
@@ -80,11 +81,51 @@ func TestServerProxyConfigOfAHostThatJoinedLater(t *testing.T) {
 		}
 		defer server.Vault.PushSimpleResource("proxy.yml", third)()
 		time.Sleep(serverProxyHostsReadInterval - time.Millisecond)
-		require("third", false, 0, "")
-		require("new", true, 2002, "joined")
+		require("third", 0, "joined")
+		require("new", 2002, "joined")
 		time.Sleep(time.Millisecond)
-		require("third", true, 3003, "third")
-		require("new", true, 3002, "third")
+		require("third", 3003, "third")
+		require("new", 3002, "third")
+	})
+}
+
+// A host that takes no new proxies is in neither file. Its ports are those its
+// block has on the hosts of proxy.yml as it is now, not on those the process
+// started with, and it takes no new proxy.
+func TestServerProxyConfigOfAHostThatTakesNoNewProxies(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started := ServerProxyConfig{Hosts: testServerProxyConfigHosts(map[string]int{"old": 1001}), Wg: ServerProxyConfigWg{PublicKey: "started"}}
+		now := ServerProxyConfig{Hosts: testServerProxyConfigHosts(map[string]int{"old": 2001, "new": 2001}), Wg: ServerProxyConfigWg{PublicKey: "now"}}
+		setTestServerProxyConfigs(t, started, now)
+		proxyConfig, servicePorts := serverProxyConfigOfHost("left", "g1")
+		if servicePorts["wg"] != 2001 || proxyConfig.Wg.PublicKey != "now" {
+			t.Fatalf("port %d, key %q; want the block's port 2001 with the key of now", servicePorts["wg"], proxyConfig.Wg.PublicKey)
+		}
+		if _, servicePorts := serverProxyConfigOfHost("left", "g2"); len(servicePorts) != 0 {
+			t.Fatalf("a block that no host has: ports %v", servicePorts)
+		}
+		for _, proxyConfig := range []ServerProxyConfig{proxyConfig, LoadServerProxyConfig()} {
+			if _, ok := proxyConfig.Hosts["left"]; ok {
+				t.Fatal("the host takes new proxies")
+			}
+		}
+	})
+}
+
+// While proxy.yml can't be read, the hosts the process started with answer.
+func TestServerProxyConfigReadAgainThatNeverWorkedKeepsTheFirstHosts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started := ServerProxyConfig{Hosts: testServerProxyConfigHosts(map[string]int{"old": 1001}), Wg: ServerProxyConfigWg{PublicKey: "started"}}
+		setTestServerProxyConfigs(t, started, started)
+		readConfig := readServerProxyConfig
+		readServerProxyConfig = func() (ServerProxyConfig, error) {
+			return ServerProxyConfig{}, errors.New("synthetic read failure")
+		}
+		defer func() { readServerProxyConfig = readConfig }()
+		proxyConfig, servicePorts := serverProxyConfigOfHost("left", "g1")
+		if servicePorts["wg"] != 1001 || proxyConfig.Wg.PublicKey != "started" {
+			t.Fatalf("port %d, key %q; want 1001 with the first key", servicePorts["wg"], proxyConfig.Wg.PublicKey)
+		}
 	})
 }
 
@@ -106,13 +147,13 @@ func TestServerProxyConfigReadAgainThatFailsKeepsTheHosts(t *testing.T) {
 		}
 		defer func() { readServerProxyConfig = readConfig }()
 
-		if _, _, known := serverProxyConfigOfHost("new", "g1"); !known {
+		if _, servicePorts := serverProxyConfigOfHost("new", "g1"); servicePorts["wg"] != 2002 {
 			t.Fatal("the host that joined is not known")
 		}
 		failure = errors.New("synthetic read failure")
 		time.Sleep(serverProxyHostsReadInterval)
 		for range 5 {
-			if _, _, known := serverProxyConfigOfHost("new", "g1"); !known {
+			if _, servicePorts := serverProxyConfigOfHost("new", "g1"); servicePorts["wg"] != 2002 {
 				t.Fatal("a read that failed dropped the hosts")
 			}
 		}
@@ -141,8 +182,9 @@ func TestServerProxyConfigThatDoesNotDecodeIsNotQuoted(t *testing.T) {
 }
 
 // A WireGuard proxy on a host that joined after this process started: the list
-// shows its port, and a new config is made with the host's port. Once no
-// proxy.yml has the host, the list's port is 0, and a new config is refused.
+// shows its port, and a new config is made with the host's port. Once proxy.yml
+// has neither the host nor another one with its block, the list's port is 0, and
+// a new config is refused.
 func TestProxyWgConfigOnAHostThatJoinedLater(t *testing.T) {
 	runTestProxyWg(t, func(t testing.TB, hostBlock testProxyWgHostBlock) {
 		ctx := context.Background()

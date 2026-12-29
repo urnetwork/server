@@ -17,6 +17,11 @@ import (
 // WireGuard config and OpenVPN profile are renewed there. So a host the process
 // doesn't know is looked up in proxy.yml as it is now. What that finds answers
 // for the host's proxies only: no proxy is created on it.
+//
+// A host that takes no new proxies any more is in neither file, though it still
+// runs, or another host serves its proxies under its name. Its ports are those
+// its block has on the hosts of proxy.yml as it is now
+// (ServerProxyConfig.BlockServicePorts).
 
 // How long the hosts read again stand before an unknown host reads them once
 // more.
@@ -46,12 +51,16 @@ var serverProxyConfigReadAgain = &serverProxyConfigAgain{}
 
 // The config read again, read once more when the last read is older than
 // serverProxyHostsReadInterval. A read that fails keeps the hosts of the one
-// before and counts as a read. Holds the lock while it reads, so requests that
-// ask at the same time share one read.
+// before, or, for the first read, those the process started with, and counts as
+// a read. Holds the lock while it reads, so requests that ask at the same time
+// share one read.
 func (self *serverProxyConfigAgain) current(now time.Time) ServerProxyConfig {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	if self.readTime.IsZero() || serverProxyHostsReadInterval <= now.Sub(self.readTime) {
+		if self.readTime.IsZero() {
+			self.proxyConfig = LoadServerProxyConfig()
+		}
 		self.readTime = now
 		if proxyConfig, err := readServerProxyConfig(); err != nil {
 			glog.Errorf("[proxy]could not read the proxy hosts again: %s\n", err)
@@ -64,13 +73,14 @@ func (self *serverProxyConfigAgain) current(now time.Time) ServerProxyConfig {
 
 // The config that answers for the proxies of the host's block, and the block's
 // ports by service: the config the process created its proxies from, or, for a
-// block that one lacks, proxy.yml as it is now. false when neither has it.
-func serverProxyConfigOfHost(proxyHost string, block string) (ServerProxyConfig, map[string]int, bool) {
+// block that one lacks, proxy.yml as it is now. The ports of a host that neither
+// lists are the block's there, and empty when it doesn't tell them. They don't
+// say that the host runs: its own word does.
+func serverProxyConfigOfHost(proxyHost string, block string) (ServerProxyConfig, map[string]int) {
 	proxyConfig := LoadServerProxyConfig()
 	if servicePorts, ok := proxyConfig.Hosts[proxyHost][block]; ok {
-		return proxyConfig, servicePorts, true
+		return proxyConfig, servicePorts
 	}
 	proxyConfig = serverProxyConfigReadAgain.current(server.NowUtc())
-	servicePorts, ok := proxyConfig.Hosts[proxyHost][block]
-	return proxyConfig, servicePorts, ok
+	return proxyConfig, proxyConfig.BlockServicePorts(proxyHost, block)
 }

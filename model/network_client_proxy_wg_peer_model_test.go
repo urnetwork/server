@@ -164,7 +164,7 @@ func testProxyWgHostPeers(t testing.TB, ctx context.Context, hostBlock testProxy
 	if err != nil {
 		t.Fatal(err)
 	}
-	active, err := GetActiveProxyWgClients(ctx, hostBlock.host, hostBlock.block)
+	active, _, err := GetActiveProxyTunnelClients(ctx, hostBlock.host, hostBlock.block)
 	if err != nil || active[proxyId] == nil {
 		t.Fatalf("the alias read lacks the proxy (%v)", err)
 	}

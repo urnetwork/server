@@ -1159,11 +1159,12 @@ func NewWgServer(
 // (model.AnnounceProxyWgSecretCapability). The process starts it once its peers
 // are restored and it takes new sessions, and ends it when it begins to drain,
 // so the word is always the one of the release that serves new sessions. The api
-// makes no secret for a block that has not said so in the last few minutes.
+// makes no secret for a block that has not said so in the last few minutes. The
+// word is given for the alias hosts too, since their clients connect here.
 func (self *wgServer) AnnounceSecretCapability(ctx context.Context) {
 	settings := model.DefaultProxyWgSettings()
 	block := server.RequireBlock()
-	hosts := proxyOwnHosts()
+	hosts := append(proxyOwnHosts(), slices.Sorted(maps.Keys(self.aliasHosts))...)
 	for {
 		for _, host := range hosts {
 			server.HandleError(func() {

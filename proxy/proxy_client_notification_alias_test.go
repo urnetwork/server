@@ -36,6 +36,11 @@ type testAliasReads struct {
 	ownClients map[string]map[server.Id]*model.ProxyClient
 	// the alias hosts' WireGuard clients, by host
 	aliasClients map[string]map[server.Id]*model.ProxyClient
+	// the alias hosts' changes, by host, in the order of their change ids: the
+	// first is change 1
+	aliasChanges map[string][]*model.ProxyClient
+	// the change ids at or after which an alias host's changes were read
+	aliasChangeReads []int64
 	// the alias reads still to fail
 	aliasFailures int
 	aliasReads    int
@@ -45,7 +50,22 @@ func newTestAliasReads() *testAliasReads {
 	return &testAliasReads{
 		ownClients:   map[string]map[server.Id]*model.ProxyClient{},
 		aliasClients: map[string]map[server.Id]*model.ProxyClient{},
+		aliasChanges: map[string][]*model.ProxyClient{},
 	}
+}
+
+// A new config of an alias host's client: the client as read now, and a change.
+func (self *testAliasReads) changeAliasClient(proxyId server.Id, host string) *model.ProxyClient {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	proxyClient := &model.ProxyClient{
+		ProxyId:   proxyId,
+		ProxyHost: host,
+		Block:     testAliasBlock,
+	}
+	self.aliasClients[host][proxyId] = proxyClient
+	self.aliasChanges[host] = append(self.aliasChanges[host], proxyClient)
+	return proxyClient
 }
 
 func (self *testAliasReads) add(clients map[string]map[server.Id]*model.ProxyClient, host string) *model.ProxyClient {
@@ -72,28 +92,38 @@ func (self *testAliasReads) getProxyClientsSince(
 ) (map[server.Id]*model.ProxyClient, int64, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
+	if changes, ok := self.aliasChanges[proxyHost]; ok && block == testAliasBlock {
+		self.aliasChangeReads = append(self.aliasChangeReads, changeId)
+		proxyClients := map[server.Id]*model.ProxyClient{}
+		for i, proxyClient := range changes {
+			if changeId <= int64(i+1) {
+				proxyClients[proxyClient.ProxyId] = proxyClient
+			}
+		}
+		return proxyClients, max(changeId, int64(len(changes))), nil
+	}
 	if block != testAliasBlock || 1 < changeId {
 		return map[server.Id]*model.ProxyClient{}, changeId, nil
 	}
 	return maps.Clone(self.ownClients[proxyHost]), 1, nil
 }
 
-func (self *testAliasReads) getProxyWgClients(
+func (self *testAliasReads) getProxyTunnelClients(
 	ctx context.Context,
 	proxyHost string,
 	block string,
-) (map[server.Id]*model.ProxyClient, error) {
+) (map[server.Id]*model.ProxyClient, int64, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	self.aliasReads += 1
 	if 0 < self.aliasFailures {
 		self.aliasFailures -= 1
-		return nil, errors.New("synthetic alias read failure")
+		return nil, 0, errors.New("synthetic alias read failure")
 	}
 	if block != testAliasBlock {
-		return map[server.Id]*model.ProxyClient{}, nil
+		return map[server.Id]*model.ProxyClient{}, 0, nil
 	}
-	return maps.Clone(self.aliasClients[proxyHost]), nil
+	return maps.Clone(self.aliasClients[proxyHost]), int64(len(self.aliasChanges[proxyHost])), nil
 }
 
 func (self *testAliasReads) setAliasFailures(aliasFailures int) {
@@ -105,17 +135,18 @@ func (self *testAliasReads) setAliasFailures(aliasFailures int) {
 // What the notification delivered, as the wg server's two callbacks see it.
 type testAliasDeliveries struct {
 	stateLock sync.Mutex
-	delivered map[server.Id]bool
+	// the last delivery of each proxy client
+	delivered map[server.Id]*model.ProxyClient
 	fullSyncs [][]server.Id
 }
 
 func (self *testAliasDeliveries) watch(notification *proxyClientNotification) func() {
-	self.delivered = map[server.Id]bool{}
+	self.delivered = map[server.Id]*model.ProxyClient{}
 	unsubscribe := notification.AddProxyClientsCallback(func(proxyClients []*model.ProxyClient) error {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
 		for _, proxyClient := range proxyClients {
-			self.delivered[proxyClient.ProxyId] = true
+			self.delivered[proxyClient.ProxyId] = proxyClient
 		}
 		return nil
 	})
@@ -136,6 +167,10 @@ func (self *testAliasDeliveries) watch(notification *proxyClientNotification) fu
 }
 
 func (self *testAliasDeliveries) wasDelivered(proxyId server.Id) bool {
+	return self.lastDelivered(proxyId) != nil
+}
+
+func (self *testAliasDeliveries) lastDelivered(proxyId server.Id) *model.ProxyClient {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
 	return self.delivered[proxyId]
@@ -199,7 +234,7 @@ func TestProxyClientNotificationServesAliasHostWgClients(t *testing.T) {
 			testAliasNotificationSubscriptionSource(),
 			reads.getProxyClientsSince,
 			[]string{testAliasHost},
-			reads.getProxyWgClients,
+			reads.getProxyTunnelClients,
 		)
 		deliveries := &testAliasDeliveries{}
 		unwatch := deliveries.watch(notification)
@@ -232,6 +267,74 @@ func TestProxyClientNotificationServesAliasHostWgClients(t *testing.T) {
 	})
 }
 
+// Root cause: an alias host's clients were read once at the start and then only
+// by the reconcile, since an alias takes no new clients. The ones it has can get
+// new configs, and a new config had no peer here until the next reconcile. The
+// alias's changes must be followed as the host's own are, from the clients read
+// at the start, without reading all of the alias's clients again.
+func TestProxyClientNotificationFollowsAliasChanges(t *testing.T) {
+	setTestAliasEnv(t)
+	synctest.Test(t, func(t *testing.T) {
+		settings := DefaultProxySettings()
+		settings.NotificationTimeout = time.Minute
+		settings.ReconcileTimeout = 30 * time.Minute
+
+		reads := newTestAliasReads()
+		reads.add(reads.ownClients, testAliasServingHost)
+		changed := reads.add(reads.aliasClients, testAliasHost)
+		unchanged := reads.add(reads.aliasClients, testAliasHost)
+		// a change from before the start is in the clients read at the start
+		started := reads.changeAliasClient(changed.ProxyId, testAliasHost)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		notification := newProxyClientNotificationWithAliasHosts(
+			ctx,
+			settings,
+			testAliasNotificationSubscriptionSource(),
+			reads.getProxyClientsSince,
+			[]string{testAliasHost},
+			reads.getProxyTunnelClients,
+		)
+		deliveries := &testAliasDeliveries{}
+		unwatch := deliveries.watch(notification)
+		defer unwatch()
+
+		// a delivery that raced the callback registration retries on the next poll
+		time.Sleep(2*settings.NotificationTimeout + settings.NotificationTimeout/2)
+		synctest.Wait()
+		if deliveries.lastDelivered(changed.ProxyId) != started {
+			t.Fatal("the alias's client was not delivered as it was at the start")
+		}
+
+		// two new configs, one after the other
+		for range 2 {
+			latest := reads.changeAliasClient(changed.ProxyId, testAliasHost)
+			time.Sleep(settings.NotificationTimeout)
+			synctest.Wait()
+			if deliveries.lastDelivered(changed.ProxyId) != latest {
+				t.Fatal("the new config of the alias's client was not delivered by the next poll")
+			}
+		}
+		if !deliveries.wasDelivered(unchanged.ProxyId) {
+			t.Fatal("the alias's other client was not delivered")
+		}
+		if fullSyncs := deliveries.takeFullSyncs(); len(fullSyncs) != 0 {
+			t.Fatalf("%d full syncs before the reconcile timeout", len(fullSyncs))
+		}
+
+		reads.stateLock.Lock()
+		defer reads.stateLock.Unlock()
+		// the first read, and the retry of a delivery that raced the callback
+		if 2 < reads.aliasReads {
+			t.Fatalf("all of the alias's clients were read %d times", reads.aliasReads)
+		}
+		if len(reads.aliasChangeReads) == 0 || reads.aliasChangeReads[0] != 2 {
+			t.Fatalf("the changes were read from %v, want from 2, after the clients read at the start", reads.aliasChangeReads)
+		}
+	})
+}
+
 // The readiness gate holds until the aliases' clients are delivered, as for
 // the host's own, so a restarted block takes no traffic before their peers
 // exist. A reconcile round whose alias read fails is skipped, since a full set
@@ -256,7 +359,7 @@ func TestProxyClientNotificationAliasReadFailures(t *testing.T) {
 			testAliasNotificationSubscriptionSource(),
 			reads.getProxyClientsSince,
 			[]string{testAliasHost},
-			reads.getProxyWgClients,
+			reads.getProxyTunnelClients,
 		)
 		deliveries := &testAliasDeliveries{}
 		unwatch := deliveries.watch(notification)
