@@ -410,9 +410,7 @@ func (self *userImportRoomWorld) startCompute(ctx context.Context, t testing.TB,
 	extension := &directComputeExtension{
 		policy: func(policy *sidecar.ComputePolicy) {
 			self.enclaves.pinRooms(policy)
-			if self.settings.Shipped {
-				self.pinImports(policy)
-			}
+			self.pinImports(policy)
 			// what a person reads before their first import, and Cathedral's notice as it is once its rooms are offered
 			for id, version := range map[string]uint32{userImportRoomDisclosure: 1, userImportRoomProviderText: 2} {
 				policy.Disclosures = slices.DeleteFunc(policy.Disclosures, func(line *sidecar.ComputePolicyDisclosure) bool { return line.Id == id })
