@@ -215,13 +215,27 @@ func TestE2eUserHome7Offer(t *testing.T) {
 		pairsHome7App(ctx, t, closing, world, nas, apps[nas.Name])
 		nas.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 		offer := takesHome7Offer(ctx, t, world, apps[nas.Name], func() { requireHome7Unmoved(ctx, t, world, apps) })
-		if offer.DirectionId != sdk.SidecarStorageMoveDirectionUp || offer.PlanId != sdk.SidecarStorageMovePlanPro || offer.From == nil || !offer.From.ThisDevice ||
-			offer.To == nil || offer.To.StoreId != sdk.SidecarStorageStoreHosted {
+		held := int64(3 * home4FileByteCount)
+		if offer.DirectionId != sdk.SidecarStorageMoveDirectionUp || offer.PlanId != sdk.SidecarStorageMovePlanPro ||
+			offer.From == nil || offer.From.StoreId != sdk.SidecarStorageStoreNetwork || offer.To != nil && offer.To.StoreId != sdk.SidecarStorageStoreHosted {
 			t.Errorf("the NAS's app offers %+v from %+v to %+v, not its store's move to our servers", offer, offer.From, offer.To)
 		}
-		if held := int64(3 * home4FileByteCount); offer.ByteCount < held || offer.RepoCount <= 0 || offer.IncludedByteCount < offer.ByteCount || offer.MonthNanoUsd != 0 {
+		if offer.ByteCount < held || offer.RepoCount <= 0 || offer.IncludedByteCount < offer.ByteCount || offer.MonthNanoUsd != 0 {
 			t.Errorf("the offer names %d repos and %d bytes, of which the plan includes %d, for %d nano-USD a month: they hold %d bytes",
 				offer.RepoCount, offer.ByteCount, offer.IncludedByteCount, offer.MonthNanoUsd, held)
+		}
+		// ST13: before the yes the page says how much moves and what the plan holds of it, and it is the NAS that brings it
+		says, brings := false, false
+		for i := 0; i < offer.Lines.Len(); i += 1 {
+			line := offer.Lines.Get(i)
+			says = says || line.WordId == "storage_move_offer_here_pro" && line.ByteCount == offer.ByteCount && line.TotalByteCount == offer.IncludedByteCount
+		}
+		for i := 0; i < offer.Devices.Len(); i += 1 {
+			device := offer.Devices.Get(i)
+			brings = brings || device.ThisDevice && device.ByteCount == offer.ByteCount
+		}
+		if !says || !brings {
+			t.Errorf("the page doesn't say before the yes that the NAS brings %d bytes (a line %t, its device %t)", offer.ByteCount, says, brings)
 		}
 
 		// it is with our servers, and nothing is left to offer
