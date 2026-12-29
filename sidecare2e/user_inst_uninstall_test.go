@@ -306,12 +306,14 @@ var (
 	// gone by the second, and beside a daemon that runs on the second look can meet another.
 	userOffWrittenChange = regexp.MustCompile(`^gone tmp/write-[0-9]+$`)
 	userOffWritingChange = regexp.MustCompile(`^(gone|new) tmp/write-[0-9]+$`)
-	// ur uninstall retires its records of the harnesses it left.
 	// What a daemon removes of its own as it works: its bridge's older entries and rows, once newer ones stand in their
-	// place, a spool it has sent, and a part of the network's log whose files are written. The identity, the keys, the
-	// configuration and what Dana keeps never go, whichever program removes them.
-	userOffDaemonDrops   = regexp.MustCompile(`^(bridge/[0-9a-f-]+/(entries-[0-9]+|rows-[0-9]+-[0-9]+)|net/[0-9a-f-]+/ingest/spool-epoch(/[0-9a-f-]+)*|net/[0-9a-f-]+/log/[0-9]{20})$`)
-	userOffRetiredChange = regexp.MustCompile(`^gone harness/(edits/|skills/)?claude\.json$`)
+	// place, a spool it has sent, a part of the network's log whose files are written, and the changes of a repo's pins and
+	// read records, which an orderly close writes into the whole they were made on (DESIGN-COMPUTE 53.2). The identity, the
+	// keys, the configuration and what Dana keeps never go, whichever program removes them.
+	userOffDaemonDrops = regexp.MustCompile(`^(bridge/[0-9a-f-]+/(entries-[0-9]+|rows-[0-9]+-[0-9]+)|net/[0-9a-f-]+/ingest/spool-epoch(/[0-9a-f-]+)*|net/[0-9a-f-]+/log/[0-9]{20}|net/[0-9a-f-]+/evs/(pins|reads)/[0-9a-f-]+\.[0-9]{20})$`)
+	// ur uninstall retires its records of the harnesses it left, and with the browsers' manifests the launcher that they
+	// named, which is a program of ur's and nothing of Dana's.
+	userOffRetiredChange = regexp.MustCompile(`^gone (harness/(edits/|skills/)?claude\.json|native-host/ur-native-host)$`)
 	// A config head the daemon keeps for a restart, <version>-<chain> (evs_config_head_kept.go). The next base's takes the
 	// oldest one's place, which only a daemon may remove and only for that (userOffHeadReplaced).
 	userOffKeptHead = regexp.MustCompile(`/net/[0-9a-f-]+/evs/config-heads/[0-9]{20}-[0-9a-f]{16}$`)

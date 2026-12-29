@@ -668,8 +668,10 @@ func (self *inst1World) runs(ctx context.Context) ([]*inst1Run, error) {
 			// another device's run, or one of the laptop's entries as Dana left it
 			continue
 		}
-		// a phone fetches the text of a session of ur's own once it opens the session, and has verified its header here
-		stands := entry.State == sidecar.RecordEntryLive || entry.State == sidecar.RecordEntryDeferred && entry.Kind() == sidecar.RecordKindSessionEntry
+		// a phone fetches the text of a session of ur's own once it opens the session, and has verified its header here: a
+		// message's, and that of a part too large to ride in the message's own entry (DESIGN-COMPUTE 24.4, 24.5)
+		ofSession := entry.Kind() == sidecar.RecordKindSessionEntry || entry.Kind() == sidecar.RecordKindSessionBlob
+		stands := entry.State == sidecar.RecordEntryLive || entry.State == sidecar.RecordEntryDeferred && ofSession
 		if err != nil || writerId != self.Laptop.Binding.SidecarId && !self.writers[writerId] || !stands || entry.BodyInvalid || len(entry.SignedBytes) == 0 {
 			return nil, fmt.Errorf("a %s of run %s is not a live entry of the laptop's: writer %s, state %s, invalid %t, %v", entry.Kind(), runId, writerId, entry.State, entry.BodyInvalid, err)
 		}
@@ -686,7 +688,7 @@ func (self *inst1World) runs(ctx context.Context) ([]*inst1Run, error) {
 			}
 		}
 		switch entry.Kind() {
-		case sidecar.RecordKindSessionEntry:
+		case sidecar.RecordKindSessionEntry, sidecar.RecordKindSessionBlob:
 			// ur keeps its own sessions this way, and one that nobody asked anything has no other entry
 			add(&run.Harness, sidecar.HarnessRunHarnessName)
 		case sidecar.RecordKindContext:
