@@ -29,6 +29,7 @@ func TestE2eUserModel1ExistingVaultOffline(t *testing.T) {
 		phone := openUserModelVaultPhone(ctx, t, closing, "sam-local-existing-vault")
 		defer phone.close(t)
 		mirror, host := phone.mirror, phone.host
+		host.third = "Who are you, new chat? " + phone.privacy.CanaryText("prompt of a chat begun offline")
 		// a chaos run refuses the phone one chunk, or loses the vault's answer to the offline turn's first push
 		pulled := stock.Disturb(t, phone.world, 0, 2, mirror.refusedChunk(1+int(stock.Seed%3)))
 		phone.install(ctx, t)

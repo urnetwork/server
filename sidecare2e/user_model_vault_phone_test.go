@@ -83,7 +83,6 @@ func openUserModelVaultPhone(ctx context.Context, t testing.TB, closing *userMod
 		prompt: "Read my workspace note offline " + self.privacy.CanaryText("offline prompt"),
 		note:   "Private workspace notes " + self.privacy.CanaryText("offline tool result"),
 		second: "Can you still answer this? " + self.privacy.CanaryText("prompt after the outage"),
-		third:  "Who are you, new chat? " + self.privacy.CanaryText("prompt of a chat begun offline"),
 	}
 	self.app.SetLocalInferenceHost(self.host)
 	opened = true
