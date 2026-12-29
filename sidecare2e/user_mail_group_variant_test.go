@@ -383,19 +383,6 @@ func (self *userMail5Team) hear(ctx context.Context, t testing.TB, person *userM
 	}
 }
 
-// Gives the close, which reads the log on Cleo's computer, the entries from before it held any as Ana's laptop held
-// them. The close holds each entry to the chain through to Cleo's own.
-func (self *userMail5Team) shareHeard(cleo *userMail5Person) {
-	self.closing.stateLock.Lock()
-	defer self.closing.stateLock.Unlock()
-	heard := self.closing.heardLogs[cleo.Computer.Follower().Client()]
-	for n, entry := range self.closing.heardLogs[self.Ana.Computer.Follower().Client()] {
-		if heard[n] == nil {
-			heard[n] = entry
-		}
-	}
-}
-
 // Runs one of Ana's commands on her laptop as she types it, with her yes to its question where it asks one. Where card
 // names what the command waits for, she approves that on her phone and types the command again. Its last words.
 func (self *userMail5Team) askLaptop(ctx context.Context, t testing.TB, card *casePersonCard, asks bool, args ...string) string {
@@ -1157,7 +1144,6 @@ func (self *userMail5Team) loseCreator(ctx context.Context, t testing.TB, cleo *
 func (self *userMail5Team) finish(ctx context.Context, t testing.TB, cleo *userMail5Person) {
 	t.Helper()
 	self.Privacy.Check(ctx, t)
-	self.shareHeard(cleo)
 	self.closing.expect(&caseNetwork{
 		network: self.team.T3Network, client: cleo.Computer.Follower().Client(), deviceNames: self.deviceNames,
 		draws:      map[string]int64{sidecar.QuotaMeterMx: self.mailByteCount, sidecar.QuotaMeterEvs: self.mailByteCount},
