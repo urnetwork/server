@@ -175,7 +175,8 @@ func TestE2eUserScope12(t *testing.T) {
 		holds("while it lacks the format")
 		requireUserScope12Held(ctx, t, screens, desktop, notes, plan)
 
-		// a restart ends nothing: only an update does
+		// a restart ends nothing: only an update does, as ur says under each command (owner decision 1264)
+		desktop.profile.stays = "ur: this network needs a newer version of URnetwork: ur update\n"
 		desktop.Stop()
 		desktop.Start(ctx, t)
 		holds("after a restart")
