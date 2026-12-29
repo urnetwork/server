@@ -1,7 +1,8 @@
 //go:build linux && sidecar_e2e && sidecar_pending && sidecar_localstack && sidecar_testhooks && sidecar_native_s5
 
 // BOT-4's conversation after a thief erased from it (DESIGN-UI D-UI-102; RECORD.md section 8): a tablet that was removed
-// as stolen signed an erasure of two messages. The person's phone hides them, and the person answers for each.
+// as stolen signed an erasure that destroys one message and names two more. The person's phone hides those two, and the
+// person answers for each.
 
 package sidecare2e
 
@@ -9,36 +10,54 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
-// The entry of the one node of view whose text is text.
-func userBot4TextEntry(t testing.TB, view *sidecar.SessionRunView, text string) sidecar.Id {
+// The entry of the one message of view that says text.
+func userBot4MessageEntry(t testing.TB, view *sidecar.SessionRunView, text string) sidecar.Id {
 	t.Helper()
 	entryIds := []sidecar.Id{}
 	for _, node := range view.Nodes {
-		if strings.Contains(string(node.Body.GetItem()), text) {
+		entry := &sidecar.HarnessPiEntry{}
+		if node.Invalid != nil || node.Body == nil || json.Unmarshal(node.Body.GetItem(), entry) != nil {
+			continue
+		}
+		if message := entry.Message(); message != nil && strings.Contains(message.Text(), text) {
 			entryIds = append(entryIds, node.EntryId)
 		}
 	}
 	if len(entryIds) != 1 {
-		t.Fatalf("%d entries hold %q", len(entryIds), text)
+		t.Fatalf("%d messages say %q", len(entryIds), text)
 	}
 	return entryIds[0]
 }
 
+// Refuses every request of the device of clientId to repoId on evs, as a store that can't be reached, until stopped.
+func userVaultOutOfReach(clientId sidecar.Id, repoId sidecar.Id) sidecart3.T3ApiFault {
+	return sidecart3.T3ApiFault{
+		Service: WorldBlockEvs, PathPrefix: "/evs/v1/repos/" + sidecar.EvsKeyId(repoId) + "/", Status: http.StatusServiceUnavailable, Match: userAskedBy(clientId),
+	}
+}
+
 // BOT-4, a conversation from which a thief erased. Dana talks to her bot on her tablet, and her phone has read it all.
-// The tablet is stolen, and whoever has it signs an erasure of her second question and its answer. Her Team's owner
-// removes the tablet as stolen. Her phone deletes nothing: it shows two messages as erased by the tablet and asks her
-// about each. She brings the answer back and keeps the question erased, and the open conversation shows both at once.
+// The tablet is stolen while the phone can't reach her record. Whoever has the tablet signs an erasure that destroys her
+// first question and names her second and its answer too. Her Team's owner removes the tablet as stolen, which the phone
+// hears before it reads the erasure. So it deletes nothing of what still stands: it shows both messages as erased by the
+// tablet and asks her about each. She brings the answer back and keeps the question erased, and the open conversation
+// shows each at once.
 func TestE2eUserBot4ShownAgain(t *testing.T) {
 	run := newUserVariantRun(t, "BOT-4", userVariantHosted)
 	requireUserSdkFixture(t)
@@ -61,7 +80,7 @@ func TestE2eUserBot4ShownAgain(t *testing.T) {
 		tablet := &userBot4VariantApp{phone: openBot4Tablet(ctx, t, dana), model: tabletModel, modelName: bot4PhoneModel}
 		phone.open(ctx, t, dana.VaultId)
 		tablet.open(ctx, t, dana.VaultId)
-		phoneId, tabletId := phone.id(), tablet.id()
+		tabletId := tablet.id()
 
 		// 1. She talks on the tablet, and the phone reads both answers.
 		agentText, err := tablet.view.NewAgent(userBot4Json(t, map[string]string{"name": "dana-on-the-sofa", "model": tablet.modelName}))
@@ -82,58 +101,98 @@ func TestE2eUserBot4ShownAgain(t *testing.T) {
 		runId := source.Run().Id()
 		source.Close()
 		view, _ := userBot4Rebuild(ctx, t, phone.record, dana.VaultId, runId, tabletId, bot4PhoneModel, 2)
-		questionId, answerId := userBot4TextEntry(t, view, bot4SecondPrompt), userBot4TextEntry(t, view, bot4SecondAnswer)
+		burntId := userBot4MessageEntry(t, view, bot4FirstPrompt)
+		questionId, answerId := userBot4MessageEntry(t, view, bot4SecondPrompt), userBot4MessageEntry(t, view, bot4SecondAnswer)
+		api := phone.phone.space.GetApi()
+		whole := phone.phone.app.OpenSessionThreadViewController(api, "", runId.String())
+		whole.Start()
+		dana.sees(ctx, t, "phone", "the conversation before the theft", func() (string, error) {
+			text, err := json.Marshal(whole.GetSnapshot())
+			return string(text), err
+		}, bot4FirstPrompt, bot4FirstAnswer, bot4SecondPrompt, bot4SecondAnswer)
+		whole.Close()
 
-		// 2. She once deleted a note on the tablet, so it may erase in her vault. The phone is off as the thief has the tablet
-		// sign an erasure that no server carries out: its entry alone.
-		notes, err := tablet.record.Writer().Append(&sidecar.RecordDraft{
-			Kind: sidecar.RecordKindNote, Source: sidecar.RecordSourceObserved, NoSession: true, LogId: &dana.VaultId, Body: &protocol.CoordinationBody{Text: "A note to delete."},
+		// 2. The tablet may erase in her vault, as each of her devices may once she erased there. The phone is out of reach of
+		// the vault from here on, and the thief has the tablet sign an ERASE of one key whose note names three messages.
+		tabletCore := tablet.phone.app.Core()
+		userRecoveryWait(ctx, t, "the tablet's right to erase in the vault", func() (bool, error) {
+			if sidecar.NewRecordAuthView(tabletCore.ConfigFollower().Client().State()).Admins(dana.VaultId, tabletId) {
+				return true, nil
+			}
+			return false, tabletCore.ConfirmedStatements(nil)(ctx, bridge.SignedType_SIGNED_REPO_ADMIN, &protocol.RepoAdmin{
+				RepoId: dana.VaultId.Bytes(), SidecarId: tabletId.Bytes(), Change: protocol.RepoAdminChange_REPO_ADMIN_CHANGE_ADD,
+			})
 		})
-		if err != nil || len(notes) != 1 {
-			t.Fatalf("a note on the tablet: %d entries, %v", len(notes), err)
-		}
-		if err := tablet.record.Land(ctx, notes); err != nil {
+		if err := tablet.record.Reader().Sync(ctx, dana.VaultId); err != nil {
 			t.Fatal(err)
 		}
-		if result, err := tablet.record.Eraser().Erase(ctx, &sidecar.RecordEraseArgs{
-			LogId: dana.VaultId, EntryIds: []sidecar.Id{notes[0].EntryId}, Reason: sidecar.RecordErasureReasonPerson, Confirmed: true,
-		}); err != nil || !slices.Equal(result.Erased, []sidecar.Id{notes[0].EntryId}) {
-			t.Fatalf("delete the note on the tablet: %+v, %v", result, err)
+		burnt, ok := tablet.record.Reader().Entry(dana.VaultId, burntId)
+		if !ok || len(burnt.Copies) == 0 {
+			t.Fatalf("the tablet doesn't hold its own message: %+v", burnt)
 		}
-		userBot4Flush(ctx, t, tablet.record)
-		if err := phone.phone.app.CloseAndWait(ctx); err != nil {
+		outOfReach, err := world.World.T3().Api().AddFault(userVaultOutOfReach(phone.phone.app.Core().Identity().ClientId, dana.VaultId))
+		if err != nil {
 			t.Fatal(err)
 		}
-		forged, err := tablet.record.Writer().Append(&sidecar.RecordDraft{
-			Kind: sidecar.RecordKindErasure, Source: sidecar.RecordSourceApprover, NoSession: true, LogId: &dana.VaultId,
-			Body: &protocol.ErasureBody{
-				ErasureId: sidecar.NewId().Bytes(), EntryIds: [][]byte{questionId.Bytes(), answerId.Bytes()}, Reason: uint32(sidecar.RecordErasureReasonPerson),
-			},
+		defer outOfReach.Stop()
+		erasureId := sidecar.NewId()
+		note, err := proto.Marshal(&protocol.ErasureBody{
+			ErasureId: erasureId.Bytes(), EntryIds: [][]byte{burntId.Bytes(), questionId.Bytes(), answerId.Bytes()}, Reason: uint32(sidecar.RecordErasureReasonPerson),
 		})
-		if err != nil || len(forged) != 1 {
-			t.Fatalf("the thief's erasure: %d entries, %v", len(forged), err)
-		}
-		if err := tablet.record.Land(ctx, forged); err != nil {
+		if err != nil {
 			t.Fatal(err)
 		}
+		userRecoveryWait(ctx, t, "the thief's ERASE", func() (bool, error) {
+			_, err := tabletCore.EvsClient().Repo(dana.VaultId).Erase(ctx, &sidecar.EvsEraseArgs{
+				ErasureId: erasureId, Complete: true, Note: note,
+				Keys: []*sidecar.EvsErasedKey{{SlotId: burnt.Copies[0].SlotId, KeyIndex: uint16(burnt.Copies[0].KeyIndex)}},
+			})
+			return err == nil, err
+		})
 		if err := tablet.phone.app.CloseAndWait(ctx); err != nil {
 			t.Fatal(err)
 		}
-		// the log goes on, and the tablet counts as stolen from there: what it signed before stays its own
+		// the log goes on, and the tablet counts as stolen from there: what it wrote before stays her own
 		acme.savePolicy(ctx, t, userNetPolicy(t, false, []string{`{ "src": ["autogroup:member"], "dst": ["autogroup:member"], "allow": ["dial"] }`}))
-		stolenAt := sidecar.NewRecordAuthView(acme.desk().Follower().Client().State()).Pin().GetVersion()
-		if _, err := acme.team.FileStatement(ctx, acme.desk(), bridge.SignedType_SIGNED_SIDECAR_REVOKE, &bridge.SidecarRevoke{
-			SidecarId: tabletId.Bytes(), Reason: bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_COMPROMISE, SinceN: stolenAt,
-		}); err != nil {
+		removed, err := acme.team.FileStatement(ctx, acme.desk(), bridge.SignedType_SIGNED_SIDECAR_REVOKE, &bridge.SidecarRevoke{
+			SidecarId: tabletId.Bytes(), Reason: bridge.SidecarRevokeReason_SIDECAR_REVOKE_REASON_COMPROMISE,
+			SinceN: acme.desk().Follower().Client().Pin().GetVersion(),
+		})
+		if err != nil {
 			t.Fatalf("remove the tablet as stolen: %v", err)
 		}
 		hearUserNetLog(ctx, t, closing, acme.desk().Follower().Client())
 
-		// 3. The phone is on again. The conversation says of both messages who erased them, and nothing of what they said.
-		phone.phone.app = openUserSdkApp(t, phone.phone)
-		userBot4AwaitReopened(ctx, t, phone.phone.app, phoneId)
-		phone.open(ctx, t, dana.VaultId)
-		api := phone.phone.space.GetApi()
+		// 3. The phone hears of the removal, and only then reaches the vault again. The conversation says of both messages who
+		// erased them, and nothing of what they said.
+		if _, err := phone.phone.app.Core().ConfigFollower().Client().WaitFor(ctx, removed.GetVersion()); err != nil {
+			t.Fatalf("the phone did not hear that the tablet was removed: %v", err)
+		}
+		stateOf := func(entryId sidecar.Id) sidecar.RecordEntryState {
+			entry, ok := phone.record.Reader().Entry(dana.VaultId, entryId)
+			if !ok {
+				t.Fatalf("the phone lost the message %s", entryId)
+			}
+			return entry.State
+		}
+		for _, entryId := range []sidecar.Id{questionId, answerId} {
+			if state := stateOf(entryId); state.TextGone() {
+				t.Fatalf("the phone read the erasure before it heard of the removal: a message is %s", state)
+			}
+		}
+		outOfReach.Stop()
+		userRecoveryWaitWithin(ctx, t, 90*time.Second, "both messages hidden on the phone", func() (bool, error) {
+			if err := phone.record.Reader().Sync(ctx, dana.VaultId); err != nil {
+				return false, err
+			}
+			question, answer := stateOf(questionId), stateOf(answerId)
+			return question == sidecar.RecordEntryHidden && answer == sidecar.RecordEntryHidden, fmt.Errorf("the question is %s and the answer %s", question, answer)
+		})
+		// what waited while the vault was out of reach goes out first, so that her answers go at once
+		userRecoveryWaitWithin(ctx, t, 90*time.Second, "the phone's own writes", func() (bool, error) {
+			err := phone.record.Flush(ctx)
+			return err == nil, err
+		})
 		thread := phone.phone.app.OpenSessionThreadViewController(api, "", runId.String())
 		defer thread.Close()
 		thread.Start()
@@ -193,7 +252,7 @@ func TestE2eUserBot4ShownAgain(t *testing.T) {
 		sheet.ShowAgain(hidden.Key, hidden.Review)
 		answered(sheet, sdk.SidecarHiddenTextsNoticeShown)
 		awaitGone(answerId, "")
-		dana.sees(ctx, t, "phone", "the conversation", func() (string, error) {
+		dana.sees(ctx, t, "phone", "the conversation with the answer back", func() (string, error) {
 			text, err := json.Marshal(thread.GetSnapshot())
 			return string(text), err
 		}, bot4FirstAnswer, bot4SecondAnswer)
@@ -206,7 +265,7 @@ func TestE2eUserBot4ShownAgain(t *testing.T) {
 		if row := rowOf(answerId); row == nil || row.Gone != "" {
 			t.Fatalf("the answer she brought back reads %+v", row)
 		}
-		if list, err := phone.record.HiddenTexts(ctx, &dana.VaultId, nil); err != nil || len(list.Devices) != 0 {
+		if list, err := phone.record.HiddenTexts(ctx, &dana.VaultId, []sidecar.Id{questionId, answerId}); err != nil || len(list.Devices) != 0 {
 			t.Fatalf("still asked about: %+v, %v", list, err)
 		}
 

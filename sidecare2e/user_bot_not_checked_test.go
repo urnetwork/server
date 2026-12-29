@@ -34,6 +34,9 @@ func openBot4Tablet(ctx context.Context, t testing.TB, person *userNetPerson) *u
 	identity := tablet.app.Core().Identity()
 	person.team.admitBy(ctx, t, person.Phone.app.Core(), holder.presenceCheck(), "tablet", person.Member,
 		&sidecar.SidecarIdentityBinding{SidecarId: identity.SidecarId, IdentityPublicKey: identity.IdentityPublicKey})
+	if _, err := tablet.app.Core().ConfigFollower().WaitStanding(ctx); err != nil {
+		t.Fatalf("the tablet did not verify the Team: %v", err)
+	}
 	return tablet
 }
 
