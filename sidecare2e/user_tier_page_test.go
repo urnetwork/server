@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -52,6 +53,8 @@ type tierSite struct {
 	dropped int
 	reads   int
 	missing []string
+	// api's newest answer to a read of the plans.
+	feed string
 }
 
 // The tar of the site's build. A machine without one reports the case as not
@@ -76,6 +79,14 @@ func openTierSite(t testing.TB, apiOrigin string, transport http.RoundTripper) *
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	proxy.Transport = transport
 	self := &tierSite{t: t, files: readTierSite(t, bundle), api: proxy}
+	proxy.ModifyResponse = self.keepFeed
+	t.Cleanup(func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		if t.Failed() {
+			t.Logf("the page's newest read of the plans: %s", self.feed)
+		}
+	})
 	server := httptest.NewTLSServer(self)
 	t.Cleanup(server.Close)
 	self.browser = startSiteBrowser(t, server, tierSiteTimeout, tierSiteHost+":443", tierSiteApiHost+":443")
@@ -149,6 +160,23 @@ func (self *tierSite) ServeHTTP(response http.ResponseWriter, request *http.Requ
 		response.Header().Set("Content-Type", kind)
 	}
 	_, _ = response.Write(data)
+}
+
+// Keeps api's newest answer to the page's read of the plans, which a failed case shows.
+func (self *tierSite) keepFeed(response *http.Response) error {
+	if response.Request.URL.Path != tierSiteFeed {
+		return nil
+	}
+	data, err := io.ReadAll(response.Body)
+	response.Body.Close()
+	if err != nil {
+		return err
+	}
+	response.Body = io.NopCloser(bytes.NewReader(data))
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.feed = fmt.Sprintf("HTTP %d %q %s", response.StatusCode, response.Header.Get("Content-Encoding"), data)
+	return nil
 }
 
 // Whether the site is down and drops this read, which is counted either way.

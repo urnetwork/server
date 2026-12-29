@@ -59,6 +59,9 @@ type teeComputeWorldSettings struct {
 	SecondListed bool
 	// Nil takes the stand-in's own.
 	Service *computetest.FakeTeeServiceSettings
+	// How long URnetwork's checks of Chutes and its quote stand, after which the broker lists none of its models; nil
+	// takes the stand-in's own.
+	Authority *computetest.FakeTeeAuthoritySettings
 	// The prompt cache each of Chutes' instances keeps; nil has none.
 	Cache *computetest.FakePrefixCacheSettings
 	// Edit the model's row in the policy before it is signed, and in the catalog; nil leaves each as the world makes it.
@@ -202,7 +205,7 @@ func newTeeComputeWorld(t testing.TB, ctx context.Context, ledger *computeLedger
 		world.openGamma(t)
 	}
 	if world.authority, err = computetest.NewFakeTeeAuthority(&computetest.FakeTeeAuthorityArgs{
-		Service: chutes, AccountId: world.accountId, UnitId: world.unitId,
+		Settings: settings.Authority, Service: chutes, AccountId: world.accountId, UnitId: world.unitId,
 	}); err != nil {
 		t.Fatal(err)
 	}
