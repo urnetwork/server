@@ -86,6 +86,19 @@ func (self *userTierSheets) startSearch(ctx context.Context) *userTierSearch {
 		},
 		section: &protocol.InferCatalogSection{Name: computeservice.ComputeSearchCatalogSectionName, Body: body},
 	}
+	// its gate's pass, as an operator records it: until then the broker takes no search for it (decision 1498)
+	db, err := self.env.Db()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate, known := computeservice.ComputeProviderGateOf(computeservice.ComputeProviderIdParallel)
+	if !known {
+		t.Fatal("the search engine has no gate")
+	}
+	if _, err := computeservice.NewComputeProviderStore(db, self.broker.settings.Providers).RecordGate(ctx, computeservice.ComputeProviderIdParallel,
+		&computeservice.ComputeProviderGateResult{Gate: gate, Passed: true, By: "fixture operator"}, self.broker.clock.Now()); err != nil {
+		t.Fatalf("open the search engine: %v", err)
+	}
 	t.Cleanup(handler.InstallComputeTermsPublicationForTest(self.settings, computemodel.ComputeTermsClauseText{
 		Clause: computemodel.ComputeTermsClauseWebSearch, Version: 1, Text: "Synthetic web search terms.",
 	}))
