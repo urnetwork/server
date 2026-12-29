@@ -434,7 +434,26 @@ func TestE2eUserInst10(t *testing.T) {
 	runInst7World(t, "INST-10", func(ctx context.Context, t testing.TB, world *inst7World) {
 		laptop := world.newLaptop(t, inst7Codex())
 		files := laptop.harnessFiles(t)
+		// ur login asks its daemon about an app of this computer before anything else, and a daemon that keeps its keys on
+		// disk writes its file before its first network: what the file names is what a sign-in leaves (DESIGN 5.9, 16.9)
 		state := filepath.Join(laptop.profile.dir, "ur", "s5", "sidecar.json")
+		signedIn := func() string {
+			t.Helper()
+			encoded, err := os.ReadFile(state)
+			if os.IsNotExist(err) {
+				return ""
+			}
+			document := map[string]json.RawMessage{}
+			if err != nil || json.Unmarshal(encoded, &document) != nil {
+				t.Fatalf("read %s: %v\n%s", state, err, encoded)
+			}
+			if networks, ok := document["networks"]; !ok {
+				t.Fatalf("%s says nothing of its networks: %s", state, encoded)
+			} else if text := string(bytes.TrimSpace(networks)); text != "[]" && text != "null" {
+				return text
+			}
+			return ""
+		}
 		// every device of Dana's network, as her app's list shows it
 		devices := func() []string {
 			t.Helper()
@@ -465,8 +484,8 @@ func TestE2eUserInst10(t *testing.T) {
 				t.Fatalf("ur %s shows another code than the page's %q: %s", command, code, ended.stderr)
 			}
 			requireNothing("a declined ur " + command)
-			if _, err := os.Stat(state); !os.IsNotExist(err) {
-				t.Fatalf("a declined ur %s left an instance signed in: %v", command, err)
+			if networks := signedIn(); networks != "" {
+				t.Fatalf("a declined ur %s left an instance signed in: %s", command, networks)
 			}
 			laptop.stopDaemons(t)
 			return ended
@@ -495,6 +514,9 @@ func TestE2eUserInst10(t *testing.T) {
 		requireNothing("ur login")
 		if now := devices(); len(now) != len(had)+1 || !slices.Contains(now, laptop.Binding.ClientId.String()) {
 			t.Fatalf("an approved sign-in changed Dana's devices from %v to %v", had, now)
+		}
+		if signedIn() == "" {
+			t.Fatal("the file of a computer that is signed in names no network")
 		}
 		setup, install := laptop.script(ctx, t, "setup"), laptop.script(ctx, t, "install")
 		skipped := "ur setup is ur login, then ur install.\n" + inst9Skipped(ctx, t, world.userVariantWorld) + "Step 2 of 2: ur install\n"
