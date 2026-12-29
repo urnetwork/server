@@ -276,7 +276,7 @@ func TestE2eUserPar6(t *testing.T) {
 		harnessClock(core)
 		// a run on a desktop has 200 at work (DESIGN-COMPUTE 53.7), more than there are children here, so Dana's takes the
 		// 32 of every other device, and those past them wait for a place
-		core.Harness.AgentDesktopConcurrentCount = 0
+		core.Harness.AgentDesktopConcurrentCount = 1
 	}
 	withParStack(t, settings, func(t testing.TB, ctx context.Context, stack *parStack) {
 		parChildrenAnswer(ctx, t, stack, run)
