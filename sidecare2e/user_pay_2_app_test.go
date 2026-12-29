@@ -86,7 +86,8 @@ func checkUserPay2AppViews(t testing.TB, world *userVariantWorld) {
 
 // Dana, on Community, does her compute money in the app on her phone. She reads the web search clause and accepts it,
 // buys 10 credits by card, and sees the purchase and what a call cost her in the charges, the statement and the spend
-// view. She redeems a code. Before the app has her sign-in api refuses the phone each of these, and nothing is written.
+// view. She redeems a code. Before the app has her sign-in api refuses the phone each of these but the clause, which it may read
+// and not accept, and nothing is written.
 // An agent on the phone is refused all of it before and after. In a fault run her NAS, which holds the network's store, restarts between the call and the reading.
 func TestE2eUserPay2App(t *testing.T) {
 	run := readUserPayRun(t, "PAY-2", 1)
@@ -132,7 +133,8 @@ func TestE2eUserPay2App(t *testing.T) {
 		// credits go on sale once something of hers can spend them (Q-BAL-13)
 		computeledger.RegisterComputeSpendableService("pay-2-app-"+networkId.String(), computeLedgerStripeBuyer{networkId: networkId})
 
-		// The phone's own token names no person here, so api refuses it each act and reads it no terms.
+		// The phone's own token names no person here, so api refuses it each act, and reads it the terms with the word that
+		// the owner's own sign-in accepts them.
 		compute, api := world.Phone.app.Compute(), world.Space.GetApi()
 		version := strconv.FormatInt(clause.Version, 10)
 		balance := func(label string) *sidecar.ComputeBalance {
@@ -148,7 +150,6 @@ func TestE2eUserPay2App(t *testing.T) {
 			code string
 			run  func() (string, error)
 		}{
-			{name: "terms", code: handler.ComputeApiRefusalCredentialRefused, run: compute.Terms},
 			{name: "acceptance", code: handler.ComputeApiRefusalRoleRequired, run: func() (string, error) { return "", compute.AcceptTerms(version) }},
 			{name: "checkout", code: handler.ComputeApiRefusalMayNotBuy, run: func() (string, error) { return compute.Checkout(`{"credits":10}`) }},
 			{name: "redemption", code: handler.ComputeApiRefusalMayNotBuy, run: func() (string, error) { return compute.Redeem(promo.Code) }},
@@ -160,14 +161,18 @@ func TestE2eUserPay2App(t *testing.T) {
 		if count := stripe.RequestCount(userTierCheckoutRoute); count != 0 {
 			t.Errorf("a refused purchase opened %d checkouts", count)
 		}
-		checkUserPay2AppViews(t, world)
-
-		// She reads the clause whole, may accept it, and accepts it once.
 		terms := func(label string) *sidecar.ComputeTerms {
 			t.Helper()
 			word, err := compute.Terms()
 			return tierDecode[sidecar.ComputeTerms](t, label, word, err)
 		}
+		if alone := terms("the terms before the sign-in"); alone.WebSearchClause == nil || alone.WebSearchClause.Text != clause.Text ||
+			alone.MayAccept || !alone.OwnerSignIn || alone.SearchAccepted {
+			t.Errorf("the phone alone reads the terms as %+v", alone)
+		}
+		checkUserPay2AppViews(t, world)
+
+		// She reads the clause whole, may accept it, and accepts it once.
 		if read := terms("the terms"); read.WebSearchClause == nil || read.WebSearchClause.Text != clause.Text || !read.MayAccept || read.SearchAccepted {
 			t.Fatalf("the app shows Dana the terms %+v", read)
 		}
