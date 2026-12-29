@@ -55,7 +55,6 @@ func TestE2eUserStart4EndsWhatTheDesktopServed(t *testing.T) {
 		closing, laptop := world.closing, world.Laptop
 		desktop := world.AddNative(ctx, t, "desktop")
 		closing.joined(world, desktop)
-		world.trustIssuer(ctx, t, desktop)
 		desktop.AwaitConfig(ctx, t, world.Phone.app.Core().ConfigFollower().Client().Pin().GetVersion())
 		world.openBridge(ctx, t, desktop)
 
