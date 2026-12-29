@@ -6,9 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 )
 
@@ -22,6 +24,7 @@ func TestE2eUserMail6SealedModel(t *testing.T) {
 	runUserTeeCaseOf(t, "MAIL-6", &userTeeWorldArgs{Instances: userTeeMachines(2), FirstTokenP95: 2 * time.Second, Mail: true, Close: func(closing *caseClose) {
 		leaveUserTeeChecks(closing, userTeeRecorded)
 		closing.Screens().Says(userTeeLaptop, "the inbox", offer, name)
+		closing.Screens().Says(userTeeLaptop, "the opened offer", loan)
 	}}, func(ctx context.Context, world *userTeeWorld) {
 		t := world.t
 		sam := world.addPerson(ctx, "user-mail-6-sam")
@@ -82,6 +85,19 @@ func TestE2eUserMail6SealedModel(t *testing.T) {
 			t.Errorf("the offer is spam by %q of %q", moved.SpamReason, moved.SpamModel)
 		}
 		showUserTee(userTeeLaptop, "the inbox", offer+" "+messages[offer].SpamModel)
+		// Sam opens the offer to see what the model moved: his app shows him the message's whole text.
+		opened := &struct {
+			Ok   bool                   `json:"ok"`
+			Read *sidecar.MailInboxRead `json:"read"`
+		}{}
+		answer, err := sdk.NewSidecarMailForTest(t, mailbox.Mail).Inbox().Read(messages[offer].Id)
+		if err != nil || json.Unmarshal([]byte(answer), opened) != nil || !opened.Ok || opened.Read == nil {
+			t.Fatalf("Sam's laptop did not open the offer: %v %s", err, answer)
+		}
+		if read := opened.Read; strings.TrimSpace(read.Text) != loan || read.Subject != offer || !read.Spam || read.SpamModel != name {
+			t.Errorf("the opened offer reads %q under %q, as spam %t of %q", read.Text, read.Subject, read.Spam, read.SpamModel)
+		}
+		showUserTee(userTeeLaptop, "the opened offer", opened.Read.Text)
 		for _, subject := range []string{before, code, picnic} {
 			if message := messages[subject]; message == nil || message.Spam || message.SpamModel != "" {
 				t.Errorf("%q stands in the inbox as %+v", subject, message)
