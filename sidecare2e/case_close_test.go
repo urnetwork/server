@@ -226,6 +226,8 @@ type caseClose struct {
 	wakeVendors []*sidecartest.FakeWakeVendor
 	// what each native daemon logged, once it has ended, and how many were started
 	daemonLogs []*sidecartest.PrivacyItem
+	// the handshakes that a device of this process says failed
+	handshakeErrors []string
 	// what the clients the case hears held of their logs, each entry by the chain through it, which no other log has
 	// (keepLog)
 	heardLogs map[string]*caseHeardEntry
@@ -312,6 +314,8 @@ func newCaseCloseFor(t testing.TB, reporter sidecartest.CaseReporter, caseId str
 		settings = defaultCaseCloseSettings(caseId)
 	}
 	self := &caseClose{settings: settings}
+	// after the close said what it found, which it does in a cleanup of its own
+	t.Cleanup(func() { self.sayHandshakes(t) })
 	self.captureServiceLog(t, reporter)
 	self.sharePath(self.logDir, "the close's own copy of the services' log, which it removes last")
 	self.CaseClose = sidecartest.NewCaseClose(reporter, caseId, settings.Close)
@@ -483,7 +487,14 @@ func (self *caseClose) join(settings *WorldSettings) {
 // Hears every sidecar of the world and api's traffic from the first (NewWorld).
 func (self *caseClose) listen(sidecarSettings *sidecart3.T3SidecarSettings) {
 	surprises := self.Surprises()
-	sidecarSettings.ErrorTee = func(name string, line string) { surprises.Error(name, line) }
+	sidecarSettings.ErrorTee = func(name string, line string) {
+		if strings.Contains(line, " completeHandshake failed: ") {
+			self.stateLock.Lock()
+			self.handshakeErrors = append(self.handshakeErrors, name+": "+line)
+			self.stateLock.Unlock()
+		}
+		surprises.Error(name, line)
+	}
 	sidecarSettings.ConfigTee = func(_ string, client *sidecar.ConfigClient) { self.followLog(client) }
 	// a case may listen to its devices' events too
 	heard := sidecarSettings.EventTee
@@ -852,6 +863,27 @@ func (self *caseClose) turnOnWorld(t testing.TB) {
 		if !self.LeftOut(check) {
 			self.TurnOn(check)
 		}
+	}
+}
+
+// How much of each native daemon's log a red case shows for a handshake that failed.
+const caseHandshakeLogLineCount = 120
+
+// Shows, in a case that failed and in which a device of this process says that a handshake failed, what each native daemon
+// logged: its peer may be one, and why that one gave the handshake up stands in its own log alone.
+func (self *caseClose) sayHandshakes(t testing.TB) {
+	if !t.Failed() {
+		return
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if len(self.handshakeErrors) == 0 {
+		return
+	}
+	t.Logf("handshakes that failed:\n%s", strings.Join(self.handshakeErrors, "\n"))
+	for _, item := range self.daemonLogs {
+		lines := strings.Split(strings.TrimSpace(string(item.Body)), "\n")
+		t.Logf("the first lines of %d that %s logged:\n%s", len(lines), item.Name, strings.Join(lines[:min(len(lines), caseHandshakeLogLineCount)], "\n"))
 	}
 }
 
