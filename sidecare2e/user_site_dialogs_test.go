@@ -184,14 +184,15 @@ func newSiteDialogClose(t *testing.T, name string) *caseClose {
 }
 
 // The end of a journey on the page's dialogs, over what Sam's devices and the page signed, in its order. The laptop's
-// admission of the page confirms it for its owner in the same act.
+// admission of the page confirms it for its owner in the same act. The vault is made by whichever of Sam's devices stands
+// first (DESIGN 11.12), which every record may hold.
 func (self *userSite3) finishDialogs(ctx context.Context, t testing.TB, statements ...string) {
 	t.Helper()
 	record := holdSiteNetwork(self.closing, self.Network, self.Owner.Follower().Client(), map[sidecar.Id]string{
 		self.Owner.Sidecar().Identity().SidecarId: "first device", self.Laptop.Binding.SidecarId: userVariantLaptop,
 		self.phone.id(): userVariantPhone, self.pageId: "browser",
 	})
-	for _, statement := range append([]string{"sidecar_admit by first device", "sidecar_admit by first device", "repo_create(vault) by phone"}, statements...) {
+	for _, statement := range append([]string{"sidecar_admit by first device", "sidecar_admit by first device"}, statements...) {
 		kind, signer, _ := strings.Cut(statement, " ")
 		record.Holds(kind, signer)
 	}
