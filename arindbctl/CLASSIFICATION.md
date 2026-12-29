@@ -399,10 +399,10 @@ classify named cloud/VPS/hosting owners as `non_quality`, not as geographic
 directory or proof that every address of a diversified corporation hosts VMs.
 The candidate must pass the shadow review below before activation.
 
-The policy-two rule catalog is staged only in
-`config/main/arindb-quality-v2.candidate.yml`. Active `main/arindb.yml` and the
-all-release default refresh input are unchanged. Candidate builds and catalog
-tests must name the candidate path explicitly. No resource was published.
+The policy-two rule catalog was first staged in a candidate file of its own,
+beside the active `main/arindb.yml`. Its rules have been in `main/arindb.yml`
+since, which is the only catalog; the candidate file is gone. Candidate builds
+and catalog tests still name their rules path explicitly.
 
 Quality means residential-subscriber or business-subscriber access. The
 2026-10-01 review makes that an affirmative requirement: unknown use, conflicting
@@ -553,8 +553,8 @@ pass, keep both candidate rules and activation setting out of the active inputs.
 Candidate catalog validation uses explicit paths, for example:
 
 ```sh
-ARIN_REVIEWED_RULES_PATH=/absolute/path/config/main/arindb-quality-v2.candidate.yml \
-ARIN_SUBSCRIBER_RULES_PATH=/absolute/path/config/main/arindb-quality-v2.candidate.yml \
+ARIN_REVIEWED_RULES_PATH=/absolute/path/to/config/main/arindb.yml \
+ARIN_SUBSCRIBER_RULES_PATH=/absolute/path/to/config/main/arindb.yml \
 go test -race ./arindbctl
 ```
 

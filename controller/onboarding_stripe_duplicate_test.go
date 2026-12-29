@@ -30,12 +30,22 @@ func TestGammaAccountRenews(t *testing.T) {
 	}
 }
 
+// Before, a card plan that was canceled for the end of its period refused a new one
+// until then, and one whose last payment failed for as long as Stripe retried it.
 func TestStripeSubscriptionBlocksNewPurchase(t *testing.T) {
 	card := &stripe.PaymentMethod{ID: "pm_1"}
 	pending := map[string]string{stripeMetadataPaymentSheet: stripePaymentSheetPending}
 	attached := map[string]string{stripeMetadataPaymentSheet: stripePaymentSheetAttached}
 	open := func(reason stripe.InvoiceBillingReason) *stripe.Invoice {
 		return &stripe.Invoice{ID: "in_1", Status: stripe.InvoiceStatusOpen, BillingReason: reason}
+	}
+	const periodEnd = 1_800_000_000
+	until := func(cancelAt int64) *stripe.Subscription {
+		return &stripe.Subscription{
+			Status:   stripe.SubscriptionStatusActive,
+			CancelAt: cancelAt,
+			Items:    &stripe.SubscriptionItemList{Data: []*stripe.SubscriptionItem{{CurrentPeriodEnd: periodEnd}}},
+		}
 	}
 
 	tests := []struct {
@@ -46,12 +56,17 @@ func TestStripeSubscriptionBlocksNewPurchase(t *testing.T) {
 		{"nil", nil, false},
 		{"active checkout subscription", &stripe.Subscription{Status: stripe.SubscriptionStatusActive}, true},
 		{"trialing yearly", &stripe.Subscription{Status: stripe.SubscriptionStatusTrialing, Metadata: attached}, true},
-		{"past due", &stripe.Subscription{Status: stripe.SubscriptionStatusPastDue}, true},
+		{"past due", &stripe.Subscription{Status: stripe.SubscriptionStatusPastDue}, false},
 		{"paid sheet before its webhook", &stripe.Subscription{Status: stripe.SubscriptionStatusActive, Metadata: pending, DefaultPaymentMethod: card}, true},
 		{"abandoned yearly sheet in trial", &stripe.Subscription{Status: stripe.SubscriptionStatusTrialing, Metadata: pending}, false},
 		{"incomplete monthly sheet", &stripe.Subscription{Status: stripe.SubscriptionStatusIncomplete, Metadata: pending}, false},
 		{"its first payment still being taken", &stripe.Subscription{Status: stripe.SubscriptionStatusActive, LatestInvoice: open(stripe.InvoiceBillingReasonSubscriptionCreate)}, false},
 		{"its renewal still being taken", &stripe.Subscription{Status: stripe.SubscriptionStatusActive, LatestInvoice: open(stripe.InvoiceBillingReasonSubscriptionCycle)}, true},
+		{"canceled for the end of its period", &stripe.Subscription{Status: stripe.SubscriptionStatusActive, CancelAtPeriodEnd: true}, false},
+		{"canceled for the period's last day", until(periodEnd), false},
+		{"canceled for a day after its next charge", until(periodEnd + 1), true},
+		{"a trial canceled for its end", &stripe.Subscription{Status: stripe.SubscriptionStatusTrialing, Metadata: attached, CancelAtPeriodEnd: true}, false},
+		{"past due, canceled for the end of its period", &stripe.Subscription{Status: stripe.SubscriptionStatusPastDue, CancelAtPeriodEnd: true}, false},
 		{"canceled", &stripe.Subscription{Status: stripe.SubscriptionStatusCanceled, DefaultPaymentMethod: card}, false},
 		{"incomplete expired", &stripe.Subscription{Status: stripe.SubscriptionStatusIncompleteExpired}, false},
 		{"unpaid", &stripe.Subscription{Status: stripe.SubscriptionStatusUnpaid}, false},

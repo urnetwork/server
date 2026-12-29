@@ -6,10 +6,8 @@ import (
 	"fmt"
 	"math"
 	"net"
-	"os"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/urnetwork/glog"
@@ -306,11 +304,6 @@ func OnboardingOfferIssue(
 	// other reader gets the same offer through its own store's handle (the
 	// Play offer tag, the Stripe coupon) and no App Store code
 	appStore := appStoreReader(clientSession)
-	appleOfferCode := ""
-	if appStore {
-		ensureAppleOfferCodePoolLoaded(clientSession)
-		appleOfferCode = cfg.Offer.AppleCustomOfferCode
-	}
 
 	offer, created, err := model.IssueOnboardingOffer(clientSession.Ctx, &model.IssueOnboardingOfferArgs{
 		NetworkId:          networkId,
@@ -322,7 +315,6 @@ func OnboardingOfferIssue(
 		Validity:           cfg.OfferValidity(),
 		StripeCouponId:     cfg.Offer.StripeCouponId,
 		PlayOfferTag:       cfg.Offer.PlayOfferTag,
-		AppleOfferCode:     appleOfferCode,
 		AppleOfferCodePool: appStore,
 	})
 	if err != nil {
@@ -334,7 +326,7 @@ func OnboardingOfferIssue(
 		// a concurrent call issued it: an App Store reader takes its code now
 		offer = ensureOnboardingOfferAppleCode(clientSession, offer, now)
 	case appStore:
-		onboardingAppleOfferCodeDrawsTotal.WithLabelValues(appleOfferCodeTriggerInApp, appleOfferCodeResult(offer, appleOfferCode)).Inc()
+		onboardingAppleOfferCodeDrawsTotal.WithLabelValues(appleOfferCodeTriggerInApp, appleOfferCodeResult(offer)).Inc()
 	default:
 		onboardingAppleOfferCodeDrawsTotal.WithLabelValues(appleOfferCodeTriggerInApp, appleOfferCodeResultNotAppStore).Inc()
 	}
@@ -411,48 +403,6 @@ func EligibleOnboardingOffer(clientSession *session.ClientSession, networkId ser
 	return nil
 }
 
-var appleOfferCodePoolLoad sync.Once
-
-// ensureAppleOfferCodePoolLoaded loads the configured App Store one-time code
-// batch (onboarding.yml offer.apple_offer_codes_path) into the pool table once per
-// process. Idempotent against the table, so every server can do it. SEAM: App
-// Store Connect batch generation (S2) inserts into the same pool through
-// model.LoadAppleOfferCodePool.
-func ensureAppleOfferCodePoolLoaded(clientSession *session.ClientSession) {
-	appleOfferCodePoolLoad.Do(func() {
-		defer func() {
-			if r := recover(); r != nil {
-				glog.Errorf("[onboarding]apple offer code pool load failed: %v\n", r)
-			}
-		}()
-		path := strings.TrimSpace(model.Onboarding().Offer.AppleOfferCodesPath)
-		if path == "" {
-			return
-		}
-		paths, err := server.Config.ResourcePaths(path)
-		if err != nil || len(paths) == 0 {
-			glog.Errorf("[onboarding]apple offer codes %q not found: %v\n", path, err)
-			return
-		}
-		data, err := os.ReadFile(paths[0])
-		if err != nil {
-			glog.Errorf("[onboarding]apple offer codes %q could not be read: %s\n", path, err)
-			return
-		}
-		codes, err := model.ParseAppleOfferCodeCsv(string(data))
-		if err != nil {
-			glog.Errorf("[onboarding]apple offer codes %q could not be parsed: %s\n", path, err)
-			return
-		}
-		added, err := model.LoadAppleOfferCodePool(clientSession.Ctx, codes)
-		if err != nil {
-			glog.Errorf("[onboarding]apple offer code pool load failed: %s\n", err)
-			return
-		}
-		glog.Infof("[onboarding]apple offer code pool: %d codes in batch, %d new\n", len(codes), added)
-	})
-}
-
 // ----- the plan response -----
 
 // SubscriptionBalanceForStorefront is SubscriptionBalance plus the onboarding plan
@@ -478,11 +428,27 @@ func DecoratePlan(result *SubscriptionBalanceResult, storefrontCountry string, c
 	offer := ensureOnboardingOfferAppleCode(clientSession, model.GetOnboardingOffer(clientSession.Ctx, networkId), now)
 	result.OnboardingOffer = onboardingOfferResult(offer, tier.Tier, now)
 	result.WinbackOffer = winbackPlanOfferResult(model.GetActiveWinbackOffer(clientSession.Ctx, networkId, now), tier.Tier, now)
-	result.Experiments = planExperimentAssignments(networkId, now)
+	result.Experiments = planAnswerExperiments(clientSession.ClientInfo, networkId, now)
 	// the apps' in-app re-engagement (the sdk's ReengageInApp) reads these
 	result.ReengageHighlights = model.Reengagement().AppHighlights()
 	// the crypto methods ride on the plan response every app already reads
 	decorateCryptoPay(result, clientSession)
+}
+
+// planAnswerNoExperimentDeviceTypes are the apps (session.ClientInfo.DeviceType)
+// that take no part in the app tests yet: they don't use the experiments
+// field, so their plan response leaves it out. An app version that uses it is
+// let back in here by its ClientInfo.AppVersion.
+var planAnswerNoExperimentDeviceTypes = []string{"windows", "linux"}
+
+// planAnswerExperiments is the plan response's experiments field for the app
+// that asks, nil (the field is absent) for an app that does not use it. An
+// event is still stamped with the network's assignment (ClientEventsSend).
+func planAnswerExperiments(clientInfo session.ClientInfo, networkId server.Id, now time.Time) map[string]*model.ExperimentAssignment {
+	if slices.Contains(planAnswerNoExperimentDeviceTypes, clientInfo.DeviceType) {
+		return nil
+	}
+	return planExperimentAssignments(networkId, now)
 }
 
 // planExperimentAssignments is the network's variant per surface: every

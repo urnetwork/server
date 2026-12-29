@@ -2,9 +2,9 @@ package stats
 
 // FindProviders2 sample metrics and diff.
 //
-// For the competition we compare two sample dumps: the official one from main
-// and the evaluation one. What matters is whether the evaluated FindProviders2
-// selects BETTER providers and keeps matchmaking healthy. So the metrics fall
+// Compares two sample dumps, one from main and one from an evaluated build. What
+// matters is whether the evaluated FindProviders2 selects BETTER providers and
+// keeps matchmaking healthy. So the metrics fall
 // into two groups:
 //
 //   - matchmaking health: how many candidates each call sees (pool_count), how

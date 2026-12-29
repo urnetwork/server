@@ -229,7 +229,9 @@ type SubscriptionBalanceResult struct {
 	// program's W1, winback_offer_controller.go). Omitted when there is none,
 	// or it expired or was redeemed, and from an older server.
 	WinbackOffer *WinbackOfferResult `json:"winback_offer,omitempty"`
-	// Experiments is the caller's variant per experiment surface.
+	// Experiments is the caller's variant per experiment surface. Absent when
+	// no experiment runs, and for an app that does not use it
+	// (planAnswerNoExperimentDeviceTypes).
 	Experiments map[string]*model.ExperimentAssignment `json:"experiments,omitempty"`
 	// ReengageHighlights are the dated "what changed" items, one entry per
 	// platform each reached (reengagement.yml `highlights`), from which the
@@ -477,6 +479,14 @@ const (
 	// (subscription_stripe_card_authorization.go). Only the purchase report
 	// (/subscription/verify-stripe-checkout) answers it.
 	PurchaseErrorCodeCardDeclined = "card_declined"
+	// the free trial did not start because the card or the account had one before; nothing was
+	// charged, and the answer's trial_question asks whether to subscribe now
+	// (subscription_stripe_trial_question.go). Only the purchase report
+	// (/subscription/verify-stripe-checkout) answers it.
+	PurchaseErrorCodeTrialUsed = "trial_used"
+	// the free trial did not start because the payment method is not a card; the
+	// same otherwise
+	PurchaseErrorCodeTrialNeedsCard = "trial_needs_card"
 	// an App Store sandbox purchase (a TestFlight build, a sandbox tester) for
 	// a network that is not an internal tester: sandbox purchases are free, so
 	// they unlock nothing (apple_sandbox_testers.go). Only the App Store
@@ -548,6 +558,19 @@ type CoinbaseEventDataPaymentAmount struct {
 	Currency string `json:"currency"`
 }
 
+// coinbasePurchaseRecord is what a balance code keeps of the charge it was
+// bought with (purchase_record): what was bought, the payment's local amount
+// after Coinbase's fee, which is not the price paid, and the network the
+// purchase was made for, when it names one, so a purchase whose data did not
+// land there can still be delivered. The code's purchase event id is the
+// charge's id, and the address the code is sent to is its purchase email.
+type coinbasePurchaseRecord struct {
+	Name      string     `json:"name"`
+	Amount    string     `json:"amount"`
+	Currency  string     `json:"currency"`
+	NetworkId *server.Id `json:"network_id,omitempty"`
+}
+
 type CoinbaseWebhookResult struct {
 }
 
@@ -581,17 +604,23 @@ func CoinbaseWebhook(
 				return nil, errors.New("Missing purchase email to send balance code.")
 			}
 
-			coinbaseDataJsonBytes, err := json.Marshal(coinbaseWebhook.Event.Data)
-			if err != nil {
-				return nil, err
-			}
-
 			payments := coinbaseWebhook.Event.Data.Payments
 			if len(payments) == 0 || payments[0] == nil || payments[0].Net == nil || payments[0].Net.Local == nil {
 				return nil, errors.New("Coinbase event has no payment amount.")
 			}
+			paymentAmount := payments[0].Net.Local
 
-			paymentUsd, err := strconv.ParseFloat(payments[0].Net.Local.Amount, 64)
+			paymentUsd, err := strconv.ParseFloat(paymentAmount.Amount, 64)
+			if err != nil {
+				return nil, err
+			}
+
+			purchaseRecordJsonBytes, err := json.Marshal(&coinbasePurchaseRecord{
+				Name:      skuName,
+				Amount:    paymentAmount.Amount,
+				Currency:  paymentAmount.Currency,
+				NetworkId: redeemNetworkId,
+			})
 			if err != nil {
 				return nil, err
 			}
@@ -604,7 +633,7 @@ func CoinbaseWebhook(
 				model.Pro().DataCodeDuration,
 				netRevenue,
 				chargeId,
-				string(coinbaseDataJsonBytes),
+				string(purchaseRecordJsonBytes),
 				purchaseEmail,
 				// a Coinbase purchase is not tied to a signed-in session: the network is
 				// known only when the buy-data checkout named one (charge metadata),
@@ -1011,8 +1040,6 @@ type PlaySubscriptionPurchaseLineItem struct {
 	// OfferDetails names the base plan and offer the purchase was made under;
 	// the welcome offer is recognized by its offer tag
 	OfferDetails *PlayOfferDetails `json:"offerDetails,omitempty"`
-	// SignupPromotion is set when a Play promotion code was applied at signup
-	SignupPromotion *PlaySignupPromotion `json:"signupPromotion,omitempty"`
 	// OfferPhase is the phase of the offer the item is in now, when Play
 	// reports it; read by the sales notice only
 	OfferPhase *PlayOfferPhase `json:"offerPhase,omitempty"`
@@ -1047,17 +1074,6 @@ func playJsonPresent(raw json.RawMessage) bool {
 // testPurchase is whether the purchase is a license tester's.
 func (self *PlaySubscription) testPurchase() bool {
 	return playJsonPresent(self.TestPurchase)
-}
-
-// PlaySignupPromotion is exactly one of oneTimeCode (a single-use code; the
-// API reports no identifier for it) or vanityCode (a custom code, named).
-type PlaySignupPromotion struct {
-	OneTimeCode *struct{}       `json:"oneTimeCode,omitempty"`
-	VanityCode  *PlayVanityCode `json:"vanityCode,omitempty"`
-}
-
-type PlayVanityCode struct {
-	PromotionCode string `json:"promotionCode,omitempty"`
 }
 
 type PlayOfferDetails struct {
@@ -3148,24 +3164,6 @@ type HeliusWebhookResult struct {
 
 const solanaUsdcMint = model.SolanaUsdcMint
 
-// The one source of where a Solana Pay payment goes. The webhook credits a
-// USDC transfer to any of these; the first is the one every intent path
-// quotes (solanaPaymentRecipient). Clients pay the address the quote names
-// and keep none of their own, so rotating the receiver is an edit here: the
-// new address first, and the old one listed after it while payments quoted
-// to it can still arrive.
-var solanaReceiverAddresses = []string{
-	"4Fj9RCwJqHLdLNK28DwWHunHqWapxKbbzeYZLmreSYCM", // coinbase account address
-	"74UNdYRpvakSABaYHSZMQNaXBVtA6eY9Nt8chcqocKe7", // deprecating this
-}
-
-// The receiver a client is told to pay: the one every intent result names
-// (SolanaPaymentIntentResult.Recipient, PayDataSolanaIntentResult.Recipient)
-// and the one the browser-wallet transfer pays (CreateSolanaPaymentTransaction).
-func solanaPaymentRecipient() string {
-	return solanaReceiverAddresses[0]
-}
-
 // db lookups and writes HeliusWebhook makes, as seams so a test can drive a batch
 // (including a failed write) without Postgres
 var (
@@ -3515,23 +3513,12 @@ func solanaDecidePaymentMatching(
 	// nothing.
 	//
 	// The amount is checked below, against what they were actually QUOTED.
-	paymentReceived := false
 	var tokenAmountReceived float64
-
-	for _, tokenTransfer := range transaction.TokenTransfers {
-
-		if tokenTransfer.Mint == solanaUsdcMint &&
-			slices.Contains(solanaReceiverAddresses, tokenTransfer.ToUserAccount) &&
-			0 < tokenTransfer.TokenAmount {
-			paymentReceived = true
-			if tokenAmountReceived < tokenTransfer.TokenAmount {
-				tokenAmountReceived = tokenTransfer.TokenAmount
-			}
-		}
-
+	for _, tokenTransfer := range solanaReceivedUsdcTransfers(transaction) {
+		tokenAmountReceived = max(tokenAmountReceived, tokenTransfer.TokenAmount)
 	}
 
-	if !paymentReceived {
+	if tokenAmountReceived <= 0 {
 		glog.Infof("HeliusWebhook: no USDC payment found for transaction: %s", transaction.Signature)
 		return &solanaPaymentDecision{
 			action:      solanaPaymentActionSkip,
@@ -3616,6 +3603,14 @@ func solanaDecidePaymentMatching(
 				decision.tokenAmountUsd,
 			)
 		case solanaPaymentActionRecord:
+			if tokenAmountReceived < DefaultSolanaReceiverSweepSettings().DustUsd {
+				// address poisoning, far less than anything we sell: not
+				// recorded, as the receiver leg passes it over
+				return &solanaPaymentDecision{
+					action:      solanaPaymentActionSkip,
+					skipMessage: "Ignoring a dust transfer",
+				}
+			}
 			glog.Errorf(
 				"HeliusWebhook: no payment intent found for transaction: %s; recording as unfulfilled (%s)\n",
 				transaction.Signature,

@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -21,6 +20,7 @@ import (
 	"github.com/urnetwork/connect/protocol"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/connect/perfvardevice"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
 )
@@ -47,6 +47,11 @@ type syntheticFastNativeOriginConn struct {
 	closeErr  error
 }
 
+// The NAT half-closes the origin after the application's FIN (closeOriginWrite).
+func (self *syntheticFastNativeOriginConn) CloseWrite() error {
+	return closeOriginWrite(self.Conn)
+}
+
 // Close cannot remove a later socket that happens to reuse this tuple.
 func (self *syntheticFastNativeOriginConn) Close() error {
 	self.closeOnce.Do(func() {
@@ -63,19 +68,22 @@ func (self *syntheticFastNativeOriginConn) Close() error {
 
 // Every lifetime is bounded independently of the five retained request owners.
 type syntheticFastNativeFixture struct {
-	t                     testing.TB
-	ctx                   context.Context
-	cancel                context.CancelFunc
-	setupCtx              context.Context
-	cancelSetup           context.CancelFunc
-	environment           *routeEnvironment
-	profile               networkProfile
-	providerProfile       networkProfile
-	quality               int
-	speed                 int
-	target                int64
-	providers             []syntheticFastNativeProvider
-	device                *sdk.DeviceLocal
+	t               testing.TB
+	ctx             context.Context
+	cancel          context.CancelFunc
+	setupCtx        context.Context
+	cancelSetup     context.CancelFunc
+	environment     *routeEnvironment
+	profile         networkProfile
+	providerProfile networkProfile
+	quality         int
+	speed           int
+	target          int64
+	encryption      phoneEncryption
+	providers       []syntheticFastNativeProvider
+	device          *sdk.DeviceLocal
+	// the device's own process, where device and space are nil
+	deviceProcess         *sdkDeviceProcess
 	space                 *sdk.NetworkSpace
 	deviceCarrier         *clientconnect.Tun
 	deviceStrategy        *clientconnect.ClientStrategy
@@ -98,6 +106,7 @@ type syntheticFastNativeFixture struct {
 	limitedOffered        atomic.Uint64
 	stateLock             sync.Mutex
 	originPorts           [4]int
+	callPort              int
 	originOwners          map[sdkBrowsingOriginTuple]*syntheticFastNativeOriginConn
 	originDials           [syntheticFastProviderCapacity]atomic.Uint64
 	originCloses          [syntheticFastProviderCapacity]atomic.Uint64
@@ -106,6 +115,7 @@ type syntheticFastNativeFixture struct {
 	afterJoin             *sdk.DeviceLocalMemoryUsage
 	providerAfterJoin     []*sdk.DeviceLocalMemoryUsage
 	ownedDoh              *syntheticFastOwnedDoh
+	exitChecks            *syntheticFastExitChecks
 }
 
 // The public complete Connect factory avoids retaining desktop or fixed32
@@ -147,6 +157,24 @@ func newSyntheticFastNativeFixture(t testing.TB, target int64, profile, provider
 // Sequential measurements own explicit close/drain defers instead of retaining
 // every completed fixture through the outer test's cleanup callback list.
 func newSyntheticFastNativeFixtureWithCleanup(t testing.TB, target int64, profile, providerProfile networkProfile, registerCleanup func(func())) (fixture *syntheticFastNativeFixture, resultErr error) {
+	encryption, err := choosePhoneEncryptionOfTheBaselines()
+	if err != nil {
+		return nil, err
+	}
+	fixture, resultErr = newSyntheticFastNativeFixtureWithDeviceProcess(t, target, profile, providerProfile, registerCleanup, nil, encryption)
+	if resultErr == nil {
+		// Optimize, which an app starts by itself for a new window, downloads
+		// through every exit and may take a slow one out. These rows measure the
+		// rate of a window that keeps all of its exits.
+		fixture.device.SetAutomaticOptimize(false)
+		t.Logf("the phone: starts Optimize by itself %t (the test's choice)", fixture.device.GetAutomaticOptimize())
+	}
+	return fixture, resultErr
+}
+
+// With a device process configuration the consumer runs in a process of its own
+// (sdk_device_process_test.go); nil runs it in this one.
+func newSyntheticFastNativeFixtureWithDeviceProcess(t testing.TB, target int64, profile, providerProfile networkProfile, registerCleanup func(func()), processConfig *sdkDeviceProcessConfig, encryption phoneEncryption) (fixture *syntheticFastNativeFixture, resultErr error) {
 	t.Helper()
 	settings, err := syntheticFastConsumerSettings(target)
 	if err != nil {
@@ -155,7 +183,7 @@ func newSyntheticFastNativeFixtureWithCleanup(t testing.TB, target int64, profil
 	ctx, cancel := context.WithTimeout(context.Background(), 600*time.Second)
 	setupCtx, cancelSetup := context.WithTimeout(ctx, 180*time.Second)
 	fixture = &syntheticFastNativeFixture{t: t, ctx: ctx, cancel: cancel, setupCtx: setupCtx, cancelSetup: cancelSetup,
-		profile: profile, providerProfile: providerProfile, target: target, quality: 5, speed: 1,
+		profile: profile, providerProfile: providerProfile, target: target, encryption: encryption, quality: 5, speed: 1,
 		originOwners: make(map[sdkBrowsingOriginTuple]*syntheticFastNativeOriginConn)}
 	if target == 64*1024*1024 {
 		fixture.quality, fixture.speed = 10, 2
@@ -180,37 +208,37 @@ func newSyntheticFastNativeFixtureWithCleanup(t testing.TB, target int64, profil
 	if err != nil {
 		return fixture, err
 	}
+	fixture.exitChecks, err = newSyntheticFastExitChecks()
+	if err != nil {
+		return fixture, err
+	}
 	for ordinal := range fixture.providers {
 		if err := fixture.buildProvider(ordinal); err != nil {
 			return fixture, fmt.Errorf("synthetic Fast provider %d: %w", ordinal, err)
 		}
 	}
 	fixture.deviceCarrier, fixture.deviceStrategy = fixture.environment.newClientNodeWithProfileAt(false, profile, fixture.environment.deviceEdgeName)
-	fixture.space = fixture.newSpace(fixture.deviceStrategy, false)
 	deviceId, clientId := server.NewId(), server.NewId()
 	model.Testing_CreateDevice(ctx, fixture.environment.networkId, deviceId, clientId, "synthetic Fast consumer", "synthetic public SDK consumer")
 	byJwt := session.NewByJwt(fixture.environment.networkId, fixture.environment.userId, "synthetic-fast-consumer", false, false).Client(deviceId, clientId).Testing_Sign()
-	settings.AllowProvider, settings.ProvideExtenderEnabled, settings.DefaultProvideExtender, settings.EnableRpc = true, false, false, false
-	settings.DefaultProvideControlMode = sdk.ProvideControlModeNever
-	settings.DefaultRouteLocal, settings.DefaultOffline, settings.DefaultTunnelStarted = false, false, true
-	settings.ProviderDiscovery = &syntheticFastNativeDiscovery{fixture: fixture, base: &sdkBrowsingSetupApiDiscovery{
-		strategy: fixture.deviceStrategy, apiUrl: fmt.Sprintf("http://%s:%d", fixture.environment.edgeAddress, fixture.environment.apiPort)}}
-	fixture.device, err = sdk.NewDeviceLocal(fixture.space, byJwt, "synthetic Fast consumer", "synthetic public SDK consumer", "perfvar", sdk.NewId(), settings)
+	apiUrl := fmt.Sprintf("http://%s:%d", fixture.environment.edgeAddress, fixture.environment.apiPort)
+	if processConfig != nil {
+		if err := fixture.startDeviceProcess(t, processConfig, apiUrl, byJwt); err != nil {
+			return fixture, err
+		}
+		constructed = true
+		return fixture, nil
+	}
+	// every row with the device in this process is one of HTTP/1
+	transportMode := sdk.TransportModeH1
+	fixture.space = fixture.newSpace(fixture.deviceStrategy, false)
+	// The isolated carrier has no Internet route. Keep the default resolver
+	// identities/policy and serve those exact endpoints with scoped fixture trust.
+	fixture.device, err = perfvardevice.NewConsumerDevice(fixture.space, settings, byJwt, transportMode, encryption.postQuantum, &syntheticFastNativeDiscovery{fixture: fixture, base: &perfvardevice.ApiDiscovery{
+		Strategy: fixture.deviceStrategy, ApiUrl: apiUrl}}, fixture.matches, fixture.ownedDoh.settings())
 	if err != nil {
 		return fixture, err
 	}
-	fixture.device.SetClientSecurityPolicyGenerator(func(ctx context.Context, stats *clientconnect.SecurityPolicyStatsCollector) clientconnect.SecurityPolicy {
-		return &syntheticFastNativePolicy{SecurityPolicy: clientconnect.DefaultSecurityPolicyWithStats(ctx, stats), fixture: fixture}
-	})
-	fixture.device.SetTransportSettings(&sdk.TransportSettings{Mode: sdk.TransportModeH1})
-	fixture.device.SetProviderTransportSettings(&sdk.TransportSettings{Mode: sdk.TransportModeH1})
-	fixture.device.SetRouteLocal(false)
-	fixture.device.SetProvideMode(sdk.ProvideModeNone)
-	fixture.device.SetProvidePaused(true)
-	fixture.device.SetPerformanceProfile(&sdk.PerformanceProfile{WindowType: sdk.WindowTypeAuto, AllowDirect: false})
-	// The isolated carrier has no Internet route. Keep the default resolver
-	// identities/policy and serve those exact endpoints with scoped fixture trust.
-	fixture.device.SetUpgradeMuxSettings(fixture.ownedDoh.settings())
 	resources := defaultTunResourceProfile()
 	tunSettings := fixture.applicationTunSettings(resources)
 	fixture.appTun, err = clientconnect.CreateTun(ctx, tunSettings)
@@ -235,19 +263,54 @@ func newSyntheticFastNativeFixtureWithCleanup(t testing.TB, target int64, profil
 		settings.GeneratorFunc != nil || settings.SendBufferSettings.ApplicationPacing || clientconnect.DefaultMultiClientSettings().MaxFlowsPerExit != 16 {
 		return fixture, errors.New("synthetic Fast actual consumer constructor policy changed")
 	}
-	if err := fixture.waitInitial(); err != nil {
+	err = fixture.waitInitial()
+	encryption.log(t, perfvardevice.DescribePhone(fixture.device), transportMode)
+	if err != nil {
 		return fixture, err
 	}
 	constructed = true
 	return fixture, nil
 }
 
+// The application's tun here, and the consumer in a process of its own.
+func (self *syntheticFastNativeFixture) startDeviceProcess(t testing.TB, processConfig *sdkDeviceProcessConfig, apiUrl string, byJwt string) error {
+	t.Helper()
+	tunSettings := self.applicationTunSettings(defaultTunResourceProfile())
+	// the device's process gets its packets with the window lowered to Linux's
+	tunSettings.TcpReceiveBuffer = linuxReceiveWindowBuffer()
+	// An app of a phone sends with cubic. With the stack's own choice, reno, which
+	// grows by one packet a round trip after a timeout, what shares a slow link with
+	// an upload looks faster than it is.
+	tunSettings.TcpCongestionControl = "cubic"
+	appTun, err := clientconnect.CreateTun(self.ctx, tunSettings)
+	if err != nil {
+		return err
+	}
+	self.appTun = appTun
+	config := *processConfig
+	config.ApiUrl, config.ByJwt = apiUrl, byJwt
+	config.PostQuantumEncryption = self.encryption.postQuantum
+	config.PlatformUrl = fmt.Sprintf("wss://%s:%d", self.environment.edgeAddress, self.environment.h1Port)
+	config.PlatformCertificate = self.environment.platformTrust[self.environment.deviceEdgeName].h1Certificate
+	config.ResolverCertificate = self.ownedDoh.rootCertificate
+	providers := self.providers
+	config.QualityCount = self.quality
+	if config.OneExit {
+		providers, config.QualityCount = providers[:1], 1
+	}
+	config.PageOrigin = "203.0.113.10"
+	for index := range providers {
+		config.ProviderIds = append(config.ProviderIds, providers[index].id.String())
+	}
+	for _, address := range appTun.LocalAddresses() {
+		config.TunAddresses = append(config.TunAddresses, address.String())
+	}
+	return startSdkDeviceProcess(t, self, &config)
+}
+
 // API and platform addresses both traverse the endpoint's emulated carrier.
 func (self *syntheticFastNativeFixture) newSpace(strategy *clientconnect.ClientStrategy, provider bool) *sdk.NetworkSpace {
-	settings := routeClientStrategySettings()
-	settings.EnableResilient = false
-	settings.MinNextConnectDelay, settings.MaxNextConnectDelay = 0, 0
-	settings.ConnectSettings = *strategy.ConnectSettings()
+	settings := perfvardevice.SpaceSettings(routeClientStrategySettings(), strategy)
 	address, apiPort, platformPort := self.environment.edgeAddress, self.environment.apiPort, self.environment.h1Port
 	if provider {
 		address, apiPort, platformPort = self.environment.providerEdgeAddress, self.environment.providerApiPort, self.environment.providerH1Port
@@ -269,6 +332,14 @@ func (self *syntheticFastNativeFixture) buildProvider(ordinal int) error {
 	provider.id = clientconnect.Id(clientId)
 	byJwt := session.NewByJwt(networkId, userId, "synthetic-fast-provider", false, false).Client(deviceId, clientId).Testing_Sign()
 	provider.carrier, provider.strategy = self.environment.newClientNodeWithProfileAt(false, self.providerProfile, self.environment.providerEdgeName)
+	if ordinal == 0 {
+		err := self.exitChecks.prove(self.setupCtx, func(ctx context.Context, network, address string) (net.Conn, error) {
+			return self.dialProvider(ctx, ordinal, network, address)
+		})
+		if err != nil {
+			return err
+		}
+	}
 	provider.space = self.newSpace(provider.strategy, true)
 	settings := sdk.DefaultDeviceLocalSettings()
 	settings.MemoryTargetByteCount, settings.LowMemoryProfile = 128*1024*1024, false
@@ -283,7 +354,7 @@ func (self *syntheticFastNativeFixture) buildProvider(ordinal int) error {
 		return err
 	}
 	provider.device.SetProviderSecurityPolicyGenerator(func(ctx context.Context, stats *clientconnect.SecurityPolicyStatsCollector) clientconnect.SecurityPolicy {
-		return &syntheticFastNativePolicy{SecurityPolicy: clientconnect.DefaultProviderSecurityPolicyWithStats(ctx, stats), fixture: self}
+		return &perfvardevice.OriginPolicy{SecurityPolicy: clientconnect.DefaultProviderSecurityPolicyWithStats(ctx, stats), Matches: self.matches}
 	})
 	provider.device.SetProviderTransportSettings(&sdk.TransportSettings{Mode: sdk.TransportModeH1})
 	provider.device.SetTransportSettings(&sdk.TransportSettings{Mode: sdk.TransportModeH1})
@@ -345,7 +416,7 @@ func (self *syntheticFastNativeFixture) windowObservation() syntheticFastWindowO
 		expectedFraction, observation.LimitedLimit = 1, 10
 	}
 	policy := self.device.GetPerformanceProfile()
-	if policy == nil || policy.WindowType != sdk.WindowTypeAuto || policy.WindowSize != nil || policy.AllowDirect || policy.PostQuantumEncryption {
+	if policy == nil || policy.WindowType != sdk.WindowTypeAuto || policy.WindowSize != nil || policy.AllowDirect {
 		return observation
 	}
 	if self.device.GetProvideMode() != sdk.ProvideModeNone || self.device.GetProvideControlMode() != sdk.ProvideControlModeNever ||
@@ -569,8 +640,15 @@ func (self *syntheticFastNativeFixture) runNativeBridge(batchSize int) {
 	}
 }
 
+// The port of a call's destination, at the first owned origin's address.
+const syntheticFastCallPort = 5004
+
 // Only the four currently owned origin destinations bypass ordinary policy.
+// So does a call's destination, when a test has set callPort.
 func (self *syntheticFastNativeFixture) matches(ip net.IP, port int, protocol clientconnect.IpProtocol) bool {
+	if protocol == clientconnect.IpProtocolUdp {
+		return self.callPortFor(ip, port) != 0
+	}
 	if port != 443 || protocol != clientconnect.IpProtocolTcp {
 		return false
 	}
@@ -584,6 +662,15 @@ func (self *syntheticFastNativeFixture) matches(ip net.IP, port int, protocol cl
 	return false
 }
 
+func (self *syntheticFastNativeFixture) callPortFor(ip net.IP, port int) int {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if port != syntheticFastCallPort || !ip.Equal(net.IPv4(203, 0, 113, 10)) {
+		return 0
+	}
+	return self.callPort
+}
+
 // Control/API/carrier dials keep the provider's emulated interface; only
 // documentation origins translate to newly owned local listeners.
 func (self *syntheticFastNativeFixture) dialProvider(ctx context.Context, ordinal int, network, address string) (net.Conn, error) {
@@ -595,6 +682,14 @@ func (self *syntheticFastNativeFixture) dialProvider(ctx context.Context, ordina
 	if portNumber, parseErr := strconv.Atoi(port); parseErr == nil && self.ownedDoh != nil &&
 		(network == "tcp" || network == "tcp4" || network == "tcp6") && self.ownedDoh.matches(ip, portNumber) {
 		return self.ownedDoh.dial(ctx, network, address)
+	}
+	if self.exitChecks.serves(network, address) {
+		return self.exitChecks.dial(ctx, ordinal, network, address)
+	}
+	if portNumber, parseErr := strconv.Atoi(port); parseErr == nil && (network == "udp" || network == "udp4") {
+		if callPort := self.callPortFor(ip, portNumber); callPort != 0 {
+			return (&net.Dialer{}).DialContext(ctx, "udp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(callPort)))
+		}
 	}
 	self.stateLock.Lock()
 	originPort := 0
@@ -610,6 +705,7 @@ func (self *syntheticFastNativeFixture) dialProvider(ctx context.Context, ordina
 			(network == "tcp" || network == "tcp4" || network == "tcp6") && self.ownedDoh.matches(ip, portNumber) {
 			self.ownedDoh.observeMissingRoute()
 		}
+		self.exitChecks.noteUnrouted(network, address)
 		return self.providers[ordinal].carrier.DialContext(ctx, network, address)
 	}
 	if network != "tcp" && network != "tcp4" {
@@ -676,6 +772,8 @@ func (self *syntheticFastNativeFixture) close() error {
 		if self.appTun != nil {
 			self.closeErr = errors.Join(self.closeErr, self.appTun.Close())
 		}
+		// its packets' reader ended with the tun
+		self.deviceProcess.close()
 		if self.device != nil {
 			self.device.Cancel()
 		}
@@ -738,6 +836,7 @@ func (self *syntheticFastNativeFixture) close() error {
 		if self.ownedDoh != nil {
 			self.closeErr = errors.Join(self.closeErr, self.ownedDoh.close(joinCtx))
 		}
+		self.closeErr = errors.Join(self.closeErr, self.exitChecks.close())
 		self.cancelSetup()
 		if self.environment != nil {
 			self.closeErr = errors.Join(self.closeErr, self.environment.closeWithError())
@@ -747,107 +846,21 @@ func (self *syntheticFastNativeFixture) close() error {
 	return self.closeErr
 }
 
-// Only fixture endpoint policy is added; every other path retains its default.
-type syntheticFastNativePolicy struct {
-	clientconnect.SecurityPolicy
-	fixture *syntheticFastNativeFixture
-}
-
-// Either packet direction can name the owned origin; all other packets defer.
-// An echo is dropped here: the provider's dialer owns its tcp and udp, and an
-// echo would leave through a socket of the host.
-func (self *syntheticFastNativePolicy) InspectIngress(mode protocol.ProvideMode, path *clientconnect.IpPath, packet []byte) (clientconnect.SecurityPolicyResult, error) {
-	if path != nil && path.Protocol == clientconnect.IpProtocolIcmp {
-		return clientconnect.SecurityPolicyResultDrop, nil
-	}
-	if path != nil && (self.fixture.matches(path.SourceIp, path.SourcePort, path.Protocol) || self.fixture.matches(path.DestinationIp, path.DestinationPort, path.Protocol)) {
-		return clientconnect.SecurityPolicyResultAllow, nil
-	}
-	return self.SecurityPolicy.InspectIngress(mode, path, packet)
-}
-
-// The same exact destination set governs replies without changing base policy.
-func (self *syntheticFastNativePolicy) InspectEgress(mode protocol.ProvideMode, path *clientconnect.IpPath, packet []byte) (clientconnect.SecurityPolicyResult, error) {
-	if path != nil && (self.fixture.matches(path.SourceIp, path.SourcePort, path.Protocol) || self.fixture.matches(path.DestinationIp, path.DestinationPort, path.Protocol)) {
-		return clientconnect.SecurityPolicyResultAllow, nil
-	}
-	return self.SecurityPolicy.InspectEgress(mode, path, packet)
-}
-
 // Named role pools constrain the real authenticated API query, not its results.
 type syntheticFastNativeDiscovery struct {
 	fixture *syntheticFastNativeFixture
 	base    clientconnect.NetworkProviderDiscovery
 }
 
-// Caller exclusions, scope, family and count survive the bounded fixture query.
+// Beside the pools (perfvardevice.PoolDiscovery), counts the tcp offers.
 func (self *syntheticFastNativeDiscovery) FindProviders2(ctx context.Context, token string, args *clientconnect.FindProviders2Args) (*clientconnect.FindProviders2Result, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	pools := &perfvardevice.PoolDiscovery{QualityCount: self.fixture.quality, Base: self.base}
+	for index := range self.fixture.providers {
+		pools.ProviderIds = append(pools.ProviderIds, self.fixture.providers[index].id)
 	}
-	if args == nil || token == "" {
-		return nil, errors.New("synthetic Fast discovery lacks caller authority")
-	}
-	start, end := 0, self.fixture.quality
-	if args.RankMode == "speed" {
-		start, end = end, len(self.fixture.providers)
-	} else if args.RankMode != "" && args.RankMode != "quality" {
-		return nil, errors.New("synthetic Fast discovery rank mode is unsupported")
-	}
-	query := *args
-	query.ExcludeClientIds = slices.Clone(args.ExcludeClientIds)
-	query.ExcludeDestinations = make([][]clientconnect.Id, len(args.ExcludeDestinations))
-	for index, path := range args.ExcludeDestinations {
-		query.ExcludeDestinations[index] = slices.Clone(path)
-	}
-	query.Specs = nil
-	for _, spec := range args.Specs {
-		if spec == nil || spec.LocationId != nil || spec.LocationGroupId != nil || !spec.BestAvailable && spec.ClientId == nil {
-			return nil, errors.New("synthetic Fast discovery scope is unowned")
-		}
-		if spec.ClientId == nil {
-			continue
-		}
-		owned := false
-		for index := start; index < end; index++ {
-			owned = owned || self.fixture.providers[index].id == *spec.ClientId
-		}
-		if !owned {
-			return &clientconnect.FindProviders2Result{Providers: []*clientconnect.FindProvidersProvider{}}, nil
-		}
-		id := *spec.ClientId
-		query.Specs = append(query.Specs, &clientconnect.ProviderSpec{ClientId: &id})
-	}
-	if len(query.Specs) == 0 {
-		for index := start; index < end; index++ {
-			id := self.fixture.providers[index].id
-			query.Specs = append(query.Specs, &clientconnect.ProviderSpec{ClientId: &id})
-		}
-	}
-	result, err := self.base.FindProviders2(ctx, token, &query)
+	result, err := pools.FindProviders2(ctx, token, args)
 	if err != nil {
 		return result, err
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if result == nil {
-		return nil, errors.New("synthetic Fast discovery lost actual API result")
-	}
-	for _, candidate := range result.Providers {
-		if candidate == nil {
-			return nil, errors.New("synthetic Fast discovery returned an empty provider")
-		}
-		if len(candidate.IntermediaryIds) != 0 {
-			return nil, errors.New("synthetic Fast relay benchmark requires an actual one-hop provider result")
-		}
-		owned := false
-		for index := start; index < end; index++ {
-			owned = owned || self.fixture.providers[index].id == candidate.ClientId
-		}
-		if !owned {
-			return nil, errors.New("synthetic Fast discovery returned an unowned provider")
-		}
 	}
 	if args.Select != nil && args.Select.Protocol == clientconnect.ProviderProtocolCapabilityTcp &&
 		result.Select != nil && result.Select.Protocol == clientconnect.ProviderProtocolCapabilityTcp {

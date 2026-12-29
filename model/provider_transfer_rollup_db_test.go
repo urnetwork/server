@@ -119,7 +119,8 @@ func (self *providerTransferRollupFixture) allProviderIdStrs() []string {
 }
 
 // The settled transfer bytes per destination of the contracts closed in [start,
-// end), read straight from the contracts: the oracle of an hour.
+// end), each at most its contract's size, read straight from the contracts: the
+// oracle of an hour.
 func providerTransferRollupContractBytes(t testing.TB, ctx context.Context, start time.Time, end time.Time) map[server.Id]int64 {
 	t.Helper()
 	byteCounts := map[server.Id]int64{}
@@ -127,7 +128,7 @@ func providerTransferRollupContractBytes(t testing.TB, ctx context.Context, star
 		result, err := conn.Query(
 			ctx,
 			`
-				SELECT transfer_contract.destination_id, SUM(contract_close.used_transfer_byte_count)::bigint
+				SELECT transfer_contract.destination_id, SUM(LEAST(contract_close.used_transfer_byte_count, transfer_contract.transfer_byte_count))::bigint
 				FROM transfer_contract
 				JOIN contract_close ON
 					contract_close.contract_id = transfer_contract.contract_id AND

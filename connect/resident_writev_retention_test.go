@@ -109,7 +109,7 @@ func testExchangeConnectionWritevTerminalBatchWithFailure(
 	if outcome == "partial_timeout" {
 		queuedMessageCount *= pressureBatchCount
 	}
-	if settings.ExchangeBufferSize != 4096 || settings.ExchangeWriteBatchCount != 256 ||
+	if settings.ExchangeBufferSize != 4096 || settings.FromClientBufferSize != 4096 || settings.ExchangeWriteBatchCount != 256 ||
 		settings.ExchangeWriteBatchByteCount != batchCount*payloadSize || settings.FramerSettings.MaxMessageLen != 16*1024 {
 		t.Fatal("fixture no longer exercises the resident's production queue and batch bounds")
 	}

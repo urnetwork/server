@@ -50,13 +50,16 @@ func PaidProCoverEndBesideInTx(tx server.PgTx, ctx context.Context, networkId se
 		return now
 	}
 	lockProGrantCycleInTx(tx, ctx, networkId)
-	return paidProCoverEnd(readProRenewalRowsInTx(tx, ctx, networkId, now), given, now)
+	return paidProCoverEndBeside(tx, ctx, networkId, given, now)
 }
 
 // ProPeriodGivenBack is a paid period of a market whose unused days another
 // payment took off its price. The store names it by its end.
 type ProPeriodGivenBack struct {
-	Market      SubscriptionMarket
+	Market SubscriptionMarket
+	// where the unused days start
+	StartTime time.Time
+	// where the period, and they, end
 	PaidEndTime time.Time
 }
 
@@ -70,12 +73,29 @@ func GetPaidProCoverEnd(ctx context.Context, networkId server.Id, now time.Time)
 func GetPaidProCoverEndBeside(ctx context.Context, networkId server.Id, given *ProPeriodGivenBack, now time.Time) *time.Time {
 	end := now
 	server.Tx(ctx, func(tx server.PgTx) {
-		end = paidProCoverEnd(readProRenewalRowsInTx(tx, ctx, networkId, now), given, now)
+		end = paidProCoverEndBeside(tx, ctx, networkId, given, now)
 	}, server.TxReadCommitted)
 	if !now.Before(end) {
 		return nil
 	}
 	return &end
+}
+
+// paidProCoverEndBeside is paidProCoverEnd of the network's rows. The days given back
+// for the period `given` count without its unused days (storeOverlapRowsBeside), which
+// reads the rows from that period's start.
+func paidProCoverEndBeside(tx server.PgTx, ctx context.Context, networkId server.Id, given *ProPeriodGivenBack, now time.Time) time.Time {
+	rows := readProRenewalRowsInTx(tx, ctx, networkId, now)
+	if given != nil {
+		for _, row := range rows {
+			if market, startTime, paidEndTime, ok := parseStoreOverlapTransactionId(row.transactionId); ok && startTime.Before(now) &&
+				market == given.Market && paidEndTime.Unix() == given.PaidEndTime.Unix() {
+				rows = storeOverlapRowsBeside(readProRenewalRowsInTx(tx, ctx, networkId, startTime), given, now)
+				break
+			}
+		}
+	}
+	return paidProCoverEnd(rows, given, now)
 }
 
 func paidProCoverEnd(rows []proRenewalRow, given *ProPeriodGivenBack, now time.Time) time.Time {
@@ -165,31 +185,36 @@ type ProTerm struct {
 // with, as it is now: a waiting one can have moved up, and one whose payment went
 // back ends where it was ended. nil for none.
 func GetProTerm(ctx context.Context, networkId server.Id, market SubscriptionMarket, transactionId string) (term *ProTerm) {
-	server.Db(ctx, func(conn server.PgConn) {
-		result, err := conn.Query(
-			ctx,
-			`
-				SELECT start_time, COALESCE(paid_end_time, end_time), end_time
-				FROM subscription_renewal
-				WHERE
-					network_id = $1 AND
-					subscription_type = $2 AND
-					market = $3 AND
-					transaction_id = $4
-				ORDER BY end_time DESC
-				LIMIT 1
-			`,
-			networkId,
-			SubscriptionTypeSupporter,
-			market,
-			transactionId,
-		)
-		server.WithPgResult(result, err, func() {
-			if result.Next() {
-				term = &ProTerm{}
-				server.Raise(result.Scan(&term.StartTime, &term.PaidEndTime, &term.EndTime))
-			}
-		})
+	server.Tx(ctx, func(tx server.PgTx) {
+		term = GetProTermInTx(tx, ctx, networkId, market, transactionId)
+	}, server.TxReadCommitted)
+	return
+}
+
+func GetProTermInTx(tx server.PgTx, ctx context.Context, networkId server.Id, market SubscriptionMarket, transactionId string) (term *ProTerm) {
+	result, err := tx.Query(
+		ctx,
+		`
+			SELECT start_time, COALESCE(paid_end_time, end_time), end_time
+			FROM subscription_renewal
+			WHERE
+				network_id = $1 AND
+				subscription_type = $2 AND
+				market = $3 AND
+				transaction_id = $4
+			ORDER BY end_time DESC
+			LIMIT 1
+		`,
+		networkId,
+		SubscriptionTypeSupporter,
+		market,
+		transactionId,
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			term = &ProTerm{}
+			server.Raise(result.Scan(&term.StartTime, &term.PaidEndTime, &term.EndTime))
+		}
 	})
 	return
 }

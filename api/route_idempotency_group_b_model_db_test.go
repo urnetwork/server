@@ -754,7 +754,9 @@ func TestLagDriftStartsSentTogetherKeepTheStartLimit(t *testing.T) {
 
 // Two seedphrase sign-ins sent together with one session left under the
 // network's enforced cap mint one session: the other is refused by the cap.
-// The second effect of a second session within the cap.
+// The second effect of a second session within the cap. A sign-in that Redis
+// does not answer in time gets a token without a session, whatever the cap
+// (session/session_mint_untagged.go), so such a token is counted apart.
 func TestSignInsSentTogetherKeepTheSessionCap(t *testing.T) {
 	env := server.DefaultTestEnv()
 	env.RerunCount = 0
@@ -795,15 +797,31 @@ func TestSignInsSentTogetherKeepTheSessionCap(t *testing.T) {
 				return fixture.serveKeyed(ctx, "/auth/login", "", keys[i], map[string]any{"seedphrase": generated.Seedphrase})
 			})...)
 
-			signedIn := 0
+			minted, untagged := 0, 0
 			for _, answer := range answers {
 				login := decodeIdempotencyTestAnswer[model.AuthLoginResult](t, "/auth/login", answer)
-				if login.Network != nil && login.Network.ByJwt != "" {
-					signedIn += 1
+				if login.Network == nil || login.Network.ByJwt == "" {
+					continue
+				}
+				byJwt, err := session.ParseByJwtUnverified(ctx, login.Network.ByJwt)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if byJwt.SessionId != nil {
+					minted += 1
+				} else {
+					untagged += 1
 				}
 			}
-			if live := liveSessions(); signedIn != 1 || live != liveCap {
-				t.Fatalf("%s: two sign-ins sent together with one session left minted %d sessions, and %d are live, want one and the cap %d", c.name, signedIn, live, liveCap)
+			live := liveSessions()
+			kept := minted == 1 && live == liveCap
+			if 0 < untagged {
+				// Redis may still have registered the session of such a token
+				kept = minted <= 1 && int64(liveCap-1+minted) <= live && live <= liveCap
+				t.Logf("%s: Redis did not answer %d of the sign-ins in time", c.name, untagged)
+			}
+			if !kept {
+				t.Fatalf("%s: two sign-ins sent together with one session left minted %d sessions and %d tokens without one, and %d are live, want one session and the cap %d", c.name, minted, untagged, live, liveCap)
 			}
 		}
 	})

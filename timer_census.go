@@ -30,7 +30,9 @@
 // it), an atomic load a call. On, the calling thread's random number
 // (math/rand/v2's per-M source) and a mask, with no lock and no allocation;
 // only a sampled call reads the clock and adds to a counter. A measurement
-// turns it on with a positive SamplePeriod, as the connect perf tests do.
+// turns it on with a positive SamplePeriod, as the connect perf tests do, and
+// an operator on the host asks a connect process for one of up to a minute,
+// answered as a report (timer_census_report.go).
 package server
 
 import (
@@ -221,37 +223,68 @@ type TimerCensusSettings struct {
 	// every connect process from CPUOPT7 to CPUOPT20, whose profiles no longer
 	// need it.
 	SamplePeriod int
+	// SamplePeriod of a census an operator asks for (StartTimerCensusReport),
+	// which runs only for the request's time. 64, for the same cost. A power
+	// of two; any other value refuses the requests.
+	ReportSamplePeriod int
 }
 
 func DefaultTimerCensusSettings() *TimerCensusSettings {
 	return &TimerCensusSettings{
-		SamplePeriod: 0,
+		SamplePeriod:       0,
+		ReportSamplePeriod: 64,
 	}
 }
 
-// A running census: the sampling and a counter for every site and horizon.
-// Immutable once installed.
+// A running census: the sampling, and a counter for every site and horizon or
+// the counts of a report. Immutable once installed.
 type timerCensus struct {
 	// a sampled call has these bits of a random number clear
-	mask     uint32
-	weight   float64
-	counters [timerCensusSiteCount][timerCensusHorizonCount]prometheus.Counter
+	mask uint32
+	// the calls a sampled call counts as
+	samplePeriod int
+	counters     [timerCensusSiteCount][timerCensusHorizonCount]prometheus.Counter
+	// where a report's census counts instead of the counters, which it leaves
+	// nil
+	reportCounts *timerCensusReportCounts
+}
+
+// Adds count changes at site: a timer due d from now, or, when stop, a timer
+// stopped.
+func (self *timerCensus) add(site TimerCensusSite, d time.Duration, stop bool, count int) {
+	if self.reportCounts != nil {
+		self.reportCounts.add(site, d, stop, count)
+		return
+	}
+	horizon := timerCensusHorizonStop
+	if !stop {
+		horizon = timerCensusHorizonOf(d)
+	}
+	self.counters[site][horizon].Add(float64(count))
 }
 
 // The census the counted calls read. Process-wide, as the runtime's timer
 // heaps are; nil while no census runs.
 var activeTimerCensus atomic.Pointer[timerCensus]
 
+// The mask of a sample period, which must be a positive power of two.
+func timerCensusMask(samplePeriod int) (uint32, error) {
+	if samplePeriod <= 0 || samplePeriod&(samplePeriod-1) != 0 || math.MaxUint32 < uint64(samplePeriod) {
+		return 0, fmt.Errorf("the timer census's sample period %d is not a positive power of two", samplePeriod)
+	}
+	return uint32(samplePeriod - 1), nil
+}
+
 // Makes a census whose counters come from counterVec, with every site and
 // horizon's series made up front, so the label set is fixed from the start.
 func newTimerCensus(settings *TimerCensusSettings, counterVec *prometheus.CounterVec) (*timerCensus, error) {
-	period := settings.SamplePeriod
-	if period <= 0 || period&(period-1) != 0 || math.MaxUint32 < uint64(period) {
-		return nil, fmt.Errorf("the timer census's sample period %d is not a positive power of two", period)
+	mask, err := timerCensusMask(settings.SamplePeriod)
+	if err != nil {
+		return nil, err
 	}
 	census := &timerCensus{
-		mask:   uint32(period - 1),
-		weight: float64(period),
+		mask:         mask,
+		samplePeriod: settings.SamplePeriod,
 	}
 	for site := range timerCensusSiteCount {
 		for horizon := range timerCensusHorizonCount {
@@ -300,7 +333,7 @@ func sampledTimerCensus() *timerCensus {
 // CountTimerReset counts a Reset at site that arms its timer d from now.
 func CountTimerReset(site TimerCensusSite, d time.Duration) {
 	if census := sampledTimerCensus(); census != nil {
-		census.counters[site][timerCensusHorizonOf(d)].Add(census.weight)
+		census.add(site, d, false, census.samplePeriod)
 	}
 }
 
@@ -309,13 +342,11 @@ func CountTimerReset(site TimerCensusSite, d time.Duration) {
 // as a stop.
 func CountTimerDeadline(site TimerCensusSite, deadline time.Time) {
 	if census := sampledTimerCensus(); census != nil {
-		horizon := timerCensusHorizonStop
+		d := time.Duration(0)
 		if !deadline.IsZero() {
-			if d := time.Until(deadline); 0 < d {
-				horizon = timerCensusHorizonOf(d)
-			}
+			d = time.Until(deadline)
 		}
-		census.counters[site][horizon].Add(census.weight)
+		census.add(site, d, d <= 0, census.samplePeriod)
 	}
 }
 
@@ -324,18 +355,14 @@ func CountTimerDeadline(site TimerCensusSite, deadline time.Time) {
 // timeout stops the descriptor's timer, and counts as a stop.
 func CountTimerDeadlineAfter(site TimerCensusSite, timeout time.Duration) {
 	if census := sampledTimerCensus(); census != nil {
-		horizon := timerCensusHorizonStop
-		if 0 < timeout {
-			horizon = timerCensusHorizonOf(timeout)
-		}
-		census.counters[site][horizon].Add(census.weight)
+		census.add(site, timeout, timeout <= 0, census.samplePeriod)
 	}
 }
 
 // CountTimerStop counts a timer stopped, or a deadline cleared, at site.
 func CountTimerStop(site TimerCensusSite) {
 	if census := sampledTimerCensus(); census != nil {
-		census.counters[site][timerCensusHorizonStop].Add(census.weight)
+		census.add(site, 0, true, census.samplePeriod)
 	}
 }
 
@@ -343,22 +370,16 @@ func CountTimerStop(site TimerCensusSite) {
 // sampled: a timer set to fire horizon from now, or, when stop, a timer
 // stopped. The connect library's and quic-go's TimerCensus.Record.
 func RecordTimerChange(site TimerCensusSite, horizon time.Duration, stop bool, count int) {
-	census := activeTimerCensus.Load()
-	if census == nil {
-		return
+	if census := activeTimerCensus.Load(); census != nil {
+		census.add(site, horizon, stop, count)
 	}
-	bucket := timerCensusHorizonStop
-	if !stop {
-		bucket = timerCensusHorizonOf(horizon)
-	}
-	census.counters[site][bucket].Add(float64(count))
 }
 
 // The running census's count at site and horizon, the bucket's label, or zero
-// when no census runs. For tests.
+// when no census runs or it is a report's. For tests.
 func Testing_TimerCensusCount(site TimerCensusSite, horizon string) float64 {
 	census := activeTimerCensus.Load()
-	if census == nil {
+	if census == nil || census.reportCounts != nil {
 		return 0
 	}
 	for bucket, name := range timerCensusHorizonNames {

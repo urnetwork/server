@@ -29,8 +29,12 @@ var (
 )
 
 const (
-	appleNotificationVersion   = "2.0"
-	appleNotificationMaxAge    = 24 * time.Hour
+	appleNotificationVersion = "2.0"
+	// Apple repeats a notification that got no success response 1, 12, 24, 48
+	// and 72 hours after the attempt before it, as it was first signed: the
+	// last repeat is 157 hours old. A repeat of a processed notification does
+	// nothing (the apple_notification ledger).
+	appleNotificationMaxAge    = 8 * 24 * time.Hour
 	appleNotificationMaxFuture = 5 * time.Minute
 )
 

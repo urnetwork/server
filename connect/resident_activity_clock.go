@@ -1,45 +1,60 @@
-// The coarse clock residents and forwards mark their activity with. An
-// activity time serves only idle checks of minutes, but every message of the
-// process sets one, so a mark reads this clock instead of the wall clock and
-// writes only when the time it finds differs from the one it would store.
+// Residents and forwards share a coarse activity clock. Within a sweep
+// tick a message only reads the clock and its owner's last mark.
 package connect
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/urnetwork/server/internal/timersweep"
 )
 
-// The wall clock as the process's timer sweep last read it. A mark is behind
-// its activity by a sweep tick at most, or by as much longer as a late tick
-// took; idle checks add the longest such lag (idleRemaining), so an owner is
-// never retired before its full allowance. Marks read the wall clock itself
-// before the first tick and after the clock ends.
-//
-// Safe for concurrent use. A nil clock is the wall clock: an exchange a test
-// builds without newExchange has none.
-type activityClock struct {
-	// the unix nanoseconds of the last tick, 0 while the clock does not run
-	nanos atomic.Int64
-	// the most a mark can be behind its activity: a sweep tick, or the longest
-	// the clock has stood still since the process started
-	lagNanos atomic.Int64
-	// closed when the clock has ended
-	done chan struct{}
+// One tick shared by all its marks. The start is immutable. The clock sets
+// the end under its lock after publishing the next tick, so even the last
+// activity that read this tick gets the full idle allowance.
+type activityTick struct {
+	start time.Time
+	end   time.Time
+}
 
-	// when nanos was last set, zero before the first tick. The clock's own
-	// goroutine alone uses it.
-	tickTime time.Time
+// An owner's most recent tick. Only owners still marked in a delayed tick
+// retain it and its extra allowance.
+type activityTime struct {
+	tick  atomic.Pointer[activityTick]
+	exact atomic.Int64
+}
+
+// Unix nanoseconds at the start of the activity tick, or zero before a mark.
+func (self *activityTime) Load() int64 {
+	if tick := self.tick.Load(); tick != nil {
+		return tick.start.UnixNano()
+	}
+	return self.exact.Load()
+}
+
+// A direct wall clock mark is exact and needs no tick allowance.
+func (self *activityTime) Store(nanos int64) {
+	self.exact.Store(nanos)
+	self.tick.Store(nil)
+}
+
+// Safe for concurrent use. A nil clock, a clock before its first tick and
+// one after shutdown all use the wall clock directly.
+type activityClock struct {
+	current   atomic.Pointer[activityTick]
+	interval  time.Duration
+	done      chan struct{}
+	stateLock sync.Mutex
 }
 
 // Runs until ctx ends.
 func newActivityClock(ctx context.Context, sweep *timersweep.Sweep) *activityClock {
 	clock := &activityClock{
-		done: make(chan struct{}),
+		interval: sweep.Tick(),
+		done:     make(chan struct{}),
 	}
-	clock.lagNanos.Store(int64(sweep.Tick()))
 	go func() {
 		defer close(clock.done)
 		clock.run(ctx, sweep)
@@ -47,11 +62,15 @@ func newActivityClock(ctx context.Context, sweep *timersweep.Sweep) *activityClo
 	return clock
 }
 
+// Stop publishing coarse times on shutdown, including for surviving owners.
 func (self *activityClock) run(ctx context.Context, sweep *timersweep.Sweep) {
 	ticker := sweep.NewTicker(sweep.Tick())
 	defer ticker.Stop()
-	// marks go back to the wall clock rather than stay at the last tick
-	defer self.stop()
+	defer func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		self.publishWithLock(nil)
+	}()
 	for {
 		select {
 		case <-ctx.Done():
@@ -62,53 +81,67 @@ func (self *activityClock) run(ctx context.Context, sweep *timersweep.Sweep) {
 	}
 }
 
+// Publish a new shared tick.
 func (self *activityClock) tick() {
-	now := time.Now()
-	self.set(now.UnixNano())
-	self.tickTime = now
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.publishWithLock(&activityTick{start: time.Now()})
 }
 
-func (self *activityClock) stop() {
-	self.set(0)
-	self.tickTime = time.Time{}
-}
-
-// Activity up to the store can carry the time before it, so the lag is taken
-// after the store, on the monotonic clock: a step of the wall clock is no lag.
-func (self *activityClock) set(nanos int64) {
-	self.nanos.Store(nanos)
-	if self.tickTime.IsZero() {
-		return
-	}
-	if lagNanos := int64(time.Since(self.tickTime)); self.lagNanos.Load() < lagNanos {
-		self.lagNanos.Store(lagNanos)
+// Close the old tick only after marks can no longer read it.
+func (self *activityClock) publishWithLock(next *activityTick) {
+	if previous := self.current.Swap(next); previous != nil {
+		previous.end = time.Now()
 	}
 }
 
-// Marks an owner active now and reports whether that wrote the time. Within a
-// tick only the first of its messages does, so the cores that carry the others
-// keep the line shared.
-func (self *activityClock) mark(lastActivityNanos *atomic.Int64) bool {
-	nanos := int64(0)
+// Reports a write. Read the owner first so an older tick can never
+// overwrite a concurrent mark of a newer one.
+func (self *activityClock) mark(last *activityTime) bool {
+	for {
+		previous := last.tick.Load()
+		var tick *activityTick
+		if self != nil {
+			tick = self.current.Load()
+		}
+		if tick == nil {
+			now := time.Now().UnixNano()
+			if previous == nil && now == last.exact.Load() {
+				return false
+			}
+			last.exact.Store(now)
+			if previous == nil || last.tick.CompareAndSwap(previous, nil) {
+				return true
+			}
+			continue
+		}
+		if previous == tick {
+			return false
+		}
+		if last.tick.CompareAndSwap(previous, tick) {
+			return true
+		}
+		// A competing mark may itself be old. Refresh both observations.
+	}
+}
+
+// An idle watcher can wake before the sweep's clock after a stall. Close
+// that tick here so later watchers see the same deadline, even if the
+// clock goroutine has yet to run.
+func (self *activityClock) idleRemaining(last *activityTime, allowance time.Duration) time.Duration {
 	if self != nil {
-		nanos = self.nanos.Load()
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
 	}
-	if nanos == 0 {
-		nanos = time.Now().UnixNano()
+	tick := last.tick.Load()
+	if tick == nil {
+		return allowance - time.Since(time.Unix(0, last.exact.Load()))
 	}
-	if lastActivityNanos.Load() == nanos {
-		return false
+	if tick.end.IsZero() {
+		if elapsed := time.Since(tick.start); elapsed < self.interval {
+			return allowance + self.interval - elapsed
+		}
+		self.publishWithLock(&activityTick{start: time.Now()})
 	}
-	lastActivityNanos.Store(nanos)
-	return true
-}
-
-// How long an owner last marked at lastActivityNanos may still stay idle, not
-// positive once it has been idle for all of allowance. The mark's lag counts
-// in the owner's favor.
-func (self *activityClock) idleRemaining(lastActivityNanos int64, allowance time.Duration) time.Duration {
-	if self != nil {
-		allowance += time.Duration(self.lagNanos.Load())
-	}
-	return allowance - time.Since(time.Unix(0, lastActivityNanos))
+	return allowance - time.Since(tick.end)
 }

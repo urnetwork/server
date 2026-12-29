@@ -2,8 +2,6 @@ package controller
 
 import (
 	"fmt"
-	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -145,104 +143,4 @@ func OnboardingEmailTrackerSyncPost(
 ) error {
 	ScheduleOnboardingEmailTrackerSync(clientSession, tx, server.NowUtc().Add(onboardingEmailTrackerSyncInterval))
 	return nil
-}
-
-type AdminOnboardingEmailTrackerArgs struct {
-	From       string
-	To         string
-	Step       string
-	Experiment string
-	Platform   string
-	Path       string
-	Cursor     string
-	Limit      int
-}
-
-type AdminOnboardingEmailTrackerDefinitions struct {
-	Counts                 string   `json:"counts"`
-	WindowDays             int      `json:"dashboard_window_days"`
-	EngagementWindowDays   int      `json:"engagement_window_days"`
-	DeliveryCorrectionDays int      `json:"delivery_correction_days"`
-	EngagedIncludes        []string `json:"engaged_includes"`
-	EngagedExcludes        []string `json:"engaged_excludes"`
-	LegacyAttribution      string   `json:"legacy_attribution"`
-}
-
-type AdminOnboardingEmailTrackerResult struct {
-	Rows        []*model.OnboardingEmailTrackerRow     `json:"rows"`
-	NextCursor  *string                                `json:"next_cursor"`
-	MinNetworks int                                    `json:"min_networks"`
-	Definitions AdminOnboardingEmailTrackerDefinitions `json:"definitions"`
-}
-
-// AdminOnboardingEmailTracker exposes privacy-safe daily aggregates for the
-// onboarding research loop. It shares the existing admin bearer and never
-// returns a network, address, message or session identifier.
-func AdminOnboardingEmailTracker(args *AdminOnboardingEmailTrackerArgs, clientSession *session.ClientSession) (*AdminOnboardingEmailTrackerResult, error) {
-	const endpoint = "email_tracker"
-	if err := requireOnboardingAdmin(clientSession, endpoint); err != nil {
-		return nil, err
-	}
-	bad := func(err error) (*AdminOnboardingEmailTrackerResult, error) {
-		onboardingAdminRequestsTotal.WithLabelValues(endpoint, "bad_request").Inc()
-		return nil, err
-	}
-	if args == nil {
-		return bad(fmt.Errorf("%d query is required.", http.StatusBadRequest))
-	}
-	from, err := parseCohortDay(args.From, "from")
-	if err != nil {
-		return bad(err)
-	}
-	to, err := parseCohortDay(args.To, "to")
-	if err != nil {
-		return bad(err)
-	}
-	if to.Before(from) {
-		return bad(fmt.Errorf("%d to is before from.", http.StatusBadRequest))
-	}
-	if onboarding.EmailTrackerMaxRangeDays <= int(to.Sub(from)/(24*time.Hour)) {
-		return bad(fmt.Errorf("%d range exceeds %d days.", http.StatusBadRequest, onboarding.EmailTrackerMaxRangeDays))
-	}
-	step := strings.TrimSpace(args.Step)
-	if step != "" && !onboarding.IsFlowStep(step) {
-		return bad(fmt.Errorf("%d step must be e1, e2, e3, e4, or e5.", http.StatusBadRequest))
-	}
-	path := strings.TrimSpace(args.Path)
-	if path != "" && path != onboarding.PathA && path != onboarding.PathB {
-		return bad(fmt.Errorf("%d path must be A or B.", http.StatusBadRequest))
-	}
-	filter := model.OnboardingEmailTrackerFilter{
-		From: from, To: to, Step: step,
-		Experiment: strings.TrimSpace(args.Experiment),
-		Platform:   strings.TrimSpace(args.Platform), Path: path,
-		MinSent: model.Onboarding().EffectiveMinExposures(), Limit: args.Limit,
-	}
-	if cursor := strings.TrimSpace(args.Cursor); cursor != "" {
-		key, err := onboarding.DecodeEmailTrackerCursor(cursor)
-		if err != nil {
-			return bad(fmt.Errorf("%d cursor is not valid.", http.StatusBadRequest))
-		}
-		filter.After = &key
-	}
-	rows, next := model.ListOnboardingEmailTracker(clientSession.Ctx, filter)
-	result := &AdminOnboardingEmailTrackerResult{
-		Rows:        rows,
-		MinNetworks: filter.MinSent,
-		Definitions: AdminOnboardingEmailTrackerDefinitions{
-			Counts:                 "distinct networks per send-day and dimension tuple",
-			WindowDays:             onboarding.EmailTrackerWindowDays,
-			EngagementWindowDays:   onboarding.EmailTrackerEngagementWindowDays,
-			DeliveryCorrectionDays: onboarding.EmailTrackerDeliveryCorrectionDays,
-			EngagedIncludes:        []string{"email.clicked", "landing.clicked", "app.opened", "connected", "widget.added", "feedback.submitted", "pro.started"},
-			EngagedExcludes:        []string{"email.opened"},
-			LegacyAttribution:      "template-only events are counted only when the template identifies one flow step; shared-template events are attribution_ambiguous",
-		},
-	}
-	if next != nil {
-		cursor := onboarding.EncodeEmailTrackerCursor(*next)
-		result.NextCursor = &cursor
-	}
-	onboardingAdminRequestsTotal.WithLabelValues(endpoint, "ok").Inc()
-	return result, nil
 }

@@ -118,6 +118,9 @@ func redisProcessCpuNativeFixture(t *testing.T, fixture redisProcessCpuFixture) 
 		"before_ns": int64(10001000000000), "after_ns": int64(10002000000000),
 		"clock_step_ns": 0, "entry_count": 0, "entry_kind": "pid", "duplicate_pid": false,
 		"scandir_error": "",
+		// how many censuses of a stage run past the budget, or list a process
+		// that has ended when its stat is read
+		"slow_before": 0, "slow_after": 0, "ended_before": 0, "ended_after": 0,
 	}
 	for key, value := range fixture.options {
 		options[key] = value
@@ -179,7 +182,8 @@ program = sys.stdin.read()
 real_open = builtins.open
 real_scandir = os.scandir
 stage = "before"
-clock_calls = {"before": 0, "after": 0}
+clock_offset = {"before": 0, "after": 0}
+censuses = {"before": 0, "after": 0}
 
 def fixture_open(path, *args, **kwargs):
     path = os.fspath(path)
@@ -195,6 +199,7 @@ def fixture_open(path, *args, **kwargs):
 def fixture_scandir(path):
     if path != "/proc" or options["scandir_error"] == stage:
         raise OSError()
+    censuses[stage] += 1
     if options["entry_count"]:
         entries = [types.SimpleNamespace(name=("synthetic_" if options["entry_kind"] == "other" else "") + str(index + 1)) for index in range(options["entry_count"])]
     else:
@@ -202,11 +207,16 @@ def fixture_scandir(path):
             entries = list(source)
     if options["duplicate_pid"]:
         entries.append(types.SimpleNamespace(name="4242"))
+    if censuses[stage] <= options["ended_" + stage]:
+        entries.append(types.SimpleNamespace(name="4999"))
     yield iter(entries)
 
 def fixture_clock():
-    clock_calls[stage] += 1
-    return options[stage + "_ns"] + clock_calls[stage] * options["clock_step_ns"]
+    clock_offset[stage] += options["clock_step_ns"]
+    if 0 < censuses[stage] <= options["slow_" + stage]:
+        clock_offset[stage] += 251000000
+    # what delayed the first census delays the second one too
+    return options[stage + "_ns"] + clock_offset["before"] + clock_offset["after"]
 
 def fixture_sleep(seconds):
     global stage
@@ -362,6 +372,8 @@ func TestRedisProcessCpuWindowNativeUnknowns(t *testing.T) {
 		{name: "short interval", change: func(f *redisProcessCpuFixture) { f.options["after_ns"] = int64(10001999999999) }},
 		{name: "long interval gap", change: func(f *redisProcessCpuFixture) { f.options["after_ns"] = int64(10004000000001) }},
 		{name: "census over budget", change: func(f *redisProcessCpuFixture) { f.options["clock_step_ns"] = 100000000 }},
+		{name: "every census over budget", change: func(f *redisProcessCpuFixture) { f.options["slow_after"] = 3 }},
+		{name: "a process ends in every census", change: func(f *redisProcessCpuFixture) { f.options["ended_before"] = 3 }},
 		{name: "missing tick frequency", change: func(f *redisProcessCpuFixture) { f.options["ticks"] = 0 }},
 		{name: "invalid page size", change: func(f *redisProcessCpuFixture) { f.options["page_bytes"] = -1 }},
 		{name: "census unavailable", change: func(f *redisProcessCpuFixture) { f.options["scandir_error"] = "after" }},
@@ -401,6 +413,38 @@ func TestRedisProcessCpuWindowNativeUnknowns(t *testing.T) {
 			t.Errorf("%s: failed collector published partial rows or source diagnostics", test.name)
 		}
 		requireAlertOmits(t, alert, "synthetic-private-diagnostic", redisProcessCpuTestBoot)
+	}
+}
+
+// A busy host disturbs a census now and then: it runs past its budget, or an
+// unrelated process ends between the listing and its read. The collector takes
+// that census again, and the measurement is as good as an undisturbed one.
+func TestRedisProcessCpuWindowDisturbedCensusIsTakenAgain(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		options map[string]any
+	}{
+		{name: "undisturbed", options: map[string]any{}},
+		{name: "first census slow once", options: map[string]any{"slow_before": 1}},
+		{name: "second census slow twice", options: map[string]any{"slow_after": 2}},
+		{name: "a process ends in the first census", options: map[string]any{"ended_before": 1}},
+		{name: "a process ends in the second census, twice", options: map[string]any{"ended_after": 2}},
+		{name: "both censuses disturbed", options: map[string]any{"slow_before": 2, "ended_after": 2}},
+	} {
+		// 1,250 ticks in one interval of one to three seconds are far above 200%
+		fixture := redisProcessCpuSingleFixture("0", 1000, 2250)
+		fixture.options = test.options
+		settings, output, _ := redisProcessCpuNativeFixture(t, fixture)
+		alerts, err := NewRedisProcessSignal().Run(context.Background(), settings)
+		if err != nil {
+			t.Fatalf("%s: %v", test.name, err)
+		}
+		if len(alerts) != 1 || alerts[0].Class != "redis-cpu-sustained" {
+			t.Errorf("%s: the busy process wasn't reported: %+v", test.name, alerts)
+		}
+		if strings.Count(*output, "\nprocess_source complete 1\n") != 1 {
+			t.Errorf("%s: want one complete frame, got %q", test.name, *output)
+		}
 	}
 }
 

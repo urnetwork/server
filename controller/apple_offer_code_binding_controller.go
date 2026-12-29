@@ -160,10 +160,7 @@ func appleBindUnboundTransaction(
 		// a renewal (or a repeated report) of a subscription bound to this
 		// network: the ledger gate decides credited vs already_credited
 		transaction.networkId = sessionNetworkId
-		if store.Credit(transaction) {
-			return appleOfferCodeBindingResult{status: VerifyPurchaseStatusCredited, commit: true}
-		}
-		return appleOfferCodeBindingResult{status: VerifyPurchaseStatusAlreadyCredited, commit: true}
+		return appleBoundCredit(store, transaction)
 	}
 
 	// A family member's copy (inAppOwnershipType FAMILY_SHARED) is not a
@@ -254,10 +251,7 @@ func appleBindOfferCodeRedemption(
 		return appleOfferCodeRefused("welcome offer could not be redeemed")
 	}
 	transaction.networkId = sessionNetworkId
-	if store.Credit(transaction) {
-		return appleOfferCodeBindingResult{status: VerifyPurchaseStatusCredited, commit: true}
-	}
-	return appleOfferCodeBindingResult{status: VerifyPurchaseStatusAlreadyCredited, commit: true}
+	return appleBoundCredit(store, transaction)
 }
 
 // appleBindSignedInPurchase binds a purchase to sessionNetworkId, the network
@@ -290,8 +284,18 @@ func appleBindSignedInPurchase(
 		return appleOfferCodeRefused("subscription is already bound")
 	}
 	transaction.networkId = sessionNetworkId
+	return appleBoundCredit(store, transaction)
+}
+
+// appleBoundCredit credits the transaction of a bound subscription, and answers what
+// the ledger gate decided. One the gate knows as refunded is refused, and binds
+// nothing.
+func appleBoundCredit(store appleOfferCodeBindingTx, transaction *validatedAppleTransaction) appleOfferCodeBindingResult {
 	if store.Credit(transaction) {
 		return appleOfferCodeBindingResult{status: VerifyPurchaseStatusCredited, commit: true}
+	}
+	if transaction.revoked {
+		return appleOfferCodeRefused("Apple refunded or revoked the purchase")
 	}
 	return appleOfferCodeBindingResult{status: VerifyPurchaseStatusAlreadyCredited, commit: true}
 }

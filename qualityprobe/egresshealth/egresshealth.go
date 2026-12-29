@@ -594,10 +594,18 @@ type Options struct {
 	// the normal pool. Their presence never disables normal URL observations.
 	SecurityDestinations []Destination
 	// Accepted durable outcome count is diagnostic progress, not source order.
-	// Normal selection independently draws general/country with equal probability;
-	// missing country coverage uses general URLs without an admission gate.
+	// Normal selection independently draws the country list with probability
+	// CountryTurnShare and the general list otherwise; missing country coverage
+	// uses general URLs without an admission gate.
 	OutcomeCount        int
 	CountryDestinations []Destination
+	// The share of normal turns drawn from CountryDestinations
+	// (Pool.CountryList). Zero uses DefaultCountryTurnShare.
+	CountryTurnShare float64
+	// The provider's country has sites, but none that is scored yet
+	// (Pool.CountryChecks): the general list alone is what its turns draw, not a
+	// gap in the country's coverage.
+	CountryChecked bool
 	// Bounds each attempt of each load. Zero or negative
 	// uses DefaultPerRequestTimeout.
 	PerRequestTimeout time.Duration
@@ -693,6 +701,9 @@ type Options struct {
 	// udp_probes: false): a URL probe makes no HTTP/3 leg in any family, and a
 	// URL that declares h3 is judged on its HTTPS legs alone.
 	UdpProbesDisabled bool
+	// A panic of a load leaves that load unmeasured instead of ending the
+	// process. For a load made beside a result that must not be lost with it.
+	ContainPanic bool
 	// The URL a URL turn's IPv6 legs load when the URL it drew serves no IPv6,
 	// drawn by checkUrlProbe from the lane's URLs that do (url_family.go); nil
 	// otherwise, and for every other probe.

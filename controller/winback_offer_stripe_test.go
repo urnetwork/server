@@ -16,6 +16,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -44,7 +47,81 @@ type winbackStripeTestEnv struct {
 	checkoutSessions map[string]map[string]any
 	// what a coupon takes off, by id; any other takes off 50
 	couponPercentsOff map[string]float64
-	unexpected        []string
+	setupIntentForms  []url.Values
+	// Stripe refuses a Checkout session that names wallet options
+	refusesWalletOptions bool
+	// GET /v1/subscriptions lists the subscriptions made here, and those a test adds;
+	// it lists none unless a test asks for them
+	listsSubscriptions bool
+	subscriptions      []map[string]any
+	// the subscriptions that were canceled, by id, and the Checkout sessions that were
+	// expired
+	canceledSubscriptionIds   []string
+	expiredCheckoutSessionIds []string
+	unexpected                []string
+}
+
+// refused answers a request the way Stripe refuses it, and reports whether it did.
+// params is Stripe's own list of what the request can carry (stripe-go's type for it):
+// any other parameter is refused, as Stripe does. Link is no payment method that a
+// request can exclude (seen in a sandbox on 2026-12-23).
+func (self *winbackStripeTestEnv) refused(w http.ResponseWriter, form url.Values, params any) bool {
+	param, code, message := "", "", "Invalid "
+	for key, values := range form {
+		if !stripeTestParamKnown(reflect.TypeOf(params), key) {
+			param, code, message = key, "parameter_unknown", "Received unknown parameter: "
+			break
+		}
+		if strings.HasPrefix(key, "excluded_payment_method_types") && slices.Contains(values, "link") {
+			param = key
+		}
+		if self.refusesWalletOptions && strings.HasPrefix(key, "wallet_options") {
+			param = key
+		}
+	}
+	if param == "" {
+		return false
+	}
+	self.writeJson(w, http.StatusBadRequest, map[string]any{"error": map[string]any{
+		"type": "invalid_request_error", "code": code, "param": param, "message": message + param,
+	}})
+	return true
+}
+
+// stripeTestParamKnown reports whether Stripe takes the form key (a[b][0][c]) in a
+// request with params of the type, by the form names stripe-go is generated with.
+func stripeTestParamKnown(paramsType reflect.Type, key string) bool {
+	names := strings.FieldsFunc(key, func(r rune) bool { return r == '[' || r == ']' })
+	return stripeTestParamNamesKnown(paramsType, names)
+}
+
+func stripeTestParamNamesKnown(paramsType reflect.Type, names []string) bool {
+	for paramsType.Kind() == reflect.Pointer {
+		paramsType = paramsType.Elem()
+	}
+	if len(names) == 0 {
+		return true
+	}
+	switch paramsType.Kind() {
+	case reflect.Slice:
+		return stripeTestParamNamesKnown(paramsType.Elem(), names[1:])
+	case reflect.Map:
+		return len(names) == 1
+	case reflect.Struct:
+		for i := range paramsType.NumField() {
+			field := paramsType.Field(i)
+			switch name, _, _ := strings.Cut(field.Tag.Get("form"), ","); name {
+			case "*":
+				// what every request has: metadata, expand
+				if stripeTestParamNamesKnown(field.Type, names) {
+					return true
+				}
+			case names[0]:
+				return stripeTestParamNamesKnown(field.Type, names[1:])
+			}
+		}
+	}
+	return false
 }
 
 func (self *winbackStripeTestEnv) writeJson(w http.ResponseWriter, status int, body any) {
@@ -69,7 +146,27 @@ func installWinbackStripeTestEnv(t testing.TB) *winbackStripeTestEnv {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/subscriptions", func(w http.ResponseWriter, r *http.Request) {
-		env.writeJson(w, http.StatusOK, map[string]any{"object": "list", "url": "/v1/subscriptions", "data": []any{}, "has_more": false})
+		env.stateLock.Lock()
+		listed := []any{}
+		for _, sub := range env.subscriptions {
+			if env.listsSubscriptions && sub["customer"] == r.URL.Query().Get("customer") {
+				listed = append(listed, maps.Clone(sub))
+			}
+		}
+		env.stateLock.Unlock()
+		env.writeJson(w, http.StatusOK, map[string]any{"object": "list", "url": "/v1/subscriptions", "data": listed, "has_more": false})
+	})
+	mux.HandleFunc("DELETE /v1/subscriptions/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		env.stateLock.Lock()
+		env.canceledSubscriptionIds = append(env.canceledSubscriptionIds, id)
+		for _, sub := range env.subscriptions {
+			if sub["id"] == id {
+				sub["status"] = "canceled"
+			}
+		}
+		env.stateLock.Unlock()
+		env.writeJson(w, http.StatusOK, map[string]any{"id": id, "object": "subscription", "status": "canceled"})
 	})
 	mux.HandleFunc("POST /v1/subscriptions", func(w http.ResponseWriter, r *http.Request) {
 		form := env.form(t, r)
@@ -77,6 +174,9 @@ func installWinbackStripeTestEnv(t testing.TB) *winbackStripeTestEnv {
 		env.subscriptionForms = append(env.subscriptionForms, form)
 		n := len(env.subscriptionForms)
 		env.stateLock.Unlock()
+		if env.refused(w, form, &stripe.SubscriptionParams{}) {
+			return
+		}
 		body := map[string]any{
 			"id":       fmt.Sprintf("sub_winback_%d", n),
 			"object":   "subscription",
@@ -91,9 +191,30 @@ func installWinbackStripeTestEnv(t testing.TB) *winbackStripeTestEnv {
 		if form.Get("trial_period_days") != "" {
 			body["status"] = "trialing"
 			body["trial_end"] = time.Now().Add(14 * 24 * time.Hour).Unix()
-			body["pending_setup_intent"] = map[string]any{"id": fmt.Sprintf("seti_winback_%d", n), "object": "setup_intent", "client_secret": fmt.Sprintf("seti_winback_%d_secret", n)}
+			body["pending_setup_intent"] = map[string]any{"id": fmt.Sprintf("seti_winback_%d", n), "object": "setup_intent", "client_secret": fmt.Sprintf("seti_winback_%d_secret", n), "payment_method_types": []string{"card", "link", "amazon_pay"}}
 		}
+		metadata := map[string]any{}
+		for key, values := range form {
+			if name, ok := strings.CutPrefix(key, "metadata["); ok {
+				metadata[strings.TrimSuffix(name, "]")] = values[0]
+			}
+		}
+		env.stateLock.Lock()
+		env.subscriptions = append(env.subscriptions, map[string]any{
+			"id": body["id"], "object": "subscription", "customer": form.Get("customer"), "status": body["status"], "metadata": metadata,
+		})
+		env.stateLock.Unlock()
 		env.writeJson(w, http.StatusOK, body)
+	})
+	mux.HandleFunc("POST /v1/setup_intents/{id}", func(w http.ResponseWriter, r *http.Request) {
+		form := env.form(t, r)
+		env.stateLock.Lock()
+		env.setupIntentForms = append(env.setupIntentForms, form)
+		env.stateLock.Unlock()
+		if env.refused(w, form, &stripe.SetupIntentParams{}) {
+			return
+		}
+		env.writeJson(w, http.StatusOK, map[string]any{"id": r.PathValue("id"), "object": "setup_intent"})
 	})
 	mux.HandleFunc("POST /v1/customers", func(w http.ResponseWriter, r *http.Request) {
 		env.writeJson(w, http.StatusOK, map[string]any{"id": "cus_winback_" + server.NewId().String(), "object": "customer"})
@@ -105,6 +226,10 @@ func installWinbackStripeTestEnv(t testing.TB) *winbackStripeTestEnv {
 		form := env.form(t, r)
 		env.stateLock.Lock()
 		env.checkoutForms = append(env.checkoutForms, form)
+		if env.refused(w, form, &stripe.CheckoutSessionParams{}) {
+			env.stateLock.Unlock()
+			return
+		}
 		n := len(env.checkoutForms)
 		id := fmt.Sprintf("cs_winback_%d", n)
 		env.checkoutSessions[id] = map[string]any{
@@ -113,6 +238,7 @@ func installWinbackStripeTestEnv(t testing.TB) *winbackStripeTestEnv {
 			"status":              "open",
 			"mode":                form.Get("mode"),
 			"client_reference_id": form.Get("client_reference_id"),
+			"created":             time.Now().Unix(),
 		}
 		env.stateLock.Unlock()
 		env.writeJson(w, http.StatusOK, map[string]any{"id": id, "object": "checkout.session", "client_secret": id + "_secret"})
@@ -126,6 +252,22 @@ func installWinbackStripeTestEnv(t testing.TB) *winbackStripeTestEnv {
 			return
 		}
 		env.writeJson(w, http.StatusOK, checkoutSession)
+	})
+	mux.HandleFunc("POST /v1/checkout/sessions/{id}/expire", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		env.stateLock.Lock()
+		checkoutSession := env.checkoutSessions[id]
+		open := checkoutSession != nil && checkoutSession["status"] == "open"
+		if open {
+			checkoutSession["status"] = "expired"
+			env.expiredCheckoutSessionIds = append(env.expiredCheckoutSessionIds, id)
+		}
+		env.stateLock.Unlock()
+		if !open {
+			env.writeJson(w, http.StatusBadRequest, map[string]any{"error": map[string]any{"type": "invalid_request_error", "message": "Only Checkout Sessions with a status in [\"open\"] can be expired."}})
+			return
+		}
+		env.writeJson(w, http.StatusOK, map[string]any{"id": id, "object": "checkout.session", "status": "expired"})
 	})
 	mux.HandleFunc("GET /v1/promotion_codes/{id}", func(w http.ResponseWriter, r *http.Request) {
 		env.stateLock.Lock()

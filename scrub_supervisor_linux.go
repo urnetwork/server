@@ -12,7 +12,7 @@ import (
 // The image this process runs, by its inode, for the scrubbing parent's
 // child: a path, os.Executable's among them, can name another file by the
 // time the child starts, as when a supervisor ran this process from an inode
-// it verified (/proc/self/fd/3, competition_preparation_adapter.go).
+// it verified (/proc/self/fd/3).
 func scrubChildExecutable() (string, error) {
 	return "/proc/self/exe", nil
 }

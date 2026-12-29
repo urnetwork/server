@@ -75,26 +75,33 @@ func providerWorkSessionLegacyDropCustodyPredicates() []string {
 // append's body, keeping the legacy drop guard's, and republishes the rest of
 // the custody.
 func providerWorkSessionProviderAppendCustodyPredicates() []string {
-	return providerWorkSessionPartitionCustodyPredicatesWith(server.ProviderWorkSessionProviderAppendBodySql(), server.ProviderWorkSessionEventLegacyDropGuardBodySql(), snMainnetProviderHeadBody)
+	return providerWorkSessionPartitionCustodyPredicatesWith(server.ProviderWorkSessionProviderAppendBodySql(), server.ProviderWorkSessionEventLegacyDropGuardBodySql(), snMainnetProviderHeadBody, snMainnetProviderSessionMutationBody)
 }
 
 // The head retention guard (owner, 2026-11-16) replaces only the head guard's
 // body, admitting the retention's deletes of heads with no event and no
 // receipt left, and republishes the rest of the custody.
 func providerWorkSessionHeadRetentionCustodyPredicates() []string {
-	return providerWorkSessionPartitionCustodyPredicatesWith(server.ProviderWorkSessionProviderAppendBodySql(), server.ProviderWorkSessionEventLegacyDropGuardBodySql(), server.ProviderWorkSessionHeadRetentionGuardBodySql())
+	return providerWorkSessionPartitionCustodyPredicatesWith(server.ProviderWorkSessionProviderAppendBodySql(), server.ProviderWorkSessionEventLegacyDropGuardBodySql(), server.ProviderWorkSessionHeadRetentionGuardBodySql(), snMainnetProviderSessionMutationBody)
+}
+
+// The journal's opt-in replaces only the trigger's body, which appends in a
+// transaction that opts in and no other, and republishes the rest of the
+// custody.
+func providerWorkSessionMutationOptInCustodyPredicates() []string {
+	return providerWorkSessionPartitionCustodyPredicatesWith(server.ProviderWorkSessionProviderAppendBodySql(), server.ProviderWorkSessionEventLegacyDropGuardBodySql(), server.ProviderWorkSessionHeadRetentionGuardBodySql(), server.ProviderWorkSessionMutationOptInBodySql())
 }
 
 // The custody with dropGuard as the drop guard's body, the partition
-// preparation's append and the v776 head guard.
+// preparation's append and the v776 head guard and trigger.
 func providerWorkSessionPartitionCustodyPredicatesWithDropGuard(dropGuard string) []string {
 	_, sessionAppend, _, _ := server.ProviderWorkSessionPartitionBodiesSql()
-	return providerWorkSessionPartitionCustodyPredicatesWith(sessionAppend, dropGuard, snMainnetProviderHeadBody)
+	return providerWorkSessionPartitionCustodyPredicatesWith(sessionAppend, dropGuard, snMainnetProviderHeadBody, snMainnetProviderSessionMutationBody)
 }
 
 // The custody with sessionAppend as the append's body, dropGuard as the drop
-// guard's and headGuard as the head guard's.
-func providerWorkSessionPartitionCustodyPredicatesWith(sessionAppend string, dropGuard string, headGuard string) []string {
+// guard's, headGuard as the head guard's and mutation as the trigger's.
+func providerWorkSessionPartitionCustodyPredicatesWith(sessionAppend string, dropGuard string, headGuard string, mutation string) []string {
 	admitFloor, _, receiptReference, _ := server.ProviderWorkSessionPartitionBodiesSql()
 	return []string{
 		migrationFp2Table("provider_work_session_head"),
@@ -206,7 +213,7 @@ func providerWorkSessionPartitionCustodyPredicatesWith(sessionAppend string, dro
 		snMainnetMigrationTrigger("network_client_connection", "provider_work_session_mutation", "provider_work_session_mutation", 29),
 		snMainnetMigrationFunction("provider_work_endpoint_lock(uuid)", "void", "plpgsql", "v", false, snMainnetProviderEndpointBody, "client"),
 		snMainnetMigrationFunction("provider_work_session_append(uuid,uuid,text,uuid)", "bigint", "plpgsql", "v", false, sessionAppend, "client", "connection", "event_kind", "extender"),
-		snMainnetMigrationFunction("provider_work_session_mutation()", "trigger", "plpgsql", "v", false, snMainnetProviderSessionMutationBody),
+		snMainnetMigrationFunction("provider_work_session_mutation()", "trigger", "plpgsql", "v", false, mutation),
 		snMainnetMigrationFunction("provider_work_session_statement_fence()", "trigger", "plpgsql", "v", false, snMainnetProviderStatementFenceBody),
 		snMainnetMigrationFunction("provider_work_session_head_guard()", "trigger", "plpgsql", "v", false, headGuard),
 		snMainnetMigrationFunction("provider_work_session_admit_floor(uuid)", "timestamp without time zone", "sql", "i", true, admitFloor, "connection"),

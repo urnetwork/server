@@ -22,8 +22,8 @@ func TestProviderZeroCarryEvidenceRule(t *testing.T) {
 		evidence ProviderZeroCarryEvidence
 		want     bool
 	}{
-		// one sergey837 provider in kz, 2026-11-08: 1,352 contracts from 121
-		// networks in a day, every one settled at zero bytes
+		// many contracts from many client networks in a day, every one settled
+		// at zero bytes
 		{"zombie", ProviderZeroCarryEvidence{RowCount: 1000, ContractCount: 878, NetworkCount: 61, CarriedByteCount: 0}, true},
 		// a small country's zombie: few client networks, many contracts
 		{"small country zombie", ProviderZeroCarryEvidence{RowCount: 261, ContractCount: 139, NetworkCount: 3, CarriedByteCount: 0}, true},
@@ -170,22 +170,22 @@ func TestProviderZeroCarryVerdictClearing(t *testing.T) {
 // reason, after the common gates and before the URL-success rule, so a zombie
 // in a country the guard exempts leaves Online as well.
 func TestProviderZeroCarryDecisionIsAHardExclusion(t *testing.T) {
-	decision := decideProviderEgress(&providerEgressFacts{zeroCarry: true, noUrlSuccess: true}, false)
+	decision := decideProviderEgress(&providerEgressFacts{zeroCarry: true, noUrlSuccess: true})
 	if !decision.hardExcluded || decision.reason != ProviderExcludedZeroCarry || decision.online || decision.counted || decision.quality || decision.speed {
 		t.Fatalf("a zero-carry provider decided %+v", decision)
 	}
 	// the exempt country's zombie: no URL success, but the rule does not
 	// apply there, so before the verdict it was online and counted
-	exempt := decideProviderEgress(&providerEgressFacts{egressQuality: new(bool)}, false)
+	exempt := decideProviderEgress(&providerEgressFacts{egressQuality: new(bool)})
 	if !exempt.online || !exempt.counted {
 		t.Fatalf("the exempt country's provider without a verdict decided %+v", exempt)
 	}
-	exempt = decideProviderEgress(&providerEgressFacts{egressQuality: new(bool), zeroCarry: true}, false)
+	exempt = decideProviderEgress(&providerEgressFacts{egressQuality: new(bool), zeroCarry: true})
 	if !exempt.hardExcluded || exempt.online || exempt.counted {
 		t.Fatalf("the exempt country's zombie decided %+v", exempt)
 	}
 	// the common gates keep their own reasons
-	tls := decideProviderEgress(&providerEgressFacts{tlsAuthenticationFailed: true, zeroCarry: true}, false)
+	tls := decideProviderEgress(&providerEgressFacts{tlsAuthenticationFailed: true, zeroCarry: true})
 	if tls.reason != ProviderExcludedTls {
 		t.Fatalf("a TLS quarantine with a verdict counts as %q", tls.reason)
 	}

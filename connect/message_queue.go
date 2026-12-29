@@ -1,15 +1,17 @@
 // A bounded FIFO queue of pooled messages that allocates as it fills, in place
 // of a channel made at its bound (LBALTOPT2 R18 follow-up, R23).
 //
-// A connect session's exchange queues were channels of ExchangeBufferSize or
-// ForwardBufferSize slots, 4096 each, made in full when the session started:
+// A connect session's exchange queues were channels of 4096 slots each
+// (ExchangeSettings has their sizes), made in full when the session started:
 // six of 98 KB, 590 KB of a session's 698 KB setup allocation, for sessions
 // that last a median 4.4 s and mostly hold a few messages at a time. A queue
 // keeps a channel's semantics:
 //
 //   - its bound: a queue holds at most bound messages, and a send to a full
 //     queue waits or is refused as a channel send would, so backpressure is
-//     unchanged;
+//     unchanged. A queue with a byte bound (withByteBound) is also full while
+//     it holds that many bytes behind its oldest message, which a channel can't
+//     be;
 //   - order: messages leave in the order they entered, and senders waiting on
 //     a full queue enter it in the order they began to wait, as a channel's
 //     blocked senders do;
@@ -132,6 +134,11 @@ type messageQueue struct {
 	ring      [][]byte
 	ringStart int
 	ringCount int
+	// the bytes of the ring's messages
+	ringByteCount ByteCount
+	// how many bytes behind the oldest message make the queue full, 0 for any
+	// number. Set at construction.
+	byteBound ByteCount
 	// senders waiting for room, oldest first
 	waiters []*messageQueueWaiter
 	// a waiter kept for reuse, so a sender waiting on a full queue again and
@@ -140,6 +147,10 @@ type messageQueue struct {
 	// a send route's last slot, of capacity 1, which writers that found the
 	// route full wait to send on; nil for other queues. Set at construction.
 	tailMessages chan []byte
+
+	// Nil in production. Runs under the lock in trySend, between its admit and
+	// its look at the queue's room, where a receiver can take from head.
+	afterTrySendAdmitForTest func()
 }
 
 // A negative bound is 0.
@@ -168,6 +179,16 @@ func newRouteSendQueue(bound int) *messageQueue {
 	queue := newMessageQueue(bound - 1)
 	queue.tailMessages = make(chan []byte, 1)
 	return queue
+}
+
+// Bounds what a new queue holds behind its oldest message in bytes too, so that
+// a queue deep enough for small messages doesn't hold as many large ones. The
+// queue is full from byteBound on, so it takes one message past it, and a queue
+// that holds nothing takes any message. For a queue that is its head channel
+// this does nothing, as for a bound of 0.
+func (self *messageQueue) withByteBound(byteBound ByteCount) *messageQueue {
+	self.byteBound = byteBound
+	return self
 }
 
 // Bound 0 or 1, or a small send route: the queue is its head channel.
@@ -212,6 +233,19 @@ func (self *messageQueue) routeQueue() connect.RouteQueue {
 // count is never more than the queue holds.
 func (self *messageQueue) lenWithLock() int {
 	return len(self.headMessages) + self.ringCount
+}
+
+func (self *messageQueue) hasRoomWithLock() bool {
+	return self.lenWithLock() < self.bound && (self.byteBound <= 0 || self.byteCountBehindOldestWithLock() < self.byteBound)
+}
+
+// Head's message is the oldest, or the ring's first while head is empty, so a
+// move of the ring's first into head leaves the count as it is.
+func (self *messageQueue) byteCountBehindOldestWithLock() ByteCount {
+	if self.ringCount == 0 || 0 < len(self.headMessages) {
+		return self.ringByteCount
+	}
+	return self.ringByteCount - ByteCount(len(self.ring[self.ringStart]))
 }
 
 // The channel a receiver selects on. It holds the queue's oldest message, and
@@ -296,6 +330,7 @@ func (self *messageQueue) takeWithLock() ([]byte, messageQueueReceiveResult) {
 	self.ring[self.ringStart] = nil
 	self.ringStart = (self.ringStart + 1) % len(self.ring)
 	self.ringCount -= 1
+	self.ringByteCount -= ByteCount(len(message))
 	if self.closed {
 		self.settleWithLock()
 	}
@@ -380,22 +415,33 @@ func (self *messageQueue) trySend(message []byte) messageQueueSendResult {
 			return messageQueueFull
 		}
 	}
-	// room the receivers left goes to the senders already waiting
-	self.admitWithLock()
-	if 0 < len(self.waiters) || self.bound <= self.lenWithLock() {
-		if self.tailMessages != nil && len(self.waiters) == 0 {
-			// the route's last slot. A writer waits on the tail only while it
-			// is full, so an empty tail has none ahead of this one.
-			select {
-			case self.tailMessages <- message:
-				return messageQueueSent
-			default:
-			}
+	for {
+		// room the receivers left goes to the senders already waiting
+		self.admitWithLock()
+		if afterAdmit := self.afterTrySendAdmitForTest; afterAdmit != nil {
+			afterAdmit()
 		}
-		return messageQueueFull
+		if !self.hasRoomWithLock() {
+			break
+		}
+		// A receiver takes from head without the lock, so this room can be
+		// newer than the admit, which then left older messages waiting: admit
+		// again, so they enter ahead of this one.
+		if len(self.waiters) == 0 && len(self.tailMessages) == 0 {
+			self.pushWithLock(message)
+			return messageQueueSent
+		}
 	}
-	self.pushWithLock(message)
-	return messageQueueSent
+	if self.tailMessages != nil && len(self.waiters) == 0 {
+		// the route's last slot. A writer waits on the tail only while it
+		// is full, so an empty tail has none ahead of this one.
+		select {
+		case self.tailMessages <- message:
+			return messageQueueSent
+		default:
+		}
+	}
+	return messageQueueFull
 }
 
 // Follows a send on the tail: moves it into the queue while it has room.
@@ -465,7 +511,7 @@ func (self *messageQueue) beginSendWait(message []byte) (messageQueueSendResult,
 		return messageQueueClosed, nil
 	}
 	self.admitWithLock()
-	if len(self.waiters) == 0 && self.lenWithLock() < self.bound {
+	if len(self.waiters) == 0 && self.hasRoomWithLock() {
 		self.pushWithLock(message)
 		return messageQueueSent, nil
 	}
@@ -548,7 +594,7 @@ func (self *messageQueue) close() {
 // a send route's tail. A receive from a full tail moves the next writer waiting
 // on it into the tail, which the loop then admits too.
 func (self *messageQueue) admitWithLock() {
-	for 0 < len(self.waiters) && self.lenWithLock() < self.bound {
+	for 0 < len(self.waiters) && self.hasRoomWithLock() {
 		waiter := self.waiters[0]
 		copy(self.waiters, self.waiters[1:])
 		self.waiters[len(self.waiters)-1] = nil
@@ -561,7 +607,7 @@ func (self *messageQueue) admitWithLock() {
 		default:
 		}
 	}
-	for self.tailMessages != nil && self.lenWithLock() < self.bound {
+	for self.tailMessages != nil && self.hasRoomWithLock() {
 		select {
 		case message := <-self.tailMessages:
 			self.pushWithLock(message)
@@ -593,6 +639,7 @@ func (self *messageQueue) pushWithLock(message []byte) {
 	}
 	self.ring[(self.ringStart+self.ringCount)%len(self.ring)] = message
 	self.ringCount += 1
+	self.ringByteCount += ByteCount(len(message))
 }
 
 // Moves the ring's oldest messages into head while it has room: to a receiver
@@ -600,11 +647,14 @@ func (self *messageQueue) pushWithLock(message []byte) {
 // the ring is empty.
 func (self *messageQueue) settleWithLock() {
 	for 0 < self.ringCount {
+		message := self.ring[self.ringStart]
+		messageByteCount := ByteCount(len(message))
 		select {
-		case self.headMessages <- self.ring[self.ringStart]:
+		case self.headMessages <- message:
 			self.ring[self.ringStart] = nil
 			self.ringStart = (self.ringStart + 1) % len(self.ring)
 			self.ringCount -= 1
+			self.ringByteCount -= messageByteCount
 		default:
 			return
 		}

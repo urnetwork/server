@@ -18,6 +18,7 @@ import (
 	"github.com/urnetwork/connect/protocol"
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/connect/perfvardevice"
 	"github.com/urnetwork/server/internal/loopbackexittest"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/session"
@@ -66,6 +67,7 @@ type sdkBrowsingSetupFixture struct {
 	deviceStrategy   *clientconnect.ClientStrategy
 	space            *sdk.NetworkSpace
 	device           *sdk.DeviceLocal
+	encryption       phoneEncryption
 	discovery        *sdkBrowsingSetupDiscovery
 	closeOnce        sync.Once
 	closeErr         error
@@ -118,7 +120,6 @@ func newSdkBrowsingSetupFixture(t testing.TB, plan *nativeBrowsingPressurePlan, 
 	fixture.deviceCarrier, fixture.deviceStrategy = fixture.environment.newClientNodeWithProfileAt(false, plan.profile, fixture.environment.deviceEdgeName)
 	strategySettings := routeClientStrategySettings()
 	strategySettings.EnableResilient = false
-	strategySettings.MinNextConnectDelay, strategySettings.MaxNextConnectDelay = 0, 0
 	strategySettings.ConnectSettings = *fixture.deviceStrategy.ConnectSettings()
 	apiUrl := fmt.Sprintf("http://%s:%d", fixture.environment.edgeAddress, fixture.environment.apiPort)
 	platformUrl := fmt.Sprintf("wss://%s:%d", fixture.environment.edgeAddress, fixture.environment.h1Port)
@@ -137,7 +138,7 @@ func newSdkBrowsingSetupFixture(t testing.TB, plan *nativeBrowsingPressurePlan, 
 	}
 	byJwt := session.NewByJwt(fixture.environment.networkId, fixture.environment.userId, fmt.Sprintf("sdk-browsing-%s", fixture.environment.networkId), false, false).Client(deviceId, clientId).Testing_Sign()
 	fixture.callerToken = byJwt
-	fixture.discovery = newSdkBrowsingSetupDiscovery(fixture.readyProviderIds, &sdkBrowsingSetupApiDiscovery{strategy: fixture.deviceStrategy, apiUrl: apiUrl})
+	fixture.discovery = newSdkBrowsingSetupDiscovery(fixture.readyProviderIds, &perfvardevice.ApiDiscovery{Strategy: fixture.deviceStrategy, ApiUrl: apiUrl})
 	if fixture.scenario != nil {
 		fixture.discovery.page1Timeline = fixture.scenario.page1Timeline
 	}
@@ -170,9 +171,12 @@ func newSdkBrowsingSetupFixture(t testing.TB, plan *nativeBrowsingPressurePlan, 
 	}
 	device.SetRouteLocal(false)
 	device.SetUpgradeMuxSettings(fixture.ownedDoh.settings())
-	// Keep post-quantum encryption off for comparison with the baseline,
-	// which used the app default before 2026-11-24.
-	device.SetPerformanceProfile(&sdk.PerformanceProfile{WindowType: sdk.WindowTypeAuto})
+	if fixture.encryption, err = choosePhoneEncryptionOfTheBaselines(); err != nil {
+		return fixture, err
+	}
+	if err := fixture.encryption.apply(device); err != nil {
+		return fixture, err
+	}
 	specs := sdk.NewProviderSpecList()
 	specs.Add(&sdk.ProviderSpec{BestAvailable: true})
 	device.SetDestination(&sdk.ConnectLocation{ConnectLocationId: &sdk.ConnectLocationId{BestAvailable: true}}, specs)
@@ -289,7 +293,7 @@ func (self *sdkBrowsingSetupFixture) waitInitial() (sdkBrowsingSetupSnapshot, er
 	locationSub := self.device.AddConnectedProviderLocationChangeListener(listener)
 	defer windowSub.Close()
 	defer locationSub.Close()
-	return waitSdkBrowsingSetupInitialSnapshot(
+	snapshot, err := waitSdkBrowsingSetupInitialSnapshot(
 		self.setupCtx,
 		defaultSdkBrowsingSetupWaitSettings(),
 		listener.changed,
@@ -301,6 +305,8 @@ func (self *sdkBrowsingSetupFixture) waitInitial() (sdkBrowsingSetupSnapshot, er
 			return self.discovery.snapshot().InitialExcludedEmpty
 		},
 	)
+	self.encryption.log(self.t, perfvardevice.DescribePhone(self.device), sdk.TransportModeH1)
+	return snapshot, err
 }
 
 // GetExits is a pull-only public view. These settings belong only to the

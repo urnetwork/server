@@ -25,6 +25,11 @@ import (
 // intent's normal client limit). Both stay gated by enforce_concurrent_clients.
 // The peer valve (peer_model.go) keeps the constant, so a large embedded
 // network keeps its peer list off and its users stay invisible to each other.
+//
+// Providers don't count toward the default top-level client limit: a provider
+// install by its record, and one from before the records by what the server
+// measured (recordlessProviderSql). An Embed plan row counts every
+// installation but the recorded ones, as its allowance is agreed.
 
 // The largest limit ops may set. The create cap counts with `LIMIT limit+1`,
 // so the bound also bounds that scan.
@@ -61,11 +66,17 @@ func readNetworkTopLevelClientLimit(ctx context.Context, query server.PgCanQuery
 	return
 }
 
-// networkTopLevelClientLimitInTx reads the limit inside the provisioning
-// transaction that enforces it.
-func networkTopLevelClientLimitInTx(ctx context.Context, tx server.PgTx, networkId server.Id) int {
-	limit, _ := readNetworkTopLevelClientLimit(ctx, tx, networkId)
-	return limit
+// networkTopLevelClientCapReached reports whether the network has no room for
+// one more device under the create cap: its devices reach its limit. The count
+// stops one past the limit, since only the threshold matters. With the default
+// limit, providers from before the install records are not devices either; an
+// Embed plan row counts them (countNetworkActiveTopLevelClients).
+func networkTopLevelClientCapReached(ctx context.Context, query server.PgCanQuery, networkId server.Id) bool {
+	limit, override := readNetworkTopLevelClientLimit(ctx, query, networkId)
+	if override {
+		return limit <= countNetworkActiveTopLevelClients(ctx, query, networkId, limit+1, topLevelClientCountExamineBudget)
+	}
+	return limit <= countNetworkActiveDevices(ctx, query, networkId, limit+1, topLevelClientCountExamineBudget)
 }
 
 // The create cap's refusal of a device, the check AuthNetworkClient makes in
@@ -81,8 +92,7 @@ func topLevelClientCapRefusalBeforeTx(ctx context.Context, networkId server.Id, 
 	}
 	exceeded := false
 	server.Db(ctx, func(conn server.PgConn) {
-		limit, _ := readNetworkTopLevelClientLimit(ctx, conn, networkId)
-		exceeded = limit <= countNetworkActiveTopLevelClients(ctx, conn, networkId, limit+1, topLevelClientCountExamineBudget)
+		exceeded = networkTopLevelClientCapReached(ctx, conn, networkId)
 	})
 	if !exceeded {
 		return nil
@@ -94,10 +104,10 @@ func topLevelClientCapRefusalBeforeTx(ctx context.Context, networkId server.Id, 
 }
 
 // The most active top-level clients the create cap's count reads to find the
-// network's devices among them (countNetworkActiveTopLevelClients). A network
-// whose top-level clients are mostly hosted proxies can hold thousands more of
-// them than devices, and the count skips those, so the read is bounded rather
-// than walking them all on every create. A network with more top-level clients
+// network's devices among them (countNetworkActiveDevices). A network whose
+// top-level clients are mostly hosted proxies can hold thousands more of them
+// than devices, and the count skips those, so the read is bounded rather than
+// walking them all on every create. A network with more top-level clients
 // than this is counted from the first this many, which can only undercount: the
 // cap then lets a create through rather than refusing one. An Embed plan row
 // above it reads up to its limit. Variable only so tests can change it.
@@ -114,13 +124,75 @@ func Testing_SetTopLevelClientCountExamineBudget(budget int) func() {
 	}
 }
 
-// countNetworkActiveTopLevelClients counts what the AuthNetworkClient create cap
-// counts: the network's devices, its active top-level clients (no
-// source_client_id) that are neither provider installs nor hosted proxies. A
-// hosted proxy is governed by its own cap and create rate
+// The most clients one count looks up provider evidence for
+// (recordlessProviderSql): the clients left of the examined ones once the
+// provider installs and hosted proxies are out. It keeps the count short at
+// sign-in for a network with very many providers from before the install
+// records. As with topLevelClientCountExamineBudget, a network with more is
+// counted from the first this many, which can only undercount. Variable only so
+// tests can change it.
+var topLevelClientEvidenceBudget = 5_000
+
+// Testing_SetTopLevelClientEvidenceBudget sets the evidence bound of the create
+// cap's count and returns a function that restores it. Tests that use it must
+// not run in parallel.
+func Testing_SetTopLevelClientEvidenceBudget(budget int) func() {
+	prev := topLevelClientEvidenceBudget
+	topLevelClientEvidenceBudget = budget
+	return func() {
+		topLevelClientEvidenceBudget = prev
+	}
+}
+
+// Providers created from this time on have an install record: our released
+// provider programs declare provide intent when they register, and the server
+// records it (network_client_provider_intent). A program that does not declare
+// it registers a device. A provider created before this time may have no record,
+// and is recognized by recordlessProviderSql instead. The time is fixed and
+// past, so no new client joins that group, and the idle reaper
+// (TopLevelClientIdleExpiration) empties it.
+var providerInstallRecordsSince = time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
+
+// recordlessProviderSql is true for a provider from before the install records:
+// a client created before providerInstallRecordsSince that is set to provide
+// publicly now, and that the server itself has used as a provider, which its
+// own probe's measured outcomes show (provider_egress_probe_cycle), passed or
+// failed. The client's word alone, the public provide key, is not enough. A
+// provider whose probes fail is a provider still; whether it is exempt from the
+// concurrent limit stays the connection gate's decision
+// (provider_intent_model.go).
+//
+// The caller names the parameters that hold the public provide mode and
+// providerInstallRecordsSince. The lookups are fenced (OFFSET 0): each stays
+// one primary key probe for a client, never a read of either table whole. The
+// caller supplies trusted SQL expressions, never request text.
+func recordlessProviderSql(clientIdExpression string, createTimeExpression string, publicModeParam string, recordsSinceParam string) string {
+	return fmt.Sprintf(`(
+						%[2]s < %[4]s AND
+						EXISTS (
+							SELECT 1 FROM provide_key
+							WHERE
+								provide_key.client_id = %[1]s AND
+								provide_key.provide_mode = %[3]s
+							OFFSET 0
+						) AND
+						EXISTS (
+							SELECT 1 FROM provider_egress_probe_cycle
+							WHERE
+								provider_egress_probe_cycle.client_id = %[1]s AND
+								0 < provider_egress_probe_cycle.outcome_count
+							OFFSET 0
+						)
+					)`, clientIdExpression, createTimeExpression, publicModeParam, recordsSinceParam)
+}
+
+// countNetworkActiveTopLevelClients counts the network's active top-level
+// clients (no source_client_id) that are neither provider installs nor hosted
+// proxies: what an Embed plan's allowance counts, and GET /network/embed
+// reports for one. A hosted proxy is governed by its own cap and create rate
 // (network_client_proxy_limit.go), not by this one (owner decision 2026-11-08),
 // so a network with many proxies can still add its devices. The count stops at
-// scanLimit devices: the create cap passes its limit + 1, since only the
+// scanLimit clients: the create cap passes its limit + 1, since only the
 // threshold matters there, and GET /network/embed passes the largest allowance
 // + 1, so its count is exact for any allowance. It reads at most examineLimit
 // top-level clients to find them (topLevelClientCountExamineBudget).
@@ -156,6 +228,72 @@ func countNetworkActiveTopLevelClients(ctx context.Context, query server.PgCanQu
 		networkId,
 		scanLimit,
 		max(scanLimit, examineLimit),
+	)
+	server.WithPgResult(result, err, func() {
+		if result.Next() {
+			server.Raise(result.Scan(&count))
+		}
+	})
+	return count
+}
+
+// The devices of countNetworkActiveDevices. $1 the network, $2 the most devices
+// to count, $3 the most top-level clients to read, $4 the most of them to look
+// up provider evidence for, $5 the public provide mode, $6
+// providerInstallRecordsSince. The inner limits are fences too: the evidence is
+// looked up only for clients that are neither provider installs nor hosted
+// proxies, one at a time, until $2 devices are found.
+var countNetworkActiveDevicesSql = `
+			SELECT COUNT(*) AS device_count
+			FROM (
+				SELECT 1
+				FROM (
+					SELECT top_level.client_id, top_level.create_time
+					FROM (
+						SELECT network_client.client_id, network_client.create_time
+						FROM network_client
+						WHERE
+							network_client.network_id = $1 AND
+							network_client.active = true AND
+							network_client.source_client_id IS NULL
+						LIMIT $3
+					) top_level
+					WHERE
+						NOT EXISTS (
+							SELECT 1 FROM network_client_provider_intent
+							WHERE network_client_provider_intent.client_id = top_level.client_id
+						) AND
+						NOT EXISTS (
+							SELECT 1 FROM proxy_device_config
+							WHERE proxy_device_config.client_id = top_level.client_id
+						)
+					LIMIT $4
+				) candidate
+				WHERE NOT ` + recordlessProviderSql("candidate.client_id", "candidate.create_time", "$5", "$6") + `
+				LIMIT $2
+			) t
+		`
+
+// countNetworkActiveDevices counts what the default top-level client limit
+// counts: the clients of countNetworkActiveTopLevelClients without the
+// providers from before the install records (recordlessProviderSql). It stops
+// at scanLimit devices, reads at most examineLimit top-level clients, and looks
+// up provider evidence for at most topLevelClientEvidenceBudget of them, so it
+// stays short for a network with any number of providers. Neither bound is
+// under scanLimit. A network with more clients than a bound is counted from the
+// first ones alone, so the count is a lower bound there and the cap can let a
+// device through; it never refuses one for a client it did not look at.
+func countNetworkActiveDevices(ctx context.Context, query server.PgCanQuery, networkId server.Id, scanLimit int, examineLimit int) int {
+	count := 0
+	result, err := query.Query(
+		ctx,
+		countNetworkActiveDevicesSql,
+		networkId,
+		scanLimit,
+		max(scanLimit, examineLimit),
+		max(scanLimit, topLevelClientEvidenceBudget),
+		ProvideModePublic,
+		providerInstallRecordsSince,
 	)
 	server.WithPgResult(result, err, func() {
 		if result.Next() {
@@ -483,7 +621,13 @@ func clientLimitUpgradeClaim(override bool, isPro bool) *bool {
 // hosted proxies do): such a caller can create devices up to the cap, remove
 // them and create again, as any network under its limit already could.
 func concurrentLimitCreationExempt(authClient *AuthNetworkClientArgs, clientSession *session.ClientSession) bool {
-	if authClient.ProxyConfig != nil || clientSession.ApiKeyAuthenticated {
+	return authClient.ProxyConfig == nil && isAppSession(clientSession)
+}
+
+// isAppSession reports whether the caller names one of the apps' device types
+// in its client info, without an API key. It is the caller's own claim.
+func isAppSession(clientSession *session.ClientSession) bool {
+	if clientSession.ApiKeyAuthenticated {
 		return false
 	}
 	switch clientSession.ClientInfo.DeviceType {

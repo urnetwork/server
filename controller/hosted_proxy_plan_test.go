@@ -84,10 +84,12 @@ func TestHostedProxyThatNeedsProIsNo402ToAnExtension(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &paymentRequired); err != nil {
 		t.Fatal(err)
 	}
-	connect.AssertEqual(t, strings.HasPrefix(paymentRequired.Error, model.HostedProxyAgentMessage), true)
+	connect.AssertEqual(t, strings.HasPrefix(paymentRequired.Error, model.HostedProxyAgentMessage+"\n"), true)
 	connect.AssertEqual(t, paymentRequired.Accepts[0].MaxAmountRequired, "10000000")
 	connect.AssertEqual(t, paymentRequired.Reason, "proxy_pro_required")
-	connect.AssertEqual(t, strings.Contains(worded().Message, "sku_id "+model.TeamX402SkuMonth), true)
+	// on a line of its own, so the address the message ends with stays whole
+	connect.AssertEqual(t, worded().Message, model.HostedProxyAgentMessage+
+		"\nAn agent can buy a Team month over x402, which includes this: POST /x402/purchase, sku_id "+model.TeamX402SkuMonth+".")
 
 	// a cap is quoted the Team month too, and its terms carry no reason
 	w = httptest.NewRecorder()
@@ -178,8 +180,8 @@ func TestTrialEndedMailSaysWhatHostedProxiesDo(t *testing.T) {
 		says          string
 	}{
 		{"before the launch", model.HostedProxies{}, keepWorking},
-		{"in the grace", model.HostedProxies{State: model.HostedProxiesGrace, EndTime: graceEnd}, "Feb 19, 2027"},
-		{"after the grace", model.HostedProxies{State: model.HostedProxiesProRequired}, "part of Pro"},
+		{"in the grace", model.HostedProxies{State: model.HostedProxiesGrace, EndTime: graceEnd}, "The hosted proxies you have work until Feb 19, 2027. Keep them with UR Pro."},
+		{"after the grace", model.HostedProxies{State: model.HostedProxiesProRequired}, "Hosted proxies come with UR Pro. Get UR Pro to keep using them."},
 	} {
 		// the template as the outbox stores it
 		stored, err := json.Marshal(&TrialEndedTemplate{
@@ -209,7 +211,7 @@ func TestTrialEndedMailSaysWhatHostedProxiesDo(t *testing.T) {
 }
 
 // Each of the three lines is there in every language of the mail, with its date
-// filled.
+// filled. The two since the launch offer UR Pro by its name.
 func TestTrialEndedMailProxiesLineInEveryLanguage(t *testing.T) {
 	placeholder := regexp.MustCompile(`\{[a-z_]+\}`)
 	graceEnd := time.Date(2027, 2, 19, 17, 0, 0, 0, time.UTC)
@@ -225,6 +227,11 @@ func TestTrialEndedMailProxiesLineInEveryLanguage(t *testing.T) {
 				t.Errorf("%s: %q and %q say the same", locale, state, other)
 			}
 			lines[line] = state
+		}
+		for line, state := range lines {
+			if offers := strings.Contains(line, "UR Pro"); offers != (state != "") {
+				t.Errorf("%s %q: the line names UR Pro = %t: %q", locale, state, offers, line)
+			}
 		}
 		if locale == "en" {
 			continue
@@ -280,16 +287,21 @@ func TestX402DataPackSaysBeforeItIsPaidThatItAddsNoHostedProxy(t *testing.T) {
 	}
 
 	for _, c := range []struct {
-		name       string
-		launchTime time.Time
-		launched   bool
+		name            string
+		launchTime      time.Time
+		newNetworksTime time.Time
+		launched        bool
 	}{
-		{"launch absent", time.Time{}, false},
-		{"launch ahead", server.NowUtc().Add(time.Hour), false},
-		{"launched", server.NowUtc().Add(-time.Hour), true},
+		{"launch absent", time.Time{}, time.Time{}, false},
+		{"launch ahead", server.NowUtc().Add(time.Hour), time.Time{}, false},
+		{"launched", server.NowUtc().Add(-time.Hour), time.Time{}, true},
+		// the network such a purchase makes is a new one
+		{"new networks ahead", time.Time{}, server.NowUtc().Add(time.Hour), false},
+		{"new networks need Pro", time.Time{}, server.NowUtc().Add(-time.Hour), true},
 	} {
 		func() {
 			defer model.Testing_SetCommunityHostedProxiesLaunchTime(c.launchTime)()
+			defer model.Testing_SetCommunityHostedProxiesNewNetworksTime(c.newNetworksTime)()
 			for skuId, noted := range map[string]bool{
 				X402SkuData1Tib:        c.launched,
 				"compute_credit_5":     c.launched,
@@ -354,5 +366,47 @@ func TestOnboardingFactsSayWhetherTheExtensionNeedsPro(t *testing.T) {
 		server.Raise(model.SetNetworkTopLevelClientLimit(ctx, networkId, 100))
 		defer model.Testing_ClearNetworkClientLimitCache()
 		connect.AssertEqual(t, needsPro(now.Add(-31*day)), false)
+	})
+}
+
+// A network that buys a data pack signed in is told that it brings no hosted
+// proxy once the network's own need Pro, and an older one that keeps its hosted
+// proxies is not told so before the launch.
+func TestX402NetworkQuoteFollowsTheNetworksOwnHostedProxies(t *testing.T) {
+	x402CdpTestPrices(t)
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		SetX402Config(x402AgentTestConfig(t, X402SkuProMonth, X402SkuData1Tib))
+		t.Cleanup(func() { SetX402Config(nil) })
+		ctx := context.Background()
+		now := server.NowUtc()
+		newNetworksTime := now.Add(-time.Hour)
+		network := func(name string, createTime time.Time) server.Id {
+			networkId, userId := server.NewId(), server.NewId()
+			model.Testing_CreateNetwork(ctx, networkId, name, userId)
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE network SET create_time = $2 WHERE network_id = $1`, networkId, createTime))
+				// its address is as old: a sign-up writes both at once
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE network_user_auth_password SET create_time = $2 WHERE user_id = $1`, userId, createTime))
+			})
+			return networkId
+		}
+		olderNetworkId := network("quoteoldernetwork", newNetworksTime.Add(-time.Hour))
+		newNetworkId := network("quotenewnetwork", newNetworksTime.Add(time.Minute))
+		check := func(name string, networkId server.Id, want bool) {
+			t.Helper()
+			text := x402NetworkQuoteText(ctx, networkId, X402SkuData1Tib, now)
+			if says := strings.Contains(text, "It adds no hosted proxy"); says != want || !strings.HasPrefix(text, "payment required for "+X402SkuData1Tib) {
+				t.Errorf("%s: the quote says so %t, want %t: %s", name, says, want, text)
+			}
+		}
+
+		check("neither time, older", olderNetworkId, false)
+		check("neither time, new", newNetworkId, false)
+		defer model.Testing_SetCommunityHostedProxiesNewNetworksTime(newNetworksTime)()
+		check("new networks need Pro, older", olderNetworkId, false)
+		check("new networks need Pro, new", newNetworkId, true)
+		defer model.Testing_SetCommunityHostedProxiesLaunchTime(now.Add(-time.Minute))()
+		check("launched, older", olderNetworkId, true)
+		check("launched, new", newNetworkId, true)
 	})
 }
