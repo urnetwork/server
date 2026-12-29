@@ -165,7 +165,7 @@ func (self *tierMonthHost) Decide(ctx context.Context, canonical []byte) (*bridg
 		return nil, errors.New("the phone cannot approve the request")
 	}
 	if err := self.approvals.Decide(ctx, pending.ApprovalId, &sidecar.SidecarRequestDecision{
-		Decision: sidecar.SidecarDecisionApprove,
+		Decision: sidecar.SidecarDecisionApprove, RequestSha256: items[index].RequestSha256,
 	}, sidecar.SidecarActConfirmed, nil); err != nil {
 		return nil, fmt.Errorf("approve on the phone: %w", err)
 	}

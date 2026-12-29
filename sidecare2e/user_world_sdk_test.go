@@ -5,6 +5,8 @@ package sidecare2e
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -262,4 +264,25 @@ func awaitUserSdkState(ctx context.Context, t testing.TB, app *sdk.Sidecar, stat
 			t.Fatalf("the SDK app stayed in %q (%q), waiting for %q (%q): %v", gotState, gotReason, state, reason, ctx.Err())
 		}
 	}
+}
+
+// The lines of ur admin delegations beside the live forwarding of apps, each of which delegates to its own device's VPN
+// component from its first launch (DESIGN 18.6): none where nobody delegated anything. A second one of the same app's,
+// and one that ended, is a line beside.
+func userDelegationsBeside(words string, apps ...sidecar.Id) []string {
+	beside, seen := []string{}, map[sidecar.Id]bool{}
+	for _, line := range strings.Split(strings.TrimSpace(strings.ReplaceAll(words, "\r", "")), "\n") {
+		if line == "no Delegation" {
+			continue
+		}
+		index := slices.IndexFunc(apps, func(app sidecar.Id) bool {
+			return !seen[app] && strings.HasSuffix(line, "  key live  forwards for sidecar "+app.String()+"  live")
+		})
+		if index < 0 {
+			beside = append(beside, line)
+			continue
+		}
+		seen[apps[index]] = true
+	}
+	return beside
 }

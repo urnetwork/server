@@ -3,8 +3,8 @@
 // LIFE-5's loss of a site, for files their person erased before it (§11.12's file row, §11.13, §19.10; EVS2-M10-22). The
 // devices' copies bring the repos back, and no copy brings back what she erased:
 //
-//	drawer  Dana's laptop alone keeps a copy, from before the erasure and synced since. It still holds the erased
-//	        files, and sends zeros in their place
+//	drawer  Dana's laptop alone keeps a copy, from before the erasure and synced since. It let the erased files go once
+//	        the store said that they are deleted there, and sends zeros in their place
 //	shelf   her desktop keeps a copy from before the erasure and was off since. It comes back first, so the store
 //	        holds the erased files again, until her laptop brings the erasure and the store's own job takes them
 //
@@ -359,8 +359,15 @@ func TestE2eUserLife5SiteLossPastAnErasure(t *testing.T) {
 			}
 			disturbed()
 		}()
-		// the laptop hears of it, and the desktop is off
+		// The laptop hears of it, and the desktop is off. A sync that brings an erasure takes nothing yet: the next one lets
+		// the laptop's own copy go, once evs says that the store's job is done with it.
 		laptop.mirror(ctx, t, configRepoId, drawer.repoId, shelf.repoId)
+		for _, repo := range repos {
+			result, err := laptop.mirrors[repo.repoId].Sync(ctx)
+			if err != nil || result.MissingCount != 0 || result.DropCount != 2 {
+				t.Fatalf("the laptop's copy of the %s lets go of what the two erasures took: %+v, %v", repo.name, result, err)
+			}
+		}
 
 		before := site.lose(ctx, t, blocks, network.NetworkId)
 		for _, device := range []*life5Device{laptop, desktop} {
@@ -397,7 +404,7 @@ func TestE2eUserLife5SiteLossPastAnErasure(t *testing.T) {
 		if held := shelf.heldErased(t, "after the desktop's re-seed", site.objects(ctx, t)); len(held) != len(shelf.erased) {
 			t.Errorf("the desktop's old copy brought back %d of the shelf's %d erased versions, so the case shows nothing of them", len(held), len(shelf.erased))
 		}
-		// The laptop's copies hold the erased files too, and the erasures with them. Its copy of the config repo first
+		// The laptop's copies hold the erasures, and no more what those took. Its copy of the config repo first
 		// takes the head the desktop resumed the log with, as a daemon's mirror does by itself: evs keeps an admin's
 		// statement only of the head it serves.
 		laptop.follows(ctx, t, first.Resumed.GetVersion())

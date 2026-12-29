@@ -149,7 +149,7 @@ func (self *enclaveSourceApprover) pass(ctx context.Context) error {
 		if item.Render == nil || !slices.Contains(item.Decisions, sidecar.SidecarDecisionApprove) {
 			continue
 		}
-		if err := approvals.Decide(ctx, item.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove}, sidecar.SidecarActConfirmed, nil); err != nil {
+		if err := approvals.Decide(ctx, item.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: item.RequestSha256}, sidecar.SidecarActConfirmed, nil); err != nil {
 			return err
 		}
 		self.stateLock.Lock()

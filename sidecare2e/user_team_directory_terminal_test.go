@@ -210,7 +210,7 @@ func (self *userTeam6Terminals) announce(ctx context.Context, t testing.TB) {
 	t.Helper()
 	repo := "repo " + self.repoId.String()
 	self.shows(ctx, t, self.anaTerminal, []string{"no announcement shows"}, "ls", "--kind=repo")
-	words := self.confirm(ctx, t, self.anaTerminal, []string{"Announce "+repo+" in the team directory, its name and description to every member and agent?"},
+	words := self.confirm(ctx, t, self.anaTerminal, []string{"Announce " + repo + " in the team directory, its name and description to every member and agent?"},
 		"announce", "repo", self.repoId.String(), "--description="+userTeam6TerminalAbout, "--topics=tides,harbor", "--requests=open")
 	if !strings.Contains(words, repo+" is announced") {
 		t.Fatalf("Ana's ur directory announce: %s", words)
@@ -499,7 +499,7 @@ func (self *userTeam6Terminals) optOut(ctx context.Context, t testing.TB) {
 
 	self.shows(ctx, t, self.anaTerminal, []string{"worker item: off"}, "worker", "off")
 	repo := "repo " + self.repoId.String()
-	words := self.confirm(ctx, t, self.anaTerminal, []string{"Revoke "+repo+"'s announcement, so the directory stops naming it and its copies are erased?"},
+	words := self.confirm(ctx, t, self.anaTerminal, []string{"Revoke " + repo + "'s announcement, so the directory stops naming it and its copies are erased?"},
 		"revoke", self.repoId.String())
 	if !strings.Contains(words, repo+": private marker version") {
 		t.Errorf("Ana's ur directory revoke: %s", words)

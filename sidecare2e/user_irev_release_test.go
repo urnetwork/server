@@ -218,8 +218,12 @@ func (self *userReviewDesk) guarded(ctx context.Context, t testing.TB, parked *s
 	if err != nil {
 		t.Fatal(err)
 	}
+	_, request, err := self.writer.Approvals().VaultRequest(ctx, parked.ApprovalId)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for origin, refusal := range map[sidecar.SidecarActOrigin]error{sidecar.SidecarActMcp: sidecar.ErrSidecarActMode, sidecar.SidecarActConfirmed: sidecar.ErrApprovalOwnRequest} {
-		if err := approver.Decide(ctx, parked.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove}, origin, nil); !errors.Is(err, refusal) {
+		if err := approver.Decide(ctx, parked.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: request.Sha256Hex()}, origin, nil); !errors.Is(err, refusal) {
 			t.Fatalf("the computer that asked answered its own review as %v: %v", origin, err)
 		}
 	}
