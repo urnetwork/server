@@ -62,9 +62,9 @@ func userRecordNames(reader *sidecar.RecordReader, vaultId sidecar.Id, kind side
 	}
 }
 
-// What the log of client's network holds of the vault of its one member: the first of their devices to stand makes it, the
-// laptop's ur or their phone's app (DESIGN 11.12). Of two that file one, the earlier stands, and the other takes its own
-// away again (createWorldMemberVault).
+// What a case states of the vault of its network's one member, having seen in the log that one stands, made by one of their
+// devices: the first of those to stand makes it, the laptop's ur or their phone's app (DESIGN 11.12). Of two that file one,
+// the earlier stands, and the other takes its own away again (createWorldMemberVault), which the case states.
 func userRecordVaultSigned(ctx context.Context, t testing.TB, client *sidecar.ConfigClient, deviceNames map[sidecar.Id]string) []string {
 	t.Helper()
 	if err := client.CatchUp(ctx); err != nil {
@@ -92,12 +92,13 @@ func userRecordVaultSigned(ctx context.Context, t testing.TB, client *sidecar.Co
 		}
 		// the repo's first admin row is of the statement that made it, and its signer the maker
 		first := slices.MinFunc(repo.GetAdmins(), func(a, b *protocol.AclRepoAdminRow) int { return cmp.Compare(a.GetAt(), b.GetAt()) })
-		signed = append(signed, "repo_create(vault) by "+named(first.GetSigner()))
+		maker := named(first.GetSigner())
 		if repo.GetDeletion() == nil {
+			// made at whichever time that device first stood, so the close takes it wherever it is, once (expect)
 			standing += 1
 			continue
 		}
-		signed = append(signed, "repo_delete by "+named(repo.GetDeletion().GetSigner()))
+		signed = append(signed, "repo_create(vault) by "+maker, "repo_delete by "+named(repo.GetDeletion().GetSigner()))
 	}
 	if standing != 1 {
 		t.Errorf("the member has %d vaults", standing)
