@@ -1561,12 +1561,13 @@ func (self *enclaveSponsor) Decide(ctx context.Context, canonical []byte) (*brid
 	if err != nil {
 		return nil, err
 	}
-	if !slices.ContainsFunc(items, func(item *sidecar.SidecarRequestItem) bool {
+	index := slices.IndexFunc(items, func(item *sidecar.SidecarRequestItem) bool {
 		return item.ApprovalId == pending.ApprovalId && item.Render != nil && slices.Contains(item.Decisions, sidecar.SidecarDecisionApprove)
-	}) {
+	})
+	if index < 0 {
 		return nil, errors.New("the other device cannot approve the request")
 	}
-	if err := approvals.Decide(ctx, pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove}, sidecar.SidecarActConfirmed, nil); err != nil {
+	if err := approvals.Decide(ctx, pending.ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: items[index].RequestSha256}, sidecar.SidecarActConfirmed, nil); err != nil {
 		return nil, fmt.Errorf("approve on the other device: %w", err)
 	}
 	if err := flushCaseRecord(ctx, self.approves); err != nil {

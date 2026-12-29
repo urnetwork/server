@@ -339,7 +339,7 @@ func userCache1Approve(t testing.TB, ctx context.Context, dana *userCacheNetwork
 	if shown := items[0].Render.Text(); !items[0].Render.Whole() || !strings.Contains(shown, path) {
 		t.Fatalf("Dana's other device does not show her the whole write of %s:\n%s", path, shown)
 	}
-	if err := approver.Decide(ctx, items[0].ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove},
+	if err := approver.Decide(ctx, items[0].ApprovalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: items[0].RequestSha256},
 		sidecar.SidecarActConfirmed, nil); err != nil {
 		t.Fatal(err)
 	}

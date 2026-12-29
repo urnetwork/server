@@ -282,7 +282,7 @@ func (self *merge8Desk) refuses(ctx context.Context, t testing.TB, host string) 
 		return err
 	})
 	self.gone(ctx, t, self.member, id)
-	late := &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove}
+	late := &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: card.RequestSha256}
 	if err := self.member.approver.Decide(ctx, id, late, sidecar.SidecarActConfirmed, nil); err == nil {
 		t.Errorf("Cleo's phone approves %s after Dana declined it", host)
 	}

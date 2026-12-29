@@ -181,7 +181,7 @@ func (self *scope9Approvals) deviceOnly(ctx context.Context, t testing.TB) {
 			t.Errorf("the laptop's daemon took %s: %v", each.name, err)
 		}
 		// and one that another daemon filed all the same shows refused on the phone, with nothing to decide
-		approvalId := self.forge(ctx, t, generic(each.device), request)
+		forged := self.forge(ctx, t, generic(each.device), request)
 		item := self.awaitRefused(ctx, t, each.why)
 		self.closing.Screens().Showed(scope9Phone, "a refused card", item.Refused)
 		if item.ApprovalId != nil || item.Text != "" || len(scope9Decisions(item)) != 0 {
@@ -191,10 +191,10 @@ func (self *scope9Approvals) deviceOnly(ctx context.Context, t testing.TB) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := approver.Decide(ctx, approvalId, &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove}, sidecar.SidecarActConfirmed, nil); err == nil {
+		if err := approver.Decide(ctx, forged.ApprovalId(), &sidecar.SidecarRequestDecision{Decision: sidecar.SidecarDecisionApprove, RequestSha256: forged.Sha256Hex()}, sidecar.SidecarActConfirmed, nil); err == nil {
 			t.Errorf("the phone signed an approval of %s", each.name)
 		}
-		self.refused = append(self.refused, approvalId)
+		self.refused = append(self.refused, forged.ApprovalId())
 	}
 	self.closing.Screens().Says(scope9Phone, "a refused card", "body_sha256 does not match")
 
@@ -561,7 +561,7 @@ func (self *scope9Approvals) approve(ctx context.Context, t testing.TB, asked *s
 
 // Files canonical for Dana to approve as a daemon that checks nothing would, on her laptop's own signed record and like
 // its honest request in all else. No field of the action is checked here.
-func (self *scope9Approvals) forge(ctx context.Context, t testing.TB, canonical *protocol.CanonicalAction, honest *sidecar.StoredApprovalRequest) sidecar.Id {
+func (self *scope9Approvals) forge(ctx context.Context, t testing.TB, canonical *protocol.CanonicalAction, honest *sidecar.StoredApprovalRequest) *sidecar.StoredApprovalRequest {
 	t.Helper()
 	stored, err := proto.MarshalOptions{Deterministic: true}.Marshal(canonical)
 	if err != nil {
@@ -576,14 +576,14 @@ func (self *scope9Approvals) forge(ctx context.Context, t testing.TB, canonical 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := self.laptopRecord.Approvals().FileRequest(&sidecar.StoredApprovalRequest{Request: request, Bytes: encoded,
-		Action: &sidecar.StoredCanonicalAction{Action: canonical, Bytes: stored}}); err != nil {
+	forged := &sidecar.StoredApprovalRequest{Request: request, Bytes: encoded, Action: &sidecar.StoredCanonicalAction{Action: canonical, Bytes: stored}}
+	if _, err := self.laptopRecord.Approvals().FileRequest(forged); err != nil {
 		t.Fatalf("file the forged request: %v", err)
 	}
 	if err := flushCaseRecord(ctx, self.laptopRecord); err != nil {
 		t.Fatal(err)
 	}
-	return approvalId
+	return forged
 }
 
 // The request Dana's phone shows as refused for why.
