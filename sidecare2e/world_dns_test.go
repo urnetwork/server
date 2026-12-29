@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -148,6 +149,24 @@ func (self *World) AwaitDnsAnswer(ctx context.Context, name string, questionType
 		case <-time.After(settings.RetryInterval):
 		}
 	}
+}
+
+// Whether answer denies name as a signed zone denies one it does not hold to whoever asks for signatures: no record, and
+// the one NSEC of RFC 9824's compact denial, signed, with NXNAME among its types.
+func dnsAnswerDeniesName(answer *dns.Msg, name string) bool {
+	if answer == nil || len(answer.Answer) != 0 {
+		return false
+	}
+	denied, signed := false, false
+	for _, record := range answer.Ns {
+		switch typed := record.(type) {
+		case *dns.NSEC:
+			denied = denied || dns.CanonicalName(typed.Hdr.Name) == dns.CanonicalName(name) && slices.Contains(typed.TypeBitMap, dns.TypeNXNAME)
+		case *dns.RRSIG:
+			signed = signed || typed.TypeCovered == dns.TypeNSEC
+		}
+	}
+	return denied && signed
 }
 
 // Whether answer holds exactly one TXT record of name's, whose text is text, signed (an RRSIG over the TXT set beside
