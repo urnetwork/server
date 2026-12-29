@@ -12,6 +12,7 @@ package model
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -384,8 +385,11 @@ func TestDnsAliasReleaseRetiresThenTombstones(t *testing.T) {
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE network SET network_name = $2 WHERE network_id = $1`, other.networkId, name+"-x"))
 		})
-		if _, err := world.claimAlias(ctx, name); err == nil {
-			t.Error("the tombstoned alias was claimed again")
+		// the second network's world put its own gate in place, which knows the first network too
+		other.abuse.Set(connect.Id(world.networkId), sidecar.AbuseStandingStandard, true)
+		var refused *sidecar.DnsApiError
+		if _, err := world.claimAlias(ctx, name); !errors.As(err, &refused) || refused.Status != http.StatusConflict {
+			t.Errorf("claiming the tombstoned alias again answered %v", err)
 		}
 	})
 }
@@ -424,6 +428,8 @@ func TestDnsAliasRetiringComesBackToItsNetwork(t *testing.T) {
 		if _, err := ClaimDnsAlias(ctx, &DnsAliasRequest{Root: world.root, NetworkId: other.networkId, Name: name, ActorKind: AdminEventActorSystem}); err == nil {
 			t.Fatal("another network took a retiring alias")
 		}
+		// the second network's world put its own gate in place, which knows the first network too
+		other.abuse.Set(connect.Id(world.networkId), sidecar.AbuseStandingStandard, true)
 
 		before := world.serial(t, ctx)
 		back, err := world.claimAlias(ctx, name)
