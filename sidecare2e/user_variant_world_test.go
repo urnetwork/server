@@ -371,8 +371,9 @@ func (self *userVariantWorld) AddNative(ctx context.Context, t testing.TB, name 
 
 // Joins native to the NAS's store as a person does it, a terminal open on each device: `ur storage join` on one names
 // what to run on the other, both show one number, and each gets its yes. A join that kept the person waiting longer than
-// userVariantJoinPatience says how long each step took, with what both daemons logged.
-func (self *userVariantWorld) JoinNative(ctx context.Context, t testing.TB, native *userVariantNative) {
+// userVariantJoinPatience says how long each step took, with what both daemons logged. It answers what the join showed:
+// what native keeps of its own comes along by the same yes (DESIGN 11.13.1, owner decision 1593).
+func (self *userVariantWorld) JoinNative(ctx context.Context, t testing.TB, native *userVariantNative) string {
 	t.Helper()
 	started, steps := time.Now(), []string{}
 	last := started
@@ -409,6 +410,7 @@ func (self *userVariantWorld) JoinNative(ctx context.Context, t testing.TB, nati
 	}
 	native.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 	step("the storage")
+	return screen + words
 }
 
 // How long a join may take before it says where its time went. No bound of a case's.
