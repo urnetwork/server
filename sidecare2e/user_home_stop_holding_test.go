@@ -109,12 +109,10 @@ func takesHome4Store(ctx context.Context, t testing.TB, native *userVariantNativ
 	return naming.Finish()
 }
 
-// Says yes on review, which shows the first question of a move giver gives its store in, and to its second, which comes once
-// all is counted; and cuts giver off with some of the store sent.
+// Says yes on review, which shows the one question of a move giver gives its store in, and cuts giver off with some of the
+// store sent.
 func halfMovesHome4Store(ctx context.Context, t testing.TB, world *userVariantWorld, review *userVariantTerminal, giver *userVariantNative) {
 	t.Helper()
-	review.Answer("yes")
-	review.Await("Continue with this move? [y/N] ")
 	cut := world.Ingress.CutAfter(giver.Name, home4FileByteCount/2)
 	review.Answer("yes")
 	select {
@@ -180,26 +178,6 @@ func usesHome4Store(ctx context.Context, t testing.TB, native *userVariantNative
 	native.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 }
 
-// Runs the move that waits on native to its end. A store takes back what it gave away once it has deleted its own copy:
-// until then the move pauses and says so, and she starts it again.
-func finishesHome4Move(ctx context.Context, t testing.TB, native *userVariantNative, what string) {
-	t.Helper()
-	freesCtx, cancel := context.WithTimeout(ctx, featMoveFreesTimeout)
-	defer cancel()
-	if err := s5WaitEvery(freesCtx, 5*time.Second, func() error {
-		words := moveFeatNativeWhole(ctx, t, native)
-		if strings.Contains(words[max(0, strings.LastIndex(words, "paused: ")):], featMoveStillFreeing) {
-			return errors.New(featMoveStillFreeing)
-		}
-		if !strings.Contains(words, "done: ") {
-			t.Fatalf("%s ended with %q\n%s", what, words, native.recentLog())
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("%s: %v\n%s", what, err, native.recentLog())
-	}
-}
-
 // Expects what the others log of a device that is killed or out of reach, and of its return: sessions it never answers,
 // the rest of what it was sending, and the end of a handshake that its last run began.
 func expectHome4Away(t testing.TB, closing *caseClose, name string, clientId fmt.Stringer) {
@@ -224,9 +202,9 @@ func expectHome4Away(t testing.TB, closing *caseClose, name string, clientId fmt
 }
 
 // Starts the removal asked for on the NAS and gives it up once it is under way: the laptop, which gives its store, is cut
-// off with some of it sent and killed, the move pauses for it and, with the laptop back, she names the NAS the network's
-// store indexer again. The store's log is on its way by then, so her word waits for it, and what was begun ends as any
-// move does, with no device let go.
+// off with some of it sent and killed, and the move waits for it. She names the NAS the network's store indexer again.
+// The laptop has the store's log, so her word waits for it on the NAS, goes ahead of the move's own steps once the laptop
+// is back, and what was begun ends by itself as any move does, with no device let go.
 func givesUpHome4StopHolding(ctx context.Context, t testing.TB, world *userVariantWorld) {
 	t.Helper()
 	nas, laptop := world.Nas, world.Laptop
@@ -246,20 +224,26 @@ func givesUpHome4StopHolding(ctx context.Context, t testing.TB, world *userVaria
 		open[0][1] == string(sidecar.SidecarMigrationPending) {
 		t.Fatalf("the laptop is gone and the storage's way back to the NAS stands at %q, %v: %q\n%s", open, err, words, nas.recentLog())
 	}
-	stands := func(state sidecar.SidecarMigrationState, what string) {
-		t.Helper()
-		awaitPassiveVaultWithinT3(t, ctx, home3Redial, what, func(ctx context.Context) (bool, error) {
-			open, err := readHome4Moves(ctx, nas)
-			if err != nil || len(open) != 1 {
-				return false, err
+	said := "nothing"
+	awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the storage's way back to the NAS to wait for the laptop", func(ctx context.Context) (bool, error) {
+		migrations, err := readHome4Migrations(ctx, nas)
+		if err != nil {
+			return false, err
+		}
+		for _, migration := range migrations {
+			if migration.State == string(sidecar.SidecarMigrationDone) {
+				continue
 			}
-			if open[0][0] != string(sidecar.SidecarMigrationStoreRemoved) {
-				return false, fmt.Errorf("the storage's way back stands as %q", open)
+			said = fmt.Sprintf("%s, %s, waiting for %q", migration.Reason, migration.State, migration.WaitsFor)
+			if migration.Reason != string(sidecar.SidecarMigrationStoreRemoved) || migration.State != string(sidecar.SidecarMigrationRunning) {
+				t.Fatalf("the laptop is gone and the storage's way back stands as %s\n%s", said, nas.recentLog())
 			}
-			return open[0][1] == string(state), nil
-		})
-	}
-	stands(sidecar.SidecarMigrationPaused, "the storage's way back to the NAS to pause")
+			wait := sidecar.StorageMoveWait(migration.WaitsFor)
+			return wait == sidecar.StorageMoveWaitDevice || wait == sidecar.StorageMoveWaitConnection, nil
+		}
+		return false, nil
+	})
+	t.Logf("the storage's way back to the NAS without the laptop: %s", said)
 	reaches := func(reachable bool, what string) {
 		t.Helper()
 		awaitPassiveVaultWithinT3(t, ctx, home3Redial, what, func(ctx context.Context) (bool, error) {
@@ -268,14 +252,12 @@ func givesUpHome4StopHolding(ctx context.Context, t testing.TB, world *userVaria
 		})
 	}
 	reaches(false, "the NAS to learn that the laptop is gone")
+	if words := takesHome4Store(ctx, t, nas); !strings.Contains(words, "sends it again by itself") {
+		t.Fatalf("the laptop has the storage's log and is gone, and naming the NAS says %q", words)
+	}
 	world.Ingress.SetOffline(laptop.Name, false)
 	laptop.Start(ctx, t)
-	reaches(true, "the NAS to reach the laptop again")
-	if words := takesHome4Store(ctx, t, nas); !strings.Contains(words, "sends it again by itself") {
-		t.Fatalf("the storage's log is on its way, and naming the NAS says %q", words)
-	}
-	stands(sidecar.SidecarMigrationPaused, "the storage's way back to the NAS to wait for her")
-	finishesHome4Move(ctx, t, nas, "the move of a removal given up")
+	awaitFeatStoreTaken(ctx, t, nas, "the move of a removal given up")
 }
 
 // The hosted store keeps nothing of a network whose storage went home: each repo it has a place of stands as moved,
@@ -700,7 +682,7 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 			if run.Chaos {
 				run.AddFaults(1)
 			}
-			finishesHome4Move(ctx, t, nas, "the storage's move back to the NAS")
+			awaitFeatMoveEnds(ctx, t, nas, "the storage's move back to the NAS", sidecar.SidecarMigrationStoreRemoved)
 			reached("the storage back on the NAS")
 			// the phone, cut off since before the review, learned meanwhile that the laptop is out of reach, which takes a
 			// stream's silence, and has a change it cannot send
