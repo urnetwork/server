@@ -453,6 +453,7 @@ user stack store sidecare2e TestE2eUserHome4MailMerges tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserHome4Page tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4StoreMovesToAnotherComputer tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4StoreMovesPastAnErasure tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome4BranchesMove tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4StopsHoldingStorage tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4RemovalGivenUp tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserHome4StopsHoldingStorage tags=sidecar_native_s5
@@ -652,6 +653,7 @@ user stack hosted sidecare2e TestE2eUserNet4 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet4Traffic
 user stack hosted sidecare2e TestE2eUserStore4
 user stack hosted sidecare2e TestE2eUserStore4Laptops tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStore4OlderNames
 # Not scheduled: TestE2eUserStore4 on store, for TestE2eUserStore4Erasure is the whole case there.
 user stack store sidecare2e TestE2eUserStore4Erasure tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserPay4
