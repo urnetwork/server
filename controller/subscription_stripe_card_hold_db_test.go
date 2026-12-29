@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stripe/stripe-go/v85"
 
@@ -246,10 +247,12 @@ func TestStripeFreeTrialsAreCappedPerNetworkAndAddressPerDay(t *testing.T) {
 		if refused.Error == nil || refused.Error.Code != "too_many_attempts" || !strings.Contains(refused.Error.Message, "free trial") {
 			t.Fatalf("the fourth free trial of the day must be refused too_many_attempts, got %+v", refused.Error)
 		}
+		requireStripeRefusalLimit(t, "checkout", refused, "trial")
 		sheet, err := StripePaymentSheet(&StripePaymentSheetArgs{Plan: model.PlanYearly}, first)
 		if err != nil || sheet.Error == nil || sheet.Error.Code != "too_many_attempts" {
 			t.Fatalf("the payment sheet's free trial shares the network's, got %+v %v", sheet, err)
 		}
+		requireStripeRefusalLimit(t, "payment sheet", sheet, "trial")
 
 		// new accounts from the address: 10 free trials from it in all
 		for _, name := range []string{"trialcapsecond", "trialcapthird"} {
@@ -279,6 +282,30 @@ func TestStripeFreeTrialsAreCappedPerNetworkAndAddressPerDay(t *testing.T) {
 	})
 }
 
+// Fails unless the answer's refusal names the limit (trial, or general for one that
+// every card purchase meets) and a time to try again within a day: what a client
+// words the refusal with.
+func requireStripeRefusalLimit(t testing.TB, name string, result any, limit string) {
+	t.Helper()
+	wire, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := struct {
+		Error struct {
+			Limit   string    `json:"limit"`
+			RetryAt time.Time `json:"retry_at"`
+		} `json:"error"`
+	}{}
+	if err := json.Unmarshal(wire, &answer); err != nil {
+		t.Fatal(err)
+	}
+	now := server.NowUtc()
+	if answer.Error.Limit != limit || !answer.Error.RetryAt.After(now) || answer.Error.RetryAt.After(now.Add(24*time.Hour+time.Minute)) {
+		t.Fatalf("%s: refused by the limit %q until %s, want %q within a day of %s", name, answer.Error.Limit, answer.Error.RetryAt, limit, now)
+	}
+}
+
 // An address starts at most 20 card purchases a day whatever its accounts:
 // the 21st, a monthly plan of a third network, is refused too_many_attempts.
 // Before, only each network's hourly budget limited them.
@@ -299,6 +326,9 @@ func TestStripeCardPurchasesAreCappedPerAddressPerDay(t *testing.T) {
 				}
 				if starts == 21 && (result.Error == nil || result.Error.Code != "too_many_attempts" || !strings.Contains(result.Error.Message, "card purchase from your network address")) {
 					t.Fatalf("the 21st card purchase of the day from the address must be refused too_many_attempts, got %+v", result.Error)
+				}
+				if starts == 21 {
+					requireStripeRefusalLimit(t, "the 21st card purchase", result, "general")
 				}
 			}
 		}
