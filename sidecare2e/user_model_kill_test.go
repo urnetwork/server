@@ -8,6 +8,7 @@ package sidecare2e
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"strconv"
@@ -53,8 +54,9 @@ type userModelKillReply struct {
 }
 
 // Sam's phone has no network. He begins a chat with the model on it, reads its answer, and the system kills the app. The app starts again,
-// still without a network: the chat is in his list, goes on where it was, and answers. Once the phone is back, the chat's agent has one
-// card, and his other device reads the whole chat.
+// still without a network: the chat is in his list, under its name, and waits, since the phone can't ask whether it went on elsewhere
+// (harness_session_moved.go), so nothing is asked of the model. Once the phone is back, the chat opens there by itself, its agent has one
+// card, it goes on where it was and answers, and his other device reads the whole chat.
 func TestE2eUserModel1NewChatOffline(t *testing.T) {
 	if os.Getenv(userModelKillChildEnv) == strconv.Itoa(os.Getppid()) {
 		runUserModelKillChild(t)
@@ -91,7 +93,8 @@ func TestE2eUserModel1NewChatOffline(t *testing.T) {
 		s12SdkResult(ctx, t, "unlock with no network", func(callback sdk.SidecarResultCallback) { phone.app.Unlock("", callback) })
 		userRecoveryWait(ctx, t, "the restarted app's core with no network", func() (bool, error) {
 			core := phone.app.Core()
-			return core != nil && core.Identity() != nil && core.ConfigFollower() != nil, nil
+			state := phone.app.GetState()
+			return core != nil && core.Identity() != nil && core.ConfigFollower() != nil && state == string(sidecar.SidecarStateOffline), fmt.Errorf("the app says %q", state)
 		})
 		// the two calls of the first turn were the killed app's
 		host.calls.Store(2)
@@ -99,21 +102,29 @@ func TestE2eUserModel1NewChatOffline(t *testing.T) {
 		chats := openUserModelVaultChats(ctx, t, phone.app, workspace, host)
 		defer chats.listener.Close()
 		closing.hearChat(t, "phone", chats.view)
-		sessions := phone.app.OpenSessionsViewController(phone.space.GetApi())
+		// his app is signed in to his account, which it keeps on the phone: to anybody else the page shows nothing
+		api, signOut := openUserSdkAccountApi(ctx, t, phone.space, phone.root)
+		defer signOut()
+		sessions := phone.app.OpenSessionsViewController(api)
 		defer sessions.Close()
 		sessions.Start()
-		userRecoveryWait(ctx, t, "the chat in the list of the restarted app", func() (bool, error) {
-			rows := sessions.GetSnapshot().Rows
-			for i := range rows.Len() {
-				if row := rows.Get(i); row.Key == begun.RunId {
-					return row.Label == userModelKilledChat && row.InUseHere && row.AgentId == begun.AgentId && row.Action == sdk.SidecarSessionActionOpen, nil
+		awaitRow := func(phase string, isShown func(row *sdk.SidecarSessionRow) bool) {
+			t.Helper()
+			userRecoveryWait(ctx, t, phase, func() (bool, error) {
+				snapshot := sessions.GetSnapshot()
+				for i := range snapshot.Rows.Len() {
+					if row := snapshot.Rows.Get(i); row.Key == begun.RunId {
+						return row.Label == userModelKilledChat && row.InUseHere && isShown(row), fmt.Errorf("its row is %+v", *row)
+					}
 				}
-			}
-			return false, nil
+				return false, fmt.Errorf("it has no row among %d, and the list says %+v", snapshot.Rows.Len(), *snapshot.Read)
+			})
+		}
+		awaitRow("the chat that waits in the list of the restarted app", func(row *sdk.SidecarSessionRow) bool {
+			return row.AgentId == "" && row.Action == sdk.SidecarSessionActionUnavailable
 		})
-		chats.turn(ctx, t, begun.AgentId, host.second, "I can still answer.", false)
-		if host.calls.Load() != 3 || mirror.inferenceRequests.Load() != 0 || mirror.offlineStorageRequests.Load() == 0 {
-			t.Fatalf("the chat brought the engine to %d calls, with %d remote requests, and %d reads met the outage",
+		if host.calls.Load() != 2 || mirror.inferenceRequests.Load() != 0 || mirror.offlineStorageRequests.Load() == 0 {
+			t.Fatalf("while the chat waits the engine has %d calls, with %d remote requests, and %d reads met the outage",
 				host.calls.Load(), mirror.inferenceRequests.Load(), mirror.offlineStorageRequests.Load())
 		}
 
@@ -122,7 +133,15 @@ func TestE2eUserModel1NewChatOffline(t *testing.T) {
 		landed := stock.Disturb(t, phone.world, 0, 1, userLostPushOf(identity.ClientId, sidecar.Id{}, nil))
 		mirror.offline.Store(false)
 		phone.awaitCard(ctx, t, userModelKilledChat)
-		landUserModelRun(ctx, t, phone.app.Core(), runId)
+		awaitRow("the chat open again in the list", func(row *sdk.SidecarSessionRow) bool {
+			return row.AgentId == begun.AgentId && row.Action == sdk.SidecarSessionActionOpen
+		})
+		chats.turn(ctx, t, begun.AgentId, host.second, "I can still answer.", false)
+		if host.calls.Load() != 3 || mirror.inferenceRequests.Load() != 0 {
+			t.Fatalf("the chat brought the engine to %d calls, with %d remote requests", host.calls.Load(), mirror.inferenceRequests.Load())
+		}
+		// the app was down once, which the chat's record says
+		landUserModelRun(ctx, t, phone.app.Core(), runId, sidecar.RecordCoverageGapDowntime)
 		landed()
 		verifyUserModelVault(ctx, t, phone.world, phone.network, phone.vaultId, runId, identity.SidecarId, host, nil)
 		checkUserModelSpend(t, phone.app)
