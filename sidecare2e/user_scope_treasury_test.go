@@ -463,8 +463,8 @@ func TestE2eUserScope11(t *testing.T) {
 				notes = append(notes, *entry.Note)
 			}
 		}
-		if len(notes) != 1 || !strings.Contains(notes[0], "says $3.09 against $3.00 charged at cost") {
-			t.Fatalf("the reviews of Lium's day say %q", notes)
+		if want := day.Format(time.DateOnly) + ": billed $3.09 (billing_export) against $3.00 charged at cost"; !slices.Equal(notes, []string{want}) {
+			t.Fatalf("the reviews of Lium's day say %q, want %q", notes, want)
 		}
 		wallet(userScope11SealedCharge + userScope11OverrunCharge + userScope11LiumRetail)
 		requireSpent("a day later")
