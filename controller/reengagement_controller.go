@@ -350,7 +350,8 @@ func reengagementPolicyExit(ctx context.Context, networkId server.Id, stream str
 const reengagementMailHighlightCountry = ""
 
 // openReengagementEpisode starts the episode in the network's resolved mail
-// context and schedules its first step in the context's send zone.
+// context and schedules its first step in the context's send zone, both or
+// neither: a scan that stops here leaves a network the next one opens.
 func openReengagementEpisode(clientSession *session.ClientSession, networkId server.Id, stream string, firstStep string, lastConnect *time.Time, mailContext ReengagementContext, sendZone onboarding.SendZone, now time.Time) bool {
 	ctx := clientSession.Ctx
 	cfg := model.Reengagement()
@@ -376,11 +377,18 @@ func openReengagementEpisode(clientSession *session.ClientSession, networkId ser
 	at := reengagement.SendAtZone(now, 0, sendZone, s, now)
 	row.NextSendAt = &at
 	cooldownBefore := now.Add(-time.Duration(s.CooldownDays) * day)
-	if !model.StartNetworkReengagement(ctx, row, cooldownBefore, now) {
-		return false
-	}
-	started := model.GetNetworkReengagement(ctx, networkId)
-	if started == nil {
+	started := false
+	// before the first step can run: the results read the episode's start as
+	// the last one at or before that step
+	startedAt := server.NowUtc()
+	server.Tx(ctx, func(tx server.PgTx) {
+		var episode int
+		episode, started = model.StartNetworkReengagementInTx(tx, ctx, row, cooldownBefore, now)
+		if started {
+			scheduleReengagementStepInTx(tx, clientSession, networkId, episode, firstStep, 0, at)
+		}
+	})
+	if !started {
 		return false
 	}
 	props := map[string]any{"stream": stream}
@@ -396,10 +404,7 @@ func openReengagementEpisode(clientSession *session.ClientSession, networkId ser
 		props["evidence_needed"] = mailContext.Outcomes.EvidenceNeeded
 		props["country_source"] = mailContext.OutcomesSource
 	}
-	WriteServerEventWithContext(ctx, networkId, model.EventReengageEpisodeStarted, props, mailContext.Platform)
-	server.Tx(ctx, func(tx server.PgTx) {
-		scheduleReengagementStepInTx(tx, clientSession, networkId, started.Episode, firstStep, 0, at)
-	})
+	writeServerEventWithContextAt(ctx, networkId, model.EventReengageEpisodeStarted, props, mailContext.Platform, startedAt)
 	return true
 }
 
