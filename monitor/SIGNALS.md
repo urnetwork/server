@@ -25713,6 +25713,9 @@ same boot, PID and start-time ticks. User and system counters must each remain
 nondecreasing. Each process's measured interval must be 1–3 seconds, each
 complete census must finish within 250 ms, and the two census starts must also
 be 1–3 seconds apart. The emitted evidence includes the actual interval.
+A census that a busy host disturbed is taken again, at most three times in all:
+one that ran past the 250 ms, or in which a process ended between the listing
+and the read of its stat. Nothing else is retried.
 `ps %CPU` is a process-lifetime average and cannot establish this current
 pressure contract: a historical 250% average with zero interval CPU is healthy
 for this arm, while a long-idle process newly using 250% is a current breach.
@@ -25745,8 +25748,8 @@ The read-only collector requires Python 3, Linux procfs and its native
 8,192 process PIDs and 512 Redis processes per census; each stat read is capped
 at 4,097 bytes, with the final byte serving only as an overflow sentinel.
 Oversize or slow censuses remain unknown. The collector has a five-second
-command deadline and a one-second kill grace, requests no retries and retains
-only bounded numeric fields plus a generation hash. Process arguments and raw
+command deadline and a one-second kill grace, retries only a disturbed census
+and retains only bounded numeric fields plus a generation hash. Process arguments and raw
 boot IDs are not emitted. VIRT and RES are contextual values from the second
 stat read, not separate memory alerts or evidence of the CPU cause.
 
