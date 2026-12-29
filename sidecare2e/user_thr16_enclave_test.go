@@ -168,12 +168,21 @@ func (self *thr16Enclave) path(name string) string {
 	return self.room.path(strings.TrimPrefix(name, "/"))
 }
 
-// Runs the runner's own git over the agents' repository.
+// Runs the runner's own git over the agents' repository. That one borrows its history from the container's store
+// (DESIGN-COMPUTE §52.2) by its path in there, so git is told where the store is on this runner, and what it says of the
+// other path is kept out of the answer.
 func (self *thr16Enclave) git(t testing.TB, args ...string) string {
 	t.Helper()
-	output, err := exec.Command("git", append([]string{"-C", self.path(thr16Garden)}, args...)...).CombinedOutput()
+	stores, err := filepath.Glob(filepath.Join(self.path("/var/lib/ur/git"), "*.git", "objects"))
+	if err != nil || len(stores) == 0 {
+		t.Fatalf("the enclave keeps no store of a repository: %v", err)
+	}
+	said := &strings.Builder{}
+	command := exec.Command("git", append([]string{"-C", self.path(thr16Garden)}, args...)...)
+	command.Env, command.Stderr = append(os.Environ(), "GIT_ALTERNATE_OBJECT_DIRECTORIES="+strings.Join(stores, string(os.PathListSeparator))), said
+	output, err := command.Output()
 	if err != nil {
-		t.Fatalf("git %s in the enclave: %v\n%s", strings.Join(args, " "), err, output)
+		t.Fatalf("git %s in the enclave: %v\n%s%s", strings.Join(args, " "), err, output, said)
 	}
 	return strings.TrimSpace(string(output))
 }
