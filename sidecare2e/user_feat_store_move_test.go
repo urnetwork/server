@@ -29,6 +29,7 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/computeservice"
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 )
@@ -237,8 +238,25 @@ func configureFeatPlans(settings *WorldSettings) {
 // that has to buy a Team first, and without an answer it says the second.
 func attachFeatPlans(t testing.TB, world *userVariantWorld) {
 	t.Helper()
-	attachComputeLedgerWorld(t, world.World)
+	pricesFeatPlans(t, attachComputeLedgerWorld(t, world.World))
+}
+
+// Gives api what it answers the plans' sheet from: the plans' prices, and a catalog version, without which it has no
+// price list and answers no sheet at all. The case buys no model, so that the version lists none.
+func pricesFeatPlans(t testing.TB, ledger *computeLedgerWorld) {
+	t.Helper()
 	userVariantCleanup(t, tierInstallPlanPrices())
+	db, err := ledger.env.Db()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := ledger.clock.Now()
+	if err := computeservice.NewComputeCatalogStore(db, nil).Publish(t.Context(), &computeservice.ComputeCatalogVersion{
+		Version: 1, PublishedTime: now, ExposureTime: now,
+		Answer: &protocol.InferCatalogAnswer{Version: 1, PublishedMs: now.UnixMilli()},
+	}); err != nil {
+		t.Fatalf("publish the catalog version that the plans' sheet is answered from: %v", err)
+	}
 }
 
 // Moves the store that native holds up to our servers, as its person does on a plan that keeps it there: nothing offers

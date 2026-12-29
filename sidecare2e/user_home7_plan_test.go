@@ -19,6 +19,7 @@ import (
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/evsservice"
 )
 
 const (
@@ -272,12 +273,18 @@ func (self userHome7MigrationsCallback) Result(migrations *sdk.SidecarMigrationL
 // What the hosted store holds of the network, as the worker's nightly count finds it.
 func userHome7HostedByteCount(ctx context.Context, t testing.TB, world *userVariantWorld) int64 {
 	t.Helper()
+	return userHome7Hosted(ctx, t, world).StoredByteCount()
+}
+
+// userHome7HostedByteCount with the number of its repos, the settings' own among them.
+func userHome7Hosted(ctx context.Context, t testing.TB, world *userVariantWorld) *evsservice.NightlyBytes {
+	t.Helper()
 	nightly, err := newWorldNightlyCount(world.World)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer nightly.close()
-	stored, err := nightly.storedByteCount(ctx, server.Id(world.NetworkId()))
+	stored, err := nightly.stored(ctx, server.Id(world.NetworkId()))
 	if err != nil {
 		t.Fatal(err)
 	}
