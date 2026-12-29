@@ -33,8 +33,9 @@ func userDocData(screen string) []string {
 // Sam's laptop holds data that waits for a command of his, and Claude Code's entry was edited. ur doctor names both,
 // one yes writes the entry back, and the data is byte for byte as it was, with no command of it run.
 //
-// store: the laptop had an island with a repo and then joined the desktop's store, so its own island must still move.
-// island: the laptop's island is the store in use, and nothing of it waits.
+// store: the laptop had an island with a repo and then joined the desktop's store, which brought the repo along by the
+// same yes (owner decision 1593), so no store of the laptop's must move any more. island: the laptop's island is the store
+// in use, and nothing of it waits.
 func TestE2eUserInst26(t *testing.T) {
 	runUserDoc(t, &userDocCase{Name: "INST-26", Host: 126, Variants: []string{userVariantStore, userVariantIsland}, Act: func(ctx context.Context, t testing.TB, world *userDocWorld, privacy *userVariantPrivacy) {
 		island := func(name string) *userOffComputer {
@@ -71,8 +72,10 @@ func TestE2eUserInst26(t *testing.T) {
 			if data := userDocData(laptop.DoctorIdle(ctx, t, 0)); !slices.Equal(data, waits) {
 				t.Errorf("before it joins, ur doctor names the laptop's data %q, want %q", data, waits)
 			}
-			laptop.Join(ctx, t, desktop)
-			waits = []string{"A store of network " + network + " must move. Data, not doctor's: ur storage migrate --network=" + network, unmirrored}
+			if shown := laptop.Join(ctx, t, desktop); !strings.Contains(shown, "Comes along: 1 repository, ") || !strings.Contains(shown, "Everything is in your network's storage.") {
+				t.Fatalf("the laptop's join does not bring its repo along:\n%s", shown)
+			}
+			waits = []string{unmirrored}
 			// the desktop holds the store everybody uses, and no store of its waits
 			screen := desktop.DoctorIdle(ctx, t, 0)
 			requireUserDocFails(t, desktop, screen)
