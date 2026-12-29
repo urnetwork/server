@@ -223,8 +223,8 @@ func summarizeUserTool3(ctx context.Context, t testing.TB, sam *userTool3, agent
 		}{
 			{title: userTool3Rehearsal, source: "invitation", sender: "bookings@studio.example"},
 			{title: userTool3Visit, source: "invitation", sender: "bookings@studio.example"},
-			// the letter never names the event so
-			{title: userTool3Dentist, source: "dentist", sender: "desk@maple-dental.example", flags: []string{"event 2's title is not in the message the agent cites"}},
+			// the letter never names the event so; the phone counts the events of one request from 1
+			{title: userTool3Dentist, source: "dentist", sender: "desk@maple-dental.example", flags: []string{"event 3's title is not in the message the agent cites"}},
 		} {
 			card := cards[index]
 			if card.Operation != "add" || card.Title != want.title || card.Source != ids[want.source] || !strings.Contains(card.SourceSender, want.sender) ||

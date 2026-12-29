@@ -569,7 +569,11 @@ func requireUserOffIdle(t testing.TB, on *userOffComputer, what string, act func
 	if ran := on.Ran(execs, func(exec *computer.Exec) bool { return exec.Root || path.Base(exec.Path) == "sudo" }); len(ran) != 0 {
 		t.Errorf("%s: %s ran %q", on.Name, what, ran)
 	}
+	// a daemon looks for a release once a day, at a minute it draws, and keeps when it did, under a lock beside it
+	looked := path.Dir(on.State()) + "/update.json"
+	lookedNow := false
 	for _, write := range on.Writes()[writes:] {
+		lookedNow = lookedNow || daemons[write.Pid] && write.Kind == "rename" && write.Path == looked
 		// rpm asks whose a file is through SQLite, which tries for its two files in the package database and is refused
 		rpm := write.Kind == "open" && write.Refused && (write.Path == "/var/lib/rpm/rpmdb.sqlite-wal" || write.Path == "/var/lib/rpm/rpmdb.sqlite-shm")
 		if !daemons[write.Pid] && !rpm && !userOffUnitAsked(&write) && !on.shellKeeps(write.Path) {
@@ -578,7 +582,7 @@ func requireUserOffIdle(t testing.TB, on *userOffComputer, what string, act func
 	}
 	changes := slices.DeleteFunc(userOffChanges(tree, userOffTree(t, on)), func(change string) bool {
 		_, name, _ := strings.Cut(change, " ")
-		return on.shellKeeps(name)
+		return on.shellKeeps(name) || lookedNow && (name == looked || name == path.Dir(looked)+"/update.lock")
 	})
 	if len(changes) != 0 {
 		t.Errorf("%s: %s changed the computer: %q", on.Name, what, changes)
