@@ -440,16 +440,22 @@ func (self *userPay7Payer) requireRefused(ctx context.Context) {
 // Dana takes the web search clause as it stands, and her search client opens.
 func (self *userPay7Payer) admitSearch(ctx context.Context, caller *directComputeCaller) *sidecar.WebSearchClient {
 	self.t.Helper()
-	self.world.acceptSearchClause(self.t, ctx, caller.device)
+	self.world.acceptSearchClause(self.t, ctx, caller.device, nil)
 	return self.openSearch(caller)
 }
 
 // The network's Owner accepts the web search clause on device, without which no search of the network leaves a device.
-func (self *directComputeWorld) acceptSearchClause(t testing.TB, ctx context.Context, device *sidecart3.T3Device) {
+// open says whether its searches are open in place of the broker's word, for a case whose own stand-in takes them, and
+// nil leaves it to the broker.
+func (self *directComputeWorld) acceptSearchClause(t testing.TB, ctx context.Context, device *sidecart3.T3Device, open func() bool) {
 	t.Helper()
 	settings := self.computeLedgerWorld.settings
 	clause := computemodel.ComputeTermsClauseText{Clause: computemodel.ComputeTermsClauseWebSearch, Version: 1, Text: "Synthetic web search clause."}
-	t.Cleanup(handler.InstallComputeTermsPublicationForTest(settings, clause))
+	if open == nil {
+		t.Cleanup(handler.InstallComputeTermsPublicationForTest(settings, clause))
+	} else {
+		t.Cleanup(handler.InstallComputeTermsSearchOpenForTest(settings, clause, open))
+	}
 	if _, err := computeledger.ComputeRebuild(self.env, ctx, settings, device.Sidecar().Identity().NetworkId, self.inferenceBudgets); err != nil {
 		t.Fatal(err)
 	}
