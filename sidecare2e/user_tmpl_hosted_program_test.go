@@ -207,7 +207,7 @@ func TestE2eUserTmpl17(t *testing.T) {
 			t.Fatalf("reading an update changed %+v to %+v", counts, after)
 		}
 
-		// until she approves, Monday's run waits at its start
+		// until she approves, no run starts: Monday's ends as it comes due, and the schedule stays paused
 		// evs has her Update, and her laptop never heard so: one card waits
 		asked := qualification.disturb(t, world.World, tmplLostPush(world.laptop.core, 1))
 		filed, card := world.ask(ctx, t, request, preview)
@@ -225,7 +225,7 @@ func TestE2eUserTmpl17(t *testing.T) {
 		fetched := len(world.own.web.Requests())
 		world.calendar.expire(ctx, t, due)
 		dana.awaitSchedule(ctx, t, installed.Program, "the schedule still to wait past its due time", waits)
-		world.reports.awaitRefused(ctx, t, installed.Schedule)
+		world.reports.awaitUncovered(ctx, t, installed.Schedule)
 		if len(world.own.web.Requests()) != fetched || len(world.git.Pushes()) != counts.writes-len(world.git.Writes()) {
 			t.Fatal("a run started before the update's approval")
 		}

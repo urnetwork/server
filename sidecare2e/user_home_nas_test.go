@@ -749,7 +749,7 @@ func (self *home3Store) serversHoldNothing(ctx context.Context, t testing.TB) {
 	if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
 		t.Errorf("a network whose store is on a NAS asked the hosted services: %+v", calls)
 	}
-	if calls := world.Ingress.Calls("", "api", "/network/config"); len(calls) != 0 {
+	if calls := homeLogCallsPastQuestions(world.Ingress.Calls("", "api", "/network/config")); len(calls) != 0 {
 		t.Errorf("a network whose log is on a NAS asked api for it: %+v", calls)
 	}
 	if tip := world.HostedTip(ctx, t); tip != 0 {
