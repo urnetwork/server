@@ -119,8 +119,13 @@ func TestComputeSearchEndToEnd(t *testing.T) {
 			t.Fatalf("%d requests reached the gateway before the disclosure", len(requests))
 		}
 		device.acknowledge(ctx)
-		if reason := searchRefusalReason(device.requireRefused(ctx, "an observatory before the clause", sidecar.WebSearchCodeSearchOff)); reason != computeservice.ComputeSearchOffReasonClause {
-			t.Fatalf("a search before the clause was refused for %q", reason)
+		// The device asks for the terms first, so the question stays on it, and the broker holds them too.
+		var terms *sidecar.WebSearchTermsError
+		if err := device.requireRefused(ctx, "an observatory before the clause", sidecar.WebSearchCodeTermsRequired); !errors.As(err, &terms) || terms.Terms.WebSearchClause == nil {
+			t.Fatalf("a search before the clause was refused without the terms: %v", err)
+		}
+		if _, err := device.authorize(ctx, searchFixtureAmount); searchRefusalReason(err) != computeservice.ComputeSearchOffReasonClause {
+			t.Fatalf("the broker authorized a search before the clause, or refused it for another reason: %v", err)
 		}
 		if requests := world.parallel.Requests(); len(requests) != 0 {
 			t.Fatalf("a search before the clause left %d requests at the gateway, the last %+v", len(requests), requests[len(requests)-1])
