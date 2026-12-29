@@ -79,7 +79,10 @@ func runThrDeskWith(t *testing.T, settings *userToolWorldSettings, login string,
 	t.Helper()
 	clock := newDueClock()
 	settings.Name, settings.Timeout = login+"-left-open", 9*time.Minute
-	settings.DeskMethods = func(*sidecart3.T3Device) []*sidecar.DaemonMethod { return sidecar.DaemonConnectionMethods() }
+	// ur threads asks after the messages that wait for the person's yes too (owner decision 1273)
+	settings.DeskMethods = func(*sidecart3.T3Device) []*sidecar.DaemonMethod {
+		return append(sidecar.DaemonConnectionMethods(), sidecar.DaemonApprovalsAppMethods()...)
+	}
 	// the case's days pass on the phone too
 	configure := settings.ConfigureComputer
 	settings.ConfigureComputer = func(name string, device *sidecar.SidecarSettings) {

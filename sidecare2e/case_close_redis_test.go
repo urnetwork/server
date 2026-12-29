@@ -60,7 +60,9 @@ func defaultCaseRedisFamilies() []*sidecartest.CaseRedisFamily {
 	earlier("model/network_client_reliability_model.go: each client's connections and transfers in a block of time, by shard",
 		`client_reliability_stats\.[0-9]+\.[0-9]+`)
 	earlier("model/network_client_location_model.go: the places providers are in, and the scored providers of each",
-		`location_directory_v2|\{cs_[01]_[a-z]_`+caseRedisId+`_`+caseRedisId+`\}[acfms]_[lg](_[0-9a-z]+)*`)
+		`location_directory_v3|\{cs_[01]_[a-z]_`+caseRedisId+`_`+caseRedisId+`\}[acfms]_[lg](_[0-9a-z]+)*`)
+	earlier("model/peer_model.go: a removed client whose slot among its network's peers is free again, for as long as a registration "+
+		"on its way must not take it back", `\{np_`+caseRedisId+`\}released:`+caseRedisId)
 	earlier("model/network_client_score_capability.go: the providers that can do each thing a search asks for",
 		`\{provider_(capability_(dualstack|tcp)|post_quantum_positive|modern)\}`)
 	earlier("model/search_provider_stats_model.go: how often each provider came up in an hour's searches", `search_provider_match(\.[0-9]+|_periods)`)

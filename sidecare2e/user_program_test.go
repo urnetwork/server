@@ -452,7 +452,7 @@ func prog1Share(ctx context.Context, t testing.TB, shares *programShareWorld, de
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: prog1Goal}, ToolCalls: []*computetest.ScriptedToolCall{{Id: "prog1-manifest", Name: "program_manifest", Arguments: "{}"}}},
 		&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterToolCallId: "prog1-manifest"}, ToolCalls: []*computetest.ScriptedToolCall{{Id: "prog1-propose", Name: "program_propose", Arguments: proposal}}},
 	)
-	terminal := openTmplTerminal(ctx, t, desktop.terminal.command(ctx, desktop.terminal.executable, "program", "share", program.Id.String(), "--goal="+prog1Goal))
+	terminal := openTmplTerminal(ctx, t, desktop.terminal.command(ctx, desktop.terminal.executable, "program", "share", program.Id.String(), "--goal="+prog1Goal, "--audience=anyone"))
 	terminal.awaits(t, "the question on the history", "Let the editor model read this program's projected history?")
 	terminal.keys(t, "n\n")
 	terminal.awaits(t, "the editor's model and goal", "Editor model "+prog1Model("stage"), "Goal "+prog1Goal, "Model may read history false", "Send this goal and the program to this model")
