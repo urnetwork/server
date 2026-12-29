@@ -18,16 +18,21 @@ import (
 	computemodel "github.com/urnetwork/sidecar/model"
 
 	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 )
 
+const (
+	// the credit Sam bought: what 30 days of some 40 KB cost, of the megabytes he has
+	home7ReserveCreditNanoUsd = 2_000
+	home7CreditWaitWords      = "Your credit doesn't cover the storage yet."
+)
+
 // HOME-7's "a failed reserve check leaves the remaining data in place and the bar visible". Sam's NAS holds his notes
-// and photos, and his compute plan comes with fewer credits than the 30 days his store sets aside. He starts the move and
-// pauses it once a part has moved, and the hour's reserve then fails. Going on, the hosted store takes no more: the wizard
-// says that there is no room, nothing that had not moved leaves the NAS, his devices open it there, and the bar stays.
-// With credits enough he goes on, and all of it is in the hosted store. His phone goes over to that store with the first
-// part that moves and is not opened again: it opens what has moved and what has not, and its bar and questions follow the
-// NAS's move to its end.
+// and photos, and his credit pays for far less than they need. He moves the store up at the NAS's terminal, and the NAS
+// goes off once a part of it has arrived. The hour's reserve then fails: back on, the NAS moves no more and says that it
+// waits for credit, as his laptop does. Nothing that had not moved leaves the NAS, his devices open it there, and the
+// bar of the NAS's app stays. With credit enough the move goes on by itself, and all of it is in the hosted store.
 func TestE2eUserHome7ReserveFails(t *testing.T) {
 	run := newUserVariantRun(t, "HOME-7", userHome7StoreToHosted)
 	closing := newCaseClose(t, "HOME-7", nil)
@@ -35,14 +40,17 @@ func TestE2eUserHome7ReserveFails(t *testing.T) {
 		privacy := newUserVariantPrivacy(t)
 		usage := sidecart3.NewEvsUsageRecorder(nil)
 		settings := DefaultUserVariantSettings(userVariantStore)
-		settings.Configure = append(settings.Configure, closing.join, configureFeatTierLedger(usage))
+		settings.TerminalTimeout = featMoveWholeTimeout
+		settings.Configure = append(settings.Configure, closing.join, opensFeatMoveUp, configureFeatTierLedger(usage))
 		world := newUserVariantBase(t, settings)
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
 		tier := attachFeatTierLedger(t, world, usage)
+		// a plan includes far more than the case stores, and with nothing included his credit pays for every byte
+		userVariantCleanup(t, model.Testing_SetNetworkStorageIncluded(0, 0))
 		world.SignUp(ctx, t)
 		world.OpenDevices(ctx, t)
-		nas, laptop, app := world.Nas, world.Laptop, world.Phone.app
+		nas, laptop := world.Nas, world.Laptop
 		laptop.AwaitConfig(ctx, t, world.NameDevice(ctx, t, nas.Binding.SidecarId, "nas"))
 		notes, notesFiles := makeHome4Repo(ctx, t, world, run, privacy, privacy.Capture.CanaryText("the notes' name"), "notes on the phone", 6, home4FileByteCount)
 		photos, photosFiles := makeHome4Repo(ctx, t, world, run, privacy, privacy.Capture.CanaryText("the photos' name"), "photos on the phone", 6, home4FileByteCount)
@@ -52,31 +60,25 @@ func TestE2eUserHome7ReserveFails(t *testing.T) {
 		if err := sidecart3.GrantComputePlan(ctx, networkId, settings.PlanDuration); err != nil {
 			t.Fatal(err)
 		}
-		tier.credit(ctx, networkId, computemodel.ComputeLotKindPurchase, computemodel.ComputeCreditNanoUsd)
-		// a device hears of a new plan as it starts
+		tier.credit(ctx, networkId, computemodel.ComputeLotKindPurchase, home7ReserveCreditNanoUsd)
+		// a device hears of a new plan as it starts, and the NAS goes on serving the store until the move
 		for _, native := range []*userVariantNative{nas, laptop} {
 			native.Stop()
 			native.Start(ctx, t)
-			native.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+			native.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
 		}
 
-		reopenHomePhone(ctx, t, world, sidecar.StorageModeHosted)
-		app = world.Phone.app
-
-		// he starts the move on his phone and pauses it with a part of it moved
-		awaitHome7Offer(ctx, t, app)
-		walk := newHome4Walk(ctx, t, "phone", func() *sdk.Sidecar { return app })
-		walk.start(ctx, t, "start the NAS's move on the phone")
-		walk.settles(ctx, t, "the review of what moves", sidecar.SidecarMigrationPaused)
-		walk.start(ctx, t, "start the reviewed move")
-		walk.await(ctx, t, "a part to be moved", func(migration *sdk.SidecarMigration) bool { return 0 < migration.MovedByteCount })
-		walk.acts(ctx, t, "pause the move", func(acts *sdk.SidecarMigrations, callback sdk.SidecarResultCallback) {
-			acts.Pause(walk.migrationId, callback)
+		// he starts the move at the NAS, which goes off once more has arrived than his credit holds
+		awaitFeatWords(ctx, t, nas, "Your storage can move to URnetwork.", "storage", "migrate")
+		cutsOffFeatMove(ctx, t, nas, nas.Terminal(ctx, t, "storage", "migrate"), "a part of the store to be moved", func(ctx context.Context) bool {
+			held, err := tier.nightly.storedByteCount(ctx, networkId)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return 2*home7ReserveCreditNanoUsd < tier.reservePrice(held)
 		})
-		walk.settles(ctx, t, "the pause", sidecar.SidecarMigrationPaused)
-		walk.unfinished(ctx, t, "paused")
 
-		// the hour's reserve: his credits do not hold 30 days of what is there now
+		// the hour's reserve: his credit does not hold 30 days of what is there now
 		listed := func(want bool) {
 			t.Helper()
 			if refusal, err := worldStorageOverLimit(ctx, networkId); err != nil || (refusal != nil) != want {
@@ -88,52 +90,48 @@ func TestE2eUserHome7ReserveFails(t *testing.T) {
 			}
 		}
 		stored := tier.count(ctx, networkId)
-		tier.scale(stored, featTierGbCount)
 		tier.hour(ctx, networkId)
 		if need, reserve := tier.reservePrice(stored), tier.reserve(ctx, networkId); reserve == nil || need <= reserve.AmountNanoUsd {
 			t.Fatalf("%d bytes set %+v aside, all of the %d nano-USD they need", stored, reserve, need)
 		}
 		listed(true)
-		if words, err := nas.run(ctx, "storage", "status"); err != nil || !strings.Contains(words, "credits set aside for retention") ||
+
+		// back on, it moves no more, and both his computers and the bar say so
+		var nasApp *sdk.Sidecar
+		var walk *home4Walk
+		waitsForCredit := func(when string) {
+			t.Helper()
+			nas.Start(ctx, t)
+			nas.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+			nasApp = openHomeDesktop(ctx, t, nas)
+			for _, native := range []*userVariantNative{nas, laptop} {
+				awaitFeatWords(ctx, t, native, home7CreditWaitWords, "storage", "status")
+			}
+			walk = newHome4Walk(ctx, t, "nas", func() *sdk.Sidecar { return nasApp })
+			walk.await(ctx, t, when+" the NAS's app to say that the move waits for credit", func(migration *sdk.SidecarMigration) bool {
+				return migration.WaitsFor == string(sidecar.StorageMoveWaitCredit)
+			})
+			walk.unfinished(ctx, t, when)
+		}
+		waitsForCredit("without the reserve")
+		words, err := nas.run(ctx, "storage", "status")
+		if err != nil || !strings.Contains(words, "credits set aside for retention") ||
 			!strings.Contains(words, "New uploads are paused until you add compute. Everything stored stays readable.") {
 			t.Errorf("without the reserve ur storage status on the NAS says %q, %v", words, err)
 		}
-		walk.resume(ctx, t, "go on without the credits")
-		noRoom := func() []*sdk.SidecarMigrationClash {
-			raised := []*sdk.SidecarMigrationClash{}
-			for i := range walk.last.Clashes.Len() {
-				if clash := walk.last.Clashes.Get(i); clash.Open && !clash.Detected && clash.Reason == sidecar.SidecarMigrationClashNoRoom {
-					raised = append(raised, clash)
-				}
-			}
-			return raised
-		}
-		walk.settles(ctx, t, "the hosted store to take no more", sidecar.SidecarMigrationClashed)
-		stays := noRoom()
-		if len(stays) == 0 {
-			walk.log(t)
-			t.Fatal("without the reserve the move waits for something else")
-		}
-		closing.Screens().Showed("phone", "the wizard without the reserve", stays[0].Reason)
-		closing.Screens().Says("phone", "the wizard without the reserve", sidecar.SidecarMigrationClashNoRoom)
+		closing.Screens().Showed("nas", "the move without the reserve", words)
+		closing.Screens().Says("nas", "the move without the reserve", home7CreditWaitWords)
 		if run.Chaos {
 			// it waits over a restart of the NAS
+			if err := nasApp.CloseAndWait(ctx); err != nil {
+				t.Fatalf("close the NAS's app: %v", err)
+			}
 			nas.Stop()
-			nas.Start(ctx, t)
-			nas.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
-			awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the phone to open from the NAS again what has not moved", func(ctx context.Context) (bool, error) {
-				for store, texts := range files {
-					for path := range texts {
-						if !walk.repo(t, store.repoId).Finished && !store.open(ctx, t, app, path).Ok {
-							return false, nil
-						}
-					}
-				}
-				return true, nil
-			})
+			waitsForCredit("after a restart without the reserve")
 			run.AddFaults(1)
 		}
-		walk.unfinished(ctx, t, "without the reserve")
+		reopenHomePhone(ctx, t, world, sidecar.StorageModeHosted)
+		app := world.Phone.app
 		left := 0
 		for store, texts := range files {
 			if !walk.repo(t, store.repoId).Finished {
@@ -148,28 +146,25 @@ func TestE2eUserHome7ReserveFails(t *testing.T) {
 			walk.log(t)
 			t.Fatal("neither his notes nor his photos were left at the NAS")
 		}
+		walk.unfinished(ctx, t, "with everything read")
 
-		// credits enough, and the next hour sets the reserve aside
+		// credit enough, and the next hour sets the reserve aside
 		tier.credit(ctx, networkId, computemodel.ComputeLotKindSubscription, 20*computemodel.ComputeCreditNanoUsd)
 		tier.hour(ctx, networkId)
 		if reserve := tier.reserve(ctx, networkId); reserve == nil || reserve.AmountNanoUsd < tier.reservePrice(stored) {
-			t.Fatalf("with credits enough %d bytes set %+v aside", stored, reserve)
+			t.Fatalf("with credit enough %d bytes set %+v aside", stored, reserve)
 		}
 		listed(false)
-		// his phone says when it is over, which the NAS tells it
-		walk.await(ctx, t, "the move's end", func(migration *sdk.SidecarMigration) bool {
-			if raised := noRoom(); !migration.Running && migration.State == string(sidecar.SidecarMigrationClashed) && 0 < len(raised) {
-				if answer := walk.resolve(ctx, t, raised[0].ClashId, sidecar.SidecarMigrationRetry); !answer.Ok {
-					t.Fatalf("try again with the reserve: %+v", answer)
-				}
-			}
+		walk.await(ctx, t, "the move to go on by itself to its end", func(migration *sdk.SidecarMigration) bool {
 			return migration.State == string(sidecar.SidecarMigrationDone)
 		})
 		if state, words := userHome5NasStatus(ctx, t, nas); state.Migration != string(sidecar.SidecarMigrationDone) {
-			t.Errorf("the phone's move is done and the NAS says\n%s", words)
+			t.Errorf("the move is done in the NAS's app and the NAS says\n%s", words)
 		}
-		if bar := home3Bar(ctx, t, app); bar.Kind != "none" {
-			t.Errorf("the move is done and the phone's bar reads %+v", bar)
+		for device, open := range map[string]*sdk.Sidecar{"nas": nasApp, "phone": app} {
+			if bar := home3Bar(ctx, t, open); bar.Kind != "none" {
+				t.Errorf("the move is done and the %s's bar reads %+v", device, bar)
+			}
 		}
 
 		// it is all in the hosted store, with the NAS off
@@ -185,7 +180,9 @@ func TestE2eUserHome7ReserveFails(t *testing.T) {
 		// the NAS may move his notes and photos as they are, and joins the admins of the vault his phone made him
 		expected := photos.caseNetwork(append(notes.caseFiles("phone", notesFiles), photos.caseFiles("phone", photosFiles)...),
 			"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas", "repo_create by phone", "repo_grant by phone",
-			"repo_create by phone", "repo_grant by phone", "repo_admin by nas")
+			"repo_create by phone", "repo_grant by phone", "repo_admin by nas",
+			// the log says that the storage comes from the NAS, and once all of it has arrived that nothing does any more
+			"indexer_set by nas", "indexer_set by nas")
 		expected.community, expected.reached = false, true
 		closing.expect(expected)
 		closing.finish(ctx, t)
@@ -301,18 +298,5 @@ func awaitHome7Hosted(ctx context.Context, t testing.TB, app *sdk.Sidecar) {
 		// the plan alone makes the mode hosted, with the content still at home
 		_, inUse := app.Core().StorageStoreRefs()
 		return inUse.Mode == sidecar.StorageModeHosted && status.Mode == string(sidecar.StorageModeHosted) && !status.MigrationPending, nil
-	})
-}
-
-// Waits until the app's bar offers the move of the store that another device holds.
-func awaitHome7Offer(ctx context.Context, t testing.TB, app *sdk.Sidecar) {
-	t.Helper()
-	awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the phone's bar", func(ctx context.Context) (bool, error) {
-		// he takes the phone out to look: an app asks the store's holder again as it comes to the front
-		app.SetForeground(false)
-		app.SetForeground(true)
-		home4Migrations(ctx, t, app)
-		bar := home3Bar(ctx, t, app)
-		return bar.Kind == "waiting" && 0 < bar.RepoCount, nil
 	})
 }
