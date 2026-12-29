@@ -244,27 +244,6 @@ def pinned_release(host, part, leg):
     return {f"UR_LIFE6_EVS_{word}_BINARY": evs, f"UR_LIFE6_EVS_{word}_SHA256": worker.sha256(evs), f"UR_LIFE6_{word}_BINARY": ur}
 
 
-def table_of_release(table, own):
-    """A host table as an older release writes it: of each service, the requirement that release's own list asks. A ur
-    refuses a list with a requirement it does not know, and no released one is ever built with a later list."""
-    requirements = {row["service"]: row["requirement"] for row in own["hosts"] if "service" in row}
-    return table | {"hosts": [row | {"requirement": requirements.get(row.get("service"), row["requirement"])} for row in table["hosts"]]}
-
-
-def before_format(host, part):
-    """LIFE-6's ur of the last commits without the enclaves feature, with the run's host table."""
-    tree, overlay = pinned_tree(host, part, "before-format"), host.output / part / "overlay.json"
-    own, table = tree / "sidecar/api_hosts_v1.json", host.output / part / "api_hosts_v1.json"
-    table.write_text(json.dumps(table_of_release(*(json.loads(path.read_text(encoding="utf-8")) for path in (HOST_TABLE, own))), indent=2),
-                     encoding="utf-8")
-    overlay.write_text(json.dumps({"Replace": {str(own): str(table)}}), encoding="utf-8")
-    ur = pinned_ur(host, part, tree, "-overlay", overlay)
-    if table.read_bytes() not in ur.read_bytes():
-        raise LeftOut(f"{ur} was built without {table}")
-    shutil.rmtree(tree)
-    return {"UR_LIFE6_BEFORE_FORMAT_BINARY": ur}
-
-
 def powershell(host, part):
     """The PowerShell that INST-19 runs uninstall.ps1 with, unpacked from the release's own archive."""
     if not host.powershell:
@@ -318,7 +297,6 @@ PARTS = {
                     ("UR_LIFE6_EVS_OLDER_BINARY", "UR_LIFE6_EVS_OLDER_SHA256", "UR_LIFE6_OLDER_BINARY")),
     "life6-newer": (lambda host, part: pinned_release(host, part, "newer"), "go",
                     ("UR_LIFE6_EVS_NEWER_BINARY", "UR_LIFE6_EVS_NEWER_SHA256", "UR_LIFE6_NEWER_BINARY")),
-    "life6-before-format": (before_format, "go", ("UR_LIFE6_BEFORE_FORMAT_BINARY",)),
     "notice": (notice, "node", ("UR_NOTICE_SURFACES",)),
     "powershell": (powershell, "node", ("UR_E2E_PWSH",)),
     "tmux": (tmux, "node", ("UR_E2E_TMUX",)),

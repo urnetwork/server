@@ -106,6 +106,7 @@ TestE2eUserFl4	host-table	store5
 TestE2eUserBot1	host-table	store5
 TestE2eUserBot3	host-table	store5
 TestE2eUserBot4	host-table	store5
+TestE2eUserBot4NotChecked	host-table	store5
 TestE2eUserFl5	host-table	store5
 TestE2eUserInst1	host-table	store5
 TestE2eUserInst2	host-table	store5
@@ -243,7 +244,6 @@ TestE2eUserBw7	host-table	store5
 TestE2eUserBw7Receivers	host-table	store5
 TestE2eUserBw8	host-table	store5
 TestE2eUserBw8BadServers	host-table	store5
-TestE2eUserLife6FormatTurnOn	host-table	store5
 TestE2eUserRec1	host-table	store5
 TestE2eUserRec1Quits	host-table	store5
 TestE2eUserRec2	host-table	store5
@@ -264,6 +264,7 @@ TestE2eUserNet1Tun	host-table	store5
 TestE2eUserNet1Tun	tun	/dev/net/tun
 TestE2eUserNet2	host-table	store5
 TestE2eUserNet3	host-table	store5
+TestE2eUserNet3Access	host-table	store5
 TestE2eUserNet4	host-table	store5
 TestE2eUserFind4	host-table	store5
 TestE2eUserMail5	host-table	store5
@@ -328,6 +329,7 @@ TestE2eUserTeam1SignsInToTheOtherTeam	host-table	store5
 TestE2eUserTeam3EveryWayInWaitsForBen	host-table	store5
 TestE2eUserTeam3OwnRole	host-table	store5
 TestE2eUserTeam4NarrowsAContractor	host-table	store5
+TestE2eUserTeam4RulesTaken	host-table	store5
 TestE2eUserHome3	host-table	store5
 TestE2eUserHome3OlderHead	host-table	store5
 TestE2eUserHome3StoreFull	host-table	store5
