@@ -221,12 +221,20 @@ func runUserStart6Store(t *testing.T, run *userVariantRun, kit *releaseKit, old 
 		oldTablet := world.AddPhone(ctx, tb).app.Core().Identity()
 		oldTabletId := oldTablet.SidecarId
 		// once it is out no contract is signed for it, which the NAS and the phone may find with something left to send it,
-		// each on the two sequences it has for a peer: its replies and its session's own controls
+		// each on the three sequences it holds to a peer, for what it asks, what it answers and its session's own controls,
+		// and a second time on the one that asks, whose handshake needs it (expectUserStart4Unsent)
+		const sequenceEnds = 4
 		for who, sender := range map[string]sidecar.Id{"the NAS": world.Nas.Binding.ClientId, "the phone": home.phone.Identity().ClientId} {
 			if err := closing.Surprises().Expect(who+" still had something to send the tablet that left", sidecartest.CaseSurpriseError,
-				`\[s\]`+sender.String()+`->\[\]\.\.\.`+oldTablet.ClientId.String()+` s\([0-9a-f-]+\) exit could not create contract\.$`, 0, 2); err != nil {
+				`\[s\]`+sender.String()+`->\[\]\.\.\.`+oldTablet.ClientId.String()+` s\([0-9a-f-]+\) exit could not create contract\.$`, 0, sequenceEnds); err != nil {
 				tb.Fatal(err)
 			}
+		}
+		// the laptop's daemon is stopped and started and its clock set while it speaks with the NAS, which stays on and gives
+		// up after a minute on what it has only the later part of
+		if err := closing.Surprises().Expect("the laptop stopped in the middle of what it was sending the NAS", sidecartest.CaseSurpriseError,
+			`\[r\]`+world.Nas.Binding.ClientId.String()+`<-`+on.Binding.ClientId.String()+` s\([0-9a-f-]+\) exit gap timeout expected=0 `, 0, 2); err != nil {
+			tb.Fatal(err)
 		}
 		away := map[string]string{"meeting-1.txt": "Notes of the first meeting Cleo missed\n", "meeting-2.txt": "Notes of the second meeting Cleo missed\n"}
 		first := home.rotateAndWrite(ctx, tb, "meeting-1.txt", away["meeting-1.txt"])
