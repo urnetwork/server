@@ -154,7 +154,7 @@ type userLogEntry struct {
 }
 
 // The entries of the vaults that lost such a race: the product takes a losing vault away again whenever its device gets
-// to it, beside what the case does meanwhile.
+// to it, beside what the case does meanwhile. No device makes more than one, and each takes away its own.
 func lostVaultEntries(ctx context.Context, t testing.TB, client *sidecar.ConfigClient, memberId sidecar.Id, deviceNames map[sidecar.Id]string) []*userLogEntry {
 	t.Helper()
 	entries := []*userLogEntry{}
@@ -165,11 +165,18 @@ func lostVaultEntries(ctx context.Context, t testing.TB, client *sidecar.ConfigC
 	if err != nil {
 		t.Fatal(err)
 	}
-	standing := 0
+	standing, made := 0, map[sidecar.Id]int{}
 	for _, repoId := range state.RepoIds() {
 		repo := state.Repo(repoId)
 		if repo.GetKind() != protocol.RepoKind_REPO_KIND_VAULT || !bytes.Equal(repo.GetOwnerMemberId(), memberId.Bytes()) {
 			continue
+		}
+		makerId, err := sidecar.IdFromBytes(userRepoMade(repo).GetSigner())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if made[makerId] += 1; 1 < made[makerId] {
+			t.Errorf("a person's %s made %d vaults", deviceNames[makerId], made[makerId])
 		}
 		if repo.GetDeletion() == nil {
 			standing += 1
@@ -178,6 +185,9 @@ func lostVaultEntries(ctx context.Context, t testing.TB, client *sidecar.ConfigC
 		signerId, err := sidecar.IdFromBytes(repo.GetDeletion().GetSigner())
 		if err != nil {
 			t.Fatal(err)
+		}
+		if signerId != makerId {
+			t.Errorf("a person's %s took away the vault that the %s made", deviceNames[signerId], deviceNames[makerId])
 		}
 		entries = append(entries, &userLogEntry{statement: "repo_create(vault) by " + deviceNames[signerId], n: userRepoCreatedAt(repo)},
 			&userLogEntry{statement: "repo_delete by " + deviceNames[signerId], n: repo.GetDeletion().GetDeletedAt()})
@@ -190,11 +200,21 @@ func lostVaultEntries(ctx context.Context, t testing.TB, client *sidecar.ConfigC
 
 // Where the log created repo, whose rows keep it as its first admin's.
 func userRepoCreatedAt(repo *protocol.AclRepo) uint64 {
-	createdAt := uint64(math.MaxUint64)
-	for _, admin := range repo.GetAdmins() {
-		createdAt = min(createdAt, admin.GetAt())
+	if first := userRepoMade(repo); first != nil {
+		return first.GetAt()
 	}
-	return createdAt
+	return math.MaxUint64
+}
+
+// The row of repo's creation, its first admin's; nil for a repo without one.
+func userRepoMade(repo *protocol.AclRepo) *protocol.AclRepoAdminRow {
+	var first *protocol.AclRepoAdminRow
+	for _, admin := range repo.GetAdmins() {
+		if first == nil || admin.GetAt() < first.GetAt() {
+			first = admin
+		}
+	}
+	return first
 }
 
 // The person is a member of a team that others set up (settings.Person): names is the devices of its other members, and
