@@ -75,6 +75,8 @@ type pageIsland struct {
 	keep    func(page *sitePage)
 	id      sidecar.Id
 	privacy *userVariantPrivacy
+	// ur.io says that Sam may start the network from here
+	mayStart bool
 	// what Sam asked and heard in the browser
 	asked, said string
 	// the browser's last answer about its chats, for a failure
@@ -108,17 +110,26 @@ func openPageIsland(t testing.TB, closing *caseClose, variant string, phone bool
 	}
 	self.page = newSitePage(ctx, t, self.world, pageSettings)
 	self.page.SignIn(ctx, t, self.world.mailbox.address, self.world.mailbox.password)
-	if hello := self.page.Open(ctx, t, "first"); !hello.MemberDevice || !hello.Persisted {
+	hello := self.page.Open(ctx, t, "first")
+	if !hello.MemberDevice || !hello.Persisted || !hello.MayStart {
 		t.Fatalf("ur.io opens as %+v", hello)
 	}
+	self.mayStart = hello.MayStart
 	self.asked, self.said = self.privacy.Capture.CanaryText("what Sam asked ur.io"), self.privacy.Capture.CanaryText("what ur.io's bot answered")
 	return self, ctx
 }
 
-// Sam taps "use this browser", and the page shows itself in state.
+// Sam taps "use this browser" and sets it up, since a browser starts its own storage only as its person asked
+// (sidecar_config_follower.go's BootstrapOwnIsland), and the page shows itself in state.
 func (self *pageIsland) enroll(ctx context.Context, t testing.TB, tab string, state string) *sitePageAdmission {
 	t.Helper()
 	self.page.Enroll(ctx, t, tab)
+	if err := self.page.await(ctx, func() bool {
+		return self.page.AwaitAdmission(ctx, t, tab, "waiting").NetworkStart == string(sidecar.SidecarNetworkStartAbsent)
+	}); err != nil {
+		t.Fatalf("ur.io doesn't wait for its person before it starts its own storage: %v\n%s", err, self.page.diagnosis())
+	}
+	self.page.StartOwnStore(ctx, t, tab, self.mayStart)
 	// the page waits from the first tap, and names its device once the device has its keys
 	var admission *sitePageAdmission
 	if err := self.page.await(ctx, func() bool {

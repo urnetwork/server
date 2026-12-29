@@ -35,6 +35,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -143,6 +144,8 @@ type sitePageAdmission struct {
 	VaultId       string `json:"vault_id"`
 	RequestedMode string `json:"requested_mode"`
 	Mode          string `json:"mode"`
+	// Whether the network was started, while the browser waits: "absent" until somebody did.
+	NetworkStart string `json:"network_start"`
 	// The stores of its Community network a waiting browser may join.
 	Stores []*sitePageStore `json:"stores"`
 }
@@ -158,6 +161,7 @@ type sitePageStore struct {
 type sitePageHello struct {
 	NetworkId           string `json:"network_id"`
 	Persisted           bool   `json:"persisted"`
+	MayStart            bool   `json:"may_start"`
 	State               string `json:"state"`
 	MemberDevice        bool   `json:"member_device"`
 	BrowserStorageClear bool   `json:"browser_storage_may_clear"`
@@ -739,6 +743,56 @@ func (self *sitePage) Enroll(ctx context.Context, t testing.TB, tab string) *sit
 		t.Fatalf("the browser did not enroll: %s\n%s", reply.raw, self.diagnosis())
 	}
 	return reply.Admission
+}
+
+// The person sets their network up in this browser, which keeps its storage itself: ur.io says what clearing the site's data
+// takes, and their tap in the key origin's sheet starts it (§18.8's Islands). mayStart is what the tab's hello said of it.
+func (self *sitePage) StartOwnStore(ctx context.Context, t testing.TB, tab string, mayStart bool) {
+	t.Helper()
+	opened := struct {
+		View struct {
+			Id string `json:"id"`
+		} `json:"view"`
+	}{}
+	reply := self.Request(ctx, t, tab, "view_open", map[string]any{"controller": "setUp", "args": map[string]any{"may_start": mayStart}})
+	if !reply.Ok {
+		t.Fatalf("%s opens no set-up page: %s\n%s", tab, reply.raw, self.diagnosis())
+	}
+	reply.into(t, &opened)
+	view := map[string]any{"view": opened.View.Id}
+	shown := struct {
+		View struct {
+			Snapshot *sdk.SidecarSetUpSnapshot `json:"snapshot"`
+		} `json:"view"`
+	}{}
+	await := func(state string) *sdk.SidecarSetUpSnapshot {
+		if err := self.await(ctx, func() bool {
+			reply = self.Request(ctx, t, tab, "view_read", view)
+			if !reply.Ok {
+				return false
+			}
+			shown.View.Snapshot = nil
+			reply.into(t, &shown)
+			return shown.View.Snapshot != nil && shown.View.Snapshot.StateId == state
+		}); err != nil {
+			t.Fatalf("%s's set-up page never shows %s: %v %s\n%s", tab, state, err, reply.raw, self.diagnosis())
+		}
+		return shown.View.Snapshot
+	}
+	if intro := await(sdk.SidecarSetUpIntro); !intro.OwnStore || intro.ErrorId != "" {
+		t.Fatalf("%s sets up another storage than its own: %s", tab, reply.raw)
+	}
+	said := self.Press(ctx, t, tab, "showWords", []string{"Set up"}, map[string]any{"view": opened.View.Id, "purpose": "start_store", "language": "en", "theme": "dark"})
+	if !said.Ok || said.Sheet == nil || said.Sheet.Outcome != "started" {
+		t.Fatalf("%s does not take the person's word to set up: %s\n%s", tab, said.raw, self.diagnosis())
+	}
+	if read := said.read(); !strings.Contains(read, "If you lose this device or clear this site’s data, they’re lost.") {
+		t.Errorf("the sheet that sets up a browser's own storage doesn't say what clearing the site's data takes:\n%s", read)
+	}
+	await(sdk.SidecarSetUpDone)
+	if reply := self.Request(ctx, t, tab, "view_close", view); !reply.Ok {
+		t.Errorf("%s does not close its set-up page: %s", tab, reply.raw)
+	}
 }
 
 // Waits until tab shows the browser's admission in one of states.
