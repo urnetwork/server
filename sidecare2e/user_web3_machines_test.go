@@ -66,7 +66,6 @@ func TestE2eUserWeb3Machines(t *testing.T) {
 	runUserWebWorld(t, newUserVariantRun(t, "WEB-3", userVariantHosted), settings, func(ctx context.Context, t testing.TB, world *userWeb1World) {
 		desktop := world.AddNative(ctx, t, "desktop")
 		world.closing.joined(world, desktop)
-		world.trustIssuer(ctx, t, desktop)
 		desktop.AwaitConfig(ctx, t, world.Phone.app.Core().ConfigFollower().Client().Pin().GetVersion())
 		world.openBridge(ctx, t, desktop)
 

@@ -150,13 +150,7 @@ func (self *userPay1Laptop) checkWhereItWent(ctx context.Context, dana *sidecar.
 		}
 	}
 
-	// Dana's plan renews in a phone's store, so the desktop app sends the change there.
-	compute := self.app.Compute()
-	answer, err = compute.Tiers()
-	self.appAnswer(answer, err, &sidecar.ComputeTiers{})
-	if url, err := compute.Subscribe("mini"); err == nil || err.Error() != "compute refused: manage_in_store" {
-		t.Fatalf("the desktop app opened a second subscription: %q, %v", url, err)
-	}
+	self.checkPlanBesideTheStores()
 
 	charges, err := dana.Charges(ctx, "")
 	if err != nil {
@@ -197,6 +191,36 @@ func (self *userPay1Laptop) checkWhereItWent(ctx context.Context, dana *sidecar.
 		t.Fatalf("MCP compute_balance told an agent the network's balance: %s", text)
 	}
 	self.askBot(ctx, dana)
+}
+
+// Dana's plan renews in a phone's store, and the desktop app sells her one all the same (DESIGN-COMPUTE 48.6, across
+// markets): it opens one page to pay, the same one when she asks again, and until she pays, which she doesn't here, the
+// store's plan stays the network's as it was.
+func (self *userPay1Laptop) checkPlanBesideTheStores() {
+	t := self.t
+	t.Helper()
+	compute := self.app.Compute()
+	read := func() *sidecar.ComputeTiers {
+		answer, err := compute.Tiers()
+		tiers := &sidecar.ComputeTiers{}
+		self.appAnswer(answer, err, tiers)
+		return tiers
+	}
+	before := read()
+	if before.Period == nil || before.Period.Market != "app_store" && before.Period.Market != "google_play" {
+		t.Fatalf("the desktop app does not show the plan a phone's store sold: %+v", before.Period)
+	}
+	page, err := compute.Subscribe("mini")
+	if err != nil || !strings.HasPrefix(page, self.world.checkoutUrlBase) {
+		t.Fatalf("the desktop app opened no page to pay for a plan beside the store's: %q, %v", page, err)
+	}
+	after := read()
+	if !reflect.DeepEqual(before.Period, after.Period) || after.OtherPlan != nil {
+		t.Fatalf("a page nobody paid changed the plan: before %+v, after %+v beside %+v", before.Period, after.Period, after.OtherPlan)
+	}
+	if again, err := compute.Subscribe("mini"); err != nil || again != page {
+		t.Fatalf("the desktop app opened a second page to pay for one plan: %q after %q, %v", again, page, err)
+	}
 }
 
 // The 30 UTC days that every screen and tool shows, as Dana's device reads them: the days that the charges were checked
