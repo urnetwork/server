@@ -8,7 +8,6 @@ import (
 	"context"
 	_ "embed"
 	"path"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -58,11 +57,11 @@ func userOffMacRelease(t *testing.T, kit *releaseKit) *computetest.FakeRelease {
 			t.Fatal(err)
 		}
 		data, err := computetest.NewFakeReleasePackage(t.Context(), &computetest.FakeReleasePackageArgs{
-			Form: computetest.FakeReleaseTarGz, Version: args.Version, Goos: "darwin", Goarch: runtime.GOARCH, Program: program})
+			Form: computetest.FakeReleaseTarGz, Version: args.Version, Goos: "darwin", Goarch: computer.MacosGoarch, Program: program})
 		if err != nil {
 			t.Fatal(err)
 		}
-		args.Files[computetest.FakeReleaseArtifactName(args.Version, computetest.FakeReleaseTarGz, "darwin", runtime.GOARCH)] = data
+		args.Files[computetest.FakeReleaseArtifactName(args.Version, computetest.FakeReleaseTarGz, "darwin", computer.MacosGoarch)] = data
 	}))
 }
 
@@ -80,7 +79,7 @@ func (self *userOffWorld) NewMac(ctx context.Context, t testing.TB, name string,
 		}
 	} else {
 		bundle = userOffMacLib + "/ur.app"
-		archive := computetest.FakeReleaseArtifactName(self.release.Version, computetest.FakeReleaseTarGz, "darwin", runtime.GOARCH)
+		archive := computetest.FakeReleaseArtifactName(self.release.Version, computetest.FakeReleaseTarGz, "darwin", computer.MacosGoarch)
 		on.Do(ctx, t, 0, "/bin/sh", "-c", userOffMacPackage, "installer", computetest.FakeReleaseArtifactUrl+"/v"+self.release.Version+"/"+archive, receipt)
 	}
 	if err := on.WriteFile("/usr/lib/computer/signed", []byte(on.Do(ctx, t, 0, "/bin/sh", "-c", userOffMacSign, "sign", bundle)), 0o644); err != nil {
