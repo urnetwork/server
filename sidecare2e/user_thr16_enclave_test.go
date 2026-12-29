@@ -321,8 +321,9 @@ func (self *thr16Enclave) dropAndRestore(ctx context.Context, t testing.TB) {
 	if err != nil || sheet.Loss == nil || sheet.Digest == "" {
 		t.Fatalf("the sheet to drop the loose file: %+v, %v\nthe enclave logged:\n%s", sheet, err, userTeeHarnessLog(self.world, self.room))
 	}
-	if want := []sidecar.ThreadDropFile{{Name: thr16GardenKeys, Size: int64(len(before)), State: "Untracked"}}; !slices.Equal(sheet.Loss.Files, want) {
-		t.Errorf("the sheet to drop the loose file lists %+v", sheet.Loss.Files)
+	// its state has a name beside its words, which an app writes in its own language
+	if want := []sidecar.ThreadDropFile{{Name: thr16GardenKeys, Size: int64(len(before)), State: "Untracked", Change: "untracked"}}; !slices.Equal(sheet.Loss.Files, want) {
+		t.Errorf("the sheet to drop the loose file lists %+v, not %+v", sheet.Loss.Files, want)
 	}
 	if err := app.Threads().Drop(choice, sheet.Digest); err != nil {
 		t.Fatalf("drop the loose file: %v\nthe enclave logged:\n%s", err, userTeeHarnessLog(self.world, self.room))
