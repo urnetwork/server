@@ -140,16 +140,15 @@ func TestSidecarSyncCoreNamesAMembersWaitingDevice(t *testing.T) {
 func TestANewDevicePromptsItsPersonsOldPhoneAndBrowser(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
-		for index, held := range []struct{ name, statement string }{
-			{name: "a phone set up two months ago", statement: `UPDATE sidecar_identity SET create_time = create_time - interval '60 days' WHERE sidecar_id = $1`},
+		for name, statement := range map[string]string{
+			"a phone set up two months ago": `UPDATE sidecar_identity SET create_time = create_time - interval '60 days' WHERE sidecar_id = $1`,
 			// a browser's sign-in mints with no parent and no auth key
-			{name: "a browser", statement: `
+			"a browser": `
 				UPDATE network_client SET source_client_id = NULL
 				WHERE client_id IN (SELECT client_id FROM sidecar_identity_binding WHERE sidecar_id = $1)
-			`},
+			`,
 		} {
-			name, statement := held.name, held.statement
-			networkId, root := newAdminRefusedClaimNetwork(t, ctx, fmt.Sprintf("prompted-device-%d", index), session.ByJwt{})
+			networkId, root := newAdminRefusedClaimNetwork(t, ctx, strings.ReplaceAll(name, " ", "-"), session.ByJwt{})
 			if err := model.Testing_HoldNetworkLog(ctx, networkId); err != nil {
 				t.Fatal(err)
 			}
