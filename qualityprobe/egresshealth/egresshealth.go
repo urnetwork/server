@@ -189,9 +189,9 @@ const (
 // parsing the body proves the request was served by whom it was addressed to.
 // It runs after the status and body rules, on the capped body.
 //
-// It is data rather than a function so a pooled destination carries the same
-// proof a built-in one does; a pool whose dns entries arrived without their
-// check would pass every portal. The zero value is "no check".
+// It is data rather than a function so that the pool can carry it: a pool whose
+// dns entries arrived without their check would pass every portal. The zero value
+// is "no check".
 type BodyCheck struct {
 	Kind BodyCheckKind `json:"kind"`
 	// What BodyCheckContains looks for; unused by the others.

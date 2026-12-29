@@ -47,7 +47,7 @@ const egressSitePoolProbeId = "pg/egress-site-pool"
 // The thresholds of §2.19b the pool's own settings do not carry. The pool's
 // retire line, sample sizes, region shares and the prober-fault line are the
 // refresh task's own (model.ProviderEgressSiteSettings, read from
-// egress-sites.yml), so the monitor judges by the numbers the task acts on.
+// qualityprobe.yml), so the monitor judges by the numbers the task acts on.
 type EgressSitePoolSettings struct {
 	// pool needs refresh: an active site above the retire line this long
 	NeedsRefreshAge time.Duration
@@ -139,7 +139,7 @@ func (egressSitePoolProbe) tier() string { return tierWarn }
 func (egressSitePoolProbe) cadence() time.Duration { return 5 * time.Minute }
 
 // What the signal reads from configuration: the pool refresh's settings, the
-// probe's dark rules, and the names egress-sites.yml lists (candidates the
+// probe's dark rules, and the names qualityprobe.yml lists (candidates the
 // refresh will sync on its next run).
 type egressSitePoolContext struct {
 	siteSettings         *model.ProviderEgressSiteSettings
@@ -148,9 +148,9 @@ type egressSitePoolContext struct {
 	urlOnly              bool
 }
 
-// Reads the deployment's configuration. An unusable egress-sites.yml is an
-// error: the refresh refuses to run on it too, and the signal must not judge
-// the pool by numbers the task is not using.
+// Reads the deployment's configuration. An unusable qualityprobe.yml is an
+// error: the refresh then runs on the last good catalog, and the signal must not
+// judge the pool by numbers the task is not using.
 func loadEgressSitePoolContext() (*egressSitePoolContext, error) {
 	sites, err := controller.LoadProviderEgressSites()
 	if err != nil {
@@ -794,7 +794,7 @@ func evaluateEgressSitePool(
 			f.observed = fmt.Sprintf("site=%s class=%s failure_share=%.3f samples=%d above_retire_seconds=%d threshold=%ds", d.name, d.class, d.failureShare, d.sampleCount, d.aboveRetireAgeSeconds, needsRefreshSeconds)
 			f.evidence = "The refresh's own judgement on the pool row (failure_share, sample_count, above_retire_since); the site name is bounded by the pool, and no provider identity is read."
 			f.context = "Several sites of one class above the line at once are retired one a day by design; a refresh skipped for a prober fault leaves them in place, which the prober-fault finding names."
-			f.action = "Confirm the RefreshEgressDestinations run and its [egresssites] log line; if it ran and skipped, read the prober-fault finding first. If it ran and retired another site of the class, the class is degrading faster than the per-run cap: review the site against egress-sites.yml."
+			f.action = "Confirm the RefreshEgressDestinations run and its [egresssites] log line; if it ran and skipped, read the prober-fault finding first. If it ran and retired another site of the class, the class is degrading faster than the per-run cap: review the site against qualityprobe.yml."
 			f.verify = "The site is retired or falls under the retire line within one refresh cadence, and the quality-bucket count of §2.9a stops falling."
 			failing = append(failing, f)
 			if settings.MaxListed <= len(failing) {
@@ -825,7 +825,7 @@ func evaluateEgressSitePool(
 			f.baseline = "The RefreshEgressDestinations row carries no reschedule error."
 			f.observed = fmt.Sprintf("pending_task_rows=%d failing_rows=%d max_reschedule_error_count=%d threshold=no_reschedule_error execution_state=unobserved", observation.task.rows, observation.task.failingRows, observation.task.maxRescheduleCount)
 			f.context = "The legacy task-parked frame preserves ticket identity only. This query reads no claim heartbeat or attempt phase; a separate RunPost task is not joined to this row."
-			f.action = "Read the row's reschedule error and the taskworker's [egresssites] log lines; an unusable egress-sites.yml names its first bad entry. Repair it and let the chain retry."
+			f.action = "Read the row's reschedule error and the taskworker's [egresssites] log lines; an unusable qualityprobe.yml names its first bad entry. Repair it and let the chain retry."
 			f.verify = "The reschedule error clears and a refresh runs."
 			failing = append(failing, f)
 		case cadenceSeconds < observation.task.overdueSeconds:
@@ -883,7 +883,7 @@ func evaluateEgressSitePool(
 					candidates++
 				}
 			}
-			// a candidate listed in egress-sites.yml and not yet synced is a
+			// a candidate listed in qualityprobe.yml and not yet synced is a
 			// candidate the next refresh brings in
 			for name, candidateClass := range poolContext.candidateNameClasses {
 				if candidateClass == class && !names[name] {
@@ -903,10 +903,10 @@ func evaluateEgressSitePool(
 			f.mechanism = "An active-pool deficit narrows the configured destination pool; an empty candidate reserve can prevent replacing a retired site. The active count alone does not establish the compatible sample available in a provider's place."
 			f.baseline = fmt.Sprintf("At least SitePoolSize=%d active %s sites and at least one eligible candidate.", poolSize, class)
 			f.observed = fmt.Sprintf("class=%s active=%d pool_size=%d candidates=%d reason=%s", class, active, poolSize, candidates, reason)
-			f.evidence = "Pool rows by state, and the candidate names egress-sites.yml lists; no provider identity."
+			f.evidence = "Pool rows by state, and the candidate names qualityprobe.yml lists; no provider identity."
 			f.context = fmt.Sprintf("Configured per-run sample=%d; compatible place counts are measured separately. A non-skipped refresh opens at most SiteMaxRetirePerRun=%d extra vacancies per class and promotes only candidates that pass its host check. Eligible rows or configured candidates do not attest those checks or a completed refresh.", siteSettings.SiteSampleSize[class], siteSettings.SiteMaxRetirePerRun)
 			if candidates == 0 {
-				f.action = "Extend the " + class + " candidates in config/all/egress-sites.yml with sites of the category that left, each with a load contract a plain GET satisfies; a site retired for good returns by raising its entry's revision. Confirm refresh completion and successful candidate host checks before claiming replenishment."
+				f.action = "Extend the " + class + " candidates in config/<env>/qualityprobe.yml with sites of the category that left, each with a load contract a plain GET satisfies; a site retired for good returns by raising its entry's revision. Confirm refresh completion and successful candidate host checks before claiming replenishment."
 			} else {
 				f.action = "Check bounded RefreshEgressDestinations completion, protective skip reason, opened vacancies and candidate host-check outcomes. Evaluate the existing candidate reserve before changing the list."
 			}
@@ -945,7 +945,7 @@ func evaluateEgressSitePool(
 			f.baseline = "Every place with exits has at least the class sample size of compatible active sites in each class."
 			f.observed = fmt.Sprintf("class=%s place=%s compatible=%d sample_size=%d runs_in_window=%d", thinPlace.class, key, thinPlace.compatibleSites, thinPlace.sampleSize, thinPlace.runs)
 			f.evidence = "Active pool rows against their incompatible places, for the places the tally saw exits at; bounded class, country and region names only."
-			f.action = "Add " + thinPlace.class + " candidates that work from " + key + " to config/all/egress-sites.yml; the refresh promotes candidates compatible with a thin place first."
+			f.action = "Add " + thinPlace.class + " candidates that work from " + key + " to config/<env>/qualityprobe.yml; the refresh promotes candidates compatible with a thin place first."
 			f.verify = "The compatible count for the place reaches the sample size after a refresh."
 			failing = append(failing, f)
 		}

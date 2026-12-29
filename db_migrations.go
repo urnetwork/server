@@ -12592,6 +12592,14 @@ var migrations = []any{
 	// (provider_country_reserve_schema.go): one new, empty table. A running release
 	// does not read it. Apply before deploying the taskworker, the api and connect.
 	newSqlMigration(providerCountryReserveSchemaSql),
+
+	// The last destination catalog that loaded (provider_egress_catalog_schema.go),
+	// served while a deployment's qualityprobe.yml is missing or refused: one new
+	// empty table of at most one row, created only when absent, under a five-second
+	// lock bound. Nothing existing is locked or rewritten, and the running release
+	// never reads it. Apply before deploying the api and the taskworker that keep
+	// the catalog.
+	newSqlMigration(providerEgressCatalogSchemaSql),
 }
 
 // The deleted_network backfill (the migration above): every network an App

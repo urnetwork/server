@@ -612,6 +612,13 @@ func TestMigrationsCurrentSuffixSchemaFaultsReachSignal(t *testing.T) {
 			sql: `ALTER TABLE provider_country_reserve DROP CONSTRAINT provider_country_reserve_pkey`},
 		{name: "reserve provider offered by default", version: server.ProviderCountryReserveSchemaMigrationVersion(),
 			sql: `ALTER TABLE provider_country_reserve ALTER COLUMN serving SET DEFAULT true`},
+		// The kept destination catalog is one row, whole.
+		{name: "missing kept destination catalog", version: server.ProviderEgressCatalogSchemaMigrationVersion(),
+			sql: `DROP TABLE provider_egress_catalog`},
+		{name: "two kept destination catalogs", version: server.ProviderEgressCatalogSchemaMigrationVersion(),
+			sql: `ALTER TABLE provider_egress_catalog DROP CONSTRAINT provider_egress_catalog_singleton`},
+		{name: "kept destination catalog without its text", version: server.ProviderEgressCatalogSchemaMigrationVersion(),
+			sql: `ALTER TABLE provider_egress_catalog ALTER COLUMN content DROP NOT NULL`},
 	}
 	// Current-head fault expectations must name a custodian still active at
 	// that head; inherited guards transfer with the published contract.

@@ -136,7 +136,7 @@ func ScheduleRefreshEgressDestinations(clientSession *session.ClientSession, tx 
 	)
 }
 
-// One refresh of the pool. An unusable egress-sites.yml fails the run (and so
+// One refresh of the pool. No usable destination catalog fails the run (and so
 // the monitor's refresh-not-running finding) rather than judging the pool on
 // numbers nobody meant.
 func RefreshEgressDestinations(
@@ -905,9 +905,9 @@ func readEgressRefreshInput(
 // One refresh at now: seed, sync the candidates, plan, fill the openings
 // through host checks, write, and report.
 func refreshEgressDestinations(ctx context.Context, now time.Time, check egressCandidateCheck) (*RefreshEgressDestinationsResult, error) {
-	sites, err := controller.LoadProviderEgressSites()
+	sites, err := controller.LoadServedProviderEgressSites(ctx)
 	if err != nil {
-		glog.Errorf("[egresssites]egress-sites.yml is unusable, the pool is not refreshed: %s\n", err)
+		glog.Errorf("[egresssites]there is no usable destination catalog, the pool is not refreshed: %s\n", err)
 		return nil, err
 	}
 	settings := sites.Settings

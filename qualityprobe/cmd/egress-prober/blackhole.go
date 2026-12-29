@@ -25,7 +25,7 @@ type blackholeSweeper struct {
 	tunnelCfg providertunnel.Config
 	pins      *pinSet
 	// Fetched at the start of every sweep, which is this loop's
-	// pass; a failed fetch sweeps the built-in table.
+	// pass; a failed fetch has no destination, and the sweep measures nothing.
 	poolUrl string
 	// The operator's /ip echo, every check's warm-up.
 	ipEchoUrl string
@@ -78,7 +78,7 @@ func (self *blackholeSweeper) sweep(ctx context.Context) (checked int, err error
 	if self.poolUrl != "" {
 		loaded, err := fleetprobe.LoadPool(ctx, self.operator.Http, self.poolUrl, self.operator.OperatorSecret)
 		if err != nil {
-			log.Printf("blackhole: sweeping the built-in destination table: %s", err)
+			log.Printf("blackhole: no destination pool, this sweep measures nothing: %s", err)
 		}
 		pool = func() *egresshealth.Pool { return loaded }
 	}
