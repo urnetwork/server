@@ -1166,8 +1166,9 @@ func userBot4Crash(ctx context.Context, t testing.TB, phone *userSdkPhone, phone
 	}
 	_, before := userBot4Rebuild(ctx, t, witness, vaultId, receipt.RunId, phoneId, bot4PhoneModel, 1)
 	userBot4CallContains(t, before[0], []string{bot4CrashPrompt}, nil)
-	// the killed app could not remove its agent's folder, which holds nothing of Dana's
-	left, err := filepath.Glob(filepath.Join(input.WorkspaceDir, "*"))
+	// the killed app could not remove its agent's folder, which holds nothing of Dana's. It stands in the installation's
+	// own state, where the session opens in it again (DESIGN-COMPUTE 7.5, owner decisions 1168 and 1169)
+	left, err := filepath.Glob(filepath.Join(input.StateDir, "workspaces", "ur-harness-????????????????"))
 	if err != nil || len(left) != 1 {
 		t.Fatalf("the killed app left the folders %q: %v", left, err)
 	}
