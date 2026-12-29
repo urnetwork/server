@@ -35,7 +35,7 @@ import (
 const e2eProofCheckEnv = "UR_E2E_PROOF_CHECK"
 
 // The edge's verifier as a block makes it, over the built check program.
-func e2eProofVerifier(t *testing.T) func(ctx context.Context) sidecar.SmtpProofVerifier {
+func e2eProofVerifier(t testing.TB) func(ctx context.Context) sidecar.SmtpProofVerifier {
 	t.Helper()
 	check := os.Getenv(e2eProofCheckEnv)
 	if check == "" {

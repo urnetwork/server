@@ -19,16 +19,16 @@ import (
 	"github.com/urnetwork/sidecar"
 )
 
-func TestE2eUserTerminalRepositoriesOnCommunity(t *testing.T) {
-	testE2eUserTerminalRepositories(t, &userTerminalSettings{})
+func TestE2eTerminalRepositoriesOnCommunity(t *testing.T) {
+	testE2eTerminalRepositories(t, &userTerminalSettings{})
 }
 
-func TestE2eUserTerminalRepositoriesOnPro(t *testing.T) {
-	testE2eUserTerminalRepositories(t, &userTerminalSettings{pro: true})
+func TestE2eTerminalRepositoriesOnPro(t *testing.T) {
+	testE2eTerminalRepositories(t, &userTerminalSettings{pro: true})
 }
 
 // Makes a repository, deletes it, brings it back and gives a site a burner, whose mail arrives.
-func testE2eUserTerminalRepositories(t *testing.T, settings *userTerminalSettings) {
+func testE2eTerminalRepositories(t *testing.T, settings *userTerminalSettings) {
 	binary, password := requireUserTerminal(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)

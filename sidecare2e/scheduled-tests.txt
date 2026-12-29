@@ -113,20 +113,14 @@ full stack - sidecare2e TestE2eMailCategoryLooksLikeOrdinaryMail TestE2eIndexerE
 full stack - sidecare2e TestE2eIndexerEnclaveReceivesAColleaguesFirstMail TestE2eHome8LogStays TestE2eTool1TermsOpenPaidSearch tags=sidecar_testhooks
 
 # The real programs in the hands of a person, and a real mail server beside them.
-# Not scheduled: TestE2eMailUnderRealProofsToAServerOnTls12WithDataAlone, for no campaign gives it a built smtpproofcheck (UR_E2E_PROOF_CHECK).
-# Not scheduled: TestE2eMailUnderRealProofsToAServerOnTls13WithChunking, for no campaign gives it a built smtpproofcheck (UR_E2E_PROOF_CHECK).
-# Not scheduled: TestE2eUserPhoneMailsTheInternet, for no campaign gives it a built smtpproofcheck (UR_E2E_PROOF_CHECK).
 # Not scheduled: TestE2eUserBounce1, for BOUNCE-1 has no row in user-tests.tsv yet. bounce1-private.sh runs it beside a real Postfix.
-# Not scheduled: TestE2eUserTerminalDevicePage, for no campaign gives it the site's page walk and its node (UR_E2E_DEVICE_PAGE_WALK, UR_E2E_DEVICE_PAGE_NODE).
-# Not scheduled: TestE2eUserTerminalInviteEndsWithItsInviter, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
-# Not scheduled: TestE2eUserTerminalInviteLetsAPersonIn, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
-# Not scheduled: TestE2eUserTerminalMailInsideTheNetworkOnCommunity, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
-# Not scheduled: TestE2eUserTerminalMailInsideTheNetworkOnPro, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
-# Not scheduled: TestE2eUserTerminalMailWithTheInternetAndANameOnCommunity, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
-# Not scheduled: TestE2eUserTerminalMailWithTheInternetOnCommunity, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
-# Not scheduled: TestE2eUserTerminalMailWithTheInternetOnPro, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
-# Not scheduled: TestE2eUserTerminalRepositoriesOnCommunity, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
-# Not scheduled: TestE2eUserTerminalRepositoriesOnPro, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
+# Mail that a device really proves, checked by smtpedge's own program. What these and the next rows need is in container/needs.tsv.
+nightly stack - sidecare2e TestE2eMailUnderRealProofsToAServerOnTls12WithDataAlone TestE2eMailUnderRealProofsToAServerOnTls13WithChunking
+nightly stack - sidecare2e TestE2ePhoneMailsTheInternet tags=sidecar_testhooks
+# A person who has nothing but the real `ur` in a terminal, and answers its unlock with the password of the container's own account.
+nightly stack - sidecare2e TestE2eTerminalInviteLetsAPersonIn TestE2eTerminalInviteEndsWithItsInviter TestE2eTerminalDevicePage tags=sidecar_testhooks
+nightly stack - sidecare2e TestE2eTerminalMailInsideTheNetworkOnCommunity TestE2eTerminalMailInsideTheNetworkOnPro TestE2eTerminalRepositoriesOnCommunity TestE2eTerminalRepositoriesOnPro tags=sidecar_testhooks
+nightly stack - sidecare2e TestE2eTerminalMailWithTheInternetOnCommunity TestE2eTerminalMailWithTheInternetOnPro TestE2eTerminalMailWithTheInternetAndANameOnCommunity tags=sidecar_testhooks
 
 # The release kit: installing, updating and removing ur by every method.
 full stack - sidecare2e TestE2eReleaseKitInstallsAndUpdatesByEveryMethod TestE2eReleaseKitRefusesABrokenRelease TestE2eReleaseKitSurvivesACutUpdate TestE2eReleaseKitChangesItsKeys TestE2eReleaseKitReplaysExpiresAndSendsWithoutEnd TestE2eReleaseKitServesARegistryToNpm TestE2eReleaseKitFindsAHomesHarnesses TestE2eReleaseKitUninstallsWhatItInstalled

@@ -36,15 +36,15 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 )
 
-func TestE2eUserTerminalMailWithTheInternetOnCommunity(t *testing.T) {
-	testE2eUserTerminalMailWithTheInternet(t, &userTerminalSettings{internet: true})
+func TestE2eTerminalMailWithTheInternetOnCommunity(t *testing.T) {
+	testE2eTerminalMailWithTheInternet(t, &userTerminalSettings{internet: true, proofVerifier: e2eProofVerifier(t)})
 }
 
-func TestE2eUserTerminalMailWithTheInternetOnPro(t *testing.T) {
-	testE2eUserTerminalMailWithTheInternet(t, &userTerminalSettings{pro: true, internet: true})
+func TestE2eTerminalMailWithTheInternetOnPro(t *testing.T) {
+	testE2eTerminalMailWithTheInternet(t, &userTerminalSettings{pro: true, internet: true, proofVerifier: e2eProofVerifier(t)})
 }
 
-func testE2eUserTerminalMailWithTheInternet(t *testing.T, settings *userTerminalSettings) {
+func testE2eTerminalMailWithTheInternet(t *testing.T, settings *userTerminalSettings) {
 	binary, password := requireUserTerminal(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 18*time.Minute)
