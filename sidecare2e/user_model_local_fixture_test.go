@@ -181,7 +181,8 @@ func (self *userModelMirror) observe(request *http.Request, serve func() (*http.
 		self.inferenceRequests.Add(1)
 	}
 	if self.offline.Load() {
-		return nil, errors.New("the fixture phone is offline")
+		// the connection ends with no answer: any answer that isn't the claim's stops a session (owner decision 1142)
+		return nil, http.ErrAbortHandler
 	}
 	if path == userLocalModelPublisherPath {
 		self.publisherRequests.Add(1)
@@ -265,8 +266,7 @@ func gateUserModelStorage(t testing.TB, world *World, mirror *userModelMirror, p
 		gated := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 			if mirror.offline.Load() {
 				mirror.offlineStorageRequests.Add(1)
-				http.Error(w, "the fixture phone is offline", http.StatusServiceUnavailable)
-				return
+				panic(http.ErrAbortHandler)
 			}
 			capture.ServeHTTP(w, request)
 		})

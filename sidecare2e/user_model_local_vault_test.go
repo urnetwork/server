@@ -21,8 +21,9 @@ import (
 // D-PAR-10), so Sam's open chat reads his note with its tool and answers
 // offline, from the model on his phone and his settings as last read. Its calls
 // wait on the phone and reach his vault, sealed and whole, once it is back. A
-// new chat needs its claim in the vault first (QD-1759, QD-2094), so none
-// starts offline, and the app says so.
+// new chat no longer waits for its claim (owner decision 1142), but its agent's
+// card has to be written first (DESIGN-COMPUTE 7.10, 20.5), so none starts
+// offline yet, and the app says so.
 func TestE2eUserModel1ExistingVaultOffline(t *testing.T) {
 	stock := newUserVariantRun(t, "MODEL-1", "fake-engine")
 	requireUserSdkFixture(t)
@@ -162,8 +163,8 @@ func TestE2eUserModel1ExistingVaultOffline(t *testing.T) {
 		}
 		mirror.offline.Store(true)
 		_, err = view.NewAgent(spec("sam-new-offline"))
-		if err == nil || !strings.Contains(err.Error(), sidecar.ErrSessionClaimUnavailable.Error()) {
-			t.Fatalf("a new chat offline, whose claim the vault can't hold yet: %v", err)
+		if err == nil || !strings.Contains(err.Error(), "evs ") || strings.Contains(err.Error(), sidecar.ErrSessionClaimUnavailable.Error()) {
+			t.Fatalf("a new chat offline, whose agent's card can't be written yet: %v", err)
 		}
 		closing.Screens().Showed("phone", "a new chat offline", err.Error())
 		if host.calls.Load() != 3 || mirror.inferenceRequests.Load() != 0 {
