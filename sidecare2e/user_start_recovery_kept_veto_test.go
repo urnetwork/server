@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -113,7 +114,7 @@ func TestE2eUserStart5KeptVeto(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		words, key := rotateUserStart5Code(t, ctx, laptop.s5NativeUr, desktop.Sidecar(), memberId)
+		words, key := makeUserStart5Code(ctx, t, laptop.s5NativeUr, network, false)
 		defer clear(words)
 		closing.plantRecoveryCode([]string{string(words)})
 		awaitUserStart5NativeWraps(t, ctx, network, key)
@@ -173,18 +174,16 @@ func TestE2eUserStart5KeptVeto(t *testing.T) {
 			return err == nil && strings.Contains(status, "followed, at position ") && !strings.Contains(status, "stopped before"), err
 		})
 
-		// it signs and seals again: a repository of Dana's
-		made := &sidecar.GitRepositoryView{}
-		if answer, err := laptop.run(ctx, "repo", "create", "After the thief", "--json"); err != nil || json.Unmarshal([]byte(answer), made) != nil || made.RepoId == (sidecar.Id{}) {
-			t.Fatalf("the laptop makes a repository once it follows the network again: %v\n%s", err, answer)
+		// it signs and seals again: a repo that Dana makes there
+		git, err := exec.LookPath("git")
+		if err != nil {
+			t.Fatal("requires stock Git")
 		}
-		config := awaitUserStart5Revoked(ctx, t, desktop, sequencer, network, thiefId)
-		if config.State().Repo(made.RepoId) == nil {
-			t.Error("the desktop does not know the repository that the laptop made")
-		}
-
-		// a new code, for the compromise it is
-		fresh, freshKey := rotateUserStart5Code(t, ctx, laptop.s5NativeUr, desktop.Sidecar(), memberId, "--compromise")
+		laptopStore := &userStore1Journey{world: world, git: git}
+		laptopStore.makeRepo(ctx, t, laptop, "notes")
+		// and a new code, for the compromise it is, on the computer that can ask for her
+		awaitUserStart5Revoked(ctx, t, desktop, sequencer, network, thiefId)
+		fresh, freshKey := makeUserStart5Code(ctx, t, laptop.s5NativeUr, network, true)
 		defer clear(fresh)
 		closing.plantRecoveryCode([]string{string(fresh)})
 		if bytes.Equal(key, freshKey) {
@@ -198,7 +197,7 @@ func TestE2eUserStart5KeptVeto(t *testing.T) {
 			t.Errorf("the laptop still asks about the phone Dana revoked: %v", asked)
 		}
 
-		awaitUserStart5Revoked(ctx, t, desktop, sequencer, network, thiefId)
+		config := awaitUserStart5Revoked(ctx, t, desktop, sequencer, network, thiefId)
 		closing.leaveOut("the veto stores and sends nothing of Dana's that a balance pays for: TestE2eUserStart5 reads the ledger", sidecartest.CaseCheckMoney)
 		closing.expect(&caseNetwork{
 			network: world.Network, client: config,
@@ -295,7 +294,7 @@ func TestE2eUserStart5ToldVeto(t *testing.T) {
 			return !core.Status().WitnessedAt.IsZero(), nil
 		})
 
-		words, key := rotateUserStart5Code(t, ctx, laptop.s5NativeUr, desktop.Sidecar(), memberId)
+		words, key := makeUserStart5Code(ctx, t, laptop.s5NativeUr, network, false)
 		defer clear(words)
 		closing.plantRecoveryCode([]string{string(words)})
 		awaitUserStart5NativeWraps(t, ctx, network, key)

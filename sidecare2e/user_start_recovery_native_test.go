@@ -124,7 +124,7 @@ func TestE2eUserStart5Terminal(t *testing.T) {
 		if err != nil {
 			t.Fatalf("write the pre-loss file: %v", err)
 		}
-		words, key := rotateUserStart5Code(t, ctx, donor, owner.Sidecar(), network.MemberId())
+		words, key := makeUserStart5Code(ctx, t, donor, network, false)
 		defer clear(words)
 		closing.plantRecoveryCode([]string{string(words)})
 		awaitUserStart5NativeWraps(t, ctx, network, key)
@@ -359,26 +359,39 @@ func awaitUserStart5NativeWraps(t testing.TB, ctx context.Context, network *Worl
 
 const userStart5NativeCodeHeader = "Your new recovery code, shown this once. Write it down and keep it apart from this device:"
 
-// Dana makes a new code, flags as `ur keychain recovery-rotate` takes them: its words, and its key's hash. The computer of
-// native has no part that can ask her for its password, and didn't start her network, so her yes in its terminal binds
-// nothing there and shows no word (§5.9; owner decisions 1230, 1475). She makes the code on starter, a device of hers that
-// asks for nothing in this case. What `ur` shows of a code that it bound, sidecar/cli's own tests hold.
-func rotateUserStart5Code(t testing.TB, ctx context.Context, native *s5NativeUr, starter *sidecar.Sidecar, memberId sidecar.Id, flags ...string) ([]byte, []byte) {
+// Dana asks for a new code at native's terminal with `ur keychain recovery-rotate`. A code needs the computer's own unlock
+// (owner decisions 1151 and 1230), which this computer has nothing to ask with: it shows no words, binds nothing and says
+// so. She makes the code on her other computer then. Answers the words and the hash of the key they bind.
+func makeUserStart5Code(ctx context.Context, t testing.TB, native *s5NativeUr, network *WorldNetwork, compromise bool) ([]byte, []byte) {
 	t.Helper()
-	stdio, terminal, err := runUserStart5NativeTerminal(ctx, t, native, append([]string{"keychain", "recovery-rotate"}, flags...),
-		userStart5NativePrompt{"rotate the recovery code?", []byte("y"), false})
-	defer clear(terminal)
-	defer clear(stdio)
-	if bytes.Contains(terminal, []byte(userStart5NativeCodeHeader)) {
-		t.Fatalf("a computer that can't ask for its password shows a new recovery code: %v", err)
+	core := network.Owner().Sidecar()
+	config := core.ConfigFollower().Client()
+	bound := func() []byte {
+		if err := config.CatchUp(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return config.State().Member(network.MemberId()).GetRecoveryKeySha256()
 	}
-	// nothing private was shown, so what it says may be told
-	const refusal = "no recovery code was bound: "
-	const way = "Install it, then get your 12 words: ur keychain recovery-rotate"
-	if exit := (*exec.ExitError)(nil); !errors.As(err, &exit) || !bytes.Contains(stdio, []byte(refusal)) || !bytes.Contains(stdio, []byte(way)) {
-		t.Fatalf("a computer that can't ask for its password does not refuse the new code with what helps: %v\n%s", err, stdio)
+	before := bound()
+	arguments := []string{"keychain", "recovery-rotate"}
+	if compromise {
+		arguments = append(arguments, "--compromise")
 	}
-	rotation := rotateUserRecoveryCode(ctx, t, starter, memberId, slices.Contains(flags, "--compromise"))
+	stdio, terminal, err := runUserStart5NativeTerminal(ctx, t, native, arguments, userStart5NativePrompt{"rotate the recovery code?", []byte("y"), false})
+	if err == nil || bytes.Contains(terminal, []byte(userStart5NativeCodeHeader)) || bytes.Contains(stdio, []byte(userStart5NativeCodeHeader)) {
+		clear(terminal)
+		clear(stdio)
+		t.Fatal("a computer that can't ask for its person made a recovery code")
+	}
+	for _, want := range []string{"no recovery code was bound: ", "Install it, then get your 12 words: ur keychain recovery-rotate"} {
+		if !bytes.Contains(stdio, []byte(want)) {
+			t.Fatalf("ur does not say %q where it can't ask for the computer's unlock: %v\n%s", want, err, stdio)
+		}
+	}
+	if after := bound(); !bytes.Equal(before, after) {
+		t.Fatal("a refused rotation changed the code that counts")
+	}
+	rotation := rotateUserRecoveryCode(ctx, t, core, network.MemberId(), compromise)
 	return []byte(strings.Join(rotation.Words, " ")), rotation.KeySha256
 }
 
