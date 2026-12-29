@@ -164,7 +164,7 @@ func (self *wasm14Builder) GoAppToolchain() (string, int64) { return runtime.Ver
 // The Go app's folder in Dana's repo, and the count that its runs keep there.
 type wasm14World struct {
 	*hstr17World
-	// what the file with the count holds by now, and its version
+	// what the file with the count holds by now, and its version, which is the repo's newest until the first run writes it
 	count   string
 	version uint64
 }
@@ -254,7 +254,7 @@ func TestE2eUserWasm14(t *testing.T) {
 		run := func(sha256 string) *hstr16Call {
 			return hstr16Tool(sidecar.HarnessToolGoRun, map[string]any{"repo": self.values["repo"], "path": wasm14Folder, "sha256": sha256})
 		}
-		write := func(source string, version int) *hstr16Call {
+		write := func(source string, version uint64) *hstr16Call {
 			return hstr16Tool(sidecar.HarnessToolEvsWrite, map[string]any{"repo": self.values["repo"], "path": wasm14Folder + "/main.go", "content": source, "base_version": version})
 		}
 		agent := self.room.start(ctx, hstr16Strong)
@@ -281,11 +281,14 @@ func TestE2eUserWasm14(t *testing.T) {
 		made := write(wasm14Source(wasm14Said), 0)
 		turn, first := builds("Count the lantern orders.", &hstr16Turn{calls: []*hstr16Call{made}})
 		var written struct {
-			Version int `json:"version"`
+			Version uint64 `json:"version"`
 		}
-		if result := turn.call(t, made.id); result.failed || json.Unmarshal(result.details, &written) != nil || written.Version == 0 {
-			t.Fatalf("writing the program answers %q with %s", result.text, result.details)
+		// a new file takes the repo's next version (§11.7)
+		if result := turn.call(t, made.id); result.failed || json.Unmarshal(result.details, &written) != nil || written.Version != self.version+1 {
+			t.Fatalf("writing the program answers %q with %s, want version %d", result.text, result.details, self.version+1)
 		}
+		// and so does the file that go_build keeps beside the source, which the count's first version comes after
+		self.version = written.Version + 1
 		requireWasm14Said(t, self.runsApp(ctx, t, agent, "Run it.", run(first), wasm14Plan(t, "Run it.")), "yes", wasm14Said)
 		if agent.Run().Tainted() {
 			t.Error("a Go app that read Dana's own files tainted its agent")
