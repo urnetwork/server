@@ -225,6 +225,11 @@ func givesUpHome4StopHolding(ctx context.Context, t testing.TB, world *userVaria
 		t.Fatalf("the laptop is gone and the storage's way back to the NAS stands at %q, %v: %q\n%s", open, err, words, nas.recentLog())
 	}
 	said := "nothing"
+	defer func() {
+		if t.Failed() {
+			t.Logf("the storage's way back to the NAS stood last as: %s", said)
+		}
+	}()
 	awaitPassiveVaultWithinT3(t, ctx, home3Redial, "the storage's way back to the NAS to wait for the laptop", func(ctx context.Context) (bool, error) {
 		migrations, err := readHome4Migrations(ctx, nas)
 		if err != nil {
@@ -397,6 +402,8 @@ func TestE2eUserHome4RemovalGivenUp(t *testing.T) {
 		awaitFeatStoreTaken(ctx, t, laptop, "the store's move to the laptop")
 		allUse(laptop)
 		notes.write(ctx, t, "Go on at the laptop")
+		freesFeatStoreLeft(ctx, t, nas)
+		usesHome4Store(ctx, t, nas, laptop)
 		// the NAS has read all it wants of the laptop, so what the laptop sends from here on is the store it gives
 		photos.awaitExport(ctx, t, nas, photosFiles)
 		awaitFeatFollowed(ctx, t, notes.journey, nas, notes.clone.head(ctx, t))
@@ -542,11 +549,14 @@ func TestE2eUserHome4StopsHoldingStorage(t *testing.T) {
 			endFeatPlan(ctx, t, world.Network.NetworkId)
 			restart(sidecar.StorageModeHosted)
 			requireFeatStays(ctx, t, nas)
+			freesFeatStoreLeft(ctx, t, nas)
+			nas.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 			bringsFeatStoreHome(ctx, t, nas)
 			stopped = world.HostedTip(ctx, t)
 		} else {
 			takesHome4Store(ctx, t, laptop)
 			awaitFeatStoreTaken(ctx, t, laptop, "the store's move to the laptop")
+			freesFeatStoreLeft(ctx, t, nas)
 		}
 		reached("the storage at the " + holder.Name)
 		for _, native := range []*userVariantNative{nas, laptop} {
