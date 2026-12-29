@@ -254,6 +254,7 @@ func (self *userDec15) remove(t testing.TB, ctx context.Context, member *userPla
 	if _, err := self.team.RemoveMember(ctx, self.ben.member, self.ben.devices[0].T3Device, member.member); err != nil {
 		t.Fatal(err)
 	}
+	member.hearRemoval(t, ctx)
 }
 
 // Waits until none of devices uses a login.
