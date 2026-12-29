@@ -49,6 +49,10 @@ const (
 // A row of the plan's index of cases: its id and its milestone.
 var noticePlanRow = regexp.MustCompile(`(?m)^\| \[([A-Z0-9]+-\d+)\]\(#[^)]*\) \| .* \| P\d \| (.*?) \| .*? \|$`)
 
+// What a row's milestone says of a case that holds another gate than version 0's: a later pass, the joined release and what
+// it adds, the skills' opening check, or the build that shows a feature (INTEGRATION.md 10.7's gates).
+var noticePlanOtherGate = regexp.MustCompile(`second pass|third pass|this release|version 1|before launch|^with `)
+
 // The plan's own count of version 0's cases.
 var noticePlanCount = regexp.MustCompile(`Version 0 ships when its (\d+) tests`)
 
@@ -534,7 +538,7 @@ func readNoticeVersionZero(t testing.TB, plan string) map[string]string {
 	}
 	cases := map[string]string{}
 	for _, row := range noticePlanRow.FindAllStringSubmatch(plan, -1) {
-		if strings.Contains(row[2], "second pass") {
+		if noticePlanOtherGate.MatchString(row[2]) {
 			continue
 		}
 		if sections[row[1]] == "" {
