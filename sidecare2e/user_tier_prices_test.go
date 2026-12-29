@@ -47,6 +47,13 @@ const (
 	tierPriceKimi     = "moonshotai/Kimi-K3-TEE"
 )
 
+// A release with the larger desktop models of DESIGN-COMPUTE §48.12's row, which this release doesn't pin.
+const tierLargerLocalRelease = `{"label":"Gemma 4","packages":[
+	{"model":"gemma-4-e2b","variant":"E2B","device_class":"phone","context_window":32768},
+	{"model":"gemma-4-e4b","variant":"E4B","device_class":"laptop","context_window":32768,"memory_gib":16},
+	{"model":"gemma-4-12b","variant":"12B","device_class":"desktop","context_window":131072},
+	{"model":"gemma-4-26b-a4b","variant":"26B A4B","device_class":"desktop","context_window":131072}]}`
+
 // A release whose local model is another, with remote harnesses, in the form
 // the release cut exports.
 const tierOtherLocalRelease = `{"label":"Juniper 2","remote_use":true,"packages":[

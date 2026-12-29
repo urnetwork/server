@@ -751,7 +751,10 @@ func TestE2eUserTier20(t *testing.T) {
 			defer world.seller.stateLock.Unlock()
 			return slices.Clone(world.seller.models)
 		}
-		const gemma = "E2B on phones · E4B on laptops · 12B or 26B A4B on desktops"
+		const (
+			gemma  = "E2B on phones · E4B on laptops · E4B on desktops"
+			larger = "E2B on phones · E4B on laptops · 12B or 26B A4B on desktops"
+		)
 
 		// The first hour lists the design's prices of 2026-12-16.
 		start := world.jobClock.Now()
@@ -759,11 +762,11 @@ func TestE2eUserTier20(t *testing.T) {
 		first := world.read(ctx, laptop)
 		before := table()
 		first.requireModels(t, "the first list", before, nil)
-		first.requireLocal(t, "Gemma 4", "32K–128K", gemma, false)
+		first.requireLocal(t, "Gemma 4", "32K", gemma, false)
 		first.requireRates(t)
 		first.requireCard(t, "the first list", start, before)
 		if devices := first.list.LocalModel.Devices; len(devices) != 3 || devices[1].DeviceClass != "laptop" || devices[1].MemoryGib != 16 ||
-			devices[0].ContextWindow != 32*tierKib || devices[1].ContextWindow != 32*tierKib || devices[2].ContextWindow != 128*tierKib {
+			devices[0].ContextWindow != 32*tierKib || devices[1].ContextWindow != 32*tierKib || devices[2].ContextWindow != 32*tierKib || devices[2].MemoryGib != 16 {
 			t.Fatalf("the local row's devices are %+v", devices)
 		}
 
@@ -835,10 +838,13 @@ func TestE2eUserTier20(t *testing.T) {
 		world.read(ctx, laptop).requireModels(t, "a measured cache use", measured, map[string]int64{tierPriceQwen38: 5_000})
 
 		// A release with other local packages, and one with remote harnesses.
-		restore := controller.Testing_UseComputeTierLocalRelease(t, []byte(tierOtherLocalRelease))
+		restore := controller.Testing_UseComputeTierLocalRelease(t, []byte(tierLargerLocalRelease))
+		world.read(ctx, laptop).requireLocal(t, "Gemma 4", "32K–128K", larger, false)
+		restore()
+		restore = controller.Testing_UseComputeTierLocalRelease(t, []byte(tierOtherLocalRelease))
 		world.read(ctx, laptop).requireLocal(t, "Juniper 2", "32K–96K", "S on phones · M on laptops · L on desktops", true)
 		restore()
-		world.read(ctx, laptop).requireLocal(t, "Gemma 4", "32K–128K", gemma, false)
+		world.read(ctx, laptop).requireLocal(t, "Gemma 4", "32K", gemma, false)
 
 		// A refreshed score that no longer supports a Good for line flags it.
 		data, err := computemodel.ComputeFrontierReleaseData()
@@ -1056,8 +1062,8 @@ func TestE2eUserTier20Page(t *testing.T) {
 		}
 
 		const (
-			gemma    = "E2B on phones · E4B on laptops · 12B or 26B A4B on desktops"
-			contexts = "Context: phones and 16 GB laptops 32K · desktops up to 128K"
+			gemma    = "E2B on phones · E4B on laptops · E4B on desktops"
+			contexts = "Context: phones, 16 GB laptops, and 16 GB desktops 32K"
 		)
 		show := func(label string) (*tierPriceReading, *tierPage) {
 			reading := world.read(ctx, laptop)
@@ -1079,11 +1085,11 @@ func TestE2eUserTier20Page(t *testing.T) {
 		plans.requirePlans(t)
 		shut := page.prices(t, false, "")
 		shut.requireRates(t)
-		shut.requireLocal(t, "Gemma 4", gemma, "32K–128K", contexts, false)
+		shut.requireLocal(t, "Gemma 4", gemma, "32K", contexts, false)
 		shut.requireCard(t, reading, start)
 		open := page.prices(t, true, `[data-open] thead button`)
 		open.requireModels(t, reading)
-		open.requireLocal(t, "Gemma 4", gemma, "32K–128K", contexts, false)
+		open.requireLocal(t, "Gemma 4", gemma, "32K", contexts, false)
 		// A tap on a price shuts them again.
 		page.prices(t, false, `[data-model] button`).requireModels(t, reading)
 		page.close()
@@ -1106,9 +1112,15 @@ func TestE2eUserTier20Page(t *testing.T) {
 			t.Fatalf("a day after the raise the list has %+v", kimi)
 		}
 
-		// Another release's local model, one with remote harnesses.
-		restore := controller.Testing_UseComputeTierLocalRelease(t, []byte(tierOtherLocalRelease))
-		defer restore()
+		// Another release's local models: larger ones on desktops, and one with remote harnesses.
+		restore := controller.Testing_UseComputeTierLocalRelease(t, []byte(tierLargerLocalRelease))
+		_, page = show("larger local models")
+		page.prices(t, true, `[data-open] thead button`).requireLocal(t, "Gemma 4", "E2B on phones · E4B on laptops · 12B or 26B A4B on desktops",
+			"32K–128K", "Context: phones and 16 GB laptops 32K · desktops up to 128K", false)
+		page.close()
+		restore()
+		restore = controller.Testing_UseComputeTierLocalRelease(t, []byte(tierOtherLocalRelease))
+		defer func() { restore() }()
 		reading, page = show("another local model")
 		page.prices(t, true, `[data-open] thead button`).requireLocal(t, "Juniper 2", "S on phones · M on laptops · L on desktops", "32K–96K",
 			"Context: phones and 16 GB laptops 32K · desktops up to 96K", true)
