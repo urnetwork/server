@@ -97,8 +97,6 @@ func TestE2eUserHome4MailMerges(t *testing.T) {
 		closing.Screens().Says(phone.Name, "its move", "done")
 		merged := map[string]int{}
 		statements := append(home.mailOn(desktop), "indexer_set by "+desktop.Name, "sidecar_admit by "+desktop.Name)
-		// his phone opened first here, so forwarding's Delegation is its own
-		statements[slices.Index(statements, "delegation by "+desktop.Name)] = "delegation by " + phone.Name
 		for index := range migration.Repos.Len() {
 			repo := migration.Repos.Get(index)
 			if repo.ClashId != nil && repo.Kind != protocol.RepoKind_REPO_KIND_CONFIG.String() {

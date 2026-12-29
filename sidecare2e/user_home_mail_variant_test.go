@@ -1131,10 +1131,9 @@ func (self *userHome9Friend) network9() *caseNetwork {
 	}
 }
 
-// The statements of the device that turned the mail on, which opened its app first.
+// The statements of the device that turned the mail on. The close takes its own forwarding Delegation when it comes.
 func (self *userHome9) mailOn(receiver *bwApp) []string {
-	// forwarding's Delegation, which the app that opens first writes by itself
-	statements := []string{"delegation by " + receiver.Name}
+	statements := []string{}
 	for _, kind := range []string{"key_register", "repo_create(mailcfg)", "repo_create(mailbox)"} {
 		statements = append(statements, kind+" by "+receiver.Name)
 	}
