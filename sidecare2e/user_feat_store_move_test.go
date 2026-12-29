@@ -52,8 +52,8 @@ var featStatedLine = regexp.MustCompile(`(?m)^stated: reviewed, 1 commits; entry
 // How `ur indexer add --store` says that the store another device holds comes over.
 const featStoreComes = "moves here by itself"
 
-// What git says on the device that holds the store while the store goes to another one, where nothing holds the push.
-const featStoreMoving = "storage is moving to another device: push again once ur storage status shows it there"
+// What git says on the device that holds the store while the store goes elsewhere, where nothing holds the push.
+const featStoreMoving = "storage is moving: push again once ur storage status shows it at its new place"
 
 // Why a move pauses while the store it goes to still deletes what it gave away before, a while after that move.
 const featMoveStillFreeing = "the store still deletes the copy of this repo it gave away earlier"
