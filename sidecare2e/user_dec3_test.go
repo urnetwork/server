@@ -528,6 +528,8 @@ func addUserDec3SeatBuyer(ctx context.Context, world *computeLedgerStripeFixture
 		t.Fatalf("an Admin asked for a seat's price and for the seat with HTTP %d and %d, and %d charges", quoted, sold, len(store.charged()))
 	}
 
+	// the app writes a purchase down before it sends it, and sells nothing where it can't
+	keepUserSdkSignIn(t, anaPhone)
 	anaPlan := anaPhone.space.GetApi().OpenSidecarTeamPlanViewController()
 	defer anaPlan.Close()
 	anaPlan.Start()

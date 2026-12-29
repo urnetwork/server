@@ -227,7 +227,9 @@ func newUserDec14Operator(world *userTeeWorld) *userDec14Operator {
 		_, slug, _ := strings.Cut(disclosure.Id, ":")
 		names = append(names, slug)
 	}
-	self.release = &sidecar.ComputePolicyProductionRelease{DenyIdentifiers: self.registry, ApprovedIdentities: names, ExternalAuditPassed: true}
+	// the fixture's texts say of no audit that it is still to come
+	self.release = &sidecar.ComputePolicyProductionRelease{DenyIdentifiers: self.registry, ApprovedIdentities: names,
+		ExternalAuditPassed: true, EnclaveAuditPassed: true}
 	return self
 }
 

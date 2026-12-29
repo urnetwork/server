@@ -398,9 +398,11 @@ func TestE2eUserDec9(t *testing.T) {
 		awaitUserModel9(t, ctx, map[string]sidecar.ModelEgress{sidecar.PlanIdChatGpt: exit}, laptop)
 		skip := len(userPlanCalls(t, chat))
 		answer()
-		if said := terminal.planRun(t, ctx, "infer", "--model="+userPlanChatGptModel, userDec9ByAttic); strings.TrimSpace(said) != userDec9Answer {
+		said := terminal.planRun(t, ctx, "infer", "--model="+userPlanChatGptModel, userDec9ByAttic)
+		if strings.TrimSpace(said) != userDec9Answer {
 			t.Fatalf("her laptop's call by the attic: %s", said)
 		}
+		showedPlanAnswer(laptop.Name, said, userDec9Answer)
 		requireUserPlanSources(t, chat, skip, attic.leaf.device)
 		for _, room := range append(slices.Clone(rooms), indexer) {
 			plans.requireNoLogin(t, ctx, room, login)
