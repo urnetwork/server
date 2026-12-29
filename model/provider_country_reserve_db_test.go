@@ -203,6 +203,11 @@ func TestCountryReserveKeepsTheChecksRunning(t *testing.T) {
 			}
 		}
 
+		// checked is not offered: a redial that reads the rules through is refused it
+		readThrough, err := readProviderHardExclusions(ctx, []server.Id{held, unmeasured})
+		connect.AssertEqual(t, err, nil)
+		connect.AssertEqual(t, readThrough, map[server.Id]bool{unmeasured: true})
+
 		// its first check passes
 		egressTestHealth(ctx, unmeasured, server.NowUtc(), 1, 0)
 		egressTestPasses(ctx, t)
