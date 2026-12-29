@@ -201,22 +201,26 @@ func siteLinkFiles(t testing.TB, from string, to string) {
 }
 
 // Nginx rules with add_header_inherit's merge written out: a block with headers of its own also gets those of the
-// blocks around it, up to the one that says merge, which older Nginx would drop there.
+// blocks around it, up to the one that says merge, which older Nginx would drop there. One that says off gets none of
+// them, which older Nginx does by itself for a block with headers of its own, so the word goes. An off with no header
+// beside it stays, and that Nginx refuses it: it has no way to say so.
 func siteInheritedHeaders(config string) string {
 	type block struct {
 		first   int
 		headers []string
 		merge   bool
-		parent  int
+		// The line that says off, -1 for none.
+		offAt  int
+		parent int
 	}
 	lines := strings.Split(config, "\n")
-	blocks := []*block{{first: -1, parent: -1}}
+	blocks := []*block{{first: -1, offAt: -1, parent: -1}}
 	at := 0
 	for i, line := range lines {
 		switch text := strings.TrimSpace(line); {
 		case strings.HasPrefix(text, "#"):
 		case strings.HasSuffix(text, "{"):
-			blocks = append(blocks, &block{first: i, parent: at})
+			blocks = append(blocks, &block{first: i, offAt: -1, parent: at})
 			at = len(blocks) - 1
 		case text == "}":
 			at = max(0, blocks[at].parent)
@@ -224,15 +228,21 @@ func siteInheritedHeaders(config string) string {
 			blocks[at].headers = append(blocks[at].headers, line)
 		case text == "add_header_inherit merge;":
 			blocks[at].merge = true
+		case text == "add_header_inherit off;":
+			blocks[at].offAt = i
 		}
 	}
-	added := map[int][]string{}
+	added, dropped := map[int][]string{}, map[int]bool{}
 	for _, each := range blocks {
 		if len(each.headers) == 0 || each.merge {
 			continue
 		}
+		if 0 <= each.offAt {
+			dropped[each.offAt] = true
+			continue
+		}
 		headers := []string{}
-		for parent := each.parent; 0 <= parent; parent = blocks[parent].parent {
+		for parent := each.parent; 0 <= parent && blocks[parent].offAt < 0; parent = blocks[parent].parent {
 			headers = append(headers, blocks[parent].headers...)
 			if blocks[parent].merge {
 				added[each.first] = headers
@@ -242,12 +252,14 @@ func siteInheritedHeaders(config string) string {
 	}
 	merged := []string{}
 	for i, line := range lines {
-		merged = append(append(merged, line), added[i]...)
+		if !dropped[i] {
+			merged = append(append(merged, line), added[i]...)
+		}
 	}
 	return strings.Join(merged, "\n")
 }
 
-// The merge reaches a location with headers of its own, and no other server.
+// The merge reaches a location with headers of its own, none that says off, and no other server.
 func TestSiteInheritedHeaders(t *testing.T) {
 	config := siteInheritedHeaders(`server {
     add_header 'Policy' "a" always;
@@ -257,6 +269,13 @@ func TestSiteInheritedHeaders(t *testing.T) {
         add_header 'Cache' 'b';
     }
     location = /none {
+    }
+    location = /off {
+        add_header_inherit off;
+        add_header 'Policy' "e" always;
+    }
+    location = /off-alone {
+        add_header_inherit off;
     }
 }
 server {
@@ -274,6 +293,12 @@ server {
         add_header 'Cache' 'b';
     }
     location = /none {
+    }
+    location = /off {
+        add_header 'Policy' "e" always;
+    }
+    location = /off-alone {
+        add_header_inherit off;
     }
 }
 server {

@@ -132,6 +132,13 @@ func (self *userOffComputer) Export(ctx context.Context, t testing.TB, offered [
 	if count := strings.Count(result.Stdout, "  already in your storage"); count == 0 || len(kinds) < count {
 		t.Fatalf("%s: ur finds %d of the export's %d repos in the storage it was made of:\n%s", self.Name, count, len(kinds), result.Stdout)
 	}
+	// nothing of it is left aside: a part that doesn't open, or that a newer version made, has a line of its own
+	for _, line := range strings.Split(result.Stdout, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if strings.HasPrefix(line, "   -  ") && !strings.HasSuffix(line, "  already in your storage") || strings.Contains(line, "made by a newer version") {
+			t.Fatalf("%s: ur leaves out a part of a whole export, %q:\n%s", self.Name, line, result.Stdout)
+		}
+	}
 	return exported[2]
 }
 

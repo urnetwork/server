@@ -54,6 +54,28 @@ type userFlSupportRoute struct {
 	hostless bool
 }
 
+// The line of the notice that names the route's company and the days it keeps what it reads, which a policy with a company
+// on its list must have (DESIGN-COMPUTE 28.13, the companies' form); "" for a route without one.
+func (self *userFlSupportRoute) companyLine() string {
+	if self.company == "" || self.unnamed {
+		return ""
+	}
+	return self.company + " reads it and keeps it 0 days."
+}
+
+// What the notice says could be exposed, as the policy signs it: the route's own list, else the fixture's, and the
+// company's line.
+func (self *userFlSupportRoute) signedExposed() []string {
+	exposed := []string{"The support conversation includes only the submitted fixture."}
+	if self.exposed != nil {
+		exposed = slices.Clone(self.exposed)
+	}
+	if line := self.companyLine(); line != "" {
+		exposed = append(exposed, line)
+	}
+	return exposed
+}
+
 // The release's signed compute policy, as every device here installs it.
 type userFlSupportPolicy struct {
 	release  *computetest.FakeComputePolicy
@@ -108,13 +130,10 @@ func (self *userFlSupportPolicy) publish(t testing.TB, route *userFlSupportRoute
 	}
 	notice.Version, notice.Revision, notice.GraceDays, notice.SinceMs = route.version, route.revision, 0, self.notice.SinceMs
 	notice.Locales[0].Summary = route.summary
-	notice.Locales[0].Exposed = []string{"The support conversation includes only the submitted fixture."}
+	notice.Locales[0].Exposed = route.signedExposed()
 	notice.Locales[0].Private = []string{"Other fixture records stay private."}
 	if route.exposed != nil {
-		notice.Locales[0].Exposed, notice.Locales[0].Private = slices.Clone(route.exposed), route.private
-	}
-	if route.company != "" && !route.unnamed {
-		notice.Locales[0].Exposed = append(notice.Locales[0].Exposed, route.company+" reads it and keeps it 0 days.")
+		notice.Locales[0].Private = route.private
 	}
 	signed, err := self.release.Sign(policy, computetest.FakePolicySignerPolicy)
 	if err != nil {

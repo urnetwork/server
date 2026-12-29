@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -130,6 +131,8 @@ type home1Harness struct {
 	home   string
 	// the hook command of each event, as the settings file holds it
 	hooks map[string][]string
+	// the harness's own process while a whole session runs, nil where the test starts the hooks itself
+	process *userTeam6Session
 }
 
 // `ur install claude`, with Sam's yes to what its screen shows. The yes makes her vault too, which on a lone device
@@ -200,6 +203,12 @@ func (self *home1Harness) hook(ctx context.Context, t testing.TB, folder string,
 	if err != nil {
 		t.Fatal(err)
 	}
+	if self.process != nil {
+		if code, output := self.process.ur(t, string(data), words[1:]...); code != 0 {
+			t.Fatalf("the %s hook: exit %d\n%s", event, code, output)
+		}
+		return
+	}
 	command := self.native.command(ctx, words[1:]...)
 	command.Dir, command.Stdin = folder, bytes.NewReader(data)
 	if output, err := command.CombinedOutput(); err != nil {
@@ -207,9 +216,17 @@ func (self *home1Harness) hook(ctx context.Context, t testing.TB, folder string,
 	}
 }
 
-// One session: Sam asks for a file, and the agent writes it.
+// One session: Sam asks for a file, and the agent writes it. The harness is a process of its own: what runs below it is an
+// agent's, and Sam's terminals, which the test starts, are not (owner decision 1171).
 func (self *home1Harness) session(ctx context.Context, t testing.TB, folder string, prompt string, path string, body string) {
 	t.Helper()
+	self.process = newUserTeam6Session(ctx, t, self.native.command(ctx), folder)
+	defer func() {
+		if err := errors.Join(self.process.asks.Close(), self.process.process.Wait()); err != nil {
+			t.Errorf("Claude Code ends: %v", err)
+		}
+		self.process = nil
+	}()
 	self.hook(ctx, t, folder, "SessionStart", map[string]any{"source": "startup", "model": "recorded-model"})
 	self.hook(ctx, t, folder, "UserPromptSubmit", map[string]any{"prompt": prompt})
 	full := filepath.Join(folder, path)
@@ -435,7 +452,7 @@ func TestE2eUserHome1(t *testing.T) {
 		if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
 			t.Errorf("Sam's content went to the hosted services: %+v", calls)
 		}
-		if calls := world.Ingress.Calls(userVariantLaptop, "api", "/network/config"); len(calls) != 0 {
+		if calls := homeLogCallsPastQuestions(world.Ingress.Calls(userVariantLaptop, "api", "/network/config")); len(calls) != 0 {
 			t.Errorf("the island asked api for its config: %+v", calls)
 		}
 		if tip := world.HostedTip(ctx, t); tip != 0 {

@@ -157,6 +157,9 @@ type userVariantNative struct {
 
 // Dana's network on one variant: hosted, or with its store on a device of hers.
 type userVariantWorld struct {
+	// when devices were let in at the NAS (paceApprovals)
+	approvedAt []time.Time
+
 	World    *World
 	Space    *sdk.NetworkSpace
 	Settings *userVariantSettings
@@ -420,8 +423,24 @@ var userVariantApproveLine = regexp.MustCompile(`ur approve device ([0-9a-f-]{36
 // `ur approve device` on the NAS up to its question, with the number it shows.
 func (self *userVariantWorld) previewAdmission(ctx context.Context, t testing.TB, sidecarId string) (*userVariantTerminal, string) {
 	t.Helper()
+	self.paceApprovals(ctx, t)
 	approving := self.Nas.Terminal(ctx, t, "approve", "device", sidecarId)
 	return approving, userVariantNumber(t, approving.Await("[y/N] "))
+}
+
+// Waits until the NAS takes one more yes: a computer asks for its unlock only so often within a minute
+// (sidecar.PersonUnlockSettings), and says to wait after that. One is left for what else the case asks there.
+func (self *userVariantWorld) paceApprovals(ctx context.Context, t testing.TB) {
+	t.Helper()
+	settings := sidecar.DefaultPersonUnlockSettings()
+	if most := settings.PromptMaxCount - 1; most <= len(self.approvedAt) {
+		select {
+		case <-time.After(time.Until(self.approvedAt[len(self.approvedAt)-most].Add(settings.PromptWindow))):
+		case <-ctx.Done():
+			t.Fatalf("wait to let one more device in: %v", ctx.Err())
+		}
+	}
+	self.approvedAt = append(self.approvedAt, time.Now())
 }
 
 // One group of a safety number, which stands by itself: a page's address on the same screen can have a port of five
@@ -1242,6 +1261,24 @@ func (self *userVariantWorld) policyDevice() *userVariantNative {
 	return nil
 }
 
+// What `ur acl push` asks before it saves.
+const userPolicySaveQuestion = "sign and save this policy as the network's? [y/N] "
+
+// Says yes to what pushing, a `ur acl push`, asks of its own about the access that the policy takes away, until it asks
+// whether to save.
+func awaitUserPolicySave(t testing.TB, pushing *userVariantTerminal) {
+	t.Helper()
+	for asked := pushing.Await("[y/N] "); !strings.HasSuffix(asked, userPolicySaveQuestion); asked = pushing.Await("[y/N] ") {
+		question := asked[strings.LastIndex(asked, "\n")+1:]
+		if !strings.HasPrefix(question, "You lose access that you have now.") &&
+			!strings.HasPrefix(question, "No Owner, Admin or Network admin reaches these any more: ") {
+			t.Fatalf("%s asks a question that its policy has no reason for: %q", pushing.name, asked)
+		}
+		t.Logf("%s: yes to %s", pushing.name, question)
+		pushing.Answer("yes")
+	}
+}
+
 // Saves Dana's policy as the network's and answers the log's position it is in force from: with `ur acl push` and her
 // yes on the terminal of the device that holds the log, on hosted by the network's first device, and on a phone's own
 // island by the phone.
@@ -1255,16 +1292,8 @@ func (self *userVariantWorld) savePolicy(ctx context.Context, t testing.TB, poli
 		words := ""
 		for {
 			pushing := native.Terminal(ctx, t, "acl", "push", path)
-			for asked := pushing.Await("[y/N] "); !strings.HasSuffix(asked, "sign and save this policy as the network's? [y/N] "); asked = pushing.Await("[y/N] ") {
-				// what the policy takes away asks for a yes of its own first, as Community's first policy takes publish from her
-				question := asked[strings.LastIndex(asked, "\n")+1:]
-				if !strings.HasPrefix(question, "You lose access that you have now.") &&
-					!strings.HasPrefix(question, "No Owner, Admin or Network admin reaches these any more: ") {
-					t.Fatalf("ur acl push on the %s asks Dana a question that this policy has no reason for: %q", native.Name, asked)
-				}
-				t.Logf("Dana answers yes on the %s: %s", native.Name, question)
-				pushing.Answer("yes")
-			}
+			// as Community's first policy takes publish from her
+			awaitUserPolicySave(t, pushing)
 			pushing.Answer("yes")
 			said, err := pushing.End()
 			if err != nil && strings.Contains(said, "Run the ACL preview again") && ctx.Err() == nil {

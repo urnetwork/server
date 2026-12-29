@@ -46,6 +46,9 @@ func TestE2eUserBot2HostedFanout(t *testing.T) {
 		limit := 0
 		network, err := world.AddNetwork(ctx, "dana-bot-fanout", 1, func(_ string, settings *sidecar.SidecarSettings) {
 			settings.Harness.RetryCount = 1
+			// a run on a desktop has 200 at work (DESIGN-COMPUTE §53.7, Q-MANY-8), more than there are children here, so
+			// Dana's takes the 32 of every other device, and those past them wait their turn
+			settings.Harness.AgentDesktopConcurrentCount = 0
 			limit = settings.Harness.AgentConcurrentCount
 		})
 		if err != nil {

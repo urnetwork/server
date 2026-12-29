@@ -7,6 +7,7 @@ package sidecare2e
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -20,14 +21,19 @@ func s5Wait(ctx context.Context, check func() error) error {
 	return s5WaitEvery(ctx, 250*time.Millisecond, check)
 }
 
-// The same wait, asking once in every interval.
+// The same wait, asking once in every interval. A last check that ctx's own end cut off says nothing, so the error keeps
+// what the one before it found.
 func s5WaitEvery(ctx context.Context, every time.Duration, check func() error) error {
 	tick := time.NewTicker(every)
 	defer tick.Stop()
+	var found error
 	for last := check(); last != nil; last = check() {
+		if found == nil || ctx.Err() == nil || !errors.Is(last, ctx.Err()) {
+			found = last
+		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("%w: %w", context.Cause(ctx), last)
+			return fmt.Errorf("%w: %w", context.Cause(ctx), found)
 		case <-tick.C:
 		}
 	}

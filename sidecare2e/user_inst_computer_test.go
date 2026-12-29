@@ -37,9 +37,9 @@ const userOffUninstall = "curl -fsSL " + computetest.FakeReleaseScriptUrl + "/un
 
 const userOffNoQuestion = " [y/N] "
 
-// What ur login may offer once the device is in: a recovery code's binding on an island's first device, and a presence
-// key where the computer has an authenticator.
-var userOffLoginOffers = []string{"bind your existing recovery code?", "Register a presence key on this host, so approvals here need biometry, a passcode or a touch?"}
+// What ur login may offer once the device is in: a recovery code's binding on an island's first device and, after a no to
+// it, a first code's 12 words (DESIGN 5.6), and a presence key where the computer has an authenticator.
+var userOffLoginOffers = []string{"bind your existing recovery code?", "get your 12 words now?", "Register a presence key on this host, so approvals here need biometry, a passcode or a touch?"}
 
 // uninstall.sh's two questions.
 const (

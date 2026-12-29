@@ -58,6 +58,9 @@ func userDec6Harness(clock sidecar.Clock, renewAfter time.Duration) func(core *s
 		core.Harness.SetClockForTest(clock)
 		core.Harness.RetryCount = 1
 		core.Harness.SessionClaimRenewAfter = renewAfter
+		// a conversation that nothing works in gives its hold up a minute after its last step (DESIGN-COMPUTE 7.10): here it
+		// is kept, since the case follows one hold through its renewal and its lapse
+		core.Harness.SessionClaimRestAfter = 24 * time.Hour
 	}
 }
 
@@ -282,9 +285,18 @@ func TestE2eUserDec6(t *testing.T) {
 		userBot4Flush(ctx, t, phoneRecord)
 		userBot4ModelCalls(t, "the continued conversation", phoneModel, 1)
 
-		// the desktop wakes: its hold is over, it runs nothing in the conversation, and its close gives up only its own
+		// the desktop wakes: its hold is over. The store names the phone for it, so it leaves the conversation, runs nothing in
+		// it, and its close gives up only its own
+		events := newUserPar12Events()
+		defer harness.Subscribe(events.take)()
 		desktopClock.Advance(2 * term)
-		if err := agent.Prompt(ctx, bot4SecondPrompt, nil); !errors.Is(err, sidecar.ErrSessionClaimUnavailable) {
+		left := events.await(ctx, t, "the woken desktop to leave the conversation", 0, agent.Id().String(), func(event *sidecar.HarnessEvent) bool {
+			return event.Type == sidecar.HarnessEventSessionLeft
+		})
+		if device := ""; !left.Decode("device", &device) || device != phoneId.String() {
+			t.Errorf("the woken desktop left the conversation to %q, not the phone %s", device, phoneId)
+		}
+		if err := agent.Prompt(ctx, bot4SecondPrompt, nil); !errors.Is(err, sidecar.ErrSessionClaimUnavailable) && !errors.Is(err, sidecar.ErrHarnessAgentClosed) {
 			t.Errorf("the woken desktop took a prompt in a conversation it no longer holds: %v", err)
 		}
 		agent.Close()

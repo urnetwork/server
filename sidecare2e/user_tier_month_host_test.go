@@ -481,6 +481,10 @@ func (self *tierMonth) expect() {
 func (self *tierMonth) turnMailOn(ctx context.Context) {
 	t := self.world.t
 	t.Helper()
+	// the names' root, which a DNS host makes as it starts, and this world runs none
+	if err := model.EnsureDnsRoot(ctx, model.DnsUserRoot()); err != nil {
+		t.Fatalf("make the names' root: %v", err)
+	}
 	if _, err := model.EnableMail(ctx, self.network.NetworkId, model.DnsUserRoot()); err != nil {
 		t.Fatalf("turn the network's mail on: %v", err)
 	}

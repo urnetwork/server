@@ -264,6 +264,8 @@ func bringUserStorageHome(ctx context.Context, t testing.TB, phone *userSdkPhone
 	if offered := home4Migrations(ctx, t, phone.app); offered.Len() != 0 {
 		t.Fatalf("%s moves a storage that our servers may keep before anybody asked: %+v", who, offered.Get(0))
 	}
+	// the person is on Wi-Fi, which their app reports: a phone that never did waits as on mobile data
+	phone.app.Core().SetMetered(false)
 	page := phone.app.OpenStorageMoveViewController(userSdkAccountApi(ctx, t, phone.space, root))
 	defer page.Close()
 	page.LookForHome()

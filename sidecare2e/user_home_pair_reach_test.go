@@ -372,8 +372,26 @@ func home2LaptopModel(ctx context.Context, t testing.TB, laptop *userVariantNati
 	return model
 }
 
-// URnetwork's servers hold nothing of either island. The phone's VPN component asks api for the network's log, as it does
-// on any plan, and api's refusal is what tells it that the network is on Community (DESIGN.md 18.6).
+// The body of a device's question where its network's log stands (NetworkLogMoveStepState), which names no log and no move.
+const homeLogStateQuestion = `{"step":"state","entries":null,"rows":null}`
+
+// Those of api's calls that tell it something of a network whose log is in a store of its own, or get a log from it. Two
+// may be made and do neither: a VPN component's read of the network's log, as on any plan, where api's refusal is what
+// tells it that the network is on Community (DESIGN.md 18.6), and the question whether the hosted store took this
+// network's log, which a store asks before it appends to a log it may have handed over (7.9's upgrade row).
+func homeLogCallsPastQuestions(calls []userVariantCall) []userVariantCall {
+	return slices.DeleteFunc(slices.Clone(calls), func(call userVariantCall) bool {
+		switch call.Path {
+		case "/network/config/projection":
+			return call.Method == http.MethodGet && (call.Status == http.StatusConflict || call.Status == 0)
+		case "/network/config/adopt":
+			return call.Method == http.MethodPost && call.ByteCount == int64(len(homeLogStateQuestion))
+		}
+		return false
+	})
+}
+
+// URnetwork's servers hold nothing of either island.
 func (self *home2Islands) serversHoldNothingOfReach(ctx context.Context, t testing.TB) {
 	t.Helper()
 	ingress := self.world.Ingress
@@ -381,11 +399,8 @@ func (self *home2Islands) serversHoldNothingOfReach(ctx context.Context, t testi
 		t.Errorf("an island's content went to the hosted services: %+v", calls)
 	}
 	for _, path := range []string{"/network/config", "/network/statements"} {
-		for _, call := range ingress.Calls("", "api", path) {
-			refused := call.Status == http.StatusConflict || call.Status == 0
-			if call.Method != http.MethodGet || call.Path != "/network/config/projection" || !refused {
-				t.Errorf("a pairing went to api's %s: %+v", path, call)
-			}
+		if calls := homeLogCallsPastQuestions(ingress.Calls("", "api", path)); len(calls) != 0 {
+			t.Errorf("a pairing went to api's %s: %+v", path, calls)
 		}
 	}
 	if tip := self.world.HostedTip(ctx, t); tip != 0 {

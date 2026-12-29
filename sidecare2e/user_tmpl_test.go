@@ -663,7 +663,7 @@ func TestE2eUserTmpl17Update(t *testing.T) {
 			t.Fatal("the proposal moved her program")
 		}
 
-		// Update files kind 29 again; the run that comes due before she answers waits
+		// Update files kind 29 again; the run that comes due before she answers ends without starting (owner decision 1256)
 		world.host.finds("acme/api", "golangci-lint", tmpl17Finding)
 		// evs has the request, and her laptop never heard so: one approval waits
 		asked := qualification.disturb(t, world.World, tmplLostPush(world.laptop.core, 1))

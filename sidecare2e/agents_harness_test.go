@@ -21,11 +21,17 @@ func createWorldMemberVault(ctx context.Context, network *WorldNetwork) (sidecar
 	return createDeviceMemberVault(ctx, owner.Sidecar(), owner.MemberId)
 }
 
-// A member's vault, made from core's device, which may be the app of their phone. The app they decide requests in makes
-// one by itself (RecordApprovals.AskVault), and of two the earlier stands (DESIGN 11.12): the later goes before anything
-// is written there, as a losing vault of the product's own does (RecordVault.Ensure), and the one that stands is the
-// answer. A device that did not make it waits for its key before it writes there.
+// A member's vault, made from core's device, which may be the app of their phone. The first of their devices to stand that
+// runs a whole core, an app or ur's daemon, makes one by itself (recordVaultMember), and of two the earlier stands (DESIGN
+// 11.12): none is made where core's device sees one, and the later goes before anything is written there, as a losing vault
+// of the product's own does (RecordVault.Ensure). The one that stands is the answer. A device that did not make it waits
+// for its key before it writes there. A case with such a device waits for its vault instead (awaitWorldMemberVault).
 func createDeviceMemberVault(ctx context.Context, core *sidecar.Sidecar, memberId sidecar.Id) (sidecar.Id, error) {
+	if follower := core.ConfigFollower(); follower != nil {
+		if vaultId, ok := sidecar.NewRecordAuthView(follower.Client().State()).Vault(memberId); ok {
+			return vaultId, nil
+		}
+	}
 	repo, err := core.EvsClient().CreateRepo(ctx, &sidecar.EvsCreateRepoArgs{
 		Kind: protocol.RepoKind_REPO_KIND_VAULT, OwnerMemberId: &memberId, Confirmed: true,
 	})

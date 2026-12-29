@@ -68,6 +68,8 @@ func TestE2eUserDec5Review(t *testing.T) {
 			approveUserStartSelectionDevice(ctx, t, approver, native.Binding, member.MemberId)
 			native.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
 			native.AwaitConfig(ctx, t, version)
+			// it makes its member's vault as it stands, which moves the log
+			awaitWorldMemberVault(ctx, t, laptop.Follower(), member.MemberId)
 			// what the services implement comes with the daemon's next answer from api
 			if err := s5Wait(ctx, func() error {
 				shown, err := native.run(ctx, "admin", "settings")

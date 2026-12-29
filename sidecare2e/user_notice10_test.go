@@ -2,7 +2,7 @@
 
 // NOTICE-10 (QD-1725, QD-1762): what a person accepts about support is the whole text the policy's signers published, at
 // its version. The first version names the company that sorts the messages. The second replaces it whole, with the company
-// named in the same policy's list alone, and stops the next message until accepted.
+// named in the same policy's list and in its line alone, and stops the next message until accepted.
 
 package sidecare2e
 
@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	// the company the authored first version names
+	// the company the first version names
 	notice10Company = "Anthropic"
 
 	notice10First  = "The tide table opens on last week's page."
@@ -35,8 +35,10 @@ const (
 // and has an AI agent's help.
 var notice10Readers = []string{"a person runs and reviews support every day", "is copied on every message", "an AI agent helping sort and answer"}
 
-// The authored first version and the second in QD-1762's words, both over the one company. The first opens with the
-// sentence agents' readers are approved with, the one summary a recorded route takes; its own summary is held here.
+// A first version from the time when a company read for support, which it names as the signed list does, and the second in
+// QD-1762's words, both over the one company. The text authored today names none, since support runs on URnetwork's own
+// models (owner decision 1420), so the first is written here. It opens with the sentence agents' readers are approved
+// with, the one summary a recorded route takes.
 func readNotice10Routes(t *testing.T) (first *userFlSupportRoute, second *userFlSupportRoute) {
 	t.Helper()
 	disclosures := readSafetyDisclosures(t)
@@ -46,13 +48,17 @@ func readNotice10Routes(t *testing.T) (first *userFlSupportRoute, second *userFl
 	if i < 0 {
 		t.Fatal("no support notice is authored")
 	}
-	authored, words := disclosures[i], disclosures[i].English()
-	first = &userFlSupportRoute{
-		version: authored.Version, revision: authored.Revision, company: notice10Company,
-		summary: userFlTriageReads, exposed: append([]string{words.Summary}, words.Exposed...), private: words.Private,
+	words := disclosures[i].English()
+	if strings.Contains(strings.Join(append([]string{words.Summary}, words.Exposed...), "\n"), notice10Company) {
+		t.Fatalf("the authored support notice names %s, which reads nothing for support: %+v", notice10Company, words)
 	}
-	if first.version != 1 || !strings.Contains(words.Summary, notice10Company) || !strings.Contains(strings.Join(words.Exposed, "\n"), notice10Company) {
-		t.Fatalf("the authored first version does not name %s in its summary and its list: %+v", notice10Company, first)
+	first = &userFlSupportRoute{
+		version: 1, company: notice10Company, summary: userFlTriageReads,
+		exposed: []string{
+			"Not end-to-end encrypted: URnetwork, and " + notice10Company + " for it, read everything you and your agents send to support, and nothing else of yours.",
+			"What you send to support, and each reply, stays readable there.",
+		},
+		private: words.Private,
 	}
 	_, second = userDec7Notices()
 	second.company = notice10Company
@@ -179,7 +185,9 @@ func TestE2eUserNotice10(t *testing.T) {
 				t.Errorf("the second notice does not say that %s: %q", words, replaced)
 			}
 		}
-		if !strings.Contains(second.summary, dec7ModelReads) || strings.Contains(replaced, notice10Company) {
+		// the words are generic about the model's provider, which the policy's own line for a company alone names
+		if !strings.Contains(second.summary, dec7ModelReads) || strings.Count(replaced, notice10Company) != 1 ||
+			!strings.Contains(replaced, second.companyLine()) {
 			t.Errorf("the second notice is not generic about the model's provider: %q", replaced)
 		}
 		requireNotice10Company(t, cleo)

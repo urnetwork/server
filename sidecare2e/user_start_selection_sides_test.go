@@ -9,20 +9,24 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"google.golang.org/protobuf/proto"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/mcp"
+	"github.com/urnetwork/sidecar/protocol/bridge"
 )
 
 // How START-7 waits.
@@ -438,20 +442,28 @@ func (self *userStart7Side) readRecord(ctx context.Context, t testing.TB, closin
 	closing.Screens().Says(device, "record", self.note)
 }
 
-// Finds no key, id, address or name of the other network in this one's verified log and in the head its members read.
-func (self *userStart7Side) checkLog(ctx context.Context, t testing.TB, other *userStart7Side) {
+// What the network's devices signed and its members read: the head's files under their paths, the rows the verified log
+// folds into, each of the log's entries, and each push that brought the note to its newest version.
+func (self *userStart7Side) signedTexts(ctx context.Context, t testing.TB) map[string][]byte {
 	t.Helper()
 	config := self.reader.Follower().Client()
 	if err := config.CatchUp(ctx); err != nil {
 		t.Fatal(err)
 	}
-	_, head, _, err := config.ReadMemberView(ctx)
-	if err != nil || head == nil {
+	state, head, _, err := config.ReadMemberView(ctx)
+	if err != nil || state == nil || head == nil {
 		t.Fatalf("read %s's head: %v", self.name, err)
 	}
+	files, err := head.ReadFiles()
+	if err != nil {
+		t.Fatalf("read the files of %s's head: %v", self.name, err)
+	}
 	texts := map[string][]byte{}
-	for path, file := range head.Files() {
-		texts["the head's "+path] = file
+	for path, file := range files {
+		texts["the head's "+path] = slices.Concat([]byte(path+"\n"), file)
+	}
+	if texts["the log's rows"], err = proto.Marshal(state.Rows()); err != nil {
+		t.Fatal(err)
 	}
 	tip := config.Pin().GetVersion()
 	entries := config.BridgeEntries(1, tip)
@@ -459,26 +471,86 @@ func (self *userStart7Side) checkLog(ctx context.Context, t testing.TB, other *u
 		t.Fatalf("%s's log has %d of its %d entries", self.name, len(entries), tip)
 	}
 	for _, entry := range entries {
-		texts[fmt.Sprintf("entry %d", entry.N)] = entry.EntryBytes
+		texts[fmt.Sprintf("the log's entry %d", entry.N)] = entry.EntryBytes
 	}
-	identityKeySha256 := sha256.Sum256(other.binding.IdentityPublicKey)
-	marks := map[string][]byte{
-		"network id": other.networkId.Bytes(), "repo id": other.repo.RepoId().Bytes(),
-		"key group": other.key.GroupId().Bytes(), "key commitment": other.key.Commitment(),
-		"device id": other.binding.SidecarId.Bytes(), "identity key": other.binding.IdentityPublicKey, "identity key's hash": identityKeySha256[:],
-		"client key": other.binding.ClientPublicKey, "name": []byte(other.domain),
+	repoId := self.repo.RepoId()
+	note, err := self.repo.ReadHead(ctx, &sidecar.EvsReadArgs{Path: self.path, Fresh: true}, io.Discard)
+	if err != nil {
+		t.Fatalf("read the note of %s: %v", self.name, err)
 	}
-	if other.address != "" {
-		marks["address"], marks["mailbox id"] = []byte(other.address), other.mailboxId.Bytes()
+	pushes, err := self.repo.Client().Verifier().Walk(ctx, repoId, note.RefId, 0, sidecar.EvsChainStart(repoId, note.RefId), note.CommitVersion)
+	if err != nil || len(pushes) == 0 {
+		t.Fatalf("read the pushes of %s's repo: %d, %v", self.name, len(pushes), err)
 	}
-	for where, text := range texts {
-		for kind, mark := range marks {
-			if len(mark) == 0 {
+	for i, push := range pushes {
+		texts[fmt.Sprintf("the repo's push %d", i+1)] = push.Statement.Bytes
+	}
+	return texts
+}
+
+// The keys and ids that signedTexts holds of a network, by what each is, in the forms a statement, a path or a text has
+// them in.
+func (self *userStart7Side) signedMarks(t testing.TB) map[string][][]byte {
+	t.Helper()
+	identityKeyHash := bridge.SigningKeyHash(self.binding.IdentityPublicKey)
+	values := map[string][]byte{
+		"network id": self.networkId.Bytes(), "repo id": self.repo.RepoId().Bytes(), "device id": self.binding.SidecarId.Bytes(),
+		"key group": self.key.GroupId().Bytes(), "key commitment": self.key.Commitment(),
+		"identity key": self.binding.IdentityPublicKey, "identity key's hash": identityKeyHash[:],
+	}
+	if self.address != "" {
+		values["mailbox id"] = self.mailboxId.Bytes()
+	}
+	marks := map[string][][]byte{}
+	for kind, value := range values {
+		if len(value) == 0 {
+			t.Fatalf("%s has no %s to look for", self.name, kind)
+		}
+		marks[kind] = [][]byte{value, []byte(hex.EncodeToString(value))}
+		if len(value) == len(sidecar.Id{}) {
+			marks[kind] = append(marks[kind], []byte(sidecar.Id(value).String()))
+		}
+	}
+	return marks
+}
+
+// Finds no key, id, address or name of the other network in what this one's devices signed and its members read.
+func (self *userStart7Side) checkLog(ctx context.Context, t testing.TB, other *userStart7Side) {
+	t.Helper()
+	texts := self.signedTexts(ctx, t)
+	holding := func(forms ...[]byte) []string {
+		places := []string{}
+		for where, text := range texts {
+			if slices.ContainsFunc(forms, func(form []byte) bool { return bytes.Contains(text, form) }) {
+				places = append(places, where)
+			}
+		}
+		slices.Sort(places)
+		return places
+	}
+	// a kind of mark that this network's own texts don't hold would be missed in them as the other's too
+	for kind, forms := range self.signedMarks(t) {
+		if len(holding(forms...)) == 0 {
+			t.Errorf("%s holds its own %s in none of its %d texts, so this can't find the other's", self.name, kind, len(texts))
+		}
+	}
+	for kind, forms := range other.signedMarks(t) {
+		if places := holding(forms...); len(places) != 0 {
+			t.Errorf("%s holds %s's %s in %q", self.name, other.name, kind, places)
+		}
+	}
+	// These stand in their own network's texts neither, so nothing here shows that they would be found: a client key is signed
+	// for a device that forwards alone, and requireUserStart7Apart tells the two apart; a name and an address are sealed, and
+	// readHarness finds them where they are shown.
+	for kind, mark := range map[string]string{"client key": string(other.binding.ClientPublicKey), "name": other.domain, "address": other.address} {
+		if mark == "" {
+			if kind != "address" {
 				t.Fatalf("%s has no %s to look for", other.name, kind)
 			}
-			if bytes.Contains(text, mark) {
-				t.Errorf("%s of %s's log holds %s's %s", where, self.name, other.name, kind)
-			}
+			continue
+		}
+		if places := holding([]byte(mark), []byte(hex.EncodeToString([]byte(mark)))); len(places) != 0 {
+			t.Errorf("%s holds %s's %s in %q", self.name, other.name, kind, places)
 		}
 	}
 }

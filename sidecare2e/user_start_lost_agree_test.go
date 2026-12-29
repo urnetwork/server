@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -71,7 +73,24 @@ func runUserStart4Agree(t *testing.T, run *userVariantRun, closing *caseClose, l
 		userFindAdmitPhone(ctx, t, desktop, laptop.app)
 		laptopId, laptopClientId := laptop.app.Core().Identity().SidecarId, laptop.app.Core().Identity().ClientId
 		agree(laptop, "as the laptop is added", since)
+		// Dana's vault, which the first of her devices to stand makes, is the last entry that adding the laptop leaves
+		awaitWorldMemberVault(ctx, t, desktop.Follower(), network.MemberId())
+		// A device counts another as a witness at the pin it holds itself (DESIGN.md 6.4), so an app that closes before it
+		// read the newest entry is no witness as it opens again until it caught up. None of the starts below is one.
+		level := func(laptop *userSdkPhone, when string) {
+			t.Helper()
+			userRevokeWait(ctx, t, "Dana's devices to hold the same log "+when, func() (bool, error) {
+				newest := desktop.Follower().Status().Pin
+				for _, device := range []*userSdkPhone{phone, laptop} {
+					if pin := device.app.Core().ConfigFollower().Status().Pin; newest == nil || !proto.Equal(newest, pin) {
+						return false, fmt.Errorf("the desktop holds %v and an app %v", newest, pin)
+					}
+				}
+				return true, nil
+			})
+		}
 		for start := range laptopStartCount {
+			level(laptop, fmt.Sprintf("before the laptop's app closes (%d)", start+1))
 			if err := laptop.app.CloseAndWait(ctx); err != nil {
 				t.Fatalf("close the laptop's app: %v", err)
 			}

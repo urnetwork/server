@@ -277,7 +277,7 @@ func keepUserStart2Tokens(t testing.TB, world *userVariantWorld, capture *sideca
 func joinUserStart2Laptop(ctx context.Context, t testing.TB, world *userVariantWorld, name string) (*userVariantNative, *userVariantTerminal, string) {
 	t.Helper()
 	native := world.NewNative(ctx, t, name)
-	if words := world.LoginNative(ctx, t, native); !strings.Contains(words, "enrolled: generation 1") {
+	if words := world.LoginNative(ctx, t, native); !userTerminalEnrolled(words, sidecar.Id(world.Network.NetworkId)) {
 		t.Fatalf("the %s's login does not say it is enrolled: %q", name, words)
 	}
 	joining := native.Terminal(ctx, t, "storage", "join")

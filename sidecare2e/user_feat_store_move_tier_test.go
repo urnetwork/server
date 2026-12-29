@@ -64,6 +64,9 @@ func attachFeatTierLedger(t testing.TB, world *userVariantWorld, usage *sidecart
 		computeLedgerWorld: attachComputeLedgerWorld(t, world.World), space: world.Space, storage: defaultUserTierStorageSettings(), nightly: nightly, usage: usage,
 	}
 	installUserTierStorageJobs(t, tier.settings)
+	// as in newUserTierStorageWorld: a plan's own storage comes before the credit (owner decision 1341), and a case stores
+	// far less than any plan includes
+	userVariantCleanup(t, model.Testing_SetNetworkStorageIncluded(0, 0))
 	return tier
 }
 
