@@ -3818,9 +3818,13 @@ func (self *dueScouts) finish(ctx context.Context, t testing.TB, app *dueHostVie
 	}
 }
 
-// Dana has a session open on each of hosts from where app runs, which is what
-// lets the Harness there place its own work on them.
-func (self *dueHostView) openSessions(ctx context.Context, t testing.TB, hosts ...*dueHostDevice) {
+// Dana has a session open on each of hosts from her computer from, where self's
+// app runs, which is what lets the Harness there place its own work on them.
+//
+// The computer's own core attaches, as its ur daemon does for whoever asks it.
+// The app can't ask: ur daemon opens another device for no app that doesn't say
+// whose it is, and Attach has no way to say it, as Manage and Join have.
+func (self *dueHostView) openSessions(ctx context.Context, t testing.TB, from *dueHostDevice, hosts ...*dueHostDevice) {
 	t.Helper()
 	for _, host := range hosts {
 		prompt := "Stand by on " + host.name + "."
@@ -3834,7 +3838,15 @@ func (self *dueHostView) openSessions(ctx context.Context, t testing.TB, hosts .
 		if err := agent.WaitForIdle(ctx); err != nil {
 			t.Fatal(err)
 		}
-		self.attach(ctx, t, host, agent)
+		session, err := from.device.Sidecar().AttachRemoteHarness(ctx, "device:"+host.id().String(), agent.Run().Id())
+		if err != nil {
+			t.Fatalf("attach the %s to the %s: %v", from.name, host.name, err)
+		}
+		t.Cleanup(func() { session.Close() })
+		row, err := session.SessionAgent(ctx)
+		if err != nil || row == nil || row.Id != agent.Id() {
+			t.Fatalf("the %s attached to %+v on the %s, want agent %s: %v", from.name, row, host.name, agent.Id(), err)
+		}
 	}
 }
 
@@ -3870,7 +3882,7 @@ func TestE2eUserDue19(t *testing.T) {
 		desk.skipReview(ctx, t)
 		app := newDueHostView(t, "build1", desk.app)
 		app.registerKey(t)
-		app.openSessions(ctx, t, build2)
+		app.openSessions(ctx, t, build1, build2)
 		both := []*dueHostDevice{build1, build2}
 		load := func(host *dueHostDevice, load float64) {
 			t.Helper()
@@ -4105,7 +4117,7 @@ func TestE2eUserDue20(t *testing.T) {
 		within(one[0], 50, work, 1)
 
 		// Step 2: with her other two hosts the same plan and deadline fit whole.
-		app.openSessions(ctx, t, build2, build3)
+		app.openSessions(ctx, t, build1, build2, build3)
 		three, shown := planned("three-hosts", 3, design())
 		if three[0].Fit.EstimateMinutes != 50 || !three[0].Fit.Fits || firstPass(three[0]) != 1+shardCount || len(three[0].Fit.Cuts) != 0 ||
 			strings.Contains(shown[0], dueCutRequest) {
