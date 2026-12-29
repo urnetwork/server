@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -206,7 +207,9 @@ func enableUserMail2Laptop(ctx context.Context, t testing.TB, native *userVarian
 		if err != nil {
 			return false, err
 		}
-		listens := strings.Contains(shown, "receiver:   starting: mail comes in from ") || strings.Contains(shown, "receiver:   receiving\n")
+		listens := slices.ContainsFunc([]string{"starting\n", "starting: mail comes in from ", "receiving until "}, func(words string) bool {
+			return strings.Contains(shown, "receiver:   "+words)
+		})
 		return listens && strings.Contains(shown, "mail:       on"), fmt.Errorf("ur mail status shows %q", shown)
 	})
 }
