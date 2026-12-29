@@ -65,7 +65,7 @@ func pgGroupedCancellationFixture(t *testing.T, signal Signal, component string,
 				return nil, sourceErr
 			}
 			if signal.Key() == "netescrow" {
-				return []Row{{"completed", "120", "0", "00000000-0000-0000-0000-000000000001", "1788000000"}}, nil
+				return []Row{{"completed", "540", "0", "00000000-0000-0000-0000-000000000001", "1788000000"}}, nil
 			}
 			return []Row{{"00000000-0000-0000-0000-000000000001", "completed", "120", "0", "1788000000"}}, nil
 		},

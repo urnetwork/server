@@ -1799,7 +1799,7 @@ func TestLogErrorsSignalExplainsNegativeNetEscrowAftermath(t *testing.T) {
 		"clamped_to=0",
 		"unsettled-partial pages below 1 second",
 		"non-current balance with outcome-NULL escrow",
-		"below 120 seconds",
+		"within nine minutes",
 		"below 256GiB",
 		"next balance-expiry and close interval",
 		"taskworker, API, and Connect",

@@ -2237,7 +2237,8 @@ per-process counter continuity and source coverage alongside independent CPU
 and successful traffic before claiming recovery.
 
 Scheduled `ReconcileCachedNetEscrow` now uses that same committed revision
-cache for each current and noncurrent balance page. Previously the recurring
+cache for each current balance page; noncurrent balances are left to the
+operator commands (§5.11). Previously the recurring
 task rescanned every qualifying legacy reservation even when no writer had
 changed its cached revision. Exact misses remain read-only in PostgreSQL;
 targeted posts and admission remain the cache warmers. This avoids creating
@@ -2250,11 +2251,11 @@ operator paths. Scheduled reuse assumes the existing revision triggers cover
 all authoritative legacy writes; it is not an independent corruption audit.
 
 The owning controls in `subscription_net_escrow_reconcile_cache_test.go`
-hold historical escrow access while the scheduled current page must publish
-10,001 cached reservations, then join after discovery's separate relation lock
-is released. They also cover cold/warm noncurrent pages, mutation invalidation,
-neighbor reservations, a deleted balance captured by an earlier page, and
-operator audit/apply against deliberately corrupt same-revision cache data.
+hold historical escrow access while the scheduled pass must publish 10,001
+cached reservations and end. They also cover cold/warm pages, mutation
+invalidation, neighbor reservations, a deleted balance captured by an earlier
+page, and operator audit/apply against deliberately corrupt same-revision cache
+data.
 Retain the existing rollback, delayed-publication and mixed Redis/legacy owner
 controls. These establish source behavior, not that a sampled 107.5-second
 `reservation_census_prefix` query came from this task. Truncated shared SQL,
@@ -28268,14 +28269,14 @@ cannot be the only execution fence. Each page now runs in its own transaction
 with a transaction-local PostgreSQL `statement_timeout` of two minutes. Healthy
 pages complete below one second and the degraded plan previously averaged
 roughly seven seconds, so this preserves substantial load headroom while
-remaining one fifteenth of the task deadline. The setting rolls back with the
+remaining one fifth of the task deadline. The setting rolls back with the
 page transaction and cannot leak through the pool. Deterministic tests hold a
 table lock, require PostgreSQL itself to cancel the page, and then prove the
 pooled session's prior timeout is restored. Deploy Taskworker to activate the
-fence. The monitor calls a page between two and thirty minutes a
+fence. The monitor calls a page between two and ten minutes a
 `netescrow-reservation-overrun`: it proves a slow path or absent server fence,
 but does not alone prove the task no longer owns it. Only a page older than the
-30-minute task maximum is `netescrow-reservation-detached` without additional
+10-minute task maximum is `netescrow-reservation-detached` without additional
 task/session correlation. Recovery requires old detached statements to drain
 after the §2.3 plan repair and no new reservation page to remain active beyond
 two minutes; do not raise `MaxTime`, blindly terminate existing backends, or
@@ -28486,6 +28487,27 @@ paths after that process start, one sub-120-second run, and zero negative lines
 through the next balance-expiry/close boundary. Do not manually replay an
 `INCRBY`: a pipeline error can follow partial application and blind replay can
 double-reserve.
+
+Current scope: the scheduled `ReconcileNetEscrow` task checks current balances
+only (active and inside their window), so its aggregate line's number of
+balances, networks and drift mean current balances. The pass over non-current
+balances that still own open escrow remains in the operator's
+`bringyourctl contracts reconcile-net-escrow`, fleet and per network. A
+scheduled pass over every balance that ever ended would take longer with each of
+them. No answer, admission or settlement reads an ended balance's counter: every
+publisher writes an absolute amount at its revision, so a lost create mirror can
+no longer drive a later release negative, and the counter expires after the
+balance's end. When a reversed refund or clawback puts an end back, the next
+scheduled round checks that balance.
+
+A round over the current balances may take several runs. A run starts no new
+page after seven minutes. It then logs
+`[sm]net escrow round: the run's time ended after N balances` and hands its
+position to the next run. The aggregate line counts the balances of its own run,
+not of the round. A repeated position line means that a round takes longer than
+one run; it is not a failure. A run ends within nine minutes, its last page's
+statement timeout included. `netescrow-reconcile-overrun` therefore counts a
+completed or active run from nine minutes on, and a failed one from two.
 
 A current-artifact recurrence at `04:07:03Z` on 2026-09-09 proves that the
 fast unsettled-partial path narrows, but does not close, the cross-store race.
@@ -29050,9 +29072,9 @@ Tier-1 (warn):
 | migration-schema-drift / migration-behind / cannot-observe | pg | §8.9 successful `migration_audit` head cross-checked against every source-known durable identity and published schema artifact | page on immutable catalog faults or incompatible required live artifacts at a source-known head; warn when behind, and retain visibility unknown when the database head is newer than this source tree |
 | reliability-index-drift | pg catalog | §8.10 exact `client_reliability` parent/partition covering-index shape | warn while the old index remains, the desired index is absent/mis-shaped/invalid, or any partition child is absent/invalid |
 | warpctl-provenance-invalid | local + managed-host executables | §8.13 exact Warpctl local-checkout base revision plus Boolean modified identity | missing/malformed revision or modified label; `modified=true` is valid; immediate |
-| netescrow-reconcile-overrun | task logs+pg | 5.11 live heartbeat, retained evaluator failure, or completed ReconcileNetEscrow duration | >= 120s; retain the latest failed/completed precursor 45 min and correlate exact-id retry recovery |
-| netescrow-reservation-overrun | pg | 5.11 current bounded-lateral reservation page count and oldest query age | any page >= 120s and <= 30m; slow/missing-fence warning, not detached attribution |
-| netescrow-reservation-detached | pg | 5.11 current bounded-lateral reservation page count and oldest query age | any page > 30m task maximum; detached attribution without task/session correlation |
+| netescrow-reconcile-overrun | task logs+pg | 5.11 live heartbeat, retained evaluator failure, or completed ReconcileNetEscrow duration | a completed or active run >= 9m, a failed one >= 120s; retain the latest failed/completed precursor 45 min and correlate exact-id retry recovery |
+| netescrow-reservation-overrun | pg | 5.11 current bounded-lateral reservation page count and oldest query age | any page >= 120s and <= 10m; slow/missing-fence warning, not detached attribution |
+| netescrow-reservation-detached | pg | 5.11 current bounded-lateral reservation page count and oldest query age | any page > 10m task maximum; detached attribution without task/session correlation |
 | netescrow-large-drift | task logs | 5.11 reconcile aggregate over/under-reserved correction | either direction >= 256GiB in the last 15 min; payload labels an adjacent opposite-direction quantity within 20% as a matched reversal |
 | netescrow-negative | standing logs | `[netescrow]negative counter after` | any warns; >=100/min/service/site pages; payload includes site (never raw balance/contract ids) |
 | netescrow-mirror-write | standing logs | `[netescrow]mirror write failed after` | any warns; never blindly replay the non-idempotent mutation |

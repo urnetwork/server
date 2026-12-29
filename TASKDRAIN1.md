@@ -107,7 +107,7 @@ coupling is through chains whose stall degrades connectivity inputs:
 | RollupClientReliabilityStats | 1min (`network_client_reliability_work.go:256-288`) | 15min | redis reliability buffer backs up; >10min lag flips `ClientReliabilityRollupSynced` false (`model:1010-1037`) which pauses score/window updates (deliberate self-protection, `reliability_work.go:218-223`) |
 | UpdateClientScores | 30s (`network_client_location_work.go:20-43`) | 120min | matchmaking scores freeze (redis, ttl 300min — stale-but-served) |
 | UpdateReliabilities | 30min (`reliability_work.go:173-242`) | 120min | location reliabilities go stale — including the `network_client_location_reliability.connected = true` candidate filter FindProviders2 selects against (`model/network_client_location_model.go:1478,2409,2474`, flip logic `model/network_client_reliability_model.go:2472-2546`); new-provider warmup stops progressing |
-| ReconcileNetEscrow | 5min (`network_client_work.go` sibling, `subscription_work.go:250-295`) | 30min | redis netEscrow drift accumulates → spurious insufficient-balance |
+| ReconcileNetEscrow | 15min between starts (`subscription_work.go`) | 10min | redis netEscrow drift accumulates → spurious insufficient-balance |
 
 The rest (Payout weekly/6h max, ProcessPendingPayouts 1h max, DbMaintenance
 daily 03:00/07:00 UTC/24h max epoch chain, retention + orphan sweeps
