@@ -347,10 +347,13 @@ func (self *userTeam2Leaver) admitDee(ctx context.Context, t testing.TB) *userTe
 	if switched.ByJwt != "" || switched.Error == nil || switched.Error.Message != model.ErrNetworkSsoRequired.Error() {
 		t.Error("Dee's own password opened a team that requires its provider")
 	}
-	back := &controller.NetworkSwitchResult{}
+	// her own network asks for her own sign-in
+	back := &struct {
+		Code string `json:"code"`
+	}{}
 	status, answer, err := self.world.T3().Api().Call(ctx, http.MethodPost, "/auth/network-switch", dee.member.Root, &controller.NetworkSwitchArgs{NetworkId: dee.PersonalNetworkId})
-	if err != nil || status != http.StatusOK || json.Unmarshal(answer, back) != nil || back.ByJwt != "" || back.Error == nil {
-		t.Errorf("the team's provider opened Dee's own network: %d, %v", status, err)
+	if err != nil || status != http.StatusForbidden || json.Unmarshal(answer, back) != nil || back.Code != session.OwnSignInCode {
+		t.Errorf("the team's provider asked to open Dee's own network was answered %d %s, %v", status, answer, err)
 	}
 	return dee
 }
