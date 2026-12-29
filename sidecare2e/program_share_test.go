@@ -205,6 +205,7 @@ func runProgramShareWorld(ctx context.Context, t testing.TB, stack *dnsCertsStac
 	t.Helper()
 	world := stack.World
 	member := makeMember(ctx, t, stack, func(_ string, settings *sidecar.SidecarSettings) {
+		nameEnclaveProvider(settings)
 		settings.UserRoot = userStoreLabelRoot
 		settings.Tls.CertsResource = world.T3().Api().ServiceOrigin("certs")
 		// each pass is the test's own, so none falls between a revocation and the request that must see it

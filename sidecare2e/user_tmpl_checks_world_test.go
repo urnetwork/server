@@ -306,6 +306,7 @@ func runTmplChecksClosed(t *testing.T, closing *caseClose, name string, reposito
 // proofs are held to.
 func (self *tmplChecksWorld) configure(_ string, settings *sidecar.SidecarSettings) {
 	settings.Attest.FetchBaseUrls = nil
+	nameEnclaveProvider(settings)
 	settings.Harness.SetClockForTest(self.calendar)
 	settings.Program.SetScheduleClockForTest(self.calendar)
 	settings.Program.ScheduleReadRetryInterval = tmplFaultAgain

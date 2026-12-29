@@ -627,6 +627,14 @@ func (self *templateHost) scheduled(repository, tool string) []string {
 	return versions
 }
 
+// Names a source of enclaves in a device's settings, as ur daemon and the apps do from their start: whether a template or an import can be
+// installed at all goes by that setting (enclave.provider). A case installs its own on the running device, and until then nobody opens a room.
+func nameEnclaveProvider(settings *sidecar.SidecarSettings) {
+	settings.Enclave.Client.Provision = func(*sidecar.Sidecar) (sidecar.EnclaveProvisionSource, *sidecar.EnclaveLifecycle, error) {
+		return nil, nil, sidecar.ErrEnclaveNoProvider
+	}
+}
+
 // Installs the host on a device, under a signed policy of its own. The device launches no enclave here.
 func installTemplateHost(t testing.TB, ctx context.Context, core *sidecar.Sidecar, host *templateHost) {
 	t.Helper()

@@ -56,11 +56,7 @@ func runUserImportDesk(t *testing.T, caseId string, settings *userImportWorldSet
 	settings.ConfigureWorld = closing.join
 	// ur daemon has a provider from its start, and lists the featured skills with no price where its settings name none. This
 	// desk's own is installed once its world stands, and until then nobody opens a room
-	settings.ConfigureComputer = func(_ string, device *sidecar.SidecarSettings) {
-		device.Enclave.Client.Provision = func(*sidecar.Sidecar) (sidecar.EnclaveProvisionSource, *sidecar.EnclaveLifecycle, error) {
-			return nil, nil, sidecar.ErrEnclaveNoProvider
-		}
-	}
+	settings.ConfigureComputer = func(_ string, device *sidecar.SidecarSettings) { nameEnclaveProvider(device) }
 	runUserImportWorld(t, settings, func(ctx context.Context, t testing.TB, world *userImportWorld) {
 		defer func() {
 			if t.Failed() {

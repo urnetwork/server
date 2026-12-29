@@ -21,6 +21,7 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
+	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
@@ -488,6 +489,12 @@ func TestE2eUserModel7Leave(t *testing.T) {
 		closing.settings.Privacy.UnshownKindReasons[refused] = "the call is refused before any screen draws it"
 		closing.plant(refused, asked)
 		// Cleo's removal is Ana's act. It ends no login at the company, and Cleo's devices use none from then on.
+		// The team's directory ends her clients before Ana's device signs, so each may be refused before there is a signature
+		// that says why (DESIGN 5.6, D-CORE-29).
+		if err := closing.Surprises().Expect("Cleo's devices are refused before her removal is signed", sidecartest.CaseSurpriseAlarm,
+			"^"+string(sidecar.SidecarEventRefused)+"$", 0, len(cleo.devices)); err != nil {
+			t.Fatal(err)
+		}
 		requests := len(issuer.Requests()) + len(chat.Requests())
 		if _, err := team.RemoveMember(ctx, team.Owner, team.Owner.Devices()[0], cleo.member); err != nil {
 			t.Fatal(err)
