@@ -222,6 +222,9 @@ type WorldTeamInvite struct {
 	Link string
 	// The device that made the fragment, which admits the invitee's first device.
 	Inviter *sidecart3.T3Device
+	// The yes to the invitee's first device, once it has asked, where an app that the world doesn't run made the link;
+	// Inviter is nil then.
+	Admit func(ctx context.Context, joining *sidecar.Sidecar) error
 	// Every paid seat is taken, so the person will wait for one more (§20.9).
 	SeatsFull bool
 
@@ -805,14 +808,23 @@ func (self *WorldTeam) joinByInvite(ctx context.Context, member *WorldTeamMember
 // name what the case calls it.
 func (self *WorldTeam) joinCoreByInvite(ctx context.Context, member *WorldTeamMember, invite *WorldTeamInvite, name string, core *sidecar.Sidecar) error {
 	if invite == nil {
-		return fmt.Errorf("%s's first device joins by an invite", member.Name)
+		return fmt.Errorf("%s has no device in the team yet, so %s joins by the invitation that %s accepted, and the case passed none", member.Name, name, member.Name)
+	}
+	if invite.Admit == nil && invite.Inviter == nil {
+		return fmt.Errorf("the invitation of %s names no device that made it, which alone can check the proof of %s", member.Name, name)
 	}
 	link, err := sidecar.ParseMemberInvite(invite.Link, nil)
 	if err != nil {
-		return err
+		return fmt.Errorf("%s opens the invitation of %s: %w", name, member.Name, err)
 	}
 	if err := core.AskToJoin(ctx, link, member.MemberId, false); err != nil {
 		return fmt.Errorf("%s asks to join: %w", name, err)
+	}
+	if invite.Admit != nil {
+		if err := invite.Admit(ctx, core); err != nil {
+			return fmt.Errorf("%s's admission by the app that made its invitation: %w", name, err)
+		}
+		return nil
 	}
 	inviter := invite.Inviter.Sidecar()
 	joins, err := func() ([]*sidecar.SidecarMemberJoinResult, error) {
