@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/urnetwork/sidecar"
 )
 
 // Credits and dollars as the page prints them, with two places at least.
@@ -52,6 +54,12 @@ func (self *tierPagePrices) requireModels(t testing.TB, reading *tierPriceReadin
 		words := row.Model
 		if row.CommunityBuild {
 			words += " community build"
+		}
+		// The pill of who can read what the model is given, where the list names it (DESIGN-COMPUTE.md 59.3).
+		if row.Tier != "" {
+			words += " " + map[sidecar.ModelTier]string{
+				sidecar.ModelTierEnterprise: "Enterprise privacy", sidecar.ModelTierLight: "Privacy light", sidecar.ModelTierNotPrivate: "Not private",
+			}[row.Tier]
 		}
 		blended, output := tierPageMoney(row.BlendedInputNanoUsd), tierPageMoney(row.OutputNanoUsd)
 		cells := []string{tierTokens(row.ContextWindow), blended, output}
