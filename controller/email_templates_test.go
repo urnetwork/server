@@ -259,8 +259,16 @@ func TestEmailTemplatesRender(t *testing.T) {
 		if subject == "" || subject != strings.TrimSpace(subject) || strings.ContainsAny(subject, "\r\n") {
 			t.Errorf("%s: subject must be one trimmed line, got %q", name, subject)
 		}
-		if !strings.HasPrefix(bodyHtml, "<!DOCTYPE html") || !strings.Contains(bodyHtml, `lang="en"`) {
+		if !strings.HasPrefix(bodyHtml, "<!DOCTYPE html") {
 			t.Errorf("%s: html part is not a full document", name)
+		}
+		// every sample is in English but one of the mails after a plan's end, whose reader is German
+		language := "en"
+		if planEnd, ok := sample.template.(*StoragePlanEndTemplate); ok {
+			language = planEnd.language
+		}
+		if !strings.Contains(bodyHtml, `<html lang="`+language+`"`) {
+			t.Errorf("%s: html part does not say that it is in %q", name, language)
 		}
 		if strings.Contains(bodyHtml, "{{") || strings.Contains(bodyText, "{{") || strings.Contains(subject, "{{") {
 			t.Errorf("%s: unresolved template action", name)
