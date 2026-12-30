@@ -1926,8 +1926,8 @@ func PublishExtenderPublish(
 		// the transaction may run again when its commit failed, and what was
 		// published by then only needs its stamp
 		if !ran {
-			ran = true
 			publishErr = publish()
+			ran = true
 		}
 		if publishErr != nil {
 			return
