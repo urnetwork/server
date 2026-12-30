@@ -423,10 +423,14 @@ class Build:
         return "goroot/lib/wasm"
 
     def js_program(self, repository, path, tags):
-        """A program of a checkout built for a page, which a case runs in Node."""
+        """A program of a checkout built for a page, which a case runs in Node or in a browser. One that is a module of its
+        own (sdk/js) is built in its folder."""
         words = ["-tags", tags] if tags else []
-        return self.compile("-".join(filter(None, [path.replace("/", "."), tags.replace(",", ".")])) + ".wasm", self.paths[repository],
-                            "build", f"-ldflags={LINK_FLAGS}", *words, f"./{path}", target=PAGE_PLATFORM)
+        folder, package = self.paths[repository], f"./{path}"
+        if (folder / path / "go.mod").is_file():
+            folder, package = folder / path, "."
+        return self.compile("-".join(filter(None, [path.replace("/", "."), tags.replace(",", ".")])) + ".wasm", folder,
+                            "build", f"-ldflags={LINK_FLAGS}", *words, package, target=PAGE_PLATFORM)
 
     def site_bundle(self, value):
         """The web site in the folder value beside the server checkout, built on its first use. The suite has one.

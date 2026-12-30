@@ -597,6 +597,7 @@ user stack node sidecare2e TestE2eUserSite6Community tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite3Community tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite7 tags=sidecar_native_s5
 user stack headless sidecare2e TestE2eUserSite7 tags=sidecar_native_s5
+user stack headless sidecare2e TestE2eUserSite11
 user stack store sidecare2e TestE2eUserLife3 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet2 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet2Offices
@@ -618,6 +619,7 @@ user stack island sidecare2e TestE2eUserHome9ReceiverMoves tags=sidecar_native_s
 user stack store sidecare2e TestE2eUserHome10 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserHome10 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserHome11 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserHome12 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserLife2
 user stack hosted sidecare2e TestE2eUserLife1RepeatOffence
 user stack hosted sidecare2e TestE2eUserLife1RoleMailbox
