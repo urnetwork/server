@@ -130,8 +130,9 @@ func GetRecordedPingerGeneses(ctx context.Context, clientIds []server.Id) map[se
 
 // The country each provider's reliability row places it in, keyed by client
 // id: the country of the place it was last listed at, kept for days after it
-// leaves (network_client_location_reliability). A provider with no row, or a
-// row with no country, is absent.
+// leaves (network_client_location_reliability). Never its real country
+// (provider_real_country.go), which the derivation would read as its own evidence. A
+// provider with no row, or a row with no country, is absent.
 func GetLastLookupCountryLocationIds(ctx context.Context, clientIds []server.Id) map[server.Id]server.Id {
 	countryLocationIds := map[server.Id]server.Id{}
 	if len(clientIds) == 0 {
@@ -141,7 +142,7 @@ func GetLastLookupCountryLocationIds(ctx context.Context, clientIds []server.Id)
 		result, err := conn.Query(
 			ctx,
 			`
-			SELECT client_id, country_location_id
+			SELECT client_id, `+connectionCountryLocationIdSql("network_client_location_reliability")+`
 			FROM network_client_location_reliability
 			WHERE client_id = ANY($1) AND country_location_id IS NOT NULL
 			`,

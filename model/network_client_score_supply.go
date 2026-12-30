@@ -156,9 +156,8 @@ type clientScoreSupply struct {
 	// (provider_country_reserve.go), which countries and fleet count with the
 	// rest, by country; a country without one is absent. Nil for none.
 	countryReserve map[string]int
-	// The verdicts of providers' pings on their country by state
-	// (clientScoreCountryVerdicts.stateCounts), every state included. Nil for
-	// none.
+	// The verdicts of providers' pings that name no country, by state
+	// (clientScoreCountryDrops.stateCounts), every state included. Nil for none.
 	countryVerdicts map[string]int
 }
 
@@ -275,7 +274,7 @@ var (
 	)
 	clientScoreCountryVerdictsDesc = prometheus.NewDesc(
 		"urnetwork_client_score_country_verdicts",
-		"Providers whose pings contradict the country they are listed in, by what the same export makes of it: moved to the country the pings place them in, dropped, held_by_floor in a country that would have too few without them, or listed_elsewhere by now",
+		"Providers whose pings contradict the country they are listed in, without naming another, by what the same export makes of it: dropped, held_by_floor in a country that would have too few without them, or listed_elsewhere by now",
 		[]string{"state"}, nil,
 	)
 )

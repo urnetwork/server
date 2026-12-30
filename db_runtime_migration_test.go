@@ -216,12 +216,15 @@ func TestMinimumRuntimeMigrationVersionExactPayerTail(t *testing.T) {
 // (provider_country_verdict_schema.go): a new table that the taskworker, the api and
 // connect that ship with it read with the hard exclusions; a head without it fails
 // those reads, so it takes no allowance.
-// Binaries require the full head 1089. Pinned to this list: whoever appends
-// migration 1090 updates this test, and decides there whether binaries with it
+// Then the real country of a provider, 1090 and 1091 (provider_real_country_schema.go):
+// nullable columns that the api, connect and the taskworker that ship with them read and
+// write; a head without them fails those statements, so they take no allowance.
+// Binaries require the full head 1091. Pinned to this list: whoever appends
+// migration 1092 updates this test, and decides there whether binaries with it
 // run against a head without it.
 func TestMinimumRuntimeMigrationVersionCurrentList(t *testing.T) {
-	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1089 || required != 1089 {
-		t.Fatalf("%d migrations require head %d, want 1089 requiring 1089", count, required)
+	if count, required := MigrationCount(), MinimumRuntimeMigrationVersion(); count != 1091 || required != 1091 {
+		t.Fatalf("%d migrations require head %d, want 1091 requiring 1091", count, required)
 	}
 }
 

@@ -239,9 +239,10 @@ func init() {
 }
 
 // The providers the lock admits now with a fresh key and a live connection,
-// with what the bucket decision reads from their rollup: $1 is the oldest
+// with what the bucket decision reads from their rollup, without those whose real
+// country no draw takes them for (filterUniqueExitCandidates): $1 is the oldest
 // fresh key, $2 the oldest trusted class and $3 the residential class.
-const uniqueExitResidentialSupplyCohortSql = `
+var uniqueExitResidentialSupplyCohortSql = `
 	SELECT
 		egress.client_id,
 		egress.egress_key,
@@ -268,7 +269,8 @@ const uniqueExitResidentialSupplyCohortSql = `
 		NOT reliability.arin_risk AND
 		NOT reliability.arin_non_quality AND
 		reliability.connected AND
-		reliability.valid
+		reliability.valid AND
+		` + exitShowsListedCountrySql("reliability", "rollup_country", "egress.country_code") + `
 `
 
 // One provider of the residential cohort.
@@ -346,12 +348,7 @@ var uniqueExitSupplyDecisions = func(ctx context.Context, cohort []*uniqueExitRe
 	decisions := map[server.Id]providerEgressDecision{}
 	for _, provider := range cohort {
 		facts := countFilter.egressFacts(provider.clientId, provider.rollupCountryCode, provider.egressIndex, provider.egressQuality, settings)
-		decision := decideProviderEgress(facts)
-		if countFilter.countryVerdictAwayFrom(provider.clientId, provider.countryCode) {
-			// no draw takes it (filterUniqueExitCandidates)
-			decision.online = false
-		}
-		decisions[provider.clientId] = decision
+		decisions[provider.clientId] = decideProviderEgress(facts)
 	}
 	return decisions
 }

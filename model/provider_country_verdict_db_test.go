@@ -39,44 +39,42 @@ func countryVerdictTestServes(ctx context.Context, t testing.TB, locationId serv
 	connect.AssertEqual(t, egressTestLocationCount(ctx, t, location), len(want))
 }
 
-// A provider listed in one country whose pings place it in another is offered there and
-// no longer in the country it was listed in, its region or its city, and one whose pings
-// place it nowhere for certain is offered nowhere, and still answers who names it. Where
-// the connections are listed stays, and once the pings agree again so does everything else.
+// A provider listed in one country whose confirmed pings place it in another is offered
+// there and no longer in the country it was listed in, its region or its city, and one
+// whose pings place it nowhere for certain is offered nowhere, and still answers who
+// names it. Where the connections are listed stays, for the derivation and the points
+// too, and once the pings agree again so does everything else.
 func TestCountryVerdictMovesAndDropsAProvider(t *testing.T) {
 	useSyntheticIpDb(t)
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		listed, measured := countryVerdictTestCity(ctx, "qm"), countryVerdictTestCity(ctx, "qn")
-		staying := []server.Id{}
-		for range 3 {
-			staying = append(staying, countryReserveTestConnect(ctx, t, listed, egressTestFast, 1, 1))
-		}
-		moved := countryReserveTestConnect(ctx, t, listed, egressTestFast, 1, 1)
-		dropped := countryReserveTestConnect(ctx, t, listed, egressTestFast, 1, 1)
-		local := countryReserveTestConnect(ctx, t, measured, egressTestFast, 1, 1)
+		connected := func(city *Location) server.Id { return countryReserveTestConnect(ctx, t, city, egressTestFast, 1, 1) }
+		staying := []server.Id{connected(listed), connected(listed), connected(listed)}
+		moved, dropped, local := connected(listed), connected(listed), connected(measured)
 		all := append(slices.Clone(staying), moved, dropped)
-
 		egressTestPasses(ctx, t)
 		countryVerdictTestServes(ctx, t, listed.LocationId, all...)
 		countryVerdictTestServes(ctx, t, measured.CountryLocationId, local)
 
-		SetProviderCountryVerdicts(ctx, []*ProviderCountryVerdict{
+		verdicts := []*ProviderCountryVerdict{
 			countryVerdictTestVerdict(moved, "qm", "qn", 0),
 			countryVerdictTestVerdict(dropped, "qm", "", 0),
-		})
-		// a verdict waits for the export
-		connect.AssertEqual(t, len(getProviderCountryVerdictsInForce(ctx, nil, server.NowUtc())), 0)
+		}
+		SetProviderCountryVerdicts(ctx, verdicts)
+		// a drop waits for the export
+		connect.AssertEqual(t, len(getProviderCountryDropsInForce(ctx, nil, server.NowUtc())), 0)
+		connect.AssertEqual(t, *SetProviderRealCountries(ctx), ProviderRealCountryChanges{Located: 1, Set: 1})
 		egressTestPasses(ctx, t)
-		connect.AssertEqual(t, getProviderCountryVerdictsInForce(ctx, nil, server.NowUtc()), map[server.Id]string{moved: "qn", dropped: ""})
-		connect.AssertEqual(t, getProviderCountryVerdictsInForce(ctx, []server.Id{dropped, local}, server.NowUtc()), map[server.Id]string{dropped: ""})
+		connect.AssertEqual(t, getProviderCountryDropsInForce(ctx, nil, server.NowUtc()), map[server.Id]bool{dropped: true})
+		connect.AssertEqual(t, getProviderCountryDropsInForce(ctx, []server.Id{moved, local}, server.NowUtc()), map[server.Id]bool{})
 		for _, locationId := range []server.Id{listed.LocationId, listed.RegionLocationId, listed.CountryLocationId} {
 			countryVerdictTestServes(ctx, t, locationId, staying...)
 		}
 		countryVerdictTestServes(ctx, t, measured.CountryLocationId, local, moved)
 		countryVerdictTestServes(ctx, t, measured.LocationId, local)
-		countryReserveTestRedials(ctx, t, append(slices.Clone(staying), moved, dropped, local), nil)
+		countryReserveTestRedials(ctx, t, append(slices.Clone(all), local), nil)
 		connect.AssertEqual(t, CountProviderEgress(ctx).ReasonCounts[ProviderExcludedCountry], int64(1))
 		// without a publication the redial reads the rules through
 		hardExclusionTestClear(ctx, t)
@@ -87,17 +85,14 @@ func TestCountryVerdictMovesAndDropsAProvider(t *testing.T) {
 		// the next derivation starts from where the connections are listed
 		connect.AssertEqual(t, GetLastLookupCountryLocationIds(ctx, []server.Id{moved, dropped}), map[server.Id]server.Id{moved: listed.CountryLocationId, dropped: listed.CountryLocationId})
 
-		// a run that finds the same keeps them in force, one that names another
-		// country waits for the export again
-		SetProviderCountryVerdicts(ctx, []*ProviderCountryVerdict{
-			countryVerdictTestVerdict(moved, "qm", "", 0),
-			countryVerdictTestVerdict(dropped, "qm", "", 0),
-		})
-		connect.AssertEqual(t, getProviderCountryVerdictsInForce(ctx, nil, server.NowUtc()), map[server.Id]string{dropped: ""})
+		// a run that finds the same keeps a drop in force
+		SetProviderCountryVerdicts(ctx, verdicts)
+		connect.AssertEqual(t, getProviderCountryDropsInForce(ctx, nil, server.NowUtc()), map[server.Id]bool{dropped: true})
 
 		// the pings agree again
 		SetProviderCountryVerdicts(ctx, nil)
 		connect.AssertEqual(t, len(GetProviderCountryVerdicts(ctx)), 0)
+		connect.AssertEqual(t, *SetProviderRealCountries(ctx), ProviderRealCountryChanges{Cleared: 1})
 		egressTestPasses(ctx, t)
 		countryVerdictTestServes(ctx, t, listed.LocationId, all...)
 		countryVerdictTestServes(ctx, t, measured.CountryLocationId, local)
@@ -122,12 +117,12 @@ func TestCountryVerdictKeepsThreeInACountry(t *testing.T) {
 		})
 		egressTestPasses(ctx, t)
 		countryVerdictTestServes(ctx, t, city.CountryLocationId, first, second, newer)
-		countryReserveTestRedials(ctx, t, []server.Id{first, second, newer}, []server.Id{older})
+		countryReserveTestRedials(ctx, t, []server.Id{first, second, newer, older}, nil)
 
 		third := countryReserveTestConnect(ctx, t, city, egressTestFast, 1, 1)
 		egressTestPasses(ctx, t)
 		countryVerdictTestServes(ctx, t, city.CountryLocationId, first, second, third)
-		countryReserveTestRedials(ctx, t, []server.Id{first, second, third}, []server.Id{older, newer})
+		countryReserveTestRedials(ctx, t, []server.Id{first, second, third, older, newer}, nil)
 
 		countryReserveTestWeights(ctx, third, 0.1, 0.1)
 		egressTestCountryReserveOff(t)
@@ -138,7 +133,7 @@ func TestCountryVerdictKeepsThreeInACountry(t *testing.T) {
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE provider_country_verdict SET expire_time = $1`, server.NowUtc().Add(-time.Second)))
 		})
-		connect.AssertEqual(t, len(getProviderCountryVerdictsInForce(ctx, nil, server.NowUtc())), 0)
+		connect.AssertEqual(t, len(getProviderCountryDropsInForce(ctx, nil, server.NowUtc())), 0)
 		egressTestPasses(ctx, t)
 		countryVerdictTestServes(ctx, t, city.CountryLocationId, first, second, older, newer)
 	})
@@ -166,7 +161,7 @@ func countryVerdictTestDropped(ctx context.Context, t testing.TB, name string) *
 	connect.AssertEqual(t, UpdateClientScores(ctx, time.Hour, 1), nil)
 	connect.AssertEqual(t, UpdateClientLocations(ctx, time.Hour), nil)
 	setReady()
-	connect.AssertEqual(t, getProviderCountryVerdictsInForce(ctx, nil, server.NowUtc()), map[server.Id]string{fixture.a: ""})
+	connect.AssertEqual(t, getProviderCountryDropsInForce(ctx, nil, server.NowUtc()), map[server.Id]bool{fixture.a: true})
 	return fixture
 }
 
@@ -248,7 +243,7 @@ func TestCountryVerdictLeavesACustomerTheirUniqueExit(t *testing.T) {
 		providers = []*testExitProvider{dropped, other}
 		verdicts := []*ProviderCountryVerdict{countryVerdictTestVerdict(dropped.clientId, "us", "", 0)}
 		SetProviderCountryVerdicts(ctx, verdicts)
-		setProviderCountryVerdictsInForce(ctx, verdicts, map[server.Id]string{dropped.clientId: ""})
+		setProviderCountryDropsInForce(ctx, verdicts, map[server.Id]bool{dropped.clientId: true})
 		for range 2 {
 			sweep := strict.sweep(ctx)
 			connect.AssertEqual(t, []int{sweep.HeldCount, sweep.ReplacedCount, sweep.MarkedFailingCount}, []int{0, 0, 0})
@@ -269,8 +264,9 @@ func TestCountryVerdictLeavesACustomerTheirUniqueExit(t *testing.T) {
 }
 
 // A unique exit is its address and shows the address's country. A provider that its
-// pings dropped, or moved away from there, is not drawn for one, and any other is: moved
-// to the country its address names, with a verdict that is not in force, or without one.
+// pings dropped, or whose real country is another one than that, is not drawn for one
+// and not counted, and any other is: moved to the address's country, or waiting for the
+// task.
 func TestCountryVerdictKeepsUniqueExitsWhereTheirAddressIs(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -281,30 +277,58 @@ func TestCountryVerdictKeepsUniqueExitsWhereTheirAddressIs(t *testing.T) {
 		away, home, waiting, plain, dropped := providers[0].clientId, providers[1].clientId, providers[2].clientId, providers[3].clientId, providers[4].clientId
 		defer testResidentialExits()()
 		networkId, userSession := testUniqueExitProNetwork(ctx)
+		us, elsewhere := egressTestCity(ctx, "Albany", "New York", "United States", "us"), countryVerdictTestCity(ctx, "qn")
+		now := server.NowUtc()
 		draws := func(want ...server.Id) {
 			t.Helper()
-			candidates, err := drawUniqueExitCandidates(ctx, userSession, networkId, []*ProviderSpec{{BestAvailable: true}}, nil, "", DefaultUniqueExitSettings(), server.NowUtc(), 16)
+			candidates, err := drawUniqueExitCandidates(ctx, userSession, networkId, []*ProviderSpec{{BestAvailable: true}}, nil, "", DefaultUniqueExitSettings(), now, 16)
 			connect.AssertEqual(t, err, nil)
 			drawn := []server.Id{}
 			for _, candidate := range candidates {
 				drawn = append(drawn, candidate.ProviderClientId)
 			}
 			connect.AssertEqual(t, countryFloorTestSortedIds(drawn), countryFloorTestSortedIds(want))
+			counted := []server.Id{}
+			for _, provider := range readUniqueExitResidentialSupplyCohort(ctx, now.Add(-time.Hour), now.Add(-time.Hour)) {
+				connect.AssertEqual(t, provider.countryCode, "us")
+				counted = append(counted, provider.clientId)
+			}
+			// the count takes the dropped ones out by the export's decision
+			connect.AssertEqual(t, slices.Contains(counted, away), slices.Contains(want, away))
+			connect.AssertEqual(t, slices.Contains(counted, home) && slices.Contains(counted, waiting) && slices.Contains(counted, plain), true)
+		}
+		listed := func(clientId server.Id, location *Location, connectionLocation *Location) {
+			var connectionCountryLocationId *server.Id
+			if connectionLocation != nil {
+				connectionCountryLocationId = &connectionLocation.CountryLocationId
+			}
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `
+					INSERT INTO network_client_location_reliability (client_id, update_block_number, country_location_id, connection_country_location_id, client_address_hash_count, location_count, connected, arin_risk, arin_non_quality)
+					VALUES ($1, 1, $2, $3, 1, 1, true, false, false)
+					ON CONFLICT (client_id) DO UPDATE SET country_location_id = $2, connection_country_location_id = $3
+				`, clientId, location.CountryLocationId, connectionCountryLocationId))
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE provider_egress_location SET egress_class = $2, egress_class_observed_at = $3 WHERE client_id = $1`, clientId, ProviderEgressClassResidential, now))
+			})
+		}
+		for _, provider := range providers {
+			listed(provider.clientId, us, nil)
 		}
 		draws(away, home, waiting, plain, dropped)
 
+		listed(away, elsewhere, us)
+		listed(home, us, elsewhere)
 		verdicts := []*ProviderCountryVerdict{
-			countryVerdictTestVerdict(away, "us", "qn", 0),
-			countryVerdictTestVerdict(home, "qn", "us", 0),
 			countryVerdictTestVerdict(waiting, "us", "qn", 0),
 			countryVerdictTestVerdict(dropped, "us", "", 0),
 		}
 		SetProviderCountryVerdicts(ctx, verdicts)
-		setProviderCountryVerdictsInForce(ctx, verdicts, map[server.Id]string{away: "qn", home: "us", dropped: ""})
+		setProviderCountryDropsInForce(ctx, verdicts[1:], map[server.Id]bool{dropped: true})
 		draws(home, waiting, plain)
 
 		// the pings agree again
 		SetProviderCountryVerdicts(ctx, nil)
+		listed(away, us, nil)
 		draws(away, home, waiting, plain, dropped)
 	})
 }

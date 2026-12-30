@@ -1091,8 +1091,9 @@ type providerEgressKeyRow struct {
 // fresh key the network does not hold, with a free slot under the pin cap
 // (proxyExitSlotCountsSql), either stable or not slot-like, and admitted by the
 // residential lock when exitClass asks for it. A provider that its pings dropped,
-// or moved to another country than its address's, is left out: a unique exit is
-// its address, and shows the address's country. A proxy that has one keeps it.
+// or whose real country (provider_real_country.go) is another one than its
+// address's, is left out: a unique exit is its address, and shows the address's
+// country. A proxy that has one keeps it.
 // The lock is read here whatever the source answered, so a source that
 // returns a hosting exit can never pin a residential-locked proxy to it; a
 // failed read admits no provider.
@@ -1137,18 +1138,23 @@ func filterUniqueExitCandidates(
 			ctx,
 			`
 				SELECT
-					client_id,
-					egress_key,
-					egress_key_alt,
-					egress_key_stable_count,
-					location_id,
-					country_code
-				FROM provider_egress_location
+					egress.client_id,
+					egress.egress_key,
+					egress.egress_key_alt,
+					egress.egress_key_stable_count,
+					egress.location_id,
+					egress.country_code
+				FROM provider_egress_location AS egress
+				LEFT JOIN network_client_location_reliability AS rollup ON
+					rollup.client_id = egress.client_id
+				LEFT JOIN location AS rollup_country ON
+					rollup_country.location_id = rollup.country_location_id
 				WHERE
-					client_id = ANY($1) AND
-					egress_key IS NOT NULL AND
-					$2 <= egress_key_observed_at AND
-					NOT `+providerCountryVerdictAwayFromSql("provider_egress_location.client_id", "provider_egress_location.country_code", "$3")+`
+					egress.client_id = ANY($1) AND
+					egress.egress_key IS NOT NULL AND
+					$2 <= egress.egress_key_observed_at AND
+					`+exitShowsListedCountrySql("rollup", "rollup_country", "egress.country_code")+` AND
+					NOT `+providerCountryDroppedSql("egress.client_id", "$3")+`
 			`,
 			clientIds,
 			now.UTC().Add(-settings.EgressKeyMaxAge),

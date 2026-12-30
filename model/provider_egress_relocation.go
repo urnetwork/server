@@ -135,7 +135,9 @@ func (self *ProviderEgressLocation) Unstable() bool {
 // mark among them (placeOnlyLocationWriteTokens). A listing in
 // the probe's country is left as it is, whatever its city: a probe corrects
 // the country, and never coarsens a finer place in the same one
-// (probedLocationPreferred). The reliability rollup and the score export
+// (probedLocationPreferred). The real country it had was found for the country it
+// leaves, so it goes too, until the pings contradict the new one
+// (provider_real_country.go). The reliability rollup and the score export
 // carry the new place to every reader on their next passes.
 //
 // Returns nil when the client has no fresh probe, or the probe's place names
@@ -186,6 +188,7 @@ func RelocateConnectionsToProbedEgress(ctx context.Context, clientId server.Id) 
 				country_location_id = $4,
 				genesis_location_id = NULL,
 				accuracy_km = NULL,
+				real_country_location_id = NULL,
 				arin_quality_write_token = $5,
 				arin_old_quality_write_token = $6
 			FROM moved

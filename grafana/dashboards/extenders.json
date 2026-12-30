@@ -3657,9 +3657,27 @@
      "expr": "sum by (change) (increase(urnetwork_derive_country_verdict_changes_total{env=\"$env\",service=\"taskworker\"}[24h]))",
      "refId": "C",
      "legendFormat": "changed in 24 h: {{change}}"
+    },
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "warp-mimir"
+     },
+     "expr": "max(urnetwork_provider_real_country_providers{env=\"$env\",service=\"taskworker\",instance!=\"\"} and on (env, service, block, host, instance) topk(1, urnetwork_provider_real_country_last_run_timestamp_seconds{env=\"$env\",service=\"taskworker\",instance!=\"\"}))",
+     "refId": "D",
+     "legendFormat": "listed in their real country"
+    },
+    {
+     "datasource": {
+      "type": "prometheus",
+      "uid": "warp-mimir"
+     },
+     "expr": "sum by (change) (increase(urnetwork_provider_real_country_changes_total{env=\"$env\",service=\"taskworker\"}[24h]))",
+     "refId": "E",
+     "legendFormat": "real country in 24 h: {{change}}"
     }
    ],
-   "description": "Pinged providers by what each derivation's country check says about the country they are listed in. One rule for every provider: the differences between a provider's round trips to several proven extenders, which do not hold the delay its own line or a tunnel adds. moved: the pings place it in another country. dropped: the pings only rule the listed country out. The confirmed ones lasted two runs in a row, or three days when many came at once. unexplained: the pings fit no country, so they say nothing. unmeasured: pinged, but fewer than three proven extenders near the listed country; a provider that pings no extender is not counted here. A confirmed verdict acts (owner, 2026-12-30), at most country_verdicts_per_round (25) new ones a derivation: in the score export, moved and dropped are the verdicts in force, held_by_floor those of a country that would keep fewer than three providers, listed_elsewhere those whose provider is listed in another country by now (model/provider_country_verdict.go). returned are providers whose pings agreed again."
+   "description": "Pinged providers by what each derivation's country check says about the country they are listed in. One rule for every provider: the differences between a provider's round trips to several proven extenders, which do not hold the delay its own line or a tunnel adds. moved: the pings place it in another country. dropped: the pings only rule the listed country out. The confirmed ones lasted two runs in a row, or three days when many came at once. unexplained: the pings fit no country, so they say nothing. unmeasured: pinged, but fewer than three proven extenders near the listed country; a provider that pings no extender is not counted here. A confirmed verdict acts (owner, 2026-12-30), at most country_verdicts_per_round (25) new ones a derivation: one that names a country is the provider's real country, where a task lists it within minutes (model/provider_real_country.go), and one that names none drops the provider. In the score export, dropped are those out of the search, held_by_floor those of a country that would keep fewer than three providers, listed_elsewhere those whose provider is listed in another country by now (model/provider_country_verdict.go). returned are providers whose pings agreed again."
   },
   {
    "id": 197,

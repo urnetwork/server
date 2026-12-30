@@ -552,7 +552,7 @@ func newProviderCommonFilterForClientsIn(ctx context.Context, db providerEvidenc
 			arinRisk: map[server.Id]bool{}, arinNonQuality: map[server.Id]bool{},
 			reliabilityFailed: map[server.Id]bool{}, reliabilityUnchecked: map[server.Id]bool{},
 			tlsAuthenticationFailed: map[server.Id]bool{}, zeroCarry: map[server.Id]bool{},
-			countryReserve: map[server.Id]bool{}, countryVerdicts: map[server.Id]string{},
+			countryReserve: map[server.Id]bool{}, countryDrops: map[server.Id]bool{},
 			countryCodes: map[server.Id]string{}, healthCounts: map[server.Id]ProviderEgressHealthCounts{},
 			modernEvidence: map[server.Id]*ProviderModernEvidenceRecord{},
 		}
@@ -575,7 +575,7 @@ func newProviderCommonFilterForClientsIn(ctx context.Context, db providerEvidenc
 		tlsAuthenticationFailed: getProviderEgressTlsAuthenticationFailedClientIdsIn(ctx, db, clientIds),
 		zeroCarry:               getProviderZeroCarryClientIdsIn(ctx, db, clientIds, now),
 		countryReserve:          getProviderCountryReserveClientIdsIn(ctx, db, clientIds, now),
-		countryVerdicts:         getProviderCountryVerdictsInForceIn(ctx, db, clientIds, now),
+		countryDrops:            getProviderCountryDropsInForceIn(ctx, db, clientIds, now),
 		countryCodes:            getProviderEgressCountryCodesIn(ctx, db, clientIds),
 		modernEvidence:          getProviderModernEvidenceRecordsIn(ctx, db, clientIds),
 	}

@@ -258,11 +258,13 @@ type EgressIndexSettings struct {
 	CountryReserveProviders int
 	// The country verdicts (provider_country_verdict.go, owner decision
 	// 2026-12-30): the most providers whose country one derivation changes, moved
-	// to the country their pings place them in or dropped. The rest wait for the
-	// next one. The derivation and the score export read it, both in the
-	// taskworker, so a change is a config release and a taskworker restart.
-	// Non-positive is off, the kill switch: the next export has no verdict in
-	// force. `country_verdicts_per_round` in the egress_index block.
+	// to the country their pings place them in (provider_real_country.go) or
+	// dropped. The rest wait for the next one. The derivation, the real country's
+	// task and the score export read it, all in the taskworker, and connect for a
+	// new connection, so a change is a config release and a restart of the two.
+	// Non-positive is off, the kill switch: the next export drops nobody, and the
+	// task's next run takes every real country back. `country_verdicts_per_round`
+	// in the egress_index block.
 	CountryVerdictsPerRound int
 	// Whether the score export writes its score pages in the typed format
 	// (network_client_score_page_codec.go) instead of gob. Readers from
@@ -1101,7 +1103,7 @@ func (self providerCountFilter) egressFactsWithCounts(
 		blackholed:              self.isBlackholed(clientId),
 		tlsAuthenticationFailed: self.tlsAuthenticationFailed[clientId],
 		zeroCarry:               self.zeroCarry[clientId],
-		countryRuledOut:         self.droppedByCountry(clientId),
+		countryRuledOut:         self.countryDrops[clientId],
 		qualityRunsMet:          providerQualityUrlRunsMet(counts, urlIndex),
 		speedRunsMet:            providerSpeedUrlRunsMet(counts, urlIndex),
 		// a provider nobody has located, or whose own country is unknown,

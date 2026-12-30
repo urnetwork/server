@@ -1,21 +1,21 @@
-// The country verdicts that act (owner decision 2026-12-30: "Act on confirmed pings";
-// the rule of 2026-12-23; FP2FIX.md, "The country verdicts").
+// The country verdicts of the pings (owner decision 2026-12-30: "Act on confirmed pings";
+// the rule of 2026-12-23; FP2FIX.md, "The real country").
 //
 // A provider is listed in the country an address lookup names. The derivation's country
 // check (taskworker/work/derive_location_country_check.go) measures whether its pings
-// allow that country. Where they do not, and the verdict is confirmed, the provider is
-// moved to the country its pings place it in, or dropped when they place it in none for
-// certain. One rule holds for every provider: how it reaches the internet, whose network
-// it is of and what its address is registered as are not asked.
+// allow that country. Where they do not, and the verdict is confirmed, it acts: one that
+// names another country is the provider's real country (provider_real_country.go), and
+// one that names none drops the provider. One rule holds for every provider: how it
+// reaches the internet, whose network it is of and what its address is registered as are
+// not asked.
 //
 // provider_country_verdict holds the verdicts that act. The derivation replaces them
 // with every run, at most country_verdicts_per_round new ones a run, and takes one back
 // with the first run whose pings agree with the listed country again
-// (taskworker/work/derive_location_country_action.go). A verdict never changes where a
-// connection is listed, which the next derivation starts from: it acts on what the
-// score export reads.
+// (taskworker/work/derive_location_country_action.go).
 //
-// The export decides anew each time which of them are in force:
+// What this file does is the drop. The score export decides anew each time which
+// providers are dropped (in_force):
 //
 //   - only while the provider is listed in the country its pings ruled out. One that
 //     has come to another address, or that a relisting moved, is judged there first;
@@ -28,20 +28,14 @@
 // is told its country.
 //
 // A dropped provider is in no search and no count. It is no hard exclusion: a request
-// that names it is still answered, so who has it keeps it until they change it. A moved
-// one is listed in its measured country alone, in no region, city or location group: the
-// pings name a country. in_force carries the export's decision to every other reader.
-//
-// A unique exit is its address, so a provider with a verdict in force is drawn for one
-// only where its address is in its measured country (filterUniqueExitCandidates). A proxy
-// that has a dropped or a moved provider keeps it.
+// that names it is still answered, so who has it keeps it until they change it, a proxy
+// with a unique exit there too. It is drawn for no new one (filterUniqueExitCandidates).
 package model
 
 import (
 	"context"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/urnetwork/server"
@@ -70,7 +64,8 @@ type ProviderCountryVerdict struct {
 }
 
 // The most providers whose country one derivation changes. Zero turns the verdicts
-// off: the next export has none in force.
+// off: the next export drops nobody, and the next run of the real country's task takes
+// every real country back.
 func ProviderCountryVerdictsPerRound() int {
 	return egressIndexSettings().CountryVerdictsPerRound
 }
@@ -171,23 +166,20 @@ func SetProviderCountryVerdicts(ctx context.Context, verdicts []*ProviderCountry
 	})
 }
 
-// Sets in_force for the verdicts the export decided, inForce naming those that are. A
-// verdict that a derivation has changed since the export read it is left as it is, not
-// in force.
-func setProviderCountryVerdictsInForce(ctx context.Context, decided []*ProviderCountryVerdict, inForce map[server.Id]string) {
+// Sets in_force for the verdicts the export decided, those of dropped being in force. A
+// verdict that a derivation has changed since the export read it is left as it is, not in
+// force.
+func setProviderCountryDropsInForce(ctx context.Context, decided []*ProviderCountryVerdict, dropped map[server.Id]bool) {
 	if len(decided) == 0 {
 		return
 	}
 	clientIds := []server.Id{}
 	listedCountryCodes := []string{}
-	measuredCountryCodes := []string{}
 	inForces := []bool{}
 	for _, verdict := range decided {
-		_, ok := inForce[verdict.ClientId]
 		clientIds = append(clientIds, verdict.ClientId)
 		listedCountryCodes = append(listedCountryCodes, verdict.ListedCountryCode)
-		measuredCountryCodes = append(measuredCountryCodes, verdict.MeasuredCountryCode)
-		inForces = append(inForces, ok)
+		inForces = append(inForces, dropped[verdict.ClientId])
 	}
 	server.Tx(ctx, func(tx server.PgTx) {
 		server.RaisePgResult(tx.Exec(
@@ -195,34 +187,60 @@ func setProviderCountryVerdictsInForce(ctx context.Context, decided []*ProviderC
 			`
 				UPDATE provider_country_verdict
 				SET in_force = decided.in_force
-				FROM unnest($1::uuid[], $2::text[], $3::text[], $4::bool[])
-					AS decided (client_id, listed_country_code, measured_country_code, in_force)
+				FROM unnest($1::uuid[], $2::text[], $3::bool[])
+					AS decided (client_id, listed_country_code, in_force)
 				WHERE
 					provider_country_verdict.client_id = decided.client_id AND
 					provider_country_verdict.listed_country_code = decided.listed_country_code AND
-					provider_country_verdict.measured_country_code = decided.measured_country_code AND
+					provider_country_verdict.measured_country_code = '' AND
 					provider_country_verdict.in_force <> decided.in_force
 			`,
 			clientIds,
 			listedCountryCodes,
-			measuredCountryCodes,
 			inForces,
 		))
 	})
 }
 
-// The providers of clientIds with a verdict in force, or all of them when clientIds is
-// nil, with their measured country, "" for a dropped one. The filter reads them with its
-// other evidence (providerCountFilter.countryVerdicts).
-func getProviderCountryVerdictsInForce(ctx context.Context, clientIds []server.Id, now time.Time) map[server.Id]string {
-	return getProviderCountryVerdictsInForceIn(ctx, providerEvidenceOwnDb, clientIds, now)
+// The verdicts that act and name no country, for the score export.
+func getProviderCountryDrops(ctx context.Context, now time.Time) map[server.Id]*ProviderCountryVerdict {
+	drops := map[server.Id]*ProviderCountryVerdict{}
+	server.Db(ctx, func(conn server.PgConn) {
+		result, err := conn.Query(
+			ctx,
+			`
+			SELECT
+				verdict.client_id,
+				verdict.listed_country_code,
+				verdict.act_time,
+				verdict.last_time
+			FROM provider_country_verdict AS verdict
+			WHERE verdict.measured_country_code = '' AND verdict.expire_time > $1
+			`,
+			now.UTC(),
+		)
+		server.WithPgResult(result, err, func() {
+			for result.Next() {
+				verdict := &ProviderCountryVerdict{}
+				server.Raise(result.Scan(&verdict.ClientId, &verdict.ListedCountryCode, &verdict.ActTime, &verdict.LastTime))
+				drops[verdict.ClientId] = verdict
+			}
+		})
+	})
+	return drops
+}
+
+// The dropped providers of clientIds, or all of them when clientIds is nil. The filter
+// reads them with its other evidence (providerCountFilter.countryDrops).
+func getProviderCountryDropsInForce(ctx context.Context, clientIds []server.Id, now time.Time) map[server.Id]bool {
+	return getProviderCountryDropsInForceIn(ctx, providerEvidenceOwnDb, clientIds, now)
 }
 
 // The same read on db.
-func getProviderCountryVerdictsInForceIn(ctx context.Context, db providerEvidenceDb, clientIds []server.Id, now time.Time) map[server.Id]string {
-	verdicts := map[server.Id]string{}
+func getProviderCountryDropsInForceIn(ctx context.Context, db providerEvidenceDb, clientIds []server.Id, now time.Time) map[server.Id]bool {
+	drops := map[server.Id]bool{}
 	if clientIds != nil && len(clientIds) == 0 {
-		return verdicts
+		return drops
 	}
 	db(ctx, func(conn server.PgCanQuery) {
 		read := func(query string, args ...any) {
@@ -230,107 +248,69 @@ func getProviderCountryVerdictsInForceIn(ctx context.Context, db providerEvidenc
 			server.WithPgResult(result, err, func() {
 				for result.Next() {
 					var clientId server.Id
-					var measuredCountryCode string
-					server.Raise(result.Scan(&clientId, &measuredCountryCode))
-					verdicts[clientId] = measuredCountryCode
+					server.Raise(result.Scan(&clientId))
+					drops[clientId] = true
 				}
 			})
 		}
 		if clientIds == nil {
-			read(`SELECT client_id, measured_country_code FROM provider_country_verdict WHERE in_force AND expire_time > $1`, now.UTC())
+			read(`SELECT client_id FROM provider_country_verdict WHERE in_force AND expire_time > $1`, now.UTC())
 			return
 		}
-		read(`SELECT client_id, measured_country_code FROM provider_country_verdict WHERE client_id = ANY($1) AND in_force AND expire_time > $2`, clientIds, now.UTC())
+		read(`SELECT client_id FROM provider_country_verdict WHERE client_id = ANY($1) AND in_force AND expire_time > $2`, clientIds, now.UTC())
 	})
-	return verdicts
+	return drops
 }
 
-// Whether a verdict in force dropped the provider or moved it to another country than the
-// given one, for a reader that offers a provider by its address
+// Whether the pings dropped the provider, for a reader that offers a provider by itself
 // (filterUniqueExitCandidates).
-func providerCountryVerdictAwayFromSql(clientIdExpression string, countryCodeExpression string, nowExpression string) string {
+func providerCountryDroppedSql(clientIdExpression string, nowExpression string) string {
 	return fmt.Sprintf(`EXISTS (
 		SELECT 1 FROM provider_country_verdict AS country_verdict
 		WHERE
 			country_verdict.client_id = %s AND
 			country_verdict.in_force AND
-			country_verdict.measured_country_code <> lower(%s) AND
 			country_verdict.expire_time > %s
-	)`, clientIdExpression, countryCodeExpression, nowExpression)
+	)`, clientIdExpression, nowExpression)
 }
 
-// The same of the filter's verdicts.
-func (self providerCountFilter) countryVerdictAwayFrom(clientId server.Id, countryCode string) bool {
-	measuredCountryCode, ok := self.countryVerdicts[clientId]
-	return ok && measuredCountryCode != strings.ToLower(countryCode)
-}
-
-// Whether a verdict in force drops the provider.
-func (self providerCountFilter) droppedByCountry(clientId server.Id) bool {
-	measuredCountryCode, ok := self.countryVerdicts[clientId]
-	return ok && measuredCountryCode == ""
-}
-
-// The row as the location counts count it: a provider moved by a verdict in force at its
-// measured country, in all three columns, as a provider located in a country alone is
-// stored. Any other is unchanged.
-func (self providerCountFilter) verdictCountRow(row providerCountRow, countryLocationIds map[string]server.Id) providerCountRow {
-	measuredCountryCode := self.countryVerdicts[row.clientId]
-	if measuredCountryCode == "" {
-		return row
-	}
-	locationId, ok := countryLocationIds[measuredCountryCode]
-	if !ok {
-		return row
-	}
-	row.cityLocationId, row.regionLocationId, row.countryLocationId = locationId, locationId, locationId
-	row.claimedCountryCode = &measuredCountryCode
-	return row
-}
-
-// What one export makes of the verdicts.
-type clientScoreCountryVerdicts struct {
-	// the measured country of the providers with a verdict in force, "" for dropped
-	inForce map[server.Id]string
+// What one export makes of the verdicts that name no country.
+type clientScoreCountryDrops struct {
+	// the dropped providers
+	clientIds map[server.Id]bool
 	// the verdicts the export decided: those of the providers it exports
 	decided []*ProviderCountryVerdict
 	// those not in force: the country would keep too few, or the provider is listed in
-	// another country than the one its pings ruled out, or the measured country has no
-	// location to list it at
+	// another country than the one its pings ruled out
 	heldByFloor     int
 	listedElsewhere int
-
-	countryLocationIds map[string]server.Id
 }
 
 // The state labels of a verdict, as the supply publishes them.
 const (
-	clientScoreCountryVerdictMoved           = "moved"
-	clientScoreCountryVerdictDropped         = "dropped"
-	clientScoreCountryVerdictHeldByFloor     = "held_by_floor"
-	clientScoreCountryVerdictListedElsewhere = "listed_elsewhere"
+	clientScoreCountryDropDropped         = "dropped"
+	clientScoreCountryDropHeldByFloor     = "held_by_floor"
+	clientScoreCountryDropListedElsewhere = "listed_elsewhere"
 )
 
-// Decides which verdicts are in force and the country reserve beside them, from the
+// Decides which providers are dropped and the country reserve beside them, from the
 // export's rows before any provider leaves them. The filter has its evidence and its
-// URL-success guard; what it holds of the last export's verdicts and reserve is not
-// read. The reserve goes first: a country counts what it offers with it.
-func newClientScoreCountryVerdicts(
+// URL-success guard; what it holds of the last export's drops and reserve is not read.
+// The reserve goes first: a country counts what it offers with it.
+func newClientScoreCountryDrops(
 	rows []clientScoreSourceRow,
 	verdicts map[server.Id]*ProviderCountryVerdict,
 	countFilter providerCountFilter,
 	egressSettings *EgressIndexSettings,
-	countryLocationIds map[string]server.Id,
-) (*clientScoreCountryVerdicts, *clientScoreCountryReserve) {
-	self := &clientScoreCountryVerdicts{
-		inForce:            map[server.Id]string{},
-		decided:            []*ProviderCountryVerdict{},
-		countryLocationIds: countryLocationIds,
+) (*clientScoreCountryDrops, *clientScoreCountryReserve) {
+	self := &clientScoreCountryDrops{
+		clientIds: map[server.Id]bool{},
+		decided:   []*ProviderCountryVerdict{},
 	}
-	countFilter.countryVerdicts = nil
+	countFilter.countryDrops = nil
 	countFilter.countryReserve = nil
 	reserveOf := func(targetRows []clientScoreSourceRow) *clientScoreCountryReserve {
-		countFilter.countryVerdicts = self.inForce
+		countFilter.countryDrops = self.clientIds
 		return newClientScoreCountryReserve(targetRows, countFilter, egressSettings)
 	}
 
@@ -357,12 +337,11 @@ func newClientScoreCountryVerdicts(
 		if row.score.NetworkOnly {
 			continue
 		}
-		if _, ok := countryLocationIds[verdict.MeasuredCountryCode]; !ok && verdict.MeasuredCountryCode != "" ||
-			normalizeCountryCode(row.egress.publishedCountryCode) != verdict.ListedCountryCode {
+		if normalizeCountryCode(row.egress.publishedCountryCode) != verdict.ListedCountryCode {
 			self.listedElsewhere += 1
 			continue
 		}
-		self.inForce[clientId] = verdict.MeasuredCountryCode
+		self.clientIds[clientId] = true
 		if offeredFromReserve[clientId] || countFilter.isCountrySupply(row, egressSettings) {
 			listedSupplies[verdict.ListedCountryCode] = append(listedSupplies[verdict.ListedCountryCode], verdict)
 		}
@@ -377,40 +356,34 @@ func newClientScoreCountryVerdicts(
 		})
 	}
 
-	// A provider that stays leaves the country it would have moved to, so each round
-	// looks at every country again. Each takes at least one verdict out of force.
-	for {
-		targetRows := self.targetRows(rows)
-		reserve := reserveOf(targetRows)
-		counts := self.offeredCounts(targetRows, listedSupplies, reserve, countFilter, egressSettings)
-		held := 0
-		for country, supplies := range listedSupplies {
-			missing := providerCountryVerdictMinProviders - counts[country]
-			for 0 < missing && 0 < len(supplies) {
-				delete(self.inForce, supplies[0].ClientId)
-				supplies = supplies[1:]
-				missing -= 1
-				held += 1
-			}
-			listedSupplies[country] = supplies
+	// A drop takes nothing from another country. One that is not made gives its
+	// country one provider more, from the reserve or beside it, so each country is
+	// counted once, and the reserve chosen again for who stays.
+	reserve := reserveOf(self.targetRows(rows))
+	counts := self.offeredCounts(self.targetRows(rows), listedSupplies, reserve, countFilter, egressSettings)
+	for country, supplies := range listedSupplies {
+		missing := max(0, providerCountryVerdictMinProviders-counts[country])
+		for _, verdict := range supplies[:min(missing, len(supplies))] {
+			delete(self.clientIds, verdict.ClientId)
+			self.heldByFloor += 1
 		}
-		if held == 0 {
-			return self, reserve
-		}
-		self.heldByFloor += held
 	}
+	if 0 < self.heldByFloor {
+		reserve = reserveOf(self.targetRows(rows))
+	}
+	return self, reserve
 }
 
-// What the countries offer by targetRows, with the verdicts in force and the reserve,
-// counted no further than the number they keep.
-func (self *clientScoreCountryVerdicts) offeredCounts(
+// What the countries offer by targetRows, without the dropped providers and with the
+// reserve, counted no further than the number they keep.
+func (self *clientScoreCountryDrops) offeredCounts(
 	targetRows []clientScoreSourceRow,
 	countries map[string][]*ProviderCountryVerdict,
 	reserve *clientScoreCountryReserve,
 	countFilter providerCountFilter,
 	egressSettings *EgressIndexSettings,
 ) map[string]int {
-	countFilter.countryVerdicts = self.inForce
+	countFilter.countryDrops = self.clientIds
 	counts := map[string]int{}
 	for country := range countries {
 		counts[country] = reserve.countryCounts[country]
@@ -435,58 +408,35 @@ func (self *clientScoreCountryVerdicts) offeredCounts(
 	return counts
 }
 
-// The rows as the export maps them to its targets: a moved provider at its measured
-// country alone, and out of its location groups. A dropped one keeps its rows for the
-// requests that name it, and joins no target.
-func (self *clientScoreCountryVerdicts) targetRows(rows []clientScoreSourceRow) []clientScoreSourceRow {
-	if len(self.inForce) == 0 {
+// The rows as the export maps them to its targets: a dropped provider keeps its rows for
+// the requests that name it, and joins no target.
+func (self *clientScoreCountryDrops) targetRows(rows []clientScoreSourceRow) []clientScoreSourceRow {
+	if len(self.clientIds) == 0 {
 		return rows
 	}
-	targetRows := make([]clientScoreSourceRow, 0, len(rows))
-	for _, row := range rows {
-		if measuredCountryCode, ok := self.inForce[row.score.ClientId]; ok && measuredCountryCode == "" {
-			row.namedOnly = true
-		} else if ok {
-			if row.locationGroup {
-				continue
-			}
-			locationId := self.countryLocationIds[measuredCountryCode]
-			egress := *row.egress
-			egress.publishedCountryCode = &measuredCountryCode
-			row.cityId, row.regionId, row.countryId, row.egress = &locationId, &locationId, &locationId, &egress
-		}
-		targetRows = append(targetRows, row)
+	targetRows := slices.Clone(rows)
+	for i, row := range targetRows {
+		targetRows[i].namedOnly = row.namedOnly || self.clientIds[row.score.ClientId]
 	}
 	return targetRows
 }
 
 // The verdicts by state, every state included.
-func (self *clientScoreCountryVerdicts) stateCounts() map[string]int {
-	counts := map[string]int{
-		clientScoreCountryVerdictMoved:           0,
-		clientScoreCountryVerdictDropped:         0,
-		clientScoreCountryVerdictHeldByFloor:     self.heldByFloor,
-		clientScoreCountryVerdictListedElsewhere: self.listedElsewhere,
+func (self *clientScoreCountryDrops) stateCounts() map[string]int {
+	return map[string]int{
+		clientScoreCountryDropDropped:         len(self.clientIds),
+		clientScoreCountryDropHeldByFloor:     self.heldByFloor,
+		clientScoreCountryDropListedElsewhere: self.listedElsewhere,
 	}
-	for _, measuredCountryCode := range self.inForce {
-		if measuredCountryCode == "" {
-			counts[clientScoreCountryVerdictDropped] += 1
-		} else {
-			counts[clientScoreCountryVerdictMoved] += 1
-		}
-	}
-	return counts
 }
 
 // One line for the export's log.
-func (self *clientScoreCountryVerdicts) logSummary() string {
-	counts := self.stateCounts()
+func (self *clientScoreCountryDrops) logSummary() string {
 	return fmt.Sprintf(
-		"%d providers moved and %d dropped by their pings; %d kept where the country would have fewer than %d, %d listed elsewhere by now",
-		counts[clientScoreCountryVerdictMoved],
-		counts[clientScoreCountryVerdictDropped],
-		counts[clientScoreCountryVerdictHeldByFloor],
+		"%d providers dropped by their pings; %d kept where the country would have fewer than %d, %d listed elsewhere by now",
+		len(self.clientIds),
+		self.heldByFloor,
 		providerCountryVerdictMinProviders,
-		counts[clientScoreCountryVerdictListedElsewhere],
+		self.listedElsewhere,
 	)
 }
