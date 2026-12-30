@@ -521,6 +521,43 @@ func TestWhatACompromiseParksCountsNoMore(t *testing.T) {
 	})
 }
 
+// A stolen device counts no more from the statement that it is compromised on, also where api hasn't ended it yet, as when
+// the signer came by an auth key and api takes no removal of it. So it can't take what it let in out of the park again. The
+// word of a person who has no say over a device ends nothing.
+func TestACompromisedDeviceCountsNoMoreBeforeItsRemoval(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		self := newTestLetInTeam(t)
+		owner, ownerSignIn := self.person(NetworkMemberRoleOwner)
+		member, memberSignIn := self.person(NetworkMemberRoleMember)
+		laptop, phone, thief, members := self.device(ownerSignIn), self.device(ownerSignIn), self.device(ownerSignIn), self.device(memberSignIn)
+		lapseTestTeam(self.ctx, self.networkId)
+		self.mustPost(laptop, &SidecarLetInArgs{Stands: true, Began: true})
+		self.mustPost(laptop, &SidecarLetInArgs{Signed: self.admission(laptop, phone, owner, 0)})
+		self.mustPost(laptop, &SidecarLetInArgs{Signed: self.admission(laptop, members, member, 0)})
+		self.mustPost(phone, &SidecarLetInArgs{Signed: self.admission(phone, thief, owner, 0)})
+		self.mustPost(members, &SidecarLetInArgs{Signed: self.compromise(members, laptop, 4), Cascade: testCascade(nil)})
+		self.wantLetIn("a Member says that the Owner's is compromised", true, laptop, phone, thief, members)
+
+		removal := self.compromise(laptop, phone, 5)
+		self.mustPost(laptop, &SidecarLetInArgs{Signed: removal, Cascade: testCascade(nil)})
+		self.wantLetIn("the stolen one, and what it let in", false, phone, thief)
+		for _, sent := range []*SidecarLetInArgs{
+			{Stands: true}, {Signed: self.confirm(phone, thief, 1<<40)}, {Signed: self.compromise(phone, laptop, 1<<40), Cascade: testCascade(nil)},
+		} {
+			if refusal := self.post(phone, sent, self.now.Add(60*24*time.Hour)); refusal != SidecarLetInNotLetIn {
+				t.Errorf("the stolen one says %+v: %q", sent, refusal)
+			}
+		}
+		self.wantLetIn("after what the stolen one says", false, phone, thief)
+		self.wantLetIn("the others", true, laptop, members)
+
+		if result, err := RemoveNetworkClient(&RemoveNetworkClientArgs{Signed: removal, Cascade: testCascade(nil)}, laptop.session); err != nil || result.Error != nil {
+			t.Fatalf("the removal after it: %+v %v", result, err)
+		}
+		self.wantLetIn("removed", false, phone, thief)
+	})
+}
+
 // Only a device that counts, whose key confirmed, stops others from counting, and only those that its person has a say
 // over: whoever has a stolen sign-in can't make the person's devices count for nothing without the person seeing it.
 func TestWhoParksADevice(t *testing.T) {

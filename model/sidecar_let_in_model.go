@@ -17,7 +17,9 @@ package model
 //	         here or in remove-client {signed}, and so does what the removed device or a parked one let in that the
 //	         signer's log doesn't hold as standing on (parkSidecarsInTx). A device that nobody handed in stands here as
 //	         parked, so that it never counts by waiting. A later AdmissionConfirm or OwnerConfirm lifts it. A removal and a
-//	         confirmation say at which position of the log they were signed, and the later one stands whichever comes first
+//	         confirmation say at which position of the log they were signed, and the later one stands whichever comes first.
+//	         The removed device itself counts no more by that word either, also while its removal at api is refused or still
+//	         on its way: it would take the others out of the park again
 //	consented whether the device's own person let it in, for that person's program pages (DESIGN-COMPUTE §29.11; sidecar's
 //	         program_share_claim.go), by the clauses of the log's own consent (sidecar's acl_consent.go) that can be told
 //	         here: it is first, or one of the same person's that was consented so let it in or confirmed it, or it came as
@@ -590,10 +592,11 @@ func readSidecarShareDevices(ctx context.Context, query server.PgCanQuery, netwo
 	return devices
 }
 
-// Ends the count of what the log parks with compromisedId, whose removal the caller signed at position at, and whose device
-// counts and confirmed it: each that cascade names, and each that one of these or the removed one let in or took out of a
-// park here while cascade doesn't name it as standing on. The last are what the signer's log doesn't hold: a device can hand
-// one in that never came into the log. Whom the caller's person has no say over goes on.
+// Ends the count of compromisedId, whose removal the caller signed at position at, and whose device counts and confirmed it,
+// where the removal hasn't ended its identity already, and of what the log parks with it: each that cascade names, and each
+// that one of these or the removed one let in or took out of a park here while cascade doesn't name it as standing on. The
+// last are what the signer's log doesn't hold: a device can hand one in that never came into the log. Whom the caller's
+// person has no say over goes on.
 func parkSidecarsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, caller *removeClientSignedCaller, role NetworkMemberRole, compromisedId server.Id, cascade *sidecar.LetInCascade, at uint64, now time.Time) {
 	stands := map[server.Id]bool{caller.sidecarId: true}
 	for _, sidecarId := range cascade.Stands {
@@ -637,7 +640,7 @@ func parkSidecarsInTx(ctx context.Context, tx server.PgTx, networkId server.Id, 
 	}
 	// an enclave that one of these let in ends for the program pages. One that comes back is a new incarnation, let in anew
 	server.RaisePgResult(tx.Exec(ctx, `DELETE FROM sidecar_enclave_let_in WHERE network_id = $1 AND signer_sidecar_id = ANY($2)`, networkId, ended))
-	for _, subject := range readSidecarLetInSubjectsInTx(ctx, tx, networkId, ended[1:]) {
+	for _, subject := range readSidecarLetInSubjectsInTx(ctx, tx, networkId, ended) {
 		if sidecarLetInRefusesSubjectInTx(ctx, tx, networkId, caller, role, subject) != "" {
 			continue
 		}
