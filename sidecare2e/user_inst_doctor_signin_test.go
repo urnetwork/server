@@ -96,11 +96,24 @@ func (self *userOffComputer) SetUpAgain(ctx context.Context, t testing.TB) strin
 	terminal := self.OpenAtScreen(ctx, t, self.urCommand("setup")...)
 	self.Expect(ctx, t, terminal, "start over as a new device? [y/N] ")
 	self.Type(t, terminal, "y")
+	return self.approveLogin(ctx, t, terminal)
+}
+
+// `ur keychain start-over` for an instance whose keys are lost, with the person's yes to both of its questions. Answers
+// the screen.
+func (self *userOffComputer) StartOver(ctx context.Context, t testing.TB) string {
+	t.Helper()
+	return self.At(ctx, t, 0, self.urCommand("keychain", "start-over"), userOffAnswer{"Is there one that can? [y/N] ", "y"}, userOffAnswer{"Start over? [y/N] ", "y"})
+}
+
+// Approves in the browser a sign-in that opens its page there, and answers what is left at terminal. Answers the screen.
+func (self *userOffComputer) approveLogin(ctx context.Context, t testing.TB, terminal *computer.Terminal) string {
+	t.Helper()
 	self.Expect(ctx, t, terminal, "Approve only if the page shows this code:\r\n\r\n")
 	self.Expect(ctx, t, terminal, "\r\n")
 	prompt := userDocLoginPrompt.FindStringSubmatch(terminal.Screen())
 	if prompt == nil {
-		t.Fatalf("%s: ur setup shows no page and code: %q", self.Name, terminal.Screen())
+		t.Fatalf("%s: the sign-in shows no page and code: %q", self.Name, terminal.Screen())
 	}
 	if page := answerInst7Consent(ctx, t, self.World.userVariantWorld, self.Name, prompt[1], self.World.Credential, true); page != prompt[2] {
 		t.Fatalf("%s: the page shows the code %q and the terminal %q", self.Name, page, prompt[2])
@@ -110,7 +123,7 @@ func (self *userOffComputer) SetUpAgain(ctx context.Context, t testing.TB) strin
 
 // Dana's laptop has a locked instance, one whose keys are gone, a state folder others may open, a clock three minutes
 // fast and a host out of reach. ur doctor names all of it, narrows the modes on her yes and touches nothing else; the
-// commands it names bring both instances back.
+// commands it names bring both instances back, and so does ur setup where the keys are lost once more.
 func TestE2eUserInst24(t *testing.T) {
 	const credential = "the older app's credential"
 	unshown := map[string]string{credential: "ur doctor may not show it, which the case holds"}
@@ -127,11 +140,15 @@ func TestE2eUserInst24(t *testing.T) {
 
 		// the second instance's keys went with a file, and the daemon starts without them
 		networkId := world.Network.NetworkId.String()
-		lost := *work.Binding
-		on.Do(ctx, t, 0, "systemctl", "--user", "stop", "ur@work.service")
-		on.Do(ctx, t, 0, "rm", work.State()+"/net/"+networkId+"/keychain.wrap")
-		on.Do(ctx, t, 0, "systemctl", "--user", "start", "ur@work.service")
-		work.AwaitState(ctx, t, sidecar.SidecarStateUnenrolled, sidecar.SidecarReasonKeystoreLost)
+		loseKeys := func() *sidecar.SidecarIdentityBinding {
+			binding := *work.Binding
+			on.Do(ctx, t, 0, "systemctl", "--user", "stop", "ur@work.service")
+			on.Do(ctx, t, 0, "rm", work.State()+"/net/"+networkId+"/keychain.wrap")
+			on.Do(ctx, t, 0, "systemctl", "--user", "start", "ur@work.service")
+			work.AwaitState(ctx, t, sidecar.SidecarStateUnenrolled, sidecar.SidecarReasonKeystoreLost)
+			return &binding
+		}
+		first := loseKeys()
 		on.Do(ctx, t, 0, "ur", "lock")
 		on.AwaitState(ctx, t, sidecar.SidecarStateLocked, "")
 		document := on.State() + "/sidecar.json"
@@ -149,7 +166,7 @@ func TestE2eUserInst24(t *testing.T) {
 			"The clock is 3 minutes ahead of the API's time. Check system time settings.",
 			"Cannot reach " + userDocLostHost + ". Check the network or proxy.",
 			"This instance is locked. Run ur unlock.",
-			"This device is no longer enrolled in network " + networkId + " (keystore_lost). Run ur --instance=work setup.",
+			"This computer lost its keys to a network. Run ur --instance=work keychain recover with your recovery code, or ur --instance=work keychain start-over without it.",
 		}
 		fails := []string{named[0], named[1], named[2], open[0], open[1], named[3]}
 		var screen string
@@ -185,13 +202,29 @@ func TestE2eUserInst24(t *testing.T) {
 		work.AwaitState(ctx, t, sidecar.SidecarStateUnenrolled, sidecar.SidecarReasonKeystoreLost)
 		requireUserDocFails(t, on, on.DoctorIdle(ctx, t, 1), named...)
 
-		// 3. The clock and the network are Dana's own to set right, and the two commands do the rest.
+		// 3. The clock and the network are Dana's own to set right, and the commands ur doctor names do the rest: she has no
+		// recovery code, so she gives the lost device up, and ur doctor names the sign-in that is left.
 		if err := on.SetClockOffset(0); err != nil {
 			t.Fatal(err)
 		}
 		world.Ingress.Reach(true, userDocLostHost)
 		on.Unlock(ctx, t)
 		on.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
+		if screen = work.StartOver(ctx, t); !strings.Contains(screen, "ur devices revoke "+first.SidecarId.String()+"\n") {
+			t.Errorf("ur keychain start-over does not say how to remove the old device:\n%s", screen)
+		}
+		requireUserDocFails(t, on, on.DoctorIdle(ctx, t, 1), "This computer started over in network "+networkId+" and isn't in it yet. Run ur --instance=work login --network="+
+			networkId+", or ur --instance=work keychain start-over --undo to bring the old device back.")
+		work.approveLogin(ctx, t, work.OpenAtScreen(ctx, t, work.urCommand("login", "--network="+networkId)...))
+		work.Binding = awaitUserStartSelectionBinding(ctx, t, work.networks, world.Network.NetworkId, work.Name)
+		if work.Binding.SidecarId == first.SidecarId {
+			t.Error("the instance that started over came back as the same device")
+		}
+		world.Admit(ctx, t, &work, on.Name+"'s work instance, started over")
+		requireUserDocFails(t, on, on.DoctorIdle(ctx, t, 0))
+
+		// Also: the keys are lost once more, and Dana runs ur setup, which starts the instance over in one go.
+		lost := loseKeys()
 		screen = work.SetUpAgain(ctx, t)
 		if !strings.Contains(screen, "This device lost its keys for network ") || !strings.Contains(screen, "ur devices revoke "+lost.SidecarId.String()+"\n") {
 			t.Errorf("ur setup does not say what starting over costs, or how to remove the old device:\n%s", screen)
@@ -200,7 +233,7 @@ func TestE2eUserInst24(t *testing.T) {
 		if work.Binding.SidecarId == lost.SidecarId {
 			t.Error("the instance whose keys are lost came back as the same device")
 		}
-		world.Admit(ctx, t, &work, on.Name+"'s work instance, started over")
+		world.Admit(ctx, t, &work, on.Name+"'s work instance, started over by ur setup")
 		screen = on.DoctorIdle(ctx, t, 0)
 		requireUserDocFails(t, on, screen)
 		passes := userDocLines(screen, "✓")
@@ -209,9 +242,9 @@ func TestE2eUserInst24(t *testing.T) {
 				t.Errorf("ur doctor passes %q for %d of the two instances:\n%s", check, count, screen)
 			}
 		}
-		// Dana's phone shows both, and the old device until she revokes it
+		// Dana's phone shows both, and each old device until she revokes it
 		if err := s5Wait(ctx, func() error {
-			for _, id := range []sidecar.Id{on.Binding.SidecarId, work.Binding.SidecarId, lost.SidecarId} {
+			for _, id := range []sidecar.Id{on.Binding.SidecarId, work.Binding.SidecarId, first.SidecarId, lost.SidecarId} {
 				if userStart2Device(world.Phone.app, id) == nil {
 					return fmt.Errorf("it does not list %s", id)
 				}
@@ -244,7 +277,8 @@ func TestE2eUserInst24(t *testing.T) {
 		if err := on.WriteFile(on.Home()+store, []byte(`{"version":1,"by_jwt":"`+secret+`"}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		const update = "Update the app holding a readable network credential."
+		const update = "A URnetwork app on this computer keeps your account's sign-in where other programs can read it. Update the app and open it once while online, or remove the app. " +
+			"An account that has no way to sign in yet needs one first: add it in the app's account settings."
 		screen = on.DoctorIdle(ctx, t, 1)
 		requireUserDocFails(t, on, screen, update, update)
 		if strings.Contains(screen, secret) {
