@@ -246,10 +246,41 @@ func newStClientKeyHistoryControllerFixtureWithoutBlobStore(t testing.TB) (*stCl
 		rpc.Stop()
 	})
 	networkID, userID, clientID, deviceID := server.NewId(), server.NewId(), server.NewId(), server.NewId()
-	model.Testing_CreateNetwork(t.Context(), networkID, "key-history-"+networkID.String(), userID)
+	createStClientKeyHistoryTestNetwork(t.Context(), networkID, userID)
 	createStClientKeyHistoryTestDevice(t.Context(), networkID, deviceID, clientID)
 	credential := session.NewByJwt(networkID, userID, "key-history", false, false).Client(deviceID, clientID)
 	return fixture, credential, cfg
+}
+
+// A network and its admin on the schema the test stands at. One from before Teams
+// (network_member) takes the rows as the binary of that time wrote them, since a
+// sign-in's claim now asks for the holder's memberships.
+func createStClientKeyHistoryTestNetwork(ctx context.Context, networkID server.Id, userID server.Id) {
+	name := "key-history-" + networkID.String()
+	teams := false
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(ctx, `SELECT to_regclass('network_member') IS NOT NULL`).Scan(&teams))
+	})
+	if teams {
+		model.Testing_CreateNetwork(ctx, networkID, name, userID)
+		return
+	}
+	userAuth := networkID.String() + "@bringyour.com"
+	passwordHash, passwordSalt := []byte("key-history-hash"), []byte("key-history-salt")
+	server.Tx(ctx, func(tx server.PgTx) {
+		server.RaisePgResult(tx.Exec(ctx, `
+			INSERT INTO network (network_id, network_name, admin_user_id, contains_profanity)
+			VALUES ($1, $2, $3, false)
+		`, networkID, name, userID))
+		server.RaisePgResult(tx.Exec(ctx, `
+			INSERT INTO network_user (user_id, user_name, auth_type, user_auth, password_hash, password_salt)
+			VALUES ($1, 'test', $2, $3, $4, $5)
+		`, userID, model.AuthTypePassword, userAuth, passwordHash, passwordSalt))
+		server.RaisePgResult(tx.Exec(ctx, `
+			INSERT INTO network_user_auth_password (user_id, user_auth, auth_type, password_hash, password_salt, verified)
+			VALUES ($1, $2, $3, $4, $5, true)
+		`, userID, userAuth, model.UserAuthTypeEmail, passwordHash, passwordSalt))
+	})
 }
 
 // A device and its client on the schema the test stands at. One from before the
