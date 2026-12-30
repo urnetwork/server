@@ -168,11 +168,16 @@ func TestE2eUserBw11Model(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	manifest := scripted.Manifest()
-	adjust := func(*bwHomeSettings) { sidecar.UseInferReleaseManifestForTest(t, manifest) }
+	var model *userSpamModel
+	adjust := func(*bwHomeSettings) {
+		// the devices go by the release's list as the model's own files stand in it
+		manifest := scripted.Manifest()
+		model = newUserSpamModel(t, manifest)
+		sidecar.UseInferReleaseManifestForTest(t, manifest)
+	}
 	runBwCase(t, "BW-11", adjust, func(ctx context.Context, t testing.TB, bw *bwCase) {
 		phone, to, screens := bw.Handset, bw.Address, bw.closing.Screens()
-		model := newUserSpamModel(t, manifest)
+		defer model.tellFailure(ctx, t, "laptop", bw.Receiver.Mail(ctx, t))
 		if err := bw.Receiver.app.Core().SetInferLocalEngine(model); err != nil {
 			t.Fatal(err)
 		}
