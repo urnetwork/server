@@ -560,7 +560,7 @@ func TestE2eUserHstr2(t *testing.T) {
 		window.open(ctx, t, "Model")
 		laptop.awaitFor(t, ctx, window, sidecar.PickerChat)
 		order := []string{userPickQwen, userPickAstra}
-		if ids := userPickIds(laptop.picker(t, sidecar.PickerChat, false).Rows); slices.Index(ids, userPickAstra) < slices.Index(ids, userPickQwen) {
+		if ids := userPickIds(userPickByTier(laptop.picker(t, sidecar.PickerChat, false))); slices.Index(ids, userPickAstra) < slices.Index(ids, userPickQwen) {
 			slices.Reverse(order)
 		}
 		for _, id := range order {
@@ -1012,10 +1012,10 @@ func TestE2eUserHstr4(t *testing.T) {
 	args := &userHstrArgs{name: "dana-efforts", closing: closing, tee: seller,
 		plan: []computetest.FakePlanModel{
 			{Id: userHstrLunaId, Visible: true, ContextWindow: userHstrPlanWindow},
-			// the one model the list says something of: that it takes no effort
-			{Id: userHstrPlainId, Visible: true, ContextWindow: userHstrPlanWindow, Efforts: []string{}},
 		},
 		planEfforts: []string{"low", "medium", "high"},
+		// a model that takes no effort: OpenAI's list says nothing of efforts, xAI's says each model's
+		grokPlan: []computetest.FakePlanModel{{Id: userHstrPlainId, Visible: true, ContextWindow: userHstrPlanWindow}},
 		planModels: []*sidecar.PlanModelStrength{{ModelId: userHstrLunaId, HarnessStrength: sidecar.HarnessStrengthStrong, Measured: true, MeasuredOn: userHstrDay,
 			HarnessSettings: &sidecar.HarnessModelSettings{MeasuredOn: userHstrDay, Effort: sidecar.InferEffortHigh}}}}
 	runUserHstr(t, args, func(ctx context.Context, t testing.TB, dana *userHstrDana) {
@@ -1038,7 +1038,7 @@ func TestE2eUserHstr4(t *testing.T) {
 			{name: "dana-default", asked: userTeeProvider + "-" + userHstrQwenId, model: userHstrTeeName(userHstrQwenId, "medium"), effort: "medium"},
 			// A model whose only effort is off sends none.
 			{name: "dana-off", asked: strings.TrimSuffix(teeWorldModel, "-off"), model: teeWorldModel, effort: "none"},
-			{name: "dana-plain", asked: sidecar.PlanIdChatGpt + "-" + userHstrPlainId, model: userHstrPlanName(userHstrPlainId, sidecar.InferEffortOff), silent: true},
+			{name: "dana-plain", asked: sidecar.PlanIdGrok + "-" + userHstrPlainId, model: sidecar.PlanIdGrok + "-" + userHstrPlainId + "-" + string(sidecar.InferEffortOff), silent: true},
 		} {
 			run := dana.start(t, map[string]any{"name": row.name, "model": row.asked}, row.model, sidecar.HarnessStrengthStrong)
 			closing.Plant(closing.currentCapture(), "the prompt of "+row.name, run.prompt(1))

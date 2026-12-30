@@ -60,25 +60,31 @@ func TestMcpScopeSettingsInstallAndRestore(t *testing.T) {
 }
 
 // The scope lists and both metadata documents name mcp:fetch while it is live,
-// and leave it, and only it, out once it is retired; a request's mcp:fetch is
-// then dropped as an unknown scope is.
+// and leave it, and only it, out once it is retired, with the catalog listed or
+// not; a request's mcp:fetch is then dropped as an unknown scope is.
 func TestRetiredFetchScopeIsListedNowhere(t *testing.T) {
 	defer Testing_SetIssuer("https://issuer.scopes.example")()
 
-	connect.AssertEqual(t, SupportedScopes(), []string{ScopeOpenid, ScopeOfflineAccess, ScopeMcpRead, ScopeMcpFetch, ScopeMcpEnclave})
-	connect.AssertEqual(t, McpResourceScopes(), []string{ScopeMcpRead, ScopeMcpFetch})
-	connect.AssertEqual(t, ServerMetadata().ScopesSupported, []string{ScopeOpenid, ScopeOfflineAccess, ScopeMcpRead, ScopeMcpFetch, ScopeMcpEnclave})
-	connect.AssertEqual(t, McpProtectedResourceMetadata(testResource).ScopesSupported, []string{ScopeMcpRead, ScopeMcpFetch})
-	connect.AssertEqual(t, FilterSupportedScopes([]string{ScopeMcpRead, ScopeMcpFetch}), []string{ScopeMcpRead, ScopeMcpFetch})
+	for listed, catalogScopes := range map[bool][]string{false: {}, true: {ScopeMcpEnclave}} {
+		restoreCatalog := Testing_SetMcpCatalogListed(listed)
+		live := append([]string{ScopeMcpRead, ScopeMcpFetch}, catalogScopes...)
+		connect.AssertEqual(t, SupportedScopes(), []string{ScopeOpenid, ScopeOfflineAccess, ScopeMcpRead, ScopeMcpFetch, ScopeMcpEnclave})
+		connect.AssertEqual(t, McpResourceScopes(), live)
+		connect.AssertEqual(t, ServerMetadata().ScopesSupported, []string{ScopeOpenid, ScopeOfflineAccess, ScopeMcpRead, ScopeMcpFetch, ScopeMcpEnclave})
+		connect.AssertEqual(t, McpProtectedResourceMetadata(testResource).ScopesSupported, live)
+		connect.AssertEqual(t, FilterSupportedScopes([]string{ScopeMcpRead, ScopeMcpFetch}), []string{ScopeMcpRead, ScopeMcpFetch})
 
-	defer SetMcpScopeSettings(&McpScopeSettings{FetchEnabled: false})()
-
-	connect.AssertEqual(t, SupportedScopes(), []string{ScopeOpenid, ScopeOfflineAccess, ScopeMcpRead, ScopeMcpEnclave})
-	connect.AssertEqual(t, McpResourceScopes(), []string{ScopeMcpRead})
-	connect.AssertEqual(t, ServerMetadata().ScopesSupported, []string{ScopeOpenid, ScopeOfflineAccess, ScopeMcpRead, ScopeMcpEnclave})
-	connect.AssertEqual(t, McpProtectedResourceMetadata(testResource).ScopesSupported, []string{ScopeMcpRead})
-	connect.AssertEqual(t, FilterSupportedScopes([]string{ScopeMcpRead, ScopeMcpFetch, "mcp:unknown"}), []string{ScopeMcpRead})
-	connect.AssertEqual(t, FilterSupportedScopes([]string{ScopeMcpFetch}), []string{})
+		restoreFetch := SetMcpScopeSettings(&McpScopeSettings{FetchEnabled: false})
+		retired := append([]string{ScopeMcpRead}, catalogScopes...)
+		connect.AssertEqual(t, SupportedScopes(), []string{ScopeOpenid, ScopeOfflineAccess, ScopeMcpRead, ScopeMcpEnclave})
+		connect.AssertEqual(t, McpResourceScopes(), retired)
+		connect.AssertEqual(t, ServerMetadata().ScopesSupported, []string{ScopeOpenid, ScopeOfflineAccess, ScopeMcpRead, ScopeMcpEnclave})
+		connect.AssertEqual(t, McpProtectedResourceMetadata(testResource).ScopesSupported, retired)
+		connect.AssertEqual(t, FilterSupportedScopes([]string{ScopeMcpRead, ScopeMcpFetch, "mcp:unknown"}), []string{ScopeMcpRead})
+		connect.AssertEqual(t, FilterSupportedScopes([]string{ScopeMcpFetch}), []string{})
+		restoreFetch()
+		restoreCatalog()
+	}
 }
 
 // With fetch retired, an approval that asks for mcp:fetch is granted the rest

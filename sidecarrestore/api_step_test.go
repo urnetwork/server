@@ -210,6 +210,35 @@ func testListDetail(t testing.TB, incident *Incident, kind string, rowId server.
 	return details[0]
 }
 
+// A caller without one of the step's parts gets an error that names it, and the incident's list stays as it was: the step
+// once found a missing restored_since only at its end, by a nil call, with the heads and the removals already moved.
+func TestApiStepRefusesAMissingPart(t *testing.T) {
+	ctx := t.Context()
+	incident := testIncident(t, IncidentKindPostgres)
+	cluster, err := testFakeBlobs(t).FirstCluster()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rowCount := len(incident.Rows())
+	for name, leaveOut := range map[string]func(deps *ApiStepDeps){
+		"Sequencer":     func(deps *ApiStepDeps) { deps.Sequencer = nil },
+		"FirstCluster":  func(deps *ApiStepDeps) { deps.FirstCluster = nil },
+		"RestoreHeld":   func(deps *ApiStepDeps) { deps.RestoreHeld = nil },
+		"RestoredSince": func(deps *ApiStepDeps) { deps.RestoredSince = nil },
+		"Now":           func(deps *ApiStepDeps) { deps.Now = nil },
+	} {
+		deps := testApiStepDeps(cluster, sidecartest.NewFakeClock(sidecartest.DefaultClockStart()), true, server.NowUtc())
+		leaveOut(deps)
+		err := RunApiStep(ctx, deps, &StepRun{Incident: incident, Out: &bytes.Buffer{}})
+		if !errors.Is(err, ErrApiStepDeps) || !strings.HasSuffix(err.Error(), ": "+name) {
+			t.Errorf("without %s: %v", name, err)
+		}
+	}
+	err = RunApiStep(ctx, nil, &StepRun{Incident: incident, Out: &bytes.Buffer{}})
+	connect.AssertEqual(t, errors.Is(err, ErrApiStepDeps), true)
+	connect.AssertEqual(t, len(incident.Rows()), rowCount)
+}
+
 func TestApiStepRefusesADatabaseTheScriptDidNotMark(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()

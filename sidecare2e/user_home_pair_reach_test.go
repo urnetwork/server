@@ -208,8 +208,18 @@ func TestE2eUserHome2PairedAgent(t *testing.T) {
 		// a run is claimed in its member's vault, which on an island whose devices all run ur only an install's yes makes
 		installHome1Harness(ctx, t, laptop)
 
-		// Sam registers the phone's key first: the VPN component's setup files a delegation, and a key is reviewed on a
-		// configuration that stands still
+		// Sam registers the phone's key between the two Delegations of the phone's forwarding, since a key is reviewed on a
+		// configuration that stands still: the app files one as it enrolls, and one more for the VPN component that the
+		// case starts then, which holds nothing of the network (DESIGN 18.6)
+		if err := s5Wait(ctx, func() error {
+			core := phone.app.Core()
+			if _, _, ok := core.ConfigFollower().Client().VerifiedState().ForwardingKey(core.Identity().SidecarId); !ok {
+				return errors.New("the phone's app has not delegated its forwarding")
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
 		device := newUserBot5Device(ctx, t, phone.app, laptop.Binding.SidecarId)
 		// the app's shell says that the tunnel runs once its VPN component is up: a harness is dialed over no other
 		path := startNet1PhonePath(ctx, t, world)
@@ -310,7 +320,7 @@ func TestE2eUserHome2PairedAgent(t *testing.T) {
 		}
 		terminal.Answer("/quit")
 		terminal.End()
-		finishHome2Reach(ctx, t, islands, closing, "key_register by phone", "delegation by phone", "sidecar_admit by phone",
+		finishHome2Reach(ctx, t, islands, closing, "delegation by phone", "key_register by phone", "sidecar_admit by phone",
 			"sidecar_revoke by phone")
 	})
 	run.Complete()
@@ -372,8 +382,23 @@ func home2LaptopModel(ctx context.Context, t testing.TB, laptop *userVariantNati
 	return model
 }
 
-// URnetwork's servers hold nothing of either island. The phone's VPN component asks api for the network's log, as it does
-// on any plan, and api's refusal is what tells it that the network is on Community (DESIGN.md 18.6).
+// Those of api's calls that tell it something of a network whose log is in a store of its own, or get a log from it. Two
+// may be made and do neither: a VPN component's read of the network's log, as on any plan, where api's refusal is what
+// tells it that the network is on Community (DESIGN.md 18.6), and the question whether the hosted store took this
+// network's log, which a store asks before it appends to a log it may have handed over (7.9's upgrade row).
+func homeLogCallsPastQuestions(calls []userVariantCall) []userVariantCall {
+	return slices.DeleteFunc(slices.Clone(calls), func(call userVariantCall) bool {
+		switch call.Path {
+		case "/network/config/projection":
+			return call.Method == http.MethodGet && (call.Status == http.StatusConflict || call.Status == 0)
+		case userVariantLogMovePath:
+			return call.Method == http.MethodPost && call.LogQuestion
+		}
+		return false
+	})
+}
+
+// URnetwork's servers hold nothing of either island.
 func (self *home2Islands) serversHoldNothingOfReach(ctx context.Context, t testing.TB) {
 	t.Helper()
 	ingress := self.world.Ingress
@@ -381,11 +406,8 @@ func (self *home2Islands) serversHoldNothingOfReach(ctx context.Context, t testi
 		t.Errorf("an island's content went to the hosted services: %+v", calls)
 	}
 	for _, path := range []string{"/network/config", "/network/statements"} {
-		for _, call := range ingress.Calls("", "api", path) {
-			refused := call.Status == http.StatusConflict || call.Status == 0
-			if call.Method != http.MethodGet || call.Path != "/network/config/projection" || !refused {
-				t.Errorf("a pairing went to api's %s: %+v", path, call)
-			}
+		if calls := homeLogCallsPastQuestions(ingress.Calls("", "api", path)); len(calls) != 0 {
+			t.Errorf("a pairing went to api's %s: %+v", path, calls)
 		}
 	}
 	if tip := self.world.HostedTip(ctx, t); tip != 0 {

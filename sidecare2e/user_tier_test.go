@@ -40,6 +40,7 @@ import (
 	"github.com/urnetwork/server/controller"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/router"
+	"github.com/urnetwork/server/session"
 	"github.com/urnetwork/server/sidecart3"
 )
 
@@ -53,6 +54,9 @@ const (
 	tierProGrant  = tierEnclaveMonthNanoUsd + 15*computeLedgerCredit
 
 	tierCent = computeLedgerCredit / 100
+
+	// What ur says where a command waits for the person's own sign-in and no terminal is there to ask for it.
+	tierSignInAtTerminal = "this needs a terminal: ur reads a pass or a confirmation only from /dev/tty"
 )
 
 // What the close holds a network of one laptop to: the note, and no statement but its repo's.
@@ -163,21 +167,34 @@ func TestE2eUserTier16(t *testing.T) {
 			t.Fatalf("ur compute paygo printed %q, %v", text, err)
 		}
 
-		// No device sets it without its person's sign-in: ur here has none, the SDK's
-		// checkout takes no renewal, and the route answers ur.io's session alone.
-		for _, args := range [][]string{{"compute", "paygo", "on"}, {"compute", "paygo", "--cap=40"}, {"compute", "auto-renew", "threshold", "--below=5", "--pack=10"}} {
-			if output, err := laptop.ur(ctx, args...); err == nil {
-				t.Fatalf("ur %s took a pay as you go setting: %q", strings.Join(args, " "), output)
+		// Only the person's own full sign-in sets it, on ur.io's page or in an app or ur, which name no site (owner
+		// decision 1478): ur sets nothing before that sign-in, the SDK's checkout takes no renewal, and the route takes
+		// neither a device's sign-in nor a word from another site's page.
+		for _, refused := range []struct {
+			says string
+			args []string
+		}{
+			// it asks the person for their sign-in at a terminal, and takes none from the device it runs on
+			{tierSignInAtTerminal, []string{"compute", "paygo", "on"}},
+			{tierSignInAtTerminal, []string{"compute", "paygo", "on", "--cap=40"}},
+			// no command of ur's sets a limit by itself, nor the renewal that there was
+			{"Usage:", []string{"compute", "paygo", "--cap=40"}},
+			{"Usage:", []string{"compute", "auto-renew", "threshold", "--below=5", "--pack=10"}},
+		} {
+			if output, err := laptop.ur(ctx, refused.args...); err == nil || output != "" || !strings.Contains(err.Error(), refused.says) {
+				t.Fatalf("ur %s says %q, %v, want %q", strings.Join(refused.args, " "), output, err, refused.says)
 			}
 		}
 		requirePay3LegacyRefused(ctx, world.computeLedgerStripeFixture, world.client(dana.Owner()), 10, tierBlock)
-		// A person's full sign-in may set it from ur.io's page, or from an app or ur, which send no origin.
 		on := map[string]any{"on": true}
+		limited := session.NewByJwt(dana.NetworkId, dana.OwnerUserId, dana.Name, false, false)
+		limited.Limited = true
 		for label, caller := range map[string]struct{ bearer, origin string }{
-			"the app's own device":           {dana.Owner().Bearer(), tierWebOrigin()},
-			"the app's own device, no page":  {dana.Owner().Bearer(), ""},
-			"her sign-in from another site":  {web, "https://elsewhere.example"},
-			"her sign-in from a hidden site": {web, "null"},
+			"a limited sign-in, naming no site":    {"Bearer " + limited.Testing_Sign(), ""},
+			"the app's own device":                 {dana.Owner().Bearer(), tierWebOrigin()},
+			"the app's own device, naming no site": {dana.Owner().Bearer(), ""},
+			"another site's page":                  {web, "https://elsewhere.example"},
+			"a page that hides its site":           {web, "null"},
 		} {
 			if status, page := world.webPaygo(ctx, caller.bearer, caller.origin, on); status != http.StatusForbidden || page.CheckoutUrl != "" {
 				t.Fatalf("%s set pay as you go: HTTP %d, %+v", label, status, page)
@@ -688,8 +705,8 @@ func TestE2eUserTier17(t *testing.T) {
 		refuseChange("Cleo", cleo.Root, router.RolePermissionRefusedMessage, map[string]any{"on": true, "cap_nano_usd": 500 * computeLedgerCredit})
 		refuseChange("Cleo", cleo.Root, router.RolePermissionRefusedMessage, map[string]any{"on": false})
 		refuseChange("Cleo's device", cleo.Devices()[0].Bearer(), "", map[string]any{"on": false})
-		if output, err := cleoLaptop.ur(ctx, "compute", "paygo", "--cap=500"); err == nil {
-			t.Fatalf("ur took Cleo's cap: %q", output)
+		if output, err := cleoLaptop.ur(ctx, "compute", "paygo", "on", "--cap=500"); err == nil || output != "" || !strings.Contains(err.Error(), tierSignInAtTerminal) {
+			t.Fatalf("ur says of Cleo's cap %q, %v, want %q", output, err, tierSignInAtTerminal)
 		}
 		readPaygo("on", teamCap, 3, true)
 
@@ -933,8 +950,8 @@ func TestE2eUserTier20(t *testing.T) {
 // terminal read the same six plans in one order, at one price and by one name.
 // The page makes the owner's claims in the owner's words, and its stack opens
 // each layer uncovered, closes on the network, and stands still for a visitor
-// who asked for less motion. A fault run drops the page's first live read, and
-// the page then says that it has no price.
+// who asked for less motion. A fault run drops the page's live reads, and it
+// shows no price until a press reads them again.
 func TestE2eUserTier18(t *testing.T) {
 	requireUserSdkFixture(t)
 	requireTierSite(t)
@@ -970,25 +987,15 @@ func TestE2eUserTier18(t *testing.T) {
 		requireTierFeed(t, feed, sheet)
 
 		site := openTierSite(t, world.apiOrigin(), world.T3().Api().Transport())
-		requirePlans := func(page *tierPage) {
-			plans := &tierPagePlans{}
-			page.evaluate(`tierPage.plans()`, plans)
-			plans.requirePlans(t)
-		}
 		if qualification.chaos {
-			site.setDown(true)
-			page := site.open(1280, 900, true)
-			page.requireUnread(t)
-			page.close()
-			site.setDown(false)
-			if answered, dropped := site.feedReads(); answered != 0 || dropped == 0 {
-				t.Fatalf("the page read its plans %d times after %d drops", answered, dropped)
-			}
+			site.requireUnread(t)
 			qualification.faults++
+			site.forget()
 		}
 
+		before, _ := site.feedReads()
 		page := site.open(1280, 900, true)
-		requirePlans(page)
+		page.plans().requirePlans(t, sheet)
 		page.requireStack(t)
 		var tabs struct{ Tabs, Missed []string }
 		page.evaluate(`tierPage.tabs()`, &tabs)
@@ -996,8 +1003,8 @@ func TestE2eUserTier18(t *testing.T) {
 			t.Fatalf("of the phone's tabs %q a press misses %q", tabs.Tabs, tabs.Missed)
 		}
 		page.close()
-		if answered, _ := site.feedReads(); answered != 1 {
-			t.Fatalf("one page read its plans %d times", answered)
+		if answered, _ := site.feedReads(); answered != before+1 {
+			t.Fatalf("one page read its plans %d times", answered-before)
 		}
 
 		for _, width := range []int{1240, 1280, 1440} {
@@ -1055,14 +1062,7 @@ func TestE2eUserTier20Page(t *testing.T) {
 		world.hour(ctx)
 		site := openTierSite(t, world.apiOrigin(), world.T3().Api().Transport())
 		if qualification.chaos {
-			site.setDown(true)
-			page := site.open(1280, 900, true)
-			page.requireUnread(t)
-			page.close()
-			site.setDown(false)
-			if answered, dropped := site.feedReads(); answered != 0 || dropped == 0 {
-				t.Fatalf("the page read the price list %d times after %d drops", answered, dropped)
-			}
+			site.requireUnread(t)
 			qualification.faults++
 		}
 
@@ -1085,9 +1085,8 @@ func TestE2eUserTier20Page(t *testing.T) {
 		}
 		reading, page := show("the first list")
 		// The plan comparison beside it says which plan runs what, and what each pays for it.
-		plans := &tierPagePlans{}
-		page.evaluate(`tierPage.plans()`, plans)
-		plans.requirePlans(t)
+		word, err := laptop.compute.Tiers()
+		page.plans().requirePlans(t, tierDecode[sidecar.ComputeTiers](t, "the app's plan sheet", word, err))
 		shut := page.prices(t, false, "")
 		shut.requireRates(t)
 		shut.requireLocal(t, "Gemma 4", gemma, "32K", contexts, false)
@@ -1325,6 +1324,10 @@ func TestE2eUserTier19Team(t *testing.T) {
 		settings.Name, settings.OwnerDeviceCount = "acme", 1
 		// longer than the 31 days, by the worker's clock too
 		settings.GrantPeriod = 60 * 24 * time.Hour
+		// the days pass by the worker's clock, and a device asks api for its plan by its own
+		settings.OwnerDeviceSettings = func(_ string, settings *sidecar.SidecarSettings) {
+			settings.Storage.Device.LimitsRefreshInterval = userHome8LimitsInterval
+		}
 		settings.SidecarLimits["config_bases_per_min"] = 6000
 		// the Team's own plan stores nothing either, so the credit pays for all 300 GB (newUserTierStorageWorld), from the
 		// first byte on
@@ -1439,6 +1442,11 @@ func TestE2eUserTier19Team(t *testing.T) {
 		if object := jobs.repo(ctx, networkId, repoId); object.GetState() != protocol.EvsRepoState_EVS_REPO_SHREDDED {
 			t.Fatalf("the deleted store kept the repo as %s", object.GetState())
 		}
+		// a device takes a deleted repo out of the log only while somebody pays for the storage again, as api last told it
+		// (owner decision 1504)
+		awaitPassiveVaultT3(t, ctx, "Ana's laptop to hear that acme's plan ended", func(context.Context) (bool, error) {
+			return ana.laptop.Sidecar().StorageStatus().PlanEnd != nil, nil
+		})
 		// evs may answer from a repo's state for 5 s. The shred waited that out on the case's clock, which evs does not
 		// run on, so evs starts again, and refuses the store by what became of it.
 		if err := world.Restart(WorldBlockEvs); err != nil {
@@ -1684,6 +1692,8 @@ func TestE2eUserTier24(t *testing.T) {
 	qualification := readUserTierStorageQualification(t, "TIER-24")
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := defaultUserTierStorageSettings()
+		// the days of the window bring log pages, which count once evacuation packs them: about 100 KB
+		settings.FileByteCount = 16 * 1024 * 1024
 		settings.Configure = func(worldSettings *WorldSettings) {
 			closing.join(worldSettings)
 		}
@@ -1707,6 +1717,9 @@ func TestE2eUserTier24(t *testing.T) {
 		world.remove(ctx, dana.laptop, studioId, renderPath)
 		world.remove(ctx, dana.laptop, clientId, masterPath)
 		world.scale(world.count(ctx, networkId), 100)
+		// 140 GB is 6.904 credits, so near the next hundredth that the log's own pages would reach it: a GB is a thousandth
+		// larger here, and the files' own bytes are held to the byte below
+		world.settings.StorageGbByteCount += world.settings.StorageGbByteCount / 1000
 		balance := dana.balance()
 		balance.hour(ctx)
 		if userTierStorageCredits(balance.reserveNanoUsd) != "4.93" {
@@ -1728,8 +1741,9 @@ func TestE2eUserTier24(t *testing.T) {
 		if left := world.lotLeft(ctx, networkId, computemodel.ComputeLotKindPurchase); left != world.storage.PurchaseNanoUsd {
 			t.Fatalf("the hour drew the credits Dana bought: %d left of %d", left, world.storage.PurchaseNanoUsd)
 		}
-		if status := dana.checkBalance(ctx, balance.nanoUsd); !strings.Contains(status, "Storage reserve  6.90") {
-			t.Fatalf("ur compute status does not show 6.90 credits set aside:\n%s", status)
+		aside := tierReserveStatusLine(tierReserveHour{heldBytes: balance.heldByteCount, target: balance.reserveNanoUsd, amount: balance.reserveNanoUsd})
+		if status := dana.checkBalance(ctx, balance.nanoUsd); !strings.Contains(status, aside) {
+			t.Fatalf("ur compute status does not show %q:\n%s", aside, status)
 		}
 
 		// 2 and 3. She drops both files' histories; a hold stands on the second repo.
@@ -1756,6 +1770,9 @@ func TestE2eUserTier24(t *testing.T) {
 		}
 		windowFiles, stagedCount := files(), 0
 		windowReserveNanoUsd, window, recordsMax := balance.reserveNanoUsd, world.storedByFamily(ctx, networkId), world.reservePrice(int64(world.storage.FileByteCount)/16)
+		if window.SegmentByteCount < int64(14*world.storage.FileByteCount) {
+			t.Fatalf("the network's 14 files take %d bytes of the store", window.SegmentByteCount)
+		}
 		for day := range 7 {
 			// the ledger's clock runs ahead of the drops' own, so each day is counted back from the window's end
 			world.clock.AdvanceTo(cutoff.Add(-time.Duration(6-day)*24*time.Hour - 90*time.Minute))

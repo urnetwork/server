@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
@@ -58,7 +59,6 @@ func openUserStart6Store(ctx context.Context, t testing.TB, world *userOffWorld,
 	granted := world.Grant(ctx, t, made, world.Network.MemberId(), protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
 	self.repo = self.phone.EvsClient().Repo(sidecar.Id(made.Bytes()))
 	self.on.awaitPosition(ctx, t, granted)
-	self.on.firstPass(ctx, t)
 	self.on.startNotes(ctx, t, self.repo.RepoId())
 	return self
 }
@@ -141,14 +141,17 @@ func (self *userStart6Store) rotateAndWrite(ctx context.Context, t testing.TB, p
 	return generation
 }
 
-// Takes a device out of the network, in a terminal on the NAS.
-func (self *userStart6Store) revoke(ctx context.Context, t testing.TB, sidecarId sidecar.Id) {
+// Takes a device out of the network, in a terminal on the NAS. That came by an auth key, so api takes no removal from it: it
+// says that the device is still signed in, and Cleo ends that with her own sign-in (DESIGN 7.10, owner decision 1592).
+func (self *userStart6Store) revoke(ctx context.Context, t testing.TB, sidecarId sidecar.Id, clientId sidecar.Id) {
 	t.Helper()
-	revoking := self.world.Nas.Terminal(ctx, t, "devices", "revoke", sidecarId.String())
-	revoking.AnswerOrdinaryRemoval()
+	revoking := self.world.Nas.Revoke(ctx, t, sidecarId.String(), time.Time{})
 	revoking.Await("Revoke it?")
 	revoking.Answer("yes")
-	revoking.Finish()
+	if words := revoking.Finish(); !strings.Contains(words, userRevokedStaysSignedIn) {
+		t.Errorf("the NAS says of the removed device's sign-in: %q", words)
+	}
+	removeUserSignIn(ctx, t, self.world.userVariantWorld, server.Id(clientId))
 }
 
 // Switches the NAS off and on, on a chaos run.
@@ -219,16 +222,24 @@ func runUserStart6Store(t *testing.T, run *userVariantRun, kit *releaseKit, old 
 		oldTablet := world.AddPhone(ctx, tb).app.Core().Identity()
 		oldTabletId := oldTablet.SidecarId
 		// once it is out no contract is signed for it, which the NAS and the phone may find with something left to send it,
-		// each on the two sequences it has for a peer: its replies and its session's own controls
+		// each on the three sequences it holds to a peer, for what it asks, what it answers and its session's own controls,
+		// and a second time on the one that asks, whose handshake needs it (expectUserStart4Unsent)
+		const sequenceEnds = 4
 		for who, sender := range map[string]sidecar.Id{"the NAS": world.Nas.Binding.ClientId, "the phone": home.phone.Identity().ClientId} {
 			if err := closing.Surprises().Expect(who+" still had something to send the tablet that left", sidecartest.CaseSurpriseError,
-				`\[s\]`+sender.String()+`->\[\]\.\.\.`+oldTablet.ClientId.String()+` s\([0-9a-f-]+\) exit could not create contract\.$`, 0, 2); err != nil {
+				`\[s\]`+sender.String()+`->\[\]\.\.\.`+oldTablet.ClientId.String()+` s\([0-9a-f-]+\) exit could not create contract\.$`, 0, sequenceEnds); err != nil {
 				tb.Fatal(err)
 			}
 		}
+		// the laptop's daemon is stopped and started and its clock set while it speaks with the NAS, which stays on and gives
+		// up after a minute on what it has only the later part of
+		if err := closing.Surprises().Expect("the laptop stopped in the middle of what it was sending the NAS", sidecartest.CaseSurpriseError,
+			`\[r\]`+world.Nas.Binding.ClientId.String()+`<-`+on.Binding.ClientId.String()+` s\([0-9a-f-]+\) exit gap timeout expected=0 `, 0, 2); err != nil {
+			tb.Fatal(err)
+		}
 		away := map[string]string{"meeting-1.txt": "Notes of the first meeting Cleo missed\n", "meeting-2.txt": "Notes of the second meeting Cleo missed\n"}
 		first := home.rotateAndWrite(ctx, tb, "meeting-1.txt", away["meeting-1.txt"])
-		home.revoke(ctx, tb, oldTabletId)
+		home.revoke(ctx, tb, oldTabletId, oldTablet.ClientId)
 		world.savePolicy(ctx, tb, []byte(userVariantCommunityPolicy(tb, userStart7Policy(tb))))
 		if last := home.rotateAndWrite(ctx, tb, "meeting-2.txt", away["meeting-2.txt"]); last <= first {
 			tb.Fatalf("the notes' key went from generation %d to %d", first, last)

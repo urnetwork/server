@@ -111,7 +111,6 @@ func runUserWeb5Native(t *testing.T, run *userVariantRun) {
 			random: rand.New(rand.NewPCG(run.Seed, 5)), cleo: world.AddNative(ctx, t, userWeb5Cleo), downloads: t.TempDir(),
 		}
 		journey.writeReport(t)
-		journey.keepOnRelay(ctx, t)
 		journey.stranger = journey.openStranger(ctx, t)
 
 		// one use
@@ -208,6 +207,8 @@ type userWeb5Journey struct {
 	sum       [sha256.Size]byte
 	// how often the file reached Cleo whole
 	gotCount int64
+	// what of it a relay carried, which the balance pays, once the laptop's contracts settled (requireMovedOnce)
+	relayedByteCount int64
 	// when the laptop was last let back to its network after a cut, and the contract whose answer a cut took
 	backAt         time.Time
 	lostContractId server.Id
@@ -260,24 +261,6 @@ func (self *userWeb5Journey) openStranger(ctx context.Context, t testing.TB) *us
 		t.Fatalf("the stranger's own ur share rm: %v\n%s", err, output)
 	}
 	return stranger
-}
-
-// Dana turns the network's direct links off at her laptop, so what moves goes through the relays: their meter is what the
-// case counts each transfer by.
-func (self *userWeb5Journey) keepOnRelay(ctx context.Context, t testing.TB) {
-	t.Helper()
-	laptop := self.world.Laptop
-	turning := laptop.Terminal(ctx, t, "admin", "settings", "--direct-links=off")
-	turning.Await("[y/N] ")
-	turning.Answer("yes")
-	if words := strings.Join(strings.Fields(turning.Finish()), " "); !strings.Contains(words, "direct_links: off") {
-		t.Fatalf("ur admin settings --direct-links=off answers %q", words)
-	}
-	networks, err := readUserStartSelectionNetworks(ctx, laptop.s5NativeUr)
-	if err != nil || len(networks) != 1 {
-		t.Fatalf("the laptop's networks are %+v: %v", networks, err)
-	}
-	self.cleo.AwaitConfig(ctx, t, networks[0].ConfigPin)
 }
 
 // `ur pair add` on the laptop and on Cleo's machine: each opens pairing, both show one number, and each gets its yes.
@@ -685,9 +668,11 @@ func (self *userWeb5Journey) loseContractAnswer(ctx context.Context, t testing.T
 }
 
 // The laptop's contracts, once its daemon and Cleo's have stopped, carried each file Cleo got once: at least its bytes,
-// and no more than their framing and what the cuts lost on the way beside them. Each closes as its ends report on it. One
-// that the platform made as a cut took the laptop's network may have no end that heard of it: nothing rode it, and the
-// platform's own sweep closes it, with nothing moved, once its deadline has passed.
+// and no more than their framing and what the cuts lost on the way beside them. Two devices of one network open a direct
+// path where they can (owner decision 1593), so a file's bytes ride a direct contract, which costs nothing (DESIGN.md
+// 20.6), or a relayed one: both count here, and the relayed ones make up what the balance has to show. Each closes as its
+// ends report on it. One that the platform made as a cut took the laptop's network may have no end that heard of it:
+// nothing rode it, and the platform's own sweep closes it, with nothing moved, once its deadline has passed.
 func (self *userWeb5Journey) requireMovedOnce(ctx context.Context, t testing.TB) {
 	t.Helper()
 	want := self.gotCount * self.settings.ReportByteCount
@@ -700,11 +685,11 @@ func (self *userWeb5Journey) requireMovedOnce(ctx context.Context, t testing.TB)
 	var lostSince time.Time
 	swept := false
 	for {
-		contracts, err := itBridgeRelayedContracts(ctx, self.world.Network.NetworkId)
+		contracts, err := itBridgeDeviceContracts(ctx, self.world.Network.NetworkId)
 		if err != nil {
 			t.Fatal(err)
 		}
-		moved, open, lostCount := int64(0), []string{}, 0
+		moved, relayed, open, lostCount := int64(0), int64(0), []string{}, 0
 		for _, contract := range contracts {
 			if connect.Id(contract.SourceId) != laptopId {
 				continue
@@ -716,16 +701,18 @@ func (self *userWeb5Journey) requireMovedOnce(ctx context.Context, t testing.TB)
 					lostCount += 1
 				}
 			}
-			if contract.ContractId == self.lostContractId && (!contract.Open && !swept || contract.SettledByteCount() != 0) {
-				t.Fatalf("the contract nobody heard of is open %t with %d bytes before its deadline", contract.Open, contract.SettledByteCount())
+			if contract.ContractId == self.lostContractId && (!contract.Open && !swept || contract.CarriedByteCount() != 0) {
+				t.Fatalf("the contract nobody heard of is open %t with %d bytes before its deadline", contract.Open, contract.CarriedByteCount())
 			}
-			moved += contract.SettledByteCount()
+			moved += contract.CarriedByteCount()
+			relayed += contract.SettledByteCount()
 		}
 		if want <= moved && len(open) == 0 {
 			if most < moved {
 				t.Errorf("the laptop moved %d bytes for %d gets of %d, over %d", moved, self.gotCount, self.settings.ReportByteCount, most)
 			}
-			t.Logf("the laptop moved %d bytes for %d gets of %d", moved, self.gotCount, self.settings.ReportByteCount)
+			self.relayedByteCount = relayed
+			t.Logf("the laptop moved %d bytes for %d gets of %d, %d of them over a relay", moved, self.gotCount, self.settings.ReportByteCount, relayed)
 			return
 		}
 		if len(open) != lostCount || swept {
@@ -783,7 +770,12 @@ func (self *userWeb5Journey) arrangeClose(t testing.TB) {
 
 	network, stranger := world.Network, self.stranger.world.Network
 	ledger := closing.transferLedger(network, stranger)
-	ledger.DrawsAtLeast(sidecar.QuotaMeterRelay+" "+network.Name, network.Name, self.gotCount*self.settings.ReportByteCount)
+	if 0 < self.relayedByteCount {
+		ledger.DrawsAtLeast(sidecar.QuotaMeterRelay+" "+network.Name, network.Name, self.relayedByteCount)
+	} else {
+		// every file rode a direct path, so what else a relay carried comes to less than one of them
+		ledger.DrawsAtMost(sidecar.QuotaMeterRelay+" "+network.Name, network.Name, self.settings.ReportByteCount)
+	}
 	// the stranger's relay carries what her own devices compare on hosted, which the close bounds, and nothing on island
 	deviceNames := map[sidecar.Id]string{world.Laptop.Binding.SidecarId: world.Laptop.Name, self.cleo.Binding.SidecarId: self.cleo.Name}
 	switch self.run.Variant {

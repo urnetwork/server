@@ -6,8 +6,8 @@
 // Nginx rules. A test does what the person does and reads what the page shows:
 //
 //	page := newSitePage(ctx, t, world, DefaultSitePageSettings())
-//	page.Open(ctx, "tab")
 //	page.SignIn(ctx, address, password)
+//	page.Open(ctx, "tab")
 //	page.Enroll(ctx, "tab")
 //	page.ApproveOn(ctx, "tab", world.Laptop)
 //
@@ -35,6 +35,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -64,9 +65,6 @@ type sitePageSettings struct {
 	Roots []byte
 	// The release that build stands for, whose policy and featured skills it reads; nil for one that carries neither.
 	Release *sitePageRelease
-	// Whether the key origin's frame can draw, so the person can answer its private input dialog there. A frame that
-	// cannot declines each one.
-	Draws bool
 	// In that build, the room the browser keeps files' names in, in place of its 32 MiB. Zero leaves it.
 	NamesByteCount int64
 	// How long one request may take, a tab's opening among them: it compiles the page's whole build.
@@ -91,8 +89,38 @@ type sitePageReply struct {
 	Message   string             `json:"message"`
 	Admission *sitePageAdmission `json:"admission"`
 	SignOut   *sitePageSignOut   `json:"sign_out"`
+	// How the key origin's own sheet ended, which is all the page hears of it.
+	Sheet *struct {
+		Outcome string `json:"outcome"`
+	} `json:"sheet"`
+	// Of a Press, and no part of what the page was told: what stood in front of the person at each press, and how often
+	// they touched the browser's passkey.
+	Shown   []*sitePageSheet `json:"shown"`
+	Touches int              `json:"touches"`
 
 	raw json.RawMessage
+}
+
+// What stands on the key origin's sheet over the page, or in a window of its own, with no field's value.
+type sitePageSheet struct {
+	Words  string `json:"words"`
+	Fields []struct {
+		Type     string `json:"type"`
+		Masked   bool   `json:"masked"`
+		Filled   bool   `json:"filled"`
+		Checked  bool   `json:"checked"`
+		Disabled bool   `json:"disabled"`
+	} `json:"fields"`
+	Buttons []string `json:"buttons"`
+}
+
+// What the person read, of all the sheets that came.
+func (self *sitePageReply) read() string {
+	words := []string{}
+	for _, sheet := range self.Shown {
+		words = append(words, sheet.Words)
+	}
+	return strings.Join(words, "\n")
 }
 
 // Reads the reply's other fields into value.
@@ -116,6 +144,8 @@ type sitePageAdmission struct {
 	VaultId       string `json:"vault_id"`
 	RequestedMode string `json:"requested_mode"`
 	Mode          string `json:"mode"`
+	// Whether the network was started, while the browser waits: "absent" until somebody did.
+	NetworkStart string `json:"network_start"`
 	// The stores of its Community network a waiting browser may join.
 	Stores []*sitePageStore `json:"stores"`
 }
@@ -131,6 +161,7 @@ type sitePageStore struct {
 type sitePageHello struct {
 	NetworkId           string `json:"network_id"`
 	Persisted           bool   `json:"persisted"`
+	MayStart            bool   `json:"may_start"`
 	State               string `json:"state"`
 	MemberDevice        bool   `json:"member_device"`
 	BrowserStorageClear bool   `json:"browser_storage_may_clear"`
@@ -262,7 +293,8 @@ func newSitePage(ctx context.Context, t testing.TB, world *userVariantWorld, set
 	self := &sitePage{settings: settings, world: world, site: site, work: work, done: make(chan struct{}), waiting: map[int]chan *sitePageLine{}, changed: make(chan struct{}),
 		credentials: map[string]bool{}, calls: map[[2]int]context.CancelFunc{}}
 	host := map[string]any{"page_origin": sitePageOrigin, "key_origin": sitePageKeyOrigin, "address": settings.Address, "work": work,
-		"client": filepath.Join(inputs, "sidecar.ur.io", "client", "sidecar-client.js"), "indexed_db": filepath.Join(inputs, "fake_indexeddb.mjs")}
+		"client": filepath.Join(inputs, "sidecar.ur.io", "client", "sidecar-client.js"), "indexed_db": filepath.Join(inputs, "fake_indexeddb.mjs"),
+		"files": filepath.Join(inputs, "files")}
 	if settings.Model != nil {
 		device, err := settings.Model.Capabilities(ctx)
 		if err != nil {
@@ -273,12 +305,6 @@ func newSitePage(ctx context.Context, t testing.TB, world *userVariantWorld, set
 			test["release"] = settings.Release
 		}
 		host["test"] = test
-	}
-	if settings.Draws {
-		host["draws"] = true
-	}
-	if files := filepath.Join(inputs, "fileText.mjs"); userSitePageHas(files) {
-		host["files"] = files
 	}
 	chosen, err := json.Marshal(host)
 	if err != nil {
@@ -351,12 +377,6 @@ func (self *sitePage) PublishPolicy(t testing.TB, signed *computetest.FakeSigned
 	const place = "compute/policy/v1/"
 	self.site.publish(t, place+sidecar.ComputePolicySignatureFileName(signed.Version), signed.Signature)
 	self.site.publish(t, place+sidecar.ComputePolicyFileName(signed.Version), signed.Document)
-}
-
-// Whether the page's inputs hold the file at path, which an older build of them may not.
-func userSitePageHas(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
 }
 
 // The page's Go build: the release's, or the one that asks the test for its model.
@@ -519,6 +539,7 @@ func (self *sitePage) ask(ctx context.Context, request map[string]any) (json.Raw
 		defer self.stateLock.Unlock()
 		self.asked += 1
 		request["id"] = self.asked
+		request["sign_in"] = self.Session
 		self.waiting[self.asked] = answer
 	}()
 	text, err := json.Marshal(request)
@@ -563,12 +584,12 @@ func (self *sitePage) Open(ctx context.Context, t testing.TB, tab string) *siteP
 		Hello *sitePageHello
 		Frame string
 	}{}
-	reply := self.mustAsk(ctx, t, "open "+tab, map[string]any{"tab": tab, "open": self.world.NetworkId().String(), "by_jwt": self.Session})
+	reply := self.mustAsk(ctx, t, "open "+tab, map[string]any{"tab": tab, "open": self.world.NetworkId().String()})
 	if err := json.Unmarshal(reply, &opened); err != nil || !opened.Ok || opened.Hello == nil {
 		t.Fatalf("%s did not open: %s (%v)\n%s", tab, reply, err, self.diagnosis())
 	}
-	if opened.Frame != sitePageKeyOrigin+"/v1/" {
-		t.Fatalf("%s frames %q", tab, opened.Frame)
+	if opened.Frame != sitePageKeyOrigin+"/v1/" || opened.Hello.NetworkId != self.world.NetworkId().String() {
+		t.Fatalf("%s frames %q for the network %s", tab, opened.Frame, opened.Hello.NetworkId)
 	}
 	return opened.Hello
 }
@@ -599,6 +620,74 @@ func (self *sitePage) Request(ctx context.Context, t testing.TB, tab string, ope
 func (self *sitePage) Call(ctx context.Context, t testing.TB, tab string, method string, arguments ...any) *sitePageReply {
 	t.Helper()
 	return self.reply(t, method, self.mustAsk(ctx, t, method, map[string]any{"tab": tab, "call": method, "args": arguments}))
+}
+
+// One method of the page's client that has the key origin ask the person in its own sheets (DESIGN.md §18.8, owner decision
+// 1441). They press each of presses in its turn once they have read what stands there, and the last again where a sheet asks
+// for it again. A request that is refused before anybody is asked shows no sheet.
+func (self *sitePage) Press(ctx context.Context, t testing.TB, tab string, method string, presses []string, arguments ...any) *sitePageReply {
+	t.Helper()
+	return self.reply(t, method, self.mustAsk(ctx, t, method, map[string]any{"tab": tab, "call": method, "args": arguments, "presses": presses}))
+}
+
+// One request of the page's client that has the key origin ask the person in its own sheets, as Press.
+func (self *sitePage) PressRequest(ctx context.Context, t testing.TB, tab string, operation string, fields map[string]any, presses []string) *sitePageReply {
+	t.Helper()
+	return self.reply(t, operation, self.mustAsk(ctx, t, operation, map[string]any{"tab": tab, "op": operation, "fields": fields, "presses": presses}))
+}
+
+// The person presses on the key origin's sheet that something they did on a screen brings: an act of a view is answered before
+// its sheet comes, so no request waits for one as PressRequest's does. The answer is what they read there.
+func (self *sitePage) PressSheet(ctx context.Context, t testing.TB, tab string, press string) *sitePageSheet {
+	t.Helper()
+	return self.sheet(ctx, t, tab, map[string]any{"press": press})
+}
+
+// What stands on the key origin's sheet over tab, with no words where none lies there.
+func (self *sitePage) Sheet(ctx context.Context, t testing.TB, tab string) *sitePageSheet {
+	t.Helper()
+	return self.sheet(ctx, t, tab, map[string]any{})
+}
+
+func (self *sitePage) sheet(ctx context.Context, t testing.TB, tab string, act map[string]any) *sitePageSheet {
+	t.Helper()
+	reply := self.reply(t, "the sheet", self.mustAsk(ctx, t, "the sheet", map[string]any{"tab": tab, "sheet": act}))
+	if len(reply.Shown) != 1 || reply.Shown[0] == nil {
+		t.Fatalf("%s shows no sheet to press on: %s\n%s", tab, reply.raw, self.diagnosis())
+	}
+	return reply.Shown[0]
+}
+
+// The person says that the store of number is the one that the device which holds it shows. They say so in the key origin's
+// sheet, which has the number and the device from the Worker. A yes of the page's own is refused.
+func (self *sitePage) MatchStore(ctx context.Context, t testing.TB, tab string, number string, holder sidecar.Id) {
+	t.Helper()
+	if reply := self.Request(ctx, t, tab, "store_join", map[string]any{"safety_number": number, "decision": "same"}); reply.Ok {
+		t.Fatalf("%s takes a store on the page's own word: %s", tab, reply.raw)
+	}
+	said := self.Press(ctx, t, tab, "askStore", []string{"Numbers match"}, map[string]any{"number": number, "language": "en", "theme": "dark"})
+	if !said.Ok || said.Sheet == nil || said.Sheet.Outcome != "same" || len(said.Shown) != 1 {
+		t.Fatalf("%s does not take the person's word on the store: %s\n%s", tab, said.raw, self.diagnosis())
+	}
+	if shown := said.read(); !strings.Contains(sitePageDigits(shown), sitePageDigits(number)) || !strings.Contains(shown, holder.String()) {
+		t.Fatalf("the sheet asks about another store than %s on %s:\n%s", number, holder, shown)
+	}
+}
+
+// A number as every screen has it, whatever stands between its groups.
+func sitePageDigits(text string) string {
+	return strings.Map(func(letter rune) rune {
+		if letter < '0' || '9' < letter {
+			return -1
+		}
+		return letter
+	}, text)
+}
+
+// Puts tab behind another one, or in front again.
+func (self *sitePage) Behind(ctx context.Context, t testing.TB, tab string, isBehind bool) {
+	t.Helper()
+	self.mustAsk(ctx, t, "another tab in front of "+tab, map[string]any{"tab": tab, "behind": isBehind})
 }
 
 // Reads the page's answer to what.
@@ -682,6 +771,56 @@ func (self *sitePage) Enroll(ctx context.Context, t testing.TB, tab string) *sit
 		t.Fatalf("the browser did not enroll: %s\n%s", reply.raw, self.diagnosis())
 	}
 	return reply.Admission
+}
+
+// The person sets their network up in this browser, which keeps its storage itself: ur.io says what clearing the site's data
+// takes, and their tap in the key origin's sheet starts it (§18.8's Islands). mayStart is what the tab's hello said of it.
+func (self *sitePage) StartOwnStore(ctx context.Context, t testing.TB, tab string, mayStart bool) {
+	t.Helper()
+	opened := struct {
+		View struct {
+			Id string `json:"id"`
+		} `json:"view"`
+	}{}
+	reply := self.Request(ctx, t, tab, "view_open", map[string]any{"controller": "setUp", "args": map[string]any{"may_start": mayStart}})
+	if !reply.Ok {
+		t.Fatalf("%s opens no set-up page: %s\n%s", tab, reply.raw, self.diagnosis())
+	}
+	reply.into(t, &opened)
+	view := map[string]any{"view": opened.View.Id}
+	shown := struct {
+		View struct {
+			Snapshot *sdk.SidecarSetUpSnapshot `json:"snapshot"`
+		} `json:"view"`
+	}{}
+	await := func(state string) *sdk.SidecarSetUpSnapshot {
+		if err := self.await(ctx, func() bool {
+			reply = self.Request(ctx, t, tab, "view_read", view)
+			if !reply.Ok {
+				return false
+			}
+			shown.View.Snapshot = nil
+			reply.into(t, &shown)
+			return shown.View.Snapshot != nil && shown.View.Snapshot.StateId == state
+		}); err != nil {
+			t.Fatalf("%s's set-up page never shows %s: %v %s\n%s", tab, state, err, reply.raw, self.diagnosis())
+		}
+		return shown.View.Snapshot
+	}
+	if intro := await(sdk.SidecarSetUpIntro); !intro.OwnStore || intro.ErrorId != "" {
+		t.Fatalf("%s sets up another storage than its own: %s", tab, reply.raw)
+	}
+	said := self.Press(ctx, t, tab, "showWords", []string{"Set up"}, map[string]any{"view": opened.View.Id, "purpose": "start_store", "language": "en", "theme": "dark"})
+	if !said.Ok || said.Sheet == nil || said.Sheet.Outcome != "started" {
+		t.Fatalf("%s does not take the person's word to set up: %s\n%s", tab, said.raw, self.diagnosis())
+	}
+	if read := said.read(); !strings.Contains(read, "If you lose this device or clear this site’s data, they’re lost.") {
+		t.Errorf("the sheet that sets up a browser's own storage doesn't say what clearing the site's data takes:\n%s", read)
+	}
+	await(sdk.SidecarSetUpDone)
+	if reply := self.Request(ctx, t, tab, "view_close", view); !reply.Ok {
+		t.Errorf("%s does not close its set-up page: %s", tab, reply.raw)
+	}
 }
 
 // Waits until tab shows the browser's admission in one of states.
@@ -811,6 +950,10 @@ func (self *sitePage) Storage(ctx context.Context, t testing.TB) *sitePageStorag
 	return storage
 }
 
+// A device's host name in its private network, as the Bridge's rows give it, or none: the one field of a view that begins as
+// a private key's would. With anything else in it, it counts as one.
+var sitePagePrivateName = regexp.MustCompile(`"private_name":"(?:[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63})+)?"`)
+
 // Holds the page to nothing of its Worker's: no credential the browser showed a service, no key and no wrapped secret
 // was in any message to it, and the browser kept to the origins its policy names. It answers how many messages it read.
 func (self *sitePage) RequireNoKey(ctx context.Context, t testing.TB) int {
@@ -843,8 +986,9 @@ func (self *sitePage) RequireNoKey(ctx context.Context, t testing.TB) int {
 				t.Errorf("the key origin gave the page a credential of its Worker's: %.300s", message)
 			}
 		}
+		named := sitePagePrivateName.ReplaceAll(message, nil)
 		for _, form := range []string{"PRIVATE KEY", "by_client_jwt", "\"private", "\"wrapped"} {
-			if bytes.Contains(message, []byte(form)) {
+			if bytes.Contains(named, []byte(form)) {
 				t.Errorf("the key origin gave the page %q: %.300s", form, message)
 			}
 		}

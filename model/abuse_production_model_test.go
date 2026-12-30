@@ -288,9 +288,9 @@ func testAbuseAccessLogKinds(ctx context.Context, caseId *server.Id) (kinds []st
 	return
 }
 
-// A production holds a section for each allowlist entry, the network's account, identity and case among them, an
-// unavailable section saying why, and the push history once a source is installed; its read is logged before
-// anything is read, a failed log producing nothing; and no canary reaches the file.
+// A production of a network whose log api holds has a section for each allowlist entry, the network's account, identity
+// and case among them, an unavailable section saying why, and the push history once a source is installed; its read is
+// logged before anything is read, a failed log producing nothing; and no canary reaches the file.
 func TestProduceLegalRequestExportsAndLogs(t *testing.T) {
 	requireLegalHoldTables(t)
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {

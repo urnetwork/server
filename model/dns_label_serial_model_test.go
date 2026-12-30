@@ -48,7 +48,7 @@ func TestDnsLabelDrawnAloneTakesItsZonesSerial(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
-		firstNetworkId, _ := testDnsNetwork(t, ctx, root)
+		firstNetworkId, _ := testDnsHostedNetwork(t, ctx, root)
 		cursor, err := DnsLabelMapSnapshot(ctx, root)
 		if err != nil {
 			t.Fatal(err)
@@ -58,7 +58,7 @@ func TestDnsLabelDrawnAloneTakesItsZonesSerial(t *testing.T) {
 			t.Fatalf("the first label drawn alone reads %+v in a map at %d", first, cursor.Serial)
 		}
 
-		secondNetworkId, secondApex := testDnsNetwork(t, ctx, root)
+		secondNetworkId, secondApex := testDnsHostedNetwork(t, ctx, root)
 		since, err := DnsLabelMapSince(ctx, root, cursor.Serial)
 		if err != nil {
 			t.Fatal(err)

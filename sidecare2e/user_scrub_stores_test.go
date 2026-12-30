@@ -139,7 +139,8 @@ func (self *scrubSession) checkStores(t testing.TB, when, marker string) {
 	}
 }
 
-// The rows a screen shows for the session's files in state, each with "Redact there too" where it is offered.
+// The rows a screen shows for the session's files in state, each with the sentence for that state and with "Redact there
+// too" where it is offered.
 func (self *scrubSession) rows(state, reason string) []sdk.SidecarPrivacyStore {
 	// the sentence that the screen says of a file in that state
 	statusId := map[string]string{
@@ -160,7 +161,7 @@ type scrubStoresScreen struct {
 	view *sdk.SidecarPrivacyViewController
 }
 
-// Holds that the screen lists the files want names and no other, every known one searched.
+// Holds that the screen lists the files want names and no other, every known one searched, and has no more to say with any.
 func (self *scrubStoresScreen) check(t testing.TB, when string, want ...[]sdk.SidecarPrivacyStore) *sdk.SidecarPrivacySnapshot {
 	t.Helper()
 	snapshot := self.view.GetSnapshot()
@@ -250,18 +251,19 @@ func TestE2eUserScrub8(t *testing.T) {
 		codex.harness.Exit()
 
 		run.pass(t, desk.world, 0)
-		// 1. both transcripts are in the record with the token as written, and Dana is asked once
+		// 1. both transcripts are in the record with the token as written, and Dana is asked once. A hook is answered before
+		// its session's text is taken, so the question names a session's harness a moment after the hook
+		want := []scrubDestination{
+			{kind: sidecar.RedactionSentToHarness, provider: "Anthropic", model: "Claude Code", label: "none", runId: claude.runId},
+			{kind: sidecar.RedactionSentToHarness, provider: "OpenAI", model: "Codex", label: "none", runId: codex.runId},
+		}
 		desk.awaitTranscripts(ctx, t, scrubPrintedToken, claude, codex)
-		list := scrubList(t, desk.desktop)
+		list := awaitScrubReaders(ctx, t, desk.desktop, len(want))
 		if len(list.Entries) != 1 || len(list.Asks) != 1 || !list.Asks[0].Open() || list.Asks[0].RunId == nil || *list.Asks[0].RunId != claude.runId {
 			t.Fatalf("Dana is asked %d questions about %d values, not one about the token", len(list.Asks), len(list.Entries))
 		}
 		entry := list.Entries[0]
 		marker := "[REDACTED:" + entry.Rule + ":" + entry.Id[:8] + "]"
-		want := []scrubDestination{
-			{kind: sidecar.RedactionSentToHarness, provider: "Anthropic", model: "Claude Code", label: "none", runId: claude.runId},
-			{kind: sidecar.RedactionSentToHarness, provider: "OpenAI", model: "Codex", label: "none", runId: codex.runId},
-		}
 		caveats := entry.Caveats()
 		if destinations := scrubDestinations(t, caveats); !slices.Equal(destinations, want) {
 			t.Fatalf("the token was read by %+v, and the question says %+v", want, destinations)
@@ -375,7 +377,7 @@ func TestE2eUserScrub8(t *testing.T) {
 			scrubDestination{kind: sidecar.RedactionSentToSync, provider: "Anthropic", model: "Claude Code", runId: later.runId},
 			scrubDestination{kind: sidecar.RedactionSentToHarness, provider: "GitHub", model: "Copilot CLI", label: "none", runId: copilot},
 			scrubDestination{kind: sidecar.RedactionSentToSync, provider: "GitHub", model: "Copilot CLI", runId: copilot, possible: true})
-		list = scrubList(t, desk.desktop)
+		list = awaitScrubReaders(ctx, t, desk.desktop, len(want))
 		if len(list.Entries) != 1 || list.Asks[0].Open() {
 			t.Fatalf("Dana is asked again about the token, one of %d values", len(list.Entries))
 		}
@@ -494,6 +496,14 @@ func (self *scrubDesk) checkIndexErased(ctx context.Context, t testing.TB) {
 	t.Logf("SCRUB-8: %d erasures in %d CUTs", len(erasures), len(cuts.Versions))
 }
 
+// Waits until the list the app shows names count places that one of its values went to.
+func awaitScrubReaders(ctx context.Context, t testing.TB, app *sdk.Sidecar, count int) *sidecar.RedactionListView {
+	t.Helper()
+	return awaitUserRedactList(ctx, t, app, fmt.Sprintf("the %d places that the token went to", count), func(listed *sidecar.RedactionListView) bool {
+		return slices.ContainsFunc(listed.Entries, func(entry *sidecar.RedactionEntry) bool { return count <= len(entry.Caveats()) })
+	})
+}
+
 // Waits until the record holds a transcript with text of each session. A harness's hook is answered before what it
 // brought is captured (DESIGN 16.7), and a long chat takes a moment.
 func (self *scrubDesk) awaitTranscripts(ctx context.Context, t testing.TB, text string, sessions ...*scrubSession) {
@@ -519,14 +529,30 @@ func (self *scrubDesk) awaitTranscripts(ctx context.Context, t testing.TB, text 
 }
 
 // Holds that the record keeps each session's transcript, in one entry for each time it is named, with text where its
-// harness's file has the token. An audit then looks for the token itself in all the sessions' entries.
+// harness's file has the token. An audit then looks for the token itself in all the sessions' entries. A transcript is
+// taken after its hook is answered, so the last of them is waited for.
 func (self *scrubDesk) checkTranscripts(ctx context.Context, t testing.TB, audit *scrubAudit, text string, sessions ...*scrubSession) {
 	t.Helper()
-	entries := self.records(ctx, t)
 	want := map[*scrubSession]int{}
 	for _, session := range sessions {
 		want[session]++
 	}
+	var entries []*sidecar.RecordReadEntry
+	awaitPassiveVaultWithinT3(t, ctx, userRedactShareWait, "the sessions' transcripts in the record", func(context.Context) (bool, error) {
+		entries = self.records(ctx, t)
+		for session, count := range want {
+			held := 0
+			for _, entry := range entries {
+				if entry.Kind() == sidecar.RecordKindTranscript && bytes.Equal(entry.Header.Header.GetRunId(), session.runId.Bytes()) {
+					held++
+				}
+			}
+			if held < count {
+				return false, nil
+			}
+		}
+		return true, nil
+	})
 	for session, count := range want {
 		held := 0
 		for _, entry := range entries {

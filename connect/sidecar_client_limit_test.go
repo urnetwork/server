@@ -112,6 +112,112 @@ func TestConnectSidecarClientLimitRefusalKicksH3(t *testing.T) {
 	})
 }
 
+// Twelve devices of one network connect at once against a limit of three, and the announce of
+// each runs before its nomination, as it may while the announce doesn't wait (the time after a
+// connect service starts) or a nomination takes long. Exactly three are let in, counted and
+// registered, and every other one is closed for the limit. Before the announce waited for the
+// client's resident it registered the client at once, and the gate passes a registered one, so
+// all twelve got in.
+func TestAnnounceBeforeItsNominationTakesNoPlace(t *testing.T) {
+	for _, kind := range []struct {
+		name string
+		// makes the network's clients, none of them connected yet, of the kind
+		mark func(t testing.TB, testServer *providerIntentTestServer, clientIds []server.Id)
+	}{
+		{
+			name: "a computer with ur alone",
+			mark: func(t testing.TB, testServer *providerIntentTestServer, clientIds []server.Id) {
+				for _, clientId := range clientIds {
+					testServer.markSidecar(t, clientId, true)
+				}
+			},
+		},
+		{
+			name: "an isolated client",
+			mark: func(t testing.TB, testServer *providerIntentTestServer, clientIds []server.Id) {
+				server.Tx(testServer.ctx, func(tx server.PgTx) {
+					for _, clientId := range clientIds {
+						server.RaisePgResult(tx.Exec(
+							testServer.ctx,
+							`INSERT INTO network_client_acl_group (client_id, network_id, acl_group, update_time) VALUES ($1, $2, $3, $4)`,
+							clientId,
+							testServer.networkId,
+							model.NetworkClientAclGroupIsolated,
+							server.NowUtc(),
+						))
+					}
+				})
+			},
+		},
+		{
+			name: "a client of a network whose peers are off",
+			mark: func(t testing.TB, testServer *providerIntentTestServer, clientIds []server.Id) {
+				testingTurnNetworkPeersOff(t, testServer.ctx, testServer.networkId)
+			},
+		},
+	} {
+		limit := 3
+		count := 12
+		letIn, closed := 0, 0
+		server.DefaultTestEnv().Run(t, func(t testing.TB) {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			defer model.Testing_SetEnforceConcurrentClients(true)()
+			defer model.Testing_SetConcurrentClientsLimit(limit, limit)()
+			testServer := newAnnounceResidentWaitServer(t, ctx)
+			kicks := clientLimitKicksCounter.WithLabelValues(connectTransportH1, clientLimitKickCauseConcurrentClientLimit, "enforced")
+			kicksBefore := testutil.ToFloat64(kicks)
+
+			clientIds := []server.Id{}
+			byJwts := []string{}
+			for range count {
+				clientId, byJwt := testServer.createClient()
+				clientIds = append(clientIds, clientId)
+				byJwts = append(byJwts, byJwt)
+			}
+			kind.mark(t, testServer.providerIntentTestServer, clientIds)
+
+			// the exchange nominates none yet
+			for _, byJwt := range byJwts {
+				testServer.dialH1(t, byJwt, false)
+			}
+			for range count {
+				select {
+				case <-testServer.announced:
+				case <-ctx.Done():
+					t.Fatalf("%s: a connection never announced", kind.name)
+				}
+			}
+
+			// every connection's next nomination asks the gate
+			testServer.refusing.Store(false)
+			waitForEmbedCondition(t, ctx, kind.name+": the gate answered every nomination", func() bool {
+				letIn = 0
+				for _, clientId := range clientIds {
+					if model.GetResidentForClient(ctx, clientId, 0) != nil {
+						letIn += 1
+					}
+				}
+				closed = int(testutil.ToFloat64(kicks) - kicksBefore)
+				return count <= letIn+closed
+			})
+			if letIn != limit || closed != count-limit {
+				return
+			}
+			// the announce of each one let in registers it, which the count alone doesn't show: the
+			// gate's holds are in it
+			for range limit {
+				testServer.requireLateRegistration(t, ctx, true)
+			}
+			connect.AssertEqual(t, model.GetNetworkEnforceableConnectedCount(ctx, testServer.networkId), limit)
+		})
+		// here, so that every kind is asked: an environment's run ends the test it fails in
+		if letIn != limit || closed != count-limit {
+			t.Errorf("%s: %d let in and %d closed at a limit of %d", kind.name, letIn, closed, limit)
+		}
+	}
+}
+
 // With the limit of devices dark, the same client connects, however many are in the
 // connected sidecar set.
 func TestConnectSidecarClientLimitDarkServes(t *testing.T) {

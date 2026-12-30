@@ -374,8 +374,9 @@ func (self *userGatewayCli) setModels(t testing.TB, ctx context.Context, args ..
 	}
 }
 
-// The person's reply to the web search's two notices, Brave's and then Parallel's. A gateway's session may search the web,
-// so its install asks each once while the person is there to read it.
+// The person's reply to the notices of the policy's two search engines, Brave's and then Parallel's. A session on the
+// gateway may search with either, so its install asks each once while the person is there to read it (owner decision 1557,
+// DESIGN.md §21.7).
 func userSearchNoticeAnswers(reply string) []userFlAnswer {
 	answers := []userFlAnswer{}
 	for _, id := range []string{"search:brave", "search:parallel"} {

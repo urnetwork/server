@@ -525,14 +525,14 @@ func (self *userPar11Laptop) pace(t testing.TB, agentId string) (longest, held t
 }
 
 // No turn of the agent's task waited for a store that is away or slow. The one
-// time a run gives such a store is ConfigReadWaitTimeout, for a fresh read of the
-// person's settings, once and never once a turn; at its end it gives it
-// RunSyncTimeout and MemoryKeepTimeout.
+// time a run gives such a store is ConfigOfflineAfter, after which it counts as
+// away (DESIGN-COMPUTE 7.10, owner decision 1142), once and never once a turn;
+// at its end it gives it RunSyncTimeout and MemoryKeepTimeout.
 func (self *userPar11Laptop) checkPace(t testing.TB, agentId string) {
 	t.Helper()
 	longest, held := self.pace(t, agentId)
-	if limit := sidecar.DefaultModelsKeySettings().ConfigReadWaitTimeout + time.Second; limit < held {
-		t.Errorf("the task's model requests were held %v with its store away or slow, more than one read of the settings may take", held)
+	if limit := sidecar.DefaultModelsKeySettings().ConfigOfflineAfter + time.Second; limit < held {
+		t.Errorf("the task's model requests were held %v with its store away or slow, more than a store may take before it counts as away", held)
 	}
 	if userPar11StoreDelay/2 <= longest {
 		t.Errorf("the task stood still for %v with its store away or slow", longest)
@@ -751,7 +751,7 @@ func (self *userPar11Link) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // Sets how the device finds the store from now on, and answers how many of its
-// requests were refused and slowed since the last change.
+// requests were cut off and slowed since the last change.
 func (self *userPar11Link) set(cut bool, delay time.Duration) (refused, slowed int) {
 	return self.change(cut, "", delay)
 }

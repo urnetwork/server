@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"net"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -25,8 +24,6 @@ import (
 
 // The host of the table that Dana's laptop cannot reach.
 const userDocLostHost = "dns.store-five.example"
-
-var userDocLoginPrompt = regexp.MustCompile(`If it does not open, open:\n\n  (\S+)\n\nApprove only if the page shows this code:\n\n  (\S+)\n`)
 
 // Waits until the instance's one network is in state, for reason where that is not empty, as ur status shows it.
 func (self *userOffComputer) AwaitState(ctx context.Context, t testing.TB, state sidecar.SidecarState, reason sidecar.SidecarStateReason) {
@@ -93,10 +90,10 @@ func (self *userDocWorld) openedEnv(t testing.TB, on *userOffComputer) []string 
 // and answers what is left. Answers the screen.
 func (self *userOffComputer) SetUpAgain(ctx context.Context, t testing.TB) string {
 	t.Helper()
-	terminal := self.OpenAtScreen(ctx, t, self.urCommand("setup")...)
+	terminal := self.Open(ctx, t, self.urCommand("setup")...)
 	self.Expect(ctx, t, terminal, "start over as a new device? [y/N] ")
 	self.Type(t, terminal, "y")
-	return self.approveLogin(ctx, t, terminal)
+	return self.login(ctx, t, terminal)
 }
 
 // `ur keychain start-over` for an instance whose keys are lost, with the person's yes to both of its questions. Answers
@@ -104,21 +101,6 @@ func (self *userOffComputer) SetUpAgain(ctx context.Context, t testing.TB) strin
 func (self *userOffComputer) StartOver(ctx context.Context, t testing.TB) string {
 	t.Helper()
 	return self.At(ctx, t, 0, self.urCommand("keychain", "start-over"), userOffAnswer{"Is there one that can? [y/N] ", "y"}, userOffAnswer{"Start over? [y/N] ", "y"})
-}
-
-// Approves in the browser a sign-in that opens its page there, and answers what is left at terminal. Answers the screen.
-func (self *userOffComputer) approveLogin(ctx context.Context, t testing.TB, terminal *computer.Terminal) string {
-	t.Helper()
-	self.Expect(ctx, t, terminal, "Approve only if the page shows this code:\r\n\r\n")
-	self.Expect(ctx, t, terminal, "\r\n")
-	prompt := userDocLoginPrompt.FindStringSubmatch(terminal.Screen())
-	if prompt == nil {
-		t.Fatalf("%s: the sign-in shows no page and code: %q", self.Name, terminal.Screen())
-	}
-	if page := answerInst7Consent(ctx, t, self.World.userVariantWorld, self.Name, prompt[1], self.World.Credential, true); page != prompt[2] {
-		t.Fatalf("%s: the page shows the code %q and the terminal %q", self.Name, page, prompt[2])
-	}
-	return self.finishLogin(ctx, t, terminal)
 }
 
 // Dana's laptop has a locked instance, one whose keys are gone, a state folder others may open, a clock three minutes
@@ -215,7 +197,7 @@ func TestE2eUserInst24(t *testing.T) {
 		}
 		requireUserDocFails(t, on, on.DoctorIdle(ctx, t, 1), "This computer started over in network "+networkId+" and isn't in it yet. Run ur --instance=work login --network="+
 			networkId+", or ur --instance=work keychain start-over --undo to bring the old device back.")
-		work.approveLogin(ctx, t, work.OpenAtScreen(ctx, t, work.urCommand("login", "--network="+networkId)...))
+		work.login(ctx, t, work.Open(ctx, t, work.urCommand("login", "--network="+networkId)...))
 		work.Binding = awaitUserStartSelectionBinding(ctx, t, work.networks, world.Network.NetworkId, work.Name)
 		if work.Binding.SidecarId == first.SidecarId {
 			t.Error("the instance that started over came back as the same device")

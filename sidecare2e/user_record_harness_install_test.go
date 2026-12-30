@@ -58,14 +58,15 @@ func installUserRecordHarness(ctx, lifetime context.Context, t testing.TB, execu
 	directory := newUserRestoreWorktree(ctx, t, git, map[string]string{"personal.txt": "Dana's separate project notes.\n"})
 	harness := newUserRecordHarness(lifetime, t, executable, directory, git, laptop)
 	root := harness.cli.home
+	// the built ur is its release's, whose support is on (owner decision 1196), whichever manifest the case gives the devices
+	// of this process
+	release := sidecar.DefaultSidecarSettings()
+	release.Support.ServiceEnabled = true
 	installArgs := &mcp.HarnessInstallArgs{
 		Harness: adapter, Agent: label, Instance: harness.cli.instance, Home: harness.cli.home, UrPath: executable,
 		StateDirectory: filepath.Join(filepath.Dir(harness.cli.home), "state", "ur", harness.cli.instance),
-		Ingest:         sidecar.DefaultSidecarSettings().Ingest,
+		Ingest:         release.Ingest,
 	}
-	// the built ur is its release's, whose support is on, whichever manifest the case gives the devices of this process
-	release := sidecar.DefaultSidecarSettings()
-	release.Support.ServiceEnabled = true
 	installArgs.SetSkills(release)
 	args := []string{"install", adapter, "--agent=" + label}
 	if project {
@@ -136,8 +137,8 @@ func installUserRecordHarness(ctx, lifetime context.Context, t testing.TB, execu
 	if err != nil || want[skillPath].bytes != wantedSkill {
 		t.Fatalf("%s installed a different published skill: %v", label, err)
 	}
-	if want[filepath.Join(skillDirectory, "skills", sidecar.SupportSkillName, "SKILL.md")].bytes == "" {
-		t.Fatalf("%s installed no skill for support, which the release has", label)
+	if support := want[filepath.Join(skillDirectory, "skills", sidecar.SupportSkillName, "SKILL.md")].bytes; !strings.Contains(support, "\nname: "+sidecar.SupportSkillName+"\n") {
+		t.Fatalf("%s installed no support skill, which this release has: %q", label, support)
 	}
 	return &userRecordHarnessInstall{harness: harness, adapter: adapter, label: label, skillPath: skillPath}
 }

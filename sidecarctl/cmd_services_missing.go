@@ -31,6 +31,7 @@ import (
 	"github.com/urnetwork/warp/services"
 )
 
+// The command's registration.
 func init() {
 	registerSidecarctlCommand(&sidecarctlCommand{
 		words:   "services missing",
@@ -40,6 +41,7 @@ func init() {
 	})
 }
 
+// Finds the vault and the config beside it, prints what is missing, and fails where anything is.
 func runServicesMissing(args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("services missing", flag.ContinueOnError)
 	positionals, err := parseSidecarctlArgs(flags, args)

@@ -678,8 +678,13 @@ func TestE2eUserDay3(t *testing.T) {
 		}
 		after := "Written after the phone was lost. " + month.private("late note")
 		month.Handset = fresh
-		if value := month.save(ctx, t, userDay3NotePath, after); value == "" || value == "queued" {
-			t.Fatalf("the new phone's change did not reach the NAS: %q", value)
+		switch value := month.save(ctx, t, userDay3NotePath, after); value {
+		case "":
+			t.Fatal("the new phone's change answered with no version")
+		case "queued":
+			// the notebook's keys move on too, and a change made meanwhile waits and goes by itself (owner decision 1458)
+			waits, err := fresh.app.Core().EvsClient().QueueStatus()
+			t.Logf("the new phone's change waits: %+v, %v", waits, err)
 		}
 		month.awaitOpen(ctx, t, nas, userDay3NotePath, after)
 		if text, err := month.open(ctx, t, phone, userDay3NotePath); err == nil && text == after {

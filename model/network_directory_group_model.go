@@ -196,7 +196,8 @@ func lockNetworkDirectoryGroupsInTx(ctx context.Context, tx server.PgTx, network
 }
 
 // Writes what SCIM says of a group itself, nil for what it leaves, and makes the
-// group SCIM's. False where another team has the id.
+// group SCIM's. The claim's value that a sign-in told of the group by is no id
+// that SCIM gave it, so it goes. False where another team has the id.
 func SetSyncedNetworkDirectoryGroupInTx(ctx context.Context, tx server.PgTx, networkId server.Id, groupId server.Id, externalId *string, name *string, now time.Time) bool {
 	tag := server.RaisePgResult(tx.Exec(
 		ctx,
@@ -207,7 +208,10 @@ func SetSyncedNetworkDirectoryGroupInTx(ctx context.Context, tx server.PgTx, net
 			SET
 				source = $3,
 				idp_id = NULL,
-				external_id = COALESCE(NULLIF($4, ''), network_directory_group.external_id),
+				external_id = CASE
+					WHEN network_directory_group.source = $3 THEN COALESCE(NULLIF($4, ''), network_directory_group.external_id)
+					ELSE COALESCE($4, '')
+				END,
 				name = COALESCE($5, network_directory_group.name)
 			WHERE network_directory_group.network_id = $2
 		`,

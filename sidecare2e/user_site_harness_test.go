@@ -51,12 +51,12 @@ const (
 type sitePageApproval struct {
 	Id           string                       `json:"approval_id"`
 	Kind         string                       `json:"kind"`
-	Action       string                       `json:"action"`
-	Channel      string                       `json:"channel"`
-	Text         string                       `json:"text"`
 	SidecarId    string                       `json:"sidecar_id"`
 	MemberId     string                       `json:"member_id"`
 	SafetyNumber string                       `json:"safety_number"`
+	Action       string                       `json:"action"`
+	Channel      string                       `json:"channel"`
+	Text         string                       `json:"text"`
 	Decisions    []string                     `json:"decisions"`
 	Confirmation string                       `json:"confirmation"`
 	Presence     string                       `json:"presence"`
@@ -82,147 +82,41 @@ func (self *sitePage) Approvals(ctx context.Context, t testing.TB, tab string) [
 // Waits until tab shows a request of action.
 func (self *sitePage) AwaitApproval(ctx context.Context, t testing.TB, tab string, action string) *sitePageApproval {
 	t.Helper()
+	return self.awaitApproval(ctx, t, tab, action, func(item *sitePageApproval) bool { return item.Action == action })
+}
+
+// Waits until tab shows the card that match picks, which is what.
+func (self *sitePage) awaitApproval(ctx context.Context, t testing.TB, tab string, what string, match func(item *sitePageApproval) bool) *sitePageApproval {
+	t.Helper()
 	var found *sitePageApproval
+	var items []*sitePageApproval
 	if err := self.await(ctx, func() bool {
-		items := self.Approvals(ctx, t, tab)
-		if index := slices.IndexFunc(items, func(item *sitePageApproval) bool { return item.Action == action }); 0 <= index {
+		items = self.Approvals(ctx, t, tab)
+		if index := slices.IndexFunc(items, match); 0 <= index {
 			found = items[index]
 		}
 		return found != nil
 	}); err != nil {
-		t.Fatalf("%s shows no %s to decide: %v\n%s", tab, action, err, self.diagnosis())
+		shown := []string{}
+		for _, item := range items {
+			shown = append(shown, strings.TrimSpace(item.Kind+" "+item.Action))
+		}
+		t.Fatalf("%s shows no %s to decide, only %q: %v\n%s", tab, what, shown, err, self.diagnosis())
 	}
 	return found
-}
-
-// A sheet of the key origin's own over a tab's page, as the person in front of it has it (testdata/page/host.mjs's Sheet).
-// Every yes and every passkey of ur.io is asked for in one, and the page hears the outcome (owner decision 1441).
-type sitePageSheet struct {
-	// confirm for the sheet about an act or an approval, or loader.js's own name of another.
-	Name string `json:"name"`
-	// What it is for, which the page has no part in: the act or the card that it says.
-	Args struct {
-		Approval *sitePageApproval `json:"approval"`
-		Decision string            `json:"decision"`
-		Act      *struct {
-			Save  string                  `json:"save"`
-			Facts []*sidecar.ApprovalLine `json:"facts"`
-		} `json:"act"`
-	} `json:"args"`
-	// What a sheet about a store says of it.
-	Snapshot struct {
-		Number   string `json:"number"`
-		HolderId string `json:"holder_id"`
-		Opens    string `json:"opens"`
-	} `json:"snapshot"`
-	// How it ended, empty while it lies there, and how often the person touched the browser's passkey for it.
-	Outcome string `json:"outcome"`
-	Touches int    `json:"touches"`
-}
-
-// The sheet over tab's page, nil for none. act is what the person does with it: they press the button named press, empty
-// for its main one, or leave it; without either they look.
-func (self *sitePage) sheet(ctx context.Context, t testing.TB, tab string, act map[string]any) *sitePageSheet {
-	t.Helper()
-	shown := struct {
-		Sheet *sitePageSheet `json:"sheet"`
-	}{}
-	self.reply(t, "the key origin's sheet", self.mustAsk(ctx, t, "the key origin's sheet", map[string]any{"tab": tab, "sheet": act})).into(t, &shown)
-	return shown.Sheet
-}
-
-// Waits until a sheet lies over tab's page.
-func (self *sitePage) AwaitSheet(ctx context.Context, t testing.TB, tab string, what string) *sitePageSheet {
-	t.Helper()
-	var sheet *sitePageSheet
-	if err := self.await(ctx, func() bool {
-		sheet = self.sheet(ctx, t, tab, map[string]any{})
-		return sheet != nil
-	}); err != nil {
-		t.Fatalf("no sheet asks on %s to %s: %v\n%s", tab, what, err, self.diagnosis())
-	}
-	return sheet
-}
-
-// The person's press on the sheet over tab's page, its main button where button is empty, and their touch of the browser's
-// passkey for each ceremony after it.
-func (self *sitePage) PressSheet(ctx context.Context, t testing.TB, tab string, button string) *sitePageSheet {
-	t.Helper()
-	sheet := self.sheet(ctx, t, tab, map[string]any{"press": button})
-	if sheet == nil {
-		t.Fatalf("the sheet over %s was gone before the person pressed on it\n%s", tab, self.diagnosis())
-	}
-	return sheet
-}
-
-// The person leaves the sheet over tab's page.
-func (self *sitePage) LeaveSheet(ctx context.Context, t testing.TB, tab string) {
-	t.Helper()
-	if sheet := self.sheet(ctx, t, tab, map[string]any{"leave": true}); sheet == nil {
-		t.Fatalf("the sheet over %s was gone before the person left it\n%s", tab, self.diagnosis())
-	}
-}
-
-// What the page was told by a method of its client that ends once the person answered a sheet.
-type sitePageCalled struct {
-	raw json.RawMessage
-	err error
-}
-
-// Calls a method of the page's client that waits for the person.
-func (self *sitePage) callAway(ctx context.Context, tab string, method string, argument any) <-chan *sitePageCalled {
-	answers := make(chan *sitePageCalled, 1)
-	go func() {
-		raw, err := self.ask(ctx, map[string]any{"tab": tab, "call": method, "args": []any{argument}})
-		answers <- &sitePageCalled{raw: raw, err: err}
-	}()
-	return answers
-}
-
-// One method of the page's client that has the key origin ask the person: read holds the sheet to what it has to say before
-// they press button. Answers what the page was told, and the sheet as it ended.
-func (self *sitePage) CallAsked(ctx context.Context, t testing.TB, tab string, method string, argument any, button string, read func(sheet *sitePageSheet)) (*sitePageReply, *sitePageSheet) {
-	t.Helper()
-	answers := self.callAway(ctx, tab, method, argument)
-	var told *sitePageCalled
-	var sheet *sitePageSheet
-	if err := self.await(ctx, func() bool {
-		select {
-		case told = <-answers:
-			return true
-		default:
-		}
-		sheet = self.sheet(ctx, t, tab, map[string]any{})
-		return sheet != nil
-	}); err != nil {
-		t.Fatalf("%s on %s asks the person nothing: %v\n%s", method, tab, err, self.diagnosis())
-	}
-	if told != nil {
-		t.Fatalf("%s on %s ended before the person was asked: %s %v\n%s", method, tab, told.raw, told.err, self.diagnosis())
-	}
-	read(sheet)
-	sheet = self.PressSheet(ctx, t, tab, button)
-	select {
-	case told = <-answers:
-	case <-ctx.Done():
-		t.Fatalf("%s on %s was not told how the sheet ended: %v\n%s", method, tab, ctx.Err(), self.diagnosis())
-	}
-	if told.err != nil {
-		t.Fatalf("%s in the browser: %v\n%s", method, told.err, self.diagnosis())
-	}
-	return self.reply(t, method, told.raw), sheet
 }
 
 // Sam makes this browser's passkey, which decides what the page itself asks.
 func (self *sitePage) EnrollPresence(ctx context.Context, t testing.TB, tab string) {
 	t.Helper()
+	status := struct {
+		Presence struct {
+			State        string `json:"state"`
+			Confirmation string `json:"confirmation"`
+		} `json:"presence"`
+	}{}
 	read := func(want string) {
 		t.Helper()
-		status := struct {
-			Presence struct {
-				State string `json:"state"`
-			} `json:"presence"`
-		}{}
 		reply := self.Call(ctx, t, tab, "presenceStatus")
 		reply.into(t, &status)
 		if !reply.Ok || status.Presence.State != want {
@@ -230,42 +124,38 @@ func (self *sitePage) EnrollPresence(ctx context.Context, t testing.TB, tab stri
 		}
 	}
 	read(sidecar.PagePresenceEnroll)
-	reply, sheet := self.CallAsked(ctx, t, tab, "showSheet", map[string]any{"sheet": "passkey", "language": "en", "theme": "dark"}, "", func(sheet *sitePageSheet) {
-		if sheet.Name != "passkey" {
-			t.Fatalf("%s asks for the browser's passkey with %+v", tab, sheet)
-		}
-	})
-	// one touch makes it, and another proves it
-	if !reply.Ok || sheet.Outcome != "added" || sheet.Touches < 2 {
-		t.Fatalf("the browser's passkey on %s: %s after %d touches, %s\n%s", tab, reply.raw, sheet.Touches, sheet.Outcome, self.diagnosis())
+	if refused := self.Request(ctx, t, tab, "presence_enroll", map[string]any{"confirmation": status.Presence.Confirmation}); refused.Ok {
+		t.Fatalf("%s makes a passkey on the page's own word: %s", tab, refused.raw)
+	}
+	// one touch makes it, and one confirms with it
+	made := self.Press(ctx, t, tab, "addPasskey", []string{"Open the window", "Add an approval key", "Confirm with your passkey"})
+	if !made.Ok || made.Sheet == nil || made.Sheet.Outcome != "added" || made.Touches < 2 {
+		t.Fatalf("make the browser's passkey on %s: %s\n%s", tab, made.raw, self.diagnosis())
 	}
 	read(sidecar.PagePresenceReady)
 }
 
-// Sam's decision on a card the page showed. The page's press only has the key origin ask him, whose sheet says the card,
-// and his press there decides, signed by the browser's passkey where the card takes it.
-func (self *sitePage) Decide(ctx context.Context, t testing.TB, tab string, item *sitePageApproval, decision string, selected []uint32) {
+// Sam's decision on a card the page showed, which he confirms in the key origin's sheet with the browser's passkey. The
+// answer is what that sheet said.
+func (self *sitePage) Decide(ctx context.Context, t testing.TB, tab string, item *sitePageApproval, decision string, selected []uint32) string {
 	t.Helper()
 	if !slices.Contains(item.Decisions, decision) {
 		t.Fatalf("%s offers %v, not %s", tab, item.Decisions, decision)
 	}
-	asked := map[string]any{"approvalId": item.Id, "decision": decision, "confirmation": item.Confirmation}
-	if selected != nil {
-		asked["selected"] = selected
-	}
-	if item.SafetyNumber != "" {
-		asked["safetyNumber"] = item.SafetyNumber
-	}
-	reply, sheet := self.CallAsked(ctx, t, tab, "decideApproval", asked, "", func(sheet *sitePageSheet) {
-		if card := sheet.Args.Approval; sheet.Name != "confirm" || sheet.Args.Decision != decision || card == nil || card.Id != item.Id ||
-			card.Confirmation != item.Confirmation || card.Text != item.Text || card.SafetyNumber != item.SafetyNumber {
-			t.Fatalf("the sheet over %s asks %+v for %+v", tab, sheet, item)
-		}
+	decided := self.Press(ctx, t, tab, "decideApproval", []string{sitePageDecisionButtons[decision]}, map[string]any{
+		"approvalId": item.Id, "decision": decision, "confirmation": item.Confirmation, "selected": selected,
 	})
-	if !reply.Ok || sheet.Outcome != "confirmed" || item.Presence != "" && sheet.Touches == 0 {
-		t.Fatalf("%s on %s: %s after %d touches, %s\n%s", decision, tab, reply.raw, sheet.Touches, sheet.Outcome, self.diagnosis())
+	if !decided.Ok || len(decided.Shown) == 0 {
+		t.Fatalf("%s on %s: %s\n%s", decision, tab, decided.raw, self.diagnosis())
 	}
+	if decided.Touches == 0 {
+		t.Fatalf("%s took no touch of the browser's passkey", decision)
+	}
+	return decided.read()
 }
+
+// The button of each decision on the key origin's sheet.
+var sitePageDecisionButtons = map[string]string{sidecar.SidecarDecisionApprove: "Approve", sidecar.SidecarDecisionDeny: "Deny"}
 
 // The page's Harness, as a tab shows one of its agents.
 type sitePageAgent struct {
@@ -365,6 +255,7 @@ func TestSitePageModelManifest(t *testing.T) {
 // the volunteers whose exits lead there.
 type userSite3 struct {
 	*userVariantWorld
+	compute  *computeLedgerWorld
 	run      *userVariantRun
 	closing  *caseClose
 	public   *userPublicNet
@@ -460,14 +351,15 @@ func runUserSite3Hosted(t testing.TB, run *userVariantRun, closing *caseClose) {
 		"repo_create(agent) by phone", "repo_create(agent) by browser", "sidecar_revoke by laptop")
 }
 
-// The journey's end: each device was admitted once, and Sam's log holds what each signed after the vault's first.
+// The journey's end: each device was admitted once, and Sam's log holds what each signed. The vault is made by whichever of
+// Sam's devices stands first (DESIGN 11.12), which every record may hold.
 func (self *userSite3) finish(ctx context.Context, t testing.TB, statements ...string) {
 	t.Helper()
 	record := holdSiteNetwork(self.closing, self.Network, self.Owner.Follower().Client(), map[sidecar.Id]string{
 		self.Owner.Sidecar().Identity().SidecarId: "first device", self.Laptop.Binding.SidecarId: userVariantLaptop,
 		self.phone.id(): userVariantPhone, self.pageId: "browser",
 	})
-	for _, statement := range append([]string{"sidecar_admit by first device", "sidecar_admit by first device", "repo_create(vault) by phone"}, statements...) {
+	for _, statement := range append([]string{"sidecar_admit by first device", "sidecar_admit by first device"}, statements...) {
 		kind, signer, _ := strings.Cut(statement, " ")
 		record.Holds(kind, signer)
 	}
@@ -492,11 +384,11 @@ func openUserSite3(t testing.TB, run *userVariantRun, closing *caseClose, config
 	self.userVariantWorld = newUserVariantBase(t, settings)
 	ctx, cancel := self.World.StepContext(t.Context(), 8*time.Minute)
 	userVariantCleanup(t, cancel)
-	compute := attachComputeLedgerWorld(t, self.World)
+	self.compute = attachComputeLedgerWorld(t, self.World)
 	public.start(ctx, self.World)
 	userVariantCleanup(t, public.close)
 	public.expectWindowEnds(closing, siteWindowCount)
-	if err := compute.Start(worldBlockComputeLedger); err != nil {
+	if err := self.compute.Start(worldBlockComputeLedger); err != nil {
 		t.Fatal(err)
 	}
 	self.SignUp(ctx, t)
@@ -507,6 +399,23 @@ func openUserSite3(t testing.TB, run *userVariantRun, closing *caseClose, config
 	self.phone.open(ctx, t, self.vaultId)
 	awaitUserPlanVault(ctx, t, "phone", core, self.vaultId)
 	return self, ctx, pageSettings
+}
+
+// Waits for the vault that the phone files by itself, since it decides Sam's requests.
+func (self *userSite3) awaitVault(ctx context.Context, t testing.TB) {
+	t.Helper()
+	userRecoveryWait(ctx, t, "the vault the phone made", func() (bool, error) {
+		config, err := self.Phone.app.Core().MemberHarnessConfig()
+		if err != nil {
+			return false, err
+		}
+		read, err := config.Read(ctx)
+		if err != nil || read.VaultId == (sidecar.Id{}) {
+			return false, err
+		}
+		self.vaultId = read.VaultId
+		return true, nil
+	})
 }
 
 // How many windows the devices of a journey may open to the exits.
@@ -655,7 +564,9 @@ func (self *userSite3) meet(ctx context.Context, t testing.TB) sidecar.Id {
 		}
 		return titles, nil
 	})
-	page.Decide(ctx, t, "chat", card, userSite3Approved, card.Calendar.Selected())
+	if read := page.Decide(ctx, t, "chat", card, userSite3Approved, card.Calendar.Selected()); !strings.Contains(read, userSite3Meeting) {
+		t.Errorf("the key origin's sheet does not name the event Sam confirms:\n%s", read)
+	}
 	page.AwaitSaid(ctx, t, "chat", bot, userSite3Added)
 	page.AwaitRest(ctx, t, "chat", bot)
 	held := self.written(t)
@@ -846,7 +757,8 @@ func (self *userSite3) closeMidRun(ctx context.Context, t testing.TB) {
 	if reopened.Running || reopened.StopReason != sidecar.HarnessStopPageClosed || len(self.browser.Calls()) != calls {
 		t.Fatalf("the page opened again with %+v and %d new calls of its model", reopened, len(self.browser.Calls())-calls)
 	}
-	if err := self.browser.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: userSite3Later}, Text: []string{"The letter stopped at its first line."}}); err != nil {
+	// after her words the bot hears that its folder went with the page (owner decision 1168)
+	if err := self.browser.Script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{AfterUserText: userSite3Later}, Text: []string{"The letter stopped at its first line."}}); err != nil {
 		t.Fatal(err)
 	}
 	page.Prompt(ctx, t, "again", reopened, userSite3Later)
@@ -876,7 +788,7 @@ func (self *userSite3) revokePage(ctx context.Context, t testing.TB) {
 	if refused := page.Call(ctx, t, "again", "approvalsPending"); refused.Ok {
 		t.Errorf("a revoked browser still shows Sam's requests: %s", refused.raw)
 	}
-	if refused := page.Call(ctx, t, "again", "showSheet", map[string]any{"sheet": "passkey", "language": "en", "theme": "dark"}); refused.Ok {
+	if refused := page.Press(ctx, t, "again", "addPasskey", []string{"Open the window"}); refused.Ok {
 		t.Errorf("a revoked browser still makes a passkey: %s", refused.raw)
 	}
 	// the bot is asked again, and whatever it answers nothing leaves for the calendar

@@ -1111,6 +1111,21 @@ func (self *World) Stop(name string) error {
 	return block.stop()
 }
 
+// Takes every device's route to the named block, which runs on, until back gives it back and answers how many requests
+// found none. A device that hears nothing is offline, and its person's sessions go on. Stop's 503 is an answer, at which
+// they stop (DESIGN-COMPUTE 7.10, owner decision 1142).
+func (self *World) CutRoute(name string) (back func() int, err error) {
+	block := self.Block(name)
+	if block == nil {
+		return nil, fmt.Errorf("the world runs no %s", name)
+	}
+	cut, err := self.T3().Api().AddFault(sidecart3.T3ApiFault{Service: block.service, Unreachable: true})
+	if err != nil {
+		return nil, err
+	}
+	return cut.Stop, nil
+}
+
 // Starts the named block again after Stop, on the same stores and new listeners, and waits until it answers as the
 // world's start asked.
 func (self *World) Start(name string) error {

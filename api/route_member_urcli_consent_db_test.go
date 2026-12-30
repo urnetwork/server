@@ -12,6 +12,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -31,7 +32,8 @@ import (
 // and POST /oauth/device_consent and POST /oauth/device_approve for a waiting device authorization of it; it is refused
 // 403 RolePermissionRefused, the handler never reached, for an all command such as an invite, for the key command under
 // the all scope, and for a device authorization of the invite. An Admin, who holds the keys permission, reaches the
-// invite's consent as before.
+// invite's consent as before. The acceptance of an invitation is the person's own act, so a Member's own sign-in reaches
+// its consent too (DESIGN §7.5), and one that the team's IdP gave does not.
 func TestTeamMemberConsentsToUrLoginsOwnKeyAlone(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
@@ -46,7 +48,7 @@ func TestTeamMemberConsentsToUrLoginsOwnKeyAlone(t *testing.T) {
 		server.Tx(ctx, func(tx server.PgTx) {
 			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_team(network_id) VALUES($1)`, teamId))
 		})
-		tokenOf := func(role model.NetworkMemberRole) string {
+		tokenOf := func(role model.NetworkMemberRole, teamSso bool) string {
 			userId := server.NewId()
 			model.Testing_CreateNetwork(ctx, server.NewId(), "member-"+userId.String(), userId)
 			server.Tx(ctx, func(tx server.PgTx) {
@@ -57,10 +59,13 @@ func TestTeamMemberConsentsToUrLoginsOwnKeyAlone(t *testing.T) {
 			if signIn == nil || signIn.MemberId == nil {
 				t.Fatalf("no sign-in for the %s", role)
 			}
-			return model.NewNetworkSignInByJwt(signIn, false).Testing_Sign()
+			byJwt := model.NewNetworkSignInByJwt(signIn, false)
+			byJwt.TeamSso = teamSso
+			return byJwt.Testing_Sign()
 		}
-		memberToken := tokenOf(model.NetworkMemberRoleMember)
-		adminToken := tokenOf(model.NetworkMemberRoleAdmin)
+		memberToken := tokenOf(model.NetworkMemberRoleMember, false)
+		memberSsoToken := tokenOf(model.NetworkMemberRoleMember, true)
+		adminToken := tokenOf(model.NetworkMemberRoleAdmin, false)
 
 		publicKey, _, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
@@ -126,6 +131,10 @@ func TestTeamMemberConsentsToUrLoginsOwnKeyAlone(t *testing.T) {
 		signInUserCode := userCodeOf(signIn, oauth.UrcliScopeSignIn)
 		ownKeyUserCode := userCodeOf(ownKey, oauth.UrcliScopeAuthKeys)
 		inviteUserCode := userCodeOf(invite, oauth.UrcliScopeAll)
+		// what ur login --invite runs, for the invitation that the person was sent
+		accept := &sidecar.AdminCommand{Method: "POST", Path: "/network/member-invite-accept",
+			Body: []byte(fmt.Sprintf(`{"bearer_sha256":%q,"invite_id":%q}`, strings.Repeat("5a", 32), server.NewId()))}
+		acceptUserCode := userCodeOf(accept, oauth.UrcliScopeAll)
 
 		serve := func(routeKey string, token string, body string) (bool, *httptest.ResponseRecorder) {
 			reached := false
@@ -163,6 +172,12 @@ func TestTeamMemberConsentsToUrLoginsOwnKeyAlone(t *testing.T) {
 			{"the Member's device consent to an invite", "POST /oauth/device_consent", memberToken, deviceBody(inviteUserCode), false},
 			{"the Member's device approval of an invite", "POST /oauth/device_approve", memberToken, deviceBody(inviteUserCode), false},
 			{"the Admin's consent to an invite", "POST /oauth/consent", adminToken, consentBody(invite, oauth.UrcliScopeAll), true},
+			{"the Member's consent to accept an invitation", "POST /oauth/consent", memberToken, consentBody(accept, oauth.UrcliScopeAll), true},
+			{"the Member's authorization to accept an invitation", "POST /oauth/authorize", memberToken, consentBody(accept, oauth.UrcliScopeAll), true},
+			{"the Member's device consent to accept an invitation", "POST /oauth/device_consent", memberToken, deviceBody(acceptUserCode), true},
+			{"the Member's device approval to accept an invitation", "POST /oauth/device_approve", memberToken, deviceBody(acceptUserCode), true},
+			{"the consent to accept an invitation by the sign-in of the Member's team", "POST /oauth/consent", memberSsoToken, consentBody(accept, oauth.UrcliScopeAll), false},
+			{"the device approval to accept an invitation by the sign-in of the Member's team", "POST /oauth/device_approve", memberSsoToken, deviceBody(acceptUserCode), false},
 		}
 		for _, c := range cases {
 			reached, w := serve(c.routeKey, c.token, c.body)

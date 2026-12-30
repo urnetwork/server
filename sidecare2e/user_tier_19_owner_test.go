@@ -137,7 +137,7 @@ func checkTier19OwnersMoney(ctx context.Context, t testing.TB, world *userVarian
 	// credits go on sale once something of his can spend them (Q-BAL-13)
 	computeledger.RegisterComputeSpendableService("tier-19-"+world.Network.NetworkId.String(), computeLedgerStripeBuyer{networkId: sidecar.Id(world.Network.NetworkId)})
 	opened := stripe.RequestCount(userTierCheckoutRoute)
-	bought := world.RunConsentedAct(ctx, t, world.Laptop, "/compute/checkout", map[string]string{"credits": "10"}, "", "compute", "buy", "10")
+	bought := world.RunSignedIn(ctx, t, world.Laptop, "", "", "compute", "buy", "10")
 	if !strings.Contains(bought, "checkout   "+tier19CheckoutUrl) {
 		t.Fatalf("ur compute buy 10 says %q", bought)
 	}
@@ -173,16 +173,16 @@ func checkTier19OwnersMoney(ctx context.Context, t testing.TB, world *userVarian
 		t.Fatalf("Sam's card was charged %v cents and had %v back", captured, back)
 	}
 
-	// Mini at the price the sheet shows: the page names the plan, the price and what he is on.
+	// Mini at the price the sheet shows, which the terminal asks him about.
 	word, err := world.Phone.app.Compute().Tiers()
 	sheet := tierDecode[sidecar.ComputeTiers](t, "the app's plan sheet", word, err)
 	mini := tierPlan(t, sheet, sidecar.ComputeTierMini.String())
 	question = "Subscribe network " + world.Network.NetworkId.String() + " to " + sidecar.ComputeTierMini.Name() + " at $" +
 		strconv.FormatFloat(float64(mini.MonthNanoUsd)/float64(computeLedgerCredit), 'f', -1, 64) + " a month? A prorated invoice may be charged immediately. [y/N] "
 	opened = stripe.RequestCount(userTierCheckoutRoute)
-	subscribed := world.RunConsentedAct(ctx, t, world.Laptop, "/compute/checkout", map[string]string{
-		"tier": sidecar.ComputeTierMini.String(), "month_nano_usd": strconv.FormatInt(mini.MonthNanoUsd, 10), "network_plan": "network_pro",
-	}, question, "compute", "plan", sidecar.ComputeTierMini.String())
+	// ur kept the page of his 10 credits, which it knows as paid by a balance that is higher, and he had them back
+	before := "Buy " + sidecar.ComputeTierMini.Name() + " instead? [y/N] "
+	subscribed := world.RunSignedIn(ctx, t, world.Laptop, before, question, "compute", "plan", sidecar.ComputeTierMini.String())
 	if !strings.Contains(subscribed, tier19CheckoutUrl) {
 		t.Fatalf("ur compute plan mini says %q", subscribed)
 	}

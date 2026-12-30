@@ -27,8 +27,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// Opens npm's and PyPI's registries beyond the exits, with nothing published yet but what the product's rooms download
-// (publishHarnesses), whose world has opened them.
+// The world's npm and PyPI registries beyond the exits, opened with nothing published where it had none.
 func (self *userImportRoomWorld) openRegistry(t testing.TB) *computetest.FakeRegistry {
 	t.Helper()
 	if self.registry != nil {
@@ -54,35 +53,26 @@ func (self *userImportRoomWorld) openRegistry(t testing.TB) *computetest.FakeReg
 	return registry
 }
 
-// Publishes Claude Code and Codex under their publishers' names, which this process then pins as a release pins the real
-// ones: each room of the product's fetches its harness from the registry, checks its digest and lays it down. The program
-// in each only says its version, since the driver of these rooms runs the recorded harness in its place.
+// Publishes each harness where the release has it from, and pins what the registry then sends: an import's enclave
+// downloads its harness itself, since no image holds one (DESIGN-COMPUTE 43.9, 43.19).
 func (self *userImportRoomWorld) publishHarnesses(t testing.TB) {
 	t.Helper()
 	registry := self.openRegistry(t)
-	pinned := []sidecar.ProgramImportPackageForTest{}
-	for _, each := range []struct{ harness, name, version, published, folder, program string }{
-		{userFlClaude, "@anthropic-ai/claude-code-linux-x64", "2.1.358", "2.1.358", "package", "claude"},
-		{userFlCodex, "@openai/codex", "0.180.0", "0.180.0-linux-x64", "package/vendor/x86_64-unknown-linux-musl", "bin/codex"},
-	} {
-		file := strings.TrimPrefix(path.Join(each.folder, each.program), "package/")
-		artifact, err := registry.Publish(&computetest.FakeRegistryPackage{Channel: computetest.FakeRegistryNpm, Name: each.name, Version: each.published,
-			Files: computetest.FakePackFiles{file: {Data: fmt.Appendf(nil, "#!/bin/sh\necho '%s'\n", each.version), Executable: true}}})
+	for _, released := range sidecar.ProgramImportPackagesForTest() {
+		name, file, _ := strings.Cut(strings.TrimPrefix(released.Address, computetest.FakeRegistryNpmUrl+"/"), "/-/")
+		version := strings.TrimSuffix(strings.TrimPrefix(file, path.Base(name)+"-"), ".tgz")
+		// a package of npm's holds its files below package
+		program := strings.TrimPrefix(path.Join(released.Folder, released.Program), "package/")
+		artifact, err := registry.Publish(&computetest.FakeRegistryPackage{Channel: computetest.FakeRegistryNpm, Name: name, Version: version,
+			Files: computetest.FakePackFiles{program: {Data: []byte(userImportHarnessProgram), Executable: true}}})
 		if err != nil {
-			t.Fatalf("publish %s: %v", each.name, err)
+			t.Fatal(err)
 		}
-		integrity, hashed := strings.CutPrefix(artifact.Integrity, "sha512-")
-		if !hashed {
-			t.Fatalf("the registry gives %s the integrity %q", each.name, artifact.Integrity)
+		if artifact.Address != released.Address {
+			t.Fatalf("the registry has %s at %s, and the release at %s", released.Harness, artifact.Address, released.Address)
 		}
-		pinned = append(pinned, sidecar.ProgramImportPackageForTest{Harness: each.harness, Version: each.version, Address: artifact.Address,
-			Integrity: integrity, ByteCount: int64(len(artifact.Body)), Folder: each.folder, Program: each.program})
+		sidecar.PinProgramImportPackageForTest(t, released.Harness, artifact.Body)
 	}
-	restore, err := sidecar.SetProgramImportPackagesForTest(pinned...)
-	if err != nil {
-		t.Fatalf("pin the harnesses' packages: %v", err)
-	}
-	t.Cleanup(restore)
 }
 
 // Publishes what the featured stackpack's signed steps install, and answers the steps.

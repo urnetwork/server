@@ -6,15 +6,18 @@
 package sidecare2e
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
 )
 
@@ -117,9 +120,31 @@ func (self *userHumanWorld) endCase(ctx context.Context, t testing.TB) {
 	closing.Effects().Read(userHumanSentEffect, func(context.Context) ([]string, error) { return self.registry.sent(), nil })
 	names := map[sidecar.Id]string{laptop.Sidecar().Identity().SidecarId: "laptop", self.phoneId: "phone"}
 	client := laptop.Follower().Client()
-	// the phone's admission, the vault, her presence key and the registry's sealed connection come before any agent
-	statements := slices.Concat([]string{"sidecar_admit by laptop"}, lostVaultStatements(ctx, t, client, laptop.MemberId, names),
-		[]string{"key_register by phone", "repo_create(secret) by laptop"}, self.statements)
+	// the phone's admission, the vault, her presence key and the registry's sealed connection come before any agent. The
+	// phone may take a vault of its own away again while the last two are filed
+	first := lostVaultEntries(ctx, t, client, laptop.MemberId, names)
+	registered := client.State().RegisteredKey(self.person.keyId)
+	if registered == nil {
+		t.Fatal("the log holds no registration of Dana's presence key")
+	}
+	acl, err := client.State().Acl()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealedAt := uint64(math.MaxUint64)
+	for _, repoId := range acl.RepoIds() {
+		if repo := acl.Repo(repoId); repo.GetKind() == protocol.RepoKind_REPO_KIND_SECRET {
+			sealedAt = min(sealedAt, userRepoCreatedAt(repo))
+		}
+	}
+	first = append(first, &userLogEntry{statement: "key_register by phone", n: registered.GetAt()},
+		&userLogEntry{statement: "repo_create(secret) by laptop", n: sealedAt})
+	slices.SortStableFunc(first, func(a *userLogEntry, b *userLogEntry) int { return cmp.Compare(a.n, b.n) })
+	statements := []string{"sidecar_admit by laptop"}
+	for _, entry := range first {
+		statements = append(statements, entry.statement)
+	}
+	statements = append(statements, self.statements...)
 	// the epoch file holds its key's public half on purpose, to seal new records while the phone is locked
 	epochs := fmt.Sprintf("%s net/%s/ingest/spool-epoch/", self.phone.settings.StateDir, self.network.NetworkId)
 	if err := closing.currentCapture().ExpectCredential("spool_public_key", sidecartest.PrivacyClassStore, epochs); err != nil {

@@ -775,11 +775,12 @@ func checkScope10Hidden(t testing.TB, name string, page []byte, words ...string)
 func (self *scope10Desk) share(ctx context.Context, t testing.TB, shares *programShareWorld, id sidecar.Id) *sidecar.ProgramShareReview {
 	t.Helper()
 	programs := self.terminal.app.Programs()
+	// Cleo is of another network, and Dana picks her and any other account to open it
 	raw, err := programs.ReviewShare(id.String(), `{"history":true,"audience":"anyone"}`)
 	review := userReviewJson[sidecar.ProgramShareReview](t, raw, err)
 	host, path, ok := strings.Cut(strings.TrimPrefix(review.Link, "https://"), "/")
 	if !ok || !strings.HasPrefix(host, "programs-") || path != review.ShareId || review.Name != scope10Name || review.Description != scope10Description || !review.History ||
-		!slices.Equal(scope10SheetNames(review.Agents), scope10Names(scope10RunAgents())) || review.Audience != "anyone" {
+		!slices.Equal(scope10SheetNames(review.Agents), scope10Names(scope10RunAgents())) || review.Audience != sidecar.ProgramShareAudienceNameAnyone {
 		t.Fatalf("the share sheet: %+v", review)
 	}
 	raw, err = programs.Share(review.ReviewId)

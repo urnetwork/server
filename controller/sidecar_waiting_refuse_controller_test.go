@@ -188,11 +188,17 @@ func TestAnAdmittedDeviceIsNeverRefused(t *testing.T) {
 
 		waiting, waitingId := self.device(t, member, "Member phone")
 		child, childId := self.device(t, member, "Child")
-		server.Tx(self.ctx, func(tx server.PgTx) {
-			server.RaisePgResult(tx.Exec(self.ctx, `
-				UPDATE network_client SET source_client_id = $2, device_id = (SELECT device_id FROM network_client WHERE client_id = $2) WHERE client_id = $1
-			`, *child.ByJwt.ClientId, *waiting.ByJwt.ClientId))
-		})
+		grandchild, grandchildId := self.device(t, member, "Grandchild")
+		for _, link := range [][2]*session.ClientSession{{child, waiting}, {grandchild, child}} {
+			server.Tx(self.ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(self.ctx, `
+					UPDATE network_client SET source_client_id = $2, device_id = (SELECT device_id FROM network_client WHERE client_id = $2) WHERE client_id = $1
+				`, *link[0].ByJwt.ClientId, *link[1].ByJwt.ClientId))
+			})
+		}
+		self.rows.admit(self.teamNetworkId, grandchildId, member.MemberId)
+		expect("a device whose child has an admitted one", owner, waitingId, SidecarWaitingRefuseCodeSettled, 0, waiting, child, grandchild)
+		delete(self.rows[self.teamNetworkId], sidecar.Id(grandchildId))
 		childRow := self.rows.admit(self.teamNetworkId, childId, member.MemberId)
 		expect("a device with an admitted child", owner, waitingId, SidecarWaitingRefuseCodeSettled, 0, waiting, child)
 		delete(self.rows[self.teamNetworkId], sidecar.Id(childId))
@@ -223,7 +229,7 @@ func TestAnAdmittedDeviceIsNeverRefused(t *testing.T) {
 		if result, err := SidecarWaitingRefuse(&SidecarWaitingRefuseArgs{SidecarId: ownId}, memberComputer); err != nil || result.Error != nil || self.clientActive(t, own) {
 			t.Errorf("their own, by a local log: %+v, %v", result, err)
 		}
-		if result, err := SidecarWaitingRefuse(&SidecarWaitingRefuseArgs{SidecarId: waitingId}, owner); err != nil || result.Error != nil || self.clientActive(t, waiting) || self.clientActive(t, child) {
+		if result, err := SidecarWaitingRefuse(&SidecarWaitingRefuseArgs{SidecarId: waitingId}, owner); err != nil || result.Error != nil || self.clientActive(t, waiting) || self.clientActive(t, child) || self.clientActive(t, grandchild) {
 			t.Errorf("a local log: %+v, %v", result, err)
 		}
 	})

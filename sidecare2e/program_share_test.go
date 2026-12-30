@@ -199,6 +199,7 @@ func runProgramShareWorld(ctx context.Context, t testing.TB, stack *dnsCertsStac
 	t.Helper()
 	world := stack.World
 	member := makeMember(ctx, t, stack, func(_ string, settings *sidecar.SidecarSettings) {
+		nameEnclaveProvider(settings)
 		settings.UserRoot = userStoreLabelRoot
 		settings.Tls.CertsResource = world.T3().Api().ServiceOrigin("certs")
 		// each pass is the test's own, so none falls between a revocation and the request that must see it
@@ -382,7 +383,7 @@ func (self *programShareWorld) share(ctx context.Context, t testing.TB) (*sideca
 	review := userReviewJson[sidecar.ProgramShareReview](t, raw, err)
 	link, err := url.Parse(review.Link)
 	if err != nil || link.Scheme != "https" || !strings.HasPrefix(link.Host, "programs-") || !strings.HasSuffix(link.Host, "."+userStoreLabelRoot) ||
-		link.Path != "/"+review.ShareId || review.Audience != "anyone" || review.History || len(review.Agents) != len(program.Agents) {
+		link.Path != "/"+review.ShareId || review.Audience != sidecar.ProgramShareAudienceNameAnyone || review.History || len(review.Agents) != len(program.Agents) {
 		t.Fatalf("the share sheet: %+v", review)
 	}
 	raw, err = app.Share(review.ReviewId)

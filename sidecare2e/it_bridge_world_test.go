@@ -95,6 +95,9 @@ type ItBridgeSettings struct {
 	// f8b013543, before which the case ran on Pro and server closed all but about two of its window clients at the
 	// exchange).
 	Pro bool
+	// Whether the network's owner turns its direct links off before the document is saved, so that its links relay every
+	// byte (ServiceSettings.direct_links; owner decision 1593). false: two devices reach each other directly.
+	DirectLinksOff bool
 	// Each device's bridge.
 	Wire *ItBridgeWireSettings
 	// The concurrent connections the exchange's handler takes from one address (server's
@@ -762,6 +765,10 @@ func (self *ItBridgeWorld) build(ctx context.Context) error {
 	// the document's save waits out any base of the network's last minute (one a minute, §7.9) while the bridges start
 	saved := make(chan error, 1)
 	go func() {
+		if err := self.saveDirectLinks(ctx); err != nil {
+			saved <- err
+			return
+		}
 		saved <- self.saveDocument(ctx, self.policy, nil)
 	}()
 	for _, device := range self.devices {
@@ -1004,10 +1011,10 @@ func (self *itBridgeHeadWriter) RenewShareSigner(ctx context.Context, shareId si
 
 func (self *itBridgeHeadWriter) publish(ctx context.Context, act func(ctx context.Context, writer *sidecar.ConfigWriter) (*bridge.AuthPin, error)) (*bridge.AuthPin, error) {
 	device := self.device
-	follower := device.t3.Follower()
-	writer := follower.Client().ConfirmedWriter()
+	client := device.t3.Follower().Client()
+	writer := client.ConfirmedWriter()
 	if writer == nil {
-		return nil, fmt.Errorf("%s's follower holds no writer for confirmed saves", device.name)
+		return nil, fmt.Errorf("%s's follower keeps no writer for confirmed saves", device.name)
 	}
 	waitCtx, cancel := context.WithTimeout(ctx, self.world.world.Settings().RateLimitWaitTimeout)
 	defer cancel()
@@ -1015,7 +1022,7 @@ func (self *itBridgeHeadWriter) publish(ctx context.Context, act func(ctx contex
 		pin, err := act(waitCtx, writer)
 		var apiErr *sidecar.SidecarApiError
 		if err == nil {
-			version := follower.Client().Pin().GetVersion()
+			version := client.Pin().GetVersion()
 			if pin != nil {
 				version = max(version, pin.GetVersion())
 			}
@@ -1030,6 +1037,23 @@ func (self *itBridgeHeadWriter) publish(ctx context.Context, act func(ctx contex
 		case <-time.After(time.Duration(apiErr.RetryAfterMs) * time.Millisecond):
 		}
 	}
+}
+
+// Turns the network's direct links off as its owner does with `ur admin settings`, where the case asks for it. The
+// document's save, which comes after, waits for every device to follow both.
+func (self *ItBridgeWorld) saveDirectLinks(ctx context.Context) error {
+	if !self.settings.DirectLinksOff {
+		return nil
+	}
+	off := false
+	_, err := saveWorldBase(ctx, self.world.Settings().RateLimitWaitTimeout, func(ctx context.Context) (*bridge.AuthPin, error) {
+		_, err := self.owner.t3.Sidecar().SaveServiceSettings(ctx, &sidecar.ServiceSettingsChange{DirectLinks: &off}, sidecar.SidecarActConfirmed)
+		return nil, err
+	})
+	if err != nil {
+		return fmt.Errorf("turn the direct links off: %w", err)
+	}
+	return nil
 }
 
 // The document's source (the file's header's grant matrix).

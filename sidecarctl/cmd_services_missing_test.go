@@ -27,6 +27,7 @@ func sidecarBlockFragments(t *testing.T) []string {
 	return paths
 }
 
+// Every secret file that a fragment names, and each of the files that none names, says how it is made and who reads it.
 func TestEverySecretFileOfTheFragmentsSaysHowItIsMade(t *testing.T) {
 	for _, path := range sidecarBlockFragments(t) {
 		fragment, err := readServicesMissingFragment(path)

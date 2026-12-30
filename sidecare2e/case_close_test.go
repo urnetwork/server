@@ -32,6 +32,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/gorilla/websocket"
 	"github.com/prometheus/client_golang/prometheus"
@@ -80,6 +81,9 @@ type caseCloseSettings struct {
 	// Keeps no request or answer of api and the blocks, for a case whose traffic is more than its container's memory
 	// holds. Such a case leaves its privacy check out. false.
 	DropTraffic bool
+	// The most lines of one native daemon that a failed case says of two devices of which one waited in vain for a message
+	// of the other (tellGaps). 40.
+	GapLineCount int
 }
 
 // A lease family whose key is a sorted set of holders, each scored by its lease's end in ms.
@@ -180,6 +184,7 @@ func defaultCaseCloseSettings(caseId string) *caseCloseSettings {
 		WitnessMostByteCount:     4 * 1024 * 1024,
 		// every page and search answer of a case together is far below it
 		CarriedMostByteCount: 256 * 1024 * 1024,
+		GapLineCount:         40,
 	}
 }
 
@@ -223,6 +228,8 @@ type caseClose struct {
 	communities []*sidecartest.SchemaGuardCommunityNetwork
 	// a network left the hosted store for one of its devices' own
 	storeCameHome bool
+	// whose network's log our servers no longer hold, once logLeaves has read it to its end
+	logsLeft map[weak.Pointer[sidecar.ConfigClient]]bool
 	// takes each device's own store once the device has stopped
 	heldStores *sidecartest.CaseHeldStores
 	// what the stores' last scan read and could not
@@ -231,11 +238,14 @@ type caseClose struct {
 	wakeVendors []*sidecartest.FakeWakeVendor
 	// what each native daemon logged, once it has ended, and how many were started
 	daemonLogs []*sidecartest.PrivacyItem
-	// what the case's clients held of their logs, by position (hearLog)
-	heardLogs map[*sidecar.ConfigClient]map[uint64]*caseHeardEntry
-	// those whose log the case took from the service, which answers them no more (endLog)
-	endedLogs   map[*sidecar.ConfigClient]bool
-	daemonCount int
+	// the handshakes that a device of this process says failed
+	handshakeErrors []string
+	// what the clients the case hears held of their logs, each entry by the chain through it, which no other log has
+	// (keepLog)
+	heardLogs map[string]*caseHeardEntry
+	// how far each client that the case hears was read; a device that starts again leaves its old one to go
+	heardClients map[weak.Pointer[sidecar.ConfigClient]]uint64
+	daemonCount  int
 	// whether a device has reached the exchange, whose frames the scan must then hold
 	exchangeReached bool
 	// the networks whose exits' contracts the transfer ledger lists
@@ -320,7 +330,11 @@ func newCaseCloseFor(t testing.TB, reporter sidecartest.CaseReporter, caseId str
 		settings = defaultCaseCloseSettings(caseId)
 	}
 	self := &caseClose{settings: settings}
+	// after the close said what it found, which it does in a cleanup of its own
+	t.Cleanup(func() { self.sayHandshakes(t) })
 	self.captureServiceLog(t, reporter)
+	// made before the close's own, so it runs once the close has said what it found
+	reporter.Cleanup(func() { self.tellGaps(reporter) })
 	self.sharePath(self.logDir, "the close's own copy of the services' log, which it removes last")
 	self.CaseClose = sidecartest.NewCaseClose(reporter, caseId, settings.Close)
 	self.listenServices(t)
@@ -341,6 +355,42 @@ func (self *caseClose) sharePath(path string, reason string) {
 	}
 }
 
+// What connect logs at a device that ends a sequence because an earlier message of it never came: the device, then the one
+// that sent it.
+var caseGapEnd = regexp.MustCompile(`\[r\]([0-9a-f-]{36})<-([0-9a-f-]{36}) s\([0-9a-f-]+\) exit gap timeout`)
+
+// Says in a failed case's log what the native daemons logged last of two devices of which one waited in vain for a message
+// of the other: that end alone does not say what became of the message, and the daemons' files go with the case.
+func (self *caseClose) tellGaps(reporter sidecartest.CaseReporter) {
+	if !reporter.Failed() {
+		return
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	pairs := [][2]string{}
+	for _, item := range self.daemonLogs {
+		for _, match := range caseGapEnd.FindAllStringSubmatch(string(item.Body), -1) {
+			if pair := [2]string{match[1], match[2]}; !slices.Contains(pairs, pair) {
+				pairs = append(pairs, pair)
+			}
+		}
+	}
+	for _, pair := range pairs {
+		for _, item := range self.daemonLogs {
+			lines := []string{}
+			for line := range strings.Lines(string(item.Body)) {
+				if strings.Contains(line, pair[0]) && strings.Contains(line, pair[1]) {
+					lines = append(lines, strings.TrimSpace(line))
+				}
+			}
+			if 0 < len(lines) {
+				lines = lines[max(0, len(lines)-self.settings.GapLineCount):]
+				reporter.Logf("%s of %s and %s, whose message it waited for:\n%s", item.Name, pair[0], pair[1], strings.Join(lines, "\n"))
+			}
+		}
+	}
+}
+
 // Copies every line the services write to files of the close's own, beside stderr, until the test's last cleanup. The
 // services share the process's one log.
 func (self *caseClose) captureServiceLog(t testing.TB, reporter sidecartest.CaseReporter) {
@@ -351,6 +401,10 @@ func (self *caseClose) captureServiceLog(t testing.TB, reporter sidecartest.Case
 	}
 	self.logDir = logDir
 	flagValues := map[string]string{"logtostderr": "false", "alsologtostderr": "true"}
+	// a run that looks into one case may ask for more of some files' lines: SIDECAR_E2E_VMODULE=connect_controller=2
+	if vmodule := os.Getenv("SIDECAR_E2E_VMODULE"); vmodule != "" {
+		flagValues["vmodule"] = vmodule
+	}
 	previousValues := map[string]string{}
 	for name := range flagValues {
 		known := flag.Lookup(name)
@@ -434,10 +488,13 @@ func (self *caseClose) listenServices(t testing.TB) {
 		sidecartest.CaseSurpriseError, `\[compute\]web searches are refused and everything else is served: .*: the vault holds no redis-compute-admissions\.yml$`, 0, 16); err != nil {
 		t.Fatal(err)
 	}
-	// said for each file as the api first reads a model store, which a case that serves models gives it. The files a release
-	// pins are gigabytes, and no case asks for one
-	if err := surprises.Expect("the case's model store holds the case's own small files and none that a release pins, which the api names one by one",
-		sidecartest.CaseSurpriseError, `\[compute-models\]config does not hold [0-9a-f]{64} \([^()]+\), which a release asks for$`, 0, 64); err != nil {
+	// said as a store of config's model files starts, for each file: the api's own once a process, and a case's own
+	released, err := sidecar.InferReleasedModelFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := surprises.Expect("a case's config has its scripted engine's files at most, and the api names each file of a release that it lacks",
+		sidecartest.CaseSurpriseError, `\[compute-models\]config does not hold [0-9a-f]{64} \([^)]+\), which a release asks for`, 0, 8*len(released)); err != nil {
 		t.Fatal(err)
 	}
 	surprises.Explain(self.presence.explain)
@@ -499,12 +556,15 @@ func (self *caseClose) join(settings *WorldSettings) {
 // Hears every sidecar of the world and api's traffic from the first (NewWorld).
 func (self *caseClose) listen(sidecarSettings *sidecart3.T3SidecarSettings) {
 	surprises := self.Surprises()
-	sidecarSettings.ErrorTee = func(name string, line string) { surprises.Error(name, line) }
-	// each world device's log from its first entry, however many bases land before the close
-	sidecarSettings.FollowerTee = func(name string, client *sidecar.ConfigClient) {
-		client.AddEntryCallback(func(*sidecar.SidecarAuthorityEntry) { self.keepLog(client, client.Pin().GetVersion()) })
-		self.keepLog(client, client.Pin().GetVersion())
+	sidecarSettings.ErrorTee = func(name string, line string) {
+		if strings.Contains(line, " completeHandshake failed: ") {
+			self.stateLock.Lock()
+			self.handshakeErrors = append(self.handshakeErrors, name+": "+line)
+			self.stateLock.Unlock()
+		}
+		surprises.Error(name, line)
 	}
+	sidecarSettings.ConfigTee = func(_ string, client *sidecar.ConfigClient) { self.followLog(client) }
 	// a case may listen to its devices' events too
 	heard := sidecarSettings.EventTee
 	sidecarSettings.EventTee = func(name string, event sidecar.SidecarEvent) {
@@ -708,11 +768,12 @@ func (self *caseClose) watchNet(t testing.TB, net *sidecartest.Net, secretAnswer
 	// traffic, its answer and then the exchange that spends it, and in no other server's; and a service token is in
 	// the answer that mints it and then a bearer. The compute block, which a compute world adds, checks one as the
 	// others do. A member invite's bearer is in api's answer that mints it and the body that reads it or joins by it,
-	// and in the head of the accept of `ur` alone (below); its join secret, which only the two people hold, is in none
-	// and is a kind of its own
+	// and in the head of the accept of `ur` alone (below), whose command names its hash alone (§7.5); its join secret,
+	// which only the two people hold, is in none and is a kind of its own
 	expected := [][2]string{
 		{"a bearer sent to ", "api "}, {"service_token", "api response body"},
 		{"member_invite", "api response body"}, {"member_invite", "api request body"},
+		{"member_invite", "api request head"},
 	}
 	for _, name := range append(WorldBlockNames(), worldBlockComputeLedger) {
 		expected = append(expected, [2]string{"a bearer sent to ", name + " request head"}, [2]string{"service_token", name + " request head"})
@@ -880,6 +941,27 @@ func (self *caseClose) turnOnWorld(t testing.TB) {
 		if !self.LeftOut(check) {
 			self.TurnOn(check)
 		}
+	}
+}
+
+// How much of each native daemon's log a red case shows for a handshake that failed.
+const caseHandshakeLogLineCount = 120
+
+// Shows, in a case that failed and in which a device of this process says that a handshake failed, what each native daemon
+// logged: its peer may be one, and why that one gave the handshake up stands in its own log alone.
+func (self *caseClose) sayHandshakes(t testing.TB) {
+	if !t.Failed() {
+		return
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	if len(self.handshakeErrors) == 0 {
+		return
+	}
+	t.Logf("handshakes that failed:\n%s", strings.Join(self.handshakeErrors, "\n"))
+	for _, item := range self.daemonLogs {
+		lines := strings.Split(strings.TrimSpace(string(item.Body)), "\n")
+		t.Logf("the first lines of %d that %s logged:\n%s", len(lines), item.Name, strings.Join(lines[:min(len(lines), caseHandshakeLogLineCount)], "\n"))
 	}
 }
 
@@ -1131,103 +1213,149 @@ type caseHeardEntry struct {
 	chain []byte
 }
 
-// Keeps what client holds of its network's log. A client lets go of the entries before its previous base as a new one
-// lands (ConfigLog.retainBase), so a case whose network saves its configuration more than once calls this between for a
-// client that is no world device's own: those are kept as their entries land (listen).
-func (self *caseClose) hearLog(ctx context.Context, client *sidecar.ConfigClient) error {
-	ended := func() bool {
+// Hears client's log from now on: what it holds, then each entry as it lands, before the client goes on to the next page.
+// A client lets go of the entries before min(its previous base, its newest base's fold + 1) (§7.9's retention row), and a
+// policy's save folds through the tip where somebody joined since the last fold, so a close that read the log only at the
+// end would find its first entries gone. The world's own devices are heard as they start to follow (listen), and an app
+// as it says that it stands (hearCaseApp).
+func (self *caseClose) followLog(client *sidecar.ConfigClient) {
+	first := func() bool {
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
-		return self.endedLogs[client]
+		if _, heard := self.heardClients[weak.Make(client)]; heard {
+			return false
+		}
+		if self.heardClients == nil {
+			self.heardClients = map[weak.Pointer[sidecar.ConfigClient]]uint64{}
+			self.heardLogs = map[string]*caseHeardEntry{}
+		}
+		self.heardClients[weak.Make(client)] = 0
+		return true
 	}()
-	if !ended {
+	if first {
+		client.AddEntryCallback(func(*sidecar.SidecarAuthorityEntry) { self.keepLog(client) })
+	}
+	self.keepLog(client)
+}
+
+// Keeps what client, which followLog hears, holds of its log past what was read of it before.
+func (self *caseClose) keepLog(client *sidecar.ConfigClient) {
+	through := func() uint64 {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		return self.heardClients[weak.Make(client)]
+	}()
+	version := client.Pin().GetVersion()
+	if version <= through {
+		return
+	}
+	entries := []*caseHeardEntry{}
+	for _, entry := range client.BridgeEntries(through+1, version) {
+		if chain, held := client.ChainAt(entry.N); held {
+			entries = append(entries, &caseHeardEntry{BridgeConfigEntry: entry, chain: chain})
+		}
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	for _, entry := range entries {
+		if self.heardLogs[string(entry.chain)] == nil {
+			self.heardLogs[string(entry.chain)] = entry
+		}
+		self.heardClients[weak.Make(client)] = max(self.heardClients[weak.Make(client)], entry.N)
+	}
+}
+
+// Keeps what client holds of its log once it has caught up, for a case that reads the log before its close: the close
+// needs no such call (followLog).
+func (self *caseClose) hearLog(ctx context.Context, client *sidecar.ConfigClient) error {
+	left := func() bool {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		return self.logsLeft[weak.Make(client)]
+	}()
+	if !left {
 		if err := client.CatchUp(ctx); err != nil {
 			return err
 		}
 	}
-	self.keepLog(client, client.Pin().GetVersion())
+	self.followLog(client)
 	return nil
 }
 
-// Keeps what client holds now of its log through tip, unless it was heard that far already. It asks nobody.
-func (self *caseClose) keepLog(client *sidecar.ConfigClient, tip uint64) {
-	if self.heardThrough(client, tip) {
-		return
-	}
-	read := client.BridgeEntries(1, tip)
+// The entries of the log that a client verified through pin, oldest first: each is the one that the next entry's
+// prev_chain names, down from the chain the client holds at pin, whichever client of the case held it. Those before one
+// that nobody heard are left out.
+func (self *caseClose) heardEntries(pin *bridge.AuthPin) ([]*caseHeardEntry, error) {
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	if self.heardLogs == nil {
-		self.heardLogs = map[*sidecar.ConfigClient]map[uint64]*caseHeardEntry{}
-	}
-	heard := self.heardLogs[client]
-	if heard == nil {
-		heard = map[uint64]*caseHeardEntry{}
-		self.heardLogs[client] = heard
-	}
-	for _, entry := range read {
-		if heard[entry.N] == nil {
-			if chain, held := client.ChainAt(entry.N); held {
-				heard[entry.N] = &caseHeardEntry{BridgeConfigEntry: entry, chain: bytes.Clone(chain)}
-			}
+	entries := []*caseHeardEntry{}
+	chain := pin.GetChain()
+	for n := pin.GetVersion(); 0 < n; n -= 1 {
+		heard := self.heardLogs[string(chain)]
+		if heard == nil {
+			break
 		}
+		entry := &bridge.AuthEntry{}
+		if err := proto.Unmarshal(heard.EntryBytes, entry); err != nil {
+			return nil, fmt.Errorf("entry %d: %w", n, err)
+		}
+		if heard.N != n || entry.GetN() != n {
+			return nil, fmt.Errorf("entry %d says that it is entry %d", n, entry.GetN())
+		}
+		entries = append(entries, heard)
+		chain = entry.GetPrevChain()
 	}
+	slices.Reverse(entries)
+	return entries, nil
 }
 
-// Whether client's entry at tip was heard. One is heard with every entry before it that the client still held.
-func (self *caseClose) heardThrough(client *sidecar.ConfigClient, tip uint64) bool {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	return self.heardLogs[client][tip] != nil
-}
-
-// Hears client's log whole for the last time before the case takes it from the service client reads: the close holds what
-// client verified until then, and whatever it still took by itself.
-func (self *caseClose) endLog(ctx context.Context, client *sidecar.ConfigClient) error {
-	if err := self.hearLog(ctx, client); err != nil {
+// Reads client's log to its end for its record, right before the case takes the log from our servers with no store at home
+// that client could read on from. They answer it nothing after that, and take no entry more (409 local_store).
+func (self *caseClose) logLeaves(ctx context.Context, client *sidecar.ConfigClient) error {
+	self.followLog(client)
+	if err := client.CatchUp(ctx); err != nil {
 		return err
 	}
 	self.stateLock.Lock()
 	defer self.stateLock.Unlock()
-	if self.endedLogs == nil {
-		self.endedLogs = map[*sidecar.ConfigClient]bool{}
+	if self.logsLeft == nil {
+		self.logsLeft = map[weak.Pointer[sidecar.ConfigClient]]bool{}
 	}
-	self.endedLogs[client] = true
+	self.logsLeft[weak.Make(client)] = true
 	return nil
-}
-
-// The entries of client's log from the first through tip, as far as none is missing.
-func (self *caseClose) heardEntries(client *sidecar.ConfigClient, tip uint64) []*caseHeardEntry {
-	self.stateLock.Lock()
-	defer self.stateLock.Unlock()
-	entries := []*caseHeardEntry{}
-	for n := uint64(1); n <= tip; n += 1 {
-		entry := self.heardLogs[client][n]
-		if entry == nil {
-			break
-		}
-		entries = append(entries, entry)
-	}
-	return entries
 }
 
 // The network's authorization log as client verified it, oldest first: every signed statement, by its type, a created
 // repo's kind where it is not a general one, and its signer. What each entry proves is worked out again from its bytes: the chain from the entry before it to the one the
 // client holds, and the signature under the key of a sidecar the verified state admits.
 func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient, signerNames map[sidecar.Id]string) *sidecartest.CaseRecord {
+	self.followLog(client)
 	record := self.Records().Add(name, func(ctx context.Context) ([]*sidecartest.CaseRecordEntry, error) {
-		if err := self.hearLog(ctx, client); err != nil {
+		left := func() bool {
+			self.stateLock.Lock()
+			defer self.stateLock.Unlock()
+			return self.logsLeft[weak.Make(client)]
+		}()
+		if !left {
+			if err := client.CatchUp(ctx); err != nil {
+				return nil, err
+			}
+		}
+		pin := client.Pin()
+		self.followLog(client)
+		state := client.State()
+		entries := []*sidecartest.CaseRecordEntry{}
+		read, err := self.heardEntries(pin)
+		if err != nil {
 			return nil, err
 		}
-		state := client.State()
-		tip := client.Pin().GetVersion()
-		entries := []*sidecartest.CaseRecordEntry{}
-		read := self.heardEntries(client, tip)
-		if uint64(len(read)) != tip {
-			return nil, fmt.Errorf("the client kept the first %d entries of a log of %d", len(read), tip)
+		if tip := pin.GetVersion(); uint64(len(read)) != tip {
+			return nil, fmt.Errorf("no client of the case was heard to hold entry %d of a log of %d", tip-uint64(len(read)), tip)
 		}
 		// each member's recovery key as the entries so far bind it: the log's own statement, itself an entry verified here
 		recoveryKeySha256s := map[sidecar.Id][]byte{}
+		// how many moves to our servers the entries so far named a device for
+		moveUpCount := 0
 		for _, each := range read {
 			entry := &bridge.AuthEntry{}
 			if err := proto.Unmarshal(each.EntryBytes, entry); err != nil {
@@ -1290,6 +1418,18 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 					case protocol.RepoKind_REPO_KIND_VAULT:
 						mayKind, of = caseVaultAdminKind, signerId.String()+" in "+repoId.String()
 					}
+				}
+			case bridge.SignedType_SIGNED_INDEXER_SET:
+				designation := &protocol.IndexerSet{}
+				if err := proto.Unmarshal(signed.GetBody(), designation); err != nil {
+					return nil, fmt.Errorf("entry %d's designation: %w", each.N, err)
+				}
+				switch {
+				case designation.GetScope() != protocol.IndexerScope_INDEXER_SCOPE_HOSTED:
+				case designation.GetRetire():
+					mayKind, of = caseMoveUpEndKind, fmt.Sprintf("move %d", moveUpCount)
+				default:
+					moveUpCount++
 				}
 			case bridge.SignedType_SIGNED_DELEGATION:
 				delegation := &protocol.Delegation{}
@@ -1356,12 +1496,14 @@ func (self *caseClose) authorityRecord(name string, client *sidecar.ConfigClient
 		"device turned mail on (DESIGN 15.7), and a short case ends before")
 	record.MayHold(caseVaultAdminKind, "each consented device that signs for a person files its own RepoAdmin of its member's vault once it holds "+
 		"the vault's key, whichever device made the vault (DESIGN 11.12), and a short case ends before")
-	record.MayHold("repo_create(vault)", "the app that decides a member's requests makes the member's vault where none stands, so that a request "+
-		"of ur on a computer reaches it, and a short case ends before")
+	record.MayHold("repo_create(vault)", "the first of a member's devices to stand, an app or ur's daemon, makes the member's vault (DESIGN 11.12), "+
+		"whichever that is, and a short case ends before")
 	record.MayHold("repo_create(agents)", "a member's first device with a session of their own harness makes the member's agents repo for it, "+
 		"whether or not the session registers an agent (DESIGN-COMPUTE 20.4), and a short session ends before")
 	record.MayHold(caseForwardDelegationKind, "an app's device delegates forwarding to its own VPN component once that has given its keys "+
 		"(DESIGN 18.6), and a short case ends before")
+	record.MayHold(caseMoveUpEndKind, "a device whose storage moved to our servers says in the log that nothing comes from it any more once it has "+
+		"deleted what it kept, ten minutes after the last repo at the earliest (DESIGN 11.12), and a short case ends before")
 	return record
 }
 
@@ -1392,6 +1534,10 @@ const caseVaultAdminKind = "repo_admin(vault)"
 // The kind the close takes a device's forwarding Delegation of itself by. One an admin signs for another's key, and one of
 // a tag, stay statements like any other.
 const caseForwardDelegationKind = "delegation(forwarding)"
+
+// The kind the close takes the end of a device's designation for a move to our servers by, one for each such move. The
+// designation itself is stated as any statement is, and so is an end that the case brings about.
+const caseMoveUpEndKind = "indexer_set(moved up)"
 
 // The purpose a statement of the authorization log is signed for, by its type (§6.11).
 func caseStatementPurpose(signed *bridge.Signed) (string, error) {

@@ -50,9 +50,11 @@ func TestNetworkDnsNamesTheMailZoneItAnswers(t *testing.T) {
 		if _, err := testSmtpPublishSigner(t, ctx, world.caller, newTestSmtpCustomDomainSigner(t, testSmtpCustomDomain)); err != nil {
 			t.Fatal(err)
 		}
+		// what the customer types at its registrar has no final dot
+		bareRoot := strings.TrimSuffix(world.root, ".")
 		zone := zoneOf()
 		if zone == nil || zone.Name != "ur._domainkey."+testSmtpCustomDomain || zone.Set ||
-			!slices.Equal(zone.NameServers, []string{"ns1." + world.root, "ns2." + world.root}) {
+			!slices.Equal(zone.NameServers, []string{"ns1." + bareRoot, "ns2." + bareRoot}) {
 			t.Fatalf("the zone: %+v", zone)
 		}
 

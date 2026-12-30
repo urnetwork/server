@@ -655,7 +655,7 @@ sidecar_abuse: {evs_closure_bytes_floor: 4mib}
 	connect.AssertEqual(t, 4*Mib, c.TierFor(NetworkTierTeam).Sidecar.Limit("evs_closure_bytes_floor"))
 }
 
-// §20.4's Team prices as owner decision 922 has them. The older name of the first seats' month sells nothing.
+// §20.4's Team prices as owner decision 922 has them, and the older name of the included seats' month beside them.
 func TestProTeamSeatPricesParse(t *testing.T) {
 	c := parseProSidecarYml("team: {price_usd: {seats: 10, seats_year: 80, seat: 10, seat_year: 80}, included_seats: 3}")
 	connect.AssertEqual(t, 10.0, c.Team.PriceBaseUsd)
@@ -665,7 +665,7 @@ func TestProTeamSeatPricesParse(t *testing.T) {
 	connect.AssertEqual(t, int64(3), c.Team.IncludedSeats)
 
 	c = parseProSidecarYml("team: {price_usd: {base: 100, seat: 20}}")
-	connect.AssertEqual(t, 0.0, c.Team.PriceBaseUsd)
+	connect.AssertEqual(t, 100.0, c.Team.PriceBaseUsd)
 	connect.AssertEqual(t, 0.0, c.Team.PriceBaseYearUsd)
 	connect.AssertEqual(t, 20.0, c.Team.PriceSeatUsd)
 

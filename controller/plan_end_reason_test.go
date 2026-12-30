@@ -86,7 +86,7 @@ func TestNetworkPlanEndReasonOfEachMarket(t *testing.T) {
 			{name: "its own plan ended long before", market: sidecarmodel.ComputeMarketAppStore, compute: MarketEndReasonCustomerCancel, own: true, ownAfter: -72 * time.Hour, ownSays: MarketEndReasonBillingRetryExhausted, want: MarketEndReasonCustomerCancel},
 		} {
 			networkId := server.NewId()
-			model.Testing_CreateNetwork(ctx, networkId, "end"+networkId.String()[:8], server.NewId())
+			model.Testing_CreateNetwork(ctx, networkId, "end"+networkId.String()[24:], server.NewId())
 			computeRef, ownRef := "sub_compute_"+networkId.String(), "own_"+networkId.String()
 			if test.market != 0 {
 				server.Tx(ctx, func(tx server.PgTx) {

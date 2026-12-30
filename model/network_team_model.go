@@ -164,22 +164,20 @@ const AccountActionTeamCreate = "team_create"
 // What the team routes depend on apart from the database, so tests can replace
 // it.
 type networkTeams struct {
-	settings       *NetworkTeamSettings
-	renameSettings *NetworkRenameSettings
-	now            func() time.Time
-	tierOf         func(ctx context.Context, networkId server.Id) NetworkTier
-	labelHolder    NetworkLabelHolder
-	screen         func(name string) error
+	settings    *NetworkTeamSettings
+	now         func() time.Time
+	tierOf      func(ctx context.Context, networkId server.Id) NetworkTier
+	labelHolder NetworkLabelHolder
+	screen      func(name string) error
 }
 
 func newNetworkTeams() *networkTeams {
 	return &networkTeams{
-		settings:       DefaultNetworkTeamSettings(),
-		renameSettings: DefaultNetworkRenameSettings(),
-		now:            server.NowUtc,
-		tierOf:         NetworkTierOf,
-		labelHolder:    defaultNetworkLabelHolder(),
-		screen:         screenRenamedNetworkName,
+		settings:    DefaultNetworkTeamSettings(),
+		now:         server.NowUtc,
+		tierOf:      NetworkTierOf,
+		labelHolder: defaultNetworkLabelHolder(),
+		screen:      screenRenamedNetworkName,
 	}
 }
 
@@ -635,8 +633,8 @@ func (self *networkTeams) createBeside(args *CreateNetworkTeamArgs, clientSessio
 	if err := self.screen(name); err != nil {
 		return refuse(CreateNetworkTeamRefusalInvalid, err.Error())
 	}
-	// a name within the near distance of any network's is refused, as at a rename
-	if 0 < len(networkNameSearch().AroundIds(ctx, name, self.renameSettings.NearDistance)) {
+	// a name near any network's is refused, as at a rename
+	if networkNameNearAnotherNetwork(ctx, name, nil) {
 		return refuse(CreateNetworkTeamRefusalNotAvailable, renameNetworkNotAvailableMessage)
 	}
 	containsProfanity := goaway.IsProfane(name)

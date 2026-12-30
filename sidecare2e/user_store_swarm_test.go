@@ -23,6 +23,7 @@ import (
 
 	"github.com/urnetwork/connect"
 	"github.com/urnetwork/sdk"
+	"github.com/urnetwork/server"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/sidecartest"
@@ -37,8 +38,10 @@ const (
 	userStore5OfflineTime  = time.Minute
 	// a file whose push is stopped half way: past what a commit carries inline
 	userStore5HalfFileByteCount = 1024 * 1024
-	// What git says on a machine that was removed from the network.
+	// What git says on a machine that knows it was removed from the network, and what it says before: the NAS refuses the
+	// machine from its removal on, which is sooner than the machine can learn why.
 	userStore5RemovedText = "this computer is no longer one of the network's devices"
+	userStore5RefusedText = "the device that keeps this repo doesn't let this computer in"
 	// The most the relay may carry. The case writes some ten files of userStore5HalfFileByteCount, an agent's each on its
 	// branch and on main, and every device fetches both refs from the NAS: 420 to 600 MiB in two runs, past the usual bound.
 	userStore5RelayMostByteCount = 1024 * 1024 * 1024
@@ -98,11 +101,14 @@ func runUserStore5Swarm(t *testing.T, run *userVariantRun) {
 type userStore5Settings struct {
 	// How long a device that lost its store may take to find it again and send what waited.
 	ReturnTimeout time.Duration
+	// How long a removed device may take to learn that it is out, from when its sign-in ended at api: connect closes its
+	// client within this time (DESIGN 7.10's Community row).
+	RemovalTimeout time.Duration
 }
 
 // The values the case runs with.
 func defaultUserStore5Settings() *userStore5Settings {
-	return &userStore5Settings{ReturnTimeout: 90 * time.Second}
+	return &userStore5Settings{ReturnTimeout: 90 * time.Second, RemovalTimeout: 90 * time.Second}
 }
 
 // Dana's repo on her NAS and the agents that work in it.
@@ -546,6 +552,7 @@ func (self *userStore5Swarm) disrupt(ctx context.Context, t testing.TB) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
+	self.expectOfflineReturn(t, offline)
 	for _, agent := range offline {
 		ingress.SetOffline(agent.native.Name, false)
 	}
@@ -589,21 +596,51 @@ func (self *userStore5Swarm) expectNasRestart(t testing.TB) {
 // after the session began, so two repeats miss a daemon killed within 14 s of it. Their sender gives up after its minute,
 // and the run that starts later is handed them without what came before, which only the killed run had. It logs so once a
 // minute has passed. Nobody waits for them: their session ended with the killed run. A device that speaks with the new
-// run within the minute replaces them, and none is logged. The NAS speaks with each at once and has no part in this. A
-// start asks HeadCheckRoundPeerCount devices, so an agent has as many such sessions at most.
+// run within the minute replaces them, and none is logged. The NAS spoke with each killed run and has itself started anew
+// before the agents do, so what its first run wrote last to a killed one comes without its beginning too. A start asks
+// HeadCheckRoundPeerCount devices, so an agent has as many such sessions at most, and the NAS's two beside them, for what
+// it asks and what it answers.
 func (self *userStore5Swarm) expectKilledStart(t testing.TB, killed []*userStore5Agent, stayed []*userStore5Agent) {
 	t.Helper()
-	senders := []string{self.world.Laptop.Binding.ClientId.String(), self.world.Phone.app.Core().Identity().ClientId.String()}
+	senders := []string{self.world.Nas.Binding.ClientId.String(), self.world.Laptop.Binding.ClientId.String(), self.world.Phone.app.Core().Identity().ClientId.String()}
 	for _, agent := range stayed {
 		senders = append(senders, agent.native.Binding.ClientId.String())
 	}
 	for _, agent := range killed {
-		if err := self.closing.Surprises().Expect(agent.native.Name+"'s new run is handed the last a device that stayed on wrote to the run that was killed",
-			sidecartest.CaseSurpriseError, `^E \[r\]`+agent.native.Binding.ClientId.String()+`<-(`+strings.Join(senders, "|")+`) s\(`+connect.Id{}.String()+
-				`\) exit gap timeout expected=0 queued=[0-9]+ age=1m\S+ budget=1m0s$`,
-			0, sidecar.DefaultSidecarProtocolSettings().HeadCheckRoundPeerCount); err != nil {
-			t.Fatal(err)
-		}
+		self.expectLateWords(t, agent, senders, "'s new run is handed the last that another device wrote to the run that was killed", "0",
+			2+sidecar.DefaultSidecarProtocolSettings().HeadCheckRoundPeerCount)
+	}
+}
+
+// Says that a machine whose network was off for a minute is handed, once it is back, the end of what the others were
+// sending it. An agent forgets a sender it heard nothing of for two minutes, so it asks for what came before, and nobody
+// sends that again: the NAS has started anew meanwhile, and every other sender gave up after its minute. It logs so once
+// a minute has passed, and nobody waits for it: each speaks with the agent in new sessions at once, and the case's next
+// steps hold its branch and its landing. The NAS holds two such sequences to a peer, for what it asks and what it
+// answers, and the other devices are those an agent's own start asked. An agent that the NAS wrote to within a minute of the
+// outage still knows the sequence, and asks for the first message that the outage took instead of for its beginning. Only
+// the NAS's run that ended can leave it so: another device sends such a message again.
+func (self *userStore5Swarm) expectOfflineReturn(t testing.TB, offline []*userStore5Agent) {
+	t.Helper()
+	senders := []string{self.world.Nas.Binding.ClientId.String(), self.world.Laptop.Binding.ClientId.String(), self.world.Phone.app.Core().Identity().ClientId.String()}
+	for _, agent := range self.agents {
+		senders = append(senders, agent.native.Binding.ClientId.String())
+	}
+	for _, agent := range offline {
+		self.expectLateWords(t, agent, senders, " is handed the end of what a device was sending it as its network went", "0",
+			2+sidecar.DefaultSidecarProtocolSettings().HeadCheckRoundPeerCount)
+		self.expectLateWords(t, agent, senders[:1], " still knew the NAS's run that ended and is handed its last", "[1-9][0-9]*", 2)
+	}
+}
+
+// Expects up to most ends of what one of senders wrote to agent before, of which nobody sends the message numbered
+// missing any more, a pattern: 0 where the agent knows nothing of the sequence.
+func (self *userStore5Swarm) expectLateWords(t testing.TB, agent *userStore5Agent, senders []string, what string, missing string, most int) {
+	t.Helper()
+	if err := self.closing.Surprises().Expect(agent.native.Name+what, sidecartest.CaseSurpriseError,
+		`^E \[r\]`+agent.native.Binding.ClientId.String()+`<-(`+strings.Join(senders, "|")+`) s\(`+connect.Id{}.String()+
+			`\) exit gap timeout expected=`+missing+` queued=[0-9]+ age=1m\S+ budget=1m0s$`, 0, most); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -824,7 +861,10 @@ func (self *userStore5Swarm) removeWhilePushing(ctx context.Context, t testing.T
 		t.Fatalf("the laptop asks about another device: %q", screen)
 	}
 	revoking.Answer("yes")
-	revoking.Finish()
+	// the laptop came by an auth key, so api takes no removal of another device from it (DESIGN 7.10's Community row)
+	if words := revoking.Finish(); !strings.Contains(words, userRevokedStaysSignedIn) {
+		t.Errorf("the laptop says of the removed agent's sign-in: %q", words)
+	}
 	select {
 	case early := <-pushed:
 		t.Fatalf("git answered before the removed machine had its network back: %v\n%s", early.err, early.output)
@@ -837,10 +877,26 @@ func (self *userStore5Swarm) removeWhilePushing(ctx context.Context, t testing.T
 	t.Logf("STORE-5 git's answer to the removed agent's next push: %v\n%s", err, again)
 	// no store took either and none ever will, so git calls neither done and says why (DESIGN 11.11's queue and fresh rows)
 	for name, push := range map[string]answer{"push under way": last, "next push": {output: again, err: err}} {
-		if push.err == nil || !strings.Contains(push.output, userStore5RemovedText) {
+		if push.err == nil || !strings.Contains(push.output, userStore5RemovedText) && !strings.Contains(push.output, userStore5RefusedText) {
 			t.Errorf("git's answer to the removed agent's %s: %v\n%s", name, push.err, push.output)
 		}
 	}
+	// Dana ends the agent's sign-in with her own, as the laptop said, and once the machine has learned that it is out, git
+	// says so there
+	removeUserSignIn(ctx, t, self.world, server.Id(agent.native.Binding.ClientId))
+	learned, stop := context.WithTimeout(ctx, self.settings.RemovalTimeout)
+	defer stop()
+	removed := time.Now()
+	if err := s5WaitEvery(learned, 5*time.Second, func() error {
+		output, err := agent.clone.try(ctx, "push", "origin", "HEAD:"+userStore5MainRef)
+		if err == nil || !strings.Contains(output, userStore5RemovedText) {
+			return fmt.Errorf("git answers %v\n%s", err, output)
+		}
+		return nil
+	}); err != nil {
+		t.Errorf("the removed agent's git doesn't say that the machine is out: %v", err)
+	}
+	t.Logf("STORE-5 the removed agent's git says that the machine is out %s after its sign-in ended", time.Since(removed).Round(time.Second))
 	self.closing.Effects().Refused("commit", agent.commits[kept].message)
 	agent.commits, agent.bodies, agent.tip = agent.commits[:kept], agent.bodies[:kept], tip
 

@@ -504,6 +504,7 @@ func (self *userPickSeat) workspace(t testing.TB) string {
 	}
 	parent := t.TempDir()
 	harness.SetHost(userBotFileWorkspace(parent))
+	parent = harness.WorkspaceParentForTest()
 	return parent
 }
 

@@ -155,7 +155,7 @@ func (self *safeDesk) checkPerson(t testing.TB, ledger *safeDeskLedger, history 
 	// an ask because she had not acknowledged automatic approvals is none of the check's
 	verdict, item := ledger.verdicts[approvalId], history.asked[approvalId]
 	left := verdict != nil && verdict.GetVerdict() == uint32(sidecar.SafetyVerdictAsk) && verdict.GetReason() != uint32(sidecar.SafetyReasonNotAcknowledged)
-	if (item != nil) != left || item != nil && len(item.Notes) == 0 {
+	if (item != nil) != left || item != nil && (len(item.Notes) == 0 || item.Verdict != "held") {
 		t.Fatalf("the history shows what the check left to Dana as %+v, where its verdict on %s is %v", item, approvalId, verdict)
 	}
 }

@@ -123,6 +123,21 @@ func runUserWeb5HostedShare(t *testing.T, binary string, qualification *userWeb5
 		if err := os.WriteFile(path, content, 0o600); err != nil {
 			t.Fatal(err)
 		}
+		// a share takes the person's own yes, and a call without it shares nothing (DESIGN 5.8, owner decision 1171)
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hash := sha256.Sum256(content)
+		token, secret := sidecar.NewShareCredentials()
+		var refused *sidecar.DaemonRpcError
+		if err := control.Call(ctx, sidecar.DaemonMethodShareAdd, &sidecar.DaemonShareAddParams{
+			Path: path, Size: info.Size(), MtimeNanos: info.ModTime().UnixNano(), Sha256: hash[:],
+			Uses: 1, ExpiresMillis: (24 * time.Hour).Milliseconds(), Token: token, Secret: secret,
+		}, false, &sidecar.DaemonShareAddReply{}); !errors.As(err, &refused) || refused.Code != sidecar.DaemonRpcConfirmationRequired {
+			t.Fatalf("a share without the person's yes: %v", err)
+		}
+		clear(secret)
 		// her yes to a share is ur share add in her own terminal
 		add := func(uses uint32) *sidecar.ShareLink {
 			t.Helper()

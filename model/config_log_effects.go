@@ -68,6 +68,11 @@ package model
 //	            so it owes none (QD-647)
 //	            an Owner's own recovery that started in a team: the recovery
 //	            code notice to that Owner (security_notice_recovery_code.go)
+//	            a role that the entry says follows a group at the team's
+//	            sign-in provider, or follows one no longer (a RoleFollow):
+//	            the admin event alone. It gives nobody a role and takes none,
+//	            but from then on people lose the role by themselves, which
+//	            the team's audit list then shows of each
 //	          and one admin event naming the entry (§7.11), beside the
 //	          auth_key.revoke and api_key.delete events of the keys a removal
 //	          ended, and one more for each suspended subject it does not
@@ -211,6 +216,9 @@ type configLogEntryEffect struct {
 	// what the team's own roles give somebody changed, or what one gave a
 	// member the entry removed
 	rightsChanged bool
+	// which roles follow a group at the sign-in provider changed, which the
+	// admin event alone says
+	roleFollowsChanged bool
 	// how many Delegations the entry declared that owe the notice: every
 	// one but a forwarding Delegation (QD-647)
 	delegationCount int
@@ -251,7 +259,7 @@ func (self configLogSuspendedSubject) eventTarget() (targetKind string, targetId
 // Whether the entry does anything here.
 func (self *configLogEntryEffect) empty() bool {
 	return len(self.revokedSidecarIds) == 0 && len(self.removedMemberIds) == 0 && len(self.memberAccesses) == 0 && !self.sponsorsMoved &&
-		!self.adminSetChanged && !self.rightsChanged && self.delegationCount == 0 && self.ownerRecovery == nil && len(self.parkedSidecarIds) == 0 && len(self.suspendedSubjects) == 0 &&
+		!self.adminSetChanged && !self.rightsChanged && !self.roleFollowsChanged && self.delegationCount == 0 && self.ownerRecovery == nil && len(self.parkedSidecarIds) == 0 && len(self.suspendedSubjects) == 0 &&
 		len(self.signedOutSidecarIds) == 0
 }
 
@@ -307,14 +315,15 @@ func configLogEffectRequestId(networkId server.Id, n uint64, chain [sha256.Size]
 }
 
 // The statement types whose landing can carry an effect here: a removal, a
-// Suspend, a park, a role, an own role's rights, a sponsor, or a proposal that
-// completes one.
+// Suspend, a park, a role, an own role's rights, a role that follows a group, a
+// sponsor, or a proposal that completes one.
 var configLogEffectTypes = map[bridge.SignedType]bool{
 	bridge.SignedType_SIGNED_SIDECAR_REVOKE:     true,
 	bridge.SignedType_SIGNED_MEMBER_REVOKE:      true,
 	bridge.SignedType_SIGNED_ADMIN_SET:          true,
 	bridge.SignedType_SIGNED_MEMBER_ADMIT:       true,
 	bridge.SignedType_SIGNED_ROLE_RIGHTS:        true,
+	bridge.SignedType_SIGNED_ROLE_FOLLOW:        true,
 	bridge.SignedType_SIGNED_ROLE_LEAVE:         true,
 	bridge.SignedType_SIGNED_SPONSOR_SET:        true,
 	bridge.SignedType_SIGNED_DELEGATION:         true,
@@ -566,6 +575,9 @@ func (self *ConfigLogSequencer) entryEffect(ctx context.Context, networkId serve
 		access.role, access.rights = after.Member(memberId).GetRole(), after.GivenRights(memberId)
 		effect.memberAccesses[server.Id(memberId)] = access
 	}
+	effect.roleFollowsChanged = !slices.EqualFunc(before.RoleFollows(), after.RoleFollows(), func(a *bridge.RoleFollowRow, b *bridge.RoleFollowRow) bool {
+		return proto.Equal(a, b)
+	})
 	switch verdict.SignedType {
 	case bridge.SignedType_SIGNED_SPONSOR_SET:
 		effect.sponsorsMoved = true

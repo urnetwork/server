@@ -150,15 +150,16 @@ func enclaveCaller(ctx context.Context) (server.Id, string, error) {
 	return networkId, clientId, nil
 }
 
-// Registers the enclave tools. A listing-safe client's name no payment
-// (listing_safe.go).
+// Registers the enclave tools, a listing-safe client's with no Team offer (listing_safe.go).
 func registerEnclaveTools(mcpServer *mcpsdk.Server, deps *McpEnclaveDependencies, listingSafe bool) {
 	tools := &enclaveTools{deps: deps}
-	var outputSchema any
-	if listingSafe {
-		outputSchema = listingSafeEnclaveOutputSchema()
+	shown := func(tool *mcpsdk.Tool) *mcpsdk.Tool {
+		if listingSafe {
+			listingSafeEnclaveTool(tool)
+		}
+		return tool
 	}
-	mcpsdk.AddTool(mcpServer, &mcpsdk.Tool{
+	mcpsdk.AddTool(mcpServer, shown(&mcpsdk.Tool{
 		Name:        "enclave_status",
 		Title:       "MCP enclave status",
 		Description: "The state of an agent-only network's MCP enclave, the cloud computer that serves its private tools, and its address while it runs. In a network with a person their own computer serves them, and this tells how it is turned on.",
@@ -168,9 +169,8 @@ func registerEnclaveTools(mcpServer *mcpsdk.Server, deps *McpEnclaveDependencies
 			IdempotentHint: true,
 			OpenWorldHint:  boolPtr(false),
 		},
-		OutputSchema: outputSchema,
-	}, tools.status)
-	mcpsdk.AddTool(mcpServer, &mcpsdk.Tool{
+	}), tools.status)
+	mcpsdk.AddTool(mcpServer, shown(&mcpsdk.Tool{
 		Name:        "enclave_create",
 		Title:       "Start the network's MCP enclave",
 		Description: "Starts an agent-only network's MCP enclave, the cloud computer that serves its private tools. In a network with a person their own computer serves them, so this answers what to tell them. It needs a Team plan and, on Cathedral, the enclave:cathedral disclosure acknowledged first; then complete its birth by calling enclave_create again at the enclave's own address, over a session that ends there, where the recovery code is returned once. A network has at most one. Requires the mcp:enclave scope.",
@@ -181,9 +181,8 @@ func registerEnclaveTools(mcpServer *mcpsdk.Server, deps *McpEnclaveDependencies
 			IdempotentHint:  false,
 			OpenWorldHint:   boolPtr(false),
 		},
-		OutputSchema: outputSchema,
-	}, tools.create)
-	mcpsdk.AddTool(mcpServer, &mcpsdk.Tool{
+	}), tools.create)
+	mcpsdk.AddTool(mcpServer, shown(&mcpsdk.Tool{
 		Name:        "enclave_stop",
 		Title:       "Stop the network's MCP enclave",
 		Description: "Stops an agent-only network's MCP enclave. What it keeps in EVS stays. In a network with a person this answers what to tell them. Requires the mcp:enclave scope.",
@@ -194,9 +193,8 @@ func registerEnclaveTools(mcpServer *mcpsdk.Server, deps *McpEnclaveDependencies
 			IdempotentHint:  true,
 			OpenWorldHint:   boolPtr(false),
 		},
-		OutputSchema: outputSchema,
-	}, tools.stop)
-	mcpsdk.AddTool(mcpServer, &mcpsdk.Tool{
+	}), tools.stop)
+	mcpsdk.AddTool(mcpServer, shown(&mcpsdk.Tool{
 		Name:        "disclosure_ack",
 		Title:       "Acknowledge a disclosure",
 		Description: "In an agent-only network only, the agent acknowledges a disclosure itself. Call it first with the disclosure's id alone: the result carries its whole text, version and text_sha256, and records nothing. Read it, then call again with the version and text_sha256 to acknowledge it. Here it takes an enclave:<provider> disclosure, the one an enclave needs before it exists; others are acknowledged at the enclave. Requires the mcp:enclave scope.",
@@ -207,8 +205,7 @@ func registerEnclaveTools(mcpServer *mcpsdk.Server, deps *McpEnclaveDependencies
 			IdempotentHint:  true,
 			OpenWorldHint:   boolPtr(false),
 		},
-		OutputSchema: outputSchema,
-	}, tools.disclosureAck)
+	}), tools.disclosureAck)
 }
 
 type enclaveTools struct {

@@ -58,14 +58,13 @@ func TestAloneWorld(t *testing.T) {
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), aloneWorldTimeout)
 		defer cancel()
-		settings := &userTerminalSettings{internet: os.Getenv(userTerminalProofCheckEnv) != "", rootKey: aloneRootKey(t),
+		settings := &userTerminalSettings{internet: os.Getenv(e2eProofCheckEnv) != "", rootKey: aloneRootKey(t),
 			// Sidecar is open for everybody, and an earlier sign-in is a limited one, as at the release (session/AUTH.md,
-			// section 4). The services read the features that the apps' first record turns on, without which no network whose
-			// storage is with us starts. The storage format is the release's only one (owner decision 1583): with the earlier
-			// one no secret, calendar or provider key can be saved on our storage. What was replaced is deleted for real from
-			// the first day (owner decision 1585). A network may move its storage to our servers, without which no Team is sold to
-			// one that keeps it on a phone or a Mac, and files are deleted after a plan's end, as at the release
-			sidecarYamlLines: []string{worldAuthFeaturesForBuild(), "  availability: {enabled: true}", "  wake: {enabled: true}", "  escrow_draw_order: {enabled: true}",
+			// section 4). The storage format is the release's only one (owner decision 1583): with the earlier one no secret,
+			// calendar or provider key can be saved on our storage. What was replaced is deleted for real from the first day
+			// (owner decision 1585). A network may move its storage to our servers, without which no Team is sold to one that
+			// keeps it on a phone or a Mac, and files are deleted after a plan's end, as at the release
+			sidecarYamlLines: []string{"  availability: {enabled: true}", "  wake: {enabled: true}", "  escrow_draw_order: {enabled: true}",
 				"  format2: {purge: on, drop: on}", "  storage_move: {enabled: true}", "  downgrade_grace: {mode: on}",
 				"  full_sign_ins_since: " + server.NowUtc().Add(-time.Hour).Format(time.RFC3339)}}
 		// Teams are sold only while that order holds (DESIGN.md 20.9). On a server that runs for days it has held for
@@ -99,6 +98,9 @@ func TestAloneWorld(t *testing.T) {
 			t.Cleanup(publishAloneSearchTerms())
 		}
 		// with the real check of mail proofs where its program was built
+		if settings.internet {
+			settings.proofVerifier = e2eProofVerifier(t)
+		}
 		aloneWebAddresses(t)
 		world, client, listener := newUserTerminalWorld(t, settings)
 		listener = &aloneHomeListener{Listener: listener}

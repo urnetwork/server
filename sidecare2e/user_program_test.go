@@ -461,7 +461,8 @@ func prog1Share(ctx context.Context, t testing.TB, shares *programShareWorld, de
 	terminal.keys(t, "accept\n")
 	sheet := terminal.awaits(t, "the share sheet", "Description: "+prog1PieceWords, "Agents (2)", "History: not included",
 		"Anyone with the link sees the name, the description, the number of agents, when it was shared and your network's name\n",
-		"Who sees the graph and the file: anyone signed in with a URnetwork account, in any network\n", "Share this program?")
+		"Who sees the graph and the file: anyone signed in with a URnetwork account, in any network\n",
+		"Share this program? Your approval-capable devices will be asked to approve it.")
 	terminal.keys(t, "y\n")
 	// the network's rules count her yes on another device alone, so this terminal asks for none and names the command
 	filed := prog1Filed.FindStringSubmatch(terminal.awaitShown(t, "the approval", prog1Filed.MatchString))
@@ -1084,26 +1085,25 @@ func TestE2eUserProg2(t *testing.T) {
 		}
 		digest.Agents[0].Spec.Instructions = prog2EditedTask
 		sam.put(ctx, t, digest, &version)
-		held := func(when, outcome string) {
+		held := func(when, outcome, reason string) {
 			t.Helper()
-			if row := sam.schedule(t, digest); row.State != "paused" || !row.Paused || row.WaitsOn != "approval" || row.LastOutcome != outcome {
+			if row := sam.schedule(t, digest); row.State != "paused" || !row.Paused || row.WaitsOn != "approval" || row.LastOutcome != outcome || row.LastReason != reason {
 				t.Fatalf("%s the changed digest's schedule is %+v", when, row)
 			}
 			if made := len(sam.engine.Calls()); made != calls {
 				t.Fatalf("%s the changed digest made %d model calls", when, made-calls)
 			}
 		}
-		held("before its morning", sidecar.ProgramScheduleSkippedLate)
+		held("before its morning", sidecar.ProgramScheduleSkippedLate, "")
 		// that morning ends with nothing run, and the desktop tells him that the schedule waits for him
 		sam.clock.advanceTo(t, morning(3))
 		sam.pauses(ctx, t, digest)
 		sam.tells(ctx, t, digest, sidecar.ProgramFinishReasonSchedulePaused)
-		held("on its morning", sidecar.ProgramScheduleStopped)
-		const uncovered = "Paused: your approval no longer covers this program"
-		if listed = sam.ur(ctx, t, travel, "program", "ls", "--scheduled"); !strings.Contains(listed, uncovered) {
+		held("on its morning", sidecar.ProgramScheduleStopped, sidecar.ProgramScheduleReasonApproval)
+		if listed = sam.ur(ctx, t, travel, "program", "ls", "--scheduled"); !strings.Contains(listed, prog2WaitsApproval) {
 			t.Fatalf("ur program ls does not say what the changed digest waits for:\n%s", listed)
 		}
-		sayUserReview(prog2Desktop, prog2List, listed, uncovered)
+		sayUserReview(prog2Desktop, prog2List, listed, prog2WaitsApproval)
 		qualification.checkpoint(t, sam.world)
 
 		// he lives in New York by the day before the clocks move there, and approves the digest as it now is
@@ -1115,7 +1115,7 @@ func TestE2eUserProg2(t *testing.T) {
 		before := time.Date(moved.Year(), moved.Month(), moved.Day()-1, 7, 0, 0, 0, savings)
 		sam.clock.advanceTo(t, before.Add(7*time.Hour))
 		// the schedule waits for him however long he takes, and no morning since came due
-		held("months later", sidecar.ProgramScheduleStopped)
+		held("months later", sidecar.ProgramScheduleStopped, sidecar.ProgramScheduleReasonApproval)
 		sam.scheduleAtTerminal(ctx, t, digest, prog2SavingsZone)
 		// His approval starts later mornings alone. His record signs it by the real clock, though, months behind the
 		// schedules' own, so New York's mornings since the one that ended count as missed, up to that day's.
@@ -1143,10 +1143,12 @@ func TestE2eUserProg2(t *testing.T) {
 
 		// he removes the desktop on his phone, which starts nothing more and shows on the phone as waiting for him
 		calls = len(sam.engine.Calls())
-		// his phone and the computer that receives his mail each raise one alarm of the version they drop
+		// his phone and the computer that receives his mail each raise one alarm of the version they drop, which is asked
+		// below; the desktop raises one too where it reads the setting between its removal in the log and the server's word
+		// for it, at which it stops
 		if err := closing.Surprises().Expect("the setting Sam chose at the desktop ends with it, and each of his devices says so (DESIGN-COMPUTE 16.6, QD-1392)",
 			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventRecordAlarm)+" "+string(sidecar.SidecarRecordAlarmPathRule)+
-				` repo \S+ peer `+sam.core.Identity().SidecarId.String()+"$", 2, 2); err != nil {
+				` repo \S+ peer `+sam.core.Identity().SidecarId.String()+"$", 2, 3); err != nil {
 			t.Fatal(err)
 		}
 		revoked := userLifeRevokePhone(ctx, t, sam.app, sam.core.Identity().SidecarId)
@@ -1204,7 +1206,8 @@ func TestE2eUserProg2Disclosure(t *testing.T) {
 			return fmt.Sprintf("acknowledging disclosure %s version %d for these runs alone", directFixtureDisclosure, version)
 		}
 
-		// the budget covers the first call's worst case, and what that call left of it not a second one's
+		// the budget covers the first call's worst case, and what that call left of it not a second one's: the run stops
+		// there, and the schedule waits until Sam gives it more
 		sam.schedule(ctx, t, prog2PaidNarrowNanoUsd, acknowledges(1), "Budget $0.02 a run and $1.00 a month")
 		// the lb refuses the run's first authorization: his laptop asks again, and the run makes one call within its budget
 		authorized := qualification.disturb(t, sam.world.World, userRefusedAuthorization())
@@ -1229,7 +1232,7 @@ func TestE2eUserProg2Disclosure(t *testing.T) {
 			t.Fatalf("the digest was written without the notes: %s", body)
 		}
 
-		// the provider says it keeps what it is sent now, so the next run sends it nothing
+		// the provider says it keeps what it is sent now, so the next run sends it nothing, and the schedule waits for Sam
 		sam.outside.publish(t, ctx, sam.world, sam.par15Laptop, 2, directFixtureDisclosure)
 		sam.morning(ctx, t, 2, sidecar.ProgramScheduleStopped, sidecar.ProgramScheduleReasonModel, 0)
 		if stops := sam.stopped(); 1 < len(stops) || len(stops) == 1 && !strings.HasPrefix(stops[0], sidecar.HarnessStopDisclosureRequired+":") {

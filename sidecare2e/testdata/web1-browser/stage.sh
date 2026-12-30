@@ -14,25 +14,29 @@ umask 077
 recipe=$(cd -- "$(dirname -- "$0")" && pwd -P)
 mkdir -- "$1"
 stage=$(cd -- "$1" && pwd -P)
-# the checkout's own places: react reads mmm's sidecar.ur.io/client from beside ur.io
-work=$stage/work/ur.io
-mkdir -p "$work/astro/src/pages/authorize" "$work/astro/src/layouts" "$work/react" "$work/sdk" "$work/tmp" "$stage/site/node_modules"
+work=$stage/work
+# laid out as the checkout is: the pages read the key origin's client by its place there
+site=$work/mmm/ur.io
+mkdir -p "$site/astro/src/pages/authorize" "$site/react" "$site/sdk" "$work/mmm/sidecar.ur.io" "$work/tmp" "$stage/site/node_modules"
 
-cp -R "$2/ur.io/astro/package.json" "$2/ur.io/astro/scripts" "$work/astro/"
-cp "$2/ur.io/astro/src/pages/authorize.astro" "$work/astro/src/pages/"
-cp "$2/ur.io/astro/src/pages/authorize/device.astro" "$work/astro/src/pages/authorize/"
-cp "$2/ur.io/astro/src/layouts/Authorize.astro" "$work/astro/src/layouts/"
-cp -R "$2/ur.io/react/package.json" "$2/ur.io/react/src" "$work/react/"
-mkdir -- "$stage/work/sidecar.ur.io"
-cp -R "$2/sidecar.ur.io/client" "$stage/work/sidecar.ur.io/"
-cp -R "$3/js/package.json" "$3/js/src" "$work/sdk/"
-cp "$recipe/astro.config.mjs" "$work/astro/"
+cp -R "$2/ur.io/astro/package.json" "$2/ur.io/astro/scripts" "$site/astro/"
+cp "$2/ur.io/astro/src/pages/authorize.astro" "$site/astro/src/pages/"
+# the device's consent page, whose policy the site's own check asks for beside it
+cp "$2/ur.io/astro/src/pages/authorize/device.astro" "$site/astro/src/pages/authorize/"
+# what the page reads beside itself, as mmm's built-pages.mjs copies it
+for name in components config content layouts lib styles; do
+    cp -R "$2/ur.io/astro/src/$name" "$site/astro/src/"
+done
+cp -R "$2/ur.io/react/package.json" "$2/ur.io/react/src" "$site/react/"
+cp -R "$3/js/package.json" "$3/js/src" "$site/sdk/"
+cp -R "$2/sidecar.ur.io/client" "$work/mmm/sidecar.ur.io/"
+cp "$recipe/astro.config.mjs" "$site/astro/"
 packages=$(cd -- "$4/ur.io" && pwd -P)
 for package in astro react; do
-    ln -s "$packages/$package/node_modules" "$work/$package/node_modules"
+    ln -s "$packages/$package/node_modules" "$site/$package/node_modules"
 done
 
-cd -- "$work/astro"
+cd -- "$site/astro"
 export ASTRO_TELEMETRY_DISABLED=1 TMPDIR="$work/tmp" WEB1_ISSUER
 export PUBLIC_SITE_URL="$WEB1_ISSUER" PUBLIC_BUILD_ENV=fixture PUBLIC_WALLETCONNECT_PROJECT_ID=web1-offline-fixture
 unset ALLOW_MISSING_PUBLIC_ENV PUBLIC_STRIPE_PUBLISHABLE_KEY

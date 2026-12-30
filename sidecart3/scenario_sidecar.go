@@ -50,6 +50,7 @@ import (
 	"github.com/urnetwork/connect"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/filedoc"
 	"github.com/urnetwork/sidecar/sidecartest"
 
 	"github.com/urnetwork/server"
@@ -104,9 +105,10 @@ type T3SidecarSettings struct {
 	// Told every event of every run of a sidecar, a restart's included, on the sidecar's own dispatch, so it must not
 	// block: what a world listens to for alarms. nil tells nothing.
 	EventTee func(name string, event sidecar.SidecarEvent)
-	// Told the client of each device's config follower once that stands: what keeps a network's log as it lands, since a
-	// client lets go of its first entries. nil tells nothing. Called on the goroutine that made the device.
-	FollowerTee func(name string, client *sidecar.ConfigClient)
+	// Told the client of each config follower of a sidecar as it stands, a restart's included, before the device goes on:
+	// what a case hears its network's log by from the first, since a client lets go of its older entries. nil tells
+	// nothing.
+	ConfigTee func(name string, client *sidecar.ConfigClient)
 	// Told each request api served and its answer, head and body, as the caller sent it: what a case scans for its
 	// canaries. nil tells nothing. Called on the caller's goroutine once api has answered.
 	ApiTee func(request *http.Request, body []byte, status int, answer []byte)
@@ -368,6 +370,14 @@ func (self *t3ApiTransport) RoundTrip(request *http.Request) (*http.Response, er
 func (self *t3ApiTransport) serve(request *http.Request) (*http.Response, error) {
 	if self.api.ctx.Err() != nil {
 		return nil, fmt.Errorf("%s %s: the api closed with its world", request.Method, request.URL.Path)
+	}
+	if err := request.Context().Err(); err != nil {
+		// net/http's transport sends nothing for a caller that has given up already, as a block's last calls have once it is
+		// closed: api's own gate would answer them, after the world took its stand-in away
+		if request.Body != nil {
+			request.Body.Close()
+		}
+		return nil, err
 	}
 	settings := self.api.settings
 	if handler := self.api.serviceHandler(request); handler != nil {
@@ -722,6 +732,10 @@ func StartT3Sidecar(ctx context.Context, net *sidecartest.Net, name string, t3Ap
 	settings.SocketsUrl = t3Api.ServiceOrigin("sockets")
 	settings.DnsUrl = t3Api.ServiceOrigin("dns")
 	settings.Clock = t3Settings.clockFor(settings)
+	if settings.FileDocuments == nil {
+		// as ur's daemon and the apps set it: pictures, workbooks and documents are files of a kind of their own
+		settings.FileDocuments = filedoc.NewTools(nil)
+	}
 	logger := &t3SidecarLogger{name: name, capture: weak.Make(net.Capture()), api: weak.Make(t3Api), maxLevel: t3Settings.MaxLogLevel}
 	settings.Log = logger
 	settings.KeychainSettings.AutoLockTimeout = 0

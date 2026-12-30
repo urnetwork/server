@@ -493,15 +493,15 @@ func (self *userStore3Drops) exportOnDesktop(ctx context.Context, t testing.TB, 
 	return export.run(ctx, t, "log", "--format=%an <%ae> %s", "refs/heads/main")
 }
 
-// Dana sets how long a large file nothing needs any more is kept, and `ur evs rules` says that this release has none.
+// Dana sets how long a large file nothing needs any more is kept, and `ur evs rules` says that the repo has none.
 func (self *userStore3Drops) settle(ctx context.Context, t testing.TB) {
 	t.Helper()
 	laptop := self.world.Laptop
 	if output, err := laptop.run(ctx, "evs", "lfs", self.repoId.String(), "window", "14"); err != nil || !strings.Contains(output, "git-lfs prune window 14 days") {
 		t.Errorf("ur evs lfs does not set the window: %v\n%s", err, output)
 	}
-	if output, err := laptop.run(ctx, "evs", "rules", self.repoId.String(), "show"); err == nil || !strings.Contains(output, "a repo per prefix") {
-		t.Errorf("ur evs rules does not say what stands in for them until they come: %v\n%s", err, output)
+	if output, err := laptop.run(ctx, "evs", "rules", self.repoId.String(), "show"); err != nil || !strings.Contains(output, "has no rules for folders") {
+		t.Errorf("ur evs rules does not say that the repo has none: %v\n%s", err, output)
 	}
 	// each push is a version the phone opens, signed by the laptop, with the notes of the commit the push ends at
 	for push := 1; push <= userStore3PushCount; push += 1 {

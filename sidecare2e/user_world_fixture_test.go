@@ -83,8 +83,8 @@ func newUserSdkWorldAt(t testing.TB, port int, configure ...func(*WorldSettings)
 		}
 		request.URL.Scheme, request.URL.Host = "https", r.Host
 		reply, err := api.RoundTrip(request)
-		if errors.Is(err, http.ErrAbortHandler) {
-			// a service that ended the connection without an answer ends this one so
+		if dial := (*net.OpError)(nil); errors.Is(err, http.ErrAbortHandler) || errors.As(err, &dial) && dial.Op == "dial" {
+			// the service ended the connection before it answered, or no route led to it: the client gets no answer either
 			panic(http.ErrAbortHandler)
 		}
 		if err != nil {

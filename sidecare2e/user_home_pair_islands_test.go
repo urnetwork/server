@@ -346,7 +346,7 @@ func (self *home2Islands) serversHoldNothing(ctx context.Context, t testing.TB) 
 		t.Errorf("an island's content went to the hosted services: %+v", calls)
 	}
 	for _, path := range []string{"/network/config", "/network/statements"} {
-		if calls := world.Ingress.Calls("", "api", path); len(calls) != 0 {
+		if calls := homeLogCallsPastQuestions(world.Ingress.Calls("", "api", path)); len(calls) != 0 {
 			t.Errorf("a pairing went to api's %s: %+v", path, calls)
 		}
 	}

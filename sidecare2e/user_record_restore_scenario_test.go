@@ -454,7 +454,7 @@ func TestE2eUserRec3HostedInterruptions(t *testing.T) {
 		if err != nil || taintedPreview == nil || taintedPreview.Status != "preview" || taintedPreview.PreviewId == "" ||
 			len(taintedPreview.Diff) != 1 ||
 			taintedPreview.Diff[0].Path != taintedPath || taintedPreview.Diff[0].Shell || len(taintedPreview.Conflicts) != 0 {
-			t.Fatalf("preview the tainted run's ordinary file edit: %v", err)
+			t.Fatalf("preview the tainted run's ordinary file edit: %v, %+v", err, taintedPreview)
 		}
 		taintedApproval := approveUserRec3Restore(ctx, t, gate, phone.app, writer, phoneRecord, writerId, tainted, taintedPreview, nil, true,
 			func() { userRestoreCheckFile(t, secondRepo, taintedPath, taintedEdited) })

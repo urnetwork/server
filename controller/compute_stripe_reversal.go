@@ -6,7 +6,11 @@
 //	first time            the lots reversed and the row written, in one transaction
 //	again                 nothing, whatever stands by then, so a credit given back after a dispute was won stays
 //	after a won close     nothing: the money is ours again. The two take the dispute's lock, so neither misses the other
-//	before the credit     what stands is reversed and no row is written, so that the reconciliation asks again
+//	before the credit     what stands is reversed and no row is written, so that the payment's own event, which asks
+//	                      what went back once its credit stands (wentBackBefore), and the reconciliation ask again. A
+//	                      row that the handlers of plans wrote meanwhile, as matching nothing, isn't taken for done
+//
+// A plan's month goes back with the Pro that it brought (endTierPro).
 //
 // A Team's invoice also bought seats, so its row is written by the handler of those (stripeHandleRefundInConn), after its
 // blocks. Everything else is a person's own, and written here. The reconciliation finds a refund or a dispute whose event
@@ -75,6 +79,8 @@ func (self *ComputeServerStripe) reverseOnce(ctx context.Context, reversal *comp
 		return outcome, err
 	}
 	finish := func() {}
+	// the whole payment is gone, and no close has given it back
+	wentBack := false
 	server.HandleError(func() {
 		server.Tx(ctx, func(tx server.PgTx) {
 			outcome, finish = computeStripeReversalOutcome{}, func() {}
@@ -83,11 +89,12 @@ func (self *ComputeServerStripe) reverseOnce(ctx context.Context, reversal *comp
 				model.LockStripeDisputeInTx(tx, ctx, reversal.ids[0])
 				won = model.StripeDisputeWonInTx(tx, ctx, reversal.ids[0])
 			}
+			wentBack = !won && !reversal.byLedger && !reversal.partial
 			if model.StripeReversalsKnownInTx(tx, ctx, reversal.ids) {
 				return
 			}
 			settled := true
-			if !won && !reversal.byLedger && !reversal.partial {
+			if wentBack {
 				outcome.reversed, settled, finish = self.reverseInTx(tx, ctx, reversal, now)
 			}
 			if reversal.team || !settled {
@@ -113,7 +120,39 @@ func (self *ComputeServerStripe) reverseOnce(ctx context.Context, reversal *comp
 	if outcome.recorded && reversal.partial && !reversal.byLedger {
 		sidecarcontroller.ComputeRaiseAlarm(self.deps.Env(), ComputeAlarmPurchaseRefundPartial)
 	}
-	return outcome, nil
+	if wentBack && reversal.intentId != "" {
+		// asked at a repeat too, whose first may have failed here
+		returnErr = self.endTierPro(ctx, reversal.intentId)
+	}
+	return outcome, returnErr
+}
+
+// Ends the Pro of the period that intentId paid for, where that is a plan's month, as a store's refund does
+// (compute_tier_pro.go; server/PRO-GRANT-CYCLE.md). An upgrade's invoice brought no Pro of its own, so its reversal
+// leaves the month's. Done once, however often told.
+func (self *ComputeServerStripe) endTierPro(ctx context.Context, intentId string) error {
+	lot, err := self.lotOf(ctx, intentId)
+	if err != nil || lot == nil || lot.Kind != sidecarmodel.ComputeLotKindSubscription {
+		return err
+	}
+	client, err := self.client()
+	if err != nil {
+		return err
+	}
+	invoiceIds := []string{}
+	params := &stripe.InvoicePaymentListParams{Payment: &stripe.InvoicePaymentListPaymentParams{
+		Type: stripe.String("payment_intent"), PaymentIntent: stripe.String(intentId),
+	}}
+	for payment, err := range client.V1InvoicePayments.List(ctx, params).All(ctx) {
+		if err != nil {
+			return fmt.Errorf("compute stripe: the invoice that %s paid: %w", intentId, err)
+		}
+		if payment.Invoice != nil && payment.Invoice.ID != "" {
+			invoiceIds = append(invoiceIds, payment.Invoice.ID)
+		}
+	}
+	_, err = ComputeTierEndPro(ctx, invoiceIds...)
+	return err
 }
 
 // Reverses the lots of reversal's payment in tx. settled is false while its credit is not written whole. Raises its errors.

@@ -45,6 +45,7 @@ full stack - sidecare2e TestE2eHostsVerifyServiceTokensUnderTheirInjectedKeys
 full stack - sidecare2e TestE2eEvsConcurrency
 full stack - sidecare2e TestE2eGkmConcurrency TestE2eGkmConcurrencyReform TestE2eGkmConcurrencySecondDevice TestE2eGkmConcurrencyExactRaceHoldsEachRotatorToWhatItRacedFor
 full stack - sidecare2e TestE2eBlogger TestE2eBloggerChangeAfterTheReadersOwnRead
+full stack - sidecare2e TestE2eItBridge TestE2eItBridgeStatic TestE2eItBridgeNeverDirect TestE2eItBridgeRouteGrants TestE2eItBridgeShares TestE2eItBridgeLinksPastSidecarClients
 full stack - sidecare2e TestE2eItBridge TestE2eItBridgeStatic TestE2eItBridgeRouteGrants TestE2eItBridgeShares TestE2eItBridgeLinksPastSidecarClients TestE2eItBridgeNeverDirect
 full stack - sidecare2e TestE2eMailConcurrency TestE2eMailReportSeal TestE2eMailInternetSenderVerdicts
 full stack - sidecare2e TestE2eOutsidePartiesMailReports tags=sidecar_testhooks
@@ -59,7 +60,8 @@ full stack - sidecare2e TestComputeWorldStartsTheComputeBlock TestComputeBudgetR
 full stack - sidecare2e TestComputePurchaseCreditsOnce TestComputeRefundRules TestComputePromoRedemptionRules TestComputePromoConcurrentRedemption
 full stack - sidecare2e TestComputeSpendViewMatchesCharges TestComputeOperationRowWritesPerCall TestComputePrivacyOnTheLocalStack
 full stack - sidecare2e TestComputeLedgerConcurrencyWithRedisLoss TestComputeBrokerBurstAcrossRedisLoss
-full stack - sidecare2e TestE2eGatewayConcurrentSessions TestE2eGatewaySignedSessionsAcrossRestart TestE2eAgentsConcurrentThread
+full stack - sidecare2e TestE2eGatewayConcurrentSessions TestE2eAgentsConcurrentThread
+full stack - sidecare2e TestE2eGatewaySignedSessionsAcrossRestart tags=sidecar_testhooks
 full stack - sidecare2e TestE2eHarnessRunToolsReachBothHarnesses TestE2eHarnessRunWaitsForItsOwnApproval tags=sidecar_testhooks
 full stack - sidecare2e TestSidecarVerifiesAPeerWhoseKeyCameLate tags=sidecar_testhooks
 
@@ -67,16 +69,18 @@ full stack - sidecare2e TestSidecarVerifiesAPeerWhoseKeyCameLate tags=sidecar_te
 full stack - sidecare2e TestE2eSitePageHarnessCarrier
 full stack - sidecare2e TestWorldBurstSeedOverride TestWorldTierIndexerFixture TestTeeLatePlacementClaims TestTeePluralForms
 # Not scheduled: TestUserModelEngineFixture, for it is the model engine that a test starts as a process of its own.
+# Not scheduled: TestUserSpamModelFixture, for it is the model engine that a test starts as a process of its own.
 # Not scheduled: TestUserDec8HarnessProcess, for it is the Harness that TestE2eUserDec8 starts as a process of its own.
 # Not scheduled: TestUserPay2AgentProcess, for it is the agent that TestE2eUserPay2 starts as a process of its own.
 # Not scheduled: TestLogin, for it is a line of the repository that TestE2eUserDue27 makes, and no test.
 # Not scheduled: TestLogout, for it is a line of the repository that TestE2eUserDue27 makes, and no test.
 full stack - sidecare2e TestBw6FiledTellsADoneFromWhatComesOnItsOwnTime TestUserBot3TalkerAnswersEachMessageOnce TestUserFindOwnPassIsToldFromASearch tags=sidecar_testhooks
 # What the programs of the sdk's one-app journeys (cgo/alone) are built with is what their server signs with.
+full stack - sidecare2e TestAloneHomeOfACaller TestAloneDoorNamesSupportAsTheExchangeDoes TestAloneWorldAuthorityIsThePages TestAloneWorldCloudReleaseIsTheAppsRelease TestAloneWorldPolicyIsTheAppsPolicy TestAloneWorldRootIsTheAppsRoot tags=sidecar_testhooks
 full stack - sidecare2e TestAloneDoorNamesSupportAsTheExchangeDoes TestAloneHomeOfACaller TestAloneWorldAuthorityIsThePages TestAloneWorldCloudReleaseIsTheAppsRelease TestAloneWorldPolicyIsTheAppsPolicy TestAloneWorldRootIsTheAppsRoot tags=sidecar_testhooks
 # Not scheduled: TestAloneWorld, for it is the server that the sdk's one-app journeys (cgo/alone) start for themselves.
 # Not scheduled: TestAloneReleasePolicy, for it writes the policy that the journeys' programs are built with, and checks nothing.
-full stack - sidecare2e TestUserVariantIngressBoundsItsLog TestUserVariantIngressCutsADeviceWhileItSends TestUserVariantIngressCutsAnswers TestUserVariantIngressCutsOnceTheTransferBegan TestUserVariantIngressFaultsCountWhereTheyActed TestUserVariantIngressForgetsAPlatformSocketThatEnded TestUserVariantIngressHoldsACallNobodyAnswers TestUserVariantIngressNamesTheDeviceOfEachCall TestUserVariantIngressRefusesAnotherOrigin TestUserVariantIngressTakesOneDeviceOffline TestUserVariantPathNamesNoId tags=sidecar_testhooks
+full stack - sidecare2e TestUserVariantIngressBoundsItsLog TestUserVariantIngressCutsADeviceWhileItSends TestUserVariantIngressCutsAnswers TestUserVariantIngressCutsOnceTheTransferBegan TestUserVariantIngressFaultsCountWhereTheyActed TestUserVariantIngressForgetsAPlatformSocketThatEnded TestUserVariantIngressHoldsACallNobodyAnswers TestUserVariantIngressNamesTheDeviceOfEachCall TestUserVariantIngressRefusesAnotherOrigin TestUserVariantIngressTakesOneDeviceOffline TestUserVariantLogQuestionIsToldByItsKind TestUserVariantPathNamesNoId tags=sidecar_testhooks
 full stack - sidecare2e TestStore5NativeSeedRefusesAnEmptyOrMismatchedSignedHistory TestStore5NativeSeedRefusesOtherAvailabilityAndProcessErrors TestStore5NativeSeedRespectsCancelledCaseContext TestStore5NativeSeedWaitsForOnlyTheObservedKeyAvailability tags=sidecar_testhooks
 full stack - sidecare2e TestDueClockKeepsWallAndMonotonicTogether TestUserDay3MxPrivacyScope TestUserLife2TlsFleetPrivacyScope TestUserStoreWriteGateDistinctWriters tags=sidecar_testhooks
 
@@ -113,20 +117,13 @@ full stack - sidecare2e TestE2eMailCategoryLooksLikeOrdinaryMail TestE2eIndexerE
 full stack - sidecare2e TestE2eIndexerEnclaveReceivesAColleaguesFirstMail TestE2eHome8LogStays TestE2eTool1TermsOpenPaidSearch tags=sidecar_testhooks
 
 # The real programs in the hands of a person, and a real mail server beside them.
-# Not scheduled: TestE2eMailUnderRealProofsToAServerOnTls12WithDataAlone, for no campaign gives it a built smtpproofcheck (UR_E2E_PROOF_CHECK).
-# Not scheduled: TestE2eMailUnderRealProofsToAServerOnTls13WithChunking, for no campaign gives it a built smtpproofcheck (UR_E2E_PROOF_CHECK).
-# Not scheduled: TestE2eUserPhoneMailsTheInternet, for no campaign gives it a built smtpproofcheck (UR_E2E_PROOF_CHECK).
-# Not scheduled: TestE2eUserBounce1, for BOUNCE-1 has no row in user-tests.tsv yet. bounce1-private.sh runs it beside a real Postfix.
-# Not scheduled: TestE2eUserTerminalDevicePage, for no campaign gives it the site's page walk and its node (UR_E2E_DEVICE_PAGE_WALK, UR_E2E_DEVICE_PAGE_NODE).
-# Not scheduled: TestE2eUserTerminalInviteEndsWithItsInviter, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
-# Not scheduled: TestE2eUserTerminalInviteLetsAPersonIn, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
-# Not scheduled: TestE2eUserTerminalMailInsideTheNetworkOnCommunity, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
-# Not scheduled: TestE2eUserTerminalMailInsideTheNetworkOnPro, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
-# Not scheduled: TestE2eUserTerminalMailWithTheInternetAndANameOnCommunity, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
-# Not scheduled: TestE2eUserTerminalMailWithTheInternetOnCommunity, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
-# Not scheduled: TestE2eUserTerminalMailWithTheInternetOnPro, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
-# Not scheduled: TestE2eUserTerminalRepositoriesOnCommunity, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
-# Not scheduled: TestE2eUserTerminalRepositoriesOnPro, for no campaign gives it a computer account's password (UR_E2E_UNLOCK_PASSWORD).
+# Mail that a device really proves, checked by smtpedge's own program. What these and the next rows need is in container/needs.tsv.
+nightly stack - sidecare2e TestE2eMailUnderRealProofsToAServerOnTls12WithDataAlone TestE2eMailUnderRealProofsToAServerOnTls13WithChunking
+nightly stack - sidecare2e TestE2ePhoneMailsTheInternet tags=sidecar_testhooks
+# A person who has nothing but the real `ur` in a terminal, and answers its unlock with the password of the container's own account.
+nightly stack - sidecare2e TestE2eTerminalInviteLetsAPersonIn TestE2eTerminalInviteEndsWithItsInviter TestE2eTerminalDevicePage tags=sidecar_testhooks
+nightly stack - sidecare2e TestE2eTerminalMailInsideTheNetworkOnCommunity TestE2eTerminalMailInsideTheNetworkOnPro TestE2eTerminalRepositoriesOnCommunity TestE2eTerminalRepositoriesOnPro tags=sidecar_testhooks
+nightly stack - sidecare2e TestE2eTerminalMailWithTheInternetOnCommunity TestE2eTerminalMailWithTheInternetOnPro TestE2eTerminalMailWithTheInternetAndANameOnCommunity tags=sidecar_testhooks
 
 # The release kit: installing, updating and removing ur by every method.
 full stack - sidecare2e TestE2eReleaseKitInstallsAndUpdatesByEveryMethod TestE2eReleaseKitRefusesABrokenRelease TestE2eReleaseKitSurvivesACutUpdate TestE2eReleaseKitChangesItsKeys TestE2eReleaseKitReplaysExpiresAndSendsWithoutEnd TestE2eReleaseKitServesARegistryToNpm TestE2eReleaseKitFindsAHomesHarnesses TestE2eReleaseKitUninstallsWhatItInstalled
@@ -137,7 +134,7 @@ full stack - sidecare2e TestUserVariantMailWorldGivesAnAddress TestUserVariantRe
 
 # What the planned cases leave to a test of its own, once a campaign: the site's page and its local model, imports, disclosures,
 # approvals, a TEE model's calls and the hosted bridge.
-full stack - sidecare2e TestE2eSitePageBecomesADevice TestE2eSitePageFiles tags=sidecar_testhooks
+full stack - sidecare2e TestE2eSitePageBecomesADevice TestE2eSitePageFiles TestE2eSitePageLetsAnEnclaveUseKeys tags=sidecar_testhooks
 full stack - sidecare2e TestE2eSite2EnginePolicy TestE2eSite2SharesEngineAcrossTabs TestE2eSite2ModelEvictionKeepsPageWorkerState TestE2eSite2RestartsEngineAfterGpuLoss tags=sidecar_testhooks
 full stack - sidecare2e TestE2eImportRoomWorld TestE2eImp1Featured TestE2eImp1Get TestE2eImp3Reference TestE2eImp3Share TestE2eImp4Phases TestE2eImp5Wake TestE2eImp5Limits TestE2eImp5RunWakes tags=sidecar_testhooks
 full stack - sidecare2e TestE2eSafe1ExplicitApproval TestE2eSafe1FetchWithRecordedVerdict TestE2eSafe2NoticeReadback TestE2eSafe2DisclosureChangedIndicator TestE2eSafe2SettingsDisclosureInventory tags=sidecar_testhooks
@@ -222,6 +219,7 @@ user stack hosted sidecare2e TestE2eUserWeb1CtAlarm tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserWeb1CtAlarm tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserWeb1Unverified tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserWeb1Chromium tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserWasm1 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserTeam1
 user stack hosted sidecare2e TestE2eUserTeam5
 user stack hosted sidecare2e TestE2eUserTeam5AppAndTerminal tags=sidecar_native_s5
@@ -307,9 +305,13 @@ user stack hosted sidecare2e TestE2eUserBot3Team
 user stack node sidecare2e TestE2eUserBot5
 user stack node sidecare2e TestE2eUserBot5Terminal
 user stack node sidecare2e TestE2eUserBot5OtherMember
+user stack node sidecare2e TestE2eUserBot5TeamSession
+user stack node sidecare2e TestE2eUserBot5OneSession
 user stack node sidecare2e TestE2eUserBot5DeskSession
 user stack node sidecare2e TestE2eUserBot5Page tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMail2
+# DNS alone refuses the mail here. bounce1-private.sh runs the same test beside a real Postfix, which the container has not.
+user stack hosted sidecare2e TestE2eUserBounce1
 user stack hosted sidecare2e TestE2eUserTeam2
 user stack hosted sidecare2e TestE2eUserTeam3
 user stack hosted sidecare2e TestE2eUserStart3 tags=sidecar_native_s5
@@ -419,6 +421,7 @@ user stack hosted sidecare2e TestE2eUserStart4WithheldRemoval
 user stack hosted sidecare2e TestE2eUserStart4DevicesAgreeAtEachStart
 user stack hosted sidecare2e TestE2eUserStart5 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserStart5 tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStart5CodeAtTerminal tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart5ForkedLog tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart5KeptVeto tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStart5Team tags=sidecar_native_s5
@@ -445,6 +448,7 @@ user stack island sidecare2e TestE2eUserHome2PairedAgent tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserHome2BrowserIsNotOffered tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserHome2DaemonBinding tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome3 tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome3LaptopReadsOn tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome3OlderHead tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome3StoreFull tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome3TwoClaimants tags=sidecar_native_s5
@@ -456,6 +460,7 @@ user stack store sidecare2e TestE2eUserHome4MailMerges tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserHome4Page tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4StoreMovesToAnotherComputer tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4StoreMovesPastAnErasure tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserHome4BranchesMove tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4StopsHoldingStorage tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome4RemovalGivenUp tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserHome4StopsHoldingStorage tags=sidecar_native_s5
@@ -477,9 +482,11 @@ user stack hosted sidecare2e TestE2eUserStore3Page tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStore3LfsPrune tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserStore3LfsPrune tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserStore3LfsPruneRefuses tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserMail6Model tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMail6Model tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserMail6Model tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserMail6SealedModel tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserMail6ModelSwitch tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMail6 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserMail6 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserWeb5
@@ -514,6 +521,7 @@ user stack store sidecare2e TestE2eUserHome5MailWaitsWhileFull tags=sidecar_nati
 user stack island sidecare2e TestE2eUserHome5MailWaitsWhileFull tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserHome5HostedMailQuotaCustody
 user stack store-to-hosted sidecare2e TestE2eUserHome7 tags=sidecar_native_s5
+user stack store-to-hosted sidecare2e TestE2eUserHome7Offer tags=sidecar_native_s5
 user stack store-to-hosted sidecare2e TestE2eUserHome7Move tags=sidecar_native_s5
 user stack store-to-hosted sidecare2e TestE2eUserHome7ReserveFails tags=sidecar_native_s5
 user stack store-to-hosted sidecare2e TestE2eUserHome7TeamMovesUp tags=sidecar_native_s5
@@ -594,11 +602,13 @@ user stack node sidecare2e TestE2eUserSite3Desktop tags=sidecar_native_s5
 user stack fixture sidecare2e TestE2eUserSite4 tags=sidecar_native_s5
 user stack fixture sidecare2e TestE2eUserSite4Fill tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite5 tags=sidecar_native_s5
+# Not scheduled: TestE2eUserSite5OtherBrowser, for ur.io has no way yet to a browser that waits (DESIGN-UI.md TM3, owner decision 1476).
 user stack node sidecare2e TestE2eUserSite6 tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite6Community tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite3Community tags=sidecar_native_s5
 user stack node sidecare2e TestE2eUserSite7 tags=sidecar_native_s5
 user stack headless sidecare2e TestE2eUserSite7 tags=sidecar_native_s5
+user stack headless sidecare2e TestE2eUserSite11
 user stack store sidecare2e TestE2eUserLife3 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet2 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet2Offices
@@ -621,6 +631,7 @@ user stack island sidecare2e TestE2eUserHome9ReceiverMoves tags=sidecar_native_s
 user stack store sidecare2e TestE2eUserHome10 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserHome10 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserHome11 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserHome12 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome13 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserHome13LostHolder tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserLife2
@@ -636,6 +647,7 @@ user stack hosted sidecare2e TestE2eUserWeb6ZoneWatch
 user stack two-versions sidecare2e TestE2eUserLife6
 # Not scheduled: TestE2eUserLife6HostedEvsProcessRollback, for TestE2eUserLife6 runs it itself; life6-stock-private.sh runs it alone.
 user stack two-versions sidecare2e TestE2eUserLife6EveryBlock
+user stack two-versions sidecare2e TestE2eUserLife6FormatTurnOn tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserLife7
 user stack default sidecare2e TestE2eUserLife7EachNotice
 user stack default sidecare2e TestE2eUserLife7TwoNetworks
@@ -659,6 +671,7 @@ user stack hosted sidecare2e TestE2eUserNet4 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserNet4Traffic
 user stack hosted sidecare2e TestE2eUserStore4
 user stack hosted sidecare2e TestE2eUserStore4Laptops tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserStore4OlderNames
 # Not scheduled: TestE2eUserStore4 on store, for TestE2eUserStore4Erasure is the whole case there.
 user stack store sidecare2e TestE2eUserStore4Erasure tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserPay4
@@ -677,7 +690,7 @@ user stack default sidecare2e TestE2eUserPay7BrokerStop
 user stack default sidecare2e TestE2eUserPay7Harness
 user stack default sidecare2e TestE2eUserPay7RedisLost
 user stack default sidecare2e TestE2eUserPay7Search
-user stack hosted sidecare2e TestE2eUserStore5 tags=sidecar_native_s5,sidecar_page_console
+user stack hosted sidecare2e TestE2eUserStore5 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserStore5 tags=sidecar_native_s5
 user stack fixture sidecare2e TestE2eUserNet5
 user stack hosted sidecare2e TestE2eUserNet6 tags=sidecar_native_s5
@@ -1039,7 +1052,7 @@ user stack default sidecare2e TestE2eUserTee7
 user stack default sidecare2e TestE2eUserTee8
 # Not scheduled: TestE2eUserTee8SellerPrice, for no reader of a seller's own price is approved (QD-2130).
 user stack default sidecare2e TestE2eUserTee9
-# Not scheduled: TestE2eUserTee9CheapestBy, for nothing can offer Cheapest by without a second seller and a reader of its prices (QD-2179, QD-2181).
+# Not scheduled: TestE2eUserTee9CheapestBy, for nothing can offer Cheapest by without a second seller and an approved reader of its prices (QD-2179, QD-2181).
 user stack default sidecare2e TestE2eUserTee10
 # Not scheduled: TestE2eUserTee10InferenceSmt, for a device reads a TEE seller's evidence of type tdx alone, so no seller's SEV-SNP machine can be called.
 user stack default sidecare2e TestE2eUserTee10OwnCloudEnclave
@@ -1085,9 +1098,9 @@ user stack default sidecare2e TestE2eUserInst22Team tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst23 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst24 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst25 tags=sidecar_native_s5
-# Not scheduled: TestE2eUserInst26Repair, for only a prefix write rule makes a mirror ignore a path, and those rules come after launch (owner decision 586, QD-1032).
 user stack store sidecare2e TestE2eUserInst26 tags=sidecar_native_s5
 user stack island sidecare2e TestE2eUserInst26 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserInst26Repair tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst27 tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserInst23Gateway
 user stack node sidecare2e TestE2eUserInst20
@@ -1220,6 +1233,7 @@ user stack default sidecare2e TestE2eUserScrub7
 user stack default sidecare2e TestE2eUserScrub8
 user stack default sidecare2e TestE2eUserScrub9
 user stack default sidecare2e TestE2eUserScrub10 tags=sidecar_native_s5
+user stack default sidecare2e TestE2eUserScrub10BotAtUrIo tags=sidecar_native_s5
 user stack default sidecare2e TestE2eUserScrub10Phone tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserScrub11 tags=sidecar_testhooks
 user stack default sidecare2e TestE2eUserScrub12Laptop tags=sidecar_testhooks
@@ -1494,6 +1508,8 @@ user stack hosted sidecare2e TestE2eUserBw11 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw11 tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw11Model tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw11Model tags=sidecar_native_s5
+user stack hosted sidecare2e TestE2eUserBw11DeskModel tags=sidecar_native_s5
+user stack store sidecare2e TestE2eUserBw11DeskModel tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserBw12 tags=sidecar_native_s5
 user stack store sidecare2e TestE2eUserBw12 tags=sidecar_native_s5
 

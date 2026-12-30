@@ -587,9 +587,9 @@ func holdNoticeSurfaces(t testing.TB, surfaces map[string]string) {
 		}
 	}
 	for name, text := range surfaces {
-		// a page that names the tool in passing sends its reader to the guide
-		if !held[name] && noticeNamesFetch.MatchString(text) && !strings.Contains(text, "/docs/mcp") {
-			t.Errorf("%s names the server's fetch and neither discloses it nor links the guide", name)
+		// a page that names the tool in passing sends its reader to the guide, or to the agents' one, which is held above
+		if !held[name] && noticeNamesFetch.MatchString(text) && !strings.Contains(text, "/docs/mcp") && !strings.Contains(text, "(https://ur.io/agents.md)") {
+			t.Errorf("%s names the server's fetch and neither discloses it nor links a guide", name)
 		}
 		if strings.Contains(noticeReads(text), "servers see neither the URL nor the page") {
 			t.Errorf("%s gives the server's fetch the device's privacy", name)

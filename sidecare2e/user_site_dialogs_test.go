@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/sdk"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -39,6 +40,14 @@ const (
 	siteDialogLeft       = "I left the gate's code out."
 	siteDialogTyped      = "synthetic-alarm-5830-Straße"
 	siteDialogDismissed  = "synthetic-alarm-1964-Brücke"
+
+	// the buttons of the key origin's sheets
+	siteDialogSubmit  = "Submit"
+	siteDialogConfirm = "Confirm with your passkey"
+	siteDialogCancel  = "Cancel"
+
+	// what the sheet says once a passkey's prompt was dismissed
+	siteDialogPromptAgain = "Your passkey didn’t confirm this. Try again, or cancel."
 )
 
 // The release a case signs for the page's test build, which reads it as testPageRelease: the policy with its signature
@@ -80,112 +89,61 @@ func newSitePageRelease(model *computetest.ScriptedModel, policies *computetest.
 	return release
 }
 
-// An agent's request for something private as a page of ur.io's knows it (the sdk's humanInput controller): what the agent
-// wants, and nothing of what the person types for it, which the key origin's own sheet takes (T42).
-type sitePagePrivateRequest struct {
-	RequestId   string `json:"request_id"`
-	Unverified  bool   `json:"unverified"`
-	EndedReason string `json:"ended_reason"`
+// What an agent asks the person for in private: what the page itself knows of it, by the sdk's view, and what the person
+// sees on the key origin's sheet over the page.
+type sitePagePrivateInput struct {
+	Told *struct {
+		RequestId    string `json:"request_id"`
+		PendingCount int    `json:"pending_count"`
+		Unverified   bool   `json:"unverified"`
+	} `json:"private_input"`
+	// why the page has no view of the requests, empty where it has one
+	Refused string `json:"refused"`
+	// how each sheet that the page had laid ended, which is all it hears of one
+	Outcomes []string       `json:"outcomes"`
+	Shown    *sitePageSheet `json:"front"`
 }
 
-// The key origin's private input sheet as the person reads it, empty where none lies over the page.
-type sitePagePrivateShown struct {
-	Words  string `json:"words"`
-	Fields []struct {
-		Type     string `json:"type"`
-		Masked   bool   `json:"masked"`
-		Filled   bool   `json:"filled"`
-		Checked  bool   `json:"checked"`
-		Disabled bool   `json:"disabled"`
-	} `json:"fields"`
-	Buttons []string `json:"buttons"`
-}
-
-// What the person does at the private input sheet over tab's page (frame_dom.mjs's act), or nothing: they look.
-func (self *sitePage) PrivateInput(ctx context.Context, t testing.TB, tab string, act map[string]any) *sitePagePrivateShown {
+// What the person does at the sheet on tab (frame_dom.mjs's act), or nothing: they look. With watch, a language, the page
+// opens its view of the requests first, as every page of the app does.
+func (self *sitePage) PrivateInput(ctx context.Context, t testing.TB, tab string, act map[string]any) *sitePagePrivateInput {
 	t.Helper()
-	view := struct {
-		Shown *sitePagePrivateShown `json:"shown"`
-	}{}
-	self.reply(t, "private input", self.mustAsk(ctx, t, "private input", map[string]any{"tab": tab, "private_input": act})).into(t, &view)
-	if view.Shown == nil {
-		t.Fatalf("%s says nothing of its private input sheet\n%s", tab, self.diagnosis())
-	}
-	return view.Shown
+	view := &sitePagePrivateInput{}
+	self.reply(t, "private input", self.mustAsk(ctx, t, "private input", map[string]any{"tab": tab, "private_input": act})).into(t, view)
+	return view
 }
 
-// A private input sheet that lies over a page.
-type sitePagePrivateSheet struct {
-	Shown *sitePagePrivateShown
-	view  *sitePageView
-	ended <-chan *sitePageCalled
-}
-
-// Waits until view has a request for something private, the one before again where unverified, and has the key origin ask the
-// person for it, as the bot tab does (PrivateInput.jsx).
-func (self *sitePageView) AwaitPrivateSheet(ctx context.Context, t testing.TB, unverified bool) *sitePagePrivateSheet {
+// Waits until the person sees on tab what is wanted.
+func (self *sitePage) AwaitPrivateInput(ctx context.Context, t testing.TB, tab string, what string, wanted func(view *sitePagePrivateInput) bool) *sitePagePrivateInput {
 	t.Helper()
-	self.Await(ctx, t, "request for something private", func(raw string) bool {
-		shown := &sitePagePrivateRequest{}
-		return json.Unmarshal([]byte(raw), shown) == nil && shown.RequestId != "" && shown.Unverified == unverified
-	})
-	sheet := &sitePagePrivateSheet{view: self,
-		ended: self.page.callAway(ctx, self.tab, "enterPrivate", map[string]any{"view": self.id, "language": "en", "theme": "dark"})}
-	var over *sitePageCalled
-	if err := self.page.await(ctx, func() bool {
-		select {
-		case over = <-sheet.ended:
-			return true
-		default:
-		}
-		sheet.Shown = self.page.PrivateInput(ctx, t, self.tab, map[string]any{})
-		return sheet.Shown.Words != ""
+	var view *sitePagePrivateInput
+	if err := self.await(ctx, func() bool {
+		view = self.PrivateInput(ctx, t, tab, map[string]any{})
+		return view.Told != nil && wanted(view)
 	}); err != nil {
-		t.Fatalf("no private input sheet lies over %s: %v\n%s", self.tab, err, self.page.diagnosis())
+		t.Fatalf("%s does not come to %s: %+v, %+v (%v)\n%s", tab, what, view, view.Shown, err, self.diagnosis())
 	}
-	if over != nil {
-		t.Fatalf("the private input sheet over %s ended before anyone read it: %s %v\n%s", self.tab, over.raw, over.err, self.page.diagnosis())
-	}
-	return sheet
+	return view
 }
 
-// The person answers the sheet, and the page hears how it ended alone.
-func (self *sitePagePrivateSheet) Answer(ctx context.Context, t testing.TB, act map[string]any, outcome string) {
-	t.Helper()
-	page := self.view.page
-	page.PrivateInput(ctx, t, self.view.tab, act)
-	select {
-	case over := <-self.ended:
-		if over.err != nil {
-			t.Fatalf("the private input sheet in the browser: %v\n%s", over.err, page.diagnosis())
-		}
-		told := struct {
-			Sheet map[string]string `json:"sheet"`
-		}{}
-		reply := page.reply(t, "the private input sheet", over.raw)
-		reply.into(t, &told)
-		if !reply.Ok || !maps.Equal(told.Sheet, map[string]string{"outcome": outcome}) {
-			t.Fatalf("%s heard %s of the private input sheet, want %s\n%s", self.view.tab, reply.raw, outcome, page.diagnosis())
-		}
-	case <-ctx.Done():
-		t.Fatalf("%s was not told how the private input sheet ended: %v\n%s", self.view.tab, ctx.Err(), page.diagnosis())
-	}
-	if shown := page.PrivateInput(ctx, t, self.view.tab, map[string]any{}); shown.Words != "" {
-		t.Errorf("%s still shows %q", self.view.tab, shown.Words)
-	}
+// Nothing is asked, and no sheet stands over the page.
+func (self *sitePagePrivateInput) isNone() bool {
+	return self.Told.RequestId == "" && self.Shown.Words == ""
 }
 
-// The sheet over tab's page that asks for the passkey on what the person typed, which it says nothing of.
-func (self *sitePage) awaitPrivateConfirm(ctx context.Context, t testing.TB, tab string) {
-	t.Helper()
-	sheet := self.AwaitSheet(ctx, t, tab, "confirm the private input")
-	said, err := json.Marshal(sheet.Args)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if sheet.Name != "confirm" || sheet.Args.Act == nil || sheet.Args.Act.Save != "private_input" || siteDialogHolds(string(said)) {
-		t.Fatalf("%s asks for the passkey with %+v", tab, sheet)
-	}
+// The page has no view of any request and shows none, as a tab beside the one whose Worker holds the network (D-SDK-18).
+func (self *sitePagePrivateInput) isElsewhere() bool {
+	return self.Told == nil && self.Refused == "unavailable" && self.Shown.Words == "" && len(self.Outcomes) == 0
+}
+
+// The sheet that has the agent's request stands over the page.
+func (self *sitePagePrivateInput) isAsking() bool {
+	return self.Told.RequestId != "" && slices.Contains(self.Shown.Buttons, siteDialogSubmit)
+}
+
+// The sheet after it, which lets what was typed go with the browser's passkey.
+func (self *sitePagePrivateInput) isConfirming() bool {
+	return slices.Contains(self.Shown.Buttons, siteDialogConfirm)
 }
 
 // The dialogs the bot waits on, as tab draws them.
@@ -234,14 +192,15 @@ func newSiteDialogClose(t *testing.T, name string) *caseClose {
 }
 
 // The end of a journey on the page's dialogs, over what Sam's devices and the page signed, in its order. The laptop's
-// admission of the page confirms it for its owner in the same act.
+// admission of the page confirms it for its owner in the same act. The vault is made by whichever of Sam's devices stands
+// first (DESIGN 11.12), which every record may hold.
 func (self *userSite3) finishDialogs(ctx context.Context, t testing.TB, statements ...string) {
 	t.Helper()
 	record := holdSiteNetwork(self.closing, self.Network, self.Owner.Follower().Client(), map[sidecar.Id]string{
 		self.Owner.Sidecar().Identity().SidecarId: "first device", self.Laptop.Binding.SidecarId: userVariantLaptop,
 		self.phone.id(): userVariantPhone, self.pageId: "browser",
 	})
-	for _, statement := range append([]string{"sidecar_admit by first device", "sidecar_admit by first device", "repo_create(vault) by phone"}, statements...) {
+	for _, statement := range append([]string{"sidecar_admit by first device", "sidecar_admit by first device"}, statements...) {
 		kind, signer, _ := strings.Cut(statement, " ")
 		record.Holds(kind, signer)
 	}
@@ -251,10 +210,10 @@ func (self *userSite3) finishDialogs(ctx context.Context, t testing.TB, statemen
 // The part of HUMAN-10's audit that is ur.io's, with MODEL-3's and SAFE-2's text read on the page. A new version of the
 // text about Sam's notes is out when his bot at ur.io first writes one: the page shows it whole, an answer of the
 // dialog's accepts nothing, and what Sam accepts there his phone reads as accepted. The note takes a code only Sam knows.
-// The key origin's own sheet asks him for it (T42, D-UI-78): his page and his other tab know what the bot wants and hear
-// nothing of what he types, the code leaves once his passkey confirms it, reaches the one note and nothing else, and a sheet
-// he cancels sends nothing. A passkey sheet he leaves neither: the same request asks him again. With chaos evs takes one of
-// the page's calls while his bot works, and its answer is lost.
+// The key origin's own sheet asks him for it (T42, D-UI-78): his page knows what the bot wants, his other tab knows of no
+// request, and neither hears what he types. The code leaves once his passkey confirms it, reaches the one note and nothing
+// else, and a sheet he cancels sends nothing. A passkey sheet he leaves neither: the same request asks him again. With
+// chaos evs takes one of the page's calls while his bot works, and its answer is lost.
 func TestE2eUserHuman10Page(t *testing.T) {
 	run := newUserVariantRun(t, "HUMAN-10", "default")
 	requireUserSdkFixture(t)
@@ -268,29 +227,18 @@ func runUserHuman10Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	self, ctx, pageSettings := openUserSite3(t, run, closing, admitSiteDialogPage)
 	app, core := self.Phone.app, self.Phone.app.Core()
 	services, repoId := self.connectNotes(ctx, t)
-	pageSettings.Release, pageSettings.Draws = newSitePageRelease(self.browser, services.policies, services.signed, nil), true
+	pageSettings.Release = newSitePageRelease(self.browser, services.policies, services.signed, nil)
 	self.openPage(ctx, t, pageSettings)
 	page, notes := self.page, services.microsoftNotes
 	self.sealToPage(ctx, t, repoId)
 	page.Open(ctx, t, "beside")
-	// each tab knows of the bot's requests, as the app's shell does on every page of it
-	wanted := map[string]*sitePageView{}
-	requireNone := func() {
-		t.Helper()
-		for _, tab := range []string{"chat", "beside"} {
-			wanted[tab].Await(ctx, t, "end of the bot's requests", func(raw string) bool {
-				request := &sitePagePrivateRequest{}
-				return json.Unmarshal([]byte(raw), request) == nil && request.RequestId == "" && request.EndedReason == ""
-			})
-			if shown := page.PrivateInput(ctx, t, tab, map[string]any{}); shown.Words != "" {
-				t.Fatalf("%s shows %q with no request open", tab, shown.Words)
-			}
-		}
+	page.Behind(ctx, t, "beside", true)
+	page.PrivateInput(ctx, t, "chat", map[string]any{"watch": "en"})
+	page.AwaitPrivateInput(ctx, t, "chat", "no request", (*sitePagePrivateInput).isNone)
+	// the Worker of the first tab holds the network, and what it asks is that tab's alone
+	if beside := page.PrivateInput(ctx, t, "beside", map[string]any{"watch": "en"}); !beside.isElsewhere() {
+		t.Fatalf("Sam's other tab has a view of what his bot asks: %+v, %+v", beside, beside.Shown)
 	}
-	for _, tab := range []string{"chat", "beside"} {
-		wanted[tab] = page.OpenView(ctx, t, tab, "humanInput", map[string]any{})
-	}
-	requireNone()
 
 	write := func(id string, match *computetest.ScriptedMatch, title string) *computetest.ScriptedTurn {
 		return userTool4Call(t, match, id, siteDialogConnection, http.MethodPost, userTool4MicrosoftOrigin+"/v1/notes",
@@ -308,58 +256,63 @@ func runUserHuman10Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 	page.Prompt(ctx, t, "chat", bot, siteDialogAsk)
 	self.readAtUrIo(ctx, t, bot, 2, siteDialogRevised, func() int { return len(notes.taken()) })
 
-	// The key origin's sheet names the call whole.
-	asking := wanted["chat"].AwaitPrivateSheet(ctx, t, false)
+	// The key origin's sheet names the call whole, and Sam's tab behind this one shows none.
+	asking := page.AwaitPrivateInput(ctx, t, "chat", "the agent's request", (*sitePagePrivateInput).isAsking)
 	for _, words := range []string{bot.Name, siteDialogAsk[:len(siteDialogAsk)-1], siteDialogStandIn, userTool4MicrosoftOrigin, siteDialogField,
 		"Use for this run", "Save to my vault"} {
 		if !strings.Contains(asking.Shown.Words, words) {
-			t.Errorf("the dialog leaves out %q:\n%s", words, asking.Shown.Words)
+			t.Errorf("the sheet leaves out %q:\n%s", words, asking.Shown.Words)
 		}
 	}
 	if fields := asking.Shown.Fields; len(fields) != 3 || !fields[0].Masked || fields[0].Filled || fields[1].Checked || fields[2].Checked {
-		t.Fatalf("the dialog's fields are %+v", fields)
+		t.Fatalf("the sheet's fields are %+v", fields)
 	}
-	if beside := page.PrivateInput(ctx, t, "beside", map[string]any{}); beside.Words != "" {
-		t.Errorf("Sam's other tab shows %q", beside.Words)
+	if beside := page.PrivateInput(ctx, t, "beside", map[string]any{}); !beside.isElsewhere() {
+		t.Errorf("Sam's other tab shows %q", beside.Shown.Words)
 	}
-	for _, operation := range []string{"human_input_view", "human_input_answer", "human_input_decline"} {
-		for _, tab := range []string{"chat", "beside"} {
+	for _, tab := range []string{"chat", "beside"} {
+		for _, operation := range []string{"human_input_view", "human_input_answer", "human_input_decline"} {
 			if reply := page.Request(ctx, t, tab, operation, nil); reply.Ok || reply.Code != "unknown_operation" {
 				t.Errorf("%s took %s from the page: %s", tab, operation, reply.raw)
 			}
 		}
 	}
-	// what answers a request is the frame's alone, whatever a script of ur.io's asks for
-	for tab, view := range wanted {
-		for action, args := range map[string]map[string]any{"enter": {"request_version": 1, "inputs_json": "[]"}, "decline": {"request_version": 1}} {
-			for _, operation := range []string{"view_act", "view_frame"} {
-				if reply := page.Request(ctx, t, tab, operation, map[string]any{"view": view.id, "controller": view.controller, "action": action,
-					"args": args}); reply.Ok {
-					t.Errorf("%s took %s's %s from the page: %s", tab, operation, action, reply.raw)
-				}
+	// what answers a request is the frame's alone, whatever a script of ur.io's asks for, by a view of its own too
+	script := page.OpenView(ctx, t, "chat", "humanInput", map[string]any{})
+	for action, args := range map[string]map[string]any{"enter": {"request_version": 1, "inputs_json": "[]"}, "decline": {"request_version": 1}} {
+		for _, operation := range []string{"view_act", "view_frame"} {
+			if reply := page.Request(ctx, t, "chat", operation, map[string]any{"view": script.id, "controller": script.controller, "action": action,
+				"args": args}); reply.Ok {
+				t.Errorf("the page's %s was let %s a request: %s", operation, action, reply.raw)
 			}
 		}
 	}
+	if closed := page.Request(ctx, t, "chat", "view_close", map[string]any{"view": script.id}); !closed.Ok {
+		t.Errorf("the page can't close its own view of the requests: %s", closed.raw)
+	}
 
-	// Sam leaves the sheet that asks for his passkey, which sends nothing and declines nothing.
-	asking.Answer(ctx, t, map[string]any{"type": []string{siteDialogDismissed}, "press": "Submit"}, "sent")
-	page.awaitPrivateConfirm(ctx, t, "chat")
-	page.LeaveSheet(ctx, t, "chat")
-	again := wanted["chat"].AwaitPrivateSheet(ctx, t, true)
+	// Sam dismisses his passkey's prompt and leaves the sheet that asks for it, which sends nothing and declines nothing.
+	page.PrivateInput(ctx, t, "chat", map[string]any{"type": []string{siteDialogDismissed}, "press": siteDialogSubmit})
+	page.AwaitPrivateInput(ctx, t, "chat", "the question for his passkey", (*sitePagePrivateInput).isConfirming)
+	page.PrivateInput(ctx, t, "chat", map[string]any{"press": siteDialogConfirm, "dismiss": true})
+	page.AwaitPrivateInput(ctx, t, "chat", "the question again", func(view *sitePagePrivateInput) bool {
+		return view.isConfirming() && strings.Contains(view.Shown.Words, siteDialogPromptAgain)
+	})
+	page.PrivateInput(ctx, t, "chat", map[string]any{"press": siteDialogCancel})
+	again := page.AwaitPrivateInput(ctx, t, "chat", "the agent's request again", func(view *sitePagePrivateInput) bool {
+		return view.isAsking() && view.Told.Unverified
+	})
 	if fields := again.Shown.Fields; !strings.Contains(again.Shown.Words, "Not confirmed. Nothing was sent. Try again.") ||
 		len(fields) != 3 || fields[0].Filled || fields[0].Disabled || len(notes.taken()) != 0 {
-		t.Fatalf("after a passkey he dismissed, the service took %d calls and the dialog stands at %+v", len(notes.taken()), again.Shown)
+		t.Fatalf("after a passkey he dismissed, the service took %d calls and the sheet stands at %+v", len(notes.taken()), again.Shown)
 	}
 
-	again.Answer(ctx, t, map[string]any{"type": []string{siteDialogTyped}, "press": "Submit"}, "sent")
-	page.awaitPrivateConfirm(ctx, t, "chat")
-	if len(notes.taken()) != 0 {
-		t.Fatalf("before Sam's passkey the service took %d calls", len(notes.taken()))
+	page.PrivateInput(ctx, t, "chat", map[string]any{"type": []string{siteDialogTyped}, "press": siteDialogSubmit})
+	confirming := page.AwaitPrivateInput(ctx, t, "chat", "the question for his passkey", (*sitePagePrivateInput).isConfirming)
+	if len(notes.taken()) != 0 || len(confirming.Shown.Fields) != 0 || strings.Contains(confirming.Shown.Words, siteDialogTyped) {
+		t.Fatalf("before Sam's passkey the service took %d calls, and the sheet stands at %+v", len(notes.taken()), confirming.Shown)
 	}
-	// the Worker may say that the passkey was taken before the sheet hears its own answer, and takes the sheet off then
-	if sheet := page.PressSheet(ctx, t, "chat", ""); sheet.Touches == 0 || sheet.Outcome == "refused" {
-		t.Fatalf("the private input after %d touches of Sam's passkey: %s\n%s", sheet.Touches, sheet.Outcome, page.diagnosis())
-	}
+	page.PrivateInput(ctx, t, "chat", map[string]any{"press": siteDialogConfirm})
 	page.AwaitSaid(ctx, t, "chat", bot, siteDialogKept)
 	page.AwaitRest(ctx, t, "chat", bot)
 	kept := map[string]string{}
@@ -378,10 +331,18 @@ func runUserHuman10Page(t testing.TB, run *userVariantRun, closing *caseClose) {
 		t.Fatal(err)
 	}
 	page.Prompt(ctx, t, "chat", bot, siteDialogAskAgain)
-	wanted["chat"].AwaitPrivateSheet(ctx, t, false).Answer(ctx, t, map[string]any{"press": "Cancel"}, "declined")
+	page.AwaitPrivateInput(ctx, t, "chat", "the second request", (*sitePagePrivateInput).isAsking)
+	page.PrivateInput(ctx, t, "chat", map[string]any{"press": siteDialogCancel})
 	page.AwaitSaid(ctx, t, "chat", bot, siteDialogLeft)
 	page.AwaitRest(ctx, t, "chat", bot)
-	requireNone()
+	// the page heard how each sheet of its own ended, and nothing else
+	if view := page.AwaitPrivateInput(ctx, t, "chat", "no request", (*sitePagePrivateInput).isNone); !slices.Equal(view.Outcomes, []string{"sent", "sent", "declined"}) {
+		t.Errorf("the page heard its sheets end in %q", view.Outcomes)
+	}
+	page.Behind(ctx, t, "beside", false)
+	if beside := page.PrivateInput(ctx, t, "beside", map[string]any{}); !beside.isElsewhere() {
+		t.Errorf("Sam's other tab, in front, shows %q and laid sheets that ended in %q", beside.Shown.Words, beside.Outcomes)
+	}
 	calls := self.browser.Calls()
 	if declined, err := json.Marshal(calls[len(calls)-1].Request); err != nil || !strings.Contains(string(declined), "declined") ||
 		len(notes.takenBy(http.MethodPost)) != 1 || self.browser.Remaining() != 0 {
@@ -571,7 +532,15 @@ func (self *userSite3) readAtUrIo(ctx context.Context, t testing.TB, bot *sitePa
 	}
 	accepted := maps.Clone(shown)
 	accepted["confirmed"] = true
-	page.Do(ctx, t, "chat", sidecar.DisclosurePageOpAck, accepted, nil)
+	// later runs go to the service without asking, so the key origin's own sheet takes his passkey for the acceptance and says
+	// whose text it is, and the whole of it (owner decision 1186)
+	said := page.PressRequest(ctx, t, "chat", sidecar.DisclosurePageOpAck, accepted, []string{siteDialogConfirm})
+	if !said.Ok || said.Touches == 0 {
+		t.Fatalf("Sam's yes to the text at ur.io: %s\n%s", said.raw, page.diagnosis())
+	}
+	if _, provider, _ := strings.Cut(item.Id, ":"); !strings.Contains(said.read(), words) || !strings.Contains(strings.ToLower(said.read()), provider) {
+		t.Errorf("the sheet that takes Sam's yes to %s says:\n%s", item.Id, said.read())
+	}
 	userRecoveryWait(ctx, t, "the text Sam accepted at ur.io, on his phone", func() (bool, error) {
 		view := safetyRouteView(t, app, siteDialogDisclosure)
 		return view.Acknowledged == version && view.Covered, nil
@@ -588,17 +557,49 @@ func siteDialogHolds(text string) bool {
 }
 
 // What Sam typed is in no message to ur.io's page, no line of the browser's console and no call of the bot's model,
-// which read the stand-in.
+// which read the stand-in, and the page is told of a request what the sdk's view says of it, which has no value.
 func (self *userSite3) requireCodeUnseen(t testing.TB, calls []*computetest.ScriptedCall) {
 	t.Helper()
 	page := self.page
 	page.stateLock.Lock()
 	shown, console := slices.Clone(page.shown), strings.Join(page.console, "\n")
 	page.stateLock.Unlock()
+	// what the sdk's view of a request says, which has no field for a value
+	says := map[string]json.RawMessage{}
+	if view, err := json.Marshal(&sdk.SidecarHumanInputSnapshot{}); err != nil {
+		t.Fatal(err)
+	} else if err := json.Unmarshal(view, &says); err != nil {
+		t.Fatal(err)
+	}
+	asked := map[string]bool{}
 	for _, message := range shown {
 		if siteDialogHolds(string(message)) {
 			t.Errorf("ur.io's page was sent what Sam typed")
 		}
+		told := struct {
+			View struct {
+				Snapshot map[string]json.RawMessage `json:"snapshot"`
+			} `json:"view"`
+		}{}
+		// a message with another kind of view tells nothing of a request
+		if json.Unmarshal(message, &told) != nil || told.View.Snapshot["request_id"] == nil || told.View.Snapshot["request_version"] == nil {
+			continue
+		}
+		for name := range told.View.Snapshot {
+			if says[name] == nil {
+				t.Errorf("ur.io's page was told %q of a request: %.600s", name, message)
+			}
+		}
+		requestId := ""
+		if err := json.Unmarshal(told.View.Snapshot["request_id"], &requestId); err != nil {
+			t.Fatal(err)
+		}
+		if requestId != "" {
+			asked[requestId] = true
+		}
+	}
+	if len(asked) != 2 {
+		t.Errorf("ur.io's page was told of the requests %q, not of the two that the bot made", slices.Sorted(maps.Keys(asked)))
 	}
 	if siteDialogHolds(console) {
 		t.Errorf("the browser's console shows what Sam typed")
@@ -661,6 +662,8 @@ func TestE2eUserImp1Page(t *testing.T) {
 // IMP-1's featured packs on the page. See the file's comment.
 func runUserImp1Page(t testing.TB, run *userVariantRun, closing *caseClose, featured *computetest.FakeFeaturedRelease) {
 	self, ctx, pageSettings := openUserSite3(t, run, closing)
+	// the price list that the phone reads each card's price from sells no computer, so its cards have none, as the page's
+	self.compute.publishTierCatalog(ctx)
 	app, core := self.Phone.app, self.Phone.app.Core()
 	self.public.awaitPolicy(ctx, core)
 	policies, err := computetest.NewFakeComputePolicy(&computetest.FakeComputePolicyArgs{Clock: sidecar.RealClock{}, Seed: t.Name()})

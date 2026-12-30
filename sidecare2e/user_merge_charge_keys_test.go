@@ -132,8 +132,8 @@ func merge10Stored(ctx context.Context, t testing.TB, world *mergeTlsWorld, tips
 }
 
 // Publishes host from a Community network of name's, as they let their desktop from their phone, and answers the site
-// with its owner's account. Community publishes one name, and none without such a yes.
-func merge10CommunitySite(ctx context.Context, t testing.TB, world *mergeTlsWorld, name string, publish *sidecar.TlsPublishSettings) (*mergeTlsSite, *mergeTlsVisitor) {
+// with its owner's account and the client that reads its log. Community publishes one name, and none without such a yes.
+func merge10CommunitySite(ctx context.Context, t testing.TB, world *mergeTlsWorld, name string, publish *sidecar.TlsPublishSettings) (*mergeTlsSite, *mergeTlsVisitor, *sidecar.ConfigClient) {
 	t.Helper()
 	settings := world.T3().Settings()
 	store := settings.NetworkStore
@@ -160,23 +160,25 @@ func merge10CommunitySite(ctx context.Context, t testing.TB, world *mergeTlsWorl
 	}
 	// the two devices, and the one grant the phone's yes made
 	names := map[sidecar.Id]string{network.Clients[0].Sidecar().Identity().SidecarId: "desktop", network.Clients[1].Sidecar().Identity().SidecarId: "phone"}
-	record := world.keepsRecord(name+"'s network", network.Owner().Follower().Client(), names)
+	client := network.Owner().Follower().Client()
+	record := world.keepsRecord(name+"'s network", client, names)
 	record.Holds("sidecar_admit", "by desktop")
 	record.Holds("grant_activate", "by desktop")
-	// api lets go of its copy next (merge10ForgetHead), and answers no read of it from there
-	if err := world.closing.endLog(ctx, network.Owner().Follower().Client()); err != nil {
-		t.Fatalf("read the log of %s's network while api has it: %v", name, err)
-	}
-	return publisher.serve(ctx, t, publish, result, service), world.account(ctx, t, name, network.OwnerUserId, network.NetworkId)
+	return publisher.serve(ctx, t, publish, result, service), world.account(ctx, t, name, network.OwnerUserId, network.NetworkId), client
 }
 
-// Has api keep nothing of the log of owner's network, as once its move home is done: the log is in their own store, and
-// no head row and no mark of api's says otherwise.
-func merge10ForgetHead(ctx context.Context, t testing.TB, owner *mergeTlsVisitor) {
+// Leaves api with nothing of owner's network's log, as once their own app has brought it home: api's record that it did, and
+// no head row. client reads the log to its end first, for the network's record at the close.
+func merge10LogGoesHome(ctx context.Context, t testing.TB, world *mergeTlsWorld, owner *mergeTlsVisitor, client *sidecar.ConfigClient) {
 	t.Helper()
+	if err := world.closing.logLeaves(ctx, client); err != nil {
+		t.Fatalf("read %s's log to its end: %v", owner.name, err)
+	}
+	if moved, err := model.SetNetworkLogMoved(ctx, owner.networkId, server.NowUtc()); err != nil || !moved {
+		t.Fatalf("%s's log is recorded as brought home %t: %v", owner.name, moved, err)
+	}
 	server.Tx(ctx, func(tx server.PgTx) {
 		server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_acl_head WHERE network_id = $1`, owner.networkId))
-		model.Testing_SetNetworkLogMovedInTx(ctx, tx, owner.networkId, server.NowUtc())
 	})
 	if local, headed, err := model.NetworkLogLocal(ctx, owner.networkId); err != nil || !local || headed {
 		t.Fatalf("%s's log is local %t, with a head row at api %t: %v", owner.name, local, headed, err)
@@ -186,12 +188,12 @@ func merge10ForgetHead(ctx context.Context, t testing.TB, owner *mergeTlsVisitor
 // Networks whose logs are in their owners' own stores: the word of each front is all the issuer has.
 func merge10Community(ctx context.Context, t testing.TB, world *mergeTlsWorld) {
 	t.Helper()
-	home, sam := merge10CommunitySite(ctx, t, world, "sam", &sidecar.TlsPublishSettings{Host: "home", SignIn: true, Audience: sidecar.TlsPublishAudienceMembers, VisitorPays: "required"})
-	shed, bea := merge10CommunitySite(ctx, t, world, "bea", &sidecar.TlsPublishSettings{Host: "shed", SignIn: true, Audience: sidecar.TlsPublishAudienceMembers})
-	// both published through api's copy of their logs, as before Community's logs moved home: api holds none from here
-	defer model.Testing_SetNetworkLogLocalSettings(&model.NetworkLogLocalSettings{MoveHome: true})()
-	merge10ForgetHead(ctx, t, sam)
-	merge10ForgetHead(ctx, t, bea)
+	home, sam, samLog := merge10CommunitySite(ctx, t, world, "sam", &sidecar.TlsPublishSettings{Host: "home", SignIn: true, Audience: sidecar.TlsPublishAudienceMembers, VisitorPays: "required"})
+	shed, bea, beaLog := merge10CommunitySite(ctx, t, world, "bea", &sidecar.TlsPublishSettings{Host: "shed", SignIn: true, Audience: sidecar.TlsPublishAudienceMembers})
+	// both published while our servers still held their logs, which stay there until the person brings them home (owner
+	// decisions 1188 and 1493). Sam and Bea do now
+	merge10LogGoesHome(ctx, t, world, sam, samLog)
+	merge10LogGoesHome(ctx, t, world, bea, beaLog)
 
 	browser := world.browser(t, sam.credential, "203.0.113.70")
 	login := world.login(t, browser.visit(ctx, t, home.origin+"/"), home.origin)

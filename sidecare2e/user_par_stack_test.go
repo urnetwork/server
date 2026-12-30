@@ -377,7 +377,7 @@ type userParWaits struct {
 	stateLock sync.Mutex
 	records   []*sidecar.HarnessWaitRecord
 	changed   chan struct{}
-	// how the runs heard here settled, for a wait that never comes
+	// how the runs heard here ended and settled, for a wait that never comes: a run that is over waits for nothing any more
 	settled []string
 }
 
@@ -388,11 +388,12 @@ func newUserParWaits() *userParWaits {
 
 // Keeps a wait event and wakes whoever awaits one.
 func (self *userParWaits) take(event *sidecar.HarnessEvent) {
-	if event.Type == sidecar.HarnessEventAgentSettled {
+	if event.Type == sidecar.HarnessEventAgentEnd || event.Type == sidecar.HarnessEventAgentSettled {
+		// the reason stands at the end of the event
 		line, _ := json.Marshal(event)
 		self.stateLock.Lock()
 		defer self.stateLock.Unlock()
-		self.settled = append(self.settled, string(line[:min(len(line), 600)]))
+		self.settled = append(self.settled, string(line[max(0, len(line)-600):]))
 		return
 	}
 	record := event.Wait()

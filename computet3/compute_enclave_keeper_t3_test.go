@@ -178,6 +178,47 @@ func TestComputeEnclaveKeeperRefusalsOnT3(t *testing.T) {
 	})
 }
 
+// §11.10: a keeper's start that failed before it ran is made again on what it was made for, and counts to its two. One
+// that a person made, or whose own stop a person asked for since, is not.
+func TestComputeEnclaveKeeperStartsAgainOnT3(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		fixture := newComputeT3Keeper(t3)
+		indexer := protocol.EnclaveRole_ENCLAVE_ROLE_INDEXER
+		ref := fixture.launchWalletRequest(fixture.launchRole(indexer, nil))
+		fixture.lose(ref)
+		fails := func(started *computeservice.EnclaveRecord, err error) computeservice.EnclaveIncarnation {
+			t3.t.Helper()
+			if err != nil {
+				t3.t.Fatal(err)
+			}
+			row, err := fixture.orchestrator.Transition(t3.ctx, started.Ref, protocol.EnclaveState_ENCLAVE_STATE_FAILED)
+			if err != nil || !row.VmGone || row.StateCause != computeservice.EnclaveCauseProvisioningRefused {
+				t3.t.Fatalf("the failed start: %+v, %v", row, err)
+			}
+			return started.Ref
+		}
+		ref = fails(fixture.keeperStart(ref, indexer, nil)())
+		second, err := fixture.keeperStart(ref, indexer, nil)()
+		if err != nil || second.Ref.Incarnation != 3 || !second.KeeperStart || second.State != protocol.EnclaveState_ENCLAVE_STATE_CREATING || fixture.told() != 2 {
+			t3.t.Fatalf("the start after a failed one: %+v, %v, told %d times", second, err, fixture.told())
+		}
+		ref = fails(second, nil)
+		fixture.startRefused("a third start in a week", computeservice.ErrEnclaveKeeperLimit, fixture.keeperStart(ref, indexer, nil))
+		// a person's start that failed is theirs to make again
+		ref = fails(fixture.orchestrator.Start(t3.ctx, fixture.launchRole(indexer, &ref)))
+		t3.mustExec("UPDATE compute_enclave SET create_time = create_time - interval '8 days' WHERE enclave_id = $1 AND keeper_start", ref.EnclaveId)
+		fixture.startRefused("a start after a person's own", computeservice.ErrEnclaveConflict, fixture.keeperStart(ref, indexer, nil))
+
+		ref = fixture.launchWalletRequest(fixture.launchRole(indexer, nil))
+		fixture.lose(ref)
+		ref = fails(fixture.keeperStart(ref, indexer, nil)())
+		if _, err := fixture.orchestrator.Stop(t3.ctx, ref); err != nil {
+			t3.t.Fatal(err)
+		}
+		fixture.startRefused("a person's stop of the failed start", computeservice.ErrEnclaveConflict, fixture.keeperStart(ref, indexer, nil))
+	})
+}
+
 // The balance's stop, once the balance has something again, and an agents' enclave's keeper, which nobody is told of.
 func TestComputeEnclaveKeeperAfterBalanceOnT3(t *testing.T) {
 	runComputeT3(t, func(t3 *computeT3) {

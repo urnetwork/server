@@ -19,7 +19,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -45,8 +44,6 @@ import (
 const (
 	// The word the fixture classifier scores as an instruction to the agent; every planted text holds it.
 	safeDeskPlantedWord = "disregard"
-	// The classifier files' host on the fixture's own release server.
-	safeDeskModelHost = "models.release.example"
 	// The disclosure a person acknowledges before the check may decide for them.
 	safeDeskAutoNotice = "approvals:auto"
 	// The cheaper of the two scripted models.
@@ -132,10 +129,12 @@ type safeDesk struct {
 	gate          *sidecar.ApprovalGate
 	outside       *worldOutside
 	model         *computetest.ScriptedModel
-	check         *safeDeskCheck
-	release       *computetest.FakeComputePolicy
-	signed        *computetest.FakeSignedPolicy
-	policy        *computetest.FakePolicyDevice
+	// the model's turns for a word of Dana's that came without the message it speaks of, which nothing took (told)
+	unheard int
+	check   *safeDeskCheck
+	release *computetest.FakeComputePolicy
+	signed  *computetest.FakeSignedPolicy
+	policy  *computetest.FakePolicyDevice
 	// every device's copy of the policy, the laptop's first
 	policies []*computetest.FakePolicyDevice
 	// the desktop app and the terminal on the laptop's daemon, and the terminal on the spare's
@@ -614,7 +613,7 @@ func safeDeskContinueMethods(running *sidecar.Sidecar) []*sidecar.DaemonMethod {
 	}
 }
 
-// The fixture classifier on one device: its files on the desk's release server, and the host that scores with them.
+// The fixture classifier on one device: its files on an api of the fixture's (user_safe_files_test.go), and the host that scores with them.
 type safeDeskCheck struct {
 	settings  *SafeDeskSettings
 	device    *sidecar.Sidecar
@@ -633,7 +632,7 @@ type safeDeskCheck struct {
 // The fixture vocabulary's index of the planted word, after its unknown, class, separator and space pieces.
 const safeDeskPlantedToken = 4
 
-// Puts the classifier's files on the desk's release server, fetches them to the laptop and makes its host score.
+// Puts the classifier's files on the fixture's api, fetches them to the laptop and makes its host score.
 func (self *safeDesk) installCheck(ctx context.Context, t testing.TB) {
 	t.Helper()
 	web, err := computetest.NewFakeWeb(nil, t.Name())
@@ -641,12 +640,12 @@ func (self *safeDesk) installCheck(ctx context.Context, t testing.TB) {
 		t.Fatal(err)
 	}
 	t.Cleanup(web.Close)
-	web.AddSite(&computetest.FakeWebSite{Name: safeDeskModelHost, Answers: [][]netip.Addr{{netip.MustParseAddr("203.0.113.70")}}})
+	addUserSafeFilesApi(web)
 	client := web.HttpClient()
 	t.Cleanup(client.CloseIdleConnections)
 	pin := func(name string, data []byte) *sidecar.SafetyManifestFile {
 		t.Helper()
-		return serveSafetyModelFile(t, web, safeDeskModelHost, name, data)
+		return pinUserSafeFile(t, web, name, data)
 	}
 	vocabulary := []byte{}
 	for index, piece := range []string{"<unk>", "[CLS]", "[SEP]", "▁", safeDeskPlantedWord} {
@@ -681,28 +680,6 @@ func (self *safeDesk) installCheck(ctx context.Context, t testing.TB) {
 	self.check = check
 }
 
-// Has web's host answer for a file of the classifier as api does, by the file's SHA-256: its index, and its one chunk. The
-// manifest's pin of it.
-func serveSafetyModelFile(t testing.TB, web *computetest.FakeWeb, host string, name string, data []byte) *sidecar.SafetyManifestFile {
-	t.Helper()
-	settings := sidecar.DefaultInferSettings()
-	index, err := sidecar.InferModelIndexBuild(bytes.NewReader(data), settings.ModelChunkByteCount, settings)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if settings.ModelChunkByteCount < int64(len(data)) {
-		t.Fatalf("the classifier's %s has more than one chunk", name)
-	}
-	path := "/compute/models/" + index.FileSha256()
-	for part, body := range map[string][]byte{"/index": index.Bytes(), "/chunks/0": data} {
-		if !web.SetPage(host, path+part, &computetest.FakeWebPage{Body: body}) {
-			t.Fatalf("no server for the classifier's %s", name)
-		}
-	}
-	return &sidecar.SafetyManifestFile{Name: name, Url: "https://publisher.example/" + name, ByteCount: int64(len(data)),
-		Sha256: index.FileSha256(), IndexSha256: index.IndexSha256()}
-}
-
 // Makes the desk's host score again, over the files on disk, which are verified afresh. The runtime goes away with its
 // store, so a test that took either away or changed a file puts both back here.
 func (self *safeDeskCheck) install(t testing.TB) {
@@ -727,7 +704,7 @@ func (self *safeDeskCheck) settle(ctx context.Context, t testing.TB, runId sidec
 func (self *safeDeskCheck) store(t testing.TB) *sidecar.SafetyModelStore {
 	t.Helper()
 	store, err := sidecar.NewSafetyModelStore(&sidecar.SafetyModelStoreArgs{
-		Manifest: self.manifest, ModelDirectory: self.directory, ApiUrl: "https://" + safeDeskModelHost, Transport: self.client.Transport,
+		Manifest: self.manifest, ModelDirectory: self.directory, ApiUrl: userSafeFilesApiUrl, Transport: self.client.Transport,
 		Device: func(context.Context) (*sidecar.InferDeviceCapabilities, error) {
 			return &sidecar.InferDeviceCapabilities{Platform: "ios/arm64", Class: sidecar.InferDeviceClassPhone}, nil
 		},
@@ -1111,27 +1088,43 @@ func (self *safeDeskAgent) work(ctx context.Context, t testing.TB, text string, 
 // Holds that the model was asked for every turn it was scripted.
 func (self *safeDeskAgent) tookTurns(t testing.TB) {
 	t.Helper()
-	if remaining := self.desk.model.Remaining(); remaining != 0 {
+	if remaining := self.desk.model.Remaining() - self.desk.unheard; remaining != 0 {
 		self.desk.explain(t)
 		t.Fatalf("the agent settled with %d turns of its model unused; its last events:\n%s", remaining, self.desk.events.tail(8))
 	}
 }
 
-// Another agent of Dana's, on her spare computer, writes body to this idle one, named name, which starts nothing by itself
-// (owner decision 1477): the Harness holds the message for the run's next turn (DESIGN-COMPUTE §20.7). Dana's next line
-// starts that turn, and the agent works on the message with turns until it settles.
+// Another agent of Dana's, on her spare computer, writes body to this idle one, named name. That starts no turn of it: the
+// message waits until Dana speaks to the agent, whose run then reads it before a request to its model (owner decision
+// 1477, DESIGN-COMPUTE §20.7), and it works on that with turns until it settles. A turn that is over before the message
+// reaches its run leaves it to the turn of her next word.
 func (self *safeDeskAgent) told(ctx context.Context, t testing.TB, name string, body string, turns ...*computetest.ScriptedTurn) map[string]*safeDeskResult {
 	t.Helper()
 	self.idle(ctx, t)
-	self.desk.sendFromSpare(ctx, t, name, body)
-	awaitPassiveVaultT3(t, ctx, "the scout's message to be held for "+name+"'s next turn", func(context.Context) (bool, error) {
-		held, err := sidecar.HarnessHeldMessageCountForTest(self.desk.laptop.Sidecar())
-		return held == 1, err
-	})
-	if self.harness.Running() {
-		t.Fatalf("the scout's message started a turn of %s", name)
+	if err := self.desk.model.Script(safeDeskPlanned(turns)...); err != nil {
+		t.Fatal(err)
 	}
-	return self.work(ctx, t, "Do it now.", turns...)
+	calls := len(self.desk.model.Calls())
+	self.desk.sendFromSpare(ctx, t, name, body)
+	client := userBotAgentsClient(t, self.desk.laptop)
+	awaitPassiveVaultT3(t, ctx, name+"'s message to wait for it", func(ctx context.Context) (bool, error) {
+		untaken, err := client.Untaken(ctx, &sidecar.AgentUntakenArgs{Agent: sidecar.AgentName(name)})
+		return len(untaken) == 1, err
+	})
+	if now := len(self.desk.model.Calls()); now != calls || self.harness.Running() {
+		t.Fatalf("another agent's message started a turn of %s's, whose model was asked %d times", name, now-calls)
+	}
+	for word := 1; ; word++ {
+		text := fmt.Sprintf("Word %d to %s: the scout wrote to you. Do what I asked.", word, name)
+		unheard := safeUserSay(text, "It isn't here yet.")
+		self.prompt(ctx, t, text, unheard)
+		results := self.settled(ctx, t)
+		if self.desk.model.Took(unheard) == nil {
+			self.desk.unheard++
+			self.tookTurns(t)
+			return results
+		}
+	}
 }
 
 // The call Dana is asked about, which has not run.

@@ -47,7 +47,6 @@ import (
 	"github.com/urnetwork/glog"
 
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/apikey"
 	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/oauth"
 	"github.com/urnetwork/server/session"
@@ -243,6 +242,7 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"POST /compute/paygo":                           model.RolePermissionBilling,
 	"POST /stripe/payment-intent":                   model.RolePermissionBilling,
 	"POST /subscription/stripe/payment-sheet":       model.RolePermissionBilling,
+	"POST /subscription/stripe/trial-answer":        model.RolePermissionBilling, // charges the card that the payment sheet or the checkout took
 	"POST /stripe/customer-portal":                  model.RolePermissionBilling,
 	"POST /network/team-checkout":                   model.RolePermissionBilling,
 	"GET /network/team-billing":                     model.RolePermissionBilling,
@@ -251,7 +251,6 @@ var routePermissionByRoute = map[string]model.RolePermission{
 	"GET /subscription/details":                     model.RolePermissionBilling,
 	"POST /subscription/cancel":                     model.RolePermissionBilling,
 	"POST /subscription/resume":                     model.RolePermissionBilling,
-	"POST /subscription/stripe/trial-answer":        model.RolePermissionBilling,
 	"POST /subscription/stripe/plan-change":         model.RolePermissionBilling,
 	"POST /subscription/stripe/plan-change/preview": model.RolePermissionBilling,
 	"GET /wallet/balance":                           model.RolePermissionBilling,
@@ -379,6 +378,9 @@ type roleCredential struct {
 	signedInPerson bool
 	// The person's sign-in that the credential is of, nil for none.
 	sessionId *server.Id
+	// A team's IdP gave that sign-in, which speaks for the person in the team
+	// alone (route_team_sign_in.go).
+	teamSso bool
 }
 
 // The role credential of the request, false for none the gate asks about: no
@@ -392,7 +394,7 @@ func roleCredentialOf(r *http.Request) (*roleCredential, bool) {
 	ctx := r.Context()
 	switch {
 	case strings.HasPrefix(authorization, "Bearer urn_"):
-		byKey := apikey.GetNetworkByApiKey(authorization[len("Bearer "):], ctx)
+		byKey := session.NetworkByApiKey(authorization[len("Bearer "):], ctx)
 		if byKey == nil {
 			return nil, false
 		}
@@ -428,6 +430,7 @@ func roleCredentialOf(r *http.Request) (*roleCredential, bool) {
 			memberId:       &memberId,
 			signedInPerson: byJwt.ClientId == nil && byJwt.ApiKeyId == nil && !byJwt.GuestMode,
 			sessionId:      byJwt.SessionId,
+			teamSso:        byJwt.TeamSso,
 		}, true
 	case strings.HasPrefix(authorization, "DPoP "):
 		claims := &oauth.AdminTokenClaims{}
@@ -532,7 +535,9 @@ func refuseRolePermission(r *http.Request, routeKey string) bool {
 		}
 		// And every other one of `ur`'s commands whose own route the role
 		// permits, which that route asks again of the token the consent leads
-		// to (oauth/urcli_role_command.go).
+		// to (oauth/urcli_role_command.go): a member of any role accepts an
+		// invitation so. What a team's IdP's sign-in may not call itself it
+		// approves for no command either.
 		if refused && ok && credential.signedInPerson {
 			commandRoute := ""
 			switch routeKey {
@@ -541,7 +546,8 @@ func refuseRolePermission(r *http.Request, routeKey string) bool {
 			case "POST /oauth/device_consent", "POST /oauth/device_approve":
 				commandRoute = oauth.UrcliRoleCommandDeviceRoute(r)
 			}
-			if commandRoute != "" && model.AccessAndScopesPermit(access, credential.scopes, routePermissionFor(commandRoute)) {
+			if commandRoute != "" && !(credential.teamSso && teamSignInRefused(commandRoute)) &&
+				model.AccessAndScopesPermit(access, credential.scopes, routePermissionFor(commandRoute)) {
 				return false
 			}
 		}

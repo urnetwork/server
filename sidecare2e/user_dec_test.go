@@ -310,6 +310,10 @@ func TestE2eUserDec6(t *testing.T) {
 		case <-ctx.Done():
 			t.Fatalf("the woken desktop never said that the conversation went on elsewhere: %v", ctx.Err())
 		}
+		// that is its agent's last word, so from then on a prompt is refused
+		if err := agent.Prompt(ctx, bot4SecondPrompt, nil); !errors.Is(err, sidecar.ErrSessionClaimUnavailable) && !errors.Is(err, sidecar.ErrHarnessAgentClosed) {
+			t.Errorf("the woken desktop took a prompt in a conversation it no longer holds: %v", err)
+		}
 		agent.Close()
 		userBot4ModelCalls(t, "the desktop", desktopModel, 1)
 		if holders := train.holders(t); !slices.Equal(holders, []string{"device:" + phoneId.String()}) {

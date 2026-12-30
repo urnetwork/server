@@ -392,6 +392,7 @@ func TestE2eUserTier6(t *testing.T) {
 		phone := openUserSdkPhone(ctx, t, world.space, sam.NetworkId, sam.OwnerUserId)
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, sam.Owner(), phone.app)
+		// not Ivo's: his terminal's purchase is the first that api hears of his network, and it waits for the log
 		world.awaitApiProjection(ctx, sam.Owner())
 		android := phone.app.Compute()
 		laptop := world.openLaptop(ctx, ivo.Owner())

@@ -210,8 +210,8 @@ func userTierTransferStorePath(index int) string {
 	return fmt.Sprintf("notes-%d.bin", index)
 }
 
-// The network's devices moved at least byteCount through the relays, on contracts between two of its own clients. Its
-// transfer balance fell by those contracts' bytes, all on the relay meter and none on the hosted store's.
+// The network's devices moved at least byteCount on contracts between two of its own clients. Its transfer balance fell by
+// what a relay carried of them, all on the relay meter and none on the hosted store's, and by nothing for a direct path.
 func checkUserTierTransferRelayed(ctx context.Context, t testing.TB, world *userVariantWorld, byteCount int64) {
 	t.Helper()
 	networkId := world.Network.NetworkId
@@ -267,7 +267,7 @@ func checkUserTierTransferRelayed(ctx context.Context, t testing.TB, world *user
 		last = fmt.Sprintf("%d contracts, %d open, settle %d bytes relayed and %d on streams; the balance fell by %d, for %v applied and %v waiting",
 			len(contracts), open, total, streamed, ledger.DebitedByteCount(), applied, waiting)
 		for _, contract := range contracts {
-			if contract.Open || contract.SettledByteCount() != contract.RelayDebitByteCount {
+			if contract.Open || contract.SettledByteCount() != contract.RelayDebitByteCount || contract.StreamBound {
 				last += fmt.Sprintf("\n%s from %s: %d granted, open %t, %q, closed at %v with checkpoints %v, %d debited",
 					contract.ContractId, contract.SourceId, contract.TransferByteCount, contract.Open, contract.Outcome,
 					contract.CloseReports, contract.CheckpointReports, contract.RelayDebitByteCount)

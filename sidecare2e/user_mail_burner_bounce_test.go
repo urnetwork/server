@@ -26,19 +26,33 @@ import (
 	"github.com/miekg/dns"
 
 	"github.com/urnetwork/sidecar"
+	"github.com/urnetwork/sidecar/sidecartest"
 )
 
 // The directory bounce1-private.sh shares with the test.
 const bounceMtaDirectoryEnv = "UR_BOUNCE1_DIR"
 
+// BOUNCE-1. On a chaos run the edge restarts between the burns and the answers, so what refuses the mail is the zone's row.
 func TestE2eUserBounce1(t *testing.T) {
+	run := newUserVariantRun(t, "BOUNCE-1", userVariantHosted)
 	mta := newBounceMta(t)
+	closeSettings := defaultCaseCloseSettings("BOUNCE-1")
+	if mta != nil {
+		// a resolver holds the old answer for its whole TTL
+		closeSettings.Close.Bound += bounceMxTtl + 2*bounceMtaRetryInterval
+	}
+	closing := newCaseClose(t, "BOUNCE-1", closeSettings)
+	closing.leaveOut("the network's devices take no mail and send none", sidecartest.CaseCheckOnce)
+	closing.leaveOut("an answer of DNS draws on no balance", sidecartest.CaseCheckMoney)
+	closing.leaveOut("the server keeps a burn's statement, which no device lists", sidecartest.CaseCheckRecord)
+	closing.leaveOut("the case is what others' servers read once every screen is off", sidecartest.CaseCheckScreen)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := DefaultWorldSettings()
 		settings.Blocks = []string{WorldBlockEvs, WorldBlockGkm, WorldBlockSockets, WorldBlockMxedge, WorldBlockDns, WorldBlockDnsedge}
 		settings.Hosts = defaultE2eHostsSettings()
 		// the world's start, and the resolver's whole hold of the old answer
 		settings.Hosts.CaseTimeout = 15 * time.Minute
+		joinUserMailWorld(closing, settings)
 		world := NewWorld(t, settings)
 		defer world.Close()
 		ctx, cancel := world.StepContext(t.Context(), world.HostsSettings().CaseTimeout)
@@ -71,12 +85,20 @@ func TestE2eUserBounce1(t *testing.T) {
 			t.Fatal(err)
 		}
 		networkMx := "10 mx." + dns.CanonicalName(dns.Fqdn(zone.Apex()))
-		create := func(site string) (address string, domain string) {
+		capture := world.T3().Net().Capture()
+		create := func(shop string) (address string, domain string) {
 			t.Helper()
+			// nothing but the device may hold the site's name
+			site := "https://" + capture.CanaryText(shop) + ".example/signup"
 			created, err := ownerMail.CreateBurner(ctx, &sidecar.MailBurnerCreateArgs{Site: site})
 			if err != nil {
 				t.Fatal(err)
 			}
+			entry, err := ownerMail.VaultEntry(ctx, created.EntryId)
+			if err != nil || entry.GetTitle() != site || entry.GetAddress() != created.Address {
+				t.Fatalf("the address's entry isn't for the site it was made for: %v", err)
+			}
+			closing.Screens().Showed("the owner's device", "addresses", entry.GetTitle()+" "+entry.GetAddress())
 			_, domain, ok := strings.Cut(created.Address, "@")
 			if !ok {
 				t.Fatal("a burner's address has no domain")
@@ -88,9 +110,9 @@ func TestE2eUserBounce1(t *testing.T) {
 			}
 			return created.Address, domain
 		}
-		unseen, unseenDomain := create("https://seed-shop.example/signup")
-		cached, cachedDomain := create("https://lamp-shop.example/signup")
-		_, liveDomain := create("https://book-shop.example/signup")
+		unseen, unseenDomain := create("the seed shop's site")
+		cached, cachedDomain := create("the lamp shop's site")
+		_, liveDomain := create("the book shop's site")
 		mta.start(ctx, t, world)
 		mta.requireMx(ctx, t, cachedDomain, networkMx)
 
@@ -101,6 +123,12 @@ func TestE2eUserBounce1(t *testing.T) {
 		}
 		// the network's only device ends, so nothing but DNS answers for it
 		owner.Close()
+		if run.Chaos {
+			if err := world.Restart(WorldBlockDnsedge); err != nil {
+				t.Fatal(err)
+			}
+			run.AddFaults(1)
+		}
 
 		awaitBurnedNullMx(ctx, t, world, unseenDomain)
 		awaitBurnedNullMx(ctx, t, world, cachedDomain)
@@ -126,6 +154,8 @@ func TestE2eUserBounce1(t *testing.T) {
 			t.Fatal("mail to a deleted address was deferred before it bounced")
 		}
 		mta.awaitBounce(ctx, t, cached, bounceMxTtl+2*bounceMtaRetryInterval)
+		run.Complete()
+		closing.finish(ctx, t)
 	})
 }
 

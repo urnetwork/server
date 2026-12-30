@@ -1,19 +1,27 @@
 # What a test needs in the worker beyond its build tags: exact Go test, need, value, build tags (tab-separated).
 # host-table: build the test and `ur` with testdata/<value>/api_hosts_v1.json over Sidecar's, and add that table's hosts.
 #   A test off the hosted variant whose source asks for a host table gets store5 without a row. Name any other table here.
-# js-program: VARIABLE=package. The case runs that main package, built for a page with these tags, in Node by its path.
+# js-program: VARIABLE=package. The case runs that main package, built for a page with these tags, in Node or in a browser by
+#   its path.
 # module-test: the case runs this package's tests through `go test`, from the binary built with these tags.
 # release-ur: the `ur` a test stamps into a release of its own, with testdata/<value>/api_hosts_v1.json; UR_E2E_RELEASE_UR.
 # model-ur: the `ur` of a desktop whose local model the case scripts (testdata/native_model/build.sh), with
 #   testdata/<value>/api_hosts_v1.json; UR_SITE3_UR.
+# mail-ur: the `ur` that asks a case's own DNS for its mail to the internet (testdata/terminalmail/build.sh), with
+#   testdata/<value>/api_hosts_v1.json; UR_S5_NATIVE_BINARY, in place of the case's own `ur`.
+# program: VARIABLE=package. The case runs that main package, built for the worker in the module that holds it, by its path.
 # test-binary: VARIABLE=package. The case runs that package's own test binary, built with these tags, by its path.
 # site: the case opens this web site, a folder beside the server checkout, in the worker's browser.
 # source: a Go file, as <repository>/<path>, that the case reads, or with *.go as its last part all that its folder ships,
-#   tests left out. Every other tracked file but Go code is there already.
+#   tests left out. Every other tracked file but Go code is there already, of the checkouts that the server's go.mod names:
+#   a file of any other checkout beside the server's needs its row too, as factury's release texts do.
 # variable: NAME=value, for a setting of the worker's own programs or stores.
 # lan-address: an IPv4 address beyond loopback that the worker's machine has, which UR_E2E_LAN_ADDRESS names to the case.
 # cgroup: NAME.service, a unit of the worker's own cgroups to run in, delegated to the tests' user as a daemon's is.
 # tun: /dev/net/tun, with the right to make a tunnel device in the worker's own network, for a case that runs `ur tun`.
+# unlock: polkit, for a case that answers `ur`'s unlock at a terminal: the worker's account gets a password, made for the
+#   campaign, which UR_E2E_UNLOCK_PASSWORD names to the case, and stand-ins for the system bus and polkit ask for it (unlock.sh).
+#   Its container is one of such cases alone, since the others run on a computer that has neither.
 TestE2eAgentSignsUpWithTwoSignatures	host-table	store5
 TestE2eUserStore3	host-table	store5
 TestE2eUserStore3Drops	host-table	store5
@@ -35,6 +43,7 @@ TestE2eUserSite1	release-ur	store5
 TestE2eUserSite1	host-table	store5
 TestE2eSitePageBecomesADevice	host-table	store5
 TestE2eSitePageFiles	host-table	store5
+TestE2eSitePageLetsAnEnclaveUseKeys	host-table	store5
 TestE2eUserOpen10Site	host-table	store5
 TestE2eUserFile9InTheBrowser	host-table	store5
 TestE2eUserOpen1Site	host-table	store5
@@ -52,6 +61,8 @@ TestE2eUserWeb1Interruptions	host-table	store5
 TestE2eUserWeb1SecondListener	host-table	store5
 TestE2eUserWeb1Unverified	host-table	store5
 TestE2eUserWeb1Chromium	host-table	store5
+TestE2eUserWasm1	host-table	store5
+TestE2eUserWasm1	go-ur	store5
 TestE2eUserWeb2	host-table	store5
 TestE2eUserWeb2Visitors	host-table	store5
 TestE2eUserWeb2LiveChange	host-table	store5
@@ -60,6 +71,7 @@ TestE2eUserWeb2MemberRemoval	host-table	web1-browser
 TestE2eUserWeb3Machines	host-table	store5
 TestE2eUserStart3PreApprovedKeyAdmitsItsDevice	host-table	store5
 TestE2eUserStart5Terminal	host-table	web1-browser
+TestE2eUserStart5CodeAtTerminal	host-table	web1-browser
 TestE2eUserStart5KeptVeto	host-table	store5
 TestE2eUserStart5ToldVeto	host-table	store5
 TestE2eUserStart5Thief	host-table	store5
@@ -81,6 +93,8 @@ TestE2eUserPay3NativeWallet	host-table	web1-browser
 TestE2eUserPay4Laptop	host-table	web1-browser
 TestE2eUserTier18	site	mmm/ur.io/react
 TestE2eUserTier20Page	site	mmm/ur.io/react
+TestE2eUserSite11	site	mmm/ur.io/react
+TestE2eUserSite11	js-program	UR_SITE11_SDK=sdk/js
 TestE2eUserStart1	host-table	store5
 TestE2eUserStart1EnrollmentResumesAfterEachCut	host-table	store5
 TestE2eUserStart1RefusesAnotherGenesis	host-table	store5
@@ -90,6 +104,7 @@ TestE2eUserStart3	host-table	store5
 TestE2eUserStart4	host-table	store5
 TestE2eUserStart4ClosesWhatThePhoneHadOpen	host-table	store5
 TestE2eUserStart4EndsWhatTheDesktopServed	host-table	store5
+TestE2eUserStart4LostOrStolen	host-table	store5
 TestE2eUserTeam6Terminals	host-table	store5
 TestE2eUserStore1	host-table	store5
 TestE2eUserStore1Native	host-table	store5
@@ -159,6 +174,8 @@ TestE2eUserInst25	host-table	store5
 TestE2eUserInst25	release-ur	store5
 TestE2eUserInst26	host-table	store5
 TestE2eUserInst26	release-ur	store5
+TestE2eUserInst26Repair	host-table	store5
+TestE2eUserInst26Repair	release-ur	store5
 TestE2eUserInst27	host-table	store5
 TestE2eUserInst27	release-ur	store5
 TestE2eUserInst8	host-table	store5
@@ -211,12 +228,15 @@ TestE2eUserUpd13	release-ur	store5
 TestE2eUserSite5	host-table	store5
 TestE2eUserSite6	host-table	store5
 TestE2eUserHuman10Page	host-table	store5
-TestE2eUserScrub10	host-table	store5
+TestE2eUserScrub10BotAtUrIo	host-table	store5
 TestE2eUserImp1Page	host-table	store5
 TestE2eUserSafe2Page	host-table	store5
+TestE2eUserScrub10	host-table	store5
 TestE2eUserSite7	host-table	store5
 TestE2eUserSite7	release-ur	store5
 TestE2eUserDay3	host-table	store5
+TestE2eIndexerEnclaveReceivesAColleaguesFirstMail	source	factury/release/compute-policy-first.json
+TestE2eIndexerEnclaveReceivesAColleaguesFirstMail	source	factury/release/compute-policy-tiers.json
 TestE2eUserHstr15	source	sidecar/*.go
 TestE2eUserHstr15	source	sidecar/mcp/*.go
 TestE2eUserHstr19	source	sidecar/*.go
@@ -245,6 +265,7 @@ TestE2eUserBw7	host-table	store5
 TestE2eUserBw7Receivers	host-table	store5
 TestE2eUserBw8	host-table	store5
 TestE2eUserBw8BadServers	host-table	store5
+TestE2eUserLife6FormatTurnOn	host-table	store5
 TestE2eUserRec1	host-table	store5
 TestE2eUserRec1Quits	host-table	store5
 TestE2eUserRec2	host-table	store5
@@ -271,6 +292,7 @@ TestE2eUserFind4	host-table	store5
 TestE2eUserMail5	host-table	store5
 TestE2eUserMail6	host-table	store5
 TestE2eUserMail6Model	host-table	store5
+TestE2eUserMail6ModelSwitch	host-table	store5
 TestE2eUserScope12	host-table	store5
 TestE2eUserScope13	module-test	sidecar	sidecar_testhooks
 TestE2eUserMail7	host-table	store5
@@ -320,6 +342,7 @@ TestE2eUserBw9	host-table	store5
 TestE2eUserBw10	host-table	store5
 TestE2eUserBw11	host-table	store5
 TestE2eUserBw11Model	host-table	store5
+TestE2eUserBw11DeskModel	host-table	store5
 TestE2eUserBw12	host-table	store5
 TestE2eUserHome1	host-table	store5
 TestE2eUserHome1EachDeviceItsOwnIsland	host-table	store5
@@ -355,3 +378,34 @@ TestE2eUserPar11	host-table	store5
 TestE2eUserHome2PairedService	host-table	store5
 TestE2eUserHome2PairedAgent	host-table	store5
 TestE2eUserHome2PairedAgent	model-ur	store5
+TestE2eMailUnderRealProofsToAServerOnTls12WithDataAlone	program	UR_E2E_PROOF_CHECK=sidecar/smtpproof/cmd/smtpproofcheck
+TestE2eMailUnderRealProofsToAServerOnTls13WithChunking	program	UR_E2E_PROOF_CHECK=sidecar/smtpproof/cmd/smtpproofcheck
+TestE2ePhoneMailsTheInternet	program	UR_E2E_PROOF_CHECK=sidecar/smtpproof/cmd/smtpproofcheck
+TestE2eTerminalInviteLetsAPersonIn	host-table	store5
+TestE2eTerminalInviteLetsAPersonIn	unlock	polkit
+TestE2eTerminalInviteEndsWithItsInviter	host-table	store5
+TestE2eTerminalInviteEndsWithItsInviter	unlock	polkit
+TestE2eTerminalMailInsideTheNetworkOnCommunity	host-table	store5
+TestE2eTerminalMailInsideTheNetworkOnCommunity	unlock	polkit
+TestE2eTerminalMailInsideTheNetworkOnPro	host-table	store5
+TestE2eTerminalMailInsideTheNetworkOnPro	unlock	polkit
+TestE2eTerminalRepositoriesOnCommunity	host-table	store5
+TestE2eTerminalRepositoriesOnCommunity	unlock	polkit
+TestE2eTerminalRepositoriesOnPro	host-table	store5
+TestE2eTerminalRepositoriesOnPro	unlock	polkit
+TestE2eTerminalMailWithTheInternetOnCommunity	host-table	store5
+TestE2eTerminalMailWithTheInternetOnCommunity	unlock	polkit
+TestE2eTerminalMailWithTheInternetOnCommunity	program	UR_E2E_PROOF_CHECK=sidecar/smtpproof/cmd/smtpproofcheck
+TestE2eTerminalMailWithTheInternetOnCommunity	mail-ur	store5
+TestE2eTerminalMailWithTheInternetOnPro	host-table	store5
+TestE2eTerminalMailWithTheInternetOnPro	unlock	polkit
+TestE2eTerminalMailWithTheInternetOnPro	program	UR_E2E_PROOF_CHECK=sidecar/smtpproof/cmd/smtpproofcheck
+TestE2eTerminalMailWithTheInternetOnPro	mail-ur	store5
+TestE2eTerminalMailWithTheInternetAndANameOnCommunity	host-table	store5
+TestE2eTerminalMailWithTheInternetAndANameOnCommunity	unlock	polkit
+TestE2eTerminalMailWithTheInternetAndANameOnCommunity	program	UR_E2E_PROOF_CHECK=sidecar/smtpproof/cmd/smtpproofcheck
+TestE2eTerminalMailWithTheInternetAndANameOnCommunity	mail-ur	store5
+TestE2eTerminalDevicePage	host-table	store5
+TestE2eTerminalDevicePage	variable	UR_E2E_DEVICE_PAGE_NODE=/usr/local/bin/node
+TestE2eUserHome3LaptopReadsOn	host-table	store5
+TestE2eUserHome3LaptopReadsOn	model-ur	store5

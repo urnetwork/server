@@ -368,6 +368,28 @@ func runE2ePassiveVaultErase(t testing.TB) {
 		t.Fatal("the two cursors do not hold equivalent independent searches")
 	}
 
+	// the slot keys that the store itself holds, both notes' before the erasure
+	blobs := world.T3().Host().Blobs
+	firstCluster, err := blobs.FirstCluster()
+	if err != nil {
+		t.Fatal(err)
+	}
+	place, err := sidecar.ReadEvsRepoPlace(ctx, firstCluster, vault)
+	if err != nil {
+		t.Fatalf("reading where the vault is kept: %v", err)
+	}
+	cluster, err := blobs.Cluster(place.ClusterId)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := func(copy *sidecar.RecordEntryCopy) bool {
+		t.Helper()
+		return userStoreRetentionHasKey(ctx, t, cluster, vault, &sidecar.EvsErasedKey{SlotId: copy.SlotId, KeyIndex: uint16(copy.KeyIndex)})
+	}
+	if !held(targetCopy) || !held(controlCopy) {
+		t.Fatalf("before the erasure the store holds the requested note's key: %t, and the other note's: %t", held(targetCopy), held(controlCopy))
+	}
+
 	eraseRef := sidecar.EvsErasureRefId(vault)
 	barriers := world.T3().Net().Barriers()
 	beforeHint := sidecartest.BarrierSite(evsservice.BarrierPushStep8Before, sidecar.EvsKeyId(vault)+":"+sidecar.EvsKeyId(eraseRef))
@@ -414,12 +436,18 @@ func runE2ePassiveVaultErase(t testing.TB) {
 		t.Fatalf("reading the sole durable erasure before hint delivery: %v", err)
 	}
 	erase := erasures[0]
-	// the note is a document of the vault's search index too, which goes after the key: until then nothing says complete
-	if erase.Version == 0 || erase.PushId == (sidecar.Id{}) || erase.ErasureId == (sidecar.Id{}) ||
-		erase.EraserSidecarId != writerId || erase.Complete || erase.Completion || len(erase.Keys) != 1 ||
-		erase.Keys[0] == nil || erase.Keys[0].SlotId != targetCopy.SlotId || uint32(erase.Keys[0].KeyIndex) != targetCopy.KeyIndex {
-		t.Fatalf("the sole signed erasure did not destroy only the requested note's key: version %d, by %s of %s, complete %t, a completion %t, %d keys",
-			erase.Version, erase.EraserSidecarId, writerId, erase.Complete, erase.Completion, len(erase.Keys))
+	if erase.Version == 0 || erase.PushId == (sidecar.Id{}) || erase.ErasureId == (sidecar.Id{}) || erase.EraserSidecarId != writerId {
+		t.Fatalf("the sole signed erasure is not the writer's own push: version %d, push %s, erasure %s, eraser %s",
+			erase.Version, erase.PushId, erase.ErasureId, erase.EraserSidecarId)
+	}
+	if len(erase.Keys) != 1 || !passiveVaultErasureNames(erase, targetCopy) {
+		t.Fatalf("the sole signed erasure names %d keys, want the requested note's alone; it names the other note's: %t",
+			len(erase.Keys), passiveVaultErasureNames(erase, controlCopy))
+	}
+	// the note is a document of the vault's search index, so its key goes first and the erasure is complete only
+	// after the CUT that lists the document (RECORD.md 8, DESIGN 11.12)
+	if erase.Complete || erase.Completion {
+		t.Fatalf("the first ERASE of an indexed note says complete=%t, completion=%t", erase.Complete, erase.Completion)
 	}
 	live(target, targetText)
 	live(control, controlText)
@@ -483,19 +511,55 @@ func runE2ePassiveVaultErase(t testing.TB) {
 	}
 	if eraseErr != nil || eraseResult == nil || eraseResult.LogId != vault || eraseResult.ErasureId != erase.ErasureId ||
 		!slices.Equal(eraseResult.Erased, []sidecar.Id{target.EntryId}) || len(eraseResult.Missing) != 0 {
-		t.Fatalf("the writer did not finish the same erasure: %v", eraseErr)
+		t.Fatalf("the writer did not finish the same erasure: %+v, %v", eraseResult, eraseErr)
 	}
-	if index := eraseResult.Index; index == nil || index.DocumentCount != 1 || index.CardCount != 0 || !index.Fenced || !index.Completed || index.Waiting || index.Unproven {
-		t.Fatalf("the writer did not take the note alone out of the vault's search index: %+v", index)
+	if index := eraseResult.Index; index == nil || index.DocumentCount != 1 || index.CardCount != 0 || !index.Fenced ||
+		!index.Completed || index.Unproven || index.Waiting {
+		t.Fatalf("the vault's search index did not take its part, the one document cut and the erasure completed: %+v", index)
 	}
+	// every ERASE of the finished erasure: the first alone destroyed the note's key, none names the other note's, and the
+	// last alone says complete
 	erasures, err = writerRepo.ReadErasures(ctx, 0)
-	if err != nil || len(erasures) < 2 || slices.ContainsFunc(erasures, func(each *sidecar.EvsErasure) bool {
-		return each == nil || each.ErasureId != erase.ErasureId || each.EraserSidecarId != writerId
-	}) || !erasures[len(erasures)-1].Complete {
-		t.Fatalf("the log's %d signed erasures do not end with the note's as complete: %v", len(erasures), err)
+	if err != nil || len(erasures) < 2 || erasures[0].PushId != erase.PushId {
+		t.Fatalf("reading the %d ERASEs of the finished erasure: %v", len(erasures), err)
+	}
+	for index, one := range erasures {
+		last := index == len(erasures)-1
+		if one == nil {
+			t.Fatalf("ERASE %d of %d is empty", index+1, len(erasures))
+		}
+		if one.ErasureId != erase.ErasureId || one.EraserSidecarId != writerId || one.Complete != last {
+			t.Fatalf("ERASE %d of %d: erasure %s by %s, complete=%t", index+1, len(erasures), one.ErasureId, one.EraserSidecarId, one.Complete)
+		}
+		if passiveVaultErasureNames(one, controlCopy) {
+			t.Fatalf("ERASE %d of %d names the other note's key", index+1, len(erasures))
+		}
+		if 0 < index && !one.Completion && passiveVaultErasureNames(one, targetCopy) {
+			t.Fatalf("ERASE %d of %d destroys the requested note's key again", index+1, len(erasures))
+		}
 	}
 	live(control, controlText)
+	var body bytes.Buffer
+	if _, err := writerRepo.ReadHead(ctx, &sidecar.EvsReadArgs{RefId: &writerRef, Path: controlCopy.Path, Fresh: true}, &body); err != nil || body.Len() == 0 {
+		t.Fatalf("the store no longer serves the other note's file: %d bytes, %v", body.Len(), err)
+	}
+	// the erased note's signed file stays, and the store holds its body's key no more: only the key goes (RECORD.md 8)
+	body.Reset()
+	if _, err := writerRepo.ReadHead(ctx, &sidecar.EvsReadArgs{RefId: &writerRef, Path: targetCopy.Path, Fresh: true}, &body); err != nil ||
+		body.Len() == 0 || bytes.Contains(body.Bytes(), []byte(targetText)) {
+		t.Fatalf("the erased note's signed file did not stay, sealed: %d bytes, %v", body.Len(), err)
+	}
+	if held(targetCopy) || !held(controlCopy) {
+		t.Fatalf("the store holds the erased note's key: %t, and the other note's: %t", held(targetCopy), held(controlCopy))
+	}
 	t.Log("verified the passive signed ERASE on real services, cursor expiry, and the surviving signed note")
+}
+
+// Whether erase names the key that copy's body is sealed under.
+func passiveVaultErasureNames(erase *sidecar.EvsErasure, copy *sidecar.RecordEntryCopy) bool {
+	return slices.ContainsFunc(erase.Keys, func(key *sidecar.EvsErasedKey) bool {
+		return key != nil && key.SlotId == copy.SlotId && uint32(key.KeyIndex) == copy.KeyIndex
+	})
 }
 
 func dialPassiveVaultT3(t testing.TB, ctx context.Context, network sidecar.Id, reader *sidecar.Sidecar) (*sidecar.DaemonClient, func()) {

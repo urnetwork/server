@@ -300,6 +300,7 @@ func (self *dueHostWorld) openHost(ctx context.Context, t testing.TB, name, logN
 		t.Fatal(err)
 	}
 	harness.SetHost(userBotFileWorkspace(opened.workspaces))
+	opened.workspaces = harness.WorkspaceParentForTest()
 	opened.harness = harness
 	return opened
 }
@@ -325,6 +326,33 @@ type dueHostDesk struct {
 	// The host's network, and the socket its daemon listens on.
 	networkId sidecar.Id
 	socket    string
+}
+
+// The person at a computer whose daemon asks for its unlock before the first link to another device (DESIGN-COMPUTE 7.10).
+// They give it to any such link and to nothing else, for a case that asks afterwards which device they gave it for: a
+// teammate's goes by its whole id, which userDeskUnlock's person does not wait for.
+type dueHostPerson struct {
+	stateLock sync.Mutex
+	// the devices they gave it for, by name, in order
+	devices []string
+}
+
+// Answers the prompt.
+func (self *dueHostPerson) Unlock(ctx context.Context, prompt *sidecar.PersonUnlockPrompt) error {
+	if prompt.Purpose != sidecar.PersonUnlockDeviceLink || prompt.Device == "" {
+		return &sidecar.PersonUnlockRefusal{Reason: sidecar.PersonUnlockFailed}
+	}
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.devices = append(self.devices, prompt.Device)
+	return nil
+}
+
+// The devices the person gave their unlock for.
+func (self *dueHostPerson) linked() []string {
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	return slices.Clone(self.devices)
 }
 
 // Start the daemon `ur daemon` runs for this device, then open both surfaces.

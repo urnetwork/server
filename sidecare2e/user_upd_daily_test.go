@@ -200,7 +200,7 @@ func upd8Through(ctx context.Context, t testing.TB, on *userOffComputer, clock *
 	}
 }
 
-// UPD-8. Dana has two daemons on the computer and sam one. For thirty days each person's daemons ask ur.io once a day, at
+// UPD-8. Dana has two daemons on the computer and sam one. For thirty days each person's daemons ask GitHub once a day, at
 // a minute drawn anew, whether a release is out; Dana updates once. No request names who asks, and URnetwork's services
 // hear of none of it. Sam's daemon has HTTPS_PROXY, and Dana's model calls leave by an exit of her network, which her
 // checks do not.
@@ -223,7 +223,7 @@ func TestE2eUserUpd8(t *testing.T) {
 		on := world.LayOut(tb, "debian", computetest.FakeInstallByScript, &computer.Args{Others: []string{"sam"}, ClockMoves: true})
 		updInstall(ctx, tb, on, computer.SudoFree)
 		clock, asked := &upd8Clock{}, len(kit.Site.Requests())
-		updJoin(ctx, tb, world, on)
+		updJoinAhead(ctx, tb, world, on)
 		on.Do(ctx, tb, 0, "ur", "--instance=work", "install-daemon")
 		// also: her model calls leave by her network's exit home, and by nothing else
 		if _, made := world.vault(ctx, tb); !made {
@@ -370,10 +370,9 @@ func TestE2eUserUpd8(t *testing.T) {
 			}
 			tb.Logf("%s: checks on %d days, at %d different minutes, by the processes %v", person, len(checked), len(minutes), person.made)
 		}
-		for _, host := range kit.Site.Connects() {
-			if !slices.Contains(releaseKitHosts, host) {
-				tb.Errorf("sam's proxy was asked for %s", host)
-			}
+		// GitHub, and the host it sends every download to
+		if hosts := slices.Compact(slices.Sorted(slices.Values(kit.Site.Connects()))); !slices.Equal(hosts, releaseKitHosts) {
+			tb.Errorf("sam's proxy was asked for %q, want %q", hosts, releaseKitHosts)
 		}
 
 		// each request names a public file and no one: not the asker's person, computer, network or release

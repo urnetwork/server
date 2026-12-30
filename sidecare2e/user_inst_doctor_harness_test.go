@@ -19,13 +19,11 @@ import (
 	"testing"
 
 	"github.com/urnetwork/server"
-	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/mcp"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
-	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computer"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
@@ -373,24 +371,23 @@ func TestE2eUserInst22Team(t *testing.T) {
 	const prompt = "a prompt under acme's rule"
 	unshown := map[string]string{prompt: "it is in Sam's own vault, which no app of his opens"}
 	runUserDoc(t, &userDocCase{Name: "INST-22-team", Host: 132, Variants: []string{"default"}, Unshown: unshown, Act: func(ctx context.Context, t testing.TB, world *userDocWorld, privacy *userVariantPrivacy) {
-		team, sam, samInvite, ben, side := inst9Acme(ctx, t, &inst7World{userVariantWorld: world.userVariantWorld})
-		samsLaptop := inst9FirstDevice(ctx, t, team, sam, samInvite)
+		team, _, invite, ben, side := inst9Acme(ctx, t, &inst7World{userVariantWorld: world.userVariantWorld})
 		acme := &userDocWorld{userOffWorld: &userOffWorld{userVariantWorld: side, kit: world.kit, release: world.release, t: world.t}, closing: world.closing}
 		on := acme.NewRecorded(ctx, t, "desktop", "codex")
-		on.SignIn(ctx, t)
-		// Sam's laptop warns him of the desktop that Ben lets in, as of any device under his name that none of his own let in
-		if err := world.closing.Surprises().Expect("Sam's laptop warns of the desktop that Ben let in under his name, which none of his own signed (DESIGN.md 5.6)",
-			sidecartest.CaseSurpriseAlarm, "^"+string(sidecar.SidecarEventAdmissionAlarm)+" peer "+on.Binding.SidecarId.String()+"$", 1, 1); err != nil {
+		on.SignIn(ctx, t, "--invite="+invite.Link)
+		request := approveUserJoin(ctx, t, newCasePerson(world.closing, "ben", nil), "Ben's phone", ben.app, on.Binding.IdentityPublicKey)
+		anchor, err := ben.app.Core().LogAnchor()
+		if err != nil {
 			t.Fatal(err)
 		}
-		bens := *side
-		bens.Phone = ben
-		bens.FileStatement(ctx, t, bridge.SignedType_SIGNED_SIDECAR_ADMIT, &protocol.SidecarAdmit{
-			NetworkId: team.NetworkId.Bytes(), SidecarId: on.Binding.SidecarId.Bytes(), IdentityPublicKey: on.Binding.IdentityPublicKey,
-			IdentityAlg: model.SidecarIdentityAlgDouble, MemberId: sam.MemberId.Bytes(),
-		})
+		number, err := sidecar.SafetyNumber(anchor.GenesisSha256, bridge.SigningKeyHash(on.Binding.IdentityPublicKey))
+		if err != nil {
+			t.Fatal(err)
+		}
+		world.closing.Screens().Showed("Ben's phone", "the request of Sam's desktop", request.SafetyNumber)
+		world.closing.Screens().Says("Ben's phone", "the request of Sam's desktop", number)
 		on.AwaitStorage(ctx, t, sidecar.StorageModeHosted)
-		names := inst9DeviceNames(team, ben, samsLaptop)
+		names := inst9DeviceNames(team, ben)
 		names[on.Binding.SidecarId] = "Sam's desktop"
 		world.others = append(world.others, &caseNetwork{network: side.Network, client: ben.app.Core().ConfigFollower().Client(), deviceNames: names,
 			// acme's settings are a file its first device writes, sealed, so the case knows no size of it

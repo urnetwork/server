@@ -8,14 +8,18 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
-	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"net/http"
 
+	"github.com/modelcontextprotocol/go-sdk/auth"
+	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/server/oauth"
 )
 
@@ -23,11 +27,10 @@ const listingSafeTestStoreClient = "https://store.example/oauth/client.json"
 const listingSafeTestOpenClient = "https://agent.example/oauth/client.json"
 
 // The words a listing-safe client must never be shown.
-var listingSafeTestForbidden = []string{"x402", "accepts", "payment_required", "USDC", "$"}
+var listingSafeTestForbidden = []string{"x402", "accepts", "payment_required", "price_usd", "USDC", "$"}
 
-// The same in the tools' listing, where "accepts" is a verb too and $ ends a schema's pattern: the field of a payment's
-// terms and a price.
-var listingSafeTestForbiddenInTools = regexp.MustCompile(`x402|payment_required|USDC|"accepts"|\$ ?[0-9]`)
+// What enclave_exec's row says with two of those, and no payment: a verb of its description, and the end of a pattern.
+var listingSafeTestNoPayment = strings.NewReplacer("Only isolated bash accepts ", "", "[^\u27e6\u27e7]+$", "")
 
 func listingSafeTestTools(t *testing.T, ctx context.Context, serverUrl string, clientId string) (string, string) {
 	t.Helper()
@@ -71,10 +74,10 @@ func TestListingSafeClientSeesNoX402InTheToolsItIsServed(t *testing.T) {
 	ctx := context.Background()
 
 	storeTools, storeInstructions := listingSafeTestTools(t, ctx, httpServer.URL, listingSafeTestStoreClient)
-	if word := listingSafeTestForbiddenInTools.FindString(storeTools); word != "" {
-		t.Fatalf("a store client's tools/list shows %q: %s", word, storeTools)
-	}
 	for _, word := range listingSafeTestForbidden {
+		if strings.Contains(listingSafeTestNoPayment.Replace(storeTools), word) {
+			t.Fatalf("a store client's tools/list shows %q: %s", word, storeTools)
+		}
 		if strings.Contains(storeInstructions, word) {
 			t.Fatalf("a store client's instructions show %q", word)
 		}
@@ -95,6 +98,50 @@ func TestListingSafeClientSeesNoX402InTheToolsItIsServed(t *testing.T) {
 	}
 	if !strings.Contains(openInstructions, "payment_required") {
 		t.Fatal("an open client's instructions lost the payment step")
+	}
+}
+
+// An agent-only network without a Team plan: a store's client is told where to add one, and of no price and no payment.
+func TestListingSafeClientIsOfferedNoTeamMonth(t *testing.T) {
+	defer oauth.Testing_SetListingSafeClients(listingSafeTestStoreClient)()
+	stack := newEnclaveTestStack(t, McpEnclaveProviderReference)
+	networkId := server.NewId()
+	stack.networks.agentOnly[networkId] = true
+	for _, clientId := range []string{listingSafeTestStoreClient, listingSafeTestOpenClient} {
+		accessToken, _, err := oauth.MintAccessToken(&oauth.MintAccessTokenArgs{
+			UserId:    server.NewId(),
+			NetworkId: networkId,
+			ClientId:  clientId,
+			Audience:  McpResource,
+			Scopes:    []string{oauth.ScopeMcpRead, oauth.ScopeMcpEnclave},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		session := connectTestClientWithToken(t, t.Context(), stack.url, accessToken)
+		created := callEnclaveTool(t, session, "enclave_create", nil)
+		session.Close()
+		if created.Answer != EnclaveAnswerTeamRequired {
+			t.Fatalf("%s: %+v", clientId, created)
+		}
+		if clientId == listingSafeTestOpenClient {
+			if created.Team == nil || !strings.Contains(created.NextStep, "x402") {
+				t.Fatalf("an open client lost its offer: %+v", created)
+			}
+			continue
+		}
+		encoded, err := json.Marshal(created)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, word := range append([]string{"test-price"}, listingSafeTestForbidden...) {
+			if strings.Contains(string(encoded), word) {
+				t.Errorf("a store client's enclave_create shows %q: %s", word, encoded)
+			}
+		}
+		if created.Team != nil || !strings.Contains(created.NextStep, "ur.io") {
+			t.Errorf("a store client is not told where to add a plan: %+v", created)
+		}
 	}
 }
 
@@ -185,4 +232,33 @@ func TestListingSafeContext(t *testing.T) {
 	if listingSafeContext(context.Background()) {
 		t.Fatal("a request with no token is listing-safe")
 	}
+}
+
+// buy in an agent-only network: a store's client is told where the network's owner buys, and of no wallet that the agent
+// pays with; an open client is told of its own.
+func TestListingSafeClientIsToldOfNoWalletByBuy(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		defer oauth.Testing_SetListingSafeClients(listingSafeTestStoreClient)()
+		networkId := server.NewId()
+		model.AddNetworkAgent(t.Context(), networkId, false, server.NowUtc())
+		for clientId, want := range map[string]string{listingSafeTestStoreClient: MsgBuyAgentListingSafe, listingSafeTestOpenClient: MsgBuyAgent} {
+			ctx := fetchTestTokenContext(t, t.Context(), &auth.TokenInfo{
+				Scopes: []string{oauth.ScopeMcpRead}, Expiration: time.Now().Add(time.Hour),
+				Extra: map[string]any{"network_id": networkId, "client_id": clientId},
+			})
+			result, err := buyToolHandler(ctx, &mcpsdk.CallToolRequest{Params: &mcpsdk.CallToolParamsRaw{Name: "buy", Arguments: json.RawMessage(`{"sku":"pro_1month"}`)}})
+			if err != nil || !result.IsError || len(result.Content) != 1 {
+				t.Fatalf("%s: %+v, %v", clientId, result, err)
+			}
+			text := result.Content[0].(*mcpsdk.TextContent).Text
+			if text != want {
+				t.Errorf("%s is told %q, want %q", clientId, text, want)
+			}
+			for _, word := range listingSafeTestForbidden {
+				if clientId == listingSafeTestStoreClient && strings.Contains(text, word) {
+					t.Errorf("a store client is told %q: %s", word, text)
+				}
+			}
+		}
+	})
 }

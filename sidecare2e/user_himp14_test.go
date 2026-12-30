@@ -212,14 +212,19 @@ func (self *himp14Desk) saved(ctx context.Context) string {
 func (self *himp14Desk) files() []string {
 	self.t.Helper()
 	names := []string{}
-	root := filepath.Join(filepath.Dir(self.dana.world.desk.cli.home), "work")
-	if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err == nil && entry.Type().IsRegular() && !userWorkspaceLocks(entry.Name()) {
-			names = append(names, path)
-		}
-		return err
-	}); err != nil {
+	folders, err := userWorkspacesIn(self.dana.world.desk.harness.WorkspaceParentForTest())
+	if err != nil {
 		self.t.Fatal(err)
+	}
+	for _, folder := range folders {
+		if err := filepath.WalkDir(folder, func(path string, entry fs.DirEntry, err error) error {
+			if err == nil && entry.Type().IsRegular() {
+				names = append(names, path)
+			}
+			return err
+		}); err != nil {
+			self.t.Fatal(err)
+		}
 	}
 	return names
 }

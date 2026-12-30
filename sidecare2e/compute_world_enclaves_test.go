@@ -373,7 +373,7 @@ func (self *computeEnclaveWorld) runBroker(ctx context.Context, listeners *world
 	}()
 	settings := worldComputeHostSettings()
 	settings.Compute.Providers = self.providers
-	return computehost.RunHost(ctx, settings, &computehost.HostDeps{
+	return computehost.RunHost(ctx, settings, worldComputeAdmissions(&computehost.HostDeps{
 		AuthState: computeservice.NewComputeAuthState(cache, self.revocations(), sidecar.RealClock{}),
 		Clusters:  self.clusters(), Env: self.env, Abuse: standings,
 		SecretFile: func(name string) ([]byte, error) {
@@ -387,7 +387,7 @@ func (self *computeEnclaveWorld) runBroker(ctx context.Context, listeners *world
 		Enclaves:           self.installation(),
 		RegionLookup:       self.callerRegion(),
 		ServiceTokens:      self.t3.ServiceTokens(), StatusListener: listeners.status, WarpStatus: &router.WarpStatusState{},
-	}, 0)
+	}), 0)
 }
 
 // What the broker's host installs for its enclave routes.
@@ -482,8 +482,9 @@ func (self *enclaveWorldAuthority) refuse(reason string) error {
 }
 
 // See computeservice.EnclaveBrokerAuthority: a launch needs the kind 19 action with one device's decision on it, or a
-// start its device confirmed, a shipped device's by the deployment's own rule. Every other route rests on the broker's
-// own rules.
+// start its device confirmed. A person's own start is judged by the deployment's own rule too, and by it alone where
+// the device's source is the shipped one: their press on a device that may approve for them is the word (DESIGN-COMPUTE
+// §11.10; owner decision 1505). Every other route rests on the broker's own rules.
 func (self *enclaveWorldAuthority) AuthorizeEnclave(ctx context.Context, caller *computeservice.ComputeCaller, check computeservice.EnclaveBrokerCheck) error {
 	launch := check.Launch
 	if launch == nil {
@@ -499,6 +500,11 @@ func (self *enclaveWorldAuthority) AuthorizeEnclave(ctx context.Context, caller 
 		}
 		if err != nil || key != check.EffectKey || !confirmed {
 			return self.refuse("no device confirmed this start")
+		}
+		if mode == sidecar.EnclaveStartPerson {
+			if err := (&computeservice.ComputeEnclaveAuthority{}).AuthorizeEnclave(ctx, caller, check); err != nil {
+				return self.refuse(err.Error())
+			}
 		}
 		return ctx.Err()
 	}

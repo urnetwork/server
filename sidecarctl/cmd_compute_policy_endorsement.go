@@ -1,3 +1,6 @@
+// The --cloud-endorsement flag that the compute-policy commands share: the clouds' launch endorsements that a policy's
+// firmware measurements are checked against before the policy is built, signed or published.
+
 package main
 
 import (
@@ -17,15 +20,18 @@ const computePolicyCloudEndorsementMaxByteCount = 256 * 1024
 // and published only on an endorsement that a device's reader reads (sidecar's attest_policy_build_endorsement.go).
 type computePolicyCloudEndorsements []string
 
+// The paths given so far, as flag.Value shows them.
 func (self *computePolicyCloudEndorsements) String() string {
 	return strings.Join(*self, ",")
 }
 
+// Another path, for each time the flag stands on the line.
 func (self *computePolicyCloudEndorsements) Set(path string) error {
 	*self = append(*self, path)
 	return nil
 }
 
+// Adds the flag to a command's flags, and returns what it collects.
 func computePolicyCloudEndorsementFlag(flags *flag.FlagSet) *computePolicyCloudEndorsements {
 	paths := &computePolicyCloudEndorsements{}
 	flags.Var(paths, "cloud-endorsement", "a cloud's launch endorsement as it was published; once for each file")

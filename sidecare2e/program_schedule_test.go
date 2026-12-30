@@ -118,9 +118,9 @@ func TestProgramScheduledSendAfterAPageWaits(t *testing.T) {
 	})
 }
 
-// The approval names what the program does. After its instructions change, the run due next does not start, the
-// schedule shows paused on an approval, and the person's new approval of the program as it now is lets the next run
-// start.
+// The approval names what the program does. After its instructions change, the schedule shows paused on an approval,
+// the run due next ends with nothing run (owner decision 1256), and the person's new approval of the program as it now
+// is lets the next run start.
 func TestProgramScheduledRunWaitsAfterTheProgramChanges(t *testing.T) {
 	withProgramWorld(t, func(t testing.TB, ctx context.Context, world *programWorld) {
 		scope := &sidecar.ProgramStandingScope{MailRecipients: []string{world.mailbox.Address}}
@@ -144,12 +144,11 @@ func TestProgramScheduledRunWaitsAfterTheProgramChanges(t *testing.T) {
 		defer stop()
 		program.Agents[0].Spec.Instructions = "Write the standup note and mail it to everyone."
 		world.put(ctx, t, program, &ref.EntryId)
-		held := func(outcome string) bool {
-			row := world.scheduleRow(ctx, t, schedule)
-			return row.LastOutcome == outcome && row.State == "paused" && row.Paused && row.WaitsOn == sidecar.ProgramScheduleReasonApproval
+		waits := func(row *sidecar.ProgramListSchedule) bool {
+			return row.State == "paused" && row.Paused && row.WaitsOn == sidecar.ProgramScheduleReasonApproval
 		}
-		if !held("") {
-			t.Fatalf("the changed program's schedule shows %+v", world.scheduleRow(ctx, t, schedule))
+		if row := world.scheduleRow(ctx, t, schedule); !waits(row) || row.LastOutcome != "" {
+			t.Fatalf("the changed program's schedule shows %+v", row)
 		}
 		// the due time ends with nothing run and pauses the schedule (owner decision 1256), which reaches the person's list as
 		// a change
@@ -161,15 +160,25 @@ func TestProgramScheduledRunWaitsAfterTheProgramChanges(t *testing.T) {
 				t.Fatal(ctx.Err())
 			}
 		}
-		for !held(sidecar.ProgramScheduleStopped) {
+		for {
+			row := world.scheduleRow(ctx, t, schedule)
+			if !waits(row) {
+				t.Fatalf("the changed program's schedule no longer waits for the person: %+v", row)
+			}
+			if row.LastOutcome == sidecar.ProgramScheduleStopped {
+				break
+			}
+			if row.LastOutcome != "" && row.LastOutcome != sidecar.ProgramScheduleRunning {
+				t.Fatalf("the changed program's run ended as %q", row.LastOutcome)
+			}
 			select {
 			case <-changed:
 			case <-ctx.Done():
-				t.Fatalf("the refused start reached no listener: %v; the schedule shows %+v", ctx.Err(), world.scheduleRow(ctx, t, schedule))
+				t.Fatalf("the end of the run that was due reached no listener: %v; %s", ctx.Err(), world.standing())
 			}
 		}
-		if len(world.model.Calls()) != callCount {
-			t.Fatal("the changed program ran")
+		if ran := len(world.model.Calls()) - callCount; ran != 0 {
+			t.Fatalf("the changed program ran: %d model calls", ran)
 		}
 
 		world.turns(t, &computetest.ScriptedTurn{Text: []string{"The note is written."}})

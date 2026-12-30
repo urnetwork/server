@@ -51,15 +51,26 @@ func signUserSdkClientIn(ctx context.Context, space *sdk.NetworkSpace, root, des
 	return parent, err
 }
 
-// An api that root's person is signed in to their account on, for as long as ctx runs. An app has that on the api of its own
-// space, and its pages show nothing to anybody else. The space of a phone that signUserSdkClientIn signed in has the token of
-// the phone's client alone, and another there would take the place of that one.
+// An api that root's person is signed in to their account on, for as long as ctx runs or until end. An app has that on the
+// api of its own space, and its pages show nothing to anybody else. The space of a phone that signUserSdkClientIn signed in
+// has the token of the phone's client alone, and another there would take the place of that one.
 func openUserSdkAccountApi(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, root string) (api *sdk.Api, end func()) {
 	t.Helper()
+	if root == "" {
+		t.Fatal("the app's page needs its person's sign-in to the account, and the case holds none")
+	}
 	strategy := connect.DefaultClientStrategySettings()
 	strategy.EnableResilient = false
 	own := sdk.NewNetworkSpaceWithUrls(ctx, space.GetApiUrl(), space.GetPlatformUrl(), strategy)
 	api = own.GetApi()
 	api.SetByJwt(root)
 	return api, own.Close
+}
+
+// openUserSdkAccountApi's api until the test ends, for a page that stays open as long.
+func userSdkAccountApi(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, root string) *sdk.Api {
+	t.Helper()
+	api, end := openUserSdkAccountApi(context.WithoutCancel(ctx), t, space, root)
+	t.Cleanup(end)
+	return api
 }

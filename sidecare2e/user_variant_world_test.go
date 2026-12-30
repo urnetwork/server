@@ -89,7 +89,8 @@ type userVariantSettings struct {
 	// How long opening every device may take, and one answer on a terminal.
 	OpenTimeout     time.Duration
 	TerminalTimeout time.Duration
-	// The pass of each `ur` device's keychain that has one: a key file opens its own without a question.
+	// The pass that a person gives the keychain of their computer (userOffComputer.SignIn). A laptop and a NAS of this world
+	// have none until a case sets one: their key file opens the keychain.
 	Pass string
 	// How long a statement the phone files may take to land.
 	StatementLife time.Duration
@@ -109,6 +110,9 @@ type userVariantSettings struct {
 	// The `ur` devices whose daemon logs each collection of its memory, and what lived past it, as Go's runtime words it,
 	// for a case that holds what a daemon keeps in memory while it works.
 	CollectorTraced []string
+	// each device's daemon has the ingress's private root among the system's from its first start, for what it asks with Go's
+	// ordinary client: a front redeems its visitors' codes at the issuer so
+	NativesTrustIngress bool
 }
 
 // The world of a case on variant, with a phone and, but on an island, a laptop.
@@ -152,6 +156,8 @@ type userVariantNative struct {
 	profile *s5NativeUr
 	// the machine's clock since the daemon last started, nil for a device that is not ClockGuarded
 	clockWatch *userVariantClockWatch
+	// what opens its keychain (userVariantWorld.pass)
+	pass string
 }
 
 // Dana's network on one variant: hosted, or with its store on a device of hers.
@@ -178,6 +184,9 @@ type userVariantWorld struct {
 
 	binary  string
 	mailbox *userStart1SignupMailbox
+	// The pass Dana gives a new laptop whose ur is of the time before the key file, which asks for one at each start
+	// (owner decision 1133); empty where ur opens its keychain by itself.
+	pass string
 }
 
 // Gives the world's api the process Env its own main sets before it serves (core.SetProcessEnv), which the compute routes
@@ -372,27 +381,53 @@ func (self *userVariantWorld) AddNative(ctx context.Context, t testing.TB, name 
 }
 
 // Joins native to the NAS's store as a person does it, a terminal open on each device: `ur storage join` on one names
-// what to run on the other, both show one number, and each gets its yes.
-func (self *userVariantWorld) JoinNative(ctx context.Context, t testing.TB, native *userVariantNative) {
+// what to run on the other, both show one number, and each gets its yes. A join that kept the person waiting longer than
+// userVariantJoinPatience says how long each step took, with what both daemons logged. It answers what the join showed:
+// what native keeps of its own comes along by the same yes (DESIGN 11.13.1, owner decision 1593).
+func (self *userVariantWorld) JoinNative(ctx context.Context, t testing.TB, native *userVariantNative) string {
 	t.Helper()
+	started, steps, shown := time.Now(), []string{}, ""
+	last := started
+	step := func(name string) {
+		now := time.Now()
+		steps, last = append(steps, fmt.Sprintf("%s %s", name, now.Sub(last).Round(10*time.Millisecond))), now
+	}
+	defer func() {
+		if took := time.Since(started); userVariantJoinPatience < took {
+			t.Logf("%s joined the NAS in %s: %s\nits terminal showed:\n%s\n%s's log:\n%s\nthe NAS's log:\n%s", native.Name, took.Round(time.Second), strings.Join(steps, ", "),
+				shown, native.Name, native.recentLog(), self.Nas.recentLog())
+		}
+	}()
 	joining := native.Terminal(ctx, t, "storage", "join")
 	screen := joining.Await("[y/N] ")
+	shown = screen
 	named := userVariantApproveLine.FindStringSubmatch(screen)
 	if named == nil || named[1] != native.Binding.SidecarId.String() || !strings.Contains(screen, self.Nas.Binding.SidecarId.String()) {
 		t.Fatalf("%s's join does not name the store's device and the command to run there: %q", native.Name, screen)
 	}
+	step("the question")
 	approving, number := self.previewAdmission(ctx, t, named[1])
-	if shown := userVariantNumber(t, screen); shown != number {
-		t.Fatalf("%s shows %s and the NAS %s", native.Name, shown, number)
+	step("the NAS's question")
+	if own := userVariantNumber(t, screen); own != number {
+		t.Fatalf("%s shows %s and the NAS %s", native.Name, own, number)
 	}
 	approving.Answer("yes")
 	approving.Finish()
+	step("the NAS's yes")
 	joining.Answer("yes")
-	if words := joining.Finish(); !strings.Contains(words, self.Nas.Binding.SidecarId.String()) {
+	words := joining.Finish()
+	shown += words
+	step("the yes")
+	if !strings.Contains(words, self.Nas.Binding.SidecarId.String()) {
 		t.Fatalf("%s's join does not say which device holds the store: %q", native.Name, words)
 	}
 	native.AwaitStorage(ctx, t, sidecar.StorageModeNetwork)
+	step("the storage")
+	return screen + words
 }
+
+// How long a join may take before it says where its time went. No bound of a case's.
+const userVariantJoinPatience = 20 * time.Second
 
 // The command `ur storage join` tells a person to run on the store's device.
 var userVariantApproveLine = regexp.MustCompile(`ur approve device ([0-9a-f-]{36})`)
@@ -401,15 +436,19 @@ var userVariantApproveLine = regexp.MustCompile(`ur approve device ([0-9a-f-]{36
 func (self *userVariantWorld) previewAdmission(ctx context.Context, t testing.TB, sidecarId string) (*userVariantTerminal, string) {
 	t.Helper()
 	approving := self.Nas.Terminal(ctx, t, "approve", "device", sidecarId)
+	if wait, err := time.ParseDuration(os.Getenv(userVariantApproveStacksEnv)); err == nil {
+		// what the daemon waits for shows in its stacks alone, and taking them ends it
+		stalled := time.AfterFunc(wait, func() {
+			logFeatStacks(t, self.Nas, "approvals", "Approval", "Admission", "DaemonCall", "sync.(*Mutex).Lock", "sync.(*RWMutex)")
+		})
+		defer stalled.Stop()
+	}
 	return approving, userVariantNumber(t, approving.Await("[y/N] "))
 }
 
-// What `ur login` and `ur status` say of a device nobody let in yet: the number under the first line, and then who may
-// let it in.
-const (
-	userVariantWaitsWords = "this device waits to be let in. Its safety number:"
-	userVariantLetInWords = "same number"
-)
+// Set to a duration by whoever looks for the cause of a stall: a NAS that shows no question of `ur approve device` for as long
+// logs what its daemon waits for, which ends the daemon and so the case. Unset in every pass.
+const userVariantApproveStacksEnv = "UR_E2E_APPROVE_STACKS"
 
 // One group of a safety number, which stands by itself: a page's address on the same screen can have a port of five
 // digits.
@@ -498,7 +537,7 @@ func (self *userVariantWorld) newApp(ctx context.Context, t testing.TB) *userSdk
 		self.Space.GetApi().SetByJwt(self.Credential)
 	}
 	device := signInUserSdkDeviceWith(ctx, t, self.Space, self.Credential, deviceSettings)
-	phone := newUserSdkPhoneOn(ctx, t, self.Space, device, func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
+	phone := newUserSdkPhoneOn(ctx, t, self.Space, self.Credential, device, func(t testing.TB, phone *userSdkPhone) *sdk.Sidecar {
 		phone.presence = newUserHumanAuthenticator(t)
 		return openApp(t, phone)
 	}, components...)
@@ -596,12 +635,9 @@ func (self *userVariantWorld) startHosted(ctx context.Context, t testing.TB, pho
 // presses again only where a case cuts the start's calls (StartRetries).
 func (self *userVariantWorld) pressSetUp(ctx context.Context, t testing.TB, phone *userSdkPhone, ownStore bool) {
 	t.Helper()
-	strategy := connect.DefaultClientStrategySettings()
-	strategy.EnableResilient = false
-	account := sdk.NewNetworkSpaceWithUrls(ctx, self.Space.GetApiUrl(), self.Space.GetPlatformUrl(), strategy)
-	defer account.Close()
-	account.GetApi().SetByJwt(self.Credential)
-	page := phone.app.OpenSetUpViewController(account.GetApi())
+	account, signOut := openUserSdkAccountApi(ctx, t, self.Space, self.Credential)
+	defer signOut()
+	page := phone.app.OpenSetUpViewController(account)
 	defer page.Close()
 	// as an app does when it shows the page, which reads nothing before
 	page.Start()
@@ -773,12 +809,15 @@ func (self *userVariantWorld) NewNative(ctx context.Context, t testing.TB, name 
 	if gitBinary := self.Settings.GitBinaries[name]; gitBinary != "" {
 		path = userStoreGitPath(gitBinary)
 	}
-	native := &userVariantNative{Name: name, world: self, profile: &s5NativeUr{binary: self.binary, dir: dir, log: filepath.Join(dir, "daemon.log"), env: []string{
+	native := &userVariantNative{Name: name, world: self, pass: self.pass, profile: &s5NativeUr{binary: self.binary, dir: dir, log: filepath.Join(dir, "daemon.log"), env: []string{
 		"PATH=" + writeUserVariantServiceManager(t, dir) + string(os.PathListSeparator) + path, "HOME=" + t.TempDir(), "TMPDIR=" + dir, "UR_INSTANCE=s5",
 		"XDG_RUNTIME_DIR=" + dir, "XDG_STATE_HOME=" + dir, "XDG_CONFIG_HOME=" + dir, "XDG_CACHE_HOME=" + dir,
 		"HTTPS_PROXY=" + self.Ingress.proxyFor(t, name), connect.ExtraRootCAFileEnv + "=" + self.Ingress.RootPath,
 		"DBUS_SESSION_BUS_ADDRESS=unix:path=" + filepath.Join(dir, "no-session-bus"),
 	}}}
+	if self.Settings.NativesTrustIngress {
+		native.profile.env = append(native.profile.env, "SSL_CERT_FILE="+self.Ingress.RootPath)
+	}
 	native.profile.firstPort, native.profile.clockGuarded = self.Settings.FirstPorts[name], slices.Contains(self.Settings.ClockGuarded, name)
 	native.profile.collectorTraced = slices.Contains(self.Settings.CollectorTraced, name)
 	if caseCloseRunning.Load() != nil {
@@ -830,16 +869,6 @@ func writeUserVariantServiceManager(t testing.TB, dir string) string {
 	return commands
 }
 
-// Terminal at the device's own screen, where `ur` opens a browser to sign in. With no screen it shows a code for another
-// device instead.
-func (self *userVariantNative) DesktopTerminal(ctx context.Context, t testing.TB, arguments ...string) *userVariantTerminal {
-	t.Helper()
-	native := *self.s5NativeUr
-	native.env = append(slices.Clone(native.env), "DISPLAY=:0")
-	seen := &userVariantNative{s5NativeUr: &native, Name: self.Name, Binding: self.Binding, world: self.world, profile: self.profile}
-	return seen.Terminal(ctx, t, arguments...)
-}
-
 // What the device's `ur` asked of its service manager, oldest first.
 func (self *userVariantNative) ServiceCalls(t testing.TB) []string {
 	t.Helper()
@@ -864,7 +893,11 @@ func (self *userVariantNative) Start(ctx context.Context, t testing.TB) {
 	if err := self.waitReady(ctx); err != nil {
 		t.Fatalf("the %s's daemon did not start: %v\n%s", self.Name, err, self.recentLog())
 	}
-	unlockUserStartSelectionKeyFile(ctx, t, self.s5NativeUr, self.dir)
+	if self.pass == "" {
+		unlockUserStartSelectionKeyFile(ctx, t, self.s5NativeUr, self.dir)
+	} else if err := userStartReturnTerminal(ctx, self.s5NativeUr, []string{"unlock"}, userStartReturnPrompt{prompt: "pass: ", answer: self.pass}); err != nil {
+		t.Fatalf("open the %s's keychain by its pass: %v\n%s", self.Name, err, self.recentLog())
+	}
 }
 
 // Stops the daemon, as a person quitting it or shutting the device down does. Its disk stays. A `ur` command or a git
@@ -1113,6 +1146,26 @@ func (self *userVariantNative) Terminal(ctx context.Context, t testing.TB, argum
 	return terminal
 }
 
+// What `ur devices revoke` asks after "no" (userRevokeAsks): since when a lost or stolen device is gone (DESIGN-UI D-UI-109).
+const userRevokeGoneSince = "What it did after that no longer counts: "
+
+// Runs `ur devices revoke deviceId` on the device up to its plan. Its person last had the device at lostAt, zero where
+// they still have it: that is the ordinary removal, by which what the device signed stands.
+func (self *userVariantNative) Revoke(ctx context.Context, t testing.TB, deviceId string, lostAt time.Time) *userVariantTerminal {
+	t.Helper()
+	terminal := self.Terminal(ctx, t, "devices", "revoke", deviceId)
+	if lostAt.IsZero() {
+		terminal.AnswerOrdinaryRemoval()
+		return terminal
+	}
+	terminal.Await(userRevokeAsks)
+	terminal.Await(userRevokeAnswers)
+	terminal.Answer("no")
+	terminal.Await(userRevokeGoneSince)
+	terminal.Answer(lostAt.UTC().Format(time.RFC3339Nano))
+	return terminal
+}
+
 // Keeps the terminal's output until its command ends.
 func (self *userVariantTerminal) read() {
 	defer close(self.done)
@@ -1341,6 +1394,24 @@ func (self *userVariantWorld) policyDevice() *userVariantNative {
 	return nil
 }
 
+// What `ur acl push` asks before it saves.
+const userPolicySaveQuestion = "sign and save this policy as the network's? [y/N] "
+
+// Says yes to what pushing, a `ur acl push`, asks of its own about the access that the policy takes away, until it asks
+// whether to save.
+func awaitUserPolicySave(t testing.TB, pushing *userVariantTerminal) {
+	t.Helper()
+	for asked := pushing.Await("[y/N] "); !strings.HasSuffix(asked, userPolicySaveQuestion); asked = pushing.Await("[y/N] ") {
+		question := asked[strings.LastIndex(asked, "\n")+1:]
+		if !strings.HasPrefix(question, "You lose access that you have now.") &&
+			!strings.HasPrefix(question, "No Owner, Admin or Network admin reaches these any more: ") {
+			t.Fatalf("%s asks a question that its policy has no reason for: %q\n%s", pushing.name, asked, pushing.native.recentLogs())
+		}
+		t.Logf("%s: yes to %s", pushing.name, question)
+		pushing.Answer("yes")
+	}
+}
+
 // Saves Dana's policy as the network's and answers the log's position it is in force from: with `ur acl push` and her
 // yes on the terminal of the device that holds the log, on hosted by the network's first device, and on a phone's own
 // island by the phone.
@@ -1354,7 +1425,8 @@ func (self *userVariantWorld) savePolicy(ctx context.Context, t testing.TB, poli
 		words := ""
 		for {
 			pushing := native.Terminal(ctx, t, "acl", "push", path)
-			pushing.Await("[y/N] ")
+			// as Community's first policy takes publish from her
+			awaitUserPolicySave(t, pushing)
 			pushing.Answer("yes")
 			said, err := pushing.End()
 			if err != nil && strings.Contains(said, "Run the ACL preview again") && ctx.Err() == nil {

@@ -14,6 +14,7 @@ import (
 	"github.com/urnetwork/sidecar/computeservice"
 )
 
+// A wrong line opens no env, no finding says so, and a finding is printed with its network, first payment and days.
 func TestComputeSearchReviewNamesTheNetworks(t *testing.T) {
 	opened := 0
 	found := []*computeservice.ComputeSearchVolumeFlag{}

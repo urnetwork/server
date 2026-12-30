@@ -11,6 +11,7 @@ import (
 	"testing"
 )
 
+// The command ends well only where both modes read on and every cluster deletes; else it names what does not.
 func TestEvsDeleteStatusEndsWellOnlyWhenEveryClusterDeletes(t *testing.T) {
 	meta := &evsDeleteStatusCluster{id: "meta-1", kind: "metadata"}
 	seg := &evsDeleteStatusCluster{id: "seg-1", kind: "segment"}

@@ -363,9 +363,9 @@ func TestE2eUserEnc6Store(t *testing.T) {
 
 // Sam moves his enclaves on Google Cloud to a newer image. A second machine boots it beside the first, which runs on with
 // the disk until his device checked and his network admitted the next; then the disk moves and the first is gone. A no
-// on his phone and another measurement, also on the enclave that holds the store, each leave the first as it ran, and AWS's
-// says that it is not offered. Then the store moves to the desktop, the enclave that held it updates, and the store moves
-// back.
+// on his phone and another measurement each leave the first as it ran, and AWS's says that it is not offered. The enclave
+// that holds the store is offered the update too. Sam moves the store to the desktop, updates the enclave and moves the
+// store back.
 func TestE2eUserEnc6ImageUpdate(t *testing.T) {
 	runUserEnc6(t, "ENC-6 image update", fault.Fs145AppUpdate, &userEnc6End{
 		admitted: []string{"indexer 1", "indexer 2", "indexer 3", "agents 1", "agents 2", "agents on AWS 1"},
@@ -376,14 +376,14 @@ func TestE2eUserEnc6ImageUpdate(t *testing.T) {
 			"sidecar_admit by desktop", "sidecar_admit by laptop", "indexer_set by laptop", "sidecar_admit by laptop", "sidecar_admit by laptop",
 			// each move admits the next incarnation and ends the earlier one; the indexer's designation names the enclave
 			"sidecar_admit by laptop", "sidecar_revoke by laptop", "sidecar_admit by laptop", "sidecar_revoke by laptop",
-			// the store is put on the indexer, whose next machine is refused
+			// the store is put on the indexer
 			"indexer_set by desktop",
 			// it moves home and off the enclave, whose next incarnation is admitted, and then back
 			"indexer_set by desktop", "indexer_set by desktop",
 			"sidecar_admit by laptop", "sidecar_revoke by laptop",
 			"indexer_set by desktop", "indexer_set by desktop",
 		},
-		says: map[string][]string{"an update": {"newest image already", "Google Cloud alone"}, "a machine being made": {sidecar.CloudCodeDenied, sidecar.CloudCodeEvidence}},
+		says: map[string][]string{"an update": {"newest image already", "Google Cloud alone", sidecar.CloudCodeSignIn}, "a machine being made": {sidecar.CloudCodeDenied, sidecar.CloudCodeEvidence}},
 	})
 }
 

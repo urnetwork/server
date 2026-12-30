@@ -19,8 +19,6 @@ import (
 	"github.com/urnetwork/server"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
-	"github.com/urnetwork/sidecar/handler"
-	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -91,9 +89,7 @@ func (self *userTierSheets) startSearch(ctx context.Context) *userTierSearch {
 		},
 		section: &protocol.InferCatalogSection{Name: computeservice.ComputeSearchCatalogSectionName, Body: body},
 	}
-	t.Cleanup(handler.InstallComputeTermsPublicationForTest(self.settings, computemodel.ComputeTermsClauseText{
-		Clause: computemodel.ComputeTermsClauseWebSearch, Version: 1, Text: "Synthetic web search terms.",
-	}))
+	t.Cleanup(installWorldSearchTerms(self.settings, "Synthetic web search terms."))
 	self.sections = append(self.sections, search.section)
 	self.broker.settings.Search.ReportPollInterval = 0
 	self.broker.edits = append(self.broker.edits, func(host *sidecar.ServiceHost, deps *computeservice.ComputeEngineDeps, _ *computeservice.ComputeEngineTestDeps) {

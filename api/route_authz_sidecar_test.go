@@ -105,7 +105,8 @@ func serveStubbedSignIn(route *router.Route, authorization string, authErr *erro
 	return serveRouteAccess(router.NewRouter(ctx, []*router.Route{stubbed}), route.Method(), routeAccessTestPath(route.Pattern()), authorization)
 }
 
-// the 27 app admin and 10 own client payout routes (§7.4)
+// the 28 app admin and 10 own client payout routes: §7.4's 37 and POST
+// /subscription/stripe/trial-answer, which charges the card of the payment sheet
 func clientAdminRoutes() []*router.Route {
 	routes := []*router.Route{}
 	for _, route := range Routes() {
@@ -122,7 +123,7 @@ func childAdminCallCount(routeKey string, refusal string, result string) float64
 }
 
 // Stage 1 enforced: a child or admin_refused client's token is refused with 403
-// on each of the 37 routes, before its handler, and each refusal is counted,
+// on each of the 38 routes, before its handler, and each refusal is counted,
 // whatever sidecar.yml says about M0's switch or whether it is there at all.
 func TestClientAdminRefusalIsEnforcedWhateverTheConfigSays(t *testing.T) {
 	useRouteAccessTestKey(t)
@@ -137,8 +138,8 @@ func TestClientAdminRefusalIsEnforcedWhateverTheConfigSays(t *testing.T) {
 	})
 
 	routes := clientAdminRoutes()
-	if len(routes) != 37 {
-		t.Fatalf("the gated routes = %d, want §7.4's 37", len(routes))
+	if len(routes) != 38 {
+		t.Fatalf("the gated routes = %d, want §7.4's 37 and the trial's answer", len(routes))
 	}
 	authorization := "Bearer " + tokens.clientToken
 

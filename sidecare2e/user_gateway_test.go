@@ -1218,8 +1218,8 @@ func buildUserGatewayUr(t *testing.T) string {
 	if err != nil {
 		t.Fatalf("locate the paired Sidecar source: %v", err)
 	}
-	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", path, ".")
-	cmd.Dir, cmd.Env = filepath.Join(strings.TrimSpace(string(moduleDirectory)), "cli", "ur"), env
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", path, "./ur")
+	cmd.Dir, cmd.Env = filepath.Join(strings.TrimSpace(string(moduleDirectory)), "cli"), env
 	if data, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build the workspace ur CLI: %v\n%s", err, data)
 	}

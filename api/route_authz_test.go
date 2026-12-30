@@ -478,9 +478,11 @@ func TestOwnClientPayoutRoutesRefuseOnlyAnEmbedNetworksClientToken(t *testing.T)
 // Windows' and Linux's apps hold their device's client alone after a restart,
 // and mint it admin_refused: the question whether the network has Sidecar takes
 // it, as no route that administers does. A client that is no device of the
-// network's own people is refused before the handler. The vault's keys sign: an
-// admin_refused token never takes a shared secret.
+// network's own people is refused before the handler.
 func TestTheOwnDeviceRouteTakesADesktopAppsClient(t *testing.T) {
+	useRouteAccessTestKey(t)
+	// the device's client is admin_refused, and a pair alone signs its token
+	t.Cleanup(session.Testing_AddByJwtPair())
 	refusesClients, refusesAdmin := false, true
 	setNetworkRefusesClientAdmin(t, func(context.Context, server.Id) bool { return refusesClients })
 	setClientRefusesAdmin(t, func(context.Context, server.Id, server.Id) bool { return refusesAdmin })

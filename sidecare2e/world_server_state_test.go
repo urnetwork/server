@@ -69,7 +69,19 @@ func worldNameHostedStore(ctx context.Context, networkId server.Id, named bool) 
 	return worldNameHostedStoreOver(ctx, networkId, named, model.NetworkTierFree)
 }
 
-// See worldNameHostedStore: for a network that is on tier without the compute plan.
+// Whether our servers hold networkId's log and nobody moved it home (owner decision 1188), by the log's own row.
+func worldLogStays(ctx context.Context, networkId server.Id) (stays bool) {
+	server.Db(ctx, func(conn server.PgConn) {
+		server.Raise(conn.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM network_log_hosted WHERE network_id = $1 AND moved_time IS NULL)
+		`, networkId).Scan(&stays))
+	})
+	return
+}
+
+// See worldNameHostedStore: for a network that is on tier without the compute plan. On Pro its storage stays on credits
+// without that plan exactly while our servers hold its log (owner decisions 1329 and 1341; DESIGN-SECOND-PASS.md 48.11),
+// and on Community never.
 func worldNameHostedStoreOver(ctx context.Context, networkId server.Id, named bool, tier model.NetworkTier) (returnErr error) {
 	reference := "fixture-join-" + networkId.String()
 	server.HandleError(func() {
@@ -93,8 +105,13 @@ func worldNameHostedStoreOver(ctx context.Context, networkId server.Id, named bo
 			})
 		}, server.TxReadCommitted)
 		model.Testing_ExpireNetworkTierCache(ctx, networkId)
-		if plan := model.GetNetworkStoragePlan(ctx, networkId); !plan.PlanRules || plan.Tier != tier || plan.Hosted != named || plan.OnCredits != named {
-			returnErr = fmt.Errorf("network %s's storage plan is %+v, want %s and hosted %t", networkId, plan, tier, named)
+		// a plan's own writers refresh this too, and until then the network would keep the other plan's number of devices
+		model.UpdateProNetwork(ctx, networkId)
+		want := model.NetworkStoragePlan{
+			Tier: tier, Hosted: named, OnCredits: named || tier == model.NetworkTierPro && worldLogStays(ctx, networkId), PlanRules: true,
+		}
+		if plan := model.GetNetworkStoragePlan(ctx, networkId); *plan != want {
+			returnErr = fmt.Errorf("network %s's storage plan is %+v, want %+v", networkId, *plan, want)
 		}
 	}, func(err error) {
 		returnErr = fmt.Errorf("naming the hosted store: %w", err)

@@ -75,6 +75,71 @@ func NewClientRemoval(networkId server.Id, clientIds []server.Id, reason sidecar
 	return &Removal{Subjects: subjects, Reason: reason, Time: at}
 }
 
+// The sidecars whose published mail and dns records removal ends, in network
+// then sidecar order, so two removals lock alike: each it revokes, and each
+// whose newest client it removes. remove-client names a client alone, and where
+// a network keeps its log on its own devices no revocation of the sidecar
+// follows at api: a person who removes a computer at ur.io, as ur says to do,
+// ends its selectors, host keys and direct MX here (§7.10's trigger and api
+// rows; owner decision 1592). A device that moved on to another client keeps
+// them when the old one goes, and so does one whose client was only
+// deactivated: it comes back by itself. One that signs in again after its
+// removal publishes its own again.
+func removedSidecarsInTx(ctx context.Context, tx server.PgTx, removal *Removal) ([]*RemovalSubject, error) {
+	subjects := slices.Clone(removal.SubjectsOf(sidecar.RevocationKindSidecar))
+	clients := removal.SubjectsOf(sidecar.RevocationKindClient)
+	if removal.Reason == sidecar.RevocationReasonRemoved && 0 < len(clients) && server.SidecarMg1Linked() {
+		networkIds, clientIds := make([]server.Id, 0, len(clients)), make([]server.Id, 0, len(clients))
+		for _, client := range clients {
+			networkIds, clientIds = append(networkIds, client.NetworkId), append(clientIds, client.SubjectId)
+		}
+		result, err := tx.Query(
+			ctx,
+			`
+				SELECT subject.network_id, sidecar_identity_binding.sidecar_id
+				FROM unnest($1::uuid[], $2::uuid[]) AS subject (network_id, client_id)
+				INNER JOIN sidecar_identity_binding ON sidecar_identity_binding.client_id = subject.client_id
+				INNER JOIN sidecar_identity ON
+					sidecar_identity.sidecar_id = sidecar_identity_binding.sidecar_id AND
+					sidecar_identity.network_id = subject.network_id
+				WHERE NOT EXISTS (
+					SELECT 1
+					FROM sidecar_identity_binding AS newer
+					WHERE
+						newer.sidecar_id = sidecar_identity_binding.sidecar_id AND
+						sidecar_identity_binding.generation < newer.generation
+				)
+			`,
+			networkIds,
+			clientIds,
+		)
+		if err != nil {
+			return nil, err
+		}
+		for result.Next() {
+			subject := &RemovalSubject{Kind: sidecar.RevocationKindSidecar}
+			if err := result.Scan(&subject.NetworkId, &subject.SubjectId); err != nil {
+				result.Close()
+				return nil, err
+			}
+			subjects = append(subjects, subject)
+		}
+		result.Close()
+		if err := result.Err(); err != nil {
+			return nil, err
+		}
+	}
+	slices.SortFunc(subjects, func(a *RemovalSubject, b *RemovalSubject) int {
+		if order := a.NetworkId.Cmp(b.NetworkId); order != 0 {
+			return order
+		}
+		return a.SubjectId.Cmp(b.SubjectId)
+	})
+	return slices.CompactFunc(subjects, func(a *RemovalSubject, b *RemovalSubject) bool {
+		return a.NetworkId == b.NetworkId && a.SubjectId == b.SubjectId
+	}), nil
+}
+
 // One area's part of a removal, run in the removal's transaction. It must be
 // idempotent (the file header), must not begin another transaction or take
 // another Postgres connection, and must not do store or network I/O, which
@@ -135,6 +200,21 @@ func ApplyRemovalEffectsInTx(ctx context.Context, tx server.PgTx, removal *Remov
 		}
 	}
 	return nil
+}
+
+// Whether err is a refusal of a zone's that no removal waits for (I-15): the
+// zone is restoring or suspended, or the record is at or below a suspended host
+// (§12.9). A removal that failed on it would leave the removed device its
+// access for as long as the suspension lasts.
+func isRemovalZoneWaiting(err error) bool {
+	return IsDnsZoneWaiting(err) || isRemovalZoneSuspended(err)
+}
+
+// Whether err is a suspension's refusal, the zone's or a host's: the record is
+// stored withheld, so the effect takes the removed device out of the stored row
+// (replaceWithheldDnsRowsInTx) and the lift serves nothing of the device's.
+func isRemovalZoneSuspended(err error) bool {
+	return errors.Is(err, ErrDnsZoneSuspended) || errors.Is(err, ErrDnsHostSuspended)
 }
 
 // The name the chain's own rev/ effect registers under.

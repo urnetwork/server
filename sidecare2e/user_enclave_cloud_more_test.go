@@ -359,7 +359,7 @@ func TestE2eUserEnc5SignInHereAws(t *testing.T) {
 }
 
 // Google Cloud's price before Create: what its Billing Catalog, which each device reads with Sam's own sign-in there, says
-// the machine and its disk cost, by the month. With no sign-in there is none and Google is not asked; while the catalog
+// the machine and its disks cost, by the month, and its public address beside them. With no sign-in there is none and Google is not asked; while the catalog
 // has no price for the disk there is none either, rather than a part of one. The machine Sam then makes shows it.
 func TestE2eUserEnc5GooglePrice(t *testing.T) {
 	runUserEnc5(t, "ENC-5 google price", func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock, closing *caseClose) {
@@ -393,6 +393,7 @@ func TestE2eUserEnc5GooglePrice(t *testing.T) {
 		phone.signInGoogle(ctx, t)
 		sam.outage(ctx, t, phone, laptop)
 		var picked *sdk.SidecarCloudPlan
+		gcp := sidecar.DefaultCloudGcpSettings()
 		for _, size := range []struct {
 			shape     string
 			machine   string
@@ -408,10 +409,9 @@ func TestE2eUserEnc5GooglePrice(t *testing.T) {
 			shape := size.vcpuCount * (sidecartest.FakeGcpCoreNanoUsd + 4*sidecartest.FakeGcpRamNanoUsd) * 730 / 1000
 			storage := sidecartest.FakeGcpDiskNanoUsd * (picked.Spec.DiskByteCount >> 30) * 730 / 1000
 			// the machine's own disk and its address cost too
-			google := sidecar.DefaultCloudGcpSettings()
-			boot, address := sidecartest.FakeGcpDiskNanoUsd*google.BootDiskGiB*730/1000, google.PriceAddressNanoUsdPerHour*730/1000
+			boot, address := sidecartest.FakeGcpDiskNanoUsd*gcp.BootDiskGiB*730/1000, gcp.PriceAddressNanoUsdPerHour*730/1000
 			if picked.MachineType != size.machine || picked.Currency != "USD" || picked.ShapeMicros != shape || picked.DiskMicros != storage ||
-				picked.BootDiskMicros != boot || picked.AddressMicros != address ||
+				picked.BootDiskMicros != boot || picked.AddressMicros != address || boot == 0 || address == 0 ||
 				picked.MonthlyMicros != shape+storage+boot+address || storage == 0 || picked.PricedMillis == 0 {
 				t.Errorf("Google Cloud's price of a %s machine: %+v, want %d, %d, %d and %d micro-USD a month", size.shape, picked, shape, storage, boot, address)
 			}
@@ -630,7 +630,8 @@ func TestE2eUserEnc5Invite(t *testing.T) {
 	})
 }
 
-// On Community Sam's machine is his network's store. Its deletion asks for the store to move first, and even "delete the
+// On Community, his log still with our servers, Sam's machine is his network's store by an older app's statement: today's
+// app names no store there (owner decision 1188). Its deletion asks for the store to move first, and even "delete the
 // store too" waits until its device is removed.
 func TestE2eUserEnc5Store(t *testing.T) {
 	runUserEnc5(t, "ENC-5 store", func(ctx context.Context, t testing.TB, world *World, space *sdk.NetworkSpace, stock *userParStock, closing *caseClose) {
@@ -652,7 +653,8 @@ func TestE2eUserEnc5Store(t *testing.T) {
 		result, err := userEnc5Answer(ctx, t, laptop, direct, func(callback connect.ApiCallback[*sdk.SidecarResult]) {
 			laptop.app.Storage().SetStoreIndexer(vmId, nil, callback)
 		})
-		if err != nil || result == nil || result.Ok || result.Code != sidecar.StorageRefusalRefused {
+		if err != nil || result == nil || result.Ok || result.Code != sidecar.StorageRefusalRefused ||
+			!strings.Contains(result.Message, "a store indexer is for networks that keep their own storage") {
 			t.Fatalf("%s answered %+v, %v, want %s", direct, result, err, sidecar.StorageRefusalRefused)
 		}
 		// the move that brings it to the machine names the machine in the log, by an Owner's device, and its bytes follow

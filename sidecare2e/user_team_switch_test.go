@@ -83,6 +83,7 @@ func (self *userTeam1Handset) signIn(ctx context.Context, t testing.TB, networkI
 	settings.Components.Add(sdk.SidecarComponentEvs)
 	self.phone = &userSdkPhone{
 		device: signInUserSdkDevice(ctx, t, space, self.root), space: space, settings: settings, keyStore: self.keys,
+		root: self.root,
 	}
 	space.GetApi().SetNetworkCredentialStore(self.store.GetLocalState())
 	self.phone.app = openUserSdkApp(t, self.phone)
@@ -260,7 +261,7 @@ func TestE2eUserTeam1SwitchesBack(t *testing.T) {
 		number := awaitUserTeam1Number(ctx, t, handset.phone.app, handset.phone.space.GetApi(), "Ben's phone")
 		closing.Screens().Showed("Ben's phone", "its number", number)
 		closing.Screens().Says("Ben's phone", "its number", number)
-		approveUserTeam1OnLaptop(ctx, t, laptop.Sidecar(), number, joined.SidecarId, invite.Role)
+		approveUserTeam1OnLaptop(ctx, t, world, laptop, number, joined.SidecarId, invite.Role)
 		userRecoveryWait(ctx, t, "Ben's phone to find itself in the team", func() (bool, error) {
 			return readUserTeam1Admission(t, handset.phone.app).Admitted, nil
 		})

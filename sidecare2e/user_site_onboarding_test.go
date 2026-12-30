@@ -37,7 +37,7 @@ func site1Read(t *testing.T, path string) []byte {
 }
 
 // Writes a file, with its folder.
-func site1Write(t *testing.T, path string, contents []byte) {
+func site1Write(t testing.TB, path string, contents []byte) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)

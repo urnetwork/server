@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -52,6 +53,8 @@ type tierSite struct {
 	dropped int
 	reads   int
 	missing []string
+	// api's newest answer to a read of the plans.
+	feed string
 }
 
 // The tar of the site's build. A machine without one reports the case as not
@@ -76,6 +79,14 @@ func openTierSite(t testing.TB, apiOrigin string, transport http.RoundTripper) *
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	proxy.Transport = transport
 	self := &tierSite{t: t, files: readTierSite(t, bundle), api: proxy}
+	proxy.ModifyResponse = self.keepFeed
+	t.Cleanup(func() {
+		self.stateLock.Lock()
+		defer self.stateLock.Unlock()
+		if t.Failed() {
+			t.Logf("the page's newest read of the plans: %s", self.feed)
+		}
+	})
 	server := httptest.NewTLSServer(self)
 	t.Cleanup(server.Close)
 	self.browser = startSiteBrowser(t, server, tierSiteTimeout, tierSiteHost+":443", tierSiteApiHost+":443")
@@ -151,6 +162,23 @@ func (self *tierSite) ServeHTTP(response http.ResponseWriter, request *http.Requ
 	_, _ = response.Write(data)
 }
 
+// Keeps api's newest answer to the page's read of the plans, which a failed case shows.
+func (self *tierSite) keepFeed(response *http.Response) error {
+	if response.Request.URL.Path != tierSiteFeed {
+		return nil
+	}
+	data, err := io.ReadAll(response.Body)
+	response.Body.Close()
+	if err != nil {
+		return err
+	}
+	response.Body = io.NopCloser(bytes.NewReader(data))
+	self.stateLock.Lock()
+	defer self.stateLock.Unlock()
+	self.feed = fmt.Sprintf("HTTP %d %q %s", response.StatusCode, response.Header.Get("Content-Encoding"), data)
+	return nil
+}
+
 // Whether the site is down and drops this read, which is counted either way.
 func (self *tierSite) drop() bool {
 	self.stateLock.Lock()
@@ -220,7 +248,10 @@ func (self *tierSite) open(width int, height int, reducedMotion bool) *tierPage 
 	}
 	page.call("Emulation.setEmulatedMedia", map[string]any{"features": []map[string]string{{"name": "prefers-reduced-motion", "value": motion}}}, nil)
 	page.call("Page.enable", nil, nil)
+	// The container has no network but its own loopback, so Chromium calls itself offline there, and a page that is offline
+	// reads no prices. The visitor is online.
 	page.call("Page.addScriptToEvaluateOnNewDocument", map[string]string{"source": `window.tierPageErrors = [];
+		Object.defineProperty(Navigator.prototype, "onLine", { get: () => true, configurable: true });
 		addEventListener("error", (event) => tierPageErrors.push(String(event.message)));
 		addEventListener("unhandledrejection", (event) => tierPageErrors.push(String(event.reason)));`}, nil)
 	var nav struct{ ErrorText string }
@@ -315,15 +346,15 @@ type tierPagePlans struct {
 		Lines  []string
 		Button string
 	}
-	// What the page says where it has no plans to show, empty while it has.
-	Notice      string
 	Columns     []struct{ Name, Price string }
 	Rows        []tierPageRow
 	Encryption  string
 	Audit       string
 	AuditPath   string
 	AuditInside bool
-	Words       string
+	// Why the page has no live prices; empty while it has them.
+	Notice string
+	Words  string
 }
 
 // One model as the page lists it.

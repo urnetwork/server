@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -31,13 +32,17 @@ const lazyOpenTestProxyHost = "lazy-proxy"
 const lazyOpenTestBlock = "g1"
 
 // Prepares what the tests share across the process, before any clock bubble:
-// the repository's synthetic vault (local/testdata, public throwaway
+// a copy of the repository's synthetic vault (local/testdata, public throwaway
 // WireGuard keys) that WireGuard clients are registered against, synthetic
-// signing and plan data, and the notification's (host, block).
+// signing and plan data, and the notification's (host, block). The vault is a
+// copy below the temp directory, where every test binary reads a fixture: one
+// built with -trimpath does not know the repository's own path and refuses it
+// (env.go's refuseNonFixtureVault), whichever test of the process is first to
+// load the proxy config.
 func configureLazyOpenTest(t *testing.T) {
 	t.Helper()
-	vaultHome, err := filepath.Abs(filepath.Join("..", "local", "testdata", "vault"))
-	if err != nil {
+	vaultHome := filepath.Join(t.TempDir(), "vault")
+	if err := os.CopyFS(vaultHome, os.DirFS(filepath.Join("..", "local", "testdata", "vault"))); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("WARP_ENV", "local")

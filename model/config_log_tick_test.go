@@ -316,7 +316,7 @@ type testConfigLogActivationSchedule struct {
 // activation tasks the sequencer schedules kept in order, as taskworker would hold them.
 type testConfigLogActivationNet struct {
 	*sidecartest.AdmissionNet
-	t         *testing.T
+	t         testing.TB
 	cluster   sidecar.BlobCluster
 	sequencer *ConfigLogSequencer
 	scheduled []testConfigLogActivationSchedule
@@ -325,12 +325,12 @@ type testConfigLogActivationNet struct {
 	activationCap func(ctx context.Context, networkId server.Id, state *sidecar.ConfigState, tick *bridge.ApiTick, timeMs int64) error
 }
 
-func newTestConfigLogActivationNet(t *testing.T) *testConfigLogActivationNet {
+func newTestConfigLogActivationNet(t testing.TB) *testConfigLogActivationNet {
 	return newTestConfigLogActivationNetWithCap(t, nil)
 }
 
 func newTestConfigLogActivationNetWithCap(
-	t *testing.T,
+	t testing.TB,
 	activationCap func(ctx context.Context, networkId server.Id, state *sidecar.ConfigState, tick *bridge.ApiTick, timeMs int64) error,
 ) *testConfigLogActivationNet {
 	self := &testConfigLogActivationNet{t: t, cluster: testConfigLogFakeCluster(t), settings: DefaultConfigLogTickSettings(), activationCap: activationCap}

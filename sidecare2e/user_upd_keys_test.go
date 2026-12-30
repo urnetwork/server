@@ -27,7 +27,6 @@ func TestE2eUserUpd7(t *testing.T) {
 	closing := newCaseClose(t, "UPD-7", nil)
 	kit := newReleaseKit(t, 127)
 	first, second, third := kit.pair(t, 1), kit.pair(t, 2), kit.pair(t, 3)
-	const updRelease6 = "2026.4.6-1"
 	stub := func(version string) *computetest.FakeReleaseProgram {
 		return computetest.FakeReleaseStub(&computetest.FakeReleaseStubArgs{Version: version})
 	}
@@ -71,7 +70,7 @@ func TestE2eUserUpd7(t *testing.T) {
 	runUpd(t, run, closing, kit, old, DefaultUserVariantSettings(userVariantHosted), func(ctx context.Context, tb testing.TB, world *userDocWorld) {
 		on := world.LayOut(tb, "debian", computetest.FakeInstallByScript, &computer.Args{ClockMoves: true})
 		updInstall(ctx, tb, on, computer.SudoFree)
-		updJoin(ctx, tb, world, on)
+		updJoinAhead(ctx, tb, world, on)
 		// her daemon's own check would read the release between the case's, at a minute of its choosing
 		on.Do(ctx, tb, 0, "ur", "update", "--daily=off")
 		daemon, installed := updService(on, "", "pid"), userOffFiles(tb, on, "/usr/local", nil)
@@ -174,8 +173,9 @@ func TestE2eUserUpd7(t *testing.T) {
 		anonymous(asked)
 		words := fresh.Do(ctx, tb, 1, "/bin/sh", "-c", "curl -fsSL "+computetest.FakeReleaseScriptUrl+"/install.sh | sh")
 		updSays(tb, "install.sh", words, "install.sh: refused: ur "+updRelease3+"'s SHA256SUMS.sshsig does not verify against the pinned release key\n", "install.sh: nothing was installed\n")
-		if changes := userOffChanges(before, releaseKitInstalled(t, fresh.FakeReleaseComputer)); len(changes) != 0 {
-			tb.Errorf("install.sh changed the computer: %q", changes)
+		userDocShowed(fresh, "install.sh with the spare's release", words, "does not verify against the pinned release key")
+		if changes := userOffChanges(before, releaseKitInstalled(t, fresh.FakeReleaseComputer)); len(changes) != 0 || len(fresh.RootSteps()) != 0 {
+			tb.Errorf("install.sh changed %q, and sudo ran %q", changes, fresh.RootSteps())
 		}
 		// her own curl fetched the script, and in it the statement, the sums and the signature it refused, each by the way
 		// GitHub sends it: it says its own name, and ur asked for nothing meanwhile
@@ -207,7 +207,7 @@ func TestE2eUserUpd7(t *testing.T) {
 		}
 		for _, request := range kit.Site.RequestsSince(asked) {
 			if strings.Contains(request.Path, "/release-key.") {
-				tb.Errorf("ur read a published key: %s", request.Address())
+				tb.Errorf("somebody read a published key: %s", request.Address())
 			}
 		}
 		anonymous(curled + len(read))

@@ -668,7 +668,7 @@ func userTeam3AdmissionItem(t testing.TB, core *sidecar.Sidecar, approvals *sdk.
 func userTeam3ApprovalRefusal(ctx context.Context, t testing.TB, approvals *sdk.SidecarApprovals, approvalId *sdk.Id) {
 	t.Helper()
 	callback, result := connect.NewBlockingApiCallback[*sdk.SidecarResult](ctx)
-	approvals.Decide(approvalId, sdk.SidecarDecisionApprove, callback)
+	decideListedApproval(approvals, approvalId, sdk.SidecarDecisionApprove, callback)
 	select {
 	case answer := <-result:
 		if answer.Error != nil || answer.Result == nil || answer.Result.Ok || answer.Result.Code != sdk.SidecarCodeApprovalNotEligible {

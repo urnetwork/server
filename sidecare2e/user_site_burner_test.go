@@ -333,13 +333,13 @@ func TestE2eUserSite6Community(t *testing.T) {
 			t.Errorf("the laptop does not say that a no changed nothing: %q", said)
 		}
 		sam.requireNoGrant(ctx, t, first.SidecarId)
-		if reply := sam.page.Call(ctx, t, "burner", "askStore", map[string]any{"number": strings.Repeat("0", 60), "language": "en", "theme": "dark"}); reply.Ok {
-			t.Errorf("the page takes a store by a number it never showed: %s", reply.raw)
+		if reply := sam.page.Press(ctx, t, "burner", "askStore", []string{"Numbers match"}, map[string]any{"number": strings.Repeat("0", 60), "language": "en", "theme": "dark"}); reply.Ok || len(reply.Shown) != 0 {
+			t.Errorf("the page asks about a store by a number it never showed: %s", reply.raw)
 		}
 		sam.requireShut(ctx, t, "burner")
 
 		// his yes on both opens his mailbox to the page, and nothing else
-		sam.join(ctx, t, "burner", first)
+		sam.join(ctx, t, "burner", first, nas)
 		if run.Chaos {
 			// the NAS goes away again right after his yes, and the page that was let in finds it once it is back
 			nas.stopKeeper(ctx, t)
@@ -350,7 +350,7 @@ func TestE2eUserSite6Community(t *testing.T) {
 		shown := sam.requireLetter(ctx, t, "burner", letter, words)
 		sam.requireSearch(ctx, t, "burner", subject)
 		sam.requireMailboxAlone(ctx, t, "burner")
-		for _, operation := range []string{"app_storage", "app_storage_join", "app_storage_cap"} {
+		for _, operation := range []string{"app_storage", "app_storage_cap", "app_storage_export"} {
 			if reply := sam.page.Request(ctx, t, "burner", operation, nil); reply.Ok {
 				t.Errorf("a burner answers %s: %s", operation, reply.raw)
 			}
@@ -488,7 +488,7 @@ func (self *site6Sam) awaitStore(ctx context.Context, t testing.TB, tab string) 
 }
 
 // Sam's yes on the laptop and his word on the page, after which the page shows his mailbox.
-func (self *site6Sam) join(ctx context.Context, t testing.TB, tab string, shown *site6Burner) {
+func (self *site6Sam) join(ctx context.Context, t testing.TB, tab string, shown *site6Burner, nas *userMailStore) {
 	t.Helper()
 	// a NAS that has just started again is offline to the laptop until its next dial: it says so, and he asks again
 	if err := s5WaitEvery(ctx, time.Second, func() error {
@@ -508,16 +508,7 @@ func (self *site6Sam) join(ctx context.Context, t testing.TB, tab string, shown 
 	}
 	// admitted there, and still nothing until he says that the numbers match
 	self.requireShut(ctx, t, tab)
-	reply, sheet := self.page.CallAsked(ctx, t, tab, "askStore", map[string]any{"number": shown.SafetyNumber, "language": "en", "theme": "dark"}, "same",
-		func(sheet *sitePageSheet) {
-			// the key origin's own sheet says the number that Sam compares, not one of the page's (owner decision 1441)
-			if sheet.Name != "store" || sheet.Snapshot.Number != shown.SafetyNumber {
-				t.Fatalf("the sheet about the store asks %+v for %s", sheet, shown.SafetyNumber)
-			}
-		})
-	if !reply.Ok || sheet.Outcome != "same" {
-		t.Fatalf("the page does not take Sam's word on the store: %s, %s", reply.raw, sheet.Outcome)
-	}
+	self.page.MatchStore(ctx, t, tab, shown.SafetyNumber, nas.keeper.app.Core().Identity().SidecarId)
 	if view := self.await(ctx, t, tab, "Sam's mailbox", func(view *site6Burner) bool { return view.State == site6Admitted }); view.MailboxRepoId != self.mailbox.String() {
 		t.Fatalf("the page shows the mailbox %s, not %s", view.MailboxRepoId, self.mailbox)
 	}

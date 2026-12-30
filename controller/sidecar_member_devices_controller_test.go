@@ -148,6 +148,94 @@ func TestSidecarSyncCoreNamesAMembersWaitingDevice(t *testing.T) {
 	})
 }
 
+// A new device's first binding prompts every device its person may let it in on: a phone that was set up two months ago
+// and a browser, neither of which is named as one that waits. A browser's own binding prompts nobody.
+func TestANewDevicePromptsItsPersonsOldPhoneAndBrowser(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		for name, statement := range map[string]string{
+			"a phone set up two months ago": `UPDATE sidecar_identity SET create_time = create_time - interval '60 days' WHERE sidecar_id = $1`,
+			// a browser's sign-in mints with no parent and no auth key
+			"a browser": `
+				UPDATE network_client SET source_client_id = NULL
+				WHERE client_id IN (SELECT client_id FROM sidecar_identity_binding WHERE sidecar_id = $1)
+			`,
+		} {
+			networkId, root := newAdminRefusedClaimNetwork(t, ctx, strings.ReplaceAll(name, " ", "-"), session.ByJwt{})
+			holdTestNetworkLog(t, ctx, networkId)
+			keys, deviceSession := newBoundAppSidecarForTest(t, ctx, root, "device")
+			world := sidecartest.NewConfigLogSuiteWorldFor(ctx, nil, sidecar.Id(networkId), sidecar.Id(root.ByJwt.UserId), sidecar.Id(keys.sidecarId))
+			installTestConfigLogSequencer(t, world.Clock())
+			signedHeader, rows, signedGenesis, configPushes := world.BaseOne()
+			if _, err := NetworkConfigProjectionPublish(&NetworkConfigProjectionPublishArgs{
+				SignedHeader: signedHeader, Rows: rows, Genesis: signedGenesis, ConfigPushes: configPushes,
+			}, deviceSession); err != nil {
+				t.Fatal(err)
+			}
+			changed := int64(0)
+			server.Tx(ctx, func(tx server.PgTx) {
+				changed = server.RaisePgResult(tx.Exec(ctx, statement, keys.sidecarId)).RowsAffected()
+			})
+			if changed != 1 {
+				t.Fatalf("%s: %d rows changed", name, changed)
+			}
+
+			before := uint64(server.NowUtc().UnixMicro())
+			laptopKeys, _ := newBoundAppSidecarForTest(t, ctx, root, "laptop")
+			core, version := readSidecarCoreForTest(t, deviceSession)
+			if len(core.MemberDevices) != 1 || core.MemberDevices[0].SidecarId != laptopKeys.sidecarId {
+				t.Fatalf("%s is named %+v, not the laptop", name, core.MemberDevices)
+			}
+			// a client never hinted reads api's clock, a new value each time, so a version that stands is the prompt's
+			_, again := readSidecarCoreForTest(t, deviceSession)
+			if version < before || again != version {
+				t.Errorf("the laptop's binding did not prompt %s: %d then %d, bound after %d", name, version, again, before)
+				continue
+			}
+
+			_, browserSession := mintAdminRefusedClaimClient(t, ctx, root, &model.AuthNetworkClientArgs{Description: "browser", DeviceSpec: "synthetic", AdminRefused: true, StrictExp: true})
+			if _, err := SidecarBind(&SidecarBindArgs{Binding: newSidecarBindTestKeys(t).bind(t, browserSession, 1)}, browserSession); err != nil {
+				t.Fatal(err)
+			}
+			if _, after := readSidecarCoreForTest(t, deviceSession); after != version {
+				t.Errorf("a browser's binding prompted %s: %d, then %d", name, version, after)
+			}
+		}
+	})
+}
+
+// A prompt reaches a bounded number of devices, and each sign-in of a browser is one: the person's phone is among them
+// however many browsers they signed in on since, and of the browsers the newest are.
+func TestAPromptReachesThePhoneBeforeTheBrowsers(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		networkId, root := newAdminRefusedClaimNetwork(t, ctx, "prompted-browsers", session.ByJwt{})
+		phoneKeys, _ := newBoundAppSidecarForTest(t, ctx, root, "phone")
+		newest := server.Id{}
+		for i := range 3 {
+			_, browserSession := mintAdminRefusedClaimClient(t, ctx, root, &model.AuthNetworkClientArgs{Description: "browser", DeviceSpec: "synthetic", AdminRefused: true, StrictExp: true})
+			keys := newSidecarBindTestKeys(t)
+			if _, err := SidecarBind(&SidecarBindArgs{Binding: keys.bind(t, browserSession, 1)}, browserSession); err != nil {
+				t.Fatal(err)
+			}
+			newest = keys.sidecarId
+			// each was set up after the one before it, and all after the phone
+			server.Tx(ctx, func(tx server.PgTx) {
+				server.RaisePgResult(tx.Exec(ctx, `UPDATE sidecar_identity SET create_time = create_time + make_interval(mins => $2) WHERE sidecar_id = $1`, keys.sidecarId, i+1))
+			})
+		}
+		settings := model.DefaultSidecarMemberDevicesSettings()
+		settings.ReadDeviceCount = 2
+		devices, err := model.GetSidecarMemberDevices(ctx, settings, networkId, &model.SidecarMemberDevicesOf{MemberId: root.ByJwt.UserId, Prompted: true}, server.NowUtc())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(devices) != 2 || devices[0].SidecarId != phoneKeys.sidecarId || devices[1].SidecarId != newest {
+			t.Errorf("prompted are %d devices, not the phone %s and the newest browser %s: %+v", len(devices), phoneKeys.sidecarId, newest, devices)
+		}
+	})
+}
+
 // A person's session in a team they are a member of, switched to from their own network.
 func testTeamSession(t testing.TB, ctx context.Context, personal *session.ClientSession, teamId server.Id) *session.ClientSession {
 	t.Helper()

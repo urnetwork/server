@@ -7,7 +7,8 @@ package sidecare2e
 import (
 	"bytes"
 	"context"
-	"os"
+	"fmt"
+	"net/http"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -22,26 +23,27 @@ import (
 var siteSumsVerdict = regexp.MustCompile(`(?m)^SHA256SUMS: (Ed25519|ML-DSA-87) signature good$`)
 
 // Dana's terminal: the command the page showed her, the release's two signatures as its ur reads them, the key origin's
-// four files against the same sums, and her sign-in with that ur. Answers her computer.
+// files against the same sums, and her sign-in with that ur. Answers her computer.
 func runSiteInstall(ctx context.Context, t testing.TB, world *userOffWorld, command string, address string, served map[string][]byte) *userOffComputer {
 	t.Helper()
 	on := world.LayOut(t, "terminal", computetest.FakeInstallByScript, nil)
-	on.Do(ctx, t, 0, "/bin/sh", "-c", command)
+	said := on.Do(ctx, t, 0, "/bin/sh", "-c", command)
 	// a binary names its release yyyy.m.d+code, whose tag and files are yyyy.m.d-code
 	if version, want := on.Do(ctx, t, 0, "ur", "version"), computetest.FakeReleaseBinaryVersion(world.release.Version); !strings.Contains(version, want) {
 		t.Errorf("the page's command installed %q, not %s", version, want)
 	}
+	requireSiteReleaseKey(ctx, t, on, address, said, world.release)
 	if _, latest := getSite(ctx, t, address, "ur.io", "/app/ur/latest.json"); !bytes.Equal(latest, world.release.Statement) {
 		t.Errorf("ur.io's latest.json is not the release's statement: %.200s", latest)
 	}
-	on.Do(ctx, t, 0, "/bin/sh", "-c", "mkdir release && cd release && for name in SHA256SUMS SHA256SUMS.sig SHA256SUMS.sigs; do curl -fsSLO "+
-		computetest.FakeReleaseArtifactUrl+"/v"+world.release.Version+"/$name || exit; done")
+	on.Do(ctx, t, 0, "/bin/sh", "-c", "mkdir release && cd release && for name in "+strings.Join(updChecked, " ")+
+		"; do curl -fsSLO "+computetest.FakeReleaseUrl+"/latest/download/$name || exit; done")
 	for _, name := range siteKeyOriginFiles {
 		if err := on.WriteFile(on.Home()+"/release/"+name, served[name], 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	said := on.Do(ctx, t, 0, "ur", "release", "verify", "release")
+	said = on.Do(ctx, t, 0, "ur", "release", "verify", "release")
 	if signatures := siteSumsVerdict.FindAllString(said, -1); len(signatures) != 2 || signatures[0] == signatures[1] {
 		t.Errorf("ur does not find both of the release's signatures true:\n%s", said)
 	}
@@ -56,25 +58,41 @@ func runSiteInstall(ctx context.Context, t testing.TB, world *userOffWorld, comm
 	return on
 }
 
-// The signature an install checks, under the key ur.io publishes and with OpenSSH's own check: GitHub holds the sums and
-// their SSH signature, and that key is the release pair's.
-func requireSiteReleaseKey(ctx context.Context, t testing.TB, address string, release *computetest.FakeRelease) {
+// What Dana compares and an install checks: the key that ur.io publishes is the release's, the page's install command
+// printed its fingerprint, and OpenSSH's own check finds the sums that GitHub holds signed by it.
+func requireSiteReleaseKey(ctx context.Context, t testing.TB, on *userOffComputer, address string, said string, release *computetest.FakeRelease) {
 	t.Helper()
 	work := t.TempDir()
-	_, key := getSite(ctx, t, address, "ur.io", "/app/release-key.pub")
-	for name, data := range map[string][]byte{"key.pub": key, "signature": release.Sshsig,
-		"signers": append([]byte(computetest.FakeInstallNamespace+` namespaces="`+computetest.FakeInstallNamespace+`" `), key...)} {
-		if err := os.WriteFile(filepath.Join(work, name), data, 0o600); err != nil {
+	response, key := getSite(ctx, t, address, "ur.io", "/app/release-key.pub")
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("ur.io answers its release key with %s", response.Status)
+	}
+	read := func(name string) []byte {
+		on.Do(ctx, t, 0, "/bin/sh", "-c", "curl -fsSL -o downloaded "+computetest.FakeReleaseUrl+"/latest/download/"+name)
+		data, err := on.ReadFile(on.Home() + "/downloaded")
+		if err != nil {
 			t.Fatal(err)
 		}
+		return data
+	}
+	sums := read("SHA256SUMS")
+	if !bytes.Equal(sums, release.Sums) {
+		t.Errorf("GitHub's sums are not the release's: %.200s", sums)
+	}
+	signer := fmt.Appendf(nil, "%s namespaces=%q ", computetest.FakeInstallNamespace, computetest.FakeInstallNamespace)
+	for name, data := range map[string][]byte{"key.pub": key, "signature": read(computetest.FakeReleaseSshsigName), "signers": append(signer, key...)} {
+		site1Write(t, filepath.Join(work, name), data)
 	}
 	shown, err := exec.CommandContext(ctx, "ssh-keygen", "-l", "-f", filepath.Join(work, "key.pub")).CombinedOutput()
 	if fields := strings.Fields(string(shown)); err != nil || len(fields) < 2 || fields[0] != "256" || fields[1] != release.Pair.Fingerprint() {
 		t.Errorf("ur.io's key is %s, and the release's is %s: %v", shown, release.Pair.Fingerprint(), err)
 	}
+	if !strings.Contains(said, "ur's release key is "+release.Pair.Fingerprint()+"\n") {
+		t.Errorf("the install command does not print the release key's fingerprint, %s:\n%s", release.Pair.Fingerprint(), said)
+	}
 	verify := exec.CommandContext(ctx, "ssh-keygen", "-Y", "verify", "-f", filepath.Join(work, "signers"), "-I", computetest.FakeInstallNamespace,
 		"-n", computetest.FakeInstallNamespace, "-s", filepath.Join(work, "signature"))
-	verify.Stdin = bytes.NewReader(release.Sums)
+	verify.Stdin = bytes.NewReader(sums)
 	if output, err := verify.CombinedOutput(); err != nil {
 		t.Errorf("the release's sums are not signed by the key ur.io publishes: %v\n%s", err, output)
 	}

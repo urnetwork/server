@@ -4,6 +4,7 @@ package sidecare2e
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +25,8 @@ type userSdkPhone struct {
 	keyStore *s12SdkKeyStore
 	// the platform's passkey, which signs after a look at the person's face or finger, nil for a phone with none
 	presence sdk.SidecarPresenceSigner
+	// the account's sign-in, which its person's pages need beside the device's client, "" where the case holds none
+	root string
 }
 
 // The network owner account already exists in the test world. Mint the phone's parent
@@ -59,7 +62,8 @@ func openUserSdkPhoneWithApp(ctx context.Context, t testing.TB, space *sdk.Netwo
 	return phone
 }
 
-// Enrolls a phone newUserSdkPhone opened, as its person's one tap does.
+// Enrolls a phone newUserSdkPhone opened, as its person's one tap does. No app starts its network's log by that: a world's
+// person sets it up where nobody has (userVariantWorld.startIsland, startHosted).
 func enrollUserSdkPhone(ctx context.Context, t testing.TB, phone *userSdkPhone) {
 	t.Helper()
 	s12SdkResult(ctx, t, "enroll", func(callback sdk.SidecarResultCallback) { phone.app.EnrollWithDevice(phone.device, callback) })
@@ -94,11 +98,11 @@ func signInUserSdkDeviceWith(ctx context.Context, t testing.TB, space *sdk.Netwo
 func newUserSdkPhone(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, root string,
 	openApp func(testing.TB, *userSdkPhone) *sdk.Sidecar, components ...string) *userSdkPhone {
 	t.Helper()
-	return newUserSdkPhoneOn(ctx, t, space, signInUserSdkDevice(ctx, t, space, root), openApp, components...)
+	return newUserSdkPhoneOn(ctx, t, space, root, signInUserSdkDevice(ctx, t, space, root), openApp, components...)
 }
 
-// newUserSdkPhone on a device signed in already.
-func newUserSdkPhoneOn(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, device *sdk.DeviceLocal,
+// newUserSdkPhone on a device signed in to root's account already.
+func newUserSdkPhoneOn(ctx context.Context, t testing.TB, space *sdk.NetworkSpace, root string, device *sdk.DeviceLocal,
 	openApp func(testing.TB, *userSdkPhone) *sdk.Sidecar, components ...string) *userSdkPhone {
 	t.Helper()
 	settings := sdk.DefaultSidecarSettings()
@@ -108,7 +112,7 @@ func newUserSdkPhoneOn(ctx context.Context, t testing.TB, space *sdk.NetworkSpac
 		settings.Components.Add(component)
 	}
 	phone := &userSdkPhone{
-		device: device, space: space, settings: settings,
+		device: device, space: space, settings: settings, root: root,
 		keyStore: &s12SdkKeyStore{values: map[string]string{}},
 	}
 	opened := false
@@ -207,4 +211,25 @@ func awaitUserSdkState(ctx context.Context, t testing.TB, app *sdk.Sidecar, stat
 			t.Fatalf("the SDK app stayed in %q (%q), waiting for %q (%q): %v", gotState, gotReason, state, reason, ctx.Err())
 		}
 	}
+}
+
+// The lines of ur admin delegations beside the live forwarding of apps, each of which delegates to its own device's VPN
+// component from its first launch (DESIGN 18.6): none where nobody delegated anything. A second one of the same app's,
+// and one that ended, is a line beside.
+func userDelegationsBeside(words string, apps ...sidecar.Id) []string {
+	beside, seen := []string{}, map[sidecar.Id]bool{}
+	for _, line := range strings.Split(strings.TrimSpace(strings.ReplaceAll(words, "\r", "")), "\n") {
+		if line == "no Delegation" {
+			continue
+		}
+		index := slices.IndexFunc(apps, func(app sidecar.Id) bool {
+			return !seen[app] && strings.HasSuffix(line, "  key live  forwards for sidecar "+app.String()+"  live")
+		})
+		if index < 0 {
+			beside = append(beside, line)
+			continue
+		}
+		seen[apps[index]] = true
+	}
+	return beside
 }

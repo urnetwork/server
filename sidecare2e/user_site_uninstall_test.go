@@ -213,7 +213,7 @@ func TestE2eUserInst20(t *testing.T) {
 	}
 
 	// 3. The visitor checks what the links answered against the newest release's signed sums.
-	requireInst20Sums(t, address, newest, visit)
+	requireInst20Sums(t, kit, address, newest, visit)
 
 	// The Install page stays as it is, and the CLI page's install box has install.sh's line and then ur setup's.
 	for path, page := range visit.Pages {
@@ -240,22 +240,34 @@ func TestE2eUserInst20(t *testing.T) {
 	run.Complete()
 }
 
-// Step 3: ur.io names the newest release, and GitHub holds its sums and their SSH signature, which ssh-keygen -Y verify
-// finds good under the published key; the script's own SHA-256 is its line there.
-func requireInst20Sums(t *testing.T, address string, newest *computetest.FakeRelease, visit *inst20Visit) {
+// Step 3 as the guide has it: the newest release's sums and signature from GitHub, on a computer with no ur,
+// ssh-keygen -Y verify under the key that ur.io publishes, and the script's own SHA-256 against its line. The statement
+// that ur.io serves names that release.
+func requireInst20Sums(t *testing.T, kit *releaseKit, address string, newest *computetest.FakeRelease, visit *inst20Visit) {
 	t.Helper()
-	response, body := getInst20(t, address, "/app/ur/latest.json")
 	var statement struct {
 		Version string
 	}
-	if err := json.Unmarshal([]byte(body), &statement); response.StatusCode != http.StatusOK || err != nil || statement.Version != newest.Version {
-		t.Fatalf("ur.io's newest release is %q, %s, %v", statement.Version, response.Status, err)
+	if response, body := getInst20(t, address, "/app/ur/latest.json"); response.StatusCode != http.StatusOK || json.Unmarshal([]byte(body), &statement) != nil || statement.Version != newest.Version {
+		t.Fatalf("ur.io's newest release is %q: %s", statement.Version, response.Status)
 	}
-	sums := string(newest.Sums)
+	on := kit.computer(t, computetest.FakeInstallByScript, nil)
+	fetch := func(name string) string {
+		result, err := on.Run(t.Context(), &computer.Command{Argv: []string{"curl", "-fsSLO", computetest.FakeReleaseUrl + "/latest/download/" + name}, Env: on.UrEnviron()})
+		if err != nil || result.Exit != 0 {
+			t.Fatalf("the newest release's %s: %v\n%+v", name, err, result)
+		}
+		data, err := on.ReadFile(on.Home() + "/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	sums := fetch("SHA256SUMS")
 	work := t.TempDir()
-	signers, signature := filepath.Join(work, "signers"), filepath.Join(work, "SHA256SUMS.sshsig")
+	signers, signature := filepath.Join(work, "signers"), filepath.Join(work, computetest.FakeReleaseSshsigName)
 	site1Write(t, signers, []byte(newest.Pair.SignerLine()+"\n"))
-	site1Write(t, signature, newest.Sshsig)
+	site1Write(t, signature, []byte(fetch(computetest.FakeReleaseSshsigName)))
 	verify := func(sums string) (string, error) {
 		command := exec.CommandContext(t.Context(), "ssh-keygen", "-Y", "verify", "-f", signers, "-I", computetest.FakeInstallNamespace, "-n", computetest.FakeInstallNamespace, "-s", signature)
 		command.Stdin = strings.NewReader(sums)
@@ -334,7 +346,7 @@ func runInst20Commands(t *testing.T, run *userVariantRun, kit *releaseKit, relea
 				t.Fatalf("the saved copy is not the newest release's: %d bytes, %v", len(saved), err)
 			}
 			// "check the copy", as the guide's own part says: the sums and every file whose name begins with theirs
-			do("for name in SHA256SUMS SHA256SUMS.sig SHA256SUMS.sigs SHA256SUMS.sshsig; do curl -fsSLO "+computetest.FakeReleaseArtifactUrl+"/v"+release.Version+"/$name || exit; done", 0)
+			do("for name in SHA256SUMS SHA256SUMS.sig SHA256SUMS.sigs "+computetest.FakeReleaseSshsigName+"; do curl -fsSLO "+computetest.FakeReleaseUrl+"/latest/download/$name || exit; done", 0)
 			if said := do("ur release verify .", 0); !regexp.MustCompile(`(?m)^.*uninstall\.sh.*\bgood\b|^.*\bgood\b.*uninstall\.sh`).MatchString(said) {
 				t.Fatalf("ur does not say that the saved copy is good:\n%s", said)
 			}

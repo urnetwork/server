@@ -118,8 +118,6 @@ func openBw6Team(ctx context.Context, t testing.TB, bw *bwCase, world *userVaria
 	self.statements = append(self.statements, "repo_create(mailcfg) by first device", "repo_create(mailbox) by first device")
 
 	self.Receiver = self.addApp(ctx, t, "laptop", sdk.SidecarHostClassDesktop, settings.LaptopReceives)
-	// the laptop's app writes forwarding's Delegation by itself as it opens
-	self.statements = append(self.statements, "delegation by laptop")
 	self.Phone = self.Receiver.userSdkPhone
 	self.Receiver.takeActs(ctx, t)
 	self.Address = self.makeAddress(ctx, t, home.LocalPart)
@@ -364,9 +362,12 @@ func (self *bw6Team) shares(t testing.TB, repoId sidecar.Id) []sidecar.Id {
 func (self *bw6Team) logStatements(ctx context.Context, t testing.TB) []string {
 	t.Helper()
 	self.hearLog(ctx, t)
-	client := self.Owner.Follower().Client()
+	entries, err := self.closing.heardEntries(self.Owner.Follower().Client().Pin())
+	if err != nil {
+		t.Fatal(err)
+	}
 	statements := []string{}
-	for _, read := range self.closing.heardEntries(client, client.Pin().GetVersion()) {
+	for _, read := range entries {
 		entry, signed, create := &bridge.AuthEntry{}, &bridge.Signed{}, &protocol.RepoCreate{}
 		if err := proto.Unmarshal(read.EntryBytes, entry); err != nil {
 			t.Fatalf("entry %d of the Team's log: %v", read.N, err)
@@ -431,11 +432,12 @@ func (self *bw6Team) checkBlockStatements(ctx context.Context, t testing.TB, wan
 // beside what her first device does, so the log's own order of them stands, once it has each as often as the case did.
 func (self *bw6Team) close(ctx context.Context, t testing.TB) {
 	t.Helper()
-	// an app makes a vault or a listeners repo on its own time, and itself an admin of its member's mailbox, which the
-	// close takes one of wherever it stands, and the close itself holds the Team's record to stand right after its directory
+	// an app makes a vault or a listeners repo on its own time, itself an admin of its member's mailbox, and its
+	// forwarding's Delegation, which the close takes one of wherever it stands, and the close itself holds the Team's
+	// record to stand right after its directory
 	logged := slices.DeleteFunc(self.logStatements(ctx, t), func(statement string) bool {
 		kind, _, _ := strings.Cut(statement, " by ")
-		return slices.Contains([]string{"repo_create(vault)", "repo_create(listeners)", "repo_create(team_record)", "repo_admin"}, kind) && !slices.Contains(self.statements, statement)
+		return slices.Contains([]string{"repo_create(vault)", "repo_create(listeners)", "repo_create(team_record)", "repo_admin", "delegation"}, kind) && !slices.Contains(self.statements, statement)
 	})
 	self.statements = append(self.statements, bw6BlockStatements(t, logged)...)
 	if slices.Equal(slices.Sorted(slices.Values(logged)), slices.Sorted(slices.Values(self.statements))) {

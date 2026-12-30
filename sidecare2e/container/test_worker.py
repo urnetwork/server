@@ -68,6 +68,25 @@ class DriverTest(unittest.TestCase):
         self.assertEqual([strict], worker.runner.shard_plan([strict], (1, 1)))
         self.assertEqual([], worker.sysctls(plan))
 
+    def test_the_cases_that_answer_an_unlock_share_a_container_with_no_other(self):
+        """Every other case runs on a computer without polkit, and its ur says so."""
+        plan = [phase("TestA", 40), phase("TestAsks", 40, unlock=True), phase("TestStrict", sysctl="x=1"), phase("TestB", 40),
+                phase("TestAsksToo", 40, unlock=True)]
+        self.assertEqual(5, worker.shard_count(plan, "smoke"))
+        for count in range(3, 9):
+            shards = worker.runner.shard_plans(plan, count)
+            self.assertEqual(count, len(shards))
+            self.assertEqual(sorted(row["required"][0] for row in plan), sorted(row["required"][0] for shard in shards for row in shard))
+            self.assertTrue(all(len(worker.runner.container_kinds(shard)) < 2 for shard in shards))
+        # the plan marks them, by their rows in needs.tsv, and no group of the suite's own tests holds another beside them
+        settings = SimpleNamespace(mode="full", leg=None, test=None, variant=None)
+        users = worker.runner.user_inventory(worker.runner.USER_TESTS)
+        needs = worker.read_needs()
+        asking = {name for name, rows in needs.items() if any(need == "unlock" for need, _, _ in rows)}
+        marked = [row for row in worker.runner.campaign_plan(settings, "go", "m", users, *worker.runner.test_selection("full", users), 1)
+                  if "unlock" in row]
+        self.assertEqual(sorted(asking), sorted(name for row in marked for name in row["required"]))
+
     def test_a_phase_its_shard_never_reached_is_a_failure(self):
         plan = [phase("TestE2eUserStart2", case="START-2", leg="stack", variant="hosted", seed="7", chaos=False),
                 phase("TestE2eUserStore1", case="STORE-1", leg="stack", variant="hosted", seed="7", chaos=False)]
@@ -112,11 +131,22 @@ class DriverTest(unittest.TestCase):
         self.assertEqual({service: row["need"] for service, row in own.items()},
                          {service: row["need"] for service, row in tables[worker.DEFAULT_HOST_TABLE].items()})
 
+    def test_an_older_release_gets_the_host_table_with_its_own_requirements(self):
+        """Its ur refuses a list that names a requirement of a later one, and then runs no sidecar (LIFE-6)."""
+        own = {"version": 1, "hosts": [{"host": "evs.example", "service": "evs", "requirement": "required"}, {"host": "ct.example", "requirement": "tls"}]}
+        table = {"version": 1, "user_root": "ur.example", "hosts": [
+            {"host": "evs.local", "service": "evs", "requirement": "hosted-store"}, {"host": "ct.local", "requirement": "tls"}]}
+        self.assertEqual({"version": 1, "user_root": "ur.example", "hosts": [
+            {"host": "evs.local", "service": "evs", "requirement": "required"}, {"host": "ct.local", "requirement": "tls"}]},
+            make_inputs.table_of_release(table, own))
+        self.assertEqual("hosted-store", table["hosts"][0]["requirement"])
+
     def test_every_scheduled_test_declares_what_its_source_asks_the_worker_for(self):
         """Without its row a test finds no artifact, and then skips or fails for a reason that is not its own."""
         needs, suite, undeclared = worker.read_needs(), SuiteSource(), []
-        asks = {"release-ur": r"computetest\.FindFakeReleaseUr\b", "model-ur": rf"\b{MODEL_WORDS}\b",
-                "site": rf'"{worker.SITE_ENVIRONMENT}"', "source": r"harnessbench\.AuditRelease\(", "js-program": "requires a program built for a page",
+        asks = {"release-ur": r"computetest\.FindFakeReleaseUr\b", "model-ur": rf"\b{MODEL_WORDS}\b", "mail-ur": r"\buserTerminalSettings\{[^}]*\binternet: true",
+                "go-ur": r"\buserGoCompilerEnv\b",
+                "site": rf'"{worker.SITE_ENVIRONMENT}"', "source": r"harnessbench\.AuditRelease\(|\.\./\.\./factury/", "js-program": "requires a program built for a page",
                 "module-test": r'\{"test", "-count=1", "-json"|"go", "test", "-count=1", "-json"'}
         for name in sorted(scheduled_tests()):
             source = suite.reach(name)
@@ -129,8 +159,16 @@ class DriverTest(unittest.TestCase):
         suite, needs = SuiteSource(), worker.read_needs()
         for name in make_inputs.GIVEN:
             self.assertIn(name, suite.variables(), "no test asks for it, or the suite sets it itself")
-        everywhere = {*worker.FIXTURE_ENVIRONMENT, *program("go").UR_VARIABLES, *make_inputs.GIVEN}
+        # set by hand by whoever looks for the cause of a stall, and unset in every pass
+        diagnostic = {"UR_E2E_APPROVE_STACKS"}
+        # set by a script of the suite that a person runs for a half of the case that no container has: BOUNCE-1 beside a real Postfix
+        by_script = {"UR_BOUNCE1_DIR": "bounce1-private.sh"}
+        for name, script in by_script.items():
+            self.assertRegex((worker.CONTAINER.parent / script).read_text(encoding="utf-8"), rf"(?m)^export {name}=")
+        everywhere = {*worker.FIXTURE_ENVIRONMENT, *program("go").UR_VARIABLES, *make_inputs.GIVEN, *diagnostic, *by_script}
         built = {"release-ur": "UR_E2E_RELEASE_UR", "model-ur": worker.MODEL_ENVIRONMENT, "site": worker.SITE_ENVIRONMENT,
+                 "go-ur": worker.GO_APPS_ENVIRONMENT,
+                 "unlock": worker.UNLOCK_ENVIRONMENT,
                  "lan-address": "UR_E2E_LAN_ADDRESS"}
         missing = []
         for name in sorted(scheduled_tests()):
@@ -185,7 +223,7 @@ class DriverTest(unittest.TestCase):
     def test_the_receipt_holds_every_checkout_the_phases_read(self):
         """ur.io's scripts came from another branch than the test once, and nothing in the campaign's receipt said so."""
         needs = {"TestE2eOne": [("host-table", "store5", "")], "TestE2eSite": [("site", "mmm/site", "")],
-                 "TestE2eRelease": [("release-ur", "store5", "")]}
+                 "TestE2eRelease": [("release-ur", "store5", "")], "TestE2eText": [("source", "factury/release/text.json", "")]}
         with tempfile.TemporaryDirectory() as directory:
             checkout = Path(directory).resolve() / "mmm"
             checkout.mkdir()
@@ -193,6 +231,8 @@ class DriverTest(unittest.TestCase):
                 self.assertEqual({}, worker.served_checkouts([phase("TestE2eOne"), {"required": ["TestE2eSite"]}], needs))
                 for name in ("TestE2eSite", "TestE2eRelease"):
                     self.assertEqual({"mmm": checkout}, worker.served_checkouts([phase(name)], needs))
+                (checkout.parent / "factury").mkdir()
+                self.assertEqual({"factury": checkout.parent / "factury"}, worker.served_checkouts([phase("TestE2eText")], needs))
 
     def test_one_phase_takes_one_host_table(self):
         build = worker.Build.__new__(worker.Build)
@@ -543,6 +583,18 @@ class BuildTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "was built without .*store5"):
             self.phases("TestE2eUserStore5")
 
+    def test_ur_is_built_from_its_program_and_a_library_is_refused(self):
+        """cli became a library, and go then wrote its archive where ur goes without a word."""
+        self.phases("TestE2eUserStart2")
+        [command] = [command for command in (self.folder / "commands").read_text(encoding="utf-8").splitlines()
+                     if command.split()[-1].endswith("ur")]
+        program = worker.SERVER.parent / "sidecar/cli" / command.split()[-1]
+        self.assertTrue(any(re.search(r"^package main$", path.read_text(encoding="utf-8"), re.M) for path in program.glob("*.go")), program)
+        go = self.folder / "go"
+        go.write_text(go.read_text(encoding="utf-8").replace('{ echo "$PWD $3"', "{ echo '!<arch>'"), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "store5/ur is no program: ./ur in .*cli is a library"):
+            self.build.command_line("store5")
+
     def test_a_release_ur_is_built_by_sidecar_and_named_to_its_test(self):
         scripts = self.folder / "scripts"
         scripts.mkdir()
@@ -580,6 +632,68 @@ class BuildTest(unittest.TestCase):
         with mock.patch.object(worker, "MODEL_BUILD", script), self.assertRaisesRegex(ValueError, "was built without .*store5"):
             self.build.model_command_line("store5")
 
+    def test_the_ur_that_mails_the_internet_takes_the_place_of_the_cases_own(self):
+        name = "TestE2eTerminalMailWithTheInternetOnPro"
+        self.build.needs[name] = [("host-table", "store5", ""), ("mail-ur", "store5", "")]
+        script = self.folder / "build.sh"
+        script.write_text('cat "$3" > "$1/ur"\n', encoding="utf-8")
+        with mock.patch.object(worker, "MAIL_BUILD", script):
+            [one] = self.phases(name)
+        built = self.build.manifest["inputs"][name][worker.MAIL_ENVIRONMENT]
+        self.assertEqual({"file": "mail-ur-store5/ur", "sha256": worker.sha256(self.folder / "binaries/mail-ur-store5/ur")}, built)
+        self.assertIn(built["file"], self.build.shard_files([one]))
+        # the go stand-in hands a case its own inputs over the names that every ur goes by
+        self.assertIn(worker.MAIL_ENVIRONMENT, program("go").UR_VARIABLES)
+
+    def test_the_ur_that_has_the_compiler_is_named_to_the_cases_that_build_a_go_app(self):
+        name = "TestE2eUserWasm1"
+        self.assertIn(("go-ur", "store5", ""), worker.read_needs()[name])
+        self.build.needs[name] = [("host-table", "store5", ""), ("go-ur", "store5", "")]
+        script = self.folder / "build.sh"
+        script.write_text('cat "$3" > "$1/ur"\n', encoding="utf-8")
+        with mock.patch.object(worker, "GO_APPS_BUILD", script):
+            [one] = self.phases(name)
+        built = self.build.manifest["inputs"][name][worker.GO_APPS_ENVIRONMENT]
+        self.assertEqual({"file": "go-ur-store5/ur", "sha256": worker.sha256(self.folder / "binaries/go-ur-store5/ur")}, built)
+        self.assertIn(built["file"], self.build.shard_files([one]))
+
+    def test_a_program_is_built_in_the_module_that_holds_it_and_named_to_its_case(self):
+        nested = self.build.paths["sidecar"] / "smtpproof"
+        (nested / "cmd/check").mkdir(parents=True)
+        (nested / "go.mod").write_text("module example.test/smtpproof\n", encoding="utf-8")
+        self.build.needs |= {"TestE2eUserMail1": [("program", "UR_CHECK=sidecar/smtpproof/cmd/check", "")],
+                             "TestE2eUserMail2": [("program", "UR_TEST=sidecar/sidecartest", "")]}
+        plain, one, other = self.phases("TestE2eUserStart2", "TestE2eUserMail1", "TestE2eUserMail2")
+        for phase, variable, name, directory, package in (
+                (one, "UR_CHECK", "program/sidecar/smtpproof/cmd/check", nested, "./cmd/check"),
+                (other, "UR_TEST", "program/sidecar/sidecartest", self.build.paths["sidecar"], "./sidecartest")):
+            built = self.build.manifest["inputs"][phase["required"][0]][variable]
+            self.assertEqual(name, built["file"])
+            self.assertEqual({name}, set(self.build.shard_files([phase])) - set(self.build.shard_files([plain])))
+            self.assertEqual(f"{directory} {package}\n", (self.folder / "binaries" / name).read_text(encoding="utf-8"))
+
+    def test_a_case_that_answers_the_unlock_gets_a_password_that_its_campaign_made(self):
+        helper = self.build.paths["sidecar"] / "cli/ur-unlock"
+        for folder in (helper, self.build.paths["sidecar"] / "sidecartest/cmd/unlockstand"):
+            folder.mkdir(parents=True)
+        for name in ("network.ur.unlock.policy", "network.ur.Unlock1.service"):
+            (helper / name).write_text(name, encoding="utf-8")
+        names = ("TestE2eTerminalInviteLetsAPersonIn", "TestE2eTerminalRepositoriesOnPro")
+        self.build.needs |= {name: [("unlock", "polkit", "")] for name in names}
+        plain, *asked = self.phases("TestE2eUserStart2", *names)
+        served = {"unlock/" + name for name in ("ur-unlock", "unlockstand", "network.ur.unlock.policy", "network.ur.Unlock1.service",
+                                                "unlock.sh", "password")}
+        password = (self.folder / "binaries/unlock/password").read_text(encoding="utf-8").rstrip("\n")
+        self.assertRegex(password, r"\A[0-9a-f]{24}\Z")
+        for one in asked:
+            files = self.build.shard_files([one])
+            self.assertEqual(served, set(files) - set(self.build.shard_files([plain])))
+            self.assertTrue(all(path.is_file() for name, path in files.items() if name in served))
+            self.assertEqual({worker.UNLOCK_ENVIRONMENT: {"value": password}}, self.build.manifest["inputs"][one["required"][0]])
+        self.assertNotIn("TestE2eUserStart2", self.build.manifest["inputs"])
+        # entry.sh gives the account that password before the runner starts
+        self.assertIn("/binaries/unlock/password", (worker.CONTAINER / "entry.sh").read_text(encoding="utf-8"))
+
     def test_a_program_for_a_page_reaches_its_case_with_nodes_runtime(self):
         self.build.needs["TestE2eUserAttach17"] = [("js-program", "UR_VERIFIER=sidecar/sidecartest", "sidecar_page")]
         plain, page = self.phases("TestE2eUserStart2", "TestE2eUserAttach17")
@@ -590,6 +704,16 @@ class BuildTest(unittest.TestCase):
         commands = (self.folder / "commands").read_text(encoding="utf-8").splitlines()
         [command] = [command for command in commands if command.endswith("./sidecartest") and command.startswith("build ")]
         self.assertIn("-tags sidecar_page", command)
+
+    def test_a_program_for_a_page_that_is_a_module_of_its_own_is_built_in_its_folder(self):
+        # the stand-in checkout has the folder without its module
+        nested = self.build.paths["sdk"] / "js"
+        (nested / "go.mod").write_text("module example.test/sdk/js\n", encoding="utf-8")
+        self.build.needs["TestE2eUserSite11"] = [("js-program", "UR_SITE11_SDK=sdk/js", "")]
+        self.phases("TestE2eUserSite11")
+        self.assertEqual("js.wasm", self.build.manifest["inputs"]["TestE2eUserSite11"]["UR_SITE11_SDK"]["file"])
+        commands = (self.folder / "commands").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(1, sum(command.startswith("build ") and command.endswith("/js.wasm .") for command in commands), commands)
 
     def test_a_tag_that_reaches_a_nested_module_adds_it_and_what_it_requires(self):
         self.phases("TestE2eUserStart2")
@@ -741,6 +865,27 @@ class GoStandInTest(unittest.TestCase):
         refused = self.run_named("sidecar_e2e,sidecar_testhooks")
         self.assertEqual(97, refused.returncode)
         self.assertIn("no prebuilt test binary", refused.stderr)
+
+    def test_answers_the_build_of_ur_that_the_suite_asks_for(self):
+        """The suite's cases with a terminal of their own build ur by themselves. When its program moved from cli to cli/ur they asked
+        for that, and the stand-in, which knew the older words alone, would have refused it to about 400 scheduled tests."""
+        [asked] = re.findall(r'exec\.CommandContext\(t\.Context\(\), ("go", "build", "-o", path, [^)]*)\)', "".join(
+            block for blocks in SuiteSource().declarations.values() for block in set(blocks)))
+        words = [str(self.folder / "own-ur") if word == "path" else word.strip('"') for word in asked.split(", ")]
+        where = self.folder.resolve() / "sidecar/cli"
+        where.mkdir(parents=True)
+        (self.folder / "ur").write_bytes(b"the driver's")
+        manifest = self.folder / "manifest.json"
+        manifest.write_text("{}", encoding="utf-8")
+        given = {"file": "ur", "sha256": worker.sha256(self.folder / "ur")}
+        with mock.patch.dict(os.environ, {"SIDECAR_E2E_PREBUILT": str(manifest), "SIDECAR_E2E_PREBUILT_UR": json.dumps(given)}):
+            stand_in = program("go")
+            stand_in.args, stand_in.manifest, stand_in.SOURCES = words[1:], {}, self.folder.resolve()
+            self.addCleanup(os.chdir, os.getcwd())
+            os.chdir(where)
+            stand_in.main()
+        self.assertEqual(b"the driver's", (self.folder / "own-ur").read_bytes())
+        self.assertTrue(os.access(self.folder / "own-ur", os.X_OK))
 
     def test_refuses_a_binary_the_manifest_does_not_name(self):
         self.add_binary("sidecar_e2e", sha256="0" * 64)

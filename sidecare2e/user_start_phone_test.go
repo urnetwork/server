@@ -199,7 +199,7 @@ func runUserStart1(t *testing.T, run *userVariantRun) {
 		} else {
 			// The server never had a say in the genesis: it was asked for none, and holds no log, content or key. That is
 			// also Community's answer to an api that serves another genesis than the network's.
-			if calls := world.Ingress.Calls(userVariantPhone, "api", "/network/config"); len(calls) != 0 {
+			if calls := homeLogCallsPastQuestions(world.Ingress.Calls(userVariantPhone, "api", "/network/config")); len(calls) != 0 {
 				t.Errorf("the island's phone asked api for its config: %+v", calls)
 			}
 			if len(content) != 0 {
@@ -292,7 +292,7 @@ func newUserStart1Base(t testing.TB, closing *caseClose, variant string) *userVa
 
 // The enrollment cut after each of its requests: the first answer of every one the phone makes, from the mint to the
 // network's first config, never arrives. Dana taps again where the app says it failed, and the network ends with one
-// client, one sidecar id and one genesis, the phone's. With chaos one of them is refused as well when the phone asks again.
+// sidecar id and one genesis, the phone's, and no client but those the start needs. With chaos one of them is refused as well when the phone asks again.
 func TestE2eUserStart1EnrollmentResumesAfterEachCut(t *testing.T) {
 	run := newUserVariantRun(t, "START-1", userVariantHosted, userVariantIsland)
 	variant := run.Variant

@@ -19,16 +19,21 @@ package controller
 //	                                       key credits a replay once; the compute terms recorded with the purchase;
 //	                                       the card a threshold checkout saved handed to auto-renew. A deleted
 //	                                       network's closed account credits nothing, and the payment is refunded.
+//	                                       One charged back or refunded in full before its lot stood reverses it now
+//	                                       (wentBackBefore).
 //	payment_intent.canceled                a card the intent saved detached
 //	charge.refunded                        on a compute intent: a refund the ledger made itself (its metadata's
 //	                                       compute_refund) books nothing more; one made outside it reverses the lot
-//	                                       when the charge is refunded in full, and alarms when in part
+//	                                       when the charge is refunded in full, suspending nothing, and alarms when in
+//	                                       part. A tier's month's lot goes with the Pro that the month brought
+//	                                       (endTierPro), here and at a chargeback
 //	charge.dispute.created, .funds_withdrawn
 //	                                       a chargeback: the lot reversed, the network's compute suspended and its
-//	                                       promotions lapsed (ComputeReverseLot); an inquiry takes no funds and
-//	                                       reverses nothing
+//	                                       promotions lapsed (ComputeReverseLot), also where a refund had reversed the
+//	                                       lot before; an inquiry takes no funds and reverses nothing
 //	                                       of a pay-as-you-go invoice, which no lot is named for: the blocks it billed
-//	                                       reversed the same way (paygoReversed); a Team's goes on to its own handlers
+//	                                       reversed the same way (paygoReversed), at the invoice's own event where that
+//	                                       one comes later (paygoWentBackBefore); a Team's goes on to its own handlers
 //	charge.dispute.closed                  a dispute won alarms once for a person's review, who restores what it took;
 //	                                       no event of it reverses anything after that (compute_stripe_reversal.go)
 //	refund.created, refund.updated, charge.refund.updated, charge.dispute.updated, charge.dispute.funds_reinstated
@@ -422,7 +427,7 @@ func (self *ComputeServerStripe) credit(ctx context.Context, client *stripe.Clie
 	if !self.deps.Active() {
 		return errComputeStripeInactive
 	}
-	answer, err := sidecarcontroller.ComputeCreditLot(env, ctx, self.deps.Ledger, &sidecarcontroller.ComputeCreditRequest{
+	_, err = sidecarcontroller.ComputeCreditLot(env, ctx, self.deps.Ledger, &sidecarcontroller.ComputeCreditRequest{
 		NetworkId:     purchase.networkId,
 		Kind:          model.ComputeLotKindPurchase,
 		Market:        model.ComputeMarketStripe,
@@ -446,9 +451,55 @@ func (self *ComputeServerStripe) credit(ctx context.Context, client *stripe.Clie
 			return err
 		}
 	}
-	if answer.Credited && intent.LatestCharge != nil && 0 < intent.LatestCharge.Amount && intent.LatestCharge.Amount <= intent.LatestCharge.AmountRefunded {
-		// refunded before its lot stood: the refund's own event found no lot to reverse
-		return self.refunded(ctx, &computeStripeEventObject{Id: intent.LatestCharge.ID, Amount: intent.LatestCharge.Amount, AmountRefunded: intent.LatestCharge.AmountRefunded}, intent.ID)
+	return self.lotWentBackBefore(ctx, client, intent.ID)
+}
+
+// Reverses the lot just credited for intentId where its payment went back before, as the refund's or the dispute's own
+// event does one that stands.
+func (self *ComputeServerStripe) lotWentBackBefore(ctx context.Context, client *stripe.Client, intentId string) error {
+	return self.wentBackBefore(ctx, client, intentId, func(kind string, object *computeStripeEventObject) error {
+		if kind == "charge.refunded" {
+			return self.refunded(ctx, object, intentId)
+		}
+		return self.disputed(ctx, object, intentId)
+	})
+}
+
+// What of intentId's payment went back before the credit it paid for could be reversed, whose own events found nothing to
+// reverse: a chargeback, which a refund of the same payment never hides (§9.11), then a refund, of which one in part only
+// alarms, as its own event does: that one could not tell a tier's payment from Pro's while no lot stood. reverse takes each
+// as its own event's type and object. The payment is read here, once the credit stands: of what goes back meanwhile either
+// its own event finds the credit or Stripe tells of it now. Asked at every delivery, not only the first that finds the
+// credit, since one that fails here is delivered again; a lot reversed already stays as it is.
+func (self *ComputeServerStripe) wentBackBefore(ctx context.Context, client *stripe.Client, intentId string, reverse func(kind string, object *computeStripeEventObject) error) error {
+	intent, err := self.intent(ctx, client, intentId)
+	if err != nil {
+		return err
+	}
+	charge := intent.LatestCharge
+	if charge == nil {
+		return nil
+	}
+	chargeId, err := json.Marshal(charge.ID)
+	if err != nil {
+		return err
+	}
+	if charge.Disputed {
+		for dispute, err := range client.V1Disputes.List(ctx, &stripe.DisputeListParams{Charge: stripe.String(charge.ID)}).All(ctx) {
+			if err != nil {
+				return fmt.Errorf("compute stripe: the disputes of %s: %w", charge.ID, err)
+			}
+			if dispute.Status == stripe.DisputeStatusWon {
+				// the bank gave the money back
+				continue
+			}
+			if err := reverse("charge.dispute.created", &computeStripeEventObject{Id: dispute.ID, Charge: chargeId, Status: string(dispute.Status)}); err != nil {
+				return err
+			}
+		}
+	}
+	if 0 < charge.Amount && 0 < charge.AmountRefunded {
+		return reverse("charge.refunded", &computeStripeEventObject{Id: charge.ID, Amount: charge.Amount, AmountRefunded: charge.AmountRefunded})
 	}
 	return nil
 }

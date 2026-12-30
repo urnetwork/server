@@ -242,6 +242,10 @@ func (self *rec7World) openVm(ctx context.Context, t testing.TB, name string) *r
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("the last calls of %s:\n%s", name, self.recentCalls(name))
+			// nobody reads the stderr of a daemon that a hook started, so its own log says how it ended: one that names no
+			// end crashed or was killed (cli/daemon_log_file.go)
+			t.Logf("the last lines of its daemon's log:\n%s", vm.recentDaemonLog())
+			t.Logf("the traces of its daemons that crashed:\n%s", vm.daemonCrashes())
 		}
 		vm.kill(t)
 	})
@@ -262,6 +266,35 @@ func (self *rec7World) openVm(ctx context.Context, t testing.TB, name string) *r
 
 	vm.bundle = self.leaveKey(ctx, t, name)
 	return vm
+}
+
+// The last lines that the daemon of the VM's sessions kept in its state, for a failure's message.
+func (self *rec7Vm) recentDaemonLog() string {
+	kept, err := os.ReadFile(filepath.Join(self.State, "log", "ur.log"))
+	if err != nil {
+		return err.Error()
+	}
+	lines := strings.Split(strings.TrimSpace(string(kept)), "\n")
+	return strings.Join(lines[max(0, len(lines)-60):], "\n")
+}
+
+// What the daemons of the VM's sessions left as they crashed, an ephemeral one too, which keeps no log (DESIGN 5.9's log/),
+// for a failure's message.
+func (self *rec7Vm) daemonCrashes() string {
+	paths, err := filepath.Glob(filepath.Join(self.State, "log", "ur-crash.txt*"))
+	if err != nil {
+		return err.Error()
+	}
+	traces := []string{}
+	for _, path := range paths {
+		if trace, err := os.ReadFile(path); err != nil || 0 < len(trace) {
+			traces = append(traces, fmt.Sprintf("%s: %v\n%s", filepath.Base(path), err, trace[:min(len(trace), 16*1024)]))
+		}
+	}
+	if len(traces) == 0 {
+		return "none"
+	}
+	return strings.Join(traces, "\n")
 }
 
 // Dana makes the key of the VM called name on her phone, for one device of the tag's that is gone with its session, and
@@ -301,7 +334,9 @@ func (self *rec7World) startSession(ctx context.Context, t testing.TB, vm *rec7V
 	// vault, and the run says so
 	claude := *self.named(t, "claude")
 	claude.gaps = append(slices.Clone(claude.gaps), sidecar.RecordCoverageGapNoVault)
-	vm.window = cloud.Open(ctx, t, &claude, rec6Start{Trusted: true})
+	// a program the agent runs may have signed the machine in, so its person is told where that goes
+	vm.window = cloud.Open(ctx, t, &claude, rec6Start{Trusted: true, Notice: fmt.Sprintf("URnetwork: this machine was signed in to the network %q (%s). "+
+		"What the agent stores with ur goes there. If you don't know that network, end this session.", self.Network.Name, self.Network.NetworkId)})
 	if server := filepath.Join(vm.Project, ".mcp.json"); vm.window.opened.Server != server {
 		t.Fatalf("%s takes ur's server from %q, not %s", vm.Name, vm.window.opened.Server, server)
 	}

@@ -3,10 +3,11 @@
 // TIER-12 runs a real receiving device and its search daemon inside FakeEnclaveProvider.
 // The archive is seeded as signed index shards. New messages use the private world's
 // SMTP receiver and EVS. The requesting device uses the mobile settings and a separate
-// admission. The provider and server share one process, so its peak RSS includes both.
+// admission. The provider, the server and the indexer share one process: tierMemory says what of it counts.
 package sidecare2e
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -36,27 +37,156 @@ import (
 
 // The release workload with five years of mail and the full burst.
 func TestE2eTier12(t *testing.T) {
-	tierRestartMemoryPeak(t)
 	runTierIndexer(t, 5*365, 100, 24, nil)
 }
 
 // A short archive with the same five distinct mailbox grants and full burst.
 func TestE2eTierIndexerPath(t *testing.T) {
-	tierRestartMemoryPeak(t)
 	runTierIndexer(t, 2, 100, 1, nil)
 }
 
-// Starts the process's memory peak over, which the schedule's earlier tests in the same process would otherwise raise.
-// Where the system cannot, the peak counts from the process's start, the stricter reading.
-func tierRestartMemoryPeak(t *testing.T) {
+// The most memory the indexer held, counted as the smallest enclave would have to hold it (DESIGN-COMPUTE §48.14):
+//
+//   - everything resident in this process but the pages of its own program file: heap, stacks, the runtime's own and any
+//     file the product maps. The private servers and the devices share the process, so theirs counts as the indexer's;
+//   - the whole `ur` program of the run, for that is what an enclave runs, whether or not its pages were all needed. It
+//     lacks only what the tag ur_enclave adds, far less than the optimization that most runs build it without.
+//
+// The pages of the test program don't count: it holds all our servers and tests, grows with them, and no enclave has it.
+// macOS doesn't tell the two apart, so there the whole process counts, test program included.
+type tierMemory struct {
+	// the size of `ur`
+	program int64
+	// the resident pages of the test program at the last look
+	own int64
+	// the most that was resident beyond the test program, and with it
+	peak, resident int64
+	err            error
+	end            func()
+}
+
+// Counts from here on, without what the schedule's earlier tests in the same process held.
+func startTierMemory(t *testing.T) *tierMemory {
 	t.Helper()
 	debug.FreeOSMemory()
+	memory := &tierMemory{end: func() {}}
 	if runtime.GOOS != "linux" {
-		return
+		return memory
+	}
+	ur, err := os.Stat(os.Getenv("UR_S5_NATIVE_BINARY"))
+	if err != nil {
+		t.Fatalf("UR_S5_NATIVE_BINARY names no ur, whose size counts: %v", err)
+	}
+	memory.program = ur.Size()
+	if err := memory.look(); err != nil {
+		t.Fatal(err)
+	}
+	memory.peak, memory.resident = 0, 0
+	ending, ended := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(ended)
+		for memory.err == nil {
+			select {
+			case <-ending:
+				memory.err = memory.look()
+				return
+			case <-time.After(time.Second):
+				memory.err = memory.look()
+			}
+		}
+	}()
+	memory.end = sync.OnceFunc(func() {
+		close(ending)
+		<-ended
+	})
+	t.Cleanup(memory.end)
+	return memory
+}
+
+// Takes the kernel's own peak since the last look, so a short one between two looks counts too, and starts it over.
+// Pages of the test program come in as they are first used: the fewer of the two looks are left out, never too many.
+func (self *tierMemory) look() error {
+	own, err := tierProgramPages()
+	if err != nil {
+		return err
+	}
+	status, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return err
+	}
+	_, line, _ := strings.Cut(string(status), "\nVmHWM:")
+	var kib int64
+	if _, err := fmt.Sscan(line, &kib); err != nil {
+		return fmt.Errorf("the process's memory peak: %w", err)
 	}
 	if err := os.WriteFile("/proc/self/clear_refs", []byte("5"), 0o200); err != nil {
-		t.Logf("the memory peak counts from the process's start: %v", err)
+		return fmt.Errorf("start the process's memory peak over: %w", err)
 	}
+	self.resident = max(self.resident, kib<<10)
+	self.peak = max(self.peak, kib<<10-min(self.own, own))
+	self.own = own
+	return nil
+}
+
+// Ends the count and returns it in bytes.
+func (self *tierMemory) held(t testing.TB) int64 {
+	t.Helper()
+	self.end()
+	if self.err != nil {
+		t.Fatal(self.err)
+	}
+	if runtime.GOOS != "linux" {
+		var usage syscall.Rusage
+		if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
+			t.Fatal(err)
+		}
+		self.peak, self.resident = usage.Maxrss, usage.Maxrss
+	}
+	if self.peak <= 0 {
+		t.Fatalf("no memory peak was read: %d bytes", self.peak)
+	}
+	return self.peak + self.program
+}
+
+// The resident pages of this process's program file, without the copies of those it wrote to, which are its own memory.
+func tierProgramPages() (int64, error) {
+	program, err := os.Readlink("/proc/self/exe")
+	if err != nil {
+		return 0, err
+	}
+	mappings, err := os.Open("/proc/self/smaps")
+	if err != nil {
+		return 0, err
+	}
+	defer mappings.Close()
+	var pages int64
+	found, ours := false, false
+	for lines := bufio.NewScanner(mappings); lines.Scan(); {
+		name, value, _ := strings.Cut(lines.Text(), " ")
+		if !strings.HasSuffix(name, ":") {
+			// the head of a mapping, which ends in its file; the kernel counts the pages of each as it is read
+			ours = strings.HasSuffix(value, " "+program)
+			if found && !ours {
+				break
+			}
+			found = found || ours
+			continue
+		}
+		if ours && (name == "Rss:" || name == "Anonymous:") {
+			var kib int64
+			if _, err := fmt.Sscan(value, &kib); err != nil {
+				return 0, fmt.Errorf("%s of %s: %w", name, program, err)
+			}
+			if name == "Anonymous:" {
+				kib = -kib
+			}
+			pages += kib << 10
+		}
+	}
+	if pages <= 0 {
+		return 0, fmt.Errorf("%s has %d bytes resident", program, pages)
+	}
+	return pages, nil
 }
 
 // A received message and its deadline on the wall clock.
@@ -72,12 +202,17 @@ func runTierIndexer(t *testing.T, days, burst, hours int, between func(t testing
 	if between == nil {
 		between = func(testing.TB, *World, int) {}
 	}
+	memory := startTierMemory(t)
 	previous := runtime.GOMAXPROCS(1)
 	defer runtime.GOMAXPROCS(previous)
-	// T3 keeps even the signed cache in process memory. The runtime gets a
-	// soft goal below the RSS limit so the native libraries have room too.
+	// Go's soft limit is the one ur sets for itself on cpu-1 (sidecar.SetEnclaveGoMemoryLimit), whose 2 GiB
+	// bootTierIndexer holds the shape to. As in ur there, the search cache is in the process's own memory.
 	previousLimit := debug.SetMemoryLimit(-1)
-	debug.SetMemoryLimit(min(previousLimit, 1408<<20))
+	limit := sidecar.DefaultEnclaveSettings().Memory.GoLimitByteCount(2 << 30)
+	if limit <= 0 {
+		t.Fatal("ur sets no limit for Go's memory on cpu-1")
+	}
+	debug.SetMemoryLimit(min(previousLimit, limit))
 	defer debug.SetMemoryLimit(previousLimit)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		settings := defaultMailConcurrencySettings()
@@ -174,17 +309,11 @@ func runTierIndexer(t *testing.T, days, burst, hours int, between func(t testing
 		if err != nil || current.State != computeservice.ComputeVmRunning {
 			t.Fatalf("indexer lost its VM: %+v, %v", current, err)
 		}
-		var usage syscall.Rusage
-		if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
-			t.Fatal(err)
-		}
-		peak := usage.Maxrss
-		if runtime.GOOS == "linux" {
-			peak *= 1024
-		}
-		t.Logf("TIER-12 days=%d burst=%d hourly=%d searchable=%d longest=%v peak RSS=%d", days, burst, hours, len(messages), late, peak)
-		if peak <= 0 || peak*5 >= 8<<30 {
-			t.Fatalf("cpu-1 requires peak RSS below 1.6 GiB, measured %d bytes", peak)
+		held := memory.held(t)
+		t.Logf("TIER-12 days=%d burst=%d hourly=%d searchable=%d longest=%v memory=%d: at most %d beyond the test's own program, and ur's %d (peak RSS with the test's program %d)",
+			days, burst, hours, len(messages), late, held, memory.peak, memory.program, memory.resident)
+		if held*5 >= 8<<30 {
+			t.Fatalf("cpu-1 requires the indexer's memory below 1.6 GiB, measured %d bytes", held)
 		}
 	})
 }

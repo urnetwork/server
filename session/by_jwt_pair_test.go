@@ -323,6 +323,27 @@ func TestByJwtPairMissingRefusesToSign(t *testing.T) {
 	signWithKeyring(keyring, newByJwtPairTestAdminRefused())
 }
 
+// A test's own pair signs and verifies an admin_refused token beside the test's
+// own secret, with no vault read, and is gone after it.
+func TestTestingAddByJwtPairSignsAdminRefused(t *testing.T) {
+	restoreSecret := Testing_UseByJwtSharedSecret(byJwtTestSecret("the pair's test's"))
+	defer restoreSecret()
+	restorePair := Testing_AddByJwtPair()
+	claims := newByJwtPairTestAdminRefused()
+	signed := claims.Testing_Sign()
+	if alg := byJwtPairTestHeaderAlg(t, signed); alg != byJwtAlgPair {
+		t.Fatalf("alg = %s, want the pair's", alg)
+	}
+	parsed, err := ParseByJwtForAudience(t.Context(), signed, ByJwtAudienceApi)
+	if err != nil || !parsed.AdminRefused || parsed.NetworkId != claims.NetworkId {
+		t.Fatalf("the pair's own token: %v", err)
+	}
+	restorePair()
+	if _, err := ParseByJwtForAudience(t.Context(), signed, ByJwtAudienceApi); err == nil {
+		t.Fatal("a token of a pair that is gone verified")
+	}
+}
+
 // A pair the vault gains while a verifier runs verifies on a reread, and
 // signs only once settled; pairs are kept out of DerivedKeys' single keys.
 func TestByJwtPairRotation(t *testing.T) {

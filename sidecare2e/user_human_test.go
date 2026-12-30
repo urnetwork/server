@@ -1045,7 +1045,7 @@ func userHumanWorkState(t testing.TB, agent *userHumanAgent) string {
 func userHumanDecided(ctx context.Context, t testing.TB, approvals *sdk.SidecarApprovals, approvalId *sdk.Id, decision string) bool {
 	t.Helper()
 	answer := make(chan bool, 1)
-	approvals.Decide(approvalId, decision, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
+	decideListedApproval(approvals, approvalId, decision, s12SdkCallback(func(result *sdk.SidecarResult, err error) {
 		answer <- err == nil && result != nil && result.Ok
 	}))
 	select {

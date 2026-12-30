@@ -20,13 +20,17 @@ import (
 	"github.com/urnetwork/server"
 )
 
-// Gives the network an Embed row's create cap and fills it with active devices.
-func testingFillTopLevelClientCap(ctx context.Context, networkId server.Id) {
+// Gives the network an Embed row's create cap and fills it with active devices,
+// whose clients it answers. The cap is also how many of them connect at once.
+func testingFillTopLevelClientCap(ctx context.Context, networkId server.Id) (clientIds []server.Id) {
 	const createCap = 3
 	server.Raise(SetNetworkTopLevelClientLimit(ctx, networkId, createCap))
 	for range createCap {
-		Testing_CreateDevice(ctx, networkId, server.NewId(), server.NewId(), "synthetic", "synthetic")
+		clientId := server.NewId()
+		Testing_CreateDevice(ctx, networkId, server.NewId(), clientId, "synthetic", "synthetic")
+		clientIds = append(clientIds, clientId)
 	}
+	return
 }
 
 // Decodes a registration from its wire form, as the route does.
@@ -72,13 +76,11 @@ func TestNetworkClientRegistrationProviderPassesFullNetwork(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		defer Testing_SetEnforceConcurrentClients(true)()
-		defer Testing_SetConcurrentClientsLimit(1, 1)()
 		clientSession, request := newNetworkClientRegistrationTest(t, ctx)
 		networkId := clientSession.ByJwt.NetworkId
-		testingFillTopLevelClientCap(ctx, networkId)
-		peerId := server.NewId()
-		Testing_CreateDevice(ctx, networkId, server.NewId(), peerId, "synthetic", "synthetic")
-		AddNetworkPeer(ctx, networkId, &NetworkPeer{ClientId: peerId}, server.NewId(), time.Hour)
+		for _, clientId := range testingFillTopLevelClientCap(ctx, networkId) {
+			AddNetworkPeer(ctx, networkId, &NetworkPeer{ClientId: clientId}, server.NewId(), time.Hour)
+		}
 
 		device, err := RegisterNetworkClient(&request, clientSession)
 		connect.AssertEqual(t, err, nil)

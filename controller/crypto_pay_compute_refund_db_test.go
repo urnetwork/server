@@ -18,15 +18,16 @@ import (
 	"github.com/urnetwork/server/session"
 )
 
-// Sell credits to a signed-in test network through the ordinary invoice path.
+// Sell credits to a signed-in test network through the ordinary invoice path. The network keeps its own storage, so the
+// buyer is the person's own sign-in: a device's token buys no credit there (DESIGN-COMPUTE.md 48.8).
 func testCryptoComputeBuyer(t testing.TB, ctx context.Context, name string) *session.ClientSession {
 	t.Helper()
 	testComputeSpendableOnce.Do(func() {
 		sidecarcontroller.RegisterComputeSpendableService("controller_test_spendable", testComputeSpendableSale)
 	})
-	networkId, _, client := cryptoDbTestNetwork(t, ctx, name)
+	networkId, _, device := cryptoDbTestNetwork(t, ctx, name)
 	testComputeSpendableSale.open(networkId)
-	return client
+	return session.Testing_CreateClientSession(ctx, &session.ByJwt{NetworkId: networkId, UserId: device.ByJwt.UserId})
 }
 
 // Require a usable invoice without writing its buyer's credentials to a failure.

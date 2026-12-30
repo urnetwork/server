@@ -104,6 +104,8 @@ func TestStoragePlanProGetsNoHostedQuota(t *testing.T) {
 		connect.AssertEqual(t, *plan, NetworkStoragePlan{Tier: NetworkTierPro, PlanRules: true})
 		connect.AssertEqual(t, storage, int64(0))
 		connect.AssertEqual(t, limit, int64(0))
+		// so no device of it offers to move what it has to our servers (DESIGN-UI ST13)
+		connect.AssertEqual(t, NetworkStorageOffered(ctx, pro), false)
 		// Pro's hosted bytes from before the change are over its 0 and charged nothing
 		connect.AssertEqual(t, SetNetworkStoredByteCount(ctx, pro, testStoragePlanHostedByteCount), nil)
 		state, err := GetNetworkQuotaState(ctx, pro)
@@ -366,6 +368,8 @@ func TestStoragePlanProChangeEndsOnAComputePlanAlone(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
 		testingGraceSettings(t)
+		// the plan includes what is stored, which nothing but credit would pay for else (owner decision 1341)
+		t.Cleanup(Testing_SetNetworkStorageIncluded(testStorageIncludedPro, testStorageIncludedNoPlan))
 		defer Testing_SetEnforceSidecarLimits(true)()
 		start := server.NowUtc().Truncate(time.Millisecond)
 		deps := &testingGraceDeps{mode: server.SidecarDowngradeGraceOn}

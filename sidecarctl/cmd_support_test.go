@@ -147,6 +147,7 @@ type testSupportDutyTransport struct {
 	bodies   []string
 }
 
+// Answers a list to a GET and the counts to a POST, and keeps each request with its body.
 func (self *testSupportDutyTransport) RoundTrip(request *http.Request) (*http.Response, error) {
 	body, answer := []byte{}, self.list
 	if request.Body != nil {

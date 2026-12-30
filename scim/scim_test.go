@@ -79,6 +79,10 @@ func newScimFixture(t testing.TB, label string) *scimFixture {
 	if err != nil || created.Error != nil || created.NetworkId == nil {
 		t.Fatalf("team-create: %v %+v", err, created)
 	}
+	// its authorization log is api's to read, as a team's with hosted storage
+	if err := model.Testing_HoldNetworkLog(ctx, *created.NetworkId); err != nil {
+		t.Fatal(err)
+	}
 	self := &scimFixture{
 		ctx:           ctx,
 		teamNetworkId: *created.NetworkId,
@@ -86,7 +90,9 @@ func newScimFixture(t testing.TB, label string) *scimFixture {
 		tierOn:        true,
 		settings:      DefaultScimSettings(),
 	}
-	// the team's plan, whose seats let in at once whoever joins
+	// the team's plan, whose seats let in at once whoever joins, with the data that a grant needs whatever this
+	// environment's pro.yml has
+	t.Cleanup(model.Testing_SetSkuPrices(5, 10*model.Tib, nil))
 	server.Tx(ctx, func(tx server.PgTx) {
 		_, err := model.AddTeamGrantInTx(ctx, tx, self.teamNetworkId, self.now.Add(-time.Hour), self.now.Add(365*24*time.Hour), 0)
 		server.Raise(err)

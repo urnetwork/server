@@ -8,11 +8,13 @@ package sidecare2e
 
 import (
 	"context"
-	"fmt"
+	"crypto/sha256"
+	"encoding/json"
 	"maps"
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -100,9 +102,9 @@ func (self *userOffComputer) browserSignIn(ctx context.Context, t testing.TB, te
 		t.Fatalf("the page shows the code %q and the %s's terminal %q", page, self.Name, code)
 	}
 	after("Signed in to network " + inst7Label(ctx, t, self.World.userVariantWorld) + " on ")
-	// the number is three lines, after which ur setup goes on
-	lines := strings.SplitAfterN(after(userVariantWaitsWords+"\r\n", "\r\n", "\r\n", "\r\n"), "\n", 4)
-	number := userVariantNumber(t, strings.Join(lines[:3], ""))
+	// the number and who lets the computer in, after which ur setup goes on
+	self.Expect(ctx, t, terminal, strings.ReplaceAll(userTerminalWaitsWay, "\n", "\r\n"))
+	number := userTerminalSafetyNumber(t, terminal.Screen(), userTerminalWaits)
 	self.Binding = awaitUserStartSelectionBinding(ctx, t, self.networks, self.World.Network.NetworkId, self.Name)
 	if userStart2Device(self.World.Phone.app, self.Binding.SidecarId) != nil {
 		t.Fatalf("the phone lists the %s before Dana's yes there", self.Name)
@@ -166,31 +168,64 @@ func inst8HarnessFiles(t testing.TB, on *userOffComputer) map[string]string {
 	return files
 }
 
-// What ur draws for one computer alone, the port and the token that Claude Code sends its model calls with, and the digests
-// of the settings that name them.
-var inst8Drawn = []*regexp.Regexp{
-	regexp.MustCompile(`("telemetry_port": ?)[1-9][0-9]*`), regexp.MustCompile(`("config_sha256": ?)"[0-9a-f]{64}"`),
-	regexp.MustCompile(`(/\.claude/settings\.json",\s*"sha256": ?)"[0-9a-f]{64}"`), regexp.MustCompile(`("seal_sha256": ?)\[[0-9, ]+\]`),
-	regexp.MustCompile(`(/\.claude/settings\.json":\{"created":[a-z]+,"before_sha256":\[[0-9,]+\],"after_sha256":)\[[0-9,]+\]`),
+// files and seals without the telemetry pair the install drew, which no two computers share (DESIGN §16.18, owner
+// decision 463): the loopback port and the token that Claude Code's settings name, and the hashes over what names them,
+// each taken out only where it is the hash of what the computer holds. requireSealed holds the seal's own.
+func (self *userOffComputer) withoutTelemetryPair(t testing.TB, files map[string]string, seals map[string]string) (map[string]string, map[string]string, *mcp.HarnessTelemetry) {
+	t.Helper()
+	ingest := sidecar.DefaultSidecarSettings().Ingest
+	pair, err := mcp.ReadHarnessTelemetry(self.Host(self.State()), ingest.HarnessConfigByteCount)
+	if err != nil || len(pair.Token) != 2*ingest.TelemetryTokenByteCount {
+		t.Fatalf("the %s's telemetry pair: %v", self.Name, err)
+	}
+	seal := &mcp.HarnessSeal{}
+	if err := json.Unmarshal([]byte(seals[inst1Claude]), seal); err != nil || seal.TelemetryPort != pair.Port {
+		t.Fatalf("the %s's seal names the telemetry port %d, not %d: %v", self.Name, seal.TelemetryPort, pair.Port, err)
+	}
+	name := self.Home() + "/.claude/settings.json"
+	settings, err := self.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// a hash as the edits' record writes it
+	hashed := func(data []byte) string {
+		encoded, err := json.Marshal(sha256.Sum256(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(encoded)
+	}
+	own := []string{pair.Token, "<token>", seal.ConfigSha256, "<the config's hash>",
+		hashed(settings), "<the settings' hash>", hashed([]byte(seals[inst1Claude])), "<the seal's hash>"}
+	for _, file := range seal.Files {
+		if file.Path == name {
+			own = append(own, file.Sha256, "<the hash of ur's settings>")
+		}
+	}
+	for _, before := range []string{"127.0.0.1:", `"port": `, `"telemetry_port": `, `"telemetry_port":`} {
+		own = append(own, before+strconv.Itoa(pair.Port), before+"<port>")
+	}
+	replacer := strings.NewReplacer(own...)
+	without := func(held map[string]string) map[string]string {
+		left := map[string]string{}
+		for name, text := range held {
+			left[name] = replacer.Replace(text)
+		}
+		return left
+	}
+	return without(files), without(seals), pair
 }
 
-// files of on's, by name, with the pair that ur drew for this computer named and not told, to hold beside another's.
-func inst8AnyComputer(t testing.TB, on *userOffComputer, files map[string]string) map[string]string {
+// ur doctor finds the harness's config as its seal has it. Whatever else doctor says of the computer is no matter here.
+func (self *userOffComputer) requireSealed(ctx context.Context, t testing.TB, harness string) {
 	t.Helper()
-	pair, err := mcp.ReadHarnessTelemetry(on.Host(on.State()), sidecar.DefaultSidecarSettings().Ingest.HarnessConfigByteCount)
+	result, err := self.Run(ctx, &computer.Command{Argv: []string{"ur", "doctor", "--dry-run"}, Env: self.Env})
 	if err != nil {
-		t.Fatalf("%s: where Claude Code sends its model calls: %v", on.Name, err)
+		t.Fatalf("%s: ur doctor: %v", self.Name, err)
 	}
-	drawn := strings.NewReplacer(pair.Token, "<token>", pair.Address(), "<address>", fmt.Sprintf(`"port": %d`, pair.Port), `"port": <port>`)
-	shared := map[string]string{}
-	for name, content := range files {
-		content = drawn.Replace(content)
-		for _, one := range inst8Drawn {
-			content = one.ReplaceAllString(content, "$1<drawn>")
-		}
-		shared[name] = content
+	if !strings.Contains(result.Stdout, harness+" matches its seal and this release's skills") {
+		t.Errorf("%s: ur doctor does not find %s as it is sealed:\n%s\n%s", self.Name, harness, result.Stdout, result.Stderr)
 	}
-	return shared
 }
 
 // What Dana typed on the computer: every program that no other one started, as she would type it.
@@ -305,13 +340,21 @@ func TestE2eUserInst8(t *testing.T) {
 		if second.Binding.SidecarId == laptop.Binding.SidecarId || slices.Equal(second.Binding.IdentityPublicKey, laptop.Binding.IdentityPublicKey) {
 			t.Error("the two laptops share a device")
 		}
-		first, firstSeals = inst8AnyComputer(t, laptop, first), inst8AnyComputer(t, laptop, firstSeals)
-		other := inst8AnyComputer(t, second, inst8HarnessFiles(t, second))
+		other, seals := inst8HarnessFiles(t, second), userDocSeals(t, second)
+		// each laptop's seal holds the settings that name its own telemetry pair
+		for _, on := range []*userOffComputer{laptop, second} {
+			on.requireSealed(ctx, t, inst1Claude)
+		}
+		first, firstSeals, pair := laptop.withoutTelemetryPair(t, first, firstSeals)
+		other, seals, otherPair := second.withoutTelemetryPair(t, other, seals)
+		if pair.Token == otherPair.Token {
+			t.Error("the two laptops' installs drew one telemetry token")
+		}
 		for _, change := range userOffChanges(first, other) {
 			_, name, _ := strings.Cut(change, " ")
 			t.Errorf("by the two commands %s:\n%s\nby ur setup:\n%s", change, other[name], first[name])
 		}
-		if seals := inst8AnyComputer(t, second, userDocSeals(t, second)); !maps.Equal(seals, firstSeals) {
+		if !maps.Equal(seals, firstSeals) {
 			t.Errorf("the two laptops' seals are %q and %q", firstSeals, seals)
 		}
 		for _, settings := range [][]string{{"ur", "models"}, {"ur", "models", "settings"}} {

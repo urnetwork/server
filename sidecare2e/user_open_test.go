@@ -41,7 +41,8 @@ const (
 	userOpenPastLimit = "Read only: past 4 MiB"
 	userOpenNotUtf8   = "Not UTF-8: can't be edited here"
 	userOpenNotHere   = "Can't be edited here"
-	userOpenTooLarge  = "Too large to edit here"
+	// of a file that is past what an editor here takes at all, text or not
+	userOpenTooLarge = "Too large to edit here"
 )
 
 // The strong local models the case's agents run on.
@@ -751,7 +752,8 @@ func TestE2eUserOpen4(t *testing.T) {
 		stored(userOpenPath, version, laptopId, text(lines))
 		checkUserOpenGone(t, temp, private)
 
-		// 3. Her other computer changes another part meanwhile. The two merge without a question.
+		// 3. Her other computer changes another part meanwhile. The two merge without a question. The change is her own, and
+		// the network's config has no name of that computer to say, so the line says whose it is and never an id.
 		other := desk.witness.Sidecar()
 		window, _ = open("")
 		lines[0] = "# Trip to the lake"
@@ -801,7 +803,7 @@ func TestE2eUserOpen4(t *testing.T) {
 		version = writeUserOpen(ctx, t, other, repoId, userOpenPath, text(theirs), version)
 		editors.tell(ctx, t, console, fmt.Sprintf("line %d Bring tokens", last), "save", "quit")
 		// what her other computer wrote is her own change
-		console.awaitText(ctx, t, "the choices", "Changed while you edited by you", " · "+address+" · ", "> Keep mine", "  Take theirs", "  Save mine as a copy", "  Resolve here")
+		console.awaitText(ctx, t, "the choices", "Changed while you edited · your change", " · "+address+" · ", "> Keep mine", "  Take theirs", "  Save mine as a copy", "  Resolve here")
 		stored(userOpenPath, version, other.Identity().SidecarId, text(theirs))
 		console.press(t, userPar12Enter)
 		lines[last-1], version = "Bring tokens", version+1
@@ -1135,31 +1137,43 @@ func TestE2eUserOpen5(t *testing.T) {
 			t.Errorf("a read-only file took %d bytes of typing", len(refused.Text))
 		}
 		screen.back(ctx, t)
-		// The 20 MiB log and the picture are a card alone.
-		for path, want := range map[string]struct{ kind, why string }{log: {why: userOpenTooLarge}, picture: {kind: "image/png", why: userOpenNotHere}} {
-			card := screen.card(ctx, t, path, agent.id)
-			if card.ReadOnly != want.why || card.Kind != want.kind || card.Preview != "" || card.Size != uint64(len(pathTexts[path])) {
-				t.Errorf("the card of %s is %+v", path, card)
-			}
-			if tapped := screen.tried(ctx, t, "tap "+path, func() { screen.view.Choose(card.Path, "") }); tapped.Revision != nil {
-				t.Errorf("%s opened an editor: %s", path, tapped)
-				screen.back(ctx, t)
-			}
-			// ur reads no more of the log than its card says, so it hands over the picture alone
-			if card.HandOver != (path == picture) {
-				t.Errorf("the card of %s offers Share and Export: %t", path, card.HandOver)
-			}
+		// The 20 MiB log is a card alone, and ur reads no more of it than the card says, so nothing hands it over.
+		card = screen.card(ctx, t, log, agent.id)
+		if card.ReadOnly != userOpenTooLarge || card.Kind != "" || card.Preview != "" || card.HandOver || card.Size != uint64(len(pathTexts[log])) {
+			t.Errorf("the card of the log is %+v", card)
 		}
-		desk.handOver(ctx, t, screen, repoId, picture, pathTexts[picture], agent.id)
-
-		// 3. UTF-16 reads as the text it is, and a stray byte as no text at all. Neither can be changed.
-		for path, text := range map[string]string{legacy: "Grüße aus Köln\nBis bald\n", broken: ""} {
-			card, shown := tap(path)
-			if card.ReadOnly != userOpenNotUtf8 || shown.Editable || shown.Revision.ReadOnly != userOpenNotUtf8 || shown.Text != text {
-				t.Errorf("%s opened as %s from the card %+v", path, shown, card)
-			}
+		if tapped := screen.tried(ctx, t, "tap "+log, func() { screen.view.Choose(card.Path, "") }); tapped.Revision != nil {
+			t.Errorf("the log opened an editor: %s", tapped)
 			screen.back(ctx, t)
 		}
+		// The picture opens in its own form (owner decision 1593). Her shell shows none and has its card alone.
+		card, shown = tap(picture)
+		if card.ReadOnly != "" || card.Kind != "image/png" || card.Preview != "" || card.HandOver || card.Size != uint64(len(pathTexts[picture])) {
+			t.Errorf("the card of the picture is %+v", card)
+		}
+		drawing := screen.view.GetView()
+		if document := drawing.Document; document == nil || document.KindId != sdk.FileDocumentPicture || document.ShowsId != sdk.FileDocumentShowsPicture ||
+			!drawing.Editable || document.Picture == nil || document.Picture.FormatId != "png" || document.Picture.Width != 16 || document.Picture.Height != 16 {
+			t.Errorf("the picture opened as %s, its document %+v", shown, document)
+		}
+		desk.handOver(ctx, t, screen, repoId, picture, pathTexts[picture], func(share bool) { screen.view.Export(share) }, true)
+		screen.back(ctx, t)
+
+		// 3. UTF-16 reads as the text it is, and can't be changed. Its card hands it over too.
+		card, shown = tap(legacy)
+		if card.ReadOnly != userOpenNotUtf8 || !card.HandOver || shown.Editable || shown.Revision.ReadOnly != userOpenNotUtf8 || shown.Text != "Grüße aus Köln\nBis bald\n" {
+			t.Errorf("the UTF-16 file opened as %s from the card %+v", shown, card)
+		}
+		screen.back(ctx, t)
+		card = screen.card(ctx, t, legacy, agent.id)
+		desk.handOver(ctx, t, screen, repoId, legacy, pathTexts[legacy], func(share bool) { screen.view.HandOver(card.Path, share) }, false)
+		// A file with a stray byte is no text: the app shows its facts alone.
+		card, shown = tap(broken)
+		if document := screen.view.GetView().Document; card.ReadOnly != "" || shown.Editable || shown.Text != "" || document == nil ||
+			document.KindId != sdk.FileDocumentOther || document.ShowsId != sdk.FileDocumentShowsFacts || document.ByteCount != int64(len(pathTexts[broken])) {
+			t.Errorf("the file with a stray byte opened as %s from the card %+v, its document %+v", shown, card, document)
+		}
+		screen.back(ctx, t)
 		for _, path := range []string{long, log, legacy, broken, picture} {
 			bodyIs(path, pathTexts[path])
 		}

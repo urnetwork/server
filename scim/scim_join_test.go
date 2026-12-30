@@ -203,7 +203,8 @@ func TestScimDeactivationEndsAPersonWhoJoinsAfterTheQueue(t *testing.T) {
 	})
 }
 
-// Signs the person in through the team's IdP for the first time, with the email it asserts verified or not.
+// Signs the person in through the team's IdP for the first time, with the email it asserts verified or not. The address is in
+// a domain that the team holds verified, without which no identity that is nobody's yet signs in.
 func (self *scimFixture) signInThroughIdp(t testing.TB, person *scimPerson, emailVerified bool) *model.NetworkSsoLogin {
 	t.Helper()
 	idp := &model.NetworkIdp{

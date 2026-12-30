@@ -59,6 +59,14 @@ func TestE2eUserDec15(t *testing.T) {
 			return ended, nil
 		})
 
+		// Ben removes three of her memberships below, of two devices each. The team's directory ends a member's clients before
+		// his device signs the removal, so each may be refused before there is a signature that says why (DESIGN 5.6,
+		// D-CORE-29).
+		if err := closing.Surprises().Expect("Dana's devices are refused before her removal is signed", sidecartest.CaseSurpriseAlarm,
+			"^"+string(sidecar.SidecarEventRefused)+"$", 0, 3*2); err != nil {
+			t.Fatal(err)
+		}
+
 		// 1. Ben removes her.
 		member := ending.join(t, ctx, "dana-removed")
 		removed := ending.connect(t, ctx, member)

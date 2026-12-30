@@ -186,6 +186,7 @@ func withUserReviewRepository(t *testing.T, directory string, run func(testing.T
 		}
 		self.desk = t.TempDir()
 		harness.SetHost(userBotFileWorkspace(self.desk))
+		self.desk = harness.WorkspaceParentForTest()
 		self.laptop = newUserReviewTerminal(t, ctx, directory, "laptop", laptop)
 		self.build = newUserReviewTerminal(t, ctx, directory, "build", build)
 		self.commit(t)

@@ -5,8 +5,9 @@ package computet3
 // Lots on the private stack's PostgreSQL and Redis (BAL-M12-07; DESIGN-COMPUTE §9.4, §9.5, §9.11, §9.12): a lot credited
 // once by its market reference, an overrun drawn from the next lot credited with its draws written, a promotion paying
 // none, a chargeback reversing its lot, suspending the network's compute and lapsing its promotions, a store's refund
-// reversing its lot while another lot pays what it had paid for, a store purchase past its limits credited and
-// flagged, and a Play purchase counting to its network alone.
+// reversing its lot while another lot pays what it had paid for, a card payment's refund and its chargeback told apart
+// in either order, a store purchase past its limits credited and flagged, and a Play purchase counting to its network
+// alone.
 
 import (
 	"errors"
@@ -266,6 +267,149 @@ func TestComputeStoreRefundReversesAndAnotherLotPays(t *testing.T) {
 		}
 		if suspended, err := controller.ComputeChargebackSuspended(clocked.env, t3.ctx, ledger.networkId); err != nil || suspended {
 			t.Errorf("a store's refund suspended the network: %v, %v", suspended, err)
+		}
+	})
+}
+
+// Requires the network's state, and whether its compute waits for a person's review after a chargeback.
+func (self *computeT3Clocked) requireSuspension(when string, networkId server.Id, state model.ComputeAccountState, review bool) {
+	self.t3.t.Helper()
+	suspended, err := controller.ComputeChargebackSuspended(self.env, self.t3.ctx, networkId)
+	if err != nil {
+		self.t3.t.Fatal(err)
+	}
+	if account := self.creditAccount(networkId); account.State != state || suspended != review {
+		self.t3.t.Fatalf("%s: the account is %s, want %s; it waits for a review %t, want %t", when, account.State, state, suspended, review)
+	}
+}
+
+// A refund of a card's payment made at Stripe reverses its lot and suspends nothing past what the balance says (§9.9,
+// §9.12): with its only credit gone the network is suspended until it buys again, and from then on it is served and its
+// codes redeem. Told of again, the refund changes nothing.
+func TestComputeStripeRefundSuspendsNothingPastTheBalance(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		clocked := newComputeT3Clocked(t3, computeT3Midday(time.Now().UTC()))
+		networkId := server.NewId()
+		refunded := clocked.purchase(networkId, computeT3Usd(10), nil).Lot
+		answer := clocked.reverse(model.ComputeMarketStripe, refunded.MarketRef, false)
+		if !answer.Reversed || answer.ChargedBack || answer.Lot.ReversedTime == nil || answer.RemovedNanoUsd != computeT3Usd(10) || answer.LapsedNanoUsd != 0 {
+			t.Fatalf("the refund: %+v", answer)
+		}
+		clocked.requireSuspension("with nothing left", networkId, model.ComputeAccountStateSuspended, false)
+		clocked.purchase(networkId, computeT3Usd(20), nil)
+		clocked.requireSuspension("after the next purchase", networkId, model.ComputeAccountStateActive, false)
+
+		created := clocked.createPromo(&controller.ComputePromoCreate{AmountNanoUsd: computeT3Usd(5), RedeemMaxCount: 10, PaidLotRequired: true})
+		if redeemed := clocked.redeem(networkId, created.Code); !redeemed.Redeemed {
+			t.Fatalf("a code after the refund: %+v", redeemed)
+		}
+		version := clocked.creditAccount(networkId).Version
+		if again := clocked.reverse(model.ComputeMarketStripe, refunded.MarketRef, false); again.Reversed || again.ChargedBack {
+			t.Fatalf("the refund told of again: %+v", again)
+		}
+		if account := clocked.creditAccount(networkId); account.Version != version || account.SettledNanoUsd != computeT3Usd(25) {
+			t.Fatalf("the account after the refund told of again: %+v", account)
+		}
+		clocked.requireSuspension("after the refund told of again", networkId, model.ComputeAccountStateActive, false)
+	})
+}
+
+// The bank takes back a payment that was refunded before: the lot's money went with the refund, so nothing more is
+// taken for it, and the chargeback suspends compute and lapses the promotions as any does (§9.11). Told of again,
+// neither the chargeback nor the refund changes anything.
+func TestComputeChargebackAfterARefundStillSuspends(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		clocked := newComputeT3Clocked(t3, time.Now().UTC())
+		networkId := server.NewId()
+		lot := clocked.purchase(networkId, computeT3Usd(10), nil).Lot
+		clocked.purchase(networkId, computeT3Usd(20), nil)
+		clocked.reverse(model.ComputeMarketStripe, lot.MarketRef, false)
+		clocked.promotion(networkId, computeT3Usd(3))
+		clocked.requireSuspension("after the refund", networkId, model.ComputeAccountStateActive, false)
+
+		answer := clocked.reverse(model.ComputeMarketStripe, lot.MarketRef, true)
+		if answer.Reversed || !answer.ChargedBack || answer.RemovedNanoUsd != 0 || answer.OwedNanoUsd != 0 || answer.LapsedNanoUsd != computeT3Usd(3) {
+			t.Fatalf("the chargeback: %+v", answer)
+		}
+		clocked.requireSuspension("after the chargeback", networkId, model.ComputeAccountStateSuspended, true)
+		account := clocked.creditAccount(networkId)
+		if account.SettledNanoUsd != computeT3Usd(20) {
+			t.Fatalf("the chargeback took %d more", computeT3Usd(20)-account.SettledNanoUsd)
+		}
+		for _, chargeback := range []bool{true, false} {
+			if again := clocked.reverse(model.ComputeMarketStripe, lot.MarketRef, chargeback); again.Reversed || again.ChargedBack {
+				t.Fatalf("told of again, chargeback %t: %+v", chargeback, again)
+			}
+		}
+		if again := clocked.creditAccount(networkId); again.Version != account.Version || again.SettledNanoUsd != account.SettledNanoUsd {
+			t.Fatalf("the account after both told of again: %+v, before %+v", again, account)
+		}
+		clocked.requireSuspension("after both told of again", networkId, model.ComputeAccountStateSuspended, true)
+	})
+}
+
+// A refund of a payment that the bank took back lifts nothing, whatever is bought after it, and no more does the refund
+// of another payment, which suspends nothing by itself.
+func TestComputeRefundAfterAChargebackLiftsNothing(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		clocked := newComputeT3Clocked(t3, time.Now().UTC())
+		networkId := server.NewId()
+		disputed := clocked.purchase(networkId, computeT3Usd(10), nil).Lot
+		refunded := clocked.purchase(networkId, computeT3Usd(10), nil).Lot
+		clocked.purchase(networkId, computeT3Usd(10), nil)
+		clocked.reverse(model.ComputeMarketStripe, refunded.MarketRef, false)
+		clocked.requireSuspension("after another payment's refund", networkId, model.ComputeAccountStateActive, false)
+		clocked.reverse(model.ComputeMarketStripe, disputed.MarketRef, true)
+		clocked.requireSuspension("after the chargeback", networkId, model.ComputeAccountStateSuspended, true)
+		version := clocked.creditAccount(networkId).Version
+		for _, lot := range []*model.ComputeLot{disputed, refunded} {
+			if answer := clocked.reverse(model.ComputeMarketStripe, lot.MarketRef, false); answer.Reversed || answer.ChargedBack {
+				t.Fatalf("a refund after the chargeback: %+v", answer)
+			}
+		}
+		if again := clocked.creditAccount(networkId).Version; again != version {
+			t.Fatalf("the refunds moved the account from version %d to %d", version, again)
+		}
+		clocked.purchase(networkId, computeT3Usd(20), nil)
+		clocked.requireSuspension("after the refunds and another purchase", networkId, model.ComputeAccountStateSuspended, true)
+	})
+}
+
+// A person who has looked gives a lot back by hand, for which there is no command: compute is then the network's again,
+// whatever else of its card payments was refunded. A lot that was reversed before the ledger told a refund from a
+// chargeback counts as charged back until then.
+func TestComputeReviewLiftsAChargebacksSuspension(t *testing.T) {
+	runComputeT3(t, func(t3 *computeT3) {
+		t := t3.t
+		clocked := newComputeT3Clocked(t3, time.Now().UTC())
+		reviewed := func(networkId server.Id) {
+			t.Helper()
+			if _, err := controller.ComputeSuspendEvaluate(clocked.env, t3.ctx, clocked.settings, networkId); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, c := range []struct {
+			name string
+			// the lot was reversed before the column
+			before bool
+		}{{name: "a chargeback"}, {name: "a reversal nobody can tell", before: true}} {
+			networkId := server.NewId()
+			lot := clocked.purchase(networkId, computeT3Usd(10), nil).Lot
+			refunded := clocked.purchase(networkId, computeT3Usd(10), nil).Lot
+			clocked.purchase(networkId, computeT3Usd(10), nil)
+			clocked.reverse(model.ComputeMarketStripe, refunded.MarketRef, false)
+			clocked.reverse(model.ComputeMarketStripe, lot.MarketRef, !c.before)
+			if c.before {
+				t3.mustExec(`UPDATE compute_lot SET chargeback = NULL WHERE lot_id = $1`, lot.LotId)
+				reviewed(networkId)
+			}
+			clocked.requireSuspension(c.name, networkId, model.ComputeAccountStateSuspended, true)
+			t3.mustExec(`UPDATE compute_lot SET reversed_time = NULL WHERE lot_id = $1`, lot.LotId)
+			reviewed(networkId)
+			clocked.requireSuspension(c.name+", reviewed", networkId, model.ComputeAccountStateActive, false)
 		}
 	})
 }

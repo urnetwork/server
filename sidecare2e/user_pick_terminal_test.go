@@ -40,6 +40,19 @@ func addUserPickFigures(t *testing.T, task sidecar.PickerTask, figures ...userPi
 	t.Cleanup(func() { userPickFigures[task] = shared })
 }
 
+// A picker's rows as a terminal lists them: by their privacy tier, in each as the app's view has them (DESIGN-COMPUTE 59.3).
+func userPickByTier(view *sidecar.InferPicker) []*sidecar.InferPickerRow {
+	rows := []*sidecar.InferPickerRow{}
+	for _, tier := range sidecar.ModelTiersAll() {
+		for _, row := range view.Rows {
+			if row.Tier == tier {
+				rows = append(rows, row)
+			}
+		}
+	}
+	return rows
+}
+
 // The words of a row at a terminal, in their order: its name, privacy tier, price basis, where it runs and combination, then
 // its tag or why it can't be picked.
 func userPick13Line(row *sidecar.InferPickerRow) string {
@@ -330,7 +343,7 @@ func TestE2eUserPick13(t *testing.T) {
 					t.Fatal(err)
 				}
 			}}}, slices.Concat([]string{"-c", `echo "harness $$"; "$0" "$@"; exit $?`, cli.executable, "models", "set"}, write.change)...)
-			if err == nil || !strings.Contains(refused, sidecar.ErrDaemonMethodPersonOnly.Error()) {
+			if err == nil || userPersonOnlyRefusals(refused) == 0 {
 				t.Errorf("a harness's ur models set %v: %v\n%s", write.change, err, refused)
 			}
 			if now := settings(); now != held {

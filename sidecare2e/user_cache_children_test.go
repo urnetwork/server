@@ -186,14 +186,17 @@ func TestE2eUserCache7(t *testing.T) {
 			calls := world.seller.service.Calls()
 			t.Fatalf("the run ended with %q, %q and %d answers unasked, its last call\n%s", turn.answer, turn.failure, world.seller.service.Remaining(), calls[len(calls)-1].Body)
 		}
-		retries := 0
+		asks := 0
 		for _, event := range turn.events {
-			if event.Type == sidecar.HarnessEventAutoRetryStart {
-				retries++
+			switch event.Type {
+			case sidecar.HarnessEventAutoRetryStart:
+				t.Fatal("a call that may have been paid was made again by itself")
+			case sidecar.HarnessEventUiRequest:
+				asks++
 			}
 		}
-		if retries != 0 || losing.Load() {
-			t.Fatalf("the run asked %d times by itself for an answer that may have been paid", retries)
+		if asks != 1 || losing.Load() {
+			t.Fatalf("the app asked Dana %d times about one lost answer", asks)
 		}
 
 		calls := map[string][]*computetest.FakeTeeCall{}
@@ -287,7 +290,7 @@ func TestE2eUserCache7(t *testing.T) {
 		// what the calls held and paid stands on the broker's stores alone
 		stock.at(1, 2, func() { world.cut(ctx, dana) })
 		dana.events.settled(ctx, agent.agent.Id().String(), 0)
-		closing.Screens().Says(userTeeLaptop, userTeeView, "The two piers hold five boats.", string(sidecar.HarnessEventUiRequest), "Two boats at the right pier.")
+		closing.Screens().Says(userTeeLaptop, userTeeView, "The two piers hold five boats.", string(sidecar.HarnessEventUiRequest), sidecar.HarnessUiMaybeChargedText, "Two boats at the right pier.")
 		// each answered turn of the agent's and its children's, and each consult; the lost answer is none of them, and the
 		// reviewer's call is in its verdict
 		world.finish(ctx, closing, dana, len(workers)-1+len(consults), map[string]string{"the task": userCache7Task,

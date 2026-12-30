@@ -295,7 +295,7 @@ func TestE2eUserScope4(t *testing.T) {
 		source.ComputePolicySource = host
 		return source
 	}
-	settings.Measured, settings.SaysRoomImage, settings.Timeout = newUserTeeEnclaves(t), true, 9*time.Minute
+	settings.Measured, settings.Timeout = newUserTeeEnclaves(t), 9*time.Minute
 	settings.ChargeInterval, settings.ProviderHourNanoUsd = time.Second, 30_000_000_000
 	disclosure := userDec9Text(t)
 	disclosure.SinceMs = time.Now().Add(-time.Hour).UnixMilli()
@@ -337,7 +337,8 @@ func TestE2eUserScope4(t *testing.T) {
 		requireUserScope4Reads(t, "the first create", refused.output, ask, slices.Concat([]string{text.Summary, sidecar.EnclaveCathedralBadge}, text.Exposed, text.Private)...)
 		world.takeCards(t, userImportCreateCard)
 
-		// The indexer's own question says it again before she picks it, and she doesn't.
+		// The indexer's own question says it again before she picks it, and she doesn't. One that has no mail to receive is
+		// refused before its question, so her network's mail is on.
 		turnWorldMailOn(ctx, t, desk.core.Identity().NetworkId)
 		world.source.offerIndexerIn("cpu-1", 2)
 		indexer := desk.cli.converse(ctx, []userFlAnswer{{question: ask, reply: "n"}}, "enclave", "create", "post-bench", "--role=indexer", "--shape=cpu-1",

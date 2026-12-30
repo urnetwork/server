@@ -1,8 +1,8 @@
 package handlers
 
-// The internal gate's projection reads (ACL-M4-05; QD-680) on a sequencer over T2's fake first cluster, with no
-// Postgres: sidecar.AclGateApiSource against the real handlers in place of its fake api, a gate cache over it reaching
-// the log's tip and the rows held to their hash; paging from the retention point; and every request without a gate
+// The internal gate's projection reads (ACL-M4-05; QD-680) on a sequencer over T2's fake first cluster, of networks
+// whose log our servers hold, as their rows in Postgres say: sidecar.AclGateApiSource against the real handlers in place
+// of its fake api, a gate cache over it reaching the log's tip and the rows held to their hash; paging from the retention point; and every request without a gate
 // host's bearer refused 403 before a read. route_internal_gate_test.go runs them through api's whole table.
 
 import (
@@ -71,9 +71,23 @@ func newInternalGateTestBearer(t *testing.T) (string, string) {
 	return bearer, hex.EncodeToString(digest[:])
 }
 
-// Has our servers hold the network's log, as a hosted plan's: any other network keeps its own (409).
-func holdInternalGateTestLog(t *testing.T, ctx context.Context, networkId server.Id) {
+// Our servers hold the network's log whatever its plan, as where it came here before networks kept their own (owner
+// decisions 1188 and 1493). A binary that keeps no mark of that hosts every Pro network's log, so there the network
+// has a Pro balance.
+func holdInternalGateTestLog(t testing.TB, ctx context.Context, networkId server.Id) {
 	t.Helper()
+	if !server.SidecarMg2Linked() {
+		now := server.NowUtc()
+		model.AddTransferBalance(ctx, &model.TransferBalance{
+			NetworkId:             networkId,
+			StartTime:             now.Add(-time.Hour),
+			EndTime:               now.Add(30 * 24 * time.Hour),
+			StartBalanceByteCount: 1024,
+			BalanceByteCount:      1024,
+			Pro:                   true,
+		})
+		return
+	}
 	if err := model.Testing_HoldNetworkLog(ctx, networkId); err != nil {
 		t.Fatal(err)
 	}

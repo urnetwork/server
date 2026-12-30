@@ -97,9 +97,17 @@ func TestE2eUserHome6OlderThanTheLaptopRead(t *testing.T) {
 		importing.Await("[y/N] ")
 		importing.Answer("yes")
 		// the export's log knows the laptop, so its words open it at once
-		importing.Await("recovery code (12 words): ")
+		if asked := importing.Await("recovery code (12 words): "); !strings.Contains(asked, "Enter the 12 recovery words you had when it was made.") {
+			t.Fatalf("the import does not say which words it asks for: %q", asked)
+		}
 		importing.Answer(string(words))
-		importing.Await("or all, or Enter to stop:")
+		listed := importing.Await("or all, or Enter to stop: ")
+		if strings.Contains(listed, string(words)) {
+			t.Fatal("a recovery phrase was echoed")
+		}
+		if !strings.Contains(listed, "Made on ") || !strings.Contains(listed, notes.name+"  not in your storage") {
+			t.Fatalf("the import does not list the notes, which the laptop's storage lacks: %q", listed)
+		}
 		importing.Answer("all")
 		if printed := importing.Finish(); !strings.Contains(printed, "the files are back") {
 			t.Fatalf("bringing the export's files back ended with %q", printed)
@@ -121,7 +129,7 @@ func TestE2eUserHome6OlderThanTheLaptopRead(t *testing.T) {
 		})
 		closing.Screens().Showed("laptop", "ur storage status", status)
 		closing.Screens().Says("laptop", "ur storage status", "came back from the export of", "what was made after it is not in it")
-		listed, err := laptop.run(ctx, "storage", "left")
+		listed, err = laptop.run(ctx, "storage", "left")
 		if err != nil || !strings.Contains(listed, "main") {
 			t.Fatalf("ur storage left lists %q, %v", listed, err)
 		}

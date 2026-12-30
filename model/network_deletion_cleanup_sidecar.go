@@ -149,6 +149,8 @@ var deletedNetworkSidecarTables = []*deletedNetworkSidecarTable{
 	// 13 months after it ends, and the mail's for good (api-2; network_names_model.go)
 	{table: "network_name_history", linked: server.NetworkNamesLinked, end: deletedNetworkSidecarRetained},
 	{table: "network_name_mail", linked: server.NetworkNamesLinked, end: deletedNetworkSidecarRetained},
+	// a week after the name's hold ends, whose row says which network let it go (NetworkNameReclaimRetention)
+	{table: "network_name_reclaim", linked: server.NetworkNamesLinked, end: deletedNetworkSidecarRetained},
 	// 13 months after the case closes, or the claim ends (api-14)
 	{table: "network_name_claim", linked: server.NetworkNamesLinked, end: deletedNetworkSidecarRetained},
 	{table: "network_name_case", linked: server.NetworkNamesLinked, end: deletedNetworkSidecarRetained},

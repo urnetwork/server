@@ -304,9 +304,7 @@ func TestCreateContractAclShareWithDevicesPolicyTakesTheShareRow(t *testing.T) {
 					side.net.install()
 					continue
 				}
-				server.Tx(ctx, func(tx server.PgTx) {
-					server.RaisePgResult(tx.Exec(ctx, `DELETE FROM network_acl_head WHERE network_id = $1`, side.net.networkId))
-				})
+				side.net.keepsItsLog()
 			}
 			testingAclContractGate(t, ctx, states)
 

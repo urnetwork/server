@@ -38,8 +38,6 @@ import (
 	"github.com/urnetwork/server/sidecarhost"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
-	"github.com/urnetwork/sidecar/handler"
-	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/searchsigner"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -132,9 +130,7 @@ func startUserGateSearch(t testing.TB, ctx context.Context, world *directCompute
 			return group == computeservice.ComputeMigrationGroupC1 && server.SidecarMgC1Linked()
 		}
 	}
-	world.closes = append(world.closes, handler.InstallComputeTermsPublicationForTest(world.computeLedgerWorld.settings, computemodel.ComputeTermsClauseText{
-		Clause: computemodel.ComputeTermsClauseWebSearch, Version: 1, Text: userGateSearchTerms,
-	}))
+	world.closes = append(world.closes, installWorldSearchTerms(world.computeLedgerWorld.settings, userGateSearchTerms))
 	return search
 }
 

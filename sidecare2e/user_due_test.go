@@ -3297,6 +3297,9 @@ func TestE2eUserDue18(t *testing.T) {
 		world.links.join(t, laptop.device.Sidecar())
 		world.links.join(t, build1.device.Sidecar())
 		app.manage(t, build1)
+		if asked := desk.unlock.linked(); len(asked) != 1 {
+			t.Errorf("the laptop's daemon asked Dana to unlock for %q, not once for build1", asked)
+		}
 
 		shardCommand := func(i int) string { return fmt.Sprintf("cd shards/%03d && make test", i) }
 		var first, all []string

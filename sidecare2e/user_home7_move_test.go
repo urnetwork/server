@@ -36,8 +36,9 @@ func TestE2eUserHome7Move(t *testing.T) {
 		settings := DefaultUserVariantSettings(userVariantStore)
 		settings.Phone = false
 		settings.TerminalTimeout = featMoveWholeTimeout
-		settings.Configure = append(settings.Configure, closing.join, opensFeatMoveUp)
+		settings.Configure = append(settings.Configure, closing.join, opensFeatMoveUp, configureFeatPlans)
 		world := newUserVariantBase(t, settings)
+		attachFeatPlans(t, world)
 		ctx, cancel := world.World.StepContext(t.Context(), 9*time.Minute)
 		defer cancel()
 		world.SignUp(ctx, t)
@@ -138,16 +139,7 @@ func TestE2eUserHome7Move(t *testing.T) {
 			t.Fatalf("the refund of Pro ended the compute plan: %+v", plan)
 		}
 		moving.Answer("yes")
-		awaitPassiveVaultT3(t, ctx, "the hosted service to take the NAS's log", func(ctx context.Context) (bool, error) {
-			// the wizard may ask once more about what it found
-			if shown := moving.screen()[moving.seen:]; strings.HasSuffix(shown, "[y/N] ") {
-				moving.seen += len(shown)
-				moving.Answer("yes")
-			}
-			return 0 < world.HostedTip(ctx, t), nil
-		})
-		nas.Stop()
-		cutOff, _ := moving.End()
+		cutOff := cutsOffFeatMoveUp(ctx, t, world, moving)
 		nas.Start(ctx, t)
 		if run.Chaos {
 			// and once more as it comes back
@@ -217,8 +209,8 @@ func TestE2eUserHome7Move(t *testing.T) {
 		closing.expect(&caseNetwork{
 			network: world.Network, client: core.ConfigFollower().Client(), reached: true, files: []*caseRepoFile{notes},
 			statements: []string{"indexer_set by nas", "sidecar_admit by nas", "repo_create by nas",
-				// the log says that the storage comes from the NAS, and once all of it has arrived that nothing does any more
-				"indexer_set by nas", "indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas"},
+				// the log says that the storage comes from the NAS. That nothing does any more it says once the copy there is deleted
+				"indexer_set by nas", "sidecar_admit by nas", "sidecar_admit by nas"},
 			deviceNames: map[sidecar.Id]string{
 				nas.Binding.SidecarId: "nas", laptop.Binding.SidecarId: "laptop", desktop.Binding.SidecarId: "desktop", core.Identity().SidecarId: "phone",
 			},

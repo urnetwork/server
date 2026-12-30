@@ -165,6 +165,11 @@ def sign_in_page(host, part):
     return {"UR_WEB1_CHROMIUM_STAGE": folder / "site"}
 
 
+def device_page(host, part):
+    folder = host.stage(part, "device-page", host.checkout("mmm"), host.checkout("sdk"), host.site_packages())
+    return {"UR_E2E_DEVICE_PAGE_WALK": f"{folder}/site/./scripts/device-page-walk.mjs"}
+
+
 def frontend(host, part):
     folder = host.stage(part, "frontend", *(host.checkout(name) for name in ("mmm", "sdk", "sidecar", "localizations")),
                         host.site_packages())
@@ -245,6 +250,27 @@ def pinned_release(host, part, leg):
     return {f"UR_LIFE6_EVS_{word}_BINARY": evs, f"UR_LIFE6_EVS_{word}_SHA256": worker.sha256(evs), f"UR_LIFE6_{word}_BINARY": ur}
 
 
+def table_of_release(table, own):
+    """A host table as an older release writes it: of each service, the requirement that release's own list asks. A ur
+    refuses a list with a requirement it does not know, and no released one is ever built with a later list."""
+    requirements = {row["service"]: row["requirement"] for row in own["hosts"] if "service" in row}
+    return table | {"hosts": [row | {"requirement": requirements.get(row.get("service"), row["requirement"])} for row in table["hosts"]]}
+
+
+def before_format(host, part):
+    """LIFE-6's ur of the last commits without the enclaves feature, with the run's host table."""
+    tree, overlay = pinned_tree(host, part, "before-format"), host.output / part / "overlay.json"
+    own, table = tree / "sidecar/api_hosts_v1.json", host.output / part / "api_hosts_v1.json"
+    table.write_text(json.dumps(table_of_release(*(json.loads(path.read_text(encoding="utf-8")) for path in (HOST_TABLE, own))), indent=2),
+                     encoding="utf-8")
+    overlay.write_text(json.dumps({"Replace": {str(own): str(table)}}), encoding="utf-8")
+    ur = pinned_ur(host, part, tree, "-overlay", overlay)
+    if table.read_bytes() not in ur.read_bytes():
+        raise LeftOut(f"{ur} was built without {table}")
+    shutil.rmtree(tree)
+    return {"UR_LIFE6_BEFORE_FORMAT_BINARY": ur}
+
+
 def powershell(host, part):
     """The PowerShell that INST-19 runs uninstall.ps1 with, unpacked from the release's own archive."""
     if not host.powershell:
@@ -298,6 +324,7 @@ PARTS = {
                     ("UR_LIFE6_EVS_OLDER_BINARY", "UR_LIFE6_EVS_OLDER_SHA256", "UR_LIFE6_OLDER_BINARY")),
     "life6-newer": (lambda host, part: pinned_release(host, part, "newer"), "go",
                     ("UR_LIFE6_EVS_NEWER_BINARY", "UR_LIFE6_EVS_NEWER_SHA256", "UR_LIFE6_NEWER_BINARY")),
+    "life6-before-format": (before_format, "go", ("UR_LIFE6_BEFORE_FORMAT_BINARY",)),
     "notice": (notice, "node", ("UR_NOTICE_SURFACES",)),
     "powershell": (powershell, "node", ("UR_E2E_PWSH",)),
     "tmux": (tmux, "node", ("UR_E2E_TMUX",)),
@@ -306,6 +333,7 @@ PARTS = {
     "site7": (measured_site, "node", ("UR_SITE7_SITE",)),
     "fl10": (bot_site, "node", ("UR_FL10_SITE",)),
     "web1": (sign_in_page, "node", ("UR_WEB1_CHROMIUM_STAGE",)),
+    "device-page": (device_page, "node", ("UR_E2E_DEVICE_PAGE_WALK",)),
     "frontend": (frontend, "node", ("UR_SITE1_FRONTEND_ROOT",)),
     OLDER_GIT: (older_git, "node", ("UR_E2E_OLDER_GIT",)),
     PROMTOOL: (lambda host, part: {"URNETWORK_PROMTOOL": released_program(host, part)}, "node", ("URNETWORK_PROMTOOL",)),

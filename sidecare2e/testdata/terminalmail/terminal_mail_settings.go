@@ -3,6 +3,7 @@
 // not the internet's, so this ur
 //
 //	asks DNS  at the test's own DoH address, and trusts the test's own root
+//	asks ns1  and ns2 through the test's relay, which leads to its dns edge
 //	receives  on a key published for a second, not ten minutes
 //
 // Everything else is ur as it is released, its prover too: each mail to the internet is really proven.
@@ -14,6 +15,7 @@ import (
 	"context"
 	"encoding/hex"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -28,6 +30,7 @@ import (
 const (
 	terminalMailDohEnv    = "UR_E2E_DOH"
 	terminalMailAnchorEnv = "UR_E2E_DNS_ANCHOR"
+	terminalMailNsEnv     = "UR_E2E_DNS_AUTHORITY"
 )
 
 func init() {
@@ -39,11 +42,11 @@ func init() {
 		receiver.ListenRetryInterval, receiver.PublishRetryInterval, receiver.ApprovalRetryInterval = time.Second, time.Second, time.Second
 		settings.Receive.ResolverFactory = func() (*sidecar.MailReceiverResolver, error) {
 			anchors, err := terminalMailAnchors()
-			return &sidecar.MailReceiverResolver{Doh: terminalMailDoh{}, Anchors: anchors}, err
+			return &sidecar.MailReceiverResolver{Doh: terminalMailDoh{}, Anchors: anchors, DialAuthority: dialTerminalMailAuthority}, err
 		}
 		settings.Send.ResolverFactory = func() (*sidecar.MailSenderResolver, error) {
 			anchors, err := terminalMailAnchors()
-			return &sidecar.MailSenderResolver{Doh: terminalMailDoh{}, Anchors: anchors}, err
+			return &sidecar.MailSenderResolver{Doh: terminalMailDoh{}, Anchors: anchors, DialAuthority: dialTerminalMailAuthority}, err
 		}
 		return settings
 	}
@@ -55,6 +58,19 @@ func terminalMailAnchors() (*sidecar.SmtpDnssecAnchors, error) {
 		return nil, err
 	}
 	return sidecar.NewSmtpDnssecAnchors(wire)
+}
+
+// See sidecar.MailAuthorityDial: the test's relay on loopback, told in one line which name server is asked over what.
+func dialTerminalMailAuthority(ctx context.Context, network string, endpoint string) (net.Conn, error) {
+	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", os.Getenv(terminalMailNsEnv))
+	if err != nil {
+		return nil, err
+	}
+	if _, err := io.WriteString(conn, network+" "+endpoint+"\n"); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return conn, nil
 }
 
 // The test's DNS over HTTP on loopback.

@@ -50,7 +50,7 @@ func TestConfigLogSequencerPassesTheAdoptSuiteOnMinio(t *testing.T) {
 
 // The local stack's MinIO as a first metadata cluster over bucket, made when missing. The adopt suite's networks are
 // new each run, so a bucket left from an earlier run holds only other networks' keys.
-func testConfigLogStackCluster(t *testing.T, bucket string) sidecar.BlobCluster {
+func testConfigLogStackCluster(t testing.TB, bucket string) sidecar.BlobCluster {
 	ctx := t.Context()
 
 	if err := localstack.CheckStackAddress(configLogStackEndpoint); err != nil {

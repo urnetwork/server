@@ -13,9 +13,10 @@ import (
 )
 
 // The index mode runs SEARCH-M10-40's driver through its counting store: the off and indexed legs commit content
-// pushes, the indexed leg's carry their writers' index writes, which cost more metadata writes a push than the off
+// pushes, the indexed leg's carry their writers' index writes, which cost more metadata bytes a push than the off
 // leg's, both drain, and the companion leg, which the driver does not run yet, fails closed with its reason and ends the
-// run there.
+// run there. The index's records pad to at most 16 KiB each, so they ride staged in the push that changes the
+// documents (DESIGN §11.7): the push grows, and no segment is uploaded beside it.
 func TestIndexModeRunsTheSearchNotesLoad(t *testing.T) {
 	newLoad, ok := indexLoads()[indexLoadSearchNotes]
 	if !ok {
@@ -58,6 +59,11 @@ func TestIndexModeRunsTheSearchNotesLoad(t *testing.T) {
 	indexedCount, indexedByteCount := writesPerPush(indexed)
 	if indexedCount < offCount || indexedByteCount <= offByteCount {
 		t.Errorf("the indexed leg wrote %v writes and %v bytes a push, the off leg %v and %v", indexedCount, indexedByteCount, offCount, offByteCount)
+	}
+	for _, leg := range []*IndexLeg{off, indexed} {
+		if leg.HddPutCount != 0 {
+			t.Errorf("the %s leg uploaded %d segments beside its pushes", leg.Name, leg.HddPutCount)
+		}
 	}
 	t.Logf("a push: indexed %v writes, %v bytes, %d segment puts; off %v writes, %v bytes, %d segment puts", indexedCount, indexedByteCount, indexed.HddPutCount,
 		offCount, offByteCount, off.HddPutCount)

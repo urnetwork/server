@@ -171,7 +171,8 @@ func openUserPolicySurfaces(t testing.TB, ctx context.Context, world *directComp
 	if err != nil {
 		t.Fatal(err)
 	}
-	surfaces.appAgent, err = surfaces.appView.NewAgent(fmt.Sprintf(`{"name":"cleo-app","model":%q}`, userPolicyLocal))
+	awaitUserVaultReady(ctx, t, running)
+	surfaces.appAgent, err = beginUserChat(ctx, t, surfaces.appView, fmt.Sprintf(`{"name":"cleo-app","model":%q}`, userPolicyLocal))
 	if err != nil {
 		t.Fatalf("Cleo's app did not open a chat on the local model: %v", err)
 	}

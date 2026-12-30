@@ -714,6 +714,8 @@ type userTeeWorld struct {
 	faults int
 	// How many calls the case had sent to a machine the seller had taken down since the call's admission.
 	goneCount int
+	// The seller's ids of the calls it answered after an app had given them up, which that app's record doesn't hold.
+	givenUp []string
 	// When the case began, its world's start included.
 	started time.Time
 }
@@ -1420,6 +1422,7 @@ func (self *userTeePerson) open(ctx context.Context) {
 	}
 	self.workspace = world.t.TempDir()
 	harness.SetHost(userModelTerminalWorkspace(self.workspace))
+	self.workspace = harness.WorkspaceParentForTest()
 	executable := os.Getenv("UR_START3_CLI")
 	if !filepath.IsAbs(executable) {
 		world.t.Fatal("the TEE journeys need the ur binary: an absolute UR_START3_CLI")

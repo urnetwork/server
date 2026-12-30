@@ -4,7 +4,7 @@ package api
 
 // End to end through the router the API serves, against the database with MG0:
 // §22.5's §7 row for the P0 auth fix. A real marked client, minted with POST
-// /network/auth-client, is refused on the 37 routes and changes nothing, a client
+// /network/auth-client, is refused on the 38 routes and changes nothing, a client
 // whose marks cannot be read is refused alike, a real strict_exp bearer reaches
 // its allowlist and proves its key to renew and mint, and a login minted with an
 // API key's auth code ends with the key.
@@ -44,7 +44,7 @@ func (self *routeAccessDbFixture) previewYaml() string {
 }
 
 // Stage 1, whole: a child and an admin_refused client are refused on every one of
-// the 37 routes, changing nothing and each refusal counted, with no sidecar.yml at
+// the 38 routes, changing nothing and each refusal counted, with no sidecar.yml at
 // all, and an unmarked top-level client, what the shipped apps hold, is left
 // alone.
 func TestMarkedClientTokensAreRefusedOnEveryAdminRoute(t *testing.T) {
@@ -84,8 +84,8 @@ func TestMarkedClientTokensAreRefusedOnEveryAdminRoute(t *testing.T) {
 
 		for _, token := range []string{childToken, *marked.ByClientJwt} {
 			refusedCount := requireClientTokenRefused(t, self, token, victimClientId, clientAdminClasses...)
-			if refusedCount != 37 {
-				t.Fatalf("refused %d routes, want §7.4's 37", refusedCount)
+			if refusedCount != 38 {
+				t.Fatalf("refused %d routes, want §7.4's 37 and the trial's answer", refusedCount)
 			}
 		}
 
@@ -105,7 +105,7 @@ func TestMarkedClientTokensAreRefusedOnEveryAdminRoute(t *testing.T) {
 
 // D-TEAM-1's lookup error through the routes: a client token whose client the
 // check cannot read, here one its network has no row for, is refused with 403 on
-// every one of the 37 routes by the real model check, never a 401 that would sign
+// every one of the 38 routes by the real model check, never a 401 that would sign
 // an sdk out.
 func TestClientWhoseMarksCannotBeReadIsRefusedOnEveryAdminRoute(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
@@ -135,8 +135,8 @@ func TestClientWhoseMarksCannotBeReadIsRefusedOnEveryAdminRoute(t *testing.T) {
 			}
 			refusedCount += 1
 		}
-		if refusedCount != 37 {
-			t.Fatalf("refused %d routes, want §7.4's 37", refusedCount)
+		if refusedCount != 38 {
+			t.Fatalf("refused %d routes, want §7.4's 37 and the trial's answer", refusedCount)
 		}
 	})
 }

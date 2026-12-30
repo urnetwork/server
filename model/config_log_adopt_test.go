@@ -84,7 +84,7 @@ func (self *configLogAdoptTest) adopt(adoption *model.ConfigLogAdoption, caller 
 	return self.sequencer.Adopt(context.Background(), self.networkId, adoption, caller)
 }
 
-func (self *configLogAdoptTest) requireNothingWritten(t *testing.T, what string) {
+func (self *configLogAdoptTest) requireNothingWritten(t testing.TB, what string) {
 	t.Helper()
 	tip, err := self.sequencer.Tip(context.Background(), self.networkId)
 	if err != nil || tip != nil {
@@ -94,7 +94,7 @@ func (self *configLogAdoptTest) requireNothingWritten(t *testing.T, what string)
 
 // After an adoption at want: the same run answers want again, and another run, a prefix of it or another network's
 // log under its Genesis, is refused with the tip unmoved.
-func (self *configLogAdoptTest) requireOneAdoption(t *testing.T, want *bridge.AuthPin) {
+func (self *configLogAdoptTest) requireOneAdoption(t testing.TB, want *bridge.AuthPin) {
 	t.Helper()
 	again, err := self.adopt(self.adoption(), self.caller())
 	if err != nil || again.GetVersion() != want.GetVersion() || !bytes.Equal(again.GetChain(), want.GetChain()) {
@@ -346,7 +346,7 @@ func (self *configLogAdoptRenewalTest) renewal(entries [][]byte) *model.ConfigLo
 }
 
 // api's tip is pin.
-func (self *configLogAdoptRenewalTest) requireTip(t *testing.T, what string, pin *bridge.AuthPin) {
+func (self *configLogAdoptRenewalTest) requireTip(t testing.TB, what string, pin *bridge.AuthPin) {
 	t.Helper()
 	tip, err := self.sequencer.Tip(t.Context(), self.networkId)
 	if err != nil || tip.GetVersion() != pin.GetVersion() || !bytes.Equal(tip.GetChain(), pin.GetChain()) {
@@ -355,7 +355,7 @@ func (self *configLogAdoptRenewalTest) requireTip(t *testing.T, what string, pin
 }
 
 // api holds the holder's log, byte for byte.
-func (self *configLogAdoptRenewalTest) requireHeld(t *testing.T) {
+func (self *configLogAdoptRenewalTest) requireHeld(t testing.TB) {
 	t.Helper()
 	read, err := self.sequencer.Read(t.Context(), self.networkId, 0)
 	if err != nil || len(read.Entries) != len(self.held.Entries) {
@@ -369,7 +369,7 @@ func (self *configLogAdoptRenewalTest) requireHeld(t *testing.T) {
 }
 
 // Inside a grace for the rest of the test.
-func configLogAdoptInGrace(t *testing.T) {
+func configLogAdoptInGrace(t testing.TB) {
 	t.Cleanup(model.Testing_SetConfigLogAdoptInGrace(func(context.Context, server.Id) (bool, error) { return true, nil }))
 }
 

@@ -188,35 +188,47 @@ func TestNetworkNameReportAndItsInterim(t *testing.T) {
 	})
 }
 
-// A name that is frozen under an open case takes no address and goes to nobody by an X claim. Its holder may still rename
-// away from it (DESIGN-NAMES.md section 3), and no other network has it then either.
+// A name that is frozen under an open case takes no address and goes to nobody by an X claim, which a person decides then.
+// Its holder may still rename away from it (DESIGN-NAMES.md section 3), and no other network has it then either.
 func TestNetworkNameFreezeHoldsTheName(t *testing.T) {
 	runTestNetworkNames(t, func(t testing.TB, names *testNetworkNames) {
 		caseId := names.fileRights(t)
-		requireNoNetworkNameError(t, "freezing", RestrictNetworkName(names.ctx, testNetworkNameAgent, caseId, NetworkNameRestrictionFreeze, names.now))
 		renamer := testNetworkRenamer(func() time.Time { return names.now })
+		frozen := func() (frozen bool) {
+			server.Db(names.ctx, func(conn server.PgConn) {
+				frozen = networkNameFrozenInTx(names.ctx, conn, names.holderId, "ravenwood")
+			})
+			return
+		}
+		requireOffer := func(when string, outcome string, reason string) {
+			t.Helper()
+			offer := OfferNetworkNameClaim(names.ctx, names.proof(testNetworkNameXId, "ravenwood"), names.now)
+			if offer.Outcome != outcome || reason != "" && offer.Reason != reason {
+				t.Fatalf("%s a claim with X is %q for %q, want %q for %q", when, offer.Outcome, offer.Reason, outcome, reason)
+			}
+		}
 		requireFrozen := func() {
 			t.Helper()
-			server.Db(names.ctx, func(conn server.PgConn) {
-				if !networkNameFrozenInTx(names.ctx, conn, names.holderId, "ravenwood") {
-					t.Fatal("the name's address may change under an open case")
-				}
-			})
+			if !frozen() {
+				t.Fatal("the name's address may change under an open case")
+			}
 			if result := renamer.rename(names.claimantSession, &RenameNetworkArgs{NewName: "ravenwood"}); result.Error == nil {
 				t.Fatal("another network took a frozen name")
 			}
 		}
+		// anybody can file a claim by rights: one that nobody checked holds nothing
+		requireOffer("before the freeze", NetworkNameOfferHeld, "")
+		if frozen() {
+			t.Fatal("a claim by rights that nobody checked holds the name's address")
+		}
+		requireNoNetworkNameError(t, "freezing", RestrictNetworkName(names.ctx, testNetworkNameAgent, caseId, NetworkNameRestrictionFreeze, names.now))
 		requireFrozen()
-		if offer := OfferNetworkNameClaim(names.ctx, names.proof(testNetworkNameXId, "ravenwood"), names.now); offer.Outcome != NetworkNameOfferPerson || offer.Reason != NetworkNameReasonOpenCase {
-			t.Fatalf("a frozen name's offer is %q for %q", offer.Outcome, offer.Reason)
-		}
-		if result := renamer.rename(names.holderSession, &RenameNetworkArgs{NewName: "away-from-it"}); result.Error != nil {
-			t.Fatalf("the holder may not rename away: %+v", result.Error)
-		}
+		requireOffer("under the freeze", NetworkNameOfferPerson, NetworkNameReasonOpenCase)
+		names.requireNames(t, "ravenwood", "claimant-network")
+
+		requireRenamed(t, names.ctx, renamer.rename(names.holderSession, &RenameNetworkArgs{NewName: "away-from-it"}), names.holderId, "away-from-it")
 		requireFrozen()
-		if offer := OfferNetworkNameClaim(names.ctx, names.proof(testNetworkNameXId, "ravenwood"), names.now); offer.Outcome != NetworkNameOfferNo || offer.Reason != NetworkNameReasonReleased {
-			t.Fatalf("the offer for a frozen name that was let go is %q for %q", offer.Outcome, offer.Reason)
-		}
+		requireOffer("once the holder let the frozen name go", NetworkNameOfferNo, NetworkNameReasonReleased)
 		names.requireNames(t, "away-from-it", "claimant-network")
 	})
 }

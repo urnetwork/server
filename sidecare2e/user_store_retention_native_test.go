@@ -329,7 +329,7 @@ func (self *userStore4Laptops) previewEverywhere(ctx context.Context, t testing.
 }
 
 // The two figures of `ur history drop`'s dry run: what frees now, and what is too young to.
-var userStore4Frees = regexp.MustCompile(`(?s)frees (\d+) bytes;.* and (\d+) bytes too young to delete yet`)
+var userStore4Frees = regexp.MustCompile(`(?s)frees (\d+) bytes;.*, (\d+) bytes are too young to delete yet;`)
 
 var userStore4Dropped = regexp.MustCompile(`drop ([0-9a-f]{32}) at ref version \d+, pending until `)
 

@@ -38,17 +38,6 @@ const (
 	userImportBranches = "ur/" + computetest.FakePackStack + "/"
 )
 
-// A test binary started as the container's end of the git pipe is that end, before the testing package reads a flag.
-func init() {
-	if filepath.Base(os.Args[0]) != userImportRoomUrName || !sidecar.GitContainerWorkerCommandForTest(os.Args) {
-		return
-	}
-	if err := sidecar.ServeGitContainerWorkerForTest(os.Args, os.Getenv(userImportRoomRootEnv)); err != nil {
-		os.Exit(1)
-	}
-	os.Exit(0)
-}
-
 // Has the git host sign people in, before it is made.
 func (self *userImportRoomWorld) startHostIssuer(t testing.TB) {
 	t.Helper()

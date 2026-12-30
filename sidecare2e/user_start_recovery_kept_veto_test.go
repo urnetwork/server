@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -109,11 +110,11 @@ func TestE2eUserStart5KeptVeto(t *testing.T) {
 		// the desktop has not spoken to the laptop since the veto, so it follows the log and warns its person
 		expectUserStart5Alarms(t, closing, "Dana's desktop", 1, 1)
 		if err := closing.Surprises().Expect("the laptop's own log says where it stopped and why", sidecartest.CaseSurpriseError,
-			`\[config\]\S+ fork at [0-9]+: a recovery this device holds a valid veto of took effect$`, 1, 1); err != nil {
+			`\[config\]\S+ config log fork at [0-9]+: a recovery this device holds a valid veto of took effect, and this device goes no further until the log reverses that \([0-9a-f]{16}\)$`, 1, 1); err != nil {
 			t.Fatal(err)
 		}
 
-		words, key := rotateUserStart5Native(t, ctx, laptop.s5NativeUr)
+		words, key := makeUserStart5Code(ctx, t, laptop.s5NativeUr, network, false)
 		defer clear(words)
 		closing.plantRecoveryCode([]string{string(words)})
 		awaitUserStart5NativeWraps(t, ctx, network, key)
@@ -173,8 +174,16 @@ func TestE2eUserStart5KeptVeto(t *testing.T) {
 			return err == nil && strings.Contains(status, "followed, at position ") && !strings.Contains(status, "stopped before"), err
 		})
 
-		// it signs and seals again: a new code, for the compromise it is
-		fresh, freshKey := rotateUserStart5Native(t, ctx, laptop.s5NativeUr, "--compromise")
+		// it signs and seals again: a repo that Dana makes there
+		git, err := exec.LookPath("git")
+		if err != nil {
+			t.Fatal("requires stock Git")
+		}
+		laptopStore := &userStore1Journey{world: world, git: git}
+		laptopStore.makeRepo(ctx, t, laptop, "notes")
+		// and a new code, for the compromise it is, on the computer that can ask for her
+		awaitUserStart5Revoked(ctx, t, desktop, sequencer, network, thiefId)
+		fresh, freshKey := makeUserStart5Code(ctx, t, laptop.s5NativeUr, network, true)
 		defer clear(fresh)
 		closing.plantRecoveryCode([]string{string(fresh)})
 		if bytes.Equal(key, freshKey) {
@@ -196,8 +205,8 @@ func TestE2eUserStart5KeptVeto(t *testing.T) {
 				desktop.Sidecar().Identity().SidecarId: "desktop", laptop.Binding.SidecarId: "laptop", thiefId: "the thief's phone",
 			},
 			statements: []string{
-				"sidecar_admit by desktop", "recovery_bind by laptop", "authority_proposal by " + caseRecoverySigner, "sidecar_revoke by laptop",
-				"recovery_rebind by laptop",
+				"sidecar_admit by desktop", "recovery_bind by desktop", "authority_proposal by " + caseRecoverySigner, "sidecar_revoke by laptop",
+				"repo_create by laptop", "recovery_rebind by desktop",
 			},
 		})
 		closing.finish(ctx, t)
@@ -273,7 +282,7 @@ func TestE2eUserStart5ToldVeto(t *testing.T) {
 			{reason: "the phone's log stops before the recovery: its follower says so, and what stops its sealing",
 				kind: sidecartest.CaseSurpriseAlarm, pattern: "^" + string(sidecar.SidecarEventHeadAlarm) + " " + string(sidecar.SidecarHeadAlarmFork) + `\b`, minCount: 1, maxCount: 2},
 			{reason: "the laptop's log and the phone's each say where it stopped and why",
-				kind: sidecartest.CaseSurpriseError, pattern: `\[config\]\S+ fork at [0-9]+: a recovery this device holds a valid veto of took effect$`, minCount: 2, maxCount: 2},
+				kind: sidecartest.CaseSurpriseError, pattern: `\[config\]\S+ config log fork at [0-9]+: a recovery this device holds a valid veto of took effect, and this device goes no further until the log reverses that \([0-9a-f]{16}\)$`, minCount: 2, maxCount: 2},
 		} {
 			if err := closing.Surprises().Expect(want.reason, want.kind, want.pattern, want.minCount, want.maxCount); err != nil {
 				t.Fatal(err)
@@ -285,7 +294,7 @@ func TestE2eUserStart5ToldVeto(t *testing.T) {
 			return !core.Status().WitnessedAt.IsZero(), nil
 		})
 
-		words, key := rotateUserStart5Native(t, ctx, laptop.s5NativeUr)
+		words, key := makeUserStart5Code(ctx, t, laptop.s5NativeUr, network, false)
 		defer clear(words)
 		closing.plantRecoveryCode([]string{string(words)})
 		awaitUserStart5NativeWraps(t, ctx, network, key)
@@ -370,7 +379,7 @@ func TestE2eUserStart5ToldVeto(t *testing.T) {
 				desktop.Sidecar().Identity().SidecarId: "desktop", laptop.Binding.SidecarId: "laptop", phoneId: "phone", thiefId: "the thief's phone",
 			},
 			statements: []string{
-				"sidecar_admit by desktop", "sidecar_admit by desktop", "recovery_bind by laptop", "authority_proposal by " + caseRecoverySigner,
+				"sidecar_admit by desktop", "sidecar_admit by desktop", "recovery_bind by desktop", "authority_proposal by " + caseRecoverySigner,
 				"sidecar_revoke by phone",
 			},
 		})

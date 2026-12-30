@@ -227,7 +227,7 @@ func TestRecentNetworkClientsScanIsBounded(t *testing.T) {
 			clientIds = append(clientIds, world.add("hay", "", "", false))
 		}
 		// proxies are looked at too, and stand in the way of nothing: two from before a free network was given one
-		restoreProxyClientLimits := Testing_SetProxyClientLimits(0, 0)
+		restoreProxyClientLimits := Testing_LiftProxyClientLimits()
 		for range 2 {
 			testProFeaturesProxy(t, world.session, "proxy", false)
 		}

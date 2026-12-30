@@ -151,6 +151,7 @@ func TestE2eUserIrev11(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		workspace = userWorkspaceParent(t, stack.app.Core())
 		shown := runUserMentorReview(t, ctx, stack, view, workspace, "dana-judged", true, qualification)
 		shown += runUserMentorReview(t, ctx, stack, view, workspace, "dana-coached", false, qualification)
 		finishUserReview(ctx, t, closing, "dana's laptop", shown, map[string]string{

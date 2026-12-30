@@ -466,6 +466,8 @@ func runUserHome11Island(t *testing.T, run *userVariantRun) {
 		// a new code and a changed file, which the older backup knows nothing of
 		secondWords := phones.makeCode(ctx, t, old, privacy, "the second code")
 		defer clear(secondWords)
+		// a backup from before the new code's wraps stand opens with neither code (§10.5), and the screen says so till then
+		phones.awaitStatus(ctx, t, "phone", old, true, true)
 		write(second)
 		newest := night()
 		for _, copied := range []*userHome11Copy{older, newest} {

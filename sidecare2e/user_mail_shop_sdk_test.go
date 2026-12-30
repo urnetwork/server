@@ -536,7 +536,7 @@ func requireUserMailShopSignedEntries(t testing.TB, ctx context.Context, core *s
 		history, err := repo.History(ctx, &sidecar.EvsReadArgs{Path: path, Fresh: true})
 		if err != nil || history.Path != path || len(history.Versions) == 0 || history.Versions[0].Removed ||
 			!acl.ConsentedFor(history.Versions[0].SignerSidecarId, mailbox.Reader.MemberId) {
-			t.Fatalf("the phone could not verify a site record signed by a consented device: %v", err)
+			t.Fatalf("the phone could not verify a site record signed by a consented device: %+v, %v", history, err)
 		}
 		// the vault alone opens it: a program that reads the member's files by their paths gets nothing of it
 		var content bytes.Buffer

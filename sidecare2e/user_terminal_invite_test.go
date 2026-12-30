@@ -20,6 +20,8 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -47,7 +49,7 @@ func installUserTerminalTeam(t testing.TB, world *World) {
 	t.Cleanup(installSite1DeviceGrant(t))
 	t.Cleanup(worldInstallTeamLimits(DefaultWorldTeamSidecarLimits()))
 	t.Cleanup(worldInstallTeamData(DefaultWorldTeamSettings().GrantDataByteCount))
-	t.Cleanup(worldRunConfigLogEffects(world.T3().Context()))
+	userVariantCleanup(t, worldRunConfigLogEffects(world.T3().Context()))
 }
 
 // A Team whose Owner's one computer founded it with ur alone, and the Owner's credential for it.
@@ -77,7 +79,7 @@ func newUserTerminalTeam(t testing.TB, ctx context.Context, binary string, passw
 	}
 	network := &WorldNetwork{T3Network: team}
 	ur := startS5NativeUrDaemon(t, ctx, binary, world, client, listener, nil)
-	t.Cleanup(ur.close)
+	userVariantCleanup(t, ur.close)
 	owner = newUserTerminalOn(t, ctx, world, network, ur, password)
 	connectS5NativeUr(t, ctx, ur, world, network, credential)
 	// base 1 is what the first device writes to found its network
@@ -163,16 +165,25 @@ func (self *userTerminal) startSignIn(t testing.TB, ctx context.Context, args ..
 	return signIn
 }
 
-// The person at the terminal joins the team that the invitation is for, and gets their 12 words another time. Any other
-// question stays without an answer.
+// The person at the terminal joins the team that the invitation is for, and wants nothing of what a login offers at its
+// end: they get their 12 words another time. Any other question stays without an answer.
 func (self *userTerminalSignIn) answer(screen *os.File) {
+	questionAnswers := map[string]string{"Join this team with your URnetwork sign-in?": "y\n"}
+	for _, offer := range userOffLoginOffers {
+		// the 12 words are answered below, where they are counted
+		if offer != userOffWordsOffer {
+			questionAnswers[offer] = "n\n"
+		}
+	}
 	shown, buffer := "", make([]byte, 1024)
 	for {
 		n, err := screen.Read(buffer)
 		shown += string(buffer[:n])
-		if _, rest, asked := strings.Cut(shown, "Join this team with your URnetwork sign-in? [y/N] "); asked {
-			io.WriteString(screen, "y\n")
-			shown = rest
+		for question, answer := range questionAnswers {
+			if _, rest, asked := strings.Cut(shown, question+userOffNoQuestion); asked {
+				io.WriteString(screen, answer)
+				shown = rest
+			}
 		}
 		if _, rest, asked := strings.Cut(shown, userOffWordsOffer+userOffNoQuestion); asked {
 			self.wordsOffered.Add(1)
@@ -225,21 +236,37 @@ func userTerminalSafetyNumber(t testing.TB, text string, mark string) string {
 	return digits.String()
 }
 
+// What ur login and ur status say of a computer that waits for its person's own yes: the line over the safety number's
+// three, and where the person gives that yes (cli/cmd_status_standing.go).
+const (
+	userTerminalWaits    = "  waiting:  this device waits to be let in. Its safety number:\n"
+	userTerminalWaitsWay = "Let it in on another of your devices, if that one shows the same number: in the app, or with ur devices and ur approve device\n"
+)
+
+// Whether a line of said says that this device's first generation is in the network, by the network's id and by the name
+// it signed in with (cli/cmd_connect.go).
+func userTerminalEnrolled(said string, networkId sidecar.Id) bool {
+	return slices.ContainsFunc(strings.Split(strings.ReplaceAll(said, "\r", ""), "\n"), func(line string) bool {
+		name, end, named := strings.Cut(strings.TrimPrefix(line, "enrolled in network "), " (")
+		_, err := strconv.Unquote(name)
+		return strings.HasPrefix(line, "enrolled in network ") && named && err == nil && end == networkId.String()+"): generation 1"
+	})
+}
+
 // The number the computer shows while it waits to be let in.
 func (self *userTerminal) awaitWaiting(t testing.TB, ctx context.Context) string {
 	t.Helper()
-	const mark = "Its safety number:\n"
 	shown := ""
 	if err := s5Wait(ctx, func() error {
 		shown = self.run(t, ctx, "status")
-		if !strings.Contains(shown, mark) {
+		if !strings.Contains(shown, userTerminalWaits) {
 			return fmt.Errorf("ur status shows no number to compare: %q", shown)
 		}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return userTerminalSafetyNumber(t, shown, mark)
+	return userTerminalSafetyNumber(t, shown, userTerminalWaits)
 }
 
 // The approval that ur approve lists for a person's device, once it lists one.
@@ -262,7 +289,7 @@ func (self *userTerminal) awaitApproval(t testing.TB, ctx context.Context) strin
 	return approvalId
 }
 
-func TestE2eUserTerminalInviteLetsAPersonIn(t *testing.T) {
+func TestE2eTerminalInviteLetsAPersonIn(t *testing.T) {
 	binary, password := requireUserTerminal(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 12*time.Minute)
@@ -287,7 +314,7 @@ func TestE2eUserTerminalInviteLetsAPersonIn(t *testing.T) {
 		owner.ur.close()
 
 		ur := startS5NativeUrBeside(t, ctx, owner.ur)
-		t.Cleanup(func() { ur.close() })
+		userVariantCleanup(t, func() { ur.close() })
 		person := newUserTerminalOn(t, ctx, owner.world, owner.network, ur, password)
 		number := ""
 		if !person.step(t, ctx, "join by the link", func(t testing.TB, ctx context.Context) {
@@ -351,7 +378,7 @@ func TestE2eUserTerminalInviteLetsAPersonIn(t *testing.T) {
 }
 
 // Whoever made the link is out of the team before the person takes it: api refuses, and the computer enrolls nowhere.
-func TestE2eUserTerminalInviteEndsWithItsInviter(t *testing.T) {
+func TestE2eTerminalInviteEndsWithItsInviter(t *testing.T) {
 	binary, password := requireUserTerminal(t)
 	e2eTestEnv().Run(t, func(t testing.TB) {
 		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
@@ -406,7 +433,7 @@ func TestE2eUserTerminalInviteEndsWithItsInviter(t *testing.T) {
 		}
 
 		ur := startS5NativeUrDaemon(t, ctx, binary, world, client, listener, nil)
-		t.Cleanup(ur.close)
+		userVariantCleanup(t, ur.close)
 		person := newUserTerminalOn(t, ctx, world, team.WorldNetwork, ur, password)
 		// before the person's sign-in is asked for
 		printed, ended := ur.run(ctx, "login", "--device", "--invite="+link.Link)

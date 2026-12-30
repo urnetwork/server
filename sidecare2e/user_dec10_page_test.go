@@ -146,7 +146,19 @@ func (self *userDec10Browser) signIn(ctx context.Context, t testing.TB, run *use
 		UserCode string `json:"user_code"`
 		Url      string `json:"url"`
 	}{}
-	self.page.Do(ctx, t, userDec10PageTab, "plan_device_code", map[string]any{"plan": sidecar.PlanIdGrok, "confirmed": true, "notice": shown.Notice}, &code)
+	// She has just taken on her phone what xAI receives. The page refuses until it has read that too, without saying which of
+	// its reasons it was, so she presses again. A sign-in it can't begin is refused to the end.
+	var begun *sitePageReply
+	asked := 0
+	if err := self.page.await(ctx, func() bool {
+		asked += 1
+		begun = self.page.Request(ctx, t, userDec10PageTab, "plan_device_code", map[string]any{"plan": sidecar.PlanIdGrok, "confirmed": true, "notice": shown.Notice})
+		return begun.Ok || begun.Code != "unavailable"
+	}); err != nil || !begun.Ok {
+		t.Fatalf("plan_device_code on the page, asked %d times: %s, %v\n%s", asked, begun.raw, err, self.page.diagnosis())
+	}
+	t.Logf("the page began Grok's sign-in at request %d", asked)
+	begun.into(t, &code)
 	if code.Handle == "" || code.UserCode == "" || code.Url == "" {
 		t.Fatalf("the page's Grok sign-in shows %+v", code)
 	}

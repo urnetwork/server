@@ -142,8 +142,8 @@ func TestE2eUserTool1PaysItself(t *testing.T) {
 	settings := defaultUserToolWorldSettings()
 	settings.Name, settings.Close = "mallory-lanterns", "TOOL-1"
 	settings.ConfigureComputer = func(_ string, device *sidecar.SidecarSettings) {
-		// a charge is judged once its device's record went on this long after it: ten minutes, which no case waits
-		device.WebSearch.ChargeCheckRecordWait = time.Millisecond
+		// a charge is judged by what its device wrote after the payment's own minute
+		device.WebSearch.ChargeCheckRecordWait = time.Minute
 	}
 	runUserToolSearchWorld(t, settings, func(ctx context.Context, t testing.TB, world *userToolWorld, search *userToolSearch) {
 		desk := world.desk
@@ -202,24 +202,31 @@ func TestE2eUserTool1PaysItself(t *testing.T) {
 			t.Fatalf("the network that paid itself was charged %+v", charges)
 		}
 
-		// The record of the device that the charge names goes on after it, so a search it had made would be there by now.
-		const goodnight = "Are the lanterns out?"
-		agent := desk.newAgent(ctx, "lantern-reader", sidecar.WebSearchToolName)
-		desk.script(&computetest.ScriptedTurn{Match: &computetest.ScriptedMatch{UserText: goodnight}, Text: []string{"They are out."}})
-		if turn := desk.prompt(ctx, agent, goodnight); turn.answer != "They are out." {
-			t.Fatalf("the desk's agent answered %q", turn.answer)
-		}
-		if err := desk.record.Flush(ctx); err != nil {
-			t.Fatalf("publish the session: %v", err)
-		}
-
 		// The member's device finds no search in the record behind the charge. The
-		// charge is disputed once however often the device checks, and stands
-		// until a person decides.
+		// device that paid has written nothing since, so a search of its own may
+		// still be on its way there, and the charge waits.
 		check, err := desk.core.WebSearchChargeCheck()
 		if err != nil {
 			t.Fatal(err)
 		}
+		if result, err := check.Check(ctx); err != nil || result.ChargesRead != 1 || result.Unverified != 1 || result.Failed != 0 || len(result.Disputed) != 0 {
+			t.Fatalf("a check before the device wrote again: %+v, %v", result, err)
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-time.After(time.Until(charges[0].StartTime.Add(time.Minute + time.Second))):
+		}
+		if _, err := desk.record.Writer().Append(&sidecar.RecordDraft{Kind: sidecar.RecordKindNote, Source: sidecar.RecordSourceObserved, NoSession: true,
+			Body: &protocol.CoordinationBody{Text: "the desk goes on"}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := desk.record.Flush(ctx); err != nil {
+			t.Fatalf("publish the desk's next entry: %v", err)
+		}
+
+		// Now no search of it can be missing. The charge is disputed once however
+		// often the device checks, and stands until a person decides.
 		// A dispute whose answer is lost is raised again by the next check, and the ledger keeps the one it has.
 		if qualification.falls() {
 			raised := qualification.put(t, world.World, sidecart3.T3ApiFault{Service: worldBlockComputeLedger, Method: http.MethodPost, PathPrefix: "/v1/infer/dispute", Count: 1})
@@ -274,7 +281,6 @@ func TestE2eUserTool1PaysItself(t *testing.T) {
 			t.Fatalf("the payment's review came to %+v, %v", flags, err)
 		}
 		search.closes(ctx, world, map[string]string{"the objective": userTool1Objective, "the query": userTool1Query, "a result": userTool1Excerpt, "a result's site": userTool1Site})
-		world.closing.registered(userToolLaptop)
 		world.closing.causes(sidecartest.CaseSurpriseAlarm, "the member's own device finds no search behind the charge and disputes it", "^charge_mismatch", 1, 1)
 		world.closing.causesAlarm(searchsigner.SearchSignerAlarmSanctionsRecord, "the changed client pays itself with what the signer authorized")
 		world.closing.causes(sidecartest.CaseSurpriseError, "the changed client pays itself with what the signer authorized",

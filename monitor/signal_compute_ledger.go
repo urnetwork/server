@@ -12,8 +12,10 @@ package monitor
 //     in eight tries (§48.6);
 //   - compute-suspend-missed: a suspension or resumption the network's enclaves did not take;
 //   - compute-notice-unowed: a billing notice in a process that sends none;
-//   - compute-abuse-hold-unprojected, compute-purchase-review, compute-broker-route-fault: warnings, not pages: a hold
-//     the brokers read late, a purchase a person reviews, and a broker handler's own fault, whose request was refused;
+//   - compute-abuse-hold-unprojected, compute-abuse-hold-enclaves, compute-sales-unheard, compute-purchase-review,
+//     compute-broker-route-fault: warnings, not pages: a hold the brokers read late, a hold whose network's enclaves
+//     still ran when its command answered, a broker that does not hear whether credit may be sold, a purchase a person
+//     reviews, and a broker handler's own fault, whose request was refused;
 //   - compute-cache-day: a model below the cache floor or down ten points from its previous week.
 //
 // Its liveness is the settlement lag's gauge, which the broker publishes while it runs.
@@ -29,8 +31,7 @@ func NewComputeLedgerSignal() Signal {
 
 // Keep the operator page and monitor finding on the same procedure (QD-1636 through QD-1638).
 const (
-	computeSuspendMissedAction = "The ledger holds the state and the enclaves' side failed: a suspended network's enclaves may run on unpaid, or a paying one's stay stopped. compute_suspend's next pass tries a standing suspension again; a resumption waits for the account's next change. Read the process's log for the store that failed, and compare the network's enclave rows with its account. For an abuse hold, the compute block goes on stopping them while the hold stands: run the hold's command again, which waits for them again."
-	computeSalesUnheardAction  = "That broker answers no seller until it starts again, and with no other broker nobody can buy compute credit. Repair the broker's Redis, then restart the broker and read that it says it answers."
+	computeSuspendMissedAction = "The ledger holds the state and the enclaves' side failed: a suspended network's enclaves may run on unpaid, or a paying one's stay stopped. compute_suspend's next pass tries a standing suspension again; a resumption waits for the account's next change. Read the process's log for the store that failed, and compare the network's enclave rows with its account."
 	computeNoticeUnowedAction  = "People were not told of a low balance, a suspension or a deletion of their storage. The process started without its notifier (server's controller.InstallComputeNotices): roll it back, then read which accounts changed state since and tell them before any deletion date passes."
 )
 
@@ -81,7 +82,7 @@ func computeLedgerFamily() *computeFamily {
 				"a store has not ended another compute plan's renewal, or moved the new plan's next bill past its paid days, in eight tries",
 				"compute_other_plan's rows of 8 tries and more name the network, the store and the days owed; end the renewal or move the bill in the store's own console before it bills, and refund a month billed twice",
 			),
-			computeAlarmRule("compute-suspend-missed", []string{"suspend_listener", "abuse_hold_listener"},
+			computeAlarmRule("compute-suspend-missed", []string{"suspend_listener"},
 				"a network's suspension or resumption did not reach its enclaves",
 				computeSuspendMissedAction,
 			),
@@ -89,13 +90,17 @@ func computeLedgerFamily() *computeFamily {
 				"a billing notice was owed and this process has nothing that sends one",
 				computeNoticeUnowedAction,
 			),
-			computeAlarmRule("compute-sales-unheard", []string{"sales_questions"},
-				"a broker does not hear the sellers' questions, so it opens no sale of compute credit",
-				computeSalesUnheardAction,
-			),
 			computeAlarmWarnRule("compute-abuse-hold-unprojected", []string{"abuse_hold_projection"},
 				"an abuse hold or its end did not reach the brokers at once",
 				"the hold is committed and every broker reads it once the old projection expires: check Redis, and run the hold's command again to project it now",
+			),
+			computeAlarmWarnRule("compute-abuse-hold-enclaves", []string{"abuse_hold_listener"},
+				"a network held for abuse still had enclaves running when the hold's command answered",
+				"the hold stands and the compute block goes on stopping them: read its log for the provider that does not take the stop, and run the hold's command again until it answers stopped",
+			),
+			computeAlarmWarnRule("compute-sales-unheard", []string{"sales_questions"},
+				"a broker does not hear the questions whether a network may buy compute credit",
+				"where no other broker answers, credit, compute plans and pay as you go read \"Not on sale right now\" for everybody: the broker's log says why Redis refused its subscription; the broker asks for it only at its start, so repair Redis and restart it",
 			),
 			computeAlarmWarnRule("compute-purchase-review", []string{"purchase_flagged", "purchase_refused", "purchase_mismatch", "purchase_refund_partial", "purchase_dispute_won", "purchase_card_detached", "purchase_closed_refunded", "paygo_setup_unused"},
 				"a purchase of compute credit waits for a person's review",

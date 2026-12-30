@@ -266,6 +266,9 @@ func TestE2eUserHelp1(t *testing.T) {
 		desk.holdsNotices(ctx, t, 1, calls)
 		results = builder.work(ctx, t, "Did support answer about the build?",
 			safeUserTurn("support item "+buildEntry+": ", "b-list", "support_list", map[string]any{}), safeDeskSay("b-list", "Support answered."))
+		if notices, want := help1NoticesBefore(t, desk.model, "b-list"), []string{"support item " + buildEntry + ": note, status received"}; !slices.Equal(notices, want) {
+			t.Fatalf("the agent's next request told it %q of support, want %q", notices, want)
+		}
 		if stubs := builder.ran(t, results, "b-list").Text; !strings.Contains(stubs, buildEntry) || strings.Contains(stubs, userHelpReply) ||
 			strings.Contains(stubs, samEntry) || builder.harness.Run().Tainted() {
 			t.Fatalf("a notice and a list told the agent %q and left its run tainted %t", stubs, builder.harness.Run().Tainted())
@@ -279,6 +282,11 @@ func TestE2eUserHelp1(t *testing.T) {
 		desk.holdsNotices(ctx, t, 1, calls)
 		results = builder.work(ctx, t, "Read what support says of the build.",
 			safeUserTurn("support item "+buildEntry+": ", "b-read", "support_read", map[string]any{"entry": buildEntry}), safeDeskSay("b-read", "It is repaired."))
+		if notices, want := help1NoticesBefore(t, desk.model, "b-read"), []string{
+			"support item " + buildEntry + ": note, status received", "support item " + buildEntry + ": status, status fixed",
+		}; !slices.Equal(notices, want) {
+			t.Fatalf("the agent's requests told it %q of support, want %q", notices, want)
+		}
 		if read := builder.ran(t, results, "b-read").Text; !strings.Contains(read, userHelpReply) || !strings.Contains(read, fixedText) ||
 			!slices.Contains(builder.harness.Run().TaintReasons(), sidecar.RunTaintUntrustedData) {
 			t.Fatalf("the agent read %q with its run tainted by %v", read, builder.harness.Run().TaintReasons())

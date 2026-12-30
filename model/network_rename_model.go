@@ -11,9 +11,13 @@ package model
 //   - only the network's owner renames it: a personal network's admin_user_id,
 //     or in a team a live member whose role holds the Admin permission
 //     (TEAM-M6-03), an Owner or an Admin;
-//   - no other network holds the name or one a single edit from it (the
-//     network name search), no reclaim tombstone holds it, and dns_label holds
-//     it as no label or alias, live, retiring or tombstoned;
+//   - no other network holds the name, one a single edit from it or one drawn
+//     like it, and it does not read as URnetwork's own or its support
+//     (networkNameNearAnotherNetwork, network create's rule), no reclaim
+//     tombstone holds it, and dns_label holds it as no label or alias, live,
+//     retiring or tombstoned;
+//   - the name the network has already is set already, whatever these rules say
+//     of it: a name given before a rule stays;
 //   - two renames a day, a claim and a change each on its own budget, spent only
 //     once the name is available, so a taken name costs no attempt, and in the
 //     write's transaction under the network's row lock, so copies of one rename
@@ -54,8 +58,6 @@ type NetworkRenameSettings struct {
 	ClaimLimit int
 	// The window both budgets count over.
 	LimitWindow time.Duration
-	// The edit distance within which another network's name refuses a name.
-	NearDistance int
 }
 
 func DefaultNetworkRenameSettings() *NetworkRenameSettings {
@@ -64,7 +66,6 @@ func DefaultNetworkRenameSettings() *NetworkRenameSettings {
 		ChangeLimit:     2,
 		ClaimLimit:      2,
 		LimitWindow:     24 * time.Hour,
-		NearDistance:    1,
 	}
 }
 
@@ -216,9 +217,6 @@ func (self *networkRenamer) rename(clientSession *session.ClientSession, args *R
 	if err != nil {
 		return refuse(RenameNetworkRefusalInvalid, err.Error())
 	}
-	if err := self.screen(name); err != nil {
-		return refuse(RenameNetworkRefusalInvalid, err.Error())
-	}
 
 	// a personal network's owner, or a team's member with the Admin permission
 	var adminUserId *server.Id
@@ -244,6 +242,13 @@ func (self *networkRenamer) rename(clientSession *session.ClientSession, args *R
 			Unchanged:   true,
 		}
 	}
+	if reservedNetworkName(name) {
+		// before the label rules, which would name the brand: network create's words
+		return refuse(RenameNetworkRefusalInvalid, networkNameNotAvailableMessage)
+	}
+	if err := self.screen(name); err != nil {
+		return refuse(RenameNetworkRefusalInvalid, err.Error())
+	}
 	if err := self.networkScreen(ctx, networkId, name); err != nil {
 		if review := AbuseScreenReviewOf(err); review != nil {
 			return refuse(RenameNetworkRefusalScreenReview, renameNetworkScreenReviewMessage(review))
@@ -252,10 +257,8 @@ func (self *networkRenamer) rename(clientSession *session.ClientSession, args *R
 	}
 
 	// availability before the budget, so a taken name costs no attempt
-	for nearNetworkId := range networkNameSearch().AroundIds(ctx, name, self.settings.NearDistance) {
-		if nearNetworkId != networkId {
-			return refuse(RenameNetworkRefusalNotAvailable, renameNetworkNotAvailableMessage)
-		}
+	if networkNameNearAnotherNetwork(ctx, name, &networkId) {
+		return refuse(RenameNetworkRefusalNotAvailable, renameNetworkNotAvailableMessage)
 	}
 	available := false
 	server.Db(ctx, func(conn server.PgConn) {

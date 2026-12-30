@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -137,15 +138,58 @@ func TestSpecDocumentsTheAgentKeyRefusal(t *testing.T) {
 	agentKeySpecRefusals(t)
 }
 
-// What some routes answer the bare request below before they ask who calls: 404
-// where this process does not hold their part, 400 where a request has to name
-// something. Behind the same gates, whoever asks who calls refuses the key.
+// What some routes answer the bare request below before they ask who calls: 503
+// or 404 where this process does not hold their part, 400 where a request has to
+// name something. Behind the same gates, whoever asks who calls refuses the key.
+// The tests open every part that they can (openSwitchedRoutes), so a 503 is
+// taken from a binary alone that does not link the pending groups.
 var agentKeySpecAnswersFirst = map[string]int{
+	"DELETE /mail/direct-mx":           http.StatusServiceUnavailable,
+	"POST /mail/direct-mx":             http.StatusServiceUnavailable,
+	"GET /mail/records":                http.StatusServiceUnavailable,
+	"POST /mail/records/check":         http.StatusServiceUnavailable,
+	"POST /mail/records/repair":        http.StatusServiceUnavailable,
+	"GET /mail/status":                 http.StatusServiceUnavailable,
+	"POST /mail/burned":                http.StatusServiceUnavailable,
+	"POST /mail/disable":               http.StatusServiceUnavailable,
+	"POST /mail/enable":                http.StatusServiceUnavailable,
+	"POST /mail/enable-again":          http.StatusServiceUnavailable,
+	"POST /network/dns/connect":        http.StatusServiceUnavailable,
+	"POST /network/dns/dmarc-manage":   http.StatusServiceUnavailable,
+	"GET /sidecar/sync/poll":           http.StatusServiceUnavailable,
+	"POST /sidecar/hint":               http.StatusServiceUnavailable,
+	"POST /sidecar/push-token":         http.StatusServiceUnavailable,
+	"POST /sidecar/wake":               http.StatusServiceUnavailable,
+	"POST /smtp/dkim-keys":             http.StatusServiceUnavailable,
 	"POST /compute/credits/x402":       http.StatusNotFound,
 	"GET /sidecar/identity":            http.StatusBadRequest,
 	"GET /sidecar/signing-key/([^/]+)": http.StatusBadRequest,
 	"POST /sidecar/cloud-invite":       http.StatusBadRequest,
 	"POST /sidecar/enclave-invite":     http.StatusBadRequest,
+}
+
+// Requires that the real agent key authorization is refused on the route, whose
+// answer to it is w: with the refusal's own message, or, where the route answers
+// what agentKeySpecAnswersFirst says before it asks who calls, by whoever asks
+// behind the route's gates.
+func requireRealAgentKeyRefusal(t testing.TB, route *router.Route, w *httptest.ResponseRecorder, authorization string) {
+	t.Helper()
+	key := routeAccessKey(route)
+	first, answersFirst := agentKeySpecAnswersFirst[key]
+	if first == http.StatusServiceUnavailable && server.SidecarMg5Linked() {
+		answersFirst = false
+	}
+	if answersFirst && w.Code == first {
+		var authErr error
+		serveStubbedSignIn(route, authorization, &authErr)
+		if !errors.Is(authErr, session.ErrAgentKeyRouteRefused) {
+			t.Errorf("%s: an agent key signs in behind the route's gates: %v", key, authErr)
+		}
+		return
+	}
+	if w.Code != http.StatusForbidden || strings.TrimSpace(w.Body.String()) != session.AgentKeyRouteRefusedMessage {
+		t.Errorf("%s: an agent key is answered %d %q, want 403 %q", key, w.Code, w.Body.String(), session.AgentKeyRouteRefusedMessage)
+	}
 }
 
 // Every route the spec says refuses an agent key answers a real one 403 with
@@ -178,17 +222,7 @@ func TestAgentKeyIsRefusedWhereTheSpecSays(t *testing.T) {
 				body = map[string]any{}
 			}
 			w := self.serve(method, path, self.agent(), body)
-			if first, ok := agentKeySpecAnswersFirst[key]; ok && w.Code == first {
-				var authErr error
-				serveStubbedSignIn(routes[key], self.agent(), &authErr)
-				if !errors.Is(authErr, session.ErrAgentKeyRouteRefused) {
-					t.Errorf("%s: an agent key signs in behind the route's gates: %v", key, authErr)
-				}
-				continue
-			}
-			if w.Code != http.StatusForbidden || strings.TrimSpace(w.Body.String()) != session.AgentKeyRouteRefusedMessage {
-				t.Errorf("%s: an agent key is answered %d %q, want 403 %q", key, w.Code, w.Body.String(), session.AgentKeyRouteRefusedMessage)
-			}
+			requireRealAgentKeyRefusal(t, routes[key], w, self.agent())
 		}
 	})
 }

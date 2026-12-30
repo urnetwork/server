@@ -427,7 +427,10 @@ func expectNet1Repaired(t testing.TB, closing *caseClose, who string, firstClien
 }
 
 // Ends a case whose server claimed an address and serves two ports, and whose devices then filed statements. Every
-// device joined before the server did either, except those whose admission is among statements.
+// device joined before the server did either, except those whose admission is among statements. The Delegation among them
+// is the one an app files for the VPN component that the case gives it, which holds nothing of the network yet (DESIGN
+// 18.6). Another, for the component the app came with, is filed as soon as it has enrolled, and the close takes that one
+// wherever it stands (owner decision 197).
 func closeNet1Pair(ctx context.Context, t testing.TB, world *userVariantWorld, closing *caseClose, statements []string, server *userVariantNative, more ...*userVariantNative) {
 	t.Helper()
 	name := server.Name

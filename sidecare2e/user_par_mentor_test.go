@@ -203,6 +203,15 @@ func par17Waits(t testing.TB, events *parDeskEvents, row string, holds sidecar.H
 	return count
 }
 
+// The start of row's wait. A consult whose answer is there before the run looks for it shows no wait, so a case that counts
+// one holds the answer until this.
+func par17WaitStart(row string) func(*sidecar.HarnessEvent) bool {
+	return func(event *sidecar.HarnessEvent) bool {
+		wait := event.Wait()
+		return event.Type == sidecar.HarnessEventWait && wait != nil && wait.Row == row && wait.Phase == sidecar.HarnessWaitPhaseStart
+	}
+}
+
 // The last meter shown and its mentor line.
 func par17Meter(t testing.TB, events *parDeskEvents) (int, uint64) {
 	t.Helper()
@@ -219,10 +228,7 @@ func par17Meter(t testing.TB, events *parDeskEvents) (int, uint64) {
 // Waits until the run shows that it waits for its held delivery consult. An answer that is there at once is no wait.
 func par17DeliveryWait(t testing.TB, events *parDeskEvents) {
 	t.Helper()
-	events.until(t, "the delivery consult's wait", func(event *sidecar.HarnessEvent) bool {
-		wait := event.Wait()
-		return event.Type == sidecar.HarnessEventWait && wait != nil && wait.Row == "K-92" && wait.Phase == sidecar.HarnessWaitPhaseStart
-	})
+	events.until(t, "the delivery consult's wait", par17WaitStart("K-92"))
 }
 
 // The steers that carry advice, each between markers naming the mentor.
@@ -352,16 +358,17 @@ func runPar17Beside(t testing.TB, ctx context.Context, laptop *par17Laptop, stoc
 		t.Fatalf("the finding read %q", advice)
 	}
 	next[0].Release()
-	evs := laptop.stack.world.Block(WorldBlockEvs)
-	runs, refusals := evs.RunCount(), evs.RefusalCount()
+	var storeBack func() int
 	for index := 1; index <= 3; index++ {
 		parDeskAwait(t, ctx, fmt.Sprintf("the review of step %d", index+1), reviews[index].Reached())
 		parDeskAwait(t, ctx, fmt.Sprintf("the request after step %d", index+1), next[index].Reached())
 		if stock.cutsAt(uint64(index-1), 3) {
 			// a turn waits for the laptop's own journal and never for the store
-			if err := laptop.stack.world.Stop(WorldBlockEvs); err != nil {
+			back, err := laptop.stack.world.CutRoute(WorldBlockEvs)
+			if err != nil {
 				t.Fatal(err)
 			}
+			storeBack = back
 			stock.faults++
 		}
 		reviews[index].Release()
@@ -416,16 +423,8 @@ func runPar17Beside(t testing.TB, ctx context.Context, laptop *par17Laptop, stoc
 		}
 	}
 
-	if _, up := evs.Status(); !up {
-		if err := laptop.stack.world.Start(WorldBlockEvs); err != nil {
-			t.Fatal(err)
-		}
-		if evs.RunCount() != runs+1 {
-			t.Fatal("the store did not come back exactly once")
-		}
-		if evs.RefusalCount() == refusals {
-			t.Fatal("nobody asked the store for anything while it was down")
-		}
+	if storeBack != nil && storeBack() == 0 {
+		t.Fatal("nobody asked the store for anything while no route led to it")
 	}
 	userBot4Flush(ctx, t, laptopRecord)
 	closing.parRunShown(t, "laptop", "the agent's run", events.seen, canary, par17Finding, par17Checks, par17Answer)
@@ -541,6 +540,7 @@ func runPar17Stuck(t testing.TB, ctx context.Context, laptop *par17Laptop) {
 	if len(asked) != 1 || !strings.Contains(par17Text(asked[0]), "Repeated calls to read") {
 		t.Fatalf("%d consults were made for a finished step and a loop", len(asked))
 	}
+	events.until(t, "the stuck consult's wait", par17WaitStart("K-91"))
 	consult.Release()
 	parDeskAwait(t, ctx, "the stuck consult's advice", laptop.findings)
 	beside.Release()

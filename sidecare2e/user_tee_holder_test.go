@@ -432,7 +432,8 @@ func TestE2eUserTee3CreateSheet(t *testing.T) {
 		requireNoSheet := func(when string) {
 			t.Helper()
 			for _, size := range []string{"cpu-2", "cpu-4"} {
-				if plan, err := planned(sidecar.CloudKindAgentsEnclave, size); plan != nil || userEnc5Code(err) != sidecar.CloudCodeNotReleased {
+				if plan, err := planned(sidecar.CloudKindAgentsEnclave, size); plan != nil || userEnc5Code(err) != sidecar.CloudCodeNotReleased ||
+					!strings.Contains(err.Error(), "the policy pins no enclave image there") {
 					t.Fatalf("%s her phone plans an enclave of %s: %+v, %v", when, size, plan, err)
 				}
 			}

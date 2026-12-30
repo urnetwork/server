@@ -259,10 +259,18 @@ func userTeam4HostedSockets(t *testing.T, qualification *userTeam4Qualification)
 		}
 		userTeam4CheckStanding(t, grant, fayId, false, ana, fay, cleo)
 		var fayReturn *userTeam4SocketFlow
-		// the service may still be on the way to the lift, for as long as a server's gate has (§8.9): its ticket then names
+		// Fay's device first takes up again what a suspension that lasted took from it, and has the whole bound for that. The
+		// service may still be on the way to the lift too, for as long as a server's gate has (§8.9): its ticket then names
 		// the earlier position it was judged at, and Ana's laptop lets Fay in by its own reading of the newer one
 		userRecoveryWait(grantCtx, t, fmt.Sprintf("Fay's ticket at the lift's position %d", grant.GetVersion()), func() (bool, error) {
-			flow := openUserTeam4Socket(grantCtx, t, fay, build, buildName)
+			dial, err := fay.Sidecar().Dial(grantCtx, buildName, nil)
+			if errors.Is(err, sidecar.ErrSocketUnavailable) {
+				return false, err
+			}
+			if err != nil {
+				t.Fatalf("%s opens %s after %s: %v", fay.Name, buildName, time.Since(grantStart), err)
+			}
+			flow := acceptUserTeam4Socket(grantCtx, t, fay, dial, build, buildName)
 			if position := flow.listener.Ticket().GetPolicyVersion(); position < grant.GetVersion() {
 				flow.dialer.Close()
 				flow.listener.Close()
@@ -787,6 +795,12 @@ func openUserTeam4Socket(ctx context.Context, t testing.TB, device *sidecart3.T3
 		dial = conn
 		return true, nil
 	})
+	return acceptUserTeam4Socket(ctx, t, device, dial, listener, name)
+}
+
+// Takes device's dial of name at its listener.
+func acceptUserTeam4Socket(ctx context.Context, t testing.TB, device *sidecart3.T3Device, dial *sidecar.SocketConn, listener *sidecar.SocketListener, name string) *userTeam4SocketFlow {
+	t.Helper()
 	t.Cleanup(func() { dial.Close() })
 	accept, err := listener.AcceptSocket(ctx)
 	if err != nil {

@@ -8,7 +8,8 @@ package model
 // A person's lasting device is one `ur login` enrolled with an auth key or an app minted as its own client's child. A
 // tagged client is the network's, an ephemeral one ends by itself, and a browser's sidecar, which its sign-in mints
 // with neither, is let in under terms of its own (identity_browser_admission.go): none of them is listed. A browser that is in
-// the network lets devices in as any other does, though, and may be all that a person has, so it is prompted too (Prompted).
+// the network lets devices in as any other does, though, and may be all that a person has, so it is prompted too (Prompted;
+// owner decision 1476).
 
 import (
 	"context"
@@ -72,18 +73,20 @@ type SidecarMemberDevicesOf struct {
 }
 
 // The newest lasting, untagged devices bound in networkId for the members of names, at most ReadDeviceCount, newest
-// first. None in a binary that does not link MG1.
+// first: those bound within BoundAge and no browser's, or with of.Prompted browsers' and older ones too. Each sign-in of a
+// browser is a device, so with of.Prompted the browsers come last, and MemberId's own devices before the others', or a few
+// people's sign-ins would leave out the phone that somebody looks at. None in a binary that does not link MG1.
 func GetSidecarMemberDevices(ctx context.Context, settings *SidecarMemberDevicesSettings, networkId server.Id, of *SidecarMemberDevicesOf, now time.Time) (devices []*SidecarMemberDevice, returnErr error) {
 	if !server.SidecarMg0Linked() || !server.SidecarMg1Linked() {
 		return nil, nil
 	}
-	args := []any{networkId, SidecarIdentityStatusActive, now.Add(-settings.BoundAge), of.EveryMember, of.MemberId, settings.ReadDeviceCount}
+	args := []any{networkId, SidecarIdentityStatusActive, now.Add(-settings.BoundAge), of.EveryMember, of.MemberId, settings.ReadDeviceCount, of.Prompted}
 	admins := "false"
 	if of.Admins && server.SidecarMg6Linked() {
 		admins = `EXISTS (
 			SELECT 1 FROM network_member
 			WHERE network_member.member_id = holder.member_id AND network_member.network_id = $1 AND
-				NOT network_member.pending AND network_member.role IN ($7, $8)
+				NOT network_member.pending AND network_member.role IN ($8, $9)
 		)`
 		args = append(args, string(NetworkMemberRoleOwner), string(NetworkMemberRoleAdmin))
 	}
@@ -115,12 +118,7 @@ func GetSidecarMemberDevices(ctx context.Context, settings *SidecarMemberDevices
 		}
 	}
 	// what a browser's sign-in mints has neither
-	enrolled := "(holder.auth_key_id IS NOT NULL OR network_client.source_client_id IS NOT NULL)"
-	kept := enrolled + " AND sidecar_identity.create_time >= $3"
-	if of.Prompted {
-		// $3 keeps its type where nothing is compared with it
-		kept = "$3::timestamp IS NOT NULL"
-	}
+	const enrolled = "(holder.auth_key_id IS NOT NULL OR network_client.source_client_id IS NOT NULL)"
 	if r := server.HandleError(func() {
 		server.Db(ctx, func(conn server.PgConn) {
 			result, err := conn.Query(
@@ -147,13 +145,17 @@ func GetSidecarMemberDevices(ctx context.Context, settings *SidecarMemberDevices
 					WHERE
 						sidecar_identity.network_id = $1 AND
 						sidecar_identity.status = $2 AND
+						($7 OR (`+enrolled+` AND sidecar_identity.create_time >= $3)) AND
 						network_client.active AND
 						NOT holder.tagged AND
 						NOT holder.ephemeral AND
-						`+kept+` AND
 						COALESCE(holder.member_id, holder.owner_user_id) IS NOT NULL AND
 						($4 OR COALESCE(holder.member_id, holder.owner_user_id) = $5 OR `+admins+` OR `+invited+`)
-					ORDER BY sidecar_identity.create_time DESC, sidecar_identity.sidecar_id
+					ORDER BY
+						($7 AND `+enrolled+`) DESC,
+						($7 AND COALESCE(holder.member_id, holder.owner_user_id) = $5) DESC,
+						sidecar_identity.create_time DESC,
+						sidecar_identity.sidecar_id
 					LIMIT $6
 				`,
 				args...,

@@ -58,6 +58,16 @@ func computePaygoLinePrice(line *stripe.InvoiceLineItem) string {
 	return line.Pricing.PriceDetails.Price.ID
 }
 
+// The answer for a metered subscription's event where compute is not active in this process, which can neither bind an
+// invoice's blocks nor turn the meter off. A person's own waits for a process that can, as the rest of compute's money
+// does; a Team's goes on to the handlers of its base and seats.
+func computePaygoInactive(personal bool) (bool, error) {
+	if personal {
+		return true, errComputeStripeInactive
+	}
+	return false, nil
+}
+
 // A setup activates only after the signed completed event. A zero-usage
 // subscription invoice establishes no payment history. A failed attempt
 // pauses purchases until Stripe reports payment or a final loss.
@@ -78,8 +88,11 @@ func (self *ComputeServerStripe) paygoWebhook(ctx context.Context, event *Stripe
 	case "customer.subscription.deleted":
 		personal := computeStripeMarked(object.Metadata) && object.Metadata[computeStripePaygo] == "1"
 		team := stripeTeamMarked(object.Metadata)
-		if !personal && !team || !self.deps.Active() {
-			return personal, nil
+		if !personal && !team {
+			return false, nil
+		}
+		if !self.deps.Active() {
+			return computePaygoInactive(personal)
 		}
 		key := computeStripeMetadataNetwork
 		if team {
@@ -101,8 +114,11 @@ func (self *ComputeServerStripe) paygoWebhook(ctx context.Context, event *Stripe
 	parent := invoice.Parent.SubscriptionDetails
 	personal := computeStripeMarked(parent.Metadata) && parent.Metadata[computeStripePaygo] == "1"
 	team := stripeTeamMarked(parent.Metadata)
-	if !personal && !team || !self.deps.Active() {
-		return personal, nil
+	if !personal && !team {
+		return false, nil
+	}
+	if !self.deps.Active() {
+		return computePaygoInactive(personal)
 	}
 	key := computeStripeMetadataNetwork
 	if team {
@@ -146,7 +162,28 @@ func (self *ComputeServerStripe) paygoWebhook(ctx context.Context, event *Stripe
 	if personal && unpaid && sidecarcontroller.ComputeRegisteredNotifier() == nil {
 		InstallComputeNotices()
 	}
-	return personal, sidecarcontroller.ComputePaygoApplyInvoice(self.deps.Env(), ctx, self.deps.Ledger, item)
+	if err := sidecarcontroller.ComputePaygoApplyInvoice(self.deps.Env(), ctx, self.deps.Ledger, item); err != nil || !item.Paid {
+		return personal, err
+	}
+	return personal, self.paygoWentBackBefore(ctx, invoice.ID)
+}
+
+// Reverses the blocks of a paid invoice whose payment went back before the invoice's own event bound them, or credited
+// them again after a write-off: the refund's and the dispute's events found none (§9.11, §9.12). An invoice that the
+// customer's credit paid took nothing that could go back.
+func (self *ComputeServerStripe) paygoWentBackBefore(ctx context.Context, invoiceId string) error {
+	client, err := self.client()
+	if err != nil {
+		return err
+	}
+	intentId, err := self.invoiceIntent(ctx, client, invoiceId)
+	if err != nil || intentId == "" {
+		return err
+	}
+	return self.wentBackBefore(ctx, client, intentId, func(kind string, object *computeStripeEventObject) error {
+		_, err := self.paygoReversed(ctx, kind, object, intentId)
+		return err
+	})
 }
 
 // Reverses the blocks that a credited Team invoice billed once its payment went back whole, for the paths that paygoReversed

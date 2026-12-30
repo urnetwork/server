@@ -271,11 +271,13 @@ func TestX402DataPackSaysBeforeItIsPaidThatItAddsNoHostedProxy(t *testing.T) {
 		connect.AssertEqual(t, w.Code, http.StatusPaymentRequired)
 		return w.Body.String()
 	}
+	signupSession := session.NewLocalClientSession(t.Context(), "192.0.2.61:4500", nil)
+	defer signupSession.Cancel()
 	signup := func(skuId string) string {
 		_, err := prepareAgentPaidSignup(&model.NetworkCreateArgs{
 			Agent:        true,
 			AgentPayment: &model.NetworkCreateAgentPayment{SkuId: skuId},
-		}, session.NewLocalClientSession(t.Context(), "192.0.2.61:4500", nil))
+		}, signupSession)
 		refusal := &agentSignupRefusal{}
 		connect.AssertEqual(t, errors.As(err, &refusal), true)
 		return refusal.body.Error

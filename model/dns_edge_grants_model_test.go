@@ -32,14 +32,6 @@ func testDnsEdgeNetwork(ctx context.Context) server.Id {
 	return networkId
 }
 
-// Has the network's log at our servers, as a compute plan's is: its zone's edge records are what its log grants. One that
-// keeps its own log has them by its verification (dnsZoneVerificationWithQuery).
-func testDnsLogHere(ctx context.Context, networkId server.Id) {
-	server.Tx(ctx, func(tx server.PgTx) {
-		holdNetworkLogInTx(ctx, tx, networkId, server.NowUtc())
-	})
-}
-
 // The zone's edge flags in root, nil for no zone.
 func testDnsEdgeState(ctx context.Context, root string, networkId server.Id) (state *DnsZoneState) {
 	server.Db(ctx, func(conn server.PgConn) {
@@ -95,14 +87,14 @@ func TestDnsEdgeGrantsOfHostsReadsEachHost(t *testing.T) {
 	}
 }
 
-// A network with no grant gets no zone; its first publish draws its label and writes * in one row; the same grants
-// again write nothing; @ follows the apex; and the grants' end deletes what they wrote.
+// A network whose log api holds gets no zone with no grant; its first publish draws its label and writes * in one row;
+// the same grants again write nothing; @ follows the apex; and the grants' end deletes what they wrote.
 func TestSyncDnsEdgeRecordsWritesEachTransitionOnce(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := context.Background()
 		root := testDnsRoot(t, ctx)
 		networkId := testDnsEdgeNetwork(ctx)
-		testDnsLogHere(ctx, networkId)
+		testDnsHoldLog(t, ctx, networkId)
 		result, err := SyncDnsEdgeRecords(ctx, networkId, root, DnsEdgeGrants{})
 		if err != nil || result != nil {
 			t.Fatalf("no grant wrote %+v, %v", result, err)
@@ -192,16 +184,21 @@ func TestSyncDnsEdgeRecordsAtTipFollowsTheSequencersState(t *testing.T) {
 		world := sidecartest.NewConfigLogSuiteWorld(ctx, cluster)
 		networkId := server.Id(world.NetworkId())
 		Testing_CreateNetwork(ctx, networkId, "edge-"+strings.ReplaceAll(networkId.String()[24:], "-", ""), server.NewId())
-		testDnsLogHere(ctx, networkId)
 		settings := DefaultConfigLogSettings()
 		settings.Clock = world.Clock()
 		sequencer := NewConfigLogSequencer(cluster, settings, nil)
 
-		SyncDnsEdgeRecordsAtTip(ctx, sequencer, networkId)
-		if state := testDnsEdgeState(ctx, root, networkId); state != nil {
-			t.Fatalf("a network with no log holds a zone %+v", state)
+		// also once api takes the log, which it does before the first base
+		for _, held := range []bool{false, true} {
+			if held {
+				testDnsHoldLog(t, ctx, networkId)
+			}
+			SyncDnsEdgeRecordsAtTip(ctx, sequencer, networkId)
+			if state := testDnsEdgeState(ctx, root, networkId); state != nil {
+				t.Fatalf("a network with no log, held by api %t, holds a zone %+v", held, state)
+			}
+			requireDnsSerial(t, ctx, root, 0)
 		}
-		requireDnsSerial(t, ctx, root, 0)
 
 		// the * records of a sync whose state a crash lost
 		if _, err := SyncDnsEdgeRecords(ctx, networkId, root, DnsEdgeGrants{Wildcard: true}); err != nil {

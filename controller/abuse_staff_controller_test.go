@@ -132,7 +132,10 @@ func TestAbuseStaffActionRefusesBeforeRunning(t *testing.T) {
 	if _, err := AbuseStaffAction(ctx, reviewer, []byte(`{"kind":"review","case_id":"`+server.NewId().String()+`","decision":"uphold"}`)); !errors.Is(err, ErrAbuseStaffRequestInvalid) {
 		t.Errorf("a review with no reasons: %v", err)
 	}
-	if names := AbuseStaffKindNames(); !slices.Equal(names, []string{"action", "clear_restore_flag", "close_legal_request", "compute_hold", "compute_resume", "compute_suspend", "decide_appeal", "file_legal_request", "file_notice", "legal_requests_overdue", "lift", "limit_tighten", "lookup_case", "lookup_join", "place_hold", "produce", "renew_hold", "report_csam", "review", "sign_production", "transparency_counts"}) {
+	if names := AbuseStaffKindNames(); !slices.Equal(names, []string{"action", "clear_restore_flag", "close_legal_request", "compute_hold", "compute_resume", "compute_suspend", "decide_appeal", "file_legal_request", "file_notice", "legal_requests_overdue", "lift", "limit_tighten", "lookup_case", "lookup_join",
+		// the name cases' (DESIGN-NAMES.md section 5)
+		"names_ask", "names_case", "names_check", "names_decide", "names_freeze", "names_hide", "names_message", "names_notice", "names_queue", "names_review", "names_review_claim",
+		"place_hold", "produce", "renew_hold", "report_csam", "review", "sign_production", "transparency_counts"}) {
 		t.Errorf("the table holds %v", names)
 	}
 }

@@ -11,7 +11,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,16 +37,15 @@ import (
 
 const (
 	userBot5AgentName = "dana-rehearsal"
-	// a session that Dana never shows to her team
-	userBot5UnshownName = "dana-unshown"
-	userBot5Path        = "AGENTS.md"
-	userBot5Before      = "# Rehearsal\n"
-	userBot5After       = "# Rehearsal\nUse the blue rehearsal checklist.\n"
-	userBot5Prompt      = "Read the rehearsal plan."
-	userBot5Steer       = "Save the blue rehearsal checklist note."
-	userBot5Follow      = "Confirm the rehearsal note."
-	userBot5Cap         = "Run the bounded rehearsal checklist."
-	userBot5ToolId      = "write-rehearsal-note"
+	userBot5Path      = "AGENTS.md"
+	userBot5Before    = "# Rehearsal\n"
+	userBot5After     = "# Rehearsal\nUse the blue rehearsal checklist.\n"
+	userBot5Prompt    = "Read the rehearsal plan."
+	userBot5Answer    = "The rehearsal plan has three parts."
+	userBot5Steer     = "Save the blue rehearsal checklist note."
+	userBot5Follow    = "Confirm the rehearsal note."
+	userBot5Cap       = "Run the bounded rehearsal checklist."
+	userBot5ToolId    = "write-rehearsal-note"
 	// how the desktop tells the run what its approved write did (DESIGN-COMPUTE §34.6)
 	userBot5ToolResult = "Your call " + userBot5ToolId + " (evs_write, which waited on "
 	userBot5TurnLimit  = 4
@@ -143,6 +141,7 @@ func TestE2eUserBot5(t *testing.T) {
 		}
 		workspace := t.TempDir()
 		harness.SetHost(userBotFileWorkspace(workspace))
+		workspace = harness.WorkspaceParentForTest()
 		agent, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{
 			Name: userBot5AgentName, Model: computetest.ScriptedModelDefaultName,
 			Tools: []string{"read", sidecar.HarnessToolEvsWrite}, MaxTurnCount: userBot5TurnLimit,
@@ -757,8 +756,13 @@ func awaitUserBot5DesktopEvent(ctx context.Context, t testing.TB, daemon *userBo
 	waitCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	var after uint64
+	// what the run says of its calls and its queue, for a wait that ends without the event
+	told := []string{}
 	for waitCtx.Err() == nil {
 		batch, err := daemon.events(waitCtx, client, after, 250*time.Millisecond)
+		if waitCtx.Err() != nil {
+			break
+		}
 		if err != nil || batch.Gap {
 			t.Fatalf("read the desktop's events for %s: %v", what, err)
 		}
@@ -771,9 +775,13 @@ func awaitUserBot5DesktopEvent(ctx context.Context, t testing.TB, daemon *userBo
 			if match(&event) {
 				return
 			}
+			switch event.Type {
+			case sidecar.HarnessEventQueueUpdate, sidecar.HarnessEventCallParked, sidecar.HarnessEventCallResumed, sidecar.HarnessEventAgentSettled:
+				told = append(told, string(raw))
+			}
 		}
 	}
-	t.Fatalf("the run did not reach %s: %v", what, waitCtx.Err())
+	t.Fatalf("the run did not reach %s: %v\n%s", what, waitCtx.Err(), strings.Join(told, "\n"))
 }
 
 // Finds the real Harness event on the local daemon, then flushes the signed gate request.
@@ -975,8 +983,9 @@ func refuseUserBot5Stream(ctx context.Context, t testing.TB, link *userBot5Link,
 // manages it nor attaches to its run, by their exact ids.
 func refuseUserBot5Member(ctx context.Context, t testing.TB, member *sidecar.Sidecar, harness string, runId sidecar.Id, when string) {
 	t.Helper()
-	// his computer has no app's replica: its daemon lists what ur harness ls shows
-	list, err := member.DaemonHarnessSnapshot(ctx, "", false)
+	// as Ben's app asks: his laptop's core alone would refuse for its own reason, whoever the desktop's owner is
+	defer member.UseMemberReplicaForTest(t)()
+	list, err := member.RemoteHarnessSnapshot(ctx, "", false)
 	if err != nil || len(list.Harnesses) != 0 {
 		t.Fatalf("%s another member's device lists Dana's desktop: %+v, %v", when, list, err)
 	}
@@ -990,8 +999,14 @@ func refuseUserBot5Member(ctx context.Context, t testing.TB, member *sidecar.Sid
 	}
 }
 
-// Ben runs ur at his terminal and says yes where it asks him. What he reads there comes back.
-func typeUserBot5Ur(ctx context.Context, t testing.TB, ur *userGatewayCli, args ...string) (string, error) {
+// Ben runs ur harness request at his terminal and says yes where it asks him. What he reads there comes back.
+func askUserBot5Management(ctx context.Context, t testing.TB, ur *userGatewayCli, args ...string) (string, error) {
+	t.Helper()
+	return askUserBot5Terminal(ctx, t, ur, append([]string{"harness", "request"}, args...)...)
+}
+
+// A person runs ur at their terminal and says yes where it asks them. What they read there comes back.
+func askUserBot5Terminal(ctx context.Context, t testing.TB, ur *userGatewayCli, args ...string) (string, error) {
 	t.Helper()
 	command := ur.command(ctx, ur.executable, args...)
 	terminal, err := pty.Start(command)
@@ -1016,29 +1031,16 @@ func typeUserBot5Ur(ctx context.Context, t testing.TB, ur *userGatewayCli, args 
 	return strings.ReplaceAll(shown.String(), "\r\n", "\n"), command.Wait()
 }
 
-// Dana shows one of her desktop's sessions to her team. device learns of it from the Team's directory, and of no other
-// session of hers.
-func awaitUserBot5Shown(ctx context.Context, t testing.TB, device *sidecar.Sidecar, directory *sidecar.DirectoryClient, ref sidecar.TeamAgentRef) {
+// Dana's phone reads Ben's signed request from the Team's record, shows whose device asks for what, and approves it.
+func approveUserBot5Management(ctx context.Context, t testing.TB, phone *sdk.Sidecar, record *sidecar.SidecarRecord,
+	approvalId, teamRecordId, requesterId sidecar.Id) (*sidecar.StoredApprovalRequest, string) {
 	t.Helper()
-	awaitPassiveVaultT3(t, ctx, "the session that Dana shows", func(ctx context.Context) (bool, error) {
-		if err := directory.Sync(ctx); err != nil {
-			return false, err
-		}
-		team, err := device.TeamAgents(ctx)
-		if err != nil || len(team.Agents) == 0 {
-			return false, err
-		}
-		if len(team.Agents) != 1 || team.Agents[0].TeamAgentRef != ref || team.Agents[0].Name != userBot5AgentName || team.Agents[0].Given != nil {
-			return false, fmt.Errorf("the team's sessions read %+v", team.Agents)
-		}
-		return true, nil
-	})
+	return approveUserBot5Request(ctx, t, phone, record, approvalId, teamRecordId, requesterId, "manage existing sessions", "cannot start sessions")
 }
 
-// Dana's phone reads Ben's signed request from the Team's record, the one request of his that waits, shows whose device
-// asks for which session, and approves it.
-func approveUserBot5Session(ctx context.Context, t testing.TB, phone *sdk.Sidecar, record *sidecar.SidecarRecord,
-	approvalId, teamRecordId, requesterId sidecar.Id, ref sidecar.TeamAgentRef) (*sidecar.StoredApprovalRequest, string) {
+// The same for any request of Ben's, whose card must say each of words.
+func approveUserBot5Request(ctx context.Context, t testing.TB, phone *sdk.Sidecar, record *sidecar.SidecarRecord,
+	approvalId, teamRecordId, requesterId sidecar.Id, words ...string) (*sidecar.StoredApprovalRequest, string) {
 	t.Helper()
 	var request *sidecar.StoredApprovalRequest
 	awaitPassiveVaultT3(t, ctx, "Ben's request, and no other of his, on Dana's phone", func(ctx context.Context) (bool, error) {
@@ -1070,12 +1072,11 @@ func approveUserBot5Session(ctx context.Context, t testing.TB, phone *sdk.Sideca
 		return request != nil && othersCount == 0, nil
 	})
 	shown := awaitUserRecordApprovalItem(ctx, t, phone.GetApprovals(), approvalId)
-	if shown.Kind != sdk.SidecarApprovalKindRequest || shown.Uses != 1 || shown.Agent == nil || shown.Agent.AgentName != userBot5AgentName ||
-		shown.Agent.LevelId != string(sidecar.TeamAgentLevelLook) || !strings.Contains(shown.Text, "to see whether agent "+ref.AgentId.String()) ||
-		!strings.Contains(shown.Text, "They see nothing of what it works on.") {
-		t.Fatalf("Dana's phone did not show what Ben asks for: %+v, session %+v", shown, shown.Agent)
+	if shown.Kind != sdk.SidecarApprovalKindRequest || shown.Uses != 1 ||
+		slices.ContainsFunc(words, func(word string) bool { return !strings.Contains(shown.Text, word) }) {
+		t.Fatalf("Dana's phone did not show what Ben asks for, %q: %+v", words, shown)
 	}
-	s12SdkResult(ctx, t, "let Ben see whether the session works", func(callback sdk.SidecarResultCallback) {
+	s12SdkResult(ctx, t, "approve what Ben asks of the desktop's agents", func(callback sdk.SidecarResultCallback) {
 		userDecideShown(phone.GetApprovals(), shown, sdk.SidecarDecisionApprove, callback)
 	})
 	if err := record.Flush(ctx); err != nil {
@@ -1085,20 +1086,21 @@ func approveUserBot5Session(ctx context.Context, t testing.TB, phone *sdk.Sideca
 }
 
 // In a Team another member tries. The Team's document leaves Dana's own devices to one another until it turns that off
-// (DESIGN-COMPUTE 7.10, QD-2006): her desktop answers her phone, and Ben's laptop never. Once a rule lets members ask, nobody
-// asks for all of her desktop: ur harness request says so and files nothing. Ben asks with ur agents ask for the one
-// session that Dana shows her team, which opens nothing until Dana, whose desktop it is, approves it on her phone. Then
-// Ben sees that session's id and state, of her other session nothing, and may launch nothing, give no task and attach to
-// nothing (QD-2083), until Dana takes it back.
+// (DESIGN-COMPUTE 7.10, QD-2006): her desktop answers her phone, and Ben's laptop never. From then on her phone reads
+// the session in her record alone, as before (owner decision 1144). Once a rule lets members ask, Ben asks with ur
+// harness request, which opens nothing until Dana, whose desktop it is, approves it on her phone. Then Ben sees the
+// agents' ids and states and may launch nothing and attach to nothing (QD-2083), until Dana takes it back. The Team
+// stands from before agent_requests, which nobody has turned on: with it a person's device is asked for one of its
+// agents and never for all of them (DESIGN 16.6).
 func TestE2eUserBot5OtherMember(t *testing.T) {
 	run := newUserVariantRun(t, "BOT-5", "node")
 	requireUserSdkFixture(t)
 	closing := newCaseClose(t, "BOT-5", nil)
 	executable := buildUserGatewayUr(t)
 	closing.leaveOut("two members' devices write the Team's log, each statement of which the case waits for on every device (syncUserBot5)", sidecartest.CaseCheckRecord)
-	closing.leaveOut("no agent of the case is prompted and no file of it is metered", sidecartest.CaseCheckMoney)
+	closing.leaveOut("the case's one turn runs on a model of Dana's own and no file of it is metered", sidecartest.CaseCheckMoney)
 	e2eTestEnv().Run(t, func(t testing.TB) {
-		model := newUserBotFileModel(t, nil)
+		model := newUserBotFileModel(t, userBotFileTurns(t, userBot5Prompt, userBot5Answer, nil))
 		sidecar.UseInferReleaseManifestForTest(t, model.Manifest())
 		world, space := newUserSdkWorld(t, closing.join)
 		defer world.Close()
@@ -1110,16 +1112,23 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 		settings.OwnerDeviceCount = 1
 		settings.Tags = nil
 		settings.SidecarLimits["config_bases_per_min"] = 6000
+		standing := sidecar.RemoveAuthFeaturesImplementedForTest(sidecar.AuthFeatureAgentRequests)
+		defer standing()
 		team, err := world.AddTeamNetwork(ctx, settings)
 		if err != nil {
 			t.Fatal(err)
 		}
+		standing()
 		desktop := team.Owner.Devices()[0]
 		core := desktop.Sidecar()
+		if state := desktop.Follower().Client().State(); state.AuthFeatureOn(sidecar.AuthFeatureAgentRequests) || !state.AuthFeatureOn(sidecar.AuthFeatureEnclaves) {
+			t.Fatalf("the Team's features are %s", state.AuthFeatures())
+		}
 		phone := openUserBot5Phone(ctx, t, space, strings.TrimPrefix(team.Owner.Root, "Bearer "))
 		defer phone.close(t)
 		userFindAdmitPhone(ctx, t, desktop, phone.app)
-		if _, err := createWorldMemberVault(ctx, team.WorldNetwork); err != nil {
+		vaultId, err := createWorldMemberVault(ctx, team.WorldNetwork)
+		if err != nil {
 			t.Fatal(err)
 		}
 		member, laptop := addUserBot5Member(ctx, t, world, team, desktop)
@@ -1149,9 +1158,9 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 			t.Fatal(err)
 		}
 		userBot4AwaitVaultGeneration(ctx, t, phone.app.Core(), phone.app.Core().Identity().SidecarId, teamRecordId, recordKey)
-		desktopRecord, _ := userDayTeamRecord(ctx, t, desktop)
+		desktopRecord := prepareUserBotFileRecord(ctx, t, core)
 		phoneRecord := prepareUserBotFileRecord(ctx, t, phone.app.Core())
-		benRecord, benDirectory := userDayTeamRecord(ctx, t, laptop)
+		benRecord, _ := userDayTeamRecord(ctx, t, laptop)
 
 		if err := core.SetInferLocalEngine(model); err != nil {
 			t.Fatal(err)
@@ -1167,11 +1176,6 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 		}
 		defer agent.Close()
 		runId := agent.Run().Id()
-		unshown, err := harness.NewAgent(ctx, &sidecar.HarnessAgentSpec{Name: userBot5UnshownName, Model: computetest.ScriptedModelDefaultName})
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer unshown.Close()
 
 		registerUserBot5DaemonKey(ctx, t, core)
 		link := newUserBot5Link(ctx, t, core)
@@ -1214,187 +1218,119 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 			session.Close()
 			t.Fatal("Dana's phone attached to her desktop under a policy that turns it off")
 		}
-		// nobody asks for all of a person's device, at the terminal or in the app, and nothing is filed for it
-		hosted := func() []sidecar.DaemonNetwork {
-			return []sidecar.DaemonNetwork{{NetworkId: ben.Identity().NetworkId, Sidecar: ben}}
+		// what the switch leaves on (owner decision 1144): her phone still reads the session in her own record, with a turn
+		// that the desktop made since
+		userBot4Prompt(ctx, t, agent, userBot5Prompt)
+		userBot4Flush(ctx, t, desktopRecord)
+		synced, _ := userBot4Rebuild(ctx, t, phoneRecord, vaultId, runId, core.Identity().SidecarId, computetest.ScriptedModelDefaultName, 1)
+		userBot4AnswerNode(t, synced, userBot5Answer)
+		// Ben asks from his own terminal, and only there
+		ur, benDaemon := newUserModelPolicyDaemon(t, ctx, executable, ben)
+		// Ben gives his computer's unlock for the first link to another device, which his daemon asks (DESIGN-COMPUTE 7.10)
+		atBens := &dueHostPerson{}
+		benDaemon.SetPersonUnlock(atBens)
+		for _, method := range benDaemon.HarnessMethods() {
+			if err := benDaemon.RegisterMethod(method); err != nil {
+				t.Fatal(err)
+			}
 		}
-		methods := append(userCacheRunHarnessMethods(ben), sidecar.DaemonTeamAgentsMethods(hosted)...)
-		ur := newUserModelPolicyCli(t, ctx, executable, ben, methods...)
-		whole := []string{"harness", "request", "--device=" + link.desktopId.String()}
-		if output, err := runUserCliWithoutTty(ur.command(ctx, ur.executable, whole...)); err == nil {
+		device := "--device=" + link.desktopId.String()
+		if output, err := runUserCliWithoutTty(ur.command(ctx, ur.executable, "harness", "request", device)); err == nil {
 			t.Fatalf("a script asked for Ben: %s", output)
 		}
-		if said, err := typeUserBot5Ur(ctx, t, ur, append(whole, "--for=30m")...); err == nil || strings.Contains(said, "[y/N]") ||
-			!strings.Contains(said, "nothing was asked") || !strings.Contains(said, "you ask for one session at a time") {
-			t.Fatalf("Ben asked for all of Dana's desktop: %v\n%s", err, said)
+		// a chaos run loses evs's answer to Ben's request in the Team's record, where Dana must find it once
+		disturbed := run.Disturb(t, world, 0, 1, userLostPush(1, teamRecordId))
+		said, err := askUserBot5Management(ctx, t, ur, device, "--for=30m")
+		waiting := regexp.MustCompile(`\(approval ([0-9a-f-]+)\) and hasn't answered yet`).FindStringSubmatch(said)
+		if err == nil || waiting == nil || !strings.Contains(said, "You could not read its work, start an agent, or open a terminal or a file.") {
+			t.Fatalf("Ben's request did not wait for Dana: %v\n%s", err, said)
 		}
+		approvalId, err := sidecar.ParseId(waiting[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := benRecord.Flush(ctx); err != nil {
+			t.Fatalf("send Ben's request: %v", err)
+		}
+		disturbed()
+		if err := desktopRecord.Ingester().Ingest(ctx, teamRecordId); err != nil {
+			t.Fatalf("take Ben's request into the Team's record: %v", err)
+		}
+		if err := desktopRecord.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+		refuseUserBot5Member(ctx, t, ben, phoneView.harness, runId, "before Dana answers")
+
+		// asked again, in the app or at the terminal, it is the same request, which waits
 		app, err := net6SdkApp(t, ctx, ben, userCacheRunHarnessMethods(ben)).NewHarness("{}")
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, untilMillis := range []int64{0, time.Now().Add(30 * time.Minute).UnixMilli()} {
-			answer, err := app.RequestManagement(link.desktopId.String(), untilMillis)
-			stands := &sidecar.HarnessManagementRequest{}
-			if err != nil || json.Unmarshal([]byte(answer), stands) != nil || *stands != (sidecar.HarnessManagementRequest{
-				Device: link.desktopId.String(), State: sidecar.HarnessManagementBySession}) {
-				t.Fatalf("Ben's app asks for all of Dana's desktop: %s, %v", answer, err)
-			}
+		answer, err := app.RequestManagement(link.desktopId.String(), 0)
+		stands := &sidecar.HarnessManagementRequest{}
+		if err != nil || json.Unmarshal([]byte(answer), stands) != nil || stands.State != sidecar.HarnessManagementWaiting ||
+			stands.ApprovalId != approvalId.String() {
+			t.Fatalf("Ben's app reads his request as %s, %v", answer, err)
 		}
-
-		// Dana shows her team one of her two sessions, which gives nobody anything
-		if list, err := typeUserBot5Ur(ctx, t, ur, "agents", "team"); err != nil || !strings.Contains(list, "nobody shares a session yet") {
-			t.Fatalf("Ben's terminal shows sessions that Dana did not: %v\n%s", err, list)
+		if said, err := askUserBot5Management(ctx, t, ur, device); err == nil || strings.Contains(said, "[y/N]") || !strings.Contains(said, waiting[0]) {
+			t.Fatalf("Ben asked twice: %v\n%s", err, said)
 		}
-		ref := sidecar.TeamAgentRef{DeviceId: link.desktopId, AgentId: agent.Id()}
-		if err := core.ShowTeamAgent(ctx, &sidecar.TeamAgentShowArgs{AgentId: agent.Id(), Shown: true, Confirmed: true}); err != nil {
-			t.Fatalf("show the team one of Dana's sessions: %v", err)
-		}
-		if err := desktopRecord.Flush(ctx); err != nil {
-			t.Fatalf("publish the session that Dana shows: %v", err)
-		}
-		phoneDirectory, _ := openUserTeam6Phone(ctx, t, phone.app)
-		awaitUserBot5Shown(ctx, t, phone.app.Core(), phoneDirectory, ref)
-		awaitUserBot5Shown(ctx, t, ben, benDirectory, ref)
-		refuseUserBot5Member(ctx, t, ben, phoneView.harness, runId, "once Dana shows a session")
-
-		// Ben asks from his own terminal, and only there
-		if output, err := runUserCliWithoutTty(ur.command(ctx, ur.executable, "agents", "ask", ref.String())); err == nil {
-			t.Fatalf("a script asked for Ben: %s", output)
-		}
-		if said, err := typeUserBot5Ur(ctx, t, ur, "agents", "use", ref.String()); err == nil || !strings.Contains(said, "you have no access to "+userBot5AgentName) {
-			t.Fatalf("Ben uses a session that he was not given: %v\n%s", err, said)
-		}
-		ask := func(duration string) sidecar.Id {
-			t.Helper()
-			said, err := typeUserBot5Ur(ctx, t, ur, "agents", "ask", ref.String(), "--for="+duration)
-			asked := regexp.MustCompile(`asked: request ([0-9a-f-]+)\. .+ decides on it`).FindStringSubmatch(said)
-			if err != nil || asked == nil || !strings.Contains(said, "You could see whether it's working, until ") {
-				t.Fatalf("Ben's request did not wait for Dana: %v\n%s", err, said)
-			}
-			approvalId, err := sidecar.ParseId(asked[1])
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := benRecord.Flush(ctx); err != nil {
-				t.Fatalf("send Ben's request: %v", err)
-			}
-			return approvalId
-		}
-		take := func() {
-			t.Helper()
-			if err := desktopRecord.Ingester().Ingest(ctx, teamRecordId); err != nil {
-				t.Fatalf("take Ben's request into the Team's record: %v", err)
-			}
-			if err := desktopRecord.Flush(ctx); err != nil {
-				t.Fatal(err)
-			}
-			refuseUserBot5Member(ctx, t, ben, phoneView.harness, runId, "before Dana answers")
-			if said, err := typeUserBot5Ur(ctx, t, ur, "agents", "team"); err != nil ||
-				!strings.Contains(said, "you asked to see whether it's working: waiting for an answer until ") || strings.Contains(said, "you may ") {
-				t.Fatalf("Ben's terminal shows his request as: %v\n%s", err, said)
-			}
-		}
-		first := ask("20m")
-		take()
-		// asked again, the request that waited is taken back for the new one: Dana is asked one thing. A chaos run loses
-		// evs's answer to it in the Team's record, where she must find it once
-		disturbed := run.Disturb(t, world, 0, 1, userLostPush(1, teamRecordId))
-		approvalId := ask("30m")
-		disturbed()
-		if approvalId == first {
-			t.Fatal("Ben's second request has the first one's id")
-		}
-		take()
-		request, card := approveUserBot5Session(ctx, t, phone.app, phoneRecord, approvalId, teamRecordId, ben.Identity().SidecarId, ref)
+		request, card := approveUserBot5Management(ctx, t, phone.app, phoneRecord, approvalId, teamRecordId, ben.Identity().SidecarId)
 		if err := gate.Inbox().Poll(ctx); err != nil {
 			t.Fatal(err)
 		}
-		// Ben's device files the grant that Dana's yes allows once it has read it, and no other
-		grantId := sidecar.AclGrantId(approvalId, request.Action.PayloadSha256())
-		var given *sidecar.TeamAgentGiven
-		awaitPassiveVaultT3(t, ctx, "what Dana gave Ben", func(ctx context.Context) (bool, error) {
-			if err := ben.ConfigFollower().Client().CatchUp(ctx); err != nil {
-				return false, err
-			}
-			team, err := ben.TeamAgents(ctx)
-			if err != nil {
-				return false, err
-			}
-			if len(team.Agents) != 1 || team.Agents[0].TeamAgentRef != ref {
-				return false, fmt.Errorf("the team's sessions read %+v", team.Agents)
-			}
-			given = team.Agents[0].Given
-			return given != nil, nil
-		})
-		if given.GrantKey != hex.EncodeToString(grantId[:]) || given.Level != sidecar.TeamAgentLevelLook || given.LimitNanoUsd != 0 ||
-			given.UntilMillis != request.Action.Action.GetExpiresMillis() {
-			t.Fatalf("Ben was given %+v by Dana's yes to %s", given, approvalId)
+		if said, err := askUserBot5Management(ctx, t, ur, device); err != nil && !strings.Contains(said, "the network is taking it in") {
+			t.Fatalf("spend Dana's approval: %v\n%s", err, said)
 		}
 		syncUserBot5(ctx, t, core, phone.app.Core(), ben)
 
-		// Ben sees whether that session works, and nothing more
-		if said, err := typeUserBot5Ur(ctx, t, ur, "agents", "team"); err != nil || !strings.Contains(said, userBot5AgentName) ||
-			!strings.Contains(said, ref.String()) || !strings.Contains(said, "you may see whether it's working, until ") ||
-			!strings.Contains(said, "; it waits for a task") || strings.Contains(said, userBot5UnshownName) || strings.Contains(said, unshown.Id().String()) {
+		// Ben manages, and nothing more
+		if said, err := askUserBot5Management(ctx, t, ur, device); err != nil || !strings.Contains(said, "you may manage the agents on device "+link.desktopId.String()) ||
+			!strings.Contains(said, "agent "+agent.Id().String()) || strings.Contains(said, userBot5AgentName) {
 			t.Fatalf("Ben's terminal shows Dana's approval as: %v\n%s", err, said)
 		}
-		if said, err := typeUserBot5Ur(ctx, t, ur, "agents", "use", ref.String(), "Write a note."); err == nil || strings.Contains(said, "[y/N]") ||
-			!strings.Contains(said, "you can only see whether it's working") {
-			t.Fatalf("Ben gave a session a task that he may only look at: %v\n%s", err, said)
+		if linked := atBens.linked(); len(linked) != 1 {
+			t.Fatalf("Ben was asked for his computer's unlock for the devices %q, not for Dana's desktop once", linked)
 		}
+		closeApp := ben.UseMemberReplicaForTest(t)
+		defer closeApp()
 		view, err := ben.OpenHarnessManagement(ctx, phoneView.harness)
 		if err != nil {
-			t.Fatalf("look at Dana's session with her approval: %v", err)
+			t.Fatalf("manage Dana's desktop with her approval: %v", err)
 		}
 		defer view.Close()
 		agents, err := view.Agents(ctx)
 		if err != nil || len(agents) != 1 || agents[0] != (sidecar.HarnessManageAgent{Id: agent.Id(), Status: agents[0].Status}) {
-			t.Fatalf("Ben sees more than the id and state of the session that Dana gave him: %+v, %v", agents, err)
-		}
-		// nor does the link that her yes opened carry a task or a stop, for this session or for the one he knows nothing of
-		for _, id := range []sidecar.Id{agent.Id(), unshown.Id()} {
-			for operation, text := range map[string]string{
-				sidecar.HarnessRpcPrompt: "Write a note.", sidecar.HarnessRpcSteer: "Write a note.", sidecar.HarnessRpcAbort: "",
-			} {
-				if err := view.Command(ctx, id, operation, text); err == nil {
-					t.Fatalf("a %s of Ben's reached session %s on Dana's desktop", operation, id)
-				}
-			}
-		}
-		if calls := model.Calls(); len(calls) != 0 {
-			t.Fatalf("Dana's model was sent %d calls for Ben", len(calls))
+			t.Fatalf("Ben sees more than the ids and states of Dana's agents: %+v, %v", agents, err)
 		}
 		if id, err := view.Launch(ctx, &sidecar.HarnessAgentSpec{Name: "ben-visitor", Model: computetest.ScriptedModelDefaultName}); err == nil {
 			t.Fatalf("Ben launched %s on Dana's desktop", id)
 		}
 		if session, err := ben.AttachRemoteHarness(ctx, phoneView.harness, runId); err == nil {
 			session.Close()
-			t.Fatal("Dana's approval let Ben attach to the run")
+			t.Fatal("Dana's approval to manage let Ben attach to the run")
 		}
-		if list, err := ben.DaemonHarnessSnapshot(ctx, "", false); err != nil || len(list.Harnesses) != 0 {
+		if list, err := ben.RemoteHarnessSnapshot(ctx, "", false); err != nil || len(list.Harnesses) != 0 {
 			t.Fatalf("Dana's approval listed her devices to Ben: %+v, %v", list, err)
 		}
 
-		if agents, err := view.Agents(ctx); err != nil || len(agents) != 1 {
-			t.Fatalf("what was refused ended the view that Dana's approval opened: %+v, %v", agents, err)
-		}
-
 		// Dana takes it back: the open view ends too
-		if err := core.EndTeamAgentAccess(ctx, &sidecar.TeamAgentEndArgs{GrantKey: given.GrantKey, Confirmed: true}); err != nil {
-			t.Fatalf("take back what Ben was given: %v", err)
+		grantId := sidecar.AclGrantId(approvalId, request.Action.PayloadSha256())
+		if err := sidecar.NewAclGrantFiler(core, desktop.Follower().AclEngine()).Revoke(ctx, grantId[:], sidecar.SidecarActConfirmed, nil); err != nil {
+			t.Fatalf("take Ben's grant back: %v", err)
 		}
 		syncUserBot5(ctx, t, core, phone.app.Core(), ben)
 		if agents, err := view.Agents(ctx); err == nil {
 			t.Fatalf("the view Ben had open still answers: %+v", agents)
 		}
 		view.Close()
+		closeApp()
 		refuseUserBot5Member(ctx, t, ben, phoneView.harness, runId, "after Dana took it back")
-		if said, err := typeUserBot5Ur(ctx, t, ur, "agents", "use", ref.String()); err == nil || !strings.Contains(said, "you have no access to "+userBot5AgentName) {
+		if said, err := askUserBot5Management(ctx, t, ur, device, "--status"); err == nil || !strings.Contains(said, "you have no request for device") {
 			t.Fatalf("Ben's terminal shows what Dana took back as: %v\n%s", err, said)
 		}
 		const opened = "run opened on the desktop"
 		closing.Effects().Did(opened, userBot5AgentName)
-		closing.Effects().Did(opened, userBot5UnshownName)
 		closing.Effects().Refused(opened, "ben-visitor")
 		closing.Effects().Read(opened, func(context.Context) ([]string, error) {
 			names := []string{}
@@ -1403,9 +1339,9 @@ func TestE2eUserBot5OtherMember(t *testing.T) {
 			}
 			return names, nil
 		})
-		plantUserBotWords(closing, map[string][]string{"an agent's name": {userBot5AgentName, userBot5UnshownName}})
-		showUserBotAgents(closing, "desktop", "Dana's own agents", []string{agent.Name(), unshown.Name()}, userBot5AgentName, userBot5UnshownName)
-		showUserBotOutput(closing, "phone", "what Ben asks for", card, "to see whether agent "+agent.Id().String(), "They see nothing of what it works on.", strings.ReplaceAll(link.desktopId.String(), "-", ""))
+		plantUserBotWords(closing, map[string][]string{"an agent's name": {userBot5AgentName}})
+		showUserBotAgents(closing, "desktop", "Dana's own agents", []string{agent.Name()}, userBot5AgentName)
+		showUserBotOutput(closing, "phone", "what Ben asks for", card, "manage existing sessions", "cannot start sessions", strings.ReplaceAll(link.desktopId.String(), "-", ""))
 		closing.finish(ctx, t)
 		run.Complete()
 	})

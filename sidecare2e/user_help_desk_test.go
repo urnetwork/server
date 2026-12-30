@@ -379,6 +379,35 @@ func help1ToolText(t testing.TB, model *computetest.ScriptedModel, callId string
 	return ""
 }
 
+// The lines about support's items that the model read before it made the call callId, in order.
+func help1NoticesBefore(t testing.TB, model *computetest.ScriptedModel, callId string) []string {
+	t.Helper()
+	for _, call := range slices.Backward(model.Calls()) {
+		if call.Request == nil {
+			continue
+		}
+		notices := []string{}
+		for _, message := range call.Request.Messages {
+			if message == nil {
+				continue
+			}
+			if message.Role == sidecar.InferRoleTool && message.ToolCallId == callId {
+				return notices
+			}
+			if message.Role != sidecar.InferRoleUser {
+				continue
+			}
+			for line := range strings.Lines(message.Text()) {
+				if line = strings.TrimSpace(line); strings.HasPrefix(line, "support item ") {
+					notices = append(notices, line)
+				}
+			}
+		}
+	}
+	t.Fatalf("no model was given what the call %s came to", callId)
+	return nil
+}
+
 // The message sent waits for Sam: it is at no workspace, and his phone shows the whole of it. He decides it there.
 // Answers the request as his phone read it.
 func (self *help1Desk) decide(ctx context.Context, t testing.TB, place *help1Place, sent *help1Sent, text string, verdict string) *sidecar.RecordPendingApproval {

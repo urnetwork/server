@@ -41,6 +41,7 @@ import (
 	"github.com/urnetwork/server/sidecart3"
 	"github.com/urnetwork/server/taskworker/work"
 	"github.com/urnetwork/sidecar"
+	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/protocol/bridge"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -50,17 +51,21 @@ const (
 	// the first three seats together, and one further seat
 	userPay6BasePrice     = "price_fixture_team_seats"
 	userPay6SeatPrice     = "price_fixture_team_seat"
+	userPay6ProPrice      = "price_fixture_pro"
 	userPay6StripeSession = "cs_fixture_team"
 	userPay6Subscription  = "sub_fixture_team"
 	userPay6FirstInvoice  = "in_fixture_team_first"
 	userPay6IncludedSeats = 3
 	userPay6MonthlyCents  = 1000
-	// What the limits route reports of storage on every plan here, no limit: our servers hold the log of each network, and
-	// its storage stays with us for it (owner decisions 1188 and 1341).
-	userPay6HostedStorage = -1
-	// What Sam stores with us, and the half of it that Pro includes without credit.
-	userPay6StoredBytes      = 1024 * 1024
-	userPay6ProIncludedBytes = userPay6StoredBytes / 2
+	// What the limits route reports of storage: no plan limit while our servers hold the network's log, which they do until
+	// its person moved it home (owner decision 1188), and beside it what the plan stores there without credit (owner
+	// decision 1341): Pro's amount, nothing once a plan ended, and no end for a network that never had one.
+	userPay6HostedStorage    = -1
+	userPay6ProStorage       = 1024 * 1024
+	userPay6EndedPlanStorage = 0
+	userPay6NoPlanStorage    = -1
+	// twice what Pro includes
+	userPay6StoredBytes = 2 * userPay6ProStorage
 	// The plans' concurrent_clients: two for Community, and one more for Sam's Pro.
 	userPay6FreeDevices = 2
 	userPay6ProDevices  = 3
@@ -125,7 +130,7 @@ func runUserPay6Plans(ctx context.Context, world *computeLedgerStripeFixture, co
 		"config_bases_per_min": 6000,
 	})()
 	defer model.Testing_SetSidecarLimits(model.NetworkTierPro, map[string]int64{
-		"config_bases_per_min": 6000, "storage": userPay6ProIncludedBytes,
+		"config_bases_per_min": 6000,
 	})()
 	defer model.Testing_SetEnforceConcurrentClients(true)()
 	defer model.Testing_SetConcurrentClientsLimit(userPay6FreeDevices, userPay6TeamDevices)()
@@ -162,15 +167,16 @@ func runUserPay6Plans(ctx context.Context, world *computeLedgerStripeFixture, co
 	companion.stage(userPay6StoreTeam)
 }
 
-// Sam's network is from before networks kept their own logs, so its storage
-// stays with us on every plan. Pro lifts his device and transfer limits and
-// refuses a hosted write past what it includes, for which a compute plan's
-// credit then pays. Each refund brings the limits it lifted back.
+// Our servers hold Sam's log, from before networks kept their own. Pro lifts his
+// device and transfer limits and stores what it includes with us; past that a
+// write is refused, which a compute plan's credit then pays for. Each refund
+// brings the limits it lifted back.
 func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFixture, companion *userPay6Companion) {
 	t := world.t
 	t.Helper()
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
+	defer model.Testing_SetNetworkStorageIncluded(userPay6ProStorage, userPay6EndedPlanStorage)()
 	signingStore := world.markets.AppStore
 	appSettings := computetest.DefaultFakeStoresSettings().AppStore
 	const planId = "supporter_monthly_26"
@@ -216,13 +222,13 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 		notice := signingStore.Notifications().Last("REFUND")
 		for range 2 {
 			postUserHomeDowngradeAppleEvent(ctx, t, world.World, notice)
-			requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierFree, userPay6FreeDevices, sidecar.QuotaStorageRuleStays)
+			requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierFree, userPay6FreeDevices, sidecar.QuotaStorageRuleStays, userPay6EndedPlanStorage)
 		}
 		requireUserHomeDowngradeExit(ctx, t, sam.NetworkId, model.NetworkTierPro)
 		requireUserPay6TransferEnd(ctx, t, world.World, laptop, phone)
 	}
 
-	requireUserPay6Limits(ctx, t, world.World, laptop, model.NetworkTierFree, userPay6FreeDevices, sidecar.QuotaStorageRuleStays)
+	requireUserPay6Limits(ctx, t, world.World, laptop, model.NetworkTierFree, userPay6FreeDevices, sidecar.QuotaStorageRuleStays, userPay6NoPlanStorage)
 	repoId, err := sam.CreateSharedRepo(ctx, protocol.RepoGrantRole_REPO_GRANT_ROLE_WRITER)
 	if err != nil {
 		t.Fatal(err)
@@ -254,7 +260,7 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 		appSettings.AppAppleId, appSettings.Environment, planId)
 	defer func() { restoreVerifier() }()
 	plan := subscribe(planId, 9990)
-	requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierPro, userPay6ProDevices, sidecar.QuotaStorageRuleStays)
+	requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierPro, userPay6ProDevices, sidecar.QuotaStorageRuleStays, userPay6ProStorage)
 	devices, err := sam.AddSidecars(ctx, 1, nil)
 	if err != nil || len(devices) != 1 {
 		t.Fatalf("Pro did not admit a third device (%v)", err)
@@ -268,14 +274,15 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 	}
 	// Feed the real quota writer an exact hosted-byte count, so the fixture meets the limit without storing it.
 	const path, contents = "paid-plan.txt", "Sam's shared synthetic plan notebook."
+	// Sam has no credit, so nothing is set aside of what the part above Pro's amount costs.
 	unpaid := &sidecar.QuotaRefusal{
 		LimitKey: model.QuotaLimitKeyComputeBalance, Upgrade: true,
-		Limit: world.settings.StorageRetentionTargetNanoUsd(userPay6StoredBytes - userPay6ProIncludedBytes),
+		Limit: computemodel.DefaultComputeLedgerSettings().StorageRetentionTargetNanoUsd(userPay6StoredBytes - userPay6ProStorage),
 	}
 	refreshUserPay6Storage(ctx, t, world.World, sam.NetworkId, unpaid)
 	requireUserPay6StorageRefusal(ctx, t, writer, reader, path, unpaid)
 	refund(plan)
-	t.Log("PAY-6 Pro lifted Sam's device and transfer limits, refused storage past what it includes, and its refund took them back")
+	t.Log("PAY-6 Pro lifted Sam's device and transfer limits, stored what it includes and no more, and its refund took them back")
 	companion.stage(userPay6ProRefund)
 
 	restoreVerifier()
@@ -283,7 +290,7 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 		appSettings.AppAppleId, appSettings.Environment, computePlanId)
 	computePlan := subscribe(computePlanId, 14_990)
 	postUserHomeDowngradeAppleEvent(ctx, t, world.World, signingStore.Notifications().Last("SUBSCRIBED/INITIAL_BUY"))
-	requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierPro, userPay6ProDevices, "")
+	requireUserPay6Limits(ctx, t, world.World, phone, model.NetworkTierPro, userPay6ProDevices, "", userPay6ProStorage)
 	// Community's empty allowance marked the network spent, and evs takes no write from a spent network. taskworker's
 	// pass, every minute, takes the mark off once a balance has room (§20.6).
 	passed, err := work.QuotaSpentPass(&work.QuotaSpentPassArgs{}, session.NewLocalClientSession(ctx, "", nil))
@@ -293,7 +300,7 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 	refreshUserPay6Storage(ctx, t, world.World, sam.NetworkId, nil)
 	written := requireUserHomeDowngradeWrite(ctx, t, writer, path, contents)
 	requireUserHomeDowngradeRead(ctx, t, reader, path, contents, written, laptop.Sidecar().Identity().SidecarId)
-	t.Log("PAY-6 a compute plan's credit paid for Sam's further storage")
+	t.Log("PAY-6 a compute plan's credit pays for what Sam stores past Pro's amount")
 	companion.stage(userPay6PaidWrite)
 	companion.checkpointAt(ctx, world, userPay6PaidWrite, phone, laptop, reader, path, contents, written, model.NetworkTierPro)
 
@@ -313,10 +320,11 @@ func checkUserPay6PersonalTier(ctx context.Context, world *computeLedgerStripeFi
 	companion.checkpointAt(ctx, world, userPay6RefundRead, phone, laptop, reader, path, contents, written, model.NetworkTierFree)
 }
 
-// Omar pays the App Store, and a Stripe subscription he had started bills too.
-// A new web checkout is refused. Each market's period is credited once with
-// one allowance of data between them, and the App Store's refund leaves him the
-// Pro that Stripe still bills.
+// Omar pays the App Store for Pro and then buys it by card too. A payment is
+// always taken (owner, 2026-12-22): the page to pay opens, and the month it sells
+// is credited once and starts where the App Store's ends, so one allowance of data
+// is there between them. Another plan by card is refused, though the first still
+// waits. The App Store's refund has the card's month begin, and Omar keeps Pro.
 func checkUserPay6TwoMarkets(ctx context.Context, world *computeLedgerStripeFixture) {
 	t := world.t
 	t.Helper()
@@ -352,29 +360,82 @@ func checkUserPay6TwoMarkets(ctx context.Context, world *computeLedgerStripeFixt
 		"subscription": stripeSubscription,
 		"lines": map[string]any{"object": "list", "data": []map[string]any{{
 			"id": "il_fixture_pro", "type": "subscription", "subscription": subscriptionId, "amount": cents, "currency": "usd",
-			"price": map[string]string{"id": "price_fixture_pro"}, "period": map[string]int64{"start": started.Unix(), "end": ends.Unix()},
+			"price": map[string]string{"id": userPay6ProPrice}, "period": map[string]int64{"start": started.Unix(), "end": ends.Unix()},
 		}}},
 	})
-	opened := atomic.Int64{}
-	mux.HandleFunc("POST /v1/checkout/sessions", func(w http.ResponseWriter, _ *http.Request) {
-		opened.Add(1)
-		http.Error(w, "the person already pays for Pro", http.StatusConflict)
+	// the page to pay, open until Omar has paid there
+	const sessionId = "cs_fixture_pro"
+	page := func(paid bool) map[string]any {
+		session := map[string]any{
+			"id": sessionId, "object": "checkout.session", "status": "open", "payment_status": "unpaid", "mode": "subscription", "ui_mode": "hosted",
+			"url": "https://checkout.stripe.example/c/" + sessionId, "client_reference_id": networkId.String(), "created": started.Unix(),
+		}
+		if paid {
+			session["status"], session["payment_status"] = "complete", "paid"
+			session["subscription"], session["invoice"], session["customer"] = subscriptionId, invoiceId, "cus_fixture_pro"
+		}
+		return session
+	}
+	paid := atomic.Bool{}
+	forms := make(chan url.Values, 8)
+	mux.HandleFunc("POST /v1/checkout/sessions", func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		select {
+		case forms <- r.PostForm:
+		default:
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(page(false))
+	})
+	mux.HandleFunc("GET /v1/checkout/sessions/"+sessionId, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(page(paid.Load()))
 	})
 	private := httptest.NewServer(mux)
 	defer private.Close()
 	defer installUserPay6Stripe(t, private)()
 
-	requireCheckoutRefused := func() {
+	checkout := func() *controller.StripeCreateCheckoutSessionResult {
 		t.Helper()
 		status, body, err := world.T3().Api().Call(ctx, http.MethodPost, "/stripe/create-checkout-session", store.root,
 			&controller.StripeCreateCheckoutSessionArgs{ItemId: controller.StripeItemProMonthly, StorefrontCountry: "US", UiMode: controller.StripeUiModeHosted})
 		result := &controller.StripeCreateCheckoutSessionResult{}
-		if err != nil || status != http.StatusOK || json.Unmarshal(body, result) != nil || result.Error == nil ||
-			result.Error.Code != controller.PurchaseErrorCodeAlreadySubscribed || opened.Load() != 0 {
-			t.Fatalf("a second Pro checkout answered HTTP %d, %+v, with %d sessions opened (%v)", status, result.Error, opened.Load(), err)
+		if err != nil || status != http.StatusOK || json.Unmarshal(body, result) != nil {
+			t.Fatalf("a Pro checkout answered HTTP %d (%v)", status, err)
+		}
+		return result
+	}
+	requireCheckoutRefused := func() {
+		t.Helper()
+		if result := checkout(); result.Error == nil || result.Error.Code != controller.PurchaseErrorCodeAlreadySubscribed || len(forms) != 0 {
+			t.Fatalf("a second Pro checkout by card answered %+v, with %d sessions opened", result.Error, len(forms))
 		}
 	}
-	requireCheckoutRefused()
+	// the card's month, as it is credited
+	cardMonth := func() (from time.Time, to time.Time) {
+		t.Helper()
+		term := model.GetProTerm(ctx, networkId, model.SubscriptionMarketStripe, invoiceId)
+		if term == nil {
+			t.Fatal("the paid month by card is credited nowhere")
+		}
+		return term.StartTime, term.PaidEndTime
+	}
+
+	storeEnd := model.GetPaidProCoverEnd(ctx, networkId, server.NowUtc())
+	if storeEnd == nil || !storeEnd.After(started) {
+		t.Fatalf("the App Store's month ends at %v", storeEnd)
+	}
+	if result := checkout(); result.Error != nil || result.CheckoutUrl != "https://checkout.stripe.example/c/"+sessionId || len(forms) != 1 {
+		t.Fatalf("Pro by card beside the App Store's answered %+v at %q, with %d sessions opened", result.Error, result.CheckoutUrl, len(forms))
+	}
+	if form := <-forms; form.Get("mode") != "subscription" || form.Get("line_items[0][price]") != userPay6ProPrice || form.Get("line_items[0][quantity]") != "1" ||
+		form.Has("line_items[1][price]") || form.Get("client_reference_id") != networkId.String() || form.Has("subscription_data[trial_period_days]") {
+		t.Fatalf("the page to pay for Pro by card sells %v", form)
+	}
+	paid.Store(true)
 	for range 2 {
 		deliverUserPay6Invoice(ctx, world, "evt_fixture_pro_first", controller.StripeEventInvoiceObject{
 			Id: invoiceId, Total: cents, Customer: "cus_fixture_pro", Currency: "usd", BillingReason: "subscription_create",
@@ -385,16 +446,23 @@ func checkUserPay6TwoMarkets(ctx context.Context, world *computeLedgerStripeFixt
 				allowances++
 			}
 		}
-		apple := model.GetLastSubscriptionRenewal(ctx, networkId, model.SubscriptionTypeSupporter, model.SubscriptionMarketApple)
-		card := model.GetLastSubscriptionRenewal(ctx, networkId, model.SubscriptionTypeSupporter, model.SubscriptionMarketStripe)
-		if allowances != 1 || apple == nil || card == nil || card.TransactionId != invoiceId || !card.StartTime.Equal(started) {
-			t.Fatalf("two markets billing one month left %d allowances, the App Store's period %+v and Stripe's %+v", allowances, apple, card)
+		from, to := cardMonth()
+		if allowances != 1 || !from.Equal(*storeEnd) || to.Sub(from) != ends.Sub(started) {
+			t.Fatalf("with two markets paid there are %d allowances, the App Store's month ends at %s and the card's runs from %s to %s, want %s long",
+				allowances, storeEnd, from, to, ends.Sub(started))
 		}
 	}
+	requireCheckoutRefused()
 	if err := store.store.Refund(purchase.TransactionId); err != nil {
 		t.Fatal(err)
 	}
 	postUserHomeDowngradeAppleEvent(ctx, t, world.World, store.store.Notifications().Last("REFUND"))
+	// the hourly task, which has a month that waits begin once nothing paid runs before it
+	refunded := server.NowUtc()
+	model.RebaseQueuedGiftYears(ctx, refunded)
+	if from, to := cardMonth(); from.After(server.NowUtc()) || to.Sub(from) != ends.Sub(started) {
+		t.Fatalf("the App Store's month went back at %s, and the card's runs from %s to %s", refunded, from, to)
+	}
 	requireUserHomeDowngradeTier(ctx, t, networkId, model.NetworkTierPro)
 	if at, _, ended := model.NetworkDowngradeTime(ctx, networkId); ended {
 		t.Fatalf("the App Store's refund started a downgrade at %s while Stripe bills Pro", at)
@@ -513,17 +581,23 @@ func callUserPay6Control(ctx context.Context, t testing.TB, world *World, device
 
 // Drains stored-byte deltas before setting the fixture count, then starts
 // EVS with the independently checked quota snapshot for the effective tier.
+// At what Pro includes nothing is refused, whatever want is past it.
 func refreshUserPay6Storage(ctx context.Context, t testing.TB, world *World, networkId server.Id, want *sidecar.QuotaRefusal) {
 	t.Helper()
 	if err := world.Stop(WorldBlockEvs); err != nil {
 		t.Fatal(err)
 	}
-	if err := model.SetNetworkStoredByteCount(ctx, networkId, userPay6StoredBytes); err != nil {
-		t.Fatal(err)
-	}
-	refusal, err := worldStorageOverLimit(ctx, networkId)
-	if err != nil || (refusal == nil) != (want == nil) || (refusal != nil && *refusal != *want) {
-		t.Fatalf("storage quota after EVS drained was %+v, want %+v (%v)", refusal, want, err)
+	for _, stored := range []struct {
+		byteCount int64
+		refusal   *sidecar.QuotaRefusal
+	}{{byteCount: userPay6ProStorage}, {byteCount: userPay6StoredBytes, refusal: want}} {
+		if err := model.SetNetworkStoredByteCount(ctx, networkId, stored.byteCount); err != nil {
+			t.Fatal(err)
+		}
+		refusal, err := worldStorageOverLimit(ctx, networkId)
+		if err != nil || (refusal == nil) != (stored.refusal == nil) || (refusal != nil && *refusal != *stored.refusal) {
+			t.Fatalf("storage quota with %d bytes after EVS drained was %+v, want %+v (%v)", stored.byteCount, refusal, stored.refusal, err)
+		}
 	}
 	if err := world.Start(WorldBlockEvs); err != nil {
 		t.Fatal(err)
@@ -553,10 +627,11 @@ func requireUserPay6StorageRefusal(ctx context.Context, t testing.TB, writer, re
 }
 
 // Reads the actual tier's enforced caps with the enrolled device credential, and that the network's connected devices
-// are counted. The tier and its device cap change with the plan, at once and together. By which rule the storage is with
-// us, "" for the plan's own, is in a snapshot that api keeps for a few seconds (§20.7), so a read that starts after a
-// whole snapshot's life must have it.
-func requireUserPay6Limits(ctx context.Context, t testing.TB, world *World, device *sidecart3.T3Device, tier model.NetworkTier, devices int64, storageRule string) {
+// are counted. The tier and its device cap change with the plan. Our servers hold the network's log on every plan, by the
+// rule storageRule, "" for the plan's own, and included is what the plan stores there without credit, left out for a
+// Team, whose amount follows its seats. Rule and amount are in a snapshot that api keeps for a few seconds (§20.7), so a
+// read that starts after a whole snapshot's life must have them.
+func requireUserPay6Limits(ctx context.Context, t testing.TB, world *World, device *sidecart3.T3Device, tier model.NetworkTier, devices int64, storageRule string, included ...int64) {
 	t.Helper()
 	snapshotTtl := model.GetNetworkDowngradeGraceSettings().SnapshotTtl
 	ticker := time.NewTicker(100 * time.Millisecond)
@@ -565,16 +640,19 @@ func requireUserPay6Limits(ctx context.Context, t testing.TB, world *World, devi
 		fresh := snapshotTtl <= time.Since(begin)
 		status, body, err := world.T3().Api().Call(ctx, http.MethodGet, "/sidecar/limits", device.Bearer(), nil)
 		limits := &sidecar.QuotaLimits{}
-		if err != nil || status != http.StatusOK || json.Unmarshal(body, limits) != nil || !limits.Enforced || limits.Tier != string(tier) ||
-			limits.Limits[sidecar.QuotaLimitKeyConcurrentClients] != devices || limits.Limits["storage"] != userPay6HostedStorage ||
-			limits.StorageHosted == nil || !*limits.StorageHosted || fresh && limits.StorageRule != storageRule {
-			t.Fatalf("read %s plan limits (HTTP %d, tier %q, enforced %t, devices %d, storage %d by the rule %q, a snapshot's life after the plan %t, %v)", tier, status,
-				limits.Tier, limits.Enforced, limits.Limits[sidecar.QuotaLimitKeyConcurrentClients], limits.Limits["storage"], limits.StorageRule, fresh, err)
+		if err != nil || status != http.StatusOK || json.Unmarshal(body, limits) != nil {
+			t.Fatalf("read %s plan limits (HTTP %d, %v): %s", tier, status, err, body)
+		}
+		stores := limits.StorageRule == storageRule && (len(included) == 0 || limits.StorageIncluded == included[0])
+		if !limits.Enforced || limits.Tier != string(tier) || limits.Limits[sidecar.QuotaLimitKeyConcurrentClients] != devices ||
+			limits.Limits["storage"] != userPay6HostedStorage || limits.StorageHosted == nil || !*limits.StorageHosted || fresh && !stores {
+			t.Fatalf("read %s plan limits, want %d devices and %d bytes included by the rule %q, a snapshot's life after the plan %t: %s", tier, devices, included,
+				storageRule, fresh, body)
 		}
 		if limits.DevicesConnected == nil || *limits.DevicesConnected < 1 {
 			t.Fatalf("read %s plan limits with no connected device counted, though %s is", tier, device.Name)
 		}
-		if limits.StorageRule == storageRule {
+		if stores {
 			return
 		}
 		select {
@@ -665,8 +743,7 @@ func buyUserPay6Team(ctx context.Context, world *computeLedgerStripeFixture, set
 		t.Fatal(err)
 	}
 	owner.devices, team.Clients = clients, clients
-	requireUserPay6Limits(ctx, t, world.World, team.Owner.Devices()[0], model.NetworkTierTeam,
-		userPay6TeamDevices, "")
+	requireUserPay6Limits(ctx, t, world.World, team.Owner.Devices()[0], model.NetworkTierTeam, userPay6TeamDevices, "")
 	return team
 }
 
@@ -1420,10 +1497,12 @@ func installUserPay6Stripe(t testing.TB, private *httptest.Server) func() {
 checkout:
   success_url: https://billing.example/complete
   cancel_url: https://billing.example/cancel
+subscription_prices:
+  monthly: %s
 team_prices:
   seats_month: %s
   seat_month: %s
-`, userPay6BasePrice, userPay6SeatPrice))
+`, userPay6ProPrice, userPay6BasePrice, userPay6SeatPrice))
 	previousBackend := stripe.GetBackend(stripe.APIBackend)
 	stripe.SetBackend(stripe.APIBackend, stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{
 		URL: stripe.String(private.URL), HTTPClient: private.Client(), MaxNetworkRetries: stripe.Int64(0),

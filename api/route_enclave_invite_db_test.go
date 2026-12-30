@@ -739,6 +739,21 @@ func TestEnclaveInviteKeeperStart(test *testing.T) {
 		self.revoke(left)
 		self.mint(self.bearer, leftId, 2)
 
+		// a start of the keeper's that failed before it ran rests on the loss before it, unless a person stopped it
+		again := func(failed enclaveInviteRoom) server.Id {
+			t.Helper()
+			failed.enclaveId, failed.incarnation = server.NewId(), 2
+			failed.state, failed.cause, failed.vmGone = protocol.EnclaveState_ENCLAVE_STATE_FAILED, computeservice.EnclaveCauseTimeout, true
+			self.lost(enclaveInviteRoom{enclaveId: failed.enclaveId})
+			self.room(failed)
+			self.room(enclaveInviteRoom{enclaveId: failed.enclaveId, incarnation: 3, keeperStart: true})
+			self.admit(failed.enclaveId, false)
+			return failed.enclaveId
+		}
+		self.mint(self.bearer, again(enclaveInviteRoom{keeperStart: true}), 3)
+		self.refused("a person's stop of the failed start", self.bearer, again(enclaveInviteRoom{keeperStart: true, stopAsked: true}), 3)
+		self.refused("a person's failed start", self.bearer, again(enclaveInviteRoom{}), 3)
+
 		// the third such start in a week, until the first of them is older
 		weekId := server.NewId()
 		self.lost(enclaveInviteRoom{enclaveId: weekId, age: 30 * 24 * time.Hour})

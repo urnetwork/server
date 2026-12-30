@@ -26,29 +26,7 @@ files:
   server/sidecare2e/user_site_journey_test.go: the root's apex as an old address of the web app, which the site redirects to ur.io
   sidecar/sidecartest/fault/gate_m5.go: M5's exit gate item, which quotes §23.4's row on moving platform names and company MX off the root before the NS switch
   sidecar/sidecartest/fault/gate_m5_test.go: the same gate item's title, which the M5 gate's test names
-  connect/log_domain_scrub.go: the platform's own names, which a log line keeps
-  connect/log_domain_scrub_test.go: a log line with those names
-  server/controller/log_file_scrub_domains_test.go: a log line with the platform's own names, which the scrub keeps
-  server/ctwatch/ctwatch.go: the domains whose issued certificates are watched
-  server/ctwatch/ctwatch_test.go: the same domains
-  server/ctwatch/certspotter_test.go: an issuance of a watched domain
-  server/dnswatch/dnswatch.go: the domains whose DNS records are watched
-  server/dnswatch/dnswatch_test.go: the same domains
-  server/mcp/enclave_test.go: an enclave's MCP address under the root
   sidecar/git_host_setup_test.go: an author's address with letters outside ASCII
-  sidecar/protocol/listeners_descriptor_test.go: a device's private name under the root
+  sidecar/go_app_dial_test.go: the platform's own names, which no Go app may connect to
   sidecar/provider_key_address.go: the platform's own names, which no provider's address may carry
   sidecar/provider_key_address_test.go: the same names, refused
-  server/echctl/main_test.go: an enclave's MCP host under the root, whose records are printed
-  server/model/mail_dns_reader_size_test.go: a network's mail domain at the length that the root gives it, which the size of its answer turns on
-  server/nginx/ech_split_bootstrap_test.go: the root under which the split takes an enclave's MCP host
-  server/nginx/ech_split_test.go: the same root, and the names under and beside it that the split tells apart
-  server/sidecare2e/user_attach_paths_test.go: the root's apex, whose addresses redirect to the app
-  server/sidecare2e/user_site_journey_test.go: the old addresses of the web app, which redirect
-  sidecar/cli/cmd_mcp_enclave_test.go: an enclave's MCP address under the root
-  sidecar/go_app_dial_test.go: the platform's own names, which an app's program may not dial
-  sidecar/mail_burner_test.go: a network's mail domain at the length that the root gives it
-  sidecar/mcpbridge/bridge_test.go: an enclave's MCP host under the root
-  sidecar/mcpbridge/resolve_test.go: the same host, and the root that it is resolved under
-  sidecar/mcpenclave/mcpenclave_test.go: the audiences of an enclave's tokens, which are its MCP addresses
-  sidecar/tls_http_test.go: a visitor's header with a dot in its name, spelled as the root is

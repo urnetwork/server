@@ -44,9 +44,6 @@ const (
 // Names the file in which the image's `ur gateway token` notes, for each token it gives, the time and when it ends.
 const userImportRoomTimesEnv = "UR_IMPORT_ROOM_TOKEN_TIMES"
 
-// Names, to the container's end of the git pipe, the folder that is the container's root.
-const userImportRoomRootEnv = "UR_IMPORT_ROOM_ROOT"
-
 // The image's ur: the release's own, but for the two commands only the image's build has.
 const userImportRoomUr = `#!/bin/sh
 case "$1" in
@@ -267,19 +264,19 @@ func (self *userImportRoomSystem) Run(_ context.Context, command *sidecar.Enclav
 			dir = filepath.Join(self.root, name)
 		}
 	}
-	if self.workers && sidecar.EnclaveContainerWorkerArgForTest(argv[1:]) {
-		// the image's read-only ur, whose worker this binary runs over the folder that is the container's root
-		return self.start(command, filepath.Join(self.bin, userImportRoomUrName), append([]string{userImportRoomUrName, userImportRoomWorker, self.root}, argv[1:]...), self.root)
+	if sidecar.GitContainerWorkerCommandForTest(argv) || self.workers && sidecar.EnclaveContainerWorkerArgForTest(argv[1:]) {
+		// the image's read-only ur, whose worker this binary runs over the folder that is the container's root: the store of
+		// a repository lies in there too. The room's git names its folder as the runner has it.
+		worker := []string{userImportRoomUrName, userImportRoomWorker, self.root}
+		for _, argument := range argv[1:] {
+			if inside, found := strings.CutPrefix(argument, self.root); found {
+				argument = filepath.Join("/", inside)
+			}
+			worker = append(worker, argument)
+		}
+		return self.start(command, filepath.Join(self.bin, userImportRoomUrName), worker, self.root)
 	}
 	found, err := userImportRoomProgram(argv[0], command.Env)
-	if sidecar.GitContainerWorkerCommandForTest(argv) {
-		// the image's read-only ur, whose worker this test binary is (user_import_repository_test.go)
-		argv = append([]string{userImportRoomUrName}, argv[1:]...)
-		found, err = filepath.Join(self.bin, userImportRoomUrName), nil
-		worker := *command
-		worker.Env = append(slices.Clone(command.Env), userImportRoomRootEnv+"="+self.root)
-		command = &worker
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -422,7 +419,7 @@ func (self *userImportRoom) prepare(executable string) error {
 	self.env = []string{
 		"HOME=" + self.path("home"), "XDG_RUNTIME_DIR=" + self.path("run"), "XDG_STATE_HOME=" + self.path("state"),
 		"XDG_CONFIG_HOME=" + self.path("config"), "UR_INSTANCE=" + userImportRoomInstance,
-		"PATH=" + self.path("bin") + ":/usr/local/bin:/usr/bin:/bin", "TERM=dumb",
+		"PATH=" + self.searchPath(), "TERM=dumb",
 		userImportRoomTimesEnv + "=" + self.path("token-times"),
 	}
 	// the image's ur finds the container's socket at its one path, whatever its session's environment names; this one
@@ -445,6 +442,18 @@ func (self *userImportRoom) path(name string) string {
 	return filepath.Join(self.root, name)
 }
 
+// Where the room finds a program by its name.
+func (self *userImportRoom) searchPath() string {
+	folders := []string{self.path("bin")}
+	if self.product != nil && self.product.hosted {
+		// the link that the daemon leaves in the container's own /usr/local/bin leads nowhere on the runner, so the folders of
+		// the harness that it laid down are named themselves
+		harness := filepath.Join(self.root, "usr/local/lib/ur-harness")
+		folders = append(folders, harness, filepath.Join(harness, "bin"))
+	}
+	return strings.Join(append(folders, "/usr/local/bin", "/usr/bin", "/bin"), ":")
+}
+
 // A release's container, over this room's paths and the runner's one user.
 func (self *userImportRoom) fitContainer(settings *sidecar.EnclaveContainerSettings) {
 	// no user namespace here: the container's root is the runner's own user
@@ -453,7 +462,7 @@ func (self *userImportRoom) fitContainer(settings *sidecar.EnclaveContainerSetti
 		// the guest's own count, so the plan has the private commands' user
 		settings.Agents.UidCount = sidecar.DefaultEnclaveContainerSettings().Agents.UidCount
 	}
-	settings.ExecSearchPath = self.path("bin") + ":/usr/local/bin:/usr/bin:/bin"
+	settings.ExecSearchPath = self.searchPath()
 	socketSettings := *settings.Socket
 	socketSettings.Path = self.path("run/ur/" + userImportRoomInstance + ".sock")
 	socketSettings.MountPath = filepath.Join(filepath.Dir(socketSettings.MountPath), userImportRoomInstance+".sock")
@@ -676,7 +685,12 @@ type userImportRoomSession struct {
 
 // Starts the import's harness on the gateway settings its install wrote.
 func (self *userImportRoom) openSession(ctx context.Context, binary string) (*userImportRoomSession, error) {
-	args := []string{self.path("bin/" + binary)}
+	program := self.path("bin/" + binary)
+	if self.product != nil && self.product.hosted {
+		// the one that the enclave downloaded, which no image has
+		program = binary
+	}
+	args := []string{program}
 	switch binary {
 	case userFlClaude:
 		args = append(args, "--settings", mcp.ClaudeGatewaySettingsPath(self.path("home")))

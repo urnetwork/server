@@ -431,8 +431,7 @@ func (self *userCacheFormsDevice) reviewBy(t testing.TB, name string, reviewer *
 // that holds files.
 func (self *userCacheFormsDevice) newAgent(t testing.TB, name string, model *userCacheFormsModel, tools []string, files map[string]string) sidecar.HarnessAgent {
 	t.Helper()
-	parent := t.TempDir()
-	self.harness.SetHost(userBotFileWorkspace(parent))
+	self.harness.SetHost(userBotFileWorkspace(t.TempDir()))
 	spec := map[string]any{"name": name, "model": model.name()}
 	if 0 < len(tools) {
 		spec["tools"] = tools

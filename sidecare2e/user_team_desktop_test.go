@@ -120,11 +120,11 @@ func TestE2eUserTeam1DesktopJoins(t *testing.T) {
 		// or api's answer to Ana's yes is lost: her laptop says that it is pending and posts it again, and it admits once
 		if qualification.falls() {
 			lost := qualification.put(t, world, userLostStatement(ana.Sidecar().Identity().ClientId))
-			decideUserTeam1OnLaptop(ctx, t, ana.Sidecar(), number, joinedId, invite.Role, sidecar.ErrSidecarActPending)
+			decideUserTeam1OnLaptop(ctx, t, world, ana, number, joinedId, invite.Role, sidecar.ErrSidecarActPending)
 			lost()
 			userPostAgain(ctx, t, ana.Sidecar())
 		} else {
-			approveUserTeam1OnLaptop(ctx, t, ana.Sidecar(), number, joinedId, invite.Role)
+			approveUserTeam1OnLaptop(ctx, t, world, ana, number, joinedId, invite.Role)
 		}
 		userRecoveryWait(ctx, t, "Dee's desktop to find itself in the team", func() (bool, error) {
 			return readUserTeam1Admission(t, app).Admitted, nil

@@ -27,7 +27,7 @@ func (userMailAskingGate) Authorize(context.Context, *sidecar.SidecarAction, *br
 	return &sidecar.ApprovalPendingError{ApprovalId: sidecar.NewId()}
 }
 
-func TestE2eUserPhoneMailsTheInternet(t *testing.T) {
+func TestE2ePhoneMailsTheInternet(t *testing.T) {
 	requireUserSdkFixture(t)
 	verifier := e2eProofVerifier(t)
 	smoke := defaultWorldSmokeMailSettings()
@@ -85,7 +85,7 @@ func TestE2eUserPhoneMailsTheInternet(t *testing.T) {
 				settings.UnboundCheckInterval = mailSettings.UnboundCheckInterval
 				settings.Receive.Enabled = false
 				settings.Send.ResolverFactory = func() (*sidecar.MailSenderResolver, error) {
-					return &sidecar.MailSenderResolver{Doh: world.dnssec, Anchors: anchors}, nil
+					return &sidecar.MailSenderResolver{Doh: world.dnssec, Anchors: anchors, DialAuthority: world.dnssec.DialAuthority}, nil
 				}
 				return settings
 			})

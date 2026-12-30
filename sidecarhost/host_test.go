@@ -249,7 +249,7 @@ func TestNewServiceHostAssemblesTheHost(t *testing.T) {
 	defer pop()
 	clock := sidecar.RealClock{}
 	host := NewServiceHost(t.Context(), &ServiceHostOptions{Clock: clock})
-	if host.Authenticator == nil || host.Metrics == nil || host.Redis == nil || host.Gates == nil {
+	if host.Authenticator == nil || host.Metrics == nil || host.Redis == nil || host.Gates == nil || host.Log == nil {
 		t.Fatalf("host %+v", host)
 	}
 	if host.Tasks != nil {

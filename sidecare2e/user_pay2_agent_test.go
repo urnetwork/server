@@ -72,7 +72,9 @@ func (self *userPay2Agent) refused(ctx context.Context, t testing.TB, displayed,
 	}
 }
 
-// An agent may neither redeem the code, accept the clause nor refund the pack, and each reads as before.
+// An agent may neither redeem the code, accept the clause nor refund the pack, and each reads as before. The daemon's
+// dispatch refuses each of the three as the person's alone, before the act is asked for (DESIGN 5.8, 16.6; owner
+// decision 47).
 func checkUserPay2AgentRedeem(ctx context.Context, t testing.TB, native *s5NativeUr, code string) {
 	t.Helper()
 	agent := &userPay2Agent{native: native}

@@ -2,8 +2,9 @@ package model_test
 
 // api's authorization log runs sidecar's shared sequencer core (storage-log-server, T31; D-TEAM-34, FI-34): a source
 // scan refuses any create of a log position outside the core, and on T2 the shared store suite, the adopt suite
-// (the signed-run and retry witnesses of FS-135 and FS-136) run on api's wrapper, model.ConfigLogSequencer; the
-// admission rows run on it in ./api/ (sidecart3.ConfigLogApi). config_log_model_localstack_test.go runs the store
+// (the signed-run and retry witnesses of FS-135 and FS-136) run on api's wrapper, model.ConfigLogSequencer, in the
+// test environment, whose rows say whether a log is handed back; the admission rows run on it in ./api/
+// (sidecart3.ConfigLogApi). config_log_model_localstack_test.go runs the store
 // and adopt suites on T3's MinIO.
 
 import (

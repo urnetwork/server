@@ -23,9 +23,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/urnetwork/server"
 	"github.com/urnetwork/server/controller"
-	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	"github.com/urnetwork/sidecar/protocol"
@@ -565,13 +563,6 @@ func TestComputeEnclaveShippedIndexer(t *testing.T) {
 		}
 		world.runPriceJob(ctx)
 		laptop := world.addShippedSponsor(ctx, "enclave-mail")
-		// a network whose mail is off is offered no indexer, and this world runs no DNS that would have made the root
-		if err := model.EnsureDnsRoot(ctx, model.DnsUserRoot()); err != nil {
-			t.Fatalf("make the root of the network's names: %v", err)
-		}
-		if _, err := model.EnableMail(ctx, server.Id(laptop.networkId()), model.DnsUserRoot()); err != nil {
-			t.Fatalf("turn the network's mail on: %v", err)
-		}
 		person := newEnclaveSourceApprover(ctx, laptop)
 		defer person.close()
 		world.publishRoomImage()
@@ -582,6 +573,11 @@ func TestComputeEnclaveShippedIndexer(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// none is offered while the network's mail is off, since it would receive nothing
+		if chosen, err := launcher.IndexerShape(ctx); !errors.Is(err, sidecar.ErrMailReceiveNetworkOff) {
+			t.Fatalf("with the network's mail off the setup chose %q: %v", chosen, err)
+		}
+		turnWorldMailOn(ctx, t, laptop.networkId())
 		if chosen, err := launcher.IndexerShape(ctx); err != nil || chosen != shape {
 			t.Fatalf("the setup chose %q, not %s: %v", chosen, shape, err)
 		}

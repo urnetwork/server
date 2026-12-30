@@ -21,6 +21,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/urnetwork/server"
+	"github.com/urnetwork/server/model"
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/sidecartest"
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
@@ -75,6 +77,8 @@ type pageIsland struct {
 	keep    func(page *sitePage)
 	id      sidecar.Id
 	privacy *userVariantPrivacy
+	// ur.io says that Sam may start the network from here
+	mayStart bool
 	// what Sam asked and heard in the browser
 	asked, said string
 	// the browser's last answer about its chats, for a failure
@@ -82,7 +86,7 @@ type pageIsland struct {
 }
 
 // Sam's Community network on variant, and ur.io open and signed in on it.
-func openPageIsland(t testing.TB, closing *caseClose, variant string, phone bool) (*pageIsland, context.Context) {
+func openPageIsland(t testing.TB, closing *caseClose, variant string, phone bool, configure ...func(settings *userVariantSettings)) (*pageIsland, context.Context) {
 	t.Helper()
 	model, err := computetest.NewScriptedModel(nil)
 	if err != nil {
@@ -96,6 +100,9 @@ func openPageIsland(t testing.TB, closing *caseClose, variant string, phone bool
 	pageSettings := DefaultSitePageSettings()
 	pageSettings.Model, pageSettings.ReplyTimeout = model, pageIslandFilesTimeout
 	self.keep = pageSettings.keepCredentials(settings)
+	for _, change := range configure {
+		change(settings)
+	}
 	self.world = newUserVariantWorld(t, settings)
 	ctx, cancel := self.world.World.StepContext(t.Context(), 9*time.Minute)
 	userVariantCleanup(t, cancel)
@@ -105,17 +112,26 @@ func openPageIsland(t testing.TB, closing *caseClose, variant string, phone bool
 	}
 	self.page = newSitePage(ctx, t, self.world, pageSettings)
 	self.page.SignIn(ctx, t, self.world.mailbox.address, self.world.mailbox.password)
-	if hello := self.page.Open(ctx, t, "first"); !hello.MemberDevice || !hello.Persisted {
+	hello := self.page.Open(ctx, t, "first")
+	if !hello.MemberDevice || !hello.Persisted || !hello.MayStart {
 		t.Fatalf("ur.io opens as %+v", hello)
 	}
+	self.mayStart = hello.MayStart
 	self.asked, self.said = self.privacy.Capture.CanaryText("what Sam asked ur.io"), self.privacy.Capture.CanaryText("what ur.io's bot answered")
 	return self, ctx
 }
 
-// Sam taps "use this browser", and the page shows itself in state.
+// Sam taps "use this browser" and sets it up, since a browser starts its own storage only as its person asked
+// (sidecar_config_follower.go's BootstrapOwnIsland), and the page shows itself in state.
 func (self *pageIsland) enroll(ctx context.Context, t testing.TB, tab string, state string) *sitePageAdmission {
 	t.Helper()
 	self.page.Enroll(ctx, t, tab)
+	if err := self.page.await(ctx, func() bool {
+		return self.page.AwaitAdmission(ctx, t, tab, "waiting").NetworkStart == string(sidecar.SidecarNetworkStartAbsent)
+	}); err != nil {
+		t.Fatalf("ur.io doesn't wait for its person before it starts its own storage: %v\n%s", err, self.page.diagnosis())
+	}
+	self.page.StartOwnStore(ctx, t, tab, self.mayStart)
 	// the page waits from the first tap, and names its device once the device has its keys
 	var admission *sitePageAdmission
 	if err := self.page.await(ctx, func() bool {
@@ -385,8 +401,12 @@ func TestE2eUserHome1BrowserIsland(t *testing.T) {
 		if self.world.Phone.app.Core().ConfigFollower().Client().VerifiedState().SidecarRow(self.id) != nil {
 			t.Error("the phone's island admits the browser")
 		}
-		if listed, err := world.Laptop.run(ctx, "devices"); err != nil || strings.Contains(listed, self.id.String()) {
-			t.Errorf("the laptop's island lists the browser: %q, %v", listed, err)
+		// `ur devices` offers a person's own devices that the log doesn't hold (owner decision 1232), and the browser is no
+		// more than that there
+		if listed, err := world.Laptop.run(ctx, "devices"); err != nil || slices.ContainsFunc(strings.Split(listed, "\n"), func(line string) bool {
+			return strings.Contains(line, self.id.String()) && !strings.Contains(line, "  waits to be let in, ")
+		}) {
+			t.Errorf("the laptop's island holds the browser: %q, %v", listed, err)
 		}
 		if calls := append(world.Ingress.Calls("", "evs", ""), world.Ingress.Calls("", "gkm", "")...); len(calls) != 0 {
 			t.Errorf("an island's content went to the hosted services: %+v", calls)
@@ -534,8 +554,8 @@ func (self *pageIsland) joinStore(ctx context.Context, t testing.TB, tab string)
 	}
 	number := alone.Join.Numbers[0].Number
 	self.privacy.Capture.AddSecret("the store's number", []byte(number))
-	if reply := page.Request(ctx, t, tab, "app_storage_join", map[string]any{"number": strings.Repeat("0", 60), "decision": "same", "confirmed": true}); reply.Ok {
-		t.Errorf("the browser takes a store by a number it never showed: %s", reply.raw)
+	if reply := page.Press(ctx, t, tab, "askStore", []string{"Numbers match"}, map[string]any{"number": strings.Repeat("0", 60), "language": "en", "theme": "dark"}); reply.Ok || len(reply.Shown) != 0 {
+		t.Errorf("the browser asks about a store by a number it never showed: %s", reply.raw)
 	}
 
 	// the same number on the NAS, and Sam's yes on both
@@ -546,7 +566,7 @@ func (self *pageIsland) joinStore(ctx context.Context, t testing.TB, tab string)
 	}
 	approving.Answer("yes")
 	approving.Finish()
-	page.Do(ctx, t, tab, "app_storage_join", map[string]any{"number": number, "decision": "same", "confirmed": true}, nil)
+	page.MatchStore(ctx, t, tab, number, world.Nas.Binding.SidecarId)
 	page.AwaitAdmission(ctx, t, tab, "admitted")
 	var joined *pageIslandStorage
 	if err := page.await(ctx, func() bool {
@@ -603,7 +623,20 @@ func TestE2eUserSite3Community(t *testing.T) {
 		revoking.AnswerOrdinaryRemoval()
 		revoking.Await("Revoke it?")
 		revoking.Answer("yes")
-		revoking.Finish()
+		// the NAS came by an auth key, so api takes no removal from it and ur says so. Sam ends the browser's sign-in with
+		// her own (DESIGN 7.10, owner decision 1592)
+		if words := revoking.Finish(); !strings.Contains(words, userRevokedStaysSignedIn) {
+			t.Errorf("the NAS says of the removed browser's sign-in: %q", words)
+		}
+		bound := model.GetSidecarIdentity(ctx, world.Network.NetworkId, server.Id(self.id), 0)
+		if bound == nil {
+			t.Fatal("api holds no identity of the browser")
+		}
+		binding, err := sidecar.VerifySidecarIdentityBinding(bound.Binding)
+		if err != nil {
+			t.Fatalf("the browser's binding: %v", err)
+		}
+		removeUserSignIn(ctx, t, world, server.Id(binding.ClientId))
 		if err := page.await(ctx, func() bool {
 			reply := page.Call(ctx, t, "again", "admissionStatus")
 			return !reply.Ok || reply.Admission == nil || reply.Admission.State != "admitted"

@@ -15,7 +15,7 @@ output=$(cd -- "$1" && pwd -P)
 sidecar=$(cd -- "$2" && pwd -P)
 hosts=$(cd -- "$(dirname -- "$3")" && pwd -P)/$(basename -- "$3")
 shift 3
-# go passes over a replacement that names no file of the build
-[ -f "$sidecar/nativehost/ids.json" ] || { printf '%s\n' 'the release keeps its extension ids in another file now' >&2; exit 65; }
+# an overlay of a file that is not there builds, and leaves the release's own ids in
+[ -f "$sidecar/nativehost/ids.json" ] && [ -f "$sidecar/api_hosts_v1.json" ] || { printf '%s\n' "$sidecar does not embed the ids or the hosts where this recipe replaces them" >&2; exit 1; }
 printf '{"Replace": {"%s/nativehost/ids.json": "%s/ids.json", "%s/api_hosts_v1.json": "%s"}}\n' "$sidecar" "$recipe" "$sidecar" "$hosts" > "$output/overlay.json"
 GOOS=linux GOARCH="${GOARCH:-arm64}" CGO_ENABLED=0 "$@" build -ldflags "-s -w" -overlay "$output/overlay.json" -o "$output/ur" ./ur

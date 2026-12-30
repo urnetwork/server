@@ -44,7 +44,6 @@ import (
 	"github.com/urnetwork/sidecar"
 	"github.com/urnetwork/sidecar/computeservice"
 	computeledger "github.com/urnetwork/sidecar/controller"
-	"github.com/urnetwork/sidecar/handler"
 	computemodel "github.com/urnetwork/sidecar/model"
 	"github.com/urnetwork/sidecar/protocol"
 	"github.com/urnetwork/sidecar/searchsigner"
@@ -833,9 +832,7 @@ func (self *computeSearchWorld) acceptClause(ctx context.Context, device *search
 // Publishes the clause the compute terms carry for web search.
 func (self *computeSearchWorld) publishClause() {
 	self.t.Helper()
-	self.closes = append(self.closes, handler.InstallComputeTermsPublicationForTest(self.settings, computemodel.ComputeTermsClauseText{
-		Clause: computemodel.ComputeTermsClauseWebSearch, Version: 1, Text: "A synthetic web search clause.",
-	}))
+	self.closes = append(self.closes, installWorldSearchTerms(self.settings, "A synthetic web search clause."))
 }
 
 // Shows the device's person the gateway's disclosure and confirms it.

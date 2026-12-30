@@ -24,7 +24,7 @@ import (
 	"github.com/urnetwork/sidecar/sidecartest/computetest"
 )
 
-// The test release, ur.io's and GitHub's stand-ins, and ur on computers of its own (INTEGRATION.md §10.8 item 16), for
+// The test release, GitHub's and ur.io's stand-ins, and ur on computers of its own (INTEGRATION.md §10.8 item 16), for
 // the tests of installing and updating ur: UPD-1 to UPD-13, INST-14 to INST-27, IMP-4. The real ur, install.sh and
 // package managers run; the kit's computers keep them off the worker's own files.
 
@@ -236,6 +236,11 @@ func releaseKitUr(t *testing.T, on *computetest.FakeReleaseComputer, exit int, a
 	return result.Stdout + result.Stderr
 }
 
+// The files of a release that the key origin serves, which mmm's promoted.py copies there: the page's frame with its Worker
+// and programs, and the page that a sign-in to a person's own cloud comes back to.
+var releaseKitPageFiles = []string{"index.html", "loader.js", "worker.js", "sidecar.wasm", "sidecar-store.wasm", "sidecar-proof.wasm",
+	"sidecar-tuning.wasm", "sidecar-cloud.wasm", "cloud-return.html", "cloud-return.js"}
+
 // What is installed on a computer, each path with what it holds.
 func releaseKitInstalled(t *testing.T, on *computetest.FakeReleaseComputer) map[string]string {
 	t.Helper()
@@ -255,9 +260,18 @@ var releaseKitUpdates = []computetest.FakeInstallMethod{
 // out and takes it: by the link or the manager where it may, and not at all where another updater owns it.
 func TestE2eReleaseKitInstallsAndUpdatesByEveryMethod(t *testing.T) {
 	kit := newReleaseKit(t, 41)
+	// a few computers at a time, each with its own ur: all of them and a second release do not fit the worker's disk
+	for methods := range slices.Chunk(computetest.FakeInstallMethods(), 4) {
+		releaseKitInstallsAndUpdates(t, kit, methods)
+	}
+}
+
+// The computers of methods, from their first install to the newer release.
+func releaseKitInstallsAndUpdates(t *testing.T, kit *releaseKit, methods []computetest.FakeInstallMethod) {
+	t.Helper()
 	first := kit.promote(t, kit.release(t, releaseKitFirst, nil))
 	computers := map[computetest.FakeInstallMethod]*computetest.FakeReleaseComputer{}
-	for _, method := range computetest.FakeInstallMethods() {
+	for _, method := range methods {
 		on := kit.computer(t, method, nil)
 		computers[method] = on
 		if result, err := on.Install(t.Context(), first); err != nil {
@@ -326,7 +340,8 @@ func releaseKitUnsigned(ed25519 string, mldsa string) string {
 	return "refused: SHA256SUMS is not signed by both release keys: both signatures are demanded: ed25519 " + ed25519 + ", ml-dsa-87 " + mldsa
 }
 
-// The words the real ur names each broken release's failed check with.
+// The words the real ur names each broken release's failed check with. The break of install.sh's own signature is not one:
+// ur never reads it.
 var releaseKitRefusals = map[computetest.FakeReleaseBreak]string{
 	computetest.FakeReleaseNoSig:                 "refused: the release has no SHA256SUMS.sig; its sums and both signature files are required",
 	computetest.FakeReleaseNoSigs:                "refused: the release has no SHA256SUMS.sigs; its sums and both signature files are required",
@@ -342,7 +357,8 @@ var releaseKitRefusals = map[computetest.FakeReleaseBreak]string{
 }
 
 // A release broken in any one way is refused by the real ur before anything runs as root, naming the check that failed,
-// and nothing changes. An attacker's key on ur.io's page beside their own release changes nothing: ur never reads them.
+// and nothing changes. An attacker's key on ur.io's page beside their own release changes nothing: ur never reads it.
+// install.sh, whose signature ur leaves alone, refuses the release that breaks that one.
 func TestE2eReleaseKitRefusesABrokenRelease(t *testing.T) {
 	kit := newReleaseKit(t, 42)
 	first := kit.promote(t, kit.release(t, releaseKitFirst, nil))
@@ -364,8 +380,19 @@ func TestE2eReleaseKitRefusesABrokenRelease(t *testing.T) {
 		}
 	}
 	for _, fault := range computetest.FakeReleaseBreaks() {
-		kit.promote(t, kit.release(t, releaseKitSecond, func(args *computetest.FakeReleaseArgs) { args.Break = fault }))
-		refused(string(fault), releaseKitRefusals[fault])
+		broken := kit.promote(t, kit.release(t, releaseKitSecond, func(args *computetest.FakeReleaseArgs) { args.Break = fault }))
+		if fault != computetest.FakeReleaseOtherInstallNamespace {
+			refused(string(fault), releaseKitRefusals[fault])
+			continue
+		}
+		releaseKitUr(t, on, 2, "update", "--check")
+		fresh := kit.computer(t, computetest.FakeInstallByScript, nil)
+		result, err := fresh.Install(t.Context(), broken)
+		if !errors.Is(err, computetest.ErrFakeReleaseInstall) || !strings.Contains(result.Stderr, "SHA256SUMS.sshsig does not verify against the pinned release key") ||
+			!strings.Contains(result.Stderr, "install.sh: nothing was installed") || fresh.Exists("/usr/local/bin/ur") || len(fresh.RootSteps()) != 0 {
+			t.Fatalf("%s: install.sh: got %+v and %v", fault, result, err)
+		}
+		releaseKitDiscard(t, fresh)
 	}
 	attacker := kit.pair(t, 3)
 	if err := kit.Site.PublishKey(attacker); err != nil {
@@ -493,6 +520,9 @@ func TestE2eReleaseKitChangesItsKeys(t *testing.T) {
 	refused("a pair no ur pins yet", releaseKitUnsigned("bad", "missing"))
 	// the spare's signatures count each by itself too
 	for _, broken := range computetest.FakeReleaseBreaks() {
+		if broken == computetest.FakeReleaseOtherInstallNamespace {
+			continue
+		}
 		kit.promote(t, kit.releaseBy(t, spare, later, releaseKitSecond, func(args *computetest.FakeReleaseArgs) { args.Break = broken }))
 		refused("the spare's release: "+string(broken), releaseKitRefusals[broken])
 	}
@@ -530,7 +560,7 @@ func TestE2eReleaseKitReplaysExpiresAndSendsWithoutEnd(t *testing.T) {
 			t.Fatalf("%s: got %+v and %v, want exit %d and %q", person, result, err, exit, words)
 		}
 	}
-	says(late, "", 0, "can't confirm that it's up to date")
+	says(late, "", 0, "so ur can't confirm that it's up to date. ur keeps working.")
 	kit.promote(t, kit.release(t, releaseKitSecond, nil))
 	says(on, "", 2, releaseKitSecond)
 	if err := kit.Site.Replay(releaseKitFirst); err != nil {

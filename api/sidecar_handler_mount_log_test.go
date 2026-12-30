@@ -36,7 +36,7 @@ func TestComputeApiLogsAFailureWithNothingOfThePayer(t *testing.T) {
 	route, caller := &handler.ComputeApiRoute{Method: http.MethodPost, Path: "/compute/checkout"}, &handler.ComputeApiCaller{NetworkId: server.NewId()}
 	// as a tier change that Stripe refused, and then would not take back
 	failure := fmt.Errorf("compute stripe: the refused tier change of sub_synthetic: %w", errors.Join(declined, unavailable))
-	computeApiNoteFailure(t.Context(), route, caller, &handler.ComputeApiAnswer{Status: http.StatusInternalServerError, Err: failure})
+	computeApiNoteFailure(t.Context(), route, caller, &handler.ComputeApiAnswer{Status: http.StatusInternalServerError, Err: failure}, time.Second)
 	if len(logged) != 1 {
 		t.Fatalf("logged %q", logged)
 	}
@@ -51,22 +51,48 @@ func TestComputeApiLogsAFailureWithNothingOfThePayer(t *testing.T) {
 		}
 	}
 
-	computeApiNoteFailure(t.Context(), route, caller, &handler.ComputeApiAnswer{Status: http.StatusConflict})
+	computeApiNoteFailure(t.Context(), route, caller, &handler.ComputeApiAnswer{Status: http.StatusConflict}, time.Second)
 	if len(logged) != 1 {
 		t.Errorf("a refusal of the caller's own is logged: %q", logged[1:])
 	}
 
-	// a caller who left isn't logged, and a call that ran out of its time is
-	left, leave := context.WithCancel(t.Context())
-	leave()
-	computeApiNoteFailure(left, route, caller, &handler.ComputeApiAnswer{Status: http.StatusInternalServerError, Err: left.Err()})
-	if len(logged) != 1 {
-		t.Errorf("a caller who left is logged: %q", logged[1:])
-	}
+	// a call that ran out of the time this server gives it is logged, a read's too
 	late, end := context.WithDeadline(t.Context(), time.Unix(1, 0))
 	defer end()
-	computeApiNoteFailure(late, route, caller, &handler.ComputeApiAnswer{Status: http.StatusInternalServerError, Err: late.Err()})
-	if len(logged) != 2 || !strings.Contains(logged[1], context.DeadlineExceeded.Error()) {
-		t.Errorf("a call that ran out of its time left %q", logged[1:])
+	for i, method := range []string{http.MethodPost, http.MethodGet} {
+		logged = nil
+		computeApiNoteFailure(late, &handler.ComputeApiRoute{Method: method, Path: "/compute/balance"}, caller,
+			&handler.ComputeApiAnswer{Status: http.StatusInternalServerError, Err: late.Err()}, time.Second)
+		if len(logged) != 1 || !strings.Contains(logged[0], method+" /compute/balance failed: "+context.DeadlineExceeded.Error()) {
+			t.Errorf("call %d, %s, that ran out of its time left %q", i, method, logged)
+		}
+	}
+}
+
+// A purchase whose caller went away before the answer came leaves a line with how long they waited and what it was at: the
+// person tells of a purchase that didn't work, and this is all that explains it. A read that nobody waits for any more
+// leaves none.
+func TestComputeApiLogsAPurchaseThatEndsWithItsCaller(t *testing.T) {
+	logged := []string{}
+	setComputeApiRead(t, &computeApiFailureLog, func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) })
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	caller := &handler.ComputeApiCaller{NetworkId: server.NewId()}
+	ended := func(method string, path string) {
+		computeApiNoteFailure(ctx, &handler.ComputeApiRoute{Method: method, Path: path}, caller,
+			&handler.ComputeApiAnswer{Status: http.StatusInternalServerError, Err: fmt.Errorf("compute purchase limits: %w", ctx.Err())}, 30*time.Second)
+	}
+	ended(http.MethodGet, "/compute/balance")
+	if len(logged) != 0 {
+		t.Fatalf("a read that ended with its caller is logged: %q", logged)
+	}
+	ended(http.MethodPost, "/compute/checkout")
+	if len(logged) != 1 {
+		t.Fatalf("a purchase that ended with its caller left %d lines: %q", len(logged), logged)
+	}
+	for _, kept := range []string{caller.NetworkId.String(), "POST /compute/checkout", "after 30s", "compute purchase limits: context canceled"} {
+		if !strings.Contains(logged[0], kept) {
+			t.Errorf("the line has no %q: %s", kept, logged[0])
+		}
 	}
 }

@@ -38,6 +38,14 @@ const (
 	userHome6FileCount = 6
 )
 
+// What `ur storage import` says of a whole export of the store in use, of a folder that holds none, and what every device
+// says of an export that another network made.
+const (
+	userHome6AllThere     = "All of it that can come back is in your storage already."
+	userHome6NoExport     = "this isn't an export or a takeout, or files are missing"
+	userHome6OtherNetwork = "another network's export"
+)
+
 // Sam's USB disk.
 type userHome6Disk struct {
 	dir     string
@@ -147,9 +155,9 @@ func exportUserHome6InApp(ctx context.Context, t testing.TB, app *sdk.Sidecar, d
 	return words, true
 }
 
-// What the holder says of the export in dir as Sam picks it to bring files back: its words, and whether it was read whole. Its files
-// are all in the store in use, so a whole one brings nothing back. A device that uses another store has some of it come in:
-// TestE2eUserHome6ExportComesBack and TestE2eUserHome6ExportIntoTheStore.
+// What the holder says of the export in dir as Sam picks it to bring files back: its words, and whether it was read whole.
+// Its files are all in the store in use, so a whole one brings nothing back (owner decision 1593). A device that uses
+// another store has some of it come in: TestE2eUserHome6ExportComesBack and TestE2eUserHome6ExportIntoTheStore.
 func (self *userHome6Holder) check(ctx context.Context, t testing.TB, dir string) (string, bool) {
 	t.Helper()
 	nas := self.world.Nas
@@ -160,16 +168,13 @@ func (self *userHome6Holder) check(ctx context.Context, t testing.TB, dir string
 	importing.Await("[y/N] ")
 	importing.Answer("yes")
 	words, _ := importing.End()
-	whole := strings.Contains(words, "All of it that can come back is in your storage already.")
-	refused := strings.Contains(words, "this isn't an export or a takeout, or files are missing") || strings.Contains(words, userHome6OtherNetwork)
+	whole := strings.Contains(words, userHome6AllThere)
+	refused := strings.Contains(words, userHome6NoExport) || strings.Contains(words, userHome6OtherNetwork)
 	if whole == refused {
 		t.Fatalf("ur storage import neither read the export whole nor refused it: %s", words)
 	}
 	return words, whole
 }
-
-// What a device says of an export that another network made.
-const userHome6OtherNetwork = "another network's export"
 
 // The same on the page "Bring files back" of the app on device. The words are the page's reason, as the app draws it.
 func checkUserHome6InApp(ctx context.Context, t testing.TB, world *userVariantWorld, device *userSdkPhone, dir string) (string, bool) {
@@ -181,6 +186,9 @@ func checkUserHome6InApp(ctx context.Context, t testing.TB, world *userVariantWo
 	stateId := back.check(ctx, t, dir)
 	switch {
 	case stateId == sdk.SidecarStorageBringBackChoose:
+		if back.shown.SourceKindId != sdk.SidecarStorageBringBackExport || back.shown.UnknownCount != 0 {
+			t.Errorf("the page takes a copy of the store in use for %+v", back.shown)
+		}
 		for _, row := range back.rows() {
 			if row.CanChoose {
 				t.Errorf("the page offers to bring back what the store in use has: %+v", row)

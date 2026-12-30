@@ -67,7 +67,7 @@ func runUserStart6(t *testing.T, host int, act func(ctx context.Context, t testi
 			home := openUserStart6Store(ctx, tb, world, nil)
 			home.cut(ctx, tb, run)
 			place.laptop, place.repo, place.mode, place.remover = home.on, home.repo, sidecar.StorageModeNetwork, "Cleo's NAS"
-			place.remove = func() { home.revoke(ctx, tb, home.on.Binding.SidecarId) }
+			place.remove = func() { home.revoke(ctx, tb, home.on.Binding.SidecarId, home.on.Binding.ClientId) }
 			place.write = func(path string, content string) { home.rotateAndWrite(ctx, tb, path, content) }
 			place.mark = func() { home.mark(ctx, tb) }
 			place.quiet = func(when string) { home.quiet(ctx, tb, when) }
@@ -210,13 +210,7 @@ func (self *userStart6Laptop) loginAgain(ctx context.Context, t testing.TB, exit
 	if exit == 0 {
 		return self.login(ctx, t, terminal)
 	}
-	self.Expect(ctx, t, terminal, "Approve only if it shows this code:\r\n\r\n")
-	self.Expect(ctx, t, terminal, "\r\n")
-	prompt := userOffLoginPrompt.FindStringSubmatch(terminal.Screen())
-	if prompt == nil {
-		t.Fatalf("the %s's login shows no page and codes: %q", self.Name, terminal.Screen())
-	}
-	self.World.ConsentLogin(ctx, t, self.Name, prompt[2], prompt[3])
+	self.answerLogin(ctx, t, terminal, true)
 	return self.Finish(ctx, t, terminal, exit)
 }
 

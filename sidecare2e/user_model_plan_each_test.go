@@ -100,12 +100,16 @@ func hearUserPlanRemoval(t testing.TB, ctx context.Context, devices ...*userPlan
 	}
 }
 
-// Waits until device, whose person ended its login or was removed, uses none: it lists none, or may hold none any more.
+// Waits until device, whose person ended its login or was removed, uses none: it lists none, or may hold none any more. A
+// device that was removed has no state left to list one by.
 func awaitUserPlanGone(t testing.TB, ctx context.Context, device *userPlanDevice) {
 	t.Helper()
 	userRecoveryWait(ctx, t, device.Name+" without a login", func() (bool, error) {
 		views, err := device.Sidecar().PlanViews(ctx)
 		if errors.Is(err, sidecar.ErrConnectionRefused) || errors.Is(err, sidecar.ErrDeviceSealRefused) {
+			return true, nil
+		}
+		if err != nil && device.Sidecar().Status().State == sidecar.SidecarStateRevoked {
 			return true, nil
 		}
 		if logins := userPlanLogins(views); err == nil && len(logins) != 0 {

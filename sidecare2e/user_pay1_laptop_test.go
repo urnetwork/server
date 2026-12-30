@@ -150,18 +150,7 @@ func (self *userPay1Laptop) checkWhereItWent(ctx context.Context, dana *sidecar.
 		}
 	}
 
-	// Dana's plan renews in a phone's store, and the desktop app still sells her one of its own (§48.6): one page of
-	// Stripe's own Checkout, which nobody pays here.
-	compute := self.app.Compute()
-	answer, err = compute.Tiers()
-	self.appAnswer(answer, err, &sidecar.ComputeTiers{})
-	sessions := self.world.stripe.RequestCount(userTierCheckoutRoute)
-	if url, err := compute.Subscribe("mini"); err != nil || !strings.HasPrefix(url, self.world.checkoutUrlBase) {
-		t.Fatalf("the desktop app offered Compute Mini beside a store's at %q, %v", url, err)
-	}
-	if opened := self.world.stripe.RequestCount(userTierCheckoutRoute) - sessions; opened != 1 {
-		t.Fatalf("the desktop app's one page opened %d Stripe checkouts", opened)
-	}
+	self.checkPlanBesideTheStores()
 
 	charges, err := dana.Charges(ctx, "")
 	if err != nil {
@@ -204,13 +193,48 @@ func (self *userPay1Laptop) checkWhereItWent(ctx context.Context, dana *sidecar.
 	self.askBot(ctx, dana)
 }
 
-// The 30 UTC days that every screen and tool shows, as Dana's device reads them. Their totals and their last week are
-// those of the week the charges were checked against.
+// Dana's plan renews in a phone's store, and the desktop app sells her one all the same (DESIGN-COMPUTE 48.6, across
+// markets): it opens one page to pay, the same one when she asks again, and until she pays, which she doesn't here, the
+// store's plan stays the network's as it was, and so does the one her other phone's store sold beside it.
+func (self *userPay1Laptop) checkPlanBesideTheStores() {
+	t := self.t
+	t.Helper()
+	compute := self.app.Compute()
+	read := func() *sidecar.ComputeTiers {
+		answer, err := compute.Tiers()
+		tiers := &sidecar.ComputeTiers{}
+		self.appAnswer(answer, err, tiers)
+		return tiers
+	}
+	before := read()
+	if before.Period == nil || before.Period.Market != "app_store" && before.Period.Market != "google_play" {
+		t.Fatalf("the desktop app does not show the plan a phone's store sold: %+v", before.Period)
+	}
+	sessions := self.world.stripe.RequestCount(userTierCheckoutRoute)
+	page, err := compute.Subscribe("mini")
+	if err != nil || !strings.HasPrefix(page, self.world.checkoutUrlBase) {
+		t.Fatalf("the desktop app opened no page to pay for a plan beside the store's: %q, %v", page, err)
+	}
+	if opened := self.world.stripe.RequestCount(userTierCheckoutRoute) - sessions; opened != 1 {
+		t.Fatalf("the desktop app's one page opened %d Stripe checkouts", opened)
+	}
+	after := read()
+	if !reflect.DeepEqual(before.Period, after.Period) || !reflect.DeepEqual(before.OtherPlan, after.OtherPlan) {
+		t.Fatalf("a page nobody paid changed the plan: before %+v beside %+v, after %+v beside %+v",
+			before.Period, before.OtherPlan, after.Period, after.OtherPlan)
+	}
+	if again, err := compute.Subscribe("mini"); err != nil || again != page {
+		t.Fatalf("the desktop app opened a second page to pay for one plan: %q after %q, %v", again, page, err)
+	}
+}
+
+// The 30 UTC days that every screen and tool shows, as Dana's device reads them: the days that the charges were checked
+// against, since the device asks for 30 of them everywhere (DESIGN-COMPUTE 9.13, Q-UI-13).
 func (self *userPay1Laptop) recentSpend(ctx context.Context, dana *sidecar.ComputeClient, by sidecar.ComputeSpendBy) *sidecar.ComputeSpendView {
 	t := self.t
 	t.Helper()
 	const dayCount = 30
-	week, err := dana.Spend(ctx, by)
+	checked, err := dana.Spend(ctx, by)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,30 +246,23 @@ func (self *userPay1Laptop) recentSpend(ctx context.Context, dana *sidecar.Compu
 	if err := json.Unmarshal([]byte(answer), recent); err != nil {
 		t.Fatalf("Dana's device read %s: %v", answer, err)
 	}
-	if len(week.Days) != 7 || len(recent.Days) != dayCount {
-		t.Fatalf("Dana's device reads %d days, and %d of its week", len(recent.Days), len(week.Days))
+	if len(checked.Days) != dayCount || len(recent.Days) != dayCount {
+		t.Fatalf("Dana's device reads %d days, and %d of those that the charges were checked against", len(recent.Days), len(checked.Days))
 	}
-	last := func(figures []*sidecar.ComputeSpendFigures) []*sidecar.ComputeSpendFigures {
+	requireDays := func(figures []*sidecar.ComputeSpendFigures) {
+		t.Helper()
 		if len(figures) != dayCount {
 			t.Fatalf("%d of %d days have figures", len(figures), dayCount)
 		}
-		return figures[dayCount-len(week.Days):]
 	}
-	ending := *recent
-	ending.Days, ending.AllDays, ending.WindowStart = recent.Days[dayCount-len(week.Days):], last(recent.AllDays), week.WindowStart
-	ending.Lines = []*sidecar.ComputeSpendViewLine{}
+	requireDays(recent.AllDays)
 	for _, line := range recent.Lines {
-		cut := *line
-		cut.Days, cut.Rows = last(line.Days), []*sidecar.ComputeSpendViewRow{}
+		requireDays(line.Days)
 		for _, view := range line.Rows {
-			row, figures := *view, *view.Row
-			figures.Days = last(figures.Days)
-			row.Row = &figures
-			cut.Rows = append(cut.Rows, &row)
+			requireDays(view.Row.Days)
 		}
-		ending.Lines = append(ending.Lines, &cut)
 	}
-	self.sameJson("the last week of 30 days", &ending, week)
+	self.sameJson("the 30 days", recent, checked)
 	return recent
 }
 

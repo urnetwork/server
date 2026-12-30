@@ -1,7 +1,8 @@
-package main
-
 // The kinds about network names, for cmd_abuse_test.go's tests of every kind.
 
+package main
+
+// A command line for each kind, with the body that it posts.
 func testNetworkNameKindCases() []*testAbuseKindCase {
 	caseId := "-case-id=" + testAbuseKindCaseId
 	cases := []*testAbuseKindCase{

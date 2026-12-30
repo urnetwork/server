@@ -53,7 +53,7 @@ func TestE2eUserOvr1(t *testing.T) {
 		}
 		spent := int64(5 * userOvrEarlierWorst)
 		desk.checkBalance(ctx, "after the earlier work", funding-spent, 0)
-		desk.checkPrints(ctx, []string{"(build-helper): $5.00 a day, $0.05 left"}, "compute", "budget")
+		desk.checkPrints(ctx, []string{" (build-helper): $5.00 a day, $0.05 left"}, "compute", "budget")
 
 		// 1. The balance holds the declared model's worst case, and the day reserves its last $0.05.
 		const task, answer = "Summarize the failing build.", "The linker ran out of memory."
@@ -129,7 +129,7 @@ func TestE2eUserOvr1(t *testing.T) {
 		spent += userOvrSmallCharge
 		requireComputeBudgetRaiseCount(ctx, t, world.env, networkId, 1)
 		world.checkCounted(ctx, "after the raise", networkId, agentId, computemodel.ComputeBudgetAgent, computemodel.ComputeBudgetPeriodDay, spent, 0)
-		desk.checkPrints(ctx, []string{"(build-helper): $10.00 a day, $3.05 left"}, "compute", "budget")
+		desk.checkPrints(ctx, []string{" (build-helper): $10.00 a day, $3.05 left"}, "compute", "budget")
 		told := desk.askTool(ctx, agent, world.saygm, "How much may you still spend?", "balance", sidecar.HarnessToolComputeBalance, "{}", "Three dollars.")
 		if !strings.Contains(told, "Your budget for the day: $10.00, $3.05 left.") || strings.Contains(told, "SayGM") {
 			t.Errorf("compute_balance tells build-helper:\n%s", told)
@@ -281,7 +281,7 @@ func (self *userOvrDana) raiseByTool(ctx context.Context, agentId sidecar.Id) {
 	self.desk.answered(ctx, agent, "Thank you.", userOvrSaygmFlash)
 	self.desk.settled(ctx)
 	requireComputeBudgetRaiseCount(ctx, t, self.env, self.networkId, 2)
-	self.desk.checkPrints(ctx, []string{"(release-notes): $10.00 a day, $9.97 left"}, "compute", "budget")
+	self.desk.checkPrints(ctx, []string{" (release-notes): $10.00 a day, $9.97 left"}, "compute", "budget")
 }
 
 // Also, the day rolls over: a budget the broker charged past its cap refuses until midnight UTC, and the new day starts
@@ -1369,6 +1369,9 @@ func runUserOvr7(t *testing.T) {
 	var panels *userOvrPanels
 	runUserOvr(t, "OVR-7", settings, func(ctx context.Context, world *userOvrWorld) {
 		t := world.t
+		// the hour's sessions of three networks open within a few seconds of the store's own clock, which is more pushes than
+		// evs is allotted with one drive (DESIGN 11.13)
+		world.AllotWrites(t, worldWriteBudgetOf(16))
 		dana, sam := world.openAlone(ctx, "dana-counted"), world.openAlone(ctx, "sam-counted")
 		acme := world.openTeam(ctx, "acme-counted", &userOvrTeamSettings{})
 		ana, cleo := acme.ana, acme.cleo
