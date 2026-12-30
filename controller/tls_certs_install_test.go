@@ -567,7 +567,10 @@ func TestTlsCertNetworkSetNeedsAnAdminForAMembersAssistants(t *testing.T) {
 	defer network.Close()
 	owner := network.Owner()
 	memberId, member := network.ConsentedMember("the cloud computer's person")
-	network.SetServiceSettings(&protocol.ServiceSettings{AuthFeatures: uint32(sidecar.AuthFeatureEnclaves)})
+	// on from a network's first head; a head that sets it again has nothing to publish
+	if !network.State().AuthFeatureOn(sidecar.AuthFeatureEnclaves) {
+		network.SetServiceSettings(&protocol.ServiceSettings{AuthFeatures: uint32(sidecar.AuthFeatureEnclaves)})
+	}
 	computer := network.Device("the cloud computer", sidecar.Id{})
 	admit := network.Admission(computer, []sidecar.Id{sidecar.EnclaveTagAtom(), sidecar.EnclaveIdTagAtom(network.Id("the cloud computer's enclave"))},
 		false, network.Clock().Now().Add(time.Hour).UnixMilli(), uint32(bridge.SidecarCapability_SIDECAR_CAPABILITY_ENCLAVE))
