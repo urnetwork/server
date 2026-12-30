@@ -101,6 +101,9 @@ var locationReferences = []locationReference{
 	// the location the connection's own lookup resolved to, its genesis (a
 	// city, a region or a country), which the derive phase anchors to
 	{table: "network_client_location", column: "genesis_location_id", kind: locationReferenceUpdate, locationTypes: anyPlaceLocationTypes},
+	// the country its confirmed pings place the provider in (nullable,
+	// provider_real_country.go)
+	{table: "network_client_location", column: "real_country_location_id", kind: locationReferenceCountry, locationTypes: countryLocationTypes},
 
 	// the locations a network excludes, keyed (network_id, client_location_id)
 	{table: "exclude_network_client_location", column: "client_location_id", kind: locationReferenceKey, keyColumns: []string{"network_id"}, locationTypes: anyPlaceLocationTypes},
@@ -118,6 +121,9 @@ var locationReferences = []locationReference{
 	{table: "network_client_location_reliability", column: "city_location_id", kind: locationReferenceUpdate, locationTypes: cityLocationTypes},
 	{table: "network_client_location_reliability", column: "region_location_id", kind: locationReferenceUpdate, locationTypes: regionLocationTypes},
 	{table: "network_client_location_reliability", column: "country_location_id", kind: locationReferenceCountry, locationTypes: countryLocationTypes},
+	// the connection's country where the real one is listed (nullable,
+	// provider_real_country.go)
+	{table: "network_client_location_reliability", column: "connection_country_location_id", kind: locationReferenceCountry, locationTypes: countryLocationTypes},
 
 	// the reliability multiplier of each country, keyed by country_location_id
 	{table: "network_client_location_reliability_multiplier", column: "country_location_id", kind: locationReferenceCountry, locationTypes: countryLocationTypes},

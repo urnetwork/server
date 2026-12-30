@@ -702,8 +702,9 @@ type DeriveCountryCount struct {
 const DeriveCountryNoneLabel = "none"
 
 // A provider whose pings disagreed with the country it is listed in when the
-// last derivation ran, and for how long. Counted only: nothing reads it to
-// list, move or drop a provider. The countries are lower case.
+// last derivation ran, and for how long. A confirmed one acts through
+// ProviderCountryVerdict (provider_country_verdict.go). The countries are lower
+// case.
 type DeriveCountryVerdict struct {
 	ClientId server.Id `json:"client_id"`
 	Listed   string    `json:"listed"`

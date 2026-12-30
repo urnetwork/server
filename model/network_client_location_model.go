@@ -3804,6 +3804,9 @@ func SetConnectionLocation(
 			returnErr = fmt.Errorf("Location %s has no country granularity.", locationId)
 			return
 		}
+		// a provider that connects again has its real country from the first
+		// moment (provider_real_country.go)
+		realCountryLocationId := connectionRealCountryLocationIdInTx(ctx, tx, *clientId, *countryLocationId)
 
 		server.RaisePgResult(tx.Exec(
 			ctx,
@@ -3831,9 +3834,10 @@ func SetConnectionLocation(
 		            arin_old_non_quality,
 		            arin_old_quality_verified,
 		            arin_old_database_build_epoch,
-		            arin_old_quality_write_token
+		            arin_old_quality_write_token,
+		            real_country_location_id
                 )
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
                 ON CONFLICT (connection_id) DO UPDATE
                 SET
                     client_id = $2,
@@ -3857,7 +3861,8 @@ func SetConnectionLocation(
                     arin_old_non_quality = $20,
                     arin_old_quality_verified = $21,
                     arin_old_database_build_epoch = $22,
-                    arin_old_quality_write_token = $23
+                    arin_old_quality_write_token = $23,
+                    real_country_location_id = $24
             `,
 			connectionId,
 			clientId,
@@ -3882,6 +3887,7 @@ func SetConnectionLocation(
 			connectionLocationScores.ArinOldQualityVerified,
 			connectionLocationScores.ArinOldDatabaseBuildEpoch,
 			server.NewId(),
+			realCountryLocationId,
 		))
 	})
 	return
@@ -4107,6 +4113,9 @@ type providerCountFilter struct {
 	// The providers the last score export offers from their country's reserve
 	// (provider_country_reserve.go), which the reliability gate does not hold.
 	countryReserve map[server.Id]bool
+	// The providers whose pings rule out their country and name no other, dropped
+	// by the last score export (provider_country_verdict.go).
+	countryDrops map[server.Id]bool
 	// The URL-success rule's country guard with the kill switch and floor it
 	// was decided under, set by each consumer after the filter loads: a fleet
 	// pass counts its own population under its own settings, a scoped reader
@@ -4173,6 +4182,7 @@ func newProviderCountFilter(ctx context.Context, loadEgressEvidence bool) provid
 		tlsAuthenticationFailed: GetAllProviderEgressTLSAuthenticationFailedClientIds(ctx),
 		zeroCarry:               getProviderZeroCarryClientIds(ctx, nil, now),
 		countryReserve:          getProviderCountryReserveClientIds(ctx, nil, now),
+		countryDrops:            getProviderCountryDropsInForce(ctx, nil, now),
 		countryCodes:            GetAllProviderEgressCountryCodes(ctx),
 		modernEvidence:          getProviderModernEvidenceRecords(ctx, nil),
 	}
@@ -4205,10 +4215,10 @@ func (self providerCountFilter) isBlackholed(clientId server.Id) bool {
 }
 
 // A hard exclusion: absent from every result and count, force_minimum and
-// an explicit client id included. The common gates, a zero-carry verdict,
-// and a connected provider without a completed reliability check. For a
-// provider on offer from its country's reserve the reliability gate is waived
-// and every other one holds.
+// an explicit client id included. The common gates, a zero-carry verdict, and
+// a connected provider without a completed reliability check. For a provider
+// on offer from its country's reserve the reliability gate is waived and every
+// other one holds.
 func (self providerCountFilter) hasHardEgressFailure(clientId server.Id) bool {
 	if self.countryReserve[clientId] {
 		return self.arinRisk[clientId] || self.tlsAuthenticationFailed[clientId] || self.zeroCarry[clientId]
@@ -6036,9 +6046,10 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 	})
 
 	countFilter := newProviderCommonFilterForClients(ctx, slices.Collect(maps.Keys(cohort)))
-	// this export decides its own reserve below, and none of what it decides
-	// before reads the last one's
+	// this export decides its own reserve and drops below, and none of what it
+	// decides before reads the last one's
 	countFilter.countryReserve = nil
+	countFilter.countryDrops = nil
 	glog.Infof(
 		"[nclm]reliability check: %d connected providers held without a completed one (rule applies: %t)\n",
 		len(countFilter.reliabilityUnchecked),
@@ -6096,10 +6107,20 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 		return fmt.Errorf("publish arindb canary decision: %w", err)
 	}
 
-	// The country reserve (provider_country_reserve.go), before the reliability
-	// gate takes its providers out of the maps: from here on the filter decides
-	// them as every reader of the published reserve does.
-	countryReserve := newClientScoreCountryReserve(pendingScores, countFilter, egressSettings)
+	// The providers their pings drop (provider_country_verdict.go) and the country
+	// reserve (provider_country_reserve.go), before a gate takes their providers out
+	// of the maps: from here on the filter decides them as every reader of what they
+	// publish does.
+	countryDrops, countryReserve := newClientScoreCountryDrops(
+		pendingScores,
+		getProviderCountryDrops(ctx, server.NowUtc()),
+		countFilter,
+		egressSettings,
+	)
+	countFilter.countryDrops = countryDrops.clientIds
+	pendingScores = countryDrops.targetRows(pendingScores)
+	setProviderCountryDropsInForce(ctx, countryDrops.decided, countryDrops.clientIds)
+	glog.Infof("[nclm]country verdicts: %s\n", countryDrops.logSummary())
 	countFilter.countryReserve = countryReserve.servingClientIds
 	pendingScores = countryReserve.targetRows(pendingScores)
 	setProviderCountryReserve(ctx, countryReserve, server.NowUtc().Add(ttl))
@@ -6158,16 +6179,8 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 	// The capability classification of every decided provider and, for a
 	// downgraded one, its classified decision (FP2-PROTOCOL.md §3.3, §3.4).
 	// The strict decisions above stay the ones today's facets, the counts
-	// and the hard gate read. Every location and group copy of a provider
-	// carries the same families.
-	clientIdIpFamilies := map[server.Id]uint8{}
-	for _, targetClientScores := range []map[server.Id]map[server.Id]*ClientScore{locationClientScores, locationGroupClientScores} {
-		for _, clientScores := range targetClientScores {
-			for clientId, clientScore := range clientScores {
-				clientIdIpFamilies[clientId] = clientScore.IpFamilies
-			}
-		}
-	}
+	// and the hard gate read.
+	clientIdIpFamilies := targetMaps.clientIdIpFamilies
 	clientIdCapabilities := map[server.Id]*clientScoreCapability{}
 	capabilityClassCounts := map[providerCapabilityClass]int{}
 	downgradedCount := 0
@@ -6352,6 +6365,7 @@ func UpdateClientScores(ctx context.Context, ttl time.Duration, parallel int) (r
 	supply.countryFloor = maps.Clone(countryFloor.countryCounts)
 	supply.countryFloorFleet = countryFloor.fleetCounts()
 	supply.countryReserve = maps.Clone(countryReserve.countryCounts)
+	supply.countryVerdicts = countryDrops.stateCounts()
 	supply.pool = &clientScorePool{
 		onlineCount:            onlineCount + len(countryFloor.strictClientIds),
 		reliabilityFailedCount: countFilter.reliabilityGateFailedCount(),

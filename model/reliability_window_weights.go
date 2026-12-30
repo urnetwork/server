@@ -72,7 +72,7 @@ func readReliabilityWindowWeights(
 				result, err := conn.Query(
 					ctx,
 					`
-					SELECT client_id, country_location_id
+					SELECT client_id, `+connectionCountryLocationIdSql("network_client_location_reliability")+`
 					FROM network_client_location_reliability
 					WHERE client_id = ANY($1::uuid[]) AND valid = true
 					`,

@@ -2413,7 +2413,7 @@ func UpdateNetworkReliabilityWindowScoresInTx(tx server.PgTx, ctx context.Contex
 		)
 		SELECT
 		    r.network_id,
-		    nclr.country_location_id,
+		    `+connectionCountryLocationIdSql("nclr")+` AS country_location_id,
 		    SUM(r.independent_sum) AS independent_reliability_score,
 		    SUM(r.independent_sum) / $3::bigint AS independent_reliability_weight,
 		    SUM(r.reliability_sum) AS reliability_score,
@@ -2427,7 +2427,7 @@ func UpdateNetworkReliabilityWindowScoresInTx(tx server.PgTx, ctx context.Contex
 		WHERE r.lookback_index = $4
 		GROUP BY
 			r.network_id,
-			nclr.country_location_id
+			`+connectionCountryLocationIdSql("nclr")+`
 		ON CONFLICT (network_id, country_location_id) DO UPDATE
 		SET
 			independent_reliability_score = EXCLUDED.independent_reliability_score,
@@ -2486,6 +2486,11 @@ type clientLocationReliability struct {
 	// read as invalid.
 	locations      map[cityRegionCountry]int
 	otherLocations map[cityRegionCountry]int
+	// the real country of the connections at each location that have one
+	// (provider_real_country.go). A place is counted by where its connections are
+	// listed: one of two that has the field, as while it connects again, makes no
+	// second place of the same one.
+	realCountryLocationIds map[cityRegionCountry]server.Id
 	// clientAddressHashes is bucketed by the observed family: the hash is
 	// family-lossy and a dual-stack provider legitimately holds one address
 	// per family, so validity requires at most one hash within each family
@@ -2593,6 +2598,7 @@ type clientLocationReliabilityRow struct {
 	ipVersion             int
 	ipFamilyIntent        int
 	location              cityRegionCountry
+	realCountryLocationId *server.Id
 	netTypeScore          int
 	netTypeScoreSpeed     int
 	bytesPerSecond        ByteCount
@@ -2614,6 +2620,7 @@ func scanClientLocationReliabilityRow(result server.PgResult) (row clientLocatio
 		&row.location.cityLocationId,
 		&row.location.regionLocationId,
 		&row.location.countryLocationId,
+		&row.realCountryLocationId,
 		&row.netTypeScore,
 		&row.netTypeScoreSpeed,
 		&row.bytesPerSecond,
@@ -2681,6 +2688,12 @@ func (self *clientLocationReliability) add(row clientLocationReliabilityRow) {
 		self.clientAddressHashes[row.ipVersion] = hashes
 	}
 	hashes[row.clientAddressHash] += 1
+	if row.realCountryLocationId != nil {
+		if self.realCountryLocationIds == nil {
+			self.realCountryLocationIds = map[cityRegionCountry]server.Id{}
+		}
+		self.realCountryLocationIds[row.location] = *row.realCountryLocationId
+	}
 	self.netTypeScores[row.netTypeScore] += 1
 	self.netTypeScoreSpeeds[row.netTypeScoreSpeed] += 1
 	if row.hasSpeedTest {
@@ -2735,8 +2748,10 @@ func (self *clientLocationReliability) Values() []any {
 	// [21] arin_old_non_quality
 	// [22] arin_epoch
 	// [23] arin_old_epoch
+	// [24] connection_country_location_id
 
-	values := make([]any, 24)
+	values := make([]any, 25)
+	values[24] = (*server.Id)(nil)
 
 	values[0] = self.networkId
 
@@ -2746,6 +2761,12 @@ func (self *clientLocationReliability) Values() []any {
 		values[1] = &location.cityLocationId
 		values[2] = &location.regionLocationId
 		values[3] = &location.countryLocationId
+		if realCountryLocationId, ok := self.realCountryLocationIds[location]; ok && realCountryLocationId != location.countryLocationId {
+			// the pings name a country alone, so the provider is listed as
+			// one located in a country alone is
+			values[1], values[2], values[3] = &realCountryLocationId, &realCountryLocationId, &realCountryLocationId
+			values[24] = &location.countryLocationId
+		}
 	}
 	// else leave locations nil
 
@@ -2839,6 +2860,7 @@ const clientLocationReliabilityConnectedSql = `
 			network_client_location.city_location_id,
 	        network_client_location.region_location_id,
 	        network_client_location.country_location_id,
+	        network_client_location.real_country_location_id,
 			network_client_location.net_type_score,
 			network_client_location.net_type_score_speed,
 			COALESCE(network_client_speed.bytes_per_second, 0) AS bytes_per_second,
@@ -2888,6 +2910,7 @@ const clientLocationReliabilityRecentlyClosedSql = `
 			network_client_location.city_location_id,
 	        network_client_location.region_location_id,
 	        network_client_location.country_location_id,
+	        network_client_location.real_country_location_id,
 			network_client_location.net_type_score,
 			network_client_location.net_type_score_speed,
 			COALESCE(network_client_speed.bytes_per_second, 0) AS bytes_per_second,
@@ -2966,7 +2989,8 @@ const clientLocationReliabilityRowsSpec = `
 		arin_old_risk bool,
 		arin_old_non_quality bool,
 		arin_epoch bigint,
-		arin_old_epoch bigint
+		arin_old_epoch bigint,
+		connection_country_location_id uuid NULL
 	)
 `
 
@@ -3202,7 +3226,8 @@ func updateClientLocationReliabilityCohortInTx(ctx context.Context, tx server.Pg
 	        arin_old_risk,
 	        arin_old_non_quality,
 	        arin_epoch,
-	        arin_old_epoch
+	        arin_old_epoch,
+	        connection_country_location_id
 	    )
 	    SELECT
 	    	client_id,
@@ -3230,7 +3255,8 @@ func updateClientLocationReliabilityCohortInTx(ctx context.Context, tx server.Pg
 	        arin_old_risk,
 	        arin_old_non_quality,
 	        arin_epoch,
-	        arin_old_epoch
+	        arin_old_epoch,
+	        connection_country_location_id
 	    FROM `+refreshedRows+`
 	    ORDER BY client_id
 	    ON CONFLICT (client_id) DO UPDATE
@@ -3262,7 +3288,8 @@ func updateClientLocationReliabilityCohortInTx(ctx context.Context, tx server.Pg
 	        arin_old_risk = EXCLUDED.arin_old_risk,
 	        arin_old_non_quality = EXCLUDED.arin_old_non_quality,
 	        arin_epoch = EXCLUDED.arin_epoch,
-	        arin_old_epoch = EXCLUDED.arin_old_epoch
+	        arin_old_epoch = EXCLUDED.arin_old_epoch,
+	        connection_country_location_id = EXCLUDED.connection_country_location_id
 	    WHERE
 	    	network_client_location_reliability.update_block_number <= $1::bigint - $2::bigint OR
 	    	(
@@ -3289,7 +3316,8 @@ func updateClientLocationReliabilityCohortInTx(ctx context.Context, tx server.Pg
 	    		network_client_location_reliability.arin_old_risk,
 	    		network_client_location_reliability.arin_old_non_quality,
 	    		network_client_location_reliability.arin_epoch,
-	    		network_client_location_reliability.arin_old_epoch
+	    		network_client_location_reliability.arin_old_epoch,
+	    		network_client_location_reliability.connection_country_location_id
 	    	) IS DISTINCT FROM (
 	    		EXCLUDED.network_id,
 	    		EXCLUDED.city_location_id,
@@ -3314,7 +3342,8 @@ func updateClientLocationReliabilityCohortInTx(ctx context.Context, tx server.Pg
 	    		EXCLUDED.arin_old_risk,
 	    		EXCLUDED.arin_old_non_quality,
 	    		EXCLUDED.arin_epoch,
-	    		EXCLUDED.arin_old_epoch
+	    		EXCLUDED.arin_old_epoch,
+	    		EXCLUDED.connection_country_location_id
 	    	)
 	    `,
 		append([]any{updateBlockNumber, clientLocationReliabilityRefreshBlocks}, refreshedArgs...)...,
