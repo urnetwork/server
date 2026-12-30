@@ -950,6 +950,10 @@ func (self *sitePage) Storage(ctx context.Context, t testing.TB) *sitePageStorag
 	return storage
 }
 
+// A device's host name in its private network, as the Bridge's rows give it, or none: the one field of a view that begins as
+// a private key's would. With anything else in it, it counts as one.
+var sitePagePrivateName = regexp.MustCompile(`"private_name":"(?:[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63})+)?"`)
+
 // Holds the page to nothing of its Worker's: no credential the browser showed a service, no key and no wrapped secret
 // was in any message to it, and the browser kept to the origins its policy names. It answers how many messages it read.
 func (self *sitePage) RequireNoKey(ctx context.Context, t testing.TB) int {
@@ -982,8 +986,9 @@ func (self *sitePage) RequireNoKey(ctx context.Context, t testing.TB) int {
 				t.Errorf("the key origin gave the page a credential of its Worker's: %.300s", message)
 			}
 		}
+		named := sitePagePrivateName.ReplaceAll(message, nil)
 		for _, form := range []string{"PRIVATE KEY", "by_client_jwt", "\"private", "\"wrapped"} {
-			if bytes.Contains(message, []byte(form)) {
+			if bytes.Contains(named, []byte(form)) {
 				t.Errorf("the key origin gave the page %q: %.300s", form, message)
 			}
 		}
