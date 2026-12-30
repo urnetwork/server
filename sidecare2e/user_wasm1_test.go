@@ -354,7 +354,11 @@ func (self *userWeb1World) openUserWasm1(ctx context.Context, t testing.TB, site
 		t.Fatalf("Chromium didn't open the site: %s\n%s", navigation.ErrorText, self.Laptop.recentLogs())
 	}
 	shown := ""
-	visitor.evaluate(t, `document.body.innerText`, &shown)
+	// the navigation answers with the page's first bytes, before its body is read
+	visitor.evaluate(t, `(async () => {
+		while (document.readyState !== "complete") await new Promise((resolve) => setTimeout(resolve, 20));
+		return document.body.innerText;
+	})()`, &shown)
 	if strings.TrimSpace(shown) != userWasm1Page {
 		t.Fatalf("Chromium shows %q, not the Go app's page\n%s", shown, self.Laptop.recentLogs())
 	}
