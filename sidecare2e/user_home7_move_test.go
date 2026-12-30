@@ -153,12 +153,13 @@ func TestE2eUserHome7Move(t *testing.T) {
 			sidecar.SidecarMigrationState(state.Migration) != sidecar.SidecarMigrationDone {
 			t.Fatalf("the NAS that went off in its move shows %+v\n%s\nthe wizard ended with %s", state, words, cutOff)
 		}
-		if resumed := moveFeatNativeWhole(ctx, t, nas); !strings.Contains(resumed, "done: ") &&
-			!strings.Contains(status(ctx), "the newest done") {
+		// the NAS may be through with it by the time he asks, and then no move is left to show
+		resumed := moveFeatNativeWhole(ctx, t, nas)
+		if !strings.Contains(resumed, "done: ") && strings.TrimSpace(resumed) != "no migration waits" {
 			t.Fatalf("the move the NAS was cut off in went on with %q\n%s", resumed, nas.recentLogs())
 		}
 		if state, words := userHome5NasStatus(ctx, t, nas); sidecar.SidecarMigrationState(state.Migration) != sidecar.SidecarMigrationDone {
-			t.Fatalf("after its move the NAS shows %+v\n%s", state, words)
+			t.Fatalf("after its move, which ended with %q, the NAS shows %+v\n%s\n%s", resumed, state, words, nas.recentLogs())
 		}
 
 		// 4. The hosted store goes on with the NAS's own log.
