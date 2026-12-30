@@ -52,6 +52,8 @@ func testingOwnStoragePlans(t testing.TB, ctx context.Context) []*testingOwnStor
 			server.RaisePgResult(tx.Exec(ctx, `UPDATE transfer_balance SET tier = 'team' WHERE network_id = $1`, networkId))
 			server.RaisePgResult(tx.Exec(ctx, `INSERT INTO network_team (network_id) VALUES ($1)`, networkId))
 		})
+		// as a payment does, so no answer is by the tier from before the plan
+		NetworkTierOfFresh(ctx, networkId)
 	}
 	plans := []*testingOwnStoragePlan{
 		{name: "Community", tier: NetworkTierFree, own: true, begin: func(server.Id, time.Time) {}},
