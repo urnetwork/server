@@ -1044,9 +1044,10 @@ func TestE2eUserHome7IslandsFollowTheNasUp(t *testing.T) {
 			gitFiles["laptop"], gitFiles["nas"],
 			{repo: core.EvsClient().Repo(sidecar.Id(phoneRepoId.Bytes())), path: "note.txt", versions: featVersions("phone", first, second, third)},
 		}, "indexer_set by nas", "repo_create by nas", "sidecar_admit by nas", "repo_create by laptop", "sidecar_admit by nas",
-			// the log says that the storage comes from the NAS, by her yes from the phone too, and that nothing comes from the
-			// NAS any more once the copy there is deleted. What the phone brought opens under its own word, and then it is through
-			"indexer_set by nas", "indexer_set by phone", "indexer_set by nas", "repo_create by phone", "repo_grant by phone",
+			// her yes makes the NAS an admin of the repo that the laptop brought (owner decision 1619). Then the log says that the
+			// storage comes from the NAS, by her yes from the phone too, and that nothing comes from the NAS any more once the
+			// copy there is deleted. What the phone brought opens under its own word, and then it is through
+			"repo_admin by nas", "indexer_set by nas", "indexer_set by phone", "indexer_set by nas", "repo_create by phone", "repo_grant by phone",
 			"indexer_set by phone", "indexer_set by phone"))
 		closing.finish(ctx, t)
 		run.Complete()
