@@ -114,7 +114,7 @@ def main():
         if not page or Path(args[-1]).read_bytes() != (MANIFEST.parent / page["source"]).read_bytes():
             refuse("the page guest's source is not the one the driver built")
         shutil.copy(built(page), value("-o"))
-    elif args[:1] == ["build"] and value("-o") and args[-1] == "." and Path.cwd() == SOURCES / "sidecar/cli":
+    elif args[:1] == ["build"] and value("-o") and args[-1] == "./ur" and Path.cwd() == SOURCES / "sidecar/cli":
         ur = json.loads(os.environ.get("SIDECAR_E2E_PREBUILT_UR") or "null")
         if not ur:
             refuse("this test has no prebuilt ur")

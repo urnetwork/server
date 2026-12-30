@@ -263,6 +263,10 @@ class Build:
         source_words = [*(["-overlay", str(overlay)] if overlay else []), *(["-modfile", str(modfile)] if modfile else [])]
         command = [self.go, words[0], *source_words, *words[1:-1], "-o", str(self.folder / name), words[-1]]
         built = self.make(name, command, directory, target)
+        with (self.folder / name).open("rb") as program:
+            # Go writes the archive of a package that is no program without a word, and no case could run that.
+            if program.read(8) == b"!<arch>\n":
+                raise ValueError(f"{name} is no program: {words[-1]} in {directory} is a library")
         for source in json.loads(overlay.read_text())["Replace"].values() if overlay else []:
             # Go passes over an overlay that names no file of the build.
             if Path(source).read_bytes() not in (self.folder / name).read_bytes():
@@ -314,9 +318,9 @@ class Build:
 
     def command_line(self, table=""):
         # Its file is named ur in every build: ur knows its own steps in a harness's files, and git's helper finds it, by
-        # that name.
+        # that name. The program is the folder cli/ur, for cli is a library (owner decision 1226).
         return self.compile("/".join(filter(None, [table, "ur"])), self.paths["sidecar"] / "cli", "build",
-                            f"-ldflags={LINK_FLAGS}", ".", overlay=self.overlay(table))
+                            f"-ldflags={LINK_FLAGS}", "./ur", overlay=self.overlay(table))
 
     def release_command_line(self, table):
         """The `ur` a test stamps into any release of its own. Sidecar's releaseur builds it for the worker, and itself
