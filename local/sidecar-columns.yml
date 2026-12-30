@@ -47,6 +47,7 @@ tables:
     columns:
       api_key_id: api-11
       limited: api-11
+      team_sso: api-11
   sidecar_identity:
     group: MG1
     columns:
