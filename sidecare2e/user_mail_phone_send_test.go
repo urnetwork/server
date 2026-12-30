@@ -168,7 +168,18 @@ func awaitUserPhoneSend(ctx context.Context, t testing.TB, client *sidecar.MailC
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("the phone's mail never ended: %+v, %v", result, err)
+			// what each domain waits for, and whether this device's own sender runs
+			told := ""
+			if result != nil {
+				for _, outcome := range result.Domains {
+					told += fmt.Sprintf(" %+v", *outcome)
+				}
+			}
+			status, statusErr := client.Status(context.WithoutCancel(ctx))
+			if status != nil {
+				told += fmt.Sprintf("; its sender %+v", status.Sender)
+			}
+			t.Fatalf("the phone's mail never ended: %v;%s; %v", err, told, statusErr)
 		case <-time.After(settings.RetryInterval):
 		}
 	}

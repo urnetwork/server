@@ -160,7 +160,12 @@ func TestE2eUserEnc3Unconsented(t *testing.T) {
 		if err := log.CatchUp(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := core.ConfigFollower().Client().WaitFor(ctx, log.Pin().GetVersion()); err != nil {
+		// the copy's follower has a client only once it stands
+		standing, err := core.ConfigFollower().WaitStanding(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := standing.WaitFor(ctx, log.Pin().GetVersion()); err != nil {
 			t.Fatal(err)
 		}
 		tablet.control = core.NewHarnessRemoteControl(ctx)
