@@ -264,6 +264,24 @@ func (self *userTierStorageWorld) credit(ctx context.Context, networkId server.I
 	}
 }
 
+// Waits until evs has read that the network's credit pays for what it stores. The network's settings were stored before
+// its first credit, and no plan includes a byte here, so a list that evs read in between refuses its files until the next
+// one, as it does for whoever stores past a plan and only then pays.
+func (self *userTierStorageWorld) awaitCredited(ctx context.Context, networkId server.Id) {
+	self.t.Helper()
+	readCtx, cancel := context.WithTimeout(ctx, userTierStorageReportTimeout)
+	defer cancel()
+	// evs reads one list after the other: one without the network, read since the credit, is followed by none with it
+	_, readCount := self.usage.StorageRefusal(connect.Id(networkId))
+	if err := worldAwaitEvsUsage(readCtx, self.usage, func() bool {
+		refusal, count := self.usage.StorageRefusal(connect.Id(networkId))
+		return refusal == nil && readCount < count
+	}); err != nil {
+		refusal, count := self.usage.StorageRefusal(connect.Id(networkId))
+		self.t.Fatalf("evs read %d lists since the credit and still refuses the network's files as %+v: %v", count-readCount, refusal, err)
+	}
+}
+
 // What the network's lots of kind have left.
 func (self *userTierStorageWorld) lotLeft(ctx context.Context, networkId server.Id, kind computemodel.ComputeLotKind) int64 {
 	self.t.Helper()
@@ -516,6 +534,7 @@ func newUserTierStorageOwner(ctx context.Context, t testing.TB, world *userTierS
 	world.awaitApiProjection(ctx, laptop)
 	world.credit(ctx, network.NetworkId, computemodel.ComputeLotKindSubscription, world.storage.GrantNanoUsd)
 	world.credit(ctx, network.NetworkId, computemodel.ComputeLotKindPurchase, world.storage.PurchaseNanoUsd)
+	world.awaitCredited(ctx, network.NetworkId)
 	return &userTierStorageOwner{
 		t: t, world: world, network: network, laptop: laptop, phone: phone,
 		cli: newUserPay2CliOf(t, ctx, binary, laptop.Sidecar(), &sidecar.DaemonComputeBackends{
