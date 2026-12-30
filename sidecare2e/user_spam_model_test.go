@@ -177,6 +177,8 @@ func openUserSpamPage(t testing.TB, app *sdk.Sidecar, api *sdk.Api, device strin
 	t.Helper()
 	self := &userSpamPage{SidecarMailSpamViewController: app.OpenMailSpamViewController(api), device: device}
 	t.Cleanup(self.Close)
+	// the app starts each page that it shows
+	self.Start()
 	return self
 }
 
