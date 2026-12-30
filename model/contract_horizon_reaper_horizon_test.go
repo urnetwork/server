@@ -222,8 +222,11 @@ func TestContractHorizonHeldForSnEpochs(t *testing.T) {
 // zero-byte contracts waits for a control.
 func TestContractHorizonWithoutItsControlKeepsThePublishedHorizon(t *testing.T) {
 	const day = 24 * time.Hour
-	if ContractHorizonPublished != 18*day || ContractHorizonPublished != ContractHorizonSnHold {
-		t.Fatal("the published horizon is not the SN hold's 18 days", ContractHorizonPublished, ContractHorizonSnHold)
+	if ContractHorizonPublished != 18*day {
+		t.Fatalf("the published horizon is %s, not 18 days", ContractHorizonPublished)
+	}
+	if ContractHorizonSnHold != ContractHorizonPublished {
+		t.Fatalf("the SN hold is %s, not the published horizon", ContractHorizonSnHold)
 	}
 	settings := DefaultContractHorizonSettings()
 	control := NarrowContractHorizonControl(map[string]string{}, settings)
