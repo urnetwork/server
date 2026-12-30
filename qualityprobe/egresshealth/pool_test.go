@@ -71,16 +71,16 @@ func TestFetchPoolDecodesTheServedPool(t *testing.T) {
 	if !reflect.DeepEqual(pool.Profile, served.Profile) {
 		t.Errorf("profile = %+v, want %+v", pool.Profile, served.Profile)
 	}
-	// The built-in table survives the wire unchanged -- which is what lets the
+	// A catalog survives the wire unchanged -- which is what lets the
 	// server seed its pool from testCatalogDestinations() and serve it back.
 	if !reflect.DeepEqual(pool.Destinations, testCatalogDestinations()) {
-		t.Fatal("the built-in table did not round-trip through the pool's wire format unchanged")
+		t.Fatal("the catalog did not round-trip through the pool's wire format unchanged")
 	}
 }
 
 // Pins the names the server stores and serves. A rename on
-// either side would make every pool fail to decode, and the prober would fall
-// back to the built-in table forever while looking healthy.
+// either side would make every pool fail to decode, and the prober would
+// measure nothing.
 func TestPoolWireFormat(t *testing.T) {
 	pool := &Pool{
 		Version:     3,
@@ -137,7 +137,7 @@ func TestPoolWireFormat(t *testing.T) {
 
 // Every way the server can fail to
 // hand over a runnable pool is ErrPoolUnavailable, which the caller answers by
-// running the built-in table. None of them may come back as a pool.
+// a pass that measures nothing. None of them may come back as a pool.
 func TestFetchPoolFailsOnEveryUnusableAnswer(t *testing.T) {
 	valid := marshalPool(t, testCatalogPool())
 	withDestinations := func(dests ...Destination) string {
@@ -211,12 +211,10 @@ func TestFetchPoolIgnoresServerBookkeeping(t *testing.T) {
 	}
 }
 
-// The built-in table is the seed of the server's
-// pool and the fallback, so it has to pass the very validation a served pool
-// does.
+// The fixture catalog passes the very validation a served pool does.
 func TestBuiltinTableIsAValidPool(t *testing.T) {
 	if err := ValidateDestinations(testCatalogDestinations()); err != nil {
-		t.Fatalf("the built-in table is not a valid pool: %s", err)
+		t.Fatalf("the fixture catalog is not a valid pool: %s", err)
 	}
 	pool := testCatalogPool()
 	if pool.Version != 1 || len(pool.Destinations) != len(testDestinations) || pool.Profile.UserAgent != DefaultRequestProfile().UserAgent {

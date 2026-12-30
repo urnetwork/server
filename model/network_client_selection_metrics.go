@@ -131,6 +131,9 @@ type findProviders2SelectionObservation struct {
 	drawable             bool
 	dropped              [5]int
 	explicitSources      uint8
+	// a target the request read holds an exit of the request's
+	// ExcludeDestinations, whatever rule refused it (noteDestinations)
+	destinationRead      bool
 	requestedCount       int
 	discoveryReturned    int
 	explicitReturned     int
@@ -402,14 +405,54 @@ func (self *findProviders2SelectionObservation) targetsExcluded() bool {
 		self.load.everyPageRead()
 }
 
+// Notes an exit of the request's ExcludeDestinations among the candidates just
+// read. It runs before any rule removes one: a held exit is refused as often for
+// its address family, a hard exclusion or a capability as for the exclusion
+// itself, and dropped and explicitSources keep the first refusal alone.
+func (self *findProviders2SelectionObservation) noteDestinations(clientScores map[server.Id]*ClientScore, excludedClientIds map[server.Id]uint8) {
+	if self.destinationRead {
+		return
+	}
+	for clientId, sources := range excludedClientIds {
+		if sources&2 != 0 && clientScores[clientId] != nil {
+			self.destinationRead = true
+			return
+		}
+	}
+}
+
+// Whether the targets the request has read hold providers and none can serve
+// it: each was refused, by the modern rule without a read, or by a hard
+// exclusion, network access, the address family, a capability or the
+// request's ExcludeClientIds, and every page was read. One of its
+// ExcludeDestinations may be an exit the asking window holds, so the target
+// serves the client already, whatever rule refuses that exit to this request.
+func (self *findProviders2SelectionObservation) targetsUnusable() bool {
+	refused := self.load.unreadNonModernRows
+	for _, dropped := range self.dropped {
+		refused += dropped
+	}
+	return 0 < refused &&
+		!self.destinationRead &&
+		self.load.missingPages == 0 &&
+		self.load.missingTargets == 0 &&
+		!self.backfillUnavailable &&
+		!self.passedRequestFilters &&
+		self.load.everyPageRead()
+}
+
 // Why the location fallback leaves the targets the request has read for the
-// level above them, or "" when it stays.
-func (self *findProviders2SelectionObservation) climbCause() string {
+// level above them, or "" when it stays. answeredCount is how many providers
+// the request has: a named one its target holds counts among the refused, as
+// it is not drawn again, and is an answer from the target.
+func (self *findProviders2SelectionObservation) climbCause(answeredCount int) string {
 	switch {
 	case self.targetsWithoutSupply():
 		return findProviders2LocationFallbackNoSupply
 	case self.targetsExcluded():
 		return findProviders2LocationFallbackExcluded
+	case answeredCount == 0 && self.targetsUnusable():
+		return findProviders2LocationFallbackUnusable
 	default:
 		return ""
 	}

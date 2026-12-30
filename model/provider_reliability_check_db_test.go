@@ -93,6 +93,7 @@ func TestReliabilityCheckHoldsReturningProviderUntilItPasses(t *testing.T) {
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
+		egressTestCountryReserveOff(t)
 		city := egressTestCity(ctx, "Returning City", "Returning Region", "Returning Country", "qm")
 		resetCountryCodeLocationIds()
 
@@ -120,6 +121,7 @@ func TestReliabilityCheckFailingFirstCheckStaysHeld(t *testing.T) {
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
+		egressTestCountryReserveOff(t)
 		city := egressTestCity(ctx, "Failing Check City", "Failing Check Region", "Failing Check Country", "qn")
 		resetCountryCodeLocationIds()
 
@@ -178,6 +180,7 @@ func TestReliabilityCheckNewProviderProbedInGraceAndAdmittedOnFirstPass(t *testi
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
+		egressTestCountryReserveOff(t)
 		city := egressTestCity(ctx, "New Provider City", "New Provider Region", "New Provider Country", "qp")
 		resetCountryCodeLocationIds()
 
@@ -217,6 +220,7 @@ func TestReliabilityCheckRuleWaitsForTheFleetsFirstWitness(t *testing.T) {
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
+		egressTestCountryReserveOff(t)
 		city := egressTestCity(ctx, "First Witness City", "First Witness Region", "First Witness Country", "qq")
 		resetCountryCodeLocationIds()
 
@@ -278,6 +282,7 @@ func TestReliabilityCheckProviderStatusTellsTheWait(t *testing.T) {
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
+		egressTestCountryReserveOff(t)
 		city := egressTestCity(ctx, "Status City", "Status Region", "Status Country", "qs")
 		resetCountryCodeLocationIds()
 		networkId := server.NewId()
@@ -316,6 +321,7 @@ func TestReliabilityCheckCountryGuardCountsUncheckedProviders(t *testing.T) {
 
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
+		egressTestCountryReserveOff(t)
 		egressTestCountryFloorOff(t)
 		city := egressTestCity(ctx, "Guard City", "Guard Region", "Guard Country", "qt")
 		resetCountryCodeLocationIds()

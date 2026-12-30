@@ -281,6 +281,11 @@ func recordProviderModernEvidence(ctx context.Context, clientId server.Id, evide
 // large export cohort keeps every query bounded; nil clientIds reads every
 // row. A provider without a row is absent.
 func getProviderModernEvidenceRecords(ctx context.Context, clientIds []server.Id) map[server.Id]*ProviderModernEvidenceRecord {
+	return getProviderModernEvidenceRecordsIn(ctx, providerEvidenceOwnDb, clientIds)
+}
+
+// The same read on db.
+func getProviderModernEvidenceRecordsIn(ctx context.Context, db providerEvidenceDb, clientIds []server.Id) map[server.Id]*ProviderModernEvidenceRecord {
 	records := map[server.Id]*ProviderModernEvidenceRecord{}
 	const selectSql = `
 		SELECT
@@ -294,7 +299,7 @@ func getProviderModernEvidenceRecords(ctx context.Context, clientIds []server.Id
 			run_count
 		FROM provider_modern_evidence
 	`
-	server.Db(ctx, func(conn server.PgConn) {
+	db(ctx, func(conn server.PgCanQuery) {
 		read := func(query string, args ...any) {
 			result, err := conn.Query(ctx, query, args...)
 			server.WithPgResult(result, err, func() {

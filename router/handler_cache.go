@@ -127,7 +127,10 @@ type redisHandlerCacheStore struct{}
 
 // Carries the router's existing status-string contract plus the retry hint
 // RaiseHttpError discovers through errors.As.
-type handlerCacheUnavailableError struct{}
+type handlerCacheUnavailableError struct {
+	// a fill gave up at a bound of its own (NewCacheFillEndedError)
+	fillEnded bool
+}
 
 func (self *handlerCacheUnavailableError) Error() string {
 	return "503 Cached response is temporarily unavailable."

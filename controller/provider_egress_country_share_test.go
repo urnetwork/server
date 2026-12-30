@@ -84,7 +84,7 @@ func TestProviderEgressUrlSourceOfAListWithAShare(t *testing.T) {
 	} {
 		func() {
 			defer server.Config.PushSimpleResource(model.ProviderEgressSitesResourceName, []byte(udpCountryTestCatalog+c.lists))()
-			sources := getProviderEgressUrlSources()
+			sources := getProviderEgressUrlSources(t.Context())
 			if sources == nil {
 				t.Fatal("the catalog was not read")
 			}

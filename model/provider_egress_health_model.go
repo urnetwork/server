@@ -871,6 +871,11 @@ func getAllProviderEgressHealthCountsSnapshot(ctx context.Context) (map[server.I
 // The same window and aggregate for only clientIds, or for every provider
 // when clientIds is nil.
 func getProviderEgressHealthCountsSnapshot(ctx context.Context, clientIds []server.Id) (map[server.Id]ProviderEgressHealthCounts, time.Time) {
+	return getProviderEgressHealthCountsSnapshotIn(ctx, providerEvidenceOwnDb, clientIds)
+}
+
+// The same read on db.
+func getProviderEgressHealthCountsSnapshotIn(ctx context.Context, db providerEvidenceDb, clientIds []server.Id) (map[server.Id]ProviderEgressHealthCounts, time.Time) {
 	healthCounts := map[server.Id]ProviderEgressHealthCounts{}
 
 	now := server.NowUtc()
@@ -883,7 +888,7 @@ func getProviderEgressHealthCountsSnapshot(ctx context.Context, clientIds []serv
 		args = append(args, clientIds)
 	}
 
-	server.Db(ctx, func(conn server.PgConn) {
+	db(ctx, func(conn server.PgCanQuery) {
 		result, err := conn.Query(
 			ctx,
 			query,
@@ -963,6 +968,11 @@ func GetAllProviderEgressTLSAuthenticationFailedClientIds(ctx context.Context) m
 // The same findings for only clientIds, or for every provider when clientIds
 // is nil. The rows are authoritative; the health row's projection is not read.
 func getProviderEgressTlsAuthenticationFailedClientIds(ctx context.Context, clientIds []server.Id) map[server.Id]bool {
+	return getProviderEgressTlsAuthenticationFailedClientIdsIn(ctx, providerEvidenceOwnDb, clientIds)
+}
+
+// The same read on db.
+func getProviderEgressTlsAuthenticationFailedClientIdsIn(ctx context.Context, db providerEvidenceDb, clientIds []server.Id) map[server.Id]bool {
 	failed := map[server.Id]bool{}
 	query := `
 			SELECT client_id
@@ -980,7 +990,7 @@ func getProviderEgressTlsAuthenticationFailedClientIds(ctx context.Context, clie
 			`
 		args = append(args, clientIds)
 	}
-	server.Db(ctx, func(conn server.PgConn) {
+	db(ctx, func(conn server.PgCanQuery) {
 		result, err := conn.Query(
 			ctx,
 			query,

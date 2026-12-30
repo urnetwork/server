@@ -417,6 +417,7 @@ var deletedClientTables = []string{
 	"provider_blackhole_check",
 	"provider_bandwidth",
 	"provider_zero_carry",
+	"provider_country_reserve",
 }
 
 // The tables keyed by an extender of the network, which the dry run counts;

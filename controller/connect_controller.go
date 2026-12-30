@@ -904,6 +904,9 @@ func CreateContract(
 			}
 			if createContract.Companion {
 				companion = "true"
+				if rejectionCause == "missing_companion_origin" {
+					companionOriginRefusals.count(session.RequestClientInfoFromContext(ctx).AppVersion, createContract.ForceStream, server.NowUtc())
+				}
 			}
 			contractRejectionCounter.WithLabelValues(ingress, rejectionCause, companion).Inc()
 		}

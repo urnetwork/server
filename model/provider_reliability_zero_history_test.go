@@ -17,6 +17,7 @@ import (
 func TestFp2ReliabilityWriterPreservesObservedZero(t *testing.T) {
 	server.DefaultTestEnv().Run(t, func(t testing.TB) {
 		ctx := t.Context()
+		egressTestCountryReserveOff(t)
 		city := egressTestCity(ctx, "Synthetic City", "Synthetic Region", "Synthetic Country", "zz")
 		closed := server.NowUtc().Truncate(ReliabilityBlockDuration).Add(-ReliabilityBlockDuration)
 		start := closed.Add(-ClientLookbacks[len(ClientLookbacks)-1])

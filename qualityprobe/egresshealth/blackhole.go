@@ -101,12 +101,11 @@ const (
 // it fails a full run, which is the property that makes "something got
 // through" mean anything.
 //
-// Only the connectivity class is drawn -- from Options.Destinations when the
-// caller has the server's pool, else the built-in table, and only the entries
-// compatible with the provider's place; canaries are never loaded here, since
+// Only the connectivity class is drawn, from Options.Destinations, and only the
+// entries compatible with the provider's place; canaries are never loaded here, since
 // a check has no unscored half. Those destinations exist to answer "is there
 // internet", they are operated by several independent parties, they return a
-// few hundred bytes at most, and they are the least likely in the table to be
+// few hundred bytes at most, and they are the least likely in the pool to be
 // blocked for a reason that has nothing to do with the provider.
 //
 // With Options.Path, a tunnel that dies part-way is re-created for the loads'
@@ -188,8 +187,8 @@ func blackholeSample(dests []Destination, r *rand.Rand) []Destination {
 	return candidates[:min(BlackholeSampleSize, len(candidates))]
 }
 
-// The closed allowlist a blackhole check over the built-in
-// table needs from the provider-tunnel client: its connectivity hosts. The
+// The closed allowlist a blackhole check needs from the
+// provider-tunnel client: its connectivity hosts. The
 // standalone command also uses it for its defense-in-depth confinement check.
 // fleetprobe has no direct dialer to these hosts, so the taskworker's ordinary
 // LAN route cannot satisfy a check when the provider tunnel is dark.
