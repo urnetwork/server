@@ -113,7 +113,6 @@ full stack - sidecare2e TestE2eMailCategoryLooksLikeOrdinaryMail TestE2eIndexerE
 full stack - sidecare2e TestE2eIndexerEnclaveReceivesAColleaguesFirstMail TestE2eHome8LogStays TestE2eTool1TermsOpenPaidSearch tags=sidecar_testhooks
 
 # The real programs in the hands of a person, and a real mail server beside them.
-# Not scheduled: TestE2eUserBounce1, for BOUNCE-1 has no row in user-tests.tsv yet. bounce1-private.sh runs it beside a real Postfix.
 # Mail that a device really proves, checked by smtpedge's own program. What these and the next rows need is in container/needs.tsv.
 nightly stack - sidecare2e TestE2eMailUnderRealProofsToAServerOnTls12WithDataAlone TestE2eMailUnderRealProofsToAServerOnTls13WithChunking
 nightly stack - sidecare2e TestE2ePhoneMailsTheInternet tags=sidecar_testhooks
@@ -302,6 +301,8 @@ user stack node sidecare2e TestE2eUserBot5TeamSession
 user stack node sidecare2e TestE2eUserBot5DeskSession
 user stack node sidecare2e TestE2eUserBot5Page tags=sidecar_native_s5
 user stack hosted sidecare2e TestE2eUserMail2
+# DNS alone refuses the mail here. bounce1-private.sh runs the same test beside a real Postfix, which the container has not.
+user stack hosted sidecare2e TestE2eUserBounce1
 user stack hosted sidecare2e TestE2eUserTeam2
 user stack hosted sidecare2e TestE2eUserTeam3
 user stack hosted sidecare2e TestE2eUserStart3 tags=sidecar_native_s5
