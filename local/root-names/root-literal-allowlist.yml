@@ -30,3 +30,8 @@ files:
   sidecar/go_app_dial_test.go: the platform's own names, which no Go app may connect to
   sidecar/provider_key_address.go: the platform's own names, which no provider's address may carry
   sidecar/provider_key_address_test.go: the same names, refused
+  sidecar/tunhelper/tunhelper.go: the root of the names that a helper with the system's rights takes, which its release fixes, since no config that a program could write may widen it
+  sidecar/tunhelper/tunhelper_test.go: the same root, and names under and beside it that the helper takes or refuses
+  sidecar/cli/tun_helper_darwin_test.go: a network's names under the same root, as ur hands them to the helper
+  sidecar/cli/ur-tun-helper/helper_darwin_test.go: the same names, as the Mac's helper sets their resolver
+  sidecar/cli/ur-tun-helper/try/main_darwin.go: a name of no network under the same root, for a try of the helper by hand
