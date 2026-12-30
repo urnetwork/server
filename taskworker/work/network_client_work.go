@@ -80,6 +80,15 @@ func RemoveDisconnectedNetworkClients(
 	removeDisconnectedNetworkClients *RemoveDisconnectedNetworkClientsArgs,
 	clientSession *session.ClientSession,
 ) (*RemoveDisconnectedNetworkClientsResult, error) {
+	// the users' reports about providers are kept a day. First, because the
+	// cleanup below can take hours
+	server.HandleError(func() {
+		settings := model.DefaultProviderClientVerdictRetentionSettings()
+		if removedCount := model.RemoveExpiredProviderClientVerdicts(clientSession.Ctx, server.NowUtc(), settings); 0 < removedCount {
+			glog.Infof("[ncm]removed %d reports about providers older than %s\n", removedCount, settings.Retention)
+		}
+	})
+
 	// a connection's row is deleted as it closes (model.DisconnectNetworkClient,
 	// owner 2026-12-10), so no closed row is kept: this deletes, at its next
 	// run, every closed row a release before that left; inactive clients are
