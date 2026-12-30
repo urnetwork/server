@@ -7,6 +7,7 @@
 //   - host.go assembles a sidecar.ServiceHost: NewServiceHost.
 //   - redis*.go: ServiceHost.Redis and §22.5's op-counting wrapper.
 //   - metrics.go, tasks.go, auth.go, gates.go: Metrics, Tasks, Authenticator and Gates.
+//   - log.go: Log, glog's.
 //   - run.go, route_metrics.go: Run, the block's lifecycle around one engine.
 //
 // Blobs, Push, Quota, ServiceClient, ClockCheck, Budget and Abuse come from their own plans' packages,
@@ -56,7 +57,7 @@ type ServiceHostOptions struct {
 
 // The ServiceHost a block's engine takes: Redis on server's pools, Metrics on the default registry,
 // the service token Authenticator under options' verifier or the process's, the gates read from
-// sidecar.yml until ctx ends, Tasks for a process with Postgres, and the rest as options gave them.
+// sidecar.yml until ctx ends, Tasks for a process with Postgres, Log on glog, and the rest as options gave them.
 func NewServiceHost(ctx context.Context, options *ServiceHostOptions) *sidecar.ServiceHost {
 	if options == nil {
 		options = &ServiceHostOptions{}
@@ -74,6 +75,7 @@ func NewServiceHost(ctx context.Context, options *ServiceHostOptions) *sidecar.S
 		Gates:         NewGates(ctx, options.Gates),
 		Budget:        options.Budget,
 		Abuse:         options.Abuse,
+		Log:           hostLogger{},
 	}
 	if options.Postgres {
 		tasks := options.Tasks
