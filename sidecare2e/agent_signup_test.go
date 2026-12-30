@@ -16,11 +16,10 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
@@ -47,8 +46,8 @@ const (
 	agentSignupAgentSource      = "198.51.100.32:50443"
 )
 
-// A wallet's file: what `ur signup --agent` keeps, whose key is in the key store's item, and what an agent brings to
-// another computer, which has the key itself.
+// A wallet's file. A computer with a keyring keeps the wallet's key there and names the item. One without, as the agent's
+// here, keeps the key itself, and so does the file an agent brings to another computer.
 type agentSignupWallet struct {
 	Blockchain    string `json:"blockchain"`
 	WalletAddress string `json:"wallet_address"`
@@ -86,10 +85,18 @@ func (self *agentSignupComputer) walletPath() string {
 	return filepath.Join(self.state, "agent", "wallet.json")
 }
 
-// The wallet file the sign-up left, which holds no key, and the secret key from the key file that stands in for the
-// keyring on a computer without one: a file a name, the person's alone (DESIGN 5.9, owner decision 1133).
+// The wallet file the sign-up left and the secret key in it. A computer with no keyring keeps the key in one file of the
+// person's alone (DESIGN 2.6), the wallet's own, which opens the network on another computer too: in no second file
+// beside it, `ur`'s own key file included, and under no key store's name.
 func (self *agentSignupComputer) wallet(t testing.TB) (*agentSignupWallet, ed25519.PrivateKey) {
 	t.Helper()
+	info, err := os.Lstat(self.walletPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode() != 0o600 {
+		t.Fatalf("the wallet's file has the mode %v, want 0600", info.Mode())
+	}
 	content, err := os.ReadFile(self.walletPath())
 	if err != nil {
 		t.Fatal(err)
@@ -98,24 +105,24 @@ func (self *agentSignupComputer) wallet(t testing.TB) (*agentSignupWallet, ed255
 	if err := json.Unmarshal(content, wallet); err != nil {
 		t.Fatal(err)
 	}
-	if wallet.SecretKey != "" || wallet.KeyStoreItem == "" {
-		t.Fatalf("the wallet's file holds %d characters of key and names the item %q, want the item alone", len(wallet.SecretKey), wallet.KeyStoreItem)
+	secret, err := base64.StdEncoding.DecodeString(wallet.SecretKey)
+	if err != nil || len(secret) != ed25519.PrivateKeySize || wallet.KeyStoreItem != "" {
+		t.Fatalf("the wallet's file on a computer with no keyring: %d bytes of key, item %q, %v", len(secret), wallet.KeyStoreItem, err)
 	}
-	name := sha256.Sum256([]byte(wallet.KeyStoreItem))
-	path := filepath.Join(self.state, "keystore", hex.EncodeToString(name[:]))
-	info, err := os.Lstat(path)
-	if err != nil {
-		t.Fatalf("the key file of the wallet's item: %v", err)
+	if solana.PrivateKey(secret).PublicKey().String() != wallet.WalletAddress {
+		t.Fatalf("the wallet's file holds a key which is not the key of %s", wallet.WalletAddress)
 	}
-	if info.Mode() != 0o600 {
-		t.Fatalf("the key file of the wallet's item has the mode %v, want 0600", info.Mode())
-	}
-	secret, err := os.ReadFile(path)
-	if err != nil {
+	if err := filepath.WalkDir(self.state, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || !entry.Type().IsRegular() || path == self.walletPath() {
+			return err
+		}
+		content, err := os.ReadFile(path)
+		if bytes.Contains(content, secret) || bytes.Contains(content, []byte(wallet.SecretKey)) {
+			t.Errorf("the wallet's key is in %s too", path)
+		}
+		return err
+	}); err != nil {
 		t.Fatal(err)
-	}
-	if len(secret) != ed25519.PrivateKeySize || solana.PrivateKey(secret).PublicKey().String() != wallet.WalletAddress {
-		t.Fatalf("the key file of the wallet's item holds %d bytes, which are not the key of %s", len(secret), wallet.WalletAddress)
 	}
 	return wallet, secret
 }
@@ -139,6 +146,10 @@ func (self *agentSignupComputer) signUp(ctx context.Context, t testing.TB, scree
 	}
 	if networkId, err = server.ParseId(network[2]); err != nil {
 		t.Fatal(err)
+	}
+	// the only way into the network is where `ur` says it is, for whoever keeps a copy of it
+	if want := "its key in " + self.walletPath() + "\n"; !strings.Contains(output, want) {
+		t.Fatalf("ur signup --agent on %s says %q, want %q", self.name, output, want)
 	}
 	key, err := os.ReadFile(filepath.Join(self.state, "agent", "key"))
 	if err != nil {
