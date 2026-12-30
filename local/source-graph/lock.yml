@@ -17,7 +17,7 @@ siblings:
   # revision.
   - repository: urnetwork/connect
     path: connect
-    ref: d0ee82482bf66e9a988234a9d2a546621bbe8f52
+    ref: 485f17aa19a959f16337af76884b874eabad7d94
   # URnetwork's quic-go, its own module: connect and the server import
   # github.com/urnetwork/quic-go from this sibling.
   - repository: urnetwork/quic-go
@@ -43,7 +43,7 @@ siblings:
     ref: 8a63940f55b0feca05ee25317f4ae1ea4185fd07
   - repository: urfoundation/sn
     path: sn
-    ref: dc38698bcca1b676ccea87931f5bcebdcf8501a7
+    ref: 3523b6a7af69a8ff61f1a35e9176a50571c095bc
   # Server and SN's fixture generator use this same reviewed fork. Published
   # release modules receive an immutable replacement from the builder.
   - repository: urnetwork/gvisor
