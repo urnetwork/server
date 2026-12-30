@@ -79,12 +79,19 @@ func (self *testRaisingQueue) claim(_ context.Context, limit int) []*model.Netwo
 	return claimed
 }
 
-func (self *testRaisingQueue) stamp(_ context.Context, publishId server.Id) {
+func (self *testRaisingQueue) publish(_ context.Context, publishId server.Id, publish func() error) (bool, error) {
+	if 0 < self.stamps[publishId] {
+		return false, nil
+	}
+	if err := publish(); err != nil {
+		return true, err
+	}
 	self.stampCount += 1
 	if slices.Contains(self.raisingStamps, self.stampCount) {
 		server.Raise(errTestDatabaseAway)
 	}
 	self.stamps[publishId] += 1
+	return true, nil
 }
 
 // One queued revocation, which the drain publishes without judging it: a

@@ -10,12 +10,15 @@
 // (connect/EXTENDER.md R1, R4; connect/EXTENDER-UPDATE2.md §1.3). Revocations
 // name a key and no address, so they always go.
 //
-// The claim locks with SKIP LOCKED and releases at the end of its own
-// transaction, so publishing never holds a database lock and a second replica
-// takes the rows this one did not. The stamp is a separate write afterwards,
-// which is the deliberate order: a crash between the publish and the stamp
-// republishes a message, which gossip absorbs, while a stamp before the
-// publish would lose one.
+// Every replica drains the queue. The claim lists the oldest rows and locks
+// nothing past its own transaction, so two replicas may list the same ones. Each
+// row is then published and stamped in one short transaction that holds its
+// lock, which leaves out a row that another replica published or is publishing
+// (model.PublishExtenderPublish): each row is one message on the topic. The stamp
+// comes after the publish, which is the deliberate order: a crash between the two
+// republishes a message, which gossip absorbs, while a stamp before the publish
+// would lose one. A replica that dies holds no row back, since its lock ends with
+// its connection.
 //
 // The drain outlives the database. A claim or a stamp that raises while the
 // database is away ends its own pass and no more: the next pass runs a backoff
@@ -51,6 +54,10 @@ const (
 	// one that stays away costs a failed pass a minute rather than one every
 	// period.
 	publishMaxBackoff = 60 * time.Second
+
+	// The longest one row's publish and stamp may take. They run past a
+	// shutdown, so a row that is on the topic also gets its stamp.
+	publishRowTimeout = 15 * time.Second
 )
 
 // The wait before the next pass: the period after a pass that completed, and
@@ -75,12 +82,13 @@ type messagePublisher interface {
 	Publish(ctx context.Context, message *protocol.ExtenderGossipMessage) error
 }
 
-// The two writes a drain makes to the queue: the claim of its head and the
-// stamp of one row. Production is the queue table; a test substitutes a queue
-// that raises, which is how a database that went away reaches the drain.
+// What a drain does with the queue: it lists the head, and publishes one row and
+// stamps it, unless another replica has that row (model.PublishExtenderPublish).
+// Production is the queue table; a test substitutes a queue that raises, which is
+// how a database that went away reaches the drain.
 type publishQueue interface {
 	claim(ctx context.Context, limit int) []*model.NetworkExtenderPublish
-	stamp(ctx context.Context, publishId server.Id)
+	publish(ctx context.Context, publishId server.Id, publish func() error) (bool, error)
 }
 
 // The queue table, `network_extender_publish`.
@@ -90,8 +98,10 @@ func (modelPublishQueue) claim(ctx context.Context, limit int) []*model.NetworkE
 	return model.ClaimUnpublishedExtenderPublishes(ctx, limit)
 }
 
-func (modelPublishQueue) stamp(ctx context.Context, publishId server.Id) {
-	model.MarkExtenderPublishPublished(ctx, publishId)
+func (modelPublishQueue) publish(ctx context.Context, publishId server.Id, publish func() error) (bool, error) {
+	rowCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), publishRowTimeout)
+	defer cancel()
+	return model.PublishExtenderPublish(rowCtx, publishId, publish)
 }
 
 // Waits out one period of the drain. False when ctx ended first, which ends
@@ -120,6 +130,8 @@ type publishOutcome struct {
 	Withheld int
 	// left for the next drain
 	Failed int
+	// another replica published it, or was about to
+	Taken int
 }
 
 // runPublish drains for the life of ctx, one batch every timeout.
@@ -209,7 +221,7 @@ func drainQueue(
 				publish.Kind,
 				err,
 			)
-			queue.stamp(ctx, publish.PublishId)
+			queue.publish(ctx, publish.PublishId, withoutPublish)
 			outcome.Dropped += 1
 			continue
 		}
@@ -222,30 +234,41 @@ func drainQueue(
 				publish.PublishId,
 				publish.Kind,
 			)
-			queue.stamp(ctx, publish.PublishId)
+			queue.publish(ctx, publish.PublishId, withoutPublish)
 			outcome.Withheld += 1
 			continue
 		}
-		if err := publisher.Publish(ctx, message); err != nil {
+		ran, err := queue.publish(ctx, publish.PublishId, func() error {
+			return publisher.Publish(ctx, message)
+		})
+		switch {
+		case !ran:
+			outcome.Taken += 1
+		case err != nil:
 			glog.Errorf("[gossip]publish %s failed and is kept: %s\n", publish.PublishId, err)
 			outcome.Failed += 1
-			continue
+		default:
+			outcome.Published += 1
 		}
-		queue.stamp(ctx, publish.PublishId)
-		outcome.Published += 1
 	}
 
 	if 0 < outcome.Claimed && glog.V(1) {
 		glog.Infof(
-			"[gossip]drained %d claimed, %d published, %d dropped, %d withheld, %d kept\n",
+			"[gossip]drained %d claimed, %d published, %d dropped, %d withheld, %d kept, %d of another replica\n",
 			outcome.Claimed,
 			outcome.Published,
 			outcome.Dropped,
 			outcome.Withheld,
 			outcome.Failed,
+			outcome.Taken,
 		)
 	}
 	return outcome
+}
+
+// Stamps a row that never goes on the topic.
+func withoutPublish() error {
+	return nil
 }
 
 // Whether a message may go on the open mesh: a revocation, or a record whose

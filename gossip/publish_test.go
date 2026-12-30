@@ -264,6 +264,126 @@ func TestGossipConcurrentDrainsNeverPublishARowTwice(t *testing.T) {
 	})
 }
 
+// The queue table, with a step between the claim of a drain and its first
+// publish.
+type testSteppedQueue struct {
+	modelPublishQueue
+	claimed func()
+}
+
+func (self testSteppedQueue) claim(ctx context.Context, limit int) []*model.NetworkExtenderPublish {
+	publishes := self.modelPublishQueue.claim(ctx, limit)
+	self.claimed()
+	return publishes
+}
+
+// A publisher that runs a step inside its first publish.
+type testSteppedPublisher struct {
+	testPublisher
+	publishing func()
+	count      int
+}
+
+func (self *testSteppedPublisher) Publish(ctx context.Context, message *protocol.ExtenderGossipMessage) error {
+	self.count += 1
+	if self.count == 1 {
+		self.publishing()
+	}
+	return self.testPublisher.Publish(ctx, message)
+}
+
+// Root cause: every replica drains on the same period, so two of them list the
+// same rows before either has published one, and each published all of them. Now a
+// row goes on the topic from one replica. The second drain runs whole at the
+// worst moment of the first: once between its claim and its first publish, and
+// once inside that publish.
+func TestGossipDrainsThatListTheSameRowsPublishEachOnce(t *testing.T) {
+	cases := []struct {
+		name string
+		// runs the first drain, with the second at its moment
+		drain func(ctx context.Context, first *testPublisher, second func()) (*publishOutcome, []string)
+		// the rows that each publishes
+		firstCount  int
+		secondCount int
+	}{
+		{
+			name: "between the claim and the publish",
+			drain: func(ctx context.Context, first *testPublisher, second func()) (*publishOutcome, []string) {
+				outcome := drainQueue(ctx, testSteppedQueue{claimed: second}, first, publishBatchSize)
+				return outcome, first.publishedKeyHexes()
+			},
+			firstCount:  0,
+			secondCount: 4,
+		},
+		{
+			name: "inside the first publish",
+			drain: func(ctx context.Context, _ *testPublisher, second func()) (*publishOutcome, []string) {
+				first := &testSteppedPublisher{publishing: second}
+				outcome := drainPublishes(ctx, first, publishBatchSize)
+				return outcome, first.publishedKeyHexes()
+			},
+			firstCount:  1,
+			secondCount: 3,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			server.DefaultTestEnv().Run(t, func(t testing.TB) {
+				ctx := context.Background()
+				config := newTestConfig(t)
+				for index := range 4 {
+					newTestExtender(t, ctx, index, 4).queueRecord(t, ctx, config)
+				}
+
+				secondPublisher := &testPublisher{}
+				var secondOutcome *publishOutcome
+				firstOutcome, firstKeyHexes := c.drain(ctx, &testPublisher{}, func() {
+					secondOutcome = drainPublishes(ctx, secondPublisher, publishBatchSize)
+				})
+				keyHexes := append(firstKeyHexes, secondPublisher.publishedKeyHexes()...)
+				slices.Sort(keyHexes)
+				if distinctCount := len(slices.Compact(slices.Clone(keyHexes))); distinctCount != 4 || len(keyHexes) != 4 {
+					t.Fatalf("the two drains published %d messages of %d records, want one for each of 4", len(keyHexes), distinctCount)
+				}
+				if firstOutcome.Published != c.firstCount || firstOutcome.Taken != 4-c.firstCount {
+					t.Errorf("the first drain = %+v, want %d published", firstOutcome, c.firstCount)
+				}
+				if secondOutcome.Published != c.secondCount {
+					t.Errorf("the second drain = %+v, want %d published", secondOutcome, c.secondCount)
+				}
+				for _, publish := range testPublishes(ctx) {
+					if publish.PublishedTime == nil {
+						t.Errorf("row %s is still unstamped", publish.PublishId)
+					}
+				}
+			})
+		})
+	}
+}
+
+// A replica that dies inside a publish holds no row back: the next drain of any
+// replica publishes it.
+func TestGossipDrainTakesOverARowOfAReplicaThatDied(t *testing.T) {
+	server.DefaultTestEnv().Run(t, func(t testing.TB) {
+		ctx := context.Background()
+		config := newTestConfig(t)
+		extender := newTestExtender(t, ctx, 0, 4)
+		extender.queueRecord(t, ctx, config)
+
+		dying := &testSteppedPublisher{publishing: func() { panic(errTestPublish) }}
+		if r := drainPass(ctx, modelPublishQueue{}, dying, publishBatchSize); r == nil {
+			t.Fatal("the pass did not end with its publisher")
+		}
+		publisher := &testPublisher{}
+		if outcome := drainPublishes(ctx, publisher, publishBatchSize); outcome.Published != 1 {
+			t.Fatalf("the next drain = %+v, want 1 published", outcome)
+		}
+		if keyHexes := publisher.publishedKeyHexes(); !slices.Equal(keyHexes, []string{"record:" + hexKey(extender)}) {
+			t.Fatalf("the next drain published %v, want the record", keyHexes)
+		}
+	})
+}
+
 // A publisher that stops the drain from inside it, so the mid-batch break is
 // forced rather than raced. The first row is published normally, so the stamp
 // of a completed row is never attempted under a canceled context.
